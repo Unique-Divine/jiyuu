@@ -5476,8 +5476,13 @@ void cbm_run_py_lsp(CBMArena *arena, CBMFileResult *result, const char *source, 
 
 extern const TSLanguage *tree_sitter_python(void);
 
+extern const char **mori_py_split_pipe(CBMArena *arena, const char *text);
+extern void mori_py_split_field_defs(CBMArena *arena, const char *text, const char ***names,
+                                     const CBMType ***types);
+
+#ifdef CBM_ENABLE_TEST_SEAMS
 /* Split a "|"-separated list into a NULL-terminated array of arena copies. */
-static const char **py_split_pipe(CBMArena *arena, const char *text) {
+const char **cbm_py_lsp_test_split_pipe_c(CBMArena *arena, const char *text) {
     if (!text || !text[0])
         return NULL;
     int count = 1;
@@ -5515,11 +5520,11 @@ static const char **py_split_pipe(CBMArena *arena, const char *text) {
  * from another file lost the field's type (#1277); same-file classes get their
  * fields from the per-file walk instead. Pure string work: no registry lookup
  * happens here, so it is safe inside the type-registration pass. */
-static void py_split_field_defs(CBMArena *arena, const char *field_defs, const char ***names_out,
-                                const CBMType ***types_out) {
+void cbm_py_lsp_test_split_field_defs_c(CBMArena *arena, const char *field_defs,
+                                        const char ***names_out, const CBMType ***types_out) {
     *names_out = NULL;
     *types_out = NULL;
-    const char **pairs = py_split_pipe(arena, field_defs);
+    const char **pairs = cbm_py_lsp_test_split_pipe_c(arena, field_defs);
     if (!pairs)
         return;
     int n = 0;
@@ -5548,6 +5553,7 @@ static void py_split_field_defs(CBMArena *arena, const char *field_defs, const c
     *names_out = names;
     *types_out = types;
 }
+#endif
 
 /* Qualified names of reg->types[0..noted), for a caller that registers into a
  * registry it does not finalize until the end (cbm_py_build_cross_registry):
@@ -5596,11 +5602,11 @@ static bool py_register_lsp_defs(CBMArena *arena, CBMArena *idx_arena, CBMTypeRe
             rt.short_name = d->short_name;
             rt.is_interface = d->is_interface || strcmp(d->label, "Interface") == 0 ||
                               strcmp(d->label, "Protocol") == 0;
-            rt.embedded_types = py_split_pipe(arena, d->embedded_types);
+            rt.embedded_types = mori_py_split_pipe(arena, d->embedded_types);
             if (d->method_names_str && d->method_names_str[0]) {
-                rt.method_names = py_split_pipe(arena, d->method_names_str);
+                rt.method_names = mori_py_split_pipe(arena, d->method_names_str);
             }
-            py_split_field_defs(arena, d->field_defs, &rt.field_names, &rt.field_types);
+            mori_py_split_field_defs(arena, d->field_defs, &rt.field_names, &rt.field_types);
             cbm_registry_add_type(reg, rt);
             py_note_known_types(known, reg);
         }
@@ -5627,7 +5633,7 @@ static bool py_register_lsp_defs(CBMArena *arena, CBMArena *idx_arena, CBMTypeRe
             py_register_func_decorators(&rf, d->decorators);
 
             // Build FUNC type from "|"-separated return types.
-            const char **ret_strs = py_split_pipe(arena, d->return_types);
+            const char **ret_strs = mori_py_split_pipe(arena, d->return_types);
             const CBMType **ret_types = NULL;
             if (ret_strs) {
                 int n = 0;

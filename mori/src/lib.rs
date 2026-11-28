@@ -477,6 +477,10 @@ mod python_mro;
 mod python_namespace;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/python_registry_text.rs"]
+mod python_registry_text;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/python_walk.rs"]
 mod python_walk;
 
