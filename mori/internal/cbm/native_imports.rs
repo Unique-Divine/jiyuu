@@ -2,6 +2,8 @@
 
 use std::ffi::{c_char, c_void};
 
+use crate::native_tree::BorrowedNode;
+
 #[repr(C)]
 struct Bytes {
     data: *const c_char,
@@ -83,4 +85,24 @@ pub(crate) fn strip_quotes(path: &[u8]) -> &[u8] {
         [b'\'', inner @ .., b'\''] | [b'"', inner @ .., b'"'] => inner,
         _ => path,
     }
+}
+
+pub(crate) fn generic_path<'source>(
+    node: BorrowedNode<'_>,
+    source: &'source [u8],
+) -> Option<&'source [u8]> {
+    let field = [c"path", c"source", c"module", c"name"]
+        .into_iter()
+        .find_map(|field| node.field(field));
+    let path = if let Some(field) = field {
+        field.text(source)?
+    } else {
+        let mut text = c_string_bytes(node.text(source)?);
+        if let Some(space) = text.iter().position(|byte| *byte == b' ') {
+            text = &text[space + 1..];
+        }
+        text.strip_suffix(b";").unwrap_or(text)
+    };
+    let path = strip_quotes(path);
+    (!path.is_empty()).then_some(path)
 }

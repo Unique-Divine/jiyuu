@@ -2386,13 +2386,20 @@ static void parse_generic_imports(CBMExtractCtx *ctx, const char *node_type) {
 // the keyword token (anon_sym_import), not a statement node — so a generic
 // match on "import" finds nothing.  Descend into import_list (and accept a bare
 // import_header for grammar variants) and reuse the generic path extractors.
+#ifdef CBM_ENABLE_TEST_SEAMS
+static CBM_TLS bool use_c_kotlin_imports;
+
+void cbm_test_use_c_kotlin_imports(bool enabled) {
+    use_c_kotlin_imports = enabled;
+}
+
 static void extract_one_import_header(CBMExtractCtx *ctx, TSNode header) {
     if (!try_generic_path_fields(ctx, header)) {
         generic_import_from_text(ctx, header);
     }
 }
 
-static void parse_kotlin_imports(CBMExtractCtx *ctx) {
+static void parse_c_kotlin_imports(CBMExtractCtx *ctx) {
     TSTreeCursor cursor = ts_tree_cursor_new(ctx->root);
     if (!ts_tree_cursor_goto_first_child(&cursor)) {
         ts_tree_cursor_delete(&cursor);
@@ -2414,6 +2421,23 @@ static void parse_kotlin_imports(CBMExtractCtx *ctx) {
         }
     } while (ts_tree_cursor_goto_next_sibling(&cursor));
     ts_tree_cursor_delete(&cursor);
+}
+#endif
+
+extern void mori_kotlin_extract_imports(TSNode root, const char *source, size_t source_len,
+                                       void *context, native_import_emit_t emit);
+
+static void parse_kotlin_imports(CBMExtractCtx *ctx) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (use_c_kotlin_imports) {
+        parse_c_kotlin_imports(ctx);
+        return;
+    }
+#endif
+    if (ctx->source_len >= 0) {
+        mori_kotlin_extract_imports(ctx->root, ctx->source, (size_t)ctx->source_len, ctx,
+                                    emit_native_import);
+    }
 }
 
 // Find the first descendant node of `type` (DFS, pre-order). Returns true and
