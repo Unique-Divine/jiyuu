@@ -412,7 +412,7 @@ fn parent(path: &[u8]) -> &[u8] {
 
 fn home<'a>(path: &'a [u8], code_dirs: &HashSet<&[u8]>) -> &'a [u8] {
     let mut dir = parent(path);
-    let mut offset = 0;
+    let mut offset = 0usize;
     let mut cut = None;
     for part in dir.split(|&b| b == b'/') {
         if [b"doc".as_slice(), b"docs", b"documentation"]
