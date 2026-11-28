@@ -2469,7 +2469,7 @@ static void predump_sem(cbm_pipeline_ctx_t *ctx) {
     cbm_pipeline_pass_semantic_edges(ctx);
 }
 static void predump_cfg(cbm_pipeline_ctx_t *ctx) {
-    cbm_pipeline_pass_configlink(ctx);
+    mori_pipeline_pass_configlink(ctx->gbuf);
 }
 static void predump_operator(cbm_pipeline_ctx_t *ctx) {
     (void)cbm_pipeline_pass_operator(ctx);

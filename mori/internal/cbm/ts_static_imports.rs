@@ -1,4 +1,4 @@
-//! Static TypeScript imports from Mori's live Tree-sitter tree.
+//! Static ES imports from Mori's live Tree-sitter tree.
 
 use std::ffi::c_void;
 use std::ptr::{from_ref, null};
@@ -118,12 +118,12 @@ unsafe fn extract(
     Some(())
 }
 
-/// Read a static TypeScript import statement and lend its bindings to `emit`.
+/// Read a static ES import statement and lend its bindings to `emit`.
 ///
 /// # Safety
 /// The caller keeps the tree and output context live until extraction returns.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn mori_ts_extract_static_import(
+unsafe extern "C" fn mori_es_extract_static_import(
     node: RawNode,
     context: *mut c_void,
     emit: Emit,

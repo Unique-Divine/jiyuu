@@ -264,6 +264,12 @@ impl<'tree> BorrowedNode<'tree> {
         unsafe { self.raw.children() }.map(move |child| self.with_raw(child))
     }
 
+    pub(crate) fn indexed_children(self) -> impl Iterator<Item = Self> {
+        // SAFETY: The iterator owns a copy of this borrow.
+        unsafe { self.raw.indexed_children() }
+            .map(move |child| self.with_raw(child))
+    }
+
     pub(crate) fn parent(self) -> Option<Self> {
         // SAFETY: The parent belongs to the same live tree.
         unsafe { self.raw.parent() }.map(|parent| self.with_raw(parent))
