@@ -144,7 +144,7 @@ int cbm_delta_snapshot_inbound(cbm_store_t *store, const char *project, const ch
             const char *type = (const char *)sqlite3_column_text(stmt, 2);
             const char *eprops = (const char *)sqlite3_column_text(stmt, 3);
             /* the env join's edges come from file-owned EnvVars, but every
-             * run recomputes them whole (pass_envjoin.c) */
+             * run recomputes them whole (envjoin.rs) */
             bool joined = type && strcmp(type, CBM_ENVJOIN_EDGE_TYPE) == 0 && eprops &&
                           strstr(eprops, "\"strategy\":\"env_read\"");
             if (delta_edge_type_is_recomputed(type) || joined) {
