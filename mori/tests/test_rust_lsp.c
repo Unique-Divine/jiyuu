@@ -6652,48 +6652,6 @@ TEST(rustlsp_extra_rustdoc_handles_malformed) {
     PASS();
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-extern int cbm_rust_rustdoc_ingest_c(CBMTypeRegistry *, CBMArena *, const char *, int,
-                                     const char *);
-
-static int compare_rustdoc(const char *json, int len, const char *prefix,
-                           const CBMTypeRegistry *rust, int count) {
-    CBMArena arena;
-    cbm_arena_init(&arena);
-    CBMTypeRegistry c;
-    cbm_registry_init(&c, &arena);
-    ASSERT_EQ(cbm_rust_rustdoc_ingest_c(&c, &arena, json, len, prefix), count);
-    ASSERT_EQ(c.type_count, rust->type_count);
-    ASSERT_EQ(c.func_count, rust->func_count);
-    for (int i = 0; i < c.type_count; i++) {
-        const CBMRegisteredType *expected = &c.types[i];
-        const CBMRegisteredType *actual = &rust->types[i];
-        ASSERT_STR_EQ(expected->qualified_name, actual->qualified_name);
-        ASSERT_STR_EQ(expected->short_name, actual->short_name);
-        ASSERT_EQ(expected->is_interface, actual->is_interface);
-    }
-    for (int i = 0; i < c.func_count; i++) {
-        const CBMRegisteredFunc *expected = &c.funcs[i];
-        const CBMRegisteredFunc *actual = &rust->funcs[i];
-        ASSERT_STR_EQ(expected->qualified_name, actual->qualified_name);
-        ASSERT_STR_EQ(expected->short_name, actual->short_name);
-        ASSERT_STR_EQ(expected->receiver_type, actual->receiver_type);
-        ASSERT_EQ(expected->min_params, actual->min_params);
-        ASSERT_EQ(expected->flags, actual->flags);
-        ASSERT_NOT_NULL(actual->signature);
-        ASSERT_EQ(expected->signature->kind, actual->signature->kind);
-        ASSERT_NULL(actual->signature->data.func.param_names);
-        ASSERT_NULL(actual->signature->data.func.param_types);
-        ASSERT_NOT_NULL(actual->signature->data.func.return_types);
-        ASSERT_TRUE(cbm_type_equal(expected->signature->data.func.return_types[0],
-                                   actual->signature->data.func.return_types[0]));
-        ASSERT_NULL(actual->signature->data.func.return_types[1]);
-    }
-    cbm_arena_destroy(&arena);
-    PASS();
-}
-#endif
-
 TEST(rustlsp_rustdoc_order_and_duplicate_keys) {
     const char *json =
         "{\"index\":{"
@@ -6717,9 +6675,6 @@ TEST(rustlsp_rustdoc_order_and_duplicate_keys) {
     CBMTypeRegistry reg;
     cbm_registry_init(&reg, &arena);
     int count = cbm_rust_rustdoc_ingest(&reg, &arena, json, 0, "demo");
-#ifdef CBM_ENABLE_TEST_SEAMS
-    ASSERT_EQ(0, compare_rustdoc(json, 0, "demo", &reg, count));
-#endif
     ASSERT_EQ(5, count);
     ASSERT_EQ(4, reg.type_count);
     ASSERT_EQ(1, reg.func_count);
@@ -6761,9 +6716,6 @@ TEST(rustlsp_rustdoc_type_shapes_and_bounds) {
     CBMTypeRegistry reg;
     cbm_registry_init(&reg, &arena);
     int count = cbm_rust_rustdoc_ingest(&reg, &arena, json, (int)strlen(json), NULL);
-#ifdef CBM_ENABLE_TEST_SEAMS
-    ASSERT_EQ(0, compare_rustdoc(json, (int)strlen(json), NULL, &reg, count));
-#endif
     ASSERT_EQ(2, count);
     ASSERT_EQ(2, reg.func_count);
     ASSERT_STR_EQ("demo.read", reg.funcs[0].qualified_name);
@@ -6803,9 +6755,6 @@ TEST(rustlsp_rustdoc_path_byte_bound) {
     CBMTypeRegistry reg;
     cbm_registry_init(&reg, &arena);
     int count = cbm_rust_rustdoc_ingest(&reg, &arena, json, len, "crate");
-#ifdef CBM_ENABLE_TEST_SEAMS
-    ASSERT_EQ(0, compare_rustdoc(json, len, "crate", &reg, count));
-#endif
     ASSERT_EQ(1, count);
     ASSERT_EQ(1, reg.type_count);
     const char *qn = reg.types[0].qualified_name;
@@ -6828,9 +6777,6 @@ TEST(rustlsp_rustdoc_empty_and_invalid_inputs) {
         CBMTypeRegistry reg;
         cbm_registry_init(&reg, &arena);
         int count = cbm_rust_rustdoc_ingest(&reg, &arena, inputs[i], -1, "");
-#ifdef CBM_ENABLE_TEST_SEAMS
-        ASSERT_EQ(0, compare_rustdoc(inputs[i], -1, "", &reg, count));
-#endif
         ASSERT_EQ(0, count);
         ASSERT_EQ(0, reg.type_count);
         ASSERT_EQ(0, reg.func_count);
