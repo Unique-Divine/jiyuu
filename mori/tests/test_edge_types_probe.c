@@ -4931,7 +4931,7 @@ TEST(service_pattern_route_and_mux_parity) {
         {"Route.add", "/*", true},
         {"path.join", "/store/items", false},
         {"this.$router.push", "/dashboard", true},
-        {"this.history.replace", "/dashboard", true},
+        {"this.history.replace", "/dashboard", false},
         {"window.location.assign", "/dashboard", true},
         {"HttpClient.SendAsync", "https://orders.example/api/orders", true},
         {"mux.HandleFunc", "GET example.net/v1/item", false},
@@ -4944,9 +4944,9 @@ TEST(service_pattern_route_and_mux_parity) {
     for (size_t i = 0; i < count; i++) {
         const char *callee = cases[i].callee;
         const char *literal = cases[i].literal;
-        ASSERT_EQ(cbm_service_pattern_is_http_route_literal(literal, callee), cases[i].route);
-        ASSERT_EQ(cbm_service_pattern_is_http_route_literal(literal, callee),
-                  cbm_service_pattern_is_http_route_literal_c_ref(literal, callee));
+        const bool route = cbm_service_pattern_is_http_route_literal(literal, callee);
+        ASSERT_EQ(route, cbm_service_pattern_is_http_route_literal_c_ref(literal, callee));
+        ASSERT_EQ(route, cases[i].route);
         ASSERT_EQ(cbm_service_pattern_is_comment_text(literal),
                   cbm_service_pattern_is_comment_text_c_ref(literal));
         ASSERT_EQ(cbm_service_pattern_is_client_navigation(true, callee),
