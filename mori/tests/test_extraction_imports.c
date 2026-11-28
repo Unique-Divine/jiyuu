@@ -372,15 +372,7 @@ TEST(kotlin_import_long_path_rows) {
 static bool csharp_import_rows(const char *source, const CBMImport *expected, int count) {
     const char *file = "Imports.cs";
     CBMFileResult *rust = do_extract(source, CBM_LANG_CSHARP, file);
-    bool matches = true;
-#ifdef CBM_ENABLE_TEST_SEAMS
-    cbm_test_use_c_csharp_imports(true);
-    CBMFileResult *c = do_extract(source, CBM_LANG_CSHARP, file);
-    cbm_test_use_c_csharp_imports(false);
-    matches = c && check_import_rows(file, "C", rust, c->imports.items, c->imports.count);
-    cbm_free_result(c);
-#endif
-    matches = check_import_rows(file, "fixture", rust, expected, count) && matches;
+    bool matches = check_import_rows(file, "fixture", rust, expected, count);
     cbm_free_result(rust);
     return matches;
 }

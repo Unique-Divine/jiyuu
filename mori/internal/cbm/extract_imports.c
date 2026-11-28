@@ -2384,76 +2384,11 @@ static void parse_php_imports(CBMExtractCtx *ctx) {
 }
 
 // --- C# imports ---
-// tree-sitter-c-sharp models `using System.Text;` as a `using_directive`.
-// The namespace path is a `qualified_name`/`identifier` child.  For an alias
-// form `using F = System.IO.File;` the directive has a `name` field holding the
-// alias identifier `F` and a separate qualified_name on the right of `=` — the
-// generic path-field extractor wrongly returns the alias `F`, so we instead
-// take the LAST qualified_name/identifier (the real namespace/type), and use
-// the `name` field as local_name when present.
-#ifdef CBM_ENABLE_TEST_SEAMS
-static CBM_TLS bool use_c_csharp_imports;
-
-void cbm_test_use_c_csharp_imports(bool enabled) {
-    use_c_csharp_imports = enabled;
-}
-
-static void parse_c_csharp_imports(CBMExtractCtx *ctx) {
-    CBMArena *a = ctx->arena;
-    TSTreeCursor cursor = ts_tree_cursor_new(ctx->root);
-    if (!ts_tree_cursor_goto_first_child(&cursor)) {
-        ts_tree_cursor_delete(&cursor);
-        return;
-    }
-    do {
-        TSNode node = ts_tree_cursor_current_node(&cursor);
-        if (strcmp(ts_node_type(node), "using_directive") != 0) {
-            continue;
-        }
-        // Find the right-most qualified_name / identifier (the namespace/type),
-        // which is the import target even in the alias form `using F = X;`.
-        TSNode path_node = node;
-        bool found = false;
-        uint32_t nc = ts_node_named_child_count(node);
-        for (int i = (int)nc - 1; i >= 0; i--) {
-            TSNode c = ts_node_named_child(node, (uint32_t)i);
-            const char *ck = ts_node_type(c);
-            if (strcmp(ck, "qualified_name") == 0 || strcmp(ck, "identifier") == 0 ||
-                strcmp(ck, "member_access_expression") == 0 || strcmp(ck, "name") == 0) {
-                path_node = c;
-                found = true;
-                break;
-            }
-        }
-        char *path = found ? cbm_node_text(a, path_node, ctx->source) : NULL;
-        if (!path || !path[0]) {
-            // Fallback to text stripping (handles `using static X;`).
-            if (!try_generic_path_fields(ctx, node)) {
-                generic_import_from_text(ctx, node);
-            }
-            continue;
-        }
-        // Alias name, if any.
-        TSNode alias = ts_node_child_by_field_name(node, TS_FIELD("alias"));
-        const char *local =
-            !ts_node_is_null(alias) ? cbm_node_text(a, alias, ctx->source) : path_last(a, path);
-        CBMImport imp = {.local_name = local, .module_path = path};
-        cbm_imports_push(&ctx->result->imports, a, imp);
-    } while (ts_tree_cursor_goto_next_sibling(&cursor));
-    ts_tree_cursor_delete(&cursor);
-}
-#endif
 
 extern void mori_csharp_extract_imports(TSNode root, const char *source, size_t source_len,
                                        void *context, native_import_emit_t emit);
 
 static void parse_csharp_imports(CBMExtractCtx *ctx) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (use_c_csharp_imports) {
-        parse_c_csharp_imports(ctx);
-        return;
-    }
-#endif
     if (ctx->source_len >= 0) {
         mori_csharp_extract_imports(ctx->root, ctx->source, (size_t)ctx->source_len, ctx,
                                     emit_native_import);
