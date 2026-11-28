@@ -3,7 +3,7 @@
 use std::ffi::{c_char, c_void};
 
 use crate::native_imports::{
-    Emit, Import, c_string_bytes, path_last, strip_quotes,
+    Emit, Import, ImportKind, c_string_bytes, path_last, strip_quotes,
 };
 use crate::native_tree::{BorrowedNode as Node, RawNode, TreeCursor};
 
@@ -64,6 +64,7 @@ impl<'source> Extractor<'source> {
             member: None,
             is_default: false,
             local_name_synthesized: synthesized,
+            kind: ImportKind::Module,
         });
         Some(())
     }
@@ -120,6 +121,7 @@ impl<'source> Extractor<'source> {
                             member: None,
                             is_default: false,
                             local_name_synthesized: true,
+                            kind: ImportKind::Module,
                         });
                     }
                     false

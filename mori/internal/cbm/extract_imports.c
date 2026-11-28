@@ -1825,6 +1825,7 @@ typedef struct {
     NativeImportBytes member;
     bool is_default;
     bool local_name_synthesized;
+    int kind;
 } NativeImportRow;
 
 typedef void (*native_import_emit_t)(void *, const NativeImportRow *);
@@ -1837,12 +1838,16 @@ static void emit_native_import(void *context, const NativeImportRow *row) {
     CBMExtractCtx *ctx = context;
     CBMArena *arena = ctx->arena;
     CBM_MSAN_WRITTEN(row, sizeof(*row));
+    /* PHP grouped paths can be assembled in Rust. The synthesized local name
+     * can borrow a suffix of these same bytes. */
+    CBM_MSAN_WRITTEN(row->path.data, row->path.len);
     CBMImport import = {
         .local_name = cbm_arena_strndup(arena, row->local.data, row->local.len),
         .module_path = cbm_arena_strndup(arena, row->path.data, row->path.len),
         .member = cbm_arena_strndup(arena, row->member.data, row->member.len),
         .is_default = row->is_default,
         .local_name_synthesized = row->local_name_synthesized,
+        .kind = (CBMImportKind)row->kind,
     };
     cbm_imports_push(&ctx->result->imports, arena, import);
 }
@@ -2625,6 +2630,13 @@ static void parse_wolfram_imports(CBMExtractCtx *ctx) {
 // require/include forms remain `expression_statement`s and are still handled by
 // the text fallback.  Take the first qualified_name/name descendant of each
 // clause as the module path.
+#ifdef CBM_ENABLE_TEST_SEAMS
+static CBM_TLS bool use_c_php_imports;
+
+void cbm_test_use_c_php_imports(bool enabled) {
+    use_c_php_imports = enabled;
+}
+
 // `use function` / `use const` carry the keyword as an anonymous direct child
 // of the declaration (flat form) or of the clause (grouped form
 // `use A\{function f, const C, K}`). DEFAULT when neither is present.
@@ -2722,7 +2734,7 @@ static void emit_php_use_decl(CBMExtractCtx *ctx, TSNode decl) {
     }
 }
 
-static void parse_php_imports(CBMExtractCtx *ctx) {
+static void parse_c_php_imports(CBMExtractCtx *ctx) {
     TSTreeCursor cursor = ts_tree_cursor_new(ctx->root);
     if (!ts_tree_cursor_goto_first_child(&cursor)) {
         ts_tree_cursor_delete(&cursor);
@@ -2741,6 +2753,23 @@ static void parse_php_imports(CBMExtractCtx *ctx) {
         }
     } while (ts_tree_cursor_goto_next_sibling(&cursor));
     ts_tree_cursor_delete(&cursor);
+}
+#endif
+
+extern void mori_php_extract_imports(TSNode root, const char *source, size_t source_len,
+                                    void *context, native_import_emit_t emit);
+
+static void parse_php_imports(CBMExtractCtx *ctx) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (use_c_php_imports) {
+        parse_c_php_imports(ctx);
+        return;
+    }
+#endif
+    if (ctx->source_len >= 0) {
+        mori_php_extract_imports(ctx->root, ctx->source, (size_t)ctx->source_len, ctx,
+                                 emit_native_import);
+    }
 }
 
 // --- C# imports ---

@@ -1,6 +1,6 @@
 //! Import rows borrowed by the C sink as it copies them into the result arena.
 
-use std::ffi::{c_char, c_void};
+use std::ffi::{c_char, c_int, c_void};
 
 use crate::native_tree::BorrowedNode;
 
@@ -32,9 +32,19 @@ pub(crate) struct ImportRow {
     member: Bytes,
     is_default: bool,
     local_name_synthesized: bool,
+    kind: c_int,
 }
 
 pub(crate) type Emit = unsafe extern "C" fn(*mut c_void, *const ImportRow);
+
+// Values match CBMImportKind.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(i32)]
+pub(crate) enum ImportKind {
+    Module = 0,
+    Function = 1,
+    Const = 2,
+}
 
 pub(crate) struct Import<'source> {
     pub(crate) path: &'source [u8],
@@ -42,6 +52,7 @@ pub(crate) struct Import<'source> {
     pub(crate) member: Option<&'source [u8]>,
     pub(crate) is_default: bool,
     pub(crate) local_name_synthesized: bool,
+    pub(crate) kind: ImportKind,
 }
 
 impl<'source> Import<'source> {
@@ -52,6 +63,7 @@ impl<'source> Import<'source> {
             member: None,
             is_default: false,
             local_name_synthesized: false,
+            kind: ImportKind::Module,
         }
     }
 
@@ -63,6 +75,7 @@ impl<'source> Import<'source> {
             member: self.member.into(),
             is_default: self.is_default,
             local_name_synthesized: self.local_name_synthesized,
+            kind: self.kind as c_int,
         };
         // SAFETY: The caller supplies a live context and a synchronous sink.
         unsafe { emit(context, &row) };
