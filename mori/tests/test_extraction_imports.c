@@ -446,6 +446,79 @@ TEST(csharp_import_long_path_rows) {
     PASS();
 }
 
+static bool php_import_rows(const char *source, const CBMImport *expected, int count) {
+    const char *file = "imports.php";
+    CBMFileResult *rust = do_extract(source, CBM_LANG_PHP, file);
+    bool matches = true;
+#ifdef CBM_ENABLE_TEST_SEAMS
+    cbm_test_use_c_php_imports(true);
+    CBMFileResult *c = do_extract(source, CBM_LANG_PHP, file);
+    cbm_test_use_c_php_imports(false);
+    matches = c && check_import_rows(file, "C", rust, c->imports.items, c->imports.count);
+    cbm_free_result(c);
+#endif
+    matches = check_import_rows(file, "fixture", rust, expected, count) && matches;
+    cbm_free_result(rust);
+    return matches;
+}
+
+TEST(php_import_namespace_use_rows) {
+    static const CBMImport expected[] = {
+        {.module_path = "App\\Plain", .local_name = "Plain"},
+        {.module_path = "App\\Alias", .local_name = "Renamed"},
+        {.module_path = "Lib\\read", .local_name = "fetch", .kind = CBM_IMPORT_KIND_FUNCTION},
+        {.module_path = "Lib\\ONE", .local_name = "PRIMARY", .kind = CBM_IMPORT_KIND_CONST},
+        {.module_path = "App\\Pkg\\A", .local_name = "Local"},
+        {.module_path = "App\\Pkg\\f", .local_name = "f", .kind = CBM_IMPORT_KIND_FUNCTION},
+        {.module_path = "App\\Pkg\\C", .local_name = "C", .kind = CBM_IMPORT_KIND_CONST},
+        {.module_path = "App\\Plain", .local_name = "Plain"},
+    };
+    ASSERT_TRUE(php_import_rows("<?php\r\n// 中文\r\nnamespace Demo;\r\n"
+                                "use App\\Plain, App\\Alias as Renamed;\r\n"
+                                "use function Lib\\read as fetch;\r\n"
+                                "use const Lib\\ONE as PRIMARY;\r\n"
+                                "use App\\Pkg\\{A as Local, function f, const C};\r\n"
+                                "use App\\Plain;\r\n",
+                                expected, (int)(sizeof(expected) / sizeof(expected[0]))));
+    PASS();
+}
+
+TEST(php_import_expression_rows) {
+    static const CBMImport expected[] = {
+        {.module_path = "./legacy.php", .local_name = "php"},
+        {.module_path = "vendor/setup.php", .local_name = "php"},
+        {.module_path = "require('./parenthesized.php')", .local_name = "php')"},
+        {.module_path = "__DIR__ . '/boot.php'", .local_name = "php'"},
+        {.module_path = "ping()", .local_name = "ping()"},
+    };
+    ASSERT_TRUE(php_import_rows("<?php\n"
+                                "require './legacy.php';\n"
+                                "include_once \"vendor/setup.php\";\n"
+                                "require('./parenthesized.php');\n"
+                                "require_once __DIR__ . '/boot.php';\n"
+                                "ping();\n",
+                                expected, (int)(sizeof(expected) / sizeof(expected[0]))));
+    PASS();
+}
+
+TEST(php_import_empty_rows) {
+    ASSERT_TRUE(php_import_rows("", NULL, 0));
+    PASS();
+}
+
+TEST(php_import_long_group_rows) {
+    char prefix[701];
+    memset(prefix, 'A', sizeof(prefix) - 1);
+    prefix[sizeof(prefix) - 1] = '\0';
+    char path[sizeof(prefix) + sizeof("\\Thing")];
+    snprintf(path, sizeof(path), "%s\\Thing", prefix);
+    char source[sizeof(prefix) + sizeof("<?php\nuse \\{Thing};")];
+    snprintf(source, sizeof(source), "<?php\nuse %s\\{Thing};", prefix);
+    const CBMImport expected = {.module_path = path, .local_name = "Thing"};
+    ASSERT_TRUE(php_import_rows(source, &expected, 1));
+    PASS();
+}
+
 /*
  * Table-driven case struct.
  * expected[] is a NULL-terminated list of substrings that MUST each appear in
@@ -1789,6 +1862,10 @@ SUITE(extraction_imports) {
     RUN_TEST(csharp_import_empty_rows);
     RUN_TEST(csharp_import_long_path_rows);
     RUN_TEST(php_import_table);          /* use-forms likely RED at extraction; require forms TBD */
+    RUN_TEST(php_import_namespace_use_rows);
+    RUN_TEST(php_import_expression_rows);
+    RUN_TEST(php_import_empty_rows);
+    RUN_TEST(php_import_long_group_rows);
 
     /* Zero-import guards */
     RUN_TEST(zero_imports_guard);
