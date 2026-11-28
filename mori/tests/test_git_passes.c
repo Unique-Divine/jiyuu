@@ -7,7 +7,7 @@
 
 static int compare_name_status(const char *output, int limit, cbm_changed_file_t *rust) {
     cbm_changed_file_t c[16];
-    ASSERT_LE(limit, 16);
+    ASSERT_LTE(limit, 16);
     int n = cbm_parse_name_status(output, rust, limit);
     ASSERT_EQ(n, cbm_parse_name_status_c_ref(output, c, limit));
     for (int i = 0; i < n; i++) {
@@ -20,7 +20,7 @@ static int compare_name_status(const char *output, int limit, cbm_changed_file_t
 
 static int compare_hunks(const char *output, int limit, cbm_changed_hunk_t *rust) {
     cbm_changed_hunk_t c[16];
-    ASSERT_LE(limit, 16);
+    ASSERT_LTE(limit, 16);
     int n = cbm_parse_hunks(output, rust, limit);
     ASSERT_EQ(n, cbm_parse_hunks_c_ref(output, c, limit));
     for (int i = 0; i < n; i++) {
