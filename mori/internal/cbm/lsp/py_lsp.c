@@ -25,10 +25,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-#include "py_builtins.c"
-#endif
-
 /* Stack guard for py_eval_expr_type (#720; same limit as C_EVAL_DEPTH_LIMIT).
  * It counts expression NESTING (call arguments, container elements, operands
  * outside a chain); the links of a left-associative chain do not count, see
