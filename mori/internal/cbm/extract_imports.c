@@ -341,6 +341,24 @@ static void parse_python_imports(CBMExtractCtx *ctx) {
     ts_tree_cursor_delete(&cursor);
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
+static CBM_TLS int py_namespace_capture_left = -1;
+void cbm_py_namespace_test_capture_fail_after(int successful_allocations) {
+    py_namespace_capture_left = successful_allocations;
+}
+#endif
+
+static void *allocate_python_namespace(void *context, size_t size) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (py_namespace_capture_left == 0)
+        return NULL;
+    if (py_namespace_capture_left > 0)
+        py_namespace_capture_left--;
+#endif
+    return cbm_arena_alloc(context, size);
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
 /* A proven same-module function (its OWN_DEF fact and definition), and
  * whether a top-level call of it leaves the namespace intact (see
  * py_ns_allowed_call). */
@@ -369,25 +387,10 @@ typedef struct {
     int function_cap;
 } PyNamespaceBuilder;
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-static CBM_TLS int py_namespace_capture_left = -1;
-void cbm_py_namespace_test_capture_fail_after(int successful_allocations) {
-    py_namespace_capture_left = successful_allocations;
-}
-#endif
-
 static void *py_ns_alloc(PyNamespaceBuilder *b, size_t size) {
     if (b->failure)
         return NULL;
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (py_namespace_capture_left == 0) {
-        b->failure = CBM_PY_NS_FAILURE_ALLOCATION;
-        return NULL;
-    }
-    if (py_namespace_capture_left > 0)
-        py_namespace_capture_left--;
-#endif
-    void *p = cbm_arena_alloc(b->ctx->arena, size);
+    void *p = allocate_python_namespace(b->ctx->arena, size);
     if (!p)
         b->failure = CBM_PY_NS_FAILURE_ALLOCATION;
     return p;
@@ -1446,18 +1449,10 @@ static bool py_ns_statement(PyNamespaceBuilder *b, TSNode node) {
     return false;
 }
 
-CBMPyNamespaceStatus cbm_extract_python_namespace_facts(CBMExtractCtx *ctx) {
-    if (!ctx || !ctx->result)
-        return CBM_PY_NS_INCOMPLETE;
-    PyNamespaceBuilder b = {.ctx = ctx,
-                            .facts = {.version = CBM_PY_NAMESPACE_FACTS_VERSION,
-                                      .language = ctx->language,
-                                      .status = CBM_PY_NS_COMPLETE}};
-    if (ctx->language != CBM_LANG_PYTHON) {
-        b.facts.status = CBM_PY_NS_NOT_APPLICABLE;
-    } else if (!ctx->arena || !ctx->source || ctx->source_len < 0) {
-        b.failure = CBM_PY_NS_FAILURE_INVALID_INPUT;
-    } else if (ts_node_is_null(ctx->root) || ts_node_has_error(ctx->root)) {
+static CBMPyNamespaceFailure collect_python_namespace_c(CBMExtractCtx *ctx,
+                                                        CBMPyNamespaceFacts *facts) {
+    PyNamespaceBuilder b = {.ctx = ctx, .facts = *facts};
+    if (ts_node_is_null(ctx->root) || ts_node_has_error(ctx->root)) {
         py_ns_unknown(&b, CBM_PY_NS_REASON_PARSE);
     } else {
         TSTreeCursor cursor = ts_tree_cursor_new(ctx->root);
@@ -1477,17 +1472,66 @@ CBMPyNamespaceStatus cbm_extract_python_namespace_facts(CBMExtractCtx *ctx) {
         }
         ts_tree_cursor_delete(&cursor);
     }
-    if (!b.failure && !cbm_py_namespace_facts_valid(&b.facts))
-        b.failure = CBM_PY_NS_FAILURE_INVALID_INPUT;
-    if (b.failure) {
-        b.facts = (CBMPyNamespaceFacts){.version = CBM_PY_NAMESPACE_FACTS_VERSION,
-                                        .language = ctx->language,
-                                        .status = CBM_PY_NS_INCOMPLETE,
-                                        .failure = b.failure};
-    }
-    ctx->result->py_namespace = b.facts;
-    return b.facts.status;
+    *facts = b.facts;
+    return b.failure;
 }
+#endif
+
+typedef void *(*PythonNamespaceAlloc)(void *context, size_t size);
+extern uint32_t mori_python_namespace_facts(TSNode root, const char *source, size_t source_len,
+                                            const char *rel_path, void *context,
+                                            PythonNamespaceAlloc allocate,
+                                            CBMPyNamespaceFact **items, int *count, int *capacity);
+
+static CBMPyNamespaceFailure collect_python_namespace_rust(CBMExtractCtx *ctx,
+                                                           CBMPyNamespaceFacts *facts) {
+    TSNode root = ctx->root;
+    if (ts_node_is_null(root) || ts_node_has_error(root)) {
+        root = (TSNode){0};
+    }
+    return (CBMPyNamespaceFailure)mori_python_namespace_facts(
+        root, ctx->source, (size_t)ctx->source_len, ctx->rel_path, ctx->arena,
+        allocate_python_namespace, &facts->items, &facts->count, &facts->cap);
+}
+
+typedef CBMPyNamespaceFailure (*PythonNamespaceCollect)(CBMExtractCtx *, CBMPyNamespaceFacts *);
+
+static CBMPyNamespaceStatus extract_python_namespace_facts(CBMExtractCtx *ctx,
+                                                          PythonNamespaceCollect collect) {
+    if (!ctx || !ctx->result)
+        return CBM_PY_NS_INCOMPLETE;
+    CBMPyNamespaceFacts facts = {.version = CBM_PY_NAMESPACE_FACTS_VERSION,
+                                 .language = ctx->language,
+                                 .status = CBM_PY_NS_COMPLETE};
+    CBMPyNamespaceFailure failure = CBM_PY_NS_FAILURE_NONE;
+    if (ctx->language != CBM_LANG_PYTHON) {
+        facts.status = CBM_PY_NS_NOT_APPLICABLE;
+    } else if (!ctx->arena || !ctx->source || ctx->source_len < 0) {
+        failure = CBM_PY_NS_FAILURE_INVALID_INPUT;
+    } else {
+        failure = collect(ctx, &facts);
+    }
+    if (!failure && !cbm_py_namespace_facts_valid(&facts))
+        failure = CBM_PY_NS_FAILURE_INVALID_INPUT;
+    if (failure) {
+        facts = (CBMPyNamespaceFacts){.version = CBM_PY_NAMESPACE_FACTS_VERSION,
+                                      .language = ctx->language,
+                                      .status = CBM_PY_NS_INCOMPLETE,
+                                      .failure = failure};
+    }
+    ctx->result->py_namespace = facts;
+    return facts.status;
+}
+
+CBMPyNamespaceStatus cbm_extract_python_namespace_facts(CBMExtractCtx *ctx) {
+    return extract_python_namespace_facts(ctx, collect_python_namespace_rust);
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+CBMPyNamespaceStatus cbm_extract_python_namespace_facts_c(CBMExtractCtx *ctx) {
+    return extract_python_namespace_facts(ctx, collect_python_namespace_c);
+}
+#endif
 
 // --- ES module imports (JS/TS/TSX) ---
 // import X from "Y"; import {A, B} from "Y"; import * as X from "Y"

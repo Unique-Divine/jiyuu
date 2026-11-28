@@ -1404,6 +1404,7 @@ bool cbm_py_namespace_facts_valid(const CBMPyNamespaceFacts *facts);
 bool cbm_py_namespace_facts_copy(CBMArena *arena, const CBMPyNamespaceFacts *source,
                                  CBMPyNamespaceFacts *out);
 #ifdef CBM_ENABLE_TEST_SEAMS
+CBMPyNamespaceStatus cbm_extract_python_namespace_facts_c(CBMExtractCtx *ctx);
 void cbm_py_namespace_test_capture_fail_after(int successful_allocations);
 void cbm_py_namespace_test_copy_fail_after(int successful_allocations);
 #endif
