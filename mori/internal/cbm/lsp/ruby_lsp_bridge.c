@@ -1,5 +1,6 @@
 #include "ruby_lsp.h"
 #include "lsp_work.h"
+#include "scope.h"
 #include "../../../src/foundation/sanitized.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -83,22 +84,8 @@ void cbm_ruby_lsp_emit(const RubyLSPNative *native, const char *caller, const ch
         cbm_resolvedcall_push(native->calls, native->arena, call);
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-static _Thread_local bool ruby_lsp_use_c;
-
-void cbm_ruby_lsp_test_use_c(bool use_c) {
-    ruby_lsp_use_c = use_c;
-}
-#endif
-
 void cbm_run_ruby_lsp(CBMArena *arena, CBMFileResult *result, const char *source, int source_len,
                       TSNode root) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (ruby_lsp_use_c) {
-        cbm_run_ruby_lsp_c(arena, result, source, source_len, root);
-        return;
-    }
-#endif
     if (!result || !arena || !source || source_len < 0 || ts_node_is_null(root))
         return;
 

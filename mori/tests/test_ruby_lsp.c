@@ -1554,37 +1554,6 @@ typedef struct {
 #define RUBY_CALL(caller, callee, strategy, confidence, site, occurrence) \
     {"test.main." caller, "test.main." callee, "ruby_" strategy, confidence, site, occurrence}
 
-static bool same_ruby_text(const char *left, const char *right) {
-    return left == right || (left && right && strcmp(left, right) == 0);
-}
-
-static int compare_ruby_implementations(const CBMFileResult *rust, const CBMFileResult *c) {
-    ASSERT(rust && c);
-    ASSERT_EQ(rust->lsp_skipped, c->lsp_skipped);
-    ASSERT_EQ(rust->resolved_calls.count, c->resolved_calls.count);
-    for (int i = 0; i < rust->resolved_calls.count; i++) {
-        const CBMResolvedCall *actual = &rust->resolved_calls.items[i];
-        const CBMResolvedCall *want = &c->resolved_calls.items[i];
-        if (!same_ruby_text(actual->caller_qn, want->caller_qn) ||
-            !same_ruby_text(actual->callee_qn, want->callee_qn) ||
-            !same_ruby_text(actual->strategy, want->strategy) ||
-            !same_ruby_text(actual->reason, want->reason) ||
-            !same_ruby_text(actual->callee_sig, want->callee_sig) ||
-            actual->confidence != want->confidence || actual->kind != want->kind ||
-            actual->site_start_byte != want->site_start_byte ||
-            actual->site_end_byte != want->site_end_byte ||
-            actual->source_origin != want->source_origin) {
-            printf("\n  row %d Rust %s -> %s [%s %.2f] %u:%u; C %s -> %s [%s %.2f] %u:%u\n",
-                   i, actual->caller_qn, actual->callee_qn, actual->strategy, actual->confidence,
-                   actual->site_start_byte, actual->site_end_byte, want->caller_qn, want->callee_qn,
-                   want->strategy, want->confidence, want->site_start_byte, want->site_end_byte);
-            ASSERT(false);
-        }
-    }
-    printf(" (%d matching rows) ", rust->resolved_calls.count);
-    PASS();
-}
-
 static int check_expected_ruby_calls(const char *source, const CBMFileResult *result,
                                      const RubyExpectedCall *expected, int count) {
     ASSERT(result);
@@ -1615,15 +1584,10 @@ static int check_expected_ruby_calls(const char *source, const CBMFileResult *re
 }
 
 static int check_ruby_calls(const char *source, const RubyExpectedCall *expected, int count) {
-    CBMFileResult *rust = extract_ruby(source);
-    cbm_ruby_lsp_test_use_c(true);
-    CBMFileResult *c = extract_ruby(source);
-    cbm_ruby_lsp_test_use_c(false);
-    int parity = compare_ruby_implementations(rust, c);
-    cbm_free_result(c);
-    int regression = parity ? parity : check_expected_ruby_calls(source, rust, expected, count);
-    cbm_free_result(rust);
-    return regression;
+    CBMFileResult *result = extract_ruby(source);
+    int status = check_expected_ruby_calls(source, result, expected, count);
+    cbm_free_result(result);
+    return status;
 }
 
 TEST(rubylsp_port_empty_file) {
