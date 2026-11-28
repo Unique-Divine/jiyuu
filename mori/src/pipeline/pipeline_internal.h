@@ -1134,8 +1134,8 @@ int cbm_parse_name_status(const char *output, cbm_changed_file_t *out, int max_o
 /* Parse "start,count" or "start" → (start, count). */
 void cbm_parse_range(const char *s, int *out_start, int *out_count);
 
-bool cbm_is_trackable_file_c_ref(const char *path);
 #if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+bool cbm_is_trackable_file_c_ref(const char *path);
 void cbm_parse_range_c_ref(const char *s, int *out_start, int *out_count);
 int cbm_parse_name_status_c_ref(const char *output, cbm_changed_file_t *out, int max_out);
 int cbm_parse_hunks_c_ref(const char *output, cbm_changed_hunk_t *out, int max_out);
@@ -1386,6 +1386,18 @@ int cbm_pipeline_githistory_compute(const char *repo_path, cbm_githistory_result
 
 /* Apply pre-computed couplings to the graph buffer (main thread only). */
 int cbm_pipeline_githistory_apply(cbm_pipeline_ctx_t *ctx, const cbm_githistory_result_t *result);
+
+int mori_pipeline_githistory_apply(cbm_gbuf_t *gbuf, const char *project,
+                                 const cbm_githistory_result_t *result);
+
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+int cbm_compute_change_coupling_c_ref(const cbm_commit_files_t *commits, int commit_count,
+                                    cbm_change_coupling_t *out, int max_out);
+int cbm_pipeline_githistory_compute_c_ref(const char *repo_path, cbm_githistory_result_t *result);
+int cbm_pipeline_githistory_apply_c_ref(cbm_pipeline_ctx_t *ctx,
+                                       const cbm_githistory_result_t *result);
+int cbm_pipeline_pass_githistory_c_ref(cbm_pipeline_ctx_t *ctx);
+#endif
 
 /* Pre-dump pass: decorator tags enrichment (operates on gbuf), in
  * pipeline/decorator_tags. Returns how many nodes it tagged. */

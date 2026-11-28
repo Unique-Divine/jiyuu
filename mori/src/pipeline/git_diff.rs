@@ -59,7 +59,9 @@ fn path_field(path: &[u8]) -> [u8; PATH_SIZE] {
 fn decimal(value: &[u8]) -> c_int {
     // Input comes from a C string and has no embedded NUL.
     let value = CString::new(value).expect("range has no embedded NUL");
-    unsafe { libc::strtol(value.as_ptr(), ptr::null_mut(), 10) as c_int }
+    unsafe {
+        libc::strtol(ffi_output::c_str(&value), ptr::null_mut(), 10) as c_int
+    }
 }
 
 fn parse_range(range: &[u8]) -> (c_int, c_int) {

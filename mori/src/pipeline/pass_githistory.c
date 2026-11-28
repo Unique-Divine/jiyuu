@@ -32,6 +32,8 @@ enum { GH_RING = 4, GH_RING_MASK = 3, GH_INIT_CAP = 16, GH_MIN_COMMITS = 3, GH_M
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+
 static const char *itoa_log(int val) {
     static CBM_TLS char bufs[GH_RING][CBM_SZ_32];
     static CBM_TLS int idx = 0;
@@ -255,7 +257,7 @@ static void collect_coupling_cb(const char *pair_key, void *val, void *ud) {
     cc->last_co_change = ts ? *ts : 0;
 }
 
-int cbm_compute_change_coupling(const cbm_commit_files_t *commits, int commit_count,
+int cbm_compute_change_coupling_c_ref(const cbm_commit_files_t *commits, int commit_count,
                                 cbm_change_coupling_t *out, int max_out) {
     CBMHashTable *file_counts = cbm_ht_create(CBM_SZ_1K);
     CBMHashTable *pair_counts = cbm_ht_create(CBM_SZ_2K);
@@ -348,7 +350,7 @@ int cbm_compute_change_coupling(const cbm_commit_files_t *commits, int commit_co
 
 /* Compute change couplings without touching the graph buffer.
  * Can run on a separate thread while other passes use the gbuf. */
-int cbm_pipeline_githistory_compute(const char *repo_path, cbm_githistory_result_t *result) {
+int cbm_pipeline_githistory_compute_c_ref(const char *repo_path, cbm_githistory_result_t *result) {
     result->couplings = NULL;
     result->count = 0;
     result->commit_count = 0;
@@ -381,7 +383,8 @@ int cbm_pipeline_githistory_compute(const char *repo_path, cbm_githistory_result
     }
 
     cbm_change_coupling_t *couplings = malloc(MAX_COUPLINGS * sizeof(cbm_change_coupling_t));
-    int coupling_count = cbm_compute_change_coupling(cf, commit_count, couplings, MAX_COUPLINGS);
+    int coupling_count =
+        cbm_compute_change_coupling_c_ref(cf, commit_count, couplings, MAX_COUPLINGS);
 
     /* Per-file temporal aggregation: change_count + last_modified.
      * Single hash-table pass over the same commit set used for coupling so
@@ -444,7 +447,8 @@ int cbm_pipeline_githistory_compute(const char *repo_path, cbm_githistory_result
 }
 
 /* Apply pre-computed couplings to the graph buffer (must be on main thread). */
-int cbm_pipeline_githistory_apply(cbm_pipeline_ctx_t *ctx, const cbm_githistory_result_t *result) {
+int cbm_pipeline_githistory_apply_c_ref(cbm_pipeline_ctx_t *ctx,
+                                       const cbm_githistory_result_t *result) {
     int edge_count = 0;
 
     for (int i = 0; i < result->count; i++) {
@@ -505,15 +509,15 @@ int cbm_pipeline_githistory_apply(cbm_pipeline_ctx_t *ctx, const cbm_githistory_
 
 /* ── Main pass (original serial interface) ───────────────────────── */
 
-int cbm_pipeline_pass_githistory(cbm_pipeline_ctx_t *ctx) {
+int cbm_pipeline_pass_githistory_c_ref(cbm_pipeline_ctx_t *ctx) {
     cbm_log_info("pass.start", "pass", "githistory");
 
     cbm_githistory_result_t result = {0};
-    cbm_pipeline_githistory_compute(ctx->repo_path, &result);
+    cbm_pipeline_githistory_compute_c_ref(ctx->repo_path, &result);
 
     int edge_count = 0;
     if (result.count > 0 || result.file_temporal_count > 0) {
-        edge_count = cbm_pipeline_githistory_apply(ctx, &result);
+        edge_count = cbm_pipeline_githistory_apply_c_ref(ctx, &result);
     }
 
     free(result.couplings);
@@ -523,3 +527,5 @@ int cbm_pipeline_pass_githistory(cbm_pipeline_ctx_t *ctx) {
                  "edges", itoa_log(edge_count));
     return 0;
 }
+
+#endif
