@@ -6652,6 +6652,193 @@ TEST(rustlsp_extra_rustdoc_handles_malformed) {
     PASS();
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
+extern int cbm_rust_rustdoc_ingest_c(CBMTypeRegistry *, CBMArena *, const char *, int,
+                                     const char *);
+
+static int compare_rustdoc(const char *json, int len, const char *prefix,
+                           const CBMTypeRegistry *rust, int count) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry c;
+    cbm_registry_init(&c, &arena);
+    ASSERT_EQ(cbm_rust_rustdoc_ingest_c(&c, &arena, json, len, prefix), count);
+    ASSERT_EQ(c.type_count, rust->type_count);
+    ASSERT_EQ(c.func_count, rust->func_count);
+    for (int i = 0; i < c.type_count; i++) {
+        const CBMRegisteredType *expected = &c.types[i];
+        const CBMRegisteredType *actual = &rust->types[i];
+        ASSERT_STR_EQ(expected->qualified_name, actual->qualified_name);
+        ASSERT_STR_EQ(expected->short_name, actual->short_name);
+        ASSERT_EQ(expected->is_interface, actual->is_interface);
+    }
+    for (int i = 0; i < c.func_count; i++) {
+        const CBMRegisteredFunc *expected = &c.funcs[i];
+        const CBMRegisteredFunc *actual = &rust->funcs[i];
+        ASSERT_STR_EQ(expected->qualified_name, actual->qualified_name);
+        ASSERT_STR_EQ(expected->short_name, actual->short_name);
+        ASSERT_STR_EQ(expected->receiver_type, actual->receiver_type);
+        ASSERT_EQ(expected->min_params, actual->min_params);
+        ASSERT_EQ(expected->flags, actual->flags);
+        ASSERT_NOT_NULL(actual->signature);
+        ASSERT_EQ(expected->signature->kind, actual->signature->kind);
+        ASSERT_NULL(actual->signature->data.func.param_names);
+        ASSERT_NULL(actual->signature->data.func.param_types);
+        ASSERT_NOT_NULL(actual->signature->data.func.return_types);
+        ASSERT_TRUE(cbm_type_equal(expected->signature->data.func.return_types[0],
+                                   actual->signature->data.func.return_types[0]));
+        ASSERT_NULL(actual->signature->data.func.return_types[1]);
+    }
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+#endif
+
+TEST(rustlsp_rustdoc_order_and_duplicate_keys) {
+    const char *json =
+        "{\"index\":{"
+        "\"0:9\":{\"name\":\"Make\",\"inner\":{\"function\":{}}},"
+        "\"0:2\":{\"name\":\"First\",\"name\":\"Ignored\",\"inner\":{}},"
+        "\"0:2\":{\"name\":\"Second\",\"inner\":{}},"
+        "\"0:5\":{\"name\":\"Data\",\"inner\":{}},"
+        "\"0:6\":{\"name\":\"Choice\",\"inner\":{}},"
+        "\"0:3\":{\"name\":\"NoPath\",\"inner\":{}},"
+        "\"0:4\":{\"name\":\"BadInner\",\"inner\":[]}"
+        "},\"paths\":{"
+        "\"0:9\":{\"path\":[17,\"demo\",\"Make\"],\"kind\":\"function\"},"
+        "\"0:2\":{\"path\":[\"First\"],\"kind\":\"trait\",\"kind\":\"enum\"},"
+        "\"0:2\":{\"path\":[\"other\"],\"kind\":\"enum\"},"
+        "\"0:5\":{\"kind\":\"union\"},"
+        "\"0:6\":{\"path\":[\"other\",\"Choice\"],\"kind\":\"enum\"},"
+        "\"0:4\":{\"path\":[\"BadInner\"],\"kind\":\"struct\"}"
+        "}}";
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry reg;
+    cbm_registry_init(&reg, &arena);
+    int count = cbm_rust_rustdoc_ingest(&reg, &arena, json, 0, "demo");
+#ifdef CBM_ENABLE_TEST_SEAMS
+    ASSERT_EQ(0, compare_rustdoc(json, 0, "demo", &reg, count));
+#endif
+    ASSERT_EQ(5, count);
+    ASSERT_EQ(4, reg.type_count);
+    ASSERT_EQ(1, reg.func_count);
+    ASSERT_STR_EQ("demo.Make", reg.funcs[0].qualified_name);
+    ASSERT_STR_EQ("First", reg.types[0].short_name);
+    ASSERT_STR_EQ("Second", reg.types[1].short_name);
+    ASSERT_STR_EQ("demo.First", reg.types[0].qualified_name);
+    ASSERT_STR_EQ("demo.First", reg.types[1].qualified_name);
+    ASSERT_TRUE(reg.types[0].is_interface);
+    ASSERT_NULL(reg.types[2].qualified_name);
+    ASSERT_STR_EQ("demo.other.Choice", reg.types[3].qualified_name);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+TEST(rustlsp_rustdoc_type_shapes_and_bounds) {
+    const char *json =
+        "{\"index\":{"
+        "\"0\":{\"name\":\"read\",\"inner\":{\"function\":{\"decl\":{\"output\":{\"tuple\":["
+        "{\"borrowed_ref\":{\"type\":{\"slice\":{\"primitive\":\"u8\"}}}},"
+        "{\"array\":{\"type\":{\"resolved_path\":{\"name\":\"Word\"}},\"len\":\"2\"}},"
+        "{\"resolved_path\":{\"name\":\"Buf\",\"args\":{\"angle_bracketed\":{\"args\":["
+        "{\"lifetime\":\"'a\"},{\"type\":{\"primitive\":\"i8\"}},"
+        "{\"type\":{\"primitive\":\"u8\"}},{\"type\":{\"primitive\":\"i16\"}},"
+        "{\"type\":{\"primitive\":\"u16\"}},{\"type\":{\"primitive\":\"i32\"}},"
+        "{\"type\":{\"primitive\":\"u32\"}},{\"type\":{\"primitive\":\"i64\"}},"
+        "{\"type\":{\"primitive\":\"u64\"}},{\"type\":{\"primitive\":\"u128\"}}]}}}},"
+        "{\"tuple\":[{\"primitive\":\"bool\"}]},{\"tuple\":[]},"
+        "{\"generic\":\"T\"},{\"slice\":null},{\"primitive\":\"f32\"},{\"primitive\":\"f64\"}"
+        "]}}}}},"
+        "\"1\":{\"name\":\"unit\",\"inner\":{\"function\":{\"decl\":{\"output\":null}}}},"
+        "\"2\":{\"name\":\"skip\",\"inner\":{}}"
+        "},\"paths\":{"
+        "\"0\":{\"path\":[\"demo\",\"read\"],\"kind\":\"function\"},"
+        "\"1\":{\"path\":[\"unit\"],\"kind\":\"function\"},"
+        "\"2\":{\"path\":[],\"kind\":\"function\"}}}";
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry reg;
+    cbm_registry_init(&reg, &arena);
+    int count = cbm_rust_rustdoc_ingest(&reg, &arena, json, (int)strlen(json), NULL);
+#ifdef CBM_ENABLE_TEST_SEAMS
+    ASSERT_EQ(0, compare_rustdoc(json, (int)strlen(json), NULL, &reg, count));
+#endif
+    ASSERT_EQ(2, count);
+    ASSERT_EQ(2, reg.func_count);
+    ASSERT_STR_EQ("demo.read", reg.funcs[0].qualified_name);
+    const CBMType *type = reg.funcs[0].signature->data.func.return_types[0];
+    ASSERT_EQ(CBM_TYPE_TUPLE, type->kind);
+    ASSERT_EQ(8, type->data.tuple.count);
+    const CBMType *const *elements = type->data.tuple.elems;
+    ASSERT_EQ(CBM_TYPE_REFERENCE, elements[0]->kind);
+    ASSERT_EQ(CBM_TYPE_SLICE, elements[1]->kind);
+    ASSERT_EQ(CBM_TYPE_TEMPLATE, elements[2]->kind);
+    ASSERT_EQ(8, elements[2]->data.template_type.arg_count);
+    ASSERT_STR_EQ("u64", elements[2]->data.template_type.template_args[7]->data.builtin.name);
+    ASSERT_STR_EQ("bool", elements[3]->data.builtin.name);
+    ASSERT_STR_EQ("()", elements[4]->data.builtin.name);
+    ASSERT_EQ(CBM_TYPE_UNKNOWN, elements[5]->kind);
+    ASSERT_EQ(CBM_TYPE_UNKNOWN, elements[6]->data.slice.elem->kind);
+    ASSERT_STR_EQ("f32", elements[7]->data.builtin.name);
+    ASSERT_STR_EQ("()", reg.funcs[1].signature->data.func.return_types[0]->data.builtin.name);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+TEST(rustlsp_rustdoc_path_byte_bound) {
+    char part[1018];
+    memset(part, 'a', sizeof(part) - 1);
+    part[sizeof(part) - 1] = '\0';
+    char json[1280];
+    int len = snprintf(json, sizeof(json),
+                       "{\"index\":{\"0\":{\"name\":\"Big\",\"inner\":{}}},"
+                       "\"paths\":{\"0\":{\"path\":[\"crate\",\"%s\",\"skip\"],\"kind\":\"struct\"}}} trailing",
+                       part);
+    ASSERT_GTE(len, 9);
+    ASSERT_LT((size_t)len, sizeof(json));
+    len -= (int)strlen(" trailing");
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry reg;
+    cbm_registry_init(&reg, &arena);
+    int count = cbm_rust_rustdoc_ingest(&reg, &arena, json, len, "crate");
+#ifdef CBM_ENABLE_TEST_SEAMS
+    ASSERT_EQ(0, compare_rustdoc(json, len, "crate", &reg, count));
+#endif
+    ASSERT_EQ(1, count);
+    ASSERT_EQ(1, reg.type_count);
+    const char *qn = reg.types[0].qualified_name;
+    ASSERT_NOT_NULL(qn);
+    ASSERT_EQ(1023, strlen(qn));
+    ASSERT_MEM_EQ("crate.", qn, 6);
+    ASSERT_STR_EQ(part, qn + 6);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+TEST(rustlsp_rustdoc_empty_and_invalid_inputs) {
+    const char *inputs[] = {
+        "", "null", "[]", "{", "{}", "{\"index\":[],\"paths\":{}}",
+        "{\"index\":{\"0\":{\"name\":\"x\",\"inner\":{}}},\"paths\":null}",
+    };
+    for (size_t i = 0; i < sizeof(inputs) / sizeof(inputs[0]); i++) {
+        CBMArena arena;
+        cbm_arena_init(&arena);
+        CBMTypeRegistry reg;
+        cbm_registry_init(&reg, &arena);
+        int count = cbm_rust_rustdoc_ingest(&reg, &arena, inputs[i], -1, "");
+#ifdef CBM_ENABLE_TEST_SEAMS
+        ASSERT_EQ(0, compare_rustdoc(inputs[i], -1, "", &reg, count));
+#endif
+        ASSERT_EQ(0, count);
+        ASSERT_EQ(0, reg.type_count);
+        ASSERT_EQ(0, reg.func_count);
+        cbm_arena_destroy(&arena);
+    }
+    PASS();
+}
+
 /* ── C: real-world idiom corpus (compressed) ──────────────── */
 /*
  * RUST_LSP_FOLLOWUP §C asks for a real-corpus harness. The shell
@@ -7604,6 +7791,10 @@ void suite_rust_lsp(void) {
     RUN_TEST(rustlsp_extra_rustdoc_ingest_basic_function);
     RUN_TEST(rustlsp_extra_rustdoc_ingest_struct_and_trait);
     RUN_TEST(rustlsp_extra_rustdoc_handles_malformed);
+    RUN_TEST(rustlsp_rustdoc_order_and_duplicate_keys);
+    RUN_TEST(rustlsp_rustdoc_type_shapes_and_bounds);
+    RUN_TEST(rustlsp_rustdoc_path_byte_bound);
+    RUN_TEST(rustlsp_rustdoc_empty_and_invalid_inputs);
 
     /* PARTIAL: registry hash, GAT, HRTB, Cargo.toml, Chalk-lite, HM */
     RUN_TEST(rustlsp_partial_registry_hash_lookup_correctness);
