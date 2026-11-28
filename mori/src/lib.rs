@@ -129,6 +129,9 @@ mod similarity;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "mcp/snippet_window/mod.rs"]
 mod snippet_window;
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/spawn_patterns.rs"]
+mod spawn_patterns;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/swift_owner_index.rs"]
 mod swift_owner_index;

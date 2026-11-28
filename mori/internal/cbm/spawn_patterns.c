@@ -6,6 +6,8 @@
  * `Runtime.getRuntime().exec`, a constructor as its class name.
  */
 #include "spawn_patterns.h"
+
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 #include "foundation/compat.h"
 #include "foundation/constants.h"
 #include "foundation/hash_table.h"
@@ -430,14 +432,14 @@ static CBM_TLS spawn_file_t spawn_file;
 static const char spawn_module_yes[] = "y";
 static const char spawn_module_no[] = "n";
 
-void cbm_spawn_file_end(void) {
+void cbm_spawn_file_end_c_ref(void) {
     cbm_ht_free(spawn_file.first_row);
     cbm_ht_free(spawn_file.modules);
     spawn_file = (spawn_file_t){0};
 }
 
-void cbm_spawn_file_begin(const CBMImport *imports, int count) {
-    cbm_spawn_file_end();
+void cbm_spawn_file_begin_c_ref(const CBMImport *imports, int count) {
+    cbm_spawn_file_end_c_ref();
     spawn_file.imports = imports;
     spawn_file.count = count;
 }
@@ -570,7 +572,7 @@ static bool spawn_entry_matches(const cbm_spawn_api_t *e, const char *callee, co
     }
 }
 
-const cbm_spawn_api_t *cbm_spawn_match(CBMLanguage lang, const char *callee,
+const cbm_spawn_api_t *cbm_spawn_match_c_ref(CBMLanguage lang, const char *callee,
                                        const CBMImport *imports, int count) {
     const cbm_spawn_api_t *table = spawn_table(lang);
     if (!table || !callee || !callee[0]) {
@@ -814,7 +816,7 @@ static void spawn_program_word(const char *literal, char *buf, size_t n) {
     buf[len] = '\0';
 }
 
-void cbm_spawn_program(const cbm_spawn_api_t *api, CBMLanguage lang, const CBMCall *call, char *buf,
+void cbm_spawn_program_c_ref(const cbm_spawn_api_t *api, CBMLanguage lang, const CBMCall *call, char *buf,
                        size_t n) {
     char literal[CBM_SZ_256];
     bool found = false;
@@ -832,3 +834,5 @@ void cbm_spawn_program(const cbm_spawn_api_t *api, CBMLanguage lang, const CBMCa
     }
     spawn_program_word(literal, buf, n);
 }
+
+#endif /* CBM_ENABLE_TEST_SEAMS */
