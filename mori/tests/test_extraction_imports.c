@@ -285,6 +285,63 @@ TEST(es_import_wide_root_rows) {
     PASS();
 }
 
+static bool java_import_rows(const char *source, const CBMImport *expected, int count) {
+    const char *file = "Imports.java";
+    CBMFileResult *rust = do_extract(source, CBM_LANG_JAVA, file);
+    bool matches = true;
+#ifdef CBM_ENABLE_TEST_SEAMS
+    cbm_test_use_c_java_imports(true);
+    CBMFileResult *c = do_extract(source, CBM_LANG_JAVA, file);
+    cbm_test_use_c_java_imports(false);
+    matches = c && check_import_rows(file, "C", rust, c->imports.items, c->imports.count);
+    cbm_free_result(c);
+#endif
+    matches = check_import_rows(file, "fixture", rust, expected, count) && matches;
+    cbm_free_result(rust);
+    return matches;
+}
+
+TEST(java_import_declaration_rows) {
+    static const CBMImport expected[] = {
+        {.module_path = "java.util.List", .local_name = "List"},
+        {.module_path = "java.util.Collections.emptyList", .local_name = "emptyList"},
+        {.module_path = "java.io", .local_name = "io"},
+        {.module_path = "java.lang.Math", .local_name = "Math"},
+        {.module_path = "java.util.List", .local_name = "List"},
+        {.module_path = "demo.映像", .local_name = "映像"},
+        {.module_path = "Marker", .local_name = "Marker"},
+    };
+    ASSERT_TRUE(java_import_rows("// 中文\r\npackage demo;\r\n"
+                                 "import java.util.List;\r\n"
+                                 "import static java.util.Collections.emptyList;\r\n"
+                                 "import java.io.*;\r\n"
+                                 "import static java.lang.Math.*;\r\n"
+                                 "import java.util.List;\r\n"
+                                 "import demo.映像;\r\n"
+                                 "import Marker;\r\n"
+                                 "class Imports {}\r\n",
+                                 expected, (int)(sizeof(expected) / sizeof(expected[0]))));
+    PASS();
+}
+
+TEST(java_import_empty_rows) {
+    ASSERT_TRUE(java_import_rows("", NULL, 0));
+    PASS();
+}
+
+TEST(java_import_long_path_rows) {
+    char name[701];
+    memset(name, 'A', sizeof(name) - 1);
+    name[sizeof(name) - 1] = '\0';
+    char path[sizeof(name) + sizeof("demo.")];
+    snprintf(path, sizeof(path), "demo.%s", name);
+    char source[sizeof(path) + sizeof("import ;")];
+    snprintf(source, sizeof(source), "import %s;", path);
+    const CBMImport expected = {.module_path = path, .local_name = name};
+    ASSERT_TRUE(java_import_rows(source, &expected, 1));
+    PASS();
+}
+
 /*
  * Table-driven case struct.
  * expected[] is a NULL-terminated list of substrings that MUST each appear in
@@ -1616,6 +1673,9 @@ SUITE(extraction_imports) {
     /* Extraction-level spot-checks for languages with graph-level zero-edges */
     RUN_TEST(rust_import_table);         /* extraction likely GREEN; graph edges RED downstream */
     RUN_TEST(java_import_table);         /* extraction likely GREEN; graph edges RED downstream */
+    RUN_TEST(java_import_declaration_rows);
+    RUN_TEST(java_import_empty_rows);
+    RUN_TEST(java_import_long_path_rows);
     RUN_TEST(kotlin_import_table);       /* extraction likely GREEN; graph edges RED downstream */
     RUN_TEST(csharp_import_table);       /* extraction likely GREEN; graph edges RED downstream */
     RUN_TEST(php_import_table);          /* use-forms likely RED at extraction; require forms TBD */
