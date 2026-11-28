@@ -1347,7 +1347,7 @@ static void ruby_lsp_init(RubyLSPContext *ctx, CBMArena *arena, const char *sour
 
 /* ── entry: cbm_run_ruby_lsp ────────────────────────────────────── */
 
-void cbm_run_ruby_lsp(CBMArena *arena, CBMFileResult *result, const char *source, int source_len,
+void cbm_run_ruby_lsp_c(CBMArena *arena, CBMFileResult *result, const char *source, int source_len,
                       TSNode root) {
     if (!result || !arena || ts_node_is_null(root))
         return;

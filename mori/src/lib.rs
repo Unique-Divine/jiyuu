@@ -355,6 +355,10 @@ mod php_resolver;
 mod ruby_lookup;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/ruby_lsp.rs"]
+mod ruby_lsp;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/node_helpers.rs"]
 mod node_helpers;
 

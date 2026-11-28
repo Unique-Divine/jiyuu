@@ -103,6 +103,12 @@ const CBMType *ruby_eval_expr_type(RubyLSPContext *ctx, TSNode node);
 void cbm_run_ruby_lsp(CBMArena *arena, CBMFileResult *result, const char *source, int source_len,
                       TSNode root);
 
+#ifdef CBM_ENABLE_TEST_SEAMS
+void cbm_run_ruby_lsp_c(CBMArena *arena, CBMFileResult *result, const char *source, int source_len,
+                        TSNode root);
+void cbm_ruby_lsp_test_use_c(bool use_c);
+#endif
+
 /* Register Ruby core stdlib types/methods + a curated Rails surface
  * (ActiveRecord/ActiveSupport/ActionController) into a registry. */
 void cbm_ruby_stdlib_register(CBMTypeRegistry *reg, CBMArena *arena);

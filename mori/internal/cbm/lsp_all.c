@@ -14,7 +14,10 @@
 #include "lsp/generated/php_stdlib_data.c"
 #include "lsp/perl_lsp.c"
 #include "lsp/generated/perl_stdlib_data.c"
+#ifdef CBM_ENABLE_TEST_SEAMS
 #include "lsp/ruby_lsp.c"
+#endif
+#include "lsp/ruby_lsp_bridge.c"
 #include "lsp/generated/ruby_stdlib_data.c"
 #include "lsp/generated/python_stdlib_data.c"
 #include "lsp/py_lsp.c"
