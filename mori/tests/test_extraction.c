@@ -6,6 +6,7 @@
  * verifying definitions, calls, and imports are correctly extracted.
  */
 #include "test_framework.h"
+#include "spawn_patterns.h"
 #include "cbm.h"
 #include "doclink.h"
 #include "foundation/mem_core.h"
@@ -16344,7 +16345,138 @@ TEST(extraction_tree_sitter_slab_malloc_aborts_on_failure) {
 }
 #endif
 
+TEST(spawn_patterns_extracted_calls) {
+    static const struct {
+        CBMLanguage lang;
+        const char *name;
+        const char *content;
+    } fixtures[] = {
+        {CBM_LANG_PYTHON, "tools.py",
+         "import subprocess as sp\n"
+         "def build(tool):\n"
+         "    sp.run(tool)\n"
+         "    sp.check_output([\"make\", \"all\"])\n"},
+        {CBM_LANG_C, "clean.c", "int clean(void) { return system(\"rm -rf build\"); }\n"},
+        {CBM_LANG_GO, "deploy.go", "package main\nimport \"os/exec\"\n"
+         "func deploy() { exec.Command(\"kubectl\", \"apply\").Run() }\n"},
+        {CBM_LANG_JAVASCRIPT, "launch.js", "const { spawn } = require(\"child_process\");\n"
+         "function start() { spawn(\"node\", [\"server.js\"]); }\n"},
+        {CBM_LANG_PYTHON, "empty.py", ""},
+    };
+    static const struct {
+        const char *name;
+        const char *program;
+    } expected[] = {
+        {"subprocess.run", CBM_SPAWN_DYNAMIC},
+        {"subprocess.check_output", "make"},
+        {"system", "rm"},
+        {"os/exec.Command", "kubectl"},
+        {"spawn", "node"},
+    };
+    const size_t file_count = sizeof(fixtures) / sizeof(fixtures[0]);
+    const size_t expected_count = sizeof(expected) / sizeof(expected[0]);
+    size_t spawn_count = 0;
+    int call_count = 0;
+    for (size_t i = 0; i < file_count; i++) {
+        CBMLanguage lang = fixtures[i].lang;
+        CBMFileResult *result = cbm_extract_file(fixtures[i].content, (int)strlen(fixtures[i].content),
+                                                lang, "spawn_parity", fixtures[i].name, 0, NULL, NULL);
+        ASSERT_NOT_NULL(result);
+        const CBMImportArray *imports = &result->imports;
+        cbm_spawn_file_begin(imports->items, imports->count);
+        for (int j = 0; j < result->calls.count; j++) {
+            const CBMCall *call = &result->calls.items[j];
+            const cbm_spawn_api_t *api =
+                cbm_spawn_match(lang, call->callee_name, imports->items, imports->count);
+            call_count++;
+            if (api) {
+                char actual[CBM_SPAWN_PROGRAM_MAX];
+                cbm_spawn_program(api, lang, call, actual, sizeof(actual));
+                ASSERT_TRUE(spawn_count < expected_count);
+                ASSERT_STR_EQ(api->api, expected[spawn_count].name);
+                ASSERT_STR_EQ(actual, expected[spawn_count].program);
+                spawn_count++;
+            }
+        }
+        cbm_spawn_file_end();
+        cbm_free_result(result);
+    }
+    ASSERT_EQ(spawn_count, expected_count);
+    ASSERT_EQ(call_count, 6);
+    PASS();
+}
+
+TEST(spawn_patterns_boundaries) {
+    const CBMImport imports[] = {
+        {.local_name = "sp"},
+        {.local_name = "sp", .module_path = "subprocess"},
+        {.local_name = "sp", .module_path = "not_subprocess"},
+        {.local_name = "typed", .module_path = "System.Process.Typed"},
+    };
+    struct {
+        CBMLanguage lang;
+        const char *callee;
+        const char *api;
+        const char *module;
+    } matches[] = {
+        {CBM_LANG_PYTHON, NULL, NULL, NULL},
+        {CBM_LANG_PYTHON, "", NULL, NULL},
+        {CBM_LANG_PYTHON, "sp.run", "subprocess.run", NULL},
+        {CBM_LANG_PYTHON, ".sp.run", NULL, NULL},
+        {CBM_LANG_HASKELL, "runProcess", "runProcess", "System.Process"},
+        {CBM_LANG_HTML, "system", NULL, NULL},
+    };
+    const int import_count = (int)(sizeof(imports) / sizeof(imports[0]));
+    const size_t match_count = sizeof(matches) / sizeof(matches[0]);
+    cbm_spawn_file_begin(imports, import_count);
+    for (size_t i = 0; i < match_count; i++) {
+        const cbm_spawn_api_t *rust =
+            cbm_spawn_match(matches[i].lang, matches[i].callee, imports, import_count);
+
+        if (matches[i].api) {
+            ASSERT_NOT_NULL(rust);
+            ASSERT_STR_EQ(rust->api, matches[i].api);
+            if (matches[i].module) {
+                ASSERT_STR_EQ(rust->module, matches[i].module);
+            }
+        } else {
+            ASSERT_NULL(rust);
+        }
+    }
+    cbm_spawn_file_end();
+
+    const cbm_spawn_api_t *rust = cbm_spawn_match(CBM_LANG_C, "CreateProcessW", NULL, 0);
+
+    ASSERT_NOT_NULL(rust);
+
+    char command[CBM_SPAWN_PROGRAM_MAX + 3] = {0};
+    char name[CBM_SPAWN_PROGRAM_MAX] = {0};
+    memset(name, 'x', sizeof(name) - 1);
+    snprintf(command, sizeof(command), "\"%s\"", name);
+    CBMCallArg args[] = {{.expr = "NULL", .index = 0}, {.expr = command, .index = 1}};
+    const CBMCall call = {.callee_name = "CreateProcessW", .args = args, .arg_count = 2};
+    char actual[CBM_SPAWN_PROGRAM_MAX];
+    cbm_spawn_program(rust, CBM_LANG_C, &call, actual, sizeof(actual));
+
+
+    ASSERT_STR_EQ(actual, name);
+    command[CBM_SPAWN_PROGRAM_MAX] = 'x';
+    command[CBM_SPAWN_PROGRAM_MAX + 1] = '"';
+    cbm_spawn_program(rust, CBM_LANG_C, &call, actual, sizeof(actual));
+
+
+    ASSERT_STR_EQ(actual, CBM_SPAWN_DYNAMIC);
+    cbm_spawn_program(rust, CBM_LANG_C, &call, actual, 4);
+
+
+    ASSERT_STR_EQ(actual, "<dy");
+
+    PASS();
+}
+
 SUITE(extraction) {
+    RUN_TEST(spawn_patterns_extracted_calls);
+    RUN_TEST(spawn_patterns_boundaries);
 #ifdef _WIN32
     RUN_TEST(extraction_marker_round_trips_non_ascii_environment_path);
 #endif
