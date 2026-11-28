@@ -2751,7 +2751,14 @@ static void parse_php_imports(CBMExtractCtx *ctx) {
 // generic path-field extractor wrongly returns the alias `F`, so we instead
 // take the LAST qualified_name/identifier (the real namespace/type), and use
 // the `name` field as local_name when present.
-static void parse_csharp_imports(CBMExtractCtx *ctx) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+static CBM_TLS bool use_c_csharp_imports;
+
+void cbm_test_use_c_csharp_imports(bool enabled) {
+    use_c_csharp_imports = enabled;
+}
+
+static void parse_c_csharp_imports(CBMExtractCtx *ctx) {
     CBMArena *a = ctx->arena;
     TSTreeCursor cursor = ts_tree_cursor_new(ctx->root);
     if (!ts_tree_cursor_goto_first_child(&cursor)) {
@@ -2794,6 +2801,23 @@ static void parse_csharp_imports(CBMExtractCtx *ctx) {
         cbm_imports_push(&ctx->result->imports, a, imp);
     } while (ts_tree_cursor_goto_next_sibling(&cursor));
     ts_tree_cursor_delete(&cursor);
+}
+#endif
+
+extern void mori_csharp_extract_imports(TSNode root, const char *source, size_t source_len,
+                                       void *context, native_import_emit_t emit);
+
+static void parse_csharp_imports(CBMExtractCtx *ctx) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (use_c_csharp_imports) {
+        parse_c_csharp_imports(ctx);
+        return;
+    }
+#endif
+    if (ctx->source_len >= 0) {
+        mori_csharp_extract_imports(ctx->root, ctx->source, (size_t)ctx->source_len, ctx,
+                                    emit_native_import);
+    }
 }
 
 // --- Generic spec-driven imports ---
