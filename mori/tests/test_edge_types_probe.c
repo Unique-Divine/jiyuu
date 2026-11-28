@@ -1326,14 +1326,6 @@ TEST(graphql_operation_identity_parser_issue598) {
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         bool named = cbm_service_pattern_graphql_operation(cases[i].doc, &type, name, sizeof(name));
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-        const char *c_type = NULL;
-        char c_name[sizeof(name)];
-        ASSERT_EQ(named, cbm_service_pattern_graphql_operation_c_ref(
-                             cases[i].doc, &c_type, c_name, sizeof(c_name)));
-        ASSERT_STR_EQ(type, c_type);
-        ASSERT_STR_EQ(name, c_name);
-#endif
         if ((int)named != cases[i].named || strcmp(type, cases[i].type) != 0 ||
             strcmp(name, cases[i].name) != 0) {
             fprintf(stderr, "  [ET-GQL] case %zu '%s' -> named=%d type=%s name=%s\n", i,
@@ -1441,12 +1433,6 @@ TEST(graphql_selection_signature_parser) {
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         bool ok = cbm_service_pattern_graphql_signature(cases[i].doc, cases[i].require_keyword != 0,
                                                         sig, sizeof(sig));
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-        char c_sig[sizeof(sig)];
-        ASSERT_EQ(ok, cbm_service_pattern_graphql_signature_c_ref(
-                          cases[i].doc, cases[i].require_keyword != 0, c_sig, sizeof(c_sig)));
-        ASSERT_STR_EQ(sig, c_sig);
-#endif
         if ((int)ok != cases[i].ok || (ok && strcmp(sig, cases[i].sig) != 0)) {
             fprintf(stderr, "  [ET-GQL] sig case %zu -> ok=%d sig='%s' want='%s'\n", i, (int)ok,
                     sig, cases[i].sig);
@@ -4868,12 +4854,7 @@ TEST(routes_express_get_survives_xlang_guard_parallel) {
  * ══════════════════════════════════════════════════════════════════ */
 
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static bool service_text_equals(const char *rust, const char *c) {
-    return rust && c ? strcmp(rust, c) == 0 : rust == c;
-}
-
-TEST(service_pattern_classification_parity) {
+TEST(service_pattern_classification) {
     static const struct {
         const char *qn;
         const char *name;
@@ -4894,28 +4875,19 @@ TEST(service_pattern_classification_parity) {
     };
     const size_t count = sizeof(cases) / sizeof(cases[0]);
     cbm_service_pattern_cache_begin();
-    cbm_service_pattern_cache_begin_c_ref();
     for (size_t i = 0; i < count; i++) {
         const char *qn = cases[i].qn;
         const char *name = cases[i].name;
         const char *project = cases[i].project;
-        ASSERT_EQ(cbm_service_pattern_match(qn), cbm_service_pattern_match_c_ref(qn));
-        ASSERT_EQ(cbm_service_pattern_match(qn), cbm_service_pattern_match_c_ref(qn));
-        ASSERT_EQ(cbm_service_pattern_match_named(qn, name),
-                  cbm_service_pattern_match_named_c_ref(qn, name));
-        ASSERT_EQ(cbm_service_pattern_match_in_project(qn, name, project),
-                  cbm_service_pattern_match_in_project_c_ref(qn, name, project));
         ASSERT_EQ(cbm_service_pattern_match_in_project(qn, name, project), cases[i].kind);
-        ASSERT_TRUE(service_text_equals(cbm_service_pattern_broker(qn),
-                                         cbm_service_pattern_broker_c_ref(qn)));
+        ASSERT_EQ(cbm_service_pattern_match_in_project(qn, name, project), cases[i].kind);
     }
-    cbm_service_pattern_cache_end_c_ref();
+    ASSERT_STR_EQ(cbm_service_pattern_broker("proj.KafkaProducer.send"), "kafka");
     cbm_service_pattern_cache_end();
-    printf("service_patterns C/Rust parity: %zu qualified-name cases\n", count);
     PASS();
 }
 
-TEST(service_pattern_route_and_mux_parity) {
+TEST(service_pattern_route_and_mux) {
     static const struct {
         const char *callee;
         const char *literal;
@@ -4944,92 +4916,77 @@ TEST(service_pattern_route_and_mux_parity) {
     for (size_t i = 0; i < count; i++) {
         const char *callee = cases[i].callee;
         const char *literal = cases[i].literal;
-        const bool route = cbm_service_pattern_is_http_route_literal(literal, callee);
-        ASSERT_EQ(route, cbm_service_pattern_is_http_route_literal_c_ref(literal, callee));
-        ASSERT_EQ(route, cases[i].route);
-        ASSERT_EQ(cbm_service_pattern_is_comment_text(literal),
-                  cbm_service_pattern_is_comment_text_c_ref(literal));
-        ASSERT_EQ(cbm_service_pattern_is_client_navigation(true, callee),
-                  cbm_service_pattern_is_client_navigation_c_ref(true, callee));
-        ASSERT_EQ(cbm_service_pattern_is_global_fetch(callee),
-                  cbm_service_pattern_is_global_fetch_c_ref(callee));
-        ASSERT_TRUE(service_text_equals(cbm_service_pattern_http_method(callee),
-                                         cbm_service_pattern_http_method_c_ref(callee)));
-        ASSERT_TRUE(service_text_equals(cbm_service_pattern_route_method(callee),
-                                         cbm_service_pattern_route_method_c_ref(callee)));
-        char actual[8], expected[8];
-        ASSERT_TRUE(cbm_service_pattern_mux_split(literal, actual, sizeof(actual)) ==
-                    cbm_service_pattern_mux_split_c_ref(literal, expected, sizeof(expected)));
-        ASSERT_STR_EQ(actual, expected);
-        ASSERT_TRUE(cbm_service_pattern_mux_route_path(callee, literal) ==
-                    cbm_service_pattern_mux_route_path_c_ref(callee, literal));
+        ASSERT_EQ(cbm_service_pattern_is_http_route_literal(literal, callee), cases[i].route);
     }
-    char actual[3], expected[3];
-    const char *mux = "GET /v1/item";
-    ASSERT_NULL(cbm_service_pattern_mux_split(mux, actual, sizeof(actual)));
-    ASSERT_NULL(cbm_service_pattern_mux_split_c_ref(mux, expected, sizeof(expected)));
-    ASSERT_STR_EQ(actual, expected);
+    ASSERT_TRUE(cbm_service_pattern_is_client_navigation(true, "this.$router.push"));
+    ASSERT_TRUE(cbm_service_pattern_is_client_navigation(true, "this.history.replace"));
+    ASSERT_TRUE(cbm_service_pattern_is_client_navigation(true, "window.location.assign"));
+    ASSERT_FALSE(cbm_service_pattern_is_client_navigation(false, "this.$router.push"));
+    ASSERT_TRUE(cbm_service_pattern_is_global_fetch("fetch"));
+    ASSERT_FALSE(cbm_service_pattern_is_global_fetch("client.fetch"));
+    ASSERT_TRUE(cbm_service_pattern_is_comment_text("// a comment"));
+    ASSERT_TRUE(cbm_service_pattern_is_comment_text("/* comment */"));
+    ASSERT_FALSE(cbm_service_pattern_is_comment_text("/*"));
+    ASSERT_STR_EQ(cbm_service_pattern_http_method("requests.get"), "GET");
+    ASSERT_NULL(cbm_service_pattern_http_method("HttpClient.SendAsync"));
+    ASSERT_STR_EQ(cbm_service_pattern_route_method("router::get"), "GET");
+
+    const char *pattern = "GET example.net/v1/item";
+    char method[8];
+    ASSERT_TRUE(cbm_service_pattern_mux_split(pattern, method, sizeof(method)) == strchr(pattern, '/'));
+    ASSERT_STR_EQ(method, "GET");
+    ASSERT_TRUE(cbm_service_pattern_mux_route_path("mux.HandleFunc", pattern) == strchr(pattern, '/'));
+    ASSERT_NULL(cbm_service_pattern_mux_route_path("mux.Handle", "https://example.net/v1/item"));
+    ASSERT_NULL(cbm_service_pattern_mux_split("/v1/item", method, sizeof(method)));
+    char small[3];
+    ASSERT_NULL(cbm_service_pattern_mux_split("GET /v1/item", small, sizeof(small)));
+    ASSERT_STR_EQ(small, "");
 
     char route[1025];
     memset(route, 'x', sizeof(route));
     route[0] = '/';
     route[1023] = '\0';
     ASSERT_TRUE(cbm_service_pattern_is_http_route_literal(route, NULL));
-    ASSERT_TRUE(cbm_service_pattern_is_http_route_literal_c_ref(route, NULL));
     route[1023] = 'x';
     route[1024] = '\0';
     ASSERT_FALSE(cbm_service_pattern_is_http_route_literal(route, NULL));
-    ASSERT_FALSE(cbm_service_pattern_is_http_route_literal_c_ref(route, NULL));
 
-    printf("service_patterns C/Rust parity: %zu route cases, 3 buffer bounds\n", count);
     PASS();
 }
 
-TEST(service_pattern_graphql_signature_abi_parity) {
+
+TEST(service_pattern_graphql_signature_abi) {
     const char *doc = "query Q { viewer { id id } } mutation M { add { id } }";
-    bool actual_short = true, expected_short = true;
-    char *actual = cbm_service_pattern_graphql_signature_alloc(doc, true, &actual_short);
-    char *expected = cbm_service_pattern_graphql_signature_alloc_c_ref(doc, true, &expected_short);
-    ASSERT_NOT_NULL(actual);
-    ASSERT_NOT_NULL(expected);
-    ASSERT_STR_EQ(actual, expected);
-    ASSERT_EQ(actual_short, expected_short);
-    ASSERT_FALSE(actual_short);
+    bool shorthand = true;
+    char *signature = cbm_service_pattern_graphql_signature_alloc(doc, true, &shorthand);
+    ASSERT_NOT_NULL(signature);
+    ASSERT_STR_EQ(signature, "query|Q|viewer,viewer.id\nmutation|M|add,add.id");
+    ASSERT_FALSE(shorthand);
 
-    const char *kind = NULL, *c_kind = NULL;
-    char name[3], c_name[3];
-    ASSERT_TRUE(cbm_service_pattern_graphql_sig_parts(actual, &kind, name, sizeof(name)) ==
-                cbm_service_pattern_graphql_sig_parts_c_ref(actual, &c_kind, c_name, sizeof(c_name)));
-    ASSERT_STR_EQ(kind, c_kind);
-    ASSERT_STR_EQ(name, c_name);
-    ASSERT_TRUE(cbm_service_pattern_graphql_sig_next(actual) ==
-                cbm_service_pattern_graphql_sig_next_c_ref(actual));
-    ASSERT_EQ(cbm_service_pattern_graphql_sig_has_paths(actual),
-              cbm_service_pattern_graphql_sig_has_paths_c_ref(actual));
+    const char *kind = NULL;
+    char name[3];
+    ASSERT_TRUE(cbm_service_pattern_graphql_sig_parts(signature, &kind, name, sizeof(name)) ==
+                signature + 8);
+    ASSERT_STR_EQ(kind, "query");
+    ASSERT_STR_EQ(name, "Q");
+    ASSERT_STR_EQ(cbm_service_pattern_graphql_sig_next(signature), "mutation|M|add,add.id");
+    ASSERT_TRUE(cbm_service_pattern_graphql_sig_has_paths(signature));
 
-    char *selected = cbm_service_pattern_graphql_sig_select(actual, "M");
-    char *c_selected = cbm_service_pattern_graphql_sig_select_c_ref(actual, "M");
+    char *selected = cbm_service_pattern_graphql_sig_select(signature, "M");
     ASSERT_STR_EQ(selected, "mutation|M|add,add.id");
-    ASSERT_STR_EQ(selected, c_selected);
-    free(c_selected);
     free(selected);
-    free(expected);
-    free(actual);
+    free(signature);
 
     static const char nested[] = "${foo({pattern: /[}]/, a: `${bar}`})}tail";
-    const char *tail = cbm_service_pattern_js_interpolation_end(nested);
-    ASSERT_TRUE(tail == cbm_service_pattern_js_interpolation_end_c_ref(nested));
-    ASSERT_STR_EQ(tail, "tail");
+    ASSERT_STR_EQ(cbm_service_pattern_js_interpolation_end(nested), "tail");
     PASS();
 }
-#endif
+
 
 SUITE(edge_types_probe) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    RUN_TEST(service_pattern_classification_parity);
-    RUN_TEST(service_pattern_route_and_mux_parity);
-    RUN_TEST(service_pattern_graphql_signature_abi_parity);
-#endif
+    RUN_TEST(service_pattern_classification);
+    RUN_TEST(service_pattern_route_and_mux);
+    RUN_TEST(service_pattern_graphql_signature_abi);
     /* HANDLES — route→handler across web frameworks */
     RUN_TEST(calls_jsx_component_via_tsconfig_alias_parallel_issue1085);
     RUN_TEST(graphql_route_keyed_by_operation_name_issue598);

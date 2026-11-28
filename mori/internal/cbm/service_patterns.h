@@ -168,35 +168,4 @@ char *cbm_service_pattern_graphql_sig_select(const char *sig, const char *operat
 const char *cbm_service_pattern_graphql_sig_parts(const char *sig, const char **op_type,
                                                   char *name_buf, size_t name_sz);
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-const char *cbm_service_pattern_broker_c_ref(const char *resolved_qn);
-void cbm_service_pattern_cache_begin_c_ref(void);
-void cbm_service_pattern_cache_end_c_ref(void);
-bool cbm_service_pattern_graphql_operation_c_ref(const char *doc, const char **op_type, char *name_buf,
-                                           size_t name_sz);
-bool cbm_service_pattern_graphql_sig_has_paths_c_ref(const char *sig);
-const char *cbm_service_pattern_graphql_sig_next_c_ref(const char *record);
-const char *cbm_service_pattern_graphql_sig_parts_c_ref(const char *sig, const char **op_type,
-                                                  char *name_buf, size_t name_sz);
-char *cbm_service_pattern_graphql_sig_select_c_ref(const char *sig, const char *operation);
-bool cbm_service_pattern_graphql_signature_c_ref(const char *doc, bool require_keyword, char *out,
-                                           size_t out_sz);
-char *cbm_service_pattern_graphql_signature_alloc_c_ref(const char *doc, bool require_keyword,
-                                                  bool *shorthand);
-const char *cbm_service_pattern_http_method_c_ref(const char *callee_name);
-bool cbm_service_pattern_is_client_navigation_c_ref(bool js_family, const char *callee_name);
-bool cbm_service_pattern_is_comment_text_c_ref(const char *text);
-bool cbm_service_pattern_is_global_fetch_c_ref(const char *callee_name);
-bool cbm_service_pattern_is_http_route_literal_c_ref(const char *literal, const char *callee_name);
-const char *cbm_service_pattern_js_interpolation_end_c_ref(const char *p);
-cbm_svc_kind_t cbm_service_pattern_match_c_ref(const char *resolved_qn);
-cbm_svc_kind_t cbm_service_pattern_match_in_project_c_ref(const char *resolved_qn, const char *name,
-                                                    const char *project_name);
-cbm_svc_kind_t cbm_service_pattern_match_named_c_ref(const char *resolved_qn, const char *name);
-const char *cbm_service_pattern_mux_route_path_c_ref(const char *callee_name, const char *pattern);
-const char *cbm_service_pattern_mux_split_c_ref(const char *pattern, char *method, size_t method_sz);
-const char *cbm_service_pattern_route_method_c_ref(const char *callee_name);
-void cbm_service_patterns_init_c_ref(void);
-#endif
-
 #endif /* CBM_SERVICE_PATTERNS_H */

@@ -1,8 +1,6 @@
 //! Byte-span facts for GraphQL operations, including embedded templates.
 
 use std::collections::HashSet;
-#[cfg(feature = "graphql-callbacks")]
-use std::ffi::{CStr, c_char, c_void};
 use std::ops::Range;
 
 pub(super) type Span = Range<usize>;
@@ -618,37 +616,6 @@ pub(super) fn signature(
         }
     }
     (!output.is_empty()).then_some(output)
-}
-
-#[cfg(feature = "graphql-callbacks")]
-type SignatureSink = unsafe extern "C" fn(*mut c_void, *const u8, usize) -> bool;
-
-#[cfg(feature = "graphql-callbacks")]
-/// Encode a NUL-terminated GraphQL document and copy it via a synchronous C sink.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_graphql_encode_document(
-    source: *const c_char,
-    require_keyword: bool,
-    capacity: usize,
-    shorthand: *mut bool,
-    sink: SignatureSink,
-    context: *mut c_void,
-) -> bool {
-    #[cfg(all(feature = "native-graphql-fixtures", not(test)))]
-    crate::graphql_ffi::mark_document_fixture();
-
-    // SAFETY: The C entry points check the input before lending it to Rust.
-    let source = unsafe { CStr::from_ptr(source) }.to_bytes();
-    let mut short = false;
-    let signature = signature(source, require_keyword, capacity, &mut short);
-    // SAFETY: The optional flag is writable and the sink borrows the bytes
-    // and its context synchronously, without retaining either pointer.
-    unsafe {
-        if !shorthand.is_null() {
-            shorthand.write(short);
-        }
-        signature.is_some_and(|bytes| sink(context, bytes.as_ptr(), bytes.len()))
-    }
 }
 
 #[cfg(test)]
