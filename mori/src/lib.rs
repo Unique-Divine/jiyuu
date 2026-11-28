@@ -378,6 +378,9 @@ mod ts_static_imports;
 #[path = "../internal/cbm/es_imports.rs"]
 mod es_imports;
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/java_imports.rs"]
+mod java_imports;
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/native_imports.rs"]
 mod native_imports;
 

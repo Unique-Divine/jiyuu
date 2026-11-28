@@ -42,7 +42,17 @@ pub(crate) struct Import<'source> {
     pub(crate) local_name_synthesized: bool,
 }
 
-impl Import<'_> {
+impl<'source> Import<'source> {
+    pub(crate) fn module(path: &'source [u8]) -> Self {
+        Self {
+            path,
+            local: Some(path_last(c_string_bytes(path))),
+            member: None,
+            is_default: false,
+            local_name_synthesized: false,
+        }
+    }
+
     /// The callback may read the row and its strings only during the call.
     pub(crate) unsafe fn emit(self, context: *mut c_void, emit: Emit) {
         let row = ImportRow {

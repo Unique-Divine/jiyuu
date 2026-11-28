@@ -1405,6 +1405,7 @@ bool cbm_py_namespace_facts_copy(CBMArena *arena, const CBMPyNamespaceFacts *sou
                                  CBMPyNamespaceFacts *out);
 #ifdef CBM_ENABLE_TEST_SEAMS
 void cbm_test_use_c_es_imports(bool enabled);
+void cbm_test_use_c_java_imports(bool enabled);
 void cbm_py_namespace_test_capture_fail_after(int successful_allocations);
 void cbm_py_namespace_test_copy_fail_after(int successful_allocations);
 #endif
