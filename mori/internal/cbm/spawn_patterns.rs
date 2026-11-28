@@ -793,10 +793,11 @@ fn skip_label(text: &[u8]) -> &[u8] {
     let name = text.iter().take_while(|&&byte| word_char(byte)).count();
     if name > 0 {
         let rest = skip_space(&text[name..]);
-        if let Some((&label, value)) = rest.split_first() {
-            if b":=".contains(&label) && value.first() != Some(&label) {
-                return skip_space(value);
-            }
+        if let Some((&label, value)) = rest.split_first()
+            && b":=".contains(&label)
+            && value.first() != Some(&label)
+        {
+            return skip_space(value);
         }
     }
     text
@@ -871,10 +872,10 @@ fn expr_literal(mut expr: &[u8]) -> Option<&[u8]> {
             .take_while(|byte| b"rRbBuUfFL@$".contains(byte))
             .count();
         let leading = &expr[prefixed..];
-        if leading.first().is_some_and(|byte| QUOTES.contains(byte)) {
-            if let Some(literal) = first_literal(leading) {
-                return Some(literal);
-            }
+        if leading.first().is_some_and(|byte| QUOTES.contains(byte))
+            && let Some(literal) = first_literal(leading)
+        {
+            return Some(literal);
         }
         expr = first_element(expr)?;
     }
