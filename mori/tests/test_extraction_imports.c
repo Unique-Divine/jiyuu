@@ -393,6 +393,59 @@ TEST(kotlin_import_long_path_rows) {
     PASS();
 }
 
+static bool csharp_import_rows(const char *source, const CBMImport *expected, int count) {
+    const char *file = "Imports.cs";
+    CBMFileResult *rust = do_extract(source, CBM_LANG_CSHARP, file);
+    bool matches = true;
+#ifdef CBM_ENABLE_TEST_SEAMS
+    cbm_test_use_c_csharp_imports(true);
+    CBMFileResult *c = do_extract(source, CBM_LANG_CSHARP, file);
+    cbm_test_use_c_csharp_imports(false);
+    matches = c && check_import_rows(file, "C", rust, c->imports.items, c->imports.count);
+    cbm_free_result(c);
+#endif
+    matches = check_import_rows(file, "fixture", rust, expected, count) && matches;
+    cbm_free_result(rust);
+    return matches;
+}
+
+TEST(csharp_import_using_rows) {
+    static const CBMImport expected[] = {
+        {.module_path = "System.Threading.Tasks", .local_name = "Tasks"},
+        {.module_path = "System", .local_name = "System"},
+        {.module_path = "System.Math", .local_name = "Math"},
+        {.module_path = "System.IO.File", .local_name = "File"},
+        {.module_path = "System", .local_name = "System"},
+    };
+    ASSERT_TRUE(csharp_import_rows("// 中文\r\n"
+                                   "global using System.Threading.Tasks;\r\n"
+                                   "using System;\r\n"
+                                   "using static System.Math;\r\n"
+                                   "using Handle = System.IO.File;\r\n"
+                                   "using System;\r\n"
+                                   "namespace Demo { using Test.Nested; class Imports {} }\r\n",
+                                   expected, (int)(sizeof(expected) / sizeof(expected[0]))));
+    PASS();
+}
+
+TEST(csharp_import_empty_rows) {
+    ASSERT_TRUE(csharp_import_rows("", NULL, 0));
+    PASS();
+}
+
+TEST(csharp_import_long_path_rows) {
+    char name[701];
+    memset(name, 'A', sizeof(name) - 1);
+    name[sizeof(name) - 1] = '\0';
+    char path[sizeof(name) + sizeof("Demo.")];
+    snprintf(path, sizeof(path), "Demo.%s", name);
+    char source[sizeof(path) + sizeof("using ;")];
+    snprintf(source, sizeof(source), "using %s;", path);
+    const CBMImport expected = {.module_path = path, .local_name = name};
+    ASSERT_TRUE(csharp_import_rows(source, &expected, 1));
+    PASS();
+}
+
 /*
  * Table-driven case struct.
  * expected[] is a NULL-terminated list of substrings that MUST each appear in
@@ -1732,6 +1785,9 @@ SUITE(extraction_imports) {
     RUN_TEST(kotlin_import_empty_rows);
     RUN_TEST(kotlin_import_long_path_rows);
     RUN_TEST(csharp_import_table);       /* extraction likely GREEN; graph edges RED downstream */
+    RUN_TEST(csharp_import_using_rows);
+    RUN_TEST(csharp_import_empty_rows);
+    RUN_TEST(csharp_import_long_path_rows);
     RUN_TEST(php_import_table);          /* use-forms likely RED at extraction; require forms TBD */
 
     /* Zero-import guards */
