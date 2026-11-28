@@ -15348,65 +15348,42 @@ static const char PY_FACTS_ORDERED[] = "def item():\n    return 1\n"
                                        "class Local:\n    pass\n";
 
 static bool check_python_namespace_case(TSParser *parser, const char *source,
-                                        const char *path, int count, int allocation_limit) {
+                                        const char *path, int count, int allocation_limit,
+                                        const char *const *local_names) {
     uint32_t len = (uint32_t)strlen(source);
     TSTree *tree = ts_parser_parse_string(parser, NULL, source, len);
     if (!tree)
         return false;
 
-    CBMFileResult rust = {0}, baseline = {0};
-    cbm_arena_init(&rust.arena);
-    cbm_arena_init(&baseline.arena);
+    CBMFileResult result = {0};
+    cbm_arena_init(&result.arena);
     CBMExtractCtx ctx = {.source = source,
                          .source_len = (int)len,
                          .rel_path = path,
                          .language = CBM_LANG_PYTHON,
                          .root = ts_tree_root_node(tree),
-                         .arena = &rust.arena,
-                         .result = &rust};
+                         .arena = &result.arena,
+                         .result = &result};
     cbm_py_namespace_test_capture_fail_after(allocation_limit);
     CBMPyNamespaceStatus status = cbm_extract_python_namespace_facts(&ctx);
-    ctx.result = &baseline;
-    ctx.arena = &baseline.arena;
-    cbm_py_namespace_test_capture_fail_after(allocation_limit);
-    CBMPyNamespaceStatus c_status = cbm_extract_python_namespace_facts_c(&ctx);
     cbm_py_namespace_test_capture_fail_after(-1);
     ts_tree_delete(tree);
 
-    bool ok = status == c_status && rust.py_namespace.cap == baseline.py_namespace.cap &&
-              py_facts_equal(&rust.py_namespace, &baseline.py_namespace) &&
-              py_facts_owned(&rust.arena, &rust.py_namespace) &&
-              (count >= 0 ? status == CBM_PY_NS_COMPLETE && rust.py_namespace.count == count
+    const CBMPyNamespaceFacts *facts = &result.py_namespace;
+    bool ok = cbm_py_namespace_facts_valid(facts) && py_facts_owned(&result.arena, facts) &&
+              (count >= 0 ? status == CBM_PY_NS_COMPLETE && facts->count == count
                           : status == CBM_PY_NS_INCOMPLETE &&
-                                rust.py_namespace.failure == CBM_PY_NS_FAILURE_ALLOCATION);
-    if (!ok) {
-        printf("  Rust status %d, count %d, capacity %d, failure %d\n", (int)status,
-               rust.py_namespace.count, rust.py_namespace.cap, (int)rust.py_namespace.failure);
-        printf("  C status %d, count %d, capacity %d, failure %d\n", (int)c_status,
-               baseline.py_namespace.count, baseline.py_namespace.cap,
-               (int)baseline.py_namespace.failure);
-        for (int side = 0; side < 2; side++) {
-            const CBMPyNamespaceFacts *facts = side ? &baseline.py_namespace : &rust.py_namespace;
-            for (int i = 0; i < facts->count; i++) {
-                const CBMPyNamespaceFact *fact = &facts->items[i];
-                printf("  %s fact %d: kind %d, def %d, sequence %d, reason %d, flags %u, level %u,"
-                       " local %s, module %s, member %s\n",
-                       side ? "C" : "Rust", i, (int)fact->kind, (int)fact->def_kind,
-                       (int)fact->sequence_kind, (int)fact->reason, (unsigned)fact->flags,
-                       (unsigned)fact->relative_level, fact->local_name ? fact->local_name : "-",
-                       fact->module_name ? fact->module_name : "-",
-                       fact->member_name ? fact->member_name : "-");
-                for (int j = 0; j < fact->name_count; j++)
-                    printf("    name %d: [%s]\n", j, fact->names[j]);
-            }
-        }
-    }
-    cbm_arena_destroy(&baseline.arena);
-    cbm_arena_destroy(&rust.arena);
+                                facts->failure == CBM_PY_NS_FAILURE_ALLOCATION);
+    for (int i = 0; ok && local_names && i < count; i++)
+        ok = cmp_str_eq(facts->items[i].local_name, local_names[i]);
+    if (!ok)
+        printf("  Namespace status %d, count %d, failure %d\n", (int)status, facts->count,
+               (int)facts->failure);
+    cbm_arena_destroy(&result.arena);
     return ok;
 }
 
-TEST(python_namespace_facts_c_rust_parity) {
+TEST(python_namespace_facts_capture_regressions) {
     static const char boot[] = "def boot(unused):\n"
                                "    import outer.pkg.first as first_alias\n"
                                "    from .second.deep import item\n"
@@ -15415,20 +15392,28 @@ TEST(python_namespace_facts_c_rust_parity) {
                                "    from . import fourth, fourth as other\n"
                                "boot(locals())\n"
                                "boot(globals())\n";
+    static const char *const package_bindings[] = {
+        "boot", "first", "second", "third", "third", "fourth", "fourth",
+        "first", "second", "third", "third", "fourth", "fourth",
+    };
+    static const char *const type_checking_bindings[] = {
+        "X", "Y", "X", "X", "Y", "Y", NULL, "final",
+    };
     static const struct {
         const char *name;
         const char *path;
         const char *source;
         int count;
+        const char *const *local_names;
     } cases[] = {
-        {"empty source", "empty.py", "", 0},
-        {"ordered imports and repeated bindings", "pkg/__init__.py", PY_FACTS_ORDERED, 12},
+        {"empty source", "empty.py", "", 0, NULL},
+        {"ordered imports and repeated bindings", "pkg/__init__.py", PY_FACTS_ORDERED, 12, NULL},
         {"all operations and duplicate names", "pkg/__init__.py",
          "__all__ = ['x', # duplicate\n   'x', '']\n"
          "__all__ += ('y',)\n"
          "__all__ = [r'x']\n"
          "del __all__\n",
-         4},
+         4, NULL},
         {"nested type checking and runtime alternatives", "pkg/__init__.py",
          "if typing.TYPE_CHECKING:\n"
          "    from .one import X, Y\n"
@@ -15444,14 +15429,14 @@ TEST(python_namespace_facts_c_rust_parity) {
          "else:\n"
          "    from runtime import *\n"
          "from . import final\n",
-         8},
+         8, type_checking_bindings},
         {"rollback after a partial statement", "mod.py",
-         "import valid, caf\xc3\xa9\ndel keep, holder.field\nfrom . import after\n", 3},
+         "import valid, caf\xc3\xa9\ndel keep, holder.field\nfrom . import after\n", 3, NULL},
         {"future imports and evaluated strings", "pkg/__init__.py",
          "\"\"\"module docstring\"\"\"\n"
          "from __future__ import (annotations as ann, generator_stop)\n"
          "\"alpha\" 'beta'\nf'{value}'\n",
-         3},
+         3, NULL},
         {"class and definition effects", "mod.py",
          "class Documented:\n"
          "    'class docstring'\n"
@@ -15461,18 +15446,19 @@ TEST(python_namespace_facts_c_rust_parity) {
          "@tag\ndef registered():\n    pass\n"
          "def setup(arg=make()):\n    pass\n"
          "setup()\n",
-         7},
-        {"known function repeatedly installs package attributes", "pkg/__init__.py", boot, 13},
-        {"known function called from a plain module", "pkg/mod.py", boot, 1},
-        {"known function called without a package path", "__init__.py", boot, 3},
+         7, NULL},
+        {"known function repeatedly installs package attributes", "pkg/__init__.py", boot, 13,
+         package_bindings},
+        {"known function called from a plain module", "pkg/mod.py", boot, 1, NULL},
+        {"known function called without a package path", "__init__.py", boot, 3, NULL},
         {"unplaceable relative import in known function", "pkg/__init__.py",
-         "def boot():\n    from . import early\n    from ...pkg import late\nboot()\n", 2},
+         "def boot():\n    from . import early\n    from ...pkg import late\nboot()\n", 2, NULL},
         {"known function refers to a prior definition", "pkg/__init__.py",
-         "def helper():\n    pass\ndef boot(unused):\n    helper()\nboot(locals())\n", 3},
+         "def helper():\n    pass\ndef boot(unused):\n    helper()\nboot(locals())\n", 3, NULL},
         {"star import obscures the latest binding", "pkg/__init__.py",
-         "def boot():\n    pass\nfrom . import *\nboot()\n", 3},
+         "def boot():\n    pass\nfrom . import *\nboot()\n", 3, NULL},
         {"parse error after a valid import", "mod.py", "from pkg import Before\ndef broken(:\n",
-         1},
+         1, NULL},
     };
 
     TSParser *parser = ts_parser_new();
@@ -15481,7 +15467,7 @@ TEST(python_namespace_facts_c_rust_parity) {
     size_t case_count = sizeof(cases) / sizeof(cases[0]);
     for (size_t i = 0; ok && i < case_count; i++) {
         ok = check_python_namespace_case(parser, cases[i].source, cases[i].path, cases[i].count,
-                                         -1);
+                                         -1, cases[i].local_names);
         if (!ok)
             printf("  Python namespace case: %s\n", cases[i].name);
     }
@@ -15497,7 +15483,7 @@ TEST(python_namespace_facts_c_rust_parity) {
         pos += (size_t)depth;
         source[pos++] = '\n';
         source[pos] = '\0';
-        ok = check_python_namespace_case(parser, source, "mod.py", depth == 63 ? 1 : 2, -1);
+        ok = check_python_namespace_case(parser, source, "mod.py", depth == 63 ? 1 : 2, -1, NULL);
         if (!ok)
             printf("  Python namespace case: safe expression at depth %d\n", depth);
     }
@@ -15506,13 +15492,13 @@ TEST(python_namespace_facts_c_rust_parity) {
         "from .pkg import Item as Local\n__all__ = ['Local', '']\n";
     for (int limit = 0; ok && limit <= 8; limit++) {
         ok = check_python_namespace_case(parser, allocation_source, "pkg/__init__.py",
-                                         limit == 8 ? 2 : -1, limit);
+                                         limit == 8 ? 2 : -1, limit, NULL);
         if (!ok)
             printf("  Python namespace case: capture allocation limit %d\n", limit);
     }
     ts_parser_delete(parser);
     ASSERT_TRUE(ok);
-    printf("  Python namespace C/Rust parity passed: %zu sources and 9 allocation limits\n",
+    printf("  Python namespace regression cases passed: %zu sources and 9 allocation limits\n",
            case_count + 2);
     PASS();
 }
@@ -15789,7 +15775,7 @@ TEST(python_namespace_facts_init_call_allowlist) {
 TEST(python_namespace_facts_distinguish_all_operations_and_unknowns) {
     static const char source[] = "__all__ = ['old']; __all__ = []\n"
                                  "__all__ = dynamic\n"
-                                 "__all__ = ('new', '_private', 'a,b', '')\n"
+                                 "__all__ = ('new', '_private', 'a,b', '', 'new')\n"
                                  "__all__ += ('new',)\n"
                                  "__all__ -= []\n"
                                  "del __all__\n";
@@ -15806,9 +15792,10 @@ TEST(python_namespace_facts_distinguish_all_operations_and_unknowns) {
              f[1].name_count == 0 && f[1].names == NULL &&
              f[1].sequence_kind == CBM_PY_NS_SEQUENCE_LIST && f[2].kind == CBM_PY_NS_ALL_UNKNOWN &&
              f[3].kind == CBM_PY_NS_ALL_SET && f[3].sequence_kind == CBM_PY_NS_SEQUENCE_TUPLE &&
-             f[3].name_count == 4 && strcmp(f[3].names[0], "new") == 0 &&
+             f[3].name_count == 5 && strcmp(f[3].names[0], "new") == 0 &&
              strcmp(f[3].names[1], "_private") == 0 && strcmp(f[3].names[2], "a,b") == 0 &&
-             strcmp(f[3].names[3], "") == 0 && f[4].kind == CBM_PY_NS_ALL_APPEND &&
+             strcmp(f[3].names[3], "") == 0 && strcmp(f[3].names[4], "new") == 0 &&
+             f[4].kind == CBM_PY_NS_ALL_APPEND &&
              f[4].name_count == 1 && strcmp(f[4].names[0], "new") == 0 &&
              f[5].kind == CBM_PY_NS_ALL_UNKNOWN && f[6].kind == CBM_PY_NS_ALL_DELETE;
     }
@@ -16230,7 +16217,7 @@ SUITE(extraction) {
     /* Initialize extraction library */
     cbm_init();
 
-    RUN_TEST(python_namespace_facts_c_rust_parity);
+    RUN_TEST(python_namespace_facts_capture_regressions);
     RUN_TEST(python_namespace_facts_preserve_order_and_import_provenance);
     RUN_TEST(python_namespace_facts_distinguish_all_operations_and_unknowns);
     RUN_TEST(python_namespace_facts_unknown_effects_and_body_stability);
