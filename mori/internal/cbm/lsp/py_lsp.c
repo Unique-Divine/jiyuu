@@ -25,10 +25,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Minimal Python builtins as real graph nodes (py_builtins_inject_defs).
- * #included here (CGo amalgamation pattern, see lsp_all.c) — referenced
- * only from py_lsp.c, never compiled standalone. */
+#ifdef CBM_ENABLE_TEST_SEAMS
 #include "py_builtins.c"
+#endif
 
 /* Stack guard for py_eval_expr_type (#720; same limit as C_EVAL_DEPTH_LIMIT).
  * It counts expression NESTING (call arguments, container elements, operands
@@ -5393,6 +5392,25 @@ static bool py_register_def(CBMArena *arena, CBMTypeRegistry *reg, CBMDefinition
 
 /* ── cbm_run_py_lsp: single-file entry point ──────────────────── */
 
+typedef void (*PyPushBuiltinDef)(CBMDefArray *, CBMArena *, const char *, const char *,
+                                 const char *, const char *, uint32_t);
+
+extern void mori_py_inject_builtins(CBMDefArray *, CBMArena *, PyPushBuiltinDef);
+
+static void py_push_builtin_def(CBMDefArray *defs, CBMArena *arena, const char *qualified_name,
+                                const char *name, const char *label, const char *file_path,
+                                uint32_t line) {
+    CBMDefinition def = {
+        .qualified_name = qualified_name,
+        .name = name,
+        .label = label,
+        .file_path = file_path,
+        .start_line = line,
+        .end_line = line,
+    };
+    cbm_defs_push(defs, arena, def);
+}
+
 void cbm_run_py_lsp(CBMArena *arena, CBMFileResult *result, const char *source, int source_len,
                     TSNode root) {
     if (!arena || !result || result->lsp_skipped)
@@ -5415,7 +5433,7 @@ void cbm_run_py_lsp(CBMArena *arena, CBMFileResult *result, const char *source, 
      * graph node. We run inside cbm_extract_file, before the pipeline mints
      * def nodes from result->defs, so these become the target nodes the
      * builtin/constructor/method edges point at. Upsert dedups by QN. */
-    py_builtins_inject_defs(result, arena);
+    mori_py_inject_builtins(&result->defs, arena, py_push_builtin_def);
 
     cbm_python_stdlib_register(&reg, arena);
 

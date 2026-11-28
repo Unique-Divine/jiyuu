@@ -461,6 +461,10 @@ mod stage_publish;
 mod python_annotation;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/python_builtins.rs"]
+mod python_builtins;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/python_calls.rs"]
 mod python_calls;
 
