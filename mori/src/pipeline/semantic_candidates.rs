@@ -2,7 +2,7 @@
 
 use std::{ffi::c_int, mem::MaybeUninit, slice};
 
-// Keep these constants and the C layouts below in sync with pass_semantic_edges.c.
+// The semantic edge pass builds bands in this order and uses the same scratch layout.
 pub(super) const BAND_COUNT: usize = 16;
 pub(super) const BAND_BITS: usize = 4;
 pub(super) const BAND_VALUES: usize = 1 << BAND_BITS;
