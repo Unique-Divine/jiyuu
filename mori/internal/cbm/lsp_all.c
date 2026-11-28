@@ -29,5 +29,10 @@
 #include "lsp/generated/rust_crates_seed.c"
 #include "lsp/rust_cargo.c"
 #include "lsp/rust_proc_macros.c"
+#include "lsp/rust_rustdoc_bridge.c"
+#ifdef CBM_ENABLE_TEST_SEAMS
+#define cbm_rust_rustdoc_ingest cbm_rust_rustdoc_ingest_c
 #include "lsp/rust_rustdoc.c"
+#undef cbm_rust_rustdoc_ingest
+#endif
 #include "lsp/rust_lsp.c"
