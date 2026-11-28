@@ -271,10 +271,9 @@ static void create_channel_edges_for_file(cbm_pipeline_ctx_t *ctx, const CBMFile
     }
 }
 
-/* Create CONFIGURES edges for one file's env accesses.  extract_env_accesses.c
- * records every os.Getenv / process.env / Environment.GetEnvironmentVariable
- * style access into result->env_accesses.  We materialize one EnvVar node per
- * env key and link the enclosing function (or the file node) CONFIGURES-> it,
+/* Create CONFIGURES edges for one file's env accesses. The unified extractor
+ * records recognized accesses into result->env_accesses. We materialize one
+ * EnvVar node per key and link the enclosing function (or file node) CONFIGURES-> it,
  * so environment-driven configuration is visible even when the accessor is a
  * stdlib symbol that never resolves to an in-graph callee. */
 int cbm_pipeline_create_env_configures_for_file(cbm_pipeline_ctx_t *ctx,
