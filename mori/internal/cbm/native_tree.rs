@@ -300,6 +300,11 @@ impl<'tree> BorrowedNode<'tree> {
         &self.raw
     }
 
+    pub(crate) fn child_count(self) -> u32 {
+        // SAFETY: This node belongs to the live tree borrow.
+        unsafe { cbm_ffi_ts_node_child_count(self.as_raw()) }
+    }
+
     pub(crate) fn is_named(self) -> bool {
         // SAFETY: This node belongs to the live tree borrow.
         unsafe { cbm_ffi_ts_node_is_named(self.as_raw()) }

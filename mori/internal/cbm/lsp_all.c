@@ -12,7 +12,10 @@
 #include "lsp/generated/cpp_stdlib_data.c"
 #include "lsp/php_lsp.c"
 #include "lsp/generated/php_stdlib_data.c"
+#ifdef CBM_ENABLE_TEST_SEAMS
 #include "lsp/perl_lsp.c"
+#endif
+#include "lsp/perl_resolver_bridge.c"
 #include "lsp/generated/perl_stdlib_data.c"
 #include "lsp/ruby_lsp.c"
 #include "lsp/generated/ruby_stdlib_data.c"

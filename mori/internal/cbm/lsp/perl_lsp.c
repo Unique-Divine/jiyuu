@@ -1337,80 +1337,24 @@ static void perl_collect_package_subs(PerlLSPContext *ctx, TSNode root) {
     free(kids);
 }
 
-/* ── entry: cbm_run_perl_lsp ────────────────────────────────────── */
-
-void cbm_run_perl_lsp(CBMArena *arena, CBMFileResult *result, const char *source, int source_len,
-                      TSNode root) {
-    (void)source_len;
-    if (!result || !arena || ts_node_is_null(root))
-        return;
-
-    CBMTypeRegistry reg;
-    cbm_registry_init(&reg, arena);
-
-    /* Phase A: register stdlib types/functions (perlfunc + curated CPAN). */
-    cbm_perl_stdlib_register(&reg, arena);
-
-    const char *module_qn = result->module_qn;
-
-    /* Phase B: register file-local subs (label Function/Method). Return types
-     * are unknown — Perl has no declared types; v1 infers via bless/new at the
-     * call site, not from declarations. */
-    for (int i = 0; i < result->defs.count; i++) {
-        CBMDefinition *d = &result->defs.items[i];
-        if (!d->qualified_name || !d->name || !d->label)
-            continue;
-        if (strcmp(d->label, "Function") == 0 || strcmp(d->label, "Method") == 0) {
-            CBMRegisteredFunc rf;
-            memset(&rf, 0, sizeof(rf));
-            rf.qualified_name = d->qualified_name;
-            rf.short_name = d->name;
-            if (strcmp(d->label, "Method") == 0 && d->parent_class)
-                rf.receiver_type = d->parent_class;
-            const CBMType **rets =
-                (const CBMType **)cbm_arena_alloc(arena, 2 * sizeof(const CBMType *));
-            if (rets) {
-                rets[0] = cbm_type_unknown();
-                rets[1] = NULL;
-            }
-            rf.signature = cbm_type_func(arena, NULL, NULL, rets);
-            cbm_registry_add_func(&reg, rf);
-        }
-    }
-
+/* Kept as the test suite's comparison path until the Rust pass has CI parity. */
+static void perl_resolve_legacy(CBMArena *arena, CBMFileResult *result, const char *source,
+                                TSNode root, CBMTypeRegistry *reg, CBMArena *idx_arena) {
     PerlLSPContext ctx = {
         .arena = arena,
         .source = source,
-        .registry = &reg,
+        .registry = reg,
         .packages = mori_perl_packages_new(),
         .current_scope = cbm_scope_push(arena, NULL),
         .current_package_qn = "",
         .enclosing_package_qn = "",
-        .module_qn = module_qn,
+        .module_qn = result->module_qn,
         .resolved_calls = &result->resolved_calls,
         .usages = &result->usages,
     };
-
     perl_pass1_scan(&ctx, root);
     perl_collect_package_subs(&ctx, root);
-
-    /* The registry index and package tables live only for this file. */
-    CBMArena idx_arena;
-    cbm_arena_init(&idx_arena);
-    cbm_registry_finalize_into(&reg, &idx_arena);
+    cbm_registry_finalize_into(reg, idx_arena);
     perl_resolve_file(&ctx, root);
-
-    const char *debug = getenv("CBM_LSP_DEBUG");
-    if (debug && debug[0]) {
-        fprintf(stderr, "[perl_lsp] module_qn=%s defs=%d resolved=%d\n",
-                module_qn ? module_qn : "(null)", result->defs.count, result->resolved_calls.count);
-        for (int i = 0; i < result->resolved_calls.count; i++) {
-            CBMResolvedCall *r = &result->resolved_calls.items[i];
-            fprintf(stderr, "[perl_lsp]   %s -> %s [%s %.2f]\n", r->caller_qn, r->callee_qn,
-                    r->strategy, r->confidence);
-        }
-    }
-
     mori_perl_packages_free(ctx.packages);
-    cbm_arena_destroy(&idx_arena);
 }

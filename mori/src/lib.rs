@@ -370,6 +370,10 @@ mod c_field_lookup;
 #[path = "../internal/cbm/lsp/perl_packages/mod.rs"]
 mod perl_packages;
 
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/perl_resolver.rs"]
+mod perl_resolver;
+
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "../internal/cbm/lsp/ts_type_text.rs"]
 mod ts_type_text;
