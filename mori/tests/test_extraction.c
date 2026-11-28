@@ -3108,6 +3108,146 @@ TEST(elixir_channels_pubsub_and_handle_in) {
     PASS();
 }
 
+
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+static bool channel_text_equal(const char *rust, const char *c) {
+    return rust && c ? strcmp(rust, c) == 0 : rust == c;
+}
+
+static bool channel_records_match(const char *source, CBMLanguage lang, int expected_count) {
+    TSParser *parser = ts_parser_new();
+    TSTree *tree = NULL;
+    CBMFileResult *rust = NULL;
+    CBMFileResult *c = NULL;
+    CBMArena scratch;
+    cbm_arena_init(&scratch);
+    bool matches = false;
+    const int len = (int)strlen(source);
+    if (!parser || !ts_parser_set_language(parser, cbm_ts_language(lang))) {
+        goto done;
+    }
+    tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)len);
+    rust = cbm_result_alloc();
+    c = cbm_result_alloc();
+    if (!tree || !rust || !c) {
+        goto done;
+    }
+    CBMExtractCtx ctx = {
+        .source = source, .source_len = len, .language = lang,
+        .root = ts_tree_root_node(tree), .scratch = &scratch,
+        .arena = &rust->arena, .result = rust,
+    };
+    cbm_extract_channels(&ctx);
+    cbm_arena_rewind(&scratch);
+    ctx.arena = &c->arena;
+    ctx.result = c;
+    cbm_extract_channels_c_ref(&ctx);
+
+    const int count = c->channels.count;
+    if (rust->channels.count != count || count != expected_count) {
+        fprintf(stderr, "channel count for language %d: Rust %d, C %d, expected %d\n",
+                (int)lang, rust->channels.count, count, expected_count);
+        goto done;
+    }
+    for (int i = 0; i < count; i++) {
+        const CBMChannel *actual = &rust->channels.items[i];
+        const CBMChannel *expected = &c->channels.items[i];
+        if (!channel_text_equal(actual->channel_name, expected->channel_name) ||
+            !channel_text_equal(actual->transport, expected->transport) ||
+            !channel_text_equal(actual->enclosing_func_qn, expected->enclosing_func_qn) ||
+            actual->direction != expected->direction) {
+            fprintf(stderr, "channel record %d for language %d: Rust {%s, %s, %s, %d}, "
+                            "C {%s, %s, %s, %d}\n", i, (int)lang,
+                    actual->channel_name, actual->transport,
+                    actual->enclosing_func_qn ? actual->enclosing_func_qn : "(none)",
+                    (int)actual->direction, expected->channel_name, expected->transport,
+                    expected->enclosing_func_qn ? expected->enclosing_func_qn : "(none)",
+                    (int)expected->direction);
+            goto done;
+        }
+    }
+    matches = true;
+done:
+    cbm_free_result(c);
+    cbm_free_result(rust);
+    cbm_arena_destroy(&scratch);
+    if (tree) {
+        ts_tree_delete(tree);
+    }
+    if (parser) {
+        ts_parser_delete(parser);
+    }
+    return matches;
+}
+
+TEST(extract_channels_linked_parity) {
+    static const struct {
+        CBMLanguage lang;
+        const char *source;
+        int rows;
+    } cases[] = {
+        {CBM_LANG_JAVASCRIPT,
+         "const TOPIC = 'first'; let TOPIC = 'second';\n"
+         "function send() { socket.emit(TOPIC); bus.once('ready', f); misc.on('no', f); }\n"
+         "producer.send('kafka'); channel.consume('rabbit', f); this.channel.consume('skip', f);\n"
+         "socket.on('', f); socket.emit(TOPIC);", 6},
+        {CBM_LANG_TYPESCRIPT,
+         "const TOPIC = 'room'; const f = () => socket.on(TOPIC, receive);", 1},
+        {CBM_LANG_PYTHON,
+         "TOPIC = 'first'\nTOPIC = 'second'\n"
+         "@sio.on(TOPIC)\ndef watch():\n"
+         "    websocket.send_text('reply')\n    producer.on('fallback')\n", 4},
+        {CBM_LANG_GO,
+         "package example\nfunc relay() { c.WriteJSON(v); c.ReadMessage(); other.ReadMessage() }", 2},
+        {CBM_LANG_JAVA,
+         "class Hub { @OnMessage void receive() { remote.sendText(msg); }\n"
+         "  @MessageMapping void broadcast() { template.convertAndSend(\"/topic\", msg); } }", 4},
+        {CBM_LANG_CSHARP,
+         "class Hub { void Relay() { Clients.All.SendAsync(\"news\", payload); "
+         "connection.On(\"news\", callback); other.SendAsync(\"skip\"); } }", 2},
+        {CBM_LANG_RUBY,
+         "def relay\nActionCable.server.broadcast('news', payload)\nstream_from 'news'\nend", 2},
+        {CBM_LANG_ELIXIR,
+         "defmodule Hub do\n"
+         "  def handle_in(\"news\", payload, socket) when is_map(socket) do\n"
+         "    Phoenix.PubSub.broadcast(Hub.PubSub, \"news\", payload)\n"
+         "    push(socket, \"reply\", payload)\n"
+         "  end\nend", 3},
+        {CBM_LANG_RUST,
+         "fn relay() { sink.send(payload); stream.next(); other.next(); }", 2},
+        {CBM_LANG_TYPESCRIPT, "", 0},
+        {CBM_LANG_BASH, "echo ok\n", 0},
+    };
+    const size_t count = sizeof(cases) / sizeof(cases[0]);
+    int rows = 0;
+    for (size_t i = 0; i < count; i++) {
+        ASSERT_TRUE(channel_records_match(cases[i].source, cases[i].lang, cases[i].rows));
+        rows += cases[i].rows;
+    }
+    printf("extract_channels C/Rust parity: %zu source fixtures, %d ordered records\n",
+           count, rows);
+    PASS();
+}
+
+TEST(extract_channels_constant_and_stack_bounds_parity) {
+    enum { SOURCE_CAP = 32768, WIDE = 4097, CONSTANTS = 257 };
+    char source[SOURCE_CAP];
+    size_t offset = 0;
+    for (int i = 0; i < CONSTANTS; i++) {
+        offset += (size_t)snprintf(source + offset, sizeof(source) - offset,
+                                   "const KEY%d = 'event%d';\n", i, i);
+    }
+    for (int i = 0; i < WIDE; i++) {
+        offset += (size_t)snprintf(source + offset, sizeof(source) - offset, "0;\n");
+    }
+    snprintf(source + offset, sizeof(source) - offset,
+             "socket.emit(KEY255); socket.emit(KEY256); socket.on('after', receive);\n");
+    ASSERT_TRUE(channel_records_match(source, CBM_LANG_TYPESCRIPT, 2));
+    printf("extract_channels C/Rust parity: 1 bounds fixture, 2 ordered records\n");
+    PASS();
+}
+#endif
+
 /* Elixir control flow is `call` nodes and `stab_clause` arms, not branch node
  * TYPES, so the generic complexity walk scored every Elixir function 0 and the
  * fingerprint was never computed at all — no similarity or duplicate detection. */
@@ -16246,6 +16386,10 @@ SUITE(extraction) {
     RUN_TEST(extract_elixir_guarded_def_head_scope);
     RUN_TEST(extract_elixir_guarded_def_head_guard_usages);
     RUN_TEST(elixir_channels_pubsub_and_handle_in);
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    RUN_TEST(extract_channels_linked_parity);
+    RUN_TEST(extract_channels_constant_and_stack_bounds_parity);
+#endif
     RUN_TEST(elixir_complexity_and_fingerprint);
     RUN_TEST(elixir_folded_clause_metrics_cover_every_clause);
     RUN_TEST(elixir_complexity_wide_body_exceeds_old_stack_cap);
