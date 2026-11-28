@@ -269,6 +269,28 @@ TEST(git_history_commit_and_temporal_caps) {
 #endif
 }
 
+TEST(git_coupling_updates_pair_across_commits) {
+    char *files[] = {"a.c", "b.c"};
+    char *reversed[] = {"b.c", "a.c"};
+    cbm_commit_files_t commits[] = {
+        {.files = files, .count = 2, .timestamp = 100},
+        {.files = reversed, .count = 2, .timestamp = 300},
+        {.files = files, .count = 2, .timestamp = 200},
+    };
+    cbm_change_coupling_t rust[1], c[1];
+    ASSERT_EQ(cbm_compute_change_coupling(commits, 2, rust, 1), 0);
+    ASSERT_EQ(cbm_compute_change_coupling_c_ref(commits, 2, c, 1), 0);
+    ASSERT_EQ(cbm_compute_change_coupling(commits, 3, rust, 1), 1);
+    ASSERT_EQ(cbm_compute_change_coupling_c_ref(commits, 3, c, 1), 1);
+    ASSERT_STR_EQ(rust[0].file_a, c[0].file_a);
+    ASSERT_STR_EQ(rust[0].file_b, c[0].file_b);
+    ASSERT_EQ(rust[0].co_change_count, 3);
+    ASSERT_EQ(rust[0].co_change_count, c[0].co_change_count);
+    ASSERT_EQ(rust[0].last_co_change, 300);
+    ASSERT_EQ(rust[0].last_co_change, c[0].last_co_change);
+    PASS();
+}
+
 TEST(git_coupling_duplicates_order_and_bound) {
 #ifdef _WIN32
     SKIP_PLATFORM("Git history comparison uses the POSIX fixture helpers");
@@ -517,6 +539,7 @@ SUITE(git_passes) {
     RUN_TEST(git_history_full_and_shallow);
     RUN_TEST(git_passes_empty_non_repo_and_missing_git);
     RUN_TEST(git_history_commit_and_temporal_caps);
+    RUN_TEST(git_coupling_updates_pair_across_commits);
     RUN_TEST(git_coupling_duplicates_order_and_bound);
     RUN_TEST(git_diff_real_staged_rename_and_hunks);
     RUN_TEST(git_diff_raw_rows_and_path_caps);

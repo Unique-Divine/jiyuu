@@ -148,10 +148,10 @@ fn path_field(bytes: &[u8]) -> [u8; PATH_SIZE] {
 }
 
 // Verstable bucket order determines which couplings survive the output cap.
-// Own the keys and counters here while lending their stable addresses to C.
+// Reclaim the keys and counters only after the C table is destroyed.
 struct PairCounts {
     table: *mut HashTable,
-    entries: Vec<(CString, Box<PairCount>)>,
+    entries: Vec<(*mut c_char, *mut PairCount)>,
 }
 
 struct PairCount {
@@ -181,25 +181,30 @@ impl PairCounts {
             count.changes += 1;
             count.timestamp = count.timestamp.max(timestamp);
         } else {
-            let mut count = Box::new(PairCount {
+            let key_len = key.as_bytes_with_nul().len();
+            let key = key.into_raw();
+            let count = Box::into_raw(Box::new(PairCount {
                 changes: 1,
                 timestamp,
-            });
-            unsafe {
-                cbm_ht_set(
-                    self.table,
-                    ffi_output::c_str(&key),
-                    ptr::from_mut(&mut *count).cast(),
-                );
-            }
+            }));
             self.entries.push((key, count));
+            unsafe {
+                ffi_output::written(key, key_len);
+                cbm_ht_set(self.table, key, count.cast());
+            }
         }
     }
 }
 
 impl Drop for PairCounts {
     fn drop(&mut self) {
-        unsafe { cbm_ht_free(self.table) };
+        unsafe {
+            cbm_ht_free(self.table);
+            for &(key, count) in &self.entries {
+                drop(CString::from_raw(key));
+                drop(Box::from_raw(count));
+            }
+        }
     }
 }
 
