@@ -197,29 +197,6 @@ static const CBMType *go_parse_type_node(GoLSPContext *ctx, TSNode node) {
                               go_type_make);
 }
 
-/* The Rust evaluator reads a prefix of the native type and function records. */
-_Static_assert(sizeof(CBMTypeKind) == sizeof(uint32_t), "Go evaluator type kind width");
-_Static_assert(CBM_TYPE_UNKNOWN == 0 && CBM_TYPE_NAMED == 1 && CBM_TYPE_POINTER == 2 &&
-                   CBM_TYPE_SLICE == 3 && CBM_TYPE_MAP == 4 && CBM_TYPE_CHANNEL == 5 &&
-                   CBM_TYPE_FUNC == 6 && CBM_TYPE_INTERFACE == 7 && CBM_TYPE_BUILTIN == 9 && CBM_TYPE_TUPLE == 10 &&
-                   CBM_TYPE_TYPE_PARAM == 11,
-               "Go evaluator type tags");
-_Static_assert(offsetof(CBMType, data) == sizeof(void *), "Go evaluator type payload");
-_Static_assert(offsetof(CBMType, data.func.return_types) == 3 * sizeof(void *),
-               "Go evaluator signature return types");
-_Static_assert(offsetof(CBMRegisteredFunc, signature) == 3 * sizeof(void *),
-               "Go evaluator function signature");
-_Static_assert(offsetof(CBMRegisteredFunc, type_param_names) == 4 * sizeof(void *),
-               "Go evaluator function type parameters");
-
-_Static_assert(offsetof(CBMRegisteredType, method_names) == 4 * sizeof(void *),
-               "Go resolver interface methods");
-_Static_assert(offsetof(CBMRegisteredType, is_interface) == 9 * sizeof(void *),
-               "Go resolver interface flag");
-_Static_assert(CBM_RESOLVED_INVOCATION == 0 && CBM_RESOLVED_CALL_REFERENCE == 1,
-               "Go resolver call kind");
-_Static_assert(CBM_SOURCE_ORIGIN_RAW == 0, "Go resolver source origin");
-
 typedef struct {
     const char *target;
     const char *strategy;
@@ -304,14 +281,6 @@ static void go_eval_clear_callable(GoLSPContext *ctx, const char *name) {
     cbm_scope_update_callable(ctx->current_scope, name, NULL);
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-static _Thread_local int go_test_rows_before_cancel = -1;
-
-void cbm_go_test_cancel_walk_after(int rows) {
-    go_test_rows_before_cancel = rows;
-}
-#endif
-
 static bool go_eval_emit(GoLSPContext *ctx, const GoEvalOutput *row) {
     if (!ctx->enclosing_func_qn)
         return true;
@@ -349,23 +318,12 @@ static bool go_eval_cancelled(GoLSPContext *ctx) {
     return go_token_cancelled(ctx->cancelled);
 }
 
-typedef bool (*GoEvalVisitType)(void *, const CBMRegisteredType *);
-
-void cbm_go_eval_visit_types(const CBMTypeRegistry *reg, void *context, GoEvalVisitType visit) {
-    CBMTypeShortIter types;
-    cbm_registry_all_types_chain(reg, &types);
-    for (int i = cbm_type_short_iter_next(&types); i >= 0; i = cbm_type_short_iter_next(&types)) {
-        if (!visit(context, &types.reg->types[i]))
-            break;
-    }
-}
-
 extern char *mori_go_receiver_type_name(CBMArena *, const TSNode *, const unsigned char *,
                                         size_t);
 extern const char *mori_go_init_qn(CBMArena *, const char *, const char *, const TSNode *,
                                    const unsigned char *, size_t);
 
-char *cbm_go_receiver_type_name(CBMArena *arena, TSNode receiver, const char *source,
+static char *legacy_cbm_go_receiver_type_name(CBMArena *arena, TSNode receiver, const char *source,
                                  int source_len) {
     if (!source || source_len < 0 || ts_node_is_null(receiver))
         return NULL;
@@ -373,7 +331,7 @@ char *cbm_go_receiver_type_name(CBMArena *arena, TSNode receiver, const char *so
                                       (size_t)source_len);
 }
 
-const char *cbm_go_init_qn(CBMArena *arena, const char *base, const char *path, TSNode declaration,
+static const char *legacy_cbm_go_init_qn(CBMArena *arena, const char *base, const char *path, TSNode declaration,
                            const char *source, int source_len) {
     if (!base || !path || !source || source_len < 0 || ts_node_is_null(declaration))
         return base;
@@ -429,46 +387,6 @@ static CBMGoResolveStatus go_lsp_process_file(GoLSPContext *ctx, TSNode node) {
     if (status == CBM_GO_RESOLVE_COMPLETE)
         *output = staged;
     return status;
-}
-
-/* Copy names and lists from Rust before native code consumes them. Counts
- * let MemorySanitizer mark only bytes written by the Rust evaluator. */
-const char *cbm_go_eval_copy_name(CBMArena *arena, const unsigned char *data, size_t len) {
-    CBM_MSAN_WRITTEN(data, len);
-    return cbm_arena_strndup(arena, (const char *)data, len);
-}
-
-const CBMType *cbm_go_eval_func(CBMArena *arena, const CBMType *const *params, size_t param_count,
-                                const CBMType *const *returns, size_t return_count) {
-    enum { MAX_SIGNATURE_TYPES = 15 };
-    if (param_count > MAX_SIGNATURE_TYPES || return_count > MAX_SIGNATURE_TYPES)
-        return cbm_type_unknown();
-    const CBMType *p[MAX_SIGNATURE_TYPES + 1];
-    const CBMType *r[MAX_SIGNATURE_TYPES + 1];
-    CBM_MSAN_WRITTEN(params, param_count * sizeof(*params));
-    CBM_MSAN_WRITTEN(returns, return_count * sizeof(*returns));
-    memcpy(p, params, param_count * sizeof(*params));
-    memcpy(r, returns, return_count * sizeof(*returns));
-    p[param_count] = NULL;
-    r[return_count] = NULL;
-    return cbm_type_func(arena, NULL, param_count ? p : NULL, return_count ? r : NULL);
-}
-
-const CBMType *cbm_go_eval_tuple(CBMArena *arena, const CBMType **types, int count) {
-    CBM_MSAN_WRITTEN(types, (size_t)count * sizeof(*types));
-    return cbm_type_tuple(arena, types, count);
-}
-
-const CBMType *cbm_go_eval_substitute(CBMArena *arena, const CBMType *type, const char **names,
-                                      const CBMType *const *args, size_t count) {
-    enum { MAX_GO_TYPE_ARGS = 16 };
-    if (count > MAX_GO_TYPE_ARGS)
-        return type;
-    const CBMType *values[MAX_GO_TYPE_ARGS + 1];
-    CBM_MSAN_WRITTEN(args, count * sizeof(*args));
-    memcpy(values, args, count * sizeof(*args));
-    values[count] = NULL;
-    return cbm_type_substitute(arena, type, names, values);
 }
 
 // --- Shared Go stdlib registry ---
@@ -876,7 +794,7 @@ static void go_register_definitions(GoAstRegistry ast, const void *defs, int cou
 
 // --- Entry point: build registry from file defs + run LSP ---
 
-CBMGoResolveStatus cbm_run_go_lsp_status(
+static CBMGoResolveStatus legacy_cbm_run_go_lsp_status(
     CBMArena *arena, CBMFileResult *result, const char *source, int source_len, TSNode root,
     const char *rel_path, const _Atomic int *cancelled) {
     if (go_token_cancelled(cancelled))
@@ -930,11 +848,6 @@ CBMGoResolveStatus cbm_run_go_lsp_status(
         result->error_msg = CBM_GO_RESOLVE_ERROR;
     }
     return status;
-}
-
-void cbm_run_go_lsp(CBMArena *arena, CBMFileResult *result, const char *source, int source_len,
-                    TSNode root, const char *rel_path) {
-    (void)cbm_run_go_lsp_status(arena, result, source, source_len, root, rel_path, NULL);
 }
 
 // --- Phase 1c: Extract type parameters from generic function declarations ---
@@ -1152,7 +1065,7 @@ static void go_parse_release(GoParse parsed) {
     }
 }
 
-CBMGoResolveStatus cbm_run_go_lsp_cross_status(
+static CBMGoResolveStatus legacy_cbm_run_go_lsp_cross_status(
     CBMArena *arena, const char *source, int source_len, const char *module_qn,
     const char *rel_path, CBMLSPDef *defs, int def_count, const char **import_names,
     const char **import_qns, int import_count, TSTree *cached_tree, CBMResolvedCallArray *out,
@@ -1216,14 +1129,6 @@ CBMGoResolveStatus cbm_run_go_lsp_cross_status(
     return status;
 }
 
-void cbm_run_go_lsp_cross(
-    CBMArena *arena, const char *source, int source_len, const char *module_qn,
-    const char *rel_path, CBMLSPDef *defs, int def_count, const char **import_names,
-    const char **import_qns, int import_count, TSTree *cached_tree, CBMResolvedCallArray *out) {
-    (void)cbm_run_go_lsp_cross_status(arena, source, source_len, module_qn, rel_path, defs, def_count,
-                                     import_names, import_qns, import_count, cached_tree, out, NULL);
-}
-
 /* ── Tier 2: pre-built per-language registry (gopls package summary pattern) ──
  *
  * cbm_go_build_cross_registry runs the registry build ONCE per project (in
@@ -1239,7 +1144,7 @@ void cbm_run_go_lsp_cross(
  * 1b (and not already in defs[] embedded_types/field_defs strings) are
  * missed. In practice the per-file LSP during extract already captures
  * those via the def strings. */
-CBMTypeRegistry *cbm_go_build_cross_registry(CBMArena *arena, CBMLSPDef *defs, int def_count) {
+static CBMTypeRegistry *legacy_cbm_go_build_cross_registry(CBMArena *arena, CBMLSPDef *defs, int def_count) {
     if (!arena)
         return NULL;
     CBMTypeRegistry *reg = (CBMTypeRegistry *)cbm_arena_alloc(arena, sizeof(*reg));
@@ -1261,7 +1166,7 @@ CBMTypeRegistry *cbm_go_build_cross_registry(CBMArena *arena, CBMLSPDef *defs, i
     return reg;
 }
 
-CBMGoResolveStatus cbm_run_go_lsp_cross_with_registry_status(
+static CBMGoResolveStatus legacy_cbm_run_go_lsp_cross_with_registry_status(
     CBMArena *arena, const char *source, int source_len, const char *module_qn,
     const char *rel_path, CBMTypeRegistry *reg, const char **import_names,
     const char **import_qns, int import_count, TSTree *cached_tree,
@@ -1292,15 +1197,6 @@ CBMGoResolveStatus cbm_run_go_lsp_cross_with_registry_status(
     status = go_lsp_process_file(&ctx, root);
     go_parse_release(parsed);
     return status;
-}
-
-void cbm_run_go_lsp_cross_with_registry(
-    CBMArena *arena, const char *source, int source_len, const char *module_qn,
-    const char *rel_path, CBMTypeRegistry *reg, const char **import_names,
-    const char **import_qns, int import_count, TSTree *cached_tree, CBMResolvedCallArray *out) {
-    (void)cbm_run_go_lsp_cross_with_registry_status(
-        arena, source, source_len, module_qn, rel_path, reg, import_names, import_qns, import_count,
-        cached_tree, out, NULL);
 }
 
 /* Stage Rust metadata results in a private array view until a whole file's
@@ -1377,7 +1273,7 @@ static bool go_metadata_stage(void *opaque, const GoMetadataRow *row) {
     return ctx->staged.count > prior_count;
 }
 
-CBMGoResolveStatus cbm_go_resolve_cross_metadata(
+static CBMGoResolveStatus legacy_cbm_go_resolve_cross_metadata(
     CBMFileResult *result, const CBMTypeRegistry *reg, const char **import_names,
     const char **import_qns, int import_count, const _Atomic int *cancelled) {
     if (!result || !reg || import_count < 0 || (import_count && (!import_names || !import_qns)) ||
