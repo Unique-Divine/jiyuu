@@ -1,8 +1,7 @@
 /*
  * ruby_lsp.c — Ruby Light Semantic Pass.
  *
- * In-process type-aware call resolver for Ruby. Mirrors the perl_lsp.c /
- * php_lsp.c shape:
+ * In-process type-aware call resolver for Ruby. Mirrors the Perl and PHP resolvers:
  *   1. Build a CBMTypeRegistry from file-local definitions + stdlib
  *      (Ruby core classes + curated Rails surface), with per-class method
  *      tables keyed by receiver QN. Singleton (class-side) methods are
@@ -1372,7 +1371,7 @@ void cbm_run_ruby_lsp(CBMArena *arena, CBMFileResult *result, const char *source
     mori_ruby_ancestry_finalize(ctx.ancestry, &reg, ruby_builtin_type);
 
     /* Finalize the registry for O(1) lookups — index allocations go to a
-     * per-call scratch arena that dies with this call (see perl_lsp.c). */
+     * per-call scratch arena that dies with this call. */
     CBMArena idx_arena;
     cbm_arena_init(&idx_arena);
     cbm_registry_finalize_into(&reg, &idx_arena);

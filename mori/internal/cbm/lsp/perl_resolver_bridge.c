@@ -1,5 +1,4 @@
 #include "perl_lsp.h"
-#include "../native_tree_ffi.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -65,14 +64,6 @@ void cbm_perl_lsp_push_usage(CBMArena *arena, CBMFileResult *result, const char 
     }
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-static _Thread_local bool perl_test_use_c;
-
-void cbm_perl_lsp_test_use_c(bool use_c) {
-    perl_test_use_c = use_c;
-}
-#endif
-
 void cbm_run_perl_lsp(CBMArena *arena, CBMFileResult *result, const char *source, int source_len,
                       TSNode root) {
     if (!result || !arena || !source || source_len < 0 || ts_node_is_null(root))
@@ -113,15 +104,8 @@ void cbm_run_perl_lsp(CBMArena *arena, CBMFileResult *result, const char *source
     CBMArena idx_arena;
     cbm_arena_init(&idx_arena);
     const char *module_qn = result->module_qn;
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (perl_test_use_c) {
-        perl_resolve_legacy(arena, result, source, root, reg, &idx_arena);
-    } else
-#endif
-    {
-        cbm_registry_finalize_into(reg, &idx_arena);
-        mori_perl_resolve_file(&root, source, (size_t)source_len, arena, result, reg, module_qn);
-    }
+    cbm_registry_finalize_into(reg, &idx_arena);
+    mori_perl_resolve_file(&root, source, (size_t)source_len, arena, result, reg, module_qn);
 
     const char *debug = getenv("CBM_LSP_DEBUG");
     if (debug && debug[0]) {

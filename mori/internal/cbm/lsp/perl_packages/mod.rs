@@ -100,8 +100,6 @@ impl Packages {
     }
 }
 
-mod ffi;
-
 #[cfg(test)]
 mod tests {
     use super::*;

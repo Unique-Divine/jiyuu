@@ -16,7 +16,7 @@
  *   10. Unresolvable receiver emits NO spurious edge (negative test)
  *
  * The resolver populates result->resolved_calls with CBMResolvedCall edges. Per
- * the perl_lsp.c design (file header), sub QNs are `module_qn.subname` — the Perl
+ * the resolver design, sub QNs are `module_qn.subname` — the Perl
  * package is NOT woven into the sub QN. For these single-file fixtures the module
  * QN is `test.main` (from the cbm_extract_file "test"/"main.pl" args), so every
  * resolved sub lands at `test.main.<sub>`. The helpers below use substring
@@ -27,7 +27,6 @@
 #include "test_framework.h"
 #include "cbm.h"
 #include "../src/pipeline/lsp_resolve.h"
-#include "lsp/perl_lsp.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -38,102 +37,9 @@ static bool perl_str_eq(const char *a, const char *b) {
     return a == b || (a && b && strcmp(a, b) == 0);
 }
 
-static bool perl_same_call(const CBMResolvedCall *c, const CBMResolvedCall *rust) {
-    return perl_str_eq(c->caller_qn, rust->caller_qn) && perl_str_eq(c->callee_qn, rust->callee_qn) &&
-           perl_str_eq(c->strategy, rust->strategy) && c->confidence == rust->confidence &&
-           perl_str_eq(c->reason, rust->reason) && c->kind == rust->kind &&
-           c->site_start_byte == rust->site_start_byte && c->site_end_byte == rust->site_end_byte &&
-           c->source_origin == rust->source_origin && perl_str_eq(c->callee_sig, rust->callee_sig);
-}
-
-static bool perl_same_usage(const CBMUsage *c, const CBMUsage *rust) {
-    return perl_str_eq(c->ref_name, rust->ref_name) &&
-           perl_str_eq(c->enclosing_func_qn, rust->enclosing_func_qn) &&
-           c->lexical_scope_id == rust->lexical_scope_id &&
-           c->site_start_byte == rust->site_start_byte && c->site_end_byte == rust->site_end_byte &&
-           c->kind == rust->kind && c->source_origin == rust->source_origin &&
-           c->may_be_call_reference == rust->may_be_call_reference &&
-           c->semantic_reference_blocked == rust->semantic_reference_blocked &&
-           c->semantic_reference_local_shadow == rust->semantic_reference_local_shadow &&
-           c->is_member_access == rust->is_member_access;
-}
-
-static const char *perl_display(const char *text) {
-    return text ? text : "(null)";
-}
-
-static void perl_print_call_difference(const char *side, const CBMResolvedCall *call) {
-    printf("    %s %s -> %s strategy=%s confidence=%.9g kind=%d span=%u:%u origin=%d "
-           "reason=%s signature=%s\n",
-           side, perl_display(call->caller_qn), perl_display(call->callee_qn),
-           perl_display(call->strategy), call->confidence, call->kind, call->site_start_byte,
-           call->site_end_byte, call->source_origin, perl_display(call->reason),
-           perl_display(call->callee_sig));
-}
-
-static void perl_print_usage_difference(const char *side, const CBMUsage *usage) {
-    printf("    %s %s in %s kind=%d span=%u:%u origin=%d scope=%u flags=%d,%d,%d,%d\n",
-           side, perl_display(usage->ref_name), perl_display(usage->enclosing_func_qn),
-           usage->kind, usage->site_start_byte, usage->site_end_byte, usage->source_origin,
-           usage->lexical_scope_id, usage->may_be_call_reference, usage->semantic_reference_blocked,
-           usage->semantic_reference_local_shadow, usage->is_member_access);
-}
-
-static bool perl_compare_resolvers(const CBMFileResult *c, const CBMFileResult *rust,
-                                   const char *source, const char *path) {
-    if (!c || !rust) {
-        printf("    Perl resolver parity extraction failed for %s\n", path);
-        return false;
-    }
-    int calls = c->resolved_calls.count;
-    int usages = c->usages.count;
-    if (calls != rust->resolved_calls.count || usages != rust->usages.count ||
-        c->has_error != rust->has_error || !perl_str_eq(c->error_msg, rust->error_msg)) {
-        printf("    Perl resolver parity counts for %s: C %d calls, %d usages, error %s; "
-               "Rust %d calls, %d usages, error %s\n",
-               path, calls, usages, perl_display(c->error_msg), rust->resolved_calls.count,
-               rust->usages.count, perl_display(rust->error_msg));
-        for (int i = 0; i < calls; i++)
-            perl_print_call_difference("C", &c->resolved_calls.items[i]);
-        for (int i = 0; i < rust->resolved_calls.count; i++)
-            perl_print_call_difference("Rust", &rust->resolved_calls.items[i]);
-        printf("    input: %.160s\n", source);
-        return false;
-    }
-    for (int i = 0; i < calls; i++) {
-        if (!perl_same_call(&c->resolved_calls.items[i], &rust->resolved_calls.items[i])) {
-            printf("    Perl resolver parity call %d differs for %s: %.160s\n", i, path, source);
-            perl_print_call_difference("C", &c->resolved_calls.items[i]);
-            perl_print_call_difference("Rust", &rust->resolved_calls.items[i]);
-            return false;
-        }
-    }
-    for (int i = 0; i < usages; i++) {
-        if (!perl_same_usage(&c->usages.items[i], &rust->usages.items[i])) {
-            printf("    Perl resolver parity usage %d differs for %s: %.160s\n", i, path, source);
-            perl_print_usage_difference("C", &c->usages.items[i]);
-            perl_print_usage_difference("Rust", &rust->usages.items[i]);
-            return false;
-        }
-    }
-    printf("    Perl resolver parity matched %s (%zu bytes, %d calls, %d usages)\n",
-           path, strlen(source), calls, usages);
-    return true;
-}
-
 static CBMFileResult *extract_perl_at(const char *source, const char *path) {
-    int len = (int)strlen(source);
-    CBMFileResult *rust = cbm_extract_file(source, len, CBM_LANG_PERL, "test", path, 0, NULL, NULL);
-    cbm_perl_lsp_test_use_c(true);
-    CBMFileResult *c = cbm_extract_file(source, len, CBM_LANG_PERL, "test", path, 0, NULL, NULL);
-    cbm_perl_lsp_test_use_c(false);
-    bool matched = perl_compare_resolvers(c, rust, source, path);
-    cbm_free_result(c);
-    if (!matched) {
-        cbm_free_result(rust);
-        return NULL;
-    }
-    return rust;
+    return cbm_extract_file(source, (int)strlen(source), CBM_LANG_PERL, "test", path, 0, NULL,
+                            NULL);
 }
 
 static CBMFileResult *extract_perl(const char *source) {
