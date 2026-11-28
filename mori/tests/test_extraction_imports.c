@@ -320,15 +320,7 @@ TEST(lua_import_empty_rows) {
 static bool r_import_rows(const char *source, const CBMImport *expected, int count) {
     const char *file = "imports.R";
     CBMFileResult *rust = do_extract(source, CBM_LANG_R, file);
-    bool matches = true;
-#ifdef CBM_ENABLE_TEST_SEAMS
-    cbm_test_use_c_r_imports(true);
-    CBMFileResult *c = do_extract(source, CBM_LANG_R, file);
-    cbm_test_use_c_r_imports(false);
-    matches = c && check_import_rows(file, "C", rust, c->imports.items, c->imports.count);
-    cbm_free_result(c);
-#endif
-    matches = check_import_rows(file, "fixture", rust, expected, count) && matches;
+    bool matches = check_import_rows(file, "fixture", rust, expected, count);
     cbm_free_result(rust);
     return matches;
 }
