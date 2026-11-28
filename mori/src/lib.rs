@@ -25,6 +25,15 @@ mod closure_plan;
 #[path = "pipeline/complexity/mod.rs"]
 mod complexity;
 #[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/config_graph.rs"]
+mod config_graph;
+#[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/configlink.rs"]
+mod configlink;
+#[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/configures.rs"]
+mod configures;
+#[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/csharp_doc_links/mod.rs"]
 mod csharp_doc_links;
 #[cfg(any(feature = "native-engine-abi", test))]
@@ -48,9 +57,18 @@ mod doc_links_preview;
 #[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/docker_image.rs"]
 mod docker_image;
+#[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/envjoin.rs"]
+mod envjoin;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/explicit_override/mod.rs"]
 mod explicit_override;
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/extract_channels.rs"]
+mod extract_channels;
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/extract_k8s.rs"]
+mod extract_k8s;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/extraction_schedule.rs"]
 mod extraction_schedule;
@@ -377,6 +395,25 @@ mod markdown_extract;
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/ts_static_imports.rs"]
 mod ts_static_imports;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/csharp_imports.rs"]
+mod csharp_imports;
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/es_imports.rs"]
+mod es_imports;
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/java_imports.rs"]
+mod java_imports;
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/kotlin_imports.rs"]
+mod kotlin_imports;
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/native_imports.rs"]
+mod native_imports;
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/php_imports.rs"]
+mod php_imports;
 
 #[cfg(feature = "native-engine-abi")]
 #[path = "cli/activation_transaction/mod.rs"]
