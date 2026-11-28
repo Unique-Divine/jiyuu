@@ -3109,16 +3109,10 @@ TEST(elixir_channels_pubsub_and_handle_in) {
 }
 
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static bool channel_text_equal(const char *rust, const char *c) {
-    return rust && c ? strcmp(rust, c) == 0 : rust == c;
-}
-
-static bool channel_records_match(const char *source, CBMLanguage lang, int expected_count) {
+static bool channel_records_match(const char *source, CBMLanguage lang, const char *expected) {
     TSParser *parser = ts_parser_new();
     TSTree *tree = NULL;
-    CBMFileResult *rust = NULL;
-    CBMFileResult *c = NULL;
+    CBMFileResult *result = NULL;
     CBMArena scratch;
     cbm_arena_init(&scratch);
     bool matches = false;
@@ -3127,51 +3121,39 @@ static bool channel_records_match(const char *source, CBMLanguage lang, int expe
         goto done;
     }
     tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)len);
-    rust = cbm_result_alloc();
-    c = cbm_result_alloc();
-    if (!tree || !rust || !c) {
+    result = cbm_result_alloc();
+    if (!tree || !result) {
         goto done;
     }
-    cbm_arena_init(&rust->arena);
-    cbm_arena_init(&c->arena);
+    cbm_arena_init(&result->arena);
     CBMExtractCtx ctx = {
         .source = source, .source_len = len, .language = lang,
         .root = ts_tree_root_node(tree), .scratch = &scratch,
-        .arena = &rust->arena, .result = rust,
+        .arena = &result->arena, .result = result,
     };
     cbm_extract_channels(&ctx);
-    cbm_arena_rewind(&scratch);
-    ctx.arena = &c->arena;
-    ctx.result = c;
-    cbm_extract_channels_c_ref(&ctx);
 
-    const int count = c->channels.count;
-    if (rust->channels.count != count || count != expected_count) {
-        fprintf(stderr, "channel count for language %d: Rust %d, C %d, expected %d\n",
-                (int)lang, rust->channels.count, count, expected_count);
-        goto done;
-    }
-    for (int i = 0; i < count; i++) {
-        const CBMChannel *actual = &rust->channels.items[i];
-        const CBMChannel *expected = &c->channels.items[i];
-        if (!channel_text_equal(actual->channel_name, expected->channel_name) ||
-            !channel_text_equal(actual->transport, expected->transport) ||
-            !channel_text_equal(actual->enclosing_func_qn, expected->enclosing_func_qn) ||
-            actual->direction != expected->direction) {
-            fprintf(stderr, "channel record %d for language %d: Rust {%s, %s, %s, %d}, "
-                            "C {%s, %s, %s, %d}\n", i, (int)lang,
-                    actual->channel_name, actual->transport,
-                    actual->enclosing_func_qn ? actual->enclosing_func_qn : "(none)",
-                    (int)actual->direction, expected->channel_name, expected->transport,
-                    expected->enclosing_func_qn ? expected->enclosing_func_qn : "(none)",
-                    (int)expected->direction);
+    char records[1024] = "";
+    size_t used = 0;
+    for (int i = 0; i < result->channels.count; i++) {
+        const CBMChannel *channel = &result->channels.items[i];
+        int added = snprintf(records + used, sizeof(records) - used, "%s|%s|%s|%d\n",
+                             channel->channel_name, channel->transport,
+                             channel->enclosing_func_qn ? channel->enclosing_func_qn : "",
+                             (int)channel->direction);
+        if (added < 0 || (size_t)added >= sizeof(records) - used) {
+            fprintf(stderr, "channel records exceed the test buffer for language %d\n", (int)lang);
             goto done;
         }
+        used += (size_t)added;
     }
-    matches = true;
+    matches = strcmp(records, expected) == 0;
+    if (!matches) {
+        fprintf(stderr, "channel records for language %d\nexpected:\n%sactual:\n%s",
+                (int)lang, expected, records);
+    }
 done:
-    cbm_free_result(c);
-    cbm_free_result(rust);
+    cbm_free_result(result);
     cbm_arena_destroy(&scratch);
     if (tree) {
         ts_tree_delete(tree);
@@ -3182,56 +3164,78 @@ done:
     return matches;
 }
 
-TEST(extract_channels_linked_parity) {
+TEST(extract_channels_ordered_records) {
     static const struct {
         CBMLanguage lang;
         const char *source;
-        int rows;
+        const char *records;
     } cases[] = {
         {CBM_LANG_JAVASCRIPT,
          "const TOPIC = 'first'; let TOPIC = 'second';\n"
          "function send() { socket.emit(TOPIC); bus.once('ready', f); misc.on('no', f); }\n"
          "producer.send('kafka'); channel.consume('rabbit', f); this.channel.consume('skip', f);\n"
-         "socket.on('', f); socket.emit(TOPIC);", 6},
+         "socket.on('', f); socket.emit(TOPIC);",
+         "first|socketio|send|0\n"
+         "ready|event_emitter|send|1\n"
+         "kafka|kafka||0\n"
+         "rabbit|rabbitmq||1\n"
+         "|socketio||1\n"
+         "first|socketio||0\n"},
         {CBM_LANG_TYPESCRIPT,
-         "const TOPIC = 'room'; const f = () => socket.on(TOPIC, receive);", 1},
+         "const TOPIC = 'room'; const f = () => socket.on(TOPIC, receive);",
+         "room|socketio||1\n"},
         {CBM_LANG_PYTHON,
          "TOPIC = 'first'\nTOPIC = 'second'\n"
          "@sio.on(TOPIC)\ndef watch():\n"
-         "    websocket.send_text('reply')\n    producer.on('fallback')\n", 4},
+         "    websocket.send_text('reply')\n    producer.on('fallback')\n",
+         "first|socketio||1\n"
+         "first|socketio||1\n"
+         "reply|websocket|watch|0\n"
+         "fallback|kafka|watch|1\n"},
         {CBM_LANG_GO,
-         "package example\nfunc relay() { c.WriteJSON(v); c.ReadMessage(); other.ReadMessage() }", 2},
+         "package example\nfunc relay() { c.WriteJSON(v); c.ReadMessage(); other.ReadMessage() }",
+         "relay|websocket|relay|0\n"
+         "relay|websocket|relay|1\n"},
         {CBM_LANG_JAVA,
          "class Hub { @OnMessage void receive() { remote.sendText(msg); }\n"
-         "  @MessageMapping void broadcast() { template.convertAndSend(\"/topic\", msg); } }", 4},
+         "  @MessageMapping void broadcast() { template.convertAndSend(\"/topic\", msg); } }",
+         "receive|websocket|receive|1\n"
+         "receive|websocket|receive|0\n"
+         "(spring_ws)|spring_websocket|broadcast|1\n"
+         "/topic|spring_websocket|broadcast|0\n"},
         {CBM_LANG_CSHARP,
          "class Hub { void Relay() { Clients.All.SendAsync(\"news\", payload); "
-         "connection.On(\"news\", callback); other.SendAsync(\"skip\"); } }", 2},
+         "connection.On(\"news\", callback); other.SendAsync(\"skip\"); } }",
+         "news|signalr|Relay|0\n"
+         "news|signalr|Relay|1\n"},
         {CBM_LANG_RUBY,
-         "def relay\nActionCable.server.broadcast('news', payload)\nstream_from 'news'\nend", 2},
+         "def relay\nActionCable.server.broadcast('news', payload)\nstream_from 'news'\nend",
+         "news|actioncable||0\n"
+         "news|actioncable||1\n"},
         {CBM_LANG_ELIXIR,
          "defmodule Hub do\n"
          "  def handle_in(\"news\", payload, socket) when is_map(socket) do\n"
          "    Phoenix.PubSub.broadcast(Hub.PubSub, \"news\", payload)\n"
          "    push(socket, \"reply\", payload)\n"
-         "  end\nend", 3},
+         "  end\nend",
+         "news|phoenix_channel||1\n"
+         "news|phoenix_pubsub||0\n"
+         "reply|phoenix_channel||0\n"},
         {CBM_LANG_RUST,
-         "fn relay() { sink.send(payload); stream.next(); other.next(); }", 2},
-        {CBM_LANG_TYPESCRIPT, "", 0},
-        {CBM_LANG_BASH, "echo ok\n", 0},
+         "fn relay() { sink.send(payload); stream.next(); other.next(); }",
+         "relay|websocket|relay|0\n"
+         "relay|websocket|relay|1\n"},
+        {CBM_LANG_TYPESCRIPT, "", ""},
+        {CBM_LANG_BASH, "echo ok\n", ""},
     };
     const size_t count = sizeof(cases) / sizeof(cases[0]);
-    int rows = 0;
     for (size_t i = 0; i < count; i++) {
-        ASSERT_TRUE(channel_records_match(cases[i].source, cases[i].lang, cases[i].rows));
-        rows += cases[i].rows;
+        ASSERT_TRUE(channel_records_match(cases[i].source, cases[i].lang, cases[i].records));
     }
-    printf("extract_channels C/Rust parity: %zu source fixtures, %d ordered records\n",
-           count, rows);
     PASS();
 }
 
-TEST(extract_channels_constant_and_stack_bounds_parity) {
+TEST(extract_channels_constant_and_stack_bounds) {
     enum { SOURCE_CAP = 32768, WIDE = 4097, CONSTANTS = 257 };
     char source[SOURCE_CAP];
     size_t offset = 0;
@@ -3244,11 +3248,10 @@ TEST(extract_channels_constant_and_stack_bounds_parity) {
     }
     snprintf(source + offset, sizeof(source) - offset,
              "socket.emit(KEY255); socket.emit(KEY256); socket.on('after', receive);\n");
-    ASSERT_TRUE(channel_records_match(source, CBM_LANG_TYPESCRIPT, 2));
-    printf("extract_channels C/Rust parity: 1 bounds fixture, 2 ordered records\n");
+    ASSERT_TRUE(channel_records_match(source, CBM_LANG_TYPESCRIPT,
+                                      "event255|socketio||0\nafter|socketio||1\n"));
     PASS();
 }
-#endif
 
 /* Elixir control flow is `call` nodes and `stab_clause` arms, not branch node
  * TYPES, so the generic complexity walk scored every Elixir function 0 and the
@@ -16388,10 +16391,8 @@ SUITE(extraction) {
     RUN_TEST(extract_elixir_guarded_def_head_scope);
     RUN_TEST(extract_elixir_guarded_def_head_guard_usages);
     RUN_TEST(elixir_channels_pubsub_and_handle_in);
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    RUN_TEST(extract_channels_linked_parity);
-    RUN_TEST(extract_channels_constant_and_stack_bounds_parity);
-#endif
+    RUN_TEST(extract_channels_ordered_records);
+    RUN_TEST(extract_channels_constant_and_stack_bounds);
     RUN_TEST(elixir_complexity_and_fingerprint);
     RUN_TEST(elixir_folded_clause_metrics_cover_every_clause);
     RUN_TEST(elixir_complexity_wide_body_exceeds_old_stack_cap);
