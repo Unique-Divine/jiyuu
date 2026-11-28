@@ -6380,6 +6380,150 @@ TEST(rustlsp_partial_cargo_handles_comments_and_quirks) {
     PASS();
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
+extern void cbm_cargo_parse_c(CBMArena *, const char *, int, CBMCargoManifest *);
+extern bool cbm_cargo_is_known_dep_c(const CBMCargoManifest *, const char *);
+extern const CBMCargoMember *cbm_cargo_find_member_c(const CBMCargoManifest *, const char *);
+
+static int compare_cargo_manifest(const char *src, int len, const CBMCargoManifest *rust) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMCargoManifest c;
+    cbm_cargo_parse_c(&arena, src, len, &c);
+    ASSERT_STR_EQ(c.package_name, rust->package_name);
+    ASSERT_STR_EQ(c.package_version, rust->package_version);
+    ASSERT_EQ(c.is_workspace_root, rust->is_workspace_root);
+    ASSERT_EQ(c.dep_count, rust->dep_count);
+    ASSERT_EQ(c.member_count, rust->member_count);
+    for (int i = 0; i < CBM_CARGO_MAX_DEPS; i++) {
+        ASSERT_STR_EQ(c.deps[i].name, rust->deps[i].name);
+        ASSERT_STR_EQ(c.deps[i].path, rust->deps[i].path);
+        const char *name = c.deps[i].name;
+        ASSERT_EQ(cbm_cargo_is_known_dep_c(&c, name), cbm_cargo_is_known_dep(rust, name));
+    }
+    for (int i = 0; i < CBM_CARGO_MAX_MEMBERS; i++) {
+        ASSERT_STR_EQ(c.members[i].member_name, rust->members[i].member_name);
+        ASSERT_STR_EQ(c.members[i].member_path, rust->members[i].member_path);
+        const char *name = c.members[i].member_name;
+        ASSERT_EQ(cbm_cargo_is_known_dep_c(&c, name), cbm_cargo_is_known_dep(rust, name));
+        const CBMCargoMember *expected = cbm_cargo_find_member_c(&c, name);
+        const CBMCargoMember *actual = cbm_cargo_find_member(rust, name);
+        ASSERT(actual == (expected ? &rust->members[expected - c.members] : NULL));
+    }
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+#endif
+
+TEST(rustlsp_cargo_workspace_order_and_duplicates) {
+    const char *src =
+        "name = 'pre-header'\r\n"
+        "[package]\n\"name\" = \"demo\"\nversion = '0.1.0'\n"
+        "description = \"quote: \\\" and # in string\"\n"
+        "[workspace]\n"
+        "members = [# comments and trailing commas\n"
+        "  'crates/shared', \"tools/shared\", \"tools/\",\n]\n"
+        "[workspace.dependencies]\nserde = \"1\"\n"
+        "[dependencies]\n"
+        "\"local-crate\" = { features = [\"a\", \"b\"], path = '../first', path = '../last' }\n"
+        "[dev-dependencies]\nserde = \"1\"\n"
+        "[[bin]]\nname = 'ignored'\n"
+        "[build-dependencies]\ncc = \"1\"\n";
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMCargoManifest m;
+    cbm_cargo_parse(&arena, src, 0, &m);
+#ifdef CBM_ENABLE_TEST_SEAMS
+    ASSERT_EQ(0, compare_cargo_manifest(src, 0, &m));
+#endif
+    ASSERT_STR_EQ("demo", m.package_name);
+    ASSERT_STR_EQ("0.1.0", m.package_version);
+    ASSERT_TRUE(m.is_workspace_root);
+    ASSERT_EQ(3, m.member_count);
+    ASSERT_STR_EQ("tools/shared", m.members[1].member_path);
+    ASSERT_STR_EQ("", m.members[2].member_name);
+    ASSERT(cbm_cargo_find_member(&m, "shared") == &m.members[0]);
+    ASSERT(m.members[0].member_name == m.members[0].member_path + strlen("crates/"));
+    ASSERT_EQ(4, m.dep_count);
+    ASSERT_STR_EQ("serde", m.deps[0].name);
+    ASSERT_STR_EQ("local-crate", m.deps[1].name);
+    ASSERT_STR_EQ("../last", m.deps[1].path);
+    ASSERT_STR_EQ("serde", m.deps[2].name);
+    ASSERT_STR_EQ("cc", m.deps[3].name);
+    ASSERT_TRUE(cbm_cargo_is_known_dep(&m, "shared"));
+    ASSERT_FALSE(cbm_cargo_is_known_dep(&m, "unknown"));
+    ASSERT_NULL(cbm_cargo_find_member(&m, "unknown"));
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+TEST(rustlsp_cargo_empty_and_header_only) {
+    const char *inputs[] = {"", "# comment\r\n", "[workspace]\n"};
+    for (size_t i = 0; i < sizeof(inputs) / sizeof(inputs[0]); i++) {
+        CBMArena arena;
+        cbm_arena_init(&arena);
+        CBMCargoManifest m;
+        memset(&m, 0xa5, sizeof(m));
+        cbm_cargo_parse(&arena, inputs[i], -1, &m);
+#ifdef CBM_ENABLE_TEST_SEAMS
+        ASSERT_EQ(0, compare_cargo_manifest(inputs[i], -1, &m));
+#endif
+        ASSERT_NULL(m.package_name);
+        ASSERT_NULL(m.package_version);
+        ASSERT_FALSE(m.is_workspace_root);
+        ASSERT_EQ(0, m.dep_count);
+        ASSERT_EQ(0, m.member_count);
+        cbm_arena_destroy(&arena);
+    }
+    PASS();
+}
+
+TEST(rustlsp_cargo_explicit_length_and_raw_strings) {
+    const char src[] = "name = \"café\\\"\0tail\"\nversion = 'cut";
+    const int len = (int)sizeof(src) - 1;
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMCargoManifest m;
+    cbm_cargo_parse(&arena, src, len, &m);
+#ifdef CBM_ENABLE_TEST_SEAMS
+    ASSERT_EQ(0, compare_cargo_manifest(src, len, &m));
+#endif
+    ASSERT_NOT_NULL(m.package_name);
+    const char expected_name[] = "café\\\"\0tail";
+    ASSERT_MEM_EQ(expected_name, m.package_name, sizeof(expected_name));
+    ASSERT_STR_EQ("cut", m.package_version);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+TEST(rustlsp_cargo_dependency_and_member_bounds) {
+    char src[8192];
+    size_t used = (size_t)snprintf(src, sizeof(src), "[dependencies]\n");
+    for (int i = 0; i <= CBM_CARGO_MAX_DEPS; i++) {
+        used += (size_t)snprintf(src + used, sizeof(src) - used, "dep%d = '1'\n", i);
+    }
+    used += (size_t)snprintf(src + used, sizeof(src) - used, "[workspace]\nmembers = [");
+    for (int i = 0; i <= CBM_CARGO_MAX_MEMBERS; i++) {
+        used += (size_t)snprintf(src + used, sizeof(src) - used, "'crates/m%d',", i);
+    }
+    used += (size_t)snprintf(src + used, sizeof(src) - used, "]\n");
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMCargoManifest m;
+    cbm_cargo_parse(&arena, src, (int)used, &m);
+#ifdef CBM_ENABLE_TEST_SEAMS
+    ASSERT_EQ(0, compare_cargo_manifest(src, (int)used, &m));
+#endif
+    ASSERT_EQ(CBM_CARGO_MAX_DEPS, m.dep_count);
+    ASSERT_EQ(CBM_CARGO_MAX_MEMBERS, m.member_count);
+    ASSERT_STR_EQ("dep255", m.deps[CBM_CARGO_MAX_DEPS - 1].name);
+    ASSERT_STR_EQ("crates/m63", m.members[CBM_CARGO_MAX_MEMBERS - 1].member_path);
+    ASSERT_FALSE(cbm_cargo_is_known_dep(&m, "dep256"));
+    ASSERT_NULL(cbm_cargo_find_member(&m, "m64"));
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
 /* Chalk-lite: T: Clone bound dispatch. */
 TEST(rustlsp_partial_chalk_lite_clone_bound) {
     /* This was an aspirational test before; now it should pass via
@@ -7612,6 +7756,10 @@ void suite_rust_lsp(void) {
     RUN_TEST(rustlsp_partial_cargo_parses_simple);
     RUN_TEST(rustlsp_partial_cargo_parses_workspace);
     RUN_TEST(rustlsp_partial_cargo_handles_comments_and_quirks);
+    RUN_TEST(rustlsp_cargo_workspace_order_and_duplicates);
+    RUN_TEST(rustlsp_cargo_empty_and_header_only);
+    RUN_TEST(rustlsp_cargo_explicit_length_and_raw_strings);
+    RUN_TEST(rustlsp_cargo_dependency_and_member_bounds);
     RUN_TEST(rustlsp_partial_chalk_lite_clone_bound);
     RUN_TEST(rustlsp_partial_chalk_lite_display_bound);
     RUN_TEST(rustlsp_partial_chalk_lite_multi_bound);
