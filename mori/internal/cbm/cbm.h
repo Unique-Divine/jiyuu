@@ -782,7 +782,7 @@ typedef struct {
     int cap;
 } CBMInfraBindingArray;
 
-/* A fact a Kubernetes manifest states about other objects (extract_k8s.c),
+/* A fact a Kubernetes manifest states about other objects (extract_k8s.rs),
  * resolved by the K8s pass against the objects of the source's bundle.
  *   CBM_K8S_FACT_REF: object def_index names a kind/ns/name object at a
  *     reference path (via), drawn as edge (USAGE, INFRA_MAPS, DEPENDS_ON or
