@@ -1686,100 +1686,10 @@ static void parse_rust_imports(CBMExtractCtx *ctx) {
 // --- C/C++ imports ---
 // preproc_include -> path or string_literal
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-enum { C_INCLUDE_NEST_LIMIT = 64 };
-static CBM_TLS bool use_c_c_include_imports;
-
-void cbm_test_use_c_c_include_imports(bool enabled) {
-    use_c_c_include_imports = enabled;
-}
-
-// Find the path node inside a preproc_include/preproc_import node.
-static TSNode find_include_path_node(TSNode node) {
-    TSNode path_node = ts_node_child_by_field_name(node, TS_FIELD("path"));
-    if (ts_node_is_null(path_node)) {
-        uint32_t nc = ts_node_child_count(node);
-        for (uint32_t j = 0; j < nc; j++) {
-            TSNode c = ts_node_child(node, j);
-            const char *ck = ts_node_type(c);
-            if (strcmp(ck, "string_literal") == 0 || strcmp(ck, "system_lib_string") == 0) {
-                return c;
-            }
-        }
-    }
-    return path_node;
-}
-
-// Strip angle brackets from a system include path (<stdio.h> → stdio.h).
-static char *strip_angle_brackets(CBMArena *a, char *path) {
-    if (path && path[0] == '<') {
-        size_t len = strlen(path);
-        if (len > SKIP_ONE && path[len - SKIP_ONE] == '>') {
-            return cbm_arena_strndup(a, path + SKIP_ONE, len - PAIR_LEN);
-        }
-    }
-    return path;
-}
-
-/* Node kinds that only group file-level items: the branches of `#if` /
- * `#ifdef` (an include guard is one) and the body of `extern "C" { ... }`. */
-static bool is_c_include_container(const char *kind) {
-    return strcmp(kind, "preproc_if") == 0 || strcmp(kind, "preproc_ifdef") == 0 ||
-           strcmp(kind, "preproc_else") == 0 || strcmp(kind, "preproc_elif") == 0 ||
-           strcmp(kind, "preproc_elifdef") == 0 || strcmp(kind, "linkage_specification") == 0 ||
-           strcmp(kind, "declaration_list") == 0;
-}
-
-/* Collect the includes among `parent`'s children, descending into
- * preprocessor branches: every header keeps its includes inside its include
- * guard, so the top level alone gave a guarded header no imports at all. */
-static void parse_c_imports_in(CBMExtractCtx *ctx, TSNode parent, int depth) {
-    CBMArena *a = ctx->arena;
-
-    TSTreeCursor cursor = ts_tree_cursor_new(parent);
-    if (!ts_tree_cursor_goto_first_child(&cursor)) {
-        ts_tree_cursor_delete(&cursor);
-        return;
-    }
-    do {
-        TSNode node = ts_tree_cursor_current_node(&cursor);
-        const char *kind = ts_node_type(node);
-        if (strcmp(kind, "preproc_include") != 0 && strcmp(kind, "preproc_import") != 0) {
-            if (depth < C_INCLUDE_NEST_LIMIT && is_c_include_container(kind)) {
-                parse_c_imports_in(ctx, node, depth + SKIP_ONE);
-            }
-            continue;
-        }
-
-        TSNode path_node = find_include_path_node(node);
-        if (ts_node_is_null(path_node)) {
-            continue;
-        }
-
-        char *path = strip_quotes(a, cbm_node_text(a, path_node, ctx->source));
-        path = strip_angle_brackets(a, path);
-        if (!path || !path[0]) {
-            continue;
-        }
-
-        CBMImport imp = {.local_name = path_last(a, path), .module_path = path};
-        cbm_imports_push(&ctx->result->imports, a, imp);
-    } while (ts_tree_cursor_goto_next_sibling(&cursor));
-    ts_tree_cursor_delete(&cursor);
-}
-
-#endif
-
 extern void mori_c_extract_include_imports(TSNode root, const char *source, size_t source_len,
                                           void *context, native_import_emit_t emit);
 
 static void parse_c_imports(CBMExtractCtx *ctx) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (use_c_c_include_imports) {
-        parse_c_imports_in(ctx, ctx->root, 0);
-        return;
-    }
-#endif
     if (ctx->source_len >= 0) {
         mori_c_extract_include_imports(ctx->root, ctx->source, (size_t)ctx->source_len, ctx,
                                        emit_native_import);
