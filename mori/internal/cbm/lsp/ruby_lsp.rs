@@ -803,7 +803,8 @@ impl<'file> Resolver<'file> {
             }
             b"call" => return self.eval_call(node, child_depth, false),
             b"assignment" => {
-                return node.field(c"right").map_or(ExprType::Unknown, |right| {
+                let right = node.field(c"right");
+                return right.map_or(ExprType::Unknown, |right| {
                     self.eval_expr(right, child_depth)
                 });
             }
