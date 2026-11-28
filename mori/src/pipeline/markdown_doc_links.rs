@@ -1542,7 +1542,7 @@ pub(crate) unsafe extern "C" fn mori_md_links_resolve(
 }
 
 #[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn mori_md_links_segment(
+pub(crate) unsafe extern "C" fn cbm_doclink_md_segment(
     index: *const c_void,
     path: *const c_char,
     first: u32,
@@ -1565,7 +1565,7 @@ pub(crate) unsafe extern "C" fn mori_md_links_segment(
 }
 
 #[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn mori_md_links_region(
+pub(crate) unsafe extern "C" fn cbm_doclink_md_region(
     index: *const c_void,
     path: *const c_char,
     text: *const c_char,
@@ -1590,7 +1590,7 @@ pub(crate) unsafe extern "C" fn mori_md_links_region(
 }
 
 #[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn mori_md_links_folder(
+pub(crate) unsafe extern "C" fn cbm_doclink_md_folder(
     index: *const c_void,
     path: *const c_char,
 ) -> *const Node {
@@ -1605,7 +1605,7 @@ pub(crate) unsafe extern "C" fn mori_md_links_folder(
 }
 
 #[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn mori_md_links_test_path(
+pub(crate) unsafe extern "C" fn cbm_doclink_md_test_path(
     path: *const c_char,
 ) -> bool {
     unsafe { cstr(path) }.is_some_and(|path| test_path(path.to_bytes()))

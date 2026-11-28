@@ -2,7 +2,7 @@
  * test_doc_links_md.c — Markdown documents -> MENTIONS edges.
  *
  * Extraction (doclink_md.c: which text is a reference, its family, line and
- * section), the span classifier, the resolver (doc_links_md.c: paths, ranges,
+ * section), the span classifier, the resolver (paths, ranges,
  * members, qualified names, the unresolved reasons, what is no reference at
  * all), back navigation, and incremental == full. Pipeline tests index a real
  * fixture through cbm_pipeline_run (helpers: test_doc_mentions_helpers.h).
@@ -1567,9 +1567,8 @@ TEST(doc_links_md_name_scope_rules) {
     PASS();
 }
 
-/* Compare the pipeline's published state on a real fixture. The repeated
- * target also checks which line and fragment win when mentions are merged. */
-TEST(doc_links_md_resolver_parity_repository) {
+/* The repeated target checks which line and fragment win when mentions merge. */
+TEST(doc_links_md_resolver_repository) {
     char tmp[] = "/tmp/cbm_dlmd_parity_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
     md_write_fixture(tmp);
@@ -1589,32 +1588,19 @@ TEST(doc_links_md_resolver_parity_repository) {
                   "[fenced](../pkg/fenced.go)\n"
                   "```\n");
 
-    char rust_db[512];
-    char c_db[512];
-    snprintf(rust_db, sizeof(rust_db), "%s/rust.db", tmp);
-    snprintf(c_db, sizeof(c_db), "%s/c.db", tmp);
-    ASSERT_EQ(dm_index(tmp, rust_db, NULL), 0);
-    cbm_doclink_md_test_use_c(true);
-    int rc = dm_index(tmp, c_db, NULL);
-    cbm_doclink_md_test_use_c(false);
-    ASSERT_EQ(rc, 0);
-    char *rust = dm_doclink_state(rust_db);
-    char *c = dm_doclink_state(c_db);
-    ASSERT_NOT_NULL(rust);
-    ASSERT_NOT_NULL(c);
-    ASSERT_STR_EQ(rust, c);
-    free(rust);
-    free(c);
+    char db[512];
+    snprintf(db, sizeof(db), "%s/md.db", tmp);
+    ASSERT_EQ(dm_index(tmp, db, NULL), 0);
 
     char props[256];
-    ASSERT_EQ(md_edge(rust_db, "Parity", "config.go.__file__", props, sizeof(props)), 1);
+    ASSERT_EQ(md_edge(db, "Parity", "config.go.__file__", props, sizeof(props)), 1);
     ASSERT_NOT_NULL(strstr(props, "\"line\":2"));
     ASSERT_NOT_NULL(strstr(props, "\"count\":3"));
     ASSERT_NOT_NULL(strstr(props, "\"target_lines\":[1,1]"));
-    ASSERT_EQ(dm_count(rust_db, "SELECT COUNT(*) FROM doc_link_unresolved "
+    ASSERT_EQ(dm_count(db, "SELECT COUNT(*) FROM doc_link_unresolved "
                                 "WHERE rel_path = 'docs/parity.md'"),
               2);
-    ASSERT_EQ(dm_count(rust_db, "SELECT COUNT(*) FROM doc_link_unresolved a "
+    ASSERT_EQ(dm_count(db, "SELECT COUNT(*) FROM doc_link_unresolved a "
                                 "JOIN doc_link_unresolved b ON a.rowid < b.rowid "
                                 "WHERE a.rel_path = 'docs/parity.md' AND b.rel_path = a.rel_path "
                                 "AND a.raw = '../pkg/first.go' AND b.raw = '../pkg/second.go' "
@@ -1624,7 +1610,7 @@ TEST(doc_links_md_resolver_parity_repository) {
     PASS();
 }
 
-TEST(doc_links_md_resolver_parity_bounds) {
+TEST(doc_links_md_resolver_bounds) {
     cbm_gbuf_t *graph = cbm_gbuf_new("p", ".");
     ASSERT_NOT_NULL(graph);
     ASSERT_GT(cbm_gbuf_upsert_node(graph, "Folder", "src", "p.src", "src", 0, 0, NULL), 0);
@@ -1633,10 +1619,8 @@ TEST(doc_links_md_resolver_parity_bounds) {
     const cbm_doclink_build_in_t in = {
         .ctx = &ctx, .graph = graph, .files = files, .file_count = 2, .run_file_count = 2,
     };
-    void *rust = cbm_doclink_md_resolver.build(&in);
-    void *c = cbm_doclink_md_c_resolver.build(&in);
-    ASSERT_NOT_NULL(rust);
-    ASSERT_NOT_NULL(c);
+    void *index = cbm_doclink_md_resolver.build(&in);
+    ASSERT_NOT_NULL(index);
 
     /* The first component + slash + three-byte basename must fit in the
      * normalized buffer. The raw path form has its own earlier limit. */
@@ -1676,27 +1660,17 @@ TEST(doc_links_md_resolver_parity_bounds) {
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         CBMDocLink link = {.raw = cases[i].raw, .syntax = cases[i].syntax};
         cbm_doclink_outcome_t actual = {.kind = CBM_DOCLINK_UNRESOLVED};
-        cbm_doclink_outcome_t expected = actual;
-        cbm_doclink_md_resolver.resolve(rust, NULL, cases[i].file, &link, graph, &actual);
-        cbm_doclink_md_c_resolver.resolve(c, NULL, cases[i].file, &link, graph, &expected);
-        if (actual.kind != expected.kind || actual.reason != expected.reason ||
-            actual.target != expected.target || actual.exact != expected.exact ||
-            actual.target_first != expected.target_first || actual.target_last != expected.target_last) {
-            printf("\n  bounds case %zu: Rust kind/reason %d/%d, C kind/reason %d/%d\n", i,
-                   actual.kind, actual.reason, expected.kind, expected.reason);
-            FAIL("Markdown resolver outcomes differ");
-        }
+        cbm_doclink_md_resolver.resolve(index, NULL, cases[i].file, &link, graph, &actual);
         ASSERT_EQ(actual.kind, cases[i].kind);
         ASSERT_EQ(actual.reason, cases[i].reason);
         ASSERT_NULL(actual.target);
     }
-    cbm_doclink_md_c_resolver.destroy(c);
-    cbm_doclink_md_resolver.destroy(rust);
+    cbm_doclink_md_resolver.destroy(index);
     cbm_gbuf_free(graph);
     PASS();
 }
 
-TEST(doc_links_md_resolver_parity_shared_helpers) {
+TEST(doc_links_md_resolver_shared_helpers) {
     static const char source[] = "# header\nclass Widget:\n    @cached\n    def inner(self):\n"
                                  "        return 1\n";
     const char *path = "src/widget.py";
@@ -1711,30 +1685,21 @@ TEST(doc_links_md_resolver_parity_shared_helpers) {
     ASSERT_GT(folder, 0);
     const cbm_pipeline_ctx_t ctx = {.project_name = "p"};
     const cbm_doclink_build_in_t in = {.ctx = &ctx, .graph = graph};
-    void *rust = cbm_doclink_md_resolver.build(&in);
-    void *c = cbm_doclink_md_c_resolver.build(&in);
-    ASSERT_NOT_NULL(rust);
-    ASSERT_NOT_NULL(c);
+    void *index = cbm_doclink_md_resolver.build(&in);
+    ASSERT_NOT_NULL(index);
 
-    const cbm_gbuf_node_t *node = cbm_doclink_md_region(rust, path, source, sizeof(source) - 1, 3, 5);
-    ASSERT(node == cbm_doclink_md_c_region(c, path, source, sizeof(source) - 1, 3, 5));
+    const cbm_gbuf_node_t *node = cbm_doclink_md_region(index, path, source, sizeof(source) - 1, 3, 5);
     ASSERT(node == cbm_gbuf_find_by_id(graph, inner));
-    node = cbm_doclink_md_region(rust, path, source, sizeof(source) - 1, 1, UINT32_MAX);
-    ASSERT(node == cbm_doclink_md_c_region(c, path, source, sizeof(source) - 1, 1, UINT32_MAX));
+    node = cbm_doclink_md_region(index, path, source, sizeof(source) - 1, 1, UINT32_MAX);
     ASSERT(node == cbm_gbuf_find_by_id(graph, id));
-    node = cbm_doclink_md_segment(rust, path, 0, 0, "Widget::inner()");
-    ASSERT(node == cbm_doclink_md_c_segment(c, path, 0, 0, "Widget::inner()"));
+    node = cbm_doclink_md_segment(index, path, 0, 0, "Widget::inner()");
     ASSERT(node == cbm_gbuf_find_by_id(graph, inner));
-    node = cbm_doclink_md_folder(rust, "src");
-    ASSERT(node == cbm_doclink_md_c_folder(c, "src"));
+    node = cbm_doclink_md_folder(index, "src");
     ASSERT(node == cbm_gbuf_find_by_id(graph, folder));
-    ASSERT_EQ(cbm_doclink_md_test_path("src/integration-tests/Test.kt"),
-              cbm_doclink_md_c_test_path("src/integration-tests/Test.kt"));
     ASSERT_TRUE(cbm_doclink_md_test_path("src/integration-tests/Test.kt"));
     ASSERT_FALSE(cbm_doclink_md_test_path(path));
 
-    cbm_doclink_md_c_resolver.destroy(c);
-    cbm_doclink_md_resolver.destroy(rust);
+    cbm_doclink_md_resolver.destroy(index);
     cbm_gbuf_free(graph);
     PASS();
 }
@@ -1758,9 +1723,9 @@ SUITE(doc_links_md) {
     RUN_TEST(doc_links_md_repeated_heading_name_collision_issue2586);
     RUN_TEST(doc_links_md_classify_span);
     RUN_TEST(doc_links_md_resolve);
-    RUN_TEST(doc_links_md_resolver_parity_repository);
-    RUN_TEST(doc_links_md_resolver_parity_bounds);
-    RUN_TEST(doc_links_md_resolver_parity_shared_helpers);
+    RUN_TEST(doc_links_md_resolver_repository);
+    RUN_TEST(doc_links_md_resolver_bounds);
+    RUN_TEST(doc_links_md_resolver_shared_helpers);
     RUN_TEST(doc_links_md_member_not_defined_issue2587);
     RUN_TEST(doc_links_md_member_written_issue2587);
     RUN_TEST(doc_links_md_incremental);

@@ -8,7 +8,6 @@
 #include "foundation/limits.h"
 #include "foundation/mem_core.h"
 
-#include <stdatomic.h>
 #include <string.h>
 
 void *mori_md_links_build(const char *project, const char *repo, const cbm_gbuf_t *graph,
@@ -16,13 +15,6 @@ void *mori_md_links_build(const char *project, const char *repo, const cbm_gbuf_
 void mori_md_links_destroy(void *index);
 void mori_md_links_resolve(const void *index, int run_file, const char *raw, int syntax,
                            const cbm_gbuf_t *graph, cbm_doclink_outcome_t *out);
-const cbm_gbuf_node_t *mori_md_links_segment(const void *index, const char *path, uint32_t first,
-                                            uint32_t last, const char *member);
-const cbm_gbuf_node_t *mori_md_links_region(const void *index, const char *path, const char *text,
-                                           size_t len, uint32_t first, uint32_t last);
-const cbm_gbuf_node_t *mori_md_links_folder(const void *index, const char *path);
-bool mori_md_links_test_path(const char *path);
-
 /* Inputs and outputs shared with markdown_doc_links.rs. */
 enum md_syntax {
     MD_OTHER,
@@ -108,83 +100,16 @@ static int md_syntax(const CBMDocLink *link) {
     }
 }
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static atomic_bool md_test_use_c;
-
-void cbm_doclink_md_test_use_c(bool enabled) {
-    atomic_store(&md_test_use_c, enabled);
-}
-#endif
-
 static void *md_build(const cbm_doclink_build_in_t *in) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&md_test_use_c)) {
-        return cbm_doclink_md_c_resolver.build(in);
-    }
-#endif
     return in->ctx ? mori_md_links_build(in->ctx->project_name, in->ctx->repo_path, in->graph,
                                          in->files, in->file_count, in->run_file_count)
                    : NULL;
 }
 
-static void md_destroy(void *index) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&md_test_use_c)) {
-        cbm_doclink_md_c_resolver.destroy(index);
-        return;
-    }
-#endif
-    mori_md_links_destroy(index);
-}
-
 static void md_resolve(const void *index, void *state, int run_file, const CBMDocLink *link,
                        const cbm_gbuf_t *graph, cbm_doclink_outcome_t *out) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&md_test_use_c)) {
-        cbm_doclink_md_c_resolver.resolve(index, state, run_file, link, graph, out);
-        return;
-    }
-#endif
     (void)state;
     mori_md_links_resolve(index, run_file, link->raw, md_syntax(link), graph, out);
-}
-
-const cbm_gbuf_node_t *cbm_doclink_md_segment(const void *index, const char *path, uint32_t first,
-                                             uint32_t last, const char *member) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&md_test_use_c)) {
-        return cbm_doclink_md_c_segment(index, path, first, last, member);
-    }
-#endif
-    return mori_md_links_segment(index, path, first, last, member);
-}
-
-const cbm_gbuf_node_t *cbm_doclink_md_region(const void *index, const char *path, const char *text,
-                                            size_t len, uint32_t first, uint32_t last) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&md_test_use_c)) {
-        return cbm_doclink_md_c_region(index, path, text, len, first, last);
-    }
-#endif
-    return mori_md_links_region(index, path, text, len, first, last);
-}
-
-const cbm_gbuf_node_t *cbm_doclink_md_folder(const void *index, const char *path) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&md_test_use_c)) {
-        return cbm_doclink_md_c_folder(index, path);
-    }
-#endif
-    return mori_md_links_folder(index, path);
-}
-
-bool cbm_doclink_md_test_path(const char *path) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&md_test_use_c)) {
-        return cbm_doclink_md_c_test_path(path);
-    }
-#endif
-    return mori_md_links_test_path(path);
 }
 
 const cbm_doclink_resolver_t cbm_doclink_md_resolver = {
@@ -193,7 +118,7 @@ const cbm_doclink_resolver_t cbm_doclink_md_resolver = {
               CBM_LANG_JSON},
     .lang_count = 5,
     .build = md_build,
-    .destroy = md_destroy,
+    .destroy = mori_md_links_destroy,
     .resolve = md_resolve,
     .via = "markdown",
 };
