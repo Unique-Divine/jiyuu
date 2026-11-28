@@ -184,8 +184,9 @@ void cbm_extract_env_accesses(CBMExtractCtx *ctx) {
 
 // --- Unified handler ---
 
-void handle_env_accesses(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec *spec,
-                         WalkState *state) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+void cbm_test_handle_env_accesses(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec *spec,
+                                  WalkState *state) {
     bool has_funcs = spec->env_access_functions && spec->env_access_functions[0];
     bool has_members = spec->env_access_member_patterns && spec->env_access_member_patterns[0];
     if (!has_funcs && !has_members) {
@@ -209,3 +210,4 @@ void handle_env_accesses(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec *spe
         cbm_envaccess_push(&ctx->result->env_accesses, ctx->arena, ea);
     }
 }
+#endif

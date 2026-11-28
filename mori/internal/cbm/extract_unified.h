@@ -254,8 +254,11 @@ void cbm_finalize_lexical_usages(CBMExtractCtx *ctx, WalkState *state);
 void handle_throws(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec *spec, WalkState *state);
 void handle_readwrites(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec *spec, WalkState *state);
 void handle_type_refs(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec *spec, WalkState *state);
-void handle_env_accesses(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec *spec,
-                         WalkState *state);
+#ifdef CBM_ENABLE_TEST_SEAMS
+void cbm_test_env_accesses_use_c(bool use_c);
+void cbm_test_handle_env_accesses(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec *spec,
+                                  WalkState *state);
+#endif
 void handle_type_assigns(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec *spec,
                          WalkState *state);
 
