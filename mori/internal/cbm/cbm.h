@@ -1483,6 +1483,9 @@ void cbm_extract_openapi(CBMExtractCtx *ctx);
  * a route file exports carry the route path its directories name. Self-gated:
  * TS / JS route.ts and route.js under app/ or src/app/. */
 void cbm_extract_nextjs_routes(CBMExtractCtx *ctx);
+#ifdef CBM_ENABLE_TEST_SEAMS
+void cbm_test_nextjs_use_c(bool use_c);
+#endif
 
 /* Canonicalize route-path parameter placeholders (":id", "{id}", "<id>",
  * "${...}") to a single "{}" token so that client call sites, server handlers
