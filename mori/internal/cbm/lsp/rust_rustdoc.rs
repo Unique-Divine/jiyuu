@@ -3,7 +3,7 @@
 use crate::go_eval::native::{
     Type, cbm_type_builtin, cbm_type_named, cbm_type_slice, cbm_type_unknown,
 };
-use crate::native_type_registry::{Arena, TypeRegistry};
+use crate::native_type_registry::TypeRegistry;
 use crate::pkgmap::json::{Document, Value};
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr::null;
@@ -14,7 +14,7 @@ const MAX_PATH_BYTES: usize = 1023;
 
 unsafe extern "C" {
     fn cbm_ffi_mark_written(address: *const c_void, size: usize);
-    fn cbm_type_reference(arena: *mut Arena, element: Type) -> Type;
+    fn cbm_type_reference(arena: *mut c_void, element: Type) -> Type;
     fn cbm_type_tuple(
         arena: *mut c_void,
         elements: *const Type,
@@ -28,14 +28,14 @@ unsafe extern "C" {
     ) -> Type;
     fn cbm_rustdoc_register_type(
         registry: *mut TypeRegistry,
-        arena: *mut Arena,
+        arena: *mut c_void,
         qn: *const c_char,
         name: *const c_char,
         is_interface: bool,
     );
     fn cbm_rustdoc_register_function(
         registry: *mut TypeRegistry,
-        arena: *mut Arena,
+        arena: *mut c_void,
         qn: *const c_char,
         name: *const c_char,
         returns: Type,
@@ -70,7 +70,7 @@ fn join_path(
 
 struct Registry {
     registry: *mut TypeRegistry,
-    arena: *mut Arena,
+    arena: *mut c_void,
 }
 
 impl Registry {
@@ -106,7 +106,7 @@ impl Registry {
                             size_of_val(&types[..count]),
                         );
                         return cbm_type_template(
-                            self.arena.cast(),
+                            self.arena,
                             name.as_ptr(),
                             types.as_ptr(),
                             count as c_int,
@@ -150,7 +150,7 @@ impl Registry {
                     size_of_val(&types[..count]),
                 );
                 return cbm_type_tuple(
-                    self.arena.cast(),
+                    self.arena,
                     types.as_ptr(),
                     count as c_int,
                 );
@@ -235,7 +235,7 @@ impl Registry {
 #[unsafe(no_mangle)]
 unsafe extern "C" fn cbm_rust_rustdoc_ingest(
     registry: *mut TypeRegistry,
-    arena: *mut Arena,
+    arena: *mut c_void,
     json: *const c_char,
     len: c_int,
     prefix: *const c_char,
