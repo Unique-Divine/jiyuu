@@ -2,6 +2,7 @@
 #include "arena.h" // CBMArena, cbm_arena_strdup/strndup/sprintf
 #include "helpers.h"
 #include "lang_specs.h"      // CBMLangSpec, CBMEmbeddedLangSpec, cbm_lang_spec, cbm_ts_language
+#include "native_tree_ffi.h"
 #include "tree_sitter/api.h" // TSNode, ts_node_*
 #include "foundation/constants.h"
 #include "foundation/log.h"
@@ -20,9 +21,6 @@ enum {
     C_INCLUDE_NEST_LIMIT = 64,
     SECOND_IDX = 1,
 };
-
-// Field name length for ts_node_child_by_field_name() calls.
-#define FIELD_LEN_MODULE_NAME 11 // strlen("module_name")
 
 // Forward declarations
 static void parse_go_imports(CBMExtractCtx *ctx);
@@ -113,30 +111,6 @@ static const char *path_last(CBMArena *a, const char *path) {
     return path;
 }
 
-/* An unaliased dotted Python import binds its first component, not its last:
- * `import xml.etree` introduces `xml`.  Keep module_path intact for dependency
- * resolution while recording the language-correct local spelling. */
-static const char *python_import_root(CBMArena *a, const char *path) {
-    if (!path) {
-        return NULL;
-    }
-    const char *dot = strchr(path, '.');
-    return dot ? cbm_arena_strndup(a, path, (size_t)(dot - path)) : path;
-}
-
-/* Spell `from <module> import <name>` as one dotted path. A package-relative
- * module (`from . import x`, `from .. import x`) is nothing but dots, which
- * already end in the separator: joining with another '.' would add a level and
- * name the PARENT package ("..x"), so the import resolved one package too high
- * and fell to a same-named definition anywhere in the project. */
-static const char *python_join_from_import(CBMArena *a, const char *module, const char *name) {
-    size_t len = strlen(module);
-    if (len > 0 && module[len - SKIP_ONE] == '.') {
-        return cbm_arena_sprintf(a, "%s%s", module, name);
-    }
-    return cbm_arena_sprintf(a, "%s.%s", module, name);
-}
-
 // --- Go imports ---
 // import_declaration -> import_spec_list -> import_spec -> (name, path)
 
@@ -172,132 +146,6 @@ static void parse_go_imports(CBMExtractCtx *ctx) {
 // import_statement: import X, import X as Y
 // import_from_statement: from X import Y, from X import Y as Z
 
-// Emit a Python aliased_import (import X as Y / from X import Y as Z).
-static void emit_py_aliased_import(CBMExtractCtx *ctx, TSNode child, const char *mod_prefix) {
-    CBMArena *a = ctx->arena;
-    TSNode mod_node = ts_node_child_by_field_name(child, TS_FIELD("name"));
-    TSNode alias_node = ts_node_child_by_field_name(child, TS_FIELD("alias"));
-    if (ts_node_is_null(mod_node)) {
-        return;
-    }
-    char *name = cbm_node_text(a, mod_node, ctx->source);
-    if (!name || !name[0]) {
-        return;
-    }
-    const char *local = !ts_node_is_null(alias_node) ? cbm_node_text(a, alias_node, ctx->source)
-                                                     : path_last(a, name);
-    const char *full = mod_prefix ? python_join_from_import(a, mod_prefix, name) : name;
-    CBMImport imp = {.local_name = local, .module_path = full};
-    cbm_imports_push(&ctx->result->imports, a, imp);
-}
-
-// Process a single Python import_statement node (import X, import X as Y).
-static void process_py_import_stmt(CBMExtractCtx *ctx, TSNode node) {
-    CBMArena *a = ctx->arena;
-    TSNode name_node = ts_node_child_by_field_name(node, TS_FIELD("name"));
-    if (ts_node_is_null(name_node)) {
-        uint32_t nc = ts_node_child_count(node);
-        for (uint32_t j = 0; j < nc; j++) {
-            TSNode child = ts_node_child(node, j);
-            const char *ck = ts_node_type(child);
-            if (strcmp(ck, "dotted_name") == 0 || strcmp(ck, "identifier") == 0) {
-                char *mod = cbm_node_text(a, child, ctx->source);
-                if (mod && mod[0]) {
-                    CBMImport imp = {.local_name = python_import_root(a, mod), .module_path = mod};
-                    cbm_imports_push(&ctx->result->imports, a, imp);
-                }
-            } else if (strcmp(ck, "aliased_import") == 0) {
-                emit_py_aliased_import(ctx, child, NULL);
-            }
-        }
-    } else if (strcmp(ts_node_type(name_node), "aliased_import") == 0) {
-        /* `import util as u` — the import_statement's `name` field points at the
-         * aliased_import; extract its real module name (not "util as u"). */
-        emit_py_aliased_import(ctx, name_node, NULL);
-    } else {
-        char *mod = cbm_node_text(a, name_node, ctx->source);
-        if (mod && mod[0]) {
-            CBMImport imp = {.local_name = python_import_root(a, mod), .module_path = mod};
-            cbm_imports_push(&ctx->result->imports, a, imp);
-        }
-    }
-}
-
-// Resolve the module_name node for a Python import_from_statement.
-static TSNode resolve_py_module_node(TSNode node) {
-    TSNode module_node = ts_node_child_by_field_name(node, "module_name", FIELD_LEN_MODULE_NAME);
-    if (ts_node_is_null(module_node)) {
-        uint32_t nc = ts_node_child_count(node);
-        for (uint32_t j = 0; j < nc; j++) {
-            TSNode c = ts_node_child(node, j);
-            if (strcmp(ts_node_type(c), "dotted_name") == 0 ||
-                strcmp(ts_node_type(c), "relative_import") == 0) {
-                return c;
-            }
-        }
-    }
-    return module_node;
-}
-
-// Emit a Python import-from name child (identifier/dotted_name).
-static void emit_py_import_from_name(CBMExtractCtx *ctx, TSNode child, const char *mod_path) {
-    CBMArena *a = ctx->arena;
-    char *name = cbm_node_text(a, child, ctx->source);
-    if (name && name[0]) {
-        const char *full = mod_path ? python_join_from_import(a, mod_path, name) : name;
-        CBMImport imp = {.local_name = name, .module_path = full};
-        cbm_imports_push(&ctx->result->imports, a, imp);
-    }
-}
-
-// Process a single Python import_from_statement node (from X import Y [as Z]).
-static void process_py_import_from(CBMExtractCtx *ctx, TSNode node) {
-    CBMArena *a = ctx->arena;
-    // `from __future__ import annotations` is a dedicated node type whose first
-    // child is the literal `__future__` keyword (an identifier, not a
-    // dotted_name).  Emit a single import for `__future__` and return.
-    if (strcmp(ts_node_type(node), "future_import_statement") == 0) {
-        CBMImport imp = {.local_name = cbm_arena_strdup(a, "__future__"),
-                         .module_path = cbm_arena_strdup(a, "__future__")};
-        cbm_imports_push(&ctx->result->imports, a, imp);
-        return;
-    }
-    TSNode module_node = resolve_py_module_node(node);
-    char *mod_path =
-        ts_node_is_null(module_node) ? NULL : cbm_node_text(a, module_node, ctx->source);
-
-    uint32_t nc = ts_node_child_count(node);
-    bool emitted = false;
-    for (uint32_t j = 0; j < nc; j++) {
-        TSNode child = ts_node_child(node, j);
-        const char *ck = ts_node_type(child);
-        if (strcmp(ck, "identifier") == 0 || strcmp(ck, "dotted_name") == 0) {
-            if (!ts_node_is_null(module_node) &&
-                ts_node_start_byte(child) == ts_node_start_byte(module_node)) {
-                continue;
-            }
-            emit_py_import_from_name(ctx, child, mod_path);
-            emitted = true;
-        } else if (strcmp(ck, "aliased_import") == 0) {
-            emit_py_aliased_import(ctx, child, mod_path);
-            emitted = true;
-        } else if (strcmp(ck, "wildcard_import") == 0) {
-            // `from os.path import *` — the module itself is the import.
-            if (mod_path && mod_path[0]) {
-                CBMImport imp = {.local_name = path_last(a, mod_path), .module_path = mod_path};
-                cbm_imports_push(&ctx->result->imports, a, imp);
-                emitted = true;
-            }
-        }
-    }
-    // Defensive: a from-import with a module but no recognized name child
-    // (grammar variant) still records the module as an import.
-    if (!emitted && mod_path && mod_path[0]) {
-        CBMImport imp = {.local_name = path_last(a, mod_path), .module_path = mod_path};
-        cbm_imports_push(&ctx->result->imports, a, imp);
-    }
-}
-
 /* `TYPE_CHECKING` or `<module>.TYPE_CHECKING` (typing.TYPE_CHECKING, t.TYPE_CHECKING). */
 static bool py_is_type_checking_condition(CBMExtractCtx *ctx, TSNode cond) {
     if (ts_node_is_null(cond)) {
@@ -327,21 +175,17 @@ typedef struct {
 } python_import_row_t;
 
 typedef void (*python_import_emit_t)(void *context, const python_import_row_t *row);
-typedef void (*python_import_extractor_t)(TSNode node, const char *source, size_t source_len,
-                                           python_import_emit_t emit, void *context);
 
-static python_import_extractor_t python_import_extractor;
-
-void cbm_python_set_import_extractor(python_import_extractor_t extractor);
-void cbm_python_set_import_extractor(python_import_extractor_t extractor) {
-    python_import_extractor = extractor;
-}
+/* Rust reads one import statement and lends each row's bytes to `emit`. */
+extern void mori_python_extract_imports(TSNode node, const char *source, size_t source_len,
+                                         python_import_emit_t emit, void *context);
 
 /* The Rust callback lends these bytes only during emission. The result stores
- * arena-owned C strings, just as the native extractor does. */
+ * arena-owned C strings. */
 static void python_emit_import_row(void *context, const python_import_row_t *row) {
     CBMExtractCtx *ctx = context;
     CBMArena *arena = ctx->arena;
+    CBM_MSAN_WRITTEN(row, sizeof(*row));
     char *module_path = NULL;
     if (row->prefix.len == 0 && !row->needs_dot) {
         module_path = cbm_arena_strndup(arena, row->member.data, row->member.len);
@@ -367,33 +211,23 @@ static void python_emit_import_row(void *context, const python_import_row_t *row
                      (CBMImport){.local_name = local, .module_path = module_path});
 }
 
-/* One import statement; `type_only` flags every import it records. */
-static void process_py_import_node(CBMExtractCtx *ctx, TSNode node, bool type_only) {
-    const char *kind = ts_node_type(node);
-    int before = ctx->result->imports.count;
-    bool direct = strcmp(kind, "import_statement") == 0;
-    bool from = strcmp(kind, "import_from_statement") == 0 ||
-                strcmp(kind, "future_import_statement") == 0;
-    if (python_import_extractor && (direct || from) && ctx->source && ctx->source_len > 0) {
-        python_import_extractor(node, ctx->source, (size_t)ctx->source_len,
-                                python_emit_import_row, ctx);
-        cbm_log_debug("extract.python_imports", "implementation", "rust");
-    } else if (direct) {
-        process_py_import_stmt(ctx, node);
-    } else if (from) {
-        // `from __future__ import annotations` is a distinct node type in
-        // tree-sitter-python but has the same shape (module + name list).
-        process_py_import_from(ctx, node);
-    }
-    for (int i = before; type_only && i < ctx->result->imports.count; i++) {
-        ctx->result->imports.items[i].type_checking_only = true;
-    }
-}
-
 static bool py_is_import_node(TSNode node) {
     const char *kind = ts_node_type(node);
     return strcmp(kind, "import_statement") == 0 || strcmp(kind, "import_from_statement") == 0 ||
            strcmp(kind, "future_import_statement") == 0;
+}
+
+/* One import statement; `type_only` flags every import it records. */
+static void process_py_import_node(CBMExtractCtx *ctx, TSNode node, bool type_only) {
+    int before = ctx->result->imports.count;
+    if (py_is_import_node(node) && ctx->source && ctx->source_len > 0) {
+        mori_python_extract_imports(node, ctx->source, (size_t)ctx->source_len,
+                                     python_emit_import_row, ctx);
+        cbm_log_debug("extract.python_imports", "implementation", "rust");
+    }
+    for (int i = before; type_only && i < ctx->result->imports.count; i++) {
+        ctx->result->imports.items[i].type_checking_only = true;
+    }
 }
 
 static bool py_import_is_wildcard(TSNode import_node) {
@@ -1737,7 +1571,7 @@ static bool process_import_clause(CBMExtractCtx *ctx, TSNode clause, const char 
     return found;
 }
 
-/* Process a single ES import_statement node. Returns true if fully handled. */
+/* Static imports for JavaScript, ArkTS, and embedded scripts. */
 static bool process_es_import_statement(CBMExtractCtx *ctx, TSNode node) {
     CBMArena *a = ctx->arena;
     TSNode source_node = find_es_source_node(node);
@@ -1776,13 +1610,7 @@ static bool process_es_import_statement(CBMExtractCtx *ctx, TSNode node) {
 /* The sink receives nodes borrowed from the live tree. C keeps ownership
  * of import rows and their strings. */
 typedef bool (*ts_static_import_emit_t)(void *, TSNode, const TSNode *, const TSNode *, bool);
-typedef bool (*ts_static_import_extractor_t)(TSNode, void *, ts_static_import_emit_t);
-static ts_static_import_extractor_t ts_static_import_extractor;
-
-void cbm_ts_set_static_import_extractor(ts_static_import_extractor_t extract);
-void cbm_ts_set_static_import_extractor(ts_static_import_extractor_t extract) {
-    ts_static_import_extractor = extract;
-}
+extern bool mori_ts_extract_static_import(TSNode node, void *context, ts_static_import_emit_t emit);
 
 typedef struct {
     CBMExtractCtx *ctx;
@@ -1795,12 +1623,19 @@ static bool emit_ts_static_import(void *context, TSNode source, const TSNode *lo
     CBMExtractCtx *ctx = output->ctx;
     CBMArena *arena = ctx->arena;
     if (!output->path) {
+        cbm_ffi_ts_node_written(&source);
         output->path = strip_quotes(arena, cbm_node_text(arena, source, ctx->source));
-        /* The source is shared by every binding. Decline before writing any
-         * row so the statement can fall back to native extraction. */
+        /* The source is shared by every binding. Reject an empty path before
+         * writing any rows. */
         if (!output->path || !output->path[0]) {
             return false;
         }
+    }
+    if (local) {
+        cbm_ffi_ts_node_written(local);
+    }
+    if (member) {
+        cbm_ffi_ts_node_written(member);
     }
     const char *exported = member ? cbm_node_text(arena, *member, ctx->source) : NULL;
     const char *name = local    ? cbm_node_text(arena, *local, ctx->source)
@@ -1817,7 +1652,7 @@ static bool emit_ts_static_import(void *context, TSNode source, const TSNode *lo
 
 static bool process_ts_static_import(CBMExtractCtx *ctx, TSNode node) {
     TSStaticImportOutput output = {.ctx = ctx};
-    if (!ts_static_import_extractor(node, &output, emit_ts_static_import)) {
+    if (!mori_ts_extract_static_import(node, &output, emit_ts_static_import)) {
         return false;
     }
     cbm_log_debug("extract.ts_static_import", "implementation", "rust", "file",
@@ -1934,10 +1769,8 @@ static void walk_es_imports(CBMExtractCtx *ctx, TSNode root, bool rust_static) {
         bool push_children = true;
 
         if (strcmp(kind, "import_statement") == 0) {
-            if ((rust_static && process_ts_static_import(ctx, node)) ||
-                process_es_import_statement(ctx, node)) {
-                push_children = false;
-            }
+            push_children = rust_static ? !process_ts_static_import(ctx, node)
+                                        : !process_es_import_statement(ctx, node);
         } else if (strcmp(kind, "export_statement") == 0) {
             /* Re-export: `export { x } from './mod'` / `export * from './mod'`.
              * It carries a `source` string just like an import and creates the
@@ -1969,7 +1802,7 @@ static void walk_es_imports(CBMExtractCtx *ctx, TSNode root, bool rust_static) {
 
 static void parse_es_imports(CBMExtractCtx *ctx) {
     bool typescript = ctx->language == CBM_LANG_TYPESCRIPT || ctx->language == CBM_LANG_TSX;
-    walk_es_imports(ctx, ctx->root, typescript && ts_static_import_extractor != NULL);
+    walk_es_imports(ctx, ctx->root, typescript);
 }
 
 // --- Java imports ---
@@ -2009,43 +1842,6 @@ static void parse_java_imports(CBMExtractCtx *ctx) {
 
 // --- Rust imports ---
 // use_declaration -> use_list or scoped_use_list
-
-static TSNode rust_import_field(TSNode node, const char *field) {
-    return ts_node_child_by_field_name(node, field, (uint32_t)strlen(field));
-}
-
-static char *rust_import_node_text_compact(CBMArena *a, TSNode node, const char *source) {
-    if (ts_node_is_null(node)) {
-        return NULL;
-    }
-    uint32_t start = ts_node_start_byte(node);
-    uint32_t end = ts_node_end_byte(node);
-    if (end <= start) {
-        return cbm_arena_strdup(a, "");
-    }
-    char *out = (char *)cbm_arena_alloc(a, (size_t)(end - start) + SKIP_ONE);
-    if (!out) {
-        return NULL;
-    }
-    size_t w = 0;
-    for (uint32_t i = start; i < end; i++) {
-        if (!isspace((unsigned char)source[i])) {
-            out[w++] = source[i];
-        }
-    }
-    out[w] = '\0';
-    return out;
-}
-
-static char *rust_import_join(CBMArena *a, const char *prefix, const char *suffix) {
-    if (!prefix || !prefix[0]) {
-        return cbm_arena_strdup(a, suffix ? suffix : "");
-    }
-    if (!suffix || !suffix[0]) {
-        return cbm_arena_strdup(a, prefix);
-    }
-    return cbm_arena_sprintf(a, "%s::%s", prefix, suffix);
-}
 
 static bool rust_import_exists(const CBMImportArray *imports, const char *local,
                                const char *module_path) {
@@ -2090,95 +1886,32 @@ static void rust_import_push(CBMExtractCtx *ctx, const char *full, const char *a
     cbm_imports_push(&ctx->result->imports, a, imp);
 }
 
-static void rust_import_walk(CBMExtractCtx *ctx, TSNode node, const char *prefix) {
-    if (ts_node_is_null(node)) {
-        return;
-    }
-
-    CBMArena *a = ctx->arena;
-    const char *kind = ts_node_type(node);
-    if (strcmp(kind, "use_list") == 0) {
-        uint32_t count = ts_node_named_child_count(node);
-        for (uint32_t i = 0; i < count; i++) {
-            rust_import_walk(ctx, ts_node_named_child(node, i), prefix);
-        }
-        return;
-    }
-    if (strcmp(kind, "scoped_use_list") == 0) {
-        char *path = rust_import_node_text_compact(a, rust_import_field(node, "path"), ctx->source);
-        char *next_prefix = rust_import_join(a, prefix, path);
-        rust_import_walk(ctx, rust_import_field(node, "list"), next_prefix);
-        return;
-    }
-    if (strcmp(kind, "use_as_clause") == 0) {
-        char *path = rust_import_node_text_compact(a, rust_import_field(node, "path"), ctx->source);
-        char *alias =
-            rust_import_node_text_compact(a, rust_import_field(node, "alias"), ctx->source);
-        char *full = rust_import_join(a, prefix, path);
-        rust_import_push(ctx, full, alias);
-        return;
-    }
-    if (strcmp(kind, "use_wildcard") == 0) {
-        TSNode inner =
-            ts_node_named_child_count(node) > 0 ? ts_node_named_child(node, 0) : (TSNode){0};
-        char *path = rust_import_node_text_compact(a, inner, ctx->source);
-        char *base = rust_import_join(a, prefix, path);
-        char *full =
-            base && base[0] ? cbm_arena_sprintf(a, "%s::*", base) : cbm_arena_strdup(a, "*");
-        rust_import_push(ctx, full, NULL);
-        return;
-    }
-    if (strcmp(kind, "line_comment") == 0 || strcmp(kind, "block_comment") == 0) {
-        return;
-    }
-
-    char *path = rust_import_node_text_compact(a, node, ctx->source);
-    char *full = rust_import_join(a, prefix, path);
-    rust_import_push(ctx, full, NULL);
-}
-
 /* Rust emits temporary path bytes and C materializes the original import
  * records, including local-name inference and duplicate suppression. */
 typedef void (*rust_use_emit_t)(void *, const char *, size_t, const char *, size_t);
-typedef bool (*rust_use_extractor_t)(TSNode, const char *, size_t, void *, rust_use_emit_t);
-static rust_use_extractor_t rust_use_extractor;
-
-void cbm_rust_set_use_extractor(rust_use_extractor_t extract);
-void cbm_rust_set_use_extractor(rust_use_extractor_t extract) {
-    rust_use_extractor = extract;
-}
+extern bool mori_rust_extract_use_imports(TSNode root, const char *source, size_t source_len,
+                                          void *context, rust_use_emit_t emit);
 
 static void emit_rust_use_import(void *context, const char *path, size_t path_len,
                                  const char *alias, size_t alias_len) {
     CBMExtractCtx *ctx = context;
+    CBM_MSAN_WRITTEN(path, path_len);
     const char *module = cbm_arena_strndup(ctx->arena, path, path_len);
-    const char *local = alias_len > 0 ? cbm_arena_strndup(ctx->arena, alias, alias_len) : NULL;
+    const char *local = NULL;
+    if (alias_len > 0) {
+        CBM_MSAN_WRITTEN(alias, alias_len);
+        local = cbm_arena_strndup(ctx->arena, alias, alias_len);
+    }
     rust_import_push(ctx, module, local);
 }
 
 static void parse_rust_imports(CBMExtractCtx *ctx) {
-    if (rust_use_extractor && ctx->source && ctx->source_len > 0 && !ts_node_is_null(ctx->root)) {
-        if (rust_use_extractor(ctx->root, ctx->source, (size_t)ctx->source_len, ctx,
-                               emit_rust_use_import)) {
-            cbm_log_debug("extract.rust_imports", "implementation", "rust", "file",
-                          ctx->rel_path ? ctx->rel_path : "");
-        }
-        return;
+    if (ctx->source && ctx->source_len > 0 && !ts_node_is_null(ctx->root) &&
+        mori_rust_extract_use_imports(ctx->root, ctx->source, (size_t)ctx->source_len, ctx,
+                                      emit_rust_use_import)) {
+        cbm_log_debug("extract.rust_imports", "implementation", "rust", "file",
+                      ctx->rel_path ? ctx->rel_path : "");
     }
-    TSTreeCursor cursor = ts_tree_cursor_new(ctx->root);
-    if (!ts_tree_cursor_goto_first_child(&cursor)) {
-        ts_tree_cursor_delete(&cursor);
-        return;
-    }
-    do {
-        TSNode node = ts_tree_cursor_current_node(&cursor);
-        if (strcmp(ts_node_type(node), "use_declaration") != 0) {
-            continue;
-        }
-
-        rust_import_walk(ctx, rust_import_field(node, "argument"), "");
-    } while (ts_tree_cursor_goto_next_sibling(&cursor));
-    ts_tree_cursor_delete(&cursor);
 }
 
 // --- C/C++ imports ---
