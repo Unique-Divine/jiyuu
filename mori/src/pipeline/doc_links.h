@@ -268,6 +268,16 @@ const cbm_gbuf_node_t *cbm_doclink_md_region(const void *md_index, const char *p
 bool cbm_doclink_md_test_path(const char *path);
 
 #if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+/* Markdown's C baseline. Change the selector only between completed pipeline runs. */
+extern const cbm_doclink_resolver_t cbm_doclink_md_c_resolver;
+void cbm_doclink_md_test_use_c(bool enabled);
+const cbm_gbuf_node_t *cbm_doclink_md_c_segment(const void *index, const char *path, uint32_t first,
+                                               uint32_t last, const char *member);
+const cbm_gbuf_node_t *cbm_doclink_md_c_region(const void *index, const char *path, const char *text,
+                                              size_t len, uint32_t first, uint32_t last);
+const cbm_gbuf_node_t *cbm_doclink_md_c_folder(const void *index, const char *path);
+bool cbm_doclink_md_c_test_path(const char *path);
+
 /* Test seam (doc_links_cs.c): the scope levels and overloads the C# resolver
  * looked at since the last reset. A test holds it against the size of its
  * input, so that a lookup whose cost grows faster than its input fails
