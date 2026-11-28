@@ -303,6 +303,10 @@ mod graphql_extract;
 #[cfg(feature = "c-backend")]
 pub use graphql_extract::register as mori_register_graphql_extractor;
 
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/env_accesses.rs"]
+mod env_accesses;
+
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "../internal/cbm/lsp/go_cross.rs"]
 mod go_cross;
