@@ -58,6 +58,9 @@ mod extraction_schedule;
 #[path = "foundation/ffi_output.rs"]
 mod ffi_output;
 #[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/git_diff.rs"]
+mod git_diff;
+#[cfg(feature = "native-engine-abi")]
 #[path = "graph_buffer/graph_buffer_merge.rs"]
 mod graph_buffer_merge;
 #[cfg(any(feature = "native-engine-abi", test))]

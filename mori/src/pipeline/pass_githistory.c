@@ -46,7 +46,7 @@ static bool ends_with(const char *s, size_t slen, const char *suffix) {
     return slen >= sflen && strcmp(s + slen - sflen, suffix) == 0;
 }
 
-bool cbm_is_trackable_file(const char *path) {
+bool cbm_is_trackable_file_c_ref(const char *path) {
     if (!path) {
         return false;
     }
@@ -168,7 +168,7 @@ static int parse_git_log(const char *repo_path, commit_t **out, int *out_count) 
             continue;
         }
 
-        if (cbm_is_trackable_file(line)) {
+        if (cbm_is_trackable_file_c_ref(line)) {
             commit_add_file(&current, line);
         }
     }

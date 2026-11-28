@@ -1134,6 +1134,13 @@ int cbm_parse_name_status(const char *output, cbm_changed_file_t *out, int max_o
 /* Parse "start,count" or "start" → (start, count). */
 void cbm_parse_range(const char *s, int *out_start, int *out_count);
 
+bool cbm_is_trackable_file_c_ref(const char *path);
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+void cbm_parse_range_c_ref(const char *s, int *out_start, int *out_count);
+int cbm_parse_name_status_c_ref(const char *output, cbm_changed_file_t *out, int max_out);
+int cbm_parse_hunks_c_ref(const char *output, cbm_changed_hunk_t *out, int max_out);
+#endif
+
 /* ── Config helpers (pass_configures.c) ──────────────────────────── */
 
 /* Check if a string looks like an environment variable name

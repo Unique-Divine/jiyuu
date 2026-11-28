@@ -16,7 +16,9 @@ enum { GD_STATUS_IDX = 1, GD_PLUS_PREFIX = 6 };
 #include <stdlib.h>
 #include <string.h>
 
-void cbm_parse_range(const char *s, int *out_start, int *out_count) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+
+void cbm_parse_range_c_ref(const char *s, int *out_start, int *out_count) {
     *out_start = 0;
     *out_count = SKIP_ONE;
 
@@ -81,10 +83,10 @@ static bool parse_one_name_status(const char *line, size_t line_len, cbm_changed
         out_f->old_path[0] = '\0';
     }
 
-    return cbm_is_trackable_file(out_f->path);
+    return cbm_is_trackable_file_c_ref(out_f->path);
 }
 
-int cbm_parse_name_status(const char *output, cbm_changed_file_t *out, int max_out) {
+int cbm_parse_name_status_c_ref(const char *output, cbm_changed_file_t *out, int max_out) {
     if (!output || !out || max_out <= 0) {
         return 0;
     }
@@ -134,9 +136,9 @@ static bool parse_hunk_line(const char *line, size_t line_len, const char *curre
 
     int start;
     int cnt;
-    cbm_parse_range(range_str, &start, &cnt);
+    cbm_parse_range_c_ref(range_str, &start, &cnt);
 
-    if (start <= 0 || !cbm_is_trackable_file(current_file)) {
+    if (start <= 0 || !cbm_is_trackable_file_c_ref(current_file)) {
         return false;
     }
 
@@ -151,7 +153,7 @@ static bool parse_hunk_line(const char *line, size_t line_len, const char *curre
     return true;
 }
 
-int cbm_parse_hunks(const char *output, cbm_changed_hunk_t *out, int max_out) {
+int cbm_parse_hunks_c_ref(const char *output, cbm_changed_hunk_t *out, int max_out) {
     if (!output || !out || max_out <= 0) {
         return 0;
     }
@@ -188,3 +190,5 @@ int cbm_parse_hunks(const char *output, cbm_changed_hunk_t *out, int max_out) {
     }
     return count;
 }
+
+#endif
