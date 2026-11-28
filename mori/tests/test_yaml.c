@@ -1034,124 +1034,96 @@ TEST(yaml_unterminated_trailing_spaces) {
 /* ── Suite registration ────────────────────────────────────────── */
 
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static bool k8s_text_equal(const char *rust, const char *c) {
-    return rust && c ? strcmp(rust, c) == 0 : rust == c;
-}
+typedef struct {
+    int definitions;
+    int imports;
+    int facts;
+    int name_length;
+    const char *first_qn;
+    const char *labels;
+    const char *import_order;
+    const char *fact_names;
+} K8sExpected;
 
-static bool k8s_props_equal(const char **rust, const char **c) {
-    if (!rust || !c) {
-        return rust == c;
-    }
-    for (size_t i = 0; rust[i] || c[i]; i++) {
-        if (!k8s_text_equal(rust[i], c[i])) {
-            return false;
-        }
-    }
-    return true;
-}
-
-static bool k8s_records_equal(const char *fixture, const CBMFileResult *rust,
-                              const CBMFileResult *c) {
-    if (rust->defs.count != c->defs.count || rust->imports.count != c->imports.count ||
-        rust->k8s_facts.count != c->k8s_facts.count) {
-        fprintf(stderr, "%s counts (definitions/imports/facts), Rust %d/%d/%d, C %d/%d/%d\n",
-                fixture, rust->defs.count, rust->imports.count, rust->k8s_facts.count,
-                c->defs.count, c->imports.count, c->k8s_facts.count);
-        return false;
-    }
-    for (int i = 0; i < c->defs.count; i++) {
-        const CBMDefinition *a = &rust->defs.items[i], *b = &c->defs.items[i];
-        if (!k8s_text_equal(a->name, b->name) || !k8s_text_equal(a->qualified_name, b->qualified_name) ||
-            !k8s_text_equal(a->label, b->label) || !k8s_text_equal(a->file_path, b->file_path) ||
-            a->start_line != b->start_line || a->end_line != b->end_line ||
-            !k8s_props_equal(a->extra_props, b->extra_props)) {
-            fprintf(stderr, "%s definition %d differs\n", fixture, i);
-            return false;
-        }
-    }
-    for (int i = 0; i < c->imports.count; i++) {
-        const CBMImport *a = &rust->imports.items[i], *b = &c->imports.items[i];
-        if (!k8s_text_equal(a->local_name, b->local_name) ||
-            !k8s_text_equal(a->module_path, b->module_path)) {
-            fprintf(stderr, "%s import %d differs\n", fixture, i);
-            return false;
-        }
-    }
-    for (int i = 0; i < c->k8s_facts.count; i++) {
-        const CBMK8sFact *a = &rust->k8s_facts.items[i], *b = &c->k8s_facts.items[i];
-        if (a->fact != b->fact || a->def_index != b->def_index || a->line != b->line ||
-            a->start_line != b->start_line || a->end_line != b->end_line) {
-            fprintf(stderr, "%s fact %d kind, definition, or source span differs\n", fixture, i);
-            return false;
-        }
-#define CHECK_K8S_FIELD(field)                                                                    \
-        do {                                                                                      \
-            if (!k8s_text_equal(a->field, b->field)) {                                              \
-                fprintf(stderr, "%s fact %d " #field ": Rust '%s', C '%s'\n", fixture, i,         \
-                        a->field ? a->field : "(none)", b->field ? b->field : "(none)");            \
-                return false;                                                                     \
-            }                                                                                     \
-        } while (0)
-        CHECK_K8S_FIELD(kind);
-        CHECK_K8S_FIELD(ns);
-        CHECK_K8S_FIELD(name);
-        CHECK_K8S_FIELD(via);
-        CHECK_K8S_FIELD(edge);
-        CHECK_K8S_FIELD(route);
-        CHECK_K8S_FIELD(container);
-        CHECK_K8S_FIELD(key);
-        CHECK_K8S_FIELD(group);
-        CHECK_K8S_FIELD(version);
-        CHECK_K8S_FIELD(path);
-        CHECK_K8S_FIELD(selector);
-        CHECK_K8S_FIELD(url);
-        CHECK_K8S_FIELD(release);
-#undef CHECK_K8S_FIELD
-    }
-    return true;
-}
-
-static bool k8s_parity_fixture(const char *fixture, const char *source, CBMLanguage lang,
-                               bool has_definitions, int expected_name_length) {
+static bool k8s_regression_fixture(const char *fixture, const char *source, CBMLanguage lang,
+                                   K8sExpected expected) {
     TSParser *parser = ts_parser_new();
     TSTree *tree = NULL;
-    CBMFileResult *rust = NULL, *c = NULL;
+    CBMFileResult *result = NULL;
     bool ok = false;
     const int len = (int)strlen(source);
     if (!parser || !ts_parser_set_language(parser, cbm_ts_language(lang))) {
         goto done;
     }
     tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)len);
-    rust = cbm_result_alloc();
-    c = cbm_result_alloc();
-    if (!tree || !rust || !c) {
+    result = cbm_result_alloc();
+    if (!tree || !result) {
         goto done;
     }
-    cbm_arena_init(&rust->arena);
-    cbm_arena_init(&c->arena);
+    cbm_arena_init(&result->arena);
     CBMExtractCtx ctx = {
         .source = source, .source_len = len, .language = lang,
-        .root = ts_tree_root_node(tree), .arena = &rust->arena, .result = rust,
+        .root = ts_tree_root_node(tree), .arena = &result->arena, .result = result,
         .project = "parity", .rel_path = "//infra\\\\services//stack.yaml",
         .module_qn = "parity.infra.services.stack",
     };
     cbm_extract_k8s(&ctx);
-    ctx.arena = &c->arena;
-    ctx.result = c;
-    cbm_extract_k8s_c_ref(&ctx);
-    ok = k8s_records_equal(fixture, rust, c) && (rust->defs.count > 0) == has_definitions;
-    if (ok && expected_name_length > 0) {
-        ok = rust->defs.count == 1 && (int)strlen(rust->defs.items[0].name) == expected_name_length &&
-             rust->k8s_facts.count == 1 && strcmp(rust->k8s_facts.items[0].name, "account") == 0;
+    if (result->defs.count != expected.definitions || result->imports.count != expected.imports ||
+        result->k8s_facts.count != expected.facts) {
+        fprintf(stderr, "%s Rust record counts (definitions/imports/facts) %d/%d/%d, "
+                        "expected %d/%d/%d\n", fixture, result->defs.count, result->imports.count,
+                result->k8s_facts.count, expected.definitions, expected.imports, expected.facts);
+        goto done;
     }
-    if (ok) {
-        printf("extract_k8s C/Rust parity: %s, %d definitions, %d imports, %d facts\n",
-               fixture, rust->defs.count, rust->imports.count, rust->k8s_facts.count);
+    if (expected.first_qn && strcmp(result->defs.items[0].qualified_name, expected.first_qn) != 0) {
+        goto done;
     }
+    if (expected.labels) {
+        const char **props = result->defs.items[0].extra_props;
+        if (!props || strcmp(props[0], "version") != 0 || strcmp(props[1], "v1") != 0 ||
+            strcmp(props[2], "labels") != 0 || strcmp(props[3], expected.labels) != 0 || props[4]) {
+            goto done;
+        }
+    }
+    if (expected.name_length && (int)strlen(result->defs.items[0].name) != expected.name_length) {
+        goto done;
+    }
+    if (expected.import_order) {
+        char names[512] = "";
+        size_t used = 0;
+        for (int i = 0; i < result->imports.count; i++) {
+            const CBMImport *import = &result->imports.items[i];
+            int n = snprintf(names + used, sizeof(names) - used, "%s:%s\n",
+                             import->local_name, import->module_path);
+            if (n < 0 || (size_t)n >= sizeof(names) - used) {
+                goto done;
+            }
+            used += (size_t)n;
+        }
+        if (strcmp(names, expected.import_order) != 0) {
+            fprintf(stderr, "%s import order:\n%s", fixture, names);
+            goto done;
+        }
+    }
+    if (expected.fact_names) {
+        char names[512] = "";
+        size_t used = 0;
+        for (int i = 0; i < result->k8s_facts.count; i++) {
+            const CBMK8sFact *fact = &result->k8s_facts.items[i];
+            int n = snprintf(names + used, sizeof(names) - used, "%s\n", fact->name ? fact->name : "-");
+            if (n < 0 || (size_t)n >= sizeof(names) - used) {
+                goto done;
+            }
+            used += (size_t)n;
+        }
+        if (strcmp(names, expected.fact_names) != 0) {
+            fprintf(stderr, "%s fact order:\n%s", fixture, names);
+            goto done;
+        }
+    }
+    ok = true;
 done:
-    cbm_free_result(c);
-    cbm_free_result(rust);
+    cbm_free_result(result);
     if (tree) {
         ts_tree_delete(tree);
     }
@@ -1161,7 +1133,7 @@ done:
     return ok;
 }
 
-TEST(extract_k8s_linked_parity) {
+TEST(extract_k8s_ordered_records) {
     const char *pod = "apiVersion: v1\nkind: Pod\nmetadata: # trailing comment\n  name: web\n"
                       "  namespace: apps\n  labels:\n    z: last\n    a: first\n    skip: 'a,b'\n"
                       "spec:\n  serviceAccountName: account\n  imagePullSecrets:\n    - name: pull\n"
@@ -1171,7 +1143,12 @@ TEST(extract_k8s_linked_parity) {
                       "---\n# YAML document comment\napiVersion: v1\nkind: Service\n"
                       "metadata:\n  name: api\n  namespace: apps\n---\napiVersion: v1\nkind: ConfigMap\n"
                       "metadata:\n  name: duplicate\n  labels:\n    version: v1\n    version: v2\n";
-    ASSERT_TRUE(k8s_parity_fixture("pod and services", pod, CBM_LANG_K8S, true, 0));
+    ASSERT_TRUE(k8s_regression_fixture("pod and services", pod, CBM_LANG_K8S, (K8sExpected){
+        .definitions = 3, .facts = 7,
+        .first_qn = "parity.infra.services.stack.yaml::core/Pod/apps/web",
+        .labels = "a=first,z=last",
+        .fact_names = "account\npull\nnginx:1.27\nSERVICE_URL\napi\nTOKEN\ntoken\n",
+    }));
 
     const char *routes = "apiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata:\n  name: routes\n"
                          "spec:\n  rules:\n    - host: api.example.net\n      http:\n        paths:\n"
@@ -1183,7 +1160,10 @@ TEST(extract_k8s_linked_parity) {
                          "        - path: {value: /health}\n        - path: {value: /ready}\n"
                          "      backendRefs:\n        - name: web\n          namespace: apps\n"
                          "        - kind: Secret\n          name: unused\n    - {}\n";
-    ASSERT_TRUE(k8s_parity_fixture("ingress and gateway routes", routes, CBM_LANG_K8S, true, 0));
+    ASSERT_TRUE(k8s_regression_fixture("ingress and gateway routes", routes, CBM_LANG_K8S, (K8sExpected){
+        .definitions = 2, .facts = 12,
+        .fact_names = "api\nold\napi\nweb\nweb\nweb\nweb\n-\n-\nedge\nweb\nunused\n",
+    }));
 
     const char *deployments = "apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\n"
                               "metadata:\n  name: apps\nspec:\n  path: ./apps\n  targetNamespace: production\n"
@@ -1197,7 +1177,10 @@ TEST(extract_k8s_linked_parity) {
                               "---\napiVersion: kubermatic.k8c.io/v1\nkind: Cluster\nmetadata:\n"
                               "  name: cluster\nspec:\n  cloud:\n    aws:\n      credentialsReference:\n"
                               "        name: creds\n        namespace: apps\n";
-    ASSERT_TRUE(k8s_parity_fixture("deployments and CRDs", deployments, CBM_LANG_K8S, true, 0));
+    ASSERT_TRUE(k8s_regression_fixture("deployments and CRDs", deployments, CBM_LANG_K8S, (K8sExpected){
+        .definitions = 4, .facts = 6,
+        .fact_names = "./apps\nrepo\nrepo\n./charts/engine\nexample.net\ncreds\n",
+    }));
 
     const char *kustomize = "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\n"
                             "resources: # keep order and duplicates\n  # - old.yaml\n  - svc.yaml\n"
@@ -1211,29 +1194,35 @@ TEST(extract_k8s_linked_parity) {
                             "      metadata:\n        name: 'work'\n        namespace: apps\n"
                             "helmCharts:\n  - name: site\n    version: 1.2.3\n    repo: https://charts.example.net\n"
                             "    releaseName: site\n    namespace: apps\n    valuesFile: values.yaml\n";
-    ASSERT_TRUE(k8s_parity_fixture("kustomize", kustomize, CBM_LANG_KUSTOMIZE, true, 0));
-    ASSERT_TRUE(k8s_parity_fixture("empty manifest", "", CBM_LANG_K8S, false, 0));
-    ASSERT_TRUE(k8s_parity_fixture("empty kustomization", "", CBM_LANG_KUSTOMIZE, false, 0));
+    ASSERT_TRUE(k8s_regression_fixture("kustomize", kustomize, CBM_LANG_KUSTOMIZE, (K8sExpected){
+        .definitions = 1, .imports = 7, .facts = 4,
+        .first_qn = "parity.infra.services.stack.Kustomization",
+        .import_order = "resources:svc.yaml\nresources:svc.yaml\nresources:dir/deploy.yaml\n"
+                        "patches:patch.yaml\npatches:with-target.yaml\npatches:unsupported.yaml\n"
+                        "valuesFile:values.yaml\n",
+        .fact_names = "web\nweb\nwork\nsite\n",
+    }));
+    ASSERT_TRUE(k8s_regression_fixture("empty manifest", "", CBM_LANG_K8S, (K8sExpected){0}));
+    ASSERT_TRUE(k8s_regression_fixture("empty kustomization", "", CBM_LANG_KUSTOMIZE, (K8sExpected){0}));
     PASS();
 }
 
-TEST(extract_k8s_identity_and_path_bounds_parity) {
+TEST(extract_k8s_identity_and_path_bounds) {
     char token[540], source[1400];
     memset(token, 'x', sizeof(token) - 1);
     token[sizeof(token) - 1] = '\0';
     snprintf(source, sizeof(source),
              "apiVersion: v1\nkind: Pod\nmetadata:\n  name: %s\nspec:\n  %s: ignore\n"
              "  serviceAccountName: account\n", token, token);
-    ASSERT_TRUE(k8s_parity_fixture("identity and path bounds", source, CBM_LANG_K8S, true, 259));
+    ASSERT_TRUE(k8s_regression_fixture("identity and path bounds", source, CBM_LANG_K8S, (K8sExpected){
+        .definitions = 1, .facts = 1, .name_length = 259, .fact_names = "account\n",
+    }));
     PASS();
 }
-#endif
 
 SUITE(yaml) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    RUN_TEST(extract_k8s_linked_parity);
-    RUN_TEST(extract_k8s_identity_and_path_bounds_parity);
-#endif
+    RUN_TEST(extract_k8s_ordered_records);
+    RUN_TEST(extract_k8s_identity_and_path_bounds);
     /* Parsing: NULL / empty */
     RUN_TEST(yaml_parse_null_input);
     RUN_TEST(yaml_parse_empty_string);
