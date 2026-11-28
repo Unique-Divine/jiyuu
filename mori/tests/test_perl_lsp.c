@@ -34,9 +34,110 @@
 
 /* ── Helpers (mirror test_php_lsp.c) ───────────────────────────── */
 
+static bool perl_str_eq(const char *a, const char *b) {
+    return a == b || (a && b && strcmp(a, b) == 0);
+}
+
+static bool perl_same_call(const CBMResolvedCall *c, const CBMResolvedCall *rust) {
+    return perl_str_eq(c->caller_qn, rust->caller_qn) && perl_str_eq(c->callee_qn, rust->callee_qn) &&
+           perl_str_eq(c->strategy, rust->strategy) && c->confidence == rust->confidence &&
+           perl_str_eq(c->reason, rust->reason) && c->kind == rust->kind &&
+           c->site_start_byte == rust->site_start_byte && c->site_end_byte == rust->site_end_byte &&
+           c->source_origin == rust->source_origin && perl_str_eq(c->callee_sig, rust->callee_sig);
+}
+
+static bool perl_same_usage(const CBMUsage *c, const CBMUsage *rust) {
+    return perl_str_eq(c->ref_name, rust->ref_name) &&
+           perl_str_eq(c->enclosing_func_qn, rust->enclosing_func_qn) &&
+           c->lexical_scope_id == rust->lexical_scope_id &&
+           c->site_start_byte == rust->site_start_byte && c->site_end_byte == rust->site_end_byte &&
+           c->kind == rust->kind && c->source_origin == rust->source_origin &&
+           c->may_be_call_reference == rust->may_be_call_reference &&
+           c->semantic_reference_blocked == rust->semantic_reference_blocked &&
+           c->semantic_reference_local_shadow == rust->semantic_reference_local_shadow &&
+           c->is_member_access == rust->is_member_access;
+}
+
+static const char *perl_display(const char *text) {
+    return text ? text : "(null)";
+}
+
+static void perl_print_call_difference(const char *side, const CBMResolvedCall *call) {
+    printf("    %s %s -> %s strategy=%s confidence=%.9g kind=%d span=%u:%u origin=%d "
+           "reason=%s signature=%s\n",
+           side, perl_display(call->caller_qn), perl_display(call->callee_qn),
+           perl_display(call->strategy), call->confidence, call->kind, call->site_start_byte,
+           call->site_end_byte, call->source_origin, perl_display(call->reason),
+           perl_display(call->callee_sig));
+}
+
+static void perl_print_usage_difference(const char *side, const CBMUsage *usage) {
+    printf("    %s %s in %s kind=%d span=%u:%u origin=%d scope=%u flags=%d,%d,%d,%d\n",
+           side, perl_display(usage->ref_name), perl_display(usage->enclosing_func_qn),
+           usage->kind, usage->site_start_byte, usage->site_end_byte, usage->source_origin,
+           usage->lexical_scope_id, usage->may_be_call_reference, usage->semantic_reference_blocked,
+           usage->semantic_reference_local_shadow, usage->is_member_access);
+}
+
+static bool perl_compare_resolvers(const CBMFileResult *c, const CBMFileResult *rust,
+                                   const char *source, const char *path) {
+    if (!c || !rust) {
+        printf("    Perl resolver parity extraction failed for %s\n", path);
+        return false;
+    }
+    int calls = c->resolved_calls.count;
+    int usages = c->usages.count;
+    if (calls != rust->resolved_calls.count || usages != rust->usages.count ||
+        c->has_error != rust->has_error || !perl_str_eq(c->error_msg, rust->error_msg)) {
+        printf("    Perl resolver parity counts for %s: C %d calls, %d usages, error %s; "
+               "Rust %d calls, %d usages, error %s\n",
+               path, calls, usages, perl_display(c->error_msg), rust->resolved_calls.count,
+               rust->usages.count, perl_display(rust->error_msg));
+        for (int i = 0; i < calls; i++)
+            perl_print_call_difference("C", &c->resolved_calls.items[i]);
+        for (int i = 0; i < rust->resolved_calls.count; i++)
+            perl_print_call_difference("Rust", &rust->resolved_calls.items[i]);
+        printf("    input: %.160s\n", source);
+        return false;
+    }
+    for (int i = 0; i < calls; i++) {
+        if (!perl_same_call(&c->resolved_calls.items[i], &rust->resolved_calls.items[i])) {
+            printf("    Perl resolver parity call %d differs for %s: %.160s\n", i, path, source);
+            perl_print_call_difference("C", &c->resolved_calls.items[i]);
+            perl_print_call_difference("Rust", &rust->resolved_calls.items[i]);
+            return false;
+        }
+    }
+    for (int i = 0; i < usages; i++) {
+        if (!perl_same_usage(&c->usages.items[i], &rust->usages.items[i])) {
+            printf("    Perl resolver parity usage %d differs for %s: %.160s\n", i, path, source);
+            perl_print_usage_difference("C", &c->usages.items[i]);
+            perl_print_usage_difference("Rust", &rust->usages.items[i]);
+            return false;
+        }
+    }
+    printf("    Perl resolver parity matched %s (%zu bytes, %d calls, %d usages)\n",
+           path, strlen(source), calls, usages);
+    return true;
+}
+
+static CBMFileResult *extract_perl_at(const char *source, const char *path) {
+    int len = (int)strlen(source);
+    CBMFileResult *rust = cbm_extract_file(source, len, CBM_LANG_PERL, "test", path, 0, NULL, NULL);
+    cbm_perl_lsp_test_use_c(true);
+    CBMFileResult *c = cbm_extract_file(source, len, CBM_LANG_PERL, "test", path, 0, NULL, NULL);
+    cbm_perl_lsp_test_use_c(false);
+    bool matched = perl_compare_resolvers(c, rust, source, path);
+    cbm_free_result(c);
+    if (!matched) {
+        cbm_free_result(rust);
+        return NULL;
+    }
+    return rust;
+}
+
 static CBMFileResult *extract_perl(const char *source) {
-    return cbm_extract_file(source, (int)strlen(source), CBM_LANG_PERL, "test", "main.pl", 0, NULL,
-                            NULL);
+    return extract_perl_at(source, "main.pl");
 }
 
 static int find_resolved(const CBMFileResult *r, const char *callerSub, const char *calleeSub) {
@@ -568,10 +669,6 @@ TEST(perllsp_repeated_inherited_method_calls_join_by_exact_site) {
 
 /* ── Package lookup (Rust package index) ───────────────────────── */
 
-static bool perl_str_eq(const char *a, const char *b) {
-    return a == b || (a && b && strcmp(a, b) == 0);
-}
-
 static void perl_print_resolved(const char *side, const CBMFileResult *r) {
     for (int i = 0; i < r->resolved_calls.count; i++) {
         const CBMResolvedCall *rc = &r->resolved_calls.items[i];
@@ -852,8 +949,7 @@ static int perl_assert_fixture_occurrences(void) {
         snprintf(caller, sizeof(caller), "%s.%s", module, col[1]);
         snprintf(callee, sizeof(callee), "%s.%s", module, col[2]);
 
-        CBMFileResult *r = cbm_extract_file(source, (int)strlen(source), CBM_LANG_PERL, "test",
-                                            col[0], 0, NULL, NULL);
+        CBMFileResult *r = extract_perl_at(source, col[0]);
         ASSERT_NOT_NULL(r);
         int spans = 0;
         int matched = 0;
@@ -893,6 +989,60 @@ TEST(perllsp_fixture_occurrences_resolve_by_site) {
     return perl_assert_fixture_occurrences();
 }
 
+TEST(perllsp_coderef_order_and_usage_by_site) {
+    static const char source[] =
+        "sub target { return 1; }\n"
+        "sub accept { return 1; }\n"
+        "sub run {\n"
+        "    accept(\\&target);\n"
+        "    my $callback = \\&target;\n"
+        "    accept(\\&target);\n"
+        "}\n";
+    CBMFileResult *r = extract_perl(source);
+    ASSERT_NOT_NULL(r);
+    ASSERT_EQ(r->resolved_calls.count, 4);
+
+    const char *site = strstr(source, "accept(\\&target)");
+    for (int i = 0; i < 4; i += 2) {
+        ASSERT_NOT_NULL(site);
+        const CBMResolvedCall *ref = &r->resolved_calls.items[i];
+        const CBMResolvedCall *call = &r->resolved_calls.items[i + 1];
+        unsigned offset = (unsigned)(site - source);
+        ASSERT_STR_EQ(ref->caller_qn, "test.main.run");
+        ASSERT_STR_EQ(ref->callee_qn, "test.main.target");
+        ASSERT_STR_EQ(ref->strategy, "perl_coderef");
+        ASSERT(ref->confidence == 0.95f);
+        ASSERT_EQ(ref->kind, CBM_RESOLVED_CALL_REFERENCE);
+        ASSERT_EQ(ref->site_start_byte, offset + strlen("accept("));
+        ASSERT_EQ(ref->site_end_byte, offset + strlen("accept(\\&target"));
+        ASSERT_STR_EQ(call->caller_qn, "test.main.run");
+        ASSERT_STR_EQ(call->callee_qn, "test.main.accept");
+        ASSERT_STR_EQ(call->strategy, "perl_function_local");
+        ASSERT(call->confidence == 0.95f);
+        ASSERT_EQ(call->kind, CBM_RESOLVED_INVOCATION);
+        ASSERT_EQ(call->site_start_byte, offset);
+        ASSERT_EQ(call->site_end_byte, offset + strlen("accept(\\&target)"));
+        site = strstr(site + 1, "accept(\\&target)");
+    }
+
+    const char *value = strstr(source, "= \\&target");
+    ASSERT_NOT_NULL(value);
+    unsigned start = (unsigned)(value - source) + 2;
+    int matching_usages = 0;
+    for (int i = 0; i < r->usages.count; i++) {
+        const CBMUsage *usage = &r->usages.items[i];
+        if (usage->kind == CBM_USAGE_VALUE && usage->site_start_byte == start &&
+            usage->site_end_byte == start + strlen("\\&target") &&
+            perl_str_eq(usage->ref_name, "target") &&
+            perl_str_eq(usage->enclosing_func_qn, "test.main.run")) {
+            matching_usages++;
+        }
+    }
+    cbm_free_result(r);
+    ASSERT_EQ(matching_usages, 1);
+    PASS();
+}
+
 /* ── Suite registration ────────────────────────────────────────── */
 
 SUITE(perl_lsp) {
@@ -917,4 +1067,5 @@ SUITE(perl_lsp) {
     RUN_TEST(perllsp_package_lookup_at_caps);
     RUN_TEST(perllsp_package_lookup_super_before_first_package);
     RUN_TEST(perllsp_fixture_occurrences_resolve_by_site);
+    RUN_TEST(perllsp_coderef_order_and_usage_by_site);
 }
