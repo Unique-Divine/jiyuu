@@ -1132,7 +1132,7 @@ unsafe extern "C" fn mori_python_namespace_facts(
         },
         functions: Vec::new(),
     };
-    if let Err(error) = builder.output.capture(root_node) {
+    if let Err(error) = builder.capture(root_node) {
         return match error {
             Error::Unsupported => 1, // CBM_PY_NS_FAILURE_INVALID_INPUT
             Error::Allocation => 2,  // CBM_PY_NS_FAILURE_ALLOCATION
@@ -1146,7 +1146,7 @@ unsafe extern "C" fn mori_python_namespace_facts(
                 builder.output.items.as_ptr(),
                 builder.output.len,
             );
-            ffi_output::write(items, builder.output.items.as_ptr());
+            ffi_output::write(items, builder.output.items.as_ptr().cast());
             ffi_output::write(count, builder.output.len as c_int);
             ffi_output::write(capacity, builder.output.cap as c_int);
         }
