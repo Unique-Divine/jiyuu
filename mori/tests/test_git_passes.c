@@ -412,8 +412,8 @@ static int compare_db(const char *json, char ***paths, cbm_compile_flags_t ***fl
     cbm_compile_flags_t **c_flags;
     int n = cbm_parse_compile_commands(json, "/repo", paths, flags);
     int c_n = cbm_parse_compile_commands_c_ref(json, "/repo", &c_paths, &c_flags);
-    ASSERT_EQ(n, expect);
     ASSERT_EQ(n, c_n);
+    ASSERT_EQ(n, expect);
     ASSERT_EQ(*paths == NULL, c_paths == NULL);
     ASSERT_EQ(*flags == NULL, c_flags == NULL);
     for (int i = 0; i < n; i++) {
@@ -430,7 +430,7 @@ TEST(compile_commands_rows_flags_and_duplicates) {
           "\"arguments\":[\"cc\",\"-Iinclude\",2,\"-I\",\"include\",\"-isystem\",\"\","
           "\"-DFOO=7\",\"-D\",\"BAR\",\"-std=c89\",\"-std=c17\"],\"command\":\"cc -DIGNORED\"},"
          "{\"directory\":\"/repo/build\",\"file\":\"../src/a.c\","
-          "\"command\":\"cc -I'/absolute with space' -DNAME=\\\"two words\\\" -D\tNUM=1\"},"
+          "\"command\":\"cc -I'/absolute with space' -DNAME=\\\"two words\\\" -D\\tNUM=1\"},"
          "{\"file\":\"/repo/first.c\",\"file\":\"/repo/last.c\",\"directory\":false,\"command\":\"cc\"},"
          "{\"file\":\"/repo/nul.c\\u0000ignore\",\"command\":\"cc -DOK\\u0000 -DNO\"},"
          "{\"file\":\"/repository/outside.c\",\"command\":\"cc -c\"},"
