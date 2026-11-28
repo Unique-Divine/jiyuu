@@ -693,9 +693,7 @@ unsafe fn walk_cross(
     root: RawNode,
     path: *const c_char,
     reg: *const TypeRegistry,
-    names: Names,
-    qns: Names,
-    count: c_int,
+    imports: Imports,
     out: *mut Calls,
     cancelled: Cancel,
 ) -> Status {
@@ -703,9 +701,13 @@ unsafe fn walk_cross(
     unsafe {
         file.scope = cbm_scope_push(file.arena, null_mut());
         file.cancelled = cancelled;
-        for row in 0..count {
+        for row in 0..imports.count {
             let row = row as usize;
-            file.imports.add(file.arena, *names.add(row), *qns.add(row));
+            file.imports.add(
+                file.arena,
+                *imports.names.add(row),
+                *imports.qns.add(row),
+            );
         }
         file.run(root, path, reg, out)
     }
@@ -748,9 +750,7 @@ unsafe extern "C" fn mori_go_bridge_cross(
             root,
             path,
             reg,
-            names,
-            qns,
-            import_count,
+            Imports::borrowed(names, qns, import_count),
             out,
             cancelled,
         )
@@ -821,9 +821,7 @@ unsafe extern "C" fn mori_go_bridge_cross_with_registry(
             ts_tree_root_node(parsed.tree),
             path,
             reg,
-            names,
-            qns,
-            import_count,
+            Imports::borrowed(names, qns, import_count),
             out,
             cancelled,
         )
