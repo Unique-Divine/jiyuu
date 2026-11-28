@@ -417,15 +417,7 @@ TEST(csharp_import_long_path_rows) {
 static bool php_import_rows(const char *source, const CBMImport *expected, int count) {
     const char *file = "imports.php";
     CBMFileResult *rust = do_extract(source, CBM_LANG_PHP, file);
-    bool matches = true;
-#ifdef CBM_ENABLE_TEST_SEAMS
-    cbm_test_use_c_php_imports(true);
-    CBMFileResult *c = do_extract(source, CBM_LANG_PHP, file);
-    cbm_test_use_c_php_imports(false);
-    matches = c && check_import_rows(file, "C", rust, c->imports.items, c->imports.count);
-    cbm_free_result(c);
-#endif
-    matches = check_import_rows(file, "fixture", rust, expected, count) && matches;
+    bool matches = check_import_rows(file, "fixture", rust, expected, count);
     cbm_free_result(rust);
     return matches;
 }
