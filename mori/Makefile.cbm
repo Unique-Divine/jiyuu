@@ -862,6 +862,7 @@ TEST_DISCOVER_SRCS = \
     tests/test_inventory_filter_structure_extra.c \
     tests/test_inventory_filter_support.c \
     tests/test_git_context.c \
+    tests/test_git_passes.c \
     tests/test_discover.c
 
 TEST_GRAPH_BUFFER_SRCS = tests/test_graph_buffer.c
