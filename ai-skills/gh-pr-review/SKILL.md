@@ -169,17 +169,19 @@ These inputs move a finding's level:
 | One-way (can't be reverted) | Raises it |
 | Validated by tests and real use | Lowers it |
 | Larger blast radius (users, funds, shared state) | Raises it |
-| Outside the change's goal | Not a severity: a ticket, never a blocker |
 
 Four rules cover common cases:
 
 - A failing required CI check is not a finding severity. Required checks
   already block the merge.
-- A path reachable only through allocation failure or fault injection is P3.
-  Link one shared policy issue for the whole class.
+- Rate allocation failures and fault-injection cases by their consequences.
+  Apply the P0 and P1 criteria first. A failure confined to a recoverable abort
+  can be P3. Link one shared issue for any separate policy question.
 - A secret shown in local output is P1. It is P0 once it leaves the machine:
   committed, published, or sent to an outside service.
-- Behavior that existed before the PR is a ticket, not a blocker on that PR.
+- Rate regressions the PR introduces or materially worsens, even when they fall
+  outside its stated goal. File follow-up tickets for pre-existing defects the
+  PR leaves unchanged and for separate policy proposals.
 
 Examples:
 
@@ -189,8 +191,8 @@ Examples:
   input; a report prints a password to the terminal.
 - **P2:** a diagnostic command misses one install layout; an error path
   returns a generic message.
-- **P3:** help text and usage line disagree; a test has no lower bound; an
-  abort that happens only when an allocation fails.
+- **P3:** help text and usage line disagree; a test has no lower bound; a
+  recoverable abort that happens only when an allocation fails.
 
 A project may add its own examples per level. Its repository instructions
 override the examples here, not the merge effect.
