@@ -21,6 +21,9 @@ mod architecture_projection;
 #[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/closure_plan.rs"]
 mod closure_plan;
+#[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/compile_commands.rs"]
+mod compile_commands;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/complexity/mod.rs"]
 mod complexity;

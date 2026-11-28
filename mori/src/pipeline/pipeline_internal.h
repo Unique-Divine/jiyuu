@@ -1182,6 +1182,14 @@ void cbm_compile_flags_free(cbm_compile_flags_t *f);
 int cbm_parse_compile_commands(const char *json_data, const char *repo_path, char ***out_paths,
                                cbm_compile_flags_t ***out_flags);
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+int cbm_split_command_c_ref(const char *cmd, char **out, int max_out);
+cbm_compile_flags_t *cbm_extract_flags_c_ref(const char **args, int argc, const char *directory);
+void cbm_compile_flags_free_c_ref(cbm_compile_flags_t *f);
+int cbm_parse_compile_commands_c_ref(const char *json_data, const char *repo_path,
+                                     char ***out_paths, cbm_compile_flags_t ***out_flags);
+#endif
+
 /* ── Infrascan helpers (pass_infrascan.c) ─────────────────────────── */
 
 /* File identification helpers */

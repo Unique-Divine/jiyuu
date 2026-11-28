@@ -17,6 +17,13 @@ enum { CC_FLAG_IDX = 1, CC_FLAG_SKIP = 2 };
 #include <stdio.h>
 #include "yyjson/yyjson.h"
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+
+#define cbm_split_command cbm_split_command_c_ref
+#define cbm_extract_flags cbm_extract_flags_c_ref
+#define cbm_compile_flags_free cbm_compile_flags_free_c_ref
+#define cbm_parse_compile_commands cbm_parse_compile_commands_c_ref
+
 /* Emit the current token if non-empty. Returns updated count. */
 static int emit_token(char *current, int *clen, char **out, int count, int max_out) {
     if (*clen > 0 && count < max_out) {
@@ -283,3 +290,5 @@ int cbm_parse_compile_commands(const char *json_data, const char *repo_path, cha
     *out_flags = flags;
     return count;
 }
+
+#endif
