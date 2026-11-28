@@ -53,7 +53,7 @@ fn resolve_path<'a>(path: &'a [u8], directory: &[u8]) -> Cow<'a, [u8]> {
         directory
             .iter()
             .copied()
-            .chain([b'/'])
+            .chain(*b"/")
             .chain(path.iter().copied())
             .take(PATH_LIMIT)
             .collect(),
