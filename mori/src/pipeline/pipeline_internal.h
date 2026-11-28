@@ -1583,6 +1583,7 @@ int cbm_pipeline_pass_similarity(cbm_pipeline_ctx_t *ctx);
 int cbm_pipeline_pass_semantic_edges(cbm_pipeline_ctx_t *ctx);
 #ifdef CBM_ENABLE_TEST_SEAMS
 int cbm_pipeline_pass_semantic_edges_c(cbm_pipeline_ctx_t *ctx);
+void cbm_pipeline_semantic_reference_for_test(bool enabled);
 #endif
 
 /* Pre-dump pass: interprocedural complexity propagation (Tier B).

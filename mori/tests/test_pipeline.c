@@ -33437,10 +33437,12 @@ static bool sem_same_rows(sqlite3 *a, sqlite3 *b, const char *sql, int *rows) {
         int ra = sqlite3_step(sa);
         int rb = sqlite3_step(sb);
         if (ra != rb) {
+            printf("  result row %d: first status=%d, second status=%d\n", *rows, ra, rb);
             same = false;
             break;
         }
         if (ra != SQLITE_ROW) {
+            same = ra == SQLITE_DONE;
             break;
         }
         int cols = sqlite3_column_count(sa);
@@ -33449,6 +33451,10 @@ static bool sem_same_rows(sqlite3 *a, sqlite3 *b, const char *sql, int *rows) {
             const unsigned char *vb = sqlite3_column_text(sb, c);
             same = (va == NULL) == (vb == NULL) &&
                    (!va || strcmp((const char *)va, (const char *)vb) == 0);
+            if (!same) {
+                printf("  result row %d column %d: first=%s, second=%s\n", *rows, c,
+                       va ? (const char *)va : "(null)", vb ? (const char *)vb : "(null)");
+            }
         }
         (*rows)++;
     }
@@ -33773,6 +33779,199 @@ static void write_doc_candidate_fixture(const char *tmp) {
                     "config back to disk after parsing, so a parsed mail config file always "
                     "carries every field it needs.\n");
 }
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+typedef struct {
+    const char *name;
+    int functions;
+    const char *threshold;
+    bool identical_fingerprints;
+    bool expect_edges;
+} semantic_graph_case_t;
+
+static cbm_gbuf_t *semantic_bound_graph(const char *root, const semantic_graph_case_t *test,
+                                       bool reverse) {
+    cbm_gbuf_t *graph = cbm_gbuf_new("sem-parity", root);
+    if (!graph) {
+        return NULL;
+    }
+    char props[1024];
+    if (test->identical_fingerprints) {
+        cbm_minhash_t fingerprint = {0};
+        char hex[CBM_MINHASH_HEX_BUF];
+        cbm_minhash_to_hex(&fingerprint, hex, sizeof(hex));
+        snprintf(props, sizeof(props), "{\"return_type\":\"Config\",\"fp\":\"%s\"}", hex);
+    } else {
+        snprintf(props, sizeof(props), "{\"return_type\":\"Config\"}");
+    }
+    for (int i = 0; i < test->functions; i++) {
+        int j = reverse ? test->functions - i - 1 : i;
+        /* Unique QNs, equal tokens. Each function's RI signature is zero,
+         * so every band has exactly test->functions entries. */
+        char qn[] = "sem.LoadConfig.!!!!!!!!";
+        for (int bit = 0; bit < 8; bit++) {
+            qn[sizeof(qn) - 2 - (size_t)bit] = (j & (1 << bit)) ? '@' : '!';
+        }
+        if (!cbm_gbuf_upsert_node(graph, j % 2 ? "Method" : "Function", "LoadConfig", qn,
+                                   "config.go", j + 1, j + 1, props)) {
+            cbm_gbuf_free(graph);
+            return NULL;
+        }
+    }
+    return graph;
+}
+
+static uint64_t semantic_edge_digest(uint64_t hash, const char *value) {
+    const unsigned char *bytes = (const unsigned char *)value;
+    do {
+        hash = (hash ^ *bytes) * UINT64_C(1099511628211);
+    } while (*bytes++);
+    return hash;
+}
+
+static int check_semantic_graph_case(const char *root, const semantic_graph_case_t *test) {
+    cbm_gbuf_t *c = semantic_bound_graph(root, test, false);
+    cbm_gbuf_t *rust = semantic_bound_graph(root, test, true);
+    ASSERT_NOT_NULL(c);
+    ASSERT_NOT_NULL(rust);
+    cbm_pipeline_ctx_t a = {.gbuf = c, .mode = CBM_MODE_FULL};
+    cbm_pipeline_ctx_t b = {.gbuf = rust, .mode = CBM_MODE_FULL};
+    cbm_setenv("CBM_SEMANTIC_THRESHOLD", test->threshold, 1);
+    int c_rc = cbm_pipeline_pass_semantic_edges_c(&a);
+    int rust_rc = cbm_pipeline_pass_semantic_edges(&b);
+    cbm_unsetenv("CBM_SEMANTIC_THRESHOLD");
+    ASSERT_EQ(c_rc, 0);
+    ASSERT_EQ(rust_rc, 0);
+    const cbm_gbuf_edge_t **ce = NULL;
+    const cbm_gbuf_edge_t **re = NULL;
+    int cn = 0;
+    int rn = 0;
+    ASSERT_EQ(cbm_gbuf_find_edges_by_type(c, "SEMANTICALLY_RELATED", &ce, &cn), 0);
+    ASSERT_EQ(cbm_gbuf_find_edges_by_type(rust, "SEMANTICALLY_RELATED", &re, &rn), 0);
+    printf("  semantic parity %s: C edges=%d, Rust edges=%d\n", test->name, cn, rn);
+    ASSERT_EQ(cn, rn);
+    ASSERT_EQ(cn > 0, test->expect_edges);
+    uint64_t digest = UINT64_C(1469598103934665603);
+    int degrees[256] = {0};
+    for (int i = 0; i < rn; i++) {
+        const cbm_gbuf_node_t *cs = cbm_gbuf_find_by_id(c, ce[i]->source_id);
+        const cbm_gbuf_node_t *ct = cbm_gbuf_find_by_id(c, ce[i]->target_id);
+        const cbm_gbuf_node_t *rs = cbm_gbuf_find_by_id(rust, re[i]->source_id);
+        const cbm_gbuf_node_t *rt = cbm_gbuf_find_by_id(rust, re[i]->target_id);
+        if (strcmp(cs->qualified_name, rs->qualified_name) ||
+            strcmp(ct->qualified_name, rt->qualified_name) ||
+            strcmp(ce[i]->properties_json, re[i]->properties_json)) {
+            printf("  semantic parity %s edge %d: C %s -> %s %s; Rust %s -> %s %s\n",
+                   test->name, i, cs->qualified_name, ct->qualified_name, ce[i]->properties_json,
+                   rs->qualified_name, rt->qualified_name, re[i]->properties_json);
+        }
+        ASSERT_STR_EQ(cs->qualified_name, rs->qualified_name);
+        ASSERT_STR_EQ(ct->qualified_name, rt->qualified_name);
+        ASSERT_STR_EQ(ce[i]->properties_json, re[i]->properties_json);
+        digest = semantic_edge_digest(digest, rs->qualified_name);
+        digest = semantic_edge_digest(digest, rt->qualified_name);
+        digest = semantic_edge_digest(digest, re[i]->properties_json);
+        degrees[rs->start_line]++;
+        degrees[rt->start_line]++;
+        ASSERT_LTE(degrees[rs->start_line], CBM_SEM_MAX_EDGES);
+        ASSERT_LTE(degrees[rt->start_line], CBM_SEM_MAX_EDGES);
+    }
+    if (test->expect_edges) {
+        ASSERT_EQ(degrees[1], CBM_SEM_MAX_EDGES);
+    }
+    printf("  semantic parity %s passed: %d edges, ordered digest %016llx\n",
+           test->name, rn, (unsigned long long)digest);
+    cbm_gbuf_free(c);
+    cbm_gbuf_free(rust);
+    return 0;
+}
+
+TEST(pipeline_semantic_rust_parity_bounds) {
+    static const semantic_graph_case_t cases[] = {
+        {"empty", 0, "0.01", false, false},
+        {"single", 1, "0.01", false, false},
+        {"near copy", 2, "0.01", true, false},
+        {"tied at bucket limit", 200, "0.01", false, true},
+        {"overfull bucket", 201, "0.01", false, false},
+        {"above every score", 200, "1", false, false},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        ASSERT_EQ(check_semantic_graph_case("/tmp", &cases[i]), 0);
+    }
+    PASS();
+}
+
+static int index_semantic_fixture(const char *root, const char *database, cbm_index_mode_t mode,
+                                  const char *batch, bool reference) {
+    cbm_pipeline_t *p = cbm_pipeline_new(root, database, mode);
+    if (!p) {
+        return -1;
+    }
+    cbm_pipeline_set_doc_candidates_enabled(p, true);
+    cbm_setenv("CBM_SEMANTIC_THRESHOLD", "0.3", 1);
+    if (batch) {
+        cbm_setenv("CBM_SEM_BATCH", batch, 1);
+    }
+    cbm_pipeline_semantic_reference_for_test(reference);
+    int rc = cbm_pipeline_run(p);
+    cbm_pipeline_semantic_reference_for_test(false);
+    cbm_unsetenv("CBM_SEM_BATCH");
+    cbm_unsetenv("CBM_SEMANTIC_THRESHOLD");
+    cbm_pipeline_free(p);
+    return rc;
+}
+
+static int check_semantic_fixture(const char *root, int n, const char *name,
+                                  cbm_index_mode_t mode, const char *batch) {
+    char c_path[512], rust_path[512];
+    snprintf(c_path, sizeof(c_path), "%s/c%d.db", root, n);
+    snprintf(rust_path, sizeof(rust_path), "%s/rust%d.db", root, n);
+    ASSERT_EQ(index_semantic_fixture(root, c_path, mode, batch, true), 0);
+    ASSERT_EQ(index_semantic_fixture(root, rust_path, mode, batch, false), 0);
+    cbm_store_t *c = cbm_store_open_path(c_path);
+    cbm_store_t *rust = cbm_store_open_path(rust_path);
+    ASSERT_NOT_NULL(c);
+    ASSERT_NOT_NULL(rust);
+    sqlite3 *a = cbm_store_get_db(c), *b = cbm_store_get_db(rust);
+    int edges = 0, vectors = 0, tokens = 0, docs = 0;
+    printf("  semantic parity %s: comparing persisted rows\n", name);
+    ASSERT_TRUE(sem_same_rows(a, b,
+                              "SELECT s.qualified_name, t.qualified_name, e.properties FROM edges e "
+                              "JOIN nodes s ON s.id = e.source_id JOIN nodes t ON t.id = e.target_id "
+                              "WHERE e.type = 'SEMANTICALLY_RELATED' ORDER BY 1, 2",
+                              &edges));
+    ASSERT_EQ(edges > 0, mode != CBM_MODE_FAST);
+    ASSERT_TRUE(sem_same_rows(a, b,
+                              "SELECT n.qualified_name, hex(v.vector) FROM node_vectors v "
+                              "JOIN nodes n ON n.id = v.node_id ORDER BY 1", &vectors));
+    ASSERT_GT(vectors, 5);
+    ASSERT_TRUE(sem_same_rows(a, b,
+                              "SELECT token, hex(vector), printf('%!.26g',idf) FROM token_vectors ORDER BY 1", &tokens));
+    ASSERT_GT(tokens, 0);
+    ASSERT_TRUE(sem_same_rows(a, b,
+                              "SELECT section_qn, target_qn, rank, printf('%!.26g',score), "
+                              "printf('%!.26g',p), evidence FROM doc_link_candidates ORDER BY 1, 2, 3, 6",
+                              &docs));
+    ASSERT_GT(docs, 0);
+    printf("  semantic parity %s passed: %d edges, %d function vectors, %d token vectors, %d doc candidates\n",
+           name, edges, vectors, tokens, docs);
+    cbm_store_close(c);
+    cbm_store_close(rust);
+    return 0;
+}
+
+TEST(pipeline_semantic_rust_parity_real_inputs) {
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "/tmp/cbm_semparity_XXXXXX");
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    write_doc_candidate_fixture(tmp);
+    ASSERT_EQ(check_semantic_fixture(tmp, 0, "Go corpus", CBM_MODE_FULL, NULL), 0);
+    ASSERT_EQ(check_semantic_fixture(tmp, 1, "Go corpus batched", CBM_MODE_MODERATE, "5"), 0);
+    ASSERT_EQ(check_semantic_fixture(tmp, 2, "Go corpus doc only", CBM_MODE_FAST, NULL), 0);
+    th_rmtree(tmp);
+    PASS();
+}
+#endif
 
 /* Doc -> code candidates end to end: a full index publishes a section's
  * calibrated candidates (the best match first, a test function never, a
@@ -35924,6 +36123,10 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_semantic_batched_matches_unbatched);
     RUN_TEST(pipeline_semantic_pair_signals_never_change_the_graph);
     RUN_TEST(pipeline_semantic_edges_carry_p);
+#ifdef CBM_ENABLE_TEST_SEAMS
+    RUN_TEST(pipeline_semantic_rust_parity_bounds);
+    RUN_TEST(pipeline_semantic_rust_parity_real_inputs);
+#endif
     RUN_TEST(pipeline_doc_candidates_published_and_kept_by_delta);
     RUN_TEST(pipeline_doc_candidates_off_stores_none_and_keeps_graph);
     RUN_TEST(pipeline_doc_candidates_off_clears_rows_on_delta);
