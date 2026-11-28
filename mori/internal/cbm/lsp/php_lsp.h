@@ -103,8 +103,6 @@ const CBMType *php_eval_expr_type(PHPLSPContext *ctx, TSNode node);
 
 /* Parse a PHP type-AST node (named_type, primitive_type, union_type, ...) to CBMType. */
 const CBMType *php_parse_type_node(PHPLSPContext *ctx, TSNode node);
-/* C reference implementation for the PHP LSP parity suite. */
-const CBMType *php_parse_type_node_c(PHPLSPContext *ctx, TSNode node);
 
 /* Resolve a class name (bare or qualified) using current namespace + use map. */
 const char *php_resolve_class_name(PHPLSPContext *ctx, const char *name);

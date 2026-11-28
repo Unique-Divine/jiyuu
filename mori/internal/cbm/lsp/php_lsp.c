@@ -352,68 +352,6 @@ const CBMType *php_parse_type_node(PHPLSPContext *ctx, TSNode node) {
     return cbm_php_parse_type_node(ctx, ctx->arena, &node);
 }
 
-const CBMType *php_parse_type_node_c(PHPLSPContext *ctx, TSNode node) {
-    if (ts_node_is_null(node))
-        return cbm_type_unknown();
-
-    const char *kind = ts_node_type(node);
-
-    if (strcmp(kind, "primitive_type") == 0) {
-        char *t = php_node_text(ctx, node);
-        return cbm_type_builtin(ctx->arena, t ? t : "mixed");
-    }
-    if (strcmp(kind, "named_type") == 0 || strcmp(kind, "qualified_name") == 0 ||
-        strcmp(kind, "name") == 0) {
-        char *t = php_node_text(ctx, node);
-        if (!t)
-            return cbm_type_unknown();
-        const char *resolved = php_resolve_class_name(ctx, t);
-        if (!resolved)
-            return cbm_type_unknown();
-        return cbm_type_named(ctx->arena, resolved);
-    }
-    if (strcmp(kind, "optional_type") == 0) {
-        /* ?Foo — strip the '?' and recurse. */
-        uint32_t nc = ts_node_child_count(node);
-        for (uint32_t i = 0; i < nc; i++) {
-            TSNode c = ts_node_child(node, i);
-            if (!ts_node_is_null(c) && ts_node_is_named(c)) {
-                return php_parse_type_node_c(ctx, c);
-            }
-        }
-        return cbm_type_unknown();
-    }
-    if (strcmp(kind, "union_type") == 0 || strcmp(kind, "intersection_type") == 0 ||
-        strcmp(kind, "disjunctive_normal_form_type") == 0) {
-        /* Pick the first concrete (non-null) named member as a heuristic;
-         * full DNF dispatch is Phase 2.5 at best. */
-        uint32_t nc = ts_node_child_count(node);
-        for (uint32_t i = 0; i < nc; i++) {
-            TSNode c = ts_node_child(node, i);
-            if (ts_node_is_null(c) || !ts_node_is_named(c))
-                continue;
-            const CBMType *t = php_parse_type_node_c(ctx, c);
-            if (t && t->kind != CBM_TYPE_UNKNOWN) {
-                if (t->kind == CBM_TYPE_BUILTIN && strcmp(t->data.builtin.name, "null") == 0) {
-                    continue;
-                }
-                return t;
-            }
-        }
-        return cbm_type_unknown();
-    }
-    /* Fallback: try to read raw text and treat as a name. */
-    char *t = php_node_text(ctx, node);
-    if (!t)
-        return cbm_type_unknown();
-    if (cbm_php_is_builtin_type_name(t))
-        return cbm_type_builtin(ctx->arena, t);
-    const char *resolved = php_resolve_class_name(ctx, t);
-    if (!resolved)
-        return cbm_type_unknown();
-    return cbm_type_named(ctx->arena, resolved);
-}
-
 /* ── PHPDoc minimal parser ──────────────────────────────────────── */
 
 /* Strip leading "/**", trailing "*​/", and per-line "*" prefixes. Returns a

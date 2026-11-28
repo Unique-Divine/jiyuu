@@ -6613,7 +6613,7 @@ static const char *phplsp_declared_type_name(const CBMType *type) {
     return NULL;
 }
 
-TEST(phplsp_declared_type_parity) {
+TEST(phplsp_declared_types) {
 #define PHP_LONG_TYPE "A1234567890123456789012345678901234567890123456789012345678901234567890LongType"
     static const struct {
         const char *spelling;
@@ -6690,15 +6690,11 @@ TEST(phplsp_declared_type_parity) {
         php_lsp_init(&ctx, &arena, source, len, NULL, "test.main", NULL);
         ctx.enclosing_class_qn = "test.main.Subject";
         php_lsp_add_use(&ctx, "Alias", "lib.Model", CBM_PHP_USE_CLASS);
-        const CBMType *c = php_parse_type_node_c(&ctx, type_node);
-        const CBMType *rust = php_parse_type_node(&ctx, type_node);
-        const char *c_name = phplsp_declared_type_name(c);
-        const char *rust_name = phplsp_declared_type_name(rust);
-        if (c->kind != rust->kind || !phplookup_same(c_name, rust_name) ||
-            rust->kind != cases[i].kind || !phplookup_same(cases[i].name, rust_name)) {
-            printf("\n  Declared type case %zu (%s): C %d/%s, Rust %d/%s, expected %d/%s\n", i,
-                   cases[i].spelling, c->kind, c_name ? c_name : "(none)", rust->kind,
-                   rust_name ? rust_name : "(none)", cases[i].kind,
+        const CBMType *type = php_parse_type_node(&ctx, type_node);
+        const char *name = phplsp_declared_type_name(type);
+        if (type->kind != cases[i].kind || !phplookup_same(cases[i].name, name)) {
+            printf("\n  Declared type case %zu (%s): got %d/%s, expected %d/%s\n", i,
+                   cases[i].spelling, type->kind, name ? name : "(none)", cases[i].kind,
                    cases[i].name ? cases[i].name : "(none)");
             mismatches++;
         }
@@ -6707,12 +6703,12 @@ TEST(phplsp_declared_type_parity) {
     }
     ts_parser_delete(parser);
     ASSERT_EQ(0, mismatches);
-    printf("\n  Compared %zu PHP declared type cases in C and Rust.\n", count);
+    printf("\n  Checked %zu PHP declared type cases.\n", count);
     PASS();
 }
 
 SUITE(php_lsp) {
-    RUN_TEST(phplsp_declared_type_parity);
+    RUN_TEST(phplsp_declared_types);
     RUN_TEST(phplsp_project_function_binding_keeps_its_exact_target);
     RUN_TEST(phplsp_vendor_function_and_const_do_not_veto_project_class_alias);
     RUN_TEST(phplsp_vendor_complete_empty_is_distinct_from_unknown);
