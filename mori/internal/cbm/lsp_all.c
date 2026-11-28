@@ -27,7 +27,16 @@
 #include "lsp/kotlin_lsp.c"
 #include "lsp/generated/rust_stdlib_data.c"
 #include "lsp/generated/rust_crates_seed.c"
+#include "lsp/rust_cargo.h"
+#ifdef CBM_ENABLE_TEST_SEAMS
+#define cbm_cargo_parse cbm_cargo_parse_c
+#define cbm_cargo_is_known_dep cbm_cargo_is_known_dep_c
+#define cbm_cargo_find_member cbm_cargo_find_member_c
 #include "lsp/rust_cargo.c"
+#undef cbm_cargo_parse
+#undef cbm_cargo_is_known_dep
+#undef cbm_cargo_find_member
+#endif
 #include "lsp/rust_proc_macros.c"
 #include "lsp/rust_rustdoc.c"
 #include "lsp/rust_lsp.c"
