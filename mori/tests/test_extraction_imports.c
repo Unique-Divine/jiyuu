@@ -148,6 +148,91 @@ static bool check_import_rows(const char *file, const char *reference, const CBM
     return true;
 }
 
+static bool c_include_rows(const char *source, CBMLanguage language, const char *file,
+                           const CBMImport *expected, int count) {
+    CBMFileResult *rust = do_extract(source, language, file);
+    bool matches = true;
+#ifdef CBM_ENABLE_TEST_SEAMS
+    cbm_test_use_c_c_include_imports(true);
+    CBMFileResult *c = do_extract(source, language, file);
+    cbm_test_use_c_c_include_imports(false);
+    matches = c && check_import_rows(file, "C", rust, c->imports.items, c->imports.count);
+    cbm_free_result(c);
+#endif
+    matches = check_import_rows(file, "fixture", rust, expected, count) && matches;
+    cbm_free_result(rust);
+    return matches;
+}
+
+TEST(c_include_ordered_rows) {
+    static const CBMImport expected[] = {
+        {.module_path = "sys/types.h", .local_name = "h"},
+        {.module_path = "headers/日本語", .local_name = "日本語"},
+        {.module_path = "one.h", .local_name = "h"},
+        {.module_path = "two.h", .local_name = "h"},
+        {.module_path = "three.h", .local_name = "h"},
+        {.module_path = "one.h", .local_name = "h"},
+        {.module_path = "HEADER", .local_name = "HEADER"},
+    };
+    ASSERT_TRUE(c_include_rows("#include <sys/types.h>\n"
+                               "#ifndef PROJECT_H\n#define PROJECT_H\n"
+                               "#include \"headers/日本語\"\n"
+                               "#if ONE\n#include \"one.h\"\n"
+                               "#elif TWO\n#include \"two.h\"\n"
+                               "#else\n#include \"three.h\"\n#endif\n"
+                               "#include \"one.h\"\n#endif\n"
+                               "#include \"\"\n#include HEADER",
+                               CBM_LANG_C, "include_rows.h", expected, 7));
+    PASS();
+}
+
+TEST(c_include_cpp_linkage_rows) {
+    static const CBMImport expected[] = {
+        {.module_path = "cstddef", .local_name = "cstddef"},
+        {.module_path = "ffi/api.h", .local_name = "h"},
+        {.module_path = "tail.hpp", .local_name = "hpp"},
+    };
+    ASSERT_TRUE(c_include_rows("#include <cstddef>\n"
+                               "extern \"C\" {\n#include \"ffi/api.h\"\n}\n"
+                               "void helper() {\n#include \"function_scope.h\"\n}\n"
+                               "#include \"tail.hpp\"\n",
+                               CBM_LANG_CPP, "include_rows.cpp", expected, 3));
+    PASS();
+}
+
+TEST(c_include_objc_rows) {
+    static const CBMImport expected[] = {
+        {.module_path = "Foundation/Foundation.h", .local_name = "h"},
+        {.module_path = "AppModel.h", .local_name = "h"},
+    };
+    ASSERT_TRUE(c_include_rows("#import <Foundation/Foundation.h>\n#import \"AppModel.h\"\n",
+                               CBM_LANG_OBJC, "include_rows.m", expected, 2));
+    PASS();
+}
+
+TEST(c_include_nesting_limit_rows) {
+    char source[1200] = "";
+    for (int depth = 0; depth < 64; depth++) {
+        strcat(source, "#if FLAG\n");
+    }
+    strcat(source, "#include \"at_limit.h\"\n#if FLAG\n#include \"past_limit.h\"\n#endif\n");
+    for (int depth = 0; depth < 64; depth++) {
+        strcat(source, "#endif\n");
+    }
+    strcat(source, "#include \"tail.h\"\n");
+    static const CBMImport expected[] = {
+        {.module_path = "at_limit.h", .local_name = "h"},
+        {.module_path = "tail.h", .local_name = "h"},
+    };
+    ASSERT_TRUE(c_include_rows(source, CBM_LANG_C, "nesting.h", expected, 2));
+    PASS();
+}
+
+TEST(c_include_empty_rows) {
+    ASSERT_TRUE(c_include_rows("", CBM_LANG_C, "empty.c", NULL, 0));
+    PASS();
+}
+
 static bool es_import_rows(const char *source, CBMLanguage language, const char *file,
                            const CBMImport *expected, int count) {
     CBMFileResult *rust = do_extract(source, language, file);
@@ -1792,6 +1877,11 @@ TEST(js_amd_dependency_receiver_flag) {
  * ═══════════════════════════════════════════════════════════════════════════ */
 
 SUITE(extraction_imports) {
+    RUN_TEST(c_include_ordered_rows);
+    RUN_TEST(c_include_cpp_linkage_rows);
+    RUN_TEST(c_include_objc_rows);
+    RUN_TEST(c_include_nesting_limit_rows);
+    RUN_TEST(c_include_empty_rows);
     cbm_init();
 
     /* Working languages — all expected GREEN (regression guards) */
