@@ -51,7 +51,7 @@ impl<'a> ManifestText<'a> {
     }
 
     fn take_while(&mut self, predicate: impl FnMut(&u8) -> bool) -> &'a [u8] {
-        let end = self.0.iter().take_while(predicate).count();
+        let end = self.0.iter().copied().take_while(predicate).count();
         let (value, rest) = self.0.split_at(end);
         self.0 = rest;
         value
