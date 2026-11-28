@@ -536,8 +536,6 @@ PIPELINE_SRCS = \
     src/pipeline/pass_lsp_cross.c \
     src/pipeline/pass_usages.c \
     src/pipeline/pass_semantic.c \
-    src/pipeline/pass_githistory.c \
-    src/pipeline/pass_gitdiff.c \
     src/pipeline/pass_configures.c \
     src/pipeline/pass_configlink.c \
     src/pipeline/pass_doclinks_abi.c \
@@ -556,7 +554,6 @@ PIPELINE_SRCS = \
     src/pipeline/doc_links_c.c \
     src/pipeline/doc_links_msbuild.c \
     src/pipeline/pass_route_nodes.c \
-    src/pipeline/pass_compile_commands.c \
     src/pipeline/pass_infrascan.c \
     src/pipeline/pass_k8s.c \
     src/pipeline/helm_template.c \

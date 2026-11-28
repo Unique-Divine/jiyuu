@@ -1,35 +1,8 @@
 #include "test_framework.h"
-#include "test_gbuf_dump.h"
 #include "test_helpers.h"
 #include "pipeline/pipeline_internal.h"
 
 #include <time.h>
-
-static int compare_name_status(const char *output, int limit, cbm_changed_file_t *rust) {
-    cbm_changed_file_t c[16];
-    ASSERT_LTE(limit, 16);
-    int n = cbm_parse_name_status(output, rust, limit);
-    ASSERT_EQ(n, cbm_parse_name_status_c_ref(output, c, limit));
-    for (int i = 0; i < n; i++) {
-        ASSERT_STR_EQ(rust[i].status, c[i].status);
-        ASSERT_STR_EQ(rust[i].path, c[i].path);
-        ASSERT_STR_EQ(rust[i].old_path, c[i].old_path);
-    }
-    return -n;
-}
-
-static int compare_hunks(const char *output, int limit, cbm_changed_hunk_t *rust) {
-    cbm_changed_hunk_t c[16];
-    ASSERT_LTE(limit, 16);
-    int n = cbm_parse_hunks(output, rust, limit);
-    ASSERT_EQ(n, cbm_parse_hunks_c_ref(output, c, limit));
-    for (int i = 0; i < n; i++) {
-        ASSERT_STR_EQ(rust[i].path, c[i].path);
-        ASSERT_EQ(rust[i].start_line, c[i].start_line);
-        ASSERT_EQ(rust[i].end_line, c[i].end_line);
-    }
-    return -n;
-}
 
 #ifndef _WIN32
 static int run_git(const char *repo, const char *args, char *out, size_t capacity) {
@@ -62,33 +35,6 @@ static int commit_fixture(const char *repo) {
 static void free_history(cbm_githistory_result_t *result) {
     free(result->couplings);
     free(result->file_temporal);
-}
-
-static int compare_couplings(const cbm_change_coupling_t *rust, const cbm_change_coupling_t *c,
-                             int count) {
-    for (int i = 0; i < count; i++) {
-        ASSERT_STR_EQ(rust[i].file_a, c[i].file_a);
-        ASSERT_STR_EQ(rust[i].file_b, c[i].file_b);
-        ASSERT_EQ(rust[i].co_change_count, c[i].co_change_count);
-        ASSERT(rust[i].coupling_score == c[i].coupling_score);
-        ASSERT_EQ(rust[i].last_co_change, c[i].last_co_change);
-    }
-    PASS();
-}
-
-static int compare_history(const cbm_githistory_result_t *rust, const cbm_githistory_result_t *c) {
-    ASSERT_EQ(rust->commit_count, c->commit_count);
-    ASSERT_EQ(rust->count, c->count);
-    ASSERT_EQ(rust->file_temporal_count, c->file_temporal_count);
-    ASSERT_EQ(rust->couplings == NULL, c->couplings == NULL);
-    ASSERT_EQ(rust->file_temporal == NULL, c->file_temporal == NULL);
-    ASSERT_EQ(compare_couplings(rust->couplings, c->couplings, rust->count), 0);
-    for (int i = 0; i < rust->file_temporal_count; i++) {
-        ASSERT_STR_EQ(rust->file_temporal[i].file_path, c->file_temporal[i].file_path);
-        ASSERT_EQ(rust->file_temporal[i].change_count, c->file_temporal[i].change_count);
-        ASSERT_EQ(rust->file_temporal[i].last_modified, c->file_temporal[i].last_modified);
-    }
-    PASS();
 }
 
 static cbm_gbuf_t *history_graph(const char *repo) {
@@ -134,43 +80,63 @@ TEST(git_history_full_and_shallow) {
     long long last_modified = strtoll(latest, NULL, 10);
     ASSERT_GT(last_modified, 0);
 
-    cbm_githistory_result_t rust = {0}, c = {0};
-    ASSERT_EQ(cbm_pipeline_githistory_compute(repo, &rust),
-              cbm_pipeline_githistory_compute_c_ref(repo, &c));
-    ASSERT_EQ(compare_history(&rust, &c), 0);
-    ASSERT_EQ(rust.commit_count, 4);
-    ASSERT_EQ(rust.count, 1);
-    ASSERT_EQ(rust.file_temporal_count, 2);
-    ASSERT_STR_EQ(rust.file_temporal[0].file_path, "a.go");
-    ASSERT_STR_EQ(rust.file_temporal[1].file_path, "b.c");
-    ASSERT_EQ(rust.file_temporal[0].last_modified, last_modified);
-    ASSERT_EQ(rust.couplings[0].last_co_change, last_modified);
-    ASSERT_EQ(rust.couplings[0].co_change_count, 3);
+    cbm_githistory_result_t result = {0};
+    ASSERT_EQ(cbm_pipeline_githistory_compute(repo, &result), 0);
+    ASSERT_EQ(result.commit_count, 4);
+    ASSERT_EQ(result.count, 1);
+    ASSERT_EQ(result.file_temporal_count, 2);
+    ASSERT_STR_EQ(result.file_temporal[0].file_path, "a.go");
+    ASSERT_STR_EQ(result.file_temporal[1].file_path, "b.c");
+    ASSERT_EQ(result.file_temporal[0].last_modified, last_modified);
+    ASSERT_EQ(result.couplings[0].last_co_change, last_modified);
+    ASSERT_EQ(result.couplings[0].co_change_count, 3);
 
-    cbm_pipeline_ctx_t rust_ctx = {.gbuf = history_graph(repo), .project_name = "fixture"};
-    cbm_pipeline_ctx_t c_ctx = {.gbuf = history_graph(repo), .project_name = "fixture"};
-    ASSERT_EQ(cbm_pipeline_githistory_apply(&rust_ctx, &rust), 1);
-    ASSERT_EQ(cbm_pipeline_githistory_apply_c_ref(&c_ctx, &c), 1);
-    ASSERT_EQ(tg_dumps_differ(rust_ctx.gbuf, c_ctx.gbuf, "Git history"), 0);
-    cbm_gbuf_free(rust_ctx.gbuf);
-    cbm_gbuf_free(c_ctx.gbuf);
-    free_history(&rust);
-    free_history(&c);
+    cbm_pipeline_ctx_t ctx = {.gbuf = history_graph(repo), .project_name = "fixture"};
+    ASSERT_EQ(cbm_pipeline_githistory_apply(&ctx, &result), 1);
+    const cbm_gbuf_edge_t **edges;
+    int edge_count;
+    ASSERT_EQ(cbm_gbuf_edge_count(ctx.gbuf), 1);
+    ASSERT_EQ(cbm_gbuf_find_edges_by_type(ctx.gbuf, "FILE_CHANGES_WITH", &edges, &edge_count), 0);
+    ASSERT_EQ(edge_count, 1);
+    char props[128];
+    snprintf(props, sizeof(props),
+             "{\"co_changes\":3,\"coupling_score\":1.00,\"last_co_change\":%lld}", last_modified);
+    ASSERT_STR_EQ(edges[0]->properties_json, props);
 
-    ASSERT_EQ(cbm_pipeline_githistory_compute(shallow, &rust),
-              cbm_pipeline_githistory_compute_c_ref(shallow, &c));
-    ASSERT_EQ(compare_history(&rust, &c), 0);
-    ASSERT_EQ(rust.commit_count, 2);
-    ASSERT_EQ(rust.count, 0);
-    ASSERT_EQ(rust.file_temporal_count, 2);
-    ASSERT_EQ(rust.file_temporal[0].change_count, 1);
+    const cbm_gbuf_node_t *a = cbm_gbuf_find_by_id(ctx.gbuf, edges[0]->source_id);
+    const cbm_gbuf_node_t *b = cbm_gbuf_find_by_id(ctx.gbuf, edges[0]->target_id);
+    ASSERT_NOT_NULL(a);
+    ASSERT_NOT_NULL(b);
+    ASSERT_STR_EQ(a->file_path, "a.go");
+    ASSERT_STR_EQ(b->file_path, "b.c");
+    snprintf(props, sizeof(props),
+             "{\"extension\":\".go\",\"last_modified\":%lld,\"change_count\":3}", last_modified);
+    ASSERT_STR_EQ(a->properties_json, props);
+    snprintf(props, sizeof(props),
+             "{\"extension\":\".c\",\"last_modified\":%lld,\"change_count\":3}", last_modified);
+    ASSERT_STR_EQ(b->properties_json, props);
+    char *qn = cbm_pipeline_fqn_compute("fixture", "unmodified.rs", "__file__");
+    const cbm_gbuf_node_t *unmodified = cbm_gbuf_find_by_qn(ctx.gbuf, qn);
+    free(qn);
+    ASSERT_NOT_NULL(unmodified);
+    ASSERT_STR_EQ(unmodified->properties_json, "{\"baseline\":true}");
+    cbm_gbuf_free(ctx.gbuf);
+    free_history(&result);
+
+    ASSERT_EQ(cbm_pipeline_githistory_compute(shallow, &result), 0);
+    ASSERT_EQ(result.commit_count, 2);
+    ASSERT_EQ(result.count, 0);
+    ASSERT_EQ(result.file_temporal_count, 2);
+    ASSERT_STR_EQ(result.file_temporal[0].file_path, "a.go");
+    ASSERT_STR_EQ(result.file_temporal[1].file_path, "b.c");
+    ASSERT_EQ(result.file_temporal[0].change_count, 1);
+    ASSERT_EQ(result.file_temporal[1].change_count, 1);
     char patch[8192];
     ASSERT_EQ(run_git(shallow, "diff --unified=0 HEAD~1 HEAD --", patch, sizeof(patch)), 0);
     cbm_changed_hunk_t hunks[16];
-    ASSERT_EQ(compare_hunks(patch, 16, hunks), -16);
+    ASSERT_EQ(cbm_parse_hunks(patch, hunks, 16), 16);
     ASSERT_STR_EQ(hunks[0].path, "wide/file_00.c");
-    free_history(&rust);
-    free_history(&c);
+    free_history(&result);
     th_rmtree(repo);
     PASS();
 #endif
@@ -201,9 +167,8 @@ TEST(git_passes_empty_non_repo_and_missing_git) {
             saved_path = path ? strdup(path) : NULL;
             ASSERT_EQ(cbm_setenv("PATH", empty_path, 1), 0);
         }
-        cbm_githistory_result_t rust = {0}, c = {0};
-        int rust_rc = cbm_pipeline_githistory_compute(repo, &rust);
-        int c_rc = cbm_pipeline_githistory_compute_c_ref(repo, &c);
+        cbm_githistory_result_t result = {0};
+        int rc = cbm_pipeline_githistory_compute(repo, &result);
         char output[512];
         int git_rc = run_git(repo, "diff --unified=0 HEAD --", output, sizeof(output));
         if (scenario == 2) {
@@ -214,17 +179,16 @@ TEST(git_passes_empty_non_repo_and_missing_git) {
             }
             free(saved_path);
         }
-        ASSERT_EQ(rust_rc, 0);
-        ASSERT_EQ(rust_rc, c_rc);
-        ASSERT_EQ(compare_history(&rust, &c), 0);
-        ASSERT_EQ(rust.commit_count, 0);
-        ASSERT_NULL(rust.couplings);
-        ASSERT_NULL(rust.file_temporal);
+        ASSERT_EQ(rc, 0);
+        ASSERT_EQ(result.commit_count, 0);
+        ASSERT_EQ(result.count, 0);
+        ASSERT_EQ(result.file_temporal_count, 0);
+        ASSERT_NULL(result.couplings);
+        ASSERT_NULL(result.file_temporal);
         ASSERT_NEQ(git_rc, 0);
         ASSERT_STR_EQ(output, "");
         cbm_changed_hunk_t hunk;
         ASSERT_EQ(cbm_parse_hunks(output, &hunk, 1), 0);
-        ASSERT_EQ(cbm_parse_hunks_c_ref(output, &hunk, 1), 0);
     }
     th_rmtree(repo);
     PASS();
@@ -253,17 +217,14 @@ TEST(git_history_commit_and_temporal_caps) {
     snprintf(import, sizeof(import), "fast-import --quiet < \"%s/history.fi\"", repo);
     ASSERT_EQ(git_quiet(repo, import), 0);
 
-    cbm_githistory_result_t rust = {0}, c = {0};
-    ASSERT_EQ(cbm_pipeline_githistory_compute(repo, &rust),
-              cbm_pipeline_githistory_compute_c_ref(repo, &c));
-    ASSERT_EQ(compare_history(&rust, &c), 0);
-    ASSERT_EQ(rust.commit_count, 10000);
-    ASSERT_EQ(rust.count, 0);
-    ASSERT_EQ(rust.file_temporal_count, 16384);
-    ASSERT_STR_EQ(rust.file_temporal[0].file_path, "shard_100/a_10000.c");
-    ASSERT_STR_EQ(rust.file_temporal[16383].file_path, "shard_018/b_01809.c");
-    free_history(&rust);
-    free_history(&c);
+    cbm_githistory_result_t result = {0};
+    ASSERT_EQ(cbm_pipeline_githistory_compute(repo, &result), 0);
+    ASSERT_EQ(result.commit_count, 10000);
+    ASSERT_EQ(result.count, 0);
+    ASSERT_EQ(result.file_temporal_count, 16384);
+    ASSERT_STR_EQ(result.file_temporal[0].file_path, "shard_100/a_10000.c");
+    ASSERT_STR_EQ(result.file_temporal[16383].file_path, "shard_018/b_01809.c");
+    free_history(&result);
     th_rmtree(repo);
     PASS();
 #endif
@@ -277,48 +238,44 @@ TEST(git_coupling_updates_pair_across_commits) {
         {.files = reversed, .count = 2, .timestamp = 300},
         {.files = files, .count = 2, .timestamp = 200},
     };
-    cbm_change_coupling_t rust[1], c[1];
-    ASSERT_EQ(cbm_compute_change_coupling(commits, 2, rust, 1), 0);
-    ASSERT_EQ(cbm_compute_change_coupling_c_ref(commits, 2, c, 1), 0);
-    ASSERT_EQ(cbm_compute_change_coupling(commits, 3, rust, 1), 1);
-    ASSERT_EQ(cbm_compute_change_coupling_c_ref(commits, 3, c, 1), 1);
-    ASSERT_STR_EQ(rust[0].file_a, c[0].file_a);
-    ASSERT_STR_EQ(rust[0].file_b, c[0].file_b);
-    ASSERT_EQ(rust[0].co_change_count, 3);
-    ASSERT_EQ(rust[0].co_change_count, c[0].co_change_count);
-    ASSERT_EQ(rust[0].last_co_change, 300);
-    ASSERT_EQ(rust[0].last_co_change, c[0].last_co_change);
+    cbm_change_coupling_t result[1];
+    ASSERT_EQ(cbm_compute_change_coupling(commits, 2, result, 1), 0);
+    ASSERT_EQ(cbm_compute_change_coupling(commits, 3, result, 1), 1);
+    ASSERT_STR_EQ(result[0].file_a, "a.c");
+    ASSERT_STR_EQ(result[0].file_b, "b.c");
+    ASSERT_EQ(result[0].co_change_count, 3);
+    ASSERT_EQ(result[0].last_co_change, 300);
     PASS();
 }
 
 TEST(git_coupling_duplicates_order_and_bound) {
-#ifdef _WIN32
-    SKIP_PLATFORM("Git history comparison uses the POSIX fixture helpers");
-#else
     char *files[] = {"b.c", "a.go", "b.c", "c.rs", "d.py"};
     cbm_commit_files_t commits[] = {
         {.files = files, .count = 5, .timestamp = 123},
         {.files = files, .count = 5, .timestamp = 456},
         {.files = files, .count = 5, .timestamp = 234},
     };
-    cbm_change_coupling_t rust[8], c[8];
-    int count = cbm_compute_change_coupling(commits, 3, rust, 8);
+    cbm_change_coupling_t rows[8], capped[2];
+    int count = cbm_compute_change_coupling(commits, 3, rows, 8);
     ASSERT_EQ(count, 7);
-    ASSERT_EQ(cbm_compute_change_coupling_c_ref(commits, 3, c, 8), count);
-    ASSERT_EQ(compare_couplings(rust, c, count), 0);
-    ASSERT_EQ(cbm_compute_change_coupling(commits, 3, rust, 2), 2);
-    ASSERT_EQ(compare_couplings(rust, c, 2), 0);
+    ASSERT_EQ(cbm_compute_change_coupling(commits, 3, capped, 2), 2);
+    for (int i = 0; i < 2; i++) {
+        ASSERT_STR_EQ(capped[i].file_a, rows[i].file_a);
+        ASSERT_STR_EQ(capped[i].file_b, rows[i].file_b);
+        ASSERT_EQ(capped[i].co_change_count, rows[i].co_change_count);
+        ASSERT(capped[i].coupling_score == rows[i].coupling_score);
+        ASSERT_EQ(capped[i].last_co_change, rows[i].last_co_change);
+    }
     int duplicate_pairs = 0;
     for (int i = 0; i < count; i++) {
-        ASSERT_EQ(rust[i].last_co_change, 456);
-        if (rust[i].co_change_count == 6) {
+        ASSERT_EQ(rows[i].last_co_change, 456);
+        if (rows[i].co_change_count == 6) {
             duplicate_pairs++;
-            ASSERT(rust[i].coupling_score == 2.0);
+            ASSERT(rows[i].coupling_score == 2.0);
         }
     }
     ASSERT_EQ(duplicate_pairs, 3);
     PASS();
-#endif
 }
 
 TEST(git_diff_real_staged_rename_and_hunks) {
@@ -344,20 +301,20 @@ TEST(git_diff_real_staged_rename_and_hunks) {
     th_rmtree(repo);
     cbm_changed_file_t files[16];
     cbm_changed_hunk_t hunks[16];
-    ASSERT_EQ(compare_name_status(status, 16, files), -2);
+    ASSERT_EQ(cbm_parse_name_status(status, files, 16), 2);
     ASSERT_STR_EQ(files[0].path, "a.c");
     ASSERT_STR_EQ(files[0].status, "M");
     ASSERT_STR_EQ(files[1].path, "renamed.c");
     ASSERT_STR_EQ(files[1].old_path, "old.c");
     ASSERT_STR_EQ(files[1].status, "R");
-    ASSERT_EQ(compare_name_status(status, 1, files), -1);
-    ASSERT_EQ(compare_hunks(patch, 16, hunks), -2);
+    ASSERT_EQ(cbm_parse_name_status(status, files, 1), 1);
+    ASSERT_EQ(cbm_parse_hunks(patch, hunks, 16), 2);
     ASSERT_STR_EQ(hunks[0].path, "a.c");
     ASSERT_EQ(hunks[0].start_line, 1);
     ASSERT_EQ(hunks[0].end_line, 1);
     ASSERT_EQ(hunks[1].start_line, 8);
     ASSERT_EQ(hunks[1].end_line, 8);
-    ASSERT_EQ(compare_hunks(patch, 1, hunks), -1);
+    ASSERT_EQ(cbm_parse_hunks(patch, hunks, 1), 1);
     PASS();
 #endif
 }
@@ -376,74 +333,40 @@ TEST(git_diff_raw_rows_and_path_caps) {
              path);
     cbm_changed_file_t files[16];
     cbm_changed_hunk_t hunks[16];
-    ASSERT_EQ(compare_name_status(status, 16, files), -4);
+    ASSERT_EQ(cbm_parse_name_status(status, files, 16), 4);
     ASSERT_EQ(strlen(files[0].path), 511);
     ASSERT_STR_EQ(files[0].old_path, "old.c");
     ASSERT_STR_EQ(files[1].path, "first.c");
     ASSERT_STR_EQ(files[2].path, "first.c");
     ASSERT_STR_EQ(files[3].old_path, "solo.c");
-    ASSERT_EQ(compare_hunks(patch, 16, hunks), -3);
+    ASSERT_EQ(cbm_parse_hunks(patch, hunks, 16), 3);
     ASSERT_EQ(strlen(hunks[0].path), 511);
     ASSERT_EQ(hunks[0].start_line, 4);
     ASSERT_EQ(hunks[0].end_line, 5);
     ASSERT_EQ(hunks[1].start_line, 2);
     ASSERT_EQ(hunks[1].end_line, 2);
     ASSERT_EQ(hunks[2].start_line, 8);
-    ASSERT_EQ(compare_name_status(NULL, 16, files), 0);
-    ASSERT_EQ(compare_hunks(NULL, 16, hunks), 0);
+    ASSERT_EQ(cbm_parse_name_status(NULL, files, 16), 0);
+    ASSERT_EQ(cbm_parse_hunks(NULL, hunks, 16), 0);
     const char *ranges[] = {"", "  +5", "0,0", "12,  -2", "  21garbage", "9,"};
     const int starts[] = {0, 5, 0, 12, 21, 9};
     const int counts[] = {1, 1, 0, -2, 1, 0};
     for (size_t i = 0; i < sizeof(ranges) / sizeof(ranges[0]); i++) {
-        int start, count, c_start, c_count;
+        int start, count;
         cbm_parse_range(ranges[i], &start, &count);
-        cbm_parse_range_c_ref(ranges[i], &c_start, &c_count);
         ASSERT_EQ(start, starts[i]);
         ASSERT_EQ(count, counts[i]);
-        ASSERT_EQ(start, c_start);
-        ASSERT_EQ(count, c_count);
     }
     PASS();
 }
 
-static void free_db(char **paths, cbm_compile_flags_t **flags, int count,
-                    void (*free_flags)(cbm_compile_flags_t *)) {
+static void free_db(char **paths, cbm_compile_flags_t **flags, int count) {
     for (int i = 0; i < count; i++) {
         free(paths[i]);
-        free_flags(flags[i]);
+        cbm_compile_flags_free(flags[i]);
     }
     free(paths);
     free(flags);
-}
-
-static int compare_flags(const cbm_compile_flags_t *rust, const cbm_compile_flags_t *c) {
-    ASSERT_EQ(rust->include_count, c->include_count);
-    ASSERT_EQ(rust->define_count, c->define_count);
-    ASSERT_STR_EQ(rust->standard, c->standard);
-    for (int i = 0; i < rust->include_count; i++) {
-        ASSERT_STR_EQ(rust->include_paths[i], c->include_paths[i]);
-    }
-    for (int i = 0; i < rust->define_count; i++) {
-        ASSERT_STR_EQ(rust->defines[i], c->defines[i]);
-    }
-    PASS();
-}
-
-static int compare_db(const char *json, char ***paths, cbm_compile_flags_t ***flags, int expect) {
-    char **c_paths;
-    cbm_compile_flags_t **c_flags;
-    int n = cbm_parse_compile_commands(json, "/repo", paths, flags);
-    int c_n = cbm_parse_compile_commands_c_ref(json, "/repo", &c_paths, &c_flags);
-    ASSERT_EQ(n, c_n);
-    ASSERT_EQ(n, expect);
-    ASSERT_EQ(*paths == NULL, c_paths == NULL);
-    ASSERT_EQ(*flags == NULL, c_flags == NULL);
-    for (int i = 0; i < n; i++) {
-        ASSERT_STR_EQ((*paths)[i], c_paths[i]);
-        ASSERT_EQ(compare_flags((*flags)[i], c_flags[i]), 0);
-    }
-    free_db(c_paths, c_flags, n, cbm_compile_flags_free_c_ref);
-    PASS();
 }
 
 TEST(compile_commands_rows_flags_and_duplicates) {
@@ -460,7 +383,7 @@ TEST(compile_commands_rows_flags_and_duplicates) {
          "{\"file\":42,\"command\":\"cc\"},null]";
     char **paths;
     cbm_compile_flags_t **flags;
-    ASSERT_EQ(compare_db(json, &paths, &flags, 4), 0);
+    ASSERT_EQ(cbm_parse_compile_commands(json, "/repo", &paths, &flags), 4);
     ASSERT_STR_EQ(paths[0], "build/../src/a.c");
     ASSERT_STR_EQ(paths[1], paths[0]);
     ASSERT_STR_EQ(paths[2], "first.c");
@@ -473,23 +396,28 @@ TEST(compile_commands_rows_flags_and_duplicates) {
     ASSERT_STR_EQ(flags[0]->defines[0], "FOO=7");
     ASSERT_STR_EQ(flags[0]->defines[1], "BAR");
     ASSERT_STR_EQ(flags[0]->standard, "c17");
+    ASSERT_EQ(flags[1]->include_count, 1);
+    ASSERT_EQ(flags[1]->define_count, 2);
     ASSERT_STR_EQ(flags[1]->include_paths[0], "/absolute with space");
     ASSERT_STR_EQ(flags[1]->defines[0], "NAME=two words");
     ASSERT_STR_EQ(flags[1]->defines[1], "NUM=1");
+    ASSERT_EQ(flags[2]->include_count, 0);
+    ASSERT_EQ(flags[2]->define_count, 0);
+    ASSERT_EQ(flags[3]->define_count, 1);
     ASSERT_STR_EQ(flags[3]->defines[0], "OK");
-    free_db(paths, flags, 4, cbm_compile_flags_free);
+    free_db(paths, flags, 4);
 
-    ASSERT_EQ(compare_db("[]", &paths, &flags, 0), 0);
+    ASSERT_EQ(cbm_parse_compile_commands("[]", "/repo", &paths, &flags), 0);
     ASSERT_NULL(paths);
     ASSERT_NULL(flags);
-    ASSERT_EQ(compare_db("[null]", &paths, &flags, 0), 0);
+    ASSERT_EQ(cbm_parse_compile_commands("[null]", "/repo", &paths, &flags), 0);
     ASSERT_NOT_NULL(paths);
     ASSERT_NOT_NULL(flags);
-    free_db(paths, flags, 0, cbm_compile_flags_free);
-    ASSERT_EQ(compare_db("{}", &paths, &flags, -1), 0);
+    free_db(paths, flags, 0);
+    ASSERT_EQ(cbm_parse_compile_commands("{}", "/repo", &paths, &flags), -1);
     ASSERT_NULL(paths);
     ASSERT_NULL(flags);
-    ASSERT_EQ(compare_db("[", &paths, &flags, -1), 0);
+    ASSERT_EQ(cbm_parse_compile_commands("[", "/repo", &paths, &flags), -1);
     ASSERT_NULL(paths);
     ASSERT_NULL(flags);
     PASS();
@@ -497,28 +425,20 @@ TEST(compile_commands_rows_flags_and_duplicates) {
 
 TEST(compile_commands_null_flag_operands) {
     const char *define_args[] = {"cc", "-D", NULL};
-    cbm_compile_flags_t *rust = cbm_extract_flags(define_args, 3, "/repo");
-    cbm_compile_flags_t *c = cbm_extract_flags_c_ref(define_args, 3, "/repo");
-    ASSERT_NOT_NULL(rust);
-    ASSERT_NOT_NULL(c);
-    ASSERT_EQ(compare_flags(rust, c), 0);
-    ASSERT_EQ(rust->define_count, 0);
-    cbm_compile_flags_free(rust);
-    cbm_compile_flags_free_c_ref(c);
+    cbm_compile_flags_t *flags = cbm_extract_flags(define_args, 3, "/repo");
+    ASSERT_NOT_NULL(flags);
+    ASSERT_EQ(flags->define_count, 0);
+    cbm_compile_flags_free(flags);
 
     const char *include_args[] = {"cc", "-I", NULL, "-DKEEP", "-isystem", NULL, "-std=c17"};
-    rust = cbm_extract_flags(include_args, 7, "/repo");
-    c = cbm_extract_flags_c_ref(include_args, 7, "/repo");
-    ASSERT_NOT_NULL(rust);
-    ASSERT_NOT_NULL(c);
-    ASSERT_EQ(compare_flags(rust, c), 0);
-    ASSERT_EQ(rust->include_count, 1);
-    ASSERT_NULL(rust->include_paths[0]);
-    ASSERT_EQ(rust->define_count, 1);
-    ASSERT_STR_EQ(rust->defines[0], "KEEP");
-    ASSERT_STR_EQ(rust->standard, "c17");
-    cbm_compile_flags_free(rust);
-    cbm_compile_flags_free_c_ref(c);
+    flags = cbm_extract_flags(include_args, 7, "/repo");
+    ASSERT_NOT_NULL(flags);
+    ASSERT_EQ(flags->include_count, 1);
+    ASSERT_NULL(flags->include_paths[0]);
+    ASSERT_EQ(flags->define_count, 1);
+    ASSERT_STR_EQ(flags->defines[0], "KEEP");
+    ASSERT_STR_EQ(flags->standard, "c17");
+    cbm_compile_flags_free(flags);
     PASS();
 }
 
@@ -527,21 +447,19 @@ TEST(compile_commands_token_and_argument_caps) {
     memset(command, 'x', sizeof(command));
     memcpy(command, "cc \"", 4);
     memcpy(command + sizeof(command) - 11, "\" -DTAIL=1", 11);
-    char *rust[3], *c[3];
-    ASSERT_EQ(cbm_split_command(command, rust, 3), 3);
-    ASSERT_EQ(cbm_split_command_c_ref(command, c, 3), 3);
-    ASSERT_STR_EQ(rust[0], "cc");
-    ASSERT_EQ(strlen(rust[1]), 4095);
-    ASSERT_STR_EQ(rust[2], "-DTAIL=1");
+    char *tokens[3];
+    ASSERT_EQ(cbm_split_command(command, tokens, 3), 3);
+    ASSERT_STR_EQ(tokens[0], "cc");
+    ASSERT_EQ(strlen(tokens[1]), 4095);
+    ASSERT_STR_EQ(tokens[2], "-DTAIL=1");
     for (int i = 0; i < 3; i++) {
-        ASSERT_STR_EQ(rust[i], c[i]);
-        free(rust[i]);
-        free(c[i]);
+        free(tokens[i]);
     }
-    ASSERT_EQ(cbm_split_command("a b c", rust, 2), 2);
-    ASSERT_STR_EQ(rust[1], "b");
-    free(rust[0]);
-    free(rust[1]);
+    ASSERT_EQ(cbm_split_command("a b c", tokens, 2), 2);
+    ASSERT_STR_EQ(tokens[0], "a");
+    ASSERT_STR_EQ(tokens[1], "b");
+    free(tokens[0]);
+    free(tokens[1]);
 
     char json[4096];
     const char *prefix = "[{\"file\":\"/repo/a.c\",\"arguments\":[\"cc\",";
@@ -555,10 +473,10 @@ TEST(compile_commands_token_and_argument_caps) {
     strcpy(json + len, suffix);
     char **paths;
     cbm_compile_flags_t **flags;
-    ASSERT_EQ(compare_db(json, &paths, &flags, 1), 0);
+    ASSERT_EQ(cbm_parse_compile_commands(json, "/repo", &paths, &flags), 1);
     ASSERT_EQ(flags[0]->define_count, 1);
     ASSERT_STR_EQ(flags[0]->defines[0], "IN");
-    free_db(paths, flags, 1, cbm_compile_flags_free);
+    free_db(paths, flags, 1);
     PASS();
 }
 

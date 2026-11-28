@@ -1116,7 +1116,7 @@ const char *cbm_semantic_base_edge_type(const cbm_gbuf_node_t *base_node);
  * Returns edge count created. */
 int cbm_pipeline_override_explicit(cbm_pipeline_ctx_t *ctx);
 
-/* ── Git diff helpers (pass_gitdiff.c) ───────────────────────────── */
+/* ── Git diff helpers (git_diff.rs) ──────────────────────────────── */
 
 typedef struct {
     char status[CBM_SZ_4]; /* M/A/D/R */ /* "M", "A", "D", "R" */
@@ -1134,13 +1134,6 @@ int cbm_parse_name_status(const char *output, cbm_changed_file_t *out, int max_o
 /* Parse "start,count" or "start" → (start, count). */
 void cbm_parse_range(const char *s, int *out_start, int *out_count);
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-bool cbm_is_trackable_file_c_ref(const char *path);
-void cbm_parse_range_c_ref(const char *s, int *out_start, int *out_count);
-int cbm_parse_name_status_c_ref(const char *output, cbm_changed_file_t *out, int max_out);
-int cbm_parse_hunks_c_ref(const char *output, cbm_changed_hunk_t *out, int max_out);
-#endif
-
 /* ── Config helpers (pass_configures.c) ──────────────────────────── */
 
 /* Check if a string looks like an environment variable name
@@ -1155,7 +1148,7 @@ int cbm_normalize_config_key(const char *key, char *norm_out, size_t norm_sz);
 /* Check if a file path has a config file extension (.toml, .yaml, .env, etc.) */
 bool cbm_has_config_extension(const char *path);
 
-/* ── Compile commands helpers (pass_compile_commands.c) ──────────── */
+/* ── Compile commands helpers (compile_commands.rs) ──────────────── */
 
 typedef struct {
     char **include_paths;
@@ -1181,14 +1174,6 @@ void cbm_compile_flags_free(cbm_compile_flags_t *f);
  * Returns count. Caller must free out_paths[i] and cbm_compile_flags_free(out_flags[i]). */
 int cbm_parse_compile_commands(const char *json_data, const char *repo_path, char ***out_paths,
                                cbm_compile_flags_t ***out_flags);
-
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-int cbm_split_command_c_ref(const char *cmd, char **out, int max_out);
-cbm_compile_flags_t *cbm_extract_flags_c_ref(const char **args, int argc, const char *directory);
-void cbm_compile_flags_free_c_ref(cbm_compile_flags_t *f);
-int cbm_parse_compile_commands_c_ref(const char *json_data, const char *repo_path,
-                                     char ***out_paths, cbm_compile_flags_t ***out_flags);
-#endif
 
 /* ── Infrascan helpers (pass_infrascan.c) ─────────────────────────── */
 
@@ -1397,15 +1382,6 @@ int cbm_pipeline_githistory_apply(cbm_pipeline_ctx_t *ctx, const cbm_githistory_
 
 int mori_pipeline_githistory_apply(cbm_gbuf_t *gbuf, const char *project,
                                  const cbm_githistory_result_t *result);
-
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-int cbm_compute_change_coupling_c_ref(const cbm_commit_files_t *commits, int commit_count,
-                                    cbm_change_coupling_t *out, int max_out);
-int cbm_pipeline_githistory_compute_c_ref(const char *repo_path, cbm_githistory_result_t *result);
-int cbm_pipeline_githistory_apply_c_ref(cbm_pipeline_ctx_t *ctx,
-                                       const cbm_githistory_result_t *result);
-int cbm_pipeline_pass_githistory_c_ref(cbm_pipeline_ctx_t *ctx);
-#endif
 
 /* Pre-dump pass: decorator tags enrichment (operates on gbuf), in
  * pipeline/decorator_tags. Returns how many nodes it tagged. */
