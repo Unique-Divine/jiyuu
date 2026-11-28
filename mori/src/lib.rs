@@ -51,6 +51,9 @@ mod docker_image;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/explicit_override/mod.rs"]
 mod explicit_override;
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/extract_channels.rs"]
+mod extract_channels;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/extraction_schedule.rs"]
 mod extraction_schedule;

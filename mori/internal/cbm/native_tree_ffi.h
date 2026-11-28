@@ -27,6 +27,7 @@ bool cbm_ffi_ts_node_eq(const TSNode *left, const TSNode *right);
 TSNode cbm_ffi_ts_node_child_by_field_name(const TSNode *node, const char *name, uint32_t length);
 
 TSTreeCursor cbm_ffi_ts_tree_cursor_new(const TSNode *node);
+void cbm_ffi_ts_tree_cursor_reset(TSTreeCursor *cursor, const TSNode *node);
 void cbm_ffi_ts_tree_cursor_reset_to(TSTreeCursor *cursor, const TSTreeCursor *source);
 void cbm_ffi_ts_tree_cursor_delete(TSTreeCursor *cursor);
 TSNode cbm_ffi_ts_tree_cursor_current_node(const TSTreeCursor *cursor);

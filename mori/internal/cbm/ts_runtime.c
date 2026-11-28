@@ -72,6 +72,12 @@ static void cbm_ffi_ts_cursor_written(const TSTreeCursor *cursor) {
 #endif
 }
 
+void cbm_ffi_ts_tree_cursor_reset(TSTreeCursor *cursor, const TSNode *node) {
+    cbm_ffi_ts_cursor_written(cursor);
+    cbm_ffi_ts_node_written(node);
+    ts_tree_cursor_reset(cursor, *node);
+}
+
 void cbm_ffi_ts_tree_cursor_reset_to(TSTreeCursor *cursor, const TSTreeCursor *source) {
     cbm_ffi_ts_cursor_written(cursor);
     cbm_ffi_ts_cursor_written(source);

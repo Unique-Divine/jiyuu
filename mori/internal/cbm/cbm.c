@@ -4168,7 +4168,7 @@ static CBMFileResult *extract_file_ex_body(const char *source, int source_len, C
                      rel_path ? rel_path : "");
     }
 
-    // Channel detection (Socket.IO / EventEmitter) — JS/TS only.
+    // Channel detection for the supported pub/sub APIs.
     cbm_extract_channels(&ctx);
 
     // Diagrams: blocks of documents and diagram files (self-gated by language).
@@ -4971,6 +4971,38 @@ CBMFileResult *cbm_extract_file_ex_with_tests(
     return cbm_extract_file_ex_with_tests_cancellable(
         source, source_len, language, project, rel_path, timeout_micros, extra_defines,
         include_paths, macro_table, return_type_table, test_declarations, NULL);
+}
+
+typedef void (*CBMChannelSink)(void *context, const char *name, size_t name_len,
+                               const char *transport, const char *function, size_t function_len,
+                               CBMChannelDirection direction);
+extern void mori_extract_channels(TSNode root, const char *source, size_t source_len,
+                                  CBMLanguage language, CBMArena *scratch, void *context,
+                                  CBMChannelSink sink);
+
+static void store_extracted_channel(void *context, const char *name, size_t name_len,
+                                    const char *transport, const char *function,
+                                    size_t function_len, CBMChannelDirection direction) {
+    CBMExtractCtx *ctx = context;
+    const char *saved_name = cbm_arena_strndup(ctx->arena, name, name_len);
+    if (!saved_name) {
+        return;
+    }
+    CBMChannel channel = {
+        .channel_name = saved_name,
+        .transport = transport,
+        .enclosing_func_qn = function ? cbm_arena_strndup(ctx->arena, function, function_len) : NULL,
+        .direction = direction,
+    };
+    cbm_channels_push(&ctx->result->channels, ctx->arena, channel);
+}
+
+void cbm_extract_channels(CBMExtractCtx *ctx) {
+    if (!ctx->source || ctx->source_len < 0) {
+        return;
+    }
+    mori_extract_channels(ctx->root, ctx->source, (size_t)ctx->source_len, ctx->language,
+                          ctx->scratch ? ctx->scratch : ctx->arena, ctx, store_extracted_channel);
 }
 
 CBMFileResult *cbm_extract_file_ex_with_tests_cancellable(

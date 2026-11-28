@@ -21,6 +21,8 @@
  * data-flow analysis).
  */
 #include "cbm.h"
+
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 #include "arena.h"
 #include "helpers.h"
 #include "foundation/constants.h"
@@ -1116,7 +1118,7 @@ static void extract_channels_rust(CBMExtractCtx *ctx) {
  *  Entry point — language dispatch
  * ══════════════════════════════════════════════════════════════════ */
 
-void cbm_extract_channels(CBMExtractCtx *ctx) {
+void cbm_extract_channels_c_ref(CBMExtractCtx *ctx) {
     switch (ctx->language) {
     case CBM_LANG_JAVASCRIPT:
     case CBM_LANG_TYPESCRIPT:
@@ -1150,3 +1152,5 @@ void cbm_extract_channels(CBMExtractCtx *ctx) {
         break; /* no channel detection for this language */
     }
 }
+
+#endif /* CBM_ENABLE_TEST_SEAMS */
