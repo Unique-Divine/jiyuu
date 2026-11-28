@@ -124,6 +124,9 @@ mod pkgmap;
 #[path = "pipeline/rust_doc_cargo.rs"]
 mod rust_doc_cargo;
 #[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/rust_doc_lines.rs"]
+mod rust_doc_lines;
+#[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/rust_doc_path.rs"]
 mod rust_doc_path;
 #[cfg(feature = "native-engine-abi")]

@@ -2627,6 +2627,13 @@ typedef struct {
     int mod;   /* the innermost module from that line on */
 } rs_event_t;
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+static atomic_bool rs_test_use_c_lines;
+
+void cbm_doclink_rs_test_use_c_lines(bool enabled) {
+    atomic_store(&rs_test_use_c_lines, enabled);
+}
+
 static int rs_event_cmp(const void *a, const void *b) {
     const rs_event_t *x = (const rs_event_t *)a;
     const rs_event_t *y = (const rs_event_t *)b;
@@ -2682,7 +2689,7 @@ static void rs_file_spans(rs_index_t *ix, rs_file_t *f, rs_event_t *ev) {
     f->span_count = ix->nspans - f->span_first;
 }
 
-static void rs_file_lines(rs_index_t *ix, rs_file_t *f, rs_event_t *ev) {
+static void rs_file_lines_c(rs_index_t *ix, rs_file_t *f, rs_event_t *ev) {
     rs_file_spans(ix, f, ev);
     if (f->scope_count > SKIP_ONE) {
         qsort(&ix->scopes[f->scope_first], (size_t)f->scope_count, sizeof(rs_scope_t),
@@ -2705,6 +2712,83 @@ static void rs_file_lines(rs_index_t *ix, rs_file_t *f, rs_event_t *ev) {
     if (f->test_count > SKIP_ONE) {
         qsort(&ix->test_lines[f->test_first], (size_t)f->test_count, sizeof(uint32_t), rs_line_cmp);
     }
+}
+#endif
+
+typedef struct {
+    int parent;
+    uint32_t start;
+    uint32_t end;
+} rs_line_module_t;
+
+typedef struct {
+    uint32_t start;
+    bool test;
+} rs_line_item_t;
+
+typedef struct {
+    int mod_base;
+    int nmods;
+    int item_first;
+    int item_count;
+    rs_scope_t *scopes;
+    int scope_count;
+    rs_note_t *locals;
+    int local_count;
+    rs_note_t *unowned;
+    int unowned_count;
+} rs_line_input_t;
+
+typedef struct {
+    int spans;
+    int tests;
+} rs_line_counts_t;
+
+typedef rs_line_module_t (*rs_line_module_fn)(const rs_index_t *, int);
+typedef rs_line_item_t (*rs_line_item_fn)(const rs_index_t *, int);
+
+rs_line_counts_t mori_rust_doc_file_lines(const rs_index_t *ix, const rs_line_input_t *in,
+                                        rs_line_module_fn module, rs_line_item_fn item,
+                                        rs_event_t *events, rs_span_t *spans, uint32_t *tests);
+
+static rs_line_module_t rs_line_module(const rs_index_t *ix, int id) {
+    const rs_mod_t *mod = &ix->mods[id];
+    return (rs_line_module_t){mod->parent, mod->start, mod->end};
+}
+
+static rs_line_item_t rs_line_item(const rs_index_t *ix, int id) {
+    const rs_item_t *item = &ix->items[id];
+    return (rs_line_item_t){item->start, item->test};
+}
+
+static void rs_file_lines(rs_index_t *ix, rs_file_t *f, rs_event_t *ev) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&rs_test_use_c_lines)) {
+        rs_file_lines_c(ix, f, ev);
+        return;
+    }
+#endif
+    const rs_line_input_t in = {
+        .mod_base = f->mod_base,
+        .nmods = f->nmods,
+        .item_first = f->item_first,
+        .item_count = f->item_count,
+        .scopes = &ix->scopes[f->scope_first],
+        .scope_count = f->scope_count,
+        .locals = &ix->locals[f->local_first],
+        .local_count = f->local_count,
+        .unowned = &ix->unowned[f->unowned_first],
+        .unowned_count = f->unowned_count,
+    };
+    f->span_first = ix->nspans;
+    f->test_first = ix->ntest_lines;
+    const rs_line_counts_t counts = mori_rust_doc_file_lines(
+        ix, &in, rs_line_module, rs_line_item, ev, &ix->spans[f->span_first],
+        &ix->test_lines[f->test_first]);
+    f->span_count = counts.spans;
+    f->test_count = counts.tests;
+    ix->nspans += counts.spans;
+    ix->ntest_lines += counts.tests;
 }
 
 static void rs_line_indexes(rs_index_t *ix) {
