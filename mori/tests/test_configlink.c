@@ -15,20 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
-#include <stdatomic.h>
 
-/* Helper: wrap old (gb, project, repo_path) call into ctx-based API */
-static int run_configlink(cbm_gbuf_t *gb, const char *project, const char *repo_path) {
-    atomic_int cancelled;
-    atomic_init(&cancelled, 0);
-    cbm_pipeline_ctx_t ctx = {
-        .project_name = project,
-        .repo_path = repo_path,
-        .gbuf = gb,
-        .cancelled = &cancelled,
-    };
-    return cbm_pipeline_pass_configlink(&ctx);
-}
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -101,7 +88,7 @@ TEST(configlink_key_symbol_exact_match) {
     ASSERT_GT(func_id, 0);
 
     /* Run configlink */
-    int n = run_configlink(gb, "test", NULL);
+    int n = mori_pipeline_pass_configlink(gb);
     ASSERT_GT(n, 0);
 
     /* Check CONFIGURES edges */
@@ -126,7 +113,7 @@ TEST(configlink_key_symbol_substring_match) {
     cbm_gbuf_upsert_node(gb, "Function", "getRequestTimeoutSeconds",
                          "test.main.getRequestTimeoutSeconds", "main.go", 0, 0, NULL);
 
-    run_configlink(gb, "test", NULL);
+    mori_pipeline_pass_configlink(gb);
 
     const cbm_gbuf_edge_t **edges = NULL;
     int count = 0;
@@ -151,7 +138,7 @@ TEST(configlink_key_symbol_short_key_skipped) {
 
     cbm_gbuf_upsert_node(gb, "Function", "getPort", "test.main.getPort", "main.go", 0, 0, NULL);
 
-    run_configlink(gb, "test", NULL);
+    mori_pipeline_pass_configlink(gb);
 
     const cbm_gbuf_edge_t **edges = NULL;
     int count = 0;
@@ -175,7 +162,7 @@ TEST(configlink_key_symbol_camel_case) {
     cbm_gbuf_upsert_node(gb, "Function", "maxRetryCount", "test.handler.maxRetryCount",
                          "handler.go", 0, 0, NULL);
 
-    run_configlink(gb, "test", NULL);
+    mori_pipeline_pass_configlink(gb);
 
     const cbm_gbuf_edge_t **edges = NULL;
     int count = 0;
@@ -210,7 +197,7 @@ TEST(configlink_key_symbol_infra_exact_only) {
     cbm_gbuf_upsert_node(gb, "Function", "GetPodNodeSelectorConfig",
                          "test.charts.app.gen.GetPodNodeSelectorConfig", "charts/app/gen.go", 0, 0,
                          NULL);
-    run_configlink(gb, "test", NULL);
+    mori_pipeline_pass_configlink(gb);
     ASSERT_EQ(count_key_symbol_edges(gb), 0);
     cbm_gbuf_free(gb);
     PASS();
@@ -228,7 +215,7 @@ TEST(configlink_key_symbol_infra_scoped_to_component) {
                                           0, 0, NULL);
     cbm_gbuf_upsert_node(gb, "Function", "clusterName", "test.svc_b.main.clusterName",
                          "svc-b/main.go", 0, 0, NULL);
-    run_configlink(gb, "test", NULL);
+    mori_pipeline_pass_configlink(gb);
     ASSERT_EQ(count_key_symbol_edges(gb), 1);
     const cbm_gbuf_edge_t **edges = NULL;
     int count = 0;
@@ -248,7 +235,7 @@ TEST(configlink_key_symbol_config_dir_component) {
                          "config/app.yaml", 0, 0, NULL);
     cbm_gbuf_upsert_node(gb, "Function", "clusterName", "test.pkg.app.clusterName", "pkg/app.go",
                          0, 0, NULL);
-    run_configlink(gb, "test", NULL);
+    mori_pipeline_pass_configlink(gb);
     ASSERT_EQ(count_key_symbol_edges(gb), 1);
     cbm_gbuf_free(gb);
     PASS();
@@ -273,7 +260,7 @@ TEST(configlink_key_symbol_terraform_variable) {
     cbm_gbuf_upsert_node(gb, "Class", "variable.ssh_whitelist",
                          "test.hetzner.variable.ssh_whitelist",
                          "contrib/terraform/hetzner/variables.tf", 0, 0, NULL);
-    run_configlink(gb, "test", NULL);
+    mori_pipeline_pass_configlink(gb);
     const cbm_gbuf_edge_t **edges = NULL;
     int count = 0;
     cbm_gbuf_find_edges_by_type(gb, "CONFIGURES", &edges, &count);
@@ -310,7 +297,7 @@ TEST(configlink_key_symbol_toml_ini_exact_scoped) {
                          NULL);
     cbm_gbuf_upsert_node(gb, "Function", "requestTimeout", "test.svc_b.main.requestTimeout",
                          "svc-b/main.go", 0, 0, NULL);
-    run_configlink(gb, "test", NULL);
+    mori_pipeline_pass_configlink(gb);
     const cbm_gbuf_edge_t **edges = NULL;
     int count = 0;
     cbm_gbuf_find_edges_by_type(gb, "CONFIGURES", &edges, &count);
@@ -339,7 +326,7 @@ TEST(configlink_key_symbol_no_config_cap) {
         snprintf(qn, sizeof(qn), "test.main.%s", name);
         cbm_gbuf_upsert_node(gb, "Function", name, qn, "main.go", 0, 0, NULL);
     }
-    run_configlink(gb, "test", NULL);
+    mori_pipeline_pass_configlink(gb);
     ASSERT_EQ(count_key_symbol_edges(gb), KEYS);
     cbm_gbuf_free(gb);
     PASS();
@@ -354,7 +341,7 @@ TEST(configlink_key_symbol_no_false_positive) {
 
     cbm_gbuf_upsert_node(gb, "Function", "parseURL", "test.main.parseURL", "main.go", 0, 0, NULL);
 
-    run_configlink(gb, "test", NULL);
+    mori_pipeline_pass_configlink(gb);
 
     const cbm_gbuf_edge_t **edges = NULL;
     int count = 0;
@@ -386,7 +373,7 @@ TEST(configlink_dep_import_package_json) {
     /* IMPORTS edge: app.js → express module */
     cbm_gbuf_insert_edge(gb, app_id, target_id, "IMPORTS", NULL);
 
-    run_configlink(gb, "test", NULL);
+    mori_pipeline_pass_configlink(gb);
 
     const cbm_gbuf_edge_t **edges = NULL;
     int count = 0;
@@ -439,7 +426,7 @@ TEST(configlink_file_ref_no_false_positive) {
     char *main_qn = cbm_pipeline_fqn_module(project, "main.go");
     cbm_gbuf_upsert_node(gb, "Module", "main", main_qn, "main.go", 0, 0, NULL);
 
-    run_configlink(gb, project, tmpdir);
+    mori_pipeline_pass_configlink(gb);
 
     const cbm_gbuf_edge_t **edges = NULL;
     int count = 0;
@@ -542,12 +529,12 @@ static cbm_gbuf_t *build_oversized_corpus(bool reverse) {
  * be identical -- and complete, all 9,000 candidates past the old 8,192 cap. */
 TEST(configlink_candidate_truncation_is_order_independent) {
     cbm_gbuf_t *fwd = build_oversized_corpus(false);
-    run_configlink(fwd, "test", NULL);
+    mori_pipeline_pass_configlink(fwd);
     char *fp_fwd = configures_fingerprint(fwd);
     int fwd_edges = count_key_symbol_edges(fwd);
 
     cbm_gbuf_t *rev = build_oversized_corpus(true);
-    run_configlink(rev, "test", NULL);
+    mori_pipeline_pass_configlink(rev);
     char *fp_rev = configures_fingerprint(rev);
 
     ASSERT_TRUE(fp_fwd != NULL);
