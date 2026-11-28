@@ -6,6 +6,7 @@ use std::{ptr, slice};
 use crate::ffi_output;
 use crate::lang_specs::lang;
 use crate::native_tree::{BorrowedNode, RawNode, TreeCursor};
+use crate::native_type_registry::{Arena, cbm_arena_alloc};
 
 type Node<'tree> = BorrowedNode<'tree>;
 type Constant<'source> = (&'source [u8], &'source [u8]);
@@ -22,10 +23,6 @@ type ChannelSink = unsafe extern "C" fn(
     direction: c_int,
 );
 
-unsafe extern "C" {
-    fn cbm_arena_alloc(arena: *mut c_void, bytes: usize) -> *mut c_void;
-}
-
 #[repr(i32)]
 #[derive(Clone, Copy)]
 enum Direction {
@@ -41,14 +38,14 @@ struct Channel<'source> {
 }
 
 struct NodeStack<'tree> {
-    arena: *mut c_void,
+    arena: *mut Arena,
     items: *mut Node<'tree>,
     count: usize,
     capacity: usize,
 }
 
 impl<'tree> NodeStack<'tree> {
-    fn new(arena: *mut c_void) -> Self {
+    fn new(arena: *mut Arena) -> Self {
         let mut stack = Self {
             arena,
             items: ptr::null_mut(),
@@ -119,7 +116,7 @@ impl<'tree> NodeStack<'tree> {
 
 fn walk(
     root: Node<'_>,
-    scratch: *mut c_void,
+    scratch: *mut Arena,
     mut visit: impl FnMut(Node<'_>) -> bool,
 ) {
     let mut stack = NodeStack::new(scratch);
@@ -584,7 +581,7 @@ unsafe extern "C" fn mori_extract_channels(
     source: *const u8,
     source_len: usize,
     language: c_int,
-    scratch: *mut c_void,
+    scratch: *mut Arena,
     context: *mut c_void,
     sink: ChannelSink,
 ) {
