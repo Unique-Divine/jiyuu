@@ -407,6 +407,9 @@ mod native_imports;
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/php_imports.rs"]
 mod php_imports;
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/ruby_imports.rs"]
+mod ruby_imports;
 
 #[cfg(feature = "native-engine-abi")]
 #[path = "cli/activation_transaction/mod.rs"]

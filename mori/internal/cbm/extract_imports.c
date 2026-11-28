@@ -1789,6 +1789,13 @@ static void parse_c_imports(CBMExtractCtx *ctx) {
 // --- Ruby imports ---
 // call nodes: require("X"), require_relative("X")
 
+#ifdef CBM_ENABLE_TEST_SEAMS
+static CBM_TLS bool use_c_ruby_imports;
+
+void cbm_test_use_c_ruby_imports(bool enabled) {
+    use_c_ruby_imports = enabled;
+}
+
 // Check if a Ruby call node is a require/require_relative, return method name or NULL.
 static const char *ruby_require_method(CBMArena *a, TSNode node, const char *source) {
     TSNode method = ts_node_child_by_field_name(node, TS_FIELD("method"));
@@ -1828,7 +1835,7 @@ static char *extract_ruby_require_arg(CBMArena *a, TSNode node, const char *sour
     return strip_quotes(a, cbm_node_text(a, args, source));
 }
 
-static void parse_ruby_imports(CBMExtractCtx *ctx) {
+static void parse_c_ruby_imports(CBMExtractCtx *ctx) {
     CBMArena *a = ctx->arena;
 
     TSTreeCursor cursor = ts_tree_cursor_new(ctx->root);
@@ -1856,6 +1863,23 @@ static void parse_ruby_imports(CBMExtractCtx *ctx) {
         cbm_imports_push(&ctx->result->imports, a, imp);
     } while (ts_tree_cursor_goto_next_sibling(&cursor));
     ts_tree_cursor_delete(&cursor);
+}
+#endif
+
+extern void mori_ruby_extract_imports(TSNode root, const char *source, size_t source_len,
+                                     void *context, native_import_emit_t emit);
+
+static void parse_ruby_imports(CBMExtractCtx *ctx) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (use_c_ruby_imports) {
+        parse_c_ruby_imports(ctx);
+        return;
+    }
+#endif
+    if (ctx->source_len >= 0) {
+        mori_ruby_extract_imports(ctx->root, ctx->source, (size_t)ctx->source_len, ctx,
+                                  emit_native_import);
+    }
 }
 
 // --- Lua imports ---
