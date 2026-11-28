@@ -8,7 +8,6 @@
 #include "test_framework.h"
 #include "cbm.h"
 #include "doclink.h"
-#include "extract_unified.h"
 #include "foundation/mem_core.h"
 #include "foundation/platform.h"
 #include "foundation/slab_alloc.h"
@@ -7551,33 +7550,36 @@ TEST(extract_python_nested_def_env_access_attributed_to_it_issue1548) {
     PASS();
 }
 
-static int compare_env_accesses(const CBMFileResult *rust, const CBMFileResult *c,
-                                bool walk_limited) {
-    ASSERT_NOT_NULL(rust);
-    ASSERT_NOT_NULL(c);
-    ASSERT_FALSE(rust->has_error);
-    ASSERT_FALSE(c->has_error);
-    ASSERT_EQ(rust->walk_truncated, walk_limited);
-    ASSERT_EQ(c->walk_truncated, walk_limited);
-    ASSERT_EQ(rust->env_accesses.count, c->env_accesses.count);
-    for (int i = 0; i < c->env_accesses.count; i++) {
-        const CBMEnvAccess *left = &rust->env_accesses.items[i];
-        const CBMEnvAccess *right = &c->env_accesses.items[i];
-        ASSERT_STR_EQ(left->env_key, right->env_key);
-        ASSERT_STR_EQ(left->enclosing_func_qn, right->enclosing_func_qn);
+static int check_env_accesses(const CBMFileResult *result, const CBMEnvAccess *expected,
+                              bool walk_limited) {
+    ASSERT_NOT_NULL(result);
+    ASSERT_FALSE(result->has_error);
+    ASSERT_EQ(result->walk_truncated, walk_limited);
+    int expected_count = 0;
+    while (expected && expected[expected_count].env_key) {
+        expected_count++;
+    }
+    ASSERT_EQ(result->env_accesses.count, expected_count);
+    for (int i = 0; i < expected_count; i++) {
+        const CBMEnvAccess *access = &result->env_accesses.items[i];
+        ASSERT_STR_EQ(access->env_key, expected[i].env_key);
+        ASSERT_STR_EQ(access->enclosing_func_qn, expected[i].enclosing_func_qn);
     }
     return 0;
 }
 
-TEST(extract_env_accesses_c_rust_parity) {
-    static const struct {
+TEST(extract_env_accesses_regression) {
+    const struct {
         CBMLanguage lang;
         const char *path;
         const char *source;
         int len;
+        const CBMEnvAccess *expected;
         bool walk_limited;
     } fixtures[] = {
-#define ENV_FIXTURE(lang, path, source) {CBM_LANG_##lang, path, source, sizeof(source) - 1, false}
+#define ENV_ROWS(...) ((const CBMEnvAccess[]){__VA_ARGS__, {0}})
+#define ENV_FIXTURE(lang, path, source, expected) \
+    {CBM_LANG_##lang, path, source, sizeof(source) - 1, expected, false}
         ENV_FIXTURE(PYTHON, "scope.py",
                     "import os\n"
                     "root = os.getenv('ROOT_KEY')\n"
@@ -7585,7 +7587,10 @@ TEST(extract_env_accesses_c_rust_parity) {
                     "    a = os.environ[\t'OUTER_KEY']\n"
                     "    def inner():\n"
                     "        return os.environ.get(\"INNER_KEY\", 'FALLBACK')\n"
-                    "    return a, os.getenv('OUTER_KEY'), os.environ[OUTER_KEY]\n"),
+                    "    return a, os.getenv('OUTER_KEY'), os.environ[OUTER_KEY]\n",
+                    ENV_ROWS({"ROOT_KEY", "env.scope"}, {"OUTER_KEY", "env.scope.outer"},
+                             {"INNER_KEY", "env.scope.outer.inner"},
+                             {"OUTER_KEY", "env.scope.outer"}, {"OUTER_KEY", "env.scope.outer"})),
         ENV_FIXTURE(PYTHON, "names.py",
                     "first = os.getenv( # comment before the key\n"
                     "    'HIDDEN_KEY')\n"
@@ -7602,52 +7607,75 @@ TEST(extract_env_accesses_c_rust_parity) {
                     "unrelated = other.getenv('WRONG_CALLEE')\n"
                     "accepted = os.environ['A0_']\n"
                     "attribute = os.environ.DOT_KEY\n"
-                    "last = os.getenv('LAST_KEY')"),
-        ENV_FIXTURE(PYTHON, "empty.py", ""),
+                    "last = os.getenv('LAST_KEY')",
+                    ENV_ROWS({"A0_", "env.names"}, {"DOT_KEY", "env.names"},
+                             {"LAST_KEY", "env.names"})),
+        ENV_FIXTURE(PYTHON, "empty.py", "", NULL),
         {CBM_LANG_PYTHON, "budget.py", "os.getenv('FIRST_KEY')\nos.getenv('LATE_KEY')\n",
-         sizeof("os.getenv('FIRST_KEY')\nos.getenv('LATE_KEY')\n") - 1, true},
+         sizeof("os.getenv('FIRST_KEY')\nos.getenv('LATE_KEY')\n") - 1,
+         ENV_ROWS({"FIRST_KEY", "env.budget"}), true},
         ENV_FIXTURE(GO, "config.go",
                     "package config\n"
-                    "func read() { os.Getenv(`RAW_KEY`); os.LookupEnv(\"LOOKUP_KEY\") }\n"),
+                    "func read() { os.Getenv(`RAW_KEY`); os.LookupEnv(\"LOOKUP_KEY\") }\n",
+                    ENV_ROWS({"RAW_KEY", "env.read"}, {"LOOKUP_KEY", "env.read"})),
         ENV_FIXTURE(JAVASCRIPT, "config.js",
                     "function read() {\n"
                     "  return [process.env.JS_KEY, process.env['BRACKET_KEY'],\n"
                     "          process.env.JS_KEY.trim(), other.env.UNRELATED];\n"
-                    "}\n"),
-        ENV_FIXTURE(TYPESCRIPT, "config.ts", "export const key = process.env.TS_KEY"),
-        ENV_FIXTURE(TSX, "config.tsx", "export const view = <p>{process.env.TSX_KEY}</p>;\n"),
-        ENV_FIXTURE(ARKTS, "config.ets", "const key: string = process.env.ARK_KEY;\n"),
+                    "}\n",
+                    ENV_ROWS({"JS_KEY", "env.config.read"}, {"JS_KEY", "env.config.read"})),
+        ENV_FIXTURE(TYPESCRIPT, "config.ts", "export const key = process.env.TS_KEY",
+                    ENV_ROWS({"TS_KEY", "env.config"})),
+        ENV_FIXTURE(TSX, "config.tsx", "export const view = <p>{process.env.TSX_KEY}</p>;\n",
+                    ENV_ROWS({"TSX_KEY", "env.config"})),
+        ENV_FIXTURE(ARKTS, "config.ets", "const key: string = process.env.ARK_KEY;\n",
+                    ENV_ROWS({"ARK_KEY", "env.config"})),
         ENV_FIXTURE(RUST, "config.rs",
-                    "fn read() { std::env::var(\"RUST_KEY\"); env::var(\"SHORT_KEY\"); }\n"),
+                    "fn read() { std::env::var(\"RUST_KEY\"); env::var(\"SHORT_KEY\"); }\n",
+                    ENV_ROWS({"RUST_KEY", "env.config.read"}, {"SHORT_KEY", "env.config.read"})),
         ENV_FIXTURE(C, "config.c",
-                    "const char *read(void) { return getenv(\"C_KEY\"); }\n"),
+                    "const char *read(void) { return getenv(\"C_KEY\"); }\n",
+                    ENV_ROWS({"C_KEY", "env.config.read"})),
         ENV_FIXTURE(CPP, "config.cpp",
-                    "auto read() { return std::getenv(\"CPP_KEY\"); }\n"),
-        ENV_FIXTURE(CUDA, "config.cu", "auto read() { return getenv(\"CUDA_KEY\"); }\n"),
+                    "auto read() { return std::getenv(\"CPP_KEY\"); }\n",
+                    ENV_ROWS({"CPP_KEY", "env.config.read"})),
+        ENV_FIXTURE(CUDA, "config.cu", "auto read() { return getenv(\"CUDA_KEY\"); }\n",
+                    ENV_ROWS({"CUDA_KEY", "env.config.read"})),
         ENV_FIXTURE(JAVA, "Config.java",
-                    "class Config { String read() { return System.getenv(\"JAVA_KEY\"); } }\n"),
+                    "class Config { String read() { return System.getenv(\"JAVA_KEY\"); } }\n",
+                    NULL),
         ENV_FIXTURE(CSHARP, "Config.cs",
-                    "class Config { string Read() => Environment.GetEnvironmentVariable(\"CS_KEY\"); }\n"),
-        ENV_FIXTURE(PHP, "config.php", "<?php $key = getenv('PHP_KEY'); $fallback = env('PHP_FALLBACK');\n"),
-        ENV_FIXTURE(LUA, "config.lua", "local key = os.getenv('LUA_KEY')\n"),
+                    "class Config { string Read() => "
+                    "Environment.GetEnvironmentVariable(\"CS_KEY\"); }\n",
+                    ENV_ROWS({"CS_KEY", "env.Config.Config.Read"})),
+        ENV_FIXTURE(PHP, "config.php",
+                    "<?php $key = getenv('PHP_KEY'); $fallback = env('PHP_FALLBACK');\n",
+                    ENV_ROWS({"PHP_KEY", "env.config"}, {"PHP_FALLBACK", "env.config"})),
+        ENV_FIXTURE(LUA, "config.lua", "local key = os.getenv('LUA_KEY')\n", NULL),
         ENV_FIXTURE(SCALA, "Config.scala",
-                    "object Config { val key = sys.env(\"SCALA_KEY\") }\n"),
-        ENV_FIXTURE(KOTLIN, "Config.kt", "val key = System.getenv(\"KOTLIN_KEY\")\n"),
-        ENV_FIXTURE(RUBY, "config.rb", "key = ENV['RUBY_KEY']\n"),
-        ENV_FIXTURE(ZIG, "config.zig", "const key = std.os.getenv(\"ZIG_KEY\");\n"),
-        ENV_FIXTURE(ELIXIR, "config.ex", "key = System.get_env(\"ELIXIR_KEY\")\n"),
-        ENV_FIXTURE(HASKELL, "Config.hs", "module Config where\nkey = lookupEnv \"HASKELL_KEY\"\n"),
-        ENV_FIXTURE(OCAML, "config.ml", "let key = Sys.getenv \"OCAML_KEY\"\n"),
-        ENV_FIXTURE(PERL, "config.pl", "my $key = $ENV{'PERL_KEY'};\n"),
-        ENV_FIXTURE(R, "config.r", "key <- Sys.getenv('R_KEY')\n"),
+                    "object Config { val key = sys.env(\"SCALA_KEY\") }\n",
+                    ENV_ROWS({"SCALA_KEY", "env.Config"})),
+        ENV_FIXTURE(KOTLIN, "Config.kt", "val key = System.getenv(\"KOTLIN_KEY\")\n", NULL),
+        ENV_FIXTURE(RUBY, "config.rb", "key = ENV['RUBY_KEY']\n", NULL),
+        ENV_FIXTURE(ZIG, "config.zig", "const key = std.os.getenv(\"ZIG_KEY\");\n",
+                    ENV_ROWS({"ZIG_KEY", "env.config"})),
+        ENV_FIXTURE(ELIXIR, "config.ex", "key = System.get_env(\"ELIXIR_KEY\")\n", NULL),
+        ENV_FIXTURE(HASKELL, "Config.hs",
+                    "module Config where\nkey = lookupEnv \"HASKELL_KEY\"\n", NULL),
+        ENV_FIXTURE(OCAML, "config.ml", "let key = Sys.getenv \"OCAML_KEY\"\n", NULL),
+        ENV_FIXTURE(PERL, "config.pl", "my $key = $ENV{'PERL_KEY'};\n", NULL),
+        ENV_FIXTURE(R, "config.r", "key <- Sys.getenv('R_KEY')\n",
+                    ENV_ROWS({"R_KEY", "env.config"})),
         ENV_FIXTURE(FSHARP, "Config.fs",
-                    "module Config\nlet key = Environment.GetEnvironmentVariable(\"FS_KEY\")\n"),
-        ENV_FIXTURE(JULIA, "config.jl", "key = ENV[\"JULIA_KEY\"]\n"),
-        ENV_FIXTURE(NIX, "config.nix", "builtins.getEnv \"NIX_KEY\"\n"),
+                    "module Config\nlet key = Environment.GetEnvironmentVariable(\"FS_KEY\")\n",
+                    NULL),
+        ENV_FIXTURE(JULIA, "config.jl", "key = ENV[\"JULIA_KEY\"]\n", NULL),
+        ENV_FIXTURE(NIX, "config.nix", "builtins.getEnv \"NIX_KEY\"\n", NULL),
         ENV_FIXTURE(FORTRAN, "config.f90",
                     "program config\ncharacter(32) :: key\n"
-                    "call get_environment_variable('FORTRAN_KEY', key)\nend program config\n"),
+                    "call get_environment_variable('FORTRAN_KEY', key)\nend program config\n", NULL),
 #undef ENV_FIXTURE
+#undef ENV_ROWS
     };
     const size_t count = sizeof(fixtures) / sizeof(fixtures[0]);
     int total_records = 0;
@@ -7656,35 +7684,24 @@ TEST(extract_env_accesses_c_rust_parity) {
         if (fixtures[i].walk_limited) {
             ASSERT_EQ(cbm_setenv("CBM_TEST_WALK_BUDGET_NODES", "8", 1), 0);
         }
-        CBMFileResult *rust = cbm_extract_file(fixtures[i].source, fixtures[i].len, fixtures[i].lang,
-                                              "env", fixtures[i].path, 0, NULL, NULL);
-        cbm_test_env_accesses_use_c(true);
-        CBMFileResult *c = cbm_extract_file(fixtures[i].source, fixtures[i].len, fixtures[i].lang,
-                                          "env", fixtures[i].path, 0, NULL, NULL);
-        cbm_test_env_accesses_use_c(false);
+        CBMFileResult *result = cbm_extract_file(fixtures[i].source, fixtures[i].len, fixtures[i].lang,
+                                                "env", fixtures[i].path, 0, NULL, NULL);
         if (fixtures[i].walk_limited) {
             cbm_unsetenv("CBM_TEST_WALK_BUDGET_NODES");
         }
-        const int comparison = compare_env_accesses(rust, c, fixtures[i].walk_limited);
-        if (comparison != 0) {
-            printf("    env-access parity mismatch in %s\n", fixtures[i].path);
+        const int status = check_env_accesses(result, fixtures[i].expected, fixtures[i].walk_limited);
+        if (status != 0) {
+            printf("    env-access regression in %s\n", fixtures[i].path);
         } else {
-            const CBMEnvAccessArray *accesses = &rust->env_accesses;
-            printf("    env-access parity %s [%d]", fixtures[i].path, accesses->count);
-            for (int row = 0; row < accesses->count; row++) {
-                printf(" %s@%s", accesses->items[row].env_key, accesses->items[row].enclosing_func_qn);
-            }
-            puts("");
-            total_records += accesses->count;
+            total_records += result->env_accesses.count;
         }
-        cbm_free_result(rust);
-        cbm_free_result(c);
-        if (comparison != 0) {
-            return comparison;
+        cbm_free_result(result);
+        if (status != 0) {
+            return status;
         }
     }
-    ASSERT_TRUE(total_records > 0);
-    printf("    env-access parity matched %zu fixtures and %d ordered records\n", count, total_records);
+    printf("    env-access regression checked %zu fixtures and %d ordered records\n", count,
+           total_records);
     PASS();
 }
 
@@ -16626,7 +16643,7 @@ SUITE(extraction) {
     RUN_TEST(extract_python_nested_def_named_like_its_method_issue1548);
     RUN_TEST(extract_python_lambda_and_comprehension_stay_in_enclosing_def_issue1548);
     RUN_TEST(extract_python_nested_def_env_access_attributed_to_it_issue1548);
-    RUN_TEST(extract_env_accesses_c_rust_parity);
+    RUN_TEST(extract_env_accesses_regression);
     RUN_TEST(js_index_module_qn_not_collide_with_folder);
     RUN_TEST(python_regular_module_qn_unchanged);
     RUN_TEST(extract_java_method_annotations_issue382);

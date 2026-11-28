@@ -3037,22 +3037,8 @@ typedef struct {
 extern RustEnvKey mori_extract_env_key(const TSNode *node, const char *source, size_t source_len,
                                        const char *const *patterns, bool is_call);
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-static CBM_TLS bool env_accesses_use_c;
-
-void cbm_test_env_accesses_use_c(bool use_c) {
-    env_accesses_use_c = use_c;
-}
-#endif
-
 static void handle_env_accesses(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec *spec,
                                 WalkState *state) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (env_accesses_use_c) {
-        cbm_test_handle_env_accesses(ctx, node, spec, state);
-        return;
-    }
-#endif
     const bool has_funcs = spec->env_access_functions && spec->env_access_functions[0];
     const bool has_members = spec->env_access_member_patterns && spec->env_access_member_patterns[0];
     if ((!has_funcs && !has_members) || !ctx->source || ctx->source_len <= 0) {
