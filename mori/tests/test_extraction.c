@@ -3132,6 +3132,8 @@ static bool channel_records_match(const char *source, CBMLanguage lang, int expe
     if (!tree || !rust || !c) {
         goto done;
     }
+    cbm_arena_init(&rust->arena);
+    cbm_arena_init(&c->arena);
     CBMExtractCtx ctx = {
         .source = source, .source_len = len, .language = lang,
         .root = ts_tree_root_node(tree), .scratch = &scratch,
