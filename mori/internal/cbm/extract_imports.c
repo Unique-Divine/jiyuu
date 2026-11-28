@@ -1969,6 +1969,13 @@ static void parse_lua_imports(CBMExtractCtx *ctx) {
 
 // --- R imports: library()/require()/source() + box::use() (#218) ---
 
+#ifdef CBM_ENABLE_TEST_SEAMS
+static CBM_TLS bool use_c_r_imports;
+
+void cbm_test_use_c_r_imports(bool enabled) {
+    use_c_r_imports = enabled;
+}
+
 // Emit an IMPORTS edge for a module path string (strips a trailing [symbols]
 // list and surrounding quotes; uses the last path segment as the local name).
 static void r_push_import(CBMExtractCtx *ctx, const char *raw) {
@@ -2055,8 +2062,22 @@ static void r_collect_imports(CBMExtractCtx *ctx, TSNode node) { // NOLINT(misc-
     }
 }
 
+#endif
+
+extern void mori_r_extract_imports(TSNode root, const char *source, size_t source_len,
+                                  void *context, native_import_emit_t emit);
+
 static void parse_r_imports(CBMExtractCtx *ctx) {
-    r_collect_imports(ctx, ctx->root);
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (use_c_r_imports) {
+        r_collect_imports(ctx, ctx->root);
+        return;
+    }
+#endif
+    if (ctx->source_len >= 0) {
+        mori_r_extract_imports(ctx->root, ctx->source, (size_t)ctx->source_len, ctx,
+                               emit_native_import);
+    }
 }
 
 // --- Generic import parsing for languages with simple import_declaration ---

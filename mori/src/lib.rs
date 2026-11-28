@@ -411,6 +411,9 @@ mod native_imports;
 #[path = "../internal/cbm/php_imports.rs"]
 mod php_imports;
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/r_imports.rs"]
+mod r_imports;
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/ruby_imports.rs"]
 mod ruby_imports;
 
