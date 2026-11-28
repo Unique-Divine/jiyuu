@@ -1227,18 +1227,16 @@ fn classify<'a>(
     let span = unsafe { span.assume_init() };
     let path = unsafe { cstr(span.path) }?.to_bytes();
     let member = unsafe { cstr(span.member) }.map(CStr::to_bytes);
-    Some((
-        span,
-        Reference {
-            path,
-            member,
-            first: span.first,
-            last: span.last,
-            name_only: span.shape == 2,
-            dir: span.shape == 3,
-            link: false,
-        },
-    ))
+    let reference = Reference {
+        path,
+        member,
+        first: span.first,
+        last: span.last,
+        name_only: span.shape == 2,
+        dir: span.shape == 3,
+        link: false,
+    };
+    Some((span, reference))
 }
 
 impl<'a> Index<'a> {
