@@ -110,6 +110,181 @@ static CBMFileResult *do_extract(const char *src, CBMLanguage lang,
                              0, NULL, NULL);
 }
 
+static bool same_import_string(const char *left, const char *right) {
+    return left == right || (left && right && strcmp(left, right) == 0);
+}
+
+static bool check_import_rows(const char *file, const char *reference, const CBMFileResult *result,
+                              const CBMImport *expected, int count) {
+    if (!result || result->imports.count != count) {
+        printf("  %s: Rust emitted %d rows, %s expected %d\n", file,
+               result ? result->imports.count : -1, reference, count);
+        return false;
+    }
+    for (int i = 0; i < count; i++) {
+        const CBMImport *rust = &result->imports.items[i];
+        const CBMImport *want = &expected[i];
+        if (!same_import_string(rust->module_path, want->module_path) ||
+            !same_import_string(rust->local_name, want->local_name) ||
+            !same_import_string(rust->member, want->member) ||
+            rust->is_default != want->is_default ||
+            rust->local_name_synthesized != want->local_name_synthesized ||
+            rust->type_checking_only != want->type_checking_only || rust->kind != want->kind) {
+            printf("  %s row %d (%s comparison, path/local/member/default/synthesized/type-only/kind)\n"
+                   "    Rust: %s / %s / %s / %d / %d / %d / %d\n"
+                   "    Want: %s / %s / %s / %d / %d / %d / %d\n",
+                   file, i, reference,
+                   rust->module_path ? rust->module_path : "(null)",
+                   rust->local_name ? rust->local_name : "(null)",
+                   rust->member ? rust->member : "(null)", rust->is_default,
+                   rust->local_name_synthesized, rust->type_checking_only, (int)rust->kind,
+                   want->module_path ? want->module_path : "(null)",
+                   want->local_name ? want->local_name : "(null)",
+                   want->member ? want->member : "(null)", want->is_default,
+                   want->local_name_synthesized, want->type_checking_only, (int)want->kind);
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool es_import_rows(const char *source, CBMLanguage language, const char *file,
+                           const CBMImport *expected, int count) {
+    CBMFileResult *rust = do_extract(source, language, file);
+    bool matches = true;
+#ifdef CBM_ENABLE_TEST_SEAMS
+    cbm_test_use_c_es_imports(true);
+    CBMFileResult *c = do_extract(source, language, file);
+    cbm_test_use_c_es_imports(false);
+    matches = c && check_import_rows(file, "C", rust, c->imports.items, c->imports.count);
+    cbm_free_result(c);
+#endif
+    matches = check_import_rows(file, "fixture", rust, expected, count) && matches;
+    cbm_free_result(rust);
+    return matches;
+}
+
+TEST(es_import_static_rows) {
+    static const CBMImport expected[] = {
+        {.module_path = "./ui", .local_name = "App", .is_default = true},
+        {.module_path = "./ui", .local_name = "render", .member = "render"},
+        {.module_path = "./ui", .local_name = "v", .member = "view"},
+        {.module_path = "node:fs", .local_name = "fs"},
+        {.module_path = "./empty", .local_name = "empty", .local_name_synthesized = true},
+        {.module_path = "./setup", .local_name = "setup", .local_name_synthesized = true},
+        {.module_path = "./setup", .local_name = "setup", .local_name_synthesized = true},
+    };
+    ASSERT_TRUE(es_import_rows("import App, { render, view as v } from './ui';\n"
+                               "import * as fs from \"node:fs\";\n"
+                               "import {} from './empty';\n"
+                               "import './setup';\n"
+                               "import '';\n"
+                               "import './setup';\n",
+                               CBM_LANG_JAVASCRIPT, "static.js", expected,
+                               (int)(sizeof(expected) / sizeof(expected[0]))));
+    PASS();
+}
+
+TEST(es_import_reexport_and_dynamic_rows) {
+    static const CBMImport expected[] = {
+        {.module_path = "./one", .local_name = "one", .local_name_synthesized = true},
+        {.module_path = "./two", .local_name = "two", .local_name_synthesized = true},
+        {.module_path = "./three", .local_name = "loader"},
+    };
+    ASSERT_TRUE(es_import_rows("export { view as screen } from './one';\n"
+                               "export * from './two';\n"
+                               "export * from '';\n"
+                               "export async function load() { return import('./dynamic'); }\n"
+                               "export const loader = require('./three');\n"
+                               "export { loader };\n",
+                               CBM_LANG_JAVASCRIPT, "reexports.js", expected,
+                               (int)(sizeof(expected) / sizeof(expected[0]))));
+    PASS();
+}
+
+TEST(es_import_commonjs_rows) {
+    static const CBMImport expected[] = {
+        {.module_path = "./first", .local_name = "direct"},
+        {.module_path = "node:path", .local_name = "path", .local_name_synthesized = true},
+        {.module_path = "./lazy", .local_name = "lazy"},
+        {.module_path = "./other", .local_name = "other", .local_name_synthesized = true},
+        {.module_path = "dns", .local_name = "dns"},
+        {.module_path = "net", .local_name = "net", .local_name_synthesized = true},
+        {.module_path = "`templates`", .local_name = "`templates`", .local_name_synthesized = true},
+        {.module_path = "nested", .local_name = "nested", .local_name_synthesized = true},
+        {.module_path = "outer", .local_name = "outer", .local_name_synthesized = true},
+    };
+    ASSERT_TRUE(es_import_rows("const direct = require('./first');\n"
+                               "const { join } = require('node:path');\n"
+                               "let lazy, alias; lazy = require('./lazy'); alias = require('./other');\n"
+                               "const dns = require('dns').promises;\n"
+                               "const connect = require('net').connect;\n"
+                               "require(`templates`);\n"
+                               "wrap(require('nested'));\n"
+                               "require(require('pruned'), 'outer');\n"
+                               "loader.require('ignored'); require(name); require('');\n",
+                               CBM_LANG_JAVASCRIPT, "commonjs.cjs", expected,
+                               (int)(sizeof(expected) / sizeof(expected[0]))));
+    PASS();
+}
+
+TEST(es_import_arkts_rows) {
+    static const CBMImport expected[] = {
+        {.module_path = "./事例", .local_name = "Thing", .is_default = true},
+        {.module_path = "./事例", .local_name = "local", .member = "value"},
+        {.module_path = "./legacy", .local_name = "legacy"},
+    };
+    ASSERT_TRUE(es_import_rows("// 中文\r\nimport Thing, { value as local } from './事例';\r\n"
+                               "const legacy = require('./legacy');",
+                               CBM_LANG_ARKTS, "entry.ets", expected,
+                               (int)(sizeof(expected) / sizeof(expected[0]))));
+    PASS();
+}
+
+TEST(es_import_embedded_rows) {
+    static const CBMImport expected[] = {
+        {.module_path = "./départ", .local_name = "local", .member = "value"},
+        {.module_path = "./legacy", .local_name = "legacy"},
+        {.module_path = "./ui", .local_name = "ui", .local_name_synthesized = true},
+    };
+    ASSERT_TRUE(es_import_rows("<p>中文</p>\r\n"
+                               "<script type=\"module\">\r\n"
+                               "import { value as local } from './départ';\r\n"
+                               "const legacy = require('./legacy');\r\n"
+                               "</script>\r\n"
+                               "<script>export * from './ui';</script>",
+                               CBM_LANG_HTML, "embedded.html", expected,
+                               (int)(sizeof(expected) / sizeof(expected[0]))));
+    PASS();
+}
+
+TEST(es_import_empty_rows) {
+    ASSERT_TRUE(es_import_rows("", CBM_LANG_JAVASCRIPT, "empty.js", NULL, 0));
+    PASS();
+}
+
+TEST(es_import_wide_root_rows) {
+    enum { count = 520 };
+    static const char line[] = "require('./dup');\n";
+    static const char end[] = "require('./last');";
+    char source[count * (sizeof(line) - 1) + sizeof(end)];
+    CBMImport expected[count + 1];
+    size_t offset = 0;
+    for (int i = 0; i < count; i++) {
+        memcpy(source + offset, line, sizeof(line) - 1);
+        offset += sizeof(line) - 1;
+        expected[i] = (CBMImport){
+            .module_path = "./dup", .local_name = "dup", .local_name_synthesized = true,
+        };
+    }
+    memcpy(source + offset, end, sizeof(end));
+    expected[count] = (CBMImport){
+        .module_path = "./last", .local_name = "last", .local_name_synthesized = true,
+    };
+    ASSERT_TRUE(es_import_rows(source, CBM_LANG_JAVASCRIPT, "wide.js", expected, count + 1));
+    PASS();
+}
+
 /*
  * Table-driven case struct.
  * expected[] is a NULL-terminated list of substrings that MUST each appear in
@@ -1430,6 +1605,13 @@ SUITE(extraction_imports) {
     RUN_TEST(python_import_table);
     RUN_TEST(typescript_import_table);
     RUN_TEST(javascript_import_table);
+    RUN_TEST(es_import_static_rows);
+    RUN_TEST(es_import_reexport_and_dynamic_rows);
+    RUN_TEST(es_import_commonjs_rows);
+    RUN_TEST(es_import_arkts_rows);
+    RUN_TEST(es_import_embedded_rows);
+    RUN_TEST(es_import_empty_rows);
+    RUN_TEST(es_import_wide_root_rows);
 
     /* Extraction-level spot-checks for languages with graph-level zero-edges */
     RUN_TEST(rust_import_table);         /* extraction likely GREEN; graph edges RED downstream */
