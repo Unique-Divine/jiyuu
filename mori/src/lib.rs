@@ -360,6 +360,10 @@ mod native_type_registry;
 #[path = "../internal/cbm/lsp/php_resolver/mod.rs"]
 mod php_resolver;
 
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_type_node.rs"]
+mod php_type_node;
+
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "../internal/cbm/lsp/ruby_lookup.rs"]
 mod ruby_lookup;
