@@ -1452,6 +1452,9 @@ void cbm_extract_definitions_without_module(CBMExtractCtx *ctx);
 // per ref()/source() call. No-op unless the file parses as SQL and actually
 // contains a dbt builtin call. Defined in extract_dbt.c.
 void cbm_extract_dbt(CBMExtractCtx *ctx);
+#ifdef CBM_ENABLE_TEST_SEAMS
+void cbm_test_dbt_use_c(bool use_c);
+#endif
 // PHP source with its inline-HTML regions blanked so the php_only grammar can
 // parse past `?>` (#2000). Same length and line breaks as the input; returns
 // `source` itself when nothing needs rewriting. Defined in php_inline_html.c.
