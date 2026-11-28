@@ -2380,6 +2380,12 @@ static void parse_generic_imports(CBMExtractCtx *ctx, const char *node_type) {
     ts_tree_cursor_delete(&cursor);
 }
 
+static void extract_one_import_header(CBMExtractCtx *ctx, TSNode header) {
+    if (!try_generic_path_fields(ctx, header)) {
+        generic_import_from_text(ctx, header);
+    }
+}
+
 // --- Kotlin imports ---
 // tree-sitter-kotlin nests imports: source_file -> import_list -> import_header*.
 // parse_generic_imports only scans the DIRECT children of root, and "import" is
@@ -2391,12 +2397,6 @@ static CBM_TLS bool use_c_kotlin_imports;
 
 void cbm_test_use_c_kotlin_imports(bool enabled) {
     use_c_kotlin_imports = enabled;
-}
-
-static void extract_one_import_header(CBMExtractCtx *ctx, TSNode header) {
-    if (!try_generic_path_fields(ctx, header)) {
-        generic_import_from_text(ctx, header);
-    }
 }
 
 static void parse_c_kotlin_imports(CBMExtractCtx *ctx) {
