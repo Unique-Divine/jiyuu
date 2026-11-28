@@ -1,3 +1,4 @@
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 /*
  * doc_links_md.c — Markdown references -> MENTIONS edges: the resolving half.
  *
@@ -1543,7 +1544,7 @@ static void mdr_resolve(const void *index, void *state, int run_file, const CBMD
 
 /* ── Shared with the other document resolvers (doc_links.h) ──────── */
 
-const cbm_gbuf_node_t *cbm_doclink_md_segment(const void *md_index, const char *path,
+const cbm_gbuf_node_t *cbm_doclink_md_c_segment(const void *md_index, const char *path,
                                               uint32_t first, uint32_t last, const char *member) {
     return md_index ? mdr_segment((const mdr_index_t *)md_index, path, first, last, member, NULL)
                     : NULL;
@@ -1664,7 +1665,7 @@ static bool mdr_exact_cover(const cbm_gbuf_node_t *const *max, int nmax, const s
     return true;
 }
 
-const cbm_gbuf_node_t *cbm_doclink_md_region(const void *md_index, const char *path,
+const cbm_gbuf_node_t *cbm_doclink_md_c_region(const void *md_index, const char *path,
                                              const char *text, size_t text_len, uint32_t first,
                                              uint32_t last) {
     const mdr_index_t *x = (const mdr_index_t *)md_index;
@@ -1771,15 +1772,15 @@ const cbm_gbuf_node_t *cbm_doclink_md_region(const void *md_index, const char *p
     return pick;
 }
 
-const cbm_gbuf_node_t *cbm_doclink_md_folder(const void *md_index, const char *path) {
+const cbm_gbuf_node_t *cbm_doclink_md_c_folder(const void *md_index, const char *path) {
     return md_index && path ? mdr_folder((const mdr_index_t *)md_index, NULL, path) : NULL;
 }
 
-bool cbm_doclink_md_test_path(const char *path) {
+bool cbm_doclink_md_c_test_path(const char *path) {
     return path && mdr_test_path(path);
 }
 
-const cbm_doclink_resolver_t cbm_doclink_md_resolver = {
+const cbm_doclink_resolver_t cbm_doclink_md_c_resolver = {
     /* + the links of diagram files and the operationIds of API documents */
     .langs = {CBM_LANG_MARKDOWN, CBM_LANG_MERMAID, CBM_LANG_DIAGRAM, CBM_LANG_OPENAPI,
               CBM_LANG_JSON},
@@ -1790,3 +1791,5 @@ const cbm_doclink_resolver_t cbm_doclink_md_resolver = {
     .resolve = mdr_resolve,
     .via = "markdown",
 };
+
+#endif
