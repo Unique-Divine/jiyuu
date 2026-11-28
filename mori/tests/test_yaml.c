@@ -5,6 +5,7 @@
 #include "../src/foundation/yaml.h"
 #include "cbm.h"
 #include "arena.h"
+#include "lang_specs.h"
 
 #include <stdlib.h>
 #include <string.h>
