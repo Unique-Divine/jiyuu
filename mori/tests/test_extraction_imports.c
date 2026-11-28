@@ -287,6 +287,60 @@ TEST(ruby_import_empty_rows) {
     PASS();
 }
 
+static bool lua_import_rows(const char *source, const CBMImport *expected, int count) {
+    const char *file = "imports.lua";
+    CBMFileResult *rust = do_extract(source, CBM_LANG_LUA, file);
+    bool matches = true;
+#ifdef CBM_ENABLE_TEST_SEAMS
+    cbm_test_use_c_lua_imports(true);
+    CBMFileResult *c = do_extract(source, CBM_LANG_LUA, file);
+    cbm_test_use_c_lua_imports(false);
+    matches = c && check_import_rows(file, "C", rust, c->imports.items, c->imports.count);
+    cbm_free_result(c);
+#endif
+    matches = check_import_rows(file, "fixture", rust, expected, count) && matches;
+    cbm_free_result(rust);
+    return matches;
+}
+
+TEST(lua_import_text_rows) {
+    static const CBMImport expected[] = {
+        {.module_path = "comment/module", .local_name = "module"},
+        {.module_path = "pkg.name", .local_name = "name"},
+        {.module_path = "fallback", .local_name = "fallback"},
+        {.module_path = "first/日本語", .local_name = "日本語"},
+        {.module_path = "", .local_name = ""},
+        {.module_path = "pkg\\", .local_name = ""},
+        {.module_path = "pkg.name", .local_name = "name"},
+    };
+    ASSERT_TRUE(lua_import_rows("-- require(\"comment/module\")\n"
+                                "local a = require(\"pkg.name\")\n"
+                                "local b, c = require 'earlier', \"fallback\"\n"
+                                "do\n  require 'first/日本語'\n  require 'ignored'\nend\n"
+                                "require('')\n"
+                                "require('pkg\\'tail')\n"
+                                "local d = prerequire(\"pkg.name\")\n"
+                                "require(path)\n",
+                                expected, 7));
+    PASS();
+}
+
+TEST(lua_import_long_path_rows) {
+    char path[701];
+    memset(path, 'x', sizeof(path) - 1);
+    path[sizeof(path) - 1] = '\0';
+    char source[sizeof(path) + sizeof("require('')")];
+    snprintf(source, sizeof(source), "require('%s')", path);
+    const CBMImport expected = {.module_path = path, .local_name = path};
+    ASSERT_TRUE(lua_import_rows(source, &expected, 1));
+    PASS();
+}
+
+TEST(lua_import_empty_rows) {
+    ASSERT_TRUE(lua_import_rows("", NULL, 0));
+    PASS();
+}
+
 static bool es_import_rows(const char *source, CBMLanguage language, const char *file,
                            const CBMImport *expected, int count) {
     CBMFileResult *rust = do_extract(source, language, file);
@@ -1939,6 +1993,9 @@ SUITE(extraction_imports) {
     RUN_TEST(ruby_import_require_rows);
     RUN_TEST(ruby_import_long_path_rows);
     RUN_TEST(ruby_import_empty_rows);
+    RUN_TEST(lua_import_text_rows);
+    RUN_TEST(lua_import_long_path_rows);
+    RUN_TEST(lua_import_empty_rows);
     cbm_init();
 
     /* Working languages — all expected GREEN (regression guards) */
