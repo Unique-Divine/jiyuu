@@ -21,6 +21,69 @@ static CBMFileResult *extract_py(const char *source) {
                             "test", "main.py", 0, NULL, NULL);
 }
 
+static int compare_builtin_defs(const char *source, int source_defs, bool duplicate_len) {
+    CBMFileResult *rust =
+        cbm_extract_file(source, (int)strlen(source), CBM_LANG_PYTHON,
+                         "builtins", "__init__.py", 0, NULL, NULL);
+    ASSERT_NOT_NULL(rust);
+    ASSERT(!rust->has_error);
+    ASSERT(!rust->lsp_skipped);
+    ASSERT_EQ(rust->defs.count, source_defs + 12);
+    ASSERT_STR_EQ(rust->defs.items[0].qualified_name, "builtins.__init__");
+
+    CBMFileResult baseline = {0};
+    cbm_arena_init(&baseline.arena);
+    for (int i = 0; i < source_defs; i++) {
+        ASSERT_STR_EQ(rust->defs.items[i].file_path, "__init__.py");
+        cbm_defs_push(&baseline.defs, &baseline.arena, rust->defs.items[i]);
+    }
+    cbm_py_lsp_test_inject_builtins_c(&baseline, &baseline.arena);
+    ASSERT_EQ(rust->defs.count, baseline.defs.count);
+    ASSERT_EQ(rust->defs.cap, baseline.defs.cap);
+    for (int i = source_defs; i < baseline.defs.count; i++) {
+        const CBMDefinition *c = &baseline.defs.items[i];
+        const CBMDefinition *r = &rust->defs.items[i];
+        ASSERT_STR_EQ(r->qualified_name, c->qualified_name);
+        ASSERT_STR_EQ(r->name, c->name);
+        ASSERT_STR_EQ(r->label, c->label);
+        ASSERT_STR_EQ(r->file_path, c->file_path);
+        ASSERT_EQ(r->start_line, c->start_line);
+        ASSERT_EQ(r->end_line, c->end_line);
+        ASSERT_STR_EQ(r->signature, c->signature);
+        ASSERT_STR_EQ(r->parent_class, c->parent_class);
+        ASSERT_EQ(r->is_exported, c->is_exported);
+    }
+
+    if (duplicate_len) {
+        ASSERT_STR_EQ(rust->defs.items[1].qualified_name, "builtins.len");
+        ASSERT_STR_EQ(rust->defs.items[source_defs].qualified_name, "builtins.len");
+    }
+    cbm_arena_destroy(&baseline.arena);
+    cbm_free_result(rust);
+    PASS();
+}
+
+TEST(pylsp_builtin_defs_empty_file_parity) {
+    return compare_builtin_defs("", 1, false);
+}
+
+TEST(pylsp_builtin_defs_duplicate_qn_parity) {
+    return compare_builtin_defs("def len(values): return 0\n", 2, true);
+}
+
+TEST(pylsp_builtin_defs_grow_array_parity) {
+    // 31 functions and the module fill the first definition allocation.
+    char source[1024] = {0};
+    size_t used = 0;
+    for (int i = 0; i < 31; i++) {
+        int n = snprintf(source + used, sizeof(source) - used,
+                         "def f%d(): return len([])\n", i);
+        ASSERT(n > 0 && (size_t)n < sizeof(source) - used);
+        used += (size_t)n;
+    }
+    return compare_builtin_defs(source, 32, false);
+}
+
 static int find_resolved(const CBMFileResult *r, const char *callerSub, const char *calleeSub) {
     for (int i = 0; i < r->resolved_calls.count; i++) {
         const CBMResolvedCall *rc = &r->resolved_calls.items[i];
@@ -6038,6 +6101,9 @@ TEST(pylsp_walk_fixture_extracts) {
 
 
 SUITE(py_lsp) {
+    RUN_TEST(pylsp_builtin_defs_empty_file_parity);
+    RUN_TEST(pylsp_builtin_defs_duplicate_qn_parity);
+    RUN_TEST(pylsp_builtin_defs_grow_array_parity);
     RUN_TEST(pylsp_range_order_boundaries_and_null_contract);
     RUN_TEST(pylsp_range_growth_rebuild_seal_and_independent_failure);
     RUN_TEST(pylsp_range_invalid_snapshot_uses_complete_scan);
