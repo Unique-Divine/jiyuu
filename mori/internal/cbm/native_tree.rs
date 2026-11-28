@@ -27,10 +27,17 @@ struct ByteRange {
     end: u32,
 }
 
+#[repr(C)]
+struct RowRange {
+    start: u32,
+    end: u32,
+}
+
 // The C bridge marks only the initialized fields before Tree-sitter reads them.
 unsafe extern "C" {
     fn cbm_ffi_ts_node_type(node: *const RawNode) -> *const c_char;
     fn cbm_ffi_ts_node_byte_range(node: *const RawNode) -> ByteRange;
+    fn cbm_ffi_ts_node_rows(node: *const RawNode) -> RowRange;
     fn cbm_ffi_ts_node_child_count(node: *const RawNode) -> u32;
     fn cbm_ffi_ts_node_child(node: *const RawNode, index: u32) -> RawNode;
     fn cbm_ffi_ts_node_is_named(node: *const RawNode) -> bool;
@@ -251,6 +258,12 @@ impl<'tree> BorrowedNode<'tree> {
     pub(crate) fn range(self) -> Range<usize> {
         // SAFETY: The borrow guarantees the tree remains live.
         unsafe { self.raw.range() }
+    }
+
+    pub(crate) fn rows(self) -> (u32, u32) {
+        // SAFETY: The borrow guarantees a live node for both source points.
+        let rows = unsafe { cbm_ffi_ts_node_rows(self.as_raw()) };
+        (rows.start, rows.end)
     }
 
     pub(crate) fn text(self, source: &[u8]) -> Option<&[u8]> {

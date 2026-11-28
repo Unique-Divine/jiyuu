@@ -11,6 +11,8 @@
 // spec: the file base keeps the extension, so it is unique per file).
 
 #include "cbm.h"
+
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 #include "arena.h"
 #include "helpers.h"
 #include "tree_sitter/api.h"
@@ -1759,10 +1761,12 @@ static void extract_k8s_manifest(CBMExtractCtx *ctx) {
 // Public entry point
 // ---------------------------------------------------------------------------
 
-void cbm_extract_k8s(CBMExtractCtx *ctx) {
+void cbm_extract_k8s_c_ref(CBMExtractCtx *ctx) {
     if (ctx->language == CBM_LANG_KUSTOMIZE) {
         extract_kustomize(ctx);
     } else if (ctx->language == CBM_LANG_K8S) {
         extract_k8s_manifest(ctx);
     }
 }
+
+#endif /* CBM_ENABLE_TEST_SEAMS */

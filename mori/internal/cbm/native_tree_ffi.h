@@ -18,6 +18,11 @@ typedef struct {
     uint32_t end;
 } cbm_ts_node_byte_range;
 cbm_ts_node_byte_range cbm_ffi_ts_node_byte_range(const TSNode *node);
+typedef struct {
+    uint32_t start;
+    uint32_t end;
+} cbm_ts_node_rows;
+cbm_ts_node_rows cbm_ffi_ts_node_rows(const TSNode *node);
 uint32_t cbm_ffi_ts_node_child_count(const TSNode *node);
 TSNode cbm_ffi_ts_node_child(const TSNode *node, uint32_t index);
 bool cbm_ffi_ts_node_is_named(const TSNode *node);

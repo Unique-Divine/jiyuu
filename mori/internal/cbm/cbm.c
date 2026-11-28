@@ -3881,6 +3881,139 @@ static void cbm_swift_type_imports(CBMFileResult *result, CBMLanguage language) 
     }
 }
 
+typedef struct {
+    const char *bytes;
+    size_t len;
+} K8sText;
+
+typedef struct {
+    K8sText name;
+    K8sText qn;
+    K8sText version;
+    K8sText labels;
+    int first_line;
+    int last_line;
+} K8sDefView;
+
+typedef struct {
+    CBMK8sFactKind fact;
+    int def_index;
+    K8sText kind, ns, name, via, edge, route, container, key;
+    K8sText group, version, path, selector, url, release;
+    int line, start_line, end_line;
+} K8sFactView;
+
+typedef struct {
+    int (*definition)(void *, const K8sDefView *);
+    void (*import)(void *, const K8sText *, const K8sText *);
+    void (*fact)(void *, const K8sFactView *);
+    void (*deploy_namespace)(void *, const K8sText *);
+} K8sSinks;
+
+extern void mori_extract_k8s(TSNode root, const char *source, size_t source_len,
+                             CBMLanguage language, const char *project, const char *path,
+                             const char *module, void *context, const K8sSinks *sinks);
+
+typedef struct {
+    CBMExtractCtx *ctx;
+    int first_fact;
+} K8sSinkContext;
+
+static const char *store_k8s_text(CBMArena *arena, K8sText text) {
+    return text.bytes ? cbm_arena_strndup(arena, text.len ? text.bytes : "", text.len) : NULL;
+}
+
+static int store_k8s_definition(void *userdata, const K8sDefView *view) {
+    K8sSinkContext *context = userdata;
+    CBMExtractCtx *ctx = context->ctx;
+    CBMArena *arena = ctx->arena;
+    CBMDefinition def = {
+        .name = store_k8s_text(arena, view->name),
+        .qualified_name = store_k8s_text(arena, view->qn),
+        .label = cbm_arena_strdup(arena, "Resource"),
+        .file_path = ctx->rel_path,
+        .start_line = view->first_line,
+        .end_line = view->last_line,
+    };
+    if (view->version.bytes || view->labels.bytes) {
+        const char **props = cbm_arena_alloc(arena, 5 * sizeof(*props));
+        if (props) {
+            int n = 0;
+            if (view->version.bytes) {
+                props[n++] = "version";
+                props[n++] = store_k8s_text(arena, view->version);
+            }
+            if (view->labels.bytes) {
+                props[n++] = "labels";
+                props[n++] = store_k8s_text(arena, view->labels);
+            }
+            props[n] = NULL;
+            def.extra_props = props;
+        }
+    }
+    cbm_defs_push(&ctx->result->defs, arena, def);
+    context->first_fact = ctx->result->k8s_facts.count;
+    return ctx->result->defs.count - 1;
+}
+
+static void store_k8s_import(void *userdata, const K8sText *name, const K8sText *path) {
+    K8sSinkContext *context = userdata;
+    CBMExtractCtx *ctx = context->ctx;
+    CBMImport import = {
+        .local_name = store_k8s_text(ctx->arena, *name),
+        .module_path = store_k8s_text(ctx->arena, *path),
+    };
+    cbm_imports_push(&ctx->result->imports, ctx->arena, import);
+}
+
+static void store_k8s_fact(void *userdata, const K8sFactView *row) {
+    K8sSinkContext *context = userdata;
+    CBMArena *arena = context->ctx->arena;
+    CBMK8sFact fact = {
+        .fact = row->fact,
+        .def_index = row->def_index,
+        .kind = store_k8s_text(arena, row->kind),
+        .ns = store_k8s_text(arena, row->ns),
+        .name = store_k8s_text(arena, row->name),
+        .via = store_k8s_text(arena, row->via),
+        .edge = store_k8s_text(arena, row->edge),
+        .route = store_k8s_text(arena, row->route),
+        .container = store_k8s_text(arena, row->container),
+        .key = store_k8s_text(arena, row->key),
+        .group = store_k8s_text(arena, row->group),
+        .version = store_k8s_text(arena, row->version),
+        .path = store_k8s_text(arena, row->path),
+        .selector = store_k8s_text(arena, row->selector),
+        .url = store_k8s_text(arena, row->url),
+        .release = store_k8s_text(arena, row->release),
+        .line = row->line,
+        .start_line = row->start_line,
+        .end_line = row->end_line,
+    };
+    cbm_k8sfact_push(&context->ctx->result->k8s_facts, arena, fact);
+}
+
+static void store_k8s_deploy_namespace(void *userdata, const K8sText *ns) {
+    K8sSinkContext *context = userdata;
+    CBMK8sFactArray *facts = &context->ctx->result->k8s_facts;
+    for (int i = context->first_fact; i < facts->count; i++) {
+        if (facts->items[i].fact == CBM_K8S_FACT_DEPLOY) {
+            facts->items[i].ns = store_k8s_text(context->ctx->arena, *ns);
+        }
+    }
+}
+
+void cbm_extract_k8s(CBMExtractCtx *ctx) {
+    if (!ctx->source || ctx->source_len < 0) {
+        return;
+    }
+    static const K8sSinks sinks = {store_k8s_definition, store_k8s_import, store_k8s_fact,
+                                   store_k8s_deploy_namespace};
+    K8sSinkContext context = {.ctx = ctx};
+    mori_extract_k8s(ctx->root, ctx->source, (size_t)ctx->source_len, ctx->language,
+                      ctx->project, ctx->rel_path, ctx->module_qn, &context, &sinks);
+}
+
 static CBMFileResult *extract_file_ex_body(const char *source, int source_len, CBMLanguage language,
                                            const char *project, const char *rel_path,
                                            int64_t timeout_micros, const char **extra_defines,

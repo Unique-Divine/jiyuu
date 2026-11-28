@@ -54,6 +54,9 @@ mod explicit_override;
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/extract_channels.rs"]
 mod extract_channels;
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/extract_k8s.rs"]
+mod extract_k8s;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/extraction_schedule.rs"]
 mod extraction_schedule;

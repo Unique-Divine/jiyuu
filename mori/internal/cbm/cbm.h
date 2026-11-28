@@ -1501,6 +1501,9 @@ const char *cbm_route_canon_path(const char *in, char *out, size_t out_sz);
 void cbm_extract_unified(CBMExtractCtx *ctx);
 
 // K8s / Kustomize semantic extractor (called when language is CBM_LANG_K8S or CBM_LANG_KUSTOMIZE).
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+void cbm_extract_k8s_c_ref(CBMExtractCtx *ctx);
+#endif
 void cbm_extract_k8s(CBMExtractCtx *ctx);
 
 // --- Label predicates ---
