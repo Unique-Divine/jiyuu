@@ -568,6 +568,7 @@ PIPELINE_SRCS = \
     src/pipeline/pass_envjoin.c \
     src/pipeline/pass_ci.c \
     src/pipeline/pass_similarity_bridge.c \
+    src/pipeline/pass_semantic_edges_bridge.c \
     src/pipeline/pass_semantic_edges.c \
     src/pipeline/pass_complexity_bridge.c \
     src/pipeline/pass_cross_repo.c \

@@ -1,3 +1,4 @@
+#ifdef CBM_ENABLE_TEST_SEAMS
 /*
  * pass_semantic_edges.c — Emit SEMANTICALLY_RELATED edges from combined
  * algorithmic embeddings (11 signals, zero external dependencies).
@@ -3088,7 +3089,7 @@ static void phase6c_doc_sections(cbm_pipeline_ctx_t *ctx, const cbm_sem_func_t *
     doc_files_free(&files);
 }
 
-int cbm_pipeline_pass_semantic_edges(cbm_pipeline_ctx_t *ctx) {
+int cbm_pipeline_pass_semantic_edges_c(cbm_pipeline_ctx_t *ctx) {
     /* Controlled by pipeline mode, not env var. Full and moderate run every
      * phase. Fast mode has no SEMANTICALLY_RELATED edges: it runs the pass
      * only for doc -> code candidates, doc-only -- phases 1-4 (the corpus and
@@ -3203,3 +3204,4 @@ int cbm_pipeline_pass_semantic_edges(cbm_pipeline_ctx_t *ctx) {
 
     return 0;
 }
+#endif
