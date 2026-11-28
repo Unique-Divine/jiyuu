@@ -387,6 +387,25 @@ mod markdown_extract;
 mod ts_static_imports;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/csharp_imports.rs"]
+mod csharp_imports;
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/es_imports.rs"]
+mod es_imports;
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/java_imports.rs"]
+mod java_imports;
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/kotlin_imports.rs"]
+mod kotlin_imports;
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/native_imports.rs"]
+mod native_imports;
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/php_imports.rs"]
+mod php_imports;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "cli/activation_transaction/mod.rs"]
 mod activation_transaction;
 #[cfg(feature = "native-engine-abi")]
