@@ -538,8 +538,6 @@ PIPELINE_SRCS = \
     src/pipeline/pass_semantic.c \
     src/pipeline/pass_githistory.c \
     src/pipeline/pass_gitdiff.c \
-    src/pipeline/pass_configures.c \
-    src/pipeline/pass_configlink.c \
     src/pipeline/pass_doclinks_abi.c \
     src/pipeline/doc_links.c \
     src/pipeline/doc_links_cs.c \
@@ -565,7 +563,6 @@ PIPELINE_SRCS = \
     src/pipeline/pass_terraform.c \
     src/pipeline/pass_ansible.c \
     src/pipeline/pass_docker.c \
-    src/pipeline/pass_envjoin.c \
     src/pipeline/pass_ci.c \
     src/pipeline/pass_similarity_bridge.c \
     src/pipeline/pass_semantic_edges.c \

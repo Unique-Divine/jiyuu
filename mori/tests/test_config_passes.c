@@ -1,4 +1,4 @@
-/* C and Rust comparisons at the graph buffer boundary used by indexing. */
+/* Config pass regression cases at the graph buffer boundary used by indexing. */
 #include "test_framework.h"
 #include "graph_buffer/graph_buffer.h"
 #include "pipeline/pipeline_internal.h"
@@ -30,36 +30,12 @@ static int expect_edges(cbm_gbuf_t *gb, int offset, const config_edge_t *expecte
     PASS();
 }
 
-static int compare_edges(cbm_gbuf_t *reference, cbm_gbuf_t *candidate) {
-    const cbm_gbuf_edge_t **c = NULL;
-    const cbm_gbuf_edge_t **rust = NULL;
-    int c_count = 0;
-    int rust_count = 0;
-    ASSERT_EQ(cbm_gbuf_find_edges_by_type(reference, "CONFIGURES", &c, &c_count), 0);
-    ASSERT_EQ(cbm_gbuf_find_edges_by_type(candidate, "CONFIGURES", &rust, &rust_count), 0);
-    ASSERT_EQ(rust_count, c_count);
-    for (int i = 0; i < c_count; i++) {
-        ASSERT_EQ(rust[i]->id, c[i]->id);
-        ASSERT_EQ(rust[i]->source_id, c[i]->source_id);
-        ASSERT_EQ(rust[i]->target_id, c[i]->target_id);
-        ASSERT_STR_EQ(rust[i]->type, c[i]->type);
-        ASSERT_STR_EQ(rust[i]->properties_json, c[i]->properties_json);
-    }
-    ASSERT_EQ(cbm_gbuf_next_id(candidate), cbm_gbuf_next_id(reference));
-    PASS();
-}
-
 static int64_t define(cbm_gbuf_t *gb, const char *label, const char *name, const char *qn,
                       const char *file, const char *props) {
     return cbm_gbuf_upsert_node(gb, label, name, qn, file, 1, 1, props);
 }
 
-static int run_c_configlink(cbm_gbuf_t *gb) {
-    cbm_pipeline_ctx_t ctx = {.gbuf = gb};
-    return cbm_pipeline_pass_configlink_c(&ctx);
-}
-
-TEST(configures_names_c_rust) {
+TEST(configures_names) {
     static const struct {
         const char *key;
         const char *normalized;
@@ -80,20 +56,23 @@ TEST(configures_names_c_rust) {
     static const size_t capacities[] = {0, 1, 4, 12, 256, 512, 1024};
     for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
         ASSERT_EQ(cbm_is_env_var_name(cases[i].key), cases[i].env);
-        ASSERT_EQ(cbm_is_env_var_name(cases[i].key), cbm_is_env_var_name_c(cases[i].key));
         for (size_t j = 0; j < sizeof(capacities) / sizeof(*capacities); j++) {
-            char c[1024];
-            char rust[1024];
-            memset(c, '!', sizeof(c));
-            memset(rust, '!', sizeof(rust));
+            char output[1024];
+            char expected[1024];
+            memset(output, '!', sizeof(output));
+            memset(expected, '!', sizeof(expected));
             size_t limit = capacities[j];
-            int count = cbm_normalize_config_key(cases[i].key, rust, limit);
-            ASSERT_EQ(count, cbm_normalize_config_key_c(cases[i].key, c, limit));
-            ASSERT_EQ(count, limit ? cases[i].words : 0);
-            ASSERT_EQ(memcmp(rust, c, sizeof(rust)), 0);
-            if (cases[i].normalized && limit > strlen(cases[i].normalized)) {
-                ASSERT_STR_EQ(rust, cases[i].normalized);
+            if (cases[i].normalized && limit > 0) {
+                size_t len = strlen(cases[i].normalized);
+                if (len >= limit) {
+                    len = limit - 1;
+                }
+                memcpy(expected, cases[i].normalized, len);
+                expected[len] = '\0';
             }
+            int count = cbm_normalize_config_key(cases[i].key, output, limit);
+            ASSERT_EQ(count, limit ? cases[i].words : 0);
+            ASSERT_EQ(memcmp(output, expected, sizeof(output)), 0);
         }
     }
     ASSERT_EQ(cbm_normalize_config_key("DATABASE_HOST", NULL, 8), 0);
@@ -101,17 +80,14 @@ TEST(configures_names_c_rust) {
     char key[520];
     memset(key, 'a', sizeof(key));
     memcpy(key + 509, "bC-D", 5);
-    char c[1024];
-    char rust[1024];
-    ASSERT_EQ(cbm_normalize_config_key_c(key, c, sizeof(c)), 2);
-    ASSERT_EQ(cbm_normalize_config_key(key, rust, sizeof(rust)), 2);
-    ASSERT_EQ(strlen(rust), 512);
-    ASSERT_STR_EQ(rust + 509, "b_c");
-    ASSERT_STR_EQ(rust, c);
+    char output[1024];
+    ASSERT_EQ(cbm_normalize_config_key(key, output, sizeof(output)), 2);
+    ASSERT_EQ(strlen(output), 512);
+    ASSERT_STR_EQ(output + 509, "b_c");
     PASS();
 }
 
-TEST(configures_extensions_c_rust) {
+TEST(configures_extensions) {
     static const struct {
         const char *path;
         bool config;
@@ -125,19 +101,15 @@ TEST(configures_extensions_c_rust) {
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
         ASSERT_EQ(cbm_has_config_extension(cases[i].path), cases[i].config);
-        ASSERT_EQ(cbm_has_config_extension(cases[i].path), cbm_has_config_extension_c(cases[i].path));
     }
     PASS();
 }
 
-TEST(configlink_empty_c_rust) {
-    cbm_gbuf_t *c = cbm_gbuf_new("test", "/tmp/test");
-    cbm_gbuf_t *rust = cbm_gbuf_new("test", "/tmp/test");
-    ASSERT_EQ(run_c_configlink(c), 0);
-    ASSERT_EQ(mori_pipeline_pass_configlink(rust), 0);
-    ASSERT_EQ(compare_edges(c, rust), 0);
-    cbm_gbuf_free(c);
-    cbm_gbuf_free(rust);
+TEST(configlink_empty) {
+    cbm_gbuf_t *gb = cbm_gbuf_new("test", "/tmp/test");
+    ASSERT_EQ(mori_pipeline_pass_configlink(gb), 0);
+    ASSERT_EQ(cbm_gbuf_edge_count(gb), 0);
+    cbm_gbuf_free(gb);
     PASS();
 }
 
@@ -188,7 +160,7 @@ static cbm_gbuf_t *mixed_config(void) {
 #define DEP_PROPS(confidence, name) \
     "{\"strategy\":\"dependency_import\",\"confidence\":" confidence ",\"dep_name\":\"" name "\"}"
 
-TEST(configlink_formats_order_and_duplicates_c_rust) {
+TEST(configlink_formats_order_and_duplicates) {
     static const config_edge_t expected[] = {
         {"code.f01", "cfg.01", KEY_PROPS("0.85", "DATABASE_HOST")},
         {"code.f02", "cfg.01", KEY_PROPS("0.75", "DATABASE_HOST")},
@@ -202,17 +174,13 @@ TEST(configlink_formats_order_and_duplicates_c_rust) {
         {"rust.lib", "manifest.Dependencies.serde", DEP_PROPS("0.95", "Serde")},
         {"js.app", "manifest.devDependencies.sdk", DEP_PROPS("0.80", "@sai/sdk")},
     };
-    cbm_gbuf_t *c = mixed_config();
-    cbm_gbuf_t *rust = mixed_config();
+    cbm_gbuf_t *gb = mixed_config();
     int count = (int)(sizeof(expected) / sizeof(*expected));
     for (int iteration = 0; iteration < 2; iteration++) {
-        ASSERT_EQ(run_c_configlink(c), count + 1);
-        ASSERT_EQ(mori_pipeline_pass_configlink(rust), count + 1);
-        ASSERT_EQ(compare_edges(c, rust), 0);
-        ASSERT_EQ(expect_edges(rust, 0, expected, count), 0);
+        ASSERT_EQ(mori_pipeline_pass_configlink(gb), count + 1);
+        ASSERT_EQ(expect_edges(gb, 0, expected, count), 0);
     }
-    cbm_gbuf_free(c);
-    cbm_gbuf_free(rust);
+    cbm_gbuf_free(gb);
     PASS();
 }
 
@@ -245,28 +213,24 @@ static cbm_gbuf_t *bounded_config(void) {
     return gb;
 }
 
-TEST(configlink_bounds_c_rust) {
-    cbm_gbuf_t *c = bounded_config();
-    cbm_gbuf_t *rust = bounded_config();
-    ASSERT_EQ(run_c_configlink(c), DEP_CAP + 1);
-    ASSERT_EQ(mori_pipeline_pass_configlink(rust), DEP_CAP + 1);
-    ASSERT_EQ(compare_edges(c, rust), 0);
+TEST(configlink_bounds) {
+    cbm_gbuf_t *gb = bounded_config();
+    ASSERT_EQ(mori_pipeline_pass_configlink(gb), DEP_CAP + 1);
     const cbm_gbuf_edge_t **edges = NULL;
     int count = 0;
-    ASSERT_EQ(cbm_gbuf_find_edges_by_type(rust, "CONFIGURES", &edges, &count), 0);
+    ASSERT_EQ(cbm_gbuf_find_edges_by_type(gb, "CONFIGURES", &edges, &count), 0);
     ASSERT_EQ(count, DEP_CAP + 1);
     ASSERT_EQ(strlen(edges[0]->properties_json), 511);
-    ASSERT_STR_EQ(cbm_gbuf_find_by_id(rust, edges[1]->target_id)->qualified_name,
+    ASSERT_STR_EQ(cbm_gbuf_find_by_id(gb, edges[1]->target_id)->qualified_name,
                   "manifest.dependencies.dep2048");
-    ASSERT_STR_EQ(cbm_gbuf_find_by_id(rust, edges[DEP_CAP]->target_id)->qualified_name,
+    ASSERT_STR_EQ(cbm_gbuf_find_by_id(gb, edges[DEP_CAP]->target_id)->qualified_name,
                   "manifest.dependencies.dep0001");
     ASSERT_NOT_NULL(strstr(edges[DEP_CAP]->properties_json, "\"confidence\":0.95"));
-    cbm_gbuf_free(c);
-    cbm_gbuf_free(rust);
+    cbm_gbuf_free(gb);
     PASS();
 }
 
-TEST(envjoin_image_paths_c_rust) {
+TEST(envjoin_image_paths) {
     static const struct {
         const char *props;
         const char *path;
@@ -291,7 +255,6 @@ TEST(envjoin_image_paths_c_rust) {
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
         bool copies = cbm_envjoin_props_hold(cases[i].props, cases[i].path);
-        ASSERT_EQ(copies, cbm_envjoin_props_hold_c(cases[i].props, cases[i].path));
         ASSERT_EQ(copies, cases[i].copies);
     }
     char path[4105];
@@ -299,10 +262,8 @@ TEST(envjoin_image_paths_c_rust) {
     memcpy(path + 4095, "/deep.js", 9);
     static const char props[] = "{\"image_files\":[\"a*\"]}";
     ASSERT_TRUE(cbm_envjoin_props_hold(props, path));
-    ASSERT_TRUE(cbm_envjoin_props_hold_c(props, path));
     memcpy(path + 4095, "a/deep.js", 10);
     ASSERT_FALSE(cbm_envjoin_props_hold(props, path));
-    ASSERT_FALSE(cbm_envjoin_props_hold_c(props, path));
     PASS();
 }
 
@@ -392,14 +353,14 @@ static env_fixture_t image_graph(void) {
     };
 }
 
-static int run_env_join(env_fixture_t *f, bool rust, bool incremental) {
+static int run_env_join(env_fixture_t *f, bool incremental) {
     cbm_envjoin_base_t base = {
         .sets = &f->set, .set_count = 1,
         .imgs = &f->image, .img_count = 1,
         .readers = f->readers, .reader_count = (int)(sizeof(f->readers) / sizeof(*f->readers)),
     };
     cbm_pipeline_ctx_t ctx = {.gbuf = f->gb, .envjoin_base = incremental ? &base : NULL};
-    return rust ? cbm_pipeline_env_join(&ctx) : cbm_pipeline_env_join_c(&ctx);
+    return cbm_pipeline_env_join(&ctx);
 }
 
 #define JOIN_PROPS(file) "{\"strategy\":\"env_read\",\"dockerfile\":\"" file "\"}"
@@ -418,47 +379,40 @@ static const config_edge_t expected_join[] = {
 };
 
 static int check_env_join(bool incremental) {
-    env_fixture_t c = image_graph();
-    env_fixture_t rust = image_graph();
+    env_fixture_t fixture = image_graph();
     int count = (int)(sizeof(expected_join) / sizeof(*expected_join)) - !incremental;
     for (int iteration = 0; iteration < 2; iteration++) {
-        ASSERT_EQ(run_env_join(&c, false, incremental), count);
-        ASSERT_EQ(run_env_join(&rust, true, incremental), count);
-        ASSERT_EQ(compare_edges(c.gb, rust.gb), 0);
-        ASSERT_EQ(expect_edges(rust.gb, 8, expected_join, count), 0);
+        ASSERT_EQ(run_env_join(&fixture, incremental), count);
+        ASSERT_EQ(expect_edges(fixture.gb, 8, expected_join, count), 0);
     }
-    cbm_gbuf_free(c.gb);
-    cbm_gbuf_free(rust.gb);
+    cbm_gbuf_free(fixture.gb);
     PASS();
 }
 
-TEST(envjoin_full_c_rust) {
+TEST(envjoin_full) {
     return check_env_join(false);
 }
 
-TEST(envjoin_incremental_c_rust) {
+TEST(envjoin_incremental) {
     return check_env_join(true);
 }
 
-TEST(envjoin_empty_c_rust) {
-    env_fixture_t c = {.gb = cbm_gbuf_new("test", "/tmp/test")};
-    env_fixture_t rust = {.gb = cbm_gbuf_new("test", "/tmp/test")};
-    ASSERT_EQ(run_env_join(&c, false, false), 0);
-    ASSERT_EQ(run_env_join(&rust, true, false), 0);
-    ASSERT_EQ(compare_edges(c.gb, rust.gb), 0);
-    cbm_gbuf_free(c.gb);
-    cbm_gbuf_free(rust.gb);
+TEST(envjoin_empty) {
+    env_fixture_t fixture = {.gb = cbm_gbuf_new("test", "/tmp/test")};
+    ASSERT_EQ(run_env_join(&fixture, false), 0);
+    ASSERT_EQ(cbm_gbuf_edge_count(fixture.gb), 0);
+    cbm_gbuf_free(fixture.gb);
     PASS();
 }
 
 SUITE(config_passes) {
-    RUN_TEST(configures_names_c_rust);
-    RUN_TEST(configures_extensions_c_rust);
-    RUN_TEST(configlink_empty_c_rust);
-    RUN_TEST(configlink_formats_order_and_duplicates_c_rust);
-    RUN_TEST(configlink_bounds_c_rust);
-    RUN_TEST(envjoin_image_paths_c_rust);
-    RUN_TEST(envjoin_full_c_rust);
-    RUN_TEST(envjoin_incremental_c_rust);
-    RUN_TEST(envjoin_empty_c_rust);
+    RUN_TEST(configures_names);
+    RUN_TEST(configures_extensions);
+    RUN_TEST(configlink_empty);
+    RUN_TEST(configlink_formats_order_and_duplicates);
+    RUN_TEST(configlink_bounds);
+    RUN_TEST(envjoin_image_paths);
+    RUN_TEST(envjoin_full);
+    RUN_TEST(envjoin_incremental);
+    RUN_TEST(envjoin_empty);
 }

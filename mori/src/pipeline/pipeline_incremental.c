@@ -3037,7 +3037,7 @@ static const char *closure_ansible_dependent_decline(cbm_store_t *store, const c
     return NULL;
 }
 
-/* The env join (pass_envjoin.c) reads each image's files from its
+/* The env join (envjoin.rs) reads each image's files from its
  * Dockerfile's Module, stored with the ignore patterns of its context: an
  * ignore file changing, or a deletion of a file an image copies (which
  * context a Dockerfile's sources resolve in can follow it), declines to the
@@ -3985,7 +3985,7 @@ static int run_closure_delta(cbm_pipeline_t *p, const char *db_path, const char 
     /* An Image's build edges (Image -> Dockerfile, pass_docker.c) belong to
      * the skaffold / compose file declaring them, not to either end: the K8s
      * pass just recomputed them from every build file, so they replace the
-     * staging set wholesale. So do the env join's edges (pass_envjoin.c),
+     * staging set wholesale. So do the env join's edges (envjoin.rs),
      * recomputed from this repair's files and the stored rest. */
     if (cbm_delta_drop_edges_from_label(staging, project, CBM_BUILD_EDGE_TYPE,
                                         CBM_BUILD_EDGE_SOURCE) < 0 ||
@@ -4632,7 +4632,7 @@ int cbm_pipeline_run_incremental(cbm_pipeline_t *p, const char *db_path, cbm_fil
     /* An Image's build edges (Image -> Dockerfile, pass_docker.c) belong to
      * the skaffold / compose file declaring them, not to either end: the K8s
      * pass recomputes them all from every build file, so none is kept (nor
-     * captured below). Neither is an env join edge (pass_envjoin.c): the
+     * captured below). Neither is an env join edge (envjoin.rs): the
      * join recomputes them all over the whole loaded graph. */
     CBMArena decl_arena; /* the files that declared image builds before */
     cbm_arena_init_lazy(&decl_arena, CBM_SZ_4K);
