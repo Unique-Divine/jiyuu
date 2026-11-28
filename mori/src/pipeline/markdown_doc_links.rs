@@ -99,7 +99,7 @@ unsafe extern "C" {
         first: *mut u32,
         last: *mut u32,
     ) -> bool;
-    fn cbm_pipeline_file_node(
+    fn mori_md_file_node(
         graph: *const c_void,
         project: *const c_char,
         path: *const c_char,
@@ -198,7 +198,7 @@ impl<'a> Graph<'a> {
         key[..path.len()].copy_from_slice(path);
         // SAFETY: The graph owns the returned node. Normalized paths fit in key.
         unsafe {
-            cbm_pipeline_file_node(self.0, project.as_ptr(), key.as_ptr().cast())
+            mori_md_file_node(self.0, project.as_ptr(), key.as_ptr().cast())
                 .as_ref()
         }
         .map(NodeRef)

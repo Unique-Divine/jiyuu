@@ -43,6 +43,11 @@ _Static_assert(CBM_DOCLINK_MD_FILENAME == 2 && CBM_DOCLINK_MD_DIR == 3 &&
                    CBM_DOCLINK_MD_QUALIFIED == 4,
                "Markdown span shape ABI");
 
+const cbm_gbuf_node_t *mori_md_file_node(const cbm_gbuf_t *graph, const char *project,
+                                          const char *path) {
+    return cbm_pipeline_file_node(graph, project, path);
+}
+
 int mori_md_file_kind(const char *path, const char *base) {
     CBMLanguage lang = cbm_language_for_filename(base);
     if (lang == CBM_LANG_COUNT) {
