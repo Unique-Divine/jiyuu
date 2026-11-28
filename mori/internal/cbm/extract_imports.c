@@ -1596,56 +1596,10 @@ static void parse_es_imports(CBMExtractCtx *ctx) {
 // --- Java imports ---
 // import_declaration -> scoped_identifier
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-static CBM_TLS bool use_c_java_imports;
-
-void cbm_test_use_c_java_imports(bool enabled) {
-    use_c_java_imports = enabled;
-}
-
-static void parse_c_java_imports(CBMExtractCtx *ctx) {
-    CBMArena *a = ctx->arena;
-
-    TSTreeCursor cursor = ts_tree_cursor_new(ctx->root);
-    if (!ts_tree_cursor_goto_first_child(&cursor)) {
-        ts_tree_cursor_delete(&cursor);
-        return;
-    }
-    do {
-        TSNode node = ts_tree_cursor_current_node(&cursor);
-        if (strcmp(ts_node_type(node), "import_declaration") != 0) {
-            continue;
-        }
-
-        // Get the full import path (skip "import" and "static" keywords)
-        uint32_t nc = ts_node_child_count(node);
-        for (uint32_t j = 0; j < nc; j++) {
-            TSNode child = ts_node_child(node, j);
-            const char *ck = ts_node_type(child);
-            if (strcmp(ck, "scoped_identifier") == 0 || strcmp(ck, "identifier") == 0) {
-                char *path = cbm_node_text(a, child, ctx->source);
-                if (path && path[0]) {
-                    CBMImport imp = {.local_name = path_last(a, path), .module_path = path};
-                    cbm_imports_push(&ctx->result->imports, a, imp);
-                }
-                break;
-            }
-        }
-    } while (ts_tree_cursor_goto_next_sibling(&cursor));
-    ts_tree_cursor_delete(&cursor);
-}
-#endif
-
 extern void mori_java_extract_imports(TSNode root, const char *source, size_t source_len,
                                      void *context, native_import_emit_t emit);
 
 static void parse_java_imports(CBMExtractCtx *ctx) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (use_c_java_imports) {
-        parse_c_java_imports(ctx);
-        return;
-    }
-#endif
     if (ctx->source_len >= 0) {
         mori_java_extract_imports(ctx->root, ctx->source, (size_t)ctx->source_len, ctx,
                                   emit_native_import);
