@@ -11,6 +11,8 @@
  *   2. Method suffix → determines HTTP method (get→GET, post→POST)
  */
 #include "service_patterns.h"
+
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 #include "callable_sig.h"
 #include "foundation/constants.h"
 #include "foundation/mem_core.h"
@@ -846,7 +848,7 @@ static bool span_ends_with_ci(const char *text, size_t len, const char *suffix) 
     return true;
 }
 
-bool cbm_service_pattern_is_client_navigation(bool js_family, const char *callee_name) {
+bool cbm_service_pattern_is_client_navigation_c_ref(bool js_family, const char *callee_name) {
     if (!js_family || !callee_name || !callee_name[0]) {
         return false;
     }
@@ -914,7 +916,7 @@ static const char *strip_string_delimiters(const char *literal, char *buf, size_
  * URLs (elasticsearch, 2026-09-16). The wildcard route (slash-star alone) is a
  * path, so the block-comment shape needs its closing star-slash; a route
  * literal never holds a line break. */
-bool cbm_service_pattern_is_comment_text(const char *text) {
+bool cbm_service_pattern_is_comment_text_c_ref(const char *text) {
     if (!text || text[0] != '/') {
         return false;
     }
@@ -928,7 +930,7 @@ bool cbm_service_pattern_is_comment_text(const char *text) {
     return text[1] == '/' && (text[2] == ' ' || text[2] == '\t');
 }
 
-bool cbm_service_pattern_is_http_route_literal(const char *literal, const char *callee_name) {
+bool cbm_service_pattern_is_http_route_literal_c_ref(const char *literal, const char *callee_name) {
     char path_buf[1024];
     const char *path = strip_string_delimiters(literal, path_buf, sizeof(path_buf));
     if (!path || !path[0]) {
@@ -943,7 +945,7 @@ bool cbm_service_pattern_is_http_route_literal(const char *literal, const char *
     if (path[0] != '/') {
         return false;
     }
-    if (cbm_service_pattern_is_comment_text(path)) {
+    if (cbm_service_pattern_is_comment_text_c_ref(path)) {
         return false;
     }
     if (callee_is_delimiter_or_filesystem_builder(callee_name)) {
@@ -1112,7 +1114,7 @@ static const char *gql_skip_js_interpolation(const char *p) {
     return p;
 }
 
-const char *cbm_service_pattern_js_interpolation_end(const char *p) {
+const char *cbm_service_pattern_js_interpolation_end_c_ref(const char *p) {
     return gql_skip_js_interpolation(p);
 }
 
@@ -1193,7 +1195,7 @@ static const char *gql_operation_keyword(const char *tok, size_t len) {
     return NULL;
 }
 
-bool cbm_service_pattern_graphql_operation(const char *doc, const char **op_type, char *name_buf,
+bool cbm_service_pattern_graphql_operation_c_ref(const char *doc, const char **op_type, char *name_buf,
                                            size_t name_sz) {
     *op_type = "operation";
     if (name_buf && name_sz > 0) {
@@ -1267,7 +1269,7 @@ static bool graphql_alloc_signature(void *context, const char *bytes, size_t len
     return *out && graphql_copy_signature(*out, bytes, len);
 }
 
-bool cbm_service_pattern_graphql_signature(const char *doc, bool require_keyword, char *out,
+bool cbm_service_pattern_graphql_signature_c_ref(const char *doc, bool require_keyword, char *out,
                                            size_t out_sz) {
     if (!doc || !out || out_sz == 0) {
         return false;
@@ -1277,7 +1279,7 @@ bool cbm_service_pattern_graphql_signature(const char *doc, bool require_keyword
                                         graphql_copy_signature, out);
 }
 
-char *cbm_service_pattern_graphql_signature_alloc(const char *doc, bool require_keyword,
+char *cbm_service_pattern_graphql_signature_alloc_c_ref(const char *doc, bool require_keyword,
                                                   bool *shorthand) {
     if (shorthand) {
         *shorthand = false;
@@ -1294,7 +1296,7 @@ char *cbm_service_pattern_graphql_signature_alloc(const char *doc, bool require_
     return out;
 }
 
-const char *cbm_service_pattern_graphql_sig_parts(const char *sig, const char **op_type,
+const char *cbm_service_pattern_graphql_sig_parts_c_ref(const char *sig, const char **op_type,
                                                   char *name_buf, size_t name_sz) {
     static const char *const kws[] = {"query", "mutation", "subscription", NULL};
     *op_type = NULL;
@@ -1325,15 +1327,15 @@ const char *cbm_service_pattern_graphql_sig_parts(const char *sig, const char **
     return bar2 + SKIP_ONE;
 }
 
-const char *cbm_service_pattern_graphql_sig_next(const char *record) {
+const char *cbm_service_pattern_graphql_sig_next_c_ref(const char *record) {
     const char *nl = record ? strchr(record, '\n') : NULL;
     return nl ? nl + SKIP_ONE : NULL;
 }
 
-bool cbm_service_pattern_graphql_sig_has_paths(const char *sig) {
-    for (const char *r = sig; r; r = cbm_service_pattern_graphql_sig_next(r)) {
+bool cbm_service_pattern_graphql_sig_has_paths_c_ref(const char *sig) {
+    for (const char *r = sig; r; r = cbm_service_pattern_graphql_sig_next_c_ref(r)) {
         const char *type = NULL;
-        const char *paths = cbm_service_pattern_graphql_sig_parts(r, &type, NULL, 0);
+        const char *paths = cbm_service_pattern_graphql_sig_parts_c_ref(r, &type, NULL, 0);
         if (paths && *paths && *paths != '\n') {
             return true;
         }
@@ -1341,9 +1343,9 @@ bool cbm_service_pattern_graphql_sig_has_paths(const char *sig) {
     return false;
 }
 
-char *cbm_service_pattern_graphql_sig_select(const char *sig, const char *operation) {
+char *cbm_service_pattern_graphql_sig_select_c_ref(const char *sig, const char *operation) {
     size_t on = operation ? strlen(operation) : 0;
-    for (const char *r = sig; r && on > 0; r = cbm_service_pattern_graphql_sig_next(r)) {
+    for (const char *r = sig; r && on > 0; r = cbm_service_pattern_graphql_sig_next_c_ref(r)) {
         const char *bar = strchr(r, '|');
         const char *nl = strchr(r, '\n');
         if (!bar || (nl && bar > nl)) {
@@ -1366,7 +1368,7 @@ char *cbm_service_pattern_graphql_sig_select(const char *sig, const char *operat
 
 /* ── Public API ────────────────────────────────────────────────── */
 
-/* Per-worker TLS cache of cbm_service_pattern_match results.
+/* Per-worker TLS cache of cbm_service_pattern_match_c_ref results.
  * The hot path in resolve_file_calls invokes pattern matching for
  * EVERY resolved CALL (via emit_service_edge) — that's 6 pattern-list
  * scans × ~30 patterns × strstr per call. On kubernetes (~600k
@@ -1393,13 +1395,13 @@ static void svc_cache_free_key(const char *key, void *val, void *ud) {
     free((char *)key);
 }
 
-void cbm_service_pattern_cache_begin(void) {
+void cbm_service_pattern_cache_begin_c_ref(void) {
     if (_svc_cache)
         return; /* idempotent */
     _svc_cache = cbm_ht_create(8192);
 }
 
-void cbm_service_pattern_cache_end(void) {
+void cbm_service_pattern_cache_end_c_ref(void) {
     if (!_svc_cache)
         return;
     cbm_ht_foreach(_svc_cache, svc_cache_free_key, NULL);
@@ -1407,15 +1409,15 @@ void cbm_service_pattern_cache_end(void) {
     _svc_cache = NULL;
 }
 
-void cbm_service_patterns_init(void) {
+void cbm_service_patterns_init_c_ref(void) {
     /* No-op — tables are static const */
 }
 
-bool cbm_service_pattern_is_global_fetch(const char *callee_name) {
+bool cbm_service_pattern_is_global_fetch_c_ref(const char *callee_name) {
     return callee_name != NULL && strcmp(callee_name, "fetch") == 0;
 }
 
-cbm_svc_kind_t cbm_service_pattern_match(const char *resolved_qn) {
+cbm_svc_kind_t cbm_service_pattern_match_c_ref(const char *resolved_qn) {
     if (!resolved_qn || !resolved_qn[0]) {
         return CBM_SVC_NONE;
     }
@@ -1448,7 +1450,7 @@ cbm_svc_kind_t cbm_service_pattern_match(const char *resolved_qn) {
     return result;
 }
 
-cbm_svc_kind_t cbm_service_pattern_match_in_project(const char *resolved_qn, const char *name,
+cbm_svc_kind_t cbm_service_pattern_match_in_project_c_ref(const char *resolved_qn, const char *name,
                                                     const char *project_name) {
     if (resolved_qn && project_name && project_name[0]) {
         size_t len = strlen(project_name);
@@ -1456,16 +1458,16 @@ cbm_svc_kind_t cbm_service_pattern_match_in_project(const char *resolved_qn, con
             resolved_qn += len + 1;
         }
     }
-    return cbm_service_pattern_match_named(resolved_qn, name);
+    return cbm_service_pattern_match_named_c_ref(resolved_qn, name);
 }
 
-cbm_svc_kind_t cbm_service_pattern_match_named(const char *resolved_qn, const char *name) {
+cbm_svc_kind_t cbm_service_pattern_match_named_c_ref(const char *resolved_qn, const char *name) {
     if (!resolved_qn || !name) {
-        return cbm_service_pattern_match(resolved_qn);
+        return cbm_service_pattern_match_c_ref(resolved_qn);
     }
     size_t base_len = cbm_qn_callable_base_len_named(resolved_qn, name);
     if (base_len == strlen(resolved_qn)) {
-        return cbm_service_pattern_match(resolved_qn);
+        return cbm_service_pattern_match_c_ref(resolved_qn);
     }
     char *base = cbm_alloc(CBM_MEM_CLASS_EXTRACT, base_len + SKIP_ONE);
     if (!base) {
@@ -1473,12 +1475,12 @@ cbm_svc_kind_t cbm_service_pattern_match_named(const char *resolved_qn, const ch
     }
     memcpy(base, resolved_qn, base_len);
     base[base_len] = '\0';
-    cbm_svc_kind_t result = cbm_service_pattern_match(base);
+    cbm_svc_kind_t result = cbm_service_pattern_match_c_ref(base);
     cbm_free(CBM_MEM_CLASS_EXTRACT, base);
     return result;
 }
 
-const char *cbm_service_pattern_http_method(const char *callee_name) {
+const char *cbm_service_pattern_http_method_c_ref(const char *callee_name) {
     if (!callee_name) {
         return NULL;
     }
@@ -1492,7 +1494,7 @@ const char *cbm_service_pattern_http_method(const char *callee_name) {
     return NULL;
 }
 
-const char *cbm_service_pattern_route_method(const char *callee_name) {
+const char *cbm_service_pattern_route_method_c_ref(const char *callee_name) {
     if (!callee_name) {
         return NULL;
     }
@@ -1510,7 +1512,7 @@ static bool mux_is_blank(char ch) {
     return ch == ' ' || ch == '\t';
 }
 
-const char *cbm_service_pattern_mux_split(const char *pattern, char *method, size_t method_sz) {
+const char *cbm_service_pattern_mux_split_c_ref(const char *pattern, char *method, size_t method_sz) {
     if (method && method_sz > 0) {
         method[0] = '\0';
     }
@@ -1550,7 +1552,7 @@ const char *cbm_service_pattern_mux_split(const char *pattern, char *method, siz
     return slash;
 }
 
-const char *cbm_service_pattern_mux_route_path(const char *callee_name, const char *pattern) {
+const char *cbm_service_pattern_mux_route_path_c_ref(const char *callee_name, const char *pattern) {
     static const char *const mux_callees[] = {".Handle", ".HandleFunc"};
     if (!callee_name || !pattern || strstr(pattern, "://") != NULL) {
         return NULL;
@@ -1559,16 +1561,18 @@ const char *cbm_service_pattern_mux_route_path(const char *callee_name, const ch
     for (size_t i = 0; i < sizeof(mux_callees) / sizeof(mux_callees[0]); i++) {
         size_t slen = strlen(mux_callees[i]);
         if (clen >= slen && strcmp(callee_name + clen - slen, mux_callees[i]) == 0) {
-            return cbm_service_pattern_mux_split(pattern, NULL, 0);
+            return cbm_service_pattern_mux_split_c_ref(pattern, NULL, 0);
         }
     }
     return NULL;
 }
 
-const char *cbm_service_pattern_broker(const char *resolved_qn) {
+const char *cbm_service_pattern_broker_c_ref(const char *resolved_qn) {
     if (!resolved_qn) {
         return NULL;
     }
     const lib_pattern_t *p = match_qn(resolved_qn, async_libraries);
     return p ? p->broker : NULL;
 }
+
+#endif /* CBM_ENABLE_TEST_SEAMS */

@@ -452,6 +452,64 @@ impl<'a> Parser<'a> {
     }
 }
 
+#[cfg(feature = "native-engine-abi")]
+pub(super) fn interpolation_len(source: &[u8]) -> usize {
+    if !source.starts_with(b"${") {
+        return 0;
+    }
+    let mut parser = Parser::new(source);
+    parser.skip_interpolation();
+    parser.offset
+}
+
+#[cfg(feature = "native-engine-abi")]
+pub(super) fn operation_identity(source: &[u8]) -> Option<(&[u8], &[u8])> {
+    let mut parser = Parser::new(source);
+    let mut depth = 0usize;
+    let mut fragment = false;
+    while let Some(byte) = parser.peek() {
+        if parser.skip_opaque() {
+            continue;
+        }
+        match byte {
+            b'{' if depth == 0 && !fragment => return Some((b"query", b"")),
+            b'{' | b'}' => {
+                depth = if byte == b'{' {
+                    depth + 1
+                } else {
+                    depth.saturating_sub(1)
+                };
+                fragment &= depth > 0;
+                parser.offset += 1;
+            }
+            byte if depth == 0 && !fragment && is_name_start(byte) => {
+                let token = &source[parser.name()];
+                if token == b"fragment" {
+                    fragment = true;
+                    continue;
+                }
+                OperationKind::from_name(token)?;
+                // Identity accepts a named header alone. Its trivia excludes
+                // JS interpolations and the signature parser's escape handling.
+                while let Some(byte) = parser.peek() {
+                    match byte {
+                        b' ' | b'\t' | b'\r' | b'\n' | b',' => {
+                            parser.offset += 1
+                        }
+                        b'#' => {
+                            parser.skip_opaque();
+                        }
+                        _ => break,
+                    }
+                }
+                return Some((token, &source[parser.name()]));
+            }
+            _ => parser.offset += 1,
+        }
+    }
+    None
+}
+
 /// Project the operation facts onto Mori's existing field-path wire format.
 /// The route pass uses only root fields and their direct children.
 pub(super) fn signature(
