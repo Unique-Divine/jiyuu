@@ -6577,6 +6577,20 @@ TEST(rustlsp_proc_macro_match_requires_exact_attribute_path) {
     PASS();
 }
 
+TEST(rustlsp_proc_macro_preserves_decorators_and_source_calls) {
+    CBMFileResult *r = extract_rust(
+        "#[derive(Debug)]\nstruct Record;\n"
+        "fn helper() {}\n"
+        "#[tracing::instrument]\nfn run() { helper(); }\n");
+    ASSERT_NOT_NULL(r);
+    ASSERT_TRUE(rustlsp_definition_has_decorator(r, "Record", "#[derive(Debug)]"));
+    ASSERT_TRUE(rustlsp_definition_has_decorator(r, "run", "#[tracing::instrument]"));
+    ASSERT_GTE(require_resolved(r, "run", "helper"), 0);
+    ASSERT_EQ(0, rustlsp_count_proc_macro_pseudo_calls(r));
+    cbm_free_result(r);
+    PASS();
+}
+
 /* Option A: rustdoc JSON ingestion. */
 TEST(rustlsp_extra_rustdoc_ingest_basic_function) {
     CBMArena a; cbm_arena_init(&a);
@@ -7601,6 +7615,7 @@ void suite_rust_lsp(void) {
     RUN_TEST(rustlsp_extra_proc_macro_tracing_instrument);
     RUN_TEST(rustlsp_extra_proc_macro_unknown_attr_no_false_edge);
     RUN_TEST(rustlsp_proc_macro_match_requires_exact_attribute_path);
+    RUN_TEST(rustlsp_proc_macro_preserves_decorators_and_source_calls);
     RUN_TEST(rustlsp_extra_rustdoc_ingest_basic_function);
     RUN_TEST(rustlsp_extra_rustdoc_ingest_struct_and_trait);
     RUN_TEST(rustlsp_extra_rustdoc_handles_malformed);
