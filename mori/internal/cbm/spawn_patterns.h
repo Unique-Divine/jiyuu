@@ -73,13 +73,4 @@ void cbm_spawn_file_end(void);
 void cbm_spawn_program(const cbm_spawn_api_t *api, CBMLanguage lang, const CBMCall *call, char *buf,
                        size_t n);
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-const cbm_spawn_api_t *cbm_spawn_match_c_ref(CBMLanguage lang, const char *callee,
-                                           const CBMImport *imports, int count);
-void cbm_spawn_file_begin_c_ref(const CBMImport *imports, int count);
-void cbm_spawn_file_end_c_ref(void);
-void cbm_spawn_program_c_ref(const cbm_spawn_api_t *api, CBMLanguage lang, const CBMCall *call,
-                             char *buf, size_t n);
-#endif
-
 #endif
