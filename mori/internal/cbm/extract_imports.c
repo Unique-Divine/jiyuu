@@ -17,8 +17,6 @@
 /* Local constants for magic number elimination. */
 enum {
     MIN_WOLFRAM_CHILDREN = 2,
-    /* Nested `#if` branches followed while collecting C includes. */
-    C_INCLUDE_NEST_LIMIT = 64,
     SECOND_IDX = 1,
 };
 
@@ -1688,6 +1686,14 @@ static void parse_rust_imports(CBMExtractCtx *ctx) {
 // --- C/C++ imports ---
 // preproc_include -> path or string_literal
 
+#ifdef CBM_ENABLE_TEST_SEAMS
+enum { C_INCLUDE_NEST_LIMIT = 64 };
+static CBM_TLS bool use_c_c_include_imports;
+
+void cbm_test_use_c_c_include_imports(bool enabled) {
+    use_c_c_include_imports = enabled;
+}
+
 // Find the path node inside a preproc_include/preproc_import node.
 static TSNode find_include_path_node(TSNode node) {
     TSNode path_node = ts_node_child_by_field_name(node, TS_FIELD("path"));
@@ -1762,8 +1768,22 @@ static void parse_c_imports_in(CBMExtractCtx *ctx, TSNode parent, int depth) {
     ts_tree_cursor_delete(&cursor);
 }
 
+#endif
+
+extern void mori_c_extract_include_imports(TSNode root, const char *source, size_t source_len,
+                                          void *context, native_import_emit_t emit);
+
 static void parse_c_imports(CBMExtractCtx *ctx) {
-    parse_c_imports_in(ctx, ctx->root, 0);
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (use_c_c_include_imports) {
+        parse_c_imports_in(ctx, ctx->root, 0);
+        return;
+    }
+#endif
+    if (ctx->source_len >= 0) {
+        mori_c_extract_include_imports(ctx->root, ctx->source, (size_t)ctx->source_len, ctx,
+                                       emit_native_import);
+    }
 }
 
 // --- Ruby imports ---

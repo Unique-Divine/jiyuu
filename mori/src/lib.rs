@@ -387,6 +387,9 @@ mod markdown_extract;
 mod ts_static_imports;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/c_include_imports.rs"]
+mod c_include_imports;
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/csharp_imports.rs"]
 mod csharp_imports;
 #[cfg(feature = "native-engine-abi")]
