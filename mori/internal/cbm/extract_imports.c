@@ -1493,6 +1493,7 @@ CBMPyNamespaceStatus cbm_extract_python_namespace_facts(CBMExtractCtx *ctx) {
 // import X from "Y"; import {A, B} from "Y"; import * as X from "Y"
 // const X = require("Y")
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 // Find the source string node in an ES import_statement.
 static TSNode find_es_source_node(TSNode node) {
     TSNode source_node = ts_node_child_by_field_name(node, TS_FIELD("source"));
@@ -1606,11 +1607,12 @@ static bool process_es_import_statement(CBMExtractCtx *ctx, TSNode node) {
     }
     return true;
 }
+#endif
 
 /* The sink receives nodes borrowed from the live tree. C keeps ownership
  * of import rows and their strings. */
 typedef bool (*ts_static_import_emit_t)(void *, TSNode, const TSNode *, const TSNode *, bool);
-extern bool mori_ts_extract_static_import(TSNode node, void *context, ts_static_import_emit_t emit);
+extern bool mori_es_extract_static_import(TSNode node, void *context, ts_static_import_emit_t emit);
 
 typedef struct {
     CBMExtractCtx *ctx;
@@ -1650,14 +1652,25 @@ static bool emit_ts_static_import(void *context, TSNode source, const TSNode *lo
     return true;
 }
 
-static bool process_ts_static_import(CBMExtractCtx *ctx, TSNode node) {
+static bool process_rust_es_static_import(void *context, TSNode node, bool typescript) {
+    CBMExtractCtx *ctx = context;
     TSStaticImportOutput output = {.ctx = ctx};
-    if (!mori_ts_extract_static_import(node, &output, emit_ts_static_import)) {
+    cbm_ffi_ts_node_written(&node);
+    if (!mori_es_extract_static_import(node, &output, emit_ts_static_import)) {
         return false;
     }
-    cbm_log_debug("extract.ts_static_import", "implementation", "rust", "file",
-                  ctx->rel_path ? ctx->rel_path : "");
+    if (typescript) {
+        cbm_log_debug("extract.ts_static_import", "implementation", "rust", "file",
+                      ctx->rel_path ? ctx->rel_path : "");
+    }
     return true;
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+static CBM_TLS bool use_c_es_imports;
+
+void cbm_test_use_c_es_imports(bool enabled) {
+    use_c_es_imports = enabled;
 }
 
 /* The identifier a require call is bound to when no declarator holds the call
@@ -1758,7 +1771,7 @@ static bool process_commonjs_require(CBMExtractCtx *ctx, TSNode call) {
     return true;
 }
 
-static void walk_es_imports(CBMExtractCtx *ctx, TSNode root, bool rust_static) {
+static void walk_c_es_imports(CBMExtractCtx *ctx, TSNode root, bool rust_static) {
     TSNodeStack stack;
     ts_nstack_init(&stack, ctx, CBM_SZ_512);
     ts_nstack_push(&stack, root);
@@ -1769,7 +1782,7 @@ static void walk_es_imports(CBMExtractCtx *ctx, TSNode root, bool rust_static) {
         bool push_children = true;
 
         if (strcmp(kind, "import_statement") == 0) {
-            push_children = rust_static ? !process_ts_static_import(ctx, node)
+            push_children = rust_static ? !process_rust_es_static_import(ctx, node, true)
                                         : !process_es_import_statement(ctx, node);
         } else if (strcmp(kind, "export_statement") == 0) {
             /* Re-export: `export { x } from './mod'` / `export * from './mod'`.
@@ -1797,6 +1810,53 @@ static void walk_es_imports(CBMExtractCtx *ctx, TSNode root, bool rust_static) {
         if (push_children) {
             ts_nstack_push_children(&stack, node);
         }
+    }
+}
+#endif
+
+typedef struct {
+    const char *data;
+    size_t len;
+} NativeImportBytes;
+
+typedef struct {
+    NativeImportBytes local;
+    NativeImportBytes path;
+    NativeImportBytes member;
+    bool is_default;
+    bool local_name_synthesized;
+} NativeImportRow;
+
+typedef void (*native_import_emit_t)(void *, const NativeImportRow *);
+typedef bool (*es_static_extract_t)(void *, TSNode, bool);
+extern void mori_es_extract_imports(TSNode root, const char *source, size_t source_len,
+                                   void *context, native_import_emit_t emit,
+                                   es_static_extract_t extract_static, bool typescript);
+
+static void emit_native_import(void *context, const NativeImportRow *row) {
+    CBMExtractCtx *ctx = context;
+    CBMArena *arena = ctx->arena;
+    CBM_MSAN_WRITTEN(row, sizeof(*row));
+    CBMImport import = {
+        .local_name = cbm_arena_strndup(arena, row->local.data, row->local.len),
+        .module_path = cbm_arena_strndup(arena, row->path.data, row->path.len),
+        .member = cbm_arena_strndup(arena, row->member.data, row->member.len),
+        .is_default = row->is_default,
+        .local_name_synthesized = row->local_name_synthesized,
+    };
+    cbm_imports_push(&ctx->result->imports, arena, import);
+}
+
+static void walk_es_imports(CBMExtractCtx *ctx, TSNode root, bool typescript) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (use_c_es_imports) {
+        walk_c_es_imports(ctx, root, typescript);
+        return;
+    }
+#endif
+    if (ctx->source_len >= 0) {
+        mori_es_extract_imports(root, ctx->source, (size_t)ctx->source_len, ctx, emit_native_import,
+                                process_rust_es_static_import, typescript);
     }
 }
 

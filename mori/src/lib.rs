@@ -375,6 +375,13 @@ mod markdown_extract;
 mod ts_static_imports;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/es_imports.rs"]
+mod es_imports;
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/native_imports.rs"]
+mod native_imports;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "cli/activation_transaction/mod.rs"]
 mod activation_transaction;
 #[cfg(feature = "native-engine-abi")]
