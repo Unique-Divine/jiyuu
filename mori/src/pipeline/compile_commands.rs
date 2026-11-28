@@ -76,7 +76,7 @@ fn calloc_array<T>(count: usize) -> *mut T {
     unsafe { libc::calloc(count, std::mem::size_of::<T>()).cast() }
 }
 
-fn extract_flags(args: &[&[u8]], directory: &[u8]) -> *mut CompileFlags {
+fn extract_flags(args: &[Option<&[u8]>], directory: &[u8]) -> *mut CompileFlags {
     let out = calloc_array::<CompileFlags>(1);
     if out.is_null() {
         return out;
@@ -101,14 +101,18 @@ fn extract_flags(args: &[&[u8]], directory: &[u8]) -> *mut CompileFlags {
 
     let mut args = args.iter().copied();
     while let Some(arg) = args.next() {
+        let Some(arg) = arg else {
+            continue;
+        };
         let include = if let Some(path) = arg.strip_prefix(b"-I") {
             let path = if path.is_empty() {
-                args.next().unwrap_or_default()
+                args.next().flatten().unwrap_or_default()
             } else {
                 path
             };
-            (!path.is_empty()).then_some(path)
+            (!path.is_empty()).then_some(Some(path))
         } else if arg == b"-isystem" {
+            // The C ABI keeps a null include slot for an explicit null operand.
             args.next()
         } else {
             None
@@ -117,13 +121,15 @@ fn extract_flags(args: &[&[u8]], directory: &[u8]) -> *mut CompileFlags {
             unsafe {
                 ffi_output::write(
                     flags.include_paths.add(flags.include_count as usize),
-                    malloc_string(&resolve_path(path, directory)),
+                    path.map_or(ptr::null_mut(), |path| {
+                        malloc_string(&resolve_path(path, directory))
+                    }),
                 );
             }
             flags.include_count += 1;
         } else if let Some(define) = arg.strip_prefix(b"-D") {
             let define = if define.is_empty() {
-                args.next().unwrap_or_default()
+                args.next().flatten().unwrap_or_default()
             } else {
                 define
             };
@@ -156,10 +162,11 @@ fn compile_entry(
     let args: Vec<_> = if let Some(args) = entry.get(c"arguments").array() {
         args.filter_map(Value::string)
             .take(MAX_COMMAND_ARGS)
+            .map(Some)
             .collect()
     } else {
         split = split_command(entry.get(c"command").string()?, MAX_COMMAND_ARGS);
-        split.iter().map(Vec::as_slice).collect()
+        split.iter().map(|token| Some(token.as_slice())).collect()
     };
     if args.is_empty() {
         return None;
@@ -207,7 +214,10 @@ unsafe extern "C" fn cbm_extract_flags(
     } else {
         unsafe { slice::from_raw_parts(args, argc as usize) }
             .iter()
-            .map(|&arg| unsafe { CStr::from_ptr(arg) }.to_bytes())
+            .map(|&arg| {
+                (!arg.is_null())
+                    .then(|| unsafe { CStr::from_ptr(arg) }.to_bytes())
+            })
             .collect()
     };
     extract_flags(&args, directory)

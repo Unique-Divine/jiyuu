@@ -495,6 +495,33 @@ TEST(compile_commands_rows_flags_and_duplicates) {
     PASS();
 }
 
+TEST(compile_commands_null_flag_operands) {
+    const char *define_args[] = {"cc", "-D", NULL};
+    cbm_compile_flags_t *rust = cbm_extract_flags(define_args, 3, "/repo");
+    cbm_compile_flags_t *c = cbm_extract_flags_c_ref(define_args, 3, "/repo");
+    ASSERT_NOT_NULL(rust);
+    ASSERT_NOT_NULL(c);
+    ASSERT_EQ(compare_flags(rust, c), 0);
+    ASSERT_EQ(rust->define_count, 0);
+    cbm_compile_flags_free(rust);
+    cbm_compile_flags_free_c_ref(c);
+
+    const char *include_args[] = {"cc", "-I", NULL, "-DKEEP", "-isystem", NULL, "-std=c17"};
+    rust = cbm_extract_flags(include_args, 7, "/repo");
+    c = cbm_extract_flags_c_ref(include_args, 7, "/repo");
+    ASSERT_NOT_NULL(rust);
+    ASSERT_NOT_NULL(c);
+    ASSERT_EQ(compare_flags(rust, c), 0);
+    ASSERT_EQ(rust->include_count, 1);
+    ASSERT_NULL(rust->include_paths[0]);
+    ASSERT_EQ(rust->define_count, 1);
+    ASSERT_STR_EQ(rust->defines[0], "KEEP");
+    ASSERT_STR_EQ(rust->standard, "c17");
+    cbm_compile_flags_free(rust);
+    cbm_compile_flags_free_c_ref(c);
+    PASS();
+}
+
 TEST(compile_commands_token_and_argument_caps) {
     char command[5000];
     memset(command, 'x', sizeof(command));
@@ -544,5 +571,6 @@ SUITE(git_passes) {
     RUN_TEST(git_diff_real_staged_rename_and_hunks);
     RUN_TEST(git_diff_raw_rows_and_path_caps);
     RUN_TEST(compile_commands_rows_flags_and_duplicates);
+    RUN_TEST(compile_commands_null_flag_operands);
     RUN_TEST(compile_commands_token_and_argument_caps);
 }
