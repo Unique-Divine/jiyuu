@@ -1712,82 +1712,10 @@ static void parse_ruby_imports(CBMExtractCtx *ctx) {
 // --- Lua imports ---
 // function_call: require("X")
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-static CBM_TLS bool use_c_lua_imports;
-
-void cbm_test_use_c_lua_imports(bool enabled) {
-    use_c_lua_imports = enabled;
-}
-
-static void parse_c_lua_imports(CBMExtractCtx *ctx) {
-    CBMArena *a = ctx->arena;
-
-    TSTreeCursor cursor = ts_tree_cursor_new(ctx->root);
-    if (!ts_tree_cursor_goto_first_child(&cursor)) {
-        ts_tree_cursor_delete(&cursor);
-        return;
-    }
-    do {
-        TSNode node = ts_tree_cursor_current_node(&cursor);
-        // Lua: local X = require("Y") → assignment_statement or variable_declaration
-        // containing function_call(require, "Y")
-        char *text = cbm_node_text(a, node, ctx->source);
-        if (!text) {
-            continue;
-        }
-        if (strstr(text, "require") == NULL) {
-            continue;
-        }
-
-        // Simple extraction: find require("...") pattern in node text
-        const char *req = strstr(text, "require");
-        if (!req) {
-            continue;
-        }
-
-        // Find the string argument
-        const char *open = strchr(req, '(');
-        if (!open) {
-            open = strchr(req, '"');
-        }
-        if (!open) {
-            open = strchr(req, '\'');
-        }
-        if (!open) {
-            continue;
-        }
-
-        const char *q1 = strchr(open, '"');
-        const char *q2 = strchr(open, '\'');
-        if (!q1 && !q2) {
-            continue;
-        }
-        const char *start = q1 && (!q2 || q1 < q2) ? q1 : q2;
-        char delim = *start;
-        start++;
-        const char *end = strchr(start, delim);
-        if (!end) {
-            continue;
-        }
-
-        char *mod = cbm_arena_strndup(a, start, (size_t)(end - start));
-        CBMImport imp = {.local_name = path_last(a, mod), .module_path = mod};
-        cbm_imports_push(&ctx->result->imports, a, imp);
-    } while (ts_tree_cursor_goto_next_sibling(&cursor));
-    ts_tree_cursor_delete(&cursor);
-}
-#endif
-
 extern void mori_lua_extract_imports(TSNode root, const char *source, size_t source_len,
                                     void *context, native_import_emit_t emit);
 
 static void parse_lua_imports(CBMExtractCtx *ctx) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (use_c_lua_imports) {
-        parse_c_lua_imports(ctx);
-        return;
-    }
-#endif
     if (ctx->source_len >= 0) {
         mori_lua_extract_imports(ctx->root, ctx->source, (size_t)ctx->source_len, ctx,
                                  emit_native_import);
