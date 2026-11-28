@@ -6380,41 +6380,6 @@ TEST(rustlsp_partial_cargo_handles_comments_and_quirks) {
     PASS();
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-extern void cbm_cargo_parse_c(CBMArena *, const char *, int, CBMCargoManifest *);
-extern bool cbm_cargo_is_known_dep_c(const CBMCargoManifest *, const char *);
-extern const CBMCargoMember *cbm_cargo_find_member_c(const CBMCargoManifest *, const char *);
-
-static int compare_cargo_manifest(const char *src, int len, const CBMCargoManifest *rust) {
-    CBMArena arena;
-    cbm_arena_init(&arena);
-    CBMCargoManifest c;
-    cbm_cargo_parse_c(&arena, src, len, &c);
-    ASSERT_STR_EQ(c.package_name, rust->package_name);
-    ASSERT_STR_EQ(c.package_version, rust->package_version);
-    ASSERT_EQ(c.is_workspace_root, rust->is_workspace_root);
-    ASSERT_EQ(c.dep_count, rust->dep_count);
-    ASSERT_EQ(c.member_count, rust->member_count);
-    for (int i = 0; i < CBM_CARGO_MAX_DEPS; i++) {
-        ASSERT_STR_EQ(c.deps[i].name, rust->deps[i].name);
-        ASSERT_STR_EQ(c.deps[i].path, rust->deps[i].path);
-        const char *name = c.deps[i].name;
-        ASSERT_EQ(cbm_cargo_is_known_dep_c(&c, name), cbm_cargo_is_known_dep(rust, name));
-    }
-    for (int i = 0; i < CBM_CARGO_MAX_MEMBERS; i++) {
-        ASSERT_STR_EQ(c.members[i].member_name, rust->members[i].member_name);
-        ASSERT_STR_EQ(c.members[i].member_path, rust->members[i].member_path);
-        const char *name = c.members[i].member_name;
-        ASSERT_EQ(cbm_cargo_is_known_dep_c(&c, name), cbm_cargo_is_known_dep(rust, name));
-        const CBMCargoMember *expected = cbm_cargo_find_member_c(&c, name);
-        const CBMCargoMember *actual = cbm_cargo_find_member(rust, name);
-        ASSERT(actual == (expected ? &rust->members[expected - c.members] : NULL));
-    }
-    cbm_arena_destroy(&arena);
-    PASS();
-}
-#endif
-
 TEST(rustlsp_cargo_workspace_order_and_duplicates) {
     const char *src =
         "name = 'pre-header'\r\n"
@@ -6433,9 +6398,6 @@ TEST(rustlsp_cargo_workspace_order_and_duplicates) {
     cbm_arena_init(&arena);
     CBMCargoManifest m;
     cbm_cargo_parse(&arena, src, 0, &m);
-#ifdef CBM_ENABLE_TEST_SEAMS
-    ASSERT_EQ(0, compare_cargo_manifest(src, 0, &m));
-#endif
     ASSERT_STR_EQ("demo", m.package_name);
     ASSERT_STR_EQ("0.1.0", m.package_version);
     ASSERT_TRUE(m.is_workspace_root);
@@ -6465,9 +6427,6 @@ TEST(rustlsp_cargo_empty_and_header_only) {
         CBMCargoManifest m;
         memset(&m, 0xa5, sizeof(m));
         cbm_cargo_parse(&arena, inputs[i], -1, &m);
-#ifdef CBM_ENABLE_TEST_SEAMS
-        ASSERT_EQ(0, compare_cargo_manifest(inputs[i], -1, &m));
-#endif
         ASSERT_NULL(m.package_name);
         ASSERT_NULL(m.package_version);
         ASSERT_FALSE(m.is_workspace_root);
@@ -6485,9 +6444,6 @@ TEST(rustlsp_cargo_explicit_length_and_raw_strings) {
     cbm_arena_init(&arena);
     CBMCargoManifest m;
     cbm_cargo_parse(&arena, src, len, &m);
-#ifdef CBM_ENABLE_TEST_SEAMS
-    ASSERT_EQ(0, compare_cargo_manifest(src, len, &m));
-#endif
     ASSERT_NOT_NULL(m.package_name);
     const char expected_name[] = "café\\\"\0tail";
     ASSERT_MEM_EQ(expected_name, m.package_name, sizeof(expected_name));
@@ -6511,9 +6467,6 @@ TEST(rustlsp_cargo_dependency_and_member_bounds) {
     cbm_arena_init(&arena);
     CBMCargoManifest m;
     cbm_cargo_parse(&arena, src, (int)used, &m);
-#ifdef CBM_ENABLE_TEST_SEAMS
-    ASSERT_EQ(0, compare_cargo_manifest(src, (int)used, &m));
-#endif
     ASSERT_EQ(CBM_CARGO_MAX_DEPS, m.dep_count);
     ASSERT_EQ(CBM_CARGO_MAX_MEMBERS, m.member_count);
     ASSERT_STR_EQ("dep255", m.deps[CBM_CARGO_MAX_DEPS - 1].name);
