@@ -218,12 +218,12 @@ static bool collect_config_entries(const cbm_gbuf_node_t *const *vars, int var_c
     }
     bool ok = true;
     for (int i = 0; i < var_count && ok; i++) {
-        if (!cbm_has_config_extension(vars[i]->file_path)) {
+        if (!cbm_has_config_extension_c(vars[i]->file_path)) {
             continue;
         }
 
         char norm[CBM_SZ_256];
-        int tokens = cbm_normalize_config_key(vars[i]->name, norm, sizeof(norm));
+        int tokens = cbm_normalize_config_key_c(vars[i]->name, norm, sizeof(norm));
         if (tokens < PAIR_LEN) {
             continue;
         }
@@ -291,7 +291,7 @@ static bool collect_code_entries(cbm_gbuf_t *gb, cl_entries_t *out, CBMArena *ar
         const cbm_gbuf_node_t *const *scan = sorted ? sorted : nodes;
 
         for (int i = 0; i < count && ok; i++) {
-            if (cbm_has_config_extension(scan[i]->file_path)) {
+            if (cbm_has_config_extension_c(scan[i]->file_path)) {
                 continue;
             }
 
@@ -304,7 +304,7 @@ static bool collect_code_entries(cbm_gbuf_t *gb, cl_entries_t *out, CBMArena *ar
             }
 
             char norm[CBM_SZ_256];
-            int tokens = cbm_normalize_config_key(match_name, norm, sizeof(norm));
+            int tokens = cbm_normalize_config_key_c(match_name, norm, sizeof(norm));
             if (tokens == 0 || norm[0] == '\0') {
                 continue;
             }
@@ -808,7 +808,7 @@ typedef struct {
 
 /* Match a ref_path against config module maps. Returns target node_id (0 = no match). */
 
-int cbm_pipeline_pass_configlink(cbm_pipeline_ctx_t *ctx) {
+int cbm_pipeline_pass_configlink_c(cbm_pipeline_ctx_t *ctx) {
     cbm_gbuf_t *gb = ctx->gbuf;
     /* Early exit: check if any config files exist in the project. */
     bool has_config = false;
@@ -817,7 +817,7 @@ int cbm_pipeline_pass_configlink(cbm_pipeline_ctx_t *ctx) {
     int var_check_count = 0;
     if (!has_config && cbm_gbuf_find_by_label(gb, "Variable", &vars_check, &var_check_count) == 0) {
         for (int i = 0; i < var_check_count; i++) {
-            if (cbm_has_config_extension(vars_check[i]->file_path)) {
+            if (cbm_has_config_extension_c(vars_check[i]->file_path)) {
                 has_config = true;
                 break;
             }
@@ -829,7 +829,7 @@ int cbm_pipeline_pass_configlink(cbm_pipeline_ctx_t *ctx) {
         int mod_check_count = 0;
         if (cbm_gbuf_find_by_label(gb, "Module", &mods_check, &mod_check_count) == 0) {
             for (int i = 0; i < mod_check_count; i++) {
-                if (cbm_has_config_extension(mods_check[i]->file_path)) {
+                if (cbm_has_config_extension_c(mods_check[i]->file_path)) {
                     has_config = true;
                     break;
                 }

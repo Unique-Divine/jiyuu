@@ -203,7 +203,7 @@ static bool ej_in_image(const ej_set_t *s, const char *f) {
     return in && !ignored;
 }
 
-bool cbm_envjoin_props_hold(const char *props, const char *path) {
+bool cbm_envjoin_props_hold_c(const char *props, const char *path) {
     CBMArena a;
     cbm_arena_init_lazy(&a, CBM_SZ_1K);
     ej_set_t *s = ej_set_parse(&a, "", props);
@@ -440,7 +440,7 @@ static void ej_join_setter(ej_t *j, const cbm_gbuf_node_t *ev) {
     }
 }
 
-int cbm_pipeline_env_join(cbm_pipeline_ctx_t *ctx) {
+int cbm_pipeline_env_join_c(cbm_pipeline_ctx_t *ctx) {
     ej_t j = {.ctx = ctx};
     cbm_arena_init_lazy(&j.a, CBM_SZ_4K);
     j.sets = cbm_ht_create(0);

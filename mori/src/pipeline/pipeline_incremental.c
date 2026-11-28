@@ -2094,7 +2094,7 @@ static int incr_file_run_step(incremental_file_run_t *run, incremental_file_phas
     case INCR_DECORATOR_TAGS:
         return mori_pipeline_pass_decorator_tags(run->ctx->gbuf, run->project);
     case INCR_CONFIGLINK:
-        return cbm_pipeline_pass_configlink(run->ctx);
+        return mori_pipeline_pass_configlink(run->ctx->gbuf);
     case INCR_OPERATOR:
         return cbm_pipeline_pass_operator(run->ctx);
     case INCR_PROJECT_DOC_LINKS:

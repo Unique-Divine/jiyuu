@@ -1148,6 +1148,11 @@ int cbm_normalize_config_key(const char *key, char *norm_out, size_t norm_sz);
 /* Check if a file path has a config file extension (.toml, .yaml, .env, etc.) */
 bool cbm_has_config_extension(const char *path);
 
+/* C reference implementations for parity. */
+bool cbm_is_env_var_name_c(const char *s);
+int cbm_normalize_config_key_c(const char *key, char *norm_out, size_t norm_sz);
+bool cbm_has_config_extension_c(const char *path);
+
 /* ── Compile commands helpers (pass_compile_commands.c) ──────────── */
 
 typedef struct {
@@ -1385,7 +1390,8 @@ int cbm_pipeline_githistory_apply(cbm_pipeline_ctx_t *ctx, const cbm_githistory_
 int mori_pipeline_pass_decorator_tags(cbm_gbuf_t *gbuf, const char *project);
 
 /* Pre-dump pass: config ↔ code linking. */
-int cbm_pipeline_pass_configlink(cbm_pipeline_ctx_t *ctx);
+int mori_pipeline_pass_configlink(cbm_gbuf_t *gb);
+int cbm_pipeline_pass_configlink_c(cbm_pipeline_ctx_t *ctx);
 
 /* Go Kubernetes operators (pass_operator.c): controller-runtime controllers
  * HANDLES the kinds they reconcile, CRDs -> their Go types, //go:embed files.
@@ -1566,11 +1572,22 @@ void cbm_pipeline_pass_docker(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *fi
  * env_read} each reader of its name inside the files the container's image
  * is built from. Recomputes every such edge; after the Docker pass. Returns
  * how many. */
-int cbm_pipeline_env_join(cbm_pipeline_ctx_t *ctx);
+int mori_pipeline_env_join(cbm_gbuf_t *gb, const cbm_envjoin_set_row_t *sets, int set_count,
+                           const cbm_envjoin_img_row_t *images, int image_count,
+                           const cbm_envjoin_reader_row_t *readers, int reader_count);
+int cbm_pipeline_env_join_c(cbm_pipeline_ctx_t *ctx);
+
+static inline int cbm_pipeline_env_join(cbm_pipeline_ctx_t *ctx) {
+    const cbm_envjoin_base_t *base = ctx->envjoin_base;
+    return base ? mori_pipeline_env_join(ctx->gbuf, base->sets, base->set_count, base->imgs,
+                                         base->img_count, base->readers, base->reader_count)
+                : mori_pipeline_env_join(ctx->gbuf, NULL, 0, NULL, 0, NULL, 0);
+}
 
 /* Whether a Dockerfile Module's properties (image_files) copy `path` into
  * the image, ignore patterns aside. */
 bool cbm_envjoin_props_hold(const char *props, const char *path);
+bool cbm_envjoin_props_hold_c(const char *props, const char *path);
 
 /* Pre-dump pass: markdown → file REFERENCES_FILE linking. */
 int cbm_pipeline_pass_doclinks(cbm_pipeline_ctx_t *ctx);

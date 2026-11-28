@@ -10,7 +10,7 @@
 #include <ctype.h>
 #include <string.h>
 
-bool cbm_is_env_var_name(const char *s) {
+bool cbm_is_env_var_name_c(const char *s) {
     if (!s) {
         return false;
     }
@@ -61,7 +61,7 @@ static void emit_camel_words(const char *part, size_t plen, char *norm_out, size
     (*token_count)++;
 }
 
-int cbm_normalize_config_key(const char *key, char *norm_out, size_t norm_sz) {
+int cbm_normalize_config_key_c(const char *key, char *norm_out, size_t norm_sz) {
     if (!key || !norm_out || norm_sz == 0) {
         return 0;
     }
@@ -96,7 +96,7 @@ int cbm_normalize_config_key(const char *key, char *norm_out, size_t norm_sz) {
     return token_count;
 }
 
-bool cbm_has_config_extension(const char *path) {
+bool cbm_has_config_extension_c(const char *path) {
     if (!path) {
         return false;
     }
