@@ -1699,93 +1699,10 @@ static void parse_c_imports(CBMExtractCtx *ctx) {
 // --- Ruby imports ---
 // call nodes: require("X"), require_relative("X")
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-static CBM_TLS bool use_c_ruby_imports;
-
-void cbm_test_use_c_ruby_imports(bool enabled) {
-    use_c_ruby_imports = enabled;
-}
-
-// Check if a Ruby call node is a require/require_relative, return method name or NULL.
-static const char *ruby_require_method(CBMArena *a, TSNode node, const char *source) {
-    TSNode method = ts_node_child_by_field_name(node, TS_FIELD("method"));
-    if (ts_node_is_null(method) && ts_node_child_count(node) > 0) {
-        method = ts_node_child(node, 0);
-    }
-    if (ts_node_is_null(method)) {
-        return NULL;
-    }
-    char *name = cbm_node_text(a, method, source);
-    if (!name || (strcmp(name, "require") != 0 && strcmp(name, "require_relative") != 0)) {
-        return NULL;
-    }
-    return name;
-}
-
-// Extract string argument from a Ruby require/require_relative call.
-static char *extract_ruby_require_arg(CBMArena *a, TSNode node, const char *source) {
-    TSNode args = ts_node_child_by_field_name(node, TS_FIELD("arguments"));
-    if (ts_node_is_null(args)) {
-        if (ts_node_child_count(node) > SECOND_IDX) {
-            args = ts_node_child(node, SECOND_IDX);
-        }
-    }
-    if (ts_node_is_null(args)) {
-        return NULL;
-    }
-
-    uint32_t ac = ts_node_child_count(args);
-    for (uint32_t j = 0; j < ac; j++) {
-        TSNode c = ts_node_child(args, j);
-        const char *ck = ts_node_type(c);
-        if (strcmp(ck, "string") == 0 || strcmp(ck, "string_literal") == 0) {
-            return strip_quotes(a, cbm_node_text(a, c, source));
-        }
-    }
-    return strip_quotes(a, cbm_node_text(a, args, source));
-}
-
-static void parse_c_ruby_imports(CBMExtractCtx *ctx) {
-    CBMArena *a = ctx->arena;
-
-    TSTreeCursor cursor = ts_tree_cursor_new(ctx->root);
-    if (!ts_tree_cursor_goto_first_child(&cursor)) {
-        ts_tree_cursor_delete(&cursor);
-        return;
-    }
-    do {
-        TSNode node = ts_tree_cursor_current_node(&cursor);
-        const char *kind = ts_node_type(node);
-        if (strcmp(kind, "call") != 0 && strcmp(kind, "command_call") != 0) {
-            continue;
-        }
-
-        if (!ruby_require_method(a, node, ctx->source)) {
-            continue;
-        }
-
-        char *arg_text = extract_ruby_require_arg(a, node, ctx->source);
-        if (!arg_text || !arg_text[0]) {
-            continue;
-        }
-
-        CBMImport imp = {.local_name = path_last(a, arg_text), .module_path = arg_text};
-        cbm_imports_push(&ctx->result->imports, a, imp);
-    } while (ts_tree_cursor_goto_next_sibling(&cursor));
-    ts_tree_cursor_delete(&cursor);
-}
-#endif
-
 extern void mori_ruby_extract_imports(TSNode root, const char *source, size_t source_len,
                                      void *context, native_import_emit_t emit);
 
 static void parse_ruby_imports(CBMExtractCtx *ctx) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (use_c_ruby_imports) {
-        parse_c_ruby_imports(ctx);
-        return;
-    }
-#endif
     if (ctx->source_len >= 0) {
         mori_ruby_extract_imports(ctx->root, ctx->source, (size_t)ctx->source_len, ctx,
                                   emit_native_import);
