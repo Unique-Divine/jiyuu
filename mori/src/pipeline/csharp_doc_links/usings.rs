@@ -21,18 +21,18 @@ struct UsingId {
 }
 
 #[repr(C)]
-struct Postings {
+pub(super) struct Postings {
     names: *const NameScope,
     name_count: usize,
     namespaces: *const UsingId,
-    namespace_count: usize,
+    pub(super) namespace_count: usize,
     entities: *const UsingId,
-    entity_count: usize,
+    pub(super) entity_count: usize,
 }
 
 #[repr(C)]
-struct Operations {
-    visit: unsafe extern "C" fn(*mut c_void, c_int) -> bool,
+pub(super) struct Operations {
+    visit: Option<unsafe extern "C" fn(*mut c_void, c_int) -> bool>,
     allocate: unsafe extern "C" fn(usize) -> *mut c_int,
     release: unsafe extern "C" fn(*mut c_int),
     work: Option<unsafe extern "C" fn(u64)>,
@@ -225,9 +225,20 @@ unsafe extern "C" fn mori_cs_doclink_visit_usings(
     ops: *const Operations,
     data: *mut c_void,
 ) {
-    let ops = unsafe { &*ops };
-    let mut visit = |id| unsafe { (ops.visit)(data, id) };
-    if let Some(postings) = unsafe { postings.as_ref() } {
+    let (ops, postings) = unsafe { (&*ops, postings.as_ref()) };
+    visit_usings(postings, name, count, ops, |id| unsafe {
+        ops.visit.is_some_and(|visit| visit(data, id))
+    });
+}
+
+pub(super) fn visit_usings(
+    postings: Option<&Postings>,
+    name: *const c_char,
+    count: c_int,
+    ops: &Operations,
+    mut visit: impl FnMut(c_int) -> bool,
+) {
+    if let Some(postings) = postings {
         let name = unsafe { CStr::from_ptr(name) }.to_bytes();
         if visit_indexed(postings, name, count, ops, &mut visit) {
             return;
