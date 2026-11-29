@@ -1751,6 +1751,76 @@ TEST(doclinks_cs_scope_transaction) {
     PASS();
 }
 
+TEST(doclinks_cs_outcomes_parity) {
+    char tmp[] = "/tmp/cbm_dlcs_outcomes_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    th_write_file(TH_PATH(tmp, "Empty.cs"), "");
+    th_write_file(TH_PATH(tmp, "Types.cs"),
+                  "namespace Library {\n"
+                  "    public class Widget { }\n"
+                  "    public record Rec(int Width);\n"
+                  "    public struct Point { public Point(int n) { } }\n"
+                  "    public class Sample : Outside.Parent {\n"
+                  "        static Sample() { }\n"
+                  "        public int Value { get; set; }\n"
+                  "        public int this[int index] { get { return index; } }\n"
+                  "    }\n"
+                  "}\n");
+    th_write_file(TH_PATH(tmp, "Docs.cs"),
+                  "using Library;\n"
+                  "/// <see cref=\"Widget()\"/> <see cref=\"Widget(int)\"/>\n"
+                  "/// <see cref=\"Rec(Rec)\"/> <see cref=\"Point.Point\"/>\n"
+                  "/// <see cref=\"M:Library.Sample.#cctor\"/>\n"
+                  "/// <see cref=\"Sample.get_Value\"/> <see cref=\"Sample.get_Item\"/>\n"
+                  "/// <see cref=\"Sample.Absent\"/> <see cref=\"Library.Absent\"/>\n"
+                  "/// <see cref=\"N:Library\"/>\n"
+                  "public class Docs { }\n");
+
+    char rust_db[512];
+    char c_db[512];
+    snprintf(rust_db, sizeof(rust_db), "%s/rust.db", tmp);
+    snprintf(c_db, sizeof(c_db), "%s/c.db", tmp);
+    ASSERT_EQ(dm_index(tmp, rust_db, NULL), 0);
+    cbm_doclink_cs_test_use_c_outcomes(true);
+    int rc = dm_index(tmp, c_db, NULL);
+    cbm_doclink_cs_test_use_c_outcomes(false);
+    ASSERT_EQ(rc, 0);
+    char *rust = dm_doclink_state(rust_db);
+    char *c = dm_doclink_state(c_db);
+    ASSERT_NOT_NULL(rust);
+    ASSERT_NOT_NULL(c);
+    ASSERT_STR_EQ(rust, c);
+    free(rust);
+    free(c);
+
+    char props[256];
+    int n;
+    dm_edge(rust_db, "Docs.Docs", "Types.Sample.Sample", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    dm_edge(rust_db, "Docs.Docs", "Types.Sample.Value", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    const struct {
+        const char *raw;
+        const char *reason;
+    } cases[] = {
+        {"Widget()", "graph_gap"},
+        {"Widget(int)", "missing"},
+        {"Rec(Rec)", "graph_gap"},
+        {"Point.Point", "ambiguous"},
+        {"Sample.get_Item", "graph_gap"},
+        {"Sample.Absent", "external"},
+        {"Library.Absent", "missing"},
+        {"N:Library", "graph_gap"},
+    };
+    char reason[80];
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        dm_row(rust_db, "Docs.cs", cases[i].raw, reason, sizeof(reason), NULL, 0);
+        ASSERT_STR_EQ(reason, cases[i].reason);
+    }
+    th_cleanup(tmp);
+    PASS();
+}
+
 /* ── Suite ───────────────────────────────────────────────────────── */
 
 SUITE(doclinks) {
@@ -1802,4 +1872,5 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_cs_entity_build);
     RUN_TEST(doclinks_cs_using_resolution);
     RUN_TEST(doclinks_cs_scope_transaction);
+    RUN_TEST(doclinks_cs_outcomes_parity);
 }
