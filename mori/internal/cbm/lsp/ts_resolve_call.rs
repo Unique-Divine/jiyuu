@@ -5,8 +5,11 @@ use std::ptr::null;
 
 use crate::go_eval::native::Type;
 use crate::native_tree::RawNode;
-use crate::native_type_registry::RegisteredFunc;
+use crate::native_type_registry::{
+    RegisteredFunc, RegisteredType, cbm_registry_lookup_type,
+};
 use crate::node_helpers::cbm_node_text;
+use crate::ts_member_lookup::cbm_type_substitute;
 use crate::ts_relater::{NAMED, TEMPLATE, ViewType};
 use crate::ts_symbols::{
     Context as Symbols, cbm_rust_ts_exact_imported_function,
@@ -380,5 +383,212 @@ unsafe extern "C" fn cbm_rust_ts_resolve_call(
         ctx.references(call);
     } else {
         ctx.call(call);
+    }
+}
+
+#[repr(C)]
+struct MethodSignature {
+    ty: Type,
+    receiver: *const c_char,
+}
+
+#[repr(C)]
+struct RegisteredParameters {
+    owner: *const c_char,
+    names: *const *const c_char,
+}
+
+#[repr(C)]
+struct SignatureOps {
+    method: unsafe extern "C" fn(Target) -> MethodSignature,
+    parameters:
+        unsafe extern "C" fn(*const RegisteredType) -> RegisteredParameters,
+    member_type: unsafe extern "C" fn(Native, Type, *const c_char) -> Type,
+}
+
+impl Context<'_> {
+    // Only substitute parameters owned by this template. Inherited methods can
+    // declare their own parameters.
+    unsafe fn method_signature(
+        &self,
+        receiver: Type,
+        method: Target,
+        ops: &SignatureOps,
+    ) -> Type {
+        if method.is_null() {
+            return null();
+        }
+        // SAFETY: The receiver, registry row and callbacks are live in the current resolver.
+        unsafe {
+            let signature = (ops.method)(method);
+            if signature.ty.is_null() {
+                return null();
+            }
+            let base = (self.ops.simplify)(self.input.native, receiver);
+            if base.is_null() {
+                return signature.ty;
+            }
+            let base = (self.ops.unwrap)(base);
+            let shape = (self.ops.view_type)(base);
+            if shape.kind != TEMPLATE || shape.children.is_null() {
+                return signature.ty;
+            }
+            let registered =
+                cbm_registry_lookup_type(self.symbols.registry, shape.name);
+            if registered.is_null() {
+                return signature.ty;
+            }
+            let parameters = (ops.parameters)(registered);
+            if parameters.owner.is_null()
+                || parameters.names.is_null()
+                || signature.receiver.is_null()
+                || CStr::from_ptr(parameters.owner)
+                    != CStr::from_ptr(signature.receiver)
+            {
+                return signature.ty;
+            }
+            let result = cbm_type_substitute(
+                self.input.arena.cast(),
+                signature.ty,
+                parameters.names,
+                shape.children,
+            );
+            if result.is_null() {
+                signature.ty
+            } else {
+                result
+            }
+        }
+    }
+
+    unsafe fn member_signature(
+        &self,
+        node: RawNode,
+        args: RawNode,
+        ops: &SignatureOps,
+    ) -> Type {
+        // SAFETY: Both operand nodes and the extracted names are live in the resolver.
+        unsafe {
+            let (Some(object), Some(property)) =
+                (node.field(c"object"), node.field(c"property"))
+            else {
+                return null();
+            };
+            let name = self.text(property);
+            if name.is_null() {
+                return null();
+            }
+            if object.is(c"identifier") {
+                let object_name = self.text(object);
+                if !self.symbols.has_binding(object_name) {
+                    let mut imported = false;
+                    let target = (self.ops.namespace_call)(
+                        self.input.native,
+                        object_name,
+                        name,
+                        args,
+                        &mut imported,
+                    );
+                    if !target.is_null() {
+                        return (ops.method)(target).ty;
+                    }
+                    if imported {
+                        return null();
+                    }
+                }
+            }
+            let receiver = (self.ops.evaluate)(self.input.native, object);
+            let method = (self.ops.method_for_call)(
+                self.input.native,
+                receiver,
+                name,
+                args,
+            );
+            let signature = self.method_signature(receiver, method, ops);
+            if signature.is_null() {
+                // A callable field uses its member type. Keep the receiver
+                // already evaluated above for fluent chains.
+                (ops.member_type)(self.input.native, receiver, name)
+            } else {
+                signature
+            }
+        }
+    }
+
+    // Both chained return typing and contextual callback typing use the
+    // same overload as call resolution.
+    unsafe fn signature_for_call(
+        &self,
+        function: RawNode,
+        args: RawNode,
+        ops: &SignatureOps,
+    ) -> Type {
+        if function.is_null() {
+            return null();
+        }
+        // SAFETY: The function node, its exact name and the registry are borrowed from C.
+        unsafe {
+            if function.is(c"member_expression") {
+                return self.member_signature(function, args, ops);
+            }
+            if function.is(c"identifier") {
+                let name = self.text(function);
+                if !name.is_null() {
+                    let name_text = CStr::from_ptr(name);
+                    if self.symbols.has_binding(name) {
+                        return self.symbols.identifier(name_text);
+                    }
+                    let mut target = null();
+                    if !self.symbols.module_qn.is_null() {
+                        target = (self.ops.symbol_for_call)(
+                            self.input.native,
+                            self.symbols.module_qn,
+                            name,
+                            args,
+                        );
+                    }
+                    if target.is_null() {
+                        let import = self.symbols.import_module(Some(name_text));
+                        if !import.module.is_null() {
+                            target = (self.ops.symbol_for_call)(
+                                self.input.native,
+                                import.module,
+                                self.symbols.alias(name),
+                                args,
+                            );
+                        }
+                    }
+                    if !target.is_null() {
+                        return (ops.method)(target).ty;
+                    }
+                }
+            }
+            (self.ops.evaluate)(self.input.native, function)
+        }
+    }
+}
+
+/// # Safety
+/// C lends the live resolver along with both nodes and callback tables.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_rust_ts_call_signature(
+    input: &Input,
+    call: &Operations,
+    signature: &SignatureOps,
+    function: RawNode,
+    args: RawNode,
+) -> Type {
+    // SAFETY: C keeps the borrowed symbol context live through signature selection.
+    let Some(symbols) = (unsafe { input.symbols.as_ref() }) else {
+        return null();
+    };
+    // SAFETY: The tree and resolver are live.
+    unsafe {
+        Context {
+            input,
+            ops: call,
+            symbols,
+        }
+        .signature_for_call(function, args, signature)
     }
 }

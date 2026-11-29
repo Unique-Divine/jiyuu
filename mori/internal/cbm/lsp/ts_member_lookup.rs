@@ -34,7 +34,7 @@ unsafe extern "C" {
         owner: *const c_char,
         name: *const c_char,
     ) -> *const RegisteredFunc;
-    fn cbm_type_substitute(
+    pub(crate) fn cbm_type_substitute(
         arena: *mut Arena,
         ty: Type,
         params: Names,

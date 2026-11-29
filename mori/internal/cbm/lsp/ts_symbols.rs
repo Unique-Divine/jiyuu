@@ -44,7 +44,7 @@ pub(crate) struct Context {
     native: *mut c_void,
     arena: *mut c_void,
     scope: *const Scope,
-    registry: *const TypeRegistry,
+    pub(crate) registry: *const TypeRegistry,
     pub(crate) module_qn: *const c_char,
     import_names: *const *const c_char,
     import_modules: *const *const c_char,
@@ -170,7 +170,7 @@ impl Context {
         })
     }
 
-    fn identifier(&self, name: &CStr) -> Type {
+    pub(crate) fn identifier(&self, name: &CStr) -> Type {
         // SAFETY: The caller lends the live lexical scopes and input name.
         let scoped = unsafe { cbm_scope_lookup(self.scope, name.as_ptr()) };
         if !unsafe { cbm_rust_ts_scope_binding_owner(self.scope, name.as_ptr()) }
@@ -354,8 +354,8 @@ unsafe extern "C" fn cbm_rust_ts_builtin_wrapper_class(
 }
 
 #[repr(C)]
-struct ImportModule {
-    module: *const c_char,
+pub(crate) struct ImportModule {
+    pub(crate) module: *const c_char,
     matched: bool,
 }
 
@@ -367,7 +367,7 @@ type ResolveSymbol = unsafe extern "C" fn(
 ) -> *const RegisteredFunc;
 
 impl Context {
-    fn import_module(&self, name: Option<&CStr>) -> ImportModule {
+    pub(crate) fn import_module(&self, name: Option<&CStr>) -> ImportModule {
         let mut result = ImportModule {
             module: null(),
             matched: false,
