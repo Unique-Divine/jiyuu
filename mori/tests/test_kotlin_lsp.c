@@ -40,8 +40,6 @@
 extern const TSLanguage *tree_sitter_kotlin(void);
 extern const char **cbm_kotlin_class_fields(KotlinLSPContext *ctx, CBMArena *arena,
                                              const TSNode *declaration, const CBMType ***field_types);
-extern const char **cbm_kotlin_class_fields_c(KotlinLSPContext *ctx, const TSNode *declaration,
-                                               const CBMType ***field_types);
 extern const char **cbm_kotlin_inheritance(KotlinLSPContext *ctx, CBMArena *arena,
                                             const TSNode *declaration, bool class_decl);
 extern void cbm_kotlin_collect_top_level_decls(KotlinLSPContext *ctx, CBMArena *arena,
@@ -2412,7 +2410,7 @@ TEST(ktlsp_inheritance_regression) {
     PASS();
 }
 
-TEST(ktlsp_class_field_parity) {
+TEST(ktlsp_class_field_regression) {
     char wide[2048] = "class Wide(val first: String) {\n";
     size_t used = strlen(wide);
     for (int j = 0; j < 65; j++) {
@@ -2466,12 +2464,8 @@ TEST(ktlsp_class_field_parity) {
                         "demo", "Main.kt", NULL);
         const CBMType **types = NULL;
         const char **names = cbm_kotlin_class_fields(&ctx, &arena, &declaration, &types);
-        const CBMType **reference_types = NULL;
-        const char **reference = cbm_kotlin_class_fields_c(&ctx, &declaration, &reference_types);
         ASSERT_EQ(cases[i].count == 0, names == NULL);
         ASSERT_EQ(cases[i].count == 0, types == NULL);
-        ASSERT_EQ(cases[i].count == 0, reference == NULL);
-        ASSERT_EQ(cases[i].count == 0, reference_types == NULL);
         for (size_t j = 0; j < cases[i].count; j++) {
             char field[16];
             const char *name;
@@ -2488,15 +2482,11 @@ TEST(ktlsp_class_field_parity) {
             }
             const CBMType *expected = qn ? cbm_type_named(&arena, qn) : cbm_type_unknown();
             ASSERT_STR_EQ(name, names[j]);
-            ASSERT_STR_EQ(name, reference[j]);
             ASSERT_TRUE(cbm_type_equal(expected, types[j]));
-            ASSERT_TRUE(cbm_type_equal(expected, reference_types[j]));
         }
         if (names) {
             ASSERT_TRUE(names[cases[i].count] == NULL);
             ASSERT_TRUE(types[cases[i].count] == NULL);
-            ASSERT_TRUE(reference[cases[i].count] == NULL);
-            ASSERT_TRUE(reference_types[cases[i].count] == NULL);
         }
         ts_tree_delete(tree);
     }
@@ -2519,7 +2509,7 @@ SUITE(kotlin_lsp) {
     RUN_TEST(ktlsp_ast_signature_regression);
     RUN_TEST(ktlsp_top_level_declaration_regression);
     RUN_TEST(ktlsp_inheritance_regression);
-    RUN_TEST(ktlsp_class_field_parity);
+    RUN_TEST(ktlsp_class_field_regression);
     RUN_TEST(ktlsp_package_set);
     RUN_TEST(ktlsp_explicit_import_function);
     RUN_TEST(ktlsp_explicit_import_type);
