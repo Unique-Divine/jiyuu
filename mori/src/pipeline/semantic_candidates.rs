@@ -2,27 +2,27 @@
 
 use std::{ffi::c_int, mem::MaybeUninit, slice};
 
-// Keep these constants and the C layouts below in sync with pass_semantic_edges.c.
-const BAND_COUNT: usize = 16;
-const BAND_BITS: usize = 4;
-const BAND_VALUES: usize = 1 << BAND_BITS;
-const MAX_CANDIDATES: usize = 200;
-const SEEN_CAPACITY: usize = 8192;
+// The semantic edge pass builds bands in this order and uses the same scratch layout.
+pub(super) const BAND_COUNT: usize = 16;
+pub(super) const BAND_BITS: usize = 4;
+pub(super) const BAND_VALUES: usize = 1 << BAND_BITS;
+pub(super) const MAX_CANDIDATES: usize = 200;
+pub(super) const SEEN_CAPACITY: usize = 8192;
 
 #[derive(Clone, Copy)]
 #[repr(C)]
-struct Bucket {
-    items: *const c_int,
-    count: c_int,
-    _capacity: c_int,
+pub(super) struct Bucket {
+    pub(super) items: *const c_int,
+    pub(super) count: c_int,
+    pub(super) _capacity: c_int,
 }
 
-type Bands = [[Bucket; BAND_VALUES]; BAND_COUNT];
+pub(super) type Bands = [[Bucket; BAND_VALUES]; BAND_COUNT];
 
 #[repr(C)]
-struct Seen {
-    ids: [c_int; SEEN_CAPACITY],
-    stamps: [c_int; SEEN_CAPACITY],
+pub(super) struct Seen {
+    pub(super) ids: [c_int; SEEN_CAPACITY],
+    pub(super) stamps: [c_int; SEEN_CAPACITY],
 }
 
 impl Seen {
@@ -51,7 +51,7 @@ impl Seen {
 /// for `MAX_CANDIDATES`. Each call uses a distinct, nonnegative source index
 /// below `c_int::MAX` on that worker. Only the returned prefix is initialized.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn mori_semantic_collect_candidates(
+pub(super) unsafe extern "C" fn mori_semantic_collect_candidates(
     bands: *const Bands,
     mut signature: u64,
     source: c_int,
