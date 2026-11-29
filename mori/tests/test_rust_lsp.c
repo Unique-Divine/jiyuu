@@ -8995,9 +8995,8 @@ TEST(rustlsp_file_walk_regression) {
 }
 
 extern void cbm_rust_resolve_call(RustLSPContext *ctx, const TSNode *node);
-extern void cbm_rust_resolve_call_c(RustLSPContext *ctx, TSNode node);
 
-TEST(rustlsp_resolve_calls_parity) {
+TEST(rustlsp_resolve_calls_regression) {
     const struct {
         const char *expression;
         const char *target;
@@ -9074,41 +9073,24 @@ TEST(rustlsp_resolve_calls_parity) {
             ASSERT_FALSE(ts_node_is_null(node));
             ASSERT_STR_EQ("call_expression", ts_node_type(node));
         }
-        CBMResolvedCallArray rows[2] = {0};
-        RustLSPContext ctx[2];
-        for (size_t j = 0; j < 2; j++) {
-            rust_lsp_init(&ctx[j], &arena, source, len, &registry, "demo.main", &rows[j]);
-            ctx[j].enclosing_func_qn = "demo.main.run";
-            ctx[j].cargo_manifest = &manifest;
-            ctx[j].emit_site_start_byte = 41;
-            ctx[j].emit_site_end_byte = 42;
-            cbm_scope_bind_callable(ctx[j].current_scope, "callback", signature, "demo.main.direct");
-            cbm_scope_bind(ctx[j].current_scope, "shadowed", signature);
-            cbm_scope_bind(ctx[j].current_scope, "widget", widget_ref);
-            if (expression && j == 0) {
-                cbm_rust_resolve_call(&ctx[j], &node);
-            } else if (expression) {
-                cbm_rust_resolve_call_c(&ctx[j], node);
-            }
-            ASSERT_EQ(41, ctx[j].emit_site_start_byte);
-            ASSERT_EQ(42, ctx[j].emit_site_end_byte);
+        CBMResolvedCallArray rows = {0};
+        RustLSPContext ctx;
+        rust_lsp_init(&ctx, &arena, source, len, &registry, "demo.main", &rows);
+        ctx.enclosing_func_qn = "demo.main.run";
+        ctx.cargo_manifest = &manifest;
+        ctx.emit_site_start_byte = 41;
+        ctx.emit_site_end_byte = 42;
+        cbm_scope_bind_callable(ctx.current_scope, "callback", signature, "demo.main.direct");
+        cbm_scope_bind(ctx.current_scope, "shadowed", signature);
+        cbm_scope_bind(ctx.current_scope, "widget", widget_ref);
+        if (expression) {
+            cbm_rust_resolve_call(&ctx, &node);
         }
-        if (rows[0].count != rows[1].count) {
-            printf("\n  Rust invocation row count differs for %s\n", expression ? expression : "<empty>");
-        }
-        ASSERT_EQ(rows[1].count, rows[0].count);
+        ASSERT_EQ(41, ctx.emit_site_start_byte);
+        ASSERT_EQ(42, ctx.emit_site_end_byte);
         int target_calls = 0, references = 0;
-        for (int j = 0; j < rows[0].count; j++) {
-            const CBMResolvedCall *actual = &rows[0].items[j];
-            const CBMResolvedCall *legacy = &rows[1].items[j];
-            ASSERT_STR_EQ(legacy->caller_qn, actual->caller_qn);
-            ASSERT_STR_EQ(legacy->callee_qn, actual->callee_qn);
-            ASSERT_STR_EQ(legacy->strategy, actual->strategy);
-            ASSERT_STR_EQ(legacy->reason, actual->reason);
-            ASSERT_TRUE(legacy->confidence == actual->confidence);
-            ASSERT_EQ(legacy->kind, actual->kind);
-            ASSERT_EQ(legacy->site_start_byte, actual->site_start_byte);
-            ASSERT_EQ(legacy->site_end_byte, actual->site_end_byte);
+        for (int j = 0; j < rows.count; j++) {
+            const CBMResolvedCall *actual = &rows.items[j];
             ASSERT_STR_EQ("demo.main.run", actual->caller_qn);
             if (actual->kind == CBM_RESOLVED_CALL_REFERENCE) {
                 references++;
@@ -9116,8 +9098,12 @@ TEST(rustlsp_resolve_calls_parity) {
             } else {
                 ASSERT_EQ(ts_node_start_byte(node), actual->site_start_byte);
                 ASSERT_EQ(ts_node_end_byte(node), actual->site_end_byte);
-                target_calls += actual->callee_qn && cases[i].target &&
-                                strcmp(actual->callee_qn, cases[i].target) == 0;
+                if (cases[i].target) {
+                    ASSERT_STR_EQ(cases[i].target, actual->callee_qn);
+                    target_calls++;
+                } else {
+                    ASSERT_STR_EQ("lsp_unresolved", actual->strategy);
+                }
             }
         }
         ASSERT_EQ(cases[i].references, references);
@@ -9126,12 +9112,12 @@ TEST(rustlsp_resolve_calls_parity) {
     }
     cbm_arena_destroy(&arena);
     ts_parser_delete(parser);
-    printf("\n  Verified %zu Rust invocation parity cases.\n", sizeof(cases) / sizeof(cases[0]));
+    printf("\n  Verified %zu Rust invocation regression cases.\n", sizeof(cases) / sizeof(cases[0]));
     PASS();
 }
 
 void suite_rust_lsp(void) {
-    RUN_TEST(rustlsp_resolve_calls_parity);
+    RUN_TEST(rustlsp_resolve_calls_regression);
     RUN_TEST(rustlsp_file_walk_regression);
     RUN_TEST(rustlsp_body_walk_regression);
     RUN_TEST(rustlsp_expr_calls_regression);
