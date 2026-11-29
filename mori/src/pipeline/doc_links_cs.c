@@ -755,19 +755,6 @@ static bool cs_ci_suffix(const char *s, const char *sfx) {
     return true;
 }
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static int count_list(const char *s, char sep) {
-    if (!s || !s[0]) {
-        return 0;
-    }
-    int n = 1;
-    for (const char *p = s; *p; p++) {
-        n += *p == sep;
-    }
-    return n;
-}
-#endif
-
 /* ── Namespaces ──────────────────────────────────────────────────── */
 
 static bool ns_key(char *key, size_t cap, int parent, const char *seg, size_t len) {
@@ -4033,127 +4020,6 @@ static int base_entity(const cs_ctx_t *c, const char *s, size_t n) {
     return tp.st == CS_TP_TYPE ? tp.ent : CS_NONE;
 }
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static atomic_bool cs_test_use_c_hierarchy;
-
-void cbm_doclink_cs_test_use_c_hierarchy(bool on) {
-    atomic_store(&cs_test_use_c_hierarchy, on);
-}
-
-/* The base types of every entity, from the base lists of all its
- * declarations. A base that names nothing of the repository leaves the
- * hierarchy open. false when memory ran out. */
-static bool resolve_bases_c(cs_index_t *ix) {
-    /* listed[b] == e + 1: b is in e's base list already (a partial type's
-     * declarations may each write the same base) */
-    int *listed =
-        (int *)cbm_calloc(CBM_MEM_CLASS_OTHER, ((size_t)ix->nents + SKIP_ONE) * sizeof(int));
-    bool ok = listed != NULL;
-    cs_memo_t memo; /* every directive is resolved: what a lookup remembers stays true */
-    memo_init(&memo);
-    for (int ei = 0; ok && ei < ix->nents; ei++) {
-        cs_entity_t *e = &ix->ents[ei];
-        int written = 0;
-        for (int d = 0; d < e->ndecls; d++) {
-            written += count_list(ix->files[e->decls[d].file].types[e->decls[d].type].bases, '|');
-        }
-        if (written == 0) {
-            continue;
-        }
-        e->bases = (int *)ix_alloc(ix, (size_t)written * sizeof(int));
-        ok = e->bases != NULL;
-        for (int d = 0; ok && d < e->ndecls; d++) {
-            const cs_type_t *t = &ix->files[e->decls[d].file].types[e->decls[d].type];
-            cs_ctx_t c;
-            /* a base list is written outside the type it belongs to */
-            ctx_at(&c, ix, e->decls[d].file, t->region, t->outer);
-            c.prod = false; /* a declared base is whatever the compiler bound */
-            c.memo = &memo;
-            for (const char *p = t->bases; p && *p;) {
-                const char *bar = strchr(p, '|');
-                size_t n = bar ? (size_t)(bar - p) : strlen(p);
-                int base = base_entity(&c, p, n);
-                if (base < 0) {
-                    e->open = true; /* the hierarchy goes on outside the repository */
-                } else if (base != ei && listed[base] != ei + SKIP_ONE) {
-                    listed[base] = ei + SKIP_ONE;
-                    e->bases[e->nbases++] = base;
-                }
-                p = bar ? bar + SKIP_ONE : NULL;
-            }
-        }
-    }
-    memo_destroy(&memo);
-    cbm_free(CBM_MEM_CLASS_OTHER, listed);
-    ix->oom = ix->oom || !ok;
-    return ok;
-}
-
-/* How many entities `e` takes its openness from: its bases, and the shared
- * trees' parts that belong to it (what they derive from, it derives from). */
-static int upper_count(const cs_entity_t *e) {
-    return e->nbases + (e->twin >= 0 ? SKIP_ONE : 0);
-}
-
-static int upper_at(const cs_entity_t *e, int k) {
-    return k < e->nbases ? e->bases[k] : e->twin;
-}
-
-/* open_any: a type whose own base, or a base of one of its supertypes, is
- * outside the repository. Spread from the open types to everything derived
- * from them, breadth first over the reversed base lists (a base list that
- * goes round in a circle ends at the types already marked). false when
- * memory ran out. */
-static bool spread_open_c(cs_index_t *ix) {
-    size_t n = (size_t)ix->nents;
-    int *first = (int *)cbm_calloc(CBM_MEM_CLASS_OTHER, (n + PAIR_LEN) * sizeof(int));
-    int *queue = (int *)cbm_alloc(CBM_MEM_CLASS_OTHER, (n + SKIP_ONE) * sizeof(int));
-    size_t edges = 0;
-    for (int i = 0; i < ix->nents; i++) {
-        edges += (size_t)upper_count(&ix->ents[i]);
-    }
-    int *derived = (int *)cbm_alloc(CBM_MEM_CLASS_OTHER, (edges + SKIP_ONE) * sizeof(int));
-    bool ok = first && queue && derived;
-    if (ok) {
-        int qn = 0;
-        /* first[b + 2] counts the types derived from b; after the running
-         * sum first[b + 1] is where b's list starts, and filling the lists
-         * moves it to where the list ends: first[b] .. first[b + 1] */
-        for (int i = 0; i < ix->nents; i++) {
-            for (int b = 0; b < upper_count(&ix->ents[i]); b++) {
-                first[upper_at(&ix->ents[i], b) + PAIR_LEN]++;
-            }
-        }
-        for (size_t i = PAIR_LEN; i < n + PAIR_LEN; i++) {
-            first[i] += first[i - SKIP_ONE];
-        }
-        for (int i = 0; i < ix->nents; i++) {
-            for (int b = 0; b < upper_count(&ix->ents[i]); b++) {
-                derived[first[upper_at(&ix->ents[i], b) + SKIP_ONE]++] = i;
-            }
-            if (ix->ents[i].open) {
-                ix->ents[i].open_any = true;
-                queue[qn++] = i;
-            }
-        }
-        for (int head = 0; head < qn; head++) {
-            int b = queue[head];
-            for (int k = first[b]; k < first[b + SKIP_ONE]; k++) {
-                if (!ix->ents[derived[k]].open_any) {
-                    ix->ents[derived[k]].open_any = true;
-                    queue[qn++] = derived[k];
-                }
-            }
-        }
-    }
-    cbm_free(CBM_MEM_CLASS_OTHER, first);
-    cbm_free(CBM_MEM_CLASS_OTHER, queue);
-    cbm_free(CBM_MEM_CLASS_OTHER, derived);
-    ix->oom = ix->oom || !ok;
-    return ok;
-}
-#endif
-
 typedef struct {
     cs_index_t *ix;
     cs_memo_t memo;
@@ -4245,11 +4111,6 @@ extern bool mori_cs_doclink_resolve_bases(const cs_base_api_t *api, cs_hierarchy
 extern bool mori_cs_doclink_spread_open(const cs_openness_api_t *api, cs_index_t *ix, int entities);
 
 static bool resolve_bases(cs_index_t *ix) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&cs_test_use_c_hierarchy)) {
-        return resolve_bases_c(ix);
-    }
-#endif
     cs_hierarchy_work_t work = {.ix = ix};
     memo_init(&work.memo);
     bool ok = mori_cs_doclink_resolve_bases(&base_api, &work, ix->nents);
@@ -4259,11 +4120,6 @@ static bool resolve_bases(cs_index_t *ix) {
 }
 
 static bool spread_open(cs_index_t *ix) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&cs_test_use_c_hierarchy)) {
-        return spread_open_c(ix);
-    }
-#endif
     bool ok = mori_cs_doclink_spread_open(&openness_api, ix, ix->nents);
     ix->oom = ix->oom || !ok;
     return ok;
