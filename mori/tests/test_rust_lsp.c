@@ -8700,8 +8700,8 @@ TEST(rustlsp_registry_trait_parity) {
             &arena, names[i].registry, names[i].raw, names[i].module, false);
         const char *legacy = cbm_rust_trait_name_for_test(
             &arena, names[i].registry, names[i].raw, names[i].module, true);
-        ASSERT_STREQ(rust, names[i].expected);
-        ASSERT_STREQ(legacy, rust);
+        ASSERT_STR_EQ(names[i].expected, rust);
+        ASSERT_STR_EQ(rust, legacy);
     }
 
     CBMRegisteredType rust = {0}, legacy = {0};
