@@ -484,6 +484,34 @@ mod php_narrowing;
 #[path = "../internal/cbm/lsp/php_property_types.rs"]
 mod php_property_types;
 
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_doc_class.rs"]
+mod php_doc_class;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_trait_uses.rs"]
+mod php_trait_uses;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_trait_flatten.rs"]
+mod php_trait_flatten;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_method_returns.rs"]
+mod php_method_returns;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_class_refinement.rs"]
+mod php_class_refinement;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_registry_seed.rs"]
+mod php_registry_seed;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_run.rs"]
+mod php_run;
+
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "../internal/cbm/lsp/ruby_lookup.rs"]
 mod ruby_lookup;

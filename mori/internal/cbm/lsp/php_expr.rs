@@ -1,7 +1,8 @@
 //! Evaluate expression types for PHP receiver and scope resolution.
 
-use std::ffi::{CStr, c_char, c_void};
+use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr;
+use std::slice;
 
 use crate::go_eval::native::{
     Type, TypeView, cbm_type_builtin, cbm_type_named, cbm_type_unknown,
@@ -9,9 +10,10 @@ use crate::go_eval::native::{
 };
 use crate::native_tree::{BorrowedNode as Node, RawNode};
 use crate::native_type_registry::{
-    Arena, RegisteredFunc, cbm_registry_lookup_func,
+    Arena, RegisteredFunc, cbm_arena_alloc, cbm_registry_lookup_func,
 };
 use crate::php_callable_sites::is_first_class_callable;
+use crate::php_doc_type::cbm_type_template;
 use crate::php_names::{
     ScopeView, cbm_arena_sprintf, cbm_php_scope_view, php_resolve_class_name,
 };
@@ -21,10 +23,11 @@ use crate::php_resolver::native::{
 use crate::php_type_node::cbm_php_parse_type_node;
 
 #[repr(C)]
-struct Template {
-    name: *const c_char,
+pub(crate) struct Template {
+    pub(crate) name: *const c_char,
     args: *const Type,
     present: bool,
+    count: c_int,
 }
 
 impl Template {
@@ -66,13 +69,12 @@ unsafe extern "C" {
         class: *const c_char,
         name: *const c_char,
     ) -> Type;
-    fn cbm_php_template_view(ty: Type) -> Template;
-    fn cbm_php_eval_substitute(
+    pub(crate) fn cbm_php_template_view(ty: Type) -> Template;
+    fn cbm_php_template_parameters(
         ctx: *mut PhpContext,
         class: *const c_char,
-        ty: Type,
-        args: *const Type,
-    ) -> Type;
+    ) -> *const *const c_char;
+    fn cbm_ffi_mark_written(address: *const c_void, size: usize);
 }
 
 struct Eval {
@@ -101,6 +103,72 @@ pub(crate) unsafe fn first_return(row: *const RegisteredFunc) -> Type {
     } else {
         ptr::null()
     }
+}
+
+/// # Safety
+/// The type, arena, and null-terminated parameter names live through this
+/// call. The argument slice contains the receiver's initialized type slots.
+unsafe fn substitute(
+    arena: *mut Arena,
+    ty: Type,
+    params: *const *const c_char,
+    args: &[Type],
+) -> Type {
+    if let TypeView::Named(name) = unsafe { view_type(ty) } {
+        for (i, &argument) in args.iter().enumerate() {
+            let parameter = unsafe { *params.add(i) };
+            if parameter.is_null() {
+                break;
+            }
+            if unsafe { CStr::from_ptr(parameter) } == name {
+                return if argument.is_null() { ty } else { argument };
+            }
+        }
+        return ty;
+    }
+    let template = unsafe { cbm_php_template_view(ty) };
+    if !template.present || template.args.is_null() || template.count <= 0 {
+        return ty;
+    }
+    let count = template.count as usize;
+    let Some(bytes) = (count + 1).checked_mul(size_of::<Type>()) else {
+        return ty;
+    };
+    let values = unsafe { cbm_arena_alloc(arena, bytes) }.cast::<Type>();
+    if values.is_null() {
+        return ty;
+    }
+    // The native template's explicit count includes any null argument slots.
+    let inner = unsafe { slice::from_raw_parts(template.args, count) };
+    for (i, &argument) in inner.iter().enumerate() {
+        unsafe {
+            values
+                .add(i)
+                .write(substitute(arena, argument, params, args))
+        };
+    }
+    unsafe {
+        values.add(count).write(ptr::null());
+        cbm_ffi_mark_written(values.cast(), bytes);
+        cbm_type_template(arena.cast(), template.name, values, template.count)
+    }
+}
+
+/// # Safety
+/// The arena, type, and null-terminated parameter names stay live, and an
+/// array of arg_count type pointers if args is non-null.
+unsafe fn substitute_type(
+    arena: *mut Arena,
+    ty: Type,
+    params: *const *const c_char,
+    args: *const Type,
+    arg_count: c_int,
+) -> Type {
+    if params.is_null() || args.is_null() || arg_count <= 0 {
+        return ty;
+    }
+    let args = unsafe { slice::from_raw_parts(args, arg_count as usize) };
+    unsafe { substitute(arena, ty, params, args) }
 }
 
 impl Eval {
@@ -233,11 +301,14 @@ impl Eval {
             let result = self.method(template.name, name);
             if !result.is_null() {
                 return unsafe {
-                    cbm_php_eval_substitute(
-                        self.ctx,
-                        template.name,
+                    let params =
+                        cbm_php_template_parameters(self.ctx, template.name);
+                    substitute_type(
+                        self.view.arena,
                         result,
+                        params,
                         template.args,
+                        template.count,
                     )
                 };
             }

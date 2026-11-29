@@ -11,13 +11,13 @@ use crate::php_scopes::variable_name;
 use crate::php_type_node::cbm_php_parse_type_node;
 
 #[repr(C)]
-struct Fields {
+pub(crate) struct Fields {
     _opaque: [u8; 0],
 }
 
 unsafe extern "C" {
     fn cbm_arena_strdup(arena: *mut Arena, name: *const c_char) -> *mut c_char;
-    fn cbm_php_add_field(
+    pub(crate) fn cbm_php_add_field(
         fields: *mut Fields,
         arena: *mut Arena,
         name: *const c_char,
@@ -200,7 +200,7 @@ impl Properties {
 /// # Safety
 /// The context, field table, and parsed node stay live through extraction.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_php_collect_property_types(
+pub(crate) unsafe extern "C" fn cbm_php_collect_property_types(
     ctx: *mut PhpContext,
     node: &RawNode,
     fields: *mut Fields,
