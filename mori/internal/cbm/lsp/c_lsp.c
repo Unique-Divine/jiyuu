@@ -1516,6 +1516,7 @@ bool cbm_c_lsp_test_eval_memo_insert(CLSPContext *ctx, const void *id, const CBM
  * Operands in any other position (call arguments, lambda bodies, std::move
  * operands, unary operands, ...) are genuine nesting and still count depth. */
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 extern void cbm_rust_c_chain_operand(TSNode, const char *, uint32_t, TSNode *);
 
 static TSNode c_chain_operand(const CLSPContext *ctx, TSNode node) {
@@ -1524,13 +1525,10 @@ static TSNode c_chain_operand(const CLSPContext *ctx, TSNode node) {
     return selected;
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
 TSNode cbm_c_lsp_test_chain_operand(TSNode node, const char *source, int source_len) {
     CLSPContext ctx = {.source = source, .source_len = source_len};
     return c_chain_operand(&ctx, node);
 }
-#endif
-
 extern bool cbm_rust_c_eval_chain_push(CBMArena *, TSNode **, int *, int *, TSNode);
 
 /* Push a pending link. On allocation failure the caller stops collecting:
@@ -1541,7 +1539,6 @@ static bool c_eval_chain_push(CLSPContext *ctx, TSNode link) {
                                       &ctx->eval_chain_cap, link);
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
 bool cbm_c_lsp_test_chain_push(CLSPContext *ctx, TSNode link) {
     return c_eval_chain_push(ctx, link);
 }
@@ -1566,10 +1563,11 @@ static const CBMType *c_eval_expr_type_node(CLSPContext *ctx, TSNode node) {
     return ctx->eval_failure ? cbm_type_unknown() : result;
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 /* Evaluate the not-yet-memoized chain operands below `node`, innermost first.
  * Nested evaluations push above the links still pending, so the stack is
  * shared; a link's index is re-read after each evaluation (it may grow). */
-static void c_eval_chain_operands(CLSPContext *ctx, TSNode node) {
+static void c_eval_chain_operands_c(CLSPContext *ctx, TSNode node) {
     int base = ctx->eval_chain_len;
     for (TSNode op = c_chain_operand(ctx, node); !ts_node_is_null(op);
          op = c_chain_operand(ctx, op)) {
@@ -1586,6 +1584,50 @@ static void c_eval_chain_operands(CLSPContext *ctx, TSNode node) {
     }
     ctx->eval_chain_len = base;
 }
+#endif
+
+typedef struct {
+    CLSPContext *context;
+    CBMArena *arena;
+    const char *source;
+    uint32_t source_len;
+    TSNode **nodes;
+    int *len;
+    int *capacity;
+    const CBMType *(*lookup)(const CLSPContext *, const void *);
+    bool (*evaluate)(CLSPContext *, const TSNode *);
+} CLSPChainWalk;
+
+extern void cbm_rust_c_eval_chain_operands(const CLSPChainWalk *, TSNode);
+
+static bool c_eval_chain_link(CLSPContext *ctx, const TSNode *link) {
+    (void)c_eval_expr_type_node(ctx, *link);
+    return ctx->eval_failure == CBM_LSP_COMPLETE;
+}
+
+static void c_eval_chain_operands(CLSPContext *ctx, TSNode node) {
+    const CLSPChainWalk walk = {
+        .context = ctx,
+        .arena = ctx->arena,
+        .source = ctx->source,
+        .source_len = (uint32_t)ctx->source_len,
+        .nodes = &ctx->eval_chain,
+        .len = &ctx->eval_chain_len,
+        .capacity = &ctx->eval_chain_cap,
+        .lookup = c_eval_memo_lookup,
+        .evaluate = c_eval_chain_link,
+    };
+    cbm_rust_c_eval_chain_operands(&walk, node);
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+void cbm_c_lsp_test_chain_operands(CLSPContext *ctx, TSNode node, bool legacy) {
+    if (legacy)
+        c_eval_chain_operands_c(ctx, node);
+    else
+        c_eval_chain_operands(ctx, node);
+}
+#endif
 
 const CBMType *c_eval_expr_type(CLSPContext *ctx, TSNode node) {
     if (ctx->eval_failure || ts_node_is_null(node))

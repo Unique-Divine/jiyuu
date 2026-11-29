@@ -222,6 +222,7 @@ int cbm_c_lsp_test_type_first_find(const CTypeFirstIndex *ix, const CBMTypeRegis
                                    const char *qn);
 TSNode cbm_c_lsp_test_chain_operand(TSNode node, const char *source, int source_len);
 bool cbm_c_lsp_test_chain_push(CLSPContext *ctx, TSNode link);
+void cbm_c_lsp_test_chain_operands(CLSPContext *ctx, TSNode node, bool legacy);
 // Field lookup through c_lsp.c's Rust bridge. field_name NULL
 // resolves the receiver type; field_type non-NULL receives the field's type
 // and the call returns NULL; otherwise the call returns the declaring type.

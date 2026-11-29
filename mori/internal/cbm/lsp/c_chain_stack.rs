@@ -13,7 +13,7 @@ const INITIAL_CAPACITY: c_int = 64;
 /// storage whose first `len` entries are initialized. The arena owns any
 /// new storage. Failure leaves the stack intact.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_c_eval_chain_push(
+pub(super) unsafe extern "C" fn cbm_rust_c_eval_chain_push(
     arena: *mut Arena,
     nodes: &mut *mut RawNode,
     len: &mut c_int,
