@@ -4352,6 +4352,132 @@ TEST(swift_wrapped_trailing_closure_keeps_one_complete_call) {
     PASS();
 }
 
+static int compare_type_assigns(const CBMFileResult *rust, const CBMFileResult *c,
+                                bool walk_limited) {
+    ASSERT_NOT_NULL(rust);
+    ASSERT_NOT_NULL(c);
+    ASSERT_FALSE(rust->has_error);
+    ASSERT_FALSE(c->has_error);
+    ASSERT_EQ(rust->walk_truncated, walk_limited);
+    ASSERT_EQ(c->walk_truncated, walk_limited);
+    ASSERT_EQ(rust->type_assigns.count, c->type_assigns.count);
+    for (int i = 0; i < rust->type_assigns.count; i++) {
+        const CBMTypeAssign *actual = &rust->type_assigns.items[i];
+        const CBMTypeAssign *expected = &c->type_assigns.items[i];
+        ASSERT_STR_EQ(actual->var_name, expected->var_name);
+        ASSERT_STR_EQ(actual->type_name, expected->type_name);
+        ASSERT_STR_EQ(actual->enclosing_func_qn, expected->enclosing_func_qn);
+        ASSERT_EQ(actual->value_start_byte, expected->value_start_byte);
+        ASSERT_EQ(actual->value_end_byte, expected->value_end_byte);
+        ASSERT_EQ(actual->decl_end_byte, expected->decl_end_byte);
+        ASSERT_EQ(actual->scope_end_byte, expected->scope_end_byte);
+        ASSERT_EQ(actual->constructed, expected->constructed);
+    }
+    return 0;
+}
+
+TEST(extract_type_assigns_c_rust_parity) {
+    static const struct {
+        CBMLanguage lang;
+        const char *path;
+        const char *source;
+        bool walk_limited;
+    } fixtures[] = {
+        {CBM_LANG_PYTHON, "bindings.py",
+         "root = Qualified.Widget()\n"
+         "def outer():\n"
+         "    item = Widget()\n"
+         "    item = Widget()\n"
+         "    def inner():\n"
+         "        stub = greeter.newBlockingStub(channel)\n"
+         "        rejected = greeter.newBlockingStubs(channel)\n"
+         "        member.field = Widget()\n"
+         "        left, right = Widget()\n"
+         "    unrelated = lower()\n", false},
+        {CBM_LANG_TYPESCRIPT, "bindings.ts",
+         "const root = new models.Widget();\n"
+         "function local() {\n"
+         "  let item = new Widget<number>();\n"
+         "  item = new Widget<number>();\n"
+         "  const { ignored } = Factory();\n"
+         "  const exact = _pb.NewClient();\n"
+         "  const suffix = _pb.NewClientImpl();\n"
+         "  const unicode = Éclair();\n"
+         "}\n", false},
+        {CBM_LANG_JAVA, "Bindings.java",
+         "class Bindings { void f() { Widget item; item = new Widget<String>(); } }\n", false},
+        {CBM_LANG_GO, "bindings.go",
+         "package example\n"
+         "var root = Widget{}\n"
+         "func f() {\n"
+         "    item := pb.NewWidgetClient(conn)\n"
+         "    other, err := pb.NewWidgetClient(conn)\n"
+         "    var local = Widget{}\n"
+         "    _ = item\n"
+         "}\n", false},
+        {CBM_LANG_RUST, "bindings.rs",
+         "fn f() {\n"
+         "    let item = model::Widget { id: 1 };\n"
+         "    let (ignored, _) = (Widget { id: 2 }, 0);\n"
+         "    let created = Widget();\n"
+         "}\n", false},
+        {CBM_LANG_SWIFT, "Bindings.swift",
+         "let root = Widget()\n"
+         "class Owner {\n"
+         "    let field: Widget = other()\n"
+         "    var list = [1, 2]\n"
+         "    func run(external input: Widget, _ count: Int) async throws {\n"
+         "        let created = try await Widget()\n"
+         "        let inferred = try await Widget.make()\n"
+         "        let receiver = try await lower()\n"
+         "        let missing = 0\n"
+         "        if count > 0 { let created = Widget() }\n"
+         "    }\n"
+         "}\n", false},
+        {CBM_LANG_PYTHON, "budget.py", "first = Widget()\nlate = Widget()\n", true},
+        {CBM_LANG_PYTHON, "empty.py", "", false},
+    };
+    const size_t count = sizeof(fixtures) / sizeof(fixtures[0]);
+    int total = 0;
+    puts("");
+    for (size_t i = 0; i < count; i++) {
+        if (fixtures[i].walk_limited) {
+            ASSERT_EQ(cbm_setenv("CBM_TEST_WALK_BUDGET_NODES", "8", 1), 0);
+        }
+        CBMFileResult *rust = extract(fixtures[i].source, fixtures[i].lang, "assigns",
+                                      fixtures[i].path);
+        cbm_test_type_assigns_use_c(true);
+        CBMFileResult *c = extract(fixtures[i].source, fixtures[i].lang, "assigns",
+                                  fixtures[i].path);
+        cbm_test_type_assigns_use_c(false);
+        if (fixtures[i].walk_limited) {
+            cbm_unsetenv("CBM_TEST_WALK_BUDGET_NODES");
+        }
+        const int result = compare_type_assigns(rust, c, fixtures[i].walk_limited);
+        if (result == 0) {
+            printf("    type-assign parity %s [%d]\n", fixtures[i].path, rust->type_assigns.count);
+            for (int j = 0; j < rust->type_assigns.count; j++) {
+                const CBMTypeAssign *row = &rust->type_assigns.items[j];
+                printf("      %s %s %s %u %u %u %u %d\n", row->var_name,
+                       row->type_name ? row->type_name : "(null)", row->enclosing_func_qn,
+                       row->value_start_byte, row->value_end_byte, row->decl_end_byte,
+                       row->scope_end_byte, row->constructed);
+            }
+            total += rust->type_assigns.count;
+        } else {
+            printf("    type-assign parity mismatch in %s\n", fixtures[i].path);
+        }
+        cbm_free_result(rust);
+        cbm_free_result(c);
+        if (result != 0) {
+            return result;
+        }
+    }
+    ASSERT_TRUE(total > 0);
+    printf("    type-assign parity matched %zu fixtures and %d ordered records\n", count, total);
+    PASS();
+}
+
 TEST(swift_selector_expands_only_lexical_function_aliases) {
     CBMFileResult *r =
         extract("typealias Plain = () -> Void\nstruct Payload {}\n"
@@ -16898,6 +17024,7 @@ SUITE(extraction) {
     RUN_TEST(swift_conditional_retry_keeps_the_better_parse_issue2061);
     RUN_TEST(swift_uncapped_selectors_keep_nested_return_types);
     RUN_TEST(swift_wrapped_trailing_closure_keeps_one_complete_call);
+    RUN_TEST(extract_type_assigns_c_rust_parity);
     RUN_TEST(swift_selector_expands_only_lexical_function_aliases);
     RUN_TEST(swift_multiple_trailing_closure_extraction);
     RUN_TEST(swift_trailing_closure_boundaries_survive_compact_and_spill);
