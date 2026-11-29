@@ -827,6 +827,11 @@ mod c_builtin_names;
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/c_eval_memo.rs"]
 mod c_eval_memo;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/c_type_text.rs"]
+mod c_type_text;
+
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/csharp_imports.rs"]
 mod csharp_imports;

@@ -6335,7 +6335,8 @@ void c_lsp_process_file(CLSPContext *ctx, TSNode root) {
 // Parse C/C++ return type text into CBMType (for cross-file defs)
 // ============================================================================
 
-static const CBMType *c_parse_return_type_text(CBMArena *a, const char *text,
+#ifdef CBM_ENABLE_TEST_SEAMS
+static const CBMType *c_parse_return_type_text_c(CBMArena *a, const char *text,
                                                const char *module_qn) {
     if (!text || !text[0])
         return cbm_type_unknown();
@@ -6367,7 +6368,7 @@ static const CBMType *c_parse_return_type_text(CBMArena *a, const char *text,
         while (rlen > 0 && ret_text[rlen - 1] == ' ')
             ret_text[--rlen] = '\0';
         const CBMType *rets[2] = {
-            rlen > 0 ? c_parse_return_type_text(a, ret_text, module_qn) : cbm_type_unknown(), NULL};
+            rlen > 0 ? c_parse_return_type_text_c(a, ret_text, module_qn) : cbm_type_unknown(), NULL};
         return cbm_type_func(a, NULL, NULL, rets);
     }
 
@@ -6382,7 +6383,7 @@ static const CBMType *c_parse_return_type_text(CBMArena *a, const char *text,
             size_t ilen = inner ? strlen(inner) : 0;
             while (ilen > 0 && inner[ilen - 1] == ' ')
                 inner[--ilen] = '\0';
-            return c_parse_return_type_text(a, inner, module_qn);
+            return c_parse_return_type_text_c(a, inner, module_qn);
         }
     }
 
@@ -6394,7 +6395,7 @@ static const CBMType *c_parse_return_type_text(CBMArena *a, const char *text,
             size_t ilen = inner ? strlen(inner) : 0;
             while (ilen > 0 && inner[ilen - 1] == ' ')
                 inner[--ilen] = '\0';
-            return cbm_type_slice(a, c_parse_return_type_text(a, inner, module_qn));
+            return cbm_type_slice(a, c_parse_return_type_text_c(a, inner, module_qn));
         }
     }
 
@@ -6405,7 +6406,7 @@ static const CBMType *c_parse_return_type_text(CBMArena *a, const char *text,
         size_t ilen = strlen(inner);
         while (ilen > 0 && inner[ilen - 1] == ' ')
             inner[--ilen] = '\0';
-        return cbm_type_pointer(a, c_parse_return_type_text(a, inner, module_qn));
+        return cbm_type_pointer(a, c_parse_return_type_text_c(a, inner, module_qn));
     }
 
     // Reference
@@ -6419,9 +6420,9 @@ static const CBMType *c_parse_return_type_text(CBMArena *a, const char *text,
             inner[ilen - 1] = '\0';
             while (ilen > 1 && inner[ilen - 2] == ' ')
                 inner[--ilen - 1] = '\0';
-            return cbm_type_rvalue_ref(a, c_parse_return_type_text(a, inner, module_qn));
+            return cbm_type_rvalue_ref(a, c_parse_return_type_text_c(a, inner, module_qn));
         }
-        return cbm_type_reference(a, c_parse_return_type_text(a, inner, module_qn));
+        return cbm_type_reference(a, c_parse_return_type_text_c(a, inner, module_qn));
     }
 
     // decltype(expr) — extract the type from the expression
@@ -6434,10 +6435,10 @@ static const CBMType *c_parse_return_type_text(CBMArena *a, const char *text,
         // decltype(TypeName()) — constructor call → type is TypeName
         if (ilen >= 2 && inner[ilen - 1] == ')' && inner[ilen - 2] == '(') {
             inner[ilen - 2] = '\0';
-            return c_parse_return_type_text(a, inner, module_qn);
+            return c_parse_return_type_text_c(a, inner, module_qn);
         }
         // decltype(expr) — try to interpret as type name (covers decltype(x) where x is a type)
-        return c_parse_return_type_text(a, inner, module_qn);
+        return c_parse_return_type_text_c(a, inner, module_qn);
     }
 
     // Builtins
@@ -6498,7 +6499,7 @@ static const CBMType *c_parse_return_type_text(CBMArena *a, const char *text,
                         while (al > 0 && arg[al - 1] == ' ')
                             arg[--al] = '\0';
                         if (arg[0]) {
-                            arg_types[arg_count++] = c_parse_return_type_text(a, arg, module_qn);
+                            arg_types[arg_count++] = c_parse_return_type_text_c(a, arg, module_qn);
                         }
                     }
                     if (*p == '\0')
@@ -6535,6 +6536,22 @@ static const CBMType *c_parse_return_type_text(CBMArena *a, const char *text,
     }
     return cbm_type_named(a, text);
 }
+#endif
+
+extern const CBMType *cbm_rust_c_parse_return_type_text(CBMArena *, const char *, const char *);
+
+static const CBMType *c_parse_return_type_text(CBMArena *arena, const char *text,
+                                               const char *module_qn) {
+    return cbm_rust_c_parse_return_type_text(arena, text, module_qn);
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+const CBMType *cbm_c_lsp_test_parse_return_type_text(CBMArena *arena, const char *text,
+                                                    const char *module_qn, bool legacy) {
+    return legacy ? c_parse_return_type_text_c(arena, text, module_qn)
+                  : c_parse_return_type_text(arena, text, module_qn);
+}
+#endif
 
 /* Materialize the extractor's counted, positional parameter-type carrier.
  * A NULL slot is meaningful (unknown), so never scan for a NULL terminator

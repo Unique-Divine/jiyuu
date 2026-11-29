@@ -6,7 +6,10 @@ use std::ffi::{CStr, c_char};
 #[unsafe(no_mangle)]
 unsafe extern "C" fn cbm_rust_c_is_builtin_type(name: *const c_char) -> bool {
     // SAFETY: The resolver lends the complete spelling for this comparison.
-    let name = unsafe { CStr::from_ptr(name) }.to_bytes();
+    is_builtin_type(unsafe { CStr::from_ptr(name) }.to_bytes())
+}
+
+pub(crate) fn is_builtin_type(name: &[u8]) -> bool {
     matches!(
         name,
         b"int"
