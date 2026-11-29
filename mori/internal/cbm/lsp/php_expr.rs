@@ -21,6 +21,7 @@ use crate::php_resolver::native::{
     PhpContext, cbm_php_node_text, php_lookup_method,
 };
 use crate::php_type_node::cbm_php_parse_type_node;
+use crate::php_use_table::{FUNCTION, cbm_php_find_use};
 
 #[repr(C)]
 pub(crate) struct Template {
@@ -55,10 +56,6 @@ unsafe extern "C" {
     fn cbm_php_eval_leave(ctx: *mut PhpContext);
     fn cbm_scope_lookup(scope: *const c_void, name: *const c_char) -> Type;
     fn cbm_arena_strdup(arena: *mut Arena, text: *const c_char) -> *mut c_char;
-    fn cbm_php_find_function_use(
-        ctx: *mut PhpContext,
-        name: *const c_char,
-    ) -> *const c_char;
     fn cbm_php_first_short_function(
         ctx: *const PhpContext,
         name: *const c_char,
@@ -234,7 +231,7 @@ impl Eval {
         if name.is_null() {
             return ptr::null();
         }
-        let alias = unsafe { cbm_php_find_function_use(self.ctx, name) };
+        let alias = unsafe { cbm_php_find_use(self.ctx, name, FUNCTION) };
         let qn: *const c_char = if !alias.is_null() {
             alias
         } else if !self.view.namespace.is_null()

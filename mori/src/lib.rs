@@ -456,6 +456,34 @@ mod rust_rustdoc;
 #[path = "../internal/cbm/lsp/native_type_registry.rs"]
 mod native_type_registry;
 
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_access.rs"]
+mod java_access;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_expression.rs"]
+mod java_expression;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_member_lookup.rs"]
+mod java_member_lookup;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_method.rs"]
+mod java_method;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_signature_text.rs"]
+mod java_signature_text;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_type_name.rs"]
+mod java_type_name;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_type_node.rs"]
+mod java_type_node;
+
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "../internal/cbm/lsp/php_resolver/mod.rs"]
 mod php_resolver;
@@ -549,8 +577,16 @@ mod php_class_refinement;
 mod php_registry_seed;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_batch.rs"]
+mod php_batch;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/php_run.rs"]
 mod php_run;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_use_table.rs"]
+mod php_use_table;
 
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "../internal/cbm/lsp/ruby_lookup.rs"]

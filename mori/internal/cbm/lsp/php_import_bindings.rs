@@ -6,6 +6,7 @@ use std::ptr;
 use crate::native_type_registry::Arena;
 use crate::php_names::dotted;
 use crate::php_resolver::native::PhpContext;
+use crate::php_use_table::{CLASS, CONSTANT, FUNCTION, php_lsp_add_use};
 
 #[repr(C)]
 struct Import {
@@ -31,20 +32,10 @@ unsafe extern "C" {
         defs: *const c_void,
         i: c_int,
     ) -> Definition;
-    fn php_lsp_add_use(
-        ctx: *mut PhpContext,
-        local: *const c_char,
-        target: *const c_char,
-        kind: c_int,
-    );
     fn cbm_php_reserve_external_uses(ctx: *mut PhpContext, count: c_int)
     -> bool;
     fn cbm_php_append_external_use(ctx: *mut PhpContext, qn: *const c_char);
 }
-
-const CLASS: c_int = 0;
-const FUNCTION: c_int = 1;
-const CONSTANT: c_int = 2;
 
 /// # Safety
 /// A non-null pointer borrows a live NUL-terminated string.
@@ -127,7 +118,7 @@ impl Import {
 /// C supplies a live file context and its arena, nullable import evidence,
 /// and the definition rows used to resolve its bound imports.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_php_bind_pipeline_imports(
+pub(crate) unsafe extern "C" fn cbm_php_bind_pipeline_imports(
     ctx: *mut PhpContext,
     arena: *mut Arena,
     bindings: *const c_void,
@@ -153,7 +144,7 @@ unsafe extern "C" fn cbm_php_bind_pipeline_imports(
 /// # Safety
 /// C supplies a live file context and its arena, and nullable import evidence.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_php_collect_external_uses(
+pub(crate) unsafe extern "C" fn cbm_php_collect_external_uses(
     ctx: *mut PhpContext,
     arena: *mut Arena,
     bindings: *const c_void,
