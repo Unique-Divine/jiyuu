@@ -398,6 +398,10 @@ mod java_access;
 mod java_call;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_call_walk.rs"]
+mod java_call_walk;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/java_expression.rs"]
 mod java_expression;
 

@@ -19,7 +19,7 @@ use crate::native_type_registry::{
 };
 use crate::resolver::SourceSite;
 
-const INVOCATION: u32 = 0;
+pub(crate) const INVOCATION: u32 = 0;
 const CALL_REFERENCE: u32 = 1;
 const UNKNOWN_SITE: SourceSite = SourceSite {
     start: 0,
@@ -45,11 +45,11 @@ pub(crate) struct CallSink {
 }
 
 #[repr(C)]
-struct DispatchView {
-    sink: CallSink,
-    scope: *const c_void,
-    class: *const c_char,
-    superclass: *const c_char,
+pub(crate) struct DispatchView {
+    pub(crate) sink: CallSink,
+    pub(crate) scope: *const c_void,
+    pub(crate) class: *const c_char,
+    pub(crate) superclass: *const c_char,
     enclosing: *const *const c_char,
     enclosing_depth: c_int,
     import_names: *const *const c_char,
@@ -125,6 +125,20 @@ unsafe fn names<'a>(
 }
 
 impl CallSink {
+    pub(crate) fn count(&self) -> c_int {
+        if self.output.is_null() {
+            -1
+        } else {
+            // SAFETY: The sink borrows the native array through the walk.
+            unsafe { (*self.output).count }
+        }
+    }
+
+    pub(crate) fn stamp_since(&self, first: c_int, node: BorrowedNode<'_>) {
+        // SAFETY: The native call array and tree stay live during the walk.
+        unsafe { cbm_java_stamp_calls(self.output, first, node.as_raw()) };
+    }
+
     fn callee_is_external(&self, callee: &CStr) -> bool {
         if self.registry.is_null() {
             return false;
@@ -177,7 +191,7 @@ impl CallSink {
         unsafe { cbm_java_push_call(self.output, self.arena, &row) };
     }
 
-    fn resolved(
+    pub(crate) fn resolved(
         &self,
         callee: *const c_char,
         strategy: &CStr,
@@ -729,7 +743,7 @@ impl Dispatch<'_> {
 /// C lends the live context and its dispatch view. The call node belongs
 /// to the live source tree.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_java_resolve_invocation(
+pub(crate) unsafe extern "C" fn cbm_java_resolve_invocation(
     ctx: *mut JavaContext,
     view: &DispatchView,
     call: &RawNode,

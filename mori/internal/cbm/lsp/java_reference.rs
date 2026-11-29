@@ -163,7 +163,7 @@ unsafe fn resolve(
 ///
 /// C lends its live file context, call sink, and non-null reference node.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_java_resolve_method_reference(
+pub(crate) unsafe extern "C" fn cbm_java_resolve_method_reference(
     ctx: *mut JavaContext,
     sink: &CallSink,
     node: &RawNode,
@@ -177,7 +177,7 @@ unsafe extern "C" fn cbm_java_resolve_method_reference(
 /// C lends the file context, its call sink and tree, and the optional
 /// registry row selected for this call.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_java_bind_method_ref_args(
+pub(crate) unsafe extern "C" fn cbm_java_bind_method_ref_args(
     ctx: *mut JavaContext,
     sink: &CallSink,
     call: &RawNode,

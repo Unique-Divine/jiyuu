@@ -181,7 +181,7 @@ fn heuristic(
 /// C lends the file context, its arena and scope slot, the live call node,
 /// and any registry function or receiver type used for inference.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_java_bind_lambda_args(
+pub(crate) unsafe extern "C" fn cbm_java_bind_lambda_args(
     ctx: *mut JavaContext,
     arena: *mut Arena,
     scope: *mut Scope,

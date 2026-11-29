@@ -51,19 +51,15 @@
 /* Forward declarations ─────────────────────────────────────────────── */
 
 static void java_resolve_calls_in_node(JavaLSPContext *ctx, TSNode node);
-static void java_emit_resolved(JavaLSPContext *ctx, const char *callee_qn, const char *strategy,
-                               float confidence);
 static const CBMType *eval_method_invocation(JavaLSPContext *ctx, TSNode node);
 static const CBMType *eval_field_access(JavaLSPContext *ctx, TSNode node);
 static const CBMType *resolve_identifier_type(JavaLSPContext *ctx, const char *name);
-static void resolve_method_call(JavaLSPContext *ctx, TSNode call);
 static void register_local_func_or_type_from_file(JavaLSPContext *ctx, CBMTypeRegistry *reg,
                                                   CBMFileResult *result);
 static const char *strip_generics(CBMArena *a, const char *type_text);
 static char *java_node_text(JavaLSPContext *ctx, TSNode node);
 static bool is_node_kind(TSNode node, const char *kind);
 static const CBMType *box_primitive(CBMArena *a, const char *prim);
-static int count_call_args(TSNode call_node);
 
 /* ── Built-in primitive table ─────────────────────────────────────── */
 
@@ -158,6 +154,7 @@ static bool is_node_kind(TSNode node, const char *kind) {
     return strcmp(ts_node_type(node), kind) == 0;
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 static int count_call_args(TSNode call_node) {
     if (ts_node_is_null(call_node))
         return 0;
@@ -166,6 +163,7 @@ static int count_call_args(TSNode call_node) {
         return 0;
     return (int)ts_node_named_child_count(args);
 }
+#endif
 
 /* Strip generic parameters from a type text (List<String> → List). */
 static const char *strip_generics(CBMArena *a, const char *type_text) {
@@ -730,7 +728,10 @@ bool cbm_java_registry_project_prefix_exists(const CBMTypeRegistry *base, const 
     return project;
 }
 
-static JavaCallSink java_call_sink(const JavaLSPContext *ctx) {
+JavaCallSink cbm_java_call_sink(const JavaLSPContext *ctx);
+JavaDispatchView cbm_java_dispatch_view(JavaLSPContext *ctx);
+
+JavaCallSink cbm_java_call_sink(const JavaLSPContext *ctx) {
     return (JavaCallSink){
         .arena = ctx->arena,
         .registry = ctx->registry,
@@ -739,20 +740,9 @@ static JavaCallSink java_call_sink(const JavaLSPContext *ctx) {
     };
 }
 
-static void java_stamp_resolved_site(JavaLSPContext *ctx, int first, TSNode site) {
-    if (!ts_node_is_null(site))
-        cbm_java_stamp_calls(ctx->resolved_calls, first, &site);
-}
-
-static void java_emit_resolved(JavaLSPContext *ctx, const char *callee, const char *strategy,
-                               float confidence) {
-    const JavaCallSink sink = java_call_sink(ctx);
-    cbm_java_emit_resolved(&sink, callee, strategy, confidence, CBM_RESOLVED_INVOCATION);
-}
-
-static void resolve_method_call(JavaLSPContext *ctx, TSNode call) {
-    const JavaDispatchView view = {
-        .sink = java_call_sink(ctx),
+JavaDispatchView cbm_java_dispatch_view(JavaLSPContext *ctx) {
+    return (JavaDispatchView){
+        .sink = cbm_java_call_sink(ctx),
         .scope = ctx->current_scope,
         .class_qn = ctx->enclosing_class_qn,
         .super_qn = ctx->enclosing_super_qn,
@@ -772,8 +762,25 @@ static void resolve_method_call(JavaLSPContext *ctx, TSNode call) {
         .memo_next = &ctx->ext_memo_next,
         .max_inherit_hops = JAVA_LSP_MAX_INHERIT_HOPS,
     };
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+static void java_stamp_resolved_site(JavaLSPContext *ctx, int first, TSNode site) {
+    if (!ts_node_is_null(site))
+        cbm_java_stamp_calls(ctx->resolved_calls, first, &site);
+}
+
+static void java_emit_resolved(JavaLSPContext *ctx, const char *callee, const char *strategy,
+                               float confidence) {
+    const JavaCallSink sink = cbm_java_call_sink(ctx);
+    cbm_java_emit_resolved(&sink, callee, strategy, confidence, CBM_RESOLVED_INVOCATION);
+}
+
+static void resolve_method_call(JavaLSPContext *ctx, TSNode call) {
+    const JavaDispatchView view = cbm_java_dispatch_view(ctx);
     cbm_java_resolve_invocation(ctx, &view, &call);
 }
+#endif
 
 /* ── Functional-interface SAM table + lambda inference ───────────── */
 
@@ -787,6 +794,7 @@ void cbm_java_resolve_lambda_body(JavaLSPContext *ctx, const TSNode *node) {
     java_resolve_calls_in_node(ctx, *node);
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 static uint32_t bind_lambda_args(JavaLSPContext *ctx, TSNode call_node,
                                  const CBMRegisteredFunc *resolved, const CBMType *recv_type) {
     return cbm_java_bind_lambda_args(ctx, ctx->arena, &ctx->current_scope, &call_node, resolved,
@@ -803,16 +811,58 @@ extern uint32_t cbm_java_bind_method_ref_args(JavaLSPContext *ctx, const JavaCal
 static void resolve_method_reference(JavaLSPContext *ctx, TSNode node) {
     if (ts_node_is_null(node))
         return;
-    const JavaCallSink sink = java_call_sink(ctx);
+    const JavaCallSink sink = cbm_java_call_sink(ctx);
     cbm_java_resolve_method_reference(ctx, &sink, &node);
 }
 
 static uint32_t bind_method_ref_args(JavaLSPContext *ctx, TSNode call,
                                      const CBMRegisteredFunc *resolved) {
-    const JavaCallSink sink = java_call_sink(ctx);
+    const JavaCallSink sink = cbm_java_call_sink(ctx);
     return cbm_java_bind_method_ref_args(ctx, &sink, &call, resolved);
 }
+#endif
 
+/* ── Call walker ──────────────────────────────────────────────────── */
+
+extern void cbm_java_walk_calls(JavaLSPContext *ctx, CBMArena *arena, CBMScope **scope,
+                                 int *depth, int limit, const TSNode *node);
+void cbm_java_process_walk_statement(JavaLSPContext *ctx, const TSNode *node);
+
+void cbm_java_process_walk_statement(JavaLSPContext *ctx, const TSNode *node) {
+    cbm_ffi_ts_node_written(node);
+    java_process_statement(ctx, *node);
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+static _Thread_local JavaLSPContext *java_call_walk_reference_ctx;
+static void java_resolve_calls_in_node_inner(JavaLSPContext *ctx, TSNode node);
+
+void java_lsp_process_file_c_call_walk(JavaLSPContext *ctx, TSNode root) {
+    JavaLSPContext *previous = java_call_walk_reference_ctx;
+    java_call_walk_reference_ctx = ctx;
+    java_lsp_process_file(ctx, root);
+    java_call_walk_reference_ctx = previous;
+}
+#endif
+
+static void java_resolve_calls_in_node(JavaLSPContext *ctx, TSNode node) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (ctx == java_call_walk_reference_ctx) {
+        if (ctx->walk_depth >= JAVA_LSP_MAX_WALK_DEPTH)
+            return;
+        ctx->walk_depth++;
+        java_resolve_calls_in_node_inner(ctx, node);
+        ctx->walk_depth--;
+        return;
+    }
+#endif
+    if (!ts_node_is_null(node)) {
+        cbm_java_walk_calls(ctx, ctx->arena, &ctx->current_scope, &ctx->walk_depth,
+                            JAVA_LSP_MAX_WALK_DEPTH, &node);
+    }
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
 /* Lookup the method that a method_invocation node resolves to. Returns
  * NULL if the receiver type is unknown. Used by bind_lambda_args /
  * bind_method_ref_args before re-walking arguments — we need the resolved
@@ -870,25 +920,6 @@ static const CBMRegisteredFunc *lookup_method_for_call(JavaLSPContext *ctx, TSNo
     if (recv_qn)
         return java_lookup_method(ctx, recv_qn, mname, arity);
     return NULL;
-}
-
-/* Walk every node beneath `node`, calling resolve_method_call on each
- * method_invocation / object_creation_expression and recursing into block
- * children with proper scope handling. */
-static void java_resolve_calls_in_node_inner(JavaLSPContext *ctx, TSNode node);
-
-/* Depth-guarded entry: the AST walk recurses per nesting level and crashed
- * with a stack overflow on pathologically nested real-world sources
- * (elasticsearch, SIGSEGV in bind_lambda_args under hundreds of recursive
- * java_resolve_calls_in_node frames). Past the cap the subtree is skipped —
- * its calls stay unresolved, which is graceful degradation, not a crash. */
-static void java_resolve_calls_in_node(JavaLSPContext *ctx, TSNode node) {
-    if (ctx->walk_depth >= JAVA_LSP_MAX_WALK_DEPTH) {
-        return;
-    }
-    ctx->walk_depth++;
-    java_resolve_calls_in_node_inner(ctx, node);
-    ctx->walk_depth--;
 }
 
 static void java_resolve_calls_in_node_inner(JavaLSPContext *ctx, TSNode node) {
@@ -1009,6 +1040,7 @@ static void java_resolve_calls_in_node_inner(JavaLSPContext *ctx, TSNode node) {
         java_resolve_calls_in_node(ctx, c);
     }
 }
+#endif
 
 /* ── File-defs registration ───────────────────────────────────────── */
 
