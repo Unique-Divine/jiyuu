@@ -1,6 +1,6 @@
 /*
  * test_doc_links_adoc.c — AsciiDoc documents -> Sections and MENTIONS edges
- * (doc_adoc.c, doc_links_adoc.c).
+ * (doc_adoc.c, adoc_doc_links.rs).
  *
  * Headings and delimited blocks, the tokens (include with the page's
  * attributes, attribute references, monospace spans), the Antora scope blob,
@@ -279,15 +279,13 @@ TEST(adoc_links_incremental) {
     PASS();
 }
 
-int test_adoc_resolver_parity(void) {
+int test_adoc_resolver_regression(void) {
     char tmp[] = "/tmp/cbm_dladoc_parity_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
     char repo[512];
     char rust_db[512];
-    char c_db[512];
     snprintf(repo, sizeof(repo), "%s/repo", tmp);
     snprintf(rust_db, sizeof(rust_db), "%s/rust.db", tmp);
-    snprintf(c_db, sizeof(c_db), "%s/c.db", tmp);
     adoc_write_repo(repo, FIRST_TESTS);
     th_write_file(TH_PATH(repo, "docs/modules/ROOT/pages/empty.adoc"), "");
     char attribute[2201];
@@ -309,21 +307,20 @@ int test_adoc_resolver_parity(void) {
     th_write_file(TH_PATH(repo, "docs/modules/ROOT/pages/parity.adoc"), page);
 
     dm_ship_held_families();
-    cbm_doclinks_test_use_resolver(&cbm_doclink_adoc_c_resolver);
-    int c_result = dm_index(repo, c_db, NULL);
-    cbm_doclinks_test_use_resolver(NULL);
     int rust_result = dm_index(repo, rust_db, NULL);
     cbm_doclink_test_reset_ships();
-    ASSERT_EQ(c_result, 0);
     ASSERT_EQ(rust_result, 0);
 
-    char *reference = dm_doclink_state_in_order(c_db, true);
-    char *rust = dm_doclink_state_in_order(rust_db, true);
-    ASSERT_NOT_NULL(reference);
-    ASSERT_NOT_NULL(rust);
-    ASSERT_STR_EQ(rust, reference);
-    free(reference);
-    free(rust);
+    char *state = dm_doclink_state_in_order(rust_db, true);
+    ASSERT_NOT_NULL(state);
+    const char *inverted = strstr(state, "R docs/modules/ROOT/pages/parity.adoc:7 include");
+    const char *oversized = strstr(state, "R docs/modules/ROOT/pages/parity.adoc:8 include");
+    const char *missing = strstr(state, "R docs/modules/ROOT/pages/parity.adoc:9 include");
+    ASSERT_NOT_NULL(inverted);
+    ASSERT_NOT_NULL(oversized);
+    ASSERT_NOT_NULL(missing);
+    ASSERT_TRUE(inverted < oversized && oversized < missing);
+    free(state);
 
     const char *src = "docs.modules.ROOT.pages.parity.Parity";
     ASSERT_TRUE(adoc_edge(rust_db, src, "example.FirstTests.addition",
@@ -343,9 +340,8 @@ int test_adoc_resolver_parity(void) {
                                "AND reason='missing'"), 1);
     ASSERT_EQ(dm_count(rust_db, "SELECT COUNT(*) FROM doc_link_unresolved "
                                "WHERE rel_path='docs/modules/ROOT/pages/empty.adoc'"), 0);
-    printf(" (%d edges, %d unresolved rows) ",
-           dm_count(rust_db, "SELECT COUNT(*) FROM edges WHERE type='MENTIONS'"),
-           dm_count(rust_db, "SELECT COUNT(*) FROM doc_link_unresolved"));
+    ASSERT_EQ(dm_count(rust_db, "SELECT COUNT(*) FROM edges WHERE type='MENTIONS'"), 11);
+    ASSERT_EQ(dm_count(rust_db, "SELECT COUNT(*) FROM doc_link_unresolved"), 3);
     th_cleanup(tmp);
     PASS();
 }
