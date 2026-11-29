@@ -570,10 +570,8 @@ typedef struct {
 
 extern void cbm_java_walk_file(JavaLSPContext *ctx, const JavaWalkView *view, const TSNode *root);
 
-void java_lsp_process_file(JavaLSPContext *ctx, TSNode root) {
-    if (ts_node_is_null(root))
-        return;
-    const JavaWalkView view = {
+static JavaWalkView java_lsp_walk_view(JavaLSPContext *ctx) {
+    return (JavaWalkView){
         .arena = ctx->arena,
         .module_qn = ctx->module_qn,
         .scope = &ctx->current_scope,
@@ -583,6 +581,12 @@ void java_lsp_process_file(JavaLSPContext *ctx, TSNode root) {
         .superclass = &ctx->enclosing_super_qn,
         .class_short = &ctx->enclosing_class_short,
     };
+}
+
+void java_lsp_process_file(JavaLSPContext *ctx, TSNode root) {
+    if (ts_node_is_null(root))
+        return;
+    const JavaWalkView view = java_lsp_walk_view(ctx);
     cbm_java_walk_file(ctx, &view, &root);
 }
 
@@ -965,8 +969,79 @@ extern const TSLanguage *tree_sitter_java(void);
 
 enum { JAVA_SCRATCH_ARENA_BLOCK = 4096 };
 
+typedef struct {
+    CBMTypeRegistry *registry;
+    const CBMFileResult *result;
+    CBMArena *scratch;
+    CBMArena **tail_arena;
+    const char ***func_names;
+    int *func_name_count;
+    const JavaWalkView *walk;
+    int import_count;
+} JavaSingleFileView;
+
+typedef struct {
+    const char *local;
+    const char *target;
+} JavaFileImport;
+
+JavaFileImport cbm_java_file_import(const CBMFileResult *result, int index);
+void cbm_java_index_file_functions(JavaLSPContext *ctx, const CBMTypeRegistry *reg,
+                                    CBMArena *scratch);
+extern void cbm_java_run_single_file(JavaLSPContext *ctx, const JavaSingleFileView *view,
+                                     const TSNode *root);
+
+JavaFileImport cbm_java_file_import(const CBMFileResult *result, int index) {
+    const CBMImport *import = &result->imports.items[index];
+    return (JavaFileImport){.local = import->local_name, .target = import->module_path};
+}
+
+/* Lend an index over the native array in registration order. Overloads share a QN. */
+void cbm_java_index_file_functions(JavaLSPContext *ctx, const CBMTypeRegistry *reg,
+                                    CBMArena *scratch) {
+    ctx->func_rows_arena = scratch;
+    ctx->func_names =
+        reg->func_count > 0
+            ? (const char **)cbm_arena_alloc(scratch, (size_t)reg->func_count * sizeof(char *))
+            : NULL;
+    ctx->func_name_count = ctx->func_names ? reg->func_count : 0;
+    for (int i = 0; i < ctx->func_name_count; i++)
+        ctx->func_names[i] = reg->funcs[i].qualified_name;
+}
+
 void cbm_run_java_lsp(CBMArena *arena, CBMFileResult *result, const char *source, int source_len,
                       TSNode root) {
+    if (!arena || !result || !source)
+        return;
+
+    CBMTypeRegistry reg;
+    cbm_registry_init(&reg, arena);
+    cbm_java_stdlib_register(&reg, arena);
+
+    JavaLSPContext ctx;
+    java_lsp_init(&ctx, arena, source, source_len, &reg, NULL, result->module_qn,
+                  &result->resolved_calls);
+    CBMArena scratch;
+    cbm_arena_init_lazy(&scratch, JAVA_SCRATCH_ARENA_BLOCK);
+
+    const JavaWalkView walk = java_lsp_walk_view(&ctx);
+    const JavaSingleFileView view = {
+        .registry = &reg,
+        .result = result,
+        .scratch = &scratch,
+        .tail_arena = &reg.tail_arena,
+        .func_names = &ctx.func_names,
+        .func_name_count = &ctx.func_name_count,
+        .walk = &walk,
+        .import_count = result->imports.count,
+    };
+    cbm_java_run_single_file(&ctx, &view, &root);
+    cbm_arena_destroy(&scratch);
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+void cbm_run_java_lsp_c(CBMArena *arena, CBMFileResult *result, const char *source, int source_len,
+                        TSNode root) {
     if (!arena || !result || !source)
         return;
 
@@ -1036,6 +1111,8 @@ void cbm_run_java_lsp(CBMArena *arena, CBMFileResult *result, const char *source
     java_lsp_process_file(&ctx, root);
     cbm_arena_destroy(&scratch);
 }
+
+#endif
 
 /* ── Cross-file LSP ───────────────────────────────────────────────── */
 

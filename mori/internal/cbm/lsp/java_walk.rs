@@ -17,20 +17,20 @@ use crate::native_tree::{BorrowedNode, RawNode};
 use crate::native_type_registry::Arena;
 
 #[repr(C)]
-struct WalkView {
-    arena: *mut Arena,
-    module_qn: *const c_char,
+pub(crate) struct WalkView {
+    pub(crate) arena: *mut Arena,
+    pub(crate) module_qn: *const c_char,
     scope: *mut Scope,
     package: *mut *const c_char,
     method: *mut *const c_char,
-    class: *mut *const c_char,
+    pub(crate) class: *mut *const c_char,
     superclass: *mut *const c_char,
     class_short: *mut *const c_char,
 }
 
 // Matches CBM_JAVA_IMPORT_* in java_lsp.h.
 #[repr(i32)]
-enum ImportKind {
+pub(crate) enum ImportKind {
     Type,
     Static,
     OnDemand,
@@ -38,7 +38,7 @@ enum ImportKind {
 }
 
 unsafe extern "C" {
-    fn java_lsp_add_import(
+    pub(crate) fn java_lsp_add_import(
         ctx: *mut JavaContext,
         local: *const c_char,
         target: *const c_char,
@@ -82,7 +82,7 @@ pub(crate) struct LocalClassWalk {
     pub(crate) module: *const c_char,
 }
 
-fn is_local_class(kind: &CStr) -> bool {
+pub(crate) fn is_local_class(kind: &CStr) -> bool {
     matches!(
         kind.to_bytes(),
         b"class_declaration"
@@ -413,7 +413,7 @@ impl Walk<'_> {
 /// C supplies a live file context, its arena and context field slots, and
 /// the root of the live tree for that context's source.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_java_walk_file(
+pub(crate) unsafe extern "C" fn cbm_java_walk_file(
     ctx: *mut JavaContext,
     view: &WalkView,
     root: &RawNode,

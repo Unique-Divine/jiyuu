@@ -192,7 +192,7 @@ impl Patch {
 /// C lends a live context, arena, registry, and enclosing-class slot. The
 /// non-null node borrows the tree parsed from the context's source.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_java_patch_signatures(
+pub(crate) unsafe extern "C" fn cbm_java_patch_signatures(
     ctx: *mut JavaContext,
     registry: *mut TypeRegistry,
     arena: *mut Arena,

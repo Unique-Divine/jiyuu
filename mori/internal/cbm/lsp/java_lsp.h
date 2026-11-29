@@ -166,6 +166,10 @@ const CBMType *java_lookup_field_type(JavaLSPContext *ctx, const char *class_qn,
 /* Single-file LSP: build registry from file defs + stdlib, walk and resolve. */
 void cbm_run_java_lsp(CBMArena *arena, CBMFileResult *result, const char *source, int source_len,
                       TSNode root);
+#ifdef CBM_ENABLE_TEST_SEAMS
+void cbm_run_java_lsp_c(CBMArena *arena, CBMFileResult *result, const char *source, int source_len,
+                        TSNode root);
+#endif
 
 /* Cross-file LSP: build registry from defs + stdlib, re-parse if needed,
  * walk and resolve. defs include both local + cross-file definitions. */

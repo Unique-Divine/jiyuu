@@ -79,7 +79,7 @@ unsafe fn append(
 /// C lends a live context, registry, arena, and enclosing-class slot. The
 /// non-null node belongs to the tree parsed from this context's source.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_java_populate_fields(
+pub(crate) unsafe extern "C" fn cbm_java_populate_fields(
     ctx: *mut JavaContext,
     registry: *mut TypeRegistry,
     arena: *mut Arena,
