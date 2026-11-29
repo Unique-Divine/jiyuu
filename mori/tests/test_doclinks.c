@@ -665,6 +665,94 @@ TEST(doclinks_cs_scope_bounds) {
     PASS();
 }
 
+TEST(doclinks_cs_source_location_parity) {
+    const char *path = "Context.cs";
+    CBMFileResult *source = dm_extract(
+        "namespace Fixture\n"
+        "{\n"
+        "    using Alias = Fixture.Target;\n"
+        "    public class Target { }\n"
+        "    public class Outer<T>\n"
+        "    {\n"
+        "        public class Inner<U>\n"
+        "        {\n"
+        "            public void Plain() { } public void Generic<V>() { }\n"
+        "        }\n"
+        "    }\n"
+        "}\n",
+        CBM_LANG_CSHARP, path);
+    ASSERT_NOT_NULL(source);
+    ASSERT_NOT_NULL(source->doc_scope);
+    char scope[4096];
+    int scope_len = snprintf(scope, sizeof(scope), "%sX\t6\t6\n", source->doc_scope);
+    ASSERT_GT(scope_len, 0);
+    ASSERT_LT((size_t)scope_len, sizeof(scope));
+    cbm_gbuf_t *graph = cbm_gbuf_new("p", ".");
+    ASSERT_NOT_NULL(graph);
+    ASSERT_GT(cbm_gbuf_upsert_node(graph, "Class", "Target", "p.Context.Target", path, 4, 4, NULL),
+              0);
+    const cbm_pipeline_ctx_t ctx = {.project_name = "p"};
+    const cbm_doclink_file_t files[] = {{.rel_path = path, .scope = scope, .run_file = 0}};
+    const cbm_doclink_build_in_t in = {
+        .ctx = &ctx, .graph = graph, .files = files, .file_count = 1, .run_file_count = 1,
+    };
+    const cbm_doclink_resolver_t *resolver = &cbm_doclink_cs_resolver;
+    void *index = resolver->build(&in);
+    ASSERT_NOT_NULL(index);
+
+    const struct {
+        const char *raw;
+        uint32_t line;
+        uint8_t flags;
+        cbm_doclink_kind_t kind;
+    } cases[] = {
+        {"Alias", 3, 0, CBM_DOCLINK_EDGE},
+        {"Alias", 12, 0, CBM_DOCLINK_EDGE},
+        {"Alias", 13, 0, CBM_DOCLINK_UNRESOLVED},
+        {"Alias", 3, CBM_DOCLINK_FLAG_FILE, CBM_DOCLINK_UNRESOLVED},
+        {"T", 5, 0, CBM_DOCLINK_LOCAL},
+        {"T", 6, 0, CBM_DOCLINK_UNRESOLVED},
+        {"T", 11, 0, CBM_DOCLINK_LOCAL},
+        {"U", 7, 0, CBM_DOCLINK_LOCAL},
+        {"U", 11, 0, CBM_DOCLINK_UNRESOLVED},
+        {"V", 8, 0, CBM_DOCLINK_UNRESOLVED},
+        {"V", 9, 0, CBM_DOCLINK_LOCAL},
+        {"V", 10, 0, CBM_DOCLINK_UNRESOLVED},
+        {"V", 9, CBM_DOCLINK_FLAG_FILE, CBM_DOCLINK_UNRESOLVED},
+        {"T", 0, 0, CBM_DOCLINK_UNRESOLVED},
+        {"T", UINT32_MAX, 0, CBM_DOCLINK_UNRESOLVED},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const CBMDocLink link = {.raw = cases[i].raw, .def_line = cases[i].line,
+                                 .flags = cases[i].flags};
+        cbm_doclink_outcome_t out = {0};
+        cbm_doclink_outcome_t c_out = {0};
+        resolver->resolve(index, NULL, 0, &link, graph, &out);
+        cbm_doclink_cs_test_use_c_location(true);
+        resolver->resolve(index, NULL, 0, &link, graph, &c_out);
+        cbm_doclink_cs_test_use_c_location(false);
+        ASSERT_EQ(out.kind, c_out.kind);
+        ASSERT_EQ(out.reason, c_out.reason);
+        ASSERT_EQ(out.exact, c_out.exact);
+        ASSERT_EQ(out.target_first, c_out.target_first);
+        ASSERT_EQ(out.target_last, c_out.target_last);
+        ASSERT_TRUE(out.target == c_out.target);
+        ASSERT_EQ(out.kind, cases[i].kind);
+        if (out.kind == CBM_DOCLINK_EDGE) {
+            ASSERT_NOT_NULL(out.target);
+            ASSERT_STR_EQ(out.target->qualified_name, "p.Context.Target");
+            ASSERT_TRUE(out.exact);
+        } else if (out.kind == CBM_DOCLINK_UNRESOLVED) {
+            ASSERT_EQ(out.reason, cases[i].line == 6 ? CBM_DOCLINK_REASON_GRAPH_GAP
+                                                     : CBM_DOCLINK_REASON_MISSING);
+        }
+    }
+    resolver->destroy(index);
+    cbm_gbuf_free(graph);
+    cbm_free_result(source);
+    PASS();
+}
+
 /* ── Suite ───────────────────────────────────────────────────────── */
 
 SUITE(doclinks) {
@@ -697,4 +785,5 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_fenced_code_block_bare_mention_pinned);
     RUN_TEST(doclinks_cs_scope_repository);
     RUN_TEST(doclinks_cs_scope_bounds);
+    RUN_TEST(doclinks_cs_source_location_parity);
 }
