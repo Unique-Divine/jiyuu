@@ -8405,7 +8405,7 @@ TEST(phplsp_property_types) {
     PASS();
 }
 
-TEST(phplsp_class_doc_parity) {
+TEST(phplsp_class_doc) {
     static const char source[] =
         "<?php\n"
         "/**\n"
@@ -8467,122 +8467,118 @@ TEST(phplsp_class_doc_parity) {
     }
 
     int mismatches = 0;
-    for (int use_c = 0; use_c <= 1; use_c++) {
-        const char *backend = use_c ? "C" : "Rust";
-        CBMArena arena;
-        cbm_arena_init(&arena);
-        CBMTypeRegistry reg;
-        cbm_registry_init(&reg, &arena);
-        phplookup_type(&reg, "test.main.Docs", "Docs", NULL, NULL, NULL);
-        phplookup_type(&reg, "test.main.Bounds", "Bounds", NULL, NULL, NULL);
-        cbm_registry_finalize(&reg);
-        PHPLSPContext ctx;
-        php_lsp_init(&ctx, &arena, source, len, &reg, "test.main", NULL);
-        ctx.use_c_class_doc = use_c != 0;
-        cbm_php_refine_lsp_registry(&ctx, &reg, ts_tree_root_node(tree));
-        const CBMType *item = cbm_type_named(&arena, "test.main.Item");
-        const CBMType *other = cbm_type_named(&arena, "test.main.Other");
-        const CBMType *integer = cbm_type_builtin(&arena, "int");
-        const CBMType *generic =
-            cbm_type_template(&arena, "array", (const CBMType *[]){integer, item}, 2);
-        const CBMRegisteredType *type = cbm_registry_lookup_type(&reg, "test.main.Docs");
-        const struct {
-            const char *name;
-            const char *const *got;
-            const char *const *want;
-        } lists[] = {
-            {"templates", type ? type->type_param_names : NULL, template_names},
-            {"parents", type ? type->embedded_types : NULL, parent_names},
-            {"fields", type ? type->field_names : NULL, field_names},
-        };
-        for (size_t i = 0; i < sizeof(lists) / sizeof(lists[0]); i++) {
-            bool ended = !lists[i].got;
-            for (int j = 0;; j++) {
-                const char *got = ended ? NULL : lists[i].got[j];
-                const char *want = lists[i].want[j];
-                if (!phplookup_same(got, want)) {
-                    printf("\n  PHP %s doc %s row %d: got %s, expected %s\n", backend,
-                           lists[i].name, j, got ? got : "(null)", want ? want : "(null)");
-                    mismatches++;
-                }
-                if (!want)
-                    break;
-                ended = !got;
-            }
-        }
-        const CBMType *expected_fields[] = {item, other, generic};
-        const CBMType *expected_aliases[] = {item, generic, other};
-        bool fields_ended = !type || !type->field_names || !type->field_types;
-        if (ctx.phpstan_alias_count != 3 || reg.func_count != 2) {
-            printf("\n  PHP %s doc count: got %d aliases and %d methods, expected 3 and 2\n",
-                   backend, ctx.phpstan_alias_count, reg.func_count);
-            mismatches++;
-        }
-        for (int i = 0; i < 3; i++) {
-            fields_ended = fields_ended || !type->field_names[i];
-            const CBMType *field = fields_ended ? NULL : type->field_types[i];
-            if (!cbm_type_equal(field, expected_fields[i])) {
-                printf("\n  PHP %s doc field %s type: got ", backend, field_names[i]);
-                phplsp_print_doc_type(field);
-                printf(", expected ");
-                phplsp_print_doc_type(expected_fields[i]);
-                printf("\n");
-                mismatches++;
-            }
-            if (i >= ctx.phpstan_alias_count)
-                continue;
-            const char *name = ctx.phpstan_alias_names[i];
-            const CBMType *alias = ctx.phpstan_alias_types[i];
-            if (!phplookup_same(name, alias_names[i]) || !cbm_type_equal(alias, expected_aliases[i])) {
-                printf("\n  PHP %s doc alias %s: got %s with type ", backend, alias_names[i],
-                       name ? name : "(null)");
-                phplsp_print_doc_type(alias);
-                printf(", expected ");
-                phplsp_print_doc_type(expected_aliases[i]);
-                printf("\n");
-                mismatches++;
-            }
-        }
-        const char *method_names[] = {"test.main.Docs.instance", "test.main.Docs.make"};
-        const CBMType *expected_returns[] = {item, other};
-        for (int i = 0; i < 2; i++) {
-            const CBMRegisteredFunc *method = cbm_registry_lookup_func(&reg, method_names[i]);
-            const CBMType *sig = method ? method->signature : NULL;
-            const CBMType *ret = sig && sig->kind == CBM_TYPE_FUNC && sig->data.func.return_types
-                                     ? sig->data.func.return_types[0] : NULL;
-            if (!method || method->min_params != -1 || !cbm_type_equal(ret, expected_returns[i])) {
-                printf("\n  PHP %s doc method %s return: got ", backend, method_names[i]);
-                phplsp_print_doc_type(ret);
-                printf(", expected ");
-                phplsp_print_doc_type(expected_returns[i]);
-                printf("\n");
-                mismatches++;
-            }
-        }
-        const CBMRegisteredType *bounds = cbm_registry_lookup_type(&reg, "test.main.Bounds");
-        bool ended = !bounds || !bounds->type_param_names;
-        for (int i = 0; i <= 16; i++) {
-            char name[16];
-            snprintf(name, sizeof(name), "T%02d", i);
-            const char *want = i == 16 ? NULL : name;
-            const char *got = ended ? NULL : bounds->type_param_names[i];
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry reg;
+    cbm_registry_init(&reg, &arena);
+    phplookup_type(&reg, "test.main.Docs", "Docs", NULL, NULL, NULL);
+    phplookup_type(&reg, "test.main.Bounds", "Bounds", NULL, NULL, NULL);
+    cbm_registry_finalize(&reg);
+    PHPLSPContext ctx;
+    php_lsp_init(&ctx, &arena, source, len, &reg, "test.main", NULL);
+    cbm_php_refine_lsp_registry(&ctx, &reg, ts_tree_root_node(tree));
+    const CBMType *item = cbm_type_named(&arena, "test.main.Item");
+    const CBMType *other = cbm_type_named(&arena, "test.main.Other");
+    const CBMType *integer = cbm_type_builtin(&arena, "int");
+    const CBMType *generic =
+        cbm_type_template(&arena, "array", (const CBMType *[]){integer, item}, 2);
+    const CBMRegisteredType *type = cbm_registry_lookup_type(&reg, "test.main.Docs");
+    const struct {
+        const char *name;
+        const char *const *got;
+        const char *const *want;
+    } lists[] = {
+        {"templates", type ? type->type_param_names : NULL, template_names},
+        {"parents", type ? type->embedded_types : NULL, parent_names},
+        {"fields", type ? type->field_names : NULL, field_names},
+    };
+    for (size_t i = 0; i < sizeof(lists) / sizeof(lists[0]); i++) {
+        bool ended = !lists[i].got;
+        for (int j = 0;; j++) {
+            const char *got = ended ? NULL : lists[i].got[j];
+            const char *want = lists[i].want[j];
             if (!phplookup_same(got, want)) {
-                printf("\n  PHP %s doc template bound row %d: got %s, expected %s\n",
-                       backend, i, got ? got : "(null)", want ? want : "(null)");
+                printf("\n  PHP doc %s row %d: got %s, expected %s\n",
+                       lists[i].name, j, got ? got : "(null)", want ? want : "(null)");
                 mismatches++;
             }
+            if (!want)
+                break;
             ended = !got;
         }
-        cbm_arena_destroy(&arena);
     }
+    const CBMType *expected_fields[] = {item, other, generic};
+    const CBMType *expected_aliases[] = {item, generic, other};
+    bool fields_ended = !type || !type->field_names || !type->field_types;
+    if (ctx.phpstan_alias_count != 3 || reg.func_count != 2) {
+        printf("\n  PHP doc count: got %d aliases and %d methods, expected 3 and 2\n",
+               ctx.phpstan_alias_count, reg.func_count);
+        mismatches++;
+    }
+    for (int i = 0; i < 3; i++) {
+        fields_ended = fields_ended || !type->field_names[i];
+        const CBMType *field = fields_ended ? NULL : type->field_types[i];
+        if (!cbm_type_equal(field, expected_fields[i])) {
+            printf("\n  PHP doc field %s type: got ", field_names[i]);
+            phplsp_print_doc_type(field);
+            printf(", expected ");
+            phplsp_print_doc_type(expected_fields[i]);
+            printf("\n");
+            mismatches++;
+        }
+        if (i >= ctx.phpstan_alias_count)
+            continue;
+        const char *name = ctx.phpstan_alias_names[i];
+        const CBMType *alias = ctx.phpstan_alias_types[i];
+        if (!phplookup_same(name, alias_names[i]) || !cbm_type_equal(alias, expected_aliases[i])) {
+            printf("\n  PHP doc alias %s: got %s with type ", alias_names[i],
+                   name ? name : "(null)");
+            phplsp_print_doc_type(alias);
+            printf(", expected ");
+            phplsp_print_doc_type(expected_aliases[i]);
+            printf("\n");
+            mismatches++;
+        }
+    }
+    const char *method_names[] = {"test.main.Docs.instance", "test.main.Docs.make"};
+    const CBMType *expected_returns[] = {item, other};
+    for (int i = 0; i < 2; i++) {
+        const CBMRegisteredFunc *method = cbm_registry_lookup_func(&reg, method_names[i]);
+        const CBMType *sig = method ? method->signature : NULL;
+        const CBMType *ret = sig && sig->kind == CBM_TYPE_FUNC && sig->data.func.return_types
+                                 ? sig->data.func.return_types[0] : NULL;
+        if (!method || method->min_params != -1 || !cbm_type_equal(ret, expected_returns[i])) {
+            printf("\n  PHP doc method %s return: got ", method_names[i]);
+            phplsp_print_doc_type(ret);
+            printf(", expected ");
+            phplsp_print_doc_type(expected_returns[i]);
+            printf("\n");
+            mismatches++;
+        }
+    }
+    const CBMRegisteredType *bounds = cbm_registry_lookup_type(&reg, "test.main.Bounds");
+    bool ended = !bounds || !bounds->type_param_names;
+    for (int i = 0; i <= 16; i++) {
+        char name[16];
+        snprintf(name, sizeof(name), "T%02d", i);
+        const char *want = i == 16 ? NULL : name;
+        const char *got = ended ? NULL : bounds->type_param_names[i];
+        if (!phplookup_same(got, want)) {
+            printf("\n  PHP doc template bound row %d: got %s, expected %s\n",
+                   i, got ? got : "(null)", want ? want : "(null)");
+            mismatches++;
+        }
+        ended = !got;
+    }
+    cbm_arena_destroy(&arena);
     ts_tree_delete(tree);
     ASSERT_EQ(0, mismatches);
-    printf("\n  Compared 19 templates, three aliases, two parents, three fields, and two virtual methods.\n");
+    printf("\n  Checked 19 templates, three aliases, two parents, three fields, and two virtual methods.\n");
     PASS();
 }
 
 SUITE(php_lsp) {
-    RUN_TEST(phplsp_class_doc_parity);
+    RUN_TEST(phplsp_class_doc);
     RUN_TEST(phplsp_property_types);
     RUN_TEST(phplsp_declared_types);
     RUN_TEST(phplsp_namespace_and_use_declarations);

@@ -341,7 +341,7 @@ impl ClassDoc {
 /// C lends the live PHP context, registry, and optional field table. Both
 /// non-null strings are borrowed from the file's arena.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_php_apply_class_doc(
+pub(crate) unsafe extern "C" fn cbm_php_apply_class_doc(
     ctx: *mut PhpContext,
     reg: *mut TypeRegistry,
     class: *const c_char,

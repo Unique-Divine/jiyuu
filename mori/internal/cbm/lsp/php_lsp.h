@@ -80,9 +80,6 @@ typedef struct {
 
     /* Debug mode (CBM_LSP_DEBUG env). */
     bool debug;
-
-    /* Select C class docblock metadata for parity. */
-    bool use_c_class_doc;
 } PHPLSPContext;
 
 /* Initialize a PHPLSPContext for processing one file. */
