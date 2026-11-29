@@ -9441,7 +9441,100 @@ TEST(phplsp_cross_run) {
     PASS();
 }
 
+extern void cbm_batch_php_lsp_cross_c(CBMArena *arena, CBMBatchPHPLSPFile *files, int file_count,
+                                      CBMResolvedCallArray *out);
+
+TEST(phplsp_batch_run_parity) {
+    static const char one[] =
+        "<?php class One { public function run(Thing $item) { $item->send(); } }";
+    static const char two[] =
+        "<?php class Two { public function run(Thing $item) { $item->send(...); $item->send(); } }";
+    CBMLSPDef defs[] = {
+        {.qualified_name = "lib.Thing", .short_name = "Thing", .label = "Class"},
+        {.qualified_name = "lib.Thing.send", .short_name = "send", .label = "Method",
+         .receiver_type = "lib.Thing"},
+    };
+    const char *names[] = {"Thing"};
+    const char *qns[] = {"lib.Thing"};
+    CBMBatchPHPLSPFile inputs[] = {
+        {.source = one, .source_len = (int)(sizeof(one) - 1), .module_qn = "test.main",
+         .defs = defs, .def_count = 2, .import_names = names, .import_qns = qns, .import_count = 1},
+        {0},
+        {.source = two, .source_len = (int)(sizeof(two) - 1), .module_qn = "test.main",
+         .defs = defs, .def_count = 2, .import_names = names, .import_qns = qns, .import_count = 1},
+    };
+    const int expected[] = {1, 0, 2};
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMResolvedCallArray c[] = {{0}, {.count = 1}, {0}};
+    CBMResolvedCallArray rust[] = {{0}, {.count = 1}, {0}};
+    cbm_batch_php_lsp_cross_c(&arena, inputs, 3, c);
+    cbm_batch_php_lsp_cross(&arena, inputs, 3, rust);
+    int mismatches = 0;
+    for (int f = 0; f < 3; f++) {
+        if (c[f].count != expected[f] || rust[f].count != expected[f] ||
+            c[f].cap || rust[f].cap ||
+            (expected[f] == 0 && (c[f].items || rust[f].items)) ||
+            (expected[f] != 0 && (!c[f].items || !rust[f].items))) {
+            printf("\n  PHP batch file %d: C %d rows, Rust %d, expected %d\n",
+                   f, c[f].count, rust[f].count, expected[f]);
+            mismatches++;
+        }
+        for (int i = 0; c[f].items && rust[f].items && i < c[f].count && i < rust[f].count; i++) {
+            const CBMResolvedCall *a = &c[f].items[i];
+            const CBMResolvedCall *b = &rust[f].items[i];
+            if (!phplookup_same(a->caller_qn, b->caller_qn) ||
+                !phplookup_same(a->callee_qn, "lib.Thing.send") ||
+                !phplookup_same(a->callee_qn, b->callee_qn) ||
+                !phplookup_same(a->strategy, b->strategy) || !phplookup_same(a->reason, b->reason) ||
+                a->confidence != b->confidence || a->kind != b->kind ||
+                a->site_start_byte != b->site_start_byte || a->site_end_byte != b->site_end_byte ||
+                a->source_origin != b->source_origin || !phplookup_same(a->callee_sig, b->callee_sig)) {
+                printf("\n  PHP batch file %d row %d: C %s at %u-%u, Rust %s at %u-%u\n",
+                       f, i, a->callee_qn, a->site_start_byte, a->site_end_byte,
+                       b->callee_qn, b->site_start_byte, b->site_end_byte);
+                mismatches++;
+            }
+        }
+    }
+    static const struct {
+        int file;
+        int row;
+        const char *anchor;
+        const char *caller;
+        uint32_t offset;
+        uint32_t span;
+        CBMResolvedKind kind;
+    } sites[] = {
+        {0, 0, "$item->send()", "test.main.One.run", 0, sizeof("$item->send()") - 1,
+         CBM_RESOLVED_INVOCATION},
+        {2, 0, "$item->send(...)", "test.main.Two.run", sizeof("$item->") - 1,
+         sizeof("send") - 1, CBM_RESOLVED_CALL_REFERENCE},
+        {2, 1, "$item->send()", "test.main.Two.run", 0, sizeof("$item->send()") - 1,
+         CBM_RESOLVED_INVOCATION},
+    };
+    for (size_t i = 0; i < sizeof(sites) / sizeof(sites[0]); i++) {
+        const CBMResolvedCallArray *out = &rust[sites[i].file];
+        const CBMResolvedCall *row = out->items && out->count > sites[i].row ? &out->items[sites[i].row] : NULL;
+        const char *source = inputs[sites[i].file].source;
+        const char *anchor = strstr(source, sites[i].anchor);
+        const uint32_t start = anchor ? (uint32_t)(anchor - source) + sites[i].offset : UINT32_MAX;
+        if (!row || !anchor || !phplookup_same(row->caller_qn, sites[i].caller) ||
+            !phplookup_same(row->callee_qn, "lib.Thing.send") ||
+            row->kind != sites[i].kind || row->site_start_byte != start ||
+            row->site_end_byte != start + sites[i].span || row->source_origin || row->callee_sig) {
+            printf("\n  PHP batch call row %zu differs at %s\n", i, sites[i].anchor);
+            mismatches++;
+        }
+    }
+    cbm_arena_destroy(&arena);
+    ASSERT_EQ(0, mismatches);
+    printf("\n  Compared three ordered call rows across a three-file PHP batch.\n");
+    PASS();
+}
+
 SUITE(php_lsp) {
+    RUN_TEST(phplsp_batch_run_parity);
     RUN_TEST(phplsp_cross_run);
     RUN_TEST(phplsp_local_run);
     RUN_TEST(phplsp_cross_registration);
