@@ -38,6 +38,16 @@
 #include <string.h>
 
 extern const TSLanguage *tree_sitter_kotlin(void);
+extern bool cbm_kotlin_type_declaration_qn(KotlinLSPContext *ctx, CBMArena *arena,
+                                            const TSNode *declaration, const char *prefix,
+                                            bool companion, const char **qualified_name);
+extern bool cbm_kotlin_type_declaration_qn_c(KotlinLSPContext *ctx, const TSNode *declaration,
+                                              const char *prefix, bool companion,
+                                              const char **qualified_name);
+extern bool cbm_kotlin_type_declaration_is_interface(KotlinLSPContext *ctx,
+                                                      const TSNode *declaration);
+extern bool cbm_kotlin_type_declaration_is_interface_c(KotlinLSPContext *ctx,
+                                                        const TSNode *declaration);
 extern const char **cbm_kotlin_class_fields(KotlinLSPContext *ctx, CBMArena *arena,
                                              const TSNode *declaration, const CBMType ***field_types);
 extern const char **cbm_kotlin_inheritance(KotlinLSPContext *ctx, CBMArena *arena,
@@ -2496,6 +2506,76 @@ TEST(ktlsp_class_field_regression) {
     PASS();
 }
 
+TEST(ktlsp_type_declaration_identity_parity) {
+    const struct {
+        const char *source;
+        const char *fragment;
+        const char *prefix;
+        const char *expected;
+        bool companion;
+        bool interface;
+        bool use_root;
+    } cases[] = {
+        {"", NULL, "demo", NULL, false, false, false},
+        {"class Entry {}\n", NULL, "demo", "demo.Entry", false, false, false},
+        {"class Entry {}\n", NULL, "", "Entry", false, false, false},
+        {"object Leaf {}\n", NULL, "demo.Outer", "demo.Outer.Leaf", false, false, false},
+        {"class Outer {\n    companion object {}\n}\n", "companion object {}",
+         "demo.Outer", "demo.Outer.Companion", true, false, false},
+        {"class Outer {\n    companion object Factory {}\n}\n", "companion object Factory {}",
+         "demo.Outer", "demo.Outer.Factory", true, false, false},
+        {"interface Face {}\n", NULL, NULL, NULL, false, true, true},
+        {"public interface Face {}\n", NULL, NULL, NULL, false, true, true},
+        {"internal interface Face {}\n", NULL, NULL, NULL, false, false, true},
+    };
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_kotlin()));
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const char *source = cases[i].source;
+        int len = (int)strlen(source);
+        TSTree *tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)len);
+        ASSERT_NOT_NULL(tree);
+        TSNode root = ts_tree_root_node(tree);
+        TSNode declaration = cases[i].use_root ? root : ts_node_named_child(root, 0);
+        if (cases[i].fragment) {
+            const char *start = strstr(source, cases[i].fragment);
+            ASSERT_NOT_NULL(start);
+            uint32_t from = (uint32_t)(start - source);
+            uint32_t to = from + (uint32_t)strlen(cases[i].fragment);
+            declaration = ts_node_named_descendant_for_byte_range(root, from, to);
+            ASSERT_TRUE(!ts_node_is_null(declaration));
+            ASSERT_EQ(from, ts_node_start_byte(declaration));
+            ASSERT_EQ(to, ts_node_end_byte(declaration));
+        }
+        KotlinLSPContext ctx;
+        kotlin_lsp_init(&ctx, &arena, source, len, &registry, "demo", "demo.Main",
+                        "demo", "Main.kt", NULL);
+        ASSERT_EQ(cases[i].interface, cbm_kotlin_type_declaration_is_interface_c(&ctx, &declaration));
+        ASSERT_EQ(cases[i].interface, cbm_kotlin_type_declaration_is_interface(&ctx, &declaration));
+        const char *reference = NULL;
+        const char *actual = NULL;
+        bool found_c = cbm_kotlin_type_declaration_qn_c(&ctx, &declaration, cases[i].prefix,
+                                                       cases[i].companion, &reference);
+        bool found = cbm_kotlin_type_declaration_qn(&ctx, &arena, &declaration, cases[i].prefix,
+                                                   cases[i].companion, &actual);
+        ASSERT_EQ(found_c, found);
+        ASSERT_STR_EQ(reference, actual);
+        ASSERT_EQ(cases[i].expected != NULL, found);
+        ASSERT_STR_EQ(cases[i].expected, actual);
+        ts_tree_delete(tree);
+    }
+    cbm_arena_destroy(&arena);
+    ts_parser_delete(parser);
+    printf("\n  Verified %zu Kotlin type declaration identity cases.\n",
+           sizeof(cases) / sizeof(cases[0]));
+    PASS();
+}
+
 /* ── suite registration ────────────────────────────────────── */
 
 SUITE(kotlin_lsp) {
@@ -2510,6 +2590,7 @@ SUITE(kotlin_lsp) {
     RUN_TEST(ktlsp_top_level_declaration_regression);
     RUN_TEST(ktlsp_inheritance_regression);
     RUN_TEST(ktlsp_class_field_regression);
+    RUN_TEST(ktlsp_type_declaration_identity_parity);
     RUN_TEST(ktlsp_package_set);
     RUN_TEST(ktlsp_explicit_import_function);
     RUN_TEST(ktlsp_explicit_import_type);
