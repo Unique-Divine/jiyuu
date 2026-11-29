@@ -414,6 +414,10 @@ mod java_member_lookup;
 mod java_method;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_reference.rs"]
+mod java_reference;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/java_signature_text.rs"]
 mod java_signature_text;
 

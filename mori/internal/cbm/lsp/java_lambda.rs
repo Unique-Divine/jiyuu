@@ -23,7 +23,7 @@ unsafe extern "C" {
     fn cbm_java_resolve_lambda_body(ctx: *mut JavaContext, node: &RawNode);
 }
 
-fn sam_arity(name: &[u8]) -> Option<c_int> {
+pub(crate) fn sam_arity(name: &[u8]) -> Option<c_int> {
     match name {
         b"java.util.function.Supplier"
         | b"java.util.function.IntSupplier"

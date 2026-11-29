@@ -20,6 +20,12 @@ use crate::native_type_registry::{
 use crate::resolver::SourceSite;
 
 const INVOCATION: u32 = 0;
+const CALL_REFERENCE: u32 = 1;
+const UNKNOWN_SITE: SourceSite = SourceSite {
+    start: 0,
+    end: 0,
+    origin: 0,
+};
 const IMPORT_TYPE: c_int = 0;
 const IMPORT_ON_DEMAND: c_int = 2;
 
@@ -31,9 +37,9 @@ struct CallArray {
 }
 
 #[repr(C)]
-struct CallSink {
-    arena: *mut Arena,
-    registry: *const TypeRegistry,
+pub(crate) struct CallSink {
+    pub(crate) arena: *mut Arena,
+    pub(crate) registry: *const TypeRegistry,
     output: *mut CallArray,
     caller: *const c_char,
 }
@@ -72,8 +78,8 @@ struct DispatchType {
 }
 
 #[repr(C)]
-struct DispatchFunc {
-    name: *const c_char,
+pub(crate) struct DispatchFunc {
+    pub(crate) name: *const c_char,
     receiver: *const c_char,
 }
 
@@ -83,7 +89,9 @@ unsafe extern "C" {
         registry: *const TypeRegistry,
         i: c_int,
     ) -> DispatchType;
-    fn cbm_java_dispatch_func(row: *const RegisteredFunc) -> DispatchFunc;
+    pub(crate) fn cbm_java_dispatch_func(
+        row: *const RegisteredFunc,
+    ) -> DispatchFunc;
     fn cbm_java_registry_project_prefix_exists(
         base: *const TypeRegistry,
         prefix: *const c_char,
@@ -152,6 +160,7 @@ impl CallSink {
         confidence: f32,
         reason: *const c_char,
         kind: u32,
+        site: SourceSite,
     ) {
         let row = NativeCall {
             caller: self.caller,
@@ -160,11 +169,7 @@ impl CallSink {
             confidence,
             reason,
             kind,
-            site: SourceSite {
-                start: 0,
-                end: 0,
-                origin: 0,
-            },
+            site,
             signature: null(),
         };
         // SAFETY: The native arena and output array outlive this push.
@@ -190,7 +195,14 @@ impl CallSink {
         } else {
             strategy
         };
-        self.push(callee, strategy.as_ptr(), confidence, null(), kind);
+        self.push(
+            callee,
+            strategy.as_ptr(),
+            confidence,
+            null(),
+            kind,
+            UNKNOWN_SITE,
+        );
     }
 
     fn unresolved(&self, spelling: *const c_char, reason: &CStr, kind: u32) {
@@ -208,10 +220,50 @@ impl CallSink {
             0.0,
             reason.as_ptr(),
             kind,
+            UNKNOWN_SITE,
         );
     }
 
-    fn qualified(
+    pub(crate) fn reference(
+        &self,
+        callee: *const c_char,
+        outcome: Result<&'static CStr, &'static CStr>,
+        node: BorrowedNode<'_>,
+    ) {
+        if self.output.is_null() || self.caller.is_null() {
+            return;
+        }
+        let (callee, strategy, confidence, reason) = match outcome {
+            Ok(strategy) if !callee.is_null() => {
+                (callee, strategy, 0.90, null())
+            }
+            Ok(_) => return,
+            Err(reason) => {
+                let spelling = if callee.is_null() {
+                    c"?".as_ptr()
+                } else {
+                    callee
+                };
+                (spelling, c"lsp_unresolved", 0.0, reason.as_ptr())
+            }
+        };
+        let range = node.range();
+        let site = SourceSite {
+            start: range.start as u32,
+            end: range.end as u32,
+            origin: 0,
+        };
+        self.push(
+            callee,
+            strategy.as_ptr(),
+            confidence,
+            reason,
+            CALL_REFERENCE,
+            site,
+        );
+    }
+
+    pub(crate) fn qualified(
         &self,
         owner: *const c_char,
         name: *const c_char,

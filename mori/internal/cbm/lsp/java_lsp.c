@@ -64,9 +64,6 @@ static char *java_node_text(JavaLSPContext *ctx, TSNode node);
 static bool is_node_kind(TSNode node, const char *kind);
 static const CBMType *box_primitive(CBMArena *a, const char *prim);
 static int count_call_args(TSNode call_node);
-static void resolve_method_reference(JavaLSPContext *ctx, TSNode mref,
-                                     const CBMRegisteredFunc *outer_resolved, int arg_index,
-                                     const CBMType *recv_type);
 
 /* ── Built-in primitive table ─────────────────────────────────────── */
 
@@ -760,6 +757,7 @@ static void java_emit_resolved(JavaLSPContext *ctx, const char *callee, const ch
     java_emit_resolved_kind(ctx, callee, strategy, confidence, CBM_RESOLVED_INVOCATION);
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 static void java_emit_resolved_reference_at(JavaLSPContext *ctx, const char *callee,
                                             const char *strategy, float confidence, TSNode site) {
     int first = ctx->resolved_calls ? ctx->resolved_calls->count : -1;
@@ -774,6 +772,7 @@ static void java_emit_unresolved_reference_at(JavaLSPContext *ctx, const char *s
     cbm_java_emit_unresolved(&sink, spelling, reason, CBM_RESOLVED_CALL_REFERENCE);
     java_stamp_resolved_site(ctx, first, site);
 }
+#endif
 
 static void resolve_method_call(JavaLSPContext *ctx, TSNode call) {
     const JavaDispatchView view = {
@@ -819,12 +818,29 @@ static uint32_t bind_lambda_args(JavaLSPContext *ctx, TSNode call_node,
                                      recv_type);
 }
 
+/* ── Method references ─────────────────────────────────────────────── */
+
+extern void cbm_java_resolve_method_reference(JavaLSPContext *ctx, const JavaCallSink *sink,
+                                              const TSNode *node);
+extern uint32_t cbm_java_bind_method_ref_args(JavaLSPContext *ctx, const JavaCallSink *sink,
+                                              const TSNode *call, const CBMRegisteredFunc *outer);
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+static _Thread_local JavaLSPContext *java_method_reference_ctx;
+
+void java_lsp_process_file_c_method_refs(JavaLSPContext *ctx, TSNode root) {
+    JavaLSPContext *previous = java_method_reference_ctx;
+    java_method_reference_ctx = ctx;
+    java_lsp_process_file(ctx, root);
+    java_method_reference_ctx = previous;
+}
+
 /* Resolve a method reference (Class::method or instance::method) to a
  * concrete callee, using the surrounding SAM context for arg-count.
  *
  * Emits a CBMResolvedCall edge for the referenced method when we can pin
  * down the receiver type. Otherwise emits an unresolved diagnostic. */
-static void resolve_method_reference(JavaLSPContext *ctx, TSNode mref,
+static void resolve_method_reference_c(JavaLSPContext *ctx, TSNode mref,
                                      const CBMRegisteredFunc *outer_resolved, int arg_index,
                                      const CBMType *recv_type) {
     if (ts_node_is_null(mref))
@@ -971,7 +987,7 @@ static void resolve_method_reference(JavaLSPContext *ctx, TSNode mref,
 }
 
 /* Resolve any method-reference args of a method call. */
-static uint32_t bind_method_ref_args(JavaLSPContext *ctx, TSNode call_node,
+static uint32_t bind_method_ref_args_c(JavaLSPContext *ctx, TSNode call_node,
                                      const CBMRegisteredFunc *resolved, const CBMType *recv_type) {
     uint32_t handled = 0;
     if (!resolved)
@@ -984,10 +1000,34 @@ static uint32_t bind_method_ref_args(JavaLSPContext *ctx, TSNode call_node,
         TSNode arg = ts_node_named_child(args_node, i);
         if (strcmp(ts_node_type(arg), "method_reference") != 0)
             continue;
-        resolve_method_reference(ctx, arg, resolved, (int)i, recv_type);
+        resolve_method_reference_c(ctx, arg, resolved, (int)i, recv_type);
         handled |= ((uint32_t)1u << i);
     }
     return handled;
+}
+#endif
+
+static void resolve_method_reference(JavaLSPContext *ctx, TSNode node) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (ctx == java_method_reference_ctx) {
+        resolve_method_reference_c(ctx, node, NULL, 0, NULL);
+        return;
+    }
+#endif
+    if (ts_node_is_null(node))
+        return;
+    const JavaCallSink sink = java_call_sink(ctx);
+    cbm_java_resolve_method_reference(ctx, &sink, &node);
+}
+
+static uint32_t bind_method_ref_args(JavaLSPContext *ctx, TSNode call,
+                                     const CBMRegisteredFunc *resolved) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (ctx == java_method_reference_ctx)
+        return bind_method_ref_args_c(ctx, call, resolved, NULL);
+#endif
+    const JavaCallSink sink = java_call_sink(ctx);
+    return cbm_java_bind_method_ref_args(ctx, &sink, &call, resolved);
 }
 
 /* Lookup the method that a method_invocation node resolves to. Returns
@@ -1078,7 +1118,7 @@ static void java_resolve_calls_in_node_inner(JavaLSPContext *ctx, TSNode node) {
      * the SAM-context-driven path doesn't fire, so resolve the reference
      * directly using its lhs + name. */
     if (strcmp(kind, "method_reference") == 0) {
-        resolve_method_reference(ctx, node, NULL, 0, NULL);
+        resolve_method_reference(ctx, node);
         /* Don't recurse — the LHS is already evaluated by resolve_method_reference. */
         return;
     }
@@ -1099,7 +1139,7 @@ static void java_resolve_calls_in_node_inner(JavaLSPContext *ctx, TSNode node) {
         const CBMRegisteredFunc *outer = lookup_method_for_call(ctx, node, &recv_type);
         if (outer) {
             uint32_t lambda_handled = bind_lambda_args(ctx, node, outer, recv_type);
-            uint32_t mref_handled = bind_method_ref_args(ctx, node, outer, recv_type);
+            uint32_t mref_handled = bind_method_ref_args(ctx, node, outer);
             uint32_t handled = lambda_handled | mref_handled;
             if (handled) {
                 /* Walk only non-handled children of the method_invocation;
