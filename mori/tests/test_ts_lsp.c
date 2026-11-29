@@ -5869,32 +5869,21 @@ TEST(tslsp_emit_unresolved_sites) {
 }
 
 static int check_return_walk(const char *source, int expected_late_calls) {
-    cbm_ts_lsp_test_set_walk_legacy(true);
-    CBMFileResult *legacy = extract_ts(source);
-    cbm_ts_lsp_test_set_walk_legacy(false);
-    CBMFileResult *rust = extract_ts(source);
-    ASSERT_NOT_NULL(legacy);
-    ASSERT_NOT_NULL(rust);
-    ASSERT_EQ(rust->resolved_calls.count, legacy->resolved_calls.count);
+    CBMFileResult *result = extract_ts(source);
+    ASSERT_NOT_NULL(result);
     int late_calls = 0;
-    for (int i = 0; i < rust->resolved_calls.count; i++) {
-        const CBMResolvedCall *a = &rust->resolved_calls.items[i];
-        const CBMResolvedCall *b = &legacy->resolved_calls.items[i];
-        ASSERT_STR_EQ(a->caller_qn, b->caller_qn);
-        ASSERT_STR_EQ(a->callee_qn, b->callee_qn);
-        ASSERT_STR_EQ(a->strategy, b->strategy);
-        ASSERT_FLOAT_EQ(a->confidence, b->confidence, 0.0);
-        ASSERT_STR_EQ(a->reason, b->reason);
-        ASSERT_EQ(a->kind, b->kind);
-        ASSERT_EQ(a->site_start_byte, b->site_start_byte);
-        ASSERT_EQ(a->site_end_byte, b->site_end_byte);
-        ASSERT_EQ(a->source_origin, b->source_origin);
-        ASSERT_STR_EQ(a->callee_sig, b->callee_sig);
-        if (a->confidence > 0 && a->callee_qn && strstr(a->callee_qn, ".Late.ping"))
+    for (int i = 0; i < result->resolved_calls.count; i++) {
+        const CBMResolvedCall *row = &result->resolved_calls.items[i];
+        if (row->confidence > 0 && row->callee_qn && strstr(row->callee_qn, ".Late.ping")) {
+            ASSERT_EQ(row->kind, CBM_RESOLVED_INVOCATION);
+            ASSERT_STR_EQ(row->strategy, "lsp_ts_method");
+            ASSERT_GT(row->site_end_byte, row->site_start_byte);
             late_calls++;
+        }
     }
-    cbm_free_result(legacy);
-    cbm_free_result(rust);
+    if (!source[0])
+        ASSERT_EQ(result->resolved_calls.count, 0);
+    cbm_free_result(result);
     ASSERT_EQ(late_calls, expected_late_calls);
     PASS();
 }
@@ -5938,12 +5927,8 @@ TEST(tslsp_return_walk_parity_pending_bounds) {
         {0, (uint32_t)INT_MAX + 1U, -1},
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
-        cbm_ts_lsp_test_set_walk_legacy(true);
-        int legacy = cbm_ts_lsp_test_walk_pending_count(cases[i].top, cases[i].count);
-        cbm_ts_lsp_test_set_walk_legacy(false);
-        int rust = cbm_ts_lsp_test_walk_pending_count(cases[i].top, cases[i].count);
-        ASSERT_EQ(rust, legacy);
-        ASSERT_EQ(rust, cases[i].expected);
+        int pending = cbm_ts_lsp_test_walk_pending_count(cases[i].top, cases[i].count);
+        ASSERT_EQ(pending, cases[i].expected);
     }
     PASS();
 }

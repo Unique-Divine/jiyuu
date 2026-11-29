@@ -3462,102 +3462,6 @@ static void ts_walk_overflow(int top, uint32_t count, const char *walker) {
     cbm_log_error("extract.walk_stack_alloc_failed", "walker", walker, "pending", pending);
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-static _Thread_local bool g_ts_walk_legacy;
-
-void cbm_ts_lsp_test_set_walk_legacy(bool legacy) {
-    g_ts_walk_legacy = legacy;
-}
-
-static int ts_walk_pending_count_c(int top, uint32_t count, const char *walker) {
-    if (top < 0 || count > (uint32_t)(INT_MAX - top)) {
-        ts_walk_overflow(top, count, walker);
-        return -1;
-    }
-    return top + (int)count;
-}
-
-// Push every child of n in cursor order (one O(N) pass). The walk pops the stack,
-// so children are visited last-child first: the order these walks have always
-// used. False means the stack could not grow; cbm_walk_stack_reserve has logged it.
-static bool ts_walk_push_children_c(TSNode **stack, int *cap, int *top, TSNode n,
-                                    const TSNode *inline_buf, const char *walker) {
-    uint32_t count = ts_node_child_count(n);
-    if (count == 0)
-        return true;
-    int need = ts_walk_pending_count_c(*top, count, walker);
-    if (need < 0 ||
-        !cbm_walk_stack_reserve((void **)stack, cap, need, sizeof(TSNode), inline_buf, walker))
-        return false;
-    TSTreeCursor cursor = ts_tree_cursor_new(n);
-    if (ts_tree_cursor_goto_first_child(&cursor)) {
-        uint32_t pushed = 0;
-        do {
-            (*stack)[(*top)++] = ts_tree_cursor_current_node(&cursor);
-            pushed++;
-        } while (pushed < count && ts_tree_cursor_goto_next_sibling(&cursor));
-    }
-    ts_tree_cursor_delete(&cursor);
-    return true;
-}
-
-static bool ts_walk_push_c(TSNode **stack, int *cap, int *top, TSNode n,
-                           const TSNode *inline_buf, const char *walker) {
-    int need = ts_walk_pending_count_c(*top, 1, walker);
-    if (need < 0 ||
-        !cbm_walk_stack_reserve((void **)stack, cap, need, sizeof(TSNode), inline_buf, walker))
-        return false;
-    (*stack)[(*top)++] = n;
-    return true;
-}
-
-// Find a `return EXPR` inside a body and evaluate EXPR's type. Children are visited
-// last-child first, so of several returns the one latest in the body is tried
-// first; the first one that resolves wins. Returns UNKNOWN if the body has no
-// return, every return is unresolvable, or the walk stack could not grow.
-static const CBMType *infer_return_type_from_body_c(TSLSPContext *ctx, TSNode body) {
-    if (ts_node_is_null(body))
-        return cbm_type_unknown();
-
-    TSNode inline_stack[TS_WALK_STACK_INLINE];
-    TSNode *stack = inline_stack;
-    int cap = TS_WALK_STACK_INLINE;
-    int top = 0;
-    const CBMType *found = cbm_type_unknown();
-    stack[top++] = body;
-    while (top > 0) {
-        TSNode n = stack[--top];
-        if (ts_node_is_null(n))
-            continue;
-        const char *k = ts_node_type(n);
-        if (strcmp(k, "return_statement") == 0) {
-            // The first named child is the return expression (if any).
-            uint32_t rnc = ts_node_named_child_count(n);
-            if (rnc == 0)
-                continue;
-            TSNode expr = ts_node_named_child(n, 0);
-            if (ts_node_is_null(expr))
-                continue;
-            const CBMType *t = ts_eval_expr_type(ctx, expr);
-            if (t && !cbm_type_is_unknown(t)) {
-                found = t;
-                break;
-            }
-            continue;
-        }
-        // Don't recurse into nested function bodies — their returns belong to them.
-        if (strcmp(k, "function_declaration") == 0 || strcmp(k, "function_expression") == 0 ||
-            strcmp(k, "arrow_function") == 0 || strcmp(k, "method_definition") == 0)
-            continue;
-
-        if (!ts_walk_push_children_c(&stack, &cap, &top, n, inline_stack, "ts_lsp_return_walk"))
-            break; // "unknown" is the safe answer for a walk that could not finish
-    }
-    cbm_walk_stack_release(stack, inline_stack);
-    return found;
-}
-#endif
-
 typedef struct {
     TSNode *items;
     int capacity;
@@ -3571,8 +3475,6 @@ extern int cbm_rust_ts_walk_pending_count(int top, uint32_t count, const char *w
                                           TSWalkOverflow overflow);
 
 int cbm_ts_lsp_test_walk_pending_count(int top, uint32_t count) {
-    if (g_ts_walk_legacy)
-        return ts_walk_pending_count_c(top, count, "ts_lsp_test");
     return cbm_rust_ts_walk_pending_count(top, count, "ts_lsp_test", ts_walk_overflow);
 }
 #endif
@@ -3587,10 +3489,6 @@ extern const CBMType *cbm_rust_ts_infer_return_from_body(
 
 static bool ts_walk_push_children(TSNode **stack, int *cap, int *top, TSNode node,
                                   const TSNode *inline_buf, const char *walker) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (g_ts_walk_legacy)
-        return ts_walk_push_children_c(stack, cap, top, node, inline_buf, walker);
-#endif
     TSWalkStack native = {*stack, *cap, *top};
     bool pushed = cbm_rust_ts_walk_push_children(&native, node, inline_buf, walker, ts_walk_overflow);
     *stack = native.items;
@@ -3601,10 +3499,6 @@ static bool ts_walk_push_children(TSNode **stack, int *cap, int *top, TSNode nod
 
 static bool ts_walk_push(TSNode **stack, int *cap, int *top, TSNode node, const TSNode *inline_buf,
                          const char *walker) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (g_ts_walk_legacy)
-        return ts_walk_push_c(stack, cap, top, node, inline_buf, walker);
-#endif
     TSWalkStack native = {*stack, *cap, *top};
     bool pushed = cbm_rust_ts_walk_push(&native, node, inline_buf, walker, ts_walk_overflow);
     *stack = native.items;
@@ -3614,10 +3508,6 @@ static bool ts_walk_push(TSNode **stack, int *cap, int *top, TSNode node, const 
 }
 
 static const CBMType *infer_return_type_from_body(TSLSPContext *ctx, TSNode body) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (g_ts_walk_legacy)
-        return infer_return_type_from_body_c(ctx, body);
-#endif
     return cbm_rust_ts_infer_return_from_body(ctx, body, ts_eval_expr_type, ts_walk_overflow);
 }
 

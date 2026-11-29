@@ -107,7 +107,6 @@ int cbm_ts_lsp_test_signature_func_index(CBMTypeRegistry *reg, const char *qn);
 int cbm_ts_lsp_test_signature_index_work(CBMTypeRegistry *reg, const char *qn,
                                          bool force_scan, unsigned long *work);
 int cbm_ts_lsp_test_walk_pending_count(int top, uint32_t count);
-void cbm_ts_lsp_test_set_walk_legacy(bool legacy);
 // Maximum recursive calls in one member/method lookup during the last TS LSP run,
 // including attempts rejected by the depth or visited-type guard.
 int cbm_ts_lsp_test_max_member_lookup_steps(void);
