@@ -6380,6 +6380,103 @@ TEST(rustlsp_partial_cargo_handles_comments_and_quirks) {
     PASS();
 }
 
+TEST(rustlsp_cargo_workspace_order_and_duplicates) {
+    const char *src =
+        "name = 'pre-header'\r\n"
+        "[package]\n\"name\" = \"demo\"\nversion = '0.1.0'\n"
+        "description = \"quote: \\\" and # in string\"\n"
+        "[workspace]\n"
+        "members = [# comments and trailing commas\n"
+        "  'crates/shared', \"tools/shared\", \"tools/\",\n]\n"
+        "[workspace.dependencies]\nserde = \"1\"\n"
+        "[dependencies]\n"
+        "\"local-crate\" = { features = [\"a\", \"b\"], path = '../first', path = '../last' }\n"
+        "[dev-dependencies]\nserde = \"1\"\n"
+        "[[bin]]\nname = 'ignored'\n"
+        "[build-dependencies]\ncc = \"1\"\n";
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMCargoManifest m;
+    cbm_cargo_parse(&arena, src, 0, &m);
+    ASSERT_STR_EQ("demo", m.package_name);
+    ASSERT_STR_EQ("0.1.0", m.package_version);
+    ASSERT_TRUE(m.is_workspace_root);
+    ASSERT_EQ(3, m.member_count);
+    ASSERT_STR_EQ("tools/shared", m.members[1].member_path);
+    ASSERT_STR_EQ("", m.members[2].member_name);
+    ASSERT(cbm_cargo_find_member(&m, "shared") == &m.members[0]);
+    ASSERT(m.members[0].member_name == m.members[0].member_path + strlen("crates/"));
+    ASSERT_EQ(4, m.dep_count);
+    ASSERT_STR_EQ("serde", m.deps[0].name);
+    ASSERT_STR_EQ("local-crate", m.deps[1].name);
+    ASSERT_STR_EQ("../last", m.deps[1].path);
+    ASSERT_STR_EQ("serde", m.deps[2].name);
+    ASSERT_STR_EQ("cc", m.deps[3].name);
+    ASSERT_TRUE(cbm_cargo_is_known_dep(&m, "shared"));
+    ASSERT_FALSE(cbm_cargo_is_known_dep(&m, "unknown"));
+    ASSERT_NULL(cbm_cargo_find_member(&m, "unknown"));
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+TEST(rustlsp_cargo_empty_and_header_only) {
+    const char *inputs[] = {"", "# comment\r\n", "[workspace]\n"};
+    for (size_t i = 0; i < sizeof(inputs) / sizeof(inputs[0]); i++) {
+        CBMArena arena;
+        cbm_arena_init(&arena);
+        CBMCargoManifest m;
+        memset(&m, 0xa5, sizeof(m));
+        cbm_cargo_parse(&arena, inputs[i], -1, &m);
+        ASSERT_NULL(m.package_name);
+        ASSERT_NULL(m.package_version);
+        ASSERT_FALSE(m.is_workspace_root);
+        ASSERT_EQ(0, m.dep_count);
+        ASSERT_EQ(0, m.member_count);
+        cbm_arena_destroy(&arena);
+    }
+    PASS();
+}
+
+TEST(rustlsp_cargo_explicit_length_and_raw_strings) {
+    const char src[] = "name = \"café\\\"\0tail\"\nversion = 'cut";
+    const int len = (int)sizeof(src) - 1;
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMCargoManifest m;
+    cbm_cargo_parse(&arena, src, len, &m);
+    ASSERT_NOT_NULL(m.package_name);
+    const char expected_name[] = "café\\\"\0tail";
+    ASSERT_MEM_EQ(expected_name, m.package_name, sizeof(expected_name));
+    ASSERT_STR_EQ("cut", m.package_version);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+TEST(rustlsp_cargo_dependency_and_member_bounds) {
+    char src[8192];
+    size_t used = (size_t)snprintf(src, sizeof(src), "[dependencies]\n");
+    for (int i = 0; i <= CBM_CARGO_MAX_DEPS; i++) {
+        used += (size_t)snprintf(src + used, sizeof(src) - used, "dep%d = '1'\n", i);
+    }
+    used += (size_t)snprintf(src + used, sizeof(src) - used, "[workspace]\nmembers = [");
+    for (int i = 0; i <= CBM_CARGO_MAX_MEMBERS; i++) {
+        used += (size_t)snprintf(src + used, sizeof(src) - used, "'crates/m%d',", i);
+    }
+    used += (size_t)snprintf(src + used, sizeof(src) - used, "]\n");
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMCargoManifest m;
+    cbm_cargo_parse(&arena, src, (int)used, &m);
+    ASSERT_EQ(CBM_CARGO_MAX_DEPS, m.dep_count);
+    ASSERT_EQ(CBM_CARGO_MAX_MEMBERS, m.member_count);
+    ASSERT_STR_EQ("dep255", m.deps[CBM_CARGO_MAX_DEPS - 1].name);
+    ASSERT_STR_EQ("crates/m63", m.members[CBM_CARGO_MAX_MEMBERS - 1].member_path);
+    ASSERT_FALSE(cbm_cargo_is_known_dep(&m, "dep256"));
+    ASSERT_NULL(cbm_cargo_find_member(&m, "m64"));
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
 /* Chalk-lite: T: Clone bound dispatch. */
 TEST(rustlsp_partial_chalk_lite_clone_bound) {
     /* This was an aspirational test before; now it should pass via
@@ -6574,6 +6671,20 @@ TEST(rustlsp_proc_macro_match_requires_exact_attribute_path) {
     int runtime_records = rustlsp_count_proc_macro_pseudo_calls(r);
     cbm_free_result(r);
     ASSERT_EQ(runtime_records, 0);
+    PASS();
+}
+
+TEST(rustlsp_proc_macro_preserves_decorators_and_source_calls) {
+    CBMFileResult *r = extract_rust(
+        "#[derive(Debug)]\nstruct Record;\n"
+        "fn helper() {}\n"
+        "#[tracing::instrument]\nfn run() { helper(); }\n");
+    ASSERT_NOT_NULL(r);
+    ASSERT_TRUE(rustlsp_definition_has_decorator(r, "Record", "#[derive(Debug)]"));
+    ASSERT_TRUE(rustlsp_definition_has_decorator(r, "run", "#[tracing::instrument]"));
+    ASSERT_GTE(require_resolved(r, "run", "helper"), 0);
+    ASSERT_EQ(0, rustlsp_count_proc_macro_pseudo_calls(r));
+    cbm_free_result(r);
     PASS();
 }
 
@@ -7734,6 +7845,7 @@ void suite_rust_lsp(void) {
     RUN_TEST(rustlsp_extra_proc_macro_tracing_instrument);
     RUN_TEST(rustlsp_extra_proc_macro_unknown_attr_no_false_edge);
     RUN_TEST(rustlsp_proc_macro_match_requires_exact_attribute_path);
+    RUN_TEST(rustlsp_proc_macro_preserves_decorators_and_source_calls);
     RUN_TEST(rustlsp_extra_rustdoc_ingest_basic_function);
     RUN_TEST(rustlsp_extra_rustdoc_ingest_struct_and_trait);
     RUN_TEST(rustlsp_extra_rustdoc_handles_malformed);
@@ -7749,6 +7861,10 @@ void suite_rust_lsp(void) {
     RUN_TEST(rustlsp_partial_cargo_parses_simple);
     RUN_TEST(rustlsp_partial_cargo_parses_workspace);
     RUN_TEST(rustlsp_partial_cargo_handles_comments_and_quirks);
+    RUN_TEST(rustlsp_cargo_workspace_order_and_duplicates);
+    RUN_TEST(rustlsp_cargo_empty_and_header_only);
+    RUN_TEST(rustlsp_cargo_explicit_length_and_raw_strings);
+    RUN_TEST(rustlsp_cargo_dependency_and_member_bounds);
     RUN_TEST(rustlsp_partial_chalk_lite_clone_bound);
     RUN_TEST(rustlsp_partial_chalk_lite_display_bound);
     RUN_TEST(rustlsp_partial_chalk_lite_multi_bound);
