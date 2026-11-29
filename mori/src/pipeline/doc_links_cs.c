@@ -895,11 +895,6 @@ static bool parse_scope(cs_index_t *ix, cs_file_t *f, const char *blob) {
 
 static const char CS_PROJECT_EXT[] = ".csproj";
 
-/* The name of a project directory that holds a reference assembly's source:
- * the .NET convention (<library>/ref beside <library>/src). It tells the
- * stub from the implementation inside one assembly, and nothing else. */
-static const char CS_REF_DIR[] = "ref";
-
 /* Length of the directory above the one of length `len` in `path`. */
 static size_t parent_dir_len(const char *path, size_t len) {
     while (len > 0 && path[len - SKIP_ONE] != '/') {
@@ -971,6 +966,17 @@ static bool collect_projects(cs_index_t *ix, const cbm_doclink_build_in_t *in) {
     }
     return true;
 }
+
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+static atomic_bool cs_test_use_c_units;
+
+void cbm_doclink_cs_test_use_c_units(bool on) {
+    atomic_store(&cs_test_use_c_units, on);
+}
+
+/* The name of a project directory that holds a reference assembly's source:
+ * the .NET convention (<library>/ref beside <library>/src). */
+static const char CS_REF_DIR[] = "ref";
 
 /* The assembly of a project directory: the one its project file names --
  * projects whose project files have the same name are one assembly. A
@@ -1074,7 +1080,7 @@ static size_t tree_root(const cs_index_t *ix, const char *rel, size_t len, intpt
  * So a directory is walked once, for its project and for its tree, however
  * many files it and the directories under it hold. CS_NONE when memory ran
  * out. */
-static int unit_of(cs_index_t *ix, CBMHashTable *dir_unit, const char *rel) {
+static int unit_of_c(cs_index_t *ix, CBMHashTable *dir_unit, const char *rel) {
     const char *slash = strrchr(rel, '/');
     size_t len = slash ? (size_t)(slash - rel) : 0;
     char *dir = (char *)cbm_alloc(CBM_MEM_CLASS_OTHER, len + SKIP_ONE);
@@ -1137,6 +1143,53 @@ static int unit_of(cs_index_t *ix, CBMHashTable *dir_unit, const char *rel) {
     }
     cbm_free(CBM_MEM_CLASS_OTHER, dir);
     return failed ? CS_NONE : unit;
+}
+#endif
+
+typedef struct {
+    cs_index_t *index;
+    void *(*allocate)(cs_index_t *, size_t);
+    const char *(*duplicate)(cs_index_t *, const char *);
+    cs_unit_t **units;
+    int *count;
+    int *capacity;
+    int *groups;
+    int *shared;
+    CBMHashTable *by_directory;
+    const CBMHashTable *project_dirs;
+    const CBMHashTable *project_above;
+    CBMHashTable *group_by_stem;
+} cs_unit_tables_t;
+
+typedef struct {
+    int unit;
+    uint64_t visits;
+} cs_unit_result_t;
+
+static const char *unit_duplicate(cs_index_t *ix, const char *key) {
+    return ix_strdup(ix, key);
+}
+
+_Static_assert(CS_NONE == -1 && CBM_SZ_64 == 64, "C# file unit ABI");
+
+extern void mori_cs_doclink_unit_for_file(const cs_unit_tables_t *tables, CBMHashTable *memo,
+                                           const char *path, cs_unit_result_t *out);
+
+static int unit_of(cs_index_t *ix, CBMHashTable *dir_unit, const char *rel) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&cs_test_use_c_units)) {
+        return unit_of_c(ix, dir_unit, rel);
+    }
+#endif
+    const cs_unit_tables_t tables = {
+        ix, ix_alloc, unit_duplicate, &ix->units, &ix->nunits, &ix->ucap, &ix->ngroups,
+        &ix->nshared, ix->unit_by_dir, ix->project_dirs, ix->project_above, ix->group_by_stem,
+    };
+    cs_unit_result_t out;
+    mori_cs_doclink_unit_for_file(&tables, dir_unit, rel, &out);
+    cs_work(out.visits);
+    ix->oom = ix->oom || out.unit < 0;
+    return out.unit;
 }
 
 static bool unit_add_using(cs_index_t *ix, cs_unit_t *u, char kind, const char *alias,
