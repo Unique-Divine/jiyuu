@@ -131,7 +131,6 @@ void cbm_doclinks_free(cbm_doclinks_t *dl);
  * does (logged, NULL), so a test can follow a failed doc-link layer through
  * publication and index_status. Test builds only. */
 void cbm_doclinks_test_fail_build_once(void);
-void cbm_doclink_rs_test_use_c_reference(bool enabled);
 #endif
 
 /* The stored doc-link scopes of a previous generation (lsp_surface rows,

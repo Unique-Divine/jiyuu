@@ -672,7 +672,7 @@ TEST(doclinks_rs_line_indexes_bounds) {
     PASS();
 }
 
-TEST(doclinks_rs_reference_parity_repository) {
+TEST(doclinks_rs_reference_repository) {
     char tmp[] = "/tmp/cbm_dlrs_ref_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
     doclinks_write_rs_fixture(tmp);
@@ -680,30 +680,17 @@ TEST(doclinks_rs_reference_parity_repository) {
                   "//! [`crate::Root`] [`crate::Root`]\n"
                   "//! [`Root(x)`]\n"
                   "pub struct Extra;\n");
-    char rust_db[512];
-    char c_db[512];
-    snprintf(rust_db, sizeof(rust_db), "%s/rust.db", tmp);
-    snprintf(c_db, sizeof(c_db), "%s/c.db", tmp);
-    ASSERT_EQ(dm_index(tmp, rust_db, NULL), 0);
-    cbm_doclink_rs_test_use_c_reference(true);
-    int rc = dm_index(tmp, c_db, NULL);
-    cbm_doclink_rs_test_use_c_reference(false);
-    ASSERT_EQ(rc, 0);
-    char *rust = dm_doclink_state(rust_db);
-    char *c = dm_doclink_state(c_db);
-    ASSERT_NOT_NULL(rust);
-    ASSERT_NOT_NULL(c);
-    ASSERT_STR_EQ(rust, c);
-    free(rust);
-    free(c);
+    char db[512];
+    snprintf(db, sizeof(db), "%s/rust.db", tmp);
+    ASSERT_EQ(dm_index(tmp, db, NULL), 0);
 
-    ASSERT_EQ(dm_count(rust_db, "SELECT count(*) FROM doc_link_unresolved "
+    ASSERT_EQ(dm_count(db, "SELECT count(*) FROM doc_link_unresolved "
                                  "WHERE rel_path = 'src/empty.rs' AND raw = 'Root(x)' "
                                  "AND reason = 'unparseable'"),
               1);
     char props[256];
     int n;
-    dm_edge(rust_db, "src.empty.rs.__file__", "src.lib.Root", props, sizeof(props), &n);
+    dm_edge(db, "src.empty.rs.__file__", "src.lib.Root", props, sizeof(props), &n);
     ASSERT_EQ(n, 1);
     ASSERT_NOT_NULL(strstr(props, "\"line\":1"));
     ASSERT_NOT_NULL(strstr(props, "\"count\":2"));
@@ -711,7 +698,7 @@ TEST(doclinks_rs_reference_parity_repository) {
     PASS();
 }
 
-TEST(doclinks_rs_reference_parity_notes_and_bounds) {
+TEST(doclinks_rs_reference_notes_and_bounds) {
     const char *path = "src/lib.rs";
     CBMFileResult *file = dm_extract("pub struct Root;\npub fn documented() {}\n", CBM_LANG_RUST,
                                      path);
@@ -766,22 +753,14 @@ TEST(doclinks_rs_reference_parity_notes_and_bounds) {
                                  .source_qn = cases[i].qn,
                                  .def_line = cases[i].line,
                                  .flags = cases[i].flags};
-        cbm_doclink_outcome_t rust = {0};
-        cbm_doclink_outcome_t c = {0};
-        resolver->resolve(index, NULL, 0, &link, graph, &rust);
-        cbm_doclink_rs_test_use_c_reference(true);
-        resolver->resolve(index, NULL, 0, &link, graph, &c);
-        cbm_doclink_rs_test_use_c_reference(false);
-        ASSERT_EQ(rust.kind, c.kind);
-        ASSERT_TRUE(rust.target == c.target);
-        ASSERT_EQ(rust.reason, c.reason);
-        ASSERT_EQ(rust.exact, c.exact);
-        ASSERT_EQ(rust.kind, cases[i].kind);
-        if (rust.kind == CBM_DOCLINK_UNRESOLVED) {
-            ASSERT_EQ(rust.reason, cases[i].reason);
-        } else if (rust.kind == CBM_DOCLINK_EDGE) {
-            ASSERT_NOT_NULL(rust.target);
-            ASSERT_STR_EQ(rust.target->qualified_name, "p.src.lib.Root");
+        cbm_doclink_outcome_t out = {0};
+        resolver->resolve(index, NULL, 0, &link, graph, &out);
+        ASSERT_EQ(out.kind, cases[i].kind);
+        if (out.kind == CBM_DOCLINK_UNRESOLVED) {
+            ASSERT_EQ(out.reason, cases[i].reason);
+        } else if (out.kind == CBM_DOCLINK_EDGE) {
+            ASSERT_NOT_NULL(out.target);
+            ASSERT_STR_EQ(out.target->qualified_name, "p.src.lib.Root");
         }
     }
     resolver->destroy(index);
@@ -822,6 +801,6 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_fenced_code_block_bare_mention_pinned);
     RUN_TEST(doclinks_rs_line_indexes_repository);
     RUN_TEST(doclinks_rs_line_indexes_bounds);
-    RUN_TEST(doclinks_rs_reference_parity_repository);
-    RUN_TEST(doclinks_rs_reference_parity_notes_and_bounds);
+    RUN_TEST(doclinks_rs_reference_repository);
+    RUN_TEST(doclinks_rs_reference_notes_and_bounds);
 }

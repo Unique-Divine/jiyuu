@@ -2920,160 +2920,15 @@ typedef struct {
     bool product; /* the documented definition is product code */
 } rs_link_t;
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static atomic_bool rs_test_use_c_reference;
-
-void cbm_doclink_rs_test_use_c_reference(bool enabled) {
-    atomic_store(&rs_test_use_c_reference, enabled);
-}
-
-static bool rs_is_keyword(const char *seg) {
-    return rs_is(seg, "crate") || rs_is(seg, "self") || rs_is(seg, "super") || rs_is(seg, "Self");
-}
-
-/* The innermost module of file `f` at `line`. */
-static int rs_mod_at(const rs_index_t *ix, const rs_file_t *f, uint32_t line) {
-    int lo = f->span_first;
-    int hi = lo + f->span_count;
-    while (lo < hi) {
-        int mid = lo + ((hi - lo) / PAIR_LEN);
-        if (ix->spans[mid].from <= line) {
-            lo = mid + SKIP_ONE;
-        } else {
-            hi = mid;
-        }
-    }
-    return lo > f->span_first ? ix->spans[lo - SKIP_ONE].mod : f->mod_base;
-}
-
-/* What `Self` names at `line`: the type or trait whose definition holds the
- * line, the self type of the impl that does, or nothing. */
-static rs_ent_t rs_self_at(const rs_index_t *ix, const rs_file_t *f, uint32_t line) {
-    rs_ent_t none = {0};
-    int lo = f->scope_first;
-    int hi = lo + f->scope_count;
-    while (lo < hi) {
-        int mid = lo + ((hi - lo) / PAIR_LEN);
-        if (ix->scopes[mid].start <= line) {
-            lo = mid + SKIP_ONE;
-        } else {
-            hi = mid;
-        }
-    }
-    if (lo == f->scope_first || ix->scopes[lo - SKIP_ONE].end < line) {
-        return none;
-    }
-    const rs_scope_t *s = &ix->scopes[lo - SKIP_ONE];
-    if (s->item >= 0) {
-        return rs_ent(RS_E_ITEM, s->item);
-    }
-    rs_ent_t self = ix->impls[s->impl].self_ent;
-    return self.kind == RS_E_ITEM ? self : rs_ent(RS_E_IMPL, s->impl);
-}
-#endif
-
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-/* First note of notes[first, first + count) at or after `line`. */
-static int rs_note_at(const rs_note_t *notes, int first, int count, uint32_t line) {
-    int lo = first;
-    int hi = first + count;
-    while (lo < hi) {
-        int mid = lo + ((hi - lo) / PAIR_LEN);
-        if (notes[mid].line < line) {
-            lo = mid + SKIP_ONE;
-        } else {
-            hi = mid;
-        }
-    }
-    return lo;
-}
-
-/* True when the documented definition does not own its graph node: another
- * definition of the file has the same qualified name and keeps the node, so
- * an edge would leave from that other definition. */
-static bool rs_unowned(const rs_index_t *ix, const rs_file_t *f, const CBMDocLink *link) {
-    size_t pl = strlen(f->item_prefix);
-    const char *qn = link->source_qn ? link->source_qn : "";
-    int end = f->unowned_first + f->unowned_count;
-    for (int i = rs_note_at(ix->unowned, f->unowned_first, f->unowned_count, link->def_line);
-         i < end && ix->unowned[i].line == link->def_line; i++) {
-        if (strncmp(qn, f->item_prefix, pl) == 0 && rs_is(qn + pl, ix->unowned[i].text)) {
-            return true;
-        }
-    }
-    return false;
-}
-
-/* True when `name` is a parameter or type parameter of the definition the
- * reference documents. */
-static bool rs_is_local_c(const rs_link_t *q, const char *name) {
-    const rs_index_t *ix = q->ix;
-    const rs_file_t *f = q->f;
-    size_t nl = strlen(name);
-    int end = f->local_first + f->local_count;
-    if (q->file_level) {
-        return false;
-    }
-    for (int i = rs_note_at(ix->locals, f->local_first, f->local_count, q->link->def_line);
-         i < end && ix->locals[i].line == q->link->def_line; i++) {
-        for (const char *p = ix->locals[i].text; *p;) {
-            const char *comma = strchr(p, ',');
-            size_t len = comma ? (size_t)(comma - p) : strlen(p);
-            const char *plain = (len > PAIR_LEN && p[0] == 'r' && p[1] == '#') ? p + PAIR_LEN : p;
-            size_t plen = len - (size_t)(plain - p);
-            if (plen == nl && memcmp(plain, name, nl) == 0) {
-                return true;
-            }
-            p = comma ? comma + SKIP_ONE : p + len;
-        }
-    }
-    return false;
-}
-#endif
-
 bool mori_rust_doc_is_local(const rs_note_t *notes, int count, uint32_t line, const char *name);
 bool mori_rust_doc_is_unowned(const rs_note_t *notes, int count, uint32_t line, const char *prefix,
                               const char *qn);
 
 static bool rs_is_local(const rs_link_t *q, const char *name) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&rs_test_use_c_reference)) {
-        return rs_is_local_c(q, name);
-    }
-#endif
     return !q->file_level &&
            mori_rust_doc_is_local(&q->ix->locals[q->f->local_first], q->f->local_count,
                                   q->link->def_line, name);
 }
-
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-/* Is the documented definition product code? Not in a test-only module, not
- * an item marked as a test, not inside a type marked as one. */
-static bool rs_source_product(const rs_link_t *q) {
-    const rs_index_t *ix = q->ix;
-    const rs_file_t *f = q->f;
-    if (!ix->mods[q->mod].product) {
-        return false;
-    }
-    if (q->file_level) {
-        return true;
-    }
-    if (q->self.kind == RS_E_ITEM && ix->items[q->self.idx].test) {
-        return false;
-    }
-    int lo = f->test_first;
-    int hi = lo + f->test_count;
-    while (lo < hi) {
-        int mid = lo + ((hi - lo) / PAIR_LEN);
-        if (ix->test_lines[mid] < q->link->def_line) {
-            lo = mid + SKIP_ONE;
-        } else {
-            hi = mid;
-        }
-    }
-    return !(lo < f->test_first + f->test_count && ix->test_lines[lo] == q->link->def_line);
-}
-#endif
 
 static const char *rs_label_name(char code) {
     static const struct {
@@ -3274,11 +3129,6 @@ static bool rs_link_hidden(const rs_link_t *q, int item, const char *name) {
 }
 
 static bool rs_link_unowned(const rs_link_t *q) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&rs_test_use_c_reference)) {
-        return !q->file_level && rs_unowned(q->ix, q->f, q->link);
-    }
-#endif
     return !q->file_level &&
            mori_rust_doc_is_unowned(&q->ix->unowned[q->f->unowned_first], q->f->unowned_count,
                                     q->link->def_line, q->f->item_prefix, q->link->source_qn);
@@ -3310,40 +3160,6 @@ static void rs_link_decide(const rs_link_t *q, const cbm_gbuf_t *graph,
         out->kind = CBM_DOCLINK_LOCAL;
     }
 }
-
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static void rs_resolve_reference_c(const rs_index_t *ix, const rs_file_t *f, const CBMDocLink *link,
-                                   const cbm_gbuf_t *graph, cbm_doclink_outcome_t *out) {
-    CBMDocLinkRsPath parsed;
-    if (cbm_doclink_rs_parse_path(link->raw, strlen(link->raw), false, &parsed) !=
-        CBM_DOCLINK_RS_PATH_OK) {
-        out->reason = CBM_DOCLINK_REASON_UNPARSEABLE;
-        return;
-    }
-    rs_link_t q = {.ix = ix,
-                   .f = f,
-                   .link = link,
-                   .dis = parsed.dis,
-                   .file_level = (link->flags & CBM_DOCLINK_FLAG_FILE) != 0};
-    if (!q.file_level && f->err_line && link->def_line >= f->err_line) {
-        /* the definition lies where the file no longer parses: its scope is not known */
-        out->reason = CBM_DOCLINK_REASON_GRAPH_GAP;
-        return;
-    }
-    const char *segs[CBM_DOCLINK_RS_MAX_SEGS];
-    for (int i = 0; i < parsed.nsegs; i++) {
-        segs[i] = rs_plain(parsed.segs[i]);
-    }
-    q.path = (rs_path_t){.segs = segs, .n = parsed.nsegs, .global = parsed.global};
-    q.single = parsed.nsegs == SKIP_ONE && !parsed.global && !rs_is_keyword(segs[0]);
-    q.mod = q.file_level ? f->mod_base : rs_mod_at(ix, f, link->def_line);
-    if (!q.file_level) {
-        q.self = rs_self_at(ix, f, link->def_line);
-    }
-    q.product = rs_source_product(&q);
-    rs_link_decide(&q, graph, out);
-}
-#endif
 
 typedef struct {
     const rs_file_t *file;
@@ -3397,12 +3213,6 @@ static void rs_resolve(const void *index, void *state, int run_file, const CBMDo
     if (f->kind != RS_FILE_SOURCE) {
         return;
     }
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&rs_test_use_c_reference)) {
-        rs_resolve_reference_c(ix, f, link, graph, out);
-        return;
-    }
-#endif
     static const rs_reference_ops_t ops = {
         .impl_self = rs_reference_impl_self,
         .product = rs_reference_product,
