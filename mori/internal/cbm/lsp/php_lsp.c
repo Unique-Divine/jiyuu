@@ -330,6 +330,7 @@ typedef struct {
     const char *name;
     const CBMType *const *args;
     bool present;
+    int count;
 } CBMPHPTemplateView;
 
 extern const CBMType *cbm_php_eval_expression(PHPLSPContext *ctx, const TSNode *node);
@@ -339,8 +340,11 @@ const CBMRegisteredFunc *cbm_php_first_short_function(const PHPLSPContext *ctx, 
 const CBMType *cbm_php_function_signature(const CBMRegisteredFunc *row);
 const CBMType *cbm_php_field_type(PHPLSPContext *ctx, const char *class_qn, const char *name);
 CBMPHPTemplateView cbm_php_template_view(const CBMType *type);
+extern const CBMType *cbm_php_substitute_type(CBMArena *arena, const CBMType *type,
+                                              const char *const *params,
+                                              const CBMType *const *args, int arg_count);
 const CBMType *cbm_php_eval_substitute(PHPLSPContext *ctx, const char *class_qn, const CBMType *type,
-                                       const CBMType *const *args);
+                                       const CBMType *const *args, int arg_count);
 
 bool cbm_php_eval_enter(PHPLSPContext *ctx) {
     if (ctx->eval_depth >= PHP_EVAL_MAX_DEPTH)
@@ -384,15 +388,18 @@ CBMPHPTemplateView cbm_php_template_view(const CBMType *type) {
     if (!type || type->kind != CBM_TYPE_TEMPLATE)
         return (CBMPHPTemplateView){0};
     return (CBMPHPTemplateView){type->data.template_type.template_name,
-                                type->data.template_type.template_args, true};
+                                type->data.template_type.template_args, true,
+                                type->data.template_type.arg_count};
 }
 
 const CBMType *cbm_php_eval_substitute(PHPLSPContext *ctx, const char *class_qn, const CBMType *type,
-                                       const CBMType *const *args) {
+                                       const CBMType *const *args, int arg_count) {
     const CBMRegisteredType *row = cbm_php_lookup_type(ctx, class_qn);
-    if (row && row->type_param_names && args)
+    if (!row || !row->type_param_names || !args)
+        return type;
+    if (ctx->use_c_template_substitution)
         return php_substitute_template(ctx->arena, type, row->type_param_names, args);
-    return type;
+    return cbm_php_substitute_type(ctx->arena, type, row->type_param_names, args, arg_count);
 }
 
 const CBMType *php_eval_expr_type(PHPLSPContext *ctx, TSNode node) {
