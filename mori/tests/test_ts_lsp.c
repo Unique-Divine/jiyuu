@@ -5023,6 +5023,113 @@ TEST(tslsp_relater_union_member_dispatch) {
 
 /* ── Conditional types (task #8) ───────────────────────────────────────────── */
 
+static int check_assignability(TSLSPContext *ctx, const CBMType *left, const CBMType *right,
+                               bool expected) {
+    bool rust = cbm_ts_lsp_test_is_assignable(ctx, left, right, false);
+    bool legacy = cbm_ts_lsp_test_is_assignable(ctx, left, right, true);
+    ASSERT_EQ(rust, legacy);
+    ASSERT_EQ(rust, expected);
+    PASS();
+}
+
+TEST(tslsp_relater_type_text) {
+    const struct {
+        const char *left;
+        const char *right;
+        bool expected;
+    } cases[] = {
+        {"number", "unknown", true},
+        {"unknown", "number", false},
+        {"never", "boolean", true},
+        {"string | number | string", "number | string | boolean", true},
+        {"string | number", "number", false},
+        {"string", "string & number", false},
+        {"string & number", "number", true},
+        {"[string, number]", "[string, unknown]", true},
+        {"[string]", "[string, number]", false},
+        {"Box<string>", "Box<unknown>", true},
+        {"Box<string>", "List<unknown>", false},
+        {"(x: unknown) => string", "(x: string) => unknown", true},
+        {"(x: string) => unknown", "(x: unknown) => string", false},
+    };
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    TSLSPContext ctx = {.arena = &arena};
+    cbm_ts_lsp_test_set_type_budget(-1);
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const CBMType *left = cbm_ts_lsp_test_parse_type_text(&arena, cases[i].left, "test.main");
+        const CBMType *right = cbm_ts_lsp_test_parse_type_text(&arena, cases[i].right, "test.main");
+        if (check_assignability(&ctx, left, right, cases[i].expected) != 0) {
+            printf("    %s -> %s\n", cases[i].left, cases[i].right);
+            cbm_arena_destroy(&arena);
+            return 1;
+        }
+    }
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+TEST(tslsp_relater_literal_and_missing) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    TSLSPContext ctx = {.arena = &arena};
+    const CBMType *a = cbm_type_ts_literal(&arena, "string", "a");
+    const CBMType *b = cbm_type_ts_literal(&arena, "string", "b");
+    const CBMType *string = cbm_type_builtin(&arena, "string");
+    ASSERT_EQ(check_assignability(&ctx, a, a, true), 0);
+    ASSERT_EQ(check_assignability(&ctx, a, b, false), 0);
+    ASSERT_EQ(check_assignability(&ctx, a, string, true), 0);
+    ASSERT_EQ(check_assignability(&ctx, string, a, false), 0);
+    ASSERT_EQ(check_assignability(&ctx, NULL, a, false), 0);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+TEST(tslsp_relater_alias_and_inheritance_cycle) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    const char *a_bases[] = {"test.B", NULL};
+    const char *b_bases[] = {"test.A", NULL};
+    cbm_registry_add_type(
+        &registry, (CBMRegisteredType){.qualified_name = "test.A", .short_name = "A",
+                                       .embedded_types = a_bases});
+    cbm_registry_add_type(
+        &registry, (CBMRegisteredType){.qualified_name = "test.B", .short_name = "B",
+                                       .embedded_types = b_bases});
+    cbm_registry_finalize(&registry);
+    TSLSPContext ctx = {.arena = &arena, .registry = &registry};
+    const CBMType *a = cbm_type_named(&arena, "test.A");
+    const CBMType *b = cbm_type_named(&arena, "test.B");
+    const CBMType *alias = cbm_type_alias(&arena, "test.Alias", a);
+    const CBMType *absent = cbm_type_named(&arena, "test.Absent");
+    ASSERT_EQ(check_assignability(&ctx, alias, b, true), 0);
+    ASSERT_EQ(check_assignability(&ctx, b, alias, true), 0);
+    /* A missing target forces the cycle to return through the depth guard. */
+    ASSERT_EQ(check_assignability(&ctx, a, absent, false), 0);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+TEST(tslsp_relater_depth_boundary) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    TSLSPContext ctx = {.arena = &arena};
+    const CBMType *left = cbm_type_builtin(&arena, "string");
+    const CBMType *right = cbm_type_builtin(&arena, "unknown");
+    for (int i = 0; i < 64; i++) {
+        left = cbm_type_template(&arena, "Box", (const CBMType *[]){left, NULL}, 1);
+        right = cbm_type_template(&arena, "Box", (const CBMType *[]){right, NULL}, 1);
+    }
+    ASSERT_EQ(check_assignability(&ctx, left, right, true), 0);
+    left = cbm_type_template(&arena, "Box", (const CBMType *[]){left, NULL}, 1);
+    right = cbm_type_template(&arena, "Box", (const CBMType *[]){right, NULL}, 1);
+    ASSERT_EQ(check_assignability(&ctx, left, right, false), 0);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
 TEST(tslsp_conditional_inline_method) {
     /* Function param using inline conditional that picks a known class. */
     CBMFileResult *r = extract_ts("class A { aOnly(): void {} }\n"
@@ -5861,6 +5968,10 @@ SUITE(ts_lsp) {
 
     /* Conditional types (task #8) */
     RUN_TEST(tslsp_conditional_inline_method);
+    RUN_TEST(tslsp_relater_type_text);
+    RUN_TEST(tslsp_relater_literal_and_missing);
+    RUN_TEST(tslsp_relater_alias_and_inheritance_cycle);
+    RUN_TEST(tslsp_relater_depth_boundary);
     RUN_TEST(tslsp_conditional_extends_chain);
     RUN_TEST(tslsp_conditional_false_branch);
     RUN_TEST(tslsp_conditional_smoke_distribution);
