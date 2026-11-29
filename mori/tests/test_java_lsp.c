@@ -2126,10 +2126,90 @@ TEST(jlsp_type_name_regression) {
     PASS();
 }
 
+TEST(jlsp_signature_text_parity) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    const CBMRegisteredType types[] = {
+        {.qualified_name = "fixture.Owner.Inner", .short_name = "Inner"},
+        {.qualified_name = "fixture.Owner.Nested.String", .short_name = "String"},
+        {.qualified_name = "java.util.function.Consumer", .short_name = "Consumer"},
+    };
+    for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); i++) {
+        cbm_registry_add_type(&registry, types[i]);
+    }
+    cbm_registry_finalize(&registry);
+
+    const CBMType *integer = cbm_type_builtin(&arena, "int");
+    const CBMType *string = cbm_type_named(&arena, "java.lang.String");
+    const CBMType *boxed_integer = cbm_type_named(&arena, "java.lang.Integer");
+    const CBMType *inner = cbm_type_named(&arena, "fixture.Owner.Inner");
+    const CBMType *box = cbm_type_named(&arena, "fixture.Main.Box");
+    const CBMType *box_string = cbm_type_template(&arena, "fixture.Main.Box", &string, 1);
+    const CBMType *list = cbm_type_template(&arena, "java.util.List", &boxed_integer, 1);
+    const CBMType *map_args[] = {string, list};
+    const CBMType *map = cbm_type_template(&arena, "java.util.Map", map_args, 2);
+    const CBMType *box_args[] = {inner, string, inner};
+    const CBMType *wide_args[] = {
+        string, string, string, string, string, string, string, string,
+        string, string, string, string, string, string, string, boxed_integer,
+    };
+    const struct {
+        const char *text;
+        const CBMType *expected;
+        bool without_context;
+    } cases[] = {
+        {NULL, cbm_type_unknown(), false},
+        {"", cbm_type_named(&arena, "fixture.Main."), false},
+        {"int", integer, false},
+        {"int<String>", integer, false},
+        {"int[][]", cbm_type_slice(&arena, cbm_type_slice(&arena, integer)), false},
+        {"Inner", inner, false},
+        {"String", string, false},
+        {"Consumer<String>", cbm_type_template(&arena, "java.util.function.Consumer", &string, 1),
+         false},
+        {"Widget", cbm_type_named(&arena, "fixture.Main.Widget"), false},
+        {"lib.Widget", cbm_type_named(&arena, "lib.Widget"), false},
+        {"java.util.Map<String, java.util.List<Integer>>[]", cbm_type_slice(&arena, map), false},
+        {"Box<\tInner, , String\t, Inner>", cbm_type_template(&arena, "fixture.Main.Box", box_args, 3),
+         false},
+        {"Box< , >[]", cbm_type_slice(&arena, box), false},
+        {"Box<String", box, false},
+        {"Box <String>", cbm_type_template(&arena, "fixture.Main.Box ", &string, 1), false},
+        {"Box<String, String, String, String, String, String, String, String, "
+         "String, String, String, String, String, String, String, Integer, Long>",
+         cbm_type_template(&arena, "fixture.Main.Box", wide_args, 16), false},
+        {"Box<String>.Nested", box_string, false},
+        {"Widget", cbm_type_named(&arena, "Widget"), true},
+    };
+
+    int mismatches = 0;
+    size_t count = sizeof(cases) / sizeof(cases[0]);
+    for (size_t i = 0; i < count; i++) {
+        const char *parent = cases[i].without_context ? NULL : "fixture.Owner.Nested";
+        const char *module = cases[i].without_context ? NULL : "fixture.Main";
+        const CBMTypeRegistry *reg = cases[i].without_context ? NULL : &registry;
+        const CBMType *c = java_parse_signature_text_c(&arena, cases[i].text, parent, module, reg);
+        const CBMType *rust = java_parse_signature_text(&arena, cases[i].text, parent, module, reg);
+        if (!cbm_type_equal(c, rust) || !cbm_type_equal(cases[i].expected, rust)) {
+            printf("\n  Java signature case %zu (%s): C kind %d, Rust kind %d, expected kind %d\n",
+                   i, cases[i].text ? cases[i].text : "(none)", c->kind, rust->kind,
+                   cases[i].expected->kind);
+            mismatches++;
+        }
+    }
+    cbm_arena_destroy(&arena);
+    ASSERT_EQ(0, mismatches);
+    printf("\n  Compared %zu Java signature type cases in C and Rust.\n", count);
+    PASS();
+}
+
 void suite_java_lsp(void) {
     RUN_TEST(jlsp_type_node_regression);
     RUN_TEST(jlsp_member_lookup_regression);
     RUN_TEST(jlsp_type_name_regression);
+    RUN_TEST(jlsp_signature_text_parity);
     /* Strings / java.lang */
     RUN_TEST(jlsp_string_length);
     RUN_TEST(jlsp_string_concat_method);
