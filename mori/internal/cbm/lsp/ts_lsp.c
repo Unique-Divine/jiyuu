@@ -519,6 +519,9 @@ extern const CBMScope *cbm_rust_ts_scope_binding_owner(const CBMScope *scope, co
 extern const CBMType *cbm_rust_ts_type_of_identifier(const TSSymbolContext *ctx, const char *name);
 extern const char *cbm_rust_ts_builtin_wrapper_class(const char *name);
 
+#ifdef CBM_ENABLE_TEST_SEAMS
+static _Thread_local bool g_ts_shadow_usage_legacy;
+
 /* cbm_scope_lookup intentionally collapses an absent binding and an UNKNOWN
  * binding to the same type. Reference resolution needs the stronger question:
  * even an untyped local/parameter shadows an import and must block promotion. */
@@ -526,7 +529,7 @@ static const CBMScope *ts_scope_binding_owner(const CBMScope *scope, const char 
     return cbm_rust_ts_scope_binding_owner(scope, name);
 }
 
-static void ts_block_shadowed_reference_usage(TSLSPContext *ctx, const char *name, TSNode site) {
+static void ts_block_shadowed_reference_usage_c(TSLSPContext *ctx, const char *name, TSNode site) {
     if (!ctx || !ctx->usages || !name || !ctx->enclosing_func_qn || ts_node_is_null(site)) {
         return;
     }
@@ -548,6 +551,39 @@ static void ts_block_shadowed_reference_usage(TSLSPContext *ctx, const char *nam
         }
     }
 }
+#endif
+
+enum { TS_USAGE_POINTER_BYTES = 2 * sizeof(const char *) };
+_Static_assert(sizeof(CBMUsage) == TS_USAGE_POINTER_BYTES + 24 &&
+               offsetof(CBMUsage, site_start_byte) == TS_USAGE_POINTER_BYTES + 4 &&
+               offsetof(CBMUsage, kind) == TS_USAGE_POINTER_BYTES + 12 &&
+               offsetof(CBMUsage, may_be_call_reference) == TS_USAGE_POINTER_BYTES + 20 &&
+               offsetof(CBMUsage, semantic_reference_blocked) == TS_USAGE_POINTER_BYTES + 21 &&
+               offsetof(CBMUsage, semantic_reference_local_shadow) == TS_USAGE_POINTER_BYTES + 22 &&
+               CBM_USAGE_VALUE == 0, "Rust TypeScript usage layout matches C");
+
+extern void cbm_rust_ts_block_shadowed_usage(const CBMScope *, CBMUsage *, int, const char *,
+                                             const char *, TSNode);
+
+static void ts_block_shadowed_reference_usage(TSLSPContext *ctx, const char *name, TSNode site) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (g_ts_shadow_usage_legacy) {
+        ts_block_shadowed_reference_usage_c(ctx, name, site);
+        return;
+    }
+#endif
+    if (ctx && ctx->usages)
+        cbm_rust_ts_block_shadowed_usage(ctx->current_scope, ctx->usages->items, ctx->usages->count,
+                                         name, ctx->enclosing_func_qn, site);
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+void cbm_ts_lsp_test_block_shadow(TSLSPContext *ctx, const char *name, TSNode site, bool legacy) {
+    g_ts_shadow_usage_legacy = legacy;
+    ts_block_shadowed_reference_usage(ctx, name, site);
+    g_ts_shadow_usage_legacy = false;
+}
+#endif
 
 static const CBMType *type_of_identifier(TSLSPContext *ctx, const char *name) {
     if (!ctx)

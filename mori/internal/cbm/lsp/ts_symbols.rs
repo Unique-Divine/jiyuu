@@ -284,6 +284,7 @@ unsafe fn import_export_name(
 
 /// # Safety
 /// Context and names are borrowed from the live resolver for the call.
+// Only an exact current-module QN proves a same-file function value.
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn cbm_rust_ts_exact_same_module_function(
     ctx: &Context,
@@ -554,4 +555,65 @@ unsafe extern "C" fn cbm_rust_ts_rewrite_import_types(
     // SAFETY: The pointer is either null or borrowed for the recursive walk.
     unsafe { ctx.as_ref() }
         .map_or(ty, |ctx| ctx.resolve_type_imports(ty, view_type))
+}
+
+#[repr(C)]
+struct RawUsage {
+    name: *const c_char,
+    caller: *const c_char,
+    lexical_scope_id: u32,
+    start: u32,
+    end: u32,
+    kind: u32,
+    origin: u32,
+    may_be_reference: bool,
+    blocked: bool,
+    local_shadow: bool,
+    member_access: bool,
+}
+
+/// # Safety
+/// C lends an exclusive live usage array, lexical scope chain and syntax node.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_rust_ts_block_shadowed_usage(
+    scope: *const Scope,
+    usages: *mut RawUsage,
+    count: c_int,
+    name: *const c_char,
+    caller: *const c_char,
+    site: RawNode,
+) {
+    if usages.is_null()
+        || count <= 0
+        || name.is_null()
+        || caller.is_null()
+        || site.is_null()
+    {
+        return;
+    }
+    // SAFETY: All pointers borrow the resolver, source tree and exact usage rows.
+    unsafe {
+        let owner = cbm_rust_ts_scope_binding_owner(scope, name);
+        if owner.is_null() {
+            return;
+        }
+        let range = site.range();
+        let name = CStr::from_ptr(name);
+        let caller = CStr::from_ptr(caller);
+        for row in slice::from_raw_parts_mut(usages, count as usize) {
+            if row.kind == 0
+                && row.may_be_reference
+                && !row.name.is_null()
+                && !row.caller.is_null()
+                && CStr::from_ptr(row.name) == name
+                && CStr::from_ptr(row.caller) == caller
+                && row.start as usize == range.start
+                && row.end as usize == range.end
+            {
+                row.blocked = true;
+                row.local_shadow = !(*owner).parent.is_null();
+                return;
+            }
+        }
+    }
 }
