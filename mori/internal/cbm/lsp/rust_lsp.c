@@ -987,16 +987,16 @@ typedef struct {
     bool failed;
 } RustFirstRows;
 
-static void rust_first_rows_init(RustFirstRows *rows) {
+void cbm_rust_refine_first_init(RustFirstRows *rows) {
     memset(rows, 0, sizeof(*rows));
     cbm_arena_init_lazy(&rows->arena, RUST_FIRST_ROWS_BLOCK);
 }
 
-static void rust_first_rows_destroy(RustFirstRows *rows) {
+void cbm_rust_refine_first_destroy(RustFirstRows *rows) {
     cbm_arena_destroy(&rows->arena);
 }
 
-static void rust_first_rows_put(RustFirstRows *rows, const char *key, int row) {
+void cbm_rust_refine_first_put(RustFirstRows *rows, const char *key, int row) {
     if (rows->failed)
         return;
     CBM_LSP_WORK(1);
@@ -1007,7 +1007,7 @@ static void rust_first_rows_put(RustFirstRows *rows, const char *key, int row) {
 }
 
 /* Where a patch loop over `count` functions starts for this key. */
-static int rust_first_rows_start(const RustFirstRows *rows, const char *key, int count) {
+int cbm_rust_refine_first_start(const RustFirstRows *rows, const char *key, int count) {
     CBM_LSP_WORK(1);
     if (rows->failed || !key)
         return 0;
@@ -1016,7 +1016,7 @@ static int rust_first_rows_start(const RustFirstRows *rows, const char *key, int
 }
 
 /* A method's key: receiver and name, joined by a byte no name holds. */
-static const char *rust_method_key(RustFirstRows *rows, const char *receiver, const char *name) {
+const char *cbm_rust_refine_method_key(RustFirstRows *rows, const char *receiver, const char *name) {
     return cbm_arena_sprintf(&rows->arena, "%s\x1f%s", receiver, name);
 }
 
@@ -1120,16 +1120,73 @@ CBMRegisteredType *cbm_rust_local_first_type(CBMTypeRegistry *reg, const CBMIdxM
 
 extern void cbm_rust_register_derive_methods(const RustLocalDefs *file);
 
-static void rust_build_local_registry(CBMArena *arena, CBMTypeRegistry *reg, CBMFileResult *result,
-                                       const char *module_qn, TSNode root, const char *source) {
-    cbm_registry_init(reg, arena);
-    cbm_rust_stdlib_register(reg, arena);
-    CBMIdxMemo type_idx = {0};
-    RustTraitNameIndex trait_names = {0};
-    RustTraitIndexView traits = rust_trait_index_view(&trait_names, reg);
-    RustLocalDefs file = {arena, reg, result, result->defs.count, module_qn, &type_idx, &traits};
-    cbm_rust_register_local_defs(&file);
+typedef struct {
+    CBMArena *arena;
+    CBMTypeRegistry *registry;
+    const CBMFileResult *result;
+    const char *module;
+    const char *source;
+    CBMIdxMemo *types;
+    const RustTraitIndexView *traits;
+    RustFirstRows *first_rows;
+    int relation_count;
+} RustRefine;
 
+typedef struct {
+    const char *receiver;
+    const char *qualified;
+    const char *trait_name;
+} RustRelation;
+
+const CBMType *cbm_rust_refine_parse(const RustRefine *file, const TSNode *node,
+                                     const char *self_type) {
+    RustLSPContext ctx = {
+        .arena = file->arena, .source = file->source, .source_len = (int)strlen(file->source),
+        .registry = file->registry, .module_qn = file->module, .self_type_qn = self_type,
+    };
+    return rust_parse_type_node(&ctx, *node);
+}
+
+void cbm_rust_refine_field_types(CBMRegisteredType *row, const char **names, const CBMType **types) {
+    row->field_names = names;
+    row->field_types = types;
+}
+
+void cbm_rust_refine_interface(CBMRegisteredType *row, const char **names) {
+    row->is_interface = true;
+    if (names) {
+        row->method_names = names;
+    }
+}
+
+int cbm_rust_refine_function_count(const CBMTypeRegistry *registry) {
+    return registry->func_count;
+}
+
+CBMRegisteredFunc *cbm_rust_refine_function_at(CBMTypeRegistry *registry, int index) {
+    return &registry->funcs[index];
+}
+
+CBMRegisteredType *cbm_rust_refine_type_at(CBMTypeRegistry *registry, int index) {
+    return &registry->types[index];
+}
+
+void cbm_rust_refine_returns(CBMArena *arena, CBMRegisteredFunc *row, const CBMType **returns) {
+    row->signature = cbm_type_func_replace_returns(arena, row->signature, returns);
+}
+
+RustRelation cbm_rust_refine_relation(const CBMFileResult *result, int index) {
+    const CBMImplTrait *row = &result->impl_traits.items[index];
+    return (RustRelation){row->struct_name, row->struct_qn, row->trait_name};
+}
+
+extern void cbm_rust_refine_local_fields(const RustRefine *file, const TSNode *root);
+extern void cbm_rust_refine_local_methods(const RustRefine *file, const TSNode *root);
+extern void cbm_rust_refine_local_relations(const RustRefine *file);
+
+static void rust_refine_local_fields_c(CBMArena *arena, CBMTypeRegistry *reg,
+                                       const char *module_qn, TSNode root, const char *source,
+                                       const CBMIdxMemo *type_idx) {
     /* Phase B: walk the AST to extract struct fields + record `impl Trait
      * for Type` linkage as embedded types. */
     if (!ts_node_is_null(root)) {
@@ -1181,7 +1238,7 @@ static void rust_build_local_registry(CBMArena *arena, CBMTypeRegistry *reg, CBM
                     if (fld_count > 0) {
                         /* The type's first registration (type_idx); the loop starts there. */
                         CBM_LSP_WORK(1);
-                        int first = cbm_idxmemo_get(&type_idx, type_qn);
+                        int first = cbm_idxmemo_get(type_idx, type_qn);
                         for (int ti = first >= 0 ? first : reg->type_count; ti < reg->type_count;
                              ti++) {
                             if (reg->types[ti].qualified_name &&
@@ -1218,7 +1275,7 @@ static void rust_build_local_registry(CBMArena *arena, CBMTypeRegistry *reg, CBM
                 /* Mark as interface and collect method names: the trait's first
                  * registration (type_idx); the loop starts there. */
                 CBM_LSP_WORK(1);
-                int first = cbm_idxmemo_get(&type_idx, trait_qn);
+                int first = cbm_idxmemo_get(type_idx, trait_qn);
                 for (int ti = first >= 0 ? first : reg->type_count; ti < reg->type_count; ti++) {
                     if (!reg->types[ti].qualified_name)
                         continue;
@@ -1273,10 +1330,10 @@ static void rust_build_local_registry(CBMArena *arena, CBMTypeRegistry *reg, CBM
 
         /* The first free function of each QN; the patch loop starts there. */
         RustFirstRows free_rows;
-        rust_first_rows_init(&free_rows);
+        cbm_rust_refine_first_init(&free_rows);
         for (int k = 0; k < reg->func_count; k++) {
             if (reg->funcs[k].qualified_name && !reg->funcs[k].receiver_type)
-                rust_first_rows_put(&free_rows, reg->funcs[k].qualified_name, k);
+                cbm_rust_refine_first_put(&free_rows, reg->funcs[k].qualified_name, k);
         }
         uint32_t rnc = ts_node_child_count(root);
         for (uint32_t i = 0; i < rnc; i++) {
@@ -1292,7 +1349,7 @@ static void rust_build_local_registry(CBMArena *arena, CBMTypeRegistry *reg, CBM
                 continue;
             const CBMType *ret = rust_parse_type_node(&tmp, rtn);
             const char *fn_qn = cbm_arena_sprintf(arena, "%s.%s", module_qn, fname);
-            for (int k = rust_first_rows_start(&free_rows, fn_qn, reg->func_count);
+            for (int k = cbm_rust_refine_first_start(&free_rows, fn_qn, reg->func_count);
                  k < reg->func_count; k++) {
                 CBMRegisteredFunc *rf = &reg->funcs[k];
                 if (!rf->qualified_name)
@@ -1309,10 +1366,13 @@ static void rust_build_local_registry(CBMArena *arena, CBMTypeRegistry *reg, CBM
                 break;
             }
         }
-        rust_first_rows_destroy(&free_rows);
+        cbm_rust_refine_first_destroy(&free_rows);
     }
 
-    cbm_rust_register_derive_methods(&file);
+}
+
+static void rust_refine_local_methods_c(CBMArena *arena, CBMTypeRegistry *reg,
+                                        const char *module_qn, TSNode root, const char *source) {
 
     /* Phase B2: walk impl bodies to harvest each method's return type
      * from the AST. The unified `extract_defs` extractor does not fill
@@ -1322,12 +1382,12 @@ static void rust_build_local_registry(CBMArena *arena, CBMTypeRegistry *reg, CBM
     if (!ts_node_is_null(root)) {
         /* The first function of each receiver and name; the patch loop starts there. */
         RustFirstRows method_rows;
-        rust_first_rows_init(&method_rows);
+        cbm_rust_refine_first_init(&method_rows);
         for (int k = 0; k < reg->func_count; k++) {
             const CBMRegisteredFunc *rf = &reg->funcs[k];
             if (rf->receiver_type && rf->short_name)
-                rust_first_rows_put(
-                    &method_rows, rust_method_key(&method_rows, rf->receiver_type, rf->short_name),
+                cbm_rust_refine_first_put(
+                    &method_rows, cbm_rust_refine_method_key(&method_rows, rf->receiver_type, rf->short_name),
                     k);
         }
         uint32_t rnc = ts_node_child_count(root);
@@ -1375,8 +1435,8 @@ static void rust_build_local_registry(CBMArena *arena, CBMTypeRegistry *reg, CBM
                     ret = cbm_type_named(arena, type_qn);
                 }
                 /* Patch the registered function's signature. */
-                const char *key = type_qn ? rust_method_key(&method_rows, type_qn, mname) : NULL;
-                for (int k = rust_first_rows_start(&method_rows, key, reg->func_count);
+                const char *key = type_qn ? cbm_rust_refine_method_key(&method_rows, type_qn, mname) : NULL;
+                for (int k = cbm_rust_refine_first_start(&method_rows, key, reg->func_count);
                      k < reg->func_count; k++) {
                     CBMRegisteredFunc *rf = &reg->funcs[k];
                     if (!rf->receiver_type || !rf->short_name)
@@ -1394,9 +1454,14 @@ static void rust_build_local_registry(CBMArena *arena, CBMTypeRegistry *reg, CBM
                 }
             }
         }
-        rust_first_rows_destroy(&method_rows);
+        cbm_rust_refine_first_destroy(&method_rows);
     }
 
+}
+
+static void rust_refine_local_relations_c(CBMArena *arena, CBMTypeRegistry *reg,
+                                          const CBMFileResult *result, const char *module_qn,
+                                          CBMIdxMemo *type_idx, RustTraitNameIndex *trait_names) {
     /* Phase C: encode `impl Trait for Type` as `embedded_types` on the
      * receiver type so trait dispatch can find them. */
     for (int i = 0; i < result->impl_traits.count; i++) {
@@ -1407,13 +1472,13 @@ static void rust_build_local_registry(CBMArena *arena, CBMTypeRegistry *reg, CBM
                                   ? it->struct_qn
                                   : cbm_arena_sprintf(arena, "%s.%s", module_qn, it->struct_name);
         const char *trait_qn =
-            rust_canonical_impl_trait(arena, reg, &trait_names, it->trait_name, module_qn);
+            rust_canonical_impl_trait(arena, reg, trait_names, it->trait_name, module_qn);
         if (!trait_qn) {
             continue;
         }
 
         CBMRegisteredType *rt = NULL;
-        int32_t type_index = cbm_idxmemo_get(&type_idx, recv_qn);
+        int32_t type_index = cbm_idxmemo_get(type_idx, recv_qn);
         if (type_index >= 0) {
             rt = &reg->types[type_index];
         }
@@ -1425,16 +1490,52 @@ static void rust_build_local_registry(CBMArena *arena, CBMTypeRegistry *reg, CBM
             auto_t.short_name = dot ? dot + 1 : recv_qn;
             cbm_registry_add_type(reg, auto_t);
             rt = &reg->types[reg->type_count - 1];
-            cbm_idxmemo_put_if_absent(&type_idx, arena, auto_t.qualified_name, reg->type_count - 1);
+            cbm_idxmemo_put_if_absent(type_idx, arena, auto_t.qualified_name, reg->type_count - 1);
         }
         rust_registered_type_add_embedded(arena, rt, trait_qn);
+    }
+}
+
+static void rust_build_local_registry(CBMArena *arena, CBMTypeRegistry *reg, CBMFileResult *result,
+                                       const char *module_qn, TSNode root, const char *source,
+                                       bool use_c_refine) {
+    cbm_registry_init(reg, arena);
+    cbm_rust_stdlib_register(reg, arena);
+    CBMIdxMemo type_idx = {0};
+    RustTraitNameIndex trait_names = {0};
+    RustTraitIndexView traits = rust_trait_index_view(&trait_names, reg);
+    RustLocalDefs file = {arena, reg, result, result->defs.count, module_qn, &type_idx, &traits};
+    cbm_rust_register_local_defs(&file);
+
+    RustFirstRows first_rows;
+    RustRefine refine = {
+        arena, reg, result, module_qn, source, &type_idx, &traits, &first_rows,
+        result->impl_traits.count,
+    };
+    if (use_c_refine)
+        rust_refine_local_fields_c(arena, reg, module_qn, root, source, &type_idx);
+    else
+        cbm_rust_refine_local_fields(&refine, &root);
+    cbm_rust_register_derive_methods(&file);
+    if (use_c_refine) {
+        rust_refine_local_methods_c(arena, reg, module_qn, root, source);
+        rust_refine_local_relations_c(arena, reg, result, module_qn, &type_idx, &trait_names);
+    } else {
+        cbm_rust_refine_local_methods(&refine, &root);
+        cbm_rust_refine_local_relations(&refine);
     }
 }
 
 void cbm_rust_build_local_registry(CBMArena *arena, CBMTypeRegistry *registry,
                                   CBMFileResult *result, const char *module, TSNode root,
                                   const char *source) {
-    rust_build_local_registry(arena, registry, result, module, root, source);
+    rust_build_local_registry(arena, registry, result, module, root, source, false);
+}
+
+void cbm_rust_build_local_registry_refine_c(CBMArena *arena, CBMTypeRegistry *registry,
+                                           CBMFileResult *result, const char *module, TSNode root,
+                                           const char *source) {
+    rust_build_local_registry(arena, registry, result, module, root, source, true);
 }
 
 void cbm_run_rust_lsp_with_manifest(CBMArena *arena, CBMFileResult *result, const char *source,

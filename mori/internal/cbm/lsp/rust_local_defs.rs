@@ -62,12 +62,14 @@ pub(super) struct Routine {
 }
 
 unsafe extern "C" {
-    fn cbm_rust_local_type_count(registry: *const TypeRegistry) -> c_int;
+    pub(super) fn cbm_rust_local_type_count(
+        registry: *const TypeRegistry,
+    ) -> c_int;
     pub(super) fn cbm_rust_local_def(
         result: *const c_void,
         index: c_int,
     ) -> Definition;
-    fn cbm_rust_local_add_type(
+    pub(super) fn cbm_rust_local_add_type(
         registry: *mut TypeRegistry,
         qualified: Name,
         short: Name,

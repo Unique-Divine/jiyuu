@@ -67,7 +67,7 @@ unsafe fn returns(ty: Type) -> Option<Type> {
 
 /// # Safety
 /// The type is borrowed from the current context or registry.
-unsafe fn is_self(ty: Type) -> bool {
+pub(super) unsafe fn is_self(ty: Type) -> bool {
     // SAFETY: The type view lends the initialized name of a named type.
     unsafe {
         let view = cbm_rust_type_view(ty);

@@ -95,7 +95,7 @@ fn names(decorator: &[u8]) -> impl Iterator<Item = &[u8]> {
 }
 
 unsafe extern "C" {
-    fn cbm_rust_local_first_type(
+    pub(super) fn cbm_rust_local_first_type(
         registry: *mut TypeRegistry,
         index: *const c_void,
         name: Name,

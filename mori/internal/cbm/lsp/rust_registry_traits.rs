@@ -205,7 +205,7 @@ pub(super) unsafe extern "C" fn cbm_rust_canonical_impl_trait(
 /// # Safety
 /// The row may be updated in place and its names remain live in the arena.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_registered_type_add_embedded(
+pub(super) unsafe extern "C" fn cbm_rust_registered_type_add_embedded(
     arena: *mut Arena,
     row: *mut RegisteredType,
     name: Name,
