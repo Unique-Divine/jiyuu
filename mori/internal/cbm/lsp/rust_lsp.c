@@ -943,13 +943,6 @@ RustBoundsView cbm_rust_bounds_view(RustLSPContext *ctx) {
  * 11. Per-file entry: build registry + run
  * ════════════════════════════════════════════════════════════════════ */
 
-extern void cbm_rust_collect_uses(RustLSPContext *ctx, CBMArena *arena, const char *source,
-                                int source_len, const TSNode *root);
-
-static void rust_collect_uses(RustLSPContext *ctx, TSNode root) {
-    cbm_rust_collect_uses(ctx, ctx->arena, ctx->source, ctx->source_len, &root);
-}
-
 /* The first function row of each key, for a pass that patches registered
  * functions while the function list does not change: the pass starts its old
  * loop at that row instead of the top. A row the memo cannot take (no memory)
@@ -1263,38 +1256,6 @@ void cbm_run_rust_lsp_with_manifest(CBMArena *arena, CBMFileResult *result, cons
     cbm_rust_run_local(&run, &root);
 }
 
-void cbm_run_rust_lsp_with_manifest_c(CBMArena *arena, CBMFileResult *result, const char *source,
-                                    int source_len, TSNode root,
-                                    const struct CBMCargoManifest *manifest) {
-    if (!arena || !result || !source)
-        return;
-    const char *module_qn = result->module_qn ? result->module_qn : "rust";
-
-    CBMTypeRegistry reg;
-    cbm_rust_build_local_registry(arena, &reg, result, module_qn, root, source);
-    /* Finalize after all per-file adds so lookups during the walk
-     * use the hash buckets. */
-    cbm_registry_finalize(&reg);
-
-    RustLSPContext ctx;
-    rust_lsp_init(&ctx, arena, source, source_len, &reg, module_qn, &result->resolved_calls);
-    ctx.cargo_manifest = manifest;
-    /* Let the resolver inject synthetic syntactic calls for operator/macro
-     * desugaring so those recovered calls reach the CALLS-edge pipeline. */
-    ctx.syn_calls = &result->calls;
-
-    rust_collect_uses(&ctx, root);
-    /* Bridge any extracted CBMImports the unified extractor saw. */
-    for (int i = 0; i < result->imports.count; i++) {
-        CBMImport *imp = &result->imports.items[i];
-        if (imp->local_name && imp->module_path) {
-            rust_lsp_add_use(&ctx, imp->local_name, imp->module_path);
-        }
-    }
-
-    rust_lsp_process_file(&ctx, root);
-}
-
 void cbm_run_rust_lsp(CBMArena *arena, CBMFileResult *result, const char *source, int source_len,
                       TSNode root) {
     cbm_run_rust_lsp_with_manifest(arena, result, source, source_len, root, NULL);
@@ -1369,35 +1330,6 @@ void cbm_rust_cross_populate(CBMTypeRegistry *registry, CBMArena *arena,
     cbm_rust_populate_cross_defs(&view, defs, count);
 }
 
-/* Resolve one Rust file against an ALREADY-built (per-file or shared) registry. */
-static void rust_resolve_against_registry(CBMArena *arena, const char *source, int source_len,
-                                          const char *module_qn, const CBMTypeRegistry *reg,
-                                          const char **import_names, const char **import_qns,
-                                          int import_count, TSNode root,
-                                          const struct CBMCargoManifest *manifest,
-                                          CBMResolvedCallArray *out,
-                                          CBMCallArray *synthetic_calls) {
-    RustLSPContext ctx;
-    rust_lsp_init(&ctx, arena, source, source_len, reg, module_qn, out);
-    ctx.cargo_manifest = manifest;
-    ctx.syn_calls = synthetic_calls;
-    rust_collect_uses(&ctx, root);
-    for (int i = 0; i < import_count; i++) {
-        if (import_names[i] && import_qns[i]) {
-            rust_lsp_add_use(&ctx, import_names[i], import_qns[i]);
-        }
-    }
-    rust_lsp_process_file(&ctx, root);
-}
-
-/* Tier-2: build the Rust cross registry ONCE from all project defs, sealed
- * read-only, and shared across every Rust file's resolve (mirrors C/py/cs/ts).
- * Converts the pipeline's CBMLSPDef into CBMRustLSPDef inline (same field copy as
- * pass_lsp_cross.c's pxc_lspdefs_to_rust, including proven trait provenance).
- * module_qn=NULL is byte-identical because all_defs always carry def_module_qn.
- * all_defs is mixed-language: only Rust defs are registered, exactly like the
- * per-file conversion, so a Perl `new` or a C function can never become the
- * target of a Rust call (the Go builder filters the same way). */
 CBMTypeRegistry *cbm_rust_build_cross_registry(CBMArena *arena, CBMLSPDef *defs, int count) {
     return cbm_rust_build_shared_registry(arena, defs, count);
 }
@@ -1463,81 +1395,6 @@ void cbm_run_rust_lsp_cross_with_manifest(
         .cached_tree = cached,
     };
     cbm_rust_run_cross(&run);
-}
-
-void cbm_run_rust_lsp_cross_with_registry_c(CBMArena *arena, const char *source, int source_len,
-                                          const char *module_qn, const CBMTypeRegistry *reg,
-                                          const char **import_names, const char **import_qns,
-                                          int import_count, TSTree *cached_tree,
-                                          const struct CBMCargoManifest *manifest,
-                                          CBMResolvedCallArray *out,
-                                          CBMCallArray *synthetic_calls) {
-    if (!source || source_len <= 0 || !out || !reg)
-        return;
-    TSParser *parser = NULL;
-    TSTree *tree = cached_tree;
-    bool owns_tree = false;
-    if (!tree) {
-        parser = ts_parser_new();
-        if (!parser)
-            return;
-        ts_parser_set_language(parser, tree_sitter_rust());
-        tree = cbm_parse_source(parser, source, (uint32_t)source_len, (TSParseOptions){0});
-        owns_tree = true;
-        if (!tree) {
-            ts_parser_delete(parser);
-            return;
-        }
-    }
-    TSNode root = ts_tree_root_node(tree);
-    rust_resolve_against_registry(arena, source, source_len, module_qn, reg, import_names,
-                                  import_qns, import_count, root, manifest, out, synthetic_calls);
-    if (owns_tree) {
-        ts_tree_delete(tree);
-        if (parser)
-            ts_parser_delete(parser);
-    }
-}
-
-void cbm_run_rust_lsp_cross_with_manifest_c(CBMArena *arena, const char *source, int source_len,
-                                          const char *module_qn, CBMRustLSPDef *defs, int def_count,
-                                          const char **import_names, const char **import_qns,
-                                          int import_count, TSTree *cached_tree,
-                                          const struct CBMCargoManifest *manifest,
-                                          CBMResolvedCallArray *out,
-                                          CBMCallArray *synthetic_calls) {
-    if (!source || source_len <= 0 || !out)
-        return;
-
-    TSParser *parser = NULL;
-    TSTree *tree = cached_tree;
-    bool owns_tree = false;
-    if (!tree) {
-        parser = ts_parser_new();
-        if (!parser)
-            return;
-        ts_parser_set_language(parser, tree_sitter_rust());
-        tree = cbm_parse_source(parser, source, (uint32_t)source_len, (TSParseOptions){0});
-        owns_tree = true;
-        if (!tree) {
-            ts_parser_delete(parser);
-            return;
-        }
-    }
-    TSNode root = ts_tree_root_node(tree);
-
-    /* Build registry from cross-file defs + stdlib (per-file). */
-    CBMTypeRegistry reg;
-    cbm_rust_cross_populate(&reg, arena, defs, def_count, module_qn);
-
-    rust_resolve_against_registry(arena, source, source_len, module_qn, &reg, import_names,
-                                  import_qns, import_count, root, manifest, out, synthetic_calls);
-
-    if (owns_tree) {
-        ts_tree_delete(tree);
-        if (parser)
-            ts_parser_delete(parser);
-    }
 }
 
 /* Manifest-free entry point. Preserves the pre-existing signature used by

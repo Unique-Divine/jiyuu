@@ -9491,20 +9491,7 @@ TEST(rustlsp_shared_registry_regression) {
     PASS();
 }
 
-extern void cbm_run_rust_lsp_with_manifest_c(CBMArena *arena, CBMFileResult *result,
-                                              const char *source, int length, TSNode root,
-                                              const CBMCargoManifest *manifest);
-extern void cbm_run_rust_lsp_cross_with_manifest_c(
-    CBMArena *arena, const char *source, int length, const char *module, CBMRustLSPDef *defs,
-    int count, const char **names, const char **paths, int imports, TSTree *cached,
-    const CBMCargoManifest *manifest, CBMResolvedCallArray *out, CBMCallArray *synthetic);
-extern void cbm_run_rust_lsp_cross_with_registry_c(
-    CBMArena *arena, const char *source, int length, const char *module,
-    const CBMTypeRegistry *registry, const char **names, const char **paths, int imports,
-    TSTree *cached, const CBMCargoManifest *manifest, CBMResolvedCallArray *out,
-    CBMCallArray *synthetic);
-
-TEST(rustlsp_entry_points_parity) {
+TEST(rustlsp_entry_points_regression) {
     const char *sources[] = {
         "",
         "fn local() {} fn run() { local(); local(); }",
@@ -9541,67 +9528,47 @@ TEST(rustlsp_entry_points_parity) {
         ASSERT_NOT_NULL(extraction);
 
         for (size_t mode = 0; mode < 5; mode++) {
-            CBMArena a, b;
+            CBMArena a;
             cbm_arena_init(&a);
-            cbm_arena_init(&b);
-            CBMResolvedCallArray rust_rows = {0}, legacy_rows = {0};
-            CBMCallArray rust_synthetic = {0}, legacy_synthetic = {0};
+            CBMResolvedCallArray rust_rows = {0};
+            CBMCallArray rust_synthetic = {0};
             if (mode == 0) {
                 CBMFileResult rust = {
                     .defs = extraction->defs, .imports = extraction->imports,
                     .impl_traits = extraction->impl_traits, .module_qn = extraction->module_qn,
                 };
-                CBMFileResult legacy = rust;
                 cbm_run_rust_lsp_with_manifest(&a, &rust, source, length, root, NULL);
-                cbm_run_rust_lsp_with_manifest_c(&b, &legacy, source, length, root, NULL);
                 rust_rows = rust.resolved_calls;
-                legacy_rows = legacy.resolved_calls;
                 rust_synthetic = rust.calls;
-                legacy_synthetic = legacy.calls;
             } else if (mode < 3) {
                 TSTree *cached = mode == 2 ? tree : NULL;
                 cbm_run_rust_lsp_cross_with_manifest(
                     &a, source, length, "demo.main", definitions, 1, names, paths, 2, cached,
                     NULL, &rust_rows, &rust_synthetic);
-                cbm_run_rust_lsp_cross_with_manifest_c(
-                    &b, source, length, "demo.main", definitions, 1, names, paths, 2, cached,
-                    NULL, &legacy_rows, &legacy_synthetic);
             } else {
                 TSTree *cached = mode == 4 ? tree : NULL;
                 cbm_run_rust_lsp_cross_with_registry(
                     &a, source, length, "demo.main", registry, names, paths, 2, cached,
                     NULL, &rust_rows, &rust_synthetic);
-                cbm_run_rust_lsp_cross_with_registry_c(
-                    &b, source, length, "demo.main", registry, names, paths, 2, cached,
-                    NULL, &legacy_rows, &legacy_synthetic);
             }
-            if (rust_rows.count != legacy_rows.count || rust_synthetic.count != legacy_synthetic.count) {
-                printf("\n  Rust entry point mode %zu differs for %s\n", mode, source);
-            }
-            ASSERT_EQ(legacy_rows.count, rust_rows.count);
-            ASSERT_EQ(legacy_synthetic.count, rust_synthetic.count);
+            int targets = 0;
             for (int j = 0; j < rust_rows.count; j++) {
-                const CBMResolvedCall *actual = &rust_rows.items[j], *expected = &legacy_rows.items[j];
-                ASSERT_STR_EQ(expected->caller_qn, actual->caller_qn);
-                ASSERT_STR_EQ(expected->callee_qn, actual->callee_qn);
-                ASSERT_STR_EQ(expected->strategy, actual->strategy);
-                ASSERT_STR_EQ(expected->reason, actual->reason);
-                ASSERT_EQ(expected->kind, actual->kind);
-                ASSERT_EQ(expected->site_start_byte, actual->site_start_byte);
-                ASSERT_EQ(expected->site_end_byte, actual->site_end_byte);
-                ASSERT_EQ(expected->source_origin, actual->source_origin);
-                ASSERT_STR_EQ(expected->callee_sig, actual->callee_sig);
-                ASSERT_TRUE(expected->confidence == actual->confidence);
+                const CBMResolvedCall *row = &rust_rows.items[j];
+                ASSERT_NOT_NULL(row->caller_qn);
+                if (row->callee_qn && row->confidence > 0 &&
+                    strcmp(row->callee_qn, "external.fetch") == 0) {
+                    targets++;
+                }
+            }
+            if (i == 0) {
+                ASSERT_EQ(0, rust_rows.count);
+            } else if (mode > 0 && i == 2) {
+                ASSERT_EQ(2, targets);
             }
             for (int j = 0; j < rust_synthetic.count; j++) {
-                const CBMCall *actual = &rust_synthetic.items[j], *expected = &legacy_synthetic.items[j];
-                ASSERT_STR_EQ(expected->callee_name, actual->callee_name);
-                ASSERT_STR_EQ(expected->enclosing_func_qn, actual->enclosing_func_qn);
-                ASSERT_EQ(expected->site_start_byte, actual->site_start_byte);
-                ASSERT_EQ(expected->site_end_byte, actual->site_end_byte);
-                ASSERT_EQ(expected->requires_lsp_resolution, actual->requires_lsp_resolution);
+                const CBMCall *call = &rust_synthetic.items[j];
+                ASSERT_TRUE(call->site_end_byte > call->site_start_byte);
             }
-            cbm_arena_destroy(&b);
             cbm_arena_destroy(&a);
             comparisons++;
         }
@@ -9611,12 +9578,12 @@ TEST(rustlsp_entry_points_parity) {
     }
     cbm_arena_destroy(&shared_arena);
     ts_parser_delete(parser);
-    printf("\n  Verified %zu Rust resolver entry-point parity cases.\n", comparisons);
+    printf("\n  Verified %zu Rust resolver entry-point regression cases.\n", comparisons);
     PASS();
 }
 
 void suite_rust_lsp(void) {
-    RUN_TEST(rustlsp_entry_points_parity);
+    RUN_TEST(rustlsp_entry_points_regression);
     RUN_TEST(rustlsp_shared_registry_regression);
     RUN_TEST(rustlsp_local_refinement_regression);
     RUN_TEST(rustlsp_derive_registry_regression);
