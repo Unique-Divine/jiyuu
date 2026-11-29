@@ -721,15 +721,3 @@ impl Lookup {
         }
     }
 }
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_cs_doclink_resolve_form(
-    lookup: *const Lookup,
-    context: *const Context,
-    reference: *const Reference,
-    out: *mut Resolution,
-) {
-    // SAFETY: These pointers come from the C resolver and live through lookup.
-    let result = unsafe { (&*lookup).resolve(&*context, &*reference) };
-    unsafe { ffi_output::write(out, result) };
-}

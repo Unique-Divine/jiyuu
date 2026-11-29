@@ -2039,7 +2039,7 @@ TEST(doclinks_cs_member_views) {
     PASS();
 }
 
-TEST(doclinks_cs_link_dispatch_parity) {
+TEST(doclinks_cs_link_dispatch) {
     const char *path = "Scope.cs";
     CBMFileResult *source = dm_extract(
         "namespace Library {\n"
@@ -2087,17 +2087,7 @@ TEST(doclinks_cs_link_dispatch_parity) {
                                  .def_line = 4,
                                  .flags = cases[i].file_doc ? CBM_DOCLINK_FLAG_FILE : 0};
         cbm_doclink_outcome_t out = {.target_first = 5, .target_last = 9};
-        cbm_doclink_outcome_t c = out;
         resolver->resolve(index, NULL, cases[i].file, &link, graph, &out);
-        cbm_doclink_cs_test_use_c_link_dispatch(true);
-        resolver->resolve(index, NULL, cases[i].file, &link, graph, &c);
-        cbm_doclink_cs_test_use_c_link_dispatch(false);
-        ASSERT_EQ(out.kind, c.kind);
-        ASSERT_EQ(out.reason, c.reason);
-        ASSERT_EQ(out.exact, c.exact);
-        ASSERT_EQ(out.target_first, c.target_first);
-        ASSERT_EQ(out.target_last, c.target_last);
-        ASSERT_TRUE(out.target == c.target);
         ASSERT_EQ(out.kind, cases[i].kind);
         ASSERT_EQ(out.reason, cases[i].reason);
         ASSERT_EQ(out.target_first, 5);
@@ -2171,5 +2161,5 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_cs_unit_memo);
     RUN_TEST(doclinks_cs_inherited);
     RUN_TEST(doclinks_cs_member_views);
-    RUN_TEST(doclinks_cs_link_dispatch_parity);
+    RUN_TEST(doclinks_cs_link_dispatch);
 }

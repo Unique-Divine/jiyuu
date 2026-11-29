@@ -1,9 +1,7 @@
 //! Resolve one C# documentation link against the published index.
 
 use super::super::scope::Tables;
-use super::super::{
-    Reference, mori_cs_doclink_parse_cref, mori_cs_doclink_unparsed_keyword,
-};
+use super::super::{Reference, parse_reference, unparsed_keyword};
 use super::{
     Context, EXTERNAL, GRAPH_GAP, LOCAL, Lookup, MISSING, UNPARSEABLE, borrowed,
 };
@@ -94,16 +92,12 @@ impl Binding {
         link: &Link,
     ) -> Self {
         let mut reference = MaybeUninit::uninit();
-        if !unsafe {
-            mori_cs_doclink_parse_cref(link.raw, reference.as_mut_ptr())
-        } {
-            return Self::unresolved(
-                if unsafe { mori_cs_doclink_unparsed_keyword(link.raw) } {
-                    EXTERNAL
-                } else {
-                    UNPARSEABLE
-                },
-            );
+        if !unsafe { parse_reference(link.raw, reference.as_mut_ptr()) } {
+            return Self::unresolved(if unsafe { unparsed_keyword(link.raw) } {
+                EXTERNAL
+            } else {
+                UNPARSEABLE
+            });
         }
         // SAFETY: The parser initialized the full reference and borrows the input.
         let reference = unsafe { reference.assume_init() };

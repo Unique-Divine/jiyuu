@@ -1,7 +1,6 @@
 //! Find the C# declaration that supplies the cref's local scope.
 
 use super::{NONE, Tables};
-use crate::ffi_output;
 use std::{ffi::c_int, slice};
 
 #[repr(C)]
@@ -112,19 +111,4 @@ impl Tables {
         }
         Some(location)
     }
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_cs_doclink_source_location(
-    tables: *const Tables,
-    line: u32,
-    file_doc: bool,
-    out: *mut Location,
-) -> bool {
-    // SAFETY: C supplies the published tables for this lookup and writable output.
-    let Some(location) = (unsafe { &*tables }).location(line, file_doc) else {
-        return false;
-    };
-    unsafe { ffi_output::write(out, location) };
-    true
 }

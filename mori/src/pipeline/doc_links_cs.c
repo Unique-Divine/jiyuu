@@ -1616,9 +1616,6 @@ typedef struct {
 
 /* The Rust parser borrows type argument spans from the input for the
  * duration of the using, base, or cref lookup. */
-extern bool mori_cs_doclink_parse_cref(const char *text, cs_ref_t *ref);
-extern bool mori_cs_doclink_unparsed_keyword(const char *text);
-
 /* ── Results ─────────────────────────────────────────────────────── */
 
 /* The one assembly that has only stubs of the type and takes the shared
@@ -2372,9 +2369,6 @@ _Static_assert(CS_NONE == -1 && CS_UNRES == 1 && CS_LOCAL == 2 &&
                    CBM_DOCLINK_REASON_GRAPH_GAP == 5 && CBM_DOCLINK_REASON_UNPARSEABLE == 6,
                "C# reference result ABI");
 
-extern void mori_cs_doclink_resolve_form(const cs_dispatch_t *lookup, const cs_ctx_t *ctx,
-                                         const cs_ref_t *ref, cs_res_t *out);
-
 static const cs_dispatch_t lookup_api = {
     .add_types = add_types,
     .namespace_in_view = ns_in_view,
@@ -2472,27 +2466,7 @@ static bool inherited_result(const cs_ctx_t *c, int ent, const cs_seg_t *seg, co
     return mori_cs_doclink_inherited_member(&lookup_api, c, &index, &input, cs_work, res);
 }
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static cs_res_t resolve_ref(const cs_ctx_t *c, const cs_ref_t *r) {
-    cs_res_t out;
-    mori_cs_doclink_resolve_form(&lookup_api, c, r, &out);
-    return out;
-}
-#endif
-
 /* ── Context ─────────────────────────────────────────────────────── */
-
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-typedef struct {
-    int region;
-    int type;
-    int member;
-    bool checked_member;
-} cs_source_location_t;
-
-extern bool mori_cs_doclink_source_location(const cs_scope_tables_t *tables, uint32_t line,
-                                           bool file_doc, cs_source_location_t *out);
-#endif
 
 /* A scope of file `file`: the namespace declaration `region`, the type
  * `type` and the ones around it. */
@@ -2523,14 +2497,6 @@ static cs_scope_tables_t reference_tables(const cs_file_t *f) {
         .members_by_start = f->members_by_start,
     };
 }
-
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static bool source_location(const cs_file_t *f, uint32_t line, bool file_doc,
-                            cs_source_location_t *out) {
-    const cs_scope_tables_t tables = reference_tables(f);
-    return mori_cs_doclink_source_location(&tables, line, file_doc, out);
-}
-#endif
 
 /* ── Usings and base lists ───────────────────────────────────────── */
 
@@ -3100,20 +3066,6 @@ static void *cs_build(const cbm_doclink_build_in_t *in) {
     return ix;
 }
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-/* True when the reference names a type some file declares at a place no
- * scope could be established for: it could be that declaration. */
-static bool names_quarantined(const cs_index_t *ix, const cs_file_t *f, const cs_ref_t *r) {
-    for (int i = 0; i < r->nsegs; i++) {
-        if (cbm_ht_get(ix->quarantine, r->segs[i].name) ||
-            (f->is_test && cbm_ht_get(ix->quarantine_test, r->segs[i].name))) {
-            return true;
-        }
-    }
-    return false;
-}
-#endif
-
 /* The working state of one file's references: the memo of their lookups. */
 static void *cs_file_begin(const void *index, int run_file) {
     (void)index;
@@ -3132,76 +3084,6 @@ static void cs_file_end(void *state) {
         cbm_free(CBM_MEM_CLASS_OTHER, m);
     }
 }
-
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static atomic_bool cs_test_use_c_link_dispatch;
-
-void cbm_doclink_cs_test_use_c_link_dispatch(bool on) {
-    atomic_store(&cs_test_use_c_link_dispatch, on);
-}
-
-static void cs_resolve_c(const void *index, void *state, int run_file, const CBMDocLink *link,
-                       const cbm_gbuf_t *graph, cbm_doclink_outcome_t *out) {
-    const cs_index_t *ix = (const cs_index_t *)index;
-    (void)graph; /* every node was looked up when the index was built */
-    out->kind = CBM_DOCLINK_UNRESOLVED;
-    out->reason = CBM_DOCLINK_REASON_MISSING;
-    out->target = NULL;
-    out->exact = false;
-    if (!ix || run_file < 0 || run_file >= ix->run_count || ix->run_to_file[run_file] < 0) {
-        return;
-    }
-    cs_ref_t r;
-    if (!mori_cs_doclink_parse_cref(link->raw, &r)) {
-        out->reason = mori_cs_doclink_unparsed_keyword(link->raw)
-                          ? CBM_DOCLINK_REASON_EXTERNAL
-                          : CBM_DOCLINK_REASON_UNPARSEABLE;
-        return;
-    }
-    /* What could not be placed is not resolved around: a definition in the
-     * part of its file where the braces stop pairing has no known scope, and
-     * a name some file declares without a known namespace could be that
-     * declaration. Both are declared-but-unplaced, i.e. graph gaps. */
-    int file = ix->run_to_file[run_file];
-    const cs_file_t *f = &ix->files[file];
-    if (f->rejected) {
-        /* its scope was refused: nothing is known around the reference */
-        out->reason = CBM_DOCLINK_REASON_GRAPH_GAP;
-        atomic_fetch_add_explicit(&ix->stats->rejected, 1, memory_order_relaxed);
-        return;
-    }
-    bool file_doc = (link->flags & CBM_DOCLINK_FLAG_FILE) != 0;
-    cs_source_location_t location;
-    if (!source_location(f, link->def_line, file_doc, &location) ||
-        names_quarantined(ix, f, &r)) {
-        out->reason = CBM_DOCLINK_REASON_GRAPH_GAP;
-        return;
-    }
-    if (location.checked_member) {
-        cs_work(SKIP_ONE);
-    }
-    cs_ctx_t c;
-    ctx_at(&c, ix, file, location.region, location.type);
-    c.member = location.member;
-    c.glob = r.glob;
-    c.memo = (cs_memo_t *)state;
-    cs_res_t res = resolve_ref(&c, &r);
-    if (res.st == CS_LOCAL) {
-        out->kind = CBM_DOCLINK_LOCAL;
-    } else if (res.st == CS_OK && res.node) {
-        out->kind = CBM_DOCLINK_EDGE;
-        out->target = res.node;
-        out->exact = res.exact;
-    } else if (r.keyword && res.reason == CBM_DOCLINK_REASON_MISSING) {
-        out->reason = CBM_DOCLINK_REASON_EXTERNAL; /* the repository does not declare it */
-    } else {
-        out->reason = res.reason;
-        if (res.reason == CBM_DOCLINK_REASON_AMBIGUOUS && res.why < CS_WHY_COUNT) {
-            atomic_fetch_add_explicit(&ix->stats->ambiguous[res.why], 1, memory_order_relaxed);
-        }
-    }
-}
-#endif
 
 typedef struct {
     cs_ctx_t context;
@@ -3243,12 +3125,6 @@ extern void mori_cs_doclink_resolve_link(const cs_link_api_t *api, const cs_link
 
 static void cs_resolve(const void *index, void *state, int run_file, const CBMDocLink *link,
                        const cbm_gbuf_t *graph, cbm_doclink_outcome_t *out) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&cs_test_use_c_link_dispatch)) {
-        cs_resolve_c(index, state, run_file, link, graph, out);
-        return;
-    }
-#endif
     (void)graph;
     static const cs_link_api_t api = {&lookup_api, cs_work, count_rejected_link,
                                       count_ambiguous_link};

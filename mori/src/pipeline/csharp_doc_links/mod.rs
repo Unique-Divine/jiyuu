@@ -500,13 +500,9 @@ fn parse_cref(raw: &[u8], reference: &mut Reference) -> bool {
     true
 }
 
-// The C caller supplies a writable Reference and a NUL-terminated cref, or
+// The caller supplies a writable Reference and a NUL-terminated cref, or
 // NULL for a missing cref. A successful Reference borrows that same cref.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_cs_doclink_parse_cref(
-    input: *const c_char,
-    out: *mut Reference,
-) -> bool {
+unsafe fn parse_reference(input: *const c_char, out: *mut Reference) -> bool {
     if input.is_null() {
         return false;
     }
@@ -518,10 +514,7 @@ unsafe extern "C" fn mori_cs_doclink_parse_cref(
 
 // An unsupported type form beginning with a C# keyword still names a System
 // type. Overlong input cannot be classified by its prefix.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_cs_doclink_unparsed_keyword(
-    input: *const c_char,
-) -> bool {
+unsafe fn unparsed_keyword(input: *const c_char) -> bool {
     if input.is_null() {
         return false;
     }
