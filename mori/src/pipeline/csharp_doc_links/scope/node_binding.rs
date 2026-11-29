@@ -181,5 +181,8 @@ unsafe extern "C" fn mori_cs_doclink_bind_nodes(
     } else {
         unsafe { slice::from_raw_parts_mut(members, member_count as usize) }
     };
-    bind(graph, unsafe { name(module) }, types, members).is_some()
+    let bound = bind(graph, unsafe { name(module) }, types, members).is_some();
+    ffi_output::rows(types);
+    ffi_output::rows(members);
+    bound
 }
