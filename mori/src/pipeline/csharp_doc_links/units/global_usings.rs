@@ -242,7 +242,11 @@ unsafe extern "C" fn mori_cs_doclink_collect_using_directives(
         return false;
     }
     let collected = (0..input.project_count as usize).all(|id| {
-        input.collect_project(context, unsafe { *input.projects.add(id) }, totals)
+        input.collect_project(
+            context,
+            unsafe { *input.projects.add(id) },
+            totals,
+        )
     });
     unsafe { cbm_msb_eval_context_free(context) };
     if collected {
