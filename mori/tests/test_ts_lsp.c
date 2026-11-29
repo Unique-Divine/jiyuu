@@ -1784,36 +1784,30 @@ static int check_jsdoc_signature(const char *source, bool js_mode, const char *p
     const CBMType *old = cbm_type_func(&arena, old_names, old_types, old_returns);
     const CBMType *expected_param = cbm_type_builtin(&arena, param_type);
     const CBMType *expected_return = cbm_type_builtin(&arena, return_type);
-    long budgets[2];
-    for (int i = 0; i < 2; i++) {
-        CBMTypeRegistry reg;
-        cbm_registry_init(&reg, &arena);
-        CBMRegisteredFunc row = {
-            .qualified_name = "test.main.go", .short_name = "go", .signature = old,
-        };
-        cbm_registry_add_func(&reg, row);
-        cbm_registry_add_func(&reg, row);
-        ASSERT_EQ(reg.func_count, 2);
+    CBMTypeRegistry reg;
+    cbm_registry_init(&reg, &arena);
+    CBMRegisteredFunc row = {
+        .qualified_name = "test.main.go", .short_name = "go", .signature = old,
+    };
+    cbm_registry_add_func(&reg, row);
+    cbm_registry_add_func(&reg, row);
+    ASSERT_EQ(reg.func_count, 2);
 
-        TSLSPContext ctx;
-        ts_lsp_init(&ctx, &arena, source, (int)strlen(source), &reg, "test.main", js_mode, false,
-                    false, NULL);
-        cbm_ts_lsp_test_set_type_budget(10000);
-        cbm_ts_lsp_test_apply_jsdoc_signatures(&ctx, ts_tree_root_node(tree), &reg, i == 0);
-        budgets[i] = cbm_ts_lsp_test_budget_remaining();
-        const CBMType *signature = reg.funcs[0].signature;
-        ASSERT(reg.funcs[1].signature == old);
-        ASSERT_EQ(signature != old, patched);
-        ASSERT_EQ(signature->kind, CBM_TYPE_FUNC);
-        ASSERT_STR_EQ(signature->data.func.param_names[0], param);
-        ASSERT_NULL(signature->data.func.param_names[1]);
-        ASSERT(cbm_type_equal(signature->data.func.param_types[0], expected_param));
-        ASSERT_NULL(signature->data.func.param_types[1]);
-        ASSERT(cbm_type_equal(signature->data.func.return_types[0], expected_return));
-        ASSERT_NULL(signature->data.func.return_types[1]);
-    }
-    ASSERT_EQ(budgets[0], budgets[1]);
-
+    TSLSPContext ctx;
+    ts_lsp_init(&ctx, &arena, source, (int)strlen(source), &reg, "test.main", js_mode, false,
+                false, NULL);
+    cbm_ts_lsp_test_set_type_budget(10000);
+    cbm_ts_lsp_test_apply_jsdoc_signatures(&ctx, ts_tree_root_node(tree), &reg);
+    const CBMType *signature = reg.funcs[0].signature;
+    ASSERT(reg.funcs[1].signature == old);
+    ASSERT_EQ(signature != old, patched);
+    ASSERT_EQ(signature->kind, CBM_TYPE_FUNC);
+    ASSERT_STR_EQ(signature->data.func.param_names[0], param);
+    ASSERT_NULL(signature->data.func.param_names[1]);
+    ASSERT(cbm_type_equal(signature->data.func.param_types[0], expected_param));
+    ASSERT_NULL(signature->data.func.param_types[1]);
+    ASSERT(cbm_type_equal(signature->data.func.return_types[0], expected_return));
+    ASSERT_NULL(signature->data.func.return_types[1]);
     cbm_arena_destroy(&arena);
     ts_tree_delete(tree);
     ts_parser_delete(parser);

@@ -24,14 +24,6 @@ unsafe extern "C" {
     ) -> *mut c_char;
 }
 
-type EmitTag = unsafe extern "C" fn(
-    *mut c_void,
-    *const c_char,
-    usize,
-    *const c_char,
-    usize,
-);
-
 fn skip_horizontal_space(text: &[u8]) -> &[u8] {
     let count = text
         .iter()
@@ -84,31 +76,6 @@ fn scan_tags(mut text: &[u8], mut emit: impl FnMut(&[u8], Option<&[u8]>)) {
             emit(ty, None);
         }
     }
-}
-
-/// # Safety
-/// Non-null `text` must point to `len` readable bytes for this call. The
-/// callback borrows both byte slices only until it returns. A null name
-/// denotes a return tag.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_ts_scan_jsdoc(
-    text: *const c_char,
-    len: usize,
-    context: *mut c_void,
-    emit: EmitTag,
-) {
-    if text.is_null() || len == 0 {
-        return;
-    }
-    // SAFETY: The caller lends the comment text for the duration of the scan.
-    let text = unsafe { slice::from_raw_parts(text.cast::<u8>(), len) };
-    scan_tags(text, |ty, name| {
-        let (name, name_len) =
-            name.map_or((null(), 0), |name| (name.as_ptr().cast(), name.len()));
-        // SAFETY: The slices borrow the live comment and the caller lends the
-        // output context to the callback for this scan.
-        unsafe { emit(context, ty.as_ptr().cast(), ty.len(), name, name_len) };
-    });
 }
 
 #[repr(C)]
