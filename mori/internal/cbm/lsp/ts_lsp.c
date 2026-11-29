@@ -99,102 +99,15 @@ static _Thread_local unsigned long g_ts_eval_degraded;
  * cache trade-off. Degraded results are never stored (see
  * g_ts_eval_degraded). Arena-backed, linear-probed, power-of-two capacity;
  * grows by rehash and dies with the file pass. */
-#ifdef CBM_ENABLE_TEST_SEAMS
-static _Thread_local bool g_ts_eval_memo_legacy;
-
-void cbm_ts_lsp_test_set_eval_memo_legacy(bool legacy) {
-    g_ts_eval_memo_legacy = legacy;
-}
-
-typedef struct TsEvalMemo {
-    const void **keys; /* TSNode.id; NULL = empty slot */
-    const CBMType **vals;
-    uint32_t cap;
-    uint32_t count;
-} TsEvalMemo;
-
-static uint32_t ts_memo_slot(const TsEvalMemo *m, const void *id) {
-    uint64_t x = (uint64_t)(uintptr_t)id;
-    x ^= x >> 33;
-    x *= 0xff51afd7ed558ccdULL;
-    x ^= x >> 33;
-    uint32_t i = (uint32_t)x & (m->cap - 1);
-    while (m->keys[i] && m->keys[i] != id)
-        i = (i + 1) & (m->cap - 1);
-    return i;
-}
-
-static const CBMType *ts_memo_get_c(const TsEvalMemo *m, const void *id) {
-    if (!m || !m->cap)
-        return NULL;
-    uint32_t i = ts_memo_slot(m, id);
-    return m->keys[i] ? m->vals[i] : NULL;
-}
-
-static void ts_memo_put_c(TSLSPContext *ctx, const void *id, const CBMType *t) {
-    TsEvalMemo *m = ctx->eval_memo;
-    if (!m) {
-        m = (TsEvalMemo *)cbm_arena_alloc(ctx->arena, sizeof(*m));
-        if (!m)
-            return;
-        m->cap = 1024;
-        m->count = 0;
-        m->keys = (const void **)cbm_arena_alloc(ctx->arena, m->cap * sizeof(*m->keys));
-        m->vals = (const CBMType **)cbm_arena_alloc(ctx->arena, m->cap * sizeof(*m->vals));
-        if (!m->keys || !m->vals)
-            return;
-        memset(m->keys, 0, m->cap * sizeof(*m->keys));
-        memset(m->vals, 0, m->cap * sizeof(*m->vals));
-        ctx->eval_memo = m;
-    }
-    if (m->count * 10 >= m->cap * 7) { /* grow at 70% load */
-        TsEvalMemo bigger = {0};
-        bigger.cap = m->cap * 2;
-        bigger.keys = (const void **)cbm_arena_alloc(ctx->arena, bigger.cap * sizeof(*bigger.keys));
-        bigger.vals =
-            (const CBMType **)cbm_arena_alloc(ctx->arena, bigger.cap * sizeof(*bigger.vals));
-        if (!bigger.keys || !bigger.vals)
-            return; /* keep serving from the full table; stores stop */
-        memset(bigger.keys, 0, bigger.cap * sizeof(*bigger.keys));
-        memset(bigger.vals, 0, bigger.cap * sizeof(*bigger.vals));
-        for (uint32_t i = 0; i < m->cap; i++) {
-            if (!m->keys[i])
-                continue;
-            uint32_t j = ts_memo_slot(&bigger, m->keys[i]);
-            bigger.keys[j] = m->keys[i];
-            bigger.vals[j] = m->vals[i];
-        }
-        bigger.count = m->count;
-        *m = bigger; /* old arrays stay in the arena */
-    }
-    uint32_t i = ts_memo_slot(m, id);
-    if (!m->keys[i]) {
-        m->keys[i] = id;
-        m->vals[i] = t;
-        m->count++;
-    }
-}
-#endif
-
 extern const CBMType *cbm_rust_ts_memo_get(const struct TsEvalMemo *memo, const void *id);
 extern void cbm_rust_ts_memo_put(CBMArena *arena, struct TsEvalMemo **memo, const void *id,
                                 const CBMType *type);
 
 static const CBMType *ts_memo_get(const struct TsEvalMemo *memo, const void *id) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (g_ts_eval_memo_legacy)
-        return ts_memo_get_c(memo, id);
-#endif
     return cbm_rust_ts_memo_get(memo, id);
 }
 
 static void ts_memo_put(TSLSPContext *ctx, const void *id, const CBMType *type) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (g_ts_eval_memo_legacy) {
-        ts_memo_put_c(ctx, id, type);
-        return;
-    }
-#endif
     cbm_rust_ts_memo_put(ctx->arena, &ctx->eval_memo, id, type);
 }
 
