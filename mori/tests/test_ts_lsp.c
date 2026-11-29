@@ -5868,6 +5868,86 @@ TEST(tslsp_emit_unresolved_sites) {
     return check_emitted_calls("function go(box: unknown) { box.missing(); missing(); }", 0, 0, 2);
 }
 
+static int check_return_walk(const char *source, int expected_late_calls) {
+    cbm_ts_lsp_test_set_walk_legacy(true);
+    CBMFileResult *legacy = extract_ts(source);
+    cbm_ts_lsp_test_set_walk_legacy(false);
+    CBMFileResult *rust = extract_ts(source);
+    ASSERT_NOT_NULL(legacy);
+    ASSERT_NOT_NULL(rust);
+    ASSERT_EQ(rust->resolved_calls.count, legacy->resolved_calls.count);
+    int late_calls = 0;
+    for (int i = 0; i < rust->resolved_calls.count; i++) {
+        const CBMResolvedCall *a = &rust->resolved_calls.items[i];
+        const CBMResolvedCall *b = &legacy->resolved_calls.items[i];
+        ASSERT_STR_EQ(a->caller_qn, b->caller_qn);
+        ASSERT_STR_EQ(a->callee_qn, b->callee_qn);
+        ASSERT_STR_EQ(a->strategy, b->strategy);
+        ASSERT_FLOAT_EQ(a->confidence, b->confidence, 0.0);
+        ASSERT_STR_EQ(a->reason, b->reason);
+        ASSERT_EQ(a->kind, b->kind);
+        ASSERT_EQ(a->site_start_byte, b->site_start_byte);
+        ASSERT_EQ(a->site_end_byte, b->site_end_byte);
+        ASSERT_EQ(a->source_origin, b->source_origin);
+        ASSERT_STR_EQ(a->callee_sig, b->callee_sig);
+        if (a->confidence > 0 && a->callee_qn && strstr(a->callee_qn, ".Late.ping"))
+            late_calls++;
+    }
+    cbm_free_result(legacy);
+    cbm_free_result(rust);
+    ASSERT_EQ(late_calls, expected_late_calls);
+    PASS();
+}
+
+TEST(tslsp_return_walk_parity_empty) {
+    return check_return_walk("", 0);
+}
+
+TEST(tslsp_return_walk_parity_order_and_nested) {
+    return check_return_walk(
+        "class Early { ping(): void {} }\n"
+        "class Late { ping(): void {} }\n"
+        "function select() {\n"
+        "  if (true) { return new Early(); }\n"
+        "  return new Late();\n"
+        "  function nested() { return new Early(); }\n"
+        "}\n"
+        "function go() { select().ping(); }",
+        1);
+}
+
+TEST(tslsp_return_walk_parity_wide_body) {
+    enum { STATEMENTS = 320 };
+    static const char prefix[] = "class Late { ping(): void {} }\nfunction select() {\n";
+    static const char statement[] = "0;\n";
+    static const char suffix[] = "return new Late();\n}\nfunction go() { select().ping(); }";
+    char source[sizeof(prefix) - 1 + STATEMENTS * (sizeof(statement) - 1) + sizeof(suffix)];
+    memcpy(source, prefix, sizeof(prefix) - 1);
+    size_t len = sizeof(prefix) - 1;
+    for (int i = 0; i < STATEMENTS; i++) {
+        memcpy(source + len, statement, sizeof(statement) - 1);
+        len += sizeof(statement) - 1;
+    }
+    memcpy(source + len, suffix, sizeof(suffix));
+    return check_return_walk(source, 1);
+}
+
+TEST(tslsp_return_walk_parity_pending_bounds) {
+    const struct { int top; uint32_t count; int expected; } cases[] = {
+        {-1, 0, -1}, {0, 0, 0}, {INT_MAX - 1, 1, INT_MAX}, {INT_MAX, 1, -1},
+        {0, (uint32_t)INT_MAX + 1U, -1},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        cbm_ts_lsp_test_set_walk_legacy(true);
+        int legacy = cbm_ts_lsp_test_walk_pending_count(cases[i].top, cases[i].count);
+        cbm_ts_lsp_test_set_walk_legacy(false);
+        int rust = cbm_ts_lsp_test_walk_pending_count(cases[i].top, cases[i].count);
+        ASSERT_EQ(rust, legacy);
+        ASSERT_EQ(rust, cases[i].expected);
+    }
+    PASS();
+}
+
 /* ── Suite registration ────────────────────────────────────────────────────── */
 
 SUITE(ts_lsp) {
@@ -5891,6 +5971,10 @@ SUITE(ts_lsp) {
     RUN_TEST(tslsp_return_chain);
     RUN_TEST(tslsp_return_inferred_local);
     RUN_TEST(tslsp_return_walk_order_prefers_later_return);
+    RUN_TEST(tslsp_return_walk_parity_empty);
+    RUN_TEST(tslsp_return_walk_parity_order_and_nested);
+    RUN_TEST(tslsp_return_walk_parity_wide_body);
+    RUN_TEST(tslsp_return_walk_parity_pending_bounds);
     RUN_TEST(tslsp_return_async_promise);
     RUN_TEST(tslsp_return_method_no_rttype);
 
