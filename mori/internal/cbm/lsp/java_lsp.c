@@ -65,13 +65,15 @@ static void java_emit_resolved(JavaLSPContext *ctx, const char *callee_qn, const
                                float confidence);
 static void java_emit_unresolved(JavaLSPContext *ctx, const char *expr_text, const char *reason);
 static const CBMType *eval_method_invocation(JavaLSPContext *ctx, TSNode node);
-static const CBMType *eval_object_creation(JavaLSPContext *ctx, TSNode node);
 static const CBMType *eval_field_access(JavaLSPContext *ctx, TSNode node);
+#ifdef CBM_ENABLE_TEST_SEAMS
+static const CBMType *eval_object_creation(JavaLSPContext *ctx, TSNode node);
 static const CBMType *eval_array_access(JavaLSPContext *ctx, TSNode node);
 static const CBMType *eval_cast(JavaLSPContext *ctx, TSNode node);
 static const CBMType *eval_ternary(JavaLSPContext *ctx, TSNode node);
 static const CBMType *eval_binary(JavaLSPContext *ctx, TSNode node);
 static const CBMType *eval_unary(JavaLSPContext *ctx, TSNode node);
+#endif
 static const CBMType *resolve_identifier_type(JavaLSPContext *ctx, const char *name);
 static void resolve_method_call(JavaLSPContext *ctx, TSNode call);
 static void register_local_func_or_type_from_file(JavaLSPContext *ctx, CBMTypeRegistry *reg,
@@ -438,7 +440,7 @@ enum JavaExpressionAction {
 
 extern const CBMType *cbm_java_eval_expression(JavaLSPContext *ctx, CBMArena *arena,
                                                const TSNode *node, const char *class_qn,
-                                               const char *super_qn);
+                                               const char *super_qn, bool use_c_compound);
 const CBMType *cbm_java_eval_expression_action(JavaLSPContext *ctx, const TSNode *node, int action);
 
 const CBMType *cbm_java_eval_expression_action(JavaLSPContext *ctx, const TSNode *node, int action) {
@@ -454,6 +456,7 @@ const CBMType *cbm_java_eval_expression_action(JavaLSPContext *ctx, const TSNode
         return eval_field_access(ctx, *node);
     case JAVA_EXPR_METHOD:
         return eval_method_invocation(ctx, *node);
+#ifdef CBM_ENABLE_TEST_SEAMS
     case JAVA_EXPR_NEW:
         return eval_object_creation(ctx, *node);
     case JAVA_EXPR_CAST:
@@ -466,17 +469,35 @@ const CBMType *cbm_java_eval_expression_action(JavaLSPContext *ctx, const TSNode
         return eval_unary(ctx, *node);
     case JAVA_EXPR_SUBSCRIPT:
         return eval_array_access(ctx, *node);
+#endif
     default:
         return cbm_type_unknown();
     }
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
+static _Thread_local JavaLSPContext *java_compound_reference_ctx;
+
+const CBMType *java_eval_compound_expression_c(JavaLSPContext *ctx, TSNode node) {
+    JavaLSPContext *previous = java_compound_reference_ctx;
+    java_compound_reference_ctx = ctx;
+    const CBMType *result = java_eval_expr_type(ctx, node);
+    java_compound_reference_ctx = previous;
+    return result;
+}
+#endif
+
 const CBMType *java_eval_expr_type(JavaLSPContext *ctx, TSNode node) {
     if (ts_node_is_null(node) || ctx->eval_depth >= JAVA_LSP_MAX_EVAL_DEPTH)
         return cbm_type_unknown();
     ctx->eval_depth++;
+    bool use_c_compound = false;
+#ifdef CBM_ENABLE_TEST_SEAMS
+    use_c_compound = ctx == java_compound_reference_ctx;
+#endif
     const CBMType *result = cbm_java_eval_expression(ctx, ctx->arena, &node,
-                                                     ctx->enclosing_class_qn, ctx->enclosing_super_qn);
+                                                     ctx->enclosing_class_qn, ctx->enclosing_super_qn,
+                                                     use_c_compound);
     ctx->eval_depth--;
     return result ? result : cbm_type_unknown();
 }
@@ -625,6 +646,7 @@ static const CBMType *eval_method_invocation(JavaLSPContext *ctx, TSNode node) {
     return cbm_java_eval_method_invocation(ctx, &node, &view, ctx->enclosing_super_qn);
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 /* `new Foo<T>()` */
 static const CBMType *eval_object_creation(JavaLSPContext *ctx, TSNode node) {
     TSNode type_node = ts_node_child_by_field_name(node, "type", 4);
@@ -736,6 +758,8 @@ static const CBMType *eval_unary(JavaLSPContext *ctx, TSNode node) {
     }
     return java_eval_expr_type(ctx, operand);
 }
+
+#endif
 
 /* ── Statement processing — bind into scope ───────────────────────── */
 

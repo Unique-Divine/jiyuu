@@ -1,10 +1,12 @@
-//! Dispatch Java expression types while the native context owns evaluation depth.
+//! Evaluate Java expression types while the native context owns evaluation depth.
 
 use std::ffi::{CStr, c_char, c_int, c_void};
 
 use crate::go_eval::native::{
-    Type, cbm_type_builtin, cbm_type_named, cbm_type_slice, cbm_type_unknown,
+    Type, TypeView, cbm_type_builtin, cbm_type_named, cbm_type_slice,
+    cbm_type_unknown, view_type,
 };
+use crate::java_access::cbm_type_is_unknown;
 use crate::java_type_node::{JavaContext, cbm_java_type_node_text};
 use crate::native_tree::{BorrowedNode, RawNode};
 
@@ -43,6 +45,17 @@ fn literal_suffix(ctx: *mut JavaContext, node: BorrowedNode<'_>) -> Option<u8> {
     }
 }
 
+/// The caller keeps the context's arena live for as long as the text is used.
+unsafe fn operator<'a>(
+    ctx: *mut JavaContext,
+    node: BorrowedNode<'a>,
+) -> Option<&'a CStr> {
+    let token = node.unnamed_children().next()?;
+    // SAFETY: The token borrows the tree and the text is stored in the arena.
+    let text = unsafe { cbm_java_type_node_text(ctx, token.as_raw()) };
+    (!text.is_null()).then(|| unsafe { CStr::from_ptr(text) })
+}
+
 /// # Safety
 ///
 /// C lends the context, arena, and a non-null node belonging to its tree.
@@ -54,6 +67,7 @@ unsafe extern "C" fn cbm_java_eval_expression(
     node: &RawNode,
     class_qn: *const c_char,
     super_qn: *const c_char,
+    use_c_compound: bool,
 ) -> Type {
     // SAFETY: The C entry point checks the node and depth. All child nodes
     // borrow the same live tree and the native constructors copy their names.
@@ -66,6 +80,12 @@ unsafe extern "C" fn cbm_java_eval_expression(
             child.map_or_else(
                 || cbm_type_unknown(),
                 |child| run(child, Action::Evaluate),
+            )
+        };
+        let parse_type = |child: Option<BorrowedNode<'_>>| {
+            child.map_or_else(
+                || cbm_type_unknown(),
+                |child| run(child, Action::ParseType),
             )
         };
         match node.kind().to_bytes() {
@@ -112,21 +132,81 @@ unsafe extern "C" fn cbm_java_eval_expression(
             }
             b"field_access" => run(node, Action::Field),
             b"method_invocation" => run(node, Action::Method),
-            b"object_creation_expression" => run(node, Action::New),
+            b"object_creation_expression" if use_c_compound => {
+                run(node, Action::New)
+            }
+            b"object_creation_expression" => {
+                let ty = node.field(c"type").or_else(|| {
+                    node.named_children().find(|child| {
+                        matches!(
+                            child.kind().to_bytes(),
+                            b"type_identifier"
+                                | b"scoped_type_identifier"
+                                | b"generic_type"
+                        )
+                    })
+                });
+                parse_type(ty)
+            }
             b"array_creation_expression" => {
-                let element = node.field(c"type").map_or_else(
-                    || cbm_type_unknown(),
-                    |child| run(child, Action::ParseType),
-                );
+                let element = parse_type(node.field(c"type"));
                 cbm_type_slice(arena, element)
             }
-            b"cast_expression" => run(node, Action::Cast),
-            b"ternary_expression" => run(node, Action::Ternary),
-            b"binary_expression" => run(node, Action::Binary),
-            b"unary_expression" | b"update_expression" => {
+            b"cast_expression" if use_c_compound => run(node, Action::Cast),
+            b"cast_expression" => parse_type(node.field(c"type")),
+            b"ternary_expression" if use_c_compound => {
+                run(node, Action::Ternary)
+            }
+            b"ternary_expression" => {
+                let consequence = evaluate(node.field(c"consequence"));
+                if cbm_type_is_unknown(consequence) {
+                    evaluate(node.field(c"alternative"))
+                } else {
+                    consequence
+                }
+            }
+            b"binary_expression" if use_c_compound => run(node, Action::Binary),
+            b"binary_expression" => {
+                let op =
+                    operator(ctx, node).map_or(b"".as_slice(), CStr::to_bytes);
+                if matches!(
+                    op,
+                    b"==" | b"!=" | b"<" | b">" | b"<=" | b">=" | b"&&" | b"||"
+                ) {
+                    return cbm_type_builtin(arena, c"boolean".as_ptr());
+                }
+                let left = node.field(c"left");
+                if op == b"+" {
+                    let lhs = evaluate(left);
+                    let rhs = evaluate(node.field(c"right"));
+                    if matches!(view_type(lhs), TypeView::Named(name) if name == c"java.lang.String")
+                        || matches!(view_type(rhs), TypeView::Named(name) if name == c"java.lang.String")
+                    {
+                        return cbm_type_named(
+                            arena,
+                            c"java.lang.String".as_ptr(),
+                        );
+                    }
+                }
+                evaluate(left)
+            }
+            b"unary_expression" | b"update_expression" if use_c_compound => {
                 run(node, Action::Unary)
             }
-            b"array_access" => run(node, Action::Subscript),
+            b"unary_expression" | b"update_expression" => {
+                if operator(ctx, node) == Some(c"!") {
+                    return cbm_type_builtin(arena, c"boolean".as_ptr());
+                }
+                evaluate(
+                    node.field(c"operand")
+                        .or_else(|| node.named_children().next()),
+                )
+            }
+            b"array_access" if use_c_compound => run(node, Action::Subscript),
+            b"array_access" => match view_type(evaluate(node.field(c"array"))) {
+                TypeView::Slice(element) => element,
+                _ => cbm_type_unknown(),
+            },
             b"assignment_expression" => evaluate(node.field(c"right")),
             b"switch_expression" => {
                 let first_arm = node
