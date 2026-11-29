@@ -79,7 +79,7 @@ unsafe extern "C" fn cbm_java_lookup_method(
 ) -> *const RegisteredFunc {
     // SAFETY: All rows and strings are borrowed from the caller's registry.
     unsafe {
-        let mut fallback = null();
+        let mut fallback = null::<RegisteredFunc>();
         for _ in 0..max_hops {
             if class.is_null() {
                 break;
