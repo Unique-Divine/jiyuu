@@ -9307,11 +9307,7 @@ TEST(rustlsp_derive_registry_regression) {
     PASS();
 }
 
-extern void cbm_rust_build_local_registry_refine_c(CBMArena *arena, CBMTypeRegistry *registry,
-                                                  CBMFileResult *result, const char *module,
-                                                  TSNode root, const char *source);
-
-TEST(rustlsp_local_refinement_parity) {
+TEST(rustlsp_local_refinement_regression) {
     CBMArena inputs;
     cbm_arena_init(&inputs);
     const char *wide = "struct Record {";
@@ -9346,31 +9342,51 @@ TEST(rustlsp_local_refinement_parity) {
         ASSERT_NOT_NULL(result);
         const char *module = result->module_qn;
         ASSERT_NOT_NULL(module);
-        CBMArena a, b;
+        CBMArena a;
         cbm_arena_init(&a);
-        cbm_arena_init(&b);
-        CBMTypeRegistry rust, legacy;
+        CBMTypeRegistry rust;
         cbm_rust_build_local_registry(&a, &rust, result, module, root, source);
-        cbm_rust_build_local_registry_refine_c(&b, &legacy, result, module, root, source);
-        if (rust.type_count != legacy.type_count || rust.func_count != legacy.func_count) {
-            printf("\n  Rust refinement registry size differs for %s\n", source);
-        }
-        ASSERT_EQ(legacy.type_count, rust.type_count);
-        ASSERT_EQ(legacy.func_count, rust.func_count);
-        for (int j = 0; j < rust.type_count; j++) {
-            const CBMRegisteredType *actual = &rust.types[j], *expected = &legacy.types[j];
-            ASSERT_STR_EQ(expected->qualified_name, actual->qualified_name);
-            ASSERT_EQ(expected->is_interface, actual->is_interface);
-            ASSERT_TRUE(rustlsp_registry_names_eq(expected->field_names, actual->field_names));
-            ASSERT_TRUE(rustlsp_registry_types_eq(expected->field_types, actual->field_types));
-            ASSERT_TRUE(rustlsp_registry_names_eq(expected->method_names, actual->method_names));
-            ASSERT_TRUE(rustlsp_registry_names_eq(expected->embedded_types, actual->embedded_types));
-        }
-        for (int j = 0; j < rust.func_count; j++) {
-            const CBMRegisteredFunc *actual = &rust.funcs[j], *expected = &legacy.funcs[j];
-            ASSERT_STR_EQ(expected->qualified_name, actual->qualified_name);
-            ASSERT_STR_EQ(expected->receiver_type, actual->receiver_type);
-            ASSERT_TRUE(rustlsp_registry_signature_eq(expected->signature, actual->signature));
+        if (i == 1) {
+            const char *qn = cbm_arena_sprintf(&a, "%s.Record", module);
+            const CBMRegisteredType *record = cbm_registry_lookup_type(&rust, qn);
+            ASSERT_NOT_NULL(record);
+            const char *fields[] = {"count", "flag", "other", NULL};
+            ASSERT_TRUE(rustlsp_registry_names_eq(fields, record->field_names));
+        } else if (i == 2) {
+            const char *qn = cbm_arena_sprintf(&a, "%s.Runner", module);
+            const CBMRegisteredType *runner = cbm_registry_lookup_type(&rust, qn);
+            ASSERT_NOT_NULL(runner);
+            ASSERT_TRUE(runner->is_interface);
+            const char *methods[] = {"first", "second", NULL};
+            ASSERT_TRUE(rustlsp_registry_names_eq(methods, runner->method_names));
+        } else if (i == 3 || i == 4 || i == 7) {
+            const char *short_name = i == 3 ? "make" : i == 4 ? "Record.same" : "duplicate";
+            const char *qn = cbm_arena_sprintf(&a, "%s.%s", module, short_name);
+            const CBMRegisteredFunc *routine = cbm_registry_lookup_func(&rust, qn);
+            ASSERT_NOT_NULL(routine);
+            ASSERT_NOT_NULL(routine->signature);
+            ASSERT_EQ(CBM_TYPE_FUNC, routine->signature->kind);
+            const CBMType *const *returns = routine->signature->data.func.return_types;
+            ASSERT_NOT_NULL(returns);
+            ASSERT_NOT_NULL(returns[0]);
+            ASSERT_NULL(returns[1]);
+            if (i == 3) {
+                ASSERT_EQ(CBM_TYPE_TUPLE, returns[0]->kind);
+                ASSERT_EQ(2, returns[0]->data.tuple.count);
+            } else if (i == 4) {
+                ASSERT_EQ(CBM_TYPE_NAMED, returns[0]->kind);
+                ASSERT_STR_EQ(cbm_arena_sprintf(&a, "%s.Record", module),
+                              returns[0]->data.named.qualified_name);
+            } else {
+                ASSERT_EQ(CBM_TYPE_BUILTIN, returns[0]->kind);
+                ASSERT_STR_EQ("bool", returns[0]->data.builtin.name);
+            }
+        } else if (i == 5 || i == 6) {
+            const char *qn = cbm_arena_sprintf(&a, "%s.Record", module);
+            const CBMRegisteredType *record = cbm_registry_lookup_type(&rust, qn);
+            ASSERT_NOT_NULL(record);
+            const char *traits[] = {cbm_arena_sprintf(&a, "%s.Runner", module), NULL};
+            ASSERT_TRUE(rustlsp_registry_names_eq(i == 5 ? traits : NULL, record->embedded_types));
         }
         if (source == wide) {
             const char *name = cbm_arena_sprintf(&a, "%s.Record", module);
@@ -9385,19 +9401,18 @@ TEST(rustlsp_local_refinement_parity) {
             ASSERT_STR_EQ("field_0", record->field_names[0]);
             ASSERT_STR_EQ("field_62", record->field_names[62]);
         }
-        cbm_arena_destroy(&b);
         cbm_arena_destroy(&a);
         cbm_free_result(result);
         ts_tree_delete(tree);
     }
     ts_parser_delete(parser);
     cbm_arena_destroy(&inputs);
-    printf("\n  Verified %zu Rust local refinement parity cases.\n", sizeof(sources) / sizeof(sources[0]));
+    printf("\n  Verified %zu Rust local refinement regression cases.\n", sizeof(sources) / sizeof(sources[0]));
     PASS();
 }
 
 void suite_rust_lsp(void) {
-    RUN_TEST(rustlsp_local_refinement_parity);
+    RUN_TEST(rustlsp_local_refinement_regression);
     RUN_TEST(rustlsp_derive_registry_regression);
     RUN_TEST(rustlsp_local_defs_regression);
     RUN_TEST(rustlsp_resolve_calls_regression);
