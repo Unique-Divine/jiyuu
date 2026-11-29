@@ -25,8 +25,8 @@ struct ResolverView {
 }
 
 #[repr(C)]
-struct TypeView {
-    qn: *const c_char,
+pub(crate) struct TypeView {
+    pub(crate) qn: *const c_char,
     parents: *const *const c_char,
     method_names: *const *const c_char,
     method_qns: *const *const c_char,
@@ -38,7 +38,7 @@ unsafe extern "C" {
         node: &RawNode,
     ) -> *const c_char;
     fn cbm_php_resolver_view(ctx: *const PhpContext) -> ResolverView;
-    fn cbm_php_type_view(ty: *const RegisteredType) -> TypeView;
+    pub(crate) fn cbm_php_type_view(ty: *const RegisteredType) -> TypeView;
     fn cbm_php_visit_short_types(
         registry: *const TypeRegistry,
         name: *const c_char,
@@ -216,7 +216,7 @@ fn resolver(
 
 /// Resolve a PHP class QN to its registered type row, or NULL.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_php_lookup_type(
+pub(crate) unsafe extern "C" fn cbm_php_lookup_type(
     ctx: &PhpContext,
     qn: *const c_char,
 ) -> *const RegisteredType {

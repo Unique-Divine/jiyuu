@@ -135,13 +135,6 @@ unsafe fn source_bytes<'a>(source: *const c_char, len: c_int) -> &'a [u8] {
 }
 
 /// # Safety
-/// A non-null node belongs to a live tree.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_php_first_class_callable(node: &RawNode) -> bool {
-    !node.is_null() && is_first_class_callable(unsafe { Node::from_root(node) })
-}
-
-/// # Safety
 /// The node belongs to the live tree for the borrowed source bytes.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn cbm_php_call_has_dynamic_member(
