@@ -1,6 +1,6 @@
 //! Expression type cases for the TypeScript resolver.
 
-use std::ffi::{CStr, c_char, c_int, c_void};
+use std::ffi::{CStr, c_char, c_int, c_long, c_ulong, c_void};
 use std::ptr::null;
 
 use crate::go_eval::native::{
@@ -9,6 +9,9 @@ use crate::go_eval::native::{
 use crate::native_tree::RawNode;
 use crate::native_type_registry::Arena as NativeArena;
 use crate::node_helpers::cbm_node_text;
+use crate::ts_eval_memo::{
+    EvalMemo, cbm_rust_ts_memo_get, cbm_rust_ts_memo_put,
+};
 use crate::ts_relater::{
     FUNC, NAMED, Shape, TEMPLATE, TYPE_PARAM, ViewType, terminated,
 };
@@ -66,6 +69,15 @@ struct Input {
     class: *const c_char,
     registry: *const c_void,
     debug: bool,
+}
+
+#[repr(C)]
+struct EvalState {
+    memo: *mut *mut EvalMemo,
+    depth: *mut c_int,
+    budget: *mut c_long,
+    warned: *mut bool,
+    degraded: *mut c_ulong,
 }
 
 struct Context<'a> {
@@ -442,4 +454,56 @@ unsafe extern "C" fn cbm_rust_ts_eval_expression(
     node: RawNode,
 ) -> Type {
     Context { input, ops }.expression(node)
+}
+
+/// The resolver lends the input, callbacks, live node, and initialized state
+/// slots. Recursive evaluation may update those same slots.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_rust_ts_eval_expression_guarded(
+    input: &Input,
+    ops: &Operations,
+    node: RawNode,
+    state: &EvalState,
+    max_depth: c_int,
+    warn: unsafe extern "C" fn(),
+) -> Type {
+    if node.is_null() {
+        return unknown();
+    }
+    // SAFETY: The resolver lends live slots. Read each value separately so
+    // no mutable reference to a slot spans a recursive callback.
+    unsafe {
+        let id = node.identity();
+        let cached = cbm_rust_ts_memo_get(state.memo.read(), id);
+        if !cached.is_null() {
+            return cached;
+        }
+        let depth = state.depth.read();
+        if depth > max_depth {
+            state.degraded.write(state.degraded.read().wrapping_add(1));
+            return unknown();
+        }
+        let budget = state.budget.read();
+        if budget >= 0 {
+            let remaining = budget - 16;
+            state.budget.write(remaining);
+            if remaining < 0 {
+                if !state.warned.read() {
+                    state.warned.write(true);
+                    warn();
+                }
+                state.degraded.write(state.degraded.read().wrapping_add(1));
+                return unknown();
+            }
+        }
+        state.depth.write(depth + 1);
+        let degraded = state.degraded.read();
+        let result = cbm_rust_ts_eval_expression(input, ops, node);
+        state.depth.write(state.depth.read() - 1);
+        // A descendant that hit a limit may have produced an incomplete type.
+        if !result.is_null() && state.degraded.read() == degraded {
+            cbm_rust_ts_memo_put(input.arena.cast(), state.memo, id, result);
+        }
+        result
+    }
 }

@@ -10,7 +10,7 @@ use crate::native_type_registry::{Arena, cbm_arena_alloc};
 const FIRST_CAPACITY: u32 = 1024;
 
 #[repr(C)]
-struct EvalMemo {
+pub(crate) struct EvalMemo {
     keys: *mut *const c_void,
     values: *mut Type,
     capacity: u32,
@@ -99,7 +99,7 @@ impl EvalMemo {
 /// # Safety
 /// Non-null `memo` must be a live table in the resolver's arena.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_ts_memo_get(
+pub(crate) unsafe extern "C" fn cbm_rust_ts_memo_get(
     memo: *const EvalMemo,
     id: *const c_void,
 ) -> Type {
@@ -122,7 +122,7 @@ unsafe extern "C" fn cbm_rust_ts_memo_get(
 /// The caller lends the live arena and the resolver's initialized, writable
 /// memo pointer. Keys identify nodes and values borrow arena types.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_ts_memo_put(
+pub(crate) unsafe extern "C" fn cbm_rust_ts_memo_put(
     arena: *mut Arena,
     memo: *mut *mut EvalMemo,
     id: *const c_void,

@@ -99,6 +99,7 @@ static _Thread_local unsigned long g_ts_eval_degraded;
  * cache trade-off. Degraded results are never stored (see
  * g_ts_eval_degraded). Arena-backed, linear-probed, power-of-two capacity;
  * grows by rehash and dies with the file pass. */
+#ifdef CBM_ENABLE_TEST_SEAMS
 extern const CBMType *cbm_rust_ts_memo_get(const struct TsEvalMemo *memo, const void *id);
 extern void cbm_rust_ts_memo_put(CBMArena *arena, struct TsEvalMemo **memo, const void *id,
                                 const CBMType *type);
@@ -110,6 +111,7 @@ static const CBMType *ts_memo_get(const struct TsEvalMemo *memo, const void *id)
 static void ts_memo_put(TSLSPContext *ctx, const void *id, const CBMType *type) {
     cbm_rust_ts_memo_put(ctx->arena, &ctx->eval_memo, id, type);
 }
+#endif
 
 #ifdef CBM_ENABLE_TEST_SEAMS
 /* Complexity-regression seam: expose the thread's remaining eval budget and
@@ -747,10 +749,27 @@ static const TSExpressionOps ts_expression_ops = {
     .debug_return = ts_expression_debug_return,
 };
 
+static void ts_warn_eval_budget(void) {
+    fprintf(stderr, "  [tslsp] expression-eval budget exhausted; degrading to unknown\n");
+}
+
+typedef struct {
+    struct TsEvalMemo **memo;
+    int *depth;
+    long *budget;
+    bool *warned;
+    unsigned long *degraded;
+} TSExpressionState;
+
+extern const CBMType *cbm_rust_ts_eval_expression_guarded(
+    const TSExpressionInput *, const TSExpressionOps *, TSNode, const TSExpressionState *,
+    int, void (*)(void));
+
+#ifdef CBM_ENABLE_TEST_SEAMS
 extern const CBMType *cbm_rust_ts_eval_expression(const TSExpressionInput *input,
                                                    const TSExpressionOps *ops, TSNode node);
 
-const CBMType *ts_eval_expr_type(TSLSPContext *ctx, TSNode node) {
+static const CBMType *ts_eval_expr_type_c(TSLSPContext *ctx, TSNode node) {
     if (!ctx || ts_node_is_null(node))
         return cbm_type_unknown();
     /* Memo hit: O(1), charges no budget, ignores depth — the value came from a
@@ -809,6 +828,32 @@ const CBMType *ts_eval_expr_type(TSLSPContext *ctx, TSNode node) {
     if (result && g_ts_eval_degraded == degraded_before)
         ts_memo_put(ctx, node.id, result);
     return result;
+}
+
+static _Thread_local bool g_ts_eval_reference;
+
+const CBMType *cbm_ts_lsp_test_eval_expr_type(TSLSPContext *ctx, TSNode node, bool legacy) {
+    bool previous = g_ts_eval_reference;
+    g_ts_eval_reference = legacy;
+    const CBMType *result = ts_eval_expr_type(ctx, node);
+    g_ts_eval_reference = previous;
+    return result;
+}
+#endif
+
+const CBMType *ts_eval_expr_type(TSLSPContext *ctx, TSNode node) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (g_ts_eval_reference)
+        return ts_eval_expr_type_c(ctx, node);
+#endif
+    if (!ctx)
+        return cbm_type_unknown();
+    const TSExpressionInput input = {ctx, ctx->arena, ctx->source, ctx->module_qn,
+                                     ctx->enclosing_class_qn, ctx->registry, ctx->debug};
+    const TSExpressionState state = {&ctx->eval_memo, &ctx->eval_depth, &g_ts_type_budget,
+                                      &g_ts_type_budget_warned, &g_ts_eval_degraded};
+    return cbm_rust_ts_eval_expression_guarded(&input, &ts_expression_ops, node, &state,
+                                               TS_LSP_MAX_EVAL_DEPTH, ts_warn_eval_budget);
 }
 
 // Walk a parsed type and replace NAMED references whose bare name matches a known
