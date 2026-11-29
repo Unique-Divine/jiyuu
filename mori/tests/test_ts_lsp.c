@@ -2063,13 +2063,8 @@ static int check_field_type(const char *source, const char *expected) {
     const CBMType *want = expected ? cbm_ts_lsp_test_parse_type_text(&arena, expected, "test.main")
                                    : cbm_type_unknown();
     cbm_ts_lsp_test_set_type_budget(10000);
-    const CBMType *legacy = cbm_ts_lsp_test_field_type(&ctx, field, true);
-    long budget = cbm_ts_lsp_test_budget_remaining();
-    cbm_ts_lsp_test_set_type_budget(10000);
-    const CBMType *actual = cbm_ts_lsp_test_field_type(&ctx, field, false);
-    ASSERT(cbm_type_equal(legacy, actual));
+    const CBMType *actual = cbm_ts_lsp_test_field_type(&ctx, field);
     ASSERT(cbm_type_equal(actual, want));
-    ASSERT_EQ(cbm_ts_lsp_test_budget_remaining(), budget);
     cbm_arena_destroy(&arena);
     ts_tree_delete(tree);
     ts_parser_delete(parser);
@@ -2110,30 +2105,25 @@ static int check_parameter_properties(int cap) {
     ts_lsp_init(&ctx, &arena, source, (int)strlen(source), NULL, "test.main", false, false,
                 false, NULL);
     const CBMType *text = cbm_type_builtin(&arena, "string");
-    long budgets[2];
-    for (int i = 0; i < 2; i++) {
-        const char *names[4] = {"existing"};
-        const CBMType *types[4] = {text};
-        cbm_ts_lsp_test_set_type_budget(10000);
-        ASSERT_EQ(cbm_ts_lsp_test_collect_param_properties(
-                      &ctx, method, names, types, 1, cap, i == 0),
-                  1);
-        int count = cbm_ts_lsp_test_collect_param_properties(
-            &ctx, constructor, names, types, 1, cap, i == 0);
-        budgets[i] = cbm_ts_lsp_test_budget_remaining();
-        ASSERT_EQ(count, cap);
-        ASSERT_STR_EQ(names[0], "existing");
-        ASSERT(types[0] == text);
-        ASSERT_STR_EQ(names[1], "annotated");
-        ASSERT(cbm_type_equal(types[1], text));
-        if (cap == 3) {
-            ASSERT_STR_EQ(names[2], "plain");
-            ASSERT(cbm_type_is_unknown(types[2]));
-        }
-        ASSERT_NULL(names[cap]);
-        ASSERT_NULL(types[cap]);
+    const char *names[4] = {"existing"};
+    const CBMType *types[4] = {text};
+    cbm_ts_lsp_test_set_type_budget(10000);
+    ASSERT_EQ(cbm_ts_lsp_test_collect_param_properties(
+                  &ctx, method, names, types, 1, cap),
+              1);
+    int count = cbm_ts_lsp_test_collect_param_properties(
+        &ctx, constructor, names, types, 1, cap);
+    ASSERT_EQ(count, cap);
+    ASSERT_STR_EQ(names[0], "existing");
+    ASSERT(types[0] == text);
+    ASSERT_STR_EQ(names[1], "annotated");
+    ASSERT(cbm_type_equal(types[1], text));
+    if (cap == 3) {
+        ASSERT_STR_EQ(names[2], "plain");
+        ASSERT(cbm_type_is_unknown(types[2]));
     }
-    ASSERT_EQ(budgets[0], budgets[1]);
+    ASSERT_NULL(names[cap]);
+    ASSERT_NULL(types[cap]);
     cbm_arena_destroy(&arena);
     ts_tree_delete(tree);
     ts_parser_delete(parser);

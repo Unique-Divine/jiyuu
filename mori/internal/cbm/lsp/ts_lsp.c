@@ -1903,78 +1903,6 @@ const CBMType *cbm_ts_lsp_test_interface_method_signature(TSLSPContext *ctx, TSN
 }
 #endif
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-/* Parsed type of a `type_annotation` field (`: T`), or unknown. */
-static const CBMType *ts_annotation_field_type(TSLSPContext *ctx, TSNode owner) {
-    TSNode tann = ts_node_child_by_field_name(owner, "type", TS_LSP_FIELD_LEN("type"));
-    if (ts_node_is_null(tann))
-        return cbm_type_unknown();
-    TSNode tn =
-        strcmp(ts_node_type(tann), "type_annotation") == 0 ? ts_node_named_child(tann, 0) : tann;
-    return ts_node_is_null(tn) ? cbm_type_unknown() : ts_parse_type_node(ctx, tn);
-}
-
-/* Declared type of a class field (`public_field_definition`) or interface
- * property: the annotation when present, else, for an unannotated field
- * initialised with `new C()`, the type of that instance (#514). No other
- * initializer is inferred: `new` names its type exactly, arbitrary
- * expressions do not. */
-static const CBMType *ts_field_decl_type_c(TSLSPContext *ctx, TSNode m) {
-    if (!ts_node_is_null(ts_node_child_by_field_name(m, "type", TS_LSP_FIELD_LEN("type"))))
-        return ts_annotation_field_type(ctx, m);
-    TSNode val = ts_node_child_by_field_name(m, "value", TS_LSP_FIELD_LEN("value"));
-    if (ts_node_is_null(val) || strcmp(ts_node_type(val), "new_expression") != 0)
-        return cbm_type_unknown();
-    const CBMType *nt = ts_new_expression_type(ctx, val);
-    return nt ? nt : cbm_type_unknown();
-}
-
-/* A constructor parameter is a TS parameter property, i.e. also declares a
- * class field, iff it carries an accessibility modifier, `readonly` or
- * `override`. */
-static bool ts_param_is_property(TSNode p) {
-    uint32_t pc = ts_node_child_count(p);
-    for (uint32_t ci = 0; ci < pc; ci++) {
-        const char *ck = ts_node_type(ts_node_child(p, ci));
-        if (strcmp(ck, "accessibility_modifier") == 0 || strcmp(ck, "readonly") == 0 ||
-            strcmp(ck, "override_modifier") == 0)
-            return true;
-    }
-    return false;
-}
-
-/* Append the parameter properties of a `constructor` method_definition to
- * the field arrays (#514): `constructor(private readonly svc: Svc)` declares
- * field `svc: Svc`, the dominant NestJS injection shape. Any other member is
- * ignored. Returns the new field count. */
-static int ts_collect_param_properties_c(TSLSPContext *ctx, TSNode m, const char **names,
-                                         const CBMType **types, int count, int cap) {
-    TSNode mname = ts_node_child_by_field_name(m, "name", TS_LSP_FIELD_LEN("name"));
-    char *mnm = ts_node_is_null(mname) ? NULL : node_text(ctx, mname);
-    if (!mnm || strcmp(mnm, "constructor") != 0)
-        return count;
-    TSNode params = ts_node_child_by_field_name(m, "parameters", TS_LSP_FIELD_LEN("parameters"));
-    uint32_t pnc = ts_node_is_null(params) ? 0 : ts_node_named_child_count(params);
-    for (uint32_t pi = 0; pi < pnc && count < cap; pi++) {
-        TSNode p = ts_node_named_child(params, pi);
-        const char *pk = ts_node_type(p);
-        if ((strcmp(pk, "required_parameter") != 0 && strcmp(pk, "optional_parameter") != 0) ||
-            !ts_param_is_property(p))
-            continue;
-        TSNode pat = ts_node_child_by_field_name(p, "pattern", TS_LSP_FIELD_LEN("pattern"));
-        if (ts_node_is_null(pat) || strcmp(ts_node_type(pat), "identifier") != 0)
-            continue;
-        char *pnm = node_text(ctx, pat);
-        if (!pnm)
-            continue;
-        names[count] = pnm;
-        types[count] = ts_annotation_field_type(ctx, p);
-        count++;
-    }
-    return count;
-}
-#endif
-
 extern const CBMType *cbm_rust_ts_field_decl_type(
     TSLSPContext *, TSNode, const CBMType *(*parse_type)(TSLSPContext *, TSNode),
     const CBMType *(*new_type)(TSLSPContext *, TSNode));
@@ -1993,15 +1921,13 @@ static int ts_collect_param_properties(TSLSPContext *ctx, TSNode node, const cha
 }
 
 #ifdef CBM_ENABLE_TEST_SEAMS
-const CBMType *cbm_ts_lsp_test_field_type(TSLSPContext *ctx, TSNode node, bool legacy) {
-    return legacy ? ts_field_decl_type_c(ctx, node) : ts_field_decl_type(ctx, node);
+const CBMType *cbm_ts_lsp_test_field_type(TSLSPContext *ctx, TSNode node) {
+    return ts_field_decl_type(ctx, node);
 }
 
 int cbm_ts_lsp_test_collect_param_properties(TSLSPContext *ctx, TSNode node, const char **names,
-                                             const CBMType **types, int count, int cap,
-                                             bool legacy) {
-    return legacy ? ts_collect_param_properties_c(ctx, node, names, types, count, cap)
-                  : ts_collect_param_properties(ctx, node, names, types, count, cap);
+                                             const CBMType **types, int count, int cap) {
+    return ts_collect_param_properties(ctx, node, names, types, count, cap);
 }
 #endif
 
