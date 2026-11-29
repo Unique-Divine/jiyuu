@@ -603,11 +603,6 @@ RustMacroRulesView cbm_rust_macro_rules_view(RustLSPContext *ctx) {
     };
 }
 
-extern void cbm_rust_collect_macro_rules(RustLSPContext *ctx, const TSNode *root);
-static void rust_collect_macro_rules(RustLSPContext *ctx, TSNode root) {
-    cbm_rust_collect_macro_rules(ctx, &root);
-}
-
 /* ── Metavar matching + substitution ─────────────────────────────
  *
  * Real `macro_rules!` semantics in a clean-room subset. We implement
@@ -772,12 +767,7 @@ const char *cbm_rust_statement_function_qn(const CBMRegisteredFunc *func) {
     return func->qualified_name;
 }
 
-extern void cbm_rust_bind_pattern(RustLSPContext *ctx, const TSNode *pattern, const CBMType *type);
 extern void cbm_rust_process_statement(RustLSPContext *ctx, const TSNode *node);
-
-static void rust_bind_pattern(RustLSPContext *ctx, TSNode pattern, const CBMType *type) {
-    cbm_rust_bind_pattern(ctx, &pattern, type);
-}
 
 void rust_process_statement(RustLSPContext *ctx, TSNode node) {
     cbm_rust_process_statement(ctx, &node);
@@ -1511,80 +1501,6 @@ void rust_lsp_process_file(RustLSPContext *ctx, TSNode root) {
     cbm_rust_process_file(ctx, &root);
 }
 
-/* Process a single function: bind parameters / `self`, then walk body. */
-static void rust_process_function(RustLSPContext *ctx, TSNode func_node, const char *parent_qn) {
-    TSNode name_node = ts_node_child_by_field_name(func_node, "name", 4);
-    if (ts_node_is_null(name_node))
-        return;
-    char *name = rust_node_text(ctx, name_node);
-    if (!name || !name[0])
-        return;
-
-    const char *prefix = parent_qn ? parent_qn : ctx->module_qn;
-    ctx->enclosing_func_qn = cbm_arena_sprintf(ctx->arena, "%s.%s", prefix, name);
-
-    CBMScope *saved = ctx->current_scope;
-    ctx->current_scope = cbm_scope_push(ctx->arena, ctx->current_scope);
-
-    /* Chalk-lite: capture the active function's type-parameter bounds
-     * and where-clause bounds into ctx so dispatch through generic
-     * receivers can route via the bound trait. */
-    int saved_bound_count = ctx->type_param_bound_count;
-    TSNode tp_list = ts_node_child_by_field_name(func_node, "type_parameters", 15);
-    if (!ts_node_is_null(tp_list)) {
-        char *tp_text = rust_node_text(ctx, tp_list);
-        if (tp_text)
-            rust_collect_bounds_from_text(ctx, tp_text);
-    }
-    TSNode where_clause = ts_node_child_by_field_name(func_node, "where_clause", 12);
-    if (!ts_node_is_null(where_clause)) {
-        char *wt = rust_node_text(ctx, where_clause);
-        if (wt)
-            rust_collect_bounds_from_text(ctx, wt);
-    }
-
-    /* Bind self for impl/trait methods. */
-    TSNode params = ts_node_child_by_field_name(func_node, "parameters", 10);
-    if (!ts_node_is_null(params)) {
-        uint32_t pc = ts_node_named_child_count(params);
-        for (uint32_t i = 0; i < pc; i++) {
-            TSNode p = ts_node_named_child(params, i);
-            const char *pk = ts_node_type(p);
-            if (strcmp(pk, "self_parameter") == 0) {
-                if (ctx->self_type_qn) {
-                    /* Determine if &self / &mut self / self by reference. */
-                    char *text = rust_node_text(ctx, p);
-                    const CBMType *self_t = cbm_type_named(ctx->arena, ctx->self_type_qn);
-                    if (text && strchr(text, '&')) {
-                        self_t = cbm_type_reference(ctx->arena, self_t);
-                    }
-                    cbm_scope_bind(ctx->current_scope, "self", self_t);
-                }
-                continue;
-            }
-            if (strcmp(pk, "parameter") == 0) {
-                TSNode pat = ts_node_child_by_field_name(p, "pattern", 7);
-                TSNode tn = ts_node_child_by_field_name(p, "type", 4);
-                const CBMType *pt =
-                    ts_node_is_null(tn) ? cbm_type_unknown() : rust_parse_type_node(ctx, tn);
-                if (!ts_node_is_null(pat))
-                    rust_bind_pattern(ctx, pat, pt);
-            }
-        }
-    }
-
-    /* Walk function body. */
-    TSNode body = ts_node_child_by_field_name(func_node, "body", 4);
-    if (!ts_node_is_null(body)) {
-        rust_resolve_calls_in_node(ctx, body);
-    }
-
-    ctx->current_scope = saved;
-    ctx->enclosing_func_qn = NULL;
-    /* Restore bound-env count so the caller's bounds are unaffected. */
-    ctx->type_param_bound_count = saved_bound_count;
-}
-
 typedef struct {
     CBMArena *arena;
     CBMRustTypeParamBound **entries;
@@ -1596,192 +1512,9 @@ RustBoundsView cbm_rust_bounds_view(RustLSPContext *ctx) {
 }
 
 extern const char *cbm_rust_lookup_type_param_bound(RustLSPContext *ctx, const char *name);
-extern void cbm_rust_collect_bounds_from_text(RustLSPContext *ctx, const char *text);
 
 static const char *rust_lookup_type_param_bound(RustLSPContext *ctx, const char *name) {
     return cbm_rust_lookup_type_param_bound(ctx, name);
-}
-
-static void rust_collect_bounds_from_text(RustLSPContext *ctx, const char *text) {
-    cbm_rust_collect_bounds_from_text(ctx, text);
-}
-
-/* Helper: does `name` appear in the impl's `<T, U, ...>` type
- * parameter list? Used to detect blanket impls (impl<T: Trait> X for T). */
-static bool rust_impl_has_type_param(RustLSPContext *ctx, TSNode impl_node, const char *name) {
-    if (!name)
-        return false;
-    TSNode tp = ts_node_child_by_field_name(impl_node, "type_parameters", 15);
-    if (ts_node_is_null(tp))
-        return false;
-    uint32_t nc = ts_node_named_child_count(tp);
-    for (uint32_t i = 0; i < nc; i++) {
-        TSNode c = ts_node_named_child(tp, i);
-        const char *ck = ts_node_type(c);
-        if (strcmp(ck, "type_identifier") == 0 || strcmp(ck, "constrained_type_parameter") == 0) {
-            char *nm = rust_node_text(ctx, c);
-            if (!nm)
-                continue;
-            /* For constrained_type_parameter, the name is the
-             * first identifier-y child. */
-            if (strcmp(ck, "constrained_type_parameter") == 0) {
-                TSNode lhs = ts_node_child_by_field_name(c, "left", 4);
-                if (!ts_node_is_null(lhs))
-                    nm = rust_node_text(ctx, lhs);
-            }
-            if (nm && strcmp(nm, name) == 0)
-                return true;
-        }
-    }
-    return false;
-}
-
-static void rust_process_impl(RustLSPContext *ctx, TSNode impl_node) {
-    TSNode type_node = ts_node_child_by_field_name(impl_node, "type", 4);
-    if (ts_node_is_null(type_node))
-        return;
-    char *type_text = rust_node_text(ctx, type_node);
-    if (!type_text)
-        return;
-    cbm_rust_path_strip_impl_args(type_text);
-
-    /* Detect blanket impl: `impl<T: Trait> ForeignTrait for T { ... }`
-     * where type_text is a name that appears in the impl's type
-     * parameters. In that case the receiver isn't a concrete type — it's
-     * any T satisfying the bound. We register the methods on the trait
-     * QN itself so dispatch through T: Trait finds them. */
-    TSNode trait_node = ts_node_child_by_field_name(impl_node, "trait", 5);
-    bool is_blanket =
-        !ts_node_is_null(trait_node) && rust_impl_has_type_param(ctx, impl_node, type_text);
-    const char *effective_recv = NULL;
-
-    if (is_blanket) {
-        char *tt = rust_node_text(ctx, trait_node);
-        if (tt)
-            effective_recv = rust_resolve_path_expr(ctx, tt);
-    } else {
-        effective_recv = rust_resolve_path_expr(ctx, type_text);
-    }
-    if (!effective_recv)
-        return;
-
-    const char *saved_self = ctx->self_type_qn;
-    const char *saved_trait = ctx->self_trait_qn;
-    ctx->self_type_qn = effective_recv;
-    ctx->self_trait_qn = NULL;
-
-    if (!ts_node_is_null(trait_node) && !is_blanket) {
-        char *tt = rust_node_text(ctx, trait_node);
-        if (tt)
-            ctx->self_trait_qn = rust_resolve_path_expr(ctx, tt);
-    }
-
-    TSNode body = ts_node_child_by_field_name(impl_node, "body", 4);
-    if (!ts_node_is_null(body)) {
-        uint32_t nc = ts_node_child_count(body);
-        for (uint32_t i = 0; i < nc; i++) {
-            TSNode c = ts_node_child(body, i);
-            if (ts_node_is_null(c) || !ts_node_is_named(c))
-                continue;
-            const char *ck = ts_node_type(c);
-            if (strcmp(ck, "function_item") == 0) {
-                rust_process_function(ctx, c, effective_recv);
-            }
-        }
-    }
-
-    ctx->self_type_qn = saved_self;
-    ctx->self_trait_qn = saved_trait;
-}
-
-void cbm_rust_process_file_c(RustLSPContext *ctx, TSNode root) {
-    if (ts_node_is_null(root))
-        return;
-
-    /* Pass 0: collect macro_rules! definitions before walking bodies so
-     * macro_invocation handlers can expand user-defined macros. */
-    rust_collect_macro_rules(ctx, root);
-
-    /* Record bare `mod foo;` declarations (file links). The pipeline
-     * uses these to know which sibling files to include in cross-file
-     * resolution. We just store them as Imports with a `mod:` prefix
-     * so the pipeline can distinguish them from `use` imports.
-     *
-     * `mod foo { ... }` (inline module) is NOT recorded — the body is
-     * already in this file. Only bare `mod foo;` declarations are. */
-    {
-        uint32_t rnc = ts_node_child_count(root);
-        for (uint32_t i = 0; i < rnc; i++) {
-            TSNode c = ts_node_child(root, i);
-            if (ts_node_is_null(c))
-                continue;
-            if (strcmp(ts_node_type(c), "mod_item") != 0)
-                continue;
-            /* Inline mod has a `body` field; bare decl does not. */
-            TSNode body = ts_node_child_by_field_name(c, "body", 4);
-            if (!ts_node_is_null(body))
-                continue; /* inline */
-            TSNode mname = ts_node_child_by_field_name(c, "name", 4);
-            if (ts_node_is_null(mname))
-                continue;
-            char *name = rust_node_text(ctx, mname);
-            if (!name)
-                continue;
-            cbm_idxmemo_put_if_absent(&ctx->declared_modules, ctx->arena, name, 1);
-            /* Surface as a synthetic CALLS edge from "<module>" to
-             * the sibling module so the cross-file pass picks it up
-             * via short-name fallback. We attribute it to the file's
-             * synthetic module-scope caller. */
-            const char *save_caller = ctx->enclosing_func_qn;
-            ctx->enclosing_func_qn = ctx->module_qn;
-            rust_emit_resolved_call(ctx,
-                                    cbm_arena_sprintf(ctx->arena, "%s.%s", ctx->module_qn, name),
-                                    "lsp_mod_decl", 0.70f);
-            ctx->enclosing_func_qn = save_caller;
-        }
-    }
-
-    /* Pass 1: bind module-level const/static so functions can see them. */
-    uint32_t nc = ts_node_child_count(root);
-    for (uint32_t i = 0; i < nc; i++) {
-        TSNode c = ts_node_child(root, i);
-        if (ts_node_is_null(c))
-            continue;
-        const char *ck = ts_node_type(c);
-        if (strcmp(ck, "const_item") == 0 || strcmp(ck, "static_item") == 0) {
-            rust_process_statement(ctx, c);
-        }
-    }
-
-    /* Pass 2: walk every top-level item. */
-    for (uint32_t i = 0; i < nc; i++) {
-        TSNode c = ts_node_child(root, i);
-        if (ts_node_is_null(c))
-            continue;
-        const char *ck = ts_node_type(c);
-        if (strcmp(ck, "function_item") == 0) {
-            rust_process_function(ctx, c, NULL);
-        } else if (strcmp(ck, "impl_item") == 0) {
-            rust_process_impl(ctx, c);
-        } else if (strcmp(ck, "mod_item") == 0) {
-            /* Inline module — recurse into its declaration_list. */
-            TSNode body = ts_node_child_by_field_name(c, "body", 4);
-            if (!ts_node_is_null(body)) {
-                uint32_t mnc = ts_node_child_count(body);
-                for (uint32_t j = 0; j < mnc; j++) {
-                    TSNode mc = ts_node_child(body, j);
-                    if (ts_node_is_null(mc))
-                        continue;
-                    const char *mck = ts_node_type(mc);
-                    if (strcmp(mck, "function_item") == 0) {
-                        rust_process_function(ctx, mc, NULL);
-                    } else if (strcmp(mck, "impl_item") == 0) {
-                        rust_process_impl(ctx, mc);
-                    }
-                }
-            }
-        }
-    }
 }
 
 /* ════════════════════════════════════════════════════════════════════
