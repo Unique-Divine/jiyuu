@@ -38,6 +38,12 @@
 #include <string.h>
 
 extern const TSLanguage *tree_sitter_kotlin(void);
+extern void cbm_kotlin_register_property_delegate(KotlinLSPContext *ctx,
+                                                    const char *const *enclosing_class,
+                                                    const char *explicit_owner,
+                                                    const TSNode *property);
+extern void cbm_kotlin_register_property_delegate_c(KotlinLSPContext *ctx, TSNode property,
+                                                     const char *explicit_owner);
 extern void cbm_kotlin_process_call_with_lambda(
     KotlinLSPContext *ctx, CBMArena *arena, const CBMTypeRegistry *registry, CBMScope **scope,
     const CBMType **it_type, const CBMType **this_type, const TSNode *call);
@@ -3262,9 +3268,101 @@ TEST(ktlsp_trailing_lambda_calls_regression) {
     PASS();
 }
 
+TEST(ktlsp_property_delegate_parity) {
+    const struct {
+        const char *source;
+        const char *property;
+        const char *explicit_owner;
+        const char *owner;
+        bool records;
+        bool setter;
+    } cases[] = {
+        {"val item by seed\n", "val item by seed", NULL, NULL, true, false},
+        {"class Holder {\n fun check() {\n var item by seed\n }\n}\n",
+         "var item by seed", NULL, NULL, true, true},
+        {"class Holder {\n val item by seed\n}\n", "val item by seed",
+         NULL, "demo.Holder", true, false},
+        {"class Holder {\n var item by seed\n}\n", "var item by seed",
+         "demo.Explicit", "demo.Explicit", true, true},
+        {"val item = seed\n", "val item = seed", NULL, NULL, false, false},
+        {"var item by unknown\n", "var item by unknown", NULL, NULL, false, false},
+        {"val /* var */ item by seed\n", "val /* var */ item by seed", NULL, NULL, true, true},
+    };
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_kotlin()));
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    cbm_registry_add_func(&registry, (CBMRegisteredFunc){
+        .qualified_name = "demo.Delegate.getValue", .short_name = "getValue",
+        .receiver_type = "demo.Delegate",
+    });
+    cbm_registry_add_func(&registry, (CBMRegisteredFunc){
+        .qualified_name = "demo.Delegate.setValue", .short_name = "setValue",
+        .receiver_type = "demo.Delegate",
+    });
+    const CBMType *delegate = cbm_type_named(&arena, "demo.Delegate");
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const char *source = cases[i].source;
+        uint32_t len = (uint32_t)strlen(source);
+        TSTree *tree = ts_parser_parse_string(parser, NULL, source, len);
+        ASSERT_NOT_NULL(tree);
+        TSNode root = ts_tree_root_node(tree);
+        ASSERT_TRUE(!ts_node_has_error(root));
+        const char *fragment = strstr(source, cases[i].property);
+        ASSERT_NOT_NULL(fragment);
+        uint32_t start = (uint32_t)(fragment - source);
+        uint32_t end = start + (uint32_t)strlen(cases[i].property);
+        TSNode property = ts_node_named_descendant_for_byte_range(root, start, end);
+        ASSERT_TRUE(!ts_node_is_null(property));
+        ASSERT_STR_EQ("property_declaration", ts_node_type(property));
+        CBMResolvedCallArray rust_calls = {0}, c_calls = {0};
+        KotlinLSPContext rust, c;
+        kotlin_lsp_init(&rust, &arena, source, (int)len, &registry, "demo", "demo.Main",
+                        "demo", NULL, &rust_calls);
+        kotlin_lsp_init(&c, &arena, source, (int)len, &registry, "demo", "demo.Main",
+                        "demo", NULL, &c_calls);
+        rust.enclosing_class_qn = c.enclosing_class_qn = "demo.Holder";
+        rust.enclosing_func_qn = c.enclosing_func_qn = "demo.check";
+        cbm_scope_bind(rust.current_scope, "seed", delegate);
+        cbm_scope_bind(c.current_scope, "seed", delegate);
+        for (int repeat = 0; repeat < 2; repeat++) {
+            cbm_kotlin_register_property_delegate(&rust, &rust.enclosing_class_qn,
+                                                     cases[i].explicit_owner, &property);
+            cbm_kotlin_register_property_delegate_c(&c, property, cases[i].explicit_owner);
+        }
+        ASSERT_EQ(c_calls.count, rust_calls.count);
+        ASSERT_EQ(0, rust_calls.count);
+        ASSERT_EQ(c.delegate_count, rust.delegate_count);
+        ASSERT_EQ(cases[i].records, rust.delegate_count);
+        if (rust.delegate_count) {
+            const CBMKotlinDelegateBinding *actual = &rust.delegate_bindings[0];
+            const CBMKotlinDelegateBinding *expected = &c.delegate_bindings[0];
+            ASSERT_STR_EQ(expected->name, actual->name);
+            ASSERT_STR_EQ(expected->owner_qn, actual->owner_qn);
+            ASSERT_STR_EQ(expected->getter_qn, actual->getter_qn);
+            ASSERT_STR_EQ(expected->setter_qn, actual->setter_qn);
+            ASSERT_EQ(expected->scope == c.current_scope, actual->scope == rust.current_scope);
+            ASSERT_STR_EQ("item", actual->name);
+            ASSERT_STR_EQ(cases[i].owner, actual->owner_qn);
+            ASSERT_TRUE(actual->scope == (cases[i].owner ? NULL : rust.current_scope));
+            ASSERT_STR_EQ("demo.Delegate.getValue", actual->getter_qn);
+            ASSERT_STR_EQ(cases[i].setter ? "demo.Delegate.setValue" : NULL, actual->setter_qn);
+        }
+        ts_tree_delete(tree);
+    }
+    cbm_arena_destroy(&arena);
+    ts_parser_delete(parser);
+    printf("\n  Verified %zu Kotlin property delegate cases.\n", sizeof(cases) / sizeof(cases[0]));
+    PASS();
+}
+
 /* ── suite registration ────────────────────────────────────── */
 
 SUITE(kotlin_lsp) {
+    RUN_TEST(ktlsp_property_delegate_parity);
     RUN_TEST(ktlsp_trailing_lambda_calls_regression);
     RUN_TEST(ktlsp_lambda_walk_regression);
     RUN_TEST(ktlsp_for_statement_regression);
