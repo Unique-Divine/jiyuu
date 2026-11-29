@@ -397,7 +397,27 @@ const char *cbm_rust_path_test_resolve(RustLSPContext *ctx, const char *path, bo
 }
 #endif
 
+typedef const char *(*RustTypePathLookup)(RustLSPContext *ctx, const char *path, bool type_path);
+
+extern const CBMType *cbm_rust_parse_type_node(RustLSPContext *ctx, CBMArena *arena,
+                                              const char *source, const char *self_type,
+                                              const TSNode *node, RustTypePathLookup resolve);
+extern const CBMType *cbm_rust_parse_type_text(CBMArena *arena, const char *text,
+                                              const char *module_qn, const char *const *type_params);
+
+static const char *rust_type_node_path(RustLSPContext *ctx, const char *path, bool type_path) {
+    return type_path ? resolve_path_to_type_qn(ctx, path) : rust_resolve_path_expr(ctx, path);
+}
+
 const CBMType *rust_parse_type_node(RustLSPContext *ctx, TSNode node) {
+    if (ts_node_is_null(node)) {
+        return cbm_type_unknown();
+    }
+    return cbm_rust_parse_type_node(ctx, ctx->arena, ctx->source, ctx->self_type_qn, &node,
+                                    rust_type_node_path);
+}
+
+const CBMType *cbm_rust_parse_type_node_c(RustLSPContext *ctx, TSNode node) {
     if (ts_node_is_null(node)) {
         return cbm_type_unknown();
     }
@@ -447,7 +467,7 @@ const CBMType *rust_parse_type_node(RustLSPContext *ctx, TSNode node) {
                 inner = ts_node_named_child(node, nc - 1);
             }
         }
-        const CBMType *elem = rust_parse_type_node(ctx, inner);
+        const CBMType *elem = cbm_rust_parse_type_node_c(ctx, inner);
         return cbm_type_reference(ctx->arena, elem);
     }
 
@@ -460,7 +480,7 @@ const CBMType *rust_parse_type_node(RustLSPContext *ctx, TSNode node) {
                 inner = ts_node_named_child(node, nc - 1);
             }
         }
-        return cbm_type_pointer(ctx->arena, rust_parse_type_node(ctx, inner));
+        return cbm_type_pointer(ctx->arena, cbm_rust_parse_type_node_c(ctx, inner));
     }
 
     /* array_type: [T; N] — treated as slice T */
@@ -472,7 +492,7 @@ const CBMType *rust_parse_type_node(RustLSPContext *ctx, TSNode node) {
         if (ts_node_is_null(elem) && ts_node_named_child_count(node) > 0) {
             elem = ts_node_named_child(node, 0);
         }
-        return cbm_type_slice(ctx->arena, rust_parse_type_node(ctx, elem));
+        return cbm_type_slice(ctx->arena, cbm_rust_parse_type_node_c(ctx, elem));
     }
 
     /* slice_type: [T] */
@@ -481,7 +501,7 @@ const CBMType *rust_parse_type_node(RustLSPContext *ctx, TSNode node) {
         if (ts_node_is_null(elem) && ts_node_named_child_count(node) > 0) {
             elem = ts_node_named_child(node, 0);
         }
-        return cbm_type_slice(ctx->arena, rust_parse_type_node(ctx, elem));
+        return cbm_type_slice(ctx->arena, cbm_rust_parse_type_node_c(ctx, elem));
     }
 
     /* tuple_type: (T1, T2, …) */
@@ -490,7 +510,7 @@ const CBMType *rust_parse_type_node(RustLSPContext *ctx, TSNode node) {
         int count = 0;
         uint32_t nc = ts_node_named_child_count(node);
         for (uint32_t i = 0; i < nc && count < 16; i++) {
-            elems[count++] = rust_parse_type_node(ctx, ts_node_named_child(node, i));
+            elems[count++] = cbm_rust_parse_type_node_c(ctx, ts_node_named_child(node, i));
         }
         if (count == 0) {
             return cbm_type_builtin(ctx->arena, "()");
@@ -536,7 +556,7 @@ const CBMType *rust_parse_type_node(RustLSPContext *ctx, TSNode node) {
                 if (strcmp(tk, "lifetime") == 0) {
                     continue;
                 }
-                targs[targ_count++] = rust_parse_type_node(ctx, tc);
+                targs[targ_count++] = cbm_rust_parse_type_node_c(ctx, tc);
             }
         }
         if (targ_count > 0) {
@@ -556,7 +576,7 @@ const CBMType *rust_parse_type_node(RustLSPContext *ctx, TSNode node) {
         if (ts_node_is_null(inner) && ts_node_named_child_count(node) > 0) {
             inner = ts_node_named_child(node, 0);
         }
-        return rust_parse_type_node(ctx, inner);
+        return cbm_rust_parse_type_node_c(ctx, inner);
     }
 
     /* abstract_type: impl Trait — best-effort same as dyn Trait */
@@ -565,17 +585,17 @@ const CBMType *rust_parse_type_node(RustLSPContext *ctx, TSNode node) {
         if (ts_node_is_null(inner) && ts_node_named_child_count(node) > 0) {
             inner = ts_node_named_child(node, 0);
         }
-        return rust_parse_type_node(ctx, inner);
+        return cbm_rust_parse_type_node_c(ctx, inner);
     }
 
     /* bounded_type: T + Trait + 'a — take the first child */
     if (strcmp(kind, "bounded_type") == 0 && ts_node_named_child_count(node) > 0) {
-        return rust_parse_type_node(ctx, ts_node_named_child(node, 0));
+        return cbm_rust_parse_type_node_c(ctx, ts_node_named_child(node, 0));
     }
 
     /* parenthesized_type or wrapped types */
     if (strcmp(kind, "parenthesized_type") == 0 && ts_node_named_child_count(node) > 0) {
-        return rust_parse_type_node(ctx, ts_node_named_child(node, 0));
+        return cbm_rust_parse_type_node_c(ctx, ts_node_named_child(node, 0));
     }
 
     /* qualified_type: <T as Trait>::Item */
@@ -595,7 +615,7 @@ const CBMType *rust_parse_type_node(RustLSPContext *ctx, TSNode node) {
  * area that tree-sitter would produce in `rust_parse_type_node` but
  * without a parser. This is the same trade-off `cbm_rust_parse_return_type_text`
  * makes for Go. */
-static const CBMType *parse_type_text_with_params(CBMArena *arena, const char *text,
+const CBMType *cbm_rust_parse_type_text_c(CBMArena *arena, const char *text,
                                                   const char *module_qn, const char **type_params) {
     if (!text || !text[0]) {
         return cbm_type_unknown();
@@ -654,7 +674,7 @@ static const CBMType *parse_type_text_with_params(CBMArena *arena, const char *t
         if (strncmp(p, "mut ", 4) == 0) {
             p += 4;
         }
-        const CBMType *elem = parse_type_text_with_params(arena, p, module_qn, type_params);
+        const CBMType *elem = cbm_rust_parse_type_text_c(arena, p, module_qn, type_params);
         return cbm_type_reference(arena, elem);
     }
 
@@ -667,7 +687,7 @@ static const CBMType *parse_type_text_with_params(CBMArena *arena, const char *t
             p += 4;
         }
         return cbm_type_pointer(arena,
-                                parse_type_text_with_params(arena, p, module_qn, type_params));
+                                cbm_rust_parse_type_text_c(arena, p, module_qn, type_params));
     }
 
     /* Slice: [T] */
@@ -687,7 +707,7 @@ static const CBMType *parse_type_text_with_params(CBMArena *arena, const char *t
             }
         }
         return cbm_type_slice(arena,
-                              parse_type_text_with_params(arena, inner, module_qn, type_params));
+                              cbm_rust_parse_type_text_c(arena, inner, module_qn, type_params));
     }
 
     /* Unit / never */
@@ -717,7 +737,7 @@ static const CBMType *parse_type_text_with_params(CBMArena *arena, const char *t
             }
         }
         if (!has_comma) {
-            return parse_type_text_with_params(arena, inner, module_qn, type_params);
+            return cbm_rust_parse_type_text_c(arena, inner, module_qn, type_params);
         }
         /* Split by top-level commas. */
         const CBMType *elems[16];
@@ -737,7 +757,7 @@ static const CBMType *parse_type_text_with_params(CBMArena *arena, const char *t
                     start++;
                 if (count < 15 && *start) {
                     elems[count++] =
-                        parse_type_text_with_params(arena, start, module_qn, type_params);
+                        cbm_rust_parse_type_text_c(arena, start, module_qn, type_params);
                 }
                 if (save == '\0')
                     break;
@@ -779,7 +799,7 @@ static const CBMType *parse_type_text_with_params(CBMArena *arena, const char *t
                     /* Skip lifetime args. */
                     if (*start != '\'' && *start && targ_count < 15) {
                         targs[targ_count++] =
-                            parse_type_text_with_params(arena, start, module_qn, type_params);
+                            cbm_rust_parse_type_text_c(arena, start, module_qn, type_params);
                     }
                     if (save == '\0')
                         break;
@@ -825,7 +845,7 @@ static const CBMType *parse_type_text_with_params(CBMArena *arena, const char *t
 /* Public-ish helper used by the cross-file path. */
 static const CBMType *rust_parse_return_type_text(CBMArena *arena, const char *text,
                                                   const char *module_qn) {
-    return parse_type_text_with_params(arena, text, module_qn, NULL);
+    return cbm_rust_parse_type_text(arena, text, module_qn, NULL);
 }
 
 typedef struct {
