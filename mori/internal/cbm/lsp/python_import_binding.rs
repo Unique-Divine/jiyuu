@@ -340,7 +340,6 @@ unsafe extern "C" fn mori_py_bind_import(
     }
 }
 
-const UNKNOWN: c_int = 0;
 const AMBIGUOUS: c_int = 4;
 
 impl Match {
