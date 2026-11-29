@@ -4976,36 +4976,24 @@ TEST(tslsp_nocrash_named_tuple) {
 /* ── keyof / T[K] / typeof in type position ─────────────────────────────────── */
 
 static int check_member_lookup(const char *source, const char *target, int expected) {
-    cbm_ts_lsp_test_set_member_lookup_legacy(true);
-    CBMFileResult *legacy = extract_ts(source);
-    int legacy_member_steps = cbm_ts_lsp_test_max_member_lookup_steps();
-    int legacy_method_steps = cbm_ts_lsp_test_max_method_lookup_steps();
-    cbm_ts_lsp_test_set_member_lookup_legacy(false);
-    CBMFileResult *rust = extract_ts(source);
-    ASSERT_NOT_NULL(legacy);
-    ASSERT_NOT_NULL(rust);
-    ASSERT_EQ(cbm_ts_lsp_test_max_member_lookup_steps(), legacy_member_steps);
-    ASSERT_EQ(cbm_ts_lsp_test_max_method_lookup_steps(), legacy_method_steps);
-    ASSERT_EQ(rust->resolved_calls.count, legacy->resolved_calls.count);
+    CBMFileResult *result = extract_ts(source);
+    ASSERT_NOT_NULL(result);
+    ASSERT_LTE(cbm_ts_lsp_test_max_member_lookup_steps(), 64);
+    ASSERT_LTE(cbm_ts_lsp_test_max_method_lookup_steps(), 64);
     int matches = 0;
-    for (int i = 0; i < rust->resolved_calls.count; i++) {
-        const CBMResolvedCall *a = &rust->resolved_calls.items[i];
-        const CBMResolvedCall *b = &legacy->resolved_calls.items[i];
-        ASSERT_STR_EQ(a->caller_qn, b->caller_qn);
-        ASSERT_STR_EQ(a->callee_qn, b->callee_qn);
-        ASSERT_STR_EQ(a->strategy, b->strategy);
-        ASSERT_FLOAT_EQ(a->confidence, b->confidence, 0.0);
-        ASSERT_STR_EQ(a->reason, b->reason);
-        ASSERT_EQ(a->kind, b->kind);
-        ASSERT_EQ(a->site_start_byte, b->site_start_byte);
-        ASSERT_EQ(a->site_end_byte, b->site_end_byte);
-        ASSERT_EQ(a->source_origin, b->source_origin);
-        ASSERT_STR_EQ(a->callee_sig, b->callee_sig);
-        if (a->confidence > 0 && a->callee_qn && strstr(a->callee_qn, target))
+    for (int i = 0; i < result->resolved_calls.count; i++) {
+        const CBMResolvedCall *row = &result->resolved_calls.items[i];
+        if (row->confidence > 0 && row->callee_qn && strstr(row->callee_qn, target)) {
+            ASSERT_EQ(row->kind, CBM_RESOLVED_INVOCATION);
+            ASSERT_STR_EQ(row->strategy, "lsp_ts_method");
+            ASSERT_FLOAT_EQ(row->confidence, 0.95f, 0.0);
+            ASSERT_GT(row->site_end_byte, row->site_start_byte);
             matches++;
+        }
     }
-    cbm_free_result(legacy);
-    cbm_free_result(rust);
+    if (!source[0])
+        ASSERT_EQ(result->resolved_calls.count, 0);
+    cbm_free_result(result);
     ASSERT_EQ(matches, expected);
     PASS();
 }
@@ -5052,22 +5040,17 @@ TEST(tslsp_member_lookup_key_bounds_and_indexed_access) {
     TSLSPContext ctx = {.arena = &arena, .registry = &reg};
     const CBMType *bag = cbm_type_named(&arena, "test.Bag");
     const CBMType *key = cbm_type_ts_literal(&arena, "string", "key64");
-    cbm_ts_lsp_test_set_member_lookup_legacy(true);
-    const CBMType *legacy_keys = cbm_ts_lsp_test_eval_member_type(&ctx, bag, NULL, true);
-    const CBMType *legacy_field = cbm_ts_lsp_test_eval_member_type(&ctx, bag, key, false);
-    cbm_ts_lsp_test_set_member_lookup_legacy(false);
-    const CBMType *rust_keys = cbm_ts_lsp_test_eval_member_type(&ctx, bag, NULL, true);
-    const CBMType *rust_field = cbm_ts_lsp_test_eval_member_type(&ctx, bag, key, false);
-    ASSERT_EQ(legacy_keys->kind, CBM_TYPE_UNION);
-    ASSERT_EQ(rust_keys->kind, CBM_TYPE_UNION);
-    ASSERT_EQ(legacy_keys->data.union_type.count, 63);
-    ASSERT_EQ(rust_keys->data.union_type.count, 63);
+    const CBMType *keys = cbm_ts_lsp_test_eval_member_type(&ctx, bag, NULL, true);
+    const CBMType *field = cbm_ts_lsp_test_eval_member_type(&ctx, bag, key, false);
+    ASSERT_EQ(keys->kind, CBM_TYPE_UNION);
+    ASSERT_EQ(keys->data.union_type.count, 63);
     for (int i = 0; i < 63; i++) {
-        ASSERT_TRUE(cbm_type_equal(legacy_keys->data.union_type.members[i],
-                                   rust_keys->data.union_type.members[i]));
+        const CBMType *member = keys->data.union_type.members[i];
+        ASSERT_EQ(member->kind, CBM_TYPE_TS_LITERAL);
+        ASSERT_STR_EQ(member->data.literal_ts.tag, "string");
+        ASSERT_STR_EQ(member->data.literal_ts.value, names[i]);
     }
-    ASSERT(rust_field == legacy_field);
-    ASSERT(rust_field == number);
+    ASSERT(field == number);
     cbm_arena_destroy(&arena);
     PASS();
 }
