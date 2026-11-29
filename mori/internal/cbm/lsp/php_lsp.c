@@ -22,6 +22,7 @@
 #include "lsp_work.h"
 #include "../cbm.h"
 #include "../helpers.h"
+#include "../native_tree_ffi.h"
 #include "../../../src/foundation/hash_table.h"
 #include <ctype.h>
 #include <stdio.h>
@@ -123,7 +124,9 @@ static const char *php_short_name(const char *qn) {
     return last;
 }
 
-static bool php_is_builtin_type_name(const char *n) {
+bool cbm_php_is_builtin_type_name(const char *n);
+
+bool cbm_php_is_builtin_type_name(const char *n) {
     if (!n)
         return false;
     static const char *const builtins[] = {
@@ -230,7 +233,7 @@ const char *php_resolve_class_name(PHPLSPContext *ctx, const char *name) {
     if (strcmp(name, "parent") == 0) {
         return ctx->enclosing_parent_qn;
     }
-    if (php_is_builtin_type_name(name))
+    if (cbm_php_is_builtin_type_name(name))
         return NULL;
 
     /* Fully-qualified — leading backslash. */
@@ -330,66 +333,23 @@ static bool class_has_magic_call(PHPLSPContext *ctx, const char *class_qn, bool 
 
 /* ── type parsing ───────────────────────────────────────────────── */
 
+extern const CBMType *cbm_php_parse_type_node(PHPLSPContext *ctx, CBMArena *arena,
+                                             const TSNode *node);
+const char *cbm_php_type_node_text(PHPLSPContext *ctx, const TSNode *node);
+bool cbm_php_type_is_concrete(const CBMType *type);
+
+const char *cbm_php_type_node_text(PHPLSPContext *ctx, const TSNode *node) {
+    cbm_ffi_ts_node_written(node);
+    return php_node_text(ctx, *node);
+}
+
+bool cbm_php_type_is_concrete(const CBMType *type) {
+    return type && type->kind != CBM_TYPE_UNKNOWN &&
+           (type->kind != CBM_TYPE_BUILTIN || strcmp(type->data.builtin.name, "null") != 0);
+}
+
 const CBMType *php_parse_type_node(PHPLSPContext *ctx, TSNode node) {
-    if (ts_node_is_null(node))
-        return cbm_type_unknown();
-
-    const char *kind = ts_node_type(node);
-
-    if (strcmp(kind, "primitive_type") == 0) {
-        char *t = php_node_text(ctx, node);
-        return cbm_type_builtin(ctx->arena, t ? t : "mixed");
-    }
-    if (strcmp(kind, "named_type") == 0 || strcmp(kind, "qualified_name") == 0 ||
-        strcmp(kind, "name") == 0) {
-        char *t = php_node_text(ctx, node);
-        if (!t)
-            return cbm_type_unknown();
-        const char *resolved = php_resolve_class_name(ctx, t);
-        if (!resolved)
-            return cbm_type_unknown();
-        return cbm_type_named(ctx->arena, resolved);
-    }
-    if (strcmp(kind, "optional_type") == 0) {
-        /* ?Foo — strip the '?' and recurse. */
-        uint32_t nc = ts_node_child_count(node);
-        for (uint32_t i = 0; i < nc; i++) {
-            TSNode c = ts_node_child(node, i);
-            if (!ts_node_is_null(c) && ts_node_is_named(c)) {
-                return php_parse_type_node(ctx, c);
-            }
-        }
-        return cbm_type_unknown();
-    }
-    if (strcmp(kind, "union_type") == 0 || strcmp(kind, "intersection_type") == 0 ||
-        strcmp(kind, "disjunctive_normal_form_type") == 0) {
-        /* Pick the first concrete (non-null) named member as a heuristic;
-         * full DNF dispatch is Phase 2.5 at best. */
-        uint32_t nc = ts_node_child_count(node);
-        for (uint32_t i = 0; i < nc; i++) {
-            TSNode c = ts_node_child(node, i);
-            if (ts_node_is_null(c) || !ts_node_is_named(c))
-                continue;
-            const CBMType *t = php_parse_type_node(ctx, c);
-            if (t && t->kind != CBM_TYPE_UNKNOWN) {
-                if (t->kind == CBM_TYPE_BUILTIN && strcmp(t->data.builtin.name, "null") == 0) {
-                    continue;
-                }
-                return t;
-            }
-        }
-        return cbm_type_unknown();
-    }
-    /* Fallback: try to read raw text and treat as a name. */
-    char *t = php_node_text(ctx, node);
-    if (!t)
-        return cbm_type_unknown();
-    if (php_is_builtin_type_name(t))
-        return cbm_type_builtin(ctx->arena, t);
-    const char *resolved = php_resolve_class_name(ctx, t);
-    if (!resolved)
-        return cbm_type_unknown();
-    return cbm_type_named(ctx->arena, resolved);
+    return cbm_php_parse_type_node(ctx, ctx->arena, &node);
 }
 
 /* ── PHPDoc minimal parser ──────────────────────────────────────── */
@@ -578,7 +538,7 @@ static const CBMType *resolve_phpdoc_type(PHPLSPContext *ctx, const char *type_t
             return aliased;
     }
 
-    if (php_is_builtin_type_name(first)) {
+    if (cbm_php_is_builtin_type_name(first)) {
         if (has_generic) {
             /* `array<T>`, `iterable<T>`, `list<T>`, `callable<...>`. We
              * preserve the template form so foreach can extract elements
@@ -2891,7 +2851,7 @@ static const CBMType *parse_return_type_text(CBMArena *arena, const char *text,
     /* Skip leading ":?" / "?". */
     while (*text == ':' || *text == ' ' || *text == '?')
         text++;
-    if (php_is_builtin_type_name(text))
+    if (cbm_php_is_builtin_type_name(text))
         return cbm_type_builtin(arena, text);
 
     /* If union/intersection, take leftmost non-null. */
@@ -2919,7 +2879,7 @@ static const CBMType *parse_return_type_text(CBMArena *arena, const char *text,
     *end = '\0';
     if (!*first || strcmp(first, "null") == 0)
         return cbm_type_unknown();
-    if (php_is_builtin_type_name(first))
+    if (cbm_php_is_builtin_type_name(first))
         return cbm_type_builtin(arena, first);
 
     /* Resolve via use map. */
