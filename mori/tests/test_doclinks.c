@@ -1031,7 +1031,7 @@ TEST(doclinks_cs_reference_path) {
     PASS();
 }
 
-TEST(doclinks_cs_signature_parity) {
+TEST(doclinks_cs_signature) {
     char tmp[] = "/tmp/cbm_dlcs_signature_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
     th_write_file(TH_PATH(tmp, "Empty.cs"), "");
@@ -1054,26 +1054,13 @@ TEST(doclinks_cs_signature_parity) {
                   "/// </summary>\n"
                   "public class Docs { }\n");
 
-    char rust_db[512];
-    char c_db[512];
-    snprintf(rust_db, sizeof(rust_db), "%s/rust.db", tmp);
-    snprintf(c_db, sizeof(c_db), "%s/c.db", tmp);
-    ASSERT_EQ(dm_index(tmp, rust_db, NULL), 0);
-    cbm_doclink_cs_test_use_c_signature(true);
-    int rc = dm_index(tmp, c_db, NULL);
-    cbm_doclink_cs_test_use_c_signature(false);
-    ASSERT_EQ(rc, 0);
-    char *rust = dm_doclink_state(rust_db);
-    char *c = dm_doclink_state(c_db);
-    ASSERT_NOT_NULL(rust);
-    ASSERT_NOT_NULL(c);
-    ASSERT_STR_EQ(rust, c);
-    free(rust);
-    free(c);
+    char db[512];
+    snprintf(db, sizeof(db), "%s/signature.db", tmp);
+    ASSERT_EQ(dm_index(tmp, db, NULL), 0);
 
     char props[256];
     int n;
-    dm_edge(rust_db, "Docs.Docs", "Target.Box.Nested.Match", props, sizeof(props), &n);
+    dm_edge(db, "Docs.Docs", "Target.Box.Nested.Match", props, sizeof(props), &n);
     ASSERT_EQ(n, 1);
     ASSERT_NOT_NULL(strstr(props, "\"count\":2"));
     ASSERT_NOT_NULL(strstr(props, "\"line\":2"));
@@ -1082,9 +1069,8 @@ TEST(doclinks_cs_signature_parity) {
                           "WHERE a.raw = 'M:Library.Box`1.Nested`1.Match``1(`1,`0,``0[])' "
                           "AND b.raw = 'Box{X}.Nested{Y}.Match{Z}(X,Y,Z)' "
                           "AND a.reason = 'missing' AND b.reason = 'missing'";
-    ASSERT_EQ(dm_count(rust_db, ordered), 1);
-    ASSERT_EQ(dm_count(c_db, ordered), 1);
-    ASSERT_EQ(dm_count(rust_db, "SELECT count(*) FROM doc_link_unresolved WHERE raw = 'V'"), 0);
+    ASSERT_EQ(dm_count(db, ordered), 1);
+    ASSERT_EQ(dm_count(db, "SELECT count(*) FROM doc_link_unresolved WHERE raw = 'V'"), 0);
     th_cleanup(tmp);
     PASS();
 }
@@ -1127,5 +1113,5 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_cs_rejected_scope);
     RUN_TEST(doclinks_cs_reference_binding);
     RUN_TEST(doclinks_cs_reference_path);
-    RUN_TEST(doclinks_cs_signature_parity);
+    RUN_TEST(doclinks_cs_signature);
 }

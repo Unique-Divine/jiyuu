@@ -898,42 +898,8 @@ extern bool mori_cs_doclink_read_scope(const char *blob, const cs_scope_reader_t
 extern int mori_cs_doclink_parameter_position(const cs_tparam_t *parameters, int count, int owner,
                                               const char *name, size_t length);
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static atomic_bool cs_test_use_c_signature;
-
-void cbm_doclink_cs_test_use_c_signature(bool on) {
-    atomic_store(&cs_test_use_c_signature, on);
-}
-
-static int tparam_find_c(const cs_file_t *f, int owner, const char *name, size_t len) {
-    int lo = 0;
-    int hi = f->ntparams;
-    while (lo < hi) {
-        int mid = lo + ((hi - lo) / PAIR_LEN);
-        const cs_tparam_t *t = &f->tparams[mid];
-        int c = t->owner != owner ? (t->owner < owner ? -1 : 1) : strncmp(t->name, name, len);
-        if (c == 0 && t->name[len] != '\0') {
-            c = 1;
-        }
-        if (c < 0) {
-            lo = mid + SKIP_ONE;
-        } else if (c > 0) {
-            hi = mid;
-        } else {
-            return t->pos;
-        }
-    }
-    return CS_NONE;
-}
-#endif
-
 /* Position of the type parameter `name` of `owner` in `f`, or CS_NONE. */
 static int tparam_find(const cs_file_t *f, int owner, const char *name, size_t len) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&cs_test_use_c_signature)) {
-        return tparam_find_c(f, owner, name, len);
-    }
-#endif
     return mori_cs_doclink_parameter_position(f->tparams, f->ntparams, owner, name, len);
 }
 
@@ -2842,16 +2808,6 @@ typedef struct {
     bool keyword;       /* a keyword alias, rewritten to its System type */
 } cs_ref_t;
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static bool is_open_bracket(char c) {
-    return c == '<' || c == '{' || c == '[' || c == '(';
-}
-
-static bool is_close_bracket(char c) {
-    return c == '>' || c == '}' || c == ']' || c == ')';
-}
-#endif
-
 /* The Rust parser borrows type argument spans from the input for the
  * duration of the using, base, or cref lookup. */
 extern bool mori_cs_doclink_parse_name(const char *text, size_t len, cs_seg_t *segs, int *nsegs,
@@ -3082,140 +3038,6 @@ typedef struct {
 
 enum { CS_FIT_NO = 0, CS_FIT_UNKNOWN, CS_FIT_EXACT };
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static size_t suffix_start(const char *s, size_t n) {
-    size_t e = n;
-    while (e > 0 && strchr("[],*", s[e - SKIP_ONE])) {
-        e--;
-    }
-    return e;
-}
-
-/* Position of `name` among the ','-separated type arguments of a segment. */
-static int targ_position(const cs_seg_t *seg, const char *name, size_t len) {
-    int pos = 0;
-    int depth = 0;
-    size_t start = 0;
-    for (size_t i = 0; seg->targs && i <= seg->targs_len; i++) {
-        char ch = i < seg->targs_len ? seg->targs[i] : ',';
-        if (is_open_bracket(ch)) {
-            depth++;
-        } else if (is_close_bracket(ch)) {
-            depth--;
-        } else if (ch == ',' && depth == 0) {
-            const char *a = seg->targs + start;
-            size_t al = i - start;
-            while (al > 0 && isspace((unsigned char)*a)) {
-                a++;
-                al--;
-            }
-            while (al > 0 && isspace((unsigned char)a[al - SKIP_ONE])) {
-                al--;
-            }
-            if (al == len && memcmp(a, name, len) == 0) {
-                return pos;
-            }
-            pos++;
-            start = i + SKIP_ONE;
-        }
-    }
-    return CS_NONE;
-}
-
-/* The position a doc ID's `N (*method false) or ``N (*method true) names;
- * CS_NONE for any other text. */
-static int slot_of(const char *s, size_t n, bool *method) {
-    size_t ticks = 0;
-    while (ticks < n && s[ticks] == '`') {
-        ticks++;
-    }
-    if (ticks == 0 || ticks > PAIR_LEN || ticks == n) {
-        return CS_NONE;
-    }
-    int pos = 0;
-    for (size_t i = ticks; i < n; i++) {
-        if (!isdigit((unsigned char)s[i]) || pos > CBM_SZ_4K) {
-            return CS_NONE;
-        }
-        pos = (pos * CBM_DECIMAL_BASE) + (s[i] - '0');
-    }
-    *method = ticks == PAIR_LEN;
-    return pos;
-}
-
-/* A written type variable and a declared one are the same when they stand at
- * the same position of the same list: the method's own list, the declaring
- * type's, its outer type's, and so on. A doc ID writes the position itself;
- * there the positions of a type's list count on from its outer types'. */
-static bool same_type_variable(const cs_ctx_t *c, const cs_ref_t *r, cs_where_t w,
-                               const cs_mref_t *mr, const char *written, size_t wl,
-                               const char *declared, size_t dl) {
-    const cs_file_t *f = &c->ix->files[mr->file];
-    bool slot_method = false;
-    int slot = slot_of(written, wl, &slot_method);
-    int pos = tparam_find(f, f->ntypes + mr->midx, declared, dl);
-    if (pos >= 0) {
-        if (slot >= 0) {
-            return slot_method && slot == pos;
-        }
-        return w.member_seg >= 0 && targ_position(&r->segs[w.member_seg], written, wl) == pos;
-    }
-    int seg = w.type_seg;
-    for (int t = f->members[mr->midx].type; t >= 0; t = f->types[t].outer, seg--) {
-        pos = tparam_find(f, t, declared, dl);
-        if (pos < 0) {
-            continue;
-        }
-        if (slot >= 0) {
-            int before = 0;
-            for (int o = f->types[t].outer; o >= 0; o = f->types[o].outer) {
-                before += f->types[o].arity;
-            }
-            return !slot_method && slot == before + pos;
-        }
-        return seg >= 0 && targ_position(&r->segs[seg], written, wl) == pos;
-    }
-    return false;
-}
-
-/* How the written parameter list fits a declared signature: EXACT when every
- * parameter type is the declared one (the same text, or the same type
- * variable), UNKNOWN when the rest are types nothing is known about on
- * either side ("?"), NO otherwise. */
-static int sig_fit_c(const cs_ctx_t *c, const cs_ref_t *r, cs_where_t w, const cs_mref_t *mr) {
-    const char *sig = mref_member(c->ix, mr)->sig;
-    /* counted when the declaration was read: a declared signature is not
-     * walked for every reference that cannot mean it */
-    int nd = mref_member(c->ix, mr)->nparams;
-    if (nd != r->nparams) {
-        return CS_FIT_NO;
-    }
-    cs_work((uint64_t)nd);
-    int fit = CS_FIT_EXACT;
-    const char *p = sig;
-    for (int i = 0; i < nd; i++) {
-        const char *e = strchr(p, '|');
-        size_t dn = e ? (size_t)(e - p) : strlen(p);
-        const char *a = r->params[i];
-        size_t an = strlen(a);
-        if (!(an == dn && memcmp(a, p, an) == 0)) {
-            size_t ab = suffix_start(a, an);
-            size_t db = suffix_start(p, dn);
-            bool same_suffix = (an - ab) == (dn - db) && memcmp(a + ab, p + db, an - ab) == 0;
-            if (same_suffix && same_type_variable(c, r, w, mr, a, ab, p, db)) {
-                /* the same type variable */
-            } else if ((an == SKIP_ONE && a[0] == '?') || (dn == SKIP_ONE && p[0] == '?')) {
-                fit = CS_FIT_UNKNOWN;
-            } else {
-                return CS_FIT_NO;
-            }
-        }
-        p = e ? e + SKIP_ONE : p + dn;
-    }
-    return fit;
-}
-#endif
-
 extern int mori_cs_doclink_signature_fit(const cs_scope_tables_t *tables, const cs_ref_t *ref,
                                          int type_segment, int member_segment, int member);
 
@@ -3223,11 +3045,6 @@ _Static_assert(CS_NONE == -1 && CS_FIT_NO == 0 && CS_FIT_UNKNOWN == 1 && CS_FIT_
                "C# parameter and signature ABI");
 
 static int sig_fit(const cs_ctx_t *c, const cs_ref_t *r, cs_where_t w, const cs_mref_t *mr) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&cs_test_use_c_signature)) {
-        return sig_fit_c(c, r, w, mr);
-    }
-#endif
     const cs_file_t *f = &c->ix->files[mr->file];
     int params = f->members[mr->midx].nparams;
     if (params != r->nparams) {
