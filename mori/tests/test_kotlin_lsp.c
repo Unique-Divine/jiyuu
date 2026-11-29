@@ -38,6 +38,9 @@
 #include <string.h>
 
 extern const TSLanguage *tree_sitter_kotlin(void);
+extern const char **cbm_kotlin_method_dsl_receiver(KotlinLSPContext *ctx, CBMArena *arena,
+                                                    const TSNode *method);
+extern const char **cbm_kotlin_method_dsl_receiver_c(KotlinLSPContext *ctx, const TSNode *method);
 extern bool cbm_kotlin_type_declaration_qn(KotlinLSPContext *ctx, CBMArena *arena,
                                             const TSNode *declaration, const char *prefix,
                                             bool companion, const char **qualified_name);
@@ -2565,6 +2568,54 @@ TEST(ktlsp_type_declaration_identity_regression) {
     PASS();
 }
 
+TEST(ktlsp_method_dsl_receiver_parity) {
+    const struct {
+        const char *source;
+        const char *decorator;
+    } cases[] = {
+        {"", NULL},
+        {"fun plain(label: String) {}\n", NULL},
+        {"fun head(block: Head.() -> Unit) {}\n", "lambda_receiver:demo.Head"},
+        {"fun both(label: String, a: First.() -> Unit, b: Second.() -> Unit) {}\n",
+         "lambda_receiver:demo.First"},
+        {"fun qualified(block: ui.widgets.Box.() -> Unit) {}\n", "lambda_receiver:ui.widgets.Box"},
+    };
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_kotlin()));
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const char *source = cases[i].source;
+        int len = (int)strlen(source);
+        TSTree *tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)len);
+        ASSERT_NOT_NULL(tree);
+        TSNode root = ts_tree_root_node(tree);
+        ASSERT_TRUE(!ts_node_has_error(root));
+        TSNode method = ts_node_named_child(root, 0);
+        KotlinLSPContext ctx;
+        kotlin_lsp_init(&ctx, &arena, source, len, &registry, "demo", "demo.Main",
+                        "demo", "Main.kt", NULL);
+        const char **reference = cbm_kotlin_method_dsl_receiver_c(&ctx, &method);
+        const char **actual = cbm_kotlin_method_dsl_receiver(&ctx, &arena, &method);
+        ASSERT_EQ(cases[i].decorator == NULL, reference == NULL);
+        ASSERT_EQ(cases[i].decorator == NULL, actual == NULL);
+        if (actual) {
+            ASSERT_STR_EQ(cases[i].decorator, reference[0]);
+            ASSERT_STR_EQ(cases[i].decorator, actual[0]);
+            ASSERT_TRUE(reference[1] == NULL);
+            ASSERT_TRUE(actual[1] == NULL);
+        }
+        ts_tree_delete(tree);
+    }
+    cbm_arena_destroy(&arena);
+    ts_parser_delete(parser);
+    printf("\n  Verified %zu Kotlin method DSL receiver cases.\n", sizeof(cases) / sizeof(cases[0]));
+    PASS();
+}
+
 /* ── suite registration ────────────────────────────────────── */
 
 SUITE(kotlin_lsp) {
@@ -2580,6 +2631,7 @@ SUITE(kotlin_lsp) {
     RUN_TEST(ktlsp_inheritance_regression);
     RUN_TEST(ktlsp_class_field_regression);
     RUN_TEST(ktlsp_type_declaration_identity_regression);
+    RUN_TEST(ktlsp_method_dsl_receiver_parity);
     RUN_TEST(ktlsp_package_set);
     RUN_TEST(ktlsp_explicit_import_function);
     RUN_TEST(ktlsp_explicit_import_type);
