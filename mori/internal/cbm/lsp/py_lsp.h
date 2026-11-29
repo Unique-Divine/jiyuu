@@ -26,6 +26,19 @@ typedef struct {
     const char *target_qn;   // e.g. "test.main.foo"
 } CBMDictLiteralEntry;
 
+typedef struct {
+    CBMLambdaEntry *items;
+    int count;
+    int capacity;
+} PyLambdaRows;
+
+typedef struct {
+    CBMDictLiteralEntry *items;
+    int count;
+    int capacity;
+} PyDictRows;
+
+
 // Memoization entry for py_eval_expr_type (issue #710). Keyed by the
 // tree-sitter node identity pointer (TSNode.id), which is unique per node
 // within one file's parse tree. NOT the start byte: every leftmost
@@ -40,6 +53,13 @@ typedef struct {
     const CBMType *result; // full-fidelity result, never NULL in a live entry
 } CBMPyTypeCacheEntry;
 
+typedef struct {
+    CBMPyTypeCacheEntry *entries; // open addressing, linear probe, arena-allocated
+    int count;                  // occupied slots (kept at or below 75% of capacity)
+    int capacity;               // power of two
+    uint32_t generation;        // bumped on every scope mutation (O(1) flush)
+} CBMPyTypeCache;
+
 // A class's C3 method resolution order, computed once per
 // class and file. The registry is complete before the walk starts, so an entry
 // never goes stale.
@@ -50,7 +70,25 @@ typedef struct {
     const char *const *mro; // arena-allocated, mro[0] is the class (or its alias target)
 } CBMPyMroCacheEntry;
 
+typedef struct {
+    CBMPyMroCacheEntry *entries;
+    int count;
+    int capacity;
+} CBMPyMroCache;
+
 // PyLSPContext holds state for one Python file's type evaluation.
+typedef struct {
+    const char *class_qn;
+    const char *field_name;
+    const CBMType *field_type;
+} PyFieldEntry;
+
+typedef struct {
+    PyFieldEntry *rows;
+    int count;
+    int capacity;
+} PyFieldOverlay;
+
 typedef struct {
     CBMArena *arena;
     const char *source;
@@ -106,14 +144,10 @@ typedef struct {
     CBMCallArray *syn_calls;
 
     // Lambda registry: simple linear list, looked up by name.
-    CBMLambdaEntry *lambdas;
-    int lambda_count;
-    int lambda_cap;
+    PyLambdaRows lambdas;
 
     // Dict-literal-as-dispatch-table tracking.
-    CBMDictLiteralEntry *dict_literals;
-    int dict_literal_count;
-    int dict_literal_cap;
+    PyDictRows dict_literals;
 
     // AST-walk recursion depth for py_resolve_calls_in (guards stack overflow on
     // deeply-nested/cyclic files; see cbm_lsp_max_walk_depth). Zero via memset.
@@ -122,18 +156,13 @@ typedef struct {
     // py_eval_expr_type memoization + guards (issues #710/#720; mirrors
     // c_eval_expr_type's guard design in c_lsp.c). All zero via memset —
     // each file starts with a cold cache.
-    CBMPyTypeCacheEntry *type_cache; // open addressing, linear probe, arena-allocated
-    int type_cache_count;            // occupied slots (kept < 75% of cap)
-    int type_cache_cap;              // power-of-two capacity
-    uint32_t type_cache_gen;         // bumped on every scope mutation (O(1) flush)
+    CBMPyTypeCache type_cache;
     int eval_depth;                  // evaluator recursion depth (PY_LSP_MAX_EVAL_DEPTH)
     uint32_t eval_truncations;       // depth-cap cutoff count — gates memo inserts
     CBMLSPStatus eval_failure;       // sticky: explicit failure makes this walk incomplete
     // C3 orders of the classes whose attributes this file looks up: one
     // linearization per class, open addressing, arena-allocated.
-    CBMPyMroCacheEntry *mro_cache;
-    int mro_cache_count; // occupied slots (kept < 75% of cap)
-    int mro_cache_cap;   // power-of-two capacity
+    CBMPyMroCache mro_cache;
     // Pending links of the left-associative chains being evaluated
     // iteratively (operator, receiver, subscript, conditional and
     // parenthesis chains): one stack shared by nested evaluations.
@@ -160,13 +189,7 @@ typedef struct {
     // resolution is preserved with zero shared mutation. Arena-allocated (per-file
     // lifetime); holds no pointer into the shared registry, and the shared registry
     // holds none into it. Mutable per-file registries keep the direct write.
-    struct {
-        const char *class_qn;
-        const char *field_name;
-        const CBMType *field_type;
-    } *field_overlay;
-    int field_overlay_count;
-    int field_overlay_cap;
+    PyFieldOverlay field_overlay;
 
     // Debug mode (CBM_LSP_DEBUG env, shared across all language LSPs).
     bool debug;
