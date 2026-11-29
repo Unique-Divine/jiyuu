@@ -551,7 +551,7 @@ static bool k8s_cluster_scoped(const char *kind) {
  * cluster-scoped kind, `?` when the deploy decides; `effective_ns` (when
  * not NULL) is the namespace a kustomize build gives it. `version` (NULL or
  * "": none) is the version of its apiVersion, which the key leaves out;
- * `labels` (NULL: none) its metadata.labels as "k=v,k2=v2" (extract_k8s.c:
+ * `labels` (NULL: none) its metadata.labels as "k=v,k2=v2" (extract_k8s.rs:
  * nothing JSON escapes in it); `ecosystem` (NULL: a manifest's) what
  * declares it otherwise -- "terraform" (pass_terraform.c), plain text. NULL
  * for a QN without a well-formed key (the caller keeps the plain source
@@ -1181,7 +1181,7 @@ typedef struct {
     int end_line;
 } k8s_img_t;
 
-/* A patch a kustomization states (extract_k8s.c PATCH fact): what it names
+/* A patch a kustomization states (extract_k8s.rs PATCH fact): what it names
  * in the kustomization's build. */
 typedef struct {
     char *kust;    /* the kustomization file */
@@ -1879,7 +1879,7 @@ static void handle_k8s_manifest(cbm_pipeline_ctx_t *ctx, const char *rel_path, c
             continue;
         }
 
-        const char *version = NULL; /* extract_k8s.c's extra properties */
+        const char *version = NULL; /* extract_k8s.rs's extra properties */
         const char *labels = NULL;
         for (const char **kv = def->extra_props; kv && kv[0] && kv[SKIP_ONE]; kv += PAIR_LEN) {
             if (strcmp(kv[0], "version") == 0) {
