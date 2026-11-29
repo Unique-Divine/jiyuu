@@ -1158,7 +1158,32 @@ static void kt_register_class_members(KotlinLSPContext *ctx, const char *class_q
     }
 }
 
+extern void cbm_kotlin_register_function_declaration(KotlinLSPContext *ctx, CBMArena *arena,
+                                                      const TSNode *declaration,
+                                                      const char *package, const char *enclosing);
+void cbm_kotlin_add_declared_function(KotlinLSPContext *ctx, const char *short_name,
+                                       const char *qualified_name, const char *receiver,
+                                       const CBMType *signature);
+void cbm_kotlin_register_function_declaration_c(KotlinLSPContext *ctx, TSNode node);
+
+void cbm_kotlin_add_declared_function(KotlinLSPContext *ctx, const char *short_name,
+                                       const char *qualified_name, const char *receiver,
+                                       const CBMType *signature) {
+    CBMRegisteredFunc function = {
+        .short_name = short_name,
+        .qualified_name = qualified_name,
+        .receiver_type = receiver,
+        .signature = signature,
+    };
+    cbm_registry_add_func((CBMTypeRegistry *)ctx->registry, function);
+}
+
 static void kt_process_function_decl(KotlinLSPContext *ctx, TSNode node) {
+    cbm_kotlin_register_function_declaration(ctx, ctx->arena, &node, ctx->package_qn,
+                                             ctx->enclosing_class_qn);
+}
+
+void cbm_kotlin_register_function_declaration_c(KotlinLSPContext *ctx, TSNode node) {
     TSNode name = kt_field_named(node, "name");
     if (ts_node_is_null(name)) {
         name = kt_name_child(node);

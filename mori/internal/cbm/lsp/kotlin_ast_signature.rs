@@ -37,7 +37,7 @@ pub(crate) fn type_kind(node: BorrowedNode<'_>) -> bool {
 ///
 /// The caller lends a live context and two nodes from its source tree.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_kotlin_extension_receiver_text(
+pub(crate) unsafe extern "C" fn cbm_kotlin_extension_receiver_text(
     ctx: *mut KotlinContext,
     function: &RawNode,
     name: &RawNode,
@@ -138,7 +138,7 @@ unsafe fn parameter_types(
 /// The caller lends the context and its arena. A non-null declaration
 /// belongs to the live tree parsed from the context's source.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_kotlin_ast_signature(
+pub(crate) unsafe extern "C" fn cbm_kotlin_ast_signature(
     ctx: *mut KotlinContext,
     arena: *mut Arena,
     declaration: &RawNode,
