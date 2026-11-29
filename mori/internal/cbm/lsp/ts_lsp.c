@@ -3456,31 +3456,36 @@ static void register_file_defs(CBMArena *arena, CBMTypeRegistry *reg, CBMFileRes
 // return walk short of returns it had never reached (#2388).
 enum { TS_WALK_STACK_INLINE = 256 };
 
-static int ts_walk_pending_count(int top, uint32_t count, const char *walker) {
+static void ts_walk_overflow(int top, uint32_t count, const char *walker) {
+    char pending[24];
+    snprintf(pending, sizeof(pending), "%llu", (unsigned long long)count + (unsigned)top);
+    cbm_log_error("extract.walk_stack_alloc_failed", "walker", walker, "pending", pending);
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+static _Thread_local bool g_ts_walk_legacy;
+
+void cbm_ts_lsp_test_set_walk_legacy(bool legacy) {
+    g_ts_walk_legacy = legacy;
+}
+
+static int ts_walk_pending_count_c(int top, uint32_t count, const char *walker) {
     if (top < 0 || count > (uint32_t)(INT_MAX - top)) {
-        char pending[24];
-        snprintf(pending, sizeof(pending), "%llu", (unsigned long long)count + (unsigned)top);
-        cbm_log_error("extract.walk_stack_alloc_failed", "walker", walker, "pending", pending);
+        ts_walk_overflow(top, count, walker);
         return -1;
     }
     return top + (int)count;
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-int cbm_ts_lsp_test_walk_pending_count(int top, uint32_t count) {
-    return ts_walk_pending_count(top, count, "ts_lsp_test");
-}
-#endif
-
 // Push every child of n in cursor order (one O(N) pass). The walk pops the stack,
 // so children are visited last-child first: the order these walks have always
 // used. False means the stack could not grow; cbm_walk_stack_reserve has logged it.
-static bool ts_walk_push_children(TSNode **stack, int *cap, int *top, TSNode n,
-                                  const TSNode *inline_buf, const char *walker) {
+static bool ts_walk_push_children_c(TSNode **stack, int *cap, int *top, TSNode n,
+                                    const TSNode *inline_buf, const char *walker) {
     uint32_t count = ts_node_child_count(n);
     if (count == 0)
         return true;
-    int need = ts_walk_pending_count(*top, count, walker);
+    int need = ts_walk_pending_count_c(*top, count, walker);
     if (need < 0 ||
         !cbm_walk_stack_reserve((void **)stack, cap, need, sizeof(TSNode), inline_buf, walker))
         return false;
@@ -3496,9 +3501,9 @@ static bool ts_walk_push_children(TSNode **stack, int *cap, int *top, TSNode n,
     return true;
 }
 
-static bool ts_walk_push(TSNode **stack, int *cap, int *top, TSNode n, const TSNode *inline_buf,
-                         const char *walker) {
-    int need = ts_walk_pending_count(*top, 1, walker);
+static bool ts_walk_push_c(TSNode **stack, int *cap, int *top, TSNode n,
+                           const TSNode *inline_buf, const char *walker) {
+    int need = ts_walk_pending_count_c(*top, 1, walker);
     if (need < 0 ||
         !cbm_walk_stack_reserve((void **)stack, cap, need, sizeof(TSNode), inline_buf, walker))
         return false;
@@ -3510,7 +3515,7 @@ static bool ts_walk_push(TSNode **stack, int *cap, int *top, TSNode n, const TSN
 // last-child first, so of several returns the one latest in the body is tried
 // first; the first one that resolves wins. Returns UNKNOWN if the body has no
 // return, every return is unresolvable, or the walk stack could not grow.
-static const CBMType *infer_return_type_from_body(TSLSPContext *ctx, TSNode body) {
+static const CBMType *infer_return_type_from_body_c(TSLSPContext *ctx, TSNode body) {
     if (ts_node_is_null(body))
         return cbm_type_unknown();
 
@@ -3545,11 +3550,75 @@ static const CBMType *infer_return_type_from_body(TSLSPContext *ctx, TSNode body
             strcmp(k, "arrow_function") == 0 || strcmp(k, "method_definition") == 0)
             continue;
 
-        if (!ts_walk_push_children(&stack, &cap, &top, n, inline_stack, "ts_lsp_return_walk"))
+        if (!ts_walk_push_children_c(&stack, &cap, &top, n, inline_stack, "ts_lsp_return_walk"))
             break; // "unknown" is the safe answer for a walk that could not finish
     }
     cbm_walk_stack_release(stack, inline_stack);
     return found;
+}
+#endif
+
+typedef struct {
+    TSNode *items;
+    int capacity;
+    int top;
+} TSWalkStack;
+
+typedef void (*TSWalkOverflow)(int, uint32_t, const char *);
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+extern int cbm_rust_ts_walk_pending_count(int top, uint32_t count, const char *walker,
+                                          TSWalkOverflow overflow);
+
+int cbm_ts_lsp_test_walk_pending_count(int top, uint32_t count) {
+    if (g_ts_walk_legacy)
+        return ts_walk_pending_count_c(top, count, "ts_lsp_test");
+    return cbm_rust_ts_walk_pending_count(top, count, "ts_lsp_test", ts_walk_overflow);
+}
+#endif
+
+extern bool cbm_rust_ts_walk_push_children(TSWalkStack *stack, TSNode node, const TSNode *inline_buf,
+                                           const char *walker, TSWalkOverflow overflow);
+extern bool cbm_rust_ts_walk_push(TSWalkStack *stack, TSNode node, const TSNode *inline_buf,
+                                  const char *walker, TSWalkOverflow overflow);
+extern const CBMType *cbm_rust_ts_infer_return_from_body(
+    TSLSPContext *ctx, TSNode body, const CBMType *(*evaluate)(TSLSPContext *, TSNode),
+    TSWalkOverflow overflow);
+
+static bool ts_walk_push_children(TSNode **stack, int *cap, int *top, TSNode node,
+                                  const TSNode *inline_buf, const char *walker) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (g_ts_walk_legacy)
+        return ts_walk_push_children_c(stack, cap, top, node, inline_buf, walker);
+#endif
+    TSWalkStack native = {*stack, *cap, *top};
+    bool pushed = cbm_rust_ts_walk_push_children(&native, node, inline_buf, walker, ts_walk_overflow);
+    *stack = native.items;
+    *cap = native.capacity;
+    *top = native.top;
+    return pushed;
+}
+
+static bool ts_walk_push(TSNode **stack, int *cap, int *top, TSNode node, const TSNode *inline_buf,
+                         const char *walker) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (g_ts_walk_legacy)
+        return ts_walk_push_c(stack, cap, top, node, inline_buf, walker);
+#endif
+    TSWalkStack native = {*stack, *cap, *top};
+    bool pushed = cbm_rust_ts_walk_push(&native, node, inline_buf, walker, ts_walk_overflow);
+    *stack = native.items;
+    *cap = native.capacity;
+    *top = native.top;
+    return pushed;
+}
+
+static const CBMType *infer_return_type_from_body(TSLSPContext *ctx, TSNode body) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (g_ts_walk_legacy)
+        return infer_return_type_from_body_c(ctx, body);
+#endif
+    return cbm_rust_ts_infer_return_from_body(ctx, body, ts_eval_expr_type, ts_walk_overflow);
 }
 
 // These two AST passes patch the FIRST matching local registration, even when

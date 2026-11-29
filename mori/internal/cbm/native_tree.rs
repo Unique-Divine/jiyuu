@@ -148,9 +148,16 @@ impl RawNode {
     /// Keep the borrowed tree alive through the last use of the iterator and its nodes.
     pub(crate) unsafe fn indexed_children(self) -> impl Iterator<Item = Self> {
         // SAFETY: The caller provides the live tree for the count and each lookup.
-        let count = unsafe { cbm_ffi_ts_node_child_count(&self) };
+        let count = unsafe { self.child_count() };
         (0..count)
             .map(move |index| unsafe { cbm_ffi_ts_node_child(&self, index) })
+    }
+
+    /// # Safety
+    /// The node must borrow a live tree.
+    pub(crate) unsafe fn child_count(self) -> u32 {
+        // SAFETY: The caller provides the live tree.
+        unsafe { cbm_ffi_ts_node_child_count(&self) }
     }
 
     /// These accessors require a node borrowed from a still-live native tree.

@@ -427,6 +427,10 @@ mod ts_signature_index;
 mod ts_symbols;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/ts_walk.rs"]
+mod ts_walk;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/rust_use_imports.rs"]
 mod rust_use_imports;
 
