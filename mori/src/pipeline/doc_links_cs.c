@@ -4308,6 +4308,13 @@ static bool accessor_result(const cs_ctx_t *c, int ent, const cs_seg_t *seg, boo
     return false;
 }
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+static atomic_bool cs_test_use_c_reference_binding;
+
+void cbm_doclink_cs_test_use_c_reference_binding(bool on) {
+    atomic_store(&cs_test_use_c_reference_binding, on);
+}
+
 /* `seg` as a member of the type `ent`, looked up in `ent` itself: a member
  * it declares, a type nested in it (with a parameter list: that type's
  * constructor), its own name (`Foo.Foo`: its constructor), a property or
@@ -4594,7 +4601,7 @@ static bool reason_is_nothing(const cs_res_t *res) {
  * declaration: asked once more the way test code sees it, a name that is
  * there is test_only_target; one that is not there either keeps the reason
  * it has without that namespace. */
-static cs_res_t resolve_ref(const cs_ctx_t *c, const cs_ref_t *r) {
+static cs_res_t resolve_ref_c(const cs_ctx_t *c, const cs_ref_t *r) {
     bool passed_over = false;
     cs_ctx_t seen = *c;
     seen.passed_over = &passed_over;
@@ -4609,6 +4616,97 @@ static cs_res_t resolve_ref(const cs_ctx_t *c, const cs_ref_t *r) {
     bool nothing = reason_is_nothing(&there) ||
                    (there.st == CS_UNRES && there.reason == CBM_DOCLINK_REASON_UNPARSEABLE);
     return nothing ? res : res_unres(CBM_DOCLINK_REASON_TEST_ONLY);
+}
+#endif
+
+typedef struct {
+    const char *name;
+    int entity;
+    int outer;
+} cs_dispatch_decl_t;
+
+typedef struct {
+    const char *name;
+    int arity;
+} cs_dispatch_entity_t;
+
+static cs_dispatch_decl_t dispatch_declaration(const cs_ctx_t *c, int local) {
+    const cs_type_t *type = &c->f->types[local];
+    return (cs_dispatch_decl_t){type->name, type->entity, type->outer};
+}
+
+static cs_dispatch_entity_t dispatch_entity(const cs_ctx_t *c, int entity) {
+    const cs_entity_t *type = &c->ix->ents[entity];
+    return (cs_dispatch_entity_t){type->name, type->arity};
+}
+
+/* The reference rules use lookup facts from the project-wide index. */
+typedef struct {
+    cs_tp_t (*path)(const cs_ctx_t *, const cs_seg_t *, int, bool);
+    cs_res_t (*path_unfound)(const cs_ctx_t *, const cs_tp_t *);
+    void (*add_types)(const cs_ctx_t *, bool, int, const char *, int, cs_found_t *);
+    int (*namespace_in_view)(const cs_ctx_t *, int, const char *, size_t);
+    cs_res_t (*namespace_result)(void);
+    cs_res_t (*namespace_unfound)(const cs_ctx_t *, int);
+    cs_res_t (*type_result)(const cs_ctx_t *, int, bool);
+    cs_res_t (*constructor)(const cs_ctx_t *, int, const cs_use_t *);
+    cs_res_t (*static_constructor)(const cs_ctx_t *, int, bool);
+    cs_dispatch_decl_t (*declarations)(const cs_ctx_t *, int);
+    cs_dispatch_entity_t (*entity_name)(const cs_ctx_t *, int);
+    void (*lookup)(const cs_ctx_t *, const cs_query_t *, cs_found_t *, bool *);
+    void (*level_entity)(const cs_ctx_t *, int, const cs_query_t *, cs_found_t *);
+    cs_mb_t (*members_result)(const cs_ctx_t *, int, const cs_query_t *, const cs_use_t *, cs_res_t *);
+    bool (*accessor)(const cs_ctx_t *, int, const cs_seg_t *, bool, cs_res_t *);
+    bool (*special)(const cs_ctx_t *, int, const char *);
+    bool (*stub)(const cs_ctx_t *, int, const cs_query_t *, const cs_use_t *, cs_res_t *);
+    bool (*inherited)(const cs_ctx_t *, int, const cs_seg_t *, const cs_use_t *, char, cs_res_t *);
+    cs_res_t (*member_unfound)(const cs_ctx_t *, int, const char *, int);
+    cs_res_t (*simple_unfound)(const cs_ctx_t *);
+} cs_dispatch_t;
+
+_Static_assert(CS_NONE == -1 && CS_UNRES == 1 && CS_LOCAL == 2 &&
+                   CBM_DOCLINK_REASON_MISSING == 0 && CBM_DOCLINK_REASON_AMBIGUOUS == 1 &&
+                   CBM_DOCLINK_REASON_EXTERNAL == 2 && CBM_DOCLINK_REASON_TEST_ONLY == 3 &&
+                   CBM_DOCLINK_REASON_GRAPH_GAP == 5 && CBM_DOCLINK_REASON_UNPARSEABLE == 6,
+               "C# reference result ABI");
+_Static_assert(CS_TP_TYPE == 0 && CS_TP_NS == 1 && CS_TP_NSFAIL == 3 && CS_TP_RES == 4 &&
+                   CS_MB_INVISIBLE == 1 && CS_MB_RES == 3,
+               "C# path and member lookup ABI");
+
+extern void mori_cs_doclink_resolve_form(const cs_dispatch_t *lookup, const cs_ctx_t *ctx,
+                                         const cs_ref_t *ref, cs_res_t *out);
+
+static cs_res_t resolve_ref(const cs_ctx_t *c, const cs_ref_t *r) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&cs_test_use_c_reference_binding)) {
+        return resolve_ref_c(c, r);
+    }
+#endif
+    static const cs_dispatch_t lookup_api = {
+        .path = resolve_path,
+        .path_unfound = path_unfound,
+        .add_types = add_types,
+        .namespace_in_view = ns_in_view,
+        .namespace_result = namespace_result,
+        .namespace_unfound = namespace_unfound,
+        .type_result = type_result,
+        .constructor = ctor_result,
+        .static_constructor = static_ctor_result,
+        .declarations = dispatch_declaration,
+        .entity_name = dispatch_entity,
+        .lookup = lookup,
+        .level_entity = level_entity,
+        .members_result = members_result,
+        .accessor = accessor_result,
+        .special = special_declared,
+        .stub = stub_member,
+        .inherited = inherited_result,
+        .member_unfound = member_unfound,
+        .simple_unfound = simple_unfound,
+    };
+    cs_res_t out;
+    mori_cs_doclink_resolve_form(&lookup_api, c, r, &out);
+    return out;
 }
 
 /* ── Context ─────────────────────────────────────────────────────── */
