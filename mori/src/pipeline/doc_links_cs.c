@@ -2830,27 +2830,6 @@ static bool is_close_bracket(char c) {
     return c == '>' || c == '}' || c == ']' || c == ')';
 }
 
-/* An identifier as the scanner takes one: a letter of any script, a digit
- * after the first position, an underscore. */
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static bool ident_ok(const char *s) {
-    if (strcmp(s, "#ctor") == 0 || strcmp(s, "#cctor") == 0) {
-        return true;
-    }
-    unsigned char first = (unsigned char)s[0];
-    if (!(isalpha(first) || first == '_' || first >= CBM_SZ_128)) {
-        return false;
-    }
-    for (const char *p = s + SKIP_ONE; *p; p++) {
-        unsigned char ch = (unsigned char)*p;
-        if (!(isalnum(ch) || ch == '_' || ch >= CBM_SZ_128)) {
-            return false;
-        }
-    }
-    return true;
-}
-#endif
-
 /* The Rust parser borrows type argument spans from the input for the
  * duration of the using, base, or cref lookup. */
 extern bool mori_cs_doclink_parse_name(const char *text, size_t len, cs_seg_t *segs, int *nsegs,
@@ -5049,162 +5028,7 @@ extern char *mori_cs_doclink_rejected_scope(const char *scope);
 extern bool mori_cs_doclink_quarantine_refused(const char *scope, void *work,
                                                bool (*quarantine)(void *work, const char *name));
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static atomic_bool cs_test_use_c_rejected_scope;
-
-void cbm_doclink_cs_test_use_c_rejected_scope(bool on) {
-    atomic_store(&cs_test_use_c_rejected_scope, on);
-}
-
-/* Scope line fields (0-based, the tag is field 0; internal/cbm/doclink_cs.c):
- * `U region kind alias target`, `T region start end kind outer name tparams
- * bases`, `M start kind explicit type name tparams sig` and `Q name`. */
-enum {
-    CS_SCOPE_Q_NAME = 1,
-    CS_SCOPE_T_NAME = 6
-};
-
-static const char *delta_field(const char *line, size_t len, int idx, size_t *flen) {
-    int f = 0;
-    size_t s = 0;
-    for (size_t i = 0; i <= len; i++) {
-        if (i == len || line[i] == '\t') {
-            if (f == idx) {
-                *flen = i - s;
-                return line + s;
-            }
-            f++;
-            s = i + SKIP_ONE;
-        }
-    }
-    *flen = 0;
-    return NULL;
-}
-
-/* True when s[0, n) is a name a reference can carry (ident_ok). */
-static bool cs_name_ok(const char *s, size_t n) {
-    char buf[CS_NAME_BUF];
-    if (n == 0 || n >= sizeof(buf)) {
-        return false;
-    }
-    memcpy(buf, s, n);
-    buf[n] = '\0';
-    return ident_ok(buf);
-}
-
-/* The next type name a T or Q record of a scope blob carries, read leniently
- * (the blob is one the reader refused): a line is taken when its name field
- * is there and is a name, however the rest of it reads. Moves *cursor past
- * the lines it read; false at the end of the blob. */
-static bool cs_next_type_name(const char **cursor, const char **name, size_t *len) {
-    while (**cursor) {
-        const char *line = *cursor;
-        const char *nl = strchr(line, '\n');
-        size_t n = nl ? (size_t)(nl - line) : strlen(line);
-        *cursor = line + n + (nl ? SKIP_ONE : 0);
-        int idx = line[0] == 'T' ? CS_SCOPE_T_NAME : line[0] == 'Q' ? CS_SCOPE_Q_NAME : CS_NONE;
-        *name = idx > 0 && n > SKIP_ONE && line[SKIP_ONE] == '\t' ? delta_field(line, n, idx, len)
-                                                                  : NULL;
-        if (*name && cs_name_ok(*name, *len)) {
-            return true;
-        }
-    }
-    return false;
-}
-
-/* What is stored, in place of its scope blob, for a file whose scope the
- * reader refused in the run that wrote it (cs_scope_accepted, lsp_surface.c):
- * the tag, one `!` record, and one Q record per type name the T and Q records
- * of the refused blob carry (cs_next_type_name). A later run that reads it
- * back treats the file as that run did -- it declares nothing, those names
- * are quarantined, its references are graph gaps -- where the refused blob
- * itself would fail that run as a stored scope this reader does not take. */
-static const char CS_REJECTED_SCOPE[] = CBM_DOCLINK_CS_SCOPE_TAG "\n!\trejected\n";
-
-/* The marker, followed by nothing but Q records of names. */
-static bool cs_scope_marked_rejected_c(const char *scope) {
-    size_t n = sizeof(CS_REJECTED_SCOPE) - SKIP_ONE;
-    if (!scope || strncmp(scope, CS_REJECTED_SCOPE, n) != 0) {
-        return false;
-    }
-    for (const char *line = scope + n; *line;) {
-        const char *nl = strchr(line, '\n');
-        if (!nl || line[0] != 'Q' || line[SKIP_ONE] != '\t' ||
-            !cs_name_ok(line + PAIR_LEN, (size_t)(nl - line) - PAIR_LEN)) {
-            return false;
-        }
-        line = nl + SKIP_ONE;
-    }
-    return true;
-}
-
-/* The marker stored for the refused blob `scope` (the resolver's
- * rejected_scope): a memory-core block, NULL when memory ran out. A Q record
- * is never longer than the line its name is read from plus a newline. */
-static char *cs_rejected_scope_c(const char *scope) {
-    size_t w = sizeof(CS_REJECTED_SCOPE) - SKIP_ONE;
-    char *out = (char *)cbm_alloc(CBM_MEM_CLASS_OTHER, w + strlen(scope) + PAIR_LEN);
-    if (!out) {
-        return NULL;
-    }
-    memcpy(out, CS_REJECTED_SCOPE, w);
-    const char *cursor = scope;
-    const char *name = NULL;
-    size_t len = 0;
-    while (cs_next_type_name(&cursor, &name, &len)) {
-        out[w++] = 'Q';
-        out[w++] = '\t';
-        memcpy(out + w, name, len);
-        w += len;
-        out[w++] = '\n';
-    }
-    out[w] = '\0';
-    return out;
-}
-
-/* Quarantine the type names a refused scope blob, or its stored marker,
- * carries: what the file declares is unknown, so a reference to one of them
- * from any file is a graph gap. false when memory ran out. */
-static bool quarantine_refused_c(cs_index_t *ix, const cs_file_t *f, const char *scope) {
-    const char *cursor = scope;
-    const char *name = NULL;
-    size_t len = 0;
-    while (cs_next_type_name(&cursor, &name, &len)) {
-        char buf[CS_NAME_BUF];
-        memcpy(buf, name, len); /* shorter than the buffer: cs_name_ok */
-        buf[len] = '\0';
-        if (!quarantine_name(ix, f, buf)) {
-            return false;
-        }
-    }
-    return true;
-}
-#endif
-
-static bool cs_scope_marked_rejected(const char *scope) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&cs_test_use_c_rejected_scope)) {
-        return cs_scope_marked_rejected_c(scope);
-    }
-#endif
-    return mori_cs_doclink_scope_marked_rejected(scope);
-}
-
-static char *cs_rejected_scope(const char *scope) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&cs_test_use_c_rejected_scope)) {
-        return cs_rejected_scope_c(scope);
-    }
-#endif
-    return mori_cs_doclink_rejected_scope(scope);
-}
-
 static bool quarantine_refused(cs_index_t *ix, const cs_file_t *f, const char *scope) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&cs_test_use_c_rejected_scope)) {
-        return quarantine_refused_c(ix, f, scope);
-    }
-#endif
     cs_scope_work_t work = {.index = ix, .file = f};
     return mori_cs_doclink_quarantine_refused(scope, &work, scope_quarantine);
 }
@@ -5214,7 +5038,7 @@ static bool quarantine_refused(cs_index_t *ix, const cs_file_t *f, const char *s
  * the blob alone). 1 taken, 0 refused, -1 memory ran out. A project file's
  * blob goes to the MSBuild evaluator, which takes every blob. */
 static int cs_scope_accepted(const char *scope) {
-    if (!scope || cbm_msb_is_project_scope(scope) || cs_scope_marked_rejected(scope)) {
+    if (!scope || cbm_msb_is_project_scope(scope) || mori_cs_doclink_scope_marked_rejected(scope)) {
         return SKIP_ONE;
     }
     cs_index_t *ix = (cs_index_t *)cbm_calloc(CBM_MEM_CLASS_OTHER, sizeof(*ix));
@@ -5285,7 +5109,7 @@ static const char *build_files(cs_index_t *ix, const cbm_doclink_build_in_t *in)
         /* a project file declares nothing: its blob went to the evaluator */
         const char *scope = cbm_msb_is_project_scope(src->scope) ? NULL : src->scope;
         /* a scope its own run refused, stored as the marker: as in that run */
-        bool marked = cs_scope_marked_rejected(scope);
+        bool marked = mori_cs_doclink_scope_marked_rejected(scope);
         undo_begin(ix);
         if (marked || (scope && !parse_scope(ix, f, scope))) {
             bool fresh = src->run_file >= 0 && src->run_file < in->run_file_count;
@@ -5548,7 +5372,8 @@ _Static_assert(CBM_DOCLINK_DELTA_LOCAL == 0 && CBM_DOCLINK_DELTA_GLOBAL == 1 && 
 static int cs_scope_delta(const char *stored, const char *fresh, cbm_doclink_name_fn removed,
                           void *ud) {
     bool isolated = cbm_msb_is_project_scope(stored) || cbm_msb_is_project_scope(fresh) ||
-                    cs_scope_marked_rejected(stored) || cs_scope_marked_rejected(fresh);
+                    mori_cs_doclink_scope_marked_rejected(stored) ||
+                    mori_cs_doclink_scope_marked_rejected(fresh);
     return mori_cs_doclink_scope_delta(stored, fresh, isolated, removed, ud);
 }
 
@@ -5566,5 +5391,5 @@ const cbm_doclink_resolver_t cbm_doclink_cs_resolver = {
     .resolve = cs_resolve,
     .scope_delta = cs_scope_delta,
     .scope_accepted = cs_scope_accepted,
-    .rejected_scope = cs_rejected_scope,
+    .rejected_scope = mori_cs_doclink_rejected_scope,
 };

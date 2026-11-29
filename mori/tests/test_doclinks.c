@@ -824,7 +824,7 @@ TEST(doclinks_cs_node_binding_qn_limit) {
     PASS();
 }
 
-TEST(doclinks_cs_rejected_scope_parity) {
+TEST(doclinks_cs_rejected_scope) {
     CBMFileResult *source = dm_extract("namespace Library { public class Hidden { } }\n",
                                       CBM_LANG_CSHARP, "Bad.cs");
     ASSERT_NOT_NULL(source);
@@ -839,20 +839,10 @@ TEST(doclinks_cs_rejected_scope_parity) {
     const cbm_doclink_resolver_t *resolver = &cbm_doclink_cs_resolver;
     char *marker = resolver->rejected_scope(bad_scope);
     char *empty = resolver->rejected_scope("");
-    cbm_doclink_cs_test_use_c_rejected_scope(true);
-    char *c_marker = resolver->rejected_scope(bad_scope);
-    char *c_empty = resolver->rejected_scope("");
-    cbm_doclink_cs_test_use_c_rejected_scope(false);
     ASSERT_NOT_NULL(marker);
-    ASSERT_NOT_NULL(c_marker);
     ASSERT_NOT_NULL(empty);
-    ASSERT_NOT_NULL(c_empty);
-    ASSERT_STR_EQ(marker, c_marker);
-    ASSERT_STR_EQ(empty, c_empty);
     ASSERT_STR_EQ(marker, "cs1\n!\trejected\nQ\tHidden\nQ\tHidden\nQ\tGrüße\n");
     ASSERT_STR_EQ(empty, "cs1\n!\trejected\n");
-    cbm_free(CBM_MEM_CLASS_OTHER, c_marker);
-    cbm_free(CBM_MEM_CLASS_OTHER, c_empty);
     cbm_free(CBM_MEM_CLASS_OTHER, empty);
 
     const char *prefix = "cs1\n!\trejected\nQ\t";
@@ -862,12 +852,7 @@ TEST(doclinks_cs_rejected_scope_parity) {
         memcpy(bound, prefix, prefix_len);
         memset(bound + prefix_len, 'x', len);
         memcpy(bound + prefix_len + len, "\n", sizeof("\n"));
-        int accepted = resolver->scope_accepted(bound);
-        cbm_doclink_cs_test_use_c_rejected_scope(true);
-        int c_accepted = resolver->scope_accepted(bound);
-        cbm_doclink_cs_test_use_c_rejected_scope(false);
-        ASSERT_EQ(accepted, c_accepted);
-        ASSERT_EQ(accepted, len == 512);
+        ASSERT_EQ(resolver->scope_accepted(bound), len == 512);
     }
 
     cbm_gbuf_t *graph = cbm_gbuf_new("p", ".");
@@ -886,31 +871,21 @@ TEST(doclinks_cs_rejected_scope_parity) {
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         files[0].scope = cases[i].scope;
         files[0].run_file = cases[i].run_file;
-        void *rust = resolver->build(&in);
-        cbm_doclink_cs_test_use_c_rejected_scope(true);
-        void *c = resolver->build(&in);
-        cbm_doclink_cs_test_use_c_rejected_scope(false);
-        ASSERT_EQ(rust != NULL, c != NULL);
-        ASSERT_EQ(rust != NULL, cases[i].valid);
-        if (!rust) {
+        void *index = resolver->build(&in);
+        ASSERT_EQ(index != NULL, cases[i].valid);
+        if (!index) {
             continue;
         }
         const char *names[] = {"Hidden", "Grüße", "Unseen"};
         for (size_t n = 0; n < sizeof(names) / sizeof(names[0]); n++) {
             const CBMDocLink link = {.raw = names[n], .def_line = 1};
             cbm_doclink_outcome_t out = {0};
-            cbm_doclink_outcome_t c_out = {0};
-            resolver->resolve(rust, NULL, 0, &link, graph, &out);
-            resolver->resolve(c, NULL, 0, &link, graph, &c_out);
-            ASSERT_EQ(out.kind, c_out.kind);
-            ASSERT_EQ(out.reason, c_out.reason);
-            ASSERT_EQ(out.exact, c_out.exact);
-            ASSERT_TRUE(out.target == c_out.target);
+            resolver->resolve(index, NULL, 0, &link, graph, &out);
             ASSERT_EQ(out.kind, CBM_DOCLINK_UNRESOLVED);
             ASSERT_EQ(out.reason, n < 2 ? CBM_DOCLINK_REASON_GRAPH_GAP : CBM_DOCLINK_REASON_MISSING);
+            ASSERT_NULL(out.target);
         }
-        resolver->destroy(rust);
-        resolver->destroy(c);
+        resolver->destroy(index);
     }
     cbm_gbuf_free(graph);
     cbm_free(CBM_MEM_CLASS_OTHER, marker);
@@ -953,5 +928,5 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_cs_source_location);
     RUN_TEST(doclinks_cs_node_binding_repository);
     RUN_TEST(doclinks_cs_node_binding_qn_limit);
-    RUN_TEST(doclinks_cs_rejected_scope_parity);
+    RUN_TEST(doclinks_cs_rejected_scope);
 }
