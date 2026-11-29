@@ -6335,221 +6335,12 @@ void c_lsp_process_file(CLSPContext *ctx, TSNode root) {
 // Parse C/C++ return type text into CBMType (for cross-file defs)
 // ============================================================================
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-static const CBMType *c_parse_return_type_text_c(CBMArena *a, const char *text,
-                                               const char *module_qn) {
-    if (!text || !text[0])
-        return cbm_type_unknown();
-
-    // Skip const/volatile qualifiers and the elaborated-type keyword: a member
-    // declared `struct Ops *ops;` has the type text `struct Ops`, and the
-    // struct is registered as `Ops`.
-    static const char *const skipped[] = {"const ", "volatile ", "struct ", "union ", "enum "};
-    for (bool again = true; again;) {
-        again = false;
-        for (size_t k = 0; k < sizeof(skipped) / sizeof(skipped[0]); k++) {
-            size_t klen = strlen(skipped[k]);
-            if (strncmp(text, skipped[k], klen) == 0) {
-                text += klen;
-                again = true;
-            }
-        }
-    }
-
-    // Pointer to function, the way the extractor spells the type of an inline
-    // pointer-to-function member: `ret (*)(params)`, `ret (*[4])(params)`. A
-    // call through it yields `ret`.
-    size_t len = strlen(text);
-    const char *fp_open = strstr(text, "(*");
-    if (fp_open && fp_open > text && len > 0 && text[len - 1] == ')' &&
-        strncmp(text, "decltype(", 9) != 0) {
-        char *ret_text = cbm_arena_strndup(a, text, (size_t)(fp_open - text));
-        size_t rlen = ret_text ? strlen(ret_text) : 0;
-        while (rlen > 0 && ret_text[rlen - 1] == ' ')
-            ret_text[--rlen] = '\0';
-        const CBMType *rets[2] = {
-            rlen > 0 ? c_parse_return_type_text_c(a, ret_text, module_qn) : cbm_type_unknown(), NULL};
-        return cbm_type_func(a, NULL, NULL, rets);
-    }
-
-    // A qualifier on the outermost pointer level (`char *const`) says nothing
-    // about the type's shape.
-    static const char *const trailing[] = {"const", "volatile", "restrict", "__restrict"};
-    for (size_t k = 0; k < sizeof(trailing) / sizeof(trailing[0]); k++) {
-        size_t klen = strlen(trailing[k]);
-        if (len > klen && strcmp(text + len - klen, trailing[k]) == 0 &&
-            (text[len - klen - 1] == '*' || text[len - klen - 1] == ' ')) {
-            char *inner = cbm_arena_strndup(a, text, len - klen);
-            size_t ilen = inner ? strlen(inner) : 0;
-            while (ilen > 0 && inner[ilen - 1] == ' ')
-                inner[--ilen] = '\0';
-            return c_parse_return_type_text_c(a, inner, module_qn);
-        }
-    }
-
-    // Array member (`int [8]`, `char *[4]`): indexing it yields the element.
-    if (len > 0 && text[len - 1] == ']') {
-        const char *open = strrchr(text, '[');
-        if (open && open > text) {
-            char *inner = cbm_arena_strndup(a, text, (size_t)(open - text));
-            size_t ilen = inner ? strlen(inner) : 0;
-            while (ilen > 0 && inner[ilen - 1] == ' ')
-                inner[--ilen] = '\0';
-            return cbm_type_slice(a, c_parse_return_type_text_c(a, inner, module_qn));
-        }
-    }
-
-    // Pointer
-    if (len > 0 && text[len - 1] == '*') {
-        char *inner = cbm_arena_strndup(a, text, len - 1);
-        // Trim trailing space
-        size_t ilen = strlen(inner);
-        while (ilen > 0 && inner[ilen - 1] == ' ')
-            inner[--ilen] = '\0';
-        return cbm_type_pointer(a, c_parse_return_type_text_c(a, inner, module_qn));
-    }
-
-    // Reference
-    if (len > 0 && text[len - 1] == '&') {
-        char *inner = cbm_arena_strndup(a, text, len - 1);
-        size_t ilen = strlen(inner);
-        while (ilen > 0 && inner[ilen - 1] == ' ')
-            inner[--ilen] = '\0';
-        // Check for rvalue ref
-        if (ilen > 0 && inner[ilen - 1] == '&') {
-            inner[ilen - 1] = '\0';
-            while (ilen > 1 && inner[ilen - 2] == ' ')
-                inner[--ilen - 1] = '\0';
-            return cbm_type_rvalue_ref(a, c_parse_return_type_text_c(a, inner, module_qn));
-        }
-        return cbm_type_reference(a, c_parse_return_type_text_c(a, inner, module_qn));
-    }
-
-    // decltype(expr) — extract the type from the expression
-    if (strncmp(text, "decltype(", 9) == 0 && len > 10 && text[len - 1] == ')') {
-        char *inner = cbm_arena_strndup(a, text + 9, len - 10);
-        size_t ilen = strlen(inner);
-        // decltype(auto) — auto deduction, can't resolve statically
-        if (strcmp(inner, "auto") == 0)
-            return cbm_type_unknown();
-        // decltype(TypeName()) — constructor call → type is TypeName
-        if (ilen >= 2 && inner[ilen - 1] == ')' && inner[ilen - 2] == '(') {
-            inner[ilen - 2] = '\0';
-            return c_parse_return_type_text_c(a, inner, module_qn);
-        }
-        // decltype(expr) — try to interpret as type name (covers decltype(x) where x is a type)
-        return c_parse_return_type_text_c(a, inner, module_qn);
-    }
-
-    // Builtins
-    if (cbm_rust_c_is_builtin_type(text))
-        return cbm_type_builtin(a, text);
-
-    // Template type parameters: only T, U, V, K, W (common conventions) or T1-T9.
-    // Do NOT treat all single uppercase letters as type params — A, B, C, etc.
-    // are legitimate class names (especially in C++ code with short names).
-    if (len == 1 &&
-        (text[0] == 'T' || text[0] == 'U' || text[0] == 'V' || text[0] == 'K' || text[0] == 'W')) {
-        return cbm_type_type_param(a, text);
-    }
-    if (len == 2 && text[0] == 'T' && text[1] >= '1' && text[1] <= '9') {
-        return cbm_type_type_param(a, text);
-    }
-
-    // Template type: Name<Arg1, Arg2, ...>
-    {
-        const char *angle = strchr(text, '<');
-        if (angle && len > 0 && text[len - 1] == '>') {
-            // Extract template name
-            size_t name_len = (size_t)(angle - text);
-            char *tmpl_name = cbm_arena_strndup(a, text, name_len);
-            while (name_len > 0 && tmpl_name[name_len - 1] == ' ')
-                tmpl_name[--name_len] = '\0';
-            // Replace :: with .
-            for (char *p = tmpl_name; *p; p++) {
-                if (p[0] == ':' && p[1] == ':') {
-                    p[0] = '.';
-                    memmove(p + 1, p + 2, strlen(p + 2) + 1);
-                }
-            }
-
-            // Extract args between < and >
-            const char *args_start = angle + 1;
-            size_t args_len = (size_t)((text + len - 1) - args_start);
-            char *args_text = cbm_arena_strndup(a, args_start, args_len);
-
-            // Split by comma at nesting depth 0
-            const CBMType *arg_types[16];
-            int arg_count = 0;
-            int depth = 0;
-            const char *arg_begin = args_text;
-            for (const char *p = args_text;; p++) {
-                if (*p == '<')
-                    depth++;
-                else if (*p == '>')
-                    depth--;
-                if ((*p == ',' && depth == 0) || *p == '\0') {
-                    if (arg_count < 16) {
-                        size_t alen = (size_t)(p - arg_begin);
-                        char *arg = cbm_arena_strndup(a, arg_begin, alen);
-                        // Trim whitespace
-                        while (*arg == ' ')
-                            arg++;
-                        size_t al = strlen(arg);
-                        while (al > 0 && arg[al - 1] == ' ')
-                            arg[--al] = '\0';
-                        if (arg[0]) {
-                            arg_types[arg_count++] = c_parse_return_type_text_c(a, arg, module_qn);
-                        }
-                    }
-                    if (*p == '\0')
-                        break;
-                    arg_begin = p + 1;
-                }
-            }
-
-            // Qualify with module if unqualified
-            const char *qname = tmpl_name;
-            if (!strchr(tmpl_name, '.') && module_qn && module_qn[0]) {
-                qname = cbm_arena_sprintf(a, "%s.%s", module_qn, tmpl_name);
-            }
-            return cbm_type_template(a, qname, arg_types, arg_count);
-        }
-    }
-
-    // Qualified name (has ::)
-    if (strstr(text, "::")) {
-        // Replace :: with .
-        char *qn = cbm_arena_strdup(a, text);
-        for (char *p = qn; *p; p++) {
-            if (p[0] == ':' && p[1] == ':') {
-                p[0] = '.';
-                memmove(p + 1, p + 2, strlen(p + 2) + 1);
-            }
-        }
-        return cbm_type_named(a, qn);
-    }
-
-    // Named type: qualify with module
-    if (module_qn && module_qn[0]) {
-        return cbm_type_named(a, cbm_arena_sprintf(a, "%s.%s", module_qn, text));
-    }
-    return cbm_type_named(a, text);
-}
-#endif
-
 extern const CBMType *cbm_rust_c_parse_return_type_text(CBMArena *, const char *, const char *);
-
-static const CBMType *c_parse_return_type_text(CBMArena *arena, const char *text,
-                                               const char *module_qn) {
-    return cbm_rust_c_parse_return_type_text(arena, text, module_qn);
-}
 
 #ifdef CBM_ENABLE_TEST_SEAMS
 const CBMType *cbm_c_lsp_test_parse_return_type_text(CBMArena *arena, const char *text,
-                                                    const char *module_qn, bool legacy) {
-    return legacy ? c_parse_return_type_text_c(arena, text, module_qn)
-                  : c_parse_return_type_text(arena, text, module_qn);
+                                                    const char *module_qn) {
+    return cbm_rust_c_parse_return_type_text(arena, text, module_qn);
 }
 #endif
 
@@ -6568,7 +6359,7 @@ static const CBMType **c_parse_signature_param_types(CBMArena *arena, const char
         const char *text = type_texts ? type_texts[i] : NULL;
         const CBMType *type = NULL;
         if (text && text[0] && !(text[0] == '?' && text[1] == '\0')) {
-            type = c_parse_return_type_text(arena, text, module_qn);
+            type = cbm_rust_c_parse_return_type_text(arena, text, module_qn);
         }
         types[i] = type ? type : cbm_type_unknown();
     }
@@ -6850,7 +6641,7 @@ bool cbm_run_c_lsp_with_test_owners(
                     }
                     new_fnames[existing] = d->name;
                     new_ftypes[existing] =
-                        c_parse_return_type_text(arena, d->return_type, module_qn);
+                        cbm_rust_c_parse_return_type_text(arena, d->return_type, module_qn);
                     new_fnames[existing + 1] = NULL;
                     new_ftypes[existing + 1] = NULL;
                     parent_rt->field_names = new_fnames;
@@ -6871,7 +6662,7 @@ bool cbm_run_c_lsp_with_test_owners(
             const CBMType **ret_types = NULL;
             if (d->return_type && d->return_type[0]) {
                 ret_types = (const CBMType **)cbm_arena_alloc(arena, 2 * sizeof(const CBMType *));
-                ret_types[0] = c_parse_return_type_text(arena, d->return_type, module_qn);
+                ret_types[0] = cbm_rust_c_parse_return_type_text(arena, d->return_type, module_qn);
                 ret_types[1] = NULL;
             } else if (d->return_types) {
                 int count = 0;
@@ -6882,7 +6673,7 @@ bool cbm_run_c_lsp_with_test_owners(
                         arena, (count + 1) * sizeof(const CBMType *));
                     for (int j = 0; j < count; j++)
                         ret_types[j] =
-                            c_parse_return_type_text(arena, d->return_types[j], module_qn);
+                            cbm_rust_c_parse_return_type_text(arena, d->return_types[j], module_qn);
                     ret_types[count] = NULL;
                 }
             }
@@ -7020,7 +6811,7 @@ static void c_register_lsp_defs(CBMArena *arena, CBMTypeRegistry *reg, const cha
                     if (colon) {
                         *colon = '\0';
                         fnarr[fcount] = pair;
-                        ftarr[fcount] = c_parse_return_type_text(
+                        ftarr[fcount] = cbm_rust_c_parse_return_type_text(
                             arena, colon + 1, d->def_module_qn ? d->def_module_qn : module_qn);
                         fcount++;
                     }
@@ -7058,7 +6849,8 @@ static void c_register_lsp_defs(CBMArena *arena, CBMTypeRegistry *reg, const cha
                     const char *sep = strchr(rsrc, '|');
                     const char *end = sep ? sep : rsrc + strlen(rsrc);
                     char *rt_text = cbm_arena_strndup(arena, rsrc, end - rsrc);
-                    rets[rcount++] = c_parse_return_type_text(arena, rt_text, def_module);
+                    rets[rcount++] =
+                        cbm_rust_c_parse_return_type_text(arena, rt_text, def_module);
                     if (!sep)
                         break;
                     rsrc = sep + 1;

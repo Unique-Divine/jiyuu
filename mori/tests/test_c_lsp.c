@@ -1859,10 +1859,7 @@ TEST(clsp_qualified_name_unavailable_arena) {
 
 static int check_clsp_return_type(CBMArena *arena, const char *text, const char *module,
                                   const CBMType *expected) {
-    const CBMType *rust = cbm_c_lsp_test_parse_return_type_text(arena, text, module, false);
-    const CBMType *c = cbm_c_lsp_test_parse_return_type_text(arena, text, module, true);
-    ASSERT(cbm_type_equal(rust, c));
-    ASSERT(cbm_type_equal(rust, expected));
+    ASSERT(cbm_type_equal(cbm_c_lsp_test_parse_return_type_text(arena, text, module), expected));
     return 0;
 }
 
@@ -1947,17 +1944,15 @@ TEST(clsp_return_type_text_function_pointers) {
         {" (*)(int)", cbm_type_unknown()},
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
-        for (int implementation = 0; implementation < 2; implementation++) {
-            const CBMType *parsed = cbm_c_lsp_test_parse_return_type_text(
-                &arena, cases[i].text, "project", implementation == 0);
-            ASSERT_NOT_NULL(parsed);
-            ASSERT_EQ(parsed->kind, CBM_TYPE_FUNC);
-            ASSERT_NULL(parsed->data.func.param_names);
-            ASSERT_NULL(parsed->data.func.param_types);
-            ASSERT_NOT_NULL(parsed->data.func.return_types);
-            ASSERT(cbm_type_equal(parsed->data.func.return_types[0], cases[i].result));
-            ASSERT_NULL(parsed->data.func.return_types[1]);
-        }
+        const CBMType *parsed = cbm_c_lsp_test_parse_return_type_text(
+            &arena, cases[i].text, "project");
+        ASSERT_NOT_NULL(parsed);
+        ASSERT_EQ(parsed->kind, CBM_TYPE_FUNC);
+        ASSERT_NULL(parsed->data.func.param_names);
+        ASSERT_NULL(parsed->data.func.param_types);
+        ASSERT_NOT_NULL(parsed->data.func.return_types);
+        ASSERT(cbm_type_equal(parsed->data.func.return_types[0], cases[i].result));
+        ASSERT_NULL(parsed->data.func.return_types[1]);
     }
     cbm_arena_destroy(&arena);
     PASS();
