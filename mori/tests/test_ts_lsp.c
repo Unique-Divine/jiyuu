@@ -6459,6 +6459,86 @@ TEST(tslsp_call_signature_callable_member) {
                                 ".Box.ping", "factory.make().ping()");
 }
 
+typedef struct {
+    const char *tag;
+    const char *name;
+    const char *reason;
+} TSJSXPortCall;
+
+static int check_jsx_port(const char *source, const TSJSXPortCall *expected, int count) {
+    cbm_ts_lsp_test_set_jsx_legacy(true);
+    CBMFileResult *legacy = extract_tsx(source);
+    cbm_ts_lsp_test_set_jsx_legacy(false);
+    CBMFileResult *rust = extract_tsx(source);
+    ASSERT_NOT_NULL(legacy);
+    ASSERT_NOT_NULL(rust);
+    ASSERT_EQ(rust->resolved_calls.count, legacy->resolved_calls.count);
+    ASSERT_EQ(rust->resolved_calls.count, count);
+    const char *cursor = source;
+    for (int i = 0; i < rust->resolved_calls.count; i++) {
+        const CBMResolvedCall *a = &rust->resolved_calls.items[i];
+        const CBMResolvedCall *b = &legacy->resolved_calls.items[i];
+        ASSERT_STR_EQ(a->caller_qn, b->caller_qn);
+        ASSERT_STR_EQ(a->callee_qn, b->callee_qn);
+        ASSERT_STR_EQ(a->strategy, b->strategy);
+        ASSERT_STR_EQ(a->reason, b->reason);
+        ASSERT_FLOAT_EQ(a->confidence, b->confidence, 0.0);
+        ASSERT_EQ(a->kind, b->kind);
+        ASSERT_EQ(a->site_start_byte, b->site_start_byte);
+        ASSERT_EQ(a->site_end_byte, b->site_end_byte);
+        ASSERT_EQ(a->source_origin, b->source_origin);
+        ASSERT_STR_EQ(a->callee_sig, b->callee_sig);
+        const TSJSXPortCall *want = &expected[i];
+        const char *start = strstr(cursor, want->tag);
+        ASSERT_NOT_NULL(start);
+        size_t length = strlen(want->tag);
+        ASSERT_EQ(a->site_start_byte, (uint32_t)(start - source));
+        ASSERT_EQ(a->site_end_byte, a->site_start_byte + (uint32_t)length);
+        ASSERT_EQ(a->kind, CBM_RESOLVED_INVOCATION);
+        ASSERT_NOT_NULL(a->callee_qn);
+        ASSERT(strstr(a->callee_qn, want->name) != NULL);
+        ASSERT_STR_EQ(a->reason, want->reason);
+        ASSERT_STR_EQ(a->strategy, want->reason ? "lsp_unresolved" : "lsp_ts_jsx");
+        ASSERT_FLOAT_EQ(a->confidence, want->reason ? 0.0f : 0.95f, 0.0);
+        cursor = start + length;
+    }
+    cbm_free_result(legacy);
+    cbm_free_result(rust);
+    PASS();
+}
+
+TEST(tslsp_jsx_port_empty_and_intrinsic) {
+    ASSERT_EQ(check_jsx_port("", NULL, 0), 0);
+    ASSERT_EQ(check_jsx_port("function App() { return <div><p /></div>; }", NULL, 0), 0);
+    PASS();
+}
+
+TEST(tslsp_jsx_port_tag_forms_and_order) {
+    const TSJSXPortCall expected[] = {
+        {"<Card/>", ".Card", NULL}, {"<Card>", ".Card", NULL}, {"<Card/>", ".Card", NULL},
+    };
+    return check_jsx_port("function Card() { return <div />; }\n"
+                          "function App() { return <div><Card/><Card>child</Card><Card/></div>; }",
+                          expected, 3);
+}
+
+TEST(tslsp_jsx_port_lexical_shadow) {
+    return check_jsx_port("function Card() { return <div />; }\n"
+                          "function App(Card: () => JSX.Element) { return <Card />; }", NULL, 0);
+}
+
+TEST(tslsp_jsx_port_unresolved_imports) {
+    const TSJSXPortCall expected[] = {
+        {"<Card/>", "Card", "jsx_import_unresolved_path"},
+        {"<Badge/>", "Badge", "jsx_component_not_in_registry"},
+        {"<Missing/>", "Missing", "jsx_component_not_in_registry"},
+    };
+    return check_jsx_port("import {Widget as Card} from './lib';\n"
+                          "import {Badge} from '@ui/badge';\n"
+                          "function App() { return <div><Card/><Badge/><Missing/></div>; }",
+                          expected, 3);
+}
+
 /* ── Suite registration ────────────────────────────────────────────────────── */
 
 SUITE(ts_lsp) {
@@ -7005,6 +7085,10 @@ SUITE(ts_lsp) {
     RUN_TEST(tslsp_call_signature_template_receiver);
     RUN_TEST(tslsp_call_signature_local_and_lexical);
     RUN_TEST(tslsp_call_signature_callable_member);
+    RUN_TEST(tslsp_jsx_port_empty_and_intrinsic);
+    RUN_TEST(tslsp_jsx_port_tag_forms_and_order);
+    RUN_TEST(tslsp_jsx_port_lexical_shadow);
+    RUN_TEST(tslsp_jsx_port_unresolved_imports);
     RUN_TEST(tslsp_expression_parity_empty_and_primitive);
     RUN_TEST(tslsp_expression_parity_generic_and_await);
     RUN_TEST(tslsp_expression_parity_object_order);
