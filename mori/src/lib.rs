@@ -317,6 +317,10 @@ mod env_accesses;
 #[path = "../internal/cbm/type_assigns.rs"]
 mod type_assigns;
 
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/url_fold.rs"]
+mod url_fold;
+
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "../internal/cbm/lsp/go_cross.rs"]
 mod go_cross;

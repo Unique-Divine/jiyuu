@@ -6,6 +6,7 @@
 #include "extract_unified.h"
 #include "extract_url_fold.h" // URL constant folding (#706, #1147)
 #include "foundation/constants.h"
+#include "foundation/compat.h"
 #include "extract_node_stack.h"
 #include "service_patterns.h" // cbm_service_pattern_route_method (#952)
 #include "tree_sitter/api.h"  // TSNode, ts_node_*
@@ -29,6 +30,82 @@ enum { MAX_STRING_ARG_LEN = CBM_SZ_512 };
 enum { MIN_PRINTABLE = 0x20 };
 /* Handler arg scan start index (skip first positional). */
 enum { HANDLER_START_IDX = 1 };
+
+/* Keep the Rust map layout in sync with CBMStringConstantMap. */
+_Static_assert(CBM_MAX_STRING_CONSTANTS == 256, "Rust string constant capacity");
+extern bool mori_url_fold_lang(CBMLanguage lang);
+extern bool mori_url_has_literal_path(const char *url);
+extern void mori_url_fold_record_constant(const TSNode *node, const char *source, size_t len,
+                                          CBMArena *arena, CBMStringConstantMap *constants,
+                                          const char *name);
+extern const char *mori_url_fold_argument(const TSNode *node, const char *source, size_t len,
+                                         CBMArena *arena, const CBMStringConstantMap *constants,
+                                         bool url, bool exact);
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+static CBM_TLS bool url_fold_use_c;
+
+void cbm_test_url_fold_use_c(bool use_c) {
+    url_fold_use_c = use_c;
+}
+#endif
+
+bool cbm_url_fold_lang(CBMLanguage lang) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (url_fold_use_c) {
+        return cbm_c_url_fold_lang(lang);
+    }
+#endif
+    return mori_url_fold_lang(lang);
+}
+
+bool cbm_url_has_literal_path(const char *url) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (url_fold_use_c) {
+        return cbm_c_url_has_literal_path(url);
+    }
+#endif
+    return mori_url_has_literal_path(url);
+}
+
+void cbm_url_fold_record_constant(CBMExtractCtx *ctx, const char *name, TSNode value) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (url_fold_use_c) {
+        cbm_c_url_fold_record_constant(ctx, name, value);
+        return;
+    }
+#endif
+    mori_url_fold_record_constant(&value, ctx->source, (size_t)ctx->source_len, ctx->arena,
+                                  &ctx->string_constants, name);
+}
+
+static const char *fold_url_argument(CBMExtractCtx *ctx, TSNode arg, bool url, bool exact) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (url_fold_use_c) {
+        if (url) {
+            return cbm_c_url_fold_call_url(ctx, arg);
+        }
+        return exact ? cbm_c_url_fold_exact(ctx, arg) : cbm_c_url_fold_call_raw(ctx, arg);
+    }
+#endif
+    if (!mori_url_fold_lang(ctx->language)) {
+        return NULL;
+    }
+    return mori_url_fold_argument(&arg, ctx->source, (size_t)ctx->source_len, ctx->arena,
+                                  &ctx->string_constants, url, exact);
+}
+
+const char *cbm_url_fold_call_url(CBMExtractCtx *ctx, TSNode arg) {
+    return fold_url_argument(ctx, arg, true, false);
+}
+
+const char *cbm_url_fold_call_raw(CBMExtractCtx *ctx, TSNode arg) {
+    return fold_url_argument(ctx, arg, false, false);
+}
+
+const char *cbm_url_fold_exact(CBMExtractCtx *ctx, TSNode arg) {
+    return fold_url_argument(ctx, arg, false, true);
+}
 
 /* Look up a module-level string constant by name. URL-builder entries share the
  * map but are not constants: a bare `thingPath` reference is the function, not

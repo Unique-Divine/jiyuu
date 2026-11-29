@@ -10,6 +10,15 @@
 #include <stdio.h>
 #include <string.h>
 
+#ifdef CBM_ENABLE_TEST_SEAMS
+
+#define cbm_url_fold_lang cbm_c_url_fold_lang
+#define cbm_url_has_literal_path cbm_c_url_has_literal_path
+#define cbm_url_fold_record_constant cbm_c_url_fold_record_constant
+#define cbm_url_fold_call_url cbm_c_url_fold_call_url
+#define cbm_url_fold_call_raw cbm_c_url_fold_call_raw
+#define cbm_url_fold_exact cbm_c_url_fold_exact
+
 /* FOLD_BUF matches the template flattener's limit; FOLD_MAX_DEPTH bounds the
  * recursion of nested `a + b + c` chains and templates; object-literal endpoint
  * maps are followed at most FOLD_MAX_OBJ_DEPTH levels deep. */
@@ -461,3 +470,5 @@ const char *cbm_url_fold_call_raw(CBMExtractCtx *ctx, TSNode arg) {
     const char *s = fold_node(ctx, arg, 0, false);
     return s && has_literal_text(s) ? s : NULL;
 }
+
+#endif

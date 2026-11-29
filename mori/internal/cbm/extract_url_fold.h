@@ -42,4 +42,14 @@ const char *cbm_url_fold_call_raw(CBMExtractCtx *ctx, TSNode arg);
  * value (CBMCallArg.value). */
 const char *cbm_url_fold_exact(CBMExtractCtx *ctx, TSNode arg);
 
+#ifdef CBM_ENABLE_TEST_SEAMS
+void cbm_test_url_fold_use_c(bool use_c);
+bool cbm_c_url_fold_lang(CBMLanguage lang);
+bool cbm_c_url_has_literal_path(const char *url);
+void cbm_c_url_fold_record_constant(CBMExtractCtx *ctx, const char *name, TSNode value);
+const char *cbm_c_url_fold_call_url(CBMExtractCtx *ctx, TSNode arg);
+const char *cbm_c_url_fold_call_raw(CBMExtractCtx *ctx, TSNode arg);
+const char *cbm_c_url_fold_exact(CBMExtractCtx *ctx, TSNode arg);
+#endif
+
 #endif /* CBM_EXTRACT_URL_FOLD_H */
