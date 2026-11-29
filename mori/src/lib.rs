@@ -501,6 +501,10 @@ mod python_import_binding;
 mod python_module_globals;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/python_module_lookup.rs"]
+mod python_module_lookup;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/python_module_scope.rs"]
 mod python_module_scope;
 
