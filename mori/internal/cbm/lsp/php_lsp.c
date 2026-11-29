@@ -55,9 +55,6 @@ static void php_resolve_calls_in_node(PHPLSPContext *ctx, TSNode node) {
 static const CBMType *php_substitute_template(CBMArena *arena, const CBMType *t,
                                               const char *const *param_names,
                                               const CBMType *const *args);
-static const CBMType *eval_function_call_type(PHPLSPContext *ctx, TSNode call_node);
-static const CBMType *eval_member_call_type(PHPLSPContext *ctx, TSNode call_node);
-static const CBMType *eval_object_creation_type(PHPLSPContext *ctx, TSNode node);
 
 /* ── helpers ────────────────────────────────────────────────────── */
 
@@ -70,12 +67,6 @@ const char *cbm_php_node_text(PHPLSPContext *ctx, const TSNode *node);
 const char *cbm_php_node_text(PHPLSPContext *ctx, const TSNode *node) {
     cbm_ffi_ts_node_written(node);
     return php_node_text(ctx, *node);
-}
-
-static bool node_is(TSNode n, const char *kind) {
-    if (ts_node_is_null(n))
-        return false;
-    return strcmp(ts_node_type(n), kind) == 0;
 }
 
 static TSNode child_named(TSNode parent, const char *kind) {
@@ -330,435 +321,83 @@ const CBMType *cbm_php_lookup_phpstan_alias(PHPLSPContext *ctx, const char *name
     return NULL;
 }
 
-extern bool cbm_php_first_class_callable(const TSNode *node);
 extern bool cbm_php_call_has_dynamic_member(const TSNode *node, const char *source, int len);
 extern void cbm_php_callable_reference_leaf(const TSNode *node, const char *source, int len,
                                             TSNode *out);
 
 /* ── expression evaluation ──────────────────────────────────────── */
 
-/* Returns the type of a tree-sitter PHP expression node.
- * Coverage:
- *   - variable_name ($x):                          scope lookup ($this special-cased).
- *   - object_creation_expression (new X):          named X.
- *   - member_call_expression / nullsafe variant:   recurse into return type.
- *   - scoped_call_expression (X::m()):             recurse into return type.
- *   - function_call_expression:                    function return type.
- *   - assignment_expression ($a = ...):            type of RHS.
- *   - cast_expression:                             casted-to type.
- *   - parenthesized_expression:                    inner expression.
- *   - encapsed_string / string:                    builtin "string".
- *   - integer / float:                             builtin "int"/"float".
- *   - boolean / true / false:                      builtin "bool".
- *   - null:                                        builtin "null".
- *   - clone_expression:                            type of operand.
- */
-const CBMType *php_eval_expr_type(PHPLSPContext *ctx, TSNode node) {
-    if (ts_node_is_null(node) || ctx->eval_depth >= PHP_EVAL_MAX_DEPTH) {
-        return cbm_type_unknown();
-    }
+typedef struct {
+    const char *name;
+    const CBMType *const *args;
+    bool present;
+} CBMPHPTemplateView;
+
+extern const CBMType *cbm_php_eval_expression(PHPLSPContext *ctx, const TSNode *node);
+bool cbm_php_eval_enter(PHPLSPContext *ctx);
+void cbm_php_eval_leave(PHPLSPContext *ctx);
+const CBMRegisteredFunc *cbm_php_first_short_function(const PHPLSPContext *ctx, const char *name);
+const CBMType *cbm_php_function_signature(const CBMRegisteredFunc *row);
+const CBMType *cbm_php_field_type(PHPLSPContext *ctx, const char *class_qn, const char *name);
+CBMPHPTemplateView cbm_php_template_view(const CBMType *type);
+const CBMType *cbm_php_eval_substitute(PHPLSPContext *ctx, const char *class_qn, const CBMType *type,
+                                       const CBMType *const *args);
+
+bool cbm_php_eval_enter(PHPLSPContext *ctx) {
+    if (ctx->eval_depth >= PHP_EVAL_MAX_DEPTH)
+        return false;
     ctx->eval_depth++;
-    const CBMType *result = cbm_type_unknown();
-    const char *kind = ts_node_type(node);
+    return true;
+}
 
-    if (strcmp(kind, "variable_name") == 0) {
-        char *t = php_node_text(ctx, node);
-        if (t) {
-            /* Strip leading $. */
-            const char *name = (t[0] == '$') ? t + 1 : t;
-            if (strcmp(name, "this") == 0) {
-                if (ctx->enclosing_class_qn) {
-                    result = cbm_type_named(ctx->arena, ctx->enclosing_class_qn);
-                }
-            } else {
-                const CBMType *bound = cbm_scope_lookup(ctx->current_scope, name);
-                if (bound)
-                    result = bound;
-            }
-        }
-    } else if (strcmp(kind, "object_creation_expression") == 0) {
-        result = eval_object_creation_type(ctx, node);
-    } else if ((strcmp(kind, "function_call_expression") == 0 ||
-                strcmp(kind, "member_call_expression") == 0 ||
-                strcmp(kind, "nullsafe_member_call_expression") == 0 ||
-                strcmp(kind, "scoped_call_expression") == 0) &&
-               cbm_php_first_class_callable(&node)) {
-        result = cbm_type_named(ctx->arena, "Closure");
-    } else if (strcmp(kind, "member_call_expression") == 0 ||
-               strcmp(kind, "nullsafe_member_call_expression") == 0 ||
-               strcmp(kind, "scoped_call_expression") == 0) {
-        result = eval_member_call_type(ctx, node);
-    } else if (strcmp(kind, "function_call_expression") == 0) {
-        result = eval_function_call_type(ctx, node);
-    } else if (strcmp(kind, "assignment_expression") == 0) {
-        TSNode rhs = ts_node_child_by_field_name(node, "right", 5);
-        if (!ts_node_is_null(rhs))
-            result = php_eval_expr_type(ctx, rhs);
-    } else if (strcmp(kind, "cast_expression") == 0) {
-        TSNode tnode = ts_node_child_by_field_name(node, "type", 4);
-        if (!ts_node_is_null(tnode))
-            result = php_parse_type_node(ctx, tnode);
-    } else if (strcmp(kind, "parenthesized_expression") == 0) {
-        uint32_t nc = ts_node_child_count(node);
-        for (uint32_t i = 0; i < nc; i++) {
-            TSNode c = ts_node_child(node, i);
-            if (!ts_node_is_null(c) && ts_node_is_named(c)) {
-                result = php_eval_expr_type(ctx, c);
-                break;
-            }
-        }
-    } else if (strcmp(kind, "clone_expression") == 0) {
-        uint32_t nc = ts_node_child_count(node);
-        for (uint32_t i = 0; i < nc; i++) {
-            TSNode c = ts_node_child(node, i);
-            if (!ts_node_is_null(c) && ts_node_is_named(c)) {
-                result = php_eval_expr_type(ctx, c);
-                break;
-            }
-        }
-    } else if (strcmp(kind, "class_constant_access_expression") == 0 ||
-               strcmp(kind, "scoped_property_access_expression") == 0) {
-        /* `Suit::Hearts` — if the LHS resolves to a registered class with a
-         * field by that constant name, return the field's type. This makes
-         * enum cases bind to the enum type. */
-        TSNode lhs;
-        memset(&lhs, 0, sizeof(lhs));
-        TSNode rhs;
-        memset(&rhs, 0, sizeof(rhs));
-        uint32_t cnc = ts_node_child_count(node);
-        int seen = 0;
-        for (uint32_t i = 0; i < cnc; i++) {
-            TSNode c = ts_node_child(node, i);
-            if (ts_node_is_null(c) || !ts_node_is_named(c))
-                continue;
-            if (seen == 0)
-                lhs = c;
-            else if (seen == 1)
-                rhs = c;
-            seen++;
-        }
-        if (!ts_node_is_null(lhs) && !ts_node_is_null(rhs)) {
-            char *cls_text = php_node_text(ctx, lhs);
-            char *member = php_node_text(ctx, rhs);
-            if (cls_text && member) {
-                const char *cls_qn = NULL;
-                if (strcmp(cls_text, "self") == 0 || strcmp(cls_text, "static") == 0)
-                    cls_qn = ctx->enclosing_class_qn;
-                else if (strcmp(cls_text, "parent") == 0)
-                    cls_qn = ctx->enclosing_parent_qn;
-                else
-                    cls_qn = php_resolve_class_name(ctx, cls_text);
-                if (cls_qn) {
-                    const CBMRegisteredType *t = cbm_php_lookup_type(ctx, cls_qn);
-                    if (t && t->field_names) {
-                        for (int i = 0; t->field_names[i]; i++) {
-                            if (strcmp(t->field_names[i], member) == 0) {
-                                if (t->field_types && t->field_types[i]) {
-                                    result = t->field_types[i];
-                                }
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    } else if (strcmp(kind, "subscript_expression") == 0) {
-        /* $arr[$k] — if $arr: TEMPLATE("array"|"list"|..., [V]) then we
-         * return V (or the value-side of array<K, V>). NAMED collection
-         * types fall back to UNKNOWN unless the registered type provides
-         * an offsetGet method. */
-        TSNode obj = ts_node_child_by_field_name(node, "dereferencable", 14);
-        if (ts_node_is_null(obj)) {
-            uint32_t nc = ts_node_child_count(node);
-            for (uint32_t i = 0; i < nc; i++) {
-                TSNode c = ts_node_child(node, i);
-                if (!ts_node_is_null(c) && ts_node_is_named(c)) {
-                    obj = c;
-                    break;
-                }
-            }
-        }
-        if (!ts_node_is_null(obj)) {
-            const CBMType *recv = php_eval_expr_type(ctx, obj);
-            if (recv && recv->kind == CBM_TYPE_TEMPLATE) {
-                const CBMType *const *args = recv->data.template_type.template_args;
-                if (args) {
-                    int n = 0;
-                    while (args[n])
-                        n++;
-                    if (n >= 2 && args[1])
-                        result = args[1];
-                    else if (n >= 1 && args[0])
-                        result = args[0];
-                }
-            } else if (recv && recv->kind == CBM_TYPE_NAMED) {
-                /* offsetGet on a registered ArrayAccess-like class. */
-                const CBMRegisteredFunc *og =
-                    php_lookup_method(ctx, recv->data.named.qualified_name, "offsetGet");
-                if (og && og->signature && og->signature->kind == CBM_TYPE_FUNC &&
-                    og->signature->data.func.return_types &&
-                    og->signature->data.func.return_types[0]) {
-                    result = og->signature->data.func.return_types[0];
-                }
-            }
-        }
-    } else if (strcmp(kind, "match_expression") == 0) {
-        /* match($v) { ... => arm1, default => arm2 } — result is the
-         * union of arm result expressions. We take the first arm result
-         * with a known type, falling back to UNKNOWN. */
-        uint32_t nc = ts_node_child_count(node);
-        for (uint32_t i = 0; i < nc; i++) {
-            TSNode c = ts_node_child(node, i);
-            if (ts_node_is_null(c) || !ts_node_is_named(c))
-                continue;
-            const char *k = ts_node_type(c);
-            if (strcmp(k, "match_block") == 0) {
-                uint32_t bnc = ts_node_child_count(c);
-                for (uint32_t j = 0; j < bnc; j++) {
-                    TSNode arm = ts_node_child(c, j);
-                    if (ts_node_is_null(arm) || !ts_node_is_named(arm))
-                        continue;
-                    const char *ak = ts_node_type(arm);
-                    if (strcmp(ak, "match_conditional_expression") != 0 &&
-                        strcmp(ak, "match_default_expression") != 0)
-                        continue;
-                    /* The arm expression is the field "value" or the last
-                     * named child after "=>". */
-                    TSNode val = ts_node_child_by_field_name(arm, "return_expression", 17);
-                    if (ts_node_is_null(val))
-                        val = ts_node_child_by_field_name(arm, "value", 5);
-                    if (ts_node_is_null(val)) {
-                        uint32_t vnc = ts_node_child_count(arm);
-                        for (uint32_t k2 = vnc; k2 > 0; k2--) {
-                            TSNode vv = ts_node_child(arm, k2 - 1);
-                            if (!ts_node_is_null(vv) && ts_node_is_named(vv)) {
-                                val = vv;
-                                break;
-                            }
-                        }
-                    }
-                    if (ts_node_is_null(val))
-                        continue;
-                    const CBMType *t = php_eval_expr_type(ctx, val);
-                    if (t && t->kind != CBM_TYPE_UNKNOWN) {
-                        result = t;
-                        goto match_done;
-                    }
-                }
-            }
-        }
-    match_done:;
-    } else if (strcmp(kind, "conditional_expression") == 0) {
-        /* $a ? $b : $c — result is type of $b (preferred) or $c. */
-        TSNode then_n = ts_node_child_by_field_name(node, "body", 4);
-        TSNode else_n = ts_node_child_by_field_name(node, "alternative", 11);
-        if (ts_node_is_null(then_n) || ts_node_is_null(else_n)) {
-            /* tree-sitter-php names: `consequence` / `alternative` */
-            then_n = ts_node_child_by_field_name(node, "consequence", 11);
-        }
-        if (!ts_node_is_null(then_n)) {
-            const CBMType *t = php_eval_expr_type(ctx, then_n);
-            if (t && t->kind != CBM_TYPE_UNKNOWN) {
-                result = t;
-            }
-        }
-        if ((!result || result->kind == CBM_TYPE_UNKNOWN) && !ts_node_is_null(else_n)) {
-            const CBMType *t = php_eval_expr_type(ctx, else_n);
-            if (t && t->kind != CBM_TYPE_UNKNOWN)
-                result = t;
-        }
-    } else if (strcmp(kind, "encapsed_string") == 0 || strcmp(kind, "string") == 0 ||
-               strcmp(kind, "string_value") == 0 || strcmp(kind, "heredoc") == 0) {
-        result = cbm_type_builtin(ctx->arena, "string");
-    } else if (strcmp(kind, "integer") == 0) {
-        result = cbm_type_builtin(ctx->arena, "int");
-    } else if (strcmp(kind, "float") == 0) {
-        result = cbm_type_builtin(ctx->arena, "float");
-    } else if (strcmp(kind, "boolean") == 0 || strcmp(kind, "true") == 0 ||
-               strcmp(kind, "false") == 0) {
-        result = cbm_type_builtin(ctx->arena, "bool");
-    } else if (strcmp(kind, "null") == 0) {
-        result = cbm_type_builtin(ctx->arena, "null");
-    } else if (strcmp(kind, "member_access_expression") == 0 ||
-               strcmp(kind, "nullsafe_member_access_expression") == 0) {
-        /* $x->prop — look up field type if known. */
-        TSNode obj = ts_node_child_by_field_name(node, "object", 6);
-        TSNode field = ts_node_child_by_field_name(node, "name", 4);
-        if (!ts_node_is_null(obj) && !ts_node_is_null(field)) {
-            const CBMType *recv = php_eval_expr_type(ctx, obj);
-            if (recv && recv->kind == CBM_TYPE_NAMED) {
-                char *fname = php_node_text(ctx, field);
-                const CBMRegisteredType *t =
-                    cbm_php_lookup_type(ctx, recv->data.named.qualified_name);
-                if (t && t->field_names && fname) {
-                    for (int i = 0; t->field_names[i]; i++) {
-                        if (strcmp(t->field_names[i], fname) == 0) {
-                            if (t->field_types && t->field_types[i]) {
-                                result = t->field_types[i];
-                            }
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-    }
-
+void cbm_php_eval_leave(PHPLSPContext *ctx) {
     ctx->eval_depth--;
-    return result ? result : cbm_type_unknown();
 }
 
-static const CBMType *eval_object_creation_type(PHPLSPContext *ctx, TSNode node) {
-    /* Find the class identifier in `new X(...)`. */
-    TSNode name_node;
-    memset(&name_node, 0, sizeof(name_node));
-    name_node = ts_node_child_by_field_name(node, "name", 4);
-    if (ts_node_is_null(name_node)) {
-        /* Fallback: first named child that is a name/qualified_name. */
-        uint32_t nc = ts_node_child_count(node);
-        for (uint32_t i = 0; i < nc; i++) {
-            TSNode c = ts_node_child(node, i);
-            if (ts_node_is_null(c) || !ts_node_is_named(c))
-                continue;
-            const char *k = ts_node_type(c);
-            if (strcmp(k, "name") == 0 || strcmp(k, "qualified_name") == 0) {
-                name_node = c;
-                break;
-            }
-        }
+const CBMRegisteredFunc *cbm_php_first_short_function(const PHPLSPContext *ctx, const char *name) {
+    CBMFreeFuncIter named;
+    php_free_funcs_by_name(ctx->registry, name, &named);
+    for (int i; (i = cbm_free_func_iter_next(&named)) >= 0;) {
+        CBM_LSP_WORK(1);
+        const CBMRegisteredFunc *row = &ctx->registry->funcs[i];
+        if (!row->receiver_type && row->short_name && strcmp(row->short_name, name) == 0)
+            return row;
     }
-    if (ts_node_is_null(name_node))
-        return cbm_type_unknown();
-    char *name = php_node_text(ctx, name_node);
-    if (!name)
-        return cbm_type_unknown();
-    const char *resolved = php_resolve_class_name(ctx, name);
-    if (!resolved)
-        return cbm_type_unknown();
-    return cbm_type_named(ctx->arena, resolved);
+    return NULL;
 }
 
-static const CBMType *eval_function_call_type(PHPLSPContext *ctx, TSNode call_node) {
-    TSNode fn = ts_node_child_by_field_name(call_node, "function", 8);
-    if (ts_node_is_null(fn))
-        return cbm_type_unknown();
-    char *name = php_node_text(ctx, fn);
-    if (!name)
-        return cbm_type_unknown();
-    /* Try `use function` map first. */
-    const char *target = find_use(ctx, name, CBM_PHP_USE_FUNCTION);
-    const char *qn = NULL;
-    if (target) {
-        qn = target;
-    } else if (ctx->current_namespace_qn && ctx->current_namespace_qn[0]) {
-        qn = cbm_arena_sprintf(ctx->arena, "%s.%s", ctx->current_namespace_qn, name);
-    } else {
-        qn = cbm_arena_strdup(ctx->arena, name);
-    }
-    const CBMRegisteredFunc *f = cbm_registry_lookup_func(ctx->registry, qn);
-    if (!f && ctx->module_qn) {
-        f = cbm_registry_lookup_func(ctx->registry,
-                                     cbm_arena_sprintf(ctx->arena, "%s.%s", ctx->module_qn, name));
-    }
-    if (!f && ctx->registry) {
-        /* Walk the symbol table by short_name as a last resort. */
-        CBMFreeFuncIter named;
-        php_free_funcs_by_name(ctx->registry, name, &named);
-        for (int i = -1; (i = cbm_free_func_iter_next(&named)) >= 0;) {
-            CBM_LSP_WORK(1);
-            const CBMRegisteredFunc *cand = &ctx->registry->funcs[i];
-            if (cand->receiver_type)
-                continue;
-            if (cand->short_name && strcmp(cand->short_name, name) == 0) {
-                f = cand;
-                break;
-            }
-        }
-    }
-    if (!f || !f->signature)
-        return cbm_type_unknown();
-    /* PHP single-return convention. */
-    const CBMType *sig = f->signature;
-    if (sig->kind == CBM_TYPE_FUNC && sig->data.func.return_types &&
-        sig->data.func.return_types[0]) {
-        return sig->data.func.return_types[0];
-    }
-    return cbm_type_unknown();
+const CBMType *cbm_php_function_signature(const CBMRegisteredFunc *row) {
+    return row ? row->signature : NULL;
 }
 
-/* Returns the return type of an instance/static method call expression. */
-static const CBMType *eval_member_call_type(PHPLSPContext *ctx, TSNode call_node) {
-    const char *kind = ts_node_type(call_node);
-    bool is_static = strcmp(kind, "scoped_call_expression") == 0;
-
-    TSNode recv_node;
-    TSNode name_node;
-    if (is_static) {
-        recv_node = ts_node_child_by_field_name(call_node, "scope", 5);
-        name_node = ts_node_child_by_field_name(call_node, "name", 4);
-    } else {
-        recv_node = ts_node_child_by_field_name(call_node, "object", 6);
-        name_node = ts_node_child_by_field_name(call_node, "name", 4);
+const CBMType *cbm_php_field_type(PHPLSPContext *ctx, const char *class_qn, const char *name) {
+    const CBMRegisteredType *type = cbm_php_lookup_type(ctx, class_qn);
+    if (!type || !type->field_names || !name)
+        return NULL;
+    for (int i = 0; type->field_names[i]; i++) {
+        if (strcmp(type->field_names[i], name) == 0)
+            return type->field_types ? type->field_types[i] : NULL;
     }
-    if (ts_node_is_null(name_node))
-        return cbm_type_unknown();
-    char *method_name = php_node_text(ctx, name_node);
-    if (!method_name)
-        return cbm_type_unknown();
+    return NULL;
+}
 
-    const char *class_qn = NULL;
-    if (is_static) {
-        if (!ts_node_is_null(recv_node)) {
-            char *cls = php_node_text(ctx, recv_node);
-            if (cls) {
-                if (strcmp(cls, "self") == 0 || strcmp(cls, "static") == 0)
-                    class_qn = ctx->enclosing_class_qn;
-                else if (strcmp(cls, "parent") == 0)
-                    class_qn = ctx->enclosing_parent_qn;
-                else
-                    class_qn = php_resolve_class_name(ctx, cls);
-            }
-        }
-    } else {
-        const CBMType *recv_type =
-            ts_node_is_null(recv_node) ? cbm_type_unknown() : php_eval_expr_type(ctx, recv_node);
-        if (recv_type && recv_type->kind == CBM_TYPE_NAMED) {
-            class_qn = recv_type->data.named.qualified_name;
-        } else if (recv_type && recv_type->kind == CBM_TYPE_TEMPLATE) {
-            class_qn = recv_type->data.template_type.template_name;
-        }
-        if (recv_type && recv_type->kind == CBM_TYPE_TEMPLATE) {
-            /* Apply generic substitution to method return type. */
-            const CBMRegisteredFunc *f = php_lookup_method(ctx, class_qn, method_name);
-            if (!f || !f->signature)
-                return cbm_type_unknown();
-            const CBMType *sig = f->signature;
-            if (sig->kind == CBM_TYPE_FUNC && sig->data.func.return_types &&
-                sig->data.func.return_types[0]) {
-                const CBMRegisteredType *rt = cbm_php_lookup_type(ctx, class_qn);
-                if (rt && rt->type_param_names && recv_type->data.template_type.template_args) {
-                    return php_substitute_template(ctx->arena, sig->data.func.return_types[0],
-                                                   rt->type_param_names,
-                                                   recv_type->data.template_type.template_args);
-                }
-                return sig->data.func.return_types[0];
-            }
-            return cbm_type_unknown();
-        }
-    }
-    if (!class_qn)
-        return cbm_type_unknown();
+CBMPHPTemplateView cbm_php_template_view(const CBMType *type) {
+    if (!type || type->kind != CBM_TYPE_TEMPLATE)
+        return (CBMPHPTemplateView){0};
+    return (CBMPHPTemplateView){type->data.template_type.template_name,
+                                type->data.template_type.template_args, true};
+}
 
-    const CBMRegisteredFunc *f = php_lookup_method(ctx, class_qn, method_name);
-    if (!f || !f->signature)
-        return cbm_type_unknown();
-    const CBMType *sig = f->signature;
-    if (sig->kind == CBM_TYPE_FUNC && sig->data.func.return_types &&
-        sig->data.func.return_types[0]) {
-        return sig->data.func.return_types[0];
-    }
-    return cbm_type_unknown();
+const CBMType *cbm_php_eval_substitute(PHPLSPContext *ctx, const char *class_qn, const CBMType *type,
+                                       const CBMType *const *args) {
+    const CBMRegisteredType *row = cbm_php_lookup_type(ctx, class_qn);
+    if (row && row->type_param_names && args)
+        return php_substitute_template(ctx->arena, type, row->type_param_names, args);
+    return type;
+}
+
+const CBMType *php_eval_expr_type(PHPLSPContext *ctx, TSNode node) {
+    return cbm_php_eval_expression(ctx, &node);
 }
 
 /* ── emit ───────────────────────────────────────────────────────── */
@@ -793,173 +432,6 @@ static void php_stamp_resolved_site(PHPLSPContext *ctx, int first, TSNode site) 
         ctx->resolved_calls->items[i].site_start_byte = ts_node_start_byte(site);
         ctx->resolved_calls->items[i].site_end_byte = ts_node_end_byte(site);
     }
-}
-
-/* ── statement-level scope binding ──────────────────────────────── */
-
-/* Recognise `$x = new Foo(...)` / `$x = Foo::create()` etc. and bind the LHS. */
-static void process_assignment(PHPLSPContext *ctx, TSNode node) {
-    TSNode lhs = ts_node_child_by_field_name(node, "left", 4);
-    TSNode rhs = ts_node_child_by_field_name(node, "right", 5);
-    if (ts_node_is_null(lhs) || ts_node_is_null(rhs))
-        return;
-    if (!node_is(lhs, "variable_name"))
-        return;
-    char *t = php_node_text(ctx, lhs);
-    if (!t)
-        return;
-    const char *name = (t[0] == '$') ? t + 1 : t;
-    if (strcmp(name, "this") == 0)
-        return;
-    const CBMType *rhs_type = php_eval_expr_type(ctx, rhs);
-    if (rhs_type && rhs_type->kind != CBM_TYPE_UNKNOWN) {
-        /* Don't override a more-specific (NAMED/TEMPLATE) binding with
-         * a trivial null literal — preserves `@var T $x; $x = null;`. */
-        if (rhs_type->kind == CBM_TYPE_BUILTIN && rhs_type->data.builtin.name &&
-            strcmp(rhs_type->data.builtin.name, "null") == 0) {
-            const CBMType *existing = cbm_scope_lookup(ctx->current_scope, name);
-            if (existing &&
-                (existing->kind == CBM_TYPE_NAMED || existing->kind == CBM_TYPE_TEMPLATE)) {
-                return;
-            }
-        }
-        cbm_scope_bind(ctx->current_scope, name, rhs_type);
-    }
-}
-
-static void process_foreach(PHPLSPContext *ctx, TSNode node) {
-    /* Try to extract the iterable expression's element type. tree-sitter-php
-     * emits the iterable as the first sibling expression after `foreach (`,
-     * and the loop var is the variable_name child after `as`.
-     *
-     * Element-type resolution rules:
-     *   - iterable is array<T> / list<T> / iterable<T> (TEMPLATE)         → T
-     *   - iterable is array<K, V> (TEMPLATE arg_count=2)                  → V (value)
-     *   - iterable is a NAMED collection-like type whose `current()` method
-     *     has a known return type (e.g. Iterator)                          → that
-     *   - otherwise                                                         → UNKNOWN
-     */
-    TSNode iterable;
-    memset(&iterable, 0, sizeof(iterable));
-    TSNode loop_vars[4];
-    int loop_var_count = 0;
-    memset(loop_vars, 0, sizeof(loop_vars));
-
-    /* tree-sitter-php emits foreach_statement children in source order:
-     *   <iterable expression> ... `as` ... <loop var(s)> ... <body>
-     * The iterable can be ANY expression: variable_name, member_call,
-     * function_call_expression, member_access_expression, etc. The loop
-     * vars are always variable_name. The body is compound_statement /
-     * colon_block / a statement.
-     *
-     * We find the iterable as the first named child whose kind is an
-     * expression-shape; subsequent variable_name children before the body
-     * are the loop vars. */
-    uint32_t nc = ts_node_child_count(node);
-    for (uint32_t i = 0; i < nc; i++) {
-        TSNode c = ts_node_child(node, i);
-        if (ts_node_is_null(c) || !ts_node_is_named(c))
-            continue;
-        const char *k = ts_node_type(c);
-        if (strcmp(k, "compound_statement") == 0 || strcmp(k, "colon_block") == 0 ||
-            strcmp(k, "expression_statement") == 0 || strcmp(k, "echo_statement") == 0 ||
-            strcmp(k, "return_statement") == 0 || strcmp(k, "if_statement") == 0 ||
-            strcmp(k, "for_statement") == 0 || strcmp(k, "while_statement") == 0 ||
-            strcmp(k, "switch_statement") == 0 || strcmp(k, "try_statement") == 0) {
-            break; /* reached body */
-        }
-        if (ts_node_is_null(iterable)) {
-            iterable = c;
-        } else if (strcmp(k, "variable_name") == 0 && loop_var_count < 4) {
-            loop_vars[loop_var_count++] = c;
-        } else if (strcmp(k, "pair") == 0) {
-            /* `$k => $v` — extract both variable_names; the second is the
-             * value, gets the elem_type. */
-            uint32_t pnc = ts_node_child_count(c);
-            for (uint32_t j = 0; j < pnc; j++) {
-                TSNode pc = ts_node_child(c, j);
-                if (!ts_node_is_null(pc) && ts_node_is_named(pc) &&
-                    strcmp(ts_node_type(pc), "variable_name") == 0 && loop_var_count < 4) {
-                    loop_vars[loop_var_count++] = pc;
-                }
-            }
-        }
-    }
-
-    const CBMType *elem_type = cbm_type_unknown();
-    if (!ts_node_is_null(iterable)) {
-        const CBMType *it_type = php_eval_expr_type(ctx, iterable);
-        if (it_type && it_type->kind == CBM_TYPE_TEMPLATE) {
-            const CBMType *const *args = it_type->data.template_type.template_args;
-            if (args) {
-                int n = 0;
-                while (args[n])
-                    n++;
-                if (n >= 2 && args[1])
-                    elem_type = args[1];
-                else if (n >= 1 && args[0])
-                    elem_type = args[0];
-            }
-        } else if (it_type && it_type->kind == CBM_TYPE_NAMED) {
-            const CBMRegisteredFunc *cur =
-                php_lookup_method(ctx, it_type->data.named.qualified_name, "current");
-            if (cur && cur->signature && cur->signature->kind == CBM_TYPE_FUNC &&
-                cur->signature->data.func.return_types &&
-                cur->signature->data.func.return_types[0] &&
-                cur->signature->data.func.return_types[0]->kind != CBM_TYPE_UNKNOWN) {
-                elem_type = cur->signature->data.func.return_types[0];
-            }
-        }
-    }
-
-    /* Bind the loop variable(s). PHP allows `foreach ($xs as $k => $v)` with
-     * two: $k is the key, $v is the element. We bind elem_type to the LAST
-     * variable_name (the value); earlier ones get UNKNOWN as approximation. */
-    for (int i = 0; i < loop_var_count; i++) {
-        char *t = php_node_text(ctx, loop_vars[i]);
-        if (!t)
-            continue;
-        const char *name = (t[0] == '$') ? t + 1 : t;
-        const CBMType *bind_type = (i == loop_var_count - 1) ? elem_type : cbm_type_unknown();
-        cbm_scope_bind(ctx->current_scope, name, bind_type);
-    }
-}
-
-static void process_catch(PHPLSPContext *ctx, TSNode node) {
-    /* Bind $e to the caught exception type. */
-    TSNode type_list;
-    memset(&type_list, 0, sizeof(type_list));
-    TSNode var_node;
-    memset(&var_node, 0, sizeof(var_node));
-    uint32_t nc = ts_node_child_count(node);
-    for (uint32_t i = 0; i < nc; i++) {
-        TSNode c = ts_node_child(node, i);
-        if (ts_node_is_null(c) || !ts_node_is_named(c))
-            continue;
-        const char *k = ts_node_type(c);
-        if (strcmp(k, "type_list") == 0)
-            type_list = c;
-        if (strcmp(k, "variable_name") == 0)
-            var_node = c;
-    }
-    if (ts_node_is_null(var_node))
-        return;
-    char *vt = php_node_text(ctx, var_node);
-    if (!vt)
-        return;
-    const char *vname = (vt[0] == '$') ? vt + 1 : vt;
-    const CBMType *exc_type = cbm_type_unknown();
-    if (!ts_node_is_null(type_list)) {
-        uint32_t tnc = ts_node_child_count(type_list);
-        for (uint32_t i = 0; i < tnc; i++) {
-            TSNode tc = ts_node_child(type_list, i);
-            if (ts_node_is_null(tc) || !ts_node_is_named(tc))
-                continue;
-            exc_type = php_parse_type_node(ctx, tc);
-            break;
-        }
-    }
-    cbm_scope_bind(ctx->current_scope, vname, exc_type);
 }
 
 /* ── call resolution ────────────────────────────────────────────── */
@@ -1025,553 +497,20 @@ static void php_resolve_call(PHPLSPContext *ctx, TSNode call, CBMResolvedKind ki
     cbm_php_resolve_call(ctx, &call, (int)kind);
 }
 
-/* ── type narrowing ─────────────────────────────────────────────────
- *
- * Recognise narrowing predicates inside an `if` / ternary / match condition
- * and a few common library calls that act as runtime asserts. When the
- * predicate proves a positive constraint about a variable's type, push a
- * child scope with that variable rebound to the narrower type before
- * walking the body, then pop. For `assert(<predicate>);` we narrow into
- * the *current* scope from that point onward, since assert() acts as a
- * sequential refinement.
- *
- * Patterns understood:
- *   $x instanceof Foo                 → $x: Foo
- *   is_string($x)                     → $x: string  (and is_int/is_float/...)
- *   is_array($x)                      → $x: array
- *   is_object($x)                     → $x: object
- *   is_callable($x)                   → $x: callable
- *   $x !== null / $x != null          → $x: <existing> minus null  (we drop null)
- *   $x instanceof FooInterface        → $x: FooInterface (interface narrows too)
- *
- * Negative branches and `else` are not narrowed in Phase 4a; PHP's
- * negative-narrowing semantics (e.g. `else` branch of `if (is_string($x))`
- * narrows to "not-string") would require subtractive types we don't model.
- */
-
-typedef struct {
-    const char *var_name; /* "x" without leading $ */
-    const CBMType *type;  /* the narrowed type */
-} php_narrowing_t;
-
-static const char *is_func_to_builtin(const char *name) {
-    if (!name)
-        return NULL;
-    if (strcmp(name, "is_string") == 0)
-        return "string";
-    if (strcmp(name, "is_int") == 0 || strcmp(name, "is_integer") == 0 ||
-        strcmp(name, "is_long") == 0)
-        return "int";
-    if (strcmp(name, "is_float") == 0 || strcmp(name, "is_double") == 0 ||
-        strcmp(name, "is_real") == 0)
-        return "float";
-    if (strcmp(name, "is_bool") == 0)
-        return "bool";
-    if (strcmp(name, "is_array") == 0)
-        return "array";
-    if (strcmp(name, "is_object") == 0)
-        return "object";
-    if (strcmp(name, "is_callable") == 0)
-        return "callable";
-    if (strcmp(name, "is_iterable") == 0)
-        return "iterable";
-    if (strcmp(name, "is_numeric") == 0)
-        return "float";
-    if (strcmp(name, "is_countable") == 0)
-        return "iterable";
-    if (strcmp(name, "is_resource") == 0)
-        return "resource";
-    return NULL;
-}
-
-/* Parse a narrowing predicate. On success fill out and return true.
- *
- * For multi-conjunction (`P1 && P2`), we accumulate ALL narrowings into
- * the *last out slot, but the caller-side pattern in process_if_statement
- * only takes a single php_narrowing_t. To support full conjunction we
- * additionally call parse_narrowing_collect which writes into a small
- * array. parse_narrowing itself returns the FIRST narrowing it finds. */
-static int parse_narrowing_collect(PHPLSPContext *ctx, TSNode cond, php_narrowing_t *out,
-                                   int max_out);
-
-static bool parse_narrowing(PHPLSPContext *ctx, TSNode cond, php_narrowing_t *out) {
-    php_narrowing_t buf[1] = {{0}};
-    int n = parse_narrowing_collect(ctx, cond, buf, 1);
-    if (n > 0) {
-        *out = buf[0];
-        return true;
-    }
-    return false;
-}
-
-/* Recursive collector: adds narrowings from the predicate tree into out[]
- * up to max_out. Returns the number filled. */
-static int parse_narrowing_one(PHPLSPContext *ctx, TSNode cond, php_narrowing_t *out);
-
-static int parse_narrowing_collect(PHPLSPContext *ctx, TSNode cond, php_narrowing_t *out,
-                                   int max_out) {
-    if (ts_node_is_null(cond) || max_out <= 0)
-        return 0;
-    const char *kind = ts_node_type(cond);
-
-    /* Parenthesized: unwrap. */
-    if (strcmp(kind, "parenthesized_expression") == 0) {
-        uint32_t nc = ts_node_child_count(cond);
-        for (uint32_t i = 0; i < nc; i++) {
-            TSNode c = ts_node_child(cond, i);
-            if (!ts_node_is_null(c) && ts_node_is_named(c)) {
-                return parse_narrowing_collect(ctx, c, out, max_out);
-            }
-        }
-        return 0;
-    }
-
-    /* Conjunction `A && B` (or `A and B`) → recurse into both sides. */
-    if (strcmp(kind, "binary_expression") == 0) {
-        TSNode op = ts_node_child_by_field_name(cond, "operator", 8);
-        char *opt = !ts_node_is_null(op) ? php_node_text(ctx, op) : NULL;
-        if (opt && (strcmp(opt, "&&") == 0 || strcmp(opt, "and") == 0)) {
-            TSNode left = ts_node_child_by_field_name(cond, "left", 4);
-            TSNode right = ts_node_child_by_field_name(cond, "right", 5);
-            int got = parse_narrowing_collect(ctx, left, out, max_out);
-            got += parse_narrowing_collect(ctx, right, out + got, max_out - got);
-            return got;
-        }
-    }
-
-    /* Single-predicate path. */
-    php_narrowing_t one = {0};
-    if (parse_narrowing_one(ctx, cond, &one)) {
-        out[0] = one;
-        return 1;
-    }
-    return 0;
-}
-
-static int parse_narrowing_one(PHPLSPContext *ctx, TSNode cond, php_narrowing_t *out) {
-    if (ts_node_is_null(cond))
-        return 0;
-    const char *kind = ts_node_type(cond);
-    if (strcmp(kind, "parenthesized_expression") == 0) {
-        uint32_t nc = ts_node_child_count(cond);
-        for (uint32_t i = 0; i < nc; i++) {
-            TSNode c = ts_node_child(cond, i);
-            if (!ts_node_is_null(c) && ts_node_is_named(c)) {
-                return parse_narrowing_one(ctx, c, out);
-            }
-        }
-        return 0;
-    }
-
-    /* `$x instanceof Foo` — emitted as binary_expression with operator
-     * "instanceof" in tree-sitter-php. */
-    if (strcmp(kind, "binary_expression") == 0) {
-        TSNode left = ts_node_child_by_field_name(cond, "left", 4);
-        TSNode op = ts_node_child_by_field_name(cond, "operator", 8);
-        TSNode right = ts_node_child_by_field_name(cond, "right", 5);
-        if (ts_node_is_null(left) || ts_node_is_null(right))
-            return false;
-        char *opt = !ts_node_is_null(op) ? php_node_text(ctx, op) : NULL;
-        if (opt && strcmp(opt, "instanceof") == 0) {
-            if (!node_is(left, "variable_name"))
-                return false;
-            char *vt = php_node_text(ctx, left);
-            if (!vt)
-                return false;
-            const char *vname = (vt[0] == '$') ? vt + 1 : vt;
-            char *rt = php_node_text(ctx, right);
-            if (!rt)
-                return false;
-            const char *resolved = php_resolve_class_name(ctx, rt);
-            if (!resolved)
-                return false;
-            out->var_name = cbm_arena_strdup(ctx->arena, vname);
-            out->type = cbm_type_named(ctx->arena, resolved);
-            return true;
-        }
-        /* `$x !== null` / `$x != null` / `null !== $x` — narrow to "non-null":
-         * we keep the existing scope type, so this is a no-op for type
-         * purposes but suppresses null branches downstream. We don't
-         * subtract nullable so just return false here. */
-    }
-
-    /* `is_string($x)` / `is_int($x)` / `array_key_exists(...)` /
-     * `method_exists($x, 'foo')` / `is_a($x, Foo::class)` / ... */
-    if (strcmp(kind, "function_call_expression") == 0) {
-        TSNode fn = ts_node_child_by_field_name(cond, "function", 8);
-        TSNode args = ts_node_child_by_field_name(cond, "arguments", 9);
-        if (ts_node_is_null(fn))
-            return false;
-        char *name = php_node_text(ctx, fn);
-        if (!name)
-            return false;
-        /* `is_a($x, Foo::class)` and `is_a($x, 'Foo')` narrow $x to Foo. */
-        if (strcmp(name, "is_a") == 0 && !ts_node_is_null(args)) {
-            uint32_t anc = ts_node_child_count(args);
-            TSNode v;
-            memset(&v, 0, sizeof(v));
-            TSNode classref;
-            memset(&classref, 0, sizeof(classref));
-            int seen = 0;
-            for (uint32_t i = 0; i < anc; i++) {
-                TSNode a = ts_node_child(args, i);
-                if (ts_node_is_null(a) || !ts_node_is_named(a))
-                    continue;
-                TSNode inner = a;
-                if (strcmp(ts_node_type(a), "argument") == 0) {
-                    uint32_t bnc = ts_node_child_count(a);
-                    for (uint32_t j = 0; j < bnc; j++) {
-                        TSNode b = ts_node_child(a, j);
-                        if (!ts_node_is_null(b) && ts_node_is_named(b)) {
-                            inner = b;
-                            break;
-                        }
-                    }
-                }
-                if (seen == 0)
-                    v = inner;
-                else if (seen == 1)
-                    classref = inner;
-                seen++;
-            }
-            if (!ts_node_is_null(v) && !ts_node_is_null(classref) && node_is(v, "variable_name")) {
-                char *vt = php_node_text(ctx, v);
-                if (vt) {
-                    const char *vname = (vt[0] == '$') ? vt + 1 : vt;
-                    char *cls_text = php_node_text(ctx, classref);
-                    if (cls_text) {
-                        /* Strip `::class`, surrounding quotes. */
-                        size_t cl = strlen(cls_text);
-                        if (cl >= 8 && strcmp(cls_text + cl - 7, "::class") == 0) {
-                            cls_text[cl - 7] = '\0';
-                        } else if (cl >= 2 && (cls_text[0] == '"' || cls_text[0] == '\'')) {
-                            cls_text[cl - 1] = '\0';
-                            cls_text++;
-                        }
-                        const char *resolved = php_resolve_class_name(ctx, cls_text);
-                        if (resolved) {
-                            out->var_name = cbm_arena_strdup(ctx->arena, vname);
-                            out->type = cbm_type_named(ctx->arena, resolved);
-                            return true;
-                        }
-                    }
-                }
-            }
-        }
-        const char *builtin = is_func_to_builtin(name);
-        if (!builtin)
-            return false;
-        /* First positional argument should be a variable_name. */
-        if (ts_node_is_null(args))
-            return false;
-        uint32_t anc = ts_node_child_count(args);
-        for (uint32_t i = 0; i < anc; i++) {
-            TSNode a = ts_node_child(args, i);
-            if (ts_node_is_null(a) || !ts_node_is_named(a))
-                continue;
-            const char *ak = ts_node_type(a);
-            /* `argument` wrapper has variable_name child. */
-            TSNode v = a;
-            if (strcmp(ak, "argument") == 0) {
-                uint32_t bnc = ts_node_child_count(a);
-                for (uint32_t j = 0; j < bnc; j++) {
-                    TSNode b = ts_node_child(a, j);
-                    if (!ts_node_is_null(b) && ts_node_is_named(b) && node_is(b, "variable_name")) {
-                        v = b;
-                        break;
-                    }
-                }
-            }
-            if (!node_is(v, "variable_name"))
-                return false;
-            char *vt = php_node_text(ctx, v);
-            if (!vt)
-                return false;
-            const char *vname = (vt[0] == '$') ? vt + 1 : vt;
-            out->var_name = cbm_arena_strdup(ctx->arena, vname);
-            out->type = cbm_type_builtin(ctx->arena, builtin);
-            return true;
-        }
-    }
-    return false;
-}
-
-/* `assert(<predicate>)` narrows the current scope sequentially. */
-static void apply_assert_narrowing(PHPLSPContext *ctx, TSNode call) {
-    TSNode fn = ts_node_child_by_field_name(call, "function", 8);
-    if (ts_node_is_null(fn))
-        return;
-    char *name = php_node_text(ctx, fn);
-    if (!name || strcmp(name, "assert") != 0)
-        return;
-    TSNode args = ts_node_child_by_field_name(call, "arguments", 9);
-    if (ts_node_is_null(args))
-        return;
-    uint32_t anc = ts_node_child_count(args);
-    for (uint32_t i = 0; i < anc; i++) {
-        TSNode a = ts_node_child(args, i);
-        if (ts_node_is_null(a) || !ts_node_is_named(a))
-            continue;
-        TSNode predicate = a;
-        if (strcmp(ts_node_type(a), "argument") == 0) {
-            uint32_t bnc = ts_node_child_count(a);
-            for (uint32_t j = 0; j < bnc; j++) {
-                TSNode b = ts_node_child(a, j);
-                if (!ts_node_is_null(b) && ts_node_is_named(b)) {
-                    predicate = b;
-                    break;
-                }
-            }
-        }
-        php_narrowing_t nw = {0};
-        if (parse_narrowing(ctx, predicate, &nw) && nw.var_name && nw.type) {
-            cbm_scope_bind(ctx->current_scope, nw.var_name, nw.type);
-        }
-        return;
-    }
-}
-
-/* Walk a body subtree under a narrowed scope (with up to N bindings), then
- * restore. */
-static void walk_with_narrowings(PHPLSPContext *ctx, TSNode body, const php_narrowing_t *nws,
-                                 int nw_count) {
-    if (ts_node_is_null(body))
-        return;
-    if (!nws || nw_count <= 0) {
-        php_resolve_calls_in_node(ctx, body);
-        return;
-    }
-    CBMScope *saved = ctx->current_scope;
-    ctx->current_scope = cbm_scope_push(ctx->arena, ctx->current_scope);
-    for (int i = 0; i < nw_count; i++) {
-        if (nws[i].var_name && nws[i].type) {
-            cbm_scope_bind(ctx->current_scope, nws[i].var_name, nws[i].type);
-        }
-    }
-    php_resolve_calls_in_node(ctx, body);
-    ctx->current_scope = saved;
-}
-
-/* Backwards-compat single-binding wrapper. */
-static void walk_with_narrowing(PHPLSPContext *ctx, TSNode body, const php_narrowing_t *nw) {
-    walk_with_narrowings(ctx, body, nw, nw ? 1 : 0);
-}
-
-/* Detect whether a statement node is a "leaves the function" terminator:
- *   return;  return $x;  throw ...;  exit;  die;  continue (in a loop);
- *   break (in a loop). For our purposes any of these means the rest of the
- * enclosing function does NOT execute the inner narrowed-out branch, so we
- * can apply the negation of the inner branch as sequential narrowing. */
-static bool stmt_is_terminator(TSNode stmt) {
-    if (ts_node_is_null(stmt))
-        return false;
-    const char *k = ts_node_type(stmt);
-    if (strcmp(k, "return_statement") == 0)
-        return true;
-    if (strcmp(k, "compound_statement") == 0) {
-        /* Single-child compound that's a terminator. */
-        uint32_t nc = ts_node_child_count(stmt);
-        TSNode last;
-        memset(&last, 0, sizeof(last));
-        for (uint32_t i = 0; i < nc; i++) {
-            TSNode c = ts_node_child(stmt, i);
-            if (!ts_node_is_null(c) && ts_node_is_named(c))
-                last = c;
-        }
-        if (!ts_node_is_null(last))
-            return stmt_is_terminator(last);
-    }
-    if (strcmp(k, "expression_statement") == 0) {
-        uint32_t nc = ts_node_child_count(stmt);
-        for (uint32_t i = 0; i < nc; i++) {
-            TSNode c = ts_node_child(stmt, i);
-            if (ts_node_is_null(c) || !ts_node_is_named(c))
-                continue;
-            const char *ck = ts_node_type(c);
-            if (strcmp(ck, "throw_expression") == 0)
-                return true;
-            if (strcmp(ck, "exit_statement") == 0)
-                return true;
-            /* exit() / die() */
-            if (strcmp(ck, "function_call_expression") == 0) {
-                TSNode fn = ts_node_child_by_field_name(c, "function", 8);
-                if (!ts_node_is_null(fn)) {
-                    /* Just take the raw text and check for exit/die — even
-                     * with namespace prefixes these are global calls. */
-                    /* Conservative: don't claim terminator on function calls. */
-                }
-            }
-        }
-    }
-    if (strcmp(k, "throw_statement") == 0)
-        return true;
-    if (strcmp(k, "exit_statement") == 0)
-        return true;
-    return false;
-}
-
-/* Walk an `if_statement` (or `else_if_clause`) honoring narrowing.
- *
- * Tree-sitter-php's `if_statement` emits children as: an optional `if`
- * keyword, a parenthesized_expression (condition), and one or more
- * statement-shaped bodies (the if-body, optionally followed by
- * else_if_clause / else_clause). We narrow on the condition then walk
- * EVERY non-condition named child as the body — only the first
- * statement after the condition is the if-body and gets the narrowed
- * scope; else-branches walk without narrowing.
- *
- * Negative-narrowing pattern (Phase 4l):
- *   if (!$x instanceof Foo) { return; }
- *   $x->method();   // here $x is narrowed to Foo
- * If the if-body is a terminator AND the condition is a logical NOT of a
- * narrowable predicate, apply the (positive) narrowing into the CURRENT
- * scope sequentially for the remainder of the enclosing function.
- */
-static void process_if_statement(PHPLSPContext *ctx, TSNode node) {
-    /* Find condition: first parenthesized_expression child. */
-    TSNode cond;
-    memset(&cond, 0, sizeof(cond));
-    uint32_t nc = ts_node_child_count(node);
-    for (uint32_t i = 0; i < nc; i++) {
-        TSNode c = ts_node_child(node, i);
-        if (ts_node_is_null(c) || !ts_node_is_named(c))
-            continue;
-        if (strcmp(ts_node_type(c), "parenthesized_expression") == 0) {
-            cond = c;
-            break;
-        }
-    }
-    /* Collect all conjunctive narrowings: `$x instanceof Foo && is_int($y)`
-     * narrows BOTH $x and $y in the if-body. */
-    php_narrowing_t nws[8] = {{0}};
-    int nw_count = ts_node_is_null(cond) ? 0 : parse_narrowing_collect(ctx, cond, nws, 8);
-    bool has_nw = nw_count > 0;
-
-    /* Detect negative narrowing: condition is `!P` and P is a narrowing
-     * predicate. We unwrap one level of unary `!`. */
-    php_narrowing_t neg_nw = {0};
-    bool has_neg_nw = false;
-    if (!ts_node_is_null(cond)) {
-        TSNode inner;
-        memset(&inner, 0, sizeof(inner));
-        /* Unwrap parenthesized_expression. */
-        TSNode probe = cond;
-        for (int loop = 0; loop < 4; loop++) {
-            if (strcmp(ts_node_type(probe), "parenthesized_expression") == 0) {
-                uint32_t pnc = ts_node_child_count(probe);
-                TSNode next;
-                memset(&next, 0, sizeof(next));
-                for (uint32_t i = 0; i < pnc; i++) {
-                    TSNode c = ts_node_child(probe, i);
-                    if (!ts_node_is_null(c) && ts_node_is_named(c)) {
-                        next = c;
-                        break;
-                    }
-                }
-                if (ts_node_is_null(next))
-                    break;
-                probe = next;
-            } else {
-                break;
-            }
-        }
-        if (strcmp(ts_node_type(probe), "unary_op_expression") == 0) {
-            /* Find the operator child; if it's `!`, parse the inner expr. */
-            TSNode op = ts_node_child_by_field_name(probe, "operator", 8);
-            char *opt = !ts_node_is_null(op) ? php_node_text(ctx, op) : NULL;
-            if (opt && strcmp(opt, "!") == 0) {
-                TSNode operand = ts_node_child_by_field_name(probe, "operand", 7);
-                if (ts_node_is_null(operand)) {
-                    uint32_t unc = ts_node_child_count(probe);
-                    for (uint32_t i = 0; i < unc; i++) {
-                        TSNode c = ts_node_child(probe, i);
-                        if (!ts_node_is_null(c) && ts_node_is_named(c) &&
-                            strcmp(ts_node_type(c), "unary_op_expression") != 0) {
-                            operand = c;
-                            break;
-                        }
-                    }
-                }
-                if (!ts_node_is_null(operand)) {
-                    has_neg_nw = parse_narrowing(ctx, operand, &neg_nw);
-                }
-            }
-        }
-    }
-
-    /* Walk children. The first NON-condition, NON-else-clause named child
-     * is the if-body; narrowed scope applies there. Subsequent
-     * else_if_clause / else_clause walk without narrowing. */
-    bool walked_body = false;
-    bool past_cond = false;
-    bool body_is_terminator = false;
-    for (uint32_t i = 0; i < nc; i++) {
-        TSNode c = ts_node_child(node, i);
-        if (ts_node_is_null(c) || !ts_node_is_named(c))
-            continue;
-        const char *k = ts_node_type(c);
-        if (!past_cond) {
-            if (strcmp(k, "parenthesized_expression") == 0) {
-                past_cond = true;
-                /* Walk the condition expression so calls inside it (e.g.
-                 * `$it->valid()` in `if ($it->valid())`) get resolved. */
-                php_resolve_calls_in_node(ctx, c);
-                continue;
-            }
-            /* Non-condition child encountered before the condition: keep walking. */
-            php_resolve_calls_in_node(ctx, c);
-            continue;
-        }
-        if (!walked_body) {
-            body_is_terminator = stmt_is_terminator(c);
-            walk_with_narrowings(ctx, c, has_nw ? nws : NULL, nw_count);
-            walked_body = true;
-        } else {
-            /* else / elseif / colon_block */
-            php_resolve_calls_in_node(ctx, c);
-        }
-    }
-
-    /* Negative-narrowing apply: if the if-body unconditionally exits AND
-     * the condition was `!P` for narrowable P, then for the rest of the
-     * enclosing scope, P holds. */
-    if (body_is_terminator && has_neg_nw && neg_nw.var_name && neg_nw.type) {
-        cbm_scope_bind(ctx->current_scope, neg_nw.var_name, neg_nw.type);
-    }
-}
-
-void cbm_php_body_assignment(PHPLSPContext *ctx, const TSNode *node);
-void cbm_php_body_foreach(PHPLSPContext *ctx, const TSNode *node);
-void cbm_php_body_catch(PHPLSPContext *ctx, const TSNode *node);
-void cbm_php_body_if(PHPLSPContext *ctx, const TSNode *node);
-void cbm_php_body_assert(PHPLSPContext *ctx, const TSNode *node);
+bool cbm_php_is_receiver_type(const CBMType *type);
+CBMScope *cbm_php_swap_scope(PHPLSPContext *ctx, CBMScope *scope);
 void cbm_php_body_call(PHPLSPContext *ctx, const TSNode *node, bool reference);
 bool cbm_php_body_named_receiver(PHPLSPContext *ctx, const TSNode *node, const char **name);
 const char *cbm_php_body_swap_class(PHPLSPContext *ctx, const char *name);
 
-void cbm_php_body_assignment(PHPLSPContext *ctx, const TSNode *node) {
-    cbm_ffi_ts_node_written(node);
-    process_assignment(ctx, *node);
+bool cbm_php_is_receiver_type(const CBMType *type) {
+    return type && (type->kind == CBM_TYPE_NAMED || type->kind == CBM_TYPE_TEMPLATE);
 }
 
-void cbm_php_body_foreach(PHPLSPContext *ctx, const TSNode *node) {
-    cbm_ffi_ts_node_written(node);
-    process_foreach(ctx, *node);
-}
-
-void cbm_php_body_catch(PHPLSPContext *ctx, const TSNode *node) {
-    cbm_ffi_ts_node_written(node);
-    process_catch(ctx, *node);
-}
-
-void cbm_php_body_if(PHPLSPContext *ctx, const TSNode *node) {
-    cbm_ffi_ts_node_written(node);
-    process_if_statement(ctx, *node);
-}
-
-void cbm_php_body_assert(PHPLSPContext *ctx, const TSNode *node) {
-    cbm_ffi_ts_node_written(node);
-    apply_assert_narrowing(ctx, *node);
+CBMScope *cbm_php_swap_scope(PHPLSPContext *ctx, CBMScope *scope) {
+    CBMScope *previous = ctx->current_scope;
+    ctx->current_scope = scope;
+    return previous;
 }
 
 void cbm_php_body_call(PHPLSPContext *ctx, const TSNode *node, bool reference) {
@@ -1703,6 +642,11 @@ typedef struct {
     int cap;
 } php_class_field_table_t;
 
+extern void cbm_php_collect_property_types(PHPLSPContext *ctx, const TSNode *node,
+                                            php_class_fields_t *fields);
+void cbm_php_add_field(php_class_fields_t *fields, CBMArena *arena, const char *name,
+                        const CBMType *type);
+
 static php_class_fields_t *fields_for(php_class_field_table_t *tab, const char *class_qn,
                                       CBMArena *arena) {
     for (int i = 0; i < tab->count; i++) {
@@ -1759,6 +703,11 @@ static void add_field(php_class_fields_t *f, CBMArena *arena, const char *name,
     f->field_types[f->count] = NULL;
 }
 
+void cbm_php_add_field(php_class_fields_t *fields, CBMArena *arena, const char *name,
+                        const CBMType *type) {
+    add_field(fields, arena, name, type);
+}
+
 /* Compute the dotted class QN for a given class_declaration node, matching
  * how the unified extractor names defs (module_qn-prefixed). */
 static const char *class_qn_for_node(PHPLSPContext *ctx, TSNode class_node) {
@@ -1772,202 +721,6 @@ static const char *class_qn_for_node(PHPLSPContext *ctx, TSNode class_node) {
         return cbm_arena_sprintf(ctx->arena, "%s.%s", ctx->module_qn, cname);
     }
     return cbm_arena_strdup(ctx->arena, cname);
-}
-
-static void extract_property_decl(PHPLSPContext *ctx, TSNode prop_decl, php_class_fields_t *out) {
-    TSNode tnode = ts_node_child_by_field_name(prop_decl, "type", 4);
-    const CBMType *ptype = NULL;
-    if (!ts_node_is_null(tnode))
-        ptype = php_parse_type_node(ctx, tnode);
-    if (!ptype || ptype->kind == CBM_TYPE_UNKNOWN) {
-        /* Tree-sitter-php may put the type as a named child without field. */
-        uint32_t nc = ts_node_child_count(prop_decl);
-        for (uint32_t i = 0; i < nc; i++) {
-            TSNode c = ts_node_child(prop_decl, i);
-            if (ts_node_is_null(c) || !ts_node_is_named(c))
-                continue;
-            const char *k = ts_node_type(c);
-            if (strcmp(k, "named_type") == 0 || strcmp(k, "primitive_type") == 0 ||
-                strcmp(k, "union_type") == 0 || strcmp(k, "intersection_type") == 0 ||
-                strcmp(k, "optional_type") == 0) {
-                ptype = php_parse_type_node(ctx, c);
-                break;
-            }
-        }
-    }
-    if (!ptype || ptype->kind == CBM_TYPE_UNKNOWN)
-        return;
-
-    /* Find the property_element children (each has variable_name + maybe default). */
-    uint32_t nc = ts_node_child_count(prop_decl);
-    for (uint32_t i = 0; i < nc; i++) {
-        TSNode c = ts_node_child(prop_decl, i);
-        if (ts_node_is_null(c) || !ts_node_is_named(c))
-            continue;
-        const char *k = ts_node_type(c);
-        if (strcmp(k, "property_element") == 0) {
-            uint32_t bnc = ts_node_child_count(c);
-            for (uint32_t j = 0; j < bnc; j++) {
-                TSNode b = ts_node_child(c, j);
-                if (!ts_node_is_null(b) && ts_node_is_named(b) &&
-                    strcmp(ts_node_type(b), "variable_name") == 0) {
-                    char *vt = php_node_text(ctx, b);
-                    if (!vt)
-                        continue;
-                    const char *name = (vt[0] == '$') ? vt + 1 : vt;
-                    add_field(out, ctx->arena, name, ptype);
-                    break;
-                }
-            }
-        } else if (strcmp(k, "variable_name") == 0) {
-            char *vt = php_node_text(ctx, c);
-            if (vt) {
-                const char *name = (vt[0] == '$') ? vt + 1 : vt;
-                add_field(out, ctx->arena, name, ptype);
-            }
-        }
-    }
-}
-
-static void extract_promoted_param(PHPLSPContext *ctx, TSNode param, php_class_fields_t *out) {
-    /* property_promotion_parameter has: visibility/readonly modifiers,
-     * type, variable_name. */
-    TSNode tnode = ts_node_child_by_field_name(param, "type", 4);
-    const CBMType *ptype = NULL;
-    if (!ts_node_is_null(tnode))
-        ptype = php_parse_type_node(ctx, tnode);
-    if (!ptype || ptype->kind == CBM_TYPE_UNKNOWN) {
-        uint32_t nc = ts_node_child_count(param);
-        for (uint32_t i = 0; i < nc; i++) {
-            TSNode c = ts_node_child(param, i);
-            if (ts_node_is_null(c) || !ts_node_is_named(c))
-                continue;
-            const char *k = ts_node_type(c);
-            if (strcmp(k, "named_type") == 0 || strcmp(k, "primitive_type") == 0 ||
-                strcmp(k, "union_type") == 0 || strcmp(k, "intersection_type") == 0 ||
-                strcmp(k, "optional_type") == 0) {
-                ptype = php_parse_type_node(ctx, c);
-                break;
-            }
-        }
-    }
-    if (!ptype || ptype->kind == CBM_TYPE_UNKNOWN)
-        return;
-    TSNode vname = ts_node_child_by_field_name(param, "name", 4);
-    if (ts_node_is_null(vname)) {
-        uint32_t nc = ts_node_child_count(param);
-        for (uint32_t i = 0; i < nc; i++) {
-            TSNode c = ts_node_child(param, i);
-            if (!ts_node_is_null(c) && strcmp(ts_node_type(c), "variable_name") == 0) {
-                vname = c;
-                break;
-            }
-        }
-    }
-    if (ts_node_is_null(vname))
-        return;
-    char *vt = php_node_text(ctx, vname);
-    if (!vt)
-        return;
-    const char *n = (vt[0] == '$') ? vt + 1 : vt;
-    add_field(out, ctx->arena, n, ptype);
-}
-
-/* Look at __construct: any `$this->X = $param;` where $param is a typed
- * parameter contributes a field type for X. */
-static void extract_ctor_assignments(PHPLSPContext *ctx, TSNode ctor_method,
-                                     php_class_fields_t *out) {
-    TSNode params = ts_node_child_by_field_name(ctor_method, "parameters", 10);
-    /* Build a small param-name -> type map for this constructor. */
-    const char *names[32];
-    const CBMType *types[32];
-    int pc = 0;
-    if (!ts_node_is_null(params)) {
-        uint32_t nc = ts_node_child_count(params);
-        for (uint32_t i = 0; i < nc && pc < 32; i++) {
-            TSNode p = ts_node_child(params, i);
-            if (ts_node_is_null(p) || !ts_node_is_named(p))
-                continue;
-            const char *pk = ts_node_type(p);
-            if (strcmp(pk, "simple_parameter") != 0 &&
-                strcmp(pk, "property_promotion_parameter") != 0) {
-                continue;
-            }
-            TSNode tnode = ts_node_child_by_field_name(p, "type", 4);
-            const CBMType *ptype = NULL;
-            if (!ts_node_is_null(tnode))
-                ptype = php_parse_type_node(ctx, tnode);
-            if (!ptype || ptype->kind == CBM_TYPE_UNKNOWN)
-                continue;
-            TSNode name_node = ts_node_child_by_field_name(p, "name", 4);
-            if (ts_node_is_null(name_node)) {
-                uint32_t pnc = ts_node_child_count(p);
-                for (uint32_t j = 0; j < pnc; j++) {
-                    TSNode c = ts_node_child(p, j);
-                    if (!ts_node_is_null(c) && strcmp(ts_node_type(c), "variable_name") == 0) {
-                        name_node = c;
-                        break;
-                    }
-                }
-            }
-            if (ts_node_is_null(name_node))
-                continue;
-            char *vt = php_node_text(ctx, name_node);
-            if (!vt)
-                continue;
-            names[pc] = cbm_arena_strdup(ctx->arena, (vt[0] == '$') ? vt + 1 : vt);
-            types[pc] = ptype;
-            pc++;
-        }
-    }
-    if (pc == 0)
-        return;
-
-    /* Walk the body, looking for `$this->X = $name;` patterns. */
-    TSNode body = ts_node_child_by_field_name(ctor_method, "body", 4);
-    if (ts_node_is_null(body))
-        return;
-    /* Iterative DFS. */
-    TSNode stack[64];
-    int top = 0;
-    stack[top++] = body;
-    while (top > 0) {
-        TSNode n = stack[--top];
-        if (ts_node_is_null(n))
-            continue;
-        const char *k = ts_node_type(n);
-        if (strcmp(k, "assignment_expression") == 0) {
-            TSNode lhs = ts_node_child_by_field_name(n, "left", 4);
-            TSNode rhs = ts_node_child_by_field_name(n, "right", 5);
-            if (!ts_node_is_null(lhs) && !ts_node_is_null(rhs) &&
-                strcmp(ts_node_type(lhs), "member_access_expression") == 0 &&
-                strcmp(ts_node_type(rhs), "variable_name") == 0) {
-                /* lhs = $this->X */
-                TSNode obj = ts_node_child_by_field_name(lhs, "object", 6);
-                TSNode fname = ts_node_child_by_field_name(lhs, "name", 4);
-                if (!ts_node_is_null(obj) && !ts_node_is_null(fname)) {
-                    char *ot = php_node_text(ctx, obj);
-                    char *fn = php_node_text(ctx, fname);
-                    char *rt = php_node_text(ctx, rhs);
-                    if (ot && fn && rt && (ot[0] == '$') && strcmp(ot + 1, "this") == 0) {
-                        const char *rname = (rt[0] == '$') ? rt + 1 : rt;
-                        for (int i = 0; i < pc; i++) {
-                            if (strcmp(names[i], rname) == 0) {
-                                add_field(out, ctx->arena, fn, types[i]);
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        uint32_t cnt = ts_node_child_count(n);
-        for (uint32_t i = 0; i < cnt && top < 64; i++) {
-            TSNode c = ts_node_child(n, i);
-            if (!ts_node_is_null(c))
-                stack[top++] = c;
-        }
-    }
 }
 
 /* Parse a class-level docblock for @property / @method tags and register
@@ -2759,7 +1512,7 @@ static void process_class_for_fields(PHPLSPContext *ctx, CBMTypeRegistry *reg, T
             continue;
         const char *k = ts_node_type(c);
         if (strcmp(k, "property_declaration") == 0) {
-            extract_property_decl(ctx, c, f);
+            cbm_php_collect_property_types(ctx, &c, f);
         } else if (strcmp(k, "enum_case") == 0) {
             /* Enum case: Suit::Hearts → typed as the enum itself. */
             TSNode case_name;
@@ -2800,12 +1553,13 @@ static void process_class_for_fields(PHPLSPContext *ctx, CBMTypeRegistry *reg, T
                     if (ts_node_is_null(p) || !ts_node_is_named(p))
                         continue;
                     if (strcmp(ts_node_type(p), "property_promotion_parameter") == 0) {
-                        extract_promoted_param(ctx, p, f);
+                        cbm_php_collect_property_types(ctx, &p, f);
                     }
                 }
             }
-            if (is_ctor)
-                extract_ctor_assignments(ctx, c, f);
+            if (is_ctor) {
+                cbm_php_collect_property_types(ctx, &c, f);
+            }
 
             /* Re-parse the declared return type via php_parse_type_node so
              * generic forms like `\Generator<int, User>` end up as
