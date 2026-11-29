@@ -6,7 +6,7 @@ use crate::go_eval::native::{Type, cbm_type_builtin, cbm_type_named};
 use crate::native_tree::BorrowedNode as Node;
 use crate::native_type_registry::Arena;
 use crate::php_body_walk::arguments;
-use crate::php_file_walk::cbm_php_visit_file_statement;
+use crate::php_body_walk::cbm_php_visit_file_statement;
 use crate::php_names::{cbm_php_scope_view, php_resolve_class_name};
 use crate::php_resolver::native::{PhpContext, cbm_php_node_text};
 use crate::php_scopes::variable_name;
