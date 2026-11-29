@@ -7557,74 +7557,55 @@ TEST(rustlsp_type_text_regression) {
     PASS();
 }
 
-extern void cbm_rust_add_use_c(RustLSPContext *ctx, const char *local, const char *path);
-extern void cbm_rust_add_glob_c(RustLSPContext *ctx, const char *module);
-
-TEST(rustlsp_import_storage_parity) {
-    const struct {
-        void (*add_use)(RustLSPContext *, const char *, const char *);
-        void (*add_glob)(RustLSPContext *, const char *);
-    } versions[] = {
-        {rust_lsp_add_use, rust_lsp_add_glob},
-        {cbm_rust_add_use_c, cbm_rust_add_glob_c},
-    };
+TEST(rustlsp_import_storage_regression) {
     const int sizes[] = {0, 1, 16, 17, 32, 33, 64, 65};
     for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
-        RustLSPContext contexts[2];
-        CBMArena arenas[2];
-        for (size_t version = 0; version < sizeof(versions) / sizeof(versions[0]); version++) {
-            RustLSPContext *ctx = &contexts[version];
-            cbm_arena_init(&arenas[version]);
-            rust_lsp_init(ctx, &arenas[version], "", 0, NULL, "demo.main", NULL);
-            versions[version].add_use(NULL, "Alias", "pkg::Ignored");
-            versions[version].add_glob(NULL, "pkg.ignored");
-            versions[version].add_use(ctx, NULL, "pkg::Ignored");
-            versions[version].add_use(ctx, "Ignored", NULL);
-            versions[version].add_glob(ctx, NULL);
-            for (int j = 0; j < sizes[i]; j++) {
-                char target[24], glob[24];
-                snprintf(target, sizeof(target), "pkg::Type%d", j);
-                snprintf(glob, sizeof(glob), "pkg.mod%d", j);
-                versions[version].add_use(ctx, j == 1 ? "" : "Alias", j == 1 ? "" : target);
-                versions[version].add_glob(ctx, glob);
-                if (j == 15) {
-                    ASSERT_STR_EQ("pkg.Type0", cbm_rust_path_test_resolve(ctx, "Alias", false));
-                }
+        RustLSPContext ctx;
+        CBMArena arena;
+        cbm_arena_init(&arena);
+        rust_lsp_init(&ctx, &arena, "", 0, NULL, "demo.main", NULL);
+        rust_lsp_add_use(NULL, "Alias", "pkg::Ignored");
+        rust_lsp_add_glob(NULL, "pkg.ignored");
+        rust_lsp_add_use(&ctx, NULL, "pkg::Ignored");
+        rust_lsp_add_use(&ctx, "Ignored", NULL);
+        rust_lsp_add_glob(&ctx, NULL);
+        for (int j = 0; j < sizes[i]; j++) {
+            char target[24], glob[24];
+            snprintf(target, sizeof(target), "pkg::Type%d", j);
+            snprintf(glob, sizeof(glob), "pkg.mod%d", j);
+            rust_lsp_add_use(&ctx, j == 1 ? "" : "Alias", j == 1 ? "" : target);
+            rust_lsp_add_glob(&ctx, glob);
+            if (j == 15) {
+                ASSERT_STR_EQ("pkg.Type0", cbm_rust_path_test_resolve(&ctx, "Alias", false));
             }
-            ASSERT_EQ(sizes[i], ctx->use_count);
-            ASSERT_EQ(sizes[i], ctx->glob_count);
-            if (sizes[i] > 0) {
-                ASSERT_STR_EQ("pkg.Type0", cbm_rust_path_test_resolve(ctx, "Alias", false));
-            }
+        }
+        ASSERT_EQ(sizes[i], ctx.use_count);
+        ASSERT_EQ(sizes[i], ctx.glob_count);
+        if (sizes[i] > 0) {
+            ASSERT_STR_EQ("pkg.Type0", cbm_rust_path_test_resolve(&ctx, "Alias", false));
         }
         for (int j = 0; j < sizes[i]; j++) {
             char target[24], glob[24];
             snprintf(target, sizeof(target), "pkg::Type%d", j);
             snprintf(glob, sizeof(glob), "pkg.mod%d", j);
-            ASSERT_STR_EQ(contexts[1].use_local_names[j], contexts[0].use_local_names[j]);
-            ASSERT_STR_EQ(contexts[1].use_module_paths[j], contexts[0].use_module_paths[j]);
-            ASSERT_STR_EQ(contexts[1].glob_module_qns[j], contexts[0].glob_module_qns[j]);
-            ASSERT_STR_EQ(j == 1 ? "" : "Alias", contexts[0].use_local_names[j]);
-            ASSERT_STR_EQ(j == 1 ? "" : target, contexts[0].use_module_paths[j]);
-            ASSERT_STR_EQ(glob, contexts[0].glob_module_qns[j]);
+            ASSERT_STR_EQ(j == 1 ? "" : "Alias", ctx.use_local_names[j]);
+            ASSERT_STR_EQ(j == 1 ? "" : target, ctx.use_module_paths[j]);
+            ASSERT_STR_EQ(glob, ctx.glob_module_qns[j]);
         }
-        cbm_arena_destroy(&arenas[0]);
-        cbm_arena_destroy(&arenas[1]);
+        cbm_arena_destroy(&arena);
     }
-    for (size_t version = 0; version < sizeof(versions) / sizeof(versions[0]); version++) {
-        RustLSPContext no_arena = {0};
-        versions[version].add_use(&no_arena, "Alias", "pkg::Type");
-        versions[version].add_glob(&no_arena, "pkg.module");
-        ASSERT_EQ(0, no_arena.use_count);
-        ASSERT_EQ(0, no_arena.glob_count);
-    }
-    printf("\n  Verified %zu Rust import storage parity cases.\n",
+    RustLSPContext no_arena = {0};
+    rust_lsp_add_use(&no_arena, "Alias", "pkg::Type");
+    rust_lsp_add_glob(&no_arena, "pkg.module");
+    ASSERT_EQ(0, no_arena.use_count);
+    ASSERT_EQ(0, no_arena.glob_count);
+    printf("\n  Verified %zu Rust import storage regression cases.\n",
            sizeof(sizes) / sizeof(sizes[0]) + 1);
     PASS();
 }
 
 void suite_rust_lsp(void) {
-    RUN_TEST(rustlsp_import_storage_parity);
+    RUN_TEST(rustlsp_import_storage_regression);
     RUN_TEST(rustlsp_type_node_regression);
     RUN_TEST(rustlsp_type_text_regression);
     RUN_TEST(rustlsp_use_collection_regression);

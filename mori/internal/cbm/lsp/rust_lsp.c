@@ -107,51 +107,6 @@ RustImportTable cbm_rust_import_table(RustLSPContext *ctx) {
     };
 }
 
-/* Append a (local, full-path) use entry. */
-void cbm_rust_add_use_c(RustLSPContext *ctx, const char *local_name, const char *module_path) {
-    if (!ctx || !local_name || !module_path) {
-        return;
-    }
-    if (ctx->use_count % 32 == 0) {
-        int new_cap = ctx->use_count + 32;
-        const char **nl =
-            (const char **)cbm_arena_alloc(ctx->arena, (new_cap + 1) * sizeof(char *));
-        const char **np =
-            (const char **)cbm_arena_alloc(ctx->arena, (new_cap + 1) * sizeof(char *));
-        if (!nl || !np) {
-            return;
-        }
-        if (ctx->use_local_names && ctx->use_count > 0) {
-            memcpy(nl, ctx->use_local_names, ctx->use_count * sizeof(char *));
-            memcpy(np, ctx->use_module_paths, ctx->use_count * sizeof(char *));
-        }
-        ctx->use_local_names = nl;
-        ctx->use_module_paths = np;
-    }
-    ctx->use_local_names[ctx->use_count] = cbm_arena_strdup(ctx->arena, local_name);
-    ctx->use_module_paths[ctx->use_count] = cbm_arena_strdup(ctx->arena, module_path);
-    ctx->use_count++;
-}
-
-void cbm_rust_add_glob_c(RustLSPContext *ctx, const char *module_qn) {
-    if (!ctx || !module_qn) {
-        return;
-    }
-    if (ctx->glob_count % 16 == 0) {
-        int new_cap = ctx->glob_count + 16;
-        const char **ng =
-            (const char **)cbm_arena_alloc(ctx->arena, (new_cap + 1) * sizeof(char *));
-        if (!ng) {
-            return;
-        }
-        if (ctx->glob_module_qns && ctx->glob_count > 0) {
-            memcpy(ng, ctx->glob_module_qns, ctx->glob_count * sizeof(char *));
-        }
-        ctx->glob_module_qns = ng;
-    }
-    ctx->glob_module_qns[ctx->glob_count++] = cbm_arena_strdup(ctx->arena, module_qn);
-}
-
 static char *rust_node_text(RustLSPContext *ctx, TSNode node) {
     return cbm_node_text(ctx->arena, node, ctx->source);
 }
