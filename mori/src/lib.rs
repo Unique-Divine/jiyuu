@@ -436,6 +436,10 @@ mod php_trait_uses;
 #[path = "../internal/cbm/lsp/php_trait_flatten.rs"]
 mod php_trait_flatten;
 
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_method_returns.rs"]
+mod php_method_returns;
+
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "../internal/cbm/lsp/ruby_lookup.rs"]
 mod ruby_lookup;
