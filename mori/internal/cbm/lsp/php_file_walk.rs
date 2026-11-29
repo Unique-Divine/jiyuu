@@ -7,7 +7,10 @@ use crate::php_resolver::native::PhpContext;
 unsafe extern "C" {
     fn cbm_php_visit_file_class(ctx: *mut PhpContext, node: &RawNode);
     fn cbm_php_visit_file_function(ctx: *mut PhpContext, node: &RawNode);
-    fn cbm_php_visit_file_statement(ctx: *mut PhpContext, node: &RawNode);
+    pub(crate) fn cbm_php_visit_file_statement(
+        ctx: *mut PhpContext,
+        node: &RawNode,
+    );
 }
 
 fn collect_declarations(ctx: *mut PhpContext, root: Node<'_>) {

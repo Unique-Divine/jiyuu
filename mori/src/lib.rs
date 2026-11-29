@@ -392,6 +392,10 @@ mod php_import_bindings;
 #[path = "../internal/cbm/lsp/php_file_walk.rs"]
 mod php_file_walk;
 
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_scopes.rs"]
+mod php_scopes;
+
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "../internal/cbm/lsp/ruby_lookup.rs"]
 mod ruby_lookup;

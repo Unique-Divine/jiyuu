@@ -81,7 +81,7 @@ unsafe extern "C" fn cbm_php_clean_doc(
 ///
 /// C supplies a live context, its arena, and a node from its parsed source.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_php_fetch_leading_doc(
+pub(crate) unsafe extern "C" fn cbm_php_fetch_leading_doc(
     ctx: *mut PhpContext,
     arena: *mut Arena,
     declaration: &RawNode,
@@ -127,7 +127,7 @@ unsafe extern "C" fn cbm_php_fetch_leading_doc(
 /// C supplies a live context with an active scope, its arena, and a
 /// NUL-terminated docblock. The context may be mutated by the binding callback.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_php_bind_doc_tags(
+pub(crate) unsafe extern "C" fn cbm_php_bind_doc_tags(
     ctx: *mut PhpContext,
     arena: *mut Arena,
     doc: *const c_char,

@@ -76,7 +76,7 @@ impl TypeParser {
 /// the tree parsed from that context's source. The returned type remains
 /// owned by the arena, or is the static unknown type.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_php_parse_type_node(
+pub(crate) unsafe extern "C" fn cbm_php_parse_type_node(
     ctx: *mut PhpContext,
     arena: *mut c_void,
     node: &RawNode,

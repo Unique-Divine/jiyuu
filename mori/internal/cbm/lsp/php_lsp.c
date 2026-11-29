@@ -169,17 +169,19 @@ static const char *find_use(PHPLSPContext *ctx, const char *local_name, int kind
 
 typedef struct {
     CBMArena *arena;
+    CBMScope *scope;
+    const char *enclosing_function;
     const char *enclosing_class;
     const char *parent_class;
     const char *module;
-} CBMPHPClassNameView;
+} CBMPHPScopeView;
 
-CBMPHPClassNameView cbm_php_class_name_view(const PHPLSPContext *ctx);
+CBMPHPScopeView cbm_php_scope_view(const PHPLSPContext *ctx);
 const char *cbm_php_find_class_use(PHPLSPContext *ctx, const char *name);
 
-CBMPHPClassNameView cbm_php_class_name_view(const PHPLSPContext *ctx) {
-    return (CBMPHPClassNameView){ctx->arena, ctx->enclosing_class_qn, ctx->enclosing_parent_qn,
-                                 ctx->module_qn};
+CBMPHPScopeView cbm_php_scope_view(const PHPLSPContext *ctx) {
+    return (CBMPHPScopeView){ctx->arena, ctx->current_scope, ctx->enclosing_func_qn,
+                            ctx->enclosing_class_qn, ctx->enclosing_parent_qn, ctx->module_qn};
 }
 
 const char *cbm_php_find_class_use(PHPLSPContext *ctx, const char *name) {
@@ -2033,6 +2035,21 @@ static void php_resolve_calls_in_node_inner(PHPLSPContext *ctx, TSNode node) {
 
 /* ── function-like processing ───────────────────────────────────── */
 
+extern void cbm_php_process_function_scope(PHPLSPContext *ctx, const TSNode *node);
+extern void cbm_php_process_class_scope(PHPLSPContext *ctx, const TSNode *node);
+void cbm_php_set_function_scope(PHPLSPContext *ctx, CBMScope *scope, const char *qn);
+void cbm_php_set_class_scope(PHPLSPContext *ctx, const char *class_qn, const char *parent_qn);
+
+void cbm_php_set_function_scope(PHPLSPContext *ctx, CBMScope *scope, const char *qn) {
+    ctx->current_scope = scope;
+    ctx->enclosing_func_qn = qn;
+}
+
+void cbm_php_set_class_scope(PHPLSPContext *ctx, const char *class_qn, const char *parent_qn) {
+    ctx->enclosing_class_qn = class_qn;
+    ctx->enclosing_parent_qn = parent_qn;
+}
+
 static void bind_typed_parameters(PHPLSPContext *ctx, TSNode params) {
     if (ts_node_is_null(params))
         return;
@@ -2077,7 +2094,7 @@ static void bind_typed_parameters(PHPLSPContext *ctx, TSNode params) {
     }
 }
 
-static void process_function_like(PHPLSPContext *ctx, TSNode node) {
+static void process_function_like_c(PHPLSPContext *ctx, TSNode node) {
     const char *kind = ts_node_type(node);
     bool is_method = (strcmp(kind, "method_declaration") == 0);
     bool is_named = is_method || (strcmp(kind, "function_definition") == 0) ||
@@ -2174,6 +2191,13 @@ static void process_function_like(PHPLSPContext *ctx, TSNode node) {
     ctx->enclosing_func_qn = saved_func;
 }
 
+static void process_function_like(PHPLSPContext *ctx, TSNode node) {
+    if (ctx->use_c_body_scopes)
+        process_function_like_c(ctx, node);
+    else
+        cbm_php_process_function_scope(ctx, &node);
+}
+
 /* Find first base class (extends X) in a class_declaration, resolved. */
 static const char *find_extends_qn(PHPLSPContext *ctx, TSNode class_node) {
     uint32_t nc = ts_node_child_count(class_node);
@@ -2199,7 +2223,7 @@ static const char *find_extends_qn(PHPLSPContext *ctx, TSNode class_node) {
     return NULL;
 }
 
-static void process_class_decl(PHPLSPContext *ctx, TSNode node) {
+static void process_class_decl_c(PHPLSPContext *ctx, TSNode node) {
     TSNode name_node = ts_node_child_by_field_name(node, "name", 4);
     if (ts_node_is_null(name_node))
         return;
@@ -2242,6 +2266,13 @@ static void process_class_decl(PHPLSPContext *ctx, TSNode node) {
 }
 
 /* ── top-level pass ─────────────────────────────────────────────── */
+
+static void process_class_decl(PHPLSPContext *ctx, TSNode node) {
+    if (ctx->use_c_body_scopes)
+        process_class_decl_c(ctx, node);
+    else
+        cbm_php_process_class_scope(ctx, &node);
+}
 
 extern void cbm_php_collect_declaration(PHPLSPContext *ctx, const TSNode *decl);
 void cbm_php_set_namespace(PHPLSPContext *ctx, const char *name);

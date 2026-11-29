@@ -7,15 +7,17 @@ use crate::native_type_registry::{Arena, cbm_arena_alloc};
 use crate::php_resolver::native::PhpContext;
 
 #[repr(C)]
-struct ClassNameView {
-    arena: *mut Arena,
-    enclosing_class: *const c_char,
-    parent_class: *const c_char,
-    module: *const c_char,
+pub(crate) struct ScopeView {
+    pub(crate) arena: *mut Arena,
+    pub(crate) scope: *mut c_void,
+    pub(crate) enclosing_function: *const c_char,
+    pub(crate) enclosing_class: *const c_char,
+    pub(crate) parent_class: *const c_char,
+    pub(crate) module: *const c_char,
 }
 
 unsafe extern "C" {
-    fn cbm_php_class_name_view(ctx: *const PhpContext) -> ClassNameView;
+    pub(crate) fn cbm_php_scope_view(ctx: *const PhpContext) -> ScopeView;
     fn cbm_php_find_class_use(
         ctx: *mut PhpContext,
         name: *const c_char,
@@ -130,7 +132,7 @@ pub(crate) unsafe extern "C" fn php_resolve_class_name(
     if name.is_empty() {
         return ptr::null();
     }
-    let view = unsafe { cbm_php_class_name_view(ctx) };
+    let view = unsafe { cbm_php_scope_view(ctx) };
     match name {
         b"self" | b"static" => return view.enclosing_class,
         b"parent" => return view.parent_class,
