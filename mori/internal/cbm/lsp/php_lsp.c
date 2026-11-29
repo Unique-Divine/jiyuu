@@ -2051,6 +2051,32 @@ void cbm_php_set_class_scope(PHPLSPContext *ctx, const char *class_qn, const cha
 
 extern void cbm_php_collect_file_declarations(PHPLSPContext *ctx, const TSNode *root);
 extern void cbm_php_process_file(PHPLSPContext *ctx, const TSNode *root);
+void cbm_php_set_namespace(PHPLSPContext *ctx, const char *name);
+void cbm_php_store_use(PHPLSPContext *ctx, const TSNode *name_node, const TSNode *alias_node,
+                       const char *prefix, int kind);
+
+void cbm_php_set_namespace(PHPLSPContext *ctx, const char *name) {
+    ctx->current_namespace_qn = cbm_php_ns_to_dot(ctx->arena, name);
+}
+
+void cbm_php_store_use(PHPLSPContext *ctx, const TSNode *name_node, const TSNode *alias_node,
+                       const char *prefix, int kind) {
+    const char *full = cbm_php_node_text(ctx, name_node);
+    if (!full)
+        return;
+    if (prefix && prefix[0]) {
+        full = cbm_arena_sprintf(ctx->arena, "%s\\%s", prefix, full);
+        if (!full)
+            return;
+    }
+    char *dotted = cbm_php_ns_to_dot(ctx->arena, full);
+    const char *local = alias_node ? cbm_php_node_text(ctx, alias_node) : NULL;
+    if (!local)
+        local = cbm_php_short_name(dotted);
+    php_lsp_add_use(ctx, local, dotted, kind);
+}
+
+
 void cbm_php_visit_file_statement(PHPLSPContext *ctx, const TSNode *node);
 
 void php_lsp_process_file(PHPLSPContext *ctx, TSNode root) {
