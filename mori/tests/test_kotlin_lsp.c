@@ -40,7 +40,6 @@
 extern const TSLanguage *tree_sitter_kotlin(void);
 extern void cbm_kotlin_collect_top_level_decls(KotlinLSPContext *ctx, CBMArena *arena,
                                                 const char *package, const TSNode *root);
-extern void cbm_kotlin_collect_top_level_decls_c(KotlinLSPContext *ctx, TSNode root);
 extern char *cbm_kotlin_extension_receiver_text(KotlinLSPContext *ctx, const TSNode *function,
                                                  const TSNode *name);
 extern const CBMType *cbm_kotlin_ast_signature(KotlinLSPContext *ctx, CBMArena *arena,
@@ -2276,7 +2275,7 @@ TEST(ktlsp_ast_signature_regression) {
     PASS();
 }
 
-TEST(ktlsp_top_level_declaration_parity) {
+TEST(ktlsp_top_level_declaration_regression) {
     const struct {
         const char *source;
         bool null_root;
@@ -2313,27 +2312,6 @@ TEST(ktlsp_top_level_declaration_parity) {
         KotlinLSPContext ctx;
         kotlin_lsp_init(&ctx, &arena, source, len, &actual, "demo", "demo.Main", "demo", NULL, NULL);
         cbm_kotlin_collect_top_level_decls(&ctx, &arena, ctx.package_qn, &root);
-        CBMTypeRegistry reference;
-        cbm_registry_init(&reference, &arena);
-        KotlinLSPContext c_ctx;
-        kotlin_lsp_init(&c_ctx, &arena, source, len, &reference,
-                        "demo", "demo.Main", "demo", NULL, NULL);
-        cbm_kotlin_collect_top_level_decls_c(&c_ctx, root);
-        ASSERT_EQ(reference.type_count, actual.type_count);
-        for (int j = 0; j < actual.type_count; j++) {
-            ASSERT_STR_EQ(reference.types[j].qualified_name, actual.types[j].qualified_name);
-            ASSERT_STR_EQ(reference.types[j].alias_of, actual.types[j].alias_of);
-            ASSERT_EQ(reference.types[j].is_object, actual.types[j].is_object);
-        }
-        ASSERT_EQ(reference.func_count, actual.func_count);
-        for (int j = 0; j < actual.func_count; j++) {
-            ASSERT_STR_EQ(reference.funcs[j].qualified_name, actual.funcs[j].qualified_name);
-            ASSERT_STR_EQ(reference.funcs[j].receiver_type, actual.funcs[j].receiver_type);
-        }
-        ASSERT_EQ(cbm_scope_contains(c_ctx.current_scope, "item"),
-                  cbm_scope_contains(ctx.current_scope, "item"));
-        ASSERT_TRUE(cbm_type_equal(cbm_scope_lookup(c_ctx.current_scope, "item"),
-                                   cbm_scope_lookup(ctx.current_scope, "item")));
 
         if (len == 0) {
             ASSERT_EQ(0, actual.type_count);
@@ -2381,7 +2359,7 @@ SUITE(kotlin_lsp) {
     RUN_TEST(ktlsp_cross_signature_type_regression);
     RUN_TEST(ktlsp_expression_classification_regression);
     RUN_TEST(ktlsp_ast_signature_regression);
-    RUN_TEST(ktlsp_top_level_declaration_parity);
+    RUN_TEST(ktlsp_top_level_declaration_regression);
     RUN_TEST(ktlsp_package_set);
     RUN_TEST(ktlsp_explicit_import_function);
     RUN_TEST(ktlsp_explicit_import_type);

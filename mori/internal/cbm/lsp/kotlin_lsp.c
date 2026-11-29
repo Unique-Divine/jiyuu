@@ -131,7 +131,6 @@ static TSNode kt_child_kind(TSNode parent, const char *kind);
 static TSNode kt_child_kind_named(TSNode parent, const char *kind);
 static TSNode kt_field_named(TSNode parent, const char *field);
 static bool kt_node_is(TSNode n, const char *kind);
-static bool kt_node_kind_in(TSNode n, const char *const *kinds);
 static const CBMType *kt_try_smart_cast(KotlinLSPContext *ctx, TSNode call_or_nav);
 
 /* ── helpers ──────────────────────────────────────────────────────── */
@@ -179,19 +178,6 @@ static bool kt_node_is(TSNode n, const char *kind) {
         return false;
     }
     return strcmp(ts_node_type(n), kind) == 0;
-}
-
-static bool kt_node_kind_in(TSNode n, const char *const *kinds) {
-    if (ts_node_is_null(n)) {
-        return false;
-    }
-    const char *k = ts_node_type(n);
-    for (int i = 0; kinds[i]; i++) {
-        if (strcmp(k, kinds[i]) == 0) {
-            return true;
-        }
-    }
-    return false;
 }
 
 static TSNode kt_child_kind(TSNode parent, const char *kind) {
@@ -981,7 +967,6 @@ void cbm_kotlin_register_top_level_declaration(KotlinLSPContext *ctx, const TSNo
                                                KtTopLevelDeclaration kind);
 void cbm_kotlin_register_top_level_alias(KotlinLSPContext *ctx, const char *qualified_name,
                                         const char *short_name, const CBMType *underlying);
-void cbm_kotlin_collect_top_level_decls_c(KotlinLSPContext *ctx, TSNode root);
 
 void cbm_kotlin_register_top_level_declaration(KotlinLSPContext *ctx, const TSNode *node,
                                                KtTopLevelDeclaration kind) {
@@ -1009,87 +994,6 @@ void cbm_kotlin_register_top_level_alias(KotlinLSPContext *ctx, const char *qual
         type.alias_of = underlying->data.named.qualified_name;
     }
     cbm_registry_add_type((CBMTypeRegistry *)ctx->registry, type);
-}
-
-/* Walk top-level declarations once to discover classes and top-level fns
- * so that intra-file references can resolve regardless of ordering. */
-void cbm_kotlin_collect_top_level_decls_c(KotlinLSPContext *ctx, TSNode root) {
-    if (ts_node_is_null(root)) {
-        return;
-    }
-    uint32_t nc = ts_node_named_child_count(root);
-    for (uint32_t i = 0; i < nc; i++) {
-        TSNode c = ts_node_named_child(root, i);
-        const char *kind = ts_node_type(c);
-        /* The vendored Kotlin grammar can't parse `interface` at file
-         * scope (and a few other constructs), producing an ERROR node
-         * that wraps everything that followed. Recurse into ERROR so
-         * we can still register the class/function declarations the
-         * parser managed to recognize inside it. */
-        if (strcmp(kind, "ERROR") == 0) {
-            cbm_kotlin_collect_top_level_decls_c(ctx, c);
-            continue;
-        }
-        if (strcmp(kind, "class_declaration") == 0) {
-            kt_process_class_decl(ctx, c);
-        } else if (strcmp(kind, "object_declaration") == 0) {
-            kt_process_object_decl(ctx, c, false, NULL);
-        } else if (strcmp(kind, "function_declaration") == 0) {
-            kt_process_function_decl(ctx, c);
-        } else if (strcmp(kind, "property_declaration") == 0) {
-            kt_process_property_decl(ctx, c);
-        } else if (strcmp(kind, "type_alias") == 0) {
-            /* type_alias: 'typealias' name '=' type */
-            TSNode name = kt_field_named(c, "name");
-            if (ts_node_is_null(name)) {
-                name = kt_name_child(c);
-            }
-            char *n = kt_node_text(ctx, name);
-            if (!n) {
-                continue;
-            }
-            CBMRegisteredType rt = {0};
-            rt.qualified_name = kt_join_dot(ctx->arena, ctx->package_qn, n);
-            rt.short_name = n;
-            /* Capture the underlying type and stamp alias_of so that
-             * cbm_registry_resolve_alias / lookup_method_aliased follow
-             * the chain to e.g. kotlin.Int's methods. */
-            TSNode rhs = kt_field_named(c, "type");
-            if (ts_node_is_null(rhs)) {
-                /* Find first type-shaped named child after the name */
-                static const char *type_kinds[] = {"user_type",
-                                                   "nullable_type",
-                                                   "non_nullable_type",
-                                                   "parenthesized_type",
-                                                   "type",
-                                                   "function_type",
-                                                   NULL};
-                uint32_t name_end = ts_node_end_byte(name);
-                uint32_t kc = ts_node_named_child_count(c);
-                for (uint32_t j = 0; j < kc; j++) {
-                    TSNode tc = ts_node_named_child(c, j);
-                    if (ts_node_is_null(tc)) {
-                        continue;
-                    }
-                    if (ts_node_start_byte(tc) < name_end) {
-                        continue;
-                    }
-                    if (kt_node_kind_in(tc, type_kinds)) {
-                        rhs = tc;
-                        break;
-                    }
-                }
-            }
-            if (!ts_node_is_null(rhs)) {
-                const CBMType *underlying = kotlin_parse_type_node(ctx, rhs);
-                if (underlying && underlying->kind == CBM_TYPE_NAMED &&
-                    underlying->data.named.qualified_name) {
-                    rt.alias_of = underlying->data.named.qualified_name;
-                }
-            }
-            cbm_registry_add_type((CBMTypeRegistry *)ctx->registry, rt);
-        }
-    }
 }
 
 static const char *kt_qn_for_class_decl(KotlinLSPContext *ctx, TSNode class_node) {
