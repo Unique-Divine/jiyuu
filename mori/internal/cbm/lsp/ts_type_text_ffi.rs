@@ -6,6 +6,7 @@ use std::ptr::null;
 use crate::go_eval::native::{
     Type, cbm_type_builtin, cbm_type_named, cbm_type_unknown,
 };
+use crate::native_type_registry::cbm_arena_strndup;
 
 use super::{MAX_MEMBERS, Name, Param, Shape, charge_budget, parse};
 
@@ -13,11 +14,6 @@ type Arena = *mut c_void;
 
 unsafe extern "C" {
     fn cbm_ffi_mark_written(address: *const c_void, size: usize);
-    fn cbm_arena_strndup(
-        arena: Arena,
-        text: *const c_char,
-        len: usize,
-    ) -> *mut c_char;
 
     pub(crate) fn cbm_type_type_param(arena: Arena, name: *const c_char)
     -> Type;
@@ -124,7 +120,7 @@ unsafe fn emit(arena: Arena, shape: Shape<'_>, children: &[Type]) -> Type {
                     };
                     mark_written(name);
                     names[i] = cbm_arena_strndup(
-                        arena,
+                        arena.cast(),
                         name.as_ptr().cast(),
                         name.len(),
                     );
