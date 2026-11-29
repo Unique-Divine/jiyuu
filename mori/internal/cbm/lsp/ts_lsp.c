@@ -1921,7 +1921,9 @@ void cbm_ts_lsp_test_register_overlay_defs(CBMArena *arena, CBMTypeRegistry *reg
  * (filters by lang). Shared READ-ONLY *base* across resolve workers.
  * Per-file overlays (built by cbm_run_ts_lsp_cross_with_registry)
  * chain to this via the registry fallback pointer. */
-CBMTypeRegistry *cbm_ts_build_cross_registry(CBMArena *arena, CBMLSPDef *defs, int def_count) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+CBMTypeRegistry *cbm_ts_lsp_test_build_cross_registry_c(CBMArena *arena, CBMLSPDef *defs,
+                                                       int def_count) {
     if (!arena)
         return NULL;
     CBMTypeRegistry *reg = (CBMTypeRegistry *)cbm_arena_alloc(arena, sizeof(*reg));
@@ -1935,6 +1937,36 @@ CBMTypeRegistry *cbm_ts_build_cross_registry(CBMArena *arena, CBMLSPDef *defs, i
     cbm_registry_finalize(reg);
     reg->read_only = true; /* seal: shared Tier-2 registry is read-only during resolve */
     return reg;
+}
+#endif
+
+static void ts_project_populate(CBMArena *arena, CBMTypeRegistry *reg, CBMLSPDef *defs, int count) {
+    ts_register_lsp_defs(arena, reg, defs, count, NULL, true);
+}
+
+static void ts_project_seal(CBMTypeRegistry *reg) {
+    reg->read_only = true;
+}
+
+typedef struct {
+    size_t registry_size;
+    void (*initialize)(CBMTypeRegistry *, CBMArena *);
+    void (*seed)(CBMTypeRegistry *, CBMArena *);
+    void (*reset_budget)(size_t);
+    void (*populate)(CBMArena *, CBMTypeRegistry *, CBMLSPDef *, int);
+    void (*finalize)(CBMTypeRegistry *);
+    void (*seal)(CBMTypeRegistry *);
+} TSProjectRegistryOps;
+
+const TSProjectRegistryOps cbm_ts_project_registry_ops = {
+    sizeof(CBMTypeRegistry), cbm_registry_init, cbm_ts_stdlib_register, ts_type_budget_reset,
+    ts_project_populate, cbm_registry_finalize, ts_project_seal,
+};
+
+extern CBMTypeRegistry *cbm_rust_ts_build_cross_registry(CBMArena *, CBMLSPDef *, int);
+
+CBMTypeRegistry *cbm_ts_build_cross_registry(CBMArena *arena, CBMLSPDef *defs, int def_count) {
+    return cbm_rust_ts_build_cross_registry(arena, defs, def_count);
 }
 
 /* Tier 2 per-file resolve. Builds a SMALL per-file overlay registry P

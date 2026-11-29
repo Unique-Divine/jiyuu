@@ -182,6 +182,10 @@ void cbm_run_ts_lsp_cross(CBMArena *arena, const char *source, int source_len,
 // (filters by lang). Shared READ-ONLY base; per-file overlays chain to
 // it via the registry fallback pointer.
 CBMTypeRegistry *cbm_ts_build_cross_registry(CBMArena *arena, CBMLSPDef *defs, int def_count);
+#ifdef CBM_ENABLE_TEST_SEAMS
+CBMTypeRegistry *cbm_ts_lsp_test_build_cross_registry_c(CBMArena *arena, CBMLSPDef *defs,
+                                                       int def_count);
+#endif
 
 // Tier 2 per-file resolve. Builds a small per-file overlay (the file's
 // own-module defs, AST-refined) that chains to the shared base `reg`.
