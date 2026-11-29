@@ -20,28 +20,16 @@ enum UseKind {
 }
 
 unsafe extern "C" {
-    fn cbm_php_set_namespace(ctx: *mut PhpContext, name: *const c_char);
     fn cbm_php_set_normalized_namespace(
         ctx: *mut PhpContext,
         name: *const c_char,
-    );
-    fn cbm_php_store_use(
-        ctx: *mut PhpContext,
-        name: &RawNode,
-        alias: *const RawNode,
-        prefix: *const c_char,
-        kind: UseKind,
     );
 }
 
 /// # Safety
 /// The live file context owns the namespace string. A non-null source name
 /// is terminated and lives through the call.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_php_set_namespace_rust(
-    ctx: *mut PhpContext,
-    name: *const c_char,
-) {
+unsafe fn set_namespace(ctx: *mut PhpContext, name: *const c_char) {
     let normalized: *const c_char = if name.is_null() {
         ptr::null()
     } else {
@@ -54,8 +42,7 @@ unsafe extern "C" fn cbm_php_set_namespace_rust(
 /// # Safety
 /// The file context, target and optional alias borrow the same live parsed
 /// source. A non-null prefix lives through the call.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_php_store_use_rust(
+unsafe fn store_use(
     ctx: *mut PhpContext,
     target: &RawNode,
     alias: *const RawNode,
@@ -129,8 +116,8 @@ fn collect_use_clause(
     if let Some(target) = target {
         let alias = alias.as_ref().map_or(ptr::null(), |node| node.as_raw());
         // SAFETY: The context, nodes, and any prefix are borrowed for this
-        // synchronous call. C stores its own arena copies.
-        unsafe { cbm_php_store_use(ctx, target.as_raw(), alias, prefix, kind) };
+        // synchronous call. The use table copies names into the file arena.
+        unsafe { store_use(ctx, target.as_raw(), alias, prefix, kind) };
     }
 }
 
@@ -190,7 +177,7 @@ pub(crate) unsafe extern "C" fn cbm_php_collect_declaration(
             {
                 let name = unsafe { cbm_php_node_text(ctx, child.as_raw()) };
                 if !name.is_null() {
-                    unsafe { cbm_php_set_namespace(ctx, name) };
+                    unsafe { set_namespace(ctx, name) };
                     break;
                 }
             }
