@@ -1,13 +1,14 @@
-//! Keep ordered PHP properties for each class until registry refinement finishes.
+//! Build ordered PHP property tables and look up published property types.
 
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr;
 
 use crate::go_eval::native::Type;
+use crate::native_tree::RawNode;
 use crate::native_type_registry::{
     Arena, RegisteredType, TypeRegistry, cbm_arena_alloc,
 };
-
+use crate::php_class_refinement::collect_class_fields;
 use crate::php_doc_class::cbm_php_own_type;
 use crate::php_resolver::native::{PhpContext, cbm_php_lookup_type};
 
@@ -18,7 +19,6 @@ pub(crate) struct Fields {
     types: *mut Type,
     count: c_int,
     capacity: c_int,
-    use_c: bool,
 }
 
 #[repr(C)]
@@ -26,7 +26,6 @@ pub(crate) struct FieldTable {
     items: *mut Fields,
     count: c_int,
     capacity: c_int,
-    use_c: bool,
 }
 
 #[repr(C)]
@@ -66,10 +65,6 @@ impl FieldTable {
         if count != 0 {
             unsafe {
                 ptr::copy_nonoverlapping(self.items, allocation, count);
-                cbm_ffi_mark_written(
-                    allocation.cast(),
-                    count * size_of::<Fields>(),
-                );
             }
         }
         self.items = allocation;
@@ -97,9 +92,7 @@ impl FieldTable {
                 types: ptr::null_mut(),
                 count: 0,
                 capacity: 0,
-                use_c: self.use_c,
             });
-            cbm_ffi_mark_written(field.cast(), size_of::<Fields>());
         }
         self.count += 1;
         field
@@ -173,27 +166,18 @@ impl Fields {
 /// # Safety
 /// The table, class name, and arena are valid for the file. The table owns the
 /// returned row and may move it when a later insertion grows the table.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_php_fields_for_rust(
+pub(crate) unsafe fn fields_for(
     table: &mut FieldTable,
     class: *const c_char,
     arena: *mut Arena,
 ) -> *mut Fields {
-    let fields = table.for_class(unsafe { CStr::from_ptr(class) }, arena);
-    unsafe {
-        cbm_ffi_mark_written(
-            ptr::from_ref(table).cast(),
-            size_of::<FieldTable>(),
-        )
-    };
-    fields
+    table.for_class(unsafe { CStr::from_ptr(class) }, arena)
 }
 
 /// # Safety
 /// Non-null fields and name borrow the table and a terminated name. The
 /// arena and type remain live for the file.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_php_add_field_rust(
+pub(crate) unsafe fn add_field(
     fields: *mut Fields,
     arena: *mut Arena,
     name: *const c_char,
@@ -204,17 +188,12 @@ unsafe extern "C" fn cbm_php_add_field_rust(
     }
     unsafe {
         (*fields).append(arena, CStr::from_ptr(name), ty);
-        cbm_ffi_mark_written(fields.cast(), size_of::<Fields>());
     }
 }
 
 /// # Safety
 /// The finished field table and its arena are live alongside the registry.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_php_publish_fields_rust(
-    table: &FieldTable,
-    reg: *mut TypeRegistry,
-) {
+unsafe fn publish_fields(table: &FieldTable, reg: *mut TypeRegistry) {
     for i in 0..table.count as usize {
         let fields = unsafe { &*table.items.add(i) };
         if fields.count == 0 || fields.class.is_null() {
@@ -232,12 +211,12 @@ unsafe extern "C" fn cbm_php_publish_fields_rust(
 /// # Safety
 /// The context and names borrow the file and registry for this lookup.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_php_field_type_rust(
-    ctx: &PhpContext,
+pub(crate) unsafe extern "C" fn cbm_php_field_type(
+    ctx: *const PhpContext,
     class: *const c_char,
     name: *const c_char,
 ) -> Type {
-    let row = unsafe { cbm_php_lookup_type(ctx, class) };
+    let row = unsafe { cbm_php_lookup_type(&*ctx, class) };
     let fields = unsafe { cbm_php_field_view(row) };
     if name.is_null() || fields.names.is_null() || fields.types.is_null() {
         return ptr::null();
@@ -253,4 +232,26 @@ unsafe extern "C" fn cbm_php_field_type_rust(
         }
     }
     ptr::null()
+}
+
+/// # Safety
+/// The caller lends the live PHP context, registry, and syntax tree.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn cbm_php_refine_fields(
+    ctx: *mut PhpContext,
+    reg: *mut TypeRegistry,
+    root: &RawNode,
+) {
+    if ctx.is_null() || reg.is_null() || root.is_null() {
+        return;
+    }
+    let mut table = FieldTable {
+        items: ptr::null_mut(),
+        count: 0,
+        capacity: 0,
+    };
+    unsafe {
+        collect_class_fields(ctx, reg, root, &mut table);
+        publish_fields(&table, reg);
+    }
 }

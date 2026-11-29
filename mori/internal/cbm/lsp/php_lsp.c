@@ -289,7 +289,6 @@ bool cbm_php_eval_enter(PHPLSPContext *ctx);
 void cbm_php_eval_leave(PHPLSPContext *ctx);
 const CBMRegisteredFunc *cbm_php_first_short_function(const PHPLSPContext *ctx, const char *name);
 const CBMType *cbm_php_function_signature(const CBMRegisteredFunc *row);
-const CBMType *cbm_php_field_type(PHPLSPContext *ctx, const char *class_qn, const char *name);
 CBMPHPTemplateView cbm_php_template_view(const CBMType *type);
 const char *const *cbm_php_template_parameters(PHPLSPContext *ctx, const char *class_qn);
 
@@ -320,34 +319,15 @@ const CBMType *cbm_php_function_signature(const CBMRegisteredFunc *row) {
     return row ? row->signature : NULL;
 }
 
-static const CBMType *php_field_type_c(PHPLSPContext *ctx, const char *class_qn, const char *name) {
-    const CBMRegisteredType *type = cbm_php_lookup_type(ctx, class_qn);
-    if (!type || !type->field_names || !name)
-        return NULL;
-    for (int i = 0; type->field_names[i]; i++) {
-        if (strcmp(type->field_names[i], name) == 0)
-            return type->field_types ? type->field_types[i] : NULL;
-    }
-    return NULL;
-}
-
 typedef struct {
     const char *const *names;
     const CBMType *const *types;
 } CBMPHPFieldView;
 
 CBMPHPFieldView cbm_php_field_view(const CBMRegisteredType *row);
-extern const CBMType *cbm_php_field_type_rust(PHPLSPContext *ctx, const char *class_qn,
-                                             const char *name);
 
 CBMPHPFieldView cbm_php_field_view(const CBMRegisteredType *row) {
     return row ? (CBMPHPFieldView){row->field_names, row->field_types} : (CBMPHPFieldView){0};
-}
-
-const CBMType *cbm_php_field_type(PHPLSPContext *ctx, const char *class_qn, const char *name) {
-    if (ctx->use_c_field_storage)
-        return php_field_type_c(ctx, class_qn, name);
-    return cbm_php_field_type_rust(ctx, class_qn, name);
 }
 
 CBMPHPTemplateView cbm_php_template_view(const CBMType *type) {
@@ -559,115 +539,8 @@ void cbm_php_visit_file_statement(PHPLSPContext *ctx, const TSNode *node) {
     php_resolve_calls_in_node(ctx, *node);
 }
 
-/* ── property type extraction ───────────────────────────────────────
- *
- * Walks the AST top-level for class/trait/interface bodies and registers
- * typed properties on the corresponding CBMRegisteredType.field_names /
- * field_types. Handles:
- *   - typed `public Foo $bar;` declarations
- *   - constructor property promotion (the `public Foo $bar` parameter form)
- *   - `$this->bar = $bar` constructor-body inference, where $bar is a
- *     typed parameter
- *
- * After this pass `eval_expr_type` for member_access_expression $x->bar
- * returns the property's CBMType when known. */
-
-typedef struct {
-    const char *class_qn;
-    const char **field_names; /* arena-backed, NULL-terminated */
-    const CBMType **field_types;
-    int count;
-    int cap;
-    bool use_c;
-} php_class_fields_t;
-
-typedef struct {
-    php_class_fields_t *items;
-    int count;
-    int cap;
-    bool use_c;
-} php_class_field_table_t;
-
-extern php_class_fields_t *cbm_php_fields_for_rust(php_class_field_table_t *tab,
-                                                   const char *class_qn, CBMArena *arena);
-extern void cbm_php_add_field_rust(php_class_fields_t *fields, CBMArena *arena, const char *name,
-                                    const CBMType *type);
-extern void cbm_php_publish_fields_rust(const php_class_field_table_t *tab,
-                                        CBMTypeRegistry *reg);
 void cbm_php_set_registered_fields(CBMRegisteredType *row, const char **names,
                                     const CBMType **types);
-
-static php_class_fields_t *fields_for_c(php_class_field_table_t *tab, const char *class_qn,
-                                        CBMArena *arena) {
-    for (int i = 0; i < tab->count; i++) {
-        if (strcmp(tab->items[i].class_qn, class_qn) == 0)
-            return &tab->items[i];
-    }
-    if (tab->count >= tab->cap) {
-        int new_cap = tab->cap ? tab->cap * 2 : 16;
-        php_class_fields_t *next =
-            (php_class_fields_t *)cbm_arena_alloc(arena, (size_t)new_cap * sizeof(*next));
-        if (!next)
-            return NULL;
-        for (int i = 0; i < tab->count; i++)
-            next[i] = tab->items[i];
-        tab->items = next;
-        tab->cap = new_cap;
-    }
-    php_class_fields_t *f = &tab->items[tab->count++];
-    memset(f, 0, sizeof(*f));
-    f->class_qn = cbm_arena_strdup(arena, class_qn);
-    f->use_c = tab->use_c;
-    return f;
-}
-
-static void add_field_c(php_class_fields_t *f, CBMArena *arena, const char *name,
-                         const CBMType *type) {
-    if (!f || !name || !type)
-        return;
-    /* dedup: keep first declaration; constructor inference doesn't override
-     * an explicit declaration. */
-    for (int i = 0; i < f->count; i++) {
-        if (strcmp(f->field_names[i], name) == 0)
-            return;
-    }
-    if (f->count >= f->cap) {
-        int new_cap = f->cap ? f->cap * 2 : 8;
-        const char **nn =
-            (const char **)cbm_arena_alloc(arena, (size_t)(new_cap + 1) * sizeof(*nn));
-        const CBMType **nt =
-            (const CBMType **)cbm_arena_alloc(arena, (size_t)(new_cap + 1) * sizeof(*nt));
-        if (!nn || !nt)
-            return;
-        for (int i = 0; i < f->count; i++) {
-            nn[i] = f->field_names[i];
-            nt[i] = f->field_types[i];
-        }
-        f->field_names = nn;
-        f->field_types = nt;
-        f->cap = new_cap;
-    }
-    f->field_names[f->count] = cbm_arena_strdup(arena, name);
-    f->field_types[f->count] = type;
-    f->count++;
-    f->field_names[f->count] = NULL;
-    f->field_types[f->count] = NULL;
-}
-
-static php_class_fields_t *fields_for(php_class_field_table_t *tab, const char *class_qn,
-                                      CBMArena *arena) {
-    if (tab->use_c)
-        return fields_for_c(tab, class_qn, arena);
-    return cbm_php_fields_for_rust(tab, class_qn, arena);
-}
-
-static void add_field(php_class_fields_t *f, CBMArena *arena, const char *name,
-                       const CBMType *type) {
-    if (f && f->use_c)
-        add_field_c(f, arena, name, type);
-    else
-        cbm_php_add_field_rust(f, arena, name, type);
-}
 
 void cbm_php_set_registered_fields(CBMRegisteredType *row, const char **names,
                                     const CBMType **types) {
@@ -675,13 +548,6 @@ void cbm_php_set_registered_fields(CBMRegisteredType *row, const char **names,
     row->field_types = types;
 }
 
-void cbm_php_add_field(php_class_fields_t *fields, CBMArena *arena, const char *name,
-                        const CBMType *type);
-
-void cbm_php_add_field(php_class_fields_t *fields, CBMArena *arena, const char *name,
-                        const CBMType *type) {
-    add_field(fields, arena, name, type);
-}
 
 CBMRegisteredType *cbm_php_own_type(CBMTypeRegistry *reg, const char *class_qn);
 const char *const *cbm_php_ast_parents(const CBMRegisteredType *row);
@@ -820,12 +686,8 @@ void cbm_php_set_method_signature(CBMTypeRegistry *reg, int index, const CBMType
     reg->funcs[index].signature = signature;
 }
 
-extern void cbm_php_collect_class_fields(PHPLSPContext *ctx, CBMTypeRegistry *reg,
-                                              const TSNode *root, php_class_field_table_t *table);
 struct php_trait_index *cbm_php_begin_trait_index(PHPLSPContext *ctx);
 void cbm_php_finish_trait_index(PHPLSPContext *ctx, struct php_trait_index *previous);
-php_class_fields_t *cbm_php_fields_for(php_class_field_table_t *table, const char *class_qn,
-                                      CBMArena *arena);
 
 struct php_trait_index *cbm_php_begin_trait_index(PHPLSPContext *ctx) {
     struct php_trait_index *previous = ctx->trait_index;
@@ -842,33 +704,11 @@ void cbm_php_finish_trait_index(PHPLSPContext *ctx, struct php_trait_index *prev
     ctx->trait_index = previous;
 }
 
-php_class_fields_t *cbm_php_fields_for(php_class_field_table_t *table, const char *class_qn,
-                                      CBMArena *arena) {
-    return fields_for(table, class_qn, arena);
-}
+extern void cbm_php_refine_fields(PHPLSPContext *ctx, CBMTypeRegistry *reg,
+                                  const TSNode *root);
 
 void cbm_php_refine_lsp_registry(PHPLSPContext *ctx, CBMTypeRegistry *reg, TSNode root) {
-    if (!ctx || !reg || ts_node_is_null(root))
-        return;
-
-    php_class_field_table_t tab = {.use_c = ctx->use_c_field_storage};
-    cbm_php_collect_class_fields(ctx, reg, &root, &tab);
-    if (!tab.use_c) {
-        cbm_php_publish_fields_rust(&tab, reg);
-        return;
-    }
-    for (int i = 0; i < tab.count; i++) {
-        php_class_fields_t *fields = &tab.items[i];
-        if (fields->count == 0)
-            continue;
-        for (int t = 0; t < reg->type_count; t++) {
-            if (strcmp(reg->types[t].qualified_name, fields->class_qn) == 0) {
-                reg->types[t].field_names = fields->field_names;
-                reg->types[t].field_types = fields->field_types;
-                break;
-            }
-        }
-    }
+    cbm_php_refine_fields(ctx, reg, &root);
 }
 
 /* ── entry: cbm_run_php_lsp ─────────────────────────────────────── */
@@ -934,20 +774,12 @@ typedef struct {
 
 extern void cbm_php_run_local_rust(const CBMPHPLocalRun *run, const TSNode *root);
 void cbm_php_set_first_registered(CBMTypeRegistry *reg);
-void cbm_php_refine_registry_from_node(PHPLSPContext *ctx, CBMTypeRegistry *reg,
-                                        const TSNode *root);
 void cbm_php_reset_ast_uses(PHPLSPContext *ctx, int count);
 void cbm_php_local_debug(const PHPLSPContext *ctx, const CBMTypeRegistry *reg,
                           const CBMFileResult *result);
 
 void cbm_php_set_first_registered(CBMTypeRegistry *reg) {
     reg->index_first_registered = true;
-}
-
-void cbm_php_refine_registry_from_node(PHPLSPContext *ctx, CBMTypeRegistry *reg,
-                                        const TSNode *root) {
-    cbm_ffi_ts_node_written(root);
-    cbm_php_refine_lsp_registry(ctx, reg, *root);
 }
 
 void cbm_php_reset_ast_uses(PHPLSPContext *ctx, int count) {

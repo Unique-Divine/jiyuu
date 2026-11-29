@@ -9685,7 +9685,7 @@ TEST(phplsp_doc_aliases) {
 extern const CBMType *cbm_php_field_type(PHPLSPContext *ctx, const char *class_qn,
                                         const char *name);
 
-TEST(phplsp_field_storage_parity) {
+TEST(phplsp_field_storage) {
     char source[4096] =
         "<?php\n"
         "/**\n"
@@ -9717,83 +9717,78 @@ TEST(phplsp_field_storage_parity) {
     }
 
     int mismatches = 0;
-    for (int use_c = 0; use_c <= 1; use_c++) {
-        const char *backend = use_c ? "C" : "Rust";
-        CBMArena arena;
-        cbm_arena_init(&arena);
-        CBMTypeRegistry registry;
-        cbm_registry_init(&registry, &arena);
-        phplookup_type(&registry, "test.main.Fields", "Fields", NULL, NULL, NULL);
-        phplookup_type(&registry, "test.main.Empty", "Empty", NULL, NULL, NULL);
-        for (int i = 0; i < 18; i++) {
-            char label[16], qn[32];
-            snprintf(label, sizeof(label), "C%d", i);
-            snprintf(qn, sizeof(qn), "test.main.%s", label);
-            phplookup_type(&registry, cbm_arena_strdup(&arena, qn),
-                           cbm_arena_strdup(&arena, label), NULL, NULL, NULL);
-        }
-        cbm_registry_finalize(&registry);
-        PHPLSPContext ctx;
-        php_lsp_init(&ctx, &arena, source, (int)len, &registry, "test.main", NULL);
-        ctx.use_c_field_storage = use_c != 0;
-        cbm_php_refine_lsp_registry(&ctx, &registry, ts_tree_root_node(tree));
-        const CBMType *integer = cbm_type_builtin(&arena, "int");
-        const CBMType *string = cbm_type_builtin(&arena, "string");
-        const CBMRegisteredType *empty = cbm_registry_lookup_type(&registry, "test.main.Empty");
-        if (!empty || empty->field_names || empty->field_types ||
-            cbm_registry_lookup_type(&registry, "test.main.Unregistered")) {
-            printf("\n  PHP %s unexpectedly published fields for an empty or missing type\n",
-                   backend);
-            mismatches++;
-        }
-        for (int i = 0; i < 18; i++) {
-            char qn[32];
-            snprintf(qn, sizeof(qn), "test.main.C%d", i);
-            const CBMRegisteredType *type = cbm_registry_lookup_type(&registry, qn);
-            if (!type || !type->field_names || !type->field_types ||
-                !phplookup_same(type->field_names[0], "item") ||
-                !cbm_type_equal(type->field_types[0], integer) ||
-                type->field_names[1] || type->field_types[1]) {
-                printf("\n  PHP %s %s did not publish one terminated int field\n", backend, qn);
-                mismatches++;
-            }
-        }
-        const CBMRegisteredType *fields = cbm_registry_lookup_type(&registry, "test.main.Fields");
-        if (!cbm_type_equal(cbm_php_field_type(&ctx, "test.main.Fields", "first"), string) ||
-            !cbm_type_equal(cbm_php_field_type(&ctx, "test.main.Fields", "p8"), integer) ||
-            cbm_php_field_type(&ctx, "test.main.Fields", "absent") ||
-            cbm_php_field_type(&ctx, "test.main.Empty", "item") ||
-            cbm_php_field_type(&ctx, "test.main.Unregistered", "unused") ||
-            cbm_php_field_type(&ctx, "test.main.Fields", NULL)) {
-            printf("\n  PHP %s field lookup returned an unexpected type\n", backend);
-            mismatches++;
-        }
-        bool ended = !fields || !fields->field_names || !fields->field_types;
-        for (int i = 0; i <= 10; i++) {
-            char label[16];
-            const char *name = i == 10 ? NULL : i == 0 ? "first" : label;
-            const CBMType *type = i == 10 ? NULL : i == 0 ? string : integer;
-            if (name == label)
-                snprintf(label, sizeof(label), "p%d", i - 1);
-            const char *got_name = ended ? NULL : fields->field_names[i];
-            const CBMType *got_type = ended ? NULL : fields->field_types[i];
-            if (!phplookup_same(got_name, name) || !cbm_type_equal(got_type, type)) {
-                printf("\n  PHP %s Fields row %d: got %s, expected %s\n", backend, i,
-                       got_name ? got_name : "(null)", name ? name : "(null)");
-                mismatches++;
-            }
-            ended = !got_name || !got_type;
-        }
-        cbm_arena_destroy(&arena);
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    phplookup_type(&registry, "test.main.Fields", "Fields", NULL, NULL, NULL);
+    phplookup_type(&registry, "test.main.Empty", "Empty", NULL, NULL, NULL);
+    for (int i = 0; i < 18; i++) {
+        char label[16], qn[32];
+        snprintf(label, sizeof(label), "C%d", i);
+        snprintf(qn, sizeof(qn), "test.main.%s", label);
+        phplookup_type(&registry, cbm_arena_strdup(&arena, qn),
+                       cbm_arena_strdup(&arena, label), NULL, NULL, NULL);
     }
+    cbm_registry_finalize(&registry);
+    PHPLSPContext ctx;
+    php_lsp_init(&ctx, &arena, source, (int)len, &registry, "test.main", NULL);
+    cbm_php_refine_lsp_registry(&ctx, &registry, ts_tree_root_node(tree));
+    const CBMType *integer = cbm_type_builtin(&arena, "int");
+    const CBMType *string = cbm_type_builtin(&arena, "string");
+    const CBMRegisteredType *empty = cbm_registry_lookup_type(&registry, "test.main.Empty");
+    if (!empty || empty->field_names || empty->field_types ||
+        cbm_registry_lookup_type(&registry, "test.main.Unregistered")) {
+        printf("\n  PHP unexpectedly published fields for an empty or missing type\n");
+        mismatches++;
+    }
+    for (int i = 0; i < 18; i++) {
+        char qn[32];
+        snprintf(qn, sizeof(qn), "test.main.C%d", i);
+        const CBMRegisteredType *type = cbm_registry_lookup_type(&registry, qn);
+        if (!type || !type->field_names || !type->field_types ||
+            !phplookup_same(type->field_names[0], "item") ||
+            !cbm_type_equal(type->field_types[0], integer) ||
+            type->field_names[1] || type->field_types[1]) {
+            printf("\n  PHP %s did not publish one terminated int field\n", qn);
+            mismatches++;
+        }
+    }
+    const CBMRegisteredType *fields = cbm_registry_lookup_type(&registry, "test.main.Fields");
+    if (!cbm_type_equal(cbm_php_field_type(&ctx, "test.main.Fields", "first"), string) ||
+        !cbm_type_equal(cbm_php_field_type(&ctx, "test.main.Fields", "p8"), integer) ||
+        cbm_php_field_type(&ctx, "test.main.Fields", "absent") ||
+        cbm_php_field_type(&ctx, "test.main.Empty", "item") ||
+        cbm_php_field_type(&ctx, "test.main.Unregistered", "unused") ||
+        cbm_php_field_type(&ctx, "test.main.Fields", NULL)) {
+        printf("\n  PHP field lookup returned an unexpected type\n");
+        mismatches++;
+    }
+    bool ended = !fields || !fields->field_names || !fields->field_types;
+    for (int i = 0; i <= 10; i++) {
+        char label[16];
+        const char *name = i == 10 ? NULL : i == 0 ? "first" : label;
+        const CBMType *type = i == 10 ? NULL : i == 0 ? string : integer;
+        if (name == label)
+            snprintf(label, sizeof(label), "p%d", i - 1);
+        const char *got_name = ended ? NULL : fields->field_names[i];
+        const CBMType *got_type = ended ? NULL : fields->field_types[i];
+        if (!phplookup_same(got_name, name) || !cbm_type_equal(got_type, type)) {
+            printf("\n  PHP Fields row %d: got %s, expected %s\n", i,
+                   got_name ? got_name : "(null)", name ? name : "(null)");
+            mismatches++;
+        }
+        ended = !got_name || !got_type;
+    }
+    cbm_arena_destroy(&arena);
     ts_tree_delete(tree);
     ASSERT_EQ(0, mismatches);
-    printf("\n  Compared 28 PHP field rows across class and property table growth.\n");
+    printf("\n  Checked 28 PHP field rows across class and property table growth.\n");
     PASS();
 }
 
 SUITE(php_lsp) {
-    RUN_TEST(phplsp_field_storage_parity);
+    RUN_TEST(phplsp_field_storage);
     RUN_TEST(phplsp_doc_aliases);
     RUN_TEST(phplsp_use_table);
     RUN_TEST(phplsp_batch_run);

@@ -14,6 +14,7 @@ use crate::native_type_registry::{
 };
 use crate::php_callable_sites::is_first_class_callable;
 use crate::php_doc_type::cbm_type_template;
+use crate::php_field_storage::cbm_php_field_type;
 use crate::php_names::{
     ScopeView, cbm_arena_sprintf, cbm_php_scope_view, php_resolve_class_name,
 };
@@ -61,11 +62,6 @@ unsafe extern "C" {
         name: *const c_char,
     ) -> *const RegisteredFunc;
     fn cbm_php_function_signature(row: *const RegisteredFunc) -> Type;
-    fn cbm_php_field_type(
-        ctx: *mut PhpContext,
-        class: *const c_char,
-        name: *const c_char,
-    ) -> Type;
     pub(crate) fn cbm_php_template_view(ty: Type) -> Template;
     fn cbm_php_template_parameters(
         ctx: *mut PhpContext,

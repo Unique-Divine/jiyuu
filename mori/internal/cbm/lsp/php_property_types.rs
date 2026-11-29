@@ -5,24 +5,14 @@ use std::ffi::{CStr, c_char};
 use crate::go_eval::native::{Type, TypeView, view_type};
 use crate::native_tree::{BorrowedNode as Node, RawNode};
 use crate::native_type_registry::Arena;
+use crate::php_field_storage::{Fields, add_field};
 use crate::php_names::cbm_php_scope_view;
 use crate::php_resolver::native::{PhpContext, cbm_php_node_text};
 use crate::php_scopes::variable_name;
 use crate::php_type_node::cbm_php_parse_type_node;
 
-#[repr(C)]
-pub(crate) struct Fields {
-    _opaque: [u8; 0],
-}
-
 unsafe extern "C" {
     fn cbm_arena_strdup(arena: *mut Arena, name: *const c_char) -> *mut c_char;
-    pub(crate) fn cbm_php_add_field(
-        fields: *mut Fields,
-        arena: *mut Arena,
-        name: *const c_char,
-        ty: Type,
-    );
 }
 
 #[derive(Clone, Copy)]
@@ -46,7 +36,7 @@ struct Properties {
 
 impl Properties {
     fn add(&self, name: *const c_char, ty: Type) {
-        unsafe { cbm_php_add_field(self.fields, self.arena, name, ty) };
+        unsafe { add_field(self.fields, self.arena, name, ty) };
     }
 
     fn parse_type(&self, node: Node<'_>) -> Option<Type> {

@@ -80,9 +80,6 @@ typedef struct {
 
     /* Debug mode (CBM_LSP_DEBUG env). */
     bool debug;
-
-    /* Select C property storage for comparison. */
-    bool use_c_field_storage;
 } PHPLSPContext;
 
 /* Initialize a PHPLSPContext for processing one file. */

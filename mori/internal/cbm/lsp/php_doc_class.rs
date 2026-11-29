@@ -9,8 +9,8 @@ use crate::native_type_registry::{
 };
 use crate::php_doc_aliases::cbm_php_add_phpstan_alias;
 use crate::php_expr::cbm_php_template_view;
+use crate::php_field_storage::{Fields, add_field};
 use crate::php_names::cbm_php_scope_view;
-use crate::php_property_types::{Fields, cbm_php_add_field};
 use crate::php_resolver::native::PhpContext;
 
 unsafe extern "C" {
@@ -296,9 +296,7 @@ impl ClassDoc {
                 let name = self.copy(name);
                 let ty = self.resolve(spelling);
                 if !matches!(unsafe { view_type(ty) }, TypeView::Unknown) {
-                    unsafe {
-                        cbm_php_add_field(self.fields, self.arena, name, ty)
-                    };
+                    unsafe { add_field(self.fields, self.arena, name, ty) };
                 }
             }
             remaining
