@@ -331,11 +331,16 @@ const CBMType *cbm_php_lookup_phpstan_alias(PHPLSPContext *ctx, const char *name
     return NULL;
 }
 
+extern bool cbm_php_first_class_callable(const TSNode *node);
+extern bool cbm_php_call_has_dynamic_member(const TSNode *node, const char *source, int len);
+extern void cbm_php_callable_reference_leaf(const TSNode *node, const char *source, int len,
+                                            TSNode *out);
+
 /* PHP 8.1 first-class callable syntax reuses call-expression nodes but its
  * argument list contains only a `variadic_placeholder`: `target(...)`,
  * `$obj->method(...)`, or `Type::method(...)`. It creates a Closure; it does
  * not invoke the target. */
-static bool php_is_first_class_callable(TSNode node) {
+static bool php_is_first_class_callable_c(TSNode node) {
     TSNode args = ts_node_child_by_field_name(node, "arguments", 9);
     if (ts_node_is_null(args))
         return false;
@@ -356,6 +361,11 @@ static bool php_is_first_class_callable(TSNode node) {
         saw_placeholder = true;
     }
     return saw_placeholder && semantic_children == 1;
+}
+
+static bool php_is_first_class_callable(const PHPLSPContext *ctx, TSNode node) {
+    return ctx->use_c_callable_sites ? php_is_first_class_callable_c(node)
+                                     : cbm_php_first_class_callable(&node);
 }
 
 /* ── expression evaluation ──────────────────────────────────────── */
@@ -405,7 +415,7 @@ const CBMType *php_eval_expr_type(PHPLSPContext *ctx, TSNode node) {
                 strcmp(kind, "member_call_expression") == 0 ||
                 strcmp(kind, "nullsafe_member_call_expression") == 0 ||
                 strcmp(kind, "scoped_call_expression") == 0) &&
-               php_is_first_class_callable(node)) {
+               php_is_first_class_callable(ctx, node)) {
         result = cbm_type_named(ctx->arena, "Closure");
     } else if (strcmp(kind, "member_call_expression") == 0 ||
                strcmp(kind, "nullsafe_member_call_expression") == 0 ||
@@ -829,7 +839,7 @@ static bool php_dynamic_reference_expr(PHPLSPContext *ctx, TSNode expr) {
     return false;
 }
 
-static bool php_callable_reference_has_dynamic_member_name(PHPLSPContext *ctx, TSNode call) {
+static bool php_callable_reference_has_dynamic_member_name_c(PHPLSPContext *ctx, TSNode call) {
     const char *call_kind = ts_node_type(call);
     if (strcmp(call_kind, "member_call_expression") != 0 &&
         strcmp(call_kind, "nullsafe_member_call_expression") != 0 &&
@@ -844,6 +854,12 @@ static bool php_callable_reference_has_dynamic_member_name(PHPLSPContext *ctx, T
     const char *name_kind = ts_node_type(name);
     return strcmp(name_kind, "variable_name") == 0 ||
            strcmp(name_kind, "dynamic_variable_name") == 0 || php_dynamic_reference_expr(ctx, name);
+}
+
+static bool php_callable_reference_has_dynamic_member_name(PHPLSPContext *ctx, TSNode call) {
+    return ctx->use_c_callable_sites
+               ? php_callable_reference_has_dynamic_member_name_c(ctx, call)
+               : cbm_php_call_has_dynamic_member(&call, ctx->source, ctx->source_len);
 }
 
 /* Mirror extract_calls.c's terminal_callee_leaf policy so the PHP LSP and
@@ -891,8 +907,8 @@ static TSNode php_reference_callee_leaf(PHPLSPContext *ctx, TSNode expr) {
     }
 }
 
-static TSNode php_callable_reference_leaf(PHPLSPContext *ctx, TSNode call, const char *kind) {
-    if (php_callable_reference_has_dynamic_member_name(ctx, call)) {
+static TSNode php_callable_reference_leaf_c(PHPLSPContext *ctx, TSNode call, const char *kind) {
+    if (php_callable_reference_has_dynamic_member_name_c(ctx, call)) {
         return (TSNode){0};
     }
     TSNode expr = {0};
@@ -902,6 +918,15 @@ static TSNode php_callable_reference_leaf(PHPLSPContext *ctx, TSNode call, const
         expr = ts_node_child_by_field_name(call, "name", 4);
     }
     return php_reference_callee_leaf(ctx, expr);
+}
+
+static TSNode php_callable_reference_leaf(PHPLSPContext *ctx, TSNode call, const char *kind) {
+    if (ctx->use_c_callable_sites)
+        return php_callable_reference_leaf_c(ctx, call, kind);
+    TSNode leaf = {0};
+    cbm_php_callable_reference_leaf(&call, ctx->source, ctx->source_len, &leaf);
+    cbm_ffi_ts_node_written(&leaf);
+    return leaf;
 }
 
 static void php_stamp_resolved_site(PHPLSPContext *ctx, int first, TSNode site) {
@@ -1696,7 +1721,7 @@ static void php_resolve_calls_in_node_inner(PHPLSPContext *ctx, TSNode node) {
     /* Call-resolution dispatch. A first-class callable has the same outer AST
      * node as an invocation, so carry the semantic kind alongside resolution
      * and skip invocation-only narrowing/binding effects. */
-    bool is_callable_reference = php_is_first_class_callable(node);
+    bool is_callable_reference = php_is_first_class_callable(ctx, node);
     CBMResolvedKind resolved_kind =
         is_callable_reference ? CBM_RESOLVED_CALL_REFERENCE : CBM_RESOLVED_INVOCATION;
     if (strcmp(kind, "function_call_expression") == 0) {

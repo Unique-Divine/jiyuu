@@ -400,6 +400,10 @@ mod php_scopes;
 #[path = "../internal/cbm/lsp/php_calls.rs"]
 mod php_calls;
 
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_callable_sites.rs"]
+mod php_callable_sites;
+
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "../internal/cbm/lsp/ruby_lookup.rs"]
 mod ruby_lookup;
