@@ -7985,6 +7985,133 @@ TEST(phplsp_body_walk) {
     PASS();
 }
 
+TEST(phplsp_expression_type_parity) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    const CBMType *unknown = cbm_type_unknown();
+    const CBMType *item = cbm_type_named(&arena, "test.main.Item");
+    const CBMType *factory = cbm_type_named(&arena, "test.main.Factory");
+    const CBMType *number = cbm_type_builtin(&arena, "int");
+    const CBMType *text = cbm_type_builtin(&arena, "string");
+    const CBMType *array = cbm_type_template(&arena, "array", (const CBMType *[]){number, item}, 2);
+    const CBMType *box = cbm_type_template(&arena, "test.main.Box", (const CBMType *[]){item}, 1);
+    const CBMType *sig = cbm_type_func(&arena, NULL, NULL, (const CBMType *[]){item, NULL});
+    const CBMType *param = cbm_type_named(&arena, "T");
+    const CBMType *generic = cbm_type_func(&arena, NULL, NULL, (const CBMType *[]){param, NULL});
+    CBMTypeRegistry reg;
+    cbm_registry_init(&reg, &arena);
+    cbm_registry_add_type(&reg, (CBMRegisteredType){.qualified_name = "test.main.Item",
+                                                  .short_name = "Item"});
+    cbm_registry_add_type(&reg, (CBMRegisteredType){
+        .qualified_name = "test.main.Factory", .short_name = "Factory",
+        .field_names = (const char *[]){"prop", "ITEM", NULL},
+        .field_types = (const CBMType *[]){item, item, NULL}});
+    cbm_registry_add_type(&reg, (CBMRegisteredType){.qualified_name = "test.main.Box",
+                                                  .short_name = "Box",
+                                                  .type_param_names = (const char *[]){"T", NULL}});
+    cbm_registry_add_func(&reg, (CBMRegisteredFunc){.qualified_name = "App.helper",
+                                                    .short_name = "helper", .signature = sig});
+    cbm_registry_add_func(&reg, (CBMRegisteredFunc){
+        .qualified_name = "test.main.Factory.make", .short_name = "make",
+        .receiver_type = "test.main.Factory", .signature = sig});
+    cbm_registry_add_func(&reg, (CBMRegisteredFunc){
+        .qualified_name = "test.main.Factory.offsetGet", .short_name = "offsetGet",
+        .receiver_type = "test.main.Factory", .signature = sig});
+    cbm_registry_add_func(&reg, (CBMRegisteredFunc){
+        .qualified_name = "test.main.Box.get", .short_name = "get",
+        .receiver_type = "test.main.Box", .signature = generic});
+    cbm_registry_finalize(&reg);
+
+    const struct {
+        const char *expr;
+        const CBMType *want;
+        int initial_depth;
+    } cases[] = {
+        {NULL, unknown, 0},
+        {"$this", factory, 0},
+        {"$item", item, 0},
+        {"$missing", unknown, 0},
+        {"new Item()", item, 0},
+        {"clone $item", item, 0},
+        {"($item)", item, 0},
+        {"$v = new Item()", item, 0},
+        {"'text'", text, 0},
+        {"42", number, 0},
+        {"3.5", cbm_type_builtin(&arena, "float"), 0},
+        {"true", cbm_type_builtin(&arena, "bool"), 0},
+        {"null", cbm_type_builtin(&arena, "null"), 0},
+        {"Factory::make()", item, 0},
+        {"self::make()", item, 0},
+        {"$factory->make()", item, 0},
+        {"$factory?->prop", item, 0},
+        {"Factory::ITEM", item, 0},
+        {"$array[0]", item, 0},
+        {"$factory[0]", item, 0},
+        {"$box->get()", item, 0},
+        {"helper()", item, 0},
+        {"helper(...)", cbm_type_named(&arena, "Closure"), 0},
+        {"$missing->unindexed()", unknown, 0},
+        {"$item ? $missing : new Item()", item, 0},
+        {"match (1) { 2 => $missing, default => new Item() }", item, 0},
+        {"42", number, 31},
+        {"(42)", unknown, 31},
+        {"42", unknown, 32},
+    };
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT(ts_parser_set_language(parser, tree_sitter_php_only()));
+    size_t count = sizeof(cases) / sizeof(cases[0]);
+    int mismatches = 0;
+    for (size_t i = 0; i < count; i++) {
+        char source[128] = "<?php\n";
+        if (cases[i].expr)
+            snprintf(source, sizeof(source), "<?php %s;", cases[i].expr);
+        int len = (int)strlen(source);
+        TSTree *tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)len);
+        if (!tree || ts_node_has_error(ts_tree_root_node(tree))) {
+            if (tree)
+                ts_tree_delete(tree);
+            printf("\n  Could not parse PHP expression case %zu\n", i);
+            mismatches++;
+            continue;
+        }
+        TSNode expr = {0};
+        if (cases[i].expr) {
+            TSNode root = ts_tree_root_node(tree);
+            TSNode stmt = ts_node_named_child(root, ts_node_named_child_count(root) - 1);
+            expr = ts_node_named_child(stmt, 0);
+        }
+        for (int use_c = 0; use_c <= 1; use_c++) {
+            PHPLSPContext ctx;
+            php_lsp_init(&ctx, &arena, source, len, &reg, "test.main", NULL);
+            ctx.current_namespace_qn = "App";
+            ctx.enclosing_class_qn = "test.main.Factory";
+            ctx.eval_depth = cases[i].initial_depth;
+            ctx.use_c_expression_types = use_c != 0;
+            cbm_scope_bind(ctx.current_scope, "item", item);
+            cbm_scope_bind(ctx.current_scope, "factory", factory);
+            cbm_scope_bind(ctx.current_scope, "array", array);
+            cbm_scope_bind(ctx.current_scope, "box", box);
+            const CBMType *got = php_eval_expr_type(&ctx, expr);
+            if (!cbm_type_equal(got, cases[i].want) || ctx.eval_depth != cases[i].initial_depth) {
+                printf("\n  PHP %s expression case %zu (%s): got ", use_c ? "C" : "Rust", i,
+                       cases[i].expr ? cases[i].expr : "(empty)");
+                phplsp_print_doc_type(got);
+                printf(" at depth %d, expected ", ctx.eval_depth);
+                phplsp_print_doc_type(cases[i].want);
+                printf(" at depth %d\n", cases[i].initial_depth);
+                mismatches++;
+            }
+        }
+        ts_tree_delete(tree);
+    }
+    ts_parser_delete(parser);
+    cbm_arena_destroy(&arena);
+    ASSERT_EQ(0, mismatches);
+    printf("\n  Compared %zu PHP expression types in C and Rust, including depth boundaries.\n", count);
+    PASS();
+}
+
 SUITE(php_lsp) {
     RUN_TEST(phplsp_declared_types);
     RUN_TEST(phplsp_namespace_and_use_declarations);
@@ -7998,6 +8125,7 @@ SUITE(php_lsp) {
     RUN_TEST(phplsp_call_dispatch);
     RUN_TEST(phplsp_callable_sites);
     RUN_TEST(phplsp_body_walk);
+    RUN_TEST(phplsp_expression_type_parity);
     RUN_TEST(phplsp_project_function_binding_keeps_its_exact_target);
     RUN_TEST(phplsp_vendor_function_and_const_do_not_veto_project_class_alias);
     RUN_TEST(phplsp_vendor_complete_empty_is_distinct_from_unknown);
