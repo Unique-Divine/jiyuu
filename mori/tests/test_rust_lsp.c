@@ -8603,9 +8603,9 @@ TEST(rustlsp_substitution_parity) {
     const CBMType *integer = cbm_type_builtin(&arena, "i32");
     const CBMType *boolean = cbm_type_builtin(&arena, "bool");
     const CBMType *args[] = {integer, boolean, NULL};
-    const CBMType *t = cbm_type_type_param(&arena, "T", NULL);
-    const CBMType *u = cbm_type_type_param(&arena, "U", NULL);
-    const CBMType *unbound = cbm_type_type_param(&arena, "V", NULL);
+    const CBMType *t = cbm_type_type_param(&arena, "T");
+    const CBMType *u = cbm_type_type_param(&arena, "U");
+    const CBMType *unbound = cbm_type_type_param(&arena, "V");
     const CBMType *nested = cbm_type_reference(&arena, cbm_type_pointer(&arena, cbm_type_slice(&arena, t)));
     const CBMType *expected_nested =
         cbm_type_reference(&arena, cbm_type_pointer(&arena, cbm_type_slice(&arena, integer)));
