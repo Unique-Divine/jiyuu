@@ -7315,7 +7315,109 @@ TEST(rustlsp_builtin_classifier_regression) {
     PASS();
 }
 
+extern const TSLanguage *tree_sitter_rust(void);
+extern void cbm_rust_collect_uses(RustLSPContext *ctx, CBMArena *arena, const char *source,
+                                 int source_len, const TSNode *root);
+extern void cbm_rust_collect_uses_c(RustLSPContext *ctx, TSNode root);
+
+TEST(rustlsp_use_collection_parity) {
+    const char *nested =
+        "use std::io::Read;\n"
+        "use crate::old::Thing as Alias;\n"
+        "mod inner {\n"
+        "    use nested::One;\n"
+        "    use nested::deep::*;\n"
+        "    fn local() { use blocks::Hidden; }\n"
+        "}\n"
+        "use crate::new::{self as parent, Thing as Alias, More,};\n"
+        "use std::fmt::*;\n";
+    char wide[4096];
+    size_t offset = 0;
+    for (int i = 0; i < 33; i++) {
+        int written =
+            snprintf(wide + offset, sizeof(wide) - offset, "use items::T%d as A%d;\n", i, i);
+        ASSERT_TRUE(written > 0 && (size_t)written < sizeof(wide) - offset);
+        offset += (size_t)written;
+    }
+    for (int i = 0; i < 17; i++) {
+        int written =
+            snprintf(wide + offset, sizeof(wide) - offset, "use items::m%d::*;\n", i);
+        ASSERT_TRUE(written > 0 && (size_t)written < sizeof(wide) - offset);
+        offset += (size_t)written;
+    }
+    const char *aliases[] = {"parent", "Alias", "More", "One", "Alias", "Read"};
+    const char *paths[] = {"crate::new", "crate::new::Thing", "crate::new::More",
+                           "nested::One", "crate::old::Thing", "std::io::Read"};
+    const char *globs[] = {"std.fmt", "nested.deep"};
+    const struct {
+        const char *source;
+        int imports;
+        int globs;
+    } cases[] = {
+        {"", 0, 0},
+        {nested, 6, 2},
+        {"use {};\nuse {foo::Bar, foo::Baz as Renamed};\n", 2, 0},
+        {wide, 33, 17},
+    };
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_rust()));
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const char *source = cases[i].source;
+        int len = (int)strlen(source);
+        TSTree *tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)len);
+        ASSERT_NOT_NULL(tree);
+        TSNode root = ts_tree_root_node(tree);
+        ASSERT_TRUE(!ts_node_has_error(root));
+        CBMArena rust_arena, c_arena;
+        cbm_arena_init(&rust_arena);
+        cbm_arena_init(&c_arena);
+        RustLSPContext actual, reference;
+        rust_lsp_init(&actual, &rust_arena, source, len, NULL, "demo.main", NULL);
+        rust_lsp_init(&reference, &c_arena, source, len, NULL, "demo.main", NULL);
+        cbm_rust_collect_uses(&actual, &rust_arena, source, len, &root);
+        cbm_rust_collect_uses_c(&reference, root);
+        ASSERT_EQ(reference.use_count, actual.use_count);
+        ASSERT_EQ(reference.glob_count, actual.glob_count);
+        ASSERT_EQ(cases[i].imports, actual.use_count);
+        ASSERT_EQ(cases[i].globs, actual.glob_count);
+        for (int j = 0; j < actual.use_count; j++) {
+            ASSERT_STR_EQ(reference.use_local_names[j], actual.use_local_names[j]);
+            ASSERT_STR_EQ(reference.use_module_paths[j], actual.use_module_paths[j]);
+        }
+        for (int j = 0; j < actual.glob_count; j++) {
+            ASSERT_STR_EQ(reference.glob_module_qns[j], actual.glob_module_qns[j]);
+        }
+        if (source == nested) {
+            for (int j = 0; j < actual.use_count; j++) {
+                ASSERT_STR_EQ(aliases[j], actual.use_local_names[j]);
+                ASSERT_STR_EQ(paths[j], actual.use_module_paths[j]);
+            }
+            for (int j = 0; j < actual.glob_count; j++) {
+                ASSERT_STR_EQ(globs[j], actual.glob_module_qns[j]);
+            }
+        } else if (source == wide) {
+            ASSERT_STR_EQ("A32", actual.use_local_names[0]);
+            ASSERT_STR_EQ("items::T0", actual.use_module_paths[32]);
+            ASSERT_STR_EQ("items.m16", actual.glob_module_qns[0]);
+            ASSERT_STR_EQ("items.m0", actual.glob_module_qns[16]);
+        } else if (actual.use_count) {
+            ASSERT_STR_EQ("Bar", actual.use_local_names[0]);
+            ASSERT_STR_EQ("::foo::Bar", actual.use_module_paths[0]);
+            ASSERT_STR_EQ("Renamed", actual.use_local_names[1]);
+            ASSERT_STR_EQ("::foo::Baz", actual.use_module_paths[1]);
+        }
+        cbm_arena_destroy(&c_arena);
+        cbm_arena_destroy(&rust_arena);
+        ts_tree_delete(tree);
+    }
+    ts_parser_delete(parser);
+    printf("\n  Verified %zu Rust use collection parity cases.\n", sizeof(cases) / sizeof(cases[0]));
+    PASS();
+}
+
 void suite_rust_lsp(void) {
+    RUN_TEST(rustlsp_use_collection_parity);
     RUN_TEST(rustlsp_builtin_classifier_regression);
     /* Free function dispatch */
     RUN_TEST(rustlsp_free_function_call);
