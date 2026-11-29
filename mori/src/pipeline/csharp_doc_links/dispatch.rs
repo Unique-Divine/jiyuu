@@ -1,5 +1,6 @@
 //! Route written crefs and documentation IDs through the C# resolver's lookup index.
 
+mod declarations;
 mod member_candidates;
 mod path;
 

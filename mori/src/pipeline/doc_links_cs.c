@@ -2219,6 +2219,7 @@ static bool build_using_index(cs_index_t *ix, const cs_using_t *us, int n,
 /* ── Choosing the declaration a reference binds ──────────────────── */
 
 /* Number of leading directories two paths share. */
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 static int common_dir_prefix(const char *a, const char *b) {
     int n = 0;
     for (;;) {
@@ -2331,6 +2332,7 @@ static bool file_nearer(const cs_index_t *ix, int fa, int fb, int src) {
     int pb = common_dir_prefix(ix->files[fb].rel_path, sp);
     return pa != pb ? pa > pb : fa < fb;
 }
+#endif
 
 /* ── Resolution context ──────────────────────────────────────────── */
 
@@ -2369,9 +2371,17 @@ typedef struct {
     cs_memo_t *memo;
 } cs_ctx_t;
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+static atomic_bool cs_test_use_c_declaration_targets;
+
+void cbm_doclink_cs_test_use_c_declaration_targets(bool on) {
+    atomic_store(&cs_test_use_c_declaration_targets, on);
+}
+
 static cs_res_t res_edge(const cbm_gbuf_node_t *n, bool exact) {
     return (cs_res_t){.st = CS_OK, .node = n, .exact = exact};
 }
+#endif
 
 static cs_res_t res_unres(int reason) {
     return (cs_res_t){.st = CS_UNRES, .reason = reason};
@@ -2385,9 +2395,6 @@ static bool res_is(const cs_res_t *r, int reason) {
     return r->st == CS_UNRES && r->reason == reason;
 }
 
-/* What choosing among declarations came to. */
-typedef enum { CS_PICK_NODE = 0, CS_PICK_GAP, CS_PICK_AMBIGUOUS } cs_pick_t;
-
 /* An entity and the shared trees' declaration that belongs to it: what a
  * reference sees of one type is in at most these two. */
 typedef struct {
@@ -2400,6 +2407,7 @@ static cs_view_t view_of(const cs_index_t *ix, int ent) {
     return (cs_view_t){.ent = {ent, twin}, .n = twin >= 0 ? PAIR_LEN : SKIP_ONE};
 }
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 /* The node of the nearest of `e`'s own declarations of one class -- an
  * implementation's, or (`stub`) a reference assembly's stub's -- that has
  * one; never a test declaration's for product code. NULL when none has. */
@@ -2434,6 +2442,7 @@ static bool declared_in_view(const cs_ctx_t *c, const cs_entity_t *e) {
     }
     return false;
 }
+#endif
 
 /* ── Visibility and candidates ───────────────────────────────────── */
 
@@ -2817,6 +2826,7 @@ extern bool mori_cs_doclink_unparsed_keyword(const char *text);
 
 /* ── Results ─────────────────────────────────────────────────────── */
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 /* Where the complete declarations of `e` in units before `unit` end. */
 static int fulls_before(const cs_entity_t *e, int unit) {
     int lo = 0;
@@ -2860,6 +2870,7 @@ static const cs_full_t *own_full(const cs_ctx_t *c, const cs_entity_t *e, bool *
     }
     return best;
 }
+#endif
 
 /* The one assembly that has only stubs of the type and takes the shared
  * trees' declaration `ent` as its implementation; CS_NONE when there is
@@ -2870,6 +2881,9 @@ static int stub_user(const cs_index_t *ix, int ent) {
     int stub = ix->ents[ent].stub;
     return stub >= 0 ? stub : CS_NONE;
 }
+
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+typedef enum { CS_PICK_NODE = 0, CS_PICK_GAP, CS_PICK_AMBIGUOUS } cs_pick_t;
 
 /* The implementation's node among one entity's own declarations. What is an
  * alternative is not chosen between:
@@ -2908,7 +2922,7 @@ static cs_pick_t impl_node(const cs_ctx_t *c, const cs_entity_t *e, const cbm_gb
  * visible type whose eligible declarations all lack a node is a graph gap. A
  * node that is the type's only because a contract is joined to its
  * implementation is never an exact binding. */
-static cs_res_t type_result(const cs_ctx_t *c, int ent, bool exact) {
+static cs_res_t type_result_c(const cs_ctx_t *c, int ent, bool exact) {
     const cs_index_t *ix = c->ix;
     cs_view_t v = view_of(ix, ent);
     const cbm_gbuf_node_t *node = NULL;
@@ -2948,7 +2962,7 @@ static cs_res_t type_result(const cs_ctx_t *c, int ent, bool exact) {
  * one lookup compares are ambiguous as well. `view`: the type the members
  * were looked up in (CS_NONE: none to speak of) -- a member a contract has
  * only through the implementation joined to it is never an exact binding. */
-static cs_res_t bind_members(const cs_ctx_t *c, const cs_mspans_t *sp, bool exact, int view) {
+static cs_res_t bind_members_c(const cs_ctx_t *c, const cs_mspans_t *sp, bool exact, int view) {
     const cs_index_t *ix = c->ix;
     if (sp->total > CS_MAX_OVERLOADS) {
         return res_ambiguous(CS_WHY_LIMIT);
@@ -3005,19 +3019,150 @@ static cs_res_t bind_members(const cs_ctx_t *c, const cs_mspans_t *sp, bool exac
 /* Bind the type's members of one name, group and signature. A member whose
  * implementation has no node is its stub's, where one assembly's stubs stand
  * for this declaration (stub_user): never an exact binding. */
-static cs_res_t bind_signature(const cs_ctx_t *c, int ent, const char *name, int group,
-                               const char *sig, bool exact) {
+static cs_res_t bind_signature_c(const cs_ctx_t *c, int ent, const char *name, int group,
+                                 const char *sig, bool exact) {
     cs_mspans_t sp = mref_spans(c->ix, ent, name, group, sig);
-    cs_res_t res = bind_members(c, &sp, exact, ent);
+    cs_res_t res = bind_members_c(c, &sp, exact, ent);
     int stubs = res_is(&res, CBM_DOCLINK_REASON_GRAPH_GAP) ? stub_user(c->ix, ent) : CS_NONE;
     if (stubs >= 0) {
         cs_mspans_t of_stubs = mref_spans(c->ix, stubs, name, group, sig);
-        cs_res_t stub = bind_members(c, &of_stubs, false, CS_NONE);
+        cs_res_t stub = bind_members_c(c, &of_stubs, false, CS_NONE);
         if (stub.st == CS_OK) {
             return stub;
         }
     }
     return res;
+}
+#endif
+
+typedef struct {
+    const cs_bind_t *binds;
+    int nbinds;
+    const cs_full_t *fulls;
+    int nfulls;
+    const int *units;
+    int nunits;
+    int full_units;
+    int full_units_prod;
+    int twin;
+    int stub;
+    bool shared_parts;
+    bool joined;
+} cs_declaration_defs_t;
+
+typedef struct {
+    const char *path;
+    int unit;
+    bool is_test;
+} cs_declaration_file_t;
+
+typedef struct {
+    cs_declaration_defs_t (*entity)(const cs_ctx_t *, int);
+    cs_declaration_file_t (*file)(const cs_ctx_t *, int);
+    const cbm_gbuf_node_t *(*type_node)(const cs_ctx_t *, int, int);
+    const cbm_gbuf_node_t *(*member_node)(const cs_ctx_t *, const cs_mref_t *);
+    cs_mspans_t (*member_spans)(const cs_ctx_t *, int, const char *, int, const char *);
+} cs_declaration_api_t;
+
+typedef struct {
+    int entity;
+    const char *name;
+    int group;
+    const char *signature;
+    bool exact;
+} cs_signature_target_t;
+
+static cs_declaration_defs_t target_definitions(const cs_ctx_t *c, int entity) {
+    const cs_entity_t *e = &c->ix->ents[entity];
+    return (cs_declaration_defs_t){
+        .binds = e->binds,
+        .nbinds = e->ndecls,
+        .fulls = e->fulls,
+        .nfulls = e->nfulls,
+        .units = e->units,
+        .nunits = e->nunits,
+        .full_units = e->full_units,
+        .full_units_prod = e->full_units_prod,
+        .twin = e->twin,
+        .stub = e->stub,
+        .shared_parts = e->shared_parts,
+        .joined = e->joined,
+    };
+}
+
+static cs_declaration_file_t target_file(const cs_ctx_t *c, int file) {
+    const cs_file_t *f = &c->ix->files[file];
+    return (cs_declaration_file_t){f->rel_path, f->unit, f->is_test};
+}
+
+static const cbm_gbuf_node_t *target_type_node(const cs_ctx_t *c, int file, int type) {
+    return c->ix->files[file].types[type].node;
+}
+
+static const cbm_gbuf_node_t *target_member_node(const cs_ctx_t *c, const cs_mref_t *ref) {
+    return mref_member(c->ix, ref)->node;
+}
+
+static cs_mspans_t target_member_spans(const cs_ctx_t *c, int entity, const char *name,
+                                      int group, const char *signature) {
+    return mref_spans(c->ix, entity, name, group, signature);
+}
+
+static const cs_declaration_api_t declaration_api = {
+    .entity = target_definitions,
+    .file = target_file,
+    .type_node = target_type_node,
+    .member_node = target_member_node,
+    .member_spans = target_member_spans,
+};
+
+_Static_assert(CS_CLS_TEST == 1 && CS_CLS_REF == 2 && CS_CLS_NO_NODE == 4 &&
+                   CS_WHY_SHARED == 1 && CS_WHY_FLAVOURS == 3 && CS_WHY_LIMIT == 5 &&
+                   CS_OK == 0 && CS_MAX_OVERLOADS == 256,
+               "C# declaration target ABI");
+
+extern void mori_cs_doclink_type_target(const cs_declaration_api_t *api, const cs_ctx_t *c,
+                                        int entity, bool exact, cs_res_t *out);
+extern void mori_cs_doclink_member_target(const cs_declaration_api_t *api, const cs_ctx_t *c,
+                                          const cs_mref_t *members, const cs_mspans_t *spans,
+                                          bool exact, int entity, cs_res_t *out);
+extern void mori_cs_doclink_signature_target(const cs_declaration_api_t *api, const cs_ctx_t *c,
+                                             const cs_mref_t *members,
+                                             const cs_signature_target_t *input, cs_res_t *out);
+
+static cs_res_t type_result(const cs_ctx_t *c, int entity, bool exact) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&cs_test_use_c_declaration_targets)) {
+        return type_result_c(c, entity, exact);
+    }
+#endif
+    cs_res_t out;
+    mori_cs_doclink_type_target(&declaration_api, c, entity, exact, &out);
+    return out;
+}
+
+static cs_res_t bind_members(const cs_ctx_t *c, const cs_mspans_t *spans, bool exact, int entity) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&cs_test_use_c_declaration_targets)) {
+        return bind_members_c(c, spans, exact, entity);
+    }
+#endif
+    cs_res_t out;
+    mori_cs_doclink_member_target(&declaration_api, c, c->ix->mrefs, spans, exact, entity, &out);
+    return out;
+}
+
+static cs_res_t bind_signature(const cs_ctx_t *c, int entity, const char *name, int group,
+                               const char *signature, bool exact) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&cs_test_use_c_declaration_targets)) {
+        return bind_signature_c(c, entity, name, group, signature, exact);
+    }
+#endif
+    const cs_signature_target_t input = {entity, name, group, signature, exact};
+    cs_res_t out;
+    mori_cs_doclink_signature_target(&declaration_api, c, c->ix->mrefs, &input, &out);
+    return out;
 }
 
 /* Which written segments name the declaring type and the member: a written

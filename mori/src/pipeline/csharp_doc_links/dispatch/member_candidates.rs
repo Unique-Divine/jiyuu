@@ -18,25 +18,25 @@ const EXACT: c_int = 2;
 const UNKNOWN: c_int = 1;
 
 #[repr(C)]
-struct MemberRef {
-    entity: c_int,
-    file: c_int,
+pub(super) struct MemberRef {
+    pub(super) entity: c_int,
+    pub(super) file: c_int,
     index: c_int,
     group: u8,
-    class: u8,
+    pub(super) class: u8,
 }
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct Spans {
+pub(super) struct Spans {
     low: [c_int; 2],
     high: [c_int; 2],
     count: c_int,
-    total: c_int,
+    pub(super) total: c_int,
 }
 
 impl Spans {
-    fn indices(self) -> impl Iterator<Item = usize> {
+    pub(super) fn indices(self) -> impl Iterator<Item = usize> {
         (0..self.count as usize)
             .flat_map(move |i| self.low[i] as usize..self.high[i] as usize)
     }
