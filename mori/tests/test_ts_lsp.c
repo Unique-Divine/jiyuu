@@ -2133,6 +2133,119 @@ static int check_parameter_properties(int cap) {
 TEST(tslsp_field_extraction_constructor) { return check_parameter_properties(3); }
 TEST(tslsp_field_extraction_capacity) { return check_parameter_properties(2); }
 
+static int check_shape_sweep(const char *source, int fixture) {
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_typescript()));
+    TSTree *tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)strlen(source));
+    ASSERT_NOT_NULL(tree);
+
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    const CBMType *number = cbm_type_builtin(&arena, "number");
+    const CBMType *string = cbm_type_builtin(&arena, "string");
+    long budgets[2];
+    for (int i = 0; i < 2; i++) {
+        CBMTypeRegistry reg;
+        cbm_registry_init(&reg, &arena);
+        CBMRegisteredType row = {.qualified_name = "test.main.Probe", .short_name = "Probe"};
+        cbm_registry_add_type(&reg, row);
+        cbm_registry_add_type(&reg, row);
+        TSLSPContext ctx;
+        ts_lsp_init(&ctx, &arena, source, (int)strlen(source), &reg, "test.main", false, false,
+                    false, NULL);
+        cbm_ts_lsp_test_set_type_budget(10000);
+        cbm_ts_lsp_test_sweep_shapes(&ctx, ts_tree_root_node(tree), &reg, i == 0);
+        budgets[i] = cbm_ts_lsp_test_budget_remaining();
+        const CBMRegisteredType *shape = &reg.types[0];
+        ASSERT_NULL(reg.types[1].alias_of);
+        ASSERT_NULL(reg.types[1].field_names);
+        ASSERT_NULL(reg.types[1].method_names);
+        if (fixture == 0) {
+            ASSERT_EQ(reg.type_count, 4);
+            ASSERT_EQ(reg.func_count, 0);
+            ASSERT_STR_EQ(shape->alias_of, "test.main.Box");
+            ASSERT_STR_EQ(reg.types[2].qualified_name, "test.main.Dotted");
+            ASSERT_STR_EQ(reg.types[2].alias_of, "lib.Box");
+            ASSERT_STR_EQ(reg.types[3].qualified_name, "test.main.Union");
+            ASSERT_NULL(reg.types[3].alias_of);
+        } else if (fixture == 1) {
+            ASSERT_EQ(reg.type_count, 2);
+            ASSERT_EQ(reg.func_count, 0);
+            ASSERT_NOT_NULL(shape->field_names);
+            ASSERT_NOT_NULL(shape->field_types);
+            ASSERT_STR_EQ(shape->field_names[0], "first");
+            ASSERT_STR_EQ(shape->field_names[1], "service");
+            ASSERT_STR_EQ(shape->field_names[2], "last");
+            ASSERT_NULL(shape->field_names[3]);
+            ASSERT(cbm_type_equal(shape->field_types[0], number));
+            ASSERT(cbm_type_equal(shape->field_types[1], string));
+            ASSERT(cbm_type_equal(shape->field_types[2], number));
+            ASSERT_NULL(shape->field_types[3]);
+        } else if (fixture == 2) {
+            ASSERT_EQ(reg.type_count, 2);
+            ASSERT_EQ(reg.func_count, 2);
+            ASSERT_NOT_NULL(shape->method_names);
+            ASSERT_NOT_NULL(shape->method_qns);
+            for (int j = 0; j < 2; j++) {
+                const CBMRegisteredFunc *method = &reg.funcs[j];
+                ASSERT_STR_EQ(shape->method_names[j], "read");
+                ASSERT_STR_EQ(shape->method_qns[j], "test.main.Probe.read");
+                ASSERT_STR_EQ(method->qualified_name, shape->method_qns[j]);
+                ASSERT_STR_EQ(method->receiver_type, "test.main.Probe");
+                ASSERT_EQ(method->min_params, j);
+                ASSERT_NOT_NULL(method->signature);
+                ASSERT_EQ(method->signature->kind, CBM_TYPE_FUNC);
+                ASSERT(cbm_type_equal(method->signature->data.func.param_types[0],
+                                      j == 0 ? number : string));
+                ASSERT(cbm_type_equal(method->signature->data.func.return_types[0],
+                                      j == 0 ? string : number));
+            }
+            ASSERT_NULL(shape->method_names[2]);
+            ASSERT_NULL(shape->method_qns[2]);
+        } else {
+            ASSERT_EQ(reg.type_count, 2);
+            ASSERT_EQ(reg.func_count, 0);
+            ASSERT_NOT_NULL(shape->field_names);
+            ASSERT_STR_EQ(shape->field_names[0], "p0");
+            ASSERT_STR_EQ(shape->field_names[62], "p62");
+            ASSERT_NULL(shape->field_names[63]);
+        }
+    }
+    ASSERT_EQ(budgets[0], budgets[1]);
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+    ts_parser_delete(parser);
+    PASS();
+}
+
+TEST(tslsp_shape_sweep_aliases) {
+    return check_shape_sweep("export type Probe = Box; type Dotted = lib.Box;"
+                             "type Union = Box | Other;", 0);
+}
+
+TEST(tslsp_shape_sweep_class) {
+    return check_shape_sweep("export class Probe { first: number; "
+                             "constructor(private service: string) {} last: number; }", 1);
+}
+
+TEST(tslsp_shape_sweep_overloads) {
+    return check_shape_sweep("interface Probe { read(x?: number): string; "
+                             "read(x: string): number; }", 2);
+}
+
+TEST(tslsp_shape_sweep_field_limit) {
+    char source[2048] = "interface Probe {";
+    size_t offset = strlen(source);
+    for (int i = 0; i < 64; i++) {
+        int written = snprintf(source + offset, sizeof(source) - offset, "p%d: number;", i);
+        ASSERT(written > 0 && (size_t)written < sizeof(source) - offset);
+        offset += (size_t)written;
+    }
+    snprintf(source + offset, sizeof(source) - offset, "late(): void; }");
+    return check_shape_sweep(source, 3);
+}
+
 static int check_interface_signature(const char *source, const char *const *params,
                                      const char *return_type, int minimum) {
     TSParser *parser = ts_parser_new();
@@ -7837,6 +7950,10 @@ SUITE(ts_lsp) {
     RUN_TEST(tslsp_field_extraction_other_initializer);
     RUN_TEST(tslsp_field_extraction_constructor);
     RUN_TEST(tslsp_field_extraction_capacity);
+    RUN_TEST(tslsp_shape_sweep_aliases);
+    RUN_TEST(tslsp_shape_sweep_class);
+    RUN_TEST(tslsp_shape_sweep_overloads);
+    RUN_TEST(tslsp_shape_sweep_field_limit);
     RUN_TEST(tslsp_walk_pending_count_rejects_overflow);
     RUN_TEST(tslsp_signature_walk_lookup_scales_linearly);
     RUN_TEST(tslsp_stress_declarations_past_stack_cap);
