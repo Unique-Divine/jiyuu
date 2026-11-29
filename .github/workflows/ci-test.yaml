@@ -520,6 +520,7 @@ jobs:
         store_graph_digest pipeline_frozen httpd ts_lsp c_lsp diagrams enrichment
         edge_structural importance
         configlink config_passes
+        git_passes
     steps:
       - name: Unaffected project
         if: needs.changes.outputs.mori != 'true'
