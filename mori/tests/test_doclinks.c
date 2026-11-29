@@ -1856,6 +1856,68 @@ TEST(doclinks_cs_scope_candidates) {
     PASS();
 }
 
+TEST(doclinks_cs_local_memo_parity) {
+    char tmp[] = "/tmp/cbm_dlcs_local_memo_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    th_write_file(TH_PATH(tmp, "App.csproj"),
+                  "<Project Sdk=\"Microsoft.NET.Sdk\">\n</Project>\n");
+    th_write_file(TH_PATH(tmp, "Empty.cs"), "");
+    th_write_file(TH_PATH(tmp, "Outer.cs"),
+                  "namespace Outer {\n"
+                  "    public class Choice { }\n"
+                  "    public static class Tools { public static int Value; }\n"
+                  "}\n");
+    th_write_file(TH_PATH(tmp, "Inner.cs"),
+                  "namespace Inner { public class Choice { } }\n");
+    th_write_file(TH_PATH(tmp, "Imports.cs"), "global using static Outer.Tools;\n");
+    th_write_file(TH_PATH(tmp, "Docs.cs"),
+                  "using Outer;\n"
+                  "/// <see cref=\"Choice\"/> <see cref=\"Value\"/> <see cref=\"Unknown\"/>\n"
+                  "public class First { }\n"
+                  "/// <see cref=\"Choice\"/> <see cref=\"Value\"/> <see cref=\"Unknown\"/>\n"
+                  "public class Second { }\n"
+                  "namespace Feature {\n"
+                  "    using Inner;\n"
+                  "    /// <see cref=\"Choice\"/> <see cref=\"Value\"/>\n"
+                  "    public class Third { }\n"
+                  "    /// <see cref=\"Choice\"/> <see cref=\"Value\"/>\n"
+                  "    public class Fourth { }\n"
+                  "}\n");
+
+    char rust_db[512];
+    char c_db[512];
+    snprintf(rust_db, sizeof(rust_db), "%s/rust.db", tmp);
+    snprintf(c_db, sizeof(c_db), "%s/c.db", tmp);
+    ASSERT_EQ(dm_index(tmp, rust_db, NULL), 0);
+    cbm_doclink_cs_test_use_c_local_memo(true);
+    int rc = dm_index(tmp, c_db, NULL);
+    cbm_doclink_cs_test_use_c_local_memo(false);
+    ASSERT_EQ(rc, 0);
+    char *rust = dm_doclink_state(rust_db);
+    char *c = dm_doclink_state(c_db);
+    ASSERT_NOT_NULL(rust);
+    ASSERT_NOT_NULL(c);
+    ASSERT_STR_EQ(rust, c);
+    free(rust);
+    free(c);
+
+    char props[256];
+    int n;
+    const char *classes[] = {"Docs.First", "Docs.Second", "Docs.Third", "Docs.Fourth"};
+    for (size_t i = 0; i < sizeof(classes) / sizeof(classes[0]); i++) {
+        const char *choice = i < 2 ? "Outer.Choice" : "Inner.Choice";
+        dm_edge(rust_db, classes[i], choice, props, sizeof(props), &n);
+        ASSERT_EQ(n, 1);
+        dm_edge(rust_db, classes[i], "Outer.Tools.Value", props, sizeof(props), &n);
+        ASSERT_EQ(n, 1);
+    }
+    const char *missing = "SELECT COUNT(*) FROM doc_link_unresolved WHERE raw = 'Unknown' "
+                          "AND reason = 'missing'";
+    ASSERT_EQ(dm_count(rust_db, missing), 2);
+    th_cleanup(tmp);
+    PASS();
+}
+
 /* ── Suite ───────────────────────────────────────────────────────── */
 
 SUITE(doclinks) {
@@ -1909,4 +1971,5 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_cs_scope_transaction);
     RUN_TEST(doclinks_cs_outcomes);
     RUN_TEST(doclinks_cs_scope_candidates);
+    RUN_TEST(doclinks_cs_local_memo_parity);
 }
