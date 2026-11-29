@@ -30,12 +30,12 @@ pub(in crate::csharp_doc_links) struct MemberRef {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy)]
-pub(super) struct Spans {
-    low: [c_int; 2],
-    high: [c_int; 2],
-    count: c_int,
-    pub(super) total: c_int,
+#[derive(Clone, Copy, Default)]
+pub(in crate::csharp_doc_links) struct Spans {
+    pub(in crate::csharp_doc_links) low: [c_int; 2],
+    pub(in crate::csharp_doc_links) high: [c_int; 2],
+    pub(in crate::csharp_doc_links) count: c_int,
+    pub(in crate::csharp_doc_links) total: c_int,
 }
 
 impl Spans {

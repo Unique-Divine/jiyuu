@@ -1214,6 +1214,13 @@ extern bool mori_cs_doclink_bind_nodes(const cbm_gbuf_t *graph, const char *modu
 
 /* ── Members by entity and name ──────────────────────────────────── */
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+static atomic_bool cs_test_use_c_member_views;
+
+void cbm_doclink_cs_test_use_c_member_views(bool on) {
+    atomic_store(&cs_test_use_c_member_views, on);
+}
+
 /* The key of the operators and indexers named `name` that `ent` declares:
  * those outside test code (`prod`), or all of them. false when it does not
  * fit (cannot be for a declared one: parse_member bounds the name). */
@@ -1223,7 +1230,7 @@ static bool special_key(char *key, size_t cap, bool prod, int ent, const char *n
 }
 
 /* Note an operator or indexer of `ent`. false when memory ran out. */
-static bool special_mark(cs_index_t *ix, int ent, const char *name, unsigned char cls) {
+static bool special_mark_c(cs_index_t *ix, int ent, const char *name, unsigned char cls) {
     char key[CS_NAME_BUF + CBM_SZ_64];
     if (!special_key(key, sizeof(key), false, ent, name)) {
         return true;
@@ -1233,6 +1240,20 @@ static bool special_mark(cs_index_t *ix, int ent, const char *name, unsigned cha
     }
     key[0] = 'P';
     return (cls & CS_CLS_TEST) != 0 || ht_mark(ix, ix->specials, key);
+}
+#endif
+
+extern bool mori_cs_doclink_mark_special(cs_index_t *ix, CBMHashTable *table,
+                                        bool (*mark)(cs_index_t *, CBMHashTable *, const char *),
+                                        int ent, const char *name, unsigned char cls);
+
+static bool special_mark(cs_index_t *ix, int ent, const char *name, unsigned char cls) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&cs_test_use_c_member_views)) {
+        return special_mark_c(ix, ent, name, cls);
+    }
+#endif
+    return mori_cs_doclink_mark_special(ix, ix->specials, ht_mark, ent, name, cls);
 }
 
 static const cs_member_t *mref_member(const cs_index_t *ix, const cs_mref_t *r) {
@@ -1325,6 +1346,7 @@ static bool build_extras(cs_index_t *ix) {
     return true;
 }
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 static int mref_range(const cs_index_t *ix, int ent, const char *name, int group, const char *sig,
                       int *hi) {
     const cs_member_builder_t builder = member_builder((cs_index_t *)ix);
@@ -1335,6 +1357,7 @@ static int mref_range(const cs_index_t *ix, int ent, const char *name, int group
 static int extra_range(const cs_index_t *ix, int twin, const char *name, int arity, int *hi) {
     return mori_cs_doclink_extra_range(ix->extras, ix->nextras, twin, name, arity, hi);
 }
+#endif
 
 /* ── Import candidate indexes ───────────────────────────────────── */
 
@@ -1470,6 +1493,7 @@ static cs_res_t res_ambiguous(cs_why_t why) {
     return (cs_res_t){.st = CS_UNRES, .reason = CBM_DOCLINK_REASON_AMBIGUOUS, .why = why};
 }
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 /* An entity and the shared trees' declaration that belongs to it: what a
  * reference sees of one type is in at most these two. */
 typedef struct {
@@ -1481,6 +1505,7 @@ static cs_view_t view_of(const cs_index_t *ix, int ent) {
     int twin = ix->ents[ent].twin;
     return (cs_view_t){.ent = {ent, twin}, .n = twin >= 0 ? PAIR_LEN : SKIP_ONE};
 }
+#endif
 
 /* ── Visibility and candidates ───────────────────────────────────── */
 
@@ -1578,9 +1603,10 @@ typedef struct {
     int total;
 } cs_mspans_t;
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 /* The members of `ent` named `name`; with `group` >= 0 only those of that
  * group with exactly the signature `sig`. */
-static cs_mspans_t mref_spans(const cs_index_t *ix, int ent, const char *name, int group,
+static cs_mspans_t mref_spans_c(const cs_index_t *ix, int ent, const char *name, int group,
                               const char *sig) {
     cs_mspans_t sp = {0};
     cs_view_t v = view_of(ix, ent);
@@ -1596,6 +1622,33 @@ static cs_mspans_t mref_spans(const cs_index_t *ix, int ent, const char *name, i
     }
     return sp;
 }
+#endif
+
+typedef struct {
+    const cs_member_builder_t *builder;
+    const cs_entity_t *entities;
+    int entity_count;
+    const cs_mref_t *members;
+    int member_count;
+} cs_member_view_t;
+
+extern void mori_cs_doclink_member_spans(const cs_member_view_t *index,
+                                         const cs_member_query_t *query, cs_mspans_t *out);
+
+static cs_mspans_t mref_spans(const cs_index_t *ix, int ent, const char *name, int group,
+                              const char *sig) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&cs_test_use_c_member_views)) {
+        return mref_spans_c(ix, ent, name, group, sig);
+    }
+#endif
+    const cs_member_builder_t builder = member_builder((cs_index_t *)ix);
+    const cs_member_view_t index = {&builder, ix->ents, ix->nents, ix->mrefs, ix->nmrefs};
+    const cs_member_query_t query = {ent, name, group, sig};
+    cs_mspans_t spans;
+    mori_cs_doclink_member_spans(&index, &query, &spans);
+    return spans;
+}
 
 /* The members `ent` declares under the query's name. A type's own name names
  * its constructors, which no lookup by name finds. */
@@ -1609,11 +1662,12 @@ static cs_mspans_t member_spans(const cs_ctx_t *c, int ent, const cs_query_t *q)
 /* True when the member takes part in a lookup of this query: methods of any
  * arity for a name without type arguments, of that arity with them; every
  * other member only without them. */
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 /* True when `ent` -- or the shared trees' declaration that belongs to it --
  * declares an operator or an indexer by this name (its token, or `this`)
  * that the context may see: asked of what was noted when the members were
  * listed (special_mark), whatever the number of such members. */
-static bool special_declared(const cs_ctx_t *c, int ent, const char *name) {
+static bool special_declared_c(const cs_ctx_t *c, int ent, const char *name) {
     const cs_index_t *ix = c->ix;
     cs_view_t v = view_of(ix, ent);
     char key[CS_NAME_BUF + CBM_SZ_64];
@@ -1625,6 +1679,29 @@ static bool special_declared(const cs_ctx_t *c, int ent, const char *name) {
         }
     }
     return false;
+}
+#endif
+
+typedef struct {
+    const cs_entity_t *entities;
+    int count;
+    const CBMHashTable *specials;
+} cs_special_index_t;
+
+extern bool mori_cs_doclink_declares_special(const cs_special_index_t *index, const cs_ctx_t *c,
+                                             int ent, const char *name, uint64_t *visits);
+
+static bool special_declared(const cs_ctx_t *c, int ent, const char *name) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&cs_test_use_c_member_views)) {
+        return special_declared_c(c, ent, name);
+    }
+#endif
+    const cs_special_index_t index = {c->ix->ents, c->ix->nents, c->ix->specials};
+    uint64_t visits;
+    bool found = mori_cs_doclink_declares_special(&index, c, ent, name, &visits);
+    cs_work(visits);
+    return found;
 }
 
 /* ── Reference syntax ────────────────────────────────────────────── */
@@ -1906,6 +1983,7 @@ static cs_mb_t members_result(const cs_ctx_t *c, int ent, const cs_query_t *q, c
     return decision.state;
 }
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 /* True when a part of the type `ent` that this reference does not see
  * declares `name`. `ent` is a shared trees' declaration that assemblies have
  * as a part of their type, seen here without one of them: the reference
@@ -1918,7 +1996,7 @@ static cs_mb_t members_result(const cs_ctx_t *c, int ent, const cs_query_t *q, c
  * what their parts add is looked up by the name (build_extras). *why: when
  * more assemblies declare a nested type of the name than one lookup compares
  * (and none of those compared is in view), that is said. */
-static bool unseen_part_declares(const cs_ctx_t *c, int ent, const char *name, int arity,
+static bool unseen_part_declares_c(const cs_ctx_t *c, int ent, const char *name, int arity,
                                  bool types_only, cs_why_t *why) {
     const cs_index_t *ix = c->ix;
     int hi = 0;
@@ -1938,6 +2016,50 @@ static bool unseen_part_declares(const cs_ctx_t *c, int ent, const char *name, i
     }
     lo = extra_range(ix, ent, name, CS_NONE, &hi);
     return lo < hi && (ix->extras[lo].prod || !c->prod);
+}
+#endif
+
+typedef struct {
+    const cs_entity_t *entities;
+    int count;
+    const cs_extra_t *extras;
+    int extra_count;
+} cs_part_index_t;
+
+typedef struct {
+    int ent;
+    const char *name;
+    int arity;
+    bool types_only;
+} cs_part_query_t;
+
+typedef struct {
+    int why;
+    uint64_t visits;
+} cs_part_result_t;
+
+_Static_assert(CS_MAX_FOREIGN == 64 && CS_WHY_PARTS == 4 && CS_WHY_LIMIT == 5,
+               "C# extra member view ABI");
+
+extern cs_part_result_t mori_cs_doclink_unseen_part(const cs_part_index_t *index, const cs_ctx_t *c,
+                                                    const cs_part_query_t *query);
+
+static bool unseen_part_declares(const cs_ctx_t *c, int ent, const char *name, int arity,
+                                 bool types_only, cs_why_t *why) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&cs_test_use_c_member_views)) {
+        return unseen_part_declares_c(c, ent, name, arity, types_only, why);
+    }
+#endif
+    const cs_index_t *ix = c->ix;
+    const cs_part_index_t index = {ix->ents, ix->nents, ix->extras, ix->nextras};
+    const cs_part_query_t query = {ent, name, arity, types_only};
+    cs_part_result_t result = mori_cs_doclink_unseen_part(&index, c, &query);
+    cs_work(result.visits);
+    if (result.why == CS_WHY_LIMIT) {
+        *why = CS_WHY_LIMIT;
+    }
+    return result.why >= 0;
 }
 
 /* True when `ent` declares an instance constructor without parameters. */

@@ -1,5 +1,7 @@
 //! Build the ordered C# declaration, member, and shared-part tables.
 
+mod views;
+
 use super::super::dispatch::declarations::Bind;
 use super::super::dispatch::member_candidates::MemberRef;
 use super::super::scope::{Member, Type};
