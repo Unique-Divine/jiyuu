@@ -5271,6 +5271,85 @@ TEST(dbt_plain_sql_untouched) {
     PASS();
 }
 
+TEST(dbt_ordered_relations) {
+    char long_literal[CBM_SZ_512 + 2], long_source[CBM_SZ_512 + CBM_SZ_64];
+    long_literal[0] = '\'';
+    memset(long_literal + 1, 'x', sizeof(long_literal) - 3);
+    long_literal[sizeof(long_literal) - 2] = '\'';
+    long_literal[sizeof(long_literal) - 1] = '\0';
+    snprintf(long_source, sizeof(long_source), "SELECT * FROM {{ ref(%s) }}", long_literal);
+    const struct {
+        const char *file;
+        const char *source;
+        const char *model;
+        const char *literals[4];
+    } cases[] = {
+        {"models/marts/orders.sql",
+         "SELECT * FROM {{ ref('base') }}\nJOIN {{ source(\"raw\", \"orders\") }} o ON true\n"
+         "UNION ALL SELECT * FROM {{ ref('package', 'base') }}\n",
+         "orders", {"'base'", "\"orders\"", "'base'"}},
+        {"models\\marts\\stg.users.sql", "SELECT * FROM {{ ref('users') }}",
+         "stg.users", {"'users'"}},
+        {"models/long.sql", long_source, "long", {long_literal}},
+        {"schema.sql", "CREATE VIEW active_users AS SELECT * FROM users;", NULL, {NULL}},
+        {"airflow.sql", "SELECT '{{ ds }}'", NULL, {NULL}},
+        {"no_target.sql", "SELECT {{ ref() }}, {{ source(table) }}, {{ ref('') }}", NULL, {NULL}},
+        {"models/.sql", "SELECT * FROM {{ ref('users') }}", NULL, {NULL}},
+        {"models/empty.sql", "", NULL, {NULL}},
+    };
+    size_t models = 0, relations = 0;
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        CBMFileResult *r = extract(cases[c].source, CBM_LANG_SQL, "t", cases[c].file);
+        ASSERT_NOT_NULL(r);
+        const CBMDefinition *model = NULL;
+        for (int i = 0; i < r->defs.count; i++) {
+            if (strcmp(r->defs.items[i].label, "Model") == 0) {
+                ASSERT_NULL(model);
+                model = &r->defs.items[i];
+            }
+        }
+        if (!cases[c].model) {
+            ASSERT_NULL(model);
+            cbm_free_result(r);
+            continue;
+        }
+        ASSERT_NOT_NULL(model);
+        ASSERT_STR_EQ(model->name, cases[c].model);
+        ASSERT_STR_EQ(model->qualified_name,
+                      cbm_fqn_compute(&r->arena, "t", cases[c].file, cases[c].model));
+        ASSERT_STR_EQ(model->file_path, cases[c].file);
+        ASSERT_EQ(model->start_line, 1);
+        ASSERT(model->is_exported);
+        const char *next = cases[c].source;
+        size_t found = 0;
+        for (int i = 0; i < r->usages.count; i++) {
+            const CBMUsage *usage = &r->usages.items[i];
+            if (!usage->enclosing_func_qn || strcmp(usage->enclosing_func_qn, model->qualified_name) != 0) {
+                continue;
+            }
+            ASSERT_LT(found, sizeof(cases[c].literals) / sizeof(cases[c].literals[0]) - 1);
+            const char *literal = cases[c].literals[found++];
+            ASSERT_NOT_NULL(literal);
+            const char *start = strstr(next, literal);
+            ASSERT_NOT_NULL(start);
+            const char *end = strchr(start + 1, *start);
+            ASSERT_NOT_NULL(end);
+            ASSERT_EQ(usage->site_start_byte, (uint32_t)(start - cases[c].source));
+            ASSERT_EQ(usage->site_end_byte, (uint32_t)(end + 1 - cases[c].source));
+            ASSERT_EQ(strlen(usage->ref_name), (size_t)(end - start - 1));
+            ASSERT_EQ(strncmp(usage->ref_name, start + 1, strlen(usage->ref_name)), 0);
+            next = end + 1;
+        }
+        ASSERT_NULL(cases[c].literals[found]);
+        models++;
+        relations += found;
+        cbm_free_result(r);
+    }
+    printf("    dbt checked %zu fixtures, %zu models, and %zu ordered relations\n",
+           sizeof(cases) / sizeof(cases[0]), models, relations);
+    PASS();
+}
+
 /* --- Meson project --- */
 TEST(meson_project) {
     CBMFileResult *r = extract(
@@ -16952,6 +17031,7 @@ SUITE(extraction) {
     RUN_TEST(dbt_source_and_two_arg_ref);
     RUN_TEST(dbt_ignores_non_dbt_jinja);
     RUN_TEST(dbt_plain_sql_untouched);
+    RUN_TEST(dbt_ordered_relations);
     RUN_TEST(meson_project);
     RUN_TEST(css_rules);
     RUN_TEST(scss_rules);

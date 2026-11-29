@@ -21,6 +21,9 @@ mod architecture_projection;
 #[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/closure_plan.rs"]
 mod closure_plan;
+#[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/compile_commands.rs"]
+mod compile_commands;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/complexity/mod.rs"]
 mod complexity;
@@ -75,6 +78,12 @@ mod extraction_schedule;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "foundation/ffi_output.rs"]
 mod ffi_output;
+#[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/git_diff.rs"]
+mod git_diff;
+#[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/git_history.rs"]
+mod git_history;
 #[cfg(feature = "native-engine-abi")]
 #[path = "graph_buffer/graph_buffer_merge.rs"]
 mod graph_buffer_merge;
@@ -306,6 +315,10 @@ pub use staged_graph::native::register as mori_register_staged_graph_writer;
 mod index_manifest;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/dbt.rs"]
+mod dbt;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/graphql_extract.rs"]
 mod graphql_extract;
 
@@ -386,6 +399,50 @@ mod php_resolver;
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/php_type_node.rs"]
 mod php_type_node;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_declarations.rs"]
+mod php_declarations;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_doc_type.rs"]
+mod php_doc_type;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_doc_comments.rs"]
+mod php_doc_comments;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_names.rs"]
+mod php_names;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_signature.rs"]
+mod php_signature;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_import_bindings.rs"]
+mod php_import_bindings;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_file_walk.rs"]
+mod php_file_walk;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_scopes.rs"]
+mod php_scopes;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_calls.rs"]
+mod php_calls;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_callable_sites.rs"]
+mod php_callable_sites;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_body_walk.rs"]
+mod php_body_walk;
 
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "../internal/cbm/lsp/ruby_lookup.rs"]
