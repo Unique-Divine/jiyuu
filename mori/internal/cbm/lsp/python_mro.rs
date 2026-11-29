@@ -312,6 +312,202 @@ unsafe extern "C" fn mori_py_lookup_super(
     registry.lookup_super(name, member)
 }
 
+#[cfg(feature = "native-engine-abi")]
+mod cache {
+    use super::{MAX_ORDER, NO_ORDER, NOT_CACHED, Name, Order, same_name};
+    use crate::{
+        ffi_output,
+        native_type_registry::{Arena, cbm_arena_alloc},
+        node_helpers::cbm_arena_strndup,
+    };
+    use std::{
+        ffi::{CStr, c_int},
+        ptr, slice,
+    };
+
+    const INITIAL_CAPACITY: c_int = 64;
+    const MAX_CAPACITY: c_int = 1 << 20;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Entry {
+        name: Name,
+        hash: u32,
+        len: c_int,
+        order: *const Name,
+    }
+
+    #[repr(C)]
+    struct Cache {
+        entries: *mut Entry,
+        count: c_int,
+        capacity: c_int,
+    }
+
+    fn hash(name: &CStr) -> u32 {
+        name.to_bytes().iter().fold(2_166_136_261, |hash, &byte| {
+            (hash ^ u32::from(byte)).wrapping_mul(16_777_619)
+        })
+    }
+
+    fn insertion_slot(entries: &[Entry], hash: u32) -> usize {
+        let mask = entries.len() - 1;
+        let mut index = hash as usize & mask;
+        while !entries[index].name.is_null() {
+            index = (index + 1) & mask;
+        }
+        index
+    }
+
+    impl Cache {
+        unsafe fn entries(&self) -> &[Entry] {
+            if self.capacity == 0 {
+                return &[];
+            }
+            // SAFETY: Cache storage is initialized when its capacity becomes nonzero.
+            unsafe {
+                slice::from_raw_parts(self.entries, self.capacity as usize)
+            }
+        }
+
+        unsafe fn grow(&mut self, arena: *mut Arena) -> bool {
+            if self.capacity >= MAX_CAPACITY {
+                return false;
+            }
+            let capacity = (self.capacity * 2).max(INITIAL_CAPACITY);
+            // SAFETY: Both tables are in the live file arena and do not overlap.
+            unsafe {
+                let entries: *mut Entry = cbm_arena_alloc(
+                    arena,
+                    capacity as usize * std::mem::size_of::<Entry>(),
+                )
+                .cast();
+                if entries.is_null() {
+                    return false;
+                }
+                entries.write_bytes(0, capacity as usize);
+                let grown =
+                    slice::from_raw_parts_mut(entries, capacity as usize);
+                for &entry in self.entries() {
+                    if !entry.name.is_null() {
+                        let index = insertion_slot(grown, entry.hash);
+                        grown[index] = entry;
+                    }
+                }
+                self.entries = entries;
+                self.capacity = capacity;
+            }
+            true
+        }
+    }
+
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn mori_py_mro_cache_lookup(
+        cache: &Cache,
+        name: Name,
+    ) -> Order {
+        const MISS: Order = Order {
+            names: ptr::null(),
+            len: NOT_CACHED,
+        };
+        // SAFETY: C keeps the initialized cache and its key strings live for the file.
+        unsafe {
+            let entries = cache.entries();
+            if entries.is_empty() {
+                return MISS;
+            }
+            let hash = hash(CStr::from_ptr(name));
+            let mask = entries.len() - 1;
+            let mut index = hash as usize & mask;
+            for _ in 0..entries.len() {
+                let entry = &entries[index];
+                if entry.name.is_null() {
+                    break;
+                }
+                if entry.hash == hash && same_name(entry.name, name) {
+                    return Order {
+                        names: entry.order,
+                        len: entry.len,
+                    };
+                }
+                index = (index + 1) & mask;
+            }
+            MISS
+        }
+    }
+
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn mori_py_mro_cache_keep(
+        cache: &mut Cache,
+        arena: *mut Arena,
+        name: Name,
+        order: Order,
+    ) {
+        // SAFETY: C lends exclusive access to the initialized cache and a live arena.
+        unsafe {
+            if (cache.count + 1) * 4 > cache.capacity * 3 && !cache.grow(arena) {
+                return;
+            }
+            let string = CStr::from_ptr(name);
+            let stored =
+                cbm_arena_strndup(arena.cast(), name, string.to_bytes().len());
+            if stored.is_null() {
+                return;
+            }
+            let hash = hash(string);
+            let index = insertion_slot(cache.entries(), hash);
+            cache.entries.add(index).write(Entry {
+                name: stored,
+                hash,
+                len: order.len,
+                order: order.names,
+            });
+            cache.count += 1;
+            ffi_output::written(cache, 1);
+        }
+    }
+
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn mori_py_mro_copy_order(
+        arena: *mut Arena,
+        order: Order,
+    ) -> Order {
+        if !(1..=MAX_ORDER as c_int).contains(&order.len) {
+            return NO_ORDER;
+        }
+        // SAFETY: The initialized input order lends len names and C supplies a live arena.
+        unsafe {
+            let count = order.len as usize;
+            let copy: *mut Name =
+                cbm_arena_alloc(arena, count * std::mem::size_of::<Name>())
+                    .cast();
+            if copy.is_null() {
+                return NO_ORDER;
+            }
+            ptr::copy_nonoverlapping(order.names, copy, count);
+            // The root spelling can be temporary. Base names belong to the registry.
+            let root = copy.read();
+            if root.is_null() {
+                return NO_ORDER;
+            }
+            let root = cbm_arena_strndup(
+                arena.cast(),
+                root,
+                CStr::from_ptr(root).to_bytes().len(),
+            );
+            if root.is_null() {
+                return NO_ORDER;
+            }
+            copy.write(root);
+            ffi_output::written(copy, count);
+            Order {
+                names: copy,
+                len: order.len,
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
