@@ -1,19 +1,126 @@
 //! Collect the Rust resolver's ordered use aliases and glob imports.
 
 use std::ffi::{CString, c_char, c_int, c_void};
-use std::slice;
+use std::{ptr, slice};
 
 use crate::ffi_output;
 use crate::native_tree::{BorrowedNode, RawNode};
+use crate::native_type_registry::{Arena, cbm_arena_alloc, cbm_arena_strdup};
 use crate::rust_path::{cbm_rust_path_normalize, leaf};
 
+type Names = *mut *const c_char;
+
+#[repr(C)]
+struct ImportTable {
+    arena: *mut Arena,
+    local_names: *mut Names,
+    module_paths: *mut Names,
+    use_count: *mut c_int,
+    glob_modules: *mut Names,
+    glob_count: *mut c_int,
+}
+
 unsafe extern "C" {
-    fn rust_lsp_add_use(
-        ctx: *mut c_void,
-        local: *const c_char,
-        path: *const c_char,
-    );
-    fn rust_lsp_add_glob(ctx: *mut c_void, module: *const c_char);
+    fn cbm_rust_import_table(ctx: *mut c_void) -> ImportTable;
+}
+
+/// # Safety
+/// The existing list is either null or contains its initialized rows.
+unsafe fn grow_names(
+    arena: *mut Arena,
+    names: Names,
+    count: usize,
+    step: usize,
+) -> Names {
+    let Some(bytes) = count
+        .checked_add(step + 1)
+        .and_then(|n| n.checked_mul(size_of::<*const c_char>()))
+    else {
+        return ptr::null_mut();
+    };
+    // SAFETY: The caller lends the table's live arena for a new list.
+    let grown = unsafe { cbm_arena_alloc(arena, bytes) }.cast::<*const c_char>();
+    if !grown.is_null() && !names.is_null() && count != 0 {
+        // SAFETY: Both arrays hold at least count slots and never overlap.
+        unsafe {
+            ptr::copy_nonoverlapping(names, grown, count);
+            ffi_output::written(grown, count);
+        }
+    }
+    grown
+}
+
+/// # Safety
+/// A non-null context is live and extends its table exclusively. Non-null
+/// names are NUL-terminated and stay live through the call.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_lsp_add_use(
+    ctx: *mut c_void,
+    local: *const c_char,
+    path: *const c_char,
+) {
+    if ctx.is_null() || local.is_null() || path.is_null() {
+        return;
+    }
+    // SAFETY: The native context lends its initialized import table fields.
+    unsafe {
+        let table = cbm_rust_import_table(ctx);
+        let count = *table.use_count;
+        let Some(next) = count.checked_add(1) else {
+            return;
+        };
+        let index = count as usize;
+        if index.is_multiple_of(32) {
+            let names = grow_names(table.arena, *table.local_names, index, 32);
+            let paths = grow_names(table.arena, *table.module_paths, index, 32);
+            if names.is_null() || paths.is_null() {
+                return;
+            }
+            ffi_output::write(table.local_names, names);
+            ffi_output::write(table.module_paths, paths);
+        }
+        ffi_output::write(
+            (*table.local_names).add(index),
+            cbm_arena_strdup(table.arena, local),
+        );
+        ffi_output::write(
+            (*table.module_paths).add(index),
+            cbm_arena_strdup(table.arena, path),
+        );
+        ffi_output::write(table.use_count, next);
+    }
+}
+
+/// # Safety
+/// A non-null context is live and extends its table exclusively. A non-null
+/// module name is NUL-terminated and stays live through the call.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_lsp_add_glob(ctx: *mut c_void, module: *const c_char) {
+    if ctx.is_null() || module.is_null() {
+        return;
+    }
+    // SAFETY: The native context lends its initialized import table fields.
+    unsafe {
+        let table = cbm_rust_import_table(ctx);
+        let count = *table.glob_count;
+        let Some(next) = count.checked_add(1) else {
+            return;
+        };
+        let index = count as usize;
+        if index.is_multiple_of(16) {
+            let modules =
+                grow_names(table.arena, *table.glob_modules, index, 16);
+            if modules.is_null() {
+                return;
+            }
+            ffi_output::write(table.glob_modules, modules);
+        }
+        ffi_output::write(
+            (*table.glob_modules).add(index),
+            cbm_arena_strdup(table.arena, module),
+        );
+        ffi_output::write(table.glob_count, next);
+    }
 }
 
 fn skip_spaces(mut text: &[u8]) -> &[u8] {

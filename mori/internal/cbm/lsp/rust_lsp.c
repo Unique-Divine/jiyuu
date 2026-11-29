@@ -87,8 +87,28 @@ void rust_lsp_init(RustLSPContext *ctx, CBMArena *arena, const char *source, int
     ctx->debug = (dbg && dbg[0]);
 }
 
-/* Doubling-array push of a `(local, full-path)` use entry. */
-void rust_lsp_add_use(RustLSPContext *ctx, const char *local_name, const char *module_path) {
+typedef struct {
+    CBMArena *arena;
+    const char ***local_names;
+    const char ***module_paths;
+    int *use_count;
+    const char ***glob_modules;
+    int *glob_count;
+} RustImportTable;
+
+RustImportTable cbm_rust_import_table(RustLSPContext *ctx) {
+    return (RustImportTable){
+        .arena = ctx->arena,
+        .local_names = &ctx->use_local_names,
+        .module_paths = &ctx->use_module_paths,
+        .use_count = &ctx->use_count,
+        .glob_modules = &ctx->glob_module_qns,
+        .glob_count = &ctx->glob_count,
+    };
+}
+
+/* Append a (local, full-path) use entry. */
+void cbm_rust_add_use_c(RustLSPContext *ctx, const char *local_name, const char *module_path) {
     if (!ctx || !local_name || !module_path) {
         return;
     }
@@ -113,7 +133,7 @@ void rust_lsp_add_use(RustLSPContext *ctx, const char *local_name, const char *m
     ctx->use_count++;
 }
 
-void rust_lsp_add_glob(RustLSPContext *ctx, const char *module_qn) {
+void cbm_rust_add_glob_c(RustLSPContext *ctx, const char *module_qn) {
     if (!ctx || !module_qn) {
         return;
     }
