@@ -21,8 +21,8 @@ use crate::php_resolver::native::{
 use crate::php_type_node::cbm_php_parse_type_node;
 
 #[repr(C)]
-struct Template {
-    name: *const c_char,
+pub(crate) struct Template {
+    pub(crate) name: *const c_char,
     args: *const Type,
     present: bool,
 }
@@ -66,7 +66,7 @@ unsafe extern "C" {
         class: *const c_char,
         name: *const c_char,
     ) -> Type;
-    fn cbm_php_template_view(ty: Type) -> Template;
+    pub(crate) fn cbm_php_template_view(ty: Type) -> Template;
     fn cbm_php_eval_substitute(
         ctx: *mut PhpContext,
         class: *const c_char,

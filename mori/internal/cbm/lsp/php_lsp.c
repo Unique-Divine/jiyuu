@@ -823,8 +823,58 @@ static const CBMType *php_substitute_template(CBMArena *arena, const CBMType *t,
     return t;
 }
 
-static void apply_phpdoc_class_tags(PHPLSPContext *ctx, CBMTypeRegistry *reg, const char *class_qn,
-                                    const char *docstring, php_class_fields_t *out_fields) {
+extern void cbm_php_apply_class_doc(PHPLSPContext *ctx, CBMTypeRegistry *reg, const char *class_qn,
+                                    const char *doc, php_class_fields_t *fields);
+void cbm_php_add_phpstan_alias(PHPLSPContext *ctx, const char *name, const CBMType *type);
+CBMRegisteredType *cbm_php_own_type(CBMTypeRegistry *reg, const char *class_qn);
+const char *const *cbm_php_ast_parents(const CBMRegisteredType *row);
+void cbm_php_set_ast_parents(CBMRegisteredType *row, const char **parents);
+void cbm_php_set_doc_templates(CBMRegisteredType *row, const char **templates);
+void cbm_php_add_doc_method(CBMTypeRegistry *reg, CBMArena *arena, const char *class_qn,
+                             const char *name, const CBMType *ret);
+
+void cbm_php_add_phpstan_alias(PHPLSPContext *ctx, const char *name, const CBMType *type) {
+    php_add_phpstan_alias(ctx, name, type);
+}
+
+CBMRegisteredType *cbm_php_own_type(CBMTypeRegistry *reg, const char *class_qn) {
+    for (int i = 0; i < reg->type_count; i++) {
+        if (strcmp(reg->types[i].qualified_name, class_qn) == 0)
+            return &reg->types[i];
+    }
+    return NULL;
+}
+
+const char *const *cbm_php_ast_parents(const CBMRegisteredType *row) {
+    return row->embedded_types;
+}
+
+void cbm_php_set_ast_parents(CBMRegisteredType *row, const char **parents) {
+    row->embedded_types = parents;
+}
+
+void cbm_php_set_doc_templates(CBMRegisteredType *row, const char **templates) {
+    row->type_param_names = templates;
+}
+
+void cbm_php_add_doc_method(CBMTypeRegistry *reg, CBMArena *arena, const char *class_qn,
+                             const char *name, const CBMType *ret) {
+    CBMRegisteredFunc method = {0};
+    method.qualified_name = cbm_arena_sprintf(arena, "%s.%s", class_qn, name);
+    method.short_name = name;
+    method.receiver_type = class_qn;
+    method.min_params = -1;
+    const CBMType **returns = cbm_arena_alloc(arena, 2 * sizeof(*returns));
+    if (returns) {
+        returns[0] = ret;
+        returns[1] = NULL;
+    }
+    method.signature = cbm_type_func(arena, NULL, NULL, returns);
+    cbm_registry_add_func(reg, method);
+}
+
+static void apply_phpdoc_class_tags_c(PHPLSPContext *ctx, CBMTypeRegistry *reg, const char *class_qn,
+                                      const char *docstring, php_class_fields_t *out_fields) {
     if (!docstring || !class_qn)
         return;
 
@@ -1076,6 +1126,14 @@ static void apply_phpdoc_class_tags(PHPLSPContext *ctx, CBMTypeRegistry *reg, co
         rf.signature = cbm_type_func(ctx->arena, NULL, NULL, rets);
         cbm_registry_add_func(reg, rf);
     }
+}
+
+static void apply_phpdoc_class_tags(PHPLSPContext *ctx, CBMTypeRegistry *reg, const char *class_qn,
+                                    const char *docstring, php_class_fields_t *fields) {
+    if (ctx->use_c_class_doc)
+        apply_phpdoc_class_tags_c(ctx, reg, class_qn, docstring, fields);
+    else
+        cbm_php_apply_class_doc(ctx, reg, class_qn, docstring, fields);
 }
 
 /* Flatten the methods of a trait into the using class's method table.

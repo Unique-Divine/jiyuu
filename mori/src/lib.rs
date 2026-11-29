@@ -424,6 +424,10 @@ mod php_narrowing;
 #[path = "../internal/cbm/lsp/php_property_types.rs"]
 mod php_property_types;
 
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_doc_class.rs"]
+mod php_doc_class;
+
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "../internal/cbm/lsp/ruby_lookup.rs"]
 mod ruby_lookup;
