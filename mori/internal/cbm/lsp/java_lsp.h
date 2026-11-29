@@ -207,5 +207,9 @@ typedef struct {
 
 void cbm_batch_java_lsp_cross(CBMArena *arena, CBMBatchJavaLSPFile *files, int file_count,
                               CBMResolvedCallArray *out);
+#ifdef CBM_ENABLE_TEST_SEAMS
+void cbm_batch_java_lsp_cross_c(CBMArena *arena, CBMBatchJavaLSPFile *files, int file_count,
+                                CBMResolvedCallArray *out);
+#endif
 
 #endif /* CBM_LSP_JAVA_LSP_H */

@@ -1267,8 +1267,9 @@ void cbm_run_java_lsp_cross(CBMArena *arena, const char *source, int source_len,
     cbm_java_run_cross_fallback(&ctx, &view);
 }
 
-void cbm_batch_java_lsp_cross(CBMArena *arena, CBMBatchJavaLSPFile *files, int file_count,
-                              CBMResolvedCallArray *out) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+void cbm_batch_java_lsp_cross_c(CBMArena *arena, CBMBatchJavaLSPFile *files, int file_count,
+                                CBMResolvedCallArray *out) {
     if (!files || file_count <= 0)
         return;
     for (int i = 0; i < file_count; i++) {
@@ -1278,3 +1279,4 @@ void cbm_batch_java_lsp_cross(CBMArena *arena, CBMBatchJavaLSPFile *files, int f
                                &out[i]);
     }
 }
+#endif

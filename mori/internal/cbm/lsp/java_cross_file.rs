@@ -3,6 +3,7 @@
 use std::ffi::{c_char, c_int, c_void};
 use std::ptr::null;
 
+use crate::java_call::CallArray;
 use crate::java_cross_defs::cbm_java_register_cross_defs;
 use crate::java_type_node::JavaContext;
 use crate::java_walk::{
@@ -46,6 +47,20 @@ struct FallbackView {
     def_count: c_int,
 }
 
+/// Matches the native CBMBatchJavaLSPFile row.
+#[repr(C)]
+struct BatchFile {
+    source: *const c_char,
+    source_len: c_int,
+    module: *const c_char,
+    cached_tree: *mut RawTree,
+    defs: *mut c_void,
+    def_count: c_int,
+    import_names: *const *const c_char,
+    import_qns: *const *const c_char,
+    import_count: c_int,
+}
+
 unsafe extern "C" {
     fn java_lsp_register_file_defs(
         ctx: *mut JavaContext,
@@ -71,6 +86,19 @@ unsafe extern "C" {
         out: *mut c_void,
     );
     fn cbm_java_process_file_root(ctx: *mut JavaContext, root: &RawNode);
+    fn cbm_run_java_lsp_cross(
+        arena: *mut Arena,
+        source: *const c_char,
+        source_len: c_int,
+        module: *const c_char,
+        defs: *mut c_void,
+        def_count: c_int,
+        import_names: *const *const c_char,
+        import_qns: *const *const c_char,
+        import_count: c_int,
+        cached_tree: *mut RawTree,
+        out: *mut CallArray,
+    );
 }
 
 impl CrossFileInput {
@@ -177,5 +205,43 @@ unsafe extern "C" fn cbm_java_run_cross_fallback(
             view.input.apply_imports(ctx);
             cbm_java_process_file_root(ctx, root);
         });
+    }
+}
+
+/// # Safety
+/// When `files` is non-null and `file_count` is positive, the caller
+/// supplies that many file rows and initialized output arrays. Each file
+/// lends its source, definitions, imports, and optional tree as required
+/// by the single-file fallback.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_batch_java_lsp_cross(
+    arena: *mut Arena,
+    files: *mut BatchFile,
+    file_count: c_int,
+    out: *mut CallArray,
+) {
+    if files.is_null() || file_count <= 0 {
+        return;
+    }
+
+    for i in 0..file_count as usize {
+        // SAFETY: Both arrays contain this index. The fallback borrows
+        // the input row and appends to the matching output slot.
+        unsafe {
+            let file = &*files.add(i);
+            cbm_run_java_lsp_cross(
+                arena,
+                file.source,
+                file.source_len,
+                file.module,
+                file.defs,
+                file.def_count,
+                file.import_names,
+                file.import_qns,
+                file.import_count,
+                file.cached_tree,
+                out.add(i),
+            );
+        }
     }
 }
