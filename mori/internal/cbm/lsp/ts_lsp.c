@@ -1885,11 +1885,12 @@ void cbm_ts_lsp_test_infer_implicit_returns(TSLSPContext *ctx, TSNode root, CBMT
 }
 #endif
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 /* Interface methods are synthesized after definition extraction and therefore
  * cannot consume the CBMLSPDef ordered carrier.  Build their FUNC type from the
  * AST without matching by QN (overloads intentionally share a QN). */
-static const CBMType *interface_method_signature_from_ast(TSLSPContext *ctx, TSNode method,
-                                                          int *out_min_params) {
+static const CBMType *interface_method_signature_from_ast_c(TSLSPContext *ctx, TSNode method,
+                                                            int *out_min_params) {
     const CBMType *param_types[32] = {0};
     int param_count = 0;
     int min_params = 0;
@@ -1965,6 +1966,26 @@ static const CBMType *interface_method_signature_from_ast(TSLSPContext *ctx, TSN
         *out_min_params = min_params;
     return cbm_type_func(ctx->arena, NULL, param_count ? param_types : NULL, return_types);
 }
+#endif
+
+extern const CBMType *cbm_rust_ts_interface_method_signature(
+    TSLSPContext *, CBMArena *, const char *, TSNode, int *,
+    const CBMType *(*parse_type)(TSLSPContext *, TSNode));
+
+static const CBMType *interface_method_signature_from_ast(TSLSPContext *ctx, TSNode method,
+                                                          int *out_min_params) {
+    return cbm_rust_ts_interface_method_signature(ctx, ctx->arena, ctx->source, method,
+                                                 out_min_params, ts_parse_type_node);
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+const CBMType *cbm_ts_lsp_test_interface_method_signature(TSLSPContext *ctx, TSNode method,
+                                                          int *out_min_params, bool legacy) {
+    if (legacy)
+        return interface_method_signature_from_ast_c(ctx, method, out_min_params);
+    return interface_method_signature_from_ast(ctx, method, out_min_params);
+}
+#endif
 
 /* Parsed type of a `type_annotation` field (`: T`), or unknown. */
 static const CBMType *ts_annotation_field_type(TSLSPContext *ctx, TSNode owner) {

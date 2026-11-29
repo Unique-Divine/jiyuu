@@ -1,6 +1,6 @@
 //! JSDoc and implicit return updates to registered routines.
 
-use std::ffi::{CStr, c_char, c_uint, c_void};
+use std::ffi::{CStr, c_char, c_int, c_uint, c_void};
 use std::ptr::{copy_nonoverlapping, null};
 use std::slice;
 
@@ -342,6 +342,17 @@ unsafe fn annotation_type(
     }
 }
 
+unsafe fn parameter_annotation(param: RawNode) -> Option<RawNode> {
+    // SAFETY: The parameter and its children borrow the caller's live tree.
+    unsafe {
+        param.field(c"type").or_else(|| {
+            param
+                .named_children()
+                .find(|child| child.is(c"type_annotation"))
+        })
+    }
+}
+
 struct IndexedSignaturePass<'a> {
     input: &'a Input,
     ops: &'a Operations,
@@ -423,14 +434,9 @@ impl IndexedSignaturePass<'_> {
                     if name.is_null() {
                         continue;
                     }
-                    let annotation = param.field(c"type").or_else(|| {
-                        param
-                            .named_children()
-                            .find(|child| child.is(c"type_annotation"))
-                    });
                     names[count] = name;
                     types[count] = annotation_type(
-                        annotation,
+                        parameter_annotation(param),
                         context,
                         self.indexed.parse_type,
                     );
@@ -594,5 +600,65 @@ unsafe extern "C" fn cbm_rust_ts_convert_signature_type_parameters(
             indexed.overflow,
             |node, method| pass.convert_type_parameters(node, method),
         );
+    }
+}
+
+/// # Safety
+/// The caller lends the live TypeScript resolver, method, source, and arena.
+/// A non-null minimum arity destination must be writable for one C integer.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_rust_ts_interface_method_signature(
+    context: *mut c_void,
+    arena: *mut Arena,
+    source: *const c_char,
+    method: RawNode,
+    out_minimum: *mut c_int,
+    parse: ParseNodeType,
+) -> Type {
+    // SAFETY: Native state and the borrowed source remain live across each parse.
+    unsafe {
+        let mut types = [null(); 32];
+        let mut count = 0;
+        let mut minimum = 0;
+        if let Some(params) = method.field(c"parameters") {
+            for param in params.named_children() {
+                if count == types.len() - 1 {
+                    break;
+                }
+                let required = param.is(c"required_parameter");
+                if !required && !param.is(c"optional_parameter") {
+                    continue;
+                }
+                let pattern =
+                    param.field(c"pattern").or_else(|| param.field(c"name"));
+                if let Some(pattern) = pattern {
+                    let name = cbm_node_text(arena.cast(), pattern, source);
+                    if !name.is_null() && CStr::from_ptr(name) == c"this" {
+                        continue;
+                    }
+                }
+                types[count] =
+                    annotation_type(parameter_annotation(param), context, parse);
+                count += 1;
+                if required
+                    && param.field(c"value").is_none()
+                    && !pattern.is_some_and(|node| node.is(c"rest_pattern"))
+                {
+                    minimum += 1;
+                }
+            }
+        }
+        let returns = [
+            annotation_type(method.field(c"return_type"), context, parse),
+            null(),
+        ];
+        if !out_minimum.is_null() {
+            out_minimum.write(minimum);
+            mark_written(slice::from_raw_parts(out_minimum, 1));
+        }
+        mark_written(&types);
+        mark_written(&returns);
+        let types = if count == 0 { null() } else { types.as_ptr() };
+        cbm_type_func(arena.cast(), null(), types, returns.as_ptr())
     }
 }

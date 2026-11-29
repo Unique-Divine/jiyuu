@@ -94,6 +94,8 @@ void cbm_ts_lsp_test_infer_implicit_returns(TSLSPContext *ctx, TSNode root, CBMT
 void cbm_ts_lsp_test_rebuild_signatures(TSLSPContext *ctx, TSNode root, CBMTypeRegistry *reg);
 void cbm_ts_lsp_test_convert_signature_type_parameters(TSLSPContext *ctx, TSNode root,
                                                        CBMTypeRegistry *reg);
+const CBMType *cbm_ts_lsp_test_interface_method_signature(TSLSPContext *ctx, TSNode method,
+                                                          int *out_min_params, bool legacy);
 const CBMType *cbm_ts_lsp_test_simplify(TSLSPContext *ctx, const CBMType *type);
 void cbm_ts_lsp_test_block_shadow(TSLSPContext *ctx, const char *name, TSNode site);
 const CBMType *cbm_ts_lsp_test_rewrite_import_types(TSLSPContext *ctx, const CBMType *type);

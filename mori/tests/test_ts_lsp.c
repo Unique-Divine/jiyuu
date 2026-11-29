@@ -2042,6 +2042,85 @@ TEST(tslsp_signature_type_parameters_limit) {
         "test.main.id", "test.main.T15", NULL, names);
 }
 
+static int check_interface_signature(const char *source, const char *const *params,
+                                     const char *return_type, int minimum) {
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_typescript()));
+    TSTree *tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)strlen(source));
+    ASSERT_NOT_NULL(tree);
+    TSNode declaration = ts_node_named_child(ts_tree_root_node(tree), 0);
+    TSNode body = ts_node_child_by_field_name(declaration, "body", 4);
+    TSNode method = ts_node_named_child(body, 0);
+    ASSERT_FALSE(ts_node_is_null(method));
+    ASSERT(strcmp(ts_node_type(method), "method_signature") == 0);
+
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    const char *module = "test.main";
+    const CBMType *expected[32] = {0};
+    int count = 0;
+    cbm_ts_lsp_test_set_type_budget(10000);
+    for (; params[count]; count++) {
+        expected[count] = cbm_ts_lsp_test_parse_type_text(&arena, params[count], module);
+    }
+    const CBMType *ret = cbm_ts_lsp_test_parse_type_text(&arena, return_type, module);
+    long budgets[2];
+    for (int i = 0; i < 2; i++) {
+        TSLSPContext ctx;
+        ts_lsp_init(&ctx, &arena, source, (int)strlen(source), NULL, module, false, false, false,
+                    NULL);
+        cbm_ts_lsp_test_set_type_budget(10000);
+        int actual = -1;
+        const CBMType *signature =
+            cbm_ts_lsp_test_interface_method_signature(&ctx, method, &actual, i == 0);
+        budgets[i] = cbm_ts_lsp_test_budget_remaining();
+        ASSERT_EQ(actual, minimum);
+        ASSERT_EQ(signature->kind, CBM_TYPE_FUNC);
+        ASSERT_NULL(signature->data.func.param_names);
+        const CBMType **types = signature->data.func.param_types;
+        if (count > 0) {
+            ASSERT_NOT_NULL(types);
+            for (int j = 0; j < count; j++) {
+                ASSERT(cbm_type_equal(types[j], expected[j]));
+            }
+            ASSERT_NULL(types[count]);
+        } else {
+            ASSERT_NULL(types);
+        }
+        ASSERT(cbm_type_equal(signature->data.func.return_types[0], ret));
+        ASSERT_NULL(signature->data.func.return_types[1]);
+    }
+    ASSERT_EQ(budgets[0], budgets[1]);
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+    ts_parser_delete(parser);
+    PASS();
+}
+
+TEST(tslsp_interface_signature_empty) {
+    const char *params[] = {NULL};
+    return check_interface_signature("interface Api { read(): void; }", params, "void", 0);
+}
+
+TEST(tslsp_interface_signature_optional_parameter) {
+    const char *params[] = {"number", "string", NULL};
+    return check_interface_signature("interface Api { read(x: number, y?: string): boolean; }",
+                                     params, "boolean", 1);
+}
+
+TEST(tslsp_interface_signature_this_parameter) {
+    const char *params[] = {"number", NULL};
+    return check_interface_signature("interface Api { read(this: Api, x: number): string; }",
+                                     params, "string", 1);
+}
+
+TEST(tslsp_interface_signature_rest_parameter) {
+    const char *params[] = {"number", "string[]", NULL};
+    return check_interface_signature("interface Api { read(x: number, ...y: string[]): string; }",
+                                     params, "string", 1);
+}
+
 /* ── Category 31: real-library patterns (smoke) ────────────────────────────── */
 
 TEST(tslsp_real_express_handler) {
@@ -7663,6 +7742,10 @@ SUITE(ts_lsp) {
     RUN_TEST(tslsp_signature_type_parameters_export);
     RUN_TEST(tslsp_signature_type_parameters_method);
     RUN_TEST(tslsp_signature_type_parameters_limit);
+    RUN_TEST(tslsp_interface_signature_empty);
+    RUN_TEST(tslsp_interface_signature_optional_parameter);
+    RUN_TEST(tslsp_interface_signature_this_parameter);
+    RUN_TEST(tslsp_interface_signature_rest_parameter);
     RUN_TEST(tslsp_walk_pending_count_rejects_overflow);
     RUN_TEST(tslsp_signature_walk_lookup_scales_linearly);
     RUN_TEST(tslsp_stress_declarations_past_stack_cap);
