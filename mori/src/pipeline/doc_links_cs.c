@@ -547,7 +547,11 @@ typedef struct {
     int rejected;        /* files whose scope, written in this run, was refused */
     /* the unit part of the using steps, shared by the resolve workers; made
      * once the index is complete (NULL before, and when memory ran out) */
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    bool c_unit_memo;
     struct cs_unit_memo *unit_memo;
+#endif
+    void *rust_unit_memo;
 } cs_index_t;
 
 #if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
@@ -2170,8 +2174,6 @@ struct cs_memo {
     bool off;
 };
 
-enum { CS_MEMO_KEY = CS_NAME_BUF + CBM_SZ_128 };
-
 /* Holds no memory until the first step is remembered: most files ask few
  * using steps, and a memo is made for every file that has references. */
 static void memo_init(cs_memo_t *m) {
@@ -2183,6 +2185,15 @@ static void memo_destroy(cs_memo_t *m) {
     cbm_ht_free(m->steps);
     cbm_arena_destroy(&m->arena);
     memset(m, 0, sizeof(*m));
+}
+
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+enum { CS_MEMO_KEY = CS_NAME_BUF + CBM_SZ_128 };
+
+static atomic_bool cs_test_use_c_unit_memo;
+
+void cbm_doclink_cs_test_use_c_unit_memo(bool on) {
+    atomic_store(&cs_test_use_c_unit_memo, on);
 }
 
 /* The unit part of a using step (R1): which of a unit's directives give a
@@ -2280,7 +2291,7 @@ static cs_unit_step_t *unit_step_at(cs_unit_memo_t *m, const char *key, bool *mi
 }
 
 /* What the unit's directives give the query after the region's (`fd`). */
-static void unit_usings(const cs_ctx_t *c, const cs_unit_t *unit, const cs_query_t *q,
+static void unit_usings_c(const cs_ctx_t *c, const cs_unit_t *unit, const cs_query_t *q,
                         cs_found_t *fd) {
     bool a_type_name = false;
     if (!usings_may_give(c, unit->nusings, &unit->using_index, q, &a_type_name)) {
@@ -2319,6 +2330,48 @@ static void unit_usings(const cs_ctx_t *c, const cs_unit_t *unit, const cs_query
     for (int i = 0; i < e->n && !found_decided(fd); i++) {
         level_using(c, &unit->usings[e->ids[i]], q, a_type_name, fd);
     }
+}
+#endif
+
+typedef struct {
+    bool (*prescreen)(const cs_ctx_t *, const cs_unit_t *, const cs_query_t *, bool *);
+    void (*scan)(const cs_ctx_t *, const cs_unit_t *, const cs_query_t *, cs_found_t *,
+                 cs_active_rec_t *);
+    void (*add)(const cs_ctx_t *, const cs_unit_t *, int, const cs_query_t *, bool, cs_found_t *);
+    void (*work)(uint64_t);
+} cs_unit_memo_api_t;
+
+extern void *mori_cs_doclink_unit_memo_new(void);
+extern void mori_cs_doclink_unit_memo_free(void *memo);
+extern void mori_cs_doclink_unit_using_step(const cs_unit_memo_api_t *api, const cs_ctx_t *c,
+                                            const cs_unit_t *unit, const void *memo,
+                                            const cs_query_t *q, cs_found_t *found);
+
+static bool unit_may_give(const cs_ctx_t *c, const cs_unit_t *unit, const cs_query_t *q,
+                           bool *a_type_name) {
+    return usings_may_give(c, unit->nusings, &unit->using_index, q, a_type_name);
+}
+
+static void unit_scan(const cs_ctx_t *c, const cs_unit_t *unit, const cs_query_t *q,
+                       cs_found_t *found, cs_active_rec_t *record) {
+    level_usings(c, unit->usings, unit->nusings, &unit->using_index, q, found, record);
+}
+
+static void unit_add(const cs_ctx_t *c, const cs_unit_t *unit, int id, const cs_query_t *q,
+                      bool a_type_name, cs_found_t *found) {
+    level_using(c, &unit->usings[id], q, a_type_name, found);
+}
+
+static void unit_usings(const cs_ctx_t *c, const cs_unit_t *unit, const cs_query_t *q,
+                        cs_found_t *found) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (c->ix->c_unit_memo) {
+        unit_usings_c(c, unit, q, found);
+        return;
+    }
+#endif
+    static const cs_unit_memo_api_t api = {unit_may_give, unit_scan, unit_add, cs_work};
+    mori_cs_doclink_unit_using_step(&api, c, unit, c->ix->rust_unit_memo, q, found);
 }
 
 typedef struct {
@@ -2984,7 +3037,10 @@ static void cs_destroy(void *index) {
                  (unsigned long long)(ix->stats ? atomic_load(&ix->stats->rejected) : 0));
         cbm_log_warn("doc_links.cs.rejected_scopes", "files", files, "references", refs);
     }
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
     unit_memo_free(ix->unit_memo);
+#endif
+    mori_cs_doclink_unit_memo_free(ix->rust_unit_memo);
     cbm_free(CBM_MEM_CLASS_OTHER, ix->undo.flags);
     cbm_free(CBM_MEM_CLASS_OTHER, ix->undo.marks);
     cbm_free(CBM_MEM_CLASS_OTHER, ix->stats);
@@ -3302,10 +3358,18 @@ static void *cs_build(const cbm_doclink_build_in_t *in) {
     /* only now: what the build's own lookups saw of the units' directives
      * was not yet the whole index (NULL when memory ran out: no memo) */
 #if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    ix->c_unit_memo = atomic_load(&cs_test_use_c_unit_memo);
     if (!atomic_load(&cs_test_no_unit_memo))
 #endif
     {
-        ix->unit_memo = unit_memo_new();
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+        if (ix->c_unit_memo) {
+            ix->unit_memo = unit_memo_new();
+        } else
+#endif
+        {
+            ix->rust_unit_memo = mori_cs_doclink_unit_memo_new();
+        }
     }
     log_index(ix, &msb);
     return ix;

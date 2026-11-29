@@ -9,7 +9,7 @@ use crate::native_type_registry::{Arena, cbm_arena_alloc};
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::io::Write;
 
-const KEY_CAPACITY: usize = 513 + 128;
+pub(super) const KEY_CAPACITY: usize = 513 + 128;
 
 #[repr(C)]
 struct Memo {
@@ -56,19 +56,25 @@ fn key_at(
     step: &UsingStep,
     query: &Query,
 ) -> Option<()> {
-    let kind = if query.kind == 0 { b'-' } else { query.kind };
     let unit = if step.unit.is_null() {
         NONE
     } else {
         context.unit
     };
     let mut rest = key.as_mut_slice();
+    write!(rest, "{}|{}|{}|", context.file_index, step.region, unit).ok()?;
+    write_query_key(rest, context, query)
+}
+
+pub(super) fn write_query_key(
+    mut rest: &mut [u8],
+    context: &Context,
+    query: &Query,
+) -> Option<()> {
+    let kind = if query.kind == 0 { b'-' } else { query.kind };
     write!(
         rest,
-        "{}|{}|{}|{}|{}|{}|{}|{}{}{}",
-        context.file_index,
-        step.region,
-        unit,
+        "{}|{}|{}|{}|{}{}{}",
         context.unit,
         context.group,
         u8::from(context.product),

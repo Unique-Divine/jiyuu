@@ -7,6 +7,7 @@ mod outcomes;
 mod path;
 mod resolve_usings;
 mod scope_candidates;
+mod unit_memo;
 mod using_memo;
 
 use super::{Reference, Segment};
