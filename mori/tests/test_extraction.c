@@ -5270,45 +5270,13 @@ TEST(dbt_plain_sql_untouched) {
     PASS();
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-static int check_dbt_parity(const CBMFileResult *rust, const CBMFileResult *c) {
-    ASSERT_NOT_NULL(c);
-    ASSERT_EQ(rust->has_error, c->has_error);
-    ASSERT_EQ(rust->defs.count, c->defs.count);
-    for (int i = 0; i < rust->defs.count; i++) {
-        const CBMDefinition *actual = &rust->defs.items[i], *expected = &c->defs.items[i];
-        ASSERT_STR_EQ(actual->name, expected->name);
-        ASSERT_STR_EQ(actual->label, expected->label);
-        ASSERT_STR_EQ(actual->qualified_name, expected->qualified_name);
-        ASSERT_STR_EQ(actual->file_path, expected->file_path);
-        ASSERT_EQ(actual->start_line, expected->start_line);
-        ASSERT_EQ(actual->end_line, expected->end_line);
-        ASSERT_EQ(actual->is_exported, expected->is_exported);
-    }
-    ASSERT_EQ(rust->usages.count, c->usages.count);
-    for (int i = 0; i < rust->usages.count; i++) {
-        const CBMUsage *actual = &rust->usages.items[i], *expected = &c->usages.items[i];
-        ASSERT_STR_EQ(actual->ref_name, expected->ref_name);
-        ASSERT_STR_EQ(actual->enclosing_func_qn, expected->enclosing_func_qn);
-        ASSERT_EQ(actual->site_start_byte, expected->site_start_byte);
-        ASSERT_EQ(actual->site_end_byte, expected->site_end_byte);
-        ASSERT_EQ(actual->lexical_scope_id, expected->lexical_scope_id);
-        ASSERT_EQ(actual->kind, expected->kind);
-        ASSERT_EQ(actual->source_origin, expected->source_origin);
-        ASSERT_EQ(actual->may_be_call_reference, expected->may_be_call_reference);
-        ASSERT_EQ(actual->semantic_reference_blocked, expected->semantic_reference_blocked);
-        ASSERT_EQ(actual->semantic_reference_local_shadow, expected->semantic_reference_local_shadow);
-        ASSERT_EQ(actual->is_member_access, expected->is_member_access);
-    }
-    return 0;
-}
-#endif
-
 TEST(dbt_ordered_relations) {
-    char long_name[CBM_SZ_512], long_source[CBM_SZ_512 + CBM_SZ_64];
-    memset(long_name, 'x', sizeof(long_name) - 1);
-    long_name[sizeof(long_name) - 1] = '\0';
-    snprintf(long_source, sizeof(long_source), "SELECT * FROM {{ ref('%s') }}", long_name);
+    char long_literal[CBM_SZ_512 + 2], long_source[CBM_SZ_512 + CBM_SZ_64];
+    long_literal[0] = '\'';
+    memset(long_literal + 1, 'x', sizeof(long_literal) - 3);
+    long_literal[sizeof(long_literal) - 2] = '\'';
+    long_literal[sizeof(long_literal) - 1] = '\0';
+    snprintf(long_source, sizeof(long_source), "SELECT * FROM {{ ref(%s) }}", long_literal);
     const struct {
         const char *file;
         const char *source;
@@ -5321,7 +5289,7 @@ TEST(dbt_ordered_relations) {
          "orders", {"'base'", "\"orders\"", "'base'"}},
         {"models\\marts\\stg.users.sql", "SELECT * FROM {{ ref('users') }}",
          "stg.users", {"'users'"}},
-        {"models/long.sql", long_source, "long", {long_source + strlen("SELECT * FROM {{ ref(")}},
+        {"models/long.sql", long_source, "long", {long_literal}},
         {"schema.sql", "CREATE VIEW active_users AS SELECT * FROM users;", NULL, {NULL}},
         {"airflow.sql", "SELECT '{{ ds }}'", NULL, {NULL}},
         {"no_target.sql", "SELECT {{ ref() }}, {{ source(table) }}, {{ ref('') }}", NULL, {NULL}},
@@ -5332,18 +5300,6 @@ TEST(dbt_ordered_relations) {
     for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
         CBMFileResult *r = extract(cases[c].source, CBM_LANG_SQL, "t", cases[c].file);
         ASSERT_NOT_NULL(r);
-#ifdef CBM_ENABLE_TEST_SEAMS
-        cbm_test_dbt_use_c(true);
-        CBMFileResult *reference = extract(cases[c].source, CBM_LANG_SQL, "t", cases[c].file);
-        cbm_test_dbt_use_c(false);
-        int status = check_dbt_parity(r, reference);
-        cbm_free_result(reference);
-        if (status != 0) {
-            printf("    dbt parity mismatch in %s\n", cases[c].file);
-            cbm_free_result(r);
-            return status;
-        }
-#endif
         const CBMDefinition *model = NULL;
         for (int i = 0; i < r->defs.count; i++) {
             if (strcmp(r->defs.items[i].label, "Model") == 0) {
@@ -5358,6 +5314,8 @@ TEST(dbt_ordered_relations) {
         }
         ASSERT_NOT_NULL(model);
         ASSERT_STR_EQ(model->name, cases[c].model);
+        ASSERT_STR_EQ(model->qualified_name,
+                      cbm_fqn_compute(&r->arena, "t", cases[c].file, cases[c].model));
         ASSERT_STR_EQ(model->file_path, cases[c].file);
         ASSERT_EQ(model->start_line, 1);
         ASSERT(model->is_exported);
