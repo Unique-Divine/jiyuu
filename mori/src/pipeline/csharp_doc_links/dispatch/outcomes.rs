@@ -5,6 +5,7 @@ use super::{
     MISSING, NONE, PATH_NAMESPACE_FAILURE, PATH_RESULT, Path, Query, Resolution,
     Segment, TEST_ONLY, Use, Where, borrowed,
 };
+use crate::csharp_doc_links::{scope::files::File, units::Unit};
 use crate::ffi_output;
 use std::ffi::{CStr, c_char, c_int};
 use std::ptr;
@@ -12,6 +13,21 @@ use std::ptr;
 const OK: c_int = 0;
 const NO_MEMBER: c_int = 0;
 const SCOPE_AMBIGUITY: c_int = 0;
+
+// A missing name can come from outside the repository when either scope is open.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_cs_doclink_scope_open(
+    context: *const Context,
+    units: *const Unit,
+) -> bool {
+    // SAFETY: The lookup borrows the live unit, file, and region tables.
+    let context = unsafe { &*context };
+    if context.unit >= 0 && unsafe { (*units.add(context.unit as usize)).open } {
+        return true;
+    }
+    let file = unsafe { &*context.file.cast::<File>() };
+    unsafe { (*file.regions.add(context.region as usize)).open }
+}
 
 #[repr(C)]
 pub(super) struct Entity {

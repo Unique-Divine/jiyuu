@@ -13,7 +13,7 @@ const NONE: c_int = -1;
 const INITIAL_CAPACITY: c_int = 64;
 
 #[repr(C)]
-struct Unit {
+pub(super) struct Unit {
     directory: *const c_char,
     group: c_int,
     reference: bool,
@@ -21,7 +21,7 @@ struct Unit {
     using_count: c_int,
     using_capacity: c_int,
     using_index: UsingIndex,
-    open: bool,
+    pub(super) open: bool,
 }
 
 #[repr(C)]

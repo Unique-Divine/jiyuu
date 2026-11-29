@@ -1948,14 +1948,33 @@ static void lookup(const cs_ctx_t *c, const cs_query_t *q, cs_found_t *fd, bool 
     cs_work(out.visits);
 }
 
+extern bool mori_cs_doclink_scope_open(const cs_ctx_t *c, const cs_unit_t *units);
+
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+static atomic_bool cs_test_use_c_scope_open;
+
+void cbm_doclink_cs_test_use_c_scope_open(bool on) {
+    atomic_store(&cs_test_use_c_scope_open, on);
+}
+
 /* An open scope: a using in view names a namespace or type the repository
  * does not declare, or the project's global usings could not be evaluated.
  * A name found nowhere may come from there. */
-static bool scope_open(const cs_ctx_t *c) {
+static bool scope_open_c(const cs_ctx_t *c) {
     if (c->unit >= 0 && c->ix->units[c->unit].open) {
         return true;
     }
     return c->f->regions[c->region].open;
+}
+#endif
+
+static bool scope_open(const cs_ctx_t *c) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&cs_test_use_c_scope_open)) {
+        return scope_open_c(c);
+    }
+#endif
+    return mori_cs_doclink_scope_open(c, c->ix->units);
 }
 
 /* ── Members of a type ───────────────────────────────────────────── */
