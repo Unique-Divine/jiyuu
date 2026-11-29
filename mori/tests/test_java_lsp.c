@@ -1909,8 +1909,138 @@ TEST(jlsp_type_node_regression) {
     PASS();
 }
 
+TEST(jlsp_member_lookup_parity) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    const CBMType *unknown = cbm_type_unknown();
+    const CBMType *string = cbm_type_named(&arena, "java.lang.String");
+    const CBMType *integer = cbm_type_builtin(&arena, "int");
+    const char *parent_fields[] = {"inherited", "shadowed", NULL};
+    const CBMType *parent_types[] = {string, integer, NULL};
+    const char *child_fields[] = {"shadowed", "shadowed", NULL};
+    const CBMType *child_types[] = {string, integer, NULL};
+    const char *other_fields[] = {"other", NULL};
+    const CBMType *other_types[] = {integer, NULL};
+    const char *child_parents[] = {"fixture.Parent", "fixture.Other", NULL};
+    cbm_registry_add_type(&registry, (CBMRegisteredType){
+        .qualified_name = "fixture.Parent", .short_name = "Parent",
+        .field_names = parent_fields, .field_types = parent_types,
+    });
+    cbm_registry_add_type(&registry, (CBMRegisteredType){
+        .qualified_name = "fixture.Child", .short_name = "Child",
+        .field_names = child_fields, .field_types = child_types, .embedded_types = child_parents,
+    });
+    cbm_registry_add_type(&registry, (CBMRegisteredType){
+        .qualified_name = "fixture.Other", .short_name = "Other",
+        .field_names = other_fields, .field_types = other_types,
+    });
+
+    const char *levels[33];
+    const char *level_parents[32][2] = {0};
+    for (int i = 32; i >= 0; i--) {
+        levels[i] = cbm_arena_sprintf(&arena, "fixture.Level%d", i);
+        CBMRegisteredType level = {.qualified_name = levels[i]};
+        if (i == 32) {
+            level.field_names = parent_fields;
+            level.field_types = parent_types;
+        } else {
+            level_parents[i][0] = levels[i + 1];
+            level.embedded_types = level_parents[i];
+        }
+        cbm_registry_add_type(&registry, level);
+    }
+
+    const char *one_int[] = {"int"};
+    const CBMLSPDef methods[] = {
+        {.qualified_name = "fixture.Parent.render", .short_name = "render", .label = "Method",
+         .receiver_type = "fixture.Parent", .signature_param_types = one_int,
+         .signature_param_count = 1},
+        {.qualified_name = "fixture.Child.render", .short_name = "render", .label = "Method",
+         .receiver_type = "fixture.Child"},
+        {.qualified_name = "fixture.Parent.format0", .short_name = "format", .label = "Method",
+         .receiver_type = "fixture.Parent"},
+        {.qualified_name = "fixture.Parent.format1", .short_name = "format", .label = "Method",
+         .receiver_type = "fixture.Parent", .signature_param_types = one_int,
+         .signature_param_count = 1},
+        {.qualified_name = "fixture.Parent.format1Duplicate", .short_name = "format",
+         .label = "Method", .receiver_type = "fixture.Parent", .signature_param_types = one_int,
+         .signature_param_count = 1},
+        {.qualified_name = "fixture.Other.other", .short_name = "other", .label = "Method",
+         .receiver_type = "fixture.Other"},
+        {.qualified_name = "fixture.Level32.deep", .short_name = "deep", .label = "Method",
+         .receiver_type = levels[32]},
+    };
+    cbm_java_register_lsp_defs(&arena, &registry, methods, sizeof(methods) / sizeof(methods[0]));
+    cbm_registry_finalize(&registry);
+    JavaLSPContext ctx;
+    java_lsp_init(&ctx, &arena, "", 0, &registry, "fixture", "fixture.Main", NULL);
+
+    const struct {
+        const char *owner;
+        const char *name;
+        const CBMType *expected;
+    } fields[] = {
+        {NULL, "shadowed", unknown},
+        {"fixture.Child", NULL, unknown},
+        {"", "inherited", unknown},
+        {"fixture.Child", "inherited", string},
+        {"fixture.Child", "shadowed", string},
+        {"fixture.Child", "other", unknown},
+        {levels[0], "inherited", unknown},
+        {levels[1], "inherited", string},
+    };
+    const struct {
+        const char *owner;
+        const char *name;
+        int arity;
+        const char *expected;
+    } calls[] = {
+        {NULL, "render", 0, NULL},
+        {"fixture.Child", NULL, 0, NULL},
+        {"", "render", 0, NULL},
+        {"fixture.Child", "render", 1, "fixture.Child.render"},
+        {"fixture.Child", "format", 1, "fixture.Parent.format1"},
+        {"fixture.Child", "format", 2, "fixture.Parent.format0"},
+        {"fixture.Child", "other", 0, NULL},
+        {levels[0], "deep", 0, NULL},
+        {levels[1], "deep", 0, "fixture.Level32.deep"},
+    };
+    int mismatches = 0;
+    size_t field_count = sizeof(fields) / sizeof(fields[0]);
+    size_t call_count = sizeof(calls) / sizeof(calls[0]);
+    for (size_t i = 0; i < field_count; i++) {
+        const CBMType *c = java_lookup_field_type_c(&ctx, fields[i].owner, fields[i].name);
+        const CBMType *rust = java_lookup_field_type(&ctx, fields[i].owner, fields[i].name);
+        if (rust != c || rust != fields[i].expected) {
+            printf("\n  Java field lookup case %zu differs\n", i);
+            mismatches++;
+        }
+    }
+    for (size_t i = 0; i < call_count; i++) {
+        const CBMRegisteredFunc *c =
+            java_lookup_method_c(&ctx, calls[i].owner, calls[i].name, calls[i].arity);
+        const CBMRegisteredFunc *rust =
+            java_lookup_method(&ctx, calls[i].owner, calls[i].name, calls[i].arity);
+        const char *actual = rust ? rust->qualified_name : NULL;
+        const char *expected = calls[i].expected;
+        if (rust != c || (expected ? !actual || strcmp(expected, actual) != 0 : actual != NULL)) {
+            printf("\n  Java method lookup case %zu: C %s, Rust %s, expected %s\n", i,
+                   c ? c->qualified_name : "(none)", actual ? actual : "(none)",
+                   expected ? expected : "(none)");
+            mismatches++;
+        }
+    }
+    cbm_arena_destroy(&arena);
+    ASSERT_EQ(0, mismatches);
+    printf("\n  Compared %zu Java member lookup cases in C and Rust.\n", field_count + call_count);
+    PASS();
+}
+
 void suite_java_lsp(void) {
     RUN_TEST(jlsp_type_node_regression);
+    RUN_TEST(jlsp_member_lookup_parity);
     /* Strings / java.lang */
     RUN_TEST(jlsp_string_length);
     RUN_TEST(jlsp_string_concat_method);
