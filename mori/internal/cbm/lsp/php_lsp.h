@@ -109,7 +109,6 @@ const CBMType *php_parse_type_node(PHPLSPContext *ctx, TSNode node);
 
 /* Resolve a PHPDoc type spelling. */
 const CBMType *php_resolve_phpdoc_type(PHPLSPContext *ctx, const char *text);
-const CBMType *php_resolve_phpdoc_type_c(PHPLSPContext *ctx, const char *text);
 
 /* Resolve a class name (bare or qualified) using current namespace + use map. */
 const char *php_resolve_class_name(PHPLSPContext *ctx, const char *name);

@@ -6856,7 +6856,7 @@ static void phplsp_print_doc_type(const CBMType *type) {
     }
 }
 
-TEST(phplsp_phpdoc_type_parity) {
+TEST(phplsp_phpdoc_types) {
     CBMArena arena;
     cbm_arena_init(&arena);
     PHPLSPContext ctx;
@@ -6915,14 +6915,11 @@ TEST(phplsp_phpdoc_type_parity) {
     size_t count = sizeof(cases) / sizeof(cases[0]);
     int mismatches = 0;
     for (size_t i = 0; i < count; i++) {
-        const CBMType *c = php_resolve_phpdoc_type_c(&ctx, cases[i].spelling);
-        const CBMType *rust = php_resolve_phpdoc_type(&ctx, cases[i].spelling);
-        if (!cbm_type_equal(c, rust) || !cbm_type_equal(rust, cases[i].type)) {
-            printf("\n  PHPDoc case %zu (%s): C ", i,
+        const CBMType *type = php_resolve_phpdoc_type(&ctx, cases[i].spelling);
+        if (!cbm_type_equal(type, cases[i].type)) {
+            printf("\n  PHPDoc case %zu (%s): got ", i,
                    cases[i].spelling ? cases[i].spelling : "(null)");
-            phplsp_print_doc_type(c);
-            printf(", Rust ");
-            phplsp_print_doc_type(rust);
+            phplsp_print_doc_type(type);
             printf(", expected ");
             phplsp_print_doc_type(cases[i].type);
             printf("\n");
@@ -6931,14 +6928,14 @@ TEST(phplsp_phpdoc_type_parity) {
     }
     cbm_arena_destroy(&arena);
     ASSERT_EQ(0, mismatches);
-    printf("\n  Compared %zu PHPDoc type cases in C and Rust.\n", count);
+    printf("\n  Checked %zu PHPDoc type cases.\n", count);
     PASS();
 }
 
 SUITE(php_lsp) {
     RUN_TEST(phplsp_declared_types);
     RUN_TEST(phplsp_namespace_and_use_declarations);
-    RUN_TEST(phplsp_phpdoc_type_parity);
+    RUN_TEST(phplsp_phpdoc_types);
     RUN_TEST(phplsp_project_function_binding_keeps_its_exact_target);
     RUN_TEST(phplsp_vendor_function_and_const_do_not_veto_project_class_alias);
     RUN_TEST(phplsp_vendor_complete_empty_is_distinct_from_unknown);
