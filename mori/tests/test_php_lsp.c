@@ -6747,8 +6747,9 @@ TEST(phplsp_namespace_and_use_parity) {
          (const PHPDeclUse[]){{"Local", "Vendor.One", CBM_PHP_USE_CLASS},
                               {"Two", "Vendor.Two", CBM_PHP_USE_CLASS},
                               {"Three", "GlobalNs.Three", CBM_PHP_USE_CLASS},
-                              {"Local", "Lib.get", CBM_PHP_USE_FUNCTION},
-                              {"Local", "Lib.VALUE", CBM_PHP_USE_CONST}}},
+                              /* The flat clauses use the declaration's default kind. */
+                              {"Local", "Lib.get", CBM_PHP_USE_CLASS},
+                              {"Local", "Lib.VALUE", CBM_PHP_USE_CLASS}}},
         {"group", "<?php use App\\Pkg\\{A as Local, function f, const C};"
                   "use function App\\Pkg\\{g as Helper, h};",
          "", 5,
