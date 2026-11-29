@@ -6932,10 +6932,155 @@ TEST(phplsp_phpdoc_types) {
     PASS();
 }
 
+TEST(phplsp_phpdoc_comment_and_tag_parity) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    char long_raw[410] = "/** ";
+    char long_text[402];
+    memset(long_raw + 4, 'x', 400);
+    memcpy(long_raw + 404, " */", 4);
+    memset(long_text, 'x', 400);
+    memcpy(long_text + 400, " ", 2);
+    const struct {
+        const char *raw;
+        const char *expected;
+    } clean_cases[] = {
+        {NULL, NULL},
+        {"", ""},
+        {"/**/", ""},
+        {"/** @var User $item */", "@var User $item "},
+        {"/**\n * @param User $item\n */", " @param User $item /"},
+        {"/**\r\n\t* @var string $s\r\n */", "\r @var string $s\r /"},
+        {"  ///****\t  Foo**/", "Foo*"},
+        {long_raw, long_text},
+    };
+    size_t clean_count = sizeof(clean_cases) / sizeof(clean_cases[0]);
+    int mismatches = 0;
+    for (size_t i = 0; i < clean_count; i++) {
+        const char *c = php_lsp_clean_phpdoc_c(&arena, clean_cases[i].raw);
+        const char *rust = php_lsp_clean_phpdoc(&arena, clean_cases[i].raw);
+        if (!phplookup_same(c, rust) || !phplookup_same(rust, clean_cases[i].expected)) {
+            printf("\n  PHPDoc cleaning case %zu: C [%s], Rust [%s], expected [%s]\n", i,
+                   c ? c : "(null)", rust ? rust : "(null)",
+                   clean_cases[i].expected ? clean_cases[i].expected : "(null)");
+            mismatches++;
+        }
+    }
+
+    static const struct {
+        const char *source;
+        const char *expected;
+    } comment_cases[] = {
+        {"<?php\nfunction run() {}", NULL},
+        {"<?php\n/** @param User $item */\nfunction run($item) {}", "@param User $item "},
+        {"<?php\n/** @param User $item */\n#[Attr]\nfunction run($item) {}", "@param User $item "},
+        {"<?php\n/** @param User $item */\n// unrelated\nfunction run($item) {}", NULL},
+        {"<?php\n/** @param User $item */\n;\nfunction run($item) {}", NULL},
+        {"<?php\n/** @param User $older */\n/** @param User $item */\nfunction run($item) {}",
+         "@param User $item "},
+    };
+    size_t comment_count = sizeof(comment_cases) / sizeof(comment_cases[0]);
+    TSParser *parser = ts_parser_new();
+    if (!parser || !ts_parser_set_language(parser, tree_sitter_php_only())) {
+        if (parser)
+            ts_parser_delete(parser);
+        cbm_arena_destroy(&arena);
+        FAIL("failed to load the PHP grammar");
+    }
+    for (size_t i = 0; i < comment_count; i++) {
+        int len = (int)strlen(comment_cases[i].source);
+        TSTree *tree = ts_parser_parse_string(parser, NULL, comment_cases[i].source, (uint32_t)len);
+        if (!tree || ts_node_has_error(ts_tree_root_node(tree))) {
+            printf("\n  Could not parse PHP leading comment case %zu\n", i);
+            if (tree)
+                ts_tree_delete(tree);
+            mismatches++;
+            continue;
+        }
+        TSNode root = ts_tree_root_node(tree);
+        TSNode node = ts_node_named_child(root, ts_node_named_child_count(root) - 1);
+        PHPLSPContext ctx;
+        php_lsp_init(&ctx, &arena, comment_cases[i].source, len, NULL, "test.main", NULL);
+        const char *c = php_lsp_fetch_phpdoc_c(&ctx, node);
+        const char *rust = php_lsp_fetch_phpdoc(&ctx, node);
+        if (!phplookup_same(c, rust) || !phplookup_same(rust, comment_cases[i].expected)) {
+            printf("\n  PHP leading comment case %zu: C [%s], Rust [%s], expected [%s]\n", i,
+                   c ? c : "(null)", rust ? rust : "(null)",
+                   comment_cases[i].expected ? comment_cases[i].expected : "(null)");
+            mismatches++;
+        }
+        ts_tree_delete(tree);
+    }
+    ts_parser_delete(parser);
+
+    const char *doc = "@param User $item @param array<int, User> $entry @var Imported $entry "
+                      "@var string $value @var User $value @var null $unchanged "
+                      "@param\n@param User $punctuated! @var User $_abc9 @var $missing";
+    const CBMType *integer = cbm_type_builtin(&arena, "int");
+    const CBMType *user = cbm_type_named(&arena, "test.main.User");
+    const CBMType *imported = cbm_type_named(&arena, "lib.Model");
+    const CBMType *indexed_users =
+        cbm_type_template(&arena, "array", (const CBMType *[]){integer, user}, 2);
+    const struct {
+        const char *name;
+        const CBMType *param;
+        const CBMType *var;
+    } bindings[] = {
+        {"item", user, NULL},
+        {"entry", indexed_users, imported},
+        {"value", NULL, user},
+        {"unchanged", integer, integer},
+        {"punctuated", user, NULL},
+        {"_abc9", NULL, user},
+        {"missing", NULL, NULL},
+    };
+    size_t binding_count = sizeof(bindings) / sizeof(bindings[0]);
+    for (int parameters = 0; parameters <= 1; parameters++) {
+        PHPLSPContext c_ctx, rust_ctx;
+        php_lsp_init(&c_ctx, &arena, "", 0, NULL, "test.main", NULL);
+        php_lsp_init(&rust_ctx, &arena, "", 0, NULL, "test.main", NULL);
+        php_lsp_add_use(&c_ctx, "Imported", "lib.Model", CBM_PHP_USE_CLASS);
+        php_lsp_add_use(&rust_ctx, "Imported", "lib.Model", CBM_PHP_USE_CLASS);
+        cbm_scope_bind(c_ctx.current_scope, "unchanged", integer);
+        cbm_scope_bind(rust_ctx.current_scope, "unchanged", integer);
+        php_lsp_bind_phpdoc_c(&c_ctx, NULL, parameters != 0);
+        php_lsp_bind_phpdoc(&rust_ctx, NULL, parameters != 0);
+        php_lsp_bind_phpdoc_c(&c_ctx, "", parameters != 0);
+        php_lsp_bind_phpdoc(&rust_ctx, "", parameters != 0);
+        php_lsp_bind_phpdoc_c(&c_ctx, doc, parameters != 0);
+        php_lsp_bind_phpdoc(&rust_ctx, doc, parameters != 0);
+        for (size_t i = 0; i < binding_count; i++) {
+            const CBMType *c = cbm_scope_lookup(c_ctx.current_scope, bindings[i].name);
+            const CBMType *rust = cbm_scope_lookup(rust_ctx.current_scope, bindings[i].name);
+            const CBMType *expected = parameters ? bindings[i].param : bindings[i].var;
+            if (!cbm_type_equal(c, rust) || !cbm_type_equal(rust, expected)) {
+                printf("\n  PHPDoc %s binding %s: C ", parameters ? "@param" : "@var",
+                       bindings[i].name);
+                if (c)
+                    phplsp_print_doc_type(c);
+                printf(", Rust ");
+                if (rust)
+                    phplsp_print_doc_type(rust);
+                printf(", expected ");
+                if (expected)
+                    phplsp_print_doc_type(expected);
+                printf("\n");
+                mismatches++;
+            }
+        }
+    }
+    cbm_arena_destroy(&arena);
+    ASSERT_EQ(0, mismatches);
+    printf("\n  Compared %zu PHPDoc cleanings, %zu leading comments, and %zu tag bindings in C and Rust.\n",
+           clean_count, comment_count, 2 * binding_count);
+    PASS();
+}
+
 SUITE(php_lsp) {
     RUN_TEST(phplsp_declared_types);
     RUN_TEST(phplsp_namespace_and_use_declarations);
     RUN_TEST(phplsp_phpdoc_types);
+    RUN_TEST(phplsp_phpdoc_comment_and_tag_parity);
     RUN_TEST(phplsp_project_function_binding_keeps_its_exact_target);
     RUN_TEST(phplsp_vendor_function_and_const_do_not_veto_project_class_alias);
     RUN_TEST(phplsp_vendor_complete_empty_is_distinct_from_unknown);
