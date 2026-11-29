@@ -97,12 +97,15 @@ struct Population<'a> {
     ops: &'a Operations,
 }
 
-unsafe fn slots<T>(arena: *mut Arena, len: usize) -> *mut T {
+pub(crate) unsafe fn slots<T>(arena: *mut Arena, len: usize) -> *mut T {
     // SAFETY: The arena belongs to the caller and native allocation aligns pointer slots.
     unsafe { cbm_arena_alloc(arena, len * size_of::<T>()).cast() }
 }
 
-unsafe fn finish<T>(storage: *mut *const T, count: usize) -> *const *const T {
+pub(crate) unsafe fn finish<T>(
+    storage: *mut *const T,
+    count: usize,
+) -> *const *const T {
     // SAFETY: The caller initialized count slots and reserved the terminator slot.
     unsafe {
         storage.add(count).write(null());
@@ -111,7 +114,7 @@ unsafe fn finish<T>(storage: *mut *const T, count: usize) -> *const *const T {
     }
 }
 
-unsafe fn array<T>(
+pub(crate) unsafe fn array<T>(
     arena: *mut Arena,
     items: impl Iterator<Item = *const T>,
     count: usize,

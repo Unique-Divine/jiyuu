@@ -1323,6 +1323,7 @@ void cbm_ts_lsp_test_collect_import_aliases(TSLSPContext *ctx, TSNode root) {
 
 // ── Stdlib seeds (Phase 5 will replace with generator) ────────────────────────
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 static void ts_reg_method(CBMTypeRegistry *reg, CBMArena *arena, const char *recv_qn,
                           const char *name, const CBMType *ret_type) {
     CBMRegisteredFunc rf;
@@ -1388,16 +1389,67 @@ static void ts_stdlib_patch_first_method(CBMTypeRegistry *reg, CBMArena *arena, 
 typedef void (*TSStdlibRegisterMethod)(CBMTypeRegistry *, CBMArena *, const char *, const char *,
                                        const CBMType *);
 
-extern void cbm_rust_ts_stdlib_register(
-    CBMTypeRegistry *reg, CBMArena *arena,
+typedef struct {
     void (*register_type)(CBMTypeRegistry *, CBMArena *, const char *, const char *const *,
-                          size_t, const TSStdlibMethod *, size_t),
-    TSStdlibRegisterMethod register_method, TSStdlibRegisterMethod patch_first_method);
+                          size_t, const TSStdlibMethod *, size_t);
+    TSStdlibRegisterMethod register_method;
+    TSStdlibRegisterMethod patch_first_method;
+} TSStdlibLegacyOps;
+
+extern void cbm_rust_ts_stdlib_register_legacy(CBMTypeRegistry *, CBMArena *,
+                                               const TSStdlibLegacyOps *);
+
+void cbm_ts_lsp_test_stdlib_register_c(CBMTypeRegistry *reg, CBMArena *arena) {
+    const TSStdlibLegacyOps ops = {ts_stdlib_register_type, ts_reg_method,
+                                   ts_stdlib_patch_first_method};
+    if (reg && arena)
+        cbm_rust_ts_stdlib_register_legacy(reg, arena, &ops);
+}
+#endif
+
+typedef struct {
+    const char *qn;
+    const CBMType **signature;
+} TSStdlibMethodSlot;
+
+typedef struct {
+    const char *(*join)(CBMArena *, const char *, const char *);
+    void (*add_type)(CBMTypeRegistry *, const char *, const char *, const char **, const char **,
+                     const char **);
+    void (*add_method)(CBMTypeRegistry *, const char *, const char *, const char *,
+                       const CBMType *, int);
+    TSStdlibMethodSlot (*method_at)(CBMTypeRegistry *, int);
+} TSStdlibOps;
+
+static void ts_stdlib_add_type(CBMTypeRegistry *reg, const char *qn, const char *name,
+                               const char **params, const char **methods, const char **method_qns) {
+    CBMRegisteredType row = {.qualified_name = qn, .short_name = name, .type_param_names = params,
+                             .method_names = methods, .method_qns = method_qns};
+    cbm_registry_add_type(reg, row);
+}
+
+static TSStdlibMethodSlot ts_stdlib_method_at(CBMTypeRegistry *reg, int index) {
+    if (index >= reg->func_count)
+        return (TSStdlibMethodSlot){0};
+    CBMRegisteredFunc *row = &reg->funcs[index];
+    return (TSStdlibMethodSlot){row->qualified_name, &row->signature};
+}
+
+static void ts_shape_add_method(CBMTypeRegistry *, const char *, const char *, const char *,
+                                const CBMType *, int);
+
+static const TSStdlibOps ts_stdlib_ops = {
+    .join = ts_symbol_join,
+    .add_type = ts_stdlib_add_type,
+    .add_method = ts_shape_add_method,
+    .method_at = ts_stdlib_method_at,
+};
+
+extern void cbm_rust_ts_stdlib_register(CBMTypeRegistry *, CBMArena *, const TSStdlibOps *);
 
 void cbm_ts_stdlib_register(CBMTypeRegistry *reg, CBMArena *arena) {
     if (reg && arena)
-        cbm_rust_ts_stdlib_register(reg, arena, ts_stdlib_register_type, ts_reg_method,
-                                    ts_stdlib_patch_first_method);
+        cbm_rust_ts_stdlib_register(reg, arena, &ts_stdlib_ops);
 }
 
 // ── Single-file entry point ───────────────────────────────────────────────────
