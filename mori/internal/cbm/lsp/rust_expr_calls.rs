@@ -1,7 +1,6 @@
 //! Infer types for Rust symbols, member accesses, and invocations.
 
 use std::ffi::{CStr, c_char, c_int, c_void};
-use std::ptr::null;
 
 use crate::ffi_output;
 use crate::go_eval::native::{Type, cbm_type_named, cbm_type_unknown};
@@ -199,20 +198,20 @@ impl Evaluator {
     ) -> Type {
         // SAFETY: Recursion and the constructors borrow data from the same context.
         unsafe {
-            if short_name == b"new" && cbm_rust_derefs_to_first_arg(receiver) {
-                if let Some(arg) =
+            if short_name == b"new"
+                && cbm_rust_derefs_to_first_arg(receiver)
+                && let Some(arg) =
                     args.and_then(|list| list.named_children().next())
-                {
-                    let element = self.visit(self.evaluate, arg);
-                    if !element.is_null() && !cbm_type_is_unknown(element) {
-                        ffi_output::written(&element, 1);
-                        return cbm_type_template(
-                            self.view.arena.cast(),
-                            receiver,
-                            &element,
-                            1,
-                        );
-                    }
+            {
+                let element = self.visit(self.evaluate, arg);
+                if !element.is_null() && !cbm_type_is_unknown(element) {
+                    ffi_output::written(&element, 1);
+                    return cbm_type_template(
+                        self.view.arena.cast(),
+                        receiver,
+                        &element,
+                        1,
+                    );
                 }
             }
             cbm_type_named(self.view.arena.cast(), receiver)
