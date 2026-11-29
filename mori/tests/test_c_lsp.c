@@ -17401,6 +17401,67 @@ TEST(clsp_issue1527_memo_allocation_failure_is_reported) {
 extern const TSLanguage *tree_sitter_cpp(void);
 
 typedef struct {
+    const char *operand;
+    bool truncated_source;
+} CChainOperandCase;
+
+static int check_clsp_chain_operands(const char *source, const CChainOperandCase *cases,
+                                      uint32_t count) {
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_cpp()));
+    TSTree *tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)strlen(source));
+    ASSERT_NOT_NULL(tree);
+    TSNode function = ts_node_named_child(ts_tree_root_node(tree), 0);
+    TSNode body = ts_node_child_by_field_name(function, "body", 4);
+    ASSERT(!ts_node_is_null(body));
+    ASSERT_EQ(ts_node_named_child_count(body), count);
+    for (uint32_t i = 0; i < count; i++) {
+        TSNode statement = ts_node_named_child(body, i);
+        ASSERT_STR_EQ(ts_node_type(statement), "expression_statement");
+        TSNode expression = ts_node_named_child(statement, 0);
+        ASSERT(!ts_node_is_null(expression));
+        int source_len = cases[i].truncated_source ? 0 : (int)strlen(source);
+        TSNode rust = cbm_c_lsp_test_chain_operand(expression, source, source_len, false);
+        TSNode c = cbm_c_lsp_test_chain_operand(expression, source, source_len, true);
+        ASSERT(ts_node_eq(rust, c));
+        if (cases[i].operand) {
+            ASSERT(!ts_node_is_null(rust));
+            uint32_t start = ts_node_start_byte(rust);
+            uint32_t length = ts_node_end_byte(rust) - start;
+            ASSERT_EQ(length, strlen(cases[i].operand));
+            ASSERT(memcmp(source + start, cases[i].operand, length) == 0);
+        } else {
+            ASSERT(ts_node_is_null(rust));
+        }
+    }
+    ts_tree_delete(tree);
+    ts_parser_delete(parser);
+    return 0;
+}
+
+TEST(clsp_chain_operand_expression_shapes) {
+    const char *source = "void f() { x.field; x.field(); direct(x); ns::direct(x);"
+                         "direct<int>(x); a[i]; p ? a : b; (a); a, b; -a; }";
+    const CChainOperandCase cases[] = {
+        {"x", false}, {"x.field", false}, {NULL, false}, {NULL, false}, {NULL, false},
+        {"a", false}, {"a", false},       {"a", false},  {"b", false},  {NULL, false},
+    };
+    return check_clsp_chain_operands(source, cases, sizeof(cases) / sizeof(cases[0]));
+}
+
+TEST(clsp_chain_operand_binary_operators) {
+    const char *source = "void f() { a == b; a != b; a < b; a > b; a <= b; a >= b;"
+                         "a && b; a || b; a << b; a /* comment */ + b; a + b; }";
+    const CChainOperandCase cases[] = {
+        {NULL, false}, {NULL, false}, {NULL, false}, {NULL, false}, {NULL, false},
+        {NULL, false}, {NULL, false}, {NULL, false}, {"a", false},  {"a", false},
+        {NULL, true},
+    };
+    return check_clsp_chain_operands(source, cases, sizeof(cases) / sizeof(cases[0]));
+}
+
+typedef struct {
     const char *name;
     bool has_cast;
 } CDynamicNameCase;
@@ -17831,6 +17892,8 @@ SUITE(c_lsp) {
     RUN_TEST(clsp_dynamic_resolver_name_literals);
     RUN_TEST(clsp_dynamic_resolver_name_casts);
     RUN_TEST(clsp_dynamic_resolver_name_null_expression);
+    RUN_TEST(clsp_chain_operand_expression_shapes);
+    RUN_TEST(clsp_chain_operand_binary_operators);
     RUN_TEST(clsp_issue1527_preprocessed_memo_failure_is_reported);
     RUN_TEST(clsp_issue1527_preprocessed_depth_failure_is_reported);
     RUN_TEST(registry_issue1527_index_preserves_registration_order);
