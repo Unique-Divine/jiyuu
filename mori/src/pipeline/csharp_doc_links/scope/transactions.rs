@@ -36,9 +36,9 @@ type Allocate = unsafe extern "C" fn(*mut c_void, usize) -> *mut c_void;
 type Release = unsafe extern "C" fn(*mut c_void);
 
 #[repr(C)]
-struct Transaction {
+pub(super) struct Transaction {
     index: *mut c_void,
-    table: *const NamespaceTable,
+    pub(super) table: *const NamespaceTable,
     undo: *mut Undo,
     quarantine: *mut HashTable,
     test_quarantine: *mut HashTable,
@@ -104,7 +104,7 @@ impl Transaction {
         Some(())
     }
 
-    fn publish_namespace(
+    pub(super) fn publish_namespace(
         &self,
         parent: c_int,
         path: &CStr,
@@ -137,7 +137,11 @@ impl Transaction {
         Some(id)
     }
 
-    fn quarantine(&self, name: *const c_char, test: bool) -> Option<()> {
+    pub(super) fn quarantine(
+        &self,
+        name: *const c_char,
+        test: bool,
+    ) -> Option<()> {
         let table = if test {
             self.test_quarantine
         } else {
@@ -162,7 +166,7 @@ impl Transaction {
         Some(())
     }
 
-    fn begin(&self) {
+    pub(super) fn begin(&self) {
         // SAFETY: The builder owns the scope's undo record and namespace count.
         let (undo, table) = unsafe { (&mut *self.undo, &*self.table) };
         undo.namespaces = unsafe { *table.count };
@@ -170,7 +174,7 @@ impl Transaction {
         undo.mark_count = 0;
     }
 
-    fn rollback(&self) {
+    pub(super) fn rollback(&self) {
         // SAFETY: The builder owns the scope's undo record and native name tables.
         let (undo, table) = unsafe { (&mut *self.undo, &*self.table) };
         for i in (0..undo.mark_count as usize).rev() {
@@ -231,12 +235,4 @@ unsafe extern "C" fn mori_cs_doclink_scope_begin(
 ) {
     // SAFETY: The parser owns the live scope transaction and index.
     (unsafe { &*transaction }).begin();
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_cs_doclink_scope_rollback(
-    transaction: *const Transaction,
-) {
-    // SAFETY: The parser owns the live scope transaction and index.
-    (unsafe { &*transaction }).rollback();
 }

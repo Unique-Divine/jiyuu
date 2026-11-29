@@ -16,25 +16,25 @@ const AMBIGUOUS: c_int = -2;
 // These layouts match cs_entity_t and cs_named_t in the native index.
 #[repr(C)]
 #[derive(Default)]
-struct Entity {
+pub(super) struct Entity {
     namespace: c_int,
     parent: c_int,
     owner: c_int,
-    twin: c_int,
+    pub(super) twin: c_int,
     used: bool,
     stub: c_int,
     rival_known: bool,
     rival: bool,
     name: *const c_char,
     arity: c_int,
-    kind: u8,
+    pub(super) kind: u8,
     declarations: *mut c_void,
     declaration_count: c_int,
     declaration_capacity: c_int,
     units: *mut c_int,
     unit_count: c_int,
-    bases: *mut c_int,
-    base_count: c_int,
+    pub(super) bases: *mut c_int,
+    pub(super) base_count: c_int,
     binds: *mut c_void,
     full: *mut c_void,
     full_count: c_int,

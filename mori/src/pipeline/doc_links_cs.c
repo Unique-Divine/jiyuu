@@ -126,7 +126,7 @@
  *     repository does not declare, a project whose global usings could not
  *     be evaluated. There is no list of well-known outside names; the one
  *     namespace treated as never the repository's own is `System` with what
- *     is under it (CS_STANDARD_ROOT)
+ *     is under it
  *   - missing: a name every scope level was asked for, in declared
  *     namespaces only; a name whose level has no overload with the written
  *     parameters; an inherited member named through a derived type or by a
@@ -155,7 +155,6 @@
 #include "helpers.h" /* cbm_fqn_module_source_lang */
 #include "pipeline/doc_links_msbuild.h"
 #include "foundation/arena.h"
-#include "foundation/compat_thread.h"
 #include "foundation/constants.h"
 #include "foundation/hash_table.h"
 #include "foundation/log.h"
@@ -170,7 +169,6 @@
 enum {
     CS_MAX_SEGS = 16,       /* segments of a written reference */
     CS_MAX_PARAMS = 24,     /* its parameters */
-    CS_MAX_SUPERS = 64,     /* supertypes one lookup follows */
     CS_MAX_OVERLOADS = 256, /* declarations of one name one lookup compares */
     CS_MAX_FOREIGN = 64,    /* other owners' types of one name one lookup compares */
     CS_MAX_NEST = 64,       /* the scanner's nesting limits (types, namespace segments) */
@@ -183,7 +181,6 @@ enum {
      * of a partial type; below it, the one shared tree that holds a complete
      * declaration (shared_owner()). */
     CS_POOL = -1,
-    CS_MAX_ROOTS = 3, /* Enum, ValueType, Object */
     /* 0: the compiler's rule, inherited members are never bound. 1: where the
      * compiler's lookup binds nothing, the nearest supertype that has the
      * member binds (a class's base classes, an interface's base interfaces,
@@ -202,17 +199,8 @@ typedef struct {
     const char *name; /* its own segment */
     bool declared;    /* a file declares it; else it is only above a declared one */
     bool prod;        /* product code declares it, or a namespace under it */
-    bool standard;    /* `System`, or a namespace under it (see CS_STANDARD_ROOT) */
+    bool standard;    /* `System`, or a namespace under it */
 } cs_ns_t;
-
-/* The one namespace no repository owns by declaring it. `System` is the
- * standard library's namespace by the language standard, and user code adds
- * to it (polyfills) without owning it: a name of `System`, or of a namespace
- * under it, that the repository does not have is the standard library's --
- * outside -- also where the repository declares that namespace. No other
- * root is treated so, and no list of names stands behind this: every other
- * namespace is the repository's as soon as a file declares it. */
-static const char CS_STANDARD_ROOT[] = "System";
 
 /* The IDs below retain the original directive order. Two written directives
  * remain two candidates even when they name the same target. */
@@ -547,7 +535,7 @@ typedef struct {
     int rejected;        /* files whose scope, written in this run, was refused */
     /* the unit part of the using steps, shared by the resolve workers; made
      * once the index is complete (NULL before, and when memory ran out) */
-    struct cs_unit_memo *unit_memo;
+    void *unit_memo;
 } cs_index_t;
 
 #if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
@@ -658,37 +646,6 @@ static bool ht_mark(cs_index_t *ix, CBMHashTable *ht, const char *key) {
     return true;
 }
 
-static bool cs_is_test_path(const char *rel) {
-    /* C# test code: a directory named tests/test, or a *.Tests / *.UnitTests /
-     * *.FunctionalTests project directory (the prototype's rule). */
-    const char *p = rel;
-    for (;;) {
-        const char *slash = strchr(p, '/');
-        if (!slash) {
-            return false;
-        }
-        size_t n = (size_t)(slash - p);
-        char seg[CBM_SZ_256];
-        if (n < sizeof(seg)) {
-            for (size_t i = 0; i < n; i++) {
-                seg[i] = (char)tolower((unsigned char)p[i]);
-            }
-            seg[n] = '\0';
-            if (strcmp(seg, "tests") == 0 || strcmp(seg, "test") == 0) {
-                return true;
-            }
-            static const char *const sfx[] = {".tests", ".unittests", ".functionaltests"};
-            for (size_t k = 0; k < sizeof(sfx) / sizeof(sfx[0]); k++) {
-                size_t sl = strlen(sfx[k]);
-                if (n >= sl && strcmp(seg + n - sl, sfx[k]) == 0) {
-                    return true;
-                }
-            }
-        }
-        p = slash + SKIP_ONE;
-    }
-}
-
 static bool cs_ci_suffix(const char *s, const char *sfx) {
     size_t n = strlen(s);
     size_t sl = strlen(sfx);
@@ -783,7 +740,6 @@ extern int mori_cs_doclink_scope_namespace(const cs_scope_transaction_t *transac
 extern bool mori_cs_doclink_scope_quarantine(const cs_scope_transaction_t *transaction,
                                               const char *name, bool test);
 extern void mori_cs_doclink_scope_begin(const cs_scope_transaction_t *transaction);
-extern void mori_cs_doclink_scope_rollback(const cs_scope_transaction_t *transaction);
 
 static int scope_namespace(void *work, int parent, const char *path) {
     cs_scope_work_t *w = work;
@@ -1217,25 +1173,12 @@ extern bool mori_cs_doclink_bind_nodes(const cbm_gbuf_t *graph, const char *modu
 
 /* ── Members by entity and name ──────────────────────────────────── */
 
-/* The key of the operators and indexers named `name` that `ent` declares:
- * those outside test code (`prod`), or all of them. false when it does not
- * fit (cannot be for a declared one: parse_member bounds the name). */
-static bool special_key(char *key, size_t cap, bool prod, int ent, const char *name) {
-    int n = snprintf(key, cap, "%c%d\x1f%s", prod ? 'P' : 'A', ent, name);
-    return n > 0 && (size_t)n < cap;
-}
+extern bool mori_cs_doclink_mark_special(cs_index_t *ix, CBMHashTable *table,
+                                        bool (*mark)(cs_index_t *, CBMHashTable *, const char *),
+                                        int ent, const char *name, unsigned char cls);
 
-/* Note an operator or indexer of `ent`. false when memory ran out. */
 static bool special_mark(cs_index_t *ix, int ent, const char *name, unsigned char cls) {
-    char key[CS_NAME_BUF + CBM_SZ_64];
-    if (!special_key(key, sizeof(key), false, ent, name)) {
-        return true;
-    }
-    if (!ht_mark(ix, ix->specials, key)) {
-        return false;
-    }
-    key[0] = 'P';
-    return (cls & CS_CLS_TEST) != 0 || ht_mark(ix, ix->specials, key);
+    return mori_cs_doclink_mark_special(ix, ix->specials, ht_mark, ent, name, cls);
 }
 
 static const cs_member_t *mref_member(const cs_index_t *ix, const cs_mref_t *r) {
@@ -1295,10 +1238,6 @@ extern bool mori_cs_doclink_build_extras(const cs_member_builder_t *builder,
                                           const cs_entity_t *entities, int entity_count,
                                           const cs_mref_t *members, int member_count,
                                           cs_extra_rows_t *out);
-extern int mori_cs_doclink_member_range(const cs_member_builder_t *builder, const cs_mref_t *rows,
-                                         int count, const cs_member_query_t *query, int *hi);
-extern int mori_cs_doclink_extra_range(const cs_extra_t *rows, int count, int twin,
-                                        const char *name, int arity, int *hi);
 
 static bool build_binds(cs_index_t *ix) {
     const cs_member_builder_t builder = member_builder(ix);
@@ -1326,17 +1265,6 @@ static bool build_extras(cs_index_t *ix) {
     ix->extras = out.rows;
     ix->nextras = out.count;
     return true;
-}
-
-static int mref_range(const cs_index_t *ix, int ent, const char *name, int group, const char *sig,
-                      int *hi) {
-    const cs_member_builder_t builder = member_builder((cs_index_t *)ix);
-    const cs_member_query_t query = {ent, name, group, sig};
-    return mori_cs_doclink_member_range(&builder, ix->mrefs, ix->nmrefs, &query, hi);
-}
-
-static int extra_range(const cs_index_t *ix, int twin, const char *name, int arity, int *hi) {
-    return mori_cs_doclink_extra_range(ix->extras, ix->nextras, twin, name, arity, hi);
 }
 
 /* ── Import candidate indexes ───────────────────────────────────── */
@@ -1469,24 +1397,8 @@ typedef struct {
     cs_memo_t *memo;
 } cs_ctx_t;
 
-static cs_res_t res_unres(int reason) {
-    return (cs_res_t){.st = CS_UNRES, .reason = reason};
-}
-
 static cs_res_t res_ambiguous(cs_why_t why) {
     return (cs_res_t){.st = CS_UNRES, .reason = CBM_DOCLINK_REASON_AMBIGUOUS, .why = why};
-}
-
-/* An entity and the shared trees' declaration that belongs to it: what a
- * reference sees of one type is in at most these two. */
-typedef struct {
-    int ent[PAIR_LEN];
-    int n;
-} cs_view_t;
-
-static cs_view_t view_of(const cs_index_t *ix, int ent) {
-    int twin = ix->ents[ent].twin;
-    return (cs_view_t){.ent = {ent, twin}, .n = twin >= 0 ? PAIR_LEN : SKIP_ONE};
 }
 
 /* ── Visibility and candidates ───────────────────────────────────── */
@@ -1513,29 +1425,6 @@ typedef struct {
     bool joined;       /* one type only because a contract is joined to its implementation */
     cs_why_t why;      /* what made several of them, when it was not the scope's rules */
 } cs_found_t;
-
-/* The result for a name with several candidates. */
-static cs_res_t found_ambiguous(const cs_found_t *fd) {
-    return res_ambiguous(fd->why);
-}
-
-static void found_add(cs_found_t *fd, char kind, int id) {
-    if (fd->n > 0 && fd->first.kind == kind && fd->first.id == id) {
-        return;
-    }
-    if (fd->n == 0) {
-        fd->first = (cs_cand_t){.kind = kind, .id = id};
-    }
-    fd->n++;
-}
-
-static void found_add_type(const cs_ctx_t *c, cs_found_t *fd, int ent) {
-    if (ent_visible(c, ent)) {
-        found_add(fd, 'T', ent);
-    } else {
-        fd->invisible = true;
-    }
-}
 
 /* The namespace `seg` under `parent` as this context sees it. For product
  * code a namespace that only test code declares does not exist: it is of no
@@ -1608,23 +1497,25 @@ typedef struct {
     int total;
 } cs_mspans_t;
 
-/* The members of `ent` named `name`; with `group` >= 0 only those of that
- * group with exactly the signature `sig`. */
+typedef struct {
+    const cs_member_builder_t *builder;
+    const cs_entity_t *entities;
+    int entity_count;
+    const cs_mref_t *members;
+    int member_count;
+} cs_member_view_t;
+
+extern void mori_cs_doclink_member_spans(const cs_member_view_t *index,
+                                         const cs_member_query_t *query, cs_mspans_t *out);
+
 static cs_mspans_t mref_spans(const cs_index_t *ix, int ent, const char *name, int group,
                               const char *sig) {
-    cs_mspans_t sp = {0};
-    cs_view_t v = view_of(ix, ent);
-    for (int k = 0; k < v.n; k++) {
-        int hi = 0;
-        int lo = mref_range(ix, v.ent[k], name, group, sig, &hi);
-        if (lo < hi) {
-            sp.lo[sp.n] = lo;
-            sp.hi[sp.n] = hi;
-            sp.n++;
-            sp.total += hi - lo;
-        }
-    }
-    return sp;
+    const cs_member_builder_t builder = member_builder((cs_index_t *)ix);
+    const cs_member_view_t index = {&builder, ix->ents, ix->nents, ix->mrefs, ix->nmrefs};
+    const cs_member_query_t query = {ent, name, group, sig};
+    cs_mspans_t spans;
+    mori_cs_doclink_member_spans(&index, &query, &spans);
+    return spans;
 }
 
 /* The members `ent` declares under the query's name. A type's own name names
@@ -1636,110 +1527,21 @@ static cs_mspans_t member_spans(const cs_ctx_t *c, int ent, const cs_query_t *q)
     return mref_spans(c->ix, ent, q->name, CS_NONE, NULL);
 }
 
-/* True when the member takes part in a lookup of this query: methods of any
- * arity for a name without type arguments, of that arity with them; every
- * other member only without them. */
-static bool member_viable(const cs_ctx_t *c, const cs_mref_t *r, const cs_query_t *q) {
-    const cs_member_t *m = mref_member(c->ix, r);
-    if (r->group == PAIR_LEN || (q->kind && m->kind != q->kind)) {
-        return false; /* an operator or indexer has no identifier */
-    }
-    if (q->ctors) {
-        return m->kind == 'c' && m->is_static == q->statics;
-    }
-    if (q->statics && !m->is_static) {
-        return false;
-    }
-    return m->kind == 'c' ? (q->arity <= 0 || m->arity == q->arity) : q->arity <= 0;
-}
+typedef struct {
+    const cs_entity_t *entities;
+    int count;
+    const CBMHashTable *specials;
+} cs_special_index_t;
 
-static bool mref_visible(const cs_ctx_t *c, const cs_mref_t *r) {
-    return !(c->prod && (r->cls & CS_CLS_TEST));
-}
+extern bool mori_cs_doclink_declares_special(const cs_special_index_t *index, const cs_ctx_t *c,
+                                             int ent, const char *name, uint64_t *visits);
 
-enum { CS_HAS_NONE = 0, CS_HAS_VISIBLE, CS_HAS_INVISIBLE };
-
-/* Does `ent` itself declare a member the query finds? A group larger than a
- * lookup compares counts as there (and comes out ambiguous). */
-static int members_named(const cs_ctx_t *c, int ent, const cs_query_t *q) {
-    const cs_index_t *ix = c->ix;
-    cs_mspans_t sp = member_spans(c, ent, q);
-    if (sp.total > CS_MAX_OVERLOADS) {
-        return CS_HAS_VISIBLE;
-    }
-    int state = CS_HAS_NONE;
-    for (int s = 0; s < sp.n; s++) {
-        for (int i = sp.lo[s]; i < sp.hi[s]; i++) {
-            cs_work(SKIP_ONE);
-            if (!member_viable(c, &ix->mrefs[i], q)) {
-                continue;
-            }
-            if (mref_visible(c, &ix->mrefs[i])) {
-                return CS_HAS_VISIBLE;
-            }
-            state = CS_HAS_INVISIBLE;
-        }
-    }
-    return state;
-}
-
-/* True when `ent` -- or the shared trees' declaration that belongs to it --
- * declares an operator or an indexer by this name (its token, or `this`)
- * that the context may see: asked of what was noted when the members were
- * listed (special_mark), whatever the number of such members. */
 static bool special_declared(const cs_ctx_t *c, int ent, const char *name) {
-    const cs_index_t *ix = c->ix;
-    cs_view_t v = view_of(ix, ent);
-    char key[CS_NAME_BUF + CBM_SZ_64];
-    for (int k = 0; k < v.n; k++) {
-        cs_work(SKIP_ONE);
-        if (special_key(key, sizeof(key), c->prod, v.ent[k], name) &&
-            cbm_ht_get(ix->specials, key)) {
-            return true;
-        }
-    }
-    return false;
-}
-
-/* The supertypes of `ent`, nearest first: a class's base classes, an
- * interface's base interfaces. At most CS_MAX_SUPERS; *more when the
- * hierarchy goes on behind them. (The compiler's cref lookup never comes
- * here: see CS_BIND_INHERITED.) */
-static int supers_of(const cs_index_t *ix, int ent, int *out, bool *more) {
-    int n = 0;
-    *more = false;
-    bool iface = ix->ents[ent].kind == 'i';
-    int cur = ent;
-    for (int head = -SKIP_ONE; head < n; head++) {
-        if (head >= 0) {
-            cur = out[head];
-        }
-        /* the bases its own declarations write, and those the shared trees'
-         * parts of it write */
-        cs_view_t v = view_of(ix, cur);
-        for (int k = 0; k < v.n; k++) {
-            const cs_entity_t *e = &ix->ents[v.ent[k]];
-            for (int b = 0; b < e->nbases; b++) {
-                char bk = ix->ents[e->bases[b]].kind;
-                if (iface ? bk != 'i' : !(bk == 'c' || bk == 'r')) {
-                    continue;
-                }
-                bool seen = e->bases[b] == ent;
-                for (int j = 0; !seen && j < n; j++) {
-                    seen = out[j] == e->bases[b];
-                }
-                if (seen) {
-                    continue;
-                }
-                if (n >= CS_MAX_SUPERS) {
-                    *more = true;
-                    return n;
-                }
-                out[n++] = e->bases[b];
-            }
-        }
-    }
-    return n;
+    const cs_special_index_t index = {c->ix->ents, c->ix->nents, c->ix->specials};
+    uint64_t visits;
+    bool found = mori_cs_doclink_declares_special(&index, c, ent, name, &visits);
+    cs_work(visits);
+    return found;
 }
 
 /* ── Reference syntax ────────────────────────────────────────────── */
@@ -1773,9 +1575,6 @@ typedef struct {
 
 /* The Rust parser borrows type argument spans from the input for the
  * duration of the using, base, or cref lookup. */
-extern bool mori_cs_doclink_parse_cref(const char *text, cs_ref_t *ref);
-extern bool mori_cs_doclink_unparsed_keyword(const char *text);
-
 /* ── Results ─────────────────────────────────────────────────────── */
 
 /* The one assembly that has only stubs of the type and takes the shared
@@ -1999,6 +1798,8 @@ _Static_assert(CS_MAX_OVERLOADS == 256 && PAIR_LEN == 2 && CS_CLS_TEST == 1 &&
 extern void mori_cs_doclink_choose_member(const cs_member_api_t *api, const cs_ctx_t *ctx,
                                            const cs_member_input_t *input,
                                            cs_member_decision_t *out);
+extern int mori_cs_doclink_named_member(const cs_member_api_t *api, const cs_ctx_t *ctx,
+                                       const cs_member_input_t *input, uint64_t *visits);
 
 static const cs_member_api_t member_api = {
     .definition = member_definition,
@@ -2019,38 +1820,42 @@ static cs_mb_t members_result(const cs_ctx_t *c, int ent, const cs_query_t *q, c
     return decision.state;
 }
 
-/* True when a part of the type `ent` that this reference does not see
- * declares `name`. `ent` is a shared trees' declaration that assemblies have
- * as a part of their type, seen here without one of them: the reference
- * stands in a shared tree, or in an assembly that has no part of its own.
- * One of those assemblies' own parts declares an implementation of that name
- * -- a nested type that the shared trees do not have, or (`types_only`
- * unset) a member. Which assembly the reference is compiled into is not
- * known, so the name is neither bound nor missing. A stub does not count: it
- * declares what the implementation declares. The assemblies are not walked:
- * what their parts add is looked up by the name (build_extras). *why: when
- * more assemblies declare a nested type of the name than one lookup compares
- * (and none of those compared is in view), that is said. */
+typedef struct {
+    const cs_entity_t *entities;
+    int count;
+    const cs_extra_t *extras;
+    int extra_count;
+} cs_part_index_t;
+
+typedef struct {
+    int ent;
+    const char *name;
+    int arity;
+    bool types_only;
+} cs_part_query_t;
+
+typedef struct {
+    int why;
+    uint64_t visits;
+} cs_part_result_t;
+
+_Static_assert(CS_MAX_FOREIGN == 64 && CS_WHY_PARTS == 4 && CS_WHY_LIMIT == 5,
+               "C# extra member view ABI");
+
+extern cs_part_result_t mori_cs_doclink_unseen_part(const cs_part_index_t *index, const cs_ctx_t *c,
+                                                    const cs_part_query_t *query);
+
 static bool unseen_part_declares(const cs_ctx_t *c, int ent, const char *name, int arity,
                                  bool types_only, cs_why_t *why) {
     const cs_index_t *ix = c->ix;
-    int hi = 0;
-    int lo = extra_range(ix, ent, name, type_arity(arity), &hi);
-    for (int i = lo; i < hi; i++) {
-        if (i - lo >= CS_MAX_FOREIGN) {
-            *why = CS_WHY_LIMIT;
-            return true;
-        }
-        cs_work(SKIP_ONE);
-        if (ent_visible(c, ix->extras[i].ent)) {
-            return true;
-        }
+    const cs_part_index_t index = {ix->ents, ix->nents, ix->extras, ix->nextras};
+    const cs_part_query_t query = {ent, name, arity, types_only};
+    cs_part_result_t result = mori_cs_doclink_unseen_part(&index, c, &query);
+    cs_work(result.visits);
+    if (result.why == CS_WHY_LIMIT) {
+        *why = CS_WHY_LIMIT;
     }
-    if (types_only) {
-        return false;
-    }
-    lo = extra_range(ix, ent, name, CS_NONE, &hi);
-    return lo < hi && (ix->extras[lo].prod || !c->prod);
+    return result.why >= 0;
 }
 
 /* True when `ent` declares an instance constructor without parameters. */
@@ -2069,100 +1874,17 @@ static bool declares_default_ctor(const cs_ctx_t *c, int ent) {
 
 /* ── Scope lookup ────────────────────────────────────────────────── */
 
-/* The types nested in `ent` and the members it declares itself, by the
- * query. A doc ID's member kind names a member, never a nested type. */
-static void level_entity(const cs_ctx_t *c, int ent, const cs_query_t *q, cs_found_t *fd) {
-    /* the shared trees' declaration seen without an assembly's own parts of
-     * the type: a name those parts declare is not told from what is here */
-    cs_why_t why = CS_WHY_PARTS;
-    if (c->ix->ents[ent].used &&
-        unseen_part_declares(c, ent, q->name, q->arity, q->types_only, &why)) {
-        fd->n += PAIR_LEN;
-        fd->why = why;
-        return;
-    }
-    if (!q->kind) {
-        add_types(c, false, ent, q->name, type_arity(q->arity), fd);
-    }
-    if (q->types_only) {
-        return;
-    }
-    int has = members_named(c, ent, q);
-    if (has == CS_HAS_VISIBLE) {
-        found_add(fd, 'M', ent);
-    } else if (has == CS_HAS_INVISIBLE) {
-        fd->invisible = true;
-    }
-}
-
-/* What an alias was resolved to, as a candidate. */
-static void add_alias_target(const cs_ctx_t *c, const cs_using_t *u, cs_found_t *fd) {
-    if (u->ent >= 0) {
-        found_add_type(c, fd, u->ent);
-        fd->joined = fd->joined || u->joined;
-    } else if (u->ent == CS_AMBIGUOUS) {
-        fd->n += PAIR_LEN;
-    } else if (u->ns >= 0) {
-        found_add(fd, 'N', u->ns);
-    } else {
-        found_add(fd, 'X', CS_NONE);
-    }
-}
+static void level_entity(const cs_ctx_t *c, int ent, const cs_query_t *q, cs_found_t *fd);
+static void level_aliases(const cs_ctx_t *c, const cs_using_t *us, int n,
+                          const cs_using_index_t *index, const cs_query_t *q, cs_found_t *fd);
+static void level_using(const cs_ctx_t *c, const cs_using_t *u, const cs_query_t *q,
+                        bool a_type_name, cs_found_t *fd);
 
 /* True once a level has two candidates: the lookup is ambiguous whatever the
  * directives after them bring, so they are not asked (S5). Which candidate
  * came first, and whether there was one, never depends on the ones skipped. */
 static bool found_decided(const cs_found_t *fd) {
     return fd->n > SKIP_ONE;
-}
-
-static void level_aliases(const cs_ctx_t *c, const cs_using_t *us, int n,
-                          const cs_using_index_t *index, const cs_query_t *q, cs_found_t *fd) {
-    /* an alias names a type or a namespace: no candidate for `Name{T}` */
-    if (q->arity > 0) {
-        return;
-    }
-    if (!index || !index->ready) {
-        for (int i = 0; i < n && !found_decided(fd); i++) {
-            cs_work(SKIP_ONE);
-            if (us[i].kind == 'a' && strcmp(us[i].alias, q->name) == 0) {
-                add_alias_target(c, &us[i], fd);
-            }
-        }
-        return;
-    }
-    size_t lo = 0;
-    size_t hi = index->naliases;
-    while (lo < hi) {
-        cs_work(SKIP_ONE);
-        size_t mid = lo + (hi - lo) / PAIR_LEN;
-        if (strcmp(index->aliases[mid].name, q->name) < 0) {
-            lo = mid + SKIP_ONE;
-        } else {
-            hi = mid;
-        }
-    }
-    for (size_t i = lo; i < index->naliases && !found_decided(fd); i++) {
-        cs_work(SKIP_ONE);
-        if (strcmp(index->aliases[i].name, q->name)) {
-            break;
-        }
-        add_alias_target(c, &us[index->aliases[i].id], fd);
-    }
-}
-
-/* The original resolver is shared by the full scan and candidate path. */
-static void level_using(const cs_ctx_t *c, const cs_using_t *u, const cs_query_t *q,
-                        bool a_type_name, cs_found_t *fd) {
-    cs_work(SKIP_ONE);
-    if (u->kind == 'n' && u->ns >= 0 && a_type_name) {
-        /* a using brings a namespace's types, not the namespaces in it */
-        add_types(c, true, u->ns, q->name, type_arity(q->arity), fd);
-    } else if (u->kind == 's' && u->ent >= 0) {
-        cs_query_t statics = *q;
-        statics.statics = true;
-        level_entity(c, u->ent, &statics, fd);
-    }
 }
 
 /* The directives of a using step that give a query anything, in order (R1):
@@ -2313,8 +2035,6 @@ struct cs_memo {
     bool off;
 };
 
-enum { CS_MEMO_KEY = CS_NAME_BUF + CBM_SZ_128 };
-
 /* Holds no memory until the first step is remembered: most files ask few
  * using steps, and a memo is made for every file that has references. */
 static void memo_init(cs_memo_t *m) {
@@ -2328,198 +2048,83 @@ static void memo_destroy(cs_memo_t *m) {
     memset(m, 0, sizeof(*m));
 }
 
-/* The key of one using step; false when it does not fit (not remembered). */
-static bool memo_key(char *buf, size_t cap, const cs_ctx_t *c, int region, int unit,
-                     const cs_query_t *q) {
-    int n = snprintf(buf, cap, "%d|%d|%d|%d|%d|%d|%d|%d%d%d%c|%s", c->file, region, unit, c->unit,
-                     c->group, (int)c->prod, q->arity, (int)q->types_only, (int)q->statics,
-                     (int)q->ctors, q->kind ? q->kind : '-', q->name);
-    return n > 0 && (size_t)n < cap;
+typedef struct {
+    bool (*prescreen)(const cs_ctx_t *, const cs_unit_t *, const cs_query_t *, bool *);
+    void (*scan)(const cs_ctx_t *, const cs_unit_t *, const cs_query_t *, cs_found_t *,
+                 cs_active_rec_t *);
+    void (*add)(const cs_ctx_t *, const cs_unit_t *, int, const cs_query_t *, bool, cs_found_t *);
+    void (*work)(uint64_t);
+} cs_unit_memo_api_t;
+
+extern void *mori_cs_doclink_unit_memo_new(void);
+extern void mori_cs_doclink_unit_memo_free(void *memo);
+extern void mori_cs_doclink_unit_using_step(const cs_unit_memo_api_t *api, const cs_ctx_t *c,
+                                            const cs_unit_t *unit, const void *memo,
+                                            const cs_query_t *q, cs_found_t *found);
+
+static bool unit_may_give(const cs_ctx_t *c, const cs_unit_t *unit, const cs_query_t *q,
+                           bool *a_type_name) {
+    return usings_may_give(c, unit->nusings, &unit->using_index, q, a_type_name);
 }
 
-static bool memo_get(const cs_memo_t *m, const char *key, cs_found_t *out) {
-    cs_work(SKIP_ONE);
-    const cs_found_t *hit = m->steps ? (const cs_found_t *)cbm_ht_get(m->steps, key) : NULL;
-    if (hit) {
-        *out = *hit;
-    }
-    return hit != NULL;
+static void unit_scan(const cs_ctx_t *c, const cs_unit_t *unit, const cs_query_t *q,
+                       cs_found_t *found, cs_active_rec_t *record) {
+    level_usings(c, unit->usings, unit->nusings, &unit->using_index, q, found, record);
 }
 
-static void memo_put(cs_memo_t *m, const char *key, const cs_found_t *step) {
-    if (!m->steps) {
-        m->steps = cbm_ht_create(CBM_SZ_16);
-        if (!m->steps) {
-            m->off = true;
-            return;
-        }
-    }
-    char *k = cbm_arena_strdup(&m->arena, key);
-    cs_found_t *v = (cs_found_t *)cbm_arena_alloc(&m->arena, sizeof(*v));
-    if (!k || !v) {
-        m->off = true;
-        return;
-    }
-    *v = *step;
-    cbm_ht_set(m->steps, k, v);
-    m->off = cbm_ht_get(m->steps, k) != v; /* an insert that did not take */
+static void unit_add(const cs_ctx_t *c, const cs_unit_t *unit, int id, const cs_query_t *q,
+                      bool a_type_name, cs_found_t *found) {
+    level_using(c, &unit->usings[id], q, a_type_name, found);
 }
 
-/* The unit part of a using step (R1): which of a unit's directives give a
- * query anything, in order, up to where they alone decide it. What a
- * directive gives reads only the context's unit, assembly and product flag
- * (level_using), so the list is the same for every file of the unit that
- * asks the query: it is found once per run, shared by the resolve workers
- * (guarded), and each file then asks only those directives after its own --
- * stopping where the walk of all of them would, which is never later than
- * where they alone are decided. Each list is found once: by the first
- * worker that asks for it, while the others that ask for the same key hold
- * on until it is there (a step's cost never depends on the scheduling). A
- * memo that ran out of memory stops remembering; the lookups stay exact. */
-typedef struct cs_unit_step {
-    cbm_mutex_t mu; /* held by the worker that finds the list, until it is there */
-    int *ids;       /* the directives, in order (memory-core block, or NULL) */
-    int n;
-    bool failed;               /* memory ran out finding it: askers walk all directives */
-    struct cs_unit_step *next; /* every step, for the memo's release */
-} cs_unit_step_t;
-
-typedef struct cs_unit_memo {
-    cbm_mutex_t mu;      /* guards steps, arena, all and off */
-    CBMHashTable *steps; /* key -> cs_unit_step_t in `arena` */
-    CBMArena arena;
-    cs_unit_step_t *all;
-    bool off;
-} cs_unit_memo_t;
-
-static cs_unit_memo_t *unit_memo_new(void) {
-    cs_unit_memo_t *m = (cs_unit_memo_t *)cbm_calloc(CBM_MEM_CLASS_OTHER, sizeof(*m));
-    if (!m) {
-        return NULL;
-    }
-    cbm_mutex_init(&m->mu);
-    cbm_arena_init_lazy(&m->arena, CBM_ARENA_APPEND_BLOCK);
-    return m;
-}
-
-static void unit_memo_free(cs_unit_memo_t *m) {
-    if (!m) {
-        return;
-    }
-    for (cs_unit_step_t *e = m->all; e; e = e->next) {
-        cbm_mutex_destroy(&e->mu);
-        cbm_free(CBM_MEM_CLASS_OTHER, e->ids);
-    }
-    cbm_ht_free(m->steps);
-    cbm_arena_destroy(&m->arena);
-    cbm_mutex_destroy(&m->mu);
-    cbm_free(CBM_MEM_CLASS_OTHER, m);
-}
-
-/* The key of one unit step: everything it reads. false when it does not fit. */
-static bool unit_key(char *buf, size_t cap, const cs_ctx_t *c, const cs_query_t *q) {
-    int n = snprintf(buf, cap, "%d|%d|%d|%d|%d%d%d%c|%s", c->unit, c->group, (int)c->prod, q->arity,
-                     (int)q->types_only, (int)q->statics, (int)q->ctors, q->kind ? q->kind : '-',
-                     q->name);
-    return n > 0 && (size_t)n < cap;
-}
-
-/* The step under `key` (the caller holds the memo's lock); a new one is
- * added with its lock held, and *mine set: the caller finds its list. NULL
- * when memory ran out. */
-static cs_unit_step_t *unit_step_at(cs_unit_memo_t *m, const char *key, bool *mine) {
-    *mine = false;
-    if (!m->steps) {
-        m->steps = cbm_ht_create(CBM_SZ_64);
-        if (!m->steps) {
-            return NULL;
-        }
-    }
-    cs_unit_step_t *had = (cs_unit_step_t *)cbm_ht_get(m->steps, key);
-    if (had) {
-        return had;
-    }
-    char *k = cbm_arena_strdup(&m->arena, key);
-    cs_unit_step_t *e = (cs_unit_step_t *)cbm_arena_alloc(&m->arena, sizeof(*e));
-    if (!k || !e) {
-        return NULL;
-    }
-    memset(e, 0, sizeof(*e));
-    cbm_mutex_init(&e->mu);
-    cbm_mutex_lock(&e->mu);
-    e->next = m->all;
-    m->all = e;
-    cbm_ht_set(m->steps, k, e);
-    if (cbm_ht_get(m->steps, k) != e) {
-        e->failed = true; /* an insert that did not take: kept for release only */
-        cbm_mutex_unlock(&e->mu);
-        return NULL;
-    }
-    *mine = true;
-    return e;
-}
-
-/* What the unit's directives give the query after the region's (`fd`). */
 static void unit_usings(const cs_ctx_t *c, const cs_unit_t *unit, const cs_query_t *q,
-                        cs_found_t *fd) {
-    bool a_type_name = false;
-    if (!usings_may_give(c, unit->nusings, &unit->using_index, q, &a_type_name)) {
-        return; /* nothing to ask, nothing to remember */
-    }
-    cs_unit_memo_t *m = c->ix->unit_memo;
-    char key[CS_MEMO_KEY];
-    cs_unit_step_t *e = NULL;
-    bool mine = false;
-    if (m && unit_key(key, sizeof(key), c, q)) {
-        cs_work(SKIP_ONE);
-        cbm_mutex_lock(&m->mu);
-        e = m->off ? NULL : unit_step_at(m, key, &mine);
-        m->off = m->off || !e;
-        cbm_mutex_unlock(&m->mu);
-    }
-    if (e && mine) {
-        cs_active_rec_t rec = {0};
-        cs_found_t alone = {0};
-        level_usings(c, unit->usings, unit->nusings, &unit->using_index, q, &alone, &rec);
-        e->failed = rec.failed;
-        e->ids = rec.failed ? NULL : rec.ids;
-        e->n = rec.failed ? 0 : rec.n;
-        if (rec.failed) {
-            cbm_free(CBM_MEM_CLASS_OTHER, rec.ids);
-        }
-        cbm_mutex_unlock(&e->mu);
-    } else if (e) {
-        cbm_mutex_lock(&e->mu); /* the list is there once its finder lets go */
-        cbm_mutex_unlock(&e->mu);
-    }
-    if (!e || e->failed) {
-        level_usings(c, unit->usings, unit->nusings, &unit->using_index, q, fd, NULL);
-        return;
-    }
-    for (int i = 0; i < e->n && !found_decided(fd); i++) {
-        level_using(c, &unit->usings[e->ids[i]], q, a_type_name, fd);
-    }
+                        cs_found_t *found) {
+    static const cs_unit_memo_api_t api = {unit_may_give, unit_scan, unit_add, cs_work};
+    mori_cs_doclink_unit_using_step(&api, c, unit, c->ix->unit_memo, q, found);
 }
 
-/* What the directives of this scope level give the query: the region's own
- * (`us`, when asked) and, at the global namespace, the unit's. Asked once per
- * key when the context has a memo. */
+typedef struct {
+    CBMHashTable **steps;
+    CBMArena *arena;
+    bool *off;
+} cs_memo_view_t;
+
+typedef struct {
+    int region;
+    const cs_using_t *us;
+    int nus;
+    const cs_using_index_t *index;
+    const cs_unit_t *unit;
+} cs_using_step_t;
+
+typedef struct {
+    void (*scan)(const cs_ctx_t *, const cs_using_t *, int, const cs_using_index_t *,
+                 const cs_query_t *, cs_found_t *);
+    void (*scan_unit)(const cs_ctx_t *, const cs_unit_t *, const cs_query_t *, cs_found_t *);
+    void (*work)(uint64_t);
+} cs_using_step_api_t;
+
+static void scan_using_step(const cs_ctx_t *c, const cs_using_t *us, int n,
+                            const cs_using_index_t *index, const cs_query_t *q,
+                            cs_found_t *found) {
+    level_usings(c, us, n, index, q, found, NULL);
+}
+
+extern void mori_cs_doclink_using_step(const cs_using_step_api_t *api, const cs_ctx_t *c,
+                                        const cs_memo_view_t *memo, const cs_using_step_t *step,
+                                        const cs_query_t *q, cs_found_t *found);
+
 static void using_step(const cs_ctx_t *c, int region, const cs_using_t *us, int nus,
                        const cs_using_index_t *usi, const cs_unit_t *unit, const cs_query_t *q,
                        cs_found_t *step) {
-    char key[CS_MEMO_KEY];
-    bool keyed = c->memo && !c->memo->off &&
-                 memo_key(key, sizeof(key), c, region, unit ? c->unit : CS_NONE, q);
-    if (keyed && memo_get(c->memo, key, step)) {
-        return;
+    static const cs_using_step_api_t api = {scan_using_step, unit_usings, cs_work};
+    cs_memo_t *m = c->memo;
+    cs_memo_view_t memo = {0};
+    if (m) {
+        memo = (cs_memo_view_t){&m->steps, &m->arena, &m->off};
     }
-    level_usings(c, us, nus, usi, q, step, NULL);
-    if (unit && !found_decided(step)) {
-        unit_usings(c, unit, q, step);
-    }
-    if (keyed) {
-        memo_put(c->memo, key, step);
-    }
+    const cs_using_step_t input = {region, us, nus, usi, unit};
+    mori_cs_doclink_using_step(&api, c, m ? &memo : NULL, &input, q, step);
 }
 
 typedef struct {
@@ -2641,77 +2246,16 @@ static bool scope_open(const cs_ctx_t *c) {
 
 /* ── Members of a type ───────────────────────────────────────────── */
 
-/* The implicit roots a type of this kind derives from without naming them,
- * as far as the repository declares them. */
-static int implicit_roots(const cs_ctx_t *c, char kind, int *out) {
-    static const char *const enum_roots[] = {"Enum", "ValueType", "Object", NULL};
-    static const char *const value_roots[] = {"ValueType", "Object", NULL};
-    static const char *const object_root[] = {"Object", NULL};
-    static const char system_ns[] = "System";
-    const char *const *roots = object_root;
-    if (kind == 'e') {
-        roots = enum_roots;
-    } else if (kind == 's' || kind == 't') {
-        roots = value_roots;
-    } else if (kind == 'i' || kind == 'd') {
-        return 0;
-    }
-    int sys = ns_find(c->ix, 0, system_ns, sizeof(system_ns) - SKIP_ONE);
-    int n = 0;
-    for (int i = 0; sys >= 0 && roots[i]; i++) {
-        cs_found_t fd = {0};
-        add_types(c, true, sys, roots[i], 0, &fd);
-        if (fd.n == SKIP_ONE) {
-            out[n++] = fd.first.id;
-        }
-    }
-    return n;
-}
-
-/* NOT the compiler's rule (see CS_BIND_INHERITED): where the compiler's
- * lookup has bound nothing, the member `seg` of the nearest supertype of
- * `ent` that has one. false when the index does not bind inherited members,
- * and when no supertype in view has the name. */
 static bool inherited_result(const cs_ctx_t *c, int ent, const cs_seg_t *seg, const cs_use_t *u,
-                             char kind, cs_res_t *res) {
-    const cs_index_t *ix = c->ix;
-    if (!ix->bind_inherited) {
-        return false;
-    }
-    int sup[CS_MAX_SUPERS + CS_MAX_ROOTS];
-    bool more = false;
-    int n = supers_of(ix, ent, sup, &more);
-    n += implicit_roots(c, ix->ents[ent].kind, sup + n);
-    cs_query_t q = {.name = seg->name, .arity = seg->arity, .kind = kind};
-    for (int i = 0; i < n; i++) {
-        cs_work(SKIP_ONE);
-        cs_found_t fd = {0};
-        level_entity(c, sup[i], &q, &fd);
-        if (fd.n > SKIP_ONE) {
-            *res = found_ambiguous(&fd);
-            return true;
-        }
-        if (fd.n == SKIP_ONE && fd.first.kind == 'T' && !u->has_params) {
-            *res = type_result(c, fd.first.id, u->exact);
-            return true;
-        }
-        cs_mb_t st = fd.n == SKIP_ONE && fd.first.kind == 'M'
-                         ? members_result(c, sup[i], &q, u, res)
-                         : CS_MB_NONE;
-        if (st == CS_MB_RES) {
-            return true;
-        }
-        if (st == CS_MB_INVISIBLE || fd.invisible) {
-            *res = res_unres(CBM_DOCLINK_REASON_TEST_ONLY);
-            return true;
-        }
-    }
-    if (more) {
-        *res = res_unres(CBM_DOCLINK_REASON_GRAPH_GAP); /* a hierarchy past CS_MAX_SUPERS */
-        return true;
-    }
-    return false;
+                             char kind, cs_res_t *res);
+
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+static atomic_bool cs_test_enable_inherited;
+
+void cbm_doclink_cs_test_enable_inherited(bool on) {
+    atomic_store(&cs_test_enable_inherited, on);
 }
+#endif
 
 typedef struct {
     const char *name;
@@ -2784,9 +2328,6 @@ _Static_assert(CS_NONE == -1 && CS_UNRES == 1 && CS_LOCAL == 2 &&
                    CBM_DOCLINK_REASON_GRAPH_GAP == 5 && CBM_DOCLINK_REASON_UNPARSEABLE == 6,
                "C# reference result ABI");
 
-extern void mori_cs_doclink_resolve_form(const cs_dispatch_t *lookup, const cs_ctx_t *ctx,
-                                         const cs_ref_t *ref, cs_res_t *out);
-
 static const cs_dispatch_t lookup_api = {
     .add_types = add_types,
     .namespace_in_view = ns_in_view,
@@ -2803,23 +2344,88 @@ static const cs_dispatch_t lookup_api = {
                  outcome_namespace_open, outcome_stub},
 };
 
-static cs_res_t resolve_ref(const cs_ctx_t *c, const cs_ref_t *r) {
-    cs_res_t out;
-    mori_cs_doclink_resolve_form(&lookup_api, c, r, &out);
-    return out;
+typedef struct {
+    const cs_dispatch_t *lookup;
+    int (*unseen_reason)(const cs_ctx_t *, int, const cs_query_t *);
+    int (*named_members)(const cs_ctx_t *, int, const cs_query_t *);
+} cs_entity_candidates_t;
+
+extern void mori_cs_doclink_level_entity(const cs_entity_candidates_t *api, const cs_ctx_t *c,
+                                         int ent, const cs_query_t *query, cs_found_t *found);
+extern uint64_t mori_cs_doclink_add_aliases(const cs_ctx_t *c,
+                                          bool (*visible)(const cs_ctx_t *, int),
+                                          const cs_using_t *us, int n, const cs_using_index_t *index,
+                                          const cs_query_t *query, cs_found_t *found);
+extern void mori_cs_doclink_add_using(const cs_dispatch_t *lookup, const cs_ctx_t *c,
+                                     const cs_using_t *using, const cs_query_t *query,
+                                     bool known_type, cs_found_t *found);
+
+static int candidate_unseen_reason(const cs_ctx_t *c, int ent, const cs_query_t *q) {
+    cs_why_t why = CS_WHY_PARTS;
+    if (c->ix->ents[ent].used &&
+        unseen_part_declares(c, ent, q->name, q->arity, q->types_only, &why)) {
+        return (int)why;
+    }
+    return CS_NONE;
+}
+
+static int candidate_named_members(const cs_ctx_t *c, int ent, const cs_query_t *q) {
+    const cs_member_input_t input = {c->ix->mrefs, member_spans(c, ent, q), ent, q, NULL};
+    uint64_t visits;
+    int state = mori_cs_doclink_named_member(&member_api, c, &input, &visits);
+    cs_work(visits);
+    return state;
+}
+
+static void level_entity(const cs_ctx_t *c, int ent, const cs_query_t *q, cs_found_t *fd) {
+    static const cs_entity_candidates_t api = {&lookup_api, candidate_unseen_reason,
+                                               candidate_named_members};
+    mori_cs_doclink_level_entity(&api, c, ent, q, fd);
+}
+
+static void level_aliases(const cs_ctx_t *c, const cs_using_t *us, int n,
+                          const cs_using_index_t *index, const cs_query_t *q, cs_found_t *fd) {
+    cs_work(mori_cs_doclink_add_aliases(c, ent_visible, us, n, index, q, fd));
+}
+
+static void level_using(const cs_ctx_t *c, const cs_using_t *u, const cs_query_t *q,
+                        bool a_type_name, cs_found_t *fd) {
+    cs_work(SKIP_ONE);
+    mori_cs_doclink_add_using(&lookup_api, c, u, q, a_type_name, fd);
+}
+
+typedef struct {
+    const cs_entity_t *entities;
+    int count;
+    int system_namespace;
+} cs_inherited_index_t;
+
+typedef struct {
+    int entity;
+    const cs_seg_t *segment;
+    const cs_use_t *use;
+    char kind;
+} cs_inherited_query_t;
+
+extern bool mori_cs_doclink_inherited_member(const cs_dispatch_t *lookup, const cs_ctx_t *c,
+                                              const cs_inherited_index_t *index,
+                                              const cs_inherited_query_t *input,
+                                              void (*work)(uint64_t), cs_res_t *out);
+
+static bool inherited_result(const cs_ctx_t *c, int ent, const cs_seg_t *seg, const cs_use_t *u,
+                             char kind, cs_res_t *res) {
+    if (!c->ix->bind_inherited) {
+        return false;
+    }
+    static const char system_ns[] = "System";
+    const cs_index_t *ix = c->ix;
+    int system = ns_find(ix, 0, system_ns, sizeof(system_ns) - SKIP_ONE);
+    const cs_inherited_index_t index = {ix->ents, ix->nents, system};
+    const cs_inherited_query_t input = {ent, seg, u, kind};
+    return mori_cs_doclink_inherited_member(&lookup_api, c, &index, &input, cs_work, res);
 }
 
 /* ── Context ─────────────────────────────────────────────────────── */
-
-typedef struct {
-    int region;
-    int type;
-    int member;
-    bool checked_member;
-} cs_source_location_t;
-
-extern bool mori_cs_doclink_source_location(const cs_scope_tables_t *tables, uint32_t line,
-                                           bool file_doc, cs_source_location_t *out);
 
 /* A scope of file `file`: the namespace declaration `region`, the type
  * `type` and the ones around it. */
@@ -2837,9 +2443,8 @@ static void ctx_at(cs_ctx_t *c, const cs_index_t *ix, int file, int region, int 
     c->skip_region = CS_NONE;
 }
 
-static bool source_location(const cs_file_t *f, uint32_t line, bool file_doc,
-                            cs_source_location_t *out) {
-    const cs_scope_tables_t tables = {
+static cs_scope_tables_t reference_tables(const cs_file_t *f) {
+    return (cs_scope_tables_t){
         .regions = f->regions,
         .nregions = f->nregions,
         .types = f->types,
@@ -2850,7 +2455,6 @@ static bool source_location(const cs_file_t *f, uint32_t line, bool file_doc,
         .nunplaced = f->nunplaced,
         .members_by_start = f->members_by_start,
     };
-    return mori_cs_doclink_source_location(&tables, line, file_doc, out);
 }
 
 /* ── Usings and base lists ───────────────────────────────────────── */
@@ -3091,7 +2695,7 @@ static void cs_destroy(void *index) {
                  (unsigned long long)(ix->stats ? atomic_load(&ix->stats->rejected) : 0));
         cbm_log_warn("doc_links.cs.rejected_scopes", "files", files, "references", refs);
     }
-    unit_memo_free(ix->unit_memo);
+    mori_cs_doclink_unit_memo_free(ix->unit_memo);
     cbm_free(CBM_MEM_CLASS_OTHER, ix->undo.flags);
     cbm_free(CBM_MEM_CLASS_OTHER, ix->undo.marks);
     cbm_free(CBM_MEM_CLASS_OTHER, ix->stats);
@@ -3124,6 +2728,9 @@ static bool build_tables(cs_index_t *ix, const cbm_doclink_build_in_t *in) {
     cbm_arena_init(&ix->arena);
     ix->project = in->ctx->project_name;
     ix->bind_inherited = CS_BIND_INHERITED;
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    ix->bind_inherited = ix->bind_inherited || atomic_load(&cs_test_enable_inherited);
+#endif
     ix->ns_by_key = cbm_ht_create(CBM_SZ_1K);
     ix->ent_by_key = cbm_ht_create(CBM_SZ_4K);
     ix->type_names = cbm_ht_create(CBM_SZ_4K);
@@ -3167,21 +2774,8 @@ static void undo_begin(cs_index_t *ix) {
     mori_cs_doclink_scope_begin(&transaction);
 }
 
-static void undo_scope(cs_index_t *ix) {
-    const cs_namespace_table_t table = namespace_table(ix);
-    const cs_scope_transaction_t transaction = scope_transaction(ix, &table);
-    mori_cs_doclink_scope_rollback(&transaction);
-}
-
 extern bool mori_cs_doclink_scope_marked_rejected(const char *scope);
 extern char *mori_cs_doclink_rejected_scope(const char *scope);
-extern bool mori_cs_doclink_quarantine_refused(const char *scope, void *work,
-                                               bool (*quarantine)(void *work, const char *name));
-
-static bool quarantine_refused(cs_index_t *ix, const cs_file_t *f, const char *scope) {
-    cs_scope_work_t work = {.index = ix, .file = f};
-    return mori_cs_doclink_quarantine_refused(scope, &work, scope_quarantine);
-}
 
 /* Whether this reader takes a scope blob written in this run: its record
  * checks, on an index of the blob's own (what makes a blob refused depends on
@@ -3235,76 +2829,47 @@ void cbm_doclink_cs_test_unit_memo(bool on) {
 }
 #endif
 
-/* Every file of the index with what its scope declares. A scope read back
- * from the store that this reader refuses is not one this code wrote: the
- * index is not built over it (nothing may be resolved around a declaration
- * that is not known), and its path is returned. A scope written in this run
- * that the reader refuses is the scanner's and this reader's disagreement,
- * which costs only its own file: what its parse set is taken back, the file
- * declares nothing, and its references are graph gaps (counted, logged). The
- * names of its types are quarantined: what it declares is unknown, so a
- * reference to one of them from any file is a graph gap too. A scope stored
- * as the rejected marker is read as in the run that refused it.
- * Returns "" when memory ran out, NULL when all is well. */
+typedef struct {
+    cs_index_t *index;
+    const cbm_doclink_file_t *inputs;
+    cs_file_t *files;
+    int count;
+    int *run_to_file;
+    int run_count;
+    const bool *oom;
+    const cs_scope_transaction_t *transaction;
+    int *rejected;
+} cs_file_builder_t;
+
+typedef struct {
+    const char *(*module)(cs_index_t *, const char *);
+    void *(*allocate)(cs_index_t *, size_t);
+    int (*unit)(cs_index_t *, CBMHashTable *, const char *);
+    bool (*stub)(cs_index_t *, int);
+} cs_file_builder_api_t;
+
+static const char *file_module(cs_index_t *ix, const char *path) {
+    return cbm_fqn_module_source_lang(&ix->arena, ix->project, path, CBM_LANG_CSHARP);
+}
+
+static bool unit_is_reference(cs_index_t *ix, int unit) {
+    return ix->units[unit].is_ref;
+}
+
+extern const char *mori_cs_doclink_build_files(const cs_file_builder_t *input,
+                                                const cs_file_builder_api_t *api);
+
 static const char *build_files(cs_index_t *ix, const cbm_doclink_build_in_t *in) {
-    CBMHashTable *dir_unit = cbm_ht_create(CBM_SZ_1K);
-    const char *bad = dir_unit ? NULL : "";
-    for (int i = 0; !bad && i < in->file_count; i++) {
-        const cbm_doclink_file_t *src = &in->files[i];
-        cs_file_t *f = &ix->files[i];
-        f->rel_path = src->rel_path;
-        f->module_qn =
-            cbm_fqn_module_source_lang(&ix->arena, ix->project, src->rel_path, CBM_LANG_CSHARP);
-        f->is_test = cs_is_test_path(src->rel_path);
-        /* a project file declares nothing: its blob went to the evaluator */
-        const char *scope = cbm_msb_is_project_scope(src->scope) ? NULL : src->scope;
-        /* a scope its own run refused, stored as the marker: as in that run */
-        bool marked = mori_cs_doclink_scope_marked_rejected(scope);
-        undo_begin(ix);
-        if (marked || (scope && !parse_scope(ix, f, scope))) {
-            bool fresh = src->run_file >= 0 && src->run_file < in->run_file_count;
-            if (!marked && (ix->oom || !fresh)) {
-                bad = ix->oom ? "" : src->rel_path;
-                break;
-            }
-            undo_scope(ix);
-            *f = (cs_file_t){.rel_path = f->rel_path,
-                             .module_qn = f->module_qn,
-                             .is_test = f->is_test,
-                             .rejected = true};
-            ix->rejected++;
-            if (!quarantine_refused(ix, f, scope)) {
-                bad = ""; /* memory ran out */
-                break;
-            }
-            scope = NULL;
-        }
-        if (!scope) {
-            /* no scope: an empty file (only its own region) */
-            f->regions = (cs_region_t *)ix_zalloc(ix, sizeof(cs_region_t));
-            f->nregions = SKIP_ONE;
-            if (f->regions) {
-                f->regions[0].parent = CS_NONE;
-            }
-        }
-        f->unit = unit_of(ix, dir_unit, src->rel_path);
-        f->is_ref = f->unit >= 0 && ix->units[f->unit].is_ref;
-        if (src->run_file >= 0 && src->run_file < in->run_file_count) {
-            ix->run_to_file[src->run_file] = i;
-        }
-        if (!f->module_qn || ix->oom) {
-            bad = "";
-        }
-    }
-    cbm_ht_free(dir_unit);
-    /* which namespaces are the standard library's: a namespace is made after
-     * the one above it, so one pass in order sees every parent first */
-    for (int i = SKIP_ONE; i < ix->nnss; i++) {
-        cs_ns_t *n = &ix->nss[i];
-        n->standard =
-            n->parent == 0 ? strcmp(n->name, CS_STANDARD_ROOT) == 0 : ix->nss[n->parent].standard;
-    }
-    return bad;
+    static const cs_file_builder_api_t api = {
+        file_module, ix_alloc, unit_of, unit_is_reference,
+    };
+    const cs_namespace_table_t table = namespace_table(ix);
+    const cs_scope_transaction_t transaction = scope_transaction(ix, &table);
+    const cs_file_builder_t input = {
+        ix, in->files, ix->files, in->file_count, ix->run_to_file, in->run_file_count,
+        &ix->oom, &transaction, &ix->rejected,
+    };
+    return mori_cs_doclink_build_files(&input, &api);
 }
 
 typedef struct {
@@ -3412,22 +2977,10 @@ static void *cs_build(const cbm_doclink_build_in_t *in) {
     if (!atomic_load(&cs_test_no_unit_memo))
 #endif
     {
-        ix->unit_memo = unit_memo_new();
+        ix->unit_memo = mori_cs_doclink_unit_memo_new();
     }
     log_index(ix, &msb);
     return ix;
-}
-
-/* True when the reference names a type some file declares at a place no
- * scope could be established for: it could be that declaration. */
-static bool names_quarantined(const cs_index_t *ix, const cs_file_t *f, const cs_ref_t *r) {
-    for (int i = 0; i < r->nsegs; i++) {
-        if (cbm_ht_get(ix->quarantine, r->segs[i].name) ||
-            (f->is_test && cbm_ht_get(ix->quarantine_test, r->segs[i].name))) {
-            return true;
-        }
-    }
-    return false;
 }
 
 /* The working state of one file's references: the memo of their lookups. */
@@ -3449,66 +3002,67 @@ static void cs_file_end(void *state) {
     }
 }
 
+typedef struct {
+    cs_ctx_t context;
+    cs_scope_tables_t tables;
+    bool rejected;
+    const CBMHashTable *quarantine;
+    const CBMHashTable *quarantine_test;
+    cs_stats_t *stats;
+} cs_link_source_t;
+
+typedef struct {
+    const char *raw;
+    uint32_t line;
+    bool file_doc;
+} cs_link_t;
+
+typedef struct {
+    const cs_dispatch_t *lookup;
+    void (*work)(uint64_t);
+    void (*rejected)(cs_stats_t *);
+    void (*ambiguous)(cs_stats_t *, int);
+} cs_link_api_t;
+
+static void count_rejected_link(cs_stats_t *stats) {
+    atomic_fetch_add_explicit(&stats->rejected, 1, memory_order_relaxed);
+}
+
+static void count_ambiguous_link(cs_stats_t *stats, int why) {
+    atomic_fetch_add_explicit(&stats->ambiguous[why], 1, memory_order_relaxed);
+}
+
+_Static_assert(CBM_DOCLINK_EDGE == 0 && CBM_DOCLINK_UNRESOLVED == 1 && CBM_DOCLINK_LOCAL == 2 &&
+                   CS_OK == 0 && CS_WHY_COUNT == 6,
+               "C# documentation link ABI");
+
+extern void mori_cs_doclink_resolve_link(const cs_link_api_t *api, const cs_link_source_t *source,
+                                         void *state, const cs_link_t *link,
+                                         cbm_doclink_outcome_t *out);
+
 static void cs_resolve(const void *index, void *state, int run_file, const CBMDocLink *link,
                        const cbm_gbuf_t *graph, cbm_doclink_outcome_t *out) {
-    const cs_index_t *ix = (const cs_index_t *)index;
-    (void)graph; /* every node was looked up when the index was built */
-    out->kind = CBM_DOCLINK_UNRESOLVED;
-    out->reason = CBM_DOCLINK_REASON_MISSING;
-    out->target = NULL;
-    out->exact = false;
+    (void)graph;
+    static const cs_link_api_t api = {&lookup_api, cs_work, count_rejected_link,
+                                      count_ambiguous_link};
+    const cs_index_t *ix = index;
     if (!ix || run_file < 0 || run_file >= ix->run_count || ix->run_to_file[run_file] < 0) {
+        mori_cs_doclink_resolve_link(&api, NULL, state, NULL, out);
         return;
     }
-    cs_ref_t r;
-    if (!mori_cs_doclink_parse_cref(link->raw, &r)) {
-        out->reason = mori_cs_doclink_unparsed_keyword(link->raw)
-                          ? CBM_DOCLINK_REASON_EXTERNAL
-                          : CBM_DOCLINK_REASON_UNPARSEABLE;
-        return;
-    }
-    /* What could not be placed is not resolved around: a definition in the
-     * part of its file where the braces stop pairing has no known scope, and
-     * a name some file declares without a known namespace could be that
-     * declaration. Both are declared-but-unplaced, i.e. graph gaps. */
     int file = ix->run_to_file[run_file];
     const cs_file_t *f = &ix->files[file];
-    if (f->rejected) {
-        /* its scope was refused: nothing is known around the reference */
-        out->reason = CBM_DOCLINK_REASON_GRAPH_GAP;
-        atomic_fetch_add_explicit(&ix->stats->rejected, 1, memory_order_relaxed);
-        return;
-    }
-    bool file_doc = (link->flags & CBM_DOCLINK_FLAG_FILE) != 0;
-    cs_source_location_t location;
-    if (!source_location(f, link->def_line, file_doc, &location) ||
-        names_quarantined(ix, f, &r)) {
-        out->reason = CBM_DOCLINK_REASON_GRAPH_GAP;
-        return;
-    }
-    if (location.checked_member) {
-        cs_work(SKIP_ONE);
-    }
-    cs_ctx_t c;
-    ctx_at(&c, ix, file, location.region, location.type);
-    c.member = location.member;
-    c.glob = r.glob;
-    c.memo = (cs_memo_t *)state;
-    cs_res_t res = resolve_ref(&c, &r);
-    if (res.st == CS_LOCAL) {
-        out->kind = CBM_DOCLINK_LOCAL;
-    } else if (res.st == CS_OK && res.node) {
-        out->kind = CBM_DOCLINK_EDGE;
-        out->target = res.node;
-        out->exact = res.exact;
-    } else if (r.keyword && res.reason == CBM_DOCLINK_REASON_MISSING) {
-        out->reason = CBM_DOCLINK_REASON_EXTERNAL; /* the repository does not declare it */
-    } else {
-        out->reason = res.reason;
-        if (res.reason == CBM_DOCLINK_REASON_AMBIGUOUS && res.why < CS_WHY_COUNT) {
-            atomic_fetch_add_explicit(&ix->stats->ambiguous[res.why], 1, memory_order_relaxed);
-        }
-    }
+    cs_link_source_t source = {
+        .tables = reference_tables(f),
+        .rejected = f->rejected,
+        .quarantine = ix->quarantine,
+        .quarantine_test = ix->quarantine_test,
+        .stats = ix->stats,
+    };
+    ctx_at(&source.context, ix, file, 0, CS_NONE);
+    const cs_link_t request = {link->raw, link->def_line,
+                              (link->flags & CBM_DOCLINK_FLAG_FILE) != 0};
+    mori_cs_doclink_resolve_link(&api, &source, state, &request, out);
 }
 
 /* ── Incremental scope rules ─────────────────────────────────────── */

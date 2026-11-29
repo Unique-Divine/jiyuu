@@ -1,5 +1,7 @@
 //! Build the ordered C# declaration, member, and shared-part tables.
 
+mod views;
+
 use super::super::dispatch::declarations::Bind;
 use super::super::dispatch::member_candidates::MemberRef;
 use super::super::scope::{Member, Type};
@@ -360,8 +362,7 @@ unsafe extern "C" fn mori_cs_doclink_build_extras(
     true
 }
 
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_cs_doclink_member_range(
+unsafe fn member_range(
     builder: *const Builder,
     members: *const MemberRef,
     member_count: c_int,
@@ -385,23 +386,6 @@ unsafe extern "C" fn mori_cs_doclink_member_range(
             })
         })
     });
-    unsafe { ffi_output::write(end, high) };
-    low
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_cs_doclink_extra_range(
-    extras: *const Extra,
-    extra_count: c_int,
-    twin: c_int,
-    written: *const c_char,
-    arity: c_int,
-    end: *mut c_int,
-) -> c_int {
-    // SAFETY: The caller supplies the sorted extra rows and a NUL-terminated lookup name.
-    let rows = unsafe { initialized(extras, extra_count) };
-    let key = (twin, name(written), arity);
-    let (low, high) = range(rows, |row| row.key().cmp(&key));
     unsafe { ffi_output::write(end, high) };
     low
 }

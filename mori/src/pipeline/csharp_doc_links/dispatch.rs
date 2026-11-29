@@ -1,11 +1,16 @@
 //! Route written crefs and documentation IDs through the C# resolver's lookup index.
 
 pub(super) mod declarations;
+mod inheritance;
 mod lexical;
 pub(super) mod member_candidates;
 mod outcomes;
 mod path;
+mod resolve_link;
 mod resolve_usings;
+mod scope_candidates;
+mod unit_memo;
+mod using_memo;
 
 use super::{Reference, Segment};
 use crate::{ffi_output, native_graph_buffer::Node};
@@ -128,7 +133,7 @@ struct Use {
 }
 
 #[repr(C)]
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct Query {
     name: *const c_char,
     arity: c_int,
@@ -715,16 +720,4 @@ impl Lookup {
             Resolution::unresolved(TEST_ONLY)
         }
     }
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_cs_doclink_resolve_form(
-    lookup: *const Lookup,
-    context: *const Context,
-    reference: *const Reference,
-    out: *mut Resolution,
-) {
-    // SAFETY: These pointers come from the C resolver and live through lookup.
-    let result = unsafe { (&*lookup).resolve(&*context, &*reference) };
-    unsafe { ffi_output::write(out, result) };
 }

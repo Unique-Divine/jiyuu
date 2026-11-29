@@ -1,5 +1,6 @@
 //! Read the cs1 scope records into the resolver's arena-owned tables.
 
+pub(in crate::csharp_doc_links) mod files;
 mod location;
 mod namespaces;
 mod node_binding;
@@ -18,13 +19,13 @@ const MAX_NEST: c_int = 64;
 // These layouts match the scope rows in doc_links_cs.c.
 #[repr(C)]
 pub(super) struct UsingIndex {
-    aliases: *mut c_void,
-    alias_count: usize,
+    pub(super) aliases: *mut c_void,
+    pub(super) alias_count: usize,
     namespaces: *mut c_void,
     namespace_count: usize,
     entities: *mut c_void,
     entity_count: usize,
-    ready: bool,
+    pub(super) ready: bool,
 }
 
 #[repr(C)]
@@ -60,7 +61,7 @@ pub(super) struct Using {
     region: c_int,
     pub(super) kind: u8,
     global: bool,
-    alias: *const c_char,
+    pub(super) alias: *const c_char,
     pub(super) target: *const c_char,
     pub(super) namespace: c_int,
     pub(super) entity: c_int,
@@ -127,7 +128,7 @@ struct Reader {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct Tables {
+pub(super) struct Tables {
     regions: *mut Region,
     region_count: c_int,
     usings: *mut Using,

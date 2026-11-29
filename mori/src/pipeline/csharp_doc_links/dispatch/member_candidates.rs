@@ -9,6 +9,8 @@ use std::ffi::{CStr, c_char, c_int};
 
 const MAX_OVERLOADS: c_int = 256;
 const NO_MEMBER: c_int = 0;
+const NAMED_VISIBLE: c_int = 1;
+const NAMED_INVISIBLE: c_int = 2;
 const MISMATCH: c_int = 2;
 const SCOPE_AMBIGUITY: c_int = 0;
 const LIMIT_AMBIGUITY: c_int = 5;
@@ -28,12 +30,12 @@ pub(in crate::csharp_doc_links) struct MemberRef {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy)]
-pub(super) struct Spans {
-    low: [c_int; 2],
-    high: [c_int; 2],
-    count: c_int,
-    pub(super) total: c_int,
+#[derive(Clone, Copy, Default)]
+pub(in crate::csharp_doc_links) struct Spans {
+    pub(in crate::csharp_doc_links) low: [c_int; 2],
+    pub(in crate::csharp_doc_links) high: [c_int; 2],
+    pub(in crate::csharp_doc_links) count: c_int,
+    pub(in crate::csharp_doc_links) total: c_int,
 }
 
 impl Spans {
@@ -155,6 +157,22 @@ impl Candidates<'_> {
             return None;
         }
         Some((row, member))
+    }
+
+    fn named(&mut self) -> c_int {
+        if self.input.spans.total > MAX_OVERLOADS
+            || self
+                .input
+                .spans
+                .indices()
+                .any(|index| self.member(index).is_some())
+        {
+            NAMED_VISIBLE
+        } else if self.invisible {
+            NAMED_INVISIBLE
+        } else {
+            NO_MEMBER
+        }
     }
 
     fn bind(&self, signature: &CStr, group: c_int, exact: bool) -> Resolution {
@@ -305,4 +323,27 @@ unsafe extern "C" fn mori_cs_doclink_choose_member(
     };
     let decision = candidates.choose();
     unsafe { ffi_output::write(out, decision) };
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_cs_doclink_named_member(
+    api: *const MemberApi,
+    context: *const Context,
+    input: *const MemberInput,
+    visits: *mut u64,
+) -> c_int {
+    // SAFETY: The caller supplies its live queries and ranges. Only the
+    // signature selector reads the use, which is absent from a name query.
+    let (api, context, input) = unsafe { (&*api, &*context, &*input) };
+    let mut candidates = Candidates {
+        api,
+        context,
+        input,
+        query: unsafe { &*input.query },
+        visits: 0,
+        invisible: false,
+    };
+    let result = candidates.named();
+    unsafe { ffi_output::write(visits, candidates.visits) };
+    result
 }

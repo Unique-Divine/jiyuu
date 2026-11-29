@@ -1,0 +1,194 @@
+//! Read the members of a type and the shared declarations that belong to it.
+
+use super::super::super::dispatch::{Context, member_candidates::Spans};
+use super::super::{Entity, NONE, lookup::visible};
+use super::{
+    Builder, Extra, MemberQuery, MemberRef, initialized, member_range, name,
+    range,
+};
+use crate::ffi_output;
+use crate::native_hash_table::{HashTable, cbm_ht_get};
+use std::ffi::{CStr, c_char, c_int, c_void};
+use std::io::Write;
+
+const KEY_BYTES: usize = 513 + 64;
+const MAX_FOREIGN: usize = 64;
+const PARTS: c_int = 4;
+const LIMIT: c_int = 5;
+const TEST: u8 = 1;
+
+fn view(entities: &[Entity], entity: c_int) -> impl Iterator<Item = c_int> {
+    [entity, entities[entity as usize].twin]
+        .into_iter()
+        .filter(|&id| id >= 0)
+}
+
+#[repr(C)]
+struct RowIndex {
+    builder: *const Builder,
+    entities: *const Entity,
+    entity_count: c_int,
+    members: *const MemberRef,
+    member_count: c_int,
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_cs_doclink_member_spans(
+    index: *const RowIndex,
+    query: *const MemberQuery,
+    out: *mut Spans,
+) {
+    // SAFETY: The native caller supplies the live sorted table and query.
+    let (index, query) = unsafe { (&*index, &*query) };
+    let entities = unsafe { initialized(index.entities, index.entity_count) };
+    let mut spans = Spans::default();
+    for entity in view(entities, query.entity) {
+        let query = MemberQuery { entity, ..*query };
+        let mut high = 0;
+        let low = unsafe {
+            member_range(
+                index.builder,
+                index.members,
+                index.member_count,
+                &query,
+                &mut high,
+            )
+        };
+        if low < high {
+            spans.low[spans.count as usize] = low;
+            spans.high[spans.count as usize] = high;
+            spans.count += 1;
+            spans.total += high - low;
+        }
+    }
+    unsafe { ffi_output::write(out, spans) };
+}
+
+#[repr(C)]
+struct ExtraIndex {
+    entities: *const Entity,
+    entity_count: c_int,
+    extras: *const Extra,
+    extra_count: c_int,
+}
+
+#[repr(C)]
+struct PartQuery {
+    entity: c_int,
+    name: *const c_char,
+    arity: c_int,
+    types_only: bool,
+}
+
+#[repr(C)]
+struct ExtraResult {
+    why: c_int,
+    visits: u64,
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_cs_doclink_unseen_part(
+    index: *const ExtraIndex,
+    context: *const Context,
+    query: *const PartQuery,
+) -> ExtraResult {
+    // SAFETY: The builder publishes complete immutable rows to lookup workers.
+    let (index, context, query) = unsafe { (&*index, &*context, &*query) };
+    let extras = unsafe { initialized(index.extras, index.extra_count) };
+    let entities = unsafe { initialized(index.entities, index.entity_count) };
+    let written = name(query.name);
+    let key = (query.entity, written, query.arity.max(0));
+    let (low, high) = range(extras, |row| row.key().cmp(&key));
+    let matching = &extras[low as usize..high as usize];
+    let mut visits = 0;
+    for row in matching.iter().take(MAX_FOREIGN) {
+        visits += 1;
+        if visible(entities, context, row.entity) {
+            return ExtraResult { why: PARTS, visits };
+        }
+    }
+    if matching.len() > MAX_FOREIGN {
+        return ExtraResult { why: LIMIT, visits };
+    }
+    let mut why = NONE;
+    if !query.types_only {
+        let key = (query.entity, written, NONE);
+        let (low, high) = range(extras, |row| row.key().cmp(&key));
+        if low < high && (extras[low as usize].product || !context.product) {
+            why = PARTS;
+        }
+    }
+    ExtraResult { why, visits }
+}
+
+fn special_key(
+    output: &mut [u8; KEY_BYTES],
+    product: bool,
+    entity: c_int,
+    name: &CStr,
+) -> Option<()> {
+    let mut rest = output.as_mut_slice();
+    let prefix = if product { 'P' } else { 'A' };
+    write!(rest, "{prefix}{entity}\x1f").ok()?;
+    rest.write_all(name.to_bytes_with_nul()).ok()
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_cs_doclink_mark_special(
+    index: *mut c_void,
+    table: *mut HashTable,
+    mark: unsafe extern "C" fn(
+        *mut c_void,
+        *mut HashTable,
+        *const c_char,
+    ) -> bool,
+    entity: c_int,
+    written: *const c_char,
+    class: u8,
+) -> bool {
+    // SAFETY: The declaration's name and the writable index live for the call.
+    let written = unsafe { CStr::from_ptr(written) };
+    let mut key = [0; KEY_BYTES];
+    if special_key(&mut key, false, entity, written).is_none() {
+        return true;
+    }
+    unsafe { ffi_output::written(key.as_ptr(), key.len()) };
+    if !unsafe { mark(index, table, key.as_ptr().cast()) } {
+        return false;
+    }
+    key[0] = b'P';
+    class & TEST != 0 || unsafe { mark(index, table, key.as_ptr().cast()) }
+}
+
+#[repr(C)]
+struct SpecialIndex {
+    entities: *const Entity,
+    entity_count: c_int,
+    table: *const HashTable,
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_cs_doclink_declares_special(
+    index: *const SpecialIndex,
+    context: *const Context,
+    entity: c_int,
+    written: *const c_char,
+    visits: *mut u64,
+) -> bool {
+    // SAFETY: All indexed tables and the query name live for the call.
+    let (index, context, written) =
+        unsafe { (&*index, &*context, CStr::from_ptr(written)) };
+    let entities = unsafe { initialized(index.entities, index.entity_count) };
+    let mut count = 0;
+    let mut key = [0; KEY_BYTES];
+    let found = view(entities, entity).any(|id| {
+        count += 1;
+        special_key(&mut key, context.product, id, written).is_some()
+            && unsafe {
+                ffi_output::written(key.as_ptr(), key.len());
+                !cbm_ht_get(index.table, key.as_ptr().cast()).is_null()
+            }
+    });
+    unsafe { ffi_output::write(visits, count) };
+    found
+}
