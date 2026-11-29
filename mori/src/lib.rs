@@ -396,6 +396,10 @@ mod php_file_walk;
 #[path = "../internal/cbm/lsp/php_scopes.rs"]
 mod php_scopes;
 
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_calls.rs"]
+mod php_calls;
+
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "../internal/cbm/lsp/ruby_lookup.rs"]
 mod ruby_lookup;

@@ -3,7 +3,7 @@
 use std::ffi::{CStr, c_char, c_void};
 use std::ptr;
 
-use crate::native_type_registry::{Arena, cbm_arena_alloc};
+use crate::native_type_registry::{Arena, TypeRegistry, cbm_arena_alloc};
 use crate::php_resolver::native::PhpContext;
 
 #[repr(C)]
@@ -14,6 +14,8 @@ pub(crate) struct ScopeView {
     pub(crate) enclosing_class: *const c_char,
     pub(crate) parent_class: *const c_char,
     pub(crate) module: *const c_char,
+    pub(crate) registry: *const TypeRegistry,
+    pub(crate) namespace: *const c_char,
 }
 
 unsafe extern "C" {
