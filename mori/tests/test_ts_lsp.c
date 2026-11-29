@@ -6728,6 +6728,72 @@ TEST(tslsp_bindings_for_of) {
                           ".Box.run", "b.run()");
 }
 
+static int check_narrowing(const char *source, const char *target, const char *site) {
+    cbm_ts_lsp_test_set_narrowing_legacy(true);
+    CBMFileResult *legacy = extract_ts(source);
+    long legacy_budget = cbm_ts_lsp_test_budget_remaining();
+    cbm_ts_lsp_test_set_narrowing_legacy(false);
+    CBMFileResult *rust = extract_ts(source);
+    ASSERT_NOT_NULL(legacy);
+    ASSERT_NOT_NULL(rust);
+    ASSERT_EQ(rust->resolved_calls.count, legacy->resolved_calls.count);
+    ASSERT_EQ(cbm_ts_lsp_test_budget_remaining(), legacy_budget);
+    int matches = 0;
+    for (int i = 0; i < rust->resolved_calls.count; i++) {
+        const CBMResolvedCall *a = &rust->resolved_calls.items[i];
+        const CBMResolvedCall *b = &legacy->resolved_calls.items[i];
+        ASSERT_STR_EQ(a->caller_qn, b->caller_qn);
+        ASSERT_STR_EQ(a->callee_qn, b->callee_qn);
+        ASSERT_STR_EQ(a->strategy, b->strategy);
+        ASSERT_STR_EQ(a->reason, b->reason);
+        ASSERT_FLOAT_EQ(a->confidence, b->confidence, 0.0);
+        ASSERT_EQ(a->kind, b->kind);
+        ASSERT_EQ(a->site_start_byte, b->site_start_byte);
+        ASSERT_EQ(a->site_end_byte, b->site_end_byte);
+        ASSERT_EQ(a->source_origin, b->source_origin);
+        ASSERT_STR_EQ(a->callee_sig, b->callee_sig);
+        if (a->confidence > 0 && strstr(a->callee_qn, target)) {
+            ASSERT_NOT_NULL(site);
+            const char *start = strstr(source, site);
+            ASSERT_NOT_NULL(start);
+            ASSERT_STR_EQ(a->strategy, "lsp_ts_method");
+            ASSERT_FLOAT_EQ(a->confidence, 0.95f, 0.0);
+            ASSERT_EQ(a->site_start_byte, (uint32_t)(start - source));
+            ASSERT_EQ(a->site_end_byte, a->site_start_byte + (uint32_t)strlen(site));
+            matches++;
+        }
+    }
+    cbm_free_result(rust);
+    cbm_free_result(legacy);
+    ASSERT_EQ(matches, site ? 1 : 0);
+    PASS();
+}
+
+TEST(tslsp_narrowing_empty) {
+    return check_narrowing("", ".A.ping", NULL);
+}
+
+TEST(tslsp_narrowing_instanceof) {
+    return check_narrowing("class A { ping(): void {} }\n"
+                           "class B { ping(): void {} }\n"
+                           "function go(x: A | B) { if ((x instanceof A)) { x.ping(); } }",
+                           ".A.ping", "x.ping()");
+}
+
+TEST(tslsp_narrowing_typeof_inverse) {
+    return check_narrowing("function go(x: string | number) {\n"
+                           "    if (typeof x !== 'string') { x.toFixed(2); } else { x.trim(); }\n"
+                           "}",
+                           "String.trim", "x.trim()");
+}
+
+TEST(tslsp_narrowing_discriminant) {
+    return check_narrowing("interface A { kind: 'a'; ping(): void; }\n"
+                           "interface B { kind: 'b'; ping(): void; }\n"
+                           "function go(x: A | B) { if (x.kind === 'b') { x.ping(); } }",
+                           ".B.ping", "x.ping()");
+}
+
 /* ── Suite registration ────────────────────────────────────────────────────── */
 
 SUITE(ts_lsp) {
@@ -7295,6 +7361,10 @@ SUITE(ts_lsp) {
     RUN_TEST(tslsp_bindings_tuple_declaration);
     RUN_TEST(tslsp_bindings_renamed_inline_parameter);
     RUN_TEST(tslsp_bindings_for_of);
+    RUN_TEST(tslsp_narrowing_empty);
+    RUN_TEST(tslsp_narrowing_instanceof);
+    RUN_TEST(tslsp_narrowing_typeof_inverse);
+    RUN_TEST(tslsp_narrowing_discriminant);
     RUN_TEST(tslsp_expression_parity_empty_and_primitive);
     RUN_TEST(tslsp_expression_parity_generic_and_await);
     RUN_TEST(tslsp_expression_parity_object_order);
