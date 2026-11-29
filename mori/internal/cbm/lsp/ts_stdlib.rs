@@ -15,36 +15,6 @@ use crate::ts_type_text::ffi::{
 type Names = *const *const c_char;
 
 #[repr(C)]
-struct Method {
-    name: *const c_char,
-    returns: Type,
-}
-
-type RegisterType = unsafe extern "C" fn(
-    *mut TypeRegistry,
-    *mut Arena,
-    *const c_char,
-    *const *const c_char,
-    usize,
-    *const Method,
-    usize,
-);
-type RegisterMethod = unsafe extern "C" fn(
-    *mut TypeRegistry,
-    *mut Arena,
-    *const c_char,
-    *const c_char,
-    Type,
-);
-
-#[repr(C)]
-struct LegacyOps {
-    register_type: RegisterType,
-    register_method: RegisterMethod,
-    patch_array_method: RegisterMethod,
-}
-
-#[repr(C)]
 struct MethodSlot {
     qn: *const c_char,
     signature: *mut Type,
@@ -76,15 +46,10 @@ struct Operations {
     method_at: unsafe extern "C" fn(*mut TypeRegistry, c_int) -> MethodSlot,
 }
 
-enum SeedRows<'a> {
-    Rust(&'a Operations),
-    C(&'a LegacyOps),
-}
-
 struct Registry<'a> {
     native: *mut TypeRegistry,
     arena: *mut Arena,
-    rows: SeedRows<'a>,
+    ops: &'a Operations,
 }
 
 impl Registry<'_> {
@@ -134,58 +99,6 @@ impl Registry<'_> {
         }
     }
 
-    fn group<const P: usize, const M: usize>(
-        &self,
-        name: &CStr,
-        parameters: [&'static CStr; P],
-        methods: [(&CStr, Type); M],
-    ) {
-        let parameters = parameters.map(CStr::as_ptr);
-        let methods = methods.map(|(name, returns)| Method {
-            name: name.as_ptr(),
-            returns,
-        });
-        // SAFETY: The registry and arena stay live. All seed names are NUL-terminated.
-        unsafe {
-            match self.rows {
-                SeedRows::Rust(ops) => {
-                    self.add_type(ops, name, &parameters, &methods)
-                }
-                SeedRows::C(ops) => {
-                    mark_written(&parameters);
-                    mark_written(&methods);
-                    (ops.register_type)(
-                        self.native,
-                        self.arena,
-                        name.as_ptr(),
-                        parameters.as_ptr(),
-                        P,
-                        methods.as_ptr(),
-                        M,
-                    );
-                }
-            }
-        }
-    }
-
-    fn method(&self, owner: &CStr, name: &CStr, returns: Type) {
-        // SAFETY: The names are live and the return type belongs to the arena.
-        unsafe {
-            match self.rows {
-                SeedRows::Rust(ops) => {
-                    self.add_method(ops, owner, name, returns)
-                }
-                SeedRows::C(ops) => (ops.register_method)(
-                    self.native,
-                    self.arena,
-                    owner.as_ptr(),
-                    name.as_ptr(),
-                    returns,
-                ),
-            }
-        }
-    }
-
     unsafe fn copy_name(&self, name: &CStr) -> *const c_char {
         // SAFETY: The name has exactly this many bytes before its terminator.
         unsafe {
@@ -193,58 +106,45 @@ impl Registry<'_> {
         }
     }
 
-    unsafe fn add_type(
+    fn group<const P: usize, const M: usize>(
         &self,
-        ops: &Operations,
         name: &CStr,
-        params: &[*const c_char],
-        methods: &[Method],
+        parameters: [&'static CStr; P],
+        methods: [(&CStr, Type); M],
     ) {
         // SAFETY: Seed names stay live. The arena owns all arrays lent to the registry.
         unsafe {
             let qn = self.copy_name(name);
             let short = self.copy_name(name);
-            let params = array(self.arena, params.iter().copied(), params.len());
+            let params =
+                array(self.arena, parameters.map(CStr::as_ptr).into_iter(), P);
             let count = methods.len();
             let qns: *mut *const c_char = slots(self.arena, count + 1);
             let names: *mut *const c_char = slots(self.arena, count + 1);
             let (names, qns) = if !names.is_null() && !qns.is_null() {
-                for (i, method) in methods.iter().enumerate() {
-                    names
-                        .add(i)
-                        .write(self.copy_name(CStr::from_ptr(method.name)));
-                    qns.add(i).write((ops.join)(
+                for (i, &(method, _)) in methods.iter().enumerate() {
+                    names.add(i).write(self.copy_name(method));
+                    qns.add(i).write((self.ops.join)(
                         self.arena,
                         name.as_ptr(),
-                        method.name,
+                        method.as_ptr(),
                     ));
                 }
                 (finish(names, count), finish(qns, count))
             } else {
                 (null(), null())
             };
-            (ops.add_type)(self.native, qn, short, params, names, qns);
-            for method in methods {
-                self.add_method(
-                    ops,
-                    name,
-                    CStr::from_ptr(method.name),
-                    method.returns,
-                );
-            }
+            (self.ops.add_type)(self.native, qn, short, params, names, qns);
+        }
+        for (method, returns) in methods {
+            self.method(name, method, returns);
         }
     }
 
-    unsafe fn add_method(
-        &self,
-        ops: &Operations,
-        owner: &CStr,
-        name: &CStr,
-        returns: Type,
-    ) {
+    fn method(&self, owner: &CStr, name: &CStr, returns: Type) {
         // SAFETY: The names are live and the native constructors use this arena.
         unsafe {
-            let qn = (ops.join)(self.arena, owner.as_ptr(), name.as_ptr());
+            let qn = (self.ops.join)(self.arena, owner.as_ptr(), name.as_ptr());
             let name = self.copy_name(name);
             let owner = self.copy_name(owner);
             let returns = if returns.is_null() {
@@ -260,7 +160,7 @@ impl Registry<'_> {
                 null(),
                 returns.as_ptr(),
             );
-            (ops.add_method)(self.native, qn, name, owner, signature, -1);
+            (self.ops.add_method)(self.native, qn, name, owner, signature, -1);
         }
     }
 
@@ -268,31 +168,19 @@ impl Registry<'_> {
         // SAFETY: The native lookup lends each row's signature slot until the
         // next mutation. This scan only writes to the first matching slot.
         unsafe {
-            match self.rows {
-                SeedRows::C(ops) => (ops.patch_array_method)(
-                    self.native,
-                    self.arena,
-                    owner.as_ptr(),
-                    name.as_ptr(),
-                    signature,
-                ),
-                SeedRows::Rust(ops) => {
-                    let qn =
-                        (ops.join)(self.arena, owner.as_ptr(), name.as_ptr());
-                    if qn.is_null() {
-                        return;
-                    }
-                    let qn = CStr::from_ptr(qn);
-                    for i in 0.. {
-                        let row = (ops.method_at)(self.native, i);
-                        if row.signature.is_null() {
-                            break;
-                        }
-                        if !row.qn.is_null() && CStr::from_ptr(row.qn) == qn {
-                            row.signature.write(signature);
-                            break;
-                        }
-                    }
+            let qn = (self.ops.join)(self.arena, owner.as_ptr(), name.as_ptr());
+            if qn.is_null() {
+                return;
+            }
+            let qn = CStr::from_ptr(qn);
+            for i in 0.. {
+                let row = (self.ops.method_at)(self.native, i);
+                if row.signature.is_null() {
+                    break;
+                }
+                if !row.qn.is_null() && CStr::from_ptr(row.qn) == qn {
+                    row.signature.write(signature);
+                    break;
                 }
             }
         }
@@ -715,24 +603,5 @@ unsafe extern "C" fn cbm_rust_ts_stdlib_register(
     arena: *mut Arena,
     ops: &Operations,
 ) {
-    Registry {
-        native,
-        arena,
-        rows: SeedRows::Rust(ops),
-    }
-    .seed();
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_ts_stdlib_register_legacy(
-    native: *mut TypeRegistry,
-    arena: *mut Arena,
-    ops: &LegacyOps,
-) {
-    Registry {
-        native,
-        arena,
-        rows: SeedRows::C(ops),
-    }
-    .seed();
+    Registry { native, arena, ops }.seed();
 }
