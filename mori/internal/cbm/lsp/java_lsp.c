@@ -66,14 +66,6 @@ static void java_emit_resolved(JavaLSPContext *ctx, const char *callee_qn, const
 static void java_emit_unresolved(JavaLSPContext *ctx, const char *expr_text, const char *reason);
 static const CBMType *eval_method_invocation(JavaLSPContext *ctx, TSNode node);
 static const CBMType *eval_field_access(JavaLSPContext *ctx, TSNode node);
-#ifdef CBM_ENABLE_TEST_SEAMS
-static const CBMType *eval_object_creation(JavaLSPContext *ctx, TSNode node);
-static const CBMType *eval_array_access(JavaLSPContext *ctx, TSNode node);
-static const CBMType *eval_cast(JavaLSPContext *ctx, TSNode node);
-static const CBMType *eval_ternary(JavaLSPContext *ctx, TSNode node);
-static const CBMType *eval_binary(JavaLSPContext *ctx, TSNode node);
-static const CBMType *eval_unary(JavaLSPContext *ctx, TSNode node);
-#endif
 static const CBMType *resolve_identifier_type(JavaLSPContext *ctx, const char *name);
 static void resolve_method_call(JavaLSPContext *ctx, TSNode call);
 static void register_local_func_or_type_from_file(JavaLSPContext *ctx, CBMTypeRegistry *reg,
@@ -430,17 +422,11 @@ enum JavaExpressionAction {
     JAVA_EXPR_IDENTIFIER,
     JAVA_EXPR_FIELD,
     JAVA_EXPR_METHOD,
-    JAVA_EXPR_NEW,
-    JAVA_EXPR_CAST,
-    JAVA_EXPR_TERNARY,
-    JAVA_EXPR_BINARY,
-    JAVA_EXPR_UNARY,
-    JAVA_EXPR_SUBSCRIPT,
 };
 
 extern const CBMType *cbm_java_eval_expression(JavaLSPContext *ctx, CBMArena *arena,
                                                const TSNode *node, const char *class_qn,
-                                               const char *super_qn, bool use_c_compound);
+                                               const char *super_qn);
 const CBMType *cbm_java_eval_expression_action(JavaLSPContext *ctx, const TSNode *node, int action);
 
 const CBMType *cbm_java_eval_expression_action(JavaLSPContext *ctx, const TSNode *node, int action) {
@@ -456,48 +442,17 @@ const CBMType *cbm_java_eval_expression_action(JavaLSPContext *ctx, const TSNode
         return eval_field_access(ctx, *node);
     case JAVA_EXPR_METHOD:
         return eval_method_invocation(ctx, *node);
-#ifdef CBM_ENABLE_TEST_SEAMS
-    case JAVA_EXPR_NEW:
-        return eval_object_creation(ctx, *node);
-    case JAVA_EXPR_CAST:
-        return eval_cast(ctx, *node);
-    case JAVA_EXPR_TERNARY:
-        return eval_ternary(ctx, *node);
-    case JAVA_EXPR_BINARY:
-        return eval_binary(ctx, *node);
-    case JAVA_EXPR_UNARY:
-        return eval_unary(ctx, *node);
-    case JAVA_EXPR_SUBSCRIPT:
-        return eval_array_access(ctx, *node);
-#endif
     default:
         return cbm_type_unknown();
     }
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-static _Thread_local JavaLSPContext *java_compound_reference_ctx;
-
-const CBMType *java_eval_compound_expression_c(JavaLSPContext *ctx, TSNode node) {
-    JavaLSPContext *previous = java_compound_reference_ctx;
-    java_compound_reference_ctx = ctx;
-    const CBMType *result = java_eval_expr_type(ctx, node);
-    java_compound_reference_ctx = previous;
-    return result;
-}
-#endif
-
 const CBMType *java_eval_expr_type(JavaLSPContext *ctx, TSNode node) {
     if (ts_node_is_null(node) || ctx->eval_depth >= JAVA_LSP_MAX_EVAL_DEPTH)
         return cbm_type_unknown();
     ctx->eval_depth++;
-    bool use_c_compound = false;
-#ifdef CBM_ENABLE_TEST_SEAMS
-    use_c_compound = ctx == java_compound_reference_ctx;
-#endif
     const CBMType *result = cbm_java_eval_expression(ctx, ctx->arena, &node,
-                                                     ctx->enclosing_class_qn, ctx->enclosing_super_qn,
-                                                     use_c_compound);
+                                                     ctx->enclosing_class_qn, ctx->enclosing_super_qn);
     ctx->eval_depth--;
     return result ? result : cbm_type_unknown();
 }
@@ -645,121 +600,6 @@ static const CBMType *eval_method_invocation(JavaLSPContext *ctx, TSNode node) {
     const JavaLookupView view = java_lookup_view(ctx);
     return cbm_java_eval_method_invocation(ctx, &node, &view, ctx->enclosing_super_qn);
 }
-
-#ifdef CBM_ENABLE_TEST_SEAMS
-/* `new Foo<T>()` */
-static const CBMType *eval_object_creation(JavaLSPContext *ctx, TSNode node) {
-    TSNode type_node = ts_node_child_by_field_name(node, "type", 4);
-    if (ts_node_is_null(type_node)) {
-        /* Could be qualified expression form. */
-        for (uint32_t i = 0; i < ts_node_named_child_count(node); i++) {
-            TSNode c = ts_node_named_child(node, i);
-            const char *k = ts_node_type(c);
-            if (strcmp(k, "type_identifier") == 0 || strcmp(k, "scoped_type_identifier") == 0 ||
-                strcmp(k, "generic_type") == 0) {
-                type_node = c;
-                break;
-            }
-        }
-    }
-    if (ts_node_is_null(type_node))
-        return cbm_type_unknown();
-    return java_parse_type_node(ctx, type_node);
-}
-
-static const CBMType *eval_array_access(JavaLSPContext *ctx, TSNode node) {
-    TSNode arr = ts_node_child_by_field_name(node, "array", 5);
-    if (ts_node_is_null(arr))
-        return cbm_type_unknown();
-    const CBMType *t = java_eval_expr_type(ctx, arr);
-    if (t && t->kind == CBM_TYPE_SLICE)
-        return t->data.slice.elem;
-    /* List<T>[i] in Java is illegal — but at runtime we sometimes see
-     * Collection.get-style indexing through the array_access node. Stay
-     * conservative. */
-    return cbm_type_unknown();
-}
-
-static const CBMType *eval_cast(JavaLSPContext *ctx, TSNode node) {
-    TSNode type_node = ts_node_child_by_field_name(node, "type", 4);
-    if (ts_node_is_null(type_node))
-        return cbm_type_unknown();
-    return java_parse_type_node(ctx, type_node);
-}
-
-static const CBMType *eval_ternary(JavaLSPContext *ctx, TSNode node) {
-    TSNode then_n = ts_node_child_by_field_name(node, "consequence", 11);
-    TSNode else_n = ts_node_child_by_field_name(node, "alternative", 11);
-    const CBMType *t = java_eval_expr_type(ctx, then_n);
-    if (t && !cbm_type_is_unknown(t))
-        return t;
-    return java_eval_expr_type(ctx, else_n);
-}
-
-static bool is_string_concat(JavaLSPContext *ctx, TSNode node) {
-    /* Either operand of type java.lang.String makes the whole expr a String. */
-    TSNode lhs = ts_node_child_by_field_name(node, "left", 4);
-    TSNode rhs = ts_node_child_by_field_name(node, "right", 5);
-    const CBMType *l = java_eval_expr_type(ctx, lhs);
-    const CBMType *r = java_eval_expr_type(ctx, rhs);
-    if (l && l->kind == CBM_TYPE_NAMED &&
-        strcmp(l->data.named.qualified_name, "java.lang.String") == 0)
-        return true;
-    if (r && r->kind == CBM_TYPE_NAMED &&
-        strcmp(r->data.named.qualified_name, "java.lang.String") == 0)
-        return true;
-    return false;
-}
-
-static const CBMType *eval_binary(JavaLSPContext *ctx, TSNode node) {
-    /* Determine operator. tree-sitter-java exposes it as a child token. */
-    char *op = NULL;
-    uint32_t cn = ts_node_child_count(node);
-    for (uint32_t i = 0; i < cn; i++) {
-        TSNode c = ts_node_child(node, i);
-        if (ts_node_is_named(c))
-            continue;
-        op = java_node_text(ctx, c);
-        break;
-    }
-    /* Fallback when the unnamed-child trick fails (older grammars). */
-    if (!op)
-        op = "";
-
-    if (strcmp(op, "==") == 0 || strcmp(op, "!=") == 0 || strcmp(op, "<") == 0 ||
-        strcmp(op, ">") == 0 || strcmp(op, "<=") == 0 || strcmp(op, ">=") == 0 ||
-        strcmp(op, "&&") == 0 || strcmp(op, "||") == 0) {
-        return cbm_type_builtin(ctx->arena, "boolean");
-    }
-    if (strcmp(op, "+") == 0 && is_string_concat(ctx, node)) {
-        return cbm_type_named(ctx->arena, "java.lang.String");
-    }
-    /* Numeric promotion — keep LHS for simplicity. */
-    TSNode lhs = ts_node_child_by_field_name(node, "left", 4);
-    return java_eval_expr_type(ctx, lhs);
-}
-
-static const CBMType *eval_unary(JavaLSPContext *ctx, TSNode node) {
-    /* `!x` → boolean; `-x` / `~x` / ++ / -- preserve the operand type. */
-    char *op = NULL;
-    uint32_t cn = ts_node_child_count(node);
-    for (uint32_t i = 0; i < cn; i++) {
-        TSNode c = ts_node_child(node, i);
-        if (ts_node_is_named(c))
-            continue;
-        op = java_node_text(ctx, c);
-        break;
-    }
-    if (op && strcmp(op, "!") == 0)
-        return cbm_type_builtin(ctx->arena, "boolean");
-    TSNode operand = ts_node_child_by_field_name(node, "operand", 7);
-    if (ts_node_is_null(operand) && ts_node_named_child_count(node) > 0) {
-        operand = ts_node_named_child(node, 0);
-    }
-    return java_eval_expr_type(ctx, operand);
-}
-
-#endif
 
 /* ── Statement processing — bind into scope ───────────────────────── */
 

@@ -2670,7 +2670,7 @@ TEST(jlsp_method_invocation_regression) {
     PASS();
 }
 
-TEST(jlsp_compound_expression_parity) {
+TEST(jlsp_compound_expression_regression) {
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
     if (!ts_parser_set_language(parser, tree_sitter_java())) {
@@ -2765,16 +2765,12 @@ TEST(jlsp_compound_expression_parity) {
             mismatches++;
         } else {
             ctx.eval_depth = cases[i].depth;
-            const CBMType *reference = java_eval_compound_expression_c(&ctx, node);
-            int reference_depth = ctx.eval_depth;
-            ctx.eval_depth = cases[i].depth;
             const CBMType *actual = java_eval_expr_type(&ctx, node);
-            if (!cbm_type_equal(reference, actual) || !cbm_type_equal(cases[i].expected, actual) ||
-                reference_depth != cases[i].depth || ctx.eval_depth != cases[i].depth) {
-                printf("\n  Java compound expression case %zu (%s): C kind %d, Rust kind %d, "
-                       "expected %d, C depth %d, Rust depth %d, expected %d\n",
-                       i, expression ? expression : "(none)", reference->kind, actual->kind,
-                       cases[i].expected->kind, reference_depth, ctx.eval_depth, cases[i].depth);
+            if (!cbm_type_equal(cases[i].expected, actual) || ctx.eval_depth != cases[i].depth) {
+                printf("\n  Java compound expression case %zu (%s): kind %d, expected %d, "
+                       "depth %d, expected %d\n",
+                       i, expression ? expression : "(none)", actual->kind, cases[i].expected->kind,
+                       ctx.eval_depth, cases[i].depth);
                 mismatches++;
             }
         }
@@ -2785,7 +2781,7 @@ TEST(jlsp_compound_expression_parity) {
     cbm_arena_destroy(&arena);
     ts_parser_delete(parser);
     ASSERT_EQ(0, mismatches);
-    printf("\n  Compared %zu Java compound expression type cases in C and Rust.\n", count);
+    printf("\n  Verified %zu Java compound expression type cases.\n", count);
     PASS();
 }
 
@@ -2797,7 +2793,7 @@ void suite_java_lsp(void) {
     RUN_TEST(jlsp_expression_dispatch_regression);
     RUN_TEST(jlsp_access_regression);
     RUN_TEST(jlsp_method_invocation_regression);
-    RUN_TEST(jlsp_compound_expression_parity);
+    RUN_TEST(jlsp_compound_expression_regression);
     /* Strings / java.lang */
     RUN_TEST(jlsp_string_length);
     RUN_TEST(jlsp_string_concat_method);

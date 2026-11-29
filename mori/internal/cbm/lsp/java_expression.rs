@@ -18,12 +18,6 @@ pub(crate) enum Action {
     Identifier,
     Field,
     Method,
-    New,
-    Cast,
-    Ternary,
-    Binary,
-    Unary,
-    Subscript,
 }
 
 unsafe extern "C" {
@@ -67,7 +61,6 @@ unsafe extern "C" fn cbm_java_eval_expression(
     node: &RawNode,
     class_qn: *const c_char,
     super_qn: *const c_char,
-    use_c_compound: bool,
 ) -> Type {
     // SAFETY: The C entry point checks the node and depth. All child nodes
     // borrow the same live tree and the native constructors copy their names.
@@ -132,9 +125,6 @@ unsafe extern "C" fn cbm_java_eval_expression(
             }
             b"field_access" => run(node, Action::Field),
             b"method_invocation" => run(node, Action::Method),
-            b"object_creation_expression" if use_c_compound => {
-                run(node, Action::New)
-            }
             b"object_creation_expression" => {
                 let ty = node.field(c"type").or_else(|| {
                     node.named_children().find(|child| {
@@ -152,11 +142,7 @@ unsafe extern "C" fn cbm_java_eval_expression(
                 let element = parse_type(node.field(c"type"));
                 cbm_type_slice(arena, element)
             }
-            b"cast_expression" if use_c_compound => run(node, Action::Cast),
             b"cast_expression" => parse_type(node.field(c"type")),
-            b"ternary_expression" if use_c_compound => {
-                run(node, Action::Ternary)
-            }
             b"ternary_expression" => {
                 let consequence = evaluate(node.field(c"consequence"));
                 if cbm_type_is_unknown(consequence) {
@@ -165,7 +151,6 @@ unsafe extern "C" fn cbm_java_eval_expression(
                     consequence
                 }
             }
-            b"binary_expression" if use_c_compound => run(node, Action::Binary),
             b"binary_expression" => {
                 let op =
                     operator(ctx, node).map_or(b"".as_slice(), CStr::to_bytes);
@@ -190,9 +175,6 @@ unsafe extern "C" fn cbm_java_eval_expression(
                 }
                 evaluate(left)
             }
-            b"unary_expression" | b"update_expression" if use_c_compound => {
-                run(node, Action::Unary)
-            }
             b"unary_expression" | b"update_expression" => {
                 if operator(ctx, node) == Some(c"!") {
                     return cbm_type_builtin(arena, c"boolean".as_ptr());
@@ -202,7 +184,6 @@ unsafe extern "C" fn cbm_java_eval_expression(
                         .or_else(|| node.named_children().next()),
                 )
             }
-            b"array_access" if use_c_compound => run(node, Action::Subscript),
             b"array_access" => match view_type(evaluate(node.field(c"array"))) {
                 TypeView::Slice(element) => element,
                 _ => cbm_type_unknown(),
