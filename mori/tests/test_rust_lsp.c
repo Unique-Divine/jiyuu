@@ -9119,10 +9119,6 @@ TEST(rustlsp_resolve_calls_regression) {
 extern void cbm_rust_build_local_registry(CBMArena *arena, CBMTypeRegistry *registry,
                                          CBMFileResult *result, const char *module, TSNode root,
                                          const char *source);
-extern void cbm_rust_build_local_registry_defs_c(CBMArena *arena, CBMTypeRegistry *registry,
-                                                CBMFileResult *result, const char *module,
-                                                TSNode root, const char *source);
-
 static bool rustlsp_registry_name_eq(const char *a, const char *b) {
     return a == b || (a && b && strcmp(a, b) == 0);
 }
@@ -9160,7 +9156,7 @@ static bool rustlsp_registry_signature_eq(const CBMType *a, const CBMType *b) {
            rustlsp_registry_types_eq(a->data.func.return_types, b->data.func.return_types);
 }
 
-TEST(rustlsp_local_defs_parity) {
+TEST(rustlsp_local_defs_regression) {
     const char *sources[] = {
         "",
         "struct Pair(u64, bool); enum State { A, B } type Size = u64;",
@@ -9180,54 +9176,52 @@ TEST(rustlsp_local_defs_parity) {
         const char *source = sources[i];
         CBMFileResult *result = extract_rust(source);
         ASSERT_NOT_NULL(result);
-        CBMArena rust_arena, legacy_arena;
+        CBMArena rust_arena;
         cbm_arena_init(&rust_arena);
-        cbm_arena_init(&legacy_arena);
-        CBMTypeRegistry rust, legacy;
+        CBMTypeRegistry rust;
         cbm_rust_build_local_registry(
             &rust_arena, &rust, result, "test.src.main", (TSNode){0}, source);
-        cbm_rust_build_local_registry_defs_c(
-            &legacy_arena, &legacy, result, "test.src.main", (TSNode){0}, source);
-        if (rust.type_count != legacy.type_count || rust.func_count != legacy.func_count) {
-            printf("\n  Rust local registration count differs for %s\n", source);
-        }
-        ASSERT_EQ(legacy.type_count, rust.type_count);
-        ASSERT_EQ(legacy.func_count, rust.func_count);
         for (int j = 0; j < rust.type_count; j++) {
-            const CBMRegisteredType *actual = &rust.types[j], *expected = &legacy.types[j];
-            ASSERT_STR_EQ(expected->qualified_name, actual->qualified_name);
-            ASSERT_STR_EQ(expected->short_name, actual->short_name);
-            ASSERT_EQ(expected->is_interface, actual->is_interface);
-            seen_types += actual->qualified_name && strncmp(actual->qualified_name, "test.", 5) == 0;
+            const CBMRegisteredType *row = &rust.types[j];
+            if (!row->qualified_name || strncmp(row->qualified_name, "test.", 5) != 0) {
+                continue;
+            }
+            ASSERT_NOT_NULL(row->short_name);
+            if (strcmp(row->short_name, "Runner") == 0 ||
+                strcmp(row->short_name, "Reset") == 0) {
+                ASSERT_TRUE(row->is_interface);
+            }
+            seen_types++;
         }
         for (int j = 0; j < rust.func_count; j++) {
-            const CBMRegisteredFunc *actual = &rust.funcs[j], *expected = &legacy.funcs[j];
-            ASSERT_STR_EQ(expected->qualified_name, actual->qualified_name);
-            ASSERT_STR_EQ(expected->short_name, actual->short_name);
-            ASSERT_STR_EQ(expected->receiver_type, actual->receiver_type);
-            ASSERT_STR_EQ(expected->impl_trait_qn, actual->impl_trait_qn);
-            ASSERT_EQ(expected->flags, actual->flags);
-            ASSERT_EQ(expected->min_params, actual->min_params);
-            if (!rustlsp_registry_signature_eq(actual->signature, expected->signature)) {
-                printf("\n  Rust signature differs for %s\n", actual->qualified_name);
+            const CBMRegisteredFunc *row = &rust.funcs[j];
+            if (!row->qualified_name || strncmp(row->qualified_name, "test.", 5) != 0) {
+                continue;
             }
-            ASSERT_TRUE(rustlsp_registry_signature_eq(actual->signature, expected->signature));
-            seen_functions +=
-                actual->qualified_name && strncmp(actual->qualified_name, "test.", 5) == 0;
+            ASSERT_NOT_NULL(row->short_name);
+            ASSERT_NOT_NULL(row->signature);
+            ASSERT_EQ(CBM_TYPE_FUNC, row->signature->kind);
+            ASSERT_EQ(-1, row->min_params);
+            if (i == 2 && strcmp(row->short_name, "make") == 0) {
+                ASSERT_NOT_NULL(row->signature->data.func.param_types);
+                const CBMType *expected[] = {cbm_type_builtin(&rust_arena, "u64"), NULL};
+                const CBMType *actual[] = {row->signature->data.func.param_types[0], NULL};
+                ASSERT_TRUE(rustlsp_registry_types_eq(expected, actual));
+            }
+            seen_functions++;
         }
-        cbm_arena_destroy(&legacy_arena);
         cbm_arena_destroy(&rust_arena);
         cbm_free_result(result);
     }
-    ASSERT_TRUE(seen_types > 4);
-    ASSERT_TRUE(seen_functions > 8);
-    printf("\n  Verified %zu Rust local registration parity cases (%zu project types, %zu project functions).\n",
+    ASSERT_EQ(8, seen_types);
+    ASSERT_EQ(12, seen_functions);
+    printf("\n  Verified %zu Rust local registration regression cases (%zu project types, %zu project functions).\n",
            sizeof(sources) / sizeof(sources[0]), seen_types, seen_functions);
     PASS();
 }
 
 void suite_rust_lsp(void) {
-    RUN_TEST(rustlsp_local_defs_parity);
+    RUN_TEST(rustlsp_local_defs_regression);
     RUN_TEST(rustlsp_resolve_calls_regression);
     RUN_TEST(rustlsp_file_walk_regression);
     RUN_TEST(rustlsp_body_walk_regression);
