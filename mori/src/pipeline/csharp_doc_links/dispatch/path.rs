@@ -132,7 +132,7 @@ impl Lookup {
             return Path::result(if found.invisible {
                 Resolution::unresolved(TEST_ONLY)
             } else if rest.is_empty() && !qualifier {
-                unsafe { (self.simple_unfound)(context) }
+                self.outcomes(context).simple_unfound()
             } else {
                 let known_type =
                     unsafe { (self.known_type_name)(context, query.name) };

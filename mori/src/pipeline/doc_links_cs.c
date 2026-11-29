@@ -2019,11 +2019,13 @@ static cs_mb_t members_result(const cs_ctx_t *c, int ent, const cs_query_t *q, c
     return decision.state;
 }
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 static cs_mb_t members_plain(const cs_ctx_t *c, int ent, const cs_query_t *q, bool exact,
                              cs_res_t *res) {
     const cs_use_t use = {.exact = exact};
     return members_result(c, ent, q, &use, res);
 }
+#endif
 
 /* True when a part of the type `ent` that this reference does not see
  * declares `name`. `ent` is a shared trees' declaration that assemblies have
@@ -2059,6 +2061,7 @@ static bool unseen_part_declares(const cs_ctx_t *c, int ent, const char *name, i
     return lo < hi && (ix->extras[lo].prod || !c->prod);
 }
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 /* The reason for a member a type does not show (`name`, when it has one). */
 static cs_res_t member_unfound(const cs_ctx_t *c, int ent, const char *name, int arity) {
     const cs_entity_t *e = &c->ix->ents[ent];
@@ -2090,6 +2093,7 @@ static bool stub_member(const cs_ctx_t *c, int ent, const cs_query_t *q, const c
     *res = of_stubs;
     return true;
 }
+#endif
 
 /* True when `ent` declares an instance constructor without parameters. */
 static bool declares_default_ctor(const cs_ctx_t *c, int ent) {
@@ -2105,6 +2109,7 @@ static bool declares_default_ctor(const cs_ctx_t *c, int ent) {
     return false;
 }
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 /* A constructor of `ent`. A type has the instance constructors its source
  * writes (a primary constructor among them: the scope records it), and ones
  * no source writes: the parameterless one of a struct, and of a class or
@@ -2155,6 +2160,7 @@ static cs_res_t static_ctor_result(const cs_ctx_t *c, int ent, bool exact) {
     return st == CS_MB_INVISIBLE ? res_unres(CBM_DOCLINK_REASON_TEST_ONLY)
                                  : member_unfound(c, ent, NULL, CS_ARITY_NONE);
 }
+#endif
 
 /* ── Scope lookup ────────────────────────────────────────────────── */
 
@@ -2751,6 +2757,7 @@ static bool scope_open(const cs_ctx_t *c) {
     return c->f->regions[c->region].open;
 }
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 /* Why a simple name was found at no scope level. */
 static cs_res_t simple_unfound(const cs_ctx_t *c) {
     const cs_index_t *ix = c->ix;
@@ -2797,6 +2804,7 @@ static cs_res_t path_unfound(const cs_ctx_t *c, const cs_tp_t *tp) {
     return member_unfound(c, tp->ent, tp->next ? tp->next->name : NULL,
                           tp->next ? tp->next->arity : CS_ARITY_NONE);
 }
+#endif
 
 /* ── Members of a type ───────────────────────────────────────────── */
 
@@ -2872,6 +2880,7 @@ static bool inherited_result(const cs_ctx_t *c, int ent, const cs_seg_t *seg, co
     return false;
 }
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 /* A property or an event by its accessor's name (get_X, set_X; add_X,
  * remove_X). The compiler binds the accessor; the graph keeps an accessor in
  * its property or event, so that is the node. An indexer's accessors
@@ -2901,6 +2910,7 @@ static bool accessor_result(const cs_ctx_t *c, int ent, const cs_seg_t *seg, boo
     }
     return false;
 }
+#endif
 
 typedef struct {
     const char *name;
@@ -2916,28 +2926,91 @@ static bool dispatch_known_type(const cs_ctx_t *c, const char *name) {
     return cbm_ht_get(c->ix->type_names, name) != NULL;
 }
 
-/* The reference rules use lookup facts from the project-wide index. */
+typedef struct {
+    const char *name;
+    unsigned char kind;
+    bool incomplete;
+    bool open;
+} cs_outcome_entity_t;
+
+static cs_outcome_entity_t outcome_entity(const cs_ctx_t *c, int id) {
+    const cs_entity_t *e = &c->ix->ents[id];
+    return (cs_outcome_entity_t){e->name, e->kind, e->incomplete, e->open_any};
+}
+
+static int outcome_missing_part(const cs_ctx_t *c, int ent, const char *name, int arity) {
+    cs_why_t why = CS_WHY_PARTS;
+    return unseen_part_declares(c, ent, name, arity, false, &why) ? (int)why : CS_NONE;
+}
+
+static bool outcome_namespace_open(const cs_ctx_t *c, int id) {
+    const cs_ns_t *n = &c->ix->nss[id];
+    return !n->declared || n->standard;
+}
+
+static int outcome_stub(const cs_ctx_t *c, int id) {
+    return stub_user(c->ix, id);
+}
+
+typedef struct {
+    cs_outcome_entity_t (*entity)(const cs_ctx_t *, int);
+    bool (*default_constructor)(const cs_ctx_t *, int);
+    int (*missing_part)(const cs_ctx_t *, int, const char *, int);
+    bool (*scope_open)(const cs_ctx_t *);
+    bool (*namespace_open)(const cs_ctx_t *, int);
+    int (*stub)(const cs_ctx_t *, int);
+} cs_outcome_api_t;
+
 typedef struct {
     cs_res_t (*path_unfound)(const cs_ctx_t *, const cs_tp_t *);
-    void (*add_types)(const cs_ctx_t *, bool, int, const char *, int, cs_found_t *);
-    int (*namespace_in_view)(const cs_ctx_t *, int, const char *, size_t);
     cs_res_t (*namespace_result)(void);
     cs_res_t (*namespace_unfound)(const cs_ctx_t *, int);
-    cs_res_t (*type_result)(const cs_ctx_t *, int, bool);
     cs_res_t (*constructor)(const cs_ctx_t *, int, const cs_use_t *);
     cs_res_t (*static_constructor)(const cs_ctx_t *, int, bool);
+    bool (*accessor)(const cs_ctx_t *, int, const cs_seg_t *, bool, cs_res_t *);
+    bool (*stub)(const cs_ctx_t *, int, const cs_query_t *, const cs_use_t *, cs_res_t *);
+    cs_res_t (*member_unfound)(const cs_ctx_t *, int, const char *, int);
+    cs_res_t (*simple_unfound)(const cs_ctx_t *);
+} cs_legacy_outcomes_t;
+
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+static atomic_bool cs_test_use_c_outcomes;
+
+void cbm_doclink_cs_test_use_c_outcomes(bool on) {
+    atomic_store(&cs_test_use_c_outcomes, on);
+}
+
+static const cs_legacy_outcomes_t *legacy_outcomes(void) {
+    static const cs_legacy_outcomes_t legacy = {
+        .path_unfound = path_unfound,
+        .namespace_result = namespace_result,
+        .namespace_unfound = namespace_unfound,
+        .constructor = ctor_result,
+        .static_constructor = static_ctor_result,
+        .accessor = accessor_result,
+        .stub = stub_member,
+        .member_unfound = member_unfound,
+        .simple_unfound = simple_unfound,
+    };
+    return atomic_load(&cs_test_use_c_outcomes) ? &legacy : NULL;
+}
+#endif
+
+/* The reference rules use lookup facts from the project-wide index. */
+typedef struct {
+    void (*add_types)(const cs_ctx_t *, bool, int, const char *, int, cs_found_t *);
+    int (*namespace_in_view)(const cs_ctx_t *, int, const char *, size_t);
+    cs_res_t (*type_result)(const cs_ctx_t *, int, bool);
     cs_dispatch_decl_t (*declarations)(const cs_ctx_t *, int);
     cs_dispatch_entity_t (*entity_name)(const cs_ctx_t *, int);
     void (*lookup)(const cs_ctx_t *, const cs_query_t *, cs_found_t *, bool *);
     void (*level_entity)(const cs_ctx_t *, int, const cs_query_t *, cs_found_t *);
     cs_mb_t (*members_result)(const cs_ctx_t *, int, const cs_query_t *, const cs_use_t *, cs_res_t *);
-    bool (*accessor)(const cs_ctx_t *, int, const cs_seg_t *, bool, cs_res_t *);
     bool (*special)(const cs_ctx_t *, int, const char *);
-    bool (*stub)(const cs_ctx_t *, int, const cs_query_t *, const cs_use_t *, cs_res_t *);
     bool (*inherited)(const cs_ctx_t *, int, const cs_seg_t *, const cs_use_t *, char, cs_res_t *);
-    cs_res_t (*member_unfound)(const cs_ctx_t *, int, const char *, int);
-    cs_res_t (*simple_unfound)(const cs_ctx_t *);
     bool (*known_type_name)(const cs_ctx_t *, const char *);
+    cs_outcome_api_t outcomes;
+    const cs_legacy_outcomes_t *(*legacy_outcomes)(void);
 } cs_dispatch_t;
 
 _Static_assert(CS_NONE == -1 && CS_UNRES == 1 && CS_LOCAL == 2 &&
@@ -2954,26 +3027,22 @@ extern void mori_cs_doclink_resolve_form(const cs_dispatch_t *lookup, const cs_c
                                          const cs_ref_t *ref, cs_res_t *out);
 
 static const cs_dispatch_t lookup_api = {
-    .path_unfound = path_unfound,
     .add_types = add_types,
     .namespace_in_view = ns_in_view,
-    .namespace_result = namespace_result,
-    .namespace_unfound = namespace_unfound,
     .type_result = type_result,
-    .constructor = ctor_result,
-    .static_constructor = static_ctor_result,
     .declarations = dispatch_declaration,
     .entity_name = dispatch_entity,
     .lookup = lookup,
     .level_entity = level_entity,
     .members_result = members_result,
-    .accessor = accessor_result,
     .special = special_declared,
-    .stub = stub_member,
     .inherited = inherited_result,
-    .member_unfound = member_unfound,
-    .simple_unfound = simple_unfound,
     .known_type_name = dispatch_known_type,
+    .outcomes = {outcome_entity, declares_default_ctor, outcome_missing_part, scope_open,
+                 outcome_namespace_open, outcome_stub},
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    .legacy_outcomes = legacy_outcomes,
+#endif
 };
 
 static cs_res_t resolve_ref(const cs_ctx_t *c, const cs_ref_t *r) {
