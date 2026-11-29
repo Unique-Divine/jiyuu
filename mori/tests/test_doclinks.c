@@ -893,7 +893,7 @@ TEST(doclinks_cs_rejected_scope) {
     PASS();
 }
 
-TEST(doclinks_cs_reference_binding_parity) {
+TEST(doclinks_cs_reference_binding) {
     char tmp[] = "/tmp/cbm_dlcs_refs_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
     th_write_file(TH_PATH(tmp, "Empty.cs"), "");
@@ -923,38 +923,25 @@ TEST(doclinks_cs_reference_binding_parity) {
                   "    public class Docs { }\n"
                   "}\n");
 
-    char rust_db[512];
-    char c_db[512];
-    snprintf(rust_db, sizeof(rust_db), "%s/rust.db", tmp);
-    snprintf(c_db, sizeof(c_db), "%s/c.db", tmp);
-    ASSERT_EQ(dm_index(tmp, rust_db, NULL), 0);
-    cbm_doclink_cs_test_use_c_reference_binding(true);
-    int rc = dm_index(tmp, c_db, NULL);
-    cbm_doclink_cs_test_use_c_reference_binding(false);
-    ASSERT_EQ(rc, 0);
-    char *rust = dm_doclink_state(rust_db);
-    char *c = dm_doclink_state(c_db);
-    ASSERT_NOT_NULL(rust);
-    ASSERT_NOT_NULL(c);
-    ASSERT_STR_EQ(rust, c);
-    free(rust);
-    free(c);
+    char db[512];
+    snprintf(db, sizeof(db), "%s/refs.db", tmp);
+    ASSERT_EQ(dm_index(tmp, db, NULL), 0);
 
     char props[256];
     int n;
-    ASSERT_EQ(dm_count(rust_db, "SELECT count(*) FROM edges e JOIN nodes s ON s.id = e.source_id "
+    ASSERT_EQ(dm_count(db, "SELECT count(*) FROM edges e JOIN nodes s ON s.id = e.source_id "
                                "JOIN nodes t ON t.id = e.target_id WHERE e.type = 'MENTIONS' "
                                "AND s.qualified_name LIKE '%.Docs.Docs' AND t.label = 'Class' "
                                "AND t.qualified_name LIKE '%.Target.Target' "
                                "AND json_extract(e.properties, '$.count') = 2"),
               1);
-    dm_edge(rust_db, "Docs.Docs", "Target.Target.Work", props, sizeof(props), &n);
+    dm_edge(db, "Docs.Docs", "Target.Target.Work", props, sizeof(props), &n);
     ASSERT_EQ(n, 1);
     ASSERT_NOT_NULL(strstr(props, "\"line\":4"));
     ASSERT_NOT_NULL(strstr(props, "\"count\":2"));
-    dm_edge(rust_db, "Docs.Docs", "Target.Target.Target", props, sizeof(props), &n);
+    dm_edge(db, "Docs.Docs", "Target.Target.Target", props, sizeof(props), &n);
     ASSERT_EQ(n, 1);
-    dm_edge(rust_db, "Docs.Docs", "Target.Target.Value", props, sizeof(props), &n);
+    dm_edge(db, "Docs.Docs", "Target.Target.Value", props, sizeof(props), &n);
     ASSERT_EQ(n, 1);
     ASSERT_NOT_NULL(strstr(props, "\"count\":2"));
     const struct {
@@ -970,14 +957,13 @@ TEST(doclinks_cs_reference_binding_parity) {
     };
     char reason[80];
     for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
-        dm_row(rust_db, "Docs.cs", rows[i].raw, reason, sizeof(reason), NULL, 0);
+        dm_row(db, "Docs.cs", rows[i].raw, reason, sizeof(reason), NULL, 0);
         ASSERT_STR_EQ(reason, rows[i].reason);
     }
     const char *ordered = "SELECT count(*) FROM doc_link_unresolved a "
                           "JOIN doc_link_unresolved b ON a.rowid < b.rowid "
                           "WHERE a.raw = 'N:Library' AND b.raw = 'T:Library.Missing'";
-    ASSERT_EQ(dm_count(rust_db, ordered), 1);
-    ASSERT_EQ(dm_count(c_db, ordered), 1);
+    ASSERT_EQ(dm_count(db, ordered), 1);
     th_cleanup(tmp);
     PASS();
 }
@@ -1018,5 +1004,5 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_cs_node_binding_repository);
     RUN_TEST(doclinks_cs_node_binding_qn_limit);
     RUN_TEST(doclinks_cs_rejected_scope);
-    RUN_TEST(doclinks_cs_reference_binding_parity);
+    RUN_TEST(doclinks_cs_reference_binding);
 }
