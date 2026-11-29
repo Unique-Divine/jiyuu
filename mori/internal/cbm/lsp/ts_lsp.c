@@ -1775,6 +1775,13 @@ typedef struct {
 } TSCrossDefinition;
 
 typedef struct {
+    const char *module;
+    bool ts_only;
+    bool (*in_ts_family)(const void *, int);
+    const char *(*module_of)(const void *, int);
+} TSCrossSelection;
+
+typedef struct {
     const char *qn;
     const char *name;
     const char **embedded;
@@ -1828,6 +1835,15 @@ static TSCrossDefinition ts_cross_definition(const void *defs, int index) {
                               d->receiver_type};
 }
 
+static bool ts_definition_in_ts_family(const void *defs, int index) {
+    CBMLanguage lang = ((const CBMLSPDef *)defs)[index].lang;
+    return lang == CBM_LANG_JAVASCRIPT || lang == CBM_LANG_TYPESCRIPT || lang == CBM_LANG_TSX;
+}
+
+static const char *ts_definition_module(const void *defs, int index) {
+    return ((const CBMLSPDef *)defs)[index].def_module_qn;
+}
+
 static void ts_population_add_type(CBMTypeRegistry *reg, const TSPopulationType *type) {
     CBMRegisteredType row = {.qualified_name = type->qn, .short_name = type->name,
                              .embedded_types = type->embedded, .field_names = type->fields,
@@ -1876,7 +1892,7 @@ extern void cbm_rust_ts_register_file_defs(CBMArena *, CBMTypeRegistry *, const 
                                            const char *, const TSPopulationOps *,
                                            TSFileDefinition (*)(const void *, int));
 extern void cbm_rust_ts_register_cross_defs(CBMArena *, CBMTypeRegistry *, const void *, int,
-                                            const TSPopulationOps *,
+                                            const TSCrossSelection *, const TSPopulationOps *,
                                             TSCrossDefinition (*)(const void *, int));
 extern void cbm_rust_ts_attach_file_methods(CBMArena *, CBMTypeRegistry *, CBMArena *,
                                             CBMNameRows *, int, int, const TSMethodRowsOps *);
@@ -1894,9 +1910,17 @@ static void register_file_defs(CBMArena *arena, CBMTypeRegistry *reg, CBMFileRes
 }
 
 static void ts_register_lsp_defs(CBMArena *arena, CBMTypeRegistry *reg, CBMLSPDef *defs,
-                                 int count) {
-    cbm_rust_ts_register_cross_defs(arena, reg, defs, count, &ts_population_ops,
+                                 int count, const char *module, bool ts_only) {
+    const TSCrossSelection selection = {module, ts_only, ts_definition_in_ts_family,
+                                        ts_definition_module};
+    cbm_rust_ts_register_cross_defs(arena, reg, defs, count, &selection, &ts_population_ops,
                                     ts_cross_definition);
+}
+
+static void ts_register_overlay_defs(CBMArena *arena, CBMTypeRegistry *reg, CBMLSPDef *defs,
+                                     int count, const char *module) {
+    if (module)
+        ts_register_lsp_defs(arena, reg, defs, count, module, false);
 }
 
 #ifdef CBM_ENABLE_TEST_SEAMS
@@ -1963,7 +1987,45 @@ void cbm_run_ts_lsp(CBMArena *arena, CBMFileResult *result, const char *source, 
 #ifdef CBM_ENABLE_TEST_SEAMS
 void cbm_ts_lsp_test_register_cross_defs(CBMArena *arena, CBMTypeRegistry *reg, CBMLSPDef *defs,
                                          int count) {
-    ts_register_lsp_defs(arena, reg, defs, count);
+    ts_register_lsp_defs(arena, reg, defs, count, NULL, false);
+}
+
+static void ts_register_project_defs_c(CBMArena *arena, CBMTypeRegistry *reg, CBMLSPDef *defs,
+                                       int def_count) {
+    for (int i = 0; i < def_count; i++) {
+        CBMLSPDef *d = &defs[i];
+        if (d->lang != CBM_LANG_JAVASCRIPT && d->lang != CBM_LANG_TYPESCRIPT &&
+            d->lang != CBM_LANG_TSX) {
+            continue;
+        }
+        ts_register_lsp_defs(arena, reg, d, 1, NULL, false);
+    }
+}
+
+static void ts_register_overlay_defs_c(CBMArena *arena, CBMTypeRegistry *reg, CBMLSPDef *defs,
+                                       int def_count, const char *module_qn) {
+    for (int i = 0; i < def_count; i++) {
+        CBMLSPDef *d = &defs[i];
+        const char *dm = d->def_module_qn ? d->def_module_qn : "";
+        if (module_qn && strcmp(dm, module_qn) == 0)
+            ts_register_lsp_defs(arena, reg, d, 1, NULL, false);
+    }
+}
+
+void cbm_ts_lsp_test_register_project_defs(CBMArena *arena, CBMTypeRegistry *reg, CBMLSPDef *defs,
+                                           int count, bool legacy) {
+    if (legacy)
+        ts_register_project_defs_c(arena, reg, defs, count);
+    else
+        ts_register_lsp_defs(arena, reg, defs, count, NULL, true);
+}
+
+void cbm_ts_lsp_test_register_overlay_defs(CBMArena *arena, CBMTypeRegistry *reg, CBMLSPDef *defs,
+                                           int count, const char *module, bool legacy) {
+    if (legacy)
+        ts_register_overlay_defs_c(arena, reg, defs, count, module);
+    else
+        ts_register_overlay_defs(arena, reg, defs, count, module);
 }
 #endif
 
@@ -1981,14 +2043,7 @@ CBMTypeRegistry *cbm_ts_build_cross_registry(CBMArena *arena, CBMLSPDef *defs, i
     cbm_ts_stdlib_register(reg, arena);
     /* Budget scales with the def volume this build parses type texts for. */
     ts_type_budget_reset((size_t)(def_count > 0 ? def_count : 1) * 1024);
-    for (int i = 0; i < def_count; i++) {
-        CBMLSPDef *d = &defs[i];
-        if (d->lang != CBM_LANG_JAVASCRIPT && d->lang != CBM_LANG_TYPESCRIPT &&
-            d->lang != CBM_LANG_TSX) {
-            continue;
-        }
-        ts_register_lsp_defs(arena, reg, d, 1);
-    }
+    ts_register_lsp_defs(arena, reg, defs, def_count, NULL, true);
     cbm_registry_finalize(reg);
     reg->read_only = true; /* seal: shared Tier-2 registry is read-only during resolve */
     return reg;
@@ -2017,13 +2072,7 @@ void cbm_run_ts_lsp_cross_with_registry(CBMArena *arena, const char *source, int
     CBMTypeRegistry overlay;
     cbm_registry_init(&overlay, arena);
     overlay.fallback = reg;
-    for (int i = 0; i < def_count; i++) {
-        CBMLSPDef *d = &defs[i];
-        const char *dm = d->def_module_qn ? d->def_module_qn : "";
-        if (module_qn && strcmp(dm, module_qn) == 0) {
-            ts_register_lsp_defs(arena, &overlay, d, 1);
-        }
-    }
+    ts_register_overlay_defs(arena, &overlay, defs, def_count, module_qn);
 
     TSTree *tree = cached_tree;
     bool owns_tree = false;
@@ -2088,7 +2137,7 @@ void cbm_run_ts_lsp_cross(CBMArena *arena, const char *source, int source_len,
     cbm_registry_init(&reg, arena);
     cbm_ts_stdlib_register(&reg, arena);
 
-    ts_register_lsp_defs(arena, &reg, defs, def_count);
+    ts_register_lsp_defs(arena, &reg, defs, def_count, NULL, false);
 
     // Use cached tree if available; otherwise parse internally and own it.
     TSTree *tree = cached_tree;
