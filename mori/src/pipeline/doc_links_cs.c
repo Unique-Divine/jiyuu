@@ -126,7 +126,7 @@
  *     repository does not declare, a project whose global usings could not
  *     be evaluated. There is no list of well-known outside names; the one
  *     namespace treated as never the repository's own is `System` with what
- *     is under it (CS_STANDARD_ROOT)
+ *     is under it
  *   - missing: a name every scope level was asked for, in declared
  *     namespaces only; a name whose level has no overload with the written
  *     parameters; an inherited member named through a derived type or by a
@@ -199,19 +199,8 @@ typedef struct {
     const char *name; /* its own segment */
     bool declared;    /* a file declares it; else it is only above a declared one */
     bool prod;        /* product code declares it, or a namespace under it */
-    bool standard;    /* `System`, or a namespace under it (see CS_STANDARD_ROOT) */
+    bool standard;    /* `System`, or a namespace under it */
 } cs_ns_t;
-
-/* The one namespace no repository owns by declaring it. `System` is the
- * standard library's namespace by the language standard, and user code adds
- * to it (polyfills) without owning it: a name of `System`, or of a namespace
- * under it, that the repository does not have is the standard library's --
- * outside -- also where the repository declares that namespace. No other
- * root is treated so, and no list of names stands behind this: every other
- * namespace is the repository's as soon as a file declares it. */
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static const char CS_STANDARD_ROOT[] = "System";
-#endif
 
 /* The IDs below retain the original directive order. Two written directives
  * remain two candidates even when they name the same target. */
@@ -657,39 +646,6 @@ static bool ht_mark(cs_index_t *ix, CBMHashTable *ht, const char *key) {
     return true;
 }
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static bool cs_is_test_path(const char *rel) {
-    /* C# test code: a directory named tests/test, or a *.Tests / *.UnitTests /
-     * *.FunctionalTests project directory (the prototype's rule). */
-    const char *p = rel;
-    for (;;) {
-        const char *slash = strchr(p, '/');
-        if (!slash) {
-            return false;
-        }
-        size_t n = (size_t)(slash - p);
-        char seg[CBM_SZ_256];
-        if (n < sizeof(seg)) {
-            for (size_t i = 0; i < n; i++) {
-                seg[i] = (char)tolower((unsigned char)p[i]);
-            }
-            seg[n] = '\0';
-            if (strcmp(seg, "tests") == 0 || strcmp(seg, "test") == 0) {
-                return true;
-            }
-            static const char *const sfx[] = {".tests", ".unittests", ".functionaltests"};
-            for (size_t k = 0; k < sizeof(sfx) / sizeof(sfx[0]); k++) {
-                size_t sl = strlen(sfx[k]);
-                if (n >= sl && strcmp(seg + n - sl, sfx[k]) == 0) {
-                    return true;
-                }
-            }
-        }
-        p = slash + SKIP_ONE;
-    }
-}
-#endif
-
 static bool cs_ci_suffix(const char *s, const char *sfx) {
     size_t n = strlen(s);
     size_t sl = strlen(sfx);
@@ -784,7 +740,6 @@ extern int mori_cs_doclink_scope_namespace(const cs_scope_transaction_t *transac
 extern bool mori_cs_doclink_scope_quarantine(const cs_scope_transaction_t *transaction,
                                               const char *name, bool test);
 extern void mori_cs_doclink_scope_begin(const cs_scope_transaction_t *transaction);
-extern void mori_cs_doclink_scope_rollback(const cs_scope_transaction_t *transaction);
 
 static int scope_namespace(void *work, int parent, const char *path) {
     cs_scope_work_t *w = work;
@@ -2819,25 +2774,8 @@ static void undo_begin(cs_index_t *ix) {
     mori_cs_doclink_scope_begin(&transaction);
 }
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static void undo_scope(cs_index_t *ix) {
-    const cs_namespace_table_t table = namespace_table(ix);
-    const cs_scope_transaction_t transaction = scope_transaction(ix, &table);
-    mori_cs_doclink_scope_rollback(&transaction);
-}
-#endif
-
 extern bool mori_cs_doclink_scope_marked_rejected(const char *scope);
 extern char *mori_cs_doclink_rejected_scope(const char *scope);
-extern bool mori_cs_doclink_quarantine_refused(const char *scope, void *work,
-                                               bool (*quarantine)(void *work, const char *name));
-
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static bool quarantine_refused(cs_index_t *ix, const cs_file_t *f, const char *scope) {
-    cs_scope_work_t work = {.index = ix, .file = f};
-    return mori_cs_doclink_quarantine_refused(scope, &work, scope_quarantine);
-}
-#endif
 
 /* Whether this reader takes a scope blob written in this run: its record
  * checks, on an index of the blob's own (what makes a blob refused depends on
@@ -2891,86 +2829,6 @@ void cbm_doclink_cs_test_unit_memo(bool on) {
 }
 #endif
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static atomic_bool cs_test_use_c_file_scopes;
-
-void cbm_doclink_cs_test_use_c_file_scopes(bool on) {
-    atomic_store(&cs_test_use_c_file_scopes, on);
-}
-
-/* Every file of the index with what its scope declares. A scope read back
- * from the store that this reader refuses is not one this code wrote: the
- * index is not built over it (nothing may be resolved around a declaration
- * that is not known), and its path is returned. A scope written in this run
- * that the reader refuses is the scanner's and this reader's disagreement,
- * which costs only its own file: what its parse set is taken back, the file
- * declares nothing, and its references are graph gaps (counted, logged). The
- * names of its types are quarantined: what it declares is unknown, so a
- * reference to one of them from any file is a graph gap too. A scope stored
- * as the rejected marker is read as in the run that refused it.
- * Returns "" when memory ran out, NULL when all is well. */
-static const char *build_files_c(cs_index_t *ix, const cbm_doclink_build_in_t *in) {
-    CBMHashTable *dir_unit = cbm_ht_create(CBM_SZ_1K);
-    const char *bad = dir_unit ? NULL : "";
-    for (int i = 0; !bad && i < in->file_count; i++) {
-        const cbm_doclink_file_t *src = &in->files[i];
-        cs_file_t *f = &ix->files[i];
-        f->rel_path = src->rel_path;
-        f->module_qn =
-            cbm_fqn_module_source_lang(&ix->arena, ix->project, src->rel_path, CBM_LANG_CSHARP);
-        f->is_test = cs_is_test_path(src->rel_path);
-        /* a project file declares nothing: its blob went to the evaluator */
-        const char *scope = cbm_msb_is_project_scope(src->scope) ? NULL : src->scope;
-        /* a scope its own run refused, stored as the marker: as in that run */
-        bool marked = mori_cs_doclink_scope_marked_rejected(scope);
-        undo_begin(ix);
-        if (marked || (scope && !parse_scope(ix, f, scope))) {
-            bool fresh = src->run_file >= 0 && src->run_file < in->run_file_count;
-            if (!marked && (ix->oom || !fresh)) {
-                bad = ix->oom ? "" : src->rel_path;
-                break;
-            }
-            undo_scope(ix);
-            *f = (cs_file_t){.rel_path = f->rel_path,
-                             .module_qn = f->module_qn,
-                             .is_test = f->is_test,
-                             .rejected = true};
-            ix->rejected++;
-            if (!quarantine_refused(ix, f, scope)) {
-                bad = ""; /* memory ran out */
-                break;
-            }
-            scope = NULL;
-        }
-        if (!scope) {
-            /* no scope: an empty file (only its own region) */
-            f->regions = (cs_region_t *)ix_zalloc(ix, sizeof(cs_region_t));
-            f->nregions = SKIP_ONE;
-            if (f->regions) {
-                f->regions[0].parent = CS_NONE;
-            }
-        }
-        f->unit = unit_of(ix, dir_unit, src->rel_path);
-        f->is_ref = f->unit >= 0 && ix->units[f->unit].is_ref;
-        if (src->run_file >= 0 && src->run_file < in->run_file_count) {
-            ix->run_to_file[src->run_file] = i;
-        }
-        if (!f->module_qn || ix->oom) {
-            bad = "";
-        }
-    }
-    cbm_ht_free(dir_unit);
-    /* which namespaces are the standard library's: a namespace is made after
-     * the one above it, so one pass in order sees every parent first */
-    for (int i = SKIP_ONE; i < ix->nnss; i++) {
-        cs_ns_t *n = &ix->nss[i];
-        n->standard =
-            n->parent == 0 ? strcmp(n->name, CS_STANDARD_ROOT) == 0 : ix->nss[n->parent].standard;
-    }
-    return bad;
-}
-#endif
-
 typedef struct {
     cs_index_t *index;
     const cbm_doclink_file_t *inputs;
@@ -3002,11 +2860,6 @@ extern const char *mori_cs_doclink_build_files(const cs_file_builder_t *input,
                                                 const cs_file_builder_api_t *api);
 
 static const char *build_files(cs_index_t *ix, const cbm_doclink_build_in_t *in) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&cs_test_use_c_file_scopes)) {
-        return build_files_c(ix, in);
-    }
-#endif
     static const cs_file_builder_api_t api = {
         file_module, ix_alloc, unit_of, unit_is_reference,
     };

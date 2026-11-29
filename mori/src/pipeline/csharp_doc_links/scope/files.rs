@@ -1,7 +1,7 @@
 //! Publish each file's C# scope and assign it to a project or shared tree.
 
 use super::rejected::{
-    mori_cs_doclink_quarantine_refused, mori_cs_doclink_scope_marked_rejected,
+    mori_cs_doclink_scope_marked_rejected, quarantine_refused,
 };
 use super::transactions::Transaction;
 use super::{
@@ -220,9 +220,7 @@ impl FileBuild {
                 ffi_output::written(file, 1);
                 *self.rejected += 1;
             }
-            if !unsafe {
-                mori_cs_doclink_quarantine_refused(scope, work, quarantine)
-            } {
+            if !unsafe { quarantine_refused(scope, work, quarantine) } {
                 return ffi_output::c_str(c"");
             }
             scope = ptr::null();

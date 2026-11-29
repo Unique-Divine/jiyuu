@@ -236,11 +236,3 @@ unsafe extern "C" fn mori_cs_doclink_scope_begin(
     // SAFETY: The parser owns the live scope transaction and index.
     (unsafe { &*transaction }).begin();
 }
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_cs_doclink_scope_rollback(
-    transaction: *const Transaction,
-) {
-    // SAFETY: The parser owns the live scope transaction and index.
-    (unsafe { &*transaction }).rollback();
-}

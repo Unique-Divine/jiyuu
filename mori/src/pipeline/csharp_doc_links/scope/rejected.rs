@@ -84,8 +84,7 @@ unsafe extern "C" fn mori_cs_doclink_rejected_scope(
     output.cast()
 }
 
-#[unsafe(no_mangle)]
-pub(super) unsafe extern "C" fn mori_cs_doclink_quarantine_refused(
+pub(super) unsafe fn quarantine_refused(
     scope: *const c_char,
     work: *mut c_void,
     quarantine: unsafe extern "C" fn(*mut c_void, *const c_char) -> bool,
