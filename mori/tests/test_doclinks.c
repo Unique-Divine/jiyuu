@@ -1205,6 +1205,80 @@ TEST(doclinks_cs_declaration_targets) {
     PASS();
 }
 
+TEST(doclinks_cs_lexical_lookup_parity) {
+    char tmp[] = "/tmp/cbm_dlcs_lookup_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    th_write_file(TH_PATH(tmp, "app/Empty.cs"), "");
+    th_write_file(TH_PATH(tmp, "app/App.csproj"),
+                  "<Project Sdk=\"Microsoft.NET.Sdk\">\n</Project>\n");
+    th_write_file(TH_PATH(tmp, "app/Globals.cs"),
+                  "global using Library;\n"
+                  "global using static Library.Tools;\n"
+                  "global using GlobalPick = Library.Target;\n");
+    th_write_file(TH_PATH(tmp, "lib/Targets.cs"),
+                  "namespace Library {\n"
+                  "    public class Target { }\n"
+                  "    public class Other { }\n"
+                  "    public static class Tools { public static int Value; }\n"
+                  "}\n");
+    th_write_file(TH_PATH(tmp, "tests/Target.cs"),
+                  "namespace Client.Scope { public class Target { } }\n");
+    th_write_file(TH_PATH(tmp, "app/Docs.cs"),
+                  "namespace Client.Scope {\n"
+                  "    using LocalPick = Library.Other;\n"
+                  "    using Collision = Library.Other;\n"
+                  "    public class Collision { }\n"
+                  "    /// <summary><see cref=\"GlobalPick\"/> <see cref=\"LocalPick\"/>\n"
+                  "    /// <see cref=\"Target\"/> <see cref=\"Value\"/>\n"
+                  "    /// <see cref=\"Collision\"/> <see cref=\"Unavailable\"/></summary>\n"
+                  "    public class Docs<T> {\n"
+                  "        /// <summary><see cref=\"T\"/> <see cref=\"U\"/></summary>\n"
+                  "        public void Read<U>() { }\n"
+                  "    }\n"
+                  "}\n");
+
+    char rust_db[512];
+    char c_db[512];
+    snprintf(rust_db, sizeof(rust_db), "%s/rust.db", tmp);
+    snprintf(c_db, sizeof(c_db), "%s/c.db", tmp);
+    ASSERT_EQ(dm_index(tmp, rust_db, NULL), 0);
+    cbm_doclink_cs_test_use_c_lexical_lookup(true);
+    int rc = dm_index(tmp, c_db, NULL);
+    cbm_doclink_cs_test_use_c_lexical_lookup(false);
+    ASSERT_EQ(rc, 0);
+    char *rust = dm_doclink_state(rust_db);
+    char *c = dm_doclink_state(c_db);
+    ASSERT_NOT_NULL(rust);
+    ASSERT_NOT_NULL(c);
+    ASSERT_STR_EQ(rust, c);
+    free(rust);
+    free(c);
+
+    char props[256];
+    int n;
+    dm_edge(rust_db, "Docs.Docs", "Targets.Target", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    ASSERT_NOT_NULL(strstr(props, "\"count\":2"));
+    dm_edge(rust_db, "Docs.Docs", "Targets.Other", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    dm_edge(rust_db, "Docs.Docs", "Targets.Tools.Value", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    char reason[80];
+    dm_row(rust_db, "app/Docs.cs", "Collision", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "ambiguous");
+    dm_row(rust_db, "app/Docs.cs", "Unavailable", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "missing");
+    const char *ordered = "SELECT count(*) FROM doc_link_unresolved a "
+                          "JOIN doc_link_unresolved b ON a.rowid < b.rowid "
+                          "WHERE a.raw = 'Collision' AND b.raw = 'Unavailable'";
+    ASSERT_EQ(dm_count(rust_db, ordered), 1);
+    ASSERT_EQ(dm_count(c_db, ordered), 1);
+    ASSERT_EQ(dm_count(rust_db, "SELECT count(*) FROM doc_link_unresolved WHERE raw IN ('T','U')"),
+              0);
+    th_cleanup(tmp);
+    PASS();
+}
+
 /* ── Suite ───────────────────────────────────────────────────────── */
 
 SUITE(doclinks) {
@@ -1246,4 +1320,5 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_cs_signature);
     RUN_TEST(doclinks_cs_member_candidates);
     RUN_TEST(doclinks_cs_declaration_targets);
+    RUN_TEST(doclinks_cs_lexical_lookup_parity);
 }
