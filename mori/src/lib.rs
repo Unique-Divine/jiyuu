@@ -426,8 +426,8 @@ mod java_fields;
 mod java_file_defs;
 
 #[cfg(feature = "native-engine-abi")]
-#[path = "../internal/cbm/lsp/java_imports.rs"]
-mod java_imports;
+#[path = "../internal/cbm/lsp/java_lsp_imports.rs"]
+mod java_lsp_imports;
 
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/java_lambda.rs"]
