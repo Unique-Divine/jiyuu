@@ -4800,14 +4800,12 @@ TEST(tslsp_signature_walk_keeps_first_local_registration) {
 static int check_child_collection(TSNode node, uint32_t expected) {
     CBMArena arena;
     cbm_arena_init(&arena);
-    for (int i = 0; i < 2; i++) {
-        uint32_t count = UINT32_MAX;
-        TSNode *children = cbm_ts_lsp_test_collect_children(&arena, node, &count, i == 0);
-        ASSERT_EQ(count, expected);
-        ASSERT_EQ(children == NULL, expected == 0);
-        for (uint32_t j = 0; j < count; j++)
-            ASSERT(ts_node_eq(children[j], ts_node_child(node, j)));
-    }
+    uint32_t count = UINT32_MAX;
+    TSNode *children = cbm_ts_lsp_test_collect_children(&arena, node, &count);
+    ASSERT_EQ(count, expected);
+    ASSERT_EQ(children == NULL, expected == 0);
+    for (uint32_t j = 0; j < count; j++)
+        ASSERT(ts_node_eq(children[j], ts_node_child(node, j)));
     cbm_arena_destroy(&arena);
     return 0;
 }
@@ -4854,11 +4852,9 @@ TEST(tslsp_child_collection_no_arena) {
     ASSERT_NOT_NULL(tree);
     TSNode root = ts_tree_root_node(tree);
     ASSERT(ts_node_child_count(root) > 0);
-    for (int i = 0; i < 2; i++) {
-        uint32_t count = UINT32_MAX;
-        ASSERT_NULL(cbm_ts_lsp_test_collect_children(NULL, root, &count, i == 0));
-        ASSERT_EQ(count, 0);
-    }
+    uint32_t count = UINT32_MAX;
+    ASSERT_NULL(cbm_ts_lsp_test_collect_children(NULL, root, &count));
+    ASSERT_EQ(count, 0);
     ts_tree_delete(tree);
     ts_parser_delete(parser);
     PASS();
