@@ -17279,17 +17279,15 @@ static int check_clsp_dynamic_names(const char *source, const CDynamicNameCase *
         ASSERT_STR_EQ(ts_node_type(statement), "expression_statement");
         TSNode expression = ts_node_named_child(statement, 0);
         ASSERT(!ts_node_is_null(expression));
-        for (int implementation = 0; implementation < 2; implementation++) {
-            bool has_cast = !cases[i].has_cast;
-            const char *name = cbm_c_lsp_test_dll_resolve_name(
-                &arena, source, expression, &has_cast, implementation == 0);
-            ASSERT_EQ(has_cast, cases[i].has_cast);
-            if (cases[i].name) {
-                ASSERT_NOT_NULL(name);
-                ASSERT_STR_EQ(name, cases[i].name);
-            } else {
-                ASSERT_NULL(name);
-            }
+        bool has_cast = !cases[i].has_cast;
+        const char *name = cbm_c_lsp_test_dll_resolve_name(
+            &arena, source, expression, &has_cast);
+        ASSERT_EQ(has_cast, cases[i].has_cast);
+        if (cases[i].name) {
+            ASSERT_NOT_NULL(name);
+            ASSERT_STR_EQ(name, cases[i].name);
+        } else {
+            ASSERT_NULL(name);
         }
     }
     cbm_arena_destroy(&arena);
@@ -17334,12 +17332,10 @@ TEST(clsp_dynamic_resolver_name_casts) {
 TEST(clsp_dynamic_resolver_name_null_expression) {
     CBMArena arena;
     cbm_arena_init(&arena);
-    for (int implementation = 0; implementation < 2; implementation++) {
-        bool has_cast = true;
-        ASSERT_NULL(cbm_c_lsp_test_dll_resolve_name(
-            &arena, NULL, (TSNode){0}, &has_cast, implementation == 0));
-        ASSERT_TRUE(has_cast);
-    }
+    bool has_cast = true;
+    ASSERT_NULL(cbm_c_lsp_test_dll_resolve_name(
+        &arena, NULL, (TSNode){0}, &has_cast));
+    ASSERT_TRUE(has_cast);
     cbm_arena_destroy(&arena);
     PASS();
 }

@@ -196,7 +196,7 @@ bool cbm_c_lsp_test_eval_memo_insert(CLSPContext *ctx, const void *id, const CBM
 const CBMType *cbm_c_lsp_test_parse_return_type_text(CBMArena *arena, const char *text,
                                                     const char *module_qn);
 const char *cbm_c_lsp_test_dll_resolve_name(CBMArena *arena, const char *source, TSNode expr,
-                                           bool *out_has_cast, bool legacy);
+                                           bool *out_has_cast);
 // Field lookup through c_lsp.c's Rust bridge. field_name NULL
 // resolves the receiver type; field_type non-NULL receives the field's type
 // and the call returns NULL; otherwise the call returns the declaring type.

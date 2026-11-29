@@ -291,105 +291,6 @@ static void c_update_fp_target(CLSPContext *ctx, const char *var_name, const cha
 // dynamically (GetProcAddress, dlsym, or custom resolver).
 // Returns the function name string (without quotes), or NULL.
 // Sets *out_has_cast to true if the expression was wrapped in a cast.
-#ifdef CBM_ENABLE_TEST_SEAMS
-static const char *c_extract_dll_resolve_name_c(CLSPContext *ctx, TSNode expr, bool *out_has_cast) {
-    if (ts_node_is_null(expr))
-        return NULL;
-    *out_has_cast = false;
-
-    // Unwrap cast expressions to find inner call
-    TSNode inner = expr;
-    const char *ik = ts_node_type(inner);
-    for (int unwrap_depth = 0; unwrap_depth < 8; unwrap_depth++) {
-        // Standard cast nodes: (Type)expr, static_cast<T>(expr) etc.
-        if (strcmp(ik, "cast_expression") == 0 || strcmp(ik, "static_cast_expression") == 0 ||
-            strcmp(ik, "reinterpret_cast_expression") == 0 ||
-            strcmp(ik, "dynamic_cast_expression") == 0 ||
-            strcmp(ik, "const_cast_expression") == 0) {
-            *out_has_cast = true;
-            uint32_t nc = ts_node_named_child_count(inner);
-            if (nc == 0)
-                return NULL;
-            inner = ts_node_named_child(inner, nc - 1);
-            if (ts_node_is_null(inner))
-                return NULL;
-            ik = ts_node_type(inner);
-            continue;
-        }
-        // C++ named casts may parse as call_expression with template_function:
-        // static_cast<T>(expr) → call_expression(template_function("static_cast",<T>), (expr))
-        if (strcmp(ik, "call_expression") == 0) {
-            TSNode fn = ts_node_child_by_field_name(inner, "function", 8);
-            if (!ts_node_is_null(fn)) {
-                char *fname = NULL;
-                const char *fk = ts_node_type(fn);
-                if (strcmp(fk, "template_function") == 0) {
-                    TSNode nn = ts_node_child_by_field_name(fn, "name", 4);
-                    if (!ts_node_is_null(nn))
-                        fname = c_node_text(ctx, nn);
-                } else if (strcmp(fk, "identifier") == 0) {
-                    fname = c_node_text(ctx, fn);
-                }
-                if (fname &&
-                    (strcmp(fname, "static_cast") == 0 || strcmp(fname, "reinterpret_cast") == 0 ||
-                     strcmp(fname, "dynamic_cast") == 0 || strcmp(fname, "const_cast") == 0)) {
-                    *out_has_cast = true;
-                    TSNode cargs = ts_node_child_by_field_name(inner, "arguments", 9);
-                    if (!ts_node_is_null(cargs) && ts_node_named_child_count(cargs) > 0) {
-                        inner = ts_node_named_child(cargs, 0);
-                        if (ts_node_is_null(inner))
-                            return NULL;
-                        ik = ts_node_type(inner);
-                        continue;
-                    }
-                    return NULL;
-                }
-            }
-        }
-        break;
-    }
-
-    // Must be a call_expression
-    if (strcmp(ik, "call_expression") != 0)
-        return NULL;
-
-    // Scan call arguments for a string literal
-    TSNode args = ts_node_child_by_field_name(inner, "arguments", 9);
-    if (ts_node_is_null(args))
-        return NULL;
-
-    uint32_t anc = ts_node_named_child_count(args);
-    for (uint32_t i = 0; i < anc; i++) {
-        TSNode arg = ts_node_named_child(args, i);
-        if (ts_node_is_null(arg))
-            continue;
-        const char *ak = ts_node_type(arg);
-        if (strcmp(ak, "string_literal") != 0 && strcmp(ak, "raw_string_literal") != 0)
-            continue;
-        char *text = c_node_text(ctx, arg);
-        if (!text)
-            continue;
-        size_t len = strlen(text);
-        if (len < 2 || text[0] != '"' || text[len - 1] != '"')
-            continue;
-        char *name = cbm_arena_strndup(ctx->arena, text + 1, len - 2);
-        if (!name || !name[0])
-            continue;
-        // Validate: function names are identifiers (no spaces, path separators, dots)
-        bool valid = true;
-        for (const char *p = name; *p; p++) {
-            if (*p == ' ' || *p == '/' || *p == '\\' || *p == '.') {
-                valid = false;
-                break;
-            }
-        }
-        if (valid)
-            return name;
-    }
-    return NULL;
-}
-#endif
-
 extern const char *cbm_rust_c_extract_dll_resolve_name(CBMArena *, const char *, TSNode, bool *);
 
 static const char *c_extract_dll_resolve_name(CLSPContext *ctx, TSNode expr, bool *out_has_cast) {
@@ -398,10 +299,8 @@ static const char *c_extract_dll_resolve_name(CLSPContext *ctx, TSNode expr, boo
 
 #ifdef CBM_ENABLE_TEST_SEAMS
 const char *cbm_c_lsp_test_dll_resolve_name(CBMArena *arena, const char *source, TSNode expr,
-                                           bool *out_has_cast, bool legacy) {
-    CLSPContext ctx = {.arena = arena, .source = source};
-    return legacy ? c_extract_dll_resolve_name_c(&ctx, expr, out_has_cast)
-                  : c_extract_dll_resolve_name(&ctx, expr, out_has_cast);
+                                           bool *out_has_cast) {
+    return cbm_rust_c_extract_dll_resolve_name(arena, source, expr, out_has_cast);
 }
 #endif
 
