@@ -3076,6 +3076,14 @@ typedef void (*TypeRefSink)(void *context, const char *name, size_t len);
 extern void mori_extract_type_refs(const TSNode *node, const char *source, size_t source_len,
                                   int language, bool signature, void *context, TypeRefSink sink);
 
+#ifdef CBM_ENABLE_TEST_SEAMS
+static CBM_TLS bool type_refs_use_c;
+
+void cbm_test_type_refs_use_c(bool use_c) {
+    type_refs_use_c = use_c;
+}
+#endif
+
 typedef struct {
     CBMExtractCtx *ctx;
     const char *func_qn;
@@ -3092,8 +3100,14 @@ static void store_type_ref(void *context, const char *name, size_t len) {
     }
 }
 
-static void handle_type_refs(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec *spec,
-                             WalkState *state) {
+static void handle_type_refs_rust(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec *spec,
+                                  WalkState *state) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (type_refs_use_c) {
+        handle_type_refs(ctx, node, spec, state);
+        return;
+    }
+#endif
     if (!spec->function_node_types || !spec->function_node_types[0] ||
         !ctx->source || ctx->source_len <= 0) {
         return;
@@ -3214,7 +3228,7 @@ void cbm_extract_unified(CBMExtractCtx *ctx) {
             }
             handle_throws(ctx, node, spec, &state);
             handle_readwrites(ctx, node, spec, &state);
-            handle_type_refs(ctx, node, spec, &state);
+            handle_type_refs_rust(ctx, node, spec, &state);
             handle_env_accesses(ctx, node, spec, &state);
             handle_type_assigns(ctx, node, spec, &state);
             handle_string_refs(ctx, node, &state);

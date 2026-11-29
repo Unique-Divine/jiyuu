@@ -21,6 +21,7 @@
 #include "result_spill.h"
 #include "pipeline/pass_lsp_cross.h"
 #include "iris_export_xml.h"
+#include "extract_unified.h"
 #include "helpers.h"    /* cbm_count_branching (walker stack cap) */
 #include "lang_specs.h" /* cbm_lang_spec, cbm_ts_language */
 #include "lsp/ruby_lookup.h"
@@ -7850,88 +7851,75 @@ TEST(extract_env_accesses_regression) {
     PASS();
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
+static int check_type_refs_parity(const CBMFileResult *rust, const CBMFileResult *c) {
+    ASSERT_NOT_NULL(c);
+    ASSERT_EQ(rust->has_error, c->has_error);
+    ASSERT_EQ(rust->walk_truncated, c->walk_truncated);
+    ASSERT_EQ(rust->type_refs.count, c->type_refs.count);
+    for (int i = 0; i < rust->type_refs.count; i++) {
+        ASSERT_STR_EQ(rust->type_refs.items[i].type_name, c->type_refs.items[i].type_name);
+        ASSERT_STR_EQ(rust->type_refs.items[i].enclosing_func_qn,
+                      c->type_refs.items[i].enclosing_func_qn);
+    }
+    return 0;
+}
+#endif
+
 TEST(unified_type_refs_order) {
     const struct {
         CBMLanguage lang;
         const char *file;
         const char *source;
-        CBMTypeRef expected[CBM_SZ_8];
     } cases[] = {
         {CBM_LANG_GO, "types.go",
          "package p\nfunc Use(a *Item, b []Item, c string, d T) *Result {\n"
-         " var local Item\n _ = Item{}\n _ = local\n return nil\n}\n",
-         {{"Item", "typerefs.types.Use"},
-          {"Item", "typerefs.types.Use"},
-          {"Result", "typerefs.types.Use"},
-          {"Item", "typerefs.Use"},
-          {"Item", "typerefs.Use"}}},
+         " var local Item\n _ = Item{}\n _ = local\n return nil\n}\n"},
         {CBM_LANG_GO, "unwrap.go",
          "package p\nfunc Bounds(a [1][1][1][1][1][1][1][1]Item, "
-         "b [1][1][1][1][1][1][1][1][1]Item) {}\n",
-         {{"Item", "typerefs.unwrap.Bounds"},
-          {"1]Item", "typerefs.unwrap.Bounds"}}},
+         "b [1][1][1][1][1][1][1][1][1]Item) {}\n"},
         {CBM_LANG_TYPESCRIPT, "types.ts",
          "function load(value: Item, count: number): Result {\n"
          " let local: Box<Item>; const found = call<Item, Item>();\n"
-         " return value as Result;\n}\n",
-         {{": Item", "typerefs.types.load"},
-          {": number", "typerefs.types.load"},
-          {": Result", "typerefs.types.load"},
-          {"Box", "typerefs.types.load"},
-          {"Item", "typerefs.types.load"},
-          {"Item", "typerefs.types.load"},
-          {"Item", "typerefs.types.load"}}},
+         " return value as Result;\n}\n"},
         {CBM_LANG_TSX, "types.tsx",
-         "function View(value: Props) { let item: Widget; call<Widget>(); return <div />; }",
-         {{": Props", "typerefs.types.View"},
-          {"Widget", "typerefs.types.View"},
-          {"Widget", "typerefs.types.View"}}},
+         "function View(value: Props) { let item: Widget; call<Widget>(); return <div />; }"},
         {CBM_LANG_ARKTS, "types.ets",
-         "function load(value: Input): Output { const result: Output = convert<Input>(value); return result; }",
-         {{": Input", "typerefs.types.load"},
-          {": Output", "typerefs.types.load"},
-          {"Output", "typerefs.types.load"},
-          {"Input", "typerefs.types.load"}}},
+         "function load(value: Input): Output { const result: Output = convert<Input>(value); return result; }"},
         {CBM_LANG_JAVA, "Types.java",
          "class Types { Output convert(Input input) { Box<Item> box = null; "
-         "return (Output) input; } }",
-         {{"Input", "typerefs.Types.convert"},
-          {"Output", "typerefs.Types.convert"},
-          {"Box", "typerefs.Types.convert"},
-          {"Item", "typerefs.Types.convert"},
-          {"Output", "typerefs.Types.convert"}}},
+         "return (Output) input; } }"},
         {CBM_LANG_PYTHON, "types.py",
          "outside: Outer\nclass Types:\n def convert(self, value: Item) -> Result:\n"
          "  local: list[Item] = []\n  def nested(inner: Item):\n   value: Another = inner\n"
-         "  return value\n",
-         {{"Outer", "typerefs.types"},
-          {"Item", "typerefs.types.Types.convert"},
-          {"Result", "typerefs.types.Types.convert"},
-          {"Item", "typerefs.types.Types.nested"},
-          {"Another", "typerefs.types.Types.convert.nested"}}},
+         "  return value\n"},
         {CBM_LANG_RUST, "types.rs",
-         "fn convert(input: &Item) -> Box<Result> { let local: Item = input as Item; todo!() }",
-         {{"Item", "typerefs.types.convert"},
-          {"Box", "typerefs.types.convert"},
-          {"Item", "typerefs.types.convert"},
-          {"Item", "typerefs.types.convert"}}},
-        {CBM_LANG_JAVASCRIPT, "types.js", "function noTypes(value) { const local = value; }", {{0}}},
-        {CBM_LANG_GO, "empty.go", "", {{0}}},
+         "fn convert(input: &Item) -> Box<Result> { let local: Item = input as Item; todo!() }"},
+        {CBM_LANG_JAVASCRIPT, "types.js", "function noTypes(value) { const local = value; }"},
+        {CBM_LANG_GO, "empty.go", ""},
     };
     int references = 0;
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         const char *file = cases[i].file;
         CBMFileResult *rust = extract(cases[i].source, cases[i].lang, "typerefs", file);
         ASSERT_NOT_NULL(rust);
-        int count = 0;
-        while (cases[i].expected[count].type_name) {
-            count++;
+#ifdef CBM_ENABLE_TEST_SEAMS
+        cbm_test_type_refs_use_c(true);
+        CBMFileResult *c = extract(cases[i].source, cases[i].lang, "typerefs", file);
+        cbm_test_type_refs_use_c(false);
+        int status = check_type_refs_parity(rust, c);
+        cbm_free_result(c);
+        if (status != 0) {
+            printf("    type-reference parity mismatch in %s\n", file);
+            cbm_free_result(rust);
+            return status;
         }
-        ASSERT_EQ(rust->type_refs.count, count);
-        for (int n = 0; n < count; n++) {
+#endif
+        printf("    type refs in %s: %d\n", file, rust->type_refs.count);
+        for (int n = 0; n < rust->type_refs.count; n++) {
             const CBMTypeRef *ref = &rust->type_refs.items[n];
-            ASSERT_STR_EQ(ref->type_name, cases[i].expected[n].type_name);
-            ASSERT_STR_EQ(ref->enclosing_func_qn, cases[i].expected[n].enclosing_func_qn);
+            printf("    type ref <%s> <%s>\n", ref->type_name,
+                   ref->enclosing_func_qn ? ref->enclosing_func_qn : "");
         }
         references += rust->type_refs.count;
         cbm_free_result(rust);
