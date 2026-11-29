@@ -7518,6 +7518,121 @@ TEST(phplsp_file_walks) {
     PASS();
 }
 
+TEST(phplsp_function_and_class_scope_parity) {
+    static const char source[] =
+        "<?php\n"
+        "class Worker extends Base {\n"
+        "    /** @param Item $doc */\n"
+        "    public function run(Item $entry, $doc, Item ...$rest) {\n"
+        "        $entry->go();\n"
+        "        $doc->go();\n"
+        "        $rest->go();\n"
+        "        $closure = function () use ($entry) { $entry->go(); };\n"
+        "        $unbound = function () use ($missing) { $missing->go(); };\n"
+        "        $arrow = fn(Item $i) => $i->go();\n"
+        "        self::staticHelper();\n"
+        "        parent::base();\n"
+        "        $this->value();\n"
+        "    }\n"
+        "}\n"
+        "function outside(Item $item) { $item->go(); self::staticHelper(); $doc->go(); }\n";
+    CBMLSPDef defs[] = {
+        {.qualified_name = "test.main.Item", .short_name = "Item", .label = "Class"},
+        {.qualified_name = "test.main.Worker", .short_name = "Worker", .label = "Class"},
+        {.qualified_name = "test.main.Base", .short_name = "Base", .label = "Class"},
+        {.qualified_name = "test.main.Item.go", .short_name = "go", .label = "Method",
+         .receiver_type = "test.main.Item"},
+        {.qualified_name = "test.main.Worker.staticHelper", .short_name = "staticHelper",
+         .label = "Method", .receiver_type = "test.main.Worker"},
+        {.qualified_name = "test.main.Worker.value", .short_name = "value", .label = "Method",
+         .receiver_type = "test.main.Worker"},
+        {.qualified_name = "test.main.Base.base", .short_name = "base", .label = "Method",
+         .receiver_type = "test.main.Base"},
+    };
+    static const struct {
+        const char *site;
+        const char *caller;
+        const char *callee;
+        const char *strategy;
+    } expected[] = {
+        {"$entry->go()", "test.main.Worker.run", "test.main.Item.go", "php_method_typed"},
+        {"$doc->go()", "test.main.Worker.run", "test.main.Item.go", "php_method_typed"},
+        {"$entry->go()", "test.main.Worker.run", "test.main.Item.go", "php_method_typed"},
+        {"$i->go()", "test.main.Worker.run", "test.main.Item.go", "php_method_typed"},
+        {"self::staticHelper()", "test.main.Worker.run", "test.main.Worker.staticHelper",
+         "php_self_static"},
+        {"parent::base()", "test.main.Worker.run", "test.main.Base.base", "php_self_static"},
+        {"$this->value()", "test.main.Worker.run", "test.main.Worker.value", "php_method_typed"},
+        {"$item->go()", "test.main.outside", "test.main.Item.go", "php_method_typed"},
+    };
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    int source_len = (int)(sizeof(source) - 1);
+    TSTree *tree = ts_parser_set_language(parser, tree_sitter_php_only())
+                       ? ts_parser_parse_string(parser, NULL, source, (uint32_t)source_len)
+                       : NULL;
+    ts_parser_delete(parser);
+    if (!tree || ts_node_has_error(ts_tree_root_node(tree))) {
+        if (tree)
+            ts_tree_delete(tree);
+        FAIL("could not parse PHP scope fixture");
+    }
+
+    int mismatches = 0;
+    int expected_count = (int)(sizeof(expected) / sizeof(expected[0]));
+    for (int use_c = 0; use_c <= 1; use_c++) {
+        const char *backend = use_c ? "C" : "Rust";
+        CBMArena arena;
+        cbm_arena_init(&arena);
+        CBMTypeRegistry reg;
+        cbm_registry_init(&reg, &arena);
+        cbm_php_register_lsp_defs(&arena, &arena, &reg, defs, (int)(sizeof(defs) / sizeof(defs[0])));
+        cbm_registry_finalize(&reg);
+        CBMResolvedCallArray out = {0};
+        PHPLSPContext ctx;
+        php_lsp_init(&ctx, &arena, source, source_len, &reg, "test.main", &out);
+        CBMScope *outer = ctx.current_scope;
+        ctx.use_c_body_scopes = use_c != 0;
+        php_lsp_process_file(&ctx, ts_tree_root_node(tree));
+        if (ctx.current_scope != outer || ctx.enclosing_class_qn || ctx.enclosing_parent_qn ||
+            ctx.enclosing_func_qn || out.count != expected_count) {
+            printf("\n  PHP scopes %s: %d call rows, expected %d and restored outer context\n",
+                   backend, out.count, expected_count);
+            mismatches++;
+        }
+        const char *search = source;
+        for (int i = 0; i < out.count && i < expected_count; i++) {
+            const CBMResolvedCall *call = &out.items[i];
+            const char *site = strstr(search, expected[i].site);
+            uint32_t start = site ? (uint32_t)(site - source) : UINT32_MAX;
+            uint32_t end = start + (uint32_t)strlen(expected[i].site);
+            if (!site || !phplookup_same(call->caller_qn, expected[i].caller) ||
+                !phplookup_same(call->callee_qn, expected[i].callee) ||
+                !phplookup_same(call->strategy, expected[i].strategy) || call->reason ||
+                call->kind != CBM_RESOLVED_INVOCATION || call->confidence != 0.95f ||
+                call->site_start_byte != start || call->site_end_byte != end) {
+                printf("\n  PHP scopes %s row %d: got %s -> %s [%s %d %.2f %u-%u], "
+                       "expected %s -> %s [%s %d %.2f %u-%u]\n", backend, i,
+                       call->caller_qn ? call->caller_qn : "(null)",
+                       call->callee_qn ? call->callee_qn : "(null)",
+                       call->strategy ? call->strategy : "(null)", call->kind,
+                       call->confidence, call->site_start_byte, call->site_end_byte,
+                       expected[i].caller, expected[i].callee, expected[i].strategy,
+                       CBM_RESOLVED_INVOCATION, 0.95f, start, end);
+                mismatches++;
+            }
+            if (site)
+                search = site + 1;
+        }
+        cbm_arena_destroy(&arena);
+    }
+    ts_tree_delete(tree);
+    ASSERT_EQ(0, mismatches);
+    printf("\n  Compared %d ordered PHP scope call rows and the restored context in C and Rust.\n",
+           expected_count);
+    PASS();
+}
+
 SUITE(php_lsp) {
     RUN_TEST(phplsp_declared_types);
     RUN_TEST(phplsp_namespace_and_use_declarations);
@@ -7527,6 +7642,7 @@ SUITE(php_lsp) {
     RUN_TEST(phplsp_stored_signatures);
     RUN_TEST(phplsp_pipeline_import_evidence);
     RUN_TEST(phplsp_file_walks);
+    RUN_TEST(phplsp_function_and_class_scope_parity);
     RUN_TEST(phplsp_project_function_binding_keeps_its_exact_target);
     RUN_TEST(phplsp_vendor_function_and_const_do_not_veto_project_class_alias);
     RUN_TEST(phplsp_vendor_complete_empty_is_distinct_from_unknown);
