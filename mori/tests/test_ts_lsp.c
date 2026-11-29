@@ -551,7 +551,8 @@ TEST(tslsp_iface_field_chain) {
 
 /* ── Category 12: stdlib (subset) ─────────────────────────────────────────── */
 
-static int check_stdlib_seed(int batches, bool prefill) {
+static int check_stdlib_seed(int batches, bool prefill,
+                             void (*seed)(CBMTypeRegistry *, CBMArena *)) {
     CBMArena arena;
     cbm_arena_init(&arena);
     CBMTypeRegistry reg;
@@ -562,7 +563,7 @@ static int check_stdlib_seed(int batches, bool prefill) {
         cbm_registry_add_func(&reg, first);
     }
     for (int i = 0; i < batches; i++)
-        cbm_ts_stdlib_register(&reg, &arena);
+        seed(&reg, &arena);
     ASSERT_EQ(reg.type_count, 28 * batches);
     ASSERT_EQ(reg.func_count, 231 * batches + (prefill ? 1 : 0));
     for (int i = 0; i < batches; i++) {
@@ -582,11 +583,13 @@ static int check_stdlib_seed(int batches, bool prefill) {
 }
 
 TEST(tslsp_stdlib_seed_registry_rows) {
-    return check_stdlib_seed(1, false);
+    ASSERT_EQ(check_stdlib_seed(1, false, cbm_ts_lsp_test_stdlib_bridge_c), 0);
+    return check_stdlib_seed(1, false, cbm_ts_stdlib_register);
 }
 
 TEST(tslsp_stdlib_seed_duplicate_first) {
-    return check_stdlib_seed(2, true);
+    ASSERT_EQ(check_stdlib_seed(2, true, cbm_ts_lsp_test_stdlib_bridge_c), 0);
+    return check_stdlib_seed(2, true, cbm_ts_stdlib_register);
 }
 
 TEST(tslsp_stdlib_seed_empty_guard) {
@@ -594,6 +597,10 @@ TEST(tslsp_stdlib_seed_empty_guard) {
     cbm_arena_init(&arena);
     CBMTypeRegistry reg;
     cbm_registry_init(&reg, &arena);
+    cbm_ts_lsp_test_stdlib_bridge_c(NULL, &arena);
+    cbm_ts_lsp_test_stdlib_bridge_c(&reg, NULL);
+    ASSERT_EQ(reg.type_count, 0);
+    ASSERT_EQ(reg.func_count, 0);
     cbm_ts_stdlib_register(NULL, &arena);
     cbm_ts_stdlib_register(&reg, NULL);
     ASSERT_EQ(reg.type_count, 0);
