@@ -46,6 +46,16 @@ impl<'a> Value<'a> {
         unsafe { c_bytes(cbm_pkgmap_json_string(self.0)) }
     }
 
+    pub fn c_string(self) -> Option<&'a CStr> {
+        let string = unsafe { cbm_pkgmap_json_string(self.0) };
+        // The string is NUL-terminated and owned by the borrowed Document.
+        (!string.is_null()).then(|| unsafe { CStr::from_ptr(string) })
+    }
+
+    pub fn is_missing(self) -> bool {
+        self.0.is_null()
+    }
+
     pub fn pairs(self) -> impl Iterator<Item = (Self, Self)> + 'a {
         let mut count = 0;
         let mut next = unsafe { cbm_pkgmap_json_first_key(self.0, &mut count) };

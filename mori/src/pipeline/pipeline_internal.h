@@ -403,7 +403,7 @@ void cbm_pkg_entries_init(cbm_pkg_entries_t *e);
 void cbm_pkg_entries_free(cbm_pkg_entries_t *e);
 
 /* The env join's inputs held by the unchanged files of an incremental
- * repair (pass_envjoin.c), read from the store before the K8s pass; ids are
+ * repair (envjoin.rs), read from the store before the K8s pass; ids are
  * the stored rows, i.e. the repair buffer's proxies. */
 typedef struct {
     int64_t node;      /* a Dockerfile Module */
@@ -493,7 +493,7 @@ typedef struct {
     const cbm_stem_marks_t *stem_marks;
 
     /* An incremental repair: the env join's inputs held by the unchanged
-     * files (pass_envjoin.c). Borrowed; NULL in a full run. */
+     * files (envjoin.rs). Borrowed; NULL in a full run. */
     const cbm_envjoin_base_t *envjoin_base;
 
     /* Sequential cross-LSP registry arena. The lsp_cross pass builds its
@@ -1134,7 +1134,7 @@ int cbm_parse_name_status(const char *output, cbm_changed_file_t *out, int max_o
 /* Parse "start,count" or "start" → (start, count). */
 void cbm_parse_range(const char *s, int *out_start, int *out_count);
 
-/* ── Config helpers (pass_configures.c) ──────────────────────────── */
+/* ── Config helpers (configures.rs) ──────────────────────────── */
 
 /* Check if a string looks like an environment variable name
  * (uppercase + underscore + digits, at least 2 chars with uppercase). */
@@ -1142,7 +1142,7 @@ bool cbm_is_env_var_name(const char *s);
 
 /* Normalize a config key: split camelCase/snake/dots, lowercase.
  * Writes normalized form to norm_out (underscore-joined).
- * Returns token count. tokens_out[] receives borrowed pointers into norm_out. */
+ * Returns the token count before truncating the output. */
 int cbm_normalize_config_key(const char *key, char *norm_out, size_t norm_sz);
 
 /* Check if a file path has a config file extension (.toml, .yaml, .env, etc.) */
@@ -1388,7 +1388,7 @@ int mori_pipeline_githistory_apply(cbm_gbuf_t *gbuf, const char *project,
 int mori_pipeline_pass_decorator_tags(cbm_gbuf_t *gbuf, const char *project);
 
 /* Pre-dump pass: config ↔ code linking. */
-int cbm_pipeline_pass_configlink(cbm_pipeline_ctx_t *ctx);
+int mori_pipeline_pass_configlink(cbm_gbuf_t *gb);
 
 /* Go Kubernetes operators (pass_operator.c): controller-runtime controllers
  * HANDLES the kinds they reconcile, CRDs -> their Go types, //go:embed files.
@@ -1565,11 +1565,20 @@ int64_t cbm_pipeline_env_setter(cbm_pipeline_ctx_t *ctx, const cbm_gbuf_node_t *
 void cbm_pipeline_pass_docker(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *files,
                               int file_count);
 
-/* The env join (pass_envjoin.c): a container's EnvVar CONFIGURES {strategy:
+/* The env join (envjoin.rs): a container's EnvVar CONFIGURES {strategy:
  * env_read} each reader of its name inside the files the container's image
  * is built from. Recomputes every such edge; after the Docker pass. Returns
  * how many. */
-int cbm_pipeline_env_join(cbm_pipeline_ctx_t *ctx);
+int mori_pipeline_env_join(cbm_gbuf_t *gb, const cbm_envjoin_set_row_t *sets, int set_count,
+                           const cbm_envjoin_img_row_t *images, int image_count,
+                           const cbm_envjoin_reader_row_t *readers, int reader_count);
+
+static inline int cbm_pipeline_env_join(cbm_pipeline_ctx_t *ctx) {
+    const cbm_envjoin_base_t *base = ctx->envjoin_base;
+    return base ? mori_pipeline_env_join(ctx->gbuf, base->sets, base->set_count, base->imgs,
+                                         base->img_count, base->readers, base->reader_count)
+                : mori_pipeline_env_join(ctx->gbuf, NULL, 0, NULL, 0, NULL, 0);
+}
 
 /* Whether a Dockerfile Module's properties (image_files) copy `path` into
  * the image, ignore patterns aside. */
@@ -1581,8 +1590,7 @@ int cbm_pipeline_pass_doclinks(cbm_pipeline_ctx_t *ctx);
 /* Pre-dump pass: SIMILAR_TO edges via MinHash fingerprinting. */
 int cbm_pipeline_pass_similarity(cbm_pipeline_ctx_t *ctx);
 
-/* Pre-dump pass: SEMANTICALLY_RELATED edges via algorithmic embeddings.
- * Opt-in: only runs when CBM_SEMANTIC_ENABLED=1. */
+/* Pre-dump pass: semantic vectors, SEMANTICALLY_RELATED edges, and doc candidates. */
 int cbm_pipeline_pass_semantic_edges(cbm_pipeline_ctx_t *ctx);
 
 /* Pre-dump pass: interprocedural complexity propagation (Tier B).
@@ -1841,18 +1849,18 @@ int cbm_pipeline_build_fresh_semantic_manifest(cbm_pipeline_t *p, const char *pr
  *      rebuilds once on upgrade.
  *   9: a container's variable reaches its program: the EnvVar a container
  *      sets CONFIGURES {strategy:env_read} the readers of its name inside the
- *      files the container's image is built from (pass_envjoin.c); a K8s
+ *      files the container's image is built from (envjoin.rs); a K8s
  *      image reference says its container (USAGE {ref:image, container}) and
  *      a Dockerfile's Module its image's files (image_context, image_files,
  *      image_ignore). A workload or compose service CONNECTS_TO the Service
- *      its environment addresses (extract_k8s.c, pass_docker.c). A script's
+ *      its environment addresses (extract_k8s.rs, pass_docker.c). A script's
  *      curl / wget HTTP_CALLS the Route of the URL it states (pass_shell.c).
  *      A kustomize patch OVERRIDEs the objects of its build it changes, its
  *      file an IMPORTS of the kustomization; a Resource keeps the version of
  *      its apiVersion and its labels; a kustomization DEPLOYS the charts it inflates
  *      (helmCharts); an object a namePrefix / nameSuffix renames has a
  *      variant Resource {ecosystem:kustomize} with its deployed name, which
- *      OVERRIDEs {via:namePrefix|nameSuffix} it (extract_k8s.c,
+ *      OVERRIDEs {via:namePrefix|nameSuffix} it (extract_k8s.rs,
  *      pass_k8s.c). A Terraform reference
  *      USAGEs {ref, via:terraform}, from its block, the block of its module
  *      (directory) declaring it (one in depends_on: DEPENDS_ON), instead of
@@ -2004,7 +2012,7 @@ int cbm_delta_drop_edgeless(cbm_store_t *store, const char *project, const char 
 #define CBM_BUILD_EDGE_TYPE "DEPENDS_ON"
 #define CBM_BUILD_EDGE_SOURCE "Image"
 /* The env join's edges (EnvVar -CONFIGURES {strategy:env_read}-> reader,
- * pass_envjoin.c) likewise: no other producer draws CONFIGURES from an
+ * envjoin.rs) likewise: no other producer draws CONFIGURES from an
  * EnvVar, every run recomputes them whole. */
 #define CBM_ENVJOIN_EDGE_TYPE "CONFIGURES"
 #define CBM_ENVJOIN_EDGE_SOURCE "EnvVar"

@@ -782,7 +782,7 @@ typedef struct {
     int cap;
 } CBMInfraBindingArray;
 
-/* A fact a Kubernetes manifest states about other objects (extract_k8s.c),
+/* A fact a Kubernetes manifest states about other objects (extract_k8s.rs),
  * resolved by the K8s pass against the objects of the source's bundle.
  *   CBM_K8S_FACT_REF: object def_index names a kind/ns/name object at a
  *     reference path (via), drawn as edge (USAGE, INFRA_MAPS, DEPENDS_ON or
@@ -1460,7 +1460,6 @@ void cbm_extract_imports(CBMExtractCtx *ctx);
 void cbm_extract_usages(CBMExtractCtx *ctx);
 void cbm_extract_semantic(CBMExtractCtx *ctx);
 void cbm_extract_type_refs(CBMExtractCtx *ctx);
-void cbm_extract_env_accesses(CBMExtractCtx *ctx);
 void cbm_extract_type_assigns(CBMExtractCtx *ctx);
 void cbm_extract_channels(CBMExtractCtx *ctx);
 /* Diagrams (diagram.c): a Diagram definition per diagram -- a Markdown, reST
