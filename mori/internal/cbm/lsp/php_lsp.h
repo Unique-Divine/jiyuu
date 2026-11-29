@@ -80,9 +80,6 @@ typedef struct {
 
     /* Debug mode (CBM_LSP_DEBUG env). */
     bool debug;
-
-    /* Select the C callable syntax and site logic for parity. */
-    bool use_c_callable_sites;
 } PHPLSPContext;
 
 /* Initialize a PHPLSPContext for processing one file. */

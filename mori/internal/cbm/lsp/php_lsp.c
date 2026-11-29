@@ -336,38 +336,6 @@ extern bool cbm_php_call_has_dynamic_member(const TSNode *node, const char *sour
 extern void cbm_php_callable_reference_leaf(const TSNode *node, const char *source, int len,
                                             TSNode *out);
 
-/* PHP 8.1 first-class callable syntax reuses call-expression nodes but its
- * argument list contains only a `variadic_placeholder`: `target(...)`,
- * `$obj->method(...)`, or `Type::method(...)`. It creates a Closure; it does
- * not invoke the target. */
-static bool php_is_first_class_callable_c(TSNode node) {
-    TSNode args = ts_node_child_by_field_name(node, "arguments", 9);
-    if (ts_node_is_null(args))
-        return false;
-
-    bool saw_placeholder = false;
-    int semantic_children = 0;
-    uint32_t child_count = ts_node_child_count(args);
-    for (uint32_t i = 0; i < child_count; i++) {
-        TSNode child = ts_node_child(args, i);
-        if (ts_node_is_null(child) || !ts_node_is_named(child))
-            continue;
-        const char *kind = ts_node_type(child);
-        if (strcmp(kind, "comment") == 0)
-            continue;
-        semantic_children++;
-        if (strcmp(kind, "variadic_placeholder") != 0)
-            return false;
-        saw_placeholder = true;
-    }
-    return saw_placeholder && semantic_children == 1;
-}
-
-static bool php_is_first_class_callable(const PHPLSPContext *ctx, TSNode node) {
-    return ctx->use_c_callable_sites ? php_is_first_class_callable_c(node)
-                                     : cbm_php_first_class_callable(&node);
-}
-
 /* ── expression evaluation ──────────────────────────────────────── */
 
 /* Returns the type of a tree-sitter PHP expression node.
@@ -415,7 +383,7 @@ const CBMType *php_eval_expr_type(PHPLSPContext *ctx, TSNode node) {
                 strcmp(kind, "member_call_expression") == 0 ||
                 strcmp(kind, "nullsafe_member_call_expression") == 0 ||
                 strcmp(kind, "scoped_call_expression") == 0) &&
-               php_is_first_class_callable(ctx, node)) {
+               cbm_php_first_class_callable(&node)) {
         result = cbm_type_named(ctx->arena, "Closure");
     } else if (strcmp(kind, "member_call_expression") == 0 ||
                strcmp(kind, "nullsafe_member_call_expression") == 0 ||
@@ -811,118 +779,7 @@ static void emit_resolved_reason_kind(PHPLSPContext *ctx, const char *callee_qn,
     cbm_resolvedcall_push(ctx->resolved_calls, ctx->arena, rc);
 }
 
-static bool php_dynamic_reference_expr(PHPLSPContext *ctx, TSNode expr) {
-    if (ts_node_is_null(expr)) {
-        return false;
-    }
-    const char *kind = ts_node_type(expr);
-    if (strstr(kind, "subscript") || strstr(kind, "element_access") ||
-        strstr(kind, "index_expression") || strstr(kind, "computed")) {
-        return true;
-    }
-
-    static const char *const terminal_fields[] = {"property", "field",  "attribute",
-                                                  "name",     "method", NULL};
-    for (int i = 0; terminal_fields[i]; i++) {
-        TSNode terminal = ts_node_child_by_field_name(expr, terminal_fields[i],
-                                                      (uint32_t)strlen(terminal_fields[i]));
-        if (ts_node_is_null(terminal)) {
-            continue;
-        }
-        uint32_t start = ts_node_start_byte(terminal);
-        uint32_t expr_start = ts_node_start_byte(expr);
-        while (start > expr_start && isspace((unsigned char)ctx->source[start - 1])) {
-            start--;
-        }
-        return start > expr_start && ctx->source[start - 1] == '[';
-    }
-    return false;
-}
-
-static bool php_callable_reference_has_dynamic_member_name_c(PHPLSPContext *ctx, TSNode call) {
-    const char *call_kind = ts_node_type(call);
-    if (strcmp(call_kind, "member_call_expression") != 0 &&
-        strcmp(call_kind, "nullsafe_member_call_expression") != 0 &&
-        strcmp(call_kind, "scoped_call_expression") != 0) {
-        return false;
-    }
-
-    TSNode name = ts_node_child_by_field_name(call, "name", 4);
-    if (ts_node_is_null(name)) {
-        return false;
-    }
-    const char *name_kind = ts_node_type(name);
-    return strcmp(name_kind, "variable_name") == 0 ||
-           strcmp(name_kind, "dynamic_variable_name") == 0 || php_dynamic_reference_expr(ctx, name);
-}
-
-static bool php_callable_reference_has_dynamic_member_name(PHPLSPContext *ctx, TSNode call) {
-    return ctx->use_c_callable_sites
-               ? php_callable_reference_has_dynamic_member_name_c(ctx, call)
-               : cbm_php_call_has_dynamic_member(&call, ctx->source, ctx->source_len);
-}
-
-/* Mirror extract_calls.c's terminal_callee_leaf policy so the PHP LSP and
- * USAGE passes attach the same exact token occurrence to a first-class
- * callable, including qualified free-function references. */
-static TSNode php_reference_callee_leaf(PHPLSPContext *ctx, TSNode expr) {
-    static const char *const terminal_fields[] = {"property", "field", "attribute",
-                                                  "method",   "name",  NULL};
-    /* A loop for the same reason as terminal_callee_leaf: recursing once per
-     * wrapper level of the callee made stack use follow the nesting depth of
-     * the file. Same nodes, same order. */
-    for (;;) {
-        if (ts_node_is_null(expr) || php_dynamic_reference_expr(ctx, expr)) {
-            return (TSNode){0};
-        }
-
-        TSNode terminal = {0};
-        for (int i = 0; terminal_fields[i] && ts_node_is_null(terminal); i++) {
-            terminal = ts_node_child_by_field_name(expr, terminal_fields[i],
-                                                   (uint32_t)strlen(terminal_fields[i]));
-        }
-        if (!ts_node_is_null(terminal)) {
-            expr = terminal;
-            continue;
-        }
-
-        const char *kind = ts_node_type(expr);
-        if (strcmp(kind, "identifier") == 0 || strcmp(kind, "simple_identifier") == 0 ||
-            strcmp(kind, "type_identifier") == 0 || strcmp(kind, "field_identifier") == 0 ||
-            strcmp(kind, "property_identifier") == 0 || strcmp(kind, "name") == 0 ||
-            strcmp(kind, "variable_name") == 0 || strcmp(kind, "attribute") == 0 ||
-            strcmp(kind, "symbol") == 0 || strcmp(kind, "sym_lit") == 0 ||
-            strcmp(kind, "user_symbol") == 0) {
-            return expr;
-        }
-
-        uint32_t count = ts_node_named_child_count(expr);
-        if (count == 0) {
-            return (TSNode){0};
-        }
-        bool terminal_is_last = strstr(kind, "qualified") || strstr(kind, "scoped") ||
-                                strstr(kind, "member") || strstr(kind, "selector") ||
-                                strstr(kind, "navigation") || strstr(kind, "field_expression");
-        expr = ts_node_named_child(expr, terminal_is_last ? count - 1 : 0);
-    }
-}
-
-static TSNode php_callable_reference_leaf_c(PHPLSPContext *ctx, TSNode call, const char *kind) {
-    if (php_callable_reference_has_dynamic_member_name_c(ctx, call)) {
-        return (TSNode){0};
-    }
-    TSNode expr = {0};
-    if (strcmp(kind, "function_call_expression") == 0) {
-        expr = ts_node_child_by_field_name(call, "function", 8);
-    } else {
-        expr = ts_node_child_by_field_name(call, "name", 4);
-    }
-    return php_reference_callee_leaf(ctx, expr);
-}
-
-static TSNode php_callable_reference_leaf(PHPLSPContext *ctx, TSNode call, const char *kind) {
-    if (ctx->use_c_callable_sites)
-        return php_callable_reference_leaf_c(ctx, call, kind);
+static TSNode php_callable_reference_leaf(PHPLSPContext *ctx, TSNode call) {
     TSNode leaf = {0};
     cbm_php_callable_reference_leaf(&call, ctx->source, ctx->source_len, &leaf);
     cbm_ffi_ts_node_written(&leaf);
@@ -1157,7 +1014,7 @@ const char *cbm_php_eval_receiver(PHPLSPContext *ctx, const TSNode *node) {
 
 bool cbm_php_dynamic_member_reference(PHPLSPContext *ctx, const TSNode *node) {
     cbm_ffi_ts_node_written(node);
-    return php_callable_reference_has_dynamic_member_name(ctx, *node);
+    return cbm_php_call_has_dynamic_member(node, ctx->source, ctx->source_len);
 }
 
 void cbm_php_emit_call(PHPLSPContext *ctx, const char *qn, const char *strategy,
@@ -1721,14 +1578,14 @@ static void php_resolve_calls_in_node_inner(PHPLSPContext *ctx, TSNode node) {
     /* Call-resolution dispatch. A first-class callable has the same outer AST
      * node as an invocation, so carry the semantic kind alongside resolution
      * and skip invocation-only narrowing/binding effects. */
-    bool is_callable_reference = php_is_first_class_callable(ctx, node);
+    bool is_callable_reference = cbm_php_first_class_callable(&node);
     CBMResolvedKind resolved_kind =
         is_callable_reference ? CBM_RESOLVED_CALL_REFERENCE : CBM_RESOLVED_INVOCATION;
     if (strcmp(kind, "function_call_expression") == 0) {
         int first = ctx->resolved_calls ? ctx->resolved_calls->count : -1;
         php_resolve_call(ctx, node, resolved_kind);
         if (is_callable_reference) {
-            php_stamp_resolved_site(ctx, first, php_callable_reference_leaf(ctx, node, kind));
+            php_stamp_resolved_site(ctx, first, php_callable_reference_leaf(ctx, node));
         } else {
             php_stamp_resolved_site(ctx, first, node);
         }
@@ -1740,7 +1597,7 @@ static void php_resolve_calls_in_node_inner(PHPLSPContext *ctx, TSNode node) {
         int first = ctx->resolved_calls ? ctx->resolved_calls->count : -1;
         php_resolve_call(ctx, node, resolved_kind);
         if (is_callable_reference) {
-            php_stamp_resolved_site(ctx, first, php_callable_reference_leaf(ctx, node, kind));
+            php_stamp_resolved_site(ctx, first, php_callable_reference_leaf(ctx, node));
         } else {
             php_stamp_resolved_site(ctx, first, node);
         }
@@ -1793,7 +1650,7 @@ static void php_resolve_calls_in_node_inner(PHPLSPContext *ctx, TSNode node) {
         int first = ctx->resolved_calls ? ctx->resolved_calls->count : -1;
         php_resolve_call(ctx, node, resolved_kind);
         if (is_callable_reference) {
-            php_stamp_resolved_site(ctx, first, php_callable_reference_leaf(ctx, node, kind));
+            php_stamp_resolved_site(ctx, first, php_callable_reference_leaf(ctx, node));
         } else {
             php_stamp_resolved_site(ctx, first, node);
         }
