@@ -5127,6 +5127,72 @@ TEST(tslsp_relater_depth_boundary) {
     PASS();
 }
 
+static int check_conditional(const char *source, const char *expected_text) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    TSLSPContext ctx = {.arena = &arena};
+    cbm_ts_lsp_test_set_type_budget(-1);
+    const CBMType *input = cbm_ts_lsp_test_parse_type_text(&arena, source, "test.main");
+    const CBMType *expected =
+        cbm_ts_lsp_test_parse_type_text(&arena, expected_text, "test.main");
+    ASSERT_EQ(input->kind, CBM_TYPE_CONDITIONAL);
+    const CBMType *legacy = cbm_ts_lsp_test_eval_conditional(&ctx, input, 0, true);
+    const CBMType *rust = cbm_ts_lsp_test_eval_conditional(&ctx, input, 0, false);
+    ASSERT_TRUE(cbm_type_equal(rust, legacy));
+    ASSERT_TRUE(cbm_type_equal(rust, expected));
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+TEST(tslsp_conditional_eval_distribution) {
+    ASSERT_EQ(check_conditional("string | number extends number ? boolean : string",
+                                "boolean | string"), 0);
+    ASSERT_EQ(check_conditional("number | boolean extends number ? string : string", "string"),
+              0);
+    PASS();
+}
+
+TEST(tslsp_conditional_eval_infer_bindings) {
+    ASSERT_EQ(check_conditional("Array<Conn> extends Array<infer T> ? [T, Promise<T>] : never",
+                                "[Conn, Promise<Conn>]"), 0);
+    ASSERT_EQ(check_conditional("Pair<Conn, Conn> extends Pair<infer T, infer T> ? T : never",
+                                "Conn"), 0);
+    ASSERT_EQ(check_conditional("Pair<Conn, string> extends Pair<infer T, infer T> ? T : boolean",
+                                "boolean"), 0);
+    PASS();
+}
+
+TEST(tslsp_conditional_eval_infer_binding_limit) {
+    ASSERT_EQ(check_conditional(
+                  "[string, string, string, string, string, string, string, number] extends "
+                  "[infer A, infer B, infer C, infer D, infer E, infer F, infer G, infer H] ? "
+                  "H : boolean",
+                  "number"), 0);
+    ASSERT_EQ(check_conditional(
+                  "[string, string, string, string, string, string, string, number, string] extends "
+                  "[infer A, infer B, infer C, infer D, infer E, infer F, infer G, infer H, infer A] ? "
+                  "A : boolean",
+                  "boolean"), 0);
+    PASS();
+}
+
+TEST(tslsp_conditional_eval_depth_boundary) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    TSLSPContext ctx = {.arena = &arena};
+    const CBMType *number = cbm_type_builtin(&arena, "number");
+    const CBMType *string = cbm_type_builtin(&arena, "string");
+    const CBMType *input = cbm_type_conditional(&arena, number, number, string, number);
+    ASSERT_NULL(cbm_ts_lsp_test_eval_conditional(&ctx, NULL, 0, false));
+    ASSERT_NULL(cbm_ts_lsp_test_eval_conditional(&ctx, NULL, 0, true));
+    ASSERT(cbm_ts_lsp_test_eval_conditional(&ctx, input, 16, false) == string);
+    ASSERT(cbm_ts_lsp_test_eval_conditional(&ctx, input, 16, true) == string);
+    ASSERT(cbm_ts_lsp_test_eval_conditional(&ctx, input, 17, false) == input);
+    ASSERT(cbm_ts_lsp_test_eval_conditional(&ctx, input, 17, true) == input);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
 TEST(tslsp_conditional_inline_method) {
     /* Function param using inline conditional that picks a known class. */
     CBMFileResult *r = extract_ts("class A { aOnly(): void {} }\n"
@@ -6009,6 +6075,10 @@ SUITE(ts_lsp) {
 
     /* Conditional types (task #8) */
     RUN_TEST(tslsp_conditional_inline_method);
+    RUN_TEST(tslsp_conditional_eval_distribution);
+    RUN_TEST(tslsp_conditional_eval_infer_bindings);
+    RUN_TEST(tslsp_conditional_eval_infer_binding_limit);
+    RUN_TEST(tslsp_conditional_eval_depth_boundary);
     RUN_TEST(tslsp_relater_type_text);
     RUN_TEST(tslsp_relater_literal_and_missing);
     RUN_TEST(tslsp_relater_alias_and_inheritance_cycle);
