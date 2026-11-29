@@ -3038,44 +3038,19 @@ TEST(pylsp_round5_super_init) {
 }
 
 static int check_dunder_dispatch(const char *source, int expected_carriers, int expected_unresolved) {
-    cbm_py_lsp_test_use_c_dunder(true);
-    CBMFileResult *c = extract_py(source);
-    cbm_py_lsp_test_use_c_dunder(false);
-    CBMFileResult *rust = extract_py(source);
-    ASSERT_NOT_NULL(c);
-    ASSERT_NOT_NULL(rust);
-    ASSERT_FALSE(c->has_error || c->parse_incomplete);
-    ASSERT_FALSE(rust->has_error || rust->parse_incomplete);
-    ASSERT_EQ(rust->resolved_calls.count, c->resolved_calls.count);
-    ASSERT_EQ(rust->calls.count, c->calls.count);
+    CBMFileResult *result = extract_py(source);
+    ASSERT_NOT_NULL(result);
+    ASSERT_FALSE(result->has_error || result->parse_incomplete);
     int unresolved = 0;
-    for (int i = 0; i < rust->resolved_calls.count; i++) {
-        const CBMResolvedCall *expected = &c->resolved_calls.items[i];
-        const CBMResolvedCall *actual = &rust->resolved_calls.items[i];
-        ASSERT_STR_EQ(actual->caller_qn, expected->caller_qn);
-        ASSERT_STR_EQ(actual->callee_qn, expected->callee_qn);
-        ASSERT_STR_EQ(actual->strategy, expected->strategy);
-        ASSERT_STR_EQ(actual->reason, expected->reason);
-        ASSERT_STR_EQ(actual->callee_sig, expected->callee_sig);
-        ASSERT_EQ(actual->kind, expected->kind);
-        ASSERT_EQ(actual->source_origin, expected->source_origin);
-        ASSERT_EQ(actual->site_start_byte, expected->site_start_byte);
-        ASSERT_EQ(actual->site_end_byte, expected->site_end_byte);
-        ASSERT(actual->confidence == expected->confidence);
+    for (int i = 0; i < result->resolved_calls.count; i++) {
+        const CBMResolvedCall *actual = &result->resolved_calls.items[i];
         if (actual->reason && strcmp(actual->reason, "operator_method_not_in_registry") == 0)
             unresolved++;
     }
 
     int carriers = 0;
-    for (int i = 0; i < rust->calls.count; i++) {
-        const CBMCall *expected = &c->calls.items[i];
-        const CBMCall *actual = &rust->calls.items[i];
-        ASSERT_STR_EQ(actual->enclosing_func_qn, expected->enclosing_func_qn);
-        ASSERT_STR_EQ(actual->callee_name, expected->callee_name);
-        ASSERT_EQ(actual->site_start_byte, expected->site_start_byte);
-        ASSERT_EQ(actual->site_end_byte, expected->site_end_byte);
-        ASSERT_EQ(actual->start_line, expected->start_line);
-        ASSERT_EQ(actual->requires_lsp_resolution, expected->requires_lsp_resolution);
+    for (int i = 0; i < result->calls.count; i++) {
+        const CBMCall *actual = &result->calls.items[i];
         if (actual->requires_lsp_resolution && actual->callee_name &&
             strcmp(actual->callee_name, "__add__") == 0)
             carriers++;
@@ -3083,22 +3058,21 @@ static int check_dunder_dispatch(const char *source, int expected_carriers, int 
 
     ASSERT_EQ(carriers, expected_carriers);
     ASSERT_EQ(unresolved, expected_unresolved);
-    cbm_free_result(c);
-    cbm_free_result(rust);
+    cbm_free_result(result);
     PASS();
 }
 
-TEST(pylsp_dunder_dispatch_empty_parity) {
+TEST(pylsp_dunder_dispatch_empty) {
     return check_dunder_dispatch("", 0, 0);
 }
 
-TEST(pylsp_dunder_dispatch_missing_method_parity) {
+TEST(pylsp_dunder_dispatch_missing_method) {
     return check_dunder_dispatch("class Value: pass\n"
                                  "def add(left: Value, right): return left + right\n"
                                  "def unknown(left, right): return left + right\n", 0, 1);
 }
 
-TEST(pylsp_dunder_dispatch_distinct_sites_parity) {
+TEST(pylsp_dunder_dispatch_distinct_sites) {
     return check_dunder_dispatch("class Value:\n"
                                  "    def __add__(self, other): return self\n"
                                  "def add(left: Value, right):\n"
@@ -3106,7 +3080,7 @@ TEST(pylsp_dunder_dispatch_distinct_sites_parity) {
                                  "    return left + right\n", 2, 0);
 }
 
-TEST(pylsp_dunder_dispatch_lambda_replay_parity) {
+TEST(pylsp_dunder_dispatch_lambda_replay) {
     return check_dunder_dispatch("class Value:\n"
                                  "    def __add__(self, other): return self\n"
                                  "def add(left: Value, right: Value):\n"
@@ -7677,10 +7651,10 @@ SUITE(py_lsp) {
     RUN_TEST(pylsp_round5_dict_subscript_value_type);
     RUN_TEST(pylsp_round5_list_subscript_value_type);
     RUN_TEST(pylsp_round5_super_init);
-    RUN_TEST(pylsp_dunder_dispatch_empty_parity);
-    RUN_TEST(pylsp_dunder_dispatch_missing_method_parity);
-    RUN_TEST(pylsp_dunder_dispatch_distinct_sites_parity);
-    RUN_TEST(pylsp_dunder_dispatch_lambda_replay_parity);
+    RUN_TEST(pylsp_dunder_dispatch_empty);
+    RUN_TEST(pylsp_dunder_dispatch_missing_method);
+    RUN_TEST(pylsp_dunder_dispatch_distinct_sites);
+    RUN_TEST(pylsp_dunder_dispatch_lambda_replay);
     RUN_TEST(pylsp_dunder_same_leaf_occurrences_join_by_exact_site);
     RUN_TEST(pylsp_lambda_rewalk_dedupes_dunder_occurrence);
     RUN_TEST(pylsp_recursive_lambda_rewalk_is_bounded);

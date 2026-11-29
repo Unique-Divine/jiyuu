@@ -167,10 +167,6 @@ static void py_exec_class_definition(PyLSPContext *ctx, TSNode class_node);
 static void py_invalidate_possible_bindings(PyLSPContext *ctx, TSNode node, int depth);
 static const CBMRegisteredFunc *py_lookup_attribute(PyLSPContext *ctx, const char *type_qn,
                                                     const char *member_name);
-#ifdef CBM_ENABLE_TEST_SEAMS
-static void py_emit_resolved_call(PyLSPContext *ctx, const char *callee_qn, const char *strategy,
-                                  float confidence, TSNode site);
-#endif
 static const CBMType *py_resolve_annotation(PyLSPContext *ctx, const char *ann);
 static const CBMType *py_iterable_element_type(PyLSPContext *ctx, const CBMType *iter_type);
 static const CBMType *py_lookup_field(PyLSPContext *ctx, const char *type_qn,
@@ -761,12 +757,6 @@ static void py_emit_resolved_call_reason(PyLSPContext *ctx, const char *callee_q
                              cbm_resolvedcall_push);
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-static void py_emit_resolved_call(PyLSPContext *ctx, const char *callee_qn, const char *strategy,
-                                  float confidence, TSNode site) {
-    py_emit_resolved_call_reason(ctx, callee_qn, strategy, confidence, NULL, site);
-}
-#endif
 
 static void py_emit_resolved_reference(PyLSPContext *ctx, const char *callee_qn,
                                        const char *source_name, TSNode site, const char *strategy) {
@@ -1744,72 +1734,6 @@ static void py_emit_call_for(PyLSPContext *ctx, TSNode call_node) {
                     ctx->class_body_outer_scope != NULL);
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-static _Thread_local bool py_test_use_c_dunder;
-
-void cbm_py_lsp_test_use_c_dunder(bool enabled) {
-    py_test_use_c_dunder = enabled;
-}
-
-/* If `recv` is a user-defined NAMED type that defines `dunder`, emit a CALLS
- * edge to that dunder method (operator-overload / subscript desugaring).  This
- * models `a + b` → T.__add__ and `s[k]` → T.__getitem__ as calls.
- *
- * Requires a typed receiver.  An UNTYPED receiver (e.g. the unannotated
- * parameter in `def run(s): return s[0]`) is intentionally left unresolved:
- * guessing the sole class that declares the dunder would mis-resolve ordinary
- * built-in subscripts/operators (`some_list[0]`, `a + b` on ints) onto an
- * unrelated user class, so we only resolve when the receiver type is known. */
-static void py_emit_dunder_call_c(PyLSPContext *ctx, const CBMType *recv, const char *dunder,
-                                TSNode site) {
-    if (!recv || recv->kind != CBM_TYPE_NAMED || !dunder)
-        return;
-    const CBMRegisteredFunc *f = py_lookup_attribute(ctx, recv->data.named.qualified_name, dunder);
-    if (f && f->qualified_name) {
-        py_emit_resolved_call(ctx, f->qualified_name, "lsp_operator_dunder", 0.85f, site);
-        /* A subscript (`s[k]`) / binary_operator (`a + b`) is not a syntactic
-         * `call` node, so the extractor produced no CBMCall for it and the
-         * resolved_call above would never be matched into a CALLS edge. Inject
-         * a synthetic CBMCall keyed on (enclosing_func_qn, short dunder name)
-         * so resolve_file_calls can pair it with the resolved entry. The
-         * resolved callee QN ends in the dunder, so its short name == dunder.
-         * Mirrors rust_inject_syn_call. */
-        if (ctx->syn_calls && ctx->arena && ctx->enclosing_func_qn) {
-            uint32_t site_start = ts_node_start_byte(site);
-            uint32_t site_end = ts_node_end_byte(site);
-            for (int i = 0; i < ctx->syn_calls->count; i++) {
-                const CBMCall *existing = &ctx->syn_calls->items[i];
-                if (existing->requires_lsp_resolution && existing->callee_name &&
-                    existing->enclosing_func_qn && strcmp(existing->callee_name, dunder) == 0 &&
-                    strcmp(existing->enclosing_func_qn, ctx->enclosing_func_qn) == 0 &&
-                    existing->site_start_byte == site_start &&
-                    existing->site_end_byte == site_end) {
-                    return;
-                }
-            }
-            CBMCall call;
-            memset(&call, 0, sizeof(call));
-            call.callee_name = cbm_arena_strdup(ctx->arena, dunder);
-            call.enclosing_func_qn = ctx->enclosing_func_qn;
-            call.start_line = (int)ts_node_start_point(site).row + 1;
-            call.site_start_byte = site_start;
-            call.site_end_byte = site_end;
-            call.requires_lsp_resolution = true;
-            cbm_calls_push(ctx->syn_calls, ctx->arena, call);
-        }
-    } else if (recv->data.named.qualified_name) {
-        /* The per-file registry cannot see an imported class's dunder method.
-         * Preserve this source-exact semantic candidate so the fused parallel
-         * pipeline knows a cross-file pass is still required. No carrier is
-         * injected until the project registry proves the target. */
-        const char *candidate =
-            cbm_arena_sprintf(ctx->arena, "%s.%s", recv->data.named.qualified_name, dunder);
-        py_emit_resolved_call_reason(ctx, candidate, "lsp_unresolved", 0.0f,
-                                     "operator_method_not_in_registry", site);
-    }
-}
-#endif
-
 typedef struct {
     uint32_t start;
     uint32_t end;
@@ -1873,12 +1797,6 @@ static void py_dunder_push(CBMCallArray *calls, CBMArena *arena, const char *cal
 
 static void py_emit_dunder_call(PyLSPContext *ctx, const CBMType *recv, const char *dunder,
                                 TSNode site) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (py_test_use_c_dunder) {
-        py_emit_dunder_call_c(ctx, recv, dunder, site);
-        return;
-    }
-#endif
     static const PyDunderNative native = {
         .lookup = py_dunder_lookup,
         .qualify = py_dunder_qualify,

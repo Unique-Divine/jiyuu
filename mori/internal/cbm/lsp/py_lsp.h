@@ -230,7 +230,6 @@ void cbm_python_stdlib_register(CBMTypeRegistry *reg, CBMArena *arena);
 #define CBM_PY_LSP_SCOPE_ERROR "Python symbol scope allocation failure"
 void cbm_py_lsp_record_failure(CBMFileResult *result, CBMLSPStatus status);
 #ifdef CBM_ENABLE_TEST_SEAMS
-void cbm_py_lsp_test_use_c_dunder(bool enabled);
 void cbm_py_lsp_test_memo_fail_after(int successful_allocations);
 void cbm_py_lsp_test_depth_fail(bool enabled);
 void cbm_py_lsp_test_scope_fail_after(int successful_allocations);
