@@ -44,6 +44,10 @@ unsafe extern "C" {
     fn cbm_ffi_ts_node_named_child_count(node: *const RawNode) -> u32;
     fn cbm_ffi_ts_node_parent(node: *const RawNode) -> RawNode;
     fn cbm_ffi_ts_node_eq(left: *const RawNode, right: *const RawNode) -> bool;
+    fn cbm_ffi_ts_node_field_name_for_child(
+        node: *const RawNode,
+        index: u32,
+    ) -> *const c_char;
     fn cbm_ffi_ts_node_child_by_field_name(
         node: *const RawNode,
         name: *const c_char,
@@ -274,6 +278,17 @@ impl<'tree> BorrowedNode<'tree> {
     pub(crate) fn field(self, name: &CStr) -> Option<Self> {
         // SAFETY: The child field belongs to the same borrowed tree.
         unsafe { self.raw.field(name) }.map(|child| self.with_raw(child))
+    }
+
+    pub(crate) fn field_name_for_child(
+        self,
+        index: u32,
+    ) -> Option<&'static CStr> {
+        // SAFETY: The node borrows a live tree, and field names belong to its static grammar.
+        let name = unsafe {
+            cbm_ffi_ts_node_field_name_for_child(self.as_raw(), index)
+        };
+        (!name.is_null()).then(|| unsafe { CStr::from_ptr(name) })
     }
 
     pub(crate) fn children(self) -> impl Iterator<Item = Self> {

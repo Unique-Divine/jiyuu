@@ -204,6 +204,7 @@ void cbm_extract_type_assigns(CBMExtractCtx *ctx) {
     walk_type_assigns(ctx, ctx->root, spec);
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 static void swift_parameter_binding(TSNode node, TSNode *name, TSNode *type) {
     for (uint32_t i = 0; i < ts_node_child_count(node); i++) {
         TSNode child = ts_node_child(node, i);
@@ -259,8 +260,8 @@ static const char *swift_constructor_type(CBMExtractCtx *ctx, TSNode value) {
 
 // --- Unified handler ---
 
-void handle_type_assigns(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec *spec,
-                         WalkState *state) {
+void cbm_test_handle_type_assigns(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec *spec,
+                                  WalkState *state) {
     process_type_assign_node(ctx, node, spec, state->enclosing_func_qn);
     if (ctx->language != CBM_LANG_SWIFT) {
         return;
@@ -317,3 +318,4 @@ void handle_type_assigns(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec *spe
         cbm_typeassign_push(&ctx->result->type_assigns, ctx->arena, assignment);
     }
 }
+#endif
