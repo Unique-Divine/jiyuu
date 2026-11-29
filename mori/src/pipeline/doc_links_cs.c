@@ -758,6 +758,7 @@ static bool cs_ci_suffix(const char *s, const char *sfx) {
 }
 
 /* Split `s` in place at tabs into at most `max` fields; returns the count. */
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 static int split_fields(char *s, char **out, int max) {
     int n = 0;
     out[n++] = s;
@@ -769,6 +770,7 @@ static int split_fields(char *s, char **out, int max) {
     }
     return n;
 }
+#endif
 
 static int count_list(const char *s, char sep) {
     if (!s || !s[0]) {
@@ -784,6 +786,7 @@ static int count_list(const char *s, char sep) {
 /* A decimal index of a scope record: its value when it is one below `limit`,
  * else CS_NONE. A scope comes from the store: nothing in it is trusted to be
  * in range. */
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 static int field_index(const char *s, int limit) {
     if (!s[0] || strlen(s) > CBM_SZ_8) {
         return CS_NONE;
@@ -797,6 +800,7 @@ static int field_index(const char *s, int limit) {
     }
     return v < limit ? v : CS_NONE;
 }
+#endif
 
 /* ── Namespaces ──────────────────────────────────────────────────── */
 
@@ -870,6 +874,70 @@ static int ns_make_path(cs_index_t *ix, int from, const char *path) {
 
 /* ── Scope blob parsing ──────────────────────────────────────────── */
 
+typedef struct {
+    cs_index_t *index;
+    const cs_file_t *file;
+} cs_scope_work_t;
+
+static void *scope_alloc(void *work, size_t size) {
+    return ix_alloc(((cs_scope_work_t *)work)->index, size);
+}
+
+static int scope_namespace(void *work, int parent, const char *path) {
+    cs_scope_work_t *w = (cs_scope_work_t *)work;
+    cs_index_t *ix = w->index;
+    int ns = ns_make_path(ix, parent, path);
+    if (ns < 0 || !undo_note_ns(ix, ns)) {
+        return CS_NONE;
+    }
+    ix->nss[ns].declared = true;
+    for (int up = ns; !w->file->is_test && up > 0 && !ix->nss[up].prod; up = ix->nss[up].parent) {
+        if (!undo_note_ns(ix, up)) {
+            return CS_NONE;
+        }
+        ix->nss[up].prod = true;
+    }
+    return ns;
+}
+
+static bool scope_quarantine(void *work, const char *name) {
+    cs_scope_work_t *w = (cs_scope_work_t *)work;
+    return quarantine_name(w->index, w->file, name);
+}
+
+typedef struct {
+    void *work;
+    void *(*alloc)(void *work, size_t size);
+    int (*declare_namespace)(void *work, int parent, const char *path);
+    bool (*quarantine)(void *work, const char *name);
+} cs_scope_reader_t;
+
+typedef struct {
+    cs_region_t *regions;
+    int nregions;
+    cs_using_t *usings;
+    int nusings;
+    cs_type_t *types;
+    int ntypes;
+    cs_member_t *members;
+    int nmembers;
+    cs_span_lines_t *unplaced;
+    int nunplaced;
+    cs_tparam_t *tparams;
+    int ntparams;
+    int *members_by_start;
+} cs_scope_tables_t;
+
+extern bool mori_cs_doclink_read_scope(const char *blob, const cs_scope_reader_t *reader,
+                                      cs_scope_tables_t *out);
+
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+static atomic_bool cs_test_use_c_scope;
+
+void cbm_doclink_cs_test_use_c_scope(bool on) {
+    atomic_store(&cs_test_use_c_scope, on);
+}
+
 static int tparam_cmp(const void *a, const void *b) {
     const cs_tparam_t *x = (const cs_tparam_t *)a;
     const cs_tparam_t *y = (const cs_tparam_t *)b;
@@ -879,6 +947,7 @@ static int tparam_cmp(const void *a, const void *b) {
     int c = strcmp(x->name, y->name);
     return c ? c : (x->pos > y->pos) - (x->pos < y->pos);
 }
+#endif
 
 /* Position of the type parameter `name` of `owner` in `f`, or CS_NONE. */
 static int tparam_find(const cs_file_t *f, int owner, const char *name, size_t len) {
@@ -902,6 +971,7 @@ static int tparam_find(const cs_file_t *f, int owner, const char *name, size_t l
     return CS_NONE;
 }
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 static int span_cmp(const void *a, const void *b) {
     const cs_span_lines_t *x = (const cs_span_lines_t *)a;
     const cs_span_lines_t *y = (const cs_span_lines_t *)b;
@@ -1240,7 +1310,7 @@ static bool finish_lookups(cs_index_t *ix, cs_file_t *f) {
     return true;
 }
 
-static bool parse_scope(cs_index_t *ix, cs_file_t *f, const char *blob) {
+static bool parse_scope_c(cs_index_t *ix, cs_file_t *f, const char *blob) {
     char *buf = ix_strdup(ix, blob);
     if (!buf) {
         return false;
@@ -1263,6 +1333,35 @@ static bool parse_scope(cs_index_t *ix, cs_file_t *f, const char *blob) {
     }
     finish_ranges(f);
     return finish_lookups(ix, f);
+}
+#endif
+
+static bool parse_scope(cs_index_t *ix, cs_file_t *f, const char *blob) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&cs_test_use_c_scope)) {
+        return parse_scope_c(ix, f, blob);
+    }
+#endif
+    cs_scope_work_t work = {.index = ix, .file = f};
+    const cs_scope_reader_t reader = {&work, scope_alloc, scope_namespace, scope_quarantine};
+    cs_scope_tables_t tables;
+    if (!mori_cs_doclink_read_scope(blob, &reader, &tables)) {
+        return false;
+    }
+    f->regions = tables.regions;
+    f->nregions = tables.nregions;
+    f->usings = tables.usings;
+    f->nusings = tables.nusings;
+    f->types = tables.types;
+    f->ntypes = tables.ntypes;
+    f->members = tables.members;
+    f->nmembers = tables.nmembers;
+    f->unplaced = tables.unplaced;
+    f->nunplaced = tables.nunplaced;
+    f->tparams = tables.tparams;
+    f->ntparams = tables.ntparams;
+    f->members_by_start = tables.members_by_start;
+    return true;
 }
 
 /* ── Units (C# projects) and their global usings ─────────────────── */
