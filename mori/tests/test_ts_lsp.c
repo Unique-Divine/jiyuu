@@ -1904,6 +1904,75 @@ TEST(tslsp_implicit_return_signature_skip_nested) {
                                            NULL, NULL, false);
 }
 
+static int check_rebuilt_signature(const char *source, const char *qn, const char *param_name,
+                                   const char *param_type, const char *return_type) {
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_typescript()));
+    TSTree *tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)strlen(source));
+    ASSERT_NOT_NULL(tree);
+
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    const char *old_names[] = {"old", NULL};
+    const CBMType *old_types[] = {cbm_type_builtin(&arena, "boolean"), NULL};
+    const CBMType *old_returns[] = {cbm_type_builtin(&arena, "string"), NULL};
+    const CBMType *old = cbm_type_func(&arena, old_names, old_types, old_returns);
+    const CBMType *param = cbm_type_builtin(&arena, param_type);
+    const CBMType *ret = cbm_type_builtin(&arena, return_type);
+    long budgets[2];
+    for (int i = 0; i < 2; i++) {
+        CBMTypeRegistry reg;
+        cbm_registry_init(&reg, &arena);
+        CBMRegisteredFunc row = {.qualified_name = qn, .signature = old};
+        cbm_registry_add_func(&reg, row);
+        cbm_registry_add_func(&reg, row);
+        ASSERT_EQ(reg.func_count, 2);
+
+        TSLSPContext ctx;
+        ts_lsp_init(&ctx, &arena, source, (int)strlen(source), &reg, "test.main", false, false,
+                    false, NULL);
+        cbm_ts_lsp_test_set_type_budget(10000);
+        cbm_ts_lsp_test_rebuild_signatures(&ctx, ts_tree_root_node(tree), &reg, i == 0);
+        budgets[i] = cbm_ts_lsp_test_budget_remaining();
+        const CBMType *signature = reg.funcs[0].signature;
+        ASSERT(reg.funcs[1].signature == old);
+        ASSERT(signature != old);
+        ASSERT_EQ(signature->kind, CBM_TYPE_FUNC);
+        ASSERT_STR_EQ(signature->data.func.param_names[0], param_name);
+        ASSERT_NULL(signature->data.func.param_names[1]);
+        ASSERT(cbm_type_equal(signature->data.func.param_types[0], param));
+        ASSERT_NULL(signature->data.func.param_types[1]);
+        ASSERT(cbm_type_equal(signature->data.func.return_types[0], ret));
+        ASSERT_NULL(signature->data.func.return_types[1]);
+    }
+    ASSERT_EQ(budgets[0], budgets[1]);
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+    ts_parser_delete(parser);
+    PASS();
+}
+
+TEST(tslsp_rebuild_signature_optional_parameter) {
+    return check_rebuilt_signature("function go(x?: string): number { return 42; }",
+                                   "test.main.go", "x", "string", "number");
+}
+
+TEST(tslsp_rebuild_signature_export) {
+    return check_rebuilt_signature("export function go(x: number): boolean { return true; }",
+                                   "test.main.go", "x", "number", "boolean");
+}
+
+TEST(tslsp_rebuild_signature_method) {
+    return check_rebuilt_signature("export class Box { run(x: number): boolean { return true; } }",
+                                   "test.main.Box.run", "x", "number", "boolean");
+}
+
+TEST(tslsp_rebuild_signature_retains_return) {
+    return check_rebuilt_signature("function go(x: number) { return x; }",
+                                   "test.main.go", "x", "number", "string");
+}
+
 /* ── Category 31: real-library patterns (smoke) ────────────────────────────── */
 
 TEST(tslsp_real_express_handler) {
@@ -7517,6 +7586,10 @@ SUITE(ts_lsp) {
     RUN_TEST(tslsp_signature_index_empty);
     RUN_TEST(tslsp_signature_index_duplicates_and_fallback);
     RUN_TEST(tslsp_signature_index_capacity_and_collision);
+    RUN_TEST(tslsp_rebuild_signature_optional_parameter);
+    RUN_TEST(tslsp_rebuild_signature_export);
+    RUN_TEST(tslsp_rebuild_signature_method);
+    RUN_TEST(tslsp_rebuild_signature_retains_return);
     RUN_TEST(tslsp_walk_pending_count_rejects_overflow);
     RUN_TEST(tslsp_signature_walk_lookup_scales_linearly);
     RUN_TEST(tslsp_stress_declarations_past_stack_cap);

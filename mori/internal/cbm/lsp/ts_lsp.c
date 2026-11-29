@@ -1768,6 +1768,7 @@ int cbm_ts_lsp_test_signature_index_work(CBMTypeRegistry *reg, const char *qn,
 }
 #endif
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 // Rebuild a function's CBMRegisteredFunc signature from the AST directly. extract_defs
 // only handles type_identifier / generic_type / predefined_type for params, so function
 // types (`(x: Foo) => void`), object types, tuple types etc. are missing from
@@ -1775,8 +1776,8 @@ int cbm_ts_lsp_test_signature_index_work(CBMTypeRegistry *reg, const char *qn,
 //
 // Called after `register_file_defs` so the func entries already exist; we only mutate
 // in place.
-static void rebuild_signatures_from_ast(TSLSPContext *ctx, TSNode root, CBMTypeRegistry *reg,
-                                        const TSSignatureIndex *index) {
+static void rebuild_signatures_from_ast_c(TSLSPContext *ctx, TSNode root, CBMTypeRegistry *reg,
+                                          const TSSignatureIndex *index) {
     if (ts_node_is_null(root) || !reg || !ctx->module_qn)
         return;
 
@@ -1932,6 +1933,10 @@ static void rebuild_signatures_from_ast(TSLSPContext *ctx, TSNode root, CBMTypeR
     }
     cbm_walk_stack_release(stack, inline_stack);
 }
+#endif
+
+static void rebuild_signatures_from_ast(TSLSPContext *ctx, TSNode root, CBMTypeRegistry *reg,
+                                        const TSSignatureIndex *index);
 
 // Convert NAMED references to TYPE_PARAM for any function whose declaration has a
 // `type_parameters` block. Without this, generic functions like `function id<T>(x: T): T`
@@ -2120,6 +2125,50 @@ static const TSSignaturePassOps ts_signature_pass_ops = {
     .read_signature = ts_read_signature,
     .write_signature = ts_write_signature,
 };
+
+typedef struct {
+    const CBMType *(*parse_type)(TSLSPContext *, TSNode);
+    const char *(*qualify_method)(CBMArena *, const char *, const char *, const char *);
+    CBMRegisteredFunc *(*find_function)(CBMTypeRegistry *, const TSSignatureIndex *, const char *);
+    TSWalkOverflow overflow;
+} TSSignatureRebuildOps;
+
+static const char *ts_qualify_method(CBMArena *arena, const char *module, const char *owner,
+                                     const char *name) {
+    return cbm_arena_sprintf(arena, "%s.%s.%s", module, owner, name);
+}
+
+static const TSSignatureRebuildOps ts_signature_rebuild_ops = {
+    .parse_type = ts_parse_type_node,
+    .qualify_method = ts_qualify_method,
+    .find_function = ts_signature_func,
+    .overflow = ts_walk_overflow,
+};
+
+extern void cbm_rust_ts_rebuild_signatures(
+    const TSSignaturePassInput *, const TSSignaturePassOps *, const TSSignatureRebuildOps *, TSNode,
+    TSLSPContext *, const TSSignatureIndex *);
+
+static void rebuild_signatures_from_ast(TSLSPContext *ctx, TSNode root, CBMTypeRegistry *reg,
+                                        const TSSignatureIndex *index) {
+    if (!ts_node_is_null(root) && reg && ctx->module_qn) {
+        TSSignaturePassInput input = {ctx->arena, ctx->source, ctx->module_qn, reg};
+        cbm_rust_ts_rebuild_signatures(&input, &ts_signature_pass_ops, &ts_signature_rebuild_ops,
+                                       root, ctx, index);
+    }
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+void cbm_ts_lsp_test_rebuild_signatures(TSLSPContext *ctx, TSNode root, CBMTypeRegistry *reg,
+                                       bool legacy) {
+    TSSignatureIndex index = ts_signature_index(reg);
+    if (legacy)
+        rebuild_signatures_from_ast_c(ctx, root, reg, &index);
+    else
+        rebuild_signatures_from_ast(ctx, root, reg, &index);
+    cbm_free(CBM_MEM_CLASS_EXTRACT, index.slots);
+}
+#endif
 
 static void apply_jsdoc_signatures(TSLSPContext *ctx, TSNode root, CBMTypeRegistry *reg) {
     if (ctx->js_mode && !ts_node_is_null(root) && reg && ctx->module_qn) {

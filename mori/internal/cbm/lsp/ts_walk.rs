@@ -23,7 +23,7 @@ unsafe extern "C" {
     fn cbm_type_is_unknown(ty: Type) -> bool;
 }
 
-type Overflow = unsafe extern "C" fn(c_int, c_uint, *const c_char);
+pub(crate) type Overflow = unsafe extern "C" fn(c_int, c_uint, *const c_char);
 type Evaluate = unsafe extern "C" fn(*mut c_void, RawNode) -> Type;
 
 /// # Safety
@@ -134,6 +134,66 @@ unsafe extern "C" fn cbm_rust_ts_walk_push(
     }
     stack.top += 1;
     true
+}
+
+/// The caller keeps the tree and the walk's diagnostic label live.
+pub(crate) unsafe fn walk_signature_declarations(
+    root: RawNode,
+    walker: *const c_char,
+    overflow: Overflow,
+    mut visit: impl FnMut(RawNode, bool),
+) {
+    let mut inline = [RawNode::NULL; INLINE_CAPACITY];
+    mark_written(&inline);
+    let mut stack = Stack {
+        items: inline.as_mut_ptr(),
+        capacity: INLINE_CAPACITY as c_int,
+        top: 0,
+    };
+    // SAFETY: All stack entries borrow the live tree and the inline storage
+    // stays valid through any C-managed growth.
+    unsafe {
+        let mut walking = cbm_rust_ts_walk_push_children(
+            &mut stack,
+            root,
+            inline.as_ptr(),
+            walker,
+            overflow,
+        );
+        while walking && stack.top > 0 {
+            stack.top -= 1;
+            let node = stack.items.add(stack.top as usize).read();
+            if node.is_null() {
+                continue;
+            }
+            match node.kind().to_bytes() {
+                b"export_statement" | b"class_body" => {
+                    walking = cbm_rust_ts_walk_push_children(
+                        &mut stack,
+                        node,
+                        inline.as_ptr(),
+                        walker,
+                        overflow,
+                    );
+                }
+                b"class_declaration" => {
+                    if let Some(body) = node.field(c"body") {
+                        walking = cbm_rust_ts_walk_push(
+                            &mut stack,
+                            body,
+                            inline.as_ptr(),
+                            walker,
+                            overflow,
+                        );
+                    }
+                }
+                b"function_declaration" => visit(node, false),
+                b"method_definition" => visit(node, true),
+                _ => {}
+            }
+        }
+        cbm_walk_stack_release(stack.items.cast(), inline.as_ptr().cast());
+    }
 }
 
 /// # Safety
