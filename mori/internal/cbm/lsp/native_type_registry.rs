@@ -36,6 +36,10 @@ unsafe extern "C" {
     /// Returns `n` bytes from `arena`, or NULL for a NULL arena, a zero size,
     /// or a failed allocation.
     pub(crate) fn cbm_arena_alloc(arena: *mut Arena, n: usize) -> *mut c_void;
+    pub(crate) fn cbm_arena_strdup(
+        arena: *mut Arena,
+        name: *const c_char,
+    ) -> *mut c_char;
 
     pub(crate) fn cbm_registry_finalize_into(
         registry: *mut TypeRegistry,

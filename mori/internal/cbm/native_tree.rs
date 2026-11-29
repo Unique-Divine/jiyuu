@@ -124,6 +124,10 @@ impl Drop for TreeCursor {
 }
 
 impl RawNode {
+    pub(crate) fn identity(self) -> *const c_void {
+        self.id
+    }
+
     pub(crate) const NULL: Self = Self {
         context: [0; 4],
         id: std::ptr::null(),
@@ -148,9 +152,16 @@ impl RawNode {
     /// Keep the borrowed tree alive through the last use of the iterator and its nodes.
     pub(crate) unsafe fn indexed_children(self) -> impl Iterator<Item = Self> {
         // SAFETY: The caller provides the live tree for the count and each lookup.
-        let count = unsafe { cbm_ffi_ts_node_child_count(&self) };
+        let count = unsafe { self.child_count() };
         (0..count)
             .map(move |index| unsafe { cbm_ffi_ts_node_child(&self, index) })
+    }
+
+    /// # Safety
+    /// The node must borrow a live tree.
+    pub(crate) unsafe fn child_count(self) -> u32 {
+        // SAFETY: The caller provides the live tree.
+        unsafe { cbm_ffi_ts_node_child_count(&self) }
     }
 
     /// These accessors require a node borrowed from a still-live native tree.
@@ -186,11 +197,16 @@ impl RawNode {
         })
     }
 
+    pub(crate) unsafe fn named_child_count(self) -> u32 {
+        // SAFETY: The caller lends a node in a live tree.
+        unsafe { cbm_ffi_ts_node_named_child_count(&self) }
+    }
+
     pub(crate) unsafe fn named_children(self) -> impl Iterator<Item = Self> {
         // SAFETY: The count and yielded children belong to the same live tree.
         // Avoid allocating a cursor stack for leaf nodes.
         unsafe {
-            (cbm_ffi_ts_node_named_child_count(&self) != 0)
+            (self.named_child_count() != 0)
                 .then(|| self.children())
                 .into_iter()
                 .flatten()
