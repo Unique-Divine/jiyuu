@@ -9300,10 +9300,7 @@ TEST(phplsp_cross_registration) {
     PASS();
 }
 
-extern void cbm_run_php_lsp_c(CBMArena *arena, CBMFileResult *result, const char *source,
-                              int source_len, TSNode root);
-
-TEST(phplsp_local_run_parity) {
+TEST(phplsp_local_run) {
     static const char *const sources[] = {
         "<?php\nnamespace App;\n"
         "class Item { public function go() {} }\n"
@@ -9337,31 +9334,13 @@ TEST(phplsp_local_run_parity) {
         }
         CBMArena arena;
         cbm_arena_init(&arena);
-        CBMFileResult c = *parsed, rust = *parsed;
-        c.resolved_calls = (CBMResolvedCallArray){0};
+        CBMFileResult rust = *parsed;
         rust.resolved_calls = (CBMResolvedCallArray){0};
-        cbm_run_php_lsp_c(&arena, &c, sources[i], len, ts_tree_root_node(tree));
         cbm_run_php_lsp(&arena, &rust, sources[i], len, ts_tree_root_node(tree));
-        if (c.resolved_calls.count != rust.resolved_calls.count ||
-            c.resolved_calls.count != (i == 0 ? 4 : 0)) {
-            printf("\n  PHP local run fixture %zu: C %d call rows, Rust %d\n",
-                   i, c.resolved_calls.count, rust.resolved_calls.count);
+        if (rust.resolved_calls.count != (i == 0 ? 4 : 0)) {
+            printf("\n  PHP single-file run fixture %zu has %d call rows\n",
+                   i, rust.resolved_calls.count);
             mismatches++;
-        }
-        for (int j = 0; j < c.resolved_calls.count && j < rust.resolved_calls.count; j++) {
-            const CBMResolvedCall *a = &c.resolved_calls.items[j];
-            const CBMResolvedCall *b = &rust.resolved_calls.items[j];
-            if (!phplookup_same(a->caller_qn, b->caller_qn) ||
-                !phplookup_same(a->callee_qn, b->callee_qn) ||
-                !phplookup_same(a->strategy, b->strategy) || !phplookup_same(a->reason, b->reason) ||
-                a->kind != b->kind || a->confidence != b->confidence ||
-                a->site_start_byte != b->site_start_byte || a->site_end_byte != b->site_end_byte ||
-                a->source_origin != b->source_origin || !phplookup_same(a->callee_sig, b->callee_sig)) {
-                printf("\n  PHP local run row %d: C %s at %u-%u, Rust %s at %u-%u\n",
-                       j, a->callee_qn, a->site_start_byte, a->site_end_byte,
-                       b->callee_qn, b->site_start_byte, b->site_end_byte);
-                mismatches++;
-            }
         }
         if (i == 0 && rust.resolved_calls.count == 4) {
             static const struct {
@@ -9396,12 +9375,12 @@ TEST(phplsp_local_run_parity) {
     }
     ts_parser_delete(parser);
     ASSERT_EQ(0, mismatches);
-    printf("\n  Compared %d ordered calls in %zu PHP single-file runs.\n", calls, count);
+    printf("\n  Checked %d ordered calls in %zu PHP single-file runs.\n", calls, count);
     PASS();
 }
 
 SUITE(php_lsp) {
-    RUN_TEST(phplsp_local_run_parity);
+    RUN_TEST(phplsp_local_run);
     RUN_TEST(phplsp_cross_registration);
     RUN_TEST(phplsp_local_registration);
     RUN_TEST(phplsp_class_refinement);
