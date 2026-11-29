@@ -329,11 +329,14 @@ typedef struct {
     const char *receiver;
     const char *short_name;
     const char *const *type_params;
+    const char *qualified;
+    uint32_t flags;
 } RustExprFunction;
 
 RustExprFunction cbm_rust_expr_function(const CBMRegisteredFunc *row) {
     return row ? (RustExprFunction){
         row->signature, row->receiver_type, row->short_name, row->type_param_names,
+        row->qualified_name, row->flags,
     } : (RustExprFunction){0};
 }
 
@@ -759,8 +762,10 @@ const char *cbm_rust_statement_resolve_path(RustLSPContext *ctx, const char *pat
     return rust_resolve_path_expr(ctx, path);
 }
 
+extern const char *cbm_rust_resolve_callable(RustLSPContext *ctx, const TSNode *node);
+
 const char *cbm_rust_statement_resolve_callable(RustLSPContext *ctx, const TSNode *node) {
-    return rust_resolve_callable_value(ctx, *node, NULL);
+    return cbm_rust_resolve_callable(ctx, node);
 }
 
 const char *cbm_rust_statement_function_qn(const CBMRegisteredFunc *func) {
@@ -1402,7 +1407,47 @@ static void rust_resolve_call_expression_inner(RustLSPContext *ctx, TSNode node)
     }
 }
 
+typedef struct {
+    CBMArena *arena;
+    const char *source;
+    const char *module;
+    const CBMScope *scope;
+    const CBMTypeRegistry *registry;
+    const CBMCargoManifest *cargo;
+    uint32_t *site_start;
+    uint32_t *site_end;
+} RustCallView;
+
+RustCallView cbm_rust_call_view(RustLSPContext *ctx) {
+    return (RustCallView){
+        ctx->arena, ctx->source, ctx->module_qn, ctx->current_scope, ctx->registry,
+        ctx->cargo_manifest, &ctx->emit_site_start_byte, &ctx->emit_site_end_byte,
+    };
+}
+
+typedef bool (*RustFreeVisitor)(void *state, const CBMRegisteredFunc *row);
+
+void cbm_rust_call_visit_free(const CBMTypeRegistry *registry, const char *name,
+                              void *state, RustFreeVisitor visit) {
+    if (!registry) {
+        return;
+    }
+    CBMFreeFuncIter cursor;
+    cbm_registry_free_funcs_by_short_name(registry, name, &cursor);
+    for (int index; (index = cbm_free_func_iter_next(&cursor)) >= 0;) {
+        if (!visit(state, &registry->funcs[index])) {
+            break;
+        }
+    }
+}
+
+extern void cbm_rust_resolve_call(RustLSPContext *ctx, const TSNode *node);
+
 static void rust_resolve_call_expression(RustLSPContext *ctx, TSNode node) {
+    cbm_rust_resolve_call(ctx, &node);
+}
+
+void cbm_rust_resolve_call_c(RustLSPContext *ctx, TSNode node) {
     uint32_t saved_start = ctx->emit_site_start_byte;
     uint32_t saved_end = ctx->emit_site_end_byte;
     uint32_t mapped_start = 0;

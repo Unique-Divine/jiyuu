@@ -13,9 +13,12 @@ use crate::native_type_registry::{
 };
 
 unsafe extern "C" {
-    fn cbm_scope_contains(scope: *const c_void, name: *const c_char) -> bool;
+    pub(super) fn cbm_scope_contains(
+        scope: *const c_void,
+        name: *const c_char,
+    ) -> bool;
     fn cbm_scope_lookup(scope: *const c_void, name: *const c_char) -> Type;
-    fn cbm_scope_lookup_callable(
+    pub(super) fn cbm_scope_lookup_callable(
         scope: *const c_void,
         name: *const c_char,
     ) -> *const c_char;

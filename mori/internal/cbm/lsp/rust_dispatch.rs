@@ -14,13 +14,13 @@ use crate::ts_relater::terminated;
 const MAX_LOOKUP_DEPTH: c_int = 16;
 
 #[repr(C)]
-struct RegisteredView {
+pub(super) struct RegisteredView {
     name: *const c_char,
     alias: *const c_char,
     fields: *const *const c_char,
     field_types: *const Type,
     embedded: *const *const c_char,
-    is_trait: bool,
+    pub(super) is_trait: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -45,7 +45,9 @@ type ImplementerVisitor =
     unsafe extern "C" fn(*mut c_void, *const RegisteredType) -> bool;
 
 unsafe extern "C" {
-    fn cbm_rust_dispatch_type(row: *const RegisteredType) -> RegisteredView;
+    pub(super) fn cbm_rust_dispatch_type(
+        row: *const RegisteredType,
+    ) -> RegisteredView;
     fn cbm_rust_dispatch_deref(ty: Type) -> DerefView;
     fn cbm_rust_dispatch_fallback(
         registry: *const TypeRegistry,
@@ -542,7 +544,7 @@ pub(super) unsafe extern "C" fn cbm_rust_derefs_to_first_arg(
 /// # Safety
 /// The arena, registry, and type remain live for this call.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_deref_step(
+pub(super) unsafe extern "C" fn cbm_rust_deref_step(
     arena: *mut Arena,
     registry: *const TypeRegistry,
     ty: Type,
@@ -682,7 +684,7 @@ pub(super) unsafe extern "C" fn cbm_rust_resolve_trait_method(
 /// The context, registry, and query strings stay live. A non-null count must
 /// be writable through this call.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_find_sole_trait_impl(
+pub(super) unsafe extern "C" fn cbm_rust_find_sole_trait_impl(
     ctx: *mut c_void,
     registry: *const TypeRegistry,
     trait_name: *const c_char,

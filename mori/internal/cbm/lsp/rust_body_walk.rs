@@ -53,7 +53,7 @@ struct BodyView {
 unsafe extern "C" {
     fn cbm_rust_body_view(ctx: *mut c_void) -> BodyView;
     fn cbm_rust_body_call(ctx: *mut c_void, node: &RawNode);
-    fn cbm_rust_body_eval(ctx: *mut c_void, node: &RawNode) -> Type;
+    pub(super) fn cbm_rust_body_eval(ctx: *mut c_void, node: &RawNode) -> Type;
 }
 
 fn contains(text: &[u8], part: &[u8]) -> bool {

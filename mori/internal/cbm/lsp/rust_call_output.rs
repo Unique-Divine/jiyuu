@@ -306,7 +306,7 @@ pub(super) unsafe fn emit_operator(
 /// # Safety
 /// The context and any non-null strings stay live as long as the output list.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_emit_unresolved(
+pub(super) unsafe extern "C" fn cbm_rust_emit_unresolved(
     ctx: *mut c_void,
     expression: Name,
     reason: Name,
@@ -340,7 +340,7 @@ unsafe extern "C" fn cbm_rust_emit_unresolved(
 /// # Safety
 /// The context and any non-null strings stay live as long as the output list.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_emit_reference(
+pub(super) unsafe extern "C" fn cbm_rust_emit_reference(
     ctx: *mut c_void,
     callee: Name,
     reason: Name,
