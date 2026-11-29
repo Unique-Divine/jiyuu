@@ -409,9 +409,11 @@ static char *ix_strndup(rs_index_t *ix, const char *s, size_t n) {
 }
 
 /* A name without the raw-identifier marker: `r#type` and `type` are one name. */
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 static const char *rs_plain(const char *name) {
     return (name[0] == 'r' && name[1] == '#' && name[PAIR_LEN]) ? name + PAIR_LEN : name;
 }
+#endif
 
 static bool rs_ends_with(const char *s, const char *suffix) {
     size_t n = strlen(s);
@@ -452,6 +454,7 @@ static bool rs_is_test_path(const char *rel) {
     }
 }
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 static int rs_ns_index(int ns) {
     return ns == RS_NS_TYPE ? 0 : (ns == RS_NS_VALUE ? SKIP_ONE : PAIR_LEN);
 }
@@ -482,7 +485,9 @@ static int rs_member_ns(char kind) {
 static bool rs_item_is_type(char kind) {
     return kind == 'S' || kind == 'E' || kind == 'U' || kind == 'R' || kind == 'A';
 }
+#endif
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 static bool rs_in_list(const char *const *list, size_t n, const char *name) {
     for (size_t i = 0; i < n; i++) {
         if (strcmp(list[i], name) == 0) {
@@ -493,6 +498,7 @@ static bool rs_in_list(const char *const *list, size_t n, const char *name) {
 }
 
 #define RS_IN(list, name) rs_in_list((list), sizeof(list) / sizeof((list)[0]), (name))
+#endif
 
 /* ── Candidate sets ──────────────────────────────────────────────── */
 
@@ -501,9 +507,11 @@ static rs_ent_t rs_ent(uint8_t kind, int idx) {
 }
 
 /* RS_E_GAP or RS_E_EXTERNAL for a name that was not found (rs_ent_t.weak). */
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 static rs_ent_t rs_weak(uint8_t kind) {
     return (rs_ent_t){.kind = kind, .weak = true};
 }
+#endif
 
 static bool rs_ent_same(rs_ent_t a, rs_ent_t b) {
     return a.kind == b.kind && (a.kind == RS_E_EXTERNAL || a.kind == RS_E_GAP || a.idx == b.idx);
@@ -529,6 +537,7 @@ static void rs_set_add(rs_set_t *s, rs_ent_t e) {
     s->v[s->n++] = e;
 }
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 static void rs_set_merge(rs_set_t *dst, const rs_set_t *src) {
     for (int i = 0; i < src->n; i++) {
         rs_set_add(dst, src->v[i]);
@@ -548,6 +557,7 @@ static bool rs_set_has(const rs_set_t *s, rs_ent_t e) {
     }
     return false;
 }
+#endif
 
 /* ── Scope blobs: counting ───────────────────────────────────────── */
 
@@ -803,9 +813,11 @@ static void rs_cargo_build(rs_index_t *ix, const cbm_doclink_build_in_t *in) {
     ix->orphans = orphans;
 }
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 static int rs_edition(const rs_index_t *ix, int pkg) {
     return pkg < 0 ? RS_EDITION_UNKNOWN : ix->pkgs[pkg].edition;
 }
+#endif
 
 /* ── Lookup: state ───────────────────────────────────────────────── */
 
@@ -846,6 +858,23 @@ static bool rs_is(const char *s, const char *word) {
     return strcmp(s, word) == 0;
 }
 
+static int rs_macuse_cmp(const void *a, const void *b) {
+    const rs_macuse_t *x = (const rs_macuse_t *)a;
+    const rs_macuse_t *y = (const rs_macuse_t *)b;
+    if (x->mod != y->mod) {
+        return x->mod < y->mod ? -1 : 1;
+    }
+    return strcmp(x->macro, y->macro);
+}
+
+static int rs_macdecl_cmp(const void *a, const void *b) {
+    const rs_macdecl_t *x = (const rs_macdecl_t *)a;
+    const rs_macdecl_t *y = (const rs_macdecl_t *)b;
+    int c = strcmp(x->name, y->name);
+    return c ? c : strcmp(x->macro, y->macro);
+}
+
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 static bool rs_import_ready(const rs_look_t *lk, const rs_import_t *imp) {
     return imp->state == RS_STATE_DONE && (lk->pass == 0 || imp->done_pass < lk->pass);
 }
@@ -995,22 +1024,6 @@ static int rs_visible(const rs_index_t *ix, char vis, int owner, int from) {
 }
 
 /* ── Lookup: names a macro's body declares ───────────────────────── */
-
-static int rs_macuse_cmp(const void *a, const void *b) {
-    const rs_macuse_t *x = (const rs_macuse_t *)a;
-    const rs_macuse_t *y = (const rs_macuse_t *)b;
-    if (x->mod != y->mod) {
-        return x->mod < y->mod ? -1 : 1;
-    }
-    return strcmp(x->macro, y->macro);
-}
-
-static int rs_macdecl_cmp(const void *a, const void *b) {
-    const rs_macdecl_t *x = (const rs_macdecl_t *)a;
-    const rs_macdecl_t *y = (const rs_macdecl_t *)b;
-    int c = strcmp(x->name, y->name);
-    return c ? c : strcmp(x->macro, y->macro);
-}
 
 /* True when module `m` invokes a macro named `macro` among its items. */
 static bool rs_mod_invokes(const rs_index_t *ix, int m, const char *macro) {
@@ -1474,7 +1487,7 @@ static bool rs_has_node(const rs_index_t *ix, rs_ent_t e) {
 
 /* The graph keeps one node per qualified name, so of two cfg twins the one
  * that owns the node stands for both. Two with a node each stay two. */
-static void rs_collapse(const rs_index_t *ix, rs_set_t *s) {
+static void rs_collapse_c(const rs_index_t *ix, rs_set_t *s) {
     for (int i = 0; i < s->n; i++) {
         for (int j = i + SKIP_ONE; j < s->n;) {
             bool ni = rs_has_node(ix, s->v[i]);
@@ -1495,7 +1508,7 @@ static void rs_collapse(const rs_index_t *ix, rs_set_t *s) {
 
 /* The item a chain of type aliases ends at; an external or gap entity when it
  * leaves what is known. */
-static rs_ent_t rs_alias_end(const rs_index_t *ix, int item) {
+static rs_ent_t rs_alias_end_c(const rs_index_t *ix, int item) {
     rs_ent_t e = rs_ent(RS_E_ITEM, item);
     for (int hop = 0; hop < RS_ALIAS_HOPS; hop++) {
         if (ix->items[e.idx].kind != 'A') {
@@ -1651,7 +1664,7 @@ static void rs_impl_items(const rs_at_t *at, int item, const char *name, int ns,
 /* `Type::name`: a variant, an item of an impl, a field (rustdoc's order). */
 static void rs_type_assoc(const rs_at_t *at, int item, const char *name, int ns, rs_set_t *out) {
     const rs_index_t *ix = at->lk->ix;
-    rs_ent_t end = rs_alias_end(ix, item);
+    rs_ent_t end = rs_alias_end_c(ix, item);
     if (end.kind != RS_E_ITEM) {
         rs_set_add(out, end);
         return;
@@ -1805,7 +1818,7 @@ static void rs_walk_root_member(const rs_at_t *at, const char *name, int ns, rs_
 }
 
 static void rs_walk_collapse(const rs_at_t *at, rs_set_t *out) {
-    rs_collapse(at->lk->ix, out);
+    rs_collapse_c(at->lk->ix, out);
 }
 
 static void rs_walk_block_import(const rs_at_t *at) {
@@ -1871,7 +1884,7 @@ static int rs_contexts(rs_look_t *lk, int mod, int skip, rs_at_t out[RS_ROOTS_KE
 /* Resolve `p` written in module `mod`, under every crate root of its file:
  * what the roots find is united, so roots that disagree make it ambiguous.
  * `import`: the import whose path it is, CBM_NOT_FOUND for any other path. */
-static void rs_resolve_path(rs_look_t *lk, int mod, const rs_path_t *p, int mask, rs_ent_t self,
+static void rs_resolve_path_c(rs_look_t *lk, int mod, const rs_path_t *p, int mask, rs_ent_t self,
                             int import, rs_found_t *out) {
     rs_at_t at[RS_ROOTS_KEPT];
     int n = rs_contexts(lk, mod, import, at);
@@ -1886,6 +1899,123 @@ static void rs_resolve_path(rs_look_t *lk, int mod, const rs_path_t *p, int mask
         rs_set_merge(&out->owners, &one.owners);
         out->ambiguous = out->ambiguous || one.ambiguous;
     }
+}
+#endif
+
+typedef struct {
+    const rs_file_t *files;
+    const rs_mod_t *modules;
+    const rs_decl_t *decls;
+    const rs_attach_t *attachments;
+    const rs_item_t *items;
+    const rs_member_t *members;
+    const rs_impl_t *impls;
+    const rs_item_impl_t *item_impls;
+    const rs_assoc_t *associated;
+    int associated_count;
+    const rs_import_t *imports;
+    const rs_ref_t *globs;
+    const rs_ref_t *named;
+    const rs_bind_t *bindings;
+    const rs_macuse_t *macro_uses;
+    int macro_use_count;
+    const rs_macdecl_t *macro_decls;
+    int macro_decl_count;
+    const rs_pkg_t *packages;
+} rs_lookup_index_t;
+
+typedef struct {
+    int module;
+    const char *const *segments;
+    int count;
+    bool global;
+    int mask;
+    rs_ent_t self;
+    int import;
+} rs_find_input_t;
+
+bool mori_rust_doc_find(const rs_lookup_index_t *index, const rs_find_input_t *input, int pass,
+                         bool associated, rs_found_t *out);
+void mori_rust_doc_find_extern(const rs_lookup_index_t *index, int mod, int import,
+                               const char *name, rs_found_t *out);
+void mori_rust_doc_collapse(const rs_lookup_index_t *index, rs_set_t *out);
+rs_ent_t mori_rust_doc_alias_end(const rs_lookup_index_t *index, int item);
+bool mori_rust_doc_is_primitive(const char *name);
+
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+static atomic_bool rs_test_use_c_lookup;
+
+void cbm_doclink_rs_test_use_c_lookup(bool enabled) {
+    atomic_store(&rs_test_use_c_lookup, enabled);
+}
+#endif
+
+static rs_lookup_index_t rs_lookup_index(const rs_index_t *index) {
+    return (rs_lookup_index_t){
+        .files = index->files,
+        .modules = index->mods,
+        .decls = index->decls,
+        .attachments = index->attach,
+        .items = index->items,
+        .members = index->members,
+        .impls = index->impls,
+        .item_impls = index->item_impls,
+        .associated = index->assoc,
+        .associated_count = index->nassoc,
+        .imports = index->imports,
+        .globs = index->globs,
+        .named = index->named,
+        .bindings = index->binds,
+        .macro_uses = index->macuses,
+        .macro_use_count = index->nmacuses,
+        .macro_decls = index->macdecls,
+        .macro_decl_count = index->nmacdecls,
+        .packages = index->pkgs,
+    };
+}
+
+static void rs_resolve_path(rs_look_t *lk, int mod, const rs_path_t *p, int mask, rs_ent_t self,
+                            int import, rs_found_t *out) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&rs_test_use_c_lookup)) {
+        rs_resolve_path_c(lk, mod, p, mask, self, import, out);
+        return;
+    }
+#endif
+    const rs_lookup_index_t index = rs_lookup_index(lk->ix);
+    const rs_find_input_t input = {mod, p->segs, p->n, p->global, mask, self, import};
+    memset(out, 0, sizeof(*out));
+    lk->blocked = mori_rust_doc_find(&index, &input, lk->pass, lk->assoc, out) || lk->blocked;
+}
+
+static void rs_collapse(const rs_index_t *ix, rs_set_t *out) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&rs_test_use_c_lookup)) {
+        rs_collapse_c(ix, out);
+        return;
+    }
+#endif
+    const rs_lookup_index_t index = rs_lookup_index(ix);
+    mori_rust_doc_collapse(&index, out);
+}
+
+static rs_ent_t rs_alias_end(const rs_index_t *ix, int item) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&rs_test_use_c_lookup)) {
+        return rs_alias_end_c(ix, item);
+    }
+#endif
+    const rs_lookup_index_t index = rs_lookup_index(ix);
+    return mori_rust_doc_alias_end(&index, item);
+}
+
+static bool rs_primitive(const char *name) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&rs_test_use_c_lookup)) {
+        return rs_walk_primitive(name);
+    }
+#endif
+    return mori_rust_doc_is_primitive(name);
 }
 
 /* The one thing among the candidates of `s` that were really found: RS_E_NONE
@@ -1997,7 +2127,8 @@ static void rs_bindings(rs_index_t *ix) {
 
 /* `extern crate name;`: the crate of that name, or `self` for the crate
  * itself. */
-static void rs_import_extern(rs_look_t *lk, const rs_import_t *imp, int idx, rs_found_t *found) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+static void rs_import_extern_c(rs_look_t *lk, const rs_import_t *imp, int idx, rs_found_t *found) {
     rs_at_t at[RS_ROOTS_KEPT];
     int n = rs_contexts(lk, imp->mod, idx, at);
     for (int i = 0; i < n; i++) {
@@ -2016,6 +2147,18 @@ static void rs_import_extern(rs_look_t *lk, const rs_import_t *imp, int idx, rs_
         }
         rs_set_merge(&found->ns[0], &one);
     }
+}
+#endif
+
+static void rs_import_extern(rs_look_t *lk, const rs_import_t *imp, int idx, rs_found_t *found) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&rs_test_use_c_lookup)) {
+        rs_import_extern_c(lk, imp, idx, found);
+        return;
+    }
+#endif
+    const rs_lookup_index_t index = rs_lookup_index(lk->ix);
+    mori_rust_doc_find_extern(&index, imp->mod, idx, imp->segs[0], found);
 }
 
 /* Keep what an import path was found to name. An import DECLARES its name:
@@ -2625,7 +2768,7 @@ static void rs_link_decide(const rs_link_t *q, const cbm_gbuf_t *graph,
     const char *last = q->path.segs[q->path.n - SKIP_ONE];
     const rs_link_context_t context = {q->dis, q->single, q->product, first, last};
     rs_link_outcome_t result =
-        mori_rust_doc_choose(q, graph, &ops, &context, q->single && rs_walk_primitive(first));
+        mori_rust_doc_choose(q, graph, &ops, &context, q->single && rs_primitive(first));
     out->target = result.target;
     out->exact = result.exact;
     out->reason = result.reason;

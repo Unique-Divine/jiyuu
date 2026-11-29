@@ -170,15 +170,15 @@ pub(super) struct RefRow {
 }
 
 #[repr(C)]
-struct MacroDecl {
-    name: Name,
-    macro_name: Name,
+pub(super) struct MacroDecl {
+    pub(super) name: Name,
+    pub(super) macro_name: Name,
 }
 
 #[repr(C)]
-struct MacroUse {
-    module: c_int,
-    macro_name: Name,
+pub(super) struct MacroUse {
+    pub(super) module: c_int,
+    pub(super) macro_name: Name,
 }
 
 #[repr(C)]

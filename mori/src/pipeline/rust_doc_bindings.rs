@@ -21,27 +21,27 @@ const BIND_MAYBE: c_int = 3;
 type Name = *const c_char;
 
 #[repr(C)]
-struct Binding {
-    module: c_int,
-    name: Name,
-    kind: c_int,
-    index: c_int,
-    seq: c_int,
-    vis: u8,
+pub(super) struct Binding {
+    pub(super) module: c_int,
+    pub(super) name: Name,
+    pub(super) kind: c_int,
+    pub(super) index: c_int,
+    pub(super) seq: c_int,
+    pub(super) vis: u8,
 }
 
 #[repr(C)]
-struct ItemImpl {
-    item: c_int,
-    impl_id: c_int,
+pub(super) struct ItemImpl {
+    pub(super) item: c_int,
+    pub(super) impl_id: c_int,
 }
 
 #[repr(C)]
-struct Associated {
-    item: c_int,
-    name: Name,
-    impl_id: c_int,
-    member: c_int,
+pub(super) struct Associated {
+    pub(super) item: c_int,
+    pub(super) name: Name,
+    pub(super) impl_id: c_int,
+    pub(super) member: c_int,
 }
 
 #[repr(C)]
@@ -294,7 +294,10 @@ unsafe fn type_path(
     unsafe { lookup(host, module, names.as_ptr(), path.count, path.global) }
 }
 
-unsafe fn alias_end(items: *const ItemRow, mut item: Entity) -> Entity {
+pub(super) unsafe fn alias_end(
+    items: *const ItemRow,
+    mut item: Entity,
+) -> Entity {
     for _ in 0..8 {
         let row = unsafe { &*items.add(item.id as usize) };
         if row.kind != b'A' {

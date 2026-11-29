@@ -130,6 +130,9 @@ mod rust_doc_cargo;
 #[path = "pipeline/rust_doc_lines.rs"]
 mod rust_doc_lines;
 #[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/rust_doc_lookup.rs"]
+mod rust_doc_lookup;
+#[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/rust_doc_path.rs"]
 mod rust_doc_path;
 #[cfg(feature = "native-engine-abi")]
