@@ -1088,12 +1088,42 @@ static void php_lsp_collect_class_fields(PHPLSPContext *ctx, CBMTypeRegistry *re
     ctx->trait_index = outer_index;
 }
 
+extern void cbm_php_collect_class_fields_rust(PHPLSPContext *ctx, CBMTypeRegistry *reg,
+                                              const TSNode *root, php_class_field_table_t *table);
+struct php_trait_index *cbm_php_begin_trait_index(PHPLSPContext *ctx);
+void cbm_php_finish_trait_index(PHPLSPContext *ctx, struct php_trait_index *previous);
+php_class_fields_t *cbm_php_fields_for(php_class_field_table_t *table, const char *class_qn,
+                                      CBMArena *arena);
+
+struct php_trait_index *cbm_php_begin_trait_index(PHPLSPContext *ctx) {
+    struct php_trait_index *previous = ctx->trait_index;
+    struct php_trait_index *index = cbm_arena_alloc(ctx->arena, sizeof(*index));
+    if (index)
+        memset(index, 0, sizeof(*index));
+    ctx->trait_index = index;
+    return previous;
+}
+
+void cbm_php_finish_trait_index(PHPLSPContext *ctx, struct php_trait_index *previous) {
+    if (ctx->trait_index)
+        php_trait_index_free(ctx->trait_index);
+    ctx->trait_index = previous;
+}
+
+php_class_fields_t *cbm_php_fields_for(php_class_field_table_t *table, const char *class_qn,
+                                      CBMArena *arena) {
+    return fields_for(table, class_qn, arena);
+}
+
 void cbm_php_refine_lsp_registry(PHPLSPContext *ctx, CBMTypeRegistry *reg, TSNode root) {
     if (!ctx || !reg || ts_node_is_null(root))
         return;
 
     php_class_field_table_t tab = {0};
-    php_lsp_collect_class_fields(ctx, reg, root, &tab);
+    if (ctx->use_c_class_refinement)
+        php_lsp_collect_class_fields(ctx, reg, root, &tab);
+    else
+        cbm_php_collect_class_fields_rust(ctx, reg, &root, &tab);
     for (int i = 0; i < tab.count; i++) {
         php_class_fields_t *fields = &tab.items[i];
         if (fields->count == 0)

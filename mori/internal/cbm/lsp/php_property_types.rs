@@ -200,7 +200,7 @@ impl Properties {
 /// # Safety
 /// The context, field table, and parsed node stay live through extraction.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_php_collect_property_types(
+pub(crate) unsafe extern "C" fn cbm_php_collect_property_types(
     ctx: *mut PhpContext,
     node: &RawNode,
     fields: *mut Fields,

@@ -440,6 +440,10 @@ mod php_trait_flatten;
 #[path = "../internal/cbm/lsp/php_method_returns.rs"]
 mod php_method_returns;
 
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_class_refinement.rs"]
+mod php_class_refinement;
+
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "../internal/cbm/lsp/ruby_lookup.rs"]
 mod ruby_lookup;
