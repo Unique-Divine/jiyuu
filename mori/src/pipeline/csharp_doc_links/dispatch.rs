@@ -1,12 +1,15 @@
 //! Route written crefs and documentation IDs through the C# resolver's lookup index.
 
-mod declarations;
+pub(super) mod declarations;
 mod lexical;
-mod member_candidates;
+pub(super) mod member_candidates;
+mod outcomes;
 mod path;
+mod resolve_usings;
 
 use super::{Reference, Segment};
 use crate::{ffi_output, native_graph_buffer::Node};
+use outcomes::OutcomeApi;
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr;
 
@@ -76,7 +79,6 @@ pub(super) struct Context {
     memo: *mut c_void,
 }
 
-#[repr(C)]
 #[derive(Clone, Copy, Default)]
 struct Path {
     status: c_int,
@@ -162,8 +164,6 @@ struct EntityName {
 
 #[repr(C)]
 struct Lookup {
-    path_unfound:
-        unsafe extern "C" fn(*const Context, *const Path) -> Resolution,
     add_types: unsafe extern "C" fn(
         *const Context,
         bool,
@@ -178,13 +178,7 @@ struct Lookup {
         *const c_char,
         usize,
     ) -> c_int,
-    namespace_result: unsafe extern "C" fn() -> Resolution,
-    namespace_unfound: unsafe extern "C" fn(*const Context, c_int) -> Resolution,
     type_result: unsafe extern "C" fn(*const Context, c_int, bool) -> Resolution,
-    constructor:
-        unsafe extern "C" fn(*const Context, c_int, *const Use) -> Resolution,
-    static_constructor:
-        unsafe extern "C" fn(*const Context, c_int, bool) -> Resolution,
     declarations: unsafe extern "C" fn(*const Context, c_int) -> DeclaredType,
     entity_name: unsafe extern "C" fn(*const Context, c_int) -> EntityName,
     lookup: unsafe extern "C" fn(
@@ -202,21 +196,7 @@ struct Lookup {
         *const Use,
         *mut Resolution,
     ) -> c_int,
-    accessor: unsafe extern "C" fn(
-        *const Context,
-        c_int,
-        *const Segment,
-        bool,
-        *mut Resolution,
-    ) -> bool,
     special: unsafe extern "C" fn(*const Context, c_int, *const c_char) -> bool,
-    stub: unsafe extern "C" fn(
-        *const Context,
-        c_int,
-        *const Query,
-        *const Use,
-        *mut Resolution,
-    ) -> bool,
     inherited: unsafe extern "C" fn(
         *const Context,
         c_int,
@@ -225,14 +205,8 @@ struct Lookup {
         u8,
         *mut Resolution,
     ) -> bool,
-    member_unfound: unsafe extern "C" fn(
-        *const Context,
-        c_int,
-        *const c_char,
-        c_int,
-    ) -> Resolution,
-    simple_unfound: unsafe extern "C" fn(*const Context) -> Resolution,
     known_type_name: unsafe extern "C" fn(*const Context, *const c_char) -> bool,
+    outcome_api: OutcomeApi,
 }
 
 // The callbacks borrow initialized values for the duration of the call.
@@ -249,12 +223,7 @@ impl Lookup {
         segment: &Segment,
         exact: bool,
     ) -> Option<Resolution> {
-        let mut result = Resolution::unresolved(MISSING);
-        unsafe { ffi_output::written(&raw const result, 1) };
-        unsafe {
-            (self.accessor)(context, entity, segment, exact, &raw mut result)
-        }
-        .then_some(result)
+        self.outcomes(context).accessor(entity, segment, exact)
     }
 
     fn try_inherited(
@@ -267,18 +236,19 @@ impl Lookup {
     ) -> Option<Resolution> {
         let mut result = Resolution::unresolved(MISSING);
         unsafe { ffi_output::written(&raw const result, 1) };
-        let query_ptr = borrowed(query);
+        if let Some(result) = self.outcomes(context).stub(entity, query, usage) {
+            return Some(result);
+        }
         let usage = borrowed(usage);
         let resolved = unsafe {
-            (self.stub)(context, entity, query_ptr, usage, &raw mut result)
-                || (self.inherited)(
-                    context,
-                    entity,
-                    segment,
-                    usage,
-                    query.kind,
-                    &raw mut result,
-                )
+            (self.inherited)(
+                context,
+                entity,
+                segment,
+                usage,
+                query.kind,
+                &raw mut result,
+            )
         };
         resolved.then_some(result)
     }
@@ -320,14 +290,12 @@ impl Lookup {
         let mut constructor = *usage;
         constructor.position.member_segment = NONE;
         if name == c"#ctor" {
-            return unsafe {
-                (self.constructor)(context, entity, borrowed(&constructor))
-            };
+            return self.outcomes(context).constructor(entity, &constructor);
         }
         if name == c"#cctor" {
-            return unsafe {
-                (self.static_constructor)(context, entity, usage.exact)
-            };
+            return self
+                .outcomes(context)
+                .static_constructor(entity, usage.exact);
         }
 
         let mut found = Found::default();
@@ -352,13 +320,9 @@ impl Lookup {
             }
             constructor.position.type_segment = usage.position.member_segment;
             constructor.exact = exact;
-            return unsafe {
-                (self.constructor)(
-                    context,
-                    found.first.id,
-                    borrowed(&constructor),
-                )
-            };
+            return self
+                .outcomes(context)
+                .constructor(found.first.id, &constructor);
         }
         if found.count == 1 {
             if let Some(result) =
@@ -383,9 +347,7 @@ impl Lookup {
             if own_name
                 && (usage.has_params || entity_name.arity == 0 || !on_type)
             {
-                return unsafe {
-                    (self.constructor)(context, entity, borrowed(&constructor))
-                };
+                return self.outcomes(context).constructor(entity, &constructor);
             }
             if kind == 0
                 && let Some(result) =
@@ -405,8 +367,12 @@ impl Lookup {
             }
         }
         self.try_inherited(context, entity, segment, &query, usage)
-            .unwrap_or_else(|| unsafe {
-                (self.member_unfound)(context, entity, query.name, query.arity)
+            .unwrap_or_else(|| {
+                self.outcomes(context).member_unfound(
+                    entity,
+                    query.name,
+                    query.arity,
+                )
             })
     }
 
@@ -435,13 +401,9 @@ impl Lookup {
                     },
                     ..*usage
                 };
-                return unsafe {
-                    (self.constructor)(
-                        context,
-                        ty.entity,
-                        borrowed(&constructor),
-                    )
-                };
+                return self
+                    .outcomes(context)
+                    .constructor(ty.entity, &constructor);
             }
             if let Some(result) =
                 self.try_accessor(context, ty.entity, segment, usage.exact)
@@ -466,7 +428,7 @@ impl Lookup {
             }
             local = ty.outer;
         }
-        unsafe { (self.simple_unfound)(context) }
+        self.outcomes(context).simple_unfound()
     }
 
     fn simple(&self, context: &Context, reference: &Reference) -> Resolution {
@@ -515,7 +477,7 @@ impl Lookup {
                 status: LOCAL,
                 ..Resolution::default()
             },
-            b'N' => unsafe { (self.namespace_result)() },
+            b'N' => self.outcomes(context).namespace_result(),
             b'T' if !reference.has_params => unsafe {
                 (self.type_result)(context, entity, exact)
             },
@@ -525,16 +487,15 @@ impl Lookup {
                     type_segment: 0,
                     member_segment: NONE,
                 };
-                unsafe { (self.constructor)(context, entity, borrowed(&usage)) }
+                self.outcomes(context).constructor(entity, &usage)
             }
             b'M' => self
                 .matched_member(context, entity, &query, &usage)
                 .or_else(|| {
                     self.try_inherited(context, entity, segment, &query, &usage)
                 })
-                .unwrap_or_else(|| unsafe {
-                    (self.member_unfound)(
-                        context,
+                .unwrap_or_else(|| {
+                    self.outcomes(context).member_unfound(
                         entity,
                         query.name,
                         query.arity,
@@ -551,18 +512,20 @@ impl Lookup {
                 &reference.segments[..reference.segment_count as usize];
             let path = self.resolve_path(context, segments, true);
             return match path.status {
-                PATH_NAMESPACE => unsafe {
-                    (self.namespace_unfound)(context, path.namespace)
-                },
+                PATH_NAMESPACE => {
+                    self.outcomes(context).namespace_unfound(path.namespace)
+                }
                 PATH_TYPE
                     if unsafe { (self.special)(context, path.entity, name) } =>
                 {
                     Resolution::unresolved(GRAPH_GAP)
                 }
-                PATH_TYPE => unsafe {
-                    (self.member_unfound)(context, path.entity, name, NONE)
-                },
-                _ => unsafe { (self.path_unfound)(context, borrowed(&path)) },
+                PATH_TYPE => self.outcomes(context).member_unfound(
+                    path.entity,
+                    name,
+                    NONE,
+                ),
+                _ => self.outcomes(context).path_unfound(&path),
             };
         }
         let mut local = context.enclosing_type;
@@ -577,7 +540,7 @@ impl Lookup {
             return Resolution::unresolved(MISSING);
         }
         let ty = unsafe { (self.declarations)(context, context.enclosing_type) };
-        unsafe { (self.member_unfound)(context, ty.entity, name, NONE) }
+        self.outcomes(context).member_unfound(ty.entity, name, NONE)
     }
 
     fn qualified(
@@ -608,7 +571,7 @@ impl Lookup {
             return self.member(context, path.entity, last, &usage, kind);
         }
         if path.status != PATH_NAMESPACE {
-            return unsafe { (self.path_unfound)(context, borrowed(&path)) };
+            return self.outcomes(context).path_unfound(&path);
         }
 
         let name = last.name.as_ptr().cast::<c_char>();
@@ -642,14 +605,14 @@ impl Lookup {
             return if params {
                 Resolution::unresolved(MISSING)
             } else {
-                unsafe { (self.namespace_result)() }
+                self.outcomes(context).namespace_result()
             };
         }
         if found.count == 0 {
             return if found.invisible {
                 Resolution::unresolved(TEST_ONLY)
             } else {
-                unsafe { (self.namespace_unfound)(context, path.namespace) }
+                self.outcomes(context).namespace_unfound(path.namespace)
             };
         }
 
@@ -664,7 +627,7 @@ impl Lookup {
             member_segment: NONE,
         };
         usage.exact = usage.exact_type;
-        unsafe { (self.constructor)(context, found.first.id, borrowed(&usage)) }
+        self.outcomes(context).constructor(found.first.id, &usage)
     }
 
     fn doc_id(&self, context: &Context, reference: &Reference) -> Resolution {
@@ -683,7 +646,9 @@ impl Lookup {
             }
             if reference.doc_id == b'N' {
                 return match path.status {
-                    PATH_NAMESPACE => unsafe { (self.namespace_result)() },
+                    PATH_NAMESPACE => {
+                        self.outcomes(&absolute).namespace_result()
+                    }
                     PATH_NAMESPACE_FAILURE => Resolution::unresolved(EXTERNAL),
                     _ => Resolution::unresolved(MISSING),
                 };
@@ -693,7 +658,7 @@ impl Lookup {
                     (self.type_result)(&absolute, path.entity, !path.joined)
                 },
                 PATH_NAMESPACE => Resolution::unresolved(MISSING),
-                _ => unsafe { (self.path_unfound)(&absolute, borrowed(&path)) },
+                _ => self.outcomes(&absolute).path_unfound(&path),
             };
         }
         if reference.segment_count < 2 {

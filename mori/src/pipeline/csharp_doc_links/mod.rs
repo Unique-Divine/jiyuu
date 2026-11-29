@@ -4,11 +4,11 @@ mod dispatch;
 mod entities;
 mod hierarchy;
 mod scope;
+mod units;
 mod usings;
 
 use std::ffi::{CStr, c_char, c_int};
 use std::ptr;
-use std::slice;
 
 const MAX_SEGMENTS: usize = 16;
 const MAX_PARAMS: usize = 24;
@@ -498,29 +498,6 @@ fn parse_cref(raw: &[u8], reference: &mut Reference) -> bool {
     }
     rewrite_keyword(reference, count);
     true
-}
-
-// The C caller owns all input and output storage. Type argument spans borrow
-// the original input through the synchronous lookup.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_cs_doclink_parse_name(
-    input: *const u8,
-    len: usize,
-    segments: *mut Segment,
-    count: *mut c_int,
-    global: *mut bool,
-) -> bool {
-    // SAFETY: C passes a valid name span and a MAX_SEGMENTS output array.
-    let bytes = unsafe { slice::from_raw_parts(input, len) };
-    let stripped = bytes.strip_prefix(b"global::");
-    let parsed = path(stripped.unwrap_or(bytes), |index, segment| unsafe {
-        segments.add(index).write(segment);
-    });
-    unsafe {
-        global.write(stripped.is_some());
-        count.write(parsed.unwrap_or(0) as c_int);
-    }
-    parsed.is_some()
 }
 
 // The C caller supplies a writable Reference and a NUL-terminated cref, or

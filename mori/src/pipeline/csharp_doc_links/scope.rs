@@ -1,9 +1,11 @@
 //! Read the cs1 scope records into the resolver's arena-owned tables.
 
 mod location;
+mod namespaces;
 mod node_binding;
 mod rejected;
 mod signature;
+mod transactions;
 
 use super::NAME_CAPACITY;
 use crate::{ffi_output, native_graph_buffer::Node};
@@ -15,7 +17,7 @@ const MAX_NEST: c_int = 64;
 
 // These layouts match the scope rows in doc_links_cs.c.
 #[repr(C)]
-struct UsingIndex {
+pub(super) struct UsingIndex {
     aliases: *mut c_void,
     alias_count: usize,
     namespaces: *mut c_void,
@@ -27,15 +29,15 @@ struct UsingIndex {
 
 #[repr(C)]
 #[derive(Default)]
-struct Region {
-    parent: c_int,
-    namespace: c_int,
+pub(super) struct Region {
+    pub(super) parent: c_int,
+    pub(super) namespace: c_int,
     start: u32,
     end: u32,
-    using_start: c_int,
-    using_end: c_int,
-    index: UsingIndex,
-    open: bool,
+    pub(super) using_start: c_int,
+    pub(super) using_end: c_int,
+    pub(super) index: UsingIndex,
+    pub(super) open: bool,
 }
 
 impl Default for UsingIndex {
@@ -54,50 +56,50 @@ impl Default for UsingIndex {
 
 #[repr(C)]
 #[derive(Default)]
-struct Using {
+pub(super) struct Using {
     region: c_int,
-    kind: u8,
+    pub(super) kind: u8,
     global: bool,
     alias: *const c_char,
-    target: *const c_char,
-    namespace: c_int,
-    entity: c_int,
-    joined: bool,
+    pub(super) target: *const c_char,
+    pub(super) namespace: c_int,
+    pub(super) entity: c_int,
+    pub(super) joined: bool,
 }
 
 #[repr(C)]
 #[derive(Default)]
-struct Type {
-    region: c_int,
+pub(super) struct Type {
+    pub(super) region: c_int,
     start: u32,
     end: u32,
-    kind: u8,
-    partial: bool,
-    incomplete: bool,
+    pub(super) kind: u8,
+    pub(super) partial: bool,
+    pub(super) incomplete: bool,
     owns_node: bool,
-    outer: c_int,
+    pub(super) outer: c_int,
     depth: c_int,
-    name: *const c_char,
+    pub(super) name: *const c_char,
     bases: *const c_char,
-    arity: c_int,
-    entity: c_int,
+    pub(super) arity: c_int,
+    pub(super) entity: c_int,
     gid: c_int,
-    node: *const Node,
+    pub(super) node: *const Node,
 }
 
 #[repr(C)]
 #[derive(Default)]
-struct Member {
+pub(super) struct Member {
     start: u32,
-    owner: c_int,
+    pub(super) owner: c_int,
     arity: c_int,
-    kind: u8,
-    explicit: bool,
+    pub(super) kind: u8,
+    pub(super) explicit: bool,
     is_static: bool,
-    name: *const c_char,
-    signature: *const c_char,
+    pub(super) name: *const c_char,
+    pub(super) signature: *const c_char,
     params: c_int,
-    node: *const Node,
+    pub(super) node: *const Node,
 }
 
 #[repr(C)]

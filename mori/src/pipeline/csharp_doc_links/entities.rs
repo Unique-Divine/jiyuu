@@ -1,6 +1,8 @@
 //! Order C# entities by scope and link declarations shared across projects.
 
+mod build;
 mod lookup;
+mod members;
 
 use crate::ffi_output;
 use std::cmp::Ordering;
@@ -13,6 +15,7 @@ const AMBIGUOUS: c_int = -2;
 
 // These layouts match cs_entity_t and cs_named_t in the native index.
 #[repr(C)]
+#[derive(Default)]
 struct Entity {
     namespace: c_int,
     parent: c_int,
