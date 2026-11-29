@@ -188,8 +188,8 @@ void cbm_c_lsp_test_memo_fail_after(int successful_allocations);
 void cbm_c_lsp_test_depth_fail(bool enabled);
 uint32_t cbm_c_lsp_test_walks_take(void);
 const char *cbm_c_lsp_test_build_qn(CBMArena *arena, const char *text);
-bool cbm_c_lsp_test_builtin_type(const char *name, bool legacy);
-bool cbm_c_lsp_test_builtin_func(const char *name, bool legacy);
+bool cbm_c_lsp_test_builtin_type(const char *name);
+bool cbm_c_lsp_test_builtin_func(const char *name);
 // Field lookup through c_lsp.c's Rust bridge. field_name NULL
 // resolves the receiver type; field_type non-NULL receives the field's type
 // and the call returns NULL; otherwise the call returns the declaring type.

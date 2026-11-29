@@ -1777,10 +1777,9 @@ TEST(clsp_lambda_body_inference) {
 }
 
 static int check_clsp_builtin_names(const char *const *names, bool expected,
-                                    bool (*check)(const char *, bool)) {
+                                    bool (*check)(const char *)) {
     for (int i = 0; names[i]; i++) {
-        ASSERT_EQ(check(names[i], false), check(names[i], true));
-        ASSERT_EQ(check(names[i], false), expected);
+        ASSERT_EQ(check(names[i]), expected);
     }
     return 0;
 }

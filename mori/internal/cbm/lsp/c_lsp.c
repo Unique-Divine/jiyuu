@@ -625,58 +625,13 @@ static const char *c_resolve_ns_alias(CLSPContext *ctx, const char *name) {
 extern bool cbm_rust_c_is_builtin_type(const char *name);
 extern bool cbm_rust_c_is_builtin_func(const char *name);
 
-static bool is_c_builtin_type(const char *name) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+bool cbm_c_lsp_test_builtin_type(const char *name) {
     return cbm_rust_c_is_builtin_type(name);
 }
 
-static bool is_c_builtin_func(const char *name) {
+bool cbm_c_lsp_test_builtin_func(const char *name) {
     return cbm_rust_c_is_builtin_func(name);
-}
-
-#ifdef CBM_ENABLE_TEST_SEAMS
-static bool is_c_builtin_type_c(const char *name) {
-    static const char *builtins[] = {
-        "int",     "char",     "short",    "long",      "float",    "double",    "void",
-        "bool",    "size_t",   "ssize_t",  "ptrdiff_t", "intptr_t", "uintptr_t", "int8_t",
-        "int16_t", "int32_t",  "int64_t",  "uint8_t",   "uint16_t", "uint32_t",  "uint64_t",
-        "wchar_t", "char16_t", "char32_t", "char8_t",   "unsigned", "signed",    NULL};
-    for (const char **b = builtins; *b; b++) {
-        if (strcmp(name, *b) == 0)
-            return true;
-    }
-    return false;
-}
-
-static bool is_c_builtin_func_c(const char *name) {
-    // C stdlib functions are registered in the registry, not hardcoded here.
-    // But we skip certain compiler builtins that should not generate CALLS edges.
-    static const char *skip[] = {"__builtin_expect",
-                                 "__builtin_unreachable",
-                                 "__builtin_offsetof",
-                                 "__builtin_va_start",
-                                 "__builtin_va_end",
-                                 "__builtin_va_arg",
-                                 "sizeof",
-                                 "alignof",
-                                 "_Alignof",
-                                 "typeof",
-                                 "decltype",
-                                 "static_assert",
-                                 "_Static_assert",
-                                 NULL};
-    for (const char **b = skip; *b; b++) {
-        if (strcmp(name, *b) == 0)
-            return true;
-    }
-    return false;
-}
-
-bool cbm_c_lsp_test_builtin_type(const char *name, bool legacy) {
-    return legacy ? is_c_builtin_type_c(name) : is_c_builtin_type(name);
-}
-
-bool cbm_c_lsp_test_builtin_func(const char *name, bool legacy) {
-    return legacy ? is_c_builtin_func_c(name) : is_c_builtin_func(name);
 }
 #endif
 
@@ -975,7 +930,7 @@ static const CBMType *c_resolve_name_to_type(CLSPContext *ctx, const char *name)
         return cbm_type_unknown();
 
     // Builtin types
-    if (is_c_builtin_type(name))
+    if (cbm_rust_c_is_builtin_type(name))
         return cbm_type_builtin(ctx->arena, name);
 
     // Scope lookup: typedef/using aliases are bound here.
@@ -4961,7 +4916,7 @@ static void c_resolve_calls_in_node_inner(CLSPContext *ctx, TSNode node) {
             // Direct identifier call: func()
             if (strcmp(fk, "identifier") == 0) {
                 char *name = c_node_text(ctx, func_node);
-                if (name && !is_c_builtin_func(name)) {
+                if (name && !cbm_rust_c_is_builtin_func(name)) {
                     // Check function pointer target map FIRST (before scope type check)
                     // because C function pointer declarators like int (*fp)(int)
                     // parse as pointer(int) in scope, not as FUNC type.
@@ -6510,7 +6465,7 @@ static const CBMType *c_parse_return_type_text(CBMArena *a, const char *text,
     }
 
     // Builtins
-    if (is_c_builtin_type(text))
+    if (cbm_rust_c_is_builtin_type(text))
         return cbm_type_builtin(a, text);
 
     // Template type parameters: only T, U, V, K, W (common conventions) or T1-T9.
