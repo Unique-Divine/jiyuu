@@ -9379,13 +9379,7 @@ TEST(phplsp_local_run) {
     PASS();
 }
 
-extern void cbm_run_php_lsp_cross_with_bindings_c(
-    CBMArena *arena, const char *source, int source_len, const char *module_qn,
-    CBMLSPDef *defs, int def_count, const char **import_names, const char **import_qns,
-    int import_count, TSTree *cached_tree, CBMResolvedCallArray *out,
-    const CBMPHPImportBindings *bindings);
-
-TEST(phplsp_cross_run_parity) {
+TEST(phplsp_cross_run) {
     static const char source[] =
         "<p>Prefix</p>\n<?php class Client { public function run(Thing $item) { $item->send(); } }";
     CBMLSPDef defs[] = {
@@ -9421,29 +9415,21 @@ TEST(phplsp_cross_run_parity) {
         const char *qns[] = {mode == 1 ? "wrong.Thing" : "lib.Thing"};
         TSTree *tree = mode == 1 ? cached : NULL;
         const CBMPHPImportBindings *evidence = mode == 1 ? &bindings : NULL;
-        CBMResolvedCallArray c = {0}, rust = {0};
-        cbm_run_php_lsp_cross_with_bindings_c(&arena, input, input_len, "test.main", defs, 3,
-                                              names, qns, 1, tree, &c, evidence);
+        CBMResolvedCallArray out = {0};
         cbm_run_php_lsp_cross_with_bindings(&arena, input, input_len, "test.main", defs, 3,
-                                            names, qns, 1, tree, &rust, evidence);
-        if (c.count != rust.count || c.count != (mode == 2 ? 0 : 1)) {
-            printf("\n  PHP cross run %d: C %d calls, Rust %d\n", mode, c.count, rust.count);
+                                            names, qns, 1, tree, &out, evidence);
+        if (out.count != (mode == 2 ? 0 : 1)) {
+            printf("\n  PHP cross run %d returned %d call rows\n", mode, out.count);
             mismatches++;
-        }
-        for (int i = 0; i < c.count && i < rust.count; i++) {
-            const CBMResolvedCall *a = &c.items[i];
-            const CBMResolvedCall *b = &rust.items[i];
-            if (!phplookup_same(a->caller_qn, b->caller_qn) ||
-                !phplookup_same(a->callee_qn, "lib.Thing.send") ||
-                !phplookup_same(a->callee_qn, b->callee_qn) ||
-                !phplookup_same(a->strategy, b->strategy) || !phplookup_same(a->reason, b->reason) ||
-                a->confidence != b->confidence || a->kind != b->kind ||
-                a->site_start_byte != start || a->site_end_byte != end ||
-                b->site_start_byte != start || b->site_end_byte != end ||
-                a->source_origin != b->source_origin || !phplookup_same(a->callee_sig, b->callee_sig)) {
-                printf("\n  PHP cross run %d row %d: C %s at %u-%u, Rust %s at %u-%u\n",
-                       mode, i, a->callee_qn, a->site_start_byte, a->site_end_byte,
-                       b->callee_qn, b->site_start_byte, b->site_end_byte);
+        } else if (out.count == 1) {
+            const CBMResolvedCall *row = &out.items[0];
+            if (!phplookup_same(row->caller_qn, "test.main.Client.run") ||
+                !phplookup_same(row->callee_qn, "lib.Thing.send") ||
+                !phplookup_same(row->strategy, "php_method_typed") ||
+                row->confidence != 0.95f || row->reason || row->kind != CBM_RESOLVED_INVOCATION ||
+                row->site_start_byte != start || row->site_end_byte != end ||
+                row->source_origin || row->callee_sig) {
+                printf("\n  PHP cross run %d has unexpected call metadata\n", mode);
                 mismatches++;
             }
         }
@@ -9451,12 +9437,12 @@ TEST(phplsp_cross_run_parity) {
     ts_tree_delete(cached);
     cbm_arena_destroy(&arena);
     ASSERT_EQ(0, mismatches);
-    printf("\n  Compared three PHP cross-file runs with fallback imports, cached typed imports, and empty input.\n");
+    printf("\n  Checked three PHP cross-file runs with fallback imports, cached typed imports, and empty input.\n");
     PASS();
 }
 
 SUITE(php_lsp) {
-    RUN_TEST(phplsp_cross_run_parity);
+    RUN_TEST(phplsp_cross_run);
     RUN_TEST(phplsp_local_run);
     RUN_TEST(phplsp_cross_registration);
     RUN_TEST(phplsp_local_registration);
