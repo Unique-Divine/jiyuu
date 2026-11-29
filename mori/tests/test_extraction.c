@@ -8344,6 +8344,37 @@ static const CBMDefinition *nextjs_only_def(CBMFileResult *r, const char *name) 
     return found;
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
+static int check_nextjs_parity(const CBMFileResult *rust, const CBMFileResult *c) {
+    ASSERT_NOT_NULL(c);
+    ASSERT_EQ(rust->has_error, c->has_error);
+    ASSERT_EQ(rust->defs.count, c->defs.count);
+    for (int i = 0; i < rust->defs.count; i++) {
+        const CBMDefinition *actual = &rust->defs.items[i];
+        const CBMDefinition *expected = &c->defs.items[i];
+        ASSERT_STR_EQ(actual->qualified_name, expected->qualified_name);
+        ASSERT_EQ(actual->start_line, expected->start_line);
+        ASSERT_EQ(actual->end_line, expected->end_line);
+        ASSERT_STR_EQ(actual->route_path, expected->route_path);
+        ASSERT_STR_EQ(actual->route_method, expected->route_method);
+    }
+    return 0;
+}
+
+static int compare_nextjs_extract(const CBMFileResult *rust, const char *source,
+                                  CBMLanguage lang, const char *file) {
+    cbm_test_nextjs_use_c(true);
+    CBMFileResult *c = extract(source, lang, "t", file);
+    cbm_test_nextjs_use_c(false);
+    int status = check_nextjs_parity(rust, c);
+    cbm_free_result(c);
+    if (status != 0) {
+        printf("    Next.js parity mismatch in %s\n", file);
+    }
+    return status;
+}
+#endif
+
 /* #759: a Next.js App Router route file's exported HTTP verb handlers are the
  * Functions extraction already makes for them, now carrying the route path of
  * the file's directories -- `[id]` as `:id`, `[...slug]` as `*slug`, a
@@ -8405,6 +8436,9 @@ TEST(extract_nextjs_route_metadata_contract_issue759) {
         CBMFileResult *r = extract(cases[c].src, lang, "t", cases[c].file);
         ASSERT_NOT_NULL(r);
         ASSERT_FALSE(r->has_error);
+#ifdef CBM_ENABLE_TEST_SEAMS
+        ASSERT_EQ(compare_nextjs_extract(r, cases[c].src, lang, cases[c].file), 0);
+#endif
         int routed = 0;
         for (int i = 0; i < r->defs.count; i++) {
             routed += r->defs.items[i].route_path != NULL;
@@ -8499,6 +8533,9 @@ TEST(extract_nextjs_rejects_nonroutes_issue759) {
         CBMFileResult *r = extract(source, CBM_LANG_TYPESCRIPT, "t", file);
         ASSERT_NOT_NULL(r);
         ASSERT_FALSE(r->has_error);
+#ifdef CBM_ENABLE_TEST_SEAMS
+        ASSERT_EQ(compare_nextjs_extract(r, source, CBM_LANG_TYPESCRIPT, file), 0);
+#endif
         if (by_file) {
             ASSERT_NOT_NULL(nextjs_only_def(r, "GET"));
         }
