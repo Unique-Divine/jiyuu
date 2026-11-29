@@ -1857,6 +1857,74 @@ TEST(clsp_qualified_name_unavailable_arena) {
     PASS();
 }
 
+TEST(clsp_dedup_hashes) {
+    const struct {
+        const char *caller;
+        const char *type;
+        const char *member;
+        uint64_t hash;
+    } cases[] = {
+        {NULL, "", "", UINT64_C(0x44bd24d473ccebb4)},
+        {NULL, "project.Ops", "open", UINT64_C(0xecfd964f309de6f3)},
+        {"", "", "", UINT64_C(0x6b3d2f4f170b614a)},
+        {"f\xff", "Ty", "field", UINT64_C(0xf94e83388ed0b34e)},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        uint64_t hash = cbm_c_lsp_test_dedup_hash(cases[i].caller, cases[i].type, cases[i].member);
+        ASSERT(hash == cases[i].hash);
+    }
+    PASS();
+}
+
+TEST(clsp_dedup_collision_and_growth) {
+    CBMCLSPTestSet set = {0};
+    ASSERT_FALSE(cbm_c_lsp_test_dedup_contains(&set, 1023));
+    for (uint64_t i = 0; i < 716; i++)
+        ASSERT_TRUE(cbm_c_lsp_test_dedup_insert(&set, 1023 + i * 1024, false));
+    ASSERT_EQ(set.capacity, 1024);
+    ASSERT_EQ(set.count, 716);
+    ASSERT_FALSE(cbm_c_lsp_test_dedup_contains(&set, 1023 + UINT64_C(716) * 1024));
+
+    // A duplicate can trigger growth before lookup without adding a row.
+    ASSERT_FALSE(cbm_c_lsp_test_dedup_insert(&set, 1023, false));
+    ASSERT_EQ(set.capacity, 2048);
+    ASSERT_EQ(set.count, 716);
+    for (uint64_t i = 0; i < 716; i++)
+        ASSERT_TRUE(cbm_c_lsp_test_dedup_contains(&set, 1023 + i * 1024));
+    ASSERT_FALSE(cbm_c_lsp_test_dedup_contains(&set, 1023 + UINT64_C(716) * 1024));
+    cbm_c_lsp_test_dedup_free(&set);
+    ASSERT_NULL(set.slots);
+    ASSERT_EQ(set.capacity, 0);
+    ASSERT_EQ(set.count, 0);
+    PASS();
+}
+
+TEST(clsp_dedup_failed_allocation) {
+    CBMCLSPTestSet set = {0};
+    ASSERT_TRUE(cbm_c_lsp_test_dedup_insert(&set, 1, true));
+    ASSERT_NULL(set.slots);
+    ASSERT_EQ(set.capacity, 0);
+    ASSERT_EQ(set.count, 0);
+    ASSERT_FALSE(cbm_c_lsp_test_dedup_contains(&set, 1));
+    for (uint64_t hash = 1; hash <= 716; hash++)
+        ASSERT_TRUE(cbm_c_lsp_test_dedup_insert(&set, hash, false));
+
+    uint64_t *original = set.slots;
+    ASSERT_TRUE(cbm_c_lsp_test_dedup_insert(&set, 717, true));
+    ASSERT_FALSE(cbm_c_lsp_test_dedup_insert(&set, 1, true));
+    ASSERT(set.slots == original);
+    ASSERT_EQ(set.capacity, 1024);
+    ASSERT_EQ(set.count, 717);
+    for (uint64_t hash = 1; hash <= 717; hash++)
+        ASSERT_TRUE(cbm_c_lsp_test_dedup_contains(&set, hash));
+
+    ASSERT_TRUE(cbm_c_lsp_test_dedup_insert(&set, 718, false));
+    ASSERT_EQ(set.capacity, 2048);
+    ASSERT_EQ(set.count, 718);
+    cbm_c_lsp_test_dedup_free(&set);
+    PASS();
+}
+
 static int check_clsp_return_type(CBMArena *arena, const char *text, const char *module,
                                   const CBMType *expected) {
     ASSERT(cbm_type_equal(cbm_c_lsp_test_parse_return_type_text(arena, text, module), expected));
@@ -17256,6 +17324,90 @@ TEST(clsp_issue1527_memo_allocation_failure_is_reported) {
 
 extern const TSLanguage *tree_sitter_cpp(void);
 
+typedef struct {
+    const char *name;
+    bool has_cast;
+} CDynamicNameCase;
+
+static int check_clsp_dynamic_names(const char *source, const CDynamicNameCase *cases,
+                                    uint32_t count) {
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_cpp()));
+    TSTree *tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)strlen(source));
+    ASSERT_NOT_NULL(tree);
+    TSNode function = ts_node_named_child(ts_tree_root_node(tree), 0);
+    TSNode body = ts_node_child_by_field_name(function, "body", 4);
+    ASSERT(!ts_node_is_null(body));
+    ASSERT_EQ(ts_node_named_child_count(body), count);
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    for (uint32_t i = 0; i < count; i++) {
+        TSNode statement = ts_node_named_child(body, i);
+        ASSERT_STR_EQ(ts_node_type(statement), "expression_statement");
+        TSNode expression = ts_node_named_child(statement, 0);
+        ASSERT(!ts_node_is_null(expression));
+        bool has_cast = !cases[i].has_cast;
+        const char *name = cbm_c_lsp_test_dll_resolve_name(
+            &arena, source, expression, &has_cast);
+        ASSERT_EQ(has_cast, cases[i].has_cast);
+        if (cases[i].name) {
+            ASSERT_NOT_NULL(name);
+            ASSERT_STR_EQ(name, cases[i].name);
+        } else {
+            ASSERT_NULL(name);
+        }
+    }
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+    ts_parser_delete(parser);
+    return 0;
+}
+
+TEST(clsp_dynamic_resolver_name_literals) {
+    const char *source = "void f() {"
+                         "resolve(0, \"bad name\", \"bad/path\", \"bad\\\\path\", \"bad.dot\","
+                         "        \"\", \"First\", \"Second\");"
+                         "resolve(R\"tag(Ghost)tag\", \"Plain\");"
+                         "resolve(0, \"only.invalid\");"
+                         "resolve();"
+                         "(resolve(\"Parenthesized\"));"
+                         "symbol;"
+                         "}";
+    const CDynamicNameCase cases[] = {
+        {"First", false}, {"Plain", false}, {NULL, false},
+        {NULL, false},    {NULL, false},   {NULL, false},
+    };
+    return check_clsp_dynamic_names(source, cases, sizeof(cases) / sizeof(cases[0]));
+}
+
+TEST(clsp_dynamic_resolver_name_casts) {
+    const char *source = "void f() {"
+                         "(int)resolve(0, \"CStyle\");"
+                         "static_cast<int>(resolve(\"Named\"));"
+                         "static_cast<int>();"
+                         "(int)symbol;"
+                         "(int)(int)(int)(int)(int)(int)(int)(int)resolve(\"Eighth\");"
+                         "(int)(int)(int)(int)(int)(int)(int)(int)(int)resolve(\"Ninth\");"
+                         "}";
+    const CDynamicNameCase cases[] = {
+        {"CStyle", true}, {"Named", true},   {NULL, true},
+        {NULL, true},     {"Eighth", true}, {NULL, true},
+    };
+    return check_clsp_dynamic_names(source, cases, sizeof(cases) / sizeof(cases[0]));
+}
+
+TEST(clsp_dynamic_resolver_name_null_expression) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    bool has_cast = true;
+    ASSERT_NULL(cbm_c_lsp_test_dll_resolve_name(
+        &arena, NULL, (TSNode){0}, &has_cast));
+    ASSERT_TRUE(has_cast);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
 TEST(clsp_issue1527_memo_and_depth_failures_are_sticky) {
     const char *src = "void f() { x; }";
     TSParser *parser = ts_parser_new();
@@ -17600,6 +17752,9 @@ SUITE(c_lsp) {
     RUN_TEST(clsp_eval_memo_failed_initial_allocation);
     RUN_TEST(clsp_eval_memo_failed_growth_keeps_entries);
     RUN_TEST(clsp_issue1527_memo_and_depth_failures_are_sticky);
+    RUN_TEST(clsp_dynamic_resolver_name_literals);
+    RUN_TEST(clsp_dynamic_resolver_name_casts);
+    RUN_TEST(clsp_dynamic_resolver_name_null_expression);
     RUN_TEST(clsp_issue1527_preprocessed_memo_failure_is_reported);
     RUN_TEST(clsp_issue1527_preprocessed_depth_failure_is_reported);
     RUN_TEST(registry_issue1527_index_preserves_registration_order);
@@ -17725,6 +17880,9 @@ SUITE(c_lsp) {
     RUN_TEST(clsp_qualified_name_separators);
     RUN_TEST(clsp_qualified_name_inline_abi_names);
     RUN_TEST(clsp_qualified_name_unavailable_arena);
+    RUN_TEST(clsp_dedup_hashes);
+    RUN_TEST(clsp_dedup_collision_and_growth);
+    RUN_TEST(clsp_dedup_failed_allocation);
     RUN_TEST(clsp_return_type_text_scalars_and_wrappers);
     RUN_TEST(clsp_return_type_text_templates);
     RUN_TEST(clsp_return_type_text_function_pointers);
