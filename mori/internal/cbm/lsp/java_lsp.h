@@ -117,6 +117,10 @@ void java_lsp_init(JavaLSPContext *ctx, CBMArena *arena, const char *source, int
 
 void java_lsp_add_import(JavaLSPContext *ctx, const char *local_name, const char *target_qn,
                          int kind);
+#ifdef CBM_ENABLE_TEST_SEAMS
+void java_lsp_add_import_c(JavaLSPContext *ctx, const char *local_name, const char *target_qn,
+                           int kind);
+#endif
 
 /* ── Walking / resolution ─────────────────────────────────────────── */
 

@@ -181,8 +181,36 @@ void java_lsp_init(JavaLSPContext *ctx, CBMArena *arena, const char *source, int
     ctx->debug = (dbg && dbg[0]);
 }
 
+typedef struct {
+    CBMArena *arena;
+    const char ***names;
+    const char ***targets;
+    int **kinds;
+    int *count;
+    int *capacity;
+} JavaImportTable;
+
+extern void cbm_java_append_import(const JavaImportTable *table, const char *name,
+                                   const char *target, int kind);
+
 void java_lsp_add_import(JavaLSPContext *ctx, const char *local_name, const char *target_qn,
                          int kind) {
+    if (!ctx || !local_name || !target_qn)
+        return;
+    const JavaImportTable table = {
+        .arena = ctx->arena,
+        .names = &ctx->import_local_names,
+        .targets = &ctx->import_target_qns,
+        .kinds = &ctx->import_kinds,
+        .count = &ctx->import_count,
+        .capacity = &ctx->import_cap,
+    };
+    cbm_java_append_import(&table, local_name, target_qn, kind);
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+void java_lsp_add_import_c(JavaLSPContext *ctx, const char *local_name, const char *target_qn,
+                           int kind) {
     if (!ctx || !local_name || !target_qn)
         return;
     if (ctx->import_count >= ctx->import_cap) {
@@ -210,6 +238,7 @@ void java_lsp_add_import(JavaLSPContext *ctx, const char *local_name, const char
     ctx->import_kinds[ctx->import_count] = kind;
     ctx->import_count++;
 }
+#endif
 
 /* The imports with this local name, in table order (lsp_name_rows.h): a scan per
  * use made a file of thousands of imports quadratic. */
