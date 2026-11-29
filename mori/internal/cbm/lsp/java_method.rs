@@ -1,6 +1,6 @@
 //! Evaluate Java method-call types through the native registry.
 
-use std::ffi::{CStr, c_char, c_int, c_void};
+use std::ffi::{CStr, c_char, c_int};
 
 use crate::go_eval::native::{Type, TypeView, cbm_type_unknown, view_type};
 use crate::java_access::{
