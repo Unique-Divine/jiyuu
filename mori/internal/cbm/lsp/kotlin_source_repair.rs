@@ -188,6 +188,7 @@ fn collect_receiver_cuts(source: &[u8]) -> Vec<Range<usize>> {
 fn collect_delegation_insertions(
     source: &[u8],
     insertions: &mut Vec<Insertion>,
+    class_or_object_after: impl Fn(usize) -> bool,
 ) {
     let mut pos = 0;
     let allowed_space = |byte| matches!(byte, b' ' | b'\t' | b'\n');
@@ -220,8 +221,7 @@ fn collect_delegation_insertions(
                         .map(|line| left + line)
                         .or_else(|| (pos > 200).then_some(left));
                     if let Some(back) = back
-                        && (contains(&source[back..], b"class ")
-                            || contains(&source[back..], b"object "))
+                        && class_or_object_after(back)
                     {
                         if insertions.len() < MAX_EDITS {
                             insertions.push((end, b"()"));
@@ -243,18 +243,18 @@ fn collect_delegation_insertions(
 #[unsafe(no_mangle)]
 unsafe extern "C" fn cbm_kotlin_repair_source(
     arena: *mut Arena,
-    source: *const c_char,
+    source_ptr: *const c_char,
     len: c_int,
     out_len: *mut c_int,
 ) -> *mut c_char {
-    if source.is_null() || len <= 0 {
+    if source_ptr.is_null() || len <= 0 {
         return ptr::null_mut();
     }
     // SAFETY: The caller supplies both the C string and its readable byte range.
     let (text, source) = unsafe {
         (
-            CStr::from_ptr(source).to_bytes(),
-            slice::from_raw_parts(source.cast::<u8>(), len as usize),
+            CStr::from_ptr(source_ptr).to_bytes(),
+            slice::from_raw_parts(source_ptr.cast::<u8>(), len as usize),
         )
     };
     if ![b"interface".as_slice(), b".() ->", b".()->"]
@@ -266,7 +266,12 @@ unsafe extern "C" fn cbm_kotlin_repair_source(
     let mut insertions = Vec::new();
     collect_unit_insertions(source, &mut insertions);
     let cuts = collect_receiver_cuts(source);
-    collect_delegation_insertions(source, &mut insertions);
+    collect_delegation_insertions(source, &mut insertions, |back| {
+        // SAFETY: The caller's source buffer ends in a NUL. The C class
+        // and object checks read from this offset to the next NUL.
+        let tail = unsafe { CStr::from_ptr(source_ptr.add(back)).to_bytes() };
+        contains(tail, b"class ") || contains(tail, b"object ")
+    });
     if insertions.is_empty() && cuts.is_empty() {
         return ptr::null_mut();
     }
