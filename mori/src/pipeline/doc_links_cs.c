@@ -1507,9 +1507,11 @@ static cs_res_t res_ambiguous(cs_why_t why) {
     return (cs_res_t){.st = CS_UNRES, .reason = CBM_DOCLINK_REASON_AMBIGUOUS, .why = why};
 }
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 static bool res_is(const cs_res_t *r, int reason) {
     return r->st == CS_UNRES && r->reason == reason;
 }
+#endif
 
 /* An entity and the shared trees' declaration that belongs to it: what a
  * reference sees of one type is in at most these two. */
@@ -3015,11 +3017,13 @@ static const cs_dispatch_t lookup_api = {
     .known_type_name = dispatch_known_type,
 };
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 static cs_tp_t resolve_path(const cs_ctx_t *c, const cs_seg_t *segs, int n, bool qualifier) {
     cs_tp_t out;
     mori_cs_doclink_resolve_path(&lookup_api, c, segs, n, qualifier, &out);
     return out;
 }
+#endif
 
 static cs_res_t resolve_ref(const cs_ctx_t *c, const cs_ref_t *r) {
     cs_res_t out;
@@ -3073,6 +3077,13 @@ static bool source_location(const cs_file_t *f, uint32_t line, bool file_doc,
 
 /* ── Usings and base lists ───────────────────────────────────────── */
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+static atomic_bool cs_test_use_c_using_resolution;
+
+void cbm_doclink_cs_test_use_c_using_resolution(bool on) {
+    atomic_store(&cs_test_use_c_using_resolution, on);
+}
+
 /* What a using directive names: a namespace into u->ns, a type into u->ent
  * (CS_AMBIGUOUS for several). Both stay CS_NONE for what the repository does
  * not have. `c` is the scope the directive is resolved in. */
@@ -3115,7 +3126,7 @@ static bool using_opens(const cs_index_t *ix, const cs_using_t *u) {
  * resolved from the global namespace: nothing else is in scope there (the
  * directives beside it are not). A directive inside a namespace declaration
  * is resolved in that namespace, without that declaration's own directives. */
-static bool resolve_usings(cs_index_t *ix) {
+static bool resolve_usings_c(cs_index_t *ix) {
     for (int ui = 0; ui < ix->nunits; ui++) {
         cs_unit_t *unit = &ix->units[ui];
         cs_ctx_t c = {.ix = ix,
@@ -3173,7 +3184,7 @@ static bool resolve_usings(cs_index_t *ix) {
 
 /* The entity a written base type names in the scope of its declaration, or
  * CS_NONE. */
-static int base_entity(const cs_ctx_t *c, const char *s, size_t n) {
+static int base_entity_c(const cs_ctx_t *c, const char *s, size_t n) {
     cs_seg_t segs[CS_MAX_SEGS];
     int nsegs = 0;
     cs_ctx_t at = *c;
@@ -3184,6 +3195,109 @@ static int base_entity(const cs_ctx_t *c, const char *s, size_t n) {
     at.glob = glob;
     cs_tp_t tp = resolve_path(&at, segs, nsegs, false);
     return tp.st == CS_TP_TYPE ? tp.ent : CS_NONE;
+}
+#endif
+
+typedef struct {
+    int group;
+    cs_using_t *usings;
+    int count;
+    bool *open;
+    cs_using_index_t *index;
+} cs_using_unit_scope_t;
+
+typedef struct {
+    cs_region_t *regions;
+    int count;
+    cs_using_t *usings;
+} cs_using_file_scope_t;
+
+typedef struct {
+    cs_index_t *ix;
+    cs_memo_t memo;
+} cs_using_work_t;
+
+typedef struct {
+    cs_using_unit_scope_t (*unit)(cs_index_t *, int);
+    cs_using_file_scope_t (*file)(cs_index_t *, int);
+    void (*context)(cs_using_work_t *, int, int, cs_ctx_t *);
+    bool (*open_namespace)(const cs_index_t *, int);
+    bool (*index_scope)(cs_index_t *, const cs_using_t *, int, cs_using_index_t *);
+    void (*memo_start)(cs_using_work_t *);
+    void (*memo_finish)(cs_using_work_t *);
+} cs_using_resolution_api_t;
+
+typedef struct {
+    cs_index_t *ix;
+    cs_using_work_t *work;
+    int files;
+    int units;
+} cs_using_resolution_in_t;
+
+static cs_using_unit_scope_t using_unit_scope(cs_index_t *ix, int id) {
+    cs_unit_t *u = &ix->units[id];
+    return (cs_using_unit_scope_t){u->group, u->usings, u->nusings, &u->open, &u->using_index};
+}
+
+static cs_using_file_scope_t using_file_scope(cs_index_t *ix, int id) {
+    cs_file_t *f = &ix->files[id];
+    return (cs_using_file_scope_t){f->regions, f->nregions, f->usings};
+}
+
+static void using_lookup_context(cs_using_work_t *work, int file, int region, cs_ctx_t *c) {
+    ctx_at(c, work->ix, file, region, CS_NONE);
+    c->prod = false;
+    c->glob = region == 0;
+    c->skip_region = region;
+    c->memo = &work->memo;
+}
+
+static bool using_namespace_open(const cs_index_t *ix, int ns) {
+    return !ix->nss[ns].declared || ix->nss[ns].standard;
+}
+
+static void using_memo_start(cs_using_work_t *work) {
+    memo_init(&work->memo);
+}
+
+static void using_memo_finish(cs_using_work_t *work) {
+    memo_destroy(&work->memo);
+}
+
+static const cs_using_resolution_api_t using_resolution_api = {
+    .unit = using_unit_scope,
+    .file = using_file_scope,
+    .context = using_lookup_context,
+    .open_namespace = using_namespace_open,
+    .index_scope = build_using_index,
+    .memo_start = using_memo_start,
+    .memo_finish = using_memo_finish,
+};
+
+extern bool mori_cs_doclink_resolve_usings(const cs_using_resolution_api_t *api,
+                                            const cs_dispatch_t *lookup,
+                                            const cs_using_resolution_in_t *input);
+extern int mori_cs_doclink_resolve_base(const cs_dispatch_t *lookup, const cs_ctx_t *c,
+                                        const char *name, size_t length);
+
+static bool resolve_usings(cs_index_t *ix) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&cs_test_use_c_using_resolution)) {
+        return resolve_usings_c(ix);
+    }
+#endif
+    cs_using_work_t work = {.ix = ix};
+    const cs_using_resolution_in_t input = {ix, &work, ix->nfiles, ix->nunits};
+    return mori_cs_doclink_resolve_usings(&using_resolution_api, &lookup_api, &input);
+}
+
+static int base_entity(const cs_ctx_t *c, const char *name, size_t length) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&cs_test_use_c_using_resolution)) {
+        return base_entity_c(c, name, length);
+    }
+#endif
+    return mori_cs_doclink_resolve_base(&lookup_api, c, name, length);
 }
 
 typedef struct {

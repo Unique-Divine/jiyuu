@@ -4,6 +4,7 @@ pub(super) mod declarations;
 mod lexical;
 pub(super) mod member_candidates;
 mod path;
+mod resolve_usings;
 
 use super::{Reference, Segment};
 use crate::{ffi_output, native_graph_buffer::Node};

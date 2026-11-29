@@ -29,14 +29,14 @@ pub(super) struct UsingIndex {
 #[repr(C)]
 #[derive(Default)]
 pub(super) struct Region {
-    parent: c_int,
+    pub(super) parent: c_int,
     pub(super) namespace: c_int,
     start: u32,
     end: u32,
-    using_start: c_int,
-    using_end: c_int,
-    index: UsingIndex,
-    open: bool,
+    pub(super) using_start: c_int,
+    pub(super) using_end: c_int,
+    pub(super) index: UsingIndex,
+    pub(super) open: bool,
 }
 
 impl Default for UsingIndex {
@@ -55,15 +55,15 @@ impl Default for UsingIndex {
 
 #[repr(C)]
 #[derive(Default)]
-struct Using {
+pub(super) struct Using {
     region: c_int,
-    kind: u8,
+    pub(super) kind: u8,
     global: bool,
     alias: *const c_char,
-    target: *const c_char,
-    namespace: c_int,
-    entity: c_int,
-    joined: bool,
+    pub(super) target: *const c_char,
+    pub(super) namespace: c_int,
+    pub(super) entity: c_int,
+    pub(super) joined: bool,
 }
 
 #[repr(C)]
