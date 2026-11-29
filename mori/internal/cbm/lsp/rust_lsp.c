@@ -214,31 +214,38 @@ static const RustPathLookups RUST_PATH_LOOKUPS = {
     .registered_type = rust_path_registered_type,
 };
 
-static const char *rust_resolve_path_expr(RustLSPContext *ctx, const char *path) {
-    return ctx ? cbm_rust_path_resolve(ctx->arena, ctx, &RUST_PATH_LOOKUPS, path, ctx->module_qn,
-                                       ctx->self_type_qn, false)
-               : path;
+static const char *rust_type_node_path(RustLSPContext *ctx, const char *path, bool type_path) {
+    return cbm_rust_path_resolve(ctx ? ctx->arena : NULL, ctx, &RUST_PATH_LOOKUPS, path,
+                                 ctx ? ctx->module_qn : NULL, ctx ? ctx->self_type_qn : NULL,
+                                 type_path);
 }
 
-/* ════════════════════════════════════════════════════════════════════
- * 4. Type-AST → CBMType
- * ════════════════════════════════════════════════════════════════════ */
+static const char *rust_resolve_path_expr(RustLSPContext *ctx, const char *path) {
+    return rust_type_node_path(ctx, path, false);
+}
 
-/* Resolve a textual Rust path (with `::`) into a registered type's QN, or
- * NULL if no match. */
 static const char *resolve_path_to_type_qn(RustLSPContext *ctx, const char *path) {
-    if (!ctx || !path || !path[0] || cbm_rust_is_primitive(path)) {
-        return NULL;
-    }
-    return cbm_rust_path_resolve(ctx->arena, ctx, &RUST_PATH_LOOKUPS, path, ctx->module_qn,
-                                 ctx->self_type_qn, true);
+    return rust_type_node_path(ctx, path, true);
 }
 
 #ifdef CBM_ENABLE_TEST_SEAMS
 const char *cbm_rust_path_test_resolve(RustLSPContext *ctx, const char *path, bool type_path) {
-    return type_path ? resolve_path_to_type_qn(ctx, path) : rust_resolve_path_expr(ctx, path);
+    return rust_type_node_path(ctx, path, type_path);
+}
+
+const char *cbm_rust_path_test_resolve_c(RustLSPContext *ctx, const char *path, bool type_path) {
+    if (type_path && (!ctx || !path || !path[0] || cbm_rust_is_primitive(path))) {
+        return NULL;
+    }
+    return ctx ? cbm_rust_path_resolve(ctx->arena, ctx, &RUST_PATH_LOOKUPS, path, ctx->module_qn,
+                                       ctx->self_type_qn, type_path)
+               : path;
 }
 #endif
+
+/* ════════════════════════════════════════════════════════════════════
+ * 4. Type-AST → CBMType
+ * ════════════════════════════════════════════════════════════════════ */
 
 typedef const char *(*RustTypePathLookup)(RustLSPContext *ctx, const char *path, bool type_path);
 
@@ -247,10 +254,6 @@ extern const CBMType *cbm_rust_parse_type_node(RustLSPContext *ctx, CBMArena *ar
                                               const TSNode *node, RustTypePathLookup resolve);
 extern const CBMType *cbm_rust_parse_type_text(CBMArena *arena, const char *text,
                                               const char *module_qn, const char *const *type_params);
-
-static const char *rust_type_node_path(RustLSPContext *ctx, const char *path, bool type_path) {
-    return type_path ? resolve_path_to_type_qn(ctx, path) : rust_resolve_path_expr(ctx, path);
-}
 
 const CBMType *rust_parse_type_node(RustLSPContext *ctx, TSNode node) {
     if (ts_node_is_null(node)) {

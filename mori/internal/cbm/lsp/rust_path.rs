@@ -4,6 +4,8 @@ use std::ffi::{CStr, c_char, c_void};
 use std::ptr::null;
 use std::slice;
 
+use crate::rust_builtins::is_primitive;
+
 type Arena = c_void;
 type Context = c_void;
 
@@ -285,14 +287,21 @@ unsafe extern "C" fn cbm_rust_path_resolve(
     self_type: *const c_char,
     type_path: bool,
 ) -> *const c_char {
+    if context.is_null() {
+        return if type_path { null() } else { path };
+    }
     if path.is_null() {
+        return null();
+    }
+    // SAFETY: The caller lends a live NUL-terminated spelling.
+    let path = unsafe { CStr::from_ptr(path) };
+    if type_path && (path.is_empty() || is_primitive(path.to_bytes())) {
         return null();
     }
     // SAFETY: C lends the context, callback table, and each non-null
     // NUL-terminated spelling for the duration of this call.
-    let (path, module, self_type, lookups) = unsafe {
+    let (module, self_type, lookups) = unsafe {
         (
-            CStr::from_ptr(path),
             (!module.is_null()).then(|| CStr::from_ptr(module).to_bytes()),
             (!self_type.is_null()).then(|| CStr::from_ptr(self_type)),
             &*lookups,
