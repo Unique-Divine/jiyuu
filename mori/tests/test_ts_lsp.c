@@ -6780,6 +6780,61 @@ TEST(tslsp_type_text_budget_warning) {
     PASS();
 }
 
+static int check_work_budget_parse(CBMArena *arena, bool legacy, long expected,
+                                   bool exhausted, bool expected_warning) {
+    long remaining = 0;
+    bool warned = false;
+    const CBMType *type =
+        cbm_ts_lsp_test_parse_work_budget(arena, "Client", legacy, &remaining, &warned);
+    ASSERT_NOT_NULL(type);
+    ASSERT_EQ(type->kind, exhausted ? CBM_TYPE_UNKNOWN : CBM_TYPE_NAMED);
+    ASSERT_EQ(remaining, expected);
+    ASSERT_EQ(warned, expected_warning);
+    return 0;
+}
+
+TEST(tslsp_work_budget_defaults) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    for (int i = 0; i < 2; i++) {
+        cbm_ts_lsp_test_reset_work_budget(5, NULL, i == 0);
+        ASSERT_EQ(check_work_budget_parse(&arena, i == 0, 1000319, false, false), 0);
+        cbm_ts_lsp_test_reset_work_budget(2, "", i == 0);
+        ASSERT_EQ(check_work_budget_parse(&arena, i == 0, 1000127, false, false), 0);
+    }
+    cbm_ts_lsp_test_set_type_budget(-1);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+TEST(tslsp_work_budget_overrides) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    for (int i = 0; i < 2; i++) {
+        cbm_ts_lsp_test_reset_work_budget(5, " +4 units", i == 0);
+        ASSERT_EQ(check_work_budget_parse(&arena, i == 0, 3, false, false), 0);
+        cbm_ts_lsp_test_reset_work_budget(5, "-2", i == 0);
+        ASSERT_EQ(check_work_budget_parse(&arena, i == 0, -1, false, false), 0);
+    }
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+TEST(tslsp_work_budget_exhaustion_and_reset) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    for (int i = 0; i < 2; i++) {
+        cbm_ts_lsp_test_reset_work_budget(5, "1", i == 0);
+        ASSERT_EQ(check_work_budget_parse(&arena, i == 0, 0, false, false), 0);
+        ASSERT_EQ(check_work_budget_parse(&arena, i == 0, -1, true, true), 0);
+        ASSERT_EQ(check_work_budget_parse(&arena, i == 0, -1, false, true), 0);
+        cbm_ts_lsp_test_reset_work_budget(5, "0", i == 0);
+        ASSERT_EQ(check_work_budget_parse(&arena, i == 0, -1, false, false), 0);
+    }
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
 static int check_eval_limits(int fixture) {
     const char *source = fixture == 2 ? "(42);" : "42;";
     int len = (int)strlen(source);
@@ -8639,6 +8694,9 @@ SUITE(ts_lsp) {
     RUN_TEST(tslsp_eval_limits_memo_hit_first);
     RUN_TEST(tslsp_eval_limits_depth_can_retry);
     RUN_TEST(tslsp_eval_limits_descendant_budget_can_retry);
+    RUN_TEST(tslsp_work_budget_defaults);
+    RUN_TEST(tslsp_work_budget_overrides);
+    RUN_TEST(tslsp_work_budget_exhaustion_and_reset);
     RUN_TEST(tslsp_eval_memo_repeated_calls);
     RUN_TEST(tslsp_eval_memo_grows);
 }
