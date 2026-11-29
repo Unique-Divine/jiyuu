@@ -4290,6 +4290,189 @@ TEST(jlsp_signature_patch_regression) {
     PASS();
 }
 
+typedef struct {
+    const char *owner;
+    bool seeded;
+    struct {
+        const char *name;
+        const char *type;
+    } fields[12];
+} JavaFieldFixture;
+
+static bool jlsp_fields_match(CBMArena *arena, const CBMTypeRegistry *reg,
+                              const CBMRegisteredType *row, const JavaFieldFixture *expected) {
+    if (!jlsp_equal_optional_text(row->qualified_name, expected->owner))
+        return false;
+    if (!expected->fields[0].name)
+        return !row->field_names && !row->field_types;
+    if (!row->field_names || !row->field_types)
+        return false;
+    int i = 0;
+    for (; expected->fields[i].name; i++) {
+        const CBMType *type = java_parse_signature_text(arena, expected->fields[i].type,
+                                                       NULL, NULL, reg);
+        if (!jlsp_equal_optional_text(row->field_names[i], expected->fields[i].name) ||
+            !cbm_type_equal(row->field_types[i], type)) {
+            return false;
+        }
+    }
+    return !row->field_names[i] && !row->field_types[i];
+}
+
+TEST(jlsp_field_metadata_parity) {
+    const struct {
+        const char *source;
+        bool bare_module;
+        bool indexed;
+        JavaFieldFixture rows[2];
+    } cases[] = {
+        {.rows = {{.owner = "fixture.Main.Subject", .seeded = true, .fields = {{"start", "long"}}}}},
+        {.source = "", .rows = {{.owner = "fixture.Main.Subject"}}},
+        {.source = "class Subject { int a = 1, b = 2; String label;"
+                   " void run() { int local = 0; } }",
+         .rows = {{.owner = "fixture.Main.Subject",
+                   .fields = {{"a", "int"}, {"b", "int"}, {"label", "java.lang.String"}}}}},
+        {.source = "class Subject { int start; String tail; }",
+         .rows = {{.owner = "fixture.Main.Subject", .seeded = true,
+                   .fields = {{"start", "long"}, {"start", "int"}, {"tail", "java.lang.String"}}}}},
+        {.source = "class Subject { class Item {} class Nested { Item child; }"
+                   " java.util.List<Item> items; int[] indexes; }",
+         .rows = {{.owner = "fixture.Main.Subject",
+                   .fields = {{"items", "java.util.List<fixture.Main.Subject.Item>"}, {"indexes", "int[]"}}},
+                  {.owner = "fixture.Main.Subject.Nested",
+                   .fields = {{"child", "fixture.Main.Subject.Item"}}}}},
+        {.source = "enum Subject { A, B; String label; int code; }",
+         .rows = {{.owner = "fixture.Main.Subject",
+                   .fields = {{"label", "java.lang.String"}, {"code", "int"}}}}},
+        {.source = "interface Subject { int CONSTANT = 1; }",
+         .rows = {{.owner = "fixture.Main.Subject"}}},
+        {.source = "record Subject(int component) { static int count; }",
+         .rows = {{.owner = "fixture.Main.Subject", .fields = {{"count", "int"}}}}},
+        {.source = "@interface Subject { int value(); }",
+         .rows = {{.owner = "fixture.Main.Subject"}}},
+        {.source = "class Subject { boolean ready; }", .bare_module = true,
+         .rows = {{.owner = "Subject", .fields = {{"ready", "boolean"}}}}},
+        {.source = "class Shared { String excluded; }",
+         .rows = {{.owner = "fixture.Main.Subject"}}},
+        {.source = "class Subject { int first; }", .indexed = true,
+         .rows = {{.owner = "fixture.Main.Subject", .fields = {{"first", "int"}}},
+                  {.owner = "fixture.Main.Subject", .seeded = true, .fields = {{"start", "long"}}}}},
+        {.source = "class Missing { int skipped; }", .rows = {{.owner = "fixture.Main.Subject"}}},
+        {.source = "class Subject { int a,b,c,d,e,f,g,h,i,j; }",
+         .rows = {{.owner = "fixture.Main.Subject",
+                   .fields = {{"a", "int"}, {"b", "int"}, {"c", "int"}, {"d", "int"},
+                              {"e", "int"}, {"f", "int"}, {"g", "int"}, {"h", "int"},
+                              {"i", "int"}, {"j", "int"}}}}},
+    };
+
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT(ts_parser_set_language(parser, tree_sitter_java()));
+    size_t count = sizeof(cases) / sizeof(cases[0]);
+    int failed = 0;
+    for (size_t i = 0; i < count; i++) {
+        const char *source = cases[i].source ? cases[i].source : "";
+        const char *module = cases[i].bare_module ? "" : "fixture.Main";
+        uint32_t len = (uint32_t)strlen(source);
+        TSTree *tree = cases[i].source ? ts_parser_parse_string(parser, NULL, source, len) : NULL;
+        TSNode root = tree ? ts_tree_root_node(tree) : (TSNode){0};
+        if (cases[i].source && (!tree || ts_node_has_error(root))) {
+            printf("\n  Java field metadata case %zu failed to parse\n", i);
+            failed++;
+            if (tree)
+                ts_tree_delete(tree);
+            continue;
+        }
+
+        CBMArena arena;
+        cbm_arena_init(&arena);
+        const char *seed_names[] = {"start", NULL};
+        const CBMType *seed_types[] = {cbm_type_builtin(&arena, "long"), NULL};
+        CBMTypeRegistry shared;
+        cbm_registry_init(&shared, &arena);
+        cbm_registry_add_type(&shared, (CBMRegisteredType){
+            .qualified_name = "fixture.Main.Shared", .short_name = "Shared",
+            .field_names = seed_names, .field_types = seed_types,
+        });
+        cbm_registry_add_type(&shared, (CBMRegisteredType){
+            .qualified_name = "fixture.Main.Subject.Item", .short_name = "Item",
+        });
+        cbm_registry_add_type(&shared, (CBMRegisteredType){
+            .qualified_name = "java.util.List", .short_name = "List", .is_interface = true,
+        });
+        cbm_registry_finalize(&shared);
+
+        CBMTypeRegistry regs[2];
+        void (*populate[])(JavaLSPContext *, CBMTypeRegistry *, TSNode) = {
+            java_lsp_populate_fields_c, java_lsp_populate_fields,
+        };
+        int expected_rows = cases[i].rows[1].owner ? 2 : 1;
+        for (size_t impl = 0; impl < sizeof(populate) / sizeof(populate[0]); impl++) {
+            CBMTypeRegistry *reg = &regs[impl];
+            cbm_registry_init(reg, &arena);
+            reg->fallback = &shared;
+            for (size_t j = 0; j < sizeof(cases[i].rows) / sizeof(cases[i].rows[0]); j++) {
+                const JavaFieldFixture *row = &cases[i].rows[j];
+                if (!row->owner)
+                    break;
+                const char *dot = strrchr(row->owner, '.');
+                cbm_registry_add_type(reg, (CBMRegisteredType){
+                    .qualified_name = row->owner, .short_name = dot ? dot + 1 : row->owner,
+                    .field_names = row->seeded ? seed_names : NULL,
+                    .field_types = row->seeded ? seed_types : NULL,
+                });
+            }
+            if (cases[i].indexed)
+                cbm_registry_index_types_into(reg, &arena);
+
+            JavaLSPContext ctx;
+            java_lsp_init(&ctx, &arena, source, (int)len, reg, NULL, module, NULL);
+            const char *saved = "fixture.Saved";
+            const char *stack[4] = {saved};
+            ctx.enclosing_class_qn = saved;
+            ctx.enclosing_class_stack = stack;
+            ctx.enclosing_class_depth = 1;
+            ctx.enclosing_class_cap = (int)(sizeof(stack) / sizeof(stack[0]));
+            CBMScope *scope = ctx.current_scope;
+            uint32_t children = ts_node_is_null(root) ? 0 : ts_node_named_child_count(root);
+            if (children == 0)
+                populate[impl](&ctx, reg, root);
+            for (uint32_t j = 0; j < children; j++)
+                populate[impl](&ctx, reg, ts_node_named_child(root, j));
+            if (ctx.enclosing_class_qn != saved || ctx.enclosing_class_depth != 1 ||
+                ctx.enclosing_class_stack[0] != saved || ctx.current_scope != scope ||
+                reg->type_count != expected_rows ||
+                shared.types[0].field_names != seed_names || shared.types[0].field_types != seed_types) {
+                printf("\n  Java field metadata case %zu, implementation %zu changed context or fallback\n",
+                       i, impl);
+                failed++;
+            }
+            for (int j = 0; j < expected_rows && j < reg->type_count; j++) {
+                if (!jlsp_fields_match(&arena, reg, &reg->types[j], &cases[i].rows[j])) {
+                    printf("\n  Java field metadata case %zu, implementation %zu differed at row %d\n",
+                           i, impl, j);
+                    failed++;
+                }
+            }
+        }
+        for (int j = 0; j < expected_rows && j < regs[0].type_count && j < regs[1].type_count; j++) {
+            const CBMRegisteredType *c = &regs[0].types[j], *rust = &regs[1].types[j];
+            if (!jlsp_equal_file_def_names(c->field_names, rust->field_names) ||
+                !jlsp_equal_file_def_types(c->field_types, rust->field_types)) {
+                printf("\n  Java field metadata case %zu, row %d differed between C and Rust\n", i, j);
+                failed++;
+            }
+        }
+        cbm_arena_destroy(&arena);
+        if (tree)
+            ts_tree_delete(tree);
+    }
+    ts_parser_delete(parser);
+    ASSERT_EQ(0, failed);
+    printf("\n  Compared %zu Java field metadata cases in C and Rust.\n", count);
+    PASS();
+}
+
 void suite_java_lsp(void) {
     RUN_TEST(jlsp_type_node_regression);
     RUN_TEST(jlsp_member_lookup_regression);
@@ -4308,6 +4491,7 @@ void suite_java_lsp(void) {
     RUN_TEST(jlsp_call_walk_regression);
     RUN_TEST(jlsp_file_defs_regression);
     RUN_TEST(jlsp_signature_patch_regression);
+    RUN_TEST(jlsp_field_metadata_parity);
     /* Strings / java.lang */
     RUN_TEST(jlsp_string_length);
     RUN_TEST(jlsp_string_concat_method);
