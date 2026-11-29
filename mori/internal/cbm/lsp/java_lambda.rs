@@ -58,18 +58,6 @@ pub(crate) fn sam_arity(name: &[u8]) -> Option<c_int> {
     }
 }
 
-/// # Safety
-///
-/// A non-null interface name borrows a terminated C string.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_java_sam_arity(name: *const c_char) -> c_int {
-    if name.is_null() {
-        return -1;
-    }
-    // SAFETY: The native caller lends this string for the lookup.
-    sam_arity(unsafe { CStr::from_ptr(name) }.to_bytes()).unwrap_or(-1)
-}
-
 enum Parameters<'a> {
     Heuristic([Type; 2]),
     Sam { name: &'a [u8], args: [Type; 2] },

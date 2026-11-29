@@ -3540,7 +3540,7 @@ TEST(jlsp_lambda_carrier_regression) {
     PASS();
 }
 
-TEST(jlsp_method_reference_parity) {
+TEST(jlsp_method_reference_regression) {
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
     if (!ts_parser_set_language(parser, tree_sitter_java())) {
@@ -3667,75 +3667,50 @@ TEST(jlsp_method_reference_parity) {
             continue;
         }
         TSNode root = ts_tree_root_node(tree);
-        CBMResolvedCallArray outputs[2] = {0};
-        void (*walkers[])(JavaLSPContext *, TSNode) = {
-            java_lsp_process_file_c_method_refs, java_lsp_process_file,
-        };
-        for (size_t w = 0; w < sizeof(walkers) / sizeof(walkers[0]); w++) {
-            JavaLSPContext ctx;
-            java_lsp_init(&ctx, &arena, source, (int)len, &registry, "fixture", "fixture.Main",
-                          &outputs[w]);
-            walkers[w](&ctx, root);
-            int found = 0;
-            for (int j = 0; j < outputs[w].count; j++) {
-                const CBMResolvedCall *call = &outputs[w].items[j];
-                if (call->kind != CBM_RESOLVED_CALL_REFERENCE)
-                    continue;
-                int k = found++;
-                if (k >= cases[i].reference_count)
-                    continue;
-                const char *site = cases[i].references[k].site;
-                size_t site_len = strlen(site);
-                float confidence = cases[i].references[k].reason ? 0.0f : 0.90f;
-                if (!jlsp_equal_optional_text(call->caller_qn, "fixture.Main.Subject.run") ||
-                    !jlsp_equal_optional_text(call->callee_qn, cases[i].references[k].callee) ||
-                    !jlsp_equal_optional_text(call->strategy, cases[i].references[k].strategy) ||
-                    !jlsp_equal_optional_text(call->reason, cases[i].references[k].reason) ||
-                    call->confidence != confidence || call->callee_sig ||
-                    call->source_origin != CBM_SOURCE_ORIGIN_RAW || call->site_end_byte > len ||
-                    call->site_end_byte < call->site_start_byte ||
-                    call->site_end_byte - call->site_start_byte != site_len ||
-                    memcmp(source + call->site_start_byte, site, site_len) != 0) {
-                    printf("\n  Java method reference case %zu, implementation %zu, row %d differed "
-                           "(%s, %s, bytes %u..%u)\n", i, w, k,
-                           call->callee_qn ? call->callee_qn : "(null)",
-                           call->reason ? call->reason : "resolved",
-                           call->site_start_byte, call->site_end_byte);
-                    mismatches++;
-                }
-            }
-            if (found != cases[i].reference_count) {
-                printf("\n  Java method reference case %zu, implementation %zu, refs %d/%d\n",
-                       i, w, found, cases[i].reference_count);
+        CBMResolvedCallArray output = {0};
+        JavaLSPContext ctx;
+        java_lsp_init(&ctx, &arena, source, (int)len, &registry, "fixture", "fixture.Main",
+                      &output);
+        java_lsp_process_file(&ctx, root);
+        int found = 0;
+        for (int j = 0; j < output.count; j++) {
+            const CBMResolvedCall *call = &output.items[j];
+            if (call->kind != CBM_RESOLVED_CALL_REFERENCE)
+                continue;
+            int k = found++;
+            if (k >= cases[i].reference_count)
+                continue;
+            const char *site = cases[i].references[k].site;
+            size_t site_len = strlen(site);
+            float confidence = cases[i].references[k].reason ? 0.0f : 0.90f;
+            if (!jlsp_equal_optional_text(call->caller_qn, "fixture.Main.Subject.run") ||
+                !jlsp_equal_optional_text(call->callee_qn, cases[i].references[k].callee) ||
+                !jlsp_equal_optional_text(call->strategy, cases[i].references[k].strategy) ||
+                !jlsp_equal_optional_text(call->reason, cases[i].references[k].reason) ||
+                call->confidence != confidence || call->callee_sig ||
+                call->source_origin != CBM_SOURCE_ORIGIN_RAW || call->site_end_byte > len ||
+                call->site_end_byte < call->site_start_byte ||
+                call->site_end_byte - call->site_start_byte != site_len ||
+                memcmp(source + call->site_start_byte, site, site_len) != 0) {
+                printf("\n  Java method reference case %zu, row %d differed "
+                       "(%s, %s, bytes %u..%u)\n", i, k,
+                       call->callee_qn ? call->callee_qn : "(null)",
+                       call->reason ? call->reason : "resolved",
+                       call->site_start_byte, call->site_end_byte);
                 mismatches++;
             }
         }
-        if (outputs[0].count != outputs[1].count) {
-            printf("\n  Java method reference case %zu, call counts C %d, Rust %d\n",
-                   i, outputs[0].count, outputs[1].count);
+        if (found != cases[i].reference_count) {
+            printf("\n  Java method reference case %zu, refs %d/%d\n",
+                   i, found, cases[i].reference_count);
             mismatches++;
-        }
-        for (int j = 0; j < outputs[0].count && j < outputs[1].count; j++) {
-            const CBMResolvedCall *c = &outputs[0].items[j];
-            const CBMResolvedCall *rust = &outputs[1].items[j];
-            if (!jlsp_equal_optional_text(c->caller_qn, rust->caller_qn) ||
-                !jlsp_equal_optional_text(c->callee_qn, rust->callee_qn) ||
-                !jlsp_equal_optional_text(c->strategy, rust->strategy) ||
-                !jlsp_equal_optional_text(c->reason, rust->reason) ||
-                !jlsp_equal_optional_text(c->callee_sig, rust->callee_sig) ||
-                c->confidence != rust->confidence || c->kind != rust->kind ||
-                c->source_origin != rust->source_origin ||
-                c->site_start_byte != rust->site_start_byte || c->site_end_byte != rust->site_end_byte) {
-                printf("\n  Java method reference case %zu, call %d differed between C and Rust\n", i, j);
-                mismatches++;
-            }
         }
         ts_tree_delete(tree);
     }
     cbm_arena_destroy(&arena);
     ts_parser_delete(parser);
     ASSERT_EQ(0, mismatches);
-    printf("\n  Compared %zu Java method reference cases in C and Rust.\n", count);
+    printf("\n  Verified %zu Java method reference cases.\n", count);
     PASS();
 }
 
@@ -3753,7 +3728,7 @@ void suite_java_lsp(void) {
     RUN_TEST(jlsp_call_edge_regression);
     RUN_TEST(jlsp_lambda_inference_regression);
     RUN_TEST(jlsp_lambda_carrier_regression);
-    RUN_TEST(jlsp_method_reference_parity);
+    RUN_TEST(jlsp_method_reference_regression);
     /* Strings / java.lang */
     RUN_TEST(jlsp_string_length);
     RUN_TEST(jlsp_string_concat_method);

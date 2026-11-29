@@ -679,8 +679,6 @@ extern void cbm_java_resolve_invocation(JavaLSPContext *ctx, const JavaDispatchV
                                         const TSNode *node);
 extern void cbm_java_emit_resolved(const JavaCallSink *sink, const char *callee,
                                    const char *strategy, float confidence, CBMResolvedKind kind);
-extern void cbm_java_emit_unresolved(const JavaCallSink *sink, const char *spelling,
-                                     const char *reason, CBMResolvedKind kind);
 extern void cbm_java_stamp_calls(CBMResolvedCallArray *out, int first, const TSNode *node);
 
 JavaDispatchType cbm_java_dispatch_type(const CBMRegisteredType *row);
@@ -746,33 +744,11 @@ static void java_stamp_resolved_site(JavaLSPContext *ctx, int first, TSNode site
         cbm_java_stamp_calls(ctx->resolved_calls, first, &site);
 }
 
-static void java_emit_resolved_kind(JavaLSPContext *ctx, const char *callee, const char *strategy,
-                                    float confidence, CBMResolvedKind kind) {
-    const JavaCallSink sink = java_call_sink(ctx);
-    cbm_java_emit_resolved(&sink, callee, strategy, confidence, kind);
-}
-
 static void java_emit_resolved(JavaLSPContext *ctx, const char *callee, const char *strategy,
                                float confidence) {
-    java_emit_resolved_kind(ctx, callee, strategy, confidence, CBM_RESOLVED_INVOCATION);
-}
-
-#ifdef CBM_ENABLE_TEST_SEAMS
-static void java_emit_resolved_reference_at(JavaLSPContext *ctx, const char *callee,
-                                            const char *strategy, float confidence, TSNode site) {
-    int first = ctx->resolved_calls ? ctx->resolved_calls->count : -1;
-    java_emit_resolved_kind(ctx, callee, strategy, confidence, CBM_RESOLVED_CALL_REFERENCE);
-    java_stamp_resolved_site(ctx, first, site);
-}
-
-static void java_emit_unresolved_reference_at(JavaLSPContext *ctx, const char *spelling,
-                                              const char *reason, TSNode site) {
-    int first = ctx->resolved_calls ? ctx->resolved_calls->count : -1;
     const JavaCallSink sink = java_call_sink(ctx);
-    cbm_java_emit_unresolved(&sink, spelling, reason, CBM_RESOLVED_CALL_REFERENCE);
-    java_stamp_resolved_site(ctx, first, site);
+    cbm_java_emit_resolved(&sink, callee, strategy, confidence, CBM_RESOLVED_INVOCATION);
 }
-#endif
 
 static void resolve_method_call(JavaLSPContext *ctx, TSNode call) {
     const JavaDispatchView view = {
@@ -801,7 +777,6 @@ static void resolve_method_call(JavaLSPContext *ctx, TSNode call) {
 
 /* ── Functional-interface SAM table + lambda inference ───────────── */
 
-extern int cbm_java_sam_arity(const char *name);
 extern uint32_t cbm_java_bind_lambda_args(JavaLSPContext *ctx, CBMArena *arena,
                                          CBMScope **scope, const TSNode *node,
                                          const CBMRegisteredFunc *resolved, const CBMType *receiver);
@@ -825,195 +800,7 @@ extern void cbm_java_resolve_method_reference(JavaLSPContext *ctx, const JavaCal
 extern uint32_t cbm_java_bind_method_ref_args(JavaLSPContext *ctx, const JavaCallSink *sink,
                                               const TSNode *call, const CBMRegisteredFunc *outer);
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-static _Thread_local JavaLSPContext *java_method_reference_ctx;
-
-void java_lsp_process_file_c_method_refs(JavaLSPContext *ctx, TSNode root) {
-    JavaLSPContext *previous = java_method_reference_ctx;
-    java_method_reference_ctx = ctx;
-    java_lsp_process_file(ctx, root);
-    java_method_reference_ctx = previous;
-}
-
-/* Resolve a method reference (Class::method or instance::method) to a
- * concrete callee, using the surrounding SAM context for arg-count.
- *
- * Emits a CBMResolvedCall edge for the referenced method when we can pin
- * down the receiver type. Otherwise emits an unresolved diagnostic. */
-static void resolve_method_reference_c(JavaLSPContext *ctx, TSNode mref,
-                                     const CBMRegisteredFunc *outer_resolved, int arg_index,
-                                     const CBMType *recv_type) {
-    if (ts_node_is_null(mref))
-        return;
-    /* method_reference shape: lhs `::` name. tree-sitter-java exposes the
-     * LHS as a named child; the method-name token may be a named identifier
-     * OR an unnamed `new` keyword (for constructor references like
-     * `StringBuilder::new`). Handle both. */
-    uint32_t nc_named = ts_node_named_child_count(mref);
-    if (nc_named < 1)
-        return;
-    TSNode lhs = ts_node_named_child(mref, 0);
-
-    /* Try the last named child first; if it's the same as the LHS (only one
-     * named child total), we have a constructor ref where `new` is unnamed. */
-    char *mname = NULL;
-    TSNode name_node = {0};
-    if (nc_named >= 2) {
-        name_node = ts_node_named_child(mref, nc_named - 1);
-        mname = java_node_text(ctx, name_node);
-    }
-    if (!mname || !mname[0]) {
-        /* Fall back to scanning all (named + unnamed) children for the token
-         * after `::`. */
-        uint32_t total = ts_node_child_count(mref);
-        for (uint32_t i = 0; i < total; i++) {
-            TSNode c = ts_node_child(mref, i);
-            const char *ck = ts_node_type(c);
-            if (strcmp(ck, "new") == 0) {
-                mname = "new";
-                /* Usage extraction represents `Type::new` by its type leaf,
-                 * because `new` is an unnamed grammar token. Keep the LSP
-                 * occurrence on that same leaf so the two passes join. */
-                name_node = lhs;
-                break;
-            }
-            if (strcmp(ck, "identifier") == 0) {
-                /* Skip if it's the LHS. */
-                if (ts_node_eq(c, lhs))
-                    continue;
-                mname = java_node_text(ctx, c);
-                if (mname && mname[0]) {
-                    name_node = c;
-                    break;
-                }
-            }
-        }
-    }
-    if (!mname || !mname[0])
-        return;
-
-    /* Determine arity: from the SAM of the outer call's expected param. */
-    int sam_arity = -1;
-    if (outer_resolved && outer_resolved->signature &&
-        outer_resolved->signature->kind == CBM_TYPE_FUNC &&
-        outer_resolved->signature->data.func.param_types) {
-        /* param_types is NULL-terminated with the DECLARED count; arg_index is
-         * the CALL-SITE index, which can exceed it (overload mismatch,
-         * varargs) — indexing past the terminator dereferences arena garbage
-         * (same OOB family as #427 / bind_lambda_args). */
-        const CBMType *const *pts = outer_resolved->signature->data.func.param_types;
-        int ptc = 0;
-        while (pts[ptc]) {
-            ptc++;
-        }
-        const CBMType *expected = (arg_index >= 0 && arg_index < ptc) ? pts[arg_index] : NULL;
-        if (expected) {
-            const char *fi_qn = NULL;
-            if (expected->kind == CBM_TYPE_NAMED)
-                fi_qn = expected->data.named.qualified_name;
-            else if (expected->kind == CBM_TYPE_TEMPLATE)
-                fi_qn = expected->data.template_type.template_name;
-            sam_arity = cbm_java_sam_arity(fi_qn);
-        }
-    }
-    (void)recv_type;
-
-    /* Try to resolve the LHS as a type or expression. */
-    const CBMType *lhs_t = NULL;
-    const char *lhs_kind = ts_node_type(lhs);
-    bool lhs_is_type =
-        (strcmp(lhs_kind, "type_identifier") == 0 ||
-         strcmp(lhs_kind, "scoped_type_identifier") == 0 || strcmp(lhs_kind, "generic_type") == 0);
-    const char *type_qn = NULL;
-    if (lhs_is_type) {
-        char *txt = java_node_text(ctx, lhs);
-        if (txt)
-            type_qn = java_resolve_type_name(ctx, strip_generics(ctx->arena, txt));
-        if (!type_qn && txt)
-            type_qn = txt;
-    } else {
-        lhs_t = java_eval_expr_type(ctx, lhs);
-        if (lhs_t && lhs_t->kind == CBM_TYPE_NAMED)
-            type_qn = lhs_t->data.named.qualified_name;
-        else if (lhs_t && lhs_t->kind == CBM_TYPE_TEMPLATE)
-            type_qn = lhs_t->data.template_type.template_name;
-    }
-    if (!type_qn) {
-        java_emit_unresolved_reference_at(ctx, mname, "method_reference_unknown_lhs", name_node);
-        return;
-    }
-
-    /* Constructor reference: ClassName::new */
-    if (strcmp(mname, "new") == 0) {
-        const char *short_name = strrchr(type_qn, '.');
-        short_name = short_name ? short_name + 1 : type_qn;
-        const CBMRegisteredFunc *cf =
-            cbm_registry_lookup_method(ctx->registry, type_qn, short_name);
-        /* A constructor reference is precise only when a concrete constructor
-         * callable exists in the registry. Never relabel the class node itself
-         * as a callable target; if the constructor is absent/unmaterialized,
-         * the usage pass will retain the type occurrence as ordinary USAGE. */
-        if (cf && cf->qualified_name) {
-            java_emit_resolved_reference_at(ctx, cf->qualified_name, "lsp_method_ref_ctor", 0.90f,
-                                            name_node);
-        } else {
-            java_emit_unresolved_reference_at(
-                ctx, type_qn, "method_reference_constructor_not_materialized", name_node);
-        }
-        return;
-    }
-
-    int try_arity = sam_arity >= 0 ? sam_arity : -1;
-    /* If LHS is a type and the referenced method is non-static (instance
-     * method ref like String::length), the SAM passes the instance as the
-     * first arg, so the method-side takes (sam_arity - 1) args. We try both
-     * possibilities and accept the first match. */
-    const CBMRegisteredFunc *m = NULL;
-    if (try_arity >= 0) {
-        m = java_lookup_method(ctx, type_qn, mname, try_arity);
-        if (!m && try_arity > 0 && lhs_is_type) {
-            m = java_lookup_method(ctx, type_qn, mname, try_arity - 1);
-        }
-    }
-    if (!m)
-        m = java_lookup_method(ctx, type_qn, mname, 0);
-    if (m) {
-        java_emit_resolved_reference_at(ctx, m->qualified_name, "lsp_method_ref", 0.90f, name_node);
-    } else {
-        java_emit_unresolved_reference_at(ctx,
-                                          cbm_arena_sprintf(ctx->arena, "%s.%s", type_qn, mname),
-                                          "method_reference_no_match", name_node);
-    }
-}
-
-/* Resolve any method-reference args of a method call. */
-static uint32_t bind_method_ref_args_c(JavaLSPContext *ctx, TSNode call_node,
-                                     const CBMRegisteredFunc *resolved, const CBMType *recv_type) {
-    uint32_t handled = 0;
-    if (!resolved)
-        return handled;
-    TSNode args_node = ts_node_child_by_field_name(call_node, "arguments", 9);
-    if (ts_node_is_null(args_node))
-        return handled;
-    uint32_t n = ts_node_named_child_count(args_node);
-    for (uint32_t i = 0; i < n && i < 32; i++) {
-        TSNode arg = ts_node_named_child(args_node, i);
-        if (strcmp(ts_node_type(arg), "method_reference") != 0)
-            continue;
-        resolve_method_reference_c(ctx, arg, resolved, (int)i, recv_type);
-        handled |= ((uint32_t)1u << i);
-    }
-    return handled;
-}
-#endif
-
 static void resolve_method_reference(JavaLSPContext *ctx, TSNode node) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (ctx == java_method_reference_ctx) {
-        resolve_method_reference_c(ctx, node, NULL, 0, NULL);
-        return;
-    }
-#endif
     if (ts_node_is_null(node))
         return;
     const JavaCallSink sink = java_call_sink(ctx);
@@ -1022,10 +809,6 @@ static void resolve_method_reference(JavaLSPContext *ctx, TSNode node) {
 
 static uint32_t bind_method_ref_args(JavaLSPContext *ctx, TSNode call,
                                      const CBMRegisteredFunc *resolved) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (ctx == java_method_reference_ctx)
-        return bind_method_ref_args_c(ctx, call, resolved, NULL);
-#endif
     const JavaCallSink sink = java_call_sink(ctx);
     return cbm_java_bind_method_ref_args(ctx, &sink, &call, resolved);
 }

@@ -298,21 +298,6 @@ unsafe extern "C" fn cbm_java_emit_resolved(
 
 /// # Safety
 ///
-/// The native context lends its output, and any non-null strings remain
-/// live for that output. The reason must be non-null.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_java_emit_unresolved(
-    sink: &CallSink,
-    spelling: *const c_char,
-    reason: *const c_char,
-    kind: u32,
-) {
-    // SAFETY: The native caller supplies a static reason string.
-    sink.unresolved(spelling, unsafe { CStr::from_ptr(reason) }, kind);
-}
-
-/// # Safety
-///
 /// A non-null output points to the native call array, and the node is from
 /// the live source tree.
 #[unsafe(no_mangle)]
