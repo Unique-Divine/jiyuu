@@ -3244,6 +3244,100 @@ TEST(pylsp_lambda_rewalk_guard_released_between_calls) {
 /* Parser-backed Python calls have the same occurrence-identity requirement as
  * synthetic dunders. Distinct typed receivers can expose the same method leaf
  * in one caller; each CBMCall must join the semantic record for its own site. */
+
+static int compare_output_calls(const CBMResolvedCallArray *c, const CBMResolvedCallArray *rust) {
+    ASSERT_EQ(rust->count, c->count);
+    for (int i = 0; i < c->count; i++) {
+        const CBMResolvedCall *expected = &c->items[i];
+        const CBMResolvedCall *actual = &rust->items[i];
+        ASSERT_STR_EQ(actual->caller_qn, expected->caller_qn);
+        ASSERT_STR_EQ(actual->callee_qn, expected->callee_qn);
+        ASSERT_STR_EQ(actual->strategy, expected->strategy);
+        ASSERT_STR_EQ(actual->reason, expected->reason);
+        ASSERT_STR_EQ(actual->callee_sig, expected->callee_sig);
+        ASSERT_EQ(actual->kind, expected->kind);
+        ASSERT_EQ(actual->source_origin, expected->source_origin);
+        ASSERT_EQ(actual->site_start_byte, expected->site_start_byte);
+        ASSERT_EQ(actual->site_end_byte, expected->site_end_byte);
+        ASSERT(actual->confidence == expected->confidence);
+    }
+    PASS();
+}
+
+
+static int check_call_output(const char *source, const char *caller, const char *callee,
+                             CBMResolvedKind kind, int expected) {
+    cbm_py_lsp_test_use_c_call_output(true);
+    CBMFileResult *c = extract_py(source);
+    cbm_py_lsp_test_use_c_call_output(false);
+    CBMFileResult *rust = extract_py(source);
+    ASSERT_NOT_NULL(c);
+    ASSERT_NOT_NULL(rust);
+    ASSERT(!c->has_error && !c->lsp_skipped);
+    ASSERT(!rust->has_error && !rust->lsp_skipped);
+    ASSERT_EQ(compare_output_calls(&c->resolved_calls, &rust->resolved_calls), 0);
+    if (!callee) {
+        ASSERT_EQ(rust->resolved_calls.count, expected);
+    } else {
+        int found = 0;
+        for (int i = 0; i < rust->resolved_calls.count; i++) {
+            const CBMResolvedCall *row = &rust->resolved_calls.items[i];
+            if (row->kind == kind && row->caller_qn && row->callee_qn &&
+                strstr(row->caller_qn, caller) && strstr(row->callee_qn, callee))
+                found++;
+        }
+        ASSERT_EQ(found, expected);
+    }
+    cbm_free_result(c);
+    cbm_free_result(rust);
+    PASS();
+}
+
+TEST(pylsp_call_output_empty_parity) {
+    return check_call_output("", NULL, NULL, CBM_RESOLVED_INVOCATION, 0);
+}
+
+TEST(pylsp_call_output_distinct_sites_parity) {
+    static const char prefix[] = "def hit(): return 1\ndef use():\n";
+    char source[4096] = {0};
+    memcpy(source, prefix, sizeof(prefix));
+    size_t offset = sizeof(prefix) - 1;
+    enum { CALLS = 260 };
+    for (int i = 0; i < CALLS; i++) {
+        static const char statement[] = "    hit()\n";
+        ASSERT(offset + sizeof(statement) <= sizeof(source));
+        memcpy(source + offset, statement, sizeof(statement));
+        offset += sizeof(statement) - 1;
+    }
+    return check_call_output(source, "use", ".hit", CBM_RESOLVED_INVOCATION, CALLS);
+}
+
+TEST(pylsp_call_output_reference_alias_parity) {
+    static const char source[] =
+        "def target(): return 1\n"
+        "def accept(value): return value\n"
+        "def use():\n"
+        "    alias = target\n"
+        "    accept(alias)\n";
+    return check_call_output(source, "use", ".target", CBM_RESOLVED_CALL_REFERENCE, 2);
+}
+
+TEST(pylsp_call_output_duplicate_and_decorated_parity) {
+    static const char source[] =
+        "def accept(value): return value\n"
+        "def decorate(fn): return fn\n"
+        "@decorate\n"
+        "def decorated(): return 1\n"
+        "def duplicate(): return 2\n"
+        "def duplicate(): return 3\n"
+        "def use():\n"
+        "    accept(decorated)\n"
+        "    accept(duplicate)\n"
+        "    duplicate()\n";
+    ASSERT_EQ(check_call_output(source, "use", ".decorated", CBM_RESOLVED_CALL_REFERENCE, 0), 0);
+    return check_call_output(source, "use", ".duplicate", CBM_RESOLVED_CALL_REFERENCE, 0);
+}
+
 TEST(pylsp_ordinary_same_leaf_calls_join_by_exact_site) {
     CBMFileResult *r = extract_py("class Alpha:\n"
                                   "    def render(self):\n"
@@ -7440,6 +7534,10 @@ SUITE(py_lsp) {
     RUN_TEST(pylsp_dispatch_recursive_lambda);
     RUN_TEST(pylsp_dispatch_dict_growth_and_duplicate_key);
     RUN_TEST(pylsp_lambda_rewalk_guard_released_between_calls);
+    RUN_TEST(pylsp_call_output_empty_parity);
+    RUN_TEST(pylsp_call_output_distinct_sites_parity);
+    RUN_TEST(pylsp_call_output_reference_alias_parity);
+    RUN_TEST(pylsp_call_output_duplicate_and_decorated_parity);
     RUN_TEST(pylsp_ordinary_same_leaf_calls_join_by_exact_site);
     /* Round 6 — generators, dataclasses, properties */
     RUN_TEST(pylsp_round6_generator_yields_iterable);
