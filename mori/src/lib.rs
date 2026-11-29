@@ -837,6 +837,10 @@ mod c_type_text;
 mod c_dynamic_resolver;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/c_dedup_set.rs"]
+mod c_dedup_set;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/csharp_imports.rs"]
 mod csharp_imports;
 #[cfg(feature = "native-engine-abi")]

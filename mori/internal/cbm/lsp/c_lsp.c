@@ -2826,6 +2826,15 @@ static const char *c_build_module_prefixed(const CLSPContext *ctx, const char *t
     return buf;
 }
 
+typedef void *(*CSetAllocate)(size_t, size_t);
+
+extern uint64_t cbm_rust_c_neg_memo_hash(const char *, const char *);
+extern uint64_t cbm_rust_c_field_ref_hash(const char *, const char *, const char *);
+extern bool cbm_rust_c_u64_set_contains(const uint64_t *, int, uint64_t);
+extern bool cbm_rust_c_u64_set_insert(uint64_t **, int *, int *, uint64_t, CSetAllocate);
+extern void cbm_rust_c_u64_set_free(uint64_t **, int *, int *);
+
+#ifdef CBM_ENABLE_TEST_SEAMS
 // FNV-1a over (type_qn, 0xff separator, member_name) for the negative-lookup memo.
 // 0 is remapped to 1 so it can serve as the empty-slot sentinel.
 static uint64_t c_neg_memo_hash(const char *type_qn, const char *member_name) {
@@ -2861,9 +2870,10 @@ static bool c_u64_set_contains(const uint64_t *table, int cap, uint64_t h) {
 // Returns true when h was not in the set before this call. Lazy alloc /
 // grow-by-rehash at 70% load. On OOM the set stays as it is and h counts as new:
 // every caller is correct without the set, it only saves repeated work.
-static bool c_u64_set_insert(uint64_t **table, int *cap, int *count, uint64_t h) {
+static bool c_u64_set_insert(uint64_t **table, int *cap, int *count, uint64_t h,
+                              CSetAllocate allocate) {
     if (*table == NULL) {
-        uint64_t *nm = (uint64_t *)calloc(1024, sizeof(uint64_t));
+        uint64_t *nm = (uint64_t *)allocate(1024, sizeof(uint64_t));
         if (!nm)
             return true;
         *table = nm;
@@ -2871,7 +2881,7 @@ static bool c_u64_set_insert(uint64_t **table, int *cap, int *count, uint64_t h)
         *count = 0;
     } else if ((*count + 1) * 10 >= *cap * 7) {
         int new_cap = *cap * 2;
-        uint64_t *nm = (uint64_t *)calloc((size_t)new_cap, sizeof(uint64_t));
+        uint64_t *nm = (uint64_t *)allocate((size_t)new_cap, sizeof(uint64_t));
         if (nm) {
             uint64_t nmask = (uint64_t)new_cap - 1;
             for (int j = 0; j < *cap; j++) {
@@ -2901,16 +2911,6 @@ static bool c_u64_set_insert(uint64_t **table, int *cap, int *count, uint64_t h)
     }
 }
 
-static bool c_neg_memo_contains(const CLSPContext *ctx, uint64_t h) {
-    return c_u64_set_contains(ctx->neg_memo, ctx->neg_memo_cap, h);
-}
-
-static void c_neg_memo_insert(CLSPContext *ctx, uint64_t h) {
-    // On OOM the memo is silently disabled (correctness is unaffected — the full
-    // cascade still runs).
-    (void)c_u64_set_insert(&ctx->neg_memo, &ctx->neg_memo_cap, &ctx->neg_memo_count, h);
-}
-
 static void c_u64_set_free(uint64_t **table, int *cap, int *count) {
     free(*table);
     *table = NULL;
@@ -2918,9 +2918,22 @@ static void c_u64_set_free(uint64_t **table, int *cap, int *count) {
     *count = 0;
 }
 
+#endif
+
+static bool c_neg_memo_contains(const CLSPContext *ctx, uint64_t h) {
+    return cbm_rust_c_u64_set_contains(ctx->neg_memo, ctx->neg_memo_cap, h);
+}
+
+static void c_neg_memo_insert(CLSPContext *ctx, uint64_t h) {
+    // On OOM the memo is silently disabled (correctness is unaffected — the full
+    // cascade still runs).
+    (void)cbm_rust_c_u64_set_insert(&ctx->neg_memo, &ctx->neg_memo_cap,
+                                    &ctx->neg_memo_count, h, calloc);
+}
+
 static void c_neg_memo_free(CLSPContext *ctx) {
-    c_u64_set_free(&ctx->neg_memo, &ctx->neg_memo_cap, &ctx->neg_memo_count);
-    c_u64_set_free(&ctx->field_ref_seen, &ctx->field_ref_seen_cap, &ctx->field_ref_seen_count);
+    cbm_rust_c_u64_set_free(&ctx->neg_memo, &ctx->neg_memo_cap, &ctx->neg_memo_count);
+    cbm_rust_c_u64_set_free(&ctx->field_ref_seen, &ctx->field_ref_seen_cap, &ctx->field_ref_seen_count);
 }
 
 static const CBMRegisteredFunc *c_lookup_member_depth(CLSPContext *ctx, const char *type_qn,
@@ -2947,7 +2960,7 @@ static const CBMRegisteredFunc *c_lookup_member_depth(CLSPContext *ctx, const ch
     bool neg_memo_hit = false;
     uint64_t neg_h = 0;
     if (depth == 0 && ctx->registry_shared) {
-        neg_h = c_neg_memo_hash(type_qn, member_name);
+        neg_h = cbm_rust_c_neg_memo_hash(type_qn, member_name);
         neg_memo_hit = c_neg_memo_contains(ctx, neg_h);
     }
 
@@ -4201,6 +4214,7 @@ static void c_emit_resolved_reference_at(CLSPContext *ctx, const char *callee_qn
     c_publish_resolved_call(ctx, resolved);
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 // FNV-1a over (caller, type, field) with 0xff separators; 0 is remapped to 1
 // because it is the set's empty-slot sentinel.
 static uint64_t c_field_ref_hash(const char *caller_qn, const char *type_qn,
@@ -4217,6 +4231,41 @@ static uint64_t c_field_ref_hash(const char *caller_qn, const char *type_qn,
     }
     return h ? h : 1ULL;
 }
+
+uint64_t cbm_c_lsp_test_dedup_hash(const char *caller, const char *type, const char *member,
+                                  bool legacy) {
+    if (caller)
+        return legacy ? c_field_ref_hash(caller, type, member)
+                      : cbm_rust_c_field_ref_hash(caller, type, member);
+    return legacy ? c_neg_memo_hash(type, member) : cbm_rust_c_neg_memo_hash(type, member);
+}
+
+static void *c_test_reject_set_allocation(size_t count, size_t size) {
+    (void)count;
+    (void)size;
+    return NULL;
+}
+
+bool cbm_c_lsp_test_dedup_insert(CBMCLSPTestSet *set, uint64_t hash, bool reject_allocation,
+                                 bool legacy) {
+    CSetAllocate allocate = reject_allocation ? c_test_reject_set_allocation : calloc;
+    return legacy ? c_u64_set_insert(&set->slots, &set->capacity, &set->count, hash, allocate)
+                  : cbm_rust_c_u64_set_insert(&set->slots, &set->capacity, &set->count, hash,
+                                               allocate);
+}
+
+bool cbm_c_lsp_test_dedup_contains(const CBMCLSPTestSet *set, uint64_t hash, bool legacy) {
+    return legacy ? c_u64_set_contains(set->slots, set->capacity, hash)
+                  : cbm_rust_c_u64_set_contains(set->slots, set->capacity, hash);
+}
+
+void cbm_c_lsp_test_dedup_free(CBMCLSPTestSet *set, bool legacy) {
+    if (legacy)
+        c_u64_set_free(&set->slots, &set->capacity, &set->count);
+    else
+        cbm_rust_c_u64_set_free(&set->slots, &set->capacity, &set->count);
+}
+#endif
 
 /* `a.b` / `a->b`: only the type of `a` says WHICH struct's `b` is meant. The
  * usage and read/write resolvers see the member name alone, and a bare-name
@@ -4262,9 +4311,9 @@ static void c_publish_field_owner(CLSPContext *ctx, const char *type_qn, const c
 
     /* Decided once per (function, type, field), hit or miss: the owner lookup
      * below formats a module-qualified name on its way. */
-    if (!c_u64_set_insert(&ctx->field_ref_seen, &ctx->field_ref_seen_cap,
-                          &ctx->field_ref_seen_count,
-                          c_field_ref_hash(ctx->enclosing_func_qn, type_qn, field_name)))
+    if (!cbm_rust_c_u64_set_insert(
+            &ctx->field_ref_seen, &ctx->field_ref_seen_cap, &ctx->field_ref_seen_count,
+            cbm_rust_c_field_ref_hash(ctx->enclosing_func_qn, type_qn, field_name), calloc))
         return;
 
     const CBMRegisteredType *owner = c_lookup_field_owner(ctx, type_qn, field_name);

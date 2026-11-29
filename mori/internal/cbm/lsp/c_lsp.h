@@ -197,6 +197,17 @@ const CBMType *cbm_c_lsp_test_parse_return_type_text(CBMArena *arena, const char
                                                     const char *module_qn);
 const char *cbm_c_lsp_test_dll_resolve_name(CBMArena *arena, const char *source, TSNode expr,
                                            bool *out_has_cast);
+typedef struct {
+    uint64_t *slots;
+    int capacity;
+    int count;
+} CBMCLSPTestSet;
+uint64_t cbm_c_lsp_test_dedup_hash(const char *caller, const char *type, const char *member,
+                                  bool legacy);
+bool cbm_c_lsp_test_dedup_insert(CBMCLSPTestSet *set, uint64_t hash, bool reject_allocation,
+                                 bool legacy);
+bool cbm_c_lsp_test_dedup_contains(const CBMCLSPTestSet *set, uint64_t hash, bool legacy);
+void cbm_c_lsp_test_dedup_free(CBMCLSPTestSet *set, bool legacy);
 // Field lookup through c_lsp.c's Rust bridge. field_name NULL
 // resolves the receiver type; field_type non-NULL receives the field's type
 // and the call returns NULL; otherwise the call returns the declaring type.
