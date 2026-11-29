@@ -1,5 +1,7 @@
 //! Read the cs1 scope records into the resolver's arena-owned tables.
 
+mod location;
+
 use super::NAME_CAPACITY;
 use crate::{ffi_output, native_graph_buffer::Node};
 use std::ffi::{CStr, c_char, c_int, c_void};

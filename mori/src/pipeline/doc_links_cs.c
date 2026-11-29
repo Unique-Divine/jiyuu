@@ -4821,6 +4821,23 @@ static cs_res_t resolve_ref(const cs_ctx_t *c, const cs_ref_t *r) {
 
 /* ── Context ─────────────────────────────────────────────────────── */
 
+typedef struct {
+    int region;
+    int type;
+    int member;
+    bool checked_member;
+} cs_source_location_t;
+
+extern bool mori_cs_doclink_source_location(const cs_scope_tables_t *tables, uint32_t line,
+                                           bool file_doc, cs_source_location_t *out);
+
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+static atomic_bool cs_test_use_c_location;
+
+void cbm_doclink_cs_test_use_c_location(bool on) {
+    atomic_store(&cs_test_use_c_location, on);
+}
+
 /* The innermost type of `f` around `line`, or CS_NONE: the last type that
  * starts at or before the line, or the nearest of its outer types that
  * reaches the line (the types are in document order). */
@@ -4867,7 +4884,7 @@ static int region_at(const cs_file_t *f, uint32_t line) {
  * in scope in its documentation. Of the members that start at one line the
  * generic methods stand first (finish_lookups), so the first one tells --
  * however many members a line holds. */
-static int generic_method_at(const cs_file_t *f, uint32_t line) {
+static int generic_method_at(const cs_file_t *f, uint32_t line, bool *checked_member) {
     int lo = 0;
     int hi = f->nmembers;
     while (lo < hi) {
@@ -4879,7 +4896,7 @@ static int generic_method_at(const cs_file_t *f, uint32_t line) {
         }
     }
     if (lo < f->nmembers) {
-        cs_work(SKIP_ONE);
+        *checked_member = true;
         int mi = f->members_by_start[lo];
         const cs_member_t *m = &f->members[mi];
         if (m->start == line && m->kind == 'c' && m->arity > 0) {
@@ -4888,6 +4905,7 @@ static int generic_method_at(const cs_file_t *f, uint32_t line) {
     }
     return CS_NONE;
 }
+#endif
 
 /* A scope of file `file`: the namespace declaration `region`, the type
  * `type` and the ones around it. */
@@ -4905,17 +4923,7 @@ static void ctx_at(cs_ctx_t *c, const cs_index_t *ix, int file, int region, int 
     c->skip_region = CS_NONE;
 }
 
-/* The scope of the definition that starts at `line` (the documented type is
- * itself the innermost one: its members and type parameters are in scope in
- * its own documentation). A file's own doc stands outside every declaration. */
-static void ctx_init(cs_ctx_t *c, const cs_index_t *ix, int file, uint32_t line, bool file_doc) {
-    const cs_file_t *f = &ix->files[file];
-    int type = file_doc ? CS_NONE : type_at(f, line);
-    int region = file_doc ? 0 : (type >= 0 ? f->types[type].region : region_at(f, line));
-    ctx_at(c, ix, file, region, type);
-    c->member = (type >= 0 && f->nmembers > 0) ? generic_method_at(f, line) : CS_NONE;
-}
-
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 /* True when `line` is in a part of the file whose declarations could not be
  * placed (the ranges are sorted and disjoint). */
 static bool line_unplaced(const cs_file_t *f, uint32_t line) {
@@ -4930,6 +4938,45 @@ static bool line_unplaced(const cs_file_t *f, uint32_t line) {
         }
     }
     return lo < f->nunplaced && f->unplaced[lo].from <= line;
+}
+
+static bool source_location_c(const cs_file_t *f, uint32_t line, bool file_doc,
+                              cs_source_location_t *out) {
+    if (!file_doc && line_unplaced(f, line)) {
+        return false;
+    }
+    int type = file_doc ? CS_NONE : type_at(f, line);
+    *out = (cs_source_location_t){
+        .type = type,
+        .region = file_doc ? 0 : (type >= 0 ? f->types[type].region : region_at(f, line)),
+        .member = CS_NONE,
+    };
+    if (type >= 0 && f->nmembers > 0) {
+        out->member = generic_method_at(f, line, &out->checked_member);
+    }
+    return true;
+}
+#endif
+
+static bool source_location(const cs_file_t *f, uint32_t line, bool file_doc,
+                            cs_source_location_t *out) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&cs_test_use_c_location)) {
+        return source_location_c(f, line, file_doc, out);
+    }
+#endif
+    const cs_scope_tables_t tables = {
+        .regions = f->regions,
+        .nregions = f->nregions,
+        .types = f->types,
+        .ntypes = f->ntypes,
+        .members = f->members,
+        .nmembers = f->nmembers,
+        .unplaced = f->unplaced,
+        .nunplaced = f->nunplaced,
+        .members_by_start = f->members_by_start,
+    };
+    return mori_cs_doclink_source_location(&tables, line, file_doc, out);
 }
 
 /* ── Usings and base lists ───────────────────────────────────────── */
@@ -5723,12 +5770,18 @@ static void cs_resolve(const void *index, void *state, int run_file, const CBMDo
         return;
     }
     bool file_doc = (link->flags & CBM_DOCLINK_FLAG_FILE) != 0;
-    if ((!file_doc && line_unplaced(f, link->def_line)) || names_quarantined(ix, f, &r)) {
+    cs_source_location_t location;
+    if (!source_location(f, link->def_line, file_doc, &location) ||
+        names_quarantined(ix, f, &r)) {
         out->reason = CBM_DOCLINK_REASON_GRAPH_GAP;
         return;
     }
+    if (location.checked_member) {
+        cs_work(SKIP_ONE);
+    }
     cs_ctx_t c;
-    ctx_init(&c, ix, file, link->def_line, file_doc);
+    ctx_at(&c, ix, file, location.region, location.type);
+    c.member = location.member;
     c.glob = r.glob;
     c.memo = (cs_memo_t *)state;
     cs_res_t res = resolve_ref(&c, &r);
