@@ -1776,6 +1776,57 @@ TEST(clsp_lambda_body_inference) {
     PASS();
 }
 
+typedef struct {
+    const char *input;
+    const char *expected;
+} CQnCase;
+
+static int check_clsp_qualified_names(const CQnCase *cases, size_t count) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    for (size_t i = 0; i < count; i++) {
+        const char *rust = cbm_c_lsp_test_build_qn(&arena, cases[i].input, false);
+        const char *legacy = cbm_c_lsp_test_build_qn(&arena, cases[i].input, true);
+        ASSERT_STR_EQ(rust, legacy);
+        ASSERT_STR_EQ(rust, cases[i].expected);
+    }
+    cbm_arena_destroy(&arena);
+    return 0;
+}
+
+TEST(clsp_qualified_name_separators) {
+    const CQnCase cases[] = {
+        {NULL, NULL}, {"", ""}, {"leaf", "leaf"}, {"ns::item::leaf", "ns.item.leaf"},
+        {"::root::Name", ".root.Name"}, {"A:::B:C", "A.:B:C"}, {"\xff::Name", "\xff.Name"},
+    };
+    return check_clsp_qualified_names(cases, sizeof(cases) / sizeof(cases[0]));
+}
+
+TEST(clsp_qualified_name_inline_abi_names) {
+    const CQnCase cases[] = {
+        {"std::__1::string", "stdstring"},
+        {"std::__cxx11::basic_string", "stdbasic_string"},
+        {"std::__gnu_cxx::iterator", "stditerator"},
+        {"std::__detail::node", "std.__detail.node"},
+        {"std::__11::string", "std.__11.string"},
+        {"std::__1", "std.__1"},
+        {"__1::leaf", "__1.leaf"},
+        {"std::__1::", "std"},
+        {"std::__1::__cxx11::name", "std__cxx11.name"},
+    };
+    return check_clsp_qualified_names(cases, sizeof(cases) / sizeof(cases[0]));
+}
+
+TEST(clsp_qualified_name_unavailable_arena) {
+    const char *input = "ns::item";
+    CBMArena closed = {0};
+    ASSERT(cbm_c_lsp_test_build_qn(&closed, input, false) == input);
+    ASSERT(cbm_c_lsp_test_build_qn(&closed, input, true) == input);
+    ASSERT(cbm_c_lsp_test_build_qn(NULL, input, false) == input);
+    ASSERT(cbm_c_lsp_test_build_qn(NULL, input, true) == input);
+    PASS();
+}
+
 TEST(clsp_inline_namespace_libc) {
     CBMFileResult *r = extract_cpp("\n"
                                    "namespace std {\n"
@@ -17464,6 +17515,9 @@ SUITE(c_lsp) {
     RUN_TEST(clsp_lambda_trailing_return);
     RUN_TEST(clsp_lambda_body_inference);
     RUN_TEST(clsp_inline_namespace_libc);
+    RUN_TEST(clsp_qualified_name_separators);
+    RUN_TEST(clsp_qualified_name_inline_abi_names);
+    RUN_TEST(clsp_qualified_name_unavailable_arena);
     RUN_TEST(clsp_inline_namespace_gcc);
     RUN_TEST(clsp_implicit_string_conversion);
     RUN_TEST(clsp_numeric_promotion);
