@@ -640,7 +640,46 @@ static const CBMType *rust_eval_literal_type(RustLSPContext *ctx, const char *ki
 static const CBMType *rust_eval_member_access(RustLSPContext *ctx, const CBMType *recv,
                                               const char *member);
 
+typedef const CBMType *(*RustValueEval)(RustLSPContext *ctx, const TSNode *node);
+typedef const char *(*RustValueResolve)(RustLSPContext *ctx, const char *path);
+
+extern const CBMType *cbm_rust_eval_value_type(RustLSPContext *ctx, CBMArena *arena,
+                                               const char *source, const TSNode *node,
+                                               RustValueEval evaluate, RustValueEval parse,
+                                               RustValueResolve resolve);
+extern const CBMType *cbm_rust_refine_value_type(const CBMType *synthesized,
+                                                const CBMType *expected);
+
+static const CBMType *rust_eval_expr_type_with(RustLSPContext *ctx, TSNode node,
+                                              RustValueEval values);
+
+static const CBMType *rust_eval_value_c(RustLSPContext *ctx, const TSNode *raw);
+
+static const CBMType *rust_eval_value_c_visit(RustLSPContext *ctx, TSNode node) {
+    return rust_eval_expr_type_with(ctx, node, rust_eval_value_c);
+}
+
+static const CBMType *rust_eval_value_visit(RustLSPContext *ctx, const TSNode *node) {
+    return rust_eval_expr_type(ctx, *node);
+}
+
+const CBMType *cbm_rust_statement_parse_type(RustLSPContext *ctx, const TSNode *node);
+
+static const CBMType *rust_eval_value(RustLSPContext *ctx, const TSNode *node) {
+    return cbm_rust_eval_value_type(ctx, ctx->arena, ctx->source, node, rust_eval_value_visit,
+                                    cbm_rust_statement_parse_type, resolve_path_to_type_qn);
+}
+
 const CBMType *rust_eval_expr_type(RustLSPContext *ctx, TSNode node) {
+    return rust_eval_expr_type_with(ctx, node, rust_eval_value);
+}
+
+const CBMType *cbm_rust_eval_expr_type_c(RustLSPContext *ctx, TSNode node) {
+    return rust_eval_value_c_visit(ctx, node);
+}
+
+static const CBMType *rust_eval_expr_type_with(RustLSPContext *ctx, TSNode node,
+                                              RustValueEval values) {
     if (ts_node_is_null(node)) {
         return cbm_type_unknown();
     }
@@ -712,7 +751,7 @@ const CBMType *rust_eval_expr_type(RustLSPContext *ctx, TSNode node) {
     if (strcmp(kind, "generic_function") == 0) {
         TSNode fn = ts_node_child_by_field_name(node, "function", 8);
         if (!ts_node_is_null(fn)) {
-            return rust_eval_expr_type(ctx, fn);
+            return rust_eval_expr_type_with(ctx, fn, values);
         }
     }
 
@@ -723,7 +762,7 @@ const CBMType *rust_eval_expr_type(RustLSPContext *ctx, TSNode node) {
         if (ts_node_is_null(value) || ts_node_is_null(field)) {
             return cbm_type_unknown();
         }
-        const CBMType *recv = rust_eval_expr_type(ctx, value);
+        const CBMType *recv = rust_eval_expr_type_with(ctx, value, values);
         const char *fk = ts_node_type(field);
         if (strcmp(fk, "integer_literal") == 0) {
             /* Tuple field access. */
@@ -815,8 +854,8 @@ const CBMType *rust_eval_expr_type(RustLSPContext *ctx, TSNode node) {
                                 if (is_wrapper && !ts_node_is_null(args_node)) {
                                     uint32_t anc = ts_node_named_child_count(args_node);
                                     if (anc > 0) {
-                                        const CBMType *arg_t = rust_eval_expr_type(
-                                            ctx, ts_node_named_child(args_node, 0));
+                                        const CBMType *arg_t = rust_eval_expr_type_with(
+                                            ctx, ts_node_named_child(args_node, 0), values);
                                         if (arg_t && !cbm_type_is_unknown(arg_t)) {
                                             return cbm_type_template(ctx->arena, f->receiver_type,
                                                                      &arg_t, 1);
@@ -871,8 +910,8 @@ const CBMType *rust_eval_expr_type(RustLSPContext *ctx, TSNode node) {
                                     !ts_node_is_null(args_node)) {
                                     uint32_t anc = ts_node_named_child_count(args_node);
                                     if (anc > 0) {
-                                        const CBMType *arg_t = rust_eval_expr_type(
-                                            ctx, ts_node_named_child(args_node, 0));
+                                        const CBMType *arg_t = rust_eval_expr_type_with(
+                                            ctx, ts_node_named_child(args_node, 0), values);
                                         if (arg_t && !cbm_type_is_unknown(arg_t)) {
                                             return cbm_type_template(ctx->arena, head, &arg_t, 1);
                                         }
@@ -892,7 +931,7 @@ const CBMType *rust_eval_expr_type(RustLSPContext *ctx, TSNode node) {
             TSNode value = ts_node_child_by_field_name(func_node, "value", 5);
             TSNode field = ts_node_child_by_field_name(func_node, "field", 5);
             if (!ts_node_is_null(value) && !ts_node_is_null(field)) {
-                const CBMType *recv = rust_eval_expr_type(ctx, value);
+                const CBMType *recv = rust_eval_expr_type_with(ctx, value, values);
                 char *mname = rust_node_text(ctx, field);
                 if (mname && recv) {
                     const CBMType *base = recv;
@@ -1114,7 +1153,7 @@ const CBMType *rust_eval_expr_type(RustLSPContext *ctx, TSNode node) {
         }
 
         /* Fallback: function expression's return type. */
-        const CBMType *func_type = rust_eval_expr_type(ctx, func_node);
+        const CBMType *func_type = rust_eval_expr_type_with(ctx, func_node, values);
         if (func_type && func_type->kind == CBM_TYPE_FUNC && func_type->data.func.return_types &&
             func_type->data.func.return_types[0]) {
             return func_type->data.func.return_types[0];
@@ -1124,6 +1163,13 @@ const CBMType *rust_eval_expr_type(RustLSPContext *ctx, TSNode node) {
         }
         return cbm_type_unknown();
     }
+
+    return values(ctx, &node);
+}
+
+static const CBMType *rust_eval_value_c(RustLSPContext *ctx, const TSNode *raw) {
+    TSNode node = *raw;
+    const char *kind = ts_node_type(node);
 
     /* macro_invocation: vec!, format!, … */
     if (strcmp(kind, "macro_invocation") == 0) {
@@ -1144,7 +1190,7 @@ const CBMType *rust_eval_expr_type(RustLSPContext *ctx, TSNode node) {
                 uint32_t nc = ts_node_named_child_count(args);
                 for (uint32_t i = 0; i < nc; i++) {
                     TSNode c = ts_node_named_child(args, i);
-                    const CBMType *elem = rust_eval_expr_type(ctx, c);
+                    const CBMType *elem = rust_eval_value_c_visit(ctx, c);
                     if (elem && !cbm_type_is_unknown(elem)) {
                         return cbm_type_template(ctx->arena, "alloc.vec.Vec", &elem, 1);
                     }
@@ -1167,7 +1213,7 @@ const CBMType *rust_eval_expr_type(RustLSPContext *ctx, TSNode node) {
         if (ts_node_is_null(value) && ts_node_named_child_count(node) > 0) {
             value = ts_node_named_child(node, 0);
         }
-        return cbm_type_reference(ctx->arena, rust_eval_expr_type(ctx, value));
+        return cbm_type_reference(ctx->arena, rust_eval_value_c_visit(ctx, value));
     }
 
     /* unary_expression — *x dereferences, !x is bool, -x same as operand */
@@ -1185,7 +1231,7 @@ const CBMType *rust_eval_expr_type(RustLSPContext *ctx, TSNode node) {
             }
         }
         const CBMType *inner =
-            ts_node_is_null(operand) ? cbm_type_unknown() : rust_eval_expr_type(ctx, operand);
+            ts_node_is_null(operand) ? cbm_type_unknown() : rust_eval_value_c_visit(ctx, operand);
         if (op && strcmp(op, "*") == 0) {
             if (inner && inner->kind == CBM_TYPE_REFERENCE) {
                 return inner->data.reference.elem;
@@ -1219,7 +1265,7 @@ const CBMType *rust_eval_expr_type(RustLSPContext *ctx, TSNode node) {
             break;
         }
         if (!ts_node_is_null(left)) {
-            return rust_eval_expr_type(ctx, left);
+            return rust_eval_value_c_visit(ctx, left);
         }
         return cbm_type_unknown();
     }
@@ -1230,7 +1276,7 @@ const CBMType *rust_eval_expr_type(RustLSPContext *ctx, TSNode node) {
         if (ts_node_is_null(value) && ts_node_named_child_count(node) > 0) {
             value = ts_node_named_child(node, 0);
         }
-        const CBMType *op_type = rust_eval_expr_type(ctx, value);
+        const CBMType *op_type = rust_eval_value_c_visit(ctx, value);
         const CBMType *base = op_type;
         while (base && base->kind == CBM_TYPE_REFERENCE)
             base = base->data.reference.elem;
@@ -1253,12 +1299,12 @@ const CBMType *rust_eval_expr_type(RustLSPContext *ctx, TSNode node) {
 
     /* parenthesized_expression */
     if (strcmp(kind, "parenthesized_expression") == 0 && ts_node_named_child_count(node) > 0) {
-        return rust_eval_expr_type(ctx, ts_node_named_child(node, 0));
+        return rust_eval_value_c_visit(ctx, ts_node_named_child(node, 0));
     }
 
     /* try_expression: e? — peel one Result<T, _> / Option<T> layer. */
     if (strcmp(kind, "try_expression") == 0 && ts_node_named_child_count(node) > 0) {
-        const CBMType *inner = rust_eval_expr_type(ctx, ts_node_named_child(node, 0));
+        const CBMType *inner = rust_eval_value_c_visit(ctx, ts_node_named_child(node, 0));
         if (inner && inner->kind == CBM_TYPE_TEMPLATE) {
             const char *nm = inner->data.template_type.template_name;
             if ((strstr(nm, "Result") || strstr(nm, "Option")) &&
@@ -1271,7 +1317,7 @@ const CBMType *rust_eval_expr_type(RustLSPContext *ctx, TSNode node) {
 
     /* await_expression: future.await — peel one Future / Poll layer naively. */
     if (strcmp(kind, "await_expression") == 0 && ts_node_named_child_count(node) > 0) {
-        const CBMType *inner = rust_eval_expr_type(ctx, ts_node_named_child(node, 0));
+        const CBMType *inner = rust_eval_value_c_visit(ctx, ts_node_named_child(node, 0));
         if (inner && inner->kind == CBM_TYPE_TEMPLATE && inner->data.template_type.arg_count > 0) {
             return inner->data.template_type.template_args[0];
         }
@@ -1292,7 +1338,7 @@ const CBMType *rust_eval_expr_type(RustLSPContext *ctx, TSNode node) {
         int count = 0;
         uint32_t nc = ts_node_named_child_count(node);
         for (uint32_t i = 0; i < nc && count < 16; i++) {
-            elems[count++] = rust_eval_expr_type(ctx, ts_node_named_child(node, i));
+            elems[count++] = rust_eval_value_c_visit(ctx, ts_node_named_child(node, i));
         }
         if (count == 0) {
             return cbm_type_builtin(ctx->arena, "()");
@@ -1306,7 +1352,7 @@ const CBMType *rust_eval_expr_type(RustLSPContext *ctx, TSNode node) {
     /* array_expression: [a, b, c] */
     if (strcmp(kind, "array_expression") == 0) {
         if (ts_node_named_child_count(node) > 0) {
-            const CBMType *elem = rust_eval_expr_type(ctx, ts_node_named_child(node, 0));
+            const CBMType *elem = rust_eval_value_c_visit(ctx, ts_node_named_child(node, 0));
             return cbm_type_slice(ctx->arena, elem);
         }
         return cbm_type_unknown();
@@ -1320,7 +1366,7 @@ const CBMType *rust_eval_expr_type(RustLSPContext *ctx, TSNode node) {
         uint32_t nc = ts_node_named_child_count(node);
         for (uint32_t i = 0; i < nc; i++) {
             TSNode c = ts_node_named_child(node, i);
-            const CBMType *t = rust_eval_expr_type(ctx, c);
+            const CBMType *t = rust_eval_value_c_visit(ctx, c);
             if (t && !cbm_type_is_unknown(t)) {
                 elem_type = t;
                 break;
@@ -1357,7 +1403,7 @@ const CBMType *rust_eval_expr_type(RustLSPContext *ctx, TSNode node) {
     if (strcmp(kind, "if_expression") == 0) {
         TSNode cons = ts_node_child_by_field_name(node, "consequence", 11);
         if (!ts_node_is_null(cons)) {
-            return rust_eval_expr_type(ctx, cons);
+            return rust_eval_value_c_visit(ctx, cons);
         }
     }
     if (strcmp(kind, "match_expression") == 0) {
@@ -1370,7 +1416,7 @@ const CBMType *rust_eval_expr_type(RustLSPContext *ctx, TSNode node) {
                 if (strcmp(ts_node_type(arm), "match_arm") == 0) {
                     TSNode v = ts_node_child_by_field_name(arm, "value", 5);
                     if (!ts_node_is_null(v)) {
-                        return rust_eval_expr_type(ctx, v);
+                        return rust_eval_value_c_visit(ctx, v);
                     }
                 }
             }
@@ -1393,7 +1439,7 @@ const CBMType *rust_eval_expr_type(RustLSPContext *ctx, TSNode node) {
             }
         }
         if (found) {
-            return rust_eval_expr_type(ctx, last);
+            return rust_eval_value_c_visit(ctx, last);
         }
         return cbm_type_builtin(ctx->arena, "()");
     }
@@ -1433,7 +1479,12 @@ const CBMType *rust_eval_expr_type(RustLSPContext *ctx, TSNode node) {
  * type (unknown, or a TEMPLATE without args, or a NAMED that the hint
  * refines), we substitute the hint when it matches structurally. */
 const CBMType *rust_eval_expr_typed(RustLSPContext *ctx, TSNode node, const CBMType *expected) {
-    const CBMType *synth = rust_eval_expr_type(ctx, node);
+    return cbm_rust_refine_value_type(rust_eval_expr_type(ctx, node), expected);
+}
+
+const CBMType *cbm_rust_eval_expr_typed_c(RustLSPContext *ctx, TSNode node,
+                                         const CBMType *expected) {
+    const CBMType *synth = cbm_rust_eval_expr_type_c(ctx, node);
     if (!expected)
         return synth;
     if (!synth || cbm_type_is_unknown(synth)) {
@@ -2318,11 +2369,12 @@ typedef struct {
     const CBMType *const *children;
     int count;
     unsigned int kind;
-} RustPatternType;
+} RustTypeView;
 
-_Static_assert(CBM_TYPE_NAMED == 1 && CBM_TYPE_TUPLE == 10 && CBM_TYPE_REFERENCE == 12 &&
+_Static_assert(CBM_TYPE_NAMED == 1 && CBM_TYPE_POINTER == 2 && CBM_TYPE_SLICE == 3 &&
+                   CBM_TYPE_TUPLE == 10 && CBM_TYPE_REFERENCE == 12 &&
                    CBM_TYPE_TEMPLATE == 14,
-               "keep Rust binding type kinds in sync");
+               "keep Rust type kinds in sync");
 
 RustStatementView cbm_rust_statement_view(RustLSPContext *ctx) {
     return (RustStatementView){
@@ -2336,14 +2388,20 @@ RustStatementView cbm_rust_statement_view(RustLSPContext *ctx) {
     };
 }
 
-RustPatternType cbm_rust_pattern_type(const CBMType *type) {
+RustTypeView cbm_rust_type_view(const CBMType *type) {
     if (!type) {
-        return (RustPatternType){0};
+        return (RustTypeView){0};
     }
-    RustPatternType view = {.kind = type->kind};
+    RustTypeView view = {.kind = type->kind};
     switch (type->kind) {
     case CBM_TYPE_NAMED:
         view.name = type->data.named.qualified_name;
+        break;
+    case CBM_TYPE_POINTER:
+        view.inner = type->data.pointer.elem;
+        break;
+    case CBM_TYPE_SLICE:
+        view.inner = type->data.slice.elem;
         break;
     case CBM_TYPE_REFERENCE:
         view.inner = type->data.reference.elem;
