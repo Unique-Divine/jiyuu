@@ -1,7 +1,7 @@
 //! Refine the local Rust registry with AST fields, return types, and impl relations.
 
 use std::ffi::{CStr, c_char, c_int, c_void};
-use std::ptr::null;
+use std::ptr::{null, null_mut};
 
 use crate::ffi_output;
 use crate::go_eval::native::{Type, cbm_type_named};
@@ -11,16 +11,17 @@ use crate::native_type_registry::{
 };
 use crate::node_helpers::cbm_node_text;
 use crate::php_names::cbm_arena_sprintf;
-use crate::rust_derive_methods::cbm_rust_local_first_type;
+use crate::rust_derive_methods::cbm_rust_register_derive_methods;
 use crate::rust_expr_calls::{cbm_rust_expr_function, is_self};
 use crate::rust_local_defs::{
-    cbm_rust_local_add_type, cbm_rust_local_type_count,
+    FileDefs, cbm_rust_local_add_type, cbm_rust_local_type_count,
+    cbm_rust_register_local_defs,
 };
 use crate::rust_path::cbm_rust_path_strip_impl_args;
 use crate::rust_registry_traits::{
     TraitIndex, cbm_rust_canonical_impl_trait,
     cbm_rust_registered_type_add_embedded, cbm_rust_trait_index_get,
-    cbm_rust_trait_index_put,
+    cbm_rust_trait_index_put, cbm_rust_trait_registry_row,
 };
 
 type Name = *const c_char;
@@ -47,6 +48,7 @@ struct Relation {
 }
 
 unsafe extern "C" {
+    fn cbm_rust_local_type_start(index: *const c_void, name: Name) -> c_int;
     fn cbm_rust_refine_parse(
         file: &Refine,
         node: &RawNode,
@@ -87,6 +89,49 @@ unsafe extern "C" {
         receiver: Name,
         method: Name,
     ) -> Name;
+}
+
+/// # Safety
+/// The registry, index, and name must stay live through the lookup.
+#[unsafe(no_mangle)]
+pub(super) unsafe extern "C" fn cbm_rust_local_first_type(
+    registry: *mut TypeRegistry,
+    index: *const c_void,
+    qualified: Name,
+) -> *mut RegisteredType {
+    // SAFETY: The native index and each inspected type row belong to this build.
+    unsafe {
+        let start = cbm_rust_local_type_start(index, qualified);
+        if start < 0 {
+            return null_mut();
+        }
+        let name = CStr::from_ptr(qualified);
+        for row_index in start..cbm_rust_local_type_count(registry) {
+            let row = cbm_rust_trait_registry_row(registry, row_index);
+            if !row.name.is_null() && CStr::from_ptr(row.name) == name {
+                return cbm_rust_refine_type_at(registry, row_index);
+            }
+        }
+        null_mut()
+    }
+}
+
+/// # Safety
+/// The build views, scratch storage, and root must all belong to the same file.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_rust_refine_local_registry(
+    definitions: &FileDefs,
+    refine: &Refine,
+    root: &RawNode,
+) {
+    // SAFETY: Each pass borrows the native registry and its build-time tables.
+    unsafe {
+        cbm_rust_register_local_defs(definitions);
+        cbm_rust_refine_local_fields(refine, root);
+        cbm_rust_register_derive_methods(definitions);
+        cbm_rust_refine_local_methods(refine, root);
+        cbm_rust_refine_local_relations(refine);
+    }
 }
 
 struct FirstRows(*mut c_void);
