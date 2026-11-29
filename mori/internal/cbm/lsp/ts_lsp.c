@@ -252,6 +252,7 @@ static const CBMType *cbm_ts_lsp_parse_signature_param_text(CBMArena *arena, con
     return parse_ts_type_text(arena, text, module_qn);
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 // Return param-type CBMType array from a CBMDefinition's param_types text array.
 static const CBMType **parse_param_types_array(CBMArena *arena, const char **texts,
                                                const char *module_qn) {
@@ -272,6 +273,7 @@ static const CBMType **parse_param_types_array(CBMArena *arena, const char **tex
     arr[count] = NULL;
     return arr;
 }
+#endif
 
 // ── Partial structural subtyping (relater) ────────────────────────────────────
 //
@@ -1440,9 +1442,10 @@ static int ts_receiver_row_next(const CBMTypeRegistry *reg, CBMNameRows *rows, C
     return -1;
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 // Build a registry from result->defs: register Class/Interface as types; Function/Method
 // as funcs. Walks AST briefly for class fields/extends.
-static void register_file_defs(CBMArena *arena, CBMTypeRegistry *reg, CBMFileResult *result,
+static void register_file_defs_c(CBMArena *arena, CBMTypeRegistry *reg, CBMFileResult *result,
                                const char *module_qn) {
     for (int i = 0; i < result->defs.count; i++) {
         CBMDefinition *d = &result->defs.items[i];
@@ -1638,6 +1641,7 @@ static void register_file_defs(CBMArena *arena, CBMTypeRegistry *reg, CBMFileRes
     }
     cbm_arena_destroy(&rows_arena);
 }
+#endif
 
 static void ts_walk_overflow(int top, uint32_t count, const char *walker) {
     char pending[24];
@@ -1997,6 +2001,170 @@ void cbm_ts_lsp_test_sweep_shapes(TSLSPContext *ctx, TSNode root, CBMTypeRegistr
 }
 #endif
 
+typedef struct {
+    const char *qn;
+    const char *name;
+    const char *label;
+} TSPopulationSymbol;
+
+typedef struct {
+    TSPopulationSymbol symbol;
+    const char **bases;
+    const char *raw_return;
+    const char **returns;
+    const char **param_names;
+    const char **param_types;
+    const char *const *ordered_params;
+    int ordered_count;
+} TSFileDefinition;
+
+typedef struct {
+    TSPopulationSymbol symbol;
+    const char *module;
+    const char *embedded;
+    const char *fields;
+    const char *methods;
+    const char *returns;
+    const char *const *ordered_params;
+    int ordered_count;
+    const char *receiver;
+} TSCrossDefinition;
+
+typedef struct {
+    const char *qn;
+    const char *name;
+    const char **embedded;
+    const char **fields;
+    const CBMType **field_types;
+    bool interface;
+} TSPopulationType;
+
+typedef struct {
+    const CBMType *(*parse)(CBMArena *, const char *, const char *);
+    const CBMType **(*ordered)(CBMArena *, const char *const *, int, const char *);
+    const char *(*qualify)(CBMArena *, const char *, const char *);
+    void (*add_type)(CBMTypeRegistry *, const TSPopulationType *);
+    void (*add_func)(CBMTypeRegistry *, const char *, const char *, const char *,
+                     const CBMType *, int);
+    CBMRegisteredType *(*last_type)(CBMTypeRegistry *);
+    void (*set_methods)(CBMRegisteredType *, const char **, const char **);
+} TSPopulationOps;
+
+typedef struct {
+    const char *name;
+    const char *qn;
+    const char *receiver;
+} TSPopulationFunctionNames;
+
+typedef struct {
+    CBMRegisteredType *row;
+    const char *qn;
+} TSPopulationTypeName;
+
+typedef struct {
+    TSPopulationFunctionNames (*function)(const CBMTypeRegistry *, int);
+    TSPopulationTypeName (*type_name)(CBMTypeRegistry *, int);
+    int (*next)(const CBMTypeRegistry *, CBMNameRows *, CBMArena *, const char **, const char *,
+                int);
+    void (*set_methods)(CBMRegisteredType *, const char **, const char **);
+} TSMethodRowsOps;
+
+static TSFileDefinition ts_file_definition(const void *defs, int index) {
+    const CBMDefinition *d = &((const CBMDefinition *)defs)[index];
+    return (TSFileDefinition){{d->qualified_name, d->name, d->label}, d->base_classes,
+                             d->return_type, d->return_types, d->param_names, d->param_types,
+                             d->signature_param_types, d->signature_param_count};
+}
+
+static TSCrossDefinition ts_cross_definition(const void *defs, int index) {
+    const CBMLSPDef *d = &((const CBMLSPDef *)defs)[index];
+    return (TSCrossDefinition){{d->qualified_name, d->short_name, d->label}, d->def_module_qn,
+                              d->embedded_types, d->field_defs, d->method_names_str,
+                              d->return_types, d->signature_param_types, d->signature_param_count,
+                              d->receiver_type};
+}
+
+static void ts_population_add_type(CBMTypeRegistry *reg, const TSPopulationType *type) {
+    CBMRegisteredType row = {.qualified_name = type->qn, .short_name = type->name,
+                             .embedded_types = type->embedded, .field_names = type->fields,
+                             .field_types = type->field_types, .is_interface = type->interface};
+    cbm_registry_add_type(reg, row);
+}
+
+static CBMRegisteredType *ts_population_last_type(CBMTypeRegistry *reg) {
+    return reg->type_count > 0 ? &reg->types[reg->type_count - 1] : NULL;
+}
+
+static const CBMType **ts_population_ordered(CBMArena *arena, const char *const *texts,
+                                             int count, const char *module) {
+    CBMTSLSPSignatureParserContext parser = {module};
+    return cbm_type_materialize_signature_params(
+        arena, texts, count, cbm_ts_lsp_parse_signature_param_text, &parser);
+}
+
+static TSPopulationFunctionNames ts_population_function(const CBMTypeRegistry *reg, int row) {
+    const CBMRegisteredFunc *f = &reg->funcs[row];
+    return (TSPopulationFunctionNames){f->short_name, f->qualified_name, f->receiver_type};
+}
+
+static TSPopulationTypeName ts_population_type_name(CBMTypeRegistry *reg, int row) {
+    return (TSPopulationTypeName){&reg->types[row], reg->types[row].qualified_name};
+}
+
+static const TSPopulationOps ts_population_ops = {
+    .parse = parse_ts_type_text,
+    .ordered = ts_population_ordered,
+    .qualify = ts_symbol_join,
+    .add_type = ts_population_add_type,
+    .add_func = ts_shape_add_method,
+    .last_type = ts_population_last_type,
+    .set_methods = ts_shape_set_methods,
+};
+
+static const TSMethodRowsOps ts_method_rows_ops = {
+    .function = ts_population_function,
+    .type_name = ts_population_type_name,
+    .next = ts_receiver_row_next,
+    .set_methods = ts_shape_set_methods,
+};
+
+extern void cbm_rust_ts_register_file_defs(CBMArena *, CBMTypeRegistry *, const void *, int,
+                                           const char *, const TSPopulationOps *,
+                                           TSFileDefinition (*)(const void *, int));
+extern void cbm_rust_ts_register_cross_defs(CBMArena *, CBMTypeRegistry *, const void *, int,
+                                            const TSPopulationOps *,
+                                            TSCrossDefinition (*)(const void *, int));
+extern void cbm_rust_ts_attach_file_methods(CBMArena *, CBMTypeRegistry *, CBMArena *,
+                                            CBMNameRows *, int, int, const TSMethodRowsOps *);
+
+static void register_file_defs(CBMArena *arena, CBMTypeRegistry *reg, CBMFileResult *result,
+                               const char *module_qn) {
+    cbm_rust_ts_register_file_defs(arena, reg, result->defs.items, result->defs.count, module_qn,
+                                   &ts_population_ops, ts_file_definition);
+    CBMArena scratch;
+    cbm_arena_init_lazy(&scratch, TS_SCRATCH_ARENA_BLOCK);
+    CBMNameRows rows = {0};
+    cbm_rust_ts_attach_file_methods(arena, reg, &scratch, &rows, reg->func_count, reg->type_count,
+                                    &ts_method_rows_ops);
+    cbm_arena_destroy(&scratch);
+}
+
+static void ts_register_lsp_defs(CBMArena *arena, CBMTypeRegistry *reg, CBMLSPDef *defs,
+                                 int count) {
+    cbm_rust_ts_register_cross_defs(arena, reg, defs, count, &ts_population_ops,
+                                    ts_cross_definition);
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+void cbm_ts_lsp_test_register_file_defs(CBMArena *arena, CBMTypeRegistry *reg,
+                                        CBMFileResult *result, const char *module_qn, bool legacy) {
+    if (legacy)
+        register_file_defs_c(arena, reg, result, module_qn);
+    else
+        register_file_defs(arena, reg, result, module_qn);
+}
+#endif
+
 void cbm_run_ts_lsp(CBMArena *arena, CBMFileResult *result, const char *source, int source_len,
                     TSNode root, bool js_mode, bool jsx_mode, bool dts_mode) {
     if (!arena || !result || !source || ts_node_is_null(root))
@@ -2055,7 +2223,8 @@ void cbm_run_ts_lsp(CBMArena *arena, CBMFileResult *result, const char *source, 
  * loop in cbm_run_ts_lsp_cross — KEEP IN SYNC. Shared by the Tier 2
  * pre-built registry builder + per-file overlay builder. Def-driven
  * (return/field/embedded/method info from def strings). */
-static void ts_register_lsp_defs(CBMArena *arena, CBMTypeRegistry *reg, CBMLSPDef *defs,
+#ifdef CBM_ENABLE_TEST_SEAMS
+static void ts_register_lsp_defs_c(CBMArena *arena, CBMTypeRegistry *reg, CBMLSPDef *defs,
                                  int def_count) {
     for (int i = 0; i < def_count; i++) {
         const CBMLSPDef *d = &defs[i];
@@ -2199,6 +2368,166 @@ static void ts_register_lsp_defs(CBMArena *arena, CBMTypeRegistry *reg, CBMLSPDe
     }
 }
 
+static void ts_register_full_cross_defs_c(CBMArena *arena, CBMTypeRegistry *reg,
+                                          CBMLSPDef *defs, int def_count) {
+    for (int i = 0; i < def_count; i++) {
+        const CBMLSPDef *d = &defs[i];
+        if (!d->qualified_name || !d->short_name || !d->label)
+            continue;
+
+        if (strcmp(d->label, "Class") == 0 || strcmp(d->label, "Interface") == 0) {
+            CBMRegisteredType rt;
+            memset(&rt, 0, sizeof(rt));
+            rt.qualified_name = d->qualified_name;
+            rt.short_name = d->short_name;
+            rt.is_interface = (strcmp(d->label, "Interface") == 0);
+            // Embedded types (extends list) — pipe-separated.
+            if (d->embedded_types && d->embedded_types[0]) {
+                int n = 1;
+                for (const char *s = d->embedded_types; *s; s++)
+                    if (*s == '|')
+                        n++;
+                const char **arr =
+                    (const char **)cbm_arena_alloc(arena, (size_t)(n + 1) * sizeof(const char *));
+                if (arr) {
+                    int idx = 0;
+                    const char *start = d->embedded_types;
+                    for (const char *s = d->embedded_types;; s++) {
+                        if (*s == '|' || *s == '\0') {
+                            arr[idx++] = cbm_arena_strndup(arena, start, (size_t)(s - start));
+                            if (*s == '\0')
+                                break;
+                            start = s + 1;
+                        }
+                    }
+                    arr[idx] = NULL;
+                    rt.embedded_types = arr;
+                }
+            }
+            // Field defs (interface members, "name:type|name:type").
+            if (d->field_defs && d->field_defs[0]) {
+                int n = 1;
+                for (const char *s = d->field_defs; *s; s++)
+                    if (*s == '|')
+                        n++;
+                const char **fn_arr =
+                    (const char **)cbm_arena_alloc(arena, (size_t)(n + 1) * sizeof(const char *));
+                const CBMType **ft_arr = (const CBMType **)cbm_arena_alloc(
+                    arena, (size_t)(n + 1) * sizeof(const CBMType *));
+                if (fn_arr && ft_arr) {
+                    int idx = 0;
+                    const char *start = d->field_defs;
+                    for (const char *s = d->field_defs;; s++) {
+                        if (*s == '|' || *s == '\0') {
+                            char *pair = cbm_arena_strndup(arena, start, (size_t)(s - start));
+                            char *colon = pair ? strchr(pair, ':') : NULL;
+                            if (pair && colon) {
+                                *colon = '\0';
+                                fn_arr[idx] = pair;
+                                ft_arr[idx] =
+                                    parse_ts_type_text(arena, colon + 1, d->def_module_qn);
+                                idx++;
+                            }
+                            if (*s == '\0')
+                                break;
+                            start = s + 1;
+                        }
+                    }
+                    fn_arr[idx] = NULL;
+                    ft_arr[idx] = NULL;
+                    rt.field_names = fn_arr;
+                    rt.field_types = ft_arr;
+                }
+            }
+            cbm_registry_add_type(reg, rt);
+            // Method names from method_names_str.
+            if (d->method_names_str && d->method_names_str[0]) {
+                int n = 1;
+                for (const char *s = d->method_names_str; *s; s++)
+                    if (*s == '|')
+                        n++;
+                const char **mn_arr =
+                    (const char **)cbm_arena_alloc(arena, (size_t)(n + 1) * sizeof(const char *));
+                const char **mqn_arr =
+                    (const char **)cbm_arena_alloc(arena, (size_t)(n + 1) * sizeof(const char *));
+                if (mn_arr && mqn_arr) {
+                    int idx = 0;
+                    const char *start = d->method_names_str;
+                    for (const char *s = d->method_names_str;; s++) {
+                        if (*s == '|' || *s == '\0') {
+                            char *m = cbm_arena_strndup(arena, start, (size_t)(s - start));
+                            mn_arr[idx] = m;
+                            mqn_arr[idx] = cbm_arena_sprintf(arena, "%s.%s", d->qualified_name, m);
+                            idx++;
+                            if (*s == '\0')
+                                break;
+                            start = s + 1;
+                        }
+                    }
+                    mn_arr[idx] = NULL;
+                    mqn_arr[idx] = NULL;
+                    // Find the type we just inserted and attach.
+                    if (reg->type_count > 0) {
+                        CBMRegisteredType *rt_just = &reg->types[reg->type_count - 1];
+                        rt_just->method_names = mn_arr;
+                        rt_just->method_qns = mqn_arr;
+                    }
+                }
+            }
+        } else if (strcmp(d->label, "Function") == 0 || strcmp(d->label, "Method") == 0) {
+            CBMRegisteredFunc rf;
+            memset(&rf, 0, sizeof(rf));
+            rf.qualified_name = d->qualified_name;
+            rf.short_name = d->short_name;
+            rf.min_params = -1;
+            // Return types from pipe-separated return_types text.
+            const CBMType **rets = NULL;
+            if (d->return_types && d->return_types[0]) {
+                int n = 1;
+                for (const char *s = d->return_types; *s; s++)
+                    if (*s == '|')
+                        n++;
+                rets = (const CBMType **)cbm_arena_alloc(arena,
+                                                         (size_t)(n + 1) * sizeof(const CBMType *));
+                if (rets) {
+                    int idx = 0;
+                    const char *start = d->return_types;
+                    for (const char *s = d->return_types;; s++) {
+                        if (*s == '|' || *s == '\0') {
+                            char *part = cbm_arena_strndup(arena, start, (size_t)(s - start));
+                            rets[idx++] = parse_ts_type_text(arena, part, d->def_module_qn);
+                            if (*s == '\0')
+                                break;
+                            start = s + 1;
+                        }
+                    }
+                    rets[idx] = NULL;
+                }
+            }
+            CBMTSLSPSignatureParserContext param_parser_ctx = {d->def_module_qn};
+            const CBMType **params = cbm_type_materialize_signature_params(
+                arena, d->signature_param_types, d->signature_param_count,
+                cbm_ts_lsp_parse_signature_param_text, &param_parser_ctx);
+            rf.signature = cbm_type_func(arena, NULL, params, rets);
+            if (strcmp(d->label, "Method") == 0 && d->receiver_type) {
+                rf.receiver_type = d->receiver_type;
+            }
+            cbm_registry_add_func(reg, rf);
+        }
+    }
+}
+
+void cbm_ts_lsp_test_register_cross_defs(CBMArena *arena, CBMTypeRegistry *reg, CBMLSPDef *defs,
+                                         int count, int reference) {
+    if (reference == 1)
+        ts_register_lsp_defs_c(arena, reg, defs, count);
+    else if (reference == 2)
+        ts_register_full_cross_defs_c(arena, reg, defs, count);
+    else
+        ts_register_lsp_defs(arena, reg, defs, count);
+}
+#endif
+
 /* Tier 2: build a project-wide TS/JS/TSX registry ONCE from all defs
  * (filters by lang). Shared READ-ONLY *base* across resolve workers.
  * Per-file overlays (built by cbm_run_ts_lsp_cross_with_registry)
@@ -2320,152 +2649,7 @@ void cbm_run_ts_lsp_cross(CBMArena *arena, const char *source, int source_len,
     cbm_registry_init(&reg, arena);
     cbm_ts_stdlib_register(&reg, arena);
 
-    // Register cross-file defs.
-    for (int i = 0; i < def_count; i++) {
-        const CBMLSPDef *d = &defs[i];
-        if (!d->qualified_name || !d->short_name || !d->label)
-            continue;
-
-        if (strcmp(d->label, "Class") == 0 || strcmp(d->label, "Interface") == 0) {
-            CBMRegisteredType rt;
-            memset(&rt, 0, sizeof(rt));
-            rt.qualified_name = d->qualified_name;
-            rt.short_name = d->short_name;
-            rt.is_interface = (strcmp(d->label, "Interface") == 0);
-            // Embedded types (extends list) — pipe-separated.
-            if (d->embedded_types && d->embedded_types[0]) {
-                int n = 1;
-                for (const char *s = d->embedded_types; *s; s++)
-                    if (*s == '|')
-                        n++;
-                const char **arr =
-                    (const char **)cbm_arena_alloc(arena, (size_t)(n + 1) * sizeof(const char *));
-                if (arr) {
-                    int idx = 0;
-                    const char *start = d->embedded_types;
-                    for (const char *s = d->embedded_types;; s++) {
-                        if (*s == '|' || *s == '\0') {
-                            arr[idx++] = cbm_arena_strndup(arena, start, (size_t)(s - start));
-                            if (*s == '\0')
-                                break;
-                            start = s + 1;
-                        }
-                    }
-                    arr[idx] = NULL;
-                    rt.embedded_types = arr;
-                }
-            }
-            // Field defs (interface members, "name:type|name:type").
-            if (d->field_defs && d->field_defs[0]) {
-                int n = 1;
-                for (const char *s = d->field_defs; *s; s++)
-                    if (*s == '|')
-                        n++;
-                const char **fn_arr =
-                    (const char **)cbm_arena_alloc(arena, (size_t)(n + 1) * sizeof(const char *));
-                const CBMType **ft_arr = (const CBMType **)cbm_arena_alloc(
-                    arena, (size_t)(n + 1) * sizeof(const CBMType *));
-                if (fn_arr && ft_arr) {
-                    int idx = 0;
-                    const char *start = d->field_defs;
-                    for (const char *s = d->field_defs;; s++) {
-                        if (*s == '|' || *s == '\0') {
-                            char *pair = cbm_arena_strndup(arena, start, (size_t)(s - start));
-                            char *colon = pair ? strchr(pair, ':') : NULL;
-                            if (pair && colon) {
-                                *colon = '\0';
-                                fn_arr[idx] = pair;
-                                ft_arr[idx] =
-                                    parse_ts_type_text(arena, colon + 1, d->def_module_qn);
-                                idx++;
-                            }
-                            if (*s == '\0')
-                                break;
-                            start = s + 1;
-                        }
-                    }
-                    fn_arr[idx] = NULL;
-                    ft_arr[idx] = NULL;
-                    rt.field_names = fn_arr;
-                    rt.field_types = ft_arr;
-                }
-            }
-            cbm_registry_add_type(&reg, rt);
-            // Method names from method_names_str.
-            if (d->method_names_str && d->method_names_str[0]) {
-                int n = 1;
-                for (const char *s = d->method_names_str; *s; s++)
-                    if (*s == '|')
-                        n++;
-                const char **mn_arr =
-                    (const char **)cbm_arena_alloc(arena, (size_t)(n + 1) * sizeof(const char *));
-                const char **mqn_arr =
-                    (const char **)cbm_arena_alloc(arena, (size_t)(n + 1) * sizeof(const char *));
-                if (mn_arr && mqn_arr) {
-                    int idx = 0;
-                    const char *start = d->method_names_str;
-                    for (const char *s = d->method_names_str;; s++) {
-                        if (*s == '|' || *s == '\0') {
-                            char *m = cbm_arena_strndup(arena, start, (size_t)(s - start));
-                            mn_arr[idx] = m;
-                            mqn_arr[idx] = cbm_arena_sprintf(arena, "%s.%s", d->qualified_name, m);
-                            idx++;
-                            if (*s == '\0')
-                                break;
-                            start = s + 1;
-                        }
-                    }
-                    mn_arr[idx] = NULL;
-                    mqn_arr[idx] = NULL;
-                    // Find the type we just inserted and attach.
-                    if (reg.type_count > 0) {
-                        CBMRegisteredType *rt_just = &reg.types[reg.type_count - 1];
-                        rt_just->method_names = mn_arr;
-                        rt_just->method_qns = mqn_arr;
-                    }
-                }
-            }
-        } else if (strcmp(d->label, "Function") == 0 || strcmp(d->label, "Method") == 0) {
-            CBMRegisteredFunc rf;
-            memset(&rf, 0, sizeof(rf));
-            rf.qualified_name = d->qualified_name;
-            rf.short_name = d->short_name;
-            rf.min_params = -1;
-            // Return types from pipe-separated return_types text.
-            const CBMType **rets = NULL;
-            if (d->return_types && d->return_types[0]) {
-                int n = 1;
-                for (const char *s = d->return_types; *s; s++)
-                    if (*s == '|')
-                        n++;
-                rets = (const CBMType **)cbm_arena_alloc(arena,
-                                                         (size_t)(n + 1) * sizeof(const CBMType *));
-                if (rets) {
-                    int idx = 0;
-                    const char *start = d->return_types;
-                    for (const char *s = d->return_types;; s++) {
-                        if (*s == '|' || *s == '\0') {
-                            char *part = cbm_arena_strndup(arena, start, (size_t)(s - start));
-                            rets[idx++] = parse_ts_type_text(arena, part, d->def_module_qn);
-                            if (*s == '\0')
-                                break;
-                            start = s + 1;
-                        }
-                    }
-                    rets[idx] = NULL;
-                }
-            }
-            CBMTSLSPSignatureParserContext param_parser_ctx = {d->def_module_qn};
-            const CBMType **params = cbm_type_materialize_signature_params(
-                arena, d->signature_param_types, d->signature_param_count,
-                cbm_ts_lsp_parse_signature_param_text, &param_parser_ctx);
-            rf.signature = cbm_type_func(arena, NULL, params, rets);
-            if (strcmp(d->label, "Method") == 0 && d->receiver_type) {
-                rf.receiver_type = d->receiver_type;
-            }
-            cbm_registry_add_func(&reg, rf);
-        }
-    }
+    ts_register_lsp_defs(arena, &reg, defs, def_count);
 
     // Use cached tree if available; otherwise parse internally and own it.
     TSTree *tree = cached_tree;

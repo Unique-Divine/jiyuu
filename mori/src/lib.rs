@@ -399,6 +399,10 @@ mod ts_import_aliases;
 mod ts_signature_updates;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/ts_registry_population.rs"]
+mod ts_registry_population;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/ts_relater.rs"]
 mod ts_relater;
 
