@@ -2670,6 +2670,125 @@ TEST(jlsp_method_invocation_regression) {
     PASS();
 }
 
+TEST(jlsp_compound_expression_parity) {
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    if (!ts_parser_set_language(parser, tree_sitter_java())) {
+        ts_parser_delete(parser);
+        FAIL("failed to load the Java grammar");
+    }
+
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    cbm_java_stdlib_register(&registry, &arena);
+    cbm_registry_finalize(&registry);
+    const CBMType *unknown = cbm_type_unknown();
+    const CBMType *integer = cbm_type_builtin(&arena, "int");
+    const CBMType *long_integer = cbm_type_builtin(&arena, "long");
+    const CBMType *boolean = cbm_type_builtin(&arena, "boolean");
+    const CBMType *string = cbm_type_named(&arena, "java.lang.String");
+    const CBMType *array = cbm_type_slice(&arena, integer);
+    const CBMType *list = cbm_type_template(&arena, "java.util.ArrayList", &string, 1);
+    const CBMType *missing = cbm_type_named(&arena, "Missing");
+
+    char source[160] = "";
+    JavaLSPContext ctx;
+    java_lsp_init(&ctx, &arena, source, 0, &registry, "fixture", "fixture.Main", NULL);
+    cbm_scope_bind(ctx.current_scope, "arr", array);
+    cbm_scope_bind(ctx.current_scope, "grid", cbm_type_slice(&arena, array));
+    cbm_scope_bind(ctx.current_scope, "list", list);
+    cbm_scope_bind(ctx.current_scope, "n", long_integer);
+    const struct {
+        const char *expression;
+        const CBMType *expected;
+        int depth;
+    } cases[] = {
+        {NULL, unknown, 0},
+        {"new String()", string, 0},
+        {"new java.util.ArrayList<String>()", list, 0},
+        {"outer.new Missing()", missing, 0},
+        {"(long) 1", long_integer, 0},
+        {"(int[]) missing", array, 0},
+        {"(String) new Missing()", string, 0},
+        {"arr[missing]", integer, 0},
+        {"grid[0][1]", integer, 0},
+        {"(new int[2])[0]", integer, 0},
+        {"list[0]", unknown, 0},
+        {"missing[0]", unknown, 0},
+        {"false ? 1 : 2L", integer, 0},
+        {"true ? missing : 2L", long_integer, 0},
+        {"true ? null : missing", unknown, 0},
+        {"true ? arr[0] : -n", integer, 0},
+        {"1 == 2", boolean, 0},
+        {"1 != 2", boolean, 0},
+        {"1 < 2", boolean, 0},
+        {"1 > 2", boolean, 0},
+        {"1 <= 2", boolean, 0},
+        {"1 >= 2", boolean, 0},
+        {"true && false", boolean, 0},
+        {"true || false", boolean, 0},
+        {"\"x\" /* comment */ + missing", string, 0},
+        {"missing + \"x\"", string, 0},
+        {"1 + 2L", integer, 0},
+        {"2L * 1", long_integer, 0},
+        {"missing - 1", unknown, 0},
+        {"!missing", boolean, 0},
+        {"-n", long_integer, 0},
+        {"~n", long_integer, 0},
+        {"++n", long_integer, 0},
+        {"n--", long_integer, 0},
+        {"1 + 2", integer, 30},
+        {"1 + 2", unknown, 31},
+        {"arr[0]", unknown, 31},
+        {"!missing", boolean, 31},
+        {"new String()", unknown, 32},
+    };
+
+    int mismatches = 0;
+    size_t count = sizeof(cases) / sizeof(cases[0]);
+    for (size_t i = 0; i < count; i++) {
+        const char *expression = cases[i].expression;
+        TSTree *tree = NULL;
+        if (expression) {
+            int len = snprintf(source, sizeof(source), "class Subject { Object value = %s; }",
+                               expression);
+            if (len >= 0 && (size_t)len < sizeof(source)) {
+                ctx.source_len = len;
+                tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)len);
+            }
+        }
+        TSNode node = jlsp_initializer_node(tree);
+        if (expression && ts_node_is_null(node)) {
+            printf("\n  Missing Java compound expression case %zu (%s)\n", i, expression);
+            mismatches++;
+        } else {
+            ctx.eval_depth = cases[i].depth;
+            const CBMType *reference = java_eval_compound_expression_c(&ctx, node);
+            int reference_depth = ctx.eval_depth;
+            ctx.eval_depth = cases[i].depth;
+            const CBMType *actual = java_eval_expr_type(&ctx, node);
+            if (!cbm_type_equal(reference, actual) || !cbm_type_equal(cases[i].expected, actual) ||
+                reference_depth != cases[i].depth || ctx.eval_depth != cases[i].depth) {
+                printf("\n  Java compound expression case %zu (%s): C kind %d, Rust kind %d, "
+                       "expected %d, C depth %d, Rust depth %d, expected %d\n",
+                       i, expression ? expression : "(none)", reference->kind, actual->kind,
+                       cases[i].expected->kind, reference_depth, ctx.eval_depth, cases[i].depth);
+                mismatches++;
+            }
+        }
+        if (tree) {
+            ts_tree_delete(tree);
+        }
+    }
+    cbm_arena_destroy(&arena);
+    ts_parser_delete(parser);
+    ASSERT_EQ(0, mismatches);
+    printf("\n  Compared %zu Java compound expression type cases in C and Rust.\n", count);
+    PASS();
+}
+
 void suite_java_lsp(void) {
     RUN_TEST(jlsp_type_node_regression);
     RUN_TEST(jlsp_member_lookup_regression);
@@ -2678,6 +2797,7 @@ void suite_java_lsp(void) {
     RUN_TEST(jlsp_expression_dispatch_regression);
     RUN_TEST(jlsp_access_regression);
     RUN_TEST(jlsp_method_invocation_regression);
+    RUN_TEST(jlsp_compound_expression_parity);
     /* Strings / java.lang */
     RUN_TEST(jlsp_string_length);
     RUN_TEST(jlsp_string_concat_method);
