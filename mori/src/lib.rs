@@ -470,6 +470,10 @@ mod kotlin_function_parameters;
 mod kotlin_assignments;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_if_smart_cast.rs"]
+mod kotlin_if_smart_cast;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/kotlin_signature_types.rs"]
 mod kotlin_signature_types;
 

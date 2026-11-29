@@ -2349,7 +2349,14 @@ static void kt_invalidate_conditionally_assigned_aliases(KotlinLSPContext *ctx, 
 
 /* Smart-cast inside `if (x is Foo)`. Detects pattern in stmt and binds
  * narrowed type into a child scope on the then-branch. */
-static void kt_apply_smart_cast(KotlinLSPContext *ctx, TSNode condition_expr, bool then_branch) {
+extern void cbm_kotlin_apply_if_smart_cast(KotlinLSPContext *ctx, CBMArena *arena,
+                                           CBMScope *scope, const TSNode *condition,
+                                           bool then_branch);
+void cbm_kotlin_apply_if_smart_cast_c(KotlinLSPContext *ctx, TSNode condition_expr,
+                                     bool then_branch);
+
+void cbm_kotlin_apply_if_smart_cast_c(KotlinLSPContext *ctx, TSNode condition_expr,
+                                     bool then_branch) {
     if (ts_node_is_null(condition_expr) || !then_branch) {
         return;
     }
@@ -2412,7 +2419,7 @@ static void kt_process_if_expression(KotlinLSPContext *ctx, TSNode node) {
     if (!ts_node_is_null(then_b)) {
         ctx->current_scope = cbm_scope_push(ctx->arena, ctx->current_scope);
         if (!ts_node_is_null(cond)) {
-            kt_apply_smart_cast(ctx, cond, true);
+            cbm_kotlin_apply_if_smart_cast(ctx, ctx->arena, ctx->current_scope, &cond, true);
         }
         if (kt_node_is(then_b, "block") || kt_node_is(then_b, "control_structure_body")) {
             kt_process_block_stmts(ctx, then_b);
