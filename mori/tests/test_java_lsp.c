@@ -2785,6 +2785,196 @@ TEST(jlsp_compound_expression_regression) {
     PASS();
 }
 
+static TSNode jlsp_find_statement(TSNode node, const char *kind) {
+    if (ts_node_is_null(node) || strcmp(ts_node_type(node), kind) == 0)
+        return node;
+    for (uint32_t i = 0; i < ts_node_named_child_count(node); i++) {
+        TSNode found = jlsp_find_statement(ts_node_named_child(node, i), kind);
+        if (!ts_node_is_null(found))
+            return found;
+    }
+    return (TSNode){0};
+}
+
+static bool jlsp_equal_optional_text(const char *lhs, const char *rhs) {
+    return lhs && rhs ? strcmp(lhs, rhs) == 0 : lhs == rhs;
+}
+
+TEST(jlsp_statement_scope_parity) {
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    if (!ts_parser_set_language(parser, tree_sitter_java())) {
+        ts_parser_delete(parser);
+        FAIL("failed to load the Java grammar");
+    }
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    const char *alpha = "fixture.Main.Alpha";
+    const char *beta = "fixture.Main.Beta";
+    const char *alpha_ping = "fixture.Main.Alpha.ping";
+    const char *alpha_pong = "fixture.Main.Alpha.pong";
+    const char *beta_ping = "fixture.Main.Beta.ping";
+    cbm_registry_add_type(&registry, (CBMRegisteredType){
+        .qualified_name = alpha, .short_name = "Alpha", .namespace_qn = "fixture",
+    });
+    cbm_registry_add_type(&registry, (CBMRegisteredType){
+        .qualified_name = beta, .short_name = "Beta", .namespace_qn = "fixture",
+    });
+    const CBMType *signature = cbm_type_func(&arena, NULL, NULL, NULL);
+    cbm_registry_add_func(&registry, (CBMRegisteredFunc){
+        .qualified_name = alpha_ping, .receiver_type = alpha, .short_name = "ping",
+        .signature = signature,
+    });
+    cbm_registry_add_func(&registry, (CBMRegisteredFunc){
+        .qualified_name = alpha_pong, .receiver_type = alpha, .short_name = "pong",
+        .signature = signature,
+    });
+    cbm_registry_add_func(&registry, (CBMRegisteredFunc){
+        .qualified_name = beta_ping, .receiver_type = beta, .short_name = "ping",
+        .signature = signature,
+    });
+    cbm_registry_finalize(&registry);
+
+    const CBMType *unknown = cbm_type_unknown();
+    const CBMType *integer = cbm_type_builtin(&arena, "int");
+    const CBMType *long_integer = cbm_type_builtin(&arena, "long");
+    const CBMType *string = cbm_type_named(&arena, "java.lang.String");
+    const CBMType *array = cbm_type_slice(&arena, integer);
+    const CBMType *list = cbm_type_template(&arena, "java.util.List", &string, 1);
+    const CBMType *null_arg = NULL;
+    const CBMType *missing_element = cbm_type_template(&arena, "java.util.List", &null_arg, 1);
+    const CBMType *exception = cbm_type_named(&arena, "java.lang.Exception");
+    const CBMType *illegal_argument = cbm_type_named(&arena, "java.lang.IllegalArgumentException");
+    const char *caller = "fixture.Main.Subject.run";
+    const char *bound_names[] = {"a", "b"};
+    const struct {
+        const char *source;
+        const char *kind;
+        const CBMType *bindings[2];
+        int depth;
+        int call_count;
+        const char *callees[5];
+    } cases[] = {
+        {0},
+        {.source = "", .kind = "block"},
+        {.source = "int a = 1, b = 2;", .kind = "local_variable_declaration", .bindings = {integer, integer}},
+        {.source = "var a = s;", .kind = "local_variable_declaration", .bindings = {string}},
+        {.source = "var a = missing;", .kind = "local_variable_declaration", .bindings = {unknown}},
+        {.source = "String a = 1;", .kind = "local_variable_declaration", .bindings = {string}},
+        {.source = "for (var a : arr) {}", .kind = "enhanced_for_statement", .bindings = {integer}},
+        {.source = "for (var a : list) {}", .kind = "enhanced_for_statement", .bindings = {string}},
+        {.source = "for (long a : arr) {}", .kind = "enhanced_for_statement", .bindings = {long_integer}},
+        {.source = "for (var a : s) {}", .kind = "enhanced_for_statement", .bindings = {unknown}},
+        {.source = "for (var a : missingElement) {}", .kind = "enhanced_for_statement", .bindings = {unknown}},
+        {.source = "try (String a = s) {}", .kind = "resource", .bindings = {string}},
+        {.source = "try (var a = s) {}", .kind = "resource", .bindings = {string}},
+        {.source = "try (s) {}", .kind = "resource"},
+        {.source = "try {} catch (Exception a) {}", .kind = "catch_clause", .bindings = {exception}},
+        {.source = "try {} catch (IllegalArgumentException | Exception a) {}", .kind = "catch_clause", .bindings = {illegal_argument}},
+        {.source = "Alpha a = null; a.ping(); { Beta a = null; a.ping(); } a.pong(); a.ping();",
+         .kind = "block", .call_count = 5,
+         .callees = {alpha_ping, beta_ping, beta_ping, alpha_pong, alpha_ping}},
+        {.source = "var a = s;", .kind = "local_variable_declaration", .bindings = {string}, .depth = 255},
+        {.source = "var a = s;", .kind = "local_variable_declaration", .depth = 256},
+        {.source = "var a = s;", .kind = "block", .depth = 255},
+        {.source = "return;", .kind = "return_statement"},
+    };
+
+    int mismatches = 0;
+    size_t count = sizeof(cases) / sizeof(cases[0]);
+    for (size_t i = 0; i < count; i++) {
+        char source[192] = "";
+        int len = 0;
+        TSTree *tree = NULL;
+        TSNode statement = {0};
+        if (cases[i].source) {
+            len = snprintf(source, sizeof(source), "class Subject { void run() { %s } }",
+                           cases[i].source);
+            if (len >= 0 && (size_t)len < sizeof(source)) {
+                tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)len);
+            }
+            if (tree && !ts_node_has_error(ts_tree_root_node(tree)))
+                statement = jlsp_find_statement(ts_tree_root_node(tree), cases[i].kind);
+            if (ts_node_is_null(statement)) {
+                printf("\n  Missing Java statement case %zu (%s)\n", i, cases[i].source);
+                mismatches++;
+                if (tree)
+                    ts_tree_delete(tree);
+                continue;
+            }
+        }
+
+        CBMResolvedCallArray outputs[2] = {0};
+        void (*processors[])(JavaLSPContext *, TSNode) = {
+            java_process_statement_c, java_process_statement,
+        };
+        for (size_t p = 0; p < sizeof(processors) / sizeof(processors[0]); p++) {
+            JavaLSPContext ctx;
+            java_lsp_init(&ctx, &arena, source, len, &registry, "fixture", "fixture.Main", &outputs[p]);
+            ctx.enclosing_method_qn = caller;
+            ctx.enclosing_class_qn = "fixture.Main.Subject";
+            ctx.statement_depth = cases[i].depth;
+            CBMScope *scope = ctx.current_scope;
+            cbm_scope_bind(scope, "s", string);
+            cbm_scope_bind(scope, "arr", array);
+            cbm_scope_bind(scope, "list", list);
+            cbm_scope_bind(scope, "missingElement", missing_element);
+            int expected_bindings = scope->binding_count;
+            processors[p](&ctx, statement);
+            for (size_t j = 0; j < sizeof(bound_names) / sizeof(bound_names[0]); j++) {
+                const CBMType *expected = cases[i].bindings[j];
+                const CBMVarBinding *actual = cbm_scope_lookup_local(scope, bound_names[j]);
+                if (expected)
+                    expected_bindings++;
+                if ((expected && (!actual || !cbm_type_equal(actual->type, expected))) ||
+                    (!expected && actual)) {
+                    printf("\n  Java statement case %zu, implementation %zu, binding %s differed\n",
+                           i, p, bound_names[j]);
+                    mismatches++;
+                }
+            }
+            if (ctx.current_scope != scope || ctx.statement_depth != cases[i].depth ||
+                ctx.walk_depth != 0 || scope->binding_count != expected_bindings ||
+                outputs[p].count != cases[i].call_count) {
+                printf("\n  Java statement case %zu, implementation %zu, scope or call count differed "
+                       "(bindings %d/%d, calls %d/%d)\n", i, p, scope->binding_count, expected_bindings,
+                       outputs[p].count, cases[i].call_count);
+                mismatches++;
+            }
+            for (int j = 0; j < outputs[p].count && j < cases[i].call_count; j++) {
+                const CBMResolvedCall *call = &outputs[p].items[j];
+                if (!jlsp_equal_optional_text(call->caller_qn, caller) ||
+                    !jlsp_equal_optional_text(call->callee_qn, cases[i].callees[j]) ||
+                    !jlsp_equal_optional_text(call->strategy, "lsp_type_dispatch") ||
+                    call->confidence != 0.95f || call->kind != CBM_RESOLVED_INVOCATION ||
+                    call->source_origin != CBM_SOURCE_ORIGIN_RAW ||
+                    call->site_end_byte <= call->site_start_byte || call->reason || call->callee_sig) {
+                    printf("\n  Java statement case %zu, implementation %zu, call %d differed (%s)\n",
+                           i, p, j, call->callee_qn ? call->callee_qn : "(null)");
+                    mismatches++;
+                }
+            }
+        }
+        for (int j = 0; j < outputs[0].count && j < outputs[1].count; j++) {
+            const CBMResolvedCall *c = &outputs[0].items[j];
+            const CBMResolvedCall *rust = &outputs[1].items[j];
+            if (c->site_start_byte != rust->site_start_byte || c->site_end_byte != rust->site_end_byte) {
+                printf("\n  Java statement case %zu, call %d site differed between C and Rust\n", i, j);
+                mismatches++;
+            }
+        }
+        if (tree)
+            ts_tree_delete(tree);
+    }
+    cbm_arena_destroy(&arena);
+    ts_parser_delete(parser);
+    ASSERT_EQ(0, mismatches);
+    printf("\n  Compared %zu Java statement scope cases in C and Rust.\n", count);
+    PASS();
+}
+
 void suite_java_lsp(void) {
     RUN_TEST(jlsp_type_node_regression);
     RUN_TEST(jlsp_member_lookup_regression);
@@ -2794,6 +2984,7 @@ void suite_java_lsp(void) {
     RUN_TEST(jlsp_access_regression);
     RUN_TEST(jlsp_method_invocation_regression);
     RUN_TEST(jlsp_compound_expression_regression);
+    RUN_TEST(jlsp_statement_scope_parity);
     /* Strings / java.lang */
     RUN_TEST(jlsp_string_length);
     RUN_TEST(jlsp_string_concat_method);
