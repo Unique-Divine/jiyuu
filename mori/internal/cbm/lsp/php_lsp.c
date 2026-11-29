@@ -876,19 +876,59 @@ void cbm_php_refine_lsp_registry(PHPLSPContext *ctx, CBMTypeRegistry *reg, TSNod
 
 /* ── entry: cbm_run_php_lsp ─────────────────────────────────────── */
 
-void cbm_run_php_lsp(CBMArena *arena, CBMFileResult *result, const char *source, int source_len,
-                     TSNode root) {
-    if (!result || !arena || ts_node_is_null(root))
-        return;
+typedef struct {
+    const char *qn;
+    const char *name;
+    const char *label;
+    const char *receiver;
+    const char *const *bases;
+    const char *const *legacy_params;
+    const char *const *params;
+    int param_count;
+    const char *return_type;
+} CBMPHPLocalDefinition;
 
-    CBMTypeRegistry reg;
-    cbm_registry_init(&reg, arena);
+extern void cbm_php_register_local_defs_rust(CBMArena *arena, CBMTypeRegistry *reg,
+                                             const CBMFileResult *result, const char *module_qn);
+void cbm_php_register_local_defs_c(CBMArena *arena, CBMTypeRegistry *reg,
+                                    const CBMFileResult *result, const char *module_qn);
+int cbm_php_local_definition_count(const CBMFileResult *result);
+CBMPHPLocalDefinition cbm_php_local_definition_view(const CBMFileResult *result, int index);
+void cbm_php_register_type_row(CBMTypeRegistry *reg, const char *qn, const char *name,
+                                bool interface, const char **parents, const char **methods);
+void cbm_php_register_func_row(CBMTypeRegistry *reg, CBMArena *arena, const char *qn,
+                                const char *name, const char *receiver, const CBMType **params,
+                                const CBMType **returns);
 
-    /* Phase A: register stdlib types/functions. */
-    cbm_php_stdlib_register(&reg, arena);
+int cbm_php_local_definition_count(const CBMFileResult *result) {
+    return result->defs.count;
+}
 
-    const char *module_qn = result->module_qn;
+CBMPHPLocalDefinition cbm_php_local_definition_view(const CBMFileResult *result, int index) {
+    const CBMDefinition *def = &result->defs.items[index];
+    return (CBMPHPLocalDefinition){def->qualified_name, def->name, def->label, def->parent_class,
+                                    def->base_classes, def->param_types, def->signature_param_types,
+                                    def->signature_param_count, def->return_type};
+}
 
+void cbm_php_register_type_row(CBMTypeRegistry *reg, const char *qn, const char *name,
+                                bool interface, const char **parents, const char **methods) {
+    cbm_registry_add_type(reg, (CBMRegisteredType){.qualified_name = qn, .short_name = name,
+                                                  .is_interface = interface, .embedded_types = parents,
+                                                  .method_names = methods});
+}
+
+void cbm_php_register_func_row(CBMTypeRegistry *reg, CBMArena *arena, const char *qn,
+                                const char *name, const char *receiver, const CBMType **params,
+                                const CBMType **returns) {
+    cbm_registry_add_func(reg,
+                          (CBMRegisteredFunc){.qualified_name = qn, .short_name = name,
+                                              .receiver_type = receiver,
+                                              .signature = cbm_type_func(arena, NULL, params, returns)});
+}
+
+void cbm_php_register_local_defs_c(CBMArena *arena, CBMTypeRegistry *reg,
+                                    const CBMFileResult *result, const char *module_qn) {
     /* Phase B: register types and methods/functions from this file's defs.
      * We do not yet know the namespace mapping for the type's QN, so we
      * trust the QN that the unified extractor already produced. */
@@ -934,7 +974,7 @@ void cbm_run_php_lsp(CBMArena *arena, CBMFileResult *result, const char *source,
                     }
                 }
             }
-            cbm_registry_add_type(&reg, rt);
+            cbm_registry_add_type(reg, rt);
         }
 
         if (strcmp(d->label, "Function") == 0 || strcmp(d->label, "Method") == 0) {
@@ -979,9 +1019,25 @@ void cbm_run_php_lsp(CBMArena *arena, CBMFileResult *result, const char *source,
                 rets[1] = NULL;
             }
             rf.signature = cbm_type_func(arena, NULL, param_types, rets);
-            cbm_registry_add_func(&reg, rf);
+            cbm_registry_add_func(reg, rf);
         }
     }
+}
+
+void cbm_run_php_lsp(CBMArena *arena, CBMFileResult *result, const char *source, int source_len,
+                     TSNode root) {
+    if (!result || !arena || ts_node_is_null(root))
+        return;
+
+    CBMTypeRegistry reg;
+    cbm_registry_init(&reg, arena);
+
+    /* Phase A: register stdlib types/functions. */
+    cbm_php_stdlib_register(&reg, arena);
+
+    const char *module_qn = result->module_qn;
+
+    cbm_php_register_local_defs_rust(arena, &reg, result, module_qn);
 
     /* Index the registry (F12). Unindexed, every lookup below was a linear
      * scan over the stdlib plus every definition of the file: O(lookups x
