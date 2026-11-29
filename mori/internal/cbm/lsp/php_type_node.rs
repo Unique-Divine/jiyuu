@@ -6,10 +6,8 @@ use crate::go_eval::native::{
     Type, cbm_type_builtin, cbm_type_named, cbm_type_unknown,
 };
 use crate::native_tree::{BorrowedNode, RawNode};
-use crate::php_resolver::native::{
-    PhpContext, cbm_php_is_builtin_type_name, cbm_php_node_text,
-    php_resolve_class_name,
-};
+use crate::php_names::{cbm_php_is_builtin_type_name, php_resolve_class_name};
+use crate::php_resolver::native::{PhpContext, cbm_php_node_text};
 
 unsafe extern "C" {
     fn cbm_php_type_is_concrete(ty: Type) -> bool;

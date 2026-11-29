@@ -33,11 +33,6 @@ struct TypeView {
 }
 
 unsafe extern "C" {
-    pub(crate) fn cbm_php_is_builtin_type_name(name: *const c_char) -> bool;
-    pub(crate) fn php_resolve_class_name(
-        ctx: *mut PhpContext,
-        name: *const c_char,
-    ) -> *const c_char;
     pub(crate) fn cbm_php_node_text(
         ctx: *mut PhpContext,
         node: &RawNode,

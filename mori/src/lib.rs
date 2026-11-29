@@ -376,6 +376,10 @@ mod php_doc_type;
 #[path = "../internal/cbm/lsp/php_doc_comments.rs"]
 mod php_doc_comments;
 
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_names.rs"]
+mod php_names;
+
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "../internal/cbm/lsp/ruby_lookup.rs"]
 mod ruby_lookup;

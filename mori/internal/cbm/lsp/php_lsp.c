@@ -97,7 +97,7 @@ static TSNode child_named(TSNode parent, const char *kind) {
 /* PHP qualified names use "." in the graph (project.path.module.class[.method]).
  * Convert "App\\Models\\User" to "App.Models.User" so we can compose with
  * module_qn (which already uses ".") and look up registry entries. */
-static char *php_ns_to_dot(CBMArena *a, const char *ns) {
+char *cbm_php_ns_to_dot_c(CBMArena *a, const char *ns) {
     if (!ns)
         return NULL;
     size_t n = strlen(ns);
@@ -116,7 +116,7 @@ static char *php_ns_to_dot(CBMArena *a, const char *ns) {
 }
 
 /* Return the substring after the last '.' or '\\'. */
-static const char *php_short_name(const char *qn) {
+const char *cbm_php_short_name_c(const char *qn) {
     if (!qn)
         return NULL;
     const char *last = qn;
@@ -127,9 +127,7 @@ static const char *php_short_name(const char *qn) {
     return last;
 }
 
-bool cbm_php_is_builtin_type_name(const char *n);
-
-bool cbm_php_is_builtin_type_name(const char *n) {
+bool cbm_php_is_builtin_type_name_c(const char *n) {
     if (!n)
         return false;
     static const char *const builtins[] = {
@@ -216,6 +214,25 @@ static const char *find_use(PHPLSPContext *ctx, const char *local_name, int kind
     return NULL;
 }
 
+typedef struct {
+    CBMArena *arena;
+    const char *enclosing_class;
+    const char *parent_class;
+    const char *module;
+} CBMPHPClassNameView;
+
+CBMPHPClassNameView cbm_php_class_name_view(const PHPLSPContext *ctx);
+const char *cbm_php_find_class_use(PHPLSPContext *ctx, const char *name);
+
+CBMPHPClassNameView cbm_php_class_name_view(const PHPLSPContext *ctx) {
+    return (CBMPHPClassNameView){ctx->arena, ctx->enclosing_class_qn, ctx->enclosing_parent_qn,
+                                 ctx->module_qn};
+}
+
+const char *cbm_php_find_class_use(PHPLSPContext *ctx, const char *name) {
+    return find_use(ctx, name, CBM_PHP_USE_CLASS);
+}
+
 /* Resolve a class identifier to a fully-qualified registry key.
  *   - Fully-qualified ("\\Foo\\Bar"):       FOO.BAR — strip leading slash.
  *   - Aliased / single segment matches a use:  the use target.
@@ -223,7 +240,7 @@ static const char *find_use(PHPLSPContext *ctx, const char *local_name, int kind
  *   - Otherwise:                                 prefix with current_namespace_qn (or module).
  *
  * Returns an arena-allocated string in dotted form. May return NULL for builtins. */
-const char *php_resolve_class_name(PHPLSPContext *ctx, const char *name) {
+const char *php_resolve_class_name_c(PHPLSPContext *ctx, const char *name) {
     if (!name || !*name)
         return NULL;
 
@@ -236,12 +253,12 @@ const char *php_resolve_class_name(PHPLSPContext *ctx, const char *name) {
     if (strcmp(name, "parent") == 0) {
         return ctx->enclosing_parent_qn;
     }
-    if (cbm_php_is_builtin_type_name(name))
+    if (cbm_php_is_builtin_type_name_c(name))
         return NULL;
 
     /* Fully-qualified — leading backslash. */
     if (name[0] == '\\') {
-        return php_ns_to_dot(ctx->arena, name + 1);
+        return cbm_php_ns_to_dot_c(ctx->arena, name + 1);
     }
 
     /* Split first segment. */
@@ -260,7 +277,7 @@ const char *php_resolve_class_name(PHPLSPContext *ctx, const char *name) {
         if (*sep) {
             /* use App\\Models as M;  M\\User -> App.Models.User */
             return cbm_arena_sprintf(ctx->arena, "%s%s", use_target,
-                                     php_ns_to_dot(ctx->arena, sep));
+                                     cbm_php_ns_to_dot_c(ctx->arena, sep));
         }
         return use_target;
     }
@@ -273,9 +290,9 @@ const char *php_resolve_class_name(PHPLSPContext *ctx, const char *name) {
      * lookup. */
     if (ctx->module_qn && ctx->module_qn[0]) {
         return cbm_arena_sprintf(ctx->arena, "%s.%s", ctx->module_qn,
-                                 php_ns_to_dot(ctx->arena, name));
+                                 cbm_php_ns_to_dot_c(ctx->arena, name));
     }
-    return php_ns_to_dot(ctx->arena, name);
+    return cbm_php_ns_to_dot_c(ctx->arena, name);
 }
 
 /* Type and method lookup live in php_resolver/ (Rust): cbm_php_lookup_type,
@@ -2341,7 +2358,7 @@ void cbm_php_store_use(PHPLSPContext *ctx, const TSNode *name_node, const TSNode
                        const char *prefix, int kind);
 
 void cbm_php_set_namespace(PHPLSPContext *ctx, const char *name) {
-    ctx->current_namespace_qn = php_ns_to_dot(ctx->arena, name);
+    ctx->current_namespace_qn = cbm_php_ns_to_dot(ctx->arena, name);
 }
 
 void cbm_php_store_use(PHPLSPContext *ctx, const TSNode *name_node, const TSNode *alias_node,
@@ -2354,10 +2371,10 @@ void cbm_php_store_use(PHPLSPContext *ctx, const TSNode *name_node, const TSNode
         if (!full)
             return;
     }
-    char *dotted = php_ns_to_dot(ctx->arena, full);
+    char *dotted = cbm_php_ns_to_dot(ctx->arena, full);
     const char *local = alias_node ? cbm_php_node_text(ctx, alias_node) : NULL;
     if (!local)
-        local = php_short_name(dotted);
+        local = cbm_php_short_name(dotted);
     php_lsp_add_use(ctx, local, dotted, kind);
 }
 
@@ -2510,7 +2527,7 @@ static const CBMType *parse_return_type_text(CBMArena *arena, const char *text,
 
     /* Resolve via use map. */
     if (first[0] == '\\') {
-        return cbm_type_named(arena, php_ns_to_dot(arena, first + 1));
+        return cbm_type_named(arena, cbm_php_ns_to_dot(arena, first + 1));
     }
     /* Find first segment for use lookup. */
     const char *bs = first;
@@ -2523,7 +2540,7 @@ static const CBMType *parse_return_type_text(CBMArena *arena, const char *text,
             const char *target = use_target_qns[i];
             if (*bs) {
                 return cbm_type_named(
-                    arena, cbm_arena_sprintf(arena, "%s%s", target, php_ns_to_dot(arena, bs)));
+                    arena, cbm_arena_sprintf(arena, "%s%s", target, cbm_php_ns_to_dot(arena, bs)));
             }
             return cbm_type_named(arena, target);
         }
@@ -2531,13 +2548,13 @@ static const CBMType *parse_return_type_text(CBMArena *arena, const char *text,
     /* Fallback: current namespace prefix. */
     if (current_namespace_qn && *current_namespace_qn) {
         return cbm_type_named(arena, cbm_arena_sprintf(arena, "%s.%s", current_namespace_qn,
-                                                       php_ns_to_dot(arena, first)));
+                                                       cbm_php_ns_to_dot(arena, first)));
     }
     if (module_qn) {
         return cbm_type_named(
-            arena, cbm_arena_sprintf(arena, "%s.%s", module_qn, php_ns_to_dot(arena, first)));
+            arena, cbm_arena_sprintf(arena, "%s.%s", module_qn, cbm_php_ns_to_dot(arena, first)));
     }
-    return cbm_type_named(arena, php_ns_to_dot(arena, first));
+    return cbm_type_named(arena, cbm_php_ns_to_dot(arena, first));
 }
 
 typedef struct {
@@ -3937,9 +3954,9 @@ void cbm_run_php_lsp(CBMArena *arena, CBMFileResult *result, const char *source,
                             if (base[0] != '\\' && !strchr(base, '.')) {
                                 qualified = cbm_arena_sprintf(arena, "%s.%s", module_qn, base);
                             } else if (base[0] == '\\') {
-                                qualified = php_ns_to_dot(arena, base + 1);
+                                qualified = cbm_php_ns_to_dot(arena, base + 1);
                             } else {
-                                qualified = php_ns_to_dot(arena, base);
+                                qualified = cbm_php_ns_to_dot(arena, base);
                             }
                             emb[j] = qualified;
                         }
@@ -4248,7 +4265,7 @@ static const char *php_pipeline_import_qn(PHPLSPContext *ctx, const CBMImport *i
     if (found)
         return found;
     const char *name = imp->module_path[0] == '\\' ? imp->module_path + 1 : imp->module_path;
-    return php_ns_to_dot(ctx->arena, name);
+    return cbm_php_ns_to_dot(ctx->arena, name);
 }
 
 static void php_collect_external_uses(PHPLSPContext *ctx, const CBMPHPImportBindings *bindings) {
@@ -4265,7 +4282,7 @@ static void php_collect_external_uses(PHPLSPContext *ctx, const CBMPHPImportBind
             imp->local_name[0] && imp->module_path && imp->module_path[0]) {
             const char *name =
                 imp->module_path[0] == '\\' ? imp->module_path + 1 : imp->module_path;
-            const char *qn = php_ns_to_dot(ctx->arena, name);
+            const char *qn = cbm_php_ns_to_dot(ctx->arena, name);
             if (qn)
                 ctx->external_use_qns[ctx->external_use_count++] = qn;
         }

@@ -5,9 +5,8 @@ use std::ffi::{CStr, c_char, c_int, c_void};
 use crate::go_eval::native::{
     Type, cbm_type_builtin, cbm_type_named, cbm_type_unknown,
 };
-use crate::php_resolver::native::{
-    PhpContext, cbm_php_is_builtin_type_name, php_resolve_class_name,
-};
+use crate::php_names::{cbm_php_is_builtin_type_name, php_resolve_class_name};
+use crate::php_resolver::native::PhpContext;
 
 unsafe extern "C" {
     fn cbm_arena_strndup(
