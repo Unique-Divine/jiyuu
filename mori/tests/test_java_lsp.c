@@ -5193,6 +5193,142 @@ TEST(jlsp_file_overlay_regression) {
     PASS();
 }
 
+TEST(jlsp_cross_fallback_parity) {
+    enum { NORMAL, NO_ARENA, NO_SOURCE, NO_OUTPUT, NO_MODULE };
+    const char *local = "class Main { void run(String s) { s.length(); } }";
+    const char *peer = "class Main { void run(fixture.Peer p) { p.hit(); p.hit(); } }";
+    const char *aliases[] = {NULL, "Alias", "Alias", "Alias"};
+    const char *targets[] = {"fixture.Ignored", NULL, "fixture.Peer", "fixture.Peer"};
+    CBMLSPDef defs[] = {
+        {.qualified_name = "fixture.Peer", .short_name = "Peer", .label = "Class",
+         .namespace_name = "fixture", .def_module_qn = "fixture", .lang = CBM_LANG_KOTLIN},
+        {.qualified_name = "fixture.Peer.hit", .short_name = "hit", .label = "Method",
+         .receiver_type = "fixture.Peer", .def_module_qn = "fixture",
+         .return_types = "void", .lang = CBM_LANG_KOTLIN},
+    };
+    const struct {
+        const char *source;
+        int mode;
+        bool parse_fresh;
+        bool aliases;
+        int import_count;
+        int def_count;
+        int hits;
+        const char *callee;
+        const char *site;
+        const char *strategy;
+        const char *reason;
+        float confidence;
+    } cases[] = {
+        {.source = ""},
+        {.source = local, .mode = NO_ARENA},
+        {.source = local, .mode = NO_SOURCE},
+        {.source = local, .mode = NO_OUTPUT},
+        {.source = "", .parse_fresh = true, .import_count = -1, .def_count = -1},
+        {.source = local, .parse_fresh = true, .hits = 1,
+         .callee = "java.lang.String.length", .site = "s.length()",
+         .strategy = "lsp_external", .confidence = 0.95f},
+        {.source = local, .mode = NO_MODULE, .hits = 1,
+         .callee = "java.lang.String.length", .site = "s.length()",
+         .strategy = "lsp_external", .confidence = 0.95f},
+        {.source = peer, .def_count = 2, .hits = 2,
+         .callee = "fixture.Peer.hit", .site = "p.hit()",
+         .strategy = "lsp_type_dispatch", .confidence = 0.95f},
+        {.source = "class Main { void run(Alias p) { p.hit(); } }",
+         .parse_fresh = true, .aliases = true, .import_count = 4, .def_count = 2, .hits = 1,
+         .callee = "fixture.Peer.hit", .site = "p.hit()",
+         .strategy = "lsp_type_dispatch", .confidence = 0.95f},
+        {.source = "import static fixture.Peer.hit; class Main { void run() { hit(); } }",
+         .def_count = 2, .hits = 1, .callee = "fixture.Peer.hit", .site = "hit()",
+         .strategy = "lsp_static_import", .confidence = 0.92f},
+        {.source = "class Main { void run(external.Unlisted u) { u.hit(); } }",
+         .hits = 1, .callee = "external.Unlisted.hit", .site = "u.hit()",
+         .strategy = "lsp_unresolved", .reason = "no_method_match"},
+    };
+    const CBMResolvedCall seed = {
+        .caller_qn = "seed.caller", .callee_qn = "seed.callee", .strategy = "seed",
+        .confidence = 0.37f,
+    };
+
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT(ts_parser_set_language(parser, tree_sitter_java()));
+    size_t count = sizeof(cases) / sizeof(cases[0]);
+    int failed = 0;
+    for (size_t i = 0; i < count; i++) {
+        const char *source = cases[i].source;
+        uint32_t len = (uint32_t)strlen(source);
+        TSTree *tree = ts_parser_parse_string(parser, NULL, source, len);
+        ASSERT_NOT_NULL(tree);
+        TSNode root = ts_tree_root_node(tree);
+        ASSERT_FALSE(ts_node_is_null(root));
+        ASSERT_FALSE(ts_node_has_error(root));
+
+        int mode = cases[i].mode;
+        const char *input = mode == NO_SOURCE ? NULL : source;
+        const char *module = mode == NO_MODULE ? NULL : "fixture";
+        const char **names = cases[i].aliases ? aliases : NULL;
+        const char **qns = cases[i].aliases ? targets : NULL;
+        CBMLSPDef *input_defs = cases[i].def_count > 0 ? defs : NULL;
+        CBMArena c_arena, rust_arena;
+        cbm_arena_init(&c_arena);
+        cbm_arena_init(&rust_arena);
+        CBMResolvedCallArray c_calls = {0}, calls = {0};
+        cbm_resolvedcall_push(&c_calls, &c_arena, seed);
+        cbm_resolvedcall_push(&calls, &rust_arena, seed);
+        cbm_run_java_lsp_cross_c(mode == NO_ARENA ? NULL : &c_arena, input, (int)len, module,
+                                 input_defs, cases[i].def_count, names, qns, cases[i].import_count,
+                                 tree, mode == NO_OUTPUT ? NULL : &c_calls);
+        cbm_run_java_lsp_cross(mode == NO_ARENA ? NULL : &rust_arena, input, (int)len, module,
+                               input_defs, cases[i].def_count, names, qns, cases[i].import_count,
+                               cases[i].parse_fresh ? NULL : tree,
+                               mode == NO_OUTPUT ? NULL : &calls);
+
+        int want = cases[i].hits + 1;
+        bool matches = calls.count == want && c_calls.count == want &&
+                       jlsp_equal_file_call(&seed, &calls.items[0]);
+        for (int j = 0; matches && j < want; j++)
+            matches = jlsp_equal_file_call(&c_calls.items[j], &calls.items[j]);
+        const char *caller = mode == NO_MODULE ? "Main.run" : "fixture.Main.run";
+        for (int j = 1; matches && j < want; j++) {
+            const CBMResolvedCall *call = &calls.items[j];
+            const char *site = cases[i].site;
+            matches = jlsp_equal_optional_text(call->caller_qn, caller) &&
+                      jlsp_equal_optional_text(call->callee_qn, cases[i].callee) &&
+                      jlsp_equal_optional_text(call->strategy, cases[i].strategy) &&
+                      jlsp_equal_optional_text(call->reason, cases[i].reason) &&
+                      call->confidence == cases[i].confidence && !call->callee_sig &&
+                      call->kind == CBM_RESOLVED_INVOCATION &&
+                      call->source_origin == CBM_SOURCE_ORIGIN_RAW &&
+                      call->site_start_byte <= call->site_end_byte && call->site_end_byte <= len &&
+                      call->site_end_byte - call->site_start_byte == strlen(site) &&
+                      memcmp(source + call->site_start_byte, site, strlen(site)) == 0 &&
+                      (j == 1 || calls.items[j - 1].site_end_byte <= call->site_start_byte);
+        }
+        if (!matches) {
+            printf("\n  Java cross fallback case %zu got %d C rows and %d Rust rows, expected %d\n",
+                   i, c_calls.count, calls.count, want);
+            for (int j = 1; j < calls.count; j++) {
+                const CBMResolvedCall *call = &calls.items[j];
+                printf("    Rust row %d: %s -> %s [%s %.2f %s]\n", j,
+                       call->caller_qn ? call->caller_qn : "(null)",
+                       call->callee_qn ? call->callee_qn : "(null)",
+                       call->strategy ? call->strategy : "(null)", call->confidence,
+                       call->reason ? call->reason : "(null)");
+            }
+            failed++;
+        }
+        cbm_arena_destroy(&rust_arena);
+        cbm_arena_destroy(&c_arena);
+        ASSERT_FALSE(ts_node_has_error(ts_tree_root_node(tree)));
+        ts_tree_delete(tree);
+    }
+    ts_parser_delete(parser);
+    ASSERT_EQ(0, failed);
+    printf("\n  Compared %zu Java cross fallback cases in C and Rust.\n", count);
+    PASS();
+}
+
 void suite_java_lsp(void) {
     RUN_TEST(jlsp_type_node_regression);
     RUN_TEST(jlsp_member_lookup_regression);
@@ -5216,6 +5352,7 @@ void suite_java_lsp(void) {
     RUN_TEST(jlsp_cross_defs_regression);
     RUN_TEST(jlsp_shared_registry_regression);
     RUN_TEST(jlsp_file_overlay_regression);
+    RUN_TEST(jlsp_cross_fallback_parity);
     /* Strings / java.lang */
     RUN_TEST(jlsp_string_length);
     RUN_TEST(jlsp_string_concat_method);
