@@ -1714,7 +1714,11 @@ TEST(doclinks_cs_scope_transaction) {
     };
     const cbm_doclink_resolver_t *resolver = &cbm_doclink_cs_resolver;
     void *index = resolver->build(&in);
+    cbm_doclink_cs_test_use_c_file_scopes(true);
+    void *c_index = resolver->build(&in);
+    cbm_doclink_cs_test_use_c_file_scopes(false);
     ASSERT_NOT_NULL(index);
+    ASSERT_NOT_NULL(c_index);
 
     const struct {
         const char *raw;
@@ -1730,7 +1734,15 @@ TEST(doclinks_cs_scope_transaction) {
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         const CBMDocLink link = {.raw = cases[i].raw, .def_line = 1};
         cbm_doclink_outcome_t out = {0};
+        cbm_doclink_outcome_t c = {0};
         resolver->resolve(index, NULL, cases[i].run_file, &link, graph, &out);
+        resolver->resolve(c_index, NULL, cases[i].run_file, &link, graph, &c);
+        ASSERT_EQ(out.kind, c.kind);
+        ASSERT_EQ(out.reason, c.reason);
+        ASSERT_EQ(out.exact, c.exact);
+        ASSERT_EQ(out.target_first, c.target_first);
+        ASSERT_EQ(out.target_last, c.target_last);
+        ASSERT_TRUE(out.target == c.target);
         if (cases[i].target) {
             ASSERT_EQ(out.kind, CBM_DOCLINK_EDGE);
             ASSERT_NOT_NULL(out.target);
@@ -1741,9 +1753,14 @@ TEST(doclinks_cs_scope_transaction) {
             ASSERT_NULL(out.target);
         }
     }
+    resolver->destroy(c_index);
     resolver->destroy(index);
     files[1].run_file = -1;
     ASSERT_NULL(resolver->build(&in));
+    cbm_doclink_cs_test_use_c_file_scopes(true);
+    void *c_stored = resolver->build(&in);
+    cbm_doclink_cs_test_use_c_file_scopes(false);
+    ASSERT_NULL(c_stored);
     cbm_gbuf_free(graph);
     for (size_t i = 0; i < sizeof(results) / sizeof(results[0]); i++) {
         cbm_free_result(results[i]);
