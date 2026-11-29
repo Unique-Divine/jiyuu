@@ -8953,7 +8953,146 @@ TEST(phplsp_method_returns) {
     PASS();
 }
 
+TEST(phplsp_class_refinement_parity) {
+    static const char source[] =
+        "<?php\n"
+        "/** @extends DocBase */\n"
+        "class Entity extends DeclaredBase implements Child {\n"
+        "    use Fluent;\n"
+        "    public Item $item;\n"
+        "}\n"
+        "interface Root {}\n"
+        "interface Child extends Root {}\n"
+        "enum Suit { case Hearts; case Clubs; }\n"
+        "trait Fluent { public function tap(): self { return $this; } }\n"
+        "class Bounded implements I00, I01, I02, I03, I04, I05, I06, I07, I08,\n"
+        "                          I09, I10, I11, I12, I13, I14, I15, I16 {}\n";
+    static const char *known_parent[] = {"test.main.DeclaredBase", NULL};
+    static const char *const entity_parents[] = {
+        "test.main.DeclaredBase", "test.main.DocBase", "test.main.Child", NULL,
+    };
+    static const char *const child_parents[] = {"test.main.Root", NULL};
+    static const char *const entity_fields[] = {"item", NULL};
+    static const char *const suit_fields[] = {"Hearts", "Clubs", NULL};
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    const int len = (int)(sizeof(source) - 1);
+    TSTree *tree = ts_parser_set_language(parser, tree_sitter_php_only())
+                       ? ts_parser_parse_string(parser, NULL, source, (uint32_t)len)
+                       : NULL;
+    ts_parser_delete(parser);
+    if (!tree || ts_node_has_error(ts_tree_root_node(tree))) {
+        if (tree)
+            ts_tree_delete(tree);
+        FAIL("could not parse PHP class refinement fixture");
+    }
+    int mismatches = 0;
+    for (int use_c = 0; use_c <= 1; use_c++) {
+        const char *backend = use_c ? "C" : "Rust";
+        CBMArena arena;
+        cbm_arena_init(&arena);
+        CBMTypeRegistry reg;
+        cbm_registry_init(&reg, &arena);
+        phplookup_type(&reg, "test.main.Entity", "Entity", known_parent, NULL, NULL);
+        phplookup_type(&reg, "test.main.Child", "Child", NULL, NULL, NULL);
+        phplookup_type(&reg, "test.main.Root", "Root", NULL, NULL, NULL);
+        phplookup_type(&reg, "test.main.Suit", "Suit", NULL, NULL, NULL);
+        phplookup_type(&reg, "test.main.Fluent", "Fluent", NULL, NULL, NULL);
+        phplookup_type(&reg, "test.main.Bounded", "Bounded", NULL, NULL, NULL);
+        cbm_registry_add_func(&reg, (CBMRegisteredFunc){
+            .qualified_name = "test.main.Fluent.tap", .short_name = "tap",
+            .receiver_type = "test.main.Fluent", .signature = cbm_type_func(&arena, NULL, NULL, NULL)});
+        cbm_registry_finalize(&reg);
+        PHPLSPContext ctx;
+        php_lsp_init(&ctx, &arena, source, len, &reg, "test.main", NULL);
+        ctx.use_c_class_refinement = use_c != 0;
+        cbm_php_refine_lsp_registry(&ctx, &reg, ts_tree_root_node(tree));
+        const CBMRegisteredType *entity = cbm_registry_lookup_type(&reg, "test.main.Entity");
+        const CBMRegisteredType *child = cbm_registry_lookup_type(&reg, "test.main.Child");
+        const CBMRegisteredType *suit = cbm_registry_lookup_type(&reg, "test.main.Suit");
+        const CBMRegisteredType *bound = cbm_registry_lookup_type(&reg, "test.main.Bounded");
+        const struct {
+            const char *section;
+            const char *const *got;
+            const char *const *want;
+        } rows[] = {
+            {"entity parents", entity ? entity->embedded_types : NULL, entity_parents},
+            {"interface parents", child ? child->embedded_types : NULL, child_parents},
+            {"entity fields", entity ? entity->field_names : NULL, entity_fields},
+            {"enum cases", suit ? suit->field_names : NULL, suit_fields},
+        };
+        for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
+            const char *const *actual = rows[i].got;
+            for (int j = 0;; j++) {
+                const char *got = actual && *actual ? *actual++ : NULL;
+                const char *want = rows[i].want[j];
+                if (!phplookup_same(want, got)) {
+                    printf("\n  PHP %s %s row %d: got %s, expected %s\n",
+                           backend, rows[i].section, j, got ? got : "(null)", want ? want : "(null)");
+                    mismatches++;
+                }
+                if (!want)
+                    break;
+            }
+        }
+        const CBMRegisteredType *empty = cbm_registry_lookup_type(&reg, "test.main.Root");
+        if (!empty || empty->field_names || empty->field_types || empty->embedded_types) {
+            printf("\n  PHP %s registered metadata for the empty interface\n", backend);
+            mismatches++;
+        }
+        const CBMType *item = cbm_type_named(&arena, "test.main.Item");
+        const CBMType *suit_type = cbm_type_named(&arena, "test.main.Suit");
+        const CBMType *property = entity && entity->field_types ? entity->field_types[0] : NULL;
+        if (!cbm_type_equal(property, item)) {
+            printf("\n  PHP %s Entity.item: got ", backend);
+            phplsp_print_doc_type(property);
+            printf(", expected test.main.Item\n");
+            mismatches++;
+        }
+        bool enum_ended = !suit || !suit->field_names || !suit->field_types;
+        for (int i = 0; i < 2; i++) {
+            enum_ended = enum_ended || !suit->field_names[i];
+            const CBMType *type = enum_ended ? NULL : suit->field_types[i];
+            if (!cbm_type_equal(type, suit_type)) {
+                printf("\n  PHP %s Suit.%s: got ", backend, suit_fields[i]);
+                phplsp_print_doc_type(type);
+                printf(", expected test.main.Suit\n");
+                mismatches++;
+            }
+        }
+        int parent_count = 0;
+        if (bound && bound->embedded_types) {
+            for (; bound->embedded_types[parent_count]; parent_count++) {
+                const char *want = cbm_arena_sprintf(&arena, "test.main.I%02d", parent_count);
+                if (!phplookup_same(want, bound->embedded_types[parent_count])) {
+                    printf("\n  PHP %s bounded parent %d: got %s, expected %s\n", backend,
+                           parent_count, bound->embedded_types[parent_count], want);
+                    mismatches++;
+                }
+            }
+        }
+        const CBMRegisteredFunc *tap = cbm_registry_lookup_func(&reg, "test.main.Entity.tap");
+        const CBMType *sig = tap ? tap->signature : NULL;
+        const CBMType *ret = sig && sig->kind == CBM_TYPE_FUNC && sig->data.func.return_types
+                                 ? sig->data.func.return_types[0] : NULL;
+        const CBMType *want = cbm_type_named(&arena, "test.main.Entity");
+        if (parent_count != 16 || ctx.trait_index || !cbm_type_equal(ret, want)) {
+            printf("\n  PHP %s class refinement: %d bounded parents, trait return ",
+                   backend, parent_count);
+            phplsp_print_doc_type(ret);
+            printf("\n");
+            mismatches++;
+        }
+        cbm_arena_destroy(&arena);
+    }
+    ts_tree_delete(tree);
+    ASSERT_EQ(0, mismatches);
+    printf("\n  Compared four parent rows, three field rows, 16 bounded parents, and the trait return.\n");
+    PASS();
+}
+
 SUITE(php_lsp) {
+    RUN_TEST(phplsp_class_refinement_parity);
     RUN_TEST(phplsp_method_returns);
     RUN_TEST(phplsp_trait_flattening);
     RUN_TEST(phplsp_trait_use_syntax);
