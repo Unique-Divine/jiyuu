@@ -27,6 +27,8 @@
  *
  * Monospace spans: the Markdown resolver's code-span rules (doc_links_md.c).
  */
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+
 #include "pipeline/doc_links.h"
 
 #include "discover/discover.h" /* cbm_language_for_filename */
@@ -913,7 +915,7 @@ static void ra_resolve(const void *index, void *state, int run_file, const CBMDo
     cbm_free(CBM_MEM_CLASS_OTHER, r);
 }
 
-const cbm_doclink_resolver_t cbm_doclink_adoc_resolver = {
+const cbm_doclink_resolver_t cbm_doclink_adoc_c_resolver = {
     .langs = {CBM_LANG_ASCIIDOC, CBM_LANG_YAML},
     .lang_count = 2,
     .scope_tag = CBM_DOCLINK_ADOC_SCOPE_TAG,
@@ -922,3 +924,5 @@ const cbm_doclink_resolver_t cbm_doclink_adoc_resolver = {
     .resolve = ra_resolve,
     .via = "asciidoc",
 };
+
+#endif

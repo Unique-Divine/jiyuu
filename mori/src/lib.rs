@@ -13,6 +13,9 @@ pub mod cypher_scalar;
 mod stdio;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/adoc_doc_links.rs"]
+mod adoc_doc_links;
+#[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/ansible/mod.rs"]
 mod ansible;
 #[cfg(feature = "native-engine-abi")]
@@ -102,6 +105,9 @@ mod msbuild_expand;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/msbuild_import.rs"]
 mod msbuild_import;
+#[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/native_doc_links.rs"]
+mod native_doc_links;
 #[cfg(feature = "native-engine-abi")]
 #[path = "graph_buffer/native_graph_buffer.rs"]
 mod native_graph_buffer;

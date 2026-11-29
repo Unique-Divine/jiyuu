@@ -248,6 +248,9 @@ extern const cbm_doclink_resolver_t cbm_doclink_rst_resolver;
 /* AsciiDoc documents and the Antora YAML scope they read (doc_links_adoc.c):
  * via "asciidoc". */
 extern const cbm_doclink_resolver_t cbm_doclink_adoc_resolver;
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+extern const cbm_doclink_resolver_t cbm_doclink_adoc_c_resolver;
+#endif
 
 /* Over a Markdown resolver index (cbm_doclink_md_resolver.build), for the
  * other document resolvers: the innermost code definition of `path` holding
