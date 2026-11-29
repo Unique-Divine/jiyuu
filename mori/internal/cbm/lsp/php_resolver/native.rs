@@ -3,6 +3,7 @@ use std::ffi::{CStr, c_char, c_int, c_void};
 use std::marker::PhantomData;
 use std::ptr;
 
+use crate::native_tree::RawNode;
 use crate::native_type_registry::{
     Arena, RegisteredFunc, RegisteredType, TypeRegistry, cbm_arena_alloc,
     cbm_registry_lookup_func, cbm_registry_lookup_method,
@@ -10,7 +11,7 @@ use crate::native_type_registry::{
 };
 
 #[repr(C)]
-struct PhpContext {
+pub(crate) struct PhpContext {
     _opaque: [u8; 0],
 }
 
@@ -24,16 +25,20 @@ struct ResolverView {
 }
 
 #[repr(C)]
-struct TypeView {
-    qn: *const c_char,
+pub(crate) struct TypeView {
+    pub(crate) qn: *const c_char,
     parents: *const *const c_char,
     method_names: *const *const c_char,
     method_qns: *const *const c_char,
 }
 
 unsafe extern "C" {
+    pub(crate) fn cbm_php_node_text(
+        ctx: *mut PhpContext,
+        node: &RawNode,
+    ) -> *const c_char;
     fn cbm_php_resolver_view(ctx: *const PhpContext) -> ResolverView;
-    fn cbm_php_type_view(ty: *const RegisteredType) -> TypeView;
+    pub(crate) fn cbm_php_type_view(ty: *const RegisteredType) -> TypeView;
     fn cbm_php_visit_short_types(
         registry: *const TypeRegistry,
         name: *const c_char,
@@ -211,7 +216,7 @@ fn resolver(
 
 /// Resolve a PHP class QN to its registered type row, or NULL.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_php_lookup_type(
+pub(crate) unsafe extern "C" fn cbm_php_lookup_type(
     ctx: &PhpContext,
     qn: *const c_char,
 ) -> *const RegisteredType {
@@ -223,7 +228,7 @@ unsafe extern "C" fn cbm_php_lookup_type(
 
 /// True when `qn` names, or lies under, an unresolved vendor `use` target.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_php_external_qn(
+pub(crate) unsafe extern "C" fn cbm_php_external_qn(
     ctx: &PhpContext,
     qn: *const c_char,
 ) -> bool {
@@ -232,7 +237,7 @@ unsafe extern "C" fn cbm_php_external_qn(
 
 /// Look up `name` on `class` or its ancestors, or return NULL.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn php_lookup_method(
+pub(crate) unsafe extern "C" fn php_lookup_method(
     ctx: &PhpContext,
     class: *const c_char,
     name: *const c_char,

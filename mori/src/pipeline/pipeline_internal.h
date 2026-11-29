@@ -1116,7 +1116,7 @@ const char *cbm_semantic_base_edge_type(const cbm_gbuf_node_t *base_node);
  * Returns edge count created. */
 int cbm_pipeline_override_explicit(cbm_pipeline_ctx_t *ctx);
 
-/* ── Git diff helpers (pass_gitdiff.c) ───────────────────────────── */
+/* ── Git diff helpers (git_diff.rs) ──────────────────────────────── */
 
 typedef struct {
     char status[CBM_SZ_4]; /* M/A/D/R */ /* "M", "A", "D", "R" */
@@ -1148,7 +1148,7 @@ int cbm_normalize_config_key(const char *key, char *norm_out, size_t norm_sz);
 /* Check if a file path has a config file extension (.toml, .yaml, .env, etc.) */
 bool cbm_has_config_extension(const char *path);
 
-/* ── Compile commands helpers (pass_compile_commands.c) ──────────── */
+/* ── Compile commands helpers (compile_commands.rs) ──────────────── */
 
 typedef struct {
     char **include_paths;
@@ -1380,6 +1380,9 @@ int cbm_pipeline_githistory_compute(const char *repo_path, cbm_githistory_result
 /* Apply pre-computed couplings to the graph buffer (main thread only). */
 int cbm_pipeline_githistory_apply(cbm_pipeline_ctx_t *ctx, const cbm_githistory_result_t *result);
 
+int mori_pipeline_githistory_apply(cbm_gbuf_t *gbuf, const char *project,
+                                 const cbm_githistory_result_t *result);
+
 /* Pre-dump pass: decorator tags enrichment (operates on gbuf), in
  * pipeline/decorator_tags. Returns how many nodes it tagged. */
 int mori_pipeline_pass_decorator_tags(cbm_gbuf_t *gbuf, const char *project);
@@ -1587,8 +1590,7 @@ int cbm_pipeline_pass_doclinks(cbm_pipeline_ctx_t *ctx);
 /* Pre-dump pass: SIMILAR_TO edges via MinHash fingerprinting. */
 int cbm_pipeline_pass_similarity(cbm_pipeline_ctx_t *ctx);
 
-/* Pre-dump pass: SEMANTICALLY_RELATED edges via algorithmic embeddings.
- * Opt-in: only runs when CBM_SEMANTIC_ENABLED=1. */
+/* Pre-dump pass: semantic vectors, SEMANTICALLY_RELATED edges, and doc candidates. */
 int cbm_pipeline_pass_semantic_edges(cbm_pipeline_ctx_t *ctx);
 
 /* Pre-dump pass: interprocedural complexity propagation (Tier B).
