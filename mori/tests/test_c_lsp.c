@@ -17451,11 +17451,12 @@ TEST(clsp_chain_operand_expression_shapes) {
 }
 
 TEST(clsp_chain_operand_binary_operators) {
-    const char *source = "void f() { a == b; a != b; a < b; a > b; a <= b; a >= b;"
-                         "a && b; a || b; a << b; a /* comment */ + b; a + b; }";
+    // A numeric left operand keeps expressions such as && unambiguous in C++.
+    const char *source = "void f() { 1 == b; 1 != b; 1 < b; 1 > b; 1 <= b; 1 >= b;"
+                         "1 && b; 1 || b; 1 << b; 1 /* comment */ + b; 1 + b; }";
     const CChainOperandCase cases[] = {
         {NULL, false}, {NULL, false}, {NULL, false}, {NULL, false}, {NULL, false},
-        {NULL, false}, {NULL, false}, {NULL, false}, {"a", false},  {"a", false},
+        {NULL, false}, {NULL, false}, {NULL, false}, {"1", false},  {"1", false},
         {NULL, true},
     };
     return check_clsp_chain_operands(source, cases, sizeof(cases) / sizeof(cases[0]));
