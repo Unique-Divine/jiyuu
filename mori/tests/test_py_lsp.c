@@ -4053,6 +4053,132 @@ TEST(pylsp_issue1527_long_receiver_chain_is_not_nesting) {
     return pylsp_long_chain_case(true);
 }
 
+
+static int compare_globals_calls(const CBMResolvedCallArray *c, const CBMResolvedCallArray *rust) {
+    ASSERT_EQ(rust->count, c->count);
+    for (int i = 0; i < c->count; i++) {
+        const CBMResolvedCall *expected = &c->items[i];
+        const CBMResolvedCall *actual = &rust->items[i];
+        ASSERT_STR_EQ(actual->caller_qn, expected->caller_qn);
+        ASSERT_STR_EQ(actual->callee_qn, expected->callee_qn);
+        ASSERT_STR_EQ(actual->strategy, expected->strategy);
+        ASSERT_STR_EQ(actual->reason, expected->reason);
+        ASSERT_STR_EQ(actual->callee_sig, expected->callee_sig);
+        ASSERT_EQ(actual->kind, expected->kind);
+        ASSERT_EQ(actual->source_origin, expected->source_origin);
+        ASSERT_EQ(actual->site_start_byte, expected->site_start_byte);
+        ASSERT_EQ(actual->site_end_byte, expected->site_end_byte);
+        ASSERT(actual->confidence == expected->confidence);
+    }
+    PASS();
+}
+
+
+static int check_module_bindings(const char *source, int min_resolved) {
+    cbm_py_lsp_test_use_c_globals(true);
+    CBMFileResult *c = extract_py(source);
+    cbm_py_lsp_test_use_c_globals(false);
+    CBMFileResult *rust = extract_py(source);
+    ASSERT_NOT_NULL(c);
+    ASSERT_NOT_NULL(rust);
+    ASSERT(!c->has_error && !c->lsp_skipped);
+    ASSERT(!rust->has_error && !rust->lsp_skipped);
+    ASSERT_EQ(compare_globals_calls(&c->resolved_calls, &rust->resolved_calls), 0);
+    ASSERT_GTE(rust->resolved_calls.count, min_resolved);
+    cbm_free_result(c);
+    cbm_free_result(rust);
+    PASS();
+}
+
+TEST(pylsp_globals_empty_parity) {
+    return check_module_bindings("", 0);
+}
+
+TEST(pylsp_globals_rebinding_parity) {
+    static const char source[] =
+        "def target(): return 1\n"
+        "def decorate(value): return value\n"
+        "Callable = target\n"
+        "@decorate\n"
+        "class Callable:\n"
+        "    def work(self): return 1\n"
+        "class Alias:\n"
+        "    def work(self): return 2\n"
+        "def Alias(): return Callable()\n"
+        "def use(): return Alias().work()\n";
+    return check_module_bindings(source, 2);
+}
+
+TEST(pylsp_globals_wildcard_parity) {
+    static const char source[] =
+        "def target(): return 1\n"
+        "before = target()\n"
+        "from vendor import *\n"
+        "shadowed = target()\n"
+        "def target(): return 2\n"
+        "last = target()\n";
+    return check_module_bindings(source, 1);
+}
+
+TEST(pylsp_globals_external_classes_parity) {
+    static const char source[] =
+        "@decorate\n"
+        "class Local: pass\n";
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT(ts_parser_set_language(parser, tree_sitter_python()));
+    TSTree *tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)(sizeof(source) - 1));
+    ASSERT_NOT_NULL(tree);
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry reg;
+    cbm_registry_init(&reg, &arena);
+    cbm_registry_add_type(&reg, (CBMRegisteredType){
+        .qualified_name = "test.mod.Local", .short_name = "Local"});
+    cbm_registry_add_type(&reg, (CBMRegisteredType){
+        .qualified_name = "test.mod.External", .short_name = "External"});
+    cbm_registry_add_type(&reg, (CBMRegisteredType){
+        .qualified_name = "test.mod.sub.Inner", .short_name = "Inner"});
+    cbm_registry_add_type(&reg, (CBMRegisteredType){
+        .qualified_name = "test.mod.factory.Hidden", .short_name = "Hidden"});
+    cbm_registry_add_type(&reg, (CBMRegisteredType){
+        .qualified_name = "test.module.PrefixCollision", .short_name = "PrefixCollision"});
+    cbm_registry_add_func(&reg, (CBMRegisteredFunc){
+        .qualified_name = "test.mod.factory", .short_name = "factory"});
+    cbm_registry_build_type_qn_order(&reg, &arena);
+
+    const char *modules[] = {"test.mod", "test.mod.__init__"};
+    const char *names[] = {"Local", "External", "Inner", "Hidden", "PrefixCollision"};
+    for (int package = 0; package <= 1; package++) {
+        for (int failure = 0; failure <= 2; failure++) {
+            PyLSPContext c, rust;
+            py_lsp_init(&c, &arena, source, (int)(sizeof(source) - 1), &reg, modules[package], NULL);
+            py_lsp_init(&rust, &arena, source, (int)(sizeof(source) - 1), &reg, modules[package], NULL);
+            c.test_root_name_failure = failure;
+            rust.test_root_name_failure = failure;
+            cbm_py_lsp_test_use_c_globals(true);
+            cbm_py_lsp_test_bind_external_classes(&c, ts_tree_root_node(tree));
+            cbm_py_lsp_test_use_c_globals(false);
+            cbm_py_lsp_test_bind_external_classes(&rust, ts_tree_root_node(tree));
+            ASSERT_EQ(rust.callable_value_proof_disabled, c.callable_value_proof_disabled);
+            ASSERT_EQ(rust.callable_value_proof_disabled, failure != 0);
+            const bool expected[] = {false, failure == 0, failure == 0 && !package, false, false};
+            for (size_t i = 0; i < sizeof(names) / sizeof(*names); i++) {
+                const CBMVarBinding *left = cbm_scope_lookup_local(c.current_scope, names[i]);
+                const CBMVarBinding *right = cbm_scope_lookup_local(rust.current_scope, names[i]);
+                ASSERT_EQ(left != NULL, right != NULL);
+                ASSERT_EQ(right != NULL, expected[i]);
+                if (right)
+                    ASSERT(cbm_type_equal(left->type, right->type));
+            }
+        }
+    }
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+    ts_parser_delete(parser);
+    PASS();
+}
+
 TEST(pylsp_issue1527_root_class_name_failure_binds_no_external_class) {
     const char *src = "class Local:\n    pass\n";
     TSParser *parser = ts_parser_new();
@@ -7054,6 +7180,10 @@ SUITE(py_lsp) {
     RUN_TEST(pylsp_issue1527_depth_failure_reports_all_entry_points);
     RUN_TEST(pylsp_issue1527_cross_memo_failure_fallback_reports_error);
     RUN_TEST(pylsp_issue1527_cross_memo_failure_preserves_completed_rows);
+    RUN_TEST(pylsp_globals_empty_parity);
+    RUN_TEST(pylsp_globals_rebinding_parity);
+    RUN_TEST(pylsp_globals_wildcard_parity);
+    RUN_TEST(pylsp_globals_external_classes_parity);
     RUN_TEST(pylsp_issue1527_root_class_name_failure_binds_no_external_class);
     RUN_TEST(pylsp_issue1527_memo_and_depth_failures_stop_work);
     RUN_TEST(pylsp_issue1527_memo_allocation_failure_is_reported);
