@@ -899,11 +899,8 @@ void java_lsp_register_file_defs(JavaLSPContext *ctx, CBMTypeRegistry *reg,
  * is fine for graph-storage but loses the arg-type info the LSP needs
  * for SAM-binder substitution.
  *
- * patch_method_signatures_from_ast walks the file's AST, finds each
- * method/constructor declaration, builds its QN to match what's already
- * in the registry, then re-extracts the formal_parameter type texts
- * directly from the source (with generics preserved) and replaces the
- * registered func's signature with a template-aware version. */
+ * The Rust patcher matches method and constructor declarations to their
+ * registry QNs and rebuilds their signatures from the AST types. */
 
 typedef struct {
     const char *qualified;
@@ -947,152 +944,6 @@ int cbm_java_signature_row_next(JavaLSPContext *ctx, const CBMTypeRegistry *reg,
     }
     return -1;
 }
-
-#ifdef CBM_ENABLE_TEST_SEAMS
-static void patch_one_method(JavaLSPContext *ctx, CBMTypeRegistry *reg, TSNode method_node,
-                             const char *class_qn, bool is_constructor) {
-    TSNode name_node = ts_node_child_by_field_name(method_node, "name", 4);
-    if (ts_node_is_null(name_node))
-        return;
-    char *mname = java_node_text(ctx, name_node);
-    if (!mname)
-        return;
-    char *method_qn = cbm_arena_sprintf(ctx->arena, "%s.%s", class_qn, mname);
-
-    /* Re-extract param types from the AST. */
-    TSNode params = ts_node_child_by_field_name(method_node, "parameters", 10);
-    if (ts_node_is_null(params))
-        return;
-    uint32_t pn = ts_node_named_child_count(params);
-    const CBMType **ptypes = NULL;
-    if (pn > 0) {
-        ptypes = (const CBMType **)cbm_arena_alloc(ctx->arena, (size_t)(pn + 1) * sizeof(*ptypes));
-        if (!ptypes)
-            return;
-    }
-    int idx = 0;
-    for (uint32_t i = 0; i < pn; i++) {
-        TSNode p = ts_node_named_child(params, i);
-        const char *pk = ts_node_type(p);
-        if (strcmp(pk, "formal_parameter") != 0 && strcmp(pk, "spread_parameter") != 0) {
-            continue;
-        }
-        TSNode ptype = ts_node_child_by_field_name(p, "type", 4);
-        const CBMType *pt = cbm_type_unknown();
-        if (!ts_node_is_null(ptype))
-            pt = java_parse_type_node(ctx, ptype);
-        if (strcmp(pk, "spread_parameter") == 0 && pt) {
-            pt = cbm_type_slice(ctx->arena, pt);
-        }
-        ptypes[idx++] = pt;
-    }
-    if (ptypes)
-        ptypes[idx] = NULL;
-
-    /* Java overloads share a graph QN. Select the registry slot whose counted
-     * signature has the same arity as this AST declaration; falling back to the
-     * first QN match keeps the legacy no-signature path best-effort. */
-    CBMRegisteredFunc *slot = NULL;
-    CBMRegisteredFunc *first_qn_match = NULL;
-    for (int fi = cbm_java_signature_row_next(ctx, reg, method_qn, -1); fi >= 0;
-         fi = cbm_java_signature_row_next(ctx, reg, method_qn, fi)) {
-        CBMRegisteredFunc *candidate = &reg->funcs[fi];
-        if (!candidate->qualified_name || strcmp(candidate->qualified_name, method_qn) != 0)
-            continue;
-        if (!first_qn_match)
-            first_qn_match = candidate;
-        if (!candidate->signature || candidate->signature->kind != CBM_TYPE_FUNC)
-            continue;
-        int candidate_arity = 0;
-        const CBMType *const *candidate_params = candidate->signature->data.func.param_types;
-        if (candidate_params) {
-            while (candidate_params[candidate_arity])
-                candidate_arity++;
-        }
-        if (candidate_arity == idx) {
-            slot = candidate;
-            break;
-        }
-    }
-    if (!slot)
-        slot = first_qn_match;
-    if (!slot)
-        return;
-
-    /* Re-extract return type from AST (only for methods, not constructors). */
-    const CBMType **rtypes = NULL;
-    if (!is_constructor) {
-        TSNode rtype = ts_node_child_by_field_name(method_node, "type", 4);
-        if (!ts_node_is_null(rtype)) {
-            rtypes = (const CBMType **)cbm_arena_alloc(ctx->arena, 2 * sizeof(*rtypes));
-            rtypes[0] = java_parse_type_node(ctx, rtype);
-            rtypes[1] = NULL;
-        }
-    }
-    if (is_constructor) {
-        rtypes = (const CBMType **)cbm_arena_alloc(ctx->arena, 2 * sizeof(*rtypes));
-        rtypes[0] = cbm_type_named(ctx->arena, class_qn);
-        rtypes[1] = NULL;
-    }
-
-    /* Rebuild the FUNC type with both param-types and return-types. */
-    slot->signature = cbm_type_func(ctx->arena, NULL, ptypes, rtypes);
-}
-
-static void patch_method_signatures_from_ast(JavaLSPContext *ctx, CBMTypeRegistry *reg,
-                                             TSNode class_node, const char *enclosing_class_qn) {
-    if (ts_node_is_null(class_node))
-        return;
-    const char *kind = ts_node_type(class_node);
-    if (strcmp(kind, "class_declaration") != 0 && strcmp(kind, "interface_declaration") != 0 &&
-        strcmp(kind, "enum_declaration") != 0 && strcmp(kind, "record_declaration") != 0) {
-        return;
-    }
-    TSNode name_node = ts_node_child_by_field_name(class_node, "name", 4);
-    if (ts_node_is_null(name_node))
-        return;
-    char *cname = java_node_text(ctx, name_node);
-    if (!cname)
-        return;
-    char *class_qn;
-    if (enclosing_class_qn) {
-        class_qn = cbm_arena_sprintf(ctx->arena, "%s.%s", enclosing_class_qn, cname);
-    } else if (ctx->module_qn && ctx->module_qn[0]) {
-        class_qn = cbm_arena_sprintf(ctx->arena, "%s.%s", ctx->module_qn, cname);
-    } else {
-        class_qn = cbm_arena_strdup(ctx->arena, cname);
-    }
-
-    TSNode body = java_type_declaration_body(class_node);
-    if (ts_node_is_null(body))
-        return;
-
-    const char *saved = ctx->enclosing_class_qn;
-    ctx->enclosing_class_qn = class_qn;
-    cbm_java_push_enclosing_class(ctx, class_qn);
-
-    uint32_t n = ts_node_named_child_count(body);
-    for (uint32_t i = 0; i < n; i++) {
-        TSNode c = ts_node_named_child(body, i);
-        const char *ck = ts_node_type(c);
-        if (strcmp(ck, "method_declaration") == 0) {
-            patch_one_method(ctx, reg, c, class_qn, false);
-        } else if (strcmp(ck, "constructor_declaration") == 0) {
-            patch_one_method(ctx, reg, c, class_qn, true);
-        } else if (strcmp(ck, "class_declaration") == 0 ||
-                   strcmp(ck, "interface_declaration") == 0 ||
-                   strcmp(ck, "enum_declaration") == 0 || strcmp(ck, "record_declaration") == 0) {
-            patch_method_signatures_from_ast(ctx, reg, c, class_qn);
-        }
-    }
-    cbm_java_pop_enclosing_class(ctx);
-    ctx->enclosing_class_qn = saved;
-}
-
-void java_lsp_patch_signatures_c(JavaLSPContext *ctx, CBMTypeRegistry *reg, TSNode class_node) {
-    patch_method_signatures_from_ast(ctx, reg, class_node, NULL);
-}
-#endif
 
 /* ── AST-driven field metadata population ─────────────────────────── */
 
@@ -1444,7 +1295,7 @@ CBMTypeRegistry *cbm_java_build_cross_registry(CBMArena *arena, CBMLSPDef *defs,
 }
 
 /* Per-file resolve against the shared base. The overlay holds exactly THIS
- * FILE's own definitions (from the extract result), because patch_one_method()
+ * FILE's own definitions (from the extract result), because signature patching
  * refines signatures from the AST and those writes must land on a private
  * copy: its types live in the per-file arena, and the shared base is sealed
  * read-only. Everything else — same-package siblings included — resolves

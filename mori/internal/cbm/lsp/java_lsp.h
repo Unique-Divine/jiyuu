@@ -128,9 +128,6 @@ void java_lsp_register_file_defs(JavaLSPContext *ctx, CBMTypeRegistry *reg,
 
 /* Rebuild the registered signatures for a class and its nested declarations. */
 void java_lsp_patch_signatures(JavaLSPContext *ctx, CBMTypeRegistry *reg, TSNode class_node);
-#ifdef CBM_ENABLE_TEST_SEAMS
-void java_lsp_patch_signatures_c(JavaLSPContext *ctx, CBMTypeRegistry *reg, TSNode class_node);
-#endif
 
 /* Evaluate the type of an arbitrary Java expression node. May return
  * cbm_type_unknown(); never returns NULL. */
