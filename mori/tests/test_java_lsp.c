@@ -3321,6 +3321,252 @@ TEST(jlsp_call_edge_regression) {
     PASS();
 }
 
+TEST(jlsp_lambda_inference_parity) {
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    if (!ts_parser_set_language(parser, tree_sitter_java())) {
+        ts_parser_delete(parser);
+        FAIL("failed to load the Java grammar");
+    }
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    cbm_java_stdlib_register(&registry, &arena);
+    const CBMRegisteredType types[] = {
+        {.qualified_name = "fixture.Main.Subject", .short_name = "Subject", .namespace_qn = "fixture"},
+        {.qualified_name = "fixture.Target", .short_name = "Target", .namespace_qn = "fixture"},
+        {.qualified_name = "fixture.Other", .short_name = "Other", .namespace_qn = "fixture"},
+        {.qualified_name = "fixture.Box", .short_name = "Box", .namespace_qn = "fixture"},
+    };
+    for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); i++)
+        cbm_registry_add_type(&registry, types[i]);
+
+    const CBMType *target = cbm_type_named(&arena, "fixture.Target");
+    const CBMType *other = cbm_type_named(&arena, "fixture.Other");
+    const CBMType *integer = cbm_type_builtin(&arena, "int");
+    const CBMType *templates[] = {target, other};
+    const CBMType *consumer = cbm_type_template(&arena, "java.util.function.Consumer", &target, 1);
+    const CBMType *bi_consumer =
+        cbm_type_template(&arena, "java.util.function.BiConsumer", templates, 2);
+    const CBMType *comparator = cbm_type_template(&arena, "java.util.Comparator", &target, 1);
+    const char *subject_qn = "fixture.Main.Subject";
+    const struct {
+        const char *owner;
+        const char *method;
+        const char *qualified;
+        const CBMType *params[3];
+    } methods[] = {
+        {subject_qn, "accept", NULL, {consumer}},
+        {subject_qn, "pair", NULL, {bi_consumer}},
+        {subject_qn, "compare", NULL, {comparator}},
+        {subject_qn, "primitive", NULL, {cbm_type_named(&arena, "java.util.function.IntConsumer")}},
+        {subject_qn, "zero", NULL, {cbm_type_named(&arena, "java.lang.Runnable")}},
+        {subject_qn, "two", NULL, {integer, consumer}},
+        {subject_qn, "unknownSam", NULL, {other}},
+        {"fixture.Target", "hit", NULL, {NULL}},
+        {"fixture.Target", "hit", "fixture.Target.hitOne", {target}},
+        {"fixture.Other", "other", NULL, {NULL}},
+        {"fixture.Box", "pass", NULL, {cbm_type_named(&arena, "java.util.function.Consumer")}},
+        {"fixture.Box", "pair", NULL, {cbm_type_named(&arena, "java.util.function.BiConsumer")}},
+        {"fixture.Box", "sort", NULL, {NULL}},
+    };
+    for (size_t i = 0; i < sizeof(methods) / sizeof(methods[0]); i++) {
+        const CBMType *params[] = {methods[i].params[0], methods[i].params[1], NULL};
+        cbm_registry_add_func(&registry, (CBMRegisteredFunc){
+            .qualified_name = methods[i].qualified ? methods[i].qualified
+                : cbm_arena_sprintf(&arena, "%s.%s", methods[i].owner, methods[i].method),
+            .receiver_type = methods[i].owner, .short_name = methods[i].method, .min_params = -1,
+            .signature = cbm_type_func(&arena, NULL, params, NULL),
+        });
+    }
+    cbm_registry_finalize(&registry);
+
+    const struct {
+        const char *source;
+        struct {
+            const char *callee;
+            const char *reason;
+            int count;
+        } expected[3];
+    } cases[] = {
+        {.source = ""},
+        {"class Subject { void run() { accept(x -> x.hit()); } }",
+         {{"fixture.Target.hit", NULL, 1}}},
+        {"class Subject { void run() { accept((Other x) -> x.other()); } }",
+         {{"fixture.Other.other", NULL, 1}}},
+        {"class Subject { void run() { pair((a, b) -> { a.hit(); b.other(); }); } }",
+         {{"fixture.Target.hit", NULL, 1}, {"fixture.Other.other", NULL, 1}}},
+        {"class Subject { void run() { compare((a, b) -> { a.hit(); b.hit(); }); } }",
+         {{"fixture.Target.hit", NULL, 2}}},
+        {"class Subject { void run() { primitive(x -> x.hit()); } }",
+         {{"hit", "no_receiver_type", 1}}},
+        {"class Subject { void run(Target t) { zero(() -> t.hit()); } }",
+         {{"fixture.Target.hit", NULL, 1}}},
+        {"class Subject { void run() { two(1, x -> x.hit()); } }",
+         {{"fixture.Target.hit", NULL, 1}}},
+        {"class Subject { void run() { unknownSam(x -> x.hit()); } }",
+         {{"hit", "no_receiver_type", 1}}},
+        {"class Subject { void run(Box<Target, Other> b) { b.pass(a -> a.hit()); } }",
+         {{"fixture.Target.hit", NULL, 1}}},
+        {"class Subject { void run(Box<Target, Other> b) { b.pair((a, v) -> { a.hit(); v.other(); }); } }",
+         {{"fixture.Target.hit", NULL, 1}, {"fixture.Other.other", NULL, 1}}},
+        {"class Subject { void run(Box<Target, Other> b) { b.sort((a, v) -> { a.hit(); v.hit(); }); } }",
+         {{"fixture.Target.hit", NULL, 2}}},
+        {"class Subject { void run(java.util.List<Target> xs) { "
+         "xs.stream().filter(a -> a.hit()).map(a -> a.hit()); } }",
+         {{"fixture.Target.hit", NULL, 2}}},
+        {"class Subject { void run(java.util.Map<Target, Other> m) { "
+         "m.compute((a, v) -> { a.hit(); v.other(); }); } }",
+         {{"fixture.Target.hit", NULL, 1}, {"fixture.Other.other", NULL, 1}}},
+        {"class Subject { void run(java.util.Map<Target, Other> m) { "
+         "m.forEach((a, v) -> { a.hit(); v.other(); }); } }",
+         {{"fixture.Target.hit", NULL, 1}, {"other", "no_receiver_type", 1}}},
+        {"class Subject { void run() { accept(Target::hit); } }",
+         {{"fixture.Target.hitOne", NULL, 1}}},
+        {"class Subject { void run() { accept(1, x -> x.hit()); } }",
+         {{"hit", "no_receiver_type", 1}}},
+        {"class Subject { void run() { accept("
+         "0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,"
+         "x -> x.hit()); } }",
+         {{"hit", "no_receiver_type", 1}}},
+    };
+
+    int mismatches = 0;
+    size_t count = sizeof(cases) / sizeof(cases[0]);
+    for (size_t i = 0; i < count; i++) {
+        const char *source = cases[i].source;
+        int len = (int)strlen(source);
+        TSTree *tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)len);
+        if (!tree || ts_node_has_error(ts_tree_root_node(tree))) {
+            printf("\n  Java lambda case %zu could not parse\n", i);
+            mismatches++;
+            if (tree)
+                ts_tree_delete(tree);
+            continue;
+        }
+        TSNode root = ts_tree_root_node(tree);
+        CBMResolvedCallArray outputs[2] = {0};
+        void (*walkers[])(JavaLSPContext *, TSNode) = {
+            java_lsp_process_file_c_lambdas, java_lsp_process_file,
+        };
+        for (size_t w = 0; w < sizeof(walkers) / sizeof(walkers[0]); w++) {
+            JavaLSPContext ctx;
+            java_lsp_init(&ctx, &arena, source, len, &registry, "fixture", "fixture.Main", &outputs[w]);
+            CBMScope *scope = ctx.current_scope;
+            walkers[w](&ctx, root);
+            if (ctx.current_scope != scope || scope->binding_count || ctx.walk_depth) {
+                printf("\n  Java lambda case %zu, implementation %zu, scope was not restored\n", i, w);
+                mismatches++;
+            }
+            for (size_t e = 0; e < sizeof(cases[i].expected) / sizeof(cases[i].expected[0]); e++) {
+                const char *callee = cases[i].expected[e].callee;
+                if (!callee)
+                    continue;
+                int found = 0;
+                for (int j = 0; j < outputs[w].count; j++) {
+                    const CBMResolvedCall *call = &outputs[w].items[j];
+                    if (jlsp_equal_optional_text(call->callee_qn, callee) &&
+                        jlsp_equal_optional_text(call->reason, cases[i].expected[e].reason))
+                        found++;
+                }
+                if (found != cases[i].expected[e].count) {
+                    printf("\n  Java lambda case %zu, implementation %zu, %s calls %d/%d\n",
+                           i, w, callee, found, cases[i].expected[e].count);
+                    mismatches++;
+                }
+            }
+        }
+        if (outputs[0].count != outputs[1].count) {
+            printf("\n  Java lambda case %zu, ordered call counts C %d, Rust %d\n",
+                   i, outputs[0].count, outputs[1].count);
+            mismatches++;
+        }
+        for (int j = 0; j < outputs[0].count && j < outputs[1].count; j++) {
+            const CBMResolvedCall *c = &outputs[0].items[j];
+            const CBMResolvedCall *rust = &outputs[1].items[j];
+            if (!jlsp_equal_optional_text(c->caller_qn, rust->caller_qn) ||
+                !jlsp_equal_optional_text(c->callee_qn, rust->callee_qn) ||
+                !jlsp_equal_optional_text(c->strategy, rust->strategy) ||
+                !jlsp_equal_optional_text(c->reason, rust->reason) ||
+                !jlsp_equal_optional_text(c->callee_sig, rust->callee_sig) ||
+                c->confidence != rust->confidence || c->kind != rust->kind ||
+                c->source_origin != rust->source_origin ||
+                c->site_start_byte != rust->site_start_byte || c->site_end_byte != rust->site_end_byte) {
+                printf("\n  Java lambda case %zu, call %d differed between C and Rust\n", i, j);
+                mismatches++;
+            }
+        }
+        ts_tree_delete(tree);
+    }
+    cbm_arena_destroy(&arena);
+    ts_parser_delete(parser);
+    ASSERT_EQ(0, mismatches);
+    printf("\n  Compared %zu Java lambda inference cases in C and Rust.\n", count);
+    PASS();
+}
+
+extern const CBMType *cbm_java_propagate_template(CBMArena *arena, const char *receiver,
+                                                const char *method, const CBMType *const *args,
+                                                int count, const CBMType *result);
+
+TEST(jlsp_lambda_carrier_parity) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    const CBMType *key = cbm_type_named(&arena, "java.lang.String");
+    const CBMType *value = cbm_type_named(&arena, "java.lang.Integer");
+    const CBMType *named_stream = cbm_type_named(&arena, "java.util.stream.Stream");
+    const CBMType *named_collection = cbm_type_named(&arena, "java.util.Collection");
+    const CBMType *object = cbm_type_named(&arena, "java.lang.Object");
+    const CBMType *integer = cbm_type_builtin(&arena, "int");
+    const CBMType *stream = cbm_type_template(&arena, "java.util.stream.Stream", &key, 1);
+    const CBMType *keys = cbm_type_template(&arena, "java.util.Set", &key, 1);
+    const CBMType *collection_keys = cbm_type_template(&arena, "java.util.Collection", &key, 1);
+    const CBMType *collection_values = cbm_type_template(&arena, "java.util.Collection", &value, 1);
+    const CBMType *pair[] = {key, value};
+    const CBMType *empty[] = {NULL};
+    const CBMType *empty_stream = cbm_type_template(&arena, "java.util.stream.Stream", empty, 1);
+    const struct {
+        const char *receiver;
+        const char *method;
+        const CBMType *const *args;
+        int count;
+        const CBMType *result;
+        const CBMType *expected;
+    } cases[] = {
+        {"java.util.List", "stream", NULL, 0, NULL, NULL},
+        {"java.util.List", "stream", NULL, 1, named_stream, named_stream},
+        {"java.util.List", "stream", pair, 0, named_stream, named_stream},
+        {"java.util.List", "stream", pair, 1, named_stream, stream},
+        {"java.util.List", "stream", empty, 1, named_stream, empty_stream},
+        {"java.util.List", "stream", pair, 1, stream, stream},
+        {"java.util.List", "size", pair, 1, integer, integer},
+        {"java.util.List", "opaque", pair, 1, object, object},
+        {"java.util.Map", "keySet", pair, 2, object, keys},
+        {"java.util.Map", "values", pair, 2, object, collection_values},
+        {"java.util.Map", "values", pair, 2, named_collection, collection_keys},
+        {"java.util.Map", "values", pair, 1, object, object},
+        {"java.util.Map", "opaque", pair, 2, object, object},
+    };
+    int mismatches = 0;
+    size_t count = sizeof(cases) / sizeof(cases[0]);
+    for (size_t i = 0; i < count; i++) {
+        const CBMType *c = java_propagate_template_c(&arena, cases[i].receiver, cases[i].method,
+                                                   cases[i].args, cases[i].count, cases[i].result);
+        const CBMType *rust = cbm_java_propagate_template(&arena, cases[i].receiver, cases[i].method,
+                                                        cases[i].args, cases[i].count, cases[i].result);
+        if (!cbm_type_equal(c, rust) || !cbm_type_equal(rust, cases[i].expected)) {
+            printf("\n  Java lambda carrier case %zu (%s.%s) differed\n",
+                   i, cases[i].receiver, cases[i].method);
+            mismatches++;
+        }
+    }
+    cbm_arena_destroy(&arena);
+    ASSERT_EQ(0, mismatches);
+    printf("\n  Compared %zu Java lambda carrier cases in C and Rust.\n", count);
+    PASS();
+}
+
 void suite_java_lsp(void) {
     RUN_TEST(jlsp_type_node_regression);
     RUN_TEST(jlsp_member_lookup_regression);
@@ -3333,6 +3579,8 @@ void suite_java_lsp(void) {
     RUN_TEST(jlsp_statement_scope_regression);
     RUN_TEST(jlsp_top_level_walk_regression);
     RUN_TEST(jlsp_call_edge_regression);
+    RUN_TEST(jlsp_lambda_inference_parity);
+    RUN_TEST(jlsp_lambda_carrier_parity);
     /* Strings / java.lang */
     RUN_TEST(jlsp_string_length);
     RUN_TEST(jlsp_string_concat_method);
