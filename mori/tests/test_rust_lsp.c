@@ -8025,7 +8025,129 @@ TEST(rustlsp_call_output_regression) {
     PASS();
 }
 
+extern void cbm_rust_process_statement_c(RustLSPContext *ctx, TSNode node);
+
+TEST(rustlsp_statement_binding_parity) {
+    const char *source =
+        "fn run() {\n"
+        "    let annotated: i32 = 1u32;\n"
+        "    let inferred = 2u64;\n"
+        "    let (left, right): (i8, bool) = absent;\n"
+        "    let Some(payload): Option<u64> = absent;\n"
+        "    let Widget { value: picked }: Widget = absent;\n"
+        "    let &borrowed: &i16 = absent;\n"
+        "    const CONSTANT: i16 = 1;\n"
+        "    static GLOBAL: bool = false;\n"
+        "    let direct = first;\n"
+        "    let copied = direct;\n"
+        "    let scoped = demo::main::first;\n"
+        "    direct = second;\n"
+        "    let replaced = direct;\n"
+        "    direct += second;\n"
+        "    let cleared = direct;\n"
+        "    let conditional = first;\n"
+        "    conditional = second;\n"
+        "    let after_branch = conditional;\n"
+        "}\n";
+    int len = (int)strlen(source);
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_rust()));
+    TSTree *tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)len);
+    ASSERT_NOT_NULL(tree);
+    TSNode root = ts_tree_root_node(tree);
+    ASSERT_FALSE(ts_node_has_error(root));
+    TSNode fn = ts_node_named_child(root, 0);
+    TSNode body = ts_node_child_by_field_name(fn, "body", 4);
+    ASSERT_FALSE(ts_node_is_null(body));
+    CBMArena arena, reference_arena;
+    cbm_arena_init(&arena);
+    cbm_arena_init(&reference_arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    const char *field_names[] = {"value", NULL};
+    const CBMType *field_types[] = {cbm_type_builtin(&arena, "u8"), NULL};
+    cbm_registry_add_type(&registry, (CBMRegisteredType){
+        .qualified_name = "demo.main.Widget",
+        .short_name = "Widget",
+        .field_names = field_names,
+        .field_types = field_types,
+    });
+    const CBMType *signature = cbm_type_func(&arena, NULL, NULL, NULL);
+    cbm_registry_add_func(&registry, (CBMRegisteredFunc){
+        .qualified_name = "demo.main.first", .short_name = "first", .signature = signature,
+    });
+    cbm_registry_add_func(&registry, (CBMRegisteredFunc){
+        .qualified_name = "demo.main.second", .short_name = "second", .signature = signature,
+    });
+    cbm_registry_finalize(&registry);
+    RustLSPContext actual, reference;
+    rust_lsp_init(&actual, &arena, source, len, &registry, "demo.main", NULL);
+    rust_lsp_init(&reference, &reference_arena, source, len, &registry, "demo.main", NULL);
+    rust_process_statement(&actual, (TSNode){0});
+    cbm_rust_process_statement_c(&reference, (TSNode){0});
+    ASSERT_EQ(0, actual.current_scope->binding_count);
+    ASSERT_EQ(0, reference.current_scope->binding_count);
+    uint32_t statements = ts_node_named_child_count(body);
+    for (uint32_t i = 0; i < statements; i++) {
+        TSNode statement = ts_node_named_child(body, i);
+        if (strcmp(ts_node_type(statement), "expression_statement") == 0) {
+            statement = ts_node_named_child(statement, 0);
+        }
+        const char *text = source + ts_node_start_byte(statement);
+        bool conditional = strncmp(text, "conditional = second", sizeof("conditional = second") - 1) == 0;
+        actual.callable_control_flow_depth = conditional ? 1 : 0;
+        reference.callable_control_flow_depth = actual.callable_control_flow_depth;
+        rust_process_statement(&actual, statement);
+        cbm_rust_process_statement_c(&reference, statement);
+    }
+    const struct {
+        const char *name;
+        const CBMType *type;
+        const char *callable;
+    } cases[] = {
+        {"annotated", cbm_type_builtin(&arena, "i32"), NULL},
+        {"inferred", cbm_type_builtin(&arena, "u64"), NULL},
+        {"left", cbm_type_builtin(&arena, "i8"), NULL},
+        {"right", cbm_type_builtin(&arena, "bool"), NULL},
+        {"payload", cbm_type_builtin(&arena, "u64"), NULL},
+        {"picked", field_types[0], NULL},
+        {"borrowed", cbm_type_reference(&arena, cbm_type_builtin(&arena, "i16")), NULL},
+        {"CONSTANT", cbm_type_builtin(&arena, "i16"), NULL},
+        {"GLOBAL", cbm_type_builtin(&arena, "bool"), NULL},
+        {"direct", signature, NULL},
+        {"copied", signature, "demo.main.first"},
+        {"scoped", signature, "demo.main.first"},
+        {"replaced", signature, "demo.main.second"},
+        {"cleared", signature, NULL},
+        {"conditional", signature, NULL},
+        {"after_branch", signature, NULL},
+    };
+    ASSERT_EQ(reference.current_scope->binding_count, actual.current_scope->binding_count);
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const char *name = cases[i].name;
+        const CBMType *got = cbm_scope_lookup(actual.current_scope, name);
+        const CBMType *want = cbm_scope_lookup(reference.current_scope, name);
+        const char *callable = cbm_scope_lookup_callable(actual.current_scope, name);
+        if (!cbm_type_equal(got, want) || !cbm_type_equal(got, cases[i].type)) {
+            printf("\n  Rust statement binding type differs for %s\n", name);
+        }
+        ASSERT_TRUE(cbm_type_equal(got, want));
+        ASSERT_TRUE(cbm_type_equal(got, cases[i].type));
+        ASSERT_STR_EQ(cbm_scope_lookup_callable(reference.current_scope, name), callable);
+        ASSERT_STR_EQ(cases[i].callable, callable);
+    }
+    cbm_arena_destroy(&reference_arena);
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+    ts_parser_delete(parser);
+    printf("\n  Verified %zu Rust statement binding parity cases.\n",
+           sizeof(cases) / sizeof(cases[0]) + 1);
+    PASS();
+}
+
 void suite_rust_lsp(void) {
+    RUN_TEST(rustlsp_statement_binding_parity);
     RUN_TEST(rustlsp_source_range_regression);
     RUN_TEST(rustlsp_call_output_regression);
     RUN_TEST(rustlsp_macro_text_regression);
