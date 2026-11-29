@@ -8194,10 +8194,6 @@ TEST(rustlsp_bounds_regression) {
     PASS();
 }
 
-extern const CBMType *cbm_rust_eval_expr_type_c(RustLSPContext *ctx, TSNode node);
-extern const CBMType *cbm_rust_eval_expr_typed_c(RustLSPContext *ctx, TSNode node,
-                                                 const CBMType *expected);
-
 static bool rustlsp_value_type_matches(const CBMType *actual, const CBMType *expected) {
     if (!expected || expected->kind != CBM_TYPE_FUNC) {
         return cbm_type_equal(actual, expected);
@@ -8210,7 +8206,7 @@ static bool rustlsp_value_type_matches(const CBMType *actual, const CBMType *exp
            actual->data.func.return_types == expected->data.func.return_types;
 }
 
-TEST(rustlsp_value_type_parity) {
+TEST(rustlsp_value_type_regression) {
     CBMArena arena;
     cbm_arena_init(&arena);
     const CBMType *unknown = cbm_type_unknown();
@@ -8309,26 +8305,21 @@ TEST(rustlsp_value_type_parity) {
         const CBMType *got = cases[i].hint
             ? rust_eval_expr_typed(&ctx, node, cases[i].hint)
             : rust_eval_expr_type(&ctx, node);
-        const CBMType *want = cases[i].hint
-            ? cbm_rust_eval_expr_typed_c(&ctx, node, cases[i].hint)
-            : cbm_rust_eval_expr_type_c(&ctx, node);
-        if (!rustlsp_value_type_matches(got, want) ||
-            !rustlsp_value_type_matches(got, cases[i].type)) {
+        if (!rustlsp_value_type_matches(got, cases[i].type)) {
             printf("\n  Rust value type differs for %s\n",
                    cases[i].expression ? cases[i].expression : "(empty input)");
         }
-        ASSERT_TRUE(rustlsp_value_type_matches(got, want));
         ASSERT_TRUE(rustlsp_value_type_matches(got, cases[i].type));
         ts_tree_delete(tree);
     }
     ts_parser_delete(parser);
     cbm_arena_destroy(&arena);
-    printf("\n  Verified %zu Rust value type parity cases.\n", sizeof(cases) / sizeof(cases[0]));
+    printf("\n  Verified %zu Rust value type regression cases.\n", sizeof(cases) / sizeof(cases[0]));
     PASS();
 }
 
 void suite_rust_lsp(void) {
-    RUN_TEST(rustlsp_value_type_parity);
+    RUN_TEST(rustlsp_value_type_regression);
     RUN_TEST(rustlsp_bounds_regression);
     RUN_TEST(rustlsp_statement_binding_regression);
     RUN_TEST(rustlsp_source_range_regression);
