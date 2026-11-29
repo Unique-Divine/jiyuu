@@ -11,7 +11,7 @@ use crate::php_doc_class::{
     cbm_php_set_ast_parents,
 };
 use crate::php_doc_comments::cbm_php_fetch_leading_doc;
-use crate::php_field_storage::{FieldTable, add_field, fields_for};
+use crate::php_field_storage::{FieldTable, Fields, add_field, fields_for};
 use crate::php_method_returns::cbm_php_refine_method_return;
 use crate::php_names::{
     ScopeView, cbm_arena_sprintf, cbm_php_scope_view, php_resolve_class_name,
