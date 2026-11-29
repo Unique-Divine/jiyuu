@@ -3603,70 +3603,6 @@ typedef struct {
     size_t capacity;
 } TSSignatureIndex;
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-static void ts_signature_work(void) {
-    g_ts_signature_lookup_work++;
-}
-
-static size_t ts_signature_slot(const TSSignatureIndex *index, const char *qn) {
-    uint64_t hash = 0xcbf29ce484222325ULL;
-    for (const unsigned char *p = (const unsigned char *)qn; *p; p++) {
-        hash ^= *p;
-        hash *= 0x100000001b3ULL;
-    }
-    size_t slot = (size_t)hash & (index->capacity - 1);
-    for (;;) {
-        ts_signature_work();
-        if (!index->slots[slot] || strcmp(index->slots[slot]->qualified_name, qn) == 0)
-            return slot;
-        slot = (slot + 1) & (index->capacity - 1);
-    }
-}
-
-static TSSignatureIndex ts_signature_index_c(CBMTypeRegistry *reg) {
-    TSSignatureIndex index = {0};
-    if (reg->func_count <= 0 || (size_t)reg->func_count > SIZE_MAX / 2)
-        return index;
-    size_t capacity = 16;
-    while (capacity < (size_t)reg->func_count * 2) {
-        if (capacity > SIZE_MAX / 2)
-            return index;
-        capacity *= 2;
-    }
-    if (capacity > SIZE_MAX / sizeof(*index.slots))
-        return index;
-    index.slots = cbm_alloc(CBM_MEM_CLASS_EXTRACT, capacity * sizeof(*index.slots));
-    if (!index.slots)
-        return index; // Preserve the original lookup on allocation failure.
-    index.capacity = capacity;
-    memset(index.slots, 0, capacity * sizeof(*index.slots));
-    for (int i = 0; i < reg->func_count; i++) {
-        ts_signature_work();
-        CBMRegisteredFunc *func = &reg->funcs[i];
-        if (!func->qualified_name)
-            continue;
-        size_t slot = ts_signature_slot(&index, func->qualified_name);
-        if (!index.slots[slot])
-            index.slots[slot] = func;
-    }
-    return index;
-}
-
-static CBMRegisteredFunc *ts_signature_func_c(CBMTypeRegistry *reg, const TSSignatureIndex *index,
-                                              const char *qn) {
-    if (!qn)
-        return NULL;
-    if (index->slots)
-        return index->slots[ts_signature_slot(index, qn)];
-    for (int i = 0; i < reg->func_count; i++) {
-        ts_signature_work();
-        if (reg->funcs[i].qualified_name && strcmp(reg->funcs[i].qualified_name, qn) == 0)
-            return &reg->funcs[i];
-    }
-    return NULL;
-}
-#endif
-
 _Static_assert(offsetof(CBMRegisteredFunc, qualified_name) == 0,
                "Rust reads the qualified name from the native function row prefix");
 
@@ -3710,14 +3646,13 @@ int cbm_ts_lsp_test_signature_func_index(CBMTypeRegistry *reg, const char *qn) {
     return result;
 }
 
-int cbm_ts_lsp_test_signature_index_variant(CBMTypeRegistry *reg, const char *qn, bool legacy,
-                                           bool force_scan, unsigned long *work) {
+int cbm_ts_lsp_test_signature_index_work(CBMTypeRegistry *reg, const char *qn,
+                                         bool force_scan, unsigned long *work) {
     unsigned long initial_work = g_ts_signature_lookup_work;
     TSSignatureIndex index = {0};
     if (!force_scan)
-        index = legacy ? ts_signature_index_c(reg) : ts_signature_index(reg);
-    CBMRegisteredFunc *func = legacy ? ts_signature_func_c(reg, &index, qn)
-                                     : ts_signature_func(reg, &index, qn);
+        index = ts_signature_index(reg);
+    CBMRegisteredFunc *func = ts_signature_func(reg, &index, qn);
     int result = func ? (int)(func - reg->funcs) : -1;
     cbm_free(CBM_MEM_CLASS_EXTRACT, index.slots);
     *work = g_ts_signature_lookup_work - initial_work;

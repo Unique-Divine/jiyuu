@@ -3871,12 +3871,15 @@ TEST(tslsp_stress_many_classes) {
 
 static int check_signature_index(CBMTypeRegistry *reg, const char *qn, bool force_scan,
                                  int expected) {
-    unsigned long legacy_work, rust_work;
-    int legacy = cbm_ts_lsp_test_signature_index_variant(reg, qn, true, force_scan, &legacy_work);
-    int rust = cbm_ts_lsp_test_signature_index_variant(reg, qn, false, force_scan, &rust_work);
-    ASSERT_EQ(rust, legacy);
-    ASSERT_EQ(rust_work, legacy_work);
-    ASSERT_EQ(rust, expected);
+    unsigned long work;
+    int row = cbm_ts_lsp_test_signature_index_work(reg, qn, force_scan, &work);
+    ASSERT_EQ(row, expected);
+    if (reg->func_count == 0)
+        ASSERT_EQ(work, 0);
+    else if (force_scan)
+        ASSERT_EQ(work, (unsigned long)(expected < 0 ? reg->func_count : expected + 1));
+    else
+        ASSERT_GT(work, (unsigned long)reg->func_count);
     PASS();
 }
 

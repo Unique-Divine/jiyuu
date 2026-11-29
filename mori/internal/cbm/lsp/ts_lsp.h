@@ -104,8 +104,8 @@ const CBMType *cbm_ts_lsp_test_eval_conditional(TSLSPContext *ctx, const CBMType
 unsigned long cbm_ts_lsp_test_signature_lookup_work(void);
 // Inspect signature-index selection and checked walker addition without huge ASTs.
 int cbm_ts_lsp_test_signature_func_index(CBMTypeRegistry *reg, const char *qn);
-int cbm_ts_lsp_test_signature_index_variant(CBMTypeRegistry *reg, const char *qn, bool legacy,
-                                           bool force_scan, unsigned long *work);
+int cbm_ts_lsp_test_signature_index_work(CBMTypeRegistry *reg, const char *qn,
+                                         bool force_scan, unsigned long *work);
 int cbm_ts_lsp_test_walk_pending_count(int top, uint32_t count);
 // Maximum recursive calls in one member/method lookup during the last TS LSP run,
 // including attempts rejected by the depth or visited-type guard.
