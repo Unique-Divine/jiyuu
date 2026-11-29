@@ -8729,7 +8729,127 @@ TEST(rustlsp_registry_trait_regression) {
     PASS();
 }
 
+extern const CBMType *cbm_rust_eval_expr_type_c(RustLSPContext *ctx, TSNode node);
+
+TEST(rustlsp_expr_calls_parity) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    const CBMType *unknown = cbm_type_unknown();
+    const CBMType *integer = cbm_type_builtin(&arena, "u64");
+    const CBMType *boolean = cbm_type_builtin(&arena, "bool");
+    const CBMType *size = cbm_type_builtin(&arena, "usize");
+    const CBMType *widget = cbm_type_named(&arena, "demo.main.Widget");
+    const CBMType *self_ty = cbm_type_named(&arena, "Self");
+    const CBMType *returns_integer[] = {integer, NULL};
+    const CBMType *returns_self[] = {self_ty, NULL};
+    const CBMType *free_sig = cbm_type_func(&arena, NULL, NULL, returns_integer);
+    const CBMType *self_sig = cbm_type_func(&arena, NULL, NULL, returns_self);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    const char *fields[] = {"payload", NULL};
+    const CBMType *field_types[] = {boolean, NULL};
+    cbm_registry_add_type(&registry, (CBMRegisteredType){
+        .qualified_name = "demo.main.Widget", .short_name = "Widget",
+        .field_names = fields, .field_types = field_types,
+    });
+    cbm_registry_add_func(&registry, (CBMRegisteredFunc){
+        .qualified_name = "demo.main.make", .short_name = "make", .signature = free_sig,
+    });
+    cbm_registry_add_func(&registry, (CBMRegisteredFunc){
+        .qualified_name = "demo.lib.lookup", .short_name = "lookup", .signature = free_sig,
+    });
+    cbm_registry_add_func(&registry, (CBMRegisteredFunc){
+        .qualified_name = "demo.main.Widget.rebuild", .short_name = "rebuild",
+        .receiver_type = "demo.main.Widget", .signature = self_sig,
+    });
+    cbm_registry_finalize(&registry);
+
+    const CBMType *pair[] = {integer, boolean};
+    const CBMType *tuple_ref = cbm_type_reference(&arena, cbm_type_tuple(&arena, pair, 2));
+    const CBMType *vector = cbm_type_template(&arena, "alloc.vec.Vec", &integer, 1);
+    const CBMType *maybe = cbm_type_template(&arena, "core.option.Option", &integer, 1);
+    const CBMType *result = cbm_type_template(&arena, "core.result.Result", pair, 2);
+    const CBMType *map = cbm_type_template(&arena, "std.collections.HashMap", pair, 2);
+    const CBMType *iterator = cbm_type_template(&arena, "core.iter.Iterator", &integer, 1);
+    const CBMType *bool_option = cbm_type_template(&arena, "core.option.Option", &boolean, 1);
+    const CBMType *slice_ref = cbm_type_reference(&arena, cbm_type_slice(&arena, integer));
+    const char *alias_names[] = {"renamed", "renamed"};
+    const char *alias_paths[] = {"demo::lib::lookup", "demo::lib::absent"};
+    const struct {
+        const char *expression;
+        const CBMType *type;
+    } cases[] = {
+        {NULL, unknown}, {"unknown_name", unknown}, {"local", integer},
+        {"make", free_sig}, {"make::<u64>", free_sig}, {"renamed", free_sig},
+        {"make()", integer}, {"renamed()", integer}, {"local_callable()", integer},
+        {"Widget", widget}, {"Widget()", widget}, {"value.payload", boolean},
+        {"value.rebuild()", widget}, {"Widget::rebuild(value)", widget},
+        {"tuple.0", integer}, {"tuple.1", boolean}, {"tuple.2", unknown},
+        {"list.len()", size}, {"list.first()", maybe}, {"list.iter()", iterator},
+        {"list.as_slice()", slice_ref}, {"list.iter().filter(pred).collect()", vector},
+        {"items.rev()", iterator}, {"items.next()", maybe},
+        {"maybe.unwrap()", integer}, {"maybe.is_some()", boolean},
+        {"result.ok()", maybe}, {"result.err()", bool_option}, {"result.is_err()", boolean},
+        {"map.get(key)", bool_option}, {"map.keys()", iterator}, {"map.contains_key(key)", boolean},
+    };
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_rust()));
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const char *expression = cases[i].expression;
+        const char *source = expression
+            ? cbm_arena_sprintf(&arena, "fn example() { let output = %s; }", expression)
+            : "";
+        int len = (int)strlen(source);
+        TSTree *tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)len);
+        ASSERT_NOT_NULL(tree);
+        TSNode root = ts_tree_root_node(tree);
+        ASSERT_FALSE(ts_node_has_error(root));
+        TSNode node = {0};
+        if (expression) {
+            TSNode fn = ts_node_named_child(root, 0);
+            TSNode body = ts_node_child_by_field_name(fn, "body", 4);
+            ASSERT_FALSE(ts_node_is_null(body));
+            TSNode statement = ts_node_named_child(body, 0);
+            ASSERT_FALSE(ts_node_is_null(statement));
+            node = ts_node_child_by_field_name(statement, "value", 5);
+            ASSERT_FALSE(ts_node_is_null(node));
+        }
+        RustLSPContext ctx;
+        rust_lsp_init(&ctx, &arena, source, len, &registry, "demo.main", NULL);
+        ctx.use_local_names = alias_names;
+        ctx.use_module_paths = alias_paths;
+        ctx.use_count = 2;
+        cbm_scope_bind(ctx.current_scope, "local", integer);
+        cbm_scope_bind(ctx.current_scope, "local_callable", free_sig);
+        cbm_scope_bind(ctx.current_scope, "value", widget);
+        cbm_scope_bind(ctx.current_scope, "tuple", tuple_ref);
+        cbm_scope_bind(ctx.current_scope, "list", vector);
+        cbm_scope_bind(ctx.current_scope, "maybe", maybe);
+        cbm_scope_bind(ctx.current_scope, "result", result);
+        cbm_scope_bind(ctx.current_scope, "map", map);
+        cbm_scope_bind(ctx.current_scope, "items", iterator);
+        const CBMType *actual = rust_eval_expr_type(&ctx, node);
+        const CBMType *legacy = cbm_rust_eval_expr_type_c(&ctx, node);
+        if (!rustlsp_value_type_matches(actual, legacy)) {
+            printf("\n  Rust callable expression differs for %s\n", expression ? expression : "<empty>");
+        }
+        ASSERT_TRUE(rustlsp_value_type_matches(actual, legacy));
+        if (!rustlsp_value_type_matches(actual, cases[i].type)) {
+            printf("\n  Rust callable expression differs from expected type for %s\n",
+                   expression ? expression : "<empty>");
+        }
+        ASSERT_TRUE(rustlsp_value_type_matches(actual, cases[i].type));
+        ts_tree_delete(tree);
+    }
+    ts_parser_delete(parser);
+    cbm_arena_destroy(&arena);
+    printf("\n  Verified %zu Rust callable expression parity cases.\n", sizeof(cases) / sizeof(cases[0]));
+    PASS();
+}
+
 void suite_rust_lsp(void) {
+    RUN_TEST(rustlsp_expr_calls_parity);
     RUN_TEST(rustlsp_registry_trait_regression);
     RUN_TEST(rustlsp_substitution_regression);
     RUN_TEST(rustlsp_operator_regression);
