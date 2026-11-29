@@ -1903,6 +1903,7 @@ const CBMType *cbm_ts_lsp_test_interface_method_signature(TSLSPContext *ctx, TSN
 }
 #endif
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 /* Parsed type of a `type_annotation` field (`: T`), or unknown. */
 static const CBMType *ts_annotation_field_type(TSLSPContext *ctx, TSNode owner) {
     TSNode tann = ts_node_child_by_field_name(owner, "type", TS_LSP_FIELD_LEN("type"));
@@ -1918,7 +1919,7 @@ static const CBMType *ts_annotation_field_type(TSLSPContext *ctx, TSNode owner) 
  * initialised with `new C()`, the type of that instance (#514). No other
  * initializer is inferred: `new` names its type exactly, arbitrary
  * expressions do not. */
-static const CBMType *ts_field_decl_type(TSLSPContext *ctx, TSNode m) {
+static const CBMType *ts_field_decl_type_c(TSLSPContext *ctx, TSNode m) {
     if (!ts_node_is_null(ts_node_child_by_field_name(m, "type", TS_LSP_FIELD_LEN("type"))))
         return ts_annotation_field_type(ctx, m);
     TSNode val = ts_node_child_by_field_name(m, "value", TS_LSP_FIELD_LEN("value"));
@@ -1946,8 +1947,8 @@ static bool ts_param_is_property(TSNode p) {
  * the field arrays (#514): `constructor(private readonly svc: Svc)` declares
  * field `svc: Svc`, the dominant NestJS injection shape. Any other member is
  * ignored. Returns the new field count. */
-static int ts_collect_param_properties(TSLSPContext *ctx, TSNode m, const char **names,
-                                       const CBMType **types, int count, int cap) {
+static int ts_collect_param_properties_c(TSLSPContext *ctx, TSNode m, const char **names,
+                                         const CBMType **types, int count, int cap) {
     TSNode mname = ts_node_child_by_field_name(m, "name", TS_LSP_FIELD_LEN("name"));
     char *mnm = ts_node_is_null(mname) ? NULL : node_text(ctx, mname);
     if (!mnm || strcmp(mnm, "constructor") != 0)
@@ -1972,6 +1973,37 @@ static int ts_collect_param_properties(TSLSPContext *ctx, TSNode m, const char *
     }
     return count;
 }
+#endif
+
+extern const CBMType *cbm_rust_ts_field_decl_type(
+    TSLSPContext *, TSNode, const CBMType *(*parse_type)(TSLSPContext *, TSNode),
+    const CBMType *(*new_type)(TSLSPContext *, TSNode));
+extern int cbm_rust_ts_collect_param_properties(
+    TSLSPContext *, CBMArena *, const char *, TSNode, const char **, const CBMType **, int, int,
+    const CBMType *(*parse_type)(TSLSPContext *, TSNode));
+
+static const CBMType *ts_field_decl_type(TSLSPContext *ctx, TSNode node) {
+    return cbm_rust_ts_field_decl_type(ctx, node, ts_parse_type_node, ts_new_expression_type);
+}
+
+static int ts_collect_param_properties(TSLSPContext *ctx, TSNode node, const char **names,
+                                       const CBMType **types, int count, int cap) {
+    return cbm_rust_ts_collect_param_properties(ctx, ctx->arena, ctx->source, node, names, types,
+                                               count, cap, ts_parse_type_node);
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+const CBMType *cbm_ts_lsp_test_field_type(TSLSPContext *ctx, TSNode node, bool legacy) {
+    return legacy ? ts_field_decl_type_c(ctx, node) : ts_field_decl_type(ctx, node);
+}
+
+int cbm_ts_lsp_test_collect_param_properties(TSLSPContext *ctx, TSNode node, const char **names,
+                                             const CBMType **types, int count, int cap,
+                                             bool legacy) {
+    return legacy ? ts_collect_param_properties_c(ctx, node, names, types, count, cap)
+                  : ts_collect_param_properties(ctx, node, names, types, count, cap);
+}
+#endif
 
 // AST sweep: walk class/interface bodies to collect field names+types and refine
 // embedded_types / type_param_names.

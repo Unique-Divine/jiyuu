@@ -303,6 +303,99 @@ unsafe extern "C" fn cbm_rust_ts_infer_implicit_returns(
 
 type ParseNodeType = unsafe extern "C" fn(*mut c_void, RawNode) -> Type;
 
+/// The caller lends the field node and the native resolver used by both callbacks.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_rust_ts_field_decl_type(
+    context: *mut c_void,
+    node: RawNode,
+    parse: ParseNodeType,
+    new_type: ParseNodeType,
+) -> Type {
+    // SAFETY: The node and resolver remain live throughout the callbacks.
+    unsafe {
+        if let Some(annotation) = node.field(c"type") {
+            return annotation_type(Some(annotation), context, parse);
+        }
+        if let Some(value) = node.field(c"value")
+            && value.is(c"new_expression")
+        {
+            let ty = new_type(context, value);
+            if !ty.is_null() {
+                return ty;
+            }
+        }
+        cbm_type_unknown()
+    }
+}
+
+/// The node and source borrow the live resolver. Both output arrays have `cap`
+/// slots, with the prefix through `count` already filled by the caller.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_rust_ts_collect_param_properties(
+    context: *mut c_void,
+    arena: *mut Arena,
+    source: *const c_char,
+    method: RawNode,
+    names: *mut *const c_char,
+    types: *mut Type,
+    mut count: c_int,
+    cap: c_int,
+    parse: ParseNodeType,
+) -> c_int {
+    // SAFETY: The caller supplies live tree nodes and writable output slots.
+    unsafe {
+        let Some(name) = method.field(c"name") else {
+            return count;
+        };
+        let name = cbm_node_text(arena.cast(), name, source);
+        if name.is_null() || CStr::from_ptr(name) != c"constructor" {
+            return count;
+        }
+        let Some(params) = method.field(c"parameters") else {
+            return count;
+        };
+        for param in params.named_children() {
+            if count >= cap {
+                break;
+            }
+            if !(param.is(c"required_parameter")
+                || param.is(c"optional_parameter"))
+                || !param.children().any(|child| {
+                    matches!(
+                        child.kind().to_bytes(),
+                        b"accessibility_modifier"
+                            | b"readonly"
+                            | b"override_modifier"
+                    )
+                })
+            {
+                continue;
+            }
+            let Some(pattern) =
+                param.field(c"pattern").filter(|pat| pat.is(c"identifier"))
+            else {
+                continue;
+            };
+            let name = cbm_node_text(arena.cast(), pattern, source);
+            if name.is_null() {
+                continue;
+            }
+            let name_slot = names.add(count as usize);
+            let type_slot = types.add(count as usize);
+            name_slot.write(name);
+            type_slot.write(annotation_type(
+                param.field(c"type"),
+                context,
+                parse,
+            ));
+            mark_written(slice::from_raw_parts(name_slot, 1));
+            mark_written(slice::from_raw_parts(type_slot, 1));
+            count += 1;
+        }
+        count
+    }
+}
+
 #[repr(C)]
 struct IndexedOperations {
     parse_type: ParseNodeType,
