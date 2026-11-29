@@ -153,6 +153,9 @@ static const CBMRegisteredFunc *lookup_method(TSLSPContext *ctx, const CBMType *
                                               const char *method_name);
 static char *node_text(TSLSPContext *ctx, TSNode node);
 
+extern TSNode *cbm_rust_ts_collect_children(CBMArena *arena, TSNode node, uint32_t *out_n);
+
+#ifdef CBM_ENABLE_TEST_SEAMS
 // Collect a node's children into an arena array via a single O(n) cursor pass.
 // Returns NULL (and sets *out_n=0) for a childless node or on OOM. Use this in
 // place of the `for (i=0; i<count; i++) ts_node_child(node, i)` idiom: in
@@ -160,7 +163,7 @@ static char *node_text(TSLSPContext *ctx, TSNode node);
 // node — e.g. a program root holding hundreds of thousands of top-level nodes
 // (the reallyLargeFile.ts fixture is 583K lines of comment markup → 583K
 // children, which made the per-file LSP passes run for ~133 minutes).
-static TSNode *collect_children(CBMArena *arena, TSNode node, uint32_t *out_n) {
+static TSNode *collect_children_c(CBMArena *arena, TSNode node, uint32_t *out_n) {
     uint32_t nc = ts_node_child_count(node);
     *out_n = 0;
     if (nc == 0)
@@ -179,6 +182,14 @@ static TSNode *collect_children(CBMArena *arena, TSNode node, uint32_t *out_n) {
     *out_n = kn;
     return kids;
 }
+
+TSNode *cbm_ts_lsp_test_collect_children(CBMArena *arena, TSNode node, uint32_t *count,
+                                        bool legacy) {
+    if (legacy)
+        return collect_children_c(arena, node, count);
+    return cbm_rust_ts_collect_children(arena, node, count);
+}
+#endif
 static const CBMType *simplify_type(TSLSPContext *ctx, const CBMType *t);
 static const CBMType *unwrap_passthrough_template(const CBMType *t);
 
@@ -1209,7 +1220,7 @@ static TSFileSignatureParameters ts_file_walk_parameters(const CBMRegisteredFunc
 }
 
 static const TSFileWalkOps ts_file_walk_ops = {
-    .arena_children = collect_children,
+    .arena_children = cbm_rust_ts_collect_children,
     .module = ts_walk_current_module,
     .qualify = ts_symbol_join,
     .enter = ts_file_walk_enter,
@@ -1533,7 +1544,7 @@ extern void cbm_rust_ts_infer_implicit_returns(
     const CBMType *(*infer_return)(TSLSPContext *, TSNode));
 
 static const TSSignaturePassOps ts_signature_pass_ops = {
-    .collect_children = collect_children,
+    .collect_children = cbm_rust_ts_collect_children,
     .qualify = ts_symbol_join,
     .read_signature = ts_read_signature,
     .write_signature = ts_write_signature,
