@@ -1776,6 +1776,42 @@ TEST(clsp_lambda_body_inference) {
     PASS();
 }
 
+static int check_clsp_builtin_names(const char *const *names, bool expected,
+                                    bool (*check)(const char *, bool)) {
+    for (int i = 0; names[i]; i++) {
+        ASSERT_EQ(check(names[i], false), check(names[i], true));
+        ASSERT_EQ(check(names[i], false), expected);
+    }
+    return 0;
+}
+
+TEST(clsp_builtin_type_spellings) {
+    const char *known[] = {
+        "int", "char", "short", "long", "float", "double", "void", "bool",
+        "size_t", "ssize_t", "ptrdiff_t", "intptr_t", "uintptr_t",
+        "int8_t", "int16_t", "int32_t", "int64_t",
+        "uint8_t", "uint16_t", "uint32_t", "uint64_t",
+        "wchar_t", "char16_t", "char32_t", "char8_t", "unsigned", "signed", NULL,
+    };
+    const char *other[] = {"", "_Bool", "const int", "unsigned int", "std::size_t", "int128_t",
+                           "SIZE_T", "int ", "int8_typedef", NULL};
+    ASSERT_EQ(check_clsp_builtin_names(known, true, cbm_c_lsp_test_builtin_type), 0);
+    return check_clsp_builtin_names(other, false, cbm_c_lsp_test_builtin_type);
+}
+
+TEST(clsp_builtin_function_spellings) {
+    const char *known[] = {
+        "__builtin_expect", "__builtin_unreachable", "__builtin_offsetof",
+        "__builtin_va_start", "__builtin_va_end", "__builtin_va_arg",
+        "sizeof", "alignof", "_Alignof", "typeof", "decltype", "static_assert",
+        "_Static_assert", NULL,
+    };
+    const char *other[] = {"", "strlen", "memcpy", "__builtin_memcpy", "__builtin_expect_with_probability",
+                           "va_start", "Sizeof", "scope.typeof", "sizeof ", NULL};
+    ASSERT_EQ(check_clsp_builtin_names(known, true, cbm_c_lsp_test_builtin_func), 0);
+    return check_clsp_builtin_names(other, false, cbm_c_lsp_test_builtin_func);
+}
+
 typedef struct {
     const char *input;
     const char *expected;
@@ -17510,6 +17546,8 @@ SUITE(c_lsp) {
     RUN_TEST(clsp_lambda_trailing_return);
     RUN_TEST(clsp_lambda_body_inference);
     RUN_TEST(clsp_inline_namespace_libc);
+    RUN_TEST(clsp_builtin_type_spellings);
+    RUN_TEST(clsp_builtin_function_spellings);
     RUN_TEST(clsp_qualified_name_separators);
     RUN_TEST(clsp_qualified_name_inline_abi_names);
     RUN_TEST(clsp_qualified_name_unavailable_arena);
