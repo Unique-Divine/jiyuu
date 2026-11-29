@@ -242,14 +242,9 @@ extern const cbm_doclink_resolver_t cbm_doclink_cs_resolver;
 extern const cbm_doclink_resolver_t cbm_doclink_md_resolver;
 /* PDF documents (doc_links_pdf.c): via "pdf". */
 extern const cbm_doclink_resolver_t cbm_doclink_pdf_resolver;
-/* reStructuredText documents and the Python scope they read (doc_links_rst.c):
+/* reStructuredText documents and the Python scope they read (rst_doc_links.rs):
  * via "rst". */
 extern const cbm_doclink_resolver_t cbm_doclink_rst_resolver;
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-extern const cbm_doclink_resolver_t cbm_doclink_rst_c_resolver;
-/* Select the reference resolver before starting a pipeline. Reset with NULL after it ends. */
-void cbm_doclinks_test_use_resolver(const cbm_doclink_resolver_t *resolver);
-#endif
 /* AsciiDoc documents and the Antora YAML scope they read (doc_links_adoc.c):
  * via "asciidoc". */
 extern const cbm_doclink_resolver_t cbm_doclink_adoc_resolver;

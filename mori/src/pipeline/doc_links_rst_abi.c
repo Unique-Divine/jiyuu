@@ -12,6 +12,7 @@ enum {
     RST_INCLUDE,
     RST_LITERALINCLUDE,
     RST_KERNEL_DOC,
+    RST_UNSUPPORTED,
 };
 
 void *mori_rst_links_build(const char *project, const char *repo, const cbm_gbuf_t *graph,
@@ -71,8 +72,13 @@ static int rst_syntax(int syntax) {
         return RST_LITERALINCLUDE;
     case CBM_DOCLINK_RST_KERNEL_DOC:
         return RST_KERNEL_DOC;
-    default:
+    case CBM_DOCLINK_MD_SUPERSEDES:
+    case CBM_DOCLINK_MD_SUPERSEDES_PROSE:
+    case CBM_DOCLINK_RST_CODE_PATH:
+    case CBM_DOCLINK_RST_CODE_NAME:
         return RST_DELEGATE;
+    default:
+        return cbm_doclink_md_twin(syntax) != CBM_DOCLINK_NONE ? RST_DELEGATE : RST_UNSUPPORTED;
     }
 }
 
