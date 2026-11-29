@@ -3387,9 +3387,16 @@ TEST(ktlsp_destructuring_scope_parity) {
         TSNode property = ts_node_named_child(root, 0);
         ASSERT_TRUE(!ts_node_is_null(property));
         ASSERT_STR_EQ("property_declaration", ts_node_type(property));
-        TSNode variables = ts_node_named_child(property, 0);
+        TSNode variables = {0};
+        uint32_t children = ts_node_named_child_count(property);
+        for (uint32_t j = 0; j < children; j++) {
+            TSNode child = ts_node_named_child(property, j);
+            if (strcmp(ts_node_type(child), "multi_variable_declaration") == 0) {
+                variables = child;
+                break;
+            }
+        }
         ASSERT_TRUE(!ts_node_is_null(variables));
-        ASSERT_STR_EQ("multi_variable_declaration", ts_node_type(variables));
         CBMResolvedCallArray rust_calls = {0}, c_calls = {0};
         KotlinLSPContext rust, c;
         kotlin_lsp_init(&rust, &arena, source, (int)len, &registry, "demo", "demo.Main",
