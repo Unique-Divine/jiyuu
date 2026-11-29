@@ -5136,10 +5136,8 @@ static int check_conditional(const char *source, const char *expected_text) {
     const CBMType *expected =
         cbm_ts_lsp_test_parse_type_text(&arena, expected_text, "test.main");
     ASSERT_EQ(input->kind, CBM_TYPE_CONDITIONAL);
-    const CBMType *legacy = cbm_ts_lsp_test_eval_conditional(&ctx, input, 0, true);
-    const CBMType *rust = cbm_ts_lsp_test_eval_conditional(&ctx, input, 0, false);
-    ASSERT_TRUE(cbm_type_equal(rust, legacy));
-    ASSERT_TRUE(cbm_type_equal(rust, expected));
+    const CBMType *result = cbm_ts_lsp_test_eval_conditional(&ctx, input, 0);
+    ASSERT_TRUE(cbm_type_equal(result, expected));
     cbm_arena_destroy(&arena);
     PASS();
 }
@@ -5183,12 +5181,9 @@ TEST(tslsp_conditional_eval_depth_boundary) {
     const CBMType *number = cbm_type_builtin(&arena, "number");
     const CBMType *string = cbm_type_builtin(&arena, "string");
     const CBMType *input = cbm_type_conditional(&arena, number, number, string, number);
-    ASSERT_NULL(cbm_ts_lsp_test_eval_conditional(&ctx, NULL, 0, false));
-    ASSERT_NULL(cbm_ts_lsp_test_eval_conditional(&ctx, NULL, 0, true));
-    ASSERT(cbm_ts_lsp_test_eval_conditional(&ctx, input, 16, false) == string);
-    ASSERT(cbm_ts_lsp_test_eval_conditional(&ctx, input, 16, true) == string);
-    ASSERT(cbm_ts_lsp_test_eval_conditional(&ctx, input, 17, false) == input);
-    ASSERT(cbm_ts_lsp_test_eval_conditional(&ctx, input, 17, true) == input);
+    ASSERT_NULL(cbm_ts_lsp_test_eval_conditional(&ctx, NULL, 0));
+    ASSERT(cbm_ts_lsp_test_eval_conditional(&ctx, input, 16) == string);
+    ASSERT(cbm_ts_lsp_test_eval_conditional(&ctx, input, 17) == input);
     cbm_arena_destroy(&arena);
     PASS();
 }
