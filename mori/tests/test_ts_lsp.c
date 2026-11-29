@@ -6737,43 +6737,41 @@ static int check_eval_limits(int fixture) {
     TSNode node = ts_node_named_child(statement, 0);
     ASSERT_STR_EQ(ts_node_type(node), fixture == 2 ? "parenthesized_expression" : "number");
 
-    for (int i = 0; i < 2; i++) {
-        CBMArena arena;
-        cbm_arena_init(&arena);
-        TSLSPContext ctx;
-        CBMResolvedCallArray out = {0};
-        ts_lsp_init(&ctx, &arena, source, len, NULL, "test.main", false, false, false, &out);
-        cbm_ts_lsp_test_set_type_budget(fixture == 2 ? 16 : 32);
-        if (fixture == 1) {
-            ctx.eval_depth = 65;
-            ASSERT(cbm_ts_lsp_test_eval_expr_type(&ctx, node, i == 0) == cbm_type_unknown());
-            ASSERT_EQ(ctx.eval_depth, 65);
-            ASSERT_EQ(cbm_ts_lsp_test_budget_remaining(), 32);
-            ASSERT_FALSE(cbm_ts_lsp_test_budget_warned());
-            ASSERT_NULL(ctx.eval_memo);
-            ctx.eval_depth = 0;
-        } else if (fixture == 2) {
-            ASSERT(cbm_ts_lsp_test_eval_expr_type(&ctx, node, i == 0) == cbm_type_unknown());
-            ASSERT_EQ(cbm_ts_lsp_test_budget_remaining(), -16);
-            ASSERT_TRUE(cbm_ts_lsp_test_budget_warned());
-            ASSERT_EQ(ctx.eval_depth, 0);
-            ASSERT_NULL(ctx.eval_memo);
-            cbm_ts_lsp_test_set_type_budget(64);
-        }
-        const CBMType *result = cbm_ts_lsp_test_eval_expr_type(&ctx, node, i == 0);
-        ASSERT(cbm_type_equal(result, cbm_type_builtin(&arena, "number")));
-        ASSERT_EQ(ctx.eval_depth, 0);
-        ASSERT_EQ(cbm_ts_lsp_test_budget_remaining(), fixture == 2 ? 32 : 16);
-        ASSERT_NOT_NULL(ctx.eval_memo);
-        cbm_ts_lsp_test_set_type_budget(0);
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    TSLSPContext ctx;
+    CBMResolvedCallArray out = {0};
+    ts_lsp_init(&ctx, &arena, source, len, NULL, "test.main", false, false, false, &out);
+    cbm_ts_lsp_test_set_type_budget(fixture == 2 ? 16 : 32);
+    if (fixture == 1) {
         ctx.eval_depth = 65;
-        ASSERT(cbm_ts_lsp_test_eval_expr_type(&ctx, node, i == 0) == result);
+        ASSERT(ts_eval_expr_type(&ctx, node) == cbm_type_unknown());
         ASSERT_EQ(ctx.eval_depth, 65);
-        ASSERT_EQ(cbm_ts_lsp_test_budget_remaining(), 0);
+        ASSERT_EQ(cbm_ts_lsp_test_budget_remaining(), 32);
         ASSERT_FALSE(cbm_ts_lsp_test_budget_warned());
-        cbm_ts_lsp_test_set_type_budget(-1);
-        cbm_arena_destroy(&arena);
+        ASSERT_NULL(ctx.eval_memo);
+        ctx.eval_depth = 0;
+    } else if (fixture == 2) {
+        ASSERT(ts_eval_expr_type(&ctx, node) == cbm_type_unknown());
+        ASSERT_EQ(cbm_ts_lsp_test_budget_remaining(), -16);
+        ASSERT_TRUE(cbm_ts_lsp_test_budget_warned());
+        ASSERT_EQ(ctx.eval_depth, 0);
+        ASSERT_NULL(ctx.eval_memo);
+        cbm_ts_lsp_test_set_type_budget(64);
     }
+    const CBMType *result = ts_eval_expr_type(&ctx, node);
+    ASSERT(cbm_type_equal(result, cbm_type_builtin(&arena, "number")));
+    ASSERT_EQ(ctx.eval_depth, 0);
+    ASSERT_EQ(cbm_ts_lsp_test_budget_remaining(), fixture == 2 ? 32 : 16);
+    ASSERT_NOT_NULL(ctx.eval_memo);
+    cbm_ts_lsp_test_set_type_budget(0);
+    ctx.eval_depth = 65;
+    ASSERT(ts_eval_expr_type(&ctx, node) == result);
+    ASSERT_EQ(ctx.eval_depth, 65);
+    ASSERT_EQ(cbm_ts_lsp_test_budget_remaining(), 0);
+    ASSERT_FALSE(cbm_ts_lsp_test_budget_warned());
+    cbm_ts_lsp_test_set_type_budget(-1);
+    cbm_arena_destroy(&arena);
     ts_tree_delete(tree);
     ts_parser_delete(parser);
     return 0;

@@ -86,33 +86,6 @@ static void ts_type_budget_reset(size_t source_len) {
  * that could have evaluated the node fully. */
 static _Thread_local unsigned long g_ts_eval_degraded;
 
-/* Expression-type memo (per file): node.id -> evaluated CBMType.
- *
- * ts_signature_for_call re-evaluates a call's argument expressions while
- * resolving overloads, and boolean/spread chains re-enter the same
- * subexpression once per enclosing alternative — the TS suite's
- * objectSpreadRepeatedComplexity.js builds a union of 2^(n-1) members and
- * measured 11+ s for a 3.6 KB file while emitting the same 5-node graph
- * v0.9.0 emits in 0.14 s. Expression types are position-pure within a file
- * pass (one node = one scope path, and the per-file walk is single-threaded
- * and deterministic), so one eval per node is the correct semantics, not a
- * cache trade-off. Degraded results are never stored (see
- * g_ts_eval_degraded). Arena-backed, linear-probed, power-of-two capacity;
- * grows by rehash and dies with the file pass. */
-#ifdef CBM_ENABLE_TEST_SEAMS
-extern const CBMType *cbm_rust_ts_memo_get(const struct TsEvalMemo *memo, const void *id);
-extern void cbm_rust_ts_memo_put(CBMArena *arena, struct TsEvalMemo **memo, const void *id,
-                                const CBMType *type);
-
-static const CBMType *ts_memo_get(const struct TsEvalMemo *memo, const void *id) {
-    return cbm_rust_ts_memo_get(memo, id);
-}
-
-static void ts_memo_put(TSLSPContext *ctx, const void *id, const CBMType *type) {
-    cbm_rust_ts_memo_put(ctx->arena, &ctx->eval_memo, id, type);
-}
-#endif
-
 #ifdef CBM_ENABLE_TEST_SEAMS
 /* Complexity-regression seam: expose the thread's remaining eval budget and
  * the warned flag after a cbm_run_ts_lsp call. Budget units consumed are a
@@ -765,87 +738,7 @@ extern const CBMType *cbm_rust_ts_eval_expression_guarded(
     const TSExpressionInput *, const TSExpressionOps *, TSNode, const TSExpressionState *,
     int, void (*)(void));
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-extern const CBMType *cbm_rust_ts_eval_expression(const TSExpressionInput *input,
-                                                   const TSExpressionOps *ops, TSNode node);
-
-static const CBMType *ts_eval_expr_type_c(TSLSPContext *ctx, TSNode node) {
-    if (!ctx || ts_node_is_null(node))
-        return cbm_type_unknown();
-    /* Memo hit: O(1), charges no budget, ignores depth — the value came from a
-     * completed, non-degraded evaluation of this exact node. */
-    {
-        const CBMType *memo = ts_memo_get(ctx->eval_memo, node.id);
-        if (memo)
-            return memo;
-    }
-    if (ctx->eval_depth > TS_LSP_MAX_EVAL_DEPTH) {
-        g_ts_eval_degraded++;
-        return cbm_type_unknown();
-    }
-    /* Depth alone does not bound WORK: crafted expressions (e.g. the TS test
-     * suite's repeated object spreads) stay under the depth cap while fanning
-     * out exponentially — one 3.6 KB baseline file measured 11 s here. Charge
-     * the same per-file budget the type-text parser uses and degrade to
-     * UNKNOWN on exhaustion, exactly like that path. */
-    if (g_ts_type_budget >= 0) {
-        /* An eval entry does ~two orders of magnitude more work than one
-         * text-parse unit (allocations, lookups, recursion bookkeeping), so it
-         * charges accordingly — otherwise the default per-file budget still
-         * permits ~12 s of evaluation on a crafted file. Normal files run
-         * hundreds-to-thousands of entries, far under any budget. */
-        g_ts_type_budget -= 16;
-        if (g_ts_type_budget < 0) {
-            if (!g_ts_type_budget_warned) {
-                g_ts_type_budget_warned = true;
-                fprintf(stderr, "  [tslsp] expression-eval budget exhausted; degrading to "
-                                "unknown\n");
-            }
-            g_ts_eval_degraded++;
-            return cbm_type_unknown();
-        }
-    }
-    ctx->eval_depth++;
-    /* Snapshot for the memo-store guard: any degraded return in this subtree
-     * bumps the counter and blocks the store below. */
-    unsigned long degraded_before = g_ts_eval_degraded;
-
-    TSExpressionInput input = {
-        .native = ctx,
-        .arena = ctx->arena,
-        .source = ctx->source,
-        .module = ctx->module_qn,
-        .class = ctx->enclosing_class_qn,
-        .registry = ctx->registry,
-        .debug = ctx->debug,
-    };
-    const CBMType *result = cbm_rust_ts_eval_expression(&input, &ts_expression_ops, node);
-
-    ctx->eval_depth--;
-    /* Store only completed, non-degraded evaluations (see g_ts_eval_degraded);
-     * result is never NULL here (initialized to unknown), so NULL stays the
-     * empty-slot sentinel. */
-    if (result && g_ts_eval_degraded == degraded_before)
-        ts_memo_put(ctx, node.id, result);
-    return result;
-}
-
-static _Thread_local bool g_ts_eval_reference;
-
-const CBMType *cbm_ts_lsp_test_eval_expr_type(TSLSPContext *ctx, TSNode node, bool legacy) {
-    bool previous = g_ts_eval_reference;
-    g_ts_eval_reference = legacy;
-    const CBMType *result = ts_eval_expr_type(ctx, node);
-    g_ts_eval_reference = previous;
-    return result;
-}
-#endif
-
 const CBMType *ts_eval_expr_type(TSLSPContext *ctx, TSNode node) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (g_ts_eval_reference)
-        return ts_eval_expr_type_c(ctx, node);
-#endif
     if (!ctx)
         return cbm_type_unknown();
     const TSExpressionInput input = {ctx, ctx->arena, ctx->source, ctx->module_qn,

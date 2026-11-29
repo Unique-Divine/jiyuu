@@ -9,9 +9,7 @@ use crate::go_eval::native::{
 use crate::native_tree::RawNode;
 use crate::native_type_registry::Arena as NativeArena;
 use crate::node_helpers::cbm_node_text;
-use crate::ts_eval_memo::{
-    EvalMemo, cbm_rust_ts_memo_get, cbm_rust_ts_memo_put,
-};
+use crate::ts_eval_memo::{EvalMemo, memo_get, memo_put};
 use crate::ts_relater::{
     FUNC, NAMED, Shape, TEMPLATE, TYPE_PARAM, ViewType, terminated,
 };
@@ -444,18 +442,6 @@ impl Context<'_> {
     }
 }
 
-/// # Safety
-/// C lends a live resolver, expression tree, source buffer, and callbacks for
-/// the entire evaluation. The result borrows the file arena or shared registry.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_ts_eval_expression(
-    input: &Input,
-    ops: &Operations,
-    node: RawNode,
-) -> Type {
-    Context { input, ops }.expression(node)
-}
-
 /// The resolver lends the input, callbacks, live node, and initialized state
 /// slots. Recursive evaluation may update those same slots.
 #[unsafe(no_mangle)]
@@ -474,7 +460,7 @@ unsafe extern "C" fn cbm_rust_ts_eval_expression_guarded(
     // no mutable reference to a slot spans a recursive callback.
     unsafe {
         let id = node.identity();
-        let cached = cbm_rust_ts_memo_get(state.memo.read(), id);
+        let cached = memo_get(state.memo.read(), id);
         if !cached.is_null() {
             return cached;
         }
@@ -498,11 +484,11 @@ unsafe extern "C" fn cbm_rust_ts_eval_expression_guarded(
         }
         state.depth.write(depth + 1);
         let degraded = state.degraded.read();
-        let result = cbm_rust_ts_eval_expression(input, ops, node);
+        let result = Context { input, ops }.expression(node);
         state.depth.write(state.depth.read() - 1);
         // A descendant that hit a limit may have produced an incomplete type.
         if !result.is_null() && state.degraded.read() == degraded {
-            cbm_rust_ts_memo_put(input.arena.cast(), state.memo, id, result);
+            memo_put(input.arena.cast(), state.memo, id, result);
         }
         result
     }
