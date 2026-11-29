@@ -472,6 +472,10 @@ mod python_calls;
 #[path = "../internal/cbm/lsp/python_eval_cache.rs"]
 mod python_eval_cache;
 
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/python_expression.rs"]
+mod python_expression;
+
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "../internal/cbm/lsp/python_mro.rs"]
 mod python_mro;

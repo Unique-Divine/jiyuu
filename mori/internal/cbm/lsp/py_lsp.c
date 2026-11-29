@@ -1648,6 +1648,7 @@ static void py_register_instance_field(PyLSPContext *ctx, const char *class_qn,
 
 /* ── expression typing ────────────────────────────────────────── */
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 /* Map a tree-sitter Python literal node to a BUILTIN type. Returns NULL if
  * the node isn't a simple literal. */
 static const CBMType *py_literal_type(PyLSPContext *ctx, TSNode node) {
@@ -1677,6 +1678,7 @@ static const CBMType *py_literal_type(PyLSPContext *ctx, TSNode node) {
         return cbm_type_builtin(ctx->arena, "generator");
     return NULL;
 }
+#endif
 
 /* Substitute "Self" / "typing.Self" return types with the receiver type.
  * Walks the type recursively so `Optional[Self]` becomes `Optional[R]`. */
@@ -1735,10 +1737,12 @@ static const CBMType *py_func_return_type_recv(PyLSPContext *ctx, const char *fu
     return base;
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 /* Convenience wrapper: no receiver substitution. */
 static const CBMType *py_func_return_type(PyLSPContext *ctx, const char *func_qn) {
     return py_func_return_type_recv(ctx, func_qn, NULL);
 }
+#endif
 
 /* Element type of an iterable. For TEMPLATE("list"|"set"|"Iterable"|...,
  * [T]), return T. For TEMPLATE("dict", [K, V]) — `for x in d` iterates
@@ -1860,7 +1864,14 @@ static bool py_names_submodule(PyLSPContext *ctx, const char *qn) {
 #endif
 }
 
-static const CBMType *py_eval_expr_type_uncached(PyLSPContext *ctx, TSNode node) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+static _Thread_local bool py_test_use_c_expression;
+
+void cbm_py_lsp_test_use_c_expression(bool enabled) {
+    py_test_use_c_expression = enabled;
+}
+
+static const CBMType *py_eval_expr_type_uncached_c(PyLSPContext *ctx, TSNode node) {
     if (!ctx || ts_node_is_null(node))
         return cbm_type_unknown();
 
@@ -2446,6 +2457,188 @@ static const CBMType *py_eval_expr_type_uncached(PyLSPContext *ctx, TSNode node)
     }
 
     return cbm_type_unknown();
+}
+
+#endif
+
+typedef enum {
+    PY_EXPRESSION_UNKNOWN,
+    PY_EXPRESSION_NAMED,
+    PY_EXPRESSION_BUILTIN,
+    PY_EXPRESSION_TEMPLATE,
+    PY_EXPRESSION_TUPLE,
+    PY_EXPRESSION_UNION,
+    PY_EXPRESSION_MODULE,
+    PY_EXPRESSION_CALLABLE,
+    PY_EXPRESSION_OTHER,
+    PY_EXPRESSION_OPTIONAL,
+} PyExpressionKind;
+
+typedef struct {
+    PyExpressionKind kind;
+    const char *name;
+    const CBMType **children;
+    int count;
+    const CBMType *returns;
+} PyExpressionView;
+
+typedef struct {
+    const CBMType *type;
+    const char *callable;
+    bool present;
+} PyExpressionBinding;
+
+typedef struct {
+    const char *function;
+    const char *class_qn;
+} PyExpressionModuleMember;
+
+typedef struct {
+    const CBMType *(*eval)(PyLSPContext *, const TSNode *);
+    char *(*text)(PyLSPContext *, const TSNode *);
+    PyExpressionView (*view)(const CBMType *);
+    const CBMType *(*resolve_alias)(const CBMType *);
+    PyExpressionBinding (*binding)(PyLSPContext *, const char *);
+    const char *(*symbol)(PyLSPContext *, const char *, const char *);
+    bool (*class_exists)(PyLSPContext *, const char *);
+    const char *(*method)(PyLSPContext *, const char *, const char *);
+    const CBMType *(*field)(PyLSPContext *, const char *, const char *);
+    PyExpressionModuleMember (*module_member)(PyLSPContext *, const char *, const char *);
+    const char *(*qualify)(PyLSPContext *, const char *, const char *);
+    bool (*is_submodule)(PyLSPContext *, const char *);
+    const CBMType *(*return_type)(PyLSPContext *, const char *, const char *);
+    const CBMType *(*annotation)(PyLSPContext *, const char *);
+    const CBMType *(*element)(PyLSPContext *, const CBMType *);
+    const CBMType *(*make)(PyLSPContext *, PyExpressionKind, const char *, const CBMType **, int);
+} PyExpressionNative;
+
+extern const CBMType *mori_py_eval_uncached(PyLSPContext *, CBMArena *,
+                                           const PyExpressionNative *, const TSNode *);
+
+static const CBMType *py_expression_eval(PyLSPContext *ctx, const TSNode *node) {
+    CBM_MSAN_WRITTEN(node, sizeof(*node));
+    return py_eval_expr_type(ctx, *node);
+}
+
+static char *py_expression_text(PyLSPContext *ctx, const TSNode *node) {
+    CBM_MSAN_WRITTEN(node, sizeof(*node));
+    return py_node_text(ctx, *node);
+}
+
+static PyExpressionView py_expression_view(const CBMType *type) {
+    if (!type)
+        return (PyExpressionView){.kind = PY_EXPRESSION_UNKNOWN};
+    switch (type->kind) {
+    case CBM_TYPE_UNKNOWN:
+        return (PyExpressionView){.kind = PY_EXPRESSION_UNKNOWN};
+    case CBM_TYPE_NAMED:
+        return (PyExpressionView){.kind = PY_EXPRESSION_NAMED,
+                                  .name = type->data.named.qualified_name};
+    case CBM_TYPE_BUILTIN:
+        return (PyExpressionView){.kind = PY_EXPRESSION_BUILTIN, .name = type->data.builtin.name};
+    case CBM_TYPE_TEMPLATE:
+        return (PyExpressionView){.kind = PY_EXPRESSION_TEMPLATE,
+                                  .name = type->data.template_type.template_name,
+                                  .children = type->data.template_type.template_args,
+                                  .count = type->data.template_type.arg_count};
+    case CBM_TYPE_UNION:
+        return (PyExpressionView){.kind = PY_EXPRESSION_UNION,
+                                  .children = type->data.union_type.members,
+                                  .count = type->data.union_type.count};
+    case CBM_TYPE_MODULE:
+        return (PyExpressionView){.kind = PY_EXPRESSION_MODULE, .name = type->data.module.module_qn};
+    case CBM_TYPE_CALLABLE:
+        return (PyExpressionView){.kind = PY_EXPRESSION_CALLABLE,
+                                  .returns = type->data.callable.return_type};
+    default:
+        return (PyExpressionView){.kind = PY_EXPRESSION_OTHER};
+    }
+}
+
+static PyExpressionBinding py_expression_binding(PyLSPContext *ctx, const char *name) {
+    const CBMVarBinding *binding = cbm_scope_lookup_binding(ctx->current_scope, name);
+    return binding ? (PyExpressionBinding){binding->type, binding->callable_qn, true}
+                   : (PyExpressionBinding){0};
+}
+
+static const char *py_expression_symbol(PyLSPContext *ctx, const char *module, const char *name) {
+    const CBMRegisteredFunc *func =
+        cbm_registry_lookup_symbol(ctx->registry, module ? module : ctx->module_qn, name);
+    return func ? func->qualified_name : NULL;
+}
+
+static bool py_expression_class_exists(PyLSPContext *ctx, const char *qn) {
+    return cbm_registry_lookup_type(ctx->registry, qn) != NULL;
+}
+
+static const char *py_expression_method(PyLSPContext *ctx, const char *type, const char *name) {
+    const CBMRegisteredFunc *method = py_lookup_attribute(ctx, type, name);
+    return method ? method->qualified_name : NULL;
+}
+
+static PyExpressionModuleMember py_expression_module_member(PyLSPContext *ctx, const char *module,
+                                                             const char *name) {
+    PyModuleMember member = py_module_member(ctx, module, name);
+    return (PyExpressionModuleMember){
+        member.func ? member.func->qualified_name : NULL,
+        member.type ? member.type->qualified_name : NULL,
+    };
+}
+
+static const char *py_expression_qualify(PyLSPContext *ctx, const char *module, const char *name) {
+    return cbm_arena_sprintf(ctx->arena, "%s.%s", module, name);
+}
+
+static bool py_expression_is_submodule(PyLSPContext *ctx, const char *qn) {
+    return (qn && cbm_registry_is_module(ctx->registry, qn)) || py_names_submodule(ctx, qn);
+}
+
+static const CBMType *py_expression_make(PyLSPContext *ctx, PyExpressionKind kind, const char *name,
+                                         const CBMType **children, int count) {
+    switch (kind) {
+    case PY_EXPRESSION_NAMED:
+        return cbm_type_named(ctx->arena, name);
+    case PY_EXPRESSION_BUILTIN:
+        return cbm_type_builtin(ctx->arena, name);
+    case PY_EXPRESSION_TEMPLATE:
+        return cbm_type_template(ctx->arena, name, children, count);
+    case PY_EXPRESSION_TUPLE:
+        return cbm_type_tuple(ctx->arena, children, count);
+    case PY_EXPRESSION_UNION:
+        return cbm_type_union(ctx->arena, children, count);
+    case PY_EXPRESSION_MODULE:
+        return cbm_type_module(ctx->arena, name);
+    case PY_EXPRESSION_OPTIONAL:
+        return cbm_type_optional(ctx->arena, children[0]);
+    default:
+        return cbm_type_unknown();
+    }
+}
+
+static const CBMType *py_eval_expr_type_uncached(PyLSPContext *ctx, TSNode node) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (py_test_use_c_expression)
+        return py_eval_expr_type_uncached_c(ctx, node);
+#endif
+    static const PyExpressionNative native = {
+        .eval = py_expression_eval,
+        .text = py_expression_text,
+        .view = py_expression_view,
+        .resolve_alias = cbm_type_resolve_alias,
+        .binding = py_expression_binding,
+        .symbol = py_expression_symbol,
+        .class_exists = py_expression_class_exists,
+        .method = py_expression_method,
+        .field = py_lookup_field,
+        .module_member = py_expression_module_member,
+        .qualify = py_expression_qualify,
+        .is_submodule = py_expression_is_submodule,
+        .return_type = py_func_return_type_recv,
+        .annotation = py_resolve_annotation,
+        .element = py_iterable_element_type,
+        .make = py_expression_make,
+    };
+    return mori_py_eval_uncached(ctx, ctx ? ctx->arena : NULL, &native, &node);
 }
 
 /* ── py_eval_expr_type memoization + guards (issues #710, #720) ──────────
