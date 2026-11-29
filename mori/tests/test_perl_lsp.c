@@ -16,7 +16,7 @@
  *   10. Unresolvable receiver emits NO spurious edge (negative test)
  *
  * The resolver populates result->resolved_calls with CBMResolvedCall edges. Per
- * the perl_lsp.c design (file header), sub QNs are `module_qn.subname` — the Perl
+ * the resolver design, sub QNs are `module_qn.subname` — the Perl
  * package is NOT woven into the sub QN. For these single-file fixtures the module
  * QN is `test.main` (from the cbm_extract_file "test"/"main.pl" args), so every
  * resolved sub lands at `test.main.<sub>`. The helpers below use substring
@@ -27,16 +27,23 @@
 #include "test_framework.h"
 #include "cbm.h"
 #include "../src/pipeline/lsp_resolve.h"
-#include "lsp/perl_lsp.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 /* ── Helpers (mirror test_php_lsp.c) ───────────────────────────── */
 
-static CBMFileResult *extract_perl(const char *source) {
-    return cbm_extract_file(source, (int)strlen(source), CBM_LANG_PERL, "test", "main.pl", 0, NULL,
+static bool perl_str_eq(const char *a, const char *b) {
+    return a == b || (a && b && strcmp(a, b) == 0);
+}
+
+static CBMFileResult *extract_perl_at(const char *source, const char *path) {
+    return cbm_extract_file(source, (int)strlen(source), CBM_LANG_PERL, "test", path, 0, NULL,
                             NULL);
+}
+
+static CBMFileResult *extract_perl(const char *source) {
+    return extract_perl_at(source, "main.pl");
 }
 
 static int find_resolved(const CBMFileResult *r, const char *callerSub, const char *calleeSub) {
@@ -568,10 +575,6 @@ TEST(perllsp_repeated_inherited_method_calls_join_by_exact_site) {
 
 /* ── Package lookup (Rust package index) ───────────────────────── */
 
-static bool perl_str_eq(const char *a, const char *b) {
-    return a == b || (a && b && strcmp(a, b) == 0);
-}
-
 static void perl_print_resolved(const char *side, const CBMFileResult *r) {
     for (int i = 0; i < r->resolved_calls.count; i++) {
         const CBMResolvedCall *rc = &r->resolved_calls.items[i];
@@ -852,8 +855,7 @@ static int perl_assert_fixture_occurrences(void) {
         snprintf(caller, sizeof(caller), "%s.%s", module, col[1]);
         snprintf(callee, sizeof(callee), "%s.%s", module, col[2]);
 
-        CBMFileResult *r = cbm_extract_file(source, (int)strlen(source), CBM_LANG_PERL, "test",
-                                            col[0], 0, NULL, NULL);
+        CBMFileResult *r = extract_perl_at(source, col[0]);
         ASSERT_NOT_NULL(r);
         int spans = 0;
         int matched = 0;
@@ -893,6 +895,60 @@ TEST(perllsp_fixture_occurrences_resolve_by_site) {
     return perl_assert_fixture_occurrences();
 }
 
+TEST(perllsp_coderef_order_and_usage_by_site) {
+    static const char source[] =
+        "sub target { return 1; }\n"
+        "sub accept { return 1; }\n"
+        "sub run {\n"
+        "    accept(\\&target);\n"
+        "    my $callback = \\&target;\n"
+        "    accept(\\&target);\n"
+        "}\n";
+    CBMFileResult *r = extract_perl(source);
+    ASSERT_NOT_NULL(r);
+    ASSERT_EQ(r->resolved_calls.count, 4);
+
+    const char *site = strstr(source, "accept(\\&target)");
+    for (int i = 0; i < 4; i += 2) {
+        ASSERT_NOT_NULL(site);
+        const CBMResolvedCall *ref = &r->resolved_calls.items[i];
+        const CBMResolvedCall *call = &r->resolved_calls.items[i + 1];
+        unsigned offset = (unsigned)(site - source);
+        ASSERT_STR_EQ(ref->caller_qn, "test.main.run");
+        ASSERT_STR_EQ(ref->callee_qn, "test.main.target");
+        ASSERT_STR_EQ(ref->strategy, "perl_coderef");
+        ASSERT(ref->confidence == 0.95f);
+        ASSERT_EQ(ref->kind, CBM_RESOLVED_CALL_REFERENCE);
+        ASSERT_EQ(ref->site_start_byte, offset + strlen("accept("));
+        ASSERT_EQ(ref->site_end_byte, offset + strlen("accept(\\&target"));
+        ASSERT_STR_EQ(call->caller_qn, "test.main.run");
+        ASSERT_STR_EQ(call->callee_qn, "test.main.accept");
+        ASSERT_STR_EQ(call->strategy, "perl_function_local");
+        ASSERT(call->confidence == 0.95f);
+        ASSERT_EQ(call->kind, CBM_RESOLVED_INVOCATION);
+        ASSERT_EQ(call->site_start_byte, offset);
+        ASSERT_EQ(call->site_end_byte, offset + strlen("accept(\\&target)"));
+        site = strstr(site + 1, "accept(\\&target)");
+    }
+
+    const char *value = strstr(source, "= \\&target");
+    ASSERT_NOT_NULL(value);
+    unsigned start = (unsigned)(value - source) + 2;
+    int matching_usages = 0;
+    for (int i = 0; i < r->usages.count; i++) {
+        const CBMUsage *usage = &r->usages.items[i];
+        if (usage->kind == CBM_USAGE_VALUE && usage->site_start_byte == start &&
+            usage->site_end_byte == start + strlen("\\&target") &&
+            perl_str_eq(usage->ref_name, "target") &&
+            perl_str_eq(usage->enclosing_func_qn, "test.main.run")) {
+            matching_usages++;
+        }
+    }
+    cbm_free_result(r);
+    ASSERT_EQ(matching_usages, 1);
+    PASS();
+}
+
 /* ── Suite registration ────────────────────────────────────────── */
 
 SUITE(perl_lsp) {
@@ -917,4 +973,5 @@ SUITE(perl_lsp) {
     RUN_TEST(perllsp_package_lookup_at_caps);
     RUN_TEST(perllsp_package_lookup_super_before_first_package);
     RUN_TEST(perllsp_fixture_occurrences_resolve_by_site);
+    RUN_TEST(perllsp_coderef_order_and_usage_by_site);
 }
