@@ -89,7 +89,6 @@ static inline int ts_import_next(const TSLSPContext *ctx, const char *name, int 
 }
 
 #ifdef CBM_ENABLE_TEST_SEAMS
-void cbm_ts_lsp_test_set_narrowing_legacy(bool legacy);
 const CBMType *cbm_ts_lsp_test_simplify(TSLSPContext *ctx, const CBMType *type);
 void cbm_ts_lsp_test_block_shadow(TSLSPContext *ctx, const char *name, TSNode site);
 const CBMType *cbm_ts_lsp_test_rewrite_import_types(TSLSPContext *ctx, const CBMType *type);
