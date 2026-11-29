@@ -893,6 +893,92 @@ TEST(doclinks_cs_rejected_scope) {
     PASS();
 }
 
+TEST(doclinks_cs_reference_binding_parity) {
+    char tmp[] = "/tmp/cbm_dlcs_refs_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    th_write_file(TH_PATH(tmp, "Empty.cs"), "");
+    th_write_file(TH_PATH(tmp, "Target.cs"),
+                  "namespace Library {\n"
+                  "    public class Target {\n"
+                  "        public Target(int arg) { }\n"
+                  "        public void Work(int arg) { }\n"
+                  "        public int Value { get; set; }\n"
+                  "        public static Target operator +(Target a, Target b) { return a; }\n"
+                  "    }\n"
+                  "}\n");
+    th_write_file(TH_PATH(tmp, "tests/Only.cs"),
+                  "namespace Testing { public class Only { } }\n");
+    th_write_file(TH_PATH(tmp, "Docs.cs"),
+                  "namespace Client {\n"
+                  "    using Alias = Library.Target;\n"
+                  "    /// <summary><see cref=\"Alias\"/> <see cref=\"T:Library.Target\"/>\n"
+                  "    /// <see cref=\"Alias.Work(int)\"/>\n"
+                  "    /// <see cref=\"M:Library.Target.Work(System.Int32)\"/>\n"
+                  "    /// <see cref=\"M:Library.Target.#ctor(System.Int32)\"/>\n"
+                  "    /// <see cref=\"Alias.get_Value\"/> <see cref=\"P:Library.Target.Value\"/>\n"
+                  "    /// <see cref=\"N:Library\"/> <see cref=\"T:Library.Missing\"/>\n"
+                  "    /// <see cref=\"N:Absent\"/> <see cref=\"T:Testing.Only\"/>\n"
+                  "    /// <see cref=\"Alias.operator +\"/> <see cref=\"M:Library\"/>\n"
+                  "    /// </summary>\n"
+                  "    public class Docs { }\n"
+                  "}\n");
+
+    char rust_db[512];
+    char c_db[512];
+    snprintf(rust_db, sizeof(rust_db), "%s/rust.db", tmp);
+    snprintf(c_db, sizeof(c_db), "%s/c.db", tmp);
+    ASSERT_EQ(dm_index(tmp, rust_db, NULL), 0);
+    cbm_doclink_cs_test_use_c_reference_binding(true);
+    int rc = dm_index(tmp, c_db, NULL);
+    cbm_doclink_cs_test_use_c_reference_binding(false);
+    ASSERT_EQ(rc, 0);
+    char *rust = dm_doclink_state(rust_db);
+    char *c = dm_doclink_state(c_db);
+    ASSERT_NOT_NULL(rust);
+    ASSERT_NOT_NULL(c);
+    ASSERT_STR_EQ(rust, c);
+    free(rust);
+    free(c);
+
+    char props[256];
+    int n;
+    dm_edge(rust_db, "Docs.Docs", "Target.Target", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    ASSERT_NOT_NULL(strstr(props, "\"count\":2"));
+    dm_edge(rust_db, "Docs.Docs", "Target.Target.Work", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    ASSERT_NOT_NULL(strstr(props, "\"line\":4"));
+    ASSERT_NOT_NULL(strstr(props, "\"count\":2"));
+    dm_edge(rust_db, "Docs.Docs", "Target.Target.Target", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    dm_edge(rust_db, "Docs.Docs", "Target.Target.Value", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    ASSERT_NOT_NULL(strstr(props, "\"count\":2"));
+    const struct {
+        const char *raw;
+        const char *reason;
+    } rows[] = {
+        {"N:Library", "graph_gap"},
+        {"T:Library.Missing", "missing"},
+        {"N:Absent", "external"},
+        {"T:Testing.Only", "test_only_target"},
+        {"Alias.operator +", "graph_gap"},
+        {"M:Library", "unparseable"},
+    };
+    char reason[80];
+    for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
+        dm_row(rust_db, "Docs.cs", rows[i].raw, reason, sizeof(reason), NULL, 0);
+        ASSERT_STR_EQ(reason, rows[i].reason);
+    }
+    const char *ordered = "SELECT count(*) FROM doc_link_unresolved a "
+                          "JOIN doc_link_unresolved b ON a.rowid < b.rowid "
+                          "WHERE a.raw = 'N:Library' AND b.raw = 'T:Library.Missing'";
+    ASSERT_EQ(dm_count(rust_db, ordered), 1);
+    ASSERT_EQ(dm_count(c_db, ordered), 1);
+    th_cleanup(tmp);
+    PASS();
+}
+
 /* ── Suite ───────────────────────────────────────────────────────── */
 
 SUITE(doclinks) {
@@ -929,4 +1015,5 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_cs_node_binding_repository);
     RUN_TEST(doclinks_cs_node_binding_qn_limit);
     RUN_TEST(doclinks_cs_rejected_scope);
+    RUN_TEST(doclinks_cs_reference_binding_parity);
 }
