@@ -443,6 +443,10 @@ mod ts_expression;
 mod ts_resolve_call;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/ts_overload.rs"]
+mod ts_overload;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/rust_use_imports.rs"]
 mod rust_use_imports;
 

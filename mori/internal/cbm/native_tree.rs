@@ -193,11 +193,16 @@ impl RawNode {
         })
     }
 
+    pub(crate) unsafe fn named_child_count(self) -> u32 {
+        // SAFETY: The caller lends a node in a live tree.
+        unsafe { cbm_ffi_ts_node_named_child_count(&self) }
+    }
+
     pub(crate) unsafe fn named_children(self) -> impl Iterator<Item = Self> {
         // SAFETY: The count and yielded children belong to the same live tree.
         // Avoid allocating a cursor stack for leaf nodes.
         unsafe {
-            (cbm_ffi_ts_node_named_child_count(&self) != 0)
+            (self.named_child_count() != 0)
                 .then(|| self.children())
                 .into_iter()
                 .flatten()

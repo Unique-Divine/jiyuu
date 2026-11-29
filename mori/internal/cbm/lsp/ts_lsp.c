@@ -762,10 +762,17 @@ const CBMType *cbm_ts_lsp_test_eval_member_type(TSLSPContext *ctx, const CBMType
 }
 #endif
 
+#ifdef CBM_ENABLE_TEST_SEAMS
+static _Thread_local bool g_ts_overload_legacy;
+
+void cbm_ts_lsp_test_set_overload_legacy(bool legacy) {
+    g_ts_overload_legacy = legacy;
+}
+
 /* Select one overload for both edge emission and call-expression return
  * typing.  The first lookup preserves wrapper/alias/inheritance/template/union
  * traversal; its receiver identifies the concrete overload set. */
-static const CBMRegisteredFunc *ts_lookup_method_for_call(TSLSPContext *ctx, const CBMType *recv,
+static const CBMRegisteredFunc *ts_lookup_method_for_call_c(TSLSPContext *ctx, const CBMType *recv,
                                                           const char *method_name, TSNode args) {
     const CBMRegisteredFunc *fallback = lookup_method(ctx, recv, method_name);
     if (!fallback || !fallback->receiver_type)
@@ -791,7 +798,7 @@ static const CBMRegisteredFunc *ts_lookup_method_for_call(TSLSPContext *ctx, con
  * used for method overloads.  Edge emission and expression return typing must
  * share this decision; otherwise the graph can point at one overload while a
  * chained call is typed from another. */
-static const CBMRegisteredFunc *ts_lookup_symbol_for_call(TSLSPContext *ctx, const char *module_qn,
+static const CBMRegisteredFunc *ts_lookup_symbol_for_call_c(TSLSPContext *ctx, const char *module_qn,
                                                           const char *symbol_name, TSNode args) {
     if (!ctx || !ctx->registry || !module_qn || !symbol_name)
         return NULL;
@@ -821,6 +828,40 @@ static const CBMRegisteredFunc *ts_lookup_symbol_for_call(TSLSPContext *ctx, con
                                                       arg_count);
     }
     return selected;
+}
+
+#endif
+
+extern const CBMRegisteredFunc *cbm_rust_ts_method_overload(
+    TSLSPContext *ctx, const CBMTypeRegistry *registry, const CBMRegisteredFunc *fallback,
+    const char *receiver, const char *name, TSNode args);
+extern const CBMRegisteredFunc *cbm_rust_ts_symbol_overload(
+    TSLSPContext *ctx, CBMArena *arena, const CBMTypeRegistry *registry,
+    const char *module_qn, const char *name, TSNode args);
+
+/* First lookup preserves wrapper, alias, inheritance, template, and union traversal.
+ * Its receiver identifies the concrete overload set for the Rust selector. */
+static const CBMRegisteredFunc *ts_lookup_method_for_call(TSLSPContext *ctx, const CBMType *recv,
+                                                          const char *method_name, TSNode args) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (g_ts_overload_legacy)
+        return ts_lookup_method_for_call_c(ctx, recv, method_name, args);
+#endif
+    const CBMRegisteredFunc *fallback = lookup_method(ctx, recv, method_name);
+    if (!fallback)
+        return NULL;
+    return cbm_rust_ts_method_overload(ctx, ctx->registry, fallback, fallback->receiver_type,
+                                        method_name, args);
+}
+
+static const CBMRegisteredFunc *ts_lookup_symbol_for_call(TSLSPContext *ctx, const char *module_qn,
+                                                          const char *symbol_name, TSNode args) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (g_ts_overload_legacy)
+        return ts_lookup_symbol_for_call_c(ctx, module_qn, symbol_name, args);
+#endif
+    return ctx ? cbm_rust_ts_symbol_overload(ctx, ctx->arena, ctx->registry, module_qn,
+                                              symbol_name, args) : NULL;
 }
 
 /* Map one local import binding to its module.  Duplicate bindings from
