@@ -1946,6 +1946,65 @@ TEST(doclinks_cs_unit_memo) {
     PASS();
 }
 
+TEST(doclinks_cs_inherited_parity) {
+    char tmp[] = "/tmp/cbm_dlcs_inherited_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    th_write_file(TH_PATH(tmp, "Empty.cs"), "");
+    th_write_file(TH_PATH(tmp, "Types.cs"),
+                  "namespace System { public class Object { public void Root() { } } }\n"
+                  "namespace Library {\n"
+                  "    public class Base { public void Run() { } }\n"
+                  "    public class Mid : Base { public new void Run() { } }\n"
+                  "    public class Child : Mid { }\n"
+                  "}\n");
+    char chain[8192];
+    int len = snprintf(chain, sizeof(chain), "public class Node0 { public void Far() { } }\n");
+    for (int i = 1; i <= 66; i++) {
+        ASSERT_GT(len, 0);
+        ASSERT_LT((size_t)len, sizeof(chain));
+        len += snprintf(chain + len, sizeof(chain) - (size_t)len,
+                        "public class Node%d : Node%d { }\n", i, i - 1);
+    }
+    th_write_file(TH_PATH(tmp, "Chain.cs"), chain);
+    th_write_file(TH_PATH(tmp, "Docs.cs"),
+                  "using Library;\n"
+                  "/// <see cref=\"Child.Run()\"/> <see cref=\"Child.Root()\"/>\n"
+                  "/// <see cref=\"Node66.Far()\"/>\n"
+                  "public class Docs { }\n");
+
+    char rust_db[512];
+    char c_db[512];
+    snprintf(rust_db, sizeof(rust_db), "%s/rust.db", tmp);
+    snprintf(c_db, sizeof(c_db), "%s/c.db", tmp);
+    cbm_doclink_cs_test_enable_inherited(true);
+    int rust_rc = dm_index(tmp, rust_db, NULL);
+    cbm_doclink_cs_test_use_c_inherited(true);
+    int c_rc = dm_index(tmp, c_db, NULL);
+    cbm_doclink_cs_test_use_c_inherited(false);
+    cbm_doclink_cs_test_enable_inherited(false);
+    ASSERT_EQ(rust_rc, 0);
+    ASSERT_EQ(c_rc, 0);
+    char *rust = dm_doclink_state(rust_db);
+    char *c = dm_doclink_state(c_db);
+    ASSERT_NOT_NULL(rust);
+    ASSERT_NOT_NULL(c);
+    ASSERT_STR_EQ(rust, c);
+    free(rust);
+    free(c);
+
+    char props[256];
+    int n;
+    dm_edge(rust_db, "Docs.Docs", "Types.Mid.Run", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    dm_edge(rust_db, "Docs.Docs", "Types.Object.Root", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    char reason[80];
+    dm_row(rust_db, "Docs.cs", "Node66.Far()", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "graph_gap");
+    th_cleanup(tmp);
+    PASS();
+}
+
 /* ── Suite ───────────────────────────────────────────────────────── */
 
 SUITE(doclinks) {
@@ -2001,4 +2060,5 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_cs_scope_candidates);
     RUN_TEST(doclinks_cs_local_memo);
     RUN_TEST(doclinks_cs_unit_memo);
+    RUN_TEST(doclinks_cs_inherited_parity);
 }
