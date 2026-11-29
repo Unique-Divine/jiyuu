@@ -9319,13 +9319,7 @@ TEST(rustlsp_derive_registry_regression) {
 
 extern CBMRegisteredType *cbm_rust_local_first_type(CBMTypeRegistry *registry,
                                                    const CBMIdxMemo *index, const char *name);
-extern CBMRegisteredType *cbm_rust_local_first_type_c(CBMTypeRegistry *registry,
-                                                     const CBMIdxMemo *index, const char *name);
-extern void cbm_rust_build_local_registry_order_c(CBMArena *arena, CBMTypeRegistry *registry,
-                                                 CBMFileResult *result, const char *module,
-                                                 TSNode root, const char *source);
-
-TEST(rustlsp_local_type_selection_parity) {
+TEST(rustlsp_local_type_selection_regression) {
     CBMRegisteredType rows[] = {
         {.qualified_name = "example.Other"},
         {.qualified_name = "example.Record"},
@@ -9354,14 +9348,12 @@ TEST(rustlsp_local_type_selection_parity) {
         if (cases[i].indexed_row >= 0) {
             cbm_idxmemo_put_if_absent(&index, &arena, cases[i].name, cases[i].indexed_row);
         }
-        CBMRegisteredType *c = cbm_rust_local_first_type_c(&registry, &index, cases[i].name);
         CBMRegisteredType *rust = cbm_rust_local_first_type(&registry, &index, cases[i].name);
-        ASSERT_TRUE(c == rust);
         int row = cases[i].expected_row;
         ASSERT_TRUE(rust == (row < 0 ? NULL : &rows[row]));
     }
     cbm_arena_destroy(&arena);
-    printf("\n  Verified %zu Rust local type selection parity cases.\n", sizeof(cases) / sizeof(cases[0]));
+    printf("\n  Verified %zu Rust local type selection regression cases.\n", sizeof(cases) / sizeof(cases[0]));
     PASS();
 }
 
@@ -9405,30 +9397,6 @@ TEST(rustlsp_local_refinement_regression) {
         cbm_arena_init(&a);
         CBMTypeRegistry rust;
         cbm_rust_build_local_registry(&a, &rust, result, module, root, source);
-        CBMArena c_arena;
-        cbm_arena_init(&c_arena);
-        CBMTypeRegistry legacy;
-        cbm_rust_build_local_registry_order_c(&c_arena, &legacy, result, module, root, source);
-        ASSERT_EQ(legacy.type_count, rust.type_count);
-        ASSERT_EQ(legacy.func_count, rust.func_count);
-        for (int row = 0; row < rust.type_count; row++) {
-            const CBMRegisteredType *c = &legacy.types[row], *r = &rust.types[row];
-            ASSERT_STR_EQ(c->qualified_name, r->qualified_name);
-            ASSERT_EQ(c->is_interface, r->is_interface);
-            ASSERT_TRUE(rustlsp_registry_names_eq(c->embedded_types, r->embedded_types));
-            ASSERT_TRUE(rustlsp_registry_names_eq(c->field_names, r->field_names));
-            ASSERT_TRUE(rustlsp_registry_types_eq(c->field_types, r->field_types));
-            ASSERT_TRUE(rustlsp_registry_names_eq(c->method_names, r->method_names));
-        }
-        for (int row = 0; row < rust.func_count; row++) {
-            const CBMRegisteredFunc *c = &legacy.funcs[row], *r = &rust.funcs[row];
-            ASSERT_STR_EQ(c->qualified_name, r->qualified_name);
-            ASSERT_STR_EQ(c->receiver_type, r->receiver_type);
-            ASSERT_STR_EQ(c->impl_trait_qn, r->impl_trait_qn);
-            ASSERT_EQ(c->flags, r->flags);
-            ASSERT_TRUE(rustlsp_registry_signature_eq(c->signature, r->signature));
-        }
-        cbm_arena_destroy(&c_arena);
         if (i == 1) {
             const char *qn = cbm_arena_sprintf(&a, "%s.Record", module);
             const CBMRegisteredType *record = cbm_registry_lookup_type(&rust, qn);
@@ -9509,7 +9477,7 @@ TEST(rustlsp_local_refinement_regression) {
     }
     ts_parser_delete(parser);
     cbm_arena_destroy(&inputs);
-    printf("\n  Verified %zu Rust local registry order parity cases.\n", sizeof(sources) / sizeof(sources[0]));
+    printf("\n  Verified %zu Rust local refinement regression cases.\n", sizeof(sources) / sizeof(sources[0]));
     PASS();
 }
 
@@ -9747,7 +9715,7 @@ void suite_rust_lsp(void) {
     RUN_TEST(rustlsp_batch_regression);
     RUN_TEST(rustlsp_entry_points_regression);
     RUN_TEST(rustlsp_shared_registry_regression);
-    RUN_TEST(rustlsp_local_type_selection_parity);
+    RUN_TEST(rustlsp_local_type_selection_regression);
     RUN_TEST(rustlsp_local_refinement_regression);
     RUN_TEST(rustlsp_derive_registry_regression);
     RUN_TEST(rustlsp_local_defs_regression);

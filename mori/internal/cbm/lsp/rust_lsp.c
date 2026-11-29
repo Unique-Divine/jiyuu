@@ -1064,30 +1064,10 @@ void cbm_rust_local_add_routine(CBMTypeRegistry *registry, const RustLocalRoutin
     });
 }
 
-extern void cbm_rust_register_local_defs(const RustLocalDefs *file);
-
 int cbm_rust_local_type_start(const CBMIdxMemo *index, const char *qualified_name) {
     CBM_LSP_WORK(1);
     return cbm_idxmemo_get(index, qualified_name);
 }
-
-#ifdef CBM_ENABLE_TEST_SEAMS
-CBMRegisteredType *cbm_rust_local_first_type_c(CBMTypeRegistry *reg, const CBMIdxMemo *index,
-                                             const char *qualified_name) {
-    CBM_LSP_WORK(1);
-    int first = cbm_idxmemo_get(index, qualified_name);
-    for (int i = first >= 0 ? first : reg->type_count; i < reg->type_count; i++) {
-        if (reg->types[i].qualified_name &&
-            strcmp(reg->types[i].qualified_name, qualified_name) == 0) {
-            return &reg->types[i];
-        }
-    }
-    return NULL;
-}
-
-#endif
-
-extern void cbm_rust_register_derive_methods(const RustLocalDefs *file);
 
 typedef struct {
     CBMArena *arena;
@@ -1151,16 +1131,8 @@ RustRelation cbm_rust_refine_relation(const CBMFileResult *result, int index) {
 
 extern void cbm_rust_refine_local_registry(const RustLocalDefs *file, const RustRefine *refine,
                                            const TSNode *root);
-#ifdef CBM_ENABLE_TEST_SEAMS
-extern void cbm_rust_refine_local_fields(const RustRefine *file, const TSNode *root);
-extern void cbm_rust_refine_local_methods(const RustRefine *file, const TSNode *root);
-extern void cbm_rust_refine_local_relations(const RustRefine *file);
-
-#endif
-
-static void rust_build_local_registry(CBMArena *arena, CBMTypeRegistry *reg, CBMFileResult *result,
-                                       const char *module_qn, TSNode root, const char *source,
-                                       bool use_c_order) {
+void cbm_rust_build_local_registry(CBMArena *arena, CBMTypeRegistry *reg, CBMFileResult *result,
+                                       const char *module_qn, TSNode root, const char *source) {
     cbm_registry_init(reg, arena);
     cbm_rust_stdlib_register(reg, arena);
     CBMIdxMemo type_idx = {0};
@@ -1172,34 +1144,8 @@ static void rust_build_local_registry(CBMArena *arena, CBMTypeRegistry *reg, CBM
         arena, reg, result, module_qn, source, &type_idx, &traits, &first_rows,
         result->impl_traits.count,
     };
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (use_c_order) {
-        cbm_rust_register_local_defs(&file);
-        cbm_rust_refine_local_fields(&refine, &root);
-        cbm_rust_register_derive_methods(&file);
-        cbm_rust_refine_local_methods(&refine, &root);
-        cbm_rust_refine_local_relations(&refine);
-        return;
-    }
-#else
-    (void)use_c_order;
-#endif
     cbm_rust_refine_local_registry(&file, &refine, &root);
 }
-
-void cbm_rust_build_local_registry(CBMArena *arena, CBMTypeRegistry *registry,
-                                  CBMFileResult *result, const char *module, TSNode root,
-                                  const char *source) {
-    rust_build_local_registry(arena, registry, result, module, root, source, false);
-}
-
-#ifdef CBM_ENABLE_TEST_SEAMS
-void cbm_rust_build_local_registry_order_c(CBMArena *arena, CBMTypeRegistry *registry,
-                                           CBMFileResult *result, const char *module, TSNode root,
-                                           const char *source) {
-    rust_build_local_registry(arena, registry, result, module, root, source, true);
-}
-#endif
 
 typedef struct {
     CBMArena *arena;
