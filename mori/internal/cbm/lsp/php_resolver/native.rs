@@ -228,7 +228,7 @@ unsafe extern "C" fn cbm_php_lookup_type(
 
 /// True when `qn` names, or lies under, an unresolved vendor `use` target.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_php_external_qn(
+pub(crate) unsafe extern "C" fn cbm_php_external_qn(
     ctx: &PhpContext,
     qn: *const c_char,
 ) -> bool {
@@ -237,7 +237,7 @@ unsafe extern "C" fn cbm_php_external_qn(
 
 /// Look up `name` on `class` or its ancestors, or return NULL.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn php_lookup_method(
+pub(crate) unsafe extern "C" fn php_lookup_method(
     ctx: &PhpContext,
     class: *const c_char,
     name: *const c_char,
