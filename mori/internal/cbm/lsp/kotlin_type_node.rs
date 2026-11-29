@@ -93,6 +93,9 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_parse_type_node(
         };
         let name = text.add(start);
         let resolved = kotlin_resolve_class_name(ctx, name);
-        cbm_type_named(arena, if resolved.is_null() { name } else { resolved })
+        cbm_type_named(
+            arena.cast(),
+            if resolved.is_null() { name } else { resolved },
+        )
     }
 }

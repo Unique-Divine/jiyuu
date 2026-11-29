@@ -167,6 +167,6 @@ unsafe extern "C" fn cbm_kotlin_ast_signature(
                 }
             }
         }
-        cbm_type_func(arena, ptr::null(), params, returns)
+        cbm_type_func(arena.cast(), ptr::null(), params, returns)
     }
 }
