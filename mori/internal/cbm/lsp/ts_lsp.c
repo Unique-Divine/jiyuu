@@ -540,8 +540,6 @@ extern const CBMScope *cbm_rust_ts_scope_binding_owner(const CBMScope *scope, co
 extern const char *cbm_rust_ts_import_export_name(const char *const *names,
                                                    const char *const *exports, int count,
                                                    const char *local);
-extern const char *cbm_rust_ts_import_symbol_qn(const TSSymbolContext *ctx,
-                                                 const char *module_qn, const char *name);
 extern const CBMType *cbm_rust_ts_type_of_identifier(const TSSymbolContext *ctx, const char *name);
 extern const char *cbm_rust_ts_builtin_wrapper_class(const char *name);
 
@@ -566,23 +564,6 @@ static const char *ts_import_export_name(const TSLSPContext *ctx, const char *lo
                : local;
 }
 
-/* Full QN of an imported symbol. An import value is normally the module QN
- * (symbol = module + "." + name), but may already be the symbol QN. When the
- * module QN ends in ".name" the spelling is ambiguous: `Foo.ts` exporting
- * `Foo` (module `x.Foo`, symbol `x.Foo.Foo`) looks exactly like an
- * already-qualified value. Treating it as the symbol typed every imported
- * same-name class as its module (#1354), so the registry decides: a
- * registered `module.name` wins, else the value is the symbol. Two hashed
- * lookups on a finalized/sealed registry, only in the ambiguous case. */
-static const char *ts_import_symbol_qn(TSLSPContext *ctx, const char *module_qn, const char *name) {
-    if (!ctx)
-        return NULL;
-    TSSymbolContext native = ts_symbol_context(ctx);
-    return cbm_rust_ts_import_symbol_qn(&native, module_qn, name);
-}
-
-/* Same-file function values use only the exact current-module QN. No short-name,
- * suffix, overload-arity, or project-wide uniqueness fallback is admissible. */
 static void ts_block_shadowed_reference_usage(TSLSPContext *ctx, const char *name, TSNode site) {
     if (!ctx || !ctx->usages || !name || !ctx->enclosing_func_qn || ts_node_is_null(site)) {
         return;
@@ -1025,71 +1006,6 @@ const CBMType *ts_eval_expr_type(TSLSPContext *ctx, TSNode node) {
 // Naming convention: ctx->import_module_qns[i] is the imported module's QN (e.g.
 // "test.conn"); to get the full type QN, we append the local-binding name. Falls back
 // to the original type if no match.
-#ifdef CBM_ENABLE_TEST_SEAMS
-static const CBMType *resolve_type_with_imports_c(TSLSPContext *ctx, const CBMType *t) {
-    if (!t || !ctx)
-        return t;
-
-    if (t->kind == CBM_TYPE_NAMED && t->data.named.qualified_name) {
-        const char *qn = t->data.named.qualified_name;
-        const char *dot = strrchr(qn, '.');
-        const char *bare = dot ? dot + 1 : qn;
-
-        // TS semantics: locally-declared types shadow ambient/stdlib types with the
-        // same name. parse_ts_type_text leaves stdlib names bare to match the stdlib
-        // registration QN; if the local module has a type with the same short name
-        // (e.g. test files declaring their own `Response`/`File`/etc.), prefer that.
-        if (!dot && ctx->module_qn) {
-            const char *local_qn = cbm_arena_sprintf(ctx->arena, "%s.%s", ctx->module_qn, bare);
-            const CBMRegisteredType *local_rt = cbm_registry_lookup_type(ctx->registry, local_qn);
-            if (local_rt)
-                return cbm_type_named(ctx->arena, local_qn);
-        }
-
-        for (int i = ts_import_first(ctx, bare); i >= 0; i = ts_import_next(ctx, bare, i)) {
-            const char *lname = ctx->import_local_names ? ctx->import_local_names[i] : NULL;
-            const char *mqn = ctx->import_module_qns ? ctx->import_module_qns[i] : NULL;
-            if (!lname || !mqn)
-                continue;
-            if (strcmp(lname, bare) != 0)
-                continue;
-            return cbm_type_named(ctx->arena,
-                                  ts_import_symbol_qn(ctx, mqn, ts_import_export_name(ctx, bare)));
-        }
-        return t;
-    }
-    if (t->kind == CBM_TYPE_TEMPLATE && t->data.template_type.template_args &&
-        t->data.template_type.arg_count > 0) {
-        int ac = t->data.template_type.arg_count;
-        const CBMType **new_args = (const CBMType **)cbm_arena_alloc(
-            ctx->arena, (size_t)(ac + 1) * sizeof(const CBMType *));
-        if (!new_args)
-            return t;
-        for (int i = 0; i < ac; i++) {
-            new_args[i] = resolve_type_with_imports_c(ctx, t->data.template_type.template_args[i]);
-        }
-        new_args[ac] = NULL;
-        return cbm_type_template(ctx->arena, t->data.template_type.template_name, new_args, ac);
-    }
-    if (t->kind == CBM_TYPE_UNION || t->kind == CBM_TYPE_INTERSECTION) {
-        if (!t->data.union_type.members || t->data.union_type.count == 0)
-            return t;
-        int mc = t->data.union_type.count;
-        const CBMType **new_members = (const CBMType **)cbm_arena_alloc(
-            ctx->arena, (size_t)(mc + 1) * sizeof(const CBMType *));
-        if (!new_members)
-            return t;
-        for (int i = 0; i < mc; i++) {
-            new_members[i] = resolve_type_with_imports_c(ctx, t->data.union_type.members[i]);
-        }
-        new_members[mc] = NULL;
-        return t->kind == CBM_TYPE_UNION ? cbm_type_union(ctx->arena, new_members, mc)
-                                         : cbm_type_intersection(ctx->arena, new_members, mc);
-    }
-    return t;
-}
-#endif
-
 extern const CBMType *cbm_rust_ts_rewrite_import_types(
     const TSSymbolContext *ctx, const CBMType *type,
     TSRelaterTypeView (*view_type)(const CBMType *));
@@ -1102,9 +1018,8 @@ static const CBMType *resolve_type_with_imports(TSLSPContext *ctx, const CBMType
 }
 
 #ifdef CBM_ENABLE_TEST_SEAMS
-const CBMType *cbm_ts_lsp_test_rewrite_import_types(TSLSPContext *ctx, const CBMType *type,
-                                                     bool legacy) {
-    return legacy ? resolve_type_with_imports_c(ctx, type) : resolve_type_with_imports(ctx, type);
+const CBMType *cbm_ts_lsp_test_rewrite_import_types(TSLSPContext *ctx, const CBMType *type) {
+    return resolve_type_with_imports(ctx, type);
 }
 #endif
 

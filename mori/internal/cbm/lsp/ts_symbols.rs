@@ -121,6 +121,8 @@ impl Context {
                 CStr::from_ptr(name).to_bytes(),
             )
         };
+        // An import value can already include the symbol name. Prefer a
+        // registered compound name when the final segment is ambiguous.
         let is_ambiguous = module_text
             .strip_suffix(name_text)
             .is_some_and(|prefix| prefix.len() > 1 && prefix.ends_with(b"."));
@@ -279,17 +281,6 @@ unsafe extern "C" fn cbm_rust_ts_import_export_name(
         }
     }
     local
-}
-
-/// # Safety
-/// Context and names are borrowed from the live resolver for the call.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_ts_import_symbol_qn(
-    ctx: &Context,
-    module: *const c_char,
-    name: *const c_char,
-) -> *const c_char {
-    ctx.imported_qn(module, name)
 }
 
 /// # Safety

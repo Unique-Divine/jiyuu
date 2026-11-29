@@ -6329,7 +6329,7 @@ TEST(tslsp_ctor_namespace_duplicate_imports) {
     return check_ctor_namespace(source, names, qns, 2, "ns.work", "lsp_unresolved", 1);
 }
 
-static int check_import_type_rewrite(bool legacy, int fixture) {
+static int check_import_type_rewrite(int fixture) {
     CBMArena arena;
     cbm_arena_init(&arena);
     CBMTypeRegistry registry;
@@ -6351,25 +6351,25 @@ static int check_import_type_rewrite(bool legacy, int fixture) {
     const CBMType *type = NULL;
     switch (fixture) {
     case 0:
-        ASSERT(cbm_ts_lsp_test_rewrite_import_types(NULL, NULL, legacy) == NULL);
+        ASSERT(cbm_ts_lsp_test_rewrite_import_types(NULL, NULL) == NULL);
         type = cbm_type_unknown();
-        ASSERT(cbm_ts_lsp_test_rewrite_import_types(&ctx, type, legacy) == type);
+        ASSERT(cbm_ts_lsp_test_rewrite_import_types(&ctx, type) == type);
         break;
     case 1:
         type = cbm_ts_lsp_test_parse_type_text(&arena, "Response", "test.main");
-        type = cbm_ts_lsp_test_rewrite_import_types(&ctx, type, legacy);
+        type = cbm_ts_lsp_test_rewrite_import_types(&ctx, type);
         ASSERT_EQ(type->kind, CBM_TYPE_NAMED);
         ASSERT_STR_EQ(type->data.named.qualified_name, "test.main.Response");
         break;
     case 2:
         type = cbm_ts_lsp_test_parse_type_text(&arena, "Renamed", "test.main");
-        type = cbm_ts_lsp_test_rewrite_import_types(&ctx, type, legacy);
+        type = cbm_ts_lsp_test_rewrite_import_types(&ctx, type);
         ASSERT_EQ(type->kind, CBM_TYPE_NAMED);
         ASSERT_STR_EQ(type->data.named.qualified_name, "test.first.Actual");
         break;
     case 3:
         type = cbm_ts_lsp_test_parse_type_text(&arena, "Promise<Renamed | Response>", "test.main");
-        type = cbm_ts_lsp_test_rewrite_import_types(&ctx, type, legacy);
+        type = cbm_ts_lsp_test_rewrite_import_types(&ctx, type);
         ASSERT_EQ(type->kind, CBM_TYPE_TEMPLATE);
         ASSERT_EQ(type->data.template_type.arg_count, 1);
         const CBMType *either = type->data.template_type.template_args[0];
@@ -6379,7 +6379,7 @@ static int check_import_type_rewrite(bool legacy, int fixture) {
         ASSERT_STR_EQ(either->data.union_type.members[1]->data.named.qualified_name, "test.main.Response");
         ASSERT(either->data.union_type.members[2] == NULL);
         type = cbm_ts_lsp_test_parse_type_text(&arena, "Renamed & Response", "test.main");
-        type = cbm_ts_lsp_test_rewrite_import_types(&ctx, type, legacy);
+        type = cbm_ts_lsp_test_rewrite_import_types(&ctx, type);
         ASSERT_EQ(type->kind, CBM_TYPE_INTERSECTION);
         ASSERT_EQ(type->data.union_type.count, 2);
         ASSERT_STR_EQ(type->data.union_type.members[0]->data.named.qualified_name, "test.first.Actual");
@@ -6391,18 +6391,21 @@ static int check_import_type_rewrite(bool legacy, int fixture) {
     PASS();
 }
 
-#define CHECK_IMPORT_TYPE_REWRITE(fixture)                                                         \
-    do {                                                                                           \
-        ASSERT_EQ(check_import_type_rewrite(false, fixture), 0);                                    \
-        ASSERT_EQ(check_import_type_rewrite(true, fixture), 0);                                     \
-        PASS();                                                                                    \
-    } while (0)
+TEST(tslsp_rewrite_import_type_empty) {
+    return check_import_type_rewrite(0);
+}
 
-TEST(tslsp_rewrite_import_type_empty) { CHECK_IMPORT_TYPE_REWRITE(0); }
-TEST(tslsp_rewrite_import_type_shadow) { CHECK_IMPORT_TYPE_REWRITE(1); }
-TEST(tslsp_rewrite_import_type_alias_order) { CHECK_IMPORT_TYPE_REWRITE(2); }
-TEST(tslsp_rewrite_import_type_nested) { CHECK_IMPORT_TYPE_REWRITE(3); }
-#undef CHECK_IMPORT_TYPE_REWRITE
+TEST(tslsp_rewrite_import_type_shadow) {
+    return check_import_type_rewrite(1);
+}
+
+TEST(tslsp_rewrite_import_type_alias_order) {
+    return check_import_type_rewrite(2);
+}
+
+TEST(tslsp_rewrite_import_type_nested) {
+    return check_import_type_rewrite(3);
+}
 
 /* ── Suite registration ────────────────────────────────────────────────────── */
 
