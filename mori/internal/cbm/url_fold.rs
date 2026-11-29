@@ -21,7 +21,7 @@ unsafe extern "C" {
         arena: *mut c_void,
         bytes: *const c_char,
         len: usize,
-    ) -> *const c_char;
+    ) -> *mut c_char;
     fn cbm_ffi_mark_written(address: *const c_void, size: usize);
     fn isalnum(byte: c_int) -> c_int;
 }
