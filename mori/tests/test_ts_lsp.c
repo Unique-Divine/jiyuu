@@ -4797,6 +4797,73 @@ TEST(tslsp_signature_walk_keeps_first_local_registration) {
     PASS();
 }
 
+static int check_child_collection(TSNode node, uint32_t expected) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    for (int i = 0; i < 2; i++) {
+        uint32_t count = UINT32_MAX;
+        TSNode *children = cbm_ts_lsp_test_collect_children(&arena, node, &count, i == 0);
+        ASSERT_EQ(count, expected);
+        ASSERT_EQ(children == NULL, expected == 0);
+        for (uint32_t j = 0; j < count; j++)
+            ASSERT(ts_node_eq(children[j], ts_node_child(node, j)));
+    }
+    cbm_arena_destroy(&arena);
+    return 0;
+}
+
+TEST(tslsp_child_collection_mixed_and_empty) {
+    const char *source = "if (ready) run(); else stop();";
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_typescript()));
+    TSTree *tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)strlen(source));
+    ASSERT_NOT_NULL(tree);
+    TSNode statement = ts_node_named_child(ts_tree_root_node(tree), 0);
+    ASSERT_STR_EQ(ts_node_type(statement), "if_statement");
+    TSNode keyword = ts_node_child(statement, 0);
+    ASSERT_FALSE(ts_node_is_named(keyword));
+    ASSERT_EQ(check_child_collection(statement, ts_node_child_count(statement)), 0);
+    ASSERT_EQ(check_child_collection(keyword, 0), 0);
+    ts_tree_delete(tree);
+    ts_parser_delete(parser);
+    PASS();
+}
+
+TEST(tslsp_child_collection_wide) {
+    enum { statements = 384 };
+    char source[statements * 3];
+    for (int i = 0; i < statements; i++)
+        memcpy(source + i * 3, "x;\n", 3);
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_typescript()));
+    TSTree *tree = ts_parser_parse_string(parser, NULL, source, sizeof(source));
+    ASSERT_NOT_NULL(tree);
+    ASSERT_EQ(check_child_collection(ts_tree_root_node(tree), statements), 0);
+    ts_tree_delete(tree);
+    ts_parser_delete(parser);
+    PASS();
+}
+
+TEST(tslsp_child_collection_no_arena) {
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_typescript()));
+    TSTree *tree = ts_parser_parse_string(parser, NULL, "run();", 6);
+    ASSERT_NOT_NULL(tree);
+    TSNode root = ts_tree_root_node(tree);
+    ASSERT(ts_node_child_count(root) > 0);
+    for (int i = 0; i < 2; i++) {
+        uint32_t count = UINT32_MAX;
+        ASSERT_NULL(cbm_ts_lsp_test_collect_children(NULL, root, &count, i == 0));
+        ASSERT_EQ(count, 0);
+    }
+    ts_tree_delete(tree);
+    ts_parser_delete(parser);
+    PASS();
+}
+
 TEST(tslsp_walk_pending_count_rejects_overflow) {
     ASSERT_EQ(cbm_ts_lsp_test_walk_pending_count(255, 300), 555);
     ASSERT_EQ(cbm_ts_lsp_test_walk_pending_count(INT_MAX - 1, 1), INT_MAX);
@@ -8172,6 +8239,9 @@ SUITE(ts_lsp) {
     RUN_TEST(tslsp_cross_selection_overlay);
     RUN_TEST(tslsp_cross_selection_overlay_module_edges);
     RUN_TEST(tslsp_walk_pending_count_rejects_overflow);
+    RUN_TEST(tslsp_child_collection_mixed_and_empty);
+    RUN_TEST(tslsp_child_collection_wide);
+    RUN_TEST(tslsp_child_collection_no_arena);
     RUN_TEST(tslsp_signature_walk_lookup_scales_linearly);
     RUN_TEST(tslsp_stress_declarations_past_stack_cap);
     RUN_TEST(tslsp_stress_return_past_stack_cap);
