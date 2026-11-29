@@ -60,7 +60,7 @@ unsafe fn method_qn(
 /// The property borrows the live context's tree. The context owns the
 /// enclosing-class slot, and a non-null explicit owner is a live C string.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_kotlin_register_property_delegate(
+pub(crate) unsafe extern "C" fn cbm_kotlin_register_property_delegate(
     ctx: *mut KotlinContext,
     enclosing_class: *const *const c_char,
     explicit_owner: *const c_char,

@@ -504,8 +504,11 @@ static void kt_record_delegate_binding(KotlinLSPContext *ctx, const CBMScope *sc
     binding->setter_qn = setter_qn ? cbm_arena_strdup(ctx->arena, setter_qn) : NULL;
 }
 
-static void kt_clear_lexical_delegate_binding(KotlinLSPContext *ctx, const CBMScope *scope,
-                                              const char *name) {
+void cbm_kotlin_clear_lexical_delegate_binding(KotlinLSPContext *ctx, const CBMScope *scope,
+                                                const char *name);
+
+void cbm_kotlin_clear_lexical_delegate_binding(KotlinLSPContext *ctx, const CBMScope *scope,
+                                                const char *name) {
     if (!ctx || !scope || !name)
         return;
     for (int i = ctx->delegate_count - 1; i >= 0; i--) {
@@ -2168,6 +2171,11 @@ void cbm_kotlin_emit_destructure_call(KotlinLSPContext *ctx, const char *qn, con
     kt_emit_resolved_at(ctx, qn, "lsp_kt_destructure", KT_CONF_METHOD, *site);
 }
 
+extern void cbm_kotlin_bind_single_property(
+    KotlinLSPContext *ctx, CBMArena *arena, const CBMTypeRegistry *registry, CBMScope **scope,
+    const char *const *enclosing_class, const TSNode *property);
+void cbm_kotlin_bind_single_property_c(KotlinLSPContext *ctx, TSNode prop);
+
 static void kt_bind_property_to_scope(KotlinLSPContext *ctx, TSNode prop) {
     /* property_declaration: ('val'|'var') (variable_declaration | multi_variable_declaration)
      *                       ('=' expr | property_delegate)?
@@ -2186,7 +2194,11 @@ static void kt_bind_property_to_scope(KotlinLSPContext *ctx, TSNode prop) {
         cbm_kotlin_bind_destructuring(ctx, ctx->arena, &ctx->current_scope, &prop, &multi);
         return;
     }
+    cbm_kotlin_bind_single_property(ctx, ctx->arena, ctx->registry, &ctx->current_scope,
+                                      &ctx->enclosing_class_qn, &prop);
+}
 
+void cbm_kotlin_bind_single_property_c(KotlinLSPContext *ctx, TSNode prop) {
     TSNode var = kt_child_kind(prop, "variable_declaration");
     if (ts_node_is_null(var)) {
         return;
@@ -2221,7 +2233,7 @@ static void kt_bind_property_to_scope(KotlinLSPContext *ctx, TSNode prop) {
         /* Class delegate metadata is copied into a method's lexical frame so
          * bare member reads work. An ordinary local declaration in that same
          * frame shadows the member and must clear only that copied metadata. */
-        kt_clear_lexical_delegate_binding(ctx, ctx->current_scope, name);
+        cbm_kotlin_clear_lexical_delegate_binding(ctx, ctx->current_scope, name);
     }
 
     TSNode initializer;
