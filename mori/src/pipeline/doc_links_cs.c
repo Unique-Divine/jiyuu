@@ -2472,14 +2472,17 @@ static bool inherited_result(const cs_ctx_t *c, int ent, const cs_seg_t *seg, co
     return mori_cs_doclink_inherited_member(&lookup_api, c, &index, &input, cs_work, res);
 }
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 static cs_res_t resolve_ref(const cs_ctx_t *c, const cs_ref_t *r) {
     cs_res_t out;
     mori_cs_doclink_resolve_form(&lookup_api, c, r, &out);
     return out;
 }
+#endif
 
 /* ── Context ─────────────────────────────────────────────────────── */
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 typedef struct {
     int region;
     int type;
@@ -2489,6 +2492,7 @@ typedef struct {
 
 extern bool mori_cs_doclink_source_location(const cs_scope_tables_t *tables, uint32_t line,
                                            bool file_doc, cs_source_location_t *out);
+#endif
 
 /* A scope of file `file`: the namespace declaration `region`, the type
  * `type` and the ones around it. */
@@ -2506,9 +2510,8 @@ static void ctx_at(cs_ctx_t *c, const cs_index_t *ix, int file, int region, int 
     c->skip_region = CS_NONE;
 }
 
-static bool source_location(const cs_file_t *f, uint32_t line, bool file_doc,
-                            cs_source_location_t *out) {
-    const cs_scope_tables_t tables = {
+static cs_scope_tables_t reference_tables(const cs_file_t *f) {
+    return (cs_scope_tables_t){
         .regions = f->regions,
         .nregions = f->nregions,
         .types = f->types,
@@ -2519,8 +2522,15 @@ static bool source_location(const cs_file_t *f, uint32_t line, bool file_doc,
         .nunplaced = f->nunplaced,
         .members_by_start = f->members_by_start,
     };
+}
+
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+static bool source_location(const cs_file_t *f, uint32_t line, bool file_doc,
+                            cs_source_location_t *out) {
+    const cs_scope_tables_t tables = reference_tables(f);
     return mori_cs_doclink_source_location(&tables, line, file_doc, out);
 }
+#endif
 
 /* ── Usings and base lists ───────────────────────────────────────── */
 
@@ -3090,6 +3100,7 @@ static void *cs_build(const cbm_doclink_build_in_t *in) {
     return ix;
 }
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 /* True when the reference names a type some file declares at a place no
  * scope could be established for: it could be that declaration. */
 static bool names_quarantined(const cs_index_t *ix, const cs_file_t *f, const cs_ref_t *r) {
@@ -3101,6 +3112,7 @@ static bool names_quarantined(const cs_index_t *ix, const cs_file_t *f, const cs
     }
     return false;
 }
+#endif
 
 /* The working state of one file's references: the memo of their lookups. */
 static void *cs_file_begin(const void *index, int run_file) {
@@ -3121,7 +3133,14 @@ static void cs_file_end(void *state) {
     }
 }
 
-static void cs_resolve(const void *index, void *state, int run_file, const CBMDocLink *link,
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+static atomic_bool cs_test_use_c_link_dispatch;
+
+void cbm_doclink_cs_test_use_c_link_dispatch(bool on) {
+    atomic_store(&cs_test_use_c_link_dispatch, on);
+}
+
+static void cs_resolve_c(const void *index, void *state, int run_file, const CBMDocLink *link,
                        const cbm_gbuf_t *graph, cbm_doclink_outcome_t *out) {
     const cs_index_t *ix = (const cs_index_t *)index;
     (void)graph; /* every node was looked up when the index was built */
@@ -3181,6 +3200,76 @@ static void cs_resolve(const void *index, void *state, int run_file, const CBMDo
             atomic_fetch_add_explicit(&ix->stats->ambiguous[res.why], 1, memory_order_relaxed);
         }
     }
+}
+#endif
+
+typedef struct {
+    cs_ctx_t context;
+    cs_scope_tables_t tables;
+    bool rejected;
+    const CBMHashTable *quarantine;
+    const CBMHashTable *quarantine_test;
+    cs_stats_t *stats;
+} cs_link_source_t;
+
+typedef struct {
+    const char *raw;
+    uint32_t line;
+    bool file_doc;
+} cs_link_t;
+
+typedef struct {
+    const cs_dispatch_t *lookup;
+    void (*work)(uint64_t);
+    void (*rejected)(cs_stats_t *);
+    void (*ambiguous)(cs_stats_t *, int);
+} cs_link_api_t;
+
+static void count_rejected_link(cs_stats_t *stats) {
+    atomic_fetch_add_explicit(&stats->rejected, 1, memory_order_relaxed);
+}
+
+static void count_ambiguous_link(cs_stats_t *stats, int why) {
+    atomic_fetch_add_explicit(&stats->ambiguous[why], 1, memory_order_relaxed);
+}
+
+_Static_assert(CBM_DOCLINK_EDGE == 0 && CBM_DOCLINK_UNRESOLVED == 1 && CBM_DOCLINK_LOCAL == 2 &&
+                   CS_OK == 0 && CS_WHY_COUNT == 6,
+               "C# documentation link ABI");
+
+extern void mori_cs_doclink_resolve_link(const cs_link_api_t *api, const cs_link_source_t *source,
+                                         void *state, const cs_link_t *link,
+                                         cbm_doclink_outcome_t *out);
+
+static void cs_resolve(const void *index, void *state, int run_file, const CBMDocLink *link,
+                       const cbm_gbuf_t *graph, cbm_doclink_outcome_t *out) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&cs_test_use_c_link_dispatch)) {
+        cs_resolve_c(index, state, run_file, link, graph, out);
+        return;
+    }
+#endif
+    (void)graph;
+    static const cs_link_api_t api = {&lookup_api, cs_work, count_rejected_link,
+                                      count_ambiguous_link};
+    const cs_index_t *ix = index;
+    if (!ix || run_file < 0 || run_file >= ix->run_count || ix->run_to_file[run_file] < 0) {
+        mori_cs_doclink_resolve_link(&api, NULL, state, NULL, out);
+        return;
+    }
+    int file = ix->run_to_file[run_file];
+    const cs_file_t *f = &ix->files[file];
+    cs_link_source_t source = {
+        .tables = reference_tables(f),
+        .rejected = f->rejected,
+        .quarantine = ix->quarantine,
+        .quarantine_test = ix->quarantine_test,
+        .stats = ix->stats,
+    };
+    ctx_at(&source.context, ix, file, 0, CS_NONE);
+    const cs_link_t request = {link->raw, link->def_line,
+                              (link->flags & CBM_DOCLINK_FLAG_FILE) != 0};
+    mori_cs_doclink_resolve_link(&api, &source, state, &request, out);
 }
 
 /* ── Incremental scope rules ─────────────────────────────────────── */

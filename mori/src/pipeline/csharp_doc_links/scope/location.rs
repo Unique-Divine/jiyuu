@@ -6,11 +6,11 @@ use std::{ffi::c_int, slice};
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct Location {
-    region: c_int,
-    enclosing_type: c_int,
-    generic_method: c_int,
-    checked_member: bool,
+pub(in crate::csharp_doc_links) struct Location {
+    pub(in crate::csharp_doc_links) region: c_int,
+    pub(in crate::csharp_doc_links) enclosing_type: c_int,
+    pub(in crate::csharp_doc_links) generic_method: c_int,
+    pub(in crate::csharp_doc_links) checked_member: bool,
 }
 
 impl Default for Location {
@@ -49,7 +49,11 @@ unsafe fn rows<'a, T>(table: *const T, len: c_int) -> &'a [T] {
 }
 
 impl Tables {
-    fn location(&self, line: u32, file_doc: bool) -> Option<Location> {
+    pub(in crate::csharp_doc_links) fn location(
+        &self,
+        line: u32,
+        file_doc: bool,
+    ) -> Option<Location> {
         let mut location = Location::default();
         // File docs stand at the file's own scope regardless of their line.
         if file_doc {

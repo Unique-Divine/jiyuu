@@ -127,7 +127,7 @@ struct Reader {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct Tables {
+pub(super) struct Tables {
     regions: *mut Region,
     region_count: c_int,
     usings: *mut Using,

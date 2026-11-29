@@ -6,6 +6,7 @@ mod lexical;
 pub(super) mod member_candidates;
 mod outcomes;
 mod path;
+mod resolve_link;
 mod resolve_usings;
 mod scope_candidates;
 mod unit_memo;
