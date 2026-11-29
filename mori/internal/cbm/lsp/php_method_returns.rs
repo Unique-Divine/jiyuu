@@ -210,7 +210,7 @@ impl MethodReturn {
 /// # Safety
 /// The context, registry, class, method name, and parsed AST stay live.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_php_refine_method_return(
+pub(crate) unsafe extern "C" fn cbm_php_refine_method_return(
     ctx: *mut PhpContext,
     reg: *mut TypeRegistry,
     class: *const c_char,

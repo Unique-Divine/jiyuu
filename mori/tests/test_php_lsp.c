@@ -8850,7 +8850,7 @@ TEST(phplsp_trait_flattening) {
     PASS();
 }
 
-TEST(phplsp_method_return_parity) {
+TEST(phplsp_method_returns) {
     static const char source[] =
         "<?php\n"
         "/** @template T */\n"
@@ -8884,88 +8884,77 @@ TEST(phplsp_method_return_parity) {
     }
     const int count = (int)(sizeof(methods) / sizeof(methods[0]));
     int mismatches = 0;
-#ifdef CBM_ENABLE_TEST_SEAMS
-    uint64_t work[2] = {0};
-#endif
-    for (int use_c = 0; use_c <= 1; use_c++) {
-        const char *backend = use_c ? "C" : "Rust";
-        CBMArena arena;
-        cbm_arena_init(&arena);
-        CBMTypeRegistry reg;
-        cbm_registry_init(&reg, &arena);
-        phplookup_type(&reg, "test.main.Factory", "Factory", NULL, NULL, NULL);
-        const CBMType *factory = cbm_type_named(&arena, "test.main.Factory");
-        const CBMType *item = cbm_type_named(&arena, "test.main.Item");
-        const CBMType *other = cbm_type_named(&arena, "test.main.Other");
-        const CBMType *param = cbm_type_named(&arena, "T");
-        const CBMType *boxed = cbm_type_template(&arena, "test.main.Box",
-                                                 (const CBMType *[]){item}, 1);
-        const CBMType *integer = cbm_type_builtin(&arena, "int");
-        const char *names[] = {"arg", NULL};
-        const CBMType *arguments[] = {integer, NULL};
-        const CBMType *returns[] = {other, NULL};
-        const CBMType *original = cbm_type_func(&arena, names, arguments, returns);
-        const CBMType *wanted[] = {factory, item, other, param, factory, boxed, other};
-        for (int i = 0; i < count; i++) {
-            cbm_registry_add_func(&reg, (CBMRegisteredFunc){
-                .qualified_name = cbm_arena_sprintf(&arena, "test.main.Factory.%s", methods[i]),
-                .receiver_type = "test.main.Factory", .short_name = methods[i],
-                .min_params = 1, .signature = original});
-        }
-        cbm_registry_finalize(&reg);
-        PHPLSPContext ctx;
-        php_lsp_init(&ctx, &arena, source, len, &reg, "test.main", NULL);
-        ctx.enclosing_class_qn = "test.main.Outer";
-        ctx.enclosing_parent_qn = "test.main.Parent";
-        ctx.use_c_method_returns = use_c != 0;
-#ifdef CBM_ENABLE_TEST_SEAMS
-        (void)cbm_lsp_work_take();
-#endif
-        cbm_php_refine_lsp_registry(&ctx, &reg, ts_tree_root_node(tree));
-#ifdef CBM_ENABLE_TEST_SEAMS
-        work[use_c] = cbm_lsp_work_take();
-#endif
-        if (reg.func_count != count || !phplookup_same(ctx.enclosing_class_qn, "test.main.Outer") ||
-            !phplookup_same(ctx.enclosing_parent_qn, "test.main.Parent")) {
-            printf("\n  PHP %s method returns: got %d methods, expected %d and restored context\n",
-                   backend, reg.func_count, count);
-            mismatches++;
-        }
-        for (int i = 0; i < reg.func_count && i < count; i++) {
-            const CBMRegisteredFunc *row = &reg.funcs[i];
-            const CBMType *sig = row->signature;
-            const bool function = sig && sig->kind == CBM_TYPE_FUNC;
-            const CBMType *ret = function && sig->data.func.return_types
-                                     ? sig->data.func.return_types[0] : NULL;
-            const CBMType *argument = function && sig->data.func.param_types
-                                          ? sig->data.func.param_types[0] : NULL;
-            if (!phplookup_same(row->short_name, methods[i]) || row->min_params != 1 ||
-                !cbm_type_equal(ret, wanted[i]) || !cbm_type_equal(argument, integer)) {
-                printf("\n  PHP %s method return row %d (%s): got ", backend, i, methods[i]);
-                phplsp_print_doc_type(ret);
-                printf(", expected ");
-                phplsp_print_doc_type(wanted[i]);
-                printf("\n");
-                mismatches++;
-            }
-        }
-        cbm_arena_destroy(&arena);
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry reg;
+    cbm_registry_init(&reg, &arena);
+    phplookup_type(&reg, "test.main.Factory", "Factory", NULL, NULL, NULL);
+    const CBMType *factory = cbm_type_named(&arena, "test.main.Factory");
+    const CBMType *item = cbm_type_named(&arena, "test.main.Item");
+    const CBMType *other = cbm_type_named(&arena, "test.main.Other");
+    const CBMType *param = cbm_type_named(&arena, "T");
+    const CBMType *boxed = cbm_type_template(&arena, "test.main.Box",
+                                             (const CBMType *[]){item}, 1);
+    const CBMType *integer = cbm_type_builtin(&arena, "int");
+    const char *names[] = {"arg", NULL};
+    const CBMType *arguments[] = {integer, NULL};
+    const CBMType *returns[] = {other, NULL};
+    const CBMType *original = cbm_type_func(&arena, names, arguments, returns);
+    const CBMType *wanted[] = {factory, item, other, param, factory, boxed, other};
+    for (int i = 0; i < count; i++) {
+        cbm_registry_add_func(&reg, (CBMRegisteredFunc){
+            .qualified_name = cbm_arena_sprintf(&arena, "test.main.Factory.%s", methods[i]),
+            .receiver_type = "test.main.Factory", .short_name = methods[i],
+            .min_params = 1, .signature = original});
     }
+    cbm_registry_finalize(&reg);
+    PHPLSPContext ctx;
+    php_lsp_init(&ctx, &arena, source, len, &reg, "test.main", NULL);
+    ctx.enclosing_class_qn = "test.main.Outer";
+    ctx.enclosing_parent_qn = "test.main.Parent";
 #ifdef CBM_ENABLE_TEST_SEAMS
-    if (work[0] == 0 || work[0] != work[1]) {
-        printf("\n  PHP method return work: C %llu, Rust %llu\n",
-               (unsigned long long)work[1], (unsigned long long)work[0]);
+    (void)cbm_lsp_work_take();
+#endif
+    cbm_php_refine_lsp_registry(&ctx, &reg, ts_tree_root_node(tree));
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (cbm_lsp_work_take() == 0) {
+        printf("\n  PHP method return refinement did not record work\n");
         mismatches++;
     }
 #endif
+    if (reg.func_count != count || !phplookup_same(ctx.enclosing_class_qn, "test.main.Outer") ||
+        !phplookup_same(ctx.enclosing_parent_qn, "test.main.Parent")) {
+        printf("\n  PHP method returns: got %d methods, expected %d and restored context\n",
+               reg.func_count, count);
+        mismatches++;
+    }
+    for (int i = 0; i < reg.func_count && i < count; i++) {
+        const CBMRegisteredFunc *row = &reg.funcs[i];
+        const CBMType *sig = row->signature;
+        const bool function = sig && sig->kind == CBM_TYPE_FUNC;
+        const CBMType *ret = function && sig->data.func.return_types
+                                 ? sig->data.func.return_types[0] : NULL;
+        const CBMType *argument = function && sig->data.func.param_types
+                                      ? sig->data.func.param_types[0] : NULL;
+        if (!phplookup_same(row->short_name, methods[i]) || row->min_params != 1 ||
+            !cbm_type_equal(ret, wanted[i]) || !cbm_type_equal(argument, integer)) {
+            printf("\n  PHP method return row %d (%s): got ", i, methods[i]);
+            phplsp_print_doc_type(ret);
+            printf(", expected ");
+            phplsp_print_doc_type(wanted[i]);
+            printf("\n");
+            mismatches++;
+        }
+    }
+    cbm_arena_destroy(&arena);
     ts_tree_delete(tree);
     ASSERT_EQ(0, mismatches);
-    printf("\n  Compared %d PHP method return rows, including the first duplicate signature.\n", count);
+    printf("\n  Checked %d PHP method return rows, including the first duplicate signature.\n", count);
     PASS();
 }
 
 SUITE(php_lsp) {
-    RUN_TEST(phplsp_method_return_parity);
+    RUN_TEST(phplsp_method_returns);
     RUN_TEST(phplsp_trait_flattening);
     RUN_TEST(phplsp_trait_use_syntax);
     RUN_TEST(phplsp_template_substitution);

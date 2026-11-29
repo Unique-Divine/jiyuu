@@ -865,133 +865,6 @@ void cbm_php_set_method_signature(CBMTypeRegistry *reg, int index, const CBMType
     reg->funcs[index].signature = signature;
 }
 
-static void refine_method_return_c(PHPLSPContext *ctx, CBMTypeRegistry *reg, const char *cqn,
-                                    const char *mn, TSNode c) {
-    /* Re-parse the declared return type via php_parse_type_node so
-     * generic forms like `\Generator<int, User>` end up as
-     * TEMPLATE types, not broken NAMED("Generator<int, User>")
-     * that the simpler cbm_php_parse_return_type_text produced earlier.
-     *
-     * We temporarily set ctx->enclosing_class_qn so that
-     * `self`/`static` in the return-type position resolve to the
-     * current class. */
-    TSNode rt_node = ts_node_child_by_field_name(c, "return_type", 11);
-    if (!ts_node_is_null(rt_node) && mn) {
-        const char *saved_class = ctx->enclosing_class_qn;
-        const char *saved_parent = ctx->enclosing_parent_qn;
-        ctx->enclosing_class_qn = cqn;
-        /* ctx->enclosing_parent_qn left as-is (best-effort). */
-        const CBMType *parsed = php_parse_type_node(ctx, rt_node);
-        ctx->enclosing_class_qn = saved_class;
-        ctx->enclosing_parent_qn = saved_parent;
-        if (parsed && parsed->kind != CBM_TYPE_UNKNOWN) {
-            /* The loop patches the first registration of (cqn, mn): its
-             * method index answers in registration order; start there. */
-            CBM_LSP_WORK(1);
-            for (int fi = php_first_method_row(reg, cqn, mn); fi < reg->func_count; fi++) {
-                CBMRegisteredFunc *rf = &reg->funcs[fi];
-                if (!rf->receiver_type || !rf->short_name)
-                    continue;
-                if (strcmp(rf->receiver_type, cqn) != 0)
-                    continue;
-                if (strcmp(rf->short_name, mn) != 0)
-                    continue;
-                const CBMType **rets =
-                    (const CBMType **)cbm_arena_alloc(ctx->arena, 2 * sizeof(*rets));
-                if (rets) {
-                    rets[0] = parsed;
-                    rets[1] = NULL;
-                    rf->signature =
-                        cbm_type_func_replace_returns(ctx->arena, rf->signature, rets);
-                }
-                break;
-            }
-        }
-    }
-
-    /* PHPDoc @return TYPE on the method's leading docblock — when
-     * the method has no declared return type, this fills in the
-     * registry's signature so chained calls can substitute through.
-     * Runs after the declared-type pass so explicit @return wins
-     * over an inferred declared type. */
-    char *mdoc = php_lsp_fetch_phpdoc(ctx, c);
-    if (mdoc && mn) {
-        const char *p = strstr(mdoc, "@return");
-        if (p) {
-            p += 7;
-            while (*p == ' ' || *p == '\t')
-                p++;
-            const char *type_start = p;
-            int depth = 0;
-            while (*p && *p != '\n') {
-                if (*p == '<')
-                    depth++;
-                else if (*p == '>')
-                    depth--;
-                else if (depth == 0 && (*p == ' ' || *p == '\t'))
-                    break;
-                p++;
-            }
-            if (p > type_start) {
-                char *type_text =
-                    cbm_arena_strndup(ctx->arena, type_start, (size_t)(p - type_start));
-                const CBMType *ret_t = NULL;
-                /* `@return $this` / `@return static` / `@return self`
-                 * → return the enclosing class type. Critical for
-                 * fluent-builder chains. */
-                if (strcmp(type_text, "$this") == 0 || strcmp(type_text, "static") == 0 ||
-                    strcmp(type_text, "self") == 0) {
-                    ret_t = cbm_type_named(ctx->arena, cqn);
-                }
-                /* Else: does the raw token match a class @template
-                 * param name? If so, build NAMED(name) so call-site
-                 * substitution can rewrite it later. */
-                if (!ret_t)
-                    for (int t = 0; t < reg->type_count; t++) {
-                        if (strcmp(reg->types[t].qualified_name, cqn) != 0)
-                            continue;
-                        if (!reg->types[t].type_param_names)
-                            break;
-                        for (int j = 0; reg->types[t].type_param_names[j]; j++) {
-                            if (strcmp(reg->types[t].type_param_names[j], type_text) == 0) {
-                                ret_t = cbm_type_named(ctx->arena, type_text);
-                                break;
-                            }
-                        }
-                        break;
-                    }
-                if (!ret_t)
-                    ret_t = php_resolve_phpdoc_type(ctx, type_text);
-                if (ret_t && ret_t->kind != CBM_TYPE_UNKNOWN) {
-                    /* Find the registered method by receiver_type=cqn,
-                     * short_name=mn and patch its signature. */
-                    CBM_LSP_WORK(1);
-                    for (int fi = php_first_method_row(reg, cqn, mn); fi < reg->func_count;
-                         fi++) {
-                        CBMRegisteredFunc *rf = &reg->funcs[fi];
-                        if (!rf->receiver_type || !rf->short_name)
-                            continue;
-                        if (strcmp(rf->receiver_type, cqn) != 0)
-                            continue;
-                        if (strcmp(rf->short_name, mn) != 0)
-                            continue;
-                        /* Replace the signature's return type. */
-                        const CBMType **rets = (const CBMType **)cbm_arena_alloc(
-                            ctx->arena, 2 * sizeof(*rets));
-                        if (rets) {
-                            rets[0] = ret_t;
-                            rets[1] = NULL;
-                            rf->signature = cbm_type_func_replace_returns(
-                                ctx->arena, rf->signature, rets);
-                        }
-                        break;
-                    }
-                }
-            }
-        }
-    }
-}
-
 static void process_class_for_fields(PHPLSPContext *ctx, CBMTypeRegistry *reg, TSNode class_node,
                                      php_class_field_table_t *tab) {
     const char *cqn = class_qn_for_node(ctx, class_node);
@@ -1156,10 +1029,7 @@ static void process_class_for_fields(PHPLSPContext *ctx, CBMTypeRegistry *reg, T
                 cbm_php_collect_property_types(ctx, &c, f);
             }
 
-            if (ctx->use_c_method_returns)
-                refine_method_return_c(ctx, reg, cqn, mn, c);
-            else
-                cbm_php_refine_method_return(ctx, reg, cqn, mn, &c);
+            cbm_php_refine_method_return(ctx, reg, cqn, mn, &c);
         }
     }
 }
