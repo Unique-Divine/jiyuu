@@ -50,32 +50,11 @@ void cbm_ts_full_registry_builds_reset(void) {
     atomic_store(&g_ts_full_reg_builds, 0);
 }
 
-/* Dynamic work budget for parse_ts_type_text (thread-local, reset at every
- * per-file/per-build entry point). Nested type expressions rescan their
- * child slices, so the budget scales with input length instead of fixing
- * a maximum depth: budget =
- * 1M + 64 x source_len units, each call charging 1 + slice_len/16 — i.e.
- * total scanned bytes are bounded at ~1024x the source size, generous
- * enough that no real-world file ever hits it. CBM_TS_TYPE_BUDGET (absolute
- * units) overrides. On exhaustion: WARN once per window, then return
- * UNKNOWN — the same graceful degradation the parser already uses for
- * constructs it does not model. -1 = unlimited (no entry point armed it). */
 #ifdef CBM_ENABLE_TEST_SEAMS
-static _Thread_local long g_ts_type_budget = -1;
-static _Thread_local bool g_ts_type_budget_warned;
 static _Thread_local unsigned long g_ts_signature_lookup_work;
 static _Thread_local int g_ts_max_member_lookup_steps;
 static _Thread_local int g_ts_max_method_lookup_steps;
 
-static void ts_type_budget_reset_c(size_t source_len, const char *e) {
-    if (e && e[0]) {
-        long v = atol(e);
-        g_ts_type_budget = (v > 0) ? v : -1;
-    } else {
-        g_ts_type_budget = 1000000 + (long)source_len * 64;
-    }
-    g_ts_type_budget_warned = false;
-}
 #endif
 
 extern void cbm_rust_ts_reset_type_budget(size_t source_len, const char *override);
@@ -175,46 +154,15 @@ static const CBMType *parse_ts_type_text(CBMArena *arena, const char *text, cons
 }
 
 #ifdef CBM_ENABLE_TEST_SEAMS
-extern const CBMType *cbm_rust_ts_parse_type_text(CBMArena *arena, const char *text,
-                                                  const char *module_qn, long *budget);
-
-static const CBMType *parse_ts_type_text_c(CBMArena *arena, const char *text, const char *module_qn) {
-    const bool budget_armed = g_ts_type_budget >= 0;
-    const CBMType *type = cbm_rust_ts_parse_type_text(arena, text, module_qn, &g_ts_type_budget);
-    if (budget_armed && g_ts_type_budget < 0 && !g_ts_type_budget_warned) {
-        g_ts_type_budget_warned = true;
-        fprintf(stderr,
-                "  [tslsp] type-text parse budget exhausted (module %s); returning unknown\n",
-                module_qn ? module_qn : "?");
-    }
-    return type;
-}
-
 const CBMType *cbm_ts_lsp_test_parse_type_text(CBMArena *arena, const char *text,
                                               const char *module_qn) {
     return parse_ts_type_text(arena, text, module_qn);
 }
 
-void cbm_ts_lsp_test_reset_work_budget(size_t len, const char *override, bool legacy) {
-    if (legacy)
-        ts_type_budget_reset_c(len, override);
-    else
-        cbm_rust_ts_reset_type_budget(len, override);
+void cbm_ts_lsp_test_reset_work_budget(size_t len, const char *override) {
+    cbm_rust_ts_reset_type_budget(len, override);
 }
 
-const CBMType *cbm_ts_lsp_test_parse_work_budget(CBMArena *arena, const char *text, bool legacy,
-                                                long *remaining, bool *warned) {
-    if (legacy) {
-        const CBMType *type = parse_ts_type_text_c(arena, text, "pkg.api");
-        *remaining = g_ts_type_budget;
-        *warned = g_ts_type_budget_warned;
-        return type;
-    }
-    const CBMType *type = parse_ts_type_text(arena, text, "pkg.api");
-    *remaining = cbm_ts_lsp_test_budget_remaining();
-    *warned = cbm_ts_lsp_test_budget_warned();
-    return type;
-}
 #endif
 
 typedef struct {

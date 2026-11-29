@@ -1,11 +1,13 @@
 //! Shared per-thread work budget for TypeScript expressions and type text.
+//! The default scales with source length. A negative balance stays unarmed
+//! until the next reset, after the exhaustion warning for the current pass.
 
 use std::cell::Cell;
 use std::ffi::{c_char, c_long, c_ulong};
 
 use crate::go_eval::native::Type;
 use crate::native_type_registry::Arena;
-use crate::ts_type_text::ffi::cbm_rust_ts_parse_type_text;
+use crate::ts_type_text::ffi::parse_native_type_text;
 
 #[derive(Clone, Copy)]
 struct Budget {
@@ -84,12 +86,7 @@ unsafe extern "C" fn cbm_rust_ts_parse_budgeted_type_text(
     // SAFETY: The native resolver lends the inputs and the budget is local
     // to this synchronous parse.
     let ty = unsafe {
-        cbm_rust_ts_parse_type_text(
-            arena.cast(),
-            text,
-            module,
-            &mut budget.remaining,
-        )
+        parse_native_type_text(arena.cast(), text, module, &mut budget.remaining)
     };
     let notify = armed && budget.remaining < 0 && !budget.warned;
     budget.warned |= notify;
