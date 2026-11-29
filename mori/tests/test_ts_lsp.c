@@ -6245,6 +6245,94 @@ TEST(tslsp_overload_port_argument_boundaries) {
         "test.main.Codec.read", "lsp_ts_method", sites, 3);
 }
 
+static int check_ctor_namespace(const char *source, const char **import_names,
+                                const char **import_qns, int import_count,
+                                const char *target, const char *strategy, int expected) {
+    CBMLSPDef defs[] = {
+        {.qualified_name = "test.main.Box", .short_name = "Box", .label = "Class",
+         .lang = CBM_LANG_TYPESCRIPT, .def_module_qn = "test.main", .method_names_str = "ping"},
+        {.qualified_name = "test.main.Box.ping", .short_name = "ping", .label = "Method",
+         .lang = CBM_LANG_TYPESCRIPT, .def_module_qn = "test.main", .receiver_type = "test.main.Box"},
+        {.qualified_name = "test.lib.Real", .short_name = "Real", .label = "Class",
+         .lang = CBM_LANG_TYPESCRIPT, .def_module_qn = "test.lib", .method_names_str = "ping"},
+        {.qualified_name = "test.lib.Real.ping", .short_name = "ping", .label = "Method",
+         .lang = CBM_LANG_TYPESCRIPT, .def_module_qn = "test.lib", .receiver_type = "test.lib.Real"},
+        {.qualified_name = "pkg.Real", .short_name = "Real", .label = "Class",
+         .lang = CBM_LANG_TYPESCRIPT, .def_module_qn = "pkg", .method_names_str = "ping"},
+        {.qualified_name = "pkg.Real.ping", .short_name = "ping", .label = "Method",
+         .lang = CBM_LANG_TYPESCRIPT, .def_module_qn = "pkg", .receiver_type = "pkg.Real"},
+        {.qualified_name = "test.lib.work", .short_name = "work", .label = "Function",
+         .lang = CBM_LANG_TYPESCRIPT, .def_module_qn = "test.lib"},
+        {.qualified_name = "test.other.work", .short_name = "work", .label = "Function",
+         .lang = CBM_LANG_TYPESCRIPT, .def_module_qn = "test.other"},
+        {.qualified_name = "test.main.go", .short_name = "go", .label = "Function",
+         .lang = CBM_LANG_TYPESCRIPT, .def_module_qn = "test.main"},
+    };
+    enum { DEF_COUNT = sizeof(defs) / sizeof(defs[0]) };
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMResolvedCallArray legacy = {0}, rust = {0};
+    int len = (int)strlen(source);
+    cbm_ts_lsp_test_set_ctor_namespace_legacy(true);
+    cbm_run_ts_lsp_cross(&arena, source, len, "test.main", false, false, false, defs, DEF_COUNT,
+                         import_names, import_qns, import_count, NULL, &legacy);
+    long legacy_budget = cbm_ts_lsp_test_budget_remaining();
+    cbm_ts_lsp_test_set_ctor_namespace_legacy(false);
+    cbm_run_ts_lsp_cross(&arena, source, len, "test.main", false, false, false, defs, DEF_COUNT,
+                         import_names, import_qns, import_count, NULL, &rust);
+    ASSERT_EQ(cbm_ts_lsp_test_budget_remaining(), legacy_budget);
+    ASSERT_EQ(rust.count, legacy.count);
+    int matches = 0;
+    for (int i = 0; i < rust.count; i++) {
+        const CBMResolvedCall *a = &rust.items[i];
+        const CBMResolvedCall *b = &legacy.items[i];
+        ASSERT_STR_EQ(a->caller_qn, b->caller_qn);
+        ASSERT_STR_EQ(a->callee_qn, b->callee_qn);
+        ASSERT_STR_EQ(a->strategy, b->strategy);
+        ASSERT_STR_EQ(a->reason, b->reason);
+        ASSERT_FLOAT_EQ(a->confidence, b->confidence, 0.0);
+        ASSERT_EQ(a->kind, b->kind);
+        ASSERT_EQ(a->site_start_byte, b->site_start_byte);
+        ASSERT_EQ(a->site_end_byte, b->site_end_byte);
+        ASSERT_EQ(a->source_origin, b->source_origin);
+        ASSERT_STR_EQ(a->callee_sig, b->callee_sig);
+        if (strcmp(a->callee_qn, target) == 0 && strcmp(a->strategy, strategy) == 0)
+            matches++;
+    }
+    cbm_arena_destroy(&arena);
+    ASSERT_EQ(matches, expected);
+    PASS();
+}
+
+TEST(tslsp_ctor_namespace_empty) {
+    return check_ctor_namespace("", NULL, NULL, 0, "test.lib.work", "lsp_ts_namespace", 0);
+}
+
+TEST(tslsp_ctor_namespace_renamed_constructor) {
+    const char *names[] = {"Alias"};
+    const char *qns[] = {"test.lib"};
+    return check_ctor_namespace("import { Real as Alias } from './lib';\n"
+                                 "function go() { const value = new Alias(); value.ping(); }",
+                                 names, qns, 1, "test.lib.Real.ping", "lsp_ts_method", 1);
+}
+
+TEST(tslsp_ctor_namespace_local_and_dotted) {
+    ASSERT_EQ(check_ctor_namespace("class Box { ping() {} }\n"
+                                   "function go() { const value = new Box(); value.ping(); }",
+                                   NULL, NULL, 0, "test.main.Box.ping", "lsp_ts_method", 1), 0);
+    return check_ctor_namespace("function go() { const value = new pkg.Real(); value.ping(); }",
+                                 NULL, NULL, 0, "pkg.Real.ping", "lsp_ts_method", 1);
+}
+
+TEST(tslsp_ctor_namespace_duplicate_imports) {
+    const char *source = "import * as ns from './lib'; function go() { ns.work(); }";
+    const char *names[] = {"ns", "ns"};
+    const char *qns[] = {"test.lib", "test.lib"};
+    ASSERT_EQ(check_ctor_namespace(source, names, qns, 2, "test.lib.work", "lsp_ts_namespace", 1), 0);
+    qns[1] = "test.other";
+    return check_ctor_namespace(source, names, qns, 2, "ns.work", "lsp_unresolved", 1);
+}
+
 /* ── Suite registration ────────────────────────────────────────────────────── */
 
 SUITE(ts_lsp) {
@@ -6779,6 +6867,10 @@ SUITE(ts_lsp) {
     RUN_TEST(tslsp_overload_port_free_function);
     RUN_TEST(tslsp_overload_port_inherited_method);
     RUN_TEST(tslsp_overload_port_argument_boundaries);
+    RUN_TEST(tslsp_ctor_namespace_empty);
+    RUN_TEST(tslsp_ctor_namespace_renamed_constructor);
+    RUN_TEST(tslsp_ctor_namespace_local_and_dotted);
+    RUN_TEST(tslsp_ctor_namespace_duplicate_imports);
     RUN_TEST(tslsp_expression_parity_empty_and_primitive);
     RUN_TEST(tslsp_expression_parity_generic_and_await);
     RUN_TEST(tslsp_expression_parity_object_order);
