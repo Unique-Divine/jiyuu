@@ -9411,10 +9411,7 @@ TEST(rustlsp_local_refinement_regression) {
     PASS();
 }
 
-extern CBMTypeRegistry *cbm_rust_build_cross_registry_c(CBMArena *arena, CBMLSPDef *defs,
-                                                        int count);
-
-TEST(rustlsp_shared_registry_parity) {
+TEST(rustlsp_shared_registry_regression) {
     const char *returns = "u64|bool";
     const char *parameters[] = {"&Record", "Vec<u64>"};
     CBMLSPDef defs[] = {
@@ -9451,50 +9448,51 @@ TEST(rustlsp_shared_registry_parity) {
     };
     int cases[] = {0, 2, (int)(sizeof(defs) / sizeof(defs[0]))};
     ASSERT_NULL(cbm_rust_build_cross_registry(NULL, NULL, 0));
-    ASSERT_NULL(cbm_rust_build_cross_registry_c(NULL, NULL, 0));
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
-        CBMArena rust_arena, legacy_arena;
+        CBMArena rust_arena;
         cbm_arena_init(&rust_arena);
-        cbm_arena_init(&legacy_arena);
         CBMLSPDef *input = cases[i] ? defs : NULL;
         CBMTypeRegistry *rust = cbm_rust_build_cross_registry(&rust_arena, input, cases[i]);
-        CBMTypeRegistry *legacy = cbm_rust_build_cross_registry_c(&legacy_arena, input, cases[i]);
         ASSERT_NOT_NULL(rust);
-        ASSERT_NOT_NULL(legacy);
         ASSERT_TRUE(rust->read_only);
-        ASSERT_TRUE(legacy->read_only);
-        ASSERT_EQ(legacy->type_count, rust->type_count);
-        ASSERT_EQ(legacy->func_count, rust->func_count);
-        for (int j = 0; j < rust->type_count; j++) {
-            const CBMRegisteredType *a = &rust->types[j], *b = &legacy->types[j];
-            ASSERT_STR_EQ(b->qualified_name, a->qualified_name);
-            ASSERT_STR_EQ(b->short_name, a->short_name);
-            ASSERT_EQ(b->is_interface, a->is_interface);
-            ASSERT_TRUE(rustlsp_registry_names_eq(a->field_names, b->field_names));
-            ASSERT_TRUE(rustlsp_registry_types_eq(a->field_types, b->field_types));
-            ASSERT_TRUE(rustlsp_registry_names_eq(a->method_names, b->method_names));
-            ASSERT_TRUE(rustlsp_registry_names_eq(a->embedded_types, b->embedded_types));
-        }
-        for (int j = 0; j < rust->func_count; j++) {
-            const CBMRegisteredFunc *a = &rust->funcs[j], *b = &legacy->funcs[j];
-            ASSERT_STR_EQ(b->qualified_name, a->qualified_name);
-            ASSERT_STR_EQ(b->short_name, a->short_name);
-            ASSERT_STR_EQ(b->receiver_type, a->receiver_type);
-            ASSERT_STR_EQ(b->impl_trait_qn, a->impl_trait_qn);
-            ASSERT_EQ(b->flags, a->flags);
-            ASSERT_EQ(b->min_params, a->min_params);
-            ASSERT_TRUE(rustlsp_registry_signature_eq(a->signature, b->signature));
+        ASSERT_TRUE(rust->type_count > 0);
+        if (cases[i] > 2) {
+            const char *traits[] = {"demo.left.Run", NULL};
+            const CBMRegisteredType *last_record = NULL;
+            int records = 0;
+            for (int j = 0; j < rust->type_count; j++) {
+                const CBMRegisteredType *row = &rust->types[j];
+                if (!row->qualified_name || strcmp(row->qualified_name, "demo.left.Record") != 0) {
+                    continue;
+                }
+                if (records == 0) {
+                    ASSERT_TRUE(rustlsp_registry_names_eq(traits, row->embedded_types));
+                } else {
+                    ASSERT_NULL(row->embedded_types);
+                }
+                last_record = row;
+                records++;
+            }
+            ASSERT_EQ(2, records);
+            ASSERT_TRUE(last_record == cbm_registry_lookup_type(rust, "demo.left.Record"));
+            const CBMRegisteredFunc *method =
+                cbm_registry_lookup_func(rust, "demo.left.Record.advance");
+            ASSERT_NOT_NULL(method);
+            ASSERT_STR_EQ("demo.left.Run", method->impl_trait_qn);
+            ASSERT_TRUE(method->flags & CBM_FUNC_FLAG_RUST_TRAIT_IMPL);
+            const CBMRegisteredType *only = cbm_registry_lookup_type(rust, "demo.right.Only");
+            ASSERT_NOT_NULL(only);
+            ASSERT_NULL(only->embedded_types);
         }
         ASSERT_NULL(cbm_registry_lookup_type(rust, "demo.go.Skipped"));
-        cbm_arena_destroy(&legacy_arena);
         cbm_arena_destroy(&rust_arena);
     }
-    printf("\n  Verified %zu Rust shared registry parity cases.\n", sizeof(cases) / sizeof(cases[0]));
+    printf("\n  Verified %zu Rust shared registry regression cases.\n", sizeof(cases) / sizeof(cases[0]));
     PASS();
 }
 
 void suite_rust_lsp(void) {
-    RUN_TEST(rustlsp_shared_registry_parity);
+    RUN_TEST(rustlsp_shared_registry_regression);
     RUN_TEST(rustlsp_local_refinement_regression);
     RUN_TEST(rustlsp_derive_registry_regression);
     RUN_TEST(rustlsp_local_defs_regression);

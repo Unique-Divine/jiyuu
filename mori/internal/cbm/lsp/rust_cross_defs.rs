@@ -8,7 +8,7 @@ use crate::ffi_output;
 use crate::go_eval::native::{Type, cbm_type_func};
 use crate::go_registry_defs::cbm_label_is_type_like;
 use crate::native_type_registry::{
-    Arena, RegisteredType, TypeRegistry, cbm_arena_alloc, cbm_arena_strdup,
+    Arena, TypeRegistry, cbm_arena_alloc, cbm_arena_strdup,
     cbm_registry_finalize,
 };
 use crate::php_registry_seed::cbm_type_materialize_signature_params;
@@ -16,6 +16,7 @@ use crate::rust_local_defs::{
     ABSTRACT, Routine, TRAIT_IMPL, cbm_rust_local_add_routine,
     cbm_rust_local_add_type, cbm_rust_local_type_count, parse_parameter,
 };
+use crate::rust_local_refine::cbm_rust_refine_type_at;
 use crate::rust_registry_traits::{
     TraitIndex, cbm_rust_build_trait_name_index, cbm_rust_canonical_impl_trait,
     cbm_rust_registered_type_add_embedded, cbm_rust_trait_index_get,
@@ -55,10 +56,6 @@ struct Registry {
 }
 
 unsafe extern "C" {
-    fn cbm_rust_cross_type(
-        registry: *mut TypeRegistry,
-        row: c_int,
-    ) -> *mut RegisteredType;
     fn cbm_rust_cross_alloc_registry(arena: *mut Arena) -> *mut TypeRegistry;
     fn cbm_rust_cross_project_def(
         records: *const c_void,
@@ -219,7 +216,7 @@ impl Registry {
                 if row >= 0 {
                     cbm_rust_registered_type_add_embedded(
                         self.arena,
-                        cbm_rust_cross_type(self.native, row),
+                        cbm_rust_refine_type_at(self.native, row),
                         trait_name,
                     );
                 }
@@ -298,7 +295,7 @@ unsafe extern "C" fn cbm_rust_populate_cross_defs(
                 if row >= 0 {
                     cbm_rust_registered_type_add_embedded(
                         registry.arena,
-                        cbm_rust_cross_type(registry.native, row),
+                        cbm_rust_refine_type_at(registry.native, row),
                         trait_name,
                     );
                 }

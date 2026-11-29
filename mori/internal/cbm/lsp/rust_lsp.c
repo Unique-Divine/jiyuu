@@ -155,9 +155,6 @@ const char ***cbm_rust_registry_embedded(CBMRegisteredType *row) {
 extern void cbm_rust_build_trait_name_index(CBMArena *arena, const RustTraitIndexView *view);
 extern const char *cbm_rust_canonical_impl_trait(CBMArena *arena, const RustTraitIndexView *view,
                                                  const char *raw, const char *module);
-extern void cbm_rust_registered_type_add_embedded(CBMArena *arena, CBMRegisteredType *row,
-                                                   const char *name);
-
 static RustTraitIndexView rust_trait_index_view(RustTraitNameIndex *index,
                                                const CBMTypeRegistry *registry) {
     return (RustTraitIndexView){
@@ -180,11 +177,6 @@ static const char *rust_canonical_impl_trait(CBMArena *arena, const CBMTypeRegis
     }
     RustTraitIndexView view = rust_trait_index_view(index, registry);
     return cbm_rust_canonical_impl_trait(arena, &view, raw, module);
-}
-
-static void rust_registered_type_add_embedded(CBMArena *arena, CBMRegisteredType *row,
-                                               const char *name) {
-    cbm_rust_registered_type_add_embedded(arena, row, name);
 }
 
 const char *cbm_rust_trait_name_for_test(CBMArena *arena, const CBMTypeRegistry *registry,
@@ -266,23 +258,6 @@ const CBMType *rust_parse_type_node(RustLSPContext *ctx, TSNode node) {
     }
     return cbm_rust_parse_type_node(ctx, ctx->arena, ctx->source, ctx->self_type_qn, &node,
                                     rust_type_node_path);
-}
-
-/* Public-ish helper used by the cross-file path. */
-static const CBMType *rust_parse_return_type_text(CBMArena *arena, const char *text,
-                                                  const char *module_qn) {
-    return cbm_rust_parse_type_text(arena, text, module_qn, NULL);
-}
-
-typedef struct {
-    const char *module_qn;
-} RustSignatureParamParserContext;
-
-static const CBMType *rust_signature_param_type_adapter(CBMArena *arena, const char *text,
-                                                        void *parser_ctx) {
-    const RustSignatureParamParserContext *ctx =
-        (const RustSignatureParamParserContext *)parser_ctx;
-    return rust_parse_return_type_text(arena, text, ctx ? ctx->module_qn : NULL);
 }
 
 /* ════════════════════════════════════════════════════════════════════
@@ -1273,10 +1248,6 @@ extern void cbm_rust_populate_cross_defs(const RustCrossRegistryView *view,
 extern CBMTypeRegistry *cbm_rust_build_shared_registry(CBMArena *arena,
                                                        const CBMLSPDef *definitions, int count);
 
-CBMRegisteredType *cbm_rust_cross_type(CBMTypeRegistry *registry, int row) {
-    return &registry->types[row];
-}
-
 CBMTypeRegistry *cbm_rust_cross_alloc_registry(CBMArena *arena) {
     return cbm_arena_alloc(arena, sizeof(CBMTypeRegistry));
 }
@@ -1321,169 +1292,6 @@ void cbm_rust_cross_populate(CBMTypeRegistry *registry, CBMArena *arena,
     cbm_rust_populate_cross_defs(&view, defs, count);
 }
 
-static void rust_populate_cross_registry_c(CBMTypeRegistry *reg, CBMArena *arena,
-                                         CBMRustLSPDef *defs, int def_count,
-                                         const char *module_qn) {
-    cbm_registry_init(reg, arena);
-    cbm_rust_stdlib_register(reg, arena);
-
-    /* qn → (type index + 1), FIRST occurrence wins (mirrors the linear scans
-     * this map replaces). Both in-loop registry probes below — the receiver
-     * auto-registration check and the trait-linkage lookup — used to scan the
-     * UNFINALIZED registry linearly (no buckets exist before finalize): the
-     * checklist's lookup-in-registration-loop pattern. Invisible on small
-     * per-file builds; on the shared all_defs build (~1.4M entries) those
-     * scans were a constant ~63 s of the kernel run — and the sibling
-     * null-filter files waited on the build once-guard for exactly that long,
-     * which is why no resolution-side fix ever moved their wall time. Index,
-     * not pointer, because reg->types reallocs as it grows. */
-    CBMIdxMemo type_idx = {0};
-    for (int ti = 0; ti < reg->type_count; ti++) {
-        const char *qn = reg->types[ti].qualified_name;
-        if (qn) {
-            cbm_idxmemo_put_if_absent(&type_idx, arena, qn, ti);
-        }
-    }
-
-    /* Register all type declarations before resolving raw impl-trait names.
-     * This makes provenance independent of source/file ordering. */
-    for (int i = 0; i < def_count; i++) {
-        CBMRustLSPDef *d = &defs[i];
-        if (!d->qualified_name || !d->short_name || !d->label)
-            continue;
-        if (!cbm_label_is_type_like(d->label)) {
-            continue;
-        }
-        CBMRegisteredType rt;
-        memset(&rt, 0, sizeof(rt));
-        rt.qualified_name = cbm_arena_strdup(arena, d->qualified_name);
-        rt.short_name = cbm_arena_strdup(arena, d->short_name);
-        rt.is_interface =
-            d->is_interface || strcmp(d->label, "Trait") == 0 || strcmp(d->label, "Interface") == 0;
-        cbm_registry_add_type(reg, rt);
-        cbm_idxmemo_put_if_absent(&type_idx, arena, rt.qualified_name, reg->type_count - 1);
-    }
-
-    RustTraitNameIndex trait_names;
-    rust_trait_name_index_build(&trait_names, arena, reg);
-
-    /* Materialize independent impl relations first, including empty impls. */
-    for (int i = 0; i < def_count; i++) {
-        CBMRustLSPDef *d = &defs[i];
-        if (!d->is_rust_impl_relation || !d->receiver_type || !d->trait_qn) {
-            continue;
-        }
-        const char *def_mod = d->def_module_qn ? d->def_module_qn : module_qn;
-        const char *trait_qn =
-            rust_canonical_impl_trait(arena, reg, &trait_names, d->trait_qn, def_mod);
-        if (!trait_qn) {
-            continue;
-        }
-        int32_t type_index = cbm_idxmemo_get(&type_idx, d->receiver_type);
-        if (type_index < 0) {
-            CBMRegisteredType auto_t;
-            memset(&auto_t, 0, sizeof(auto_t));
-            auto_t.qualified_name = cbm_arena_strdup(arena, d->receiver_type);
-            const char *dot = strrchr(d->receiver_type, '.');
-            auto_t.short_name = dot ? cbm_arena_strdup(arena, dot + 1) : auto_t.qualified_name;
-            cbm_registry_add_type(reg, auto_t);
-            type_index = reg->type_count - 1;
-            cbm_idxmemo_put_if_absent(&type_idx, arena, auto_t.qualified_name, type_index);
-        }
-        rust_registered_type_add_embedded(arena, &reg->types[type_index], trait_qn);
-    }
-
-    for (int i = 0; i < def_count; i++) {
-        CBMRustLSPDef *d = &defs[i];
-        if (!d->qualified_name || !d->short_name || !d->label || d->is_rust_impl_relation)
-            continue;
-        const char *def_mod = d->def_module_qn ? d->def_module_qn : module_qn;
-
-        if (strcmp(d->label, "Function") == 0 || strcmp(d->label, "Method") == 0) {
-            CBMRegisteredFunc rf;
-            memset(&rf, 0, sizeof(rf));
-            rf.qualified_name = cbm_arena_strdup(arena, d->qualified_name);
-            rf.short_name = cbm_arena_strdup(arena, d->short_name);
-            rf.min_params = -1;
-            if (d->is_abstract) {
-                rf.flags |= CBM_FUNC_FLAG_RUST_ABSTRACT;
-            }
-            if (d->trait_qn && d->trait_qn[0]) {
-                rf.flags |= CBM_FUNC_FLAG_RUST_TRAIT_IMPL;
-                rf.impl_trait_qn =
-                    rust_canonical_impl_trait(arena, reg, &trait_names, d->trait_qn, def_mod);
-            }
-
-            /* Build sig from return_types text. */
-            const CBMType **ret_types = NULL;
-            if (d->return_types && d->return_types[0]) {
-                int count = 1;
-                for (const char *p = d->return_types; *p; p++) {
-                    if (*p == '|')
-                        count++;
-                }
-                ret_types =
-                    (const CBMType **)cbm_arena_alloc(arena, (count + 1) * sizeof(const CBMType *));
-                int idx = 0;
-                char *buf = cbm_arena_strdup(arena, d->return_types);
-                char *start = buf;
-                for (char *p = buf;; p++) {
-                    if (*p == '|' || *p == '\0') {
-                        char save = *p;
-                        *p = '\0';
-                        if (start[0]) {
-                            ret_types[idx++] = rust_parse_return_type_text(arena, start, def_mod);
-                        }
-                        if (save == '\0')
-                            break;
-                        start = p + 1;
-                    }
-                }
-                ret_types[idx] = NULL;
-            }
-            RustSignatureParamParserContext parser_ctx = {.module_qn = def_mod};
-            const CBMType **param_types = cbm_type_materialize_signature_params(
-                arena, d->signature_param_types, d->signature_param_count,
-                rust_signature_param_type_adapter, &parser_ctx);
-            rf.signature = cbm_type_func(arena, NULL, param_types, ret_types);
-
-            if (strcmp(d->label, "Method") == 0 && d->receiver_type && d->receiver_type[0]) {
-                rf.receiver_type = cbm_arena_strdup(arena, d->receiver_type);
-                if (cbm_idxmemo_get(&type_idx, rf.receiver_type) < 0) {
-                    CBMRegisteredType auto_t;
-                    memset(&auto_t, 0, sizeof(auto_t));
-                    auto_t.qualified_name = rf.receiver_type;
-                    const char *dot = strrchr(d->receiver_type, '.');
-                    auto_t.short_name = dot ? cbm_arena_strdup(arena, dot + 1) : rf.receiver_type;
-                    cbm_registry_add_type(reg, auto_t);
-                    cbm_idxmemo_put_if_absent(&type_idx, arena, auto_t.qualified_name,
-                                              reg->type_count - 1);
-                }
-            }
-
-            cbm_registry_add_func(reg, rf);
-
-            /* Method provenance also carries the type-level relation for
-             * backwards-compatible direct CBMRustLSPDef callers. Production
-             * extraction additionally emits an independent relation record. */
-            if (rf.receiver_type && rf.impl_trait_qn) {
-                CBMRegisteredType *rt = NULL;
-                int32_t tix = cbm_idxmemo_get(&type_idx, rf.receiver_type);
-                if (tix >= 0) {
-                    rt = &reg->types[tix];
-                }
-                if (rt) {
-                    rust_registered_type_add_embedded(arena, rt, rf.impl_trait_qn);
-                }
-            }
-        }
-    }
-
-    /* Finalise the cross-file registry now that all defs are added.
-     * (type_idx is arena-owned — freed with the registry's arena.) */
-    cbm_registry_finalize(reg);
-}
-
 /* Resolve one Rust file against an ALREADY-built (per-file or shared) registry. */
 static void rust_resolve_against_registry(CBMArena *arena, const char *source, int source_len,
                                           const char *module_qn, const CBMTypeRegistry *reg,
@@ -1515,45 +1323,6 @@ static void rust_resolve_against_registry(CBMArena *arena, const char *source, i
  * target of a Rust call (the Go builder filters the same way). */
 CBMTypeRegistry *cbm_rust_build_cross_registry(CBMArena *arena, CBMLSPDef *defs, int count) {
     return cbm_rust_build_shared_registry(arena, defs, count);
-}
-
-CBMTypeRegistry *cbm_rust_build_cross_registry_c(CBMArena *arena, CBMLSPDef *defs, int def_count) {
-    if (!arena)
-        return NULL;
-    CBMTypeRegistry *reg = (CBMTypeRegistry *)cbm_arena_alloc(arena, sizeof(*reg));
-    if (!reg)
-        return NULL;
-    CBMRustLSPDef *rdefs = NULL;
-    int n = 0;
-    if (def_count > 0) {
-        rdefs = (CBMRustLSPDef *)cbm_arena_alloc(arena, (size_t)def_count * sizeof(CBMRustLSPDef));
-        if (!rdefs)
-            return NULL;
-        for (int i = 0; i < def_count; i++) {
-            if (defs[i].lang != CBM_LANG_RUST) {
-                continue;
-            }
-            rdefs[n].qualified_name = defs[i].qualified_name;
-            rdefs[n].short_name = defs[i].short_name;
-            rdefs[n].label = defs[i].label;
-            rdefs[n].receiver_type = defs[i].receiver_type;
-            rdefs[n].def_module_qn = defs[i].def_module_qn;
-            rdefs[n].return_types = defs[i].return_types;
-            rdefs[n].embedded_types = defs[i].embedded_types;
-            rdefs[n].field_defs = defs[i].field_defs;
-            rdefs[n].method_names_str = defs[i].method_names_str;
-            rdefs[n].signature_param_types = defs[i].signature_param_types;
-            rdefs[n].signature_param_count = defs[i].signature_param_count;
-            rdefs[n].trait_qn = defs[i].trait_qn;
-            rdefs[n].is_interface = defs[i].is_interface;
-            rdefs[n].is_rust_impl_relation = defs[i].is_rust_impl_relation;
-            rdefs[n].is_abstract = defs[i].is_abstract;
-            n++;
-        }
-    }
-    rust_populate_cross_registry_c(reg, arena, n > 0 ? rdefs : NULL, n, /*module_qn=*/NULL);
-    reg->read_only = true; /* seal: shared Tier-2 registry is read-only during resolve */
-    return reg;
 }
 
 /* Cross-file Rust resolve using a pre-built shared registry (Tier-2). Skips the

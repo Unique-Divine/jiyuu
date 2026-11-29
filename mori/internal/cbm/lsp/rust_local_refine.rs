@@ -63,7 +63,7 @@ unsafe extern "C" {
         registry: *mut TypeRegistry,
         index: c_int,
     ) -> *mut RegisteredFunc;
-    fn cbm_rust_refine_type_at(
+    pub(super) fn cbm_rust_refine_type_at(
         registry: *mut TypeRegistry,
         index: c_int,
     ) -> *mut RegisteredType;
