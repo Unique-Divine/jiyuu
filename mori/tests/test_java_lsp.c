@@ -5046,7 +5046,7 @@ TEST(jlsp_shared_registry_regression) {
     PASS();
 }
 
-TEST(jlsp_file_overlay_parity) {
+TEST(jlsp_file_overlay_regression) {
     enum { NORMAL, NO_ARENA, NO_FILE, NO_SOURCE, NO_BASE, NO_OUTPUT };
     const char *local = "class Main { void helper() {} void run() { helper(); } }";
     const char *peer = "package fixture; class Main { void run(Peer p) { p.hit(); } }";
@@ -5056,9 +5056,11 @@ TEST(jlsp_file_overlay_parity) {
     const struct {
         const char *source;
         int guard;
-        bool parse_in_rust;
+        bool parse_fresh;
         bool aliases;
         int import_count;
+        const char *strategy;
+        float confidence;
         const char *callees[4];
         const char *sites[4];
     } cases[] = {
@@ -5067,7 +5069,7 @@ TEST(jlsp_file_overlay_parity) {
         { .source = local, .guard = NO_SOURCE },
         { .source = local, .guard = NO_BASE },
         { .source = local, .guard = NO_OUTPUT },
-        { .source = "", .parse_in_rust = true },
+        { .source = "", .parse_fresh = true },
         { .source = local, .callees = {"fixture.Main.helper"}, .sites = {"helper()"} },
         {
             .source = "package fixture; class Main { void helper() {}"
@@ -5076,12 +5078,13 @@ TEST(jlsp_file_overlay_parity) {
             .sites = {"p.hit()", "helper()", "p.hit()"},
         },
         {
-            .source = alias, .parse_in_rust = true, .aliases = true, .import_count = 4,
+            .source = alias, .parse_fresh = true, .aliases = true, .import_count = 4,
             .callees = {"fixture.Peer.hit"}, .sites = {"p.hit()"},
         },
         {
             .source = "import static fixture.Peer.hit; class Main { void run() { hit(); } }",
-            .parse_in_rust = true, .callees = {"fixture.Peer.hit"}, .sites = {"hit()"},
+            .parse_fresh = true, .strategy = "lsp_static_import", .confidence = 0.92f,
+            .callees = {"fixture.Peer.hit"}, .sites = {"hit()"},
         },
         {
             .source = peer, .import_count = -1, .callees = {"fixture.Peer.hit"},
@@ -5135,34 +5138,31 @@ TEST(jlsp_file_overlay_parity) {
         CBMTypeRegistry *base = cases[i].guard == NO_BASE ? NULL : shared;
         const char **names = cases[i].aliases ? aliases : NULL;
         const char **qns = cases[i].aliases ? targets : NULL;
-        CBMArena c_arena, rust_arena;
-        cbm_arena_init(&c_arena);
-        cbm_arena_init(&rust_arena);
-        CBMResolvedCallArray expected = {0}, calls = {0};
-        cbm_resolvedcall_push(&expected, &c_arena, seed);
-        cbm_resolvedcall_push(&calls, &rust_arena, seed);
-        cbm_run_java_lsp_cross_with_registry_c(
-            cases[i].guard == NO_ARENA ? NULL : &c_arena, result, input, (int)len, "fixture",
-            base, names, qns, cases[i].import_count, tree,
-            cases[i].guard == NO_OUTPUT ? NULL : &expected);
+        CBMArena arena;
+        cbm_arena_init(&arena);
+        CBMResolvedCallArray calls = {0};
+        cbm_resolvedcall_push(&calls, &arena, seed);
         cbm_run_java_lsp_cross_with_registry(
-            cases[i].guard == NO_ARENA ? NULL : &rust_arena, result, input, (int)len, "fixture",
-            base, names, qns, cases[i].import_count, cases[i].parse_in_rust ? NULL : tree,
+            cases[i].guard == NO_ARENA ? NULL : &arena, result, input, (int)len, "fixture",
+            base, names, qns, cases[i].import_count, cases[i].parse_fresh ? NULL : tree,
             cases[i].guard == NO_OUTPUT ? NULL : &calls);
 
         int wanted = 0;
         while (cases[i].callees[wanted])
             wanted++;
-        bool matches = calls.count == wanted + 1 && expected.count == calls.count &&
+        bool matches = calls.count == wanted + 1 &&
                        jlsp_equal_file_call(&seed, &calls.items[0]);
-        for (int j = 0; matches && j < calls.count; j++)
-            matches = jlsp_equal_file_call(&expected.items[j], &calls.items[j]);
+        const char *strategy = cases[i].strategy ? cases[i].strategy : "lsp_type_dispatch";
+        float confidence = cases[i].strategy ? cases[i].confidence : 0.95f;
         for (int j = 0; matches && j < wanted; j++) {
             const CBMResolvedCall *call = &calls.items[j + 1];
             const char *site = cases[i].sites[j];
             matches = jlsp_equal_optional_text(call->caller_qn, "fixture.Main.run") &&
                       jlsp_equal_optional_text(call->callee_qn, cases[i].callees[j]) &&
-                      call->confidence >= 0.5f && call->source_origin == CBM_SOURCE_ORIGIN_RAW &&
+                      jlsp_equal_optional_text(call->strategy, strategy) &&
+                      call->confidence == confidence && call->kind == CBM_RESOLVED_INVOCATION &&
+                      !call->reason && !call->callee_sig &&
+                      call->source_origin == CBM_SOURCE_ORIGIN_RAW &&
                       call->site_start_byte <= call->site_end_byte && call->site_end_byte <= len &&
                       call->site_end_byte - call->site_start_byte == strlen(site) &&
                       memcmp(source + call->site_start_byte, site, strlen(site)) == 0 &&
@@ -5172,25 +5172,24 @@ TEST(jlsp_file_overlay_parity) {
             shared->func_count != func_count ||
             cbm_registry_lookup_type(shared, "fixture.Peer") != peer_type ||
             cbm_registry_lookup_type(shared, "fixture.Main") != NULL) {
-            printf("\n  Java file overlay case %zu got %d C rows and %d Rust rows, expected %d\n",
-                   i, expected.count, calls.count, wanted + 1);
+            printf("\n  Java file overlay case %zu got %d rows, expected %d\n",
+                   i, calls.count, wanted + 1);
             for (int j = 1; j < calls.count; j++) {
                 const CBMResolvedCall *call = &calls.items[j];
-                printf("    Rust row %d: %s [%s %.2f]\n", j,
+                printf("    Row %d: %s [%s %.2f]\n", j,
                        call->callee_qn ? call->callee_qn : "(null)",
                        call->strategy ? call->strategy : "(null)", call->confidence);
             }
             failed++;
         }
-        cbm_arena_destroy(&rust_arena);
-        cbm_arena_destroy(&c_arena);
+        cbm_arena_destroy(&arena);
         ASSERT_FALSE(ts_node_has_error(ts_tree_root_node(tree)));
         ts_tree_delete(tree);
     }
     cbm_arena_destroy(&shared_arena);
     ts_parser_delete(parser);
     ASSERT_EQ(0, failed);
-    printf("\n  Compared %zu Java file overlay cases in C and Rust.\n", count);
+    printf("\n  Verified %zu Java file overlay cases.\n", count);
     PASS();
 }
 
@@ -5216,7 +5215,7 @@ void suite_java_lsp(void) {
     RUN_TEST(jlsp_single_file_regression);
     RUN_TEST(jlsp_cross_defs_regression);
     RUN_TEST(jlsp_shared_registry_regression);
-    RUN_TEST(jlsp_file_overlay_parity);
+    RUN_TEST(jlsp_file_overlay_regression);
     /* Strings / java.lang */
     RUN_TEST(jlsp_string_length);
     RUN_TEST(jlsp_string_concat_method);

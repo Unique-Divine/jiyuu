@@ -1206,68 +1206,6 @@ void cbm_run_java_lsp_cross_with_registry(CBMArena *arena, CBMFileResult *result
     cbm_java_run_file_overlay(&ctx, &view);
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-void cbm_run_java_lsp_cross_with_registry_c(CBMArena *arena, CBMFileResult *result,
-                                           const char *source, int source_len, const char *module_qn,
-                                           CBMTypeRegistry *reg, const char **import_names,
-                                           const char **import_qns, int import_count,
-                                           TSTree *cached_tree, CBMResolvedCallArray *out) {
-    if (!arena || !result || !source || !reg || !out) {
-        return;
-    }
-
-    CBMTypeRegistry overlay;
-    cbm_registry_init(&overlay, arena);
-    overlay.fallback = reg;
-
-    JavaLSPContext ctx;
-    java_lsp_init(&ctx, arena, source, source_len, &overlay, NULL, module_qn, out);
-
-    /* Index the overlay only — the base is already finalized. Scratch arena so
-     * per-file bucket allocations do not accumulate in the pipeline-lifetime
-     * arena across a large repo. Registration already finds its own types there. */
-    CBMArena idx_arena;
-    cbm_arena_init(&idx_arena);
-    overlay.tail_arena = &idx_arena;
-    java_lsp_register_file_defs(&ctx, &overlay, result);
-    cbm_pxc_count_perfile_defs((uint64_t)result->defs.count);
-    cbm_registry_finalize_into(&overlay, &idx_arena);
-
-    TSTree *tree = cached_tree;
-    bool owns_tree = false;
-    if (!tree) {
-        TSParser *parser = ts_parser_new();
-        if (!parser) {
-            cbm_arena_destroy(&idx_arena);
-            return;
-        }
-        ts_parser_set_language(parser, tree_sitter_java());
-        tree = cbm_parse_source(parser, source, (uint32_t)source_len, (TSParseOptions){0});
-        ts_parser_delete(parser);
-        owns_tree = true;
-    }
-    if (!tree) {
-        cbm_arena_destroy(&idx_arena);
-        return;
-    }
-    TSNode root = ts_tree_root_node(tree);
-
-    for (int i = 0; i < import_count; i++) {
-        if (!import_names[i] || !import_qns[i]) {
-            continue;
-        }
-        java_lsp_add_import(&ctx, import_names[i], import_qns[i], CBM_JAVA_IMPORT_TYPE);
-    }
-
-    java_lsp_process_file(&ctx, root);
-    cbm_arena_destroy(&idx_arena);
-
-    if (owns_tree) {
-        ts_tree_delete(tree);
-    }
-}
-#endif
-
 /* The per-file fallback when no shared cross registry was built. Its
  * registry has no fallback layer, so the external receiver check never fires
  * here: library calls keep the textual registry fallback, as before. */
