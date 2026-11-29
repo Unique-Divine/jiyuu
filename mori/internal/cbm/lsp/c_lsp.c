@@ -622,7 +622,19 @@ static const char *c_resolve_ns_alias(CLSPContext *ctx, const char *name) {
 }
 
 // --- C/C++ builtin check ---
+extern bool cbm_rust_c_is_builtin_type(const char *name);
+extern bool cbm_rust_c_is_builtin_func(const char *name);
+
 static bool is_c_builtin_type(const char *name) {
+    return cbm_rust_c_is_builtin_type(name);
+}
+
+static bool is_c_builtin_func(const char *name) {
+    return cbm_rust_c_is_builtin_func(name);
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+static bool is_c_builtin_type_c(const char *name) {
     static const char *builtins[] = {
         "int",     "char",     "short",    "long",      "float",    "double",    "void",
         "bool",    "size_t",   "ssize_t",  "ptrdiff_t", "intptr_t", "uintptr_t", "int8_t",
@@ -635,7 +647,7 @@ static bool is_c_builtin_type(const char *name) {
     return false;
 }
 
-static bool is_c_builtin_func(const char *name) {
+static bool is_c_builtin_func_c(const char *name) {
     // C stdlib functions are registered in the registry, not hardcoded here.
     // But we skip certain compiler builtins that should not generate CALLS edges.
     static const char *skip[] = {"__builtin_expect",
@@ -658,6 +670,15 @@ static bool is_c_builtin_func(const char *name) {
     }
     return false;
 }
+
+bool cbm_c_lsp_test_builtin_type(const char *name, bool legacy) {
+    return legacy ? is_c_builtin_type_c(name) : is_c_builtin_type(name);
+}
+
+bool cbm_c_lsp_test_builtin_func(const char *name, bool legacy) {
+    return legacy ? is_c_builtin_func_c(name) : is_c_builtin_func(name);
+}
+#endif
 
 // --- Qualified name construction ---
 
