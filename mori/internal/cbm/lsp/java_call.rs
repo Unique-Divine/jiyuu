@@ -135,8 +135,20 @@ impl CallSink {
     }
 
     pub(crate) fn stamp_since(&self, first: c_int, node: BorrowedNode<'_>) {
-        // SAFETY: The native call array and tree stay live during the walk.
-        unsafe { cbm_java_stamp_calls(self.output, first, node.as_raw()) };
+        let out = self.output;
+        if out.is_null() || first < 0 {
+            return;
+        }
+        let range = node.range();
+        // SAFETY: The native array lends its initialized rows, and the node
+        // and their byte offsets refer to the same source buffer.
+        unsafe {
+            for i in first..(*out).count {
+                let row = (*out).items.add(i as usize);
+                (*row).site.start = range.start as u32;
+                (*row).site.end = range.end as u32;
+            }
+        }
     }
 
     fn callee_is_external(&self, callee: &CStr) -> bool {
@@ -285,52 +297,6 @@ impl CallSink {
         // SAFETY: Both names are live C strings and the result is arena-owned.
         unsafe {
             cbm_arena_sprintf(self.arena.cast(), c"%s.%s".as_ptr(), owner, name)
-        }
-    }
-}
-
-/// # Safety
-///
-/// The native context lends its output and registry, and all strings stay
-/// live for that output. A null callee suppresses emission.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_java_emit_resolved(
-    sink: &CallSink,
-    callee: *const c_char,
-    strategy: *const c_char,
-    confidence: f32,
-    kind: u32,
-) {
-    // SAFETY: The native caller supplies a static strategy string.
-    sink.resolved(
-        callee,
-        unsafe { CStr::from_ptr(strategy) },
-        confidence,
-        kind,
-    );
-}
-
-/// # Safety
-///
-/// A non-null output points to the native call array, and the node is from
-/// the live source tree.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_java_stamp_calls(
-    out: *mut CallArray,
-    first: c_int,
-    site: &RawNode,
-) {
-    if out.is_null() || first < 0 {
-        return;
-    }
-    // SAFETY: The native array lends its initialized rows, and the node
-    // and their byte offsets refer to the same source buffer.
-    unsafe {
-        let range = BorrowedNode::from_root(site).range();
-        for i in first..(*out).count {
-            let row = (*out).items.add(i as usize);
-            (*row).site.start = range.start as u32;
-            (*row).site.end = range.end as u32;
         }
     }
 }

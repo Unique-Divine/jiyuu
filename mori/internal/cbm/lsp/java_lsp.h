@@ -121,9 +121,6 @@ void java_lsp_add_import(JavaLSPContext *ctx, const char *local_name, const char
 /* ── Walking / resolution ─────────────────────────────────────────── */
 
 void java_lsp_process_file(JavaLSPContext *ctx, TSNode root);
-#ifdef CBM_ENABLE_TEST_SEAMS
-void java_lsp_process_file_c_call_walk(JavaLSPContext *ctx, TSNode root);
-#endif
 
 /* Evaluate the type of an arbitrary Java expression node. May return
  * cbm_type_unknown(); never returns NULL. */

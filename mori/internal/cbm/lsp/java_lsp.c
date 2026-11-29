@@ -58,7 +58,6 @@ static void register_local_func_or_type_from_file(JavaLSPContext *ctx, CBMTypeRe
                                                   CBMFileResult *result);
 static const char *strip_generics(CBMArena *a, const char *type_text);
 static char *java_node_text(JavaLSPContext *ctx, TSNode node);
-static bool is_node_kind(TSNode node, const char *kind);
 static const CBMType *box_primitive(CBMArena *a, const char *prim);
 
 /* ── Built-in primitive table ─────────────────────────────────────── */
@@ -147,23 +146,6 @@ static const char *JAVA_LANG_TYPES[] = {"Object",
 static char *java_node_text(JavaLSPContext *ctx, TSNode node) {
     return cbm_node_text(ctx->arena, node, ctx->source);
 }
-
-static bool is_node_kind(TSNode node, const char *kind) {
-    if (ts_node_is_null(node))
-        return false;
-    return strcmp(ts_node_type(node), kind) == 0;
-}
-
-#ifdef CBM_ENABLE_TEST_SEAMS
-static int count_call_args(TSNode call_node) {
-    if (ts_node_is_null(call_node))
-        return 0;
-    TSNode args = ts_node_child_by_field_name(call_node, "arguments", 9);
-    if (ts_node_is_null(args))
-        return 0;
-    return (int)ts_node_named_child_count(args);
-}
-#endif
 
 /* Strip generic parameters from a type text (List<String> → List). */
 static const char *strip_generics(CBMArena *a, const char *type_text) {
@@ -673,12 +655,6 @@ typedef struct {
     const char *receiver;
 } JavaDispatchFunc;
 
-extern void cbm_java_resolve_invocation(JavaLSPContext *ctx, const JavaDispatchView *view,
-                                        const TSNode *node);
-extern void cbm_java_emit_resolved(const JavaCallSink *sink, const char *callee,
-                                   const char *strategy, float confidence, CBMResolvedKind kind);
-extern void cbm_java_stamp_calls(CBMResolvedCallArray *out, int first, const TSNode *node);
-
 JavaDispatchType cbm_java_dispatch_type(const CBMRegisteredType *row);
 JavaDispatchType cbm_java_dispatch_type_at(const CBMTypeRegistry *registry, int i);
 JavaDispatchFunc cbm_java_dispatch_func(const CBMRegisteredFunc *row);
@@ -764,63 +740,14 @@ JavaDispatchView cbm_java_dispatch_view(JavaLSPContext *ctx) {
     };
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-static void java_stamp_resolved_site(JavaLSPContext *ctx, int first, TSNode site) {
-    if (!ts_node_is_null(site))
-        cbm_java_stamp_calls(ctx->resolved_calls, first, &site);
-}
+/* ── Lambda body callback ─────────────────────────────────────────── */
 
-static void java_emit_resolved(JavaLSPContext *ctx, const char *callee, const char *strategy,
-                               float confidence) {
-    const JavaCallSink sink = cbm_java_call_sink(ctx);
-    cbm_java_emit_resolved(&sink, callee, strategy, confidence, CBM_RESOLVED_INVOCATION);
-}
-
-static void resolve_method_call(JavaLSPContext *ctx, TSNode call) {
-    const JavaDispatchView view = cbm_java_dispatch_view(ctx);
-    cbm_java_resolve_invocation(ctx, &view, &call);
-}
-#endif
-
-/* ── Functional-interface SAM table + lambda inference ───────────── */
-
-extern uint32_t cbm_java_bind_lambda_args(JavaLSPContext *ctx, CBMArena *arena,
-                                         CBMScope **scope, const TSNode *node,
-                                         const CBMRegisteredFunc *resolved, const CBMType *receiver);
 void cbm_java_resolve_lambda_body(JavaLSPContext *ctx, const TSNode *node);
 
 void cbm_java_resolve_lambda_body(JavaLSPContext *ctx, const TSNode *node) {
     cbm_ffi_ts_node_written(node);
     java_resolve_calls_in_node(ctx, *node);
 }
-
-#ifdef CBM_ENABLE_TEST_SEAMS
-static uint32_t bind_lambda_args(JavaLSPContext *ctx, TSNode call_node,
-                                 const CBMRegisteredFunc *resolved, const CBMType *recv_type) {
-    return cbm_java_bind_lambda_args(ctx, ctx->arena, &ctx->current_scope, &call_node, resolved,
-                                     recv_type);
-}
-
-/* ── Method references ─────────────────────────────────────────────── */
-
-extern void cbm_java_resolve_method_reference(JavaLSPContext *ctx, const JavaCallSink *sink,
-                                              const TSNode *node);
-extern uint32_t cbm_java_bind_method_ref_args(JavaLSPContext *ctx, const JavaCallSink *sink,
-                                              const TSNode *call, const CBMRegisteredFunc *outer);
-
-static void resolve_method_reference(JavaLSPContext *ctx, TSNode node) {
-    if (ts_node_is_null(node))
-        return;
-    const JavaCallSink sink = cbm_java_call_sink(ctx);
-    cbm_java_resolve_method_reference(ctx, &sink, &node);
-}
-
-static uint32_t bind_method_ref_args(JavaLSPContext *ctx, TSNode call,
-                                     const CBMRegisteredFunc *resolved) {
-    const JavaCallSink sink = cbm_java_call_sink(ctx);
-    return cbm_java_bind_method_ref_args(ctx, &sink, &call, resolved);
-}
-#endif
 
 /* ── Call walker ──────────────────────────────────────────────────── */
 
@@ -833,214 +760,12 @@ void cbm_java_process_walk_statement(JavaLSPContext *ctx, const TSNode *node) {
     java_process_statement(ctx, *node);
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-static _Thread_local JavaLSPContext *java_call_walk_reference_ctx;
-static void java_resolve_calls_in_node_inner(JavaLSPContext *ctx, TSNode node);
-
-void java_lsp_process_file_c_call_walk(JavaLSPContext *ctx, TSNode root) {
-    JavaLSPContext *previous = java_call_walk_reference_ctx;
-    java_call_walk_reference_ctx = ctx;
-    java_lsp_process_file(ctx, root);
-    java_call_walk_reference_ctx = previous;
-}
-#endif
-
 static void java_resolve_calls_in_node(JavaLSPContext *ctx, TSNode node) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (ctx == java_call_walk_reference_ctx) {
-        if (ctx->walk_depth >= JAVA_LSP_MAX_WALK_DEPTH)
-            return;
-        ctx->walk_depth++;
-        java_resolve_calls_in_node_inner(ctx, node);
-        ctx->walk_depth--;
-        return;
-    }
-#endif
     if (!ts_node_is_null(node)) {
         cbm_java_walk_calls(ctx, ctx->arena, &ctx->current_scope, &ctx->walk_depth,
                             JAVA_LSP_MAX_WALK_DEPTH, &node);
     }
 }
-
-#ifdef CBM_ENABLE_TEST_SEAMS
-/* Lookup the method that a method_invocation node resolves to. Returns
- * NULL if the receiver type is unknown. Used by bind_lambda_args /
- * bind_method_ref_args before re-walking arguments — we need the resolved
- * method to know the SAM-typed parameter slot. */
-static const CBMRegisteredFunc *lookup_method_for_call(JavaLSPContext *ctx, TSNode call,
-                                                       const CBMType **out_recv_type) {
-    if (out_recv_type)
-        *out_recv_type = NULL;
-    TSNode obj = ts_node_child_by_field_name(call, "object", 6);
-    TSNode name_node = ts_node_child_by_field_name(call, "name", 4);
-    if (ts_node_is_null(name_node))
-        return NULL;
-    char *mname = java_node_text(ctx, name_node);
-    if (!mname)
-        return NULL;
-    int arity = count_call_args(call);
-
-    if (ts_node_is_null(obj)) {
-        if (ctx->enclosing_class_qn) {
-            return java_lookup_method(ctx, ctx->enclosing_class_qn, mname, arity);
-        }
-        return NULL;
-    }
-    if (strcmp(ts_node_type(obj), "super") == 0) {
-        const char *sq = ctx->enclosing_super_qn ? ctx->enclosing_super_qn : "java.lang.Object";
-        return java_lookup_method(ctx, sq, mname, arity);
-    }
-    if (strcmp(ts_node_type(obj), "this") == 0) {
-        if (ctx->enclosing_class_qn) {
-            return java_lookup_method(ctx, ctx->enclosing_class_qn, mname, arity);
-        }
-        return NULL;
-    }
-    /* Static call via class name. */
-    if (strcmp(ts_node_type(obj), "identifier") == 0) {
-        char *oname = java_node_text(ctx, obj);
-        if (oname && cbm_type_is_unknown(cbm_scope_lookup(ctx->current_scope, oname))) {
-            const char *cls_qn = java_resolve_type_name(ctx, oname);
-            if (cls_qn) {
-                const CBMRegisteredFunc *f = java_lookup_method(ctx, cls_qn, mname, arity);
-                if (f)
-                    return f;
-            }
-        }
-    }
-    /* Instance dispatch. */
-    const CBMType *recv = java_eval_expr_type(ctx, obj);
-    if (out_recv_type)
-        *out_recv_type = recv;
-    const char *recv_qn = NULL;
-    if (recv && recv->kind == CBM_TYPE_NAMED)
-        recv_qn = recv->data.named.qualified_name;
-    else if (recv && recv->kind == CBM_TYPE_TEMPLATE)
-        recv_qn = recv->data.template_type.template_name;
-    if (recv_qn)
-        return java_lookup_method(ctx, recv_qn, mname, arity);
-    return NULL;
-}
-
-static void java_resolve_calls_in_node_inner(JavaLSPContext *ctx, TSNode node) {
-    if (ts_node_is_null(node))
-        return;
-    const char *kind = ts_node_type(node);
-
-    /* Standalone method_reference (e.g. `return StringBuilder::new;` or
-     * `Function<X, Y> f = X::method;`): without an enclosing method call
-     * the SAM-context-driven path doesn't fire, so resolve the reference
-     * directly using its lhs + name. */
-    if (strcmp(kind, "method_reference") == 0) {
-        resolve_method_reference(ctx, node);
-        /* Don't recurse — the LHS is already evaluated by resolve_method_reference. */
-        return;
-    }
-
-    if (strcmp(kind, "method_invocation") == 0) {
-        int first_resolution = ctx->resolved_calls ? ctx->resolved_calls->count : -1;
-        resolve_method_call(ctx, node);
-        /* Raw CALL extraction records the full method_invocation span. Stamp
-         * the semantic record with that identical occurrence so two calls to
-         * the same method name in one caller retain receiver identity at the
-         * pipeline join (for example alpha.handle(); beta.handle();). */
-        java_stamp_resolved_site(ctx, first_resolution, node);
-
-        /* Lambda / method-reference args: re-walk with the SAM-bound scope.
-         * This is the central piece that turns chained streams + forEach
-         * + map / filter into resolved edges inside the lambda body. */
-        const CBMType *recv_type = NULL;
-        const CBMRegisteredFunc *outer = lookup_method_for_call(ctx, node, &recv_type);
-        if (outer) {
-            uint32_t lambda_handled = bind_lambda_args(ctx, node, outer, recv_type);
-            uint32_t mref_handled = bind_method_ref_args(ctx, node, outer);
-            uint32_t handled = lambda_handled | mref_handled;
-            if (handled) {
-                /* Walk only non-handled children of the method_invocation;
-                 * the handled lambda/method-ref args were walked above with
-                 * the SAM-bound scope. */
-                TSNode args_node = ts_node_child_by_field_name(node, "arguments", 9);
-                /* Walk receiver expression. */
-                TSNode obj = ts_node_child_by_field_name(node, "object", 6);
-                if (!ts_node_is_null(obj))
-                    java_resolve_calls_in_node(ctx, obj);
-                if (!ts_node_is_null(args_node)) {
-                    uint32_t n = ts_node_named_child_count(args_node);
-                    for (uint32_t i = 0; i < n; i++) {
-                        if (handled & ((uint32_t)1u << i))
-                            continue;
-                        TSNode c = ts_node_named_child(args_node, i);
-                        java_resolve_calls_in_node(ctx, c);
-                    }
-                }
-                return;
-            }
-        }
-    } else if (strcmp(kind, "object_creation_expression") == 0) {
-        /* Resolve constructor as a method. */
-        int first_resolution = ctx->resolved_calls ? ctx->resolved_calls->count : -1;
-        TSNode type_node = ts_node_child_by_field_name(node, "type", 4);
-        if (!ts_node_is_null(type_node)) {
-            const CBMType *t = java_parse_type_node(ctx, type_node);
-            const char *qn = NULL;
-            if (t && t->kind == CBM_TYPE_NAMED)
-                qn = t->data.named.qualified_name;
-            else if (t && t->kind == CBM_TYPE_TEMPLATE)
-                qn = t->data.template_type.template_name;
-            if (qn) {
-                int arity = count_call_args(node);
-                /* Constructor short name is the class's short name. */
-                const char *short_name = strrchr(qn, '.');
-                short_name = short_name ? short_name + 1 : qn;
-                const CBMRegisteredFunc *cf =
-                    cbm_registry_lookup_method_by_args(ctx->registry, qn, short_name, arity);
-                if (!cf)
-                    cf = cbm_registry_lookup_method(ctx->registry, qn, short_name);
-                if (cf) {
-                    java_emit_resolved(ctx, cf->qualified_name, "lsp_constructor", 0.95f);
-                } else {
-                    /* No explicit constructor in the registry, so there is no
-                     * `Class.Class` ctor node to point at. Resolve the `new Foo()`
-                     * call to the Foo CLASS node (`qn`) instead: its short name
-                     * equals the textual callee_name ("Foo"), so the pipeline
-                     * join matches, and the class node always exists, so a CALLS
-                     * edge forms carrying the strategy. */
-                    java_emit_resolved(ctx, qn, "lsp_constructor_synth", 0.85f);
-                }
-            }
-        }
-        java_stamp_resolved_site(ctx, first_resolution, node);
-    }
-
-    /* catch_clause: push a fresh scope so the bound exception variable is
-     * not visible past the catch body. */
-    if (strcmp(kind, "catch_clause") == 0) {
-        CBMScope *saved = ctx->current_scope;
-        ctx->current_scope = cbm_scope_push(ctx->arena, saved);
-        java_process_statement(ctx, node);
-        uint32_t n = ts_node_named_child_count(node);
-        for (uint32_t i = 0; i < n; i++) {
-            TSNode c = ts_node_named_child(node, i);
-            java_resolve_calls_in_node(ctx, c);
-        }
-        ctx->current_scope = saved;
-        return;
-    }
-
-    /* Mutate scope on local var decl / enhanced for / etc. */
-    java_process_statement(ctx, node);
-
-    /* Don't double-walk blocks (process_block handles its own scope). */
-    if (strcmp(kind, "block") == 0)
-        return;
-
-    uint32_t n = ts_node_named_child_count(node);
-    for (uint32_t i = 0; i < n; i++) {
-        TSNode c = ts_node_named_child(node, i);
-        java_resolve_calls_in_node(ctx, c);
-    }
-}
-#endif
 
 /* ── File-defs registration ───────────────────────────────────────── */
 
