@@ -6080,6 +6080,88 @@ TEST(tslsp_expression_parity_object_field_limit) {
     return check_expression_types(source, ".Box.ping", sites, 1);
 }
 
+static int check_call_dispatch(const char *source, const char **import_names,
+                               const char **import_qns, int import_count,
+                               const char *strategy, const char *target, int expected) {
+    CBMLSPDef defs[] = {
+        {.qualified_name = "test.main.Box", .short_name = "Box", .label = "Class",
+         .lang = CBM_LANG_TYPESCRIPT, .def_module_qn = "test.main", .method_names_str = "ping"},
+        {.qualified_name = "test.main.Box.ping", .short_name = "ping", .label = "Method",
+         .lang = CBM_LANG_TYPESCRIPT, .def_module_qn = "test.main", .receiver_type = "test.main.Box"},
+        {.qualified_name = "test.lib.work", .short_name = "work", .label = "Function",
+         .lang = CBM_LANG_TYPESCRIPT, .def_module_qn = "test.lib"},
+        {.qualified_name = "test.main.go", .short_name = "go", .label = "Function",
+         .lang = CBM_LANG_TYPESCRIPT, .def_module_qn = "test.main"},
+        {.qualified_name = "test.main.accept", .short_name = "accept", .label = "Function",
+         .lang = CBM_LANG_TYPESCRIPT, .def_module_qn = "test.main"},
+    };
+    enum { DEF_COUNT = sizeof(defs) / sizeof(defs[0]) };
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMResolvedCallArray rust = {0}, legacy = {0};
+    int len = (int)strlen(source);
+    cbm_ts_lsp_test_set_resolve_call_legacy(true);
+    cbm_run_ts_lsp_cross(&arena, source, len, "test.main", false, false, false, defs, DEF_COUNT,
+                         import_names, import_qns, import_count, NULL, &legacy);
+    cbm_ts_lsp_test_set_resolve_call_legacy(false);
+    cbm_run_ts_lsp_cross(&arena, source, len, "test.main", false, false, false, defs, DEF_COUNT,
+                         import_names, import_qns, import_count, NULL, &rust);
+    ASSERT_EQ(rust.count, legacy.count);
+    int matches = 0;
+    for (int i = 0; i < rust.count; i++) {
+        const CBMResolvedCall *a = &rust.items[i];
+        const CBMResolvedCall *b = &legacy.items[i];
+        ASSERT_STR_EQ(a->caller_qn, b->caller_qn);
+        ASSERT_STR_EQ(a->callee_qn, b->callee_qn);
+        ASSERT_STR_EQ(a->strategy, b->strategy);
+        ASSERT_FLOAT_EQ(a->confidence, b->confidence, 0.0);
+        ASSERT_STR_EQ(a->reason, b->reason);
+        ASSERT_EQ(a->kind, b->kind);
+        ASSERT_EQ(a->site_start_byte, b->site_start_byte);
+        ASSERT_EQ(a->site_end_byte, b->site_end_byte);
+        ASSERT_EQ(a->source_origin, b->source_origin);
+        ASSERT_STR_EQ(a->callee_sig, b->callee_sig);
+        if (strcmp(a->strategy, strategy) == 0 && strcmp(a->callee_qn, target) == 0)
+            matches++;
+    }
+    cbm_arena_destroy(&arena);
+    ASSERT_EQ(matches, expected);
+    PASS();
+}
+
+TEST(tslsp_call_dispatch_empty) {
+    return check_call_dispatch("", NULL, NULL, 0, "lsp_ts_local", "test.main.go", 0);
+}
+
+TEST(tslsp_call_dispatch_namespace_and_method) {
+    const char *names[] = {"ns"};
+    const char *qns[] = {"test.lib"};
+    return check_call_dispatch("import * as ns from './lib';\n"
+                               "class Box { ping(): void {} }\n"
+                               "function go(box: Box) { ns.work(); ns.absent(); box.ping(); box.absent(); }",
+                               names, qns, 1, "lsp_ts_namespace", "test.lib.work", 1);
+}
+
+TEST(tslsp_call_dispatch_alias_and_reference) {
+    const char *source = "import { work as run } from './lib';\n"
+                         "function accept(cb: () => void) {}\n"
+                         "function go() { accept(run); run(); }";
+    const char *names[] = {"run"};
+    const char *qns[] = {"test.lib"};
+    ASSERT_EQ(check_call_dispatch(source, names, qns, 1, "lsp_import_alias", "test.lib.work", 1), 0);
+    return check_call_dispatch(source, names, qns, 1, "lsp_callable_value_reference",
+                               "test.lib.work", 1);
+}
+
+TEST(tslsp_call_dispatch_shadow) {
+    const char *names[] = {"run"};
+    const char *qns[] = {"test.lib"};
+    return check_call_dispatch("import { work as run } from './lib';\n"
+                               "function accept(cb: () => void) {}\n"
+                               "function go(run: unknown) { accept(run); run(); }",
+                               names, qns, 1, "lsp_callable_value_reference", "test.lib.work", 0);
+}
+
 /* ── Suite registration ────────────────────────────────────────────────────── */
 
 SUITE(ts_lsp) {
@@ -6606,6 +6688,10 @@ SUITE(ts_lsp) {
 
     RUN_TEST(tslsp_type_text_closed_arena_returns_unknown);
     RUN_TEST(tslsp_type_text_budget_warning);
+    RUN_TEST(tslsp_call_dispatch_empty);
+    RUN_TEST(tslsp_call_dispatch_namespace_and_method);
+    RUN_TEST(tslsp_call_dispatch_alias_and_reference);
+    RUN_TEST(tslsp_call_dispatch_shadow);
     RUN_TEST(tslsp_expression_parity_empty_and_primitive);
     RUN_TEST(tslsp_expression_parity_generic_and_await);
     RUN_TEST(tslsp_expression_parity_object_order);
