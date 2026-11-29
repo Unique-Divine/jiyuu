@@ -550,89 +550,32 @@ TEST(tslsp_iface_field_chain) {
 
 /* ── Category 12: stdlib (subset) ─────────────────────────────────────────── */
 
-static int compare_stdlib_names(const char *const *left, const char *const *right) {
-    ASSERT_EQ(left == NULL, right == NULL);
-    if (left) {
-        for (int i = 0; left[i] || right[i]; i++)
-            ASSERT_STR_EQ(left[i], right[i]);
-    }
-    PASS();
-}
-
-static int compare_stdlib_signatures(const CBMType *left, const CBMType *right) {
-    if (!left || !right) {
-        ASSERT(left == right);
-        PASS();
-    }
-    ASSERT_EQ(left->kind, right->kind);
-    if (left->kind != CBM_TYPE_FUNC) {
-        ASSERT_TRUE(cbm_type_equal(left, right));
-        PASS();
-    }
-    ASSERT_EQ(compare_stdlib_names(left->data.func.param_names, right->data.func.param_names), 0);
-    const CBMType *const *left_lists[] = {left->data.func.param_types, left->data.func.return_types};
-    const CBMType *const *right_lists[] = {right->data.func.param_types, right->data.func.return_types};
-    for (int i = 0; i < 2; i++) {
-        const CBMType *const *a = left_lists[i];
-        const CBMType *const *b = right_lists[i];
-        ASSERT_EQ(a == NULL, b == NULL);
-        if (a) {
-            for (int j = 0; a[j] || b[j]; j++)
-                ASSERT_EQ(compare_stdlib_signatures(a[j], b[j]), 0);
-        }
-    }
-    PASS();
-}
-
 static int check_stdlib_seed(int batches, bool prefill) {
     CBMArena arena;
     cbm_arena_init(&arena);
-    CBMTypeRegistry legacy, rust;
-    cbm_registry_init(&legacy, &arena);
-    cbm_registry_init(&rust, &arena);
+    CBMTypeRegistry reg;
+    cbm_registry_init(&reg, &arena);
     if (prefill) {
         CBMRegisteredFunc first = {.qualified_name = "Array.map", .short_name = "map",
                                    .receiver_type = "Array", .min_params = -1};
-        cbm_registry_add_func(&legacy, first);
-        cbm_registry_add_func(&rust, first);
+        cbm_registry_add_func(&reg, first);
     }
+    for (int i = 0; i < batches; i++)
+        cbm_ts_stdlib_register(&reg, &arena);
+    ASSERT_EQ(reg.type_count, 28 * batches);
+    ASSERT_EQ(reg.func_count, 231 * batches + (prefill ? 1 : 0));
     for (int i = 0; i < batches; i++) {
-        cbm_ts_lsp_test_stdlib_register(&legacy, &arena, true);
-        cbm_ts_lsp_test_stdlib_register(&rust, &arena, false);
+        ASSERT_STR_EQ(reg.types[i * 28].qualified_name, "Array");
+        ASSERT_STR_EQ(reg.types[i * 28 + 27].qualified_name, "Window");
     }
-    ASSERT_EQ(rust.type_count, legacy.type_count);
-    ASSERT_EQ(rust.func_count, legacy.func_count);
-    ASSERT_EQ(rust.type_count, 28 * batches);
-    ASSERT_EQ(rust.func_count, 231 * batches + (prefill ? 1 : 0));
-    for (int i = 0; i < rust.type_count; i++) {
-        const CBMRegisteredType *a = &rust.types[i];
-        const CBMRegisteredType *b = &legacy.types[i];
-        ASSERT_STR_EQ(a->qualified_name, b->qualified_name);
-        ASSERT_STR_EQ(a->short_name, b->short_name);
-        ASSERT_EQ(compare_stdlib_names(a->type_param_names, b->type_param_names), 0);
-        ASSERT_EQ(compare_stdlib_names(a->method_names, b->method_names), 0);
-        ASSERT_EQ(compare_stdlib_names(a->method_qns, b->method_qns), 0);
-    }
-    for (int i = 0; i < rust.func_count; i++) {
-        const CBMRegisteredFunc *a = &rust.funcs[i];
-        const CBMRegisteredFunc *b = &legacy.funcs[i];
-        ASSERT_STR_EQ(a->qualified_name, b->qualified_name);
-        ASSERT_STR_EQ(a->short_name, b->short_name);
-        ASSERT_STR_EQ(a->receiver_type, b->receiver_type);
-        ASSERT_EQ(a->min_params, b->min_params);
-        if (compare_stdlib_signatures(a->signature, b->signature) != 0) {
-            printf("    standard-library method %s at registry row %d\n", a->qualified_name, i);
-            cbm_arena_destroy(&arena);
-            return 1;
-        }
-    }
-    if (prefill) {
-        const CBMType *first = rust.funcs[0].signature;
-        ASSERT_NOT_NULL(first);
-        ASSERT_EQ(first->kind, CBM_TYPE_FUNC);
-        ASSERT_NOT_NULL(first->data.func.param_names);
-        ASSERT_STR_EQ(first->data.func.param_names[0], "callback");
-    }
+    const CBMRegisteredFunc *map = cbm_registry_first_own_func(&reg, "Array.map");
+    ASSERT_NOT_NULL(map);
+    if (prefill)
+        ASSERT(map == &reg.funcs[0]);
+    ASSERT_NOT_NULL(map->signature);
+    ASSERT_EQ(map->signature->kind, CBM_TYPE_FUNC);
+    ASSERT_NOT_NULL(map->signature->data.func.param_names);
+    ASSERT_STR_EQ(map->signature->data.func.param_names[0], "callback");
     cbm_arena_destroy(&arena);
     PASS();
 }
@@ -650,10 +593,8 @@ TEST(tslsp_stdlib_seed_empty_guard) {
     cbm_arena_init(&arena);
     CBMTypeRegistry reg;
     cbm_registry_init(&reg, &arena);
-    cbm_ts_lsp_test_stdlib_register(NULL, &arena, true);
-    cbm_ts_lsp_test_stdlib_register(NULL, &arena, false);
-    cbm_ts_lsp_test_stdlib_register(&reg, NULL, true);
-    cbm_ts_lsp_test_stdlib_register(&reg, NULL, false);
+    cbm_ts_stdlib_register(NULL, &arena);
+    cbm_ts_stdlib_register(&reg, NULL);
     ASSERT_EQ(reg.type_count, 0);
     ASSERT_EQ(reg.func_count, 0);
     cbm_arena_destroy(&arena);
