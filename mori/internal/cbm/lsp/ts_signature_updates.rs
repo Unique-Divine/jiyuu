@@ -11,7 +11,10 @@ use crate::native_type_registry::{
     cbm_registry_first_own_func, cbm_registry_lookup_func,
 };
 use crate::node_helpers::cbm_node_text;
-use crate::ts_type_text::ffi::{cbm_type_func, mark_written};
+use crate::ts_member_lookup::cbm_type_substitute;
+use crate::ts_type_text::ffi::{
+    cbm_type_func, cbm_type_type_param, mark_written,
+};
 use crate::ts_walk::{Overflow, walk_signature_declarations};
 
 const MAX_PARAMS: usize = 16;
@@ -301,7 +304,7 @@ unsafe extern "C" fn cbm_rust_ts_infer_implicit_returns(
 type ParseNodeType = unsafe extern "C" fn(*mut c_void, RawNode) -> Type;
 
 #[repr(C)]
-struct RebuildOperations {
+struct IndexedOperations {
     parse_type: ParseNodeType,
     qualify_method: unsafe extern "C" fn(
         *mut Arena,
@@ -315,6 +318,9 @@ struct RebuildOperations {
         *const c_char,
     ) -> *mut RegisteredFunc,
     overflow: Overflow,
+    signature: unsafe extern "C" fn(*const RegisteredFunc) -> Type,
+    set_type_parameters:
+        unsafe extern "C" fn(*mut RegisteredFunc, *const *const c_char),
 }
 
 unsafe fn annotation_type(
@@ -336,51 +342,60 @@ unsafe fn annotation_type(
     }
 }
 
-struct SignatureRebuild<'a> {
+struct IndexedSignaturePass<'a> {
     input: &'a Input,
     ops: &'a Operations,
-    rebuild: &'a RebuildOperations,
-    context: *mut c_void,
+    indexed: &'a IndexedOperations,
     index: *const c_void,
 }
 
-impl SignatureRebuild<'_> {
-    unsafe fn rebuild(&self, node: RawNode, method: bool) {
+impl IndexedSignaturePass<'_> {
+    unsafe fn qualified_name(
+        &self,
+        node: RawNode,
+        method: bool,
+    ) -> Option<*const c_char> {
+        // SAFETY: The caller lends the tree, arena, and module name.
+        unsafe {
+            let arena = self.input.arena;
+            let name = cbm_node_text(
+                arena.cast(),
+                node.field(c"name")?,
+                self.input.source,
+            );
+            if name.is_null() {
+                return None;
+            }
+            if !method {
+                return Some((self.ops.qualify)(arena, self.input.module, name));
+            }
+            let mut class = node.parent();
+            while let Some(parent) = class {
+                if parent.is(c"class_declaration") {
+                    break;
+                }
+                class = parent.parent();
+            }
+            let class = class?.field(c"name")?;
+            let owner = cbm_node_text(arena.cast(), class, self.input.source);
+            if owner.is_null() {
+                return None;
+            }
+            Some((self.indexed.qualify_method)(
+                arena,
+                self.input.module,
+                owner,
+                name,
+            ))
+        }
+    }
+
+    unsafe fn rebuild(&self, node: RawNode, method: bool, context: *mut c_void) {
         // SAFETY: The caller lends the tree, arena, and mutable local registry.
         unsafe {
             let arena = self.input.arena;
-            let Some(name) = node.field(c"name") else {
+            let Some(qn) = self.qualified_name(node, method) else {
                 return;
-            };
-            let name = cbm_node_text(arena.cast(), name, self.input.source);
-            if name.is_null() {
-                return;
-            }
-            let qn = if method {
-                let mut class = node.parent();
-                while let Some(parent) = class {
-                    if parent.is(c"class_declaration") {
-                        break;
-                    }
-                    class = parent.parent();
-                }
-                let Some(class) = class.and_then(|parent| parent.field(c"name"))
-                else {
-                    return;
-                };
-                let class =
-                    cbm_node_text(arena.cast(), class, self.input.source);
-                if class.is_null() {
-                    return;
-                }
-                (self.rebuild.qualify_method)(
-                    arena,
-                    self.input.module,
-                    class,
-                    name,
-                )
-            } else {
-                (self.ops.qualify)(arena, self.input.module, name)
             };
 
             let mut names = [null(); 32];
@@ -416,16 +431,16 @@ impl SignatureRebuild<'_> {
                     names[count] = name;
                     types[count] = annotation_type(
                         annotation,
-                        self.context,
-                        self.rebuild.parse_type,
+                        context,
+                        self.indexed.parse_type,
                     );
                     count += 1;
                 }
             }
             let ret = annotation_type(
                 node.field(c"return_type"),
-                self.context,
-                self.rebuild.parse_type,
+                context,
+                self.indexed.parse_type,
             );
             let mut returns = [ret, null()];
             mark_written(&names);
@@ -437,7 +452,7 @@ impl SignatureRebuild<'_> {
                 types.as_ptr(),
                 returns.as_ptr(),
             );
-            let row = (self.rebuild.find_function)(
+            let row = (self.indexed.find_function)(
                 self.input.registry,
                 self.index,
                 qn,
@@ -461,6 +476,70 @@ impl SignatureRebuild<'_> {
             }
         }
     }
+
+    unsafe fn convert_type_parameters(&self, node: RawNode, method: bool) {
+        // SAFETY: The caller lends the current tree and an indexed local registry.
+        unsafe {
+            let Some(params) = node.field(c"type_parameters") else {
+                return;
+            };
+            let arena = self.input.arena;
+            let mut names = [null(); 16];
+            let mut args = [null(); 16];
+            let mut count = 0;
+            for param in params.named_children() {
+                if count == names.len() - 1 {
+                    break;
+                }
+                let Some(name) = param
+                    .field(c"name")
+                    .or_else(|| param.named_children().next())
+                else {
+                    continue;
+                };
+                let name = cbm_node_text(arena.cast(), name, self.input.source);
+                if name.is_null() {
+                    continue;
+                }
+                names[count] = name;
+                args[count] = cbm_type_type_param(arena.cast(), name);
+                count += 1;
+            }
+            if count == 0 {
+                return;
+            }
+            let Some(qn) = self.qualified_name(node, method) else {
+                return;
+            };
+            let row = (self.indexed.find_function)(
+                self.input.registry,
+                self.index,
+                qn,
+            );
+            if row.is_null() {
+                return;
+            }
+            let signature = (self.indexed.signature)(row);
+            if signature.is_null() {
+                return;
+            }
+            mark_written(&names);
+            mark_written(&args);
+            let converted = cbm_type_substitute(
+                arena,
+                signature,
+                names.as_ptr(),
+                args.as_ptr(),
+            );
+            if !converted.is_null() {
+                (self.ops.write_signature)(row, converted);
+            }
+            let stored = copy_to_arena(arena, &names[..=count]);
+            if !stored.is_null() {
+                (self.indexed.set_type_parameters)(row, stored);
+            }
+        }
+    }
 }
 
 /// # Safety
@@ -469,16 +548,15 @@ impl SignatureRebuild<'_> {
 unsafe extern "C" fn cbm_rust_ts_rebuild_signatures(
     input: &Input,
     ops: &Operations,
-    rebuild: &RebuildOperations,
+    indexed: &IndexedOperations,
     root: RawNode,
     context: *mut c_void,
     index: *const c_void,
 ) {
-    let pass = SignatureRebuild {
+    let pass = IndexedSignaturePass {
         input,
         ops,
-        rebuild,
-        context,
+        indexed,
         index,
     };
     // SAFETY: The index, context, and tree remain live until the walk ends.
@@ -486,8 +564,35 @@ unsafe extern "C" fn cbm_rust_ts_rebuild_signatures(
         walk_signature_declarations(
             root,
             c"ts_lsp_rebuild_signatures".as_ptr(),
-            rebuild.overflow,
-            |node, method| pass.rebuild(node, method),
+            indexed.overflow,
+            |node, method| pass.rebuild(node, method, context),
+        );
+    }
+}
+
+/// # Safety
+/// The caller lends the current syntax tree and a live local signature index.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_rust_ts_convert_signature_type_parameters(
+    input: &Input,
+    ops: &Operations,
+    indexed: &IndexedOperations,
+    root: RawNode,
+    index: *const c_void,
+) {
+    let pass = IndexedSignaturePass {
+        input,
+        ops,
+        indexed,
+        index,
+    };
+    // SAFETY: The pass borrows native state and the tree until the walk ends.
+    unsafe {
+        walk_signature_declarations(
+            root,
+            c"ts_lsp_type_params".as_ptr(),
+            indexed.overflow,
+            |node, method| pass.convert_type_parameters(node, method),
         );
     }
 }

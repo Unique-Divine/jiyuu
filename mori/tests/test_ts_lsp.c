@@ -1968,6 +1968,83 @@ TEST(tslsp_rebuild_signature_retains_return) {
                                    "test.main.go", "x", "number", "string");
 }
 
+static int check_signature_type_parameters(const char *source, const char *qn, const char *original,
+                                           const char *converted, const char *const *expected) {
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_typescript()));
+    TSTree *tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)strlen(source));
+    ASSERT_NOT_NULL(tree);
+
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    const char *names[] = {"x", NULL};
+    const CBMType *named = cbm_type_named(&arena, original);
+    const CBMType *types[] = {named, NULL};
+    const CBMType *old = cbm_type_func(&arena, names, types, types);
+    const CBMType *want = converted ? cbm_type_type_param(&arena, converted) : named;
+    for (int i = 0; i < 2; i++) {
+        CBMTypeRegistry reg;
+        cbm_registry_init(&reg, &arena);
+        CBMRegisteredFunc row = {.qualified_name = qn, .signature = old};
+        cbm_registry_add_func(&reg, row);
+        cbm_registry_add_func(&reg, row);
+        ASSERT_EQ(reg.func_count, 2);
+
+        TSLSPContext ctx;
+        ts_lsp_init(&ctx, &arena, source, (int)strlen(source), &reg, "test.main", false, false,
+                    false, NULL);
+        cbm_ts_lsp_test_convert_signature_type_parameters(&ctx, ts_tree_root_node(tree), &reg,
+                                                            i == 0);
+        ASSERT(reg.funcs[1].signature == old);
+        ASSERT_NULL(reg.funcs[1].type_param_names);
+        const CBMRegisteredFunc *first = &reg.funcs[0];
+        ASSERT_NOT_NULL(first->type_param_names);
+        int count = 0;
+        while (expected[count]) {
+            ASSERT_STR_EQ(first->type_param_names[count], expected[count]);
+            count++;
+        }
+        ASSERT_NULL(first->type_param_names[count]);
+        const CBMType *signature = first->signature;
+        ASSERT_EQ(signature->kind, CBM_TYPE_FUNC);
+        ASSERT_STR_EQ(signature->data.func.param_names[0], "x");
+        ASSERT(cbm_type_equal(signature->data.func.param_types[0], want));
+        ASSERT(cbm_type_equal(signature->data.func.return_types[0], want));
+    }
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+    ts_parser_delete(parser);
+    PASS();
+}
+
+TEST(tslsp_signature_type_parameters_plain) {
+    const char *names[] = {"T", NULL};
+    return check_signature_type_parameters("function id<T>(x: T): T { return x; }",
+                                           "test.main.id", "test.main.T", "T", names);
+}
+
+TEST(tslsp_signature_type_parameters_export) {
+    const char *names[] = {"T", "U", NULL};
+    return check_signature_type_parameters("export function id<T, U>(x: U): U { return x; }",
+                                           "test.main.id", "test.main.U", "U", names);
+}
+
+TEST(tslsp_signature_type_parameters_method) {
+    const char *names[] = {"T", NULL};
+    return check_signature_type_parameters("export class Box { id<T>(x: T): T { return x; } }",
+                                           "test.main.Box.id", "test.main.T", "T", names);
+}
+
+TEST(tslsp_signature_type_parameters_limit) {
+    const char *names[] = {"T0", "T1", "T2", "T3", "T4", "T5", "T6", "T7",
+                           "T8", "T9", "T10", "T11", "T12", "T13", "T14", NULL};
+    return check_signature_type_parameters(
+        "function id<T0,T1,T2,T3,T4,T5,T6,T7,T8,T9,T10,T11,T12,T13,T14,T15>(x: T15): T15 "
+        "{ return x; }",
+        "test.main.id", "test.main.T15", NULL, names);
+}
+
 /* ── Category 31: real-library patterns (smoke) ────────────────────────────── */
 
 TEST(tslsp_real_express_handler) {
@@ -7585,6 +7662,10 @@ SUITE(ts_lsp) {
     RUN_TEST(tslsp_rebuild_signature_export);
     RUN_TEST(tslsp_rebuild_signature_method);
     RUN_TEST(tslsp_rebuild_signature_retains_return);
+    RUN_TEST(tslsp_signature_type_parameters_plain);
+    RUN_TEST(tslsp_signature_type_parameters_export);
+    RUN_TEST(tslsp_signature_type_parameters_method);
+    RUN_TEST(tslsp_signature_type_parameters_limit);
     RUN_TEST(tslsp_walk_pending_count_rejects_overflow);
     RUN_TEST(tslsp_signature_walk_lookup_scales_linearly);
     RUN_TEST(tslsp_stress_declarations_past_stack_cap);

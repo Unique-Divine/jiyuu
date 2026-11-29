@@ -1639,19 +1639,16 @@ static void register_file_defs(CBMArena *arena, CBMTypeRegistry *reg, CBMFileRes
     cbm_arena_destroy(&rows_arena);
 }
 
-// AST walk stacks for the passes below. The first chunk lives on the C stack, the
-// same 256 slots the old fixed arrays used; a wider pending set grows on the heap
-// through cbm_walk_stack_reserve and is released when the walk ends, so nothing
-// is cut from the per-file result arena. A fixed cap used to stop pushing without
-// a word, which skipped every top-level declaration past the 256th and left the
-// return walk short of returns it had never reached (#2388).
-enum { TS_WALK_STACK_INLINE = 256 };
-
 static void ts_walk_overflow(int top, uint32_t count, const char *walker) {
     char pending[24];
     snprintf(pending, sizeof(pending), "%llu", (unsigned long long)count + (unsigned)top);
     cbm_log_error("extract.walk_stack_alloc_failed", "walker", walker, "pending", pending);
 }
+
+typedef void (*TSWalkOverflow)(int, uint32_t, const char *);
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+enum { TS_WALK_STACK_INLINE = 256 };
 
 typedef struct {
     TSNode *items;
@@ -1659,25 +1656,17 @@ typedef struct {
     int top;
 } TSWalkStack;
 
-typedef void (*TSWalkOverflow)(int, uint32_t, const char *);
-
-#ifdef CBM_ENABLE_TEST_SEAMS
 extern int cbm_rust_ts_walk_pending_count(int top, uint32_t count, const char *walker,
                                           TSWalkOverflow overflow);
 
 int cbm_ts_lsp_test_walk_pending_count(int top, uint32_t count) {
     return cbm_rust_ts_walk_pending_count(top, count, "ts_lsp_test", ts_walk_overflow);
 }
-#endif
 
 extern bool cbm_rust_ts_walk_push_children(TSWalkStack *stack, TSNode node, const TSNode *inline_buf,
                                            const char *walker, TSWalkOverflow overflow);
 extern bool cbm_rust_ts_walk_push(TSWalkStack *stack, TSNode node, const TSNode *inline_buf,
                                   const char *walker, TSWalkOverflow overflow);
-extern const CBMType *cbm_rust_ts_infer_return_from_body(
-    TSLSPContext *ctx, TSNode body, const CBMType *(*evaluate)(TSLSPContext *, TSNode),
-    TSWalkOverflow overflow);
-
 static bool ts_walk_push_children(TSNode **stack, int *cap, int *top, TSNode node,
                                   const TSNode *inline_buf, const char *walker) {
     TSWalkStack native = {*stack, *cap, *top};
@@ -1697,6 +1686,11 @@ static bool ts_walk_push(TSNode **stack, int *cap, int *top, TSNode node, const 
     *top = native.top;
     return pushed;
 }
+#endif
+
+extern const CBMType *cbm_rust_ts_infer_return_from_body(
+    TSLSPContext *ctx, TSNode body, const CBMType *(*evaluate)(TSLSPContext *, TSNode),
+    TSWalkOverflow overflow);
 
 static const CBMType *infer_return_type_from_body(TSLSPContext *ctx, TSNode body) {
     return cbm_rust_ts_infer_return_from_body(ctx, body, ts_eval_expr_type, ts_walk_overflow);
@@ -1771,11 +1765,12 @@ int cbm_ts_lsp_test_signature_index_work(CBMTypeRegistry *reg, const char *qn,
 static void rebuild_signatures_from_ast(TSLSPContext *ctx, TSNode root, CBMTypeRegistry *reg,
                                         const TSSignatureIndex *index);
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 // Convert NAMED references to TYPE_PARAM for any function whose declaration has a
 // `type_parameters` block. Without this, generic functions like `function id<T>(x: T): T`
 // register T as NAMED("module.T") instead of TYPE_PARAM("T"), defeating substitution.
-static void convert_signature_type_params(TSLSPContext *ctx, TSNode root, CBMTypeRegistry *reg,
-                                          const TSSignatureIndex *index) {
+static void convert_signature_type_params_c(TSLSPContext *ctx, TSNode root, CBMTypeRegistry *reg,
+                                            const TSSignatureIndex *index) {
     if (ts_node_is_null(root) || !reg || !ctx->module_qn)
         return;
 
@@ -1903,6 +1898,10 @@ static void convert_signature_type_params(TSLSPContext *ctx, TSNode root, CBMTyp
     }
     cbm_walk_stack_release(stack, inline_stack);
 }
+#endif
+
+static void convert_signature_type_params(TSLSPContext *ctx, TSNode root, CBMTypeRegistry *reg,
+                                          const TSSignatureIndex *index);
 
 // Build once after shape registration, then release before later passes may
 // grow the registry. This keeps per-file lookup storage out of the result arena.
@@ -1964,30 +1963,50 @@ typedef struct {
     const char *(*qualify_method)(CBMArena *, const char *, const char *, const char *);
     CBMRegisteredFunc *(*find_function)(CBMTypeRegistry *, const TSSignatureIndex *, const char *);
     TSWalkOverflow overflow;
-} TSSignatureRebuildOps;
+    const CBMType *(*signature)(const CBMRegisteredFunc *);
+    void (*set_type_parameters)(CBMRegisteredFunc *, const char **);
+} TSIndexedSignatureOps;
 
 static const char *ts_qualify_method(CBMArena *arena, const char *module, const char *owner,
                                      const char *name) {
     return cbm_arena_sprintf(arena, "%s.%s.%s", module, owner, name);
 }
 
-static const TSSignatureRebuildOps ts_signature_rebuild_ops = {
+static void ts_set_signature_type_parameters(CBMRegisteredFunc *row, const char **names) {
+    row->type_param_names = names;
+}
+
+static const TSIndexedSignatureOps ts_indexed_signature_ops = {
     .parse_type = ts_parse_type_node,
     .qualify_method = ts_qualify_method,
     .find_function = ts_signature_func,
     .overflow = ts_walk_overflow,
+    .signature = ts_symbol_signature,
+    .set_type_parameters = ts_set_signature_type_parameters,
 };
 
 extern void cbm_rust_ts_rebuild_signatures(
-    const TSSignaturePassInput *, const TSSignaturePassOps *, const TSSignatureRebuildOps *, TSNode,
+    const TSSignaturePassInput *, const TSSignaturePassOps *, const TSIndexedSignatureOps *, TSNode,
     TSLSPContext *, const TSSignatureIndex *);
+extern void cbm_rust_ts_convert_signature_type_parameters(
+    const TSSignaturePassInput *, const TSSignaturePassOps *, const TSIndexedSignatureOps *, TSNode,
+    const TSSignatureIndex *);
 
 static void rebuild_signatures_from_ast(TSLSPContext *ctx, TSNode root, CBMTypeRegistry *reg,
                                         const TSSignatureIndex *index) {
     if (!ts_node_is_null(root) && reg && ctx->module_qn) {
         TSSignaturePassInput input = {ctx->arena, ctx->source, ctx->module_qn, reg};
-        cbm_rust_ts_rebuild_signatures(&input, &ts_signature_pass_ops, &ts_signature_rebuild_ops,
+        cbm_rust_ts_rebuild_signatures(&input, &ts_signature_pass_ops, &ts_indexed_signature_ops,
                                        root, ctx, index);
+    }
+}
+
+static void convert_signature_type_params(TSLSPContext *ctx, TSNode root, CBMTypeRegistry *reg,
+                                          const TSSignatureIndex *index) {
+    if (!ts_node_is_null(root) && reg && ctx->module_qn) {
+        TSSignaturePassInput input = {ctx->arena, ctx->source, ctx->module_qn, reg};
+        cbm_rust_ts_convert_signature_type_parameters(
+            &input, &ts_signature_pass_ops, &ts_indexed_signature_ops, root, index);
     }
 }
 
@@ -1995,6 +2014,16 @@ static void rebuild_signatures_from_ast(TSLSPContext *ctx, TSNode root, CBMTypeR
 void cbm_ts_lsp_test_rebuild_signatures(TSLSPContext *ctx, TSNode root, CBMTypeRegistry *reg) {
     TSSignatureIndex index = ts_signature_index(reg);
     rebuild_signatures_from_ast(ctx, root, reg, &index);
+    cbm_free(CBM_MEM_CLASS_EXTRACT, index.slots);
+}
+
+void cbm_ts_lsp_test_convert_signature_type_parameters(TSLSPContext *ctx, TSNode root,
+                                                       CBMTypeRegistry *reg, bool legacy) {
+    TSSignatureIndex index = ts_signature_index(reg);
+    if (legacy)
+        convert_signature_type_params_c(ctx, root, reg, &index);
+    else
+        convert_signature_type_params(ctx, root, reg, &index);
     cbm_free(CBM_MEM_CLASS_EXTRACT, index.slots);
 }
 #endif
