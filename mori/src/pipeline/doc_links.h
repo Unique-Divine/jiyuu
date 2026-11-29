@@ -245,6 +245,9 @@ extern const cbm_doclink_resolver_t cbm_doclink_pdf_resolver;
 /* reStructuredText documents and the Python scope they read (doc_links_rst.c):
  * via "rst". */
 extern const cbm_doclink_resolver_t cbm_doclink_rst_resolver;
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+extern const cbm_doclink_resolver_t cbm_doclink_rst_c_resolver;
+#endif
 /* AsciiDoc documents and the Antora YAML scope they read (doc_links_adoc.c):
  * via "asciidoc". */
 extern const cbm_doclink_resolver_t cbm_doclink_adoc_resolver;

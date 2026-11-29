@@ -34,6 +34,8 @@
  * it), unparseable. Anything else is LOCAL: another project's name (the
  * standard library, an intersphinx name), a bare name no context resolves.
  */
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+
 #include "pipeline/doc_links.h"
 
 #include "doclink.h"
@@ -1786,7 +1788,7 @@ static void rr_resolve(const void *index, void *state, int run_file, const CBMDo
     cbm_free(CBM_MEM_CLASS_OTHER, r);
 }
 
-const cbm_doclink_resolver_t cbm_doclink_rst_resolver = {
+const cbm_doclink_resolver_t cbm_doclink_rst_c_resolver = {
     .langs = {CBM_LANG_RST, CBM_LANG_PYTHON},
     .lang_count = 2,
     .scope_tag = CBM_DOCLINK_PY_SCOPE_TAG,
@@ -1795,3 +1797,5 @@ const cbm_doclink_resolver_t cbm_doclink_rst_resolver = {
     .resolve = rr_resolve,
     .via = "rst",
 };
+
+#endif

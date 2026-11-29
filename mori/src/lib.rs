@@ -121,6 +121,9 @@ mod pdf_doc_links;
 #[path = "pipeline/pkgmap/mod.rs"]
 mod pkgmap;
 #[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/rst_doc_links.rs"]
+mod rst_doc_links;
+#[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/rust_doc_cargo.rs"]
 mod rust_doc_cargo;
 #[cfg(feature = "native-engine-abi")]
