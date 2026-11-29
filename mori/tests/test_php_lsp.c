@@ -7862,6 +7862,119 @@ TEST(phplsp_callable_sites) {
     PASS();
 }
 
+TEST(phplsp_body_walk_parity) {
+    static const char source[] =
+        "<?php\n"
+        "class Outer {\n"
+        "    public function run(Other $other, $items) {\n"
+        "        (function () { $this->ping(); })->bindTo($other);\n"
+        "        \\Closure::bind(fn () => $this->ping(), $other);\n"
+        "        $this->ping();\n"
+        "        function inner(Other $arg) { $arg->ping(); }\n"
+        "        $item = new Other(); $item->ping();\n"
+        "        /** @var list<Other> $items */\n"
+        "        foreach ($items as $item) { $item->ping(); }\n"
+        "        if ($other instanceof Other) { $other->ping(); }\n"
+        "        assert($item instanceof Other); $item->ping();\n"
+        "        try {} catch (WorkError $caught) { $caught->ping(); }\n"
+        "        helper(...); helper();\n"
+        "    }\n"
+        "}\n";
+    CBMLSPDef defs[] = {
+        {.qualified_name = "test.main.Outer", .short_name = "Outer", .label = "Class"},
+        {.qualified_name = "test.main.Other", .short_name = "Other", .label = "Class"},
+        {.qualified_name = "test.main.WorkError", .short_name = "WorkError", .label = "Class"},
+        {.qualified_name = "test.main.Outer.ping", .short_name = "ping", .label = "Method",
+         .receiver_type = "test.main.Outer"},
+        {.qualified_name = "test.main.Other.ping", .short_name = "ping", .label = "Method",
+         .receiver_type = "test.main.Other"},
+        {.qualified_name = "test.main.WorkError.ping", .short_name = "ping", .label = "Method",
+         .receiver_type = "test.main.WorkError"},
+        {.qualified_name = "test.main.helper", .short_name = "helper", .label = "Function"},
+    };
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    const int source_len = (int)(sizeof(source) - 1);
+    TSTree *tree = ts_parser_set_language(parser, tree_sitter_php_only())
+                       ? ts_parser_parse_string(parser, NULL, source, (uint32_t)source_len)
+                       : NULL;
+    ts_parser_delete(parser);
+    if (!tree || ts_node_has_error(ts_tree_root_node(tree))) {
+        if (tree)
+            ts_tree_delete(tree);
+        FAIL("could not parse PHP body walk fixture");
+    }
+
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry reg;
+    cbm_registry_init(&reg, &arena);
+    cbm_php_register_lsp_defs(&arena, &arena, &reg, defs, (int)(sizeof(defs) / sizeof(defs[0])));
+    cbm_registry_finalize(&reg);
+    CBMResolvedCallArray calls[2] = {{0}};
+    int mismatches = 0;
+    int rebound[2] = {0};
+    int refs[2] = {0};
+    const char *inline_site = strstr(source, "$this->ping()");
+    const char *static_site = strstr(inline_site + 1, "$this->ping()");
+    for (int use_c = 0; use_c <= 1; use_c++) {
+        PHPLSPContext ctx;
+        php_lsp_init(&ctx, &arena, source, source_len, &reg, "test.main", &calls[use_c]);
+        ctx.use_c_body_walk = use_c != 0;
+        CBMScope *scope = ctx.current_scope;
+        php_lsp_process_file(&ctx, ts_tree_root_node(tree));
+        if (ctx.walk_depth || ctx.current_scope != scope || ctx.enclosing_class_qn ||
+            ctx.enclosing_parent_qn || ctx.enclosing_func_qn) {
+            printf("\n  PHP body walk %s did not restore the outer context\n", use_c ? "C" : "Rust");
+            mismatches++;
+        }
+        for (int i = 0; i < calls[use_c].count; i++) {
+            const CBMResolvedCall *call = &calls[use_c].items[i];
+            if (phplookup_same(call->callee_qn, "test.main.Other.ping") &&
+                (call->site_start_byte == (uint32_t)(inline_site - source) ||
+                 call->site_start_byte == (uint32_t)(static_site - source))) {
+                rebound[use_c]++;
+            }
+            if (call->kind == CBM_RESOLVED_CALL_REFERENCE)
+                refs[use_c]++;
+        }
+        if (rebound[use_c] != 2 || refs[use_c] != 1) {
+            printf("\n  PHP body walk %s: got %d rebound closures and %d references\n",
+                   use_c ? "C" : "Rust", rebound[use_c], refs[use_c]);
+            mismatches++;
+        }
+    }
+    if (calls[0].count != calls[1].count) {
+        printf("\n  PHP body walk call count: C %d, Rust %d\n", calls[1].count, calls[0].count);
+        mismatches++;
+    }
+    for (int i = 0; i < calls[0].count && i < calls[1].count; i++) {
+        const CBMResolvedCall *rust = &calls[0].items[i];
+        const CBMResolvedCall *c = &calls[1].items[i];
+        if (!phplookup_same(rust->caller_qn, c->caller_qn) ||
+            !phplookup_same(rust->callee_qn, c->callee_qn) ||
+            !phplookup_same(rust->strategy, c->strategy) ||
+            !phplookup_same(rust->reason, c->reason) ||
+            !phplookup_same(rust->callee_sig, c->callee_sig) ||
+            rust->source_origin != c->source_origin ||
+            rust->confidence != c->confidence || rust->kind != c->kind ||
+            rust->site_start_byte != c->site_start_byte || rust->site_end_byte != c->site_end_byte) {
+            printf("\n  PHP body walk row %d: C %s -> %s [%s %d %u-%u], "
+                   "Rust %s -> %s [%s %d %u-%u]\n",
+                   i, c->caller_qn, c->callee_qn, c->strategy, c->kind,
+                   c->site_start_byte, c->site_end_byte, rust->caller_qn, rust->callee_qn,
+                   rust->strategy, rust->kind, rust->site_start_byte, rust->site_end_byte);
+            mismatches++;
+        }
+    }
+    const int count = calls[0].count;
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+    ASSERT_EQ(0, mismatches);
+    printf("\n  Compared %d ordered PHP body walk rows, including two rebound closures.\n", count);
+    PASS();
+}
+
 SUITE(php_lsp) {
     RUN_TEST(phplsp_declared_types);
     RUN_TEST(phplsp_namespace_and_use_declarations);
@@ -7874,6 +7987,7 @@ SUITE(php_lsp) {
     RUN_TEST(phplsp_function_and_class_scopes);
     RUN_TEST(phplsp_call_dispatch);
     RUN_TEST(phplsp_callable_sites);
+    RUN_TEST(phplsp_body_walk_parity);
     RUN_TEST(phplsp_project_function_binding_keeps_its_exact_target);
     RUN_TEST(phplsp_vendor_function_and_const_do_not_veto_project_class_alias);
     RUN_TEST(phplsp_vendor_complete_empty_is_distinct_from_unknown);
