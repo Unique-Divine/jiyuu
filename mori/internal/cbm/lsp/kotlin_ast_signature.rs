@@ -15,14 +15,14 @@ unsafe extern "C" {
     fn cbm_type_is_unknown(ty: Type) -> bool;
 }
 
-fn child_kind<'tree>(
+pub(crate) fn child_kind<'tree>(
     parent: BorrowedNode<'tree>,
     kind: &CStr,
 ) -> Option<BorrowedNode<'tree>> {
     parent.indexed_children().find(|child| child.kind() == kind)
 }
 
-fn type_kind(node: BorrowedNode<'_>) -> bool {
+pub(crate) fn type_kind(node: BorrowedNode<'_>) -> bool {
     matches!(
         node.kind().to_bytes(),
         b"user_type"
