@@ -6271,36 +6271,32 @@ static int check_ctor_namespace(const char *source, const char **import_names,
     enum { DEF_COUNT = sizeof(defs) / sizeof(defs[0]) };
     CBMArena arena;
     cbm_arena_init(&arena);
-    CBMResolvedCallArray legacy = {0}, rust = {0};
+    CBMResolvedCallArray resolved = {0};
     int len = (int)strlen(source);
-    cbm_ts_lsp_test_set_ctor_namespace_legacy(true);
     cbm_run_ts_lsp_cross(&arena, source, len, "test.main", false, false, false, defs, DEF_COUNT,
-                         import_names, import_qns, import_count, NULL, &legacy);
-    long legacy_budget = cbm_ts_lsp_test_budget_remaining();
-    cbm_ts_lsp_test_set_ctor_namespace_legacy(false);
-    cbm_run_ts_lsp_cross(&arena, source, len, "test.main", false, false, false, defs, DEF_COUNT,
-                         import_names, import_qns, import_count, NULL, &rust);
-    ASSERT_EQ(cbm_ts_lsp_test_budget_remaining(), legacy_budget);
-    ASSERT_EQ(rust.count, legacy.count);
-    int matches = 0;
-    for (int i = 0; i < rust.count; i++) {
-        const CBMResolvedCall *a = &rust.items[i];
-        const CBMResolvedCall *b = &legacy.items[i];
-        ASSERT_STR_EQ(a->caller_qn, b->caller_qn);
-        ASSERT_STR_EQ(a->callee_qn, b->callee_qn);
-        ASSERT_STR_EQ(a->strategy, b->strategy);
-        ASSERT_STR_EQ(a->reason, b->reason);
-        ASSERT_FLOAT_EQ(a->confidence, b->confidence, 0.0);
-        ASSERT_EQ(a->kind, b->kind);
-        ASSERT_EQ(a->site_start_byte, b->site_start_byte);
-        ASSERT_EQ(a->site_end_byte, b->site_end_byte);
-        ASSERT_EQ(a->source_origin, b->source_origin);
-        ASSERT_STR_EQ(a->callee_sig, b->callee_sig);
-        if (strcmp(a->callee_qn, target) == 0 && strcmp(a->strategy, strategy) == 0)
-            matches++;
+                         import_names, import_qns, import_count, NULL, &resolved);
+    ASSERT_EQ(resolved.count, expected);
+    const char *spelling = strcmp(strategy, "lsp_ts_method") == 0 ? "value.ping()" : "ns.work()";
+    const char *site = strstr(source, spelling);
+    for (int i = 0; i < resolved.count; i++) {
+        const CBMResolvedCall *row = &resolved.items[i];
+        ASSERT_STR_EQ(row->caller_qn, "test.main.go");
+        ASSERT_STR_EQ(row->callee_qn, target);
+        ASSERT_STR_EQ(row->strategy, strategy);
+        ASSERT_EQ(row->kind, CBM_RESOLVED_INVOCATION);
+        ASSERT_EQ(row->source_origin, CBM_SOURCE_ORIGIN_RAW);
+        ASSERT_NOT_NULL(site);
+        ASSERT_EQ(row->site_start_byte, (uint32_t)(site - source));
+        ASSERT_EQ(row->site_end_byte, row->site_start_byte + (uint32_t)strlen(spelling));
+        if (strcmp(strategy, "lsp_unresolved") == 0) {
+            ASSERT_FLOAT_EQ(row->confidence, 0.0f, 0.0);
+            ASSERT_STR_EQ(row->reason, "module_symbol_not_in_registry");
+        } else {
+            ASSERT_FLOAT_EQ(row->confidence, 0.95f, 0.0);
+            ASSERT(row->reason == NULL);
+        }
     }
     cbm_arena_destroy(&arena);
-    ASSERT_EQ(matches, expected);
     PASS();
 }
 

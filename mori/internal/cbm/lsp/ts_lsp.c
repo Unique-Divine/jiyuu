@@ -786,103 +786,6 @@ static const CBMRegisteredFunc *ts_lookup_symbol_for_call(TSLSPContext *ctx, con
                                               symbol_name, args) : NULL;
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-static _Thread_local bool g_ts_ctor_namespace_legacy;
-
-void cbm_ts_lsp_test_set_ctor_namespace_legacy(bool legacy) {
-    g_ts_ctor_namespace_legacy = legacy;
-}
-
-/* Map one local import binding to its module.  Duplicate bindings from
- * different modules are ambiguous and deliberately fail closed. */
-static const char *ts_import_module_for_local_c(TSLSPContext *ctx, const char *local_name,
-                                              bool *out_matched) {
-    if (out_matched)
-        *out_matched = false;
-    if (!ctx || !local_name)
-        return NULL;
-    const char *matched = NULL;
-    for (int i = ts_import_first(ctx, local_name); i >= 0; i = ts_import_next(ctx, local_name, i)) {
-        const char *local = ctx->import_local_names ? ctx->import_local_names[i] : NULL;
-        const char *module_qn = ctx->import_module_qns ? ctx->import_module_qns[i] : NULL;
-        if (!local || !module_qn || strcmp(local, local_name) != 0)
-            continue;
-        if (out_matched)
-            *out_matched = true;
-        if (matched && strcmp(matched, module_qn) != 0)
-            return NULL;
-        matched = module_qn;
-    }
-    return matched;
-}
-
-/* Type of `new C()` for a bare class name, in TS scoping order: a class
- * declared in this module, else the class an unambiguous import binding
- * names, else the historical current-module spelling. Without the import
- * step (#1354) `new ImportedClass()` was typed as a phantom current-module
- * class, so every method call on the instance missed the registry and the
- * cross-file edge was lost while the same code in the class's own file
- * resolved. One hashed type lookup; the registry is only read. */
-static const CBMType *ts_new_bare_class_type_c(TSLSPContext *ctx, const char *cname) {
-    if (!ctx->module_qn)
-        return cbm_type_named(ctx->arena, cname);
-    const char *local_qn = cbm_arena_sprintf(ctx->arena, "%s.%s", ctx->module_qn, cname);
-    if (cbm_registry_lookup_type(ctx->registry, local_qn))
-        return cbm_type_named(ctx->arena, local_qn);
-    bool import_matched = false;
-    const char *import_module = ts_import_module_for_local_c(ctx, cname, &import_matched);
-    if (import_module)
-        return cbm_type_named(
-            ctx->arena, ts_import_symbol_qn(ctx, import_module, ts_import_export_name(ctx, cname)));
-    return cbm_type_named(ctx->arena, local_qn);
-}
-
-/* Type of a `new_expression`: a bare constructor name follows TS scoping
- * (ts_new_bare_class_type), a dotted one is taken as spelled. NULL when the
- * node carries no constructor. Shared by expression evaluation and by the
- * field-initializer inference in ast_sweep_shapes, so `const t = new C()`
- * and `private t = new C()` type the instance identically. */
-static const CBMType *ts_new_expression_type_c(TSLSPContext *ctx, TSNode node) {
-    TSNode ctor = ts_node_child_by_field_name(node, "constructor", TS_LSP_FIELD_LEN("constructor"));
-    if (ts_node_is_null(ctor))
-        return NULL;
-    char *cname = node_text(ctx, ctor);
-    if (!cname)
-        return NULL;
-    return strchr(cname, '.') == NULL ? ts_new_bare_class_type_c(ctx, cname)
-                                      : cbm_type_named(ctx->arena, cname);
-}
-
-static const CBMRegisteredFunc *ts_lookup_namespace_call_c(TSLSPContext *ctx, const char *object_name,
-                                                         const char *method_name, TSNode args,
-                                                         bool *out_is_import) {
-    if (out_is_import)
-        *out_is_import = false;
-    bool import_matched = false;
-    const char *import_module = ts_import_module_for_local_c(ctx, object_name, &import_matched);
-    if (out_is_import)
-        *out_is_import = import_matched;
-    if (import_matched) {
-        /* An import binding lexically shadows a same-named local namespace.
-         * Ambiguous imports and missing imported symbols both fail closed. */
-        return import_module ? ts_lookup_symbol_for_call(ctx, import_module, method_name, args)
-                             : NULL;
-    }
-    /* TypeScript namespaces are module-like lexical scopes. Inside `namespace
-     * App`, `Utils.fn()` addresses App.Utils.fn, not a typed instance named
-     * Utils. Require an exact registered function so ordinary unknown objects
-     * still fall through to receiver-type dispatch. */
-    if (ctx && ctx->module_qn && object_name) {
-        const char *local_module =
-            cbm_arena_sprintf(ctx->arena, "%s.%s", ctx->module_qn, object_name);
-        return local_module ? ts_lookup_symbol_for_call(ctx, local_module, method_name, args)
-                            : NULL;
-    }
-    return NULL;
-}
-
-#endif
-
 typedef struct {
     const char *module;
     bool matched;
@@ -899,10 +802,6 @@ extern const CBMRegisteredFunc *cbm_rust_ts_lookup_namespace_call(
 
 static const char *ts_import_module_for_local(TSLSPContext *ctx, const char *local_name,
                                                bool *out_matched) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (g_ts_ctor_namespace_legacy)
-        return ts_import_module_for_local_c(ctx, local_name, out_matched);
-#endif
     TSSymbolContext native;
     if (ctx)
         native = ts_symbol_context(ctx);
@@ -913,10 +812,6 @@ static const char *ts_import_module_for_local(TSLSPContext *ctx, const char *loc
 }
 
 static const CBMType *ts_new_expression_type(TSLSPContext *ctx, TSNode node) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (g_ts_ctor_namespace_legacy)
-        return ts_new_expression_type_c(ctx, node);
-#endif
     TSSymbolContext native = ts_symbol_context(ctx);
     return cbm_rust_ts_new_expression_type(&native, ctx->source, node);
 }
@@ -924,10 +819,6 @@ static const CBMType *ts_new_expression_type(TSLSPContext *ctx, TSNode node) {
 static const CBMRegisteredFunc *ts_lookup_namespace_call(TSLSPContext *ctx, const char *object_name,
                                                           const char *method_name, TSNode args,
                                                           bool *out_is_import) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (g_ts_ctor_namespace_legacy)
-        return ts_lookup_namespace_call_c(ctx, object_name, method_name, args, out_is_import);
-#endif
     TSSymbolContext native;
     if (ctx)
         native = ts_symbol_context(ctx);
