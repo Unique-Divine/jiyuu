@@ -44,7 +44,6 @@ static void rust_resolve_calls_in_node(RustLSPContext *ctx, TSNode node);
 static void rust_emit_unresolved_call(RustLSPContext *ctx, const char *expr_text,
                                       const char *reason);
 static char *rust_node_text(RustLSPContext *ctx, TSNode node);
-extern bool cbm_rust_is_primitive(const char *name);
 extern bool cbm_rust_is_void_macro(const char *name);
 extern bool cbm_rust_is_string_macro(const char *name);
 extern const char *cbm_rust_path_normalize(CBMArena *arena, const char *path);
@@ -231,15 +230,6 @@ static const char *resolve_path_to_type_qn(RustLSPContext *ctx, const char *path
 #ifdef CBM_ENABLE_TEST_SEAMS
 const char *cbm_rust_path_test_resolve(RustLSPContext *ctx, const char *path, bool type_path) {
     return rust_type_node_path(ctx, path, type_path);
-}
-
-const char *cbm_rust_path_test_resolve_c(RustLSPContext *ctx, const char *path, bool type_path) {
-    if (type_path && (!ctx || !path || !path[0] || cbm_rust_is_primitive(path))) {
-        return NULL;
-    }
-    return ctx ? cbm_rust_path_resolve(ctx->arena, ctx, &RUST_PATH_LOOKUPS, path, ctx->module_qn,
-                                       ctx->self_type_qn, type_path)
-               : path;
 }
 #endif
 
