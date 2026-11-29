@@ -46,7 +46,10 @@ unsafe extern "C" {
         visitor: ShortTypeVisitor,
         data: *mut c_void,
     );
-    fn cbm_arena_strdup(arena: *mut Arena, name: *const c_char) -> *mut c_char;
+    pub(crate) fn cbm_arena_strdup(
+        arena: *mut Arena,
+        name: *const c_char,
+    ) -> *mut c_char;
     fn cbm_ffi_mark_written(address: *const c_void, size: usize);
 }
 

@@ -61,7 +61,7 @@ fn has_dynamic_member(call: Node<'_>, source: &[u8]) -> bool {
     })
 }
 
-fn reference_leaf<'tree>(
+pub(crate) fn reference_leaf<'tree>(
     call: Node<'tree>,
     source: &[u8],
 ) -> Option<Node<'tree>> {
@@ -126,7 +126,10 @@ fn reference_leaf<'tree>(
 
 /// # Safety
 /// A nonempty source borrows that many readable bytes from the native file.
-unsafe fn source_bytes<'a>(source: *const c_char, len: c_int) -> &'a [u8] {
+pub(crate) unsafe fn source_bytes<'a>(
+    source: *const c_char,
+    len: c_int,
+) -> &'a [u8] {
     if source.is_null() || len <= 0 {
         &[]
     } else {
@@ -146,24 +149,4 @@ unsafe extern "C" fn cbm_php_call_has_dynamic_member(
         && has_dynamic_member(unsafe { Node::from_root(node) }, unsafe {
             source_bytes(source, len)
         })
-}
-
-/// # Safety
-/// The node belongs to the live tree for the borrowed source bytes. The output
-/// points to writable space for one node, which still borrows that tree.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_php_callable_reference_leaf(
-    node: &RawNode,
-    source: *const c_char,
-    len: c_int,
-    out: &mut RawNode,
-) {
-    *out = if node.is_null() {
-        RawNode::NULL
-    } else {
-        reference_leaf(unsafe { Node::from_root(node) }, unsafe {
-            source_bytes(source, len)
-        })
-        .map_or(RawNode::NULL, |leaf| *leaf.as_raw())
-    };
 }

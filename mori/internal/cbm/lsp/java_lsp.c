@@ -36,7 +36,6 @@
 #include "../helpers.h"
 #include "../native_tree_ffi.h"
 
-#include <ctype.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -52,26 +51,10 @@
 /* Forward declarations ─────────────────────────────────────────────── */
 
 static void java_resolve_calls_in_node(JavaLSPContext *ctx, TSNode node);
-static void java_process_class_decl(JavaLSPContext *ctx, TSNode node);
-static void process_method_decl(JavaLSPContext *ctx, TSNode node, const char *class_qn,
-                                const char *super_qn);
-static void process_constructor_decl(JavaLSPContext *ctx, TSNode node, const char *class_qn,
-                                     const char *super_qn);
-static void process_field_decl(JavaLSPContext *ctx, TSNode node);
-static void process_local_var_decl(JavaLSPContext *ctx, TSNode node);
-static void process_enhanced_for(JavaLSPContext *ctx, TSNode node);
-static void process_block(JavaLSPContext *ctx, TSNode node);
 static void java_emit_resolved(JavaLSPContext *ctx, const char *callee_qn, const char *strategy,
                                float confidence);
-static void java_emit_unresolved(JavaLSPContext *ctx, const char *expr_text, const char *reason);
 static const CBMType *eval_method_invocation(JavaLSPContext *ctx, TSNode node);
-static const CBMType *eval_object_creation(JavaLSPContext *ctx, TSNode node);
 static const CBMType *eval_field_access(JavaLSPContext *ctx, TSNode node);
-static const CBMType *eval_array_access(JavaLSPContext *ctx, TSNode node);
-static const CBMType *eval_cast(JavaLSPContext *ctx, TSNode node);
-static const CBMType *eval_ternary(JavaLSPContext *ctx, TSNode node);
-static const CBMType *eval_binary(JavaLSPContext *ctx, TSNode node);
-static const CBMType *eval_unary(JavaLSPContext *ctx, TSNode node);
 static const CBMType *resolve_identifier_type(JavaLSPContext *ctx, const char *name);
 static void resolve_method_call(JavaLSPContext *ctx, TSNode call);
 static void register_local_func_or_type_from_file(JavaLSPContext *ctx, CBMTypeRegistry *reg,
@@ -79,19 +62,11 @@ static void register_local_func_or_type_from_file(JavaLSPContext *ctx, CBMTypeRe
 static const char *strip_generics(CBMArena *a, const char *type_text);
 static char *java_node_text(JavaLSPContext *ctx, TSNode node);
 static bool is_node_kind(TSNode node, const char *kind);
-static TSNode child_by_kind(TSNode parent, const char *kind);
 static const CBMType *box_primitive(CBMArena *a, const char *prim);
 static int count_call_args(TSNode call_node);
-const CBMType *cbm_java_propagate_template(CBMArena *a, const char *recv_qn, const char *method_name,
-                                         const CBMType *const *recv_targs, int recv_targ_count,
-                                         const CBMType *return_t);
-static bool method_implies_lambda_args(const char *recv_qn, const char *method_name,
-                                       const CBMType *const *targs, int targ_count, int *out_arity,
-                                       const CBMType **out_param0, const CBMType **out_param1);
 static void resolve_method_reference(JavaLSPContext *ctx, TSNode mref,
                                      const CBMRegisteredFunc *outer_resolved, int arg_index,
                                      const CBMType *recv_type);
-bool cbm_java_is_map_like(const char *qn);
 
 /* ── Built-in primitive table ─────────────────────────────────────── */
 
@@ -184,20 +159,6 @@ static bool is_node_kind(TSNode node, const char *kind) {
     if (ts_node_is_null(node))
         return false;
     return strcmp(ts_node_type(node), kind) == 0;
-}
-
-static TSNode child_by_kind(TSNode parent, const char *kind) {
-    if (ts_node_is_null(parent))
-        return parent;
-    uint32_t n = ts_node_named_child_count(parent);
-    for (uint32_t i = 0; i < n; i++) {
-        TSNode c = ts_node_named_child(parent, i);
-        if (strcmp(ts_node_type(c), kind) == 0)
-            return c;
-    }
-    TSNode null_node;
-    memset(&null_node, 0, sizeof(null_node));
-    return null_node;
 }
 
 static int count_call_args(TSNode call_node) {
@@ -298,7 +259,10 @@ static int java_import_next(const JavaLSPContext *ctx, const char *name, int row
                               row);
 }
 
-static void push_enclosing_class(JavaLSPContext *ctx, const char *class_qn) {
+void cbm_java_push_enclosing_class(JavaLSPContext *ctx, const char *class_qn);
+void cbm_java_pop_enclosing_class(JavaLSPContext *ctx);
+
+void cbm_java_push_enclosing_class(JavaLSPContext *ctx, const char *class_qn) {
     if (ctx->enclosing_class_depth >= ctx->enclosing_class_cap) {
         int new_cap = ctx->enclosing_class_cap == 0 ? 8 : ctx->enclosing_class_cap * 2;
         const char **arr =
@@ -315,7 +279,7 @@ static void push_enclosing_class(JavaLSPContext *ctx, const char *class_qn) {
     ctx->enclosing_class_stack[ctx->enclosing_class_depth++] = class_qn;
 }
 
-static void pop_enclosing_class(JavaLSPContext *ctx) {
+void cbm_java_pop_enclosing_class(JavaLSPContext *ctx) {
     if (ctx->enclosing_class_depth > 0)
         ctx->enclosing_class_depth--;
 }
@@ -428,12 +392,6 @@ enum JavaExpressionAction {
     JAVA_EXPR_IDENTIFIER,
     JAVA_EXPR_FIELD,
     JAVA_EXPR_METHOD,
-    JAVA_EXPR_NEW,
-    JAVA_EXPR_CAST,
-    JAVA_EXPR_TERNARY,
-    JAVA_EXPR_BINARY,
-    JAVA_EXPR_UNARY,
-    JAVA_EXPR_SUBSCRIPT,
 };
 
 extern const CBMType *cbm_java_eval_expression(JavaLSPContext *ctx, CBMArena *arena,
@@ -454,18 +412,6 @@ const CBMType *cbm_java_eval_expression_action(JavaLSPContext *ctx, const TSNode
         return eval_field_access(ctx, *node);
     case JAVA_EXPR_METHOD:
         return eval_method_invocation(ctx, *node);
-    case JAVA_EXPR_NEW:
-        return eval_object_creation(ctx, *node);
-    case JAVA_EXPR_CAST:
-        return eval_cast(ctx, *node);
-    case JAVA_EXPR_TERNARY:
-        return eval_ternary(ctx, *node);
-    case JAVA_EXPR_BINARY:
-        return eval_binary(ctx, *node);
-    case JAVA_EXPR_UNARY:
-        return eval_unary(ctx, *node);
-    case JAVA_EXPR_SUBSCRIPT:
-        return eval_array_access(ctx, *node);
     default:
         return cbm_type_unknown();
     }
@@ -625,655 +571,152 @@ static const CBMType *eval_method_invocation(JavaLSPContext *ctx, TSNode node) {
     return cbm_java_eval_method_invocation(ctx, &node, &view, ctx->enclosing_super_qn);
 }
 
-/* `new Foo<T>()` */
-static const CBMType *eval_object_creation(JavaLSPContext *ctx, TSNode node) {
-    TSNode type_node = ts_node_child_by_field_name(node, "type", 4);
-    if (ts_node_is_null(type_node)) {
-        /* Could be qualified expression form. */
-        for (uint32_t i = 0; i < ts_node_named_child_count(node); i++) {
-            TSNode c = ts_node_named_child(node, i);
-            const char *k = ts_node_type(c);
-            if (strcmp(k, "type_identifier") == 0 || strcmp(k, "scoped_type_identifier") == 0 ||
-                strcmp(k, "generic_type") == 0) {
-                type_node = c;
-                break;
-            }
-        }
-    }
-    if (ts_node_is_null(type_node))
-        return cbm_type_unknown();
-    return java_parse_type_node(ctx, type_node);
-}
-
-static const CBMType *eval_array_access(JavaLSPContext *ctx, TSNode node) {
-    TSNode arr = ts_node_child_by_field_name(node, "array", 5);
-    if (ts_node_is_null(arr))
-        return cbm_type_unknown();
-    const CBMType *t = java_eval_expr_type(ctx, arr);
-    if (t && t->kind == CBM_TYPE_SLICE)
-        return t->data.slice.elem;
-    /* List<T>[i] in Java is illegal — but at runtime we sometimes see
-     * Collection.get-style indexing through the array_access node. Stay
-     * conservative. */
-    return cbm_type_unknown();
-}
-
-static const CBMType *eval_cast(JavaLSPContext *ctx, TSNode node) {
-    TSNode type_node = ts_node_child_by_field_name(node, "type", 4);
-    if (ts_node_is_null(type_node))
-        return cbm_type_unknown();
-    return java_parse_type_node(ctx, type_node);
-}
-
-static const CBMType *eval_ternary(JavaLSPContext *ctx, TSNode node) {
-    TSNode then_n = ts_node_child_by_field_name(node, "consequence", 11);
-    TSNode else_n = ts_node_child_by_field_name(node, "alternative", 11);
-    const CBMType *t = java_eval_expr_type(ctx, then_n);
-    if (t && !cbm_type_is_unknown(t))
-        return t;
-    return java_eval_expr_type(ctx, else_n);
-}
-
-static bool is_string_concat(JavaLSPContext *ctx, TSNode node) {
-    /* Either operand of type java.lang.String makes the whole expr a String. */
-    TSNode lhs = ts_node_child_by_field_name(node, "left", 4);
-    TSNode rhs = ts_node_child_by_field_name(node, "right", 5);
-    const CBMType *l = java_eval_expr_type(ctx, lhs);
-    const CBMType *r = java_eval_expr_type(ctx, rhs);
-    if (l && l->kind == CBM_TYPE_NAMED &&
-        strcmp(l->data.named.qualified_name, "java.lang.String") == 0)
-        return true;
-    if (r && r->kind == CBM_TYPE_NAMED &&
-        strcmp(r->data.named.qualified_name, "java.lang.String") == 0)
-        return true;
-    return false;
-}
-
-static const CBMType *eval_binary(JavaLSPContext *ctx, TSNode node) {
-    /* Determine operator. tree-sitter-java exposes it as a child token. */
-    char *op = NULL;
-    uint32_t cn = ts_node_child_count(node);
-    for (uint32_t i = 0; i < cn; i++) {
-        TSNode c = ts_node_child(node, i);
-        if (ts_node_is_named(c))
-            continue;
-        op = java_node_text(ctx, c);
-        break;
-    }
-    /* Fallback when the unnamed-child trick fails (older grammars). */
-    if (!op)
-        op = "";
-
-    if (strcmp(op, "==") == 0 || strcmp(op, "!=") == 0 || strcmp(op, "<") == 0 ||
-        strcmp(op, ">") == 0 || strcmp(op, "<=") == 0 || strcmp(op, ">=") == 0 ||
-        strcmp(op, "&&") == 0 || strcmp(op, "||") == 0) {
-        return cbm_type_builtin(ctx->arena, "boolean");
-    }
-    if (strcmp(op, "+") == 0 && is_string_concat(ctx, node)) {
-        return cbm_type_named(ctx->arena, "java.lang.String");
-    }
-    /* Numeric promotion — keep LHS for simplicity. */
-    TSNode lhs = ts_node_child_by_field_name(node, "left", 4);
-    return java_eval_expr_type(ctx, lhs);
-}
-
-static const CBMType *eval_unary(JavaLSPContext *ctx, TSNode node) {
-    /* `!x` → boolean; `-x` / `~x` / ++ / -- preserve the operand type. */
-    char *op = NULL;
-    uint32_t cn = ts_node_child_count(node);
-    for (uint32_t i = 0; i < cn; i++) {
-        TSNode c = ts_node_child(node, i);
-        if (ts_node_is_named(c))
-            continue;
-        op = java_node_text(ctx, c);
-        break;
-    }
-    if (op && strcmp(op, "!") == 0)
-        return cbm_type_builtin(ctx->arena, "boolean");
-    TSNode operand = ts_node_child_by_field_name(node, "operand", 7);
-    if (ts_node_is_null(operand) && ts_node_named_child_count(node) > 0) {
-        operand = ts_node_named_child(node, 0);
-    }
-    return java_eval_expr_type(ctx, operand);
-}
-
 /* ── Statement processing — bind into scope ───────────────────────── */
+
+extern void cbm_java_process_statement(JavaLSPContext *ctx, CBMArena *arena,
+                                        CBMScope **scope, const TSNode *node);
+void cbm_java_process_block_child(JavaLSPContext *ctx, const TSNode *node);
+
+void cbm_java_process_block_child(JavaLSPContext *ctx, const TSNode *node) {
+    cbm_ffi_ts_node_written(node);
+    java_process_statement(ctx, *node);
+    java_resolve_calls_in_node(ctx, *node);
+}
 
 void java_process_statement(JavaLSPContext *ctx, TSNode node) {
     if (ts_node_is_null(node) || ctx->statement_depth >= JAVA_LSP_MAX_STMT_DEPTH)
         return;
     ctx->statement_depth++;
-    const char *kind = ts_node_type(node);
-
-    if (strcmp(kind, "local_variable_declaration") == 0) {
-        process_local_var_decl(ctx, node);
-    } else if (strcmp(kind, "enhanced_for_statement") == 0) {
-        process_enhanced_for(ctx, node);
-    } else if (strcmp(kind, "block") == 0) {
-        process_block(ctx, node);
-    } else if (strcmp(kind, "resource") == 0) {
-        /* try-with-resources: `try (BufferedReader br = new ...())`.
-         * tree-sitter-java models each resource as a `resource` node with
-         * type + name + value fields (or an existing-variable reference). */
-        TSNode rtype = ts_node_child_by_field_name(node, "type", 4);
-        TSNode rname = ts_node_child_by_field_name(node, "name", 4);
-        TSNode rvalue = ts_node_child_by_field_name(node, "value", 5);
-        char *rn = ts_node_is_null(rname) ? NULL : java_node_text(ctx, rname);
-        if (rn) {
-            const CBMType *rt = cbm_type_unknown();
-            bool is_var = false;
-            if (!ts_node_is_null(rtype) && strcmp(ts_node_type(rtype), "type_identifier") == 0) {
-                char *tt = java_node_text(ctx, rtype);
-                if (tt && strcmp(tt, "var") == 0)
-                    is_var = true;
-            }
-            if (!is_var && !ts_node_is_null(rtype)) {
-                rt = java_parse_type_node(ctx, rtype);
-            }
-            if ((is_var || cbm_type_is_unknown(rt)) && !ts_node_is_null(rvalue)) {
-                rt = java_eval_expr_type(ctx, rvalue);
-            }
-            cbm_scope_bind(ctx->current_scope, rn, rt ? rt : cbm_type_unknown());
-        }
-    } else if (strcmp(kind, "catch_clause") == 0) {
-        /* catch (Type|Type2 var) { body } — bind var into a fresh scope. */
-        TSNode formal = ts_node_child_by_field_name(node, "parameter", 9);
-        if (ts_node_is_null(formal)) {
-            formal = child_by_kind(node, "catch_formal_parameter");
-        }
-        if (!ts_node_is_null(formal)) {
-            TSNode pname = ts_node_child_by_field_name(formal, "name", 4);
-            TSNode ptype = ts_node_child_by_field_name(formal, "type", 4);
-            if (ts_node_is_null(ptype))
-                ptype = child_by_kind(formal, "catch_type");
-            char *pn = ts_node_is_null(pname) ? NULL : java_node_text(ctx, pname);
-            if (pn) {
-                /* catch_type may be a union_type — pick the first union member. */
-                const CBMType *pt = cbm_type_unknown();
-                if (!ts_node_is_null(ptype)) {
-                    if (strcmp(ts_node_type(ptype), "catch_type") == 0 &&
-                        ts_node_named_child_count(ptype) > 0) {
-                        pt = java_parse_type_node(ctx, ts_node_named_child(ptype, 0));
-                    } else {
-                        pt = java_parse_type_node(ctx, ptype);
-                    }
-                }
-                cbm_scope_bind(ctx->current_scope, pn, pt);
-            }
-        }
-    }
-
+    cbm_java_process_statement(ctx, ctx->arena, &ctx->current_scope, &node);
     ctx->statement_depth--;
-}
-
-static void process_local_var_decl(JavaLSPContext *ctx, TSNode node) {
-    TSNode type_node = ts_node_child_by_field_name(node, "type", 4);
-    const CBMType *static_type =
-        ts_node_is_null(type_node) ? cbm_type_unknown() : java_parse_type_node(ctx, type_node);
-    bool is_var =
-        !ts_node_is_null(type_node) && strcmp(ts_node_type(type_node), "type_identifier") == 0 && ({
-            char *txt = java_node_text(ctx, type_node);
-            txt &&strcmp(txt, "var") == 0;
-        });
-
-    /* Walk variable_declarator children. */
-    uint32_t n = ts_node_named_child_count(node);
-    for (uint32_t i = 0; i < n; i++) {
-        TSNode c = ts_node_named_child(node, i);
-        if (strcmp(ts_node_type(c), "variable_declarator") != 0)
-            continue;
-        TSNode name_node = ts_node_child_by_field_name(c, "name", 4);
-        TSNode value_node = ts_node_child_by_field_name(c, "value", 5);
-        if (ts_node_is_null(name_node))
-            continue;
-        char *vname = java_node_text(ctx, name_node);
-        if (!vname)
-            continue;
-        const CBMType *bind_type = static_type;
-        if ((is_var || cbm_type_is_unknown(bind_type)) && !ts_node_is_null(value_node)) {
-            bind_type = java_eval_expr_type(ctx, value_node);
-        }
-        cbm_scope_bind(ctx->current_scope, vname, bind_type ? bind_type : cbm_type_unknown());
-    }
-}
-
-static void process_enhanced_for(JavaLSPContext *ctx, TSNode node) {
-    TSNode type_node = ts_node_child_by_field_name(node, "type", 4);
-    TSNode name_node = ts_node_child_by_field_name(node, "name", 4);
-    TSNode value_node = ts_node_child_by_field_name(node, "value", 5);
-    char *vname = ts_node_is_null(name_node) ? NULL : java_node_text(ctx, name_node);
-    if (!vname)
-        return;
-
-    /* `var x : xs` — explicit-var inference. tree-sitter exposes "var" as a
-     * type_identifier whose text is exactly "var". */
-    bool is_var = false;
-    if (!ts_node_is_null(type_node) && strcmp(ts_node_type(type_node), "type_identifier") == 0) {
-        char *tt = java_node_text(ctx, type_node);
-        if (tt && strcmp(tt, "var") == 0)
-            is_var = true;
-    }
-
-    const CBMType *t = (is_var || ts_node_is_null(type_node))
-                           ? cbm_type_unknown()
-                           : java_parse_type_node(ctx, type_node);
-
-    /* When type is `var` or unparseable, infer from the iterable. */
-    if (cbm_type_is_unknown(t) && !ts_node_is_null(value_node)) {
-        const CBMType *iter_t = java_eval_expr_type(ctx, value_node);
-        if (iter_t && iter_t->kind == CBM_TYPE_SLICE) {
-            t = iter_t->data.slice.elem;
-        } else if (iter_t && iter_t->kind == CBM_TYPE_TEMPLATE &&
-                   iter_t->data.template_type.arg_count > 0 &&
-                   iter_t->data.template_type.template_args[0]) {
-            t = iter_t->data.template_type.template_args[0];
-        }
-    }
-    cbm_scope_bind(ctx->current_scope, vname, t ? t : cbm_type_unknown());
-}
-
-static void process_block(JavaLSPContext *ctx, TSNode node) {
-    CBMScope *saved = ctx->current_scope;
-    ctx->current_scope = cbm_scope_push(ctx->arena, saved);
-    uint32_t n = ts_node_named_child_count(node);
-    for (uint32_t i = 0; i < n; i++) {
-        TSNode c = ts_node_named_child(node, i);
-        java_process_statement(ctx, c);
-        java_resolve_calls_in_node(ctx, c);
-    }
-    ctx->current_scope = saved;
 }
 
 /* ── Top-level walk ───────────────────────────────────────────────── */
 
-static void process_field_decl(JavaLSPContext *ctx, TSNode node) {
-    /* Handled at class-registration time for inner-class scope. Still bind
-     * declared variables with initializers so static-init blocks resolve
-     * correctly. */
-    TSNode type_node = ts_node_child_by_field_name(node, "type", 4);
-    const CBMType *static_type =
-        ts_node_is_null(type_node) ? cbm_type_unknown() : java_parse_type_node(ctx, type_node);
-    uint32_t n = ts_node_named_child_count(node);
-    for (uint32_t i = 0; i < n; i++) {
-        TSNode c = ts_node_named_child(node, i);
-        if (strcmp(ts_node_type(c), "variable_declarator") != 0)
-            continue;
-        TSNode name_node = ts_node_child_by_field_name(c, "name", 4);
-        if (ts_node_is_null(name_node))
-            continue;
-        char *fname = java_node_text(ctx, name_node);
-        if (!fname)
-            continue;
-        cbm_scope_bind(ctx->current_scope, fname, static_type);
-    }
-}
+typedef struct {
+    CBMArena *arena;
+    const char *module_qn;
+    CBMScope **scope;
+    const char **package;
+    const char **method;
+    const char **class_qn;
+    const char **superclass;
+    const char **class_short;
+} JavaWalkView;
 
-static void process_method_decl(JavaLSPContext *ctx, TSNode node, const char *class_qn,
-                                const char *super_qn) {
-    /* Compute method QN. */
-    TSNode name_node = ts_node_child_by_field_name(node, "name", 4);
-    if (ts_node_is_null(name_node))
-        return;
-    char *mname = java_node_text(ctx, name_node);
-    if (!mname)
-        return;
-    char *method_qn = cbm_arena_sprintf(ctx->arena, "%s.%s", class_qn, mname);
-
-    /* Save context. */
-    const char *saved_method = ctx->enclosing_method_qn;
-    const char *saved_class = ctx->enclosing_class_qn;
-    const char *saved_super = ctx->enclosing_super_qn;
-    CBMScope *saved_scope = ctx->current_scope;
-
-    ctx->enclosing_method_qn = method_qn;
-    ctx->enclosing_class_qn = class_qn;
-    ctx->enclosing_super_qn = super_qn;
-    ctx->current_scope = cbm_scope_push(ctx->arena, saved_scope);
-
-    /* Bind formal parameters into scope. */
-    TSNode params = ts_node_child_by_field_name(node, "parameters", 10);
-    if (!ts_node_is_null(params)) {
-        uint32_t n = ts_node_named_child_count(params);
-        for (uint32_t i = 0; i < n; i++) {
-            TSNode p = ts_node_named_child(params, i);
-            const char *pk = ts_node_type(p);
-            if (strcmp(pk, "formal_parameter") != 0 && strcmp(pk, "spread_parameter") != 0 &&
-                strcmp(pk, "receiver_parameter") != 0) {
-                continue;
-            }
-            TSNode pname = ts_node_child_by_field_name(p, "name", 4);
-            TSNode ptype = ts_node_child_by_field_name(p, "type", 4);
-            if (ts_node_is_null(pname))
-                continue;
-            char *pn = java_node_text(ctx, pname);
-            if (!pn)
-                continue;
-            const CBMType *pt =
-                ts_node_is_null(ptype) ? cbm_type_unknown() : java_parse_type_node(ctx, ptype);
-            if (strcmp(pk, "spread_parameter") == 0 && pt) {
-                pt = cbm_type_slice(ctx->arena, pt);
-            }
-            cbm_scope_bind(ctx->current_scope, pn, pt);
-        }
-    }
-
-    /* Bind `this` (only matters indirectly — `this` is a syntactic node, not
-     * an identifier). */
-
-    /* Walk method body. */
-    TSNode body = ts_node_child_by_field_name(node, "body", 4);
-    if (!ts_node_is_null(body)) {
-        process_block(ctx, body);
-    }
-
-    /* Restore. */
-    ctx->current_scope = saved_scope;
-    ctx->enclosing_method_qn = saved_method;
-    ctx->enclosing_class_qn = saved_class;
-    ctx->enclosing_super_qn = saved_super;
-}
-
-static void process_constructor_decl(JavaLSPContext *ctx, TSNode node, const char *class_qn,
-                                     const char *super_qn) {
-    TSNode name_node = ts_node_child_by_field_name(node, "name", 4);
-    char *cname = ts_node_is_null(name_node) ? NULL : java_node_text(ctx, name_node);
-    /* Constructor QN convention: Class.<init> or Class.ClassShortName. The
-     * extractor uses the short class name; mirror that. */
-    char *ctor_qn;
-    if (cname) {
-        ctor_qn = cbm_arena_sprintf(ctx->arena, "%s.%s", class_qn, cname);
-    } else {
-        ctor_qn = cbm_arena_sprintf(ctx->arena, "%s.<init>", class_qn);
-    }
-
-    const char *saved_method = ctx->enclosing_method_qn;
-    const char *saved_class = ctx->enclosing_class_qn;
-    const char *saved_super = ctx->enclosing_super_qn;
-    CBMScope *saved_scope = ctx->current_scope;
-
-    ctx->enclosing_method_qn = ctor_qn;
-    ctx->enclosing_class_qn = class_qn;
-    ctx->enclosing_super_qn = super_qn;
-    ctx->current_scope = cbm_scope_push(ctx->arena, saved_scope);
-
-    TSNode params = ts_node_child_by_field_name(node, "parameters", 10);
-    if (!ts_node_is_null(params)) {
-        uint32_t n = ts_node_named_child_count(params);
-        for (uint32_t i = 0; i < n; i++) {
-            TSNode p = ts_node_named_child(params, i);
-            if (strcmp(ts_node_type(p), "formal_parameter") != 0)
-                continue;
-            TSNode pname = ts_node_child_by_field_name(p, "name", 4);
-            TSNode ptype = ts_node_child_by_field_name(p, "type", 4);
-            if (ts_node_is_null(pname))
-                continue;
-            char *pn = java_node_text(ctx, pname);
-            if (!pn)
-                continue;
-            const CBMType *pt =
-                ts_node_is_null(ptype) ? cbm_type_unknown() : java_parse_type_node(ctx, ptype);
-            cbm_scope_bind(ctx->current_scope, pn, pt);
-        }
-    }
-
-    TSNode body = ts_node_child_by_field_name(node, "body", 4);
-    if (!ts_node_is_null(body))
-        process_block(ctx, body);
-
-    ctx->current_scope = saved_scope;
-    ctx->enclosing_method_qn = saved_method;
-    ctx->enclosing_class_qn = saved_class;
-    ctx->enclosing_super_qn = saved_super;
-}
-
-/* Determine the class's super QN from the AST node. */
-static const char *class_super_qn(JavaLSPContext *ctx, TSNode class_node) {
-    TSNode super_node = ts_node_child_by_field_name(class_node, "superclass", 10);
-    if (ts_node_is_null(super_node))
-        return NULL;
-    /* superclass node has shape `extends T`; T is the named child. */
-    TSNode tnode = (TSNode){0};
-    if (ts_node_named_child_count(super_node) > 0) {
-        tnode = ts_node_named_child(super_node, 0);
-    } else {
-        tnode = super_node;
-    }
-    if (ts_node_is_null(tnode))
-        return NULL;
-    const CBMType *t = java_parse_type_node(ctx, tnode);
-    if (t && t->kind == CBM_TYPE_NAMED)
-        return t->data.named.qualified_name;
-    if (t && t->kind == CBM_TYPE_TEMPLATE)
-        return t->data.template_type.template_name;
-    return NULL;
-}
-
-/* Java enum constants are direct enum_body children, while declarations after
- * the semicolon live in enum_body_declarations.  LSP class processing only
- * wants declarations, so expose the nested container for enums and the normal
- * body for every other type declaration. */
-static TSNode java_type_declaration_body(TSNode node) {
-    TSNode body = ts_node_child_by_field_name(node, "body", 4);
-    if (ts_node_is_null(body) || strcmp(ts_node_type(body), "enum_body") != 0)
-        return body;
-
-    uint32_t count = ts_node_named_child_count(body);
-    for (uint32_t i = 0; i < count; i++) {
-        TSNode child = ts_node_named_child(body, i);
-        if (strcmp(ts_node_type(child), "enum_body_declarations") == 0)
-            return child;
-    }
-    return body;
-}
-
-static void java_process_class_decl(JavaLSPContext *ctx, TSNode node) {
-    TSNode name_node = ts_node_child_by_field_name(node, "name", 4);
-    if (ts_node_is_null(name_node))
-        return;
-    char *cname = java_node_text(ctx, name_node);
-    if (!cname)
-        return;
-
-    /* Class QN. Outer.Inner naming: walk the enclosing-class stack. */
-    char *class_qn;
-    if (ctx->enclosing_class_qn) {
-        class_qn = cbm_arena_sprintf(ctx->arena, "%s.%s", ctx->enclosing_class_qn, cname);
-    } else if (ctx->module_qn && ctx->module_qn[0]) {
-        class_qn = cbm_arena_sprintf(ctx->arena, "%s.%s", ctx->module_qn, cname);
-    } else {
-        class_qn = cbm_arena_strdup(ctx->arena, cname);
-    }
-
-    const char *super_qn = class_super_qn(ctx, node);
-    if (!super_qn)
-        super_qn = "java.lang.Object";
-
-    /* Save context. */
-    const char *saved_class = ctx->enclosing_class_qn;
-    const char *saved_super = ctx->enclosing_super_qn;
-    const char *saved_short = ctx->enclosing_class_short;
-
-    push_enclosing_class(ctx, class_qn);
-    ctx->enclosing_class_qn = class_qn;
-    ctx->enclosing_super_qn = super_qn;
-    ctx->enclosing_class_short = cname;
-
-    TSNode body = java_type_declaration_body(node);
-    if (!ts_node_is_null(body)) {
-        CBMScope *saved_scope = ctx->current_scope;
-        ctx->current_scope = cbm_scope_push(ctx->arena, saved_scope);
-
-        /* First pass: bind fields so methods see them. */
-        uint32_t n = ts_node_named_child_count(body);
-        for (uint32_t i = 0; i < n; i++) {
-            TSNode c = ts_node_named_child(body, i);
-            const char *k = ts_node_type(c);
-            if (strcmp(k, "field_declaration") == 0)
-                process_field_decl(ctx, c);
-        }
-        /* Second pass: methods + constructors + nested types. */
-        for (uint32_t i = 0; i < n; i++) {
-            TSNode c = ts_node_named_child(body, i);
-            const char *k = ts_node_type(c);
-            if (strcmp(k, "method_declaration") == 0) {
-                process_method_decl(ctx, c, class_qn, super_qn);
-            } else if (strcmp(k, "constructor_declaration") == 0) {
-                process_constructor_decl(ctx, c, class_qn, super_qn);
-            } else if (strcmp(k, "class_declaration") == 0 ||
-                       strcmp(k, "interface_declaration") == 0 ||
-                       strcmp(k, "enum_declaration") == 0 || strcmp(k, "record_declaration") == 0 ||
-                       strcmp(k, "annotation_type_declaration") == 0) {
-                java_process_class_decl(ctx, c);
-            } else if (strcmp(k, "static_initializer") == 0) {
-                if (ts_node_named_child_count(c) > 0) {
-                    process_block(ctx, ts_node_named_child(c, 0));
-                }
-            }
-        }
-
-        ctx->current_scope = saved_scope;
-    }
-
-    pop_enclosing_class(ctx);
-    ctx->enclosing_class_qn = saved_class;
-    ctx->enclosing_super_qn = saved_super;
-    ctx->enclosing_class_short = saved_short;
-}
+extern void cbm_java_walk_file(JavaLSPContext *ctx, const JavaWalkView *view, const TSNode *root);
 
 void java_lsp_process_file(JavaLSPContext *ctx, TSNode root) {
     if (ts_node_is_null(root))
         return;
-    /* First scan: package_declaration + imports (already pushed via init). */
-    uint32_t n = ts_node_named_child_count(root);
-    for (uint32_t i = 0; i < n; i++) {
-        TSNode c = ts_node_named_child(root, i);
-        const char *k = ts_node_type(c);
-        if (strcmp(k, "package_declaration") == 0) {
-            uint32_t pn = ts_node_named_child_count(c);
-            if (pn > 0) {
-                TSNode p = ts_node_named_child(c, 0);
-                ctx->package_name = java_node_text(ctx, p);
-            }
-        } else if (strcmp(k, "import_declaration") == 0) {
-            /* Flag `static` and on-demand. */
-            bool is_static = false;
-            bool is_on_demand = false;
-            const char *path = NULL;
-            uint32_t cn = ts_node_child_count(c);
-            for (uint32_t j = 0; j < cn; j++) {
-                TSNode cc = ts_node_child(c, j);
-                if (!ts_node_is_named(cc)) {
-                    char *t = java_node_text(ctx, cc);
-                    if (t && strcmp(t, "static") == 0)
-                        is_static = true;
-                    if (t && strcmp(t, "*") == 0)
-                        is_on_demand = true;
-                    if (t && strcmp(t, "asterisk") == 0)
-                        is_on_demand = true;
-                } else {
-                    const char *pk = ts_node_type(cc);
-                    if (strcmp(pk, "asterisk") == 0)
-                        is_on_demand = true;
-                    else if (strcmp(pk, "scoped_identifier") == 0 ||
-                             strcmp(pk, "identifier") == 0) {
-                        path = java_node_text(ctx, cc);
-                    }
-                }
-            }
-            if (path) {
-                if (is_on_demand) {
-                    int kind = is_static ? CBM_JAVA_IMPORT_STATIC_OD : CBM_JAVA_IMPORT_ON_DEMAND;
-                    java_lsp_add_import(ctx, "*", path, kind);
-                } else if (is_static) {
-                    /* Static import: target is fully-qualified — last segment
-                     * is the imported member. */
-                    const char *last_dot = strrchr(path, '.');
-                    const char *local = last_dot ? last_dot + 1 : path;
-                    java_lsp_add_import(ctx, local, path, CBM_JAVA_IMPORT_STATIC);
-                } else {
-                    const char *last_dot = strrchr(path, '.');
-                    const char *local = last_dot ? last_dot + 1 : path;
-                    java_lsp_add_import(ctx, local, path, CBM_JAVA_IMPORT_TYPE);
-                }
-            }
-        }
-    }
+    const JavaWalkView view = {
+        .arena = ctx->arena,
+        .module_qn = ctx->module_qn,
+        .scope = &ctx->current_scope,
+        .package = &ctx->package_name,
+        .method = &ctx->enclosing_method_qn,
+        .class_qn = &ctx->enclosing_class_qn,
+        .superclass = &ctx->enclosing_super_qn,
+        .class_short = &ctx->enclosing_class_short,
+    };
+    cbm_java_walk_file(ctx, &view, &root);
+}
 
-    /* Second scan: top-level type declarations. */
-    for (uint32_t i = 0; i < n; i++) {
-        TSNode c = ts_node_named_child(root, i);
-        const char *k = ts_node_type(c);
-        if (strcmp(k, "class_declaration") == 0 || strcmp(k, "interface_declaration") == 0 ||
-            strcmp(k, "enum_declaration") == 0 || strcmp(k, "record_declaration") == 0 ||
-            strcmp(k, "annotation_type_declaration") == 0) {
-            java_process_class_decl(ctx, c);
-        }
+extern void cbm_java_type_body(const TSNode *node, TSNode *out);
+
+static TSNode java_type_declaration_body(TSNode node) {
+    TSNode body = {0};
+    if (!ts_node_is_null(node)) {
+        cbm_java_type_body(&node, &body);
+        cbm_ffi_ts_node_written(&body);
     }
+    return body;
 }
 
 /* ── Call-edge resolution ─────────────────────────────────────────── */
 
-/* True when `callee_qn` names a member (or a constructor) of a registered type
- * the project does not declare — a JDK seed type. Such a target has no graph
- * node, and the pipeline must not hand it to a same-named project method. */
-static bool java_callee_is_external(const JavaLSPContext *ctx, const char *callee_qn) {
-    if (!ctx->registry || !callee_qn)
-        return false;
-    const CBMRegisteredType *self = cbm_registry_lookup_type(ctx->registry, callee_qn);
-    if (self)
-        return !java_is_project_type(self);
-    const char *dot = strrchr(callee_qn, '.');
-    if (!dot || dot == callee_qn)
-        return false;
-    char owner[JAVA_LSP_BUF];
-    size_t n = (size_t)(dot - callee_qn);
-    if (n >= sizeof(owner))
-        return false;
-    memcpy(owner, callee_qn, n);
-    owner[n] = '\0';
-    const CBMRegisteredType *rt = cbm_registry_lookup_type(ctx->registry, owner);
-    return rt && !java_is_project_type(rt);
+typedef struct {
+    CBMArena *arena;
+    const CBMTypeRegistry *registry;
+    CBMResolvedCallArray *output;
+    const char *caller;
+} JavaCallSink;
+
+typedef struct {
+    JavaCallSink sink;
+    const CBMScope *scope;
+    const char *class_qn;
+    const char *super_qn;
+    const char **enclosing;
+    int enclosing_depth;
+    const char **import_names;
+    const char **import_targets;
+    const int *import_kinds;
+    int import_count;
+    const char *module;
+    const char *package;
+    int registry_count;
+    const CBMTypeRegistry *fallback;
+    const char **memo_names;
+    bool *memo_values;
+    int memo_count;
+    int *memo_next;
+    int max_inherit_hops;
+} JavaDispatchView;
+
+typedef struct {
+    const char *name;
+    const char **methods;
+    const char **embedded;
+    bool is_interface;
+    bool is_alias;
+    bool is_project;
+} JavaDispatchType;
+
+typedef struct {
+    const char *name;
+    const char *receiver;
+} JavaDispatchFunc;
+
+extern void cbm_java_resolve_invocation(JavaLSPContext *ctx, const JavaDispatchView *view,
+                                        const TSNode *node);
+extern void cbm_java_emit_resolved(const JavaCallSink *sink, const char *callee,
+                                   const char *strategy, float confidence, CBMResolvedKind kind);
+extern void cbm_java_emit_unresolved(const JavaCallSink *sink, const char *spelling,
+                                     const char *reason, CBMResolvedKind kind);
+extern void cbm_java_stamp_calls(CBMResolvedCallArray *out, int first, const TSNode *node);
+
+JavaDispatchType cbm_java_dispatch_type(const CBMRegisteredType *row);
+JavaDispatchType cbm_java_dispatch_type_at(const CBMTypeRegistry *registry, int i);
+JavaDispatchFunc cbm_java_dispatch_func(const CBMRegisteredFunc *row);
+bool cbm_java_registry_project_prefix_exists(const CBMTypeRegistry *base, const char *prefix);
+void cbm_java_push_call(CBMResolvedCallArray *out, CBMArena *arena, const CBMResolvedCall *row);
+
+JavaDispatchType cbm_java_dispatch_type(const CBMRegisteredType *row) {
+    return (JavaDispatchType){
+        .name = row->qualified_name,
+        .methods = row->method_names,
+        .embedded = row->embedded_types,
+        .is_interface = row->is_interface,
+        .is_alias = row->alias_of != NULL,
+        .is_project = java_is_project_type(row),
+    };
 }
 
-/* `T`, `ID`, `SELF`: a type-variable spelling — one or two characters, or
- * capitals, digits and '_' only — that the file imports neither by name nor
- * through its package (`import org.jooq.impl.*;` makes `DSL` a type). A type
- * variable the resolver failed to bind can reach a receiver qualified by some
- * package; it is unknown, not a library type. */
-static bool java_is_type_var_spelling(const JavaLSPContext *ctx, const char *pkg, size_t pkg_len,
-                                      const char *simple) {
-    size_t n = strlen(simple);
-    bool caps = n > 0;
-    for (size_t i = 0; i < n && caps; i++) {
-        caps = isupper((unsigned char)simple[i]) || isdigit((unsigned char)simple[i]) ||
-               simple[i] == '_';
-    }
-    if (!caps && n > 2) {
-        return false;
-    }
-    for (int i = 0; i < ctx->import_count; i++) {
-        const char *target = ctx->import_target_qns[i];
-        if (ctx->import_kinds[i] == CBM_JAVA_IMPORT_TYPE && ctx->import_local_names[i] &&
-            strcmp(ctx->import_local_names[i], simple) == 0) {
-            return false;
-        }
-        if (ctx->import_kinds[i] == CBM_JAVA_IMPORT_ON_DEMAND && target &&
-            strlen(target) == pkg_len && strncmp(target, pkg, pkg_len) == 0) {
-            return false;
-        }
-    }
-    return true;
+JavaDispatchType cbm_java_dispatch_type_at(const CBMTypeRegistry *registry, int i) {
+    return cbm_java_dispatch_type(&registry->types[i]);
 }
 
-/* Whether the shared registry holds no project type under `prefix`
- * ("org.jooq."), memoised per package. */
-static bool java_package_is_external(JavaLSPContext *ctx, const CBMTypeRegistry *base,
-                                     const char *prefix) {
-    for (int i = 0; i < JAVA_EXT_MEMO; i++) {
-        if (ctx->ext_memo_pkg[i] && strcmp(ctx->ext_memo_pkg[i], prefix) == 0) {
-            return ctx->ext_memo_val[i];
-        }
-    }
+JavaDispatchFunc cbm_java_dispatch_func(const CBMRegisteredFunc *row) {
+    return (JavaDispatchFunc){.name = row->qualified_name, .receiver = row->receiver_type};
+}
+
+void cbm_java_push_call(CBMResolvedCallArray *out, CBMArena *arena, const CBMResolvedCall *row) {
+    CBM_MSAN_WRITTEN(row, sizeof(*row));
+    cbm_resolvedcall_push(out, arena, *row);
+}
+
+bool cbm_java_registry_project_prefix_exists(const CBMTypeRegistry *base, const char *prefix) {
     CBMArena scratch;
     cbm_arena_init(&scratch);
     CBMQNPrefixIter it;
@@ -1289,897 +732,91 @@ static bool java_package_is_external(JavaLSPContext *ctx, const CBMTypeRegistry 
         }
     }
     cbm_arena_destroy(&scratch);
-    int slot = ctx->ext_memo_next++ % JAVA_EXT_MEMO;
-    ctx->ext_memo_pkg[slot] = prefix;
-    ctx->ext_memo_val[slot] = !project;
-    return !project;
+    return project;
 }
 
-/* A receiver type the registry does not know, spelled with a package the
- * project declares no type in (`org.jooq.DSLContext` from an import): a
- * library type. The package is the segments before the first capitalised
- * one, so a nested type (`com.acme.Order.OrderBuilder`, registered flattened
- * as `com.acme.OrderBuilder`) is judged by `com.acme`. Cross-file runs only —
- * the shared registry is the one that knows every project package, and its
- * type order makes the probe a binary search. A path-derived QN
- * (project-prefixed) is an unresolved project spelling, never a library. */
-static bool java_receiver_is_external(JavaLSPContext *ctx, const char *recv_qn) {
-    const CBMTypeRegistry *base = ctx->registry ? ctx->registry->fallback : NULL;
-    if (!base || !recv_qn || !islower((unsigned char)recv_qn[0]))
-        return false;
-    const char *type = NULL;
-    for (const char *p = recv_qn; (p = strchr(p, '.')) != NULL; p++) {
-        if (isupper((unsigned char)p[1])) {
-            type = p + 1;
-            break;
-        }
-    }
-    if (!type)
-        return false;
-    size_t pkg_len = (size_t)(type - 1 - recv_qn);
-    const char *last = strrchr(recv_qn, '.');
-    if (java_is_type_var_spelling(ctx, recv_qn, pkg_len, last + 1))
-        return false;
-    /* The project segment; a file at the repository root has a module QN
-     * that is the project name alone. */
-    const char *mod_dot = ctx->module_qn ? strchr(ctx->module_qn, '.') : NULL;
-    size_t mod_len = mod_dot ? (size_t)(mod_dot - ctx->module_qn)
-                             : (ctx->module_qn ? strlen(ctx->module_qn) : 0);
-    if (mod_len && strncmp(recv_qn, ctx->module_qn, mod_len) == 0 && recv_qn[mod_len] == '.')
-        return false;
-    if (ctx->package_name && strlen(ctx->package_name) == pkg_len &&
-        strncmp(ctx->package_name, recv_qn, pkg_len) == 0)
-        return false;
-    /* "org.jooq." */
-    return java_package_is_external(ctx, base, cbm_arena_strndup(ctx->arena, recv_qn, pkg_len + 1));
-}
-
-static void java_emit_resolved_orig_kind(JavaLSPContext *ctx, const char *callee_qn,
-                                         const char *orig, const char *strategy, float confidence,
-                                         CBMResolvedKind kind) {
-    if (!ctx->resolved_calls || !ctx->enclosing_method_qn || !callee_qn)
-        return;
-    if (kind == CBM_RESOLVED_INVOCATION && java_callee_is_external(ctx, callee_qn)) {
-        strategy = "lsp_external";
-    }
-    CBMResolvedCall rc = {0};
-    rc.caller_qn = ctx->enclosing_method_qn;
-    rc.callee_qn = callee_qn;
-    rc.strategy = strategy;
-    rc.confidence = confidence;
-    rc.kind = kind;
-    // For data-flow resolutions, `reason` may carry the original textual
-    // callee when it differs from the resolved target. NULL for normal calls.
-    rc.reason = orig;
-    cbm_resolvedcall_push(ctx->resolved_calls, ctx->arena, rc);
-}
-
-static void java_emit_resolved_orig(JavaLSPContext *ctx, const char *callee_qn, const char *orig,
-                                    const char *strategy, float confidence) {
-    java_emit_resolved_orig_kind(ctx, callee_qn, orig, strategy, confidence,
-                                 CBM_RESOLVED_INVOCATION);
-}
-
-static void java_emit_resolved(JavaLSPContext *ctx, const char *callee_qn, const char *strategy,
-                               float confidence) {
-    java_emit_resolved_orig(ctx, callee_qn, NULL, strategy, confidence);
-}
-
-static void java_emit_resolved_reference(JavaLSPContext *ctx, const char *callee_qn,
-                                         const char *strategy, float confidence) {
-    java_emit_resolved_orig_kind(ctx, callee_qn, NULL, strategy, confidence,
-                                 CBM_RESOLVED_CALL_REFERENCE);
+static JavaCallSink java_call_sink(const JavaLSPContext *ctx) {
+    return (JavaCallSink){
+        .arena = ctx->arena,
+        .registry = ctx->registry,
+        .output = ctx->resolved_calls,
+        .caller = ctx->enclosing_method_qn,
+    };
 }
 
 static void java_stamp_resolved_site(JavaLSPContext *ctx, int first, TSNode site) {
-    if (!ctx->resolved_calls || ts_node_is_null(site) || first < 0) {
-        return;
-    }
-    for (int i = first; i < ctx->resolved_calls->count; i++) {
-        ctx->resolved_calls->items[i].site_start_byte = ts_node_start_byte(site);
-        ctx->resolved_calls->items[i].site_end_byte = ts_node_end_byte(site);
-    }
+    if (!ts_node_is_null(site))
+        cbm_java_stamp_calls(ctx->resolved_calls, first, &site);
 }
 
-static void java_emit_resolved_reference_at(JavaLSPContext *ctx, const char *callee_qn,
+static void java_emit_resolved_kind(JavaLSPContext *ctx, const char *callee, const char *strategy,
+                                    float confidence, CBMResolvedKind kind) {
+    const JavaCallSink sink = java_call_sink(ctx);
+    cbm_java_emit_resolved(&sink, callee, strategy, confidence, kind);
+}
+
+static void java_emit_resolved(JavaLSPContext *ctx, const char *callee, const char *strategy,
+                               float confidence) {
+    java_emit_resolved_kind(ctx, callee, strategy, confidence, CBM_RESOLVED_INVOCATION);
+}
+
+static void java_emit_resolved_reference_at(JavaLSPContext *ctx, const char *callee,
                                             const char *strategy, float confidence, TSNode site) {
     int first = ctx->resolved_calls ? ctx->resolved_calls->count : -1;
-    java_emit_resolved_reference(ctx, callee_qn, strategy, confidence);
+    java_emit_resolved_kind(ctx, callee, strategy, confidence, CBM_RESOLVED_CALL_REFERENCE);
     java_stamp_resolved_site(ctx, first, site);
 }
 
-static void java_emit_unresolved_kind(JavaLSPContext *ctx, const char *expr_text,
-                                      const char *reason, CBMResolvedKind kind) {
-    if (!ctx->resolved_calls || !ctx->enclosing_method_qn)
-        return;
-    CBMResolvedCall rc = {0};
-    rc.caller_qn = ctx->enclosing_method_qn;
-    rc.callee_qn = expr_text ? expr_text : "?";
-    rc.strategy = "lsp_unresolved";
-    rc.confidence = 0.0f;
-    rc.reason = reason;
-    rc.kind = kind;
-    cbm_resolvedcall_push(ctx->resolved_calls, ctx->arena, rc);
-}
-
-static void java_emit_unresolved(JavaLSPContext *ctx, const char *expr_text, const char *reason) {
-    java_emit_unresolved_kind(ctx, expr_text, reason, CBM_RESOLVED_INVOCATION);
-}
-
-static void java_emit_unresolved_reference(JavaLSPContext *ctx, const char *expr_text,
-                                           const char *reason) {
-    java_emit_unresolved_kind(ctx, expr_text, reason, CBM_RESOLVED_CALL_REFERENCE);
-}
-
-static void java_emit_unresolved_reference_at(JavaLSPContext *ctx, const char *expr_text,
+static void java_emit_unresolved_reference_at(JavaLSPContext *ctx, const char *spelling,
                                               const char *reason, TSNode site) {
     int first = ctx->resolved_calls ? ctx->resolved_calls->count : -1;
-    java_emit_unresolved_reference(ctx, expr_text, reason);
+    const JavaCallSink sink = java_call_sink(ctx);
+    cbm_java_emit_unresolved(&sink, spelling, reason, CBM_RESOLVED_CALL_REFERENCE);
     java_stamp_resolved_site(ctx, first, site);
-}
-
-/* Find a sole concrete in-project implementer of interface `iface_qn` that
- * declares method `mname`. Returns the implementer's QN when exactly ONE
- * exists (else NULL), and sets *out_count to the number found (capped at 2,
- * so 2 means "two or more"). Walks the registered-type parent chain to
- * confirm true subtyping. Mirrors the inline detection that used to live in
- * resolve_method_call so both the f-found and f-absent interface paths share
- * identical semantics. */
-static const char *java_find_sole_impl(JavaLSPContext *ctx, const char *iface_qn, const char *mname,
-                                       int *out_count) {
-    const char *first = NULL; /* first distinct impl QN seen */
-    int distinct = 0;         /* distinct impl classes (capped at 2) */
-    const char *iface_dot = strrchr(iface_qn, '.');
-    const char *iface_bare = iface_dot ? iface_dot + 1 : iface_qn;
-    for (int ti = 0; ti < ctx->registry->type_count && distinct < 2; ti++) {
-        const CBMRegisteredType *cand = &ctx->registry->types[ti];
-        if (cand->is_interface || !cand->qualified_name || cand->alias_of)
-            continue;
-        /* Does cand declare `mname`? The method-name array is often empty for
-         * fixture classes; the method REGISTRY is the authoritative source the
-         * dispatch path already uses, so consult it first and fall back to the
-         * name array. */
-        bool has = cbm_registry_lookup_method(ctx->registry, cand->qualified_name, mname) != NULL;
-        if (!has && cand->method_names) {
-            for (int mi = 0; cand->method_names[mi]; mi++) {
-                if (strcmp(cand->method_names[mi], mname) == 0) {
-                    has = true;
-                    break;
-                }
-            }
-        }
-        if (!has)
-            continue;
-        /* Subtype check: walk cand's supertype chain, matching iface by FULL
-         * QN or BARE name. The registry holds duplicate type entries whose
-         * `embedded_types` list a supertype sometimes by short name ("Shape")
-         * and sometimes by full QN ("proj.Shape"); a full-QN-only comparison
-         * silently misses the short-name form, so compare both. */
-        const char *cur = cand->qualified_name;
-        bool subtype = false;
-        for (int hops = 0; hops < JAVA_LSP_MAX_INHERIT_HOPS && cur && !subtype; hops++) {
-            const CBMRegisteredType *ct = cbm_registry_lookup_type(ctx->registry, cur);
-            if (!ct || !ct->embedded_types)
-                break;
-            const char *next = NULL;
-            for (int pi = 0; ct->embedded_types[pi]; pi++) {
-                const char *e = ct->embedded_types[pi];
-                const char *edot = strrchr(e, '.');
-                const char *ebare = edot ? edot + 1 : e;
-                if (strcmp(e, iface_qn) == 0 || strcmp(ebare, iface_bare) == 0) {
-                    subtype = true;
-                    break;
-                }
-                if (!next)
-                    next = e; /* first supertype → continue the walk upward */
-            }
-            cur = next;
-        }
-        if (!subtype)
-            continue;
-        /* Count DISTINCT impl classes: the registry duplicates entries per
-         * class, so dedup by QN — two entries of one class must not read as
-         * two implementers. */
-        if (!first) {
-            first = cand->qualified_name;
-            distinct = 1;
-        } else if (strcmp(first, cand->qualified_name) != 0) {
-            distinct = 2;
-        }
-    }
-    if (out_count)
-        *out_count = distinct;
-    return distinct == 1 ? first : NULL;
-}
-
-/* Emit the resolution for an interface-typed receiver `iface_qn` calling
- * `mname`: a sole concrete in-project impl → lsp_interface_resolve (resolved
- * to that impl's method, with a synthesized QN when the method isn't in the
- * method registry); two-or-more impls → lsp_interface_dispatch on a synthesized
- * iface-qualified target. Returns true when it emitted (caller should return),
- * false when there is NO in-project implementer (impl_count == 0) so the caller
- * can fall back to dispatching on the interface's own method — this keeps JDK
- * interface calls (List/Stream/Predicate, no in-project impl) resolving via the
- * strict type_dispatch path instead of being downgraded to interface_dispatch. */
-static bool java_emit_interface_resolution(JavaLSPContext *ctx, const char *iface_qn,
-                                           const char *mname) {
-    int impl_count = 0;
-    const char *sole_impl = java_find_sole_impl(ctx, iface_qn, mname, &impl_count);
-    if (impl_count == 1 && sole_impl) {
-        const CBMRegisteredFunc *cf = cbm_registry_lookup_method(ctx->registry, sole_impl, mname);
-        const char *target =
-            cf ? cf->qualified_name : cbm_arena_sprintf(ctx->arena, "%s.%s", sole_impl, mname);
-        java_emit_resolved(ctx, target, "lsp_interface_resolve", 0.85f);
-        return true;
-    }
-    if (impl_count >= 2) {
-        java_emit_resolved(ctx, cbm_arena_sprintf(ctx->arena, "%s.%s", iface_qn, mname),
-                           "lsp_interface_dispatch", 0.80f);
-        return true;
-    }
-    return false; /* impl_count == 0: caller falls back to type_dispatch. */
 }
 
 static void resolve_method_call(JavaLSPContext *ctx, TSNode call) {
-    TSNode obj = ts_node_child_by_field_name(call, "object", 6);
-    TSNode name_node = ts_node_child_by_field_name(call, "name", 4);
-    if (ts_node_is_null(name_node))
-        return;
-    char *mname = java_node_text(ctx, name_node);
-    if (!mname)
-        return;
-    int arity = count_call_args(call);
-
-    /* Bare call: `foo()`. */
-    if (ts_node_is_null(obj)) {
-        if (ctx->enclosing_class_qn) {
-            const CBMRegisteredFunc *f =
-                java_lookup_method(ctx, ctx->enclosing_class_qn, mname, arity);
-            if (f) {
-                const char *strategy = "lsp_type_dispatch";
-                if (f->receiver_type && strcmp(f->receiver_type, ctx->enclosing_class_qn) != 0) {
-                    strategy = "lsp_inherited_dispatch";
-                }
-                java_emit_resolved(ctx, f->qualified_name, strategy, 0.95f);
-                return;
-            }
-        }
-        /* JLS §15.12.1: a bare call inside an inner class also looks up the
-         * call against each enclosing-class scope. Walk outer classes. */
-        for (int i = ctx->enclosing_class_depth - 2; i >= 0; i--) {
-            const char *outer = ctx->enclosing_class_stack[i];
-            if (!outer)
-                continue;
-            const CBMRegisteredFunc *f = java_lookup_method(ctx, outer, mname, arity);
-            if (f) {
-                java_emit_resolved(ctx, f->qualified_name, "lsp_outer_dispatch", 0.92f);
-                return;
-            }
-        }
-        /* Static import. */
-        for (int i = java_import_first(ctx, mname); i >= 0; i = java_import_next(ctx, mname, i)) {
-            if (ctx->import_kinds[i] != CBM_JAVA_IMPORT_STATIC)
-                continue;
-            if (strcmp(ctx->import_local_names[i], mname) != 0)
-                continue;
-            const char *target = ctx->import_target_qns[i];
-            const char *last_dot = strrchr(target, '.');
-            if (!last_dot)
-                continue;
-            char *cls = cbm_arena_strndup(ctx->arena, target, (size_t)(last_dot - target));
-            const CBMRegisteredFunc *f = java_lookup_method(ctx, cls, mname, arity);
-            if (!f && ctx->registry) {
-                /* The import is written package-qualified ("demo.Util"), but the
-                 * class is registered under the project/directory QN
-                 * ("<proj>.Util") when the `package` declaration and the file's
-                 * directory differ. Resolve the import's class by its short name
-                 * against the registry and retry — preferring an in-module match.
-                 * Mirrors the C++ short-name type fallback. */
-                const char *cls_dot = strrchr(cls, '.');
-                const char *cls_short = cls_dot ? cls_dot + 1 : cls;
-                size_t sl = strlen(cls_short);
-                for (int ti = 0; ti < ctx->registry->type_count && !f; ti++) {
-                    const char *q = ctx->registry->types[ti].qualified_name;
-                    if (!q) {
-                        continue;
-                    }
-                    size_t ql = strlen(q);
-                    if (ql > sl + 1 && q[ql - sl - 1] == '.' &&
-                        strcmp(q + ql - sl, cls_short) == 0) {
-                        f = java_lookup_method(ctx, q, mname, arity);
-                    }
-                }
-            }
-            if (f) {
-                java_emit_resolved(ctx, f->qualified_name, "lsp_static_import", 0.92f);
-                return;
-            }
-            /* Couldn't find the method — emit the qualified path anyway so
-             * the registry-name resolver can pick it up. */
-            java_emit_resolved(ctx, target, "lsp_static_import_text", 0.80f);
-            return;
-        }
-        /* Fall back to default: emit unresolved. */
-        java_emit_unresolved(ctx, mname, "no_enclosing_class");
-        return;
-    }
-
-    /* `super.method()` */
-    if (strcmp(ts_node_type(obj), "super") == 0) {
-        const char *super_qn =
-            ctx->enclosing_super_qn ? ctx->enclosing_super_qn : "java.lang.Object";
-        const CBMRegisteredFunc *f = java_lookup_method(ctx, super_qn, mname, arity);
-        if (f) {
-            java_emit_resolved(ctx, f->qualified_name, "lsp_super_dispatch", 0.95f);
-            return;
-        }
-        java_emit_unresolved(ctx, mname, "super_no_match");
-        return;
-    }
-
-    /* `this.method()` */
-    if (strcmp(ts_node_type(obj), "this") == 0) {
-        if (ctx->enclosing_class_qn) {
-            const CBMRegisteredFunc *f =
-                java_lookup_method(ctx, ctx->enclosing_class_qn, mname, arity);
-            if (f) {
-                java_emit_resolved(ctx, f->qualified_name, "lsp_this_dispatch", 0.95f);
-                return;
-            }
-        }
-        java_emit_unresolved(ctx, mname, "this_no_match");
-        return;
-    }
-
-    /* Static call via classname. */
-    if (strcmp(ts_node_type(obj), "identifier") == 0) {
-        char *oname = java_node_text(ctx, obj);
-        if (oname && cbm_type_is_unknown(cbm_scope_lookup(ctx->current_scope, oname))) {
-            const char *cls_qn = java_resolve_type_name(ctx, oname);
-            if (cls_qn) {
-                const CBMRegisteredFunc *f = java_lookup_method(ctx, cls_qn, mname, arity);
-                if (f) {
-                    java_emit_resolved(ctx, f->qualified_name, "lsp_static_call", 0.95f);
-                    return;
-                }
-            }
-        }
-    }
-
-    /* Instance dispatch. */
-    const CBMType *recv = java_eval_expr_type(ctx, obj);
-    const CBMType *base = recv;
-    const char *recv_qn = NULL;
-    if (base && base->kind == CBM_TYPE_NAMED)
-        recv_qn = base->data.named.qualified_name;
-    else if (base && base->kind == CBM_TYPE_TEMPLATE)
-        recv_qn = base->data.template_type.template_name;
-
-    if (recv_qn) {
-        const CBMRegisteredFunc *f = java_lookup_method(ctx, recv_qn, mname, arity);
-        if (f) {
-            /* When the receiver is an interface, java_lookup_method finds the
-             * interface's OWN (abstract/default) method. Prefer resolving to a
-             * sole concrete in-project implementer first; only fall through to
-             * type_dispatch on the interface method when there is NO in-project
-             * impl (e.g. JDK List/Stream/Predicate), keeping those strict. */
-            const CBMRegisteredType *rt0 = cbm_registry_lookup_type(ctx->registry, recv_qn);
-            if (rt0 && rt0->is_interface && java_emit_interface_resolution(ctx, recv_qn, mname)) {
-                return;
-            }
-            const char *strategy = "lsp_type_dispatch";
-            if (f->receiver_type && strcmp(f->receiver_type, recv_qn) != 0) {
-                strategy = "lsp_inherited_dispatch";
-            }
-            java_emit_resolved(ctx, f->qualified_name, strategy, 0.95f);
-            return;
-        }
-        /* Interface dispatch with no directly-registered method: resolve to a
-         * sole concrete impl, else a synthesized iface-qualified dispatch. */
-        const CBMRegisteredType *rt = cbm_registry_lookup_type(ctx->registry, recv_qn);
-        if (rt && rt->is_interface) {
-            if (java_emit_interface_resolution(ctx, recv_qn, mname)) {
-                return;
-            }
-            java_emit_resolved(ctx, cbm_arena_sprintf(ctx->arena, "%s.%s", recv_qn, mname),
-                               "lsp_interface_dispatch", 0.80f);
-            return;
-        }
-        /* A library type the registry does not hold: no method of it can be
-         * looked up, but no project method is its target either. A seeded
-         * JDK type with no such method stays a diagnostic below, as Rust's
-         * gate (#2053) needs a positively resolved std method. */
-        if (!rt && java_receiver_is_external(ctx, recv_qn)) {
-            java_emit_resolved(ctx, cbm_arena_sprintf(ctx->arena, "%s.%s", recv_qn, mname),
-                               "lsp_external", 0.90f);
-            return;
-        }
-        java_emit_unresolved(ctx, cbm_arena_sprintf(ctx->arena, "%s.%s", recv_qn, mname),
-                             "no_method_match");
-        return;
-    }
-
-    java_emit_unresolved(ctx, mname, "no_receiver_type");
-}
-
-/* ── Functional-interface SAM table + lambda inference ──────────────
- *
- * Java functional interfaces define a Single Abstract Method (SAM); when a
- * lambda or method reference is passed as that arg, the lambda's parameter
- * types come from the SAM's parameter types after generic substitution
- * from the receiver context (JLS §15.27.3). Without this, lambda-body type
- * resolution degrades to UNKNOWN — the single biggest gap vs JDT-LS.
- *
- * Strategy:
- *   - Hand-coded table of common functional interfaces → (sam_name, arity).
- *   - When walking a method_invocation, check each arg position; if the
- *     resolved method's param-type at that position is a known FI, bind
- *     the lambda's formal_parameters to the SAM's parameter types
- *     (substituted from the receiver's template args), then recursively
- *     walk the lambda body in that scope.
- *
- * Coverage: java.util.function.* (21 entries), Runnable, Comparable,
- * Comparator, Iterable.iterator (rarely used as a SAM target but cheap
- * to include), Callable (java.util.concurrent). Adding more is one-line. */
-
-typedef struct {
-    const char *qn;  /* fully-qualified functional interface */
-    const char *sam; /* the SAM method's short name */
-    int arity;       /* number of params on the SAM */
-} JavaSAMSpec;
-
-static const JavaSAMSpec JAVA_SAM_TABLE[] = {
-    {"java.util.function.Function", "apply", 1},
-    {"java.util.function.BiFunction", "apply", 2},
-    {"java.util.function.UnaryOperator", "apply", 1},
-    {"java.util.function.BinaryOperator", "apply", 2},
-    {"java.util.function.Predicate", "test", 1},
-    {"java.util.function.BiPredicate", "test", 2},
-    {"java.util.function.Consumer", "accept", 1},
-    {"java.util.function.BiConsumer", "accept", 2},
-    {"java.util.function.Supplier", "get", 0},
-    {"java.util.function.IntFunction", "apply", 1},
-    {"java.util.function.LongFunction", "apply", 1},
-    {"java.util.function.DoubleFunction", "apply", 1},
-    {"java.util.function.IntPredicate", "test", 1},
-    {"java.util.function.LongPredicate", "test", 1},
-    {"java.util.function.DoublePredicate", "test", 1},
-    {"java.util.function.IntConsumer", "accept", 1},
-    {"java.util.function.LongConsumer", "accept", 1},
-    {"java.util.function.DoubleConsumer", "accept", 1},
-    {"java.util.function.IntSupplier", "getAsInt", 0},
-    {"java.util.function.LongSupplier", "getAsLong", 0},
-    {"java.util.function.DoubleSupplier", "getAsDouble", 0},
-    {"java.util.function.BooleanSupplier", "getAsBoolean", 0},
-    {"java.util.function.ToIntFunction", "applyAsInt", 1},
-    {"java.util.function.ToLongFunction", "applyAsLong", 1},
-    {"java.util.function.ToDoubleFunction", "applyAsDouble", 1},
-    {"java.lang.Runnable", "run", 0},
-    {"java.util.Comparator", "compare", 2},
-    {"java.lang.Comparable", "compareTo", 1},
-    {"java.util.concurrent.Callable", "call", 0},
-    {NULL, NULL, 0},
-};
-
-static const JavaSAMSpec *find_sam(const char *qn) {
-    if (!qn)
-        return NULL;
-    for (int i = 0; JAVA_SAM_TABLE[i].qn; i++) {
-        if (strcmp(JAVA_SAM_TABLE[i].qn, qn) == 0)
-            return &JAVA_SAM_TABLE[i];
-    }
-    return NULL;
-}
-
-/* Compute the SAM's `param_idx`-th parameter type for a functional interface
- * `fi_qn` parameterized with `targs`. Returns cbm_type_unknown() when the
- * parametric mapping isn't modeled (e.g. specialized primitive variants). */
-static const CBMType *sam_param_type(CBMArena *a, const char *fi_qn, int param_idx,
-                                     const CBMType *const *targs, int targ_count) {
-    if (!fi_qn)
-        return cbm_type_unknown();
-
-    /* Single-template-arg interfaces where SAM uses targ[0]. */
-    static const char *single_t[] = {
-        "java.util.function.Function",
-        "java.util.function.UnaryOperator",
-        "java.util.function.Predicate",
-        "java.util.function.Consumer",
-        "java.util.function.IntFunction",
-        "java.util.function.LongFunction",
-        "java.util.function.DoubleFunction",
-        "java.util.function.ToIntFunction",
-        "java.util.function.ToLongFunction",
-        "java.util.function.ToDoubleFunction",
-        NULL,
+    const JavaDispatchView view = {
+        .sink = java_call_sink(ctx),
+        .scope = ctx->current_scope,
+        .class_qn = ctx->enclosing_class_qn,
+        .super_qn = ctx->enclosing_super_qn,
+        .enclosing = ctx->enclosing_class_stack,
+        .enclosing_depth = ctx->enclosing_class_depth,
+        .import_names = ctx->import_local_names,
+        .import_targets = ctx->import_target_qns,
+        .import_kinds = ctx->import_kinds,
+        .import_count = ctx->import_count,
+        .module = ctx->module_qn,
+        .package = ctx->package_name,
+        .registry_count = ctx->registry ? ctx->registry->type_count : 0,
+        .fallback = ctx->registry ? ctx->registry->fallback : NULL,
+        .memo_names = ctx->ext_memo_pkg,
+        .memo_values = ctx->ext_memo_val,
+        .memo_count = JAVA_EXT_MEMO,
+        .memo_next = &ctx->ext_memo_next,
+        .max_inherit_hops = JAVA_LSP_MAX_INHERIT_HOPS,
     };
-    for (int i = 0; single_t[i]; i++) {
-        if (strcmp(single_t[i], fi_qn) == 0 && param_idx == 0 && targ_count >= 1) {
-            return targs[0] ? targs[0] : cbm_type_unknown();
-        }
-    }
-    /* Two-template-arg, two-param interfaces — params map to targs[0], targs[1]. */
-    if (strcmp(fi_qn, "java.util.function.BiFunction") == 0 ||
-        strcmp(fi_qn, "java.util.function.BiPredicate") == 0 ||
-        strcmp(fi_qn, "java.util.function.BiConsumer") == 0 ||
-        strcmp(fi_qn, "java.util.function.BinaryOperator") == 0) {
-        if (param_idx <= 1 && targ_count > param_idx) {
-            return targs[param_idx] ? targs[param_idx] : cbm_type_unknown();
-        }
-    }
-    /* Comparator<T>.compare(T, T) — both params share targ[0]. */
-    if (strcmp(fi_qn, "java.util.Comparator") == 0) {
-        if (param_idx <= 1 && targ_count >= 1) {
-            return targs[0] ? targs[0] : cbm_type_unknown();
-        }
-    }
-    /* Comparable<T>.compareTo(T) — single param of type targ[0]. */
-    if (strcmp(fi_qn, "java.lang.Comparable") == 0) {
-        if (param_idx == 0 && targ_count >= 1) {
-            return targs[0] ? targs[0] : cbm_type_unknown();
-        }
-    }
-    /* Primitive-specialized interfaces — SAM param is a Java primitive. */
-    if (strcmp(fi_qn, "java.util.function.IntPredicate") == 0 ||
-        strcmp(fi_qn, "java.util.function.IntConsumer") == 0) {
-        return cbm_type_builtin(a, "int");
-    }
-    if (strcmp(fi_qn, "java.util.function.LongPredicate") == 0 ||
-        strcmp(fi_qn, "java.util.function.LongConsumer") == 0) {
-        return cbm_type_builtin(a, "long");
-    }
-    if (strcmp(fi_qn, "java.util.function.DoublePredicate") == 0 ||
-        strcmp(fi_qn, "java.util.function.DoubleConsumer") == 0) {
-        return cbm_type_builtin(a, "double");
-    }
-    return cbm_type_unknown();
+    cbm_java_resolve_invocation(ctx, &view, &call);
 }
 
-/* Heuristic table mapping (receiver kind, method name) → lambda arg shape.
- *
- * Used when the registry's CBMRegisteredFunc lacks param-type metadata
- * (most stdlib registrations are return-only) but the receiver's template
- * args make the SAM-arg type unambiguous.
- *
- * Returns true and fills out_arity + out_param[0..1] when a heuristic
- * matches. The lambda binder then uses these directly without going
- * through the SAM-spec table. */
-static bool method_implies_lambda_args(const char *recv_qn, const char *method_name,
-                                       const CBMType *const *targs, int targ_count, int *out_arity,
-                                       const CBMType **out_param0, const CBMType **out_param1) {
-    *out_arity = 0;
-    *out_param0 = NULL;
-    *out_param1 = NULL;
-    if (!recv_qn || !method_name || !targs || targ_count <= 0)
-        return false;
+/* ── Functional-interface SAM table + lambda inference ───────────── */
 
-    /* 1-param lambdas over T0 — Predicate / Consumer / Function shapes. */
-    static const char *one_arg_methods[] = {
-        "forEach",         "filter",   "map",       "flatMap",     "peek",      "removeIf",
-        "anyMatch",        "allMatch", "noneMatch", "takeWhile",   "dropWhile", "ifPresent",
-        "ifPresentOrElse", "mapToInt", "mapToLong", "mapToDouble", "filter",    NULL,
-    };
-    for (int i = 0; one_arg_methods[i]; i++) {
-        if (strcmp(method_name, one_arg_methods[i]) == 0) {
-            *out_arity = 1;
-            *out_param0 = targs[0];
-            return true;
-        }
-    }
-    /* Map<K,V>.forEach takes BiConsumer<K, V> (2 params). */
-    if (cbm_java_is_map_like(recv_qn) && targ_count >= 2) {
-        if (strcmp(method_name, "forEach") == 0 || strcmp(method_name, "replaceAll") == 0 ||
-            strcmp(method_name, "compute") == 0 || strcmp(method_name, "computeIfPresent") == 0 ||
-            strcmp(method_name, "merge") == 0) {
-            *out_arity = 2;
-            *out_param0 = targs[0];
-            *out_param1 = targs[1];
-            return true;
-        }
-        if (strcmp(method_name, "computeIfAbsent") == 0) {
-            /* Function<K, V> — 1-arg of K. */
-            *out_arity = 1;
-            *out_param0 = targs[0];
-            return true;
-        }
-    }
-    /* Comparator-typed args — keep simple: Comparator<T0>.compare(T0, T0). */
-    if (strcmp(method_name, "sort") == 0 && targ_count >= 1) {
-        *out_arity = 2;
-        *out_param0 = targs[0];
-        *out_param1 = targs[0];
-        return true;
-    }
-    return false;
+extern int cbm_java_sam_arity(const char *name);
+extern uint32_t cbm_java_bind_lambda_args(JavaLSPContext *ctx, CBMArena *arena,
+                                         CBMScope **scope, const TSNode *node,
+                                         const CBMRegisteredFunc *resolved, const CBMType *receiver);
+void cbm_java_resolve_lambda_body(JavaLSPContext *ctx, const TSNode *node);
+
+void cbm_java_resolve_lambda_body(JavaLSPContext *ctx, const TSNode *node) {
+    cbm_ffi_ts_node_written(node);
+    java_resolve_calls_in_node(ctx, *node);
 }
 
-/* When a method on a TEMPLATE receiver returns a NAMED type that is itself
- * a parametric "carrier" (Stream, Iterator, Optional, …), preserve the
- * receiver's element type so chained lambda inference keeps working.
- *
- * This is the fix for `xs.stream().filter(x -> x.foo())` losing track of
- * String inside the filter lambda — without propagation, stream() would
- * return bare NAMED(Stream) with no template args, and the SAM binder
- * couldn't substitute T0. */
-const CBMType *cbm_java_propagate_template(CBMArena *a, const char *recv_qn, const char *method_name,
-                                         const CBMType *const *recv_targs, int recv_targ_count,
-                                         const CBMType *return_t) {
-    if (!return_t || return_t->kind != CBM_TYPE_NAMED)
-        return return_t;
-    if (recv_targ_count <= 0 || !recv_targs)
-        return return_t;
-    const char *ret_qn = return_t->data.named.qualified_name;
-    if (!ret_qn)
-        return return_t;
-
-    /* Carriers that preserve T0. */
-    static const char *t0_carriers[] = {
-        "java.util.stream.Stream", "java.util.Iterator",   "java.util.ListIterator",
-        "java.util.Spliterator",   "java.util.Optional",   "java.util.List",
-        "java.util.Set",           "java.util.Collection", "java.lang.Iterable",
-        "java.util.Queue",         "java.util.Deque",      NULL,
-    };
-    bool is_t0 = false;
-    for (int i = 0; t0_carriers[i]; i++) {
-        if (strcmp(t0_carriers[i], ret_qn) == 0) {
-            is_t0 = true;
-            break;
-        }
-    }
-    if (is_t0) {
-        const CBMType **args = (const CBMType **)cbm_arena_alloc(a, 2 * sizeof(*args));
-        if (!args)
-            return return_t;
-        args[0] = recv_targs[0];
-        args[1] = NULL;
-        return cbm_type_template(a, ret_qn, args, 1);
-    }
-
-    /* Map.keySet → Set<K>, Map.values → Collection<V>, Map.entrySet → Set<Entry<K,V>>. */
-    if (cbm_java_is_map_like(recv_qn) && recv_targ_count >= 2) {
-        const CBMType **args = (const CBMType **)cbm_arena_alloc(a, 2 * sizeof(*args));
-        if (!args)
-            return return_t;
-        if (strcmp(method_name, "keySet") == 0) {
-            args[0] = recv_targs[0];
-            args[1] = NULL;
-            return cbm_type_template(a, "java.util.Set", args, 1);
-        }
-        if (strcmp(method_name, "values") == 0) {
-            args[0] = recv_targs[1];
-            args[1] = NULL;
-            return cbm_type_template(a, "java.util.Collection", args, 1);
-        }
-    }
-    return return_t;
-}
-
-/* Given a method-invocation node and its resolved CBMRegisteredFunc, walk
- * each lambda argument: bind its formal_parameters to the SAM's parameter
- * types (with generic substitution from the receiver's template args), then
- * resolve calls inside the lambda body against the freshly-bound scope.
- *
- * Returns a bitmask of arg indices that were handled here so the generic
- * walker can skip them. */
 static uint32_t bind_lambda_args(JavaLSPContext *ctx, TSNode call_node,
                                  const CBMRegisteredFunc *resolved, const CBMType *recv_type) {
-    uint32_t handled_mask = 0;
-    TSNode args_node = ts_node_child_by_field_name(call_node, "arguments", 9);
-    if (ts_node_is_null(args_node))
-        return handled_mask;
-    const CBMType *const *param_types = NULL;
-    if (resolved && resolved->signature && resolved->signature->kind == CBM_TYPE_FUNC) {
-        param_types = resolved->signature->data.func.param_types;
-    }
-    /* param_types is NULL-terminated with the DECLARED param count — the call
-     * site may pass MORE arguments (overload mismatch, varargs). Indexing by
-     * the raw argument index read past the terminator and dereferenced
-     * whatever followed in the arena (elasticsearch SIGSEGV; same OOB family
-     * as #427). Bound every access by the array's own length. */
-    int param_type_count = 0;
-    if (param_types) {
-        while (param_types[param_type_count]) {
-            param_type_count++;
-        }
-    }
-    /* Even without registry param_types, the heuristic (recv_qn + method_name
-     * → arg shape) often pins the lambda type — that's the path that
-     * handles `xs.forEach(x -> ...)` and `xs.stream().filter(x -> ...)`
-     * given that stdlib registrations don't model arg types. */
-
-    /* Gather receiver template args for substitution. */
-    const CBMType *const *recv_targs = NULL;
-    int recv_targ_count = 0;
-    const char *recv_qn = NULL;
-    if (recv_type && recv_type->kind == CBM_TYPE_TEMPLATE) {
-        recv_targs = recv_type->data.template_type.template_args;
-        recv_targ_count = recv_type->data.template_type.arg_count;
-        recv_qn = recv_type->data.template_type.template_name;
-    } else if (recv_type && recv_type->kind == CBM_TYPE_NAMED) {
-        recv_qn = recv_type->data.named.qualified_name;
-    }
-
-    /* Method name (for heuristic). */
-    TSNode mname_node = ts_node_child_by_field_name(call_node, "name", 4);
-    char *mname = ts_node_is_null(mname_node) ? NULL : java_node_text(ctx, mname_node);
-
-    uint32_t n = ts_node_named_child_count(args_node);
-    for (uint32_t i = 0; i < n && i < 32; i++) {
-        TSNode arg = ts_node_named_child(args_node, i);
-        const char *kind = ts_node_type(arg);
-        if (strcmp(kind, "lambda_expression") != 0)
-            continue;
-
-        /* First try registry-driven SAM inference. */
-        const CBMType *expected =
-            (param_types && i < (uint32_t)param_type_count) ? param_types[i] : NULL;
-        if (!expected && recv_qn && mname && recv_targ_count > 0) {
-            /* Heuristic path: bind lambda directly using receiver template
-             * args + recognized method name, skipping the SAM table. */
-            int h_arity = 0;
-            const CBMType *h_p0 = NULL;
-            const CBMType *h_p1 = NULL;
-            if (method_implies_lambda_args(recv_qn, mname, recv_targs, recv_targ_count, &h_arity,
-                                           &h_p0, &h_p1)) {
-                TSNode params_node = ts_node_child_by_field_name(arg, "parameters", 10);
-                TSNode body_node = ts_node_child_by_field_name(arg, "body", 4);
-                if (!ts_node_is_null(body_node)) {
-                    CBMScope *saved = ctx->current_scope;
-                    ctx->current_scope = cbm_scope_push(ctx->arena, saved);
-
-                    if (!ts_node_is_null(params_node)) {
-                        const char *pn_kind = ts_node_type(params_node);
-                        if (strcmp(pn_kind, "identifier") == 0) {
-                            char *pname = java_node_text(ctx, params_node);
-                            if (pname)
-                                cbm_scope_bind(ctx->current_scope, pname, h_p0);
-                        } else if (strcmp(pn_kind, "inferred_parameters") == 0 ||
-                                   strcmp(pn_kind, "formal_parameters") == 0) {
-                            uint32_t pc = ts_node_named_child_count(params_node);
-                            int idx = 0;
-                            for (uint32_t pi = 0; pi < pc; pi++) {
-                                TSNode p = ts_node_named_child(params_node, pi);
-                                const char *pk = ts_node_type(p);
-                                char *pname = NULL;
-                                const CBMType *pt = (idx == 0) ? h_p0 : h_p1;
-                                if (strcmp(pk, "identifier") == 0) {
-                                    pname = java_node_text(ctx, p);
-                                } else if (strcmp(pk, "formal_parameter") == 0) {
-                                    TSNode pnname = ts_node_child_by_field_name(p, "name", 4);
-                                    TSNode pntype = ts_node_child_by_field_name(p, "type", 4);
-                                    if (!ts_node_is_null(pnname))
-                                        pname = java_node_text(ctx, pnname);
-                                    if (!ts_node_is_null(pntype)) {
-                                        pt = java_parse_type_node(ctx, pntype);
-                                    }
-                                }
-                                if (pname) {
-                                    cbm_scope_bind(ctx->current_scope, pname,
-                                                   pt ? pt : cbm_type_unknown());
-                                    idx++;
-                                }
-                            }
-                        }
-                    }
-                    java_resolve_calls_in_node(ctx, body_node);
-                    ctx->current_scope = saved;
-                    handled_mask |= ((uint32_t)1u << i);
-                }
-                continue;
-            }
-        }
-        if (!expected)
-            continue;
-
-        /* Strip TEMPLATE wrapper to find the FI QN + per-call template
-         * args. Note: the FI's own template args may be type variables
-         * that need substitution from the receiver. */
-        const char *fi_qn = NULL;
-        const CBMType *const *fi_targs = NULL;
-        int fi_targ_count = 0;
-        if (expected->kind == CBM_TYPE_NAMED) {
-            fi_qn = expected->data.named.qualified_name;
-        } else if (expected->kind == CBM_TYPE_TEMPLATE) {
-            fi_qn = expected->data.template_type.template_name;
-            fi_targs = expected->data.template_type.template_args;
-            fi_targ_count = expected->data.template_type.arg_count;
-        }
-        if (!fi_qn)
-            continue;
-        const JavaSAMSpec *sam = find_sam(fi_qn);
-        if (!sam)
-            continue;
-
-        /* If the FI's targs are type-variables (TYPE_PARAM kind) referring to
-         * the receiver's parameters, substitute them. We use the shape: when
-         * the receiver is e.g. List<String> and the method signature has
-         * Predicate<E>, the FI's E maps to receiver's E = String. The
-         * registry's stdlib doesn't carry that link explicitly — so we
-         * apply a heuristic: if receiver has 1 template arg and the FI has
-         * a single targ that's a TYPE_PARAM, substitute receiver's targ[0].
-         * For Map<K,V>-like receivers the right substitution depends on
-         * the SAM context (forEach uses (K,V)) — we handle the few common
-         * cases below. */
-        const CBMType *resolved_fi_targs[8] = {0};
-        int resolved_count = fi_targ_count;
-        for (int j = 0; j < fi_targ_count && j < 8; j++) {
-            resolved_fi_targs[j] = fi_targs[j];
-        }
-        /* When the FI was passed without explicit targs, fall back to the
-         * receiver's first template arg as a heuristic single-T substitution. */
-        if (fi_targ_count == 0 && recv_targ_count > 0 &&
-            (sam->arity == 1 || strcmp(sam->qn, "java.util.function.BiFunction") == 0 ||
-             strcmp(sam->qn, "java.util.function.BiConsumer") == 0)) {
-            resolved_fi_targs[0] = recv_targs[0];
-            resolved_count = 1;
-            if (sam->arity == 2 && recv_targ_count >= 2) {
-                resolved_fi_targs[1] = recv_targs[1];
-                resolved_count = 2;
-            }
-        }
-
-        /* Find the lambda's parameter list. tree-sitter exposes
-         * `parameters` field for inferred-formal_parameters or a single
-         * identifier shorthand `x -> body`. */
-        TSNode params_node = ts_node_child_by_field_name(arg, "parameters", 10);
-
-        /* Find the body. */
-        TSNode body_node = ts_node_child_by_field_name(arg, "body", 4);
-        if (ts_node_is_null(body_node))
-            continue;
-
-        CBMScope *saved = ctx->current_scope;
-        ctx->current_scope = cbm_scope_push(ctx->arena, saved);
-
-        if (!ts_node_is_null(params_node)) {
-            const char *pn_kind = ts_node_type(params_node);
-            if (strcmp(pn_kind, "identifier") == 0) {
-                /* Shorthand `x -> body` */
-                char *pname = java_node_text(ctx, params_node);
-                if (pname) {
-                    const CBMType *pt =
-                        sam_param_type(ctx->arena, fi_qn, 0, resolved_fi_targs, resolved_count);
-                    cbm_scope_bind(ctx->current_scope, pname, pt);
-                }
-            } else if (strcmp(pn_kind, "inferred_parameters") == 0 ||
-                       strcmp(pn_kind, "formal_parameters") == 0) {
-                uint32_t pc = ts_node_named_child_count(params_node);
-                int idx = 0;
-                for (uint32_t pi = 0; pi < pc; pi++) {
-                    TSNode p = ts_node_named_child(params_node, pi);
-                    const char *pk = ts_node_type(p);
-                    char *pname = NULL;
-                    const CBMType *pt = NULL;
-                    if (strcmp(pk, "identifier") == 0) {
-                        pname = java_node_text(ctx, p);
-                        pt = sam_param_type(ctx->arena, fi_qn, idx, resolved_fi_targs,
-                                            resolved_count);
-                    } else if (strcmp(pk, "formal_parameter") == 0) {
-                        TSNode pnname = ts_node_child_by_field_name(p, "name", 4);
-                        TSNode pntype = ts_node_child_by_field_name(p, "type", 4);
-                        if (!ts_node_is_null(pnname))
-                            pname = java_node_text(ctx, pnname);
-                        if (!ts_node_is_null(pntype))
-                            pt = java_parse_type_node(ctx, pntype);
-                        else
-                            pt = sam_param_type(ctx->arena, fi_qn, idx, resolved_fi_targs,
-                                                resolved_count);
-                    }
-                    if (pname) {
-                        cbm_scope_bind(ctx->current_scope, pname, pt ? pt : cbm_type_unknown());
-                        idx++;
-                    }
-                }
-            }
-        }
-
-        /* Walk the body in this enriched scope. */
-        java_resolve_calls_in_node(ctx, body_node);
-
-        ctx->current_scope = saved;
-        handled_mask |= ((uint32_t)1u << i);
-    }
-    return handled_mask;
+    return cbm_java_bind_lambda_args(ctx, ctx->arena, &ctx->current_scope, &call_node, resolved,
+                                     recv_type);
 }
 
 /* Resolve a method reference (Class::method or instance::method) to a
@@ -2260,9 +897,7 @@ static void resolve_method_reference(JavaLSPContext *ctx, TSNode mref,
                 fi_qn = expected->data.named.qualified_name;
             else if (expected->kind == CBM_TYPE_TEMPLATE)
                 fi_qn = expected->data.template_type.template_name;
-            const JavaSAMSpec *sam = find_sam(fi_qn);
-            if (sam)
-                sam_arity = sam->arity;
+            sam_arity = cbm_java_sam_arity(fi_qn);
         }
     }
     (void)recv_type;
@@ -2964,7 +1599,7 @@ static void patch_method_signatures_from_ast(JavaLSPContext *ctx, CBMTypeRegistr
 
     const char *saved = ctx->enclosing_class_qn;
     ctx->enclosing_class_qn = class_qn;
-    push_enclosing_class(ctx, class_qn);
+    cbm_java_push_enclosing_class(ctx, class_qn);
 
     uint32_t n = ts_node_named_child_count(body);
     for (uint32_t i = 0; i < n; i++) {
@@ -2980,7 +1615,7 @@ static void patch_method_signatures_from_ast(JavaLSPContext *ctx, CBMTypeRegistr
             patch_method_signatures_from_ast(ctx, reg, c, class_qn);
         }
     }
-    pop_enclosing_class(ctx);
+    cbm_java_pop_enclosing_class(ctx);
     ctx->enclosing_class_qn = saved;
 }
 
@@ -3053,7 +1688,7 @@ static void populate_class_fields_from_ast(JavaLSPContext *ctx, CBMTypeRegistry 
      * scope when parsing field types like `Greeter` inside class `Main`. */
     const char *saved_enc = ctx->enclosing_class_qn;
     ctx->enclosing_class_qn = class_qn;
-    push_enclosing_class(ctx, class_qn);
+    cbm_java_push_enclosing_class(ctx, class_qn);
 
     uint32_t n = ts_node_named_child_count(body);
     for (uint32_t i = 0; i < n; i++) {
@@ -3081,7 +1716,7 @@ static void populate_class_fields_from_ast(JavaLSPContext *ctx, CBMTypeRegistry 
             populate_class_fields_from_ast(ctx, reg, c, class_qn);
         }
     }
-    pop_enclosing_class(ctx);
+    cbm_java_pop_enclosing_class(ctx);
     ctx->enclosing_class_qn = saved_enc;
 }
 
@@ -3326,7 +1961,7 @@ CBMTypeRegistry *cbm_java_build_cross_registry(CBMArena *arena, CBMLSPDef *defs,
         cbm_java_register_lsp_defs(arena, reg, jvm + type_count, total - type_count);
     }
     cbm_registry_finalize(reg);
-    /* java_receiver_is_external asks "does the project declare a type in
+    /* External receiver classification asks "does the project declare a type in
      * this package?" per unresolved receiver: a binary search on this order. */
     cbm_registry_build_type_qn_order(reg, arena);
     reg->read_only = true; /* seal: shared Tier-2 registry is read-only during resolve */
@@ -3405,7 +2040,7 @@ void cbm_run_java_lsp_cross_with_registry(CBMArena *arena, CBMFileResult *result
 }
 
 /* The per-file fallback when no shared cross registry was built. Its
- * registry has no fallback layer, so java_receiver_is_external never fires
+ * registry has no fallback layer, so the external receiver check never fires
  * here: library calls keep the textual registry fallback, as before. */
 void cbm_run_java_lsp_cross(CBMArena *arena, const char *source, int source_len,
                             const char *module_qn, CBMLSPDef *defs, int def_count,

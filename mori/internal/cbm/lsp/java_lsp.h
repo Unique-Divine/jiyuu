@@ -102,7 +102,7 @@ typedef struct {
     /* Debug mode (CBM_LSP_DEBUG env). */
     bool debug;
 
-    /* java_receiver_is_external's answers for the packages probed so far
+    /* External receiver classification results for the packages probed so far
      * (a few per file), so each costs one registry walk. */
     const char *ext_memo_pkg[JAVA_EXT_MEMO];
     bool ext_memo_val[JAVA_EXT_MEMO];
