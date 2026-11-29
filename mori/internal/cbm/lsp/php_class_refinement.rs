@@ -11,31 +11,20 @@ use crate::php_doc_class::{
     cbm_php_set_ast_parents,
 };
 use crate::php_doc_comments::cbm_php_fetch_leading_doc;
+use crate::php_field_storage::{FieldTable, Fields, add_field, fields_for};
 use crate::php_method_returns::cbm_php_refine_method_return;
 use crate::php_names::{
     ScopeView, cbm_arena_sprintf, cbm_php_scope_view, php_resolve_class_name,
 };
-use crate::php_property_types::{
-    Fields, cbm_php_add_field, cbm_php_collect_property_types,
-};
+use crate::php_property_types::cbm_php_collect_property_types;
 use crate::php_resolver::native::{PhpContext, cbm_php_node_text};
 use crate::php_trait_uses::cbm_php_process_trait_use;
-
-#[repr(C)]
-struct FieldTable {
-    _opaque: [u8; 0],
-}
 
 unsafe extern "C" {
     fn cbm_arena_strdup(arena: *mut Arena, text: *const c_char) -> *mut c_char;
     fn cbm_ffi_mark_written(address: *const c_void, size: usize);
     fn cbm_php_begin_trait_index(ctx: *mut PhpContext) -> *mut c_void;
     fn cbm_php_finish_trait_index(ctx: *mut PhpContext, previous: *mut c_void);
-    fn cbm_php_fields_for(
-        table: *mut FieldTable,
-        class: *const c_char,
-        arena: *mut Arena,
-    ) -> *mut Fields;
 }
 
 struct Refine {
@@ -191,7 +180,7 @@ impl Refine {
             return;
         };
         let fields =
-            unsafe { cbm_php_fields_for(self.fields, class, self.view.arena) };
+            unsafe { fields_for(&mut *self.fields, class, self.view.arena) };
         if fields.is_null() {
             return;
         }
@@ -238,12 +227,7 @@ impl Refine {
                                     self.view.arena.cast(),
                                     class,
                                 );
-                                cbm_php_add_field(
-                                    fields,
-                                    self.view.arena,
-                                    name,
-                                    ty,
-                                );
+                                add_field(fields, self.view.arena, name, ty);
                             }
                         }
                     }
@@ -295,8 +279,7 @@ impl Refine {
 
 /// # Safety
 /// The live file context, registry, field table, and parsed source are borrowed.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_php_collect_class_fields(
+pub(crate) unsafe fn collect_class_fields(
     ctx: *mut PhpContext,
     reg: *mut TypeRegistry,
     root: &RawNode,
