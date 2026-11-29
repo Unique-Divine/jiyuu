@@ -234,7 +234,10 @@ impl ScopeTables {
 
 fn plain(name: &CStr) -> Name {
     match name.to_bytes() {
-        [b'r', b'#', rest @ ..] if !rest.is_empty() => rest.as_ptr().cast(),
+        [b'r', b'#', rest @ ..] if !rest.is_empty() => {
+            // SAFETY: The prefix is present. The C string pointer includes the NUL.
+            unsafe { name.as_ptr().add(2) }
+        }
         _ => name.as_ptr(),
     }
 }
@@ -259,7 +262,8 @@ fn node(field: &CStr, name: &CStr) -> (u8, Name) {
     match field.to_bytes() {
         [label, b'=', ..] if *label != b'!' => (*label, name.as_ptr()),
         [label, b':', suffix @ ..] if *label != b'!' && !suffix.is_empty() => {
-            (*label, suffix.as_ptr().cast())
+            // SAFETY: The prefix is present. The C string pointer includes the NUL.
+            (*label, unsafe { field.as_ptr().add(2) })
         }
         _ => (0, ptr::null()),
     }
@@ -763,4 +767,22 @@ pub(crate) unsafe extern "C" fn mori_rust_doc_scope_read(
         }
     }
     reader.file.broken |= reader.next_mod != reader.file.nmods;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{node, plain};
+    use std::ffi::{CStr, CString};
+
+    #[test]
+    fn scope_strings_keep_their_terminators() {
+        let raw_name = CString::new("r#type").unwrap();
+        let plain_name = plain(&raw_name);
+        assert_eq!(unsafe { CStr::from_ptr(plain_name) }, c"type");
+
+        let field = CString::new("M:Data.work").unwrap();
+        let (label, suffix) = node(&field, c"work");
+        assert_eq!(label, b'M');
+        assert_eq!(unsafe { CStr::from_ptr(suffix) }, c"Data.work");
+    }
 }
