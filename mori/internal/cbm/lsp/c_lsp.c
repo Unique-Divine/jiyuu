@@ -1437,7 +1437,6 @@ static const CBMType *c_eval_expr_type_inner(CLSPContext *ctx, TSNode node);
  * evaluations (the Bitcoin versionbits hang) -- is removed at the root by the
  * per-evaluation memo below. */
 #define C_EVAL_DEPTH_LIMIT 256
-enum { C_EVAL_CHAIN_INITIAL_CAP = 64 };
 
 static void *c_eval_memo_alloc(CLSPContext *ctx, size_t size) {
 #ifdef CBM_ENABLE_TEST_SEAMS
@@ -1536,7 +1535,10 @@ TSNode cbm_c_lsp_test_chain_operand(TSNode node, const char *source, int source_
 /* Push a pending link. On allocation failure the caller stops collecting:
  * the rest of the chain is then evaluated recursively, under the depth
  * guard, exactly as before -- slower to fail, never a wrong type. */
-static bool c_eval_chain_push(CLSPContext *ctx, TSNode link) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+enum { C_EVAL_CHAIN_INITIAL_CAP = 64 };
+
+static bool c_eval_chain_push_c(CLSPContext *ctx, TSNode link) {
     if (ctx->eval_chain_len == ctx->eval_chain_cap) {
         if (ctx->eval_chain_cap > INT_MAX / 2) {
             return false;
@@ -1558,6 +1560,20 @@ static bool c_eval_chain_push(CLSPContext *ctx, TSNode link) {
     ctx->eval_chain[ctx->eval_chain_len++] = link;
     return true;
 }
+#endif
+
+extern bool cbm_rust_c_eval_chain_push(CBMArena *, TSNode **, int *, int *, TSNode);
+
+static bool c_eval_chain_push(CLSPContext *ctx, TSNode link) {
+    return cbm_rust_c_eval_chain_push(ctx->arena, &ctx->eval_chain, &ctx->eval_chain_len,
+                                      &ctx->eval_chain_cap, link);
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+bool cbm_c_lsp_test_chain_push(CLSPContext *ctx, TSNode link, bool legacy) {
+    return legacy ? c_eval_chain_push_c(ctx, link) : c_eval_chain_push(ctx, link);
+}
+#endif
 
 /* One real evaluation of a node that has no memo entry. */
 static const CBMType *c_eval_expr_type_node(CLSPContext *ctx, TSNode node) {
