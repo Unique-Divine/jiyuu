@@ -793,6 +793,94 @@ TEST(tslsp_import_aliases_capacity_growth) {
     return check_import_aliases(source, true, expected, 9);
 }
 
+static int check_symbol_resolution(const char *source, const char **import_names,
+                                   const char **import_qns, int import_count,
+                                   const char *target, CBMResolvedKind kind, int expected) {
+    CBMLSPDef defs[] = {
+        {.qualified_name = "test.Box.Box", .short_name = "Box", .label = "Class",
+         .lang = CBM_LANG_TYPESCRIPT, .def_module_qn = "test.Box", .method_names_str = "ping"},
+        {.qualified_name = "test.Box.Box.ping", .short_name = "ping", .label = "Method",
+         .lang = CBM_LANG_TYPESCRIPT, .def_module_qn = "test.Box", .receiver_type = "test.Box.Box"},
+        {.qualified_name = "test.lib.action", .short_name = "action", .label = "Function",
+         .lang = CBM_LANG_TYPESCRIPT, .def_module_qn = "test.lib"},
+        {.qualified_name = "test.other.action", .short_name = "action", .label = "Function",
+         .lang = CBM_LANG_TYPESCRIPT, .def_module_qn = "test.other"},
+        {.qualified_name = "test.main.go", .short_name = "go", .label = "Function",
+         .lang = CBM_LANG_TYPESCRIPT, .def_module_qn = "test.main"},
+        {.qualified_name = "test.main.apply", .short_name = "apply", .label = "Function",
+         .lang = CBM_LANG_TYPESCRIPT, .def_module_qn = "test.main"},
+    };
+    enum { DEF_COUNT = sizeof(defs) / sizeof(defs[0]) };
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMResolvedCallArray rust = {0}, legacy = {0};
+    int len = (int)strlen(source);
+    cbm_ts_lsp_test_set_symbols_legacy(true);
+    cbm_run_ts_lsp_cross(&arena, source, len, "test.main", false, false, false, defs, DEF_COUNT,
+                         import_names, import_qns, import_count, NULL, &legacy);
+    cbm_ts_lsp_test_set_symbols_legacy(false);
+    cbm_run_ts_lsp_cross(&arena, source, len, "test.main", false, false, false, defs, DEF_COUNT,
+                         import_names, import_qns, import_count, NULL, &rust);
+    ASSERT_EQ(rust.count, legacy.count);
+    int matches = 0;
+    for (int i = 0; i < rust.count; i++) {
+        const CBMResolvedCall *a = &rust.items[i];
+        const CBMResolvedCall *b = &legacy.items[i];
+        ASSERT_STR_EQ(a->caller_qn, b->caller_qn);
+        ASSERT_STR_EQ(a->callee_qn, b->callee_qn);
+        ASSERT_STR_EQ(a->strategy, b->strategy);
+        ASSERT_FLOAT_EQ(a->confidence, b->confidence, 0.0);
+        ASSERT_STR_EQ(a->reason, b->reason);
+        ASSERT_EQ(a->kind, b->kind);
+        ASSERT_EQ(a->site_start_byte, b->site_start_byte);
+        ASSERT_EQ(a->site_end_byte, b->site_end_byte);
+        ASSERT_EQ(a->source_origin, b->source_origin);
+        ASSERT_STR_EQ(a->callee_sig, b->callee_sig);
+        if (a->confidence > 0 && a->kind == kind && strcmp(a->callee_qn, target) == 0)
+            matches++;
+    }
+    cbm_arena_destroy(&arena);
+    ASSERT_EQ(matches, expected);
+    PASS();
+}
+
+TEST(tslsp_symbol_resolution_empty_and_builtin) {
+    ASSERT_EQ(check_symbol_resolution("", NULL, NULL, 0, "String.trim", CBM_RESOLVED_INVOCATION, 0),
+              0);
+    return check_symbol_resolution("function go(value: string) { value.trim(); }", NULL, NULL, 0,
+                                   "String.trim", CBM_RESOLVED_INVOCATION, 1);
+}
+
+TEST(tslsp_symbol_resolution_same_name_module) {
+    const char *names[] = {"Box"};
+    const char *qns[] = {"test.Box"};
+    return check_symbol_resolution("import { Box } from './Box';\n"
+                                   "function go(value: Box) { value.ping(); }",
+                                   names, qns, 1, "test.Box.Box.ping", CBM_RESOLVED_INVOCATION, 1);
+}
+
+TEST(tslsp_symbol_resolution_unknown_shadow) {
+    const char *names[] = {"target"};
+    const char *qns[] = {"test.lib"};
+    return check_symbol_resolution("import { action as target } from './lib';\n"
+                                   "function apply(cb: () => void) {}\n"
+                                   "function go(target: unknown) { apply(target); }",
+                                   names, qns, 1, "test.lib.action", CBM_RESOLVED_CALL_REFERENCE, 0);
+}
+
+TEST(tslsp_symbol_resolution_duplicate_modules) {
+    const char *source = "import { action as target } from './lib';\n"
+                         "function apply(cb: () => void) {}\n"
+                         "function go() { apply(target); }";
+    const char *names[] = {"target", "target"};
+    const char *qns[] = {"test.lib", "test.lib"};
+    ASSERT_EQ(check_symbol_resolution(source, names, qns, 2, "test.lib.action",
+                                      CBM_RESOLVED_CALL_REFERENCE, 1), 0);
+    qns[1] = "test.other";
+    return check_symbol_resolution(source, names, qns, 2, "test.lib.action",
+                                   CBM_RESOLVED_CALL_REFERENCE, 0);
+}
+
 /* ── Category 25: diagnostics (unresolved-call markers) ───────────────────── */
 
 TEST(tslsp_diag_unknown_call_emits_unresolved) {
@@ -5873,6 +5961,10 @@ SUITE(ts_lsp) {
     RUN_TEST(tslsp_import_aliases_no_import_map);
     RUN_TEST(tslsp_import_aliases_filters_and_order);
     RUN_TEST(tslsp_import_aliases_capacity_growth);
+    RUN_TEST(tslsp_symbol_resolution_empty_and_builtin);
+    RUN_TEST(tslsp_symbol_resolution_same_name_module);
+    RUN_TEST(tslsp_symbol_resolution_unknown_shadow);
+    RUN_TEST(tslsp_symbol_resolution_duplicate_modules);
 
     /* Category 25: diagnostics */
     RUN_TEST(tslsp_diag_unknown_call_emits_unresolved);
