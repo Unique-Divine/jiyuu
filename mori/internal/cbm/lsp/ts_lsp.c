@@ -889,6 +889,13 @@ const CBMType *ts_parse_type_node(TSLSPContext *ctx, TSNode node) {
 
 // ── Statement processing ──────────────────────────────────────────────────────
 
+#ifdef CBM_ENABLE_TEST_SEAMS
+static _Thread_local bool g_ts_bindings_legacy;
+
+void cbm_ts_lsp_test_set_bindings_legacy(bool legacy) {
+    g_ts_bindings_legacy = legacy;
+}
+
 // Bind a variable_declarator: `let x: T = init` / `const x = init` / `var x = ...`.
 static void bind_variable_declarator(TSLSPContext *ctx, TSNode decl) {
     TSNode name = ts_node_child_by_field_name(decl, "name", TS_LSP_FIELD_LEN("name"));
@@ -964,7 +971,7 @@ static void bind_variable_declarator(TSLSPContext *ctx, TSNode decl) {
 
 // Bind a single TS parameter into the current scope. Robust against grammar field-name
 // variations: tries `pattern`, `name`, then falls back to first named child of the param.
-static void bind_parameter(TSLSPContext *ctx, TSNode param) {
+static void bind_parameter_c(TSLSPContext *ctx, TSNode param) {
     const char *pk = ts_node_type(param);
     if (strcmp(pk, "required_parameter") != 0 && strcmp(pk, "optional_parameter") != 0 &&
         strcmp(pk, "tuple_parameter") != 0 && strcmp(pk, "optional_tuple_parameter") != 0)
@@ -1103,7 +1110,7 @@ static void bind_parameter(TSLSPContext *ctx, TSNode param) {
     }
 }
 
-void ts_process_statement(TSLSPContext *ctx, TSNode node) {
+static void ts_process_statement_c(TSLSPContext *ctx, TSNode node) {
     if (!ctx || ts_node_is_null(node))
         return;
     const char *kind = ts_node_type(node);
@@ -1144,6 +1151,56 @@ void ts_process_statement(TSLSPContext *ctx, TSNode node) {
             }
         }
     }
+}
+#endif
+
+typedef struct {
+    TSLSPContext *native;
+    CBMArena *arena;
+    const char *source;
+    CBMScope *scope;
+} TSBindingInput;
+
+typedef struct {
+    TSRelaterTypeView (*view_type)(const CBMType *);
+    const CBMType *(*evaluate)(TSLSPContext *, TSNode);
+    const CBMType *(*parse_type)(TSLSPContext *, TSNode);
+    const CBMType *(*member)(TSLSPContext *, const CBMType *, const char *);
+} TSBindingOps;
+
+static const TSBindingOps ts_binding_ops = {
+    .view_type = ts_type_view,
+    .evaluate = ts_eval_expr_type,
+    .parse_type = ts_parse_type_node,
+    .member = lookup_member_type,
+};
+
+extern void cbm_rust_ts_bind_node(const TSBindingInput *, const TSBindingOps *, TSNode, bool);
+
+static void ts_bind_node(TSLSPContext *ctx, TSNode node, bool parameter) {
+    TSBindingInput input = {ctx, ctx->arena, ctx->source, ctx->current_scope};
+    cbm_rust_ts_bind_node(&input, &ts_binding_ops, node, parameter);
+}
+
+static void bind_parameter(TSLSPContext *ctx, TSNode node) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (g_ts_bindings_legacy) {
+        bind_parameter_c(ctx, node);
+        return;
+    }
+#endif
+    ts_bind_node(ctx, node, true);
+}
+
+void ts_process_statement(TSLSPContext *ctx, TSNode node) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (g_ts_bindings_legacy) {
+        ts_process_statement_c(ctx, node);
+        return;
+    }
+#endif
+    if (ctx)
+        ts_bind_node(ctx, node, false);
 }
 
 // ── Call resolution + tree walk ───────────────────────────────────────────────

@@ -33,7 +33,7 @@ unsafe extern "C" {
         params: Names,
         args: Types,
     ) -> Type;
-    fn cbm_type_object_lit(
+    pub(crate) fn cbm_type_object_lit(
         arena: Arena,
         names: Names,
         types: Types,

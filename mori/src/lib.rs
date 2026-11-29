@@ -427,6 +427,10 @@ mod ts_signature_index;
 mod ts_import_storage;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/ts_bindings.rs"]
+mod ts_bindings;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/ts_symbols.rs"]
 mod ts_symbols;
 
