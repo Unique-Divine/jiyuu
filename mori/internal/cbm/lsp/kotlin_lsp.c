@@ -700,157 +700,10 @@ static void kt_emit_delegate_access(KotlinLSPContext *ctx, const char *name, con
     }
 }
 
-/* Detect a function_declaration's extension receiver type. The
- * tree-sitter Kotlin grammar inlines the rule `_receiver_type` (a hidden
- * rule starting with '_'), so the receiver doesn't appear as a named
- * child of that name — instead, a `user_type` (or `nullable_type` /
- * `parenthesized_type`) named child appears in source order BEFORE the
- * `identifier` (function name).
- *
- * Returns the inner type node and writes its raw text to `recv_text_out`
- * (arena-allocated). Returns null-node if the function is not an
- * extension function. */
-static TSNode kt_find_extension_receiver(KotlinLSPContext *ctx, TSNode func_node, TSNode name_node,
-                                         char **recv_text_out) {
-    TSNode null_node;
-    memset(&null_node, 0, sizeof(null_node));
-    if (recv_text_out) {
-        *recv_text_out = NULL;
-    }
-    if (ts_node_is_null(func_node) || ts_node_is_null(name_node)) {
-        return null_node;
-    }
-    /* Try field first (some grammar variants expose this). */
-    TSNode by_field = kt_field_named(func_node, "receiver");
-    if (!ts_node_is_null(by_field)) {
-        if (recv_text_out) {
-            *recv_text_out = kt_node_text(ctx, by_field);
-        }
-        return by_field;
-    }
-    /* Walk named children for a type-shaped node before the name. */
-    uint32_t name_start = ts_node_start_byte(name_node);
-    uint32_t nc = ts_node_named_child_count(func_node);
-    static const char *type_kinds[] = {"user_type",          "nullable_type", "non_nullable_type",
-                                       "parenthesized_type", "type",          NULL};
-    for (uint32_t i = 0; i < nc; i++) {
-        TSNode c = ts_node_named_child(func_node, i);
-        if (ts_node_is_null(c)) {
-            continue;
-        }
-        if (ts_node_start_byte(c) >= name_start) {
-            break;
-        }
-        if (kt_node_kind_in(c, type_kinds)) {
-            if (recv_text_out) {
-                *recv_text_out = kt_node_text(ctx, c);
-            }
-            return c;
-        }
-    }
-    return null_node;
-}
-
-/* Extract the return type node from a function_declaration. The grammar
- * exposes it via a `type` field or as a `type`/`user_type`/`nullable_type`
- * named child appearing AFTER the `function_value_parameters` and
- * BEFORE the `function_body`. */
-static TSNode kt_find_return_type(TSNode func_node) {
-    TSNode null_node;
-    memset(&null_node, 0, sizeof(null_node));
-    if (ts_node_is_null(func_node)) {
-        return null_node;
-    }
-    TSNode by_field = kt_field_named(func_node, "type");
-    if (!ts_node_is_null(by_field)) {
-        return by_field;
-    }
-    /* Walk children for a type appearing after the parameters. */
-    TSNode params = kt_child_kind(func_node, "function_value_parameters");
-    uint32_t after_params = ts_node_is_null(params) ? 0 : ts_node_end_byte(params);
-    uint32_t nc = ts_node_named_child_count(func_node);
-    static const char *type_kinds[] = {"user_type",
-                                       "nullable_type",
-                                       "non_nullable_type",
-                                       "parenthesized_type",
-                                       "type",
-                                       "function_type",
-                                       NULL};
-    for (uint32_t i = 0; i < nc; i++) {
-        TSNode c = ts_node_named_child(func_node, i);
-        if (ts_node_is_null(c)) {
-            continue;
-        }
-        if (ts_node_start_byte(c) < after_params) {
-            continue;
-        }
-        const char *k = ts_node_type(c);
-        if (strcmp(k, "function_body") == 0 || strcmp(k, "block") == 0) {
-            break;
-        }
-        if (kt_node_kind_in(c, type_kinds)) {
-            return c;
-        }
-    }
-    return null_node;
-}
-
-/* Materialize one positional type per explicit value parameter. Extension
- * receivers live outside function_value_parameters and are therefore excluded. */
-static const CBMType **kt_signature_param_types_from_ast(KotlinLSPContext *ctx, TSNode func_node) {
-    TSNode params = kt_field_named(func_node, "parameters");
-    if (ts_node_is_null(params))
-        params = kt_child_kind(func_node, "function_value_parameters");
-    if (ts_node_is_null(params))
-        return NULL;
-
-    uint32_t nc = ts_node_named_child_count(params);
-    if (nc == 0)
-        return NULL;
-    const CBMType **types =
-        (const CBMType **)cbm_arena_alloc(ctx->arena, (size_t)(nc + 1) * sizeof(*types));
-    if (!types)
-        return NULL;
-
-    int count = 0;
-    for (uint32_t i = 0; i < nc; i++) {
-        TSNode param = ts_node_named_child(params, i);
-        if (!kt_node_is(param, "parameter") && !kt_node_is(param, "class_parameter"))
-            continue;
-        TSNode type_node = kt_field_named(param, "type");
-        if (ts_node_is_null(type_node))
-            type_node = kt_child_kind(param, "type");
-        if (ts_node_is_null(type_node))
-            type_node = kt_child_kind(param, "nullable_type");
-        if (ts_node_is_null(type_node))
-            type_node = kt_child_kind(param, "user_type");
-        if (ts_node_is_null(type_node))
-            type_node = kt_child_kind(param, "function_type");
-        types[count++] = ts_node_is_null(type_node) ? cbm_type_unknown()
-                                                    : kotlin_parse_type_node(ctx, type_node);
-    }
-    if (count == 0)
-        return NULL;
-    types[count] = NULL;
-    return types;
-}
-
-/* Build a FUNC with positional parameters and, when known, its return type.
- * Ordered signatures deliberately do not carry parameter names. */
-static const CBMType *kt_build_func_sig_with_return(KotlinLSPContext *ctx,
-                                                    const CBMType **param_types,
-                                                    const CBMType *return_type) {
-    const CBMType **returns = NULL;
-    if (return_type && !cbm_type_is_unknown(return_type)) {
-        returns = (const CBMType **)cbm_arena_alloc(ctx->arena, 2 * sizeof(const CBMType *));
-        if (!returns)
-            return NULL;
-        returns[0] = return_type;
-        returns[1] = NULL;
-    }
-    return cbm_type_func(ctx->arena, NULL, param_types, returns);
-}
-
+extern char *cbm_kotlin_extension_receiver_text(KotlinLSPContext *ctx, const TSNode *function,
+                                                 const TSNode *name);
+extern const CBMType *cbm_kotlin_ast_signature(KotlinLSPContext *ctx, CBMArena *arena,
+                                               const TSNode *declaration);
 /* ── public API ───────────────────────────────────────────────────── */
 
 void kotlin_lsp_init(KotlinLSPContext *ctx, CBMArena *arena, const char *source, int source_len,
@@ -1575,14 +1428,7 @@ static void kt_register_class_members(KotlinLSPContext *ctx, const char *class_q
             rf.short_name = fname;
             rf.receiver_type = class_qn;
             rf.min_params = 0;
-            const CBMType **param_types = kt_signature_param_types_from_ast(ctx, c);
-            const CBMType *return_type = NULL;
-            /* Capture return type for chain tracking. */
-            TSNode rt_node = kt_find_return_type(c);
-            if (!ts_node_is_null(rt_node)) {
-                return_type = kotlin_parse_type_node(ctx, rt_node);
-            }
-            rf.signature = kt_build_func_sig_with_return(ctx, param_types, return_type);
+            rf.signature = cbm_kotlin_ast_signature(ctx, ctx->arena, &c);
             /* DSL receiver detection: scan the function's parameters for
              * a function_type node whose first child is a `user_type`
              * (the receiver, as in `Foo.() -> Unit`). Stash the receiver
@@ -1668,8 +1514,7 @@ static void kt_register_class_members(KotlinLSPContext *ctx, const char *class_q
             rf.short_name = "<init>";
             rf.receiver_type = class_qn;
             rf.min_params = 0;
-            rf.signature =
-                kt_build_func_sig_with_return(ctx, kt_signature_param_types_from_ast(ctx, c), NULL);
+            rf.signature = cbm_kotlin_ast_signature(ctx, ctx->arena, &c);
             cbm_registry_add_func((CBMTypeRegistry *)ctx->registry, rf);
         } else if (strcmp(kind, "enum_entry") == 0) {
             /* Enum entry — register a "field" of the enum class */
@@ -1689,13 +1534,7 @@ static void kt_process_function_decl(KotlinLSPContext *ctx, TSNode node) {
     if (!fname) {
         return;
     }
-    /* Detect extension function via the new helper which walks children
-     * for a type-shaped node preceding the name. Handles the inlined
-     * `_receiver_type` rule that tree-sitter doesn't expose as a named
-     * child. */
-    char *recv_text = NULL;
-    TSNode receiver = kt_find_extension_receiver(ctx, node, name, &recv_text);
-    (void)receiver;
+    char *recv_text = cbm_kotlin_extension_receiver_text(ctx, &node, &name);
     if (recv_text) {
         char *lt = strchr(recv_text, '<');
         if (lt) {
@@ -1722,14 +1561,7 @@ static void kt_process_function_decl(KotlinLSPContext *ctx, TSNode node) {
     } else {
         rf.qualified_name = kt_join_dot(ctx->arena, ctx->package_qn, fname);
     }
-    const CBMType **param_types = kt_signature_param_types_from_ast(ctx, node);
-    const CBMType *return_type = NULL;
-    /* Capture return type for chain tracking. */
-    TSNode rt_node = kt_find_return_type(node);
-    if (!ts_node_is_null(rt_node)) {
-        return_type = kotlin_parse_type_node(ctx, rt_node);
-    }
-    rf.signature = kt_build_func_sig_with_return(ctx, param_types, return_type);
+    rf.signature = cbm_kotlin_ast_signature(ctx, ctx->arena, &node);
     cbm_registry_add_func((CBMTypeRegistry *)ctx->registry, rf);
 }
 
