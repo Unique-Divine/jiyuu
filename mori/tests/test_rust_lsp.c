@@ -6380,6 +6380,103 @@ TEST(rustlsp_partial_cargo_handles_comments_and_quirks) {
     PASS();
 }
 
+TEST(rustlsp_cargo_workspace_order_and_duplicates) {
+    const char *src =
+        "name = 'pre-header'\r\n"
+        "[package]\n\"name\" = \"demo\"\nversion = '0.1.0'\n"
+        "description = \"quote: \\\" and # in string\"\n"
+        "[workspace]\n"
+        "members = [# comments and trailing commas\n"
+        "  'crates/shared', \"tools/shared\", \"tools/\",\n]\n"
+        "[workspace.dependencies]\nserde = \"1\"\n"
+        "[dependencies]\n"
+        "\"local-crate\" = { features = [\"a\", \"b\"], path = '../first', path = '../last' }\n"
+        "[dev-dependencies]\nserde = \"1\"\n"
+        "[[bin]]\nname = 'ignored'\n"
+        "[build-dependencies]\ncc = \"1\"\n";
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMCargoManifest m;
+    cbm_cargo_parse(&arena, src, 0, &m);
+    ASSERT_STR_EQ("demo", m.package_name);
+    ASSERT_STR_EQ("0.1.0", m.package_version);
+    ASSERT_TRUE(m.is_workspace_root);
+    ASSERT_EQ(3, m.member_count);
+    ASSERT_STR_EQ("tools/shared", m.members[1].member_path);
+    ASSERT_STR_EQ("", m.members[2].member_name);
+    ASSERT(cbm_cargo_find_member(&m, "shared") == &m.members[0]);
+    ASSERT(m.members[0].member_name == m.members[0].member_path + strlen("crates/"));
+    ASSERT_EQ(4, m.dep_count);
+    ASSERT_STR_EQ("serde", m.deps[0].name);
+    ASSERT_STR_EQ("local-crate", m.deps[1].name);
+    ASSERT_STR_EQ("../last", m.deps[1].path);
+    ASSERT_STR_EQ("serde", m.deps[2].name);
+    ASSERT_STR_EQ("cc", m.deps[3].name);
+    ASSERT_TRUE(cbm_cargo_is_known_dep(&m, "shared"));
+    ASSERT_FALSE(cbm_cargo_is_known_dep(&m, "unknown"));
+    ASSERT_NULL(cbm_cargo_find_member(&m, "unknown"));
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+TEST(rustlsp_cargo_empty_and_header_only) {
+    const char *inputs[] = {"", "# comment\r\n", "[workspace]\n"};
+    for (size_t i = 0; i < sizeof(inputs) / sizeof(inputs[0]); i++) {
+        CBMArena arena;
+        cbm_arena_init(&arena);
+        CBMCargoManifest m;
+        memset(&m, 0xa5, sizeof(m));
+        cbm_cargo_parse(&arena, inputs[i], -1, &m);
+        ASSERT_NULL(m.package_name);
+        ASSERT_NULL(m.package_version);
+        ASSERT_FALSE(m.is_workspace_root);
+        ASSERT_EQ(0, m.dep_count);
+        ASSERT_EQ(0, m.member_count);
+        cbm_arena_destroy(&arena);
+    }
+    PASS();
+}
+
+TEST(rustlsp_cargo_explicit_length_and_raw_strings) {
+    const char src[] = "name = \"café\\\"\0tail\"\nversion = 'cut";
+    const int len = (int)sizeof(src) - 1;
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMCargoManifest m;
+    cbm_cargo_parse(&arena, src, len, &m);
+    ASSERT_NOT_NULL(m.package_name);
+    const char expected_name[] = "café\\\"\0tail";
+    ASSERT_MEM_EQ(expected_name, m.package_name, sizeof(expected_name));
+    ASSERT_STR_EQ("cut", m.package_version);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+TEST(rustlsp_cargo_dependency_and_member_bounds) {
+    char src[8192];
+    size_t used = (size_t)snprintf(src, sizeof(src), "[dependencies]\n");
+    for (int i = 0; i <= CBM_CARGO_MAX_DEPS; i++) {
+        used += (size_t)snprintf(src + used, sizeof(src) - used, "dep%d = '1'\n", i);
+    }
+    used += (size_t)snprintf(src + used, sizeof(src) - used, "[workspace]\nmembers = [");
+    for (int i = 0; i <= CBM_CARGO_MAX_MEMBERS; i++) {
+        used += (size_t)snprintf(src + used, sizeof(src) - used, "'crates/m%d',", i);
+    }
+    used += (size_t)snprintf(src + used, sizeof(src) - used, "]\n");
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMCargoManifest m;
+    cbm_cargo_parse(&arena, src, (int)used, &m);
+    ASSERT_EQ(CBM_CARGO_MAX_DEPS, m.dep_count);
+    ASSERT_EQ(CBM_CARGO_MAX_MEMBERS, m.member_count);
+    ASSERT_STR_EQ("dep255", m.deps[CBM_CARGO_MAX_DEPS - 1].name);
+    ASSERT_STR_EQ("crates/m63", m.members[CBM_CARGO_MAX_MEMBERS - 1].member_path);
+    ASSERT_FALSE(cbm_cargo_is_known_dep(&m, "dep256"));
+    ASSERT_NULL(cbm_cargo_find_member(&m, "m64"));
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
 /* Chalk-lite: T: Clone bound dispatch. */
 TEST(rustlsp_partial_chalk_lite_clone_bound) {
     /* This was an aspirational test before; now it should pass via
@@ -6577,6 +6674,20 @@ TEST(rustlsp_proc_macro_match_requires_exact_attribute_path) {
     PASS();
 }
 
+TEST(rustlsp_proc_macro_preserves_decorators_and_source_calls) {
+    CBMFileResult *r = extract_rust(
+        "#[derive(Debug)]\nstruct Record;\n"
+        "fn helper() {}\n"
+        "#[tracing::instrument]\nfn run() { helper(); }\n");
+    ASSERT_NOT_NULL(r);
+    ASSERT_TRUE(rustlsp_definition_has_decorator(r, "Record", "#[derive(Debug)]"));
+    ASSERT_TRUE(rustlsp_definition_has_decorator(r, "run", "#[tracing::instrument]"));
+    ASSERT_GTE(require_resolved(r, "run", "helper"), 0);
+    ASSERT_EQ(0, rustlsp_count_proc_macro_pseudo_calls(r));
+    cbm_free_result(r);
+    PASS();
+}
+
 /* Option A: rustdoc JSON ingestion. */
 TEST(rustlsp_extra_rustdoc_ingest_basic_function) {
     CBMArena a; cbm_arena_init(&a);
@@ -6649,6 +6760,139 @@ TEST(rustlsp_extra_rustdoc_handles_malformed) {
     int n2 = cbm_rust_rustdoc_ingest(&reg, &a, "not json", 8, "x");
     ASSERT_EQ(0, n2);
     cbm_arena_destroy(&a);
+    PASS();
+}
+
+TEST(rustlsp_rustdoc_order_and_duplicate_keys) {
+    const char *json =
+        "{\"index\":{"
+        "\"0:9\":{\"name\":\"Make\",\"inner\":{\"function\":{}}},"
+        "\"0:2\":{\"name\":\"First\",\"name\":\"Ignored\",\"inner\":{}},"
+        "\"0:2\":{\"name\":\"Second\",\"inner\":{}},"
+        "\"0:5\":{\"name\":\"Data\",\"inner\":{}},"
+        "\"0:6\":{\"name\":\"Choice\",\"inner\":{}},"
+        "\"0:3\":{\"name\":\"NoPath\",\"inner\":{}},"
+        "\"0:4\":{\"name\":\"BadInner\",\"inner\":[]}"
+        "},\"paths\":{"
+        "\"0:9\":{\"path\":[17,\"demo\",\"Make\"],\"kind\":\"function\"},"
+        "\"0:2\":{\"path\":[\"First\"],\"kind\":\"trait\",\"kind\":\"enum\"},"
+        "\"0:2\":{\"path\":[\"other\"],\"kind\":\"enum\"},"
+        "\"0:5\":{\"kind\":\"union\"},"
+        "\"0:6\":{\"path\":[\"other\",\"Choice\"],\"kind\":\"enum\"},"
+        "\"0:4\":{\"path\":[\"BadInner\"],\"kind\":\"struct\"}"
+        "}}";
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry reg;
+    cbm_registry_init(&reg, &arena);
+    int count = cbm_rust_rustdoc_ingest(&reg, &arena, json, 0, "demo");
+    ASSERT_EQ(5, count);
+    ASSERT_EQ(4, reg.type_count);
+    ASSERT_EQ(1, reg.func_count);
+    ASSERT_STR_EQ("demo.Make", reg.funcs[0].qualified_name);
+    ASSERT_STR_EQ("First", reg.types[0].short_name);
+    ASSERT_STR_EQ("Second", reg.types[1].short_name);
+    ASSERT_STR_EQ("demo.First", reg.types[0].qualified_name);
+    ASSERT_STR_EQ("demo.First", reg.types[1].qualified_name);
+    ASSERT_TRUE(reg.types[0].is_interface);
+    ASSERT_NULL(reg.types[2].qualified_name);
+    ASSERT_STR_EQ("demo.other.Choice", reg.types[3].qualified_name);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+TEST(rustlsp_rustdoc_type_shapes_and_bounds) {
+    const char *json =
+        "{\"index\":{"
+        "\"0\":{\"name\":\"read\",\"inner\":{\"function\":{\"decl\":{\"output\":{\"tuple\":["
+        "{\"borrowed_ref\":{\"type\":{\"slice\":{\"primitive\":\"u8\"}}}},"
+        "{\"array\":{\"type\":{\"resolved_path\":{\"name\":\"Word\"}},\"len\":\"2\"}},"
+        "{\"resolved_path\":{\"name\":\"Buf\",\"args\":{\"angle_bracketed\":{\"args\":["
+        "{\"lifetime\":\"'a\"},{\"type\":{\"primitive\":\"i8\"}},"
+        "{\"type\":{\"primitive\":\"u8\"}},{\"type\":{\"primitive\":\"i16\"}},"
+        "{\"type\":{\"primitive\":\"u16\"}},{\"type\":{\"primitive\":\"i32\"}},"
+        "{\"type\":{\"primitive\":\"u32\"}},{\"type\":{\"primitive\":\"i64\"}},"
+        "{\"type\":{\"primitive\":\"u64\"}},{\"type\":{\"primitive\":\"u128\"}}]}}}},"
+        "{\"tuple\":[{\"primitive\":\"bool\"}]},{\"tuple\":[]},"
+        "{\"generic\":\"T\"},{\"slice\":null},{\"primitive\":\"f32\"},{\"primitive\":\"f64\"}"
+        "]}}}}},"
+        "\"1\":{\"name\":\"unit\",\"inner\":{\"function\":{\"decl\":{\"output\":null}}}},"
+        "\"2\":{\"name\":\"skip\",\"inner\":{}}"
+        "},\"paths\":{"
+        "\"0\":{\"path\":[\"demo\",\"read\"],\"kind\":\"function\"},"
+        "\"1\":{\"path\":[\"unit\"],\"kind\":\"function\"},"
+        "\"2\":{\"path\":[],\"kind\":\"function\"}}}";
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry reg;
+    cbm_registry_init(&reg, &arena);
+    int count = cbm_rust_rustdoc_ingest(&reg, &arena, json, (int)strlen(json), NULL);
+    ASSERT_EQ(2, count);
+    ASSERT_EQ(2, reg.func_count);
+    ASSERT_STR_EQ("demo.read", reg.funcs[0].qualified_name);
+    const CBMType *type = reg.funcs[0].signature->data.func.return_types[0];
+    ASSERT_EQ(CBM_TYPE_TUPLE, type->kind);
+    ASSERT_EQ(8, type->data.tuple.count);
+    const CBMType *const *elements = type->data.tuple.elems;
+    ASSERT_EQ(CBM_TYPE_REFERENCE, elements[0]->kind);
+    ASSERT_EQ(CBM_TYPE_SLICE, elements[1]->kind);
+    ASSERT_EQ(CBM_TYPE_TEMPLATE, elements[2]->kind);
+    ASSERT_EQ(8, elements[2]->data.template_type.arg_count);
+    ASSERT_STR_EQ("u64", elements[2]->data.template_type.template_args[7]->data.builtin.name);
+    ASSERT_STR_EQ("bool", elements[3]->data.builtin.name);
+    ASSERT_STR_EQ("()", elements[4]->data.builtin.name);
+    ASSERT_EQ(CBM_TYPE_UNKNOWN, elements[5]->kind);
+    ASSERT_EQ(CBM_TYPE_UNKNOWN, elements[6]->data.slice.elem->kind);
+    ASSERT_STR_EQ("f32", elements[7]->data.builtin.name);
+    ASSERT_STR_EQ("()", reg.funcs[1].signature->data.func.return_types[0]->data.builtin.name);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+TEST(rustlsp_rustdoc_path_byte_bound) {
+    char part[1018];
+    memset(part, 'a', sizeof(part) - 1);
+    part[sizeof(part) - 1] = '\0';
+    char json[1280];
+    int len = snprintf(json, sizeof(json),
+                       "{\"index\":{\"0\":{\"name\":\"Big\",\"inner\":{}}},"
+                       "\"paths\":{\"0\":{\"path\":[\"crate\",\"%s\",\"skip\"],\"kind\":\"struct\"}}} trailing",
+                       part);
+    ASSERT_GTE(len, 9);
+    ASSERT_LT((size_t)len, sizeof(json));
+    len -= (int)strlen(" trailing");
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry reg;
+    cbm_registry_init(&reg, &arena);
+    int count = cbm_rust_rustdoc_ingest(&reg, &arena, json, len, "crate");
+    ASSERT_EQ(1, count);
+    ASSERT_EQ(1, reg.type_count);
+    const char *qn = reg.types[0].qualified_name;
+    ASSERT_NOT_NULL(qn);
+    ASSERT_EQ(1023, strlen(qn));
+    ASSERT_MEM_EQ("crate.", qn, 6);
+    ASSERT_STR_EQ(part, qn + 6);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+TEST(rustlsp_rustdoc_empty_and_invalid_inputs) {
+    const char *inputs[] = {
+        "", "null", "[]", "{", "{}", "{\"index\":[],\"paths\":{}}",
+        "{\"index\":{\"0\":{\"name\":\"x\",\"inner\":{}}},\"paths\":null}",
+    };
+    for (size_t i = 0; i < sizeof(inputs) / sizeof(inputs[0]); i++) {
+        CBMArena arena;
+        cbm_arena_init(&arena);
+        CBMTypeRegistry reg;
+        cbm_registry_init(&reg, &arena);
+        int count = cbm_rust_rustdoc_ingest(&reg, &arena, inputs[i], -1, "");
+        ASSERT_EQ(0, count);
+        ASSERT_EQ(0, reg.type_count);
+        ASSERT_EQ(0, reg.func_count);
+        cbm_arena_destroy(&arena);
+    }
     PASS();
 }
 
@@ -7601,9 +7845,14 @@ void suite_rust_lsp(void) {
     RUN_TEST(rustlsp_extra_proc_macro_tracing_instrument);
     RUN_TEST(rustlsp_extra_proc_macro_unknown_attr_no_false_edge);
     RUN_TEST(rustlsp_proc_macro_match_requires_exact_attribute_path);
+    RUN_TEST(rustlsp_proc_macro_preserves_decorators_and_source_calls);
     RUN_TEST(rustlsp_extra_rustdoc_ingest_basic_function);
     RUN_TEST(rustlsp_extra_rustdoc_ingest_struct_and_trait);
     RUN_TEST(rustlsp_extra_rustdoc_handles_malformed);
+    RUN_TEST(rustlsp_rustdoc_order_and_duplicate_keys);
+    RUN_TEST(rustlsp_rustdoc_type_shapes_and_bounds);
+    RUN_TEST(rustlsp_rustdoc_path_byte_bound);
+    RUN_TEST(rustlsp_rustdoc_empty_and_invalid_inputs);
 
     /* PARTIAL: registry hash, GAT, HRTB, Cargo.toml, Chalk-lite, HM */
     RUN_TEST(rustlsp_partial_registry_hash_lookup_correctness);
@@ -7612,6 +7861,10 @@ void suite_rust_lsp(void) {
     RUN_TEST(rustlsp_partial_cargo_parses_simple);
     RUN_TEST(rustlsp_partial_cargo_parses_workspace);
     RUN_TEST(rustlsp_partial_cargo_handles_comments_and_quirks);
+    RUN_TEST(rustlsp_cargo_workspace_order_and_duplicates);
+    RUN_TEST(rustlsp_cargo_empty_and_header_only);
+    RUN_TEST(rustlsp_cargo_explicit_length_and_raw_strings);
+    RUN_TEST(rustlsp_cargo_dependency_and_member_bounds);
     RUN_TEST(rustlsp_partial_chalk_lite_clone_bound);
     RUN_TEST(rustlsp_partial_chalk_lite_display_bound);
     RUN_TEST(rustlsp_partial_chalk_lite_multi_bound);
