@@ -3141,166 +3141,6 @@ static void py_lsp_process_tree(PyLSPContext *ctx, TSNode root) {
     }
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-static _Thread_local bool py_test_use_c_registry;
-
-void cbm_py_lsp_test_use_c_registry(bool enabled) {
-    py_test_use_c_registry = enabled;
-}
-
-/* Register one definition into the registry. Returns true if recognized. */
-static bool py_register_def_c(CBMArena *arena, CBMTypeRegistry *reg, CBMDefinition *d,
-                            const char *module_qn) {
-    if (!d || !d->qualified_name || !d->name || !d->label)
-        return false;
-
-    if (strcmp(d->label, "Class") == 0 || strcmp(d->label, "Type") == 0) {
-        CBMRegisteredType rt;
-        memset(&rt, 0, sizeof(rt));
-        rt.qualified_name = d->qualified_name;
-        rt.short_name = d->name;
-        rt.is_interface = false;
-        if (d->base_classes) {
-            // Python's extract_defs records the entire `(Base, Other)` argument
-            // list as a single base_classes[0] entry. Split commas and strip
-            // parens / whitespace / generic subscripts to recover usable QNs.
-            int cap = 8;
-            const char **embedded =
-                (const char **)cbm_arena_alloc(arena, (size_t)(cap + 1) * sizeof(const char *));
-            int n = 0;
-            for (int j = 0; d->base_classes[j]; j++) {
-                const char *raw = d->base_classes[j];
-                size_t raw_len = strlen(raw);
-                // Trim outer parens if present.
-                size_t lo = 0;
-                size_t hi = raw_len;
-                while (lo < hi && (raw[lo] == '(' || raw[lo] == ' '))
-                    lo++;
-                while (hi > lo && (raw[hi - 1] == ')' || raw[hi - 1] == ' '))
-                    hi--;
-                // Split on commas at depth 0 (ignore commas inside [], ()).
-                size_t start = lo;
-                int depth = 0;
-                for (size_t k = lo; k <= hi; k++) {
-                    char c = (k < hi) ? raw[k] : ',';
-                    if (c == '[' || c == '(')
-                        depth++;
-                    else if (c == ']' || c == ')')
-                        depth--;
-                    else if (c == ',' && depth == 0) {
-                        size_t s = start;
-                        size_t e = k;
-                        while (s < e && raw[s] == ' ')
-                            s++;
-                        while (e > s && raw[e - 1] == ' ')
-                            e--;
-                        // Strip generic subscript: "Foo[T]" -> "Foo"
-                        size_t lb = s;
-                        while (lb < e && raw[lb] != '[')
-                            lb++;
-                        size_t name_end = lb;
-                        // Skip keyword args like "metaclass=Meta" (contains '=')
-                        size_t eq = s;
-                        while (eq < name_end && raw[eq] != '=')
-                            eq++;
-                        if (eq >= name_end && name_end > s) {
-                            size_t blen = name_end - s;
-                            char *bname = (char *)cbm_arena_alloc(arena, blen + 1);
-                            if (bname) {
-                                memcpy(bname, raw + s, blen);
-                                bname[blen] = '\0';
-                                if (n >= cap) {
-                                    int new_cap = cap * 2;
-                                    const char **grown = (const char **)cbm_arena_alloc(
-                                        arena, (size_t)(new_cap + 1) * sizeof(const char *));
-                                    if (grown) {
-                                        for (int q = 0; q < n; q++)
-                                            grown[q] = embedded[q];
-                                        embedded = grown;
-                                        cap = new_cap;
-                                    }
-                                }
-                                if (n < cap) {
-                                    embedded[n++] =
-                                        strchr(bname, '.')
-                                            ? bname
-                                            : cbm_arena_sprintf(arena, "%s.%s", module_qn, bname);
-                                }
-                            }
-                        }
-                        start = k + 1;
-                    }
-                }
-            }
-            embedded[n] = NULL;
-            if (n > 0)
-                rt.embedded_types = embedded;
-        }
-        cbm_registry_add_type(reg, rt);
-        return true;
-    }
-
-    if (strcmp(d->label, "Function") == 0 || strcmp(d->label, "Method") == 0) {
-        CBMRegisteredFunc rf;
-        memset(&rf, 0, sizeof(rf));
-        rf.qualified_name = d->qualified_name;
-        rf.short_name = d->name;
-        py_register_func_decorators(&rf, d->decorators);
-
-        const CBMType **ret_types = NULL;
-        // Prefer d->return_type (full text) when it has subscript brackets
-        // — extract_defs.c::extract_return_types strips them in its array
-        // form, which loses subscript args like Optional[Foo]. d->return_type
-        // is the cbm_node_text of the whole annotation node, which is the
-        // form py_parse_type_text_qn expects.
-        bool prefer_full = d->return_type && d->return_type[0] && strchr(d->return_type, '[');
-        if (prefer_full) {
-            ret_types = (const CBMType **)cbm_arena_alloc(arena, 2 * sizeof(const CBMType *));
-            ret_types[0] = py_parse_type_text_qn(arena, d->return_type, module_qn);
-            ret_types[1] = NULL;
-        } else if (d->return_types && d->return_types[0]) {
-            int count = 0;
-            while (d->return_types[count])
-                count++;
-            ret_types = (const CBMType **)cbm_arena_alloc(arena, (size_t)(count + 1) *
-                                                                     sizeof(const CBMType *));
-            for (int j = 0; j < count; j++) {
-                ret_types[j] = py_parse_type_text_qn(arena, d->return_types[j], module_qn);
-            }
-            ret_types[count] = NULL;
-        } else if (d->return_type && d->return_type[0]) {
-            ret_types = (const CBMType **)cbm_arena_alloc(arena, 2 * sizeof(const CBMType *));
-            ret_types[0] = py_parse_type_text_qn(arena, d->return_type, module_qn);
-            ret_types[1] = NULL;
-        }
-        const CBMType **param_types = NULL;
-        const char **param_names = d->param_names;
-        if (d->signature_param_types || d->signature_param_count > 0) {
-            PySignatureParamParserContext parser_ctx = {.module_qn = module_qn};
-            param_types = cbm_type_materialize_signature_params(
-                arena, d->signature_param_types, d->signature_param_count,
-                py_signature_param_type_adapter, &parser_ctx);
-            param_names = NULL;
-        }
-        rf.signature = cbm_type_func(arena, param_names, param_types, ret_types);
-
-        if (strcmp(d->label, "Method") == 0) {
-            // Receiver type: the enclosing class. Python def metadata may
-            // record the class name in `receiver` or via the QN itself.
-            const char *qn = d->qualified_name;
-            const char *last_dot = strrchr(qn, '.');
-            if (last_dot && last_dot != qn) {
-                size_t prefix_len = (size_t)(last_dot - qn);
-                rf.receiver_type = cbm_arena_strndup(arena, qn, prefix_len);
-            }
-        }
-        cbm_registry_add_func(reg, rf);
-        return true;
-    }
-    return false;
-}
-#endif
-
 static bool py_register_def(CBMArena *, CBMTypeRegistry *, CBMDefinition *, const char *);
 
 /* ── cbm_run_py_lsp: single-file entry point ──────────────────── */
@@ -3393,10 +3233,6 @@ void cbm_run_py_lsp(CBMArena *arena, CBMFileResult *result, const char *source, 
 
 extern const TSLanguage *tree_sitter_python(void);
 
-extern const char **mori_py_split_pipe(CBMArena *arena, const char *text);
-extern void mori_py_split_field_defs(CBMArena *arena, const char *text, const char ***names,
-                                     const CBMType ***types);
-
 /* Qualified names of reg->types[0..noted), for a caller that registers into a
  * registry it does not finalize until the end (cbm_py_build_cross_registry):
  * that registry's own lookup scans every type. qns == NULL probes the
@@ -3421,109 +3257,6 @@ static void py_note_known_types(PyKnownTypes *known, const CBMTypeRegistry *reg)
         }
     }
 }
-
-#ifdef CBM_ENABLE_TEST_SEAMS
-/* Build a registry from CBMLSPDef[] supplied by the caller — covers both
- * the source file's own defs and cross-file referenced defs. known is NULL
- * except for the shared Tier-2 build. */
-static bool py_register_lsp_defs_c(CBMArena *arena, CBMArena *idx_arena, CBMTypeRegistry *reg,
-                                 CBMLSPDef *defs, int def_count, PyKnownTypes *known) {
-    /* Pass 1: types only — the method pass probes the registry per Method def
-     * (receiver auto-registration), which is a LINEAR scan pre-finalize:
-     * O(methods x types) per file (same quadratic as php_register_lsp_defs;
-     * see that function's comment). Types first, finalize, then methods. */
-    for (int i = 0; i < def_count; i++) {
-        CBMLSPDef *d = &defs[i];
-        if (!d->qualified_name || !d->short_name || !d->label)
-            continue;
-
-        if (strcmp(d->label, "Type") == 0 || strcmp(d->label, "Class") == 0 ||
-            strcmp(d->label, "Interface") == 0 || strcmp(d->label, "Protocol") == 0) {
-            CBMRegisteredType rt;
-            memset(&rt, 0, sizeof(rt));
-            rt.qualified_name = d->qualified_name; /* borrowed — d outlives this call */
-            rt.short_name = d->short_name;
-            rt.is_interface = d->is_interface || strcmp(d->label, "Interface") == 0 ||
-                              strcmp(d->label, "Protocol") == 0;
-            rt.embedded_types = mori_py_split_pipe(arena, d->embedded_types);
-            if (d->method_names_str && d->method_names_str[0]) {
-                rt.method_names = mori_py_split_pipe(arena, d->method_names_str);
-            }
-            mori_py_split_field_defs(arena, d->field_defs, &rt.field_names, &rt.field_types);
-            cbm_registry_add_type(reg, rt);
-            py_note_known_types(known, reg);
-        }
-    }
-    /* idx_arena == NULL skips the mid-build finalize: the tier-2 builder
-     * registers one def per call — finalizing per def would rebuild the
-     * buckets def_count times and leak each generation into the shared
-     * registry arena. */
-    if (idx_arena) {
-        cbm_registry_finalize_into(reg, idx_arena);
-    }
-
-    /* Pass 2: functions and methods. */
-    for (int i = 0; i < def_count; i++) {
-        CBMLSPDef *d = &defs[i];
-        if (!d->qualified_name || !d->short_name || !d->label)
-            continue;
-
-        if (strcmp(d->label, "Function") == 0 || strcmp(d->label, "Method") == 0) {
-            CBMRegisteredFunc rf;
-            memset(&rf, 0, sizeof(rf));
-            rf.qualified_name = d->qualified_name; /* borrowed */
-            rf.short_name = d->short_name;
-            py_register_func_decorators(&rf, d->decorators);
-
-            // Build FUNC type from "|"-separated return types.
-            const char **ret_strs = mori_py_split_pipe(arena, d->return_types);
-            const CBMType **ret_types = NULL;
-            if (ret_strs) {
-                int n = 0;
-                while (ret_strs[n])
-                    n++;
-                if (n > 0) {
-                    ret_types = (const CBMType **)cbm_arena_alloc(
-                        arena, (size_t)(n + 1) * sizeof(const CBMType *));
-                    for (int j = 0; j < n; j++) {
-                        ret_types[j] = cbm_type_named(arena, ret_strs[j]);
-                    }
-                    ret_types[n] = NULL;
-                }
-            }
-            const char *symbol_scope = d->def_module_qn;
-            /* Fallback definitions can be mixed-language. Only authoritative
-             * Python metadata opts into package scope normalization. */
-            if (d->lang == CBM_LANG_PYTHON &&
-                !py_symbol_scope(arena, d->def_module_qn, "register", &symbol_scope))
-                return false;
-            PySignatureParamParserContext parser_ctx = {.module_qn = symbol_scope};
-            const CBMType **param_types = cbm_type_materialize_signature_params(
-                arena, d->signature_param_types, d->signature_param_count,
-                py_signature_param_type_adapter, &parser_ctx);
-            rf.signature = cbm_type_func(arena, NULL, param_types, ret_types);
-
-            if (strcmp(d->label, "Method") == 0 && d->receiver_type && d->receiver_type[0]) {
-                rf.receiver_type = d->receiver_type; /* borrowed */
-                bool recv_known = known && known->qns
-                                      ? cbm_ht_has(known->qns, rf.receiver_type)
-                                      : cbm_registry_lookup_type(reg, rf.receiver_type) != NULL;
-                if (!recv_known) {
-                    CBMRegisteredType auto_t;
-                    memset(&auto_t, 0, sizeof(auto_t));
-                    auto_t.qualified_name = rf.receiver_type;
-                    const char *dot = strrchr(d->receiver_type, '.');
-                    auto_t.short_name = dot ? dot + 1 : rf.receiver_type; /* borrowed substring */
-                    cbm_registry_add_type(reg, auto_t);
-                    py_note_known_types(known, reg);
-                }
-            }
-            cbm_registry_add_func(reg, rf);
-        }
-    }
-    return true;
-}
-#endif
 
 typedef struct {
     const char *qualified;
@@ -3635,10 +3368,6 @@ static const PyRegistryNative py_registry_native = {
 
 static bool py_register_def(CBMArena *arena, CBMTypeRegistry *reg, CBMDefinition *def,
                             const char *module) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (py_test_use_c_registry)
-        return py_register_def_c(arena, reg, def, module);
-#endif
     if (!def)
         return false;
     PySourceDefinition row = {
@@ -3658,10 +3387,6 @@ static bool py_register_def(CBMArena *arena, CBMTypeRegistry *reg, CBMDefinition
 
 static bool py_register_lsp_defs(CBMArena *arena, CBMArena *idx_arena, CBMTypeRegistry *reg,
                                  CBMLSPDef *defs, int def_count, PyKnownTypes *known) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (py_test_use_c_registry)
-        return py_register_lsp_defs_c(arena, idx_arena, reg, defs, def_count, known);
-#endif
     return mori_py_register_cross_defs(arena, idx_arena, reg, defs, def_count, known,
                                        CBM_LANG_PYTHON, &py_registry_native);
 }
