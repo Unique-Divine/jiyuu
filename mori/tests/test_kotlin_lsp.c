@@ -38,6 +38,18 @@
 
 extern const TSLanguage *tree_sitter_kotlin(void);
 extern void cbm_kotlin_inject_builtins(CBMFileResult *result, CBMArena *arena);
+extern const CBMRegisteredFunc *cbm_kotlin_lookup_method_c(KotlinLSPContext *ctx,
+                                                          const char *class_qn,
+                                                          const char *method_name);
+extern const CBMType *cbm_kotlin_lookup_property_type_c(KotlinLSPContext *ctx,
+                                                       const char *class_qn,
+                                                       const char *prop_name);
+extern const CBMType *cbm_kotlin_stdlib_method_return_type(CBMArena *arena,
+                                                          const char *class_qn,
+                                                          const char *method);
+extern const CBMType *cbm_kotlin_stdlib_method_return_type_c(CBMArena *arena,
+                                                            const char *class_qn,
+                                                            const char *method);
 
 /* ── helpers ───────────────────────────────────────────────── */
 
@@ -1555,11 +1567,172 @@ TEST(ktlsp_builtins_regression) {
     PASS();
 }
 
+TEST(ktlsp_member_lookup_parity) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    cbm_kotlin_stdlib_register(&registry, &arena);
+
+    const CBMType *string = cbm_type_named(&arena, "kotlin.String");
+    const CBMType *integer = cbm_type_named(&arena, "kotlin.Int");
+    const CBMType *boolean = cbm_type_named(&arena, "kotlin.Boolean");
+    const CBMType *unknown = cbm_type_unknown();
+    const char *fields[] = {"common", "common", "title", NULL};
+    const CBMType *field_types[] = {string, boolean, string, NULL};
+    const char *branch_fields[] = {"title", NULL};
+    const CBMType *branch_types[] = {integer, NULL};
+    const CBMType *shadow_types[] = {unknown, NULL};
+    const char *deep[] = {"demo.Deep", NULL};
+    const char *branches[] = {"demo.Left", "demo.Right", NULL};
+    const char *names[] = {"synth", NULL};
+    const char *wide[33];
+    for (size_t i = 0; i < 30; i++) {
+        wide[i] = "demo.Wide";
+    }
+    wide[30] = "demo.Last";
+    wide[31] = "demo.Dropped";
+    wide[32] = NULL;
+
+    const CBMRegisteredType classes[] = {
+        {.qualified_name = "demo.Root", .embedded_types = branches},
+        {.qualified_name = "demo.Left", .embedded_types = deep},
+        {.qualified_name = "demo.Right", .method_names = names,
+         .field_names = branch_fields, .field_types = branch_types},
+        {.qualified_name = "demo.Deep", .method_names = names,
+         .field_names = fields, .field_types = field_types},
+        {.qualified_name = "demo.Alias", .alias_of = "demo.Deep", .embedded_types = branches},
+        {.qualified_name = "demo.Shadow", .field_names = branch_fields,
+         .field_types = shadow_types, .embedded_types = deep},
+        {.qualified_name = "demo.Wide", .embedded_types = wide},
+    };
+    for (size_t i = 0; i < sizeof(classes) / sizeof(classes[0]); i++) {
+        cbm_registry_add_type(&registry, classes[i]);
+    }
+    const CBMRegisteredFunc methods[] = {
+        {.qualified_name = "demo.extension.hit", .receiver_type = "demo.Deep", .short_name = "hit"},
+        {.qualified_name = "demo.Deep.hit", .receiver_type = "demo.Deep", .short_name = "hit"},
+        {.qualified_name = "demo.Last.last", .receiver_type = "demo.Last", .short_name = "last"},
+        {.qualified_name = "demo.Dropped.drop", .receiver_type = "demo.Dropped", .short_name = "drop"},
+    };
+    for (size_t i = 0; i < sizeof(methods) / sizeof(methods[0]); i++) {
+        cbm_registry_add_func(&registry, methods[i]);
+    }
+    KotlinLSPContext ctx;
+    kotlin_lsp_init(&ctx, &arena, "", 0, &registry, "", "demo.Main", "demo", NULL, NULL);
+
+    const struct {
+        const char *receiver;
+        const char *name;
+        const char *qn;
+    } method_cases[] = {
+        {NULL, "hit", NULL},
+        {"demo.Deep", NULL, NULL},
+        {"demo.Missing", "hit", NULL},
+        {"demo.Deep", "hit", "demo.Deep.hit"},
+        {"demo.Alias", "hit", "demo.extension.hit"},
+        {"demo.Alias", "synth", "demo.Deep.synth"},
+        {"demo.Root", "synth", "demo.Right.synth"},
+        {"demo.Wide", "last", "demo.Last.last"},
+        {"demo.Wide", "drop", NULL},
+        {"kotlin.String", "trim", "kotlin.String.trim"},
+    };
+    for (size_t i = 0; i < sizeof(method_cases) / sizeof(method_cases[0]); i++) {
+        const char *receiver = method_cases[i].receiver;
+        const char *name = method_cases[i].name;
+        const CBMRegisteredFunc *got = kotlin_lookup_method(&ctx, receiver, name);
+        const CBMRegisteredFunc *ref = cbm_kotlin_lookup_method_c(&ctx, receiver, name);
+        ASSERT_STR_EQ(method_cases[i].qn, got ? got->qualified_name : NULL);
+        ASSERT_EQ(ref == NULL, got == NULL);
+        if (got) {
+            ASSERT_STR_EQ(ref->qualified_name, got->qualified_name);
+            ASSERT_STR_EQ(ref->receiver_type, got->receiver_type);
+            ASSERT_STR_EQ(ref->short_name, got->short_name);
+            ASSERT_EQ(ref->min_params, got->min_params);
+            ASSERT_TRUE(cbm_type_equal(ref->signature, got->signature));
+        }
+    }
+
+    const struct {
+        const char *receiver;
+        const char *name;
+        const CBMType *expected;
+    } property_cases[] = {
+        {NULL, "title", unknown},
+        {"demo.Root", NULL, unknown},
+        {"demo.Missing", "title", unknown},
+        {"demo.Deep", "common", string},
+        {"demo.Right", "title", integer},
+        {"demo.Root", "title", string},
+        {"demo.Shadow", "title", unknown},
+        {"demo.Root", "missing", unknown},
+    }, return_cases[] = {
+        {NULL, "toString", unknown},
+        {"kotlin.String", NULL, unknown},
+        {"kotlin.String", "trim", string},
+        {"demo.String", "trim", unknown},
+        {"demo.Other", "toRegex", string},
+        {"demo.Other", "size", integer},
+        {"demo.Other", "sum", integer},
+        {"demo.Other", "equals", boolean},
+        {"demo.Listenable", "filter", cbm_type_named(&arena, "demo.Listenable")},
+        {"List", "filter", unknown},
+        {"demo.Builder", "append", cbm_type_named(&arena, "demo.Builder")},
+    };
+    for (size_t i = 0; i < sizeof(property_cases) / sizeof(property_cases[0]); i++) {
+        const char *receiver = property_cases[i].receiver;
+        const char *name = property_cases[i].name;
+        const CBMType *got = kotlin_lookup_property_type(&ctx, receiver, name);
+        ASSERT_TRUE(cbm_type_equal(property_cases[i].expected, got));
+        ASSERT_TRUE(cbm_type_equal(cbm_kotlin_lookup_property_type_c(&ctx, receiver, name), got));
+    }
+    for (size_t i = 0; i < sizeof(return_cases) / sizeof(return_cases[0]); i++) {
+        const char *receiver = return_cases[i].receiver;
+        const char *name = return_cases[i].name;
+        const CBMType *got = cbm_kotlin_stdlib_method_return_type(&arena, receiver, name);
+        ASSERT_TRUE(cbm_type_equal(return_cases[i].expected, got));
+        ASSERT_TRUE(cbm_type_equal(cbm_kotlin_stdlib_method_return_type_c(&arena, receiver, name),
+                                   got));
+    }
+
+    const char source[] = "open class Parent {\n"
+                          "    val title: String = \"\"\n"
+                          "    fun read(): String = title\n"
+                          "}\n"
+                          "class Child : Parent() {}\n";
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_kotlin()));
+    TSTree *tree = ts_parser_parse_string(parser, NULL, source, sizeof(source) - 1);
+    ASSERT_NOT_NULL(tree);
+    CBMResolvedCallArray resolved = {0};
+    kotlin_lsp_init(&ctx, &arena, source, sizeof(source) - 1, &registry, "", "demo.Main",
+                    "demo", NULL, &resolved);
+    kotlin_lsp_process_file(&ctx, ts_tree_root_node(tree));
+    const CBMRegisteredFunc *inherited = kotlin_lookup_method(&ctx, "Child", "read");
+    ASSERT_NOT_NULL(inherited);
+    ASSERT_STR_EQ("Parent.read", inherited->qualified_name);
+    ASSERT_TRUE(cbm_kotlin_lookup_method_c(&ctx, "Child", "read") == inherited);
+    const CBMType *inherited_property = kotlin_lookup_property_type(&ctx, "Child", "title");
+    ASSERT_TRUE(cbm_type_equal(string, inherited_property));
+    ASSERT_TRUE(cbm_type_equal(cbm_kotlin_lookup_property_type_c(&ctx, "Child", "title"),
+                               inherited_property));
+    ts_tree_delete(tree);
+    ts_parser_delete(parser);
+    cbm_arena_destroy(&arena);
+    printf("\n  Verified %zu Kotlin member lookup cases.\n",
+           sizeof(method_cases) / sizeof(method_cases[0]) +
+           sizeof(property_cases) / sizeof(property_cases[0]) +
+           sizeof(return_cases) / sizeof(return_cases[0]) + 2);
+    PASS();
+}
+
 /* ── suite registration ────────────────────────────────────── */
 
 SUITE(kotlin_lsp) {
     RUN_TEST(ktlsp_type_node_regression);
     RUN_TEST(ktlsp_builtins_regression);
+    RUN_TEST(ktlsp_member_lookup_parity);
     RUN_TEST(ktlsp_package_set);
     RUN_TEST(ktlsp_explicit_import_function);
     RUN_TEST(ktlsp_explicit_import_type);
