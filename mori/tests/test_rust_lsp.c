@@ -9245,8 +9245,9 @@ TEST(rustlsp_derive_registry_parity) {
          (const char *[]){"core.default.Default", "core.cmp.PartialEq", "core.cmp.Eq",
                           "core.hash.Hash", NULL},
          (const char *[]){"default", "eq", "ne", "hash", NULL}},
+        /* The extractor visits preceding attributes from nearest to farthest. */
         {"#[derive(Copy)] #[derive(Send, Sync)] enum Record { Value }",
-         (const char *[]){"core.marker.Copy", "core.marker.Send", "core.marker.Sync", NULL}, NULL},
+         (const char *[]){"core.marker.Send", "core.marker.Sync", "core.marker.Copy", NULL}, NULL},
     };
     size_t method_count = 0;
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
@@ -9276,8 +9277,8 @@ TEST(rustlsp_derive_registry_parity) {
         const CBMRegisteredType *c_row = cbm_registry_lookup_type(&legacy, record);
         ASSERT_NOT_NULL(row);
         ASSERT_NOT_NULL(c_row);
-        ASSERT_TRUE(rustlsp_registry_names_eq(cases[i].traits, row->embedded_types));
         ASSERT_TRUE(rustlsp_registry_names_eq(c_row->embedded_types, row->embedded_types));
+        ASSERT_TRUE(rustlsp_registry_names_eq(cases[i].traits, row->embedded_types));
         const char *const *method = cases[i].methods;
         for (int j = 0; j < rust.func_count; j++) {
             const CBMRegisteredFunc *actual = &rust.funcs[j];
