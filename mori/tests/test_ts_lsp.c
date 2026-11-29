@@ -6013,6 +6013,75 @@ TEST(tslsp_return_walk_parity_pending_bounds) {
     PASS();
 }
 
+static int check_expression_types(const char *source, const char *target, int expected) {
+    cbm_ts_lsp_test_set_expression_legacy(true);
+    CBMFileResult *legacy = extract_ts(source);
+    long legacy_budget = cbm_ts_lsp_test_budget_remaining();
+    bool legacy_warned = cbm_ts_lsp_test_budget_warned();
+    cbm_ts_lsp_test_set_expression_legacy(false);
+    CBMFileResult *rust = extract_ts(source);
+    ASSERT_NOT_NULL(legacy);
+    ASSERT_NOT_NULL(rust);
+    ASSERT_EQ(cbm_ts_lsp_test_budget_remaining(), legacy_budget);
+    ASSERT_EQ(cbm_ts_lsp_test_budget_warned(), legacy_warned);
+    ASSERT_EQ(rust->resolved_calls.count, legacy->resolved_calls.count);
+    int matches = 0;
+    for (int i = 0; i < rust->resolved_calls.count; i++) {
+        const CBMResolvedCall *a = &rust->resolved_calls.items[i];
+        const CBMResolvedCall *b = &legacy->resolved_calls.items[i];
+        ASSERT_STR_EQ(a->caller_qn, b->caller_qn);
+        ASSERT_STR_EQ(a->callee_qn, b->callee_qn);
+        ASSERT_STR_EQ(a->strategy, b->strategy);
+        ASSERT_FLOAT_EQ(a->confidence, b->confidence, 0.0);
+        ASSERT_STR_EQ(a->reason, b->reason);
+        ASSERT_EQ(a->kind, b->kind);
+        ASSERT_EQ(a->site_start_byte, b->site_start_byte);
+        ASSERT_EQ(a->site_end_byte, b->site_end_byte);
+        ASSERT_EQ(a->source_origin, b->source_origin);
+        ASSERT_STR_EQ(a->callee_sig, b->callee_sig);
+        if (a->confidence > 0 && a->callee_qn && strstr(a->callee_qn, target))
+            matches++;
+    }
+    cbm_free_result(legacy);
+    cbm_free_result(rust);
+    ASSERT_EQ(matches, expected);
+    PASS();
+}
+
+TEST(tslsp_expression_parity_empty_and_primitive) {
+    ASSERT_EQ(check_expression_types("", "String.trim", 0), 0);
+    return check_expression_types("function go() { ('x')!.trim(); `y`.trim(); }", "String.trim", 2);
+}
+
+TEST(tslsp_expression_parity_generic_and_await) {
+    return check_expression_types(
+        "class Box { ping(): void {} }\n"
+        "async function make(): Promise<Box> { return new Box(); }\n"
+        "function echo<T>(value: T): T { return value; }\n"
+        "async function go(box: Box) { echo(box).ping(); (await make()).ping(); }",
+        ".Box.ping", 2);
+}
+
+TEST(tslsp_expression_parity_object_order) {
+    return check_expression_types(
+        "class Box { ping(): void {} }\n"
+        "function go(box: Box) {\n"
+        "  const data = {'quoted': box, box, 'quoted': 0};\n"
+        "  data.quoted.ping(); data.box.ping();\n"
+        "}",
+        ".Box.ping", 2);
+}
+
+TEST(tslsp_expression_parity_object_field_limit) {
+    char source[2048];
+    size_t len = (size_t)snprintf(source, sizeof(source),
+        "class Box { ping(): void {} }\nfunction go(box: Box) { const data = {");
+    for (int i = 0; i < 32; i++)
+        len += (size_t)snprintf(source + len, sizeof(source) - len, "%skey%d: box", i ? "," : "", i);
+    snprintf(source + len, sizeof(source) - len, "}; data.key30.ping(); data.key31.ping(); }");
+    return check_expression_types(source, ".Box.ping", 1);
+}
+
 /* ── Suite registration ────────────────────────────────────────────────────── */
 
 SUITE(ts_lsp) {
@@ -6539,6 +6608,10 @@ SUITE(ts_lsp) {
 
     RUN_TEST(tslsp_type_text_closed_arena_returns_unknown);
     RUN_TEST(tslsp_type_text_budget_warning);
+    RUN_TEST(tslsp_expression_parity_empty_and_primitive);
+    RUN_TEST(tslsp_expression_parity_generic_and_await);
+    RUN_TEST(tslsp_expression_parity_object_order);
+    RUN_TEST(tslsp_expression_parity_object_field_limit);
     RUN_TEST(tslsp_emit_empty_and_module_scope);
     RUN_TEST(tslsp_emit_invocations_and_references);
     RUN_TEST(tslsp_emit_unresolved_sites);
