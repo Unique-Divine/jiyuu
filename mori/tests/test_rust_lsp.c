@@ -8318,7 +8318,109 @@ TEST(rustlsp_value_type_regression) {
     PASS();
 }
 
+extern void cbm_rust_collect_macro_rules(RustLSPContext *ctx, const TSNode *root);
+extern void cbm_rust_collect_macro_rules_c(RustLSPContext *ctx, TSNode root);
+extern RustMacroRule *cbm_rust_visible_macro_definition(RustLSPContext *ctx, const char *name,
+                                                        const TSNode *invocation);
+extern RustMacroRule *cbm_rust_visible_macro_definition_c(RustLSPContext *ctx, const char *name,
+                                                          TSNode invocation);
+
+TEST(rustlsp_macro_rules_parity) {
+    const char *source =
+        "fn before_original() { mark!(); }\n"
+        "macro_rules! mark { () => {outer()}; ($x:expr) => (outer_with($x)); }\n"
+        "fn after_original() { mark!(); }\n"
+        "mod inner {\n"
+        "    fn before_inner() { mark!(); }\n"
+        "    macro_rules! mark { [] => [inner()]; }\n"
+        "    fn after_inner() { mark!(); }\n"
+        "}\n"
+        "fn after_module() { mark!(); }\n"
+        "macro_rules! mark { () => {{latest()}}; }\n"
+        "fn after_latest() { mark!(); }\n"
+        "macro_rules! spare { () => {}; () => {}; () => {}; () => {}; () => {};\n"
+        "    () => {}; () => {}; () => {}; () => {}; () => {};\n"
+        "    () => {}; () => {}; () => {}; }\n";
+    int len = (int)strlen(source);
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_rust()));
+    TSTree *tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)len);
+    ASSERT_NOT_NULL(tree);
+    TSNode empty = {0};
+    TSNode root = ts_tree_root_node(tree);
+    ASSERT_FALSE(ts_node_has_error(root));
+    CBMArena arena, reference_arena;
+    cbm_arena_init(&arena);
+    cbm_arena_init(&reference_arena);
+    RustLSPContext actual, reference;
+    rust_lsp_init(&actual, &arena, source, len, NULL, "demo.main", NULL);
+    rust_lsp_init(&reference, &reference_arena, source, len, NULL, "demo.main", NULL);
+    cbm_rust_collect_macro_rules(&actual, &empty);
+    cbm_rust_collect_macro_rules_c(&reference, empty);
+    ASSERT_EQ(0, actual.macro_rules_count);
+    ASSERT_EQ(0, reference.macro_rules_count);
+    cbm_rust_collect_macro_rules(&actual, &root);
+    cbm_rust_collect_macro_rules_c(&reference, root);
+    ASSERT_EQ(reference.macro_rules_count, actual.macro_rules_count);
+    ASSERT_EQ(17, actual.macro_rules_count);
+    const char *patterns[] = {"", "$x:expr", "", ""};
+    const char *bodies[] = {"outer()", "outer_with($x)", "inner()", "{latest()}"};
+    for (int i = 0; i < actual.macro_rules_count; i++) {
+        const RustMacroRule *row = actual.macro_rules_arr[i];
+        const RustMacroRule *other = reference.macro_rules_arr[i];
+        ASSERT_STR_EQ(other->macro_name, row->macro_name);
+        ASSERT_STR_EQ(other->pattern_text, row->pattern_text);
+        ASSERT_STR_EQ(other->transcriber_text, row->transcriber_text);
+        ASSERT_EQ(other->pattern_len, row->pattern_len);
+        ASSERT_EQ(other->transcriber_len, row->transcriber_len);
+        ASSERT_EQ(other->definition_start_byte, row->definition_start_byte);
+        ASSERT_EQ(other->definition_end_byte, row->definition_end_byte);
+        ASSERT_EQ(other->scope_start_byte, row->scope_start_byte);
+        ASSERT_EQ(other->scope_end_byte, row->scope_end_byte);
+        ASSERT_STR_EQ(i < 4 ? "mark" : "spare", row->macro_name);
+        ASSERT_STR_EQ(i < 4 ? patterns[i] : "", row->pattern_text);
+        ASSERT_STR_EQ(i < 4 ? bodies[i] : "", row->transcriber_text);
+        ASSERT_TRUE(row->definition_end_byte >= row->definition_start_byte);
+        ASSERT_TRUE(row->scope_end_byte >= row->definition_end_byte);
+        ASSERT_TRUE(row->definition_start_byte >= row->scope_start_byte);
+    }
+    const struct {
+        const char *at;
+        int row;
+    } cases[] = {
+        {"fn before_original(", -1},
+        {"fn after_original(", 0},
+        {"fn before_inner(", 0},
+        {"fn after_inner(", 2},
+        {"fn after_module(", 0},
+        {"fn after_latest(", 3},
+    };
+    actual.macro_origin_valid = true;
+    reference.macro_origin_valid = true;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const char *position = strstr(source, cases[i].at);
+        ASSERT_NOT_NULL(position);
+        actual.macro_origin_byte = (uint32_t)(position - source);
+        reference.macro_origin_byte = actual.macro_origin_byte;
+        RustMacroRule *got = cbm_rust_visible_macro_definition(&actual, "mark", &empty);
+        RustMacroRule *other = cbm_rust_visible_macro_definition_c(&reference, "mark", empty);
+        int row = cases[i].row;
+        ASSERT_TRUE(got == (row >= 0 ? actual.macro_rules_arr[row] : NULL));
+        ASSERT_TRUE(other == (row >= 0 ? reference.macro_rules_arr[row] : NULL));
+    }
+    const int rule_count = actual.macro_rules_count;
+    cbm_arena_destroy(&reference_arena);
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+    ts_parser_delete(parser);
+    printf("\n  Verified %d Rust macro rule rows and %zu lexical scope cases for parity.\n",
+           rule_count, sizeof(cases) / sizeof(cases[0]));
+    PASS();
+}
+
 void suite_rust_lsp(void) {
+    RUN_TEST(rustlsp_macro_rules_parity);
     RUN_TEST(rustlsp_value_type_regression);
     RUN_TEST(rustlsp_bounds_regression);
     RUN_TEST(rustlsp_statement_binding_regression);
