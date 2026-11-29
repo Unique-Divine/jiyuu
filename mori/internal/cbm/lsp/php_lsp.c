@@ -2375,7 +2375,7 @@ void php_lsp_process_file(PHPLSPContext *ctx, TSNode root) {
 
 /* ── parse return-type text from CBMDefinition.return_type ──────── */
 
-static const CBMType *parse_return_type_text(CBMArena *arena, const char *text,
+const CBMType *cbm_php_parse_return_type_text_c(CBMArena *arena, const char *text,
                                              const char *module_qn,
                                              const char *current_namespace_qn,
                                              const char **use_local_names,
@@ -2459,7 +2459,7 @@ typedef struct {
 static const CBMType *php_signature_parse_type(CBMArena *arena, const char *text,
                                                void *parser_ctx) {
     const PHPSignatureParseContext *ctx = (const PHPSignatureParseContext *)parser_ctx;
-    return parse_return_type_text(arena, text, ctx ? ctx->module_qn : NULL,
+    return cbm_php_parse_return_type_text(arena, text, ctx ? ctx->module_qn : NULL,
                                   ctx ? ctx->namespace_qn : NULL, ctx ? ctx->use_local_names : NULL,
                                   ctx ? ctx->use_target_qns : NULL, ctx ? ctx->use_count : 0);
 }
@@ -3598,7 +3598,7 @@ static void process_class_for_fields(PHPLSPContext *ctx, CBMTypeRegistry *reg, T
             /* Re-parse the declared return type via php_parse_type_node so
              * generic forms like `\Generator<int, User>` end up as
              * TEMPLATE types, not broken NAMED("Generator<int, User>")
-             * that the simpler parse_return_type_text produced earlier.
+             * that the simpler cbm_php_parse_return_type_text produced earlier.
              *
              * We temporarily set ctx->enclosing_class_qn so that
              * `self`/`static` in the return-type position resolve to the
@@ -3892,7 +3892,7 @@ void cbm_run_php_lsp(CBMArena *arena, CBMFileResult *result, const char *source,
             /* Build a signature carrying ordered params plus the return type. */
             const CBMType *ret_t =
                 d->return_type
-                    ? parse_return_type_text(arena, d->return_type, module_qn, NULL, NULL, NULL, 0)
+                    ? cbm_php_parse_return_type_text(arena, d->return_type, module_qn, NULL, NULL, NULL, 0)
                     : cbm_type_unknown();
             const CBMType **rets =
                 (const CBMType **)cbm_arena_alloc(arena, 2 * sizeof(const CBMType *));
@@ -3967,7 +3967,7 @@ void cbm_run_php_lsp(CBMArena *arena, CBMFileResult *result, const char *source,
 /* ── Cross-file + batch ───────────────────────────────────────── */
 
 /* Split a "|"-separated list into a NULL-terminated array of arena copies. */
-static const char **php_split_pipe(CBMArena *arena, const char *text) {
+const char **cbm_php_split_pipe_c(CBMArena *arena, const char *text) {
     if (!text || !text[0])
         return NULL;
     int count = 1;
@@ -4001,7 +4001,7 @@ static const char **php_split_pipe(CBMArena *arena, const char *text) {
 /* Build a registry from caller-supplied CBMLSPDef[] — covers both the source
  * file's own defs and cross-file referenced defs. PHP labels recognised:
  * Class / Interface / Trait / Enum / Type for types; Function / Method for
- * functions. Return type strings are parsed via parse_return_type_text using
+ * functions. Return type strings are parsed via cbm_php_parse_return_type_text using
  * each def's def_module_qn so bare type names qualify against the module
  * where the def lives, not the importer's module. */
 void cbm_php_register_lsp_defs(CBMArena *arena, CBMArena *idx_arena, CBMTypeRegistry *reg,
@@ -4026,9 +4026,9 @@ void cbm_php_register_lsp_defs(CBMArena *arena, CBMArena *idx_arena, CBMTypeRegi
             rt.qualified_name = d->qualified_name; /* borrowed — d outlives this call */
             rt.short_name = d->short_name;
             rt.is_interface = d->is_interface || strcmp(d->label, "Interface") == 0;
-            rt.embedded_types = php_split_pipe(arena, d->embedded_types);
+            rt.embedded_types = cbm_php_split_pipe(arena, d->embedded_types);
             if (d->method_names_str && d->method_names_str[0]) {
-                rt.method_names = php_split_pipe(arena, d->method_names_str);
+                rt.method_names = cbm_php_split_pipe(arena, d->method_names_str);
             }
             cbm_registry_add_type(reg, rt);
         }
@@ -4065,9 +4065,9 @@ void cbm_php_register_lsp_defs(CBMArena *arena, CBMArena *idx_arena, CBMTypeRegi
 
             /* Build FUNC type from "|"-separated return-type texts. Each piece
              * is the unqualified return-type expression as it appears in the
-             * def-defining module's source. parse_return_type_text qualifies
+             * def-defining module's source. cbm_php_parse_return_type_text qualifies
              * bare type names against the def's own module_qn. */
-            const char **ret_strs = php_split_pipe(arena, d->return_types);
+            const char **ret_strs = cbm_php_split_pipe(arena, d->return_types);
             const CBMType **ret_types = NULL;
             if (ret_strs) {
                 int n = 0;
@@ -4078,7 +4078,7 @@ void cbm_php_register_lsp_defs(CBMArena *arena, CBMArena *idx_arena, CBMTypeRegi
                         arena, (size_t)(n + 1) * sizeof(const CBMType *));
                     if (ret_types) {
                         for (int j = 0; j < n; j++) {
-                            ret_types[j] = parse_return_type_text(arena, ret_strs[j], def_mod, NULL,
+                            ret_types[j] = cbm_php_parse_return_type_text(arena, ret_strs[j], def_mod, NULL,
                                                                   NULL, NULL, 0);
                         }
                         ret_types[n] = NULL;

@@ -380,6 +380,10 @@ mod php_doc_comments;
 #[path = "../internal/cbm/lsp/php_names.rs"]
 mod php_names;
 
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_signature.rs"]
+mod php_signature;
+
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "../internal/cbm/lsp/ruby_lookup.rs"]
 mod ruby_lookup;

@@ -25,7 +25,7 @@ unsafe extern "C" {
         text: *const c_char,
         len: usize,
     ) -> *mut c_char;
-    fn cbm_arena_sprintf(
+    pub(crate) fn cbm_arena_sprintf(
         arena: *mut Arena,
         format: *const c_char,
         ...
@@ -33,7 +33,7 @@ unsafe extern "C" {
     fn cbm_ffi_mark_written(address: *const c_void, size: usize);
 }
 
-fn is_builtin(name: &[u8]) -> bool {
+pub(crate) fn is_builtin(name: &[u8]) -> bool {
     matches!(
         name,
         b"int"
@@ -68,7 +68,9 @@ pub(crate) unsafe extern "C" fn cbm_php_is_builtin_type_name(
     !name.is_null() && is_builtin(unsafe { CStr::from_ptr(name) }.to_bytes())
 }
 
-fn dotted(arena: *mut Arena, name: &[u8]) -> *mut c_char {
+/// # Safety
+/// The caller lends the live arena that owns the resulting string.
+pub(crate) unsafe fn dotted(arena: *mut Arena, name: &[u8]) -> *mut c_char {
     let out = unsafe { cbm_arena_alloc(arena, name.len() + 1) }.cast::<u8>();
     if out.is_null() {
         return ptr::null_mut();
@@ -94,7 +96,7 @@ unsafe extern "C" fn cbm_php_ns_to_dot(
     if name.is_null() {
         return ptr::null_mut();
     }
-    dotted(arena, unsafe { CStr::from_ptr(name) }.to_bytes())
+    unsafe { dotted(arena, CStr::from_ptr(name).to_bytes()) }
 }
 
 /// # Safety
@@ -133,7 +135,9 @@ pub(crate) unsafe extern "C" fn php_resolve_class_name(
         b"self" | b"static" => return view.enclosing_class,
         b"parent" => return view.parent_class,
         _ if is_builtin(name) => return ptr::null(),
-        [b'\\', absolute @ ..] => return dotted(view.arena, absolute),
+        [b'\\', absolute @ ..] => {
+            return unsafe { dotted(view.arena, absolute) };
+        }
         _ => {}
     }
 
@@ -145,14 +149,14 @@ pub(crate) unsafe extern "C" fn php_resolve_class_name(
     let target = unsafe { cbm_php_find_class_use(ctx, first) };
     if !target.is_null() {
         if separator.is_some() {
-            let rest = dotted(view.arena, &name[split..]);
+            let rest = unsafe { dotted(view.arena, &name[split..]) };
             return unsafe {
                 cbm_arena_sprintf(view.arena, c"%s%s".as_ptr(), target, rest)
             };
         }
         return target;
     }
-    let relative = dotted(view.arena, name);
+    let relative = unsafe { dotted(view.arena, name) };
     if !view.module.is_null() && unsafe { *view.module } != 0 {
         return unsafe {
             cbm_arena_sprintf(
