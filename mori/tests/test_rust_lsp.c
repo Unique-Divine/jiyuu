@@ -8025,9 +8025,7 @@ TEST(rustlsp_call_output_regression) {
     PASS();
 }
 
-extern void cbm_rust_process_statement_c(RustLSPContext *ctx, TSNode node);
-
-TEST(rustlsp_statement_binding_parity) {
+TEST(rustlsp_statement_binding_regression) {
     const char *source =
         "fn run() {\n"
         "    let annotated: i32 = 1u32;\n"
@@ -8060,9 +8058,8 @@ TEST(rustlsp_statement_binding_parity) {
     TSNode fn = ts_node_named_child(root, 0);
     TSNode body = ts_node_child_by_field_name(fn, "body", 4);
     ASSERT_FALSE(ts_node_is_null(body));
-    CBMArena arena, reference_arena;
+    CBMArena arena;
     cbm_arena_init(&arena);
-    cbm_arena_init(&reference_arena);
     CBMTypeRegistry registry;
     cbm_registry_init(&registry, &arena);
     const char *field_names[] = {"value", NULL};
@@ -8081,13 +8078,10 @@ TEST(rustlsp_statement_binding_parity) {
         .qualified_name = "demo.main.second", .short_name = "second", .signature = signature,
     });
     cbm_registry_finalize(&registry);
-    RustLSPContext actual, reference;
+    RustLSPContext actual;
     rust_lsp_init(&actual, &arena, source, len, &registry, "demo.main", NULL);
-    rust_lsp_init(&reference, &reference_arena, source, len, &registry, "demo.main", NULL);
     rust_process_statement(&actual, (TSNode){0});
-    cbm_rust_process_statement_c(&reference, (TSNode){0});
     ASSERT_EQ(0, actual.current_scope->binding_count);
-    ASSERT_EQ(0, reference.current_scope->binding_count);
     uint32_t statements = ts_node_named_child_count(body);
     for (uint32_t i = 0; i < statements; i++) {
         TSNode statement = ts_node_named_child(body, i);
@@ -8097,9 +8091,7 @@ TEST(rustlsp_statement_binding_parity) {
         const char *text = source + ts_node_start_byte(statement);
         bool conditional = strncmp(text, "conditional = second", sizeof("conditional = second") - 1) == 0;
         actual.callable_control_flow_depth = conditional ? 1 : 0;
-        reference.callable_control_flow_depth = actual.callable_control_flow_depth;
         rust_process_statement(&actual, statement);
-        cbm_rust_process_statement_c(&reference, statement);
     }
     const struct {
         const char *name;
@@ -8123,31 +8115,27 @@ TEST(rustlsp_statement_binding_parity) {
         {"conditional", signature, NULL},
         {"after_branch", signature, NULL},
     };
-    ASSERT_EQ(reference.current_scope->binding_count, actual.current_scope->binding_count);
+    ASSERT_EQ((int)(sizeof(cases) / sizeof(cases[0])), actual.current_scope->binding_count);
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         const char *name = cases[i].name;
         const CBMType *got = cbm_scope_lookup(actual.current_scope, name);
-        const CBMType *want = cbm_scope_lookup(reference.current_scope, name);
         const char *callable = cbm_scope_lookup_callable(actual.current_scope, name);
-        if (!cbm_type_equal(got, want) || !cbm_type_equal(got, cases[i].type)) {
+        if (!cbm_type_equal(got, cases[i].type)) {
             printf("\n  Rust statement binding type differs for %s\n", name);
         }
-        ASSERT_TRUE(cbm_type_equal(got, want));
         ASSERT_TRUE(cbm_type_equal(got, cases[i].type));
-        ASSERT_STR_EQ(cbm_scope_lookup_callable(reference.current_scope, name), callable);
         ASSERT_STR_EQ(cases[i].callable, callable);
     }
-    cbm_arena_destroy(&reference_arena);
     cbm_arena_destroy(&arena);
     ts_tree_delete(tree);
     ts_parser_delete(parser);
-    printf("\n  Verified %zu Rust statement binding parity cases.\n",
+    printf("\n  Verified %zu Rust statement binding regression cases.\n",
            sizeof(cases) / sizeof(cases[0]) + 1);
     PASS();
 }
 
 void suite_rust_lsp(void) {
-    RUN_TEST(rustlsp_statement_binding_parity);
+    RUN_TEST(rustlsp_statement_binding_regression);
     RUN_TEST(rustlsp_source_range_regression);
     RUN_TEST(rustlsp_call_output_regression);
     RUN_TEST(rustlsp_macro_text_regression);
