@@ -298,10 +298,6 @@ bool cbm_doclinks_binds_lines(CBMLanguage lang);
 extern const cbm_doclink_resolver_t cbm_doclink_go_resolver;
 extern const cbm_doclink_resolver_t cbm_doclink_jvm_resolver;
 extern const cbm_doclink_resolver_t cbm_doclink_rs_resolver;
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-extern const cbm_doclink_resolver_t cbm_doclink_rs_c_resolver;
-void cbm_doclink_rs_test_use_c_index(bool enabled);
-#endif
 extern const cbm_doclink_resolver_t cbm_doclink_perl_resolver;
 extern const cbm_doclink_resolver_t cbm_doclink_ts_resolver;
 extern const cbm_doclink_resolver_t cbm_doclink_php_resolver;

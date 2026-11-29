@@ -84,42 +84,13 @@ void mori_doclink_rs_log_error(const char *step) {
     cbm_log_error("doc_links.rs.error", "step", step, "reason", "alloc");
 }
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static atomic_bool rs_test_use_c_index;
-
-void cbm_doclink_rs_test_use_c_index(bool enabled) {
-    atomic_store(&rs_test_use_c_index, enabled);
-}
-#endif
-
 static void *rs_build(const cbm_doclink_build_in_t *input) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&rs_test_use_c_index)) {
-        return cbm_doclink_rs_c_resolver.build(input);
-    }
-#endif
     return mori_rust_doc_index_build(input->ctx->project_name, input->files, input->file_count,
                                     input->run_file_count);
 }
 
-static void rs_destroy(void *index) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&rs_test_use_c_index)) {
-        cbm_doclink_rs_c_resolver.destroy(index);
-        return;
-    }
-#endif
-    mori_rust_doc_index_destroy(index);
-}
-
 static void rs_resolve(const void *index, void *state, int run_file, const CBMDocLink *link,
                        const cbm_gbuf_t *graph, cbm_doclink_outcome_t *out) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&rs_test_use_c_index)) {
-        cbm_doclink_rs_c_resolver.resolve(index, state, run_file, link, graph, out);
-        return;
-    }
-#endif
     (void)state;
     mori_rust_doc_index_resolve(index, run_file, link, graph, out);
 }
@@ -129,7 +100,7 @@ const cbm_doclink_resolver_t cbm_doclink_rs_resolver = {
     .lang_count = 2,
     .scope_tag = CBM_DOCLINK_RS_SCOPE_TAG,
     .build = rs_build,
-    .destroy = rs_destroy,
+    .destroy = mori_rust_doc_index_destroy,
     .resolve = rs_resolve,
     .scope_delta = mori_rust_doc_scope_delta,
 };
