@@ -29,6 +29,8 @@
 #include <string.h>
 #include <stdio.h>
 
+extern const TSLanguage *tree_sitter_java(void);
+
 /* ── Helpers ─────────────────────────────────────────────────────── */
 
 static CBMFileResult *extract_java(const char *source) {
@@ -1808,7 +1810,108 @@ TEST(jlsp_real_corpus_parity_90_percent) {
 
 /* ── Suite registration ──────────────────────────────────────────── */
 
+TEST(jlsp_type_node_parity) {
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    if (!ts_parser_set_language(parser, tree_sitter_java())) {
+        ts_parser_delete(parser);
+        FAIL("failed to load the Java grammar");
+    }
+
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    cbm_registry_add_type(&registry, (CBMRegisteredType){
+        .qualified_name = "Outer.Inner", .short_name = "Inner",
+    });
+
+    const CBMType *unknown = cbm_type_unknown();
+    const CBMType *string = cbm_type_named(&arena, "java.lang.String");
+    const CBMType *number = cbm_type_named(&arena, "java.lang.Number");
+    const CBMType *boxed_number = cbm_type_template(&arena, "Box", &number, 1);
+    const CBMType *map_args[] = {string, boxed_number, string};
+    const CBMType *wide_args[] = {
+        string, string, string, string, string, string, string, string,
+        string, string, string, string, string, string, string,
+        cbm_type_named(&arena, "java.lang.Long"),
+    };
+    const struct {
+        const char *member;
+        const CBMType *expected;
+        bool creation_type;
+    } cases[] = {
+        {"", unknown, false},
+        {"void run() {}", cbm_type_builtin(&arena, "void"), false},
+        {"boolean value;", cbm_type_builtin(&arena, "boolean"), false},
+        {"byte value;", cbm_type_builtin(&arena, "byte"), false},
+        {"double value;", cbm_type_builtin(&arena, "double"), false},
+        {"String value;", string, false},
+        {"Missing value;", cbm_type_named(&arena, "Missing"), false},
+        {"Outer.Inner value;", cbm_type_named(&arena, "Outer.Inner"), false},
+        {"Outer.Other value;", cbm_type_named(&arena, "lib.Outer.Other"), false},
+        {"outside.Missing value;", cbm_type_named(&arena, "outside.Missing"), false},
+        {"String[][] value;", cbm_type_slice(&arena, string), false},
+        {"Map<String, Box<? super Number>, String> value;",
+         cbm_type_template(&arena, "Map", map_args, 3), false},
+        {"Box<?> value;", cbm_type_template(&arena, "Box", &unknown, 1), false},
+        {"Box value = new Box<>();", cbm_type_template(&arena, "Box", &unknown, 1), true},
+        {"Wide<String, String, String, String, String, String, String, String, "
+         "String, String, String, String, String, String, String, Long, Double> value;",
+         cbm_type_template(&arena, "Wide", wide_args, 16), false},
+    };
+
+    int mismatches = 0;
+    size_t count = sizeof(cases) / sizeof(cases[0]);
+    for (size_t i = 0; i < count; i++) {
+        char source[256];
+        int len = snprintf(source, sizeof(source), "class Main { %s }", cases[i].member);
+        TSTree *tree = len >= 0 && (size_t)len < sizeof(source)
+                           ? ts_parser_parse_string(parser, NULL, source, (uint32_t)len)
+                           : NULL;
+        if (!tree) {
+            printf("\n  Could not parse Java type case %zu (%s)\n", i, cases[i].member);
+            mismatches++;
+            continue;
+        }
+        TSNode root = ts_tree_root_node(tree);
+        TSNode class_node = ts_node_named_child(root, 0);
+        TSNode body = ts_node_is_null(class_node) ? (TSNode){0}
+                                                 : ts_node_child_by_field_name(class_node, "body", 4);
+        TSNode member = ts_node_is_null(body) ? (TSNode){0} : ts_node_named_child(body, 0);
+        if (cases[i].creation_type && !ts_node_is_null(member)) {
+            TSNode declarator = ts_node_child_by_field_name(member, "declarator", 10);
+            member = ts_node_is_null(declarator) ? (TSNode){0}
+                                                 : ts_node_child_by_field_name(declarator, "value", 5);
+        }
+        TSNode type_node = ts_node_is_null(member) ? (TSNode){0}
+                                                  : ts_node_child_by_field_name(member, "type", 4);
+        if (ts_node_has_error(root) || (ts_node_is_null(type_node) != !cases[i].member[0])) {
+            printf("\n  Missing type syntax for Java case %zu (%s)\n", i, cases[i].member);
+            mismatches++;
+        } else {
+            JavaLSPContext ctx;
+            java_lsp_init(&ctx, &arena, source, len, &registry, "", "test.Main", NULL);
+            java_lsp_add_import(&ctx, "Outer", "lib.Outer", CBM_JAVA_IMPORT_TYPE);
+            const CBMType *c = java_parse_type_node_c(&ctx, type_node);
+            const CBMType *rust = java_parse_type_node(&ctx, type_node);
+            if (!cbm_type_equal(c, rust) || !cbm_type_equal(cases[i].expected, rust)) {
+                printf("\n  Java type case %zu (%s): C kind %d, Rust kind %d, expected kind %d\n",
+                       i, cases[i].member, c->kind, rust->kind, cases[i].expected->kind);
+                mismatches++;
+            }
+        }
+        ts_tree_delete(tree);
+    }
+    cbm_arena_destroy(&arena);
+    ts_parser_delete(parser);
+    ASSERT_EQ(0, mismatches);
+    printf("\n  Compared %zu Java type node cases in C and Rust.\n", count);
+    PASS();
+}
+
 void suite_java_lsp(void) {
+    RUN_TEST(jlsp_type_node_parity);
     /* Strings / java.lang */
     RUN_TEST(jlsp_string_length);
     RUN_TEST(jlsp_string_concat_method);
