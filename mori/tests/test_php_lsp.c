@@ -6707,8 +6707,150 @@ TEST(phplsp_declared_types) {
     PASS();
 }
 
+typedef struct {
+    const char *local;
+    const char *target;
+    int kind;
+} PHPDeclUse;
+
+static void phplsp_collect_fixture_declarations(PHPLSPContext *ctx, TSNode root,
+                                                void (*collect)(PHPLSPContext *, TSNode)) {
+    collect(ctx, (TSNode){0});
+    uint32_t count = ts_node_named_child_count(root);
+    for (uint32_t i = 0; i < count; i++) {
+        TSNode node = ts_node_named_child(root, i);
+        collect(ctx, node);
+        if (strcmp(ts_node_type(node), "namespace_definition") != 0)
+            continue;
+        TSNode body = ts_node_child_by_field_name(node, "body", 4);
+        if (ts_node_is_null(body))
+            continue;
+        uint32_t body_count = ts_node_named_child_count(body);
+        for (uint32_t j = 0; j < body_count; j++)
+            collect(ctx, ts_node_named_child(body, j));
+    }
+}
+
+TEST(phplsp_namespace_and_use_parity) {
+    const struct {
+        const char *name;
+        const char *source;
+        const char *namespace_qn;
+        int use_count;
+        const PHPDeclUse *uses;
+    } cases[] = {
+        {"empty", "<?php\n", "", 0, NULL},
+        {"flat", "<?php namespace App\\Web;"
+                 "use Vendor\\One as Local, Vendor\\Two, \\GlobalNs\\Three;"
+                 "use function Lib\\get as Local; use const Lib\\VALUE as Local;",
+         "App.Web", 5,
+         (const PHPDeclUse[]){{"Local", "Vendor.One", CBM_PHP_USE_CLASS},
+                              {"Two", "Vendor.Two", CBM_PHP_USE_CLASS},
+                              {"Three", "GlobalNs.Three", CBM_PHP_USE_CLASS},
+                              {"Local", "Lib.get", CBM_PHP_USE_FUNCTION},
+                              {"Local", "Lib.VALUE", CBM_PHP_USE_CONST}}},
+        {"group", "<?php use App\\Pkg\\{A as Local, function f, const C};"
+                  "use function App\\Pkg\\{g as Helper, h};",
+         "", 5,
+         (const PHPDeclUse[]){{"Local", "App.Pkg.A", CBM_PHP_USE_CLASS},
+                              {"f", "App.Pkg.f", CBM_PHP_USE_FUNCTION},
+                              {"C", "App.Pkg.C", CBM_PHP_USE_CONST},
+                              {"Helper", "App.Pkg.g", CBM_PHP_USE_FUNCTION},
+                              {"h", "App.Pkg.h", CBM_PHP_USE_FUNCTION}}},
+        {"bracketed", "<?php namespace App\\Block { use Vendor\\One; } namespace {}",
+         "App.Block", 1, (const PHPDeclUse[]){{"One", "Vendor.One", CBM_PHP_USE_CLASS}}},
+        {"growth", "<?php use Vendor\\First as Last; "
+                   "use Vendor\\C0, Vendor\\C1, Vendor\\C2, Vendor\\C3, Vendor\\C4, Vendor\\C5, "
+                   "Vendor\\C6, Vendor\\C7, Vendor\\C8, Vendor\\C9, Vendor\\C10, Vendor\\C11, "
+                   "Vendor\\C12, Vendor\\C13, Vendor\\C14, Vendor\\C15; "
+                   "use Vendor\\Last;",
+         "", 18,
+         (const PHPDeclUse[]){
+             {"Last", "Vendor.First", CBM_PHP_USE_CLASS},
+             {"C0", "Vendor.C0", CBM_PHP_USE_CLASS},
+             {"C1", "Vendor.C1", CBM_PHP_USE_CLASS},
+             {"C2", "Vendor.C2", CBM_PHP_USE_CLASS},
+             {"C3", "Vendor.C3", CBM_PHP_USE_CLASS},
+             {"C4", "Vendor.C4", CBM_PHP_USE_CLASS},
+             {"C5", "Vendor.C5", CBM_PHP_USE_CLASS},
+             {"C6", "Vendor.C6", CBM_PHP_USE_CLASS},
+             {"C7", "Vendor.C7", CBM_PHP_USE_CLASS},
+             {"C8", "Vendor.C8", CBM_PHP_USE_CLASS},
+             {"C9", "Vendor.C9", CBM_PHP_USE_CLASS},
+             {"C10", "Vendor.C10", CBM_PHP_USE_CLASS},
+             {"C11", "Vendor.C11", CBM_PHP_USE_CLASS},
+             {"C12", "Vendor.C12", CBM_PHP_USE_CLASS},
+             {"C13", "Vendor.C13", CBM_PHP_USE_CLASS},
+             {"C14", "Vendor.C14", CBM_PHP_USE_CLASS},
+             {"C15", "Vendor.C15", CBM_PHP_USE_CLASS},
+             {"Last", "Vendor.Last", CBM_PHP_USE_CLASS},
+         }},
+    };
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    if (!ts_parser_set_language(parser, tree_sitter_php_only())) {
+        ts_parser_delete(parser);
+        FAIL("failed to load the PHP grammar");
+    }
+    size_t count = sizeof(cases) / sizeof(cases[0]);
+    int mismatches = 0;
+    int rows = 0;
+    for (size_t i = 0; i < count; i++) {
+        int len = (int)strlen(cases[i].source);
+        TSTree *tree = ts_parser_parse_string(parser, NULL, cases[i].source, (uint32_t)len);
+        if (!tree || ts_node_has_error(ts_tree_root_node(tree))) {
+            printf("\n  Could not parse namespace and use fixture %s\n", cases[i].name);
+            if (tree)
+                ts_tree_delete(tree);
+            mismatches++;
+            continue;
+        }
+        void (*collectors[])(PHPLSPContext *, TSNode) = {
+            php_lsp_collect_declaration_c, php_lsp_collect_declaration,
+        };
+        for (size_t j = 0; j < sizeof(collectors) / sizeof(collectors[0]); j++) {
+            const char *backend = j == 0 ? "C" : "Rust";
+            CBMArena arena;
+            cbm_arena_init(&arena);
+            PHPLSPContext ctx;
+            php_lsp_init(&ctx, &arena, cases[i].source, len, NULL, "test.main", NULL);
+            phplsp_collect_fixture_declarations(&ctx, ts_tree_root_node(tree), collectors[j]);
+            if (!phplookup_same(cases[i].namespace_qn, ctx.current_namespace_qn) ||
+                cases[i].use_count != ctx.use_count) {
+                printf("\n  %s %s: namespace %s, %d uses, expected %s, %d uses\n", cases[i].name,
+                       backend, ctx.current_namespace_qn ? ctx.current_namespace_qn : "(null)",
+                       ctx.use_count, cases[i].namespace_qn, cases[i].use_count);
+                mismatches++;
+            } else {
+                for (int k = 0; k < ctx.use_count; k++) {
+                    const PHPDeclUse *use = &cases[i].uses[k];
+                    if (use->kind != (int)ctx.use_kinds[k] ||
+                        !phplookup_same(use->local, ctx.use_local_names[k]) ||
+                        !phplookup_same(use->target, ctx.use_target_qns[k])) {
+                        printf("\n  %s %s use %d: got %d %s -> %s, expected %d %s -> %s\n",
+                               cases[i].name, backend, k, (int)ctx.use_kinds[k],
+                               ctx.use_local_names[k] ? ctx.use_local_names[k] : "(null)",
+                               ctx.use_target_qns[k] ? ctx.use_target_qns[k] : "(null)", use->kind,
+                               use->local, use->target);
+                        mismatches++;
+                    }
+                }
+            }
+            cbm_arena_destroy(&arena);
+        }
+        rows += cases[i].use_count;
+        ts_tree_delete(tree);
+    }
+    ts_parser_delete(parser);
+    ASSERT_EQ(0, mismatches);
+    printf("\n  Compared %zu PHP namespace and use fixtures and %d use rows in C and Rust.\n",
+           count, rows);
+    PASS();
+}
+
 SUITE(php_lsp) {
     RUN_TEST(phplsp_declared_types);
+    RUN_TEST(phplsp_namespace_and_use_parity);
     RUN_TEST(phplsp_project_function_binding_keeps_its_exact_target);
     RUN_TEST(phplsp_vendor_function_and_const_do_not_veto_project_class_alias);
     RUN_TEST(phplsp_vendor_complete_empty_is_distinct_from_unknown);
