@@ -436,37 +436,6 @@ const CBMType *cbm_ts_lsp_test_eval_conditional(TSLSPContext *ctx, const CBMType
 }
 #endif
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-static _Thread_local bool g_ts_simplify_legacy;
-
-// Resolve a CBMType against the registry's alias chain when it's a NAMED type that's a
-// pure alias (`type Foo = Bar`). Also evaluates inline conditional types.
-static const CBMType *simplify_type_c(TSLSPContext *ctx, const CBMType *t) {
-    if (!t || !ctx || !ctx->registry)
-        return t;
-    if (t->kind == CBM_TYPE_CONDITIONAL) {
-        const CBMType *evaluated = eval_conditional(ctx, t, 0);
-        if (evaluated && evaluated != t)
-            return simplify_type_c(ctx, evaluated);
-        return t;
-    }
-    if (t->kind == CBM_TYPE_ALIAS)
-        return cbm_type_resolve_alias(t);
-    if (t->kind != CBM_TYPE_NAMED)
-        return t;
-    for (int i = 0; i < 16; i++) {
-        if (!t || t->kind != CBM_TYPE_NAMED)
-            return t;
-        const CBMRegisteredType *rt =
-            cbm_registry_lookup_type(ctx->registry, t->data.named.qualified_name);
-        if (!rt || !rt->alias_of)
-            return t;
-        t = cbm_type_named(ctx->arena, rt->alias_of);
-    }
-    return t;
-}
-#endif
-
 _Static_assert(CBM_TYPE_ALIAS == 15 && CBM_TYPE_CONDITIONAL == 26,
                "Rust TypeScript simplify type tags match C");
 
@@ -484,21 +453,14 @@ static const char *ts_simplify_alias(const CBMRegisteredType *row) {
 }
 
 static const CBMType *simplify_type(TSLSPContext *ctx, const CBMType *type) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (g_ts_simplify_legacy)
-        return simplify_type_c(ctx, type);
-#endif
     return ctx ? cbm_rust_ts_simplify_type(ctx, ctx->arena, ctx->registry, type, ts_type_view,
                                           ts_simplify_conditional, ts_simplify_alias)
                : type;
 }
 
 #ifdef CBM_ENABLE_TEST_SEAMS
-const CBMType *cbm_ts_lsp_test_simplify(TSLSPContext *ctx, const CBMType *type, bool legacy) {
-    g_ts_simplify_legacy = legacy;
-    const CBMType *result = simplify_type(ctx, type);
-    g_ts_simplify_legacy = false;
-    return result;
+const CBMType *cbm_ts_lsp_test_simplify(TSLSPContext *ctx, const CBMType *type) {
+    return simplify_type(ctx, type);
 }
 #endif
 
