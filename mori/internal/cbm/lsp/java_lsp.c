@@ -72,10 +72,6 @@ static const CBMType *eval_cast(JavaLSPContext *ctx, TSNode node);
 static const CBMType *eval_ternary(JavaLSPContext *ctx, TSNode node);
 static const CBMType *eval_binary(JavaLSPContext *ctx, TSNode node);
 static const CBMType *eval_unary(JavaLSPContext *ctx, TSNode node);
-#ifdef CBM_ENABLE_TEST_SEAMS
-static const CBMType *eval_lambda(JavaLSPContext *ctx, TSNode node);
-static const CBMType *eval_method_reference(JavaLSPContext *ctx, TSNode node);
-#endif
 static const CBMType *resolve_identifier_type(JavaLSPContext *ctx, const char *name);
 static const CBMType *resolve_member_type(JavaLSPContext *ctx, const CBMType *recv_type,
                                           const char *member_name);
@@ -477,24 +473,7 @@ const CBMType *cbm_java_eval_expression_action(JavaLSPContext *ctx, const TSNode
     }
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-static _Thread_local JavaLSPContext *java_eval_reference_ctx;
-static const CBMType *java_eval_expr_type_reference(JavaLSPContext *ctx, TSNode node);
-
-const CBMType *java_eval_expr_type_c(JavaLSPContext *ctx, TSNode node) {
-    JavaLSPContext *previous = java_eval_reference_ctx;
-    java_eval_reference_ctx = ctx;
-    const CBMType *type = java_eval_expr_type(ctx, node);
-    java_eval_reference_ctx = previous;
-    return type;
-}
-#endif
-
 const CBMType *java_eval_expr_type(JavaLSPContext *ctx, TSNode node) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (ctx && ctx == java_eval_reference_ctx)
-        return java_eval_expr_type_reference(ctx, node);
-#endif
     if (ts_node_is_null(node) || ctx->eval_depth >= JAVA_LSP_MAX_EVAL_DEPTH)
         return cbm_type_unknown();
     ctx->eval_depth++;
@@ -503,213 +482,6 @@ const CBMType *java_eval_expr_type(JavaLSPContext *ctx, TSNode node) {
     ctx->eval_depth--;
     return result ? result : cbm_type_unknown();
 }
-
-#ifdef CBM_ENABLE_TEST_SEAMS
-static const CBMType *java_eval_expr_type_reference(JavaLSPContext *ctx, TSNode node) {
-    if (ts_node_is_null(node))
-        return cbm_type_unknown();
-    if (ctx->eval_depth >= JAVA_LSP_MAX_EVAL_DEPTH)
-        return cbm_type_unknown();
-    ctx->eval_depth++;
-    const CBMType *result = cbm_type_unknown();
-    const char *kind = ts_node_type(node);
-
-    if (strcmp(kind, "parenthesized_expression") == 0) {
-        if (ts_node_named_child_count(node) > 0) {
-            result = java_eval_expr_type(ctx, ts_node_named_child(node, 0));
-        }
-        goto out;
-    }
-
-    /* Literals */
-    if (strcmp(kind, "decimal_integer_literal") == 0 || strcmp(kind, "hex_integer_literal") == 0 ||
-        strcmp(kind, "binary_integer_literal") == 0 || strcmp(kind, "octal_integer_literal") == 0) {
-        char *txt = java_node_text(ctx, node);
-        if (txt) {
-            size_t len = strlen(txt);
-            if (len > 0 && (txt[len - 1] == 'l' || txt[len - 1] == 'L')) {
-                result = cbm_type_builtin(ctx->arena, "long");
-                goto out;
-            }
-        }
-        result = cbm_type_builtin(ctx->arena, "int");
-        goto out;
-    }
-    if (strcmp(kind, "decimal_floating_point_literal") == 0 ||
-        strcmp(kind, "hex_floating_point_literal") == 0) {
-        char *txt = java_node_text(ctx, node);
-        if (txt) {
-            size_t len = strlen(txt);
-            if (len > 0 && (txt[len - 1] == 'f' || txt[len - 1] == 'F')) {
-                result = cbm_type_builtin(ctx->arena, "float");
-                goto out;
-            }
-        }
-        result = cbm_type_builtin(ctx->arena, "double");
-        goto out;
-    }
-    if (strcmp(kind, "true") == 0 || strcmp(kind, "false") == 0) {
-        result = cbm_type_builtin(ctx->arena, "boolean");
-        goto out;
-    }
-    if (strcmp(kind, "character_literal") == 0) {
-        result = cbm_type_builtin(ctx->arena, "char");
-        goto out;
-    }
-    if (strcmp(kind, "string_literal") == 0 || strcmp(kind, "string_fragment") == 0) {
-        result = cbm_type_named(ctx->arena, "java.lang.String");
-        goto out;
-    }
-    if (strcmp(kind, "null_literal") == 0) {
-        /* `null` could be assigned to any reference type — leave UNKNOWN
-         * and let context recover. */
-        result = cbm_type_unknown();
-        goto out;
-    }
-
-    /* `this` — current class. */
-    if (strcmp(kind, "this") == 0) {
-        if (ctx->enclosing_class_qn) {
-            result = cbm_type_named(ctx->arena, ctx->enclosing_class_qn);
-        }
-        goto out;
-    }
-
-    /* `super` — superclass. */
-    if (strcmp(kind, "super") == 0) {
-        if (ctx->enclosing_super_qn) {
-            result = cbm_type_named(ctx->arena, ctx->enclosing_super_qn);
-        } else {
-            result = cbm_type_named(ctx->arena, "java.lang.Object");
-        }
-        goto out;
-    }
-
-    /* Identifier — local var → field → import → type. */
-    if (strcmp(kind, "identifier") == 0) {
-        char *name = java_node_text(ctx, node);
-        if (name)
-            result = resolve_identifier_type(ctx, name);
-        goto out;
-    }
-
-    /* Class literal: `Foo.class` is `Class<Foo>`. */
-    if (strcmp(kind, "class_literal") == 0) {
-        result = cbm_type_named(ctx->arena, "java.lang.Class");
-        goto out;
-    }
-
-    /* Field access. */
-    if (strcmp(kind, "field_access") == 0) {
-        result = eval_field_access(ctx, node);
-        goto out;
-    }
-
-    /* Method invocation. */
-    if (strcmp(kind, "method_invocation") == 0) {
-        result = eval_method_invocation(ctx, node);
-        goto out;
-    }
-
-    /* Object creation: `new Foo()`. */
-    if (strcmp(kind, "object_creation_expression") == 0) {
-        result = eval_object_creation(ctx, node);
-        goto out;
-    }
-
-    /* `new int[10]` style. */
-    if (strcmp(kind, "array_creation_expression") == 0) {
-        TSNode type_node = ts_node_child_by_field_name(node, "type", 4);
-        const CBMType *elem = java_parse_type_node(ctx, type_node);
-        result = cbm_type_slice(ctx->arena, elem);
-        goto out;
-    }
-
-    /* Cast — `(T)x`. */
-    if (strcmp(kind, "cast_expression") == 0) {
-        result = eval_cast(ctx, node);
-        goto out;
-    }
-
-    /* Ternary — narrow to the common type or LHS. */
-    if (strcmp(kind, "ternary_expression") == 0) {
-        result = eval_ternary(ctx, node);
-        goto out;
-    }
-
-    /* Binary ops — JLS §15.18. String concat with + emits java.lang.String;
-     * numeric ops emit the wider numeric type. */
-    if (strcmp(kind, "binary_expression") == 0) {
-        result = eval_binary(ctx, node);
-        goto out;
-    }
-
-    /* Unary — most preserve operand type; ! → boolean. */
-    if (strcmp(kind, "unary_expression") == 0 || strcmp(kind, "update_expression") == 0) {
-        result = eval_unary(ctx, node);
-        goto out;
-    }
-
-    /* Array access — element type. */
-    if (strcmp(kind, "array_access") == 0) {
-        result = eval_array_access(ctx, node);
-        goto out;
-    }
-
-    /* instanceof returns boolean. */
-    if (strcmp(kind, "instanceof_expression") == 0) {
-        result = cbm_type_builtin(ctx->arena, "boolean");
-        goto out;
-    }
-
-    /* Assignment expression — type of RHS. */
-    if (strcmp(kind, "assignment_expression") == 0) {
-        TSNode rhs = ts_node_child_by_field_name(node, "right", 5);
-        if (!ts_node_is_null(rhs))
-            result = java_eval_expr_type(ctx, rhs);
-        goto out;
-    }
-
-    /* Lambda */
-    if (strcmp(kind, "lambda_expression") == 0) {
-        result = eval_lambda(ctx, node);
-        goto out;
-    }
-
-    /* Method reference: ClassName::method or instance::method. */
-    if (strcmp(kind, "method_reference") == 0) {
-        result = eval_method_reference(ctx, node);
-        goto out;
-    }
-
-    /* Switch expression — collapse to first arm's type. */
-    if (strcmp(kind, "switch_expression") == 0) {
-        uint32_t n = ts_node_named_child_count(node);
-        for (uint32_t i = 0; i < n; i++) {
-            TSNode c = ts_node_named_child(node, i);
-            if (strcmp(ts_node_type(c), "switch_block") == 0) {
-                uint32_t bn = ts_node_named_child_count(c);
-                for (uint32_t j = 0; j < bn; j++) {
-                    TSNode arm = ts_node_named_child(c, j);
-                    if (strcmp(ts_node_type(arm), "switch_rule") == 0) {
-                        if (ts_node_named_child_count(arm) > 0) {
-                            TSNode body =
-                                ts_node_named_child(arm, ts_node_named_child_count(arm) - 1);
-                            result = java_eval_expr_type(ctx, body);
-                            goto out;
-                        }
-                    }
-                }
-            }
-        }
-        goto out;
-    }
-
-out:
-    ctx->eval_depth--;
-    return result ? result : cbm_type_unknown();
-}
-#endif
 
 /* Resolve identifier to a type.
  * Order: local scope → fields of enclosing class (walking outer classes) →
@@ -1221,22 +993,6 @@ static const CBMType *eval_unary(JavaLSPContext *ctx, TSNode node) {
     }
     return java_eval_expr_type(ctx, operand);
 }
-
-#ifdef CBM_ENABLE_TEST_SEAMS
-static const CBMType *eval_lambda(JavaLSPContext *ctx, TSNode node) {
-    (void)node;
-    /* Without a SAM target type, the lambda is functional-interface-typed —
-     * we don't attempt to infer the SAM here. Caller drops the edge. */
-    return cbm_type_unknown();
-}
-
-static const CBMType *eval_method_reference(JavaLSPContext *ctx, TSNode node) {
-    /* Same caveat as lambdas; method_reference produces a functional
-     * interface. */
-    (void)node;
-    return cbm_type_unknown();
-}
-#endif
 
 /* ── Statement processing — bind into scope ───────────────────────── */
 

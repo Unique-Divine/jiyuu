@@ -125,10 +125,6 @@ void java_lsp_process_file(JavaLSPContext *ctx, TSNode root);
 /* Evaluate the type of an arbitrary Java expression node. May return
  * cbm_type_unknown(); never returns NULL. */
 const CBMType *java_eval_expr_type(JavaLSPContext *ctx, TSNode node);
-#ifdef CBM_ENABLE_TEST_SEAMS
-/* Use the C expression dispatcher through recursive helper calls. */
-const CBMType *java_eval_expr_type_c(JavaLSPContext *ctx, TSNode node);
-#endif
 
 /* Convert a Java type AST node (type_identifier, generic_type, array_type,
  * scoped_type_identifier, void_type, integral_type, ...) into a CBMType. */

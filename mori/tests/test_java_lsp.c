@@ -2204,7 +2204,7 @@ TEST(jlsp_signature_text_regression) {
     PASS();
 }
 
-TEST(jlsp_expression_dispatch_parity) {
+TEST(jlsp_expression_dispatch_regression) {
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
     if (!ts_parser_set_language(parser, tree_sitter_java())) {
@@ -2325,16 +2325,12 @@ TEST(jlsp_expression_dispatch_parity) {
             cbm_scope_bind(ctx.current_scope, "n", integer);
             cbm_scope_bind(ctx.current_scope, "arr", array);
             ctx.eval_depth = cases[i].depth;
-            const CBMType *c = java_eval_expr_type_c(&ctx, node);
-            int c_depth = ctx.eval_depth;
-            ctx.eval_depth = cases[i].depth;
-            const CBMType *rust = java_eval_expr_type(&ctx, node);
-            if (!cbm_type_equal(c, rust) || !cbm_type_equal(cases[i].expected, rust) ||
-                c_depth != cases[i].depth || ctx.eval_depth != cases[i].depth) {
-                printf("\n  Java expression case %zu (%s): kinds C %d, Rust %d, expected %d, "
-                       "depths C %d, Rust %d, expected %d\n",
-                       i, expression ? expression : "(none)", c->kind, rust->kind,
-                       cases[i].expected->kind, c_depth, ctx.eval_depth, cases[i].depth);
+            const CBMType *actual = java_eval_expr_type(&ctx, node);
+            if (!cbm_type_equal(cases[i].expected, actual) || ctx.eval_depth != cases[i].depth) {
+                printf("\n  Java expression case %zu (%s): kind %d, expected %d, "
+                       "depth %d, expected %d\n",
+                       i, expression ? expression : "(none)", actual->kind,
+                       cases[i].expected->kind, ctx.eval_depth, cases[i].depth);
                 mismatches++;
             }
         }
@@ -2345,7 +2341,7 @@ TEST(jlsp_expression_dispatch_parity) {
     cbm_arena_destroy(&arena);
     ts_parser_delete(parser);
     ASSERT_EQ(0, mismatches);
-    printf("\n  Compared %zu Java expression type cases in C and Rust.\n", count);
+    printf("\n  Verified %zu Java expression type cases.\n", count);
     PASS();
 }
 
@@ -2354,7 +2350,7 @@ void suite_java_lsp(void) {
     RUN_TEST(jlsp_member_lookup_regression);
     RUN_TEST(jlsp_type_name_regression);
     RUN_TEST(jlsp_signature_text_regression);
-    RUN_TEST(jlsp_expression_dispatch_parity);
+    RUN_TEST(jlsp_expression_dispatch_regression);
     /* Strings / java.lang */
     RUN_TEST(jlsp_string_length);
     RUN_TEST(jlsp_string_concat_method);
