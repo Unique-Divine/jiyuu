@@ -30,7 +30,6 @@
 #include <unistd.h>
 
 #define PHP_EVAL_MAX_DEPTH 32
-#define PHP_USE_INITIAL_CAP 16
 
 extern const TSLanguage *tree_sitter_php_only(void);
 
@@ -92,8 +91,6 @@ typedef struct {
     int capacity;
 } CBMPHPUseTable;
 
-extern void cbm_php_add_use_rust(PHPLSPContext *ctx, const char *local, const char *target, int kind);
-extern const char *cbm_php_find_use_rust(PHPLSPContext *ctx, const char *name, int kind);
 CBMPHPUseTable cbm_php_use_table(const PHPLSPContext *ctx);
 void cbm_php_write_use_table(PHPLSPContext *ctx, const CBMPHPUseTable *table);
 int cbm_php_first_use_index(PHPLSPContext *ctx, const char *name);
@@ -121,42 +118,6 @@ int cbm_php_next_use_index(const PHPLSPContext *ctx, const char *name, int index
     return cbm_name_rows_next(&ctx->use_rows, ctx->use_local_names, ctx->use_count, name, index);
 }
 
-static void php_lsp_add_use_c(PHPLSPContext *ctx, const char *local_name, const char *target_qn,
-                               int use_kind) {
-    if (!local_name || !target_qn)
-        return;
-    if (ctx->use_count >= ctx->use_cap) {
-        int new_cap = ctx->use_cap ? ctx->use_cap * 2 : PHP_USE_INITIAL_CAP;
-        const char **nl = (const char **)cbm_arena_alloc(ctx->arena, (size_t)new_cap * sizeof(*nl));
-        const char **nq = (const char **)cbm_arena_alloc(ctx->arena, (size_t)new_cap * sizeof(*nq));
-        int *nk = (int *)cbm_arena_alloc(ctx->arena, (size_t)new_cap * sizeof(int));
-        if (!nl || !nq || !nk)
-            return;
-        for (int i = 0; i < ctx->use_count; i++) {
-            nl[i] = ctx->use_local_names[i];
-            nq[i] = ctx->use_target_qns[i];
-            nk[i] = (int)ctx->use_kinds[i];
-        }
-        ctx->use_local_names = nl;
-        ctx->use_target_qns = nq;
-        /* re-cast to the enum-typed pointer */
-        ctx->use_kinds = (void *)nk;
-        ctx->use_cap = new_cap;
-    }
-    ctx->use_local_names[ctx->use_count] = cbm_arena_strdup(ctx->arena, local_name);
-    ctx->use_target_qns[ctx->use_count] = cbm_arena_strdup(ctx->arena, target_qn);
-    ((int *)ctx->use_kinds)[ctx->use_count] = use_kind;
-    ctx->use_count++;
-}
-
-void php_lsp_add_use(PHPLSPContext *ctx, const char *local_name, const char *target_qn,
-                     int use_kind) {
-    if (ctx->use_c_uses)
-        php_lsp_add_use_c(ctx, local_name, target_qn, use_kind);
-    else
-        cbm_php_add_use_rust(ctx, local_name, target_qn, use_kind);
-}
-
 /* The registry's free functions of this short name, in registration order, through
  * its short-name index and the rows behind it. An indexed registry whose short-name
  * index could not be built is walked in full, as the scan this replaces was (the
@@ -166,27 +127,6 @@ static void php_free_funcs_by_name(const CBMTypeRegistry *reg, const char *name,
     cbm_registry_free_funcs_by_short_name(reg, name, it);
     if (it->chain_idx < 0 && !reg->ffunc_short_buckets)
         it->tail_i = 0;
-}
-
-/* The uses with this local name, in table order (lsp_name_rows.h): a scan per
- * name made a file of thousands of `use` declarations quadratic. */
-static const char *find_use_c(PHPLSPContext *ctx, const char *local_name, int kind) {
-    for (int i = cbm_name_rows_first(&ctx->use_rows, ctx->arena, ctx->use_local_names,
-                                     ctx->use_count, local_name);
-         i >= 0; i = cbm_name_rows_next(&ctx->use_rows, ctx->use_local_names, ctx->use_count,
-                                        local_name, i)) {
-        if ((int)ctx->use_kinds[i] != kind)
-            continue;
-        if (strcmp(ctx->use_local_names[i], local_name) == 0)
-            return ctx->use_target_qns[i];
-    }
-    return NULL;
-}
-
-static const char *find_use(PHPLSPContext *ctx, const char *local_name, int kind) {
-    if (ctx->use_c_uses)
-        return find_use_c(ctx, local_name, kind);
-    return cbm_php_find_use_rust(ctx, local_name, kind);
 }
 
 typedef struct {
@@ -201,16 +141,11 @@ typedef struct {
 } CBMPHPScopeView;
 
 CBMPHPScopeView cbm_php_scope_view(const PHPLSPContext *ctx);
-const char *cbm_php_find_class_use(PHPLSPContext *ctx, const char *name);
 
 CBMPHPScopeView cbm_php_scope_view(const PHPLSPContext *ctx) {
     return (CBMPHPScopeView){ctx->arena, ctx->current_scope, ctx->enclosing_func_qn,
                             ctx->enclosing_class_qn, ctx->enclosing_parent_qn, ctx->module_qn,
                             ctx->registry, ctx->current_namespace_qn};
-}
-
-const char *cbm_php_find_class_use(PHPLSPContext *ctx, const char *name) {
-    return find_use(ctx, name, CBM_PHP_USE_CLASS);
 }
 
 /* Type and method lookup live in php_resolver/ (Rust): cbm_php_lookup_type,
@@ -475,7 +410,6 @@ typedef struct {
 
 typedef void (*CBMPHPFunctionVisitor)(void *, const CBMRegisteredFunc *);
 CBMPHPCallFunctionView cbm_php_call_function_view(const CBMRegisteredFunc *row);
-const char *cbm_php_find_function_use(PHPLSPContext *ctx, const char *name);
 void cbm_php_visit_short_functions(const PHPLSPContext *ctx, const char *name,
                                    CBMPHPFunctionVisitor visit, void *data);
 const char *cbm_php_eval_receiver(PHPLSPContext *ctx, const TSNode *node);
@@ -486,10 +420,6 @@ extern void cbm_php_resolve_call(PHPLSPContext *ctx, const TSNode *call, int kin
 
 CBMPHPCallFunctionView cbm_php_call_function_view(const CBMRegisteredFunc *row) {
     return (CBMPHPCallFunctionView){row->qualified_name, row->receiver_type, row->short_name};
-}
-
-const char *cbm_php_find_function_use(PHPLSPContext *ctx, const char *name) {
-    return find_use(ctx, name, CBM_PHP_USE_FUNCTION);
 }
 
 void cbm_php_visit_short_functions(const PHPLSPContext *ctx, const char *name,

@@ -80,9 +80,6 @@ typedef struct {
 
     /* Debug mode (CBM_LSP_DEBUG env). */
     bool debug;
-
-    /* Select C import alias storage for comparison. */
-    bool use_c_uses;
 } PHPLSPContext;
 
 /* Initialize a PHPLSPContext for processing one file. */

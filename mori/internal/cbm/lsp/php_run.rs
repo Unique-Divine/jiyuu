@@ -12,14 +12,14 @@ use crate::php_file_walk::{
     cbm_php_collect_file_declarations, cbm_php_process_file,
 };
 use crate::php_import_bindings::{
-    CLASS, cbm_php_bind_pipeline_imports, cbm_php_collect_external_uses,
-    php_lsp_add_use,
+    cbm_php_bind_pipeline_imports, cbm_php_collect_external_uses,
 };
 use crate::php_registry_seed::{
     cbm_php_register_local_defs_rust, cbm_php_register_lsp_defs_rust,
     cbm_registry_finalize_into,
 };
 use crate::php_resolver::native::PhpContext;
+use crate::php_use_table::{CLASS, php_lsp_add_use};
 
 unsafe extern "C" {
     pub(crate) fn cbm_arena_init(arena: *mut Arena);

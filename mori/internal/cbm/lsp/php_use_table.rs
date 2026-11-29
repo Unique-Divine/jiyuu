@@ -6,6 +6,10 @@ use std::ptr;
 use crate::native_type_registry::{Arena, cbm_arena_alloc};
 use crate::php_resolver::native::PhpContext;
 
+pub(crate) const CLASS: c_int = 0;
+pub(crate) const FUNCTION: c_int = 1;
+pub(crate) const CONSTANT: c_int = 2;
+
 type Names = *mut *const c_char;
 
 #[repr(C)]
@@ -113,7 +117,7 @@ impl UseTable {
 /// # Safety
 /// C lends the live PHP context and nullable NUL-terminated names.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_php_add_use_rust(
+pub(crate) unsafe extern "C" fn php_lsp_add_use(
     ctx: *mut PhpContext,
     local: *const c_char,
     target: *const c_char,
@@ -137,7 +141,7 @@ unsafe extern "C" fn cbm_php_add_use_rust(
 /// # Safety
 /// The context and non-null lookup name stay live through the lookup.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_php_find_use_rust(
+pub(crate) unsafe extern "C" fn cbm_php_find_use(
     ctx: *mut PhpContext,
     name: *const c_char,
     kind: c_int,
@@ -147,6 +151,7 @@ unsafe extern "C" fn cbm_php_find_use_rust(
     }
     let table = unsafe { cbm_php_use_table(ctx) };
     let lookup = unsafe { CStr::from_ptr(name) };
+    // The native index yields same-name candidates in table order.
     let mut index = unsafe { cbm_php_first_use_index(ctx, name) };
     while index >= 0 {
         let i = index as usize;
