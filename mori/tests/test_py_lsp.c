@@ -1094,51 +1094,25 @@ TEST(pylsp_crossfile_typed_field_shared_registry) {
 }
 
 
-static int compare_field_calls(const CBMResolvedCallArray *c, const CBMResolvedCallArray *rust) {
-    ASSERT_EQ(rust->count, c->count);
-    for (int i = 0; i < c->count; i++) {
-        const CBMResolvedCall *expected = &c->items[i];
-        const CBMResolvedCall *actual = &rust->items[i];
-        ASSERT_STR_EQ(actual->caller_qn, expected->caller_qn);
-        ASSERT_STR_EQ(actual->callee_qn, expected->callee_qn);
-        ASSERT_STR_EQ(actual->strategy, expected->strategy);
-        ASSERT_STR_EQ(actual->reason, expected->reason);
-        ASSERT_STR_EQ(actual->callee_sig, expected->callee_sig);
-        ASSERT_EQ(actual->kind, expected->kind);
-        ASSERT_EQ(actual->source_origin, expected->source_origin);
-        ASSERT_EQ(actual->site_start_byte, expected->site_start_byte);
-        ASSERT_EQ(actual->site_end_byte, expected->site_end_byte);
-        ASSERT(actual->confidence == expected->confidence);
-    }
-    PASS();
-}
-
 static int check_mutable_fields(const char *source, const char *callee) {
-    cbm_py_lsp_test_use_c_fields(true);
-    CBMFileResult *c = extract_py(source);
-    cbm_py_lsp_test_use_c_fields(false);
-    CBMFileResult *rust = extract_py(source);
+    CBMFileResult *result = extract_py(source);
 
-    ASSERT_NOT_NULL(c);
-    ASSERT_NOT_NULL(rust);
-    ASSERT(!c->has_error && !c->lsp_skipped);
-    ASSERT(!rust->has_error && !rust->lsp_skipped);
-    ASSERT_EQ(compare_field_calls(&c->resolved_calls, &rust->resolved_calls), 0);
+    ASSERT_NOT_NULL(result);
+    ASSERT(!result->has_error && !result->lsp_skipped);
     if (callee)
-        ASSERT_GTE(find_resolved(rust, "use", callee), 0);
+        ASSERT_GTE(find_resolved(result, "use", callee), 0);
     else
-        ASSERT_EQ(rust->resolved_calls.count, 0);
+        ASSERT_EQ(result->resolved_calls.count, 0);
 
-    cbm_free_result(c);
-    cbm_free_result(rust);
+    cbm_free_result(result);
     PASS();
 }
 
-TEST(pylsp_fields_empty_parity) {
+TEST(pylsp_fields_empty) {
     return check_mutable_fields("", NULL);
 }
 
-TEST(pylsp_fields_mutable_overwrite_parity) {
+TEST(pylsp_fields_mutable_overwrite) {
     static const char source[] =
         "class First:\n"
         "    def done(self): return 1\n"
@@ -1154,7 +1128,7 @@ TEST(pylsp_fields_mutable_overwrite_parity) {
     return check_mutable_fields(source, "Second.done");
 }
 
-TEST(pylsp_fields_sealed_overlay_growth_parity) {
+TEST(pylsp_fields_sealed_overlay_growth) {
     CBMArena registry_arena;
     cbm_arena_init(&registry_arena);
     CBMLSPDef defs[] = {
@@ -1205,32 +1179,24 @@ TEST(pylsp_fields_sealed_overlay_growth_parity) {
     ASSERT(used + sizeof(suffix) <= sizeof(source));
     memcpy(source + used, suffix, sizeof(suffix));
 
-    CBMArena c_arena, rust_arena;
-    cbm_arena_init(&c_arena);
-    cbm_arena_init(&rust_arena);
-    CBMResolvedCallArray c = {0}, rust = {0};
-    cbm_py_lsp_test_use_c_fields(true);
-    bool c_ok = cbm_run_py_lsp_cross_with_registry(
-        &c_arena, source, (int)strlen(source), "test.main", reg, NULL, NULL, 0, NULL, &c, NULL);
-    cbm_py_lsp_test_use_c_fields(false);
-    bool rust_ok = cbm_run_py_lsp_cross_with_registry(
-        &rust_arena, source, (int)strlen(source), "test.main", reg, NULL, NULL, 0, NULL, &rust, NULL);
-    ASSERT(c_ok && rust_ok);
-    ASSERT_EQ(compare_field_calls(&c, &rust), 0);
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMResolvedCallArray result = {0};
+    ASSERT(cbm_run_py_lsp_cross_with_registry(
+        &arena, source, (int)strlen(source), "test.main", reg, NULL, NULL, 0, NULL, &result, NULL));
     int calls = 0;
-    for (int i = 0; i < rust.count; i++)
-        calls += strcmp(rust.items[i].callee_qn, "test.main.Item.work") == 0;
+    for (int i = 0; i < result.count; i++)
+        calls += strcmp(result.items[i].callee_qn, "test.main.Item.work") == 0;
     ASSERT_EQ(calls, 2);
     ASSERT_NULL(owner->field_names);
     ASSERT_NULL(owner->field_types);
-    cbm_arena_destroy(&c_arena);
-    cbm_arena_destroy(&rust_arena);
+    cbm_arena_destroy(&arena);
     cbm_arena_destroy(&registry_arena);
     PASS();
 }
 
 
-TEST(pylsp_fields_base_depth_parity) {
+TEST(pylsp_fields_base_depth) {
     static const char prefix[] =
         "class Item:\n"
         "    def work(self): return 1\n"
@@ -1251,19 +1217,12 @@ TEST(pylsp_fields_base_depth_parity) {
                          CBM_LSP_MAX_LOOKUP_DEPTH, CBM_LSP_MAX_LOOKUP_DEPTH + 1);
     ASSERT(count > 0 && (size_t)count < sizeof(source) - used);
 
-    cbm_py_lsp_test_use_c_fields(true);
-    CBMFileResult *c = extract_py(source);
-    cbm_py_lsp_test_use_c_fields(false);
-    CBMFileResult *rust = extract_py(source);
-    ASSERT_NOT_NULL(c);
-    ASSERT_NOT_NULL(rust);
-    ASSERT(!c->has_error && !c->lsp_skipped);
-    ASSERT(!rust->has_error && !rust->lsp_skipped);
-    ASSERT_EQ(compare_field_calls(&c->resolved_calls, &rust->resolved_calls), 0);
-    ASSERT_GTE(find_resolved(rust, "within", "Item.work"), 0);
-    ASSERT_EQ(find_resolved(rust, "outside", "Item.work"), -1);
-    cbm_free_result(c);
-    cbm_free_result(rust);
+    CBMFileResult *result = extract_py(source);
+    ASSERT_NOT_NULL(result);
+    ASSERT(!result->has_error && !result->lsp_skipped);
+    ASSERT_GTE(find_resolved(result, "within", "Item.work"), 0);
+    ASSERT_EQ(find_resolved(result, "outside", "Item.work"), -1);
+    cbm_free_result(result);
     PASS();
 }
 
@@ -6951,10 +6910,10 @@ SUITE(py_lsp) {
     RUN_TEST(pylsp_crossfile_method_dispatch);
     RUN_TEST(pylsp_crossfile_receiver_through_typed_field);
     RUN_TEST(pylsp_crossfile_typed_field_shared_registry);
-    RUN_TEST(pylsp_fields_empty_parity);
-    RUN_TEST(pylsp_fields_mutable_overwrite_parity);
-    RUN_TEST(pylsp_fields_sealed_overlay_growth_parity);
-    RUN_TEST(pylsp_fields_base_depth_parity);
+    RUN_TEST(pylsp_fields_empty);
+    RUN_TEST(pylsp_fields_mutable_overwrite);
+    RUN_TEST(pylsp_fields_sealed_overlay_growth);
+    RUN_TEST(pylsp_fields_base_depth);
     RUN_TEST(pylsp_fused_self_attr_chain_via_overlay);
     RUN_TEST(pylsp_cross_registry_interleaved_order);
     RUN_TEST(pylsp_crossfile_classmethod_on_class_issue228);

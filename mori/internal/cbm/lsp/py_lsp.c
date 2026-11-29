@@ -1327,179 +1327,6 @@ const char *cbm_py_mro_test_super(PyLSPContext *ctx, const char *class_qn, const
 }
 #endif
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-static _Thread_local bool py_test_use_c_fields;
-
-void cbm_py_lsp_test_use_c_fields(bool enabled) {
-    py_test_use_c_fields = enabled;
-}
-
-/* Per-file field overlay: look up a (class_qn, field_name) recorded during resolve
- * against the sealed shared registry. Linear scan — the overlay only holds fields
- * discovered in THIS file's own classes, so it is small. */
-static const CBMType *py_overlay_lookup_field(const PyLSPContext *ctx, const char *class_qn,
-                                              const char *field_name) {
-    for (int i = 0; i < ctx->field_overlay.count; i++) {
-        if (strcmp(ctx->field_overlay.rows[i].class_qn, class_qn) == 0 &&
-            strcmp(ctx->field_overlay.rows[i].field_name, field_name) == 0)
-            return ctx->field_overlay.rows[i].field_type;
-    }
-    return NULL;
-}
-
-/* Record a (class_qn, field_name) -> field_type in the per-file overlay. Overwrites
- * an existing entry (mirrors the direct-mutation overwrite semantics). Arena-backed;
- * grows by copy. class_qn/field_name are arena-dup'd so the entry never borrows a
- * transient node-text buffer. */
-static void py_overlay_register_field(PyLSPContext *ctx, const char *class_qn,
-                                      const char *field_name, const CBMType *field_type) {
-    for (int i = 0; i < ctx->field_overlay.count; i++) {
-        if (strcmp(ctx->field_overlay.rows[i].class_qn, class_qn) == 0 &&
-            strcmp(ctx->field_overlay.rows[i].field_name, field_name) == 0) {
-            ctx->field_overlay.rows[i].field_type = field_type;
-            return;
-        }
-    }
-    if (ctx->field_overlay.count >= ctx->field_overlay.capacity) {
-        int new_cap = ctx->field_overlay.capacity == 0 ? 16 : ctx->field_overlay.capacity * 2;
-        void *na = cbm_arena_alloc(ctx->arena, (size_t)new_cap * sizeof(*ctx->field_overlay.rows));
-        if (!na) {
-            py_disable_callable_value_proof(ctx);
-            return;
-        }
-        if (ctx->field_overlay.rows && ctx->field_overlay.count > 0)
-            memcpy(na, ctx->field_overlay.rows,
-                   (size_t)ctx->field_overlay.count * sizeof(*ctx->field_overlay.rows));
-        ctx->field_overlay.rows = na;
-        ctx->field_overlay.capacity = new_cap;
-    }
-    const char *stored_class = cbm_arena_strdup(ctx->arena, class_qn);
-    const char *stored_field = cbm_arena_strdup(ctx->arena, field_name);
-    if (!stored_class || !stored_field) {
-        py_disable_callable_value_proof(ctx);
-        return;
-    }
-    ctx->field_overlay.rows[ctx->field_overlay.count].class_qn = stored_class;
-    ctx->field_overlay.rows[ctx->field_overlay.count].field_name = stored_field;
-    ctx->field_overlay.rows[ctx->field_overlay.count].field_type = field_type;
-    ctx->field_overlay.count++;
-}
-
-/* Look up a field on a registered type. Walks alias / embedded chain
- * with the same depth cap as method lookup. Returns the field's type
- * or NULL if no match. */
-static const CBMType *py_lookup_field_depth(PyLSPContext *ctx, const char *type_qn,
-                                            const char *field_name, int depth) {
-    if (!ctx || !ctx->registry || !type_qn || !field_name)
-        return NULL;
-    if (depth > CBM_LSP_MAX_LOOKUP_DEPTH)
-        return NULL;
-
-    const CBMRegisteredType *rt = cbm_registry_lookup_type(ctx->registry, type_qn);
-    if (!rt)
-        return NULL;
-    if (rt->field_names && rt->field_types) {
-        for (int i = 0; rt->field_names[i]; i++) {
-            if (strcmp(rt->field_names[i], field_name) == 0) {
-                return rt->field_types[i];
-            }
-        }
-    }
-    /* Per-file overlay: `self.x = ...` fields discovered during resolve against the
-     * sealed shared registry live here (not on rt). Checked at the same point the
-     * direct field scan would have found them in the mutable path — preserving the
-     * derived-shadows-base precedence before recursing into alias/base classes. */
-    {
-        const CBMType *ov = py_overlay_lookup_field(ctx, type_qn, field_name);
-        if (ov)
-            return ov;
-    }
-    if (rt->alias_of) {
-        const CBMType *a = py_lookup_field_depth(ctx, rt->alias_of, field_name, depth + 1);
-        if (a)
-            return a;
-    }
-    if (rt->embedded_types) {
-        for (int i = 0; rt->embedded_types[i]; i++) {
-            const CBMType *e =
-                py_lookup_field_depth(ctx, rt->embedded_types[i], field_name, depth + 1);
-            if (e)
-                return e;
-        }
-    }
-    return NULL;
-}
-
-static const CBMType *py_lookup_field_c(PyLSPContext *ctx, const char *type_qn,
-                                      const char *field_name) {
-    return py_lookup_field_depth(ctx, type_qn, field_name, 0);
-}
-
-/* Append a (name, type) entry to a registered class's field arrays.
- * Idempotent — re-registering the same name overwrites the existing
- * entry. Mutates the array in place by allocating a new (slightly
- * larger) array on each call; not a hot path so the cost is acceptable. */
-static void py_register_instance_field_c(PyLSPContext *ctx, const char *class_qn,
-                                       const char *field_name, const CBMType *field_type) {
-    if (!ctx || !ctx->registry || !class_qn || !field_name || !field_type)
-        return;
-
-    /* Shared Tier-2 registry is finalized + sealed (read_only) and read concurrently
-     * by all resolve workers. Writing its type entries directly below would bypass the
-     * add_* seal, race the other workers, and leave the shared entry pointing into
-     * this file's resolve arena (freed when the file completes). Route the discovery
-     * to the per-file overlay instead; py_lookup_field consults it alongside the
-     * shared base, so same-file `self.x`/PEP-526 resolution is preserved with zero
-     * shared mutation. Mutable per-file registries (read_only == false) keep the
-     * byte-identical direct write below. */
-    if (ctx->registry->read_only) {
-        py_overlay_register_field(ctx, class_qn, field_name, field_type);
-        return;
-    }
-
-    // The writable entry for the class: the head's own, or a copy of the
-    // base entry made in the head (copy-on-write). The shared base is never
-    // written -- it used to be, from every parallel resolve worker.
-    CBMRegisteredType *rt = cbm_registry_type_for_update(ctx->registry_head, class_qn);
-    if (!rt)
-        return;
-
-    // Overwrite if name already registered.
-    if (rt->field_names && rt->field_types) {
-        for (int i = 0; rt->field_names[i]; i++) {
-            if (strcmp(rt->field_names[i], field_name) == 0) {
-                ((const CBMType **)rt->field_types)[i] = field_type;
-                return;
-            }
-        }
-    }
-
-    int existing = 0;
-    if (rt->field_names) {
-        while (rt->field_names[existing])
-            existing++;
-    }
-    int new_count = existing + 1;
-    const char **new_names =
-        (const char **)cbm_arena_alloc(ctx->arena, (size_t)(new_count + 1) * sizeof(const char *));
-    const CBMType **new_types = (const CBMType **)cbm_arena_alloc(
-        ctx->arena, (size_t)(new_count + 1) * sizeof(const CBMType *));
-    if (!new_names || !new_types)
-        return;
-    for (int i = 0; i < existing; i++) {
-        new_names[i] = rt->field_names[i];
-        new_types[i] = rt->field_types[i];
-    }
-    new_names[existing] = cbm_arena_strdup(ctx->arena, field_name);
-    new_types[existing] = field_type;
-    new_names[new_count] = NULL;
-    new_types[new_count] = NULL;
-    rt->field_names = new_names;
-    rt->field_types = new_types;
-}
-
-#endif
-
 typedef struct {
     const char **names;
     const CBMType **types;
@@ -1559,10 +1386,6 @@ static const PyFieldNative py_field_native = {
 
 static const CBMType *py_lookup_field(PyLSPContext *ctx, const char *type_qn,
                                      const char *field_name) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (py_test_use_c_fields)
-        return py_lookup_field_c(ctx, type_qn, field_name);
-#endif
     if (!ctx)
         return NULL;
     return mori_py_lookup_field(ctx->registry, &ctx->field_overlay, &py_field_native, type_qn,
@@ -1571,12 +1394,6 @@ static const CBMType *py_lookup_field(PyLSPContext *ctx, const char *type_qn,
 
 static void py_register_instance_field(PyLSPContext *ctx, const char *class_qn,
                                        const char *field_name, const CBMType *field_type) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (py_test_use_c_fields) {
-        py_register_instance_field_c(ctx, class_qn, field_name, field_type);
-        return;
-    }
-#endif
     if (!ctx || !ctx->registry)
         return;
     PyFieldOverlay *overlay = ctx->registry->read_only ? &ctx->field_overlay : NULL;
