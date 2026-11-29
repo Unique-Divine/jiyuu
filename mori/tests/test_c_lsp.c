@@ -1785,10 +1785,7 @@ static int check_clsp_qualified_names(const CQnCase *cases, size_t count) {
     CBMArena arena;
     cbm_arena_init(&arena);
     for (size_t i = 0; i < count; i++) {
-        const char *rust = cbm_c_lsp_test_build_qn(&arena, cases[i].input, false);
-        const char *legacy = cbm_c_lsp_test_build_qn(&arena, cases[i].input, true);
-        ASSERT_STR_EQ(rust, legacy);
-        ASSERT_STR_EQ(rust, cases[i].expected);
+        ASSERT_STR_EQ(cbm_c_lsp_test_build_qn(&arena, cases[i].input), cases[i].expected);
     }
     cbm_arena_destroy(&arena);
     return 0;
@@ -1820,10 +1817,8 @@ TEST(clsp_qualified_name_inline_abi_names) {
 TEST(clsp_qualified_name_unavailable_arena) {
     const char *input = "ns::item";
     CBMArena closed = {0};
-    ASSERT(cbm_c_lsp_test_build_qn(&closed, input, false) == input);
-    ASSERT(cbm_c_lsp_test_build_qn(&closed, input, true) == input);
-    ASSERT(cbm_c_lsp_test_build_qn(NULL, input, false) == input);
-    ASSERT(cbm_c_lsp_test_build_qn(NULL, input, true) == input);
+    ASSERT(cbm_c_lsp_test_build_qn(&closed, input) == input);
+    ASSERT(cbm_c_lsp_test_build_qn(NULL, input) == input);
     PASS();
 }
 

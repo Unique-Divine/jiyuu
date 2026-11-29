@@ -670,51 +670,8 @@ static const char *c_build_qn(CLSPContext *ctx, const char *text) {
 }
 
 #ifdef CBM_ENABLE_TEST_SEAMS
-// Inline ABI namespaces to strip during QN construction.
-// Only ABI-internal segments, NOT __detail (contains internal types).
-static bool is_inline_abi_ns(const char *seg, size_t seg_len) {
-    return (seg_len == 3 && memcmp(seg, "__1", 3) == 0) ||
-           (seg_len == 7 && memcmp(seg, "__cxx11", 7) == 0) ||
-           (seg_len == 9 && memcmp(seg, "__gnu_cxx", 9) == 0);
-}
-
-static const char *c_build_qn_c(CLSPContext *ctx, const char *text) {
-    if (!text)
-        return NULL;
-    // Replace :: with . and strip inline ABI namespaces
-    size_t len = strlen(text);
-    char *buf = (char *)cbm_arena_alloc(ctx->arena, len + 1);
-    if (!buf)
-        return text;
-    size_t j = 0;
-    for (size_t i = 0; i < len; i++) {
-        if (text[i] == ':' && i + 1 < len && text[i + 1] == ':') {
-            // Peek at next segment to check for inline ABI namespace
-            size_t seg_start = i + 2;
-            size_t seg_end = seg_start;
-            while (seg_end < len && text[seg_end] != ':')
-                seg_end++;
-            size_t seg_len = seg_end - seg_start;
-            if (seg_len > 0 && is_inline_abi_ns(text + seg_start, seg_len) && seg_end + 1 < len &&
-                text[seg_end] == ':' && text[seg_end + 1] == ':') {
-                // Skip ABI ns + its trailing ::
-                i = seg_end + 1; // loop increments to seg_end+2 = after "::"
-                // Don't emit a dot — we're removing this segment
-                continue;
-            }
-            buf[j++] = '.';
-            i++; // skip second ':'
-        } else {
-            buf[j++] = text[i];
-        }
-    }
-    buf[j] = '\0';
-    return buf;
-}
-
-const char *cbm_c_lsp_test_build_qn(CBMArena *arena, const char *text, bool legacy) {
-    CLSPContext ctx = {.arena = arena};
-    return legacy ? c_build_qn_c(&ctx, text) : c_build_qn(&ctx, text);
+const char *cbm_c_lsp_test_build_qn(CBMArena *arena, const char *text) {
+    return cbm_rust_c_build_qn(arena, text);
 }
 #endif
 
