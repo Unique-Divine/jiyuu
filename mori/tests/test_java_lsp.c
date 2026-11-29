@@ -3714,6 +3714,225 @@ TEST(jlsp_method_reference_regression) {
     PASS();
 }
 
+TEST(jlsp_call_walk_parity) {
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    if (!ts_parser_set_language(parser, tree_sitter_java())) {
+        ts_parser_delete(parser);
+        FAIL("failed to load the Java grammar");
+    }
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    const char *subject = "fixture.Main.Subject";
+    const char *target_qn = "fixture.Target";
+    const char *base = "fixture.Base";
+    const char *factory = "fixture.Factory";
+    const char *box_qn = "fixture.Box";
+    const char *fault = "fixture.Fault";
+    const char *parents[] = {base, NULL};
+    const CBMRegisteredType types[] = {
+        {.qualified_name = subject, .short_name = "Subject", .namespace_qn = "fixture",
+         .embedded_types = parents},
+        {.qualified_name = target_qn, .short_name = "Target", .namespace_qn = "fixture"},
+        {.qualified_name = base, .short_name = "Base", .namespace_qn = "fixture"},
+        {.qualified_name = factory, .short_name = "Factory", .namespace_qn = "fixture"},
+        {.qualified_name = box_qn, .short_name = "Box", .namespace_qn = "fixture"},
+        {.qualified_name = fault, .short_name = "Fault", .namespace_qn = "fixture"},
+        {.qualified_name = "fixture.Bare", .short_name = "Bare", .namespace_qn = "fixture"},
+    };
+    for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); i++)
+        cbm_registry_add_type(&registry, types[i]);
+    const CBMType *target = cbm_type_named(&arena, target_qn);
+    const CBMType *integer = cbm_type_builtin(&arena, "int");
+    const CBMType *runnable = cbm_type_named(&arena, "java.lang.Runnable");
+    const CBMType *consumer = cbm_type_template(&arena, "java.util.function.Consumer", &target, 1);
+    const CBMType *box = cbm_type_template(&arena, box_qn, &target, 1);
+    const struct {
+        const char *owner;
+        const char *name;
+        const char *qn;
+        const CBMType *params[4];
+        const CBMType *result;
+    } methods[] = {
+        {target_qn, "hit", "fixture.Target.hit", {NULL}, NULL},
+        {target_qn, "other", "fixture.Target.other", {NULL}, NULL},
+        {target_qn, "Target", "fixture.Target.Target", {NULL}, NULL},
+        {target_qn, "Target", "fixture.Target.TargetOne", {integer}, NULL},
+        {subject, "accept", "fixture.Main.Subject.accept", {consumer}, NULL},
+        {base, "accept", "fixture.Base.accept", {consumer}, NULL},
+        {factory, "accept", "fixture.Factory.accept", {consumer}, NULL},
+        {factory, "make", "fixture.Factory.make", {NULL}, box},
+        {box_qn, "accept", "fixture.Box.accept",
+         {cbm_type_named(&arena, "java.util.function.Consumer")}, NULL},
+        {box_qn, "mix", "fixture.Box.mix", {runnable, consumer, integer}, NULL},
+        {box_qn, "observe", "fixture.Box.observe", {NULL}, NULL},
+        {fault, "failed", "fixture.Fault.failed", {NULL}, NULL},
+    };
+    for (size_t i = 0; i < sizeof(methods) / sizeof(methods[0]); i++) {
+        const CBMType *params[] = {methods[i].params[0], methods[i].params[1], methods[i].params[2], NULL};
+        const CBMType *returns[] = {methods[i].result, NULL};
+        cbm_registry_add_func(&registry, (CBMRegisteredFunc){
+            .qualified_name = methods[i].qn, .receiver_type = methods[i].owner,
+            .short_name = methods[i].name, .min_params = -1,
+            .signature = cbm_type_func(&arena, NULL, params, returns),
+        });
+    }
+    cbm_registry_finalize(&registry);
+
+    const struct {
+        const char *source;
+        int depth;
+        int call_count;
+        struct {
+            const char *callee;
+            const char *strategy;
+            const char *site;
+            float confidence;
+            const char *reason;
+            CBMResolvedKind kind;
+        } calls[5];
+    } cases[] = {
+        {0},
+        {.source = ""},
+        {.source = "class Subject { void run(Target t) { t.hit(); t.other(); } }", .call_count = 2,
+         .calls = {{"fixture.Target.hit", "lsp_type_dispatch", "t.hit()", 0.95f, NULL, 0},
+                   {"fixture.Target.other", "lsp_type_dispatch", "t.other()", 0.95f, NULL, 0}}},
+        {.source = "class Subject { void run() { new Target().hit(); } }", .call_count = 2,
+         .calls = {{"fixture.Target.hit", "lsp_type_dispatch", "new Target().hit()", 0.95f, NULL, 0},
+                   {"fixture.Target.Target", "lsp_constructor", "new Target()", 0.95f, NULL, 0}}},
+        {.source = "class Subject { void run(Target t) { new Target(t.hit()); new Bare(); } }",
+         .call_count = 3,
+         .calls = {{"fixture.Target.TargetOne", "lsp_constructor", "new Target(t.hit())", 0.95f, NULL, 0},
+                   {"fixture.Target.hit", "lsp_type_dispatch", "t.hit()", 0.95f, NULL, 0},
+                   {"fixture.Bare", "lsp_constructor_synth", "new Bare()", 0.85f, NULL, 0}}},
+        {.source = "class Subject { void run() { accept(x -> x.hit()); } }", .call_count = 2,
+         .calls = {{"fixture.Main.Subject.accept", "lsp_type_dispatch", "accept(x -> x.hit())", 0.95f, NULL, 0},
+                   {"fixture.Target.hit", "lsp_type_dispatch", "x.hit()", 0.95f, NULL, 0}}},
+        {.source = "class Subject extends Base { void run() { super.accept(x -> x.hit()); } }",
+         .call_count = 2,
+         .calls = {{"fixture.Base.accept", "lsp_super_dispatch", "super.accept(x -> x.hit())", 0.95f, NULL, 0},
+                   {"fixture.Target.hit", "lsp_type_dispatch", "x.hit()", 0.95f, NULL, 0}}},
+        {.source = "class Subject { void run() { this.accept(x -> x.hit()); } }", .call_count = 2,
+         .calls = {{"fixture.Main.Subject.accept", "lsp_this_dispatch", "this.accept(x -> x.hit())", 0.95f, NULL, 0},
+                   {"fixture.Target.hit", "lsp_type_dispatch", "x.hit()", 0.95f, NULL, 0}}},
+        {.source = "class Subject { void run() { Factory.accept(x -> x.hit()); } }", .call_count = 2,
+         .calls = {{"fixture.Factory.accept", "lsp_static_call", "Factory.accept(x -> x.hit())", 0.95f, NULL, 0},
+                   {"fixture.Target.hit", "lsp_type_dispatch", "x.hit()", 0.95f, NULL, 0}}},
+        {.source = "class Subject { void run(Box<Target> b) { b.accept(x -> x.hit()); } }", .call_count = 2,
+         .calls = {{"fixture.Box.accept", "lsp_type_dispatch", "b.accept(x -> x.hit())", 0.95f, NULL, 0},
+                   {"fixture.Target.hit", "lsp_type_dispatch", "x.hit()", 0.95f, NULL, 0}}},
+        {.source = "class Subject { void run(Target t) { Factory.make().mix(t::hit, x -> x.hit(), t.hit()); } }",
+         .call_count = 5,
+         .calls = {{"fixture.Box.mix", "lsp_type_dispatch", "Factory.make().mix(t::hit, x -> x.hit(), t.hit())", 0.95f, NULL, 0},
+                   {"fixture.Target.hit", "lsp_type_dispatch", "x.hit()", 0.95f, NULL, 0},
+                   {"fixture.Target.hit", "lsp_method_ref", "hit", 0.90f, NULL, CBM_RESOLVED_CALL_REFERENCE},
+                   {"fixture.Factory.make", "lsp_static_call", "Factory.make()", 0.95f, NULL, 0},
+                   {"fixture.Target.hit", "lsp_type_dispatch", "t.hit()", 0.95f, NULL, 0}}},
+        {.source = "class Subject { void run() { Runnable r = (Factory.make())::observe; } }",
+         .call_count = 1,
+         .calls = {{"fixture.Box.observe", "lsp_method_ref", "observe", 0.90f, NULL, CBM_RESOLVED_CALL_REFERENCE}}},
+        {.source = "class Subject { void run(Target e) { try { e.hit(); } catch (Fault e) { e.failed(); } e.hit(); } }",
+         .call_count = 3,
+         .calls = {{"fixture.Target.hit", "lsp_type_dispatch", "e.hit()", 0.95f, NULL, 0},
+                   {"fixture.Fault.failed", "lsp_type_dispatch", "e.failed()", 0.95f, NULL, 0},
+                   {"fixture.Target.hit", "lsp_type_dispatch", "e.hit()", 0.95f, NULL, 0}}},
+        {.source = "class Subject { void run() { try {} catch (Fault e) { e.failed(); } e.failed(); } }",
+         .call_count = 2,
+         .calls = {{"fixture.Fault.failed", "lsp_type_dispatch", "e.failed()", 0.95f, NULL, 0},
+                   {"failed", "lsp_unresolved", "e.failed()", 0.0f, "no_receiver_type", 0}}},
+        {.source = "class Subject { void run(Target t) { { t.hit(); } t.other(); } }", .call_count = 3,
+         .calls = {{"fixture.Target.hit", "lsp_type_dispatch", "t.hit()", 0.95f, NULL, 0},
+                   {"fixture.Target.hit", "lsp_type_dispatch", "t.hit()", 0.95f, NULL, 0},
+                   {"fixture.Target.other", "lsp_type_dispatch", "t.other()", 0.95f, NULL, 0}}},
+        {.source = "class Subject { void run(Target t) { t.hit(); } }", .depth = 510, .call_count = 1,
+         .calls = {{"fixture.Target.hit", "lsp_type_dispatch", "t.hit()", 0.95f, NULL, 0}}},
+        {.source = "class Subject { void run(Target t) { t.hit(); } }", .depth = 511},
+        {.source = "class Subject { void run(Target t) { t.hit(); } }", .depth = 512},
+        {.source = "class Subject { void run(Target t) { missing(t::hit); } }", .call_count = 2,
+         .calls = {{"missing", "lsp_unresolved", "missing(t::hit)", 0.0f, "no_enclosing_class", 0},
+                   {"fixture.Target.hit", "lsp_method_ref", "hit", 0.90f, NULL, CBM_RESOLVED_CALL_REFERENCE}}},
+    };
+
+    int mismatches = 0;
+    size_t count = sizeof(cases) / sizeof(cases[0]);
+    for (size_t i = 0; i < count; i++) {
+        const char *source = cases[i].source ? cases[i].source : "";
+        uint32_t len = (uint32_t)strlen(source);
+        TSTree *tree = cases[i].source ? ts_parser_parse_string(parser, NULL, source, len) : NULL;
+        TSNode root = tree ? ts_tree_root_node(tree) : (TSNode){0};
+        if (cases[i].source && (!tree || ts_node_has_error(root))) {
+            printf("\n  Java call walk case %zu could not parse\n", i);
+            mismatches++;
+            if (tree)
+                ts_tree_delete(tree);
+            continue;
+        }
+        CBMResolvedCallArray outputs[2] = {0};
+        void (*walkers[])(JavaLSPContext *, TSNode) = {
+            java_lsp_process_file_c_call_walk, java_lsp_process_file,
+        };
+        for (size_t w = 0; w < sizeof(walkers) / sizeof(walkers[0]); w++) {
+            JavaLSPContext ctx;
+            java_lsp_init(&ctx, &arena, source, (int)len, &registry, "fixture", "fixture.Main",
+                          &outputs[w]);
+            ctx.walk_depth = cases[i].depth;
+            CBMScope *scope = ctx.current_scope;
+            walkers[w](&ctx, root);
+            if (ctx.current_scope != scope || scope->binding_count || ctx.walk_depth != cases[i].depth ||
+                ctx.eval_depth || ctx.statement_depth || outputs[w].count != cases[i].call_count) {
+                printf("\n  Java call walk case %zu, implementation %zu, state or call count differed (%d/%d)\n",
+                       i, w, outputs[w].count, cases[i].call_count);
+                mismatches++;
+            }
+            for (int j = 0; j < outputs[w].count && j < cases[i].call_count; j++) {
+                const CBMResolvedCall *call = &outputs[w].items[j];
+                const char *site = cases[i].calls[j].site;
+                size_t site_len = strlen(site);
+                if (!jlsp_equal_optional_text(call->caller_qn, "fixture.Main.Subject.run") ||
+                    !jlsp_equal_optional_text(call->callee_qn, cases[i].calls[j].callee) ||
+                    !jlsp_equal_optional_text(call->strategy, cases[i].calls[j].strategy) ||
+                    !jlsp_equal_optional_text(call->reason, cases[i].calls[j].reason) ||
+                    call->confidence != cases[i].calls[j].confidence || call->kind != cases[i].calls[j].kind ||
+                    call->callee_sig || call->source_origin != CBM_SOURCE_ORIGIN_RAW ||
+                    call->site_end_byte > len || call->site_end_byte < call->site_start_byte ||
+                    call->site_end_byte - call->site_start_byte != site_len ||
+                    memcmp(source + call->site_start_byte, site, site_len) != 0) {
+                    printf("\n  Java call walk case %zu, implementation %zu, row %d differed "
+                           "(%s, %s, bytes %u..%u)\n", i, w, j,
+                           call->callee_qn ? call->callee_qn : "(null)",
+                           call->strategy ? call->strategy : "(null)",
+                           call->site_start_byte, call->site_end_byte);
+                    mismatches++;
+                }
+            }
+        }
+        for (int j = 0; j < outputs[0].count && j < outputs[1].count; j++) {
+            const CBMResolvedCall *c = &outputs[0].items[j];
+            const CBMResolvedCall *rust = &outputs[1].items[j];
+            if (!jlsp_equal_optional_text(c->caller_qn, rust->caller_qn) ||
+                !jlsp_equal_optional_text(c->callee_qn, rust->callee_qn) ||
+                !jlsp_equal_optional_text(c->strategy, rust->strategy) ||
+                !jlsp_equal_optional_text(c->reason, rust->reason) ||
+                !jlsp_equal_optional_text(c->callee_sig, rust->callee_sig) ||
+                c->confidence != rust->confidence || c->kind != rust->kind ||
+                c->source_origin != rust->source_origin ||
+                c->site_start_byte != rust->site_start_byte || c->site_end_byte != rust->site_end_byte) {
+                printf("\n  Java call walk case %zu, call %d differed between C and Rust\n", i, j);
+                mismatches++;
+            }
+        }
+        if (tree)
+            ts_tree_delete(tree);
+    }
+    cbm_arena_destroy(&arena);
+    ts_parser_delete(parser);
+    ASSERT_EQ(0, mismatches);
+    printf("\n  Compared %zu Java call walk cases in C and Rust.\n", count);
+    PASS();
+}
+
 void suite_java_lsp(void) {
     RUN_TEST(jlsp_type_node_regression);
     RUN_TEST(jlsp_member_lookup_regression);
@@ -3729,6 +3948,7 @@ void suite_java_lsp(void) {
     RUN_TEST(jlsp_lambda_inference_regression);
     RUN_TEST(jlsp_lambda_carrier_regression);
     RUN_TEST(jlsp_method_reference_regression);
+    RUN_TEST(jlsp_call_walk_parity);
     /* Strings / java.lang */
     RUN_TEST(jlsp_string_length);
     RUN_TEST(jlsp_string_concat_method);
