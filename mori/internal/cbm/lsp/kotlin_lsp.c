@@ -2142,55 +2142,20 @@ static void kt_process_block_stmts(KotlinLSPContext *ctx, TSNode block) {
     }
 }
 
-static const char *kt_delegated_property_owner(KotlinLSPContext *ctx, TSNode prop) {
-    TSNode child = prop;
-    for (int depth = 0; depth < 12; depth++) {
-        TSNode parent = ts_node_parent(child);
-        if (ts_node_is_null(parent))
-            return NULL;
-        const char *kind = ts_node_type(parent);
-        if (strcmp(kind, "function_declaration") == 0 || strcmp(kind, "lambda_literal") == 0 ||
-            strcmp(kind, "anonymous_function") == 0) {
-            return NULL;
-        }
-        if (strcmp(kind, "class_body") == 0 || strcmp(kind, "enum_class_body") == 0) {
-            return ctx->enclosing_class_qn;
-        }
-        child = parent;
-    }
-    return NULL;
+extern void cbm_kotlin_register_property_delegate(KotlinLSPContext *ctx,
+                                                    const char *const *enclosing_class,
+                                                    const char *explicit_owner, const TSNode *prop);
+void cbm_kotlin_record_property_delegate(KotlinLSPContext *ctx, const char *owner, const char *name,
+                                         const char *getter, const char *setter);
+
+void cbm_kotlin_record_property_delegate(KotlinLSPContext *ctx, const char *owner, const char *name,
+                                         const char *getter, const char *setter) {
+    kt_record_delegate_binding(ctx, owner ? NULL : ctx->current_scope, owner, name, getter, setter);
 }
 
 static void kt_register_property_delegate(KotlinLSPContext *ctx, TSNode prop,
                                           const char *explicit_owner) {
-    TSNode delegate = kt_child_kind(prop, "property_delegate");
-    TSNode var = kt_child_kind(prop, "variable_declaration");
-    if (ts_node_is_null(delegate) || ts_node_is_null(var))
-        return;
-    TSNode id = kt_name_child(var);
-    if (ts_node_is_null(id))
-        id = kt_child_kind_named(var, "simple_identifier");
-    if (ts_node_is_null(id) || ts_node_named_child_count(delegate) == 0)
-        return;
-    char *name = kt_node_text(ctx, id);
-    if (!name)
-        return;
-
-    TSNode inner = ts_node_named_child(delegate, 0);
-    const CBMType *delegate_type = kotlin_eval_expr_type(ctx, inner);
-    const char *delegate_qn = kt_type_qn_of(delegate_type);
-    if (!delegate_qn)
-        return;
-    const CBMRegisteredFunc *getter = kotlin_lookup_method(ctx, delegate_qn, "getValue");
-    const CBMRegisteredFunc *setter = NULL;
-    char *property_text = kt_node_text(ctx, prop);
-    if (property_text && strstr(property_text, "var ")) {
-        setter = kotlin_lookup_method(ctx, delegate_qn, "setValue");
-    }
-    const char *owner = explicit_owner ? explicit_owner : kt_delegated_property_owner(ctx, prop);
-    const CBMScope *scope = owner ? NULL : ctx->current_scope;
-    kt_record_delegate_binding(ctx, scope, owner, name, getter ? getter->qualified_name : NULL,
-                               setter ? setter->qualified_name : NULL);
+    cbm_kotlin_register_property_delegate(ctx, &ctx->enclosing_class_qn, explicit_owner, &prop);
 }
 
 static void kt_bind_property_to_scope(KotlinLSPContext *ctx, TSNode prop) {
