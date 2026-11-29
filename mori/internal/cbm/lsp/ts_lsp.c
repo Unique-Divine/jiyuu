@@ -1031,6 +1031,7 @@ static const CBMType *ts_signature_for_call(TSLSPContext *ctx, TSNode function, 
                                        function, args);
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 static void resolve_value_references_at(TSLSPContext *ctx, TSNode call) {
     ts_resolve_call_rust(ctx, call, true);
 }
@@ -1038,6 +1039,7 @@ static void resolve_value_references_at(TSLSPContext *ctx, TSNode call) {
 static void resolve_call_at(TSLSPContext *ctx, TSNode call) {
     ts_resolve_call_rust(ctx, call, false);
 }
+#endif
 
 // Process an arrow_function or function_expression as a callback whose param types are
 // contextually typed by the enclosing call (e.g. `arr.map(x => x.length)` — `x` should
@@ -1177,37 +1179,6 @@ static void resolve_jsx_element(TSLSPContext *ctx, TSNode element) {
     cbm_rust_ts_resolve_jsx(&input, &ts_resolve_call_ops, element);
 }
 
-/* Namespace members need the same function boundary handling as top-level
- * declarations. Generic recursion can find their calls, but without setting
- * enclosing_func_qn it cannot attribute those calls to the namespace member. */
-static void process_namespace_member(TSLSPContext *ctx, TSNode node) {
-    if (!ctx || ts_node_is_null(node))
-        return;
-
-    const char *kind = ts_node_type(node);
-    if (strcmp(kind, "export_statement") == 0) {
-        uint32_t count = ts_node_named_child_count(node);
-        for (uint32_t i = 0; i < count; i++)
-            process_namespace_member(ctx, ts_node_named_child(node, i));
-        return;
-    }
-
-    if (strcmp(kind, "function_declaration") == 0 && ctx->module_qn) {
-        TSNode name = ts_node_child_by_field_name(node, "name", TS_LSP_FIELD_LEN("name"));
-        if (!ts_node_is_null(name)) {
-            char *function_name = node_text(ctx, name);
-            if (function_name) {
-                const char *function_qn =
-                    cbm_arena_sprintf(ctx->arena, "%s.%s", ctx->module_qn, function_name);
-                process_function_body(ctx, node, function_qn, NULL);
-                return;
-            }
-        }
-    }
-
-    process_node(ctx, node);
-}
-
 typedef struct {
     void (*process)(TSLSPContext *, TSNode);
     CBMScope *(*current_scope)(TSLSPContext *);
@@ -1242,7 +1213,45 @@ static void ts_process_flow(TSLSPContext *ctx, TSNode node, bool switch_case) {
     cbm_rust_ts_process_flow(&input, node, &ts_flow_ops, switch_case);
 }
 
-static void process_node(TSLSPContext *ctx, TSNode node) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+static _Thread_local bool g_ts_node_walk_legacy;
+
+void cbm_ts_lsp_test_set_node_walk_legacy(bool legacy) {
+    g_ts_node_walk_legacy = legacy;
+}
+
+/* Namespace members need the same function boundary handling as top-level
+ * declarations. Generic recursion can find their calls, but without setting
+ * enclosing_func_qn it cannot attribute those calls to the namespace member. */
+static void process_namespace_member(TSLSPContext *ctx, TSNode node) {
+    if (!ctx || ts_node_is_null(node))
+        return;
+
+    const char *kind = ts_node_type(node);
+    if (strcmp(kind, "export_statement") == 0) {
+        uint32_t count = ts_node_named_child_count(node);
+        for (uint32_t i = 0; i < count; i++)
+            process_namespace_member(ctx, ts_node_named_child(node, i));
+        return;
+    }
+
+    if (strcmp(kind, "function_declaration") == 0 && ctx->module_qn) {
+        TSNode name = ts_node_child_by_field_name(node, "name", TS_LSP_FIELD_LEN("name"));
+        if (!ts_node_is_null(name)) {
+            char *function_name = node_text(ctx, name);
+            if (function_name) {
+                const char *function_qn =
+                    cbm_arena_sprintf(ctx->arena, "%s.%s", ctx->module_qn, function_name);
+                process_function_body(ctx, node, function_qn, NULL);
+                return;
+            }
+        }
+    }
+
+    process_node(ctx, node);
+}
+
+static void process_node_c(TSLSPContext *ctx, TSNode node) {
     if (!ctx || ts_node_is_null(node))
         return;
     const char *kind = ts_node_type(node);
@@ -1423,6 +1432,77 @@ static void process_node(TSLSPContext *ctx, TSNode node) {
             } while (ts_tree_cursor_goto_next_sibling(&cursor));
         }
         ts_tree_cursor_delete(&cursor);
+    }
+}
+#endif
+
+typedef struct {
+    TSLSPContext *native;
+    CBMArena *arena;
+    const char *source;
+    bool jsx;
+} TSNodeWalkInput;
+
+typedef struct {
+    CBMScope *(*push_scope)(TSLSPContext *);
+    void (*restore_scope)(TSLSPContext *, CBMScope *);
+    const char *(*current_module)(TSLSPContext *);
+    void (*set_module)(TSLSPContext *, const char *);
+    const char *(*join)(CBMArena *, const char *, const char *);
+    void (*process_statement)(TSLSPContext *, TSNode);
+    void (*resolve_call)(TSLSPContext *, TSNode, bool);
+    const CBMType *(*signature_for_call)(TSLSPContext *, TSNode, TSNode);
+    TSRelaterTypeView (*view_type)(const CBMType *);
+    void (*process_callback)(TSLSPContext *, TSNode, const CBMType *);
+    void (*resolve_jsx)(TSLSPContext *, TSNode);
+    void (*process_flow)(TSLSPContext *, TSNode, bool);
+    void (*bind_parameter)(TSLSPContext *, TSNode);
+    void (*process_function)(TSLSPContext *, TSNode, const char *, const char *);
+} TSNodeWalkOps;
+
+static CBMScope *ts_walk_push_scope(TSLSPContext *ctx) {
+    CBMScope *saved = ctx->current_scope;
+    ctx->current_scope = cbm_scope_push(ctx->arena, saved);
+    return saved;
+}
+
+static const char *ts_walk_current_module(TSLSPContext *ctx) {
+    return ctx->module_qn;
+}
+
+static void ts_walk_set_module(TSLSPContext *ctx, const char *module_qn) {
+    ctx->module_qn = module_qn;
+}
+
+static const TSNodeWalkOps ts_node_walk_ops = {
+    .push_scope = ts_walk_push_scope,
+    .restore_scope = ts_flow_restore_scope,
+    .current_module = ts_walk_current_module,
+    .set_module = ts_walk_set_module,
+    .join = ts_symbol_join,
+    .process_statement = ts_process_statement,
+    .resolve_call = ts_resolve_call_rust,
+    .signature_for_call = ts_signature_for_call,
+    .view_type = ts_type_view,
+    .process_callback = process_callback_arrow,
+    .resolve_jsx = resolve_jsx_element,
+    .process_flow = ts_process_flow,
+    .bind_parameter = bind_parameter,
+    .process_function = process_function_body,
+};
+
+extern void cbm_rust_ts_process_node(const TSNodeWalkInput *, TSNode, const TSNodeWalkOps *);
+
+static void process_node(TSLSPContext *ctx, TSNode node) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (g_ts_node_walk_legacy) {
+        process_node_c(ctx, node);
+        return;
+    }
+#endif
+    if (ctx && !ts_node_is_null(node)) {
+        TSNodeWalkInput input = {ctx, ctx->arena, ctx->source, ctx->jsx_mode};
+        cbm_rust_ts_process_node(&input, node, &ts_node_walk_ops);
     }
 }
 
