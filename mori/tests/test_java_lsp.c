@@ -5320,6 +5320,142 @@ TEST(jlsp_cross_fallback_regression) {
     PASS();
 }
 
+TEST(jlsp_cross_batch_parity) {
+    const char *first = "class Main { void run(Alias p) { p.hit(); p.hit(); } }";
+    const char *last = "class Other { int run(String s) { return s.length(); } }";
+    const char *names[] = {NULL, "Alias", "Alias"};
+    const char *targets[] = {"fixture.Ignored", NULL, "fixture.Peer"};
+    CBMLSPDef defs[] = {
+        {.qualified_name = "fixture.Peer", .short_name = "Peer", .label = "Class",
+         .namespace_name = "fixture", .lang = CBM_LANG_KOTLIN},
+        {.qualified_name = "fixture.Peer.hit", .short_name = "hit", .label = "Method",
+         .receiver_type = "fixture.Peer", .return_types = "void", .lang = CBM_LANG_KOTLIN},
+    };
+
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT(ts_parser_set_language(parser, tree_sitter_java()));
+    uint32_t first_len = (uint32_t)strlen(first), last_len = (uint32_t)strlen(last);
+    TSTree *first_tree = ts_parser_parse_string(parser, NULL, first, first_len);
+    TSTree *empty_tree = ts_parser_parse_string(parser, NULL, "", 0);
+    TSTree *last_tree = ts_parser_parse_string(parser, NULL, last, last_len);
+    ASSERT_NOT_NULL(first_tree);
+    ASSERT_NOT_NULL(empty_tree);
+    ASSERT_NOT_NULL(last_tree);
+    ASSERT_FALSE(ts_node_has_error(ts_tree_root_node(first_tree)));
+    ASSERT_FALSE(ts_node_has_error(ts_tree_root_node(empty_tree)));
+    ASSERT_FALSE(ts_node_has_error(ts_tree_root_node(last_tree)));
+
+    CBMBatchJavaLSPFile first_file = {
+        .source = first, .source_len = (int)first_len, .module_qn = "batch.First",
+        .cached_tree = first_tree, .defs = defs, .def_count = 2,
+        .import_names = names, .import_qns = targets, .import_count = 3,
+    };
+    CBMBatchJavaLSPFile files[] = {
+        first_file,
+        {.cached_tree = empty_tree, .module_qn = "batch.Skipped"},
+        {.source = "", .cached_tree = empty_tree, .module_qn = "batch.Empty"},
+        {.source = last, .source_len = (int)last_len, .module_qn = "batch.Last",
+         .cached_tree = last_tree},
+        first_file,
+    };
+    enum { FILE_COUNT = sizeof(files) / sizeof(files[0]), SLOTS = FILE_COUNT + 1 };
+    const struct {
+        int count;
+        bool null_files;
+        bool null_arena;
+        bool parse_last;
+    } cases[] = {
+        {.count = FILE_COUNT, .null_files = true},
+        {.count = 0},
+        {.count = -1},
+        {.count = FILE_COUNT, .null_arena = true},
+        {.count = 1},
+        {.count = FILE_COUNT - 1},
+        {.count = FILE_COUNT},
+        {.count = FILE_COUNT, .parse_last = true},
+    };
+    const struct {
+        const char *caller;
+        const char *callee;
+        const char *strategy;
+        const char *site;
+        int hits;
+    } expected[SLOTS] = {
+        {"batch.First.Main.run", "fixture.Peer.hit", "lsp_type_dispatch", "p.hit()", 2},
+        {0},
+        {0},
+        {"batch.Last.Other.run", "java.lang.String.length", "lsp_external", "s.length()", 1},
+        {"batch.First.Main.run", "fixture.Peer.hit", "lsp_type_dispatch", "p.hit()", 2},
+        {0},
+    };
+    const char *seeds[SLOTS] = {"first", "skipped", "empty", "last", "repeat", "guard"};
+    size_t count = sizeof(cases) / sizeof(cases[0]);
+    int failed = 0;
+    for (size_t i = 0; i < count; i++) {
+        CBMBatchJavaLSPFile rust_files[FILE_COUNT];
+        memcpy(rust_files, files, sizeof(files));
+        if (cases[i].parse_last)
+            rust_files[3].cached_tree = NULL;
+
+        CBMArena c_arena, rust_arena;
+        cbm_arena_init(&c_arena);
+        cbm_arena_init(&rust_arena);
+        CBMResolvedCallArray c_calls[SLOTS] = {0}, calls[SLOTS] = {0};
+        for (int j = 0; j < SLOTS; j++) {
+            CBMResolvedCall seed = {.caller_qn = seeds[j], .strategy = "seed", .confidence = 0.37f};
+            cbm_resolvedcall_push(&c_calls[j], &c_arena, seed);
+            cbm_resolvedcall_push(&calls[j], &rust_arena, seed);
+        }
+        cbm_batch_java_lsp_cross_c(cases[i].null_arena ? NULL : &c_arena,
+                                    cases[i].null_files ? NULL : files, cases[i].count, c_calls);
+        cbm_batch_java_lsp_cross(cases[i].null_arena ? NULL : &rust_arena,
+                                  cases[i].null_files ? NULL : rust_files, cases[i].count, calls);
+
+        for (int j = 0; j < SLOTS; j++) {
+            bool ran = !cases[i].null_files && !cases[i].null_arena && j < cases[i].count;
+            int want = 1 + (ran ? expected[j].hits : 0);
+            CBMResolvedCall seed = {.caller_qn = seeds[j], .strategy = "seed", .confidence = 0.37f};
+            bool matches = calls[j].count == want && c_calls[j].count == want &&
+                           jlsp_equal_file_call(&seed, &calls[j].items[0]);
+            for (int k = 0; matches && k < want; k++)
+                matches = jlsp_equal_file_call(&c_calls[j].items[k], &calls[j].items[k]);
+            for (int k = 1; matches && j < FILE_COUNT && k < want; k++) {
+                const CBMResolvedCall *call = &calls[j].items[k];
+                const char *site = expected[j].site;
+                matches = jlsp_equal_optional_text(call->caller_qn, expected[j].caller) &&
+                          jlsp_equal_optional_text(call->callee_qn, expected[j].callee) &&
+                          jlsp_equal_optional_text(call->strategy, expected[j].strategy) &&
+                          call->confidence == 0.95f && !call->reason && !call->callee_sig &&
+                          call->kind == CBM_RESOLVED_INVOCATION &&
+                          call->source_origin == CBM_SOURCE_ORIGIN_RAW &&
+                          call->site_start_byte <= call->site_end_byte &&
+                          call->site_end_byte <= (uint32_t)files[j].source_len &&
+                          call->site_end_byte - call->site_start_byte == strlen(site) &&
+                          memcmp(files[j].source + call->site_start_byte, site, strlen(site)) == 0 &&
+                          (k == 1 || calls[j].items[k - 1].site_end_byte <= call->site_start_byte);
+            }
+            if (!matches) {
+                printf("\n  Java cross batch case %zu slot %d got %d C rows and %d Rust rows, "
+                       "expected %d\n", i, j, c_calls[j].count, calls[j].count, want);
+                failed++;
+            }
+        }
+        cbm_arena_destroy(&rust_arena);
+        cbm_arena_destroy(&c_arena);
+    }
+    ASSERT_FALSE(ts_node_has_error(ts_tree_root_node(first_tree)));
+    ASSERT_FALSE(ts_node_has_error(ts_tree_root_node(empty_tree)));
+    ASSERT_FALSE(ts_node_has_error(ts_tree_root_node(last_tree)));
+    ts_tree_delete(first_tree);
+    ts_tree_delete(empty_tree);
+    ts_tree_delete(last_tree);
+    ts_parser_delete(parser);
+    ASSERT_EQ(0, failed);
+    printf("\n  Compared %zu Java cross batch cases in C and Rust.\n", count);
+    PASS();
+}
+
 void suite_java_lsp(void) {
     RUN_TEST(jlsp_type_node_regression);
     RUN_TEST(jlsp_member_lookup_regression);
@@ -5344,6 +5480,7 @@ void suite_java_lsp(void) {
     RUN_TEST(jlsp_shared_registry_regression);
     RUN_TEST(jlsp_file_overlay_regression);
     RUN_TEST(jlsp_cross_fallback_regression);
+    RUN_TEST(jlsp_cross_batch_parity);
     /* Strings / java.lang */
     RUN_TEST(jlsp_string_length);
     RUN_TEST(jlsp_string_concat_method);
