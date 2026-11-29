@@ -38,18 +38,19 @@ struct OwnType {
 
 unsafe extern "C" {
     fn cbm_java_file_def(defs: *const c_void, index: c_int) -> Definition;
-    fn cbm_java_add_file_type(
+    pub(crate) fn cbm_java_add_file_type(
         registry: *mut TypeRegistry,
         qualified: *const c_char,
         name: *const c_char,
         namespace: *const c_char,
         interface: bool,
+        embedded: Names,
     );
     fn cbm_java_file_own_type(
         registry: *mut TypeRegistry,
         qualified: *const c_char,
     ) -> OwnType;
-    fn cbm_java_file_signature_params(
+    pub(crate) fn cbm_java_file_signature_params(
         arena: *mut Arena,
         texts: Names,
         count: c_int,
@@ -57,7 +58,7 @@ unsafe extern "C" {
         module: *const c_char,
         registry: *const TypeRegistry,
     ) -> Types;
-    fn cbm_java_add_file_func(
+    pub(crate) fn cbm_java_add_file_func(
         registry: *mut TypeRegistry,
         arena: *mut Arena,
         qualified: *const c_char,
@@ -71,7 +72,7 @@ unsafe extern "C" {
         registry: *mut TypeRegistry,
         index_arena: *mut Arena,
     );
-    fn java_parse_signature_text(
+    pub(crate) fn java_parse_signature_text(
         arena: *mut Arena,
         text: *const c_char,
         parent: *const c_char,
@@ -103,7 +104,10 @@ struct Registrar {
     java_lang: Names,
 }
 
-unsafe fn nonempty(text: *const c_char) -> bool {
+/// # Safety
+///
+/// A non-null pointer must address a live C string.
+pub(crate) unsafe fn nonempty(text: *const c_char) -> bool {
     // SAFETY: A non-null text pointer is a borrowed C string.
     !text.is_null() && unsafe { *text != 0 }
 }
@@ -127,8 +131,10 @@ unsafe fn terminated<T>(
     })
 }
 
-// The caller supplies an exact count. The trailing null belongs to the list.
-unsafe fn arena_list<T>(
+/// # Safety
+///
+/// The arena stays live and the iterator yields exactly `count` entries.
+pub(crate) unsafe fn arena_list<T>(
     arena: *mut Arena,
     count: usize,
     items: impl Iterator<Item = *const T>,
@@ -379,6 +385,7 @@ unsafe extern "C" fn cbm_java_register_file_defs(
                         namespace
                     },
                     def.label() == b"Interface",
+                    null(),
                 );
             }
         }

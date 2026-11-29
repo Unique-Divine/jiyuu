@@ -773,12 +773,6 @@ const CBMType *java_parse_signature_text(CBMArena *a, const char *text, const ch
     return cbm_java_parse_signature_text(a, text, parent_class, module_qn, reg, &names);
 }
 
-/* Backwards-compatible wrapper for callers that don't know the parent_class
- * context. Used by cbm_run_java_lsp_cross. */
-static const CBMType *parse_param_text(CBMArena *a, const char *text, const char *module_qn) {
-    return java_parse_signature_text(a, text, NULL, module_qn, NULL);
-}
-
 typedef struct {
     const char *parent_class;
     const char *module_qn;
@@ -813,7 +807,7 @@ typedef struct {
 
 JavaFileDef cbm_java_file_def(const CBMDefinition *defs, int index);
 void cbm_java_add_file_type(CBMTypeRegistry *reg, const char *qualified, const char *name,
-                            const char *namespace_qn, bool interface);
+                            const char *namespace_qn, bool interface, const char **embedded);
 JavaFileOwnType cbm_java_file_own_type(CBMTypeRegistry *reg, const char *qualified);
 const CBMType **cbm_java_file_signature_params(CBMArena *arena, const char **texts, int count,
                                                const char *parent, const char *module,
@@ -843,12 +837,13 @@ JavaFileDef cbm_java_file_def(const CBMDefinition *defs, int index) {
 }
 
 void cbm_java_add_file_type(CBMTypeRegistry *reg, const char *qualified, const char *name,
-                            const char *namespace_qn, bool interface) {
+                            const char *namespace_qn, bool interface, const char **embedded) {
     cbm_registry_add_type(reg, (CBMRegisteredType){
         .qualified_name = qualified,
         .short_name = name,
         .namespace_qn = namespace_qn,
         .is_interface = interface,
+        .embedded_types = embedded,
     });
 }
 
@@ -1041,88 +1036,44 @@ void cbm_run_java_lsp(CBMArena *arena, CBMFileResult *result, const char *source
 
 /* ── Cross-file LSP ───────────────────────────────────────────────── */
 
+typedef struct {
+    const char *qualified;
+    const char *name;
+    const char *label;
+    const char *namespace_qn;
+    const char *module;
+    const char *receiver;
+    const char *embedded;
+    const char *returns;
+    const char **params;
+    int arity;
+    bool interface;
+} JavaCrossDefinition;
+
+JavaCrossDefinition cbm_java_cross_definition(const CBMLSPDef *defs, int index);
+extern void cbm_java_register_cross_defs(CBMArena *arena, CBMTypeRegistry *reg,
+                                          const CBMLSPDef *defs, int count);
+
+JavaCrossDefinition cbm_java_cross_definition(const CBMLSPDef *defs, int index) {
+    const CBMLSPDef *def = &defs[index];
+    return (JavaCrossDefinition){
+        .qualified = def->qualified_name,
+        .name = def->short_name,
+        .label = def->label,
+        .namespace_qn = def->namespace_name,
+        .module = def->def_module_qn,
+        .receiver = def->receiver_type,
+        .embedded = def->embedded_types,
+        .returns = def->return_types,
+        .params = def->signature_param_types,
+        .arity = def->signature_param_count,
+        .interface = def->is_interface,
+    };
+}
+
 void cbm_java_register_lsp_defs(CBMArena *arena, CBMTypeRegistry *reg, const CBMLSPDef *defs,
                                 int def_count) {
-    for (int i = 0; i < def_count; i++) {
-        const CBMLSPDef *d = &defs[i];
-        if (!d->qualified_name || !d->short_name || !d->label)
-            continue;
-        if (strcmp(d->label, "Class") == 0 || strcmp(d->label, "Interface") == 0 ||
-            strcmp(d->label, "Enum") == 0 || strcmp(d->label, "Type") == 0) {
-            CBMRegisteredType rt;
-            memset(&rt, 0, sizeof(rt));
-            rt.qualified_name = d->qualified_name;
-            rt.short_name = d->short_name;
-            rt.is_interface = (strcmp(d->label, "Interface") == 0) || d->is_interface;
-            /* Project marker (java_is_project_type) and the package that
-             * qualifies the type's own member signatures. */
-            rt.namespace_qn = (d->namespace_name && d->namespace_name[0]) ? d->namespace_name
-                              : (d->def_module_qn && d->def_module_qn[0]) ? d->def_module_qn
-                                                                          : d->qualified_name;
-            /* Embedded types from "|"-separated text. */
-            if (d->embedded_types && d->embedded_types[0]) {
-                int n = 1;
-                for (const char *p = d->embedded_types; *p; p++)
-                    if (*p == '|')
-                        n++;
-                const char **emb =
-                    (const char **)cbm_arena_alloc(arena, (size_t)(n + 1) * sizeof(*emb));
-                int idx = 0;
-                const char *start = d->embedded_types;
-                while (*start) {
-                    const char *end = start;
-                    while (*end && *end != '|')
-                        end++;
-                    if (end > start) {
-                        emb[idx++] = cbm_arena_strndup(arena, start, (size_t)(end - start));
-                    }
-                    if (!*end)
-                        break;
-                    start = end + 1;
-                }
-                emb[idx] = NULL;
-                rt.embedded_types = emb;
-            }
-            cbm_registry_add_type(reg, rt);
-        } else if (strcmp(d->label, "Method") == 0 || strcmp(d->label, "Function") == 0 ||
-                   strcmp(d->label, "Constructor") == 0) {
-            CBMRegisteredFunc rf;
-            memset(&rf, 0, sizeof(rf));
-            rf.qualified_name = d->qualified_name;
-            rf.short_name = d->short_name;
-            rf.min_params = -1;
-            rf.receiver_type = d->receiver_type;
-            JavaSignatureParseContext parse_ctx = {
-                .parent_class = d->receiver_type,
-                .module_qn = d->def_module_qn,
-                .registry = reg,
-            };
-            const CBMType **ptypes = cbm_type_materialize_signature_params(
-                arena, d->signature_param_types, d->signature_param_count,
-                java_signature_parse_type, &parse_ctx);
-            /* Build single-return signature from return_types text. */
-            const CBMType *ret = NULL;
-            if (d->return_types && d->return_types[0]) {
-                const char *no_pipe = d->return_types;
-                const char *bar = strchr(no_pipe, '|');
-                const char *first;
-                if (bar) {
-                    first = cbm_arena_strndup(arena, no_pipe, (size_t)(bar - no_pipe));
-                } else {
-                    first = no_pipe;
-                }
-                ret = parse_param_text(arena, first, d->def_module_qn);
-            }
-            const CBMType **rtypes = NULL;
-            if (ret) {
-                rtypes = (const CBMType **)cbm_arena_alloc(arena, 2 * sizeof(*rtypes));
-                rtypes[0] = ret;
-                rtypes[1] = NULL;
-            }
-            rf.signature = cbm_type_func(arena, NULL, ptypes, rtypes);
-            cbm_registry_add_func(reg, rf);
-        }
-    }
+    cbm_java_register_cross_defs(arena, reg, defs, def_count);
 }
 
 /* ── Tier 2: shared cross-registry + per-file overlay (#1669) ──────────

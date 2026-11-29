@@ -4588,6 +4588,257 @@ TEST(jlsp_single_file_regression) {
     PASS();
 }
 
+typedef struct {
+    const char *qn;
+    const char *name;
+    const char *receiver;
+    const char *params[6];
+    const char *returns;
+} JavaCrossFunctionFixture;
+
+static int jlsp_compare_cross_registries(const CBMTypeRegistry *a, const CBMTypeRegistry *b) {
+    ASSERT_EQ(a->type_count, b->type_count);
+    ASSERT_EQ(a->func_count, b->func_count);
+    for (int i = 0; i < a->type_count; i++) {
+        const CBMRegisteredType *left = &a->types[i], *right = &b->types[i];
+        ASSERT_STR_EQ(left->qualified_name, right->qualified_name);
+        ASSERT_STR_EQ(left->short_name, right->short_name);
+        ASSERT_STR_EQ(left->namespace_qn, right->namespace_qn);
+        ASSERT_EQ(left->is_interface, right->is_interface);
+        ASSERT(jlsp_equal_file_def_names(left->embedded_types, right->embedded_types));
+    }
+    for (int i = 0; i < a->func_count; i++) {
+        const CBMRegisteredFunc *left = &a->funcs[i], *right = &b->funcs[i];
+        ASSERT_STR_EQ(left->qualified_name, right->qualified_name);
+        ASSERT_STR_EQ(left->short_name, right->short_name);
+        ASSERT(jlsp_equal_optional_text(left->receiver_type, right->receiver_type));
+        ASSERT_EQ(left->min_params, right->min_params);
+        ASSERT_NOT_NULL(left->signature);
+        ASSERT_NOT_NULL(right->signature);
+        ASSERT_EQ(CBM_TYPE_FUNC, left->signature->kind);
+        ASSERT_EQ(CBM_TYPE_FUNC, right->signature->kind);
+        ASSERT(jlsp_equal_file_def_names(left->signature->data.func.param_names,
+                                         right->signature->data.func.param_names));
+        ASSERT(jlsp_equal_file_def_types(left->signature->data.func.param_types,
+                                         right->signature->data.func.param_types));
+        ASSERT(jlsp_equal_file_def_types(left->signature->data.func.return_types,
+                                         right->signature->data.func.return_types));
+    }
+    return 0;
+}
+
+TEST(jlsp_cross_defs_regression) {
+    const char *base_names[] = {"fixture.Base", "fixture.Base", "external.I", NULL};
+    const char *empty_bases[] = {NULL};
+    const char *holes[] = {"int", "?", NULL, "", "int"};
+    const char *integer[] = {"int", NULL};
+    const char *nested[] = {"Nested", NULL};
+    const CBMLSPDef type_defs[] = {
+        {.qualified_name = "fixture.Widget", .short_name = "Widget", .label = "Class",
+         .namespace_name = "pkg", .def_module_qn = "unused",
+         .embedded_types = "|fixture.Base||fixture.Base|external.I|"},
+        {.qualified_name = "fixture.Contract", .short_name = "Contract", .label = "Interface",
+         .namespace_name = "", .def_module_qn = "fixture", .embedded_types = "||"},
+        {.qualified_name = "fixture.Options", .short_name = "Options", .label = "Enum",
+         .def_module_qn = "", .embedded_types = ""},
+        {.qualified_name = "kotlin.Sample", .short_name = "Sample", .label = "Type",
+         .is_interface = true, .lang = CBM_LANG_KOTLIN},
+    };
+    const CBMRegisteredType type_rows[] = {
+        {.qualified_name = "fixture.Widget", .short_name = "Widget", .namespace_qn = "pkg",
+         .embedded_types = base_names},
+        {.qualified_name = "fixture.Contract", .short_name = "Contract", .namespace_qn = "fixture",
+         .is_interface = true, .embedded_types = empty_bases},
+        {.qualified_name = "fixture.Options", .short_name = "Options",
+         .namespace_qn = "fixture.Options"},
+        {.qualified_name = "kotlin.Sample", .short_name = "Sample", .namespace_qn = "kotlin.Sample",
+         .is_interface = true},
+    };
+    const CBMLSPDef duplicates[] = {
+        {.qualified_name = "fixture.Dup", .short_name = "Dup", .label = "Class"},
+        {.short_name = "NoQn", .label = "Type"},
+        {.qualified_name = "fixture.NoName", .label = "Method"},
+        {.qualified_name = "fixture.NoLabel", .short_name = "NoLabel"},
+        {.qualified_name = "fixture.Field", .short_name = "Field", .label = "Field"},
+        {.qualified_name = "fixture.Dup", .short_name = "Dup", .label = "Class",
+         .namespace_name = "later"},
+    };
+    const CBMRegisteredType duplicate_rows[] = {
+        {.qualified_name = "fixture.Dup", .short_name = "Dup", .namespace_qn = "fixture.Dup"},
+        {.qualified_name = "fixture.Dup", .short_name = "Dup", .namespace_qn = "later"},
+    };
+    const CBMLSPDef overloads[] = {
+        {.qualified_name = "fixture.Owner.map", .short_name = "map", .label = "Method",
+         .receiver_type = "fixture.Owner", .def_module_qn = "fixture",
+         .signature_param_types = holes, .signature_param_count = 5,
+         .return_types = "java.lang.String|int"},
+        {.qualified_name = "fixture.Owner.map", .short_name = "map", .label = "Method",
+         .receiver_type = "fixture.Owner", .signature_param_count = 2},
+        {.qualified_name = "fixture.noArgs", .short_name = "noArgs", .label = "Function",
+         .signature_param_types = integer, .return_types = ""},
+    };
+    const JavaCrossFunctionFixture overload_rows[] = {
+        {"fixture.Owner.map", "map", "fixture.Owner", {"int", "?", "?", "?", "int"},
+         "java.lang.String"},
+        {"fixture.Owner.map", "map", "fixture.Owner", {"?", "?"}, NULL},
+        {"fixture.noArgs", "noArgs", NULL, {NULL}, NULL},
+    };
+    const CBMLSPDef constructor[] = {
+        {.qualified_name = "fixture.Owner.Owner", .short_name = "Owner", .label = "Constructor",
+         .receiver_type = "fixture.Owner", .def_module_qn = "fixture",
+         .signature_param_types = integer, .signature_param_count = 1,
+         .return_types = "Box<String>|float"},
+    };
+    const JavaCrossFunctionFixture constructor_rows[] = {
+        {"fixture.Owner.Owner", "Owner", "fixture.Owner", {"int"},
+         "fixture.Box<java.lang.String>"},
+    };
+    const CBMLSPDef ordered[] = {
+        {.qualified_name = "fixture.Owner.first", .short_name = "first", .label = "Method",
+         .receiver_type = "fixture.Owner", .def_module_qn = "fixture",
+         .signature_param_types = nested, .signature_param_count = 1, .return_types = "Nested"},
+        {.qualified_name = "fixture.Owner.Nested", .short_name = "Nested", .label = "Class"},
+        {.qualified_name = "fixture.Owner.second", .short_name = "second", .label = "Method",
+         .receiver_type = "fixture.Owner", .def_module_qn = "fixture",
+         .signature_param_types = nested, .signature_param_count = 1, .return_types = "Nested"},
+    };
+    const CBMRegisteredType ordered_types[] = {
+        {.qualified_name = "fixture.Owner.Nested", .short_name = "Nested",
+         .namespace_qn = "fixture.Owner.Nested"},
+    };
+    const JavaCrossFunctionFixture ordered_funcs[] = {
+        {"fixture.Owner.first", "first", "fixture.Owner", {"fixture.Nested"}, "fixture.Nested"},
+        {"fixture.Owner.second", "second", "fixture.Owner", {"fixture.Owner.Nested"},
+         "fixture.Nested"},
+    };
+    const CBMLSPDef leading_pipe[] = {
+        {.qualified_name = "fixture.leading", .short_name = "leading", .label = "Function",
+         .def_module_qn = "fixture", .return_types = "|int"},
+    };
+    const JavaCrossFunctionFixture leading_rows[] = {
+        {"fixture.leading", "leading", NULL, {NULL}, "fixture."},
+    };
+    const CBMLSPDef calls_defs[] = {
+        {.qualified_name = "fixture.Widget", .short_name = "Widget", .label = "Class",
+         .def_module_qn = "fixture"},
+        {.qualified_name = "fixture.Widget.ping", .short_name = "ping", .label = "Method",
+         .receiver_type = "fixture.Widget", .return_types = "void"},
+        {.qualified_name = "fixture.Widget.pong", .short_name = "pong", .label = "Method",
+         .receiver_type = "fixture.Widget", .signature_param_types = integer,
+         .signature_param_count = 1, .return_types = "int"},
+    };
+    const CBMRegisteredType calls_types[] = {
+        {.qualified_name = "fixture.Widget", .short_name = "Widget", .namespace_qn = "fixture"},
+    };
+    const JavaCrossFunctionFixture calls_funcs[] = {
+        {"fixture.Widget.ping", "ping", "fixture.Widget", {NULL}, "void"},
+        {"fixture.Widget.pong", "pong", "fixture.Widget", {"int"}, "int"},
+    };
+    const struct {
+        const CBMLSPDef *defs;
+        int def_count;
+        const CBMRegisteredType *types;
+        int type_count;
+        const JavaCrossFunctionFixture *funcs;
+        int func_count;
+        const char *source;
+    } cases[] = {
+        {0},
+        {.def_count = -1},
+        {type_defs, 4, type_rows, 4, NULL, 0, NULL},
+        {duplicates, 6, duplicate_rows, 2, NULL, 0, NULL},
+        {overloads, 3, NULL, 0, overload_rows, 3, NULL},
+        {constructor, 1, NULL, 0, constructor_rows, 1, NULL},
+        {ordered, 3, ordered_types, 1, ordered_funcs, 2, NULL},
+        {leading_pipe, 1, NULL, 0, leading_rows, 1, NULL},
+        {calls_defs, 3, calls_types, 1, calls_funcs, 2,
+         "class Main { void run(Widget w) { w.ping(); w.pong(1); w.ping(); } }"},
+    };
+    const char *callees[] = {"fixture.Widget.ping", "fixture.Widget.pong", "fixture.Widget.ping"};
+    const char *sites[] = {"w.ping()", "w.pong(1)", "w.ping()"};
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT(ts_parser_set_language(parser, tree_sitter_java()));
+    size_t count = sizeof(cases) / sizeof(cases[0]);
+    int failed = 0;
+    for (size_t i = 0; i < count; i++) {
+        const char *source = cases[i].source ? cases[i].source : "";
+        uint32_t len = (uint32_t)strlen(source);
+        TSTree *tree = ts_parser_parse_string(parser, NULL, source, len);
+        ASSERT_NOT_NULL(tree);
+        TSNode root = ts_tree_root_node(tree);
+        ASSERT_FALSE(ts_node_is_null(root));
+        ASSERT_FALSE(ts_node_has_error(root));
+
+        CBMArena arena;
+        cbm_arena_init(&arena);
+        CBMTypeRegistry expected;
+        cbm_registry_init(&expected, &arena);
+        for (int j = 0; j < cases[i].type_count; j++)
+            cbm_registry_add_type(&expected, cases[i].types[j]);
+        for (int j = 0; j < cases[i].func_count; j++) {
+            const JavaCrossFunctionFixture *row = &cases[i].funcs[j];
+            const CBMType *params[6] = {0};
+            int k = 0;
+            for (; row->params[k]; k++) {
+                params[k] = strcmp(row->params[k], "?") == 0
+                                ? cbm_type_unknown()
+                                : java_parse_signature_text(&arena, row->params[k], NULL, NULL, NULL);
+            }
+            const CBMType *returns[2] = {
+                row->returns ? java_parse_signature_text(&arena, row->returns, NULL, NULL, NULL)
+                             : NULL,
+                NULL,
+            };
+            cbm_registry_add_func(&expected, (CBMRegisteredFunc){
+                .qualified_name = row->qn, .short_name = row->name, .receiver_type = row->receiver,
+                .min_params = -1,
+                .signature = cbm_type_func(&arena, NULL, k ? params : NULL, row->returns ? returns : NULL),
+            });
+        }
+
+        CBMTypeRegistry reg;
+        CBMResolvedCallArray output = {0};
+        cbm_registry_init(&reg, &arena);
+        cbm_java_register_lsp_defs(&arena, &reg, cases[i].defs, cases[i].def_count);
+        if (jlsp_compare_cross_registries(&expected, &reg)) {
+            printf("\n  Java cross-defs case %zu differed from expected rows\n", i);
+            failed++;
+        }
+        cbm_registry_finalize(&reg);
+        JavaLSPContext ctx;
+        java_lsp_init(&ctx, &arena, source, (int)len, &reg, NULL, "fixture", &output);
+        java_lsp_process_file(&ctx, root);
+        int want = cases[i].source ? (int)(sizeof(callees) / sizeof(callees[0])) : 0;
+        if (output.count != want) {
+            printf("\n  Java cross-defs case %zu got %d calls, expected %d\n",
+                   i, output.count, want);
+            failed++;
+        }
+        for (int j = 0; j < want && j < output.count; j++) {
+            const CBMResolvedCall *call = &output.items[j];
+            if (!jlsp_equal_optional_text(call->caller_qn, "fixture.Main.run") ||
+                !jlsp_equal_optional_text(call->callee_qn, callees[j]) ||
+                !jlsp_equal_optional_text(call->strategy, "lsp_type_dispatch") ||
+                call->confidence != 0.95f || call->reason || call->callee_sig ||
+                call->kind != CBM_RESOLVED_INVOCATION ||
+                call->source_origin != CBM_SOURCE_ORIGIN_RAW ||
+                call->site_end_byte > len || call->site_end_byte < call->site_start_byte ||
+                call->site_end_byte - call->site_start_byte != strlen(sites[j]) ||
+                memcmp(source + call->site_start_byte, sites[j], strlen(sites[j])) != 0) {
+                printf("\n  Java cross-defs case %zu call %d differed\n", i, j);
+                failed++;
+            }
+        }
+        cbm_arena_destroy(&arena);
+        ts_tree_delete(tree);
+    }
+    ts_parser_delete(parser);
+    ASSERT_EQ(0, failed);
+    printf("\n  Verified %zu Java cross-defs cases.\n", count);
+    PASS();
+}
+
 void suite_java_lsp(void) {
     RUN_TEST(jlsp_type_node_regression);
     RUN_TEST(jlsp_member_lookup_regression);
@@ -4608,6 +4859,7 @@ void suite_java_lsp(void) {
     RUN_TEST(jlsp_signature_patch_regression);
     RUN_TEST(jlsp_field_metadata_regression);
     RUN_TEST(jlsp_single_file_regression);
+    RUN_TEST(jlsp_cross_defs_regression);
     /* Strings / java.lang */
     RUN_TEST(jlsp_string_length);
     RUN_TEST(jlsp_string_concat_method);
