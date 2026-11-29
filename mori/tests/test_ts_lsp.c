@@ -6883,6 +6883,77 @@ TEST(tslsp_node_walk_nested_block) {
                            ".B.run", "x.run()", "lsp_ts_method");
 }
 
+static int check_file_walk(CBMFileResult *(*extract)(const char *), const char *source, const char *target, const char *site) {
+    cbm_ts_lsp_test_set_file_walk_legacy(true);
+    CBMFileResult *legacy = extract(source);
+    long legacy_budget = cbm_ts_lsp_test_budget_remaining();
+    cbm_ts_lsp_test_set_file_walk_legacy(false);
+    CBMFileResult *rust = extract(source);
+    ASSERT_NOT_NULL(legacy);
+    ASSERT_NOT_NULL(rust);
+    ASSERT_EQ(rust->resolved_calls.count, legacy->resolved_calls.count);
+    ASSERT_EQ(cbm_ts_lsp_test_budget_remaining(), legacy_budget);
+    int matches = 0;
+    for (int i = 0; i < rust->resolved_calls.count; i++) {
+        const CBMResolvedCall *a = &rust->resolved_calls.items[i];
+        const CBMResolvedCall *b = &legacy->resolved_calls.items[i];
+        ASSERT_STR_EQ(a->caller_qn, b->caller_qn);
+        ASSERT_STR_EQ(a->callee_qn, b->callee_qn);
+        ASSERT_STR_EQ(a->strategy, b->strategy);
+        ASSERT_STR_EQ(a->reason, b->reason);
+        ASSERT_FLOAT_EQ(a->confidence, b->confidence, 0.0);
+        ASSERT_EQ(a->kind, b->kind);
+        ASSERT_EQ(a->site_start_byte, b->site_start_byte);
+        ASSERT_EQ(a->site_end_byte, b->site_end_byte);
+        ASSERT_EQ(a->source_origin, b->source_origin);
+        ASSERT_STR_EQ(a->callee_sig, b->callee_sig);
+        if (a->confidence > 0 && strstr(a->callee_qn, target)) {
+            ASSERT_NOT_NULL(site);
+            const char *start = strstr(source, site);
+            ASSERT_NOT_NULL(start);
+            ASSERT_STR_EQ(a->strategy, "lsp_ts_method");
+            ASSERT_FLOAT_EQ(a->confidence, 0.95f, 0.0);
+            ASSERT_EQ(a->site_start_byte, (uint32_t)(start - source));
+            ASSERT_EQ(a->site_end_byte, a->site_start_byte + (uint32_t)strlen(site));
+            matches++;
+        }
+    }
+    cbm_free_result(rust);
+    cbm_free_result(legacy);
+    ASSERT_EQ(matches, site ? 1 : 0);
+    PASS();
+}
+
+TEST(tslsp_file_walk_empty_and_dts) {
+    ASSERT_EQ(check_file_walk(extract_ts, "", ".Box.run", NULL), 0);
+    return check_file_walk(extract_dts,
+                           "export declare class Box { run(): void; }",
+                           ".Box.run", NULL);
+}
+
+TEST(tslsp_file_walk_module_bindings) {
+    return check_file_walk(extract_ts,
+                           "class Box { run(): void {} }\n"
+                           "function go() { box.run(); }\n"
+                           "const box = new Box();",
+                           ".Box.run", "box.run()");
+}
+
+TEST(tslsp_file_walk_exported_arrow) {
+    return check_file_walk(extract_ts,
+                           "class Box { run(): void {} }\n"
+                           "export const go = (box: Box) => box.run();",
+                           ".Box.run", "box.run()");
+}
+
+TEST(tslsp_file_walk_jsdoc_parameter) {
+    return check_file_walk(extract_js,
+                           "class Database { query(sql) { return ''; } }\n"
+                           "/** @param {Database} db */\n"
+                           "function doWork(db) { db.query('SELECT 1'); }",
+                           ".Database.query", "db.query('SELECT 1')");
+}
+
 /* ── Suite registration ────────────────────────────────────────────────────── */
 
 SUITE(ts_lsp) {
@@ -7462,6 +7533,10 @@ SUITE(ts_lsp) {
     RUN_TEST(tslsp_node_walk_contextual_callback);
     RUN_TEST(tslsp_node_walk_namespace);
     RUN_TEST(tslsp_node_walk_nested_block);
+    RUN_TEST(tslsp_file_walk_empty_and_dts);
+    RUN_TEST(tslsp_file_walk_module_bindings);
+    RUN_TEST(tslsp_file_walk_exported_arrow);
+    RUN_TEST(tslsp_file_walk_jsdoc_parameter);
     RUN_TEST(tslsp_expression_parity_empty_and_primitive);
     RUN_TEST(tslsp_expression_parity_generic_and_await);
     RUN_TEST(tslsp_expression_parity_object_order);
