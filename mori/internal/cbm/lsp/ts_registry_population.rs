@@ -504,6 +504,49 @@ unsafe extern "C" fn cbm_rust_ts_register_cross_defs(
 }
 
 #[repr(C)]
+struct ProjectOps {
+    registry_size: usize,
+    initialize: unsafe extern "C" fn(*mut TypeRegistry, *mut Arena),
+    seed: unsafe extern "C" fn(*mut TypeRegistry, *mut Arena),
+    reset_budget: unsafe extern "C" fn(usize),
+    populate:
+        unsafe extern "C" fn(*mut Arena, *mut TypeRegistry, *mut c_void, c_int),
+    finalize: unsafe extern "C" fn(*mut TypeRegistry),
+    seal: unsafe extern "C" fn(*mut TypeRegistry),
+}
+
+unsafe extern "C" {
+    static cbm_ts_project_registry_ops: ProjectOps;
+}
+
+/// Build a shared read-only TS/JS/TSX registry. The caller lends
+/// the project arena and its definition rows.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_ts_build_cross_registry(
+    arena: *mut Arena,
+    defs: *mut c_void,
+    count: c_int,
+) -> *mut TypeRegistry {
+    // SAFETY: The native table describes the size and operations of a
+    // registry in the live project arena.
+    unsafe {
+        let ops = &cbm_ts_project_registry_ops;
+        let registry: *mut TypeRegistry =
+            cbm_arena_alloc(arena, ops.registry_size).cast();
+        if registry.is_null() {
+            return registry;
+        }
+        (ops.initialize)(registry, arena);
+        (ops.seed)(registry, arena);
+        (ops.reset_budget)((count.max(1) as usize).wrapping_mul(1024));
+        (ops.populate)(arena, registry, defs, count);
+        (ops.finalize)(registry);
+        (ops.seal)(registry);
+        registry
+    }
+}
+
+#[repr(C)]
 struct FunctionNames {
     name: *const c_char,
     qn: *const c_char,
