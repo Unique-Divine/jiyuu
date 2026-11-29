@@ -1025,11 +1025,18 @@ static const CBMType *ts_signature_for_call(TSLSPContext *ctx, TSNode function, 
                                        function, args);
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
+static _Thread_local bool g_ts_callback_walk_legacy;
+
+void cbm_ts_lsp_test_set_callback_walk_legacy(bool legacy) {
+    g_ts_callback_walk_legacy = legacy;
+}
+
 // Process an arrow_function or function_expression as a callback whose param types are
 // contextually typed by the enclosing call (e.g. `arr.map(x => x.length)` — `x` should
 // be bound to `arr`'s element type via Array<T>.map's `(x: T) => U` signature). The
 // caller passes `expected` = the FUNC type the callback must conform to.
-static void process_callback_arrow(TSLSPContext *ctx, TSNode arrow, const CBMType *expected) {
+static void process_callback_arrow_c(TSLSPContext *ctx, TSNode arrow, const CBMType *expected) {
     if (ts_node_is_null(arrow) || !expected || expected->kind != CBM_TYPE_FUNC)
         return;
 
@@ -1119,6 +1126,7 @@ static void process_callback_arrow(TSLSPContext *ctx, TSNode arrow, const CBMTyp
 
     ctx->current_scope = saved;
 }
+#endif
 
 typedef struct {
     TSLSPContext *native;
@@ -1219,6 +1227,8 @@ typedef struct {
     void (*process_flow)(TSLSPContext *, TSNode, bool);
     void (*bind_parameter)(TSLSPContext *, TSNode);
     void (*process_function)(TSLSPContext *, TSNode, const char *, const char *);
+    const CBMType *(*parse_type)(TSLSPContext *, TSNode);
+    void (*bind)(TSLSPContext *, const char *, const CBMType *);
 } TSNodeWalkOps;
 
 static CBMScope *ts_walk_push_scope(TSLSPContext *ctx) {
@@ -1235,6 +1245,10 @@ static void ts_walk_set_module(TSLSPContext *ctx, const char *module_qn) {
     ctx->module_qn = module_qn;
 }
 
+static void ts_walk_bind(TSLSPContext *ctx, const char *name, const CBMType *type) {
+    cbm_scope_bind(ctx->current_scope, name, type);
+}
+
 static const TSNodeWalkOps ts_node_walk_ops = {
     .push_scope = ts_walk_push_scope,
     .restore_scope = ts_flow_restore_scope,
@@ -1245,11 +1259,12 @@ static const TSNodeWalkOps ts_node_walk_ops = {
     .resolve_call = ts_resolve_call_rust,
     .signature_for_call = ts_signature_for_call,
     .view_type = ts_type_view,
-    .process_callback = process_callback_arrow,
     .resolve_jsx = resolve_jsx_element,
     .process_flow = ts_process_flow,
     .bind_parameter = bind_parameter,
     .process_function = process_function_body,
+    .parse_type = ts_parse_type_node,
+    .bind = ts_walk_bind,
 };
 
 extern void cbm_rust_ts_process_node(const TSNodeWalkInput *, TSNode, const TSNodeWalkOps *);
@@ -1257,6 +1272,14 @@ extern void cbm_rust_ts_process_node(const TSNodeWalkInput *, TSNode, const TSNo
 static void process_node(TSLSPContext *ctx, TSNode node) {
     if (ctx && !ts_node_is_null(node)) {
         TSNodeWalkInput input = {ctx, ctx->arena, ctx->source, ctx->jsx_mode};
+#ifdef CBM_ENABLE_TEST_SEAMS
+        if (g_ts_callback_walk_legacy) {
+            TSNodeWalkOps ops = ts_node_walk_ops;
+            ops.process_callback = process_callback_arrow_c;
+            cbm_rust_ts_process_node(&input, node, &ops);
+            return;
+        }
+#endif
         cbm_rust_ts_process_node(&input, node, &ts_node_walk_ops);
     }
 }
@@ -1307,10 +1330,6 @@ static void ts_file_walk_leave(TSLSPContext *ctx, TSFileWalkFrame previous) {
     ctx->current_scope = previous.scope;
 }
 
-static void ts_file_walk_bind(TSLSPContext *ctx, const char *name, const CBMType *type) {
-    cbm_scope_bind(ctx->current_scope, name, type);
-}
-
 static const CBMType *ts_file_walk_lookup(TSLSPContext *ctx, const char *name) {
     return cbm_scope_lookup(ctx->current_scope, name);
 }
@@ -1331,7 +1350,7 @@ static const TSFileWalkOps ts_file_walk_ops = {
     .annotation = bind_parameter,
     .statement = ts_process_statement,
     .process = process_node,
-    .bind = ts_file_walk_bind,
+    .bind = ts_walk_bind,
     .lookup = ts_file_walk_lookup,
     .read_parameters = ts_file_walk_parameters,
 };
