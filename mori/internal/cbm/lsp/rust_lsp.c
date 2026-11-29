@@ -1035,6 +1035,7 @@ typedef struct {
     const char *const *signature_text;
     int signature_count;
     bool is_abstract;
+    const char *const *decorators;
 } RustLocalDefinition;
 
 typedef struct {
@@ -1079,6 +1080,7 @@ RustLocalDefinition cbm_rust_local_def(const CBMFileResult *result, int index) {
         .signature_text = def->signature_param_types,
         .signature_count = def->signature_param_count,
         .is_abstract = def->is_abstract,
+        .decorators = def->decorators,
     };
 }
 
@@ -1103,8 +1105,218 @@ void cbm_rust_local_add_routine(CBMTypeRegistry *registry, const RustLocalRoutin
 
 extern void cbm_rust_register_local_defs(const RustLocalDefs *file);
 
+CBMRegisteredType *cbm_rust_local_first_type(CBMTypeRegistry *reg, const CBMIdxMemo *index,
+                                             const char *qualified_name) {
+    CBM_LSP_WORK(1);
+    int first = cbm_idxmemo_get(index, qualified_name);
+    for (int i = first >= 0 ? first : reg->type_count; i < reg->type_count; i++) {
+        if (reg->types[i].qualified_name &&
+            strcmp(reg->types[i].qualified_name, qualified_name) == 0) {
+            return &reg->types[i];
+        }
+    }
+    return NULL;
+}
+
+extern void cbm_rust_register_derive_methods(const RustLocalDefs *file);
+
+static void rust_register_derive_methods_c(const RustLocalDefs *file) {
+    CBMArena *arena = file->arena;
+    CBMTypeRegistry *reg = file->registry;
+    const CBMFileResult *result = file->result;
+    const CBMIdxMemo *type_idx = file->type_index;
+    /* Phase A2: derive-macro synthesis.
+     *
+     * Real Rust code is saturated with `#[derive(Clone, Debug, …)]`.
+     * Without expanding proc-macros we can still synthesize the trait
+     * impl footprint that each well-known derive generates, so calls
+     * like `x.clone()` / `format!("{:?}", x)` / `MyT::default()` on the
+     * derived type actually resolve.
+     *
+     * We only synthesize the curated, high-frequency derives — anything
+     * unknown is left alone (per the FOLLOWUP doc's "no false edge"
+     * policy). Each synthesized impl:
+     *   - registers a method (or static fn for `default`/`parse`) on
+     *     the receiver type with the right short name and return type;
+     *   - appends the trait's QN to the receiver's `embedded_types` so
+     *     trait dispatch via `resolve_trait_method` walks it.
+     */
+    {
+        /* Curated derive → (trait QN, [methods with sig sketch]) table. */
+        struct DeriveMethod {
+            const char *short_name;
+            const char *return_type; /* QN or NULL for unknown */
+            bool is_static;          /* no `self` (e.g. `default`, `parse`) */
+        };
+        struct DeriveImpl {
+            const char *derive_name;
+            const char *trait_qn;
+            struct DeriveMethod methods[4]; /* NULL-terminated by empty short_name */
+        };
+        static const struct DeriveImpl derives[] = {
+            {"Clone", "core.clone.Clone", {{"clone", NULL, false}, {NULL, NULL, false}}},
+            {"Copy", "core.marker.Copy", {{NULL, NULL, false}}}, /* marker — no methods */
+            {"Debug", "core.fmt.Debug", {{"fmt", NULL, false}, {NULL, NULL, false}}},
+            {"Display", "core.fmt.Display", {{"fmt", NULL, false}, {NULL, NULL, false}}},
+            {"Default", "core.default.Default", {{"default", NULL, true}, {NULL, NULL, false}}},
+            {"PartialEq",
+             "core.cmp.PartialEq",
+             {{"eq", "bool", false}, {"ne", "bool", false}, {NULL, NULL, false}}},
+            {"Eq", "core.cmp.Eq", {{NULL, NULL, false}}}, /* marker only */
+            {"PartialOrd",
+             "core.cmp.PartialOrd",
+             {{"partial_cmp", NULL, false},
+              {"lt", "bool", false},
+              {"le", "bool", false},
+              {NULL, NULL, false}}},
+            {"Ord", "core.cmp.Ord", {{"cmp", NULL, false}, {NULL, NULL, false}}},
+            {"Hash", "core.hash.Hash", {{"hash", "()", false}, {NULL, NULL, false}}},
+            {"Send", "core.marker.Send", {{NULL, NULL, false}}},
+            {"Sync", "core.marker.Sync", {{NULL, NULL, false}}},
+            /* serde — extremely common. */
+            {"Serialize", "serde.Serialize", {{"serialize", NULL, false}, {NULL, NULL, false}}},
+            {"Deserialize",
+             "serde.Deserialize",
+             {{"deserialize", NULL, true}, {NULL, NULL, false}}},
+            /* clap derive — synthesizes the Parser interface. */
+            {"Parser",
+             "clap.Parser",
+             {{"parse", NULL, true},
+              {"try_parse", NULL, true},
+              {"parse_from", NULL, true},
+              {"try_parse_from", NULL, true}}},
+            {"Args", "clap.Args", {{NULL, NULL, false}}},
+            {"Subcommand", "clap.Subcommand", {{NULL, NULL, false}}},
+            {"ValueEnum", "clap.ValueEnum", {{NULL, NULL, false}}},
+            /* thiserror — adds the Error impl. */
+            {"Error", "core.error.Error", {{NULL, NULL, false}}},
+        };
+        const int derive_count = (int)(sizeof(derives) / sizeof(derives[0]));
+
+        for (int i = 0; i < result->defs.count; i++) {
+            CBMDefinition *d = &result->defs.items[i];
+            if (!d->qualified_name || !d->name)
+                continue;
+            /* `#[derive(...)]` rides on type-like defs — most often a struct or
+             * enum (now labelled "Struct"/"Enum"), also type aliases. Accept the
+             * whole type-like set so a derive on a struct is not dropped. */
+            if (!cbm_label_is_type_like(d->label))
+                continue;
+            if (!d->decorators)
+                continue;
+
+            /* Scan decorator strings for `#[derive(...)]`. */
+            for (int di = 0; d->decorators[di]; di++) {
+                const char *dec = d->decorators[di];
+                const char *p = strstr(dec, "derive");
+                if (!p)
+                    continue;
+                const char *lparen = strchr(p, '(');
+                if (!lparen)
+                    continue;
+                const char *rparen = strchr(lparen, ')');
+                if (!rparen)
+                    continue;
+                /* Now walk between the parens, splitting on comma. */
+                const char *q = lparen + 1;
+                while (q < rparen) {
+                    while (q < rparen && (*q == ' ' || *q == ','))
+                        q++;
+                    /* Find the end of the identifier (may be qualified
+                     * like `serde::Serialize`). We grab the trailing
+                     * segment as the derive name. */
+                    const char *tok_start = q;
+                    while (q < rparen && *q != ',' && *q != ' ')
+                        q++;
+                    if (q == tok_start)
+                        break;
+                    /* Trailing-segment after the last `::`. */
+                    const char *short_start = tok_start;
+                    for (const char *r = tok_start; r < q - 1; r++) {
+                        if (r[0] == ':' && r[1] == ':')
+                            short_start = r + 2;
+                    }
+                    size_t name_len = (size_t)(q - short_start);
+                    if (name_len == 0 || name_len > 64)
+                        continue;
+                    /* Look up in curated table. */
+                    for (int di2 = 0; di2 < derive_count; di2++) {
+                        const struct DeriveImpl *di_entry = &derives[di2];
+                        size_t entry_len = strlen(di_entry->derive_name);
+                        if (entry_len != name_len)
+                            continue;
+                        if (strncmp(di_entry->derive_name, short_start, name_len) != 0)
+                            continue;
+
+                        /* Found a matching curated derive. Register the
+                         * trait QN as an embedded_type on the receiver
+                         * AND synthesize the method entries. */
+                        CBMRegisteredType *rt =
+                            cbm_rust_local_first_type(reg, type_idx, d->qualified_name);
+                        if (!rt)
+                            break;
+
+                        /* Append trait QN to embedded_types. */
+                        int existing = 0;
+                        if (rt->embedded_types) {
+                            while (rt->embedded_types[existing])
+                                existing++;
+                        }
+                        const char **new_arr = (const char **)cbm_arena_alloc(
+                            arena, (existing + 2) * sizeof(const char *));
+                        for (int k = 0; k < existing; k++) {
+                            new_arr[k] = rt->embedded_types[k];
+                        }
+                        new_arr[existing] = di_entry->trait_qn;
+                        new_arr[existing + 1] = NULL;
+                        rt->embedded_types = new_arr;
+
+                        /* Synthesize methods. Bound `mi < 4` BEFORE dereferencing
+                         * methods[mi] so we never read methods[4] (OOB). */
+                        for (int mi = 0; mi < 4 && di_entry->methods[mi].short_name; mi++) {
+                            const struct DeriveMethod *dm = &di_entry->methods[mi];
+                            CBMRegisteredFunc rf;
+                            memset(&rf, 0, sizeof(rf));
+                            rf.short_name = dm->short_name;
+                            rf.qualified_name = cbm_arena_sprintf(arena, "%s.%s", d->qualified_name,
+                                                                  dm->short_name);
+                            /* Static methods (default/parse) have no
+                             * receiver; method calls treat them as
+                             * static path lookups via UFCS. */
+                            rf.receiver_type = d->qualified_name;
+                            rf.min_params = -1;
+                            rf.flags |= CBM_FUNC_FLAG_RUST_TRAIT_IMPL;
+                            rf.impl_trait_qn = di_entry->trait_qn;
+                            const CBMType *ret_t = cbm_type_unknown();
+                            if (dm->return_type) {
+                                if (strcmp(dm->return_type, "bool") == 0) {
+                                    ret_t = cbm_type_builtin(arena, "bool");
+                                } else if (strcmp(dm->return_type, "()") == 0) {
+                                    ret_t = cbm_type_builtin(arena, "()");
+                                }
+                            } else if (dm->is_static) {
+                                /* `default()`, `parse()` return Self. */
+                                ret_t = cbm_type_named(arena, d->qualified_name);
+                            }
+                            const CBMType **ra = (const CBMType **)cbm_arena_alloc(
+                                arena, 2 * sizeof(const CBMType *));
+                            ra[0] = ret_t;
+                            ra[1] = NULL;
+                            rf.signature = cbm_type_func(arena, NULL, NULL, ra);
+                            cbm_registry_add_func(reg, rf);
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+}
+
 static void rust_build_local_registry(CBMArena *arena, CBMTypeRegistry *reg, CBMFileResult *result,
-                                       const char *module_qn, TSNode root, const char *source) {
+                                       const char *module_qn, TSNode root, const char *source,
+                                       bool use_c_derive) {
     cbm_registry_init(reg, arena);
     cbm_rust_stdlib_register(reg, arena);
     CBMIdxMemo type_idx = {0};
@@ -1295,201 +1507,10 @@ static void rust_build_local_registry(CBMArena *arena, CBMTypeRegistry *reg, CBM
         rust_first_rows_destroy(&free_rows);
     }
 
-    /* Phase A2: derive-macro synthesis.
-     *
-     * Real Rust code is saturated with `#[derive(Clone, Debug, …)]`.
-     * Without expanding proc-macros we can still synthesize the trait
-     * impl footprint that each well-known derive generates, so calls
-     * like `x.clone()` / `format!("{:?}", x)` / `MyT::default()` on the
-     * derived type actually resolve.
-     *
-     * We only synthesize the curated, high-frequency derives — anything
-     * unknown is left alone (per the FOLLOWUP doc's "no false edge"
-     * policy). Each synthesized impl:
-     *   - registers a method (or static fn for `default`/`parse`) on
-     *     the receiver type with the right short name and return type;
-     *   - appends the trait's QN to the receiver's `embedded_types` so
-     *     trait dispatch via `resolve_trait_method` walks it.
-     */
-    {
-        /* Curated derive → (trait QN, [methods with sig sketch]) table. */
-        struct DeriveMethod {
-            const char *short_name;
-            const char *return_type; /* QN or NULL for unknown */
-            bool is_static;          /* no `self` (e.g. `default`, `parse`) */
-        };
-        struct DeriveImpl {
-            const char *derive_name;
-            const char *trait_qn;
-            struct DeriveMethod methods[4]; /* NULL-terminated by empty short_name */
-        };
-        static const struct DeriveImpl derives[] = {
-            {"Clone", "core.clone.Clone", {{"clone", NULL, false}, {NULL, NULL, false}}},
-            {"Copy", "core.marker.Copy", {{NULL, NULL, false}}}, /* marker — no methods */
-            {"Debug", "core.fmt.Debug", {{"fmt", NULL, false}, {NULL, NULL, false}}},
-            {"Display", "core.fmt.Display", {{"fmt", NULL, false}, {NULL, NULL, false}}},
-            {"Default", "core.default.Default", {{"default", NULL, true}, {NULL, NULL, false}}},
-            {"PartialEq",
-             "core.cmp.PartialEq",
-             {{"eq", "bool", false}, {"ne", "bool", false}, {NULL, NULL, false}}},
-            {"Eq", "core.cmp.Eq", {{NULL, NULL, false}}}, /* marker only */
-            {"PartialOrd",
-             "core.cmp.PartialOrd",
-             {{"partial_cmp", NULL, false},
-              {"lt", "bool", false},
-              {"le", "bool", false},
-              {NULL, NULL, false}}},
-            {"Ord", "core.cmp.Ord", {{"cmp", NULL, false}, {NULL, NULL, false}}},
-            {"Hash", "core.hash.Hash", {{"hash", "()", false}, {NULL, NULL, false}}},
-            {"Send", "core.marker.Send", {{NULL, NULL, false}}},
-            {"Sync", "core.marker.Sync", {{NULL, NULL, false}}},
-            /* serde — extremely common. */
-            {"Serialize", "serde.Serialize", {{"serialize", NULL, false}, {NULL, NULL, false}}},
-            {"Deserialize",
-             "serde.Deserialize",
-             {{"deserialize", NULL, true}, {NULL, NULL, false}}},
-            /* clap derive — synthesizes the Parser interface. */
-            {"Parser",
-             "clap.Parser",
-             {{"parse", NULL, true},
-              {"try_parse", NULL, true},
-              {"parse_from", NULL, true},
-              {"try_parse_from", NULL, true}}},
-            {"Args", "clap.Args", {{NULL, NULL, false}}},
-            {"Subcommand", "clap.Subcommand", {{NULL, NULL, false}}},
-            {"ValueEnum", "clap.ValueEnum", {{NULL, NULL, false}}},
-            /* thiserror — adds the Error impl. */
-            {"Error", "core.error.Error", {{NULL, NULL, false}}},
-        };
-        const int derive_count = (int)(sizeof(derives) / sizeof(derives[0]));
-
-        for (int i = 0; i < result->defs.count; i++) {
-            CBMDefinition *d = &result->defs.items[i];
-            if (!d->qualified_name || !d->name)
-                continue;
-            /* `#[derive(...)]` rides on type-like defs — most often a struct or
-             * enum (now labelled "Struct"/"Enum"), also type aliases. Accept the
-             * whole type-like set so a derive on a struct is not dropped. */
-            if (!cbm_label_is_type_like(d->label))
-                continue;
-            if (!d->decorators)
-                continue;
-
-            /* Scan decorator strings for `#[derive(...)]`. */
-            for (int di = 0; d->decorators[di]; di++) {
-                const char *dec = d->decorators[di];
-                const char *p = strstr(dec, "derive");
-                if (!p)
-                    continue;
-                const char *lparen = strchr(p, '(');
-                if (!lparen)
-                    continue;
-                const char *rparen = strchr(lparen, ')');
-                if (!rparen)
-                    continue;
-                /* Now walk between the parens, splitting on comma. */
-                const char *q = lparen + 1;
-                while (q < rparen) {
-                    while (q < rparen && (*q == ' ' || *q == ','))
-                        q++;
-                    /* Find the end of the identifier (may be qualified
-                     * like `serde::Serialize`). We grab the trailing
-                     * segment as the derive name. */
-                    const char *tok_start = q;
-                    while (q < rparen && *q != ',' && *q != ' ')
-                        q++;
-                    if (q == tok_start)
-                        break;
-                    /* Trailing-segment after the last `::`. */
-                    const char *short_start = tok_start;
-                    for (const char *r = tok_start; r < q - 1; r++) {
-                        if (r[0] == ':' && r[1] == ':')
-                            short_start = r + 2;
-                    }
-                    size_t name_len = (size_t)(q - short_start);
-                    if (name_len == 0 || name_len > 64)
-                        continue;
-                    /* Look up in curated table. */
-                    for (int di2 = 0; di2 < derive_count; di2++) {
-                        const struct DeriveImpl *di_entry = &derives[di2];
-                        size_t entry_len = strlen(di_entry->derive_name);
-                        if (entry_len != name_len)
-                            continue;
-                        if (strncmp(di_entry->derive_name, short_start, name_len) != 0)
-                            continue;
-
-                        /* Found a matching curated derive. Register the
-                         * trait QN as an embedded_type on the receiver
-                         * AND synthesize the method entries. */
-                        CBMRegisteredType *rt = NULL;
-                        CBM_LSP_WORK(1);
-                        int first = cbm_idxmemo_get(&type_idx, d->qualified_name);
-                        for (int ti = first >= 0 ? first : reg->type_count; ti < reg->type_count;
-                             ti++) {
-                            if (reg->types[ti].qualified_name &&
-                                strcmp(reg->types[ti].qualified_name, d->qualified_name) == 0) {
-                                rt = &reg->types[ti];
-                                break;
-                            }
-                        }
-                        if (!rt)
-                            break;
-
-                        /* Append trait QN to embedded_types. */
-                        int existing = 0;
-                        if (rt->embedded_types) {
-                            while (rt->embedded_types[existing])
-                                existing++;
-                        }
-                        const char **new_arr = (const char **)cbm_arena_alloc(
-                            arena, (existing + 2) * sizeof(const char *));
-                        for (int k = 0; k < existing; k++) {
-                            new_arr[k] = rt->embedded_types[k];
-                        }
-                        new_arr[existing] = di_entry->trait_qn;
-                        new_arr[existing + 1] = NULL;
-                        rt->embedded_types = new_arr;
-
-                        /* Synthesize methods. Bound `mi < 4` BEFORE dereferencing
-                         * methods[mi] so we never read methods[4] (OOB). */
-                        for (int mi = 0; mi < 4 && di_entry->methods[mi].short_name; mi++) {
-                            const struct DeriveMethod *dm = &di_entry->methods[mi];
-                            CBMRegisteredFunc rf;
-                            memset(&rf, 0, sizeof(rf));
-                            rf.short_name = dm->short_name;
-                            rf.qualified_name = cbm_arena_sprintf(arena, "%s.%s", d->qualified_name,
-                                                                  dm->short_name);
-                            /* Static methods (default/parse) have no
-                             * receiver; method calls treat them as
-                             * static path lookups via UFCS. */
-                            rf.receiver_type = d->qualified_name;
-                            rf.min_params = -1;
-                            rf.flags |= CBM_FUNC_FLAG_RUST_TRAIT_IMPL;
-                            rf.impl_trait_qn = di_entry->trait_qn;
-                            const CBMType *ret_t = cbm_type_unknown();
-                            if (dm->return_type) {
-                                if (strcmp(dm->return_type, "bool") == 0) {
-                                    ret_t = cbm_type_builtin(arena, "bool");
-                                } else if (strcmp(dm->return_type, "()") == 0) {
-                                    ret_t = cbm_type_builtin(arena, "()");
-                                }
-                            } else if (dm->is_static) {
-                                /* `default()`, `parse()` return Self. */
-                                ret_t = cbm_type_named(arena, d->qualified_name);
-                            }
-                            const CBMType **ra = (const CBMType **)cbm_arena_alloc(
-                                arena, 2 * sizeof(const CBMType *));
-                            ra[0] = ret_t;
-                            ra[1] = NULL;
-                            rf.signature = cbm_type_func(arena, NULL, NULL, ra);
-                            cbm_registry_add_func(reg, rf);
-                        }
-                        break;
-                    }
-                }
-            }
-        }
-    }
+    if (use_c_derive)
+        rust_register_derive_methods_c(&file);
+    else
+        cbm_rust_register_derive_methods(&file);
 
     /* Phase B2: walk impl bodies to harvest each method's return type
      * from the AST. The unified `extract_defs` extractor does not fill
@@ -1611,7 +1632,13 @@ static void rust_build_local_registry(CBMArena *arena, CBMTypeRegistry *reg, CBM
 void cbm_rust_build_local_registry(CBMArena *arena, CBMTypeRegistry *registry,
                                   CBMFileResult *result, const char *module, TSNode root,
                                   const char *source) {
-    rust_build_local_registry(arena, registry, result, module, root, source);
+    rust_build_local_registry(arena, registry, result, module, root, source, false);
+}
+
+void cbm_rust_build_local_registry_derive_c(CBMArena *arena, CBMTypeRegistry *registry,
+                                           CBMFileResult *result, const char *module, TSNode root,
+                                           const char *source) {
+    rust_build_local_registry(arena, registry, result, module, root, source, true);
 }
 
 void cbm_run_rust_lsp_with_manifest(CBMArena *arena, CBMFileResult *result, const char *source,

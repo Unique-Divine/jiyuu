@@ -21,13 +21,13 @@ type Name = *const c_char;
 type Names = *const Name;
 
 const ABSTRACT: c_uint = 1 << 9;
-const TRAIT_IMPL: c_uint = 1 << 8;
+pub(super) const TRAIT_IMPL: c_uint = 1 << 8;
 
 #[repr(C)]
-struct Definition {
-    qualified_name: Name,
-    name: Name,
-    label: Name,
+pub(super) struct Definition {
+    pub(super) qualified_name: Name,
+    pub(super) name: Name,
+    pub(super) label: Name,
     receiver: Name,
     impl_trait: Name,
     return_type: Name,
@@ -37,39 +37,43 @@ struct Definition {
     signature_text: Names,
     signature_count: c_int,
     is_abstract: bool,
+    pub(super) decorators: Names,
 }
 
 #[repr(C)]
-struct FileDefs {
-    arena: *mut Arena,
-    registry: *mut TypeRegistry,
-    result: *const c_void,
-    count: c_int,
+pub(super) struct FileDefs {
+    pub(super) arena: *mut Arena,
+    pub(super) registry: *mut TypeRegistry,
+    pub(super) result: *const c_void,
+    pub(super) count: c_int,
     module: Name,
-    type_index: *mut c_void,
+    pub(super) type_index: *mut c_void,
     trait_index: *mut TraitIndex,
 }
 
 #[repr(C)]
-struct Routine {
-    qualified: Name,
-    name: Name,
-    receiver: Name,
-    signature: Type,
-    trait_name: Name,
-    flags: c_uint,
+pub(super) struct Routine {
+    pub(super) qualified: Name,
+    pub(super) name: Name,
+    pub(super) receiver: Name,
+    pub(super) signature: Type,
+    pub(super) trait_name: Name,
+    pub(super) flags: c_uint,
 }
 
 unsafe extern "C" {
     fn cbm_rust_local_type_count(registry: *const TypeRegistry) -> c_int;
-    fn cbm_rust_local_def(result: *const c_void, index: c_int) -> Definition;
+    pub(super) fn cbm_rust_local_def(
+        result: *const c_void,
+        index: c_int,
+    ) -> Definition;
     fn cbm_rust_local_add_type(
         registry: *mut TypeRegistry,
         qualified: Name,
         short: Name,
         interface: bool,
     );
-    fn cbm_rust_local_add_routine(
+    pub(super) fn cbm_rust_local_add_routine(
         registry: *mut TypeRegistry,
         routine: &Routine,
     );

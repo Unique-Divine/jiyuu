@@ -42,7 +42,9 @@ unsafe extern "C" {
         key: Name,
         value: c_int,
     );
-    fn cbm_rust_registry_embedded(row: *mut RegisteredType) -> *mut *mut Name;
+    pub(super) fn cbm_rust_registry_embedded(
+        row: *mut RegisteredType,
+    ) -> *mut *mut Name;
 }
 
 impl TraitIndex {
