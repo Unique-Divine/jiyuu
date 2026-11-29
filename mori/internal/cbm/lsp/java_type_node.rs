@@ -27,11 +27,11 @@ unsafe extern "C" {
         name: *const c_char,
     ) -> bool;
     pub(crate) fn cbm_java_named_type_name(ty: Type) -> *const c_char;
-    fn java_resolve_type_name(
+    pub(crate) fn java_resolve_type_name(
         ctx: *mut JavaContext,
         name: *const c_char,
     ) -> *const c_char;
-    fn cbm_arena_strndup(
+    pub(crate) fn cbm_arena_strndup(
         arena: Arena,
         text: *const c_char,
         len: usize,

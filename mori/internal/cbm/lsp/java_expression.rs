@@ -10,7 +10,7 @@ use crate::native_tree::{BorrowedNode, RawNode};
 
 // Keep these values aligned with JavaExpressionAction in java_lsp.c.
 #[repr(i32)]
-enum Action {
+pub(crate) enum Action {
     Evaluate,
     ParseType,
     Identifier,
@@ -25,7 +25,7 @@ enum Action {
 }
 
 unsafe extern "C" {
-    fn cbm_java_eval_expression_action(
+    pub(crate) fn cbm_java_eval_expression_action(
         ctx: *mut JavaContext,
         node: &RawNode,
         action: c_int,

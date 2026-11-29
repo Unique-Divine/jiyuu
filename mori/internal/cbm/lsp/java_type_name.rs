@@ -3,6 +3,7 @@
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr::null;
 
+use crate::java_type_node::JavaContext;
 use crate::native_type_registry::{
     Arena, TypeRegistry, cbm_registry_lookup_type,
 };
@@ -10,11 +11,6 @@ use crate::native_type_registry::{
 const NAME_CAPACITY: usize = 1024;
 const IMPORT_TYPE: c_int = 0;
 const IMPORT_ON_DEMAND: c_int = 2;
-
-#[repr(C)]
-struct JavaContext {
-    _opaque: [u8; 0],
-}
 
 #[repr(C)]
 struct TypeNameView {
@@ -39,7 +35,7 @@ type ShortTypeVisitor = unsafe extern "C" fn(
 ) -> bool;
 
 unsafe extern "C" {
-    fn cbm_java_type_import_row(
+    pub(crate) fn cbm_java_type_import_row(
         ctx: *mut JavaContext,
         name: *const c_char,
         prev: c_int,

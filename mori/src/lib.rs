@@ -390,6 +390,10 @@ mod rust_rustdoc;
 mod native_type_registry;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_access.rs"]
+mod java_access;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/java_expression.rs"]
 mod java_expression;
 

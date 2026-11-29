@@ -73,8 +73,6 @@ static const CBMType *eval_ternary(JavaLSPContext *ctx, TSNode node);
 static const CBMType *eval_binary(JavaLSPContext *ctx, TSNode node);
 static const CBMType *eval_unary(JavaLSPContext *ctx, TSNode node);
 static const CBMType *resolve_identifier_type(JavaLSPContext *ctx, const char *name);
-static const CBMType *resolve_member_type(JavaLSPContext *ctx, const CBMType *recv_type,
-                                          const char *member_name);
 static void resolve_method_call(JavaLSPContext *ctx, TSNode call);
 static void register_local_func_or_type_from_file(JavaLSPContext *ctx, CBMTypeRegistry *reg,
                                                   CBMFileResult *result);
@@ -483,11 +481,86 @@ const CBMType *java_eval_expr_type(JavaLSPContext *ctx, TSNode node) {
     return result ? result : cbm_type_unknown();
 }
 
-/* Resolve identifier to a type.
- * Order: local scope → fields of enclosing class (walking outer classes) →
- * import (single static) → type alias (single class import) → on-demand
- * static → fall back to UNKNOWN. */
+typedef struct {
+    CBMArena *arena;
+    const CBMScope *scope;
+    const char *class_qn;
+    const char **enclosing_classes;
+    int enclosing_depth;
+    const char **import_names;
+    const char **import_targets;
+    const int *import_kinds;
+} JavaIdentifierView;
+
+typedef struct {
+    const char *owner;
+    bool is_array;
+} JavaFieldReceiver;
+
+extern const CBMType *cbm_java_resolve_identifier(JavaLSPContext *ctx, const char *name,
+                                                 const JavaIdentifierView *view);
+extern const CBMType *cbm_java_eval_field_access(JavaLSPContext *ctx, CBMArena *arena,
+                                                const CBMScope *scope, const TSNode *node);
+JavaFieldReceiver cbm_java_field_receiver(const CBMType *type);
+
+JavaFieldReceiver cbm_java_field_receiver(const CBMType *type) {
+    JavaFieldReceiver receiver = {0};
+    if (type) {
+        receiver.is_array = type->kind == CBM_TYPE_SLICE;
+        if (type->kind == CBM_TYPE_NAMED)
+            receiver.owner = type->data.named.qualified_name;
+        else if (type->kind == CBM_TYPE_TEMPLATE)
+            receiver.owner = type->data.template_type.template_name;
+    }
+    return receiver;
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+static _Thread_local JavaLSPContext *java_access_reference_ctx;
+static const CBMType *resolve_identifier_type_reference(JavaLSPContext *ctx, const char *name);
+static const CBMType *eval_field_access_reference(JavaLSPContext *ctx, TSNode node);
+static const CBMType *resolve_member_type_reference(JavaLSPContext *ctx, const CBMType *recv,
+                                                    const char *member_name);
+
+const CBMType *java_eval_access_c(JavaLSPContext *ctx, TSNode node) {
+    JavaLSPContext *previous = java_access_reference_ctx;
+    java_access_reference_ctx = ctx;
+    const CBMType *result = java_eval_expr_type(ctx, node);
+    java_access_reference_ctx = previous;
+    return result;
+}
+#endif
+
 static const CBMType *resolve_identifier_type(JavaLSPContext *ctx, const char *name) {
+    if (!name)
+        return cbm_type_unknown();
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (ctx == java_access_reference_ctx)
+        return resolve_identifier_type_reference(ctx, name);
+#endif
+    const JavaIdentifierView view = {
+        .arena = ctx->arena,
+        .scope = ctx->current_scope,
+        .class_qn = ctx->enclosing_class_qn,
+        .enclosing_classes = ctx->enclosing_class_stack,
+        .enclosing_depth = ctx->enclosing_class_depth,
+        .import_names = ctx->import_local_names,
+        .import_targets = ctx->import_target_qns,
+        .import_kinds = ctx->import_kinds,
+    };
+    return cbm_java_resolve_identifier(ctx, name, &view);
+}
+
+static const CBMType *eval_field_access(JavaLSPContext *ctx, TSNode node) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (ctx == java_access_reference_ctx)
+        return eval_field_access_reference(ctx, node);
+#endif
+    return cbm_java_eval_field_access(ctx, ctx->arena, ctx->current_scope, &node);
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+static const CBMType *resolve_identifier_type_reference(JavaLSPContext *ctx, const char *name) {
     if (!name)
         return cbm_type_unknown();
 
@@ -540,7 +613,7 @@ static const CBMType *resolve_identifier_type(JavaLSPContext *ctx, const char *n
 }
 
 /* Evaluate `obj.field` — dispatch on receiver type. */
-static const CBMType *eval_field_access(JavaLSPContext *ctx, TSNode node) {
+static const CBMType *eval_field_access_reference(JavaLSPContext *ctx, TSNode node) {
     TSNode obj = ts_node_child_by_field_name(node, "object", 6);
     TSNode field = ts_node_child_by_field_name(node, "field", 5);
     if (ts_node_is_null(field))
@@ -577,7 +650,7 @@ static const CBMType *eval_field_access(JavaLSPContext *ctx, TSNode node) {
             return scope_t;
     }
 
-    const CBMType *res = resolve_member_type(ctx, recv, fname);
+    const CBMType *res = resolve_member_type_reference(ctx, recv, fname);
     if (res && !cbm_type_is_unknown(res))
         return res;
 
@@ -590,6 +663,7 @@ static const CBMType *eval_field_access(JavaLSPContext *ctx, TSNode node) {
     }
     return cbm_type_unknown();
 }
+#endif
 
 typedef struct {
     const char **field_names;
@@ -623,8 +697,9 @@ const CBMType *java_lookup_field_type(JavaLSPContext *ctx, const char *class_qn,
 }
 
 /* Resolve `recv.member` for non-method member access. */
-static const CBMType *resolve_member_type(JavaLSPContext *ctx, const CBMType *recv,
-                                          const char *member_name) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+static const CBMType *resolve_member_type_reference(JavaLSPContext *ctx, const CBMType *recv,
+                                                    const char *member_name) {
     if (!recv || !member_name)
         return cbm_type_unknown();
     const CBMType *base = recv;
@@ -639,6 +714,7 @@ static const CBMType *resolve_member_type(JavaLSPContext *ctx, const CBMType *re
         return cbm_type_unknown();
     return java_lookup_field_type(ctx, recv_qn, member_name);
 }
+#endif
 
 /* ── Method lookup ────────────────────────────────────────────────── */
 
