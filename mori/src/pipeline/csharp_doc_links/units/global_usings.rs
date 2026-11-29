@@ -135,7 +135,7 @@ impl Inputs {
         true
     }
 
-    fn from_source(&self) -> bool {
+    fn collect_source(&self) -> bool {
         for id in 0..self.file_count as usize {
             let file = unsafe { &*self.files.add(id) };
             if file.unit < 0 {
@@ -159,7 +159,7 @@ impl Inputs {
         true
     }
 
-    fn from_project(
+    fn collect_project(
         &self,
         context: *mut c_void,
         project: *const c_char,
@@ -234,7 +234,7 @@ unsafe extern "C" fn mori_cs_doclink_collect_using_directives(
 ) -> bool {
     // SAFETY: The C builder owns the file, unit, and project rows in this call.
     let (input, totals) = unsafe { (&*input, &mut *totals) };
-    if !input.from_source() {
+    if !input.collect_source() {
         return false;
     }
     let context = unsafe { cbm_msb_eval_context_new(input.model) };
@@ -242,7 +242,7 @@ unsafe extern "C" fn mori_cs_doclink_collect_using_directives(
         return false;
     }
     let collected = (0..input.project_count as usize).all(|id| {
-        input.from_project(context, unsafe { *input.projects.add(id) }, totals)
+        input.collect_project(context, unsafe { *input.projects.add(id) }, totals)
     });
     unsafe { cbm_msb_eval_context_free(context) };
     if collected {
