@@ -235,8 +235,10 @@ static const char *py_lookup_dict_dispatch(PyLSPContext *ctx, const char *var, c
 static void py_process_function(PyLSPContext *ctx, TSNode func_node, const char *container_qn);
 static void py_process_class(PyLSPContext *ctx, TSNode class_node);
 static void py_process_class_in(PyLSPContext *ctx, TSNode class_node, const char *container_qn);
+#ifdef CBM_ENABLE_TEST_SEAMS
 typedef enum { PY_LOCAL_DEFS_BIND, PY_LOCAL_DEFS_PROCESS } PyLocalDefsMode;
 static void py_visit_local_defs(PyLSPContext *ctx, TSNode block, PyLocalDefsMode mode, int depth);
+#endif
 
 /* A name looked up in a module namespace: the module's own function or
  * class, or the definition the module re-exports under that name. At most
@@ -2741,6 +2743,13 @@ const CBMType *cbm_py_annotation_test_resolve(PyLSPContext *ctx, const char *ann
 }
 #endif
 
+#ifdef CBM_ENABLE_TEST_SEAMS
+static _Thread_local bool py_test_use_c_definitions;
+
+void cbm_py_lsp_test_use_c_definitions(bool enabled) {
+    py_test_use_c_definitions = enabled;
+}
+
 static void py_bind_parameters(PyLSPContext *ctx, TSNode params) {
     if (ts_node_is_null(params))
         return;
@@ -2908,7 +2917,7 @@ static void py_visit_local_defs(PyLSPContext *ctx, TSNode block, PyLocalDefsMode
     }
 }
 
-static void py_process_function(PyLSPContext *ctx, TSNode func_node, const char *container_qn) {
+static void py_process_function_c(PyLSPContext *ctx, TSNode func_node, const char *container_qn) {
     if (!ctx || ctx->eval_failure)
         return;
     TSNode name_node = ts_node_child_by_field_name(func_node, "name", 4);
@@ -2962,7 +2971,7 @@ static bool py_is_init_method(PyLSPContext *ctx, TSNode func_node) {
 /* Decorator expressions of a decorated definition, in source order. They
  * evaluate in the scope enclosing the definition, before it is bound. A bare
  * `@name` is no call and emits nothing; `@name(args)` is one. */
-static void py_resolve_decorators(PyLSPContext *ctx, TSNode decorated) {
+static void py_resolve_decorators_c(PyLSPContext *ctx, TSNode decorated) {
     if (!ctx || ctx->eval_failure)
         return;
     PyKids kids = py_kids(ctx->arena, decorated);
@@ -3024,7 +3033,7 @@ static void py_bind_class_body_def(PyLSPContext *ctx, TSNode stmt) {
  * resolved later by py_process_class against the module scope, and a nested
  * class body chains to the nearest enclosing non-class scope. Each body
  * statement is walked exactly once. */
-static void py_exec_class_definition(PyLSPContext *ctx, TSNode class_node) {
+static void py_exec_class_definition_c(PyLSPContext *ctx, TSNode class_node) {
     if (!ctx || ctx->eval_failure || ts_node_is_null(class_node))
         return;
     TSNode supers = ts_node_child_by_field_name(class_node, "superclasses", 12);
@@ -3076,7 +3085,7 @@ static void py_exec_class_definition(PyLSPContext *ctx, TSNode class_node) {
 /* Walk a class's methods with the class qualified under `container_qn`: the
  * module for a module-level class, the enclosing def for a class declared in
  * a function body (#1548: extraction gives it the def's QN as prefix). */
-static void py_process_class_in(PyLSPContext *ctx, TSNode class_node, const char *container_qn) {
+static void py_process_class_in_c(PyLSPContext *ctx, TSNode class_node, const char *container_qn) {
     if (!ctx || ctx->eval_failure)
         return;
     TSNode name_node = ts_node_child_by_field_name(class_node, "name", 4);
@@ -3166,6 +3175,189 @@ static void py_process_class_in(PyLSPContext *ctx, TSNode class_node, const char
     }
 
     ctx->enclosing_class_qn = prev_class;
+}
+
+#endif
+
+typedef struct {
+    const char *current_function;
+    const char *current_class;
+    CBMScope *class_outer;
+    const char *class_body;
+    const char *module;
+    const char *file_module;
+} PyDefinitionState;
+
+typedef struct {
+    CBMScope *scope;
+    const char *function;
+} PyDefinitionFunctionFrame;
+
+typedef struct {
+    CBMScope *scope;
+    CBMScope *outer;
+    const char *class_body;
+    bool comprehension;
+    bool active;
+} PyDefinitionClassFrame;
+
+typedef struct {
+    PyDefinitionState (*state)(PyLSPContext *);
+    bool (*failed)(PyLSPContext *);
+    int (*max_depth)(void);
+    void (*walk)(PyLSPContext *, const TSNode *);
+    void (*bind)(PyLSPContext *, const char *, const CBMType *, const char *);
+    bool (*local)(PyLSPContext *, const char *);
+    const char *(*class_name)(PyLSPContext *, const char *);
+    const char *(*callable)(PyLSPContext *, const char *);
+    void (*disable_proof)(PyLSPContext *);
+    void (*field)(PyLSPContext *, const char *, const char *, const CBMType *);
+    PyDefinitionFunctionFrame (*enter_function)(PyLSPContext *, const char *);
+    void (*leave_function)(PyLSPContext *, const PyDefinitionFunctionFrame *);
+    const char *(*set_class)(PyLSPContext *, const char *);
+    PyDefinitionClassFrame (*enter_body)(PyLSPContext *, const char *);
+    void (*leave_body)(PyLSPContext *, const PyDefinitionClassFrame *);
+} PyDefinitionNative;
+
+typedef enum {
+    PY_DEFINITION_FUNCTION,
+    PY_DEFINITION_CLASS_METHODS,
+    PY_DEFINITION_CLASS_BODY,
+    PY_DEFINITION_DECORATORS,
+} PyDefinitionOperation;
+
+extern void mori_py_walk_definition(PyLSPContext *, CBMArena *, const PyExpressionNative *,
+                                     const PyDefinitionNative *, const TSNode *, const char *,
+                                     PyDefinitionOperation);
+
+static PyDefinitionState py_definition_state(PyLSPContext *ctx) {
+    return (PyDefinitionState){
+        .current_function = ctx->enclosing_func_qn,
+        .current_class = ctx->enclosing_class_qn,
+        .class_outer = ctx->class_body_outer_scope,
+        .class_body = ctx->class_body_qn,
+        .module = ctx->module_qn,
+        .file_module = ctx->file_module_qn,
+    };
+}
+
+static bool py_definition_has_local(PyLSPContext *ctx, const char *name) {
+    return cbm_scope_lookup_local(ctx->current_scope, name) != NULL;
+}
+
+static const char *py_definition_class_name(PyLSPContext *ctx, const char *qn) {
+    const CBMRegisteredType *type = cbm_registry_lookup_type(ctx->registry, qn);
+    return type ? type->qualified_name : NULL;
+}
+
+static PyDefinitionFunctionFrame py_definition_enter_function(PyLSPContext *ctx,
+                                                                const char *function) {
+    PyDefinitionFunctionFrame saved = {ctx->current_scope, ctx->enclosing_func_qn};
+    ctx->enclosing_func_qn = function;
+    ctx->current_scope = py_scope_push_checked(ctx);
+    return saved;
+}
+
+static void py_definition_leave_function(PyLSPContext *ctx, const PyDefinitionFunctionFrame *frame) {
+    CBM_MSAN_WRITTEN(frame, sizeof(*frame));
+    py_scope_restore(ctx, frame->scope);
+    ctx->enclosing_func_qn = frame->function;
+}
+
+static const char *py_definition_set_class(PyLSPContext *ctx, const char *class_name) {
+    const char *saved = ctx->enclosing_class_qn;
+    ctx->enclosing_class_qn = class_name;
+    return saved;
+}
+
+static PyDefinitionClassFrame py_definition_enter_body(PyLSPContext *ctx, const char *class_qn) {
+    PyDefinitionClassFrame saved = {
+        .scope = ctx->current_scope,
+        .outer = ctx->class_body_outer_scope,
+        .class_body = ctx->class_body_qn,
+        .comprehension = ctx->class_body_in_comprehension,
+    };
+    CBMScope *outer = saved.outer ? saved.outer : saved.scope;
+    CBMScope *frame = py_class_frame_push(ctx, outer);
+    if (frame) {
+        py_scope_restore(ctx, frame);
+        ctx->class_body_outer_scope = outer;
+        ctx->class_body_qn = class_qn;
+        ctx->class_body_in_comprehension = false;
+        saved.active = true;
+    }
+    return saved;
+}
+
+static void py_definition_leave_body(PyLSPContext *ctx, const PyDefinitionClassFrame *frame) {
+    CBM_MSAN_WRITTEN(frame, sizeof(*frame));
+    ctx->class_body_outer_scope = frame->outer;
+    ctx->class_body_qn = frame->class_body;
+    ctx->class_body_in_comprehension = frame->comprehension;
+    py_scope_restore(ctx, frame->scope);
+}
+
+static void py_walk_definition(PyLSPContext *ctx, TSNode node, const char *container,
+                                PyDefinitionOperation operation) {
+    static const PyDefinitionNative native = {
+        .state = py_definition_state,
+        .failed = py_walk_failed,
+        .max_depth = cbm_lsp_max_walk_depth,
+        .walk = py_statement_walk,
+        .bind = py_statement_bind,
+        .local = py_definition_has_local,
+        .class_name = py_definition_class_name,
+        .callable = py_import_exact_callable,
+        .disable_proof = py_disable_callable_value_proof,
+        .field = py_register_instance_field,
+        .enter_function = py_definition_enter_function,
+        .leave_function = py_definition_leave_function,
+        .set_class = py_definition_set_class,
+        .enter_body = py_definition_enter_body,
+        .leave_body = py_definition_leave_body,
+    };
+    mori_py_walk_definition(ctx, ctx ? ctx->arena : NULL, &py_expression_native, &native, &node,
+                            container, operation);
+}
+
+static void py_process_function(PyLSPContext *ctx, TSNode node, const char *container) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (py_test_use_c_definitions) {
+        py_process_function_c(ctx, node, container);
+        return;
+    }
+#endif
+    py_walk_definition(ctx, node, container, PY_DEFINITION_FUNCTION);
+}
+
+static void py_process_class_in(PyLSPContext *ctx, TSNode node, const char *container) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (py_test_use_c_definitions) {
+        py_process_class_in_c(ctx, node, container);
+        return;
+    }
+#endif
+    py_walk_definition(ctx, node, container, PY_DEFINITION_CLASS_METHODS);
+}
+
+static void py_exec_class_definition(PyLSPContext *ctx, TSNode node) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (py_test_use_c_definitions) {
+        py_exec_class_definition_c(ctx, node);
+        return;
+    }
+#endif
+    py_walk_definition(ctx, node, NULL, PY_DEFINITION_CLASS_BODY);
+}
+
+static void py_resolve_decorators(PyLSPContext *ctx, TSNode node) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (py_test_use_c_definitions) {
+        py_resolve_decorators_c(ctx, node);
+        return;
+    }
+#endif
+    py_walk_definition(ctx, node, NULL, PY_DEFINITION_DECORATORS);
 }
 
 static void py_process_class(PyLSPContext *ctx, TSNode class_node) {

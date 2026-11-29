@@ -469,6 +469,10 @@ mod python_builtins;
 mod python_calls;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/python_definitions.rs"]
+mod python_definitions;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/python_eval_cache.rs"]
 mod python_eval_cache;
 

@@ -178,7 +178,7 @@ impl<'a> Expression<'a> {
         self.make(Kind::TEMPLATE, name.as_ptr(), args)
     }
 
-    fn qualified(&self, module: Name, member: Name) -> Name {
+    pub(crate) fn qualified(&self, module: Name, member: Name) -> Name {
         // SAFETY: C copies the qualified spelling into the live arena.
         unsafe { (self.native.qualify)(self.context, module, member) }
     }
