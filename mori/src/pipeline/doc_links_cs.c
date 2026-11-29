@@ -174,7 +174,6 @@ enum {
     CS_MAX_OVERLOADS = 256, /* declarations of one name one lookup compares */
     CS_MAX_FOREIGN = 64,    /* other owners' types of one name one lookup compares */
     CS_MAX_NEST = 64,       /* the scanner's nesting limits (types, namespace segments) */
-    CS_KEY_BUF = 2048,      /* a node's qualified name */
     CS_NAME_BUF = 513,      /* one name (the scanner's CS_NAME_MAX and its terminator) */
     CS_PARAM_BUF = 256,     /* one normalized parameter type */
     CS_ARITY_NONE = -1,
@@ -1761,206 +1760,6 @@ static void entity_twins(cs_index_t *ix) {
 extern bool mori_cs_doclink_bind_nodes(const cbm_gbuf_t *graph, const char *module,
                                       cs_type_t *types, int type_count, cs_member_t *members,
                                       int member_count);
-
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static atomic_bool cs_test_use_c_node_binding;
-
-void cbm_doclink_cs_test_use_c_node_binding(bool on) {
-    atomic_store(&cs_test_use_c_node_binding, on);
-}
-
-static bool label_is_callable(const char *l) {
-    return l && (strcmp(l, "Method") == 0 || strcmp(l, "Function") == 0);
-}
-
-static bool label_is_value(const char *l) {
-    return l && (strcmp(l, "Field") == 0 || strcmp(l, "Variable") == 0 ||
-                 strcmp(l, "Property") == 0 || strcmp(l, "Constant") == 0);
-}
-
-/* <module>.<Outer>.<Inner> of type `t` into `buf`, its length into *len.
- * false when it does not fit: such a declaration has no node to be found. */
-static bool type_qn(const cs_file_t *f, int t, char *buf, size_t cap, size_t *len) {
-    size_t ml = strlen(f->module_qn);
-    size_t total = ml;
-    for (int x = t; x >= 0; x = f->types[x].outer) {
-        total += strlen(f->types[x].name) + SKIP_ONE;
-    }
-    if (total >= cap) {
-        return false;
-    }
-    size_t w = total;
-    buf[w] = '\0';
-    for (int x = t; x >= 0; x = f->types[x].outer) {
-        size_t nl = strlen(f->types[x].name);
-        w -= nl;
-        memcpy(buf + w, f->types[x].name, nl);
-        buf[--w] = '.';
-    }
-    memcpy(buf, f->module_qn, ml);
-    *len = total;
-    return true;
-}
-
-/* The node a member's own qualified name has, when it is one a reference to
- * a member of this kind can bind. */
-static const cbm_gbuf_node_t *member_node_at(const cbm_gbuf_t *g, const cs_member_t *m, char *qn,
-                                             size_t type_len, size_t cap) {
-    size_t nl = strlen(m->name);
-    if (m->kind == 'o' || m->kind == 'x' || type_len + nl + PAIR_LEN > cap) {
-        return NULL; /* operators and indexers have no node */
-    }
-    qn[type_len] = '.';
-    memcpy(qn + type_len + SKIP_ONE, m->name, nl + SKIP_ONE);
-    const cbm_gbuf_node_t *n = cbm_gbuf_find_by_qn(g, qn);
-    qn[type_len] = '\0';
-    if (!n) {
-        return NULL;
-    }
-    return (m->kind == 'c' ? label_is_callable(n->label) : label_is_value(n->label)) ? n : NULL;
-}
-
-/* Scratch tables of the node pass: emptied for every file. */
-typedef struct {
-    CBMHashTable *names; /* "<gid>\x1f<name>" -> index + 1 */
-    uint32_t sized;      /* what the table is sized for: the most keys it held, or
-                          * its initial capacity -- what emptying it walks */
-    CBMArena keys;
-    int *last; /* per gid: the last type that has it */
-    int cap_last;
-} cs_node_pass_t;
-
-enum { CS_SCRATCH_MIN = 64, CS_SCRATCH_SLACK = 4 };
-
-/* Empty the scratch table for a file that puts about `need` keys into it.
- * Emptying a table walks every bucket it has, and a table never shrinks: one
- * that a far larger file grew is made anew, so that one large file does not
- * make every later file pay for its size. false when memory ran out. */
-static bool node_pass_reset(cs_index_t *ix, cs_node_pass_t *np, int need) {
-    uint32_t want = need > CS_SCRATCH_MIN ? (uint32_t)need : CS_SCRATCH_MIN;
-    if (np->sized > want * CS_SCRATCH_SLACK) {
-        cbm_ht_free(np->names);
-        np->names = cbm_ht_create(want);
-        np->sized = want;
-        if (!np->names) {
-            ix->oom = true;
-            return false;
-        }
-    } else {
-        cs_scratch_work(np->sized);
-        cbm_ht_clear(np->names);
-    }
-    cbm_arena_rewind(&np->keys); /* the emptied table held the only pointers into it */
-    return true;
-}
-
-/* Note how many keys the scratch table holds now. */
-static void node_pass_held(cs_node_pass_t *np) {
-    uint32_t held = cbm_ht_count(np->names);
-    np->sized = held > np->sized ? held : np->sized;
-}
-
-/* The path group of every type of the file (types with one path -- `Foo` and
- * `Foo<T>`, and what is nested in them under one name -- share the node
- * <module>.<path>), and which declaration owns that node: the last one. */
-static bool assign_gids(cs_index_t *ix, cs_file_t *f, cs_node_pass_t *np) {
-    if (f->ntypes > np->cap_last) {
-        cbm_free(CBM_MEM_CLASS_OTHER, np->last);
-        np->last = (int *)cbm_alloc(CBM_MEM_CLASS_OTHER, (size_t)f->ntypes * sizeof(int));
-        np->cap_last = np->last ? f->ntypes : 0;
-        if (!np->last) {
-            ix->oom = true;
-            return false;
-        }
-    }
-    if (!node_pass_reset(ix, np, f->ntypes)) {
-        return false;
-    }
-    int gids = 0;
-    for (int t = 0; t < f->ntypes; t++) {
-        cs_type_t *ty = &f->types[t];
-        char key[CS_NAME_BUF + CBM_SZ_16];
-        snprintf(key, sizeof(key), "%d\x1f%s", ty->outer >= 0 ? f->types[ty->outer].gid : CS_NONE,
-                 ty->name);
-        intptr_t v = (intptr_t)cbm_ht_get(np->names, key);
-        if (v > 0) {
-            ty->gid = (int)(v - SKIP_ONE);
-        } else {
-            char *k = cbm_arena_strdup(&np->keys, key);
-            if (!k) {
-                ix->oom = true;
-                return false;
-            }
-            ty->gid = gids++;
-            cbm_ht_set(np->names, k, (void *)(intptr_t)(ty->gid + SKIP_ONE));
-        }
-        np->last[ty->gid] = t;
-    }
-    for (int t = 0; t < f->ntypes; t++) {
-        f->types[t].owns_node = np->last[f->types[t].gid] == t;
-    }
-    return true;
-}
-
-/* The graph node of every type and member of the file that has one a
- * reference may bind. A member's node <module>.<path>.<name> belongs to the
- * last declaration of that qualified name in the file: overloads of one type
- * share it, but when `Foo` and `Foo<T>` both declare the member, the earlier
- * type's member has none of its own (the same rule as for the types). No
- * node either where the slot holds a member of the other kind. */
-static bool bind_nodes_c(cs_index_t *ix, cs_file_t *f, const cbm_gbuf_t *g, cs_node_pass_t *np) {
-    if (!assign_gids(ix, f, np)) {
-        return false;
-    }
-    char qn[CS_KEY_BUF];
-    size_t len = 0;
-    for (int t = 0; t < f->ntypes; t++) {
-        cs_type_t *ty = &f->types[t];
-        if (ty->owns_node && ty->kind != 'd' && type_qn(f, t, qn, sizeof(qn), &len)) {
-            const cbm_gbuf_node_t *n = cbm_gbuf_find_by_qn(g, qn);
-            ty->node = (n && cbm_label_is_type_like(n->label)) ? n : NULL;
-        }
-    }
-    /* which member is the last of its (path, name) */
-    node_pass_held(np);
-    if (!node_pass_reset(ix, np, f->nmembers)) {
-        return false;
-    }
-    for (int m = 0; m < f->nmembers; m++) {
-        char key[(CS_NAME_BUF) + CBM_SZ_16];
-        snprintf(key, sizeof(key), "%d\x1f%s", f->types[f->members[m].type].gid,
-                 f->members[m].name);
-        const char *k = cbm_ht_get_key(np->names, key);
-        if (!k) {
-            k = cbm_arena_strdup(&np->keys, key);
-            if (!k) {
-                ix->oom = true;
-                return false;
-            }
-        }
-        cbm_ht_set(np->names, k, (void *)(intptr_t)(m + SKIP_ONE));
-    }
-    node_pass_held(np);
-    int cached = CS_NONE;
-    bool fits = false;
-    for (int m = 0; m < f->nmembers; m++) {
-        cs_member_t *mem = &f->members[m];
-        char key[(CS_NAME_BUF) + CBM_SZ_16];
-        snprintf(key, sizeof(key), "%d\x1f%s", f->types[mem->type].gid, mem->name);
-        intptr_t last = (intptr_t)cbm_ht_get(np->names, key);
-        if (last <= 0 ||
-            f->types[f->members[last - SKIP_ONE].type].entity != f->types[mem->type].entity) {
-            continue; /* a declaration of another type took the name's node */
-        }
-        if (mem->type != cached) {
-            cached = mem->type;
-            fits = type_qn(f, cached, qn, sizeof(qn), &len);
-        }
-        mem->node = fits ? member_node_at(g, mem, qn, len, sizeof(qn)) : NULL;
-    }
-    return true;
-}
-#endif
 
 static unsigned char decl_class(const cs_file_t *f, bool has_node) {
     return (unsigned char)((has_node ? 0 : CS_CLS_NO_NODE) | (f->is_ref ? CS_CLS_REF : 0) |
@@ -5503,24 +5302,12 @@ static int file_order_cmp(const void *a, const void *b) {
     return c ? c : (x->idx > y->idx) - (x->idx < y->idx);
 }
 
-/* The graph node of every declaration. false when memory ran out. Files are
- * bound in path order: a file's bindings do not depend on the others, but the
- * scratch table's cost does on the order (it is emptied per file), and the
- * order the file system listed the files in differs between systems. */
+/* Bind every file's declarations to graph nodes in path order. Return false
+ * when memory runs out. */
 static bool build_nodes(cs_index_t *ix, const cbm_gbuf_t *g) {
     cs_file_order_t *order = (cs_file_order_t *)cbm_alloc(
         CBM_MEM_CLASS_OTHER, (size_t)(ix->nfiles ? ix->nfiles : 1) * sizeof(*order));
     bool ok = order != NULL;
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    bool use_c = atomic_load(&cs_test_use_c_node_binding);
-    cs_node_pass_t np = {0};
-    if (use_c) {
-        np.names = cbm_ht_create(CBM_SZ_256);
-        np.sized = CBM_SZ_256;
-        cbm_arena_init(&np.keys);
-        ok = ok && np.names != NULL;
-    }
-#endif
     if (!order) {
         ix->oom = true;
     }
@@ -5532,12 +5319,6 @@ static bool build_nodes(cs_index_t *ix, const cbm_gbuf_t *g) {
     }
     for (int i = 0; ok && i < ix->nfiles; i++) {
         cs_file_t *f = &ix->files[order[i].idx];
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-        if (use_c) {
-            ok = bind_nodes_c(ix, f, g, &np);
-            continue;
-        }
-#endif
         /* Rust visits each declaration twice to group and bind its name. */
         cs_scratch_work(PAIR_LEN * ((uint64_t)f->ntypes + (uint64_t)f->nmembers));
         ok = mori_cs_doclink_bind_nodes(g, f->module_qn, f->types, f->ntypes, f->members,
@@ -5545,13 +5326,6 @@ static bool build_nodes(cs_index_t *ix, const cbm_gbuf_t *g) {
         ix->oom = ix->oom || !ok;
     }
     cbm_free(CBM_MEM_CLASS_OTHER, order);
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (use_c) {
-        cbm_ht_free(np.names);
-        cbm_arena_destroy(&np.keys);
-        cbm_free(CBM_MEM_CLASS_OTHER, np.last);
-    }
-#endif
     return ok;
 }
 
