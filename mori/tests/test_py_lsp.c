@@ -93,7 +93,7 @@ TEST(pylsp_builtin_defs_grow_array) {
     return check_builtin_defs(source, 32, false);
 }
 
-static bool registry_names_equal(const char **left, const char **right) {
+static bool registry_names_equal(const char **left, const char *const *right) {
     if (!left || !right)
         return left == right;
     while (*left && *right) {
@@ -103,21 +103,29 @@ static bool registry_names_equal(const char **left, const char **right) {
     return !*left && !*right;
 }
 
-static bool registry_named_types_equal(const CBMType **left, const CBMType **right) {
-    if (!left || !right)
-        return left == right;
-    while (*left && *right) {
-        if ((*left)->kind != CBM_TYPE_NAMED || (*right)->kind != CBM_TYPE_NAMED ||
-            strcmp((*left)->data.named.qualified_name, (*right)->data.named.qualified_name) != 0)
+static bool registry_named_types_match(const CBMType **types, const char *const *names) {
+    if (!types || !names)
+        return !types && !names;
+    while (*types && *names) {
+        if ((*types)->kind != CBM_TYPE_NAMED || !(*types)->data.named.qualified_name ||
+            strcmp((*types)->data.named.qualified_name, *names) != 0)
             return false;
-        left++;
-        right++;
+        types++;
+        names++;
     }
-    return !*left && !*right;
+    return !*types && !*names;
 }
 
-static int compare_registry_text(const char *bases, const char *methods, const char *fields,
-                                 const char *returns) {
+typedef struct {
+    const char *const *bases;
+    const char *const *methods;
+    const char *const *field_names;
+    const char *const *field_types;
+    const char *const *returns;
+} RegistryTextExpected;
+
+static int check_registry_text(const char *bases, const char *methods, const char *fields,
+                               const char *returns, RegistryTextExpected expected) {
     CBMLSPDef defs[] = {
         {.qualified_name = "pkg.model.Widget",
          .short_name = "Widget",
@@ -146,51 +154,66 @@ static int compare_registry_text(const char *bases, const char *methods, const c
     ASSERT_NOT_NULL(fn->signature);
     ASSERT_EQ(fn->signature->kind, CBM_TYPE_FUNC);
 
-    ASSERT(registry_names_equal(cls->embedded_types, cbm_py_lsp_test_split_pipe_c(&arena, bases)));
-    ASSERT(registry_names_equal(cls->method_names, cbm_py_lsp_test_split_pipe_c(&arena, methods)));
-    const char **field_names;
-    const CBMType **field_types;
-    cbm_py_lsp_test_split_field_defs_c(&arena, fields, &field_names, &field_types);
-    ASSERT(registry_names_equal(cls->field_names, field_names));
-    ASSERT(registry_named_types_equal(cls->field_types, field_types));
-
-    const char **c_returns = cbm_py_lsp_test_split_pipe_c(&arena, returns);
-    const CBMType **rust_returns = fn->signature->data.func.return_types;
-    ASSERT((c_returns == NULL) == (rust_returns == NULL));
-    if (c_returns) {
-        for (int i = 0; c_returns[i] || rust_returns[i]; ++i) {
-            ASSERT_NOT_NULL(c_returns[i]);
-            ASSERT_NOT_NULL(rust_returns[i]);
-            ASSERT_EQ(rust_returns[i]->kind, CBM_TYPE_NAMED);
-            ASSERT_STR_EQ(rust_returns[i]->data.named.qualified_name, c_returns[i]);
-        }
-    }
+    ASSERT(registry_names_equal(cls->embedded_types, expected.bases));
+    ASSERT(registry_names_equal(cls->method_names, expected.methods));
+    ASSERT(registry_names_equal(cls->field_names, expected.field_names));
+    ASSERT(registry_named_types_match(cls->field_types, expected.field_types));
+    ASSERT(registry_named_types_match(fn->signature->data.func.return_types, expected.returns));
     cbm_arena_destroy(&arena);
     PASS();
 }
 
-TEST(pylsp_registry_text_empty_parity) {
-    ASSERT_EQ(compare_registry_text(NULL, NULL, NULL, NULL), 0);
-    ASSERT_EQ(compare_registry_text("", "", "", ""), 0);
-    return compare_registry_text("", "", ":missing_name|bad|missing_type:", "");
+TEST(pylsp_registry_text_empty) {
+    RegistryTextExpected empty = {0};
+    ASSERT_EQ(check_registry_text(NULL, NULL, NULL, NULL, empty), 0);
+    ASSERT_EQ(check_registry_text("", "", "", "", empty), 0);
+    return check_registry_text("", "", ":missing_name|bad|missing_type:", "", empty);
 }
 
-TEST(pylsp_registry_text_order_and_duplicates_parity) {
-    return compare_registry_text("pkg.Base||pkg.Base|", "|run|done|run",
-                                  "item:pkg.Item||bad|item:pkg.Changed|other:pkg.A:B|",
-                                  "pkg.Item||pkg.Item|");
+TEST(pylsp_registry_text_order_and_duplicates) {
+    const char *bases[] = {"pkg.Base", "", "pkg.Base", "", NULL};
+    const char *methods[] = {"", "run", "done", "run", NULL};
+    const char *field_names[] = {"item", "item", "other", NULL};
+    const char *field_types[] = {"pkg.Item", "pkg.Changed", "pkg.A:B", NULL};
+    const char *returns[] = {"pkg.Item", "", "pkg.Item", "", NULL};
+    RegistryTextExpected expected = {
+        .bases = bases,
+        .methods = methods,
+        .field_names = field_names,
+        .field_types = field_types,
+        .returns = returns,
+    };
+    return check_registry_text("pkg.Base||pkg.Base|", "|run|done|run",
+                                "item:pkg.Item||bad|item:pkg.Changed|other:pkg.A:B|",
+                                "pkg.Item||pkg.Item|", expected);
 }
 
-TEST(pylsp_registry_text_long_lists_parity) {
+TEST(pylsp_registry_text_long_lists) {
+    enum { FIELD_COUNT = 128, PIPE_COUNT = 256 };
     static const char field[] = "item:pkg.Item|";
-    char fields[128 * (sizeof(field) - 1) + 1];
-    for (size_t i = 0; i < 128; ++i)
+    char fields[FIELD_COUNT * (sizeof(field) - 1) + 1];
+    const char *field_names[FIELD_COUNT + 1] = {0};
+    const char *field_types[FIELD_COUNT + 1] = {0};
+    for (size_t i = 0; i < FIELD_COUNT; ++i) {
         memcpy(fields + i * (sizeof(field) - 1), field, sizeof(field) - 1);
+        field_names[i] = "item";
+        field_types[i] = "pkg.Item";
+    }
     fields[sizeof(fields) - 1] = '\0';
-    char pipes[257];
+    char pipes[PIPE_COUNT + 1];
     memset(pipes, '|', sizeof(pipes) - 1);
     pipes[sizeof(pipes) - 1] = '\0';
-    return compare_registry_text(pipes, pipes, fields, pipes);
+    const char *pipe_parts[PIPE_COUNT + 2] = {0};
+    for (int i = 0; i <= PIPE_COUNT; ++i)
+        pipe_parts[i] = "";
+    RegistryTextExpected expected = {
+        .bases = pipe_parts,
+        .methods = pipe_parts,
+        .field_names = field_names,
+        .field_types = field_types,
+        .returns = pipe_parts,
+    };
+    return check_registry_text(pipes, pipes, fields, pipes, expected);
 }
 
 static int find_resolved(const CBMFileResult *r, const char *callerSub, const char *calleeSub) {
@@ -6213,9 +6236,9 @@ SUITE(py_lsp) {
     RUN_TEST(pylsp_builtin_defs_empty_file);
     RUN_TEST(pylsp_builtin_defs_duplicate_qn);
     RUN_TEST(pylsp_builtin_defs_grow_array);
-    RUN_TEST(pylsp_registry_text_empty_parity);
-    RUN_TEST(pylsp_registry_text_order_and_duplicates_parity);
-    RUN_TEST(pylsp_registry_text_long_lists_parity);
+    RUN_TEST(pylsp_registry_text_empty);
+    RUN_TEST(pylsp_registry_text_order_and_duplicates);
+    RUN_TEST(pylsp_registry_text_long_lists);
     RUN_TEST(pylsp_range_order_boundaries_and_null_contract);
     RUN_TEST(pylsp_range_growth_rebuild_seal_and_independent_failure);
     RUN_TEST(pylsp_range_invalid_snapshot_uses_complete_scan);

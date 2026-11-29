@@ -214,9 +214,6 @@ void cbm_py_lsp_test_scope_fail_after(int successful_allocations);
 void cbm_py_lsp_test_class_frame_fail_after(int successful_allocations);
 bool cbm_py_lsp_test_register_defs(CBMArena *arena, CBMTypeRegistry *reg, CBMLSPDef *defs,
                                    int def_count);
-const char **cbm_py_lsp_test_split_pipe_c(CBMArena *arena, const char *text);
-void cbm_py_lsp_test_split_field_defs_c(CBMArena *arena, const char *text, const char ***names,
-                                        const CBMType ***types);
 const CBMType *cbm_py_lsp_test_eval(PyLSPContext *ctx, TSNode node);
 void cbm_py_lsp_test_bind_external_classes(PyLSPContext *ctx, TSNode root);
 /* Annotation text in registry form (no file context) or resolved in ctx's
