@@ -5046,6 +5046,13 @@ void rust_lsp_process_file(RustLSPContext *ctx, TSNode root) {
  * 11. Per-file entry: build registry + run
  * ════════════════════════════════════════════════════════════════════ */
 
+extern void cbm_rust_collect_uses(RustLSPContext *ctx, CBMArena *arena, const char *source,
+                                int source_len, const TSNode *root);
+
+static void rust_collect_uses(RustLSPContext *ctx, TSNode root) {
+    cbm_rust_collect_uses(ctx, ctx->arena, ctx->source, ctx->source_len, &root);
+}
+
 /* Collect `use_declaration`s in the file and materialise our use map.
  * Tree-sitter-rust models the pattern as:
  *
@@ -5053,7 +5060,7 @@ void rust_lsp_process_file(RustLSPContext *ctx, TSNode root) {
  *                     use_list | use_as_clause | use_wildcard.
  *
  * We expand each of these into one or more (alias, full-path) entries. */
-static void rust_collect_uses(RustLSPContext *ctx, TSNode root) {
+void cbm_rust_collect_uses_c(RustLSPContext *ctx, TSNode root) {
     /* Recursive walker. */
     typedef struct stack_t {
         TSNode node;
