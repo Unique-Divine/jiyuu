@@ -1283,6 +1283,198 @@ TEST(pylsp_fused_self_attr_chain_via_overlay) {
     PASS();
 }
 
+
+static int compare_registry_calls(const CBMResolvedCallArray *c, const CBMResolvedCallArray *rust) {
+    ASSERT_EQ(rust->count, c->count);
+    for (int i = 0; i < c->count; i++) {
+        const CBMResolvedCall *expected = &c->items[i];
+        const CBMResolvedCall *actual = &rust->items[i];
+        ASSERT_STR_EQ(actual->caller_qn, expected->caller_qn);
+        ASSERT_STR_EQ(actual->callee_qn, expected->callee_qn);
+        ASSERT_STR_EQ(actual->strategy, expected->strategy);
+        ASSERT_STR_EQ(actual->reason, expected->reason);
+        ASSERT_STR_EQ(actual->callee_sig, expected->callee_sig);
+        ASSERT_EQ(actual->kind, expected->kind);
+        ASSERT_EQ(actual->source_origin, expected->source_origin);
+        ASSERT_EQ(actual->site_start_byte, expected->site_start_byte);
+        ASSERT_EQ(actual->site_end_byte, expected->site_end_byte);
+        ASSERT(actual->confidence == expected->confidence);
+    }
+    PASS();
+}
+
+
+static int check_source_registry(const char *source, const char *callee) {
+    cbm_py_lsp_test_use_c_registry(true);
+    CBMFileResult *c = extract_py(source);
+    cbm_py_lsp_test_use_c_registry(false);
+    CBMFileResult *rust = extract_py(source);
+    ASSERT_NOT_NULL(c);
+    ASSERT_NOT_NULL(rust);
+    ASSERT(!c->has_error && !c->lsp_skipped);
+    ASSERT(!rust->has_error && !rust->lsp_skipped);
+    ASSERT_EQ(compare_registry_calls(&c->resolved_calls, &rust->resolved_calls), 0);
+    if (callee)
+        ASSERT_GTE(find_resolved(rust, "use", callee), 0);
+    else
+        ASSERT_EQ(rust->resolved_calls.count, 0);
+    cbm_free_result(c);
+    cbm_free_result(rust);
+    PASS();
+}
+
+TEST(pylsp_registry_registration_empty_parity) {
+    return check_source_registry("", NULL);
+}
+
+TEST(pylsp_registry_registration_source_bases_parity) {
+    static const char source[] =
+        "class A0: pass\n"
+        "class A1: pass\n"
+        "class A2: pass\n"
+        "class A3: pass\n"
+        "class A4: pass\n"
+        "class A5: pass\n"
+        "class A6: pass\n"
+        "class A7: pass\n"
+        "class A8: pass\n"
+        "class A9:\n"
+        "    def work(self): return 1\n"
+        "class Meta(type): pass\n"
+        "class Child(A0[tuple[int, str]], A1, A2, A3, A4, A5, A6, A7, A8, A9, metaclass=Meta): pass\n"
+        "def use(child: Child): child.work()\n";
+    return check_source_registry(source, "A9.work");
+}
+
+TEST(pylsp_registry_registration_source_signature_parity) {
+    static const char source[] =
+        "class Item:\n"
+        "    def work(self): return 1\n"
+        "def make(item: Item) -> list[Item]:\n"
+        "    return [item]\n"
+        "def use(item: Item):\n"
+        "    for row in make(item): row.work()\n";
+    return check_source_registry(source, "Item.work");
+}
+
+static bool registry_type_list_equal(const CBMType **left, const CBMType **right) {
+    if (!left || !right)
+        return left == right;
+    while (*left && *right) {
+        if (!cbm_type_equal(*left++, *right++))
+            return false;
+    }
+    return !*left && !*right;
+}
+
+static int compare_registration_rows(const CBMTypeRegistry *c, const CBMTypeRegistry *rust,
+                                     int type_start, int func_start) {
+    ASSERT_EQ(rust->type_count, c->type_count);
+    ASSERT_EQ(rust->func_count, c->func_count);
+    for (int i = type_start; i < c->type_count; i++) {
+        const CBMRegisteredType *expected = &c->types[i];
+        const CBMRegisteredType *actual = &rust->types[i];
+        ASSERT_STR_EQ(actual->qualified_name, expected->qualified_name);
+        ASSERT_STR_EQ(actual->short_name, expected->short_name);
+        ASSERT_EQ(actual->is_interface, expected->is_interface);
+        ASSERT(registry_names_equal(actual->field_names, expected->field_names));
+        ASSERT(registry_names_equal(actual->method_names, expected->method_names));
+        ASSERT(registry_names_equal(actual->embedded_types, expected->embedded_types));
+        for (int f = 0; expected->field_names && expected->field_names[f]; f++) {
+            ASSERT(cbm_type_equal(actual->field_types[f], expected->field_types[f]));
+        }
+    }
+    for (int i = func_start; i < c->func_count; i++) {
+        const CBMRegisteredFunc *expected = &c->funcs[i];
+        const CBMRegisteredFunc *actual = &rust->funcs[i];
+        ASSERT_STR_EQ(actual->qualified_name, expected->qualified_name);
+        ASSERT_STR_EQ(actual->short_name, expected->short_name);
+        ASSERT_STR_EQ(actual->receiver_type, expected->receiver_type);
+        ASSERT_EQ(actual->flags, expected->flags);
+        ASSERT(registry_names_equal(actual->decorator_qns, expected->decorator_qns));
+        ASSERT_NOT_NULL(actual->signature);
+        ASSERT_NOT_NULL(expected->signature);
+        ASSERT_EQ(actual->signature->kind, CBM_TYPE_FUNC);
+        ASSERT_EQ(expected->signature->kind, CBM_TYPE_FUNC);
+        ASSERT(registry_names_equal(actual->signature->data.func.param_names,
+                                    expected->signature->data.func.param_names));
+        ASSERT(registry_type_list_equal(actual->signature->data.func.param_types,
+                                        expected->signature->data.func.param_types));
+        ASSERT(registry_type_list_equal(actual->signature->data.func.return_types,
+                                        expected->signature->data.func.return_types));
+    }
+    PASS();
+}
+
+TEST(pylsp_registry_registration_cross_order_parity) {
+    const char *params[] = {"Value", "list[Value]"};
+    const char *decorators[] = {"@classmethod", NULL};
+    CBMLSPDef defs[] = {
+        {.qualified_name = "pkg.A.make",
+         .short_name = "make",
+         .label = "Method",
+         .receiver_type = "pkg.A",
+         .def_module_qn = "pkg.__init__",
+         .return_types = "pkg.Value|pkg.A",
+         .signature_param_types = params,
+         .signature_param_count = 2,
+         .lang = CBM_LANG_PYTHON,
+         .decorators = decorators},
+        {.qualified_name = "pkg.A",
+         .short_name = "A",
+         .label = "Class",
+         .embedded_types = "pkg.Base|pkg.Other",
+         .field_defs = "part:pkg.Value|ignored|name:builtins.str",
+         .method_names_str = "make|work",
+         .lang = CBM_LANG_PYTHON},
+        {.qualified_name = "pkg.Protocol",
+         .short_name = "Protocol",
+         .label = "Protocol",
+         .lang = CBM_LANG_PYTHON},
+        {.qualified_name = "pkg.A.make",
+         .short_name = "make",
+         .label = "Method",
+         .receiver_type = "pkg.A",
+         .lang = CBM_LANG_PYTHON},
+        {.qualified_name = "pkg.Filtered",
+         .short_name = "Filtered",
+         .label = "Class",
+         .lang = CBM_LANG_GO},
+    };
+    const int count = (int)(sizeof(defs) / sizeof(*defs));
+    CBMArena c_arena, rust_arena;
+    cbm_arena_init(&c_arena);
+    cbm_arena_init(&rust_arena);
+    cbm_py_lsp_test_use_c_registry(true);
+    CBMTypeRegistry *c = cbm_py_build_cross_registry(&c_arena, defs, count);
+    cbm_py_lsp_test_use_c_registry(false);
+    CBMTypeRegistry *rust = cbm_py_build_cross_registry(&rust_arena, defs, count);
+    ASSERT_NOT_NULL(c);
+    ASSERT_NOT_NULL(rust);
+    ASSERT(c->read_only && rust->read_only);
+    CBMTypeRegistry *base = cbm_py_build_cross_registry(&rust_arena, NULL, 0);
+    ASSERT_NOT_NULL(base);
+    ASSERT_EQ(compare_registration_rows(c, rust, base->type_count, base->func_count), 0);
+    ASSERT_NULL(cbm_registry_lookup_type(rust, "pkg.Filtered"));
+    const CBMRegisteredFunc *make = cbm_registry_lookup_func(rust, "pkg.A.make");
+    ASSERT_NOT_NULL(make);
+    ASSERT(make->flags & CBM_FUNC_FLAG_AMBIGUOUS_BINDING);
+
+    CBMTypeRegistry c_fallback, rust_fallback;
+    cbm_registry_init(&c_fallback, &c_arena);
+    cbm_registry_init(&rust_fallback, &rust_arena);
+    cbm_py_lsp_test_use_c_registry(true);
+    bool c_ok = cbm_py_lsp_test_register_defs(&c_arena, &c_fallback, defs, count);
+    cbm_py_lsp_test_use_c_registry(false);
+    bool rust_ok = cbm_py_lsp_test_register_defs(&rust_arena, &rust_fallback, defs, count);
+    ASSERT(c_ok && rust_ok);
+    ASSERT_EQ(compare_registration_rows(&c_fallback, &rust_fallback, 0, 0), 0);
+    ASSERT_NOT_NULL(cbm_registry_lookup_type(&rust_fallback, "pkg.Filtered"));
+    cbm_arena_destroy(&c_arena);
+    cbm_arena_destroy(&rust_arena);
+    PASS();
+}
+
 /* Characterization of the shared Tier-2 build order. Defs register one at a
  * time in defs[] order, so a Method seen before its Class auto-registers a
  * placeholder receiver type that stays ahead of the Class entry, and a Method
@@ -6982,6 +7174,10 @@ SUITE(py_lsp) {
     RUN_TEST(pylsp_fields_sealed_overlay_growth);
     RUN_TEST(pylsp_fields_base_depth);
     RUN_TEST(pylsp_fused_self_attr_chain_via_overlay);
+    RUN_TEST(pylsp_registry_registration_empty_parity);
+    RUN_TEST(pylsp_registry_registration_source_bases_parity);
+    RUN_TEST(pylsp_registry_registration_source_signature_parity);
+    RUN_TEST(pylsp_registry_registration_cross_order_parity);
     RUN_TEST(pylsp_cross_registry_interleaved_order);
     RUN_TEST(pylsp_crossfile_classmethod_on_class_issue228);
     RUN_TEST(pylsp_crossfile_inheritance);
