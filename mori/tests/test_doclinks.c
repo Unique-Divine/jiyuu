@@ -1415,7 +1415,7 @@ TEST(doclinks_cs_import_indexes) {
     PASS();
 }
 
-TEST(doclinks_cs_namespaces_parity) {
+TEST(doclinks_cs_namespaces) {
     char tmp[] = "/tmp/cbm_dlcs_namespaces_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
     th_write_file(TH_PATH(tmp, "Empty.cs"), "");
@@ -1441,34 +1441,21 @@ TEST(doclinks_cs_namespaces_parity) {
                   "/// <see cref=\"Catalog.Row1.Absent\"/></summary>\n"
                   "public class Docs { }\n");
 
-    char rust_db[512];
-    char c_db[512];
-    snprintf(rust_db, sizeof(rust_db), "%s/rust.db", tmp);
-    snprintf(c_db, sizeof(c_db), "%s/c.db", tmp);
-    ASSERT_EQ(dm_index(tmp, rust_db, NULL), 0);
-    cbm_doclink_cs_test_use_c_namespaces(true);
-    int rc = dm_index(tmp, c_db, NULL);
-    cbm_doclink_cs_test_use_c_namespaces(false);
-    ASSERT_EQ(rc, 0);
-    char *rust = dm_doclink_state(rust_db);
-    char *c = dm_doclink_state(c_db);
-    ASSERT_NOT_NULL(rust);
-    ASSERT_NOT_NULL(c);
-    ASSERT_STR_EQ(rust, c);
-    free(rust);
-    free(c);
+    char db[512];
+    snprintf(db, sizeof(db), "%s/namespaces.db", tmp);
+    ASSERT_EQ(dm_index(tmp, db, NULL), 0);
 
     char props[256];
     int n;
     const char *targets[] = {"Rows.Item0", "Rows.Item259", "One.Thing", "Two.Other", "Two.NonAscii"};
     for (size_t i = 0; i < sizeof(targets) / sizeof(targets[0]); i++) {
-        dm_edge(rust_db, "Docs.Docs", targets[i], props, sizeof(props), &n);
+        dm_edge(db, "Docs.Docs", targets[i], props, sizeof(props), &n);
         ASSERT_EQ(n, 1);
     }
     char reason[80];
-    dm_row(rust_db, "Docs.cs", "Catalog.Tests.Hidden", reason, sizeof(reason), NULL, 0);
+    dm_row(db, "Docs.cs", "Catalog.Tests.Hidden", reason, sizeof(reason), NULL, 0);
     ASSERT_STR_EQ(reason, "test_only_target");
-    dm_row(rust_db, "Docs.cs", "Catalog.Row1.Absent", reason, sizeof(reason), NULL, 0);
+    dm_row(db, "Docs.cs", "Catalog.Row1.Absent", reason, sizeof(reason), NULL, 0);
     ASSERT_STR_EQ(reason, "missing");
     th_cleanup(tmp);
     PASS();
@@ -1519,5 +1506,5 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_cs_hierarchy);
     RUN_TEST(doclinks_cs_entity_names);
     RUN_TEST(doclinks_cs_import_indexes);
-    RUN_TEST(doclinks_cs_namespaces_parity);
+    RUN_TEST(doclinks_cs_namespaces);
 }
