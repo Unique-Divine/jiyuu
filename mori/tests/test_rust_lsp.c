@@ -8590,7 +8590,67 @@ TEST(rustlsp_operator_regression) {
     PASS();
 }
 
+extern const CBMType *cbm_rust_substitute_type(CBMArena *arena, const CBMType *type,
+                                                const char *const *params,
+                                                const CBMType *const *args);
+extern const CBMType *cbm_rust_substitute_type_c(CBMArena *arena, const CBMType *type,
+                                                  const char **params, const CBMType **args);
+
+TEST(rustlsp_substitution_parity) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    const char *params[] = {"T", "T", "U", NULL};
+    const CBMType *integer = cbm_type_builtin(&arena, "i32");
+    const CBMType *boolean = cbm_type_builtin(&arena, "bool");
+    const CBMType *args[] = {integer, boolean, NULL};
+    const CBMType *t = cbm_type_type_param(&arena, "T", NULL);
+    const CBMType *u = cbm_type_type_param(&arena, "U", NULL);
+    const CBMType *unbound = cbm_type_type_param(&arena, "V", NULL);
+    const CBMType *nested = cbm_type_reference(&arena, cbm_type_pointer(&arena, cbm_type_slice(&arena, t)));
+    const CBMType *expected_nested =
+        cbm_type_reference(&arena, cbm_type_pointer(&arena, cbm_type_slice(&arena, integer)));
+    const CBMType *items[18], *expected_items[16];
+    for (size_t i = 0; i < sizeof(items) / sizeof(items[0]); i++) {
+        items[i] = t;
+    }
+    for (size_t i = 0; i < sizeof(expected_items) / sizeof(expected_items[0]); i++) {
+        expected_items[i] = integer;
+    }
+    const CBMType *function = cbm_type_func(&arena, NULL, NULL, NULL);
+    const struct {
+        const CBMType *input;
+        const CBMType *expected;
+        const char **params;
+        const CBMType **args;
+    } cases[] = {
+        {NULL, NULL, params, args},
+        {t, t, NULL, args},
+        {t, t, params, NULL},
+        {t, integer, params, args},
+        {u, NULL, params, args},
+        {unbound, unbound, params, args},
+        {nested, expected_nested, params, args},
+        {cbm_type_tuple(&arena, items, 18), cbm_type_tuple(&arena, expected_items, 16), params, args},
+        {cbm_type_template(&arena, "demo.Pack", items, 18),
+         cbm_type_template(&arena, "demo.Pack", expected_items, 16), params, args},
+        {cbm_type_template(&arena, "demo.Empty", NULL, 0),
+         cbm_type_template(&arena, "demo.Empty", NULL, 0), params, args},
+        {function, function, params, args},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const CBMType *got = cbm_rust_substitute_type(&arena, cases[i].input, cases[i].params, cases[i].args);
+        const CBMType *reference =
+            cbm_rust_substitute_type_c(&arena, cases[i].input, cases[i].params, cases[i].args);
+        ASSERT_TRUE(cbm_type_equal(reference, got));
+        ASSERT_TRUE(cbm_type_equal(cases[i].expected, got));
+    }
+    cbm_arena_destroy(&arena);
+    printf("\n  Verified %zu Rust type substitution parity cases.\n", sizeof(cases) / sizeof(cases[0]));
+    PASS();
+}
+
 void suite_rust_lsp(void) {
+    RUN_TEST(rustlsp_substitution_parity);
     RUN_TEST(rustlsp_operator_regression);
     RUN_TEST(rustlsp_macro_expansion_regression);
     RUN_TEST(rustlsp_macro_rules_regression);
