@@ -173,6 +173,8 @@ typedef struct {
     const char *enclosing_class;
     const char *parent_class;
     const char *module;
+    const CBMTypeRegistry *registry;
+    const char *namespace_qn;
 } CBMPHPScopeView;
 
 CBMPHPScopeView cbm_php_scope_view(const PHPLSPContext *ctx);
@@ -180,7 +182,8 @@ const char *cbm_php_find_class_use(PHPLSPContext *ctx, const char *name);
 
 CBMPHPScopeView cbm_php_scope_view(const PHPLSPContext *ctx) {
     return (CBMPHPScopeView){ctx->arena, ctx->current_scope, ctx->enclosing_func_qn,
-                            ctx->enclosing_class_qn, ctx->enclosing_parent_qn, ctx->module_qn};
+                            ctx->enclosing_class_qn, ctx->enclosing_parent_qn, ctx->module_qn,
+                            ctx->registry, ctx->current_namespace_qn};
 }
 
 const char *cbm_php_find_class_use(PHPLSPContext *ctx, const char *name) {
@@ -1130,7 +1133,64 @@ static void process_catch(PHPLSPContext *ctx, TSNode node) {
 
 /* ── call resolution ────────────────────────────────────────────── */
 
-static void resolve_function_call(PHPLSPContext *ctx, TSNode call, CBMResolvedKind kind) {
+typedef struct {
+    const char *qn;
+    const char *receiver;
+    const char *name;
+} CBMPHPCallFunctionView;
+
+typedef void (*CBMPHPFunctionVisitor)(void *, const CBMRegisteredFunc *);
+CBMPHPCallFunctionView cbm_php_call_function_view(const CBMRegisteredFunc *row);
+const char *cbm_php_find_function_use(PHPLSPContext *ctx, const char *name);
+void cbm_php_visit_short_functions(const PHPLSPContext *ctx, const char *name,
+                                   CBMPHPFunctionVisitor visit, void *data);
+const char *cbm_php_eval_receiver(PHPLSPContext *ctx, const TSNode *node);
+bool cbm_php_dynamic_member_reference(PHPLSPContext *ctx, const TSNode *node);
+void cbm_php_emit_call(PHPLSPContext *ctx, const char *qn, const char *strategy,
+                       float confidence, const char *reason, int kind);
+extern void cbm_php_resolve_call(PHPLSPContext *ctx, const TSNode *call, int kind);
+
+CBMPHPCallFunctionView cbm_php_call_function_view(const CBMRegisteredFunc *row) {
+    return (CBMPHPCallFunctionView){row->qualified_name, row->receiver_type, row->short_name};
+}
+
+const char *cbm_php_find_function_use(PHPLSPContext *ctx, const char *name) {
+    return find_use(ctx, name, CBM_PHP_USE_FUNCTION);
+}
+
+void cbm_php_visit_short_functions(const PHPLSPContext *ctx, const char *name,
+                                   CBMPHPFunctionVisitor visit, void *data) {
+    if (!ctx->registry)
+        return;
+    CBMFreeFuncIter named = {0};
+    php_free_funcs_by_name(ctx->registry, name, &named);
+    for (int i; (i = cbm_free_func_iter_next(&named)) >= 0;) {
+        CBM_LSP_WORK(1);
+        visit(data, &ctx->registry->funcs[i]);
+    }
+}
+
+const char *cbm_php_eval_receiver(PHPLSPContext *ctx, const TSNode *node) {
+    cbm_ffi_ts_node_written(node);
+    const CBMType *type = php_eval_expr_type(ctx, *node);
+    if (type && type->kind == CBM_TYPE_NAMED)
+        return type->data.named.qualified_name;
+    if (type && type->kind == CBM_TYPE_TEMPLATE)
+        return type->data.template_type.template_name;
+    return NULL;
+}
+
+bool cbm_php_dynamic_member_reference(PHPLSPContext *ctx, const TSNode *node) {
+    cbm_ffi_ts_node_written(node);
+    return php_callable_reference_has_dynamic_member_name(ctx, *node);
+}
+
+void cbm_php_emit_call(PHPLSPContext *ctx, const char *qn, const char *strategy,
+                       float confidence, const char *reason, int kind) {
+    emit_resolved_reason_kind(ctx, qn, strategy, confidence, reason, (CBMResolvedKind)kind);
+}
+
+static void resolve_function_call_c(PHPLSPContext *ctx, TSNode call, CBMResolvedKind kind) {
     TSNode fn = ts_node_child_by_field_name(call, "function", 8);
     if (ts_node_is_null(fn))
         return;
@@ -1220,7 +1280,7 @@ static void resolve_function_call(PHPLSPContext *ctx, TSNode call, CBMResolvedKi
     (void)emit_unresolved;
 }
 
-static void resolve_member_call(PHPLSPContext *ctx, TSNode call, CBMResolvedKind kind) {
+static void resolve_member_call_c(PHPLSPContext *ctx, TSNode call, CBMResolvedKind kind) {
     TSNode obj = ts_node_child_by_field_name(call, "object", 6);
     TSNode name_node = ts_node_child_by_field_name(call, "name", 4);
     if (ts_node_is_null(name_node))
@@ -1274,7 +1334,7 @@ static void resolve_member_call(PHPLSPContext *ctx, TSNode call, CBMResolvedKind
     emit_external_or_unindexed(ctx, class_qn, method_name, "php_method_typed_unindexed", kind);
 }
 
-static void resolve_static_call(PHPLSPContext *ctx, TSNode call, CBMResolvedKind kind) {
+static void resolve_static_call_c(PHPLSPContext *ctx, TSNode call, CBMResolvedKind kind) {
     TSNode scope = ts_node_child_by_field_name(call, "scope", 5);
     TSNode name_node = ts_node_child_by_field_name(call, "name", 4);
     if (ts_node_is_null(name_node))
@@ -1332,6 +1392,20 @@ static void resolve_static_call(PHPLSPContext *ctx, TSNode call, CBMResolvedKind
      * synthetic resolved call so the pipeline bridge can suppress the
      * unified extractor's name-fallback misroute. */
     emit_external_or_unindexed(ctx, class_qn, method_name, "php_static_unindexed", kind);
+}
+
+static void php_resolve_call(PHPLSPContext *ctx, TSNode call, CBMResolvedKind kind) {
+    if (!ctx->use_c_call_dispatch) {
+        cbm_php_resolve_call(ctx, &call, (int)kind);
+        return;
+    }
+    const char *call_kind = ts_node_type(call);
+    if (strcmp(call_kind, "function_call_expression") == 0)
+        resolve_function_call_c(ctx, call, kind);
+    else if (strcmp(call_kind, "scoped_call_expression") == 0)
+        resolve_static_call_c(ctx, call, kind);
+    else
+        resolve_member_call_c(ctx, call, kind);
 }
 
 /* ── type narrowing ─────────────────────────────────────────────────
@@ -1891,7 +1965,7 @@ static void php_resolve_calls_in_node_inner(PHPLSPContext *ctx, TSNode node) {
         is_callable_reference ? CBM_RESOLVED_CALL_REFERENCE : CBM_RESOLVED_INVOCATION;
     if (strcmp(kind, "function_call_expression") == 0) {
         int first = ctx->resolved_calls ? ctx->resolved_calls->count : -1;
-        resolve_function_call(ctx, node, resolved_kind);
+        php_resolve_call(ctx, node, resolved_kind);
         if (is_callable_reference) {
             php_stamp_resolved_site(ctx, first, php_callable_reference_leaf(ctx, node, kind));
         } else {
@@ -1903,7 +1977,7 @@ static void php_resolve_calls_in_node_inner(PHPLSPContext *ctx, TSNode node) {
     } else if (strcmp(kind, "member_call_expression") == 0 ||
                strcmp(kind, "nullsafe_member_call_expression") == 0) {
         int first = ctx->resolved_calls ? ctx->resolved_calls->count : -1;
-        resolve_member_call(ctx, node, resolved_kind);
+        php_resolve_call(ctx, node, resolved_kind);
         if (is_callable_reference) {
             php_stamp_resolved_site(ctx, first, php_callable_reference_leaf(ctx, node, kind));
         } else {
@@ -1956,7 +2030,7 @@ static void php_resolve_calls_in_node_inner(PHPLSPContext *ctx, TSNode node) {
         }
     } else if (strcmp(kind, "scoped_call_expression") == 0) {
         int first = ctx->resolved_calls ? ctx->resolved_calls->count : -1;
-        resolve_static_call(ctx, node, resolved_kind);
+        php_resolve_call(ctx, node, resolved_kind);
         if (is_callable_reference) {
             php_stamp_resolved_site(ctx, first, php_callable_reference_leaf(ctx, node, kind));
         } else {
