@@ -3493,72 +3493,37 @@ TEST(pylsp_statements_narrowing) {
     return check_python_statements(source, 2);
 }
 
-static CBMFileResult *extract_py_definition_case(const char *source, bool use_c, int fail_after,
-                                                 uint64_t *work) {
-    cbm_py_lsp_test_use_c_definitions(use_c);
+static int check_python_definitions(const char *source, int fail_after, int min_resolved,
+                                    const char *caller) {
     cbm_py_lsp_test_class_frame_fail_after(fail_after);
-    (void)cbm_lsp_work_take();
     CBMFileResult *result = extract_py(source);
-    *work = cbm_lsp_work_take();
     cbm_py_lsp_test_class_frame_fail_after(-1);
-    cbm_py_lsp_test_use_c_definitions(false);
-    return result;
-}
 
-static int compare_python_definitions(const char *source, int fail_after, int min_resolved) {
-    uint64_t c_work, rust_work;
-    CBMFileResult *c = extract_py_definition_case(source, true, fail_after, &c_work);
-    CBMFileResult *rust = extract_py_definition_case(source, false, fail_after, &rust_work);
-
-    ASSERT_NOT_NULL(c);
-    ASSERT_NOT_NULL(rust);
-    ASSERT_EQ(rust->has_error, c->has_error);
-    ASSERT_EQ(rust->lsp_skipped, c->lsp_skipped);
-    ASSERT_EQ(rust->parse_incomplete, c->parse_incomplete);
-    ASSERT_STR_EQ(rust->error_msg, c->error_msg);
-    ASSERT_EQ(rust_work, c_work);
-    ASSERT_GTE(c->resolved_calls.count, min_resolved);
+    ASSERT_NOT_NULL(result);
+    ASSERT_GTE(result->resolved_calls.count, min_resolved);
     if (fail_after == 0) {
-        ASSERT(c->has_error);
-        ASSERT(c->lsp_skipped);
-        ASSERT_EQ(c->resolved_calls.count, 0);
+        ASSERT(result->has_error);
+        ASSERT(result->lsp_skipped);
+        ASSERT_STR_EQ(result->error_msg, CBM_PY_LSP_SCOPE_ERROR);
+        ASSERT_EQ(result->resolved_calls.count, 0);
     }
-    ASSERT_EQ(rust->resolved_calls.count, c->resolved_calls.count);
-    for (int i = 0; i < c->resolved_calls.count; ++i) {
-        const CBMResolvedCall *expected = &c->resolved_calls.items[i];
-        const CBMResolvedCall *actual = &rust->resolved_calls.items[i];
-        ASSERT_STR_EQ(actual->caller_qn, expected->caller_qn);
-        ASSERT_STR_EQ(actual->callee_qn, expected->callee_qn);
-        ASSERT_STR_EQ(actual->strategy, expected->strategy);
-        ASSERT_STR_EQ(actual->reason, expected->reason);
-        ASSERT_STR_EQ(actual->callee_sig, expected->callee_sig);
-        ASSERT_EQ(actual->kind, expected->kind);
-        ASSERT_EQ(actual->source_origin, expected->source_origin);
-        ASSERT_EQ(actual->site_start_byte, expected->site_start_byte);
-        ASSERT_EQ(actual->site_end_byte, expected->site_end_byte);
-        ASSERT(actual->confidence == expected->confidence);
+    if (!source[0])
+        ASSERT_EQ(result->resolved_calls.count, 0);
+    if (caller) {
+        ASSERT(!result->has_error);
+        ASSERT(!result->lsp_skipped);
+        ASSERT_GTE(find_resolved(result, caller, "Item.done"), 0);
     }
-    ASSERT_EQ(rust->calls.count, c->calls.count);
-    for (int i = 0; i < c->calls.count; ++i) {
-        const CBMCall *expected = &c->calls.items[i];
-        const CBMCall *actual = &rust->calls.items[i];
-        ASSERT_STR_EQ(actual->callee_name, expected->callee_name);
-        ASSERT_STR_EQ(actual->enclosing_func_qn, expected->enclosing_func_qn);
-        ASSERT_EQ(actual->site_start_byte, expected->site_start_byte);
-        ASSERT_EQ(actual->site_end_byte, expected->site_end_byte);
-        ASSERT_EQ(actual->requires_lsp_resolution, expected->requires_lsp_resolution);
-    }
-    cbm_free_result(c);
-    cbm_free_result(rust);
+    cbm_free_result(result);
     PASS();
 }
 
-TEST(pylsp_definitions_empty_and_partial_parity) {
-    ASSERT_EQ(compare_python_definitions("", -1, 0), 0);
-    return compare_python_definitions("class Partial:\n    @wrap(\n", -1, 0);
+TEST(pylsp_definitions_empty_and_partial) {
+    ASSERT_EQ(check_python_definitions("", -1, 0, NULL), 0);
+    return check_python_definitions("class Partial:\n    @wrap(\n", -1, 0, NULL);
 }
 
-TEST(pylsp_definitions_parameters_and_locals_parity) {
+TEST(pylsp_definitions_parameters_and_locals) {
     static const char source[] =
         "class Item:\n"
         "    def done(self): return 1\n"
@@ -3573,10 +3538,10 @@ TEST(pylsp_definitions_parameters_and_locals_parity) {
         "    args[0].done()\n"
         "    kwargs[\"key\"].done()\n"
         "    fallback.done()\n";
-    return compare_python_definitions(source, -1, 3);
+    return check_python_definitions(source, -1, 3, "run");
 }
 
-TEST(pylsp_definitions_class_schedule_parity) {
+TEST(pylsp_definitions_class_schedule) {
     static const char source[] =
         "class Item:\n"
         "    def done(self): return 1\n"
@@ -3594,11 +3559,11 @@ TEST(pylsp_definitions_class_schedule_parity) {
         "        self.value = make()\n"
         "    class Inner:\n"
         "        def use(self, item: Item): item.done()\n";
-    return compare_python_definitions(source, -1, 4);
+    return check_python_definitions(source, -1, 4, "use");
 }
 
-TEST(pylsp_definitions_class_scope_failure_parity) {
-    return compare_python_definitions("class Outer:\n    value = foo()\n", 0, 0);
+TEST(pylsp_definitions_class_scope_failure) {
+    return check_python_definitions("class Outer:\n    value = foo()\n", 0, 0, NULL);
 }
 
 /* The full per-file extraction runs at the smallest size only: its Python
@@ -6642,10 +6607,10 @@ SUITE(py_lsp) {
     RUN_TEST(pylsp_import_binding_aliases);
     RUN_TEST(pylsp_import_binding_relative_and_duplicate);
     RUN_TEST(pylsp_import_binding_synthetic_prefixes);
-    RUN_TEST(pylsp_definitions_empty_and_partial_parity);
-    RUN_TEST(pylsp_definitions_parameters_and_locals_parity);
-    RUN_TEST(pylsp_definitions_class_schedule_parity);
-    RUN_TEST(pylsp_definitions_class_scope_failure_parity);
+    RUN_TEST(pylsp_definitions_empty_and_partial);
+    RUN_TEST(pylsp_definitions_parameters_and_locals);
+    RUN_TEST(pylsp_definitions_class_schedule);
+    RUN_TEST(pylsp_definitions_class_scope_failure);
     RUN_TEST(pylsp_range_order_boundaries_and_null_contract);
     RUN_TEST(pylsp_range_growth_rebuild_seal_and_independent_failure);
     RUN_TEST(pylsp_range_invalid_snapshot_uses_complete_scan);
