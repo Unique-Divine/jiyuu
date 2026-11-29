@@ -431,6 +431,10 @@ mod ts_import_storage;
 mod ts_bindings;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/ts_narrowing.rs"]
+mod ts_narrowing;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/ts_symbols.rs"]
 mod ts_symbols;
 

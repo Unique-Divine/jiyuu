@@ -49,9 +49,9 @@ unsafe extern "C" {
 }
 
 #[repr(C)]
-struct Fields {
-    names: Names,
-    types: Types,
+pub(crate) struct Fields {
+    pub(crate) names: Names,
+    pub(crate) types: Types,
 }
 
 #[repr(C)]
@@ -88,7 +88,7 @@ struct Context {
 }
 
 /// The caller lends both parallel native lists and the requested name.
-unsafe fn matching_rows<T>(
+pub(crate) unsafe fn matching_rows<T>(
     names: Names,
     values: *const *const T,
     name: &CStr,

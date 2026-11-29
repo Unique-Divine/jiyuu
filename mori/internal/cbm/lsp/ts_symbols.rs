@@ -18,12 +18,15 @@ use crate::ts_type_text::ffi::{
 };
 
 #[repr(C)]
-struct Scope {
+pub(crate) struct Scope {
     parent: *const Scope,
 }
 
 unsafe extern "C" {
-    fn cbm_scope_lookup(scope: *const Scope, name: *const c_char) -> Type;
+    pub(crate) fn cbm_scope_lookup(
+        scope: *const Scope,
+        name: *const c_char,
+    ) -> Type;
     fn cbm_scope_lookup_local(
         scope: *const Scope,
         name: *const c_char,

@@ -1134,12 +1134,19 @@ static void process_callback_arrow(TSLSPContext *ctx, TSNode arrow, const CBMTyp
     ctx->current_scope = saved;
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
+static _Thread_local bool g_ts_narrowing_legacy;
+
+void cbm_ts_lsp_test_set_narrowing_legacy(bool legacy) {
+    g_ts_narrowing_legacy = legacy;
+}
+
 // Try to extract a narrowing fact from an `if`-condition: `x instanceof Foo`,
 // `typeof x === 'string'`, or `x.kind === 'lit'` (discriminated union).
 // On success: writes the narrowed variable name and target type, plus whether the
 // match polarity is `==` (true → consequence) or `!=` (true → alternative).
 // Returns true if narrowing applies.
-static bool extract_narrowing(TSLSPContext *ctx, TSNode condition, const char **out_var,
+static bool extract_narrowing_c(TSLSPContext *ctx, TSNode condition, const char **out_var,
                               const CBMType **out_type, bool *out_inverted) {
     *out_var = NULL;
     *out_type = NULL;
@@ -1217,7 +1224,7 @@ static bool extract_narrowing(TSLSPContext *ctx, TSNode condition, const char **
 // Look up a union member that satisfies a discriminant: when narrowed via `x.kind ===
 // 'foo'`, find the member of x's type whose `kind` property is the literal 'foo'.
 // Returns NULL if no match. Pragmatic v1: only handles `member_expression === string`.
-static const CBMType *narrow_discriminated_union(TSLSPContext *ctx, TSNode condition,
+static const CBMType *narrow_discriminated_union_c(TSLSPContext *ctx, TSNode condition,
                                                  const char **out_var) {
     *out_var = NULL;
     if (ts_node_is_null(condition))
@@ -1306,6 +1313,73 @@ static const CBMType *narrow_discriminated_union(TSLSPContext *ctx, TSNode condi
         }
     }
     return NULL;
+}
+#endif
+
+typedef struct {
+    TSLSPContext *native;
+    CBMArena *arena;
+    const char *source;
+    const CBMScope *scope;
+    const CBMTypeRegistry *registry;
+    TSRelaterTypeView (*view_type)(const CBMType *);
+    TSMemberFields (*fields)(const CBMRegisteredType *);
+    const CBMType *(*parse_class)(TSLSPContext *, const char *);
+} TSNarrowingContext;
+
+typedef struct {
+    const char *name;
+    const CBMType *type;
+    bool inverted;
+} TSNarrowing;
+
+static TSMemberFields ts_narrowing_fields(const CBMRegisteredType *row) {
+    return (TSMemberFields){row->field_names, row->field_types};
+}
+
+static const CBMType *ts_narrowing_class(TSLSPContext *ctx, const char *name) {
+    return resolve_type_with_imports(ctx, parse_ts_type_text(ctx->arena, name, ctx->module_qn));
+}
+
+static TSNarrowingContext ts_narrowing_context(TSLSPContext *ctx) {
+    return (TSNarrowingContext){
+        .native = ctx,
+        .arena = ctx->arena,
+        .source = ctx->source,
+        .scope = ctx->current_scope,
+        .registry = ctx->registry,
+        .view_type = ts_type_view,
+        .fields = ts_narrowing_fields,
+        .parse_class = ts_narrowing_class,
+    };
+}
+
+extern TSNarrowing cbm_rust_ts_narrow_condition(const TSNarrowingContext *, TSNode, bool);
+
+static bool extract_narrowing(TSLSPContext *ctx, TSNode condition, const char **out_var,
+                              const CBMType **out_type, bool *out_inverted) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (g_ts_narrowing_legacy)
+        return extract_narrowing_c(ctx, condition, out_var, out_type, out_inverted);
+#endif
+    TSNarrowingContext input = ts_narrowing_context(ctx);
+    TSNarrowing narrow = cbm_rust_ts_narrow_condition(&input, condition, false);
+    *out_var = narrow.name;
+    *out_type = narrow.type;
+    *out_inverted = narrow.inverted;
+    return narrow.name && narrow.type;
+}
+
+static const CBMType *narrow_discriminated_union(TSLSPContext *ctx, TSNode condition,
+                                                 const char **out_var) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (g_ts_narrowing_legacy)
+        return narrow_discriminated_union_c(ctx, condition, out_var);
+#endif
+    TSNarrowingContext input = ts_narrowing_context(ctx);
+    TSNarrowing narrow = cbm_rust_ts_narrow_condition(&input, condition, true);
+    *out_var = narrow.name;
+    return narrow.type;
 }
 
 extern void cbm_rust_ts_resolve_jsx(const TSResolveCallInput *input,
