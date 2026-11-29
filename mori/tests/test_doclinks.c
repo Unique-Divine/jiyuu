@@ -968,6 +968,83 @@ TEST(doclinks_cs_reference_binding) {
     PASS();
 }
 
+TEST(doclinks_cs_reference_path_parity) {
+    char tmp[] = "/tmp/cbm_dlcs_path_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    th_write_file(TH_PATH(tmp, "Empty.cs"), "");
+    th_write_file(TH_PATH(tmp, "Target.cs"),
+                  "namespace Library.Nested {\n"
+                  "    public class Outer {\n"
+                  "        public class Inner { public static int Value; }\n"
+                  "    }\n"
+                  "}\n");
+    th_write_file(TH_PATH(tmp, "Docs.cs"),
+                  "using Alias = global::Library.Nested.Outer.Inner;\n"
+                  "using static Library.Nested.Outer.Inner;\n"
+                  "namespace Client {\n"
+                  "    /// <summary><see cref=\"Alias\"/>\n"
+                  "    /// <see cref=\"global::Library.Nested.Outer.Inner\"/>\n"
+                  "    /// <see cref=\"Value\"/> <see cref=\"Alias.Value\"/>\n"
+                  "    /// <see cref=\"Library.Nested.Missing\"/>\n"
+                  "    /// <see cref=\"Library.Nested.Outer.Unknown.Deep\"/>\n"
+                  "    /// <see cref=\"global::MissingNamespace.Child\"/>\n"
+                  "    /// <see cref=\"T:Unknown.A.B.C.D.E.F.G.H.I.J.K.L.M.N.O\"/>\n"
+                  "    /// <see cref=\"T:Unknown.A.B.C.D.E.F.G.H.I.J.K.L.M.N.O.P\"/>\n"
+                  "    /// </summary>\n"
+                  "    public class Docs { }\n"
+                  "}\n");
+
+    char rust_db[512];
+    char c_db[512];
+    snprintf(rust_db, sizeof(rust_db), "%s/rust.db", tmp);
+    snprintf(c_db, sizeof(c_db), "%s/c.db", tmp);
+    ASSERT_EQ(dm_index(tmp, rust_db, NULL), 0);
+    cbm_doclink_cs_test_use_c_path(true);
+    int rc = dm_index(tmp, c_db, NULL);
+    cbm_doclink_cs_test_use_c_path(false);
+    ASSERT_EQ(rc, 0);
+    char *rust = dm_doclink_state(rust_db);
+    char *c = dm_doclink_state(c_db);
+    ASSERT_NOT_NULL(rust);
+    ASSERT_NOT_NULL(c);
+    ASSERT_STR_EQ(rust, c);
+    free(rust);
+    free(c);
+
+    char props[256];
+    int n;
+    dm_edge(rust_db, "Docs.Docs", "Target.Outer.Inner", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    ASSERT_NOT_NULL(strstr(props, "\"count\":2"));
+    ASSERT_NOT_NULL(strstr(props, "\"line\":4"));
+    dm_edge(rust_db, "Docs.Docs", "Target.Outer.Inner.Value", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    ASSERT_NOT_NULL(strstr(props, "\"count\":2"));
+    const struct {
+        const char *raw;
+        const char *reason;
+    } rows[] = {
+        {"Library.Nested.Missing", "missing"},
+        {"Library.Nested.Outer.Unknown.Deep", "missing"},
+        {"global::MissingNamespace.Child", "external"},
+        {"T:Unknown.A.B.C.D.E.F.G.H.I.J.K.L.M.N.O", "external"},
+        {"T:Unknown.A.B.C.D.E.F.G.H.I.J.K.L.M.N.O.P", "unparseable"},
+    };
+    char reason[80];
+    for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
+        dm_row(rust_db, "Docs.cs", rows[i].raw, reason, sizeof(reason), NULL, 0);
+        ASSERT_STR_EQ(reason, rows[i].reason);
+    }
+    const char *ordered = "SELECT count(*) FROM doc_link_unresolved a "
+                          "JOIN doc_link_unresolved b ON a.rowid < b.rowid "
+                          "WHERE a.raw = 'Library.Nested.Missing' "
+                          "AND b.raw = 'Library.Nested.Outer.Unknown.Deep'";
+    ASSERT_EQ(dm_count(rust_db, ordered), 1);
+    ASSERT_EQ(dm_count(c_db, ordered), 1);
+    th_cleanup(tmp);
+    PASS();
+}
+
 /* ── Suite ───────────────────────────────────────────────────────── */
 
 SUITE(doclinks) {
@@ -1005,4 +1082,5 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_cs_node_binding_qn_limit);
     RUN_TEST(doclinks_cs_rejected_scope);
     RUN_TEST(doclinks_cs_reference_binding);
+    RUN_TEST(doclinks_cs_reference_path_parity);
 }
