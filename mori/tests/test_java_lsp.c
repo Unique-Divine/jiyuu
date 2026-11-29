@@ -2962,7 +2962,7 @@ TEST(jlsp_statement_scope_regression) {
     PASS();
 }
 
-TEST(jlsp_top_level_walk_parity) {
+TEST(jlsp_top_level_walk_regression) {
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
     if (!ts_parser_set_language(parser, tree_sitter_java())) {
@@ -3079,71 +3079,51 @@ TEST(jlsp_top_level_walk_parity) {
             continue;
         }
 
-        CBMResolvedCallArray outputs[2] = {0};
-        void (*walkers[])(JavaLSPContext *, TSNode) = {
-            java_lsp_process_file_c, java_lsp_process_file,
-        };
-        for (size_t w = 0; w < sizeof(walkers) / sizeof(walkers[0]); w++) {
-            JavaLSPContext ctx;
-            java_lsp_init(&ctx, &arena, source, len, &registry, "fixture",
-                          cases[i].no_module ? "" : "fixture.Main", &outputs[w]);
-            ctx.enclosing_method_qn = saved_method;
-            ctx.enclosing_super_qn = saved_super;
-            ctx.enclosing_class_short = saved_short;
-            CBMScope *scope = ctx.current_scope;
-            walkers[w](&ctx, root);
+        CBMResolvedCallArray output = {0};
+        JavaLSPContext ctx;
+        java_lsp_init(&ctx, &arena, source, len, &registry, "fixture",
+                      cases[i].no_module ? "" : "fixture.Main", &output);
+        ctx.enclosing_method_qn = saved_method;
+        ctx.enclosing_super_qn = saved_super;
+        ctx.enclosing_class_short = saved_short;
+        CBMScope *scope = ctx.current_scope;
+        java_lsp_process_file(&ctx, root);
 
-            if (ctx.current_scope != scope || scope->binding_count != 0 ||
-                ctx.enclosing_method_qn != saved_method || ctx.enclosing_class_qn ||
-                ctx.enclosing_super_qn != saved_super || ctx.enclosing_class_short != saved_short ||
-                ctx.enclosing_class_depth != 0 || ctx.eval_depth || ctx.statement_depth ||
-                ctx.walk_depth) {
-                printf("\n  Java walk case %zu, implementation %zu, context was not restored\n", i, w);
+        if (ctx.current_scope != scope || scope->binding_count != 0 ||
+            ctx.enclosing_method_qn != saved_method || ctx.enclosing_class_qn ||
+            ctx.enclosing_super_qn != saved_super || ctx.enclosing_class_short != saved_short ||
+            ctx.enclosing_class_depth != 0 || ctx.eval_depth || ctx.statement_depth ||
+            ctx.walk_depth) {
+            printf("\n  Java walk case %zu, context was not restored\n", i);
+            mismatches++;
+        }
+        const char *expected_package = cases[i].package_name ? cases[i].package_name : "fixture";
+        if (!jlsp_equal_optional_text(ctx.package_name, expected_package) ||
+            ctx.import_count != cases[i].import_count) {
+            printf("\n  Java walk case %zu, package or import count differed\n", i);
+            mismatches++;
+        }
+        for (int j = 0; j < ctx.import_count && j < cases[i].import_count; j++) {
+            if (!jlsp_equal_optional_text(ctx.import_local_names[j], cases[i].imports[j].local) ||
+                !jlsp_equal_optional_text(ctx.import_target_qns[j], cases[i].imports[j].target) ||
+                ctx.import_kinds[j] != cases[i].imports[j].kind) {
+                printf("\n  Java walk case %zu, import %d differed\n", i, j);
                 mismatches++;
-            }
-            const char *expected_package = cases[i].package_name ? cases[i].package_name : "fixture";
-            if (!jlsp_equal_optional_text(ctx.package_name, expected_package) ||
-                ctx.import_count != cases[i].import_count) {
-                printf("\n  Java walk case %zu, implementation %zu, package or import count differed\n", i, w);
-                mismatches++;
-            }
-            for (int j = 0; j < ctx.import_count && j < cases[i].import_count; j++) {
-                if (!jlsp_equal_optional_text(ctx.import_local_names[j], cases[i].imports[j].local) ||
-                    !jlsp_equal_optional_text(ctx.import_target_qns[j], cases[i].imports[j].target) ||
-                    ctx.import_kinds[j] != cases[i].imports[j].kind) {
-                    printf("\n  Java walk case %zu, implementation %zu, import %d differed\n", i, w, j);
-                    mismatches++;
-                }
-            }
-            if (outputs[w].count != cases[i].call_count) {
-                printf("\n  Java walk case %zu, implementation %zu, calls %d/%d\n",
-                       i, w, outputs[w].count, cases[i].call_count);
-                mismatches++;
-            }
-            for (int j = 0; j < outputs[w].count && j < cases[i].call_count; j++) {
-                const CBMResolvedCall *call = &outputs[w].items[j];
-                if (!jlsp_equal_optional_text(call->caller_qn, cases[i].calls[j].caller) ||
-                    !jlsp_equal_optional_text(call->callee_qn, cases[i].calls[j].callee) ||
-                    call->confidence < 0.5f || call->kind != CBM_RESOLVED_INVOCATION ||
-                    call->site_end_byte <= call->site_start_byte) {
-                    printf("\n  Java walk case %zu, implementation %zu, call %d differed (%s)\n",
-                           i, w, j, call->callee_qn ? call->callee_qn : "(null)");
-                    mismatches++;
-                }
             }
         }
-        for (int j = 0; j < outputs[0].count && j < outputs[1].count; j++) {
-            const CBMResolvedCall *c = &outputs[0].items[j];
-            const CBMResolvedCall *rust = &outputs[1].items[j];
-            if (!jlsp_equal_optional_text(c->caller_qn, rust->caller_qn) ||
-                !jlsp_equal_optional_text(c->callee_qn, rust->callee_qn) ||
-                !jlsp_equal_optional_text(c->strategy, rust->strategy) ||
-                !jlsp_equal_optional_text(c->reason, rust->reason) ||
-                !jlsp_equal_optional_text(c->callee_sig, rust->callee_sig) ||
-                c->confidence != rust->confidence || c->kind != rust->kind ||
-                c->source_origin != rust->source_origin ||
-                c->site_start_byte != rust->site_start_byte || c->site_end_byte != rust->site_end_byte) {
-                printf("\n  Java walk case %zu, call %d differed between C and Rust\n", i, j);
+        if (output.count != cases[i].call_count) {
+            printf("\n  Java walk case %zu, calls %d/%d\n",
+                   i, output.count, cases[i].call_count);
+            mismatches++;
+        }
+        for (int j = 0; j < output.count && j < cases[i].call_count; j++) {
+            const CBMResolvedCall *call = &output.items[j];
+            if (!jlsp_equal_optional_text(call->caller_qn, cases[i].calls[j].caller) ||
+                !jlsp_equal_optional_text(call->callee_qn, cases[i].calls[j].callee) ||
+                call->confidence < 0.5f || call->kind != CBM_RESOLVED_INVOCATION ||
+                call->site_end_byte <= call->site_start_byte) {
+                printf("\n  Java walk case %zu, call %d differed (%s)\n",
+                       i, j, call->callee_qn ? call->callee_qn : "(null)");
                 mismatches++;
             }
         }
@@ -3153,7 +3133,7 @@ TEST(jlsp_top_level_walk_parity) {
     cbm_arena_destroy(&arena);
     ts_parser_delete(parser);
     ASSERT_EQ(0, mismatches);
-    printf("\n  Compared %zu Java top-level walk cases in C and Rust.\n", count);
+    printf("\n  Verified %zu Java top-level walk cases.\n", count);
     PASS();
 }
 
@@ -3167,7 +3147,7 @@ void suite_java_lsp(void) {
     RUN_TEST(jlsp_method_invocation_regression);
     RUN_TEST(jlsp_compound_expression_regression);
     RUN_TEST(jlsp_statement_scope_regression);
-    RUN_TEST(jlsp_top_level_walk_parity);
+    RUN_TEST(jlsp_top_level_walk_regression);
     /* Strings / java.lang */
     RUN_TEST(jlsp_string_length);
     RUN_TEST(jlsp_string_concat_method);

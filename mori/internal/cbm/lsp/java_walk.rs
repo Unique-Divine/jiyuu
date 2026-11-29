@@ -7,7 +7,7 @@ use crate::go_eval::native::{Type, cbm_type_slice, cbm_type_unknown};
 use crate::java_expression::{Action, cbm_java_eval_expression_action};
 use crate::java_method::cbm_java_method_receiver;
 use crate::java_statement::{
-    Scope, cbm_java_process_block, cbm_scope_bind, cbm_scope_push,
+    Scope, cbm_scope_bind, cbm_scope_push, process_block,
 };
 use crate::java_type_name::cbm_arena_strdup;
 use crate::java_type_node::{
@@ -73,6 +73,18 @@ fn type_body(node: BorrowedNode<'_>) -> Option<BorrowedNode<'_>> {
         );
     }
     Some(body)
+}
+
+/// # Safety
+///
+/// C supplies a node from a live tree and initializes the output to a null
+/// node. A present type body replaces that output.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_java_type_body(node: &RawNode, out: &mut RawNode) {
+    // SAFETY: The node borrows the live tree for this call.
+    if let Some(body) = type_body(unsafe { BorrowedNode::from_root(node) }) {
+        *out = *body.as_raw();
+    }
 }
 
 struct Walk<'a> {
@@ -177,11 +189,11 @@ impl Walk<'_> {
         // SAFETY: The block belongs to this walk's tree and the scope slot
         // stays live through statement and resolver callbacks.
         unsafe {
-            cbm_java_process_block(
+            process_block(
                 self.ctx,
                 self.view.arena,
                 self.view.scope,
-                Some(node.as_raw()),
+                node.as_raw(),
             );
         }
     }

@@ -21,23 +21,20 @@ unsafe extern "C" {
 
 /// # Safety
 ///
-/// C lends a live context and arena. The scope slot belongs to the context
-/// and can be mutated by callbacks. A present node borrows the live tree.
-#[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn cbm_java_process_block(
+/// The context and arena stay live. The scope slot belongs to the context
+/// and can be mutated by callbacks. The node borrows the live tree.
+pub(crate) unsafe fn process_block(
     ctx: *mut JavaContext,
     arena: *mut Arena,
     scope: *mut Scope,
-    node: Option<&RawNode>,
+    node: &RawNode,
 ) {
     // SAFETY: Use the raw scope slot across callbacks that can change it.
     unsafe {
         let saved = *scope;
         *scope = cbm_scope_push(arena, saved);
-        if let Some(node) = node {
-            for child in BorrowedNode::from_root(node).named_children() {
-                cbm_java_process_block_child(ctx, child.as_raw());
-            }
+        for child in BorrowedNode::from_root(node).named_children() {
+            cbm_java_process_block_child(ctx, child.as_raw());
         }
         *scope = saved;
     }
@@ -132,7 +129,7 @@ unsafe extern "C" fn cbm_java_process_statement(
                 }
                 bind(name, element);
             }
-            b"block" => cbm_java_process_block(ctx, arena, scope, Some(raw)),
+            b"block" => process_block(ctx, arena, scope, raw),
             b"resource" => {
                 let name = text(node.field(c"name"));
                 if name.is_null() {
