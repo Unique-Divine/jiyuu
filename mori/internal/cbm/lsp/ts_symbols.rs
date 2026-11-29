@@ -4,10 +4,12 @@ use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr::null;
 
 use crate::go_eval::native::{Type, cbm_type_named, cbm_type_unknown};
+use crate::native_tree::RawNode;
 use crate::native_type_registry::{
     RegisteredFunc, TypeRegistry, cbm_registry_lookup_func,
     cbm_registry_lookup_type,
 };
+use crate::node_helpers::cbm_node_text;
 
 #[repr(C)]
 struct Scope {
@@ -351,5 +353,146 @@ unsafe extern "C" fn cbm_rust_ts_builtin_wrapper_class(
         b"bigint" => c"BigInt".as_ptr(),
         b"symbol" => c"Symbol".as_ptr(),
         _ => null(),
+    }
+}
+
+#[repr(C)]
+struct ImportModule {
+    module: *const c_char,
+    matched: bool,
+}
+
+type ResolveSymbol = unsafe extern "C" fn(
+    *mut c_void,
+    *const c_char,
+    *const c_char,
+    RawNode,
+) -> *const RegisteredFunc;
+
+impl Context {
+    fn import_module(&self, name: Option<&CStr>) -> ImportModule {
+        let mut result = ImportModule {
+            module: null(),
+            matched: false,
+        };
+        let Some(name) = name else {
+            return result;
+        };
+        for module in self.import_modules(name) {
+            result.matched = true;
+            // SAFETY: Valid import rows borrow NUL-terminated names from C.
+            if !result.module.is_null()
+                && unsafe { CStr::from_ptr(result.module) }
+                    != unsafe { CStr::from_ptr(module) }
+            {
+                result.module = null();
+                break;
+            }
+            result.module = module;
+        }
+        result
+    }
+
+    fn new_bare_class(&self, name: &CStr) -> Type {
+        if self.module_qn.is_null() {
+            return self.named(name.as_ptr());
+        }
+        let local = self.joined(self.module_qn, name.as_ptr());
+        if self.has_type(local) {
+            return self.named(local);
+        }
+        let import = self.import_module(Some(name));
+        if !import.module.is_null() {
+            return self.named(
+                self.imported_qn(import.module, self.alias(name.as_ptr())),
+            );
+        }
+        self.named(local)
+    }
+}
+
+/// # Safety
+/// The caller lends its context and the optional local binding name.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_rust_ts_import_module(
+    context: *const Context,
+    local: *const c_char,
+) -> ImportModule {
+    let name = (!local.is_null()).then(|| unsafe { CStr::from_ptr(local) });
+    // SAFETY: C lends a live context or supplies null.
+    unsafe { context.as_ref() }.map_or(
+        ImportModule {
+            module: null(),
+            matched: false,
+        },
+        |context| context.import_module(name),
+    )
+}
+
+/// # Safety
+/// C lends the context, the constructor AST, and the source it borrows.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_rust_ts_new_expression_type(
+    context: &Context,
+    source: *const c_char,
+    node: RawNode,
+) -> Type {
+    // SAFETY: The constructor and its copied token reference live resolver data.
+    unsafe {
+        let Some(constructor) = node.field(c"constructor") else {
+            return null();
+        };
+        let name = cbm_node_text(context.arena, constructor, source);
+        if name.is_null() {
+            return null();
+        }
+        let c_name = CStr::from_ptr(name);
+        if c_name.to_bytes().contains(&b'.') {
+            context.named(name)
+        } else {
+            context.new_bare_class(c_name)
+        }
+    }
+}
+
+/// # Safety
+/// C lends the live context, names, argument AST, and symbol selector.
+/// An optional matched output points to writable storage.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_rust_ts_lookup_namespace_call(
+    context: *const Context,
+    object: *const c_char,
+    method: *const c_char,
+    args: RawNode,
+    matched: *mut bool,
+    resolve: ResolveSymbol,
+) -> *const RegisteredFunc {
+    // SAFETY: The context and optional output are live for this call.
+    unsafe {
+        let mut is_import = false;
+        let target = if let Some(context) = context.as_ref()
+            && !object.is_null()
+        {
+            let imported = context.import_module(Some(CStr::from_ptr(object)));
+            is_import = imported.matched;
+            let module = if imported.matched {
+                imported.module
+            } else if !context.module_qn.is_null() {
+                context.joined(context.module_qn, object)
+            } else {
+                null()
+            };
+            if module.is_null() {
+                null()
+            } else {
+                resolve(context.native, module, method, args)
+            }
+        } else {
+            null()
+        };
+        if let Some(matched) = matched.as_mut() {
+            *matched = is_import;
+        }
+        target
     }
 }
