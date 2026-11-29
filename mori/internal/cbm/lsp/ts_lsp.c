@@ -218,6 +218,7 @@ static void ts_emit_rust(TSLSPContext *ctx, const char *callee, const char *stra
                               strategy, confidence, reason, site, mode, ts_push_resolved_call);
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 /* `reason` carries the name written at the site when it differs from the
  * callee's leaf (`bar()` through `import { foo as bar }`): the pipeline joins an
  * alias strategy by that name instead of by the callee QN's last segment. */
@@ -236,6 +237,7 @@ static void ts_emit_unresolved_call_at(TSLSPContext *ctx, const char *expr_text,
                                        TSNode site) {
     ts_emit_rust(ctx, expr_text, NULL, 0.0f, reason, site, TS_EMIT_UNRESOLVED);
 }
+#endif
 
 /* Parse a textual TS type into a CBMType through ts_type_text.rs. The parser
  * trims a leading ":" and surrounding whitespace, charges the thread's type
@@ -550,6 +552,7 @@ static const CBMScope *ts_scope_binding_owner(const CBMScope *scope, const char 
     return cbm_rust_ts_scope_binding_owner(scope, name);
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 static bool ts_scope_has_binding(const CBMScope *scope, const char *name) {
     return ts_scope_binding_owner(scope, name) != NULL;
 }
@@ -563,6 +566,7 @@ static const char *ts_import_export_name(const TSLSPContext *ctx, const char *lo
                                                 local)
                : local;
 }
+#endif
 
 static void ts_block_shadowed_reference_usage(TSLSPContext *ctx, const char *name, TSNode site) {
     if (!ctx || !ctx->usages || !name || !ctx->enclosing_func_qn || ts_node_is_null(site)) {
@@ -1572,10 +1576,17 @@ static const CBMType *narrow_discriminated_union(TSLSPContext *ctx, TSNode condi
     return NULL;
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
+static _Thread_local bool g_ts_jsx_legacy;
+
+void cbm_ts_lsp_test_set_jsx_legacy(bool legacy) {
+    g_ts_jsx_legacy = legacy;
+}
+
 // Resolve a JSX element opening — emits a resolved call edge for component invocations.
 // `<Foo prop={x}/>` and `<Foo>...</Foo>` both invoke the component as a function.
 // Lowercase first letter is treated as a JSX intrinsic (HTML element) and ignored.
-static void resolve_jsx_element(TSLSPContext *ctx, TSNode element_node) {
+static void resolve_jsx_element_c(TSLSPContext *ctx, TSNode element_node) {
     if (!ctx->jsx_mode)
         return;
     // The element's first named child is the opening element (or self-closing).
@@ -1652,6 +1663,25 @@ static void resolve_jsx_element(TSLSPContext *ctx, TSNode element_node) {
         }
     }
     ts_emit_unresolved_call_at(ctx, tag_name, "jsx_component_not_in_registry", tag);
+}
+
+#endif
+
+extern void cbm_rust_ts_resolve_jsx(const TSResolveCallInput *input,
+                                       const TSResolveCallOps *ops, TSNode element);
+
+static void resolve_jsx_element(TSLSPContext *ctx, TSNode element) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (g_ts_jsx_legacy) {
+        resolve_jsx_element_c(ctx, element);
+        return;
+    }
+#endif
+    if (!ctx->jsx_mode)
+        return;
+    TSSymbolContext symbols = ts_symbol_context(ctx);
+    TSResolveCallInput input = ts_resolve_call_input(ctx, &symbols);
+    cbm_rust_ts_resolve_jsx(&input, &ts_resolve_call_ops, element);
 }
 
 /* Namespace members need the same function boundary handling as top-level

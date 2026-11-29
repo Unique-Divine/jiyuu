@@ -5,6 +5,7 @@ use std::ptr::null;
 
 use crate::go_eval::native::Type;
 use crate::native_tree::RawNode;
+use crate::native_type_registry::cbm_registry_lookup_symbol;
 use crate::native_type_registry::{
     RegisteredFunc, RegisteredType, cbm_registry_lookup_type,
 };
@@ -591,4 +592,102 @@ unsafe extern "C" fn cbm_rust_ts_call_signature(
         }
         .signature_for_call(function, args, signature)
     }
+}
+
+impl Context<'_> {
+    fn jsx(&self, element: RawNode) {
+        if element.is_null() {
+            return;
+        }
+        // SAFETY: C lends the live syntax tree, registry, and resolver arena.
+        unsafe {
+            let tag = if element.is(c"jsx_element") {
+                element.named_children().next().unwrap_or(element)
+            } else {
+                element
+            };
+            let Some(name_node) = tag.field(c"name") else {
+                return;
+            };
+            let name = self.text(name_node);
+            if name.is_null() {
+                return;
+            }
+            let name_text = CStr::from_ptr(name);
+            // Intrinsics have no graph target. A local binding owns the
+            // identifier even when a same-named component exists.
+            if name_text.is_empty()
+                || name_text.to_bytes()[0].is_ascii_lowercase()
+                || self.symbols.has_binding(name)
+            {
+                return;
+            }
+            if !self.symbols.module_qn.is_null() {
+                let local = cbm_registry_lookup_symbol(
+                    self.symbols.registry,
+                    self.symbols.module_qn,
+                    name,
+                );
+                if !local.is_null() {
+                    self.resolved(local, c"lsp_ts_jsx", null(), tag, CALL);
+                    return;
+                }
+            }
+            if let Some(module) = self.symbols.import_modules(name_text).next() {
+                // The cross-file pass resolves relative specifiers to module
+                // QNs. A per-file edge to a raw specifier would hide that edge.
+                if CStr::from_ptr(module).to_bytes().starts_with(b".") {
+                    self.missing(name, c"jsx_import_unresolved_path", tag);
+                    return;
+                }
+                let member = self.symbols.alias(name);
+                let target = cbm_registry_lookup_symbol(
+                    self.symbols.registry,
+                    module,
+                    member,
+                );
+                if !target.is_null() {
+                    if member == name {
+                        self.resolved(
+                            target,
+                            c"lsp_ts_jsx_import",
+                            null(),
+                            tag,
+                            CALL,
+                        );
+                    } else {
+                        self.resolved(
+                            target,
+                            c"lsp_import_alias",
+                            name,
+                            tag,
+                            CALL,
+                        );
+                    }
+                    return;
+                }
+            }
+            self.missing(name, c"jsx_component_not_in_registry", tag);
+        }
+    }
+}
+
+/// # Safety
+/// C lends the resolver inputs, operations, and live tree through this call.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_rust_ts_resolve_jsx(
+    input: &Input,
+    ops: &Operations,
+    element: RawNode,
+) {
+    // SAFETY: C lends the symbol context for this call.
+    let Some(symbols) = (unsafe { input.symbols.as_ref() }) else {
+        return;
+    };
+    Context {
+        input,
+        symbols,
+        ops,
+    }
+    .jsx(element);
 }
