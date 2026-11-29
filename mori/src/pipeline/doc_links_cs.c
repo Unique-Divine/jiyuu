@@ -1016,10 +1016,6 @@ static void entity_twins(cs_index_t *ix) {
 
 /* ── Node binding ────────────────────────────────────────────────── */
 
-extern bool mori_cs_doclink_bind_nodes(const cbm_gbuf_t *graph, const char *module,
-                                      cs_type_t *types, int type_count, cs_member_t *members,
-                                      int member_count);
-
 /* ── Members by entity and name ──────────────────────────────────── */
 
 extern bool mori_cs_doclink_mark_special(cs_index_t *ix, CBMHashTable *table,
@@ -2511,53 +2507,6 @@ static void *build_failed(cs_index_t *ix, const char *step, const char *reason, 
     return NULL;
 }
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-/* The index's tables and the project files. false when memory ran out. */
-static bool build_tables_c(cs_index_t *ix, const cbm_doclink_build_in_t *in) {
-    cbm_arena_init(&ix->arena);
-    ix->project = in->ctx->project_name;
-    ix->bind_inherited = CS_BIND_INHERITED;
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    ix->bind_inherited = ix->bind_inherited || atomic_load(&cs_test_enable_inherited);
-#endif
-    ix->ns_by_key = cbm_ht_create(CBM_SZ_1K);
-    ix->ent_by_key = cbm_ht_create(CBM_SZ_4K);
-    ix->type_names = cbm_ht_create(CBM_SZ_4K);
-    ix->quarantine = cbm_ht_create(CBM_SZ_64);
-    ix->quarantine_test = cbm_ht_create(CBM_SZ_64);
-    ix->unit_by_dir = cbm_ht_create(CBM_SZ_256);
-    ix->project_dirs = cbm_ht_create(CBM_SZ_256);
-    ix->project_above = cbm_ht_create(CBM_SZ_256);
-    ix->group_by_stem = cbm_ht_create(CBM_SZ_256);
-    ix->specials = cbm_ht_create(CBM_SZ_256);
-    ix->stats = (cs_stats_t *)cbm_calloc(CBM_MEM_CLASS_OTHER, sizeof(cs_stats_t));
-    ix->msb = cbm_msb_new();
-    ix->nfiles = in->file_count;
-    ix->files = (cs_file_t *)ix_zalloc(ix, (size_t)in->file_count * sizeof(cs_file_t));
-    ix->run_count = in->run_file_count;
-    ix->run_to_file = (int *)cbm_alloc(CBM_MEM_CLASS_OTHER,
-                                       ((size_t)in->run_file_count + SKIP_ONE) * sizeof(int));
-    if (!ix->ns_by_key || !ix->ent_by_key || !ix->type_names || !ix->quarantine ||
-        !ix->quarantine_test || !ix->unit_by_dir || !ix->project_dirs || !ix->project_above ||
-        !ix->group_by_stem || !ix->specials || !ix->stats || !ix->msb || !ix->files ||
-        !ix->run_to_file) {
-        return false;
-    }
-    for (int i = 0; i < in->run_file_count; i++) {
-        ix->run_to_file[i] = CS_NONE;
-    }
-    /* namespace 0: the global one */
-    ix->nss = (cs_ns_t *)ix_zalloc(ix, CBM_SZ_256 * sizeof(cs_ns_t));
-    if (!ix->nss) {
-        return false;
-    }
-    ix->nscap = CBM_SZ_256;
-    ix->nnss = SKIP_ONE;
-    ix->nss[0] = (cs_ns_t){.parent = CS_NONE, .name = ""};
-    return collect_projects(ix, in);
-}
-#endif
-
 typedef struct {
     cs_index_t *index;
     CBMArena *arena;
@@ -2710,47 +2659,6 @@ static const char *build_files(cs_index_t *ix, const cbm_doclink_build_in_t *in)
     return mori_cs_doclink_build_files(&input, &api);
 }
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-typedef struct {
-    const char *path;
-    int idx;
-} cs_file_order_t;
-
-static int file_order_cmp(const void *a, const void *b) {
-    const cs_file_order_t *x = (const cs_file_order_t *)a;
-    const cs_file_order_t *y = (const cs_file_order_t *)b;
-    int c = strcmp(x->path ? x->path : "", y->path ? y->path : "");
-    return c ? c : (x->idx > y->idx) - (x->idx < y->idx);
-}
-
-/* Bind every file's declarations to graph nodes in path order. Return false
- * when memory runs out. */
-static bool build_nodes_c(cs_index_t *ix, const cbm_gbuf_t *g) {
-    cs_file_order_t *order = (cs_file_order_t *)cbm_alloc(
-        CBM_MEM_CLASS_OTHER, (size_t)(ix->nfiles ? ix->nfiles : 1) * sizeof(*order));
-    bool ok = order != NULL;
-    if (!order) {
-        ix->oom = true;
-    }
-    for (int i = 0; ok && i < ix->nfiles; i++) {
-        order[i] = (cs_file_order_t){ix->files[i].rel_path, i};
-    }
-    if (ok && ix->nfiles > 1) {
-        qsort(order, (size_t)ix->nfiles, sizeof(*order), file_order_cmp);
-    }
-    for (int i = 0; ok && i < ix->nfiles; i++) {
-        cs_file_t *f = &ix->files[order[i].idx];
-        /* Rust visits each declaration twice to group and bind its name. */
-        cs_scratch_work(PAIR_LEN * ((uint64_t)f->ntypes + (uint64_t)f->nmembers));
-        ok = mori_cs_doclink_bind_nodes(g, f->module_qn, f->types, f->ntypes, f->members,
-                                        f->nmembers);
-        ix->oom = ix->oom || !ok;
-    }
-    cbm_free(CBM_MEM_CLASS_OTHER, order);
-    return ok;
-}
-#endif
-
 extern bool mori_cs_doclink_bind_file_nodes(const cbm_gbuf_t *graph, cs_file_t *files,
                                            int count, bool *oom, void (*work)(uint64_t));
 
@@ -2788,55 +2696,6 @@ static void log_index(const cs_index_t *ix, const cs_msb_totals_t *msb) {
     cbm_log_info("doc_links.cs.msbuild", "project_files", b[0], "unevaluable", b[1],
                  "imports_outside", b[2], "open_projects", b[3]);
 }
-
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static atomic_bool cs_test_use_c_index_build;
-
-void cbm_doclink_cs_test_use_c_index_build(bool on) {
-    atomic_store(&cs_test_use_c_index_build, on);
-}
-
-static void *cs_build_c(const cbm_doclink_build_in_t *in) {
-    cs_index_t *ix = (cs_index_t *)cbm_calloc(CBM_MEM_CLASS_OTHER, sizeof(*ix));
-    if (!ix) {
-        return NULL;
-    }
-    if (!build_tables_c(ix, in)) {
-        return build_failed(ix, "tables", "alloc", NULL);
-    }
-    const char *bad = build_files(ix, in);
-    if (bad) {
-        return build_failed(ix, "scopes", bad[0] ? "bad_scope" : "alloc", bad);
-    }
-    cs_msb_totals_t msb = {0};
-    if (!units_collect_usings(ix, &msb)) {
-        return build_failed(ix, "projects", "alloc", NULL);
-    }
-    if (!build_entities(ix) || !entity_units(ix) || !entity_fulls(ix) || !build_named(ix)) {
-        return build_failed(ix, "entities", "alloc", NULL);
-    }
-    entity_twins(ix);
-    if (!build_nodes_c(ix, in->graph) || !build_binds(ix) || !build_mrefs(ix) || !build_extras(ix)) {
-        return build_failed(ix, "nodes", "alloc", NULL);
-    }
-    if (!build_name_scopes(ix) || !resolve_usings(ix)) {
-        return build_failed(ix, "usings", "alloc", NULL);
-    }
-    if (!resolve_bases(ix) || !spread_open(ix) || ix->oom) {
-        return build_failed(ix, "bases", "alloc", NULL);
-    }
-    /* only now: what the build's own lookups saw of the units' directives
-     * was not yet the whole index (NULL when memory ran out: no memo) */
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (!atomic_load(&cs_test_no_unit_memo))
-#endif
-    {
-        ix->unit_memo = mori_cs_doclink_unit_memo_new();
-    }
-    log_index(ix, &msb);
-    return ix;
-}
-#endif
 
 typedef struct {
     cs_index_t *(*allocate)(void);
@@ -2883,11 +2742,6 @@ static void publish_index(cs_index_t *ix, const cs_msb_totals_t *totals) {
 }
 
 static void *cs_build(const cbm_doclink_build_in_t *in) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&cs_test_use_c_index_build)) {
-        return cs_build_c(in);
-    }
-#endif
     static const cs_index_builder_t api = {
         .allocate = allocate_index,
         .tables = build_tables,

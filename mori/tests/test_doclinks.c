@@ -2143,7 +2143,7 @@ TEST(doclinks_cs_project_usings) {
     PASS();
 }
 
-TEST(doclinks_cs_index_build_parity) {
+TEST(doclinks_cs_index_build) {
     char tmp[] = "/tmp/cbm_dlcs_index_build_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
     th_write_file(TH_PATH(tmp, "App/App.csproj"),
@@ -2161,27 +2161,14 @@ TEST(doclinks_cs_index_build_parity) {
                   "/// <see cref=\"Tools\"/> <see cref=\"Tools.Run()\"/>\n"
                   "/// <see cref=\"Tools.Number\"/> <see cref=\"Tools.Missing\"/>\n"
                   "public class Docs { }\n");
-    char rust_db[512];
-    char c_db[512];
-    snprintf(rust_db, sizeof(rust_db), "%s/rust.db", tmp);
-    snprintf(c_db, sizeof(c_db), "%s/c.db", tmp);
-    ASSERT_EQ(dm_index(tmp, rust_db, NULL), 0);
-    cbm_doclink_cs_test_use_c_index_build(true);
-    int rc = dm_index(tmp, c_db, NULL);
-    cbm_doclink_cs_test_use_c_index_build(false);
-    ASSERT_EQ(rc, 0);
-    char *rust = dm_doclink_state(rust_db);
-    char *c = dm_doclink_state(c_db);
-    ASSERT_NOT_NULL(rust);
-    ASSERT_NOT_NULL(c);
-    ASSERT_STR_EQ(rust, c);
-    free(rust);
-    free(c);
+    char db[512];
+    snprintf(db, sizeof(db), "%s/graph.db", tmp);
+    ASSERT_EQ(dm_index(tmp, db, NULL), 0);
     char props[256];
     int n;
-    dm_edge(rust_db, "Docs.Docs", "More.Tools.Run", props, sizeof(props), &n);
+    dm_edge(db, "Docs.Docs", "More.Tools.Run", props, sizeof(props), &n);
     ASSERT_EQ(n, 1);
-    dm_edge(rust_db, "Docs.Docs", "Tools.Tools.Number", props, sizeof(props), &n);
+    dm_edge(db, "Docs.Docs", "Tools.Tools.Number", props, sizeof(props), &n);
     ASSERT_EQ(n, 1);
 
     const cbm_pipeline_ctx_t ctx = {.project_name = "p"};
@@ -2190,12 +2177,8 @@ TEST(doclinks_cs_index_build_parity) {
     const cbm_doclink_build_in_t empty = {.ctx = &ctx, .graph = graph};
     const cbm_doclink_resolver_t *resolver = &cbm_doclink_cs_resolver;
     void *empty_rust = resolver->build(&empty);
-    cbm_doclink_cs_test_use_c_index_build(true);
-    void *empty_c = resolver->build(&empty);
-    cbm_doclink_cs_test_use_c_index_build(false);
-    ASSERT_EQ(empty_rust == NULL, empty_c == NULL);
+    ASSERT_NOT_NULL(empty_rust);
     resolver->destroy(empty_rust);
-    resolver->destroy(empty_c);
     cbm_gbuf_free(graph);
     th_cleanup(tmp);
     PASS();
@@ -2260,5 +2243,5 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_cs_member_views);
     RUN_TEST(doclinks_cs_link_dispatch);
     RUN_TEST(doclinks_cs_project_usings);
-    RUN_TEST(doclinks_cs_index_build_parity);
+    RUN_TEST(doclinks_cs_index_build);
 }
