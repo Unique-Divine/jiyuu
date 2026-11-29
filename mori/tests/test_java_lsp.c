@@ -3540,6 +3540,205 @@ TEST(jlsp_lambda_carrier_regression) {
     PASS();
 }
 
+TEST(jlsp_method_reference_parity) {
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    if (!ts_parser_set_language(parser, tree_sitter_java())) {
+        ts_parser_delete(parser);
+        FAIL("failed to load the Java grammar");
+    }
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    const char *subject_qn = "fixture.Main.Subject";
+    const char *target_qn = "fixture.Target";
+    const char *zero = "fixture.Target.callZero";
+    const char *one = "fixture.Target.callOne";
+    const char *two = "fixture.Target.callTwo";
+    const CBMRegisteredType types[] = {
+        {.qualified_name = subject_qn, .short_name = "Subject", .namespace_qn = "fixture"},
+        {.qualified_name = target_qn, .short_name = "Target", .namespace_qn = "fixture"},
+        {.qualified_name = "fixture.Bare", .short_name = "Bare", .namespace_qn = "fixture"},
+    };
+    for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); i++)
+        cbm_registry_add_type(&registry, types[i]);
+    const CBMType *target = cbm_type_named(&arena, target_qn);
+    const CBMType *runnable = cbm_type_named(&arena, "java.lang.Runnable");
+    const CBMType *consumer = cbm_type_template(&arena, "java.util.function.Consumer", &target, 1);
+    const CBMType *pair[] = {target, target};
+    const CBMType *bi_consumer = cbm_type_template(&arena, "java.util.function.BiConsumer", pair, 2);
+    const struct {
+        const char *owner;
+        const char *name;
+        const char *qn;
+        const CBMType *params[4];
+    } methods[] = {
+        {target_qn, "call", zero, {NULL}},
+        {target_qn, "call", one, {target}},
+        {target_qn, "call", two, {target, target}},
+        {target_qn, "Target", "fixture.Target.Target", {NULL}},
+        {subject_qn, "accept", "fixture.Main.Subject.accept", {consumer}},
+        {subject_qn, "mix", "fixture.Main.Subject.mix", {runnable, consumer, bi_consumer}},
+        {subject_qn, "opaque", "fixture.Main.Subject.opaque", {target}},
+    };
+    for (size_t i = 0; i < sizeof(methods) / sizeof(methods[0]); i++) {
+        const CBMType *params[] = {methods[i].params[0], methods[i].params[1], methods[i].params[2], NULL};
+        cbm_registry_add_func(&registry, (CBMRegisteredFunc){
+            .qualified_name = methods[i].qn, .receiver_type = methods[i].owner,
+            .short_name = methods[i].name, .min_params = -1,
+            .signature = cbm_type_func(&arena, NULL, params, NULL),
+        });
+    }
+    const CBMType *edge_params[33] = {0};
+    const CBMType *integer = cbm_type_builtin(&arena, "int");
+    for (size_t i = 0; i < 31; i++)
+        edge_params[i] = integer;
+    edge_params[31] = consumer;
+    cbm_registry_add_func(&registry, (CBMRegisteredFunc){
+        .qualified_name = "fixture.Main.Subject.edge", .receiver_type = subject_qn,
+        .short_name = "edge", .min_params = -1,
+        .signature = cbm_type_func(&arena, NULL, edge_params, NULL),
+    });
+    cbm_registry_finalize(&registry);
+
+    const struct {
+        const char *source;
+        int reference_count;
+        struct {
+            const char *callee;
+            const char *strategy;
+            const char *reason;
+            const char *site;
+        } references[3];
+    } cases[] = {
+        {.source = ""},
+        {"class Subject { void run() { Runnable r = Target::call; } }", 1,
+         {{zero, "lsp_method_ref", NULL, "call"}}},
+        {"class Subject { void run(Target t) { Runnable r = t::call; } }", 1,
+         {{zero, "lsp_method_ref", NULL, "call"}}},
+        {"class Subject { void run(Target t) { Runnable a = t::call; Runnable b = Target::call; } }", 2,
+         {{zero, "lsp_method_ref", NULL, "call"}, {zero, "lsp_method_ref", NULL, "call"}}},
+        {"class Subject { void run() { Runnable r = Target<String>::call; } }", 1,
+         {{zero, "lsp_method_ref", NULL, "call"}}},
+        {"class Subject { void run() { Runnable r = Target::<String>call; } }", 1,
+         {{zero, "lsp_method_ref", NULL, "call"}}},
+        {"class Subject { void run() { Runnable r = Target::new; } }", 1,
+         {{"fixture.Target.Target", "lsp_method_ref_ctor", NULL, "Target"}}},
+        {"class Subject { void run() { Runnable r = Target<String>::new; } }", 1,
+         {{"fixture.Target.Target", "lsp_method_ref_ctor", NULL, "Target<String>"}}},
+        {"class Subject { void run() { Runnable r = Bare::new; } }", 1,
+         {{"fixture.Bare", "lsp_unresolved", "method_reference_constructor_not_materialized", "Bare"}}},
+        {"class Subject { void run() { Runnable r = (notBound)::call; } }", 1,
+         {{"call", "lsp_unresolved", "method_reference_unknown_lhs", "call"}}},
+        {"class Subject { void run() { Runnable r = Target::missing; } }", 1,
+         {{"fixture.Target.missing", "lsp_unresolved", "method_reference_no_match", "missing"}}},
+        {"class Subject { void run() { accept(Target::call); } }", 1,
+         {{one, "lsp_method_ref", NULL, "call"}}},
+        {"class Subject { void run(Target t) { mix(t::call, Target::call, t::call); } }", 3,
+         {{zero, "lsp_method_ref", NULL, "call"}, {one, "lsp_method_ref", NULL, "call"},
+          {two, "lsp_method_ref", NULL, "call"}}},
+        {"class Subject { void run() { accept(0, Target::call); } }", 1,
+         {{zero, "lsp_method_ref", NULL, "call"}}},
+        {"class Subject { void run() { opaque(Target::call); } }", 1,
+         {{zero, "lsp_method_ref", NULL, "call"}}},
+        {"class Subject { void run() { missing(Target::call); } }", 1,
+         {{zero, "lsp_method_ref", NULL, "call"}}},
+        {"class Subject { void run() { edge("
+         "0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,"
+         "Target::call); } }", 1, {{one, "lsp_method_ref", NULL, "call"}}},
+        {"class Subject { void run() { edge("
+         "0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,"
+         "Target::call); } }", 1, {{zero, "lsp_method_ref", NULL, "call"}}},
+        {.source = "class Subject { static { Runnable r = Target::call; } }"},
+    };
+
+    int mismatches = 0;
+    size_t count = sizeof(cases) / sizeof(cases[0]);
+    for (size_t i = 0; i < count; i++) {
+        const char *source = cases[i].source;
+        uint32_t len = (uint32_t)strlen(source);
+        TSTree *tree = ts_parser_parse_string(parser, NULL, source, len);
+        if (!tree || ts_node_has_error(ts_tree_root_node(tree))) {
+            printf("\n  Java method reference case %zu could not parse\n", i);
+            mismatches++;
+            if (tree)
+                ts_tree_delete(tree);
+            continue;
+        }
+        TSNode root = ts_tree_root_node(tree);
+        CBMResolvedCallArray outputs[2] = {0};
+        void (*walkers[])(JavaLSPContext *, TSNode) = {
+            java_lsp_process_file_c_method_refs, java_lsp_process_file,
+        };
+        for (size_t w = 0; w < sizeof(walkers) / sizeof(walkers[0]); w++) {
+            JavaLSPContext ctx;
+            java_lsp_init(&ctx, &arena, source, (int)len, &registry, "fixture", "fixture.Main",
+                          &outputs[w]);
+            walkers[w](&ctx, root);
+            int found = 0;
+            for (int j = 0; j < outputs[w].count; j++) {
+                const CBMResolvedCall *call = &outputs[w].items[j];
+                if (call->kind != CBM_RESOLVED_CALL_REFERENCE)
+                    continue;
+                int k = found++;
+                if (k >= cases[i].reference_count)
+                    continue;
+                const char *site = cases[i].references[k].site;
+                size_t site_len = strlen(site);
+                float confidence = cases[i].references[k].reason ? 0.0f : 0.90f;
+                if (!jlsp_equal_optional_text(call->caller_qn, "fixture.Main.Subject.run") ||
+                    !jlsp_equal_optional_text(call->callee_qn, cases[i].references[k].callee) ||
+                    !jlsp_equal_optional_text(call->strategy, cases[i].references[k].strategy) ||
+                    !jlsp_equal_optional_text(call->reason, cases[i].references[k].reason) ||
+                    call->confidence != confidence || call->callee_sig ||
+                    call->source_origin != CBM_SOURCE_ORIGIN_RAW || call->site_end_byte > len ||
+                    call->site_end_byte < call->site_start_byte ||
+                    call->site_end_byte - call->site_start_byte != site_len ||
+                    memcmp(source + call->site_start_byte, site, site_len) != 0) {
+                    printf("\n  Java method reference case %zu, implementation %zu, row %d differed "
+                           "(%s, %s, bytes %u..%u)\n", i, w, k,
+                           call->callee_qn ? call->callee_qn : "(null)",
+                           call->reason ? call->reason : "resolved",
+                           call->site_start_byte, call->site_end_byte);
+                    mismatches++;
+                }
+            }
+            if (found != cases[i].reference_count) {
+                printf("\n  Java method reference case %zu, implementation %zu, refs %d/%d\n",
+                       i, w, found, cases[i].reference_count);
+                mismatches++;
+            }
+        }
+        if (outputs[0].count != outputs[1].count) {
+            printf("\n  Java method reference case %zu, call counts C %d, Rust %d\n",
+                   i, outputs[0].count, outputs[1].count);
+            mismatches++;
+        }
+        for (int j = 0; j < outputs[0].count && j < outputs[1].count; j++) {
+            const CBMResolvedCall *c = &outputs[0].items[j];
+            const CBMResolvedCall *rust = &outputs[1].items[j];
+            if (!jlsp_equal_optional_text(c->caller_qn, rust->caller_qn) ||
+                !jlsp_equal_optional_text(c->callee_qn, rust->callee_qn) ||
+                !jlsp_equal_optional_text(c->strategy, rust->strategy) ||
+                !jlsp_equal_optional_text(c->reason, rust->reason) ||
+                !jlsp_equal_optional_text(c->callee_sig, rust->callee_sig) ||
+                c->confidence != rust->confidence || c->kind != rust->kind ||
+                c->source_origin != rust->source_origin ||
+                c->site_start_byte != rust->site_start_byte || c->site_end_byte != rust->site_end_byte) {
+                printf("\n  Java method reference case %zu, call %d differed between C and Rust\n", i, j);
+                mismatches++;
+            }
+        }
+        ts_tree_delete(tree);
+    }
+    cbm_arena_destroy(&arena);
+    ts_parser_delete(parser);
+    ASSERT_EQ(0, mismatches);
+    printf("\n  Compared %zu Java method reference cases in C and Rust.\n", count);
+    PASS();
+}
+
 void suite_java_lsp(void) {
     RUN_TEST(jlsp_type_node_regression);
     RUN_TEST(jlsp_member_lookup_regression);
@@ -3554,6 +3753,7 @@ void suite_java_lsp(void) {
     RUN_TEST(jlsp_call_edge_regression);
     RUN_TEST(jlsp_lambda_inference_regression);
     RUN_TEST(jlsp_lambda_carrier_regression);
+    RUN_TEST(jlsp_method_reference_parity);
     /* Strings / java.lang */
     RUN_TEST(jlsp_string_length);
     RUN_TEST(jlsp_string_concat_method);
