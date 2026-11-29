@@ -407,8 +407,7 @@ impl Build<'_> {
     }
 }
 
-#[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn mori_go_register_definitions(
+pub(crate) unsafe fn mori_go_register_definitions(
     context: *mut c_void,
     arena: *mut c_void,
     ops: *const Operations,

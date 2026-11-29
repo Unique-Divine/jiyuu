@@ -6,10 +6,6 @@
 #include "lsp/scope.c"
 #include "lsp/type_registry.c"
 #include "lsp/go_bridge_native.c"
-#ifdef CBM_ENABLE_TEST_SEAMS
-#include "lsp/go_resolver_bridge.c"
-#endif
-#include "lsp/go_bridge_entry.c"
 #include "lsp/generated/go_stdlib_data.c"
 #include "lsp/c_lsp.c"
 #include "lsp/generated/c_stdlib_data.c"

@@ -495,14 +495,14 @@ unsafe extern "C" fn eval_cancelled(context: *mut c_void) -> bool {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn mori_go_bridge_receiver_type_name(
+unsafe extern "C" fn cbm_go_receiver_type_name(
     arena: *mut Arena,
     receiver: RawNode,
     source: *const c_char,
     len: c_int,
-) -> *const c_char {
+) -> *mut c_char {
     if source.is_null() || len < 0 || receiver.is_null() {
-        return null();
+        return null_mut();
     }
     // SAFETY: The extractor pins the source and tree for the call.
     unsafe {
@@ -512,11 +512,12 @@ unsafe extern "C" fn mori_go_bridge_receiver_type_name(
             source.cast(),
             len as usize,
         )
+        .cast_mut()
     }
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn mori_go_bridge_init_qn(
+unsafe extern "C" fn cbm_go_init_qn(
     arena: *mut Arena,
     base: *const c_char,
     path: *const c_char,
@@ -555,7 +556,7 @@ unsafe fn file_parts(result: *mut FileResult) -> FileParts {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn mori_go_bridge_local(
+unsafe extern "C" fn cbm_run_go_lsp_status(
     arena: *mut Arena,
     result: *mut FileResult,
     source: *const c_char,
@@ -714,7 +715,7 @@ unsafe fn walk_cross(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn mori_go_bridge_cross(
+unsafe extern "C" fn cbm_run_go_lsp_cross_status(
     arena: *mut Arena,
     source: *const c_char,
     len: c_int,
@@ -758,7 +759,7 @@ unsafe extern "C" fn mori_go_bridge_cross(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn mori_go_bridge_project_registry(
+unsafe extern "C" fn cbm_go_build_cross_registry(
     arena: *mut Arena,
     defs: *const c_void,
     def_count: c_int,
@@ -790,7 +791,7 @@ unsafe extern "C" fn mori_go_bridge_project_registry(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn mori_go_bridge_cross_with_registry(
+unsafe extern "C" fn cbm_run_go_lsp_cross_with_registry_status(
     arena: *mut Arena,
     source: *const c_char,
     len: c_int,
@@ -908,7 +909,7 @@ unsafe extern "C" fn metadata_stage(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn mori_go_bridge_metadata(
+unsafe extern "C" fn cbm_go_resolve_cross_metadata(
     result: *mut FileResult,
     reg: *const TypeRegistry,
     names: Names,

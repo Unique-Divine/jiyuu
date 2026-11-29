@@ -736,10 +736,7 @@ unsafe fn with_input<T>(
     operation(&file, root)
 }
 
-#[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn mori_go_walk_file(
-    input: *const Input,
-) -> ResolveStatus {
+pub(crate) unsafe fn mori_go_walk_file(input: *const Input) -> ResolveStatus {
     unsafe {
         with_input(input, |file, root| {
             if file.keep_working() {

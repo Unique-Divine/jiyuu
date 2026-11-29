@@ -278,8 +278,7 @@ fn refine(registry: &Registry<'_>, root: Node<'_>) {
     }
 }
 
-#[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn mori_go_refine_generics(input: *const Input) {
+pub(crate) unsafe fn mori_go_refine_generics(input: *const Input) {
     // SAFETY: The host lends this input, source, and AST for the call.
     let input = unsafe { &*input };
     let root = unsafe { BorrowedNode::from_root(&input.root) };

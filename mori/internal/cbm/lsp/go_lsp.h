@@ -126,8 +126,6 @@ CBMGoResolveStatus cbm_go_resolve_cross_metadata(
     const char **import_qns, int import_count, const _Atomic int *cancelled);
 
 #ifdef CBM_ENABLE_TEST_SEAMS
-void cbm_go_test_use_c_bridge(bool use_c);
-
 /* Cancel this thread's next Go walk after it stages the given row count.
  * Zero cancels between metadata and the walk. A negative count disables it. */
 void cbm_go_test_cancel_walk_after(int rows);

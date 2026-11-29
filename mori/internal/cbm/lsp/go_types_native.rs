@@ -178,8 +178,7 @@ impl TypeContext for NativeContext<'_> {
     }
 }
 
-#[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn mori_go_parse_type(
+pub(crate) unsafe fn mori_go_parse_type(
     root: RawNode,
     source: Bytes,
     package: *const c_char,

@@ -358,3 +358,25 @@ TSTree *mori_go_bridge_parse(TSParser *parser, const char *source, uint32_t len,
     TSParseOptions options = {.payload = (void *)cancelled, .progress_callback = progress};
     return cbm_parse_source(parser, source, len, options);
 }
+
+void cbm_run_go_lsp(CBMArena *arena, CBMFileResult *result, const char *source, int source_len,
+                    TSNode root, const char *rel_path) {
+    (void)cbm_run_go_lsp_status(arena, result, source, source_len, root, rel_path, NULL);
+}
+
+void cbm_run_go_lsp_cross(
+    CBMArena *arena, const char *source, int source_len, const char *module_qn,
+    const char *rel_path, CBMLSPDef *defs, int def_count, const char **import_names,
+    const char **import_qns, int import_count, TSTree *cached_tree, CBMResolvedCallArray *out) {
+    (void)cbm_run_go_lsp_cross_status(arena, source, source_len, module_qn, rel_path, defs, def_count,
+                                     import_names, import_qns, import_count, cached_tree, out, NULL);
+}
+
+void cbm_run_go_lsp_cross_with_registry(
+    CBMArena *arena, const char *source, int source_len, const char *module_qn,
+    const char *rel_path, CBMTypeRegistry *reg, const char **import_names,
+    const char **import_qns, int import_count, TSTree *cached_tree, CBMResolvedCallArray *out) {
+    (void)cbm_run_go_lsp_cross_with_registry_status(
+        arena, source, source_len, module_qn, rel_path, reg, import_names, import_qns, import_count,
+        cached_tree, out, NULL);
+}

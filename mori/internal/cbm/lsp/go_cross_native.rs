@@ -187,7 +187,6 @@ unsafe fn native_slice<'a, T>(items: *const T, count: usize) -> &'a [T] {
     unsafe { slice::from_raw_parts(items, count) }
 }
 
-#[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn mori_go_resolve_metadata(
     rows: *const NativeCall,
     count: usize,
