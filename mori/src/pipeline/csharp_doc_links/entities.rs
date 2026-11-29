@@ -263,7 +263,11 @@ unsafe extern "C" fn mori_cs_doclink_build_named(
         nested,
         nested_count: nested_count as c_int,
     };
-    unsafe { ffi_output::write(out, tables) };
+    unsafe {
+        ffi_output::written(top, top_count);
+        ffi_output::written(nested, nested_count);
+        ffi_output::write(out, tables);
+    }
     true
 }
 
@@ -283,4 +287,5 @@ unsafe extern "C" fn mori_cs_doclink_entity_twins(
     let top = unsafe { initialized(tables.top, tables.top_count) };
     let nested = unsafe { initialized(tables.nested, tables.nested_count) };
     join_twins(entities, top, nested);
+    ffi_output::rows(entities);
 }
