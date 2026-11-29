@@ -291,7 +291,8 @@ static void c_update_fp_target(CLSPContext *ctx, const char *var_name, const cha
 // dynamically (GetProcAddress, dlsym, or custom resolver).
 // Returns the function name string (without quotes), or NULL.
 // Sets *out_has_cast to true if the expression was wrapped in a cast.
-static const char *c_extract_dll_resolve_name(CLSPContext *ctx, TSNode expr, bool *out_has_cast) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+static const char *c_extract_dll_resolve_name_c(CLSPContext *ctx, TSNode expr, bool *out_has_cast) {
     if (ts_node_is_null(expr))
         return NULL;
     *out_has_cast = false;
@@ -387,6 +388,22 @@ static const char *c_extract_dll_resolve_name(CLSPContext *ctx, TSNode expr, boo
     }
     return NULL;
 }
+#endif
+
+extern const char *cbm_rust_c_extract_dll_resolve_name(CBMArena *, const char *, TSNode, bool *);
+
+static const char *c_extract_dll_resolve_name(CLSPContext *ctx, TSNode expr, bool *out_has_cast) {
+    return cbm_rust_c_extract_dll_resolve_name(ctx->arena, ctx->source, expr, out_has_cast);
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+const char *cbm_c_lsp_test_dll_resolve_name(CBMArena *arena, const char *source, TSNode expr,
+                                           bool *out_has_cast, bool legacy) {
+    CLSPContext ctx = {.arena = arena, .source = source};
+    return legacy ? c_extract_dll_resolve_name_c(&ctx, expr, out_has_cast)
+                  : c_extract_dll_resolve_name(&ctx, expr, out_has_cast);
+}
+#endif
 
 // --- Helper: pending template calls (member calls on TYPE_PARAM inside templates) ---
 static void c_add_pending_template_call(CLSPContext *ctx, const char *func_qn,
