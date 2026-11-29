@@ -404,6 +404,10 @@ mod php_calls;
 #[path = "../internal/cbm/lsp/php_callable_sites.rs"]
 mod php_callable_sites;
 
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_body_walk.rs"]
+mod php_body_walk;
+
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "../internal/cbm/lsp/ruby_lookup.rs"]
 mod ruby_lookup;

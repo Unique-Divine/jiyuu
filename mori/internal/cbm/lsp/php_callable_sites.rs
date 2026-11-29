@@ -5,7 +5,7 @@ use std::slice;
 
 use crate::native_tree::{BorrowedNode as Node, RawNode};
 
-fn is_first_class_callable(call: Node<'_>) -> bool {
+pub(crate) fn is_first_class_callable(call: Node<'_>) -> bool {
     let Some(arguments) = call.field(c"arguments") else {
         return false;
     };

@@ -67,7 +67,7 @@ fn clean(arena: *mut Arena, mut raw: &[u8]) -> *mut c_char {
 ///
 /// C lends the file arena and a nullable NUL-terminated comment.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_php_clean_doc(
+pub(crate) unsafe extern "C" fn cbm_php_clean_doc(
     arena: *mut Arena,
     raw: *const c_char,
 ) -> *mut c_char {

@@ -37,6 +37,7 @@ extern const TSLanguage *tree_sitter_php_only(void);
 
 /* Forward decls */
 static void php_resolve_calls_in_node_inner(PHPLSPContext *ctx, TSNode node);
+extern void cbm_php_walk_body_node(PHPLSPContext *ctx, const TSNode *node);
 
 /* Depth-guarded entry for the AST call-resolution walk. The walk recurses once
  * per nesting level; a deeply-nested or cyclic file can overflow the native
@@ -49,7 +50,10 @@ static void php_resolve_calls_in_node(PHPLSPContext *ctx, TSNode node) {
     if (ctx->walk_depth >= cbm_lsp_max_walk_depth())
         return;
     ctx->walk_depth++;
-    php_resolve_calls_in_node_inner(ctx, node);
+    if (ctx->use_c_body_walk)
+        php_resolve_calls_in_node_inner(ctx, node);
+    else
+        cbm_php_walk_body_node(ctx, &node);
     ctx->walk_depth--;
 }
 extern void cbm_php_process_function_scope(PHPLSPContext *ctx, const TSNode *node);
@@ -1539,6 +1543,64 @@ static void process_if_statement(PHPLSPContext *ctx, TSNode node) {
     if (body_is_terminator && has_neg_nw && neg_nw.var_name && neg_nw.type) {
         cbm_scope_bind(ctx->current_scope, neg_nw.var_name, neg_nw.type);
     }
+}
+
+void cbm_php_body_assignment(PHPLSPContext *ctx, const TSNode *node);
+void cbm_php_body_foreach(PHPLSPContext *ctx, const TSNode *node);
+void cbm_php_body_catch(PHPLSPContext *ctx, const TSNode *node);
+void cbm_php_body_if(PHPLSPContext *ctx, const TSNode *node);
+void cbm_php_body_assert(PHPLSPContext *ctx, const TSNode *node);
+void cbm_php_body_call(PHPLSPContext *ctx, const TSNode *node, bool reference);
+bool cbm_php_body_named_receiver(PHPLSPContext *ctx, const TSNode *node, const char **name);
+const char *cbm_php_body_swap_class(PHPLSPContext *ctx, const char *name);
+
+void cbm_php_body_assignment(PHPLSPContext *ctx, const TSNode *node) {
+    cbm_ffi_ts_node_written(node);
+    process_assignment(ctx, *node);
+}
+
+void cbm_php_body_foreach(PHPLSPContext *ctx, const TSNode *node) {
+    cbm_ffi_ts_node_written(node);
+    process_foreach(ctx, *node);
+}
+
+void cbm_php_body_catch(PHPLSPContext *ctx, const TSNode *node) {
+    cbm_ffi_ts_node_written(node);
+    process_catch(ctx, *node);
+}
+
+void cbm_php_body_if(PHPLSPContext *ctx, const TSNode *node) {
+    cbm_ffi_ts_node_written(node);
+    process_if_statement(ctx, *node);
+}
+
+void cbm_php_body_assert(PHPLSPContext *ctx, const TSNode *node) {
+    cbm_ffi_ts_node_written(node);
+    apply_assert_narrowing(ctx, *node);
+}
+
+void cbm_php_body_call(PHPLSPContext *ctx, const TSNode *node, bool reference) {
+    cbm_ffi_ts_node_written(node);
+    int first = ctx->resolved_calls ? ctx->resolved_calls->count : -1;
+    php_resolve_call(ctx, *node,
+                     reference ? CBM_RESOLVED_CALL_REFERENCE : CBM_RESOLVED_INVOCATION);
+    TSNode site = reference ? php_callable_reference_leaf(ctx, *node) : *node;
+    php_stamp_resolved_site(ctx, first, site);
+}
+
+bool cbm_php_body_named_receiver(PHPLSPContext *ctx, const TSNode *node, const char **name) {
+    cbm_ffi_ts_node_written(node);
+    const CBMType *type = php_eval_expr_type(ctx, *node);
+    if (!type || type->kind != CBM_TYPE_NAMED)
+        return false;
+    *name = type->data.named.qualified_name;
+    return true;
+}
+
+const char *cbm_php_body_swap_class(PHPLSPContext *ctx, const char *name) {
+    const char *previous = ctx->enclosing_class_qn;
+    ctx->enclosing_class_qn = name;
+    return previous;
 }
 
 /* Walk a subtree, binding scope and resolving calls. */
