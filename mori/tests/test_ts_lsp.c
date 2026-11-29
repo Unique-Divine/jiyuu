@@ -691,21 +691,16 @@ static int check_import_aliases(const char *source, bool has_import_map,
     TSNode root = ts_tree_root_node(tree);
     CBMArena arena;
     cbm_arena_init(&arena);
-    TSLSPContext rust;
-    ts_lsp_init(&rust, &arena, source, (int)len, NULL, "test.main", false, false, false, NULL);
+    TSLSPContext ctx;
+    ts_lsp_init(&ctx, &arena, source, (int)len, NULL, "test.main", false, false, false, NULL);
     if (has_import_map)
-        ts_lsp_add_import(&rust, "binding", "test.lib");
-    TSLSPContext legacy = rust;
-    cbm_ts_lsp_test_collect_import_aliases(&rust, root, false);
-    cbm_ts_lsp_test_collect_import_aliases(&legacy, root, true);
+        ts_lsp_add_import(&ctx, "binding", "test.lib");
+    cbm_ts_lsp_test_collect_import_aliases(&ctx, root);
 
-    ASSERT_EQ(rust.import_alias_count, legacy.import_alias_count);
-    ASSERT_EQ(rust.import_alias_count, expected_count);
+    ASSERT_EQ(ctx.import_alias_count, expected_count);
     for (int i = 0; i < expected_count; i++) {
-        ASSERT_STR_EQ(rust.import_alias_locals[i], legacy.import_alias_locals[i]);
-        ASSERT_STR_EQ(rust.import_alias_exports[i], legacy.import_alias_exports[i]);
-        ASSERT_STR_EQ(rust.import_alias_locals[i], expected[i].local);
-        ASSERT_STR_EQ(rust.import_alias_exports[i], expected[i].exported);
+        ASSERT_STR_EQ(ctx.import_alias_locals[i], expected[i].local);
+        ASSERT_STR_EQ(ctx.import_alias_exports[i], expected[i].exported);
     }
     cbm_arena_destroy(&arena);
     ts_tree_delete(tree);

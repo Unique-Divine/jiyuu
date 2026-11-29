@@ -255,22 +255,6 @@ static bool node_kind_is(TSNode node, const char *kind) {
     return strcmp(ts_node_type(node), kind) == 0;
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-// Find the first named child of `node` of the specified kind.
-static TSNode find_first_kind(TSNode node, const char *kind) {
-    if (ts_node_is_null(node))
-        return node;
-    uint32_t nc = ts_node_named_child_count(node);
-    for (uint32_t i = 0; i < nc; i++) {
-        TSNode c = ts_node_named_child(node, i);
-        if (!ts_node_is_null(c) && strcmp(ts_node_type(c), kind) == 0)
-            return c;
-    }
-    TSNode null_node = {0};
-    return null_node;
-}
-#endif
-
 /* `reason` carries the name written at the site when it differs from the
  * callee's leaf (`bar()` through `import { foo as bar }`): the pipeline joins an
  * alias strategy by that name instead of by the callee QN's last segment. */
@@ -3675,41 +3659,8 @@ static void ts_lsp_collect_import_aliases(TSLSPContext *ctx, TSNode root) {
 }
 
 #ifdef CBM_ENABLE_TEST_SEAMS
-static void ts_lsp_collect_import_aliases_c(TSLSPContext *ctx, TSNode root) {
-    if (!ctx || !ctx->arena || ts_node_is_null(root) || ctx->import_count == 0)
-        return;
-    uint32_t kn = 0;
-    TSNode *kids = collect_children(ctx->arena, root, &kn);
-    for (uint32_t i = 0; i < kn; i++) {
-        if (!node_kind_is(kids[i], "import_statement"))
-            continue;
-        TSNode named = find_first_kind(find_first_kind(kids[i], "import_clause"), "named_imports");
-        if (ts_node_is_null(named))
-            continue;
-        uint32_t sn = 0;
-        TSNode *specs = collect_children(ctx->arena, named, &sn);
-        for (uint32_t j = 0; j < sn; j++) {
-            if (!node_kind_is(specs[j], "import_specifier"))
-                continue;
-            TSNode name = ts_node_child_by_field_name(specs[j], "name", TS_LSP_FIELD_LEN("name"));
-            TSNode alias =
-                ts_node_child_by_field_name(specs[j], "alias", TS_LSP_FIELD_LEN("alias"));
-            if (!node_kind_is(name, "identifier") || !node_kind_is(alias, "identifier"))
-                continue;
-            char *exported = node_text(ctx, name);
-            char *local = node_text(ctx, alias);
-            if (exported && local && strcmp(exported, "default") != 0 &&
-                strcmp(exported, local) != 0)
-                ts_lsp_add_import_alias(ctx, local, exported);
-        }
-    }
-}
-
-void cbm_ts_lsp_test_collect_import_aliases(TSLSPContext *ctx, TSNode root, bool legacy) {
-    if (legacy)
-        ts_lsp_collect_import_aliases_c(ctx, root);
-    else
-        ts_lsp_collect_import_aliases(ctx, root);
+void cbm_ts_lsp_test_collect_import_aliases(TSLSPContext *ctx, TSNode root) {
+    ts_lsp_collect_import_aliases(ctx, root);
 }
 #endif
 
