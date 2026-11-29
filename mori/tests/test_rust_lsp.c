@@ -8134,7 +8134,79 @@ TEST(rustlsp_statement_binding_regression) {
     PASS();
 }
 
+extern void cbm_rust_collect_bounds_from_text(RustLSPContext *ctx, const char *text);
+extern void cbm_rust_collect_bounds_from_text_c(RustLSPContext *ctx, const char *text);
+extern const char *cbm_rust_lookup_type_param_bound(RustLSPContext *ctx, const char *name);
+extern const char *cbm_rust_lookup_type_param_bound_c(RustLSPContext *ctx, const char *name);
+
+TEST(rustlsp_bounds_parity) {
+    static const CBMRustTypeParamBound generics[] = {
+        {"T", "core.clone.Clone"}, {"T", "core.fmt.Debug"}, {"U", "core.fmt.Display"},
+    };
+    static const CBMRustTypeParamBound where_clause[] = {
+        {"X", "core.iter.Iterator"}, {"X", "core.marker.Send"},
+    };
+    static const CBMRustTypeParamBound lifetimes[] = {
+        {"T", "core.cmp.Eq"}, {"V", "demo.main.Local"},
+    };
+    static const CBMRustTypeParamBound nested[] = {
+        {"T", "core.iter.Iterator"}, {"T", "core.marker.Send"},
+    };
+    static const CBMRustTypeParamBound growth[] = {
+        {"A", "core.clone.Clone"}, {"B", "core.clone.Clone"}, {"C", "core.clone.Clone"},
+        {"D", "core.clone.Clone"}, {"E", "core.clone.Clone"}, {"F", "core.clone.Clone"},
+        {"G", "core.clone.Clone"}, {"H", "core.clone.Clone"}, {"I", "core.clone.Clone"},
+    };
+    const struct {
+        const char *text;
+        const CBMRustTypeParamBound *rows;
+        int count;
+        const char *lookup;
+        const char *first_bound;
+    } cases[] = {
+        {NULL, NULL, 0, NULL, NULL},
+        {"", NULL, 0, "T", NULL},
+        {"where T: Clone", NULL, 0, "T", NULL},
+        {"<T: Clone + Debug, U: core::fmt::Display, V: Iterator<Item = U>>",
+         generics, 3, "T", "core.clone.Clone"},
+        {"where X: Iterator<Item = U>, X: Send\n", where_clause, 2, "X", "core.iter.Iterator"},
+        {"<'a, E, T: \t Eq  , V: Local,>", lifetimes, 2, "V", "demo.main.Local"},
+        {"<T: Iterator<Item = ([A; 2], B)> + Send,>", nested, 2, "Missing", NULL},
+        {"<A: Clone, B: Clone, C: Clone, D: Clone, E: Clone, F: Clone, G: Clone, H: Clone, I: Clone,>",
+         growth, 9, "I", "core.clone.Clone"},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        CBMArena arena, reference_arena;
+        cbm_arena_init(&arena);
+        cbm_arena_init(&reference_arena);
+        RustLSPContext actual, reference;
+        rust_lsp_init(&actual, &arena, "", 0, NULL, "demo.main", NULL);
+        rust_lsp_init(&reference, &reference_arena, "", 0, NULL, "demo.main", NULL);
+        cbm_rust_collect_bounds_from_text(&actual, cases[i].text);
+        cbm_rust_collect_bounds_from_text_c(&reference, cases[i].text);
+        ASSERT_EQ(reference.type_param_bound_count, actual.type_param_bound_count);
+        ASSERT_EQ(cases[i].count, actual.type_param_bound_count);
+        for (int row = 0; row < cases[i].count; row++) {
+            const CBMRustTypeParamBound *expected = &cases[i].rows[row];
+            const CBMRustTypeParamBound *other = &reference.type_param_bounds[row];
+            const CBMRustTypeParamBound *got = &actual.type_param_bounds[row];
+            ASSERT_STR_EQ(other->param_name, got->param_name);
+            ASSERT_STR_EQ(other->trait_qn, got->trait_qn);
+            ASSERT_STR_EQ(expected->param_name, got->param_name);
+            ASSERT_STR_EQ(expected->trait_qn, got->trait_qn);
+        }
+        const char *bound = cbm_rust_lookup_type_param_bound(&actual, cases[i].lookup);
+        ASSERT_STR_EQ(cbm_rust_lookup_type_param_bound_c(&reference, cases[i].lookup), bound);
+        ASSERT_STR_EQ(cases[i].first_bound, bound);
+        cbm_arena_destroy(&reference_arena);
+        cbm_arena_destroy(&arena);
+    }
+    printf("\n  Verified %zu Rust trait bound parity cases.\n", sizeof(cases) / sizeof(cases[0]));
+    PASS();
+}
+
 void suite_rust_lsp(void) {
+    RUN_TEST(rustlsp_bounds_parity);
     RUN_TEST(rustlsp_statement_binding_regression);
     RUN_TEST(rustlsp_source_range_regression);
     RUN_TEST(rustlsp_call_output_regression);
