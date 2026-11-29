@@ -7,9 +7,10 @@ use crate::go_eval::native::{Type, TypeView, view_type};
 use crate::native_type_registry::{
     Arena, RegisteredType, TypeRegistry, cbm_arena_alloc,
 };
+use crate::php_doc_aliases::cbm_php_add_phpstan_alias;
 use crate::php_expr::cbm_php_template_view;
+use crate::php_field_storage::{Fields, add_field};
 use crate::php_names::cbm_php_scope_view;
-use crate::php_property_types::{Fields, cbm_php_add_field};
 use crate::php_resolver::native::PhpContext;
 
 unsafe extern "C" {
@@ -22,11 +23,6 @@ unsafe extern "C" {
         ctx: *mut PhpContext,
         text: *const c_char,
     ) -> Type;
-    fn cbm_php_add_phpstan_alias(
-        ctx: *mut PhpContext,
-        name: *const c_char,
-        ty: Type,
-    );
     fn cbm_ffi_mark_written(address: *const c_void, size: usize);
     pub(crate) fn cbm_php_own_type(
         reg: *mut TypeRegistry,
@@ -300,9 +296,7 @@ impl ClassDoc {
                 let name = self.copy(name);
                 let ty = self.resolve(spelling);
                 if !matches!(unsafe { view_type(ty) }, TypeView::Unknown) {
-                    unsafe {
-                        cbm_php_add_field(self.fields, self.arena, name, ty)
-                    };
+                    unsafe { add_field(self.fields, self.arena, name, ty) };
                 }
             }
             remaining
