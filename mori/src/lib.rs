@@ -465,6 +465,10 @@ mod python_annotation;
 mod python_builtins;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/python_call_output.rs"]
+mod python_call_output;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/python_calls.rs"]
 mod python_calls;
 
