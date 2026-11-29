@@ -734,13 +734,15 @@ static char *py_node_text(PyLSPContext *ctx, TSNode node) {
     return out;
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 enum { PY_RESOLVED_DEDUP_WINDOW = 256 };
+#endif
 
 typedef void (*PyResolvedPush)(CBMResolvedCallArray *, CBMArena *, CBMResolvedCall);
 
 extern void mori_py_emit_invocation(CBMResolvedCallArray *, CBMArena *, const char *,
                                      const char *, const char *, float, const char *,
-                                     uint32_t, uint32_t, int, PyResolvedPush);
+                                     uint32_t, uint32_t, PyResolvedPush);
 extern void mori_py_emit_reference(CBMResolvedCallArray *, CBMArena *, const char *,
                                     const char *, const char *, const char *,
                                     uint32_t, uint32_t, bool, PyResolvedPush);
@@ -753,7 +755,7 @@ static void py_emit_resolved_call_reason(PyLSPContext *ctx, const char *callee_q
     uint32_t start = ts_node_is_null(site) ? 0 : ts_node_start_byte(site);
     uint32_t end = ts_node_is_null(site) ? 0 : ts_node_end_byte(site);
     mori_py_emit_invocation(ctx->resolved_calls, ctx->arena, ctx->enclosing_func_qn, callee_qn,
-                             strategy, confidence, reason, start, end, PY_RESOLVED_DEDUP_WINDOW,
+                             strategy, confidence, reason, start, end,
                              cbm_resolvedcall_push);
 }
 
@@ -1770,8 +1772,7 @@ static const char *py_dunder_qualify(PyLSPContext *ctx, const char *receiver, co
 static void py_dunder_emit(PyLSPContext *ctx, const char *qn, const char *strategy,
                            float confidence, const char *reason, PyDunderSite site) {
     mori_py_emit_invocation(ctx->resolved_calls, ctx->arena, ctx->enclosing_func_qn, qn,
-                           strategy, confidence, reason, site.start, site.end,
-                           PY_RESOLVED_DEDUP_WINDOW, cbm_resolvedcall_push);
+                           strategy, confidence, reason, site.start, site.end, cbm_resolvedcall_push);
 }
 
 static PyDunderCarrier py_dunder_carrier(const CBMCallArray *calls, int index) {
@@ -2642,20 +2643,10 @@ void py_lsp_process_file(PyLSPContext *ctx, TSNode root) {
     cbm_arena_destroy(&join_arena);
 }
 
-static void py_lsp_process_tree(PyLSPContext *ctx, TSNode root) {
-    int resolved_start = ctx->resolved_calls ? ctx->resolved_calls->count : 0;
-    int synthetic_start = ctx->syn_calls ? ctx->syn_calls->count : 0;
-    /* Only invocation dedup mutates prior rows, within this fixed tail.
-     * Snapshot once per walk: no full-output copy or fallible rollback allocation. */
-    int tail_count =
-        resolved_start < PY_RESOLVED_DEDUP_WINDOW ? resolved_start : PY_RESOLVED_DEDUP_WINDOW;
-    int tail_start = resolved_start - tail_count;
-    CBMResolvedCall saved_tail[PY_RESOLVED_DEDUP_WINDOW];
-    CBMResolvedCall *original_tail = tail_count ? ctx->resolved_calls->items + tail_start : NULL;
-    if (tail_count)
-        memcpy(saved_tail, original_tail, (size_t)tail_count * sizeof(*saved_tail));
-    py_classify_imports_for_root(ctx, root);
-    py_bind_external_module_classes(ctx, root);
+static CBMLSPStatus py_lsp_walk_tree(PyLSPContext *ctx, const TSNode *root) {
+    cbm_ffi_ts_node_written(root);
+    py_classify_imports_for_root(ctx, *root);
+    py_bind_external_module_classes(ctx, *root);
     unsigned char *consumed_imports = NULL;
     if (ctx->import_count > 0) {
         consumed_imports = (unsigned char *)cbm_arena_alloc(ctx->arena, (size_t)ctx->import_count);
@@ -2667,10 +2658,32 @@ static void py_lsp_process_tree(PyLSPContext *ctx, TSNode root) {
     /* Extraction uses the file's Module QN at top level. Keep the caller
      * arena-owned for cross-file APIs whose module_qn input may be temporary. */
     ctx->enclosing_func_qn = cbm_arena_sprintf(ctx->arena, "%s", ctx->file_module_qn);
-    mori_py_replay_module(ctx, ctx->arena, &py_expression_native, &py_module_native, &root,
+    mori_py_replay_module(ctx, ctx->arena, &py_expression_native, &py_module_native, root,
                           consumed_imports);
     ctx->enclosing_func_qn = prev_func;
-    if (ctx->eval_failure) {
+    return ctx->eval_failure;
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+static _Thread_local bool py_test_use_c_transaction;
+
+void cbm_py_lsp_test_use_c_transaction(bool enabled) {
+    py_test_use_c_transaction = enabled;
+}
+
+static void py_lsp_process_tree_c(PyLSPContext *ctx, TSNode root) {
+    int resolved_start = ctx->resolved_calls ? ctx->resolved_calls->count : 0;
+    int synthetic_start = ctx->syn_calls ? ctx->syn_calls->count : 0;
+    /* Only invocation dedup mutates prior rows, within this fixed tail.
+     * Snapshot once per walk: no full-output copy or fallible rollback allocation. */
+    int tail_count =
+        resolved_start < PY_RESOLVED_DEDUP_WINDOW ? resolved_start : PY_RESOLVED_DEDUP_WINDOW;
+    int tail_start = resolved_start - tail_count;
+    CBMResolvedCall saved_tail[PY_RESOLVED_DEDUP_WINDOW];
+    CBMResolvedCall *original_tail = tail_count ? ctx->resolved_calls->items + tail_start : NULL;
+    if (tail_count)
+        memcpy(saved_tail, original_tail, (size_t)tail_count * sizeof(*saved_tail));
+    if (py_lsp_walk_tree(ctx, &root)) {
         if (tail_count) {
             memcpy(original_tail, saved_tail, (size_t)tail_count * sizeof(*saved_tail));
             memcpy(ctx->resolved_calls->items + tail_start, saved_tail,
@@ -2681,6 +2694,23 @@ static void py_lsp_process_tree(PyLSPContext *ctx, TSNode root) {
         if (ctx->syn_calls)
             ctx->syn_calls->count = synthetic_start;
     }
+}
+#endif
+
+typedef CBMLSPStatus (*PyTreeWalk)(PyLSPContext *, const TSNode *);
+
+extern void mori_py_walk_output_transaction(PyLSPContext *, CBMResolvedCallArray *,
+                                            CBMCallArray *, const TSNode *, PyTreeWalk);
+
+static void py_lsp_process_tree(PyLSPContext *ctx, TSNode root) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (py_test_use_c_transaction) {
+        py_lsp_process_tree_c(ctx, root);
+        return;
+    }
+#endif
+    mori_py_walk_output_transaction(ctx, ctx->resolved_calls, ctx->syn_calls, &root,
+                                    py_lsp_walk_tree);
 }
 
 static bool py_register_def(CBMArena *, CBMTypeRegistry *, CBMDefinition *, const char *);

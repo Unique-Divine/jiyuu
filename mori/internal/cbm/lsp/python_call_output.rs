@@ -4,6 +4,7 @@ use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr;
 
 use crate::ffi_output;
+use crate::native_tree::RawNode;
 use crate::native_type_registry::Arena;
 use crate::node_helpers::cbm_arena_strndup;
 
@@ -11,6 +12,7 @@ type Name = *const c_char;
 
 const INVOCATION: c_int = 0;
 const CALL_REFERENCE: c_int = 1;
+const DEDUP_WINDOW: c_int = 256;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -106,7 +108,6 @@ unsafe extern "C" fn mori_py_emit_invocation(
     reason: Name,
     start: u32,
     end: u32,
-    dedup_window: c_int,
     push: Push,
 ) {
     if calls.is_null() || caller.is_null() || callee.is_null() {
@@ -120,7 +121,7 @@ unsafe extern "C" fn mori_py_emit_invocation(
     };
     // SAFETY: The host owns the initialized native call array and the live arena.
     unsafe {
-        let begin = ((*calls).count - dedup_window).max(0);
+        let begin = ((*calls).count - DEDUP_WINDOW).max(0);
         for index in begin..(*calls).count {
             let row = &mut *(*calls).items.add(index as usize);
             if site.matches(row, INVOCATION) {
@@ -414,5 +415,64 @@ unsafe extern "C" fn mori_py_emit_dunder(
             }
         }
         (native.push)(carriers, arena, caller, copy(arena, dunder), site);
+    }
+}
+
+type Walk = unsafe extern "C" fn(*mut c_void, *const RawNode) -> c_int;
+
+// Invocation dedup can modify previously published rows. Preserve exactly the
+// same tail it can revisit, without allocating during rollback.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_py_walk_output_transaction(
+    context: *mut c_void,
+    resolved: *mut Calls,
+    synthetic: *mut Carriers,
+    root: *const RawNode,
+    walk: Walk,
+) {
+    use std::mem::MaybeUninit;
+
+    let mut saved =
+        [MaybeUninit::<ResolvedCall>::uninit(); DEDUP_WINDOW as usize];
+    let snapshot = saved.as_mut_ptr().cast::<ResolvedCall>();
+    // SAFETY: The host keeps both output arrays and any former arena-backed
+    // storage alive until the walk returns, even if a push grows an array.
+    unsafe {
+        let resolved_start = if resolved.is_null() {
+            0
+        } else {
+            (*resolved).count
+        };
+        let synthetic_start = if synthetic.is_null() {
+            0
+        } else {
+            (*synthetic).count
+        };
+        let tail_len = (resolved_start as usize).min(DEDUP_WINDOW as usize);
+        let tail_start = resolved_start as usize - tail_len;
+        let original = if tail_len == 0 {
+            ptr::null_mut()
+        } else {
+            let tail = (*resolved).items.add(tail_start);
+            ptr::copy_nonoverlapping(tail, snapshot, tail_len);
+            tail
+        };
+
+        if walk(context, root) == 0 {
+            return;
+        }
+        if tail_len != 0 {
+            ptr::copy_nonoverlapping(snapshot, original, tail_len);
+            ffi_output::written(original, tail_len);
+            let current = (*resolved).items.add(tail_start);
+            ptr::copy_nonoverlapping(snapshot, current, tail_len);
+            ffi_output::written(current, tail_len);
+        }
+        if !resolved.is_null() {
+            ffi_output::write(&raw mut (*resolved).count, resolved_start);
+        }
+        if !synthetic.is_null() {
+            ffi_output::write(&raw mut (*synthetic).count, synthetic_start);
+        }
     }
 }
