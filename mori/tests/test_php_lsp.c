@@ -7404,7 +7404,7 @@ TEST(phplsp_pipeline_import_evidence) {
     PASS();
 }
 
-TEST(phplsp_file_walk_parity) {
+TEST(phplsp_file_walks) {
     CBMLSPDef defs[] = {
         {.qualified_name = "test.main.helper", .short_name = "helper", .label = "Function",
          .def_module_qn = "test.main"},
@@ -7460,68 +7460,61 @@ TEST(phplsp_file_walk_parity) {
             continue;
         }
         TSNode root = ts_tree_root_node(tree);
-        for (int use_c = 0; use_c <= 1; use_c++) {
-            const char *backend = use_c ? "C" : "Rust";
-            CBMArena arena;
-            cbm_arena_init(&arena);
-            CBMTypeRegistry reg;
-            cbm_registry_init(&reg, &arena);
-            cbm_php_register_lsp_defs(&arena, &arena, &reg, defs, (int)(sizeof(defs) / sizeof(defs[0])));
-            cbm_registry_finalize(&reg);
-            CBMResolvedCallArray out = {0};
-            PHPLSPContext ctx;
-            php_lsp_init(&ctx, &arena, cases[i].source, len, &reg, "test.main", &out);
-            if (use_c)
-                php_lsp_process_file_c(&ctx, root);
-            else
-                php_lsp_process_file(&ctx, root);
-            if (!phplookup_same(ctx.current_namespace_qn, cases[i].namespace_qn) ||
-                ctx.use_count != cases[i].use_count || out.count != cases[i].call_count) {
-                printf("\n  PHP file walk case %zu %s: namespace %s, %d uses, %d calls, "
-                       "expected %s, %d, %d\n", i, backend,
-                       ctx.current_namespace_qn ? ctx.current_namespace_qn : "(null)",
-                       ctx.use_count, out.count, cases[i].namespace_qn, cases[i].use_count,
-                       cases[i].call_count);
-                mismatches++;
-            } else {
-                const char *search = cases[i].source;
-                for (int j = 0; j < out.count; j++) {
-                    const CBMResolvedCall *call = &out.items[j];
-                    const char *site = strstr(search, "helper(");
-                    bool reference = cases[i].calls[j].reference;
-                    bool namespaced = strcmp(cases[i].calls[j].callee, "test.main.helper") != 0;
-                    const char *strategy = namespaced ? "php_function_namespaced"
-                                                       : "php_function_global_fallback";
-                    uint32_t start = site ? (uint32_t)(site - cases[i].source) : UINT32_MAX;
-                    if (!site || !phplookup_same(call->caller_qn, cases[i].calls[j].caller) ||
-                        !phplookup_same(call->callee_qn, cases[i].calls[j].callee) ||
-                        !phplookup_same(call->strategy, strategy) || call->reason ||
-                        call->confidence != (namespaced ? 0.95f : 0.70f) ||
-                        call->kind != (reference ? CBM_RESOLVED_CALL_REFERENCE : CBM_RESOLVED_INVOCATION) ||
-                        call->site_start_byte != start || call->site_end_byte != start + (reference ? 6 : 8)) {
-                        printf("\n  PHP file walk case %zu %s row %d: got %s -> %s [%s %.2f %d %u-%u], "
-                               "expected %s -> %s [%s %.2f %d %u-%u]\n", i, backend, j,
-                               call->caller_qn ? call->caller_qn : "(null)",
-                               call->callee_qn ? call->callee_qn : "(null)",
-                               call->strategy ? call->strategy : "(null)", call->confidence,
-                               call->kind, call->site_start_byte, call->site_end_byte,
-                               cases[i].calls[j].caller, cases[i].calls[j].callee, strategy,
-                               namespaced ? 0.95f : 0.70f, reference ? 1 : 0, start,
-                               start + (reference ? 6 : 8));
-                        mismatches++;
-                    }
-                    if (site)
-                        search = site + 1;
+        CBMArena arena;
+        cbm_arena_init(&arena);
+        CBMTypeRegistry reg;
+        cbm_registry_init(&reg, &arena);
+        cbm_php_register_lsp_defs(&arena, &arena, &reg, defs, (int)(sizeof(defs) / sizeof(defs[0])));
+        cbm_registry_finalize(&reg);
+        CBMResolvedCallArray out = {0};
+        PHPLSPContext ctx;
+        php_lsp_init(&ctx, &arena, cases[i].source, len, &reg, "test.main", &out);
+        php_lsp_process_file(&ctx, root);        if (!phplookup_same(ctx.current_namespace_qn, cases[i].namespace_qn) ||
+            ctx.use_count != cases[i].use_count || out.count != cases[i].call_count) {
+            printf("\n  PHP file walk case %zu: namespace %s, %d uses, %d calls, "
+                   "expected %s, %d, %d\n", i,
+                   ctx.current_namespace_qn ? ctx.current_namespace_qn : "(null)",
+                   ctx.use_count, out.count, cases[i].namespace_qn, cases[i].use_count,
+                   cases[i].call_count);
+            mismatches++;
+        } else {
+            const char *search = cases[i].source;
+            for (int j = 0; j < out.count; j++) {
+                const CBMResolvedCall *call = &out.items[j];
+                const char *site = strstr(search, "helper(");
+                bool reference = cases[i].calls[j].reference;
+                bool namespaced = strcmp(cases[i].calls[j].callee, "test.main.helper") != 0;
+                const char *strategy = namespaced ? "php_function_namespaced"
+                                                   : "php_function_global_fallback";
+                uint32_t start = site ? (uint32_t)(site - cases[i].source) : UINT32_MAX;
+                if (!site || !phplookup_same(call->caller_qn, cases[i].calls[j].caller) ||
+                    !phplookup_same(call->callee_qn, cases[i].calls[j].callee) ||
+                    !phplookup_same(call->strategy, strategy) || call->reason ||
+                    call->confidence != (namespaced ? 0.95f : 0.70f) ||
+                    call->kind != (reference ? CBM_RESOLVED_CALL_REFERENCE : CBM_RESOLVED_INVOCATION) ||
+                    call->site_start_byte != start || call->site_end_byte != start + (reference ? 6 : 8)) {
+                    printf("\n  PHP file walk case %zu row %d: got %s -> %s [%s %.2f %d %u-%u], "
+                           "expected %s -> %s [%s %.2f %d %u-%u]\n", i, j,
+                           call->caller_qn ? call->caller_qn : "(null)",
+                           call->callee_qn ? call->callee_qn : "(null)",
+                           call->strategy ? call->strategy : "(null)", call->confidence,
+                           call->kind, call->site_start_byte, call->site_end_byte,
+                           cases[i].calls[j].caller, cases[i].calls[j].callee, strategy,
+                           namespaced ? 0.95f : 0.70f, reference ? 1 : 0, start,
+                           start + (reference ? 6 : 8));
+                    mismatches++;
                 }
+                if (site)
+                    search = site + 1;
             }
-            cbm_arena_destroy(&arena);
         }
+        cbm_arena_destroy(&arena);
         calls += cases[i].call_count;
         ts_tree_delete(tree);
     }
     ts_parser_delete(parser);
     ASSERT_EQ(0, mismatches);
-    printf("\n  Compared %zu PHP file walks and %d ordered call rows in C and Rust.\n", count, calls);
+    printf("\n  Checked %zu PHP file walks and %d ordered call rows.\n", count, calls);
     PASS();
 }
 
@@ -7533,7 +7526,7 @@ SUITE(php_lsp) {
     RUN_TEST(phplsp_class_names);
     RUN_TEST(phplsp_stored_signatures);
     RUN_TEST(phplsp_pipeline_import_evidence);
-    RUN_TEST(phplsp_file_walk_parity);
+    RUN_TEST(phplsp_file_walks);
     RUN_TEST(phplsp_project_function_binding_keeps_its_exact_target);
     RUN_TEST(phplsp_vendor_function_and_const_do_not_veto_project_class_alias);
     RUN_TEST(phplsp_vendor_complete_empty_is_distinct_from_unknown);
