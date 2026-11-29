@@ -60,9 +60,6 @@ static const CBMType *php_substitute_template(CBMArena *arena, const CBMType *t,
 static const CBMType *eval_function_call_type(PHPLSPContext *ctx, TSNode call_node);
 static const CBMType *eval_member_call_type(PHPLSPContext *ctx, TSNode call_node);
 static const CBMType *eval_object_creation_type(PHPLSPContext *ctx, TSNode node);
-static void bind_phpdoc_var(PHPLSPContext *ctx, const char *docstring);
-static void parse_phpdoc_for_params(PHPLSPContext *ctx, const char *docstring, TSNode params);
-static char *fetch_leading_phpdoc(PHPLSPContext *ctx, TSNode node);
 
 /* ── helpers ────────────────────────────────────────────────────── */
 
@@ -354,6 +351,32 @@ const CBMType *php_parse_type_node(PHPLSPContext *ctx, TSNode node) {
 
 /* ── PHPDoc minimal parser ──────────────────────────────────────── */
 
+extern char *cbm_php_clean_doc(CBMArena *arena, const char *raw);
+extern char *cbm_php_fetch_leading_doc(PHPLSPContext *ctx, CBMArena *arena,
+                                       const TSNode *node);
+extern void cbm_php_bind_doc_tags(PHPLSPContext *ctx, CBMArena *arena, const char *doc,
+                                  bool parameters);
+void cbm_php_doc_bind_type(PHPLSPContext *ctx, const char *name, const char *text);
+
+char *php_lsp_clean_phpdoc(CBMArena *arena, const char *raw) {
+    return cbm_php_clean_doc(arena, raw);
+}
+
+char *php_lsp_fetch_phpdoc(PHPLSPContext *ctx, TSNode node) {
+    return cbm_php_fetch_leading_doc(ctx, ctx->arena, &node);
+}
+
+void php_lsp_bind_phpdoc(PHPLSPContext *ctx, const char *doc, bool parameters) {
+    if (doc && ctx->current_scope)
+        cbm_php_bind_doc_tags(ctx, ctx->arena, doc, parameters);
+}
+
+void cbm_php_doc_bind_type(PHPLSPContext *ctx, const char *name, const char *text) {
+    const CBMType *type = php_resolve_phpdoc_type(ctx, text);
+    if (name && type && type->kind != CBM_TYPE_UNKNOWN)
+        cbm_scope_bind(ctx->current_scope, name, type);
+}
+
 extern const CBMType *cbm_php_resolve_phpdoc_type(PHPLSPContext *ctx, CBMArena *arena,
                                                 const char *text);
 const CBMType *cbm_php_lookup_phpstan_alias(PHPLSPContext *ctx, const char *name);
@@ -364,7 +387,7 @@ const CBMType *php_resolve_phpdoc_type(PHPLSPContext *ctx, const char *text) {
 
 /* Strip leading "/**", trailing "*​/", and per-line "*" prefixes. Returns a
  * mutable arena-allocated cleaned copy. */
-static char *phpdoc_clean(CBMArena *a, const char *raw) {
+char *php_lsp_clean_phpdoc_c(CBMArena *a, const char *raw) {
     if (!raw)
         return NULL;
     size_t n = strlen(raw);
@@ -527,7 +550,7 @@ static void bind_phpdoc_var(PHPLSPContext *ctx, const char *docstring) {
 
 /* Walk siblings backwards from `node` to find a leading PHPDoc comment
  * ("/**...*​/"). Returns cleaned doc text or NULL. */
-static char *fetch_leading_phpdoc(PHPLSPContext *ctx, TSNode node) {
+char *php_lsp_fetch_phpdoc_c(PHPLSPContext *ctx, TSNode node) {
     TSNode parent = ts_node_parent(node);
     if (ts_node_is_null(parent))
         return NULL;
@@ -551,7 +574,7 @@ static char *fetch_leading_phpdoc(PHPLSPContext *ctx, TSNode node) {
         if (strcmp(k, "comment") == 0) {
             char *raw = php_node_text(ctx, c);
             if (raw && raw[0] == '/' && raw[1] == '*' && raw[2] == '*') {
-                return phpdoc_clean(ctx->arena, raw);
+                return php_lsp_clean_phpdoc_c(ctx->arena, raw);
             }
             return NULL;
         }
@@ -561,6 +584,13 @@ static char *fetch_leading_phpdoc(PHPLSPContext *ctx, TSNode node) {
         return NULL;
     }
     return NULL;
+}
+
+void php_lsp_bind_phpdoc_c(PHPLSPContext *ctx, const char *doc, bool parameters) {
+    if (parameters)
+        parse_phpdoc_for_params(ctx, doc, (TSNode){0});
+    else
+        bind_phpdoc_var(ctx, doc);
 }
 
 /* PHP 8.1 first-class callable syntax reuses call-expression nodes but its
@@ -2104,8 +2134,8 @@ static void php_resolve_calls_in_node_inner(PHPLSPContext *ctx, TSNode node) {
     } else if (strcmp(kind, "comment") == 0) {
         char *raw = php_node_text(ctx, node);
         if (raw && raw[0] == '/' && raw[1] == '*' && raw[2] == '*') {
-            char *cleaned = phpdoc_clean(ctx->arena, raw);
-            bind_phpdoc_var(ctx, cleaned);
+            char *cleaned = php_lsp_clean_phpdoc(ctx->arena, raw);
+            php_lsp_bind_phpdoc(ctx, cleaned, false);
         }
     } else if (strcmp(kind, "if_statement") == 0) {
         process_if_statement(ctx, node);
@@ -2379,9 +2409,9 @@ static void process_function_like(PHPLSPContext *ctx, TSNode node) {
 
     /* PHPDoc @param overrides. */
     if (is_named) {
-        char *doc = fetch_leading_phpdoc(ctx, node);
+        char *doc = php_lsp_fetch_phpdoc(ctx, node);
         if (doc)
-            parse_phpdoc_for_params(ctx, doc, params);
+            php_lsp_bind_phpdoc(ctx, doc, true);
     }
 
     /* Walk body. */
@@ -3672,7 +3702,7 @@ static void process_class_for_fields(PHPLSPContext *ctx, CBMTypeRegistry *reg, T
         return;
 
     /* PHPDoc on the class itself: @property + @method tags. */
-    char *class_doc = fetch_leading_phpdoc(ctx, class_node);
+    char *class_doc = php_lsp_fetch_phpdoc(ctx, class_node);
     if (class_doc) {
         apply_phpdoc_class_tags(ctx, reg, cqn, class_doc, f);
     }
@@ -3872,7 +3902,7 @@ static void process_class_for_fields(PHPLSPContext *ctx, CBMTypeRegistry *reg, T
              * registry's signature so chained calls can substitute through.
              * Runs after the declared-type pass so explicit @return wins
              * over an inferred declared type. */
-            char *mdoc = fetch_leading_phpdoc(ctx, c);
+            char *mdoc = php_lsp_fetch_phpdoc(ctx, c);
             if (mdoc && mn) {
                 const char *p = strstr(mdoc, "@return");
                 if (p) {

@@ -110,6 +110,14 @@ const CBMType *php_parse_type_node(PHPLSPContext *ctx, TSNode node);
 /* Resolve a PHPDoc type spelling. */
 const CBMType *php_resolve_phpdoc_type(PHPLSPContext *ctx, const char *text);
 
+/* Read PHPDoc comments and bind @param or @var tags in the current scope. */
+char *php_lsp_clean_phpdoc(CBMArena *arena, const char *raw);
+char *php_lsp_fetch_phpdoc(PHPLSPContext *ctx, TSNode node);
+void php_lsp_bind_phpdoc(PHPLSPContext *ctx, const char *doc, bool parameters);
+char *php_lsp_clean_phpdoc_c(CBMArena *arena, const char *raw);
+char *php_lsp_fetch_phpdoc_c(PHPLSPContext *ctx, TSNode node);
+void php_lsp_bind_phpdoc_c(PHPLSPContext *ctx, const char *doc, bool parameters);
+
 /* Resolve a class name (bare or qualified) using current namespace + use map. */
 const char *php_resolve_class_name(PHPLSPContext *ctx, const char *name);
 
