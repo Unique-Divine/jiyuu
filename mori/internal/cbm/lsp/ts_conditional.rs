@@ -5,8 +5,11 @@ use std::mem::size_of;
 use std::ptr::null;
 use std::slice;
 
-use crate::go_eval::native::Type;
-use crate::native_type_registry::{Arena, cbm_arena_alloc};
+use crate::go_eval::native::{Type, cbm_type_named};
+use crate::native_type_registry::{
+    Arena, RegisteredType, TypeRegistry, cbm_arena_alloc,
+    cbm_registry_lookup_type,
+};
 use crate::ts_relater::{
     FUNC, INFER, NAMED, Shape, TEMPLATE, TUPLE, TYPE_PARAM, UNION, ViewType,
     terminated,
@@ -329,4 +332,65 @@ unsafe extern "C" fn cbm_rust_ts_eval_conditional(
         assignable,
     }
     .evaluate(ty, depth)
+}
+
+const ALIAS: u32 = 15;
+const CONDITIONAL: u32 = 26;
+const MAX_REGISTRY_ALIASES: usize = 16;
+
+type EvaluateConditional =
+    unsafe extern "C" fn(*mut c_void, Type, c_int) -> Type;
+type ReadAlias = unsafe extern "C" fn(*const RegisteredType) -> *const c_char;
+
+unsafe extern "C" {
+    fn cbm_type_resolve_alias(ty: Type) -> Type;
+}
+
+/// # Safety
+/// The caller lends a live arena, type, registry and conditional resolver.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_rust_ts_simplify_type(
+    context: *mut c_void,
+    arena: *mut Arena,
+    registry: *const TypeRegistry,
+    mut ty: Type,
+    view_type: ViewType,
+    evaluate: EvaluateConditional,
+    read_alias: ReadAlias,
+) -> Type {
+    if ty.is_null() || registry.is_null() {
+        return ty;
+    }
+    // SAFETY: Each type and its view borrow the live resolver's arena or registry.
+    unsafe {
+        let mut shape = view_type(ty);
+        while shape.kind == CONDITIONAL {
+            let evaluated = evaluate(context, ty, 0);
+            if evaluated.is_null() || evaluated == ty {
+                return ty;
+            }
+            ty = evaluated;
+            shape = view_type(ty);
+        }
+        // Native aliases and named registry aliases have different resolution rules.
+        if shape.kind == ALIAS {
+            return cbm_type_resolve_alias(ty);
+        }
+        for _ in 0..MAX_REGISTRY_ALIASES {
+            if shape.kind != NAMED {
+                break;
+            }
+            let row = cbm_registry_lookup_type(registry, shape.name);
+            if row.is_null() {
+                break;
+            }
+            let alias = read_alias(row);
+            if alias.is_null() {
+                break;
+            }
+            ty = cbm_type_named(arena.cast(), alias);
+            shape = view_type(ty);
+        }
+    }
+    ty
 }
