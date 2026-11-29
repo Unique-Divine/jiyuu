@@ -5500,6 +5500,66 @@ TEST(tslsp_type_text_budget_warning) {
     PASS();
 }
 
+static int check_eval_memo(const char *source, int expected_pings) {
+    cbm_ts_lsp_test_set_eval_memo_legacy(true);
+    CBMFileResult *legacy = extract_ts(source);
+    long legacy_budget = cbm_ts_lsp_test_budget_remaining();
+    cbm_ts_lsp_test_set_eval_memo_legacy(false);
+    CBMFileResult *rust = extract_ts(source);
+    ASSERT_NOT_NULL(legacy);
+    ASSERT_NOT_NULL(rust);
+    ASSERT_EQ(cbm_ts_lsp_test_budget_remaining(), legacy_budget);
+    ASSERT_EQ(rust->resolved_calls.count, legacy->resolved_calls.count);
+    int pings = 0;
+    for (int i = 0; i < rust->resolved_calls.count; i++) {
+        const CBMResolvedCall *a = &rust->resolved_calls.items[i];
+        const CBMResolvedCall *b = &legacy->resolved_calls.items[i];
+        ASSERT_STR_EQ(a->caller_qn, b->caller_qn);
+        ASSERT_STR_EQ(a->callee_qn, b->callee_qn);
+        ASSERT_STR_EQ(a->strategy, b->strategy);
+        ASSERT_FLOAT_EQ(a->confidence, b->confidence, 0.0);
+        ASSERT_STR_EQ(a->reason, b->reason);
+        ASSERT_EQ(a->kind, b->kind);
+        ASSERT_EQ(a->site_start_byte, b->site_start_byte);
+        ASSERT_EQ(a->site_end_byte, b->site_end_byte);
+        ASSERT_EQ(a->source_origin, b->source_origin);
+        ASSERT_STR_EQ(a->callee_sig, b->callee_sig);
+        if (a->confidence > 0 && a->callee_qn && strstr(a->callee_qn, ".Box.ping"))
+            pings++;
+    }
+    cbm_free_result(rust);
+    cbm_free_result(legacy);
+    ASSERT_EQ(pings, expected_pings);
+    PASS();
+}
+
+TEST(tslsp_eval_memo_empty) {
+    return check_eval_memo("", 0);
+}
+
+TEST(tslsp_eval_memo_repeated_calls) {
+    return check_eval_memo("class Box { ping(): void {} }\n"
+                           "function echo(b: Box): Box { return b; }\n"
+                           "function go(b: Box) { echo(echo(b)).ping(); echo(b).ping(); }",
+                           2);
+}
+
+TEST(tslsp_eval_memo_grows) {
+    enum { CALLS = 800 };
+    static const char prefix[] = "class Box { ping(): void {} }\nfunction go(b: Box) {\n";
+    static const char call[] = "b.ping();\n";
+    static const char suffix[] = "}\n";
+    char source[sizeof(prefix) - 1 + CALLS * (sizeof(call) - 1) + sizeof(suffix)];
+    memcpy(source, prefix, sizeof(prefix) - 1);
+    size_t len = sizeof(prefix) - 1;
+    for (int i = 0; i < CALLS; i++) {
+        memcpy(source + len, call, sizeof(call) - 1);
+        len += sizeof(call) - 1;
+    }
+    memcpy(source + len, suffix, sizeof(suffix));
+    return check_eval_memo(source, CALLS);
+}
+
 /* ── Suite registration ────────────────────────────────────────────────────── */
 
 SUITE(ts_lsp) {
@@ -6004,4 +6064,7 @@ SUITE(ts_lsp) {
 
     RUN_TEST(tslsp_type_text_closed_arena_returns_unknown);
     RUN_TEST(tslsp_type_text_budget_warning);
+    RUN_TEST(tslsp_eval_memo_empty);
+    RUN_TEST(tslsp_eval_memo_repeated_calls);
+    RUN_TEST(tslsp_eval_memo_grows);
 }
