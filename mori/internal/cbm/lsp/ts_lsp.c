@@ -2137,9 +2137,18 @@ void ts_lsp_init(TSLSPContext *ctx, CBMArena *arena, const char *source, int sou
     ctx->debug = (debug_env && debug_env[0]);
 }
 
-enum { TS_IMPORT_FIRST_CAPACITY = 8, TS_SCRATCH_ARENA_BLOCK = 4096 };
+enum { TS_SCRATCH_ARENA_BLOCK = 4096 };
 
-void ts_lsp_add_import(TSLSPContext *ctx, const char *local_name, const char *module_qn) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+static _Thread_local bool g_ts_import_storage_legacy;
+
+void cbm_ts_lsp_test_set_import_storage_legacy(bool legacy) {
+    g_ts_import_storage_legacy = legacy;
+}
+
+enum { TS_IMPORT_FIRST_CAPACITY = 8 };
+
+static void ts_lsp_add_import_c(TSLSPContext *ctx, const char *local_name, const char *module_qn) {
     if (!ctx || !ctx->arena || !local_name || !module_qn)
         return;
     /* The arrays double when full: copied on every import, a file of thousands of
@@ -2166,7 +2175,7 @@ void ts_lsp_add_import(TSLSPContext *ctx, const char *local_name, const char *mo
     ctx->import_count++;
 }
 
-static void ts_lsp_add_import_alias(void *context, const char *local, const char *exported) {
+static void ts_lsp_add_import_alias_c(void *context, const char *local, const char *exported) {
     TSLSPContext *ctx = context;
     if ((size_t)ctx->import_alias_count == ctx->import_alias_capacity) {
         /* The arena retains old arrays: grow geometrically so collecting A
@@ -2189,6 +2198,46 @@ static void ts_lsp_add_import_alias(void *context, const char *local, const char
     ctx->import_alias_locals[ctx->import_alias_count] = local;
     ctx->import_alias_exports[ctx->import_alias_count] = exported;
     ctx->import_alias_count++;
+}
+#endif
+
+extern void cbm_rust_ts_add_import(CBMArena *, const char ***, const char ***, int *, int *,
+                                    const char *, const char *, char *(*)(CBMArena *, const char *),
+                                    void (*)(int));
+extern void cbm_rust_ts_add_import_alias(CBMArena *, const char ***, const char ***, int *,
+                                          size_t *, const char *, const char *);
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+static void ts_import_record_copies(int count) {
+    CBM_LSP_WORK(count);
+}
+#else
+#define ts_import_record_copies NULL
+#endif
+
+void ts_lsp_add_import(TSLSPContext *ctx, const char *local, const char *module) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (g_ts_import_storage_legacy) {
+        ts_lsp_add_import_c(ctx, local, module);
+        return;
+    }
+#endif
+    if (ctx && ctx->arena && local && module)
+        cbm_rust_ts_add_import(ctx->arena, &ctx->import_local_names, &ctx->import_module_qns,
+                              &ctx->import_count, &ctx->import_capacity, local, module,
+                              cbm_arena_strdup, ts_import_record_copies);
+}
+
+static void ts_lsp_add_import_alias(void *context, const char *local, const char *exported) {
+    TSLSPContext *ctx = context;
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (g_ts_import_storage_legacy) {
+        ts_lsp_add_import_alias_c(ctx, local, exported);
+        return;
+    }
+#endif
+    cbm_rust_ts_add_import_alias(ctx->arena, &ctx->import_alias_locals, &ctx->import_alias_exports,
+                                &ctx->import_alias_count, &ctx->import_alias_capacity, local, exported);
 }
 
 /* Record each `import { foo as bar }` binding of the file (#2297). The import
