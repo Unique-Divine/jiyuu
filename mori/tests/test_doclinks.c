@@ -571,6 +571,427 @@ TEST(doclinks_emits_in_file_then_target_id_order) {
     PASS();
 }
 
+static void doclinks_write_rs_fixture(const char *tmp) {
+    th_write_file(TH_PATH(tmp, "Cargo.toml"),
+                  "[package]\nname = \"line-index\"\nedition = \"2021\"\n");
+    th_write_file(TH_PATH(tmp, "src/empty.rs"), "");
+    th_write_file(TH_PATH(tmp, "src/lib.rs"),
+                  "pub mod empty;\n"
+                  "pub struct Root;\n"
+                  "pub mod outer { pub mod inner {\n"
+                  "    pub struct Inner;\n"
+                  "    impl Inner {\n"
+                  "        pub fn answer(&self) {}\n"
+                  "        /// [`Self::answer`] [`Inner`]\n"
+                  "        /// [`Self::answer`]\n"
+                  "        pub fn documented(&self) {}\n"
+                  "    }\n"
+                  "    /// [`r#type`] [FirstMissing]\n"
+                  "    /// [SecondMissing]\n"
+                  "    pub fn with_param(r#type: u32) {}\n"
+                  "} }\n"
+                  "#[cfg(test)]\n"
+                  "pub fn test_helper() {}\n"
+                  "/// [test_helper()]\n"
+                  "#[test]\n"
+                  "pub fn test_source() {}\n"
+                  "/// [`Root`] [test_helper()]\n"
+                  "pub fn after_modules() {}\n");
+}
+
+TEST(doclinks_rs_line_indexes_repository) {
+    char tmp[] = "/tmp/cbm_dlrs_lines_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    doclinks_write_rs_fixture(tmp);
+
+    char db[512];
+    snprintf(db, sizeof(db), "%s/rust.db", tmp);
+    ASSERT_EQ(dm_index(tmp, db, NULL), 0);
+
+    char props[256];
+    int n;
+    dm_edge(db, "documented", "answer", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    ASSERT_NOT_NULL(strstr(props, "\"line\":7"));
+    ASSERT_NOT_NULL(strstr(props, "\"count\":2"));
+    ASSERT_EQ(dm_mentions_from(db, "documented"), 2);
+    ASSERT_EQ(dm_mentions_from(db, "after_modules"), 1);
+    ASSERT_EQ(dm_mentions_from(db, "test_source"), 1);
+    ASSERT_EQ(dm_count(db, "SELECT count(*) FROM doc_link_unresolved WHERE raw = 'r#type'"), 0);
+    ASSERT_EQ(dm_count(db, "SELECT count(*) FROM doc_link_unresolved "
+                                "WHERE raw = 'test_helper()' AND reason = 'test_only_target'"),
+              1);
+    ASSERT_EQ(dm_count(db, "SELECT count(*) FROM doc_link_unresolved a "
+                                "JOIN doc_link_unresolved b ON a.rowid < b.rowid "
+                                "WHERE a.raw = 'FirstMissing' AND b.raw = 'SecondMissing'"),
+              1);
+    th_cleanup(tmp);
+    PASS();
+}
+
+TEST(doclinks_rs_line_indexes_bounds) {
+    const char *path = "src/lib.rs";
+    CBMFileResult *file = dm_extract("pub struct Root;\n", CBM_LANG_RUST, path);
+    ASSERT_NOT_NULL(file);
+    ASSERT_NOT_NULL(file->doc_scope);
+    cbm_gbuf_t *graph = cbm_gbuf_new("p", ".");
+    ASSERT_NOT_NULL(graph);
+    ASSERT_GT(cbm_gbuf_upsert_node(graph, "Struct", "Root", "p.src.lib.Root", path, 1, 1, NULL),
+              0);
+    const cbm_pipeline_ctx_t ctx = {.project_name = "p"};
+    const cbm_doclink_file_t files[] = {{.rel_path = path, .scope = file->doc_scope, .run_file = 0}};
+    cbm_doclink_build_in_t in = {.ctx = &ctx, .graph = graph, .files = files};
+    const cbm_doclink_resolver_t *resolver = &cbm_doclink_rs_resolver;
+    CBMDocLink link = {.raw = "Root", .source_qn = "p.src.lib.Root"};
+    for (int file_count = 0; file_count <= 1; file_count++) {
+        in.file_count = file_count;
+        in.run_file_count = file_count;
+        void *index = resolver->build(&in);
+        ASSERT_NOT_NULL(index);
+        for (int run_file = -1; run_file <= 1; run_file++) {
+            const uint32_t lines[] = {0, 1, 2, UINT32_MAX};
+            for (size_t i = 0; i < sizeof(lines) / sizeof(lines[0]); i++) {
+                link.def_line = lines[i];
+                cbm_doclink_outcome_t out = {0};
+                resolver->resolve(index, NULL, run_file, &link, graph, &out);
+                if (file_count == 1 && run_file == 0) {
+                    ASSERT_EQ(out.kind, CBM_DOCLINK_EDGE);
+                    ASSERT_NOT_NULL(out.target);
+                    ASSERT_STR_EQ(out.target->qualified_name, "p.src.lib.Root");
+                } else {
+                    ASSERT_EQ(out.kind, CBM_DOCLINK_UNRESOLVED);
+                    ASSERT_EQ(out.reason, CBM_DOCLINK_REASON_MISSING);
+                    ASSERT_NULL(out.target);
+                    ASSERT_FALSE(out.exact);
+                }
+            }
+        }
+        resolver->destroy(index);
+    }
+    cbm_gbuf_free(graph);
+    cbm_free_result(file);
+    PASS();
+}
+
+TEST(doclinks_rs_reference_repository) {
+    char tmp[] = "/tmp/cbm_dlrs_ref_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    doclinks_write_rs_fixture(tmp);
+    th_write_file(TH_PATH(tmp, "src/empty.rs"),
+                  "//! [`crate::Root`] [`crate::Root`]\n"
+                  "//! [`Root(x)`]\n"
+                  "pub struct Extra;\n");
+    char db[512];
+    snprintf(db, sizeof(db), "%s/rust.db", tmp);
+    ASSERT_EQ(dm_index(tmp, db, NULL), 0);
+
+    ASSERT_EQ(dm_count(db, "SELECT count(*) FROM doc_link_unresolved "
+                                 "WHERE rel_path = 'src/empty.rs' AND raw = 'Root(x)' "
+                                 "AND reason = 'unparseable'"),
+              1);
+    char props[256];
+    int n;
+    dm_edge(db, "src.empty.rs.__file__", "src.lib.Root", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    ASSERT_NOT_NULL(strstr(props, "\"line\":1"));
+    ASSERT_NOT_NULL(strstr(props, "\"count\":2"));
+    th_cleanup(tmp);
+    PASS();
+}
+
+TEST(doclinks_rs_reference_notes_and_bounds) {
+    const char *path = "src/lib.rs";
+    CBMFileResult *file = dm_extract("pub struct Root;\npub fn documented() {}\n", CBM_LANG_RUST,
+                                     path);
+    ASSERT_NOT_NULL(file);
+    ASSERT_NOT_NULL(file->doc_scope);
+    char scope[1024];
+    int len = snprintf(scope, sizeof(scope), "%s\nP\t3\tother\nP\t2\tr#shadow,more\n"
+                                             "P\t2\tthird\nZ\t2\tdocumented\nE\t4\n",
+                       file->doc_scope);
+    ASSERT_GT(len, 0);
+    ASSERT_LT(len, (int)sizeof(scope));
+    cbm_gbuf_t *graph = cbm_gbuf_new("p", ".");
+    ASSERT_NOT_NULL(graph);
+    ASSERT_GT(cbm_gbuf_upsert_node(graph, "Struct", "Root", "p.src.lib.Root", path, 1, 1, NULL),
+              0);
+    const cbm_pipeline_ctx_t ctx = {.project_name = "p"};
+    const cbm_doclink_file_t files[] = {{.rel_path = path, .scope = scope, .run_file = 0}};
+    const cbm_doclink_build_in_t in = {
+        .ctx = &ctx, .graph = graph, .files = files, .file_count = 1, .run_file_count = 1,
+    };
+    const cbm_doclink_resolver_t *resolver = &cbm_doclink_rs_resolver;
+    void *index = resolver->build(&in);
+    ASSERT_NOT_NULL(index);
+
+    char too_long[CBM_DOCLINK_RS_RAW_CAP + 1];
+    memset(too_long, 'a', sizeof(too_long) - 1);
+    too_long[sizeof(too_long) - 1] = '\0';
+    static const char *source = "p.src.lib.documented";
+    const struct {
+        const char *raw;
+        const char *qn;
+        uint32_t line;
+        uint16_t flags;
+        cbm_doclink_kind_t kind;
+        int reason;
+    } cases[] = {
+        {"Root", source, 1, 0, CBM_DOCLINK_EDGE, 0},
+        {"Root", source, 2, 0, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_GRAPH_GAP},
+        {"Root", NULL, 2, 0, CBM_DOCLINK_EDGE, 0},
+        {"Root", "p.other.documented", 2, 0, CBM_DOCLINK_EDGE, 0},
+        {"r#shadow", source, 2, 0, CBM_DOCLINK_LOCAL, 0},
+        {"third", source, 2, 0, CBM_DOCLINK_LOCAL, 0},
+        // This file has no Cargo manifest, so unresolved extern names are graph gaps.
+        {"r#shadow", source, 3, 0, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_GRAPH_GAP},
+        {"Root", source, 4, 0, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_GRAPH_GAP},
+        {"Root", source, UINT32_MAX, CBM_DOCLINK_FLAG_FILE, CBM_DOCLINK_EDGE, 0},
+        {"bad path", source, 4, 0, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_UNPARSEABLE},
+        {too_long, source, 1, 0, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_UNPARSEABLE},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const CBMDocLink link = {.raw = cases[i].raw,
+                                 .source_qn = cases[i].qn,
+                                 .def_line = cases[i].line,
+                                 .flags = cases[i].flags};
+        cbm_doclink_outcome_t out = {0};
+        resolver->resolve(index, NULL, 0, &link, graph, &out);
+        ASSERT_EQ(out.kind, cases[i].kind);
+        if (out.kind == CBM_DOCLINK_EDGE) {
+            ASSERT_NOT_NULL(out.target);
+            ASSERT_STR_EQ(out.target->qualified_name, "p.src.lib.Root");
+        } else {
+            ASSERT_NULL(out.target);
+            if (out.kind == CBM_DOCLINK_UNRESOLVED) {
+                ASSERT_EQ(out.reason, cases[i].reason);
+            }
+        }
+    }
+    resolver->destroy(index);
+    cbm_gbuf_free(graph);
+    cbm_free_result(file);
+    PASS();
+}
+
+TEST(doclinks_rs_scope_repository) {
+    char tmp[] = "/tmp/cbm_dlrs_scope_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    th_write_file(TH_PATH(tmp, "Cargo.toml"),
+                  "[package]\nname = \"scope-fixture\"\nedition = \"2021\"\n");
+    th_write_file(TH_PATH(tmp, "src/empty.rs"), "");
+    th_write_file(TH_PATH(tmp, "src/inner.rs"), "pub struct Target;\n");
+    th_write_file(TH_PATH(tmp, "src/lib.rs"),
+                  "pub mod empty;\n"
+                  "pub mod inner;\n"
+                  "pub use crate::inner::Target as Alias;\n"
+                  "pub use crate::unknown::Target as Broken;\n"
+                  "macro_rules! generate { () => { pub struct Generated; } }\n"
+                  "generate!();\n"
+                  "pub struct Data { pub field: u32 }\n"
+                  "impl Data { pub fn work(&self) {} }\n"
+                  "/// [Alias] [inner::Target] [Broken] [Generated]\n"
+                  "/// [Data::work] [Data::field] [MissingOne]\n"
+                  "/// [MissingTwo]\n"
+                  "pub struct Links;\n");
+    char db[512];
+    snprintf(db, sizeof(db), "%s/rust.db", tmp);
+    ASSERT_EQ(dm_index(tmp, db, NULL), 0);
+
+    char props[256];
+    int n;
+    dm_edge(db, "Links", "inner.Target", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    ASSERT_NOT_NULL(strstr(props, "\"line\":9"));
+    ASSERT_NOT_NULL(strstr(props, "\"count\":2"));
+    dm_edge(db, "Links", "src.lib.Data.work", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    ASSERT_NOT_NULL(strstr(props, "\"line\":10"));
+    ASSERT_EQ(dm_count(db, "SELECT count(*) FROM doc_link_unresolved "
+                                "WHERE raw IN ('Broken', 'Generated') AND reason = 'graph_gap'"),
+              2);
+    ASSERT_EQ(dm_count(db, "SELECT count(*) FROM doc_link_unresolved a "
+                                "JOIN doc_link_unresolved b ON a.rowid < b.rowid "
+                                "WHERE a.raw = 'MissingOne' AND b.raw = 'MissingTwo'"),
+              1);
+    th_cleanup(tmp);
+    PASS();
+}
+
+TEST(doclinks_rs_scope_bounds) {
+    const char *path = "src/lib.rs";
+    cbm_gbuf_t *graph = cbm_gbuf_new("p", ".");
+    ASSERT_NOT_NULL(graph);
+    ASSERT_GT(cbm_gbuf_upsert_node(graph, "Struct", "Root", "p.src.lib.Root", path, 1, 1, NULL),
+              0);
+    const cbm_pipeline_ctx_t ctx = {.project_name = "p"};
+    cbm_doclink_file_t files[] = {{.rel_path = path, .run_file = 0}};
+    const cbm_doclink_build_in_t in = {
+        .ctx = &ctx, .graph = graph, .files = files, .file_count = 1, .run_file_count = 1,
+    };
+    const CBMDocLink link = {.raw = "Root", .source_qn = "p.src.lib.Documented", .def_line = 1};
+    const cbm_doclink_resolver_t *resolver = &cbm_doclink_rs_resolver;
+    const struct {
+        const char *blob;
+        cbm_doclink_kind_t kind;
+    } cases[] = {
+        {NULL, CBM_DOCLINK_UNRESOLVED},
+        {"", CBM_DOCLINK_UNRESOLVED},
+        {"rs1", CBM_DOCLINK_UNRESOLVED},
+        {"rs10\nT\t0\t1\t1\tp\tS\tRoot\tS=\t-", CBM_DOCLINK_UNRESOLVED},
+        {"rs1\nC\nT\t0\t1\t1\tp\tS\tRoot\tS=\t-", CBM_DOCLINK_UNRESOLVED},
+        {"rs1\nT\t0\t1\t1\tp\tS\tRoot\tS=\t-", CBM_DOCLINK_EDGE},
+        {"rs1\nN\t2147483648\t0\t1\t4\tp\tbad\n"
+         "T\t0\t1\t1\tp\tS\tRoot\tS=\t-\textra\n", CBM_DOCLINK_EDGE},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        files[0].scope = cases[i].blob;
+        void *index = resolver->build(&in);
+        ASSERT_NOT_NULL(index);
+        cbm_doclink_outcome_t out = {0};
+        resolver->resolve(index, NULL, 0, &link, graph, &out);
+        ASSERT_EQ(out.kind, cases[i].kind);
+        if (out.kind == CBM_DOCLINK_EDGE) {
+            ASSERT_NOT_NULL(out.target);
+            ASSERT_STR_EQ(out.target->qualified_name, "p.src.lib.Root");
+        } else {
+            ASSERT_EQ(out.reason, CBM_DOCLINK_REASON_GRAPH_GAP);
+            ASSERT_NULL(out.target);
+        }
+        resolver->destroy(index);
+    }
+    cbm_gbuf_free(graph);
+    PASS();
+}
+
+TEST(doclinks_rs_binding_repository) {
+    char tmp[] = "/tmp/cbm_dlrs_bindings_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    th_write_file(TH_PATH(tmp, "Cargo.toml"),
+                  "[package]\nname = \"binding-fixture\"\nedition = \"2021\"\n");
+    th_write_file(TH_PATH(tmp, "src/empty.rs"), "");
+    th_write_file(TH_PATH(tmp, "src/defs.rs"),
+                  "pub struct Tool;\n"
+                  "impl Tool { pub fn first(&self) {} pub fn second(&self) {} }\n");
+    th_write_file(TH_PATH(tmp, "src/lib.rs"),
+                  "pub mod defs;\n"
+                  "pub use self::Renamed as Again;\n"
+                  "pub use crate::defs::Tool as Renamed;\n"
+                  "pub type Alias = Again;\n"
+                  "pub enum Tone { Light, Dark }\n"
+                  "pub use Tone::*;\n"
+                  "/// [Again] [Renamed] [Alias::second] [Alias::first]\n"
+                  "/// [Tone::Dark] [Dark] [MissingOne]\n"
+                  "/// [MissingTwo]\n"
+                  "pub struct Links;\n");
+    char db[512];
+    snprintf(db, sizeof(db), "%s/rust.db", tmp);
+    ASSERT_EQ(dm_index(tmp, db, NULL), 0);
+    char props[256];
+    int n;
+    dm_edge(db, "Links", "defs.Tool", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    ASSERT_NOT_NULL(strstr(props, "\"line\":7"));
+    ASSERT_NOT_NULL(strstr(props, "\"count\":2"));
+    ASSERT_EQ(dm_count(db, "SELECT count(*) FROM doc_link_unresolved a "
+                                "JOIN doc_link_unresolved b ON a.rowid < b.rowid "
+                                "WHERE a.raw = 'MissingOne' AND b.raw = 'MissingTwo'"),
+              1);
+    th_cleanup(tmp);
+    PASS();
+}
+
+TEST(doclinks_rs_lookup_repository) {
+    char tmp[] = "/tmp/cbm_dlrs_lookup_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    th_write_file(TH_PATH(tmp, "Cargo.toml"),
+                  "[package]\nname = \"lookup-fixture\"\nedition = \"2021\"\n");
+    th_write_file(TH_PATH(tmp, "src/empty.rs"), "");
+    th_write_file(TH_PATH(tmp, "src/lib.rs"),
+                  "pub mod empty;\n"
+                  "pub struct Root;\n"
+                  "pub mod first { pub struct Twin; pub struct First; }\n"
+                  "pub mod second { pub struct Twin; }\n"
+                  "pub mod via { pub use crate::first::*; }\n"
+                  "pub mod local {\n"
+                  "    pub use crate::via::*;\n"
+                  "    pub use crate::second::*;\n"
+                  "    /// [crate::Root] [super::Root] [First] [Twin] [::std::vec::Vec]\n"
+                  "    /// [MissingOne]\n"
+                  "    /// [MissingTwo]\n"
+                  "    pub struct Links;\n"
+                  "}\n"
+                  "pub mod wide;\n");
+    th_write_file(TH_PATH(tmp, "src/wide.rs"),
+                  "pub mod a { pub struct Crowd; } pub use self::a::*;\n"
+                  "pub mod b { pub struct Crowd; } pub use self::b::*;\n"
+                  "pub mod c { pub struct Crowd; } pub use self::c::*;\n"
+                  "pub mod d { pub struct Crowd; } pub use self::d::*;\n"
+                  "pub mod e { pub struct Crowd; } pub use self::e::*;\n"
+                  "pub mod f { pub struct Crowd; } pub use self::f::*;\n"
+                  "pub mod g { pub struct Crowd; } pub use self::g::*;\n"
+                  "pub mod h { pub struct Crowd; } pub use self::h::*;\n"
+                  "pub mod i { pub struct Crowd; } pub use self::i::*;\n"
+                  "/// [Crowd]\n"
+                  "pub struct Bounds;\n");
+    char db[512];
+    snprintf(db, sizeof(db), "%s/rust.db", tmp);
+    ASSERT_EQ(dm_index(tmp, db, NULL), 0);
+    char props[256];
+    int n;
+    dm_edge(db, "Links", "src.lib.Root", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    ASSERT_NOT_NULL(strstr(props, "\"line\":9"));
+    ASSERT_NOT_NULL(strstr(props, "\"count\":2"));
+    ASSERT_EQ(dm_count(db, "SELECT count(*) FROM doc_link_unresolved "
+                                "WHERE raw IN ('Twin', 'Crowd') AND reason = 'ambiguous'"),
+              2);
+    ASSERT_EQ(dm_count(db, "SELECT count(*) FROM doc_link_unresolved a "
+                                "JOIN doc_link_unresolved b ON a.rowid < b.rowid "
+                                "WHERE a.raw = 'MissingOne' AND b.raw = 'MissingTwo'"),
+              1);
+    th_cleanup(tmp);
+    PASS();
+}
+
+TEST(doclinks_rs_index_full_and_incremental) {
+    char tmp[] = "/tmp/cbm_dlrs_index_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    th_write_file(TH_PATH(tmp, "Cargo.toml"),
+                  "[package]\nname = \"index-fixture\"\nedition = \"2021\"\n");
+    th_write_file(TH_PATH(tmp, "src/definitions.rs"),
+                  "pub struct First;\npub struct Second;\n");
+    char db[512];
+    snprintf(db, sizeof(db), "%s/rust.db", tmp);
+    const char *sources[] = {
+        "pub mod definitions;\n"
+        "/// [definitions::First] [definitions::First]\n"
+        "pub struct Links;\n",
+        "pub mod definitions;\n"
+        "/// [definitions::Second]\n"
+        "pub struct Links;\n",
+    };
+    for (size_t pass = 0; pass < sizeof(sources) / sizeof(sources[0]); pass++) {
+        th_write_file(TH_PATH(tmp, "src/lib.rs"), sources[pass]);
+        cbm_pipeline_incremental_test_reset_faults();
+        ASSERT_EQ(dm_index(tmp, db, NULL), 0);
+        if (pass > 0) {
+            ASSERT_EQ(cbm_pipeline_incremental_test_last_route(), CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+        }
+        char props[256];
+        int n;
+        dm_edge(db, "Links", pass == 0 ? "definitions.First" : "definitions.Second",
+                props, sizeof(props), &n);
+        ASSERT_EQ(n, 1);
+        ASSERT_NOT_NULL(strstr(props, "\"line\":2"));
+        ASSERT_NOT_NULL(strstr(props, pass == 0 ? "\"count\":2" : "\"count\":1"));
+        dm_edge(db, "Links", pass == 0 ? "definitions.Second" : "definitions.First",
+                props, sizeof(props), &n);
+        ASSERT_EQ(n, 0);
+    }
+    th_cleanup(tmp);
+    PASS();
+}
+
 TEST(doclinks_cs_scope_repository) {
     char tmp[] = "/tmp/cbm_dlcs_scope_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
@@ -1267,7 +1688,12 @@ TEST(doclinks_cs_lexical_lookup) {
 
 /* ── Suite ───────────────────────────────────────────────────────── */
 
+int test_rst_resolver_regression(void);
+int test_adoc_resolver_regression(void);
+
 SUITE(doclinks) {
+    RUN_TEST(rst_resolver_regression);
+    RUN_TEST(adoc_resolver_regression);
     /* Markdown strategies */
     RUN_TEST(doclinks_md_inline_link);
     RUN_TEST(doclinks_md_backtick_path);
@@ -1295,6 +1721,15 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_backtick_basename_does_not_fuzzy_match);
     RUN_TEST(doclinks_crlf_line_endings);
     RUN_TEST(doclinks_fenced_code_block_bare_mention_pinned);
+    RUN_TEST(doclinks_rs_line_indexes_repository);
+    RUN_TEST(doclinks_rs_line_indexes_bounds);
+    RUN_TEST(doclinks_rs_index_full_and_incremental);
+    RUN_TEST(doclinks_rs_lookup_repository);
+    RUN_TEST(doclinks_rs_binding_repository);
+    RUN_TEST(doclinks_rs_scope_repository);
+    RUN_TEST(doclinks_rs_scope_bounds);
+    RUN_TEST(doclinks_rs_reference_repository);
+    RUN_TEST(doclinks_rs_reference_notes_and_bounds);
     RUN_TEST(doclinks_cs_scope_repository);
     RUN_TEST(doclinks_cs_scope_bounds);
     RUN_TEST(doclinks_cs_source_location);
