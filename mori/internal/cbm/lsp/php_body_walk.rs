@@ -1,12 +1,15 @@
 //! Visit PHP body nodes and apply statement and call effects in source order.
 
-use std::ffi::{CStr, c_char};
+use std::ffi::{CStr, c_char, c_int};
 use std::ptr;
 
 use crate::native_tree::{BorrowedNode as Node, RawNode};
-use crate::php_callable_sites::is_first_class_callable;
+use crate::php_batch::cbm_php_call_site_view;
+use crate::php_callable_sites::{
+    is_first_class_callable, reference_leaf, source_bytes,
+};
+use crate::php_calls::{INVOCATION, REFERENCE, resolve_call};
 use crate::php_doc_comments::{cbm_php_bind_doc_tags, cbm_php_clean_doc};
-use crate::php_file_walk::cbm_php_visit_file_statement;
 use crate::php_names::cbm_php_scope_view;
 use crate::php_narrowing::{narrow_assert, narrow_if};
 use crate::php_resolver::native::{PhpContext, cbm_php_node_text};
@@ -14,7 +17,7 @@ use crate::php_scopes::cbm_php_process_function_scope;
 use crate::php_statement_bindings::bind_statement;
 
 unsafe extern "C" {
-    fn cbm_php_body_call(ctx: *mut PhpContext, node: &RawNode, reference: bool);
+    fn cbm_php_walk_limit(ctx: *mut PhpContext) -> WalkLimit;
     fn cbm_php_body_named_receiver(
         ctx: *mut PhpContext,
         node: &RawNode,
@@ -24,6 +27,36 @@ unsafe extern "C" {
         ctx: *mut PhpContext,
         name: *const c_char,
     ) -> *const c_char;
+}
+
+/// # Safety
+/// The PHP context and call borrow the live source and output arena.
+unsafe fn record_call(ctx: *mut PhpContext, node: &RawNode, reference: bool) {
+    if node.is_null() {
+        return;
+    }
+    let call = unsafe { Node::from_root(node) };
+    let view = unsafe { cbm_php_call_site_view(ctx) };
+    let first = unsafe { view.calls.as_ref() }.map_or(-1, |calls| calls.count);
+    let kind = if reference { REFERENCE } else { INVOCATION };
+    unsafe { resolve_call(ctx, call.as_raw(), kind) };
+    let site = if reference {
+        reference_leaf(call, unsafe { source_bytes(view.source, view.len) })
+    } else {
+        Some(call)
+    };
+    if let (Some(site), Some(calls)) = (site, unsafe { view.calls.as_mut() })
+        && first >= 0
+    {
+        let span = site.range();
+        unsafe { calls.span_from(first, span.start as u32, span.end as u32) };
+    }
+}
+
+#[repr(C)]
+struct WalkLimit {
+    depth: *mut c_int,
+    limit: c_int,
 }
 
 pub(crate) fn arguments<'tree>(
@@ -150,7 +183,7 @@ impl Walk {
             | b"nullsafe_member_call_expression"
             | b"scoped_call_expression" => {
                 let reference = is_first_class_callable(node);
-                unsafe { cbm_php_body_call(self.ctx, raw, reference) };
+                unsafe { record_call(self.ctx, raw, reference) };
                 if !reference {
                     match kind {
                         b"function_call_expression" => {
@@ -172,13 +205,23 @@ impl Walk {
 }
 
 /// # Safety
-/// The native context holds the current recursion depth and lends the live tree.
+/// The native context holds the current recursion depth and lends the live
+/// tree. The walk restores the prior depth before returning.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_php_walk_body_node(
+pub(crate) unsafe extern "C" fn cbm_php_visit_file_statement(
     ctx: *mut PhpContext,
     node: &RawNode,
 ) {
-    if !node.is_null() {
-        Walk { ctx }.visit(unsafe { Node::from_root(node) });
+    let WalkLimit { depth, limit } = unsafe { cbm_php_walk_limit(ctx) };
+    if unsafe { *depth } >= limit {
+        return;
+    }
+    // Keep the pointer raw across recursive walks of the same context.
+    unsafe {
+        *depth += 1;
+        if !node.is_null() {
+            Walk { ctx }.visit(Node::from_root(node));
+        }
+        *depth -= 1;
     }
 }
