@@ -8577,7 +8577,111 @@ TEST(phplsp_class_doc) {
     PASS();
 }
 
+TEST(phplsp_template_substitution_parity) {
+    static const char *params[] = {"T", "U", "T", NULL};
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    const CBMType *t = cbm_type_named(&arena, "T");
+    const CBMType *u = cbm_type_named(&arena, "U");
+    const CBMType *v = cbm_type_named(&arena, "V");
+    const CBMType *item = cbm_type_named(&arena, "test.main.Item");
+    const CBMType *other = cbm_type_named(&arena, "test.main.Other");
+    const CBMType *ignored = cbm_type_named(&arena, "test.main.Ignored");
+    const CBMType *integer = cbm_type_builtin(&arena, "int");
+    const CBMType *u_list = cbm_type_template(&arena, "list", (const CBMType *[]){u}, 1);
+    const CBMType *other_list = cbm_type_template(&arena, "list", (const CBMType *[]){other}, 1);
+    const CBMType *generic = cbm_type_template(&arena, "Pair", (const CBMType *[]){t, u_list}, 2);
+    const CBMType *resolved =
+        cbm_type_template(&arena, "Pair", (const CBMType *[]){item, other_list}, 2);
+    const CBMType *partial =
+        cbm_type_template(&arena, "Pair", (const CBMType *[]){item, u_list}, 2);
+    const CBMType *box =
+        cbm_type_template(&arena, "test.main.Box", (const CBMType *[]){item, other, ignored}, 3);
+    const CBMType *hole =
+        cbm_type_template(&arena, "test.main.Box", (const CBMType *[]){item, NULL, ignored}, 3);
+    const CBMType *short_args =
+        cbm_type_template(&arena, "test.main.Box", (const CBMType *[]){item}, 1);
+    const CBMType *empty = cbm_type_template(&arena, "test.main.Box", NULL, 0);
+    CBMTypeRegistry reg;
+    cbm_registry_init(&reg, &arena);
+    cbm_registry_add_type(&reg, (CBMRegisteredType){
+        .qualified_name = "test.main.Box", .short_name = "Box",
+        .type_param_names = params});
+    const struct {
+        const char *name;
+        const char *qn;
+        const CBMType *ret;
+    } methods[] = {
+        {"get", "test.main.Box.get", generic},
+        {"unknown", "test.main.Box.unknown", v},
+        {"number", "test.main.Box.number", integer},
+    };
+    for (size_t i = 0; i < sizeof(methods) / sizeof(methods[0]); i++) {
+        const CBMType **returns = cbm_arena_alloc(&arena, 2 * sizeof(*returns));
+        ASSERT_NOT_NULL(returns);
+        returns[0] = methods[i].ret;
+        returns[1] = NULL;
+        cbm_registry_add_func(&reg, (CBMRegisteredFunc){
+            .qualified_name = methods[i].qn, .short_name = methods[i].name,
+            .receiver_type = "test.main.Box", .signature = cbm_type_func(&arena, NULL, NULL, returns)});
+    }
+    cbm_registry_finalize(&reg);
+
+    const struct {
+        const char *source;
+        const CBMType *receiver;
+        const CBMType *want;
+    } cases[] = {
+        {"<?php $box->get();", box, resolved},
+        {"<?php $box->get();", hole, partial},
+        {"<?php $box->get();", short_args, partial},
+        {"<?php $box->get();", empty, generic},
+        {"<?php $box->unknown();", box, v},
+        {"<?php $box->number();", box, integer},
+    };
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT(ts_parser_set_language(parser, tree_sitter_php_only()));
+    const size_t count = sizeof(cases) / sizeof(cases[0]);
+    int mismatches = 0;
+    for (size_t i = 0; i < count; i++) {
+        int len = (int)strlen(cases[i].source);
+        TSTree *tree = ts_parser_parse_string(parser, NULL, cases[i].source, (uint32_t)len);
+        if (!tree || ts_node_has_error(ts_tree_root_node(tree))) {
+            if (tree)
+                ts_tree_delete(tree);
+            printf("\n  Could not parse PHP template substitution case %zu\n", i);
+            mismatches++;
+            continue;
+        }
+        TSNode root = ts_tree_root_node(tree);
+        TSNode expr = ts_node_named_child(ts_node_named_child(root, ts_node_named_child_count(root) - 1), 0);
+        for (int use_c = 0; use_c <= 1; use_c++) {
+            PHPLSPContext ctx;
+            php_lsp_init(&ctx, &arena, cases[i].source, len, &reg, "test.main", NULL);
+            ctx.use_c_template_substitution = use_c != 0;
+            cbm_scope_bind(ctx.current_scope, "box", cases[i].receiver);
+            const CBMType *got = php_eval_expr_type(&ctx, expr);
+            if (!cbm_type_equal(got, cases[i].want)) {
+                printf("\n  PHP %s template case %zu: got ", use_c ? "C" : "Rust", i);
+                phplsp_print_doc_type(got);
+                printf(", expected ");
+                phplsp_print_doc_type(cases[i].want);
+                printf("\n");
+                mismatches++;
+            }
+        }
+        ts_tree_delete(tree);
+    }
+    ts_parser_delete(parser);
+    cbm_arena_destroy(&arena);
+    ASSERT_EQ(0, mismatches);
+    printf("\n  Compared %zu PHP template substitution cases in C and Rust.\n", count);
+    PASS();
+}
+
 SUITE(php_lsp) {
+    RUN_TEST(phplsp_template_substitution_parity);
     RUN_TEST(phplsp_class_doc);
     RUN_TEST(phplsp_property_types);
     RUN_TEST(phplsp_declared_types);
