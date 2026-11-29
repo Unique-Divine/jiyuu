@@ -98,9 +98,6 @@ void php_lsp_collect_declaration(PHPLSPContext *ctx, TSNode decl);
 bool php_lsp_bind_pipeline_imports(PHPLSPContext *ctx, const CBMPHPImportBindings *bindings,
                                    const CBMLSPDef *defs, int def_count);
 void php_lsp_collect_external_uses(PHPLSPContext *ctx, const CBMPHPImportBindings *bindings);
-bool php_lsp_bind_pipeline_imports_c(PHPLSPContext *ctx, const CBMPHPImportBindings *bindings,
-                                     const CBMLSPDef *defs, int def_count);
-void php_lsp_collect_external_uses_c(PHPLSPContext *ctx, const CBMPHPImportBindings *bindings);
 
 /* Process a file's AST: walk top-level decls, then function/method bodies. */
 void php_lsp_process_file(PHPLSPContext *ctx, TSNode root);

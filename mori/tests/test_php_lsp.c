@@ -7285,7 +7285,7 @@ TEST(phplsp_stored_signatures) {
     PASS();
 }
 
-TEST(phplsp_pipeline_import_evidence_parity) {
+TEST(phplsp_pipeline_import_evidence) {
     static const CBMLSPDef defs[] = {
         {.qualified_name = "p.else.User", .short_name = "User", .label = "Class", .def_module_qn = "p.else"},
         {.qualified_name = "p.core.User", .short_name = "User", .label = "Class", .def_module_qn = "p.core"},
@@ -7361,54 +7361,45 @@ TEST(phplsp_pipeline_import_evidence_parity) {
     size_t count = sizeof(cases) / sizeof(cases[0]);
     int mismatches = 0;
     for (size_t i = 0; i < count; i++) {
-        for (int use_c = 0; use_c <= 1; use_c++) {
-            const char *backend = use_c ? "C" : "Rust";
-            CBMArena arena;
-            cbm_arena_init(&arena);
-            PHPLSPContext ctx;
-            php_lsp_init(&ctx, &arena, "", 0, NULL, "test.main", NULL);
-            int def_count = (int)(sizeof(defs) / sizeof(defs[0]));
-            bool complete = use_c
-                                ? php_lsp_bind_pipeline_imports_c(&ctx, cases[i].evidence, defs, def_count)
-                                : php_lsp_bind_pipeline_imports(&ctx, cases[i].evidence, defs, def_count);
-            if (use_c)
-                php_lsp_collect_external_uses_c(&ctx, cases[i].evidence);
-            else
-                php_lsp_collect_external_uses(&ctx, cases[i].evidence);
-            if (complete != cases[i].complete || (ctx.external_use_qns != NULL) != cases[i].complete ||
-                ctx.use_count != cases[i].use_count || ctx.external_use_count != cases[i].external_count) {
-                printf("\n  PHP import evidence case %zu %s: complete %d, uses %d, external %d, "
-                       "expected %d, %d, %d\n", i, backend, complete, ctx.use_count,
-                       ctx.external_use_count, cases[i].complete, cases[i].use_count,
-                       cases[i].external_count);
-                mismatches++;
-            } else {
-                for (int j = 0; j < ctx.use_count; j++) {
-                    if ((int)ctx.use_kinds[j] != expected[j].kind ||
-                        !phplookup_same(ctx.use_local_names[j], expected[j].local) ||
-                        !phplookup_same(ctx.use_target_qns[j], expected[j].target)) {
-                        printf("\n  PHP import evidence case %zu %s use %d: got %d %s -> %s, "
-                               "expected %d %s -> %s\n", i, backend, j, (int)ctx.use_kinds[j],
-                               ctx.use_local_names[j] ? ctx.use_local_names[j] : "(null)",
-                               ctx.use_target_qns[j] ? ctx.use_target_qns[j] : "(null)",
-                               expected[j].kind, expected[j].local, expected[j].target);
-                        mismatches++;
-                    }
-                }
-                for (int j = 0; j < ctx.external_use_count; j++) {
-                    if (!phplookup_same(ctx.external_use_qns[j], external[j])) {
-                        printf("\n  PHP import evidence case %zu %s external %d: got %s, expected %s\n",
-                               i, backend, j,
-                               ctx.external_use_qns[j] ? ctx.external_use_qns[j] : "(null)", external[j]);
-                        mismatches++;
-                    }
+        CBMArena arena;
+        cbm_arena_init(&arena);
+        PHPLSPContext ctx;
+        php_lsp_init(&ctx, &arena, "", 0, NULL, "test.main", NULL);
+        int def_count = (int)(sizeof(defs) / sizeof(defs[0]));
+        bool complete = php_lsp_bind_pipeline_imports(&ctx, cases[i].evidence, defs, def_count);
+        php_lsp_collect_external_uses(&ctx, cases[i].evidence);
+        if (complete != cases[i].complete || (ctx.external_use_qns != NULL) != cases[i].complete ||
+            ctx.use_count != cases[i].use_count || ctx.external_use_count != cases[i].external_count) {
+            printf("\n  PHP import evidence case %zu: complete %d, uses %d, external %d, "
+                   "expected %d, %d, %d\n", i, complete, ctx.use_count, ctx.external_use_count,
+                   cases[i].complete, cases[i].use_count, cases[i].external_count);
+            mismatches++;
+        } else {
+            for (int j = 0; j < ctx.use_count; j++) {
+                if ((int)ctx.use_kinds[j] != expected[j].kind ||
+                    !phplookup_same(ctx.use_local_names[j], expected[j].local) ||
+                    !phplookup_same(ctx.use_target_qns[j], expected[j].target)) {
+                    printf("\n  PHP import evidence case %zu use %d: got %d %s -> %s, "
+                           "expected %d %s -> %s\n", i, j, (int)ctx.use_kinds[j],
+                           ctx.use_local_names[j] ? ctx.use_local_names[j] : "(null)",
+                           ctx.use_target_qns[j] ? ctx.use_target_qns[j] : "(null)",
+                           expected[j].kind, expected[j].local, expected[j].target);
+                    mismatches++;
                 }
             }
-            cbm_arena_destroy(&arena);
+            for (int j = 0; j < ctx.external_use_count; j++) {
+                if (!phplookup_same(ctx.external_use_qns[j], external[j])) {
+                    printf("\n  PHP import evidence case %zu external %d: got %s, expected %s\n",
+                           i, j, ctx.external_use_qns[j] ? ctx.external_use_qns[j] : "(null)",
+                           external[j]);
+                    mismatches++;
+                }
+            }
         }
+        cbm_arena_destroy(&arena);
     }
     ASSERT_EQ(0, mismatches);
-    printf("\n  Compared %zu PHP import evidence fixtures, %zu bound uses, and %zu external uses in C and Rust.\n",
+    printf("\n  Checked %zu PHP import evidence fixtures, %zu bound uses, and %zu external uses.\n",
            count, sizeof(expected) / sizeof(expected[0]), sizeof(external) / sizeof(external[0]));
     PASS();
 }
@@ -7420,7 +7411,7 @@ SUITE(php_lsp) {
     RUN_TEST(phplsp_phpdoc_comments_and_tags);
     RUN_TEST(phplsp_class_names);
     RUN_TEST(phplsp_stored_signatures);
-    RUN_TEST(phplsp_pipeline_import_evidence_parity);
+    RUN_TEST(phplsp_pipeline_import_evidence);
     RUN_TEST(phplsp_project_function_binding_keeps_its_exact_target);
     RUN_TEST(phplsp_vendor_function_and_const_do_not_veto_project_class_alias);
     RUN_TEST(phplsp_vendor_complete_empty_is_distinct_from_unknown);
