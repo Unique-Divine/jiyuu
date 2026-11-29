@@ -403,6 +403,10 @@ mod ts_jsdoc;
 mod ts_relater;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/ts_eval_memo.rs"]
+mod ts_eval_memo;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/rust_use_imports.rs"]
 mod rust_use_imports;
 

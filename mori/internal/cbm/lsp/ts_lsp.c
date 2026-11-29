@@ -99,6 +99,13 @@ static _Thread_local unsigned long g_ts_eval_degraded;
  * cache trade-off. Degraded results are never stored (see
  * g_ts_eval_degraded). Arena-backed, linear-probed, power-of-two capacity;
  * grows by rehash and dies with the file pass. */
+#ifdef CBM_ENABLE_TEST_SEAMS
+static _Thread_local bool g_ts_eval_memo_legacy;
+
+void cbm_ts_lsp_test_set_eval_memo_legacy(bool legacy) {
+    g_ts_eval_memo_legacy = legacy;
+}
+
 typedef struct TsEvalMemo {
     const void **keys; /* TSNode.id; NULL = empty slot */
     const CBMType **vals;
@@ -117,14 +124,14 @@ static uint32_t ts_memo_slot(const TsEvalMemo *m, const void *id) {
     return i;
 }
 
-static const CBMType *ts_memo_get(const TsEvalMemo *m, const void *id) {
+static const CBMType *ts_memo_get_c(const TsEvalMemo *m, const void *id) {
     if (!m || !m->cap)
         return NULL;
     uint32_t i = ts_memo_slot(m, id);
     return m->keys[i] ? m->vals[i] : NULL;
 }
 
-static void ts_memo_put(TSLSPContext *ctx, const void *id, const CBMType *t) {
+static void ts_memo_put_c(TSLSPContext *ctx, const void *id, const CBMType *t) {
     TsEvalMemo *m = ctx->eval_memo;
     if (!m) {
         m = (TsEvalMemo *)cbm_arena_alloc(ctx->arena, sizeof(*m));
@@ -166,6 +173,29 @@ static void ts_memo_put(TSLSPContext *ctx, const void *id, const CBMType *t) {
         m->vals[i] = t;
         m->count++;
     }
+}
+#endif
+
+extern const CBMType *cbm_rust_ts_memo_get(const struct TsEvalMemo *memo, const void *id);
+extern void cbm_rust_ts_memo_put(CBMArena *arena, struct TsEvalMemo **memo, const void *id,
+                                const CBMType *type);
+
+static const CBMType *ts_memo_get(const struct TsEvalMemo *memo, const void *id) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (g_ts_eval_memo_legacy)
+        return ts_memo_get_c(memo, id);
+#endif
+    return cbm_rust_ts_memo_get(memo, id);
+}
+
+static void ts_memo_put(TSLSPContext *ctx, const void *id, const CBMType *type) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (g_ts_eval_memo_legacy) {
+        ts_memo_put_c(ctx, id, type);
+        return;
+    }
+#endif
+    cbm_rust_ts_memo_put(ctx->arena, &ctx->eval_memo, id, type);
 }
 
 #ifdef CBM_ENABLE_TEST_SEAMS
