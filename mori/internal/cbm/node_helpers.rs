@@ -2,7 +2,8 @@
 
 use std::ffi::{CStr, c_char, c_int, c_void};
 
-use crate::native_type_registry::cbm_arena_strndup;
+// Re-exported so modules that import it from node_helpers keep resolving.
+pub(crate) use crate::native_type_registry::cbm_arena_strndup;
 use crate::{lang_specs::lang, native_tree::RawNode};
 
 unsafe extern "C" {
