@@ -6408,42 +6408,25 @@ TEST(tslsp_rewrite_import_type_nested) {
 }
 
 static int check_call_signature(const char *source, const char *target, const char *site) {
-    cbm_ts_lsp_test_set_call_signature_legacy(true);
-    CBMFileResult *legacy = extract_ts(source);
-    long legacy_budget = cbm_ts_lsp_test_budget_remaining();
-    cbm_ts_lsp_test_set_call_signature_legacy(false);
-    CBMFileResult *rust = extract_ts(source);
-    ASSERT_NOT_NULL(legacy);
-    ASSERT_NOT_NULL(rust);
-    ASSERT_EQ(rust->resolved_calls.count, legacy->resolved_calls.count);
-    ASSERT_EQ(cbm_ts_lsp_test_budget_remaining(), legacy_budget);
+    CBMFileResult *result = extract_ts(source);
+    ASSERT_NOT_NULL(result);
     int matches = 0;
-    for (int i = 0; i < rust->resolved_calls.count; i++) {
-        const CBMResolvedCall *a = &rust->resolved_calls.items[i];
-        const CBMResolvedCall *b = &legacy->resolved_calls.items[i];
-        ASSERT_STR_EQ(a->caller_qn, b->caller_qn);
-        ASSERT_STR_EQ(a->callee_qn, b->callee_qn);
-        ASSERT_STR_EQ(a->strategy, b->strategy);
-        ASSERT_STR_EQ(a->reason, b->reason);
-        ASSERT_FLOAT_EQ(a->confidence, b->confidence, 0.0);
-        ASSERT_EQ(a->kind, b->kind);
-        ASSERT_EQ(a->site_start_byte, b->site_start_byte);
-        ASSERT_EQ(a->site_end_byte, b->site_end_byte);
-        ASSERT_EQ(a->source_origin, b->source_origin);
-        ASSERT_STR_EQ(a->callee_sig, b->callee_sig);
-        if (a->confidence > 0 && strstr(a->callee_qn, target)) {
+    for (int i = 0; i < result->resolved_calls.count; i++) {
+        const CBMResolvedCall *call = &result->resolved_calls.items[i];
+        if (call->confidence > 0 && strstr(call->callee_qn, target)) {
             ASSERT_NOT_NULL(site);
             const char *start = strstr(source, site);
             ASSERT_NOT_NULL(start);
-            ASSERT_STR_EQ(a->strategy, "lsp_ts_method");
-            ASSERT_FLOAT_EQ(a->confidence, 0.95f, 0.0);
-            ASSERT_EQ(a->site_start_byte, (uint32_t)(start - source));
-            ASSERT_EQ(a->site_end_byte, a->site_start_byte + (uint32_t)strlen(site));
+            ASSERT_STR_EQ(call->strategy, "lsp_ts_method");
+            ASSERT_FLOAT_EQ(call->confidence, 0.95f, 0.0);
+            ASSERT_EQ(call->site_start_byte, (uint32_t)(start - source));
+            ASSERT_EQ(call->site_end_byte, call->site_start_byte + (uint32_t)strlen(site));
             matches++;
         }
     }
-    cbm_free_result(rust);
-    cbm_free_result(legacy);
+    if (!*source)
+        ASSERT_EQ(result->resolved_calls.count, 0);
+    cbm_free_result(result);
     ASSERT_EQ(matches, site ? 1 : 0);
     PASS();
 }

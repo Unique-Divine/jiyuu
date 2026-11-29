@@ -767,32 +767,12 @@ static const CBMRegisteredFunc *ts_lookup_symbol_for_call(TSLSPContext *ctx, con
                                               symbol_name, args) : NULL;
 }
 
-typedef struct {
-    const char *module;
-    bool matched;
-} TSImportModule;
-
-extern TSImportModule cbm_rust_ts_import_module(const TSSymbolContext *ctx,
-                                                 const char *local);
 extern const CBMType *cbm_rust_ts_new_expression_type(const TSSymbolContext *ctx,
                                                        const char *source, TSNode node);
 extern const CBMRegisteredFunc *cbm_rust_ts_lookup_namespace_call(
     const TSSymbolContext *ctx, const char *object, const char *method, TSNode args,
     bool *matched, const CBMRegisteredFunc *(*resolve)(TSLSPContext *, const char *,
                                                         const char *, TSNode));
-
-#ifdef CBM_ENABLE_TEST_SEAMS
-static const char *ts_import_module_for_local(TSLSPContext *ctx, const char *local_name,
-                                               bool *out_matched) {
-    TSSymbolContext native;
-    if (ctx)
-        native = ts_symbol_context(ctx);
-    TSImportModule result = cbm_rust_ts_import_module(ctx ? &native : NULL, local_name);
-    if (out_matched)
-        *out_matched = result.matched;
-    return result.module;
-}
-#endif
 
 static const CBMType *ts_new_expression_type(TSLSPContext *ctx, TSNode node) {
     TSSymbolContext native = ts_symbol_context(ctx);
@@ -810,98 +790,6 @@ static const CBMRegisteredFunc *ts_lookup_namespace_call(TSLSPContext *ctx, cons
 }
 
 static const CBMType *ts_signature_for_call(TSLSPContext *ctx, TSNode function, TSNode args);
-
-#ifdef CBM_ENABLE_TEST_SEAMS
-static _Thread_local bool g_ts_call_signature_legacy;
-
-void cbm_ts_lsp_test_set_call_signature_legacy(bool legacy) {
-    g_ts_call_signature_legacy = legacy;
-}
-
-/* Preserve the generic receiver substitution historically performed by
- * lookup_member_type().  Only substitute when the selected method belongs to
- * that template owner; inherited methods may declare unrelated type params. */
-static const CBMType *ts_method_signature_for_receiver_c(TSLSPContext *ctx, const CBMType *recv,
-                                                       const CBMRegisteredFunc *method) {
-    if (!method || !method->signature)
-        return NULL;
-    const CBMType *base = simplify_type(ctx, recv);
-    base = base ? unwrap_passthrough_template(base) : NULL;
-    if (!base || base->kind != CBM_TYPE_TEMPLATE || !base->data.template_type.template_args) {
-        return method->signature;
-    }
-
-    const CBMRegisteredType *registered =
-        cbm_registry_lookup_type(ctx->registry, base->data.template_type.template_name);
-    if (!registered || !registered->qualified_name || !registered->type_param_names ||
-        !method->receiver_type || strcmp(registered->qualified_name, method->receiver_type) != 0) {
-        return method->signature;
-    }
-    const CBMType *substituted =
-        cbm_type_substitute(ctx->arena, method->signature, registered->type_param_names,
-                            base->data.template_type.template_args);
-    return substituted ? substituted : method->signature;
-}
-
-/* Return the function signature selected at this call site.  This is the
- * single boundary shared by chained return typing and contextual callback
- * typing; both must observe the same overload as edge resolution. */
-static const CBMType *ts_signature_for_call_c(TSLSPContext *ctx, TSNode function, TSNode args) {
-    if (!ctx || ts_node_is_null(function))
-        return NULL;
-
-    if (node_kind_is(function, "member_expression")) {
-        TSNode object = ts_node_child_by_field_name(function, "object", TS_LSP_FIELD_LEN("object"));
-        TSNode property =
-            ts_node_child_by_field_name(function, "property", TS_LSP_FIELD_LEN("property"));
-        if (ts_node_is_null(object) || ts_node_is_null(property))
-            return NULL;
-
-        char *method_name = node_text(ctx, property);
-        if (!method_name)
-            return NULL;
-
-        if (node_kind_is(object, "identifier")) {
-            char *object_name = node_text(ctx, object);
-            if (!ts_scope_has_binding(ctx->current_scope, object_name)) {
-                bool is_import = false;
-                const CBMRegisteredFunc *namespace_func =
-                    ts_lookup_namespace_call(ctx, object_name, method_name, args, &is_import);
-                if (namespace_func || is_import)
-                    return namespace_func ? namespace_func->signature : NULL;
-            }
-        }
-
-        const CBMType *recv = ts_eval_expr_type(ctx, object);
-        const CBMRegisteredFunc *method = ts_lookup_method_for_call(ctx, recv, method_name, args);
-        const CBMType *signature = ts_method_signature_for_receiver_c(ctx, recv, method);
-        /* Callable fields still use ordinary member typing. Reuse the receiver
-         * already evaluated above so deep fluent chains remain linear. */
-        return signature ? signature : lookup_member_type(ctx, recv, method_name);
-    }
-
-    if (node_kind_is(function, "identifier")) {
-        char *name = node_text(ctx, function);
-        if (name && ts_scope_has_binding(ctx->current_scope, name))
-            return type_of_identifier(ctx, name);
-        if (name) {
-            const CBMRegisteredFunc *registered = NULL;
-            if (ctx->module_qn)
-                registered = ts_lookup_symbol_for_call(ctx, ctx->module_qn, name, args);
-            if (!registered) {
-                const char *module_qn = ts_import_module_for_local(ctx, name, NULL);
-                if (module_qn)
-                    registered = ts_lookup_symbol_for_call(ctx, module_qn,
-                                                           ts_import_export_name(ctx, name), args);
-            }
-            if (registered)
-                return registered->signature;
-        }
-    }
-
-    return ts_eval_expr_type(ctx, function);
-}
-#endif
 
 typedef struct {
     TSRelaterTypeView (*view)(const CBMType *);
@@ -1399,10 +1287,6 @@ extern const CBMType *cbm_rust_ts_call_signature(
     TSNode);
 
 static const CBMType *ts_signature_for_call(TSLSPContext *ctx, TSNode function, TSNode args) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (g_ts_call_signature_legacy)
-        return ts_signature_for_call_c(ctx, function, args);
-#endif
     if (!ctx || ts_node_is_null(function))
         return NULL;
     TSSymbolContext symbols = ts_symbol_context(ctx);

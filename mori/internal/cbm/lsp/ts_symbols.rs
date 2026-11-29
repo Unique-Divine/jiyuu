@@ -409,24 +409,6 @@ impl Context {
 }
 
 /// # Safety
-/// The caller lends its context and the optional local binding name.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_ts_import_module(
-    context: *const Context,
-    local: *const c_char,
-) -> ImportModule {
-    let name = (!local.is_null()).then(|| unsafe { CStr::from_ptr(local) });
-    // SAFETY: C lends a live context or supplies null.
-    unsafe { context.as_ref() }.map_or(
-        ImportModule {
-            module: null(),
-            matched: false,
-        },
-        |context| context.import_module(name),
-    )
-}
-
-/// # Safety
 /// C lends the context, the constructor AST, and the source it borrows.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn cbm_rust_ts_new_expression_type(
