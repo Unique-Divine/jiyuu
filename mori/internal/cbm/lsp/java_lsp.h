@@ -171,6 +171,10 @@ void cbm_run_java_lsp(CBMArena *arena, CBMFileResult *result, const char *source
  * walk and resolve. defs include both local + cross-file definitions. */
 void cbm_java_register_lsp_defs(CBMArena *arena, CBMTypeRegistry *reg, const CBMLSPDef *defs,
                                 int def_count);
+#ifdef CBM_ENABLE_TEST_SEAMS
+void cbm_java_register_lsp_defs_c(CBMArena *arena, CBMTypeRegistry *reg, const CBMLSPDef *defs,
+                                  int def_count);
+#endif
 
 /* Tier 2 (#1669): build the shared JVM cross registry ONCE per run, then
  * resolve each file against it with a small own-module overlay. Skips the

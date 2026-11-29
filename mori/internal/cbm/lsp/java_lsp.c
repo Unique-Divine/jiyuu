@@ -773,11 +773,12 @@ const CBMType *java_parse_signature_text(CBMArena *a, const char *text, const ch
     return cbm_java_parse_signature_text(a, text, parent_class, module_qn, reg, &names);
 }
 
-/* Backwards-compatible wrapper for callers that don't know the parent_class
- * context. Used by cbm_run_java_lsp_cross. */
+#ifdef CBM_ENABLE_TEST_SEAMS
+/* The reference cross-file registrar qualifies returns by module alone. */
 static const CBMType *parse_param_text(CBMArena *a, const char *text, const char *module_qn) {
     return java_parse_signature_text(a, text, NULL, module_qn, NULL);
 }
+#endif
 
 typedef struct {
     const char *parent_class;
@@ -813,7 +814,7 @@ typedef struct {
 
 JavaFileDef cbm_java_file_def(const CBMDefinition *defs, int index);
 void cbm_java_add_file_type(CBMTypeRegistry *reg, const char *qualified, const char *name,
-                            const char *namespace_qn, bool interface);
+                            const char *namespace_qn, bool interface, const char **embedded);
 JavaFileOwnType cbm_java_file_own_type(CBMTypeRegistry *reg, const char *qualified);
 const CBMType **cbm_java_file_signature_params(CBMArena *arena, const char **texts, int count,
                                                const char *parent, const char *module,
@@ -843,12 +844,13 @@ JavaFileDef cbm_java_file_def(const CBMDefinition *defs, int index) {
 }
 
 void cbm_java_add_file_type(CBMTypeRegistry *reg, const char *qualified, const char *name,
-                            const char *namespace_qn, bool interface) {
+                            const char *namespace_qn, bool interface, const char **embedded) {
     cbm_registry_add_type(reg, (CBMRegisteredType){
         .qualified_name = qualified,
         .short_name = name,
         .namespace_qn = namespace_qn,
         .is_interface = interface,
+        .embedded_types = embedded,
     });
 }
 
@@ -1041,8 +1043,49 @@ void cbm_run_java_lsp(CBMArena *arena, CBMFileResult *result, const char *source
 
 /* ── Cross-file LSP ───────────────────────────────────────────────── */
 
+typedef struct {
+    const char *qualified;
+    const char *name;
+    const char *label;
+    const char *namespace_qn;
+    const char *module;
+    const char *receiver;
+    const char *embedded;
+    const char *returns;
+    const char **params;
+    int arity;
+    bool interface;
+} JavaCrossDefinition;
+
+JavaCrossDefinition cbm_java_cross_definition(const CBMLSPDef *defs, int index);
+extern void cbm_java_register_cross_defs(CBMArena *arena, CBMTypeRegistry *reg,
+                                          const CBMLSPDef *defs, int count);
+
+JavaCrossDefinition cbm_java_cross_definition(const CBMLSPDef *defs, int index) {
+    const CBMLSPDef *def = &defs[index];
+    return (JavaCrossDefinition){
+        .qualified = def->qualified_name,
+        .name = def->short_name,
+        .label = def->label,
+        .namespace_qn = def->namespace_name,
+        .module = def->def_module_qn,
+        .receiver = def->receiver_type,
+        .embedded = def->embedded_types,
+        .returns = def->return_types,
+        .params = def->signature_param_types,
+        .arity = def->signature_param_count,
+        .interface = def->is_interface,
+    };
+}
+
 void cbm_java_register_lsp_defs(CBMArena *arena, CBMTypeRegistry *reg, const CBMLSPDef *defs,
                                 int def_count) {
+    cbm_java_register_cross_defs(arena, reg, defs, def_count);
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+void cbm_java_register_lsp_defs_c(CBMArena *arena, CBMTypeRegistry *reg, const CBMLSPDef *defs,
+                                  int def_count) {
     for (int i = 0; i < def_count; i++) {
         const CBMLSPDef *d = &defs[i];
         if (!d->qualified_name || !d->short_name || !d->label)
@@ -1124,6 +1167,8 @@ void cbm_java_register_lsp_defs(CBMArena *arena, CBMTypeRegistry *reg, const CBM
         }
     }
 }
+
+#endif
 
 /* ── Tier 2: shared cross-registry + per-file overlay (#1669) ──────────
  *
