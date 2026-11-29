@@ -1463,22 +1463,52 @@ static void rust_emit_operator_call(RustLSPContext *ctx, const CBMType *recv, co
  * Recursion guard caps expansion depth at 8 (matches the rustc
  * default for macro recursion safety). */
 
-typedef struct RustMacroRule {
-    const char *macro_name;
-    const char *pattern_text; /* left-hand side (without outer brackets) */
-    int pattern_len;
-    const char *transcriber_text;
-    int transcriber_len;
-    uint32_t definition_start_byte;
-    uint32_t definition_end_byte;
-    uint32_t scope_start_byte;
-    uint32_t scope_end_byte;
-} RustMacroRule;
+typedef struct {
+    CBMArena *arena;
+    const char *source;
+    const char *root_source;
+    RustMacroRule ***rows;
+    int *count;
+    uint32_t origin;
+    bool has_origin;
+} RustMacroRulesView;
+
+RustMacroRulesView cbm_rust_macro_rules_view(RustLSPContext *ctx) {
+    return (RustMacroRulesView){
+        .arena = ctx->arena,
+        .source = ctx->source,
+        .root_source = ctx->root_source,
+        .rows = &ctx->macro_rules_arr,
+        .count = &ctx->macro_rules_count,
+        .origin = ctx->macro_origin_byte,
+        .has_origin = ctx->macro_origin_valid,
+    };
+}
+
+extern void cbm_rust_collect_macro_rules(RustLSPContext *ctx, const TSNode *root);
+extern RustMacroRule *cbm_rust_visible_macro_definition(RustLSPContext *ctx,
+                                                       const char *name,
+                                                       const TSNode *invocation);
+extern void cbm_rust_macro_strip_outer(const char *text, int len, const char **out_text,
+                                      int *out_len);
+
+static void rust_collect_macro_rules(RustLSPContext *ctx, TSNode root) {
+    cbm_rust_collect_macro_rules(ctx, &root);
+}
+
+static RustMacroRule *rust_visible_macro_definition(RustLSPContext *ctx, const char *name,
+                                                    TSNode invocation) {
+    return cbm_rust_visible_macro_definition(ctx, name, &invocation);
+}
+
+static void rust_macro_strip_outer(const char *text, int len, const char **out_text, int *out_len) {
+    cbm_rust_macro_strip_outer(text, len, out_text, out_len);
+}
 
 /* Strip a single outer pair of matching brackets from a token-tree
  * text representation. Returns the inner span via out_text/out_len.
  * If no brackets, returns the original. */
-static void rust_macro_strip_outer(const char *tt, int len, const char **out_text, int *out_len) {
+static void rust_macro_strip_outer_c(const char *tt, int len, const char **out_text, int *out_len) {
     if (len >= 2 && ((tt[0] == '{' && tt[len - 1] == '}') || (tt[0] == '(' && tt[len - 1] == ')') ||
                      (tt[0] == '[' && tt[len - 1] == ']'))) {
         *out_text = tt + 1;
@@ -1521,7 +1551,7 @@ static void rust_record_macro_rule(RustLSPContext *ctx, const char *macro_name, 
         if (pt) {
             const char *inner;
             int inner_len;
-            rust_macro_strip_outer(pt, (int)strlen(pt), &inner, &inner_len);
+            rust_macro_strip_outer_c(pt, (int)strlen(pt), &inner, &inner_len);
             r->pattern_text = cbm_arena_strndup(ctx->arena, inner, (size_t)inner_len);
             r->pattern_len = inner_len;
         }
@@ -1532,14 +1562,14 @@ static void rust_record_macro_rule(RustLSPContext *ctx, const char *macro_name, 
         int len = (int)strlen(tt);
         const char *inner;
         int inner_len;
-        rust_macro_strip_outer(tt, len, &inner, &inner_len);
+        rust_macro_strip_outer_c(tt, len, &inner, &inner_len);
         r->transcriber_text = cbm_arena_strndup(ctx->arena, inner, (size_t)inner_len);
         r->transcriber_len = inner_len;
     }
     ctx->macro_rules_arr[ctx->macro_rules_count++] = r;
 }
 
-static void rust_collect_macro_rules(RustLSPContext *ctx, TSNode root) {
+void cbm_rust_collect_macro_rules_c(RustLSPContext *ctx, TSNode root) {
     if (ts_node_is_null(root))
         return;
     uint32_t nc = ts_node_child_count(root);
@@ -1571,7 +1601,7 @@ static void rust_collect_macro_rules(RustLSPContext *ctx, TSNode root) {
         } else if (strcmp(k, "mod_item") == 0) {
             TSNode body = ts_node_child_by_field_name(c, "body", 4);
             if (!ts_node_is_null(body))
-                rust_collect_macro_rules(ctx, body);
+                cbm_rust_collect_macro_rules_c(ctx, body);
         }
     }
 }
@@ -1581,7 +1611,7 @@ static void rust_collect_macro_rules(RustLSPContext *ctx, TSNode root) {
  * outer definition; within one scope the latest preceding definition wins.
  * Every rule belonging to the selected definition shares the same source
  * coordinates, so expansion can still try its patterns in declaration order. */
-static RustMacroRule *rust_visible_macro_definition(RustLSPContext *ctx, const char *macro_name,
+RustMacroRule *cbm_rust_visible_macro_definition_c(RustLSPContext *ctx, const char *macro_name,
                                                     TSNode invocation) {
     if (!ctx || !macro_name || !ctx->macro_rules_arr)
         return NULL;

@@ -621,6 +621,10 @@ mod rust_dispatch;
 mod rust_macro_text;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/rust_macro_rules.rs"]
+mod rust_macro_rules;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/rust_call_output.rs"]
 mod rust_call_output;
 

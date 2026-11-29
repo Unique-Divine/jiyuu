@@ -55,6 +55,18 @@ typedef struct {
     const char *trait_qn;
 } CBMRustTypeParamBound;
 
+typedef struct RustMacroRule {
+    const char *macro_name;
+    const char *pattern_text; /* left-hand side (without outer brackets) */
+    int pattern_len;
+    const char *transcriber_text;
+    int transcriber_len;
+    uint32_t definition_start_byte;
+    uint32_t definition_end_byte;
+    uint32_t scope_start_byte;
+    uint32_t scope_end_byte;
+} RustMacroRule;
+
 /* Rust-flavoured LSP context: one per file, lifetime tied to a single
  * `cbm_extract_file()` invocation (or the cross-file caller's arena). */
 typedef struct {
