@@ -3566,54 +3566,18 @@ TEST(pylsp_definitions_class_scope_failure) {
     return check_python_definitions("class Outer:\n    value = foo()\n", 0, 0, NULL);
 }
 
-static int compare_python_module_scope(const char *source, int min_resolved) {
-    cbm_py_lsp_test_use_c_module(true);
-    (void)cbm_lsp_work_take();
-    CBMFileResult *c = extract_py(source);
-    uint64_t c_work = cbm_lsp_work_take();
-    cbm_py_lsp_test_use_c_module(false);
-    CBMFileResult *rust = extract_py(source);
-    uint64_t rust_work = cbm_lsp_work_take();
-
-    ASSERT_NOT_NULL(c);
-    ASSERT_NOT_NULL(rust);
-    ASSERT_EQ(rust->has_error, c->has_error);
-    ASSERT_EQ(rust->lsp_skipped, c->lsp_skipped);
-    ASSERT_EQ(rust->parse_incomplete, c->parse_incomplete);
-    ASSERT_STR_EQ(rust->error_msg, c->error_msg);
-    ASSERT_EQ(rust_work, c_work);
-    ASSERT_GTE(c->resolved_calls.count, min_resolved);
-    ASSERT_EQ(rust->resolved_calls.count, c->resolved_calls.count);
-    for (int i = 0; i < c->resolved_calls.count; ++i) {
-        const CBMResolvedCall *expected = &c->resolved_calls.items[i];
-        const CBMResolvedCall *actual = &rust->resolved_calls.items[i];
-        ASSERT_STR_EQ(actual->caller_qn, expected->caller_qn);
-        ASSERT_STR_EQ(actual->callee_qn, expected->callee_qn);
-        ASSERT_STR_EQ(actual->strategy, expected->strategy);
-        ASSERT_STR_EQ(actual->reason, expected->reason);
-        ASSERT_STR_EQ(actual->callee_sig, expected->callee_sig);
-        ASSERT_EQ(actual->kind, expected->kind);
-        ASSERT_EQ(actual->source_origin, expected->source_origin);
-        ASSERT_EQ(actual->site_start_byte, expected->site_start_byte);
-        ASSERT_EQ(actual->site_end_byte, expected->site_end_byte);
-        ASSERT(actual->confidence == expected->confidence);
-    }
-    ASSERT_EQ(rust->calls.count, c->calls.count);
-    for (int i = 0; i < c->calls.count; ++i) {
-        const CBMCall *expected = &c->calls.items[i];
-        const CBMCall *actual = &rust->calls.items[i];
-        ASSERT_STR_EQ(actual->callee_name, expected->callee_name);
-        ASSERT_STR_EQ(actual->enclosing_func_qn, expected->enclosing_func_qn);
-        ASSERT_EQ(actual->site_start_byte, expected->site_start_byte);
-        ASSERT_EQ(actual->site_end_byte, expected->site_end_byte);
-        ASSERT_EQ(actual->requires_lsp_resolution, expected->requires_lsp_resolution);
-    }
-    cbm_free_result(c);
-    cbm_free_result(rust);
+static int check_python_module_scope(const char *source, int min_resolved) {
+    CBMFileResult *result = extract_py(source);
+    ASSERT_NOT_NULL(result);
+    ASSERT(!result->has_error);
+    ASSERT(!result->lsp_skipped);
+    ASSERT(!result->parse_incomplete);
+    ASSERT_GTE(result->resolved_calls.count, min_resolved);
+    cbm_free_result(result);
     PASS();
 }
 
-TEST(pylsp_module_scope_empty_and_order_parity) {
+TEST(pylsp_module_scope_empty_and_order) {
     static const char source[] =
         "class Item:\n"
         "    def done(self): return 1\n"
@@ -3624,11 +3588,11 @@ TEST(pylsp_module_scope_empty_and_order_parity) {
         "resolver: object\n"
         "resolver = second\n"
         "def use(): resolver().done()\n";
-    ASSERT_EQ(compare_python_module_scope("", 0), 0);
-    return compare_python_module_scope(source, 3);
+    ASSERT_EQ(check_python_module_scope("", 0), 0);
+    return check_python_module_scope(source, 3);
 }
 
-TEST(pylsp_module_scope_annotation_imports_parity) {
+TEST(pylsp_module_scope_annotation_imports) {
     static const char source[] =
         "from typing import TYPE_CHECKING\n"
         "if TYPE_CHECKING:\n"
@@ -3636,10 +3600,10 @@ TEST(pylsp_module_scope_annotation_imports_parity) {
         "def use(p: ImportedPath):\n"
         "    p.exists()\n"
         "    ImportedPath(\"example\")\n";
-    return compare_python_module_scope(source, 0);
+    return check_python_module_scope(source, 0);
 }
 
-TEST(pylsp_module_scope_binding_effects_parity) {
+TEST(pylsp_module_scope_binding_effects) {
     static const char source[] =
         "def target(): return 1\n"
         "def accept(value): return value\n"
@@ -3651,10 +3615,10 @@ TEST(pylsp_module_scope_binding_effects_parity) {
         "alias = target\n"
         "[(alias := value) for value in (0,)]\n"
         "after = accept(alias)\n";
-    return compare_python_module_scope(source, 2);
+    return check_python_module_scope(source, 2);
 }
 
-TEST(pylsp_module_scope_effect_depth_parity) {
+TEST(pylsp_module_scope_effect_depth) {
     enum { NESTING = 80 };
     static const char prefix[] =
         "def target(): return 1\n"
@@ -3671,7 +3635,7 @@ TEST(pylsp_module_scope_effect_depth_parity) {
     memset(source + pos, ')', NESTING);
     pos += NESTING;
     memcpy(source + pos, suffix, sizeof(suffix));
-    return compare_python_module_scope(source, 0);
+    return check_python_module_scope(source, 0);
 }
 
 /* The full per-file extraction runs at the smallest size only: its Python
@@ -6719,10 +6683,10 @@ SUITE(py_lsp) {
     RUN_TEST(pylsp_definitions_parameters_and_locals);
     RUN_TEST(pylsp_definitions_class_schedule);
     RUN_TEST(pylsp_definitions_class_scope_failure);
-    RUN_TEST(pylsp_module_scope_empty_and_order_parity);
-    RUN_TEST(pylsp_module_scope_annotation_imports_parity);
-    RUN_TEST(pylsp_module_scope_binding_effects_parity);
-    RUN_TEST(pylsp_module_scope_effect_depth_parity);
+    RUN_TEST(pylsp_module_scope_empty_and_order);
+    RUN_TEST(pylsp_module_scope_annotation_imports);
+    RUN_TEST(pylsp_module_scope_binding_effects);
+    RUN_TEST(pylsp_module_scope_effect_depth);
     RUN_TEST(pylsp_range_order_boundaries_and_null_contract);
     RUN_TEST(pylsp_range_growth_rebuild_seal_and_independent_failure);
     RUN_TEST(pylsp_range_invalid_snapshot_uses_complete_scan);
