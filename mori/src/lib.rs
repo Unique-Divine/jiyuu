@@ -420,6 +420,10 @@ mod php_statement_bindings;
 #[path = "../internal/cbm/lsp/php_narrowing.rs"]
 mod php_narrowing;
 
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_property_types.rs"]
+mod php_property_types;
+
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "../internal/cbm/lsp/ruby_lookup.rs"]
 mod ruby_lookup;

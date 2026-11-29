@@ -642,6 +642,11 @@ typedef struct {
     int cap;
 } php_class_field_table_t;
 
+extern void cbm_php_collect_property_types(PHPLSPContext *ctx, const TSNode *node,
+                                            php_class_fields_t *fields);
+void cbm_php_add_field(php_class_fields_t *fields, CBMArena *arena, const char *name,
+                        const CBMType *type);
+
 static php_class_fields_t *fields_for(php_class_field_table_t *tab, const char *class_qn,
                                       CBMArena *arena) {
     for (int i = 0; i < tab->count; i++) {
@@ -696,6 +701,11 @@ static void add_field(php_class_fields_t *f, CBMArena *arena, const char *name,
     f->count++;
     f->field_names[f->count] = NULL;
     f->field_types[f->count] = NULL;
+}
+
+void cbm_php_add_field(php_class_fields_t *fields, CBMArena *arena, const char *name,
+                        const CBMType *type) {
+    add_field(fields, arena, name, type);
 }
 
 /* Compute the dotted class QN for a given class_declaration node, matching
@@ -1698,7 +1708,10 @@ static void process_class_for_fields(PHPLSPContext *ctx, CBMTypeRegistry *reg, T
             continue;
         const char *k = ts_node_type(c);
         if (strcmp(k, "property_declaration") == 0) {
-            extract_property_decl(ctx, c, f);
+            if (ctx->use_c_property_types)
+                extract_property_decl(ctx, c, f);
+            else
+                cbm_php_collect_property_types(ctx, &c, f);
         } else if (strcmp(k, "enum_case") == 0) {
             /* Enum case: Suit::Hearts → typed as the enum itself. */
             TSNode case_name;
@@ -1739,12 +1752,19 @@ static void process_class_for_fields(PHPLSPContext *ctx, CBMTypeRegistry *reg, T
                     if (ts_node_is_null(p) || !ts_node_is_named(p))
                         continue;
                     if (strcmp(ts_node_type(p), "property_promotion_parameter") == 0) {
-                        extract_promoted_param(ctx, p, f);
+                        if (ctx->use_c_property_types)
+                            extract_promoted_param(ctx, p, f);
+                        else
+                            cbm_php_collect_property_types(ctx, &p, f);
                     }
                 }
             }
-            if (is_ctor)
-                extract_ctor_assignments(ctx, c, f);
+            if (is_ctor) {
+                if (ctx->use_c_property_types)
+                    extract_ctor_assignments(ctx, c, f);
+                else
+                    cbm_php_collect_property_types(ctx, &c, f);
+            }
 
             /* Re-parse the declared return type via php_parse_type_node so
              * generic forms like `\Generator<int, User>` end up as
