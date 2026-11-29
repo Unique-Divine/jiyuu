@@ -330,7 +330,7 @@ pub(super) unsafe extern "C" fn cbm_rust_path_normalize(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_path_prelude(
+pub(super) unsafe extern "C" fn cbm_rust_path_prelude(
     name: *const c_char,
 ) -> *const c_char {
     if name.is_null() {

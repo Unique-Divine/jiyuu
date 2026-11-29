@@ -135,6 +135,70 @@ typedef struct {
     CBMIdxMemo ambiguous;
 } RustTraitNameIndex;
 
+typedef struct {
+    const CBMTypeRegistry *registry;
+    CBMIdxMemo *unique;
+    CBMIdxMemo *ambiguous;
+    int count;
+} RustTraitIndexView;
+
+typedef struct {
+    const char *name;
+    bool is_interface;
+} RustTraitRow;
+
+RustTraitRow cbm_rust_trait_registry_row(const CBMTypeRegistry *registry, int index) {
+    const CBMRegisteredType *row = &registry->types[index];
+    return (RustTraitRow){row->qualified_name, row->is_interface};
+}
+
+int cbm_rust_trait_index_get(const CBMIdxMemo *memo, const char *key) {
+    return cbm_idxmemo_get(memo, key);
+}
+
+void cbm_rust_trait_index_put(CBMIdxMemo *memo, CBMArena *arena, const char *key, int value) {
+    cbm_idxmemo_put_if_absent(memo, arena, key, value);
+}
+
+const char ***cbm_rust_registry_embedded(CBMRegisteredType *row) {
+    return &row->embedded_types;
+}
+
+extern void cbm_rust_build_trait_name_index(CBMArena *arena, const RustTraitIndexView *view);
+extern const char *cbm_rust_canonical_impl_trait(CBMArena *arena, const RustTraitIndexView *view,
+                                                 const char *raw, const char *module);
+extern void cbm_rust_registered_type_add_embedded(CBMArena *arena, CBMRegisteredType *row,
+                                                   const char *name);
+
+static RustTraitIndexView rust_trait_index_view(RustTraitNameIndex *index,
+                                               const CBMTypeRegistry *registry) {
+    return (RustTraitIndexView){
+        registry, &index->unique, &index->ambiguous, registry ? registry->type_count : 0,
+    };
+}
+
+static void rust_trait_name_index_build(RustTraitNameIndex *index, CBMArena *arena,
+                                        const CBMTypeRegistry *registry) {
+    memset(index, 0, sizeof(*index));
+    RustTraitIndexView view = rust_trait_index_view(index, registry);
+    cbm_rust_build_trait_name_index(arena, &view);
+}
+
+static const char *rust_canonical_impl_trait(CBMArena *arena, const CBMTypeRegistry *registry,
+                                             RustTraitNameIndex *index, const char *raw,
+                                             const char *module) {
+    if (!index) {
+        return NULL;
+    }
+    RustTraitIndexView view = rust_trait_index_view(index, registry);
+    return cbm_rust_canonical_impl_trait(arena, &view, raw, module);
+}
+
+static void rust_registered_type_add_embedded(CBMArena *arena, CBMRegisteredType *row,
+                                               const char *name) {
+    cbm_rust_registered_type_add_embedded(arena, row, name);
+}
+
 static void rust_trait_name_index_add(RustTraitNameIndex *index, CBMArena *arena,
                                       const CBMTypeRegistry *reg, const char *key, int type_index) {
     if (!index || !arena || !reg || !key || !key[0] || type_index < 0 ||
@@ -153,7 +217,7 @@ static void rust_trait_name_index_add(RustTraitNameIndex *index, CBMArena *arena
     }
 }
 
-static void rust_trait_name_index_build(RustTraitNameIndex *index, CBMArena *arena,
+static void rust_trait_name_index_build_c(RustTraitNameIndex *index, CBMArena *arena,
                                         const CBMTypeRegistry *reg) {
     memset(index, 0, sizeof(*index));
     if (!arena || !reg) {
@@ -188,7 +252,7 @@ static const char *rust_trait_name_index_lookup(const RustTraitNameIndex *index,
     return reg->types[type_index].qualified_name;
 }
 
-static const char *rust_canonical_impl_trait(CBMArena *arena, const CBMTypeRegistry *reg,
+static const char *rust_canonical_impl_trait_c(CBMArena *arena, const CBMTypeRegistry *reg,
                                              const RustTraitNameIndex *index, const char *raw_trait,
                                              const char *def_module_qn) {
     if (!arena || !reg || !index || !raw_trait || !raw_trait[0]) {
@@ -250,7 +314,7 @@ static const char *rust_canonical_impl_trait(CBMArena *arena, const CBMTypeRegis
     return rust_trait_name_index_lookup(index, reg, suffix);
 }
 
-static void rust_registered_type_add_embedded(CBMArena *arena, CBMRegisteredType *type,
+void cbm_rust_registered_type_add_embedded_c(CBMArena *arena, CBMRegisteredType *type,
                                               const char *embedded_qn) {
     if (!arena || !type || !embedded_qn || !embedded_qn[0]) {
         return;
@@ -275,6 +339,17 @@ static void rust_registered_type_add_embedded(CBMArena *arena, CBMRegisteredType
     items[count] = embedded_qn;
     items[count + 1] = NULL;
     type->embedded_types = items;
+}
+
+const char *cbm_rust_trait_name_for_test(CBMArena *arena, const CBMTypeRegistry *registry,
+                                          const char *raw, const char *module, bool legacy) {
+    RustTraitNameIndex index;
+    if (legacy) {
+        rust_trait_name_index_build_c(&index, arena, registry);
+        return rust_canonical_impl_trait_c(arena, registry, &index, raw, module);
+    }
+    rust_trait_name_index_build(&index, arena, registry);
+    return rust_canonical_impl_trait(arena, registry, &index, raw, module);
 }
 
 /* Strip a leading `&` / `&mut` reference prefix from a textual type so we

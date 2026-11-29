@@ -693,6 +693,10 @@ mod rust_operator;
 mod rust_substitute;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/rust_registry_traits.rs"]
+mod rust_registry_traits;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/rust_call_output.rs"]
 mod rust_call_output;
 
