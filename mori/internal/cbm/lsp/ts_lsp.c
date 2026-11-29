@@ -151,10 +151,12 @@ static const CBMType *type_of_identifier(TSLSPContext *ctx, const char *name);
 static const CBMType *lookup_member_type(TSLSPContext *ctx, const CBMType *recv, const char *name);
 static const CBMRegisteredFunc *lookup_method(TSLSPContext *ctx, const CBMType *recv,
                                               const char *method_name);
+#ifdef CBM_ENABLE_TEST_SEAMS
 typedef struct TSLookupState TSLookupState;
-static const CBMRegisteredFunc *lookup_method_at(TSLSPContext *ctx, const CBMType *recv,
-                                                 const char *method_name, int depth,
-                                                 TSLookupState *state);
+static const CBMRegisteredFunc *lookup_method_at_c(TSLSPContext *ctx, const CBMType *recv,
+                                                   const char *method_name, int depth,
+                                                   TSLookupState *state);
+#endif
 static char *node_text(TSLSPContext *ctx, TSNode node);
 
 // Collect a node's children into an arena array via a single O(n) cursor pass.
@@ -656,6 +658,15 @@ static const char *builtin_wrapper_class(const char *builtin_name) {
     return cbm_rust_ts_builtin_wrapper_class(builtin_name);
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
+static _Thread_local bool g_ts_member_lookup_legacy;
+
+void cbm_ts_lsp_test_set_member_lookup_legacy(bool legacy) {
+    g_ts_member_lookup_legacy = legacy;
+}
+
+static const CBMType *unwrap_passthrough_template_c(const CBMType *type);
+
 // Look up a property `name` on a receiver type. Returns the property type or UNKNOWN.
 #define TS_LSP_MAX_MEMBER_DEPTH 64
 #define TS_LSP_INLINE_VISITED_TYPES 16
@@ -707,13 +718,13 @@ static bool ts_lookup_visit_named(CBMArena *arena, TSLookupState *state, const c
     return true;
 }
 
-static const CBMType *lookup_member_type_at(TSLSPContext *ctx, const CBMType *recv,
+static const CBMType *lookup_member_type_at_c(TSLSPContext *ctx, const CBMType *recv,
                                             const char *name, int depth, TSLookupState *state);
 
 /* Depth and shallower-only named-type visits bound work on cyclic inheritance. */
-static const CBMType *lookup_member_type(TSLSPContext *ctx, const CBMType *recv, const char *name) {
+static const CBMType *lookup_member_type_c(TSLSPContext *ctx, const CBMType *recv, const char *name) {
     TSLookupState state = {0};
-    const CBMType *result = lookup_member_type_at(ctx, recv, name, 0, &state);
+    const CBMType *result = lookup_member_type_at_c(ctx, recv, name, 0, &state);
 #ifdef CBM_ENABLE_TEST_SEAMS
     if (state.steps > g_ts_max_member_lookup_steps)
         g_ts_max_member_lookup_steps = state.steps;
@@ -721,7 +732,7 @@ static const CBMType *lookup_member_type(TSLSPContext *ctx, const CBMType *recv,
     return result;
 }
 
-static const CBMType *lookup_member_type_at(TSLSPContext *ctx, const CBMType *recv,
+static const CBMType *lookup_member_type_at_c(TSLSPContext *ctx, const CBMType *recv,
                                             const char *name, int depth, TSLookupState *state) {
 #ifdef CBM_ENABLE_TEST_SEAMS
     if (state)
@@ -732,7 +743,7 @@ static const CBMType *lookup_member_type_at(TSLSPContext *ctx, const CBMType *re
     const CBMType *base = simplify_type(ctx, recv);
     if (!base)
         return cbm_type_unknown();
-    base = unwrap_passthrough_template(base);
+    base = unwrap_passthrough_template_c(base);
     if (!base)
         return cbm_type_unknown();
 
@@ -741,7 +752,7 @@ static const CBMType *lookup_member_type_at(TSLSPContext *ctx, const CBMType *re
         const char *wrap = builtin_wrapper_class(base->data.builtin.name);
         if (wrap) {
             const CBMType *wrapped = cbm_type_named(ctx->arena, wrap);
-            return lookup_member_type_at(ctx, wrapped, name, depth + 1, state);
+            return lookup_member_type_at_c(ctx, wrapped, name, depth + 1, state);
         }
         return cbm_type_unknown();
     }
@@ -798,7 +809,7 @@ static const CBMType *lookup_member_type_at(TSLSPContext *ctx, const CBMType *re
             for (int i = 0; i < base->data.union_type.count; i++) {
                 if (depth + 1 >= TS_LSP_MAX_MEMBER_DEPTH)
                     break;
-                const CBMType *m = lookup_member_type_at(ctx, base->data.union_type.members[i],
+                const CBMType *m = lookup_member_type_at_c(ctx, base->data.union_type.members[i],
                                                          name, depth + 1, state);
                 if (!cbm_type_is_unknown(m))
                     return m;
@@ -812,7 +823,7 @@ static const CBMType *lookup_member_type_at(TSLSPContext *ctx, const CBMType *re
             for (int i = 0; i < base->data.union_type.count; i++) {
                 if (depth + 1 >= TS_LSP_MAX_MEMBER_DEPTH)
                     break;
-                const CBMType *m = lookup_member_type_at(ctx, base->data.union_type.members[i],
+                const CBMType *m = lookup_member_type_at_c(ctx, base->data.union_type.members[i],
                                                          name, depth + 1, state);
                 if (!cbm_type_is_unknown(m))
                     return m;
@@ -861,7 +872,7 @@ static const CBMType *lookup_member_type_at(TSLSPContext *ctx, const CBMType *re
             if (depth + 1 >= TS_LSP_MAX_MEMBER_DEPTH)
                 break;
             const CBMType *parent = cbm_type_named(ctx->arena, rt->embedded_types[i]);
-            const CBMType *m = lookup_member_type_at(ctx, parent, name, depth + 1, state);
+            const CBMType *m = lookup_member_type_at_c(ctx, parent, name, depth + 1, state);
             if (!cbm_type_is_unknown(m))
                 return m;
         }
@@ -872,7 +883,7 @@ static const CBMType *lookup_member_type_at(TSLSPContext *ctx, const CBMType *re
 // TS utility types like Partial<T>, Readonly<T>, Required<T> are essentially
 // transformations on T's properties — for call-edge resolution they pass through
 // to T's own method/property surface. NonNullable<T> also unwraps to T.
-static const CBMType *unwrap_passthrough_template(const CBMType *t) {
+static const CBMType *unwrap_passthrough_template_c(const CBMType *t) {
     if (!t || t->kind != CBM_TYPE_TEMPLATE)
         return t;
     const char *name = t->data.template_type.template_name;
@@ -905,7 +916,7 @@ static const CBMType *unwrap_passthrough_template(const CBMType *t) {
 
 // Build a UNION of LITERAL string types representing keyof T, where T is a registered
 // class/interface. Returns UNKNOWN if T has no fields or isn't registered.
-static const CBMType *eval_keyof(TSLSPContext *ctx, const CBMType *operand) {
+static const CBMType *eval_keyof_c(TSLSPContext *ctx, const CBMType *operand) {
     if (!ctx || !operand)
         return cbm_type_unknown();
     const CBMType *base = simplify_type(ctx, operand);
@@ -933,27 +944,27 @@ static const CBMType *eval_keyof(TSLSPContext *ctx, const CBMType *operand) {
 
 // Evaluate T[K]: when K is a string literal, look up that field on T. When K is a
 // type parameter (or `keyof T` itself), return UNKNOWN — pragmatic v1.
-static const CBMType *eval_indexed_access(TSLSPContext *ctx, const CBMType *obj,
+static const CBMType *eval_indexed_access_c(TSLSPContext *ctx, const CBMType *obj,
                                           const CBMType *key) {
     if (!ctx || !obj || !key)
         return cbm_type_unknown();
     if (key->kind == CBM_TYPE_TS_LITERAL && key->data.literal_ts.value &&
         key->data.literal_ts.tag && strcmp(key->data.literal_ts.tag, "string") == 0) {
-        return lookup_member_type(ctx, obj, key->data.literal_ts.value);
+        return lookup_member_type_c(ctx, obj, key->data.literal_ts.value);
     }
     return cbm_type_unknown();
 }
 
-/* Depth-guarded entry, same contract as lookup_member_type: the method walk
+/* Depth-guarded entry, same contract as lookup_member_type_c: the method walk
  * recurses through wrapper classes, union members and the extends/implements
  * chain. A cyclic chain (#1743: the Effect idiom `class Service extends
  * Context.Service<Service, I>()(...)` whose base resolved to the class itself)
  * recursed without bound and overflowed the resolver thread's stack. Past the
  * cap the method is simply not found. */
-static const CBMRegisteredFunc *lookup_method(TSLSPContext *ctx, const CBMType *recv,
+static const CBMRegisteredFunc *lookup_method_c(TSLSPContext *ctx, const CBMType *recv,
                                               const char *method_name) {
     TSLookupState state = {0};
-    const CBMRegisteredFunc *result = lookup_method_at(ctx, recv, method_name, 0, &state);
+    const CBMRegisteredFunc *result = lookup_method_at_c(ctx, recv, method_name, 0, &state);
 #ifdef CBM_ENABLE_TEST_SEAMS
     if (state.steps > g_ts_max_method_lookup_steps)
         g_ts_max_method_lookup_steps = state.steps;
@@ -962,7 +973,7 @@ static const CBMRegisteredFunc *lookup_method(TSLSPContext *ctx, const CBMType *
 }
 
 /* Depth and shallower-only named-type visits bound cyclic inheritance work. */
-static const CBMRegisteredFunc *lookup_method_at(TSLSPContext *ctx, const CBMType *recv,
+static const CBMRegisteredFunc *lookup_method_at_c(TSLSPContext *ctx, const CBMType *recv,
                                                  const char *method_name, int depth,
                                                  TSLookupState *state) {
 #ifdef CBM_ENABLE_TEST_SEAMS
@@ -974,7 +985,7 @@ static const CBMRegisteredFunc *lookup_method_at(TSLSPContext *ctx, const CBMTyp
     const CBMType *base = simplify_type(ctx, recv);
     if (!base)
         return NULL;
-    base = unwrap_passthrough_template(base);
+    base = unwrap_passthrough_template_c(base);
     if (!base)
         return NULL;
 
@@ -983,7 +994,7 @@ static const CBMRegisteredFunc *lookup_method_at(TSLSPContext *ctx, const CBMTyp
         const char *wrap = builtin_wrapper_class(base->data.builtin.name);
         if (wrap) {
             const CBMType *wrapped = cbm_type_named(ctx->arena, wrap);
-            return lookup_method_at(ctx, wrapped, method_name, depth + 1, state);
+            return lookup_method_at_c(ctx, wrapped, method_name, depth + 1, state);
         }
         return NULL;
     }
@@ -1014,7 +1025,7 @@ static const CBMRegisteredFunc *lookup_method_at(TSLSPContext *ctx, const CBMTyp
             for (int i = 0; i < base->data.union_type.count; i++) {
                 if (depth + 1 >= TS_LSP_MAX_MEMBER_DEPTH)
                     break;
-                const CBMRegisteredFunc *f = lookup_method_at(ctx, base->data.union_type.members[i],
+                const CBMRegisteredFunc *f = lookup_method_at_c(ctx, base->data.union_type.members[i],
                                                               method_name, depth + 1, state);
                 if (f)
                     return f;
@@ -1045,13 +1056,177 @@ static const CBMRegisteredFunc *lookup_method_at(TSLSPContext *ctx, const CBMTyp
                 break;
             const CBMType *parent = cbm_type_named(ctx->arena, rt->embedded_types[i]);
             const CBMRegisteredFunc *pf =
-                lookup_method_at(ctx, parent, method_name, depth + 1, state);
+                lookup_method_at_c(ctx, parent, method_name, depth + 1, state);
             if (pf)
                 return pf;
         }
     }
     return NULL;
 }
+#endif
+
+_Static_assert(CBM_TYPE_OBJECT_LIT == 27, "Rust TypeScript object literal tag matches C");
+
+typedef struct {
+    const char **names;
+    const CBMType **types;
+} TSMemberFields;
+
+typedef struct {
+    TSMemberFields fields;
+    const char **method_names;
+    const char **method_qns;
+    const char **parents;
+    const char **parameters;
+} TSRegisteredMembers;
+
+typedef struct {
+    TSLSPContext *native;
+    CBMArena *arena;
+    const CBMTypeRegistry *registry;
+    TSRelaterTypeView (*read_type)(const CBMType *);
+    const CBMType *(*simplify)(TSLSPContext *, const CBMType *);
+    const char *(*wrapper)(const char *);
+    TSRegisteredMembers (*read_registered)(const CBMRegisteredType *);
+    TSMemberFields (*read_object)(const CBMType *);
+    const CBMType *(*signature)(const CBMRegisteredFunc *);
+    void (*debug)(int, const char *, const char *);
+    void (*allocation_failure)(void);
+} TSMemberLookupContext;
+
+static TSRegisteredMembers ts_member_registered_view(const CBMRegisteredType *row) {
+    return (TSRegisteredMembers){
+        .fields = {.names = row->field_names, .types = row->field_types},
+        .method_names = row->method_names,
+        .method_qns = row->method_qns,
+        .parents = row->embedded_types,
+        .parameters = row->type_param_names,
+    };
+}
+
+static TSMemberFields ts_member_object_view(const CBMType *type) {
+    return (TSMemberFields){type->data.object_lit.prop_names, type->data.object_lit.prop_types};
+}
+
+static void ts_member_debug(int kind, const char *qn, const char *method) {
+    fprintf(stderr, "[ts_lsp] lookup_method: recv_kind=%d recv_qn=%s method=%s\n",
+            kind, qn ? qn : "(null)", method);
+}
+
+static void ts_member_allocation_failure(void) {
+    fprintf(stderr, "[tslsp] lookup visited allocation failed\n");
+}
+
+static TSMemberLookupContext ts_member_lookup_context(TSLSPContext *ctx) {
+    return (TSMemberLookupContext){
+        .native = ctx,
+        .arena = ctx->arena,
+        .registry = ctx->registry,
+        .read_type = ts_type_view,
+        .simplify = simplify_type,
+        .wrapper = builtin_wrapper_class,
+        .read_registered = ts_member_registered_view,
+        .read_object = ts_member_object_view,
+        .signature = ts_symbol_signature,
+        .debug = ctx->debug ? ts_member_debug : NULL,
+        .allocation_failure = ts_member_allocation_failure,
+    };
+}
+
+extern const CBMType *cbm_rust_ts_lookup_member(const TSMemberLookupContext *ctx,
+                                                const CBMType *recv, const char *name,
+                                                int *steps);
+extern const CBMRegisteredFunc *cbm_rust_ts_lookup_method(const TSMemberLookupContext *ctx,
+                                                          const CBMType *recv, const char *name,
+                                                          int *steps);
+extern const CBMType *cbm_rust_ts_unwrap_passthrough_template(const CBMType *type,
+                                                              TSRelaterTypeView (*view)(const CBMType *));
+extern const CBMType *cbm_rust_ts_eval_keyof(const TSMemberLookupContext *ctx,
+                                              const CBMType *operand);
+extern const CBMType *cbm_rust_ts_eval_indexed_access(const TSMemberLookupContext *ctx,
+                                                       const CBMType *object, const CBMType *key,
+                                                       int *steps);
+
+static const CBMType *lookup_member_type(TSLSPContext *ctx, const CBMType *recv, const char *name) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (g_ts_member_lookup_legacy)
+        return lookup_member_type_c(ctx, recv, name);
+#endif
+    int steps = 1;
+    const CBMType *result = cbm_type_unknown();
+    if (ctx) {
+        TSMemberLookupContext native = ts_member_lookup_context(ctx);
+        result = cbm_rust_ts_lookup_member(&native, recv, name, &steps);
+    }
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (steps > g_ts_max_member_lookup_steps)
+        g_ts_max_member_lookup_steps = steps;
+#endif
+    return result;
+}
+
+static const CBMRegisteredFunc *lookup_method(TSLSPContext *ctx, const CBMType *recv,
+                                              const char *method_name) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (g_ts_member_lookup_legacy)
+        return lookup_method_c(ctx, recv, method_name);
+#endif
+    int steps = 1;
+    const CBMRegisteredFunc *result = NULL;
+    if (ctx) {
+        TSMemberLookupContext native = ts_member_lookup_context(ctx);
+        result = cbm_rust_ts_lookup_method(&native, recv, method_name, &steps);
+    }
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (steps > g_ts_max_method_lookup_steps)
+        g_ts_max_method_lookup_steps = steps;
+#endif
+    return result;
+}
+
+static const CBMType *unwrap_passthrough_template(const CBMType *type) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (g_ts_member_lookup_legacy)
+        return unwrap_passthrough_template_c(type);
+#endif
+    return cbm_rust_ts_unwrap_passthrough_template(type, ts_type_view);
+}
+
+static const CBMType *eval_keyof(TSLSPContext *ctx, const CBMType *operand) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (g_ts_member_lookup_legacy)
+        return eval_keyof_c(ctx, operand);
+#endif
+    if (!ctx)
+        return cbm_type_unknown();
+    TSMemberLookupContext native = ts_member_lookup_context(ctx);
+    return cbm_rust_ts_eval_keyof(&native, operand);
+}
+
+static const CBMType *eval_indexed_access(TSLSPContext *ctx, const CBMType *object,
+                                          const CBMType *key) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (g_ts_member_lookup_legacy)
+        return eval_indexed_access_c(ctx, object, key);
+#endif
+    if (!ctx)
+        return cbm_type_unknown();
+    int steps = 0;
+    TSMemberLookupContext native = ts_member_lookup_context(ctx);
+    const CBMType *result = cbm_rust_ts_eval_indexed_access(&native, object, key, &steps);
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (steps > g_ts_max_member_lookup_steps)
+        g_ts_max_member_lookup_steps = steps;
+#endif
+    return result;
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+const CBMType *cbm_ts_lsp_test_eval_member_type(TSLSPContext *ctx, const CBMType *object,
+                                                const CBMType *key, bool keyof) {
+    return keyof ? eval_keyof(ctx, object) : eval_indexed_access(ctx, object, key);
+}
+#endif
 
 /* Select one overload for both edge emission and call-expression return
  * typing.  The first lookup preserves wrapper/alias/inheritance/template/union

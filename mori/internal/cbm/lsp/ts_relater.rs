@@ -37,7 +37,7 @@ impl Shape {
         unsafe { self.name.as_ref().map(|_| CStr::from_ptr(self.name)) }
     }
 
-    fn value(&self) -> Option<&CStr> {
+    pub(crate) fn value(&self) -> Option<&CStr> {
         // SAFETY: The view borrows C strings from the live type arena.
         unsafe { self.value.as_ref().map(|_| CStr::from_ptr(self.value)) }
     }

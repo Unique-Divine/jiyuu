@@ -431,6 +431,10 @@ mod ts_symbols;
 mod ts_walk;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/ts_member_lookup.rs"]
+mod ts_member_lookup;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/rust_use_imports.rs"]
 mod rust_use_imports;
 
