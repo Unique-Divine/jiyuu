@@ -2444,7 +2444,6 @@ extern void cbm_kotlin_process_for_statement(KotlinLSPContext *ctx, CBMArena *ar
                                               CBMScope **scope, const TSNode *node);
 void cbm_kotlin_emit_iterator_call(KotlinLSPContext *ctx, const char *qn, const TSNode *site);
 void cbm_kotlin_visit_for_body(KotlinLSPContext *ctx, const TSNode *body);
-void cbm_kotlin_process_for_statement_c(KotlinLSPContext *ctx, TSNode node);
 
 void cbm_kotlin_emit_iterator_call(KotlinLSPContext *ctx, const char *qn, const TSNode *site) {
     cbm_ffi_ts_node_written(site);
@@ -2463,73 +2462,6 @@ void cbm_kotlin_visit_for_body(KotlinLSPContext *ctx, const TSNode *body) {
 
 static void kt_process_for_statement(KotlinLSPContext *ctx, TSNode node) {
     cbm_kotlin_process_for_statement(ctx, ctx->arena, &ctx->current_scope, &node);
-}
-
-void cbm_kotlin_process_for_statement_c(KotlinLSPContext *ctx, TSNode node) {
-    /* for (x in iter) body
-     *
-     * Kotlin desugars this to roughly:
-     *   val it = iter.iterator()
-     *   while (it.hasNext()) {
-     *       val x = it.next()
-     *       body
-     *   }
-     *
-     * We emit method calls for `iterator()`, `hasNext()`, and `next()`
-     * to match what the official LSP's BindingContext.LOOP_RANGE_*
-     * slices contain — these are real graph edges users care about. */
-    TSNode loop_var = kt_child_kind_named(node, "variable_declaration");
-    TSNode iter = kt_field_named(node, "iterable");
-    if (ts_node_is_null(iter)) {
-        /* Find 'in' position — iterable is the expr after 'in' */
-        uint32_t nc = ts_node_named_child_count(node);
-        if (nc >= 2) {
-            iter = ts_node_named_child(node, 1);
-        }
-    }
-    const CBMType *iter_t = kotlin_eval_expr_type(ctx, iter);
-    if (iter_t && !cbm_type_is_unknown(iter_t)) {
-        const char *iqn = kt_type_qn_of(iter_t);
-        if (iqn) {
-            const char *protocol[] = {"iterator", "hasNext", "next", NULL};
-            for (int i = 0; protocol[i]; i++) {
-                const CBMRegisteredFunc *rf = kotlin_lookup_method(ctx, iqn, protocol[i]);
-                if (rf && rf->qualified_name) {
-                    kt_emit_resolved_at(ctx, rf->qualified_name, "lsp_kt_iterator", KT_CONF_METHOD,
-                                        node);
-                }
-            }
-        }
-    }
-    (void)iter_t;
-
-    ctx->current_scope = cbm_scope_push(ctx->arena, ctx->current_scope);
-    if (!ts_node_is_null(loop_var)) {
-        TSNode id = kt_name_child(loop_var);
-        if (ts_node_is_null(id)) {
-            id = kt_child_kind_named(loop_var, "simple_identifier");
-        }
-        if (!ts_node_is_null(id)) {
-            char *name = kt_node_text(ctx, id);
-            if (name) {
-                cbm_scope_bind(ctx->current_scope, cbm_arena_strdup(ctx->arena, name),
-                               cbm_type_unknown());
-            }
-        }
-    }
-    /* Body */
-    uint32_t nc = ts_node_named_child_count(node);
-    if (nc > 0) {
-        TSNode body = ts_node_named_child(node, nc - 1);
-        if (kt_node_is(body, "block")) {
-            kt_process_block_stmts(ctx, body);
-        } else {
-            kt_resolve_calls_in_node(ctx, body);
-            kotlin_eval_expr_type(ctx, body);
-        }
-    }
-    ctx->current_scope = cbm_scope_pop(ctx->current_scope);
-    kt_invalidate_conditionally_assigned_aliases(ctx, node);
 }
 
 static void kt_process_lambda(KotlinLSPContext *ctx, TSNode lambda, const CBMType *receiver_type) {

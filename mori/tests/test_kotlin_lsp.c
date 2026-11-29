@@ -40,7 +40,6 @@
 extern const TSLanguage *tree_sitter_kotlin(void);
 extern void cbm_kotlin_process_for_statement(KotlinLSPContext *ctx, CBMArena *arena,
                                               CBMScope **scope, const TSNode *node);
-extern void cbm_kotlin_process_for_statement_c(KotlinLSPContext *ctx, TSNode node);
 extern void cbm_kotlin_bind_when_entry(KotlinLSPContext *ctx, CBMArena *arena, CBMScope *scope,
                                         const char *subject_name, const TSNode *entry);
 extern void cbm_kotlin_apply_if_smart_cast(KotlinLSPContext *ctx, CBMArena *arena,
@@ -2999,7 +2998,7 @@ TEST(ktlsp_when_smart_cast_regression) {
     PASS();
 }
 
-TEST(ktlsp_for_statement_parity) {
+TEST(ktlsp_for_statement_regression) {
     const struct {
         const char *loop;
         const char *iterable;
@@ -3046,53 +3045,31 @@ TEST(ktlsp_for_statement_parity) {
         TSNode node = ts_node_named_descendant_for_byte_range(root, start, end);
         ASSERT_TRUE(!ts_node_is_null(node));
         ASSERT_STR_EQ("for_statement", ts_node_type(node));
-        CBMResolvedCallArray rust_calls = {0}, c_calls = {0};
-        KotlinLSPContext rust, c;
-        kotlin_lsp_init(&rust, &arena, source, (int)len, &registry, "demo", "demo.Main",
-                        "demo", NULL, &rust_calls);
-        kotlin_lsp_init(&c, &arena, source, (int)len, &registry, "demo", "demo.Main",
-                        "demo", NULL, &c_calls);
-        rust.enclosing_func_qn = c.enclosing_func_qn = "demo.walk";
+        CBMResolvedCallArray calls = {0};
+        KotlinLSPContext ctx;
+        kotlin_lsp_init(&ctx, &arena, source, (int)len, &registry, "demo", "demo.Main",
+                        "demo", NULL, &calls);
+        ctx.enclosing_func_qn = "demo.walk";
         const CBMType *iterable = cases[i].iterable ? cbm_type_named(&arena, cases[i].iterable)
                                                   : cbm_type_unknown();
-        CBMScope *rust_outer = rust.current_scope;
-        CBMScope *c_outer = c.current_scope;
-        cbm_scope_bind(rust_outer, "xs", iterable);
-        cbm_scope_bind(c_outer, "xs", iterable);
-        cbm_scope_bind(rust_outer, "x", original);
-        cbm_scope_bind(c_outer, "x", original);
-        cbm_scope_bind_callable(rust_outer, "alias", original, "demo.original");
-        cbm_scope_bind_callable(c_outer, "alias", original, "demo.original");
-        cbm_kotlin_process_for_statement(&rust, &arena, &rust.current_scope, &node);
-        cbm_kotlin_process_for_statement_c(&c, node);
-        ASSERT_TRUE(rust.current_scope == rust_outer);
-        ASSERT_TRUE(c.current_scope == c_outer);
-        ASSERT_TRUE(cbm_type_equal(original, cbm_scope_lookup(rust_outer, "x")));
-        ASSERT_TRUE(cbm_type_equal(cbm_scope_lookup(c_outer, "x"), cbm_scope_lookup(rust_outer, "x")));
-        ASSERT_STR_EQ(cbm_scope_lookup_callable(c_outer, "alias"),
-                      cbm_scope_lookup_callable(rust_outer, "alias"));
+        CBMScope *outer = ctx.current_scope;
+        cbm_scope_bind(outer, "xs", iterable);
+        cbm_scope_bind(outer, "x", original);
+        cbm_scope_bind_callable(outer, "alias", original, "demo.original");
+        cbm_kotlin_process_for_statement(&ctx, &arena, &ctx.current_scope, &node);
+        ASSERT_TRUE(ctx.current_scope == outer);
+        ASSERT_TRUE(cbm_type_equal(original, cbm_scope_lookup(outer, "x")));
         ASSERT_STR_EQ(cases[i].clears_alias ? NULL : "demo.original",
-                      cbm_scope_lookup_callable(rust_outer, "alias"));
-        ASSERT_EQ(c_calls.count, rust_calls.count);
+                      cbm_scope_lookup_callable(outer, "alias"));
         size_t protocol = 0;
         bool consumes = false;
-        for (int j = 0; j < rust_calls.count; j++) {
-            const CBMResolvedCall *actual = &rust_calls.items[j];
-            const CBMResolvedCall *expected = &c_calls.items[j];
-            ASSERT_STR_EQ(expected->caller_qn, actual->caller_qn);
-            ASSERT_STR_EQ(expected->callee_qn, actual->callee_qn);
-            ASSERT_STR_EQ(expected->strategy, actual->strategy);
-            ASSERT_STR_EQ(expected->reason, actual->reason);
-            ASSERT_STR_EQ(expected->callee_sig, actual->callee_sig);
-            ASSERT_TRUE(expected->confidence == actual->confidence);
-            ASSERT_EQ(expected->kind, actual->kind);
-            ASSERT_EQ(expected->site_start_byte, actual->site_start_byte);
-            ASSERT_EQ(expected->site_end_byte, actual->site_end_byte);
-            ASSERT_EQ(expected->source_origin, actual->source_origin);
+        for (int j = 0; j < calls.count; j++) {
+            const CBMResolvedCall *actual = &calls.items[j];
             if (strcmp(actual->strategy, "lsp_kt_iterator") == 0) {
                 ASSERT_EQ(protocol, (size_t)j);
                 ASSERT_TRUE(protocol < sizeof(cases[i].protocol) / sizeof(cases[i].protocol[0]));
-                ASSERT_STR_EQ(cases[i].protocol[protocol++], actual->callee_qn);
+                ASSERT_STR_EQ(cases[i].protocol[protocol], actual->callee_qn);
+                protocol++;
                 ASSERT_STR_EQ("demo.walk", actual->caller_qn);
                 ASSERT_EQ(CBM_RESOLVED_INVOCATION, actual->kind);
                 ASSERT_TRUE(actual->confidence == 0.90f);
@@ -3119,7 +3096,7 @@ TEST(ktlsp_for_statement_parity) {
 /* ── suite registration ────────────────────────────────────── */
 
 SUITE(kotlin_lsp) {
-    RUN_TEST(ktlsp_for_statement_parity);
+    RUN_TEST(ktlsp_for_statement_regression);
     RUN_TEST(ktlsp_when_smart_cast_regression);
     RUN_TEST(ktlsp_if_smart_cast_regression);
     RUN_TEST(ktlsp_assignment_alias_regression);
