@@ -2056,8 +2056,8 @@ TEST(jlsp_type_name_parity) {
         {.qualified_name = "lib.Unique", .short_name = "Unique"},
         {.qualified_name = "aliases.Unique", .short_name = "Unique", .alias_of = "lib.Unique"},
         {.qualified_name = "aliases.AliasOnly", .short_name = "AliasOnly", .alias_of = "lib.Unique"},
-        {.qualified_name = "one.Ambiguous", .short_name = "Ambiguous"},
-        {.qualified_name = "two.Ambiguous", .short_name = "Ambiguous"},
+        {.qualified_name = "hidden.one.Ambiguous", .short_name = "Ambiguous"},
+        {.qualified_name = "hidden.two.Ambiguous", .short_name = "Ambiguous"},
     };
     for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); i++) {
         cbm_registry_add_type(&registry, types[i]);
