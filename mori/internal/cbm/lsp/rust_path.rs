@@ -398,7 +398,9 @@ pub(super) unsafe extern "C" fn cbm_rust_path_strip_turbofish(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_path_strip_impl_args(path: *mut c_char) {
+pub(super) unsafe extern "C" fn cbm_rust_path_strip_impl_args(
+    path: *mut c_char,
+) {
     if path.is_null() {
         return;
     }

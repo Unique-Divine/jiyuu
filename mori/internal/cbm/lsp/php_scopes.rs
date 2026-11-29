@@ -22,7 +22,11 @@ unsafe extern "C" {
         parent: *mut c_void,
     ) -> *mut c_void;
     fn cbm_scope_lookup(scope: *const c_void, name: *const c_char) -> Type;
-    fn cbm_scope_bind(scope: *mut c_void, name: *const c_char, ty: Type);
+    pub(super) fn cbm_scope_bind(
+        scope: *mut c_void,
+        name: *const c_char,
+        ty: Type,
+    );
     fn cbm_arena_strndup(
         arena: *mut c_void,
         text: *const c_char,

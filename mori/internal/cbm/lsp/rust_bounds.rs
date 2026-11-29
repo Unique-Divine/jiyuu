@@ -210,7 +210,7 @@ unsafe extern "C" fn cbm_rust_lookup_type_param_bound(
 /// # Safety
 /// The caller lends a live context and NUL-terminated generic clause text.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_collect_bounds_from_text(
+pub(super) unsafe extern "C" fn cbm_rust_collect_bounds_from_text(
     ctx: *mut c_void,
     clause: Name,
 ) {

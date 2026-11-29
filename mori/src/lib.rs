@@ -709,6 +709,10 @@ mod rust_template_methods;
 mod rust_body_walk;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/rust_file_walk.rs"]
+mod rust_file_walk;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/rust_call_output.rs"]
 mod rust_call_output;
 

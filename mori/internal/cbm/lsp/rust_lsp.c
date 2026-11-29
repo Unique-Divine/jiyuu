@@ -1477,6 +1477,40 @@ static void rust_resolve_calls_in_node(RustLSPContext *ctx, TSNode node) {
     cbm_rust_resolve_body(ctx, &node);
 }
 
+typedef struct {
+    CBMArena *arena;
+    const char *source;
+    const char *module;
+    CBMScope **scope;
+    const char **caller;
+    const char **self_type;
+    const char **self_trait;
+    int *bound_count;
+} RustFileView;
+
+RustFileView cbm_rust_file_view(RustLSPContext *ctx) {
+    return (RustFileView){
+        .arena = ctx->arena,
+        .source = ctx->source,
+        .module = ctx->module_qn,
+        .scope = &ctx->current_scope,
+        .caller = &ctx->enclosing_func_qn,
+        .self_type = &ctx->self_type_qn,
+        .self_trait = &ctx->self_trait_qn,
+        .bound_count = &ctx->type_param_bound_count,
+    };
+}
+
+void cbm_rust_file_declared_module(RustLSPContext *ctx, const char *name) {
+    cbm_idxmemo_put_if_absent(&ctx->declared_modules, ctx->arena, name, 1);
+}
+
+extern void cbm_rust_process_file(RustLSPContext *ctx, const TSNode *root);
+
+void rust_lsp_process_file(RustLSPContext *ctx, TSNode root) {
+    cbm_rust_process_file(ctx, &root);
+}
+
 /* Process a single function: bind parameters / `self`, then walk body. */
 static void rust_process_function(RustLSPContext *ctx, TSNode func_node, const char *parent_qn) {
     TSNode name_node = ts_node_child_by_field_name(func_node, "name", 4);
@@ -1660,7 +1694,7 @@ static void rust_process_impl(RustLSPContext *ctx, TSNode impl_node) {
     ctx->self_trait_qn = saved_trait;
 }
 
-void rust_lsp_process_file(RustLSPContext *ctx, TSNode root) {
+void cbm_rust_process_file_c(RustLSPContext *ctx, TSNode root) {
     if (ts_node_is_null(root))
         return;
 

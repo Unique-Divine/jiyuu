@@ -62,7 +62,7 @@ fn contains(text: &[u8], part: &[u8]) -> bool {
 
 /// # Safety
 /// The node must borrow its live native tree.
-unsafe fn ffi_node<'a>(node: &'a Node<'_>) -> &'a RawNode {
+pub(super) unsafe fn ffi_node<'a>(node: &'a Node<'_>) -> &'a RawNode {
     let raw = node.as_raw();
     // SAFETY: The raw node's context and tree pointers are initialized.
     unsafe { ffi_output::written(raw, 1) };
@@ -481,7 +481,10 @@ impl Body {
 /// # Safety
 /// The native context and node must borrow the same live source.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_resolve_body(ctx: *mut c_void, node: &RawNode) {
+pub(super) unsafe extern "C" fn cbm_rust_resolve_body(
+    ctx: *mut c_void,
+    node: &RawNode,
+) {
     if ctx.is_null() || node.is_null() {
         return;
     }
