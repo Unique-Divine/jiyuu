@@ -2832,6 +2832,7 @@ static bool is_close_bracket(char c) {
 
 /* An identifier as the scanner takes one: a letter of any script, a digit
  * after the first position, an underscore. */
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 static bool ident_ok(const char *s) {
     if (strcmp(s, "#ctor") == 0 || strcmp(s, "#cctor") == 0) {
         return true;
@@ -2848,6 +2849,7 @@ static bool ident_ok(const char *s) {
     }
     return true;
 }
+#endif
 
 /* The Rust parser borrows type argument spans from the input for the
  * duration of the using, base, or cref lookup. */
@@ -5042,6 +5044,18 @@ static void undo_scope(cs_index_t *ix) {
     u->nmarks = 0;
 }
 
+extern bool mori_cs_doclink_scope_marked_rejected(const char *scope);
+extern char *mori_cs_doclink_rejected_scope(const char *scope);
+extern bool mori_cs_doclink_quarantine_refused(const char *scope, void *work,
+                                               bool (*quarantine)(void *work, const char *name));
+
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+static atomic_bool cs_test_use_c_rejected_scope;
+
+void cbm_doclink_cs_test_use_c_rejected_scope(bool on) {
+    atomic_store(&cs_test_use_c_rejected_scope, on);
+}
+
 /* Scope line fields (0-based, the tag is field 0; internal/cbm/doclink_cs.c):
  * `U region kind alias target`, `T region start end kind outer name tparams
  * bases`, `M start kind explicit type name tparams sig` and `Q name`. */
@@ -5108,7 +5122,7 @@ static bool cs_next_type_name(const char **cursor, const char **name, size_t *le
 static const char CS_REJECTED_SCOPE[] = CBM_DOCLINK_CS_SCOPE_TAG "\n!\trejected\n";
 
 /* The marker, followed by nothing but Q records of names. */
-static bool cs_scope_marked_rejected(const char *scope) {
+static bool cs_scope_marked_rejected_c(const char *scope) {
     size_t n = sizeof(CS_REJECTED_SCOPE) - SKIP_ONE;
     if (!scope || strncmp(scope, CS_REJECTED_SCOPE, n) != 0) {
         return false;
@@ -5127,7 +5141,7 @@ static bool cs_scope_marked_rejected(const char *scope) {
 /* The marker stored for the refused blob `scope` (the resolver's
  * rejected_scope): a memory-core block, NULL when memory ran out. A Q record
  * is never longer than the line its name is read from plus a newline. */
-static char *cs_rejected_scope(const char *scope) {
+static char *cs_rejected_scope_c(const char *scope) {
     size_t w = sizeof(CS_REJECTED_SCOPE) - SKIP_ONE;
     char *out = (char *)cbm_alloc(CBM_MEM_CLASS_OTHER, w + strlen(scope) + PAIR_LEN);
     if (!out) {
@@ -5151,7 +5165,7 @@ static char *cs_rejected_scope(const char *scope) {
 /* Quarantine the type names a refused scope blob, or its stored marker,
  * carries: what the file declares is unknown, so a reference to one of them
  * from any file is a graph gap. false when memory ran out. */
-static bool quarantine_refused(cs_index_t *ix, const cs_file_t *f, const char *scope) {
+static bool quarantine_refused_c(cs_index_t *ix, const cs_file_t *f, const char *scope) {
     const char *cursor = scope;
     const char *name = NULL;
     size_t len = 0;
@@ -5164,6 +5178,35 @@ static bool quarantine_refused(cs_index_t *ix, const cs_file_t *f, const char *s
         }
     }
     return true;
+}
+#endif
+
+static bool cs_scope_marked_rejected(const char *scope) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&cs_test_use_c_rejected_scope)) {
+        return cs_scope_marked_rejected_c(scope);
+    }
+#endif
+    return mori_cs_doclink_scope_marked_rejected(scope);
+}
+
+static char *cs_rejected_scope(const char *scope) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&cs_test_use_c_rejected_scope)) {
+        return cs_rejected_scope_c(scope);
+    }
+#endif
+    return mori_cs_doclink_rejected_scope(scope);
+}
+
+static bool quarantine_refused(cs_index_t *ix, const cs_file_t *f, const char *scope) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&cs_test_use_c_rejected_scope)) {
+        return quarantine_refused_c(ix, f, scope);
+    }
+#endif
+    cs_scope_work_t work = {.index = ix, .file = f};
+    return mori_cs_doclink_quarantine_refused(scope, &work, scope_quarantine);
 }
 
 /* Whether this reader takes a scope blob written in this run: its record
