@@ -17256,6 +17256,94 @@ TEST(clsp_issue1527_memo_allocation_failure_is_reported) {
 
 extern const TSLanguage *tree_sitter_cpp(void);
 
+typedef struct {
+    const char *name;
+    bool has_cast;
+} CDynamicNameCase;
+
+static int check_clsp_dynamic_names(const char *source, const CDynamicNameCase *cases,
+                                    uint32_t count) {
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_cpp()));
+    TSTree *tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)strlen(source));
+    ASSERT_NOT_NULL(tree);
+    TSNode function = ts_node_named_child(ts_tree_root_node(tree), 0);
+    TSNode body = ts_node_child_by_field_name(function, "body", 4);
+    ASSERT(!ts_node_is_null(body));
+    ASSERT_EQ(ts_node_named_child_count(body), count);
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    for (uint32_t i = 0; i < count; i++) {
+        TSNode statement = ts_node_named_child(body, i);
+        ASSERT_STR_EQ(ts_node_type(statement), "expression_statement");
+        TSNode expression = ts_node_named_child(statement, 0);
+        ASSERT(!ts_node_is_null(expression));
+        for (int implementation = 0; implementation < 2; implementation++) {
+            bool has_cast = !cases[i].has_cast;
+            const char *name = cbm_c_lsp_test_dll_resolve_name(
+                &arena, source, expression, &has_cast, implementation == 0);
+            ASSERT_EQ(has_cast, cases[i].has_cast);
+            if (cases[i].name) {
+                ASSERT_NOT_NULL(name);
+                ASSERT_STR_EQ(name, cases[i].name);
+            } else {
+                ASSERT_NULL(name);
+            }
+        }
+    }
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+    ts_parser_delete(parser);
+    return 0;
+}
+
+TEST(clsp_dynamic_resolver_name_literals) {
+    const char *source = "void f() {"
+                         "resolve(0, \"bad name\", \"bad/path\", \"bad\\\\path\", \"bad.dot\","
+                         "        \"\", \"First\", \"Second\");"
+                         "resolve(R\"tag(Ghost)tag\", \"Plain\");"
+                         "resolve(0, \"only.invalid\");"
+                         "resolve();"
+                         "(resolve(\"Parenthesized\"));"
+                         "symbol;"
+                         "}";
+    const CDynamicNameCase cases[] = {
+        {"First", false}, {"Plain", false}, {NULL, false},
+        {NULL, false},    {NULL, false},   {NULL, false},
+    };
+    return check_clsp_dynamic_names(source, cases, sizeof(cases) / sizeof(cases[0]));
+}
+
+TEST(clsp_dynamic_resolver_name_casts) {
+    const char *source = "void f() {"
+                         "(int)resolve(0, \"CStyle\");"
+                         "static_cast<int>(resolve(\"Named\"));"
+                         "static_cast<int>();"
+                         "(int)symbol;"
+                         "(int)(int)(int)(int)(int)(int)(int)(int)resolve(\"Eighth\");"
+                         "(int)(int)(int)(int)(int)(int)(int)(int)(int)resolve(\"Ninth\");"
+                         "}";
+    const CDynamicNameCase cases[] = {
+        {"CStyle", true}, {"Named", true},   {NULL, true},
+        {NULL, true},     {"Eighth", true}, {NULL, true},
+    };
+    return check_clsp_dynamic_names(source, cases, sizeof(cases) / sizeof(cases[0]));
+}
+
+TEST(clsp_dynamic_resolver_name_null_expression) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    for (int implementation = 0; implementation < 2; implementation++) {
+        bool has_cast = true;
+        ASSERT_NULL(cbm_c_lsp_test_dll_resolve_name(
+            &arena, NULL, (TSNode){0}, &has_cast, implementation == 0));
+        ASSERT_TRUE(has_cast);
+    }
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
 TEST(clsp_issue1527_memo_and_depth_failures_are_sticky) {
     const char *src = "void f() { x; }";
     TSParser *parser = ts_parser_new();
@@ -17600,6 +17688,9 @@ SUITE(c_lsp) {
     RUN_TEST(clsp_eval_memo_failed_initial_allocation);
     RUN_TEST(clsp_eval_memo_failed_growth_keeps_entries);
     RUN_TEST(clsp_issue1527_memo_and_depth_failures_are_sticky);
+    RUN_TEST(clsp_dynamic_resolver_name_literals);
+    RUN_TEST(clsp_dynamic_resolver_name_casts);
+    RUN_TEST(clsp_dynamic_resolver_name_null_expression);
     RUN_TEST(clsp_issue1527_preprocessed_memo_failure_is_reported);
     RUN_TEST(clsp_issue1527_preprocessed_depth_failure_is_reported);
     RUN_TEST(registry_issue1527_index_preserves_registration_order);
