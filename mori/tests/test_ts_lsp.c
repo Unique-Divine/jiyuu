@@ -2412,33 +2412,28 @@ static int check_cross_selection(bool project, const char *module, const char **
          .def_module_qn = "file2", .lang = CBM_LANG_TYPESCRIPT, .return_types = "number"},
     };
     int count = sizeof(defs) / sizeof(defs[0]);
-    long budgets[2];
-    for (int j = 0; j < 2; j++) {
-        CBMArena arena;
-        cbm_arena_init(&arena);
-        CBMTypeRegistry reg;
-        cbm_registry_init(&reg, &arena);
-        cbm_ts_lsp_test_set_type_budget(10000);
-        if (project)
-            cbm_ts_lsp_test_register_project_defs(&arena, &reg, defs, count, j == 0);
-        else
-            cbm_ts_lsp_test_register_overlay_defs(&arena, &reg, defs, count, module, j == 0);
-        budgets[j] = cbm_ts_lsp_test_budget_remaining();
-        int i = 0;
-        for (; types[i]; i++) {
-            ASSERT(i < reg.type_count);
-            ASSERT_STR_EQ(reg.types[i].qualified_name, types[i]);
-        }
-        ASSERT_EQ(reg.type_count, i);
-        i = 0;
-        for (; functions[i]; i++) {
-            ASSERT(i < reg.func_count);
-            ASSERT_STR_EQ(reg.funcs[i].qualified_name, functions[i]);
-        }
-        ASSERT_EQ(reg.func_count, i);
-        cbm_arena_destroy(&arena);
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry reg;
+    cbm_registry_init(&reg, &arena);
+    cbm_ts_lsp_test_set_type_budget(10000);
+    if (project)
+        cbm_ts_lsp_test_register_project_defs(&arena, &reg, defs, count);
+    else
+        cbm_ts_lsp_test_register_overlay_defs(&arena, &reg, defs, count, module);
+    int i = 0;
+    for (; types[i]; i++) {
+        ASSERT(i < reg.type_count);
+        ASSERT_STR_EQ(reg.types[i].qualified_name, types[i]);
     }
-    ASSERT_EQ(budgets[0], budgets[1]);
+    ASSERT_EQ(reg.type_count, i);
+    i = 0;
+    for (; functions[i]; i++) {
+        ASSERT(i < reg.func_count);
+        ASSERT_STR_EQ(reg.funcs[i].qualified_name, functions[i]);
+    }
+    ASSERT_EQ(reg.func_count, i);
+    cbm_arena_destroy(&arena);
     return 0;
 }
 

@@ -1990,42 +1990,14 @@ void cbm_ts_lsp_test_register_cross_defs(CBMArena *arena, CBMTypeRegistry *reg, 
     ts_register_lsp_defs(arena, reg, defs, count, NULL, false);
 }
 
-static void ts_register_project_defs_c(CBMArena *arena, CBMTypeRegistry *reg, CBMLSPDef *defs,
-                                       int def_count) {
-    for (int i = 0; i < def_count; i++) {
-        CBMLSPDef *d = &defs[i];
-        if (d->lang != CBM_LANG_JAVASCRIPT && d->lang != CBM_LANG_TYPESCRIPT &&
-            d->lang != CBM_LANG_TSX) {
-            continue;
-        }
-        ts_register_lsp_defs(arena, reg, d, 1, NULL, false);
-    }
-}
-
-static void ts_register_overlay_defs_c(CBMArena *arena, CBMTypeRegistry *reg, CBMLSPDef *defs,
-                                       int def_count, const char *module_qn) {
-    for (int i = 0; i < def_count; i++) {
-        CBMLSPDef *d = &defs[i];
-        const char *dm = d->def_module_qn ? d->def_module_qn : "";
-        if (module_qn && strcmp(dm, module_qn) == 0)
-            ts_register_lsp_defs(arena, reg, d, 1, NULL, false);
-    }
-}
-
 void cbm_ts_lsp_test_register_project_defs(CBMArena *arena, CBMTypeRegistry *reg, CBMLSPDef *defs,
-                                           int count, bool legacy) {
-    if (legacy)
-        ts_register_project_defs_c(arena, reg, defs, count);
-    else
-        ts_register_lsp_defs(arena, reg, defs, count, NULL, true);
+                                           int count) {
+    ts_register_lsp_defs(arena, reg, defs, count, NULL, true);
 }
 
 void cbm_ts_lsp_test_register_overlay_defs(CBMArena *arena, CBMTypeRegistry *reg, CBMLSPDef *defs,
-                                           int count, const char *module, bool legacy) {
-    if (legacy)
-        ts_register_overlay_defs_c(arena, reg, defs, count, module);
-    else
-        ts_register_overlay_defs(arena, reg, defs, count, module);
+                                           int count, const char *module) {
+    ts_register_overlay_defs(arena, reg, defs, count, module);
 }
 #endif
 
