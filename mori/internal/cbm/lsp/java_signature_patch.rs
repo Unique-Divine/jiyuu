@@ -7,14 +7,11 @@ use crate::go_eval::native::{
     Type, TypeView, cbm_type_named, cbm_type_slice, cbm_type_unknown, view_type,
 };
 use crate::java_expression::{Action, cbm_java_eval_expression_action};
-use crate::java_type_name::cbm_arena_strdup;
 use crate::java_type_node::{
     JavaContext, cbm_arena_sprintf, cbm_ffi_mark_written,
     cbm_java_type_node_text,
 };
-use crate::java_walk::{
-    cbm_java_pop_enclosing_class, cbm_java_push_enclosing_class, type_body,
-};
+use crate::java_walk::LocalClassWalk;
 use crate::native_tree::{BorrowedNode, RawNode};
 use crate::native_type_registry::{Arena, TypeRegistry, cbm_arena_alloc};
 
@@ -47,17 +44,6 @@ struct Patch {
     ctx: *mut JavaContext,
     registry: *mut TypeRegistry,
     arena: *mut Arena,
-    enclosing_class: *mut *const c_char,
-}
-
-fn is_class(kind: &CStr) -> bool {
-    matches!(
-        kind.to_bytes(),
-        b"class_declaration"
-            | b"interface_declaration"
-            | b"enum_declaration"
-            | b"record_declaration"
-    )
 }
 
 impl Patch {
@@ -199,65 +185,6 @@ impl Patch {
             *slot = cbm_type_func(self.arena.cast(), null(), types, returns);
         }
     }
-
-    fn class(
-        &self,
-        node: BorrowedNode<'_>,
-        parent: *const c_char,
-        module: *const c_char,
-    ) {
-        if !is_class(node.kind()) {
-            return;
-        }
-        let name = self.name(node);
-        if name.is_null() {
-            return;
-        }
-        // SAFETY: All names are native arena strings. The context's class
-        // slot stays raw while nested type parsing borrows the context.
-        unsafe {
-            let prefix = if parent.is_null() {
-                if !module.is_null() && *module != 0 {
-                    module
-                } else {
-                    null()
-                }
-            } else {
-                parent
-            };
-            let class = if prefix.is_null() {
-                cbm_arena_strdup(self.arena, name)
-            } else {
-                cbm_arena_sprintf(
-                    self.arena.cast(),
-                    c"%s.%s".as_ptr(),
-                    prefix,
-                    name,
-                )
-            };
-            let Some(body) = type_body(node) else {
-                return;
-            };
-            if class.is_null() {
-                return;
-            }
-
-            let saved = *self.enclosing_class;
-            *self.enclosing_class = class;
-            cbm_java_push_enclosing_class(self.ctx, class);
-            for child in body.named_children() {
-                match child.kind().to_bytes() {
-                    b"method_declaration" => self.method(child, class, false),
-                    b"constructor_declaration" => {
-                        self.method(child, class, true)
-                    }
-                    _ => self.class(child, class, module),
-                }
-            }
-            cbm_java_pop_enclosing_class(self.ctx);
-            *self.enclosing_class = saved;
-        }
-    }
 }
 
 /// # Safety
@@ -277,8 +204,24 @@ unsafe extern "C" fn cbm_java_patch_signatures(
         ctx,
         registry,
         arena,
-        enclosing_class,
     };
-    // SAFETY: The node belongs to the caller's live tree.
-    patch.class(unsafe { BorrowedNode::from_root(node) }, null(), module);
+    let walk = LocalClassWalk {
+        ctx,
+        arena,
+        enclosing_class,
+        module,
+    };
+    // SAFETY: The node belongs to the caller's live tree and the class
+    // visitor borrows its context through type parsing.
+    unsafe {
+        walk.visit(
+            BorrowedNode::from_root(node),
+            null(),
+            &mut |node, kind, class| match kind.to_bytes() {
+                b"method_declaration" => patch.method(node, class, false),
+                b"constructor_declaration" => patch.method(node, class, true),
+                _ => {}
+            },
+        );
+    }
 }

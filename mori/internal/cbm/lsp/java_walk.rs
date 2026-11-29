@@ -44,11 +44,11 @@ unsafe extern "C" {
         target: *const c_char,
         kind: c_int,
     );
-    pub(crate) fn cbm_java_push_enclosing_class(
+    fn cbm_java_push_enclosing_class(
         ctx: *mut JavaContext,
         class: *const c_char,
     );
-    pub(crate) fn cbm_java_pop_enclosing_class(ctx: *mut JavaContext);
+    fn cbm_java_pop_enclosing_class(ctx: *mut JavaContext);
 }
 
 fn is_type_declaration(kind: &CStr) -> bool {
@@ -62,7 +62,7 @@ fn is_type_declaration(kind: &CStr) -> bool {
     )
 }
 
-pub(crate) fn type_body(node: BorrowedNode<'_>) -> Option<BorrowedNode<'_>> {
+fn type_body(node: BorrowedNode<'_>) -> Option<BorrowedNode<'_>> {
     let body = node.field(c"body")?;
     if body.kind() == c"enum_body" {
         // Enum member declarations follow the constants in a separate node.
@@ -73,6 +73,86 @@ pub(crate) fn type_body(node: BorrowedNode<'_>) -> Option<BorrowedNode<'_>> {
         );
     }
     Some(body)
+}
+
+pub(crate) struct LocalClassWalk {
+    pub(crate) ctx: *mut JavaContext,
+    pub(crate) arena: *mut Arena,
+    pub(crate) enclosing_class: *mut *const c_char,
+    pub(crate) module: *const c_char,
+}
+
+fn is_local_class(kind: &CStr) -> bool {
+    matches!(
+        kind.to_bytes(),
+        b"class_declaration"
+            | b"interface_declaration"
+            | b"enum_declaration"
+            | b"record_declaration"
+    )
+}
+
+impl LocalClassWalk {
+    /// # Safety
+    ///
+    /// The context, arena, class slot, and nodes stay live through the visit.
+    pub(crate) unsafe fn visit<'tree>(
+        &self,
+        node: BorrowedNode<'tree>,
+        parent: *const c_char,
+        visit_member: &mut impl FnMut(BorrowedNode<'tree>, &CStr, *const c_char),
+    ) {
+        if !is_local_class(node.kind()) {
+            return;
+        }
+        let Some(name) = node.field(c"name") else {
+            return;
+        };
+        // SAFETY: All names are native arena strings. The class slot stays
+        // raw while member visitors and type parsing borrow the context.
+        unsafe {
+            let name = cbm_java_type_node_text(self.ctx, name.as_raw());
+            if name.is_null() {
+                return;
+            }
+            let prefix = if !parent.is_null() {
+                parent
+            } else if !self.module.is_null() && *self.module != 0 {
+                self.module
+            } else {
+                null()
+            };
+            let class = if prefix.is_null() {
+                cbm_arena_strdup(self.arena, name)
+            } else {
+                cbm_arena_sprintf(
+                    self.arena.cast(),
+                    c"%s.%s".as_ptr(),
+                    prefix,
+                    name,
+                )
+            };
+            let Some(body) = type_body(node) else {
+                return;
+            };
+            if class.is_null() {
+                return;
+            }
+            let saved = *self.enclosing_class;
+            *self.enclosing_class = class;
+            cbm_java_push_enclosing_class(self.ctx, class);
+            for child in body.named_children() {
+                let kind = child.kind();
+                if is_local_class(kind) {
+                    self.visit(child, class, visit_member);
+                } else {
+                    visit_member(child, kind, class);
+                }
+            }
+            cbm_java_pop_enclosing_class(self.ctx);
+            *self.enclosing_class = saved;
+        }
+    }
 }
 
 /// # Safety

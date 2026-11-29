@@ -586,6 +586,7 @@ void java_lsp_process_file(JavaLSPContext *ctx, TSNode root) {
     cbm_java_walk_file(ctx, &view, &root);
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 extern void cbm_java_type_body(const TSNode *node, TSNode *out);
 
 static TSNode java_type_declaration_body(TSNode node) {
@@ -596,6 +597,7 @@ static TSNode java_type_declaration_body(TSNode node) {
     }
     return body;
 }
+#endif
 
 /* ── Call-edge resolution ─────────────────────────────────────────── */
 
@@ -947,6 +949,30 @@ int cbm_java_signature_row_next(JavaLSPContext *ctx, const CBMTypeRegistry *reg,
 
 /* ── AST-driven field metadata population ─────────────────────────── */
 
+typedef struct {
+    const char ***names;
+    const CBMType ***types;
+} JavaFieldSlot;
+
+JavaFieldSlot cbm_java_own_field_slot(CBMTypeRegistry *reg, const char *class_qn);
+extern void cbm_java_populate_fields(JavaLSPContext *ctx, CBMTypeRegistry *reg, CBMArena *arena,
+                                     const char **enclosing_class, const char *module,
+                                     const TSNode *class_node);
+
+JavaFieldSlot cbm_java_own_field_slot(CBMTypeRegistry *reg, const char *class_qn) {
+    CBMRegisteredType *row = cbm_registry_first_own_type(reg, class_qn);
+    return row ? (JavaFieldSlot){.names = &row->field_names, .types = &row->field_types}
+               : (JavaFieldSlot){0};
+}
+
+void java_lsp_populate_fields(JavaLSPContext *ctx, CBMTypeRegistry *reg, TSNode class_node) {
+    if (!ts_node_is_null(class_node)) {
+        cbm_java_populate_fields(ctx, reg, ctx->arena, &ctx->enclosing_class_qn, ctx->module_qn,
+                                 &class_node);
+    }
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
 /* Append (field_name, field_type) to the registry slot for `class_qn`.
  * Used by populate_class_fields_from_ast so eval_field_access can resolve
  * `obj.field.method()` for arbitrary receivers, not just `this`. */
@@ -1046,6 +1072,11 @@ static void populate_class_fields_from_ast(JavaLSPContext *ctx, CBMTypeRegistry 
     ctx->enclosing_class_qn = saved_enc;
 }
 
+void java_lsp_populate_fields_c(JavaLSPContext *ctx, CBMTypeRegistry *reg, TSNode class_node) {
+    populate_class_fields_from_ast(ctx, reg, class_node, NULL);
+}
+#endif
+
 /* ── Top-level entry: cbm_run_java_lsp ────────────────────────────── */
 
 extern const TSLanguage *tree_sitter_java(void);
@@ -1112,7 +1143,7 @@ void cbm_run_java_lsp(CBMArena *arena, CBMFileResult *result, const char *source
         const char *ck = ts_node_type(c);
         if (strcmp(ck, "class_declaration") == 0 || strcmp(ck, "interface_declaration") == 0 ||
             strcmp(ck, "enum_declaration") == 0 || strcmp(ck, "record_declaration") == 0) {
-            populate_class_fields_from_ast(&ctx, &reg, c, NULL);
+            java_lsp_populate_fields(&ctx, &reg, c);
             java_lsp_patch_signatures(&ctx, &reg, c);
         }
     }
