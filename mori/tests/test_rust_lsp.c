@@ -7250,7 +7250,83 @@ TEST(rustlsp_scoped_path_helpers) {
     PASS();
 }
 
+extern bool cbm_rust_is_primitive(const char *name);
+extern bool cbm_rust_is_void_macro(const char *name);
+extern bool cbm_rust_is_string_macro(const char *name);
+extern bool cbm_rust_is_prelude_trait_method(const char *name);
+extern bool cbm_rust_is_primitive_c(const char *name);
+extern bool cbm_rust_is_void_macro_c(const char *name);
+extern bool cbm_rust_is_string_macro_c(const char *name);
+extern bool cbm_rust_is_prelude_trait_method_c(const char *name);
+
+TEST(rustlsp_builtin_classifier_parity) {
+    const char *primitives[] = {
+        "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128",
+        "usize", "f32", "f64", "bool", "char", "str", "()", "!",
+    };
+    const char *void_macros[] = {
+        "println", "print", "eprintln", "eprint", "panic", "unimplemented", "todo",
+        "unreachable", "assert", "assert_eq", "assert_ne", "debug_assert", "debug_assert_eq",
+        "debug_assert_ne", "writeln", "write",
+    };
+    const char *string_macros[] = {"format", "concat", "stringify", "env", "include_str"};
+    const char *prelude_methods[] = {
+        "clone", "default", "eq", "ne", "cmp", "partial_cmp", "lt", "le", "gt", "ge",
+        "hash", "fmt", "to_string", "from", "into", "try_from", "try_into", "as_ref",
+        "as_mut", "borrow", "borrow_mut", "deref", "deref_mut", "drop", "next", "iter",
+        "iter_mut", "into_iter", "map", "filter", "fold", "for_each", "collect", "count",
+        "sum", "max", "min", "any", "all", "find", "position", "enumerate", "zip", "chain",
+        "take", "skip", "rev", "cloned", "copied", "by_ref", "step_by", "flat_map", "flatten",
+        "filter_map", "peekable", "poll", "clone",
+    };
+    char long_name[4097];
+    memset(long_name, 'x', sizeof(long_name) - 1);
+    memcpy(long_name, "println", sizeof("println") - 1);
+    long_name[sizeof(long_name) - 1] = '\0';
+    const char *other[] = {
+        NULL, "", "i256", "I32", "::i32", "&str", "( )", "String", "f128", "println!",
+        "std::println", "format_args", "include_bytes", "dbg", "vec", "clone_from",
+        "Clone", "Iterator::next", "r#clone", "clon\xc3\xa9", long_name,
+    };
+    const struct {
+        bool (*rust)(const char *);
+        bool (*c)(const char *);
+        const char *const *names;
+        size_t count;
+    } categories[] = {
+        {cbm_rust_is_primitive, cbm_rust_is_primitive_c,
+         primitives, sizeof(primitives) / sizeof(primitives[0])},
+        {cbm_rust_is_void_macro, cbm_rust_is_void_macro_c,
+         void_macros, sizeof(void_macros) / sizeof(void_macros[0])},
+        {cbm_rust_is_string_macro, cbm_rust_is_string_macro_c,
+         string_macros, sizeof(string_macros) / sizeof(string_macros[0])},
+        {cbm_rust_is_prelude_trait_method, cbm_rust_is_prelude_trait_method_c,
+         prelude_methods, sizeof(prelude_methods) / sizeof(prelude_methods[0])},
+        {NULL, NULL, other, sizeof(other) / sizeof(other[0])},
+    };
+    size_t case_count = 0;
+    for (size_t group = 0; group < sizeof(categories) / sizeof(categories[0]); group++) {
+        for (size_t i = 0; i < categories[group].count; i++) {
+            const char *name = categories[group].names[i];
+            for (size_t classifier = 0; categories[classifier].rust; classifier++) {
+                bool reference = categories[classifier].c(name);
+                bool actual = categories[classifier].rust(name);
+                if (reference != actual || actual != (group == classifier)) {
+                    printf("\n  Builtin case group %zu, entry %zu, classifier %zu: C=%d Rust=%d\n",
+                           group, i, classifier, reference, actual);
+                }
+                ASSERT_EQ(reference, actual);
+                ASSERT_EQ(group == classifier, actual);
+            }
+            case_count++;
+        }
+    }
+    printf("\n  Verified %zu Rust builtin classifier parity cases.\n", case_count);
+    PASS();
+}
+
 void suite_rust_lsp(void) {
+    RUN_TEST(rustlsp_builtin_classifier_parity);
     /* Free function dispatch */
     RUN_TEST(rustlsp_free_function_call);
     RUN_TEST(rustlsp_two_free_functions);
