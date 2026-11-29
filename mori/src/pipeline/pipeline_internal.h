@@ -323,7 +323,7 @@ void cbm_pxc_test_import_probe_fail_after(int successful_allocations);
  * "no incremental route; continue with a full index" sentinel. */
 #define CBM_PIPELINE_FORCE_FULL_REINDEX (-3)
 
-/* cbm_route_canon_path: cbm.h (route_path.c). */
+/* cbm_route_canon_path is declared in cbm.h and defined in route_path.rs. */
 
 /* A definition's decorator route (def->route_path, e.g. an ASP.NET [HttpGet("x")]
  * action): upsert its Route node and the definition -> Route HANDLES edge. Both

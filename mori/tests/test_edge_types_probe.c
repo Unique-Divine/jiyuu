@@ -4955,7 +4955,7 @@ TEST(service_pattern_route_and_mux) {
 }
 
 
-TEST(route_canon_c_rust_parity) {
+TEST(route_canon_buffer_regression) {
     static const struct {
         const char *input;
         const char *expected;
@@ -4980,36 +4980,34 @@ TEST(route_canon_c_rust_parity) {
         {"/literal/$cash//{id}", "/literal/$cash//{}"},
     };
     const size_t count = sizeof(cases) / sizeof(cases[0]);
-    size_t buffer_cases = 0;
     for (size_t i = 0; i < count; i++) {
         const char *input = cases[i].input;
+        const char *expected = cases[i].expected;
+        const size_t expected_len = strlen(expected);
         ASSERT_NULL(cbm_route_canon_path(input, NULL, 64));
-        ASSERT_NULL(cbm_test_c_route_canon_path(input, NULL, 64));
         for (size_t capacity = 0; capacity <= 48; capacity++) {
             char rust[49];
-            char c[49];
             memset(rust, '!', sizeof(rust));
-            memset(c, '!', sizeof(c));
             ASSERT_TRUE(cbm_route_canon_path(input, rust, capacity) == rust);
-            ASSERT_TRUE(cbm_test_c_route_canon_path(input, c, capacity) == c);
-            if (memcmp(rust, c, sizeof(rust)) != 0) {
-                printf("    route canonicalization parity mismatch in case %zu at capacity %zu\n",
-                       i, capacity);
-                ASSERT_EQ(memcmp(rust, c, sizeof(rust)), 0);
+            size_t written = 0;
+            if (capacity) {
+                const size_t room = capacity - 1;
+                size_t prefix = expected_len < room ? expected_len : room;
+                if (prefix && prefix < expected_len && expected[prefix - 1] == '{') {
+                    prefix--;
+                }
+                ASSERT_EQ(memcmp(rust, expected, prefix), 0);
+                ASSERT_EQ(rust[prefix], '\0');
+                written = prefix + 1;
             }
-            buffer_cases++;
+            for (size_t j = written; j < sizeof(rust); j++) {
+                ASSERT_EQ(rust[j], '!');
+            }
         }
-        char full[49];
-        ASSERT_STR_EQ(cbm_route_canon_path(input, full, sizeof(full)), cases[i].expected);
     }
     char rust[] = "/users/:id/pets/{pet}";
-    char c[] = "/users/:id/pets/{pet}";
     ASSERT_TRUE(cbm_route_canon_path(rust, rust, sizeof(rust)) == rust);
-    ASSERT_TRUE(cbm_test_c_route_canon_path(c, c, sizeof(c)) == c);
-    ASSERT_EQ(memcmp(rust, c, sizeof(rust)), 0);
     ASSERT_STR_EQ(rust, "/users/{}/pets/{}");
-    printf("\n    route canonicalization parity matched %zu paths across %zu buffer sizes and "
-           "one in-place call\n", count, buffer_cases);
     PASS();
 }
 
@@ -5044,7 +5042,7 @@ TEST(service_pattern_graphql_signature_abi) {
 SUITE(edge_types_probe) {
     RUN_TEST(service_pattern_classification);
     RUN_TEST(service_pattern_route_and_mux);
-    RUN_TEST(route_canon_c_rust_parity);
+    RUN_TEST(route_canon_buffer_regression);
     RUN_TEST(service_pattern_graphql_signature_abi);
     /* HANDLES — route→handler across web frameworks */
     RUN_TEST(calls_jsx_component_via_tsconfig_alias_parallel_issue1085);

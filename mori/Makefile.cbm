@@ -413,7 +413,6 @@ EXTRACTION_SRCS = \
     $(CBM_DIR)/doclink_php.c \
     $(CBM_DIR)/doclink_c.c \
     $(CBM_DIR)/diagram.c \
-    $(CBM_DIR)/route_path.c \
     $(CBM_DIR)/openapi.c \
     $(CBM_DIR)/extract_nextjs.c \
     $(CBM_DIR)/sql_values.c \
