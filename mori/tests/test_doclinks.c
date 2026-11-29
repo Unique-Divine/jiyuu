@@ -1109,6 +1109,19 @@ TEST(doclinks_cs_member_candidates) {
     char db[512];
     snprintf(db, sizeof(db), "%s/members.db", tmp);
     ASSERT_EQ(dm_index(tmp, db, NULL), 0);
+    char c_db[512];
+    snprintf(c_db, sizeof(c_db), "%s/members-c.db", tmp);
+    cbm_doclink_cs_test_use_c_member_policy(true);
+    int rc = dm_index(tmp, c_db, NULL);
+    cbm_doclink_cs_test_use_c_member_policy(false);
+    ASSERT_EQ(rc, 0);
+    char *rust = dm_doclink_state(db);
+    char *c = dm_doclink_state(c_db);
+    ASSERT_NOT_NULL(rust);
+    ASSERT_NOT_NULL(c);
+    ASSERT_STR_EQ(rust, c);
+    free(rust);
+    free(c);
 
     char props[256];
     int n;
@@ -1780,6 +1793,19 @@ TEST(doclinks_cs_outcomes) {
     char db[512];
     snprintf(db, sizeof(db), "%s/outcomes.db", tmp);
     ASSERT_EQ(dm_index(tmp, db, NULL), 0);
+    char c_db[512];
+    snprintf(c_db, sizeof(c_db), "%s/outcomes-c.db", tmp);
+    cbm_doclink_cs_test_use_c_member_policy(true);
+    int rc = dm_index(tmp, c_db, NULL);
+    cbm_doclink_cs_test_use_c_member_policy(false);
+    ASSERT_EQ(rc, 0);
+    char *rust = dm_doclink_state(db);
+    char *c = dm_doclink_state(c_db);
+    ASSERT_NOT_NULL(rust);
+    ASSERT_NOT_NULL(c);
+    ASSERT_STR_EQ(rust, c);
+    free(rust);
+    free(c);
 
     char props[256];
     int n;
