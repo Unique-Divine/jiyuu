@@ -3492,116 +3492,6 @@ static void using_step(const cs_ctx_t *c, int region, const cs_using_t *us, int 
     }
 }
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static atomic_bool cs_test_use_c_lexical_lookup;
-
-void cbm_doclink_cs_test_use_c_lexical_lookup(bool on) {
-    atomic_store(&cs_test_use_c_lexical_lookup, on);
-}
-
-/* True when the lookup is settled by what the last level added. A level that
- * had only invisible candidates does not bind: the lookup goes on, and
- * remembers. */
-static bool settled(cs_found_t *fd, bool *invisible) {
-    *invisible = *invisible || fd->invisible;
-    fd->invisible = false;
-    return fd->n > 0;
-}
-
-/* Look a simple name up the way the compiler does in a cref: the documented
- * method's type parameters; for every enclosing type its type parameters and
- * what it declares itself; for every enclosing namespace its types and
- * namespaces, and where a namespace declaration of the file stands, that
- * declaration's aliases and then its usings. The first level that has the
- * name decides. One step per enclosing type and per enclosing namespace: the
- * scanner bounds both nestings. *statics: the name came through a `using
- * static`. */
-static void lookup_c(const cs_ctx_t *c, const cs_query_t *q, cs_found_t *fd, bool *statics) {
-    const cs_index_t *ix = c->ix;
-    const cs_file_t *f = c->f;
-    size_t nl = strlen(q->name);
-    bool invisible = false;
-    memset(fd, 0, sizeof(*fd));
-    *statics = false;
-    if (q->arity <= 0 && c->member >= 0 &&
-        tparam_find(f, f->ntypes + c->member, q->name, nl) >= 0) {
-        found_add(fd, 'L', CS_NONE);
-        return;
-    }
-    for (int t = c->type; t >= 0; t = f->types[t].outer) {
-        cs_work(SKIP_ONE);
-        if (q->arity <= 0 && tparam_find(f, t, q->name, nl) >= 0) {
-            found_add(fd, 'L', CS_NONE);
-            return;
-        }
-        level_entity(c, f->types[t].entity, q, fd);
-        if (settled(fd, &invisible)) {
-            return;
-        }
-    }
-    int reg = c->region;
-    for (int ns = f->regions[reg].ns;; ns = ix->nss[ns].parent) {
-        cs_work(SKIP_ONE);
-        add_types(c, true, ns, q->name, type_arity(q->arity), fd);
-        int child = q->arity > 0 ? CS_NONE : ns_in_view(c, ns, q->name, nl);
-        if (child >= 0) {
-            found_add(fd, 'N', child);
-        }
-        /* a declaration of this namespace stands here: its directives are
-         * asked, unless they are the peers of the directive being resolved */
-        bool here = reg >= 0 && f->regions[reg].ns == ns;
-        bool asked = here && reg != c->skip_region;
-        const cs_using_t *us = asked ? f->usings + f->regions[reg].u_lo : NULL;
-        int nus = asked ? f->regions[reg].u_hi - f->regions[reg].u_lo : 0;
-        const cs_using_index_t *usi = asked ? &f->regions[reg].using_index : NULL;
-        const cs_unit_t *unit = (ns == 0 && c->unit >= 0) ? &ix->units[c->unit] : NULL;
-        if (fd->n > 0) {
-            /* C# rejects an alias beside a type or namespace of its name */
-            cs_found_t alias = {0};
-            level_aliases(c, us, nus, usi, q, &alias);
-            if (unit) {
-                level_aliases(c, unit->usings, unit->nusings, &unit->using_index, q, &alias);
-            }
-            fd->n += alias.n > 0;
-            fd->in_namespace = true;
-        }
-        if (settled(fd, &invisible)) {
-            return;
-        }
-        level_aliases(c, us, nus, usi, q, fd);
-        if (unit) {
-            level_aliases(c, unit->usings, unit->nusings, &unit->using_index, q, fd);
-        }
-        if (settled(fd, &invisible)) {
-            fd->exact = true;
-            return;
-        }
-        if (nus > 0 || unit) {
-            /* Nothing is found yet (settled), and a step only adds: the step
-             * is asked on its own and its candidates are the level's. */
-            cs_found_t step = {0};
-            using_step(c, asked ? reg : CS_NONE, us, nus, usi, unit, q, &step);
-            fd->first = step.first;
-            fd->n = step.n;
-            fd->invisible = step.invisible;
-            fd->why = step.why;
-            fd->joined = fd->joined || step.joined;
-        }
-        if (settled(fd, &invisible)) {
-            *statics = fd->first.kind == 'M';
-            return;
-        }
-        if (here) {
-            reg = f->regions[reg].parent;
-        }
-        if (ns == 0) {
-            break;
-        }
-    }
-    fd->invisible = invisible;
-}
-#endif
-
 typedef struct {
     const char *name;
     int entity;
@@ -3702,12 +3592,6 @@ extern void mori_cs_doclink_lookup_name(const cs_lexical_api_t *api, const cs_ct
                                         const cs_query_t *q, cs_lexical_lookup_t *out);
 
 static void lookup(const cs_ctx_t *c, const cs_query_t *q, cs_found_t *fd, bool *statics) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&cs_test_use_c_lexical_lookup)) {
-        lookup_c(c, q, fd, statics);
-        return;
-    }
-#endif
     cs_lexical_lookup_t out;
     mori_cs_doclink_lookup_name(&lexical_api, c, q, &out);
     *fd = out.found;
