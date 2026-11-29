@@ -1460,10 +1460,6 @@ void cbm_extract_imports(CBMExtractCtx *ctx);
 void cbm_extract_usages(CBMExtractCtx *ctx);
 void cbm_extract_semantic(CBMExtractCtx *ctx);
 void cbm_extract_type_refs(CBMExtractCtx *ctx);
-void cbm_extract_type_assigns(CBMExtractCtx *ctx);
-#ifdef CBM_ENABLE_TEST_SEAMS
-void cbm_test_type_assigns_use_c(bool use_c);
-#endif
 void cbm_extract_channels(CBMExtractCtx *ctx);
 /* Diagrams (diagram.c): a Diagram definition per diagram -- a Markdown, reST
  * or AsciiDoc block, or a diagram file -- with a DiagramElement definition per

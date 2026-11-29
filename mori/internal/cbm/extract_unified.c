@@ -3091,22 +3091,8 @@ typedef struct {
 extern void mori_extract_type_assigns(const TSNode *node, const char *source, size_t source_len,
                                       bool assignment, bool rust, bool swift, RustTypeAssign out[2]);
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-static CBM_TLS bool type_assigns_use_c;
-
-void cbm_test_type_assigns_use_c(bool use_c) {
-    type_assigns_use_c = use_c;
-}
-#endif
-
 static void handle_type_assigns(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec *spec,
                                 WalkState *state) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (type_assigns_use_c) {
-        cbm_test_handle_type_assigns(ctx, node, spec, state);
-        return;
-    }
-#endif
     const bool assignment = cbm_kind_in_set(node, spec->assignment_node_types);
     const bool rust = ctx->language == CBM_LANG_RUST;
     const bool swift = ctx->language == CBM_LANG_SWIFT;
