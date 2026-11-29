@@ -1235,18 +1235,25 @@ static TSStdlibMethodSlot ts_stdlib_method_at(CBMTypeRegistry *reg, int index) {
 static void ts_shape_add_method(CBMTypeRegistry *, const char *, const char *, const char *,
                                 const CBMType *, int);
 
-static const TSStdlibOps ts_stdlib_ops = {
+const TSStdlibOps cbm_ts_stdlib_ops = {
     .join = ts_symbol_join,
     .add_type = ts_stdlib_add_type,
     .add_method = ts_shape_add_method,
     .method_at = ts_stdlib_method_at,
 };
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 extern void cbm_rust_ts_stdlib_register(CBMTypeRegistry *, CBMArena *, const TSStdlibOps *);
+void cbm_ts_lsp_test_stdlib_bridge_c(CBMTypeRegistry *reg, CBMArena *arena) {
+    if (reg && arena)
+        cbm_rust_ts_stdlib_register(reg, arena, &cbm_ts_stdlib_ops);
+}
+#endif
+
+extern void cbm_rust_ts_seed_stdlib(CBMTypeRegistry *, CBMArena *);
 
 void cbm_ts_stdlib_register(CBMTypeRegistry *reg, CBMArena *arena) {
-    if (reg && arena)
-        cbm_rust_ts_stdlib_register(reg, arena, &ts_stdlib_ops);
+    cbm_rust_ts_seed_stdlib(reg, arena);
 }
 
 // ── Single-file entry point ───────────────────────────────────────────────────

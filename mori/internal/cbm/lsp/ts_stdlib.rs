@@ -46,6 +46,10 @@ struct Operations {
     method_at: unsafe extern "C" fn(*mut TypeRegistry, c_int) -> MethodSlot,
 }
 
+unsafe extern "C" {
+    static cbm_ts_stdlib_ops: Operations;
+}
+
 struct Registry<'a> {
     native: *mut TypeRegistry,
     arena: *mut Arena,
@@ -604,4 +608,19 @@ unsafe extern "C" fn cbm_rust_ts_stdlib_register(
     ops: &Operations,
 ) {
     Registry { native, arena, ops }.seed();
+}
+
+/// A non-null registry and arena must remain live through seeding.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_rust_ts_seed_stdlib(
+    native: *mut TypeRegistry,
+    arena: *mut Arena,
+) {
+    if !native.is_null() && !arena.is_null() {
+        // SAFETY: The caller lends both objects and the native callback
+        // table describes the registry's row layout.
+        unsafe {
+            cbm_rust_ts_stdlib_register(native, arena, &cbm_ts_stdlib_ops)
+        };
+    }
 }
