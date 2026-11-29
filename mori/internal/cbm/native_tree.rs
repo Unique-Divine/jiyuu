@@ -124,6 +124,10 @@ impl Drop for TreeCursor {
 }
 
 impl RawNode {
+    pub(crate) fn identity(self) -> *const c_void {
+        self.id
+    }
+
     pub(crate) const NULL: Self = Self {
         context: [0; 4],
         id: std::ptr::null(),

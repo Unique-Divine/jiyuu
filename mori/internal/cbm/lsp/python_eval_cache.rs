@@ -4,8 +4,13 @@ use std::alloc::Layout;
 use std::ffi::{c_int, c_void};
 use std::ptr;
 
-use crate::go_eval::native::Type;
-use crate::native_tree::{BorrowedNode, RawNode};
+use crate::{
+    ffi_output,
+    go_eval::native::Type,
+    native_tree::{BorrowedNode, RawNode},
+    native_type_registry::{Arena, cbm_arena_alloc},
+    python_expression::unknown,
+};
 
 const INITIAL_CAPACITY: c_int = 256;
 const MAX_CAPACITY: c_int = 1 << 26;
@@ -192,4 +197,172 @@ unsafe extern "C" fn mori_py_chain_operand(node: *const RawNode) -> RawNode {
     // SAFETY: C supplies the node and owns its live tree.
     let node = unsafe { BorrowedNode::from_root(&*node) };
     chain_operand(node).map_or(RawNode::NULL, |operand| *operand.as_raw())
+}
+
+const MEMO_FAILED: c_int = 1;
+const DEPTH_EXCEEDED: c_int = 2;
+
+#[repr(C)]
+struct EvalState {
+    cache: *mut Cache,
+    depth: *mut c_int,
+    truncations: *mut u32,
+    failure: *mut c_int,
+    chain: *mut *mut RawNode,
+    length: *mut c_int,
+    capacity: *mut c_int,
+}
+
+#[repr(C)]
+struct EvalNative {
+    allocate_cache: Allocate,
+    evaluate: unsafe extern "C" fn(*mut c_void, *const RawNode) -> Type,
+}
+
+struct Evaluation<'file> {
+    context: *mut c_void,
+    arena: *mut Arena,
+    state: &'file EvalState,
+    native: &'file EvalNative,
+}
+
+impl Evaluation<'_> {
+    unsafe fn failed(&self) -> bool {
+        // SAFETY: The native file lends this field throughout the evaluation.
+        unsafe { self.state.failure.read() != 0 }
+    }
+
+    unsafe fn cached(&self, node: RawNode) -> Type {
+        // SAFETY: The cache and node identity belong to the same live file.
+        unsafe { mori_py_eval_cache_lookup(self.state.cache, node.identity()) }
+    }
+
+    unsafe fn push(&self, link: RawNode) -> bool {
+        // SAFETY: No evaluation callbacks occur while growing the pending chain.
+        unsafe {
+            let length = self.state.length.read();
+            let capacity = self.state.capacity.read();
+            if length == capacity {
+                if capacity > c_int::MAX / 2 {
+                    return false;
+                }
+                let capacity = if capacity == 0 { 64 } else { capacity * 2 };
+                let Ok(layout) = Layout::array::<RawNode>(capacity as usize)
+                else {
+                    return false;
+                };
+                let grown: *mut RawNode =
+                    cbm_arena_alloc(self.arena, layout.size()).cast();
+                if grown.is_null() {
+                    return false;
+                }
+                if length > 0 {
+                    ptr::copy_nonoverlapping(
+                        self.state.chain.read(),
+                        grown,
+                        length as usize,
+                    );
+                }
+                ffi_output::write(self.state.chain, grown);
+                ffi_output::write(self.state.capacity, capacity);
+            }
+            self.state.chain.read().add(length as usize).write(link);
+            ffi_output::write(self.state.length, length + 1);
+            true
+        }
+    }
+
+    unsafe fn evaluate_node(&self, node: RawNode) -> Type {
+        // SAFETY: The native file owns all state, including any updates during evaluation.
+        unsafe {
+            let truncated = self.state.truncations.read();
+            ffi_output::write(self.state.depth, self.state.depth.read() + 1);
+            let mut result = (self.native.evaluate)(self.context, &node);
+            ffi_output::write(self.state.depth, self.state.depth.read() - 1);
+            if result.is_null() {
+                result = unknown();
+            }
+            if !self.failed()
+                && self.state.truncations.read() == truncated
+                && !mori_py_eval_cache_insert(
+                    self.state.cache,
+                    self.context,
+                    self.native.allocate_cache,
+                    node.identity(),
+                    result,
+                )
+            {
+                ffi_output::write(self.state.failure, MEMO_FAILED);
+            }
+            if self.failed() { unknown() } else { result }
+        }
+    }
+
+    // Chain length does not count as nesting. Evaluate uncached operands
+    // from the inside out, reusing the same depth for each link.
+    unsafe fn evaluate_chain(&self, node: RawNode) {
+        // SAFETY: The native file and its tree stay live through nested evaluations.
+        unsafe {
+            let base = self.state.length.read();
+            let mut operand = mori_py_chain_operand(&node);
+            while !operand.is_null()
+                && self.cached(operand).is_null()
+                && self.push(operand)
+            {
+                operand = mori_py_chain_operand(&operand);
+            }
+            for index in (base..self.state.length.read()).rev() {
+                if self.failed() {
+                    break;
+                }
+                // Evaluation callbacks can replace the arena-backed chain storage.
+                let link = self.state.chain.read().add(index as usize).read();
+                ffi_output::write(self.state.length, index);
+                if self.cached(link).is_null() {
+                    self.evaluate_node(link);
+                }
+            }
+            ffi_output::write(self.state.length, base);
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_py_evaluate_expression(
+    context: *mut c_void,
+    arena: *mut Arena,
+    state: &EvalState,
+    native: &EvalNative,
+    node: &RawNode,
+    depth_limit: c_int,
+) -> Type {
+    let evaluation = Evaluation {
+        context,
+        arena,
+        state,
+        native,
+    };
+    // SAFETY: C keeps the file, tree, callbacks and state live until evaluation returns.
+    unsafe {
+        if evaluation.failed() || node.is_null() {
+            return unknown();
+        }
+        if state.depth.read() >= depth_limit {
+            ffi_output::write(
+                state.truncations,
+                state.truncations.read().wrapping_add(1),
+            );
+            ffi_output::write(state.failure, DEPTH_EXCEEDED);
+            return unknown();
+        }
+        let cached = evaluation.cached(*node);
+        if !cached.is_null() {
+            return cached;
+        }
+        evaluation.evaluate_chain(*node);
+        if evaluation.failed() {
+            return unknown();
+        }
+        evaluation.evaluate_node(*node)
+    }
 }

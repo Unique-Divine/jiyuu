@@ -161,7 +161,7 @@ static void py_mark_ambiguous_callable_bindings(CBMTypeRegistry *registry, CBMAr
 static const char *py_exact_callable_target(PyLSPContext *ctx, TSNode node,
                                               bool *lexical_alias);
 static const CBMType *py_eval_expr_type(PyLSPContext *ctx, TSNode node);
-static const CBMType *py_eval_expr_type_uncached(PyLSPContext *ctx, TSNode node);
+static const CBMType *py_eval_expr_type_uncached(PyLSPContext *ctx, const TSNode *node);
 static void py_process_statement(PyLSPContext *ctx, TSNode node);
 static void py_exec_class_definition(PyLSPContext *ctx, TSNode class_node);
 static void py_invalidate_possible_bindings(PyLSPContext *ctx, TSNode node, int depth);
@@ -1190,8 +1190,9 @@ static const PyExpressionNative py_expression_native = {
     .make = py_expression_make,
 };
 
-static const CBMType *py_eval_expr_type_uncached(PyLSPContext *ctx, TSNode node) {
-    return mori_py_eval_uncached(ctx, ctx ? ctx->arena : NULL, &py_expression_native, &node);
+static const CBMType *py_eval_expr_type_uncached(PyLSPContext *ctx, const TSNode *node) {
+    CBM_LSP_WORK(1);
+    return mori_py_eval_uncached(ctx, ctx ? ctx->arena : NULL, &py_expression_native, node);
 }
 
 /* ── py_eval_expr_type memoization + guards (issues #710, #720) ──────────
@@ -1219,10 +1220,12 @@ static const CBMType *py_eval_expr_type_uncached(PyLSPContext *ctx, TSNode node)
 
 typedef CBMPyTypeCacheEntry *(*PyAllocateTypeCache)(PyLSPContext *, size_t);
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 extern const CBMType *mori_py_eval_cache_lookup(const CBMPyTypeCache *, const void *);
 extern bool mori_py_eval_cache_insert(CBMPyTypeCache *, PyLSPContext *, PyAllocateTypeCache,
                                       const void *, const CBMType *);
 extern TSNode mori_py_chain_operand(const TSNode *);
+#endif
 
 static CBMPyTypeCacheEntry *py_allocate_type_cache(PyLSPContext *ctx, size_t size) {
 #ifdef CBM_ENABLE_TEST_SEAMS
@@ -1235,6 +1238,13 @@ static CBMPyTypeCacheEntry *py_allocate_type_cache(PyLSPContext *ctx, size_t siz
     if (entries)
         memset(entries, 0, size);
     return entries;
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+static _Thread_local bool py_test_use_c_eval_driver;
+
+void cbm_py_lsp_test_use_c_eval_driver(bool enabled) {
+    py_test_use_c_eval_driver = enabled;
 }
 
 static const CBMType *py_type_cache_lookup(const PyLSPContext *ctx, const void *id) {
@@ -1295,13 +1305,9 @@ static bool py_eval_chain_push(PyLSPContext *ctx, TSNode link) {
 
 /* One real evaluation of a node that has no live cache entry. */
 static const CBMType *py_eval_expr_type_node(PyLSPContext *ctx, TSNode node) {
-    /* One real (non-memoized) evaluation: the work the complexity tests count
-     * to prove evaluation stays linear without a budget. */
-    CBM_LSP_WORK(1);
-
     uint32_t trunc_before = ctx->eval_truncations;
     ctx->eval_depth++;
-    const CBMType *result = py_eval_expr_type_uncached(ctx, node);
+    const CBMType *result = py_eval_expr_type_uncached(ctx, &node);
     ctx->eval_depth--;
     if (!result)
         result = cbm_type_unknown();
@@ -1336,7 +1342,7 @@ static void py_eval_chain_operands(PyLSPContext *ctx, TSNode node) {
 
 /* Memoizing, depth-guarded wrapper — the function every call site in this
  * file goes through. */
-static const CBMType *py_eval_expr_type(PyLSPContext *ctx, TSNode node) {
+static const CBMType *py_eval_expr_type_c(PyLSPContext *ctx, TSNode node) {
     if (!ctx || ctx->eval_failure || ts_node_is_null(node))
         return cbm_type_unknown();
 
@@ -1359,6 +1365,50 @@ static const CBMType *py_eval_expr_type(PyLSPContext *ctx, TSNode node) {
     if (ctx->eval_failure)
         return cbm_type_unknown();
     return py_eval_expr_type_node(ctx, node);
+}
+#endif
+
+typedef struct {
+    CBMPyTypeCache *cache;
+    int *depth;
+    uint32_t *truncations;
+    CBMLSPStatus *failure;
+    TSNode **chain;
+    int *length;
+    int *capacity;
+} PyEvalState;
+
+typedef struct {
+    PyAllocateTypeCache allocate_cache;
+    const CBMType *(*evaluate)(PyLSPContext *, const TSNode *);
+} PyEvalNative;
+
+extern const CBMType *mori_py_evaluate_expression(PyLSPContext *, CBMArena *,
+                                                  const PyEvalState *, const PyEvalNative *,
+                                                  const TSNode *, int);
+
+static const CBMType *py_eval_expr_type(PyLSPContext *ctx, TSNode node) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (py_test_use_c_eval_driver)
+        return py_eval_expr_type_c(ctx, node);
+#endif
+    if (!ctx)
+        return cbm_type_unknown();
+    static const PyEvalNative native = {
+        .allocate_cache = py_allocate_type_cache,
+        .evaluate = py_eval_expr_type_uncached,
+    };
+    const PyEvalState state = {
+        .cache = &ctx->type_cache,
+        .depth = &ctx->eval_depth,
+        .truncations = &ctx->eval_truncations,
+        .failure = &ctx->eval_failure,
+        .chain = &ctx->eval_chain,
+        .length = &ctx->eval_chain_len,
+        .capacity = &ctx->eval_chain_cap,
+    };
+    return mori_py_evaluate_expression(ctx, ctx->arena, &state, &native, &node,
+                                       PY_LSP_MAX_EVAL_DEPTH);
 }
 
 #ifdef CBM_ENABLE_TEST_SEAMS
