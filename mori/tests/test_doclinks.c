@@ -1138,6 +1138,86 @@ TEST(doclinks_cs_member_candidates) {
     PASS();
 }
 
+TEST(doclinks_cs_declaration_targets_parity) {
+    char tmp[] = "/tmp/cbm_dlcs_targets_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    const char project[] = "<Project Sdk=\"Microsoft.NET.Sdk\">\n</Project>\n";
+    th_write_file(TH_PATH(tmp, "lib/ref/Acme.Lib.csproj"), project);
+    th_write_file(TH_PATH(tmp, "lib/src/Acme.Lib.csproj"), project);
+    th_write_file(TH_PATH(tmp, "lib/other/Acme.Lib.csproj"), project);
+    th_write_file(TH_PATH(tmp, "app/App.csproj"), project);
+    th_write_file(TH_PATH(tmp, "app/Empty.cs"), "");
+    th_write_file(TH_PATH(tmp, "lib/ref/Stubs.cs"),
+                  "namespace Library {\n"
+                  "    public class Widget {\n"
+                  "        public void Spin() { }\n"
+                  "        public void StubOnly() { }\n"
+                  "    }\n"
+                  "}\n");
+    th_write_file(TH_PATH(tmp, "lib/src/Widget.cs"),
+                  "namespace Library {\n"
+                  "    public class Widget { public void Spin() { } }\n"
+                  "    public class Flavor { }\n"
+                  "}\n");
+    th_write_file(TH_PATH(tmp, "lib/other/Widget.cs"),
+                  "namespace Library { public class Flavor { } }\n");
+    th_write_file(TH_PATH(tmp, "lib/src/far/Part.cs"),
+                  "namespace Library { public partial class Helper { public void Run() { } } }\n");
+    th_write_file(TH_PATH(tmp, "lib/src/near/Part.cs"),
+                  "namespace Library { public partial class Helper { public void Run() { } } }\n");
+    th_write_file(TH_PATH(tmp, "lib/src/near/UsesHelper.cs"),
+                  "namespace Library {\n"
+                  "    /// <summary><see cref=\"Helper\"/> <see cref=\"Helper.Run()\"/>\n"
+                  "    /// <see cref=\"Flavor\"/></summary>\n"
+                  "    public class UsesHelper { }\n"
+                  "}\n");
+    th_write_file(TH_PATH(tmp, "app/Docs.cs"),
+                  "/// <summary><see cref=\"Library.Widget\"/> <see cref=\"Library.Widget.Spin\"/>\n"
+                  "/// <see cref=\"Library.Widget.StubOnly\"/> <see cref=\"Library.Flavor\"/>\n"
+                  "/// </summary>\n"
+                  "public class Docs { }\n");
+
+    char rust_db[512];
+    char c_db[512];
+    snprintf(rust_db, sizeof(rust_db), "%s/rust.db", tmp);
+    snprintf(c_db, sizeof(c_db), "%s/c.db", tmp);
+    ASSERT_EQ(dm_index(tmp, rust_db, NULL), 0);
+    cbm_doclink_cs_test_use_c_declaration_targets(true);
+    int rc = dm_index(tmp, c_db, NULL);
+    cbm_doclink_cs_test_use_c_declaration_targets(false);
+    ASSERT_EQ(rc, 0);
+    char *rust = dm_doclink_state(rust_db);
+    char *c = dm_doclink_state(c_db);
+    ASSERT_NOT_NULL(rust);
+    ASSERT_NOT_NULL(c);
+    ASSERT_STR_EQ(rust, c);
+    free(rust);
+    free(c);
+
+    const struct {
+        const char *source;
+        const char *target;
+    } edges[] = {
+        {"app.Docs.Docs", "src.Widget.Widget"},
+        {"app.Docs.Docs", "src.Widget.Widget.Spin"},
+        {"app.Docs.Docs", "ref.Stubs.Widget.StubOnly"},
+        {"near.UsesHelper.UsesHelper", "near.Part.Helper"},
+        {"near.UsesHelper.UsesHelper", "near.Part.Helper.Run"},
+        {"near.UsesHelper.UsesHelper", "src.Widget.Flavor"},
+    };
+    char props[256];
+    int n;
+    for (size_t i = 0; i < sizeof(edges) / sizeof(edges[0]); i++) {
+        dm_edge(rust_db, edges[i].source, edges[i].target, props, sizeof(props), &n);
+        ASSERT_EQ(n, 1);
+    }
+    char reason[80];
+    dm_row(rust_db, "app/Docs.cs", "Library.Flavor", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "ambiguous");
+    th_cleanup(tmp);
+    PASS();
+}
+
 /* ── Suite ───────────────────────────────────────────────────────── */
 
 SUITE(doclinks) {
@@ -1178,4 +1258,5 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_cs_reference_path);
     RUN_TEST(doclinks_cs_signature);
     RUN_TEST(doclinks_cs_member_candidates);
+    RUN_TEST(doclinks_cs_declaration_targets_parity);
 }
