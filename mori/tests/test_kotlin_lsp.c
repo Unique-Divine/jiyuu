@@ -2810,7 +2810,7 @@ TEST(ktlsp_assignment_alias_parity) {
         const char *strategy;
         CBMResolvedKind kind;
     } cases[] = {
-        {.statement = "", .target = "demo.original"},
+        {.statement = "", .branch = true, .target = "demo.original"},
         {"ref = ::replacement", false, "demo.replacement", "lsp_kt_callable_ref",
          CBM_RESOLVED_CALL_REFERENCE},
         {"ref = replacement()", false, NULL, "lsp_kt_top_level", CBM_RESOLVED_INVOCATION},
