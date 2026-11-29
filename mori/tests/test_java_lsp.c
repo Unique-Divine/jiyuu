@@ -4903,7 +4903,7 @@ static int jlsp_check_shared_overloads(CBMArena *arena, const CBMTypeRegistry *r
     return 0;
 }
 
-TEST(jlsp_shared_registry_parity) {
+TEST(jlsp_shared_registry_regression) {
     const char *nested[] = {"Nested", NULL};
     CBMLSPDef foreign[] = {
         {.qualified_name = "fixture.Foreign", .short_name = "Foreign", .label = "Class",
@@ -4997,41 +4997,31 @@ TEST(jlsp_shared_registry_parity) {
 
         CBMArena arena;
         cbm_arena_init(&arena);
-        CBMTypeRegistry *regs[2] = {0};
-        CBMResolvedCallArray outputs[2] = {0};
-        CBMTypeRegistry *(*builders[])(CBMArena *, CBMLSPDef *, int) = {
-            cbm_java_build_cross_registry_c, cbm_java_build_cross_registry,
-        };
-        for (size_t impl = 0; impl < sizeof(builders) / sizeof(builders[0]); impl++) {
-            CBMTypeRegistry *reg = builders[impl](cases[i].null_arena ? NULL : &arena,
-                                                  cases[i].defs, cases[i].count);
-            regs[impl] = reg;
-            if ((reg == NULL) != cases[i].null_arena) {
-                printf("\n  Java shared-registry case %zu, implementation %zu returned an unexpected registry\n",
-                       i, impl);
-                failed++;
-                continue;
-            }
-            if (!reg)
-                continue;
+        CBMTypeRegistry *reg = cbm_java_build_cross_registry(
+            cases[i].null_arena ? NULL : &arena, cases[i].defs, cases[i].count);
+        if ((reg == NULL) != cases[i].null_arena) {
+            printf("\n  Java shared-registry case %zu returned an unexpected registry\n", i);
+            failed++;
+        }
+        if (reg) {
+            CBMResolvedCallArray output = {0};
             if (jlsp_check_shared_registry(&arena, reg, stdlib_types, stdlib_funcs,
                                              cases[i].types, cases[i].funcs) ||
                 (cases[i].source && jlsp_check_shared_overloads(&arena, reg, stdlib_funcs))) {
-                printf("\n  Java shared-registry case %zu, implementation %zu had unexpected rows or indexes\n",
-                       i, impl);
+                printf("\n  Java shared-registry case %zu had unexpected rows or indexes\n", i);
                 failed++;
             }
             CBMFileResult file = {0};
             cbm_run_java_lsp_cross_with_registry(&arena, &file, source, (int)len, "fixture",
-                                                 reg, NULL, NULL, 0, tree, &outputs[impl]);
+                                                 reg, NULL, NULL, 0, tree, &output);
             int want = cases[i].source ? (int)(sizeof(callees) / sizeof(callees[0])) : 0;
-            if (outputs[impl].count != want) {
-                printf("\n  Java shared-registry case %zu, implementation %zu got %d calls, expected %d\n",
-                       i, impl, outputs[impl].count, want);
+            if (output.count != want) {
+                printf("\n  Java shared-registry case %zu got %d calls, expected %d\n",
+                       i, output.count, want);
                 failed++;
             }
-            for (int j = 0; j < want && j < outputs[impl].count; j++) {
-                const CBMResolvedCall *call = &outputs[impl].items[j];
+            for (int j = 0; j < want && j < output.count; j++) {
+                const CBMResolvedCall *call = &output.items[j];
                 if (!jlsp_equal_optional_text(call->caller_qn, "fixture.Main.run") ||
                     !jlsp_equal_optional_text(call->callee_qn, callees[j]) ||
                     !jlsp_equal_optional_text(call->strategy, "lsp_type_dispatch") ||
@@ -5041,21 +5031,10 @@ TEST(jlsp_shared_registry_parity) {
                     call->site_end_byte > len || call->site_end_byte < call->site_start_byte ||
                     call->site_end_byte - call->site_start_byte != strlen(sites[j]) ||
                     memcmp(source + call->site_start_byte, sites[j], strlen(sites[j])) != 0) {
-                    printf("\n  Java shared-registry case %zu, implementation %zu call %d differed (%s)\n",
-                           i, impl, j, call->callee_qn ? call->callee_qn : "(null)");
+                    printf("\n  Java shared-registry case %zu call %d differed (%s)\n",
+                           i, j, call->callee_qn ? call->callee_qn : "(null)");
                     failed++;
                 }
-            }
-        }
-        if ((regs[0] && regs[1] && jlsp_compare_cross_registries(regs[0], regs[1])) ||
-            outputs[0].count != outputs[1].count) {
-            printf("\n  Java shared-registry case %zu differed between C and Rust\n", i);
-            failed++;
-        }
-        for (int j = 0; j < outputs[0].count && j < outputs[1].count; j++) {
-            if (!jlsp_equal_file_call(&outputs[0].items[j], &outputs[1].items[j])) {
-                printf("\n  Java shared-registry case %zu call %d differed between C and Rust\n", i, j);
-                failed++;
             }
         }
         cbm_arena_destroy(&arena);
@@ -5063,7 +5042,7 @@ TEST(jlsp_shared_registry_parity) {
     }
     ts_parser_delete(parser);
     ASSERT_EQ(0, failed);
-    printf("\n  Compared %zu Java shared-registry cases in C and Rust.\n", count);
+    printf("\n  Verified %zu Java shared-registry cases.\n", count);
     PASS();
 }
 
@@ -5088,7 +5067,7 @@ void suite_java_lsp(void) {
     RUN_TEST(jlsp_field_metadata_regression);
     RUN_TEST(jlsp_single_file_regression);
     RUN_TEST(jlsp_cross_defs_regression);
-    RUN_TEST(jlsp_shared_registry_parity);
+    RUN_TEST(jlsp_shared_registry_regression);
     /* Strings / java.lang */
     RUN_TEST(jlsp_string_length);
     RUN_TEST(jlsp_string_concat_method);
