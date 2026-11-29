@@ -558,7 +558,7 @@ typedef struct {
 static _Atomic uint64_t cs_work_counter;
 /* New import index construction is measured separately from lookup work. */
 static _Atomic uint64_t cs_index_work_counter;
-/* Buckets of the node pass's scratch table walked when it is emptied. */
+/* Scratch-table work in the node pass. */
 static _Atomic uint64_t cs_scratch_work_counter;
 static _Atomic bool cs_fail_candidate_alloc;
 static _Atomic bool cs_candidate_alloc_failed;
@@ -1758,6 +1758,17 @@ static void entity_twins(cs_index_t *ix) {
 
 /* ── Node binding ────────────────────────────────────────────────── */
 
+extern bool mori_cs_doclink_bind_nodes(const cbm_gbuf_t *graph, const char *module,
+                                      cs_type_t *types, int type_count, cs_member_t *members,
+                                      int member_count);
+
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+static atomic_bool cs_test_use_c_node_binding;
+
+void cbm_doclink_cs_test_use_c_node_binding(bool on) {
+    atomic_store(&cs_test_use_c_node_binding, on);
+}
+
 static bool label_is_callable(const char *l) {
     return l && (strcmp(l, "Method") == 0 || strcmp(l, "Function") == 0);
 }
@@ -1897,7 +1908,7 @@ static bool assign_gids(cs_index_t *ix, cs_file_t *f, cs_node_pass_t *np) {
  * share it, but when `Foo` and `Foo<T>` both declare the member, the earlier
  * type's member has none of its own (the same rule as for the types). No
  * node either where the slot holds a member of the other kind. */
-static bool bind_nodes(cs_index_t *ix, cs_file_t *f, const cbm_gbuf_t *g, cs_node_pass_t *np) {
+static bool bind_nodes_c(cs_index_t *ix, cs_file_t *f, const cbm_gbuf_t *g, cs_node_pass_t *np) {
     if (!assign_gids(ix, f, np)) {
         return false;
     }
@@ -1949,6 +1960,7 @@ static bool bind_nodes(cs_index_t *ix, cs_file_t *f, const cbm_gbuf_t *g, cs_nod
     }
     return true;
 }
+#endif
 
 static unsigned char decl_class(const cs_file_t *f, bool has_node) {
     return (unsigned char)((has_node ? 0 : CS_CLS_NO_NODE) | (f->is_ref ? CS_CLS_REF : 0) |
@@ -5496,11 +5508,19 @@ static int file_order_cmp(const void *a, const void *b) {
  * scratch table's cost does on the order (it is emptied per file), and the
  * order the file system listed the files in differs between systems. */
 static bool build_nodes(cs_index_t *ix, const cbm_gbuf_t *g) {
-    cs_node_pass_t np = {.names = cbm_ht_create(CBM_SZ_256), .sized = CBM_SZ_256};
-    cbm_arena_init(&np.keys);
     cs_file_order_t *order = (cs_file_order_t *)cbm_alloc(
         CBM_MEM_CLASS_OTHER, (size_t)(ix->nfiles ? ix->nfiles : 1) * sizeof(*order));
-    bool ok = np.names != NULL && order != NULL;
+    bool ok = order != NULL;
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    bool use_c = atomic_load(&cs_test_use_c_node_binding);
+    cs_node_pass_t np = {0};
+    if (use_c) {
+        np.names = cbm_ht_create(CBM_SZ_256);
+        np.sized = CBM_SZ_256;
+        cbm_arena_init(&np.keys);
+        ok = ok && np.names != NULL;
+    }
+#endif
     if (!order) {
         ix->oom = true;
     }
@@ -5511,12 +5531,27 @@ static bool build_nodes(cs_index_t *ix, const cbm_gbuf_t *g) {
         qsort(order, (size_t)ix->nfiles, sizeof(*order), file_order_cmp);
     }
     for (int i = 0; ok && i < ix->nfiles; i++) {
-        ok = bind_nodes(ix, &ix->files[order[i].idx], g, &np);
+        cs_file_t *f = &ix->files[order[i].idx];
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+        if (use_c) {
+            ok = bind_nodes_c(ix, f, g, &np);
+            continue;
+        }
+#endif
+        /* Rust visits each declaration twice to group and bind its name. */
+        cs_scratch_work(PAIR_LEN * ((uint64_t)f->ntypes + (uint64_t)f->nmembers));
+        ok = mori_cs_doclink_bind_nodes(g, f->module_qn, f->types, f->ntypes, f->members,
+                                        f->nmembers);
+        ix->oom = ix->oom || !ok;
     }
     cbm_free(CBM_MEM_CLASS_OTHER, order);
-    cbm_ht_free(np.names);
-    cbm_arena_destroy(&np.keys);
-    cbm_free(CBM_MEM_CLASS_OTHER, np.last);
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (use_c) {
+        cbm_ht_free(np.names);
+        cbm_arena_destroy(&np.keys);
+        cbm_free(CBM_MEM_CLASS_OTHER, np.last);
+    }
+#endif
     return ok;
 }
 

@@ -274,9 +274,9 @@ bool cbm_doclink_md_test_path(const char *path);
  * without a clock. Test builds only. */
 void cbm_doclink_cs_test_work_reset(void);
 uint64_t cbm_doclink_cs_test_work(void);
-/* The buckets the index build walked to empty its per-file scratch table
- * (reset with the work above). */
+/* The node pass's scratch-table work (reset with the work above). */
 uint64_t cbm_doclink_cs_test_scratch_work(void);
+void cbm_doclink_cs_test_use_c_node_binding(bool on);
 /* Test seam (doc_links.c): the nth MENTIONS edge insert from now on fails as
  * if memory ran out (0: none). */
 void cbm_doclinks_test_fail_edge_insert_after(int nth);
