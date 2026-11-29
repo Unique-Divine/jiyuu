@@ -2,7 +2,7 @@
 
 mod index;
 
-use std::ffi::{CStr, c_char, c_int, c_void};
+use std::ffi::{CStr, c_char, c_int};
 use std::ptr::NonNull;
 use std::slice;
 
@@ -32,7 +32,6 @@ pub(super) struct Postings {
 
 #[repr(C)]
 pub(super) struct Operations {
-    visit: Option<unsafe extern "C" fn(*mut c_void, c_int) -> bool>,
     allocate: unsafe extern "C" fn(usize) -> *mut c_int,
     release: unsafe extern "C" fn(*mut c_int),
     work: Option<unsafe extern "C" fn(u64)>,
@@ -212,23 +211,6 @@ fn visit_indexed(
         previous = Some(id);
     }
     true
-}
-
-// The optional postings are supplied only when both C indexes are ready.
-// Each ID belongs to the caller's directive array. Returning false from
-// visit stops traversal once resolution has a decisive result.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_cs_doclink_visit_usings(
-    postings: *const Postings,
-    name: *const c_char,
-    count: c_int,
-    ops: *const Operations,
-    data: *mut c_void,
-) {
-    let (ops, postings) = unsafe { (&*ops, postings.as_ref()) };
-    visit_usings(postings, name, count, ops, |id| unsafe {
-        ops.visit.is_some_and(|visit| visit(data, id))
-    });
 }
 
 pub(super) fn visit_usings(

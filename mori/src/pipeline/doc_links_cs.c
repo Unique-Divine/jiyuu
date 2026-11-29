@@ -1729,21 +1729,6 @@ static void level_aliases(const cs_ctx_t *c, const cs_using_t *us, int n,
 static void level_using(const cs_ctx_t *c, const cs_using_t *u, const cs_query_t *q,
                         bool a_type_name, cs_found_t *fd);
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static atomic_bool cs_test_use_c_using_scan;
-
-void cbm_doclink_cs_test_use_c_using_scan(bool on) {
-    atomic_store(&cs_test_use_c_using_scan, on);
-}
-
-/* True once a level has two candidates: the lookup is ambiguous whatever the
- * directives after them bring, so they are not asked (S5). Which candidate
- * came first, and whether there was one, never depends on the ones skipped. */
-static bool found_decided(const cs_found_t *fd) {
-    return fd->n > SKIP_ONE;
-}
-#endif
-
 /* The directives of a using step that give a query anything, in order (R1):
  * noted while the step is walked, for the unit memo. */
 typedef struct {
@@ -1753,58 +1738,7 @@ typedef struct {
     bool failed; /* memory ran out: the list is not whole */
 } cs_active_rec_t;
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static void active_add(cs_active_rec_t *rec, int id) {
-    if (rec->n == rec->cap) {
-        int cap = rec->cap ? rec->cap * PAIR_LEN : CBM_SZ_16;
-        int *grown = (int *)cbm_alloc(CBM_MEM_CLASS_OTHER, (size_t)cap * sizeof(int));
-        if (!grown) {
-            rec->failed = true;
-            return;
-        }
-        if (rec->n > 0) {
-            memcpy(grown, rec->ids, (size_t)rec->n * sizeof(int));
-        }
-        cbm_free(CBM_MEM_CLASS_OTHER, rec->ids);
-        rec->ids = grown;
-        rec->cap = cap;
-    }
-    rec->ids[rec->n++] = id;
-}
-
-/* Directive `id` of a step, for the query. With `rec`, it is noted when it
- * gives the query anything at all: one that leaves an empty step empty adds
- * no candidate and sets no flag whatever the step holds, so leaving it out
- * changes no lookup. */
-static void using_visit(const cs_ctx_t *c, const cs_using_t *us, int id, const cs_query_t *q,
-                        bool a_type_name, cs_found_t *fd, cs_active_rec_t *rec) {
-    if (rec) {
-        cs_found_t probe = {0};
-        level_using(c, &us[id], q, a_type_name, &probe);
-        if (probe.n == 0 && !probe.invisible && !probe.joined && probe.why == CS_WHY_SCOPE) {
-            return;
-        }
-        active_add(rec, id);
-    }
-    level_using(c, &us[id], q, a_type_name, fd);
-}
-
-/* False when none of a step's n directives can give the query anything:
- * there are none, or the index shows no static candidates and no namespace
- * that can contribute this name. *a_type_name: the name is some type's. */
-static bool usings_may_give_c(const cs_ctx_t *c, int n, const cs_using_index_t *index,
-                            const cs_query_t *q, bool *a_type_name) {
-    if (!n) {
-        return false;
-    }
-    *a_type_name = cbm_ht_get(c->ix->type_names, q->name) != NULL;
-    bool indexed = index && index->ready && c->ix->name_scopes_ready;
-    return !(indexed && !index->nentities && (!index->nnamespaces || !*a_type_name));
-}
-#endif
-
-/* The candidate walk is in Rust. These callbacks keep graph lookup, memo
- * contributions, and the memory-core allocation seam in the C index. */
+/* Native posting tables and candidate-buffer allocation callbacks. */
 typedef struct {
     const cs_name_scope_t *names;
     size_t name_count;
@@ -1815,32 +1749,10 @@ typedef struct {
 } cs_using_postings_t;
 
 typedef struct {
-    bool (*visit)(void *data, int id);
     int *(*allocate)(size_t count);
     void (*release)(int *items);
     void (*work)(uint64_t count);
 } cs_using_ops_t;
-
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-typedef struct {
-    const cs_ctx_t *ctx;
-    const cs_using_t *usings;
-    const cs_query_t *query;
-    bool a_type_name;
-    cs_found_t *found;
-    cs_active_rec_t *record;
-} cs_using_walk_t;
-
-extern void mori_cs_doclink_visit_usings(const cs_using_postings_t *postings, const char *name,
-                                        int count, const cs_using_ops_t *ops, void *data);
-
-static bool cs_visit_using(void *data, int id) {
-    const cs_using_walk_t *walk = data;
-    using_visit(walk->ctx, walk->usings, id, walk->query, walk->a_type_name, walk->found,
-                walk->record);
-    return !found_decided(walk->found);
-}
-#endif
 
 static int *cs_alloc_using_candidates(size_t count) {
 #if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
@@ -1855,35 +1767,6 @@ static int *cs_alloc_using_candidates(size_t count) {
 static void cs_free_using_candidates(int *items) {
     cbm_free(CBM_MEM_CLASS_OTHER, items);
 }
-
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static void level_usings_c(const cs_ctx_t *c, const cs_using_t *us, int n,
-                         const cs_using_index_t *index, const cs_query_t *q, cs_found_t *fd,
-                         cs_active_rec_t *rec) {
-    bool a_type_name = false;
-    if (found_decided(fd) || !usings_may_give_c(c, n, index, q, &a_type_name)) {
-        return;
-    }
-    static const cs_using_ops_t ops = {
-        .visit = cs_visit_using,
-        .allocate = cs_alloc_using_candidates,
-        .release = cs_free_using_candidates,
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-        .work = cs_work,
-#endif
-    };
-    cs_using_walk_t walk = {c, us, q, a_type_name, fd, rec};
-    cs_using_postings_t postings;
-    bool indexed = index && index->ready && c->ix->name_scopes_ready;
-    if (indexed) {
-        postings = (cs_using_postings_t){
-            c->ix->name_scopes, c->ix->nname_scopes, index->namespaces, index->nnamespaces,
-            index->entities, index->nentities,
-        };
-    }
-    mori_cs_doclink_visit_usings(indexed ? &postings : NULL, q->name, n, &ops, &walk);
-}
-#endif
 
 typedef struct {
     const CBMHashTable *names;
@@ -1914,11 +1797,6 @@ static const cs_using_postings_t *using_postings(const cs_ctx_t *c, const cs_usi
 
 static bool usings_may_give(const cs_ctx_t *c, int n, const cs_using_index_t *index,
                             const cs_query_t *q, bool *a_type_name) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&cs_test_use_c_using_scan)) {
-        return usings_may_give_c(c, n, index, q, a_type_name);
-    }
-#endif
     cs_using_postings_t postings;
     const cs_using_scan_t scan = {c->ix->type_names, using_postings(c, index, &postings), NULL, n};
     return mori_cs_doclink_usings_may_give(&scan, q, a_type_name);
@@ -1927,12 +1805,6 @@ static bool usings_may_give(const cs_ctx_t *c, int n, const cs_using_index_t *in
 static void level_usings(const cs_ctx_t *c, const cs_using_t *us, int n,
                          const cs_using_index_t *index, const cs_query_t *q, cs_found_t *fd,
                          cs_active_rec_t *rec) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&cs_test_use_c_using_scan)) {
-        level_usings_c(c, us, n, index, q, fd, rec);
-        return;
-    }
-#endif
     static const cs_using_ops_t ops = {
         .allocate = cs_alloc_using_candidates,
         .release = cs_free_using_candidates,
