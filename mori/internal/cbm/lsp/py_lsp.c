@@ -3141,8 +3141,15 @@ static void py_lsp_process_tree(PyLSPContext *ctx, TSNode root) {
     }
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
+static _Thread_local bool py_test_use_c_registry;
+
+void cbm_py_lsp_test_use_c_registry(bool enabled) {
+    py_test_use_c_registry = enabled;
+}
+
 /* Register one definition into the registry. Returns true if recognized. */
-static bool py_register_def(CBMArena *arena, CBMTypeRegistry *reg, CBMDefinition *d,
+static bool py_register_def_c(CBMArena *arena, CBMTypeRegistry *reg, CBMDefinition *d,
                             const char *module_qn) {
     if (!d || !d->qualified_name || !d->name || !d->label)
         return false;
@@ -3292,6 +3299,9 @@ static bool py_register_def(CBMArena *arena, CBMTypeRegistry *reg, CBMDefinition
     }
     return false;
 }
+#endif
+
+static bool py_register_def(CBMArena *, CBMTypeRegistry *, CBMDefinition *, const char *);
 
 /* ── cbm_run_py_lsp: single-file entry point ──────────────────── */
 
@@ -3412,10 +3422,11 @@ static void py_note_known_types(PyKnownTypes *known, const CBMTypeRegistry *reg)
     }
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 /* Build a registry from CBMLSPDef[] supplied by the caller — covers both
  * the source file's own defs and cross-file referenced defs. known is NULL
  * except for the shared Tier-2 build. */
-static bool py_register_lsp_defs(CBMArena *arena, CBMArena *idx_arena, CBMTypeRegistry *reg,
+static bool py_register_lsp_defs_c(CBMArena *arena, CBMArena *idx_arena, CBMTypeRegistry *reg,
                                  CBMLSPDef *defs, int def_count, PyKnownTypes *known) {
     /* Pass 1: types only — the method pass probes the registry per Method def
      * (receiver auto-registration), which is a LINEAR scan pre-finalize:
@@ -3511,6 +3522,148 @@ static bool py_register_lsp_defs(CBMArena *arena, CBMArena *idx_arena, CBMTypeRe
         }
     }
     return true;
+}
+#endif
+
+typedef struct {
+    const char *qualified;
+    const char *name;
+    const char **bases;
+    const char **fields;
+    const CBMType **field_types;
+    const char **methods;
+    bool is_interface;
+} PyRegisteredType;
+
+typedef struct {
+    const char *qualified;
+    const char *name;
+    const char *receiver;
+    const CBMType *signature;
+    const char **decorators;
+} PyRegisteredFunction;
+
+typedef struct {
+    const char *qualified;
+    const char *name;
+    const char *label;
+    const char **bases;
+    const char *full_return;
+    const char **returns;
+    const char **param_names;
+    const char **param_annotations;
+    int param_count;
+    const char **decorators;
+} PySourceDefinition;
+
+typedef struct {
+    void (*add_type)(CBMTypeRegistry *, PyKnownTypes *, PyRegisteredType);
+    void (*add_function)(CBMTypeRegistry *, PyRegisteredFunction);
+    const CBMType *(*signature)(CBMArena *, const char *, const char **, const char **,
+                                int, const CBMType **);
+    const char *(*qualify)(CBMArena *, const char *, const char *);
+    const CBMType *(*parse)(CBMArena *, const char *, const char *);
+    bool (*has_type)(const CBMTypeRegistry *, const PyKnownTypes *, const char *);
+    void (*finalize)(CBMTypeRegistry *, CBMArena *);
+    bool (*symbol_scope)(CBMArena *, const char *, const char **);
+} PyRegistryNative;
+
+extern bool mori_py_register_source_def(CBMArena *, CBMTypeRegistry *, const PySourceDefinition *,
+                                        const char *, const PyRegistryNative *);
+extern bool mori_py_register_cross_defs(CBMArena *, CBMArena *, CBMTypeRegistry *,
+                                        const CBMLSPDef *, int, PyKnownTypes *, CBMLanguage,
+                                        const PyRegistryNative *);
+
+static void py_publish_type(CBMTypeRegistry *reg, PyKnownTypes *known, PyRegisteredType row) {
+    CBMRegisteredType type = {
+        .qualified_name = row.qualified,
+        .short_name = row.name,
+        .embedded_types = row.bases,
+        .field_names = row.fields,
+        .field_types = row.field_types,
+        .method_names = row.methods,
+        .is_interface = row.is_interface,
+    };
+    cbm_registry_add_type(reg, type);
+    py_note_known_types(known, reg);
+}
+
+static void py_publish_function(CBMTypeRegistry *reg, PyRegisteredFunction row) {
+    CBMRegisteredFunc func = {
+        .qualified_name = row.qualified,
+        .short_name = row.name,
+        .receiver_type = row.receiver,
+        .signature = row.signature,
+    };
+    py_register_func_decorators(&func, row.decorators);
+    cbm_registry_add_func(reg, func);
+}
+
+static const CBMType *py_registry_signature(CBMArena *arena, const char *module,
+                                             const char **param_names, const char **annotations,
+                                             int param_count, const CBMType **returns) {
+    const CBMType **param_types = NULL;
+    if (annotations || param_count > 0) {
+        PySignatureParamParserContext parser_ctx = {.module_qn = module};
+        param_types = cbm_type_materialize_signature_params(
+            arena, annotations, param_count, py_signature_param_type_adapter, &parser_ctx);
+        param_names = NULL;
+    }
+    return cbm_type_func(arena, param_names, param_types, returns);
+}
+
+static bool py_registry_has_type(const CBMTypeRegistry *reg, const PyKnownTypes *known,
+                                  const char *name) {
+    return known && known->qns ? cbm_ht_has(known->qns, name)
+                               : cbm_registry_lookup_type(reg, name) != NULL;
+}
+
+static bool py_registry_symbol_scope(CBMArena *arena, const char *module, const char **scope) {
+    return py_symbol_scope(arena, module, "register", scope);
+}
+
+static const PyRegistryNative py_registry_native = {
+    .add_type = py_publish_type,
+    .add_function = py_publish_function,
+    .signature = py_registry_signature,
+    .qualify = py_import_qualified_name,
+    .parse = py_parse_type_text_qn,
+    .has_type = py_registry_has_type,
+    .finalize = cbm_registry_finalize_into,
+    .symbol_scope = py_registry_symbol_scope,
+};
+
+static bool py_register_def(CBMArena *arena, CBMTypeRegistry *reg, CBMDefinition *def,
+                            const char *module) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (py_test_use_c_registry)
+        return py_register_def_c(arena, reg, def, module);
+#endif
+    if (!def)
+        return false;
+    PySourceDefinition row = {
+        .qualified = def->qualified_name,
+        .name = def->name,
+        .label = def->label,
+        .bases = def->base_classes,
+        .full_return = def->return_type,
+        .returns = def->return_types,
+        .param_names = def->param_names,
+        .param_annotations = def->signature_param_types,
+        .param_count = def->signature_param_count,
+        .decorators = def->decorators,
+    };
+    return mori_py_register_source_def(arena, reg, &row, module, &py_registry_native);
+}
+
+static bool py_register_lsp_defs(CBMArena *arena, CBMArena *idx_arena, CBMTypeRegistry *reg,
+                                 CBMLSPDef *defs, int def_count, PyKnownTypes *known) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (py_test_use_c_registry)
+        return py_register_lsp_defs_c(arena, idx_arena, reg, defs, def_count, known);
+#endif
+    return mori_py_register_cross_defs(arena, idx_arena, reg, defs, def_count, known,
+                                       CBM_LANG_PYTHON, &py_registry_native);
 }
 
 #ifdef CBM_ENABLE_TEST_SEAMS
