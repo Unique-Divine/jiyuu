@@ -14,6 +14,26 @@ _Static_assert(CBM_DOCLINK_EDGE == 0 && CBM_DOCLINK_UNRESOLVED == 1 && CBM_DOCLI
                    CBM_DOCLINK_REASON_MISSING == 0,
                "Rust doc link index outcome ABI");
 _Static_assert(CBM_MEM_CLASS_OTHER == 0, "Rust doc link index memory ABI");
+_Static_assert(CBM_DOCLINK_RS_DIS_NONE == 0 && CBM_DOCLINK_RS_DIS_STRUCT == 1 &&
+                   CBM_DOCLINK_RS_DIS_ENUM == 2 && CBM_DOCLINK_RS_DIS_TRAIT == 3 &&
+                   CBM_DOCLINK_RS_DIS_UNION == 4 && CBM_DOCLINK_RS_DIS_TYALIAS == 5 &&
+                   CBM_DOCLINK_RS_DIS_MOD == 6 && CBM_DOCLINK_RS_DIS_CONST == 7 &&
+                   CBM_DOCLINK_RS_DIS_STATIC == 8 && CBM_DOCLINK_RS_DIS_FN == 9 &&
+                   CBM_DOCLINK_RS_DIS_DERIVE == 10 && CBM_DOCLINK_RS_DIS_FIELD == 11 &&
+                   CBM_DOCLINK_RS_DIS_VARIANT == 12 && CBM_DOCLINK_RS_DIS_MACRO_BANG == 13 &&
+                   CBM_DOCLINK_RS_DIS_TYPE_NS == 14 && CBM_DOCLINK_RS_DIS_VALUE_NS == 15 &&
+                   CBM_DOCLINK_RS_DIS_MACRO_NS == 16 && CBM_DOCLINK_RS_DIS_PRIM == 17,
+               "Rust doc link disambiguator ABI");
+_Static_assert(CBM_DOCLINK_REASON_MISSING == 0 && CBM_DOCLINK_REASON_AMBIGUOUS == 1 &&
+                   CBM_DOCLINK_REASON_EXTERNAL == 2 && CBM_DOCLINK_REASON_TEST_ONLY == 3 &&
+                   CBM_DOCLINK_REASON_GRAPH_GAP == 5,
+               "Rust doc link reason ABI");
+_Static_assert(CBM_DOCLINK_RS_MAX_SEGS == 16 && CBM_DOCLINK_RS_SEG_CAP == 96 &&
+                   CBM_DOCLINK_FLAG_FILE == 1 &&
+                   CBM_DOCLINK_RS_PATH_OK == 0 && CBM_DOCLINK_REASON_UNPARSEABLE == 6,
+               "Rust doc link reference ABI");
+_Static_assert(CBM_DOCLINK_DELTA_LOCAL == 0 && CBM_DOCLINK_DELTA_GLOBAL == 1 && CBM_NOT_FOUND == -1,
+               "Rust doc link scope delta ABI");
 
 void *mori_rust_doc_index_build(const char *project, const cbm_doclink_file_t *files, int file_count,
                                  int run_count);
@@ -64,43 +84,13 @@ void mori_doclink_rs_log_error(const char *step) {
     cbm_log_error("doc_links.rs.error", "step", step, "reason", "alloc");
 }
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-extern const cbm_doclink_resolver_t cbm_doclink_rs_c_resolver;
-static atomic_bool rs_test_use_c_index;
-
-void cbm_doclink_rs_test_use_c_index(bool enabled) {
-    atomic_store(&rs_test_use_c_index, enabled);
-}
-#endif
-
 static void *rs_build(const cbm_doclink_build_in_t *input) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&rs_test_use_c_index)) {
-        return cbm_doclink_rs_c_resolver.build(input);
-    }
-#endif
     return mori_rust_doc_index_build(input->ctx->project_name, input->files, input->file_count,
                                     input->run_file_count);
 }
 
-static void rs_destroy(void *index) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&rs_test_use_c_index)) {
-        cbm_doclink_rs_c_resolver.destroy(index);
-        return;
-    }
-#endif
-    mori_rust_doc_index_destroy(index);
-}
-
 static void rs_resolve(const void *index, void *state, int run_file, const CBMDocLink *link,
                        const cbm_gbuf_t *graph, cbm_doclink_outcome_t *out) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&rs_test_use_c_index)) {
-        cbm_doclink_rs_c_resolver.resolve(index, state, run_file, link, graph, out);
-        return;
-    }
-#endif
     (void)state;
     mori_rust_doc_index_resolve(index, run_file, link, graph, out);
 }
@@ -110,7 +100,7 @@ const cbm_doclink_resolver_t cbm_doclink_rs_resolver = {
     .lang_count = 2,
     .scope_tag = CBM_DOCLINK_RS_SCOPE_TAG,
     .build = rs_build,
-    .destroy = rs_destroy,
+    .destroy = mori_rust_doc_index_destroy,
     .resolve = rs_resolve,
     .scope_delta = mori_rust_doc_scope_delta,
 };

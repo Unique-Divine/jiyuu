@@ -945,17 +945,15 @@ TEST(doclinks_rs_lookup_repository) {
     PASS();
 }
 
-TEST(doclinks_rs_index_parity_full_and_incremental) {
+TEST(doclinks_rs_index_full_and_incremental) {
     char tmp[] = "/tmp/cbm_dlrs_index_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
     th_write_file(TH_PATH(tmp, "Cargo.toml"),
                   "[package]\nname = \"index-fixture\"\nedition = \"2021\"\n");
     th_write_file(TH_PATH(tmp, "src/definitions.rs"),
                   "pub struct First;\npub struct Second;\n");
-    char rust_db[512];
-    char c_db[512];
-    snprintf(rust_db, sizeof(rust_db), "%s/rust.db", tmp);
-    snprintf(c_db, sizeof(c_db), "%s/c.db", tmp);
+    char db[512];
+    snprintf(db, sizeof(db), "%s/rust.db", tmp);
     const char *sources[] = {
         "pub mod definitions;\n"
         "/// [definitions::First] [definitions::First]\n"
@@ -967,33 +965,18 @@ TEST(doclinks_rs_index_parity_full_and_incremental) {
     for (size_t pass = 0; pass < sizeof(sources) / sizeof(sources[0]); pass++) {
         th_write_file(TH_PATH(tmp, "src/lib.rs"), sources[pass]);
         cbm_pipeline_incremental_test_reset_faults();
-        ASSERT_EQ(dm_index(tmp, rust_db, NULL), 0);
+        ASSERT_EQ(dm_index(tmp, db, NULL), 0);
         if (pass > 0) {
             ASSERT_EQ(cbm_pipeline_incremental_test_last_route(), CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
         }
-        cbm_pipeline_incremental_test_reset_faults();
-        cbm_doclink_rs_test_use_c_index(true);
-        int rc = dm_index(tmp, c_db, NULL);
-        cbm_doclink_rs_test_use_c_index(false);
-        ASSERT_EQ(rc, 0);
-        if (pass > 0) {
-            ASSERT_EQ(cbm_pipeline_incremental_test_last_route(), CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
-        }
-        char *rust = dm_doclink_state(rust_db);
-        char *c = dm_doclink_state(c_db);
-        ASSERT_NOT_NULL(rust);
-        ASSERT_NOT_NULL(c);
-        ASSERT_STR_EQ(rust, c);
-        free(rust);
-        free(c);
         char props[256];
         int n;
-        dm_edge(rust_db, "Links", pass == 0 ? "definitions.First" : "definitions.Second",
+        dm_edge(db, "Links", pass == 0 ? "definitions.First" : "definitions.Second",
                 props, sizeof(props), &n);
         ASSERT_EQ(n, 1);
         ASSERT_NOT_NULL(strstr(props, "\"line\":2"));
         ASSERT_NOT_NULL(strstr(props, pass == 0 ? "\"count\":2" : "\"count\":1"));
-        dm_edge(rust_db, "Links", pass == 0 ? "definitions.Second" : "definitions.First",
+        dm_edge(db, "Links", pass == 0 ? "definitions.Second" : "definitions.First",
                 props, sizeof(props), &n);
         ASSERT_EQ(n, 0);
     }
@@ -1033,7 +1016,7 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_fenced_code_block_bare_mention_pinned);
     RUN_TEST(doclinks_rs_line_indexes_repository);
     RUN_TEST(doclinks_rs_line_indexes_bounds);
-    RUN_TEST(doclinks_rs_index_parity_full_and_incremental);
+    RUN_TEST(doclinks_rs_index_full_and_incremental);
     RUN_TEST(doclinks_rs_lookup_repository);
     RUN_TEST(doclinks_rs_binding_repository);
     RUN_TEST(doclinks_rs_scope_repository);
