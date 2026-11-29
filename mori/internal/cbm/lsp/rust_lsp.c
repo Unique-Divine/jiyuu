@@ -1351,11 +1351,95 @@ static const CBMRegisteredFunc *rust_find_sole_trait_impl(RustLSPContext *ctx,
  * 8. Macro handling
  * ════════════════════════════════════════════════════════════════════ */
 
+typedef struct {
+    const char **source;
+    int *length;
+    int *depth;
+    int *inject_calls;
+    bool *map_active;
+    uint32_t *map_start;
+    uint32_t *map_end;
+    uint32_t *original_start;
+    uint32_t *emit_start;
+    uint32_t *emit_end;
+} RustMacroExpandState;
+
+RustMacroExpandState cbm_rust_macro_expand_state(RustLSPContext *ctx) {
+    return (RustMacroExpandState){
+        .source = &ctx->source,
+        .length = &ctx->source_len,
+        .depth = &ctx->macro_expand_depth,
+        .inject_calls = &ctx->inject_syn_calls,
+        .map_active = &ctx->site_map_active,
+        .map_start = &ctx->site_map_synthetic_start_byte,
+        .map_end = &ctx->site_map_synthetic_end_byte,
+        .original_start = &ctx->site_map_original_start_byte,
+        .emit_start = &ctx->emit_site_start_byte,
+        .emit_end = &ctx->emit_site_end_byte,
+    };
+}
+
+bool cbm_rust_macro_memo_seen(RustLSPContext *ctx, uint8_t tag, const char *name,
+                              const char *body, bool reset) {
+    if (reset && ctx->macro_memo.slots) {
+        memset(ctx->macro_memo.slots, 0, sizeof(uint64_t) * (size_t)ctx->macro_memo.cap);
+        ctx->macro_memo.count = 0;
+    }
+    uint64_t key = cbm_negmemo_key(tag, name, body);
+    if (cbm_negmemo_contains(&ctx->macro_memo, key)) {
+        return true;
+    }
+    cbm_negmemo_insert(&ctx->macro_memo, ctx->arena, key);
+    return false;
+}
+
+bool cbm_rust_macro_root(TSTree *tree, TSNode *root) {
+    *root = ts_tree_root_node(tree);
+    return ts_node_has_error(*root);
+}
+
+void cbm_rust_macro_resolve_calls(RustLSPContext *ctx, const TSNode *node) {
+    rust_resolve_calls_in_node(ctx, *node);
+}
+
+extern void cbm_rust_walk_macro_tokens(RustLSPContext *ctx, const TSNode *node);
+extern void cbm_rust_expand_user_macro(RustLSPContext *ctx, const char *name,
+                                        const TSNode *invocation);
+extern void cbm_rust_resolve_macro_args(RustLSPContext *ctx, const TSNode *invocation);
+
+static void rust_walk_macro_tokens_c(RustLSPContext *ctx, TSNode node);
+static void rust_expand_user_macro_c(RustLSPContext *ctx, const char *name, TSNode invocation);
+static void rust_resolve_macro_arg_exprs_c(RustLSPContext *ctx, TSNode invocation);
+
+static void rust_walk_macro_tokens(RustLSPContext *ctx, TSNode node) {
+    if (ctx && ctx->use_c_macro_expansion) {
+        rust_walk_macro_tokens_c(ctx, node);
+    } else {
+        cbm_rust_walk_macro_tokens(ctx, &node);
+    }
+}
+
+static void rust_expand_user_macro(RustLSPContext *ctx, const char *name, TSNode invocation) {
+    if (ctx && ctx->use_c_macro_expansion) {
+        rust_expand_user_macro_c(ctx, name, invocation);
+    } else {
+        cbm_rust_expand_user_macro(ctx, name, &invocation);
+    }
+}
+
+static void rust_resolve_macro_arg_exprs(RustLSPContext *ctx, TSNode invocation) {
+    if (ctx && ctx->use_c_macro_expansion) {
+        rust_resolve_macro_arg_exprs_c(ctx, invocation);
+    } else {
+        cbm_rust_resolve_macro_args(ctx, &invocation);
+    }
+}
+
 /* Walk a `macro_invocation`'s `token_tree` looking for nested call/method
  * call expressions. We do this so calls inside `vec![foo()]`,
  * `assert_eq!(a.bar(), 0)`, and `dbg!(get_value())` still get attributed
  * to the enclosing function. */
-static void rust_walk_macro_tokens(RustLSPContext *ctx, TSNode node) {
+static void rust_walk_macro_tokens_c(RustLSPContext *ctx, TSNode node) {
     if (ts_node_is_null(node))
         return;
     const char *kind = ts_node_type(node);
@@ -1368,7 +1452,7 @@ static void rust_walk_macro_tokens(RustLSPContext *ctx, TSNode node) {
     for (uint32_t i = 0; i < nc; i++) {
         TSNode c = ts_node_child(node, i);
         if (!ts_node_is_null(c))
-            rust_walk_macro_tokens(ctx, c);
+            rust_walk_macro_tokens_c(ctx, c);
     }
 }
 
@@ -1555,7 +1639,7 @@ const char *cbm_rust_macro_text_test(CBMArena *arena, const char *pattern, const
 /* Re-parse a user macro's transcriber body as a synthetic Rust
  * function and walk it for calls. */
 extern const TSLanguage *tree_sitter_rust(void);
-static void rust_expand_user_macro(RustLSPContext *ctx, const char *mname, TSNode invocation) {
+static void rust_expand_user_macro_c(RustLSPContext *ctx, const char *mname, TSNode invocation) {
     if (!ctx || !mname || !ctx->macro_rules_arr)
         return;
     if (ctx->macro_expand_depth >= 8)
@@ -1693,7 +1777,7 @@ static void rust_expand_user_macro(RustLSPContext *ctx, const char *mname, TSNod
  * makes. We wrap the args in a block so each comma-separated argument parses
  * as its own statement; the current scope (params/locals) is preserved so
  * typed receivers still resolve. */
-static void rust_resolve_macro_arg_exprs(RustLSPContext *ctx, TSNode invocation) {
+static void rust_resolve_macro_arg_exprs_c(RustLSPContext *ctx, TSNode invocation) {
     if (!ctx || ts_node_is_null(invocation))
         return;
     if (ctx->macro_expand_depth >= 8)

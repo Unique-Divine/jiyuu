@@ -14,34 +14,34 @@ type Row = *mut Rule;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct Rule {
-    name: Name,
-    pattern: Name,
-    pattern_len: c_int,
-    transcriber: Name,
-    transcriber_len: c_int,
-    definition_start: u32,
-    definition_end: u32,
-    scope_start: u32,
-    scope_end: u32,
+pub(super) struct Rule {
+    pub(super) name: Name,
+    pub(super) pattern: Name,
+    pub(super) pattern_len: c_int,
+    pub(super) transcriber: Name,
+    pub(super) transcriber_len: c_int,
+    pub(super) definition_start: u32,
+    pub(super) definition_end: u32,
+    pub(super) scope_start: u32,
+    pub(super) scope_end: u32,
 }
 
 #[repr(C)]
-struct Rules {
-    arena: *mut Arena,
-    source: Name,
-    root_source: Name,
-    rows: *mut *mut Row,
-    count: *mut c_int,
-    origin: u32,
-    has_origin: bool,
+pub(super) struct Rules {
+    pub(super) arena: *mut Arena,
+    pub(super) source: Name,
+    pub(super) root_source: Name,
+    pub(super) rows: *mut *mut Row,
+    pub(super) count: *mut c_int,
+    pub(super) origin: u32,
+    pub(super) has_origin: bool,
 }
 
 unsafe extern "C" {
-    fn cbm_rust_macro_rules_view(ctx: *mut c_void) -> Rules;
+    pub(super) fn cbm_rust_macro_rules_view(ctx: *mut c_void) -> Rules;
 }
 
-fn strip_outer(text: &[u8]) -> &[u8] {
+pub(super) fn strip_outer(text: &[u8]) -> &[u8] {
     let [open, inside @ .., close] = text else {
         return text;
     };
@@ -55,7 +55,7 @@ fn strip_outer(text: &[u8]) -> &[u8] {
 impl Rules {
     /// # Safety
     /// The node must borrow the live tree and source of this file.
-    unsafe fn text(&self, node: Node<'_>) -> Name {
+    pub(super) unsafe fn text(&self, node: Node<'_>) -> Name {
         // SAFETY: The caller lends all the native data used to copy this range.
         unsafe { cbm_node_text(self.arena.cast(), *node.as_raw(), self.source) }
     }
@@ -238,7 +238,7 @@ unsafe extern "C" fn cbm_rust_collect_macro_rules(
 /// # Safety
 /// The context, optional invocation, and name must follow the native ABI.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_visible_macro_definition(
+pub(super) unsafe extern "C" fn cbm_rust_visible_macro_definition(
     ctx: *mut c_void,
     name: Name,
     invocation: &RawNode,
