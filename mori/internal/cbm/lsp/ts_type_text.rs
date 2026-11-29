@@ -424,7 +424,7 @@ fn parse<T>(
 
 #[cfg(feature = "native-engine-abi")]
 #[path = "ts_type_text_ffi.rs"]
-mod ffi;
+pub(crate) mod ffi;
 
 #[cfg(test)]
 #[path = "ts_type_text_tests.rs"]
