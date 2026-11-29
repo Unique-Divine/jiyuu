@@ -193,7 +193,8 @@ impl Outcomes<'_> {
                 continue;
             };
             let query = Query {
-                name: field.as_ptr().cast(),
+                // SAFETY: The matched prefix fits in the NUL-terminated buffer.
+                name: unsafe { segment.name.as_ptr().add(prefix.len()) }.cast(),
                 arity: NONE,
                 kind,
                 ..Query::default()

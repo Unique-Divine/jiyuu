@@ -1772,6 +1772,7 @@ TEST(doclinks_cs_outcomes) {
                   "/// <see cref=\"Rec(Rec)\"/> <see cref=\"Point.Point\"/>\n"
                   "/// <see cref=\"M:Library.Sample.#cctor\"/>\n"
                   "/// <see cref=\"Sample.get_Value\"/> <see cref=\"Sample.get_Item\"/>\n"
+                  "/// <see cref=\"Sample.set_Value\"/>\n"
                   "/// <see cref=\"Sample.Absent\"/> <see cref=\"Library.Absent\"/>\n"
                   "/// <see cref=\"N:Library\"/>\n"
                   "public class Docs { }\n");
@@ -1786,6 +1787,7 @@ TEST(doclinks_cs_outcomes) {
     ASSERT_EQ(n, 1);
     dm_edge(db, "Docs.Docs", "Types.Sample.Value", props, sizeof(props), &n);
     ASSERT_EQ(n, 1);
+    ASSERT_NOT_NULL(strstr(props, "\"count\":2"));
     const struct {
         const char *raw;
         const char *reason;
