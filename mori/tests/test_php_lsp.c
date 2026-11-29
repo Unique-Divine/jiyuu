@@ -7050,8 +7050,11 @@ TEST(phplsp_phpdoc_comment_and_tag_parity) {
         php_lsp_bind_phpdoc_c(&c_ctx, doc, parameters != 0);
         php_lsp_bind_phpdoc(&rust_ctx, doc, parameters != 0);
         for (size_t i = 0; i < binding_count; i++) {
-            const CBMType *c = cbm_scope_lookup(c_ctx.current_scope, bindings[i].name);
-            const CBMType *rust = cbm_scope_lookup(rust_ctx.current_scope, bindings[i].name);
+            const CBMVarBinding *c_binding = cbm_scope_lookup_local(c_ctx.current_scope, bindings[i].name);
+            const CBMVarBinding *rust_binding =
+                cbm_scope_lookup_local(rust_ctx.current_scope, bindings[i].name);
+            const CBMType *c = c_binding ? c_binding->type : NULL;
+            const CBMType *rust = rust_binding ? rust_binding->type : NULL;
             const CBMType *expected = parameters ? bindings[i].param : bindings[i].var;
             if (!cbm_type_equal(c, rust) || !cbm_type_equal(rust, expected)) {
                 printf("\n  PHPDoc %s binding %s: C ", parameters ? "@param" : "@var",
