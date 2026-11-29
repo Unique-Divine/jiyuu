@@ -9379,7 +9379,84 @@ TEST(phplsp_local_run) {
     PASS();
 }
 
+extern void cbm_run_php_lsp_cross_with_bindings_c(
+    CBMArena *arena, const char *source, int source_len, const char *module_qn,
+    CBMLSPDef *defs, int def_count, const char **import_names, const char **import_qns,
+    int import_count, TSTree *cached_tree, CBMResolvedCallArray *out,
+    const CBMPHPImportBindings *bindings);
+
+TEST(phplsp_cross_run_parity) {
+    static const char source[] =
+        "<p>Prefix</p>\n<?php class Client { public function run(Thing $item) { $item->send(); } }";
+    CBMLSPDef defs[] = {
+        {.qualified_name = "test.main.Client", .short_name = "Client", .label = "Class"},
+        {.qualified_name = "lib.Thing", .short_name = "Thing", .label = "Class"},
+        {.qualified_name = "lib.Thing.send", .short_name = "send", .label = "Method",
+         .receiver_type = "lib.Thing"},
+    };
+    CBMImport import = {.local_name = "Thing", .module_path = "Lib\\Thing",
+                        .kind = CBM_IMPORT_KIND_DEFAULT};
+    const CBMImportArray imports = {.items = &import, .count = 1, .cap = 1};
+    const char *targets[] = {"lib.Thing"};
+    const CBMPHPImportBindings bindings = {.imports = &imports, .targets = targets};
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    const int len = (int)(sizeof(source) - 1);
+    const char *masked = cbm_php_mask_inline_html(&arena, source, len);
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    TSTree *cached = ts_parser_set_language(parser, tree_sitter_php_only())
+                         ? ts_parser_parse_string(parser, NULL, masked, (uint32_t)len)
+                         : NULL;
+    ts_parser_delete(parser);
+    ASSERT_NOT_NULL(cached);
+    const char *site = strstr(source, "$item->send()");
+    const uint32_t start = (uint32_t)(site - source);
+    const uint32_t end = start + (uint32_t)strlen("$item->send()");
+    int mismatches = 0;
+    for (int mode = 0; mode < 3; mode++) {
+        const char *input = mode == 2 ? NULL : source;
+        int input_len = mode == 2 ? 0 : len;
+        const char *names[] = {"Thing"};
+        const char *qns[] = {mode == 1 ? "wrong.Thing" : "lib.Thing"};
+        TSTree *tree = mode == 1 ? cached : NULL;
+        const CBMPHPImportBindings *evidence = mode == 1 ? &bindings : NULL;
+        CBMResolvedCallArray c = {0}, rust = {0};
+        cbm_run_php_lsp_cross_with_bindings_c(&arena, input, input_len, "test.main", defs, 3,
+                                              names, qns, 1, tree, &c, evidence);
+        cbm_run_php_lsp_cross_with_bindings(&arena, input, input_len, "test.main", defs, 3,
+                                            names, qns, 1, tree, &rust, evidence);
+        if (c.count != rust.count || c.count != (mode == 2 ? 0 : 1)) {
+            printf("\n  PHP cross run %d: C %d calls, Rust %d\n", mode, c.count, rust.count);
+            mismatches++;
+        }
+        for (int i = 0; i < c.count && i < rust.count; i++) {
+            const CBMResolvedCall *a = &c.items[i];
+            const CBMResolvedCall *b = &rust.items[i];
+            if (!phplookup_same(a->caller_qn, b->caller_qn) ||
+                !phplookup_same(a->callee_qn, "lib.Thing.send") ||
+                !phplookup_same(a->callee_qn, b->callee_qn) ||
+                !phplookup_same(a->strategy, b->strategy) || !phplookup_same(a->reason, b->reason) ||
+                a->confidence != b->confidence || a->kind != b->kind ||
+                a->site_start_byte != start || a->site_end_byte != end ||
+                b->site_start_byte != start || b->site_end_byte != end ||
+                a->source_origin != b->source_origin || !phplookup_same(a->callee_sig, b->callee_sig)) {
+                printf("\n  PHP cross run %d row %d: C %s at %u-%u, Rust %s at %u-%u\n",
+                       mode, i, a->callee_qn, a->site_start_byte, a->site_end_byte,
+                       b->callee_qn, b->site_start_byte, b->site_end_byte);
+                mismatches++;
+            }
+        }
+    }
+    ts_tree_delete(cached);
+    cbm_arena_destroy(&arena);
+    ASSERT_EQ(0, mismatches);
+    printf("\n  Compared three PHP cross-file runs with fallback imports, cached typed imports, and empty input.\n");
+    PASS();
+}
+
 SUITE(php_lsp) {
+    RUN_TEST(phplsp_cross_run_parity);
     RUN_TEST(phplsp_local_run);
     RUN_TEST(phplsp_cross_registration);
     RUN_TEST(phplsp_local_registration);
