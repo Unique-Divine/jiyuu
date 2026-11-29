@@ -137,6 +137,8 @@ void java_process_statement(JavaLSPContext *ctx, TSNode node);
 /* Resolve a Java type name (bare or qualified) against the current scope
  * (imports + java.lang + same package). Returns the registered FQN or NULL. */
 const char *java_resolve_type_name(JavaLSPContext *ctx, const char *name);
+/* C reference for the Java LSP parity suite. */
+const char *java_resolve_type_name_c(JavaLSPContext *ctx, const char *name);
 
 /* Lookup a method on a class, walking the super-chain and implemented
  * interfaces. Returns the matched function or NULL. */

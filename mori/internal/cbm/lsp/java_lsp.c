@@ -395,7 +395,66 @@ static const CBMType *parse_type_arguments(JavaLSPContext *ctx, TSNode targs_nod
 
 /* ── Type-name resolution (JLS §6.5) ──────────────────────────────── */
 
+typedef struct {
+    CBMArena *arena;
+    const CBMTypeRegistry *registry;
+    const char *module_qn;
+    const char *package_name;
+    const char **enclosing_classes;
+    int enclosing_depth;
+    const char **import_names;
+    const char **import_targets;
+    const int *import_kinds;
+    int import_count;
+    const char **java_lang_types;
+} JavaTypeNameView;
+
+typedef bool (*JavaShortTypeVisitor)(void *data, const char *qn, const char *short_name,
+                                     bool is_alias);
+extern const char *cbm_java_resolve_type_name(JavaLSPContext *ctx, const char *name,
+                                              const JavaTypeNameView *view);
+int cbm_java_type_import_row(JavaLSPContext *ctx, const char *name, int prev);
+void cbm_java_visit_short_types(const CBMTypeRegistry *reg, const char *name,
+                                JavaShortTypeVisitor visit, void *data);
+
+int cbm_java_type_import_row(JavaLSPContext *ctx, const char *name, int prev) {
+    return prev < 0 ? java_import_first(ctx, name) : java_import_next(ctx, name, prev);
+}
+
+void cbm_java_visit_short_types(const CBMTypeRegistry *reg, const char *name,
+                                JavaShortTypeVisitor visit, void *data) {
+    if (!reg || !reg->types)
+        return;
+    CBMTypeShortIter iter;
+    cbm_registry_types_by_short_name(reg, name, &iter);
+    for (int i; (i = cbm_type_short_iter_next(&iter)) >= 0;) {
+        CBM_LSP_WORK(1);
+        const CBMRegisteredType *row = &reg->types[i];
+        if (!visit(data, row->qualified_name, row->short_name, row->alias_of != NULL))
+            break;
+    }
+}
+
 const char *java_resolve_type_name(JavaLSPContext *ctx, const char *name) {
+    if (!name || !ctx)
+        return NULL;
+    const JavaTypeNameView view = {
+        .arena = ctx->arena,
+        .registry = ctx->registry,
+        .module_qn = ctx->module_qn,
+        .package_name = ctx->package_name,
+        .enclosing_classes = ctx->enclosing_class_stack,
+        .enclosing_depth = ctx->enclosing_class_depth,
+        .import_names = ctx->import_local_names,
+        .import_targets = ctx->import_target_qns,
+        .import_kinds = ctx->import_kinds,
+        .import_count = ctx->import_count,
+        .java_lang_types = JAVA_LANG_TYPES,
+    };
+    return cbm_java_resolve_type_name(ctx, name, &view);
+}
+
+const char *java_resolve_type_name_c(JavaLSPContext *ctx, const char *name) {
     if (!name || !ctx)
         return NULL;
 
