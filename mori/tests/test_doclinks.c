@@ -1916,7 +1916,7 @@ TEST(doclinks_cs_unit_memo_parity) {
                   "namespace Inner { public class Both { } }");
     th_write_file(TH_PATH(tmp, "Usings.cs"), "global using Outer;\nglobal using Inner;\n");
     th_write_file(TH_PATH(tmp, "Empty.cs"), "");
-    enum { DOCS = 24 };
+    enum { DOCS = 64 }; /* Above the parallel pipeline's 50-file cutoff. */
     for (int i = 0; i < DOCS; i++) {
         char path[40];
         char source[200];
