@@ -1,6 +1,6 @@
 /*
  * doc_adoc.c — AsciiDoc documents in the graph (the extraction half;
- * src/pipeline/doc_links_adoc.c resolves), and the Antora scope blob.
+ * src/pipeline/adoc_doc_links.rs resolves), and the Antora scope blob.
  *
  * AsciiDoc has no grammar here: like a PDF, the file is read directly. Each
  * heading (`= Title` .. `====== Title`, or `#` .. `######`) outside a
