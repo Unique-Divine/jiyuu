@@ -998,59 +998,6 @@ void cbm_kotlin_register_top_level_alias(KotlinLSPContext *ctx, const char *qual
 
 extern const char **cbm_kotlin_inheritance(KotlinLSPContext *ctx, CBMArena *arena,
                                            const TSNode *declaration, bool class_decl);
-const char **cbm_kotlin_inheritance_c(KotlinLSPContext *ctx, const TSNode *declaration,
-                                     bool class_decl);
-
-const char **cbm_kotlin_inheritance_c(KotlinLSPContext *ctx, const TSNode *declaration,
-                                     bool class_decl) {
-    if (ts_node_is_null(*declaration)) {
-        return NULL;
-    }
-    TSNode delegation = kt_child_kind(*declaration, "delegation_specifiers");
-    TSNode container = ts_node_is_null(delegation) ? *declaration : delegation;
-    const char *parents[16];
-    int count = 0;
-    uint32_t nc = ts_node_named_child_count(container);
-    for (uint32_t i = 0; i < nc && count < 15; i++) {
-        TSNode child = ts_node_named_child(container, i);
-        if (!kt_node_is(child, "delegation_specifier")) {
-            continue;
-        }
-        TSNode type = kt_find_descendant_kind(child, "user_type", 4);
-        if (class_decl && ts_node_is_null(type)) {
-            type = kt_find_descendant_kind(child, "constructor_invocation", 4);
-            if (!ts_node_is_null(type)) {
-                type = kt_find_descendant_kind(type, "user_type", 3);
-            }
-        }
-        if (ts_node_is_null(type)) {
-            continue;
-        }
-        char *text = kt_node_text(ctx, type);
-        if (!text) {
-            continue;
-        }
-        char *generic = strchr(text, '<');
-        if (generic) {
-            *generic = '\0';
-        }
-        const char *resolved = kotlin_resolve_class_name(ctx, text);
-        if (resolved) {
-            parents[count++] = resolved;
-        }
-    }
-    if (count == 0) {
-        return NULL;
-    }
-    const char **embedded = cbm_arena_alloc(ctx->arena, (size_t)(count + 1) * sizeof(*embedded));
-    if (embedded) {
-        for (int i = 0; i < count; i++) {
-            embedded[i] = parents[i];
-        }
-        embedded[count] = NULL;
-    }
-    return embedded;
-}
 
 static const char *kt_qn_for_class_decl(KotlinLSPContext *ctx, TSNode class_node) {
     TSNode name = kt_field_named(class_node, "name");

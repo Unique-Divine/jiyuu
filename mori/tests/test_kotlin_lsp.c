@@ -40,8 +40,6 @@
 extern const TSLanguage *tree_sitter_kotlin(void);
 extern const char **cbm_kotlin_inheritance(KotlinLSPContext *ctx, CBMArena *arena,
                                             const TSNode *declaration, bool class_decl);
-extern const char **cbm_kotlin_inheritance_c(KotlinLSPContext *ctx, const TSNode *declaration,
-                                              bool class_decl);
 extern void cbm_kotlin_collect_top_level_decls(KotlinLSPContext *ctx, CBMArena *arena,
                                                 const char *package, const TSNode *root);
 extern char *cbm_kotlin_extension_receiver_text(KotlinLSPContext *ctx, const TSNode *function,
@@ -2352,7 +2350,7 @@ TEST(ktlsp_top_level_declaration_regression) {
     PASS();
 }
 
-TEST(ktlsp_inheritance_parity) {
+TEST(ktlsp_inheritance_regression) {
     const struct {
         const char *source;
         const char *kind;
@@ -2395,15 +2393,11 @@ TEST(ktlsp_inheritance_parity) {
         kotlin_lsp_init(&ctx, &arena, source, len, &registry, "demo", "demo.Main",
                         "demo", "Main.kt", NULL);
         const char **actual = cbm_kotlin_inheritance(&ctx, &arena, &declaration, class_decl);
-        const char **reference = cbm_kotlin_inheritance_c(&ctx, &declaration, class_decl);
-        ASSERT_EQ(cases[i].count == 0, reference == NULL);
         ASSERT_EQ(cases[i].count == 0, actual == NULL);
         if (actual) {
             for (size_t j = 0; j < cases[i].count; j++) {
-                ASSERT_STR_EQ(cases[i].parents[j], reference[j]);
                 ASSERT_STR_EQ(cases[i].parents[j], actual[j]);
             }
-            ASSERT_TRUE(reference[cases[i].count] == NULL);
             ASSERT_TRUE(actual[cases[i].count] == NULL);
         }
         ts_tree_delete(tree);
@@ -2426,7 +2420,7 @@ SUITE(kotlin_lsp) {
     RUN_TEST(ktlsp_expression_classification_regression);
     RUN_TEST(ktlsp_ast_signature_regression);
     RUN_TEST(ktlsp_top_level_declaration_regression);
-    RUN_TEST(ktlsp_inheritance_parity);
+    RUN_TEST(ktlsp_inheritance_regression);
     RUN_TEST(ktlsp_package_set);
     RUN_TEST(ktlsp_explicit_import_function);
     RUN_TEST(ktlsp_explicit_import_type);
