@@ -1946,7 +1946,7 @@ TEST(doclinks_cs_unit_memo) {
     PASS();
 }
 
-TEST(doclinks_cs_inherited_parity) {
+TEST(doclinks_cs_inherited) {
     char tmp[] = "/tmp/cbm_dlcs_inherited_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
     th_write_file(TH_PATH(tmp, "Empty.cs"), "");
@@ -1972,34 +1972,21 @@ TEST(doclinks_cs_inherited_parity) {
                   "/// <see cref=\"Node66.Far()\"/>\n"
                   "public class Docs { }\n");
 
-    char rust_db[512];
-    char c_db[512];
-    snprintf(rust_db, sizeof(rust_db), "%s/rust.db", tmp);
-    snprintf(c_db, sizeof(c_db), "%s/c.db", tmp);
+    char db[512];
+    snprintf(db, sizeof(db), "%s/inherited.db", tmp);
     cbm_doclink_cs_test_enable_inherited(true);
-    int rust_rc = dm_index(tmp, rust_db, NULL);
-    cbm_doclink_cs_test_use_c_inherited(true);
-    int c_rc = dm_index(tmp, c_db, NULL);
-    cbm_doclink_cs_test_use_c_inherited(false);
+    int rc = dm_index(tmp, db, NULL);
     cbm_doclink_cs_test_enable_inherited(false);
-    ASSERT_EQ(rust_rc, 0);
-    ASSERT_EQ(c_rc, 0);
-    char *rust = dm_doclink_state(rust_db);
-    char *c = dm_doclink_state(c_db);
-    ASSERT_NOT_NULL(rust);
-    ASSERT_NOT_NULL(c);
-    ASSERT_STR_EQ(rust, c);
-    free(rust);
-    free(c);
+    ASSERT_EQ(rc, 0);
 
     char props[256];
     int n;
-    dm_edge(rust_db, "Docs.Docs", "Types.Mid.Run", props, sizeof(props), &n);
+    dm_edge(db, "Docs.Docs", "Types.Mid.Run", props, sizeof(props), &n);
     ASSERT_EQ(n, 1);
-    dm_edge(rust_db, "Docs.Docs", "Types.Object.Root", props, sizeof(props), &n);
+    dm_edge(db, "Docs.Docs", "Types.Object.Root", props, sizeof(props), &n);
     ASSERT_EQ(n, 1);
     char reason[80];
-    dm_row(rust_db, "Docs.cs", "Node66.Far()", reason, sizeof(reason), NULL, 0);
+    dm_row(db, "Docs.cs", "Node66.Far()", reason, sizeof(reason), NULL, 0);
     ASSERT_STR_EQ(reason, "graph_gap");
     th_cleanup(tmp);
     PASS();
@@ -2060,5 +2047,5 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_cs_scope_candidates);
     RUN_TEST(doclinks_cs_local_memo);
     RUN_TEST(doclinks_cs_unit_memo);
-    RUN_TEST(doclinks_cs_inherited_parity);
+    RUN_TEST(doclinks_cs_inherited);
 }
