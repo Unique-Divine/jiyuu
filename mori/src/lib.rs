@@ -557,6 +557,10 @@ mod php_property_types;
 mod php_doc_class;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_doc_aliases.rs"]
+mod php_doc_aliases;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/php_trait_uses.rs"]
 mod php_trait_uses;
 
@@ -571,6 +575,10 @@ mod php_method_returns;
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/php_class_refinement.rs"]
 mod php_class_refinement;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_field_storage.rs"]
+mod php_field_storage;
 
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/php_registry_seed.rs"]

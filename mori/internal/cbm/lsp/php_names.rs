@@ -108,7 +108,9 @@ unsafe extern "C" fn cbm_php_ns_to_dot(
 /// # Safety
 /// A non-null name is a NUL-terminated string and outlives the returned suffix.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_php_short_name(name: *const c_char) -> *const c_char {
+pub(crate) unsafe extern "C" fn cbm_php_short_name(
+    name: *const c_char,
+) -> *const c_char {
     if name.is_null() {
         return ptr::null();
     }
