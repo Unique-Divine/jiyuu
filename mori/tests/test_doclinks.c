@@ -769,7 +769,7 @@ TEST(doclinks_rs_reference_notes_and_bounds) {
     PASS();
 }
 
-TEST(doclinks_rs_scope_parity_repository) {
+TEST(doclinks_rs_scope_repository) {
     char tmp[] = "/tmp/cbm_dlrs_scope_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
     th_write_file(TH_PATH(tmp, "Cargo.toml"),
@@ -789,33 +789,20 @@ TEST(doclinks_rs_scope_parity_repository) {
                   "/// [Data::work] [Data::field] [MissingOne]\n"
                   "/// [MissingTwo]\n"
                   "pub struct Links;\n");
-    char rust_db[512];
-    char c_db[512];
-    snprintf(rust_db, sizeof(rust_db), "%s/rust.db", tmp);
-    snprintf(c_db, sizeof(c_db), "%s/c.db", tmp);
-    ASSERT_EQ(dm_index(tmp, rust_db, NULL), 0);
-    cbm_doclink_rs_test_use_c_scope(true);
-    int rc = dm_index(tmp, c_db, NULL);
-    cbm_doclink_rs_test_use_c_scope(false);
-    ASSERT_EQ(rc, 0);
-    char *rust = dm_doclink_state(rust_db);
-    char *c = dm_doclink_state(c_db);
-    ASSERT_NOT_NULL(rust);
-    ASSERT_NOT_NULL(c);
-    ASSERT_STR_EQ(rust, c);
-    free(rust);
-    free(c);
+    char db[512];
+    snprintf(db, sizeof(db), "%s/rust.db", tmp);
+    ASSERT_EQ(dm_index(tmp, db, NULL), 0);
 
     char props[256];
     int n;
-    dm_edge(rust_db, "Links", "inner.Target", props, sizeof(props), &n);
+    dm_edge(db, "Links", "inner.Target", props, sizeof(props), &n);
     ASSERT_EQ(n, 1);
     ASSERT_NOT_NULL(strstr(props, "\"line\":9"));
     ASSERT_NOT_NULL(strstr(props, "\"count\":2"));
-    ASSERT_EQ(dm_count(rust_db, "SELECT count(*) FROM doc_link_unresolved "
+    ASSERT_EQ(dm_count(db, "SELECT count(*) FROM doc_link_unresolved "
                                 "WHERE raw IN ('Broken', 'Generated') AND reason = 'graph_gap'"),
               2);
-    ASSERT_EQ(dm_count(rust_db, "SELECT count(*) FROM doc_link_unresolved a "
+    ASSERT_EQ(dm_count(db, "SELECT count(*) FROM doc_link_unresolved a "
                                 "JOIN doc_link_unresolved b ON a.rowid < b.rowid "
                                 "WHERE a.raw = 'MissingOne' AND b.raw = 'MissingTwo'"),
               1);
@@ -823,7 +810,7 @@ TEST(doclinks_rs_scope_parity_repository) {
     PASS();
 }
 
-TEST(doclinks_rs_scope_parity_bounds) {
+TEST(doclinks_rs_scope_bounds) {
     const char *path = "src/lib.rs";
     cbm_gbuf_t *graph = cbm_gbuf_new("p", ".");
     ASSERT_NOT_NULL(graph);
@@ -851,29 +838,18 @@ TEST(doclinks_rs_scope_parity_bounds) {
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         files[0].scope = cases[i].blob;
-        void *rust = resolver->build(&in);
-        cbm_doclink_rs_test_use_c_scope(true);
-        void *c = resolver->build(&in);
-        cbm_doclink_rs_test_use_c_scope(false);
-        ASSERT_NOT_NULL(rust);
-        ASSERT_NOT_NULL(c);
-        cbm_doclink_outcome_t rust_out = {0};
-        cbm_doclink_outcome_t c_out = {0};
-        resolver->resolve(rust, NULL, 0, &link, graph, &rust_out);
-        resolver->resolve(c, NULL, 0, &link, graph, &c_out);
-        ASSERT_EQ(rust_out.kind, c_out.kind);
-        ASSERT_TRUE(rust_out.target == c_out.target);
-        ASSERT_EQ(rust_out.reason, c_out.reason);
-        ASSERT_EQ(rust_out.exact, c_out.exact);
-        ASSERT_EQ(rust_out.kind, cases[i].kind);
-        if (rust_out.kind == CBM_DOCLINK_EDGE) {
-            ASSERT_NOT_NULL(rust_out.target);
-            ASSERT_STR_EQ(rust_out.target->qualified_name, "p.src.lib.Root");
+        void *index = resolver->build(&in);
+        ASSERT_NOT_NULL(index);
+        cbm_doclink_outcome_t out = {0};
+        resolver->resolve(index, NULL, 0, &link, graph, &out);
+        ASSERT_EQ(out.kind, cases[i].kind);
+        if (out.kind == CBM_DOCLINK_EDGE) {
+            ASSERT_NOT_NULL(out.target);
+            ASSERT_STR_EQ(out.target->qualified_name, "p.src.lib.Root");
         } else {
-            ASSERT_EQ(rust_out.reason, CBM_DOCLINK_REASON_GRAPH_GAP);
+            ASSERT_EQ(out.reason, CBM_DOCLINK_REASON_GRAPH_GAP);
         }
-        resolver->destroy(rust);
-        resolver->destroy(c);
+        resolver->destroy(index);
     }
     cbm_gbuf_free(graph);
     PASS();
@@ -911,8 +887,8 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_fenced_code_block_bare_mention_pinned);
     RUN_TEST(doclinks_rs_line_indexes_repository);
     RUN_TEST(doclinks_rs_line_indexes_bounds);
-    RUN_TEST(doclinks_rs_scope_parity_repository);
-    RUN_TEST(doclinks_rs_scope_parity_bounds);
+    RUN_TEST(doclinks_rs_scope_repository);
+    RUN_TEST(doclinks_rs_scope_bounds);
     RUN_TEST(doclinks_rs_reference_repository);
     RUN_TEST(doclinks_rs_reference_notes_and_bounds);
 }

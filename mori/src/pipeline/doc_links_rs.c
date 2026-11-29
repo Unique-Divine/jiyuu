@@ -97,7 +97,6 @@ enum {
     RS_UP_STEPS = 256,     /* module ancestors walked for one question; more is unknown */
     RS_GLOB_VISIT = 64,    /* modules reached through globs for one name; more is unknown */
     RS_IMPL_SCAN = 256,    /* trait impls of one type searched for a default item */
-    RS_FIELDS_MAX = 9,
     RS_EDITION_UNKNOWN = 0,
     RS_PKG_NONE = -1,
 };
@@ -403,20 +402,6 @@ static void *ix_calloc(rs_index_t *ix, size_t count, size_t size) {
     return p;
 }
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static atomic_bool rs_test_use_c_scope;
-
-void cbm_doclink_rs_test_use_c_scope(bool enabled) {
-    atomic_store(&rs_test_use_c_scope, enabled);
-}
-
-static char *ix_strdup(rs_index_t *ix, const char *s) {
-    char *p = cbm_arena_strdup(&ix->arena, s ? s : "");
-    ix->oom = ix->oom || !p;
-    return p;
-}
-#endif
-
 static char *ix_strndup(rs_index_t *ix, const char *s, size_t n) {
     char *p = cbm_arena_strndup(&ix->arena, s, n);
     ix->oom = ix->oom || !p;
@@ -427,21 +412,6 @@ static char *ix_strndup(rs_index_t *ix, const char *s, size_t n) {
 static const char *rs_plain(const char *name) {
     return (name[0] == 'r' && name[1] == '#' && name[PAIR_LEN]) ? name + PAIR_LEN : name;
 }
-
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-/* Split `line` in place at tabs into at most `max` fields; the count. */
-static int rs_fields(char *line, char **out, int max) {
-    int n = 0;
-    out[n++] = line;
-    for (char *p = line; *p && n < max; p++) {
-        if (*p == '\t') {
-            *p = '\0';
-            out[n++] = p + SKIP_ONE;
-        }
-    }
-    return n;
-}
-#endif
 
 static bool rs_ends_with(const char *s, const char *suffix) {
     size_t n = strlen(s);
@@ -595,420 +565,6 @@ typedef struct {
     int macdecls;
 } rs_counts_t;
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-/* The number of comma-separated names a W record carries. */
-static int rs_count_names(const char *line, const char *end) {
-    int n = SKIP_ONE;
-    for (const char *p = line; p < end; p++) {
-        n += *p == ',';
-    }
-    return n;
-}
-
-static void rs_count_blob_c(const char *blob, rs_counts_t *c) {
-    for (const char *p = blob; p && *p;) {
-        const char *eol = strchr(p, '\n');
-        switch (p[0]) {
-        case 'V':
-            c->macuses++;
-            break;
-        case 'W':
-            c->macdecls += rs_count_names(p, eol ? eol : p + strlen(p));
-            break;
-        case 'N':
-            c->mods++;
-            break;
-        case 'D':
-            c->decls++;
-            break;
-        case 'T':
-            c->items++;
-            break;
-        case 'M':
-            c->members++;
-            break;
-        case 'I':
-            c->impls++;
-            break;
-        case 'U':
-            c->imports++;
-            break;
-        case 'Q':
-            c->maybes++;
-            break;
-        case 'P':
-            c->locals++;
-            break;
-        case 'Z':
-            c->unowned++;
-            break;
-        default:
-            break;
-        }
-        p = eol ? eol + SKIP_ONE : NULL;
-    }
-}
-
-/* True when `scope` is a manifest's blob: the line after the tag is "C". */
-static bool rs_blob_is_manifest_c(const char *scope) {
-    const char *nl = scope ? strchr(scope, '\n') : NULL;
-    return nl && nl[SKIP_ONE] == 'C' && (nl[PAIR_LEN] == '\n' || nl[PAIR_LEN] == '\0');
-}
-
-/* ── Scope blobs: a source file ──────────────────────────────────── */
-
-/* The node field of a T or M record: '!' for none, else a label code and '='
- * (the node's name is the record's name as written) or ':' and the node's
- * name after the item prefix. */
-static void rs_parse_node(const char *field, const char *name, char *label, const char **suffix) {
-    *label = 0;
-    *suffix = NULL;
-    if (!field[0] || field[0] == '!') {
-        return;
-    }
-    if (field[SKIP_ONE] == '=') {
-        *label = field[0];
-        *suffix = name;
-    } else if (field[SKIP_ONE] == ':' && field[PAIR_LEN]) {
-        *label = field[0];
-        *suffix = field + PAIR_LEN;
-    }
-}
-
-/* A module field of a record of file `f`: the module, or CBM_NOT_FOUND when
- * the number is not one of the file's. */
-static int rs_mod_field(const rs_file_t *f, const char *field) {
-    char *end = NULL;
-    long id = strtol(field, &end, CBM_DECIMAL_BASE);
-    if (end == field || *end || id < 0 || id >= f->nmods) {
-        return CBM_NOT_FOUND;
-    }
-    return f->mod_base + (int)id;
-}
-
-static uint32_t rs_u32_field(const char *field) {
-    return (uint32_t)strtoul(field, NULL, CBM_DECIMAL_BASE);
-}
-
-/* What is being built while one source blob is read. */
-typedef struct {
-    rs_index_t *ix;
-    rs_file_t *f;
-    int file;
-    int next_mod;   /* the id the next N record must carry */
-    int owner_item; /* the T or I record members belong to */
-    int owner_impl;
-    int owner_mod;
-    bool owner_test;
-} rs_reader_t;
-
-static void rs_read_module(rs_reader_t *r, char **fld, int n) {
-    enum { F_ID = 1, F_PARENT, F_START, F_END, F_FLAGS, F_NAME, F_COUNT };
-    rs_index_t *ix = r->ix;
-    int parent = n == F_COUNT ? rs_mod_field(r->f, fld[F_PARENT]) : CBM_NOT_FOUND;
-    if (parent < 0 || (int)rs_u32_field(fld[F_ID]) != r->next_mod || r->next_mod >= r->f->nmods ||
-        parent >= r->f->mod_base + r->next_mod || !fld[F_FLAGS][0]) {
-        r->f->broken = true;
-        return;
-    }
-    rs_mod_t *m = &ix->mods[r->f->mod_base + r->next_mod];
-    r->next_mod++;
-    m->parent = parent;
-    m->start = rs_u32_field(fld[F_START]);
-    m->end = rs_u32_field(fld[F_END]);
-    m->vis = fld[F_FLAGS][0];
-    m->cfg_test = strchr(fld[F_FLAGS] + SKIP_ONE, 't') != NULL;
-    m->path_attr = strchr(fld[F_FLAGS] + SKIP_ONE, 'c') != NULL;
-    m->name = rs_plain(fld[F_NAME]);
-}
-
-static void rs_read_decl(rs_reader_t *r, char **fld, int n) {
-    enum { F_MOD = 1, F_FLAGS, F_NAME, F_PATH, F_COUNT };
-    int mod = n == F_COUNT ? rs_mod_field(r->f, fld[F_MOD]) : CBM_NOT_FOUND;
-    if (mod < 0 || !fld[F_FLAGS][0]) {
-        r->f->broken = true;
-        return;
-    }
-    rs_decl_t *d = &r->ix->decls[r->ix->ndecls++];
-    r->f->decl_count++;
-    d->mod = mod;
-    d->vis = fld[F_FLAGS][0];
-    d->cfg_test = strchr(fld[F_FLAGS] + SKIP_ONE, 't') != NULL;
-    d->cond_path = strchr(fld[F_FLAGS] + SKIP_ONE, 'c') != NULL;
-    d->name = rs_plain(fld[F_NAME]);
-    d->path = strcmp(fld[F_PATH], "-") == 0 ? NULL : fld[F_PATH];
-    d->child = CBM_NOT_FOUND;
-}
-
-static void rs_read_import(rs_reader_t *r, char **fld, int n) {
-    enum { F_MOD = 1, F_VIS, F_KIND, F_LOCAL, F_PATH, F_COUNT };
-    rs_index_t *ix = r->ix;
-    int mod = n == F_COUNT ? rs_mod_field(r->f, fld[F_MOD]) : CBM_NOT_FOUND;
-    if (mod < 0) {
-        r->f->broken = true;
-        return;
-    }
-    rs_import_t *imp = &ix->imports[ix->nimports];
-    imp->file = r->file;
-    imp->mod = mod;
-    imp->vis = fld[F_VIS][0];
-    imp->kind = fld[F_KIND][0];
-    imp->local = rs_plain(fld[F_LOCAL]);
-    imp->seq = ix->nimports++;
-    CBMDocLinkRsPath path;
-    if (cbm_doclink_rs_parse_path(fld[F_PATH], strlen(fld[F_PATH]), false, &path) !=
-        CBM_DOCLINK_RS_PATH_OK) {
-        return; /* no segments: an import that is not followed */
-    }
-    imp->segs = (const char **)ix_alloc(ix, (size_t)path.nsegs * sizeof(char *));
-    imp->global = path.global;
-    for (int i = 0; imp->segs && i < path.nsegs; i++) {
-        imp->segs[i] = ix_strdup(ix, rs_plain(path.segs[i]));
-    }
-    imp->nsegs = imp->segs ? path.nsegs : 0;
-}
-
-static void rs_read_item(rs_reader_t *r, char **fld, int n) {
-    enum { F_MOD = 1, F_START, F_END, F_FLAGS, F_KIND, F_NAME, F_NODE, F_EXTRA, F_COUNT };
-    rs_index_t *ix = r->ix;
-    int mod = n == F_COUNT ? rs_mod_field(r->f, fld[F_MOD]) : CBM_NOT_FOUND;
-    r->owner_item = CBM_NOT_FOUND;
-    r->owner_impl = CBM_NOT_FOUND;
-    if (mod < 0 || !fld[F_FLAGS][0]) {
-        r->f->broken = true;
-        return;
-    }
-    int idx = ix->nitems++;
-    rs_item_t *it = &ix->items[idx];
-    r->f->item_count++;
-    it->file = r->file;
-    it->mod = mod;
-    it->start = rs_u32_field(fld[F_START]);
-    it->end = rs_u32_field(fld[F_END]);
-    it->vis = fld[F_FLAGS][0];
-    it->test = strchr(fld[F_FLAGS] + SKIP_ONE, 't') != NULL;
-    it->macro_export = strchr(fld[F_FLAGS] + SKIP_ONE, 'e') != NULL;
-    it->kind = fld[F_KIND][0];
-    it->name = rs_plain(fld[F_NAME]);
-    rs_parse_node(fld[F_NODE], fld[F_NAME], &it->label, &it->suffix);
-    const char *extra = strcmp(fld[F_EXTRA], "-") != 0 ? fld[F_EXTRA] : NULL;
-    it->alias = it->kind == 'A' ? extra : NULL;
-    it->derives = (it->kind == 'S' || it->kind == 'E' || it->kind == 'U') ? extra : NULL;
-    it->member_first = ix->nmembers;
-    r->owner_item = idx;
-    r->owner_mod = mod;
-    r->owner_test = it->test;
-    if (r->f->fresh && rs_item_is_type(it->kind)) {
-        ix->scopes[ix->nscopes++] =
-            (rs_scope_t){.start = it->start, .end = it->end, .item = idx, .impl = CBM_NOT_FOUND};
-        r->f->scope_count++;
-    }
-}
-
-static void rs_read_impl(rs_reader_t *r, char **fld, int n) {
-    enum { F_MOD = 1, F_START, F_END, F_SELF, F_TRAIT, F_COUNT };
-    rs_index_t *ix = r->ix;
-    int mod = n == F_COUNT ? rs_mod_field(r->f, fld[F_MOD]) : CBM_NOT_FOUND;
-    r->owner_item = CBM_NOT_FOUND;
-    r->owner_impl = CBM_NOT_FOUND;
-    if (mod < 0) {
-        r->f->broken = true;
-        return;
-    }
-    int idx = ix->nimpls++;
-    rs_impl_t *im = &ix->impls[idx];
-    im->file = r->file;
-    im->mod = mod;
-    im->start = rs_u32_field(fld[F_START]);
-    im->end = rs_u32_field(fld[F_END]);
-    im->self_path = strcmp(fld[F_SELF], "?") == 0 ? NULL : fld[F_SELF];
-    im->trait_path = strcmp(fld[F_TRAIT], "-") == 0 ? NULL : fld[F_TRAIT];
-    im->member_first = ix->nmembers;
-    r->owner_impl = idx;
-    r->owner_mod = mod;
-    r->owner_test = false;
-    if (r->f->fresh) {
-        ix->scopes[ix->nscopes++] =
-            (rs_scope_t){.start = im->start, .end = im->end, .item = CBM_NOT_FOUND, .impl = idx};
-        r->f->scope_count++;
-    }
-}
-
-static void rs_read_member(rs_reader_t *r, char **fld, int n) {
-    enum { F_START = 1, F_KIND, F_NAME, F_NODE, F_COUNT };
-    rs_index_t *ix = r->ix;
-    if (n != F_COUNT || (r->owner_item < 0 && r->owner_impl < 0)) {
-        r->f->broken = true;
-        return;
-    }
-    int idx = ix->nmembers++;
-    rs_member_t *m = &ix->members[idx];
-    m->file = r->file;
-    m->mod = r->owner_mod;
-    m->owner_test = r->owner_test;
-    m->kind = fld[F_KIND][0];
-    m->name = rs_plain(fld[F_NAME]);
-    m->seq = idx;
-    rs_parse_node(fld[F_NODE], fld[F_NAME], &m->label, &m->suffix);
-    if (r->owner_item >= 0) {
-        m->owner = r->owner_item;
-        ix->items[r->owner_item].member_count++;
-    } else {
-        m->owner = -r->owner_impl - SKIP_ONE;
-        ix->impls[r->owner_impl].member_count++;
-    }
-}
-
-/* A name a macro invocation may declare. One that may be declared anywhere in
- * the file ('*') follows a parse error, and such a file is `broken` anyway. */
-static void rs_read_maybe(rs_reader_t *r, char **fld, int n) {
-    enum { F_MOD = 1, F_NAME, F_COUNT };
-    rs_index_t *ix = r->ix;
-    int mod = n == F_COUNT ? rs_mod_field(r->f, fld[F_MOD]) : CBM_NOT_FOUND;
-    if (mod < 0) {
-        r->f->broken = true; /* '*', or a record this code did not write */
-        return;
-    }
-    ix->maybe_names[ix->nmaybes] = rs_plain(fld[F_NAME]);
-    ix->maybes[ix->nmaybes] = (rs_ref_t){.mod = mod, .seq = ix->nmaybes, .ref = ix->nmaybes};
-    ix->nmaybes++;
-}
-
-/* `V mod name`: the module invokes a macro of that name. */
-static void rs_read_macuse(rs_reader_t *r, char **fld, int n) {
-    enum { F_MOD = 1, F_NAME, F_COUNT };
-    rs_index_t *ix = r->ix;
-    int mod = n == F_COUNT ? rs_mod_field(r->f, fld[F_MOD]) : CBM_NOT_FOUND;
-    if (mod < 0) {
-        r->f->broken = true;
-        return;
-    }
-    ix->macuses[ix->nmacuses++] = (rs_macuse_t){.mod = mod, .macro = rs_plain(fld[F_NAME])};
-}
-
-/* `W name names`: what the body of the macro `name` declares. */
-static void rs_read_macdecl(rs_reader_t *r, char **fld, int n) {
-    enum { F_MACRO = 1, F_NAMES, F_COUNT };
-    rs_index_t *ix = r->ix;
-    if (n != F_COUNT) {
-        r->f->broken = true;
-        return;
-    }
-    const char *macro = rs_plain(fld[F_MACRO]);
-    for (char *p = fld[F_NAMES]; p && *p;) {
-        char *comma = strchr(p, ',');
-        if (comma) {
-            *comma = '\0';
-        }
-        ix->macdecls[ix->nmacdecls++] = (rs_macdecl_t){.name = rs_plain(p), .macro = macro};
-        p = comma ? comma + SKIP_ONE : NULL;
-    }
-}
-
-static void rs_read_note(rs_reader_t *r, char **fld, int n, bool local) {
-    enum { F_LINE = 1, F_TEXT, F_COUNT };
-    rs_index_t *ix = r->ix;
-    if (n != F_COUNT || !r->f->fresh) {
-        return;
-    }
-    rs_note_t note = {.line = rs_u32_field(fld[F_LINE]), .text = fld[F_TEXT]};
-    if (local) {
-        ix->locals[ix->nlocals++] = note;
-        r->f->local_count++;
-    } else {
-        ix->unowned[ix->nunowned++] = note;
-        r->f->unowned_count++;
-    }
-}
-
-static void rs_read_record(rs_reader_t *r, char *line) {
-    char *fld[RS_FIELDS_MAX];
-    char tag = line[0];
-    int n = rs_fields(line, fld, RS_FIELDS_MAX);
-    switch (tag) {
-    case 'B':
-        r->f->broken = true;
-        break;
-    case 'E':
-        if (n == PAIR_LEN && r->f->fresh) {
-            r->f->err_line = rs_u32_field(fld[SKIP_ONE]);
-        }
-        break;
-    case 'N':
-        rs_read_module(r, fld, n);
-        break;
-    case 'D':
-        rs_read_decl(r, fld, n);
-        break;
-    case 'U':
-        rs_read_import(r, fld, n);
-        break;
-    case 'T':
-        rs_read_item(r, fld, n);
-        break;
-    case 'I':
-        rs_read_impl(r, fld, n);
-        break;
-    case 'M':
-        rs_read_member(r, fld, n);
-        break;
-    case 'Q':
-        rs_read_maybe(r, fld, n);
-        break;
-    case 'V':
-        rs_read_macuse(r, fld, n);
-        break;
-    case 'W':
-        rs_read_macdecl(r, fld, n);
-        break;
-    case 'P':
-        rs_read_note(r, fld, n, true);
-        break;
-    case 'Z':
-        rs_read_note(r, fld, n, false);
-        break;
-    default:
-        break;
-    }
-}
-
-/* Read the scope blob of source file `fi` (its modules are allocated). */
-static void rs_read_source_c(rs_index_t *ix, int fi, const char *blob) {
-    rs_file_t *f = &ix->files[fi];
-    f->decl_first = ix->ndecls;
-    f->item_first = ix->nitems;
-    f->scope_first = ix->nscopes;
-    f->local_first = ix->nlocals;
-    f->unowned_first = ix->nunowned;
-    char *buf = blob ? ix_strdup(ix, blob) : NULL;
-    if (!buf) {
-        f->broken = true; /* no scope: what the file declares is not known */
-        return;
-    }
-    rs_reader_t r = {.ix = ix,
-                     .f = f,
-                     .file = fi,
-                     .next_mod = SKIP_ONE,
-                     .owner_item = CBM_NOT_FOUND,
-                     .owner_impl = CBM_NOT_FOUND};
-    bool first = true;
-    for (char *line = buf; line && *line;) {
-        char *nl = strchr(line, '\n');
-        if (nl) {
-            *nl = '\0';
-        }
-        if (!first) {
-            rs_read_record(&r, line);
-        }
-        first = false;
-        line = nl ? nl + SKIP_ONE : NULL;
-    }
-    if (r.next_mod != f->nmods) {
-        f->broken = true; /* a module record was not read: its number names nothing */
-    }
-}
-#endif
-
 typedef struct {
     void *rows;
     int len;
@@ -1038,32 +594,7 @@ const char *mori_rust_doc_source_scope(const char *scope);
 void mori_rust_doc_scope_read(rs_scope_tables_t *tables, rs_file_t *file, int file_id,
                               const char *blob);
 
-static void rs_count_blob(const char *blob, rs_counts_t *counts) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&rs_test_use_c_scope)) {
-        rs_count_blob_c(blob, counts);
-        return;
-    }
-#endif
-    mori_rust_doc_scope_count(blob, counts);
-}
-
-static bool rs_blob_is_manifest(const char *scope) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&rs_test_use_c_scope)) {
-        return rs_blob_is_manifest_c(scope);
-    }
-#endif
-    return mori_rust_doc_scope_is_manifest(scope);
-}
-
 static void rs_read_source(rs_index_t *ix, int fi, const char *blob) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&rs_test_use_c_scope)) {
-        rs_read_source_c(ix, fi, blob);
-        return;
-    }
-#endif
     rs_scope_tables_t tables = {
         .arena = &ix->arena,
         .oom = ix->oom,
@@ -2822,23 +2353,6 @@ static void rs_line_indexes(rs_index_t *ix) {
 
 /* ── Build ───────────────────────────────────────────────────────── */
 
-/* The scope blob of a Rust source file, NULL when it has none this code
- * reads. */
-static const char *rs_source_blob(const char *scope) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&rs_test_use_c_scope)) {
-        static const char tag[] = CBM_DOCLINK_RS_SCOPE_TAG;
-        const size_t tl = sizeof(tag) - SKIP_ONE;
-        if (!scope || strncmp(scope, tag, tl) != 0 || (scope[tl] != '\n' && scope[tl] != '\0') ||
-            rs_blob_is_manifest_c(scope)) {
-            return NULL;
-        }
-        return scope;
-    }
-#endif
-    return mori_rust_doc_source_scope(scope);
-}
-
 static void rs_count_add(rs_counts_t *sum, const rs_counts_t *c) {
     sum->mods += c->mods;
     sum->decls += c->decls;
@@ -2867,7 +2381,7 @@ static void rs_source_meta(rs_index_t *ix, rs_file_t *f, const cbm_doclink_file_
     f->module_qn =
         cbm_fqn_module_source_lang(&ix->arena, ix->project, src->rel_path, CBM_LANG_RUST);
     ix->oom = ix->oom || !f->item_prefix || !f->module_qn;
-    rs_count_blob(rs_source_blob(src->scope), &c);
+    mori_rust_doc_scope_count(mori_rust_doc_source_scope(src->scope), &c);
     f->nmods = c.mods + SKIP_ONE;
     f->mod_base = ix->nmods;
     ix->nmods += f->nmods;
@@ -2914,7 +2428,7 @@ static bool rs_load(rs_index_t *ix, const cbm_doclink_build_in_t *in) {
         if (rs_ends_with(src->rel_path, ".rs")) {
             rs_source_meta(ix, f, src, &sum);
         } else if (rs_is(rs_basename(src->rel_path), "Cargo.toml") &&
-                   rs_blob_is_manifest(src->scope)) {
+                   mori_rust_doc_scope_is_manifest(src->scope)) {
             f->kind = RS_FILE_MANIFEST;
             ix->npkgs++;
         }
@@ -2929,7 +2443,7 @@ static bool rs_load(rs_index_t *ix, const cbm_doclink_build_in_t *in) {
             ix->mods[f->mod_base + m].parent = CBM_NOT_FOUND;
         }
         if (f->kind == RS_FILE_SOURCE) {
-            rs_read_source(ix, i, rs_source_blob(in->files[i].scope));
+            rs_read_source(ix, i, mori_rust_doc_source_scope(in->files[i].scope));
         }
     }
     if (ix->nmacuses > SKIP_ONE) {
