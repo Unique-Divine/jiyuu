@@ -2065,33 +2065,28 @@ static int check_interface_signature(const char *source, const char *const *para
         expected[count] = cbm_ts_lsp_test_parse_type_text(&arena, params[count], module);
     }
     const CBMType *ret = cbm_ts_lsp_test_parse_type_text(&arena, return_type, module);
-    long budgets[2];
-    for (int i = 0; i < 2; i++) {
-        TSLSPContext ctx;
-        ts_lsp_init(&ctx, &arena, source, (int)strlen(source), NULL, module, false, false, false,
-                    NULL);
-        cbm_ts_lsp_test_set_type_budget(10000);
-        int actual = -1;
-        const CBMType *signature =
-            cbm_ts_lsp_test_interface_method_signature(&ctx, method, &actual, i == 0);
-        budgets[i] = cbm_ts_lsp_test_budget_remaining();
-        ASSERT_EQ(actual, minimum);
-        ASSERT_EQ(signature->kind, CBM_TYPE_FUNC);
-        ASSERT_NULL(signature->data.func.param_names);
-        const CBMType **types = signature->data.func.param_types;
-        if (count > 0) {
-            ASSERT_NOT_NULL(types);
-            for (int j = 0; j < count; j++) {
-                ASSERT(cbm_type_equal(types[j], expected[j]));
-            }
-            ASSERT_NULL(types[count]);
-        } else {
-            ASSERT_NULL(types);
+    TSLSPContext ctx;
+    ts_lsp_init(&ctx, &arena, source, (int)strlen(source), NULL, module, false, false, false,
+                NULL);
+    cbm_ts_lsp_test_set_type_budget(10000);
+    int actual = -1;
+    const CBMType *signature =
+        cbm_ts_lsp_test_interface_method_signature(&ctx, method, &actual);
+    ASSERT_EQ(actual, minimum);
+    ASSERT_EQ(signature->kind, CBM_TYPE_FUNC);
+    ASSERT_NULL(signature->data.func.param_names);
+    const CBMType **types = signature->data.func.param_types;
+    if (count > 0) {
+        ASSERT_NOT_NULL(types);
+        for (int j = 0; j < count; j++) {
+            ASSERT(cbm_type_equal(types[j], expected[j]));
         }
-        ASSERT(cbm_type_equal(signature->data.func.return_types[0], ret));
-        ASSERT_NULL(signature->data.func.return_types[1]);
+        ASSERT_NULL(types[count]);
+    } else {
+        ASSERT_NULL(types);
     }
-    ASSERT_EQ(budgets[0], budgets[1]);
+    ASSERT(cbm_type_equal(signature->data.func.return_types[0], ret));
+    ASSERT_NULL(signature->data.func.return_types[1]);
     cbm_arena_destroy(&arena);
     ts_tree_delete(tree);
     ts_parser_delete(parser);

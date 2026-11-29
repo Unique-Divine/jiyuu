@@ -1885,93 +1885,11 @@ void cbm_ts_lsp_test_infer_implicit_returns(TSLSPContext *ctx, TSNode root, CBMT
 }
 #endif
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-/* Interface methods are synthesized after definition extraction and therefore
- * cannot consume the CBMLSPDef ordered carrier.  Build their FUNC type from the
- * AST without matching by QN (overloads intentionally share a QN). */
-static const CBMType *interface_method_signature_from_ast_c(TSLSPContext *ctx, TSNode method,
-                                                            int *out_min_params) {
-    const CBMType *param_types[32] = {0};
-    int param_count = 0;
-    int min_params = 0;
-    TSNode params =
-        ts_node_child_by_field_name(method, "parameters", TS_LSP_FIELD_LEN("parameters"));
-    if (!ts_node_is_null(params)) {
-        uint32_t count = ts_node_named_child_count(params);
-        for (uint32_t i = 0; i < count && param_count < 31; i++) {
-            TSNode param = ts_node_named_child(params, i);
-            const char *kind = ts_node_type(param);
-            if (strcmp(kind, "required_parameter") != 0 &&
-                strcmp(kind, "optional_parameter") != 0) {
-                continue;
-            }
-
-            TSNode pattern =
-                ts_node_child_by_field_name(param, "pattern", TS_LSP_FIELD_LEN("pattern"));
-            if (ts_node_is_null(pattern)) {
-                pattern = ts_node_child_by_field_name(param, "name", TS_LSP_FIELD_LEN("name"));
-            }
-            if (!ts_node_is_null(pattern)) {
-                char *name = node_text(ctx, pattern);
-                if (name && strcmp(name, "this") == 0)
-                    continue;
-            }
-
-            const CBMType *param_type = cbm_type_unknown();
-            TSNode annotation =
-                ts_node_child_by_field_name(param, "type", TS_LSP_FIELD_LEN("type"));
-            if (ts_node_is_null(annotation)) {
-                uint32_t child_count = ts_node_named_child_count(param);
-                for (uint32_t j = 0; j < child_count; j++) {
-                    TSNode child = ts_node_named_child(param, j);
-                    if (strcmp(ts_node_type(child), "type_annotation") == 0) {
-                        annotation = child;
-                        break;
-                    }
-                }
-            }
-            if (!ts_node_is_null(annotation)) {
-                TSNode type_node = strcmp(ts_node_type(annotation), "type_annotation") == 0
-                                       ? ts_node_named_child(annotation, 0)
-                                       : annotation;
-                if (!ts_node_is_null(type_node))
-                    param_type = ts_parse_type_node(ctx, type_node);
-            }
-            param_types[param_count++] = param_type;
-
-            if (strcmp(kind, "required_parameter") == 0) {
-                TSNode value =
-                    ts_node_child_by_field_name(param, "value", TS_LSP_FIELD_LEN("value"));
-                bool rest =
-                    !ts_node_is_null(pattern) && strcmp(ts_node_type(pattern), "rest_pattern") == 0;
-                if (ts_node_is_null(value) && !rest)
-                    min_params++;
-            }
-        }
-    }
-    param_types[param_count] = NULL;
-
-    const CBMType *return_type = cbm_type_unknown();
-    TSNode return_node =
-        ts_node_child_by_field_name(method, "return_type", TS_LSP_FIELD_LEN("return_type"));
-    if (!ts_node_is_null(return_node)) {
-        TSNode type_node = strcmp(ts_node_type(return_node), "type_annotation") == 0
-                               ? ts_node_named_child(return_node, 0)
-                               : return_node;
-        if (!ts_node_is_null(type_node))
-            return_type = ts_parse_type_node(ctx, type_node);
-    }
-    const CBMType *return_types[2] = {return_type, NULL};
-    if (out_min_params)
-        *out_min_params = min_params;
-    return cbm_type_func(ctx->arena, NULL, param_count ? param_types : NULL, return_types);
-}
-#endif
-
 extern const CBMType *cbm_rust_ts_interface_method_signature(
     TSLSPContext *, CBMArena *, const char *, TSNode, int *,
     const CBMType *(*parse_type)(TSLSPContext *, TSNode));
 
+/* Interface overloads can share a qualified name. Build each signature from its declaration. */
 static const CBMType *interface_method_signature_from_ast(TSLSPContext *ctx, TSNode method,
                                                           int *out_min_params) {
     return cbm_rust_ts_interface_method_signature(ctx, ctx->arena, ctx->source, method,
@@ -1980,9 +1898,7 @@ static const CBMType *interface_method_signature_from_ast(TSLSPContext *ctx, TSN
 
 #ifdef CBM_ENABLE_TEST_SEAMS
 const CBMType *cbm_ts_lsp_test_interface_method_signature(TSLSPContext *ctx, TSNode method,
-                                                          int *out_min_params, bool legacy) {
-    if (legacy)
-        return interface_method_signature_from_ast_c(ctx, method, out_min_params);
+                                                          int *out_min_params) {
     return interface_method_signature_from_ast(ctx, method, out_min_params);
 }
 #endif
