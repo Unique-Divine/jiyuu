@@ -7254,12 +7254,8 @@ extern bool cbm_rust_is_primitive(const char *name);
 extern bool cbm_rust_is_void_macro(const char *name);
 extern bool cbm_rust_is_string_macro(const char *name);
 extern bool cbm_rust_is_prelude_trait_method(const char *name);
-extern bool cbm_rust_is_primitive_c(const char *name);
-extern bool cbm_rust_is_void_macro_c(const char *name);
-extern bool cbm_rust_is_string_macro_c(const char *name);
-extern bool cbm_rust_is_prelude_trait_method_c(const char *name);
 
-TEST(rustlsp_builtin_classifier_parity) {
+TEST(rustlsp_builtin_classifier_regression) {
     const char *primitives[] = {
         "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128",
         "usize", "f32", "f64", "bool", "char", "str", "()", "!",
@@ -7290,43 +7286,37 @@ TEST(rustlsp_builtin_classifier_parity) {
     };
     const struct {
         bool (*rust)(const char *);
-        bool (*c)(const char *);
         const char *const *names;
         size_t count;
     } categories[] = {
-        {cbm_rust_is_primitive, cbm_rust_is_primitive_c,
-         primitives, sizeof(primitives) / sizeof(primitives[0])},
-        {cbm_rust_is_void_macro, cbm_rust_is_void_macro_c,
-         void_macros, sizeof(void_macros) / sizeof(void_macros[0])},
-        {cbm_rust_is_string_macro, cbm_rust_is_string_macro_c,
-         string_macros, sizeof(string_macros) / sizeof(string_macros[0])},
-        {cbm_rust_is_prelude_trait_method, cbm_rust_is_prelude_trait_method_c,
-         prelude_methods, sizeof(prelude_methods) / sizeof(prelude_methods[0])},
-        {NULL, NULL, other, sizeof(other) / sizeof(other[0])},
+        {cbm_rust_is_primitive, primitives, sizeof(primitives) / sizeof(primitives[0])},
+        {cbm_rust_is_void_macro, void_macros, sizeof(void_macros) / sizeof(void_macros[0])},
+        {cbm_rust_is_string_macro, string_macros, sizeof(string_macros) / sizeof(string_macros[0])},
+        {cbm_rust_is_prelude_trait_method, prelude_methods,
+         sizeof(prelude_methods) / sizeof(prelude_methods[0])},
+        {NULL, other, sizeof(other) / sizeof(other[0])},
     };
     size_t case_count = 0;
     for (size_t group = 0; group < sizeof(categories) / sizeof(categories[0]); group++) {
         for (size_t i = 0; i < categories[group].count; i++) {
             const char *name = categories[group].names[i];
             for (size_t classifier = 0; categories[classifier].rust; classifier++) {
-                bool reference = categories[classifier].c(name);
                 bool actual = categories[classifier].rust(name);
-                if (reference != actual || actual != (group == classifier)) {
-                    printf("\n  Builtin case group %zu, entry %zu, classifier %zu: C=%d Rust=%d\n",
-                           group, i, classifier, reference, actual);
+                if (actual != (group == classifier)) {
+                    printf("\n  Builtin case group %zu, entry %zu, classifier %zu: Rust=%d\n",
+                           group, i, classifier, actual);
                 }
-                ASSERT_EQ(reference, actual);
                 ASSERT_EQ(group == classifier, actual);
             }
             case_count++;
         }
     }
-    printf("\n  Verified %zu Rust builtin classifier parity cases.\n", case_count);
+    printf("\n  Verified %zu Rust builtin classifier regression cases.\n", case_count);
     PASS();
 }
 
 void suite_rust_lsp(void) {
-    RUN_TEST(rustlsp_builtin_classifier_parity);
+    RUN_TEST(rustlsp_builtin_classifier_regression);
     /* Free function dispatch */
     RUN_TEST(rustlsp_free_function_call);
     RUN_TEST(rustlsp_two_free_functions);

@@ -8,7 +8,7 @@
  * The compilation unit is split into clearly-labelled sections:
  *
  *   1.  Init + helpers            (~150 lines)
- *   2.  Builtin / prelude tables  (~100 lines)
+ *   2.  Builtin / prelude tables  (rust_builtins.rs)
  *   3.  Path & use resolution     (~250 lines)
  *   4.  Type-AST → CBMType        (~250 lines)
  *   5.  Generic substitution      (~150 lines)
@@ -55,6 +55,10 @@ static const CBMRegisteredFunc *rust_lookup_method_in_trait(RustLSPContext *ctx,
                                                             const char *method_name,
                                                             bool allow_abstract);
 static char *rust_node_text(RustLSPContext *ctx, TSNode node);
+extern bool cbm_rust_is_primitive(const char *name);
+extern bool cbm_rust_is_void_macro(const char *name);
+extern bool cbm_rust_is_string_macro(const char *name);
+extern bool cbm_rust_is_prelude_trait_method(const char *name);
 extern const char *cbm_rust_path_normalize(CBMArena *arena, const char *path);
 extern const char *cbm_rust_path_leaf(const char *path);
 extern const char *cbm_rust_path_prelude(const char *name);
@@ -130,112 +134,6 @@ void rust_lsp_add_glob(RustLSPContext *ctx, const char *module_qn) {
 
 static char *rust_node_text(RustLSPContext *ctx, TSNode node) {
     return cbm_node_text(ctx->arena, node, ctx->source);
-}
-
-/* ════════════════════════════════════════════════════════════════════
- * 2. Builtin / prelude tables
- * ════════════════════════════════════════════════════════════════════ */
-
-extern bool cbm_rust_is_primitive(const char *name);
-extern bool cbm_rust_is_void_macro(const char *name);
-extern bool cbm_rust_is_string_macro(const char *name);
-extern bool cbm_rust_is_prelude_trait_method(const char *name);
-
-/* Rust primitive types that the grammar reports as `primitive_type`. */
-static const char *RUST_PRIMITIVES[] = {"i8",   "i16",  "i32", "i64",  "i128",  "isize", "u8",
-                                        "u16",  "u32",  "u64", "u128", "usize", "f32",   "f64",
-                                        "bool", "char", "str", "()",   "!",     NULL};
-
-bool cbm_rust_is_primitive_c(const char *name) {
-    if (!name) {
-        return false;
-    }
-    for (const char **p = RUST_PRIMITIVES; *p; p++) {
-        if (strcmp(*p, name) == 0) {
-            return true;
-        }
-    }
-    return false;
-}
-
-/* Names of macros that behave like println-family: side effects only,
- * return type `()`. */
-bool cbm_rust_is_void_macro_c(const char *name) {
-    if (!name) {
-        return false;
-    }
-    static const char *m[] = {"println",
-                              "print",
-                              "eprintln",
-                              "eprint",
-                              "panic",
-                              "unimplemented",
-                              "todo",
-                              "unreachable",
-                              "assert",
-                              "assert_eq",
-                              "assert_ne",
-                              "debug_assert",
-                              "debug_assert_eq",
-                              "debug_assert_ne",
-                              "writeln",
-                              "write",
-                              NULL};
-    for (const char **p = m; *p; p++) {
-        if (strcmp(*p, name) == 0) {
-            return true;
-        }
-    }
-    return false;
-}
-
-/* Names of macros that produce a `String` value. */
-bool cbm_rust_is_string_macro_c(const char *name) {
-    if (!name) {
-        return false;
-    }
-    return strcmp(name, "format") == 0 || strcmp(name, "concat") == 0 ||
-           strcmp(name, "stringify") == 0 || strcmp(name, "env") == 0 ||
-           strcmp(name, "include_str") == 0;
-}
-
-/* Prelude trait names whose method short-names we treat as universally
- * available (for emit-on-best-effort when we cannot pin down the trait
- * impl). Borrowed from `core::prelude::v1`. */
-bool cbm_rust_is_prelude_trait_method_c(const char *method_name) {
-    if (!method_name) {
-        return false;
-    }
-    static const char *m[] = {/* Clone / Copy / Default */
-                              "clone", "default",
-                              /* PartialEq / Eq / PartialOrd / Ord */
-                              "eq", "ne", "cmp", "partial_cmp", "lt", "le", "gt", "ge",
-                              /* Hash */
-                              "hash",
-                              /* Display / Debug */
-                              "fmt", "to_string",
-                              /* From / Into / TryFrom / TryInto */
-                              "from", "into", "try_from", "try_into",
-                              /* AsRef / AsMut / Borrow / BorrowMut */
-                              "as_ref", "as_mut", "borrow", "borrow_mut",
-                              /* Deref */
-                              "deref", "deref_mut",
-                              /* Drop */
-                              "drop",
-                              /* Iterator (most-used subset) */
-                              "next", "iter", "iter_mut", "into_iter", "map", "filter", "fold",
-                              "for_each", "collect", "count", "sum", "max", "min", "any", "all",
-                              "find", "position", "enumerate", "zip", "chain", "take", "skip",
-                              "rev", "cloned", "copied", "by_ref", "step_by", "flat_map", "flatten",
-                              "filter_map", "peekable",
-                              /* Future */
-                              "poll", NULL};
-    for (const char **p = m; *p; p++) {
-        if (strcmp(*p, method_name) == 0) {
-            return true;
-        }
-    }
-    return false;
 }
 
 /* ════════════════════════════════════════════════════════════════════
