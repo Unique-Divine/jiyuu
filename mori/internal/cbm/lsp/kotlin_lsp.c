@@ -1014,9 +1014,9 @@ static const char *kt_qn_for_class_decl(KotlinLSPContext *ctx, TSNode class_node
 
 extern const char **cbm_kotlin_class_fields(KotlinLSPContext *ctx, CBMArena *arena,
                                             const TSNode *declaration, const CBMType ***field_types);
-const CBMType *cbm_kotlin_field_initializer_type(KotlinLSPContext *ctx, const TSNode *node);
+const CBMType *cbm_kotlin_eval_expression_type(KotlinLSPContext *ctx, const TSNode *node);
 
-const CBMType *cbm_kotlin_field_initializer_type(KotlinLSPContext *ctx, const TSNode *node) {
+const CBMType *cbm_kotlin_eval_expression_type(KotlinLSPContext *ctx, const TSNode *node) {
     cbm_ffi_ts_node_written(node);
     return kotlin_eval_expr_type(ctx, *node);
 }
@@ -2333,7 +2333,15 @@ static void kt_bind_property_to_scope(KotlinLSPContext *ctx, TSNode prop) {
     }
 }
 
-static TSNode kt_bare_assignable_identifier(TSNode node) {
+extern bool cbm_kotlin_bare_assignable_identifier(const TSNode *node, TSNode *identifier);
+extern void cbm_kotlin_bind_assignment(KotlinLSPContext *ctx, CBMScope **scope,
+                                        const CBMTypeRegistry *registry, const TSNode *assignment);
+extern void cbm_kotlin_invalidate_branch_aliases(KotlinLSPContext *ctx, CBMScope *scope,
+                                                  const TSNode *node);
+void cbm_kotlin_bind_assignment_c(KotlinLSPContext *ctx, TSNode assignment);
+void cbm_kotlin_invalidate_branch_aliases_c(KotlinLSPContext *ctx, TSNode node);
+
+static TSNode kt_bare_assignable_identifier_c(TSNode node) {
     TSNode none;
     memset(&none, 0, sizeof(none));
     for (int depth = 0; depth < 5 && !ts_node_is_null(node); depth++) {
@@ -2356,6 +2364,10 @@ static TSNode kt_bare_assignable_identifier(TSNode node) {
 }
 
 static void kt_bind_assignment_to_scope(KotlinLSPContext *ctx, TSNode assignment) {
+    cbm_kotlin_bind_assignment(ctx, &ctx->current_scope, ctx->registry, &assignment);
+}
+
+void cbm_kotlin_bind_assignment_c(KotlinLSPContext *ctx, TSNode assignment) {
     TSNode lhs = kt_field_named(assignment, "left");
     TSNode rhs = kt_field_named(assignment, "right");
     uint32_t nc = ts_node_named_child_count(assignment);
@@ -2363,7 +2375,7 @@ static void kt_bind_assignment_to_scope(KotlinLSPContext *ctx, TSNode assignment
         lhs = ts_node_named_child(assignment, 0);
     if (ts_node_is_null(rhs) && nc > 1)
         rhs = ts_node_named_child(assignment, nc - 1);
-    lhs = kt_bare_assignable_identifier(lhs);
+    lhs = kt_bare_assignable_identifier_c(lhs);
     if (ts_node_is_null(lhs) || ts_node_is_null(rhs)) {
         return;
     }
@@ -2382,6 +2394,10 @@ static void kt_bind_assignment_to_scope(KotlinLSPContext *ctx, TSNode assignment
 }
 
 static void kt_invalidate_conditionally_assigned_aliases(KotlinLSPContext *ctx, TSNode node) {
+    cbm_kotlin_invalidate_branch_aliases(ctx, ctx ? ctx->current_scope : NULL, &node);
+}
+
+void cbm_kotlin_invalidate_branch_aliases_c(KotlinLSPContext *ctx, TSNode node) {
     if (!ctx || ts_node_is_null(node))
         return;
     const char *kind = ts_node_type(node);
@@ -2395,7 +2411,7 @@ static void kt_invalidate_conditionally_assigned_aliases(KotlinLSPContext *ctx, 
         if (ts_node_is_null(lhs) && ts_node_named_child_count(node) > 0) {
             lhs = ts_node_named_child(node, 0);
         }
-        lhs = kt_bare_assignable_identifier(lhs);
+        lhs = kt_bare_assignable_identifier_c(lhs);
         if (!ts_node_is_null(lhs)) {
             char *name = kt_node_text(ctx, lhs);
             if (name) {
@@ -2409,7 +2425,7 @@ static void kt_invalidate_conditionally_assigned_aliases(KotlinLSPContext *ctx, 
     }
     uint32_t nc = ts_node_named_child_count(node);
     for (uint32_t i = 0; i < nc; i++) {
-        kt_invalidate_conditionally_assigned_aliases(ctx, ts_node_named_child(node, i));
+        cbm_kotlin_invalidate_branch_aliases_c(ctx, ts_node_named_child(node, i));
     }
 }
 
@@ -2904,8 +2920,9 @@ static void kt_process_statement(KotlinLSPContext *ctx, TSNode stmt) {
         if (ts_node_is_null(lhs) && ts_node_named_child_count(stmt) > 0) {
             lhs = ts_node_named_child(stmt, 0);
         }
-        TSNode bare_lhs = kt_bare_assignable_identifier(lhs);
-        if (!ts_node_is_null(bare_lhs)) {
+        TSNode bare_lhs;
+        if (cbm_kotlin_bare_assignable_identifier(&lhs, &bare_lhs)) {
+            cbm_ffi_ts_node_written(&bare_lhs);
             (void)kotlin_eval_expr_type(ctx, bare_lhs);
         } else if (kt_node_is(lhs, "navigation_expression")) {
             (void)kt_eval_navigation_expression_type(ctx, lhs);
