@@ -1267,64 +1267,6 @@ void cbm_run_java_lsp_cross(CBMArena *arena, const char *source, int source_len,
     cbm_java_run_cross_fallback(&ctx, &view);
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-void cbm_run_java_lsp_cross_c(CBMArena *arena, const char *source, int source_len,
-                              const char *module_qn, CBMLSPDef *defs, int def_count,
-                              const char **import_names, const char **import_qns, int import_count,
-                              TSTree *cached_tree, CBMResolvedCallArray *out) {
-    if (!arena || !source)
-        return;
-
-    CBMTypeRegistry reg;
-    cbm_registry_init(&reg, arena);
-    cbm_java_stdlib_register(&reg, arena);
-
-    /* Register cross-file defs. */
-    cbm_java_register_lsp_defs(arena, &reg, defs, def_count);
-
-    /* Build the hash indexes: without this every lookup_type/func/method in
-     * the walk below is a LINEAR scan over the whole cross registry —
-     * O(lookups x defs) per file. Index allocations go to a per-call scratch
-     * arena: reg's arena is the pipeline-lifetime result arena, and per-file
-     * bucket allocations there accumulate GBs across a large repo. */
-    CBMArena idx_arena;
-    cbm_arena_init(&idx_arena);
-    cbm_registry_finalize_into(&reg, &idx_arena);
-
-    /* Parse if needed. */
-    TSTree *tree = cached_tree;
-    bool owns_tree = false;
-    if (!tree) {
-        TSParser *parser = ts_parser_new();
-        ts_parser_set_language(parser, tree_sitter_java());
-        tree = cbm_parse_source(parser, source, (uint32_t)source_len, (TSParseOptions){0});
-        ts_parser_delete(parser);
-        owns_tree = true;
-    }
-    if (!tree) {
-        cbm_arena_destroy(&idx_arena);
-        return;
-    }
-    TSNode root = ts_tree_root_node(tree);
-
-    JavaLSPContext ctx;
-    java_lsp_init(&ctx, arena, source, source_len, &reg, NULL, module_qn, out);
-
-    /* Apply caller-supplied imports. */
-    for (int i = 0; i < import_count; i++) {
-        if (!import_names[i] || !import_qns[i])
-            continue;
-        java_lsp_add_import(&ctx, import_names[i], import_qns[i], CBM_JAVA_IMPORT_TYPE);
-    }
-
-    java_lsp_process_file(&ctx, root);
-    cbm_arena_destroy(&idx_arena);
-
-    if (owns_tree)
-        ts_tree_delete(tree);
-}
-#endif
-
 void cbm_batch_java_lsp_cross(CBMArena *arena, CBMBatchJavaLSPFile *files, int file_count,
                               CBMResolvedCallArray *out) {
     if (!files || file_count <= 0)

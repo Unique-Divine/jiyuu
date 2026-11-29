@@ -186,12 +186,6 @@ void cbm_run_java_lsp_cross(CBMArena *arena, const char *source, int source_len,
                             const char *module_qn, CBMLSPDef *defs, int def_count,
                             const char **import_names, const char **import_qns, int import_count,
                             TSTree *cached_tree, CBMResolvedCallArray *out);
-#ifdef CBM_ENABLE_TEST_SEAMS
-void cbm_run_java_lsp_cross_c(CBMArena *arena, const char *source, int source_len,
-                              const char *module_qn, CBMLSPDef *defs, int def_count,
-                              const char **import_names, const char **import_qns, int import_count,
-                              TSTree *cached_tree, CBMResolvedCallArray *out);
-#endif
 
 /* Register the Java standard library (java.lang/util/io/etc.) into reg.
  * Implementation lives in generated/java_stdlib_data.c. */

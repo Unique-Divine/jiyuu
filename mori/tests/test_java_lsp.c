@@ -5193,7 +5193,7 @@ TEST(jlsp_file_overlay_regression) {
     PASS();
 }
 
-TEST(jlsp_cross_fallback_parity) {
+TEST(jlsp_cross_fallback_regression) {
     enum { NORMAL, NO_ARENA, NO_SOURCE, NO_OUTPUT, NO_MODULE };
     const char *local = "class Main { void run(String s) { s.length(); } }";
     const char *peer = "class Main { void run(fixture.Peer p) { p.hit(); p.hit(); } }";
@@ -5270,25 +5270,17 @@ TEST(jlsp_cross_fallback_parity) {
         const char **names = cases[i].aliases ? aliases : NULL;
         const char **qns = cases[i].aliases ? targets : NULL;
         CBMLSPDef *input_defs = cases[i].def_count > 0 ? defs : NULL;
-        CBMArena c_arena, rust_arena;
-        cbm_arena_init(&c_arena);
-        cbm_arena_init(&rust_arena);
-        CBMResolvedCallArray c_calls = {0}, calls = {0};
-        cbm_resolvedcall_push(&c_calls, &c_arena, seed);
-        cbm_resolvedcall_push(&calls, &rust_arena, seed);
-        cbm_run_java_lsp_cross_c(mode == NO_ARENA ? NULL : &c_arena, input, (int)len, module,
-                                 input_defs, cases[i].def_count, names, qns, cases[i].import_count,
-                                 tree, mode == NO_OUTPUT ? NULL : &c_calls);
-        cbm_run_java_lsp_cross(mode == NO_ARENA ? NULL : &rust_arena, input, (int)len, module,
+        CBMArena arena;
+        cbm_arena_init(&arena);
+        CBMResolvedCallArray calls = {0};
+        cbm_resolvedcall_push(&calls, &arena, seed);
+        cbm_run_java_lsp_cross(mode == NO_ARENA ? NULL : &arena, input, (int)len, module,
                                input_defs, cases[i].def_count, names, qns, cases[i].import_count,
                                cases[i].parse_fresh ? NULL : tree,
                                mode == NO_OUTPUT ? NULL : &calls);
 
         int want = cases[i].hits + 1;
-        bool matches = calls.count == want && c_calls.count == want &&
-                       jlsp_equal_file_call(&seed, &calls.items[0]);
-        for (int j = 0; matches && j < want; j++)
-            matches = jlsp_equal_file_call(&c_calls.items[j], &calls.items[j]);
+        bool matches = calls.count == want && jlsp_equal_file_call(&seed, &calls.items[0]);
         const char *caller = mode == NO_MODULE ? "Main.run" : "fixture.Main.run";
         for (int j = 1; matches && j < want; j++) {
             const CBMResolvedCall *call = &calls.items[j];
@@ -5306,11 +5298,11 @@ TEST(jlsp_cross_fallback_parity) {
                       (j == 1 || calls.items[j - 1].site_end_byte <= call->site_start_byte);
         }
         if (!matches) {
-            printf("\n  Java cross fallback case %zu got %d C rows and %d Rust rows, expected %d\n",
-                   i, c_calls.count, calls.count, want);
+            printf("\n  Java cross fallback case %zu got %d rows, expected %d\n",
+                   i, calls.count, want);
             for (int j = 1; j < calls.count; j++) {
                 const CBMResolvedCall *call = &calls.items[j];
-                printf("    Rust row %d: %s -> %s [%s %.2f %s]\n", j,
+                printf("    Row %d: %s -> %s [%s %.2f %s]\n", j,
                        call->caller_qn ? call->caller_qn : "(null)",
                        call->callee_qn ? call->callee_qn : "(null)",
                        call->strategy ? call->strategy : "(null)", call->confidence,
@@ -5318,14 +5310,13 @@ TEST(jlsp_cross_fallback_parity) {
             }
             failed++;
         }
-        cbm_arena_destroy(&rust_arena);
-        cbm_arena_destroy(&c_arena);
+        cbm_arena_destroy(&arena);
         ASSERT_FALSE(ts_node_has_error(ts_tree_root_node(tree)));
         ts_tree_delete(tree);
     }
     ts_parser_delete(parser);
     ASSERT_EQ(0, failed);
-    printf("\n  Compared %zu Java cross fallback cases in C and Rust.\n", count);
+    printf("\n  Verified %zu Java cross fallback cases.\n", count);
     PASS();
 }
 
@@ -5352,7 +5343,7 @@ void suite_java_lsp(void) {
     RUN_TEST(jlsp_cross_defs_regression);
     RUN_TEST(jlsp_shared_registry_regression);
     RUN_TEST(jlsp_file_overlay_regression);
-    RUN_TEST(jlsp_cross_fallback_parity);
+    RUN_TEST(jlsp_cross_fallback_regression);
     /* Strings / java.lang */
     RUN_TEST(jlsp_string_length);
     RUN_TEST(jlsp_string_concat_method);
