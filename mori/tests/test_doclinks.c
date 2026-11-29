@@ -1429,7 +1429,7 @@ TEST(doclinks_cs_import_indexes) {
     PASS();
 }
 
-TEST(doclinks_cs_namespaces) {
+TEST(doclinks_cs_namespaces_parity) {
     char tmp[] = "/tmp/cbm_dlcs_namespaces_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
     th_write_file(TH_PATH(tmp, "Empty.cs"), "");
@@ -1446,22 +1446,43 @@ TEST(doclinks_cs_namespaces) {
                   "namespace Catalog.Grüße { public class NonAscii { } }\n");
     th_write_file(TH_PATH(tmp, "tests/Hidden.cs"),
                   "namespace Catalog.Tests { public class Hidden { } }\n");
+    th_write_file(TH_PATH(tmp, "System.cs"),
+                  "namespace System { public class FrameworkMarker { } }\n");
     th_write_file(TH_PATH(tmp, "Docs.cs"),
                   "using Alias = Catalog.Shared;\n"
+                  "using System;\n"
                   "/// <summary><see cref=\"Catalog.Row0.Item0\"/>\n"
                   "/// <see cref=\"Catalog.Row259.Item259\"/> <see cref=\"Alias.Thing\"/>\n"
                   "/// <see cref=\"global::Catalog.Shared.Other\"/>\n"
                   "/// <see cref=\"Catalog.Grüße.NonAscii\"/> <see cref=\"Catalog.Tests.Hidden\"/>\n"
+                  "/// <see cref=\"Catalog.Absent\"/> <see cref=\"System.Absent\"/>\n"
+                  "/// <see cref=\"FrameworkMarker\"/> <see cref=\"UnqualifiedMissing\"/>\n"
                   "/// <see cref=\"Catalog.Row1.Absent\"/></summary>\n"
                   "public class Docs { }\n");
 
     char db[512];
+    char c_db[512];
     snprintf(db, sizeof(db), "%s/namespaces.db", tmp);
+    snprintf(c_db, sizeof(c_db), "%s/namespaces-c.db", tmp);
     ASSERT_EQ(dm_index(tmp, db, NULL), 0);
+    cbm_doclink_cs_test_use_c_namespace_view(true);
+    int rc = dm_index(tmp, c_db, NULL);
+    cbm_doclink_cs_test_use_c_namespace_view(false);
+    ASSERT_EQ(rc, 0);
+    char *rust = dm_doclink_state(db);
+    char *c = dm_doclink_state(c_db);
+    ASSERT_NOT_NULL(rust);
+    ASSERT_NOT_NULL(c);
+    ASSERT_STR_EQ(rust, c);
+    free(rust);
+    free(c);
 
     char props[256];
     int n;
-    const char *targets[] = {"Rows.Item0", "Rows.Item259", "One.Thing", "Two.Other", "Two.NonAscii"};
+    const char *targets[] = {
+        "Rows.Item0", "Rows.Item259", "One.Thing", "Two.Other", "Two.NonAscii",
+        "System.FrameworkMarker",
+    };
     for (size_t i = 0; i < sizeof(targets) / sizeof(targets[0]); i++) {
         dm_edge(db, "Docs.Docs", targets[i], props, sizeof(props), &n);
         ASSERT_EQ(n, 1);
@@ -1471,6 +1492,11 @@ TEST(doclinks_cs_namespaces) {
     ASSERT_STR_EQ(reason, "test_only_target");
     dm_row(db, "Docs.cs", "Catalog.Row1.Absent", reason, sizeof(reason), NULL, 0);
     ASSERT_STR_EQ(reason, "missing");
+    const char *open_names[] = {"Catalog.Absent", "System.Absent", "UnqualifiedMissing"};
+    for (size_t i = 0; i < sizeof(open_names) / sizeof(open_names[0]); i++) {
+        dm_row(db, "Docs.cs", open_names[i], reason, sizeof(reason), NULL, 0);
+        ASSERT_STR_EQ(reason, "external");
+    }
     th_cleanup(tmp);
     PASS();
 }
@@ -2243,7 +2269,7 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_cs_hierarchy);
     RUN_TEST(doclinks_cs_entity_names);
     RUN_TEST(doclinks_cs_import_indexes);
-    RUN_TEST(doclinks_cs_namespaces);
+    RUN_TEST(doclinks_cs_namespaces_parity);
     RUN_TEST(doclinks_cs_member_index);
     RUN_TEST(doclinks_cs_units);
     RUN_TEST(doclinks_cs_entity_build);
