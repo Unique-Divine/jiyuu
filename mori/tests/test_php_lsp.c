@@ -7176,12 +7176,128 @@ TEST(phplsp_class_names) {
     PASS();
 }
 
+TEST(phplsp_stored_signature_parity) {
+#define LONG_SIGNATURE "A1234567890123456789012345678901234567890123456789012345678901234567890Type"
+    static const struct {
+        const char *text;
+        CBMTypeKind kind;
+        const char *name;
+        bool prefix;
+    } types[] = {
+        {NULL, CBM_TYPE_UNKNOWN, NULL, false},
+        {"", CBM_TYPE_UNKNOWN, NULL, false},
+        {": ?", CBM_TYPE_UNKNOWN, NULL, false},
+        {" ? int", CBM_TYPE_BUILTIN, "int", false},
+        {"int ", CBM_TYPE_BUILTIN, "int", false},
+        {"self", CBM_TYPE_BUILTIN, "self", false},
+        {"null", CBM_TYPE_BUILTIN, "null", false},
+        {"null ", CBM_TYPE_UNKNOWN, NULL, false},
+        {"null|Model", CBM_TYPE_UNKNOWN, NULL, false},
+        {"int|Model", CBM_TYPE_BUILTIN, "int", false},
+        {"Local & Later|Ignored", CBM_TYPE_NAMED, "Local", true},
+        {"Local|Later&Ignored", CBM_TYPE_NAMED, "Local", true},
+        {"Local\\Child", CBM_TYPE_NAMED, "Local.Child", true},
+        {"?\\Vendor\\Item & Later", CBM_TYPE_NAMED, "Vendor.Item", false},
+        {"Alias", CBM_TYPE_NAMED, "Lib.Models", false},
+        {"Alias\\Item", CBM_TYPE_NAMED, "Lib.ModelsItem", false},
+        {"|Ignored", CBM_TYPE_UNKNOWN, NULL, false},
+        {LONG_SIGNATURE, CBM_TYPE_NAMED, LONG_SIGNATURE, true},
+    };
+    static const struct {
+        const char *text;
+        const char *items[6];
+    } lists[] = {
+        {NULL, {NULL}},
+        {"", {NULL}},
+        {"Name", {"Name", NULL}},
+        {"|", {"", "", NULL}},
+        {"A||B|A|", {"A", "", "B", "A", "", NULL}},
+        {"|A| B|", {"", "A", " B", "", NULL}},
+        {" A |B\t ", {" A ", "B\t ", NULL}},
+        {LONG_SIGNATURE "|End", {LONG_SIGNATURE, "End", NULL}},
+    };
+#undef LONG_SIGNATURE
+    static const struct {
+        const char *module;
+        const char *namespace;
+        const char *prefix;
+    } scenes[] = {
+        {"test.file", "App.Namespace", "App.Namespace"},
+        {"test.file", "", "test.file"},
+        {"", NULL, ""},
+        {NULL, "", NULL},
+    };
+    const char *local[] = {"Alias", "Alias"};
+    const char *targets[] = {"Lib.Models", "Lib.Other"};
+    size_t type_count = sizeof(types) / sizeof(types[0]);
+    size_t list_count = sizeof(lists) / sizeof(lists[0]);
+    size_t scene_count = sizeof(scenes) / sizeof(scenes[0]);
+    int mismatches = 0;
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    for (size_t i = 0; i < scene_count; i++) {
+        for (size_t j = 0; j < type_count; j++) {
+            const CBMType *c = cbm_php_parse_return_type_text_c(
+                &arena, types[j].text, scenes[i].module, scenes[i].namespace, local, targets, 2);
+            const CBMType *rust = cbm_php_parse_return_type_text(
+                &arena, types[j].text, scenes[i].module, scenes[i].namespace, local, targets, 2);
+            const char *name = types[j].name;
+            if (types[j].prefix && scenes[i].prefix)
+                name = cbm_arena_sprintf(&arena, "%s.%s", scenes[i].prefix, name);
+            const char *actual = phplsp_declared_type_name(rust);
+            if (!cbm_type_equal(c, rust) || rust->kind != types[j].kind ||
+                !phplookup_same(actual, name)) {
+                printf("\n  PHP stored signature case %zu in scene %zu: C ", j, i);
+                phplsp_print_doc_type(c);
+                printf(", Rust ");
+                phplsp_print_doc_type(rust);
+                printf(", expected %d/%s\n", types[j].kind, name ? name : "(none)");
+                mismatches++;
+            }
+        }
+    }
+    for (size_t i = 0; i < list_count; i++) {
+        const char **c = cbm_php_split_pipe_c(&arena, lists[i].text);
+        const char **rust = cbm_php_split_pipe(&arena, lists[i].text);
+        if (!lists[i].items[0]) {
+            if (c || rust) {
+                printf("\n  PHP stored list %zu: expected no list\n", i);
+                mismatches++;
+            }
+            continue;
+        }
+        if (!c || !rust) {
+            printf("\n  PHP stored list %zu missing from %s\n", i, !c ? "C" : "Rust");
+            mismatches++;
+            continue;
+        }
+        for (size_t j = 0;; j++) {
+            const char *expected = lists[i].items[j];
+            if (!phplookup_same(c[j], rust[j]) || !phplookup_same(rust[j], expected)) {
+                printf("\n  PHP stored list %zu item %zu: C [%s], Rust [%s], expected [%s]\n", i, j,
+                       c[j] ? c[j] : "(end)", rust[j] ? rust[j] : "(end)",
+                       expected ? expected : "(end)");
+                mismatches++;
+                break;
+            }
+            if (!expected)
+                break;
+        }
+    }
+    cbm_arena_destroy(&arena);
+    ASSERT_EQ(0, mismatches);
+    printf("\n  Compared %zu stored PHP signature types and %zu pipe-separated lists in C and Rust.\n",
+           scene_count * type_count, list_count);
+    PASS();
+}
+
 SUITE(php_lsp) {
     RUN_TEST(phplsp_declared_types);
     RUN_TEST(phplsp_namespace_and_use_declarations);
     RUN_TEST(phplsp_phpdoc_types);
     RUN_TEST(phplsp_phpdoc_comments_and_tags);
     RUN_TEST(phplsp_class_names);
+    RUN_TEST(phplsp_stored_signature_parity);
     RUN_TEST(phplsp_project_function_binding_keeps_its_exact_target);
     RUN_TEST(phplsp_vendor_function_and_const_do_not_veto_project_class_alias);
     RUN_TEST(phplsp_vendor_complete_empty_is_distinct_from_unknown);
