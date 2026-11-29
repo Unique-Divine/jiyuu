@@ -16,8 +16,8 @@ use std::ptr;
 #[repr(C)]
 #[derive(Default)]
 pub(in crate::csharp_doc_links) struct File {
-    path: *const c_char,
-    module: *const c_char,
+    pub(in crate::csharp_doc_links) path: *const c_char,
+    pub(in crate::csharp_doc_links) module: *const c_char,
     test: bool,
     stub: bool,
     pub(in crate::csharp_doc_links) unit: c_int,
@@ -27,10 +27,10 @@ pub(in crate::csharp_doc_links) struct File {
     region_count: c_int,
     pub(in crate::csharp_doc_links) usings: *mut Using,
     pub(in crate::csharp_doc_links) using_count: c_int,
-    types: *mut Type,
-    type_count: c_int,
-    members: *mut Member,
-    member_count: c_int,
+    pub(in crate::csharp_doc_links) types: *mut Type,
+    pub(in crate::csharp_doc_links) type_count: c_int,
+    pub(in crate::csharp_doc_links) members: *mut Member,
+    pub(in crate::csharp_doc_links) member_count: c_int,
     members_by_start: *mut c_int,
     type_parameters: *mut TypeParameter,
     type_parameter_count: c_int,

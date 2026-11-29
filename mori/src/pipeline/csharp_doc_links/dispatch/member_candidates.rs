@@ -39,7 +39,9 @@ pub(in crate::csharp_doc_links) struct Spans {
 }
 
 impl Spans {
-    pub(super) fn indices(self) -> impl Iterator<Item = usize> {
+    pub(in crate::csharp_doc_links) fn indices(
+        self,
+    ) -> impl Iterator<Item = usize> {
         (0..self.count as usize)
             .flat_map(move |i| self.low[i] as usize..self.high[i] as usize)
     }
@@ -86,11 +88,18 @@ struct MemberApi {
         *const c_char,
         bool,
     ) -> Resolution,
-    bind_written: unsafe extern "C" fn(
+    signature_spans: unsafe extern "C" fn(
         *const Context,
         c_int,
-        *const Query,
-        *const Use,
+        *const c_char,
+        c_int,
+        *const c_char,
+    ) -> Spans,
+    bind_spans: unsafe extern "C" fn(
+        *const Context,
+        *const Spans,
+        bool,
+        c_int,
     ) -> Resolution,
 }
 
@@ -262,24 +271,38 @@ impl Candidates<'_> {
         (named, None)
     }
 
+    fn bounded(&self, usage: &Use) -> Resolution {
+        if !usage.has_params {
+            return Resolution::ambiguous(LIMIT_AMBIGUITY);
+        }
+        let entity = self.input.entity;
+        // SAFETY: The parsed reference borrows a live NUL-terminated signature.
+        let reference = unsafe { &*usage.reference };
+        let spans = unsafe {
+            (self.api.signature_spans)(
+                self.context,
+                entity,
+                self.query.name,
+                1,
+                reference.signature.as_ptr().cast(),
+            )
+        };
+        if spans.total == 0 || reference.unknown_signature {
+            return Resolution::ambiguous(LIMIT_AMBIGUITY);
+        }
+        unsafe {
+            ffi_output::written(&raw const spans, 1);
+            (self.api.bind_spans)(self.context, &spans, usage.exact, entity)
+        }
+    }
+
     fn choose(&mut self) -> Decision {
         // SAFETY: The caller's reference use lives for the call.
         let usage = unsafe { &*self.input.usage };
         let (named, resolution) = if self.input.spans.total == 0 {
             (false, None)
         } else if self.input.spans.total > MAX_OVERLOADS {
-            let result = if usage.has_params {
-                unsafe {
-                    (self.api.bind_written)(
-                        self.context,
-                        self.input.entity,
-                        self.query,
-                        self.input.usage,
-                    )
-                }
-            } else {
-                Resolution::ambiguous(LIMIT_AMBIGUITY)
-            };
+            let result = self.bounded(usage);
             (false, Some(result))
         } else if usage.has_params {
             self.signed(usage)

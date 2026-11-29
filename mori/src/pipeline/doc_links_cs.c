@@ -1016,10 +1016,6 @@ static void entity_twins(cs_index_t *ix) {
 
 /* ── Node binding ────────────────────────────────────────────────── */
 
-extern bool mori_cs_doclink_bind_nodes(const cbm_gbuf_t *graph, const char *module,
-                                      cs_type_t *types, int type_count, cs_member_t *members,
-                                      int member_count);
-
 /* ── Members by entity and name ──────────────────────────────────── */
 
 extern bool mori_cs_doclink_mark_special(cs_index_t *ix, CBMHashTable *table,
@@ -1246,10 +1242,6 @@ typedef struct {
     cs_memo_t *memo;
 } cs_ctx_t;
 
-static cs_res_t res_ambiguous(cs_why_t why) {
-    return (cs_res_t){.st = CS_UNRES, .reason = CBM_DOCLINK_REASON_AMBIGUOUS, .why = why};
-}
-
 /* ── Visibility and candidates ───────────────────────────────────── */
 
 extern bool mori_cs_doclink_entity_visible(const cs_entity_t *entities, int count,
@@ -1357,6 +1349,11 @@ typedef struct {
 extern void mori_cs_doclink_member_spans(const cs_member_view_t *index,
                                          const cs_member_query_t *query, cs_mspans_t *out);
 
+extern void mori_cs_doclink_query_member_spans(const cs_member_view_t *index,
+                                              const cs_member_query_t *query, bool constructors,
+                                              cs_mspans_t *out);
+extern bool mori_cs_doclink_declares_default_constructor(const cs_member_view_t *index, int ent);
+
 static cs_mspans_t mref_spans(const cs_index_t *ix, int ent, const char *name, int group,
                               const char *sig) {
     const cs_member_builder_t builder = member_builder((cs_index_t *)ix);
@@ -1370,10 +1367,13 @@ static cs_mspans_t mref_spans(const cs_index_t *ix, int ent, const char *name, i
 /* The members `ent` declares under the query's name. A type's own name names
  * its constructors, which no lookup by name finds. */
 static cs_mspans_t member_spans(const cs_ctx_t *c, int ent, const cs_query_t *q) {
-    if (!q->ctors && strcmp(q->name, c->ix->ents[ent].name) == 0) {
-        return (cs_mspans_t){0};
-    }
-    return mref_spans(c->ix, ent, q->name, CS_NONE, NULL);
+    const cs_index_t *ix = c->ix;
+    const cs_member_builder_t builder = member_builder((cs_index_t *)ix);
+    const cs_member_view_t index = {&builder, ix->ents, ix->nents, ix->mrefs, ix->nmrefs};
+    const cs_member_query_t query = {ent, q->name, CS_NONE, NULL};
+    cs_mspans_t spans;
+    mori_cs_doclink_query_member_spans(&index, &query, q->ctors, &spans);
+    return spans;
 }
 
 typedef struct {
@@ -1611,18 +1611,12 @@ static cs_member_info_t member_definition(const cs_ctx_t *c, const cs_mref_t *re
     return (cs_member_info_t){m->sig, m->arity, m->kind, m->is_static};
 }
 
-static cs_res_t bind_written_signature(const cs_ctx_t *c, int ent, const cs_query_t *q,
-                                        const cs_use_t *u) {
-    cs_mspans_t written = mref_spans(c->ix, ent, q->name, SKIP_ONE, u->r->sig);
-    return written.total > 0 && !u->r->sig_unknown ? bind_members(c, &written, u->exact, ent)
-                                                    : res_ambiguous(CS_WHY_LIMIT);
-}
-
 typedef struct {
     cs_member_info_t (*definition)(const cs_ctx_t *, const cs_mref_t *);
     int (*fit)(const cs_ctx_t *, const cs_ref_t *, cs_where_t, const cs_mref_t *);
     cs_res_t (*bind)(const cs_ctx_t *, int, const char *, int, const char *, bool);
-    cs_res_t (*bind_written)(const cs_ctx_t *, int, const cs_query_t *, const cs_use_t *);
+    cs_mspans_t (*signature_spans)(const cs_ctx_t *, int, const char *, int, const char *);
+    cs_res_t (*bind_spans)(const cs_ctx_t *, const cs_mspans_t *, bool, int);
 } cs_member_api_t;
 
 typedef struct {
@@ -1654,7 +1648,8 @@ static const cs_member_api_t member_api = {
     .definition = member_definition,
     .fit = sig_fit,
     .bind = bind_signature,
-    .bind_written = bind_written_signature,
+    .signature_spans = target_member_spans,
+    .bind_spans = bind_members,
 };
 
 static cs_mb_t members_result(const cs_ctx_t *c, int ent, const cs_query_t *q, const cs_use_t *u,
@@ -1710,15 +1705,9 @@ static bool unseen_part_declares(const cs_ctx_t *c, int ent, const char *name, i
 /* True when `ent` declares an instance constructor without parameters. */
 static bool declares_default_ctor(const cs_ctx_t *c, int ent) {
     const cs_index_t *ix = c->ix;
-    cs_mspans_t sp = mref_spans(ix, ent, ix->ents[ent].name, SKIP_ONE, "");
-    for (int s = 0; s < sp.n; s++) {
-        for (int i = sp.lo[s]; i < sp.hi[s]; i++) {
-            if (!mref_member(ix, &ix->mrefs[i])->is_static) {
-                return true;
-            }
-        }
-    }
-    return false;
+    const cs_member_builder_t builder = member_builder((cs_index_t *)ix);
+    const cs_member_view_t index = {&builder, ix->ents, ix->nents, ix->mrefs, ix->nmrefs};
+    return mori_cs_doclink_declares_default_constructor(&index, ent);
 }
 
 /* ── Scope lookup ────────────────────────────────────────────────── */
@@ -2518,49 +2507,52 @@ static void *build_failed(cs_index_t *ix, const char *step, const char *reason, 
     return NULL;
 }
 
-/* The index's tables and the project files. false when memory ran out. */
+typedef struct {
+    cs_index_t *index;
+    CBMArena *arena;
+    CBMHashTable **hashes[10];
+    cs_stats_t **stats;
+    size_t stats_bytes;
+    cbm_msb_t **model;
+    cs_file_t **files;
+    int file_count;
+    int **run_to_file;
+    int run_count;
+    cs_ns_t **namespaces;
+    int *namespace_count;
+    int *namespace_capacity;
+    void *(*allocate_zeroed)(cs_index_t *, size_t);
+} cs_index_tables_t;
+
+extern bool mori_cs_doclink_init_tables(const cs_index_tables_t *input);
+
 static bool build_tables(cs_index_t *ix, const cbm_doclink_build_in_t *in) {
-    cbm_arena_init(&ix->arena);
     ix->project = in->ctx->project_name;
     ix->bind_inherited = CS_BIND_INHERITED;
 #if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
     ix->bind_inherited = ix->bind_inherited || atomic_load(&cs_test_enable_inherited);
 #endif
-    ix->ns_by_key = cbm_ht_create(CBM_SZ_1K);
-    ix->ent_by_key = cbm_ht_create(CBM_SZ_4K);
-    ix->type_names = cbm_ht_create(CBM_SZ_4K);
-    ix->quarantine = cbm_ht_create(CBM_SZ_64);
-    ix->quarantine_test = cbm_ht_create(CBM_SZ_64);
-    ix->unit_by_dir = cbm_ht_create(CBM_SZ_256);
-    ix->project_dirs = cbm_ht_create(CBM_SZ_256);
-    ix->project_above = cbm_ht_create(CBM_SZ_256);
-    ix->group_by_stem = cbm_ht_create(CBM_SZ_256);
-    ix->specials = cbm_ht_create(CBM_SZ_256);
-    ix->stats = (cs_stats_t *)cbm_calloc(CBM_MEM_CLASS_OTHER, sizeof(cs_stats_t));
-    ix->msb = cbm_msb_new();
     ix->nfiles = in->file_count;
-    ix->files = (cs_file_t *)ix_zalloc(ix, (size_t)in->file_count * sizeof(cs_file_t));
     ix->run_count = in->run_file_count;
-    ix->run_to_file = (int *)cbm_alloc(CBM_MEM_CLASS_OTHER,
-                                       ((size_t)in->run_file_count + SKIP_ONE) * sizeof(int));
-    if (!ix->ns_by_key || !ix->ent_by_key || !ix->type_names || !ix->quarantine ||
-        !ix->quarantine_test || !ix->unit_by_dir || !ix->project_dirs || !ix->project_above ||
-        !ix->group_by_stem || !ix->specials || !ix->stats || !ix->msb || !ix->files ||
-        !ix->run_to_file) {
-        return false;
-    }
-    for (int i = 0; i < in->run_file_count; i++) {
-        ix->run_to_file[i] = CS_NONE;
-    }
-    /* namespace 0: the global one */
-    ix->nss = (cs_ns_t *)ix_zalloc(ix, CBM_SZ_256 * sizeof(cs_ns_t));
-    if (!ix->nss) {
-        return false;
-    }
-    ix->nscap = CBM_SZ_256;
-    ix->nnss = SKIP_ONE;
-    ix->nss[0] = (cs_ns_t){.parent = CS_NONE, .name = ""};
-    return collect_projects(ix, in);
+    const cs_index_tables_t tables = {
+        .index = ix,
+        .arena = &ix->arena,
+        .hashes = {&ix->ns_by_key, &ix->ent_by_key, &ix->type_names, &ix->quarantine,
+                   &ix->quarantine_test, &ix->unit_by_dir, &ix->project_dirs,
+                   &ix->project_above, &ix->group_by_stem, &ix->specials},
+        .stats = &ix->stats,
+        .stats_bytes = sizeof(cs_stats_t),
+        .model = &ix->msb,
+        .files = &ix->files,
+        .file_count = in->file_count,
+        .run_to_file = &ix->run_to_file,
+        .run_count = in->run_file_count,
+        .namespaces = &ix->nss,
+        .namespace_count = &ix->nnss,
+        .namespace_capacity = &ix->nscap,
+        .allocate_zeroed = ix_zalloc,
+    };
+    return mori_cs_doclink_init_tables(&tables) && collect_projects(ix, in);
 }
 
 static void undo_begin(cs_index_t *ix) {
@@ -2667,43 +2659,11 @@ static const char *build_files(cs_index_t *ix, const cbm_doclink_build_in_t *in)
     return mori_cs_doclink_build_files(&input, &api);
 }
 
-typedef struct {
-    const char *path;
-    int idx;
-} cs_file_order_t;
+extern bool mori_cs_doclink_bind_file_nodes(const cbm_gbuf_t *graph, cs_file_t *files,
+                                           int count, bool *oom, void (*work)(uint64_t));
 
-static int file_order_cmp(const void *a, const void *b) {
-    const cs_file_order_t *x = (const cs_file_order_t *)a;
-    const cs_file_order_t *y = (const cs_file_order_t *)b;
-    int c = strcmp(x->path ? x->path : "", y->path ? y->path : "");
-    return c ? c : (x->idx > y->idx) - (x->idx < y->idx);
-}
-
-/* Bind every file's declarations to graph nodes in path order. Return false
- * when memory runs out. */
-static bool build_nodes(cs_index_t *ix, const cbm_gbuf_t *g) {
-    cs_file_order_t *order = (cs_file_order_t *)cbm_alloc(
-        CBM_MEM_CLASS_OTHER, (size_t)(ix->nfiles ? ix->nfiles : 1) * sizeof(*order));
-    bool ok = order != NULL;
-    if (!order) {
-        ix->oom = true;
-    }
-    for (int i = 0; ok && i < ix->nfiles; i++) {
-        order[i] = (cs_file_order_t){ix->files[i].rel_path, i};
-    }
-    if (ok && ix->nfiles > 1) {
-        qsort(order, (size_t)ix->nfiles, sizeof(*order), file_order_cmp);
-    }
-    for (int i = 0; ok && i < ix->nfiles; i++) {
-        cs_file_t *f = &ix->files[order[i].idx];
-        /* Rust visits each declaration twice to group and bind its name. */
-        cs_scratch_work(PAIR_LEN * ((uint64_t)f->ntypes + (uint64_t)f->nmembers));
-        ok = mori_cs_doclink_bind_nodes(g, f->module_qn, f->types, f->ntypes, f->members,
-                                        f->nmembers);
-        ix->oom = ix->oom || !ok;
-    }
-    cbm_free(CBM_MEM_CLASS_OTHER, order);
-    return ok;
+static bool bind_index_nodes(cs_index_t *ix, const cbm_doclink_build_in_t *in) {
+    return mori_cs_doclink_bind_file_nodes(in->graph, ix->files, ix->nfiles, &ix->oom, cs_scratch_work);
 }
 
 static void log_index(const cs_index_t *ix, const cs_msb_totals_t *msb) {
@@ -2737,45 +2697,74 @@ static void log_index(const cs_index_t *ix, const cs_msb_totals_t *msb) {
                  "imports_outside", b[2], "open_projects", b[3]);
 }
 
-static void *cs_build(const cbm_doclink_build_in_t *in) {
-    cs_index_t *ix = (cs_index_t *)cbm_calloc(CBM_MEM_CLASS_OTHER, sizeof(*ix));
-    if (!ix) {
-        return NULL;
-    }
-    if (!build_tables(ix, in)) {
-        return build_failed(ix, "tables", "alloc", NULL);
-    }
-    const char *bad = build_files(ix, in);
-    if (bad) {
-        return build_failed(ix, "scopes", bad[0] ? "bad_scope" : "alloc", bad);
-    }
-    cs_msb_totals_t msb = {0};
-    if (!units_collect_usings(ix, &msb)) {
-        return build_failed(ix, "projects", "alloc", NULL);
-    }
-    if (!build_entities(ix) || !entity_units(ix) || !entity_fulls(ix) || !build_named(ix)) {
-        return build_failed(ix, "entities", "alloc", NULL);
-    }
-    entity_twins(ix);
-    if (!build_nodes(ix, in->graph) || !build_binds(ix) || !build_mrefs(ix) || !build_extras(ix)) {
-        return build_failed(ix, "nodes", "alloc", NULL);
-    }
-    if (!build_name_scopes(ix) || !resolve_usings(ix)) {
-        return build_failed(ix, "usings", "alloc", NULL);
-    }
-    if (!resolve_bases(ix) || !spread_open(ix) || ix->oom) {
-        return build_failed(ix, "bases", "alloc", NULL);
-    }
-    /* only now: what the build's own lookups saw of the units' directives
-     * was not yet the whole index (NULL when memory ran out: no memo) */
+typedef struct {
+    cs_index_t *(*allocate)(void);
+    bool (*tables)(cs_index_t *, const cbm_doclink_build_in_t *);
+    const char *(*files)(cs_index_t *, const cbm_doclink_build_in_t *);
+    bool (*project_usings)(cs_index_t *, cs_msb_totals_t *);
+    bool (*entities)(cs_index_t *);
+    bool (*entity_units)(cs_index_t *);
+    bool (*complete_declarations)(cs_index_t *);
+    bool (*type_names)(cs_index_t *);
+    void (*join_projects)(cs_index_t *);
+    bool (*graph_nodes)(cs_index_t *, const cbm_doclink_build_in_t *);
+    bool (*declarations)(cs_index_t *);
+    bool (*member_names)(cs_index_t *);
+    bool (*extra_parts)(cs_index_t *);
+    bool (*import_names)(cs_index_t *);
+    bool (*using_targets)(cs_index_t *);
+    bool (*base_types)(cs_index_t *);
+    bool (*open_bases)(cs_index_t *);
+    bool (*oom)(cs_index_t *);
+    void (*finish)(cs_index_t *, const cs_msb_totals_t *);
+    void *(*failed)(cs_index_t *, const char *, const char *, const char *);
+} cs_index_builder_t;
+
+extern void *mori_cs_doclink_build(const cs_index_builder_t *api, const cbm_doclink_build_in_t *in);
+
+static cs_index_t *allocate_index(void) {
+    return cbm_calloc(CBM_MEM_CLASS_OTHER, sizeof(cs_index_t));
+}
+
+static bool index_oom(cs_index_t *ix) {
+    return ix->oom;
+}
+
+static void publish_index(cs_index_t *ix, const cs_msb_totals_t *totals) {
+    /* Build lookups ran before all the unit directives were available. */
 #if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
     if (!atomic_load(&cs_test_no_unit_memo))
 #endif
     {
         ix->unit_memo = mori_cs_doclink_unit_memo_new();
     }
-    log_index(ix, &msb);
-    return ix;
+    log_index(ix, totals);
+}
+
+static void *cs_build(const cbm_doclink_build_in_t *in) {
+    static const cs_index_builder_t api = {
+        .allocate = allocate_index,
+        .tables = build_tables,
+        .files = build_files,
+        .project_usings = units_collect_usings,
+        .entities = build_entities,
+        .entity_units = entity_units,
+        .complete_declarations = entity_fulls,
+        .type_names = build_named,
+        .join_projects = entity_twins,
+        .graph_nodes = bind_index_nodes,
+        .declarations = build_binds,
+        .member_names = build_mrefs,
+        .extra_parts = build_extras,
+        .import_names = build_name_scopes,
+        .using_targets = resolve_usings,
+        .base_types = resolve_bases,
+        .open_bases = spread_open,
+        .oom = index_oom,
+        .finish = publish_index,
+        .failed = build_failed,
+    };
+    return mori_cs_doclink_build(&api, in);
 }
 
 /* The working state of one file's references: the memo of their lookups. */

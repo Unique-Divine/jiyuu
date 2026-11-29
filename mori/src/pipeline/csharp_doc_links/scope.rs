@@ -2,8 +2,8 @@
 
 pub(in crate::csharp_doc_links) mod files;
 mod location;
-mod namespaces;
-mod node_binding;
+pub(in crate::csharp_doc_links) mod namespaces;
+pub(in crate::csharp_doc_links) mod node_binding;
 mod rejected;
 mod signature;
 mod transactions;
@@ -96,7 +96,7 @@ pub(super) struct Member {
     arity: c_int,
     pub(super) kind: u8,
     pub(super) explicit: bool,
-    is_static: bool,
+    pub(super) is_static: bool,
     pub(super) name: *const c_char,
     pub(super) signature: *const c_char,
     params: c_int,

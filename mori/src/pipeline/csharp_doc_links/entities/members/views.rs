@@ -32,36 +32,81 @@ struct RowIndex {
     member_count: c_int,
 }
 
+impl RowIndex {
+    fn spans(&self, query: &MemberQuery) -> Spans {
+        let entities = unsafe { initialized(self.entities, self.entity_count) };
+        let mut spans = Spans::default();
+        for entity in view(entities, query.entity) {
+            let query = MemberQuery { entity, ..*query };
+            let mut high = 0;
+            let low = unsafe {
+                member_range(
+                    self.builder,
+                    self.members,
+                    self.member_count,
+                    &query,
+                    &mut high,
+                )
+            };
+            if low < high {
+                spans.low[spans.count as usize] = low;
+                spans.high[spans.count as usize] = high;
+                spans.count += 1;
+                spans.total += high - low;
+            }
+        }
+        spans
+    }
+}
+
 #[unsafe(no_mangle)]
 unsafe extern "C" fn mori_cs_doclink_member_spans(
     index: *const RowIndex,
     query: *const MemberQuery,
     out: *mut Spans,
 ) {
-    // SAFETY: The native caller supplies the live sorted table and query.
+    // SAFETY: The native caller supplies a live sorted table and query.
     let (index, query) = unsafe { (&*index, &*query) };
-    let entities = unsafe { initialized(index.entities, index.entity_count) };
-    let mut spans = Spans::default();
-    for entity in view(entities, query.entity) {
-        let query = MemberQuery { entity, ..*query };
-        let mut high = 0;
-        let low = unsafe {
-            member_range(
-                index.builder,
-                index.members,
-                index.member_count,
-                &query,
-                &mut high,
-            )
-        };
-        if low < high {
-            spans.low[spans.count as usize] = low;
-            spans.high[spans.count as usize] = high;
-            spans.count += 1;
-            spans.total += high - low;
-        }
-    }
+    unsafe { ffi_output::write(out, index.spans(query)) };
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_cs_doclink_query_member_spans(
+    index: *const RowIndex,
+    query: *const MemberQuery,
+    constructors: bool,
+    out: *mut Spans,
+) {
+    // SAFETY: Both names belong to the published index or the live query.
+    let (index, query) = unsafe { (&*index, &*query) };
+    let entity = unsafe { &*index.entities.add(query.entity as usize) };
+    let spans = if !constructors && name(query.name) == name(entity.name) {
+        Spans::default()
+    } else {
+        index.spans(query)
+    };
     unsafe { ffi_output::write(out, spans) };
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_cs_doclink_declares_default_constructor(
+    index: *const RowIndex,
+    entity: c_int,
+) -> bool {
+    // SAFETY: The entity and member references identify live rows in this index.
+    let index = unsafe { &*index };
+    let name = unsafe { (*index.entities.add(entity as usize)).name };
+    let spans = index.spans(&MemberQuery {
+        entity,
+        name,
+        group: 1,
+        signature: c"".as_ptr(),
+    });
+    let builder = unsafe { &*index.builder };
+    spans.indices().any(|row| {
+        let member = unsafe { &*index.members.add(row) };
+        !builder.member(member).is_static
+    })
 }
 
 #[repr(C)]

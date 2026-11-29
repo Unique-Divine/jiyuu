@@ -2564,6 +2564,47 @@ TEST(doclinks_cs_project_usings) {
     PASS();
 }
 
+TEST(doclinks_cs_index_build) {
+    char tmp[] = "/tmp/cbm_dlcs_index_build_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    th_write_file(TH_PATH(tmp, "App/App.csproj"),
+                  "<Project Sdk=\"Microsoft.NET.Sdk\">\n"
+                  "  <ItemGroup><Using Include=\"Lib\" /></ItemGroup>\n"
+                  "</Project>\n");
+    th_write_file(TH_PATH(tmp, "Shared/Base.cs"),
+                  "namespace Lib { public class Base { public int Value; } }\n");
+    th_write_file(TH_PATH(tmp, "App/Tools.cs"),
+                  "namespace Lib { public partial class Tools : Base { public int Number; } }\n");
+    th_write_file(TH_PATH(tmp, "App/More.cs"),
+                  "namespace Lib { public partial class Tools { public void Run() { } } }\n");
+    th_write_file(TH_PATH(tmp, "App/Empty.cs"), "");
+    th_write_file(TH_PATH(tmp, "App/Docs.cs"),
+                  "/// <see cref=\"Tools\"/> <see cref=\"Tools.Run()\"/>\n"
+                  "/// <see cref=\"Tools.Number\"/> <see cref=\"Tools.Missing\"/>\n"
+                  "public class Docs { }\n");
+    char db[512];
+    snprintf(db, sizeof(db), "%s/graph.db", tmp);
+    ASSERT_EQ(dm_index(tmp, db, NULL), 0);
+    char props[256];
+    int n;
+    dm_edge(db, "Docs.Docs", "More.Tools.Run", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    dm_edge(db, "Docs.Docs", "Tools.Tools.Number", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+
+    const cbm_pipeline_ctx_t ctx = {.project_name = "p"};
+    cbm_gbuf_t *graph = cbm_gbuf_new("p", ".");
+    ASSERT_NOT_NULL(graph);
+    const cbm_doclink_build_in_t empty = {.ctx = &ctx, .graph = graph};
+    const cbm_doclink_resolver_t *resolver = &cbm_doclink_cs_resolver;
+    void *empty_rust = resolver->build(&empty);
+    ASSERT_NOT_NULL(empty_rust);
+    resolver->destroy(empty_rust);
+    cbm_gbuf_free(graph);
+    th_cleanup(tmp);
+    PASS();
+}
+
 /* ── Suite ───────────────────────────────────────────────────────── */
 
 int test_rst_resolver_regression(void);
@@ -2637,4 +2678,5 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_cs_member_views);
     RUN_TEST(doclinks_cs_link_dispatch);
     RUN_TEST(doclinks_cs_project_usings);
+    RUN_TEST(doclinks_cs_index_build);
 }
