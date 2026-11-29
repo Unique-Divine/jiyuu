@@ -102,7 +102,7 @@ typedef struct {
     /* Debug mode (CBM_LSP_DEBUG env). */
     bool debug;
 
-    /* java_receiver_is_external's answers for the packages probed so far
+    /* External receiver classification results for the packages probed so far
      * (a few per file), so each costs one registry walk. */
     const char *ext_memo_pkg[JAVA_EXT_MEMO];
     bool ext_memo_val[JAVA_EXT_MEMO];
@@ -121,9 +121,6 @@ void java_lsp_add_import(JavaLSPContext *ctx, const char *local_name, const char
 /* ── Walking / resolution ─────────────────────────────────────────── */
 
 void java_lsp_process_file(JavaLSPContext *ctx, TSNode root);
-#ifdef CBM_ENABLE_TEST_SEAMS
-void java_lsp_process_file_c_calls(JavaLSPContext *ctx, TSNode root);
-#endif
 
 /* Evaluate the type of an arbitrary Java expression node. May return
  * cbm_type_unknown(); never returns NULL. */

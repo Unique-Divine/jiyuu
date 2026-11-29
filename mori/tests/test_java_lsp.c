@@ -3137,7 +3137,7 @@ TEST(jlsp_top_level_walk_regression) {
     PASS();
 }
 
-TEST(jlsp_call_edge_parity) {
+TEST(jlsp_call_edge_regression) {
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
     if (!ts_parser_set_language(parser, tree_sitter_java())) {
@@ -3288,47 +3288,27 @@ TEST(jlsp_call_edge_parity) {
             continue;
         }
         TSNode root = ts_tree_root_node(tree);
-        CBMResolvedCallArray outputs[2] = {0};
-        void (*walkers[])(JavaLSPContext *, TSNode) = {
-            java_lsp_process_file_c_calls, java_lsp_process_file,
-        };
-        for (size_t w = 0; w < sizeof(walkers) / sizeof(walkers[0]); w++) {
-            JavaLSPContext ctx;
-            java_lsp_init(&ctx, &arena, source, len, &registry, "fixture", "fixture.Main", &outputs[w]);
-            walkers[w](&ctx, root);
-            if (outputs[w].count != cases[i].call_count || ctx.ext_memo_next != cases[i].memo_count) {
-                printf("\n  Java call-edge case %zu, implementation %zu, calls %d/%d, package probes %d/%d\n",
-                       i, w, outputs[w].count, cases[i].call_count, ctx.ext_memo_next, cases[i].memo_count);
-                mismatches++;
-            }
-            for (int j = 0; j < outputs[w].count && j < cases[i].call_count; j++) {
-                const CBMResolvedCall *call = &outputs[w].items[j];
-                if (!jlsp_equal_optional_text(call->callee_qn, cases[i].calls[j].callee) ||
-                    !jlsp_equal_optional_text(call->strategy, cases[i].calls[j].strategy) ||
-                    !jlsp_equal_optional_text(call->reason, cases[i].calls[j].reason) ||
-                    call->confidence != cases[i].calls[j].confidence || call->kind != cases[i].calls[j].kind ||
-                    call->source_origin != CBM_SOURCE_ORIGIN_RAW ||
-                    call->site_end_byte <= call->site_start_byte || call->callee_sig) {
-                    printf("\n  Java call-edge case %zu, implementation %zu, call %d differed (%s, %s, %.2f, %s)\n",
-                           i, w, j, call->callee_qn ? call->callee_qn : "(null)",
-                           call->strategy ? call->strategy : "(null)", call->confidence,
-                           call->reason ? call->reason : "(null)");
-                    mismatches++;
-                }
-            }
+        CBMResolvedCallArray output = {0};
+        JavaLSPContext ctx;
+        java_lsp_init(&ctx, &arena, source, len, &registry, "fixture", "fixture.Main", &output);
+        java_lsp_process_file(&ctx, root);
+        if (output.count != cases[i].call_count || ctx.ext_memo_next != cases[i].memo_count) {
+            printf("\n  Java call-edge case %zu, calls %d/%d, package probes %d/%d\n",
+                   i, output.count, cases[i].call_count, ctx.ext_memo_next, cases[i].memo_count);
+            mismatches++;
         }
-        for (int j = 0; j < outputs[0].count && j < outputs[1].count; j++) {
-            const CBMResolvedCall *c = &outputs[0].items[j];
-            const CBMResolvedCall *rust = &outputs[1].items[j];
-            if (!jlsp_equal_optional_text(c->caller_qn, rust->caller_qn) ||
-                !jlsp_equal_optional_text(c->callee_qn, rust->callee_qn) ||
-                !jlsp_equal_optional_text(c->strategy, rust->strategy) ||
-                !jlsp_equal_optional_text(c->reason, rust->reason) ||
-                !jlsp_equal_optional_text(c->callee_sig, rust->callee_sig) ||
-                c->confidence != rust->confidence || c->kind != rust->kind ||
-                c->source_origin != rust->source_origin ||
-                c->site_start_byte != rust->site_start_byte || c->site_end_byte != rust->site_end_byte) {
-                printf("\n  Java call-edge case %zu, call %d differed between C and Rust\n", i, j);
+        for (int j = 0; j < output.count && j < cases[i].call_count; j++) {
+            const CBMResolvedCall *call = &output.items[j];
+            if (!jlsp_equal_optional_text(call->callee_qn, cases[i].calls[j].callee) ||
+                !jlsp_equal_optional_text(call->strategy, cases[i].calls[j].strategy) ||
+                !jlsp_equal_optional_text(call->reason, cases[i].calls[j].reason) ||
+                call->confidence != cases[i].calls[j].confidence || call->kind != cases[i].calls[j].kind ||
+                call->source_origin != CBM_SOURCE_ORIGIN_RAW ||
+                call->site_end_byte <= call->site_start_byte || call->callee_sig) {
+                printf("\n  Java call-edge case %zu, call %d differed (%s, %s, %.2f, %s)\n",
+                       i, j, call->callee_qn ? call->callee_qn : "(null)",
+                       call->strategy ? call->strategy : "(null)", call->confidence,
+                       call->reason ? call->reason : "(null)");
                 mismatches++;
             }
         }
@@ -3337,7 +3317,7 @@ TEST(jlsp_call_edge_parity) {
     cbm_arena_destroy(&arena);
     ts_parser_delete(parser);
     ASSERT_EQ(0, mismatches);
-    printf("\n  Compared %zu Java call-edge cases in C and Rust.\n", count);
+    printf("\n  Verified %zu Java call-edge cases.\n", count);
     PASS();
 }
 
@@ -3352,7 +3332,7 @@ void suite_java_lsp(void) {
     RUN_TEST(jlsp_compound_expression_regression);
     RUN_TEST(jlsp_statement_scope_regression);
     RUN_TEST(jlsp_top_level_walk_regression);
-    RUN_TEST(jlsp_call_edge_parity);
+    RUN_TEST(jlsp_call_edge_regression);
     /* Strings / java.lang */
     RUN_TEST(jlsp_string_length);
     RUN_TEST(jlsp_string_concat_method);
