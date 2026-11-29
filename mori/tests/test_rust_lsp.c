@@ -8593,10 +8593,8 @@ TEST(rustlsp_operator_regression) {
 extern const CBMType *cbm_rust_substitute_type(CBMArena *arena, const CBMType *type,
                                                 const char *const *params,
                                                 const CBMType *const *args);
-extern const CBMType *cbm_rust_substitute_type_c(CBMArena *arena, const CBMType *type,
-                                                  const char **params, const CBMType **args);
 
-TEST(rustlsp_substitution_parity) {
+TEST(rustlsp_substitution_regression) {
     CBMArena arena;
     cbm_arena_init(&arena);
     const char *params[] = {"T", "T", "U", NULL};
@@ -8639,18 +8637,15 @@ TEST(rustlsp_substitution_parity) {
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         const CBMType *got = cbm_rust_substitute_type(&arena, cases[i].input, cases[i].params, cases[i].args);
-        const CBMType *reference =
-            cbm_rust_substitute_type_c(&arena, cases[i].input, cases[i].params, cases[i].args);
-        ASSERT_TRUE(cbm_type_equal(reference, got));
         ASSERT_TRUE(cbm_type_equal(cases[i].expected, got));
     }
     cbm_arena_destroy(&arena);
-    printf("\n  Verified %zu Rust type substitution parity cases.\n", sizeof(cases) / sizeof(cases[0]));
+    printf("\n  Verified %zu Rust type substitution regression cases.\n", sizeof(cases) / sizeof(cases[0]));
     PASS();
 }
 
 void suite_rust_lsp(void) {
-    RUN_TEST(rustlsp_substitution_parity);
+    RUN_TEST(rustlsp_substitution_regression);
     RUN_TEST(rustlsp_operator_regression);
     RUN_TEST(rustlsp_macro_expansion_regression);
     RUN_TEST(rustlsp_macro_rules_regression);
