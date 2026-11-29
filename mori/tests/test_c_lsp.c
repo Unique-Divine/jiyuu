@@ -1857,6 +1857,112 @@ TEST(clsp_qualified_name_unavailable_arena) {
     PASS();
 }
 
+static int check_clsp_return_type(CBMArena *arena, const char *text, const char *module,
+                                  const CBMType *expected) {
+    const CBMType *rust = cbm_c_lsp_test_parse_return_type_text(arena, text, module, false);
+    const CBMType *c = cbm_c_lsp_test_parse_return_type_text(arena, text, module, true);
+    ASSERT(cbm_type_equal(rust, c));
+    ASSERT(cbm_type_equal(rust, expected));
+    return 0;
+}
+
+TEST(clsp_return_type_text_scalars_and_wrappers) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    const CBMType *unknown = cbm_type_unknown();
+    const CBMType *integer = cbm_type_builtin(&arena, "int");
+    const CBMType *char_ptr = cbm_type_pointer(&arena, cbm_type_builtin(&arena, "char"));
+    const CBMType *project_ops = cbm_type_named(&arena, "project.Ops");
+    const CBMType *api_ops = cbm_type_named(&arena, "api.Ops");
+    const struct {
+        const char *text;
+        const char *module;
+        const CBMType *type;
+    } cases[] = {
+        {NULL, NULL, unknown},
+        {"", "project", unknown},
+        {"const ", "project", cbm_type_named(&arena, "project.")},
+        {"enum volatile const int", "project", integer},
+        {"char *const __restrict", "project", char_ptr},
+        {"const struct Ops *", "project", cbm_type_pointer(&arena, project_ops)},
+        {"char *[4]", "project", cbm_type_slice(&arena, char_ptr)},
+        {"api::Ops &", "project", cbm_type_reference(&arena, api_ops)},
+        {"api::Ops & &", "project", cbm_type_rvalue_ref(&arena, api_ops)},
+        {"decltype(Ops())", "project", project_ops},
+        {"decltype(auto)", "project", unknown},
+        {"decltype()", NULL, cbm_type_named(&arena, "decltype()")},
+        {"T1", "project", cbm_type_type_param(&arena, "T1")},
+        {"A", "project", cbm_type_named(&arena, "project.A")},
+        {"A:::B", "project", cbm_type_named(&arena, "A.:B")},
+        {"\xff::Kind", "", cbm_type_named(&arena, "\xff.Kind")},
+        {"std::__1::string", "project", cbm_type_named(&arena, "std.__1.string")},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        ASSERT_EQ(check_clsp_return_type(&arena, cases[i].text, cases[i].module, cases[i].type), 0);
+    }
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+TEST(clsp_return_type_text_templates) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    const CBMType *integer = cbm_type_builtin(&arena, "int");
+    const CBMType *letter = cbm_type_builtin(&arena, "char");
+    const CBMType *inner_args[] = {integer, letter};
+    const CBMType *outer_args[] = {
+        cbm_type_reference(&arena, cbm_type_named(&arena, "api.Ops")),
+        cbm_type_template(&arena, "std.Pair", inner_args, 2),
+        cbm_type_type_param(&arena, "T"),
+    };
+    const CBMType *outer = cbm_type_template(&arena, "project.Holder", outer_args, 3);
+    ASSERT_EQ(check_clsp_return_type(&arena, "Holder <api::Ops &, std::Pair<int, char>, , T>",
+                                     "project", outer), 0);
+    const CBMType *dotted = cbm_type_template(&arena, "api.Empty", NULL, 0);
+    ASSERT_EQ(check_clsp_return_type(&arena, "api.Empty<>", "project", dotted), 0);
+
+    const CBMType *capped_args[16];
+    for (size_t i = 0; i < sizeof(capped_args) / sizeof(capped_args[0]); i++)
+        capped_args[i] = integer;
+    const CBMType *capped = cbm_type_template(&arena, "Packed", capped_args, 16);
+    ASSERT_EQ(check_clsp_return_type(&arena, "Packed<int,int,int,int,int,int,int,int,"
+                                             "int,int,int,int,int,int,int,int,char>",
+                                     NULL, capped), 0);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+TEST(clsp_return_type_text_function_pointers) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    const CBMType *integer = cbm_type_builtin(&arena, "int");
+    const CBMType *named_ptr = cbm_type_pointer(&arena, cbm_type_named(&arena, "api.Ops"));
+    const struct {
+        const char *text;
+        const CBMType *result;
+    } cases[] = {
+        {"int (*)(void)", integer},
+        {"api::Ops * (*[4])(int, char)", named_ptr},
+        {"decltype(int (*)(char))", integer},
+        {" (*)(int)", cbm_type_unknown()},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        for (int implementation = 0; implementation < 2; implementation++) {
+            const CBMType *parsed = cbm_c_lsp_test_parse_return_type_text(
+                &arena, cases[i].text, "project", implementation == 0);
+            ASSERT_NOT_NULL(parsed);
+            ASSERT_EQ(parsed->kind, CBM_TYPE_FUNC);
+            ASSERT_NULL(parsed->data.func.param_names);
+            ASSERT_NULL(parsed->data.func.param_types);
+            ASSERT_NOT_NULL(parsed->data.func.return_types);
+            ASSERT(cbm_type_equal(parsed->data.func.return_types[0], cases[i].result));
+            ASSERT_NULL(parsed->data.func.return_types[1]);
+        }
+    }
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
 TEST(clsp_inline_namespace_libc) {
     CBMFileResult *r = extract_cpp("\n"
                                    "namespace std {\n"
@@ -17624,6 +17730,9 @@ SUITE(c_lsp) {
     RUN_TEST(clsp_qualified_name_separators);
     RUN_TEST(clsp_qualified_name_inline_abi_names);
     RUN_TEST(clsp_qualified_name_unavailable_arena);
+    RUN_TEST(clsp_return_type_text_scalars_and_wrappers);
+    RUN_TEST(clsp_return_type_text_templates);
+    RUN_TEST(clsp_return_type_text_function_pointers);
     RUN_TEST(clsp_inline_namespace_gcc);
     RUN_TEST(clsp_implicit_string_conversion);
     RUN_TEST(clsp_numeric_promotion);
