@@ -391,6 +391,10 @@ mod perl_packages;
 mod ts_type_text;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/ts_import_aliases.rs"]
+mod ts_import_aliases;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/rust_use_imports.rs"]
 mod rust_use_imports;
 

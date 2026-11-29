@@ -255,7 +255,8 @@ static bool node_kind_is(TSNode node, const char *kind) {
     return strcmp(ts_node_type(node), kind) == 0;
 }
 
-// Find the first named child of `node` whose kind matches one of the listed kinds.
+#ifdef CBM_ENABLE_TEST_SEAMS
+// Find the first named child of `node` of the specified kind.
 static TSNode find_first_kind(TSNode node, const char *kind) {
     if (ts_node_is_null(node))
         return node;
@@ -268,6 +269,7 @@ static TSNode find_first_kind(TSNode node, const char *kind) {
     TSNode null_node = {0};
     return null_node;
 }
+#endif
 
 /* `reason` carries the name written at the site when it differs from the
  * callee's leaf (`bar()` through `import { foo as bar }`): the pipeline joins an
@@ -3628,7 +3630,8 @@ void ts_lsp_add_import(TSLSPContext *ctx, const char *local_name, const char *mo
     ctx->import_count++;
 }
 
-static void ts_lsp_add_import_alias(TSLSPContext *ctx, const char *local, const char *exported) {
+static void ts_lsp_add_import_alias(void *context, const char *local, const char *exported) {
+    TSLSPContext *ctx = context;
     if ((size_t)ctx->import_alias_count == ctx->import_alias_capacity) {
         /* The arena retains old arrays: grow geometrically so collecting A
          * aliases retains O(A) pointers instead of O(A squared). */
@@ -3660,7 +3663,19 @@ static void ts_lsp_add_import_alias(TSLSPContext *ctx, const char *local, const 
  * import binds no exported member name); string export names and identity
  * aliases need no entry. Must run before the type passes, which resolve
  * imported type names. */
+extern void cbm_rust_ts_collect_import_aliases(TSNode root, CBMArena *arena, const char *source,
+                                               void *context,
+                                               void (*emit)(void *, const char *, const char *));
+
 static void ts_lsp_collect_import_aliases(TSLSPContext *ctx, TSNode root) {
+    if (!ctx || !ctx->arena || ts_node_is_null(root) || ctx->import_count == 0)
+        return;
+    cbm_rust_ts_collect_import_aliases(root, ctx->arena, ctx->source, ctx,
+                                      ts_lsp_add_import_alias);
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+void cbm_ts_lsp_test_collect_import_aliases_c(TSLSPContext *ctx, TSNode root) {
     if (!ctx || !ctx->arena || ts_node_is_null(root) || ctx->import_count == 0)
         return;
     uint32_t kn = 0;
@@ -3689,6 +3704,7 @@ static void ts_lsp_collect_import_aliases(TSLSPContext *ctx, TSNode root) {
         }
     }
 }
+#endif
 
 // ── Stdlib seeds (Phase 5 will replace with generator) ────────────────────────
 
