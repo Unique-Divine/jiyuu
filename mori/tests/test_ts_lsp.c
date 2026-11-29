@@ -6080,9 +6080,18 @@ TEST(tslsp_expression_parity_object_field_limit) {
     return check_expression_types(source, ".Box.ping", sites, 1);
 }
 
+typedef struct {
+    const char *callee;
+    const char *strategy;
+    const char *reason;
+    const char *site;
+    CBMResolvedKind kind;
+    float confidence;
+} TSDispatchCall;
+
 static int check_call_dispatch(const char *source, const char **import_names,
                                const char **import_qns, int import_count,
-                               const char *strategy, const char *target, int expected) {
+                               const TSDispatchCall *expected, int count) {
     CBMLSPDef defs[] = {
         {.qualified_name = "test.main.Box", .short_name = "Box", .label = "Class",
          .lang = CBM_LANG_TYPESCRIPT, .def_module_qn = "test.main", .method_names_str = "ping"},
@@ -6098,48 +6107,52 @@ static int check_call_dispatch(const char *source, const char **import_names,
     enum { DEF_COUNT = sizeof(defs) / sizeof(defs[0]) };
     CBMArena arena;
     cbm_arena_init(&arena);
-    CBMResolvedCallArray rust = {0}, legacy = {0};
+    CBMResolvedCallArray resolved = {0};
     int len = (int)strlen(source);
-    cbm_ts_lsp_test_set_resolve_call_legacy(true);
     cbm_run_ts_lsp_cross(&arena, source, len, "test.main", false, false, false, defs, DEF_COUNT,
-                         import_names, import_qns, import_count, NULL, &legacy);
-    cbm_ts_lsp_test_set_resolve_call_legacy(false);
-    cbm_run_ts_lsp_cross(&arena, source, len, "test.main", false, false, false, defs, DEF_COUNT,
-                         import_names, import_qns, import_count, NULL, &rust);
-    ASSERT_EQ(rust.count, legacy.count);
-    int matches = 0;
-    for (int i = 0; i < rust.count; i++) {
-        const CBMResolvedCall *a = &rust.items[i];
-        const CBMResolvedCall *b = &legacy.items[i];
-        ASSERT_STR_EQ(a->caller_qn, b->caller_qn);
-        ASSERT_STR_EQ(a->callee_qn, b->callee_qn);
-        ASSERT_STR_EQ(a->strategy, b->strategy);
-        ASSERT_FLOAT_EQ(a->confidence, b->confidence, 0.0);
-        ASSERT_STR_EQ(a->reason, b->reason);
-        ASSERT_EQ(a->kind, b->kind);
-        ASSERT_EQ(a->site_start_byte, b->site_start_byte);
-        ASSERT_EQ(a->site_end_byte, b->site_end_byte);
-        ASSERT_EQ(a->source_origin, b->source_origin);
-        ASSERT_STR_EQ(a->callee_sig, b->callee_sig);
-        if (strcmp(a->strategy, strategy) == 0 && strcmp(a->callee_qn, target) == 0)
-            matches++;
+                         import_names, import_qns, import_count, NULL, &resolved);
+    ASSERT_EQ(resolved.count, count);
+    const char *function = strstr(source, "function go");
+    for (int i = 0; i < resolved.count; i++) {
+        const CBMResolvedCall *row = &resolved.items[i];
+        const TSDispatchCall *want = &expected[i];
+        ASSERT_STR_EQ(row->caller_qn, "test.main.go");
+        ASSERT_STR_EQ(row->callee_qn, want->callee);
+        ASSERT_STR_EQ(row->strategy, want->strategy);
+        ASSERT_STR_EQ(row->reason, want->reason);
+        ASSERT_EQ(row->kind, want->kind);
+        ASSERT_FLOAT_EQ(row->confidence, want->confidence, 0.0);
+        ASSERT_EQ(row->source_origin, CBM_SOURCE_ORIGIN_RAW);
+        ASSERT(row->callee_sig == NULL);
+        ASSERT_NOT_NULL(function);
+        const char *site = strstr(function, want->site);
+        ASSERT_NOT_NULL(site);
+        ASSERT_EQ(row->site_start_byte, (uint32_t)(site - source));
+        ASSERT_EQ(row->site_end_byte, row->site_start_byte + (uint32_t)strlen(want->site));
     }
     cbm_arena_destroy(&arena);
-    ASSERT_EQ(matches, expected);
     PASS();
 }
 
 TEST(tslsp_call_dispatch_empty) {
-    return check_call_dispatch("", NULL, NULL, 0, "lsp_ts_local", "test.main.go", 0);
+    return check_call_dispatch("", NULL, NULL, 0, NULL, 0);
 }
 
 TEST(tslsp_call_dispatch_namespace_and_method) {
     const char *names[] = {"ns"};
     const char *qns[] = {"test.lib"};
+    const TSDispatchCall expected[] = {
+        {"test.lib.work", "lsp_ts_namespace", NULL, "ns.work()", CBM_RESOLVED_INVOCATION, 0.95f},
+        {"ns.absent", "lsp_unresolved", "module_symbol_not_in_registry", "ns.absent()",
+         CBM_RESOLVED_INVOCATION, 0.0f},
+        {"test.main.Box.ping", "lsp_ts_method", NULL, "box.ping()", CBM_RESOLVED_INVOCATION, 0.95f},
+        {"absent", "lsp_unresolved", "method_not_in_registry", "box.absent()",
+         CBM_RESOLVED_INVOCATION, 0.0f},
+    };
     return check_call_dispatch("import * as ns from './lib';\n"
                                "class Box { ping(): void {} }\n"
                                "function go(box: Box) { ns.work(); ns.absent(); box.ping(); box.absent(); }",
-                               names, qns, 1, "lsp_ts_namespace", "test.lib.work", 1);
+                               names, qns, 1, expected, sizeof(expected) / sizeof(expected[0]));
 }
 
 TEST(tslsp_call_dispatch_alias_and_reference) {
@@ -6148,18 +6161,25 @@ TEST(tslsp_call_dispatch_alias_and_reference) {
                          "function go() { accept(run); run(); }";
     const char *names[] = {"run"};
     const char *qns[] = {"test.lib"};
-    ASSERT_EQ(check_call_dispatch(source, names, qns, 1, "lsp_import_alias", "test.lib.work", 1), 0);
-    return check_call_dispatch(source, names, qns, 1, "lsp_callable_value_reference",
-                               "test.lib.work", 1);
+    const TSDispatchCall expected[] = {
+        {"test.main.accept", "lsp_ts_local", NULL, "accept(run)", CBM_RESOLVED_INVOCATION, 0.95f},
+        {"test.lib.work", "lsp_callable_value_reference", "run", "run",
+         CBM_RESOLVED_CALL_REFERENCE, 0.95f},
+        {"test.lib.work", "lsp_import_alias", "run", "run()", CBM_RESOLVED_INVOCATION, 0.95f},
+    };
+    return check_call_dispatch(source, names, qns, 1, expected, sizeof(expected) / sizeof(expected[0]));
 }
 
 TEST(tslsp_call_dispatch_shadow) {
     const char *names[] = {"run"};
     const char *qns[] = {"test.lib"};
+    const TSDispatchCall expected[] = {
+        {"test.main.accept", "lsp_ts_local", NULL, "accept(run)", CBM_RESOLVED_INVOCATION, 0.95f},
+    };
     return check_call_dispatch("import { work as run } from './lib';\n"
                                "function accept(cb: () => void) {}\n"
                                "function go(run: unknown) { accept(run); run(); }",
-                               names, qns, 1, "lsp_callable_value_reference", "test.lib.work", 0);
+                               names, qns, 1, expected, sizeof(expected) / sizeof(expected[0]));
 }
 
 /* ── Suite registration ────────────────────────────────────────────────────── */

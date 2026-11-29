@@ -232,17 +232,6 @@ static void ts_emit_resolved_call_at(TSLSPContext *ctx, const char *callee_qn, c
     ts_emit_resolved_call_reason_at(ctx, callee_qn, strategy, confidence, NULL, site);
 }
 
-static void ts_emit_resolved_reference_reason(TSLSPContext *ctx, const char *callee_qn,
-                                              const char *strategy, float confidence,
-                                              const char *reason, TSNode site) {
-    ts_emit_rust(ctx, callee_qn, strategy, confidence, reason, site, TS_EMIT_REFERENCE);
-}
-
-static void ts_emit_resolved_reference(TSLSPContext *ctx, const char *callee_qn,
-                                       const char *strategy, float confidence, TSNode site) {
-    ts_emit_resolved_reference_reason(ctx, callee_qn, strategy, confidence, NULL, site);
-}
-
 static void ts_emit_unresolved_call_at(TSLSPContext *ctx, const char *expr_text, const char *reason,
                                        TSNode site) {
     ts_emit_rust(ctx, expr_text, NULL, 0.0f, reason, site, TS_EMIT_UNRESOLVED);
@@ -553,10 +542,6 @@ extern const char *cbm_rust_ts_import_export_name(const char *const *names,
                                                    const char *local);
 extern const char *cbm_rust_ts_import_symbol_qn(const TSSymbolContext *ctx,
                                                  const char *module_qn, const char *name);
-extern const CBMRegisteredFunc *cbm_rust_ts_exact_same_module_function(const TSSymbolContext *ctx,
-                                                                       const char *name);
-extern const CBMRegisteredFunc *cbm_rust_ts_exact_imported_function(const TSSymbolContext *ctx,
-                                                                    const char *name);
 extern const CBMType *cbm_rust_ts_type_of_identifier(const TSSymbolContext *ctx, const char *name);
 extern const char *cbm_rust_ts_builtin_wrapper_class(const char *name);
 
@@ -598,24 +583,6 @@ static const char *ts_import_symbol_qn(TSLSPContext *ctx, const char *module_qn,
 
 /* Same-file function values use only the exact current-module QN. No short-name,
  * suffix, overload-arity, or project-wide uniqueness fallback is admissible. */
-static const CBMRegisteredFunc *ts_exact_same_module_function(TSLSPContext *ctx, const char *name) {
-    if (!ctx)
-        return NULL;
-    TSSymbolContext native = ts_symbol_context(ctx);
-    return cbm_rust_ts_exact_same_module_function(&native, name);
-}
-
-/* Return a function only when the local import binding maps to one unambiguous
- * module and that module contains the exact QN of the member the binding names
- * (the exported name for `import { foo as bar }`). A renamed import of a name
- * the module does not export fails closed and remains USAGE. */
-static const CBMRegisteredFunc *ts_exact_imported_function(TSLSPContext *ctx, const char *name) {
-    if (!ctx)
-        return NULL;
-    TSSymbolContext native = ts_symbol_context(ctx);
-    return cbm_rust_ts_exact_imported_function(&native, name);
-}
-
 static void ts_block_shadowed_reference_usage(TSLSPContext *ctx, const char *name, TSNode site) {
     if (!ctx || !ctx->usages || !name || !ctx->enclosing_func_qn || ts_node_is_null(site)) {
         return;
@@ -1475,198 +1442,6 @@ void ts_process_statement(TSLSPContext *ctx, TSNode node) {
 
 // ── Call resolution + tree walk ───────────────────────────────────────────────
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-static _Thread_local bool g_ts_resolve_call_legacy;
-
-void cbm_ts_lsp_test_set_resolve_call_legacy(bool legacy) {
-    g_ts_resolve_call_legacy = legacy;
-}
-
-static void resolve_value_references_at_c(TSLSPContext *ctx, TSNode call_node) {
-    if (!ctx || !ctx->enclosing_func_qn) {
-        return;
-    }
-    TSNode args =
-        ts_node_child_by_field_name(call_node, "arguments", TS_LSP_FIELD_LEN("arguments"));
-    if (ts_node_is_null(args)) {
-        return;
-    }
-    uint32_t count = ts_node_named_child_count(args);
-    for (uint32_t i = 0; i < count; i++) {
-        TSNode arg = ts_node_named_child(args, i);
-        if (node_kind_is(arg, "member_expression")) {
-            /* A direct `receiver.method` value can be promoted only when a
-             * lexical receiver has one concrete registered method.  Reject
-             * unions/intersections here: lookup_method() otherwise returns the
-             * first member, which would turn a multi-target value into false
-             * precision. */
-            if (!ctx->cross_file_mode) {
-                continue;
-            }
-            TSNode object = ts_node_child_by_field_name(arg, "object", TS_LSP_FIELD_LEN("object"));
-            TSNode property =
-                ts_node_child_by_field_name(arg, "property", TS_LSP_FIELD_LEN("property"));
-            if (!node_kind_is(object, "identifier") ||
-                !node_kind_is(property, "property_identifier")) {
-                continue;
-            }
-            char *object_name = node_text(ctx, object);
-            char *method_name = node_text(ctx, property);
-            if (!object_name || !method_name ||
-                !ts_scope_has_binding(ctx->current_scope, object_name)) {
-                continue;
-            }
-            const CBMType *receiver = ts_eval_expr_type(ctx, object);
-            const CBMType *base = receiver ? simplify_type(ctx, receiver) : NULL;
-            base = base ? unwrap_passthrough_template(base) : NULL;
-            if (!base || (base->kind != CBM_TYPE_NAMED && base->kind != CBM_TYPE_TEMPLATE)) {
-                continue;
-            }
-            const CBMRegisteredFunc *target = lookup_method(ctx, receiver, method_name);
-            if (target && target->qualified_name) {
-                ts_emit_resolved_reference(ctx, target->qualified_name,
-                                           "lsp_ts_bound_method_value_reference", 0.95f, property);
-            }
-            continue;
-        }
-        if (!node_kind_is(arg, "identifier")) {
-            continue;
-        }
-        char *name = node_text(ctx, arg);
-        if (ts_scope_has_binding(ctx->current_scope, name)) {
-            ts_block_shadowed_reference_usage(ctx, name, arg);
-            continue;
-        }
-        /* Per-file resolution still performs the scope/shadow check above, but
-         * promotion waits for the project-wide registry phase where the graph
-         * target can be proved and materialized. */
-        if (!ctx->cross_file_mode) {
-            continue;
-        }
-        const CBMRegisteredFunc *target = ts_exact_same_module_function(ctx, name);
-        const char *strategy = "lsp_ts_same_module_value_reference";
-        const char *reason = NULL;
-        if (!target) {
-            target = ts_exact_imported_function(ctx, name);
-            strategy = "lsp_ts_import_value_reference";
-            /* `import { foo as bar }`: the site names `bar`, the target is `foo`. */
-            if (target && ts_import_export_name(ctx, name) != name) {
-                strategy = "lsp_callable_value_reference";
-                reason = name;
-            }
-        }
-        if (target) {
-            ts_emit_resolved_reference_reason(ctx, target->qualified_name, strategy, 0.95f, reason,
-                                              arg);
-        }
-    }
-}
-
-static TSNode unwrap_await_callee_c(TSNode node) {
-    if (ts_node_is_null(node) || strcmp(ts_node_type(node), "await_expression") != 0 ||
-        ts_node_named_child_count(node) == 0) {
-        return node;
-    }
-    return ts_node_named_child(node, 0);
-}
-
-static void resolve_call_at_c(TSLSPContext *ctx, TSNode call_node) {
-    TSNode fn = ts_node_child_by_field_name(call_node, "function", TS_LSP_FIELD_LEN("function"));
-    fn = unwrap_await_callee_c(fn);
-    if (ts_node_is_null(fn))
-        return;
-
-    TSNode args =
-        ts_node_child_by_field_name(call_node, "arguments", TS_LSP_FIELD_LEN("arguments"));
-
-    const char *fk = ts_node_type(fn);
-
-    // member_expression: obj.method(...)
-    if (strcmp(fk, "member_expression") == 0) {
-        TSNode obj = ts_node_child_by_field_name(fn, "object", TS_LSP_FIELD_LEN("object"));
-        TSNode prop = ts_node_child_by_field_name(fn, "property", TS_LSP_FIELD_LEN("property"));
-        if (!ts_node_is_null(obj) && !ts_node_is_null(prop)) {
-            char *mname = node_text(ctx, prop);
-            if (mname) {
-                // Identifier as namespace import: `name.fn()` or `mod.fn()`.
-                if (node_kind_is(obj, "identifier")) {
-                    char *on = node_text(ctx, obj);
-                    if (on && !ts_scope_has_binding(ctx->current_scope, on)) {
-                        bool is_import = false;
-                        const CBMRegisteredFunc *f =
-                            ts_lookup_namespace_call(ctx, on, mname, args, &is_import);
-                        if (f) {
-                            ts_emit_resolved_call_at(ctx, f->qualified_name, "lsp_ts_namespace",
-                                                     0.95f, call_node);
-                            return;
-                        }
-                        if (is_import) {
-                            ts_emit_unresolved_call_at(
-                                ctx, cbm_arena_sprintf(ctx->arena, "%s.%s", on, mname),
-                                "module_symbol_not_in_registry", call_node);
-                            return;
-                        }
-                    }
-                }
-                // Type-based dispatch.
-                const CBMType *recv = ts_eval_expr_type(ctx, obj);
-                const CBMRegisteredFunc *f = ts_lookup_method_for_call(ctx, recv, mname, args);
-
-                if (f) {
-                    ts_emit_resolved_call_at(ctx, f->qualified_name, "lsp_ts_method", 0.95f,
-                                             call_node);
-                    return;
-                }
-                ts_emit_unresolved_call_at(ctx, mname, "method_not_in_registry", call_node);
-            }
-        }
-        return;
-    }
-
-    // identifier: free function call.
-    if (strcmp(fk, "identifier") == 0) {
-        char *name = node_text(ctx, fn);
-        if (!name)
-            return;
-        if (ts_scope_has_binding(ctx->current_scope, name))
-            return;
-
-        // Module-local function: ordered argument types first, then arity.
-        if (ctx->module_qn) {
-            const CBMRegisteredFunc *f = ts_lookup_symbol_for_call(ctx, ctx->module_qn, name, args);
-            if (f) {
-                ts_emit_resolved_call_at(ctx, f->qualified_name, "lsp_ts_local", 0.95f, call_node);
-                return;
-            }
-        }
-        // Imported default/named function.
-        for (int i = ts_import_first(ctx, name); i >= 0; i = ts_import_next(ctx, name, i)) {
-            const char *lname = ctx->import_local_names ? ctx->import_local_names[i] : NULL;
-            const char *mqn = ctx->import_module_qns ? ctx->import_module_qns[i] : NULL;
-            if (lname && mqn && strcmp(lname, name) == 0) {
-                const char *member = ts_import_export_name(ctx, name);
-                const CBMRegisteredFunc *f = ts_lookup_symbol_for_call(ctx, mqn, member, args);
-                if (f && member != name) {
-                    ts_emit_resolved_call_reason_at(ctx, f->qualified_name, "lsp_import_alias",
-                                                    0.95f, name, call_node);
-                    return;
-                }
-                if (f) {
-                    ts_emit_resolved_call_at(ctx, f->qualified_name, "lsp_ts_import", 0.95f,
-                                             call_node);
-                    return;
-                }
-                // Fall through to qualified_name fallback.
-                const char *qn = cbm_arena_sprintf(ctx->arena, "%s.%s", mqn, member);
-                ts_emit_unresolved_call_at(ctx, qn, "import_symbol_not_in_registry", call_node);
-                return;
-            }
-        }
-        ts_emit_unresolved_call_at(ctx, name, "func_not_in_registry", call_node);
-    }
-}
-#endif
-
 typedef struct {
     TSRelaterTypeView (*view_type)(const CBMType *);
     const CBMType *(*evaluate)(TSLSPContext *, TSNode);
@@ -1724,22 +1499,10 @@ static void ts_resolve_call_rust(TSLSPContext *ctx, TSNode call, bool references
 }
 
 static void resolve_value_references_at(TSLSPContext *ctx, TSNode call) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (g_ts_resolve_call_legacy) {
-        resolve_value_references_at_c(ctx, call);
-        return;
-    }
-#endif
     ts_resolve_call_rust(ctx, call, true);
 }
 
 static void resolve_call_at(TSLSPContext *ctx, TSNode call) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (g_ts_resolve_call_legacy) {
-        resolve_call_at_c(ctx, call);
-        return;
-    }
-#endif
     ts_resolve_call_rust(ctx, call, false);
 }
 
