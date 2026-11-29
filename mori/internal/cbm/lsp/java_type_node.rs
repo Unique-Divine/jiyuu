@@ -48,7 +48,7 @@ unsafe extern "C" {
         args: *const Type,
         count: c_int,
     ) -> Type;
-    fn cbm_ffi_mark_written(address: *const c_void, size: usize);
+    pub(crate) fn cbm_ffi_mark_written(address: *const c_void, size: usize);
 }
 
 struct TypeParser {

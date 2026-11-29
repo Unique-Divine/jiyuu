@@ -394,6 +394,10 @@ mod native_type_registry;
 mod java_access;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_call.rs"]
+mod java_call;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/java_expression.rs"]
 mod java_expression;
 

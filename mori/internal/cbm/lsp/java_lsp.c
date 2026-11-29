@@ -54,7 +54,6 @@
 static void java_resolve_calls_in_node(JavaLSPContext *ctx, TSNode node);
 static void java_emit_resolved(JavaLSPContext *ctx, const char *callee_qn, const char *strategy,
                                float confidence);
-static void java_emit_unresolved(JavaLSPContext *ctx, const char *expr_text, const char *reason);
 static const CBMType *eval_method_invocation(JavaLSPContext *ctx, TSNode node);
 static const CBMType *eval_field_access(JavaLSPContext *ctx, TSNode node);
 static const CBMType *resolve_identifier_type(JavaLSPContext *ctx, const char *name);
@@ -644,6 +643,116 @@ static TSNode java_type_declaration_body(TSNode node) {
 
 /* ── Call-edge resolution ─────────────────────────────────────────── */
 
+typedef struct {
+    CBMArena *arena;
+    const CBMTypeRegistry *registry;
+    CBMResolvedCallArray *output;
+    const char *caller;
+} JavaCallSink;
+
+typedef struct {
+    JavaCallSink sink;
+    const CBMScope *scope;
+    const char *class_qn;
+    const char *super_qn;
+    const char **enclosing;
+    int enclosing_depth;
+    const char **import_names;
+    const char **import_targets;
+    const int *import_kinds;
+    int import_count;
+    const char *module;
+    const char *package;
+    int registry_count;
+    const CBMTypeRegistry *fallback;
+    const char **memo_names;
+    bool *memo_values;
+    int memo_count;
+    int *memo_next;
+    int max_inherit_hops;
+} JavaDispatchView;
+
+typedef struct {
+    const char *name;
+    const char **methods;
+    const char **embedded;
+    bool is_interface;
+    bool is_alias;
+    bool is_project;
+} JavaDispatchType;
+
+typedef struct {
+    const char *name;
+    const char *receiver;
+} JavaDispatchFunc;
+
+extern void cbm_java_resolve_invocation(JavaLSPContext *ctx, const JavaDispatchView *view,
+                                        const TSNode *node);
+extern void cbm_java_emit_resolved(const JavaCallSink *sink, const char *callee,
+                                   const char *strategy, float confidence, CBMResolvedKind kind);
+extern void cbm_java_emit_unresolved(const JavaCallSink *sink, const char *spelling,
+                                     const char *reason, CBMResolvedKind kind);
+extern void cbm_java_stamp_calls(CBMResolvedCallArray *out, int first, const TSNode *node);
+
+JavaDispatchType cbm_java_dispatch_type(const CBMRegisteredType *row);
+JavaDispatchType cbm_java_dispatch_type_at(const CBMTypeRegistry *registry, int i);
+JavaDispatchFunc cbm_java_dispatch_func(const CBMRegisteredFunc *row);
+bool cbm_java_registry_project_prefix_exists(const CBMTypeRegistry *base, const char *prefix);
+void cbm_java_push_call(CBMResolvedCallArray *out, CBMArena *arena, const CBMResolvedCall *row);
+
+JavaDispatchType cbm_java_dispatch_type(const CBMRegisteredType *row) {
+    return (JavaDispatchType){
+        .name = row->qualified_name,
+        .methods = row->method_names,
+        .embedded = row->embedded_types,
+        .is_interface = row->is_interface,
+        .is_alias = row->alias_of != NULL,
+        .is_project = java_is_project_type(row),
+    };
+}
+
+JavaDispatchType cbm_java_dispatch_type_at(const CBMTypeRegistry *registry, int i) {
+    return cbm_java_dispatch_type(&registry->types[i]);
+}
+
+JavaDispatchFunc cbm_java_dispatch_func(const CBMRegisteredFunc *row) {
+    return (JavaDispatchFunc){.name = row->qualified_name, .receiver = row->receiver_type};
+}
+
+void cbm_java_push_call(CBMResolvedCallArray *out, CBMArena *arena, const CBMResolvedCall *row) {
+    CBM_MSAN_WRITTEN(row, sizeof(*row));
+    cbm_resolvedcall_push(out, arena, *row);
+}
+
+bool cbm_java_registry_project_prefix_exists(const CBMTypeRegistry *base, const char *prefix) {
+    CBMArena scratch;
+    cbm_arena_init(&scratch);
+    CBMQNPrefixIter it;
+    bool project = false;
+    /* The prefix search reads one layer, and the layer above the shared
+     * registry is a per-file overlay that is often empty: walk the chain. */
+    for (const CBMTypeRegistry *reg = base; reg && !project; reg = reg->fallback) {
+        if (!cbm_registry_types_with_qn_prefix(reg, prefix, true, &scratch, &it))
+            continue;
+        for (int ti = cbm_qn_prefix_iter_next(&it); ti >= 0 && !project;
+             ti = cbm_qn_prefix_iter_next(&it)) {
+            project = java_is_project_type(&reg->types[ti]);
+        }
+    }
+    cbm_arena_destroy(&scratch);
+    return project;
+}
+
+static JavaCallSink java_call_sink(const JavaLSPContext *ctx) {
+    return (JavaCallSink){
+        .arena = ctx->arena,
+        .registry = ctx->registry,
+        .output = ctx->resolved_calls,
+        .caller = ctx->enclosing_method_qn,
+    };
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
 /* True when `callee_qn` names a member (or a constructor) of a registered type
  * the project does not declare — a JDK seed type. Such a target has no graph
  * node, and the pipeline must not hand it to a same-named project method. */
@@ -705,21 +814,7 @@ static bool java_package_is_external(JavaLSPContext *ctx, const CBMTypeRegistry 
             return ctx->ext_memo_val[i];
         }
     }
-    CBMArena scratch;
-    cbm_arena_init(&scratch);
-    CBMQNPrefixIter it;
-    bool project = false;
-    /* The prefix search reads one layer, and the layer above the shared
-     * registry is a per-file overlay that is often empty: walk the chain. */
-    for (const CBMTypeRegistry *reg = base; reg && !project; reg = reg->fallback) {
-        if (!cbm_registry_types_with_qn_prefix(reg, prefix, true, &scratch, &it))
-            continue;
-        for (int ti = cbm_qn_prefix_iter_next(&it); ti >= 0 && !project;
-             ti = cbm_qn_prefix_iter_next(&it)) {
-            project = java_is_project_type(&reg->types[ti]);
-        }
-    }
-    cbm_arena_destroy(&scratch);
+    bool project = cbm_java_registry_project_prefix_exists(base, prefix);
     int slot = ctx->ext_memo_next++ % JAVA_EXT_MEMO;
     ctx->ext_memo_pkg[slot] = prefix;
     ctx->ext_memo_val[slot] = !project;
@@ -765,7 +860,7 @@ static bool java_receiver_is_external(JavaLSPContext *ctx, const char *recv_qn) 
     return java_package_is_external(ctx, base, cbm_arena_strndup(ctx->arena, recv_qn, pkg_len + 1));
 }
 
-static void java_emit_resolved_orig_kind(JavaLSPContext *ctx, const char *callee_qn,
+static void java_emit_resolved_c(JavaLSPContext *ctx, const char *callee_qn,
                                          const char *orig, const char *strategy, float confidence,
                                          CBMResolvedKind kind) {
     if (!ctx->resolved_calls || !ctx->enclosing_method_qn || !callee_qn)
@@ -785,24 +880,7 @@ static void java_emit_resolved_orig_kind(JavaLSPContext *ctx, const char *callee
     cbm_resolvedcall_push(ctx->resolved_calls, ctx->arena, rc);
 }
 
-static void java_emit_resolved_orig(JavaLSPContext *ctx, const char *callee_qn, const char *orig,
-                                    const char *strategy, float confidence) {
-    java_emit_resolved_orig_kind(ctx, callee_qn, orig, strategy, confidence,
-                                 CBM_RESOLVED_INVOCATION);
-}
-
-static void java_emit_resolved(JavaLSPContext *ctx, const char *callee_qn, const char *strategy,
-                               float confidence) {
-    java_emit_resolved_orig(ctx, callee_qn, NULL, strategy, confidence);
-}
-
-static void java_emit_resolved_reference(JavaLSPContext *ctx, const char *callee_qn,
-                                         const char *strategy, float confidence) {
-    java_emit_resolved_orig_kind(ctx, callee_qn, NULL, strategy, confidence,
-                                 CBM_RESOLVED_CALL_REFERENCE);
-}
-
-static void java_stamp_resolved_site(JavaLSPContext *ctx, int first, TSNode site) {
+static void java_stamp_resolved_site_c(JavaLSPContext *ctx, int first, TSNode site) {
     if (!ctx->resolved_calls || ts_node_is_null(site) || first < 0) {
         return;
     }
@@ -812,14 +890,7 @@ static void java_stamp_resolved_site(JavaLSPContext *ctx, int first, TSNode site
     }
 }
 
-static void java_emit_resolved_reference_at(JavaLSPContext *ctx, const char *callee_qn,
-                                            const char *strategy, float confidence, TSNode site) {
-    int first = ctx->resolved_calls ? ctx->resolved_calls->count : -1;
-    java_emit_resolved_reference(ctx, callee_qn, strategy, confidence);
-    java_stamp_resolved_site(ctx, first, site);
-}
-
-static void java_emit_unresolved_kind(JavaLSPContext *ctx, const char *expr_text,
+static void java_emit_unresolved_c(JavaLSPContext *ctx, const char *expr_text,
                                       const char *reason, CBMResolvedKind kind) {
     if (!ctx->resolved_calls || !ctx->enclosing_method_qn)
         return;
@@ -833,20 +904,14 @@ static void java_emit_unresolved_kind(JavaLSPContext *ctx, const char *expr_text
     cbm_resolvedcall_push(ctx->resolved_calls, ctx->arena, rc);
 }
 
-static void java_emit_unresolved(JavaLSPContext *ctx, const char *expr_text, const char *reason) {
-    java_emit_unresolved_kind(ctx, expr_text, reason, CBM_RESOLVED_INVOCATION);
+static void java_emit_invocation_c(JavaLSPContext *ctx, const char *callee, const char *strategy,
+                                   float confidence) {
+    java_emit_resolved_c(ctx, callee, NULL, strategy, confidence, CBM_RESOLVED_INVOCATION);
 }
 
-static void java_emit_unresolved_reference(JavaLSPContext *ctx, const char *expr_text,
-                                           const char *reason) {
-    java_emit_unresolved_kind(ctx, expr_text, reason, CBM_RESOLVED_CALL_REFERENCE);
-}
-
-static void java_emit_unresolved_reference_at(JavaLSPContext *ctx, const char *expr_text,
-                                              const char *reason, TSNode site) {
-    int first = ctx->resolved_calls ? ctx->resolved_calls->count : -1;
-    java_emit_unresolved_reference(ctx, expr_text, reason);
-    java_stamp_resolved_site(ctx, first, site);
+static void java_emit_invocation_unresolved_c(JavaLSPContext *ctx, const char *name,
+                                              const char *reason) {
+    java_emit_unresolved_c(ctx, name, reason, CBM_RESOLVED_INVOCATION);
 }
 
 /* Find a sole concrete in-project implementer of interface `iface_qn` that
@@ -940,18 +1005,18 @@ static bool java_emit_interface_resolution(JavaLSPContext *ctx, const char *ifac
         const CBMRegisteredFunc *cf = cbm_registry_lookup_method(ctx->registry, sole_impl, mname);
         const char *target =
             cf ? cf->qualified_name : cbm_arena_sprintf(ctx->arena, "%s.%s", sole_impl, mname);
-        java_emit_resolved(ctx, target, "lsp_interface_resolve", 0.85f);
+        java_emit_invocation_c(ctx, target, "lsp_interface_resolve", 0.85f);
         return true;
     }
     if (impl_count >= 2) {
-        java_emit_resolved(ctx, cbm_arena_sprintf(ctx->arena, "%s.%s", iface_qn, mname),
+        java_emit_invocation_c(ctx, cbm_arena_sprintf(ctx->arena, "%s.%s", iface_qn, mname),
                            "lsp_interface_dispatch", 0.80f);
         return true;
     }
     return false; /* impl_count == 0: caller falls back to type_dispatch. */
 }
 
-static void resolve_method_call(JavaLSPContext *ctx, TSNode call) {
+static void resolve_method_call_c(JavaLSPContext *ctx, TSNode call) {
     TSNode obj = ts_node_child_by_field_name(call, "object", 6);
     TSNode name_node = ts_node_child_by_field_name(call, "name", 4);
     if (ts_node_is_null(name_node))
@@ -971,7 +1036,7 @@ static void resolve_method_call(JavaLSPContext *ctx, TSNode call) {
                 if (f->receiver_type && strcmp(f->receiver_type, ctx->enclosing_class_qn) != 0) {
                     strategy = "lsp_inherited_dispatch";
                 }
-                java_emit_resolved(ctx, f->qualified_name, strategy, 0.95f);
+                java_emit_invocation_c(ctx, f->qualified_name, strategy, 0.95f);
                 return;
             }
         }
@@ -983,7 +1048,7 @@ static void resolve_method_call(JavaLSPContext *ctx, TSNode call) {
                 continue;
             const CBMRegisteredFunc *f = java_lookup_method(ctx, outer, mname, arity);
             if (f) {
-                java_emit_resolved(ctx, f->qualified_name, "lsp_outer_dispatch", 0.92f);
+                java_emit_invocation_c(ctx, f->qualified_name, "lsp_outer_dispatch", 0.92f);
                 return;
             }
         }
@@ -1022,16 +1087,16 @@ static void resolve_method_call(JavaLSPContext *ctx, TSNode call) {
                 }
             }
             if (f) {
-                java_emit_resolved(ctx, f->qualified_name, "lsp_static_import", 0.92f);
+                java_emit_invocation_c(ctx, f->qualified_name, "lsp_static_import", 0.92f);
                 return;
             }
             /* Couldn't find the method — emit the qualified path anyway so
              * the registry-name resolver can pick it up. */
-            java_emit_resolved(ctx, target, "lsp_static_import_text", 0.80f);
+            java_emit_invocation_c(ctx, target, "lsp_static_import_text", 0.80f);
             return;
         }
         /* Fall back to default: emit unresolved. */
-        java_emit_unresolved(ctx, mname, "no_enclosing_class");
+        java_emit_invocation_unresolved_c(ctx, mname, "no_enclosing_class");
         return;
     }
 
@@ -1041,10 +1106,10 @@ static void resolve_method_call(JavaLSPContext *ctx, TSNode call) {
             ctx->enclosing_super_qn ? ctx->enclosing_super_qn : "java.lang.Object";
         const CBMRegisteredFunc *f = java_lookup_method(ctx, super_qn, mname, arity);
         if (f) {
-            java_emit_resolved(ctx, f->qualified_name, "lsp_super_dispatch", 0.95f);
+            java_emit_invocation_c(ctx, f->qualified_name, "lsp_super_dispatch", 0.95f);
             return;
         }
-        java_emit_unresolved(ctx, mname, "super_no_match");
+        java_emit_invocation_unresolved_c(ctx, mname, "super_no_match");
         return;
     }
 
@@ -1054,11 +1119,11 @@ static void resolve_method_call(JavaLSPContext *ctx, TSNode call) {
             const CBMRegisteredFunc *f =
                 java_lookup_method(ctx, ctx->enclosing_class_qn, mname, arity);
             if (f) {
-                java_emit_resolved(ctx, f->qualified_name, "lsp_this_dispatch", 0.95f);
+                java_emit_invocation_c(ctx, f->qualified_name, "lsp_this_dispatch", 0.95f);
                 return;
             }
         }
-        java_emit_unresolved(ctx, mname, "this_no_match");
+        java_emit_invocation_unresolved_c(ctx, mname, "this_no_match");
         return;
     }
 
@@ -1070,7 +1135,7 @@ static void resolve_method_call(JavaLSPContext *ctx, TSNode call) {
             if (cls_qn) {
                 const CBMRegisteredFunc *f = java_lookup_method(ctx, cls_qn, mname, arity);
                 if (f) {
-                    java_emit_resolved(ctx, f->qualified_name, "lsp_static_call", 0.95f);
+                    java_emit_invocation_c(ctx, f->qualified_name, "lsp_static_call", 0.95f);
                     return;
                 }
             }
@@ -1102,7 +1167,7 @@ static void resolve_method_call(JavaLSPContext *ctx, TSNode call) {
             if (f->receiver_type && strcmp(f->receiver_type, recv_qn) != 0) {
                 strategy = "lsp_inherited_dispatch";
             }
-            java_emit_resolved(ctx, f->qualified_name, strategy, 0.95f);
+            java_emit_invocation_c(ctx, f->qualified_name, strategy, 0.95f);
             return;
         }
         /* Interface dispatch with no directly-registered method: resolve to a
@@ -1112,7 +1177,7 @@ static void resolve_method_call(JavaLSPContext *ctx, TSNode call) {
             if (java_emit_interface_resolution(ctx, recv_qn, mname)) {
                 return;
             }
-            java_emit_resolved(ctx, cbm_arena_sprintf(ctx->arena, "%s.%s", recv_qn, mname),
+            java_emit_invocation_c(ctx, cbm_arena_sprintf(ctx->arena, "%s.%s", recv_qn, mname),
                                "lsp_interface_dispatch", 0.80f);
             return;
         }
@@ -1121,16 +1186,108 @@ static void resolve_method_call(JavaLSPContext *ctx, TSNode call) {
          * JDK type with no such method stays a diagnostic below, as Rust's
          * gate (#2053) needs a positively resolved std method. */
         if (!rt && java_receiver_is_external(ctx, recv_qn)) {
-            java_emit_resolved(ctx, cbm_arena_sprintf(ctx->arena, "%s.%s", recv_qn, mname),
+            java_emit_invocation_c(ctx, cbm_arena_sprintf(ctx->arena, "%s.%s", recv_qn, mname),
                                "lsp_external", 0.90f);
             return;
         }
-        java_emit_unresolved(ctx, cbm_arena_sprintf(ctx->arena, "%s.%s", recv_qn, mname),
+        java_emit_invocation_unresolved_c(ctx, cbm_arena_sprintf(ctx->arena, "%s.%s", recv_qn, mname),
                              "no_method_match");
         return;
     }
 
-    java_emit_unresolved(ctx, mname, "no_receiver_type");
+    java_emit_invocation_unresolved_c(ctx, mname, "no_receiver_type");
+}
+
+
+static _Thread_local JavaLSPContext *java_call_reference_ctx;
+
+void java_lsp_process_file_c_calls(JavaLSPContext *ctx, TSNode root) {
+    JavaLSPContext *previous = java_call_reference_ctx;
+    java_call_reference_ctx = ctx;
+    java_lsp_process_file(ctx, root);
+    java_call_reference_ctx = previous;
+}
+#endif
+
+static void java_stamp_resolved_site(JavaLSPContext *ctx, int first, TSNode site) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (ctx == java_call_reference_ctx) {
+        java_stamp_resolved_site_c(ctx, first, site);
+        return;
+    }
+#endif
+    if (!ts_node_is_null(site))
+        cbm_java_stamp_calls(ctx->resolved_calls, first, &site);
+}
+
+static void java_emit_resolved_kind(JavaLSPContext *ctx, const char *callee, const char *strategy,
+                                    float confidence, CBMResolvedKind kind) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (ctx == java_call_reference_ctx) {
+        java_emit_resolved_c(ctx, callee, NULL, strategy, confidence, kind);
+        return;
+    }
+#endif
+    const JavaCallSink sink = java_call_sink(ctx);
+    cbm_java_emit_resolved(&sink, callee, strategy, confidence, kind);
+}
+
+static void java_emit_resolved(JavaLSPContext *ctx, const char *callee, const char *strategy,
+                               float confidence) {
+    java_emit_resolved_kind(ctx, callee, strategy, confidence, CBM_RESOLVED_INVOCATION);
+}
+
+static void java_emit_resolved_reference_at(JavaLSPContext *ctx, const char *callee,
+                                            const char *strategy, float confidence, TSNode site) {
+    int first = ctx->resolved_calls ? ctx->resolved_calls->count : -1;
+    java_emit_resolved_kind(ctx, callee, strategy, confidence, CBM_RESOLVED_CALL_REFERENCE);
+    java_stamp_resolved_site(ctx, first, site);
+}
+
+static void java_emit_unresolved_reference_at(JavaLSPContext *ctx, const char *spelling,
+                                              const char *reason, TSNode site) {
+    int first = ctx->resolved_calls ? ctx->resolved_calls->count : -1;
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (ctx == java_call_reference_ctx) {
+        java_emit_unresolved_c(ctx, spelling, reason, CBM_RESOLVED_CALL_REFERENCE);
+    } else
+#endif
+    {
+        const JavaCallSink sink = java_call_sink(ctx);
+        cbm_java_emit_unresolved(&sink, spelling, reason, CBM_RESOLVED_CALL_REFERENCE);
+    }
+    java_stamp_resolved_site(ctx, first, site);
+}
+
+static void resolve_method_call(JavaLSPContext *ctx, TSNode call) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (ctx == java_call_reference_ctx) {
+        resolve_method_call_c(ctx, call);
+        return;
+    }
+#endif
+    const JavaDispatchView view = {
+        .sink = java_call_sink(ctx),
+        .scope = ctx->current_scope,
+        .class_qn = ctx->enclosing_class_qn,
+        .super_qn = ctx->enclosing_super_qn,
+        .enclosing = ctx->enclosing_class_stack,
+        .enclosing_depth = ctx->enclosing_class_depth,
+        .import_names = ctx->import_local_names,
+        .import_targets = ctx->import_target_qns,
+        .import_kinds = ctx->import_kinds,
+        .import_count = ctx->import_count,
+        .module = ctx->module_qn,
+        .package = ctx->package_name,
+        .registry_count = ctx->registry ? ctx->registry->type_count : 0,
+        .fallback = ctx->registry ? ctx->registry->fallback : NULL,
+        .memo_names = ctx->ext_memo_pkg,
+        .memo_values = ctx->ext_memo_val,
+        .memo_count = JAVA_EXT_MEMO,
+        .memo_next = &ctx->ext_memo_next,
+        .max_inherit_hops = JAVA_LSP_MAX_INHERIT_HOPS,
+    };
+    cbm_java_resolve_invocation(ctx, &view, &call);
 }
 
 /* ── Functional-interface SAM table + lambda inference ──────────────

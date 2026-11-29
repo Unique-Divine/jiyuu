@@ -24,7 +24,7 @@ pub(crate) struct MethodReceiver {
 }
 
 unsafe extern "C" {
-    fn java_lookup_method(
+    pub(crate) fn java_lookup_method(
         ctx: *mut JavaContext,
         class_qn: *const c_char,
         name: *const c_char,
