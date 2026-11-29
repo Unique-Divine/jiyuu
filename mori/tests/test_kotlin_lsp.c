@@ -3818,7 +3818,7 @@ TEST(ktlsp_statement_dispatch_parity) {
         {"while (true) { ref = missing }", "while_statement", NULL, 0, {NULL}},
         {"if (first()) { second() }", "if_expression", "demo.original", 2,
          {"demo.second", "demo.first"}},
-        {"class Local { fun hidden() { first() } }", "class_declaration",
+        {"class Local {\n fun hidden() { first() }\n }", "class_declaration",
          "demo.original", 0, {NULL}},
         {"fun local() { first() }", "function_declaration", "demo.original", 1, {"demo.first"}},
         {"true", NULL, "demo.original", 0, {NULL}},
