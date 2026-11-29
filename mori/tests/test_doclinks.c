@@ -703,7 +703,7 @@ TEST(doclinks_rs_reference_parity_repository) {
               1);
     char props[256];
     int n;
-    dm_edge(rust_db, "src.empty", "src.lib.Root", props, sizeof(props), &n);
+    dm_edge(rust_db, "src.empty.__file__", "src.lib.Root", props, sizeof(props), &n);
     ASSERT_EQ(n, 1);
     ASSERT_NOT_NULL(strstr(props, "\"line\":1"));
     ASSERT_NOT_NULL(strstr(props, "\"count\":2"));
