@@ -439,6 +439,10 @@ mod ts_narrowing;
 mod ts_process_node;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/ts_process_file.rs"]
+mod ts_process_file;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/ts_symbols.rs"]
 mod ts_symbols;
 

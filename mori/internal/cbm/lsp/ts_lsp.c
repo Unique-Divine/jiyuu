@@ -188,11 +188,13 @@ static char *node_text(TSLSPContext *ctx, TSNode node) {
     return cbm_node_text(ctx->arena, node, ctx->source);
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 static bool node_kind_is(TSNode node, const char *kind) {
     if (ts_node_is_null(node))
         return false;
     return strcmp(ts_node_type(node), kind) == 0;
 }
+#endif
 
 _Static_assert(CBM_RESOLVED_INVOCATION == 0 && CBM_RESOLVED_CALL_REFERENCE == 1 &&
                    CBM_SOURCE_ORIGIN_RAW == 0,
@@ -1267,7 +1269,14 @@ static void process_node(TSLSPContext *ctx, TSNode node) {
     }
 }
 
-static void process_function_body(TSLSPContext *ctx, TSNode func_node, const char *func_qn,
+#ifdef CBM_ENABLE_TEST_SEAMS
+static _Thread_local bool g_ts_file_walk_legacy;
+
+void cbm_ts_lsp_test_set_file_walk_legacy(bool legacy) {
+    g_ts_file_walk_legacy = legacy;
+}
+
+static void process_function_body_c(TSLSPContext *ctx, TSNode func_node, const char *func_qn,
                                   const char *class_qn) {
     if (ts_node_is_null(func_node))
         return;
@@ -1361,7 +1370,7 @@ static void process_top_level_variable_arrows(TSLSPContext *ctx, TSNode declarat
     }
 }
 
-void ts_lsp_process_file(TSLSPContext *ctx, TSNode root) {
+static void ts_lsp_process_file_c(TSLSPContext *ctx, TSNode root) {
     if (!ctx || ts_node_is_null(root))
         return;
     if (ctx->dts_mode)
@@ -1437,6 +1446,111 @@ void ts_lsp_process_file(TSLSPContext *ctx, TSNode root) {
             }
         }
         // Other top-level expression_statement bodies are not graphed as functions.
+    }
+}
+#endif
+
+typedef struct {
+    CBMScope *scope;
+    const char *function;
+    const char *class_qn;
+} TSFileWalkFrame;
+
+typedef struct {
+    const char **names;
+    const CBMType **types;
+} TSFileSignatureParameters;
+
+typedef struct {
+    TSNode *(*arena_children)(CBMArena *, TSNode, uint32_t *);
+    const char *(*module)(TSLSPContext *);
+    const char *(*qualify)(CBMArena *, const char *, const char *);
+    TSFileWalkFrame (*enter)(TSLSPContext *, const char *, const char *);
+    void (*leave)(TSLSPContext *, TSFileWalkFrame);
+    void (*annotation)(TSLSPContext *, TSNode);
+    void (*statement)(TSLSPContext *, TSNode);
+    void (*process)(TSLSPContext *, TSNode);
+    void (*bind)(TSLSPContext *, const char *, const CBMType *);
+    const CBMType *(*lookup)(TSLSPContext *, const char *);
+    TSFileSignatureParameters (*read_parameters)(const CBMRegisteredFunc *);
+} TSFileWalkOps;
+
+typedef struct {
+    TSLSPContext *native;
+    CBMArena *arena;
+    const char *source;
+    const CBMTypeRegistry *registry;
+} TSFileWalkInput;
+
+static TSFileWalkFrame ts_file_walk_enter(TSLSPContext *ctx, const char *name, const char *owner) {
+    TSFileWalkFrame previous = {ctx->current_scope, ctx->enclosing_func_qn, ctx->enclosing_class_qn};
+    ctx->current_scope = cbm_scope_push(ctx->arena, previous.scope);
+    ctx->enclosing_func_qn = name;
+    ctx->enclosing_class_qn = owner ? owner : previous.class_qn;
+    return previous;
+}
+
+static void ts_file_walk_leave(TSLSPContext *ctx, TSFileWalkFrame previous) {
+    ctx->enclosing_class_qn = previous.class_qn;
+    ctx->enclosing_func_qn = previous.function;
+    ctx->current_scope = previous.scope;
+}
+
+static void ts_file_walk_bind(TSLSPContext *ctx, const char *name, const CBMType *type) {
+    cbm_scope_bind(ctx->current_scope, name, type);
+}
+
+static const CBMType *ts_file_walk_lookup(TSLSPContext *ctx, const char *name) {
+    return cbm_scope_lookup(ctx->current_scope, name);
+}
+
+static TSFileSignatureParameters ts_file_walk_parameters(const CBMRegisteredFunc *row) {
+    const CBMType *type = row->signature;
+    if (!type || type->kind != CBM_TYPE_FUNC)
+        return (TSFileSignatureParameters){0};
+    return (TSFileSignatureParameters){type->data.func.param_names, type->data.func.param_types};
+}
+
+static const TSFileWalkOps ts_file_walk_ops = {
+    .arena_children = collect_children,
+    .module = ts_walk_current_module,
+    .qualify = ts_symbol_join,
+    .enter = ts_file_walk_enter,
+    .leave = ts_file_walk_leave,
+    .annotation = bind_parameter,
+    .statement = ts_process_statement,
+    .process = process_node,
+    .bind = ts_file_walk_bind,
+    .lookup = ts_file_walk_lookup,
+    .read_parameters = ts_file_walk_parameters,
+};
+
+extern void cbm_rust_ts_process_function_body(const TSFileWalkInput *, const TSFileWalkOps *,
+                                                TSNode, const char *, const char *);
+extern void cbm_rust_ts_process_file(const TSFileWalkInput *, const TSFileWalkOps *, TSNode);
+
+static void process_function_body(TSLSPContext *ctx, TSNode node, const char *name,
+                                  const char *owner) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (g_ts_file_walk_legacy) {
+        process_function_body_c(ctx, node, name, owner);
+        return;
+    }
+#endif
+    TSFileWalkInput input = {ctx, ctx->arena, ctx->source, ctx->registry};
+    cbm_rust_ts_process_function_body(&input, &ts_file_walk_ops, node, name, owner);
+}
+
+void ts_lsp_process_file(TSLSPContext *ctx, TSNode root) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (g_ts_file_walk_legacy) {
+        ts_lsp_process_file_c(ctx, root);
+        return;
+    }
+#endif
+    if (ctx && !ctx->dts_mode && !ts_node_is_null(root)) {
+        TSFileWalkInput input = {ctx, ctx->arena, ctx->source, ctx->registry};
+        cbm_rust_ts_process_file(&input, &ts_file_walk_ops, root);
     }
 }
 
