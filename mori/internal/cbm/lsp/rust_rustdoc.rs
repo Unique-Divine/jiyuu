@@ -14,7 +14,7 @@ const MAX_PATH_BYTES: usize = 1023;
 
 unsafe extern "C" {
     fn cbm_ffi_mark_written(address: *const c_void, size: usize);
-    fn cbm_type_reference(arena: *mut c_void, element: Type) -> Type;
+    pub(crate) fn cbm_type_reference(arena: *mut c_void, element: Type) -> Type;
     fn cbm_type_tuple(
         arena: *mut c_void,
         elements: *const Type,
