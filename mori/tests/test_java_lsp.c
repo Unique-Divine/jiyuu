@@ -2035,9 +2035,103 @@ TEST(jlsp_member_lookup_regression) {
     PASS();
 }
 
+TEST(jlsp_type_name_parity) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    const CBMRegisteredType types[] = {
+        {.qualified_name = "fixture.Outer.Inner.Clash", .short_name = "Clash"},
+        {.qualified_name = "fixture.Outer.Clash", .short_name = "Clash"},
+        {.qualified_name = "fixture.Main.Clash", .short_name = "Clash"},
+        {.qualified_name = "fixture.Outer.OuterOnly", .short_name = "OuterOnly"},
+        {.qualified_name = "fixture.Main.Local", .short_name = "Local"},
+        {.qualified_name = "fixture.pkg.Local", .short_name = "Local"},
+        {.qualified_name = "fixture.pkg.Explicit", .short_name = "Explicit"},
+        {.qualified_name = "fixture.pkg.String", .short_name = "String"},
+        {.qualified_name = "one.Thread", .short_name = "Thread"},
+        {.qualified_name = "one.Wild", .short_name = "Wild"},
+        {.qualified_name = "two.Wild", .short_name = "Wild"},
+        {.qualified_name = "fixture.Qualified", .short_name = "Qualified"},
+        {.qualified_name = "lib.Unique", .short_name = "Unique"},
+        {.qualified_name = "aliases.Unique", .short_name = "Unique", .alias_of = "lib.Unique"},
+        {.qualified_name = "aliases.AliasOnly", .short_name = "AliasOnly", .alias_of = "lib.Unique"},
+        {.qualified_name = "one.Ambiguous", .short_name = "Ambiguous"},
+        {.qualified_name = "two.Ambiguous", .short_name = "Ambiguous"},
+    };
+    for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); i++) {
+        cbm_registry_add_type(&registry, types[i]);
+    }
+
+    const char *module = "fixture.Main";
+    char fits[1011], over[1012];
+    memset(fits, 'A', sizeof(fits) - 1);
+    memset(over, 'B', sizeof(over) - 1);
+    fits[sizeof(fits) - 1] = '\0';
+    over[sizeof(over) - 1] = '\0';
+    const char *fits_qn = cbm_arena_sprintf(&arena, "%s.%s", module, fits);
+    const char *over_qn = cbm_arena_sprintf(&arena, "%s.%s", module, over);
+    cbm_registry_add_type(&registry, (CBMRegisteredType){.qualified_name = fits_qn});
+    cbm_registry_add_type(&registry, (CBMRegisteredType){.qualified_name = over_qn});
+    cbm_registry_finalize(&registry);
+
+    JavaLSPContext ctx;
+    java_lsp_init(&ctx, &arena, "", 0, &registry, "fixture.pkg", module, NULL);
+    const char *enclosing[] = {"fixture.Outer", "fixture.Outer.Inner"};
+    ctx.enclosing_class_stack = enclosing;
+    ctx.enclosing_class_depth = 2;
+    java_lsp_add_import(&ctx, "Local", "imports.Local", CBM_JAVA_IMPORT_TYPE);
+    java_lsp_add_import(&ctx, "Explicit", "imports.Static.Explicit", CBM_JAVA_IMPORT_STATIC);
+    java_lsp_add_import(&ctx, "Explicit", "imports.First", CBM_JAVA_IMPORT_TYPE);
+    java_lsp_add_import(&ctx, "Explicit", "imports.Second", CBM_JAVA_IMPORT_TYPE);
+    java_lsp_add_import(&ctx, "*", "one", CBM_JAVA_IMPORT_ON_DEMAND);
+    java_lsp_add_import(&ctx, "*", "two", CBM_JAVA_IMPORT_ON_DEMAND);
+
+    const struct {
+        const char *name;
+        const char *expected;
+    } cases[] = {
+        {NULL, NULL},
+        {"", NULL},
+        {"Clash", "fixture.Outer.Inner.Clash"},
+        {"OuterOnly", "fixture.Outer.OuterOnly"},
+        {"Local", "fixture.Main.Local"},
+        {"Explicit", "imports.First"},
+        {"String", "fixture.pkg.String"},
+        {"Thread", "java.lang.Thread"},
+        {"Wild", "one.Wild"},
+        {"fixture.Qualified", "fixture.Qualified"},
+        {"Unique", "lib.Unique"},
+        {"AliasOnly", NULL},
+        {"Ambiguous", NULL},
+        {"Missing", NULL},
+        {fits, fits_qn},
+        {over, NULL},
+    };
+    int mismatches = 0;
+    size_t count = sizeof(cases) / sizeof(cases[0]);
+    for (size_t i = 0; i < count; i++) {
+        const char *c = java_resolve_type_name_c(&ctx, cases[i].name);
+        const char *rust = java_resolve_type_name(&ctx, cases[i].name);
+        const char *expected = cases[i].expected;
+        bool c_matches = expected ? c && strcmp(c, expected) == 0 : c == NULL;
+        bool rust_matches = expected ? rust && strcmp(rust, expected) == 0 : rust == NULL;
+        if (!c_matches || !rust_matches) {
+            printf("\n  Java type-name case %zu: C %.80s, Rust %.80s, expected %.80s\n",
+                   i, c ? c : "(none)", rust ? rust : "(none)", expected ? expected : "(none)");
+            mismatches++;
+        }
+    }
+    cbm_arena_destroy(&arena);
+    ASSERT_EQ(0, mismatches);
+    printf("\n  Compared %zu Java type-name cases in C and Rust.\n", count);
+    PASS();
+}
+
 void suite_java_lsp(void) {
     RUN_TEST(jlsp_type_node_regression);
     RUN_TEST(jlsp_member_lookup_regression);
+    RUN_TEST(jlsp_type_name_parity);
     /* Strings / java.lang */
     RUN_TEST(jlsp_string_length);
     RUN_TEST(jlsp_string_concat_method);
