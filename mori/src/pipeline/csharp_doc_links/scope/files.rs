@@ -70,7 +70,7 @@ struct FileApi {
 }
 
 unsafe extern "C" {
-    fn cbm_msb_is_project_scope(scope: *const c_char) -> bool;
+    pub(super) fn cbm_msb_is_project_scope(scope: *const c_char) -> bool;
     fn tolower(byte: c_int) -> c_int;
 }
 
@@ -97,11 +97,23 @@ fn test_path(path: &CStr) -> bool {
         })
 }
 
-struct ScopeRead<'a> {
-    index: *mut c_void,
-    api: &'a FileApi,
-    transaction: &'a Transaction,
-    test: bool,
+pub(super) struct ScopeRead<'a> {
+    pub(super) index: *mut c_void,
+    pub(super) transaction: &'a Transaction,
+    pub(super) allocate: unsafe extern "C" fn(*mut c_void, usize) -> *mut c_void,
+    pub(super) test: bool,
+}
+
+impl ScopeRead<'_> {
+    pub(super) fn read(&mut self, scope: &CStr) -> Option<Tables> {
+        let reader = Reader {
+            work: (&raw mut *self).cast(),
+            alloc: allocate_scope,
+            declare_namespace: namespace,
+            quarantine,
+        };
+        read_scope(&reader, scope)
+    }
 }
 
 unsafe extern "C" fn allocate_scope(
@@ -109,7 +121,7 @@ unsafe extern "C" fn allocate_scope(
     bytes: usize,
 ) -> *mut c_void {
     let work = unsafe { &*work.cast::<ScopeRead<'_>>() };
-    unsafe { (work.api.allocate)(work.index, bytes) }
+    unsafe { (work.allocate)(work.index, bytes) }
 }
 
 unsafe extern "C" fn namespace(
@@ -176,23 +188,15 @@ impl FileBuild {
         transaction.begin();
         let mut work = ScopeRead {
             index: self.index,
-            api,
             transaction,
+            allocate: api.allocate,
             test,
-        };
-        let work = (&raw mut work).cast();
-        let reader = Reader {
-            work,
-            alloc: allocate_scope,
-            declare_namespace: namespace,
-            quarantine,
         };
         let taken = if scope.is_null() {
             true
         } else if marked {
             false
-        } else if let Some(tables) =
-            read_scope(&reader, unsafe { CStr::from_ptr(scope) })
+        } else if let Some(tables) = work.read(unsafe { CStr::from_ptr(scope) })
         {
             unsafe { (&mut *file).publish(tables) };
             true
@@ -220,7 +224,9 @@ impl FileBuild {
                 ffi_output::written(file, 1);
                 *self.rejected += 1;
             }
-            if !unsafe { quarantine_refused(scope, work, quarantine) } {
+            if !unsafe {
+                quarantine_refused(scope, (&raw mut work).cast(), quarantine)
+            } {
                 return ffi_output::c_str(c"");
             }
             scope = ptr::null();

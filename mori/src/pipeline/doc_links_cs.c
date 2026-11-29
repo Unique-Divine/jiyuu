@@ -673,6 +673,7 @@ static cs_namespace_table_t namespace_table(cs_index_t *ix) {
 
 /* ── Scope blob parsing ──────────────────────────────────────────── */
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 typedef struct {
     cs_index_t *index;
     const cs_file_t *file;
@@ -681,6 +682,7 @@ typedef struct {
 static void *scope_alloc(void *work, size_t size) {
     return ix_alloc(((cs_scope_work_t *)work)->index, size);
 }
+#endif
 
 typedef struct {
     cs_index_t *index;
@@ -720,6 +722,7 @@ extern bool mori_cs_doclink_scope_quarantine(const cs_scope_transaction_t *trans
                                               const char *name, bool test);
 extern void mori_cs_doclink_scope_begin(const cs_scope_transaction_t *transaction);
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 static int scope_namespace(void *work, int parent, const char *path) {
     cs_scope_work_t *w = work;
     const cs_namespace_table_t table = namespace_table(w->index);
@@ -740,6 +743,7 @@ typedef struct {
     int (*declare_namespace)(void *work, int parent, const char *path);
     bool (*quarantine)(void *work, const char *name);
 } cs_scope_reader_t;
+#endif
 
 typedef struct {
     cs_region_t *regions;
@@ -757,8 +761,10 @@ typedef struct {
     int *members_by_start;
 } cs_scope_tables_t;
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 extern bool mori_cs_doclink_read_scope(const char *blob, const cs_scope_reader_t *reader,
                                       cs_scope_tables_t *out);
+#endif
 
 extern int mori_cs_doclink_parameter_position(const cs_tparam_t *parameters, int count, int owner,
                                               const char *name, size_t length);
@@ -768,6 +774,7 @@ static int tparam_find(const cs_file_t *f, int owner, const char *name, size_t l
     return mori_cs_doclink_parameter_position(f->tparams, f->ntparams, owner, name, len);
 }
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 static bool parse_scope(cs_index_t *ix, cs_file_t *f, const char *blob) {
     cs_scope_work_t work = {.index = ix, .file = f};
     const cs_scope_reader_t reader = {&work, scope_alloc, scope_namespace, scope_quarantine};
@@ -790,6 +797,7 @@ static bool parse_scope(cs_index_t *ix, cs_file_t *f, const char *blob) {
     f->members_by_start = tables.members_by_start;
     return true;
 }
+#endif
 
 /* ── Units (C# projects) and their global usings ─────────────────── */
 
@@ -2555,23 +2563,30 @@ static bool build_tables(cs_index_t *ix, const cbm_doclink_build_in_t *in) {
     return mori_cs_doclink_init_tables(&tables) && collect_projects(ix, in);
 }
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+static atomic_bool cs_test_use_c_scope_hooks;
+
+void cbm_doclink_cs_test_use_c_scope_hooks(bool on) {
+    atomic_store(&cs_test_use_c_scope_hooks, on);
+}
+
 static void undo_begin(cs_index_t *ix) {
     const cs_namespace_table_t table = namespace_table(ix);
     const cs_scope_transaction_t transaction = scope_transaction(ix, &table);
     mori_cs_doclink_scope_begin(&transaction);
 }
+#endif
 
 extern bool mori_cs_doclink_scope_marked_rejected(const char *scope);
 extern char *mori_cs_doclink_rejected_scope(const char *scope);
 
-/* Whether this reader takes a scope blob written in this run: its record
- * checks, on an index of the blob's own (what makes a blob refused depends on
- * the blob alone). 1 taken, 0 refused, -1 memory ran out. A project file's
- * blob goes to the MSBuild evaluator, which takes every blob. */
-static int cs_scope_accepted(const char *scope) {
-    if (!scope || cbm_msb_is_project_scope(scope) || mori_cs_doclink_scope_marked_rejected(scope)) {
-        return SKIP_ONE;
-    }
+extern int mori_cs_doclink_scope_accepts(const char *scope, int (*check)(const char *));
+extern int mori_cs_doclink_validate_scope(const char *scope, cs_index_t *index,
+                                         const cs_scope_transaction_t *transaction,
+                                         const bool *oom, void *(*allocate)(cs_index_t *, size_t));
+
+/* Scope validation uses a native scratch arena and hash tables. */
+static int validate_scope_records(const char *scope) {
     cs_index_t *ix = (cs_index_t *)cbm_calloc(CBM_MEM_CLASS_OTHER, sizeof(*ix));
     if (!ix) {
         return CBM_NOT_FOUND;
@@ -2586,10 +2601,19 @@ static int cs_scope_accepted(const char *scope) {
         ix->nscap = CBM_SZ_16;
         ix->nnss = SKIP_ONE;
         ix->nss[0] = (cs_ns_t){.parent = CS_NONE, .name = ""};
-        cs_file_t f = {.rel_path = "Scope.cs"};
-        undo_begin(ix);
-        bool parsed = parse_scope(ix, &f, scope);
-        accepted = ix->oom ? CBM_NOT_FOUND : (parsed ? SKIP_ONE : 0);
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+        if (atomic_load(&cs_test_use_c_scope_hooks)) {
+            cs_file_t f = {.rel_path = "Scope.cs"};
+            undo_begin(ix);
+            bool parsed = parse_scope(ix, &f, scope);
+            accepted = ix->oom ? CBM_NOT_FOUND : (parsed ? SKIP_ONE : 0);
+        } else
+#endif
+        {
+            const cs_namespace_table_t table = namespace_table(ix);
+            const cs_scope_transaction_t transaction = scope_transaction(ix, &table);
+            accepted = mori_cs_doclink_validate_scope(scope, ix, &transaction, &ix->oom, ix_alloc);
+        }
     }
     cbm_ht_free(ix->ns_by_key);
     cbm_ht_free(ix->quarantine);
@@ -2599,6 +2623,18 @@ static int cs_scope_accepted(const char *scope) {
     cbm_arena_destroy(&ix->arena);
     cbm_free(CBM_MEM_CLASS_OTHER, ix);
     return accepted;
+}
+
+static int cs_scope_accepted(const char *scope) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&cs_test_use_c_scope_hooks)) {
+        if (!scope || cbm_msb_is_project_scope(scope) || mori_cs_doclink_scope_marked_rejected(scope)) {
+            return SKIP_ONE;
+        }
+        return validate_scope_records(scope);
+    }
+#endif
+    return mori_cs_doclink_scope_accepts(scope, validate_scope_records);
 }
 
 #if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
@@ -2853,16 +2889,23 @@ static void cs_resolve(const void *index, void *state, int run_file, const CBMDo
 
 extern int mori_cs_doclink_scope_delta(const char *stored, const char *fresh, bool isolated,
                                       cbm_doclink_name_fn removed, void *ud);
+extern int mori_cs_doclink_incremental_delta(const char *stored, const char *fresh,
+                                             cbm_doclink_name_fn removed, void *ud);
 
 _Static_assert(CBM_DOCLINK_DELTA_LOCAL == 0 && CBM_DOCLINK_DELTA_GLOBAL == 1 && CBM_NOT_FOUND == -1,
                "C# scope delta ABI");
 
 static int cs_scope_delta(const char *stored, const char *fresh, cbm_doclink_name_fn removed,
                           void *ud) {
-    bool isolated = cbm_msb_is_project_scope(stored) || cbm_msb_is_project_scope(fresh) ||
-                    mori_cs_doclink_scope_marked_rejected(stored) ||
-                    mori_cs_doclink_scope_marked_rejected(fresh);
-    return mori_cs_doclink_scope_delta(stored, fresh, isolated, removed, ud);
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&cs_test_use_c_scope_hooks)) {
+        bool isolated = cbm_msb_is_project_scope(stored) || cbm_msb_is_project_scope(fresh) ||
+                        mori_cs_doclink_scope_marked_rejected(stored) ||
+                        mori_cs_doclink_scope_marked_rejected(fresh);
+        return mori_cs_doclink_scope_delta(stored, fresh, isolated, removed, ud);
+    }
+#endif
+    return mori_cs_doclink_incremental_delta(stored, fresh, removed, ud);
 }
 
 /* XML is listed for the MSBuild project files: their scope blobs carry the C#

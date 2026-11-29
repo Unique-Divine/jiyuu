@@ -7,6 +7,7 @@ pub(in crate::csharp_doc_links) mod node_binding;
 mod rejected;
 mod signature;
 mod transactions;
+mod validation;
 
 use super::NAME_CAPACITY;
 use crate::{ffi_output, native_graph_buffer::Node};
