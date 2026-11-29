@@ -41,13 +41,8 @@ extern const TSLanguage *tree_sitter_kotlin(void);
 extern bool cbm_kotlin_type_declaration_qn(KotlinLSPContext *ctx, CBMArena *arena,
                                             const TSNode *declaration, const char *prefix,
                                             bool companion, const char **qualified_name);
-extern bool cbm_kotlin_type_declaration_qn_c(KotlinLSPContext *ctx, const TSNode *declaration,
-                                              const char *prefix, bool companion,
-                                              const char **qualified_name);
 extern bool cbm_kotlin_type_declaration_is_interface(KotlinLSPContext *ctx,
                                                       const TSNode *declaration);
-extern bool cbm_kotlin_type_declaration_is_interface_c(KotlinLSPContext *ctx,
-                                                        const TSNode *declaration);
 extern const char **cbm_kotlin_class_fields(KotlinLSPContext *ctx, CBMArena *arena,
                                              const TSNode *declaration, const CBMType ***field_types);
 extern const char **cbm_kotlin_inheritance(KotlinLSPContext *ctx, CBMArena *arena,
@@ -2506,7 +2501,7 @@ TEST(ktlsp_class_field_regression) {
     PASS();
 }
 
-TEST(ktlsp_type_declaration_identity_parity) {
+TEST(ktlsp_type_declaration_identity_regression) {
     const struct {
         const char *source;
         const char *fragment;
@@ -2555,16 +2550,10 @@ TEST(ktlsp_type_declaration_identity_parity) {
         KotlinLSPContext ctx;
         kotlin_lsp_init(&ctx, &arena, source, len, &registry, "demo", "demo.Main",
                         "demo", "Main.kt", NULL);
-        ASSERT_EQ(cases[i].interface, cbm_kotlin_type_declaration_is_interface_c(&ctx, &declaration));
         ASSERT_EQ(cases[i].interface, cbm_kotlin_type_declaration_is_interface(&ctx, &declaration));
-        const char *reference = NULL;
         const char *actual = NULL;
-        bool found_c = cbm_kotlin_type_declaration_qn_c(&ctx, &declaration, cases[i].prefix,
-                                                       cases[i].companion, &reference);
         bool found = cbm_kotlin_type_declaration_qn(&ctx, &arena, &declaration, cases[i].prefix,
                                                    cases[i].companion, &actual);
-        ASSERT_EQ(found_c, found);
-        ASSERT_STR_EQ(reference, actual);
         ASSERT_EQ(cases[i].expected != NULL, found);
         ASSERT_STR_EQ(cases[i].expected, actual);
         ts_tree_delete(tree);
@@ -2590,7 +2579,7 @@ SUITE(kotlin_lsp) {
     RUN_TEST(ktlsp_top_level_declaration_regression);
     RUN_TEST(ktlsp_inheritance_regression);
     RUN_TEST(ktlsp_class_field_regression);
-    RUN_TEST(ktlsp_type_declaration_identity_parity);
+    RUN_TEST(ktlsp_type_declaration_identity_regression);
     RUN_TEST(ktlsp_package_set);
     RUN_TEST(ktlsp_explicit_import_function);
     RUN_TEST(ktlsp_explicit_import_type);

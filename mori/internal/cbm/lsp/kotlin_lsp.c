@@ -1004,67 +1004,6 @@ extern bool cbm_kotlin_type_declaration_qn(KotlinLSPContext *ctx, CBMArena *aren
                                             bool companion, const char **qualified_name);
 extern bool cbm_kotlin_type_declaration_is_interface(KotlinLSPContext *ctx,
                                                       const TSNode *declaration);
-bool cbm_kotlin_type_declaration_qn_c(KotlinLSPContext *ctx, const TSNode *declaration,
-                                      const char *prefix, bool companion, const char **qualified_name);
-bool cbm_kotlin_type_declaration_is_interface_c(KotlinLSPContext *ctx, const TSNode *declaration);
-
-bool cbm_kotlin_type_declaration_qn_c(KotlinLSPContext *ctx, const TSNode *declaration,
-                                      const char *prefix, bool companion, const char **qualified_name) {
-    TSNode name = kt_field_named(*declaration, "name");
-    if (ts_node_is_null(name)) {
-        name = kt_name_child(*declaration);
-    }
-    const char *short_name = kt_node_text(ctx, name);
-    if (companion && (!short_name || !*short_name)) {
-        short_name = "Companion";
-    }
-    *qualified_name = short_name ? kt_join_dot(ctx->arena, prefix, short_name) : NULL;
-    return short_name != NULL;
-}
-
-bool cbm_kotlin_type_declaration_is_interface_c(KotlinLSPContext *ctx, const TSNode *declaration) {
-    TSNode node = *declaration;
-    /* Determine if interface */
-    TSNode mods = kt_child_kind(node, "modifiers");
-    bool is_interface = false;
-    if (!ts_node_is_null(mods)) {
-        char *mod_text = kt_node_text(ctx, mods);
-        if (mod_text && strstr(mod_text, "interface") != NULL) {
-            is_interface = true;
-        }
-    }
-    /* Also possible: the class_declaration's first child is 'class' or
-     * 'interface' keyword text. */
-    {
-        char *full = kt_node_text(ctx, node);
-        if (full) {
-            /* crude check: starts-with "interface " (after modifiers). */
-            const char *p = full;
-            while (*p && (*p == ' ' || *p == '\t' || *p == '\n')) {
-                p++;
-            }
-            /* Skip annotations + modifiers tokens */
-            while (*p && *p != 'c' && *p != 'i') {
-                /* find class/interface keyword */
-                const char *cls = strstr(p, "class ");
-                const char *iface = strstr(p, "interface ");
-                if (cls && (!iface || cls < iface)) {
-                    p = cls;
-                    break;
-                }
-                if (iface) {
-                    p = iface;
-                    break;
-                }
-                p = "";
-            }
-            if (p && strncmp(p, "interface", 9) == 0) {
-                is_interface = true;
-            }
-        }
-    }
-    return is_interface;
-}
 
 static const char *kt_qn_for_class_decl(KotlinLSPContext *ctx, TSNode class_node) {
     const char *prefix = ctx->enclosing_class_qn ? ctx->enclosing_class_qn : ctx->package_qn;
