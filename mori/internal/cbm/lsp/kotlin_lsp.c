@@ -124,7 +124,7 @@ static const CBMType *kt_eval_navigation_expression_type_at(KotlinLSPContext *ct
 static void kt_process_block_stmts(KotlinLSPContext *ctx, TSNode block);
 static void kt_bind_function_params(KotlinLSPContext *ctx, TSNode func_node);
 static const char *kt_type_qn_of(const CBMType *t);
-static char *kt_join_dot(CBMArena *a, const char *prefix, const char *name);
+char *kt_join_dot(CBMArena *a, const char *prefix, const char *name);
 static const char *kt_short(const char *qn);
 static char *kt_node_text(KotlinLSPContext *ctx, TSNode node);
 static TSNode kt_child_kind(TSNode parent, const char *kind);
@@ -357,7 +357,7 @@ static const char *kt_short(const char *qn) {
     return last;
 }
 
-static char *kt_join_dot(CBMArena *a, const char *prefix, const char *name) {
+char *kt_join_dot(CBMArena *a, const char *prefix, const char *name) {
     if (!a || !name) {
         return NULL;
     }
@@ -1245,20 +1245,60 @@ static const char *kt_resolve_in_default_imports(KotlinLSPContext *ctx, const ch
     return NULL;
 }
 
+typedef struct {
+    const char *const *field_names;
+    const CBMType *const *field_types;
+    const char *const *method_names;
+    const char *const *embedded_types;
+    const char *alias_of;
+} CBMKotlinTypeMembers;
+
+CBMKotlinTypeMembers cbm_kotlin_type_members(const CBMRegisteredType *type);
+const char *cbm_kotlin_registered_func_qn(const CBMRegisteredFunc *func);
+const CBMRegisteredFunc *cbm_kotlin_synth_method(CBMArena *arena, const char *class_qn,
+                                                 const char *method_name);
+extern const CBMRegisteredFunc *cbm_kotlin_lookup_method(const CBMTypeRegistry *registry,
+                                                         CBMArena *arena, const char *class_qn,
+                                                         const char *method_name);
+extern const CBMType *cbm_kotlin_lookup_property_type(const CBMTypeRegistry *registry,
+                                                      const char *class_qn, const char *prop_name);
+extern const CBMType *cbm_kotlin_stdlib_method_return_type(CBMArena *arena, const char *class_qn,
+                                                          const char *method);
+const CBMRegisteredFunc *cbm_kotlin_lookup_method_c(KotlinLSPContext *ctx, const char *class_qn,
+                                                    const char *method_name);
+const CBMType *cbm_kotlin_lookup_property_type_c(KotlinLSPContext *ctx, const char *class_qn,
+                                                 const char *prop_name);
+const CBMType *cbm_kotlin_stdlib_method_return_type_c(CBMArena *arena, const char *class_qn,
+                                                     const char *method);
+
+CBMKotlinTypeMembers cbm_kotlin_type_members(const CBMRegisteredType *type) {
+    return (CBMKotlinTypeMembers){
+        .field_names = type->field_names,
+        .field_types = type->field_types,
+        .method_names = type->method_names,
+        .embedded_types = type->embedded_types,
+        .alias_of = type->alias_of,
+    };
+}
+
+const char *cbm_kotlin_registered_func_qn(const CBMRegisteredFunc *func) {
+    return func->qualified_name;
+}
+
 /* Synthesize a CBMRegisteredFunc on the fly for stdlib types where we
  * only have a method_names array (no full func registration). The
  * lifetime of the synthesized struct is the LSP context's arena. */
-static const CBMRegisteredFunc *kt_synth_method(KotlinLSPContext *ctx, const char *class_qn,
-                                                const char *method_name) {
+const CBMRegisteredFunc *cbm_kotlin_synth_method(CBMArena *arena, const char *class_qn,
+                                                 const char *method_name) {
     CBMRegisteredFunc *rf =
-        (CBMRegisteredFunc *)cbm_arena_alloc(ctx->arena, sizeof(CBMRegisteredFunc));
+        (CBMRegisteredFunc *)cbm_arena_alloc(arena, sizeof(CBMRegisteredFunc));
     if (!rf) {
         return NULL;
     }
     memset(rf, 0, sizeof(CBMRegisteredFunc));
-    rf->qualified_name = kt_join_dot(ctx->arena, class_qn, method_name);
-    rf->receiver_type = cbm_arena_strdup(ctx->arena, class_qn);
-    rf->short_name = cbm_arena_strdup(ctx->arena, method_name);
+    rf->qualified_name = kt_join_dot(arena, class_qn, method_name);
+    rf->receiver_type = cbm_arena_strdup(arena, class_qn);
+    rf->short_name = cbm_arena_strdup(arena, method_name);
     rf->min_params = 0;
     return rf;
 }
@@ -1321,24 +1361,24 @@ static bool kt_method_returns_self(const char *class_qn, const char *method) {
 /* Returns the return type of a known stdlib method when we can determine
  * it from heuristic rules (self-returning, common String/Int/Boolean
  * results). Best-effort — returns UNKNOWN when we don't know. */
-static const CBMType *kt_stdlib_method_return_type(KotlinLSPContext *ctx, const char *class_qn,
-                                                   const char *method) {
+const CBMType *cbm_kotlin_stdlib_method_return_type_c(CBMArena *arena, const char *class_qn,
+                                                     const char *method) {
     if (!class_qn || !method) {
         return cbm_type_unknown();
     }
     if (kt_method_returns_self(class_qn, method)) {
-        return cbm_type_named(ctx->arena, class_qn);
+        return cbm_type_named(arena, class_qn);
     }
     if (strcmp(method, "toString") == 0 || strcmp(method, "toRegex") == 0 ||
         strcmp(method, "joinToString") == 0 || strcmp(method, "toLowerCase") == 0 ||
         strcmp(method, "toUpperCase") == 0) {
-        return cbm_type_named(ctx->arena, "kotlin.String");
+        return cbm_type_named(arena, "kotlin.String");
     }
     if (strcmp(method, "size") == 0 || strcmp(method, "length") == 0 ||
         strcmp(method, "count") == 0 || strcmp(method, "indexOf") == 0 ||
         strcmp(method, "lastIndexOf") == 0 || strcmp(method, "compareTo") == 0 ||
         strcmp(method, "hashCode") == 0 || strcmp(method, "code") == 0) {
-        return cbm_type_named(ctx->arena, "kotlin.Int");
+        return cbm_type_named(arena, "kotlin.Int");
     }
     if (strcmp(method, "isEmpty") == 0 || strcmp(method, "isNotEmpty") == 0 ||
         strcmp(method, "isBlank") == 0 || strcmp(method, "isNotBlank") == 0 ||
@@ -1350,11 +1390,11 @@ static const CBMType *kt_stdlib_method_return_type(KotlinLSPContext *ctx, const 
         strcmp(method, "isDigit") == 0 || strcmp(method, "isLetter") == 0 ||
         strcmp(method, "isWhitespace") == 0 || strcmp(method, "isFile") == 0 ||
         strcmp(method, "isDirectory") == 0 || strcmp(method, "exists") == 0) {
-        return cbm_type_named(ctx->arena, "kotlin.Boolean");
+        return cbm_type_named(arena, "kotlin.Boolean");
     }
     if (strcmp(method, "sum") == 0 || strcmp(method, "sumOf") == 0 ||
         strcmp(method, "sumBy") == 0) {
-        return cbm_type_named(ctx->arena, "kotlin.Int");
+        return cbm_type_named(arena, "kotlin.Int");
     }
     return cbm_type_unknown();
 }
@@ -1367,6 +1407,11 @@ static const CBMType *kt_stdlib_method_return_type(KotlinLSPContext *ctx, const 
  * with a small visited set to break diamond inheritance. */
 const CBMRegisteredFunc *kotlin_lookup_method(KotlinLSPContext *ctx, const char *class_qn,
                                               const char *method_name) {
+    return ctx ? cbm_kotlin_lookup_method(ctx->registry, ctx->arena, class_qn, method_name) : NULL;
+}
+
+const CBMRegisteredFunc *cbm_kotlin_lookup_method_c(KotlinLSPContext *ctx, const char *class_qn,
+                                                    const char *method_name) {
     if (!ctx || !class_qn || !method_name || !ctx->registry) {
         return NULL;
     }
@@ -1430,7 +1475,7 @@ const CBMRegisteredFunc *kotlin_lookup_method(KotlinLSPContext *ctx, const char 
         if (rt && rt->method_names) {
             for (int i = 0; rt->method_names[i]; i++) {
                 if (strcmp(rt->method_names[i], method_name) == 0) {
-                    return kt_synth_method(ctx, cur_qn, method_name);
+                    return cbm_kotlin_synth_method(ctx->arena, cur_qn, method_name);
                 }
             }
         }
@@ -1475,6 +1520,11 @@ static const char *kt_materialized_constructor_qn(KotlinLSPContext *ctx, const c
 
 const CBMType *kotlin_lookup_property_type(KotlinLSPContext *ctx, const char *class_qn,
                                            const char *prop_name) {
+    return cbm_kotlin_lookup_property_type(ctx ? ctx->registry : NULL, class_qn, prop_name);
+}
+
+const CBMType *cbm_kotlin_lookup_property_type_c(KotlinLSPContext *ctx, const char *class_qn,
+                                                 const char *prop_name) {
     if (!ctx || !class_qn || !prop_name || !ctx->registry) {
         return cbm_type_unknown();
     }
@@ -1491,7 +1541,8 @@ const CBMType *kotlin_lookup_property_type(KotlinLSPContext *ctx, const char *cl
     }
     if (rt->embedded_types) {
         for (int i = 0; rt->embedded_types[i]; i++) {
-            const CBMType *t = kotlin_lookup_property_type(ctx, rt->embedded_types[i], prop_name);
+            const CBMType *t =
+                cbm_kotlin_lookup_property_type_c(ctx, rt->embedded_types[i], prop_name);
             if (!cbm_type_is_unknown(t)) {
                 return t;
             }
@@ -3272,7 +3323,8 @@ static const CBMType *kt_eval_navigation_expression_type_at(KotlinLSPContext *ct
                 return rf->signature->data.func.return_types[0];
             }
             /* Heuristic: stdlib self-returning / known-result methods. */
-            const CBMType *guess = kt_stdlib_method_return_type(ctx, recv_qn, member_text);
+            const CBMType *guess =
+                cbm_kotlin_stdlib_method_return_type(ctx->arena, recv_qn, member_text);
             if (!cbm_type_is_unknown(guess)) {
                 return guess;
             }

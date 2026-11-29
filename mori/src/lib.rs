@@ -401,6 +401,14 @@ mod native_tree;
 mod kotlin_builtins;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_member_lookup.rs"]
+mod kotlin_member_lookup;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_method_returns.rs"]
+mod kotlin_method_returns;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/kotlin_type_node.rs"]
 mod kotlin_type_node;
 
