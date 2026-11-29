@@ -1521,49 +1521,7 @@ static const CBMType *c_eval_expr_type_inner(CLSPContext *ctx, TSNode node);
  * evaluations (the Bitcoin versionbits hang) -- is removed at the root by the
  * per-evaluation memo below. */
 #define C_EVAL_DEPTH_LIMIT 256
-enum { C_EVAL_MEMO_INITIAL_CAP = 64, C_EVAL_CHAIN_INITIAL_CAP = 64 };
-
-#ifdef CBM_ENABLE_TEST_SEAMS
-static uint32_t c_eval_memo_hash(const void *id) {
-    uintptr_t v = (uintptr_t)id >> 3; /* node structs are >=8-byte aligned */
-    return (uint32_t)((v ^ (v >> 29)) * 2654435761u);
-}
-
-/* Empty the memo for a new outermost evaluation: O(slots the last one used). */
-static void c_eval_memo_reset_c(CLSPContext *ctx) {
-    for (int i = 0; i < ctx->eval_memo_count; i++) {
-        ctx->eval_memo[ctx->eval_memo_used[i]].node_id = NULL;
-    }
-    ctx->eval_memo_count = 0;
-}
-
-static const CBMType *c_eval_memo_lookup_c(const CLSPContext *ctx, const void *id) {
-    if (ctx->eval_memo_cap == 0) {
-        return NULL;
-    }
-    uint32_t mask = (uint32_t)ctx->eval_memo_cap - 1;
-    for (uint32_t i = c_eval_memo_hash(id) & mask;; i = (i + 1) & mask) {
-        const struct CLSPEvalMemoSlot *e = &ctx->eval_memo[i];
-        if (!e->node_id) {
-            return NULL;
-        }
-        if (e->node_id == id) {
-            return e->result;
-        }
-    }
-}
-
-static void c_eval_memo_place(CLSPContext *ctx, const void *id, const CBMType *result) {
-    uint32_t mask = (uint32_t)ctx->eval_memo_cap - 1;
-    uint32_t i = c_eval_memo_hash(id) & mask;
-    while (ctx->eval_memo[i].node_id) {
-        i = (i + 1) & mask;
-    }
-    ctx->eval_memo[i].node_id = id;
-    ctx->eval_memo[i].result = result;
-    ctx->eval_memo_used[ctx->eval_memo_count++] = (int)i;
-}
-#endif
+enum { C_EVAL_CHAIN_INITIAL_CAP = 64 };
 
 static void *c_eval_memo_alloc(CLSPContext *ctx, size_t size) {
 #ifdef CBM_ENABLE_TEST_SEAMS
@@ -1574,41 +1532,6 @@ static void *c_eval_memo_alloc(CLSPContext *ctx, size_t size) {
 #endif
     return cbm_arena_alloc(ctx->arena, size);
 }
-
-#ifdef CBM_ENABLE_TEST_SEAMS
-/* Memoization is required to bound receiver re-evaluation. An allocation
- * failure stops this file's refinement and is reported to the caller. */
-static bool c_eval_memo_insert_c(CLSPContext *ctx, const void *id, const CBMType *result) {
-    if (ctx->eval_memo_count >= ctx->eval_memo_cap / 2) {
-        if (ctx->eval_memo_cap > INT_MAX / 2)
-            return false;
-        int new_cap = ctx->eval_memo_cap ? ctx->eval_memo_cap * 2 : C_EVAL_MEMO_INITIAL_CAP;
-        if ((size_t)new_cap > SIZE_MAX / sizeof(struct CLSPEvalMemoSlot) ||
-            (size_t)(new_cap / 2) > SIZE_MAX / sizeof(int))
-            return false;
-        struct CLSPEvalMemoSlot *slots = c_eval_memo_alloc(ctx, (size_t)new_cap * sizeof(*slots));
-        if (!slots)
-            return false;
-        int *used = c_eval_memo_alloc(ctx, (size_t)(new_cap / 2) * sizeof(int));
-        if (!used)
-            return false;
-        memset(slots, 0, (size_t)new_cap * sizeof(*slots));
-        struct CLSPEvalMemoSlot *old = ctx->eval_memo;
-        const int *old_used = ctx->eval_memo_used;
-        int old_count = ctx->eval_memo_count;
-        ctx->eval_memo = slots;
-        ctx->eval_memo_used = used;
-        ctx->eval_memo_cap = new_cap;
-        ctx->eval_memo_count = 0;
-        for (int k = 0; k < old_count; k++) {
-            const struct CLSPEvalMemoSlot *e = &old[old_used[k]];
-            c_eval_memo_place(ctx, e->node_id, e->result);
-        }
-    }
-    c_eval_memo_place(ctx, id, result);
-    return true;
-}
-#endif
 
 typedef struct {
     struct CLSPEvalMemoSlot *slots;
@@ -1646,20 +1569,16 @@ static bool c_eval_memo_insert(CLSPContext *ctx, const void *id, const CBMType *
 }
 
 #ifdef CBM_ENABLE_TEST_SEAMS
-void cbm_c_lsp_test_eval_memo_reset(CLSPContext *ctx, bool legacy) {
-    if (legacy)
-        c_eval_memo_reset_c(ctx);
-    else
-        c_eval_memo_reset(ctx);
+void cbm_c_lsp_test_eval_memo_reset(CLSPContext *ctx) {
+    c_eval_memo_reset(ctx);
 }
 
-const CBMType *cbm_c_lsp_test_eval_memo_lookup(const CLSPContext *ctx, const void *id, bool legacy) {
-    return legacy ? c_eval_memo_lookup_c(ctx, id) : c_eval_memo_lookup(ctx, id);
+const CBMType *cbm_c_lsp_test_eval_memo_lookup(const CLSPContext *ctx, const void *id) {
+    return c_eval_memo_lookup(ctx, id);
 }
 
-bool cbm_c_lsp_test_eval_memo_insert(CLSPContext *ctx, const void *id, const CBMType *type,
-                                     bool legacy) {
-    return legacy ? c_eval_memo_insert_c(ctx, id, type) : c_eval_memo_insert(ctx, id, type);
+bool cbm_c_lsp_test_eval_memo_insert(CLSPContext *ctx, const void *id, const CBMType *type) {
+    return c_eval_memo_insert(ctx, id, type);
 }
 #endif
 

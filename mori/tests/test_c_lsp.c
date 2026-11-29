@@ -17048,88 +17048,79 @@ TEST(scope_issue1527_recovery_sizes_from_all_bindings) {
     PASS();
 }
 
-/* Initial allocation, second allocation, and later growth fail independently
- * of the arena. The failure must be explicit, not an uncached exponential walk. */
 TEST(clsp_eval_memo_growth_and_reset) {
     uint64_t keys[33][64] = {{0}};
-    for (int implementation = 0; implementation < 2; implementation++) {
-        bool legacy = implementation == 0;
-        CBMArena arena;
-        cbm_arena_init(&arena);
-        CLSPContext ctx = {.arena = &arena, .test_memo_allocations_left = -1};
-        const CBMType *value = cbm_type_unknown();
-        ASSERT_NULL(cbm_c_lsp_test_eval_memo_lookup(&ctx, &keys[0], legacy));
-        for (int i = 0; i < 33; i++)
-            ASSERT_TRUE(cbm_c_lsp_test_eval_memo_insert(&ctx, &keys[i], value, legacy));
-        ASSERT_EQ(ctx.eval_memo_cap, 128);
-        ASSERT_EQ(ctx.eval_memo_count, 33);
-        for (int i = 0; i < 33; i++)
-            ASSERT(cbm_c_lsp_test_eval_memo_lookup(&ctx, &keys[i], legacy) == value);
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CLSPContext ctx = {.arena = &arena, .test_memo_allocations_left = -1};
+    const CBMType *value = cbm_type_unknown();
+    ASSERT_NULL(cbm_c_lsp_test_eval_memo_lookup(&ctx, &keys[0]));
+    for (int i = 0; i < 33; i++)
+        ASSERT_TRUE(cbm_c_lsp_test_eval_memo_insert(&ctx, &keys[i], value));
+    ASSERT_EQ(ctx.eval_memo_cap, 128);
+    ASSERT_EQ(ctx.eval_memo_count, 33);
+    for (int i = 0; i < 33; i++)
+        ASSERT(cbm_c_lsp_test_eval_memo_lookup(&ctx, &keys[i]) == value);
 
-        cbm_c_lsp_test_eval_memo_reset(&ctx, legacy);
-        ASSERT_EQ(ctx.eval_memo_cap, 128);
-        ASSERT_EQ(ctx.eval_memo_count, 0);
-        for (int i = 0; i < 33; i++)
-            ASSERT_NULL(cbm_c_lsp_test_eval_memo_lookup(&ctx, &keys[i], legacy));
-        ASSERT_TRUE(cbm_c_lsp_test_eval_memo_insert(&ctx, &keys[0], value, legacy));
-        ASSERT(cbm_c_lsp_test_eval_memo_lookup(&ctx, &keys[0], legacy) == value);
-        cbm_arena_destroy(&arena);
-    }
+    cbm_c_lsp_test_eval_memo_reset(&ctx);
+    ASSERT_EQ(ctx.eval_memo_cap, 128);
+    ASSERT_EQ(ctx.eval_memo_count, 0);
+    for (int i = 0; i < 33; i++)
+        ASSERT_NULL(cbm_c_lsp_test_eval_memo_lookup(&ctx, &keys[i]));
+    ASSERT_TRUE(cbm_c_lsp_test_eval_memo_insert(&ctx, &keys[0], value));
+    ASSERT(cbm_c_lsp_test_eval_memo_lookup(&ctx, &keys[0]) == value);
+    cbm_arena_destroy(&arena);
     PASS();
 }
 
 TEST(clsp_eval_memo_failed_initial_allocation) {
     uint64_t key = 0;
-    for (int implementation = 0; implementation < 2; implementation++) {
-        bool legacy = implementation == 0;
-        CBMArena arena;
-        cbm_arena_init(&arena);
-        CLSPContext ctx = {.arena = &arena};
-        for (int allowed = 0; allowed < 2; allowed++) {
-            ctx.test_memo_allocations_left = allowed;
-            ASSERT_FALSE(cbm_c_lsp_test_eval_memo_insert(&ctx, &key, cbm_type_unknown(), legacy));
-            ASSERT_NULL(ctx.eval_memo);
-            ASSERT_NULL(ctx.eval_memo_used);
-            ASSERT_EQ(ctx.eval_memo_cap, 0);
-            ASSERT_EQ(ctx.eval_memo_count, 0);
-        }
-        ctx.test_memo_allocations_left = -1;
-        ASSERT_TRUE(cbm_c_lsp_test_eval_memo_insert(&ctx, &key, cbm_type_unknown(), legacy));
-        ASSERT_EQ(ctx.eval_memo_cap, 64);
-        ASSERT_EQ(ctx.eval_memo_count, 1);
-        cbm_arena_destroy(&arena);
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CLSPContext ctx = {.arena = &arena};
+    for (int allowed = 0; allowed < 2; allowed++) {
+        ctx.test_memo_allocations_left = allowed;
+        ASSERT_FALSE(cbm_c_lsp_test_eval_memo_insert(&ctx, &key, cbm_type_unknown()));
+        ASSERT_NULL(ctx.eval_memo);
+        ASSERT_NULL(ctx.eval_memo_used);
+        ASSERT_EQ(ctx.eval_memo_cap, 0);
+        ASSERT_EQ(ctx.eval_memo_count, 0);
     }
+    ctx.test_memo_allocations_left = -1;
+    ASSERT_TRUE(cbm_c_lsp_test_eval_memo_insert(&ctx, &key, cbm_type_unknown()));
+    ASSERT_EQ(ctx.eval_memo_cap, 64);
+    ASSERT_EQ(ctx.eval_memo_count, 1);
+    cbm_arena_destroy(&arena);
     PASS();
 }
 
 TEST(clsp_eval_memo_failed_growth_keeps_entries) {
     uint64_t keys[33][64] = {{0}};
-    for (int implementation = 0; implementation < 2; implementation++) {
-        bool legacy = implementation == 0;
-        CBMArena arena;
-        cbm_arena_init(&arena);
-        CLSPContext ctx = {.arena = &arena, .test_memo_allocations_left = -1};
-        const CBMType *value = cbm_type_unknown();
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CLSPContext ctx = {.arena = &arena, .test_memo_allocations_left = -1};
+    const CBMType *value = cbm_type_unknown();
+    for (int i = 0; i < 32; i++)
+        ASSERT_TRUE(cbm_c_lsp_test_eval_memo_insert(&ctx, &keys[i], value));
+    struct CLSPEvalMemoSlot *slots = ctx.eval_memo;
+    int *used = ctx.eval_memo_used;
+    for (int allowed = 0; allowed < 2; allowed++) {
+        ctx.test_memo_allocations_left = allowed;
+        ASSERT_FALSE(cbm_c_lsp_test_eval_memo_insert(&ctx, &keys[32], value));
+        ASSERT(ctx.eval_memo == slots);
+        ASSERT(ctx.eval_memo_used == used);
+        ASSERT_EQ(ctx.eval_memo_cap, 64);
+        ASSERT_EQ(ctx.eval_memo_count, 32);
         for (int i = 0; i < 32; i++)
-            ASSERT_TRUE(cbm_c_lsp_test_eval_memo_insert(&ctx, &keys[i], value, legacy));
-        struct CLSPEvalMemoSlot *slots = ctx.eval_memo;
-        int *used = ctx.eval_memo_used;
-        for (int allowed = 0; allowed < 2; allowed++) {
-            ctx.test_memo_allocations_left = allowed;
-            ASSERT_FALSE(cbm_c_lsp_test_eval_memo_insert(&ctx, &keys[32], value, legacy));
-            ASSERT(ctx.eval_memo == slots);
-            ASSERT(ctx.eval_memo_used == used);
-            ASSERT_EQ(ctx.eval_memo_cap, 64);
-            ASSERT_EQ(ctx.eval_memo_count, 32);
-            for (int i = 0; i < 32; i++)
-                ASSERT(cbm_c_lsp_test_eval_memo_lookup(&ctx, &keys[i], legacy) == value);
-            ASSERT_NULL(cbm_c_lsp_test_eval_memo_lookup(&ctx, &keys[32], legacy));
-        }
-        cbm_arena_destroy(&arena);
+            ASSERT(cbm_c_lsp_test_eval_memo_lookup(&ctx, &keys[i]) == value);
+        ASSERT_NULL(cbm_c_lsp_test_eval_memo_lookup(&ctx, &keys[32]));
     }
+    cbm_arena_destroy(&arena);
     PASS();
 }
 
+/* Initial allocation, second allocation, and later growth fail independently
+ * of the arena. The failure must be explicit, not an uncached exponential walk. */
 TEST(clsp_issue1527_memo_allocation_failure_is_reported) {
     char *src = clsp_chain_source(40, 1);
     ASSERT_NOT_NULL(src);
