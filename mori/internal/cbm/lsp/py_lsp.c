@@ -269,14 +269,14 @@ static void py_disable_callable_value_proof(PyLSPContext *ctx) {
 }
 
 static void py_scope_bind(PyLSPContext *ctx, const char *name, const CBMType *type) {
-    ctx->type_cache_gen++;
+    ctx->type_cache.generation++;
     if (!cbm_scope_bind_checked(ctx->current_scope, name, type))
         py_disable_callable_value_proof(ctx);
 }
 
 static void py_scope_bind_callable(PyLSPContext *ctx, const char *name, const CBMType *type,
                                    const char *callable_qn) {
-    ctx->type_cache_gen++;
+    ctx->type_cache.generation++;
     if (!cbm_scope_bind_callable_checked(ctx->current_scope, name, type, callable_qn))
         py_disable_callable_value_proof(ctx);
 }
@@ -312,12 +312,12 @@ static CBMScope *py_class_frame_push(PyLSPContext *ctx, CBMScope *parent) {
 
 static void py_scope_clear_callable(PyLSPContext *ctx, const char *name) {
     if (cbm_scope_update_callable(ctx->current_scope, name, NULL)) {
-        ctx->type_cache_gen++;
+        ctx->type_cache.generation++;
     }
 }
 
 static void py_scope_restore(PyLSPContext *ctx, CBMScope *saved) {
-    ctx->type_cache_gen++;
+    ctx->type_cache.generation++;
     ctx->current_scope = saved;
 }
 
@@ -2471,6 +2471,33 @@ static const CBMType *py_eval_expr_type_uncached(PyLSPContext *ctx, TSNode node)
  * the per-file arena (freed with it; ctx is memset per file so each file
  * starts cold). */
 
+typedef CBMPyTypeCacheEntry *(*PyAllocateTypeCache)(PyLSPContext *, size_t);
+
+extern const CBMType *mori_py_eval_cache_lookup(const CBMPyTypeCache *, const void *);
+extern bool mori_py_eval_cache_insert(CBMPyTypeCache *, PyLSPContext *, PyAllocateTypeCache,
+                                      const void *, const CBMType *);
+extern TSNode mori_py_chain_operand(const TSNode *);
+
+static CBMPyTypeCacheEntry *py_allocate_type_cache(PyLSPContext *ctx, size_t size) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (ctx->test_memo_allocations_left == 0)
+        return NULL;
+    if (ctx->test_memo_allocations_left > 0)
+        ctx->test_memo_allocations_left--;
+#endif
+    CBMPyTypeCacheEntry *entries = cbm_arena_alloc(ctx->arena, size);
+    if (entries)
+        memset(entries, 0, size);
+    return entries;
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+static _Thread_local bool py_test_eval_cache_c;
+
+void cbm_py_lsp_test_use_c_eval_cache(bool enabled) {
+    py_test_eval_cache_c = enabled;
+}
+
 enum { PY_TYPE_CACHE_INITIAL_CAP = 256 }; /* power of two (index masking) */
 enum { PY_TYPE_CACHE_MAX_CAP = 1 << 26 }; /* hard stop for adversarial files */
 
@@ -2483,17 +2510,17 @@ static uint32_t py_type_cache_hash(const void *id) {
  * node has no entry from the current scope generation. Live entries never
  * store NULL (the wrapper normalizes to cbm_type_unknown() first), so NULL
  * unambiguously means "miss". */
-static const CBMType *py_type_cache_lookup(const PyLSPContext *ctx, const void *id) {
-    if (!ctx->type_cache || ctx->type_cache_cap == 0 || !id)
+static const CBMType *py_type_cache_lookup_c(const PyLSPContext *ctx, const void *id) {
+    if (!ctx->type_cache.entries || ctx->type_cache.capacity == 0 || !id)
         return NULL;
-    uint32_t mask = (uint32_t)ctx->type_cache_cap - 1;
+    uint32_t mask = (uint32_t)ctx->type_cache.capacity - 1;
     uint32_t idx = py_type_cache_hash(id) & mask;
-    for (int probed = 0; probed < ctx->type_cache_cap; probed++) {
-        const CBMPyTypeCacheEntry *e = &ctx->type_cache[idx];
+    for (int probed = 0; probed < ctx->type_cache.capacity; probed++) {
+        const CBMPyTypeCacheEntry *e = &ctx->type_cache.entries[idx];
         if (!e->node_id)
             return NULL; /* empty slot: this id was never inserted */
         if (e->node_id == id)
-            return e->gen == ctx->type_cache_gen ? e->result : NULL;
+            return e->gen == ctx->type_cache.generation ? e->result : NULL;
         idx = (idx + 1) & mask;
     }
     return NULL; /* probe bound: unreachable below the 75% load ceiling */
@@ -2503,67 +2530,60 @@ static const CBMType *py_type_cache_lookup(const PyLSPContext *ctx, const void *
  * freed with the per-file arena). Entries from stale generations are
  * dropped during the rehash — they can never match again. */
 static bool py_type_cache_grow(PyLSPContext *ctx) {
-    if (ctx->type_cache_cap >= PY_TYPE_CACHE_MAX_CAP)
+    if (ctx->type_cache.capacity >= PY_TYPE_CACHE_MAX_CAP)
         return false;
-    int new_cap = ctx->type_cache_cap ? ctx->type_cache_cap * 2 : PY_TYPE_CACHE_INITIAL_CAP;
+    int new_cap = ctx->type_cache.capacity ? ctx->type_cache.capacity * 2 : PY_TYPE_CACHE_INITIAL_CAP;
     if ((size_t)new_cap > SIZE_MAX / sizeof(CBMPyTypeCacheEntry))
         return false;
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (ctx->test_memo_allocations_left == 0)
-        return false;
-    if (ctx->test_memo_allocations_left > 0)
-        ctx->test_memo_allocations_left--;
-#endif
-    CBMPyTypeCacheEntry *new_entries = (CBMPyTypeCacheEntry *)cbm_arena_alloc(
-        ctx->arena, (size_t)new_cap * sizeof(CBMPyTypeCacheEntry));
+    CBMPyTypeCacheEntry *new_entries =
+        py_allocate_type_cache(ctx, (size_t)new_cap * sizeof(CBMPyTypeCacheEntry));
     if (!new_entries)
         return false;
-    memset(new_entries, 0, (size_t)new_cap * sizeof(CBMPyTypeCacheEntry));
 
-    CBMPyTypeCacheEntry *old_entries = ctx->type_cache;
-    int old_cap = ctx->type_cache_cap;
-    ctx->type_cache = new_entries;
-    ctx->type_cache_cap = new_cap;
-    ctx->type_cache_count = 0;
+    CBMPyTypeCacheEntry *old_entries = ctx->type_cache.entries;
+    int old_cap = ctx->type_cache.capacity;
+    ctx->type_cache.entries = new_entries;
+    ctx->type_cache.capacity = new_cap;
+    ctx->type_cache.count = 0;
 
     uint32_t mask = (uint32_t)new_cap - 1;
     for (int i = 0; i < old_cap; i++) {
-        if (!old_entries[i].node_id || old_entries[i].gen != ctx->type_cache_gen)
+        if (!old_entries[i].node_id || old_entries[i].gen != ctx->type_cache.generation)
             continue;
         uint32_t idx = py_type_cache_hash(old_entries[i].node_id) & mask;
         while (new_entries[idx].node_id)
             idx = (idx + 1) & mask;
         new_entries[idx] = old_entries[i];
-        ctx->type_cache_count++;
+        ctx->type_cache.count++;
     }
     return true;
 }
 
-static bool py_type_cache_insert(PyLSPContext *ctx, const void *id, const CBMType *result) {
+static bool py_type_cache_insert_c(PyLSPContext *ctx, const void *id, const CBMType *result) {
     if (!id || !result)
         return true;
     /* Keep load strictly below 75% so probe chains stay short. If growth
      * fails (OOM / max cap), REJECT the insert rather than filling up: a
      * full table would turn every probe loop into a full-table scan, and
      * an unbounded insert loop on a full table would spin forever. */
-    if (!ctx->type_cache || (ctx->type_cache_count + 1) * 4 > ctx->type_cache_cap * 3) {
+    if (!ctx->type_cache.entries || (ctx->type_cache.count + 1) * 4 > ctx->type_cache.capacity * 3) {
         if (!py_type_cache_grow(ctx) &&
-            (!ctx->type_cache || (ctx->type_cache_count + 1) * 4 > ctx->type_cache_cap * 3))
+            (!ctx->type_cache.entries || (ctx->type_cache.count + 1) * 4 > ctx->type_cache.capacity * 3))
             return false;
     }
-    uint32_t mask = (uint32_t)ctx->type_cache_cap - 1;
+    uint32_t mask = (uint32_t)ctx->type_cache.capacity - 1;
     uint32_t idx = py_type_cache_hash(id) & mask;
-    for (int probed = 0; probed < ctx->type_cache_cap; probed++) {
-        CBMPyTypeCacheEntry *e = &ctx->type_cache[idx];
+    for (int probed = 0; probed < ctx->type_cache.capacity; probed++) {
+        CBMPyTypeCacheEntry *e = &ctx->type_cache.entries[idx];
         if (!e->node_id) {
             e->node_id = id;
-            e->gen = ctx->type_cache_gen;
+            e->gen = ctx->type_cache.generation;
             e->result = result;
-            ctx->type_cache_count++;
+            ctx->type_cache.count++;
             return true;
         }
         if (e->node_id == id) {
-            e->gen = ctx->type_cache_gen; /* refresh a stale-generation entry in place */
+            e->gen = ctx->type_cache.generation; /* refresh a stale-generation entry in place */
             e->result = result;
             return true;
         }
@@ -2572,6 +2592,23 @@ static bool py_type_cache_insert(PyLSPContext *ctx, const void *id, const CBMTyp
     /* Probe bound exhausted — only reachable with a corrupt count; drop the
      * insert instead of spinning. */
     return false;
+}
+#endif
+
+static const CBMType *py_type_cache_lookup(const PyLSPContext *ctx, const void *id) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (py_test_eval_cache_c)
+        return py_type_cache_lookup_c(ctx, id);
+#endif
+    return mori_py_eval_cache_lookup(&ctx->type_cache, id);
+}
+
+static bool py_type_cache_insert(PyLSPContext *ctx, const void *id, const CBMType *result) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (py_test_eval_cache_c)
+        return py_type_cache_insert_c(ctx, id, result);
+#endif
+    return mori_py_eval_cache_insert(&ctx->type_cache, ctx, py_allocate_type_cache, id, result);
 }
 
 /* ── Left-associative chains are evaluated iteratively ───────────────────
@@ -2599,7 +2636,8 @@ static bool py_type_cache_insert(PyLSPContext *ctx, const void *id, const CBMTyp
 /* The chain operand of a link: an operand py_eval_expr_type_uncached always
  * evaluates and derives the link's type from. A null node when `node` is not
  * a chain link. */
-static TSNode py_chain_operand(TSNode node) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+static TSNode py_chain_operand_c(TSNode node) {
     const TSNode none = {0};
     const char *k = ts_node_type(node);
     if (strcmp(k, "attribute") == 0) {
@@ -2635,6 +2673,15 @@ static TSNode py_chain_operand(TSNode node) {
     if (strcmp(k, "parenthesized_expression") == 0)
         return ts_node_named_child_count(node) > 0 ? ts_node_named_child(node, 0) : none;
     return none;
+}
+#endif
+
+static TSNode py_chain_operand(TSNode node) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (py_test_eval_cache_c)
+        return py_chain_operand_c(node);
+#endif
+    return mori_py_chain_operand(&node);
 }
 
 /* Push a pending link. On allocation failure the caller stops collecting:

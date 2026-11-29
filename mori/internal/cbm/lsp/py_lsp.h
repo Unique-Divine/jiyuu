@@ -40,6 +40,13 @@ typedef struct {
     const CBMType *result; // full-fidelity result, never NULL in a live entry
 } CBMPyTypeCacheEntry;
 
+typedef struct {
+    CBMPyTypeCacheEntry *entries; // open addressing, linear probe, arena-allocated
+    int count;                  // occupied slots (kept at or below 75% of capacity)
+    int capacity;               // power of two
+    uint32_t generation;        // bumped on every scope mutation (O(1) flush)
+} CBMPyTypeCache;
+
 // A class's C3 method resolution order, computed once per
 // class and file. The registry is complete before the walk starts, so an entry
 // never goes stale.
@@ -122,10 +129,7 @@ typedef struct {
     // py_eval_expr_type memoization + guards (issues #710/#720; mirrors
     // c_eval_expr_type's guard design in c_lsp.c). All zero via memset —
     // each file starts with a cold cache.
-    CBMPyTypeCacheEntry *type_cache; // open addressing, linear probe, arena-allocated
-    int type_cache_count;            // occupied slots (kept < 75% of cap)
-    int type_cache_cap;              // power-of-two capacity
-    uint32_t type_cache_gen;         // bumped on every scope mutation (O(1) flush)
+    CBMPyTypeCache type_cache;
     int eval_depth;                  // evaluator recursion depth (PY_LSP_MAX_EVAL_DEPTH)
     uint32_t eval_truncations;       // depth-cap cutoff count — gates memo inserts
     CBMLSPStatus eval_failure;       // sticky: explicit failure makes this walk incomplete
@@ -208,6 +212,7 @@ void cbm_python_stdlib_register(CBMTypeRegistry *reg, CBMArena *arena);
 void cbm_py_lsp_record_failure(CBMFileResult *result, CBMLSPStatus status);
 #ifdef CBM_ENABLE_TEST_SEAMS
 void cbm_py_lsp_test_memo_fail_after(int successful_allocations);
+void cbm_py_lsp_test_use_c_eval_cache(bool enabled);
 void cbm_py_lsp_test_depth_fail(bool enabled);
 void cbm_py_lsp_test_scope_fail_after(int successful_allocations);
 // Separate from the package symbol-scope seam; only new class execution frames.

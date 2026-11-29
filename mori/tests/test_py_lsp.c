@@ -3153,7 +3153,7 @@ TEST(pylsp_issue1527_memo_and_depth_failures_stop_work) {
         /* Pin the maximum-capacity refusal without allocating a huge table.
          * A NULL table bypasses lookup; insertion must report failed growth. */
         if (capacity_failure)
-            ctx.type_cache_cap = 1 << 26;
+            ctx.type_cache.capacity = 1 << 26;
         stopped =
             stopped && cbm_type_is_unknown(cbm_py_lsp_test_eval(&ctx, node)) && ctx.eval_failure;
         (void)cbm_lsp_work_take();
