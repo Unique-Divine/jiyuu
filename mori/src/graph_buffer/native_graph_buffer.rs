@@ -26,6 +26,12 @@ pub(super) struct Edge {
 }
 
 unsafe extern "C" {
+    pub(super) fn cbm_pipeline_file_node(
+        graph: *const c_void,
+        project: *const c_char,
+        path: *const c_char,
+    ) -> *const Node;
+
     pub(super) fn cbm_gbuf_find_by_qn(
         graph: *const c_void,
         qn: *const c_char,
