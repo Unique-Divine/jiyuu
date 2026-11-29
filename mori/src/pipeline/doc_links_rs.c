@@ -1917,6 +1917,13 @@ static uint8_t rs_only_weak(const rs_set_t *s) {
 
 /* ── Build: bindings ─────────────────────────────────────────────── */
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+static atomic_bool rs_test_use_c_bindings;
+
+void cbm_doclink_rs_test_use_c_bindings(bool enabled) {
+    atomic_store(&rs_test_use_c_bindings, enabled);
+}
+
 static int rs_bind_cmp(const void *a, const void *b) {
     const rs_bind_t *x = (const rs_bind_t *)a;
     const rs_bind_t *y = (const rs_bind_t *)b;
@@ -1997,7 +2004,7 @@ static void rs_ref_ranges(rs_index_t *ix, rs_ref_t *refs, int n, bool globs) {
     }
 }
 
-static void rs_bindings(rs_index_t *ix) {
+static void rs_bindings_c(rs_index_t *ix) {
     size_t cap = ((size_t)ix->nitems * (RS_ROOTS_KEPT + SKIP_ONE)) + (size_t)ix->ndecls +
                  (size_t)ix->nmods + (size_t)ix->nimports + (size_t)ix->nmaybes;
     ix->binds = (rs_bind_t *)ix_alloc(ix, cap * sizeof(rs_bind_t));
@@ -2044,6 +2051,90 @@ static void rs_bindings(rs_index_t *ix) {
     }
     rs_ref_ranges(ix, ix->globs, ix->nglobs, true);
     rs_ref_ranges(ix, ix->named, ix->nnamed, false);
+}
+#endif
+
+typedef struct {
+    CBMArena *arena;
+    const rs_file_t *files;
+    rs_mod_t *modules;
+    int module_count;
+    const rs_decl_t *decls;
+    int decl_count;
+    rs_item_t *items;
+    int item_count;
+    rs_member_t *members;
+    rs_impl_t *impls;
+    int impl_count;
+    const rs_import_t *imports;
+    int import_count;
+    const rs_ref_t *maybes;
+    const char *const *maybe_names;
+    int maybe_count;
+    CBMHashTable *blanket;
+} rs_binding_input_t;
+
+typedef struct {
+    rs_bind_t *bindings;
+    int count;
+    rs_ref_t *globs;
+    int glob_count;
+    rs_ref_t *named;
+    int named_count;
+} rs_binding_output_t;
+
+typedef struct {
+    rs_item_impl_t *item_impls;
+    int item_impl_count;
+    rs_assoc_t *associated;
+    int associated_count;
+} rs_type_output_t;
+
+typedef rs_ent_t (*rs_lookup_type_fn)(const rs_index_t *, int, const char *const *, int, bool);
+
+bool mori_rust_doc_build_bindings(const rs_binding_input_t *input, rs_binding_output_t *output);
+bool mori_rust_doc_build_types(const rs_index_t *ix, const rs_binding_input_t *input,
+                               rs_lookup_type_fn lookup, rs_type_output_t *output);
+
+static rs_binding_input_t rs_binding_input(rs_index_t *ix) {
+    return (rs_binding_input_t){
+        .arena = &ix->arena,
+        .files = ix->files,
+        .modules = ix->mods,
+        .module_count = ix->nmods,
+        .decls = ix->decls,
+        .decl_count = ix->ndecls,
+        .items = ix->items,
+        .item_count = ix->nitems,
+        .members = ix->members,
+        .impls = ix->impls,
+        .impl_count = ix->nimpls,
+        .imports = ix->imports,
+        .import_count = ix->nimports,
+        .maybes = ix->maybes,
+        .maybe_names = ix->maybe_names,
+        .maybe_count = ix->nmaybes,
+        .blanket = ix->blanket,
+    };
+}
+
+static void rs_bindings(rs_index_t *ix) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&rs_test_use_c_bindings)) {
+        rs_sort_members(ix);
+        rs_bindings_c(ix);
+        return;
+    }
+#endif
+    const rs_binding_input_t input = rs_binding_input(ix);
+    rs_binding_output_t out = {0};
+    ix->oom = !mori_rust_doc_build_bindings(&input, &out);
+    ix->binds = out.bindings;
+    ix->nbinds = out.count;
+    ix->globs = out.globs;
+    ix->nglobs = out.glob_count;
+    ix->named = out.named;
+    ix->nnamed = out.named_count;
 }
 
 /* ── Build: imports ──────────────────────────────────────────────── */
@@ -2135,16 +2226,9 @@ static bool rs_import_attempt(rs_index_t *ix, int id, int pass, bool last) {
 /* ── Build: aliases and impls ────────────────────────────────────── */
 
 /* What the type path `text`, written in module `mod`, names. */
-static rs_ent_t rs_type_path(rs_index_t *ix, int mod, const char *text) {
-    CBMDocLinkRsPath parsed;
-    const char *segs[CBM_DOCLINK_RS_MAX_SEGS];
-    if (cbm_doclink_rs_parse_path(text, strlen(text), false, &parsed) != CBM_DOCLINK_RS_PATH_OK) {
-        return rs_ent(RS_E_GAP, 0);
-    }
-    for (int i = 0; i < parsed.nsegs; i++) {
-        segs[i] = rs_plain(parsed.segs[i]);
-    }
-    rs_path_t p = {.segs = segs, .n = parsed.nsegs, .global = parsed.global};
+static rs_ent_t rs_type_lookup(const rs_index_t *ix, int mod, const char *const *segs, int count,
+                                bool global) {
+    const rs_path_t p = {.segs = segs, .n = count, .global = global};
     rs_look_t lk = {.ix = ix};
     rs_found_t found;
     rs_ent_t no_self = {0};
@@ -2155,6 +2239,19 @@ static rs_ent_t rs_type_path(rs_index_t *ix, int mod, const char *text) {
     rs_ent_t e = rs_only_strong(ix, &found.ns[0]);
     uint8_t weak = rs_only_weak(&found.ns[0]);
     return (e.kind == RS_E_NONE && weak != RS_E_NONE) ? rs_ent(weak, 0) : e;
+}
+
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+static rs_ent_t rs_type_path(const rs_index_t *ix, int mod, const char *text) {
+    CBMDocLinkRsPath parsed;
+    const char *segs[CBM_DOCLINK_RS_MAX_SEGS];
+    if (cbm_doclink_rs_parse_path(text, strlen(text), false, &parsed) != CBM_DOCLINK_RS_PATH_OK) {
+        return rs_ent(RS_E_GAP, 0);
+    }
+    for (int i = 0; i < parsed.nsegs; i++) {
+        segs[i] = rs_plain(parsed.segs[i]);
+    }
+    return rs_type_lookup(ix, mod, segs, parsed.nsegs, parsed.global);
 }
 
 static int rs_item_impl_cmp(const void *a, const void *b) {
@@ -2201,7 +2298,7 @@ static void rs_impl_types(rs_index_t *ix, rs_impl_t *im) {
 
 /* Resolve alias targets and impl headers, and index every impl's members by
  * the type the impl is for. */
-static void rs_types(rs_index_t *ix) {
+static void rs_types_c(rs_index_t *ix) {
     int members = 0;
     for (int i = 0; i < ix->nitems; i++) {
         rs_item_t *it = &ix->items[i];
@@ -2247,6 +2344,23 @@ static void rs_types(rs_index_t *ix) {
         }
         it->impl_count++;
     }
+}
+#endif
+
+static void rs_types(rs_index_t *ix) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&rs_test_use_c_bindings)) {
+        rs_types_c(ix);
+        return;
+    }
+#endif
+    const rs_binding_input_t input = rs_binding_input(ix);
+    rs_type_output_t out = {0};
+    ix->oom = !mori_rust_doc_build_types(ix, &input, rs_type_lookup, &out);
+    ix->item_impls = out.item_impls;
+    ix->nitem_impls = out.item_impl_count;
+    ix->assoc = out.associated;
+    ix->nassoc = out.associated_count;
 }
 
 /* ── Build: line indexes of the re-extracted files ───────────────── */
@@ -2506,7 +2620,6 @@ static void *rs_build(const cbm_doclink_build_in_t *in) {
         rs_cargo_build(ix, in);
     }
     if (!ix->oom) {
-        rs_sort_members(ix);
         rs_bindings(ix);
     }
     if (!ix->oom) {

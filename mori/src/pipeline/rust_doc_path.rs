@@ -10,19 +10,19 @@ const TYPE: i32 = 1;
 const VALUE: i32 = 2;
 const MACRO: i32 = 4;
 const NAMESPACES: [i32; 3] = [TYPE, VALUE, MACRO];
-const NONE: u8 = 0;
+pub(super) const NONE: u8 = 0;
 const MODULE: u8 = 2;
-const EXTERNAL: u8 = 5;
-const GAP: u8 = 6;
+pub(super) const EXTERNAL: u8 = 5;
+pub(super) const GAP: u8 = 6;
 const CAPACITY: usize = 8;
 
 #[derive(Clone, Copy, Default)]
 #[repr(C)]
 pub(crate) struct Entity {
     pub(super) kind: u8,
-    via_import: bool,
-    weak: bool,
-    id: i32,
+    pub(super) via_import: bool,
+    pub(super) weak: bool,
+    pub(super) id: i32,
 }
 
 impl Entity {
@@ -34,7 +34,7 @@ impl Entity {
         }
     }
 
-    fn weak(kind: u8) -> Self {
+    pub(super) fn weak(kind: u8) -> Self {
         Self {
             kind,
             weak: true,
