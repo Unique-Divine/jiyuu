@@ -1,10 +1,11 @@
 //! Parse Kotlin type nodes into the resolver's arena-owned type records.
 
-use std::ffi::{CStr, c_char, c_void};
+use std::ffi::{CStr, c_char};
 use std::slice;
 
 use crate::go_eval::native::{Type, cbm_type_named, cbm_type_unknown};
 use crate::native_tree::{BorrowedNode, RawNode};
+use crate::native_type_registry::Arena;
 
 #[repr(C)]
 pub(crate) struct KotlinContext {
@@ -28,9 +29,9 @@ unsafe extern "C" {
 /// belongs to the tree parsed from the context's source. The returned type
 /// is static or arena-owned.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_kotlin_parse_type_node(
+pub(crate) unsafe extern "C" fn cbm_kotlin_parse_type_node(
     ctx: *mut KotlinContext,
-    arena: *mut c_void,
+    arena: *mut Arena,
     node: &RawNode,
 ) -> Type {
     // SAFETY: The C entry point checks the node and keeps its tree alive.
@@ -92,6 +93,9 @@ unsafe extern "C" fn cbm_kotlin_parse_type_node(
         };
         let name = text.add(start);
         let resolved = kotlin_resolve_class_name(ctx, name);
-        cbm_type_named(arena, if resolved.is_null() { name } else { resolved })
+        cbm_type_named(
+            arena.cast(),
+            if resolved.is_null() { name } else { resolved },
+        )
     }
 }

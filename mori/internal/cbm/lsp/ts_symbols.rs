@@ -28,7 +28,7 @@ pub(crate) struct Scope {
 #[allow(clashing_extern_declarations)]
 unsafe extern "C" {
     pub(crate) fn cbm_scope_lookup(
-        scope: *const Scope,
+        scope: *const c_void,
         name: *const c_char,
     ) -> Type;
     fn cbm_scope_lookup_local(
@@ -179,7 +179,8 @@ impl Context {
 
     pub(crate) fn identifier(&self, name: &CStr) -> Type {
         // SAFETY: The caller lends the live lexical scopes and input name.
-        let scoped = unsafe { cbm_scope_lookup(self.scope, name.as_ptr()) };
+        let scoped =
+            unsafe { cbm_scope_lookup(self.scope.cast(), name.as_ptr()) };
         if !unsafe { scope_binding_owner(self.scope, name.as_ptr()) }.is_null() {
             return if scoped.is_null() {
                 unsafe { cbm_type_unknown() }
