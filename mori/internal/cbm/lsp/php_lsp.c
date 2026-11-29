@@ -2051,6 +2051,7 @@ void cbm_php_set_class_scope(PHPLSPContext *ctx, const char *class_qn, const cha
 
 extern void cbm_php_collect_file_declarations(PHPLSPContext *ctx, const TSNode *root);
 extern void cbm_php_process_file(PHPLSPContext *ctx, const TSNode *root);
+extern void cbm_php_collect_declaration(PHPLSPContext *ctx, const TSNode *decl);
 void cbm_php_set_namespace(PHPLSPContext *ctx, const char *name);
 void cbm_php_store_use(PHPLSPContext *ctx, const TSNode *name_node, const TSNode *alias_node,
                        const char *prefix, int kind);
@@ -2076,6 +2077,9 @@ void cbm_php_store_use(PHPLSPContext *ctx, const TSNode *name_node, const TSNode
     php_lsp_add_use(ctx, local, dotted, kind);
 }
 
+void php_lsp_collect_declaration(PHPLSPContext *ctx, TSNode decl) {
+    cbm_php_collect_declaration(ctx, &decl);
+}
 
 void cbm_php_visit_file_statement(PHPLSPContext *ctx, const TSNode *node);
 
