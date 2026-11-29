@@ -4627,7 +4627,7 @@ static int jlsp_compare_cross_registries(const CBMTypeRegistry *a, const CBMType
     return 0;
 }
 
-TEST(jlsp_cross_defs_parity) {
+TEST(jlsp_cross_defs_regression) {
     const char *base_names[] = {"fixture.Base", "fixture.Base", "external.I", NULL};
     const char *empty_bases[] = {NULL};
     const char *holes[] = {"int", "?", NULL, "", "int"};
@@ -4797,54 +4797,36 @@ TEST(jlsp_cross_defs_parity) {
             });
         }
 
-        CBMTypeRegistry regs[2];
-        CBMResolvedCallArray outputs[2] = {0};
-        void (*registrars[])(CBMArena *, CBMTypeRegistry *, const CBMLSPDef *, int) = {
-            cbm_java_register_lsp_defs_c, cbm_java_register_lsp_defs,
-        };
-        for (size_t impl = 0; impl < sizeof(registrars) / sizeof(registrars[0]); impl++) {
-            CBMTypeRegistry *reg = &regs[impl];
-            cbm_registry_init(reg, &arena);
-            registrars[impl](&arena, reg, cases[i].defs, cases[i].def_count);
-            if (jlsp_compare_cross_registries(&expected, reg)) {
-                printf("\n  Java cross-defs case %zu, implementation %zu differed from expected rows\n",
-                       i, impl);
-                failed++;
-            }
-            cbm_registry_finalize(reg);
-            JavaLSPContext ctx;
-            java_lsp_init(&ctx, &arena, source, (int)len, reg, NULL, "fixture", &outputs[impl]);
-            java_lsp_process_file(&ctx, root);
-            int want = cases[i].source ? (int)(sizeof(callees) / sizeof(callees[0])) : 0;
-            if (outputs[impl].count != want) {
-                printf("\n  Java cross-defs case %zu, implementation %zu got %d calls, expected %d\n",
-                       i, impl, outputs[impl].count, want);
-                failed++;
-            }
-            for (int j = 0; j < want && j < outputs[impl].count; j++) {
-                const CBMResolvedCall *call = &outputs[impl].items[j];
-                if (!jlsp_equal_optional_text(call->caller_qn, "fixture.Main.run") ||
-                    !jlsp_equal_optional_text(call->callee_qn, callees[j]) ||
-                    !jlsp_equal_optional_text(call->strategy, "lsp_type_dispatch") ||
-                    call->confidence != 0.95f || call->reason || call->callee_sig ||
-                    call->kind != CBM_RESOLVED_INVOCATION || call->source_origin != CBM_SOURCE_ORIGIN_RAW ||
-                    call->site_end_byte > len || call->site_end_byte < call->site_start_byte ||
-                    call->site_end_byte - call->site_start_byte != strlen(sites[j]) ||
-                    memcmp(source + call->site_start_byte, sites[j], strlen(sites[j])) != 0) {
-                    printf("\n  Java cross-defs case %zu, implementation %zu call %d differed\n",
-                           i, impl, j);
-                    failed++;
-                }
-            }
-        }
-        if (jlsp_compare_cross_registries(&regs[0], &regs[1]) ||
-            outputs[0].count != outputs[1].count) {
-            printf("\n  Java cross-defs case %zu differed between C and Rust\n", i);
+        CBMTypeRegistry reg;
+        CBMResolvedCallArray output = {0};
+        cbm_registry_init(&reg, &arena);
+        cbm_java_register_lsp_defs(&arena, &reg, cases[i].defs, cases[i].def_count);
+        if (jlsp_compare_cross_registries(&expected, &reg)) {
+            printf("\n  Java cross-defs case %zu differed from expected rows\n", i);
             failed++;
         }
-        for (int j = 0; j < outputs[0].count && j < outputs[1].count; j++) {
-            if (!jlsp_equal_file_call(&outputs[0].items[j], &outputs[1].items[j])) {
-                printf("\n  Java cross-defs case %zu call %d differed between C and Rust\n", i, j);
+        cbm_registry_finalize(&reg);
+        JavaLSPContext ctx;
+        java_lsp_init(&ctx, &arena, source, (int)len, &reg, NULL, "fixture", &output);
+        java_lsp_process_file(&ctx, root);
+        int want = cases[i].source ? (int)(sizeof(callees) / sizeof(callees[0])) : 0;
+        if (output.count != want) {
+            printf("\n  Java cross-defs case %zu got %d calls, expected %d\n",
+                   i, output.count, want);
+            failed++;
+        }
+        for (int j = 0; j < want && j < output.count; j++) {
+            const CBMResolvedCall *call = &output.items[j];
+            if (!jlsp_equal_optional_text(call->caller_qn, "fixture.Main.run") ||
+                !jlsp_equal_optional_text(call->callee_qn, callees[j]) ||
+                !jlsp_equal_optional_text(call->strategy, "lsp_type_dispatch") ||
+                call->confidence != 0.95f || call->reason || call->callee_sig ||
+                call->kind != CBM_RESOLVED_INVOCATION ||
+                call->source_origin != CBM_SOURCE_ORIGIN_RAW ||
+                call->site_end_byte > len || call->site_end_byte < call->site_start_byte ||
+                call->site_end_byte - call->site_start_byte != strlen(sites[j]) ||
+                memcmp(source + call->site_start_byte, sites[j], strlen(sites[j])) != 0) {
+                printf("\n  Java cross-defs case %zu call %d differed\n", i, j);
                 failed++;
             }
         }
@@ -4853,7 +4835,7 @@ TEST(jlsp_cross_defs_parity) {
     }
     ts_parser_delete(parser);
     ASSERT_EQ(0, failed);
-    printf("\n  Compared %zu Java cross-defs cases in C and Rust.\n", count);
+    printf("\n  Verified %zu Java cross-defs cases.\n", count);
     PASS();
 }
 
@@ -4877,7 +4859,7 @@ void suite_java_lsp(void) {
     RUN_TEST(jlsp_signature_patch_regression);
     RUN_TEST(jlsp_field_metadata_regression);
     RUN_TEST(jlsp_single_file_regression);
-    RUN_TEST(jlsp_cross_defs_parity);
+    RUN_TEST(jlsp_cross_defs_regression);
     /* Strings / java.lang */
     RUN_TEST(jlsp_string_length);
     RUN_TEST(jlsp_string_concat_method);
