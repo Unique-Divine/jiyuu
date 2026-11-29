@@ -23,7 +23,7 @@ unsafe extern "C" {
 /// C supplies the destination arena and live NUL-terminated strings. When
 /// use_count is positive both arrays contain that many string pointers.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_php_parse_return_type_text(
+pub(crate) unsafe extern "C" fn cbm_php_parse_return_type_text(
     arena: *mut Arena,
     text: *const c_char,
     module: *const c_char,
@@ -105,7 +105,7 @@ unsafe extern "C" fn cbm_php_parse_return_type_text(
 ///
 /// C lends the file arena and a nullable NUL-terminated list.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_php_split_pipe(
+pub(crate) unsafe extern "C" fn cbm_php_split_pipe(
     arena: *mut Arena,
     text: *const c_char,
 ) -> *mut *const c_char {

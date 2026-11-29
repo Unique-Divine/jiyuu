@@ -59,7 +59,10 @@ unsafe fn qualified_name(
 
 /// # Safety
 /// The node borrows the source tree for the live PHP context.
-unsafe fn variable_name(ctx: *mut PhpContext, node: Node<'_>) -> *const c_char {
+pub(crate) unsafe fn variable_name(
+    ctx: *mut PhpContext,
+    node: Node<'_>,
+) -> *const c_char {
     let name = unsafe { cbm_php_node_text(ctx, node.as_raw()) };
     if !name.is_null() && unsafe { *name } == b'$' as c_char {
         unsafe { name.add(1) }
