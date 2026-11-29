@@ -1572,6 +1572,68 @@ TEST(doclinks_cs_units) {
     PASS();
 }
 
+TEST(doclinks_cs_entity_build_parity) {
+    char tmp[] = "/tmp/cbm_dlcs_entity_build_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    const char project[] = "<Project Sdk=\"Microsoft.NET.Sdk\">\n</Project>\n";
+    th_write_file(TH_PATH(tmp, "kit/Kit.csproj"), project);
+    th_write_file(TH_PATH(tmp, "other/Kit.csproj"), project);
+    th_write_file(TH_PATH(tmp, "Empty.cs"), "");
+    th_write_file(TH_PATH(tmp, "shared/First.cs"),
+                  "namespace Company {\n"
+                  "    public partial class Tool {\n"
+                  "        public class Nested<T> { }\n"
+                  "        public void Shared() { }\n"
+                  "    }\n"
+                  "}\n");
+    th_write_file(TH_PATH(tmp, "shared/Second.cs"),
+                  "namespace Company { public class Tool { public void Extra() { } } }\n");
+    th_write_file(TH_PATH(tmp, "kit/Defs.cs"),
+                  "namespace Company { public partial class Tool { } public class Variant { } }\n");
+    th_write_file(TH_PATH(tmp, "other/Defs.cs"),
+                  "namespace Company { public class Variant { } }\n");
+    th_write_file(TH_PATH(tmp, "kit/Docs.cs"),
+                  "/// <summary><see cref=\"Company.Tool.Shared()\"/>\n"
+                  "/// <see cref=\"Company.Tool.Extra()\"/> <see cref=\"Company.Tool.Nested{T}\"/>\n"
+                  "/// <see cref=\"Company.Variant\"/></summary>\n"
+                  "public class Docs { }\n");
+    th_write_file(TH_PATH(tmp, "outside/Uses.cs"),
+                  "/// <summary><see cref=\"Company.Variant\"/></summary>\n"
+                  "public class Uses { }\n");
+
+    char rust_db[512];
+    char c_db[512];
+    snprintf(rust_db, sizeof(rust_db), "%s/rust.db", tmp);
+    snprintf(c_db, sizeof(c_db), "%s/c.db", tmp);
+    ASSERT_EQ(dm_index(tmp, rust_db, NULL), 0);
+    cbm_doclink_cs_test_use_c_entity_build(true);
+    int rc = dm_index(tmp, c_db, NULL);
+    cbm_doclink_cs_test_use_c_entity_build(false);
+    ASSERT_EQ(rc, 0);
+    char *rust = dm_doclink_state(rust_db);
+    char *c = dm_doclink_state(c_db);
+    ASSERT_NOT_NULL(rust);
+    ASSERT_NOT_NULL(c);
+    ASSERT_STR_EQ(rust, c);
+    free(rust);
+    free(c);
+
+    char props[256];
+    int n;
+    const char *targets[] = {
+        "First.Tool.Shared", "Second.Tool.Extra", "First.Tool.Nested", "kit.Defs.Variant",
+    };
+    for (size_t i = 0; i < sizeof(targets) / sizeof(targets[0]); i++) {
+        dm_edge(rust_db, "kit.Docs.Docs", targets[i], props, sizeof(props), &n);
+        ASSERT_EQ(n, 1);
+    }
+    char reason[80];
+    dm_row(rust_db, "outside/Uses.cs", "Company.Variant", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "ambiguous");
+    th_cleanup(tmp);
+    PASS();
+}
+
 /* ── Suite ───────────────────────────────────────────────────────── */
 
 SUITE(doclinks) {
@@ -1620,4 +1682,5 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_cs_namespaces);
     RUN_TEST(doclinks_cs_member_index);
     RUN_TEST(doclinks_cs_units);
+    RUN_TEST(doclinks_cs_entity_build_parity);
 }
