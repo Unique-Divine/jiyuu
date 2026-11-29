@@ -7,17 +7,7 @@ use crate::native_tree::{BorrowedNode as Node, RawNode};
 use crate::native_type_registry::TypeRegistry;
 use crate::php_names::php_resolve_class_name;
 use crate::php_resolver::native::{PhpContext, cbm_php_node_text};
-
-unsafe extern "C" {
-    fn cbm_php_flatten_trait(
-        ctx: *mut PhpContext,
-        reg: *mut TypeRegistry,
-        class: *const c_char,
-        trait_name: *const c_char,
-        alias: *const c_char,
-        method: *const c_char,
-    );
-}
+use crate::php_trait_flatten::flatten_trait;
 
 fn name_node(node: Node<'_>) -> bool {
     matches!(node.kind().to_bytes(), b"name" | b"qualified_name")
@@ -46,7 +36,7 @@ impl TraitUse {
     ) {
         if !trait_name.is_null() {
             unsafe {
-                cbm_php_flatten_trait(
+                flatten_trait(
                     self.ctx, self.reg, self.class, trait_name, alias, method,
                 )
             };

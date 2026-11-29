@@ -766,96 +766,12 @@ void cbm_php_add_doc_method(CBMTypeRegistry *reg, CBMArena *arena, const char *c
     cbm_registry_add_func(reg, method);
 }
 
-/* Flatten the methods of a trait into the using class's method table.
- *
- * Tree-sitter-php emits `use Trait1, Trait2;` inside a class body as a
- * `use_declaration` (distinct from the namespace-level
- * namespace_use_declaration). The optional conflict resolution block
- * uses `use_instead_of_clause` (for `Trait1::foo insteadof Trait2`) and
- * `use_as_clause` (for `Trait2::foo as fooAlt`).
- *
- * Phase 4e basic strategy:
- *   - copy each method on the trait into the class as a synthetic
- *     CBMRegisteredFunc with receiver_type = class_qn
- *   - if the same method exists from multiple traits, last write wins
- *     (suboptimal but matches PHP's "use the last `use` line" default
- *     when no insteadof clause exists)
- *   - handle `as` aliasing: register method under the alias name too
- *   - skip insteadof (rare in practice; full support deferred)
- */
-/* The registry indices of each receiver's methods, in registration order.
- * Flattening a trait used to visit EVERY registered function to find the
- * trait's own, so a file whose classes use traits paid O(uses x functions),
- * and the functions grow with every class flattened before: quadratic in the
- * trait-using classes of one file (#1265). The registry is append-only, so
- * the index catches up incrementally (indexed_upto) and never misses a
- * function registered between two flattens. */
-typedef struct {
-    int *items;
-    int count;
-    int cap;
-} php_func_ids_t;
-
+/* Trait index layout shared with Rust. */
 struct php_trait_index {
     CBMHashTable *by_receiver; /* receiver_type (borrowed) -> php_func_ids_t* */
     int indexed_upto;          /* reg->funcs[0, indexed_upto) are indexed */
     bool failed;               /* allocation failed: callers use the full scan */
 };
-
-static bool php_func_ids_push(CBMArena *arena, php_func_ids_t *ids, int func_index) {
-    if (ids->count == ids->cap) {
-        int cap = ids->cap ? ids->cap * 2 : 4;
-        int *items = (int *)cbm_arena_alloc(arena, (size_t)cap * sizeof(*items));
-        if (!items) {
-            return false;
-        }
-        if (ids->count > 0) {
-            memcpy(items, ids->items, (size_t)ids->count * sizeof(*items));
-        }
-        ids->items = items;
-        ids->cap = cap;
-    }
-    ids->items[ids->count++] = func_index;
-    return true;
-}
-
-/* Index every function registered since the last call. Returns false (and
- * marks the index failed for good) on an allocation failure. */
-static bool php_trait_index_sync(PHPLSPContext *ctx, struct php_trait_index *ix,
-                                 const CBMTypeRegistry *reg) {
-    if (ix->failed) {
-        return false;
-    }
-    if (!ix->by_receiver) {
-        ix->by_receiver = cbm_ht_create(0);
-        if (!ix->by_receiver) {
-            ix->failed = true;
-            return false;
-        }
-    }
-    for (; ix->indexed_upto < reg->func_count; ix->indexed_upto++) {
-        CBM_LSP_WORK(1);
-        const char *receiver = reg->funcs[ix->indexed_upto].receiver_type;
-        if (!receiver) {
-            continue;
-        }
-        php_func_ids_t *ids = (php_func_ids_t *)cbm_ht_get(ix->by_receiver, receiver);
-        if (!ids) {
-            ids = (php_func_ids_t *)cbm_arena_alloc(ctx->arena, sizeof(*ids));
-            if (!ids) {
-                ix->failed = true;
-                return false;
-            }
-            memset(ids, 0, sizeof(*ids));
-            cbm_ht_set(ix->by_receiver, receiver, ids);
-        }
-        if (!php_func_ids_push(ctx->arena, ids, ix->indexed_upto)) {
-            ix->failed = true;
-            return false;
-        }
-    }
-    return true;
-}
 
 static void php_trait_index_free(struct php_trait_index *ix) {
     if (ix->by_receiver) {
@@ -867,110 +783,6 @@ static void php_trait_index_free(struct php_trait_index *ix) {
 /* Copy one method `src` of the trait into class_qn (see
  * flatten_trait_into_class). Reads src before registering, because
  * cbm_registry_add_func may move reg->funcs. */
-static void flatten_trait_method(PHPLSPContext *ctx, CBMTypeRegistry *reg, const char *class_qn,
-                                 const char *canonical_trait_qn, const CBMRegisteredFunc *src,
-                                 const char *alias_for_method, const char *only_method_name) {
-    if (only_method_name && src->short_name && strcmp(src->short_name, only_method_name) != 0) {
-        return;
-    }
-    const char *new_short = alias_for_method ? alias_for_method : src->short_name;
-    if (!new_short)
-        return;
-    CBMRegisteredFunc rf;
-    memset(&rf, 0, sizeof(rf));
-    rf.qualified_name = cbm_arena_sprintf(ctx->arena, "%s.%s", class_qn, new_short);
-    rf.short_name = cbm_arena_strdup(ctx->arena, new_short);
-    rf.receiver_type = class_qn;
-    rf.min_params = src->min_params;
-
-    /* Self-substitute the return type: any NAMED(trait_qn) in the
-     * signature's return becomes NAMED(class_qn). */
-    const CBMType *new_sig = src->signature;
-    if (src->signature && src->signature->kind == CBM_TYPE_FUNC &&
-        src->signature->data.func.return_types) {
-        const CBMType *ret0 = src->signature->data.func.return_types[0];
-        if (ret0 && ret0->kind == CBM_TYPE_NAMED && ret0->data.named.qualified_name &&
-            strcmp(ret0->data.named.qualified_name, canonical_trait_qn) == 0) {
-            const CBMType **rets = (const CBMType **)cbm_arena_alloc(ctx->arena, 2 * sizeof(*rets));
-            if (rets) {
-                rets[0] = cbm_type_named(ctx->arena, class_qn);
-                rets[1] = NULL;
-                new_sig = cbm_type_func_replace_returns(ctx->arena, src->signature, rets);
-            }
-        }
-    }
-    rf.signature = new_sig;
-    cbm_registry_add_func(reg, rf);
-}
-
-static void flatten_trait_into_class(PHPLSPContext *ctx, CBMTypeRegistry *reg, const char *class_qn,
-                                     const char *trait_qn, const char *alias_for_method,
-                                     const char *only_method_name) {
-    if (!class_qn || !trait_qn)
-        return;
-    /* Resolve trait through alias-style lookup if needed. */
-    const CBMRegisteredType *t = cbm_registry_lookup_type(reg, trait_qn);
-    if (!t)
-        t = cbm_php_lookup_type(ctx, trait_qn);
-    const char *canonical_trait_qn = t ? t->qualified_name : trait_qn;
-
-    /* A trait cannot meaningfully flatten into itself. PHP itself rejects
-     * `trait T { use T; }` ("Trait T cannot use itself"), and an aliased
-     * `use X as Y; use Y;` can resolve back onto the enclosing trait by short
-     * name. Without this guard the loop below copies the trait's own methods
-     * back onto it with receiver_type == canonical_trait_qn; because each copy
-     * then re-matches the loop's filter while cbm_registry_add_func() keeps
-     * growing reg->func_count, the iteration never terminates — it arena-
-     * allocates a fresh method every pass until the process exhausts all
-     * memory (observed: 40 GB+, freezing the host). See regression test
-     * phplsp_trait_self_use_terminates. */
-    if (strcmp(class_qn, canonical_trait_qn) == 0)
-        return;
-
-    /* Iterate registry funcs whose receiver_type is the trait.
-     *
-     * Self-substitution: when the trait's method has a return type that
-     * names the trait itself (e.g. `tap(): self` registered as
-     * NAMED(trait_qn)), rewrite it to NAMED(using_class_qn) so chains
-     * like `$c->tap()->classMethod()` resolve correctly.
-     *
-     * Snapshot the count before iterating: cbm_registry_add_func() below
-     * appends to reg->funcs, so the loop must never visit entries it adds
-     * during iteration (a mutate-while-iterating hazard). */
-    const int func_count_before = reg->func_count;
-    struct php_trait_index *ix = ctx->trait_index;
-    if (ix && php_trait_index_sync(ctx, ix, reg)) {
-        /* Only the trait's own methods, in registration order; the ids are
-         * ascending, so the snapshot bound ends the walk. No sync runs inside
-         * the loop, so the list cannot change under it. */
-        const php_func_ids_t *ids =
-            (const php_func_ids_t *)cbm_ht_get(ix->by_receiver, canonical_trait_qn);
-        for (int j = 0; ids && j < ids->count && ids->items[j] < func_count_before; j++) {
-            CBM_LSP_WORK(1);
-            if (CBM_LSP_WORK_CEILING_HIT()) {
-                break; /* test seam only (#765, #1265): see lsp_work.h */
-            }
-            flatten_trait_method(ctx, reg, class_qn, canonical_trait_qn, &reg->funcs[ids->items[j]],
-                                 alias_for_method, only_method_name);
-        }
-        return;
-    }
-    /* No index (no owning pass, or it could not allocate): the full scan,
-     * which yields the same methods in the same order. */
-    for (int i = 0; i < func_count_before; i++) {
-        CBM_LSP_WORK(1);
-        if (CBM_LSP_WORK_CEILING_HIT()) {
-            break; /* test seam only (#765, #1265): see lsp_work.h */
-        }
-        const CBMRegisteredFunc *src = &reg->funcs[i];
-        if (!src->receiver_type || strcmp(src->receiver_type, canonical_trait_qn) != 0) {
-            continue;
-        }
-        flatten_trait_method(ctx, reg, class_qn, canonical_trait_qn, src, alias_for_method,
-                             only_method_name);
-    }
-}
-
 extern void cbm_php_process_trait_use(PHPLSPContext *ctx, CBMTypeRegistry *reg, const char *class_qn,
                                       const TSNode *node);
 typedef struct {
@@ -980,8 +792,6 @@ typedef struct {
     int min_params;
 } CBMPHPMethodView;
 
-extern void cbm_php_flatten_trait_rust(PHPLSPContext *ctx, CBMTypeRegistry *reg, const char *class_qn,
-                                       const char *trait_qn, const char *alias, const char *method);
 struct php_trait_index *cbm_php_trait_index(PHPLSPContext *ctx);
 int cbm_php_registry_func_count(const CBMTypeRegistry *reg);
 const CBMRegisteredFunc *cbm_php_registry_func_row(const CBMTypeRegistry *reg, int index);
@@ -989,9 +799,6 @@ CBMPHPMethodView cbm_php_method_view(const CBMRegisteredFunc *row);
 bool cbm_php_trait_work_step(void);
 void cbm_php_add_flattened_method(CBMTypeRegistry *reg, const char *qn, const char *name,
                                    const char *receiver, int min_params, const CBMType *sig);
-void cbm_php_flatten_trait(PHPLSPContext *ctx, CBMTypeRegistry *reg, const char *class_qn,
-                            const char *trait_qn, const char *alias, const char *method);
-
 struct php_trait_index *cbm_php_trait_index(PHPLSPContext *ctx) {
     return ctx->trait_index;
 }
@@ -1020,14 +827,6 @@ void cbm_php_add_flattened_method(CBMTypeRegistry *reg, const char *qn, const ch
                                                   .receiver_type = receiver,
                                                   .min_params = min_params,
                                                   .signature = sig});
-}
-
-void cbm_php_flatten_trait(PHPLSPContext *ctx, CBMTypeRegistry *reg, const char *class_qn,
-                            const char *trait_qn, const char *alias, const char *method) {
-    if (ctx->use_c_trait_flatten)
-        flatten_trait_into_class(ctx, reg, class_qn, trait_qn, alias, method);
-    else
-        cbm_php_flatten_trait_rust(ctx, reg, class_qn, trait_qn, alias, method);
 }
 
 /* Where a scan for the first function of reg itself with this receiver and name

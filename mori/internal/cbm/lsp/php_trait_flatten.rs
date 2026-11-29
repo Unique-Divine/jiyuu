@@ -263,8 +263,7 @@ impl Flatten<'_> {
 
 /// # Safety
 /// The context and registry are live, and non-null names borrow their arenas.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_php_flatten_trait_rust(
+pub(crate) unsafe fn flatten_trait(
     ctx: *mut PhpContext,
     reg: *mut TypeRegistry,
     class: *const c_char,

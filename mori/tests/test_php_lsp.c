@@ -8758,7 +8758,7 @@ TEST(phplsp_trait_use_syntax) {
     PASS();
 }
 
-TEST(phplsp_trait_flattening_parity) {
+TEST(phplsp_trait_flattening) {
     static const char source[] =
         "<?php\n"
         "trait Root { use Root; }\n"
@@ -8782,87 +8782,76 @@ TEST(phplsp_trait_flattening_parity) {
     }
     const int count = (int)(sizeof(receivers) / sizeof(receivers[0])) * 2;
     int mismatches = 0;
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry reg;
+    cbm_registry_init(&reg, &arena);
+    phplookup_type(&reg, "test.main.Root", "Root", NULL, NULL, NULL);
+    phplookup_type(&reg, "test.main.Middle", "Middle", NULL, NULL, NULL);
+    phplookup_type(&reg, "test.main.One", "One", NULL, NULL, NULL);
+    phplookup_type(&reg, "test.main.Two", "Two", NULL, NULL, NULL);
+    const CBMType *root = cbm_type_named(&arena, "test.main.Root");
+    const CBMType *integer = cbm_type_builtin(&arena, "int");
+    const CBMType *tap_returns[] = {root, NULL};
+    const CBMType *value_returns[] = {integer, NULL};
+    cbm_registry_add_func(&reg, (CBMRegisteredFunc){
+        .qualified_name = "test.main.Root.tap", .short_name = "tap",
+        .receiver_type = "test.main.Root", .min_params = 1,
+        .signature = cbm_type_func(&arena, NULL, NULL, tap_returns)});
+    cbm_registry_add_func(&reg, (CBMRegisteredFunc){
+        .qualified_name = "test.main.Root.value", .short_name = "value",
+        .receiver_type = "test.main.Root", .min_params = 0,
+        .signature = cbm_type_func(&arena, NULL, NULL, value_returns)});
+    cbm_registry_finalize(&reg);
+    PHPLSPContext ctx;
+    php_lsp_init(&ctx, &arena, source, len, &reg, "test.main", NULL);
 #ifdef CBM_ENABLE_TEST_SEAMS
-    uint64_t work[2] = {0};
+    (void)cbm_lsp_work_take();
 #endif
-    for (int use_c = 0; use_c <= 1; use_c++) {
-        const char *backend = use_c ? "C" : "Rust";
-        CBMArena arena;
-        cbm_arena_init(&arena);
-        CBMTypeRegistry reg;
-        cbm_registry_init(&reg, &arena);
-        phplookup_type(&reg, "test.main.Root", "Root", NULL, NULL, NULL);
-        phplookup_type(&reg, "test.main.Middle", "Middle", NULL, NULL, NULL);
-        phplookup_type(&reg, "test.main.One", "One", NULL, NULL, NULL);
-        phplookup_type(&reg, "test.main.Two", "Two", NULL, NULL, NULL);
-        const CBMType *root = cbm_type_named(&arena, "test.main.Root");
-        const CBMType *integer = cbm_type_builtin(&arena, "int");
-        const CBMType *tap_returns[] = {root, NULL};
-        const CBMType *value_returns[] = {integer, NULL};
-        cbm_registry_add_func(&reg, (CBMRegisteredFunc){
-            .qualified_name = "test.main.Root.tap", .short_name = "tap",
-            .receiver_type = "test.main.Root", .min_params = 1,
-            .signature = cbm_type_func(&arena, NULL, NULL, tap_returns)});
-        cbm_registry_add_func(&reg, (CBMRegisteredFunc){
-            .qualified_name = "test.main.Root.value", .short_name = "value",
-            .receiver_type = "test.main.Root", .min_params = 0,
-            .signature = cbm_type_func(&arena, NULL, NULL, value_returns)});
-        cbm_registry_finalize(&reg);
-        PHPLSPContext ctx;
-        php_lsp_init(&ctx, &arena, source, len, &reg, "test.main", NULL);
-        ctx.use_c_trait_flatten = use_c != 0;
+    cbm_php_refine_lsp_registry(&ctx, &reg, ts_tree_root_node(tree));
 #ifdef CBM_ENABLE_TEST_SEAMS
-        (void)cbm_lsp_work_take();
-#endif
-        cbm_php_refine_lsp_registry(&ctx, &reg, ts_tree_root_node(tree));
-#ifdef CBM_ENABLE_TEST_SEAMS
-        work[use_c] = cbm_lsp_work_take();
-#endif
-        if (reg.func_count != count || ctx.trait_index) {
-            printf("\n  PHP %s trait flattening: got %d method rows, expected %d and restored index\n",
-                   backend, reg.func_count, count);
-            mismatches++;
-        }
-        for (int i = 0; i < reg.func_count && i < count; i++) {
-            const CBMRegisteredFunc *row = &reg.funcs[i];
-            const char *receiver = receivers[i / 2];
-            const bool tap = i % 2 == 0;
-            const char *name = tap ? "tap" : "value";
-            const char *qn = cbm_arena_sprintf(&arena, "%s.%s", receiver, name);
-            const CBMType *want = tap ? cbm_type_named(&arena, receiver) : integer;
-            const CBMType *sig = row->signature;
-            const CBMType *ret = sig && sig->kind == CBM_TYPE_FUNC && sig->data.func.return_types
-                                     ? sig->data.func.return_types[0] : NULL;
-            if (!phplookup_same(row->qualified_name, qn) ||
-                !phplookup_same(row->receiver_type, receiver) ||
-                !phplookup_same(row->short_name, name) || row->min_params != (tap ? 1 : 0) ||
-                !cbm_type_equal(ret, want)) {
-                printf("\n  PHP %s trait row %d: got %s, expected %s with return ", backend, i,
-                       row->qualified_name ? row->qualified_name : "(null)", qn);
-                phplsp_print_doc_type(want);
-                printf(", got ");
-                phplsp_print_doc_type(ret);
-                printf("\n");
-                mismatches++;
-            }
-        }
-        cbm_arena_destroy(&arena);
-    }
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (work[0] == 0 || work[0] != work[1]) {
-        printf("\n  PHP trait flattening work: C %llu, Rust %llu\n",
-               (unsigned long long)work[1], (unsigned long long)work[0]);
+    if (cbm_lsp_work_take() == 0) {
+        printf("\n  PHP trait flattening did not record work\n");
         mismatches++;
     }
 #endif
+    if (reg.func_count != count || ctx.trait_index) {
+        printf("\n  PHP trait flattening: got %d method rows, expected %d and restored index\n",
+               reg.func_count, count);
+        mismatches++;
+    }
+    for (int i = 0; i < reg.func_count && i < count; i++) {
+        const CBMRegisteredFunc *row = &reg.funcs[i];
+        const char *receiver = receivers[i / 2];
+        const bool tap = i % 2 == 0;
+        const char *name = tap ? "tap" : "value";
+        const char *qn = cbm_arena_sprintf(&arena, "%s.%s", receiver, name);
+        const CBMType *want = tap ? cbm_type_named(&arena, receiver) : integer;
+        const CBMType *sig = row->signature;
+        const CBMType *ret = sig && sig->kind == CBM_TYPE_FUNC && sig->data.func.return_types
+                                 ? sig->data.func.return_types[0] : NULL;
+        if (!phplookup_same(row->qualified_name, qn) ||
+            !phplookup_same(row->receiver_type, receiver) ||
+            !phplookup_same(row->short_name, name) || row->min_params != (tap ? 1 : 0) ||
+            !cbm_type_equal(ret, want)) {
+            printf("\n  PHP trait row %d: got %s, expected %s with return ", i,
+                   row->qualified_name ? row->qualified_name : "(null)", qn);
+            phplsp_print_doc_type(want);
+            printf(", got ");
+            phplsp_print_doc_type(ret);
+            printf("\n");
+            mismatches++;
+        }
+    }
+    cbm_arena_destroy(&arena);
     ts_tree_delete(tree);
     ASSERT_EQ(0, mismatches);
-    printf("\n  Compared %d ordered PHP trait method rows and preserved work accounting.\n", count);
+    printf("\n  Checked %d ordered PHP trait method rows and work accounting.\n", count);
     PASS();
 }
 
 SUITE(php_lsp) {
-    RUN_TEST(phplsp_trait_flattening_parity);
+    RUN_TEST(phplsp_trait_flattening);
     RUN_TEST(phplsp_trait_use_syntax);
     RUN_TEST(phplsp_template_substitution);
     RUN_TEST(phplsp_class_doc);
