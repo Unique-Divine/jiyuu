@@ -745,6 +745,110 @@ TEST(doclinks_cs_source_location) {
     PASS();
 }
 
+TEST(doclinks_cs_node_binding_parity_repository) {
+    char tmp[] = "/tmp/cbm_dlcs_nodes_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    th_write_file(TH_PATH(tmp, "Empty.cs"), "");
+    th_write_file(TH_PATH(tmp, "Shapes.cs"),
+                  "namespace Shapes {\n"
+                  "    public class Box { public void Work(int n) {} }\n"
+                  "    public class Box<T> {\n"
+                  "        public void Work(int n) {}\n"
+                  "        public void Work(string s) {}\n"
+                  "        public int Size;\n"
+                  "    }\n"
+                  "    /// <summary><see cref=\"Box\"/> <see cref=\"Box{T}\"/>\n"
+                  "    /// <see cref=\"Box.Work(int)\"/> <see cref=\"Box{T}.Work(int)\"/>\n"
+                  "    /// <see cref=\"Box{T}.Work(string)\"/> <see cref=\"Box{T}.Size\"/>\n"
+                  "    /// </summary>\n"
+                  "    public class Docs {}\n"
+                  "}\n");
+
+    char rust_db[512];
+    char c_db[512];
+    snprintf(rust_db, sizeof(rust_db), "%s/rust.db", tmp);
+    snprintf(c_db, sizeof(c_db), "%s/c.db", tmp);
+    ASSERT_EQ(dm_index(tmp, rust_db, NULL), 0);
+    cbm_doclink_cs_test_use_c_node_binding(true);
+    int rc = dm_index(tmp, c_db, NULL);
+    cbm_doclink_cs_test_use_c_node_binding(false);
+    ASSERT_EQ(rc, 0);
+    char *rust = dm_doclink_state(rust_db);
+    char *c = dm_doclink_state(c_db);
+    ASSERT_NOT_NULL(rust);
+    ASSERT_NOT_NULL(c);
+    ASSERT_STR_EQ(rust, c);
+    free(rust);
+    free(c);
+
+    char props[256];
+    int n;
+    dm_edge(rust_db, "Shapes.Docs", "Shapes.Box", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    dm_edge(rust_db, "Shapes.Docs", "Shapes.Box.Work", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    ASSERT_NOT_NULL(strstr(props, "\"count\":2"));
+    ASSERT_NOT_NULL(strstr(props, "\"line\":9"));
+    dm_edge(rust_db, "Shapes.Docs", "Shapes.Box.Size", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    const char *ordered = "SELECT count(*) FROM doc_link_unresolved a "
+                          "JOIN doc_link_unresolved b ON a.rowid < b.rowid "
+                          "WHERE a.raw = 'Box' AND b.raw = 'Box.Work(int)' "
+                          "AND a.reason = 'graph_gap' AND b.reason = 'graph_gap'";
+    ASSERT_EQ(dm_count(rust_db, ordered), 1);
+    ASSERT_EQ(dm_count(c_db, ordered), 1);
+    th_cleanup(tmp);
+    PASS();
+}
+
+TEST(doclinks_cs_node_binding_parity_qn_limit) {
+    const char *scope = "cs1\nT\t0\t1\t1\tc\t-\tBound\t\t\n";
+    const cbm_pipeline_ctx_t ctx = {.project_name = "p"};
+    const cbm_doclink_resolver_t *resolver = &cbm_doclink_cs_resolver;
+    const CBMDocLink link = {.raw = "Bound", .def_line = 0};
+    for (int qn_len = 2047; qn_len <= 2048; qn_len++) {
+        char path[2050];
+        char qn[2050];
+        int stem_len = qn_len - (int)strlen("p..Bound");
+        memset(path, 'x', (size_t)stem_len);
+        memcpy(path + stem_len, ".cs", sizeof(".cs"));
+        ASSERT_EQ(snprintf(qn, sizeof(qn), "p.%.*s.Bound", stem_len, path), qn_len);
+        cbm_gbuf_t *graph = cbm_gbuf_new("p", ".");
+        ASSERT_NOT_NULL(graph);
+        ASSERT_GT(cbm_gbuf_upsert_node(graph, "Class", "Bound", qn, path, 1, 1, NULL), 0);
+        const cbm_doclink_file_t files[] = {{.rel_path = path, .scope = scope, .run_file = 0}};
+        const cbm_doclink_build_in_t in = {
+            .ctx = &ctx, .graph = graph, .files = files, .file_count = 1, .run_file_count = 1,
+        };
+        void *rust = resolver->build(&in);
+        cbm_doclink_cs_test_use_c_node_binding(true);
+        void *c = resolver->build(&in);
+        cbm_doclink_cs_test_use_c_node_binding(false);
+        ASSERT_NOT_NULL(rust);
+        ASSERT_NOT_NULL(c);
+        cbm_doclink_outcome_t out = {0};
+        cbm_doclink_outcome_t c_out = {0};
+        resolver->resolve(rust, NULL, 0, &link, graph, &out);
+        resolver->resolve(c, NULL, 0, &link, graph, &c_out);
+        ASSERT_EQ(out.kind, c_out.kind);
+        ASSERT_EQ(out.reason, c_out.reason);
+        ASSERT_EQ(out.exact, c_out.exact);
+        ASSERT_TRUE(out.target == c_out.target);
+        if (qn_len == 2047) {
+            ASSERT_EQ(out.kind, CBM_DOCLINK_EDGE);
+            ASSERT_NOT_NULL(out.target);
+            ASSERT_STR_EQ(out.target->qualified_name, qn);
+        } else {
+            ASSERT_EQ(out.kind, CBM_DOCLINK_UNRESOLVED);
+            ASSERT_EQ(out.reason, CBM_DOCLINK_REASON_GRAPH_GAP);
+        }
+        resolver->destroy(rust);
+        resolver->destroy(c);
+        cbm_gbuf_free(graph);
+    }
+    PASS();
+}
+
 /* ── Suite ───────────────────────────────────────────────────────── */
 
 SUITE(doclinks) {
@@ -778,4 +882,6 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_cs_scope_repository);
     RUN_TEST(doclinks_cs_scope_bounds);
     RUN_TEST(doclinks_cs_source_location);
+    RUN_TEST(doclinks_cs_node_binding_parity_repository);
+    RUN_TEST(doclinks_cs_node_binding_parity_qn_limit);
 }
