@@ -167,8 +167,10 @@ static void py_exec_class_definition(PyLSPContext *ctx, TSNode class_node);
 static void py_invalidate_possible_bindings(PyLSPContext *ctx, TSNode node, int depth);
 static const CBMRegisteredFunc *py_lookup_attribute(PyLSPContext *ctx, const char *type_qn,
                                                     const char *member_name);
+#ifdef CBM_ENABLE_TEST_SEAMS
 static void py_emit_resolved_call(PyLSPContext *ctx, const char *callee_qn, const char *strategy,
                                   float confidence, TSNode site);
+#endif
 static const CBMType *py_resolve_annotation(PyLSPContext *ctx, const char *ann);
 static const CBMType *py_iterable_element_type(PyLSPContext *ctx, const CBMType *iter_type);
 static const CBMType *py_lookup_field(PyLSPContext *ctx, const char *type_qn,
@@ -759,10 +761,12 @@ static void py_emit_resolved_call_reason(PyLSPContext *ctx, const char *callee_q
                              cbm_resolvedcall_push);
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 static void py_emit_resolved_call(PyLSPContext *ctx, const char *callee_qn, const char *strategy,
                                   float confidence, TSNode site) {
     py_emit_resolved_call_reason(ctx, callee_qn, strategy, confidence, NULL, site);
 }
+#endif
 
 static void py_emit_resolved_reference(PyLSPContext *ctx, const char *callee_qn,
                                        const char *source_name, TSNode site, const char *strategy) {
@@ -1740,6 +1744,13 @@ static void py_emit_call_for(PyLSPContext *ctx, TSNode call_node) {
                     ctx->class_body_outer_scope != NULL);
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
+static _Thread_local bool py_test_use_c_dunder;
+
+void cbm_py_lsp_test_use_c_dunder(bool enabled) {
+    py_test_use_c_dunder = enabled;
+}
+
 /* If `recv` is a user-defined NAMED type that defines `dunder`, emit a CALLS
  * edge to that dunder method (operator-overload / subscript desugaring).  This
  * models `a + b` → T.__add__ and `s[k]` → T.__getitem__ as calls.
@@ -1749,7 +1760,7 @@ static void py_emit_call_for(PyLSPContext *ctx, TSNode call_node) {
  * guessing the sole class that declares the dunder would mis-resolve ordinary
  * built-in subscripts/operators (`some_list[0]`, `a + b` on ints) onto an
  * unrelated user class, so we only resolve when the receiver type is known. */
-static void py_emit_dunder_call(PyLSPContext *ctx, const CBMType *recv, const char *dunder,
+static void py_emit_dunder_call_c(PyLSPContext *ctx, const CBMType *recv, const char *dunder,
                                 TSNode site) {
     if (!recv || recv->kind != CBM_TYPE_NAMED || !dunder)
         return;
@@ -1796,6 +1807,91 @@ static void py_emit_dunder_call(PyLSPContext *ctx, const CBMType *recv, const ch
         py_emit_resolved_call_reason(ctx, candidate, "lsp_unresolved", 0.0f,
                                      "operator_method_not_in_registry", site);
     }
+}
+#endif
+
+typedef struct {
+    uint32_t start;
+    uint32_t end;
+    int line;
+} PyDunderSite;
+
+typedef struct {
+    const char *caller;
+    const char *callee;
+    uint32_t start;
+    uint32_t end;
+} PyDunderCarrier;
+
+typedef struct {
+    const char *(*lookup)(PyLSPContext *, const char *, const char *);
+    const char *(*qualify)(PyLSPContext *, const char *, const char *);
+    void (*emit)(PyLSPContext *, const char *, const char *, float, const char *, PyDunderSite);
+    PyDunderCarrier (*carrier)(const CBMCallArray *, int);
+    void (*push)(CBMCallArray *, CBMArena *, const char *, const char *, PyDunderSite);
+} PyDunderNative;
+
+extern void mori_py_emit_dunder(PyLSPContext *, CBMArena *, CBMCallArray *, const char *,
+                               const char *, const char *, PyDunderSite, const PyDunderNative *);
+
+static const char *py_dunder_lookup(PyLSPContext *ctx, const char *receiver, const char *dunder) {
+    const CBMRegisteredFunc *func = py_lookup_attribute(ctx, receiver, dunder);
+    return func ? func->qualified_name : NULL;
+}
+
+static const char *py_dunder_qualify(PyLSPContext *ctx, const char *receiver, const char *dunder) {
+    return py_import_qualified_name(ctx->arena, receiver, dunder);
+}
+
+static void py_dunder_emit(PyLSPContext *ctx, const char *qn, const char *strategy,
+                           float confidence, const char *reason, PyDunderSite site) {
+    mori_py_emit_invocation(ctx->resolved_calls, ctx->arena, ctx->enclosing_func_qn, qn,
+                           strategy, confidence, reason, site.start, site.end,
+                           PY_RESOLVED_DEDUP_WINDOW, cbm_resolvedcall_push);
+}
+
+static PyDunderCarrier py_dunder_carrier(const CBMCallArray *calls, int index) {
+    const CBMCall *row = &calls->items[index];
+    if (!row->requires_lsp_resolution)
+        return (PyDunderCarrier){0};
+    return (PyDunderCarrier){row->enclosing_func_qn, row->callee_name,
+                             row->site_start_byte, row->site_end_byte};
+}
+
+static void py_dunder_push(CBMCallArray *calls, CBMArena *arena, const char *caller,
+                            const char *callee, PyDunderSite site) {
+    CBMCall row = {
+        .callee_name = callee,
+        .enclosing_func_qn = caller,
+        .start_line = site.line,
+        .site_start_byte = site.start,
+        .site_end_byte = site.end,
+        .requires_lsp_resolution = true,
+    };
+    cbm_calls_push(calls, arena, row);
+}
+
+static void py_emit_dunder_call(PyLSPContext *ctx, const CBMType *recv, const char *dunder,
+                                TSNode site) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (py_test_use_c_dunder) {
+        py_emit_dunder_call_c(ctx, recv, dunder, site);
+        return;
+    }
+#endif
+    static const PyDunderNative native = {
+        .lookup = py_dunder_lookup,
+        .qualify = py_dunder_qualify,
+        .emit = py_dunder_emit,
+        .carrier = py_dunder_carrier,
+        .push = py_dunder_push,
+    };
+    if (!recv || recv->kind != CBM_TYPE_NAMED || !dunder)
+        return;
+    PyDunderSite location = {ts_node_start_byte(site), ts_node_end_byte(site),
+                             (int)ts_node_start_point(site).row + 1};
+    mori_py_emit_dunder(ctx, ctx->arena, ctx->syn_calls, ctx->enclosing_func_qn,
+                       recv->data.named.qualified_name, dunder, location, &native);
 }
 
 /* The walker owns traversal order. These operations apply it to the file's

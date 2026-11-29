@@ -315,3 +315,104 @@ unsafe extern "C" fn mori_py_mark_ambiguous_bindings(
         }
     }
 }
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct DunderSite {
+    start: u32,
+    end: u32,
+    line: c_int,
+}
+
+#[repr(C)]
+struct Carriers {
+    items: *mut c_void,
+    count: c_int,
+    capacity: c_int,
+}
+
+#[repr(C)]
+struct Carrier {
+    caller: Name,
+    callee: Name,
+    start: u32,
+    end: u32,
+}
+
+type DunderContext = *mut c_void;
+type DunderLookup = unsafe extern "C" fn(DunderContext, Name, Name) -> Name;
+type DunderEmit =
+    unsafe extern "C" fn(DunderContext, Name, Name, f32, Name, DunderSite);
+
+#[repr(C)]
+struct DunderNative {
+    lookup: DunderLookup,
+    qualify: DunderLookup,
+    emit: DunderEmit,
+    carrier: unsafe extern "C" fn(*const Carriers, c_int) -> Carrier,
+    push:
+        unsafe extern "C" fn(*mut Carriers, *mut Arena, Name, Name, DunderSite),
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_py_emit_dunder(
+    context: DunderContext,
+    arena: *mut Arena,
+    carriers: *mut Carriers,
+    caller: Name,
+    receiver: Name,
+    dunder: Name,
+    site: DunderSite,
+    native: *const DunderNative,
+) {
+    if receiver.is_null() || dunder.is_null() {
+        return;
+    }
+
+    // SAFETY: The Python walk supplies live type names, the active context,
+    // and initialized callbacks. Carriers, when provided, belong to that walk.
+    unsafe {
+        let native = &*native;
+        let target = (native.lookup)(context, receiver, dunder);
+        if target.is_null() {
+            // Retain a source-exact candidate for the project registry to retry.
+            let candidate = (native.qualify)(context, receiver, dunder);
+            (native.emit)(
+                context,
+                candidate,
+                c"lsp_unresolved".as_ptr(),
+                0.0,
+                c"operator_method_not_in_registry".as_ptr(),
+                site,
+            );
+            return;
+        }
+
+        (native.emit)(
+            context,
+            target,
+            c"lsp_operator_dunder".as_ptr(),
+            0.85,
+            ptr::null(),
+            site,
+        );
+        if carriers.is_null() || arena.is_null() || caller.is_null() {
+            return;
+        }
+        // Operators have no extractor call node. Their synthetic carriers
+        // join the semantic rows by caller, dunder name, and exact site.
+        for index in 0..(*carriers).count {
+            let row = (native.carrier)(carriers, index);
+            if row.start == site.start
+                && row.end == site.end
+                && !row.caller.is_null()
+                && !row.callee.is_null()
+                && CStr::from_ptr(row.caller) == CStr::from_ptr(caller)
+                && CStr::from_ptr(row.callee) == CStr::from_ptr(dunder)
+            {
+                return;
+            }
+        }
+        (native.push)(carriers, arena, caller, copy(arena, dunder), site);
+    }
+}
