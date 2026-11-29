@@ -432,6 +432,10 @@ mod php_doc_class;
 #[path = "../internal/cbm/lsp/php_trait_uses.rs"]
 mod php_trait_uses;
 
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_trait_flatten.rs"]
+mod php_trait_flatten;
+
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "../internal/cbm/lsp/ruby_lookup.rs"]
 mod ruby_lookup;

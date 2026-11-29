@@ -973,12 +973,61 @@ static void flatten_trait_into_class(PHPLSPContext *ctx, CBMTypeRegistry *reg, c
 
 extern void cbm_php_process_trait_use(PHPLSPContext *ctx, CBMTypeRegistry *reg, const char *class_qn,
                                       const TSNode *node);
+typedef struct {
+    const char *receiver;
+    const char *name;
+    const CBMType *signature;
+    int min_params;
+} CBMPHPMethodView;
+
+extern void cbm_php_flatten_trait_rust(PHPLSPContext *ctx, CBMTypeRegistry *reg, const char *class_qn,
+                                       const char *trait_qn, const char *alias, const char *method);
+struct php_trait_index *cbm_php_trait_index(PHPLSPContext *ctx);
+int cbm_php_registry_func_count(const CBMTypeRegistry *reg);
+const CBMRegisteredFunc *cbm_php_registry_func_row(const CBMTypeRegistry *reg, int index);
+CBMPHPMethodView cbm_php_method_view(const CBMRegisteredFunc *row);
+bool cbm_php_trait_work_step(void);
+void cbm_php_add_flattened_method(CBMTypeRegistry *reg, const char *qn, const char *name,
+                                   const char *receiver, int min_params, const CBMType *sig);
 void cbm_php_flatten_trait(PHPLSPContext *ctx, CBMTypeRegistry *reg, const char *class_qn,
                             const char *trait_qn, const char *alias, const char *method);
 
+struct php_trait_index *cbm_php_trait_index(PHPLSPContext *ctx) {
+    return ctx->trait_index;
+}
+
+int cbm_php_registry_func_count(const CBMTypeRegistry *reg) {
+    return reg->func_count;
+}
+
+const CBMRegisteredFunc *cbm_php_registry_func_row(const CBMTypeRegistry *reg, int index) {
+    return &reg->funcs[index];
+}
+
+CBMPHPMethodView cbm_php_method_view(const CBMRegisteredFunc *row) {
+    return (CBMPHPMethodView){row->receiver_type, row->short_name, row->signature, row->min_params};
+}
+
+bool cbm_php_trait_work_step(void) {
+    CBM_LSP_WORK(1);
+    return CBM_LSP_WORK_CEILING_HIT();
+}
+
+void cbm_php_add_flattened_method(CBMTypeRegistry *reg, const char *qn, const char *name,
+                                   const char *receiver, int min_params, const CBMType *sig) {
+    cbm_registry_add_func(reg, (CBMRegisteredFunc){.qualified_name = qn,
+                                                  .short_name = name,
+                                                  .receiver_type = receiver,
+                                                  .min_params = min_params,
+                                                  .signature = sig});
+}
+
 void cbm_php_flatten_trait(PHPLSPContext *ctx, CBMTypeRegistry *reg, const char *class_qn,
                             const char *trait_qn, const char *alias, const char *method) {
-    flatten_trait_into_class(ctx, reg, class_qn, trait_qn, alias, method);
+    if (ctx->use_c_trait_flatten)
+        flatten_trait_into_class(ctx, reg, class_qn, trait_qn, alias, method);
+    else
+        cbm_php_flatten_trait_rust(ctx, reg, class_qn, trait_qn, alias, method);
 }
 
 /* Where a scan for the first function of reg itself with this receiver and name
