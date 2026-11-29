@@ -9,7 +9,6 @@ internal/cbm/cbm.c	13
 internal/cbm/extract_defs.c	4
 internal/cbm/helpers.c	3
 internal/cbm/lsp/c_lsp.c	4
-internal/cbm/lsp/perl_lsp.c	21
 internal/cbm/macro_table.c	1
 internal/cbm/service_patterns.c	2
 internal/cbm/sqlite_writer.c	74
@@ -56,11 +55,9 @@ src/pipeline/fqn.c	23
 src/pipeline/lsp_resolve.h	4
 src/pipeline/lsp_surface.c	5
 src/pipeline/pass_calls.c	22
-src/pipeline/pass_compile_commands.c	17
 src/pipeline/pass_cross_repo.c	8
 src/pipeline/pass_definitions.c	11
 src/pipeline/pass_ensemble_routing.c	10
-src/pipeline/pass_githistory.c	27
 src/pipeline/pass_infrascan.c	2
 src/pipeline/pass_k8s.c	6
 src/pipeline/pass_lsp_cross.c	49
