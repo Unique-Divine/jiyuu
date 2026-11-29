@@ -2079,49 +2079,52 @@ typedef struct {
     const char **names;
     const CBMType **types;
     const CBMType **returns;
-} TSJSDocSignature;
+} TSSignatureView;
 
 typedef struct {
     CBMArena *arena;
     const char *source;
     const char *module;
     CBMTypeRegistry *registry;
-} TSJSDocInput;
+} TSSignaturePassInput;
 
 typedef struct {
     TSNode *(*collect_children)(CBMArena *, TSNode, uint32_t *);
     const char *(*qualify)(CBMArena *, const char *, const char *);
-    const CBMType *(*parse_type)(CBMArena *, const char *, const char *);
-    TSJSDocSignature (*read_signature)(const CBMRegisteredFunc *);
+    TSSignatureView (*read_signature)(const CBMRegisteredFunc *);
     void (*write_signature)(CBMRegisteredFunc *, const CBMType *);
-} TSJSDocOps;
+} TSSignaturePassOps;
 
-static TSJSDocSignature ts_jsdoc_read_signature(const CBMRegisteredFunc *row) {
+static TSSignatureView ts_read_signature(const CBMRegisteredFunc *row) {
     const CBMType *type = row->signature;
     if (!type || type->kind != CBM_TYPE_FUNC)
-        return (TSJSDocSignature){0};
-    return (TSJSDocSignature){type->data.func.param_names, type->data.func.param_types,
+        return (TSSignatureView){0};
+    return (TSSignatureView){type->data.func.param_names, type->data.func.param_types,
                              type->data.func.return_types};
 }
 
-static void ts_jsdoc_write_signature(CBMRegisteredFunc *row, const CBMType *type) {
+static void ts_write_signature(CBMRegisteredFunc *row, const CBMType *type) {
     row->signature = type;
 }
 
-extern void cbm_rust_ts_apply_jsdoc_signatures(const TSJSDocInput *, const TSJSDocOps *, TSNode);
+extern void cbm_rust_ts_apply_jsdoc_signatures(
+    const TSSignaturePassInput *, const TSSignaturePassOps *, TSNode,
+    const CBMType *(*parse_type)(CBMArena *, const char *, const char *));
+extern void cbm_rust_ts_infer_implicit_returns(
+    const TSSignaturePassInput *, const TSSignaturePassOps *, TSNode, TSLSPContext *,
+    const CBMType *(*infer_return)(TSLSPContext *, TSNode));
 
-static const TSJSDocOps ts_jsdoc_ops = {
+static const TSSignaturePassOps ts_signature_pass_ops = {
     .collect_children = collect_children,
     .qualify = ts_symbol_join,
-    .parse_type = parse_ts_type_text,
-    .read_signature = ts_jsdoc_read_signature,
-    .write_signature = ts_jsdoc_write_signature,
+    .read_signature = ts_read_signature,
+    .write_signature = ts_write_signature,
 };
 
 static void apply_jsdoc_signatures(TSLSPContext *ctx, TSNode root, CBMTypeRegistry *reg) {
     if (ctx->js_mode && !ts_node_is_null(root) && reg && ctx->module_qn) {
-        TSJSDocInput input = {ctx->arena, ctx->source, ctx->module_qn, reg};
-        cbm_rust_ts_apply_jsdoc_signatures(&input, &ts_jsdoc_ops, root);
+        TSSignaturePassInput input = {ctx->arena, ctx->source, ctx->module_qn, reg};
+        cbm_rust_ts_apply_jsdoc_signatures(&input, &ts_signature_pass_ops, root, parse_ts_type_text);
     }
 }
 
@@ -2131,10 +2134,11 @@ void cbm_ts_lsp_test_apply_jsdoc_signatures(TSLSPContext *ctx, TSNode root, CBMT
 }
 #endif
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 // For each function_declaration whose registered signature has no return type, infer
 // it from the body and rebuild the signature. This mirrors typescript-go's
 // implicit return-type inference at a coarse level (single-return common case).
-static void infer_implicit_returns(TSLSPContext *ctx, TSNode root, CBMTypeRegistry *reg) {
+static void infer_implicit_returns_c(TSLSPContext *ctx, TSNode root, CBMTypeRegistry *reg) {
     if (ts_node_is_null(root) || !reg || !ctx->module_qn)
         return;
     uint32_t kn = 0;
@@ -2197,6 +2201,25 @@ static void infer_implicit_returns(TSLSPContext *ctx, TSNode root, CBMTypeRegist
             patched->signature = new_sig;
     }
 }
+#endif
+
+static void infer_implicit_returns(TSLSPContext *ctx, TSNode root, CBMTypeRegistry *reg) {
+    if (!ts_node_is_null(root) && reg && ctx->module_qn) {
+        TSSignaturePassInput input = {ctx->arena, ctx->source, ctx->module_qn, reg};
+        cbm_rust_ts_infer_implicit_returns(&input, &ts_signature_pass_ops, root, ctx,
+                                         infer_return_type_from_body);
+    }
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+void cbm_ts_lsp_test_infer_implicit_returns(TSLSPContext *ctx, TSNode root, CBMTypeRegistry *reg,
+                                           bool legacy) {
+    if (legacy)
+        infer_implicit_returns_c(ctx, root, reg);
+    else
+        infer_implicit_returns(ctx, root, reg);
+}
+#endif
 
 /* Interface methods are synthesized after definition extraction and therefore
  * cannot consume the CBMLSPDef ordered carrier.  Build their FUNC type from the

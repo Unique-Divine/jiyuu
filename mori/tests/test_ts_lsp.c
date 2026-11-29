@@ -1836,6 +1836,79 @@ TEST(tslsp_jsdoc_signature_typescript_mode) {
                                  false, "old", "string", "number", false);
 }
 
+static int check_implicit_return_signature(const char *source, const char *old_return,
+                                            const char *expected_return, bool patched) {
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_typescript()));
+    TSTree *tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)strlen(source));
+    ASSERT_NOT_NULL(tree);
+
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    const char *names[] = {"x", NULL};
+    const CBMType *param = cbm_type_builtin(&arena, "string");
+    const CBMType *types[] = {param, NULL};
+    const CBMType *old_type = old_return ? cbm_type_builtin(&arena, old_return) : cbm_type_unknown();
+    const CBMType *returns[] = {old_type, NULL};
+    const CBMType *old = cbm_type_func(&arena, names, types, returns);
+    const CBMType *expected =
+        expected_return ? cbm_type_builtin(&arena, expected_return) : cbm_type_unknown();
+    long budgets[2];
+    for (int i = 0; i < 2; i++) {
+        CBMTypeRegistry reg;
+        cbm_registry_init(&reg, &arena);
+        CBMRegisteredFunc row = {
+            .qualified_name = "test.main.go", .short_name = "go", .signature = old,
+        };
+        cbm_registry_add_func(&reg, row);
+        cbm_registry_add_func(&reg, row);
+        ASSERT_EQ(reg.func_count, 2);
+
+        TSLSPContext ctx;
+        ts_lsp_init(&ctx, &arena, source, (int)strlen(source), &reg, "test.main", false, false,
+                    false, NULL);
+        cbm_ts_lsp_test_set_type_budget(10000);
+        cbm_ts_lsp_test_infer_implicit_returns(&ctx, ts_tree_root_node(tree), &reg, i == 0);
+        budgets[i] = cbm_ts_lsp_test_budget_remaining();
+        const CBMType *signature = reg.funcs[0].signature;
+        ASSERT(reg.funcs[1].signature == old);
+        ASSERT_EQ(signature != old, patched);
+        ASSERT_EQ(signature->kind, CBM_TYPE_FUNC);
+        ASSERT_STR_EQ(signature->data.func.param_names[0], "x");
+        ASSERT_NULL(signature->data.func.param_names[1]);
+        ASSERT(cbm_type_equal(signature->data.func.param_types[0], param));
+        ASSERT_NULL(signature->data.func.param_types[1]);
+        ASSERT(cbm_type_equal(signature->data.func.return_types[0], expected));
+        ASSERT_NULL(signature->data.func.return_types[1]);
+    }
+    ASSERT_EQ(budgets[0], budgets[1]);
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+    ts_parser_delete(parser);
+    PASS();
+}
+
+TEST(tslsp_implicit_return_signature_plain) {
+    return check_implicit_return_signature("function go(x: string) { return 42; }",
+                                           NULL, "number", true);
+}
+
+TEST(tslsp_implicit_return_signature_export) {
+    return check_implicit_return_signature("export function go(x: string) { return 42; }",
+                                           NULL, "number", true);
+}
+
+TEST(tslsp_implicit_return_signature_preserve_explicit) {
+    return check_implicit_return_signature("function go(x: string): string { return 42; }",
+                                           "string", "string", false);
+}
+
+TEST(tslsp_implicit_return_signature_skip_nested) {
+    return check_implicit_return_signature("function go(x: string) { function inner() { return 42; } }",
+                                           NULL, NULL, false);
+}
+
 /* ── Category 31: real-library patterns (smoke) ────────────────────────────── */
 
 TEST(tslsp_real_express_handler) {
@@ -7087,6 +7160,10 @@ SUITE(ts_lsp) {
     RUN_TEST(tslsp_return_walk_parity_order_and_nested);
     RUN_TEST(tslsp_return_walk_parity_wide_body);
     RUN_TEST(tslsp_return_walk_parity_pending_bounds);
+    RUN_TEST(tslsp_implicit_return_signature_plain);
+    RUN_TEST(tslsp_implicit_return_signature_export);
+    RUN_TEST(tslsp_implicit_return_signature_preserve_explicit);
+    RUN_TEST(tslsp_implicit_return_signature_skip_nested);
     RUN_TEST(tslsp_return_async_promise);
     RUN_TEST(tslsp_return_method_no_rttype);
 

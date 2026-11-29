@@ -90,6 +90,8 @@ static inline int ts_import_next(const TSLSPContext *ctx, const char *name, int 
 
 #ifdef CBM_ENABLE_TEST_SEAMS
 void cbm_ts_lsp_test_apply_jsdoc_signatures(TSLSPContext *ctx, TSNode root, CBMTypeRegistry *reg);
+void cbm_ts_lsp_test_infer_implicit_returns(TSLSPContext *ctx, TSNode root, CBMTypeRegistry *reg,
+                                          bool legacy);
 const CBMType *cbm_ts_lsp_test_simplify(TSLSPContext *ctx, const CBMType *type);
 void cbm_ts_lsp_test_block_shadow(TSLSPContext *ctx, const char *name, TSNode site);
 const CBMType *cbm_ts_lsp_test_rewrite_import_types(TSLSPContext *ctx, const CBMType *type);

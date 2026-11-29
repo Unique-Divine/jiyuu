@@ -1,4 +1,4 @@
-//! JSDoc parameter and return tags used by the JavaScript resolver.
+//! JSDoc and implicit return updates to registered routines.
 
 use std::ffi::{CStr, c_char, c_uint, c_void};
 use std::ptr::{copy_nonoverlapping, null};
@@ -8,7 +8,7 @@ use crate::go_eval::native::Type;
 use crate::native_tree::RawNode;
 use crate::native_type_registry::{
     Arena, RegisteredFunc, TypeRegistry, cbm_arena_alloc,
-    cbm_registry_first_own_func,
+    cbm_registry_first_own_func, cbm_registry_lookup_func,
 };
 use crate::node_helpers::cbm_node_text;
 use crate::ts_type_text::ffi::{cbm_type_func, mark_written};
@@ -23,6 +23,10 @@ unsafe extern "C" {
         len: usize,
     ) -> *mut c_char;
 }
+
+type ParseType =
+    unsafe extern "C" fn(*mut Arena, *const c_char, *const c_char) -> Type;
+type InferReturn = unsafe extern "C" fn(*mut c_void, RawNode) -> Type;
 
 fn skip_horizontal_space(text: &[u8]) -> &[u8] {
     let count = text
@@ -102,8 +106,6 @@ struct Operations {
         *const c_char,
         *const c_char,
     ) -> *const c_char,
-    parse_type:
-        unsafe extern "C" fn(*mut Arena, *const c_char, *const c_char) -> Type,
     read_signature: unsafe extern "C" fn(*const RegisteredFunc) -> Signature,
     write_signature: unsafe extern "C" fn(*mut RegisteredFunc, Type),
 }
@@ -125,6 +127,7 @@ unsafe fn apply_signature(
     ops: &Operations,
     function: RawNode,
     comment: RawNode,
+    parse_type: ParseType,
 ) {
     // SAFETY: All nodes, strings, and signature slots belong to this file's live resolver.
     unsafe {
@@ -145,7 +148,7 @@ unsafe fn apply_signature(
         scan_tags(&text[3..], |ty, name| {
             let ty_text =
                 cbm_arena_strndup(arena.cast(), ty.as_ptr().cast(), ty.len());
-            let ty = (ops.parse_type)(arena, ty_text, input.module);
+            let ty = parse_type(arena, ty_text, input.module);
             if let Some(name) = name {
                 if !name.is_empty() && count < MAX_PARAMS {
                     names[count] = cbm_arena_strndup(
@@ -204,6 +207,7 @@ unsafe extern "C" fn cbm_rust_ts_apply_jsdoc_signatures(
     input: &Input,
     ops: &Operations,
     root: RawNode,
+    parse_type: ParseType,
 ) {
     // SAFETY: The caller keeps native state and the collected children alive through the pass.
     unsafe {
@@ -220,7 +224,74 @@ unsafe extern "C" fn cbm_rust_ts_apply_jsdoc_signatures(
                 && let Some(previous) = comment.take()
                 && node.is(c"function_declaration")
             {
-                apply_signature(input, ops, node, previous);
+                apply_signature(input, ops, node, previous, parse_type);
+            }
+        }
+    }
+}
+
+/// # Safety
+/// The caller lends the live syntax tree, arena, and mutable file registry. The
+/// evaluator borrows the live resolver state for each function body.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_rust_ts_infer_implicit_returns(
+    input: &Input,
+    ops: &Operations,
+    root: RawNode,
+    context: *mut c_void,
+    infer_return: InferReturn,
+) {
+    // SAFETY: Native entry points keep the input, registry rows, and trees live.
+    unsafe {
+        let mut count = 0;
+        let nodes = (ops.collect_children)(input.arena, root, &mut count);
+        if count == 0 {
+            return;
+        }
+        for &node in slice::from_raw_parts(nodes, count as usize) {
+            let decl = if node.is(c"export_statement") {
+                node.field(c"declaration").unwrap_or(node)
+            } else {
+                node
+            };
+            if !decl.is(c"function_declaration") {
+                continue;
+            }
+            let (Some(name), Some(body)) =
+                (decl.field(c"name"), decl.field(c"body"))
+            else {
+                continue;
+            };
+            let name = cbm_node_text(input.arena.cast(), name, input.source);
+            if name.is_null() {
+                continue;
+            }
+            let qn = (ops.qualify)(input.arena, input.module, name);
+            let row = cbm_registry_lookup_func(input.registry, qn);
+            if row.is_null() {
+                continue;
+            }
+            let signature = (ops.read_signature)(row);
+            if !signature.returns.is_null()
+                && !cbm_type_is_unknown(*signature.returns)
+            {
+                continue;
+            }
+            let inferred = infer_return(context, body);
+            if cbm_type_is_unknown(inferred) {
+                continue;
+            }
+            let returns = [inferred, null()];
+            mark_written(&returns);
+            let ty = cbm_type_func(
+                input.arena.cast(),
+                signature.names,
+                signature.types,
+                returns.as_ptr(),
+            );
+            let row = cbm_registry_first_own_func(input.registry, qn);
+            if !row.is_null() {
+                (ops.write_signature)(row, ty);
             }
         }
     }
