@@ -130,11 +130,29 @@ mod pdf_doc_links;
 #[path = "pipeline/pkgmap/mod.rs"]
 mod pkgmap;
 #[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/rust_doc_bindings.rs"]
+mod rust_doc_bindings;
+#[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/rust_doc_cargo.rs"]
 mod rust_doc_cargo;
 #[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/rust_doc_index.rs"]
+mod rust_doc_index;
+#[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/rust_doc_lines.rs"]
+mod rust_doc_lines;
+#[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/rust_doc_lookup.rs"]
+mod rust_doc_lookup;
+#[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/rust_doc_path.rs"]
 mod rust_doc_path;
+#[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/rust_doc_reference.rs"]
+mod rust_doc_reference;
+#[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/rust_doc_scope.rs"]
+mod rust_doc_scope;
 #[cfg(feature = "native-engine-abi")]
 #[path = "mcp/search/mod.rs"]
 mod search;
