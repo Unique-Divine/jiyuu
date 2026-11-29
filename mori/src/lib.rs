@@ -407,6 +407,10 @@ mod ts_relater;
 mod ts_eval_memo;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/ts_conditional.rs"]
+mod ts_conditional;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/rust_use_imports.rs"]
 mod rust_use_imports;
 

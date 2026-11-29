@@ -23,7 +23,7 @@ unsafe extern "C" {
     fn cbm_type_infer(arena: Arena, name: *const c_char) -> Type;
     fn cbm_type_typeof_query(arena: Arena, expr: *const c_char) -> Type;
     fn cbm_type_keyof(arena: Arena, operand: Type) -> Type;
-    fn cbm_type_conditional(
+    pub(crate) fn cbm_type_conditional(
         arena: Arena,
         check: Type,
         extends: Type,
@@ -36,14 +36,22 @@ unsafe extern "C" {
         types: *const Type,
         returns: *const Type,
     ) -> Type;
-    fn cbm_type_tuple(arena: Arena, elems: *const Type, count: c_int) -> Type;
-    fn cbm_type_union(arena: Arena, members: *const Type, count: c_int) -> Type;
+    pub(crate) fn cbm_type_tuple(
+        arena: Arena,
+        elems: *const Type,
+        count: c_int,
+    ) -> Type;
+    pub(crate) fn cbm_type_union(
+        arena: Arena,
+        members: *const Type,
+        count: c_int,
+    ) -> Type;
     fn cbm_type_intersection(
         arena: Arena,
         members: *const Type,
         count: c_int,
     ) -> Type;
-    fn cbm_type_template(
+    pub(crate) fn cbm_type_template(
         arena: Arena,
         name: *const c_char,
         args: *const Type,
@@ -63,7 +71,7 @@ impl Name<'_> {
     }
 }
 
-fn mark_written<T>(values: &[T]) {
+pub(crate) fn mark_written<T>(values: &[T]) {
     if !values.is_empty() {
         // SAFETY: Only initialized bytes in this live slice are marked for MSan.
         unsafe {

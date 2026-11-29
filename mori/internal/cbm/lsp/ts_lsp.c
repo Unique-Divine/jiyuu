@@ -367,17 +367,16 @@ typedef struct {
     const char *value;
     const CBMType **children;
     int count;
-    const CBMType *return_type;
+    const CBMType **returns;
 } TSRelaterTypeView;
 
 _Static_assert(CBM_TYPE_NAMED == 1 && CBM_TYPE_FUNC == 6 && CBM_TYPE_BUILTIN == 9 &&
                    CBM_TYPE_TUPLE == 10 && CBM_TYPE_TYPE_PARAM == 11 && CBM_TYPE_TEMPLATE == 14 &&
-                   CBM_TYPE_UNION == 16 && CBM_TYPE_INTERSECTION == 21 && CBM_TYPE_TS_LITERAL == 22,
+                   CBM_TYPE_UNION == 16 && CBM_TYPE_INTERSECTION == 21 && CBM_TYPE_TS_LITERAL == 22 &&
+                   CBM_TYPE_INFER == 28,
                "Rust TypeScript relater type tags match CBMTypeKind");
 
-static TSRelaterTypeView ts_relater_type_view(const CBMType *type) {
-    if (type->kind == CBM_TYPE_ALIAS)
-        type = cbm_type_resolve_alias(type);
+static TSRelaterTypeView ts_type_view(const CBMType *type) {
     if (!type)
         return (TSRelaterTypeView){0};
 
@@ -391,6 +390,9 @@ static TSRelaterTypeView ts_relater_type_view(const CBMType *type) {
         break;
     case CBM_TYPE_TYPE_PARAM:
         view.name = type->data.type_param.name;
+        break;
+    case CBM_TYPE_INFER:
+        view.name = type->data.infer.name;
         break;
     case CBM_TYPE_TS_LITERAL:
         view.name = type->data.literal_ts.tag;
@@ -412,13 +414,18 @@ static TSRelaterTypeView ts_relater_type_view(const CBMType *type) {
         break;
     case CBM_TYPE_FUNC:
         view.children = type->data.func.param_types;
-        if (type->data.func.return_types)
-            view.return_type = type->data.func.return_types[0];
+        view.returns = type->data.func.return_types;
         break;
     default:
         break;
     }
     return view;
+}
+
+static TSRelaterTypeView ts_relater_type_view(const CBMType *type) {
+    if (type && type->kind == CBM_TYPE_ALIAS)
+        type = cbm_type_resolve_alias(type);
+    return ts_type_view(type);
 }
 
 static const char *const *ts_relater_embedded_types(const void *registry, const char *qn) {
@@ -444,6 +451,7 @@ bool cbm_ts_lsp_test_is_assignable(TSLSPContext *ctx, const CBMType *a, const CB
 
 // ── Type evaluation ───────────────────────────────────────────────────────────
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 // `infer X` constraint solver — pattern-matches `source` against `pattern` (which
 // may contain CBM_TYPE_INFER nodes) and records bindings into a small fixed-size
 // table. Returns true on full match, false otherwise. Bindings table is OWNED by
@@ -641,7 +649,7 @@ static bool contains_infer(const CBMType *t, int depth) {
 // Evaluate a CBM_TYPE_CONDITIONAL `T extends U ? X : Y`. With distribution: when T is
 // a UNION, evaluate per member and union the results. Uses the partial relater for
 // the extends check.
-static const CBMType *eval_conditional(TSLSPContext *ctx, const CBMType *t, int depth) {
+static const CBMType *eval_conditional_c(TSLSPContext *ctx, const CBMType *t, int depth) {
     if (!t || t->kind != CBM_TYPE_CONDITIONAL || depth > 16)
         return t;
     const CBMType *check = t->data.conditional.check;
@@ -662,7 +670,7 @@ static const CBMType *eval_conditional(TSLSPContext *ctx, const CBMType *t, int 
         for (int i = 0; i < check->data.union_type.count; i++) {
             const CBMType *member = check->data.union_type.members[i];
             const CBMType *sub = cbm_type_conditional(ctx->arena, member, extends, tb, fb);
-            results[n++] = eval_conditional(ctx, sub, depth + 1);
+            results[n++] = eval_conditional_c(ctx, sub, depth + 1);
         }
         results[n] = NULL;
         if (n == 1)
@@ -685,6 +693,46 @@ static const CBMType *eval_conditional(TSLSPContext *ctx, const CBMType *t, int 
     bool yes = ts_is_assignable(ctx, check, extends);
     return yes ? tb : fb;
 }
+#endif
+
+typedef struct {
+    const CBMType *check;
+    const CBMType *extends;
+    const CBMType *yes;
+    const CBMType *no;
+} TSConditionalParts;
+
+static TSConditionalParts ts_conditional_parts(const CBMType *type) {
+    if (!type || type->kind != CBM_TYPE_CONDITIONAL)
+        return (TSConditionalParts){0};
+    return (TSConditionalParts){type->data.conditional.check, type->data.conditional.extends,
+                                type->data.conditional.true_branch,
+                                type->data.conditional.false_branch};
+}
+
+static bool ts_conditional_assignable(void *context, const CBMType *left, const CBMType *right) {
+    return ts_is_assignable(context, left, right);
+}
+
+extern const CBMType *cbm_rust_ts_eval_conditional(
+    CBMArena *arena, void *context, const CBMType *type, int depth,
+    TSRelaterTypeView (*read_type)(const CBMType *),
+    TSConditionalParts (*read_conditional)(const CBMType *),
+    bool (*assignable)(void *, const CBMType *, const CBMType *));
+
+static const CBMType *eval_conditional(TSLSPContext *ctx, const CBMType *type, int depth) {
+    return cbm_rust_ts_eval_conditional(ctx->arena, ctx, type, depth, ts_type_view,
+                                      ts_conditional_parts, ts_conditional_assignable);
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+const CBMType *cbm_ts_lsp_test_eval_conditional(TSLSPContext *ctx, const CBMType *type, int depth,
+                                               bool legacy) {
+    if (legacy)
+        return eval_conditional_c(ctx, type, depth);
+    return eval_conditional(ctx, type, depth);
+}
+#endif
 
 // Resolve a CBMType against the registry's alias chain when it's a NAMED type that's a
 // pure alias (`type Foo = Bar`). Also evaluates inline conditional types.

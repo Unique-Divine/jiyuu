@@ -9,29 +9,30 @@ use crate::go_eval::native::Type;
 const MAX_DEPTH: u32 = 64;
 const CACHE_SIZE: usize = 256;
 
-const NAMED: c_uint = 1;
-const FUNC: c_uint = 6;
+pub(crate) const NAMED: c_uint = 1;
+pub(crate) const FUNC: c_uint = 6;
 const BUILTIN: c_uint = 9;
-const TUPLE: c_uint = 10;
-const TYPE_PARAM: c_uint = 11;
-const TEMPLATE: c_uint = 14;
-const UNION: c_uint = 16;
+pub(crate) const TUPLE: c_uint = 10;
+pub(crate) const TYPE_PARAM: c_uint = 11;
+pub(crate) const TEMPLATE: c_uint = 14;
+pub(crate) const UNION: c_uint = 16;
 const INTERSECTION: c_uint = 21;
 const LITERAL: c_uint = 22;
+pub(crate) const INFER: c_uint = 28;
 
 #[repr(C)]
-struct Shape {
-    ty: Type,
-    kind: c_uint,
-    name: *const c_char,
+pub(crate) struct Shape {
+    pub(crate) ty: Type,
+    pub(crate) kind: c_uint,
+    pub(crate) name: *const c_char,
     value: *const c_char,
-    children: *const Type,
-    count: c_int,
-    return_type: Type,
+    pub(crate) children: *const Type,
+    pub(crate) count: c_int,
+    pub(crate) returns: *const Type,
 }
 
 impl Shape {
-    fn name(&self) -> Option<&CStr> {
+    pub(crate) fn name(&self) -> Option<&CStr> {
         // SAFETY: The view borrows C strings from the live type arena.
         unsafe { self.name.as_ref().map(|_| CStr::from_ptr(self.name)) }
     }
@@ -41,21 +42,26 @@ impl Shape {
         unsafe { self.value.as_ref().map(|_| CStr::from_ptr(self.value)) }
     }
 
-    fn children(&self) -> &[Type] {
+    pub(crate) fn children(&self) -> &[Type] {
         if self.count <= 0 {
             return &[];
         }
         // SAFETY: Counted native type lists contain at least count pointers.
         unsafe { slice::from_raw_parts(self.children, self.count as usize) }
     }
+
+    pub(crate) fn first_return(&self) -> Type {
+        // SAFETY: A native return list is null or has a first type or terminator.
+        unsafe { self.returns.as_ref().copied().unwrap_or(null()) }
+    }
 }
 
-type ViewType = unsafe extern "C" fn(Type) -> Shape;
+pub(crate) type ViewType = unsafe extern "C" fn(Type) -> Shape;
 type EmbeddedTypes =
     unsafe extern "C" fn(*const c_void, *const c_char) -> *const *const c_char;
 
 /// The caller keeps the NULL-terminated list live for the iterator.
-unsafe fn terminated<T>(
+pub(crate) unsafe fn terminated<T>(
     mut items: *const *const T,
 ) -> impl Iterator<Item = *const T> {
     std::iter::from_fn(move || {
@@ -196,9 +202,11 @@ impl Relater {
             (TUPLE, TUPLE) => children_match(self),
             (TEMPLATE, TEMPLATE) => names_match() && children_match(self),
             (FUNC, FUNC) => {
-                if !left.return_type.is_null()
-                    && !right.return_type.is_null()
-                    && !self.check(left.return_type, right.return_type, depth)
+                let (left_return, right_return) =
+                    (left.first_return(), right.first_return());
+                if !left_return.is_null()
+                    && !right_return.is_null()
+                    && !self.check(left_return, right_return, depth)
                 {
                     return false;
                 }
