@@ -1468,9 +1468,11 @@ typedef struct {
     cs_memo_t *memo;
 } cs_ctx_t;
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 static cs_res_t res_unres(int reason) {
     return (cs_res_t){.st = CS_UNRES, .reason = reason};
 }
+#endif
 
 static cs_res_t res_ambiguous(cs_why_t why) {
     return (cs_res_t){.st = CS_UNRES, .reason = CBM_DOCLINK_REASON_AMBIGUOUS, .why = why};
@@ -1513,10 +1515,12 @@ typedef struct {
     cs_why_t why;      /* what made several of them, when it was not the scope's rules */
 } cs_found_t;
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 /* The result for a name with several candidates. */
 static cs_res_t found_ambiguous(const cs_found_t *fd) {
     return res_ambiguous(fd->why);
 }
+#endif
 
 /* The namespace `seg` under `parent` as this context sees it. For product
  * code a namespace that only test code declares does not exist: it is of no
@@ -1638,6 +1642,7 @@ static bool special_declared(const cs_ctx_t *c, int ent, const char *name) {
     return false;
 }
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 /* The supertypes of `ent`, nearest first: a class's base classes, an
  * interface's base interfaces. At most CS_MAX_SUPERS; *more when the
  * hierarchy goes on behind them. (The compiler's cref lookup never comes
@@ -1678,6 +1683,7 @@ static int supers_of(const cs_index_t *ix, int ent, int *out, bool *more) {
     }
     return n;
 }
+#endif
 
 /* ── Reference syntax ────────────────────────────────────────────── */
 
@@ -2380,6 +2386,21 @@ static bool scope_open(const cs_ctx_t *c) {
 
 /* ── Members of a type ───────────────────────────────────────────── */
 
+static bool inherited_result(const cs_ctx_t *c, int ent, const cs_seg_t *seg, const cs_use_t *u,
+                             char kind, cs_res_t *res);
+
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+static atomic_bool cs_test_use_c_inherited;
+static atomic_bool cs_test_enable_inherited;
+
+void cbm_doclink_cs_test_use_c_inherited(bool on) {
+    atomic_store(&cs_test_use_c_inherited, on);
+}
+
+void cbm_doclink_cs_test_enable_inherited(bool on) {
+    atomic_store(&cs_test_enable_inherited, on);
+}
+
 /* The implicit roots a type of this kind derives from without naming them,
  * as far as the repository declares them. */
 static int implicit_roots(const cs_ctx_t *c, char kind, int *out) {
@@ -2411,7 +2432,7 @@ static int implicit_roots(const cs_ctx_t *c, char kind, int *out) {
  * lookup has bound nothing, the member `seg` of the nearest supertype of
  * `ent` that has one. false when the index does not bind inherited members,
  * and when no supertype in view has the name. */
-static bool inherited_result(const cs_ctx_t *c, int ent, const cs_seg_t *seg, const cs_use_t *u,
+static bool inherited_result_c(const cs_ctx_t *c, int ent, const cs_seg_t *seg, const cs_use_t *u,
                              char kind, cs_res_t *res) {
     const cs_index_t *ix = c->ix;
     if (!ix->bind_inherited) {
@@ -2451,6 +2472,7 @@ static bool inherited_result(const cs_ctx_t *c, int ent, const cs_seg_t *seg, co
     }
     return false;
 }
+#endif
 
 typedef struct {
     const char *name;
@@ -2590,6 +2612,44 @@ static void level_using(const cs_ctx_t *c, const cs_using_t *u, const cs_query_t
                         bool a_type_name, cs_found_t *fd) {
     cs_work(SKIP_ONE);
     mori_cs_doclink_add_using(&lookup_api, c, u, q, a_type_name, fd);
+}
+
+typedef struct {
+    const cs_entity_t *entities;
+    int count;
+    int system_namespace;
+} cs_inherited_index_t;
+
+typedef struct {
+    int entity;
+    const cs_seg_t *segment;
+    const cs_use_t *use;
+    char kind;
+} cs_inherited_query_t;
+
+_Static_assert(CS_MAX_SUPERS == 64 && CS_MAX_ROOTS == 3, "C# inherited lookup ABI");
+
+extern bool mori_cs_doclink_inherited_member(const cs_dispatch_t *lookup, const cs_ctx_t *c,
+                                              const cs_inherited_index_t *index,
+                                              const cs_inherited_query_t *input,
+                                              void (*work)(uint64_t), cs_res_t *out);
+
+static bool inherited_result(const cs_ctx_t *c, int ent, const cs_seg_t *seg, const cs_use_t *u,
+                             char kind, cs_res_t *res) {
+    if (!c->ix->bind_inherited) {
+        return false;
+    }
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&cs_test_use_c_inherited)) {
+        return inherited_result_c(c, ent, seg, u, kind, res);
+    }
+#endif
+    static const char system_ns[] = "System";
+    const cs_index_t *ix = c->ix;
+    int system = ns_find(ix, 0, system_ns, sizeof(system_ns) - SKIP_ONE);
+    const cs_inherited_index_t index = {ix->ents, ix->nents, system};
+    const cs_inherited_query_t input = {ent, seg, u, kind};
+    return mori_cs_doclink_inherited_member(&lookup_api, c, &index, &input, cs_work, res);
 }
 
 static cs_res_t resolve_ref(const cs_ctx_t *c, const cs_ref_t *r) {
@@ -2913,6 +2973,9 @@ static bool build_tables(cs_index_t *ix, const cbm_doclink_build_in_t *in) {
     cbm_arena_init(&ix->arena);
     ix->project = in->ctx->project_name;
     ix->bind_inherited = CS_BIND_INHERITED;
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    ix->bind_inherited = ix->bind_inherited || atomic_load(&cs_test_enable_inherited);
+#endif
     ix->ns_by_key = cbm_ht_create(CBM_SZ_1K);
     ix->ent_by_key = cbm_ht_create(CBM_SZ_4K);
     ix->type_names = cbm_ht_create(CBM_SZ_4K);

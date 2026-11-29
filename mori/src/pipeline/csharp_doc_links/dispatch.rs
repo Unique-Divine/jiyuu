@@ -1,6 +1,7 @@
 //! Route written crefs and documentation IDs through the C# resolver's lookup index.
 
 pub(super) mod declarations;
+mod inheritance;
 mod lexical;
 pub(super) mod member_candidates;
 mod outcomes;
