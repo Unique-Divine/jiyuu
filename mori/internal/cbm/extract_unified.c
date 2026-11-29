@@ -3029,6 +3029,48 @@ static void push_boundary_scopes(CBMExtractCtx *ctx, TSNode node, const CBMLangS
     }
 }
 
+typedef struct {
+    const char *bytes;
+    size_t len;
+} RustEnvKey;
+
+extern RustEnvKey mori_extract_env_key(const TSNode *node, const char *source, size_t source_len,
+                                       const char *const *patterns, bool is_call);
+
+static void handle_env_accesses(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec *spec,
+                                WalkState *state) {
+    const bool has_funcs = spec->env_access_functions && spec->env_access_functions[0];
+    const bool has_members = spec->env_access_member_patterns && spec->env_access_member_patterns[0];
+    if ((!has_funcs && !has_members) || !ctx->source || ctx->source_len <= 0) {
+        return;
+    }
+
+    const bool is_call = has_funcs && cbm_kind_in_set(node, spec->call_node_types);
+    const char *const *patterns = spec->env_access_functions;
+    if (!is_call) {
+        if (!has_members) {
+            return;
+        }
+        const char *kind = ts_node_type(node);
+        if (strcmp(kind, "member_expression") != 0 && strcmp(kind, "subscript") != 0 &&
+            strcmp(kind, "attribute") != 0) {
+            return;
+        }
+        patterns = spec->env_access_member_patterns;
+    }
+
+    const RustEnvKey key =
+        mori_extract_env_key(&node, ctx->source, (size_t)ctx->source_len, patterns, is_call);
+    if (key.bytes) {
+        const char *name = cbm_arena_strndup(ctx->arena, key.bytes, key.len);
+        if (name) {
+            cbm_envaccess_push(&ctx->result->env_accesses, ctx->arena,
+                               (CBMEnvAccess){.env_key = name,
+                                              .enclosing_func_qn = state->enclosing_func_qn});
+        }
+    }
+}
+
 void cbm_extract_unified(CBMExtractCtx *ctx) {
     const CBMLangSpec *spec = cbm_lang_spec(ctx->language);
     if (!spec) {
