@@ -52,8 +52,7 @@ static void php_resolve_calls_in_node(PHPLSPContext *ctx, TSNode node) {
     php_resolve_calls_in_node_inner(ctx, node);
     ctx->walk_depth--;
 }
-static void process_function_like(PHPLSPContext *ctx, TSNode node);
-static void process_class_decl(PHPLSPContext *ctx, TSNode node);
+extern void cbm_php_process_function_scope(PHPLSPContext *ctx, const TSNode *node);
 static const CBMType *php_substitute_template(CBMArena *arena, const CBMType *t,
                                               const char *const *param_names,
                                               const CBMType *const *args);
@@ -1862,7 +1861,7 @@ static void php_resolve_calls_in_node_inner(PHPLSPContext *ctx, TSNode node) {
         strcmp(kind, "function_static_declaration") == 0 ||
         strcmp(kind, "method_declaration") == 0 || strcmp(kind, "anonymous_function") == 0 ||
         strcmp(kind, "arrow_function") == 0) {
-        process_function_like(ctx, node);
+        cbm_php_process_function_scope(ctx, &node);
         return;
     }
 
@@ -2035,8 +2034,6 @@ static void php_resolve_calls_in_node_inner(PHPLSPContext *ctx, TSNode node) {
 
 /* ── function-like processing ───────────────────────────────────── */
 
-extern void cbm_php_process_function_scope(PHPLSPContext *ctx, const TSNode *node);
-extern void cbm_php_process_class_scope(PHPLSPContext *ctx, const TSNode *node);
 void cbm_php_set_function_scope(PHPLSPContext *ctx, CBMScope *scope, const char *qn);
 void cbm_php_set_class_scope(PHPLSPContext *ctx, const char *class_qn, const char *parent_qn);
 
@@ -2050,278 +2047,14 @@ void cbm_php_set_class_scope(PHPLSPContext *ctx, const char *class_qn, const cha
     ctx->enclosing_parent_qn = parent_qn;
 }
 
-static void bind_typed_parameters(PHPLSPContext *ctx, TSNode params) {
-    if (ts_node_is_null(params))
-        return;
-    uint32_t nc = ts_node_child_count(params);
-    for (uint32_t i = 0; i < nc; i++) {
-        TSNode p = ts_node_child(params, i);
-        if (ts_node_is_null(p) || !ts_node_is_named(p))
-            continue;
-        const char *pk = ts_node_type(p);
-        if (strcmp(pk, "simple_parameter") != 0 && strcmp(pk, "variadic_parameter") != 0 &&
-            strcmp(pk, "property_promotion_parameter") != 0) {
-            continue;
-        }
-        TSNode tnode = ts_node_child_by_field_name(p, "type", 4);
-        const CBMType *ptype = cbm_type_unknown();
-        if (!ts_node_is_null(tnode))
-            ptype = php_parse_type_node(ctx, tnode);
-        TSNode name_node = ts_node_child_by_field_name(p, "name", 4);
-        if (ts_node_is_null(name_node)) {
-            /* fallback: first variable_name child */
-            uint32_t pnc = ts_node_child_count(p);
-            for (uint32_t j = 0; j < pnc; j++) {
-                TSNode c = ts_node_child(p, j);
-                if (!ts_node_is_null(c) && strcmp(ts_node_type(c), "variable_name") == 0) {
-                    name_node = c;
-                    break;
-                }
-            }
-        }
-        if (ts_node_is_null(name_node))
-            continue;
-        char *vt = php_node_text(ctx, name_node);
-        if (!vt)
-            continue;
-        const char *name = (vt[0] == '$') ? vt + 1 : vt;
-        /* Variadic parameter — `string ...$args` has type array<string>;
-         * we don't model array<T> in Phase 4h, so just bind as `array`. */
-        if (strcmp(pk, "variadic_parameter") == 0) {
-            ptype = cbm_type_builtin(ctx->arena, "array");
-        }
-        cbm_scope_bind(ctx->current_scope, name, ptype);
-    }
-}
-
-static void process_function_like_c(PHPLSPContext *ctx, TSNode node) {
-    const char *kind = ts_node_type(node);
-    bool is_method = (strcmp(kind, "method_declaration") == 0);
-    bool is_named = is_method || (strcmp(kind, "function_definition") == 0) ||
-                    (strcmp(kind, "function_static_declaration") == 0);
-
-    /* Save context. */
-    CBMScope *saved_scope = ctx->current_scope;
-    const char *saved_func = ctx->enclosing_func_qn;
-
-    ctx->current_scope = cbm_scope_push(ctx->arena, ctx->current_scope);
-
-    /* Determine func QN. Mirror what the unified extractor produces: classes
-     * and free functions are namespaced by file module_qn, NOT the PHP
-     * namespace declaration (the unified extractor ignores `namespace`).
-     * Method QN = enclosing_class_qn + "." + method_name. Free function QN =
-     * module_qn + "." + name. */
-    if (is_named) {
-        TSNode name_node = ts_node_child_by_field_name(node, "name", 4);
-        if (!ts_node_is_null(name_node)) {
-            char *fname = php_node_text(ctx, name_node);
-            if (fname) {
-                if (is_method && ctx->enclosing_class_qn) {
-                    ctx->enclosing_func_qn =
-                        cbm_arena_sprintf(ctx->arena, "%s.%s", ctx->enclosing_class_qn, fname);
-                } else if (ctx->module_qn) {
-                    ctx->enclosing_func_qn =
-                        cbm_arena_sprintf(ctx->arena, "%s.%s", ctx->module_qn, fname);
-                } else {
-                    ctx->enclosing_func_qn = cbm_arena_strdup(ctx->arena, fname);
-                }
-            }
-        }
-    }
-
-    /* Parameters. */
-    TSNode params = ts_node_child_by_field_name(node, "parameters", 10);
-    bind_typed_parameters(ctx, params);
-
-    /* Closure `use ($a, $b)` clause: copy captured-variable types from the
-     * parent scope into the closure scope. tree-sitter-php emits an
-     * `anonymous_function_use_clause` child of `anonymous_function`. */
-    if (strcmp(kind, "anonymous_function") == 0) {
-        uint32_t fnc = ts_node_child_count(node);
-        for (uint32_t i = 0; i < fnc; i++) {
-            TSNode c = ts_node_child(node, i);
-            if (ts_node_is_null(c) || !ts_node_is_named(c))
-                continue;
-            if (strcmp(ts_node_type(c), "anonymous_function_use_clause") != 0)
-                continue;
-            uint32_t unc = ts_node_child_count(c);
-            for (uint32_t j = 0; j < unc; j++) {
-                TSNode v = ts_node_child(c, j);
-                if (ts_node_is_null(v) || !ts_node_is_named(v))
-                    continue;
-                if (strcmp(ts_node_type(v), "variable_name") != 0)
-                    continue;
-                char *vt = php_node_text(ctx, v);
-                if (!vt)
-                    continue;
-                const char *vname = (vt[0] == '$') ? vt + 1 : vt;
-                /* Look up in saved parent scope (captured at this point). */
-                const CBMType *captured = cbm_scope_lookup(saved_scope, vname);
-                if (captured) {
-                    cbm_scope_bind(ctx->current_scope, vname, captured);
-                }
-            }
-        }
-    }
-
-    /* PHPDoc @param overrides. */
-    if (is_named) {
-        char *doc = php_lsp_fetch_phpdoc(ctx, node);
-        if (doc)
-            php_lsp_bind_phpdoc(ctx, doc, true);
-    }
-
-    /* Walk body. */
-    TSNode body = ts_node_child_by_field_name(node, "body", 4);
-    if (ts_node_is_null(body)) {
-        /* Arrow function body is in field "body" too, but it's an expression.
-         * Try generic recursion as a fallback. */
-        uint32_t nc = ts_node_child_count(node);
-        for (uint32_t i = 0; i < nc; i++) {
-            TSNode c = ts_node_child(node, i);
-            if (!ts_node_is_null(c))
-                php_resolve_calls_in_node(ctx, c);
-        }
-    } else {
-        php_resolve_calls_in_node(ctx, body);
-    }
-
-    /* Restore. */
-    ctx->current_scope = saved_scope;
-    ctx->enclosing_func_qn = saved_func;
-}
-
-static void process_function_like(PHPLSPContext *ctx, TSNode node) {
-    if (ctx->use_c_body_scopes)
-        process_function_like_c(ctx, node);
-    else
-        cbm_php_process_function_scope(ctx, &node);
-}
-
-/* Find first base class (extends X) in a class_declaration, resolved. */
-static const char *find_extends_qn(PHPLSPContext *ctx, TSNode class_node) {
-    uint32_t nc = ts_node_child_count(class_node);
-    for (uint32_t i = 0; i < nc; i++) {
-        TSNode c = ts_node_child(class_node, i);
-        if (ts_node_is_null(c) || !ts_node_is_named(c))
-            continue;
-        if (strcmp(ts_node_type(c), "base_clause") != 0)
-            continue;
-        uint32_t bnc = ts_node_child_count(c);
-        for (uint32_t j = 0; j < bnc; j++) {
-            TSNode bc = ts_node_child(c, j);
-            if (ts_node_is_null(bc) || !ts_node_is_named(bc))
-                continue;
-            const char *bk = ts_node_type(bc);
-            if (strcmp(bk, "name") == 0 || strcmp(bk, "qualified_name") == 0) {
-                char *t = php_node_text(ctx, bc);
-                if (t)
-                    return php_resolve_class_name(ctx, t);
-            }
-        }
-    }
-    return NULL;
-}
-
-static void process_class_decl_c(PHPLSPContext *ctx, TSNode node) {
-    TSNode name_node = ts_node_child_by_field_name(node, "name", 4);
-    if (ts_node_is_null(name_node))
-        return;
-    char *cname = php_node_text(ctx, name_node);
-    if (!cname)
-        return;
-
-    const char *saved_class = ctx->enclosing_class_qn;
-    const char *saved_parent = ctx->enclosing_parent_qn;
-
-    /* enclosing_class_qn must match what the unified extractor records,
-     * which uses module_qn (file-path-based), NOT the PHP `namespace`
-     * declaration. */
-    if (ctx->module_qn) {
-        ctx->enclosing_class_qn = cbm_arena_sprintf(ctx->arena, "%s.%s", ctx->module_qn, cname);
-    } else {
-        ctx->enclosing_class_qn = cbm_arena_strdup(ctx->arena, cname);
-    }
-    ctx->enclosing_parent_qn = find_extends_qn(ctx, node);
-
-    /* Walk class body — pick out method_declaration nodes. */
-    TSNode body = ts_node_child_by_field_name(node, "body", 4);
-    if (ts_node_is_null(body))
-        body = child_named(node, "declaration_list");
-    if (!ts_node_is_null(body)) {
-        uint32_t nc = ts_node_child_count(body);
-        for (uint32_t i = 0; i < nc; i++) {
-            TSNode c = ts_node_child(body, i);
-            if (ts_node_is_null(c))
-                continue;
-            const char *k = ts_node_type(c);
-            if (strcmp(k, "method_declaration") == 0) {
-                process_function_like(ctx, c);
-            }
-        }
-    }
-
-    ctx->enclosing_class_qn = saved_class;
-    ctx->enclosing_parent_qn = saved_parent;
-}
-
 /* ── top-level pass ─────────────────────────────────────────────── */
-
-static void process_class_decl(PHPLSPContext *ctx, TSNode node) {
-    if (ctx->use_c_body_scopes)
-        process_class_decl_c(ctx, node);
-    else
-        cbm_php_process_class_scope(ctx, &node);
-}
-
-extern void cbm_php_collect_declaration(PHPLSPContext *ctx, const TSNode *decl);
-void cbm_php_set_namespace(PHPLSPContext *ctx, const char *name);
-void cbm_php_store_use(PHPLSPContext *ctx, const TSNode *name_node, const TSNode *alias_node,
-                       const char *prefix, int kind);
-
-void cbm_php_set_namespace(PHPLSPContext *ctx, const char *name) {
-    ctx->current_namespace_qn = cbm_php_ns_to_dot(ctx->arena, name);
-}
-
-void cbm_php_store_use(PHPLSPContext *ctx, const TSNode *name_node, const TSNode *alias_node,
-                       const char *prefix, int kind) {
-    const char *full = cbm_php_node_text(ctx, name_node);
-    if (!full)
-        return;
-    if (prefix && prefix[0]) {
-        full = cbm_arena_sprintf(ctx->arena, "%s\\%s", prefix, full);
-        if (!full)
-            return;
-    }
-    char *dotted = cbm_php_ns_to_dot(ctx->arena, full);
-    const char *local = alias_node ? cbm_php_node_text(ctx, alias_node) : NULL;
-    if (!local)
-        local = cbm_php_short_name(dotted);
-    php_lsp_add_use(ctx, local, dotted, kind);
-}
-
-void php_lsp_collect_declaration(PHPLSPContext *ctx, TSNode decl) {
-    cbm_php_collect_declaration(ctx, &decl);
-}
 
 extern void cbm_php_collect_file_declarations(PHPLSPContext *ctx, const TSNode *root);
 extern void cbm_php_process_file(PHPLSPContext *ctx, const TSNode *root);
-void cbm_php_visit_file_class(PHPLSPContext *ctx, const TSNode *node);
-void cbm_php_visit_file_function(PHPLSPContext *ctx, const TSNode *node);
 void cbm_php_visit_file_statement(PHPLSPContext *ctx, const TSNode *node);
 
 void php_lsp_process_file(PHPLSPContext *ctx, TSNode root) {
     cbm_php_process_file(ctx, &root);
-}
-
-void cbm_php_visit_file_class(PHPLSPContext *ctx, const TSNode *node) {
-    cbm_ffi_ts_node_written(node);
-    process_class_decl(ctx, *node);
-}
-
-void cbm_php_visit_file_function(PHPLSPContext *ctx, const TSNode *node) {
-    cbm_ffi_ts_node_written(node);
-    process_function_like(ctx, *node);
 }
 
 void cbm_php_visit_file_statement(PHPLSPContext *ctx, const TSNode *node) {

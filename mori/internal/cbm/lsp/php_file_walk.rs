@@ -3,10 +3,11 @@
 use crate::native_tree::{BorrowedNode as Node, RawNode};
 use crate::php_declarations::cbm_php_collect_declaration;
 use crate::php_resolver::native::PhpContext;
+use crate::php_scopes::{
+    cbm_php_process_class_scope, cbm_php_process_function_scope,
+};
 
 unsafe extern "C" {
-    fn cbm_php_visit_file_class(ctx: *mut PhpContext, node: &RawNode);
-    fn cbm_php_visit_file_function(ctx: *mut PhpContext, node: &RawNode);
     pub(crate) fn cbm_php_visit_file_statement(
         ctx: *mut PhpContext,
         node: &RawNode,
@@ -30,10 +31,10 @@ fn visit_declaration(ctx: *mut PhpContext, node: Node<'_>) {
         | b"trait_declaration"
         | b"interface_declaration"
         | b"enum_declaration" => {
-            unsafe { cbm_php_visit_file_class(ctx, node.as_raw()) };
+            unsafe { cbm_php_process_class_scope(ctx, node.as_raw()) };
         }
         b"function_definition" => {
-            unsafe { cbm_php_visit_file_function(ctx, node.as_raw()) };
+            unsafe { cbm_php_process_function_scope(ctx, node.as_raw()) };
         }
         _ => {}
     }
@@ -105,7 +106,7 @@ unsafe extern "C" fn cbm_php_process_file(ctx: *mut PhpContext, root: &RawNode) 
         match node.kind().to_bytes() {
             b"namespace_definition" => visit_namespace(ctx, node),
             b"function_static_declaration" => {
-                unsafe { cbm_php_visit_file_function(ctx, node.as_raw()) };
+                unsafe { cbm_php_process_function_scope(ctx, node.as_raw()) };
             }
             _ => visit_script_node(ctx, node),
         }

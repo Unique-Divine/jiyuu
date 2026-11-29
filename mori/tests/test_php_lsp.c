@@ -7518,7 +7518,7 @@ TEST(phplsp_file_walks) {
     PASS();
 }
 
-TEST(phplsp_function_and_class_scope_parity) {
+TEST(phplsp_function_and_class_scopes) {
     static const char source[] =
         "<?php\n"
         "class Worker extends Base {\n"
@@ -7580,55 +7580,51 @@ TEST(phplsp_function_and_class_scope_parity) {
 
     int mismatches = 0;
     int expected_count = (int)(sizeof(expected) / sizeof(expected[0]));
-    for (int use_c = 0; use_c <= 1; use_c++) {
-        const char *backend = use_c ? "C" : "Rust";
-        CBMArena arena;
-        cbm_arena_init(&arena);
-        CBMTypeRegistry reg;
-        cbm_registry_init(&reg, &arena);
-        cbm_php_register_lsp_defs(&arena, &arena, &reg, defs, (int)(sizeof(defs) / sizeof(defs[0])));
-        cbm_registry_finalize(&reg);
-        CBMResolvedCallArray out = {0};
-        PHPLSPContext ctx;
-        php_lsp_init(&ctx, &arena, source, source_len, &reg, "test.main", &out);
-        CBMScope *outer = ctx.current_scope;
-        ctx.use_c_body_scopes = use_c != 0;
-        php_lsp_process_file(&ctx, ts_tree_root_node(tree));
-        if (ctx.current_scope != outer || ctx.enclosing_class_qn || ctx.enclosing_parent_qn ||
-            ctx.enclosing_func_qn || out.count != expected_count) {
-            printf("\n  PHP scopes %s: %d call rows, expected %d and restored outer context\n",
-                   backend, out.count, expected_count);
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry reg;
+    cbm_registry_init(&reg, &arena);
+    cbm_php_register_lsp_defs(&arena, &arena, &reg, defs, (int)(sizeof(defs) / sizeof(defs[0])));
+    cbm_registry_finalize(&reg);
+    CBMResolvedCallArray out = {0};
+    PHPLSPContext ctx;
+    php_lsp_init(&ctx, &arena, source, source_len, &reg, "test.main", &out);
+    CBMScope *outer = ctx.current_scope;
+    php_lsp_process_file(&ctx, ts_tree_root_node(tree));
+    if (ctx.current_scope != outer || ctx.enclosing_class_qn || ctx.enclosing_parent_qn ||
+        ctx.enclosing_func_qn || out.count != expected_count) {
+        printf("\n  PHP scopes: %d call rows, expected %d and restored outer context\n",
+               out.count, expected_count);
+        mismatches++;
+    }
+    const char *search = source;
+    for (int i = 0; i < out.count && i < expected_count; i++) {
+        const CBMResolvedCall *call = &out.items[i];
+        const char *site = strstr(search, expected[i].site);
+        uint32_t start = site ? (uint32_t)(site - source) : UINT32_MAX;
+        uint32_t end = start + (uint32_t)strlen(expected[i].site);
+        if (!site || !phplookup_same(call->caller_qn, expected[i].caller) ||
+            !phplookup_same(call->callee_qn, expected[i].callee) ||
+            !phplookup_same(call->strategy, expected[i].strategy) || call->reason ||
+            call->kind != CBM_RESOLVED_INVOCATION || call->confidence != 0.95f ||
+            call->site_start_byte != start || call->site_end_byte != end) {
+            printf("\n  PHP scopes row %d: got %s -> %s [%s %d %.2f %u-%u], "
+                   "expected %s -> %s [%s %d %.2f %u-%u]\n", i,
+                   call->caller_qn ? call->caller_qn : "(null)",
+                   call->callee_qn ? call->callee_qn : "(null)",
+                   call->strategy ? call->strategy : "(null)", call->kind,
+                   call->confidence, call->site_start_byte, call->site_end_byte,
+                   expected[i].caller, expected[i].callee, expected[i].strategy,
+                   CBM_RESOLVED_INVOCATION, 0.95f, start, end);
             mismatches++;
         }
-        const char *search = source;
-        for (int i = 0; i < out.count && i < expected_count; i++) {
-            const CBMResolvedCall *call = &out.items[i];
-            const char *site = strstr(search, expected[i].site);
-            uint32_t start = site ? (uint32_t)(site - source) : UINT32_MAX;
-            uint32_t end = start + (uint32_t)strlen(expected[i].site);
-            if (!site || !phplookup_same(call->caller_qn, expected[i].caller) ||
-                !phplookup_same(call->callee_qn, expected[i].callee) ||
-                !phplookup_same(call->strategy, expected[i].strategy) || call->reason ||
-                call->kind != CBM_RESOLVED_INVOCATION || call->confidence != 0.95f ||
-                call->site_start_byte != start || call->site_end_byte != end) {
-                printf("\n  PHP scopes %s row %d: got %s -> %s [%s %d %.2f %u-%u], "
-                       "expected %s -> %s [%s %d %.2f %u-%u]\n", backend, i,
-                       call->caller_qn ? call->caller_qn : "(null)",
-                       call->callee_qn ? call->callee_qn : "(null)",
-                       call->strategy ? call->strategy : "(null)", call->kind,
-                       call->confidence, call->site_start_byte, call->site_end_byte,
-                       expected[i].caller, expected[i].callee, expected[i].strategy,
-                       CBM_RESOLVED_INVOCATION, 0.95f, start, end);
-                mismatches++;
-            }
-            if (site)
-                search = site + 1;
-        }
-        cbm_arena_destroy(&arena);
+        if (site)
+            search = site + 1;
     }
+    cbm_arena_destroy(&arena);
     ts_tree_delete(tree);
     ASSERT_EQ(0, mismatches);
-    printf("\n  Compared %d ordered PHP scope call rows and the restored context in C and Rust.\n",
+    printf("\n  Checked %d ordered PHP scope call rows and the restored context.\n",
            expected_count);
     PASS();
 }
@@ -7642,7 +7638,7 @@ SUITE(php_lsp) {
     RUN_TEST(phplsp_stored_signatures);
     RUN_TEST(phplsp_pipeline_import_evidence);
     RUN_TEST(phplsp_file_walks);
-    RUN_TEST(phplsp_function_and_class_scope_parity);
+    RUN_TEST(phplsp_function_and_class_scopes);
     RUN_TEST(phplsp_project_function_binding_keeps_its_exact_target);
     RUN_TEST(phplsp_vendor_function_and_const_do_not_veto_project_class_alias);
     RUN_TEST(phplsp_vendor_complete_empty_is_distinct_from_unknown);

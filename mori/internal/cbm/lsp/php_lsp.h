@@ -80,9 +80,6 @@ typedef struct {
 
     /* Debug mode (CBM_LSP_DEBUG env). */
     bool debug;
-
-    /* Select the C scope handlers for parity, including nested closures. */
-    bool use_c_body_scopes;
 } PHPLSPContext;
 
 /* Initialize a PHPLSPContext for processing one file. */
