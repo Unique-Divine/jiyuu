@@ -2,10 +2,12 @@
 
 use std::ffi::{c_char, c_int, c_uint, c_void};
 use std::mem::size_of;
+use std::ptr::null_mut;
 use std::slice;
 
 use crate::go_eval::native::{Type, cbm_type_unknown};
 use crate::native_tree::RawNode;
+use crate::native_type_registry::{Arena, cbm_arena_alloc};
 use crate::ts_type_text::ffi::mark_written;
 
 const INLINE_CAPACITY: usize = 256;
@@ -25,6 +27,38 @@ unsafe extern "C" {
 
 pub(crate) type Overflow = unsafe extern "C" fn(c_int, c_uint, *const c_char);
 type Evaluate = unsafe extern "C" fn(*mut c_void, RawNode) -> Type;
+
+/// Copy direct children in source order, including anonymous nodes, in one
+/// cursor pass. Return a null pointer and zero count on allocation failure.
+///
+/// # Safety
+/// The caller lends a live tree and an arena that outlives the returned array.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn cbm_rust_ts_collect_children(
+    arena: *mut Arena,
+    node: RawNode,
+    out_count: &mut c_uint,
+) -> *mut RawNode {
+    *out_count = 0;
+    // SAFETY: The caller keeps the tree live. The arena allocates enough
+    // aligned space for every node that the cursor can write.
+    unsafe {
+        let count = node.child_count() as usize;
+        let Some(bytes) = count.checked_mul(size_of::<RawNode>()) else {
+            return null_mut();
+        };
+        let nodes = cbm_arena_alloc(arena, bytes).cast::<RawNode>();
+        if nodes.is_null() {
+            return null_mut();
+        }
+        for (i, child) in node.children().take(count).enumerate() {
+            nodes.add(i).write(child);
+            *out_count += 1;
+        }
+        mark_written(slice::from_raw_parts(nodes, *out_count as usize));
+        nodes
+    }
+}
 
 /// # Safety
 /// The caller lends the walker label to the error reporter if addition fails.
