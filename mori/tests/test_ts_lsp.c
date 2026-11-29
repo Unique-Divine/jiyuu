@@ -1509,6 +1509,77 @@ TEST(tslsp_nocrash_satisfies_keyword) {
 
 /* ── Category 21: JSDoc inference (js_mode) ────────────────────────────────── */
 
+static int check_jsdoc_scan(const char *source, int expected_pings) {
+    cbm_ts_lsp_test_set_jsdoc_legacy(true);
+    CBMFileResult *legacy = extract_js(source);
+    long legacy_budget = cbm_ts_lsp_test_budget_remaining();
+    cbm_ts_lsp_test_set_jsdoc_legacy(false);
+    CBMFileResult *rust = extract_js(source);
+    ASSERT_NOT_NULL(legacy);
+    ASSERT_NOT_NULL(rust);
+    ASSERT_EQ(cbm_ts_lsp_test_budget_remaining(), legacy_budget);
+    ASSERT_EQ(rust->resolved_calls.count, legacy->resolved_calls.count);
+    int pings = 0;
+    for (int i = 0; i < rust->resolved_calls.count; i++) {
+        const CBMResolvedCall *a = &rust->resolved_calls.items[i];
+        const CBMResolvedCall *b = &legacy->resolved_calls.items[i];
+        ASSERT_STR_EQ(a->caller_qn, b->caller_qn);
+        ASSERT_STR_EQ(a->callee_qn, b->callee_qn);
+        ASSERT_STR_EQ(a->strategy, b->strategy);
+        ASSERT_FLOAT_EQ(a->confidence, b->confidence, 0.0);
+        ASSERT_STR_EQ(a->reason, b->reason);
+        ASSERT_EQ(a->kind, b->kind);
+        ASSERT_EQ(a->site_start_byte, b->site_start_byte);
+        ASSERT_EQ(a->site_end_byte, b->site_end_byte);
+        ASSERT_EQ(a->source_origin, b->source_origin);
+        ASSERT_STR_EQ(a->callee_sig, b->callee_sig);
+        if (a->confidence > 0 && a->callee_qn && strstr(a->callee_qn, ".Box.ping"))
+            pings++;
+    }
+    cbm_free_result(rust);
+    cbm_free_result(legacy);
+    ASSERT_EQ(pings, expected_pings);
+    PASS();
+}
+
+TEST(tslsp_jsdoc_scan_empty) {
+    return check_jsdoc_scan("/** */\nfunction go() { missing(); }", 0);
+}
+
+TEST(tslsp_jsdoc_scan_tag_order) {
+    return check_jsdoc_scan(
+        "class Box { ping() {} }\n"
+        "class Wrong { no() {} }\n"
+        "/** @returns {Wrong} @return\t{Box} @returning {Wrong} */\n"
+        "function load() { return null; }\n"
+        "/** @param {{ prop: string }} options @param {Wrong} [ignored] "
+        "@param{Box} $box @param {Wrong} $box */\n"
+        "function go(options, $box) { $box.ping(); load().ping(); }",
+        2);
+}
+
+TEST(tslsp_jsdoc_scan_unclosed_type) {
+    return check_jsdoc_scan(
+        "class Box { ping() {} }\n"
+        "class Wrong { no() {} }\n"
+        "/** @param\n{Wrong} box @param{Box} box @param {Wrong @returns {Wrong} */\n"
+        "function go(box) { box.ping(); }",
+        1);
+}
+
+TEST(tslsp_jsdoc_scan_param_limit) {
+    return check_jsdoc_scan(
+        "class Box { ping() {} }\n"
+        "/** @param {Box} a0 @param {Box} a1 @param {Box} a2 @param {Box} a3 "
+        "@param {Box} a4 @param {Box} a5 @param {Box} a6 @param {Box} a7 "
+        "@param {Box} a8 @param {Box} a9 @param {Box} a10 @param {Box} a11 "
+        "@param {Box} a12 @param {Box} a13 @param {Box} a14 @param {Box} a15 "
+        "@param {Box} a16 */\n"
+        "function go(a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16) "
+        "{ a15.ping(); a16.ping(); }",
+        1);
+}
+
 TEST(tslsp_jsdoc_param_method_call) {
     CBMFileResult *r = extract_js("class Database { query(sql) { return ''; } }\n"
                                   "/** @param {Database} db */\n"
@@ -5514,6 +5585,10 @@ SUITE(ts_lsp) {
 
     /* Category 21: JSDoc */
     RUN_TEST(tslsp_jsdoc_param_method_call);
+    RUN_TEST(tslsp_jsdoc_scan_empty);
+    RUN_TEST(tslsp_jsdoc_scan_tag_order);
+    RUN_TEST(tslsp_jsdoc_scan_unclosed_type);
+    RUN_TEST(tslsp_jsdoc_scan_param_limit);
     RUN_TEST(tslsp_jsdoc_returns_propagation);
     RUN_TEST(tslsp_jsdoc_multi_param);
     RUN_TEST(tslsp_jsdoc_array_generic);
