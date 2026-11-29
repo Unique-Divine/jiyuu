@@ -531,7 +531,7 @@ fn derefs_to_first_arg(name: &[u8]) -> bool {
 /// # Safety
 /// A non-null type name must be a live C string.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_derefs_to_first_arg(
+pub(super) unsafe extern "C" fn cbm_rust_derefs_to_first_arg(
     type_name: *const c_char,
 ) -> bool {
     // SAFETY: The null check guards the string read.
@@ -610,7 +610,7 @@ pub(super) unsafe extern "C" fn cbm_rust_lookup_field(
 /// # Safety
 /// The registry and any non-null query strings remain live through the lookup.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_lookup_method(
+pub(super) unsafe extern "C" fn cbm_rust_lookup_method(
     registry: *const TypeRegistry,
     receiver: *const c_char,
     name: *const c_char,
@@ -654,7 +654,7 @@ unsafe extern "C" fn cbm_rust_lookup_method_in_trait(
 /// The context, registry, and query strings stay live. Non-null outputs must
 /// be writable through this call.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_resolve_trait_method(
+pub(super) unsafe extern "C" fn cbm_rust_resolve_trait_method(
     ctx: *mut c_void,
     registry: *const TypeRegistry,
     receiver: *const c_char,
