@@ -8729,9 +8729,7 @@ TEST(rustlsp_registry_trait_regression) {
     PASS();
 }
 
-extern const CBMType *cbm_rust_eval_expr_type_c(RustLSPContext *ctx, TSNode node);
-
-TEST(rustlsp_expr_calls_parity) {
+TEST(rustlsp_expr_calls_regression) {
     CBMArena arena;
     cbm_arena_init(&arena);
     const CBMType *unknown = cbm_type_unknown();
@@ -8830,11 +8828,6 @@ TEST(rustlsp_expr_calls_parity) {
         cbm_scope_bind(ctx.current_scope, "map", map);
         cbm_scope_bind(ctx.current_scope, "items", iterator);
         const CBMType *actual = rust_eval_expr_type(&ctx, node);
-        const CBMType *legacy = cbm_rust_eval_expr_type_c(&ctx, node);
-        if (!rustlsp_value_type_matches(actual, legacy)) {
-            printf("\n  Rust callable expression differs for %s\n", expression ? expression : "<empty>");
-        }
-        ASSERT_TRUE(rustlsp_value_type_matches(actual, legacy));
         if (!rustlsp_value_type_matches(actual, cases[i].type)) {
             printf("\n  Rust callable expression differs from expected type for %s\n",
                    expression ? expression : "<empty>");
@@ -8844,12 +8837,12 @@ TEST(rustlsp_expr_calls_parity) {
     }
     ts_parser_delete(parser);
     cbm_arena_destroy(&arena);
-    printf("\n  Verified %zu Rust callable expression parity cases.\n", sizeof(cases) / sizeof(cases[0]));
+    printf("\n  Verified %zu Rust callable expression regression cases.\n", sizeof(cases) / sizeof(cases[0]));
     PASS();
 }
 
 void suite_rust_lsp(void) {
-    RUN_TEST(rustlsp_expr_calls_parity);
+    RUN_TEST(rustlsp_expr_calls_regression);
     RUN_TEST(rustlsp_registry_trait_regression);
     RUN_TEST(rustlsp_substitution_regression);
     RUN_TEST(rustlsp_operator_regression);
