@@ -1145,8 +1145,11 @@ void cbm_run_php_lsp_cross_with_bindings(CBMArena *arena, const char *source, in
     cbm_php_run_cross_rust(&run);
 }
 
-void cbm_batch_php_lsp_cross(CBMArena *arena, CBMBatchPHPLSPFile *files, int file_count,
-                             CBMResolvedCallArray *out) {
+void cbm_batch_php_lsp_cross_c(CBMArena *arena, CBMBatchPHPLSPFile *files, int file_count,
+                               CBMResolvedCallArray *out);
+
+void cbm_batch_php_lsp_cross_c(CBMArena *arena, CBMBatchPHPLSPFile *files, int file_count,
+                               CBMResolvedCallArray *out) {
     if (!arena || !files || file_count <= 0 || !out)
         return;
 
@@ -1193,4 +1196,14 @@ void cbm_batch_php_lsp_cross(CBMArena *arena, CBMBatchPHPLSPFile *files, int fil
 
         cbm_arena_destroy(&file_arena);
     }
+}
+
+extern void cbm_php_run_batch_rust(CBMArena *arena, CBMArena *scratch,
+                                    const CBMBatchPHPLSPFile *files, int file_count,
+                                    CBMResolvedCallArray *out);
+
+void cbm_batch_php_lsp_cross(CBMArena *arena, CBMBatchPHPLSPFile *files, int file_count,
+                             CBMResolvedCallArray *out) {
+    CBMArena scratch;
+    cbm_php_run_batch_rust(arena, &scratch, files, file_count, out);
 }

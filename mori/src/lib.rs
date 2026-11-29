@@ -449,6 +449,10 @@ mod php_class_refinement;
 mod php_registry_seed;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_batch.rs"]
+mod php_batch;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/php_run.rs"]
 mod php_run;
 
