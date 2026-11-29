@@ -36,7 +36,7 @@ unsafe extern "C" {
         text: *const c_char,
         len: usize,
     ) -> *mut c_char;
-    fn cbm_arena_sprintf(
+    pub(crate) fn cbm_arena_sprintf(
         arena: Arena,
         format: *const c_char,
         ...

@@ -421,6 +421,10 @@ mod java_type_name;
 #[path = "../internal/cbm/lsp/java_type_node.rs"]
 mod java_type_node;
 
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_walk.rs"]
+mod java_walk;
+
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "../internal/cbm/lsp/php_resolver/mod.rs"]
 mod php_resolver;

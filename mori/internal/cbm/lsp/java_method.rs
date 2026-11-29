@@ -17,7 +17,7 @@ use crate::native_type_registry::RegisteredFunc;
 
 #[repr(C)]
 pub(crate) struct MethodReceiver {
-    qn: *const c_char,
+    pub(crate) qn: *const c_char,
     pub(crate) args: *const Type,
     pub(crate) arg_count: c_int,
     is_template: bool,

@@ -52,13 +52,6 @@
 /* Forward declarations ─────────────────────────────────────────────── */
 
 static void java_resolve_calls_in_node(JavaLSPContext *ctx, TSNode node);
-static void java_process_class_decl(JavaLSPContext *ctx, TSNode node);
-static void process_method_decl(JavaLSPContext *ctx, TSNode node, const char *class_qn,
-                                const char *super_qn);
-static void process_constructor_decl(JavaLSPContext *ctx, TSNode node, const char *class_qn,
-                                     const char *super_qn);
-static void process_field_decl(JavaLSPContext *ctx, TSNode node);
-static void process_block(JavaLSPContext *ctx, TSNode node);
 static void java_emit_resolved(JavaLSPContext *ctx, const char *callee_qn, const char *strategy,
                                float confidence);
 static void java_emit_unresolved(JavaLSPContext *ctx, const char *expr_text, const char *reason);
@@ -275,7 +268,10 @@ static int java_import_next(const JavaLSPContext *ctx, const char *name, int row
                               row);
 }
 
-static void push_enclosing_class(JavaLSPContext *ctx, const char *class_qn) {
+void cbm_java_push_enclosing_class(JavaLSPContext *ctx, const char *class_qn);
+void cbm_java_pop_enclosing_class(JavaLSPContext *ctx);
+
+void cbm_java_push_enclosing_class(JavaLSPContext *ctx, const char *class_qn) {
     if (ctx->enclosing_class_depth >= ctx->enclosing_class_cap) {
         int new_cap = ctx->enclosing_class_cap == 0 ? 8 : ctx->enclosing_class_cap * 2;
         const char **arr =
@@ -292,7 +288,7 @@ static void push_enclosing_class(JavaLSPContext *ctx, const char *class_qn) {
     ctx->enclosing_class_stack[ctx->enclosing_class_depth++] = class_qn;
 }
 
-static void pop_enclosing_class(JavaLSPContext *ctx) {
+void cbm_java_pop_enclosing_class(JavaLSPContext *ctx) {
     if (ctx->enclosing_class_depth > 0)
         ctx->enclosing_class_depth--;
 }
@@ -606,13 +602,45 @@ void java_process_statement(JavaLSPContext *ctx, TSNode node) {
     ctx->statement_depth--;
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 static void process_block(JavaLSPContext *ctx, TSNode node) {
     cbm_java_process_block(ctx, ctx->arena, &ctx->current_scope,
                            ts_node_is_null(node) ? NULL : &node);
 }
+#endif
 
 /* ── Top-level walk ───────────────────────────────────────────────── */
 
+typedef struct {
+    CBMArena *arena;
+    const char *module_qn;
+    CBMScope **scope;
+    const char **package;
+    const char **method;
+    const char **class_qn;
+    const char **superclass;
+    const char **class_short;
+} JavaWalkView;
+
+extern void cbm_java_walk_file(JavaLSPContext *ctx, const JavaWalkView *view, const TSNode *root);
+
+void java_lsp_process_file(JavaLSPContext *ctx, TSNode root) {
+    if (ts_node_is_null(root))
+        return;
+    const JavaWalkView view = {
+        .arena = ctx->arena,
+        .module_qn = ctx->module_qn,
+        .scope = &ctx->current_scope,
+        .package = &ctx->package_name,
+        .method = &ctx->enclosing_method_qn,
+        .class_qn = &ctx->enclosing_class_qn,
+        .superclass = &ctx->enclosing_super_qn,
+        .class_short = &ctx->enclosing_class_short,
+    };
+    cbm_java_walk_file(ctx, &view, &root);
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
 static void process_field_decl(JavaLSPContext *ctx, TSNode node) {
     /* Handled at class-registration time for inner-class scope. Still bind
      * declared variables with initializers so static-init blocks resolve
@@ -774,6 +802,7 @@ static const char *class_super_qn(JavaLSPContext *ctx, TSNode class_node) {
         return t->data.template_type.template_name;
     return NULL;
 }
+#endif
 
 /* Java enum constants are direct enum_body children, while declarations after
  * the semicolon live in enum_body_declarations.  LSP class processing only
@@ -793,6 +822,7 @@ static TSNode java_type_declaration_body(TSNode node) {
     return body;
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 static void java_process_class_decl(JavaLSPContext *ctx, TSNode node) {
     TSNode name_node = ts_node_child_by_field_name(node, "name", 4);
     if (ts_node_is_null(name_node))
@@ -820,7 +850,7 @@ static void java_process_class_decl(JavaLSPContext *ctx, TSNode node) {
     const char *saved_super = ctx->enclosing_super_qn;
     const char *saved_short = ctx->enclosing_class_short;
 
-    push_enclosing_class(ctx, class_qn);
+    cbm_java_push_enclosing_class(ctx, class_qn);
     ctx->enclosing_class_qn = class_qn;
     ctx->enclosing_super_qn = super_qn;
     ctx->enclosing_class_short = cname;
@@ -861,13 +891,13 @@ static void java_process_class_decl(JavaLSPContext *ctx, TSNode node) {
         ctx->current_scope = saved_scope;
     }
 
-    pop_enclosing_class(ctx);
+    cbm_java_pop_enclosing_class(ctx);
     ctx->enclosing_class_qn = saved_class;
     ctx->enclosing_super_qn = saved_super;
     ctx->enclosing_class_short = saved_short;
 }
 
-void java_lsp_process_file(JavaLSPContext *ctx, TSNode root) {
+void java_lsp_process_file_c(JavaLSPContext *ctx, TSNode root) {
     if (ts_node_is_null(root))
         return;
     /* First scan: package_declaration + imports (already pushed via init). */
@@ -937,6 +967,7 @@ void java_lsp_process_file(JavaLSPContext *ctx, TSNode root) {
         }
     }
 }
+#endif
 
 /* ── Call-edge resolution ─────────────────────────────────────────── */
 
@@ -2691,7 +2722,7 @@ static void patch_method_signatures_from_ast(JavaLSPContext *ctx, CBMTypeRegistr
 
     const char *saved = ctx->enclosing_class_qn;
     ctx->enclosing_class_qn = class_qn;
-    push_enclosing_class(ctx, class_qn);
+    cbm_java_push_enclosing_class(ctx, class_qn);
 
     uint32_t n = ts_node_named_child_count(body);
     for (uint32_t i = 0; i < n; i++) {
@@ -2707,7 +2738,7 @@ static void patch_method_signatures_from_ast(JavaLSPContext *ctx, CBMTypeRegistr
             patch_method_signatures_from_ast(ctx, reg, c, class_qn);
         }
     }
-    pop_enclosing_class(ctx);
+    cbm_java_pop_enclosing_class(ctx);
     ctx->enclosing_class_qn = saved;
 }
 
@@ -2780,7 +2811,7 @@ static void populate_class_fields_from_ast(JavaLSPContext *ctx, CBMTypeRegistry 
      * scope when parsing field types like `Greeter` inside class `Main`. */
     const char *saved_enc = ctx->enclosing_class_qn;
     ctx->enclosing_class_qn = class_qn;
-    push_enclosing_class(ctx, class_qn);
+    cbm_java_push_enclosing_class(ctx, class_qn);
 
     uint32_t n = ts_node_named_child_count(body);
     for (uint32_t i = 0; i < n; i++) {
@@ -2808,7 +2839,7 @@ static void populate_class_fields_from_ast(JavaLSPContext *ctx, CBMTypeRegistry 
             populate_class_fields_from_ast(ctx, reg, c, class_qn);
         }
     }
-    pop_enclosing_class(ctx);
+    cbm_java_pop_enclosing_class(ctx);
     ctx->enclosing_class_qn = saved_enc;
 }
 

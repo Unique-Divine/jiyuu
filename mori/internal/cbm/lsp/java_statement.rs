@@ -11,11 +11,11 @@ use crate::java_type_node::{JavaContext, cbm_java_type_node_text};
 use crate::native_tree::{BorrowedNode, RawNode};
 use crate::native_type_registry::Arena;
 
-type Scope = *mut c_void;
+pub(crate) type Scope = *mut c_void;
 
 unsafe extern "C" {
-    fn cbm_scope_push(arena: *mut Arena, current: Scope) -> Scope;
-    fn cbm_scope_bind(scope: Scope, name: *const c_char, ty: Type);
+    pub(crate) fn cbm_scope_push(arena: *mut Arena, current: Scope) -> Scope;
+    pub(crate) fn cbm_scope_bind(scope: Scope, name: *const c_char, ty: Type);
     fn cbm_java_process_block_child(ctx: *mut JavaContext, node: &RawNode);
 }
 
@@ -24,7 +24,7 @@ unsafe extern "C" {
 /// C lends a live context and arena. The scope slot belongs to the context
 /// and can be mutated by callbacks. A present node borrows the live tree.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_java_process_block(
+pub(crate) unsafe extern "C" fn cbm_java_process_block(
     ctx: *mut JavaContext,
     arena: *mut Arena,
     scope: *mut Scope,
