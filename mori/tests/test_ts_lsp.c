@@ -5656,6 +5656,74 @@ TEST(tslsp_eval_memo_grows) {
     return check_eval_memo(source, CALLS);
 }
 
+static int check_emitted_calls(const char *source, int expected_calls, int expected_references,
+                               int expected_diagnostics) {
+    CBMLSPDef defs[] = {
+        {.qualified_name = "test.main.target", .short_name = "target", .label = "Function",
+         .lang = CBM_LANG_TYPESCRIPT, .def_module_qn = "test.main"},
+        {.qualified_name = "test.main.apply", .short_name = "apply", .label = "Function",
+         .lang = CBM_LANG_TYPESCRIPT, .def_module_qn = "test.main"},
+        {.qualified_name = "test.main.go", .short_name = "go", .label = "Function",
+         .lang = CBM_LANG_TYPESCRIPT, .def_module_qn = "test.main"},
+    };
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMResolvedCallArray rust = {0}, legacy = {0};
+    int len = (int)strlen(source);
+    cbm_ts_lsp_test_set_emit_legacy(true);
+    cbm_run_ts_lsp_cross(&arena, source, len, "test.main", false, false, false, defs, 3,
+                         NULL, NULL, 0, NULL, &legacy);
+    cbm_ts_lsp_test_set_emit_legacy(false);
+    cbm_run_ts_lsp_cross(&arena, source, len, "test.main", false, false, false, defs, 3,
+                         NULL, NULL, 0, NULL, &rust);
+    ASSERT_EQ(rust.count, legacy.count);
+    int calls = 0, references = 0, diagnostics = 0;
+    for (int i = 0; i < rust.count; i++) {
+        const CBMResolvedCall *a = &rust.items[i];
+        const CBMResolvedCall *b = &legacy.items[i];
+        ASSERT_STR_EQ(a->caller_qn, b->caller_qn);
+        ASSERT_STR_EQ(a->callee_qn, b->callee_qn);
+        ASSERT_STR_EQ(a->strategy, b->strategy);
+        ASSERT_FLOAT_EQ(a->confidence, b->confidence, 0.0);
+        ASSERT_STR_EQ(a->reason, b->reason);
+        ASSERT_EQ(a->kind, b->kind);
+        ASSERT_EQ(a->site_start_byte, b->site_start_byte);
+        ASSERT_EQ(a->site_end_byte, b->site_end_byte);
+        ASSERT_EQ(a->source_origin, b->source_origin);
+        ASSERT_STR_EQ(a->callee_sig, b->callee_sig);
+        ASSERT_GT(a->site_end_byte, a->site_start_byte);
+        ASSERT_LTE(a->site_end_byte, (uint32_t)len);
+        if (a->kind == CBM_RESOLVED_CALL_REFERENCE)
+            references++;
+        else if (a->confidence > 0)
+            calls++;
+        else
+            diagnostics++;
+    }
+    cbm_arena_destroy(&arena);
+    ASSERT_EQ(calls, expected_calls);
+    ASSERT_EQ(references, expected_references);
+    ASSERT_EQ(diagnostics, expected_diagnostics);
+    PASS();
+}
+
+TEST(tslsp_emit_empty_and_module_scope) {
+    ASSERT_EQ(check_emitted_calls("", 0, 0, 0), 0);
+    ASSERT_EQ(check_emitted_calls("missing();", 0, 0, 0), 0);
+    PASS();
+}
+
+TEST(tslsp_emit_invocations_and_references) {
+    return check_emitted_calls("function target() {}\n"
+                                "function apply(cb: () => void) {}\n"
+                                "function go() { apply(target); target(); apply(target); }",
+                                3, 2, 0);
+}
+
+TEST(tslsp_emit_unresolved_sites) {
+    return check_emitted_calls("function go(box: unknown) { box.missing(); missing(); }", 0, 0, 2);
+}
+
 /* ── Suite registration ────────────────────────────────────────────────────── */
 
 SUITE(ts_lsp) {
@@ -6167,6 +6235,9 @@ SUITE(ts_lsp) {
 
     RUN_TEST(tslsp_type_text_closed_arena_returns_unknown);
     RUN_TEST(tslsp_type_text_budget_warning);
+    RUN_TEST(tslsp_emit_empty_and_module_scope);
+    RUN_TEST(tslsp_emit_invocations_and_references);
+    RUN_TEST(tslsp_emit_unresolved_sites);
     RUN_TEST(tslsp_eval_memo_empty);
     RUN_TEST(tslsp_eval_memo_repeated_calls);
     RUN_TEST(tslsp_eval_memo_grows);
