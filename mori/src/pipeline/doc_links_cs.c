@@ -4041,6 +4041,13 @@ typedef struct {
     cs_res_t res;
 } cs_tp_t;
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+static atomic_bool cs_test_use_c_path;
+
+void cbm_doclink_cs_test_use_c_path(bool on) {
+    atomic_store(&cs_test_use_c_path, on);
+}
+
 static cs_tp_t tp_res(cs_res_t r) {
     return (cs_tp_t){.st = CS_TP_RES, .res = r};
 }
@@ -4085,6 +4092,7 @@ static cs_tp_t path_from(const cs_ctx_t *c, cs_tp_t cur, const cs_seg_t *segs, i
     }
     return cur;
 }
+#endif
 
 /* An open scope: a using in view names a namespace or type the repository
  * does not declare, or the project's global usings could not be evaluated.
@@ -4115,11 +4123,12 @@ static cs_res_t simple_unfound(const cs_ctx_t *c) {
     return res_unres(hidden ? CBM_DOCLINK_REASON_GRAPH_GAP : CBM_DOCLINK_REASON_MISSING);
 }
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 /* The path segs[0, n): a type, a namespace, or how far it got. The first
  * segment is a simple name that names a type or a namespace in scope;
  * `global::` and a doc ID start at the global namespace instead. `qualifier`:
  * the path qualifies a name that follows it. */
-static cs_tp_t resolve_path(const cs_ctx_t *c, const cs_seg_t *segs, int n, bool qualifier) {
+static cs_tp_t resolve_path_c(const cs_ctx_t *c, const cs_seg_t *segs, int n, bool qualifier) {
     if (c->glob) {
         return path_from(c, (cs_tp_t){.st = CS_TP_NS, .ns = 0, .exact = true, .in_ns = true}, segs,
                          0, n);
@@ -4175,6 +4184,7 @@ static cs_tp_t resolve_path(const cs_ctx_t *c, const cs_seg_t *segs, int n, bool
         return tp_res(res_unres(CBM_DOCLINK_REASON_EXTERNAL));
     }
 }
+#endif
 
 /* A namespace as a reference's target: declared, and without a node. */
 static cs_res_t namespace_result(void) {
@@ -4329,6 +4339,10 @@ static cs_dispatch_entity_t dispatch_entity(const cs_ctx_t *c, int entity) {
     return (cs_dispatch_entity_t){type->name, type->arity};
 }
 
+static bool dispatch_known_type(const cs_ctx_t *c, const char *name) {
+    return cbm_ht_get(c->ix->type_names, name) != NULL;
+}
+
 /* The reference rules use lookup facts from the project-wide index. */
 typedef struct {
     cs_tp_t (*path)(const cs_ctx_t *, const cs_seg_t *, int, bool);
@@ -4351,6 +4365,7 @@ typedef struct {
     bool (*inherited)(const cs_ctx_t *, int, const cs_seg_t *, const cs_use_t *, char, cs_res_t *);
     cs_res_t (*member_unfound)(const cs_ctx_t *, int, const char *, int);
     cs_res_t (*simple_unfound)(const cs_ctx_t *);
+    bool (*known_type_name)(const cs_ctx_t *, const char *);
 } cs_dispatch_t;
 
 _Static_assert(CS_NONE == -1 && CS_UNRES == 1 && CS_LOCAL == 2 &&
@@ -4358,36 +4373,55 @@ _Static_assert(CS_NONE == -1 && CS_UNRES == 1 && CS_LOCAL == 2 &&
                    CBM_DOCLINK_REASON_EXTERNAL == 2 && CBM_DOCLINK_REASON_TEST_ONLY == 3 &&
                    CBM_DOCLINK_REASON_GRAPH_GAP == 5 && CBM_DOCLINK_REASON_UNPARSEABLE == 6,
                "C# reference result ABI");
-_Static_assert(CS_TP_TYPE == 0 && CS_TP_NS == 1 && CS_TP_NSFAIL == 3 && CS_TP_RES == 4 &&
+_Static_assert(CS_TP_TYPE == 0 && CS_TP_NS == 1 && CS_TP_PARTIAL == 2 && CS_TP_NSFAIL == 3 &&
+                   CS_TP_RES == 4 &&
                    CS_MB_INVISIBLE == 1 && CS_MB_RES == 3,
                "C# path and member lookup ABI");
 
 extern void mori_cs_doclink_resolve_form(const cs_dispatch_t *lookup, const cs_ctx_t *ctx,
                                          const cs_ref_t *ref, cs_res_t *out);
+extern void mori_cs_doclink_resolve_path(const cs_dispatch_t *lookup, const cs_ctx_t *ctx,
+                                         const cs_seg_t *segs, int count, bool qualifier,
+                                         cs_tp_t *out);
+
+static cs_tp_t resolve_path(const cs_ctx_t *c, const cs_seg_t *segs, int n, bool qualifier);
+
+static const cs_dispatch_t lookup_api = {
+    .path = resolve_path,
+    .path_unfound = path_unfound,
+    .add_types = add_types,
+    .namespace_in_view = ns_in_view,
+    .namespace_result = namespace_result,
+    .namespace_unfound = namespace_unfound,
+    .type_result = type_result,
+    .constructor = ctor_result,
+    .static_constructor = static_ctor_result,
+    .declarations = dispatch_declaration,
+    .entity_name = dispatch_entity,
+    .lookup = lookup,
+    .level_entity = level_entity,
+    .members_result = members_result,
+    .accessor = accessor_result,
+    .special = special_declared,
+    .stub = stub_member,
+    .inherited = inherited_result,
+    .member_unfound = member_unfound,
+    .simple_unfound = simple_unfound,
+    .known_type_name = dispatch_known_type,
+};
+
+static cs_tp_t resolve_path(const cs_ctx_t *c, const cs_seg_t *segs, int n, bool qualifier) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&cs_test_use_c_path)) {
+        return resolve_path_c(c, segs, n, qualifier);
+    }
+#endif
+    cs_tp_t out;
+    mori_cs_doclink_resolve_path(&lookup_api, c, segs, n, qualifier, &out);
+    return out;
+}
 
 static cs_res_t resolve_ref(const cs_ctx_t *c, const cs_ref_t *r) {
-    static const cs_dispatch_t lookup_api = {
-        .path = resolve_path,
-        .path_unfound = path_unfound,
-        .add_types = add_types,
-        .namespace_in_view = ns_in_view,
-        .namespace_result = namespace_result,
-        .namespace_unfound = namespace_unfound,
-        .type_result = type_result,
-        .constructor = ctor_result,
-        .static_constructor = static_ctor_result,
-        .declarations = dispatch_declaration,
-        .entity_name = dispatch_entity,
-        .lookup = lookup,
-        .level_entity = level_entity,
-        .members_result = members_result,
-        .accessor = accessor_result,
-        .special = special_declared,
-        .stub = stub_member,
-        .inherited = inherited_result,
-        .member_unfound = member_unfound,
-        .simple_unfound = simple_unfound,
-    };
     cs_res_t out;
     mori_cs_doclink_resolve_form(&lookup_api, c, r, &out);
     return out;

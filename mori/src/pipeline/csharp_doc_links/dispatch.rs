@@ -1,5 +1,7 @@
 //! Route written crefs and documentation IDs through the C# resolver's lookup index.
 
+mod path;
+
 use super::{Reference, Segment};
 use crate::{ffi_output, native_graph_buffer::Node};
 use std::ffi::{CStr, c_char, c_int, c_void};
@@ -72,6 +74,7 @@ struct Context {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy, Default)]
 struct Path {
     status: c_int,
     entity: c_int,
@@ -232,6 +235,7 @@ struct Lookup {
         c_int,
     ) -> Resolution,
     simple_unfound: unsafe extern "C" fn(*const Context) -> Resolution,
+    known_type_name: unsafe extern "C" fn(*const Context, *const c_char) -> bool,
 }
 
 // The callbacks borrow initialized values for the duration of the call.
