@@ -2312,50 +2312,23 @@ TEST(pylsp_round1_forward_reference) {
 }
 
 
-static int compare_receiver_calls(const CBMResolvedCallArray *c, const CBMResolvedCallArray *rust) {
-    ASSERT_EQ(rust->count, c->count);
-    for (int i = 0; i < c->count; i++) {
-        const CBMResolvedCall *expected = &c->items[i];
-        const CBMResolvedCall *actual = &rust->items[i];
-        ASSERT_STR_EQ(actual->caller_qn, expected->caller_qn);
-        ASSERT_STR_EQ(actual->callee_qn, expected->callee_qn);
-        ASSERT_STR_EQ(actual->strategy, expected->strategy);
-        ASSERT_STR_EQ(actual->reason, expected->reason);
-        ASSERT_STR_EQ(actual->callee_sig, expected->callee_sig);
-        ASSERT_EQ(actual->kind, expected->kind);
-        ASSERT_EQ(actual->source_origin, expected->source_origin);
-        ASSERT_EQ(actual->site_start_byte, expected->site_start_byte);
-        ASSERT_EQ(actual->site_end_byte, expected->site_end_byte);
-        ASSERT(actual->confidence == expected->confidence);
-    }
-    PASS();
-}
-
-
 static int check_receiver_types(const char *source, const char *caller, const char *callee) {
-    cbm_py_lsp_test_use_c_receivers(true);
-    CBMFileResult *c = extract_py(source);
-    cbm_py_lsp_test_use_c_receivers(false);
-    CBMFileResult *rust = extract_py(source);
-    ASSERT_NOT_NULL(c);
-    ASSERT_NOT_NULL(rust);
-    ASSERT(!c->has_error && !c->lsp_skipped);
-    ASSERT(!rust->has_error && !rust->lsp_skipped);
-    ASSERT_EQ(compare_receiver_calls(&c->resolved_calls, &rust->resolved_calls), 0);
+    CBMFileResult *result = extract_py(source);
+    ASSERT_NOT_NULL(result);
+    ASSERT(!result->has_error && !result->lsp_skipped);
     if (callee)
-        ASSERT_GTE(find_resolved(rust, caller, callee), 0);
+        ASSERT_GTE(find_resolved(result, caller, callee), 0);
     else
-        ASSERT_EQ(rust->resolved_calls.count, 0);
-    cbm_free_result(c);
-    cbm_free_result(rust);
+        ASSERT_EQ(result->resolved_calls.count, 0);
+    cbm_free_result(result);
     PASS();
 }
 
-TEST(pylsp_receivers_empty_parity) {
+TEST(pylsp_receivers_empty) {
     return check_receiver_types("", NULL, NULL);
 }
 
-TEST(pylsp_receivers_self_parity) {
+TEST(pylsp_receivers_self) {
     static const char source[] =
         "from typing import Self\n"
         "class Base:\n"
@@ -2366,7 +2339,7 @@ TEST(pylsp_receivers_self_parity) {
     return check_receiver_types(source, "use", "Builder.finish");
 }
 
-TEST(pylsp_receivers_iterable_parity) {
+TEST(pylsp_receivers_iterable) {
     static const char source[] =
         "from typing import Generator\n"
         "class Key:\n"
@@ -2384,7 +2357,7 @@ TEST(pylsp_receivers_iterable_parity) {
     return check_receiver_types(source, "use", "Value.work");
 }
 
-TEST(pylsp_receivers_mro_growth_parity) {
+TEST(pylsp_receivers_mro_growth) {
     static const char prefix[] =
         "class Root:\n"
         "    def work(self): return 1\n";
@@ -7037,10 +7010,10 @@ SUITE(py_lsp) {
     RUN_TEST(pylsp_round1_typing_cast);
     RUN_TEST(pylsp_round1_assert_type_passthrough);
     RUN_TEST(pylsp_round1_forward_reference);
-    RUN_TEST(pylsp_receivers_empty_parity);
-    RUN_TEST(pylsp_receivers_self_parity);
-    RUN_TEST(pylsp_receivers_iterable_parity);
-    RUN_TEST(pylsp_receivers_mro_growth_parity);
+    RUN_TEST(pylsp_receivers_empty);
+    RUN_TEST(pylsp_receivers_self);
+    RUN_TEST(pylsp_receivers_iterable);
+    RUN_TEST(pylsp_receivers_mro_growth);
     RUN_TEST(pylsp_round1_self_return_chains);
     RUN_TEST(pylsp_round1_generic_subscript_annotation);
     /* Round 2 — narrowing */

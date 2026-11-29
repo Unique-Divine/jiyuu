@@ -1148,91 +1148,6 @@ static PyModuleMember py_module_member(PyLSPContext *ctx, const char *module_qn,
 
 /* ── The C3 method resolution order ──────────────────────────────── */
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-static _Thread_local bool py_test_use_c_receivers;
-
-void cbm_py_lsp_test_use_c_receivers(bool enabled) {
-    py_test_use_c_receivers = enabled;
-}
-
-/* Maximum order accepted by the Rust merge, including the class itself. */
-#define PY_C3_MAX 64
-
-enum { PY_MRO_CACHE_INITIAL_CAP = 64 };  /* power of two (index masking) */
-enum { PY_MRO_CACHE_MAX_CAP = 1 << 20 }; /* hard stop for adversarial files */
-
-static uint32_t py_mro_hash(const char *qn) {
-    uint32_t h = 2166136261u; /* FNV-1a */
-    for (const unsigned char *p = (const unsigned char *)qn; *p; p++) {
-        h = (h ^ *p) * 16777619u;
-    }
-    return h;
-}
-
-static const CBMPyMroCacheEntry *py_mro_cache_find(const PyLSPContext *ctx, const char *qn,
-                                                   uint32_t h) {
-    if (!ctx->mro_cache.entries || ctx->mro_cache.capacity == 0)
-        return NULL;
-    uint32_t mask = (uint32_t)ctx->mro_cache.capacity - 1;
-    uint32_t idx = h & mask;
-    for (int probed = 0; probed < ctx->mro_cache.capacity; probed++) {
-        const CBMPyMroCacheEntry *e = &ctx->mro_cache.entries[idx];
-        if (!e->qn)
-            return NULL;
-        if (e->hash == h && strcmp(e->qn, qn) == 0)
-            return e;
-        idx = (idx + 1) & mask;
-    }
-    return NULL;
-}
-
-/* Doubles the table (arena allocation: the old table is freed with the
- * per-file arena). */
-static bool py_mro_cache_grow(PyLSPContext *ctx) {
-    if (ctx->mro_cache.capacity >= PY_MRO_CACHE_MAX_CAP)
-        return false;
-    int new_cap = ctx->mro_cache.capacity ? ctx->mro_cache.capacity * 2 : PY_MRO_CACHE_INITIAL_CAP;
-    CBMPyMroCacheEntry *entries = (CBMPyMroCacheEntry *)cbm_arena_alloc(
-        ctx->arena, (size_t)new_cap * sizeof(CBMPyMroCacheEntry));
-    if (!entries)
-        return false;
-    memset(entries, 0, (size_t)new_cap * sizeof(CBMPyMroCacheEntry));
-    uint32_t mask = (uint32_t)new_cap - 1;
-    for (int i = 0; i < ctx->mro_cache.capacity; i++) {
-        const CBMPyMroCacheEntry *e = &ctx->mro_cache.entries[i];
-        if (!e->qn)
-            continue;
-        uint32_t idx = e->hash & mask;
-        while (entries[idx].qn)
-            idx = (idx + 1) & mask;
-        entries[idx] = *e;
-    }
-    ctx->mro_cache.entries = entries;
-    ctx->mro_cache.capacity = new_cap;
-    return true;
-}
-
-/* Records the order of `qn` (len -1: none). A table that cannot grow only
- * costs a recomputation later. */
-static void py_mro_cache_put(PyLSPContext *ctx, const char *qn, uint32_t h, const char *const *mro,
-                             int len) {
-    if ((ctx->mro_cache.count + 1) * 4 > ctx->mro_cache.capacity * 3 && !py_mro_cache_grow(ctx))
-        return;
-    const char *key = cbm_arena_strdup(ctx->arena, qn);
-    if (!key)
-        return;
-    uint32_t mask = (uint32_t)ctx->mro_cache.capacity - 1;
-    uint32_t idx = h & mask;
-    while (ctx->mro_cache.entries[idx].qn)
-        idx = (idx + 1) & mask;
-    ctx->mro_cache.entries[idx].qn = key;
-    ctx->mro_cache.entries[idx].hash = h;
-    ctx->mro_cache.entries[idx].len = len;
-    ctx->mro_cache.entries[idx].mro = mro;
-    ctx->mro_cache.count++;
-}
-#endif
-
 typedef struct {
     const char *const *bases;
     const char *alias;
@@ -1271,58 +1186,19 @@ static const CBMRegisteredFunc *py_mro_method(PyLSPContext *ctx, const char *typ
     return cbm_registry_lookup_method(ctx->registry, type, member);
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-static PyMroOrder py_mro_find_order_c(PyLSPContext *ctx, const char *name) {
-    const CBMPyMroCacheEntry *entry = py_mro_cache_find(ctx, name, py_mro_hash(name));
-    return entry ? (PyMroOrder){entry->mro, entry->len} : (PyMroOrder){NULL, -2};
-}
-
-static void py_mro_keep_order_c(PyLSPContext *ctx, const char *name, PyMroOrder order) {
-    py_mro_cache_put(ctx, name, py_mro_hash(name), order.names, order.len);
-}
-
-static PyMroOrder py_mro_copy_order_c(PyLSPContext *ctx, PyMroOrder order) {
-    if (order.len < 1 || order.len > PY_C3_MAX)
-        return (PyMroOrder){NULL, -1};
-    size_t bytes = (size_t)order.len * sizeof(*order.names);
-    CBM_MSAN_WRITTEN(order.names, bytes);
-    const char **copy = cbm_arena_alloc(ctx->arena, bytes);
-    if (!copy)
-        return (PyMroOrder){NULL, -1};
-    memcpy(copy, order.names, bytes);
-    /* Caller spellings can come from temporary buffers. Orders live for the file. */
-    copy[0] = cbm_arena_strdup(ctx->arena, copy[0]);
-    return copy[0] ? (PyMroOrder){copy, order.len} : (PyMroOrder){NULL, -1};
-}
-#endif
-
 extern PyMroOrder mori_py_mro_cache_lookup(const CBMPyMroCache *, const char *);
 extern void mori_py_mro_cache_keep(CBMPyMroCache *, CBMArena *, const char *, PyMroOrder);
 extern PyMroOrder mori_py_mro_copy_order(CBMArena *, PyMroOrder);
 
 static PyMroOrder py_mro_find_order(PyLSPContext *ctx, const char *name) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (py_test_use_c_receivers)
-        return py_mro_find_order_c(ctx, name);
-#endif
     return mori_py_mro_cache_lookup(&ctx->mro_cache, name);
 }
 
 static void py_mro_keep_order(PyLSPContext *ctx, const char *name, PyMroOrder order) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (py_test_use_c_receivers) {
-        py_mro_keep_order_c(ctx, name, order);
-        return;
-    }
-#endif
     mori_py_mro_cache_keep(&ctx->mro_cache, ctx->arena, name, order);
 }
 
 static PyMroOrder py_mro_copy_order(PyLSPContext *ctx, PyMroOrder order) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (py_test_use_c_receivers)
-        return py_mro_copy_order_c(ctx, order);
-#endif
     return mori_py_mro_copy_order(ctx->arena, order);
 }
 
@@ -1441,117 +1317,6 @@ static void py_register_instance_field(PyLSPContext *ctx, const char *class_qn,
 }
 
 /* ── expression typing ────────────────────────────────────────── */
-
-#ifdef CBM_ENABLE_TEST_SEAMS
-/* Substitute "Self" / "typing.Self" return types with the receiver type.
- * Walks the type recursively so `Optional[Self]` becomes `Optional[R]`. */
-static const CBMType *py_substitute_self(PyLSPContext *ctx, const CBMType *t,
-                                         const char *receiver_qn) {
-    if (!t || !receiver_qn)
-        return t;
-    if (t->kind == CBM_TYPE_NAMED && t->data.named.qualified_name) {
-        const char *qn = t->data.named.qualified_name;
-        if (strcmp(qn, "Self") == 0 || strcmp(qn, "typing.Self") == 0 ||
-            strcmp(qn, "typing_extensions.Self") == 0) {
-            return cbm_type_named(ctx->arena, receiver_qn);
-        }
-    }
-    if (t->kind == CBM_TYPE_UNION) {
-        int n = t->data.union_type.count;
-        const CBMType **members = (const CBMType **)cbm_arena_alloc(
-            ctx->arena, (size_t)(n + 1) * sizeof(const CBMType *));
-        if (!members)
-            return t;
-        for (int i = 0; i < n; i++) {
-            members[i] = py_substitute_self(ctx, t->data.union_type.members[i], receiver_qn);
-        }
-        return cbm_type_union(ctx->arena, members, n);
-    }
-    return t;
-}
-
-/* If `func_qn` is a registered function, return its return type. When
- * called on a receiver, pass receiver_qn to substitute Self return
- * types; pass NULL otherwise. */
-static const CBMType *py_func_return_type_recv_c(PyLSPContext *ctx, const char *func_qn,
-                                               const char *receiver_qn) {
-    if (!ctx || !func_qn)
-        return cbm_type_unknown();
-    const CBMRegisteredFunc *f = cbm_registry_lookup_func(ctx->registry, func_qn);
-    if (!f || !f->signature)
-        return cbm_type_unknown();
-    if (f->signature->kind != CBM_TYPE_FUNC)
-        return cbm_type_unknown();
-    const CBMType **rets = f->signature->data.func.return_types;
-    if (!rets || !rets[0])
-        return cbm_type_unknown();
-    const CBMType *base;
-    if (!rets[1]) {
-        base = rets[0];
-    } else {
-        int count = 0;
-        while (rets[count])
-            count++;
-        base = cbm_type_tuple(ctx->arena, rets, count);
-    }
-    if (receiver_qn) {
-        return py_substitute_self(ctx, base, receiver_qn);
-    }
-    return base;
-}
-
-/* Element type of an iterable. For TEMPLATE("list"|"set"|"Iterable"|...,
- * [T]), return T. For TEMPLATE("dict", [K, V]) — `for x in d` iterates
- * keys, return K. For TEMPLATE("tuple", [A, B, ...]) return UNION(A, B,
- * ...) since `for x in (a, b)` yields heterogeneous types. dict_items /
- * ItemsView return tuple[K, V] so unpacking works. NAMED("list") with
- * no template args -> UNKNOWN. */
-static const CBMType *py_iterable_element_type_c(PyLSPContext *ctx, const CBMType *iter_type) {
-    if (!iter_type)
-        return cbm_type_unknown();
-    if (iter_type->kind == CBM_TYPE_TEMPLATE) {
-        const char *name = iter_type->data.template_type.template_name;
-        const CBMType **args = iter_type->data.template_type.template_args;
-        int n = iter_type->data.template_type.arg_count;
-        if (!name || n <= 0 || !args)
-            return cbm_type_unknown();
-        if (strcmp(name, "list") == 0 || strcmp(name, "set") == 0 ||
-            strcmp(name, "frozenset") == 0 || strcmp(name, "Iterable") == 0 ||
-            strcmp(name, "Iterator") == 0 || strcmp(name, "Sequence") == 0 ||
-            strcmp(name, "MutableSequence") == 0 || strcmp(name, "AsyncIterable") == 0 ||
-            strcmp(name, "AsyncIterator") == 0 || strcmp(name, "Generator") == 0 ||
-            strcmp(name, "AsyncGenerator") == 0 || strcmp(name, "Reversible") == 0 ||
-            strcmp(name, "Collection") == 0 || strcmp(name, "Container") == 0 ||
-            strcmp(name, "deque") == 0 || strcmp(name, "KeysView") == 0 ||
-            strcmp(name, "ValuesView") == 0 || strcmp(name, "dict_keys") == 0 ||
-            strcmp(name, "dict_values") == 0) {
-            return args[0];
-        }
-        if (strcmp(name, "ItemsView") == 0 || strcmp(name, "dict_items") == 0) {
-            // Iterating ItemsView[K, V] yields tuple[K, V].
-            if (n >= 2) {
-                const CBMType *elems[3] = {args[0], args[1], NULL};
-                return cbm_type_tuple(ctx->arena, elems, 2);
-            }
-            return cbm_type_unknown();
-        }
-        if (strcmp(name, "dict") == 0 || strcmp(name, "Mapping") == 0 ||
-            strcmp(name, "MutableMapping") == 0 || strcmp(name, "defaultdict") == 0 ||
-            strcmp(name, "OrderedDict") == 0) {
-            // `for k in d` iterates keys.
-            return args[0];
-        }
-        if (strcmp(name, "tuple") == 0) {
-            if (n == 1)
-                return args[0];
-            return cbm_type_union(ctx->arena, args, n);
-        }
-        // Other generics: best-effort take first arg.
-        return args[0];
-    }
-    return cbm_type_unknown();
-}
-#endif
 
 /* The real recursive-descent evaluator. Never call directly — go through
  * the memoizing, depth-guarded py_eval_expr_type wrapper below
@@ -1740,10 +1505,6 @@ extern const CBMType *mori_py_iterable_element(PyLSPContext *, CBMArena *,
 
 static const CBMType *py_func_return_type_recv(PyLSPContext *ctx, const char *func_qn,
                                                const char *receiver_qn) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (py_test_use_c_receivers)
-        return py_func_return_type_recv_c(ctx, func_qn, receiver_qn);
-#endif
     if (!ctx || !func_qn)
         return cbm_type_unknown();
     const CBMRegisteredFunc *func = cbm_registry_lookup_func(ctx->registry, func_qn);
@@ -1754,10 +1515,6 @@ static const CBMType *py_func_return_type_recv(PyLSPContext *ctx, const char *fu
 }
 
 static const CBMType *py_iterable_element_type(PyLSPContext *ctx, const CBMType *type) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (py_test_use_c_receivers)
-        return py_iterable_element_type_c(ctx, type);
-#endif
     return mori_py_iterable_element(ctx, ctx ? ctx->arena : NULL, &py_expression_native, type);
 }
 
