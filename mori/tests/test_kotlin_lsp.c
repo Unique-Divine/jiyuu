@@ -42,8 +42,6 @@ extern void cbm_kotlin_register_property_delegate(KotlinLSPContext *ctx,
                                                     const char *const *enclosing_class,
                                                     const char *explicit_owner,
                                                     const TSNode *property);
-extern void cbm_kotlin_register_property_delegate_c(KotlinLSPContext *ctx, TSNode property,
-                                                     const char *explicit_owner);
 extern void cbm_kotlin_process_call_with_lambda(
     KotlinLSPContext *ctx, CBMArena *arena, const CBMTypeRegistry *registry, CBMScope **scope,
     const CBMType **it_type, const CBMType **this_type, const TSNode *call);
@@ -3268,7 +3266,7 @@ TEST(ktlsp_trailing_lambda_calls_regression) {
     PASS();
 }
 
-TEST(ktlsp_property_delegate_parity) {
+TEST(ktlsp_property_delegate_regression) {
     const struct {
         const char *source;
         const char *property;
@@ -3318,36 +3316,24 @@ TEST(ktlsp_property_delegate_parity) {
         TSNode property = ts_node_named_descendant_for_byte_range(root, start, end);
         ASSERT_TRUE(!ts_node_is_null(property));
         ASSERT_STR_EQ("property_declaration", ts_node_type(property));
-        CBMResolvedCallArray rust_calls = {0}, c_calls = {0};
-        KotlinLSPContext rust, c;
-        kotlin_lsp_init(&rust, &arena, source, (int)len, &registry, "demo", "demo.Main",
-                        "demo", NULL, &rust_calls);
-        kotlin_lsp_init(&c, &arena, source, (int)len, &registry, "demo", "demo.Main",
-                        "demo", NULL, &c_calls);
-        rust.enclosing_class_qn = c.enclosing_class_qn = "demo.Holder";
-        rust.enclosing_func_qn = c.enclosing_func_qn = "demo.check";
-        cbm_scope_bind(rust.current_scope, "seed", delegate);
-        cbm_scope_bind(c.current_scope, "seed", delegate);
+        CBMResolvedCallArray calls = {0};
+        KotlinLSPContext ctx;
+        kotlin_lsp_init(&ctx, &arena, source, (int)len, &registry, "demo", "demo.Main",
+                        "demo", NULL, &calls);
+        ctx.enclosing_class_qn = "demo.Holder";
+        ctx.enclosing_func_qn = "demo.check";
+        cbm_scope_bind(ctx.current_scope, "seed", delegate);
         for (int repeat = 0; repeat < 2; repeat++) {
-            cbm_kotlin_register_property_delegate(&rust, &rust.enclosing_class_qn,
+            cbm_kotlin_register_property_delegate(&ctx, &ctx.enclosing_class_qn,
                                                      cases[i].explicit_owner, &property);
-            cbm_kotlin_register_property_delegate_c(&c, property, cases[i].explicit_owner);
         }
-        ASSERT_EQ(c_calls.count, rust_calls.count);
-        ASSERT_EQ(0, rust_calls.count);
-        ASSERT_EQ(c.delegate_count, rust.delegate_count);
-        ASSERT_EQ(cases[i].records, rust.delegate_count);
-        if (rust.delegate_count) {
-            const CBMKotlinDelegateBinding *actual = &rust.delegate_bindings[0];
-            const CBMKotlinDelegateBinding *expected = &c.delegate_bindings[0];
-            ASSERT_STR_EQ(expected->name, actual->name);
-            ASSERT_STR_EQ(expected->owner_qn, actual->owner_qn);
-            ASSERT_STR_EQ(expected->getter_qn, actual->getter_qn);
-            ASSERT_STR_EQ(expected->setter_qn, actual->setter_qn);
-            ASSERT_EQ(expected->scope == c.current_scope, actual->scope == rust.current_scope);
+        ASSERT_EQ(0, calls.count);
+        ASSERT_EQ(cases[i].records, ctx.delegate_count);
+        if (ctx.delegate_count) {
+            const CBMKotlinDelegateBinding *actual = &ctx.delegate_bindings[0];
             ASSERT_STR_EQ("item", actual->name);
             ASSERT_STR_EQ(cases[i].owner, actual->owner_qn);
-            ASSERT_TRUE(actual->scope == (cases[i].owner ? NULL : rust.current_scope));
+            ASSERT_TRUE(actual->scope == (cases[i].owner ? NULL : ctx.current_scope));
             ASSERT_STR_EQ("demo.Delegate.getValue", actual->getter_qn);
             ASSERT_STR_EQ(cases[i].setter ? "demo.Delegate.setValue" : NULL, actual->setter_qn);
         }
@@ -3362,7 +3348,7 @@ TEST(ktlsp_property_delegate_parity) {
 /* ── suite registration ────────────────────────────────────── */
 
 SUITE(kotlin_lsp) {
-    RUN_TEST(ktlsp_property_delegate_parity);
+    RUN_TEST(ktlsp_property_delegate_regression);
     RUN_TEST(ktlsp_trailing_lambda_calls_regression);
     RUN_TEST(ktlsp_lambda_walk_regression);
     RUN_TEST(ktlsp_for_statement_regression);
