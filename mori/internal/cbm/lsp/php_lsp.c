@@ -83,8 +83,46 @@ void php_lsp_init(PHPLSPContext *ctx, CBMArena *arena, const char *source, int s
     ctx->debug = (dbg && dbg[0]);
 }
 
-void php_lsp_add_use(PHPLSPContext *ctx, const char *local_name, const char *target_qn,
-                     int use_kind) {
+typedef struct {
+    CBMArena *arena;
+    const char **names;
+    const char **targets;
+    int *kinds;
+    int count;
+    int capacity;
+} CBMPHPUseTable;
+
+extern void cbm_php_add_use_rust(PHPLSPContext *ctx, const char *local, const char *target, int kind);
+extern const char *cbm_php_find_use_rust(PHPLSPContext *ctx, const char *name, int kind);
+CBMPHPUseTable cbm_php_use_table(const PHPLSPContext *ctx);
+void cbm_php_write_use_table(PHPLSPContext *ctx, const CBMPHPUseTable *table);
+int cbm_php_first_use_index(PHPLSPContext *ctx, const char *name);
+int cbm_php_next_use_index(const PHPLSPContext *ctx, const char *name, int index);
+
+CBMPHPUseTable cbm_php_use_table(const PHPLSPContext *ctx) {
+    return (CBMPHPUseTable){ctx->arena, ctx->use_local_names, ctx->use_target_qns,
+                            (int *)ctx->use_kinds, ctx->use_count, ctx->use_cap};
+}
+
+void cbm_php_write_use_table(PHPLSPContext *ctx, const CBMPHPUseTable *table) {
+    ctx->use_local_names = table->names;
+    ctx->use_target_qns = table->targets;
+    ctx->use_kinds = (void *)table->kinds;
+    ctx->use_count = table->count;
+    ctx->use_cap = table->capacity;
+}
+
+int cbm_php_first_use_index(PHPLSPContext *ctx, const char *name) {
+    return cbm_name_rows_first(&ctx->use_rows, ctx->arena, ctx->use_local_names,
+                               ctx->use_count, name);
+}
+
+int cbm_php_next_use_index(const PHPLSPContext *ctx, const char *name, int index) {
+    return cbm_name_rows_next(&ctx->use_rows, ctx->use_local_names, ctx->use_count, name, index);
+}
+
+static void php_lsp_add_use_c(PHPLSPContext *ctx, const char *local_name, const char *target_qn,
+                               int use_kind) {
     if (!local_name || !target_qn)
         return;
     if (ctx->use_count >= ctx->use_cap) {
@@ -111,6 +149,14 @@ void php_lsp_add_use(PHPLSPContext *ctx, const char *local_name, const char *tar
     ctx->use_count++;
 }
 
+void php_lsp_add_use(PHPLSPContext *ctx, const char *local_name, const char *target_qn,
+                     int use_kind) {
+    if (ctx->use_c_uses)
+        php_lsp_add_use_c(ctx, local_name, target_qn, use_kind);
+    else
+        cbm_php_add_use_rust(ctx, local_name, target_qn, use_kind);
+}
+
 /* The registry's free functions of this short name, in registration order, through
  * its short-name index and the rows behind it. An indexed registry whose short-name
  * index could not be built is walked in full, as the scan this replaces was (the
@@ -124,7 +170,7 @@ static void php_free_funcs_by_name(const CBMTypeRegistry *reg, const char *name,
 
 /* The uses with this local name, in table order (lsp_name_rows.h): a scan per
  * name made a file of thousands of `use` declarations quadratic. */
-static const char *find_use(PHPLSPContext *ctx, const char *local_name, int kind) {
+static const char *find_use_c(PHPLSPContext *ctx, const char *local_name, int kind) {
     for (int i = cbm_name_rows_first(&ctx->use_rows, ctx->arena, ctx->use_local_names,
                                      ctx->use_count, local_name);
          i >= 0; i = cbm_name_rows_next(&ctx->use_rows, ctx->use_local_names, ctx->use_count,
@@ -135,6 +181,12 @@ static const char *find_use(PHPLSPContext *ctx, const char *local_name, int kind
             return ctx->use_target_qns[i];
     }
     return NULL;
+}
+
+static const char *find_use(PHPLSPContext *ctx, const char *local_name, int kind) {
+    if (ctx->use_c_uses)
+        return find_use_c(ctx, local_name, kind);
+    return cbm_php_find_use_rust(ctx, local_name, kind);
 }
 
 typedef struct {
