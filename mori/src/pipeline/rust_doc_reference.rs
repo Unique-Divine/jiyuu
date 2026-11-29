@@ -1,0 +1,244 @@
+//! Prepare one Rust intra-doc reference for lookup in the native index.
+
+use std::ffi::{CStr, c_char, c_int, c_void};
+use std::{mem::MaybeUninit, ptr, slice};
+
+use super::rust_doc_lines::{Note, Scope, Span};
+use super::rust_doc_path::{Entity, ITEM};
+
+const MAX_SEGMENTS: usize = 16;
+const SEGMENT_CAPACITY: usize = 96;
+const FILE_LINK: u16 = 1;
+const IMPL: u8 = 4;
+const GRAPH_GAP: c_int = 5;
+const UNPARSEABLE: c_int = 6;
+
+type Name = *const c_char;
+
+#[repr(C)]
+pub(crate) struct DocLink {
+    source_qn: Name,
+    raw: Name,
+    line: u32,
+    def_line: u32,
+    syntax: u16,
+    flags: u16,
+}
+
+#[repr(C)]
+struct ParsedPath {
+    segments: [[c_char; SEGMENT_CAPACITY]; MAX_SEGMENTS],
+    count: c_int,
+    global: bool,
+    disambiguator: c_int,
+}
+
+unsafe extern "C" {
+    fn cbm_doclink_rs_parse_path(
+        raw: Name,
+        len: usize,
+        lenient: bool,
+        out: *mut ParsedPath,
+    ) -> c_int;
+}
+
+#[repr(C)]
+struct Path {
+    segments: *const Name,
+    count: c_int,
+    global: bool,
+}
+
+#[repr(C)]
+struct Query<'a> {
+    index: *const c_void,
+    file: *const c_void,
+    link: &'a DocLink,
+    path: Path,
+    disambiguator: c_int,
+    module: c_int,
+    self_entity: Entity,
+    single: bool,
+    file_level: bool,
+    product: bool,
+}
+
+#[repr(C)]
+pub(crate) struct FileLines {
+    file: *const c_void,
+    module: c_int,
+    err_line: u32,
+    spans: *const Span,
+    span_count: c_int,
+    scopes: *const Scope,
+    scope_count: c_int,
+    tests: *const u32,
+    test_count: c_int,
+}
+
+#[repr(C)]
+pub(crate) struct Ops {
+    impl_self: unsafe extern "C" fn(*const c_void, c_int) -> Entity,
+    product: unsafe extern "C" fn(*const c_void, c_int, Entity) -> bool,
+    decide: unsafe extern "C" fn(&Query<'_>, *const c_void, *mut c_void),
+}
+
+// A zero-length arena range can point past the last record.
+unsafe fn arena_range<'a, T>(data: *const T, count: c_int) -> &'a [T] {
+    if count == 0 {
+        &[]
+    } else {
+        unsafe { slice::from_raw_parts(data, count as usize) }
+    }
+}
+
+unsafe fn notes_at(notes: &[Note], line: u32) -> impl Iterator<Item = &[u8]> {
+    let first = notes.partition_point(|note| note.line < line);
+    notes[first..]
+        .iter()
+        .take_while(move |note| note.line == line)
+        .map(|note| unsafe { CStr::from_ptr(note.text) }.to_bytes())
+}
+
+/// The host supplies the sorted notes for the documented definition's file.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn mori_rust_doc_is_local(
+    notes: *const Note,
+    count: c_int,
+    line: u32,
+    name: Name,
+) -> bool {
+    let notes = unsafe { arena_range(notes, count) };
+    let name = unsafe { CStr::from_ptr(name) }.to_bytes();
+    unsafe { notes_at(notes, line) }.any(|names| {
+        names.split_inclusive(|&byte| byte == b',').any(|part| {
+            let candidate = part.strip_suffix(b",").unwrap_or(part);
+            let plain = match candidate {
+                [b'r', b'#', rest @ ..] if !rest.is_empty() => rest,
+                _ => candidate,
+            };
+            plain == name
+        })
+    })
+}
+
+/// The host supplies the sorted notes and the qualified-name prefix for the file.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn mori_rust_doc_is_unowned(
+    notes: *const Note,
+    count: c_int,
+    line: u32,
+    prefix: Name,
+    qn: Name,
+) -> bool {
+    let notes = unsafe { arena_range(notes, count) };
+    let prefix = unsafe { CStr::from_ptr(prefix) }.to_bytes();
+    let qn = if qn.is_null() {
+        &[]
+    } else {
+        unsafe { CStr::from_ptr(qn) }.to_bytes()
+    };
+    qn.strip_prefix(prefix).is_some_and(|suffix| {
+        unsafe { notes_at(notes, line) }.any(|name| suffix == name)
+    })
+}
+
+/// The host borrows the extracted link and the file's immutable index ranges.
+/// The C decision callback receives a query valid only for the call. A
+/// nonnegative result is the reason for an early unresolved outcome.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn mori_rust_doc_resolve_reference(
+    host: *const c_void,
+    file: &FileLines,
+    link: &DocLink,
+    graph: *const c_void,
+    ops: &Ops,
+    out: *mut c_void,
+) -> c_int {
+    let raw = unsafe { CStr::from_ptr(link.raw) };
+    let mut parsed = MaybeUninit::uninit();
+    if unsafe {
+        cbm_doclink_rs_parse_path(
+            link.raw,
+            raw.to_bytes().len(),
+            false,
+            parsed.as_mut_ptr(),
+        )
+    } != 0
+    {
+        return UNPARSEABLE;
+    }
+    let parsed = unsafe { parsed.assume_init() };
+    let file_level = link.flags & FILE_LINK != 0;
+    let line = link.def_line;
+    if !file_level && file.err_line != 0 && line >= file.err_line {
+        return GRAPH_GAP;
+    }
+
+    let count = parsed.count as usize;
+    let mut segments = [ptr::null(); MAX_SEGMENTS];
+    for (input, segment) in parsed.segments[..count].iter().zip(&mut segments) {
+        *segment = if input[0] == b'r' as c_char
+            && input[1] == b'#' as c_char
+            && input[2] != 0
+        {
+            input[2..].as_ptr()
+        } else {
+            input.as_ptr()
+        };
+    }
+    let single = count == 1
+        && !parsed.global
+        && !matches!(
+            unsafe { CStr::from_ptr(segments[0]) }.to_bytes(),
+            b"crate" | b"self" | b"super" | b"Self"
+        );
+
+    let mut module = file.module;
+    let mut self_entity = Entity::default();
+    if !file_level {
+        let spans = unsafe { arena_range(file.spans, file.span_count) };
+        let i = spans.partition_point(|span| span.from <= line);
+        if i > 0 {
+            module = spans[i - 1].module;
+        }
+        let scopes = unsafe { arena_range(file.scopes, file.scope_count) };
+        let i = scopes.partition_point(|scope| scope.start <= line);
+        if i > 0 && scopes[i - 1].end >= line {
+            let scope = &scopes[i - 1];
+            if scope.item >= 0 {
+                self_entity = Entity::new(ITEM, scope.item);
+            } else {
+                let entity = unsafe { (ops.impl_self)(host, scope.impl_id) };
+                self_entity = if entity.kind == ITEM {
+                    entity
+                } else {
+                    Entity::new(IMPL, scope.impl_id)
+                };
+            }
+        }
+    }
+    let mut product = unsafe { (ops.product)(host, module, self_entity) };
+    if product && !file_level {
+        let tests = unsafe { arena_range(file.tests, file.test_count) };
+        product = tests.binary_search(&line).is_err();
+    }
+    let query = Query {
+        index: host,
+        file: file.file,
+        link,
+        path: Path {
+            segments: segments.as_ptr(),
+            count: parsed.count,
+            global: parsed.global,
+        },
+        disambiguator: parsed.disambiguator,
+        module,
+        self_entity,
+        single,
+        file_level,
+        product,
+    };
+    unsafe { (ops.decide)(&query, graph, out) };
+    -1
+}

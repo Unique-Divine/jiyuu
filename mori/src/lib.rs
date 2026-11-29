@@ -130,6 +130,9 @@ mod rust_doc_lines;
 #[path = "pipeline/rust_doc_path.rs"]
 mod rust_doc_path;
 #[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/rust_doc_reference.rs"]
+mod rust_doc_reference;
+#[cfg(feature = "native-engine-abi")]
 #[path = "mcp/search/mod.rs"]
 mod search;
 #[cfg(feature = "native-engine-abi")]

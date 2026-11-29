@@ -2911,7 +2911,6 @@ typedef struct {
     const rs_index_t *ix;
     const rs_file_t *f;
     const CBMDocLink *link;
-    const char *segs[CBM_DOCLINK_RS_MAX_SEGS];
     rs_path_t path;
     int dis;
     int mod;       /* the module the documented definition is in */
@@ -2920,6 +2919,13 @@ typedef struct {
     bool file_level;
     bool product; /* the documented definition is product code */
 } rs_link_t;
+
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+static atomic_bool rs_test_use_c_reference;
+
+void cbm_doclink_rs_test_use_c_reference(bool enabled) {
+    atomic_store(&rs_test_use_c_reference, enabled);
+}
 
 static bool rs_is_keyword(const char *seg) {
     return rs_is(seg, "crate") || rs_is(seg, "self") || rs_is(seg, "super") || rs_is(seg, "Self");
@@ -2964,7 +2970,9 @@ static rs_ent_t rs_self_at(const rs_index_t *ix, const rs_file_t *f, uint32_t li
     rs_ent_t self = ix->impls[s->impl].self_ent;
     return self.kind == RS_E_ITEM ? self : rs_ent(RS_E_IMPL, s->impl);
 }
+#endif
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 /* First note of notes[first, first + count) at or after `line`. */
 static int rs_note_at(const rs_note_t *notes, int first, int count, uint32_t line) {
     int lo = first;
@@ -2998,7 +3006,7 @@ static bool rs_unowned(const rs_index_t *ix, const rs_file_t *f, const CBMDocLin
 
 /* True when `name` is a parameter or type parameter of the definition the
  * reference documents. */
-static bool rs_is_local(const rs_link_t *q, const char *name) {
+static bool rs_is_local_c(const rs_link_t *q, const char *name) {
     const rs_index_t *ix = q->ix;
     const rs_file_t *f = q->f;
     size_t nl = strlen(name);
@@ -3021,7 +3029,24 @@ static bool rs_is_local(const rs_link_t *q, const char *name) {
     }
     return false;
 }
+#endif
 
+bool mori_rust_doc_is_local(const rs_note_t *notes, int count, uint32_t line, const char *name);
+bool mori_rust_doc_is_unowned(const rs_note_t *notes, int count, uint32_t line, const char *prefix,
+                              const char *qn);
+
+static bool rs_is_local(const rs_link_t *q, const char *name) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&rs_test_use_c_reference)) {
+        return rs_is_local_c(q, name);
+    }
+#endif
+    return !q->file_level &&
+           mori_rust_doc_is_local(&q->ix->locals[q->f->local_first], q->f->local_count,
+                                  q->link->def_line, name);
+}
+
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 /* Is the documented definition product code? Not in a test-only module, not
  * an item marked as a test, not inside a type marked as one. */
 static bool rs_source_product(const rs_link_t *q) {
@@ -3048,6 +3073,7 @@ static bool rs_source_product(const rs_link_t *q) {
     }
     return !(lo < f->test_first + f->test_count && ix->test_lines[lo] == q->link->def_line);
 }
+#endif
 
 static const char *rs_label_name(char code) {
     static const struct {
@@ -3248,7 +3274,14 @@ static bool rs_link_hidden(const rs_link_t *q, int item, const char *name) {
 }
 
 static bool rs_link_unowned(const rs_link_t *q) {
-    return !q->file_level && rs_unowned(q->ix, q->f, q->link);
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&rs_test_use_c_reference)) {
+        return !q->file_level && rs_unowned(q->ix, q->f, q->link);
+    }
+#endif
+    return !q->file_level &&
+           mori_rust_doc_is_unowned(&q->ix->unowned[q->f->unowned_first], q->f->unowned_count,
+                                    q->link->def_line, q->f->item_prefix, q->link->source_qn);
 }
 
 static void rs_link_decide(const rs_link_t *q, const cbm_gbuf_t *graph,
@@ -3263,10 +3296,11 @@ static void rs_link_decide(const rs_link_t *q, const cbm_gbuf_t *graph,
         .local = rs_is_local,
         .unowned = rs_link_unowned,
     };
-    rs_link_context_t context = {q->dis, q->single, q->product, q->segs[0],
-                                 q->segs[q->path.n - SKIP_ONE]};
+    const char *first = q->path.segs[0];
+    const char *last = q->path.segs[q->path.n - SKIP_ONE];
+    const rs_link_context_t context = {q->dis, q->single, q->product, first, last};
     rs_link_outcome_t result =
-        mori_rust_doc_choose(q, graph, &ops, &context, q->single && rs_walk_primitive(q->segs[0]));
+        mori_rust_doc_choose(q, graph, &ops, &context, q->single && rs_walk_primitive(first));
     out->target = result.target;
     out->exact = result.exact;
     out->reason = result.reason;
@@ -3277,24 +3311,10 @@ static void rs_link_decide(const rs_link_t *q, const cbm_gbuf_t *graph,
     }
 }
 
-/* One reference of run file `run_file`. */
-static void rs_resolve(const void *index, void *state, int run_file, const CBMDocLink *link,
-                       const cbm_gbuf_t *graph, cbm_doclink_outcome_t *out) {
-    (void)state;
-    const rs_index_t *ix = (const rs_index_t *)index;
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+static void rs_resolve_reference_c(const rs_index_t *ix, const rs_file_t *f, const CBMDocLink *link,
+                                   const cbm_gbuf_t *graph, cbm_doclink_outcome_t *out) {
     CBMDocLinkRsPath parsed;
-    out->kind = CBM_DOCLINK_UNRESOLVED;
-    out->reason = CBM_DOCLINK_REASON_MISSING;
-    out->target = NULL;
-    out->exact = false;
-    if (!ix || !link || !link->raw || run_file < 0 || run_file >= ix->run_count ||
-        ix->run_to_file[run_file] < 0) {
-        return;
-    }
-    const rs_file_t *f = &ix->files[ix->run_to_file[run_file]];
-    if (f->kind != RS_FILE_SOURCE) {
-        return;
-    }
     if (cbm_doclink_rs_parse_path(link->raw, strlen(link->raw), false, &parsed) !=
         CBM_DOCLINK_RS_PATH_OK) {
         out->reason = CBM_DOCLINK_REASON_UNPARSEABLE;
@@ -3310,17 +3330,99 @@ static void rs_resolve(const void *index, void *state, int run_file, const CBMDo
         out->reason = CBM_DOCLINK_REASON_GRAPH_GAP;
         return;
     }
+    const char *segs[CBM_DOCLINK_RS_MAX_SEGS];
     for (int i = 0; i < parsed.nsegs; i++) {
-        q.segs[i] = rs_plain(parsed.segs[i]);
+        segs[i] = rs_plain(parsed.segs[i]);
     }
-    q.path = (rs_path_t){.segs = q.segs, .n = parsed.nsegs, .global = parsed.global};
-    q.single = parsed.nsegs == SKIP_ONE && !parsed.global && !rs_is_keyword(q.segs[0]);
+    q.path = (rs_path_t){.segs = segs, .n = parsed.nsegs, .global = parsed.global};
+    q.single = parsed.nsegs == SKIP_ONE && !parsed.global && !rs_is_keyword(segs[0]);
     q.mod = q.file_level ? f->mod_base : rs_mod_at(ix, f, link->def_line);
     if (!q.file_level) {
         q.self = rs_self_at(ix, f, link->def_line);
     }
     q.product = rs_source_product(&q);
     rs_link_decide(&q, graph, out);
+}
+#endif
+
+typedef struct {
+    const rs_file_t *file;
+    int mod;
+    uint32_t err_line;
+    const rs_span_t *spans;
+    int span_count;
+    const rs_scope_t *scopes;
+    int scope_count;
+    const uint32_t *tests;
+    int test_count;
+} rs_reference_file_t;
+
+typedef struct {
+    rs_ent_t (*impl_self)(const rs_index_t *, int);
+    bool (*product)(const rs_index_t *, int, rs_ent_t);
+    void (*decide)(const rs_link_t *, const cbm_gbuf_t *, cbm_doclink_outcome_t *);
+} rs_reference_ops_t;
+
+int mori_rust_doc_resolve_reference(const rs_index_t *ix, const rs_reference_file_t *file,
+                                    const CBMDocLink *link, const cbm_gbuf_t *graph,
+                                    const rs_reference_ops_t *ops, cbm_doclink_outcome_t *out);
+
+_Static_assert(CBM_DOCLINK_RS_MAX_SEGS == 16 && CBM_DOCLINK_RS_SEG_CAP == 96 &&
+                   CBM_DOCLINK_FLAG_FILE == 1 && RS_E_IMPL == 4 &&
+                   CBM_DOCLINK_RS_PATH_OK == 0 && CBM_DOCLINK_REASON_UNPARSEABLE == 6,
+               "Rust doc link reference ABI");
+
+static rs_ent_t rs_reference_impl_self(const rs_index_t *ix, int impl) {
+    return ix->impls[impl].self_ent;
+}
+
+static bool rs_reference_product(const rs_index_t *ix, int mod, rs_ent_t self) {
+    return ix->mods[mod].product && (self.kind != RS_E_ITEM || !ix->items[self.idx].test);
+}
+
+/* One reference of run file `run_file`. */
+static void rs_resolve(const void *index, void *state, int run_file, const CBMDocLink *link,
+                       const cbm_gbuf_t *graph, cbm_doclink_outcome_t *out) {
+    (void)state;
+    const rs_index_t *ix = (const rs_index_t *)index;
+    out->kind = CBM_DOCLINK_UNRESOLVED;
+    out->reason = CBM_DOCLINK_REASON_MISSING;
+    out->target = NULL;
+    out->exact = false;
+    if (!ix || !link || !link->raw || run_file < 0 || run_file >= ix->run_count ||
+        ix->run_to_file[run_file] < 0) {
+        return;
+    }
+    const rs_file_t *f = &ix->files[ix->run_to_file[run_file]];
+    if (f->kind != RS_FILE_SOURCE) {
+        return;
+    }
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&rs_test_use_c_reference)) {
+        rs_resolve_reference_c(ix, f, link, graph, out);
+        return;
+    }
+#endif
+    static const rs_reference_ops_t ops = {
+        .impl_self = rs_reference_impl_self,
+        .product = rs_reference_product,
+        .decide = rs_link_decide,
+    };
+    const rs_reference_file_t file = {
+        .file = f,
+        .mod = f->mod_base,
+        .err_line = f->err_line,
+        .spans = &ix->spans[f->span_first],
+        .span_count = f->span_count,
+        .scopes = &ix->scopes[f->scope_first],
+        .scope_count = f->scope_count,
+        .tests = &ix->test_lines[f->test_first],
+        .test_count = f->test_count,
+    };
+    int reason = mori_rust_doc_resolve_reference(ix, &file, link, graph, &ops, out);
+    if (reason >= 0) {
+        out->reason = reason;
+    }
 }
 
 /* ── Incremental scope rules ─────────────────────────────────────── */

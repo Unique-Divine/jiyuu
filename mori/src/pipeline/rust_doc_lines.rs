@@ -12,22 +12,22 @@ pub(crate) struct Event {
 
 #[repr(C)]
 pub(crate) struct Span {
-    from: u32,
-    module: c_int,
+    pub(super) from: u32,
+    pub(super) module: c_int,
 }
 
 #[repr(C)]
-struct Scope {
-    start: u32,
-    end: u32,
-    item: c_int,
-    impl_id: c_int,
+pub(super) struct Scope {
+    pub(super) start: u32,
+    pub(super) end: u32,
+    pub(super) item: c_int,
+    pub(super) impl_id: c_int,
 }
 
 #[repr(C)]
-struct Note {
-    line: u32,
-    text: *const c_char,
+pub(crate) struct Note {
+    pub(super) line: u32,
+    pub(super) text: *const c_char,
 }
 
 #[repr(C)]

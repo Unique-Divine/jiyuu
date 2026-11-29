@@ -19,14 +19,14 @@ const CAPACITY: usize = 8;
 #[derive(Clone, Copy, Default)]
 #[repr(C)]
 pub(crate) struct Entity {
-    kind: u8,
+    pub(super) kind: u8,
     via_import: bool,
     weak: bool,
     id: i32,
 }
 
 impl Entity {
-    fn new(kind: u8, id: i32) -> Self {
+    pub(super) fn new(kind: u8, id: i32) -> Self {
         Self {
             kind,
             id,
@@ -534,7 +534,7 @@ const VALUE_NS: i32 = 15;
 const MACRO_NS: i32 = 16;
 const PRIMITIVE: i32 = 17;
 
-const ITEM: u8 = 1;
+pub(super) const ITEM: u8 = 1;
 const MEMBER: u8 = 3;
 
 fn namespaces(dis: i32) -> i32 {
