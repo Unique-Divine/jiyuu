@@ -1,7 +1,7 @@
 //! Reparse Rust macro transcribers and expression arguments for call resolution.
 
 use std::ffi::{CStr, c_char, c_int, c_void};
-use std::ptr::{self, null};
+use std::ptr::null;
 use std::slice;
 
 use crate::ffi_output;
