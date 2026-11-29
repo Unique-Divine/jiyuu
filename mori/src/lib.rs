@@ -406,6 +406,42 @@ mod go_types_native;
 mod native_tree;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_builtins.rs"]
+mod kotlin_builtins;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_expression_nodes.rs"]
+mod kotlin_expression_nodes;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_import_binding.rs"]
+mod kotlin_import_binding;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_member_lookup.rs"]
+mod kotlin_member_lookup;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_method_returns.rs"]
+mod kotlin_method_returns;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_names.rs"]
+mod kotlin_names;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_signature_types.rs"]
+mod kotlin_signature_types;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_source_repair.rs"]
+mod kotlin_source_repair;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_type_node.rs"]
+mod kotlin_type_node;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/rust_cargo.rs"]
 mod rust_cargo;
 #[cfg(feature = "native-engine-abi")]
