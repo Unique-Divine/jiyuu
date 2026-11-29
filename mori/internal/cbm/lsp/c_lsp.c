@@ -6264,19 +6264,18 @@ static bool c_test_owners_complete(const CLSPContext *ctx) {
     return expected == ctx->test_owner_seen_count;
 }
 
-/* QN -> index of its FIRST registration in reg->types, for the single-file
- * registration loop below (#1527). That loop asked "is this type registered
- * yet, and where?" by scanning every registered type per Field and per
- * Method -- O(defs x types) before the registry was indexed. Tracking the
- * first index as types are added answers the same question in O(1); the
- * types array may be reallocated as it grows, so indices, not pointers. */
-typedef struct {
-    const char **qn; /* NULL = empty slot */
-    int *first;
-    int cap; /* power of two, or 0 when unavailable */
-    int count;
-} CTypeFirstIndex;
+/* Scan registry rows in order when the scratch index is unavailable. */
+static int c_type_first_find_linear(const CBMTypeRegistry *reg, const char *qn) {
+    for (int ri = 0; ri < reg->type_count; ri++) {
+        CBM_LSP_WORK(1);
+        if (strcmp(reg->types[ri].qualified_name, qn) == 0) {
+            return ri;
+        }
+    }
+    return -1;
+}
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 static uint32_t c_type_first_hash(const char *s) {
     uint32_t h = 2166136261u;
     for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
@@ -6297,7 +6296,7 @@ static int c_type_first_slot(const CTypeFirstIndex *ix, const char *qn) {
     return (int)i;
 }
 
-static bool c_type_first_alloc(CTypeFirstIndex *ix, CBMArena *arena, int cap) {
+static bool c_type_first_alloc_c(CTypeFirstIndex *ix, CBMArena *arena, int cap) {
     const char **qn = (const char **)cbm_arena_alloc(arena, (size_t)cap * sizeof(*qn));
     int *first = (int *)cbm_arena_alloc(arena, (size_t)cap * sizeof(*first));
     if (!qn || !first) {
@@ -6313,7 +6312,7 @@ static bool c_type_first_alloc(CTypeFirstIndex *ix, CBMArena *arena, int cap) {
 
 /* Record reg->types[idx]; an existing QN keeps its first index. On OOM the
  * index turns itself off (cap 0) and callers fall back to the scan. */
-static void c_type_first_note(CTypeFirstIndex *ix, CBMArena *arena, const CBMTypeRegistry *reg,
+static void c_type_first_note_c(CTypeFirstIndex *ix, CBMArena *arena, const CBMTypeRegistry *reg,
                               int idx) {
     const char *qn = reg->types[idx].qualified_name;
     if (ix->cap == 0 || !qn) {
@@ -6321,7 +6320,7 @@ static void c_type_first_note(CTypeFirstIndex *ix, CBMArena *arena, const CBMTyp
     }
     if ((ix->count + 1) * 2 > ix->cap) {
         CTypeFirstIndex grown = {0};
-        if (!c_type_first_alloc(&grown, arena, ix->cap * 2)) {
+        if (!c_type_first_alloc_c(&grown, arena, ix->cap * 2)) {
             ix->cap = 0;
             return;
         }
@@ -6345,20 +6344,62 @@ static void c_type_first_note(CTypeFirstIndex *ix, CBMArena *arena, const CBMTyp
 
 /* Index of the first registered type named qn, or -1. Same answer as the
  * linear scan it replaces (which also serves as the OOM fallback). */
-static int c_type_first_find(const CTypeFirstIndex *ix, const CBMTypeRegistry *reg,
+static int c_type_first_find_c(const CTypeFirstIndex *ix, const CBMTypeRegistry *reg,
                              const char *qn) {
     if (ix->cap > 0) {
         int s = c_type_first_slot(ix, qn);
         return ix->qn[s] ? ix->first[s] : -1;
     }
-    for (int ri = 0; ri < reg->type_count; ri++) {
-        CBM_LSP_WORK(1);
-        if (strcmp(reg->types[ri].qualified_name, qn) == 0) {
-            return ri;
-        }
-    }
-    return -1;
+    return c_type_first_find_linear(reg, qn);
 }
+
+#endif
+
+extern bool cbm_rust_c_type_first_alloc(CTypeFirstIndex *, CBMArena *, int);
+extern void cbm_rust_c_type_first_note(CTypeFirstIndex *, CBMArena *, const char *, int,
+                                        uint64_t *);
+extern int cbm_rust_c_type_first_find(const CTypeFirstIndex *, const char *, uint64_t *);
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+#define C_TYPE_FIRST_WORK (&cbm_lsp_work_steps)
+#else
+#define C_TYPE_FIRST_WORK NULL
+#endif
+
+static void c_type_first_note(CTypeFirstIndex *ix, CBMArena *arena, const CBMTypeRegistry *reg,
+                              int idx) {
+    cbm_rust_c_type_first_note(ix, arena, reg->types[idx].qualified_name, idx, C_TYPE_FIRST_WORK);
+}
+
+static int c_type_first_find(const CTypeFirstIndex *ix, const CBMTypeRegistry *reg,
+                             const char *qn) {
+    if (ix->cap > 0) {
+        return cbm_rust_c_type_first_find(ix, qn, C_TYPE_FIRST_WORK);
+    }
+    return c_type_first_find_linear(reg, qn);
+}
+
+#undef C_TYPE_FIRST_WORK
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+bool cbm_c_lsp_test_type_first_alloc(CTypeFirstIndex *ix, CBMArena *arena, int cap, bool legacy) {
+    return legacy ? c_type_first_alloc_c(ix, arena, cap)
+                  : cbm_rust_c_type_first_alloc(ix, arena, cap);
+}
+
+void cbm_c_lsp_test_type_first_note(CTypeFirstIndex *ix, CBMArena *arena,
+                                    const CBMTypeRegistry *reg, int index, bool legacy) {
+    if (legacy)
+        c_type_first_note_c(ix, arena, reg, index);
+    else
+        c_type_first_note(ix, arena, reg, index);
+}
+
+int cbm_c_lsp_test_type_first_find(const CTypeFirstIndex *ix, const CBMTypeRegistry *reg,
+                                   const char *qn, bool legacy) {
+    return legacy ? c_type_first_find_c(ix, reg, qn) : c_type_first_find(ix, reg, qn);
+}
+#endif
 
 /* cbm_registry_add_type plus the first-index bookkeeping. */
 static void c_add_type_indexed(CBMTypeRegistry *reg, CTypeFirstIndex *ix, CBMArena *arena,
@@ -6426,7 +6467,7 @@ bool cbm_run_c_lsp_with_test_owners(
     CBMArena idx_arena;
     cbm_arena_init(&idx_arena);
     CTypeFirstIndex first_ix = {0};
-    if (c_type_first_alloc(&first_ix, &idx_arena, 256)) {
+    if (cbm_rust_c_type_first_alloc(&first_ix, &idx_arena, 256)) {
         for (int ti = 0; ti < reg.type_count; ti++) {
             c_type_first_note(&first_ix, &idx_arena, &reg, ti);
         }

@@ -172,6 +172,15 @@ const CBMRegisteredFunc *c_lookup_member(CLSPContext *ctx, const char *type_qn,
 // Type simplification: unwrap refs, aliases, pointers (like clangd simplifyType).
 const CBMType *c_simplify_type(CLSPContext *ctx, const CBMType *t, bool unwrap_pointer);
 
+/* Index the first registered row for each qualified name. The registry can
+ * reallocate its types array, so this stores row numbers. */
+typedef struct {
+    const char **qn; /* NULL = empty slot */
+    int *first;
+    int cap; /* power of two, or 0 when unavailable */
+    int count;
+} CTypeFirstIndex;
+
 // --- Entry points ---
 
 // Single-file LSP: build registry from file defs + stdlib, run resolution.
@@ -206,6 +215,11 @@ uint64_t cbm_c_lsp_test_dedup_hash(const char *caller, const char *type, const c
 bool cbm_c_lsp_test_dedup_insert(CBMCLSPTestSet *set, uint64_t hash, bool reject_allocation);
 bool cbm_c_lsp_test_dedup_contains(const CBMCLSPTestSet *set, uint64_t hash);
 void cbm_c_lsp_test_dedup_free(CBMCLSPTestSet *set);
+bool cbm_c_lsp_test_type_first_alloc(CTypeFirstIndex *ix, CBMArena *arena, int cap, bool legacy);
+void cbm_c_lsp_test_type_first_note(CTypeFirstIndex *ix, CBMArena *arena,
+                                    const CBMTypeRegistry *reg, int index, bool legacy);
+int cbm_c_lsp_test_type_first_find(const CTypeFirstIndex *ix, const CBMTypeRegistry *reg,
+                                   const char *qn, bool legacy);
 // Field lookup through c_lsp.c's Rust bridge. field_name NULL
 // resolves the receiver type; field_type non-NULL receives the field's type
 // and the call returns NULL; otherwise the call returns the declaring type.
