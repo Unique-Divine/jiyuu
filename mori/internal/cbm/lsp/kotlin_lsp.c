@@ -968,9 +968,52 @@ static void kt_parse_import_directive(KotlinLSPContext *ctx, TSNode imp) {
 
 /* ── definition collection ────────────────────────────────────────── */
 
+typedef enum {
+    KT_TOP_LEVEL_CLASS,
+    KT_TOP_LEVEL_OBJECT,
+    KT_TOP_LEVEL_FUNCTION,
+    KT_TOP_LEVEL_PROPERTY,
+} KtTopLevelDeclaration;
+
+extern void cbm_kotlin_collect_top_level_decls(KotlinLSPContext *ctx, CBMArena *arena,
+                                                const char *package, const TSNode *root);
+void cbm_kotlin_register_top_level_declaration(KotlinLSPContext *ctx, const TSNode *node,
+                                               KtTopLevelDeclaration kind);
+void cbm_kotlin_register_top_level_alias(KotlinLSPContext *ctx, const char *qualified_name,
+                                        const char *short_name, const CBMType *underlying);
+void cbm_kotlin_collect_top_level_decls_c(KotlinLSPContext *ctx, TSNode root);
+
+void cbm_kotlin_register_top_level_declaration(KotlinLSPContext *ctx, const TSNode *node,
+                                               KtTopLevelDeclaration kind) {
+    cbm_ffi_ts_node_written(node);
+    switch (kind) {
+    case KT_TOP_LEVEL_CLASS:
+        kt_process_class_decl(ctx, *node);
+        break;
+    case KT_TOP_LEVEL_OBJECT:
+        kt_process_object_decl(ctx, *node, false, NULL);
+        break;
+    case KT_TOP_LEVEL_FUNCTION:
+        kt_process_function_decl(ctx, *node);
+        break;
+    case KT_TOP_LEVEL_PROPERTY:
+        kt_process_property_decl(ctx, *node);
+        break;
+    }
+}
+
+void cbm_kotlin_register_top_level_alias(KotlinLSPContext *ctx, const char *qualified_name,
+                                        const char *short_name, const CBMType *underlying) {
+    CBMRegisteredType type = {.qualified_name = qualified_name, .short_name = short_name};
+    if (underlying && underlying->kind == CBM_TYPE_NAMED) {
+        type.alias_of = underlying->data.named.qualified_name;
+    }
+    cbm_registry_add_type((CBMTypeRegistry *)ctx->registry, type);
+}
+
 /* Walk top-level declarations once to discover classes and top-level fns
  * so that intra-file references can resolve regardless of ordering. */
-static void kt_collect_top_level_decls(KotlinLSPContext *ctx, TSNode root) {
+void cbm_kotlin_collect_top_level_decls_c(KotlinLSPContext *ctx, TSNode root) {
     if (ts_node_is_null(root)) {
         return;
     }
@@ -984,7 +1027,7 @@ static void kt_collect_top_level_decls(KotlinLSPContext *ctx, TSNode root) {
          * we can still register the class/function declarations the
          * parser managed to recognize inside it. */
         if (strcmp(kind, "ERROR") == 0) {
-            kt_collect_top_level_decls(ctx, c);
+            cbm_kotlin_collect_top_level_decls_c(ctx, c);
             continue;
         }
         if (strcmp(kind, "class_declaration") == 0) {
@@ -3284,7 +3327,7 @@ static void kt_process_statement(KotlinLSPContext *ctx, TSNode stmt) {
         return;
     }
     if (strcmp(kind, "class_declaration") == 0 || strcmp(kind, "object_declaration") == 0) {
-        /* Already registered in kt_collect_top_level_decls; recurse for nested */
+        /* Already registered by top-level declaration collection. Recurse for nested declarations. */
         return;
     }
     if (strcmp(kind, "if_expression") == 0) {
@@ -3778,7 +3821,7 @@ void kotlin_lsp_process_file(KotlinLSPContext *ctx, TSNode root) {
     }
 
     /* 2. Collect top-level definitions for intra-file resolution. */
-    kt_collect_top_level_decls(ctx, root);
+    cbm_kotlin_collect_top_level_decls(ctx, ctx->arena, ctx->package_qn, &root);
     /* Cross-file: index the own-file overlay now that its declarations are
      * in; later additions stay visible through the post-finalize tail. */
     if (ctx->overlay_index_arena && ctx->registry) {

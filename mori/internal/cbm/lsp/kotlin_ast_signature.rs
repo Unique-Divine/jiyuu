@@ -22,7 +22,7 @@ fn child_kind<'tree>(
     parent.indexed_children().find(|child| child.kind() == kind)
 }
 
-fn type_kind(node: BorrowedNode<'_>) -> bool {
+pub(crate) fn type_kind(node: BorrowedNode<'_>) -> bool {
     matches!(
         node.kind().to_bytes(),
         b"user_type"

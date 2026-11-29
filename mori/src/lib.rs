@@ -434,6 +434,10 @@ mod kotlin_names;
 mod kotlin_ast_signature;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_declarations.rs"]
+mod kotlin_declarations;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/kotlin_signature_types.rs"]
 mod kotlin_signature_types;
 
