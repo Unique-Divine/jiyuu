@@ -10,11 +10,9 @@ use crate::php_file_walk::cbm_php_visit_file_statement;
 use crate::php_names::cbm_php_scope_view;
 use crate::php_resolver::native::{PhpContext, cbm_php_node_text};
 use crate::php_scopes::cbm_php_process_function_scope;
+use crate::php_statement_bindings::bind_statement;
 
 unsafe extern "C" {
-    fn cbm_php_body_assignment(ctx: *mut PhpContext, node: &RawNode);
-    fn cbm_php_body_foreach(ctx: *mut PhpContext, node: &RawNode);
-    fn cbm_php_body_catch(ctx: *mut PhpContext, node: &RawNode);
     fn cbm_php_body_if(ctx: *mut PhpContext, node: &RawNode);
     fn cbm_php_body_assert(ctx: *mut PhpContext, node: &RawNode);
     fn cbm_php_body_call(ctx: *mut PhpContext, node: &RawNode, reference: bool);
@@ -136,13 +134,11 @@ impl Walk {
                 unsafe { cbm_php_process_function_scope(self.ctx, raw) };
                 return;
             }
-            b"assignment_expression" => unsafe {
-                cbm_php_body_assignment(self.ctx, raw)
-            },
-            b"foreach_statement" => unsafe {
-                cbm_php_body_foreach(self.ctx, raw)
-            },
-            b"catch_clause" => unsafe { cbm_php_body_catch(self.ctx, raw) },
+            b"assignment_expression"
+            | b"foreach_statement"
+            | b"catch_clause" => {
+                unsafe { bind_statement(self.ctx, node) };
+            }
             b"comment" => self.bind_doc(node),
             b"if_statement" => {
                 unsafe { cbm_php_body_if(self.ctx, raw) };

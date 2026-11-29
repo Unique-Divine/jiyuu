@@ -3,7 +3,7 @@
 use std::ffi::{CStr, c_char, c_void};
 
 use crate::go_eval::native::{Type, TypeView, cbm_type_unknown, view_type};
-use crate::native_tree::{BorrowedNode as Node, RawNode};
+use crate::native_tree::BorrowedNode as Node;
 use crate::php_expr::{cbm_php_eval_expression, first_return, template_value};
 use crate::php_names::{ScopeView, cbm_php_scope_view};
 use crate::php_resolver::native::{PhpContext, php_lookup_method};
@@ -156,16 +156,8 @@ impl Bindings {
 }
 
 /// # Safety
-/// C supplies a live file context and the parsed statement.
-#[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn cbm_php_bind_statement(
-    ctx: *mut PhpContext,
-    node: &RawNode,
-) {
-    if node.is_null() {
-        return;
-    }
-    let node = unsafe { Node::from_root(node) };
+/// The context and its parsed statement must stay live through this binding.
+pub(crate) unsafe fn bind_statement(ctx: *mut PhpContext, node: Node<'_>) {
     let view = unsafe { cbm_php_scope_view(ctx) };
     let pass = Bindings { ctx, view };
     match node.kind().to_bytes() {
