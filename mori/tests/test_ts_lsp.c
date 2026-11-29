@@ -813,32 +813,26 @@ static int check_symbol_resolution(const char *source, const char **import_names
     enum { DEF_COUNT = sizeof(defs) / sizeof(defs[0]) };
     CBMArena arena;
     cbm_arena_init(&arena);
-    CBMResolvedCallArray rust = {0}, legacy = {0};
+    CBMResolvedCallArray resolved = {0};
     int len = (int)strlen(source);
-    cbm_ts_lsp_test_set_symbols_legacy(true);
     cbm_run_ts_lsp_cross(&arena, source, len, "test.main", false, false, false, defs, DEF_COUNT,
-                         import_names, import_qns, import_count, NULL, &legacy);
-    cbm_ts_lsp_test_set_symbols_legacy(false);
-    cbm_run_ts_lsp_cross(&arena, source, len, "test.main", false, false, false, defs, DEF_COUNT,
-                         import_names, import_qns, import_count, NULL, &rust);
-    ASSERT_EQ(rust.count, legacy.count);
+                         import_names, import_qns, import_count, NULL, &resolved);
     int matches = 0;
-    for (int i = 0; i < rust.count; i++) {
-        const CBMResolvedCall *a = &rust.items[i];
-        const CBMResolvedCall *b = &legacy.items[i];
-        ASSERT_STR_EQ(a->caller_qn, b->caller_qn);
-        ASSERT_STR_EQ(a->callee_qn, b->callee_qn);
-        ASSERT_STR_EQ(a->strategy, b->strategy);
-        ASSERT_FLOAT_EQ(a->confidence, b->confidence, 0.0);
-        ASSERT_STR_EQ(a->reason, b->reason);
-        ASSERT_EQ(a->kind, b->kind);
-        ASSERT_EQ(a->site_start_byte, b->site_start_byte);
-        ASSERT_EQ(a->site_end_byte, b->site_end_byte);
-        ASSERT_EQ(a->source_origin, b->source_origin);
-        ASSERT_STR_EQ(a->callee_sig, b->callee_sig);
-        if (a->confidence > 0 && a->kind == kind && strcmp(a->callee_qn, target) == 0)
+    int references = 0;
+    for (int i = 0; i < resolved.count; i++) {
+        const CBMResolvedCall *row = &resolved.items[i];
+        ASSERT_GT(row->site_end_byte, row->site_start_byte);
+        ASSERT_LTE(row->site_end_byte, (uint32_t)len);
+        ASSERT_EQ(row->source_origin, CBM_SOURCE_ORIGIN_RAW);
+        if (row->kind == CBM_RESOLVED_CALL_REFERENCE)
+            references++;
+        if (row->confidence > 0 && row->kind == kind && strcmp(row->callee_qn, target) == 0)
             matches++;
     }
+    if (kind == CBM_RESOLVED_CALL_REFERENCE)
+        ASSERT_EQ(references, expected);
+    if (len == 0)
+        ASSERT_EQ(resolved.count, 0);
     cbm_arena_destroy(&arena);
     ASSERT_EQ(matches, expected);
     PASS();

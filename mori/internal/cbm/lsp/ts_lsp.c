@@ -499,168 +499,6 @@ static const CBMType *simplify_type(TSLSPContext *ctx, const CBMType *t) {
     return t;
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-static _Thread_local bool g_ts_symbols_legacy;
-
-void cbm_ts_lsp_test_set_symbols_legacy(bool legacy) {
-    g_ts_symbols_legacy = legacy;
-}
-
-static const CBMScope *ts_scope_binding_owner_c(const CBMScope *scope, const char *name) {
-    if (!name) {
-        return NULL;
-    }
-    for (const CBMScope *s = scope; s; s = s->parent) {
-        if (cbm_scope_lookup_local(s, name)) {
-            return s;
-        }
-    }
-    return NULL;
-}
-
-static bool ts_scope_has_binding_c(const CBMScope *scope, const char *name) {
-    return ts_scope_binding_owner_c(scope, name) != NULL;
-}
-
-static const char *ts_import_export_name_c(const TSLSPContext *ctx, const char *local) {
-    if (!ctx || !local)
-        return local;
-    for (int i = 0; i < ctx->import_alias_count; i++) {
-        if (strcmp(ctx->import_alias_locals[i], local) == 0)
-            return ctx->import_alias_exports[i];
-    }
-    return local;
-}
-
-static const char *ts_import_symbol_qn_c(TSLSPContext *ctx, const char *module_qn, const char *name) {
-    if (!ctx || !module_qn || !name) {
-        return NULL;
-    }
-    const char *appended = cbm_arena_sprintf(ctx->arena, "%s.%s", module_qn, name);
-    size_t module_len = strlen(module_qn);
-    size_t name_len = strlen(name);
-    if (module_len > name_len + 1 && module_qn[module_len - name_len - 1] == '.' &&
-        strcmp(module_qn + module_len - name_len, name) == 0) {
-        if (appended && (cbm_registry_lookup_type(ctx->registry, appended) ||
-                         cbm_registry_lookup_func(ctx->registry, appended))) {
-            return appended;
-        }
-        return module_qn;
-    }
-    return appended;
-}
-
-static const CBMRegisteredFunc *ts_exact_same_module_function_c(TSLSPContext *ctx, const char *name) {
-    if (!ctx || !ctx->registry || !ctx->module_qn || !name ||
-        ts_scope_has_binding_c(ctx->current_scope, name)) {
-        return NULL;
-    }
-    const char *full_qn = cbm_arena_sprintf(ctx->arena, "%s.%s", ctx->module_qn, name);
-    return full_qn ? cbm_registry_lookup_func(ctx->registry, full_qn) : NULL;
-}
-
-static const CBMRegisteredFunc *ts_exact_imported_function_c(TSLSPContext *ctx, const char *name) {
-    if (!ctx || !ctx->registry || !name || ts_scope_has_binding_c(ctx->current_scope, name)) {
-        return NULL;
-    }
-    const char *matched_module = NULL;
-    for (int i = ts_import_first(ctx, name); i >= 0; i = ts_import_next(ctx, name, i)) {
-        const char *local = ctx->import_local_names ? ctx->import_local_names[i] : NULL;
-        const char *module_qn = ctx->import_module_qns ? ctx->import_module_qns[i] : NULL;
-        if (!local || !module_qn || strcmp(local, name) != 0) {
-            continue;
-        }
-        if (matched_module && strcmp(matched_module, module_qn) != 0) {
-            return NULL;
-        }
-        matched_module = module_qn;
-    }
-    if (!matched_module) {
-        return NULL;
-    }
-    const char *full_qn =
-        ts_import_symbol_qn_c(ctx, matched_module, ts_import_export_name_c(ctx, name));
-    return full_qn ? cbm_registry_lookup_func(ctx->registry, full_qn) : NULL;
-}
-
-static const CBMType *type_of_identifier_c(TSLSPContext *ctx, const char *name) {
-    if (!ctx || !name)
-        return cbm_type_unknown();
-
-    // Scope lookup (params, locals).
-    const CBMType *t = cbm_scope_lookup(ctx->current_scope, name);
-    if (ts_scope_has_binding_c(ctx->current_scope, name))
-        return t ? t : cbm_type_unknown();
-
-    // Imports: bare identifier matching an import binding. Compute the full symbol QN
-    // and look it up in the registry. If it's a registered func, return its signature;
-    // if it's a registered type, return NAMED. Falls back to NAMED(module_qn) for
-    // namespace-style imports where no specific symbol matches.
-    for (int i = ts_import_first(ctx, name); i >= 0; i = ts_import_next(ctx, name, i)) {
-        const char *local = ctx->import_local_names ? ctx->import_local_names[i] : NULL;
-        const char *mqn = ctx->import_module_qns ? ctx->import_module_qns[i] : NULL;
-        if (!local || !mqn || strcmp(local, name) != 0)
-            continue;
-
-        // Construct the full symbol QN using the same convention as exact
-        // imported function-value resolution.
-        const char *full_qn = ts_import_symbol_qn_c(ctx, mqn, ts_import_export_name_c(ctx, name));
-
-        // Try the symbol lookup precedence: registered func, then registered type.
-        const CBMRegisteredFunc *f = cbm_registry_lookup_func(ctx->registry, full_qn);
-        if (f && f->signature)
-            return f->signature;
-        const CBMRegisteredType *rt = cbm_registry_lookup_type(ctx->registry, full_qn);
-        if (rt)
-            return cbm_type_named(ctx->arena, full_qn);
-
-        // No specific match — fall back to NAMED(module_qn), which is correct for
-        // namespace-style imports (`import * as foo from './foo'`).
-        return cbm_type_named(ctx->arena, mqn);
-    }
-
-    // Module-local function or class.
-    if (ctx->module_qn) {
-        const char *candidate = cbm_arena_sprintf(ctx->arena, "%s.%s", ctx->module_qn, name);
-        const CBMRegisteredType *rt = cbm_registry_lookup_type(ctx->registry, candidate);
-        if (rt)
-            return cbm_type_named(ctx->arena, candidate);
-        const CBMRegisteredFunc *f = cbm_registry_lookup_func(ctx->registry, candidate);
-        if (f && f->signature)
-            return f->signature;
-    }
-
-    // Global / stdlib bare-name lookup (Promise, Array, Map, Set, console, JSON, Object, ...).
-    // The TS stdlib registers these with QN equal to the bare name.
-    {
-        const CBMRegisteredType *rt = cbm_registry_lookup_type(ctx->registry, name);
-        if (rt)
-            return cbm_type_named(ctx->arena, name);
-        const CBMRegisteredFunc *f = cbm_registry_lookup_func(ctx->registry, name);
-        if (f && f->signature)
-            return f->signature;
-    }
-
-    return cbm_type_unknown();
-}
-
-static const char *builtin_wrapper_class_c(const char *builtin_name) {
-    if (!builtin_name)
-        return NULL;
-    if (strcmp(builtin_name, "string") == 0)
-        return "String";
-    if (strcmp(builtin_name, "number") == 0)
-        return "Number";
-    if (strcmp(builtin_name, "boolean") == 0)
-        return "Boolean";
-    if (strcmp(builtin_name, "bigint") == 0)
-        return "BigInt";
-    if (strcmp(builtin_name, "symbol") == 0)
-        return "Symbol";
-    return NULL;
-}
-#endif
-
 _Static_assert(offsetof(CBMScope, parent) == 0,
                "Rust reads the lexical parent from the native scope prefix");
 
@@ -730,10 +568,6 @@ extern const char *cbm_rust_ts_builtin_wrapper_class(const char *name);
  * binding to the same type. Reference resolution needs the stronger question:
  * even an untyped local/parameter shadows an import and must block promotion. */
 static const CBMScope *ts_scope_binding_owner(const CBMScope *scope, const char *name) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (g_ts_symbols_legacy)
-        return ts_scope_binding_owner_c(scope, name);
-#endif
     return cbm_rust_ts_scope_binding_owner(scope, name);
 }
 
@@ -745,10 +579,6 @@ static bool ts_scope_has_binding(const CBMScope *scope, const char *name) {
  * renamed named import (`foo` for `import { foo as bar }`, #2297), else the
  * binding itself. Callers have already matched `local` to an import binding. */
 static const char *ts_import_export_name(const TSLSPContext *ctx, const char *local) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (g_ts_symbols_legacy)
-        return ts_import_export_name_c(ctx, local);
-#endif
     return ctx ? cbm_rust_ts_import_export_name(ctx->import_alias_locals,
                                                 ctx->import_alias_exports, ctx->import_alias_count,
                                                 local)
@@ -764,10 +594,6 @@ static const char *ts_import_export_name(const TSLSPContext *ctx, const char *lo
  * registered `module.name` wins, else the value is the symbol. Two hashed
  * lookups on a finalized/sealed registry, only in the ambiguous case. */
 static const char *ts_import_symbol_qn(TSLSPContext *ctx, const char *module_qn, const char *name) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (g_ts_symbols_legacy)
-        return ts_import_symbol_qn_c(ctx, module_qn, name);
-#endif
     if (!ctx)
         return NULL;
     TSSymbolContext native = ts_symbol_context(ctx);
@@ -777,10 +603,6 @@ static const char *ts_import_symbol_qn(TSLSPContext *ctx, const char *module_qn,
 /* Same-file function values use only the exact current-module QN. No short-name,
  * suffix, overload-arity, or project-wide uniqueness fallback is admissible. */
 static const CBMRegisteredFunc *ts_exact_same_module_function(TSLSPContext *ctx, const char *name) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (g_ts_symbols_legacy)
-        return ts_exact_same_module_function_c(ctx, name);
-#endif
     if (!ctx)
         return NULL;
     TSSymbolContext native = ts_symbol_context(ctx);
@@ -792,10 +614,6 @@ static const CBMRegisteredFunc *ts_exact_same_module_function(TSLSPContext *ctx,
  * (the exported name for `import { foo as bar }`). A renamed import of a name
  * the module does not export fails closed and remains USAGE. */
 static const CBMRegisteredFunc *ts_exact_imported_function(TSLSPContext *ctx, const char *name) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (g_ts_symbols_legacy)
-        return ts_exact_imported_function_c(ctx, name);
-#endif
     if (!ctx)
         return NULL;
     TSSymbolContext native = ts_symbol_context(ctx);
@@ -826,10 +644,6 @@ static void ts_block_shadowed_reference_usage(TSLSPContext *ctx, const char *nam
 }
 
 static const CBMType *type_of_identifier(TSLSPContext *ctx, const char *name) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (g_ts_symbols_legacy)
-        return type_of_identifier_c(ctx, name);
-#endif
     if (!ctx)
         return cbm_type_unknown();
     TSSymbolContext native = ts_symbol_context(ctx);
@@ -839,10 +653,6 @@ static const CBMType *type_of_identifier(TSLSPContext *ctx, const char *name) {
 // Map BUILTIN type names to their wrapper class for method dispatch.
 // `"x".split(...)` works because TS treats string primitives as having String prototype.
 static const char *builtin_wrapper_class(const char *builtin_name) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (g_ts_symbols_legacy)
-        return builtin_wrapper_class_c(builtin_name);
-#endif
     return cbm_rust_ts_builtin_wrapper_class(builtin_name);
 }
 
