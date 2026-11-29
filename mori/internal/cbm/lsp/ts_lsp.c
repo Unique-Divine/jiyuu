@@ -5002,90 +5002,6 @@ typedef struct {
     const CBMType *type;
 } JSDocParam;
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-static _Thread_local bool g_ts_jsdoc_legacy;
-
-void cbm_ts_lsp_test_set_jsdoc_legacy(bool legacy) {
-    g_ts_jsdoc_legacy = legacy;
-}
-
-static void parse_jsdoc_block_c(TSLSPContext *ctx, const char *text, size_t len,
-                                JSDocParam *out_params, int *out_param_count, int max_params,
-                                const CBMType **out_return) {
-    *out_return = NULL;
-    *out_param_count = 0;
-    if (!text || len == 0)
-        return;
-
-    const char *end = text + len;
-    const char *p = text;
-    while (p < end) {
-        // Find next `@` that introduces a tag.
-        while (p < end && *p != '@')
-            p++;
-        if (p >= end)
-            return;
-        p++; // skip @
-
-        // Match "param" or "returns"/"return".
-        const char *tag_start = p;
-        while (p < end && (*p >= 'a' && *p <= 'z'))
-            p++;
-        size_t tag_len = (size_t)(p - tag_start);
-        bool is_param = (tag_len == 5 && memcmp(tag_start, "param", 5) == 0);
-        bool is_return = ((tag_len == 7 && memcmp(tag_start, "returns", 7) == 0) ||
-                          (tag_len == 6 && memcmp(tag_start, "return", 6) == 0));
-        if (!is_param && !is_return)
-            continue;
-
-        // Skip whitespace.
-        while (p < end && (*p == ' ' || *p == '\t'))
-            p++;
-        if (p >= end || *p != '{')
-            continue;
-        p++; // skip {
-        const char *type_start = p;
-        int depth = 1;
-        while (p < end && depth > 0) {
-            if (*p == '{')
-                depth++;
-            else if (*p == '}')
-                depth--;
-            if (depth > 0)
-                p++;
-        }
-        if (p >= end || *p != '}')
-            continue;
-        size_t type_len = (size_t)(p - type_start);
-        char *type_text = cbm_arena_strndup(ctx->arena, type_start, type_len);
-        const CBMType *parsed = parse_ts_type_text(ctx->arena, type_text, ctx->module_qn);
-        p++; // skip }
-
-        if (is_return) {
-            *out_return = parsed;
-            continue;
-        }
-
-        // Param: skip whitespace then read name.
-        while (p < end && (*p == ' ' || *p == '\t'))
-            p++;
-        const char *name_start = p;
-        while (p < end && ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
-                           (*p >= '0' && *p <= '9') || *p == '_' || *p == '$' || *p == '.'))
-            p++;
-        size_t name_len = (size_t)(p - name_start);
-        if (name_len == 0)
-            continue;
-        if (*out_param_count < max_params) {
-            char *nm = cbm_arena_strndup(ctx->arena, name_start, name_len);
-            out_params[*out_param_count].name = nm;
-            out_params[*out_param_count].type = parsed;
-            (*out_param_count)++;
-        }
-    }
-}
-#endif
-
 extern void cbm_rust_ts_scan_jsdoc(const char *text, size_t len, void *context,
                                    void (*emit)(void *, const char *, size_t, const char *,
                                                 size_t));
@@ -5116,12 +5032,6 @@ static void ts_emit_jsdoc_tag(void *context, const char *type, size_t type_len, 
 static void parse_jsdoc_block(TSLSPContext *ctx, const char *text, size_t len,
                               JSDocParam *out_params, int *out_param_count, int max_params,
                               const CBMType **out_return) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (g_ts_jsdoc_legacy) {
-        parse_jsdoc_block_c(ctx, text, len, out_params, out_param_count, max_params, out_return);
-        return;
-    }
-#endif
     JSDocOutput out = {.ctx = ctx, .params = out_params, .max_params = max_params};
     cbm_rust_ts_scan_jsdoc(text, len, &out, ts_emit_jsdoc_tag);
     *out_return = out.return_type;

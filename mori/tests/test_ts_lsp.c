@@ -1510,34 +1510,18 @@ TEST(tslsp_nocrash_satisfies_keyword) {
 /* ── Category 21: JSDoc inference (js_mode) ────────────────────────────────── */
 
 static int check_jsdoc_scan(const char *source, int expected_pings) {
-    cbm_ts_lsp_test_set_jsdoc_legacy(true);
-    CBMFileResult *legacy = extract_js(source);
-    long legacy_budget = cbm_ts_lsp_test_budget_remaining();
-    cbm_ts_lsp_test_set_jsdoc_legacy(false);
-    CBMFileResult *rust = extract_js(source);
-    ASSERT_NOT_NULL(legacy);
-    ASSERT_NOT_NULL(rust);
-    ASSERT_EQ(cbm_ts_lsp_test_budget_remaining(), legacy_budget);
-    ASSERT_EQ(rust->resolved_calls.count, legacy->resolved_calls.count);
+    CBMFileResult *r = extract_js(source);
+    ASSERT_NOT_NULL(r);
     int pings = 0;
-    for (int i = 0; i < rust->resolved_calls.count; i++) {
-        const CBMResolvedCall *a = &rust->resolved_calls.items[i];
-        const CBMResolvedCall *b = &legacy->resolved_calls.items[i];
-        ASSERT_STR_EQ(a->caller_qn, b->caller_qn);
-        ASSERT_STR_EQ(a->callee_qn, b->callee_qn);
-        ASSERT_STR_EQ(a->strategy, b->strategy);
-        ASSERT_FLOAT_EQ(a->confidence, b->confidence, 0.0);
-        ASSERT_STR_EQ(a->reason, b->reason);
-        ASSERT_EQ(a->kind, b->kind);
-        ASSERT_EQ(a->site_start_byte, b->site_start_byte);
-        ASSERT_EQ(a->site_end_byte, b->site_end_byte);
-        ASSERT_EQ(a->source_origin, b->source_origin);
-        ASSERT_STR_EQ(a->callee_sig, b->callee_sig);
-        if (a->confidence > 0 && a->callee_qn && strstr(a->callee_qn, ".Box.ping"))
+    for (int i = 0; i < r->resolved_calls.count; i++) {
+        const CBMResolvedCall *call = &r->resolved_calls.items[i];
+        if (call->confidence > 0 && call->callee_qn && strstr(call->callee_qn, ".Box.ping")) {
+            ASSERT_STR_EQ(call->strategy, "lsp_ts_method");
+            ASSERT_FLOAT_EQ(call->confidence, 0.95f, 0.0);
             pings++;
+        }
     }
-    cbm_free_result(rust);
-    cbm_free_result(legacy);
+    cbm_free_result(r);
     ASSERT_EQ(pings, expected_pings);
     PASS();
 }
