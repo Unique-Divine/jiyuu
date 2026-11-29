@@ -583,11 +583,18 @@ static JavaWalkView java_lsp_walk_view(JavaLSPContext *ctx) {
     };
 }
 
-void java_lsp_process_file(JavaLSPContext *ctx, TSNode root) {
-    if (ts_node_is_null(root))
+void cbm_java_process_file_root(JavaLSPContext *ctx, const TSNode *root);
+
+void cbm_java_process_file_root(JavaLSPContext *ctx, const TSNode *root) {
+    CBM_MSAN_WRITTEN(root, sizeof(*root));
+    if (ts_node_is_null(*root))
         return;
     const JavaWalkView view = java_lsp_walk_view(ctx);
-    cbm_java_walk_file(ctx, &view, &root);
+    cbm_java_walk_file(ctx, &view, root);
+}
+
+void java_lsp_process_file(JavaLSPContext *ctx, TSNode root) {
+    cbm_java_process_file_root(ctx, &root);
 }
 
 /* ── Call-edge resolution ─────────────────────────────────────────── */
@@ -1133,23 +1140,39 @@ CBMTypeRegistry *cbm_java_build_cross_registry(CBMArena *arena, CBMLSPDef *defs,
 }
 
 typedef struct {
-    CBMTypeRegistry *registry;
-    const CBMFileResult *result;
-    CBMArena *scratch;
-    const JavaWalkView *walk;
     const char *source;
     TSTree *cached_tree;
     const char **import_names;
     const char **import_qns;
     int source_len;
     int import_count;
+} JavaCrossFileInput;
+
+typedef struct {
+    CBMTypeRegistry *registry;
+    const CBMFileResult *result;
+    CBMArena *scratch;
+    const JavaWalkView *walk;
+    JavaCrossFileInput input;
     int def_count;
 } JavaOverlayView;
 
-extern void cbm_java_run_file_overlay(JavaLSPContext *ctx, const JavaOverlayView *view);
-TSTree *cbm_java_parse_overlay_tree(const char *source, uint32_t len);
+typedef struct {
+    CBMArena *arena;
+    CBMTypeRegistry *registry;
+    CBMArena *scratch;
+    const CBMLSPDef *defs;
+    const char *module;
+    CBMResolvedCallArray *out;
+    JavaCrossFileInput input;
+    int def_count;
+} JavaFallbackView;
 
-TSTree *cbm_java_parse_overlay_tree(const char *source, uint32_t len) {
+extern void cbm_java_run_file_overlay(JavaLSPContext *ctx, const JavaOverlayView *view);
+extern void cbm_java_run_cross_fallback(JavaLSPContext *ctx, const JavaFallbackView *view);
+TSTree *cbm_java_parse_cross_tree(const char *source, uint32_t len);
+
+TSTree *cbm_java_parse_cross_tree(const char *source, uint32_t len) {
     TSParser *parser = ts_parser_new();
     if (!parser)
         return NULL;
@@ -1195,12 +1218,14 @@ void cbm_run_java_lsp_cross_with_registry(CBMArena *arena, CBMFileResult *result
         .result = result,
         .scratch = &idx_arena,
         .walk = &walk,
-        .source = source,
-        .cached_tree = cached_tree,
-        .import_names = import_names,
-        .import_qns = import_qns,
-        .source_len = source_len,
-        .import_count = import_count,
+        .input = {
+            .source = source,
+            .cached_tree = cached_tree,
+            .import_names = import_names,
+            .import_qns = import_qns,
+            .source_len = source_len,
+            .import_count = import_count,
+        },
         .def_count = result->defs.count,
     };
     cbm_java_run_file_overlay(&ctx, &view);
@@ -1213,6 +1238,40 @@ void cbm_run_java_lsp_cross(CBMArena *arena, const char *source, int source_len,
                             const char *module_qn, CBMLSPDef *defs, int def_count,
                             const char **import_names, const char **import_qns, int import_count,
                             TSTree *cached_tree, CBMResolvedCallArray *out) {
+    if (!arena || !source)
+        return;
+
+    CBMTypeRegistry reg;
+    cbm_registry_init(&reg, arena);
+    cbm_java_stdlib_register(&reg, arena);
+
+    CBMArena idx_arena;
+    JavaLSPContext ctx;
+    const JavaFallbackView view = {
+        .arena = arena,
+        .registry = &reg,
+        .scratch = &idx_arena,
+        .defs = defs,
+        .module = module_qn,
+        .out = out,
+        .input = {
+            .source = source,
+            .cached_tree = cached_tree,
+            .import_names = import_names,
+            .import_qns = import_qns,
+            .source_len = source_len,
+            .import_count = import_count,
+        },
+        .def_count = def_count,
+    };
+    cbm_java_run_cross_fallback(&ctx, &view);
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+void cbm_run_java_lsp_cross_c(CBMArena *arena, const char *source, int source_len,
+                              const char *module_qn, CBMLSPDef *defs, int def_count,
+                              const char **import_names, const char **import_qns, int import_count,
+                              TSTree *cached_tree, CBMResolvedCallArray *out) {
     if (!arena || !source)
         return;
 
@@ -1264,6 +1323,7 @@ void cbm_run_java_lsp_cross(CBMArena *arena, const char *source, int source_len,
     if (owns_tree)
         ts_tree_delete(tree);
 }
+#endif
 
 void cbm_batch_java_lsp_cross(CBMArena *arena, CBMBatchJavaLSPFile *files, int file_count,
                               CBMResolvedCallArray *out) {

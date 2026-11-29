@@ -406,6 +406,10 @@ mod java_call_walk;
 mod java_cross_defs;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_cross_file.rs"]
+mod java_cross_file;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/java_cross_registry.rs"]
 mod java_cross_registry;
 
@@ -420,10 +424,6 @@ mod java_fields;
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/java_file_defs.rs"]
 mod java_file_defs;
-
-#[cfg(feature = "native-engine-abi")]
-#[path = "../internal/cbm/lsp/java_file_overlay.rs"]
-mod java_file_overlay;
 
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/java_lambda.rs"]
