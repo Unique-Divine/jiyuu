@@ -429,6 +429,10 @@ mod php_property_types;
 mod php_doc_class;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_doc_aliases.rs"]
+mod php_doc_aliases;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/php_trait_uses.rs"]
 mod php_trait_uses;
 

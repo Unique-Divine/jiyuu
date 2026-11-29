@@ -250,7 +250,7 @@ const CBMType *php_resolve_phpdoc_type(PHPLSPContext *ctx, const char *text) {
 }
 
 /* Add a @phpstan-type alias to ctx (idempotent — keeps first definition). */
-static void php_add_phpstan_alias(PHPLSPContext *ctx, const char *name, const CBMType *type) {
+static void php_add_phpstan_alias_c(PHPLSPContext *ctx, const char *name, const CBMType *type) {
     if (!ctx || !name || !type)
         return;
     for (int i = 0; i < ctx->phpstan_alias_count; i++) {
@@ -278,7 +278,7 @@ static void php_add_phpstan_alias(PHPLSPContext *ctx, const char *name, const CB
     ctx->phpstan_alias_count++;
 }
 
-const CBMType *cbm_php_lookup_phpstan_alias(PHPLSPContext *ctx, const char *name) {
+static const CBMType *php_lookup_phpstan_alias_c(PHPLSPContext *ctx, const char *name) {
     if (!ctx || !name)
         return NULL;
     for (int i = 0; i < ctx->phpstan_alias_count; i++) {
@@ -287,6 +287,45 @@ const CBMType *cbm_php_lookup_phpstan_alias(PHPLSPContext *ctx, const char *name
         }
     }
     return NULL;
+}
+
+typedef struct {
+    CBMArena *arena;
+    const char **names;
+    const CBMType **types;
+    int count;
+    int capacity;
+} CBMPHPDocAliases;
+
+extern void cbm_php_add_doc_alias_rust(PHPLSPContext *ctx, const char *name, const CBMType *type);
+extern const CBMType *cbm_php_find_doc_alias_rust(PHPLSPContext *ctx, const char *name);
+CBMPHPDocAliases cbm_php_doc_alias_table(const PHPLSPContext *ctx);
+void cbm_php_write_doc_alias_table(PHPLSPContext *ctx, const CBMPHPDocAliases *aliases);
+void cbm_php_add_phpstan_alias(PHPLSPContext *ctx, const char *name, const CBMType *type);
+
+CBMPHPDocAliases cbm_php_doc_alias_table(const PHPLSPContext *ctx) {
+    return (CBMPHPDocAliases){ctx->arena, ctx->phpstan_alias_names, ctx->phpstan_alias_types,
+                              ctx->phpstan_alias_count, ctx->phpstan_alias_cap};
+}
+
+void cbm_php_write_doc_alias_table(PHPLSPContext *ctx, const CBMPHPDocAliases *aliases) {
+    ctx->phpstan_alias_names = aliases->names;
+    ctx->phpstan_alias_types = aliases->types;
+    ctx->phpstan_alias_count = aliases->count;
+    ctx->phpstan_alias_cap = aliases->capacity;
+}
+
+void cbm_php_add_phpstan_alias(PHPLSPContext *ctx, const char *name, const CBMType *type) {
+    if (ctx && ctx->use_c_doc_aliases)
+        php_add_phpstan_alias_c(ctx, name, type);
+    else
+        cbm_php_add_doc_alias_rust(ctx, name, type);
+}
+
+const CBMType *cbm_php_lookup_phpstan_alias(PHPLSPContext *ctx, const char *name) {
+    if (ctx && ctx->use_c_doc_aliases)
+        return php_lookup_phpstan_alias_c(ctx, name);
+    return cbm_php_find_doc_alias_rust(ctx, name);
 }
 
 extern bool cbm_php_call_has_dynamic_member(const TSNode *node, const char *source, int len);
@@ -649,17 +688,12 @@ void cbm_php_add_field(php_class_fields_t *fields, CBMArena *arena, const char *
     add_field(fields, arena, name, type);
 }
 
-void cbm_php_add_phpstan_alias(PHPLSPContext *ctx, const char *name, const CBMType *type);
 CBMRegisteredType *cbm_php_own_type(CBMTypeRegistry *reg, const char *class_qn);
 const char *const *cbm_php_ast_parents(const CBMRegisteredType *row);
 void cbm_php_set_ast_parents(CBMRegisteredType *row, const char **parents);
 void cbm_php_set_doc_templates(CBMRegisteredType *row, const char **templates);
 void cbm_php_add_doc_method(CBMTypeRegistry *reg, CBMArena *arena, const char *class_qn,
                              const char *name, const CBMType *ret);
-
-void cbm_php_add_phpstan_alias(PHPLSPContext *ctx, const char *name, const CBMType *type) {
-    php_add_phpstan_alias(ctx, name, type);
-}
 
 CBMRegisteredType *cbm_php_own_type(CBMTypeRegistry *reg, const char *class_qn) {
     for (int i = 0; i < reg->type_count; i++) {
