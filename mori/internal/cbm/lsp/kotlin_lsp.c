@@ -1017,59 +1017,25 @@ static const char *kt_qn_for_class_decl(KotlinLSPContext *ctx, TSNode class_node
     return kt_join_dot(ctx->arena, ctx->package_qn, short_name);
 }
 
-static void kt_process_class_decl(KotlinLSPContext *ctx, TSNode node) {
-    const char *class_qn = kt_qn_for_class_decl(ctx, node);
-    if (!class_qn) {
-        return;
-    }
-    /* Register the class skeleton */
-    CBMRegisteredType rt = {0};
-    rt.qualified_name = class_qn;
-    rt.short_name = kt_short(class_qn);
+extern const char **cbm_kotlin_class_fields(KotlinLSPContext *ctx, CBMArena *arena,
+                                            const TSNode *declaration, const CBMType ***field_types);
+const char **cbm_kotlin_class_fields_c(KotlinLSPContext *ctx, const TSNode *declaration,
+                                       const CBMType ***field_types);
+const CBMType *cbm_kotlin_field_initializer_type(KotlinLSPContext *ctx, const TSNode *node);
 
-    rt.embedded_types = cbm_kotlin_inheritance(ctx, ctx->arena, &node, true);
+const CBMType *cbm_kotlin_field_initializer_type(KotlinLSPContext *ctx, const TSNode *node) {
+    cbm_ffi_ts_node_written(node);
+    return kotlin_eval_expr_type(ctx, *node);
+}
 
-    /* Determine if interface */
-    TSNode mods = kt_child_kind(node, "modifiers");
-    bool is_interface = false;
-    if (!ts_node_is_null(mods)) {
-        char *mod_text = kt_node_text(ctx, mods);
-        if (mod_text && strstr(mod_text, "interface") != NULL) {
-            is_interface = true;
-        }
+const char **cbm_kotlin_class_fields_c(KotlinLSPContext *ctx, const TSNode *declaration,
+                                       const CBMType ***field_types) {
+    *field_types = NULL;
+    const char **field_names = NULL;
+    TSNode node = *declaration;
+    if (ts_node_is_null(node)) {
+        return NULL;
     }
-    /* Also possible: the class_declaration's first child is 'class' or
-     * 'interface' keyword text. */
-    {
-        char *full = kt_node_text(ctx, node);
-        if (full) {
-            /* crude check: starts-with "interface " (after modifiers). */
-            const char *p = full;
-            while (*p && (*p == ' ' || *p == '\t' || *p == '\n')) {
-                p++;
-            }
-            /* Skip annotations + modifiers tokens */
-            while (*p && *p != 'c' && *p != 'i') {
-                /* find class/interface keyword */
-                const char *cls = strstr(p, "class ");
-                const char *iface = strstr(p, "interface ");
-                if (cls && (!iface || cls < iface)) {
-                    p = cls;
-                    break;
-                }
-                if (iface) {
-                    p = iface;
-                    break;
-                }
-                p = "";
-            }
-            if (p && strncmp(p, "interface", 9) == 0) {
-                is_interface = true;
-            }
-        }
-    }
-    rt.is_interface = is_interface;
-
     /* Collect class fields BEFORE registering the type. Source 1: primary
      * constructor val/var parameters. Source 2: class-body val/var
      * `property_declaration` nodes (e.g. `private val data = ...`). Both
@@ -1196,10 +1162,67 @@ static void kt_process_class_decl(KotlinLSPContext *ctx, TSNode node) {
             }
             fn[field_count] = NULL;
             ft[field_count] = NULL;
-            rt.field_names = fn;
-            rt.field_types = ft;
+            field_names = fn;
+            *field_types = ft;
         }
     }
+    return field_names;
+}
+
+static void kt_process_class_decl(KotlinLSPContext *ctx, TSNode node) {
+    const char *class_qn = kt_qn_for_class_decl(ctx, node);
+    if (!class_qn) {
+        return;
+    }
+    /* Register the class skeleton */
+    CBMRegisteredType rt = {0};
+    rt.qualified_name = class_qn;
+    rt.short_name = kt_short(class_qn);
+
+    rt.embedded_types = cbm_kotlin_inheritance(ctx, ctx->arena, &node, true);
+
+    /* Determine if interface */
+    TSNode mods = kt_child_kind(node, "modifiers");
+    bool is_interface = false;
+    if (!ts_node_is_null(mods)) {
+        char *mod_text = kt_node_text(ctx, mods);
+        if (mod_text && strstr(mod_text, "interface") != NULL) {
+            is_interface = true;
+        }
+    }
+    /* Also possible: the class_declaration's first child is 'class' or
+     * 'interface' keyword text. */
+    {
+        char *full = kt_node_text(ctx, node);
+        if (full) {
+            /* crude check: starts-with "interface " (after modifiers). */
+            const char *p = full;
+            while (*p && (*p == ' ' || *p == '\t' || *p == '\n')) {
+                p++;
+            }
+            /* Skip annotations + modifiers tokens */
+            while (*p && *p != 'c' && *p != 'i') {
+                /* find class/interface keyword */
+                const char *cls = strstr(p, "class ");
+                const char *iface = strstr(p, "interface ");
+                if (cls && (!iface || cls < iface)) {
+                    p = cls;
+                    break;
+                }
+                if (iface) {
+                    p = iface;
+                    break;
+                }
+                p = "";
+            }
+            if (p && strncmp(p, "interface", 9) == 0) {
+                is_interface = true;
+            }
+        }
+    }
+    rt.is_interface = is_interface;
+
+    rt.field_names = cbm_kotlin_class_fields(ctx, ctx->arena, &node, &rt.field_types);
 
     cbm_registry_add_type((CBMTypeRegistry *)ctx->registry, rt);
 

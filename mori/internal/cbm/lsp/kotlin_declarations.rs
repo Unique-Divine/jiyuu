@@ -34,6 +34,14 @@ unsafe extern "C" {
     );
 }
 
+pub(crate) fn name_child(node: BorrowedNode<'_>) -> Option<BorrowedNode<'_>> {
+    [c"simple_identifier", c"type_identifier", c"identifier"]
+        .into_iter()
+        .find_map(|kind| {
+            node.named_children().find(|child| child.kind() == kind)
+        })
+}
+
 // The context and arena are live. The alias belongs to the context's tree.
 unsafe fn register_alias(
     ctx: *mut KotlinContext,
@@ -41,13 +49,7 @@ unsafe fn register_alias(
     package: *const c_char,
     alias: BorrowedNode<'_>,
 ) {
-    let name = alias.field(c"name").or_else(|| {
-        [c"simple_identifier", c"type_identifier", c"identifier"]
-            .into_iter()
-            .find_map(|kind| {
-                alias.named_children().find(|child| child.kind() == kind)
-            })
-    });
+    let name = alias.field(c"name").or_else(|| name_child(alias));
     let Some(name) = name else {
         return;
     };

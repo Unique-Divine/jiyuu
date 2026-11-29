@@ -14,7 +14,7 @@ unsafe extern "C" {
     fn cbm_ffi_mark_written(address: *const c_void, size: usize);
 }
 
-fn first_descendant<'tree>(
+pub(crate) fn first_descendant<'tree>(
     node: BorrowedNode<'tree>,
     kind: &CStr,
     depth: u32,
