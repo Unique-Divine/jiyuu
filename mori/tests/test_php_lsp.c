@@ -9223,7 +9223,118 @@ TEST(phplsp_local_registration) {
     PASS();
 }
 
+extern void cbm_php_register_lsp_defs_c(CBMArena *arena, CBMArena *idx_arena, CBMTypeRegistry *reg,
+                                        const CBMLSPDef *defs, int def_count);
+
+TEST(phplsp_cross_registration_parity) {
+    const char *params[] = {"Item", NULL, "?"};
+    const CBMLSPDef defs[] = {
+        {.qualified_name = "lib.Service.make", .short_name = "make", .label = "Method",
+         .receiver_type = "lib.Service", .def_module_qn = "lib", .namespace_name = "Demo",
+         .signature_param_types = params, .signature_param_count = 3, .return_types = "Item||int|"},
+        {.qualified_name = "lib.Service", .short_name = "Service", .label = "Class",
+         .embedded_types = "lib.Parent|lib.Interface", .method_names_str = "make|make|other"},
+        {.qualified_name = "lib.Interface", .short_name = "Interface", .label = "Interface"},
+        {.qualified_name = "vendor.External.load", .short_name = "load", .label = "Method",
+         .receiver_type = "vendor.External", .def_module_qn = "vendor", .return_types = "Result"},
+        {.qualified_name = "free", .short_name = "free", .label = "Function",
+         .receiver_type = "unused", .return_types = "Item"},
+        {.qualified_name = "lib.unknown", .short_name = "unknown", .label = "Method",
+         .receiver_type = "", .return_types = ""},
+        {.qualified_name = "lib.ignored", .label = "Class"},
+    };
+    int mismatches = 0;
+    for (int mode = 0; mode < 3; mode++) {
+        CBMArena arena, c_index, rust_index;
+        cbm_arena_init(&arena);
+        cbm_arena_init(&c_index);
+        cbm_arena_init(&rust_index);
+        CBMTypeRegistry c, rust;
+        cbm_registry_init(&c, &arena);
+        cbm_registry_init(&rust, &arena);
+        int count = mode == 2 ? 0 : (int)(sizeof(defs) / sizeof(defs[0]));
+        const CBMLSPDef *rows = count ? defs : NULL;
+        cbm_php_register_lsp_defs_c(&arena, mode == 1 ? NULL : &c_index, &c, rows, count);
+        cbm_php_register_lsp_defs(&arena, mode == 1 ? NULL : &rust_index, &rust, rows, count);
+        if (c.type_count != rust.type_count || c.func_count != rust.func_count ||
+            c.type_count != (count ? 3 : 0) || c.func_count != (count ? 4 : 0)) {
+            printf("\n  PHP cross fixture %d: C %d types and %d functions, Rust %d and %d\n",
+                   mode, c.type_count, c.func_count, rust.type_count, rust.func_count);
+            mismatches++;
+        }
+        for (int i = 0; i < c.type_count && i < rust.type_count; i++) {
+            const CBMRegisteredType *a = &c.types[i];
+            const CBMRegisteredType *b = &rust.types[i];
+            if (!phplookup_same(a->qualified_name, b->qualified_name) ||
+                !phplookup_same(a->short_name, b->short_name) || a->is_interface != b->is_interface ||
+                !phplsp_same_name_list(a->embedded_types, b->embedded_types) ||
+                !phplsp_same_name_list(a->method_names, b->method_names)) {
+                printf("\n  PHP cross fixture %d type %d: C %s, Rust %s\n", mode, i,
+                       a->qualified_name, b->qualified_name);
+                mismatches++;
+            }
+        }
+        for (int i = 0; i < c.func_count && i < rust.func_count; i++) {
+            const CBMRegisteredFunc *a = &c.funcs[i];
+            const CBMRegisteredFunc *b = &rust.funcs[i];
+            if (!phplookup_same(a->qualified_name, b->qualified_name) ||
+                !phplookup_same(a->short_name, b->short_name) ||
+                !phplookup_same(a->receiver_type, b->receiver_type) ||
+                a->min_params != b->min_params ||
+                !phplsp_same_signature(a->signature, b->signature)) {
+                printf("\n  PHP cross fixture %d function %d: C %s, Rust %s\n", mode, i,
+                       a->qualified_name, b->qualified_name);
+                mismatches++;
+            }
+        }
+        if (count && rust.type_count == 3 && rust.func_count == 4) {
+            const char *parents[] = {"lib.Parent", "lib.Interface", NULL};
+            const char *methods[] = {"make", "make", "other", NULL};
+            const CBMType *unknown = cbm_type_unknown();
+            const CBMType *method_params[] = {cbm_type_named(&arena, "Demo.Item"), unknown, unknown, NULL};
+            const CBMType *method_returns[] = {cbm_type_named(&arena, "lib.Item"), unknown,
+                                              cbm_type_builtin(&arena, "int"), unknown, NULL};
+            const CBMType *stub_returns[] = {cbm_type_named(&arena, "vendor.Result"), NULL};
+            const CBMType *free_returns[] = {cbm_type_named(&arena, ".Item"), NULL};
+            const CBMType *signatures[] = {
+                cbm_type_func(&arena, NULL, method_params, method_returns),
+                cbm_type_func(&arena, NULL, NULL, stub_returns),
+                cbm_type_func(&arena, NULL, NULL, free_returns),
+                cbm_type_func(&arena, NULL, NULL, NULL),
+            };
+            const char *type_names[] = {"lib.Service", "lib.Interface", "vendor.External"};
+            const char *func_names[] = {"lib.Service.make", "vendor.External.load", "free", "lib.unknown"};
+            const char *receivers[] = {"lib.Service", "vendor.External", NULL, NULL};
+            for (int i = 0; i < 3; i++) {
+                const CBMRegisteredType *row = &rust.types[i];
+                if (!phplookup_same(type_names[i], row->qualified_name) || row->is_interface != (i == 1) ||
+                    !phplsp_same_name_list(row->embedded_types, i == 0 ? parents : NULL) ||
+                    !phplsp_same_name_list(row->method_names, i == 0 ? methods : NULL)) {
+                    printf("\n  PHP cross fixture %d: unexpected registered type row %d\n", mode, i);
+                    mismatches++;
+                }
+            }
+            for (int i = 0; i < 4; i++) {
+                const CBMRegisteredFunc *row = &rust.funcs[i];
+                if (!phplookup_same(func_names[i], row->qualified_name) ||
+                    !phplookup_same(receivers[i], row->receiver_type) || row->min_params != 0 ||
+                    !phplsp_same_signature(row->signature, signatures[i])) {
+                    printf("\n  PHP cross fixture %d: unexpected registered function row %d\n", mode, i);
+                    mismatches++;
+                }
+            }
+        }
+        cbm_arena_destroy(&rust_index);
+        cbm_arena_destroy(&c_index);
+        cbm_arena_destroy(&arena);
+    }
+    ASSERT_EQ(0, mismatches);
+    printf("\n  Compared three PHP cross registration fixtures, including empty and unindexed inputs.\n");
+    PASS();
+}
+
 SUITE(php_lsp) {
+    RUN_TEST(phplsp_cross_registration_parity);
     RUN_TEST(phplsp_local_registration);
     RUN_TEST(phplsp_class_refinement);
     RUN_TEST(phplsp_method_returns);
