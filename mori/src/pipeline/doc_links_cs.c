@@ -2185,51 +2185,6 @@ static void memo_destroy(cs_memo_t *m) {
     memset(m, 0, sizeof(*m));
 }
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static atomic_bool cs_test_use_c_local_memo;
-
-void cbm_doclink_cs_test_use_c_local_memo(bool on) {
-    atomic_store(&cs_test_use_c_local_memo, on);
-}
-
-/* The key of one using step; false when it does not fit (not remembered). */
-static bool memo_key(char *buf, size_t cap, const cs_ctx_t *c, int region, int unit,
-                     const cs_query_t *q) {
-    int n = snprintf(buf, cap, "%d|%d|%d|%d|%d|%d|%d|%d%d%d%c|%s", c->file, region, unit, c->unit,
-                     c->group, (int)c->prod, q->arity, (int)q->types_only, (int)q->statics,
-                     (int)q->ctors, q->kind ? q->kind : '-', q->name);
-    return n > 0 && (size_t)n < cap;
-}
-
-static bool memo_get(const cs_memo_t *m, const char *key, cs_found_t *out) {
-    cs_work(SKIP_ONE);
-    const cs_found_t *hit = m->steps ? (const cs_found_t *)cbm_ht_get(m->steps, key) : NULL;
-    if (hit) {
-        *out = *hit;
-    }
-    return hit != NULL;
-}
-
-static void memo_put(cs_memo_t *m, const char *key, const cs_found_t *step) {
-    if (!m->steps) {
-        m->steps = cbm_ht_create(CBM_SZ_16);
-        if (!m->steps) {
-            m->off = true;
-            return;
-        }
-    }
-    char *k = cbm_arena_strdup(&m->arena, key);
-    cs_found_t *v = (cs_found_t *)cbm_arena_alloc(&m->arena, sizeof(*v));
-    if (!k || !v) {
-        m->off = true;
-        return;
-    }
-    *v = *step;
-    cbm_ht_set(m->steps, k, v);
-    m->off = cbm_ht_get(m->steps, k) != v; /* an insert that did not take */
-}
-#endif
-
 /* The unit part of a using step (R1): which of a unit's directives give a
  * query anything, in order, up to where they alone decide it. What a
  * directive gives reads only the context's unit, assembly and product flag
@@ -2366,29 +2321,6 @@ static void unit_usings(const cs_ctx_t *c, const cs_unit_t *unit, const cs_query
     }
 }
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-/* What the directives of this scope level give the query: the region's own
- * (`us`, when asked) and, at the global namespace, the unit's. Asked once per
- * key when the context has a memo. */
-static void using_step_c(const cs_ctx_t *c, int region, const cs_using_t *us, int nus,
-                       const cs_using_index_t *usi, const cs_unit_t *unit, const cs_query_t *q,
-                       cs_found_t *step) {
-    char key[CS_MEMO_KEY];
-    bool keyed = c->memo && !c->memo->off &&
-                 memo_key(key, sizeof(key), c, region, unit ? c->unit : CS_NONE, q);
-    if (keyed && memo_get(c->memo, key, step)) {
-        return;
-    }
-    level_usings(c, us, nus, usi, q, step, NULL);
-    if (unit && !found_decided(step)) {
-        unit_usings(c, unit, q, step);
-    }
-    if (keyed) {
-        memo_put(c->memo, key, step);
-    }
-}
-#endif
-
 typedef struct {
     CBMHashTable **steps;
     CBMArena *arena;
@@ -2423,12 +2355,6 @@ extern void mori_cs_doclink_using_step(const cs_using_step_api_t *api, const cs_
 static void using_step(const cs_ctx_t *c, int region, const cs_using_t *us, int nus,
                        const cs_using_index_t *usi, const cs_unit_t *unit, const cs_query_t *q,
                        cs_found_t *step) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&cs_test_use_c_local_memo)) {
-        using_step_c(c, region, us, nus, usi, unit, q, step);
-        return;
-    }
-#endif
     static const cs_using_step_api_t api = {scan_using_step, unit_usings, cs_work};
     cs_memo_t *m = c->memo;
     cs_memo_view_t memo = {0};
