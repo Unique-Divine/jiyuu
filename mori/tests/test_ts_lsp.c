@@ -2456,6 +2456,75 @@ TEST(tslsp_cross_selection_overlay_module_edges) {
     return check_cross_selection(false, NULL, no_rows, no_rows);
 }
 
+TEST(tslsp_project_build_filtered_and_sealed) {
+    CBMLSPDef defs[] = {
+        {.label = "Class", .qualified_name = "pkg.Box", .short_name = "Box",
+         .def_module_qn = "pkg", .lang = CBM_LANG_TYPESCRIPT, .field_defs = "id:number"},
+        {.label = "Class", .qualified_name = "pkg.Foreign", .short_name = "Foreign",
+         .def_module_qn = "pkg", .lang = CBM_LANG_GO, .field_defs = "name:string"},
+        {.label = "Function", .qualified_name = "pkg.run", .short_name = "run",
+         .def_module_qn = "pkg", .lang = CBM_LANG_JAVASCRIPT, .return_types = "string"},
+    };
+    long budgets[2];
+    for (int i = 0; i < 2; i++) {
+        CBMArena arena;
+        cbm_arena_init(&arena);
+        CBMTypeRegistry *reg = i == 0 ? cbm_ts_lsp_test_build_cross_registry_c(&arena, defs, 3)
+                                     : cbm_ts_build_cross_registry(&arena, defs, 3);
+        budgets[i] = cbm_ts_lsp_test_budget_remaining();
+        ASSERT_NOT_NULL(reg);
+        ASSERT_TRUE(reg->read_only);
+        ASSERT_EQ(reg->type_count, 29);
+        ASSERT_EQ(reg->func_count, 232);
+        const CBMRegisteredType *box = cbm_registry_lookup_type(reg, "pkg.Box");
+        ASSERT_NOT_NULL(box);
+        ASSERT_STR_EQ(box->field_names[0], "id");
+        ASSERT(cbm_type_equal(box->field_types[0], cbm_type_builtin(&arena, "number")));
+        ASSERT_NULL(cbm_registry_lookup_type(reg, "pkg.Foreign"));
+        const CBMRegisteredFunc *run = cbm_registry_lookup_func(reg, "pkg.run");
+        ASSERT_NOT_NULL(run);
+        ASSERT(cbm_type_equal(run->signature->data.func.return_types[0],
+                              cbm_type_builtin(&arena, "string")));
+        CBMRegisteredType late = {.qualified_name = "pkg.Late", .short_name = "Late"};
+        cbm_registry_add_type(reg, late);
+        ASSERT_NULL(cbm_registry_lookup_type(reg, "pkg.Late"));
+        cbm_arena_destroy(&arena);
+    }
+    ASSERT_EQ(budgets[0], budgets[1]);
+    PASS();
+}
+
+TEST(tslsp_project_build_empty_defs) {
+    long budgets[2];
+    for (int i = 0; i < 2; i++) {
+        CBMArena arena;
+        cbm_arena_init(&arena);
+        CBMTypeRegistry *reg = i == 0 ? cbm_ts_lsp_test_build_cross_registry_c(&arena, NULL, -1)
+                                     : cbm_ts_build_cross_registry(&arena, NULL, -1);
+        budgets[i] = cbm_ts_lsp_test_budget_remaining();
+        ASSERT_NOT_NULL(reg);
+        ASSERT_TRUE(reg->read_only);
+        ASSERT_EQ(reg->type_count, 28);
+        ASSERT_EQ(reg->func_count, 231);
+        ASSERT_NOT_NULL(cbm_registry_lookup_type(reg, "Array"));
+        cbm_arena_destroy(&arena);
+    }
+    ASSERT_EQ(budgets[0], budgets[1]);
+    PASS();
+}
+
+TEST(tslsp_project_build_unavailable_arena) {
+    CBMArena closed = {0};
+    cbm_ts_lsp_test_set_type_budget(31);
+    ASSERT_NULL(cbm_ts_lsp_test_build_cross_registry_c(NULL, NULL, 0));
+    ASSERT_NULL(cbm_ts_lsp_test_build_cross_registry_c(&closed, NULL, 0));
+    ASSERT_NULL(cbm_ts_build_cross_registry(NULL, NULL, 0));
+    ASSERT_NULL(cbm_ts_build_cross_registry(&closed, NULL, 0));
+    ASSERT_EQ(cbm_ts_lsp_test_budget_remaining(), 31);
+    cbm_ts_lsp_test_set_type_budget(-1);
+    PASS();
+}
+
 static int check_interface_signature(const char *source, const char *const *params,
                                      const char *return_type, int minimum) {
     TSParser *parser = ts_parser_new();
@@ -8361,6 +8430,9 @@ SUITE(ts_lsp) {
     RUN_TEST(tslsp_cross_selection_project);
     RUN_TEST(tslsp_cross_selection_overlay);
     RUN_TEST(tslsp_cross_selection_overlay_module_edges);
+    RUN_TEST(tslsp_project_build_filtered_and_sealed);
+    RUN_TEST(tslsp_project_build_empty_defs);
+    RUN_TEST(tslsp_project_build_unavailable_arena);
     RUN_TEST(tslsp_walk_pending_count_rejects_overflow);
     RUN_TEST(tslsp_child_collection_mixed_and_empty);
     RUN_TEST(tslsp_child_collection_wide);
