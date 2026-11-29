@@ -1,10 +1,11 @@
-//! Process PHP cross-file batches and copy their results to the caller's arena.
+//! Store PHP call rows and copy batch results into the caller's arena.
 
 use std::ffi::{c_char, c_int, c_void};
 use std::ptr;
 
 use crate::native_parser::RawTree;
 use crate::native_type_registry::{Arena, cbm_arena_alloc};
+use crate::php_resolver::native::PhpContext;
 use crate::php_run::{cbm_arena_destroy, cbm_arena_init};
 
 #[repr(C)]
@@ -36,13 +37,25 @@ struct Call {
 }
 
 #[repr(C)]
-struct Calls {
+pub(crate) struct Calls {
     items: *mut Call,
-    count: c_int,
+    pub(crate) count: c_int,
     capacity: c_int,
 }
 
+#[repr(C)]
+pub(crate) struct CallSiteView {
+    pub(crate) source: *const c_char,
+    pub(crate) len: c_int,
+    pub(crate) calls: *mut Calls,
+    arena: *mut Arena,
+    caller: *const c_char,
+}
+
 unsafe extern "C" {
+    pub(crate) fn cbm_php_call_site_view(ctx: *const PhpContext)
+    -> CallSiteView;
+    fn cbm_php_push_call(calls: *mut Calls, arena: *mut Arena, row: &Call);
     fn cbm_arena_strdup(arena: *mut Arena, text: *const c_char) -> *mut c_char;
     fn cbm_ffi_mark_written(address: *const c_void, size: usize);
     fn cbm_run_php_lsp_cross(
@@ -66,6 +79,28 @@ impl Calls {
         count: 0,
         capacity: 0,
     };
+
+    /// # Safety
+    /// The buffer still borrows initialized rows in its arena, and first is nonnegative.
+    pub(crate) unsafe fn span_from(
+        &mut self,
+        first: c_int,
+        start: u32,
+        end: u32,
+    ) {
+        for i in first..self.count {
+            // The native resolver appended these rows to the file arena.
+            let row = unsafe { &mut *self.items.add(i as usize) };
+            row.start = start;
+            row.end = end;
+            unsafe {
+                cbm_ffi_mark_written(
+                    ptr::addr_of!(row.start).cast(),
+                    2 * size_of::<u32>(),
+                )
+            };
+        }
+    }
 
     fn copy_to(&self, arena: *mut Arena) -> Self {
         if self.count <= 0 {
@@ -152,4 +187,34 @@ unsafe extern "C" fn cbm_php_run_batch_rust(
         }
         unsafe { cbm_ffi_mark_written(dst.cast(), size_of::<Calls>()) };
     }
+}
+
+/// # Safety
+/// The file context and non-null names borrow the live file and output arena.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_php_emit_call_rust(
+    ctx: *const PhpContext,
+    callee: *const c_char,
+    strategy: *const c_char,
+    confidence: f32,
+    reason: *const c_char,
+    kind: c_int,
+) {
+    let view = unsafe { cbm_php_call_site_view(ctx) };
+    if view.calls.is_null() || view.caller.is_null() || callee.is_null() {
+        return;
+    }
+    let row = Call {
+        caller: view.caller,
+        callee,
+        strategy,
+        confidence,
+        reason,
+        kind,
+        start: 0,
+        end: 0,
+        source_origin: 0,
+        callee_sig: ptr::null(),
+    };
+    unsafe { cbm_php_push_call(view.calls, view.arena, &row) };
 }

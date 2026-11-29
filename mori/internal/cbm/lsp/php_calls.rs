@@ -13,7 +13,8 @@ use crate::php_resolver::native::{
 };
 use crate::php_use_table::{FUNCTION, cbm_php_find_use};
 
-const REFERENCE: c_int = 1;
+pub(crate) const INVOCATION: c_int = 0;
+pub(crate) const REFERENCE: c_int = 1;
 
 #[repr(C)]
 struct FunctionView {
@@ -314,7 +315,7 @@ impl Pass {
 /// # Safety
 /// C supplies the live LSP context and a call node from its parsed source.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_php_resolve_call(
+pub(crate) unsafe extern "C" fn cbm_php_resolve_call(
     ctx: *mut PhpContext,
     call: &RawNode,
     kind: c_int,

@@ -61,7 +61,7 @@ fn has_dynamic_member(call: Node<'_>, source: &[u8]) -> bool {
     })
 }
 
-fn reference_leaf<'tree>(
+pub(crate) fn reference_leaf<'tree>(
     call: Node<'tree>,
     source: &[u8],
 ) -> Option<Node<'tree>> {
@@ -126,7 +126,10 @@ fn reference_leaf<'tree>(
 
 /// # Safety
 /// A nonempty source borrows that many readable bytes from the native file.
-unsafe fn source_bytes<'a>(source: *const c_char, len: c_int) -> &'a [u8] {
+pub(crate) unsafe fn source_bytes<'a>(
+    source: *const c_char,
+    len: c_int,
+) -> &'a [u8] {
     if source.is_null() || len <= 0 {
         &[]
     } else {

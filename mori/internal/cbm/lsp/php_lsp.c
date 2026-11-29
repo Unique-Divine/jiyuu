@@ -398,6 +398,8 @@ bool cbm_php_dynamic_member_reference(PHPLSPContext *ctx, const TSNode *node);
 void cbm_php_emit_call(PHPLSPContext *ctx, const char *qn, const char *strategy,
                        float confidence, const char *reason, int kind);
 extern void cbm_php_resolve_call(PHPLSPContext *ctx, const TSNode *call, int kind);
+extern void cbm_php_emit_call_rust(PHPLSPContext *ctx, const char *qn, const char *strategy,
+                                   float confidence, const char *reason, int kind);
 
 CBMPHPCallFunctionView cbm_php_call_function_view(const CBMRegisteredFunc *row) {
     return (CBMPHPCallFunctionView){row->qualified_name, row->receiver_type, row->short_name};
@@ -432,7 +434,10 @@ bool cbm_php_dynamic_member_reference(PHPLSPContext *ctx, const TSNode *node) {
 
 void cbm_php_emit_call(PHPLSPContext *ctx, const char *qn, const char *strategy,
                        float confidence, const char *reason, int kind) {
-    emit_resolved_reason_kind(ctx, qn, strategy, confidence, reason, (CBMResolvedKind)kind);
+    if (ctx->use_c_call_sites)
+        emit_resolved_reason_kind(ctx, qn, strategy, confidence, reason, (CBMResolvedKind)kind);
+    else
+        cbm_php_emit_call_rust(ctx, qn, strategy, confidence, reason, kind);
 }
 
 static void php_resolve_call(PHPLSPContext *ctx, TSNode call, CBMResolvedKind kind) {
@@ -455,13 +460,43 @@ CBMScope *cbm_php_swap_scope(PHPLSPContext *ctx, CBMScope *scope) {
     return previous;
 }
 
-void cbm_php_body_call(PHPLSPContext *ctx, const TSNode *node, bool reference) {
+typedef struct {
+    const char *source;
+    int source_len;
+    CBMResolvedCallArray *calls;
+    CBMArena *arena;
+    const char *caller;
+} CBMPHPCallSiteView;
+
+CBMPHPCallSiteView cbm_php_call_site_view(const PHPLSPContext *ctx);
+extern void cbm_php_body_call_rust(PHPLSPContext *ctx, const TSNode *node, bool reference);
+
+CBMPHPCallSiteView cbm_php_call_site_view(const PHPLSPContext *ctx) {
+    return (CBMPHPCallSiteView){ctx->source, ctx->source_len, ctx->resolved_calls,
+                                ctx->arena, ctx->enclosing_func_qn};
+}
+
+void cbm_php_push_call(CBMResolvedCallArray *calls, CBMArena *arena, const CBMResolvedCall *row);
+
+void cbm_php_push_call(CBMResolvedCallArray *calls, CBMArena *arena, const CBMResolvedCall *row) {
+    CBM_MSAN_WRITTEN(row, sizeof(*row));
+    cbm_resolvedcall_push(calls, arena, *row);
+}
+
+static void php_body_call_c(PHPLSPContext *ctx, const TSNode *node, bool reference) {
     cbm_ffi_ts_node_written(node);
     int first = ctx->resolved_calls ? ctx->resolved_calls->count : -1;
     php_resolve_call(ctx, *node,
                      reference ? CBM_RESOLVED_CALL_REFERENCE : CBM_RESOLVED_INVOCATION);
     TSNode site = reference ? php_callable_reference_leaf(ctx, *node) : *node;
     php_stamp_resolved_site(ctx, first, site);
+}
+
+void cbm_php_body_call(PHPLSPContext *ctx, const TSNode *node, bool reference) {
+    if (ctx->use_c_call_sites)
+        php_body_call_c(ctx, node, reference);
+    else
+        cbm_php_body_call_rust(ctx, node, reference);
 }
 
 bool cbm_php_body_named_receiver(PHPLSPContext *ctx, const TSNode *node, const char **name) {
