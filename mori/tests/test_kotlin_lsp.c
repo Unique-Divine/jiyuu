@@ -38,6 +38,10 @@
 #include <string.h>
 
 extern const TSLanguage *tree_sitter_kotlin(void);
+extern void cbm_kotlin_bind_when_entry(KotlinLSPContext *ctx, CBMArena *arena, CBMScope *scope,
+                                        const char *subject_name, const TSNode *entry);
+extern void cbm_kotlin_bind_when_entry_c(KotlinLSPContext *ctx, const char *subject_name,
+                                         TSNode entry);
 extern void cbm_kotlin_apply_if_smart_cast(KotlinLSPContext *ctx, CBMArena *arena,
                                            CBMScope *scope, const TSNode *condition,
                                            bool then_branch);
@@ -2938,9 +2942,72 @@ TEST(ktlsp_if_smart_cast_regression) {
     PASS();
 }
 
+TEST(ktlsp_when_smart_cast_parity) {
+    const struct {
+        const char *subject;
+        const char *entry;
+        const char *narrowed;
+    } cases[] = {
+        {"x", "is demo.Item -> 1", "demo.Item"},
+        {"x", "!is demo.Item -> 1", "demo.Item"},
+        {"x", "in items -> 1", NULL},
+        {"x", "else -> 0", NULL},
+        {"lookup()", "is demo.Item -> 1", NULL},
+        {"x", "is demo.First, is demo.Last -> 1", "demo.Last"},
+        {"x", "is demo.Item, is demo.Item -> 1", "demo.Item"},
+    };
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_kotlin()));
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    const CBMType *original = cbm_type_named(&arena, "kotlin.Any");
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const char *prefix = cbm_arena_sprintf(&arena, "fun check() = when (%s) {\n ", cases[i].subject);
+        const char *source = cbm_arena_sprintf(&arena, "%s%s\n}\n", prefix, cases[i].entry);
+        uint32_t len = (uint32_t)strlen(source);
+        TSTree *tree = ts_parser_parse_string(parser, NULL, source, len);
+        ASSERT_NOT_NULL(tree);
+        TSNode root = ts_tree_root_node(tree);
+        ASSERT_TRUE(!ts_node_has_error(root));
+        uint32_t start = (uint32_t)strlen(prefix);
+        uint32_t end = start + (uint32_t)strlen(cases[i].entry);
+        TSNode entry = ts_node_named_descendant_for_byte_range(root, start, end);
+        ASSERT_TRUE(!ts_node_is_null(entry));
+        ASSERT_STR_EQ("when_entry", ts_node_type(entry));
+        const char *subject_name = strcmp(cases[i].subject, "x") == 0 ? "x" : NULL;
+        KotlinLSPContext ctx;
+        kotlin_lsp_init(&ctx, &arena, source, (int)len, &registry, "demo", "demo.Main",
+                        "demo", NULL, NULL);
+        CBMScope *parent = ctx.current_scope;
+        cbm_scope_bind(parent, "x", original);
+        CBMScope *rust = cbm_scope_push(&arena, parent);
+        ctx.current_scope = rust;
+        cbm_kotlin_bind_when_entry(&ctx, &arena, rust, subject_name, &entry);
+        CBMScope *c = cbm_scope_push(&arena, parent);
+        ctx.current_scope = c;
+        cbm_kotlin_bind_when_entry_c(&ctx, subject_name, entry);
+        ASSERT_EQ(c->binding_count, rust->binding_count);
+        ASSERT_TRUE(cbm_type_equal(cbm_scope_lookup(c, "x"), cbm_scope_lookup(rust, "x")));
+        const char *narrowed = cases[i].narrowed;
+        ASSERT_EQ(narrowed != NULL, rust->binding_count);
+        const CBMType *expected = narrowed ? cbm_type_named(&arena, narrowed) : original;
+        ASSERT_TRUE(cbm_type_equal(expected, cbm_scope_lookup(rust, "x")));
+        ASSERT_TRUE(cbm_type_equal(original, cbm_scope_lookup(parent, "x")));
+        ts_tree_delete(tree);
+    }
+    cbm_arena_destroy(&arena);
+    ts_parser_delete(parser);
+    printf("\n  Verified %zu Kotlin when smart-cast cases.\n", sizeof(cases) / sizeof(cases[0]));
+    PASS();
+}
+
 /* ── suite registration ────────────────────────────────────── */
 
 SUITE(kotlin_lsp) {
+    RUN_TEST(ktlsp_when_smart_cast_parity);
     RUN_TEST(ktlsp_if_smart_cast_regression);
     RUN_TEST(ktlsp_assignment_alias_regression);
     RUN_TEST(ktlsp_type_node_regression);
