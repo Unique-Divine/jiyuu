@@ -8194,7 +8194,124 @@ TEST(rustlsp_bounds_regression) {
     PASS();
 }
 
+extern const CBMType *cbm_rust_eval_expr_type_c(RustLSPContext *ctx, TSNode node);
+extern const CBMType *cbm_rust_eval_expr_typed_c(RustLSPContext *ctx, TSNode node,
+                                                 const CBMType *expected);
+
+TEST(rustlsp_value_type_parity) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    const CBMType *unknown = cbm_type_unknown();
+    const CBMType *i32 = cbm_type_builtin(&arena, "i32");
+    const CBMType *u64 = cbm_type_builtin(&arena, "u64");
+    const CBMType *boolean = cbm_type_builtin(&arena, "bool");
+    const CBMType *unit = cbm_type_builtin(&arena, "()");
+    const CBMType *reference = cbm_type_reference(&arena, cbm_type_builtin(&arena, "str"));
+    const CBMType *pair[] = {i32, boolean};
+    const CBMType *big_tuple[16];
+    for (int i = 0; i < 16; i++) {
+        big_tuple[i] = i32;
+    }
+    const CBMType *vector_hint = cbm_type_template(&arena, "alloc.vec.Vec", &u64, 1);
+    const CBMType *map_args[] = {i32, u64};
+    const CBMType *map = cbm_type_template(&arena, "alloc.collections.HashMap", map_args, 2);
+    const CBMType *result = cbm_type_template(&arena, "core.result.Result", map_args, 2);
+    const CBMType *future = cbm_type_template(&arena, "core.future.Future", &u64, 1);
+    const struct {
+        const char *expression;
+        const CBMType *type;
+        const CBMType *hint;
+    } cases[] = {
+        {NULL, unknown, NULL},
+        {"34", i32, NULL},
+        {"0b11u64", u64, NULL},
+        {"0xff_u16", cbm_type_builtin(&arena, "u16"), NULL},
+        {"-7i16", cbm_type_builtin(&arena, "i16"), NULL},
+        {"4.2", cbm_type_builtin(&arena, "f64"), NULL},
+        {"4.2e-3f32", cbm_type_builtin(&arena, "f32"), NULL},
+        {"\"hello\"", reference, NULL},
+        {"r#\"hello\"#", reference, NULL},
+        {"'q'", cbm_type_builtin(&arena, "char"), NULL},
+        {"true", boolean, NULL},
+        {"format!(\"hello\")", cbm_type_named(&arena, "alloc.string.String"), NULL},
+        {"println!(\"hello\")", unit, NULL},
+        {"vec![1]", vector_hint, vector_hint},
+        {"&values", cbm_type_reference(&arena, vector_hint), NULL},
+        {"*&1u64", u64, NULL},
+        {"!1u64", boolean, NULL},
+        {"1u64 + 2i32", u64, NULL},
+        {"1u64 <= 2i32", boolean, NULL},
+        {"(values)[0]", u64, NULL},
+        {"map[0]", u64, NULL},
+        {"result?", i32, NULL},
+        {"future.await", u64, NULL},
+        {"1 as u64", u64, NULL},
+        {"Widget {}", cbm_type_named(&arena, "demo.main.Widget"), NULL},
+        {"(1,)", i32, NULL},
+        {"(1, true)", cbm_type_tuple(&arena, pair, 2), NULL},
+        {"(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, true)",
+         cbm_type_tuple(&arena, big_tuple, 16), NULL},
+        {"[1u64, 2]", cbm_type_slice(&arena, u64), NULL},
+        {"[]", unknown, NULL},
+        {"1u64..=5", cbm_type_template(&arena, "core.iter.Iterator", &u64, 1), NULL},
+        {"..", cbm_type_template(&arena, "core.iter.Iterator", NULL, 0), NULL},
+        {"if true { 1u64 } else { 2 }", u64, NULL},
+        {"match true { true => 1u64, false => 2 }", u64, NULL},
+        {"{ let x = false; }", unit, NULL},
+        {"{ let x = false; 1u64 }", u64, NULL},
+        {"loop {}", unit, NULL},
+        {"|| 1u64", cbm_type_func(&arena, NULL, NULL, NULL), NULL},
+        {"return", cbm_type_builtin(&arena, "!"), NULL},
+        {"()", unit, NULL},
+        {"absent", u64, u64},
+    };
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_rust()));
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const char *source = cases[i].expression
+            ? cbm_arena_sprintf(&arena, "fn example() { let value = %s; }", cases[i].expression)
+            : "";
+        int len = (int)strlen(source);
+        TSTree *tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)len);
+        ASSERT_NOT_NULL(tree);
+        TSNode root = ts_tree_root_node(tree);
+        ASSERT_FALSE(ts_node_has_error(root));
+        TSNode fn = ts_node_named_child(root, 0);
+        TSNode body = ts_node_child_by_field_name(fn, "body", 4);
+        TSNode statement = ts_node_named_child(body, 0);
+        TSNode node = ts_node_child_by_field_name(statement, "value", 5);
+        if (cases[i].expression) {
+            ASSERT_FALSE(ts_node_is_null(node));
+        }
+        RustLSPContext ctx;
+        rust_lsp_init(&ctx, &arena, source, len, NULL, "demo.main", NULL);
+        cbm_scope_bind(ctx.current_scope, "values", vector_hint);
+        cbm_scope_bind(ctx.current_scope, "map", map);
+        cbm_scope_bind(ctx.current_scope, "result", result);
+        cbm_scope_bind(ctx.current_scope, "future", future);
+        const CBMType *got = cases[i].hint
+            ? rust_eval_expr_typed(&ctx, node, cases[i].hint)
+            : rust_eval_expr_type(&ctx, node);
+        const CBMType *want = cases[i].hint
+            ? cbm_rust_eval_expr_typed_c(&ctx, node, cases[i].hint)
+            : cbm_rust_eval_expr_type_c(&ctx, node);
+        if (!cbm_type_equal(got, want) || !cbm_type_equal(got, cases[i].type)) {
+            printf("\n  Rust value type differs for %s\n",
+                   cases[i].expression ? cases[i].expression : "(empty input)");
+        }
+        ASSERT_TRUE(cbm_type_equal(got, want));
+        ASSERT_TRUE(cbm_type_equal(got, cases[i].type));
+        ts_tree_delete(tree);
+    }
+    ts_parser_delete(parser);
+    cbm_arena_destroy(&arena);
+    printf("\n  Verified %zu Rust value type parity cases.\n", sizeof(cases) / sizeof(cases[0]));
+    PASS();
+}
+
 void suite_rust_lsp(void) {
+    RUN_TEST(rustlsp_value_type_parity);
     RUN_TEST(rustlsp_bounds_regression);
     RUN_TEST(rustlsp_statement_binding_regression);
     RUN_TEST(rustlsp_source_range_regression);
