@@ -3275,6 +3275,107 @@ TEST(pylsp_eval_cache_failures) {
     PASS();
 }
 
+static int compare_python_expressions(const char *source, int min_resolved) {
+    cbm_py_lsp_test_use_c_expression(true);
+    (void)cbm_lsp_work_take();
+    CBMFileResult *c = extract_py(source);
+    uint64_t c_work = cbm_lsp_work_take();
+    cbm_py_lsp_test_use_c_expression(false);
+    CBMFileResult *rust = extract_py(source);
+    uint64_t rust_work = cbm_lsp_work_take();
+
+    ASSERT_NOT_NULL(c);
+    ASSERT_NOT_NULL(rust);
+    ASSERT_EQ(rust->has_error, c->has_error);
+    ASSERT_EQ(rust->lsp_skipped, c->lsp_skipped);
+    ASSERT_EQ(rust->parse_incomplete, c->parse_incomplete);
+    ASSERT_STR_EQ(rust->error_msg, c->error_msg);
+    ASSERT_EQ(rust_work, c_work);
+    ASSERT_GTE(c->resolved_calls.count, min_resolved);
+    ASSERT_EQ(rust->resolved_calls.count, c->resolved_calls.count);
+    for (int i = 0; i < c->resolved_calls.count; ++i) {
+        const CBMResolvedCall *expected = &c->resolved_calls.items[i];
+        const CBMResolvedCall *actual = &rust->resolved_calls.items[i];
+        ASSERT_STR_EQ(actual->caller_qn, expected->caller_qn);
+        ASSERT_STR_EQ(actual->callee_qn, expected->callee_qn);
+        ASSERT_STR_EQ(actual->strategy, expected->strategy);
+        ASSERT_STR_EQ(actual->reason, expected->reason);
+        ASSERT_STR_EQ(actual->callee_sig, expected->callee_sig);
+        ASSERT_EQ(actual->kind, expected->kind);
+        ASSERT_EQ(actual->source_origin, expected->source_origin);
+        ASSERT_EQ(actual->site_start_byte, expected->site_start_byte);
+        ASSERT_EQ(actual->site_end_byte, expected->site_end_byte);
+        ASSERT(actual->confidence == expected->confidence);
+    }
+    ASSERT_EQ(rust->calls.count, c->calls.count);
+    for (int i = 0; i < c->calls.count; ++i) {
+        const CBMCall *expected = &c->calls.items[i];
+        const CBMCall *actual = &rust->calls.items[i];
+        ASSERT_STR_EQ(actual->callee_name, expected->callee_name);
+        ASSERT_STR_EQ(actual->enclosing_func_qn, expected->enclosing_func_qn);
+        ASSERT_EQ(actual->site_start_byte, expected->site_start_byte);
+        ASSERT_EQ(actual->site_end_byte, expected->site_end_byte);
+        ASSERT_EQ(actual->requires_lsp_resolution, expected->requires_lsp_resolution);
+    }
+    cbm_free_result(c);
+    cbm_free_result(rust);
+    PASS();
+}
+
+TEST(pylsp_expression_empty_and_partial_parity) {
+    ASSERT_EQ(compare_python_expressions("", 0), 0);
+    return compare_python_expressions("def broken():\n    return (foo()[\n", 0);
+}
+
+TEST(pylsp_expression_containers_and_operators_parity) {
+    static const char source[] =
+        "class Item:\n"
+        "    def done(self): return 1\n"
+        "    def __add__(self, other) -> Item: return self\n"
+        "class Holder:\n"
+        "    def __init__(self, item: Item): self.item = item\n"
+        "def use(a: Item, flag: bool):\n"
+        "    ((a + Item())).done()\n"
+        "    ([a][0]).done()\n"
+        "    {\"key\": a}[\"key\"].done()\n"
+        "    value = {\"key\": a}\n"
+        "    value.pop(\"key\").done()\n"
+        "    (a if flag else a).done()\n"
+        "    Holder(a).item.done()\n"
+        "    a.done()\n";
+    return compare_python_expressions(source, 3);
+}
+
+TEST(pylsp_expression_typed_calls_parity) {
+    static const char source[] =
+        "from typing import Callable, cast, assert_type\n"
+        "import os\n"
+        "class Item:\n"
+        "    def done(self): return 1\n"
+        "def factory() -> Callable[[], Item]: ...\n"
+        "async def load() -> Item: return Item()\n"
+        "async def use(make: Callable[[], Item], value: object, xs: list[Item]):\n"
+        "    cast(Item, value).done()\n"
+        "    assert_type(cast(Item, value), Item).done()\n"
+        "    next(iter(xs)).done()\n"
+        "    make().done()\n"
+        "    factory()().done()\n"
+        "    (await load()).done()\n"
+        "    os.getcwd()\n";
+    return compare_python_expressions(source, 3);
+}
+
+TEST(pylsp_expression_long_chains_parity) {
+    for (int receiver = 0; receiver < 2; ++receiver) {
+        char *source = pylsp_long_chain_source(receiver != 0, pylsp_long_chain_sizes[0]);
+        ASSERT_NOT_NULL(source);
+        int result = compare_python_expressions(source, 3);
+        free(source);
+        ASSERT_EQ(result, 0);
+    }
+    PASS();
+}
+
 /* The full per-file extraction runs at the smallest size only: its Python
  * usage pass climbs every identifier's ancestors with ts_node_parent, itself
  * O(depth), which is cubic in one deep expression -- a separate cost outside
@@ -6305,6 +6406,10 @@ SUITE(py_lsp) {
     RUN_TEST(pylsp_eval_cache_scope_replay);
     RUN_TEST(pylsp_eval_cache_long_chain);
     RUN_TEST(pylsp_eval_cache_failures);
+    RUN_TEST(pylsp_expression_empty_and_partial_parity);
+    RUN_TEST(pylsp_expression_containers_and_operators_parity);
+    RUN_TEST(pylsp_expression_typed_calls_parity);
+    RUN_TEST(pylsp_expression_long_chains_parity);
     RUN_TEST(pylsp_range_order_boundaries_and_null_contract);
     RUN_TEST(pylsp_range_growth_rebuild_seal_and_independent_failure);
     RUN_TEST(pylsp_range_invalid_snapshot_uses_complete_scan);
