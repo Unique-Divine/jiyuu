@@ -2393,6 +2393,74 @@ TEST(tslsp_registry_population_cross_signatures) {
     PASS();
 }
 
+static int check_cross_selection(bool project, const char *module, const char **types,
+                                 const char **functions) {
+    CBMLSPDef defs[] = {
+        {.label = "Class", .qualified_name = "file.First", .short_name = "First",
+         .def_module_qn = "file", .lang = CBM_LANG_TYPESCRIPT, .field_defs = "id:number"},
+        {.label = "Function", .qualified_name = "lib.run", .short_name = "run",
+         .def_module_qn = "lib", .lang = CBM_LANG_JAVASCRIPT, .return_types = "string"},
+        {.label = "Class", .qualified_name = "file.Foreign", .short_name = "Foreign",
+         .def_module_qn = "file", .lang = CBM_LANG_GO, .field_defs = "name:string"},
+        {.label = "Interface", .qualified_name = "file.Second", .short_name = "Second",
+         .def_module_qn = "file", .lang = CBM_LANG_TSX},
+        {.label = "Class", .qualified_name = "MissingModule", .short_name = "MissingModule",
+         .lang = CBM_LANG_GO},
+        {.label = "Class", .qualified_name = "EmptyModule", .short_name = "EmptyModule",
+         .def_module_qn = "", .lang = CBM_LANG_TSX},
+        {.label = "Function", .qualified_name = "file2.run", .short_name = "run",
+         .def_module_qn = "file2", .lang = CBM_LANG_TYPESCRIPT, .return_types = "number"},
+    };
+    int count = sizeof(defs) / sizeof(defs[0]);
+    long budgets[2];
+    for (int j = 0; j < 2; j++) {
+        CBMArena arena;
+        cbm_arena_init(&arena);
+        CBMTypeRegistry reg;
+        cbm_registry_init(&reg, &arena);
+        cbm_ts_lsp_test_set_type_budget(10000);
+        if (project)
+            cbm_ts_lsp_test_register_project_defs(&arena, &reg, defs, count, j == 0);
+        else
+            cbm_ts_lsp_test_register_overlay_defs(&arena, &reg, defs, count, module, j == 0);
+        budgets[j] = cbm_ts_lsp_test_budget_remaining();
+        int i = 0;
+        for (; types[i]; i++) {
+            ASSERT(i < reg.type_count);
+            ASSERT_STR_EQ(reg.types[i].qualified_name, types[i]);
+        }
+        ASSERT_EQ(reg.type_count, i);
+        i = 0;
+        for (; functions[i]; i++) {
+            ASSERT(i < reg.func_count);
+            ASSERT_STR_EQ(reg.funcs[i].qualified_name, functions[i]);
+        }
+        ASSERT_EQ(reg.func_count, i);
+        cbm_arena_destroy(&arena);
+    }
+    ASSERT_EQ(budgets[0], budgets[1]);
+    return 0;
+}
+
+TEST(tslsp_cross_selection_project) {
+    const char *types[] = {"file.First", "file.Second", "EmptyModule", NULL};
+    const char *funcs[] = {"lib.run", "file2.run", NULL};
+    return check_cross_selection(true, NULL, types, funcs);
+}
+
+TEST(tslsp_cross_selection_overlay) {
+    const char *types[] = {"file.First", "file.Foreign", "file.Second", NULL};
+    const char *funcs[] = {NULL};
+    return check_cross_selection(false, "file", types, funcs);
+}
+
+TEST(tslsp_cross_selection_overlay_module_edges) {
+    const char *empty_module_types[] = {"MissingModule", "EmptyModule", NULL};
+    const char *no_rows[] = {NULL};
+    ASSERT_EQ(check_cross_selection(false, "", empty_module_types, no_rows), 0);
+    return check_cross_selection(false, NULL, no_rows, no_rows);
+}
+
 static int check_interface_signature(const char *source, const char *const *params,
                                      const char *return_type, int minimum) {
     TSParser *parser = ts_parser_new();
@@ -8105,6 +8173,9 @@ SUITE(ts_lsp) {
     RUN_TEST(tslsp_registry_population_file_signatures);
     RUN_TEST(tslsp_registry_population_cross_shapes);
     RUN_TEST(tslsp_registry_population_cross_signatures);
+    RUN_TEST(tslsp_cross_selection_project);
+    RUN_TEST(tslsp_cross_selection_overlay);
+    RUN_TEST(tslsp_cross_selection_overlay_module_edges);
     RUN_TEST(tslsp_walk_pending_count_rejects_overflow);
     RUN_TEST(tslsp_signature_walk_lookup_scales_linearly);
     RUN_TEST(tslsp_stress_declarations_past_stack_cap);
