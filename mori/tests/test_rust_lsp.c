@@ -8466,7 +8466,157 @@ TEST(rustlsp_macro_expansion_regression) {
     PASS();
 }
 
+extern const char *cbm_rust_binop_trait_method(const char *operator_text);
+extern const char *cbm_rust_binop_trait_method_c(const char *operator_text);
+extern void cbm_rust_emit_operator(RustLSPContext *ctx, const CBMTypeRegistry *registry,
+                                     const CBMType *receiver, const char *method,
+                                     const TSNode *site, int inject_calls);
+extern void cbm_rust_emit_operator_c(RustLSPContext *ctx, const CBMType *receiver,
+                                      const char *method, TSNode site);
+
+TEST(rustlsp_operator_parity) {
+    const struct { const char *symbol; const char *method; } operators[] = {
+        {"+", "add"}, {"-", "sub"}, {"*", "mul"}, {"/", "div"}, {"%", "rem"},
+        {"&", "bitand"}, {"|", "bitor"}, {"^", "bitxor"}, {"<<", "shl"}, {">>", "shr"},
+        {"&&", NULL}, {"==", NULL}, {"", NULL}, {NULL, NULL},
+    };
+    for (size_t i = 0; i < sizeof(operators) / sizeof(operators[0]); i++) {
+        const char *symbol = operators[i].symbol;
+        const char *result = cbm_rust_binop_trait_method(symbol);
+        ASSERT_STR_EQ(cbm_rust_binop_trait_method_c(symbol), result);
+        ASSERT_STR_EQ(operators[i].method, result);
+    }
+    const char *source = "fn run() { x + y }";
+    int len = (int)strlen(source);
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_rust()));
+    TSTree *tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)len);
+    ASSERT_NOT_NULL(tree);
+    TSNode root = ts_tree_root_node(tree);
+    ASSERT_FALSE(ts_node_has_error(root));
+    TSNode function = ts_node_named_child(root, 0);
+    ASSERT_FALSE(ts_node_is_null(function));
+    TSNode body = ts_node_child_by_field_name(function, "body", 4);
+    ASSERT_FALSE(ts_node_is_null(body));
+    TSNode site = ts_node_named_child(body, 0);
+    ASSERT_FALSE(ts_node_is_null(site));
+    ASSERT_STR_EQ("binary_expression", ts_node_type(site));
+
+    CBMArena arena, reference_arena;
+    cbm_arena_init(&arena);
+    cbm_arena_init(&reference_arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    cbm_registry_add_type(&registry, (CBMRegisteredType){
+        .qualified_name = "demo.main.Widget", .short_name = "Widget",
+    });
+    cbm_registry_add_func(&registry, (CBMRegisteredFunc){
+        .qualified_name = "demo.main.Widget.add", .receiver_type = "demo.main.Widget",
+        .short_name = "add",
+    });
+    cbm_registry_finalize(&registry);
+    const CBMType *widget = cbm_type_named(&arena, "demo.main.Widget");
+    const CBMType *wrapped = cbm_type_reference(&arena, cbm_type_pointer(&arena, widget));
+    const struct {
+        const CBMType *receiver;
+        const char *method;
+        bool has_site;
+        bool synthetic;
+        bool generated;
+        bool has_output;
+        int rows;
+        int carriers;
+    } cases[] = {
+        {widget, "add", true, false, false, true, 1, 1},
+        {wrapped, "add", true, false, false, true, 1, 1},
+        {cbm_type_builtin(&arena, "i32"), "add", true, false, false, true, 0, 0},
+        {cbm_type_named(&arena, "i32"), "add", true, false, false, true, 0, 0},
+        {widget, "missing", true, false, false, true, 0, 0},
+        {widget, "add", true, true, false, true, 1, 1},
+        {widget, "add", true, false, true, true, 1, 0},
+        {widget, "add", false, false, false, true, 1, 0},
+        {widget, "add", true, false, false, false, 0, 1},
+        {NULL, "add", true, false, false, true, 0, 0},
+        {widget, NULL, true, false, false, true, 0, 0},
+    };
+    uint32_t start = ts_node_start_byte(site);
+    uint32_t end = ts_node_end_byte(site);
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        CBMResolvedCallArray rows = {0}, reference_rows = {0};
+        CBMCallArray calls = {0}, reference_calls = {0};
+        RustLSPContext actual, reference;
+        rust_lsp_init(&actual, &arena, source, len, &registry, "demo.main",
+                      cases[i].has_output ? &rows : NULL);
+        rust_lsp_init(&reference, &reference_arena, source, len, &registry, "demo.main",
+                      cases[i].has_output ? &reference_rows : NULL);
+        actual.enclosing_func_qn = reference.enclosing_func_qn = "demo.main.run";
+        actual.syn_calls = &calls;
+        reference.syn_calls = &reference_calls;
+        actual.emit_site_start_byte = reference.emit_site_start_byte = 41;
+        actual.emit_site_end_byte = reference.emit_site_end_byte = 42;
+        if (cases[i].synthetic) {
+            actual.inject_syn_calls = reference.inject_syn_calls = 1;
+            actual.site_map_active = reference.site_map_active = true;
+            actual.site_map_synthetic_end_byte = reference.site_map_synthetic_end_byte = (uint32_t)len;
+            actual.site_map_original_start_byte = reference.site_map_original_start_byte = 100;
+        }
+        if (cases[i].generated) {
+            actual.root_source = reference.root_source = "";
+        }
+        TSNode at = cases[i].has_site ? site : (TSNode){0};
+        cbm_rust_emit_operator(&actual, &registry, cases[i].receiver, cases[i].method, &at,
+                               actual.inject_syn_calls);
+        cbm_rust_emit_operator_c(&reference, cases[i].receiver, cases[i].method, at);
+        ASSERT_EQ(reference_rows.count, rows.count);
+        ASSERT_EQ(reference_calls.count, calls.count);
+        ASSERT_EQ(cases[i].rows, rows.count);
+        ASSERT_EQ(cases[i].carriers, calls.count);
+        bool mapped = cases[i].has_site && !cases[i].generated;
+        uint32_t offset = cases[i].synthetic ? 100 : 0;
+        if (rows.count) {
+            const CBMResolvedCall *row = &rows.items[0], *other = &reference_rows.items[0];
+            ASSERT_STR_EQ(other->caller_qn, row->caller_qn);
+            ASSERT_STR_EQ(other->callee_qn, row->callee_qn);
+            ASSERT_STR_EQ(other->strategy, row->strategy);
+            ASSERT_STR_EQ(other->reason, row->reason);
+            ASSERT_EQ(other->kind, row->kind);
+            ASSERT_TRUE(other->confidence == row->confidence);
+            ASSERT_EQ(other->site_start_byte, row->site_start_byte);
+            ASSERT_EQ(other->site_end_byte, row->site_end_byte);
+            ASSERT_STR_EQ("demo.main.run", row->caller_qn);
+            ASSERT_STR_EQ("demo.main.Widget.add", row->callee_qn);
+            ASSERT_STR_EQ("lsp_operator_trait", row->strategy);
+            ASSERT_TRUE(CBM_RUST_CONF_OPERATOR == row->confidence);
+            ASSERT_EQ(mapped ? start + offset : 0, row->site_start_byte);
+            ASSERT_EQ(mapped ? end + offset : 0, row->site_end_byte);
+        }
+        if (calls.count) {
+            const CBMCall *call = &calls.items[0], *other = &reference_calls.items[0];
+            ASSERT_STR_EQ(other->callee_name, call->callee_name);
+            ASSERT_STR_EQ(other->enclosing_func_qn, call->enclosing_func_qn);
+            ASSERT_EQ(other->site_start_byte, call->site_start_byte);
+            ASSERT_EQ(other->site_end_byte, call->site_end_byte);
+            ASSERT_EQ(other->requires_lsp_resolution, call->requires_lsp_resolution);
+            ASSERT_STR_EQ("add", call->callee_name);
+            ASSERT_EQ(start + offset, call->site_start_byte);
+            ASSERT_EQ(end + offset, call->site_end_byte);
+            ASSERT_TRUE(call->requires_lsp_resolution);
+        }
+        ASSERT_EQ(41, actual.emit_site_start_byte);
+        ASSERT_EQ(42, actual.emit_site_end_byte);
+    }
+    cbm_arena_destroy(&reference_arena);
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+    ts_parser_delete(parser);
+    printf("\n  Verified %zu Rust operator tokens and %zu emission cases for parity.\n",
+           sizeof(operators) / sizeof(operators[0]), sizeof(cases) / sizeof(cases[0]));
+    PASS();
+}
+
 void suite_rust_lsp(void) {
+    RUN_TEST(rustlsp_operator_parity);
     RUN_TEST(rustlsp_macro_expansion_regression);
     RUN_TEST(rustlsp_macro_rules_regression);
     RUN_TEST(rustlsp_value_type_regression);
