@@ -3,7 +3,7 @@
 use std::ffi::{CStr, c_char, c_void};
 
 use crate::go_eval::native::{Type, cbm_type_builtin, cbm_type_named};
-use crate::native_tree::{BorrowedNode as Node, RawNode};
+use crate::native_tree::BorrowedNode as Node;
 use crate::native_type_registry::Arena;
 use crate::php_body_walk::arguments;
 use crate::php_file_walk::cbm_php_visit_file_statement;
@@ -279,26 +279,14 @@ impl Narrowing {
 
 /// # Safety
 /// The native PHP context and the parsed statement stay live through the walk.
-#[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn cbm_php_if_narrowing(
-    ctx: *mut PhpContext,
-    node: &RawNode,
-) {
-    if !node.is_null() {
-        let arena = unsafe { cbm_php_scope_view(ctx) }.arena;
-        Narrowing { ctx, arena }.conditional(unsafe { Node::from_root(node) });
-    }
+pub(crate) unsafe fn narrow_if(ctx: *mut PhpContext, node: Node<'_>) {
+    let arena = unsafe { cbm_php_scope_view(ctx) }.arena;
+    Narrowing { ctx, arena }.conditional(node);
 }
 
 /// # Safety
 /// The native PHP context and the parsed call stay live through the walk.
-#[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn cbm_php_assert_narrowing(
-    ctx: *mut PhpContext,
-    node: &RawNode,
-) {
-    if !node.is_null() {
-        let arena = unsafe { cbm_php_scope_view(ctx) }.arena;
-        Narrowing { ctx, arena }.assert(unsafe { Node::from_root(node) });
-    }
+pub(crate) unsafe fn narrow_assert(ctx: *mut PhpContext, node: Node<'_>) {
+    let arena = unsafe { cbm_php_scope_view(ctx) }.arena;
+    Narrowing { ctx, arena }.assert(node);
 }

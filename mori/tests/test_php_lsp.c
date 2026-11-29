@@ -8201,7 +8201,7 @@ TEST(phplsp_statement_bindings) {
     PASS();
 }
 
-TEST(phplsp_narrowing_parity) {
+TEST(phplsp_narrowing) {
     static const char source[] =
         "<?php\n"
         "function walk(Model $named, $left, $right, $quoted, $classref, $negative, $first, $second,\n"
@@ -8252,48 +8252,44 @@ TEST(phplsp_narrowing_parity) {
     cbm_registry_finalize(&reg);
     int mismatches = 0;
     const int count = (int)(sizeof(sites) / sizeof(sites[0]));
-    for (int use_c = 0; use_c <= 1; use_c++) {
-        const char *backend = use_c ? "C" : "Rust";
-        CBMResolvedCallArray calls = {0};
-        PHPLSPContext ctx;
-        php_lsp_init(&ctx, &arena, source, len, &reg, "test.main", &calls);
-        ctx.use_c_narrowing = use_c != 0;
-        CBMScope *scope = ctx.current_scope;
-        php_lsp_process_file(&ctx, ts_tree_root_node(tree));
-        if (calls.count != count || ctx.current_scope != scope) {
-            printf("\n  PHP narrowing %s: %d rows, expected %d and restored scope\n",
-                   backend, calls.count, count);
+    CBMResolvedCallArray calls = {0};
+    PHPLSPContext ctx;
+    php_lsp_init(&ctx, &arena, source, len, &reg, "test.main", &calls);
+    CBMScope *scope = ctx.current_scope;
+    php_lsp_process_file(&ctx, ts_tree_root_node(tree));
+    if (calls.count != count || ctx.current_scope != scope) {
+        printf("\n  PHP narrowing: %d rows, expected %d and restored scope\n",
+               calls.count, count);
+        mismatches++;
+    }
+    const char *search = source;
+    for (int i = 0; i < calls.count && i < count; i++) {
+        const CBMResolvedCall *call = &calls.items[i];
+        const char *site = strstr(search, sites[i]);
+        uint32_t start = site ? (uint32_t)(site - source) : UINT32_MAX;
+        uint32_t end = start + (uint32_t)strlen(sites[i]);
+        const char *callee = strstr(sites[i], "ready") ? "test.main.Model.ready"
+                                                        : "test.main.Model.run";
+        if (!site || !phplookup_same(call->caller_qn, "test.main.walk") ||
+            !phplookup_same(call->callee_qn, callee) ||
+            !phplookup_same(call->strategy, "php_method_typed") || call->reason ||
+            call->kind != CBM_RESOLVED_INVOCATION || call->confidence != 0.95f ||
+            call->site_start_byte != start || call->site_end_byte != end) {
+            printf("\n  PHP narrowing row %d: got %s -> %s [%s %.2f %d %u-%u], "
+                   "expected %s at %u-%u\n", i,
+                   call->caller_qn ? call->caller_qn : "(null)",
+                   call->callee_qn ? call->callee_qn : "(null)",
+                   call->strategy ? call->strategy : "(null)", call->confidence, call->kind,
+                   call->site_start_byte, call->site_end_byte, callee, start, end);
             mismatches++;
         }
-        const char *search = source;
-        for (int i = 0; i < calls.count && i < count; i++) {
-            const CBMResolvedCall *call = &calls.items[i];
-            const char *site = strstr(search, sites[i]);
-            uint32_t start = site ? (uint32_t)(site - source) : UINT32_MAX;
-            uint32_t end = start + (uint32_t)strlen(sites[i]);
-            const char *callee = strstr(sites[i], "ready") ? "test.main.Model.ready"
-                                                            : "test.main.Model.run";
-            if (!site || !phplookup_same(call->caller_qn, "test.main.walk") ||
-                !phplookup_same(call->callee_qn, callee) ||
-                !phplookup_same(call->strategy, "php_method_typed") || call->reason ||
-                call->kind != CBM_RESOLVED_INVOCATION || call->confidence != 0.95f ||
-                call->site_start_byte != start || call->site_end_byte != end) {
-                printf("\n  PHP narrowing %s row %d: got %s -> %s [%s %.2f %d %u-%u], "
-                       "expected %s at %u-%u\n", backend, i,
-                       call->caller_qn ? call->caller_qn : "(null)",
-                       call->callee_qn ? call->callee_qn : "(null)",
-                       call->strategy ? call->strategy : "(null)", call->confidence, call->kind,
-                       call->site_start_byte, call->site_end_byte, callee, start, end);
-                mismatches++;
-            }
-            if (site)
-                search = site + 1;
-        }
+        if (site)
+            search = site + 1;
     }
     cbm_arena_destroy(&arena);
     ts_tree_delete(tree);
     ASSERT_EQ(0, mismatches);
-    printf("\n  Compared %d ordered PHP narrowing rows, including the eight-predicate limit.\n", count);
+    printf("\n  Checked %d ordered PHP narrowing rows, including the eight-predicate limit.\n", count);
     PASS();
 }
 
@@ -8312,7 +8308,7 @@ SUITE(php_lsp) {
     RUN_TEST(phplsp_body_walk);
     RUN_TEST(phplsp_expression_types);
     RUN_TEST(phplsp_statement_bindings);
-    RUN_TEST(phplsp_narrowing_parity);
+    RUN_TEST(phplsp_narrowing);
     RUN_TEST(phplsp_project_function_binding_keeps_its_exact_target);
     RUN_TEST(phplsp_vendor_function_and_const_do_not_veto_project_class_alias);
     RUN_TEST(phplsp_vendor_complete_empty_is_distinct_from_unknown);

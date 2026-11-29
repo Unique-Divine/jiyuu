@@ -8,13 +8,12 @@ use crate::php_callable_sites::is_first_class_callable;
 use crate::php_doc_comments::{cbm_php_bind_doc_tags, cbm_php_clean_doc};
 use crate::php_file_walk::cbm_php_visit_file_statement;
 use crate::php_names::cbm_php_scope_view;
+use crate::php_narrowing::{narrow_assert, narrow_if};
 use crate::php_resolver::native::{PhpContext, cbm_php_node_text};
 use crate::php_scopes::cbm_php_process_function_scope;
 use crate::php_statement_bindings::bind_statement;
 
 unsafe extern "C" {
-    fn cbm_php_body_if(ctx: *mut PhpContext, node: &RawNode);
-    fn cbm_php_body_assert(ctx: *mut PhpContext, node: &RawNode);
     fn cbm_php_body_call(ctx: *mut PhpContext, node: &RawNode, reference: bool);
     fn cbm_php_body_named_receiver(
         ctx: *mut PhpContext,
@@ -143,7 +142,7 @@ impl Walk {
             }
             b"comment" => self.bind_doc(node),
             b"if_statement" => {
-                unsafe { cbm_php_body_if(self.ctx, raw) };
+                unsafe { narrow_if(self.ctx, node) };
                 return;
             }
             b"function_call_expression"
@@ -155,7 +154,7 @@ impl Walk {
                 if !reference {
                     match kind {
                         b"function_call_expression" => {
-                            unsafe { cbm_php_body_assert(self.ctx, raw) };
+                            unsafe { narrow_assert(self.ctx, node) };
                         }
                         b"scoped_call_expression" => {
                             self.bind_static_closure(node)

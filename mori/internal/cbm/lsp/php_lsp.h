@@ -80,9 +80,6 @@ typedef struct {
 
     /* Debug mode (CBM_LSP_DEBUG env). */
     bool debug;
-
-    /* Select the C predicate narrowing for parity. */
-    bool use_c_narrowing;
 } PHPLSPContext;
 
 /* Initialize a PHPLSPContext for processing one file. */
