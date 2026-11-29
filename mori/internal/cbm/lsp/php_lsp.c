@@ -36,7 +36,6 @@
 extern const TSLanguage *tree_sitter_php_only(void);
 
 /* Forward decls */
-static void php_resolve_calls_in_node_inner(PHPLSPContext *ctx, TSNode node);
 extern void cbm_php_walk_body_node(PHPLSPContext *ctx, const TSNode *node);
 
 /* Depth-guarded entry for the AST call-resolution walk. The walk recurses once
@@ -50,13 +49,9 @@ static void php_resolve_calls_in_node(PHPLSPContext *ctx, TSNode node) {
     if (ctx->walk_depth >= cbm_lsp_max_walk_depth())
         return;
     ctx->walk_depth++;
-    if (ctx->use_c_body_walk)
-        php_resolve_calls_in_node_inner(ctx, node);
-    else
-        cbm_php_walk_body_node(ctx, &node);
+    cbm_php_walk_body_node(ctx, &node);
     ctx->walk_depth--;
 }
-extern void cbm_php_process_function_scope(PHPLSPContext *ctx, const TSNode *node);
 static const CBMType *php_substitute_template(CBMArena *arena, const CBMType *t,
                                               const char *const *param_names,
                                               const CBMType *const *args);
@@ -1601,189 +1596,6 @@ const char *cbm_php_body_swap_class(PHPLSPContext *ctx, const char *name) {
     const char *previous = ctx->enclosing_class_qn;
     ctx->enclosing_class_qn = name;
     return previous;
-}
-
-/* Walk a subtree, binding scope and resolving calls. */
-static void php_resolve_calls_in_node_inner(PHPLSPContext *ctx, TSNode node) {
-    if (ts_node_is_null(node))
-        return;
-    const char *kind = ts_node_type(node);
-
-    /* Stop descending into nested function-likes — they are processed by
-     * process_function_like with their own scope. */
-    if (strcmp(kind, "function_definition") == 0 ||
-        strcmp(kind, "function_static_declaration") == 0 ||
-        strcmp(kind, "method_declaration") == 0 || strcmp(kind, "anonymous_function") == 0 ||
-        strcmp(kind, "arrow_function") == 0) {
-        cbm_php_process_function_scope(ctx, &node);
-        return;
-    }
-
-    /* Statement-level scope-binding observers. */
-    if (strcmp(kind, "assignment_expression") == 0) {
-        process_assignment(ctx, node);
-    } else if (strcmp(kind, "foreach_statement") == 0) {
-        process_foreach(ctx, node);
-    } else if (strcmp(kind, "catch_clause") == 0) {
-        process_catch(ctx, node);
-    } else if (strcmp(kind, "comment") == 0) {
-        char *raw = php_node_text(ctx, node);
-        if (raw && raw[0] == '/' && raw[1] == '*' && raw[2] == '*') {
-            char *cleaned = php_lsp_clean_phpdoc(ctx->arena, raw);
-            php_lsp_bind_phpdoc(ctx, cleaned, false);
-        }
-    } else if (strcmp(kind, "if_statement") == 0) {
-        process_if_statement(ctx, node);
-        return; /* process_if_statement already walked body under narrowing */
-    }
-
-    /* Call-resolution dispatch. A first-class callable has the same outer AST
-     * node as an invocation, so carry the semantic kind alongside resolution
-     * and skip invocation-only narrowing/binding effects. */
-    bool is_callable_reference = cbm_php_first_class_callable(&node);
-    CBMResolvedKind resolved_kind =
-        is_callable_reference ? CBM_RESOLVED_CALL_REFERENCE : CBM_RESOLVED_INVOCATION;
-    if (strcmp(kind, "function_call_expression") == 0) {
-        int first = ctx->resolved_calls ? ctx->resolved_calls->count : -1;
-        php_resolve_call(ctx, node, resolved_kind);
-        if (is_callable_reference) {
-            php_stamp_resolved_site(ctx, first, php_callable_reference_leaf(ctx, node));
-        } else {
-            php_stamp_resolved_site(ctx, first, node);
-        }
-        /* assert(...) in current scope narrows sequentially. */
-        if (!is_callable_reference)
-            apply_assert_narrowing(ctx, node);
-    } else if (strcmp(kind, "member_call_expression") == 0 ||
-               strcmp(kind, "nullsafe_member_call_expression") == 0) {
-        int first = ctx->resolved_calls ? ctx->resolved_calls->count : -1;
-        php_resolve_call(ctx, node, resolved_kind);
-        if (is_callable_reference) {
-            php_stamp_resolved_site(ctx, first, php_callable_reference_leaf(ctx, node));
-        } else {
-            php_stamp_resolved_site(ctx, first, node);
-        }
-        /* Closure binding via $f->bindTo($obj). When $f is an inline
-         * closure literal AND the bindTo call's first arg is a typed
-         * variable, walk the closure body with $this rebound. We only
-         * support this for the inline-literal pattern; tracking
-         * Closure-as-value across assignments is deferred (closure
-         * value-typing is Phase 6+ infrastructure). */
-        TSNode obj = ts_node_child_by_field_name(node, "object", 6);
-        TSNode mname = ts_node_child_by_field_name(node, "name", 4);
-        if (!is_callable_reference && !ts_node_is_null(obj) && !ts_node_is_null(mname)) {
-            char *mn = php_node_text(ctx, mname);
-            const char *ok = ts_node_type(obj);
-            if (mn && strcmp(mn, "bindTo") == 0 &&
-                (strcmp(ok, "anonymous_function") == 0 || strcmp(ok, "arrow_function") == 0 ||
-                 strcmp(ok, "parenthesized_expression") == 0)) {
-                /* Resolve the second-arg's class. */
-                TSNode args = ts_node_child_by_field_name(node, "arguments", 9);
-                if (!ts_node_is_null(args)) {
-                    uint32_t anc = ts_node_child_count(args);
-                    for (uint32_t i = 0; i < anc; i++) {
-                        TSNode a = ts_node_child(args, i);
-                        if (ts_node_is_null(a) || !ts_node_is_named(a))
-                            continue;
-                        TSNode v = a;
-                        if (strcmp(ts_node_type(a), "argument") == 0) {
-                            uint32_t bnc = ts_node_child_count(a);
-                            for (uint32_t j = 0; j < bnc; j++) {
-                                TSNode b = ts_node_child(a, j);
-                                if (!ts_node_is_null(b) && ts_node_is_named(b)) {
-                                    v = b;
-                                    break;
-                                }
-                            }
-                        }
-                        const CBMType *t = php_eval_expr_type(ctx, v);
-                        if (t && t->kind == CBM_TYPE_NAMED) {
-                            const char *saved = ctx->enclosing_class_qn;
-                            ctx->enclosing_class_qn = t->data.named.qualified_name;
-                            php_resolve_calls_in_node(ctx, obj);
-                            ctx->enclosing_class_qn = saved;
-                        }
-                        break;
-                    }
-                }
-            }
-        }
-    } else if (strcmp(kind, "scoped_call_expression") == 0) {
-        int first = ctx->resolved_calls ? ctx->resolved_calls->count : -1;
-        php_resolve_call(ctx, node, resolved_kind);
-        if (is_callable_reference) {
-            php_stamp_resolved_site(ctx, first, php_callable_reference_leaf(ctx, node));
-        } else {
-            php_stamp_resolved_site(ctx, first, node);
-        }
-        /* Closure binding via Closure::bind($f, $obj). Same shape as
-         * bindTo: rebind $this when the first arg is a closure literal
-         * and the second arg has a known class. */
-        TSNode scope = ts_node_child_by_field_name(node, "scope", 5);
-        TSNode mname2 = ts_node_child_by_field_name(node, "name", 4);
-        if (!is_callable_reference && !ts_node_is_null(scope) && !ts_node_is_null(mname2)) {
-            char *cls = php_node_text(ctx, scope);
-            char *mn = php_node_text(ctx, mname2);
-            bool is_closure_bind = mn && strcmp(mn, "bind") == 0 && cls &&
-                                   (strcmp(cls, "Closure") == 0 || strcmp(cls, "\\Closure") == 0);
-            if (is_closure_bind) {
-                TSNode args = ts_node_child_by_field_name(node, "arguments", 9);
-                if (!ts_node_is_null(args)) {
-                    TSNode closure_arg;
-                    memset(&closure_arg, 0, sizeof(closure_arg));
-                    TSNode obj_arg;
-                    memset(&obj_arg, 0, sizeof(obj_arg));
-                    int seen = 0;
-                    uint32_t anc = ts_node_child_count(args);
-                    for (uint32_t i = 0; i < anc; i++) {
-                        TSNode a = ts_node_child(args, i);
-                        if (ts_node_is_null(a) || !ts_node_is_named(a))
-                            continue;
-                        TSNode inner = a;
-                        if (strcmp(ts_node_type(a), "argument") == 0) {
-                            uint32_t bnc = ts_node_child_count(a);
-                            for (uint32_t j = 0; j < bnc; j++) {
-                                TSNode b = ts_node_child(a, j);
-                                if (!ts_node_is_null(b) && ts_node_is_named(b)) {
-                                    inner = b;
-                                    break;
-                                }
-                            }
-                        }
-                        if (seen == 0)
-                            closure_arg = inner;
-                        else if (seen == 1)
-                            obj_arg = inner;
-                        seen++;
-                    }
-                    if (!ts_node_is_null(closure_arg) && !ts_node_is_null(obj_arg)) {
-                        const char *ck = ts_node_type(closure_arg);
-                        if (strcmp(ck, "anonymous_function") == 0 ||
-                            strcmp(ck, "arrow_function") == 0) {
-                            const CBMType *t = php_eval_expr_type(ctx, obj_arg);
-                            if (t && t->kind == CBM_TYPE_NAMED) {
-                                const char *saved = ctx->enclosing_class_qn;
-                                ctx->enclosing_class_qn = t->data.named.qualified_name;
-                                php_resolve_calls_in_node(ctx, closure_arg);
-                                ctx->enclosing_class_qn = saved;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    /* Recurse via a cursor (O(n)); ts_node_child(node,i) is O(i) → O(n²) on a wide node. */
-    {
-        TSTreeCursor cursor = ts_tree_cursor_new(node);
-        if (ts_tree_cursor_goto_first_child(&cursor)) {
-            do {
-                php_resolve_calls_in_node(ctx, ts_tree_cursor_current_node(&cursor));
-            } while (ts_tree_cursor_goto_next_sibling(&cursor));
-        }
-        ts_tree_cursor_delete(&cursor);
-    }
 }
 
 /* ── function-like processing ───────────────────────────────────── */

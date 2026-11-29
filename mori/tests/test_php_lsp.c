@@ -7862,7 +7862,7 @@ TEST(phplsp_callable_sites) {
     PASS();
 }
 
-TEST(phplsp_body_walk_parity) {
+TEST(phplsp_body_walk) {
     static const char source[] =
         "<?php\n"
         "class Outer {\n"
@@ -7911,67 +7911,77 @@ TEST(phplsp_body_walk_parity) {
     cbm_registry_init(&reg, &arena);
     cbm_php_register_lsp_defs(&arena, &arena, &reg, defs, (int)(sizeof(defs) / sizeof(defs[0])));
     cbm_registry_finalize(&reg);
-    CBMResolvedCallArray calls[2] = {{0}};
+    static const struct {
+        const char *site;
+        const char *callee;
+        const char *caller;
+        const char *strategy;
+        float confidence;
+        CBMResolvedKind kind;
+        bool repeat_site;
+    } expected[] = {
+        {.site = "$this->ping()", .callee = "test.main.Other.ping", .repeat_site = true},
+        {.site = "$this->ping()", .callee = "test.main.Outer.ping"},
+        {.site = "\\Closure::bind(fn () => $this->ping(), $other)", .callee = "Closure.bind",
+         .strategy = "php_static_unindexed", .confidence = 0.55f},
+        {.site = "$this->ping()", .callee = "test.main.Other.ping", .repeat_site = true},
+        {.site = "$this->ping()", .callee = "test.main.Outer.ping"},
+        {.site = "$this->ping()", .callee = "test.main.Outer.ping"},
+        {.site = "$arg->ping()", .callee = "test.main.Other.ping", .caller = "test.main.inner"},
+        {.site = "$item->ping()", .callee = "test.main.Other.ping"},
+        {.site = "$item->ping()", .callee = "test.main.Other.ping"},
+        {.site = "$other->ping()", .callee = "test.main.Other.ping"},
+        {.site = "$item->ping()", .callee = "test.main.Other.ping"},
+        {.site = "$caught->ping()", .callee = "test.main.WorkError.ping"},
+        {.site = "helper", .callee = "test.main.helper", .strategy = "php_function_global_fallback",
+         .confidence = 0.70f, .kind = CBM_RESOLVED_CALL_REFERENCE},
+        {.site = "helper()", .callee = "test.main.helper", .strategy = "php_function_global_fallback",
+         .confidence = 0.70f},
+    };
+    const int count = (int)(sizeof(expected) / sizeof(expected[0]));
+    CBMResolvedCallArray calls = {0};
+    PHPLSPContext ctx;
+    php_lsp_init(&ctx, &arena, source, source_len, &reg, "test.main", &calls);
+    CBMScope *scope = ctx.current_scope;
+    php_lsp_process_file(&ctx, ts_tree_root_node(tree));
     int mismatches = 0;
-    int rebound[2] = {0};
-    int refs[2] = {0};
-    const char *inline_site = strstr(source, "$this->ping()");
-    const char *static_site = strstr(inline_site + 1, "$this->ping()");
-    for (int use_c = 0; use_c <= 1; use_c++) {
-        PHPLSPContext ctx;
-        php_lsp_init(&ctx, &arena, source, source_len, &reg, "test.main", &calls[use_c]);
-        ctx.use_c_body_walk = use_c != 0;
-        CBMScope *scope = ctx.current_scope;
-        php_lsp_process_file(&ctx, ts_tree_root_node(tree));
-        if (ctx.walk_depth || ctx.current_scope != scope || ctx.enclosing_class_qn ||
-            ctx.enclosing_parent_qn || ctx.enclosing_func_qn) {
-            printf("\n  PHP body walk %s did not restore the outer context\n", use_c ? "C" : "Rust");
-            mismatches++;
-        }
-        for (int i = 0; i < calls[use_c].count; i++) {
-            const CBMResolvedCall *call = &calls[use_c].items[i];
-            if (phplookup_same(call->callee_qn, "test.main.Other.ping") &&
-                (call->site_start_byte == (uint32_t)(inline_site - source) ||
-                 call->site_start_byte == (uint32_t)(static_site - source))) {
-                rebound[use_c]++;
-            }
-            if (call->kind == CBM_RESOLVED_CALL_REFERENCE)
-                refs[use_c]++;
-        }
-        if (rebound[use_c] != 2 || refs[use_c] != 1) {
-            printf("\n  PHP body walk %s: got %d rebound closures and %d references\n",
-                   use_c ? "C" : "Rust", rebound[use_c], refs[use_c]);
-            mismatches++;
-        }
-    }
-    if (calls[0].count != calls[1].count) {
-        printf("\n  PHP body walk call count: C %d, Rust %d\n", calls[1].count, calls[0].count);
+    if (ctx.walk_depth || ctx.current_scope != scope || ctx.enclosing_class_qn ||
+        ctx.enclosing_parent_qn || ctx.enclosing_func_qn || calls.count != count) {
+        printf("\n  PHP body walk: %d rows, expected %d and restored outer context\n", calls.count, count);
         mismatches++;
     }
-    for (int i = 0; i < calls[0].count && i < calls[1].count; i++) {
-        const CBMResolvedCall *rust = &calls[0].items[i];
-        const CBMResolvedCall *c = &calls[1].items[i];
-        if (!phplookup_same(rust->caller_qn, c->caller_qn) ||
-            !phplookup_same(rust->callee_qn, c->callee_qn) ||
-            !phplookup_same(rust->strategy, c->strategy) ||
-            !phplookup_same(rust->reason, c->reason) ||
-            !phplookup_same(rust->callee_sig, c->callee_sig) ||
-            rust->source_origin != c->source_origin ||
-            rust->confidence != c->confidence || rust->kind != c->kind ||
-            rust->site_start_byte != c->site_start_byte || rust->site_end_byte != c->site_end_byte) {
-            printf("\n  PHP body walk row %d: C %s -> %s [%s %d %u-%u], "
-                   "Rust %s -> %s [%s %d %u-%u]\n",
-                   i, c->caller_qn, c->callee_qn, c->strategy, c->kind,
-                   c->site_start_byte, c->site_end_byte, rust->caller_qn, rust->callee_qn,
-                   rust->strategy, rust->kind, rust->site_start_byte, rust->site_end_byte);
+    const char *search = source;
+    for (int i = 0; i < calls.count && i < count; i++) {
+        const CBMResolvedCall *call = &calls.items[i];
+        const char *site = strstr(search, expected[i].site);
+        uint32_t start = site ? (uint32_t)(site - source) : UINT32_MAX;
+        uint32_t end = start + (uint32_t)strlen(expected[i].site);
+        const char *caller = expected[i].caller ? expected[i].caller : "test.main.Outer.run";
+        const char *strategy = expected[i].strategy ? expected[i].strategy : "php_method_typed";
+        float confidence = expected[i].confidence ? expected[i].confidence : 0.95f;
+        CBMResolvedKind kind = expected[i].kind;
+        if (!site || !phplookup_same(call->caller_qn, caller) ||
+            !phplookup_same(call->callee_qn, expected[i].callee) ||
+            !phplookup_same(call->strategy, strategy) || call->reason || call->callee_sig ||
+            call->confidence != confidence || call->kind != kind ||
+            call->site_start_byte != start || call->site_end_byte != end) {
+            printf("\n  PHP body walk row %d: got %s -> %s [%s %.2f %d %u-%u], "
+                   "expected %s -> %s [%s %.2f %d %u-%u]\n",
+                   i, call->caller_qn ? call->caller_qn : "(null)",
+                   call->callee_qn ? call->callee_qn : "(null)",
+                   call->strategy ? call->strategy : "(null)", call->confidence,
+                   call->kind, call->site_start_byte, call->site_end_byte,
+                   caller, expected[i].callee, strategy, confidence, kind, start, end);
             mismatches++;
         }
+        /* Each inline closure is visited with the rebound receiver and in normal order. */
+        if (site)
+            search = site + (expected[i].repeat_site ? 0 : 1);
     }
-    const int count = calls[0].count;
     cbm_arena_destroy(&arena);
     ts_tree_delete(tree);
     ASSERT_EQ(0, mismatches);
-    printf("\n  Compared %d ordered PHP body walk rows, including two rebound closures.\n", count);
+    printf("\n  Checked %d ordered PHP body walk rows, including two rebound closures.\n", count);
     PASS();
 }
 
@@ -7987,7 +7997,7 @@ SUITE(php_lsp) {
     RUN_TEST(phplsp_function_and_class_scopes);
     RUN_TEST(phplsp_call_dispatch);
     RUN_TEST(phplsp_callable_sites);
-    RUN_TEST(phplsp_body_walk_parity);
+    RUN_TEST(phplsp_body_walk);
     RUN_TEST(phplsp_project_function_binding_keeps_its_exact_target);
     RUN_TEST(phplsp_vendor_function_and_const_do_not_veto_project_class_alias);
     RUN_TEST(phplsp_vendor_complete_empty_is_distinct_from_unknown);
