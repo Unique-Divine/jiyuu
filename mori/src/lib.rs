@@ -689,6 +689,10 @@ mod rust_macro_expand;
 mod rust_operator;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/rust_substitute.rs"]
+mod rust_substitute;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/rust_call_output.rs"]
 mod rust_call_output;
 

@@ -400,10 +400,19 @@ static const CBMType *rust_signature_param_type_adapter(CBMArena *arena, const c
  * 5. Generic substitution
  * ════════════════════════════════════════════════════════════════════ */
 
+extern const CBMType *cbm_rust_substitute_type(CBMArena *arena, const CBMType *type,
+                                                const char *const *params,
+                                                const CBMType *const *args);
+
+static const CBMType *rust_substitute_type(CBMArena *arena, const CBMType *type,
+                                           const char **params, const CBMType **args) {
+    return cbm_rust_substitute_type(arena, type, params, args);
+}
+
 /* Recursively substitute every `TYPE_PARAM` reference in `t` whose name
  * matches `params[i]` with `args[i]`. Preserves structure for composite
  * types. */
-static const CBMType *rust_substitute_type(CBMArena *arena, const CBMType *t, const char **params,
+const CBMType *cbm_rust_substitute_type_c(CBMArena *arena, const CBMType *t, const char **params,
                                            const CBMType **args) {
     if (!t || !params || !args) {
         return t;
@@ -418,18 +427,18 @@ static const CBMType *rust_substitute_type(CBMArena *arena, const CBMType *t, co
         return t;
     case CBM_TYPE_REFERENCE:
         return cbm_type_reference(
-            arena, rust_substitute_type(arena, t->data.reference.elem, params, args));
+            arena, cbm_rust_substitute_type_c(arena, t->data.reference.elem, params, args));
     case CBM_TYPE_POINTER:
         return cbm_type_pointer(arena,
-                                rust_substitute_type(arena, t->data.pointer.elem, params, args));
+                                cbm_rust_substitute_type_c(arena, t->data.pointer.elem, params, args));
     case CBM_TYPE_SLICE:
-        return cbm_type_slice(arena, rust_substitute_type(arena, t->data.slice.elem, params, args));
+        return cbm_type_slice(arena, cbm_rust_substitute_type_c(arena, t->data.slice.elem, params, args));
     case CBM_TYPE_TEMPLATE: {
         const CBMType *new_args[16];
         int n = 0;
         for (; n < t->data.template_type.arg_count && n < 16; n++) {
             new_args[n] =
-                rust_substitute_type(arena, t->data.template_type.template_args[n], params, args);
+                cbm_rust_substitute_type_c(arena, t->data.template_type.template_args[n], params, args);
         }
         return cbm_type_template(arena, t->data.template_type.template_name, new_args, n);
     }
@@ -437,7 +446,7 @@ static const CBMType *rust_substitute_type(CBMArena *arena, const CBMType *t, co
         const CBMType *new_elems[16];
         int n = 0;
         for (; n < t->data.tuple.count && n < 16; n++) {
-            new_elems[n] = rust_substitute_type(arena, t->data.tuple.elems[n], params, args);
+            new_elems[n] = cbm_rust_substitute_type_c(arena, t->data.tuple.elems[n], params, args);
         }
         return cbm_type_tuple(arena, new_elems, n);
     }
@@ -1569,7 +1578,7 @@ typedef struct {
 } RustTypeView;
 
 _Static_assert(CBM_TYPE_NAMED == 1 && CBM_TYPE_POINTER == 2 && CBM_TYPE_SLICE == 3 &&
-                   CBM_TYPE_TUPLE == 10 && CBM_TYPE_REFERENCE == 12 &&
+                   CBM_TYPE_TYPE_PARAM == 11 && CBM_TYPE_TUPLE == 10 && CBM_TYPE_REFERENCE == 12 &&
                    CBM_TYPE_TEMPLATE == 14,
                "keep Rust type kinds in sync");
 
@@ -1591,6 +1600,9 @@ RustTypeView cbm_rust_type_view(const CBMType *type) {
     }
     RustTypeView view = {.kind = type->kind};
     switch (type->kind) {
+    case CBM_TYPE_TYPE_PARAM:
+        view.name = type->data.type_param.name;
+        break;
     case CBM_TYPE_NAMED:
         view.name = type->data.named.qualified_name;
         break;
