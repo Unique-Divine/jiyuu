@@ -2627,94 +2627,6 @@ typedef struct {
     int mod;   /* the innermost module from that line on */
 } rs_event_t;
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static atomic_bool rs_test_use_c_lines;
-
-void cbm_doclink_rs_test_use_c_lines(bool enabled) {
-    atomic_store(&rs_test_use_c_lines, enabled);
-}
-
-static int rs_event_cmp(const void *a, const void *b) {
-    const rs_event_t *x = (const rs_event_t *)a;
-    const rs_event_t *y = (const rs_event_t *)b;
-    if (x->line != y->line) {
-        return x->line < y->line ? -1 : 1;
-    }
-    return (x->order > y->order) - (x->order < y->order);
-}
-
-static int rs_scope_cmp(const void *a, const void *b) {
-    const rs_scope_t *x = (const rs_scope_t *)a;
-    const rs_scope_t *y = (const rs_scope_t *)b;
-    if (x->start != y->start) {
-        return x->start < y->start ? -1 : 1;
-    }
-    return (x->end > y->end) - (x->end < y->end);
-}
-
-static int rs_note_cmp(const void *a, const void *b) {
-    const rs_note_t *x = (const rs_note_t *)a;
-    const rs_note_t *y = (const rs_note_t *)b;
-    if (x->line != y->line) {
-        return x->line < y->line ? -1 : 1;
-    }
-    return strcmp(x->text, y->text);
-}
-
-static int rs_line_cmp(const void *a, const void *b) {
-    uint32_t x = *(const uint32_t *)a;
-    uint32_t y = *(const uint32_t *)b;
-    return (x > y) - (x < y);
-}
-
-/* The spans of file `f`: for every line, the innermost inline module. */
-static void rs_file_spans(rs_index_t *ix, rs_file_t *f, rs_event_t *ev) {
-    int n = 0;
-    for (int m = SKIP_ONE; m < f->nmods; m++) {
-        const rs_mod_t *mod = &ix->mods[f->mod_base + m];
-        if (mod->parent < 0) {
-            continue;
-        }
-        ev[n++] = (rs_event_t){.line = mod->start, .order = m, .mod = f->mod_base + m};
-        ev[n++] = (rs_event_t){.line = mod->end + SKIP_ONE, .order = -m, .mod = mod->parent};
-    }
-    if (n > SKIP_ONE) {
-        qsort(ev, (size_t)n, sizeof(rs_event_t), rs_event_cmp);
-    }
-    f->span_first = ix->nspans;
-    ix->spans[ix->nspans++] = (rs_span_t){.from = 0, .mod = f->mod_base};
-    for (int i = 0; i < n; i++) {
-        ix->spans[ix->nspans++] = (rs_span_t){.from = ev[i].line, .mod = ev[i].mod};
-    }
-    f->span_count = ix->nspans - f->span_first;
-}
-
-static void rs_file_lines_c(rs_index_t *ix, rs_file_t *f, rs_event_t *ev) {
-    rs_file_spans(ix, f, ev);
-    if (f->scope_count > SKIP_ONE) {
-        qsort(&ix->scopes[f->scope_first], (size_t)f->scope_count, sizeof(rs_scope_t),
-              rs_scope_cmp);
-    }
-    if (f->local_count > SKIP_ONE) {
-        qsort(&ix->locals[f->local_first], (size_t)f->local_count, sizeof(rs_note_t), rs_note_cmp);
-    }
-    if (f->unowned_count > SKIP_ONE) {
-        qsort(&ix->unowned[f->unowned_first], (size_t)f->unowned_count, sizeof(rs_note_t),
-              rs_note_cmp);
-    }
-    f->test_first = ix->ntest_lines;
-    for (int i = f->item_first; i < f->item_first + f->item_count; i++) {
-        if (ix->items[i].test) {
-            ix->test_lines[ix->ntest_lines++] = ix->items[i].start;
-        }
-    }
-    f->test_count = ix->ntest_lines - f->test_first;
-    if (f->test_count > SKIP_ONE) {
-        qsort(&ix->test_lines[f->test_first], (size_t)f->test_count, sizeof(uint32_t), rs_line_cmp);
-    }
-}
-#endif
-
 typedef struct {
     int parent;
     uint32_t start;
@@ -2762,12 +2674,6 @@ static rs_line_item_t rs_line_item(const rs_index_t *ix, int id) {
 }
 
 static void rs_file_lines(rs_index_t *ix, rs_file_t *f, rs_event_t *ev) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&rs_test_use_c_lines)) {
-        rs_file_lines_c(ix, f, ev);
-        return;
-    }
-#endif
     const rs_line_input_t in = {
         .mod_base = f->mod_base,
         .nmods = f->nmods,
