@@ -92,7 +92,6 @@ static void resolve_method_reference(JavaLSPContext *ctx, TSNode mref,
                                      const CBMRegisteredFunc *outer_resolved, int arg_index,
                                      const CBMType *recv_type);
 bool cbm_java_is_map_like(const char *qn);
-static bool is_map_like(const char *qn);
 
 /* ── Built-in primitive table ─────────────────────────────────────── */
 
@@ -621,254 +620,10 @@ JavaMethodReceiver cbm_java_method_receiver(const CBMType *type) {
     return (JavaMethodReceiver){0};
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-static _Thread_local JavaLSPContext *java_method_reference_ctx;
-static const CBMType *eval_method_invocation_reference(JavaLSPContext *ctx, TSNode node);
-
-const CBMType *java_eval_method_invocation_c(JavaLSPContext *ctx, TSNode node) {
-    JavaLSPContext *previous = java_method_reference_ctx;
-    java_method_reference_ctx = ctx;
-    const CBMType *result = java_eval_expr_type(ctx, node);
-    java_method_reference_ctx = previous;
-    return result;
-}
-#endif
-
 static const CBMType *eval_method_invocation(JavaLSPContext *ctx, TSNode node) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (ctx == java_method_reference_ctx)
-        return eval_method_invocation_reference(ctx, node);
-#endif
     const JavaLookupView view = java_lookup_view(ctx);
     return cbm_java_eval_method_invocation(ctx, &node, &view, ctx->enclosing_super_qn);
 }
-
-static bool is_map_like(const char *qn) {
-    static const char *known[] = {
-        "java.util.Map",
-        "java.util.HashMap",
-        "java.util.TreeMap",
-        "java.util.LinkedHashMap",
-        "java.util.concurrent.ConcurrentHashMap",
-        "java.util.concurrent.ConcurrentMap",
-        NULL,
-    };
-    for (int i = 0; known[i]; i++) {
-        if (strcmp(known[i], qn) == 0)
-            return true;
-    }
-    return false;
-}
-
-#ifdef CBM_ENABLE_TEST_SEAMS
-static const CBMType *java_return_type_of(const CBMRegisteredFunc *f) {
-    if (!f || !f->signature)
-        return cbm_type_unknown();
-    if (f->signature->kind != CBM_TYPE_FUNC)
-        return cbm_type_unknown();
-    const CBMType *const *rets = f->signature->data.func.return_types;
-    if (!rets || !rets[0])
-        return cbm_type_unknown();
-    return rets[0];
-}
-
-/* Well-known generic-type substitution table.
- *
- * For container/wrapper types whose stdlib registration uses
- * java.lang.Object as the return type (because the registry doesn't model
- * Java type variables natively), this helper rewrites the return to the
- * appropriate template argument when the receiver carries one. This is
- * exactly the substitution the JLS §15.12 erasure rules perform.
- *
- * Mapping (one entry per (type, method) pair):
- *   List/Set/Iterator/Optional/Stream/Iterable/Collection/...    .get/.next/... → T0
- *   Map/HashMap/TreeMap/LinkedHashMap/ConcurrentHashMap/...      .get/.put/...  → T1 (V)
- *   Map.Entry                                                    .getValue       → T1
- *   Map.Entry                                                    .getKey         → T0
- *   Function<T,R>.apply / BiFunction<T,U,R>.apply                                → R (last arg)
- *
- * Returns the substituted type, or `fallback` if the receiver isn't a
- * recognized parametric container. */
-static bool is_value_typed_container(const char *qn) {
-    static const char *known[] = {
-        "java.util.List",          "java.util.ArrayList",
-        "java.util.LinkedList",    "java.util.Vector",
-        "java.util.Stack",         "java.util.Set",
-        "java.util.HashSet",       "java.util.TreeSet",
-        "java.util.LinkedHashSet", "java.util.Collection",
-        "java.lang.Iterable",      "java.util.Iterator",
-        "java.util.ListIterator",  "java.util.Optional",
-        "java.util.stream.Stream", "java.util.Queue",
-        "java.util.Deque",         "java.util.ArrayDeque",
-        "java.util.PriorityQueue", NULL,
-    };
-    for (int i = 0; known[i]; i++) {
-        if (strcmp(known[i], qn) == 0)
-            return true;
-    }
-    return false;
-}
-
-static const CBMType *substitute_generic_return(JavaLSPContext *ctx, const char *recv_qn,
-                                                const char *method_name,
-                                                const CBMType *const *arg_arr, int targ_count,
-                                                const CBMType *fallback) {
-    (void)ctx;
-    if (!recv_qn || !method_name || !arg_arr || targ_count <= 0)
-        return fallback;
-    if (!fallback)
-        return fallback;
-    /* Only rewrite Object returns. */
-    if (fallback->kind != CBM_TYPE_NAMED)
-        return fallback;
-    if (strcmp(fallback->data.named.qualified_name, "java.lang.Object") != 0)
-        return fallback;
-
-    if (is_value_typed_container(recv_qn)) {
-        /* For Iterator.next() and List.get/etc. — the element type is T0. */
-        if (strcmp(method_name, "get") == 0 || strcmp(method_name, "set") == 0 ||
-            strcmp(method_name, "remove") == 0 || strcmp(method_name, "next") == 0 ||
-            strcmp(method_name, "peek") == 0 || strcmp(method_name, "poll") == 0 ||
-            strcmp(method_name, "element") == 0 || strcmp(method_name, "first") == 0 ||
-            strcmp(method_name, "last") == 0 || strcmp(method_name, "getFirst") == 0 ||
-            strcmp(method_name, "getLast") == 0 || strcmp(method_name, "removeFirst") == 0 ||
-            strcmp(method_name, "removeLast") == 0 || strcmp(method_name, "orElse") == 0 ||
-            strcmp(method_name, "orElseGet") == 0 || strcmp(method_name, "orElseThrow") == 0 ||
-            strcmp(method_name, "findFirst") == 0 || strcmp(method_name, "findAny") == 0 ||
-            strcmp(method_name, "min") == 0 || strcmp(method_name, "max") == 0 ||
-            strcmp(method_name, "reduce") == 0) {
-            return arg_arr[0] ? arg_arr[0] : fallback;
-        }
-    }
-    if (is_map_like(recv_qn) && targ_count >= 2) {
-        if (strcmp(method_name, "get") == 0 || strcmp(method_name, "put") == 0 ||
-            strcmp(method_name, "remove") == 0 || strcmp(method_name, "getOrDefault") == 0 ||
-            strcmp(method_name, "putIfAbsent") == 0 ||
-            strcmp(method_name, "computeIfAbsent") == 0 || strcmp(method_name, "compute") == 0 ||
-            strcmp(method_name, "merge") == 0) {
-            return arg_arr[1] ? arg_arr[1] : fallback;
-        }
-    }
-    if (strcmp(recv_qn, "java.util.Map.Entry") == 0 && targ_count >= 2) {
-        if (strcmp(method_name, "getValue") == 0 || strcmp(method_name, "setValue") == 0) {
-            return arg_arr[1] ? arg_arr[1] : fallback;
-        }
-        if (strcmp(method_name, "getKey") == 0) {
-            return arg_arr[0] ? arg_arr[0] : fallback;
-        }
-    }
-    /* Function/BiFunction.apply returns R (last template arg). */
-    if ((strcmp(recv_qn, "java.util.function.Function") == 0 ||
-         strcmp(recv_qn, "java.util.function.BiFunction") == 0) &&
-        strcmp(method_name, "apply") == 0) {
-        return arg_arr[targ_count - 1] ? arg_arr[targ_count - 1] : fallback;
-    }
-    if (strcmp(recv_qn, "java.util.function.Supplier") == 0 && strcmp(method_name, "get") == 0) {
-        return arg_arr[0] ? arg_arr[0] : fallback;
-    }
-    return fallback;
-}
-
-static const CBMType *eval_method_invocation_reference(JavaLSPContext *ctx, TSNode node) {
-    TSNode obj = ts_node_child_by_field_name(node, "object", 6);
-    TSNode name_node = ts_node_child_by_field_name(node, "name", 4);
-    if (ts_node_is_null(name_node))
-        return cbm_type_unknown();
-    char *mname = java_node_text(ctx, name_node);
-    if (!mname)
-        return cbm_type_unknown();
-    int arity = count_call_args(node);
-
-    /* No receiver: `foo()` — method is on enclosing class or static import. */
-    if (ts_node_is_null(obj)) {
-        if (ctx->enclosing_class_qn) {
-            const CBMRegisteredFunc *f =
-                java_lookup_method(ctx, ctx->enclosing_class_qn, mname, arity);
-            if (f)
-                return java_return_type_of(f);
-        }
-        for (int i = java_import_first(ctx, mname); i >= 0; i = java_import_next(ctx, mname, i)) {
-            if (ctx->import_kinds[i] != CBM_JAVA_IMPORT_STATIC)
-                continue;
-            if (strcmp(ctx->import_local_names[i], mname) != 0)
-                continue;
-            const char *target = ctx->import_target_qns[i];
-            const char *last_dot = strrchr(target, '.');
-            if (!last_dot)
-                continue;
-            char *cls = cbm_arena_strndup(ctx->arena, target, (size_t)(last_dot - target));
-            const CBMRegisteredFunc *f = java_lookup_method(ctx, cls, mname, arity);
-            if (f)
-                return java_return_type_of(f);
-        }
-        return cbm_type_unknown();
-    }
-
-    /* `super.method()` */
-    if (strcmp(ts_node_type(obj), "super") == 0) {
-        const char *super_qn =
-            ctx->enclosing_super_qn ? ctx->enclosing_super_qn : "java.lang.Object";
-        const CBMRegisteredFunc *f = java_lookup_method(ctx, super_qn, mname, arity);
-        if (f)
-            return java_return_type_of(f);
-        return cbm_type_unknown();
-    }
-
-    /* Static call: `ClassName.method()` where obj is an identifier matching a
-     * known type. */
-    if (strcmp(ts_node_type(obj), "identifier") == 0) {
-        char *oname = java_node_text(ctx, obj);
-        if (oname) {
-            const char *cls_qn = java_resolve_type_name(ctx, oname);
-            if (cls_qn) {
-                /* Only treat as static if there's no local var of that name. */
-                if (cbm_type_is_unknown(cbm_scope_lookup(ctx->current_scope, oname))) {
-                    const CBMRegisteredFunc *f = java_lookup_method(ctx, cls_qn, mname, arity);
-                    if (f)
-                        return java_return_type_of(f);
-                }
-            }
-        }
-    }
-
-    /* Instance call. */
-    const CBMType *recv = java_eval_expr_type(ctx, obj);
-    const CBMType *base = recv;
-    if (base && base->kind == CBM_TYPE_TEMPLATE) {
-        const char *base_qn = base->data.template_type.template_name;
-        if (base_qn) {
-            const CBMRegisteredFunc *f = java_lookup_method(ctx, base_qn, mname, arity);
-            if (f) {
-                const CBMType *ret = java_return_type_of(f);
-                /* Generic substitution + carrier propagation. */
-                const CBMType *subst = substitute_generic_return(
-                    ctx, base_qn, mname, base->data.template_type.template_args,
-                    base->data.template_type.arg_count, ret);
-                if (!subst)
-                    subst = ret;
-                /* Wrap NAMED carriers (Stream, Iterator, Optional, ...) as
-                 * TEMPLATE so chained methods retain type-arg context. */
-                subst = cbm_java_propagate_template(ctx->arena, base_qn, mname,
-                                           base->data.template_type.template_args,
-                                           base->data.template_type.arg_count, subst);
-                return subst;
-            }
-        }
-    }
-    if (base && base->kind == CBM_TYPE_NAMED) {
-        const CBMRegisteredFunc *f =
-            java_lookup_method(ctx, base->data.named.qualified_name, mname, arity);
-        if (f)
-            return java_return_type_of(f);
-    }
-    if (base && base->kind == CBM_TYPE_SLICE) {
-        /* No methods on arrays beyond `length` (handled in field_access). */
-        return cbm_type_unknown();
-    }
-    return cbm_type_unknown();
-}
-
-#endif
 
 /* `new Foo<T>()` */
 static const CBMType *eval_object_creation(JavaLSPContext *ctx, TSNode node) {
@@ -2112,7 +1867,7 @@ static bool method_implies_lambda_args(const char *recv_qn, const char *method_n
         }
     }
     /* Map<K,V>.forEach takes BiConsumer<K, V> (2 params). */
-    if (is_map_like(recv_qn) && targ_count >= 2) {
+    if (cbm_java_is_map_like(recv_qn) && targ_count >= 2) {
         if (strcmp(method_name, "forEach") == 0 || strcmp(method_name, "replaceAll") == 0 ||
             strcmp(method_name, "compute") == 0 || strcmp(method_name, "computeIfPresent") == 0 ||
             strcmp(method_name, "merge") == 0) {
@@ -2181,7 +1936,7 @@ const CBMType *cbm_java_propagate_template(CBMArena *a, const char *recv_qn, con
     }
 
     /* Map.keySet → Set<K>, Map.values → Collection<V>, Map.entrySet → Set<Entry<K,V>>. */
-    if (is_map_like(recv_qn) && recv_targ_count >= 2) {
+    if (cbm_java_is_map_like(recv_qn) && recv_targ_count >= 2) {
         const CBMType **args = (const CBMType **)cbm_arena_alloc(a, 2 * sizeof(*args));
         if (!args)
             return return_t;

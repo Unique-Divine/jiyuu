@@ -2492,7 +2492,7 @@ TEST(jlsp_access_regression) {
     PASS();
 }
 
-TEST(jlsp_method_invocation_parity) {
+TEST(jlsp_method_invocation_regression) {
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
     if (!ts_parser_set_language(parser, tree_sitter_java())) {
@@ -2651,11 +2651,10 @@ TEST(jlsp_method_invocation_parity) {
             mismatches++;
         } else {
             ctx.enclosing_super_qn = cases[i].super_qn;
-            const CBMType *c = java_eval_method_invocation_c(&ctx, node);
-            const CBMType *rust = java_eval_expr_type(&ctx, node);
-            if (!cbm_type_equal(c, rust) || !cbm_type_equal(cases[i].expected, rust)) {
-                printf("\n  Java invocation case %zu (%s): C kind %d, Rust kind %d, expected kind %d\n",
-                       i, expression ? expression : "(none)", c->kind, rust->kind,
+            const CBMType *actual = java_eval_expr_type(&ctx, node);
+            if (!cbm_type_equal(cases[i].expected, actual)) {
+                printf("\n  Java invocation case %zu (%s): kind %d, expected kind %d\n",
+                       i, expression ? expression : "(none)", actual->kind,
                        cases[i].expected->kind);
                 mismatches++;
             }
@@ -2667,7 +2666,7 @@ TEST(jlsp_method_invocation_parity) {
     cbm_arena_destroy(&arena);
     ts_parser_delete(parser);
     ASSERT_EQ(0, mismatches);
-    printf("\n  Compared %zu Java method invocation type cases in C and Rust.\n", count);
+    printf("\n  Verified %zu Java method invocation type cases.\n", count);
     PASS();
 }
 
@@ -2678,7 +2677,7 @@ void suite_java_lsp(void) {
     RUN_TEST(jlsp_signature_text_regression);
     RUN_TEST(jlsp_expression_dispatch_regression);
     RUN_TEST(jlsp_access_regression);
-    RUN_TEST(jlsp_method_invocation_parity);
+    RUN_TEST(jlsp_method_invocation_regression);
     /* Strings / java.lang */
     RUN_TEST(jlsp_string_length);
     RUN_TEST(jlsp_string_concat_method);
