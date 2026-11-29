@@ -2162,61 +2162,10 @@ extern void cbm_kotlin_bind_destructuring(KotlinLSPContext *ctx, CBMArena *arena
                                             CBMScope **scope, const TSNode *property,
                                             const TSNode *variables);
 void cbm_kotlin_emit_destructure_call(KotlinLSPContext *ctx, const char *qn, const TSNode *site);
-void cbm_kotlin_bind_destructuring_c(KotlinLSPContext *ctx, TSNode prop, TSNode multi);
 
 void cbm_kotlin_emit_destructure_call(KotlinLSPContext *ctx, const char *qn, const TSNode *site) {
     cbm_ffi_ts_node_written(site);
     kt_emit_resolved_at(ctx, qn, "lsp_kt_destructure", KT_CONF_METHOD, *site);
-}
-
-void cbm_kotlin_bind_destructuring_c(KotlinLSPContext *ctx, TSNode prop, TSNode multi) {
-    /* Find the initializer expression — the last named child of `prop`
-     * that's not the modifiers/multi_variable_declaration. */
-    uint32_t nc = ts_node_named_child_count(prop);
-    TSNode init;
-    memset(&init, 0, sizeof(init));
-    for (uint32_t i = nc; i > 0; i--) {
-        TSNode c = ts_node_named_child(prop, i - 1);
-        const char *k = ts_node_type(c);
-        if (strcmp(k, "modifiers") == 0 || strcmp(k, "multi_variable_declaration") == 0) {
-            continue;
-        }
-        init = c;
-        break;
-    }
-    const CBMType *init_t = cbm_type_unknown();
-    if (!ts_node_is_null(init)) {
-        init_t = kotlin_eval_expr_type(ctx, init);
-    }
-    /* Emit componentN calls for each variable in the multi-decl. */
-    if (init_t && !cbm_type_is_unknown(init_t)) {
-        const char *iqn = kt_type_qn_of(init_t);
-        uint32_t mnc = ts_node_named_child_count(multi);
-        for (uint32_t i = 0; i < mnc; i++) {
-            TSNode v = ts_node_named_child(multi, i);
-            if (!kt_node_is(v, "variable_declaration")) {
-                continue;
-            }
-            if (iqn) {
-                char comp[16];
-                snprintf(comp, sizeof(comp), "component%u", i + 1);
-                const CBMRegisteredFunc *rf = kotlin_lookup_method(ctx, iqn, comp);
-                if (rf && rf->qualified_name) {
-                    kt_emit_resolved_at(ctx, rf->qualified_name, "lsp_kt_destructure",
-                                        KT_CONF_METHOD, prop);
-                }
-            }
-            /* Bind variable to unknown type for now. */
-            TSNode vid = kt_name_child(v);
-            if (!ts_node_is_null(vid)) {
-                char *vname = kt_node_text(ctx, vid);
-                if (vname) {
-                    cbm_scope_bind(ctx->current_scope, cbm_arena_strdup(ctx->arena, vname),
-                                   cbm_type_unknown());
-                }
-            }
-        }
-    }
 }
 
 static void kt_bind_property_to_scope(KotlinLSPContext *ctx, TSNode prop) {

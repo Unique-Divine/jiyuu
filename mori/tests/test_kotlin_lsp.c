@@ -41,7 +41,6 @@ extern const TSLanguage *tree_sitter_kotlin(void);
 extern void cbm_kotlin_bind_destructuring(KotlinLSPContext *ctx, CBMArena *arena,
                                             CBMScope **scope, const TSNode *property,
                                             const TSNode *variables);
-extern void cbm_kotlin_bind_destructuring_c(KotlinLSPContext *ctx, TSNode property, TSNode variables);
 extern void cbm_kotlin_register_property_delegate(KotlinLSPContext *ctx,
                                                     const char *const *enclosing_class,
                                                     const char *explicit_owner,
@@ -3349,7 +3348,7 @@ TEST(ktlsp_property_delegate_regression) {
     PASS();
 }
 
-TEST(ktlsp_destructuring_scope_parity) {
+TEST(ktlsp_destructuring_scope_regression) {
     const struct {
         const char *property;
         const char *type;
@@ -3397,45 +3396,22 @@ TEST(ktlsp_destructuring_scope_parity) {
             }
         }
         ASSERT_TRUE(!ts_node_is_null(variables));
-        CBMResolvedCallArray rust_calls = {0}, c_calls = {0};
-        KotlinLSPContext rust, c;
-        kotlin_lsp_init(&rust, &arena, source, (int)len, &registry, "demo", "demo.Main",
-                        "demo", NULL, &rust_calls);
-        kotlin_lsp_init(&c, &arena, source, (int)len, &registry, "demo", "demo.Main",
-                        "demo", NULL, &c_calls);
-        rust.enclosing_func_qn = c.enclosing_func_qn = "demo.check";
+        CBMResolvedCallArray calls = {0};
+        KotlinLSPContext ctx;
+        kotlin_lsp_init(&ctx, &arena, source, (int)len, &registry, "demo", "demo.Main",
+                        "demo", NULL, &calls);
+        ctx.enclosing_func_qn = "demo.check";
         const CBMType *type = cases[i].type ? cbm_type_named(&arena, cases[i].type) : cbm_type_unknown();
-        cbm_scope_bind(rust.current_scope, "seed", type);
-        cbm_scope_bind(c.current_scope, "seed", type);
-        cbm_kotlin_bind_destructuring(&rust, &arena, &rust.current_scope, &property, &variables);
-        cbm_kotlin_bind_destructuring_c(&c, property, variables);
-        ASSERT_EQ(c.current_scope->binding_count, rust.current_scope->binding_count);
-        ASSERT_EQ(cases[i].bindings + 1, rust.current_scope->binding_count);
-        ASSERT_EQ(cbm_scope_contains(c.current_scope, "a"), cbm_scope_contains(rust.current_scope, "a"));
-        ASSERT_EQ(cbm_scope_contains(c.current_scope, "b"), cbm_scope_contains(rust.current_scope, "b"));
-        ASSERT_EQ(cases[i].bindings > 0, cbm_scope_contains(rust.current_scope, "a"));
-        ASSERT_EQ(cases[i].bindings > 1, cbm_scope_contains(rust.current_scope, "b"));
-        ASSERT_TRUE(cbm_type_is_unknown(cbm_scope_lookup(rust.current_scope, "a")));
-        ASSERT_TRUE(cbm_type_is_unknown(cbm_scope_lookup(rust.current_scope, "b")));
-        ASSERT_TRUE(cbm_type_equal(cbm_scope_lookup(c.current_scope, "a"),
-                                  cbm_scope_lookup(rust.current_scope, "a")));
-        ASSERT_TRUE(cbm_type_equal(cbm_scope_lookup(c.current_scope, "b"),
-                                  cbm_scope_lookup(rust.current_scope, "b")));
-        ASSERT_EQ(c_calls.count, rust_calls.count);
-        ASSERT_EQ((cases[i].targets[0] != NULL) + (cases[i].targets[1] != NULL), rust_calls.count);
-        for (int j = 0; j < rust_calls.count; j++) {
-            const CBMResolvedCall *actual = &rust_calls.items[j];
-            const CBMResolvedCall *expected = &c_calls.items[j];
-            ASSERT_STR_EQ(expected->caller_qn, actual->caller_qn);
-            ASSERT_STR_EQ(expected->callee_qn, actual->callee_qn);
-            ASSERT_STR_EQ(expected->strategy, actual->strategy);
-            ASSERT_STR_EQ(expected->reason, actual->reason);
-            ASSERT_STR_EQ(expected->callee_sig, actual->callee_sig);
-            ASSERT_TRUE(expected->confidence == actual->confidence);
-            ASSERT_EQ(expected->kind, actual->kind);
-            ASSERT_EQ(expected->site_start_byte, actual->site_start_byte);
-            ASSERT_EQ(expected->site_end_byte, actual->site_end_byte);
-            ASSERT_EQ(expected->source_origin, actual->source_origin);
+        cbm_scope_bind(ctx.current_scope, "seed", type);
+        cbm_kotlin_bind_destructuring(&ctx, &arena, &ctx.current_scope, &property, &variables);
+        ASSERT_EQ(cases[i].bindings + 1, ctx.current_scope->binding_count);
+        ASSERT_EQ(cases[i].bindings > 0, cbm_scope_contains(ctx.current_scope, "a"));
+        ASSERT_EQ(cases[i].bindings > 1, cbm_scope_contains(ctx.current_scope, "b"));
+        ASSERT_TRUE(cbm_type_is_unknown(cbm_scope_lookup(ctx.current_scope, "a")));
+        ASSERT_TRUE(cbm_type_is_unknown(cbm_scope_lookup(ctx.current_scope, "b")));
+        ASSERT_EQ((cases[i].targets[0] != NULL) + (cases[i].targets[1] != NULL), calls.count);
+        for (int j = 0; j < calls.count; j++) {
+            const CBMResolvedCall *actual = &calls.items[j];
             ASSERT_STR_EQ("demo.check", actual->caller_qn);
             ASSERT_STR_EQ(cases[i].targets[j], actual->callee_qn);
             ASSERT_STR_EQ("lsp_kt_destructure", actual->strategy);
@@ -3455,7 +3431,7 @@ TEST(ktlsp_destructuring_scope_parity) {
 /* ── suite registration ────────────────────────────────────── */
 
 SUITE(kotlin_lsp) {
-    RUN_TEST(ktlsp_destructuring_scope_parity);
+    RUN_TEST(ktlsp_destructuring_scope_regression);
     RUN_TEST(ktlsp_property_delegate_regression);
     RUN_TEST(ktlsp_trailing_lambda_calls_regression);
     RUN_TEST(ktlsp_lambda_walk_regression);
