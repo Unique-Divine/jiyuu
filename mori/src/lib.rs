@@ -417,6 +417,10 @@ mod kotlin_method_returns;
 mod kotlin_names;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_signature_types.rs"]
+mod kotlin_signature_types;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/kotlin_source_repair.rs"]
 mod kotlin_source_repair;
 

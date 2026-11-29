@@ -4391,9 +4391,25 @@ typedef struct {
     const CBMLSPDef *def;
 } KotlinSignatureParseContext;
 
+extern const CBMType *cbm_kotlin_signature_parse_type(CBMArena *arena, const char *text,
+                                                      const char *namespace_qn,
+                                                      const char *module_qn);
+extern const CBMType *cbm_kotlin_cross_return_type(CBMArena *arena, const char *text,
+                                                   const char *namespace_qn);
+const CBMType *cbm_kotlin_signature_parse_type_c(CBMArena *arena, const char *text,
+                                                 const char *namespace_qn, const char *module_qn);
+const CBMType *cbm_kotlin_cross_return_type_c(CBMArena *arena, const char *text,
+                                              const char *namespace_qn);
+
 static const CBMType *kt_signature_parse_type(CBMArena *arena, const char *text, void *parser_ctx) {
     const KotlinSignatureParseContext *ctx = (const KotlinSignatureParseContext *)parser_ctx;
     const CBMLSPDef *def = ctx ? ctx->def : NULL;
+    return cbm_kotlin_signature_parse_type(arena, text, def ? def->namespace_name : NULL,
+                                           def ? def->def_module_qn : NULL);
+}
+
+const CBMType *cbm_kotlin_signature_parse_type_c(CBMArena *arena, const char *text,
+                                                 const char *namespace_qn, const char *module_qn) {
     if (!text || !text[0])
         return cbm_type_unknown();
 
@@ -4417,10 +4433,10 @@ static const CBMType *kt_signature_parse_type(CBMArena *arena, const char *text,
     if (!qualified) {
         if (strchr(clean, '.')) {
             qualified = clean;
-        } else if (def && def->namespace_name && def->namespace_name[0]) {
-            qualified = kt_join_dot(arena, def->namespace_name, clean);
-        } else if (def && def->def_module_qn && def->def_module_qn[0]) {
-            qualified = kt_join_dot(arena, def->def_module_qn, clean);
+        } else if (namespace_qn && namespace_qn[0]) {
+            qualified = kt_join_dot(arena, namespace_qn, clean);
+        } else if (module_qn && module_qn[0]) {
+            qualified = kt_join_dot(arena, module_qn, clean);
         } else {
             qualified = clean;
         }
@@ -4429,10 +4445,14 @@ static const CBMType *kt_signature_parse_type(CBMArena *arena, const char *text,
 }
 
 static const CBMType *kt_cross_return_type(CBMArena *arena, const CBMLSPDef *d) {
-    if (!arena || !d || !d->return_types || !d->return_types[0]) {
+    return d ? cbm_kotlin_cross_return_type(arena, d->return_types, d->namespace_name) : NULL;
+}
+
+const CBMType *cbm_kotlin_cross_return_type_c(CBMArena *arena, const char *text,
+                                              const char *namespace_qn) {
+    if (!arena || !text || !text[0]) {
         return NULL;
     }
-    const char *text = d->return_types;
     const char *bar = strchr(text, '|');
     const char *first = bar ? cbm_arena_strndup(arena, text, (size_t)(bar - text)) : text;
     if (!first || !first[0]) {
@@ -4442,8 +4462,8 @@ static const CBMType *kt_cross_return_type(CBMArena *arena, const CBMLSPDef *d) 
         const char *builtin = kt_cross_builtin_return_qn(first);
         if (builtin) {
             first = builtin;
-        } else if (d->namespace_name && d->namespace_name[0]) {
-            first = kt_join_dot(arena, d->namespace_name, first);
+        } else if (namespace_qn && namespace_qn[0]) {
+            first = kt_join_dot(arena, namespace_qn, first);
         }
     }
     return cbm_type_named(arena, first);
