@@ -4839,6 +4839,234 @@ TEST(jlsp_cross_defs_regression) {
     PASS();
 }
 
+static int jlsp_check_shared_registry(CBMArena *arena, CBMTypeRegistry *reg,
+                                       int stdlib_types, int stdlib_funcs,
+                                       const char *const *types, const char *const *funcs) {
+    ASSERT_TRUE(reg->read_only);
+    ASSERT_NOT_NULL(cbm_registry_lookup_type(reg, "java.lang.String"));
+    ASSERT_NOT_NULL(cbm_registry_lookup_method(reg, "java.lang.String", "length"));
+    ASSERT_EQ(reg->type_count, reg->type_qn_entry_count);
+    ASSERT_EQ(reg->func_count, reg->func_qn_entry_count);
+    ASSERT_EQ(reg->type_count, reg->type_qn_sorted_count);
+    ASSERT_EQ(reg->type_count, reg->type_qn_sorted_upto);
+    ASSERT_NOT_NULL(reg->type_qn_sorted);
+
+    CBMQNPrefixIter prefix;
+    ASSERT(cbm_registry_types_with_qn_prefix(reg, "fixture.", false, arena, &prefix));
+    int t = 0;
+    for (; types[t]; t++) {
+        int row = stdlib_types + t;
+        ASSERT_LT(row, reg->type_count);
+        ASSERT_STR_EQ(types[t], reg->types[row].qualified_name);
+        ASSERT_EQ(row, cbm_qn_prefix_iter_next(&prefix));
+    }
+    ASSERT_EQ(-1, cbm_qn_prefix_iter_next(&prefix));
+    ASSERT_EQ(stdlib_types + t, reg->type_count);
+
+    int f = 0;
+    for (; funcs[f]; f++) {
+        int row = stdlib_funcs + f;
+        ASSERT_LT(row, reg->func_count);
+        ASSERT_STR_EQ(funcs[f], reg->funcs[row].qualified_name);
+    }
+    ASSERT_EQ(stdlib_funcs + f, reg->func_count);
+
+    cbm_registry_add_type(reg, (CBMRegisteredType){.qualified_name = "fixture.LateType"});
+    cbm_registry_add_func(reg, (CBMRegisteredFunc){.qualified_name = "fixture.lateFunction"});
+    ASSERT_EQ(stdlib_types + t, reg->type_count);
+    ASSERT_EQ(stdlib_funcs + f, reg->func_count);
+    return 0;
+}
+
+static int jlsp_check_shared_overloads(CBMArena *arena, const CBMTypeRegistry *reg,
+                                        int stdlib_funcs) {
+    const CBMRegisteredFunc *first =
+        cbm_registry_lookup_method_by_args(reg, "fixture.Owner", "pick", 1);
+    ASSERT(first == &reg->funcs[stdlib_funcs]);
+    const CBMType *int_type = cbm_type_builtin(arena, "int");
+    const CBMType *long_type = cbm_type_builtin(arena, "long");
+    const CBMType *nested = cbm_type_named(arena, "fixture.Owner.Nested");
+    const CBMType *returns[] = {int_type, long_type};
+    for (int i = 0; i < 2; i++) {
+        const CBMType *signature = reg->funcs[stdlib_funcs + i].signature;
+        ASSERT_NOT_NULL(signature);
+        ASSERT_EQ(CBM_TYPE_FUNC, signature->kind);
+        const CBMType **params = signature->data.func.param_types;
+        const CBMType **result = signature->data.func.return_types;
+        ASSERT_NOT_NULL(params);
+        ASSERT_NOT_NULL(result);
+        ASSERT(cbm_type_equal(nested, params[0]));
+        ASSERT_NULL(params[1]);
+        ASSERT(cbm_type_equal(returns[i], result[0]));
+        ASSERT_NULL(result[1]);
+    }
+    return 0;
+}
+
+TEST(jlsp_shared_registry_parity) {
+    const char *nested[] = {"Nested", NULL};
+    CBMLSPDef foreign[] = {
+        {.qualified_name = "fixture.Foreign", .short_name = "Foreign", .label = "Class",
+         .lang = CBM_LANG_CSHARP},
+        {.qualified_name = "fixture.foreign", .short_name = "foreign", .label = "Function",
+         .lang = CBM_LANG_PYTHON},
+    };
+    CBMLSPDef malformed[] = {
+        {.short_name = "NoQn", .label = "Class", .lang = CBM_LANG_JAVA},
+        {.qualified_name = "fixture.NoName", .label = "Method", .lang = CBM_LANG_KOTLIN},
+        {.qualified_name = "fixture.NoLabel", .short_name = "NoLabel", .lang = CBM_LANG_JAVA},
+        {.qualified_name = "fixture.Field", .short_name = "Field", .label = "Field",
+         .lang = CBM_LANG_KOTLIN},
+        {.qualified_name = "fixture.Known", .short_name = "Known", .label = "Class",
+         .lang = CBM_LANG_JAVA},
+    };
+    CBMLSPDef types_only[] = {
+        {.qualified_name = "fixture.Color", .short_name = "Color", .label = "Enum",
+         .lang = CBM_LANG_JAVA},
+        {.qualified_name = "fixture.Shape", .short_name = "Shape", .label = "Interface",
+         .lang = CBM_LANG_KOTLIN},
+    };
+    CBMLSPDef funcs_only[] = {
+        {.qualified_name = "fixture.make", .short_name = "make", .label = "Function",
+         .return_types = "String", .lang = CBM_LANG_KOTLIN},
+    };
+    CBMLSPDef mixed[] = {
+        {.qualified_name = "fixture.Owner.pick", .short_name = "pick", .label = "Method",
+         .receiver_type = "fixture.Owner", .def_module_qn = "fixture", .lang = CBM_LANG_JAVA,
+         .signature_param_types = nested, .signature_param_count = 1, .return_types = "int"},
+        {.qualified_name = "fixture.Excluded", .short_name = "Excluded", .label = "Class",
+         .lang = CBM_LANG_CSHARP},
+        {.qualified_name = "fixture.Kotlin", .short_name = "Kotlin", .label = "Class",
+         .def_module_qn = "fixture", .lang = CBM_LANG_KOTLIN},
+        {.qualified_name = "fixture.Owner.pick", .short_name = "pick", .label = "Method",
+         .receiver_type = "fixture.Owner", .def_module_qn = "fixture", .lang = CBM_LANG_KOTLIN,
+         .signature_param_types = nested, .signature_param_count = 1, .return_types = "long"},
+        {.qualified_name = "fixture.Owner.Nested", .short_name = "Nested", .label = "Class",
+         .lang = CBM_LANG_JAVA},
+        {.qualified_name = "fixture.Owner", .short_name = "Owner", .label = "Class",
+         .def_module_qn = "fixture", .lang = CBM_LANG_JAVA},
+        {.qualified_name = "fixture.Kotlin.hit", .short_name = "hit", .label = "Method",
+         .receiver_type = "fixture.Kotlin", .return_types = "void", .lang = CBM_LANG_KOTLIN},
+        {.qualified_name = "fixture.Owner", .short_name = "Owner", .label = "Class",
+         .namespace_name = "later", .lang = CBM_LANG_JAVA},
+    };
+    const struct {
+        CBMLSPDef *defs;
+        int count;
+        bool null_arena;
+        const char *types[5];
+        const char *funcs[4];
+        const char *source;
+    } cases[] = {
+        {.null_arena = true},
+        {0},
+        {.count = -1},
+        {.defs = foreign, .count = 2},
+        {.defs = malformed, .count = 5, .types = {"fixture.Known"}},
+        {.defs = types_only, .count = 2, .types = {"fixture.Color", "fixture.Shape"}},
+        {.defs = funcs_only, .count = 1, .funcs = {"fixture.make"}},
+        {.defs = mixed, .count = 8,
+         .types = {"fixture.Kotlin", "fixture.Owner.Nested", "fixture.Owner", "fixture.Owner"},
+         .funcs = {"fixture.Owner.pick", "fixture.Owner.pick", "fixture.Kotlin.hit"},
+         .source = "class Main { void run(Kotlin k, Owner o, Owner.Nested n) {"
+                   " k.hit(); o.pick(n); k.hit(); } }"},
+    };
+    const char *callees[] = {"fixture.Kotlin.hit", "fixture.Owner.pick", "fixture.Kotlin.hit"};
+    const char *sites[] = {"k.hit()", "o.pick(n)", "k.hit()"};
+    CBMArena baseline_arena;
+    CBMTypeRegistry baseline;
+    cbm_arena_init(&baseline_arena);
+    cbm_registry_init(&baseline, &baseline_arena);
+    cbm_java_stdlib_register(&baseline, &baseline_arena);
+    int stdlib_types = baseline.type_count, stdlib_funcs = baseline.func_count;
+    cbm_arena_destroy(&baseline_arena);
+
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT(ts_parser_set_language(parser, tree_sitter_java()));
+    size_t count = sizeof(cases) / sizeof(cases[0]);
+    int failed = 0;
+    for (size_t i = 0; i < count; i++) {
+        const char *source = cases[i].source ? cases[i].source : "";
+        uint32_t len = (uint32_t)strlen(source);
+        TSTree *tree = ts_parser_parse_string(parser, NULL, source, len);
+        ASSERT_NOT_NULL(tree);
+        TSNode root = ts_tree_root_node(tree);
+        ASSERT_FALSE(ts_node_is_null(root));
+        ASSERT_FALSE(ts_node_has_error(root));
+
+        CBMArena arena;
+        cbm_arena_init(&arena);
+        CBMTypeRegistry *regs[2] = {0};
+        CBMResolvedCallArray outputs[2] = {0};
+        CBMTypeRegistry *(*builders[])(CBMArena *, CBMLSPDef *, int) = {
+            cbm_java_build_cross_registry_c, cbm_java_build_cross_registry,
+        };
+        for (size_t impl = 0; impl < sizeof(builders) / sizeof(builders[0]); impl++) {
+            CBMTypeRegistry *reg = builders[impl](cases[i].null_arena ? NULL : &arena,
+                                                  cases[i].defs, cases[i].count);
+            regs[impl] = reg;
+            if ((reg == NULL) != cases[i].null_arena) {
+                printf("\n  Java shared-registry case %zu, implementation %zu returned an unexpected registry\n",
+                       i, impl);
+                failed++;
+                continue;
+            }
+            if (!reg)
+                continue;
+            if (jlsp_check_shared_registry(&arena, reg, stdlib_types, stdlib_funcs,
+                                             cases[i].types, cases[i].funcs) ||
+                (cases[i].source && jlsp_check_shared_overloads(&arena, reg, stdlib_funcs))) {
+                printf("\n  Java shared-registry case %zu, implementation %zu had unexpected rows or indexes\n",
+                       i, impl);
+                failed++;
+            }
+            CBMFileResult file = {0};
+            cbm_run_java_lsp_cross_with_registry(&arena, &file, source, (int)len, "fixture",
+                                                 reg, NULL, NULL, 0, tree, &outputs[impl]);
+            int want = cases[i].source ? (int)(sizeof(callees) / sizeof(callees[0])) : 0;
+            if (outputs[impl].count != want) {
+                printf("\n  Java shared-registry case %zu, implementation %zu got %d calls, expected %d\n",
+                       i, impl, outputs[impl].count, want);
+                failed++;
+            }
+            for (int j = 0; j < want && j < outputs[impl].count; j++) {
+                const CBMResolvedCall *call = &outputs[impl].items[j];
+                if (!jlsp_equal_optional_text(call->caller_qn, "fixture.Main.run") ||
+                    !jlsp_equal_optional_text(call->callee_qn, callees[j]) ||
+                    !jlsp_equal_optional_text(call->strategy, "lsp_type_dispatch") ||
+                    call->confidence != 0.95f || call->reason || call->callee_sig ||
+                    call->kind != CBM_RESOLVED_INVOCATION ||
+                    call->source_origin != CBM_SOURCE_ORIGIN_RAW ||
+                    call->site_end_byte > len || call->site_end_byte < call->site_start_byte ||
+                    call->site_end_byte - call->site_start_byte != strlen(sites[j]) ||
+                    memcmp(source + call->site_start_byte, sites[j], strlen(sites[j])) != 0) {
+                    printf("\n  Java shared-registry case %zu, implementation %zu call %d differed (%s)\n",
+                           i, impl, j, call->callee_qn ? call->callee_qn : "(null)");
+                    failed++;
+                }
+            }
+        }
+        if ((regs[0] && regs[1] && jlsp_compare_cross_registries(regs[0], regs[1])) ||
+            outputs[0].count != outputs[1].count) {
+            printf("\n  Java shared-registry case %zu differed between C and Rust\n", i);
+            failed++;
+        }
+        for (int j = 0; j < outputs[0].count && j < outputs[1].count; j++) {
+            if (!jlsp_equal_file_call(&outputs[0].items[j], &outputs[1].items[j])) {
+                printf("\n  Java shared-registry case %zu call %d differed between C and Rust\n", i, j);
+                failed++;
+            }
+        }
+        cbm_arena_destroy(&arena);
+        ts_tree_delete(tree);
+    }
+    ts_parser_delete(parser);
+    ASSERT_EQ(0, failed);
+    printf("\n  Compared %zu Java shared-registry cases in C and Rust.\n", count);
+    PASS();
+}
+
 void suite_java_lsp(void) {
     RUN_TEST(jlsp_type_node_regression);
     RUN_TEST(jlsp_member_lookup_regression);
@@ -4860,6 +5088,7 @@ void suite_java_lsp(void) {
     RUN_TEST(jlsp_field_metadata_regression);
     RUN_TEST(jlsp_single_file_regression);
     RUN_TEST(jlsp_cross_defs_regression);
+    RUN_TEST(jlsp_shared_registry_parity);
     /* Strings / java.lang */
     RUN_TEST(jlsp_string_length);
     RUN_TEST(jlsp_string_concat_method);
