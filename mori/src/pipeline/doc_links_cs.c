@@ -4831,82 +4831,6 @@ typedef struct {
 extern bool mori_cs_doclink_source_location(const cs_scope_tables_t *tables, uint32_t line,
                                            bool file_doc, cs_source_location_t *out);
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static atomic_bool cs_test_use_c_location;
-
-void cbm_doclink_cs_test_use_c_location(bool on) {
-    atomic_store(&cs_test_use_c_location, on);
-}
-
-/* The innermost type of `f` around `line`, or CS_NONE: the last type that
- * starts at or before the line, or the nearest of its outer types that
- * reaches the line (the types are in document order). */
-static int type_at(const cs_file_t *f, uint32_t line) {
-    int lo = 0;
-    int hi = f->ntypes;
-    while (lo < hi) {
-        int mid = lo + ((hi - lo) / PAIR_LEN);
-        if (f->types[mid].start <= line) {
-            lo = mid + SKIP_ONE;
-        } else {
-            hi = mid;
-        }
-    }
-    for (int t = lo - SKIP_ONE; t >= 0; t = f->types[t].outer) {
-        if (f->types[t].end >= line) {
-            return t;
-        }
-    }
-    return CS_NONE;
-}
-
-/* The innermost namespace declaration around `line` (0: the file itself). */
-static int region_at(const cs_file_t *f, uint32_t line) {
-    int lo = SKIP_ONE;
-    int hi = f->nregions;
-    while (lo < hi) {
-        int mid = lo + ((hi - lo) / PAIR_LEN);
-        if (f->regions[mid].start <= line) {
-            lo = mid + SKIP_ONE;
-        } else {
-            hi = mid;
-        }
-    }
-    for (int r = lo - SKIP_ONE; r > 0; r = f->regions[r].parent) {
-        if (f->regions[r].end >= line) {
-            return r;
-        }
-    }
-    return 0;
-}
-
-/* The generic method declared at `line`, or CS_NONE: its type parameters are
- * in scope in its documentation. Of the members that start at one line the
- * generic methods stand first (finish_lookups), so the first one tells --
- * however many members a line holds. */
-static int generic_method_at(const cs_file_t *f, uint32_t line, bool *checked_member) {
-    int lo = 0;
-    int hi = f->nmembers;
-    while (lo < hi) {
-        int mid = lo + ((hi - lo) / PAIR_LEN);
-        if (f->members[f->members_by_start[mid]].start < line) {
-            lo = mid + SKIP_ONE;
-        } else {
-            hi = mid;
-        }
-    }
-    if (lo < f->nmembers) {
-        *checked_member = true;
-        int mi = f->members_by_start[lo];
-        const cs_member_t *m = &f->members[mi];
-        if (m->start == line && m->kind == 'c' && m->arity > 0) {
-            return mi;
-        }
-    }
-    return CS_NONE;
-}
-#endif
-
 /* A scope of file `file`: the namespace declaration `region`, the type
  * `type` and the ones around it. */
 static void ctx_at(cs_ctx_t *c, const cs_index_t *ix, int file, int region, int type) {
@@ -4923,48 +4847,8 @@ static void ctx_at(cs_ctx_t *c, const cs_index_t *ix, int file, int region, int 
     c->skip_region = CS_NONE;
 }
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-/* True when `line` is in a part of the file whose declarations could not be
- * placed (the ranges are sorted and disjoint). */
-static bool line_unplaced(const cs_file_t *f, uint32_t line) {
-    int lo = 0;
-    int hi = f->nunplaced;
-    while (lo < hi) {
-        int mid = lo + ((hi - lo) / PAIR_LEN);
-        if (f->unplaced[mid].to < line) {
-            lo = mid + SKIP_ONE;
-        } else {
-            hi = mid;
-        }
-    }
-    return lo < f->nunplaced && f->unplaced[lo].from <= line;
-}
-
-static bool source_location_c(const cs_file_t *f, uint32_t line, bool file_doc,
-                              cs_source_location_t *out) {
-    if (!file_doc && line_unplaced(f, line)) {
-        return false;
-    }
-    int type = file_doc ? CS_NONE : type_at(f, line);
-    *out = (cs_source_location_t){
-        .type = type,
-        .region = file_doc ? 0 : (type >= 0 ? f->types[type].region : region_at(f, line)),
-        .member = CS_NONE,
-    };
-    if (type >= 0 && f->nmembers > 0) {
-        out->member = generic_method_at(f, line, &out->checked_member);
-    }
-    return true;
-}
-#endif
-
 static bool source_location(const cs_file_t *f, uint32_t line, bool file_doc,
                             cs_source_location_t *out) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&cs_test_use_c_location)) {
-        return source_location_c(f, line, file_doc, out);
-    }
-#endif
     const cs_scope_tables_t tables = {
         .regions = f->regions,
         .nregions = f->nregions,

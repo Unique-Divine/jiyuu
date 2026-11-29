@@ -665,7 +665,7 @@ TEST(doclinks_cs_scope_bounds) {
     PASS();
 }
 
-TEST(doclinks_cs_source_location_parity) {
+TEST(doclinks_cs_source_location) {
     const char *path = "Context.cs";
     CBMFileResult *source = dm_extract(
         "namespace Fixture\n"
@@ -726,18 +726,10 @@ TEST(doclinks_cs_source_location_parity) {
         const CBMDocLink link = {.raw = cases[i].raw, .def_line = cases[i].line,
                                  .flags = cases[i].flags};
         cbm_doclink_outcome_t out = {0};
-        cbm_doclink_outcome_t c_out = {0};
         resolver->resolve(index, NULL, 0, &link, graph, &out);
-        cbm_doclink_cs_test_use_c_location(true);
-        resolver->resolve(index, NULL, 0, &link, graph, &c_out);
-        cbm_doclink_cs_test_use_c_location(false);
-        ASSERT_EQ(out.kind, c_out.kind);
-        ASSERT_EQ(out.reason, c_out.reason);
-        ASSERT_EQ(out.exact, c_out.exact);
-        ASSERT_EQ(out.target_first, c_out.target_first);
-        ASSERT_EQ(out.target_last, c_out.target_last);
-        ASSERT_TRUE(out.target == c_out.target);
         ASSERT_EQ(out.kind, cases[i].kind);
+        ASSERT_EQ(out.target_first, 0);
+        ASSERT_EQ(out.target_last, 0);
         if (out.kind == CBM_DOCLINK_EDGE) {
             ASSERT_NOT_NULL(out.target);
             ASSERT_STR_EQ(out.target->qualified_name, "p.Context.Target");
@@ -785,5 +777,5 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_fenced_code_block_bare_mention_pinned);
     RUN_TEST(doclinks_cs_scope_repository);
     RUN_TEST(doclinks_cs_scope_bounds);
-    RUN_TEST(doclinks_cs_source_location_parity);
+    RUN_TEST(doclinks_cs_source_location);
 }
