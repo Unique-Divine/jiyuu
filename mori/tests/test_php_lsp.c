@@ -8109,6 +8109,102 @@ TEST(phplsp_expression_types) {
     PASS();
 }
 
+TEST(phplsp_statement_binding_parity) {
+    static const char source[] =
+        "<?php\nfunction walk(Cursor $cursor, $entries, $unknown) {\n"
+        "    $next = new Item(); $next->run();\n"
+        "    /** @var Item $annotated */ $annotated = null; $annotated->run();\n"
+        "    $next = $unknown; $next->run();\n"
+        "    /** @var array<int, Item> $entries */\n"
+        "    foreach ($entries as $key => $value) { $key->run(); $value->run(); }\n"
+        "    $value->run();\n"
+        "    foreach ($cursor as $item) { $item->run(); }\n"
+        "    try {} catch (FirstError|SecondError $error) { $error->run(); }\n"
+        "}\n";
+    static const struct {
+        const char *site;
+        const char *callee;
+    } expected[] = {
+        {"$next->run()", "test.main.Item.run"},
+        {"$annotated->run()", "test.main.Item.run"},
+        {"$next->run()", "test.main.Item.run"},
+        {"$value->run()", "test.main.Item.run"},
+        {"$value->run()", "test.main.Item.run"},
+        {"$item->run()", "test.main.Item.run"},
+        {"$error->run()", "test.main.FirstError.run"},
+    };
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    const int len = (int)(sizeof(source) - 1);
+    TSTree *tree = ts_parser_set_language(parser, tree_sitter_php_only())
+                       ? ts_parser_parse_string(parser, NULL, source, (uint32_t)len)
+                       : NULL;
+    ts_parser_delete(parser);
+    if (!tree || ts_node_has_error(ts_tree_root_node(tree))) {
+        if (tree)
+            ts_tree_delete(tree);
+        FAIL("could not parse PHP statement binding fixture");
+    }
+
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry reg;
+    cbm_registry_init(&reg, &arena);
+    phplookup_type(&reg, "test.main.Item", "Item", NULL, NULL, NULL);
+    phplookup_type(&reg, "test.main.Cursor", "Cursor", NULL, NULL, NULL);
+    phplookup_type(&reg, "test.main.FirstError", "FirstError", NULL, NULL, NULL);
+    phplookup_type(&reg, "test.main.SecondError", "SecondError", NULL, NULL, NULL);
+    phplookup_method(&reg, "test.main.Item", "run");
+    phplookup_method(&reg, "test.main.FirstError", "run");
+    const CBMType *item = cbm_type_named(&arena, "test.main.Item");
+    cbm_registry_add_func(&reg, (CBMRegisteredFunc){
+        .qualified_name = "test.main.Cursor.current", .short_name = "current",
+        .receiver_type = "test.main.Cursor",
+        .signature = cbm_type_func(&arena, NULL, NULL, (const CBMType *[]){item, NULL})});
+    cbm_registry_finalize(&reg);
+    int mismatches = 0;
+    const int count = (int)(sizeof(expected) / sizeof(expected[0]));
+    for (int use_c = 0; use_c <= 1; use_c++) {
+        const char *backend = use_c ? "C" : "Rust";
+        CBMResolvedCallArray calls = {0};
+        PHPLSPContext ctx;
+        php_lsp_init(&ctx, &arena, source, len, &reg, "test.main", &calls);
+        ctx.use_c_statement_bindings = use_c != 0;
+        php_lsp_process_file(&ctx, ts_tree_root_node(tree));
+        if (calls.count != count) {
+            printf("\n  PHP statement bindings %s: %d rows, expected %d\n", backend, calls.count, count);
+            mismatches++;
+        }
+        const char *search = source;
+        for (int i = 0; i < calls.count && i < count; i++) {
+            const CBMResolvedCall *call = &calls.items[i];
+            const char *site = strstr(search, expected[i].site);
+            uint32_t start = site ? (uint32_t)(site - source) : UINT32_MAX;
+            uint32_t end = start + (uint32_t)strlen(expected[i].site);
+            if (!site || !phplookup_same(call->caller_qn, "test.main.walk") ||
+                !phplookup_same(call->callee_qn, expected[i].callee) ||
+                !phplookup_same(call->strategy, "php_method_typed") || call->reason ||
+                call->kind != CBM_RESOLVED_INVOCATION || call->confidence != 0.95f ||
+                call->site_start_byte != start || call->site_end_byte != end) {
+                printf("\n  PHP statement bindings %s row %d: got %s -> %s [%s %.2f %d %u-%u], "
+                       "expected %s at %u-%u\n", backend, i,
+                       call->caller_qn ? call->caller_qn : "(null)",
+                       call->callee_qn ? call->callee_qn : "(null)",
+                       call->strategy ? call->strategy : "(null)", call->confidence, call->kind,
+                       call->site_start_byte, call->site_end_byte, expected[i].callee, start, end);
+                mismatches++;
+            }
+            if (site)
+                search = site + 1;
+        }
+    }
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+    ASSERT_EQ(0, mismatches);
+    printf("\n  Compared %d ordered PHP statement binding rows in C and Rust.\n", count);
+    PASS();
+}
+
 SUITE(php_lsp) {
     RUN_TEST(phplsp_declared_types);
     RUN_TEST(phplsp_namespace_and_use_declarations);
@@ -8123,6 +8219,7 @@ SUITE(php_lsp) {
     RUN_TEST(phplsp_callable_sites);
     RUN_TEST(phplsp_body_walk);
     RUN_TEST(phplsp_expression_types);
+    RUN_TEST(phplsp_statement_binding_parity);
     RUN_TEST(phplsp_project_function_binding_keeps_its_exact_target);
     RUN_TEST(phplsp_vendor_function_and_const_do_not_veto_project_class_alias);
     RUN_TEST(phplsp_vendor_complete_empty_is_distinct_from_unknown);
