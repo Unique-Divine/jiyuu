@@ -9220,11 +9220,7 @@ TEST(rustlsp_local_defs_regression) {
     PASS();
 }
 
-extern void cbm_rust_build_local_registry_derive_c(CBMArena *arena, CBMTypeRegistry *registry,
-                                                  CBMFileResult *result, const char *module,
-                                                  TSNode root, const char *source);
-
-TEST(rustlsp_derive_registry_parity) {
+TEST(rustlsp_derive_registry_regression) {
     const struct {
         const char *source;
         const char *const *traits;
@@ -9263,21 +9259,13 @@ TEST(rustlsp_derive_registry_parity) {
             }
         }
         ASSERT_NOT_NULL(record);
-        CBMArena rust_arena, legacy_arena;
+        CBMArena rust_arena;
         cbm_arena_init(&rust_arena);
-        cbm_arena_init(&legacy_arena);
-        CBMTypeRegistry rust, legacy;
+        CBMTypeRegistry rust;
         cbm_rust_build_local_registry(
             &rust_arena, &rust, result, "test.src.main", (TSNode){0}, source);
-        cbm_rust_build_local_registry_derive_c(
-            &legacy_arena, &legacy, result, "test.src.main", (TSNode){0}, source);
-        ASSERT_EQ(legacy.type_count, rust.type_count);
-        ASSERT_EQ(legacy.func_count, rust.func_count);
         const CBMRegisteredType *row = cbm_registry_lookup_type(&rust, record);
-        const CBMRegisteredType *c_row = cbm_registry_lookup_type(&legacy, record);
         ASSERT_NOT_NULL(row);
-        ASSERT_NOT_NULL(c_row);
-        ASSERT_TRUE(rustlsp_registry_names_eq(c_row->embedded_types, row->embedded_types));
         ASSERT_TRUE(rustlsp_registry_names_eq(cases[i].traits, row->embedded_types));
         const char *const *method = cases[i].methods;
         for (int j = 0; j < rust.func_count; j++) {
@@ -9289,28 +9277,38 @@ TEST(rustlsp_derive_registry_parity) {
             ASSERT_NOT_NULL(*method);
             ASSERT_STR_EQ(*method, actual->short_name);
             method++;
-            const CBMRegisteredFunc *expected = &legacy.funcs[j];
-            ASSERT_STR_EQ(expected->qualified_name, actual->qualified_name);
-            ASSERT_STR_EQ(expected->short_name, actual->short_name);
-            ASSERT_STR_EQ(expected->receiver_type, actual->receiver_type);
-            ASSERT_STR_EQ(expected->impl_trait_qn, actual->impl_trait_qn);
-            ASSERT_EQ(expected->min_params, actual->min_params);
             ASSERT_EQ(CBM_FUNC_FLAG_RUST_TRAIT_IMPL, actual->flags);
-            ASSERT_TRUE(rustlsp_registry_signature_eq(actual->signature, expected->signature));
+            ASSERT_EQ(-1, actual->min_params);
+            ASSERT_NOT_NULL(actual->signature);
+            ASSERT_EQ(CBM_TYPE_FUNC, actual->signature->kind);
+            ASSERT_NOT_NULL(actual->signature->data.func.return_types);
+            const CBMType *return_type = actual->signature->data.func.return_types[0];
+            ASSERT_NOT_NULL(return_type);
+            ASSERT_NULL(actual->signature->data.func.return_types[1]);
+            const char *name = actual->short_name;
+            if (strcmp(name, "eq") == 0 || strcmp(name, "ne") == 0 || strcmp(name, "hash") == 0) {
+                ASSERT_EQ(CBM_TYPE_BUILTIN, return_type->kind);
+                ASSERT_STR_EQ(strcmp(name, "hash") == 0 ? "()" : "bool",
+                              return_type->data.builtin.name);
+            } else if (i == 4 || strcmp(name, "default") == 0 || strcmp(name, "deserialize") == 0) {
+                ASSERT_EQ(CBM_TYPE_NAMED, return_type->kind);
+                ASSERT_STR_EQ(record, return_type->data.named.qualified_name);
+            } else {
+                ASSERT_EQ(CBM_TYPE_UNKNOWN, return_type->kind);
+            }
             method_count++;
         }
         ASSERT_TRUE(!method || !*method);
-        cbm_arena_destroy(&legacy_arena);
         cbm_arena_destroy(&rust_arena);
         cbm_free_result(result);
     }
-    printf("\n  Verified %zu Rust derive parity cases (%zu generated methods).\n",
+    printf("\n  Verified %zu Rust derive regression cases (%zu generated methods).\n",
            sizeof(cases) / sizeof(cases[0]), method_count);
     PASS();
 }
 
 void suite_rust_lsp(void) {
-    RUN_TEST(rustlsp_derive_registry_parity);
+    RUN_TEST(rustlsp_derive_registry_regression);
     RUN_TEST(rustlsp_local_defs_regression);
     RUN_TEST(rustlsp_resolve_calls_regression);
     RUN_TEST(rustlsp_file_walk_regression);
