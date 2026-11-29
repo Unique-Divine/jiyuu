@@ -94,6 +94,14 @@ void php_lsp_add_use(PHPLSPContext *ctx, const char *local_name, const char *tar
 /* Collect a namespace name or use declaration into the file context. */
 void php_lsp_collect_declaration(PHPLSPContext *ctx, TSNode decl);
 
+/* Seed the use table and vendor evidence from the pipeline's import bindings. */
+bool php_lsp_bind_pipeline_imports(PHPLSPContext *ctx, const CBMPHPImportBindings *bindings,
+                                   const CBMLSPDef *defs, int def_count);
+void php_lsp_collect_external_uses(PHPLSPContext *ctx, const CBMPHPImportBindings *bindings);
+bool php_lsp_bind_pipeline_imports_c(PHPLSPContext *ctx, const CBMPHPImportBindings *bindings,
+                                     const CBMLSPDef *defs, int def_count);
+void php_lsp_collect_external_uses_c(PHPLSPContext *ctx, const CBMPHPImportBindings *bindings);
+
 /* Process a file's AST: walk top-level decls, then function/method bodies. */
 void php_lsp_process_file(PHPLSPContext *ctx, TSNode root);
 

@@ -384,6 +384,10 @@ mod php_names;
 #[path = "../internal/cbm/lsp/php_signature.rs"]
 mod php_signature;
 
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_import_bindings.rs"]
+mod php_import_bindings;
+
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "../internal/cbm/lsp/ruby_lookup.rs"]
 mod ruby_lookup;

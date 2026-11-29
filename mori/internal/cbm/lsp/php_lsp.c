@@ -4001,6 +4001,68 @@ void cbm_php_register_lsp_defs(CBMArena *arena, CBMArena *idx_arena, CBMTypeRegi
     }
 }
 
+typedef struct {
+    const char *local;
+    const char *path;
+    const char *target;
+    int kind;
+} CBMPHPPipelineImportView;
+
+typedef struct {
+    const char *qn;
+    const char *name;
+    const char *label;
+    const char *module;
+} CBMPHPPipelineDefinitionView;
+
+int cbm_php_pipeline_binding_count(const CBMPHPImportBindings *bindings);
+CBMPHPPipelineImportView cbm_php_pipeline_import_view(const CBMPHPImportBindings *bindings, int i);
+CBMPHPPipelineDefinitionView cbm_php_pipeline_definition_view(const CBMLSPDef *defs, int i);
+bool cbm_php_reserve_external_uses(PHPLSPContext *ctx, int count);
+void cbm_php_append_external_use(PHPLSPContext *ctx, const char *qn);
+extern bool cbm_php_bind_pipeline_imports(PHPLSPContext *ctx, CBMArena *arena,
+                                         const CBMPHPImportBindings *bindings,
+                                         const CBMLSPDef *defs, int def_count);
+extern void cbm_php_collect_external_uses(PHPLSPContext *ctx, CBMArena *arena,
+                                          const CBMPHPImportBindings *bindings);
+
+int cbm_php_pipeline_binding_count(const CBMPHPImportBindings *bindings) {
+    if (!bindings || !bindings->imports || !bindings->targets)
+        return -1;
+    return bindings->imports->count > 0 ? bindings->imports->count : 0;
+}
+
+CBMPHPPipelineImportView cbm_php_pipeline_import_view(const CBMPHPImportBindings *bindings, int i) {
+    const CBMImport *imp = &bindings->imports->items[i];
+    return (CBMPHPPipelineImportView){imp->local_name, imp->module_path, bindings->targets[i],
+                                      (int)imp->kind};
+}
+
+CBMPHPPipelineDefinitionView cbm_php_pipeline_definition_view(const CBMLSPDef *defs, int i) {
+    const CBMLSPDef *def = &defs[i];
+    return (CBMPHPPipelineDefinitionView){def->qualified_name, def->short_name, def->label,
+                                          def->def_module_qn};
+}
+
+bool cbm_php_reserve_external_uses(PHPLSPContext *ctx, int count) {
+    ctx->external_use_qns =
+        cbm_arena_alloc(ctx->arena, (size_t)(count > 0 ? count : 1) * sizeof(char *));
+    return ctx->external_use_qns != NULL;
+}
+
+void cbm_php_append_external_use(PHPLSPContext *ctx, const char *qn) {
+    ctx->external_use_qns[ctx->external_use_count++] = qn;
+}
+
+bool php_lsp_bind_pipeline_imports(PHPLSPContext *ctx, const CBMPHPImportBindings *bindings,
+                                   const CBMLSPDef *defs, int def_count) {
+    return cbm_php_bind_pipeline_imports(ctx, ctx->arena, bindings, defs, def_count);
+}
+
+void php_lsp_collect_external_uses(PHPLSPContext *ctx, const CBMPHPImportBindings *bindings) {
+    cbm_php_collect_external_uses(ctx, ctx->arena, bindings);
+}
+
 static int php_pipeline_use_kind(CBMImportKind kind) {
     if (kind == CBM_IMPORT_KIND_FUNCTION)
         return CBM_PHP_USE_FUNCTION;
@@ -4014,7 +4076,7 @@ static int php_pipeline_use_kind(CBMImportKind kind) {
  * match to manufacture the imported symbol. Namespace aliases retain their
  * source namespace spelling when no such definition exists. */
 static const char *php_pipeline_import_qn(PHPLSPContext *ctx, const CBMImport *imp,
-                                          const char *target, CBMLSPDef *defs, int def_count) {
+                                          const char *target, const CBMLSPDef *defs, int def_count) {
     const char *leaf = imp->module_path ? strrchr(imp->module_path, '\\') : NULL;
     leaf = leaf ? leaf + 1 : imp->module_path;
     if (!leaf || !leaf[0])
@@ -4054,13 +4116,26 @@ static const char *php_pipeline_import_qn(PHPLSPContext *ctx, const CBMImport *i
     return cbm_php_ns_to_dot(ctx->arena, name);
 }
 
-static void php_collect_external_uses(PHPLSPContext *ctx, const CBMPHPImportBindings *bindings) {
+bool php_lsp_bind_pipeline_imports_c(PHPLSPContext *ctx, const CBMPHPImportBindings *bindings,
+                                     const CBMLSPDef *defs, int def_count) {
+    if (!bindings || !bindings->targets || !bindings->imports)
+        return false;
+    for (int i = 0; i < bindings->imports->count; i++) {
+        const CBMImport *imp = &bindings->imports->items[i];
+        if (imp->local_name && bindings->targets[i])
+            php_lsp_add_use(
+                ctx, imp->local_name,
+                php_pipeline_import_qn(ctx, imp, bindings->targets[i], defs, def_count),
+                php_pipeline_use_kind(imp->kind));
+    }
+    return true;
+}
+
+void php_lsp_collect_external_uses_c(PHPLSPContext *ctx, const CBMPHPImportBindings *bindings) {
     if (!bindings || !bindings->targets || !bindings->imports)
         return;
     int count = bindings->imports->count;
-    ctx->external_use_qns =
-        cbm_arena_alloc(ctx->arena, (size_t)(count > 0 ? count : 1) * sizeof(char *));
-    if (!ctx->external_use_qns)
+    if (!cbm_php_reserve_external_uses(ctx, count))
         return;
     for (int i = 0; i < count; i++) {
         const CBMImport *imp = &bindings->imports->items[i];
@@ -4070,7 +4145,7 @@ static void php_collect_external_uses(PHPLSPContext *ctx, const CBMPHPImportBind
                 imp->module_path[0] == '\\' ? imp->module_path + 1 : imp->module_path;
             const char *qn = cbm_php_ns_to_dot(ctx->arena, name);
             if (qn)
-                ctx->external_use_qns[ctx->external_use_count++] = qn;
+                cbm_php_append_external_use(ctx, qn);
         }
     }
 }
@@ -4132,16 +4207,7 @@ void cbm_run_php_lsp_cross_with_bindings(CBMArena *arena, const char *source, in
 
     /* Caller-supplied imports register first. process_file's own AST walk
      * adds file-internal `use` declarations on top of these. */
-    if (bindings && bindings->targets && bindings->imports) {
-        for (int i = 0; i < bindings->imports->count; i++) {
-            const CBMImport *imp = &bindings->imports->items[i];
-            if (imp->local_name && bindings->targets[i])
-                php_lsp_add_use(
-                    &ctx, imp->local_name,
-                    php_pipeline_import_qn(&ctx, imp, bindings->targets[i], defs, def_count),
-                    php_pipeline_use_kind(imp->kind));
-        }
-    } else {
+    if (!php_lsp_bind_pipeline_imports(&ctx, bindings, defs, def_count)) {
         for (int i = 0; i < import_count; i++) {
             if (import_names && import_qns && import_names[i] && import_qns[i]) {
                 php_lsp_add_use(&ctx, import_names[i], import_qns[i], CBM_PHP_USE_CLASS);
@@ -4163,7 +4229,7 @@ void cbm_run_php_lsp_cross_with_bindings(CBMArena *arena, const char *source, in
             if (strcmp(k, "namespace_definition") == 0 || strcmp(k, "namespace_use_declaration") == 0)
                 php_lsp_collect_declaration(&ctx, c);
         }
-        php_collect_external_uses(&ctx, bindings);
+        php_lsp_collect_external_uses(&ctx, bindings);
         cbm_php_refine_lsp_registry(&ctx, &reg, root);
         ctx.current_namespace_qn = "";
         /* Reset to caller-supplied uses only — process_file re-adds AST uses. */
