@@ -1145,59 +1145,6 @@ void cbm_run_php_lsp_cross_with_bindings(CBMArena *arena, const char *source, in
     cbm_php_run_cross_rust(&run);
 }
 
-void cbm_batch_php_lsp_cross_c(CBMArena *arena, CBMBatchPHPLSPFile *files, int file_count,
-                               CBMResolvedCallArray *out);
-
-void cbm_batch_php_lsp_cross_c(CBMArena *arena, CBMBatchPHPLSPFile *files, int file_count,
-                               CBMResolvedCallArray *out) {
-    if (!arena || !files || file_count <= 0 || !out)
-        return;
-
-    for (int f = 0; f < file_count; f++) {
-        CBMBatchPHPLSPFile *file = &files[f];
-        memset(&out[f], 0, sizeof(CBMResolvedCallArray));
-        if (!file->source || file->source_len <= 0)
-            continue;
-
-        CBMArena file_arena;
-        cbm_arena_init(&file_arena);
-
-        CBMResolvedCallArray file_out;
-        memset(&file_out, 0, sizeof(file_out));
-
-        cbm_run_php_lsp_cross(&file_arena, file->source, file->source_len, file->module_qn,
-                              file->defs, file->def_count, file->import_names, file->import_qns,
-                              file->import_count, file->cached_tree, &file_out);
-
-        if (file_out.count > 0) {
-            out[f].count = file_out.count;
-            out[f].items = (CBMResolvedCall *)cbm_arena_alloc(arena, (size_t)file_out.count *
-                                                                         sizeof(CBMResolvedCall));
-            if (out[f].items) {
-                for (int j = 0; j < file_out.count; j++) {
-                    CBMResolvedCall *src = &file_out.items[j];
-                    CBMResolvedCall *dst = &out[f].items[j];
-                    memset(dst, 0, sizeof(*dst));
-                    dst->caller_qn =
-                        src->caller_qn ? cbm_arena_strdup(arena, src->caller_qn) : NULL;
-                    dst->callee_qn =
-                        src->callee_qn ? cbm_arena_strdup(arena, src->callee_qn) : NULL;
-                    dst->strategy = src->strategy ? cbm_arena_strdup(arena, src->strategy) : NULL;
-                    dst->confidence = src->confidence;
-                    dst->reason = src->reason ? cbm_arena_strdup(arena, src->reason) : NULL;
-                    dst->kind = src->kind;
-                    dst->site_start_byte = src->site_start_byte;
-                    dst->site_end_byte = src->site_end_byte;
-                }
-            } else {
-                out[f].count = 0;
-            }
-        }
-
-        cbm_arena_destroy(&file_arena);
-    }
-}
-
 extern void cbm_php_run_batch_rust(CBMArena *arena, CBMArena *scratch,
                                     const CBMBatchPHPLSPFile *files, int file_count,
                                     CBMResolvedCallArray *out);
