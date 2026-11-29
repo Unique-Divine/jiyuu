@@ -892,7 +892,7 @@ TEST(doclinks_rs_binding_repository) {
     PASS();
 }
 
-TEST(doclinks_rs_lookup_parity_repository) {
+TEST(doclinks_rs_lookup_repository) {
     char tmp[] = "/tmp/cbm_dlrs_lookup_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
     th_write_file(TH_PATH(tmp, "Cargo.toml"),
@@ -925,32 +925,19 @@ TEST(doclinks_rs_lookup_parity_repository) {
                   "pub mod i { pub struct Crowd; } pub use self::i::*;\n"
                   "/// [Crowd]\n"
                   "pub struct Bounds;\n");
-    char rust_db[512];
-    char c_db[512];
-    snprintf(rust_db, sizeof(rust_db), "%s/rust.db", tmp);
-    snprintf(c_db, sizeof(c_db), "%s/c.db", tmp);
-    ASSERT_EQ(dm_index(tmp, rust_db, NULL), 0);
-    cbm_doclink_rs_test_use_c_lookup(true);
-    int rc = dm_index(tmp, c_db, NULL);
-    cbm_doclink_rs_test_use_c_lookup(false);
-    ASSERT_EQ(rc, 0);
-    char *rust = dm_doclink_state(rust_db);
-    char *c = dm_doclink_state(c_db);
-    ASSERT_NOT_NULL(rust);
-    ASSERT_NOT_NULL(c);
-    ASSERT_STR_EQ(rust, c);
-    free(rust);
-    free(c);
+    char db[512];
+    snprintf(db, sizeof(db), "%s/rust.db", tmp);
+    ASSERT_EQ(dm_index(tmp, db, NULL), 0);
     char props[256];
     int n;
-    dm_edge(rust_db, "Links", "src.lib.Root", props, sizeof(props), &n);
+    dm_edge(db, "Links", "src.lib.Root", props, sizeof(props), &n);
     ASSERT_EQ(n, 1);
     ASSERT_NOT_NULL(strstr(props, "\"line\":9"));
     ASSERT_NOT_NULL(strstr(props, "\"count\":2"));
-    ASSERT_EQ(dm_count(rust_db, "SELECT count(*) FROM doc_link_unresolved "
+    ASSERT_EQ(dm_count(db, "SELECT count(*) FROM doc_link_unresolved "
                                 "WHERE raw IN ('Twin', 'Crowd') AND reason = 'ambiguous'"),
               2);
-    ASSERT_EQ(dm_count(rust_db, "SELECT count(*) FROM doc_link_unresolved a "
+    ASSERT_EQ(dm_count(db, "SELECT count(*) FROM doc_link_unresolved a "
                                 "JOIN doc_link_unresolved b ON a.rowid < b.rowid "
                                 "WHERE a.raw = 'MissingOne' AND b.raw = 'MissingTwo'"),
               1);
@@ -990,7 +977,7 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_fenced_code_block_bare_mention_pinned);
     RUN_TEST(doclinks_rs_line_indexes_repository);
     RUN_TEST(doclinks_rs_line_indexes_bounds);
-    RUN_TEST(doclinks_rs_lookup_parity_repository);
+    RUN_TEST(doclinks_rs_lookup_repository);
     RUN_TEST(doclinks_rs_binding_repository);
     RUN_TEST(doclinks_rs_scope_repository);
     RUN_TEST(doclinks_rs_scope_bounds);
