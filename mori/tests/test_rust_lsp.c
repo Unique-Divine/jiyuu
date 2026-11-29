@@ -9582,7 +9582,86 @@ TEST(rustlsp_entry_points_regression) {
     PASS();
 }
 
+extern void cbm_batch_rust_lsp_cross_c(CBMArena *arena, CBMBatchRustLSPFile *files,
+                                        int count, CBMResolvedCallArray *out);
+
+TEST(rustlsp_batch_parity) {
+    const char *source = "fn run() { aliased(); aliased(); unknown(); }";
+    int length = (int)strlen(source);
+    CBMRustLSPDef defs[] = {
+        {.qualified_name = "other.target", .short_name = "target", .label = "Function",
+         .def_module_qn = "other", .return_types = "u64"},
+    };
+    const char *names[] = {"aliased", "aliased"};
+    const char *paths[] = {"other.target", "other.absent"};
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_rust()));
+    TSTree *tree = cbm_parse_source(parser, source, (uint32_t)length, (TSParseOptions){0});
+    ASSERT_NOT_NULL(tree);
+    ASSERT_FALSE(ts_node_has_error(ts_tree_root_node(tree)));
+    CBMBatchRustLSPFile files[] = {
+        {0},
+        {.source = "", .source_len = 0, .module_qn = "demo.empty"},
+        {.source = source, .source_len = -1, .module_qn = "demo.negative"},
+        {.source = source, .source_len = length, .module_qn = "demo.fallback",
+         .defs = defs, .def_count = 1, .import_names = names, .import_qns = paths, .import_count = 2},
+        {.source = source, .source_len = length, .module_qn = "demo.cached",
+         .cached_tree = tree, .defs = defs, .def_count = 1, .import_names = names,
+         .import_qns = paths, .import_count = 2},
+    };
+    int count = (int)(sizeof(files) / sizeof(files[0]));
+    CBMResolvedCallArray rust[sizeof(files) / sizeof(files[0])];
+    CBMResolvedCallArray legacy[sizeof(files) / sizeof(files[0])];
+    CBMArena a, b;
+    cbm_arena_init(&a);
+    cbm_arena_init(&b);
+    CBMResolvedCallArray untouched = {.cap = 42};
+    cbm_batch_rust_lsp_cross(&a, files, 0, &untouched);
+    cbm_batch_rust_lsp_cross_c(&b, files, 0, &untouched);
+    ASSERT_EQ(42, untouched.cap);
+    memset(rust, 0xa5, sizeof(rust));
+    memset(legacy, 0xa5, sizeof(legacy));
+    cbm_batch_rust_lsp_cross(&a, files, count, rust);
+    cbm_batch_rust_lsp_cross_c(&b, files, count, legacy);
+    for (int i = 0; i < count; i++) {
+        ASSERT_EQ(0, rust[i].cap);
+        ASSERT_EQ(legacy[i].cap, rust[i].cap);
+        ASSERT_EQ(legacy[i].count, rust[i].count);
+        if (i < 3) {
+            ASSERT_EQ(0, rust[i].count);
+            ASSERT_NULL(rust[i].items);
+            ASSERT_NULL(legacy[i].items);
+            continue;
+        }
+        int calls = 0;
+        for (int j = 0; j < rust[i].count; j++) {
+            const CBMResolvedCall *actual = &rust[i].items[j], *expected = &legacy[i].items[j];
+            ASSERT_STR_EQ(expected->caller_qn, actual->caller_qn);
+            ASSERT_STR_EQ(expected->callee_qn, actual->callee_qn);
+            ASSERT_STR_EQ(expected->strategy, actual->strategy);
+            ASSERT_STR_EQ(expected->reason, actual->reason);
+            ASSERT_EQ(expected->kind, actual->kind);
+            ASSERT_EQ(expected->site_start_byte, actual->site_start_byte);
+            ASSERT_EQ(expected->site_end_byte, actual->site_end_byte);
+            ASSERT_TRUE(expected->confidence == actual->confidence);
+            ASSERT_EQ(expected->source_origin, actual->source_origin);
+            ASSERT_STR_EQ(expected->callee_sig, actual->callee_sig);
+            calls += actual->callee_qn && strcmp(actual->callee_qn, "other.target") == 0;
+        }
+        ASSERT_EQ(2, calls);
+    }
+    ASSERT_FALSE(ts_node_is_null(ts_tree_root_node(tree)));
+    cbm_arena_destroy(&b);
+    cbm_arena_destroy(&a);
+    ts_tree_delete(tree);
+    ts_parser_delete(parser);
+    printf("\n  Verified %d Rust batch parity cases.\n", count + 1);
+    PASS();
+}
+
 void suite_rust_lsp(void) {
+    RUN_TEST(rustlsp_batch_parity);
     RUN_TEST(rustlsp_entry_points_regression);
     RUN_TEST(rustlsp_shared_registry_regression);
     RUN_TEST(rustlsp_local_refinement_regression);
