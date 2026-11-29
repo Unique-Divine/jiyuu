@@ -2211,56 +2211,11 @@ static void kt_process_if_expression(KotlinLSPContext *ctx, TSNode node) {
     cbm_kotlin_process_if_expression(ctx, ctx->arena, &ctx->current_scope, &node);
 }
 
-extern void cbm_kotlin_bind_when_entry(KotlinLSPContext *ctx, CBMArena *arena, CBMScope *scope,
-                                        const char *subject_name, const TSNode *entry);
-
 extern void cbm_kotlin_process_when_expression(KotlinLSPContext *ctx, CBMArena *arena,
                                                  CBMScope **scope, const TSNode *node);
-void cbm_kotlin_process_when_expression_c(KotlinLSPContext *ctx, TSNode node);
 
 static void kt_process_when_expression(KotlinLSPContext *ctx, TSNode node) {
     cbm_kotlin_process_when_expression(ctx, ctx->arena, &ctx->current_scope, &node);
-}
-
-void cbm_kotlin_process_when_expression_c(KotlinLSPContext *ctx, TSNode node) {
-    /* when (subject) { entries } — bind subject type as `it`-like? Actually
-     * Kotlin's `when (x) { is Foo -> ... }` creates smart-cast on x. */
-    TSNode subject = kt_child_kind(node, "when_subject");
-    char *subject_name = NULL;
-    const CBMType *subject_type = NULL;
-    if (!ts_node_is_null(subject)) {
-        /* when_subject: '(' expression ')' or '(' val name = expr ')' */
-        TSNode inner = ts_node_named_child(subject, 0);
-        if (!ts_node_is_null(inner)) {
-            subject_type = kotlin_eval_expr_type(ctx, inner);
-            if (kt_node_is(inner, "identifier") || kt_node_is(inner, "simple_identifier")) {
-                subject_name = kt_node_text(ctx, inner);
-            }
-        }
-    }
-    uint32_t nc = ts_node_named_child_count(node);
-    for (uint32_t i = 0; i < nc; i++) {
-        TSNode c = ts_node_named_child(node, i);
-        if (!kt_node_is(c, "when_entry")) {
-            continue;
-        }
-        ctx->current_scope = cbm_scope_push(ctx->arena, ctx->current_scope);
-        cbm_kotlin_bind_when_entry(ctx, ctx->arena, ctx->current_scope, subject_name, &c);
-        /* Process entry body */
-        uint32_t en = ts_node_named_child_count(c);
-        if (en > 0) {
-            TSNode body = ts_node_named_child(c, en - 1);
-            if (kt_node_is(body, "block")) {
-                kt_process_block_stmts(ctx, body);
-            } else {
-                kt_resolve_calls_in_node(ctx, body);
-                kotlin_eval_expr_type(ctx, body);
-            }
-        }
-        ctx->current_scope = cbm_scope_pop(ctx->current_scope);
-    }
-    kt_invalidate_conditionally_assigned_aliases(ctx, node);
-    (void)subject_type;
 }
 
 extern void cbm_kotlin_process_for_statement(KotlinLSPContext *ctx, CBMArena *arena,
