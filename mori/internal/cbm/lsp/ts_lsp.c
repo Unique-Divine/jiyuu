@@ -2146,8 +2146,9 @@ void cbm_run_ts_lsp_cross(CBMArena *arena, const char *source, int source_len,
 
 // ── Batch cross-file (Phase 3) ────────────────────────────────────────────────
 
-void cbm_batch_ts_lsp_cross(CBMArena *arena, CBMBatchTSLSPFile *files, int file_count,
-                            CBMResolvedCallArray *out) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+void cbm_ts_lsp_test_batch_cross_c(CBMArena *arena, CBMBatchTSLSPFile *files, int file_count,
+                                  CBMResolvedCallArray *out) {
     if (!arena || !files || !out || file_count <= 0)
         return;
     // Project-scope merging happens implicitly: every file's CBMLSPDef set already
@@ -2160,4 +2161,13 @@ void cbm_batch_ts_lsp_cross(CBMArena *arena, CBMBatchTSLSPFile *files, int file_
                              f->dts_mode, f->defs, f->def_count, f->import_names, f->import_qns,
                              f->import_count, f->cached_tree, &out[i]);
     }
+}
+#endif
+
+extern void cbm_rust_ts_batch_cross(CBMArena *, const CBMBatchTSLSPFile *, int,
+                                    CBMResolvedCallArray *);
+
+void cbm_batch_ts_lsp_cross(CBMArena *arena, CBMBatchTSLSPFile *files, int file_count,
+                            CBMResolvedCallArray *out) {
+    cbm_rust_ts_batch_cross(arena, files, file_count, out);
 }

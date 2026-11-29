@@ -227,5 +227,9 @@ typedef struct {
 // Project-scope declaration merging happens here (per plan §17 finding #4).
 void cbm_batch_ts_lsp_cross(CBMArena *arena, CBMBatchTSLSPFile *files, int file_count,
                             CBMResolvedCallArray *out);
+#ifdef CBM_ENABLE_TEST_SEAMS
+void cbm_ts_lsp_test_batch_cross_c(CBMArena *arena, CBMBatchTSLSPFile *files, int file_count,
+                                  CBMResolvedCallArray *out);
+#endif
 
 #endif // CBM_LSP_TS_LSP_H
