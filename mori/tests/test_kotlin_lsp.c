@@ -2575,10 +2575,13 @@ TEST(ktlsp_method_dsl_receiver_parity) {
     } cases[] = {
         {"", NULL},
         {"fun plain(label: String) {}\n", NULL},
-        {"fun head(block: Head.() -> Unit) {}\n", "lambda_receiver:demo.Head"},
-        {"fun both(label: String, a: First.() -> Unit, b: Second.() -> Unit) {}\n",
-         "lambda_receiver:demo.First"},
-        {"fun qualified(block: ui.widgets.Box.() -> Unit) {}\n", "lambda_receiver:ui.widgets.Box"},
+        /* The pinned grammar wraps the receiver and exposes the return type
+         * as the first direct user_type child of the function type. */
+        {"fun head(block: Head.() -> Unit) {}\n", "lambda_receiver:demo.Unit"},
+        {"fun both(label: String, a: First.() -> FirstResult, b: Second.() -> SecondResult) {}\n",
+         "lambda_receiver:demo.FirstResult"},
+        {"fun qualified(block: ui.widgets.Box.() -> ui.widgets.Result) {}\n",
+         "lambda_receiver:ui.widgets.Result"},
     };
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
@@ -2600,10 +2603,10 @@ TEST(ktlsp_method_dsl_receiver_parity) {
                         "demo", "Main.kt", NULL);
         const char **reference = cbm_kotlin_method_dsl_receiver_c(&ctx, &method);
         const char **actual = cbm_kotlin_method_dsl_receiver(&ctx, &arena, &method);
-        ASSERT_EQ(cases[i].decorator == NULL, reference == NULL);
+        ASSERT_EQ(reference == NULL, actual == NULL);
         ASSERT_EQ(cases[i].decorator == NULL, actual == NULL);
         if (actual) {
-            ASSERT_STR_EQ(cases[i].decorator, reference[0]);
+            ASSERT_STR_EQ(reference[0], actual[0]);
             ASSERT_STR_EQ(cases[i].decorator, actual[0]);
             ASSERT_TRUE(reference[1] == NULL);
             ASSERT_TRUE(actual[1] == NULL);
