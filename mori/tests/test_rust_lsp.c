@@ -8198,6 +8198,18 @@ extern const CBMType *cbm_rust_eval_expr_type_c(RustLSPContext *ctx, TSNode node
 extern const CBMType *cbm_rust_eval_expr_typed_c(RustLSPContext *ctx, TSNode node,
                                                  const CBMType *expected);
 
+static bool rustlsp_value_type_matches(const CBMType *actual, const CBMType *expected) {
+    if (!expected || expected->kind != CBM_TYPE_FUNC) {
+        return cbm_type_equal(actual, expected);
+    }
+    /* Closure inference creates a fresh signature with all three arrays unset.
+     * cbm_type_equal compares function types by allocation identity. */
+    return actual && actual->kind == CBM_TYPE_FUNC &&
+           actual->data.func.param_names == expected->data.func.param_names &&
+           actual->data.func.param_types == expected->data.func.param_types &&
+           actual->data.func.return_types == expected->data.func.return_types;
+}
+
 TEST(rustlsp_value_type_parity) {
     CBMArena arena;
     cbm_arena_init(&arena);
@@ -8300,12 +8312,13 @@ TEST(rustlsp_value_type_parity) {
         const CBMType *want = cases[i].hint
             ? cbm_rust_eval_expr_typed_c(&ctx, node, cases[i].hint)
             : cbm_rust_eval_expr_type_c(&ctx, node);
-        if (!cbm_type_equal(got, want) || !cbm_type_equal(got, cases[i].type)) {
+        if (!rustlsp_value_type_matches(got, want) ||
+            !rustlsp_value_type_matches(got, cases[i].type)) {
             printf("\n  Rust value type differs for %s\n",
                    cases[i].expression ? cases[i].expression : "(empty input)");
         }
-        ASSERT_TRUE(cbm_type_equal(got, want));
-        ASSERT_TRUE(cbm_type_equal(got, cases[i].type));
+        ASSERT_TRUE(rustlsp_value_type_matches(got, want));
+        ASSERT_TRUE(rustlsp_value_type_matches(got, cases[i].type));
         ts_tree_delete(tree);
     }
     ts_parser_delete(parser);
