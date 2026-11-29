@@ -9,7 +9,7 @@
  *      functions.
  *
  * Module-qualified functions use dotted QNs (Foo.Bar.func) to match
- * perl_pkg_to_dot (Foo::Bar -> Foo.Bar) so an Exporter import map
+ * the Perl resolver's import paths (Foo::Bar -> Foo.Bar) so an Exporter import map
  * (plan 22-03) can resolve `use Scalar::Util qw(blessed)` to these symbols.
  *
  * Return types are left UNKNOWN (cbm_type_unknown) for v1: real signature

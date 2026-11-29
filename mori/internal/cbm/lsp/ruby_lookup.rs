@@ -5,20 +5,20 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, CString};
 
 #[derive(Clone, Copy)]
-enum MixinKind {
+pub(crate) enum MixinKind {
     Include,
     Prepend,
     Extend,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum Side {
+pub(crate) enum Side {
     Instance,
     Singleton,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Search {
+pub(crate) enum Search {
     Receiver,
     SelfDispatch,
     Super,
@@ -49,7 +49,7 @@ struct Class {
 }
 
 #[derive(Default)]
-struct Ancestry {
+pub(crate) struct Ancestry {
     classes: HashMap<CString, Class>,
     // Constant paths are distinct from extractor QNs. Compact and nested
     // declarations can have the same path, and the first declaration wins.
@@ -101,7 +101,22 @@ fn constant_at<'a>(
 }
 
 impl Ancestry {
-    fn declare(
+    #[cfg(feature = "native-engine-abi")]
+    pub(crate) fn constant(&self, nesting: &[u8], path: &CStr) -> Option<&CStr> {
+        constant_at(&self.constants, nesting, path)
+    }
+
+    #[cfg(feature = "native-engine-abi")]
+    pub(crate) fn counts(&self) -> (usize, usize) {
+        let mixins = self
+            .classes
+            .values()
+            .map(|c| c.includes.len() + c.prepends.len() + c.extends.len())
+            .sum();
+        (self.classes.len(), mixins)
+    }
+
+    pub(crate) fn declare(
         &mut self,
         qn: &CStr,
         nesting: &[u8],
@@ -119,7 +134,7 @@ impl Ancestry {
         }
     }
 
-    fn mixin(
+    pub(crate) fn mixin(
         &mut self,
         owner: &CStr,
         kind: MixinKind,
@@ -136,7 +151,10 @@ impl Ancestry {
         }
     }
 
-    fn finalize(&mut self, mut builtin: impl FnMut(&CStr) -> Option<CString>) {
+    pub(crate) fn finalize(
+        &mut self,
+        mut builtin: impl FnMut(&CStr) -> Option<CString>,
+    ) {
         for class in self.classes.values_mut() {
             for reference in class
                 .parent
@@ -175,7 +193,11 @@ impl Ancestry {
         })
     }
 
-    fn is_ar_model<'a>(&'a self, mut qn: &'a CStr, max_depth: u32) -> bool {
+    pub(crate) fn is_ar_model<'a>(
+        &'a self,
+        mut qn: &'a CStr,
+        max_depth: u32,
+    ) -> bool {
         fn model_base(qn: &CStr) -> bool {
             matches!(qn.to_bytes(), b"ActiveRecord.Base" | b"ApplicationRecord")
         }
@@ -196,7 +218,7 @@ impl Ancestry {
         false
     }
 
-    fn lookup<T>(
+    pub(crate) fn lookup<T>(
         &self,
         qn: &CStr,
         side: Side,
@@ -231,7 +253,7 @@ impl Ancestry {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum Lookup<T> {
+pub(crate) enum Lookup<T> {
     Hit(T),
     Miss,
     Blocked,
