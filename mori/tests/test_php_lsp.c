@@ -7629,6 +7629,144 @@ TEST(phplsp_function_and_class_scopes) {
     PASS();
 }
 
+TEST(phplsp_call_dispatch_parity) {
+    static const char source[] =
+        "<?php\nnamespace App;\n"
+        "class Worker extends Base {\n"
+        "    public function run(Basic $recv, Child $inherit, Magic $magic, Outside $vendor, Runner $handler) {\n"
+        "        alias(); helper(); globalOnly(); missing();\n"
+        "        $recv->hit(); $recv?->hit(); $inherit->hit(); $magic->lost(); $vendor->skip();\n"
+        "        $handler(...); $recv->$dynamic(...);\n"
+        "        StaticMagic::lost(...); StaticMagic::lost(); Basic::unknown();\n"
+        "        self::own(); parent::base();\n"
+        "    }\n"
+        "}\n";
+    CBMLSPDef defs[] = {
+        {.qualified_name = "test.main.Worker", .short_name = "Worker", .label = "Class"},
+        {.qualified_name = "test.main.Base", .short_name = "Base", .label = "Class"},
+        {.qualified_name = "test.main.Basic", .short_name = "Basic", .label = "Class"},
+        {.qualified_name = "test.main.Child", .short_name = "Child", .label = "Class",
+         .embedded_types = "test.main.Basic"},
+        {.qualified_name = "test.main.Magic", .short_name = "Magic", .label = "Class"},
+        {.qualified_name = "test.main.StaticMagic", .short_name = "StaticMagic", .label = "Class"},
+        {.qualified_name = "test.main.Runner", .short_name = "Runner", .label = "Class"},
+        {.qualified_name = "lib.Tools.render", .short_name = "render", .label = "Function"},
+        {.qualified_name = "App.helper", .short_name = "helper", .label = "Function"},
+        {.qualified_name = "test.main.helper", .short_name = "helper", .label = "Function"},
+        {.qualified_name = "lib.Other.globalOnly", .short_name = "globalOnly", .label = "Function"},
+        {.qualified_name = "test.main.First.globalOnly", .short_name = "globalOnly", .label = "Function"},
+        {.qualified_name = "test.main.Second.globalOnly", .short_name = "globalOnly", .label = "Function"},
+        {.qualified_name = "test.main.Basic.hit", .short_name = "hit", .label = "Method",
+         .receiver_type = "test.main.Basic"},
+        {.qualified_name = "test.main.Magic.__call", .short_name = "__call", .label = "Method",
+         .receiver_type = "test.main.Magic"},
+        {.qualified_name = "test.main.StaticMagic.__callStatic", .short_name = "__callStatic",
+         .label = "Method", .receiver_type = "test.main.StaticMagic"},
+        {.qualified_name = "test.main.Runner.__invoke", .short_name = "__invoke", .label = "Method",
+         .receiver_type = "test.main.Runner"},
+        {.qualified_name = "test.main.Worker.own", .short_name = "own", .label = "Method",
+         .receiver_type = "test.main.Worker"},
+        {.qualified_name = "test.main.Base.base", .short_name = "base", .label = "Method",
+         .receiver_type = "test.main.Base"},
+    };
+    static const struct {
+        const char *callee;
+        const char *strategy;
+        const char *reason;
+        float confidence;
+        CBMResolvedKind kind;
+    } expected[] = {
+        {"lib.Tools.render", "php_function_namespaced", NULL, 0.95f, CBM_RESOLVED_INVOCATION},
+        {"App.helper", "php_function_namespaced", NULL, 0.95f, CBM_RESOLVED_INVOCATION},
+        {"test.main.First.globalOnly", "php_function_global_fallback", NULL, 0.70f,
+         CBM_RESOLVED_INVOCATION},
+        {"test.main.Basic.hit", "php_method_typed", NULL, 0.95f, CBM_RESOLVED_INVOCATION},
+        {"test.main.Basic.hit", "php_method_typed", NULL, 0.95f, CBM_RESOLVED_INVOCATION},
+        {"test.main.Basic.hit", "php_method_inherited", NULL, 0.95f, CBM_RESOLVED_INVOCATION},
+        {"test.main.Magic.__call", "php_method_dynamic", "lost", 0.85f, CBM_RESOLVED_INVOCATION},
+        {"Vendor.Outside.skip", "php_external_receiver", NULL, 0.95f, CBM_RESOLVED_INVOCATION},
+        {"test.main.Runner.__invoke", "php_invokable_reference", "$handler", 0.95f,
+         CBM_RESOLVED_CALL_REFERENCE},
+        {"test.main.StaticMagic.__callStatic", "php_static_magic_reference", "lost", 0.95f,
+         CBM_RESOLVED_CALL_REFERENCE},
+        {"test.main.StaticMagic.lost", "php_dynamic_unresolved", NULL, 0.10f,
+         CBM_RESOLVED_INVOCATION},
+        {"test.main.Basic.unknown", "php_static_unindexed", NULL, 0.55f, CBM_RESOLVED_INVOCATION},
+        {"test.main.Worker.own", "php_self_static", NULL, 0.95f, CBM_RESOLVED_INVOCATION},
+        {"test.main.Base.base", "php_self_static", NULL, 0.95f, CBM_RESOLVED_INVOCATION},
+    };
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    int source_len = (int)(sizeof(source) - 1);
+    TSTree *tree = ts_parser_set_language(parser, tree_sitter_php_only())
+                       ? ts_parser_parse_string(parser, NULL, source, (uint32_t)source_len)
+                       : NULL;
+    ts_parser_delete(parser);
+    if (!tree || ts_node_has_error(ts_tree_root_node(tree))) {
+        if (tree)
+            ts_tree_delete(tree);
+        FAIL("could not parse PHP call dispatch fixture");
+    }
+
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry reg;
+    cbm_registry_init(&reg, &arena);
+    cbm_php_register_lsp_defs(&arena, &arena, &reg, defs, (int)(sizeof(defs) / sizeof(defs[0])));
+    cbm_registry_finalize(&reg);
+    CBMResolvedCallArray calls[2] = {{0}};
+    int count = (int)(sizeof(expected) / sizeof(expected[0]));
+    int mismatches = 0;
+    for (int use_c = 0; use_c <= 1; use_c++) {
+        const char *backend = use_c ? "C" : "Rust";
+        PHPLSPContext ctx;
+        php_lsp_init(&ctx, &arena, source, source_len, &reg, "test.main", &calls[use_c]);
+        php_lsp_add_use(&ctx, "alias", "lib.Tools.render", CBM_PHP_USE_FUNCTION);
+        php_lsp_add_use(&ctx, "Outside", "Vendor.Outside", CBM_PHP_USE_CLASS);
+        const char *external[] = {"Vendor.Outside"};
+        ctx.external_use_qns = external;
+        ctx.external_use_count = 1;
+        ctx.use_c_call_dispatch = use_c != 0;
+        php_lsp_process_file(&ctx, ts_tree_root_node(tree));
+        if (calls[use_c].count != count) {
+            printf("\n  PHP call dispatch %s: %d rows, expected %d\n", backend, calls[use_c].count, count);
+            mismatches++;
+        }
+        for (int i = 0; i < calls[use_c].count && i < count; i++) {
+            const CBMResolvedCall *row = &calls[use_c].items[i];
+            if (!phplookup_same(row->caller_qn, "test.main.Worker.run") ||
+                !phplookup_same(row->callee_qn, expected[i].callee) ||
+                !phplookup_same(row->strategy, expected[i].strategy) ||
+                !phplookup_same(row->reason, expected[i].reason) ||
+                row->confidence != expected[i].confidence || row->kind != expected[i].kind) {
+                printf("\n  PHP call dispatch %s row %d: got %s -> %s [%s %s %.2f %d], "
+                       "expected %s [%s %s %.2f %d]\n", backend, i,
+                       row->caller_qn ? row->caller_qn : "(null)",
+                       row->callee_qn ? row->callee_qn : "(null)",
+                       row->strategy ? row->strategy : "(null)", row->reason ? row->reason : "(null)",
+                       row->confidence, row->kind, expected[i].callee, expected[i].strategy,
+                       expected[i].reason ? expected[i].reason : "(null)",
+                       expected[i].confidence, expected[i].kind);
+                mismatches++;
+            }
+        }
+    }
+    for (int i = 0; i < calls[0].count && i < calls[1].count; i++) {
+        const CBMResolvedCall *rust = &calls[0].items[i];
+        const CBMResolvedCall *c = &calls[1].items[i];
+        if (rust->site_start_byte != c->site_start_byte || rust->site_end_byte != c->site_end_byte) {
+            printf("\n  PHP call dispatch row %d: C site %u-%u, Rust site %u-%u\n", i,
+                   c->site_start_byte, c->site_end_byte, rust->site_start_byte, rust->site_end_byte);
+            mismatches++;
+        }
+    }
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+    ASSERT_EQ(0, mismatches);
+    printf("\n  Compared %d ordered PHP call dispatch rows and spans in C and Rust.\n", count);
+    PASS();
+}
+
 SUITE(php_lsp) {
     RUN_TEST(phplsp_declared_types);
     RUN_TEST(phplsp_namespace_and_use_declarations);
@@ -7639,6 +7777,7 @@ SUITE(php_lsp) {
     RUN_TEST(phplsp_pipeline_import_evidence);
     RUN_TEST(phplsp_file_walks);
     RUN_TEST(phplsp_function_and_class_scopes);
+    RUN_TEST(phplsp_call_dispatch_parity);
     RUN_TEST(phplsp_project_function_binding_keeps_its_exact_target);
     RUN_TEST(phplsp_vendor_function_and_const_do_not_veto_project_class_alias);
     RUN_TEST(phplsp_vendor_complete_empty_is_distinct_from_unknown);
