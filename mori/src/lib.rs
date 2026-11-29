@@ -412,6 +412,50 @@ mod php_resolver;
 #[path = "../internal/cbm/lsp/php_type_node.rs"]
 mod php_type_node;
 
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_declarations.rs"]
+mod php_declarations;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_doc_type.rs"]
+mod php_doc_type;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_doc_comments.rs"]
+mod php_doc_comments;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_names.rs"]
+mod php_names;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_signature.rs"]
+mod php_signature;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_import_bindings.rs"]
+mod php_import_bindings;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_file_walk.rs"]
+mod php_file_walk;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_scopes.rs"]
+mod php_scopes;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_calls.rs"]
+mod php_calls;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_callable_sites.rs"]
+mod php_callable_sites;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_body_walk.rs"]
+mod php_body_walk;
+
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "../internal/cbm/lsp/ruby_lookup.rs"]
 mod ruby_lookup;

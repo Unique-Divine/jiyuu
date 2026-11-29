@@ -6707,8 +6707,1297 @@ TEST(phplsp_declared_types) {
     PASS();
 }
 
+typedef struct {
+    const char *local;
+    const char *target;
+    int kind;
+} PHPDeclUse;
+
+static void phplsp_collect_fixture_declarations(PHPLSPContext *ctx, TSNode root) {
+    php_lsp_collect_declaration(ctx, (TSNode){0});
+    uint32_t count = ts_node_named_child_count(root);
+    for (uint32_t i = 0; i < count; i++) {
+        TSNode node = ts_node_named_child(root, i);
+        php_lsp_collect_declaration(ctx, node);
+        if (strcmp(ts_node_type(node), "namespace_definition") != 0)
+            continue;
+        TSNode body = ts_node_child_by_field_name(node, "body", 4);
+        if (ts_node_is_null(body))
+            continue;
+        uint32_t body_count = ts_node_named_child_count(body);
+        for (uint32_t j = 0; j < body_count; j++)
+            php_lsp_collect_declaration(ctx, ts_node_named_child(body, j));
+    }
+}
+
+TEST(phplsp_namespace_and_use_declarations) {
+    const struct {
+        const char *name;
+        const char *source;
+        const char *namespace_qn;
+        int use_count;
+        const PHPDeclUse *uses;
+    } cases[] = {
+        {"empty", "<?php\n", "", 0, NULL},
+        {"flat", "<?php namespace App\\Web;"
+                 "use Vendor\\One as Local, Vendor\\Two, \\GlobalNs\\Three;"
+                 "use function Lib\\get as Local; use const Lib\\VALUE as Local;",
+         "App.Web", 5,
+         (const PHPDeclUse[]){{"Local", "Vendor.One", CBM_PHP_USE_CLASS},
+                              {"Two", "Vendor.Two", CBM_PHP_USE_CLASS},
+                              {"Three", "GlobalNs.Three", CBM_PHP_USE_CLASS},
+                              /* The flat clauses use the declaration's default kind. */
+                              {"Local", "Lib.get", CBM_PHP_USE_CLASS},
+                              {"Local", "Lib.VALUE", CBM_PHP_USE_CLASS}}},
+        {"group", "<?php use App\\Pkg\\{A as Local, function f, const C};"
+                  "use function App\\Pkg\\{g as Helper, h};",
+         "", 5,
+         (const PHPDeclUse[]){{"Local", "App.Pkg.A", CBM_PHP_USE_CLASS},
+                              {"f", "App.Pkg.f", CBM_PHP_USE_FUNCTION},
+                              {"C", "App.Pkg.C", CBM_PHP_USE_CONST},
+                              {"Helper", "App.Pkg.g", CBM_PHP_USE_FUNCTION},
+                              {"h", "App.Pkg.h", CBM_PHP_USE_FUNCTION}}},
+        {"bracketed", "<?php namespace App\\Block { use Vendor\\One; } namespace {}",
+         "App.Block", 1, (const PHPDeclUse[]){{"One", "Vendor.One", CBM_PHP_USE_CLASS}}},
+        {"growth", "<?php use Vendor\\First as Last; "
+                   "use Vendor\\C0, Vendor\\C1, Vendor\\C2, Vendor\\C3, Vendor\\C4, Vendor\\C5, "
+                   "Vendor\\C6, Vendor\\C7, Vendor\\C8, Vendor\\C9, Vendor\\C10, Vendor\\C11, "
+                   "Vendor\\C12, Vendor\\C13, Vendor\\C14, Vendor\\C15; "
+                   "use Vendor\\Last;",
+         "", 18,
+         (const PHPDeclUse[]){
+             {"Last", "Vendor.First", CBM_PHP_USE_CLASS},
+             {"C0", "Vendor.C0", CBM_PHP_USE_CLASS},
+             {"C1", "Vendor.C1", CBM_PHP_USE_CLASS},
+             {"C2", "Vendor.C2", CBM_PHP_USE_CLASS},
+             {"C3", "Vendor.C3", CBM_PHP_USE_CLASS},
+             {"C4", "Vendor.C4", CBM_PHP_USE_CLASS},
+             {"C5", "Vendor.C5", CBM_PHP_USE_CLASS},
+             {"C6", "Vendor.C6", CBM_PHP_USE_CLASS},
+             {"C7", "Vendor.C7", CBM_PHP_USE_CLASS},
+             {"C8", "Vendor.C8", CBM_PHP_USE_CLASS},
+             {"C9", "Vendor.C9", CBM_PHP_USE_CLASS},
+             {"C10", "Vendor.C10", CBM_PHP_USE_CLASS},
+             {"C11", "Vendor.C11", CBM_PHP_USE_CLASS},
+             {"C12", "Vendor.C12", CBM_PHP_USE_CLASS},
+             {"C13", "Vendor.C13", CBM_PHP_USE_CLASS},
+             {"C14", "Vendor.C14", CBM_PHP_USE_CLASS},
+             {"C15", "Vendor.C15", CBM_PHP_USE_CLASS},
+             {"Last", "Vendor.Last", CBM_PHP_USE_CLASS},
+         }},
+    };
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    if (!ts_parser_set_language(parser, tree_sitter_php_only())) {
+        ts_parser_delete(parser);
+        FAIL("failed to load the PHP grammar");
+    }
+    size_t count = sizeof(cases) / sizeof(cases[0]);
+    int mismatches = 0;
+    int rows = 0;
+    for (size_t i = 0; i < count; i++) {
+        int len = (int)strlen(cases[i].source);
+        TSTree *tree = ts_parser_parse_string(parser, NULL, cases[i].source, (uint32_t)len);
+        if (!tree || ts_node_has_error(ts_tree_root_node(tree))) {
+            printf("\n  Could not parse namespace and use fixture %s\n", cases[i].name);
+            if (tree)
+                ts_tree_delete(tree);
+            mismatches++;
+            continue;
+        }
+        CBMArena arena;
+        cbm_arena_init(&arena);
+        PHPLSPContext ctx;
+        php_lsp_init(&ctx, &arena, cases[i].source, len, NULL, "test.main", NULL);
+        phplsp_collect_fixture_declarations(&ctx, ts_tree_root_node(tree));
+        if (!phplookup_same(cases[i].namespace_qn, ctx.current_namespace_qn) ||
+            cases[i].use_count != ctx.use_count) {
+            printf("\n  %s: namespace %s, %d uses, expected %s, %d uses\n", cases[i].name,
+                   ctx.current_namespace_qn ? ctx.current_namespace_qn : "(null)",
+                   ctx.use_count, cases[i].namespace_qn, cases[i].use_count);
+            mismatches++;
+        } else {
+            for (int k = 0; k < ctx.use_count; k++) {
+                const PHPDeclUse *use = &cases[i].uses[k];
+                if (use->kind != (int)ctx.use_kinds[k] ||
+                    !phplookup_same(use->local, ctx.use_local_names[k]) ||
+                    !phplookup_same(use->target, ctx.use_target_qns[k])) {
+                    printf("\n  %s use %d: got %d %s -> %s, expected %d %s -> %s\n",
+                           cases[i].name, k, (int)ctx.use_kinds[k],
+                           ctx.use_local_names[k] ? ctx.use_local_names[k] : "(null)",
+                           ctx.use_target_qns[k] ? ctx.use_target_qns[k] : "(null)", use->kind,
+                           use->local, use->target);
+                    mismatches++;
+                }
+            }
+        }
+        cbm_arena_destroy(&arena);
+        rows += cases[i].use_count;
+        ts_tree_delete(tree);
+    }
+    ts_parser_delete(parser);
+    ASSERT_EQ(0, mismatches);
+    printf("\n  Checked %zu PHP namespace and use fixtures and %d use rows.\n", count, rows);
+    PASS();
+}
+
+static void phplsp_print_doc_type(const CBMType *type) {
+    if (type->kind == CBM_TYPE_TEMPLATE) {
+        printf("%s<", type->data.template_type.template_name);
+        for (int i = 0; i < type->data.template_type.arg_count; i++) {
+            if (i != 0)
+                printf(", ");
+            phplsp_print_doc_type(type->data.template_type.template_args[i]);
+        }
+        printf(">");
+    } else {
+        const char *name = phplsp_declared_type_name(type);
+        printf("%s", name ? name : "(unknown)");
+    }
+}
+
+TEST(phplsp_phpdoc_types) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    PHPLSPContext ctx;
+    php_lsp_init(&ctx, &arena, "", 0, NULL, "test.main", NULL);
+    php_lsp_add_use(&ctx, "Imported", "lib.Model", CBM_PHP_USE_CLASS);
+    php_lsp_add_use(&ctx, "DocAlias", "lib.Unused", CBM_PHP_USE_CLASS);
+
+    const CBMType *unknown = cbm_type_unknown();
+    const CBMType *user = cbm_type_named(&arena, "test.main.User");
+    const CBMType *imported = cbm_type_named(&arena, "lib.Model");
+    const CBMType *integer = cbm_type_builtin(&arena, "int");
+    const CBMType *string = cbm_type_builtin(&arena, "string");
+    const CBMType *doc_alias = cbm_type_template(&arena, "array", (const CBMType *[]){user}, 1);
+    const char *alias_names[] = {"DocAlias"};
+    const CBMType *alias_types[] = {doc_alias};
+    ctx.phpstan_alias_names = alias_names;
+    ctx.phpstan_alias_types = alias_types;
+    ctx.phpstan_alias_count = 1;
+    const CBMType *indexed_users =
+        cbm_type_template(&arena, "array", (const CBMType *[]){integer, user}, 2);
+    const CBMType *bag = cbm_type_template(&arena, "test.main.Bag", (const CBMType *[]){user}, 1);
+
+    const struct {
+        const char *spelling;
+        const CBMType *type;
+    } cases[] = {
+        {NULL, unknown},
+        {"", unknown},
+        {" ?User", user},
+        {"\t\\Vendor\\User", cbm_type_named(&arena, "Vendor.User")},
+        {"Imported", imported},
+        {"null", unknown},
+        {"null|null|User|Ignored", user},
+        {"null |User", unknown},
+        {"string|User", string},
+        {"DocAlias", doc_alias},
+        {"DocAlias<Ignored>", doc_alias},
+        {"array{name: string, age: int}", cbm_type_builtin(&arena, "array")},
+        {"Collection<User>", cbm_type_template(&arena, "test.main.Collection",
+                                               (const CBMType *[]){user}, 1)},
+        {"Collection<array<int, User>, Imported>",
+         cbm_type_template(&arena, "test.main.Collection",
+                           (const CBMType *[]){indexed_users, imported}, 2)},
+        {"array< User ,\tstring  >",
+         cbm_type_template(&arena, "array", (const CBMType *[]){user, string}, 2)},
+        {"Pair<User, User>",
+         cbm_type_template(&arena, "test.main.Pair", (const CBMType *[]){user, user}, 2)},
+        {"Tuple<User, int, string, User, int, string>",
+         cbm_type_template(&arena, "test.main.Tuple",
+                           (const CBMType *[]){user, integer, string, user, integer, string}, 6)},
+        {"Bag<>", cbm_type_template(&arena, "test.main.Bag", NULL, 0)},
+        {"Bag<, User, >", bag},
+        {"Bag<User", bag},
+        {"User[]", cbm_type_named(&arena, "test.main.User[]")},
+    };
+    size_t count = sizeof(cases) / sizeof(cases[0]);
+    int mismatches = 0;
+    for (size_t i = 0; i < count; i++) {
+        const CBMType *type = php_resolve_phpdoc_type(&ctx, cases[i].spelling);
+        if (!cbm_type_equal(type, cases[i].type)) {
+            printf("\n  PHPDoc case %zu (%s): got ", i,
+                   cases[i].spelling ? cases[i].spelling : "(null)");
+            phplsp_print_doc_type(type);
+            printf(", expected ");
+            phplsp_print_doc_type(cases[i].type);
+            printf("\n");
+            mismatches++;
+        }
+    }
+    cbm_arena_destroy(&arena);
+    ASSERT_EQ(0, mismatches);
+    printf("\n  Checked %zu PHPDoc type cases.\n", count);
+    PASS();
+}
+
+TEST(phplsp_phpdoc_comments_and_tags) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    char long_raw[410] = "/** ";
+    char long_text[402];
+    memset(long_raw + 4, 'x', 400);
+    memcpy(long_raw + 404, " */", 4);
+    memset(long_text, 'x', 400);
+    memcpy(long_text + 400, " ", 2);
+    const struct {
+        const char *raw;
+        const char *expected;
+    } clean_cases[] = {
+        {NULL, NULL},
+        {"", ""},
+        {"/**/", ""},
+        {"/** @var User $item */", "@var User $item "},
+        {"/**\n * @param User $item\n */", " @param User $item /"},
+        {"/**\r\n\t* @var string $s\r\n */", "\r @var string $s\r /"},
+        {"  ///****\t  Foo**/", "Foo*"},
+        {long_raw, long_text},
+    };
+    size_t clean_count = sizeof(clean_cases) / sizeof(clean_cases[0]);
+    int mismatches = 0;
+    for (size_t i = 0; i < clean_count; i++) {
+        const char *cleaned = php_lsp_clean_phpdoc(&arena, clean_cases[i].raw);
+        if (!phplookup_same(cleaned, clean_cases[i].expected)) {
+            printf("\n  PHPDoc cleaning case %zu: got [%s], expected [%s]\n", i,
+                   cleaned ? cleaned : "(null)",
+                   clean_cases[i].expected ? clean_cases[i].expected : "(null)");
+            mismatches++;
+        }
+    }
+
+    static const struct {
+        const char *source;
+        const char *expected;
+    } comment_cases[] = {
+        {"<?php\nfunction run() {}", NULL},
+        {"<?php\n/** @param User $item */\nfunction run($item) {}", "@param User $item "},
+        {"<?php\n/** @param User $item */\n#[Attr]\nfunction run($item) {}", "@param User $item "},
+        {"<?php\n/** @param User $item */\n// unrelated\nfunction run($item) {}", NULL},
+        {"<?php\n/** @param User $item */\n;\nfunction run($item) {}", NULL},
+        {"<?php\n/** @param User $older */\n/** @param User $item */\nfunction run($item) {}",
+         "@param User $item "},
+    };
+    size_t comment_count = sizeof(comment_cases) / sizeof(comment_cases[0]);
+    TSParser *parser = ts_parser_new();
+    if (!parser || !ts_parser_set_language(parser, tree_sitter_php_only())) {
+        if (parser)
+            ts_parser_delete(parser);
+        cbm_arena_destroy(&arena);
+        FAIL("failed to load the PHP grammar");
+    }
+    for (size_t i = 0; i < comment_count; i++) {
+        int len = (int)strlen(comment_cases[i].source);
+        TSTree *tree = ts_parser_parse_string(parser, NULL, comment_cases[i].source, (uint32_t)len);
+        if (!tree || ts_node_has_error(ts_tree_root_node(tree))) {
+            printf("\n  Could not parse PHP leading comment case %zu\n", i);
+            if (tree)
+                ts_tree_delete(tree);
+            mismatches++;
+            continue;
+        }
+        TSNode root = ts_tree_root_node(tree);
+        TSNode node = ts_node_named_child(root, ts_node_named_child_count(root) - 1);
+        PHPLSPContext ctx;
+        php_lsp_init(&ctx, &arena, comment_cases[i].source, len, NULL, "test.main", NULL);
+        const char *comment = php_lsp_fetch_phpdoc(&ctx, node);
+        if (!phplookup_same(comment, comment_cases[i].expected)) {
+            printf("\n  PHP leading comment case %zu: got [%s], expected [%s]\n", i,
+                   comment ? comment : "(null)",
+                   comment_cases[i].expected ? comment_cases[i].expected : "(null)");
+            mismatches++;
+        }
+        ts_tree_delete(tree);
+    }
+    ts_parser_delete(parser);
+
+    const char *doc = "@param User $item @param array<int, User> $entry @var Imported $entry "
+                      "@var string $value @var User $value @var null $unchanged "
+                      "@param\n@param User $punctuated! @var User $_abc9 @var $missing";
+    const CBMType *integer = cbm_type_builtin(&arena, "int");
+    const CBMType *user = cbm_type_named(&arena, "test.main.User");
+    const CBMType *imported = cbm_type_named(&arena, "lib.Model");
+    const CBMType *indexed_users =
+        cbm_type_template(&arena, "array", (const CBMType *[]){integer, user}, 2);
+    const struct {
+        const char *name;
+        const CBMType *param;
+        const CBMType *var;
+    } bindings[] = {
+        {"item", user, NULL},
+        {"entry", indexed_users, imported},
+        {"value", NULL, user},
+        {"unchanged", integer, integer},
+        {"punctuated", user, NULL},
+        {"_abc9", NULL, user},
+        {"missing", NULL, NULL},
+    };
+    size_t binding_count = sizeof(bindings) / sizeof(bindings[0]);
+    for (int parameters = 0; parameters <= 1; parameters++) {
+        PHPLSPContext ctx;
+        php_lsp_init(&ctx, &arena, "", 0, NULL, "test.main", NULL);
+        php_lsp_add_use(&ctx, "Imported", "lib.Model", CBM_PHP_USE_CLASS);
+        cbm_scope_bind(ctx.current_scope, "unchanged", integer);
+        php_lsp_bind_phpdoc(&ctx, NULL, parameters != 0);
+        php_lsp_bind_phpdoc(&ctx, "", parameters != 0);
+        php_lsp_bind_phpdoc(&ctx, doc, parameters != 0);
+        for (size_t i = 0; i < binding_count; i++) {
+            const CBMVarBinding *binding = cbm_scope_lookup_local(ctx.current_scope, bindings[i].name);
+            const CBMType *type = binding ? binding->type : NULL;
+            const CBMType *expected = parameters ? bindings[i].param : bindings[i].var;
+            if (!cbm_type_equal(type, expected)) {
+                printf("\n  PHPDoc %s binding %s: got ", parameters ? "@param" : "@var",
+                       bindings[i].name);
+                if (type)
+                    phplsp_print_doc_type(type);
+                printf(", expected ");
+                if (expected)
+                    phplsp_print_doc_type(expected);
+                printf("\n");
+                mismatches++;
+            }
+        }
+    }
+    cbm_arena_destroy(&arena);
+    ASSERT_EQ(0, mismatches);
+    printf("\n  Checked %zu PHPDoc cleanings, %zu leading comments, and %zu tag bindings.\n",
+           clean_count, comment_count, 2 * binding_count);
+    PASS();
+}
+
+TEST(phplsp_class_names) {
+#define LONG_PHP_NAME "A1234567890123456789012345678901234567890123456789012345678901234567890Class"
+    static const struct {
+        const char *name;
+        const char *in_class;
+        const char *without_module;
+    } classes[] = {
+        {NULL, NULL, NULL},
+        {"", NULL, NULL},
+        {"self", "test.main.Subject", NULL},
+        {"static", "test.main.Subject", NULL},
+        {"parent", "test.base.Parent", NULL},
+        {"int", NULL, NULL},
+        {"null", NULL, NULL},
+        {"INT", "test.main.INT", "INT"},
+        {"Local", "test.main.Local", "Local"},
+        {"Local\\Nested", "test.main.Local.Nested", "Local.Nested"},
+        {"\\Vendor\\Models\\Item", "Vendor.Models.Item", "Vendor.Models.Item"},
+        {"\\self", "self", "self"},
+        {"Alias", "Vendor.Models", "Vendor.Models"},
+        /* A qualified alias appends the normalized suffix without its first dot. */
+        {"Alias\\Item", "Vendor.ModelsItem", "Vendor.ModelsItem"},
+        {"Alias\\Nested\\Item", "Vendor.ModelsNested.Item", "Vendor.ModelsNested.Item"},
+        {"Alias\\", "Vendor.Models", "Vendor.Models"},
+        {"alias", "test.main.alias", "alias"},
+        {"Équipe\\Modèle", "test.main.Équipe.Modèle", "Équipe.Modèle"},
+        {LONG_PHP_NAME, "test.main." LONG_PHP_NAME, LONG_PHP_NAME},
+    };
+    static const struct {
+        const char *input;
+        const char *dotted;
+        const char *short_name;
+    } names[] = {
+        {NULL, NULL, NULL},
+        {"", "", ""},
+        {"Vendor\\Models\\User", "Vendor.Models.User", "User"},
+        {"\\Vendor\\Models", "Vendor.Models", "Models"},
+        {".Code", "Code", "Code"},
+        {"\\\\Vendor", ".Vendor", "Vendor"},
+        {"Vendor\\Models\\", "Vendor.Models.", ""},
+        {"A.B\\C.D", "A.B.C.D", "D"},
+        {"Équipe\\Modèle", "Équipe.Modèle", "Modèle"},
+        {LONG_PHP_NAME, LONG_PHP_NAME, LONG_PHP_NAME},
+    };
+#undef LONG_PHP_NAME
+    static const char *const builtins[] = {
+        "int", "integer", "float", "double", "string", "bool", "boolean", "array", "callable",
+        "iterable", "object", "void", "mixed", "never", "null", "true", "false", "self", "static",
+        "parent",
+    };
+    static const char *const other_names[] = {NULL, "", "INT", "User", "\\array", "void "};
+    static const char *const modules[] = {"test.main", "", NULL};
+    size_t class_count = sizeof(classes) / sizeof(classes[0]);
+    size_t name_count = sizeof(names) / sizeof(names[0]);
+    size_t module_count = sizeof(modules) / sizeof(modules[0]);
+    size_t builtin_count = sizeof(builtins) / sizeof(builtins[0]);
+    size_t other_count = sizeof(other_names) / sizeof(other_names[0]);
+    int mismatches = 0;
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    for (size_t i = 0; i < module_count; i++) {
+        PHPLSPContext ctx;
+        php_lsp_init(&ctx, &arena, "", 0, NULL, modules[i], NULL);
+        ctx.current_namespace_qn = "App.Namespace";
+        if (i == 0) {
+            ctx.enclosing_class_qn = "test.main.Subject";
+            ctx.enclosing_parent_qn = "test.base.Parent";
+        }
+        php_lsp_add_use(&ctx, "Alias", "lib.helper", CBM_PHP_USE_FUNCTION);
+        php_lsp_add_use(&ctx, "Alias", "lib.Constant", CBM_PHP_USE_CONST);
+        php_lsp_add_use(&ctx, "Alias", "Vendor.Models", CBM_PHP_USE_CLASS);
+        php_lsp_add_use(&ctx, "Alias", "Vendor.Second", CBM_PHP_USE_CLASS);
+        for (size_t j = 0; j < class_count; j++) {
+            const char *actual = php_resolve_class_name(&ctx, classes[j].name);
+            const char *expected = i == 0 ? classes[j].in_class : classes[j].without_module;
+            if (!phplookup_same(actual, expected)) {
+                printf("\n  PHP class-name case %zu in context %zu: got [%s], expected [%s]\n",
+                       j, i, actual ? actual : "(null)", expected ? expected : "(null)");
+                mismatches++;
+            }
+        }
+    }
+    for (size_t i = 0; i < name_count; i++) {
+        const char *dotted = cbm_php_ns_to_dot(&arena, names[i].input);
+        const char *short_name = cbm_php_short_name(names[i].input);
+        if (!phplookup_same(dotted, names[i].dotted) ||
+            !phplookup_same(short_name, names[i].short_name)) {
+            printf("\n  PHP name case %zu: got [%s, %s], expected [%s, %s]\n", i,
+                   dotted ? dotted : "(null)", short_name ? short_name : "(null)",
+                   names[i].dotted ? names[i].dotted : "(null)",
+                   names[i].short_name ? names[i].short_name : "(null)");
+            mismatches++;
+        }
+    }
+    for (size_t i = 0; i < builtin_count + other_count; i++) {
+        bool expected = i < builtin_count;
+        const char *name = expected ? builtins[i] : other_names[i - builtin_count];
+        bool actual = cbm_php_is_builtin_type_name(name);
+        if (actual != expected) {
+            printf("\n  PHP builtin name %s: got %d, expected %d\n",
+                   name ? name : "(null)", actual, expected);
+            mismatches++;
+        }
+    }
+    cbm_arena_destroy(&arena);
+    ASSERT_EQ(0, mismatches);
+    printf("\n  Checked %zu PHP class lookups, %zu name spellings, and %zu builtin checks.\n",
+           module_count * class_count, name_count, builtin_count + other_count);
+    PASS();
+}
+
+TEST(phplsp_stored_signatures) {
+#define LONG_SIGNATURE "A1234567890123456789012345678901234567890123456789012345678901234567890Type"
+    static const struct {
+        const char *text;
+        CBMTypeKind kind;
+        const char *name;
+        bool prefix;
+    } types[] = {
+        {NULL, CBM_TYPE_UNKNOWN, NULL, false},
+        {"", CBM_TYPE_UNKNOWN, NULL, false},
+        {": ?", CBM_TYPE_UNKNOWN, NULL, false},
+        {" ? int", CBM_TYPE_BUILTIN, "int", false},
+        {"int ", CBM_TYPE_BUILTIN, "int", false},
+        {"self", CBM_TYPE_BUILTIN, "self", false},
+        {"null", CBM_TYPE_BUILTIN, "null", false},
+        {"null ", CBM_TYPE_UNKNOWN, NULL, false},
+        {"null|Model", CBM_TYPE_UNKNOWN, NULL, false},
+        {"int|Model", CBM_TYPE_BUILTIN, "int", false},
+        {"Local & Later|Ignored", CBM_TYPE_NAMED, "Local", true},
+        {"Local|Later&Ignored", CBM_TYPE_NAMED, "Local", true},
+        {"Local\\Child", CBM_TYPE_NAMED, "Local.Child", true},
+        {"?\\Vendor\\Item & Later", CBM_TYPE_NAMED, "Vendor.Item", false},
+        {"Alias", CBM_TYPE_NAMED, "Lib.Models", false},
+        {"Alias\\Item", CBM_TYPE_NAMED, "Lib.ModelsItem", false},
+        {"|Ignored", CBM_TYPE_UNKNOWN, NULL, false},
+        {LONG_SIGNATURE, CBM_TYPE_NAMED, LONG_SIGNATURE, true},
+    };
+    static const struct {
+        const char *text;
+        const char *items[6];
+    } lists[] = {
+        {NULL, {NULL}},
+        {"", {NULL}},
+        {"Name", {"Name", NULL}},
+        {"|", {"", "", NULL}},
+        {"A||B|A|", {"A", "", "B", "A", "", NULL}},
+        {"|A| B|", {"", "A", " B", "", NULL}},
+        {" A |B\t ", {" A ", "B\t ", NULL}},
+        {LONG_SIGNATURE "|End", {LONG_SIGNATURE, "End", NULL}},
+    };
+#undef LONG_SIGNATURE
+    static const struct {
+        const char *module;
+        const char *namespace;
+        const char *prefix;
+    } scenes[] = {
+        {"test.file", "App.Namespace", "App.Namespace"},
+        {"test.file", "", "test.file"},
+        {"", NULL, ""},
+        {NULL, "", NULL},
+    };
+    const char *local[] = {"Alias", "Alias"};
+    const char *targets[] = {"Lib.Models", "Lib.Other"};
+    size_t type_count = sizeof(types) / sizeof(types[0]);
+    size_t list_count = sizeof(lists) / sizeof(lists[0]);
+    size_t scene_count = sizeof(scenes) / sizeof(scenes[0]);
+    int mismatches = 0;
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    for (size_t i = 0; i < scene_count; i++) {
+        for (size_t j = 0; j < type_count; j++) {
+            const CBMType *type = cbm_php_parse_return_type_text(
+                &arena, types[j].text, scenes[i].module, scenes[i].namespace, local, targets, 2);
+            const char *name = types[j].name;
+            if (types[j].prefix && scenes[i].prefix)
+                name = cbm_arena_sprintf(&arena, "%s.%s", scenes[i].prefix, name);
+            const char *actual = phplsp_declared_type_name(type);
+            if (type->kind != types[j].kind || !phplookup_same(actual, name)) {
+                printf("\n  PHP stored signature case %zu in scene %zu: got ", j, i);
+                phplsp_print_doc_type(type);
+                printf(", expected %d/%s\n", types[j].kind, name ? name : "(none)");
+                mismatches++;
+            }
+        }
+    }
+    for (size_t i = 0; i < list_count; i++) {
+        const char **items = cbm_php_split_pipe(&arena, lists[i].text);
+        if (!lists[i].items[0]) {
+            if (items) {
+                printf("\n  PHP stored list %zu: expected no list\n", i);
+                mismatches++;
+            }
+            continue;
+        }
+        if (!items) {
+            printf("\n  PHP stored list %zu is missing\n", i);
+            mismatches++;
+            continue;
+        }
+        for (size_t j = 0;; j++) {
+            const char *expected = lists[i].items[j];
+            if (!phplookup_same(items[j], expected)) {
+                printf("\n  PHP stored list %zu item %zu: got [%s], expected [%s]\n", i, j,
+                       items[j] ? items[j] : "(end)",
+                       expected ? expected : "(end)");
+                mismatches++;
+                break;
+            }
+            if (!expected)
+                break;
+        }
+    }
+    cbm_arena_destroy(&arena);
+    ASSERT_EQ(0, mismatches);
+    printf("\n  Checked %zu stored PHP signature types and %zu pipe-separated lists.\n",
+           scene_count * type_count, list_count);
+    PASS();
+}
+
+TEST(phplsp_pipeline_import_evidence) {
+    static const CBMLSPDef defs[] = {
+        {.qualified_name = "p.else.User", .short_name = "User", .label = "Class", .def_module_qn = "p.else"},
+        {.qualified_name = "p.core.User", .short_name = "User", .label = "Class", .def_module_qn = "p.core"},
+        {.qualified_name = "p.core.User", .short_name = "User", .label = "Class", .def_module_qn = "p.core"},
+        {.qualified_name = "p.core.Helper.render", .short_name = "render", .label = "Method", .def_module_qn = "p.core"},
+        {.qualified_name = "p.core.render", .short_name = "render", .label = "Function", .def_module_qn = "p.core"},
+        {.qualified_name = "p.core.VALUE", .short_name = "VALUE", .label = "Constant", .def_module_qn = "p.core"},
+        {.qualified_name = "p.core.BACKUP", .short_name = "BACKUP", .label = "Variable", .def_module_qn = "p.core"},
+        {.qualified_name = "p.types.First.Dupe", .short_name = "Dupe", .label = "Class", .def_module_qn = "p.ambiguous"},
+        {.qualified_name = "p.types.Second.Dupe", .short_name = "Dupe", .label = "Class", .def_module_qn = "p.ambiguous"},
+        {.qualified_name = "p.else.Feature", .short_name = "Feature", .label = "Trait", .def_module_qn = "p.else"},
+        {.qualified_name = "p.else.OnlyElse", .short_name = "OnlyElse", .label = "Enum", .def_module_qn = "p.else"},
+    };
+    CBMImport imports[] = {
+        {.local_name = "Public", .module_path = "Vendor\\Users\\User"},
+        {.local_name = "Public", .module_path = "Project\\Fns\\render", .kind = CBM_IMPORT_KIND_FUNCTION},
+        {.local_name = "Public", .module_path = "Project\\Fns\\VALUE", .kind = CBM_IMPORT_KIND_CONST},
+        {.local_name = "Legacy", .module_path = "Project\\Fns\\BACKUP", .kind = CBM_IMPORT_KIND_CONST},
+        {.local_name = "Ambiguous", .module_path = "\\Vendor\\Dupe"},
+        {.local_name = "Exact", .module_path = "Vendor\\Feature"},
+        {.local_name = "Outside", .module_path = "Vendor\\OnlyElse"},
+        {.local_name = "MissingPath"},
+        {.local_name = "EmptyLeaf", .module_path = "Vendor\\"},
+        {.local_name = "", .module_path = "Vendor\\EmptyLocal"},
+        {.module_path = "Vendor\\Skipped"},
+        {.local_name = "Missing", .module_path = "\\Vendor\\Item"},
+        {.local_name = "MissingAgain", .module_path = "Vendor\\Item"},
+        {.local_name = "MissingFunction", .module_path = "Vendor\\fn", .kind = CBM_IMPORT_KIND_FUNCTION},
+        {.local_name = "MissingConst", .module_path = "Vendor\\CONSTANT", .kind = CBM_IMPORT_KIND_CONST},
+        {.local_name = "", .module_path = "Vendor\\Missing"},
+        {.local_name = "EmptyPath", .module_path = ""},
+        {.local_name = "Root", .module_path = "\\"},
+    };
+    const char *targets[] = {
+        "p.core.__file__", "p.core.__file__", "p.core.__file__", "p.core.__file__",
+        "p.ambiguous.__file__", "p.else.Feature", "p.core.__file__", "p.core.__file__",
+        "p.core.__file__", "p.core.__file__", "p.core.__file__",
+        NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+    };
+    ASSERT_EQ(sizeof(imports) / sizeof(imports[0]), sizeof(targets) / sizeof(targets[0]));
+    CBMImportArray rows = {.items = imports, .count = (int)(sizeof(imports) / sizeof(imports[0]))};
+    CBMImportArray empty = {0};
+    const CBMPHPImportBindings known = {&rows, targets};
+    const CBMPHPImportBindings known_empty = {&empty, targets};
+    const CBMPHPImportBindings missing_targets = {&rows, NULL};
+    const CBMPHPImportBindings missing_imports = {NULL, targets};
+    static const PHPDeclUse expected[] = {
+        {"Public", "p.core.User", CBM_PHP_USE_CLASS},
+        {"Public", "p.core.render", CBM_PHP_USE_FUNCTION},
+        {"Public", "p.core.VALUE", CBM_PHP_USE_CONST},
+        {"Legacy", "p.core.BACKUP", CBM_PHP_USE_CONST},
+        {"Ambiguous", "Vendor.Dupe", CBM_PHP_USE_CLASS},
+        {"Exact", "p.else.Feature", CBM_PHP_USE_CLASS},
+        {"Outside", "Vendor.OnlyElse", CBM_PHP_USE_CLASS},
+        {"MissingPath", "p.core.__file__", CBM_PHP_USE_CLASS},
+        {"EmptyLeaf", "p.core.__file__", CBM_PHP_USE_CLASS},
+        {"", "Vendor.EmptyLocal", CBM_PHP_USE_CLASS},
+    };
+    static const char *const external[] = {"Vendor.Item", "Vendor.Item", ""};
+    const struct {
+        const CBMPHPImportBindings *evidence;
+        bool complete;
+        int use_count;
+        int external_count;
+    } cases[] = {
+        {NULL, false, 0, 0},
+        {&missing_targets, false, 0, 0},
+        {&missing_imports, false, 0, 0},
+        {&known_empty, true, 0, 0},
+        {&known, true, (int)(sizeof(expected) / sizeof(expected[0])),
+         (int)(sizeof(external) / sizeof(external[0]))},
+    };
+    size_t count = sizeof(cases) / sizeof(cases[0]);
+    int mismatches = 0;
+    for (size_t i = 0; i < count; i++) {
+        CBMArena arena;
+        cbm_arena_init(&arena);
+        PHPLSPContext ctx;
+        php_lsp_init(&ctx, &arena, "", 0, NULL, "test.main", NULL);
+        int def_count = (int)(sizeof(defs) / sizeof(defs[0]));
+        bool complete = php_lsp_bind_pipeline_imports(&ctx, cases[i].evidence, defs, def_count);
+        php_lsp_collect_external_uses(&ctx, cases[i].evidence);
+        if (complete != cases[i].complete || (ctx.external_use_qns != NULL) != cases[i].complete ||
+            ctx.use_count != cases[i].use_count || ctx.external_use_count != cases[i].external_count) {
+            printf("\n  PHP import evidence case %zu: complete %d, uses %d, external %d, "
+                   "expected %d, %d, %d\n", i, complete, ctx.use_count, ctx.external_use_count,
+                   cases[i].complete, cases[i].use_count, cases[i].external_count);
+            mismatches++;
+        } else {
+            for (int j = 0; j < ctx.use_count; j++) {
+                if ((int)ctx.use_kinds[j] != expected[j].kind ||
+                    !phplookup_same(ctx.use_local_names[j], expected[j].local) ||
+                    !phplookup_same(ctx.use_target_qns[j], expected[j].target)) {
+                    printf("\n  PHP import evidence case %zu use %d: got %d %s -> %s, "
+                           "expected %d %s -> %s\n", i, j, (int)ctx.use_kinds[j],
+                           ctx.use_local_names[j] ? ctx.use_local_names[j] : "(null)",
+                           ctx.use_target_qns[j] ? ctx.use_target_qns[j] : "(null)",
+                           expected[j].kind, expected[j].local, expected[j].target);
+                    mismatches++;
+                }
+            }
+            for (int j = 0; j < ctx.external_use_count; j++) {
+                if (!phplookup_same(ctx.external_use_qns[j], external[j])) {
+                    printf("\n  PHP import evidence case %zu external %d: got %s, expected %s\n",
+                           i, j, ctx.external_use_qns[j] ? ctx.external_use_qns[j] : "(null)",
+                           external[j]);
+                    mismatches++;
+                }
+            }
+        }
+        cbm_arena_destroy(&arena);
+    }
+    ASSERT_EQ(0, mismatches);
+    printf("\n  Checked %zu PHP import evidence fixtures, %zu bound uses, and %zu external uses.\n",
+           count, sizeof(expected) / sizeof(expected[0]), sizeof(external) / sizeof(external[0]));
+    PASS();
+}
+
+TEST(phplsp_file_walks) {
+    CBMLSPDef defs[] = {
+        {.qualified_name = "test.main.helper", .short_name = "helper", .label = "Function",
+         .def_module_qn = "test.main"},
+        {.qualified_name = "App.helper", .short_name = "helper", .label = "Function",
+         .def_module_qn = "test.app"},
+        {.qualified_name = "Beta.helper", .short_name = "helper", .label = "Function",
+         .def_module_qn = "test.beta"},
+    };
+    static const struct {
+        const char *source;
+        const char *namespace_qn;
+        int use_count;
+        int call_count;
+        struct {
+            const char *caller;
+            const char *callee;
+            bool reference;
+        } calls[3];
+    } cases[] = {
+        {"<?php\n", "", 0, 0, {{0}}},
+        {"<?php helper(); echo helper(); if (true) { helper(); }", "", 0, 0, {{0}}},
+        {"<?php use Vendor\\Model; function one() { helper(); helper(); }"
+         "class Worker { public function run() { helper(); } }",
+         "", 1, 3,
+         {{"test.main.one", "test.main.helper", false},
+          {"test.main.one", "test.main.helper", false},
+          {"test.main.Worker.run", "test.main.helper", false}}},
+        {"<?php namespace App; function one() { helper(); } function two() { helper(...); }",
+         "App", 0, 2,
+         {{"test.main.one", "App.helper", false}, {"test.main.two", "App.helper", true}}},
+        {"<?php namespace App { function one() { helper(); } }"
+         "namespace Beta { trait Worker { public function run() { helper(); } } }",
+         "Beta", 0, 2,
+         {{"test.main.one", "App.helper", false}, {"test.main.Worker.run", "Beta.helper", false}}},
+    };
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    if (!ts_parser_set_language(parser, tree_sitter_php_only())) {
+        ts_parser_delete(parser);
+        FAIL("failed to load the PHP grammar");
+    }
+    size_t count = sizeof(cases) / sizeof(cases[0]);
+    int mismatches = 0;
+    int calls = 0;
+    for (size_t i = 0; i < count; i++) {
+        int len = (int)strlen(cases[i].source);
+        TSTree *tree = ts_parser_parse_string(parser, NULL, cases[i].source, (uint32_t)len);
+        if (!tree || ts_node_has_error(ts_tree_root_node(tree))) {
+            printf("\n  Could not parse PHP file walk case %zu\n", i);
+            if (tree)
+                ts_tree_delete(tree);
+            mismatches++;
+            continue;
+        }
+        TSNode root = ts_tree_root_node(tree);
+        CBMArena arena;
+        cbm_arena_init(&arena);
+        CBMTypeRegistry reg;
+        cbm_registry_init(&reg, &arena);
+        cbm_php_register_lsp_defs(&arena, &arena, &reg, defs, (int)(sizeof(defs) / sizeof(defs[0])));
+        cbm_registry_finalize(&reg);
+        CBMResolvedCallArray out = {0};
+        PHPLSPContext ctx;
+        php_lsp_init(&ctx, &arena, cases[i].source, len, &reg, "test.main", &out);
+        php_lsp_process_file(&ctx, root);        if (!phplookup_same(ctx.current_namespace_qn, cases[i].namespace_qn) ||
+            ctx.use_count != cases[i].use_count || out.count != cases[i].call_count) {
+            printf("\n  PHP file walk case %zu: namespace %s, %d uses, %d calls, "
+                   "expected %s, %d, %d\n", i,
+                   ctx.current_namespace_qn ? ctx.current_namespace_qn : "(null)",
+                   ctx.use_count, out.count, cases[i].namespace_qn, cases[i].use_count,
+                   cases[i].call_count);
+            mismatches++;
+        } else {
+            const char *search = cases[i].source;
+            for (int j = 0; j < out.count; j++) {
+                const CBMResolvedCall *call = &out.items[j];
+                const char *site = strstr(search, "helper(");
+                bool reference = cases[i].calls[j].reference;
+                bool namespaced = strcmp(cases[i].calls[j].callee, "test.main.helper") != 0;
+                const char *strategy = namespaced ? "php_function_namespaced"
+                                                   : "php_function_global_fallback";
+                uint32_t start = site ? (uint32_t)(site - cases[i].source) : UINT32_MAX;
+                if (!site || !phplookup_same(call->caller_qn, cases[i].calls[j].caller) ||
+                    !phplookup_same(call->callee_qn, cases[i].calls[j].callee) ||
+                    !phplookup_same(call->strategy, strategy) || call->reason ||
+                    call->confidence != (namespaced ? 0.95f : 0.70f) ||
+                    call->kind != (reference ? CBM_RESOLVED_CALL_REFERENCE : CBM_RESOLVED_INVOCATION) ||
+                    call->site_start_byte != start || call->site_end_byte != start + (reference ? 6 : 8)) {
+                    printf("\n  PHP file walk case %zu row %d: got %s -> %s [%s %.2f %d %u-%u], "
+                           "expected %s -> %s [%s %.2f %d %u-%u]\n", i, j,
+                           call->caller_qn ? call->caller_qn : "(null)",
+                           call->callee_qn ? call->callee_qn : "(null)",
+                           call->strategy ? call->strategy : "(null)", call->confidence,
+                           call->kind, call->site_start_byte, call->site_end_byte,
+                           cases[i].calls[j].caller, cases[i].calls[j].callee, strategy,
+                           namespaced ? 0.95f : 0.70f, reference ? 1 : 0, start,
+                           start + (reference ? 6 : 8));
+                    mismatches++;
+                }
+                if (site)
+                    search = site + 1;
+            }
+        }
+        cbm_arena_destroy(&arena);
+        calls += cases[i].call_count;
+        ts_tree_delete(tree);
+    }
+    ts_parser_delete(parser);
+    ASSERT_EQ(0, mismatches);
+    printf("\n  Checked %zu PHP file walks and %d ordered call rows.\n", count, calls);
+    PASS();
+}
+
+TEST(phplsp_function_and_class_scopes) {
+    static const char source[] =
+        "<?php\n"
+        "class Worker extends Base {\n"
+        "    /** @param Item $doc */\n"
+        "    public function run(Item $entry, $doc, Item ...$rest) {\n"
+        "        $entry->go();\n"
+        "        $doc->go();\n"
+        "        $rest->go();\n"
+        "        $closure = function () use ($entry) { $entry->go(); };\n"
+        "        $unbound = function () use ($missing) { $missing->go(); };\n"
+        "        $arrow = fn(Item $i) => $i->go();\n"
+        "        self::staticHelper();\n"
+        "        parent::base();\n"
+        "        $this->value();\n"
+        "    }\n"
+        "}\n"
+        "function outside(Item $item) { $item->go(); self::staticHelper(); $doc->go(); }\n";
+    CBMLSPDef defs[] = {
+        {.qualified_name = "test.main.Item", .short_name = "Item", .label = "Class"},
+        {.qualified_name = "test.main.Worker", .short_name = "Worker", .label = "Class"},
+        {.qualified_name = "test.main.Base", .short_name = "Base", .label = "Class"},
+        {.qualified_name = "test.main.Item.go", .short_name = "go", .label = "Method",
+         .receiver_type = "test.main.Item"},
+        {.qualified_name = "test.main.Worker.staticHelper", .short_name = "staticHelper",
+         .label = "Method", .receiver_type = "test.main.Worker"},
+        {.qualified_name = "test.main.Worker.value", .short_name = "value", .label = "Method",
+         .receiver_type = "test.main.Worker"},
+        {.qualified_name = "test.main.Base.base", .short_name = "base", .label = "Method",
+         .receiver_type = "test.main.Base"},
+    };
+    static const struct {
+        const char *site;
+        const char *caller;
+        const char *callee;
+        const char *strategy;
+    } expected[] = {
+        {"$entry->go()", "test.main.Worker.run", "test.main.Item.go", "php_method_typed"},
+        {"$doc->go()", "test.main.Worker.run", "test.main.Item.go", "php_method_typed"},
+        {"$entry->go()", "test.main.Worker.run", "test.main.Item.go", "php_method_typed"},
+        {"$i->go()", "test.main.Worker.run", "test.main.Item.go", "php_method_typed"},
+        {"self::staticHelper()", "test.main.Worker.run", "test.main.Worker.staticHelper",
+         "php_self_static"},
+        {"parent::base()", "test.main.Worker.run", "test.main.Base.base", "php_self_static"},
+        {"$this->value()", "test.main.Worker.run", "test.main.Worker.value", "php_method_typed"},
+        {"$item->go()", "test.main.outside", "test.main.Item.go", "php_method_typed"},
+    };
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    int source_len = (int)(sizeof(source) - 1);
+    TSTree *tree = ts_parser_set_language(parser, tree_sitter_php_only())
+                       ? ts_parser_parse_string(parser, NULL, source, (uint32_t)source_len)
+                       : NULL;
+    ts_parser_delete(parser);
+    if (!tree || ts_node_has_error(ts_tree_root_node(tree))) {
+        if (tree)
+            ts_tree_delete(tree);
+        FAIL("could not parse PHP scope fixture");
+    }
+
+    int mismatches = 0;
+    int expected_count = (int)(sizeof(expected) / sizeof(expected[0]));
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry reg;
+    cbm_registry_init(&reg, &arena);
+    cbm_php_register_lsp_defs(&arena, &arena, &reg, defs, (int)(sizeof(defs) / sizeof(defs[0])));
+    cbm_registry_finalize(&reg);
+    CBMResolvedCallArray out = {0};
+    PHPLSPContext ctx;
+    php_lsp_init(&ctx, &arena, source, source_len, &reg, "test.main", &out);
+    CBMScope *outer = ctx.current_scope;
+    php_lsp_process_file(&ctx, ts_tree_root_node(tree));
+    if (ctx.current_scope != outer || ctx.enclosing_class_qn || ctx.enclosing_parent_qn ||
+        ctx.enclosing_func_qn || out.count != expected_count) {
+        printf("\n  PHP scopes: %d call rows, expected %d and restored outer context\n",
+               out.count, expected_count);
+        mismatches++;
+    }
+    const char *search = source;
+    for (int i = 0; i < out.count && i < expected_count; i++) {
+        const CBMResolvedCall *call = &out.items[i];
+        const char *site = strstr(search, expected[i].site);
+        uint32_t start = site ? (uint32_t)(site - source) : UINT32_MAX;
+        uint32_t end = start + (uint32_t)strlen(expected[i].site);
+        if (!site || !phplookup_same(call->caller_qn, expected[i].caller) ||
+            !phplookup_same(call->callee_qn, expected[i].callee) ||
+            !phplookup_same(call->strategy, expected[i].strategy) || call->reason ||
+            call->kind != CBM_RESOLVED_INVOCATION || call->confidence != 0.95f ||
+            call->site_start_byte != start || call->site_end_byte != end) {
+            printf("\n  PHP scopes row %d: got %s -> %s [%s %d %.2f %u-%u], "
+                   "expected %s -> %s [%s %d %.2f %u-%u]\n", i,
+                   call->caller_qn ? call->caller_qn : "(null)",
+                   call->callee_qn ? call->callee_qn : "(null)",
+                   call->strategy ? call->strategy : "(null)", call->kind,
+                   call->confidence, call->site_start_byte, call->site_end_byte,
+                   expected[i].caller, expected[i].callee, expected[i].strategy,
+                   CBM_RESOLVED_INVOCATION, 0.95f, start, end);
+            mismatches++;
+        }
+        if (site)
+            search = site + 1;
+    }
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+    ASSERT_EQ(0, mismatches);
+    printf("\n  Checked %d ordered PHP scope call rows and the restored context.\n",
+           expected_count);
+    PASS();
+}
+
+TEST(phplsp_call_dispatch) {
+    static const char source[] =
+        "<?php\nnamespace App;\n"
+        "class Worker extends Base {\n"
+        "    public function run(Basic $recv, Child $inherit, Magic $magic, Outside $vendor, Runner $handler) {\n"
+        "        alias(); helper(); globalOnly(); missing();\n"
+        "        $recv->hit(); $recv?->hit(); $inherit->hit(); $magic->lost(); $vendor->skip();\n"
+        "        $handler(...); $recv->$dynamic(...);\n"
+        "        StaticMagic::lost(...); StaticMagic::lost(); Basic::unknown();\n"
+        "        self::own(); parent::base();\n"
+        "    }\n"
+        "}\n";
+    CBMLSPDef defs[] = {
+        {.qualified_name = "test.main.Worker", .short_name = "Worker", .label = "Class"},
+        {.qualified_name = "test.main.Base", .short_name = "Base", .label = "Class"},
+        {.qualified_name = "test.main.Basic", .short_name = "Basic", .label = "Class"},
+        {.qualified_name = "test.main.Child", .short_name = "Child", .label = "Class",
+         .embedded_types = "test.main.Basic"},
+        {.qualified_name = "test.main.Magic", .short_name = "Magic", .label = "Class"},
+        {.qualified_name = "test.main.StaticMagic", .short_name = "StaticMagic", .label = "Class"},
+        {.qualified_name = "test.main.Runner", .short_name = "Runner", .label = "Class"},
+        {.qualified_name = "lib.Tools.render", .short_name = "render", .label = "Function"},
+        {.qualified_name = "App.helper", .short_name = "helper", .label = "Function"},
+        {.qualified_name = "test.main.helper", .short_name = "helper", .label = "Function"},
+        {.qualified_name = "lib.Other.globalOnly", .short_name = "globalOnly", .label = "Function"},
+        {.qualified_name = "test.main.First.globalOnly", .short_name = "globalOnly", .label = "Function"},
+        {.qualified_name = "test.main.Second.globalOnly", .short_name = "globalOnly", .label = "Function"},
+        {.qualified_name = "test.main.Basic.hit", .short_name = "hit", .label = "Method",
+         .receiver_type = "test.main.Basic"},
+        {.qualified_name = "test.main.Magic.__call", .short_name = "__call", .label = "Method",
+         .receiver_type = "test.main.Magic"},
+        {.qualified_name = "test.main.StaticMagic.__callStatic", .short_name = "__callStatic",
+         .label = "Method", .receiver_type = "test.main.StaticMagic"},
+        {.qualified_name = "test.main.Runner.__invoke", .short_name = "__invoke", .label = "Method",
+         .receiver_type = "test.main.Runner"},
+        {.qualified_name = "test.main.Worker.own", .short_name = "own", .label = "Method",
+         .receiver_type = "test.main.Worker"},
+        {.qualified_name = "test.main.Base.base", .short_name = "base", .label = "Method",
+         .receiver_type = "test.main.Base"},
+    };
+    static const struct {
+        const char *site;
+        const char *callee;
+        const char *strategy;
+        const char *reason;
+        float confidence;
+        CBMResolvedKind kind;
+    } expected[] = {
+        {"alias()", "lib.Tools.render", "php_function_namespaced", NULL, 0.95f, CBM_RESOLVED_INVOCATION},
+        {"helper()", "App.helper", "php_function_namespaced", NULL, 0.95f, CBM_RESOLVED_INVOCATION},
+        {"globalOnly()", "test.main.First.globalOnly", "php_function_global_fallback", NULL, 0.70f,
+         CBM_RESOLVED_INVOCATION},
+        {"$recv->hit()", "test.main.Basic.hit", "php_method_typed", NULL, 0.95f,
+         CBM_RESOLVED_INVOCATION},
+        {"$recv?->hit()", "test.main.Basic.hit", "php_method_typed", NULL, 0.95f,
+         CBM_RESOLVED_INVOCATION},
+        {"$inherit->hit()", "test.main.Basic.hit", "php_method_inherited", NULL, 0.95f,
+         CBM_RESOLVED_INVOCATION},
+        {"$magic->lost()", "test.main.Magic.__call", "php_method_dynamic", "lost", 0.85f,
+         CBM_RESOLVED_INVOCATION},
+        {"$vendor->skip()", "Vendor.Outside.skip", "php_external_receiver", NULL, 0.95f,
+         CBM_RESOLVED_INVOCATION},
+        {"$handler", "test.main.Runner.__invoke", "php_invokable_reference", "$handler", 0.95f,
+         CBM_RESOLVED_CALL_REFERENCE},
+        {"lost", "test.main.StaticMagic.__callStatic", "php_static_magic_reference", "lost", 0.95f,
+         CBM_RESOLVED_CALL_REFERENCE},
+        {"StaticMagic::lost()", "test.main.StaticMagic.lost", "php_dynamic_unresolved", NULL, 0.10f,
+         CBM_RESOLVED_INVOCATION},
+        {"Basic::unknown()", "test.main.Basic.unknown", "php_static_unindexed", NULL, 0.55f,
+         CBM_RESOLVED_INVOCATION},
+        {"self::own()", "test.main.Worker.own", "php_self_static", NULL, 0.95f, CBM_RESOLVED_INVOCATION},
+        {"parent::base()", "test.main.Base.base", "php_self_static", NULL, 0.95f, CBM_RESOLVED_INVOCATION},
+    };
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    int source_len = (int)(sizeof(source) - 1);
+    TSTree *tree = ts_parser_set_language(parser, tree_sitter_php_only())
+                       ? ts_parser_parse_string(parser, NULL, source, (uint32_t)source_len)
+                       : NULL;
+    ts_parser_delete(parser);
+    if (!tree || ts_node_has_error(ts_tree_root_node(tree))) {
+        if (tree)
+            ts_tree_delete(tree);
+        FAIL("could not parse PHP call dispatch fixture");
+    }
+
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry reg;
+    cbm_registry_init(&reg, &arena);
+    cbm_php_register_lsp_defs(&arena, &arena, &reg, defs, (int)(sizeof(defs) / sizeof(defs[0])));
+    cbm_registry_finalize(&reg);
+    CBMResolvedCallArray calls = {0};
+    PHPLSPContext ctx;
+    php_lsp_init(&ctx, &arena, source, source_len, &reg, "test.main", &calls);
+    php_lsp_add_use(&ctx, "alias", "lib.Tools.render", CBM_PHP_USE_FUNCTION);
+    php_lsp_add_use(&ctx, "Outside", "Vendor.Outside", CBM_PHP_USE_CLASS);
+    const char *external[] = {"Vendor.Outside"};
+    ctx.external_use_qns = external;
+    ctx.external_use_count = 1;
+    php_lsp_process_file(&ctx, ts_tree_root_node(tree));
+    int count = (int)(sizeof(expected) / sizeof(expected[0]));
+    int mismatches = 0;
+    if (calls.count != count) {
+        printf("\n  PHP call dispatch: %d rows, expected %d\n", calls.count, count);
+        mismatches++;
+    }
+    const char *search = source;
+    for (int i = 0; i < calls.count && i < count; i++) {
+        const CBMResolvedCall *row = &calls.items[i];
+        const char *site = strstr(search, expected[i].site);
+        uint32_t start = site ? (uint32_t)(site - source) : UINT32_MAX;
+        uint32_t end = start + (uint32_t)strlen(expected[i].site);
+        if (!site || row->site_start_byte != start || row->site_end_byte != end ||
+            !phplookup_same(row->caller_qn, "test.main.Worker.run") ||
+            !phplookup_same(row->callee_qn, expected[i].callee) ||
+            !phplookup_same(row->strategy, expected[i].strategy) ||
+            !phplookup_same(row->reason, expected[i].reason) ||
+            row->confidence != expected[i].confidence || row->kind != expected[i].kind) {
+            printf("\n  PHP call dispatch row %d: got %s -> %s [%s %s %.2f %d %u-%u], "
+                   "expected %s [%s %s %.2f %d %u-%u]\n", i,
+                   row->caller_qn ? row->caller_qn : "(null)",
+                   row->callee_qn ? row->callee_qn : "(null)",
+                   row->strategy ? row->strategy : "(null)", row->reason ? row->reason : "(null)",
+                   row->confidence, row->kind, row->site_start_byte, row->site_end_byte,
+                   expected[i].callee, expected[i].strategy,
+                   expected[i].reason ? expected[i].reason : "(null)",
+                   expected[i].confidence, expected[i].kind, start, end);
+            mismatches++;
+        }
+        if (site)
+            search = site + strlen(expected[i].site);
+    }
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+    ASSERT_EQ(0, mismatches);
+    printf("\n  Checked %d ordered PHP call dispatch rows and spans.\n", count);
+    PASS();
+}
+
+TEST(phplsp_callable_sites) {
+    static const char source[] =
+        "<?php\n"
+        "function walk(Factory $factory, $args, $method) {\n"
+        "    helper(/* comment */ ...);\n"
+        "    helper(...$args);\n"
+        "    helper();\n"
+        "    Factory::build(...);\n"
+        "    Factory::build([]);\n"
+        "    $factory->build(...);\n"
+        "    $factory?->build();\n"
+        "    $factory->$method(...);\n"
+        "    Factory::$method(...);\n"
+        "}\n";
+    CBMLSPDef defs[] = {
+        {.qualified_name = "test.main.Factory", .short_name = "Factory", .label = "Class"},
+        {.qualified_name = "test.main.Factory.build", .short_name = "build", .label = "Method",
+         .receiver_type = "test.main.Factory"},
+        {.qualified_name = "test.main.helper", .short_name = "helper", .label = "Function"},
+    };
+    static const struct {
+        const char *anchor;
+        const char *callee;
+        size_t offset;
+        size_t length;
+        CBMResolvedKind kind;
+    } expected[] = {
+        {"helper(/* comment */ ...)", "test.main.helper", 0, sizeof("helper") - 1,
+         CBM_RESOLVED_CALL_REFERENCE},
+        {"helper(...$args)", "test.main.helper", 0, sizeof("helper(...$args)") - 1,
+         CBM_RESOLVED_INVOCATION},
+        {"helper()", "test.main.helper", 0, sizeof("helper()") - 1, CBM_RESOLVED_INVOCATION},
+        {"Factory::build(...)", "test.main.Factory.build", sizeof("Factory::") - 1,
+         sizeof("build") - 1, CBM_RESOLVED_CALL_REFERENCE},
+        {"Factory::build([])", "test.main.Factory.build", 0, sizeof("Factory::build([])") - 1,
+         CBM_RESOLVED_INVOCATION},
+        {"$factory->build(...)", "test.main.Factory.build", sizeof("$factory->") - 1,
+         sizeof("build") - 1, CBM_RESOLVED_CALL_REFERENCE},
+        {"$factory?->build()", "test.main.Factory.build", 0, sizeof("$factory?->build()") - 1,
+         CBM_RESOLVED_INVOCATION},
+    };
+
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    const int source_len = (int)(sizeof(source) - 1);
+    TSTree *tree = ts_parser_set_language(parser, tree_sitter_php_only())
+                       ? ts_parser_parse_string(parser, NULL, source, (uint32_t)source_len)
+                       : NULL;
+    ts_parser_delete(parser);
+    if (!tree || ts_node_has_error(ts_tree_root_node(tree))) {
+        if (tree)
+            ts_tree_delete(tree);
+        FAIL("could not parse PHP callable site fixture");
+    }
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry reg;
+    cbm_registry_init(&reg, &arena);
+    cbm_php_register_lsp_defs(&arena, &arena, &reg, defs, (int)(sizeof(defs) / sizeof(defs[0])));
+    cbm_registry_finalize(&reg);
+    int mismatches = 0;
+    const int count = (int)(sizeof(expected) / sizeof(expected[0]));
+    CBMResolvedCallArray calls = {0};
+    PHPLSPContext ctx;
+    php_lsp_init(&ctx, &arena, source, source_len, &reg, "test.main", &calls);
+    php_lsp_process_file(&ctx, ts_tree_root_node(tree));
+    if (calls.count != count) {
+        printf("\n  PHP callable sites: %d rows, expected %d\n", calls.count, count);
+        mismatches++;
+    }
+    for (int i = 0; i < calls.count && i < count; i++) {
+        const CBMResolvedCall *call = &calls.items[i];
+        const char *anchor = strstr(source, expected[i].anchor);
+        uint32_t start = anchor ? (uint32_t)((size_t)(anchor - source) + expected[i].offset)
+                                : UINT32_MAX;
+        uint32_t end = start + (uint32_t)expected[i].length;
+        if (call->kind != expected[i].kind || call->site_start_byte != start ||
+            call->site_end_byte != end || !phplookup_same(call->callee_qn, expected[i].callee)) {
+            printf("\n  PHP callable sites row %d: got %s [%d %u-%u], "
+                   "expected %s [%d %u-%u]\n", i,
+                   call->callee_qn ? call->callee_qn : "(null)", call->kind,
+                   call->site_start_byte, call->site_end_byte, expected[i].callee,
+                   expected[i].kind, start, end);
+            mismatches++;
+        }
+    }
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+    ASSERT_EQ(0, mismatches);
+    printf("\n  Checked %d PHP callable site rows and two suppressed dynamic names.\n", count);
+    PASS();
+}
+
+TEST(phplsp_body_walk) {
+    static const char source[] =
+        "<?php\n"
+        "class Outer {\n"
+        "    public function run(Other $other, $items) {\n"
+        "        (function () { $this->ping(); })->bindTo($other);\n"
+        "        \\Closure::bind(fn () => $this->ping(), $other);\n"
+        "        $this->ping();\n"
+        "        function inner(Other $arg) { $arg->ping(); }\n"
+        "        $item = new Other(); $item->ping();\n"
+        "        /** @var list<Other> $items */\n"
+        "        foreach ($items as $item) { $item->ping(); }\n"
+        "        if ($other instanceof Other) { $other->ping(); }\n"
+        "        assert($item instanceof Other); $item->ping();\n"
+        "        try {} catch (WorkError $caught) { $caught->ping(); }\n"
+        "        helper(...); helper();\n"
+        "    }\n"
+        "}\n";
+    CBMLSPDef defs[] = {
+        {.qualified_name = "test.main.Outer", .short_name = "Outer", .label = "Class"},
+        {.qualified_name = "test.main.Other", .short_name = "Other", .label = "Class"},
+        {.qualified_name = "test.main.WorkError", .short_name = "WorkError", .label = "Class"},
+        {.qualified_name = "test.main.Outer.ping", .short_name = "ping", .label = "Method",
+         .receiver_type = "test.main.Outer"},
+        {.qualified_name = "test.main.Other.ping", .short_name = "ping", .label = "Method",
+         .receiver_type = "test.main.Other"},
+        {.qualified_name = "test.main.WorkError.ping", .short_name = "ping", .label = "Method",
+         .receiver_type = "test.main.WorkError"},
+        {.qualified_name = "test.main.helper", .short_name = "helper", .label = "Function"},
+    };
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    const int source_len = (int)(sizeof(source) - 1);
+    TSTree *tree = ts_parser_set_language(parser, tree_sitter_php_only())
+                       ? ts_parser_parse_string(parser, NULL, source, (uint32_t)source_len)
+                       : NULL;
+    ts_parser_delete(parser);
+    if (!tree || ts_node_has_error(ts_tree_root_node(tree))) {
+        if (tree)
+            ts_tree_delete(tree);
+        FAIL("could not parse PHP body walk fixture");
+    }
+
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry reg;
+    cbm_registry_init(&reg, &arena);
+    cbm_php_register_lsp_defs(&arena, &arena, &reg, defs, (int)(sizeof(defs) / sizeof(defs[0])));
+    cbm_registry_finalize(&reg);
+    static const struct {
+        const char *site;
+        const char *callee;
+        const char *caller;
+        const char *strategy;
+        float confidence;
+        CBMResolvedKind kind;
+        bool repeat_site;
+    } expected[] = {
+        {.site = "$this->ping()", .callee = "test.main.Other.ping", .repeat_site = true},
+        {.site = "$this->ping()", .callee = "test.main.Outer.ping"},
+        {.site = "\\Closure::bind(fn () => $this->ping(), $other)", .callee = "Closure.bind",
+         .strategy = "php_static_unindexed", .confidence = 0.55f},
+        {.site = "$this->ping()", .callee = "test.main.Other.ping", .repeat_site = true},
+        {.site = "$this->ping()", .callee = "test.main.Outer.ping"},
+        {.site = "$this->ping()", .callee = "test.main.Outer.ping"},
+        {.site = "$arg->ping()", .callee = "test.main.Other.ping", .caller = "test.main.inner"},
+        {.site = "$item->ping()", .callee = "test.main.Other.ping"},
+        {.site = "$item->ping()", .callee = "test.main.Other.ping"},
+        {.site = "$other->ping()", .callee = "test.main.Other.ping"},
+        {.site = "$item->ping()", .callee = "test.main.Other.ping"},
+        {.site = "$caught->ping()", .callee = "test.main.WorkError.ping"},
+        {.site = "helper", .callee = "test.main.helper", .strategy = "php_function_global_fallback",
+         .confidence = 0.70f, .kind = CBM_RESOLVED_CALL_REFERENCE},
+        {.site = "helper()", .callee = "test.main.helper", .strategy = "php_function_global_fallback",
+         .confidence = 0.70f},
+    };
+    const int count = (int)(sizeof(expected) / sizeof(expected[0]));
+    CBMResolvedCallArray calls = {0};
+    PHPLSPContext ctx;
+    php_lsp_init(&ctx, &arena, source, source_len, &reg, "test.main", &calls);
+    CBMScope *scope = ctx.current_scope;
+    php_lsp_process_file(&ctx, ts_tree_root_node(tree));
+    int mismatches = 0;
+    if (ctx.walk_depth || ctx.current_scope != scope || ctx.enclosing_class_qn ||
+        ctx.enclosing_parent_qn || ctx.enclosing_func_qn || calls.count != count) {
+        printf("\n  PHP body walk: %d rows, expected %d and restored outer context\n", calls.count, count);
+        mismatches++;
+    }
+    const char *search = source;
+    for (int i = 0; i < calls.count && i < count; i++) {
+        const CBMResolvedCall *call = &calls.items[i];
+        const char *site = strstr(search, expected[i].site);
+        uint32_t start = site ? (uint32_t)(site - source) : UINT32_MAX;
+        uint32_t end = start + (uint32_t)strlen(expected[i].site);
+        const char *caller = expected[i].caller ? expected[i].caller : "test.main.Outer.run";
+        const char *strategy = expected[i].strategy ? expected[i].strategy : "php_method_typed";
+        float confidence = expected[i].confidence ? expected[i].confidence : 0.95f;
+        CBMResolvedKind kind = expected[i].kind;
+        if (!site || !phplookup_same(call->caller_qn, caller) ||
+            !phplookup_same(call->callee_qn, expected[i].callee) ||
+            !phplookup_same(call->strategy, strategy) || call->reason || call->callee_sig ||
+            call->confidence != confidence || call->kind != kind ||
+            call->site_start_byte != start || call->site_end_byte != end) {
+            printf("\n  PHP body walk row %d: got %s -> %s [%s %.2f %d %u-%u], "
+                   "expected %s -> %s [%s %.2f %d %u-%u]\n",
+                   i, call->caller_qn ? call->caller_qn : "(null)",
+                   call->callee_qn ? call->callee_qn : "(null)",
+                   call->strategy ? call->strategy : "(null)", call->confidence,
+                   call->kind, call->site_start_byte, call->site_end_byte,
+                   caller, expected[i].callee, strategy, confidence, kind, start, end);
+            mismatches++;
+        }
+        /* Each inline closure is visited with the rebound receiver and in normal order. */
+        if (site)
+            search = site + (expected[i].repeat_site ? 0 : 1);
+    }
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+    ASSERT_EQ(0, mismatches);
+    printf("\n  Checked %d ordered PHP body walk rows, including two rebound closures.\n", count);
+    PASS();
+}
+
 SUITE(php_lsp) {
     RUN_TEST(phplsp_declared_types);
+    RUN_TEST(phplsp_namespace_and_use_declarations);
+    RUN_TEST(phplsp_phpdoc_types);
+    RUN_TEST(phplsp_phpdoc_comments_and_tags);
+    RUN_TEST(phplsp_class_names);
+    RUN_TEST(phplsp_stored_signatures);
+    RUN_TEST(phplsp_pipeline_import_evidence);
+    RUN_TEST(phplsp_file_walks);
+    RUN_TEST(phplsp_function_and_class_scopes);
+    RUN_TEST(phplsp_call_dispatch);
+    RUN_TEST(phplsp_callable_sites);
+    RUN_TEST(phplsp_body_walk);
     RUN_TEST(phplsp_project_function_binding_keeps_its_exact_target);
     RUN_TEST(phplsp_vendor_function_and_const_do_not_veto_project_class_alias);
     RUN_TEST(phplsp_vendor_complete_empty_is_distinct_from_unknown);
