@@ -36,6 +36,19 @@ extern const TSLanguage *tree_sitter_php_only(void);
 /* Forward decls */
 extern void cbm_php_walk_body_node(PHPLSPContext *ctx, const TSNode *node);
 
+extern void cbm_php_visit_body_rust(PHPLSPContext *ctx, const TSNode *node);
+
+typedef struct {
+    int *depth;
+    int limit;
+} CBMPHPWalkLimit;
+
+CBMPHPWalkLimit cbm_php_walk_limit(PHPLSPContext *ctx);
+
+CBMPHPWalkLimit cbm_php_walk_limit(PHPLSPContext *ctx) {
+    return (CBMPHPWalkLimit){&ctx->walk_depth, cbm_lsp_max_walk_depth()};
+}
+
 /* Depth-guarded entry for the AST call-resolution walk. The walk recurses once
  * per nesting level; a deeply-nested or cyclic file can overflow the native
  * stack (SIGSEGV) and take down the whole index. Past the cap the subtree is
@@ -301,6 +314,12 @@ void cbm_php_eval_leave(PHPLSPContext *ctx) {
     ctx->eval_depth--;
 }
 
+int *cbm_php_eval_depth(PHPLSPContext *ctx);
+
+int *cbm_php_eval_depth(PHPLSPContext *ctx) {
+    return ctx->use_c_depth_guards ? NULL : &ctx->eval_depth;
+}
+
 const CBMRegisteredFunc *cbm_php_first_short_function(const PHPLSPContext *ctx, const char *name) {
     CBMFreeFuncIter named;
     php_free_funcs_by_name(ctx->registry, name, &named);
@@ -481,7 +500,10 @@ void php_lsp_process_file(PHPLSPContext *ctx, TSNode root) {
 
 void cbm_php_visit_file_statement(PHPLSPContext *ctx, const TSNode *node) {
     cbm_ffi_ts_node_written(node);
-    php_resolve_calls_in_node(ctx, *node);
+    if (ctx->use_c_depth_guards)
+        php_resolve_calls_in_node(ctx, *node);
+    else
+        cbm_php_visit_body_rust(ctx, node);
 }
 
 void cbm_php_set_registered_fields(CBMRegisteredType *row, const char **names,

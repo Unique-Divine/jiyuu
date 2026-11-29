@@ -1,6 +1,6 @@
 //! Visit PHP body nodes and apply statement and call effects in source order.
 
-use std::ffi::{CStr, c_char};
+use std::ffi::{CStr, c_char, c_int};
 use std::ptr;
 
 use crate::native_tree::{BorrowedNode as Node, RawNode};
@@ -18,6 +18,7 @@ use crate::php_scopes::cbm_php_process_function_scope;
 use crate::php_statement_bindings::bind_statement;
 
 unsafe extern "C" {
+    fn cbm_php_walk_limit(ctx: *mut PhpContext) -> WalkLimit;
     fn cbm_php_body_named_receiver(
         ctx: *mut PhpContext,
         node: &RawNode,
@@ -51,6 +52,12 @@ unsafe fn record_call(ctx: *mut PhpContext, node: &RawNode, reference: bool) {
         let span = site.range();
         unsafe { calls.span_from(first, span.start as u32, span.end as u32) };
     }
+}
+
+#[repr(C)]
+struct WalkLimit {
+    depth: *mut c_int,
+    limit: c_int,
 }
 
 pub(crate) fn arguments<'tree>(
@@ -207,5 +214,25 @@ unsafe extern "C" fn cbm_php_walk_body_node(
 ) {
     if !node.is_null() {
         Walk { ctx }.visit(unsafe { Node::from_root(node) });
+    }
+}
+
+/// # Safety
+/// The native context holds the current recursion depth and lends the live
+/// tree. The walk restores the prior depth before returning.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_php_visit_body_rust(
+    ctx: *mut PhpContext,
+    node: &RawNode,
+) {
+    let WalkLimit { depth, limit } = unsafe { cbm_php_walk_limit(ctx) };
+    if unsafe { *depth } >= limit {
+        return;
+    }
+    // Keep the pointer raw across recursive walks of the same context.
+    unsafe {
+        *depth += 1;
+        cbm_php_walk_body_node(ctx, node);
+        *depth -= 1;
     }
 }
