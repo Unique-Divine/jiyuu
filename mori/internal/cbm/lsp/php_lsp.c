@@ -576,24 +576,6 @@ void cbm_php_visit_file_statement(PHPLSPContext *ctx, const TSNode *node) {
     php_resolve_calls_in_node(ctx, *node);
 }
 
-/* ── parse return-type text from CBMDefinition.return_type ──────── */
-
-typedef struct {
-    const char *module_qn;
-    const char *namespace_qn;
-    const char **use_local_names;
-    const char **use_target_qns;
-    int use_count;
-} PHPSignatureParseContext;
-
-static const CBMType *php_signature_parse_type(CBMArena *arena, const char *text,
-                                               void *parser_ctx) {
-    const PHPSignatureParseContext *ctx = (const PHPSignatureParseContext *)parser_ctx;
-    return cbm_php_parse_return_type_text(arena, text, ctx ? ctx->module_qn : NULL,
-                                  ctx ? ctx->namespace_qn : NULL, ctx ? ctx->use_local_names : NULL,
-                                  ctx ? ctx->use_target_qns : NULL, ctx ? ctx->use_count : 0);
-}
-
 /* ── property type extraction ───────────────────────────────────────
  *
  * Walks the AST top-level for class/trait/interface bodies and registers
@@ -1014,8 +996,6 @@ typedef struct {
 
 extern void cbm_php_register_lsp_defs_rust(CBMArena *arena, CBMArena *idx_arena, CBMTypeRegistry *reg,
                                             const CBMLSPDef *defs, int def_count);
-void cbm_php_register_lsp_defs_c(CBMArena *arena, CBMArena *idx_arena, CBMTypeRegistry *reg,
-                                 const CBMLSPDef *defs, int def_count);
 CBMPHPCrossDefinition cbm_php_cross_definition_view(const CBMLSPDef *defs, int index);
 
 CBMPHPCrossDefinition cbm_php_cross_definition_view(const CBMLSPDef *defs, int index) {
@@ -1024,108 +1004,6 @@ CBMPHPCrossDefinition cbm_php_cross_definition_view(const CBMLSPDef *defs, int i
                                     d->namespace_name, d->receiver_type, d->embedded_types,
                                     d->method_names_str, d->signature_param_types, d->return_types,
                                     d->signature_param_count, d->is_interface};
-}
-
-void cbm_php_register_lsp_defs_c(CBMArena *arena, CBMArena *idx_arena, CBMTypeRegistry *reg,
-                                 const CBMLSPDef *defs, int def_count) {
-    /* Pass 1: types only. The method pass below probes the registry per
-     * Method def (receiver auto-registration); doing that against an
-     * unfinalized registry is a LINEAR scan over the growing type table —
-     * O(methods x types) per file, and PHP cross runs per file: symfony went
-     * from ~25 s to 416 s on exactly this. Register all types first, build
-     * the hash, then register funcs/methods with O(1) lookups (post-finalize
-     * stub additions stay visible via the registry's tail-scan). */
-    for (int i = 0; i < def_count; i++) {
-        const CBMLSPDef *d = &defs[i];
-        if (!d->qualified_name || !d->short_name || !d->label)
-            continue;
-
-        if (strcmp(d->label, "Class") == 0 || strcmp(d->label, "Interface") == 0 ||
-            strcmp(d->label, "Trait") == 0 || strcmp(d->label, "Enum") == 0 ||
-            strcmp(d->label, "Type") == 0) {
-            CBMRegisteredType rt;
-            memset(&rt, 0, sizeof(rt));
-            rt.qualified_name = d->qualified_name; /* borrowed — d outlives this call */
-            rt.short_name = d->short_name;
-            rt.is_interface = d->is_interface || strcmp(d->label, "Interface") == 0;
-            rt.embedded_types = cbm_php_split_pipe(arena, d->embedded_types);
-            if (d->method_names_str && d->method_names_str[0]) {
-                rt.method_names = cbm_php_split_pipe(arena, d->method_names_str);
-            }
-            cbm_registry_add_type(reg, rt);
-        }
-    }
-    /* idx_arena == NULL skips the mid-build finalize (callers that register
-     * one def at a time would rebuild buckets per def — see py tier-2). */
-    if (idx_arena) {
-        cbm_registry_finalize_into(reg, idx_arena);
-    }
-
-    /* Pass 2: functions and methods. */
-    for (int i = 0; i < def_count; i++) {
-        const CBMLSPDef *d = &defs[i];
-        if (!d->qualified_name || !d->short_name || !d->label)
-            continue;
-
-        if (strcmp(d->label, "Function") == 0 || strcmp(d->label, "Method") == 0) {
-            CBMRegisteredFunc rf;
-            memset(&rf, 0, sizeof(rf));
-            rf.qualified_name = d->qualified_name; /* borrowed */
-            rf.short_name = d->short_name;
-
-            const char *def_mod = d->def_module_qn ? d->def_module_qn : "";
-            PHPSignatureParseContext parse_ctx = {
-                .module_qn = def_mod,
-                .namespace_qn = d->namespace_name,
-                .use_local_names = NULL,
-                .use_target_qns = NULL,
-                .use_count = 0,
-            };
-            const CBMType **param_types = cbm_type_materialize_signature_params(
-                arena, d->signature_param_types, d->signature_param_count, php_signature_parse_type,
-                &parse_ctx);
-
-            /* Build FUNC type from "|"-separated return-type texts. Each piece
-             * is the unqualified return-type expression as it appears in the
-             * def-defining module's source. cbm_php_parse_return_type_text qualifies
-             * bare type names against the def's own module_qn. */
-            const char **ret_strs = cbm_php_split_pipe(arena, d->return_types);
-            const CBMType **ret_types = NULL;
-            if (ret_strs) {
-                int n = 0;
-                while (ret_strs[n])
-                    n++;
-                if (n > 0) {
-                    ret_types = (const CBMType **)cbm_arena_alloc(
-                        arena, (size_t)(n + 1) * sizeof(const CBMType *));
-                    if (ret_types) {
-                        for (int j = 0; j < n; j++) {
-                            ret_types[j] = cbm_php_parse_return_type_text(arena, ret_strs[j], def_mod, NULL,
-                                                                  NULL, NULL, 0);
-                        }
-                        ret_types[n] = NULL;
-                    }
-                }
-            }
-            rf.signature = cbm_type_func(arena, NULL, param_types, ret_types);
-
-            if (strcmp(d->label, "Method") == 0 && d->receiver_type && d->receiver_type[0]) {
-                rf.receiver_type = d->receiver_type; /* borrowed */
-                /* Auto-register receiver type if cross-file def chain didn't
-                 * include it explicitly, so php_lookup_method's chain walk
-                 * has somewhere to land. */
-                if (!cbm_registry_lookup_type(reg, rf.receiver_type)) {
-                    CBMRegisteredType auto_t;
-                    memset(&auto_t, 0, sizeof(auto_t));
-                    auto_t.qualified_name = rf.receiver_type;
-                    const char *dot = strrchr(d->receiver_type, '.');
-                    auto_t.short_name = dot ? dot + 1 : rf.receiver_type; /* borrowed substring */
-                    cbm_registry_add_type(reg, auto_t);
-                }
-            }
-            cbm_registry_add_func(reg, rf);
-        }
-    }
 }
 
 void cbm_php_register_lsp_defs(CBMArena *arena, CBMArena *idx_arena, CBMTypeRegistry *reg,

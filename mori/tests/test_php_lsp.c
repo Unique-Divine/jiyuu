@@ -9223,10 +9223,7 @@ TEST(phplsp_local_registration) {
     PASS();
 }
 
-extern void cbm_php_register_lsp_defs_c(CBMArena *arena, CBMArena *idx_arena, CBMTypeRegistry *reg,
-                                        const CBMLSPDef *defs, int def_count);
-
-TEST(phplsp_cross_registration_parity) {
+TEST(phplsp_cross_registration) {
     const char *params[] = {"Item", NULL, "?"};
     const CBMLSPDef defs[] = {
         {.qualified_name = "lib.Service.make", .short_name = "make", .label = "Method",
@@ -9245,47 +9242,18 @@ TEST(phplsp_cross_registration_parity) {
     };
     int mismatches = 0;
     for (int mode = 0; mode < 3; mode++) {
-        CBMArena arena, c_index, rust_index;
+        CBMArena arena, index_arena;
         cbm_arena_init(&arena);
-        cbm_arena_init(&c_index);
-        cbm_arena_init(&rust_index);
-        CBMTypeRegistry c, rust;
-        cbm_registry_init(&c, &arena);
+        cbm_arena_init(&index_arena);
+        CBMTypeRegistry rust;
         cbm_registry_init(&rust, &arena);
         int count = mode == 2 ? 0 : (int)(sizeof(defs) / sizeof(defs[0]));
         const CBMLSPDef *rows = count ? defs : NULL;
-        cbm_php_register_lsp_defs_c(&arena, mode == 1 ? NULL : &c_index, &c, rows, count);
-        cbm_php_register_lsp_defs(&arena, mode == 1 ? NULL : &rust_index, &rust, rows, count);
-        if (c.type_count != rust.type_count || c.func_count != rust.func_count ||
-            c.type_count != (count ? 3 : 0) || c.func_count != (count ? 4 : 0)) {
-            printf("\n  PHP cross fixture %d: C %d types and %d functions, Rust %d and %d\n",
-                   mode, c.type_count, c.func_count, rust.type_count, rust.func_count);
+        cbm_php_register_lsp_defs(&arena, mode == 1 ? NULL : &index_arena, &rust, rows, count);
+        if (rust.type_count != (count ? 3 : 0) || rust.func_count != (count ? 4 : 0)) {
+            printf("\n  PHP cross fixture %d: got %d types and %d functions, expected %d and %d\n",
+                   mode, rust.type_count, rust.func_count, count ? 3 : 0, count ? 4 : 0);
             mismatches++;
-        }
-        for (int i = 0; i < c.type_count && i < rust.type_count; i++) {
-            const CBMRegisteredType *a = &c.types[i];
-            const CBMRegisteredType *b = &rust.types[i];
-            if (!phplookup_same(a->qualified_name, b->qualified_name) ||
-                !phplookup_same(a->short_name, b->short_name) || a->is_interface != b->is_interface ||
-                !phplsp_same_name_list(a->embedded_types, b->embedded_types) ||
-                !phplsp_same_name_list(a->method_names, b->method_names)) {
-                printf("\n  PHP cross fixture %d type %d: C %s, Rust %s\n", mode, i,
-                       a->qualified_name, b->qualified_name);
-                mismatches++;
-            }
-        }
-        for (int i = 0; i < c.func_count && i < rust.func_count; i++) {
-            const CBMRegisteredFunc *a = &c.funcs[i];
-            const CBMRegisteredFunc *b = &rust.funcs[i];
-            if (!phplookup_same(a->qualified_name, b->qualified_name) ||
-                !phplookup_same(a->short_name, b->short_name) ||
-                !phplookup_same(a->receiver_type, b->receiver_type) ||
-                a->min_params != b->min_params ||
-                !phplsp_same_signature(a->signature, b->signature)) {
-                printf("\n  PHP cross fixture %d function %d: C %s, Rust %s\n", mode, i,
-                       a->qualified_name, b->qualified_name);
-                mismatches++;
-            }
         }
         if (count && rust.type_count == 3 && rust.func_count == 4) {
             const char *parents[] = {"lib.Parent", "lib.Interface", NULL};
@@ -9324,17 +9292,16 @@ TEST(phplsp_cross_registration_parity) {
                 }
             }
         }
-        cbm_arena_destroy(&rust_index);
-        cbm_arena_destroy(&c_index);
+        cbm_arena_destroy(&index_arena);
         cbm_arena_destroy(&arena);
     }
     ASSERT_EQ(0, mismatches);
-    printf("\n  Compared three PHP cross registration fixtures, including empty and unindexed inputs.\n");
+    printf("\n  Checked three PHP cross registration fixtures, including empty and unindexed inputs.\n");
     PASS();
 }
 
 SUITE(php_lsp) {
-    RUN_TEST(phplsp_cross_registration_parity);
+    RUN_TEST(phplsp_cross_registration);
     RUN_TEST(phplsp_local_registration);
     RUN_TEST(phplsp_class_refinement);
     RUN_TEST(phplsp_method_returns);

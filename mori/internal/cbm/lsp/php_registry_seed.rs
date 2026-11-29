@@ -400,7 +400,7 @@ pub(crate) unsafe extern "C" fn cbm_php_register_local_defs_rust(
 /// # Safety
 /// C lends the live arenas, registry, and the counted definition array.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_php_register_lsp_defs_rust(
+pub(crate) unsafe extern "C" fn cbm_php_register_lsp_defs_rust(
     arena: *mut Arena,
     index_arena: *mut Arena,
     reg: *mut TypeRegistry,
