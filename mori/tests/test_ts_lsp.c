@@ -6582,6 +6582,62 @@ TEST(tslsp_shadow_usage_unbound) { return check_shadow_usage(1); }
 TEST(tslsp_shadow_usage_first_exact_module) { return check_shadow_usage(2); }
 TEST(tslsp_shadow_usage_first_exact_local) { return check_shadow_usage(3); }
 
+static int check_simplify(bool legacy, int fixture) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry reg;
+    cbm_registry_init(&reg, &arena);
+    TSLSPContext ctx;
+    ts_lsp_init(&ctx, &arena, "", 0, &reg, "test.main", false, false, false, NULL);
+    const CBMType *string = cbm_type_builtin(&arena, "string");
+    const CBMType *number = cbm_type_builtin(&arena, "number");
+    if (fixture == 0) {
+        ASSERT_NULL(cbm_ts_lsp_test_simplify(&ctx, NULL, legacy));
+        ASSERT(cbm_ts_lsp_test_simplify(NULL, string, legacy) == string);
+        ASSERT(cbm_ts_lsp_test_simplify(&ctx, number, legacy) == number);
+    } else if (fixture == 1) {
+        const CBMType *alias = cbm_type_alias(&arena, "test.main.Name", string);
+        ASSERT(cbm_ts_lsp_test_simplify(&ctx, alias, legacy) == string);
+    } else if (fixture == 2) {
+        for (int i = 0; i < 17; i++) {
+            CBMRegisteredType row = {
+                .qualified_name = cbm_arena_sprintf(&arena, "test.main.A%d", i),
+                .alias_of = cbm_arena_sprintf(&arena, "test.main.A%d", i + 1),
+            };
+            cbm_registry_add_type(&reg, row);
+        }
+        cbm_registry_add_type(&reg, (CBMRegisteredType){
+            .qualified_name = "test.main.A0", .alias_of = "test.main.Wrong"});
+        const CBMType *first = cbm_type_named(&arena, "test.main.A0");
+        const CBMType *mid = cbm_ts_lsp_test_simplify(&ctx, first, legacy);
+        ASSERT_NOT_NULL(mid);
+        ASSERT_EQ(mid->kind, CBM_TYPE_NAMED);
+        ASSERT_STR_EQ(mid->data.named.qualified_name, "test.main.A16");
+        const CBMType *final = cbm_ts_lsp_test_simplify(&ctx, mid, legacy);
+        ASSERT_NOT_NULL(final);
+        ASSERT_EQ(final->kind, CBM_TYPE_NAMED);
+        ASSERT_STR_EQ(final->data.named.qualified_name, "test.main.A17");
+    } else {
+        const CBMType *alias = cbm_type_alias(&arena, "test.main.Name", string);
+        const CBMType *conditional = cbm_type_conditional(&arena, number, number, alias, number);
+        ASSERT(cbm_ts_lsp_test_simplify(&ctx, conditional, legacy) == string);
+    }
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+#define CHECK_SIMPLIFY(fixture)                                                                    \
+    do {                                                                                           \
+        ASSERT_EQ(check_simplify(true, (fixture)), 0);                                              \
+        return check_simplify(false, (fixture));                                                   \
+    } while (0)
+
+TEST(tslsp_simplify_empty) { CHECK_SIMPLIFY(0); }
+TEST(tslsp_simplify_native_alias) { CHECK_SIMPLIFY(1); }
+TEST(tslsp_simplify_named_alias_limit) { CHECK_SIMPLIFY(2); }
+TEST(tslsp_simplify_conditional_then_alias) { CHECK_SIMPLIFY(3); }
+#undef CHECK_SIMPLIFY
+
 /* ── Suite registration ────────────────────────────────────────────────────── */
 
 SUITE(ts_lsp) {
@@ -7136,6 +7192,10 @@ SUITE(ts_lsp) {
     RUN_TEST(tslsp_shadow_usage_unbound);
     RUN_TEST(tslsp_shadow_usage_first_exact_module);
     RUN_TEST(tslsp_shadow_usage_first_exact_local);
+    RUN_TEST(tslsp_simplify_empty);
+    RUN_TEST(tslsp_simplify_native_alias);
+    RUN_TEST(tslsp_simplify_named_alias_limit);
+    RUN_TEST(tslsp_simplify_conditional_then_alias);
     RUN_TEST(tslsp_expression_parity_empty_and_primitive);
     RUN_TEST(tslsp_expression_parity_generic_and_await);
     RUN_TEST(tslsp_expression_parity_object_order);
