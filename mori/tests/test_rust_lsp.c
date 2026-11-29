@@ -8644,7 +8644,102 @@ TEST(rustlsp_substitution_regression) {
     PASS();
 }
 
+extern const char *cbm_rust_trait_name_for_test(CBMArena *arena,
+                                               const CBMTypeRegistry *registry,
+                                               const char *raw, const char *module, bool legacy);
+extern void cbm_rust_registered_type_add_embedded(CBMArena *arena, CBMRegisteredType *row,
+                                                 const char *name);
+extern void cbm_rust_registered_type_add_embedded_c(CBMArena *arena, CBMRegisteredType *row,
+                                                   const char *name);
+
+TEST(rustlsp_registry_trait_parity) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry, empty;
+    cbm_registry_init(&registry, &arena);
+    cbm_registry_init(&empty, &arena);
+    const CBMRegisteredType types[] = {
+        {.qualified_name = "workspace.left.Ping", .short_name = "Ping", .is_interface = true},
+        {.qualified_name = "workspace.right.Ping", .short_name = "Ping", .is_interface = true},
+        {.qualified_name = "workspace.left.Ping", .short_name = "Ping", .is_interface = true},
+        {.qualified_name = "workspace.left.Required", .short_name = "Required", .is_interface = true},
+        {.qualified_name = "workspace.right.Required", .short_name = "Required"},
+        {.qualified_name = "workspace.right.Clone", .short_name = "Clone", .is_interface = true},
+        {.qualified_name = "core.clone.Clone", .short_name = "Clone", .is_interface = true},
+    };
+    for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); i++) {
+        cbm_registry_add_type(&registry, types[i]);
+    }
+    const struct {
+        const CBMTypeRegistry *registry;
+        const char *raw;
+        const char *module;
+        const char *expected;
+    } names[] = {
+        {NULL, "Ping", "workspace.left", NULL},
+        {&empty, "Ping", "workspace.left", NULL},
+        {&registry, NULL, "workspace.left", NULL},
+        {&registry, "", "workspace.left", NULL},
+        {&registry, "  ", "workspace.left", NULL},
+        {&registry, "Ping", "workspace.left", "workspace.left.Ping"},
+        {&registry, "Ping", "workspace.right", "workspace.right.Ping"},
+        {&registry, "Ping", "workspace.other", NULL},
+        {&registry, "  dyn self::Ping", "workspace.left", "workspace.left.Ping"},
+        {&registry, "impl left::Ping", NULL, "workspace.left.Ping"},
+        {&registry, "crate::left::Ping", "workspace.right", "workspace.left.Ping"},
+        {&registry, "super::super::left::Ping", NULL, "workspace.left.Ping"},
+        {&registry, "workspace::right::Ping", NULL, "workspace.right.Ping"},
+        {&registry, "Required", NULL, "workspace.left.Required"},
+        {&registry, "right::Required", NULL, NULL},
+        {&registry, "Clone", NULL, "core.clone.Clone"},
+        {&registry, "Clone", "workspace.right", "workspace.right.Clone"},
+        {&registry, "Default", NULL, NULL},
+    };
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        const char *rust = cbm_rust_trait_name_for_test(
+            &arena, names[i].registry, names[i].raw, names[i].module, false);
+        const char *legacy = cbm_rust_trait_name_for_test(
+            &arena, names[i].registry, names[i].raw, names[i].module, true);
+        ASSERT_STREQ(rust, names[i].expected);
+        ASSERT_STREQ(legacy, rust);
+    }
+
+    CBMRegisteredType rust = {0}, legacy = {0};
+    const char *input[] = {NULL, "", "workspace.left.Ping", "core.clone.Clone",
+                           "workspace.left.Ping", "", "workspace.right.Ping", NULL};
+    const char *expected[] = {"workspace.left.Ping", "core.clone.Clone", "workspace.right.Ping"};
+    size_t count = 0;
+    for (size_t i = 0; i < sizeof(input) / sizeof(input[0]); i++) {
+        const char **previous = rust.embedded_types;
+        cbm_rust_registered_type_add_embedded(&arena, &rust, input[i]);
+        cbm_rust_registered_type_add_embedded_c(&arena, &legacy, input[i]);
+        if (count < sizeof(expected) / sizeof(expected[0]) && input[i] &&
+            strcmp(input[i], expected[count]) == 0) {
+            count++;
+            ASSERT_TRUE(rust.embedded_types != previous);
+        } else {
+            ASSERT_TRUE(rust.embedded_types == previous);
+        }
+        if (count == 0) {
+            ASSERT_NULL(rust.embedded_types);
+            ASSERT_NULL(legacy.embedded_types);
+        } else {
+            for (size_t j = 0; j < count; j++) {
+                ASSERT_STR_EQ(expected[j], rust.embedded_types[j]);
+                ASSERT_STR_EQ(rust.embedded_types[j], legacy.embedded_types[j]);
+            }
+            ASSERT_NULL(rust.embedded_types[count]);
+            ASSERT_NULL(legacy.embedded_types[count]);
+        }
+    }
+    printf("Verified %zu Rust trait names and %zu embedded row updates for parity.\n",
+           sizeof(names) / sizeof(names[0]), sizeof(input) / sizeof(input[0]));
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
 void suite_rust_lsp(void) {
+    RUN_TEST(rustlsp_registry_trait_parity);
     RUN_TEST(rustlsp_substitution_regression);
     RUN_TEST(rustlsp_operator_regression);
     RUN_TEST(rustlsp_macro_expansion_regression);
