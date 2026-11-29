@@ -571,9 +571,7 @@ TEST(doclinks_emits_in_file_then_target_id_order) {
     PASS();
 }
 
-TEST(doclinks_rs_line_indexes_repository) {
-    char tmp[] = "/tmp/cbm_dlrs_lines_XXXXXX";
-    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+static void doclinks_write_rs_fixture(const char *tmp) {
     th_write_file(TH_PATH(tmp, "Cargo.toml"),
                   "[package]\nname = \"line-index\"\nedition = \"2021\"\n");
     th_write_file(TH_PATH(tmp, "src/empty.rs"), "");
@@ -599,6 +597,12 @@ TEST(doclinks_rs_line_indexes_repository) {
                   "pub fn test_source() {}\n"
                   "/// [`Root`] [test_helper()]\n"
                   "pub fn after_modules() {}\n");
+}
+
+TEST(doclinks_rs_line_indexes_repository) {
+    char tmp[] = "/tmp/cbm_dlrs_lines_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    doclinks_write_rs_fixture(tmp);
 
     char db[512];
     snprintf(db, sizeof(db), "%s/rust.db", tmp);
@@ -668,6 +672,123 @@ TEST(doclinks_rs_line_indexes_bounds) {
     PASS();
 }
 
+TEST(doclinks_rs_reference_parity_repository) {
+    char tmp[] = "/tmp/cbm_dlrs_ref_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    doclinks_write_rs_fixture(tmp);
+    th_write_file(TH_PATH(tmp, "src/empty.rs"),
+                  "//! [`crate::Root`] [`crate::Root`]\n"
+                  "//! [`Root(x)`]\n"
+                  "pub struct Extra;\n");
+    char rust_db[512];
+    char c_db[512];
+    snprintf(rust_db, sizeof(rust_db), "%s/rust.db", tmp);
+    snprintf(c_db, sizeof(c_db), "%s/c.db", tmp);
+    ASSERT_EQ(dm_index(tmp, rust_db, NULL), 0);
+    cbm_doclink_rs_test_use_c_reference(true);
+    int rc = dm_index(tmp, c_db, NULL);
+    cbm_doclink_rs_test_use_c_reference(false);
+    ASSERT_EQ(rc, 0);
+    char *rust = dm_doclink_state(rust_db);
+    char *c = dm_doclink_state(c_db);
+    ASSERT_NOT_NULL(rust);
+    ASSERT_NOT_NULL(c);
+    ASSERT_STR_EQ(rust, c);
+    free(rust);
+    free(c);
+
+    ASSERT_EQ(dm_count(rust_db, "SELECT count(*) FROM doc_link_unresolved "
+                                 "WHERE rel_path = 'src/empty.rs' AND raw = 'Root(x)' "
+                                 "AND reason = 'unparseable'"),
+              1);
+    char props[256];
+    int n;
+    dm_edge(rust_db, "src.empty", "src.lib.Root", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    ASSERT_NOT_NULL(strstr(props, "\"line\":1"));
+    ASSERT_NOT_NULL(strstr(props, "\"count\":2"));
+    th_cleanup(tmp);
+    PASS();
+}
+
+TEST(doclinks_rs_reference_parity_notes_and_bounds) {
+    const char *path = "src/lib.rs";
+    CBMFileResult *file = dm_extract("pub struct Root;\npub fn documented() {}\n", CBM_LANG_RUST,
+                                     path);
+    ASSERT_NOT_NULL(file);
+    ASSERT_NOT_NULL(file->doc_scope);
+    char scope[1024];
+    int len = snprintf(scope, sizeof(scope), "%s\nP\t3\tother\nP\t2\tr#shadow,more\n"
+                                             "P\t2\tthird\nZ\t2\tdocumented\nE\t4\n",
+                       file->doc_scope);
+    ASSERT_GT(len, 0);
+    ASSERT_LT(len, (int)sizeof(scope));
+    cbm_gbuf_t *graph = cbm_gbuf_new("p", ".");
+    ASSERT_NOT_NULL(graph);
+    ASSERT_GT(cbm_gbuf_upsert_node(graph, "Struct", "Root", "p.src.lib.Root", path, 1, 1, NULL),
+              0);
+    const cbm_pipeline_ctx_t ctx = {.project_name = "p"};
+    const cbm_doclink_file_t files[] = {{.rel_path = path, .scope = scope, .run_file = 0}};
+    const cbm_doclink_build_in_t in = {
+        .ctx = &ctx, .graph = graph, .files = files, .file_count = 1, .run_file_count = 1,
+    };
+    const cbm_doclink_resolver_t *resolver = &cbm_doclink_rs_resolver;
+    void *index = resolver->build(&in);
+    ASSERT_NOT_NULL(index);
+
+    char too_long[CBM_DOCLINK_RS_RAW_CAP + 1];
+    memset(too_long, 'a', sizeof(too_long) - 1);
+    too_long[sizeof(too_long) - 1] = '\0';
+    static const char *source = "p.src.lib.documented";
+    const struct {
+        const char *raw;
+        const char *qn;
+        uint32_t line;
+        uint16_t flags;
+        cbm_doclink_kind_t kind;
+        int reason;
+    } cases[] = {
+        {"Root", source, 1, 0, CBM_DOCLINK_EDGE, 0},
+        {"Root", source, 2, 0, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_GRAPH_GAP},
+        {"Root", NULL, 2, 0, CBM_DOCLINK_EDGE, 0},
+        {"Root", "p.other.documented", 2, 0, CBM_DOCLINK_EDGE, 0},
+        {"r#shadow", source, 2, 0, CBM_DOCLINK_LOCAL, 0},
+        {"third", source, 2, 0, CBM_DOCLINK_LOCAL, 0},
+        {"r#shadow", source, 3, 0, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_MISSING},
+        {"Root", source, 4, 0, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_GRAPH_GAP},
+        {"Root", source, UINT32_MAX, CBM_DOCLINK_FLAG_FILE, CBM_DOCLINK_EDGE, 0},
+        {"bad path", source, 4, 0, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_UNPARSEABLE},
+        {too_long, source, 1, 0, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_UNPARSEABLE},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const CBMDocLink link = {.raw = cases[i].raw,
+                                 .source_qn = cases[i].qn,
+                                 .def_line = cases[i].line,
+                                 .flags = cases[i].flags};
+        cbm_doclink_outcome_t rust = {0};
+        cbm_doclink_outcome_t c = {0};
+        resolver->resolve(index, NULL, 0, &link, graph, &rust);
+        cbm_doclink_rs_test_use_c_reference(true);
+        resolver->resolve(index, NULL, 0, &link, graph, &c);
+        cbm_doclink_rs_test_use_c_reference(false);
+        ASSERT_EQ(rust.kind, c.kind);
+        ASSERT_TRUE(rust.target == c.target);
+        ASSERT_EQ(rust.reason, c.reason);
+        ASSERT_EQ(rust.exact, c.exact);
+        ASSERT_EQ(rust.kind, cases[i].kind);
+        if (rust.kind == CBM_DOCLINK_UNRESOLVED) {
+            ASSERT_EQ(rust.reason, cases[i].reason);
+        } else if (rust.kind == CBM_DOCLINK_EDGE) {
+            ASSERT_NOT_NULL(rust.target);
+            ASSERT_STR_EQ(rust.target->qualified_name, "p.src.lib.Root");
+        }
+    }
+    resolver->destroy(index);
+    cbm_gbuf_free(graph);
+    cbm_free_result(file);
+    PASS();
+}
+
 /* ── Suite ───────────────────────────────────────────────────────── */
 
 SUITE(doclinks) {
@@ -700,4 +821,6 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_fenced_code_block_bare_mention_pinned);
     RUN_TEST(doclinks_rs_line_indexes_repository);
     RUN_TEST(doclinks_rs_line_indexes_bounds);
+    RUN_TEST(doclinks_rs_reference_parity_repository);
+    RUN_TEST(doclinks_rs_reference_parity_notes_and_bounds);
 }
