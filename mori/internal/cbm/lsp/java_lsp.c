@@ -515,29 +515,9 @@ JavaFieldReceiver cbm_java_field_receiver(const CBMType *type) {
     return receiver;
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-static _Thread_local JavaLSPContext *java_access_reference_ctx;
-static const CBMType *resolve_identifier_type_reference(JavaLSPContext *ctx, const char *name);
-static const CBMType *eval_field_access_reference(JavaLSPContext *ctx, TSNode node);
-static const CBMType *resolve_member_type_reference(JavaLSPContext *ctx, const CBMType *recv,
-                                                    const char *member_name);
-
-const CBMType *java_eval_access_c(JavaLSPContext *ctx, TSNode node) {
-    JavaLSPContext *previous = java_access_reference_ctx;
-    java_access_reference_ctx = ctx;
-    const CBMType *result = java_eval_expr_type(ctx, node);
-    java_access_reference_ctx = previous;
-    return result;
-}
-#endif
-
 static const CBMType *resolve_identifier_type(JavaLSPContext *ctx, const char *name) {
     if (!name)
         return cbm_type_unknown();
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (ctx == java_access_reference_ctx)
-        return resolve_identifier_type_reference(ctx, name);
-#endif
     const JavaIdentifierView view = {
         .arena = ctx->arena,
         .scope = ctx->current_scope,
@@ -552,118 +532,8 @@ static const CBMType *resolve_identifier_type(JavaLSPContext *ctx, const char *n
 }
 
 static const CBMType *eval_field_access(JavaLSPContext *ctx, TSNode node) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (ctx == java_access_reference_ctx)
-        return eval_field_access_reference(ctx, node);
-#endif
     return cbm_java_eval_field_access(ctx, ctx->arena, ctx->current_scope, &node);
 }
-
-#ifdef CBM_ENABLE_TEST_SEAMS
-static const CBMType *resolve_identifier_type_reference(JavaLSPContext *ctx, const char *name) {
-    if (!name)
-        return cbm_type_unknown();
-
-    /* Scope chain. */
-    const CBMType *t = cbm_scope_lookup(ctx->current_scope, name);
-    if (t && !cbm_type_is_unknown(t))
-        return t;
-
-    /* Enclosing-class fields, walking super chain. */
-    if (ctx->enclosing_class_qn) {
-        const CBMType *ft = java_lookup_field_type(ctx, ctx->enclosing_class_qn, name);
-        if (ft && !cbm_type_is_unknown(ft))
-            return ft;
-    }
-    /* Outer classes. */
-    for (int i = ctx->enclosing_class_depth - 2; i >= 0; i--) {
-        const char *outer = ctx->enclosing_class_stack[i];
-        if (!outer)
-            continue;
-        const CBMType *ft = java_lookup_field_type(ctx, outer, name);
-        if (ft && !cbm_type_is_unknown(ft))
-            return ft;
-    }
-
-    /* Static imports — could be a static field. */
-    for (int i = java_import_first(ctx, name); i >= 0; i = java_import_next(ctx, name, i)) {
-        if (ctx->import_kinds[i] != CBM_JAVA_IMPORT_STATIC)
-            continue;
-        if (strcmp(ctx->import_local_names[i], name) == 0) {
-            /* The target QN is e.g. `java.lang.System.out` — we don't have
-             * a registered type for that; signal via the QN. */
-            const char *target = ctx->import_target_qns[i];
-            const char *last_dot = strrchr(target, '.');
-            if (last_dot) {
-                char *cls = cbm_arena_strndup(ctx->arena, target, (size_t)(last_dot - target));
-                const CBMType *ft = java_lookup_field_type(ctx, cls, name);
-                if (ft && !cbm_type_is_unknown(ft))
-                    return ft;
-            }
-            return cbm_type_unknown();
-        }
-    }
-
-    /* Type name? Treat the identifier as a class reference. */
-    const char *type_qn = java_resolve_type_name(ctx, name);
-    if (type_qn)
-        return cbm_type_named(ctx->arena, type_qn);
-
-    return cbm_type_unknown();
-}
-
-/* Evaluate `obj.field` — dispatch on receiver type. */
-static const CBMType *eval_field_access_reference(JavaLSPContext *ctx, TSNode node) {
-    TSNode obj = ts_node_child_by_field_name(node, "object", 6);
-    TSNode field = ts_node_child_by_field_name(node, "field", 5);
-    if (ts_node_is_null(field))
-        return cbm_type_unknown();
-    char *fname = java_node_text(ctx, field);
-    if (!fname)
-        return cbm_type_unknown();
-
-    /* Special-case: System.out, System.err — common static fields. */
-    if (!ts_node_is_null(obj) && strcmp(ts_node_type(obj), "identifier") == 0) {
-        char *oname = java_node_text(ctx, obj);
-        if (oname && strcmp(oname, "System") == 0) {
-            if (strcmp(fname, "out") == 0 || strcmp(fname, "err") == 0) {
-                return cbm_type_named(ctx->arena, "java.io.PrintStream");
-            }
-            if (strcmp(fname, "in") == 0) {
-                return cbm_type_named(ctx->arena, "java.io.InputStream");
-            }
-        }
-    }
-
-    /* Special-case: `length` on array types is `int`. */
-    const CBMType *recv = ts_node_is_null(obj) ? cbm_type_unknown() : java_eval_expr_type(ctx, obj);
-    if (recv && recv->kind == CBM_TYPE_SLICE && strcmp(fname, "length") == 0) {
-        return cbm_type_builtin(ctx->arena, "int");
-    }
-
-    /* For `this.field`, try the scope chain first — process_field_decl
-     * binds class fields into the enclosing scope, which has accurate type
-     * info even when the registered class lacks field metadata. */
-    if (!ts_node_is_null(obj) && strcmp(ts_node_type(obj), "this") == 0) {
-        const CBMType *scope_t = cbm_scope_lookup(ctx->current_scope, fname);
-        if (scope_t && !cbm_type_is_unknown(scope_t))
-            return scope_t;
-    }
-
-    const CBMType *res = resolve_member_type_reference(ctx, recv, fname);
-    if (res && !cbm_type_is_unknown(res))
-        return res;
-
-    /* Last resort: if receiver is `this` or an unresolved identifier, fall
-     * back to scope chain by name. */
-    if (!ts_node_is_null(obj)) {
-        const CBMType *scope_t = cbm_scope_lookup(ctx->current_scope, fname);
-        if (scope_t && !cbm_type_is_unknown(scope_t))
-            return scope_t;
-    }
-    return cbm_type_unknown();
-}
-#endif
 
 typedef struct {
     const char **field_names;
@@ -695,26 +565,6 @@ const CBMType *java_lookup_field_type(JavaLSPContext *ctx, const char *class_qn,
     return cbm_java_lookup_field_type(ctx->registry, class_qn, field_name,
                                       JAVA_LSP_MAX_INHERIT_HOPS);
 }
-
-/* Resolve `recv.member` for non-method member access. */
-#ifdef CBM_ENABLE_TEST_SEAMS
-static const CBMType *resolve_member_type_reference(JavaLSPContext *ctx, const CBMType *recv,
-                                                    const char *member_name) {
-    if (!recv || !member_name)
-        return cbm_type_unknown();
-    const CBMType *base = recv;
-    if (base->kind == CBM_TYPE_TEMPLATE)
-        base = NULL; /* fall through to QN */
-    const char *recv_qn = NULL;
-    if (recv->kind == CBM_TYPE_NAMED)
-        recv_qn = recv->data.named.qualified_name;
-    else if (recv->kind == CBM_TYPE_TEMPLATE)
-        recv_qn = recv->data.template_type.template_name;
-    if (!recv_qn)
-        return cbm_type_unknown();
-    return java_lookup_field_type(ctx, recv_qn, member_name);
-}
-#endif
 
 /* ── Method lookup ────────────────────────────────────────────────── */
 

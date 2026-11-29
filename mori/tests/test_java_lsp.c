@@ -2350,7 +2350,7 @@ TEST(jlsp_expression_dispatch_regression) {
     PASS();
 }
 
-TEST(jlsp_access_parity) {
+TEST(jlsp_access_regression) {
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
     if (!ts_parser_set_language(parser, tree_sitter_java())) {
@@ -2473,11 +2473,10 @@ TEST(jlsp_access_parity) {
             printf("\n  Missing Java access case %zu (%s)\n", i, expression);
             mismatches++;
         } else {
-            const CBMType *c = java_eval_access_c(&ctx, node);
-            const CBMType *rust = java_eval_expr_type(&ctx, node);
-            if (!cbm_type_equal(c, rust) || !cbm_type_equal(cases[i].expected, rust)) {
-                printf("\n  Java access case %zu (%s): C kind %d, Rust kind %d, expected kind %d\n",
-                       i, expression ? expression : "(none)", c->kind, rust->kind,
+            const CBMType *actual = java_eval_expr_type(&ctx, node);
+            if (!cbm_type_equal(cases[i].expected, actual)) {
+                printf("\n  Java access case %zu (%s): kind %d, expected %d\n",
+                       i, expression ? expression : "(none)", actual->kind,
                        cases[i].expected->kind);
                 mismatches++;
             }
@@ -2489,7 +2488,7 @@ TEST(jlsp_access_parity) {
     cbm_arena_destroy(&arena);
     ts_parser_delete(parser);
     ASSERT_EQ(0, mismatches);
-    printf("\n  Compared %zu Java access type cases in C and Rust.\n", count);
+    printf("\n  Verified %zu Java access type cases.\n", count);
     PASS();
 }
 
@@ -2499,7 +2498,7 @@ void suite_java_lsp(void) {
     RUN_TEST(jlsp_type_name_regression);
     RUN_TEST(jlsp_signature_text_regression);
     RUN_TEST(jlsp_expression_dispatch_regression);
-    RUN_TEST(jlsp_access_parity);
+    RUN_TEST(jlsp_access_regression);
     /* Strings / java.lang */
     RUN_TEST(jlsp_string_length);
     RUN_TEST(jlsp_string_concat_method);
