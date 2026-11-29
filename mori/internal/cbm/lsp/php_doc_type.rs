@@ -5,6 +5,7 @@ use std::ffi::{CStr, c_char, c_int, c_void};
 use crate::go_eval::native::{
     Type, cbm_type_builtin, cbm_type_named, cbm_type_unknown,
 };
+use crate::php_doc_aliases::cbm_php_lookup_phpstan_alias;
 use crate::php_names::{cbm_php_is_builtin_type_name, php_resolve_class_name};
 use crate::php_resolver::native::PhpContext;
 
@@ -15,10 +16,6 @@ unsafe extern "C" {
         len: usize,
     ) -> *mut c_char;
     fn cbm_ffi_mark_written(address: *const c_void, size: usize);
-    fn cbm_php_lookup_phpstan_alias(
-        ctx: *mut PhpContext,
-        name: *const c_char,
-    ) -> Type;
     pub(crate) fn cbm_type_template(
         arena: *mut c_void,
         name: *const c_char,
