@@ -68,7 +68,7 @@ struct Using {
 
 #[repr(C)]
 #[derive(Default)]
-struct Type {
+pub(super) struct Type {
     region: c_int,
     start: u32,
     end: u32,
@@ -81,24 +81,24 @@ struct Type {
     name: *const c_char,
     bases: *const c_char,
     arity: c_int,
-    entity: c_int,
+    pub(super) entity: c_int,
     gid: c_int,
-    node: *const Node,
+    pub(super) node: *const Node,
 }
 
 #[repr(C)]
 #[derive(Default)]
-struct Member {
+pub(super) struct Member {
     start: u32,
-    owner: c_int,
+    pub(super) owner: c_int,
     arity: c_int,
-    kind: u8,
-    explicit: bool,
+    pub(super) kind: u8,
+    pub(super) explicit: bool,
     is_static: bool,
-    name: *const c_char,
-    signature: *const c_char,
+    pub(super) name: *const c_char,
+    pub(super) signature: *const c_char,
     params: c_int,
-    node: *const Node,
+    pub(super) node: *const Node,
 }
 
 #[repr(C)]

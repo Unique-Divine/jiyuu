@@ -1538,6 +1538,13 @@ extern bool mori_cs_doclink_bind_nodes(const cbm_gbuf_t *graph, const char *modu
                                       cs_type_t *types, int type_count, cs_member_t *members,
                                       int member_count);
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+static atomic_bool cs_test_use_c_member_index;
+
+void cbm_doclink_cs_test_use_c_member_index(bool on) {
+    atomic_store(&cs_test_use_c_member_index, on);
+}
+
 static unsigned char decl_class(const cs_file_t *f, bool has_node) {
     return (unsigned char)((has_node ? 0 : CS_CLS_NO_NODE) | (f->is_ref ? CS_CLS_REF : 0) |
                            (f->is_test ? CS_CLS_TEST : 0));
@@ -1556,7 +1563,7 @@ static int bind_cmp(const void *a, const void *b) {
 }
 
 /* Every entity's declarations by (class, path). */
-static bool build_binds(cs_index_t *ix) {
+static bool build_binds_c(cs_index_t *ix) {
     for (int i = 0; i < ix->nents; i++) {
         cs_entity_t *e = &ix->ents[i];
         e->binds = (cs_bind_t *)ix_alloc(ix, (size_t)e->ndecls * sizeof(cs_bind_t));
@@ -1576,9 +1583,11 @@ static bool build_binds(cs_index_t *ix) {
     }
     return true;
 }
+#endif
 
 /* ── Members by entity and name ──────────────────────────────────── */
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 /* One member for sorting: the sort keys carry their own comparison data (no
  * global sort context). */
 typedef struct {
@@ -1612,6 +1621,7 @@ static int mkey_cmp(const void *a, const void *b) {
     }
     return (x->ref.midx > y->ref.midx) - (x->ref.midx < y->ref.midx);
 }
+#endif
 
 /* The key of the operators and indexers named `name` that `ent` declares:
  * those outside test code (`prod`), or all of them. false when it does not
@@ -1634,10 +1644,11 @@ static bool special_mark(cs_index_t *ix, int ent, const char *name, unsigned cha
     return (cls & CS_CLS_TEST) != 0 || ht_mark(ix, ix->specials, key);
 }
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 /* Every member a name can address, by (entity, name, group, signature,
  * class, path, order). Explicit interface implementations are left out: no
  * name addresses one. */
-static bool build_mrefs(cs_index_t *ix) {
+static bool build_mrefs_c(cs_index_t *ix) {
     size_t total = 0;
     for (int fi = 0; fi < ix->nfiles; fi++) {
         total += (size_t)ix->files[fi].nmembers;
@@ -1683,11 +1694,13 @@ static bool build_mrefs(cs_index_t *ix) {
     cbm_free(CBM_MEM_CLASS_OTHER, keys);
     return true;
 }
+#endif
 
 static const cs_member_t *mref_member(const cs_index_t *ix, const cs_mref_t *r) {
     return &ix->files[r->file].members[r->midx];
 }
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 /* Order of a member entry against a key (entity, name, and when `group` is
  * not negative: group and signature). */
 static int mref_key_cmp(const cs_index_t *ix, const cs_mref_t *r, int ent, const char *name,
@@ -1708,8 +1721,8 @@ static int mref_key_cmp(const cs_index_t *ix, const cs_mref_t *r, int ent, const
 
 /* [return, *hi): the entity's members named `name`; with `group` >= 0 only
  * those of that group with exactly the signature `sig`. */
-static int mref_range(const cs_index_t *ix, int ent, const char *name, int group, const char *sig,
-                      int *hi) {
+static int mref_range_c(const cs_index_t *ix, int ent, const char *name, int group, const char *sig,
+                        int *hi) {
     int lo = 0;
     int end = ix->nmrefs;
     while (lo < end) {
@@ -1778,7 +1791,7 @@ static int extra_member_twin(const cs_index_t *ix, const cs_mref_t *r) {
  * from what is not there (unseen_part_declares). One walk over the types and
  * the members, so that no lookup walks the assemblies. false when memory ran
  * out. */
-static bool build_extras(cs_index_t *ix) {
+static bool build_extras_c(cs_index_t *ix) {
     size_t n = 0;
     for (int i = 0; i < ix->nents; i++) {
         n += extra_type_twin(ix, i) >= 0;
@@ -1829,7 +1842,7 @@ static bool build_extras(cs_index_t *ix) {
 
 /* [return, *hi): the extras of this shared declaration, name and arity
  * (CS_NONE: the name's members). */
-static int extra_range(const cs_index_t *ix, int twin, const char *name, int arity, int *hi) {
+static int extra_range_c(const cs_index_t *ix, int twin, const char *name, int arity, int *hi) {
     int lo = 0;
     int end = ix->nextras;
     while (lo < end) {
@@ -1852,6 +1865,129 @@ static int extra_range(const cs_index_t *ix, int twin, const char *name, int ari
     }
     *hi = a;
     return lo;
+}
+#endif
+
+typedef struct {
+    const cs_type_t *types;
+    const cs_member_t *members;
+    int member_count;
+    bool reference;
+    bool test;
+} cs_members_source_t;
+
+typedef struct {
+    cs_index_t *ix;
+    int files;
+    cs_members_source_t (*source)(const cs_index_t *, int);
+    void *(*allocate)(void *, size_t);
+    bool (*mark_special)(cs_index_t *, int, const char *, unsigned char);
+} cs_member_builder_t;
+
+typedef struct {
+    cs_mref_t *rows;
+    int count;
+} cs_member_rows_t;
+
+typedef struct {
+    cs_extra_t *rows;
+    int count;
+} cs_extra_rows_t;
+
+typedef struct {
+    int entity;
+    const char *name;
+    int group;
+    const char *signature;
+} cs_member_query_t;
+
+static cs_members_source_t member_source(const cs_index_t *ix, int file) {
+    const cs_file_t *f = &ix->files[file];
+    return (cs_members_source_t){f->types, f->members, f->nmembers, f->is_ref, f->is_test};
+}
+
+static cs_member_builder_t member_builder(cs_index_t *ix) {
+    return (cs_member_builder_t){ix, ix->nfiles, member_source, alloc_named_table, special_mark};
+}
+
+_Static_assert(CS_CLS_TEST == 1 && CS_CLS_REF == 2 && CS_CLS_NO_NODE == 4 && CS_NONE == -1 &&
+                   SKIP_ONE == 1 && PAIR_LEN == 2,
+               "C# member index ABI");
+
+extern bool mori_cs_doclink_build_binds(const cs_member_builder_t *builder, cs_entity_t *entities,
+                                         int count);
+extern bool mori_cs_doclink_build_mrefs(const cs_member_builder_t *builder, cs_member_rows_t *out);
+extern bool mori_cs_doclink_build_extras(const cs_member_builder_t *builder,
+                                          const cs_entity_t *entities, int entity_count,
+                                          const cs_mref_t *members, int member_count,
+                                          cs_extra_rows_t *out);
+extern int mori_cs_doclink_member_range(const cs_member_builder_t *builder, const cs_mref_t *rows,
+                                         int count, const cs_member_query_t *query, int *hi);
+extern int mori_cs_doclink_extra_range(const cs_extra_t *rows, int count, int twin,
+                                        const char *name, int arity, int *hi);
+
+static bool build_binds(cs_index_t *ix) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&cs_test_use_c_member_index)) {
+        return build_binds_c(ix);
+    }
+#endif
+    const cs_member_builder_t builder = member_builder(ix);
+    return mori_cs_doclink_build_binds(&builder, ix->ents, ix->nents);
+}
+
+static bool build_mrefs(cs_index_t *ix) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&cs_test_use_c_member_index)) {
+        return build_mrefs_c(ix);
+    }
+#endif
+    const cs_member_builder_t builder = member_builder(ix);
+    cs_member_rows_t out;
+    if (!mori_cs_doclink_build_mrefs(&builder, &out)) {
+        ix->oom = true;
+        return false;
+    }
+    ix->mrefs = out.rows;
+    ix->nmrefs = out.count;
+    return true;
+}
+
+static bool build_extras(cs_index_t *ix) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&cs_test_use_c_member_index)) {
+        return build_extras_c(ix);
+    }
+#endif
+    const cs_member_builder_t builder = member_builder(ix);
+    cs_extra_rows_t out;
+    if (!mori_cs_doclink_build_extras(&builder, ix->ents, ix->nents, ix->mrefs, ix->nmrefs, &out)) {
+        return false;
+    }
+    ix->extras = out.rows;
+    ix->nextras = out.count;
+    return true;
+}
+
+static int mref_range(const cs_index_t *ix, int ent, const char *name, int group, const char *sig,
+                      int *hi) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&cs_test_use_c_member_index)) {
+        return mref_range_c(ix, ent, name, group, sig, hi);
+    }
+#endif
+    const cs_member_builder_t builder = member_builder((cs_index_t *)ix);
+    const cs_member_query_t query = {ent, name, group, sig};
+    return mori_cs_doclink_member_range(&builder, ix->mrefs, ix->nmrefs, &query, hi);
+}
+
+static int extra_range(const cs_index_t *ix, int twin, const char *name, int arity, int *hi) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&cs_test_use_c_member_index)) {
+        return extra_range_c(ix, twin, name, arity, hi);
+    }
+#endif
+    return mori_cs_doclink_extra_range(ix->extras, ix->nextras, twin, name, arity, hi);
 }
 
 /* ── Import candidate indexes ───────────────────────────────────── */

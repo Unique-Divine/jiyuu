@@ -1,6 +1,7 @@
 //! Order C# entities by scope and link declarations shared across projects.
 
 mod lookup;
+mod members;
 
 use crate::ffi_output;
 use std::cmp::Ordering;

@@ -18,12 +18,13 @@ const EXACT: c_int = 2;
 const UNKNOWN: c_int = 1;
 
 #[repr(C)]
-pub(super) struct MemberRef {
-    pub(super) entity: c_int,
-    pub(super) file: c_int,
-    index: c_int,
-    group: u8,
-    pub(super) class: u8,
+#[derive(Clone, Copy)]
+pub(in crate::csharp_doc_links) struct MemberRef {
+    pub(in crate::csharp_doc_links) entity: c_int,
+    pub(in crate::csharp_doc_links) file: c_int,
+    pub(in crate::csharp_doc_links) index: c_int,
+    pub(in crate::csharp_doc_links) group: u8,
+    pub(in crate::csharp_doc_links) class: u8,
 }
 
 #[repr(C)]

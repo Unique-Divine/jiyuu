@@ -1,8 +1,8 @@
 //! Route written crefs and documentation IDs through the C# resolver's lookup index.
 
-mod declarations;
+pub(super) mod declarations;
 mod lexical;
-mod member_candidates;
+pub(super) mod member_candidates;
 mod path;
 
 use super::{Reference, Segment};
