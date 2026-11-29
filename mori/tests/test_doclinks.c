@@ -1045,7 +1045,7 @@ TEST(doclinks_cs_reference_path) {
     PASS();
 }
 
-TEST(doclinks_cs_signature) {
+TEST(doclinks_cs_signature_count_parity) {
     char tmp[] = "/tmp/cbm_dlcs_signature_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
     th_write_file(TH_PATH(tmp, "Empty.cs"), "");
@@ -1056,6 +1056,12 @@ TEST(doclinks_cs_signature) {
                   "            /// <summary><see cref=\"V\"/></summary>\n"
                   "            public void Match<V>(T first, U second, V[] third) { }\n"
                   "            public void Match<V>(T first, U second, int[] third) { }\n"
+                  "            public void Empty() { }\n"
+                  "            public void Empty(int value) { }\n"
+                  "            public void Limit(int a, int b, int c, int d, int e, int f,\n"
+                  "                              int g, int h, int i, int j, int k, int l,\n"
+                  "                              int m, int n, int o, int p, int q, int r,\n"
+                  "                              int s, int t, int u, int v, int w, int x) { }\n"
                   "        }\n"
                   "    }\n"
                   "}\n");
@@ -1065,12 +1071,34 @@ TEST(doclinks_cs_signature) {
                   "/// <see cref=\"M:Library.Box`1.Nested`1.Match``1(`0,`1,``0[])\"/>\n"
                   "/// <see cref=\"M:Library.Box`1.Nested`1.Match``1(`1,`0,``0[])\"/>\n"
                   "/// <see cref=\"Box{X}.Nested{Y}.Match{Z}(X,Y,Z)\"/>\n"
+                  "/// <see cref=\"Box{X}.Nested{Y}.Match{Z}(X,Y)\"/>\n"
+                  "/// <see cref=\"Box{X}.Nested{Y}.Empty()\"/>\n"
+                  "/// <see cref=\"Box{X}.Nested{Y}.Limit(int,int,int,int,int,int,int,int,"
+                  "int,int,int,int,int,int,int,int,int,int,int,int,int,int,int,int)\"/>\n"
                   "/// </summary>\n"
                   "public class Docs { }\n");
 
     char db[512];
+    char c_db[512];
     snprintf(db, sizeof(db), "%s/signature.db", tmp);
+    snprintf(c_db, sizeof(c_db), "%s/signature-c.db", tmp);
+    cbm_doclink_cs_test_work_reset();
     ASSERT_EQ(dm_index(tmp, db, NULL), 0);
+    uint64_t rust_work = cbm_doclink_cs_test_work();
+    cbm_doclink_cs_test_work_reset();
+    cbm_doclink_cs_test_use_c_signature_count(true);
+    int rc = dm_index(tmp, c_db, NULL);
+    cbm_doclink_cs_test_use_c_signature_count(false);
+    ASSERT_EQ(rc, 0);
+    ASSERT_GT(rust_work, 0);
+    ASSERT_EQ(rust_work, cbm_doclink_cs_test_work());
+    char *rust = dm_doclink_state(db);
+    char *c = dm_doclink_state(c_db);
+    ASSERT_NOT_NULL(rust);
+    ASSERT_NOT_NULL(c);
+    ASSERT_STR_EQ(rust, c);
+    free(rust);
+    free(c);
 
     char props[256];
     int n;
@@ -1078,6 +1106,13 @@ TEST(doclinks_cs_signature) {
     ASSERT_EQ(n, 1);
     ASSERT_NOT_NULL(strstr(props, "\"count\":2"));
     ASSERT_NOT_NULL(strstr(props, "\"line\":2"));
+    dm_edge(db, "Docs.Docs", "Target.Box.Nested.Empty", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    dm_edge(db, "Docs.Docs", "Target.Box.Nested.Limit", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    char reason[80];
+    dm_row(db, "Docs.cs", "Box{X}.Nested{Y}.Match{Z}(X,Y)", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "missing");
     const char *ordered = "SELECT count(*) FROM doc_link_unresolved a "
                           "JOIN doc_link_unresolved b ON a.rowid < b.rowid "
                           "WHERE a.raw = 'M:Library.Box`1.Nested`1.Match``1(`1,`0,``0[])' "
@@ -2249,7 +2284,7 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_cs_rejected_scope);
     RUN_TEST(doclinks_cs_reference_binding);
     RUN_TEST(doclinks_cs_reference_path);
-    RUN_TEST(doclinks_cs_signature);
+    RUN_TEST(doclinks_cs_signature_count_parity);
     RUN_TEST(doclinks_cs_member_candidates);
     RUN_TEST(doclinks_cs_declaration_targets);
     RUN_TEST(doclinks_cs_lexical_lookup);
