@@ -7,6 +7,7 @@ use crate::java_access::{
     LookupView, STATIC_IMPORT, cbm_scope_lookup, cbm_type_is_unknown,
 };
 use crate::java_expression::{Action, cbm_java_eval_expression_action};
+use crate::java_lambda::cbm_java_propagate_template;
 use crate::java_type_name::cbm_java_type_import_row;
 use crate::java_type_node::{
     JavaContext, cbm_arena_strndup, cbm_java_named_type_name,
@@ -30,19 +31,13 @@ unsafe extern "C" {
         name: *const c_char,
         arity: c_int,
     ) -> *const RegisteredFunc;
-    fn cbm_java_method_signature(function: *const RegisteredFunc) -> Type;
-    pub(crate) fn cbm_java_method_receiver(ty: Type) -> MethodReceiver;
-    fn cbm_java_propagate_template(
-        arena: *mut c_void,
-        owner: *const c_char,
-        method: *const c_char,
-        args: *const Type,
-        count: c_int,
-        result: Type,
+    pub(crate) fn cbm_java_method_signature(
+        function: *const RegisteredFunc,
     ) -> Type;
+    pub(crate) fn cbm_java_method_receiver(ty: Type) -> MethodReceiver;
 }
 
-fn map_like(qn: &[u8]) -> bool {
+pub(crate) fn map_like(qn: &[u8]) -> bool {
     matches!(
         qn,
         b"java.util.Map"
@@ -286,7 +281,7 @@ unsafe extern "C" fn cbm_java_eval_method_invocation(
         }
         let result = substitute(&receiver, CStr::from_ptr(name), result);
         cbm_java_propagate_template(
-            view.arena,
+            view.arena.cast(),
             receiver.qn,
             name,
             receiver.args,

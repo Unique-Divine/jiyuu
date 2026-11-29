@@ -402,6 +402,10 @@ mod java_call;
 mod java_expression;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_lambda.rs"]
+mod java_lambda;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/java_member_lookup.rs"]
 mod java_member_lookup;
 

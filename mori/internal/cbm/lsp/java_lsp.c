@@ -64,16 +64,9 @@ static char *java_node_text(JavaLSPContext *ctx, TSNode node);
 static bool is_node_kind(TSNode node, const char *kind);
 static const CBMType *box_primitive(CBMArena *a, const char *prim);
 static int count_call_args(TSNode call_node);
-const CBMType *cbm_java_propagate_template(CBMArena *a, const char *recv_qn, const char *method_name,
-                                         const CBMType *const *recv_targs, int recv_targ_count,
-                                         const CBMType *return_t);
-static bool method_implies_lambda_args(const char *recv_qn, const char *method_name,
-                                       const CBMType *const *targs, int targ_count, int *out_arity,
-                                       const CBMType **out_param0, const CBMType **out_param1);
 static void resolve_method_reference(JavaLSPContext *ctx, TSNode mref,
                                      const CBMRegisteredFunc *outer_resolved, int arg_index,
                                      const CBMType *recv_type);
-bool cbm_java_is_map_like(const char *qn);
 
 /* ── Built-in primitive table ─────────────────────────────────────── */
 
@@ -827,6 +820,28 @@ static void resolve_method_call(JavaLSPContext *ctx, TSNode call) {
  * Comparator, Iterable.iterator (rarely used as a SAM target but cheap
  * to include), Callable (java.util.concurrent). Adding more is one-line. */
 
+extern int cbm_java_sam_arity(const char *name);
+extern uint32_t cbm_java_bind_lambda_args(JavaLSPContext *ctx, CBMArena *arena,
+                                         CBMScope **scope, const TSNode *node,
+                                         const CBMRegisteredFunc *resolved, const CBMType *receiver);
+void cbm_java_resolve_lambda_body(JavaLSPContext *ctx, const TSNode *node);
+
+void cbm_java_resolve_lambda_body(JavaLSPContext *ctx, const TSNode *node) {
+    cbm_ffi_ts_node_written(node);
+    java_resolve_calls_in_node(ctx, *node);
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+bool cbm_java_is_map_like(const char *qn);
+static _Thread_local JavaLSPContext *java_lambda_reference_ctx;
+
+void java_lsp_process_file_c_lambdas(JavaLSPContext *ctx, TSNode root) {
+    JavaLSPContext *previous = java_lambda_reference_ctx;
+    java_lambda_reference_ctx = ctx;
+    java_lsp_process_file(ctx, root);
+    java_lambda_reference_ctx = previous;
+}
+
 typedef struct {
     const char *qn;  /* fully-qualified functional interface */
     const char *sam; /* the SAM method's short name */
@@ -1006,7 +1021,7 @@ static bool method_implies_lambda_args(const char *recv_qn, const char *method_n
  * String inside the filter lambda — without propagation, stream() would
  * return bare NAMED(Stream) with no template args, and the SAM binder
  * couldn't substitute T0. */
-const CBMType *cbm_java_propagate_template(CBMArena *a, const char *recv_qn, const char *method_name,
+const CBMType *java_propagate_template_c(CBMArena *a, const char *recv_qn, const char *method_name,
                                          const CBMType *const *recv_targs, int recv_targ_count,
                                          const CBMType *return_t) {
     if (!return_t || return_t->kind != CBM_TYPE_NAMED)
@@ -1066,7 +1081,7 @@ const CBMType *cbm_java_propagate_template(CBMArena *a, const char *recv_qn, con
  *
  * Returns a bitmask of arg indices that were handled here so the generic
  * walker can skip them. */
-static uint32_t bind_lambda_args(JavaLSPContext *ctx, TSNode call_node,
+static uint32_t bind_lambda_args_c(JavaLSPContext *ctx, TSNode call_node,
                                  const CBMRegisteredFunc *resolved, const CBMType *recv_type) {
     uint32_t handled_mask = 0;
     TSNode args_node = ts_node_child_by_field_name(call_node, "arguments", 9);
@@ -1286,6 +1301,17 @@ static uint32_t bind_lambda_args(JavaLSPContext *ctx, TSNode call_node,
     }
     return handled_mask;
 }
+#endif
+
+static uint32_t bind_lambda_args(JavaLSPContext *ctx, TSNode call_node,
+                                 const CBMRegisteredFunc *resolved, const CBMType *recv_type) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (ctx == java_lambda_reference_ctx)
+        return bind_lambda_args_c(ctx, call_node, resolved, recv_type);
+#endif
+    return cbm_java_bind_lambda_args(ctx, ctx->arena, &ctx->current_scope, &call_node, resolved,
+                                     recv_type);
+}
 
 /* Resolve a method reference (Class::method or instance::method) to a
  * concrete callee, using the surrounding SAM context for arg-count.
@@ -1365,9 +1391,16 @@ static void resolve_method_reference(JavaLSPContext *ctx, TSNode mref,
                 fi_qn = expected->data.named.qualified_name;
             else if (expected->kind == CBM_TYPE_TEMPLATE)
                 fi_qn = expected->data.template_type.template_name;
-            const JavaSAMSpec *sam = find_sam(fi_qn);
-            if (sam)
-                sam_arity = sam->arity;
+#ifdef CBM_ENABLE_TEST_SEAMS
+            if (ctx == java_lambda_reference_ctx) {
+                const JavaSAMSpec *sam = find_sam(fi_qn);
+                if (sam)
+                    sam_arity = sam->arity;
+            } else
+#endif
+            {
+                sam_arity = cbm_java_sam_arity(fi_qn);
+            }
         }
     }
     (void)recv_type;
