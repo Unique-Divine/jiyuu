@@ -408,6 +408,10 @@ mod php_callable_sites;
 #[path = "../internal/cbm/lsp/php_body_walk.rs"]
 mod php_body_walk;
 
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_expr.rs"]
+mod php_expr;
+
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "../internal/cbm/lsp/ruby_lookup.rs"]
 mod ruby_lookup;

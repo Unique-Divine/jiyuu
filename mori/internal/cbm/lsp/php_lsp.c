@@ -337,6 +337,75 @@ extern void cbm_php_callable_reference_leaf(const TSNode *node, const char *sour
 
 /* ── expression evaluation ──────────────────────────────────────── */
 
+typedef struct {
+    const char *name;
+    const CBMType *const *args;
+    bool present;
+} CBMPHPTemplateView;
+
+extern const CBMType *cbm_php_eval_expression(PHPLSPContext *ctx, const TSNode *node);
+bool cbm_php_eval_enter(PHPLSPContext *ctx);
+void cbm_php_eval_leave(PHPLSPContext *ctx);
+const CBMRegisteredFunc *cbm_php_first_short_function(const PHPLSPContext *ctx, const char *name);
+const CBMType *cbm_php_function_signature(const CBMRegisteredFunc *row);
+const CBMType *cbm_php_field_type(PHPLSPContext *ctx, const char *class_qn, const char *name);
+CBMPHPTemplateView cbm_php_template_view(const CBMType *type);
+const CBMType *cbm_php_eval_substitute(PHPLSPContext *ctx, const char *class_qn, const CBMType *type,
+                                       const CBMType *const *args);
+
+bool cbm_php_eval_enter(PHPLSPContext *ctx) {
+    if (ctx->eval_depth >= PHP_EVAL_MAX_DEPTH)
+        return false;
+    ctx->eval_depth++;
+    return true;
+}
+
+void cbm_php_eval_leave(PHPLSPContext *ctx) {
+    ctx->eval_depth--;
+}
+
+const CBMRegisteredFunc *cbm_php_first_short_function(const PHPLSPContext *ctx, const char *name) {
+    CBMFreeFuncIter named;
+    php_free_funcs_by_name(ctx->registry, name, &named);
+    for (int i; (i = cbm_free_func_iter_next(&named)) >= 0;) {
+        CBM_LSP_WORK(1);
+        const CBMRegisteredFunc *row = &ctx->registry->funcs[i];
+        if (!row->receiver_type && row->short_name && strcmp(row->short_name, name) == 0)
+            return row;
+    }
+    return NULL;
+}
+
+const CBMType *cbm_php_function_signature(const CBMRegisteredFunc *row) {
+    return row ? row->signature : NULL;
+}
+
+const CBMType *cbm_php_field_type(PHPLSPContext *ctx, const char *class_qn, const char *name) {
+    const CBMRegisteredType *type = cbm_php_lookup_type(ctx, class_qn);
+    if (!type || !type->field_names || !name)
+        return NULL;
+    for (int i = 0; type->field_names[i]; i++) {
+        if (strcmp(type->field_names[i], name) == 0)
+            return type->field_types ? type->field_types[i] : NULL;
+    }
+    return NULL;
+}
+
+CBMPHPTemplateView cbm_php_template_view(const CBMType *type) {
+    if (!type || type->kind != CBM_TYPE_TEMPLATE)
+        return (CBMPHPTemplateView){0};
+    return (CBMPHPTemplateView){type->data.template_type.template_name,
+                                type->data.template_type.template_args, true};
+}
+
+const CBMType *cbm_php_eval_substitute(PHPLSPContext *ctx, const char *class_qn, const CBMType *type,
+                                       const CBMType *const *args) {
+    const CBMRegisteredType *row = cbm_php_lookup_type(ctx, class_qn);
+    if (row && row->type_param_names && args)
+        return php_substitute_template(ctx->arena, type, row->type_param_names, args);
+    return type;
+}
+
 /* Returns the type of a tree-sitter PHP expression node.
  * Coverage:
  *   - variable_name ($x):                          scope lookup ($this special-cased).
@@ -353,7 +422,7 @@ extern void cbm_php_callable_reference_leaf(const TSNode *node, const char *sour
  *   - null:                                        builtin "null".
  *   - clone_expression:                            type of operand.
  */
-const CBMType *php_eval_expr_type(PHPLSPContext *ctx, TSNode node) {
+static const CBMType *php_eval_expr_type_c(PHPLSPContext *ctx, TSNode node) {
     if (ts_node_is_null(node) || ctx->eval_depth >= PHP_EVAL_MAX_DEPTH) {
         return cbm_type_unknown();
     }
@@ -607,6 +676,12 @@ const CBMType *php_eval_expr_type(PHPLSPContext *ctx, TSNode node) {
 
     ctx->eval_depth--;
     return result ? result : cbm_type_unknown();
+}
+
+const CBMType *php_eval_expr_type(PHPLSPContext *ctx, TSNode node) {
+    if (ctx->use_c_expression_types)
+        return php_eval_expr_type_c(ctx, node);
+    return cbm_php_eval_expression(ctx, &node);
 }
 
 static const CBMType *eval_object_creation_type(PHPLSPContext *ctx, TSNode node) {
