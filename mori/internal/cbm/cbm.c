@@ -4020,14 +4020,6 @@ typedef void (*NextjsRouteSink)(void *context, const char *path, size_t path_len
 extern void mori_extract_nextjs_routes(const TSNode *root, const char *source, size_t source_len,
                                       const char *file, void *context, NextjsRouteSink sink);
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-static CBM_TLS bool nextjs_use_c;
-
-void cbm_test_nextjs_use_c(bool use_c) {
-    nextjs_use_c = use_c;
-}
-#endif
-
 static void store_nextjs_route(void *context, const char *path, size_t path_len, const char *method,
                                size_t method_len, uint32_t first, uint32_t last) {
     CBMExtractCtx *ctx = context;
@@ -4054,12 +4046,6 @@ static void store_nextjs_route(void *context, const char *path, size_t path_len,
 }
 
 static void extract_nextjs_routes(CBMExtractCtx *ctx) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (nextjs_use_c) {
-        cbm_extract_nextjs_routes(ctx);
-        return;
-    }
-#endif
     if ((ctx->language == CBM_LANG_TYPESCRIPT || ctx->language == CBM_LANG_JAVASCRIPT) &&
         ctx->rel_path && ctx->source && ctx->source_len > 0) {
         mori_extract_nextjs_routes(&ctx->root, ctx->source, (size_t)ctx->source_len, ctx->rel_path,
