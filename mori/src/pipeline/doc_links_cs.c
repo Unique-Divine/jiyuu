@@ -755,6 +755,7 @@ static bool cs_ci_suffix(const char *s, const char *sfx) {
     return true;
 }
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 static int count_list(const char *s, char sep) {
     if (!s || !s[0]) {
         return 0;
@@ -765,6 +766,7 @@ static int count_list(const char *s, char sep) {
     }
     return n;
 }
+#endif
 
 /* ── Namespaces ──────────────────────────────────────────────────── */
 
@@ -4031,10 +4033,17 @@ static int base_entity(const cs_ctx_t *c, const char *s, size_t n) {
     return tp.st == CS_TP_TYPE ? tp.ent : CS_NONE;
 }
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+static atomic_bool cs_test_use_c_hierarchy;
+
+void cbm_doclink_cs_test_use_c_hierarchy(bool on) {
+    atomic_store(&cs_test_use_c_hierarchy, on);
+}
+
 /* The base types of every entity, from the base lists of all its
  * declarations. A base that names nothing of the repository leaves the
  * hierarchy open. false when memory ran out. */
-static bool resolve_bases(cs_index_t *ix) {
+static bool resolve_bases_c(cs_index_t *ix) {
     /* listed[b] == e + 1: b is in e's base list already (a partial type's
      * declarations may each write the same base) */
     int *listed =
@@ -4095,7 +4104,7 @@ static int upper_at(const cs_entity_t *e, int k) {
  * from them, breadth first over the reversed base lists (a base list that
  * goes round in a circle ends at the types already marked). false when
  * memory ran out. */
-static bool spread_open(cs_index_t *ix) {
+static bool spread_open_c(cs_index_t *ix) {
     size_t n = (size_t)ix->nents;
     int *first = (int *)cbm_calloc(CBM_MEM_CLASS_OTHER, (n + PAIR_LEN) * sizeof(int));
     int *queue = (int *)cbm_alloc(CBM_MEM_CLASS_OTHER, (n + SKIP_ONE) * sizeof(int));
@@ -4140,6 +4149,122 @@ static bool spread_open(cs_index_t *ix) {
     cbm_free(CBM_MEM_CLASS_OTHER, first);
     cbm_free(CBM_MEM_CLASS_OTHER, queue);
     cbm_free(CBM_MEM_CLASS_OTHER, derived);
+    ix->oom = ix->oom || !ok;
+    return ok;
+}
+#endif
+
+typedef struct {
+    cs_index_t *ix;
+    cs_memo_t memo;
+} cs_hierarchy_work_t;
+
+typedef struct {
+    const cs_decl_t *rows;
+    int count;
+} cs_hierarchy_declarations_t;
+
+typedef struct {
+    cs_hierarchy_declarations_t (*declarations)(const cs_hierarchy_work_t *, int);
+    const char *(*written)(const cs_hierarchy_work_t *, const cs_decl_t *);
+    int *(*allocate)(cs_hierarchy_work_t *, int, size_t);
+    int (*resolve)(cs_hierarchy_work_t *, const cs_decl_t *, const char *, size_t);
+    void (*finish)(cs_hierarchy_work_t *, int, int, bool);
+} cs_base_api_t;
+
+static cs_hierarchy_declarations_t base_declarations(const cs_hierarchy_work_t *work, int ent) {
+    const cs_entity_t *e = &work->ix->ents[ent];
+    return (cs_hierarchy_declarations_t){e->decls, e->ndecls};
+}
+
+static const char *base_written(const cs_hierarchy_work_t *work, const cs_decl_t *decl) {
+    return work->ix->files[decl->file].types[decl->type].bases;
+}
+
+static int *base_allocate(cs_hierarchy_work_t *work, int ent, size_t count) {
+    cs_entity_t *e = &work->ix->ents[ent];
+    e->bases = (int *)ix_alloc(work->ix, count * sizeof(int));
+    return e->bases;
+}
+
+static int base_resolve(cs_hierarchy_work_t *work, const cs_decl_t *decl, const char *name,
+                        size_t length) {
+    const cs_type_t *t = &work->ix->files[decl->file].types[decl->type];
+    cs_ctx_t c;
+    ctx_at(&c, work->ix, decl->file, t->region, t->outer);
+    c.prod = false;
+    c.memo = &work->memo;
+    return base_entity(&c, name, length);
+}
+
+static void base_finish(cs_hierarchy_work_t *work, int ent, int count, bool open) {
+    cs_entity_t *e = &work->ix->ents[ent];
+    e->nbases = count;
+    e->open = e->open || open;
+}
+
+static const cs_base_api_t base_api = {
+    .declarations = base_declarations,
+    .written = base_written,
+    .allocate = base_allocate,
+    .resolve = base_resolve,
+    .finish = base_finish,
+};
+
+typedef struct {
+    const int *bases;
+    int count;
+    int twin;
+    bool open;
+} cs_hierarchy_parents_t;
+
+typedef struct {
+    cs_hierarchy_parents_t (*parents)(const cs_index_t *, int);
+    bool (*mark)(cs_index_t *, int);
+} cs_openness_api_t;
+
+static cs_hierarchy_parents_t hierarchy_parents(const cs_index_t *ix, int ent) {
+    const cs_entity_t *e = &ix->ents[ent];
+    return (cs_hierarchy_parents_t){e->bases, e->nbases, e->twin, e->open};
+}
+
+static bool hierarchy_mark(cs_index_t *ix, int ent) {
+    cs_entity_t *e = &ix->ents[ent];
+    bool changed = !e->open_any;
+    e->open_any = true;
+    return changed;
+}
+
+static const cs_openness_api_t openness_api = {
+    .parents = hierarchy_parents,
+    .mark = hierarchy_mark,
+};
+
+extern bool mori_cs_doclink_resolve_bases(const cs_base_api_t *api, cs_hierarchy_work_t *work,
+                                          int entities);
+extern bool mori_cs_doclink_spread_open(const cs_openness_api_t *api, cs_index_t *ix, int entities);
+
+static bool resolve_bases(cs_index_t *ix) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&cs_test_use_c_hierarchy)) {
+        return resolve_bases_c(ix);
+    }
+#endif
+    cs_hierarchy_work_t work = {.ix = ix};
+    memo_init(&work.memo);
+    bool ok = mori_cs_doclink_resolve_bases(&base_api, &work, ix->nents);
+    memo_destroy(&work.memo);
+    ix->oom = ix->oom || !ok;
+    return ok;
+}
+
+static bool spread_open(cs_index_t *ix) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&cs_test_use_c_hierarchy)) {
+        return spread_open_c(ix);
+    }
+#endif
+    bool ok = mori_cs_doclink_spread_open(&openness_api, ix, ix->nents);
     ix->oom = ix->oom || !ok;
     return ok;
 }
