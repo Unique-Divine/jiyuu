@@ -563,6 +563,30 @@ static int compare_stdlib_names(const char **rust, const char **legacy) {
     return 0;
 }
 
+static int compare_stdlib_signature(const CBMType *rust, const CBMType *legacy) {
+    if (!rust || rust->kind != CBM_TYPE_FUNC)
+        return cbm_type_equal(rust, legacy) ? 0 : 1;
+
+    ASSERT_NOT_NULL(legacy);
+    ASSERT_EQ(legacy->kind, CBM_TYPE_FUNC);
+    ASSERT_EQ(compare_stdlib_names(rust->data.func.param_names,
+                                   legacy->data.func.param_names), 0);
+    const CBMType **rust_lists[] = {rust->data.func.param_types, rust->data.func.return_types};
+    const CBMType **c_lists[] = {legacy->data.func.param_types, legacy->data.func.return_types};
+    for (int i = 0; i < 2; i++) {
+        const CBMType **a = rust_lists[i], **b = c_lists[i];
+        ASSERT_EQ(a == NULL, b == NULL);
+        if (a) {
+            int j = 0;
+            for (; a[j] && b[j]; j++)
+                ASSERT_EQ(compare_stdlib_signature(a[j], b[j]), 0);
+            ASSERT_NULL(a[j]);
+            ASSERT_NULL(b[j]);
+        }
+    }
+    return 0;
+}
+
 static int compare_stdlib_rows(const CBMTypeRegistry *rust, const CBMTypeRegistry *legacy) {
     ASSERT_EQ(rust->type_count, legacy->type_count);
     ASSERT_EQ(rust->func_count, legacy->func_count);
@@ -580,12 +604,7 @@ static int compare_stdlib_rows(const CBMTypeRegistry *rust, const CBMTypeRegistr
         ASSERT_STR_EQ(a->short_name, b->short_name);
         ASSERT_STR_EQ(a->receiver_type, b->receiver_type);
         ASSERT_EQ(a->min_params, b->min_params);
-        ASSERT(cbm_type_equal(a->signature, b->signature));
-        if (a->signature) {
-            ASSERT_EQ(a->signature->kind, CBM_TYPE_FUNC);
-            ASSERT_EQ(compare_stdlib_names(a->signature->data.func.param_names,
-                                           b->signature->data.func.param_names), 0);
-        }
+        ASSERT_EQ(compare_stdlib_signature(a->signature, b->signature), 0);
     }
     return 0;
 }
