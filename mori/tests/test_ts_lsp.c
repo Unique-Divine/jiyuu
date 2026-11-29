@@ -6522,6 +6522,73 @@ TEST(tslsp_jsx_port_unresolved_imports) {
                           expected, 3);
 }
 
+static int check_shadow_usage(bool legacy, int fixture) {
+    const char *source = "function go() { accept(run); accept(run); }";
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_typescript()));
+    TSTree *tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)strlen(source));
+    ASSERT_NOT_NULL(tree);
+    TSNode function = ts_node_named_child(ts_tree_root_node(tree), 0);
+    TSNode body = ts_node_child_by_field_name(function, "body", 4);
+    TSNode first_call = ts_node_named_child(ts_node_named_child(body, 0), 0);
+    TSNode args = ts_node_child_by_field_name(first_call, "arguments", 9);
+    TSNode site = ts_node_named_child(args, 0);
+    ASSERT_FALSE(ts_node_is_null(site));
+    uint32_t start = ts_node_start_byte(site), end = ts_node_end_byte(site);
+
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    TSLSPContext ctx;
+    ts_lsp_init(&ctx, &arena, source, (int)strlen(source), NULL, "test.main", false, false, false,
+                NULL);
+    CBMScope *root = ctx.current_scope;
+    ASSERT_NOT_NULL(root);
+    if (fixture == 3)
+        ctx.current_scope = cbm_scope_push(&arena, root);
+    if (fixture != 1)
+        cbm_scope_bind(ctx.current_scope, "run", cbm_type_unknown());
+    const char *caller = "test.main.go";
+    ctx.enclosing_func_qn = caller;
+    CBMUsage candidate = {.ref_name = "run",
+                          .enclosing_func_qn = caller,
+                          .site_start_byte = start,
+                          .site_end_byte = end,
+                          .may_be_call_reference = true};
+    CBMUsage rows[] = {candidate, candidate, candidate, candidate,
+                       candidate, candidate, candidate, candidate};
+    rows[0].site_start_byte = end;
+    rows[1].site_end_byte = end + 1;
+    rows[2].enclosing_func_qn = "test.main.other";
+    rows[3].may_be_call_reference = false;
+    rows[4].kind = CBM_USAGE_CALL_REFERENCE;
+    rows[5].ref_name = "other";
+    CBMUsageArray usages = {.items = rows, .count = fixture == 0 ? 0 : 8, .cap = 8};
+    ctx.usages = &usages;
+    cbm_ts_lsp_test_block_shadow(&ctx, "run", site, legacy);
+
+    for (int i = 0; i < 8; i++) {
+        ASSERT_EQ(rows[i].semantic_reference_blocked, i == 6 && fixture >= 2);
+        ASSERT_EQ(rows[i].semantic_reference_local_shadow, i == 6 && fixture == 3);
+    }
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+    ts_parser_delete(parser);
+    PASS();
+}
+
+#define CHECK_SHADOW_USAGE(fixture)                                                                \
+    do {                                                                                           \
+        ASSERT_EQ(check_shadow_usage(true, (fixture)), 0);                                          \
+        return check_shadow_usage(false, (fixture));                                               \
+    } while (0)
+
+TEST(tslsp_shadow_usage_empty) { CHECK_SHADOW_USAGE(0); }
+TEST(tslsp_shadow_usage_unbound) { CHECK_SHADOW_USAGE(1); }
+TEST(tslsp_shadow_usage_first_exact_module) { CHECK_SHADOW_USAGE(2); }
+TEST(tslsp_shadow_usage_first_exact_local) { CHECK_SHADOW_USAGE(3); }
+#undef CHECK_SHADOW_USAGE
+
 /* ── Suite registration ────────────────────────────────────────────────────── */
 
 SUITE(ts_lsp) {
@@ -7072,6 +7139,10 @@ SUITE(ts_lsp) {
     RUN_TEST(tslsp_jsx_port_tag_forms_and_order);
     RUN_TEST(tslsp_jsx_port_lexical_shadow);
     RUN_TEST(tslsp_jsx_port_unresolved_imports);
+    RUN_TEST(tslsp_shadow_usage_empty);
+    RUN_TEST(tslsp_shadow_usage_unbound);
+    RUN_TEST(tslsp_shadow_usage_first_exact_module);
+    RUN_TEST(tslsp_shadow_usage_first_exact_local);
     RUN_TEST(tslsp_expression_parity_empty_and_primitive);
     RUN_TEST(tslsp_expression_parity_generic_and_await);
     RUN_TEST(tslsp_expression_parity_object_order);
