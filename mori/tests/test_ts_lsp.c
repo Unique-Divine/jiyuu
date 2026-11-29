@@ -6631,6 +6631,66 @@ TEST(tslsp_simplify_native_alias) { return check_simplify(1); }
 TEST(tslsp_simplify_named_alias_limit) { return check_simplify(2); }
 TEST(tslsp_simplify_conditional_then_alias) { return check_simplify(3); }
 
+static int check_import_storage(bool legacy, int count, bool closed) {
+    CBMArena arena = {0};
+    if (!closed)
+        cbm_arena_init(&arena);
+    TSLSPContext ctx;
+    ts_lsp_init(&ctx, &arena, "", 0, NULL, "test.main", false, false, false, NULL);
+    cbm_ts_lsp_test_set_import_storage_legacy(legacy);
+    cbm_lsp_work_take();
+    ts_lsp_add_import(&ctx, NULL, "test.invalid");
+    ts_lsp_add_import(&ctx, "invalid", NULL);
+    for (int i = 0; i < count; i++) {
+        char module[32];
+        snprintf(module, sizeof(module), "test.lib%d", i);
+        ts_lsp_add_import(&ctx, "duplicate", module);
+        module[0] = 'X';
+    }
+    uint64_t copies = cbm_lsp_work_take();
+    cbm_ts_lsp_test_set_import_storage_legacy(false);
+
+    ASSERT_EQ(ctx.import_count, closed ? 0 : count);
+    ASSERT_EQ(ctx.import_capacity, closed || count == 0 ? 0 : count <= 8 ? 8 : 16);
+    ASSERT_EQ(copies, closed || count <= 8 ? 0 : 8);
+    for (int i = 0; i < ctx.import_count; i++) {
+        char expected[32];
+        snprintf(expected, sizeof(expected), "test.lib%d", i);
+        ASSERT_STR_EQ(ctx.import_local_names[i], "duplicate");
+        ASSERT_STR_EQ(ctx.import_module_qns[i], expected);
+    }
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+TEST(tslsp_import_storage_empty) {
+    ASSERT_EQ(check_import_storage(true, 0, false), 0);
+    return check_import_storage(false, 0, false);
+}
+
+TEST(tslsp_import_storage_to_capacity) {
+    ASSERT_EQ(check_import_storage(true, 8, false), 0);
+    return check_import_storage(false, 8, false);
+}
+
+TEST(tslsp_import_storage_duplicate_order) {
+    ASSERT_EQ(check_import_storage(true, 9, false), 0);
+    return check_import_storage(false, 9, false);
+}
+
+TEST(tslsp_import_storage_closed) {
+    ASSERT_EQ(check_import_storage(true, 1, true), 0);
+    return check_import_storage(false, 1, true);
+}
+
+TEST(tslsp_import_storage_alias_growth) {
+    cbm_ts_lsp_test_set_import_storage_legacy(true);
+    int legacy = test_tslsp_import_aliases_capacity_growth();
+    cbm_ts_lsp_test_set_import_storage_legacy(false);
+    ASSERT_EQ(legacy, 0);
+    return test_tslsp_import_aliases_capacity_growth();
+}
+
 /* ── Suite registration ────────────────────────────────────────────────────── */
 
 SUITE(ts_lsp) {
@@ -7189,6 +7249,11 @@ SUITE(ts_lsp) {
     RUN_TEST(tslsp_simplify_native_alias);
     RUN_TEST(tslsp_simplify_named_alias_limit);
     RUN_TEST(tslsp_simplify_conditional_then_alias);
+    RUN_TEST(tslsp_import_storage_empty);
+    RUN_TEST(tslsp_import_storage_to_capacity);
+    RUN_TEST(tslsp_import_storage_duplicate_order);
+    RUN_TEST(tslsp_import_storage_closed);
+    RUN_TEST(tslsp_import_storage_alias_growth);
     RUN_TEST(tslsp_expression_parity_empty_and_primitive);
     RUN_TEST(tslsp_expression_parity_generic_and_await);
     RUN_TEST(tslsp_expression_parity_object_order);
