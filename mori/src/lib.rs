@@ -473,6 +473,10 @@ mod python_calls;
 mod python_definitions;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/python_dispatch.rs"]
+mod python_dispatch;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/python_eval_cache.rs"]
 mod python_eval_cache;
 

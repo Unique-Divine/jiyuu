@@ -26,6 +26,19 @@ typedef struct {
     const char *target_qn;   // e.g. "test.main.foo"
 } CBMDictLiteralEntry;
 
+typedef struct {
+    CBMLambdaEntry *items;
+    int count;
+    int capacity;
+} PyLambdaRows;
+
+typedef struct {
+    CBMDictLiteralEntry *items;
+    int count;
+    int capacity;
+} PyDictRows;
+
+
 // Memoization entry for py_eval_expr_type (issue #710). Keyed by the
 // tree-sitter node identity pointer (TSNode.id), which is unique per node
 // within one file's parse tree. NOT the start byte: every leftmost
@@ -131,14 +144,10 @@ typedef struct {
     CBMCallArray *syn_calls;
 
     // Lambda registry: simple linear list, looked up by name.
-    CBMLambdaEntry *lambdas;
-    int lambda_count;
-    int lambda_cap;
+    PyLambdaRows lambdas;
 
     // Dict-literal-as-dispatch-table tracking.
-    CBMDictLiteralEntry *dict_literals;
-    int dict_literal_count;
-    int dict_literal_cap;
+    PyDictRows dict_literals;
 
     // AST-walk recursion depth for py_resolve_calls_in (guards stack overflow on
     // deeply-nested/cyclic files; see cbm_lsp_max_walk_depth). Zero via memset.
@@ -221,6 +230,7 @@ void cbm_python_stdlib_register(CBMTypeRegistry *reg, CBMArena *arena);
 #define CBM_PY_LSP_SCOPE_ERROR "Python symbol scope allocation failure"
 void cbm_py_lsp_record_failure(CBMFileResult *result, CBMLSPStatus status);
 #ifdef CBM_ENABLE_TEST_SEAMS
+void cbm_py_lsp_test_use_c_dispatch(bool enabled);
 void cbm_py_lsp_test_memo_fail_after(int successful_allocations);
 void cbm_py_lsp_test_depth_fail(bool enabled);
 void cbm_py_lsp_test_scope_fail_after(int successful_allocations);

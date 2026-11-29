@@ -230,8 +230,6 @@ static void py_register_instance_field(PyLSPContext *ctx, const char *class_qn,
 static void py_bind_for_target(PyLSPContext *ctx, TSNode left, const CBMType *elem_type);
 static void py_register_lambda(PyLSPContext *ctx, const char *name, TSNode lambda_node);
 static void py_register_dict_literal(PyLSPContext *ctx, const char *name, TSNode dict_node);
-static int py_lookup_lambda(PyLSPContext *ctx, const char *name);
-static const char *py_lookup_dict_dispatch(PyLSPContext *ctx, const char *var, const char *key);
 static void py_process_function(PyLSPContext *ctx, TSNode func_node, const char *container_qn);
 static void py_process_class(PyLSPContext *ctx, TSNode class_node);
 static void py_process_class_in(PyLSPContext *ctx, TSNode class_node, const char *container_qn);
@@ -803,34 +801,41 @@ static char *py_node_text(PyLSPContext *ctx, TSNode node) {
     return out;
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
+static _Thread_local bool py_test_use_c_dispatch;
+
+void cbm_py_lsp_test_use_c_dispatch(bool enabled) {
+    py_test_use_c_dispatch = enabled;
+}
+
 /* ── lambda + dict-literal-dispatch registries ────────────────── */
 
-static void py_register_lambda(PyLSPContext *ctx, const char *name, TSNode lambda_node) {
+static void py_register_lambda_c(PyLSPContext *ctx, const char *name, TSNode lambda_node) {
     if (!ctx || !name)
         return;
-    if (ctx->lambda_count >= ctx->lambda_cap) {
-        int new_cap = ctx->lambda_cap == 0 ? 8 : ctx->lambda_cap * 2;
+    if (ctx->lambdas.count >= ctx->lambdas.capacity) {
+        int new_cap = ctx->lambdas.capacity == 0 ? 8 : ctx->lambdas.capacity * 2;
         CBMLambdaEntry *grown =
             (CBMLambdaEntry *)cbm_arena_alloc(ctx->arena, (size_t)new_cap * sizeof(CBMLambdaEntry));
         if (!grown)
             return;
-        if (ctx->lambdas && ctx->lambda_count > 0) {
-            memcpy(grown, ctx->lambdas, (size_t)ctx->lambda_count * sizeof(CBMLambdaEntry));
+        if (ctx->lambdas.items && ctx->lambdas.count > 0) {
+            memcpy(grown, ctx->lambdas.items, (size_t)ctx->lambdas.count * sizeof(CBMLambdaEntry));
         }
-        ctx->lambdas = grown;
-        ctx->lambda_cap = new_cap;
+        ctx->lambdas.items = grown;
+        ctx->lambdas.capacity = new_cap;
     }
     // Overwrite if name already registered.
-    for (int i = 0; i < ctx->lambda_count; i++) {
-        if (ctx->lambdas[i].name && strcmp(ctx->lambdas[i].name, name) == 0) {
-            ctx->lambdas[i].lambda_node = lambda_node;
+    for (int i = 0; i < ctx->lambdas.count; i++) {
+        if (ctx->lambdas.items[i].name && strcmp(ctx->lambdas.items[i].name, name) == 0) {
+            ctx->lambdas.items[i].lambda_node = lambda_node;
             return;
         }
     }
-    ctx->lambdas[ctx->lambda_count].name = cbm_arena_strdup(ctx->arena, name);
-    ctx->lambdas[ctx->lambda_count].lambda_node = lambda_node;
-    ctx->lambdas[ctx->lambda_count].expanding = false;
-    ctx->lambda_count++;
+    ctx->lambdas.items[ctx->lambdas.count].name = cbm_arena_strdup(ctx->arena, name);
+    ctx->lambdas.items[ctx->lambdas.count].lambda_node = lambda_node;
+    ctx->lambdas.items[ctx->lambdas.count].expanding = false;
+    ctx->lambdas.count++;
 }
 
 /* Registry index of the lambda bound to `name`, or -1. An index, not a
@@ -838,8 +843,8 @@ static void py_register_lambda(PyLSPContext *ctx, const char *name, TSNode lambd
 static int py_lookup_lambda(PyLSPContext *ctx, const char *name) {
     if (!ctx || !name)
         return -1;
-    for (int i = 0; i < ctx->lambda_count; i++) {
-        if (ctx->lambdas[i].name && strcmp(ctx->lambdas[i].name, name) == 0) {
+    for (int i = 0; i < ctx->lambdas.count; i++) {
+        if (ctx->lambdas.items[i].name && strcmp(ctx->lambdas.items[i].name, name) == 0) {
             return i;
         }
     }
@@ -865,7 +870,7 @@ static char *py_string_literal_value(PyLSPContext *ctx, TSNode str_node) {
     return lit;
 }
 
-static void py_register_dict_literal(PyLSPContext *ctx, const char *var, TSNode dict_node) {
+static void py_register_dict_literal_c(PyLSPContext *ctx, const char *var, TSNode dict_node) {
     if (!ctx || !var || ts_node_is_null(dict_node))
         return;
     uint32_t nc = ts_node_named_child_count(dict_node);
@@ -894,33 +899,33 @@ static void py_register_dict_literal(PyLSPContext *ctx, const char *var, TSNode 
         if (!f)
             continue;
 
-        if (ctx->dict_literal_count >= ctx->dict_literal_cap) {
-            int new_cap = ctx->dict_literal_cap == 0 ? 16 : ctx->dict_literal_cap * 2;
+        if (ctx->dict_literals.count >= ctx->dict_literals.capacity) {
+            int new_cap = ctx->dict_literals.capacity == 0 ? 16 : ctx->dict_literals.capacity * 2;
             CBMDictLiteralEntry *grown = (CBMDictLiteralEntry *)cbm_arena_alloc(
                 ctx->arena, (size_t)new_cap * sizeof(CBMDictLiteralEntry));
             if (!grown)
                 return;
-            if (ctx->dict_literals && ctx->dict_literal_count > 0) {
-                memcpy(grown, ctx->dict_literals,
-                       (size_t)ctx->dict_literal_count * sizeof(CBMDictLiteralEntry));
+            if (ctx->dict_literals.items && ctx->dict_literals.count > 0) {
+                memcpy(grown, ctx->dict_literals.items,
+                       (size_t)ctx->dict_literals.count * sizeof(CBMDictLiteralEntry));
             }
-            ctx->dict_literals = grown;
-            ctx->dict_literal_cap = new_cap;
+            ctx->dict_literals.items = grown;
+            ctx->dict_literals.capacity = new_cap;
         }
-        ctx->dict_literals[ctx->dict_literal_count].var_name = cbm_arena_strdup(ctx->arena, var);
-        ctx->dict_literals[ctx->dict_literal_count].literal_key =
+        ctx->dict_literals.items[ctx->dict_literals.count].var_name = cbm_arena_strdup(ctx->arena, var);
+        ctx->dict_literals.items[ctx->dict_literals.count].literal_key =
             cbm_arena_strdup(ctx->arena, key_text);
-        ctx->dict_literals[ctx->dict_literal_count].target_qn =
+        ctx->dict_literals.items[ctx->dict_literals.count].target_qn =
             cbm_arena_strdup(ctx->arena, f->qualified_name);
-        ctx->dict_literal_count++;
+        ctx->dict_literals.count++;
     }
 }
 
 static const char *py_lookup_dict_dispatch(PyLSPContext *ctx, const char *var, const char *key) {
     if (!ctx || !var || !key)
         return NULL;
-    for (int i = 0; i < ctx->dict_literal_count; i++) {
-        const CBMDictLiteralEntry *e = &ctx->dict_literals[i];
+    for (int i = 0; i < ctx->dict_literals.count; i++) {
+        const CBMDictLiteralEntry *e = &ctx->dict_literals.items[i];
         if (e->var_name && e->literal_key && strcmp(e->var_name, var) == 0 &&
             strcmp(e->literal_key, key) == 0) {
             return e->target_qn;
@@ -928,6 +933,7 @@ static const char *py_lookup_dict_dispatch(PyLSPContext *ctx, const char *var, c
     }
     return NULL;
 }
+#endif
 
 enum { PY_RESOLVED_DEDUP_WINDOW = 256 };
 
@@ -1707,6 +1713,51 @@ static void py_statement_bind(PyLSPContext *ctx, const char *name, const CBMType
         py_scope_bind(ctx, name, type);
 }
 
+typedef struct {
+    const char *qualified;
+    bool present;
+} PyDispatchSymbol;
+
+typedef PyDispatchSymbol (*PyDispatchLookup)(PyLSPContext *, const char *);
+
+extern void mori_py_register_lambda(PyLambdaRows *, CBMArena *, const char *, const TSNode *);
+extern void mori_py_register_dict_dispatch(PyLSPContext *, CBMArena *, PyDictRows *,
+                                           const PyExpressionNative *, const char *,
+                                           const TSNode *, PyDispatchLookup);
+extern const char *mori_py_lookup_dict_dispatch(PyLSPContext *, CBMArena *, const PyDictRows *,
+                                                const PyExpressionNative *, const char *,
+                                                const TSNode *);
+
+static PyDispatchSymbol py_dispatch_symbol(PyLSPContext *ctx, const char *name) {
+    const CBMRegisteredFunc *func = cbm_registry_lookup_symbol(ctx->registry, ctx->module_qn, name);
+    if (!func)
+        func = cbm_registry_lookup_symbol(ctx->registry, "builtins", name);
+    return (PyDispatchSymbol){func ? func->qualified_name : NULL, func != NULL};
+}
+
+static void py_register_lambda(PyLSPContext *ctx, const char *name, TSNode node) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (py_test_use_c_dispatch) {
+        py_register_lambda_c(ctx, name, node);
+        return;
+    }
+#endif
+    if (ctx)
+        mori_py_register_lambda(&ctx->lambdas, ctx->arena, name, &node);
+}
+
+static void py_register_dict_literal(PyLSPContext *ctx, const char *name, TSNode node) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (py_test_use_c_dispatch) {
+        py_register_dict_literal_c(ctx, name, node);
+        return;
+    }
+#endif
+    if (ctx)
+        mori_py_register_dict_dispatch(ctx, ctx->arena, &ctx->dict_literals,
+                                       &py_expression_native, name, &node, py_dispatch_symbol);
+}
+
 static void py_statement_lambda(PyLSPContext *ctx, const char *name, const TSNode *node) {
     CBM_MSAN_WRITTEN(node, sizeof(*node));
     py_register_lambda(ctx, name, *node);
@@ -1862,13 +1913,14 @@ static const char *py_call_text(PyLSPContext *ctx, const TSNode *node) {
     return py_node_text(ctx, *node);
 }
 
-static bool py_call_lambda(PyLSPContext *ctx, PyCallName name, const TSNode *node) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+static bool py_call_lambda_c(PyLSPContext *ctx, PyCallName name, const TSNode *node) {
     int lambda_idx = py_lookup_lambda(ctx, py_call_name(name));
     if (lambda_idx < 0)
         return false;
     cbm_ffi_ts_node_written(node);
     TSNode call_node = *node;
-    TSNode lambda_node = ctx->lambdas[lambda_idx].lambda_node;
+    TSNode lambda_node = ctx->lambdas.items[lambda_idx].lambda_node;
     TSNode params = ts_node_child_by_field_name(lambda_node, "parameters", 10);
     TSNode body = ts_node_child_by_field_name(lambda_node, "body", 4);
     TSNode args = ts_node_child_by_field_name(call_node, "arguments", 9);
@@ -1876,7 +1928,7 @@ static bool py_call_lambda(PyLSPContext *ctx, PyCallName name, const TSNode *nod
     // lambda) would re-walk its body once per nesting level up to the
     // walk-depth cap, and two such calls in one body double the work
     // per level. Walk each body at most once per chain.
-    if (ctx->lambdas[lambda_idx].expanding)
+    if (ctx->lambdas.items[lambda_idx].expanding)
         return true;
     CBMScope *saved = ctx->current_scope;
     ctx->current_scope = py_scope_push_checked(ctx);
@@ -1910,13 +1962,62 @@ static bool py_call_lambda(PyLSPContext *ctx, PyCallName name, const TSNode *nod
     ctx->enclosing_func_qn = cbm_arena_sprintf(ctx->arena, "%s.<lambda>",
                                                prev_func ? prev_func : ctx->module_qn);
     if (!ts_node_is_null(body)) {
-        ctx->lambdas[lambda_idx].expanding = true;
+        ctx->lambdas.items[lambda_idx].expanding = true;
         py_resolve_calls_in(ctx, body);
-        ctx->lambdas[lambda_idx].expanding = false;
+        ctx->lambdas.items[lambda_idx].expanding = false;
     }
     ctx->enclosing_func_qn = prev_func;
     py_scope_restore(ctx, saved);
     return true;
+}
+#endif
+
+typedef struct {
+    CBMScope *(*enter_scope)(PyLSPContext *);
+    const char *(*enter_caller)(PyLSPContext *);
+    void (*leave)(PyLSPContext *, CBMScope *, const char *);
+    void (*bind)(PyLSPContext *, const char *, const CBMType *);
+    void (*walk)(PyLSPContext *, const TSNode *);
+} PyLambdaNative;
+
+extern bool mori_py_expand_lambda(PyLSPContext *, CBMArena *, PyLambdaRows *, const char *,
+                                   const TSNode *, const PyExpressionNative *,
+                                   const PyLambdaNative *);
+
+static CBMScope *py_lambda_enter_scope(PyLSPContext *ctx) {
+    CBMScope *saved = ctx->current_scope;
+    ctx->current_scope = py_scope_push_checked(ctx);
+    return saved;
+}
+
+static const char *py_lambda_enter_caller(PyLSPContext *ctx) {
+    const char *saved = ctx->enclosing_func_qn;
+    ctx->enclosing_func_qn = cbm_arena_sprintf(ctx->arena, "%s.<lambda>",
+                                               saved ? saved : ctx->module_qn);
+    return saved;
+}
+
+static void py_lambda_leave(PyLSPContext *ctx, CBMScope *scope, const char *caller) {
+    ctx->enclosing_func_qn = caller;
+    py_scope_restore(ctx, scope);
+}
+
+static bool py_call_lambda(PyLSPContext *ctx, PyCallName name, const TSNode *node) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (py_test_use_c_dispatch)
+        return py_call_lambda_c(ctx, name, node);
+#endif
+    if (!ctx)
+        return false;
+    static const PyLambdaNative native = {
+        .enter_scope = py_lambda_enter_scope,
+        .enter_caller = py_lambda_enter_caller,
+        .leave = py_lambda_leave,
+        .bind = py_scope_bind,
+        .walk = py_statement_walk,
+    };
+    return mori_py_expand_lambda(ctx, ctx->arena, &ctx->lambdas, py_call_name(name), node,
+                                 &py_expression_native, &native);
 }
 
 static PyCallBinding py_call_scope(PyLSPContext *ctx, PyCallName name) {
@@ -1976,7 +2077,12 @@ static PyCallFunction py_call_method(PyLSPContext *ctx, PyCallName class_name, P
 
 static const char *py_call_dispatch(PyLSPContext *ctx, PyCallName name, const TSNode *key) {
     cbm_ffi_ts_node_written(key);
-    return py_lookup_dict_dispatch(ctx, py_call_name(name), py_string_literal_value(ctx, *key));
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (py_test_use_c_dispatch)
+        return py_lookup_dict_dispatch(ctx, py_call_name(name), py_string_literal_value(ctx, *key));
+#endif
+    return mori_py_lookup_dict_dispatch(ctx, ctx->arena, &ctx->dict_literals,
+                                         &py_expression_native, py_call_name(name), key);
 }
 
 static PyCallSuperTarget py_call_super_target(PyLSPContext *ctx, PyCallName member) {
