@@ -2144,75 +2144,70 @@ static int check_shape_sweep(const char *source, int fixture) {
     cbm_arena_init(&arena);
     const CBMType *number = cbm_type_builtin(&arena, "number");
     const CBMType *string = cbm_type_builtin(&arena, "string");
-    long budgets[2];
-    for (int i = 0; i < 2; i++) {
-        CBMTypeRegistry reg;
-        cbm_registry_init(&reg, &arena);
-        CBMRegisteredType row = {.qualified_name = "test.main.Probe", .short_name = "Probe"};
-        cbm_registry_add_type(&reg, row);
-        cbm_registry_add_type(&reg, row);
-        TSLSPContext ctx;
-        ts_lsp_init(&ctx, &arena, source, (int)strlen(source), &reg, "test.main", false, false,
-                    false, NULL);
-        cbm_ts_lsp_test_set_type_budget(10000);
-        cbm_ts_lsp_test_sweep_shapes(&ctx, ts_tree_root_node(tree), &reg, i == 0);
-        budgets[i] = cbm_ts_lsp_test_budget_remaining();
-        const CBMRegisteredType *shape = &reg.types[0];
-        ASSERT_NULL(reg.types[1].alias_of);
-        ASSERT_NULL(reg.types[1].field_names);
-        ASSERT_NULL(reg.types[1].method_names);
-        if (fixture == 0) {
-            ASSERT_EQ(reg.type_count, 4);
-            ASSERT_EQ(reg.func_count, 0);
-            ASSERT_STR_EQ(shape->alias_of, "test.main.Box");
-            ASSERT_STR_EQ(reg.types[2].qualified_name, "test.main.Dotted");
-            ASSERT_STR_EQ(reg.types[2].alias_of, "lib.Box");
-            ASSERT_STR_EQ(reg.types[3].qualified_name, "test.main.Union");
-            ASSERT_NULL(reg.types[3].alias_of);
-        } else if (fixture == 1) {
-            ASSERT_EQ(reg.type_count, 2);
-            ASSERT_EQ(reg.func_count, 0);
-            ASSERT_NOT_NULL(shape->field_names);
-            ASSERT_NOT_NULL(shape->field_types);
-            ASSERT_STR_EQ(shape->field_names[0], "first");
-            ASSERT_STR_EQ(shape->field_names[1], "service");
-            ASSERT_STR_EQ(shape->field_names[2], "last");
-            ASSERT_NULL(shape->field_names[3]);
-            ASSERT(cbm_type_equal(shape->field_types[0], number));
-            ASSERT(cbm_type_equal(shape->field_types[1], string));
-            ASSERT(cbm_type_equal(shape->field_types[2], number));
-            ASSERT_NULL(shape->field_types[3]);
-        } else if (fixture == 2) {
-            ASSERT_EQ(reg.type_count, 2);
-            ASSERT_EQ(reg.func_count, 2);
-            ASSERT_NOT_NULL(shape->method_names);
-            ASSERT_NOT_NULL(shape->method_qns);
-            for (int j = 0; j < 2; j++) {
-                const CBMRegisteredFunc *method = &reg.funcs[j];
-                ASSERT_STR_EQ(shape->method_names[j], "read");
-                ASSERT_STR_EQ(shape->method_qns[j], "test.main.Probe.read");
-                ASSERT_STR_EQ(method->qualified_name, shape->method_qns[j]);
-                ASSERT_STR_EQ(method->receiver_type, "test.main.Probe");
-                ASSERT_EQ(method->min_params, j);
-                ASSERT_NOT_NULL(method->signature);
-                ASSERT_EQ(method->signature->kind, CBM_TYPE_FUNC);
-                ASSERT(cbm_type_equal(method->signature->data.func.param_types[0],
-                                      j == 0 ? number : string));
-                ASSERT(cbm_type_equal(method->signature->data.func.return_types[0],
-                                      j == 0 ? string : number));
-            }
-            ASSERT_NULL(shape->method_names[2]);
-            ASSERT_NULL(shape->method_qns[2]);
-        } else {
-            ASSERT_EQ(reg.type_count, 2);
-            ASSERT_EQ(reg.func_count, 0);
-            ASSERT_NOT_NULL(shape->field_names);
-            ASSERT_STR_EQ(shape->field_names[0], "p0");
-            ASSERT_STR_EQ(shape->field_names[62], "p62");
-            ASSERT_NULL(shape->field_names[63]);
+    CBMTypeRegistry reg;
+    cbm_registry_init(&reg, &arena);
+    CBMRegisteredType row = {.qualified_name = "test.main.Probe", .short_name = "Probe"};
+    cbm_registry_add_type(&reg, row);
+    cbm_registry_add_type(&reg, row);
+    TSLSPContext ctx;
+    ts_lsp_init(&ctx, &arena, source, (int)strlen(source), &reg, "test.main", false, false,
+                false, NULL);
+    cbm_ts_lsp_test_set_type_budget(10000);
+    cbm_ts_lsp_test_sweep_shapes(&ctx, ts_tree_root_node(tree), &reg);
+    const CBMRegisteredType *shape = &reg.types[0];
+    ASSERT_NULL(reg.types[1].alias_of);
+    ASSERT_NULL(reg.types[1].field_names);
+    ASSERT_NULL(reg.types[1].method_names);
+    if (fixture == 0) {
+        ASSERT_EQ(reg.type_count, 4);
+        ASSERT_EQ(reg.func_count, 0);
+        ASSERT_STR_EQ(shape->alias_of, "test.main.Box");
+        ASSERT_STR_EQ(reg.types[2].qualified_name, "test.main.Dotted");
+        ASSERT_STR_EQ(reg.types[2].alias_of, "lib.Box");
+        ASSERT_STR_EQ(reg.types[3].qualified_name, "test.main.Union");
+        ASSERT_NULL(reg.types[3].alias_of);
+    } else if (fixture == 1) {
+        ASSERT_EQ(reg.type_count, 2);
+        ASSERT_EQ(reg.func_count, 0);
+        ASSERT_NOT_NULL(shape->field_names);
+        ASSERT_NOT_NULL(shape->field_types);
+        ASSERT_STR_EQ(shape->field_names[0], "first");
+        ASSERT_STR_EQ(shape->field_names[1], "service");
+        ASSERT_STR_EQ(shape->field_names[2], "last");
+        ASSERT_NULL(shape->field_names[3]);
+        ASSERT(cbm_type_equal(shape->field_types[0], number));
+        ASSERT(cbm_type_equal(shape->field_types[1], string));
+        ASSERT(cbm_type_equal(shape->field_types[2], number));
+        ASSERT_NULL(shape->field_types[3]);
+    } else if (fixture == 2) {
+        ASSERT_EQ(reg.type_count, 2);
+        ASSERT_EQ(reg.func_count, 2);
+        ASSERT_NOT_NULL(shape->method_names);
+        ASSERT_NOT_NULL(shape->method_qns);
+        for (int j = 0; j < 2; j++) {
+            const CBMRegisteredFunc *method = &reg.funcs[j];
+            ASSERT_STR_EQ(shape->method_names[j], "read");
+            ASSERT_STR_EQ(shape->method_qns[j], "test.main.Probe.read");
+            ASSERT_STR_EQ(method->qualified_name, shape->method_qns[j]);
+            ASSERT_STR_EQ(method->receiver_type, "test.main.Probe");
+            ASSERT_EQ(method->min_params, j);
+            ASSERT_NOT_NULL(method->signature);
+            ASSERT_EQ(method->signature->kind, CBM_TYPE_FUNC);
+            ASSERT(cbm_type_equal(method->signature->data.func.param_types[0],
+                                  j == 0 ? number : string));
+            ASSERT(cbm_type_equal(method->signature->data.func.return_types[0],
+                                  j == 0 ? string : number));
         }
+        ASSERT_NULL(shape->method_names[2]);
+        ASSERT_NULL(shape->method_qns[2]);
+    } else {
+        ASSERT_EQ(reg.type_count, 2);
+        ASSERT_EQ(reg.func_count, 0);
+        ASSERT_NOT_NULL(shape->field_names);
+        ASSERT_STR_EQ(shape->field_names[0], "p0");
+        ASSERT_STR_EQ(shape->field_names[62], "p62");
+        ASSERT_NULL(shape->field_names[63]);
     }
-    ASSERT_EQ(budgets[0], budgets[1]);
     cbm_arena_destroy(&arena);
     ts_tree_delete(tree);
     ts_parser_delete(parser);
