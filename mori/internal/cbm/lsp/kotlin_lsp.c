@@ -4347,46 +4347,6 @@ void cbm_run_kotlin_lsp(CBMArena *arena, CBMFileResult *result, const char *sour
  * a call site in another file resolves to the right node. Types and functions
  * keep their full project-qualified QN; functions carry receiver_type so the
  * sole-definer fallback can tell a top-level fun from a method. */
-static const char *kt_cross_builtin_return_qn(const char *name) {
-    if (!name) {
-        return NULL;
-    }
-    if (strcmp(name, "String") == 0) {
-        return "kotlin.String";
-    }
-    if (strcmp(name, "Int") == 0 || strcmp(name, "Integer") == 0) {
-        return "kotlin.Int";
-    }
-    if (strcmp(name, "Long") == 0) {
-        return "kotlin.Long";
-    }
-    if (strcmp(name, "Float") == 0) {
-        return "kotlin.Float";
-    }
-    if (strcmp(name, "Double") == 0) {
-        return "kotlin.Double";
-    }
-    if (strcmp(name, "Boolean") == 0 || strcmp(name, "Bool") == 0) {
-        return "kotlin.Boolean";
-    }
-    if (strcmp(name, "Char") == 0 || strcmp(name, "Character") == 0) {
-        return "kotlin.Char";
-    }
-    if (strcmp(name, "Byte") == 0) {
-        return "kotlin.Byte";
-    }
-    if (strcmp(name, "Short") == 0) {
-        return "kotlin.Short";
-    }
-    if (strcmp(name, "Unit") == 0 || strcmp(name, "Void") == 0 || strcmp(name, "void") == 0) {
-        return "kotlin.Unit";
-    }
-    if (strcmp(name, "Any") == 0 || strcmp(name, "Object") == 0) {
-        return "kotlin.Any";
-    }
-    return NULL;
-}
-
 typedef struct {
     const CBMLSPDef *def;
 } KotlinSignatureParseContext;
@@ -4396,10 +4356,6 @@ extern const CBMType *cbm_kotlin_signature_parse_type(CBMArena *arena, const cha
                                                       const char *module_qn);
 extern const CBMType *cbm_kotlin_cross_return_type(CBMArena *arena, const char *text,
                                                    const char *namespace_qn);
-const CBMType *cbm_kotlin_signature_parse_type_c(CBMArena *arena, const char *text,
-                                                 const char *namespace_qn, const char *module_qn);
-const CBMType *cbm_kotlin_cross_return_type_c(CBMArena *arena, const char *text,
-                                              const char *namespace_qn);
 
 static const CBMType *kt_signature_parse_type(CBMArena *arena, const char *text, void *parser_ctx) {
     const KotlinSignatureParseContext *ctx = (const KotlinSignatureParseContext *)parser_ctx;
@@ -4408,65 +4364,8 @@ static const CBMType *kt_signature_parse_type(CBMArena *arena, const char *text,
                                            def ? def->def_module_qn : NULL);
 }
 
-const CBMType *cbm_kotlin_signature_parse_type_c(CBMArena *arena, const char *text,
-                                                 const char *namespace_qn, const char *module_qn) {
-    if (!text || !text[0])
-        return cbm_type_unknown();
-
-    char *clean = cbm_arena_strdup(arena, text);
-    if (!clean)
-        return cbm_type_unknown();
-    while (*clean && isspace((unsigned char)*clean))
-        clean++;
-    char *end = clean + strlen(clean);
-    while (end > clean && isspace((unsigned char)end[-1]))
-        *--end = '\0';
-    while (end > clean && end[-1] == '?')
-        *--end = '\0';
-    char *generic = strchr(clean, '<');
-    if (generic)
-        *generic = '\0';
-    if (!clean[0])
-        return cbm_type_unknown();
-
-    const char *qualified = kt_cross_builtin_return_qn(clean);
-    if (!qualified) {
-        if (strchr(clean, '.')) {
-            qualified = clean;
-        } else if (namespace_qn && namespace_qn[0]) {
-            qualified = kt_join_dot(arena, namespace_qn, clean);
-        } else if (module_qn && module_qn[0]) {
-            qualified = kt_join_dot(arena, module_qn, clean);
-        } else {
-            qualified = clean;
-        }
-    }
-    return cbm_type_named(arena, qualified);
-}
-
 static const CBMType *kt_cross_return_type(CBMArena *arena, const CBMLSPDef *d) {
     return d ? cbm_kotlin_cross_return_type(arena, d->return_types, d->namespace_name) : NULL;
-}
-
-const CBMType *cbm_kotlin_cross_return_type_c(CBMArena *arena, const char *text,
-                                              const char *namespace_qn) {
-    if (!arena || !text || !text[0]) {
-        return NULL;
-    }
-    const char *bar = strchr(text, '|');
-    const char *first = bar ? cbm_arena_strndup(arena, text, (size_t)(bar - text)) : text;
-    if (!first || !first[0]) {
-        return NULL;
-    }
-    if (!strchr(first, '.')) {
-        const char *builtin = kt_cross_builtin_return_qn(first);
-        if (builtin) {
-            first = builtin;
-        } else if (namespace_qn && namespace_qn[0]) {
-            first = kt_join_dot(arena, namespace_qn, first);
-        }
-    }
-    return cbm_type_named(arena, first);
 }
 
 static const CBMType *kt_cross_func_sig_with_return(CBMArena *arena, const CBMLSPDef *d) {

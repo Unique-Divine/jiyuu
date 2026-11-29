@@ -50,13 +50,8 @@ extern void cbm_kotlin_parse_import_directive(KotlinLSPContext *ctx, const char 
 extern const CBMType *cbm_kotlin_signature_parse_type(CBMArena *arena, const char *text,
                                                       const char *namespace_qn,
                                                       const char *module_qn);
-extern const CBMType *cbm_kotlin_signature_parse_type_c(CBMArena *arena, const char *text,
-                                                        const char *namespace_qn,
-                                                        const char *module_qn);
 extern const CBMType *cbm_kotlin_cross_return_type(CBMArena *arena, const char *text,
                                                    const char *namespace_qn);
-extern const CBMType *cbm_kotlin_cross_return_type_c(CBMArena *arena, const char *text,
-                                                     const char *namespace_qn);
 
 /* ── helpers ───────────────────────────────────────────────── */
 
@@ -1936,7 +1931,7 @@ TEST(ktlsp_names_and_imports_regression) {
     PASS();
 }
 
-TEST(ktlsp_cross_signature_type_parity) {
+TEST(ktlsp_cross_signature_type_regression) {
     const struct {
         const char *text;
         const char *package;
@@ -1981,19 +1976,14 @@ TEST(ktlsp_cross_signature_type_parity) {
         const char *module = parameters[i].module;
         const char *qn = parameters[i].expected_qn;
         const CBMType *expected = qn ? cbm_type_named(&arena, qn) : cbm_type_unknown();
-        const CBMType *reference = cbm_kotlin_signature_parse_type_c(&arena, text, package, module);
         const CBMType *actual = cbm_kotlin_signature_parse_type(&arena, text, package, module);
-        ASSERT_TRUE(cbm_type_equal(expected, reference));
         ASSERT_TRUE(cbm_type_equal(expected, actual));
     }
     for (size_t i = 0; i < sizeof(returns) / sizeof(returns[0]); i++) {
         const char *qn = returns[i].expected_qn;
         const CBMType *expected = qn ? cbm_type_named(&arena, qn) : NULL;
-        const CBMType *reference =
-            cbm_kotlin_cross_return_type_c(&arena, returns[i].text, returns[i].package);
         const CBMType *actual =
             cbm_kotlin_cross_return_type(&arena, returns[i].text, returns[i].package);
-        ASSERT_TRUE(cbm_type_equal(expected, reference));
         ASSERT_TRUE(cbm_type_equal(expected, actual));
     }
 
@@ -2040,7 +2030,7 @@ SUITE(kotlin_lsp) {
     RUN_TEST(ktlsp_member_lookup_regression);
     RUN_TEST(ktlsp_source_repair_regression);
     RUN_TEST(ktlsp_names_and_imports_regression);
-    RUN_TEST(ktlsp_cross_signature_type_parity);
+    RUN_TEST(ktlsp_cross_signature_type_regression);
     RUN_TEST(ktlsp_package_set);
     RUN_TEST(ktlsp_explicit_import_function);
     RUN_TEST(ktlsp_explicit_import_type);
