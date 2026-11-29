@@ -7769,6 +7769,104 @@ TEST(phplsp_call_dispatch) {
     PASS();
 }
 
+TEST(phplsp_callable_site_parity) {
+    static const char source[] =
+        "<?php\n"
+        "function walk(Factory $factory, $args, $method) {\n"
+        "    helper(/* comment */ ...);\n"
+        "    helper(...$args);\n"
+        "    helper();\n"
+        "    Factory::build(...);\n"
+        "    Factory::build([]);\n"
+        "    $factory->build(...);\n"
+        "    $factory?->build();\n"
+        "    $factory->$method(...);\n"
+        "    Factory::$method(...);\n"
+        "}\n";
+    CBMLSPDef defs[] = {
+        {.qualified_name = "test.main.Factory", .short_name = "Factory", .label = "Class"},
+        {.qualified_name = "test.main.Factory.build", .short_name = "build", .label = "Method",
+         .receiver_type = "test.main.Factory"},
+        {.qualified_name = "test.main.helper", .short_name = "helper", .label = "Function"},
+    };
+    static const struct {
+        const char *anchor;
+        const char *callee;
+        size_t offset;
+        size_t length;
+        CBMResolvedKind kind;
+    } expected[] = {
+        {"helper(/* comment */ ...)", "test.main.helper", 0, sizeof("helper") - 1,
+         CBM_RESOLVED_CALL_REFERENCE},
+        {"helper(...$args)", "test.main.helper", 0, sizeof("helper(...$args)") - 1,
+         CBM_RESOLVED_INVOCATION},
+        {"helper()", "test.main.helper", 0, sizeof("helper()") - 1, CBM_RESOLVED_INVOCATION},
+        {"Factory::build(...)", "test.main.Factory.build", sizeof("Factory::") - 1,
+         sizeof("build") - 1, CBM_RESOLVED_CALL_REFERENCE},
+        {"Factory::build([])", "test.main.Factory.build", 0, sizeof("Factory::build([])") - 1,
+         CBM_RESOLVED_INVOCATION},
+        {"$factory->build(...)", "test.main.Factory.build", sizeof("$factory->") - 1,
+         sizeof("build") - 1, CBM_RESOLVED_CALL_REFERENCE},
+        {"$factory?->build()", "test.main.Factory.build", 0, sizeof("$factory?->build()") - 1,
+         CBM_RESOLVED_INVOCATION},
+    };
+
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    const int source_len = (int)(sizeof(source) - 1);
+    TSTree *tree = ts_parser_set_language(parser, tree_sitter_php_only())
+                       ? ts_parser_parse_string(parser, NULL, source, (uint32_t)source_len)
+                       : NULL;
+    ts_parser_delete(parser);
+    if (!tree || ts_node_has_error(ts_tree_root_node(tree))) {
+        if (tree)
+            ts_tree_delete(tree);
+        FAIL("could not parse PHP callable site fixture");
+    }
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry reg;
+    cbm_registry_init(&reg, &arena);
+    cbm_php_register_lsp_defs(&arena, &arena, &reg, defs, (int)(sizeof(defs) / sizeof(defs[0])));
+    cbm_registry_finalize(&reg);
+    int mismatches = 0;
+    const int count = (int)(sizeof(expected) / sizeof(expected[0]));
+    for (int use_c = 0; use_c <= 1; use_c++) {
+        const char *backend = use_c ? "C" : "Rust";
+        CBMResolvedCallArray calls = {0};
+        PHPLSPContext ctx;
+        php_lsp_init(&ctx, &arena, source, source_len, &reg, "test.main", &calls);
+        ctx.use_c_callable_sites = use_c != 0;
+        php_lsp_process_file(&ctx, ts_tree_root_node(tree));
+        if (calls.count != count) {
+            printf("\n  PHP callable sites %s: %d rows, expected %d\n", backend, calls.count, count);
+            mismatches++;
+        }
+        for (int i = 0; i < calls.count && i < count; i++) {
+            const CBMResolvedCall *call = &calls.items[i];
+            const char *anchor = strstr(source, expected[i].anchor);
+            uint32_t start = anchor ? (uint32_t)((size_t)(anchor - source) + expected[i].offset)
+                                    : UINT32_MAX;
+            uint32_t end = start + (uint32_t)expected[i].length;
+            if (call->kind != expected[i].kind || call->site_start_byte != start ||
+                call->site_end_byte != end || !phplookup_same(call->callee_qn, expected[i].callee)) {
+                printf("\n  PHP callable sites %s row %d: got %s [%d %u-%u], "
+                       "expected %s [%d %u-%u]\n", backend, i,
+                       call->callee_qn ? call->callee_qn : "(null)", call->kind,
+                       call->site_start_byte, call->site_end_byte, expected[i].callee,
+                       expected[i].kind, start, end);
+                mismatches++;
+            }
+        }
+    }
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+    ASSERT_EQ(0, mismatches);
+    printf("\n  Compared %d PHP callable site rows in C and Rust, including two suppressed dynamic names.\n",
+           count);
+    PASS();
+}
+
 SUITE(php_lsp) {
     RUN_TEST(phplsp_declared_types);
     RUN_TEST(phplsp_namespace_and_use_declarations);
@@ -7780,6 +7878,7 @@ SUITE(php_lsp) {
     RUN_TEST(phplsp_file_walks);
     RUN_TEST(phplsp_function_and_class_scopes);
     RUN_TEST(phplsp_call_dispatch);
+    RUN_TEST(phplsp_callable_site_parity);
     RUN_TEST(phplsp_project_function_binding_keeps_its_exact_target);
     RUN_TEST(phplsp_vendor_function_and_const_do_not_veto_project_class_alias);
     RUN_TEST(phplsp_vendor_complete_empty_is_distinct_from_unknown);
