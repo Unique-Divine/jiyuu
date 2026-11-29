@@ -15,7 +15,7 @@ const INITIAL_CAPACITY: c_int = 64;
 #[repr(C)]
 pub(super) struct Unit {
     directory: *const c_char,
-    group: c_int,
+    pub(super) group: c_int,
     reference: bool,
     pub(super) usings: *mut Using,
     pub(super) using_count: c_int,
