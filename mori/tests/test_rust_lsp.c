@@ -8919,7 +8919,111 @@ TEST(rustlsp_body_walk_regression) {
     PASS();
 }
 
+extern void cbm_rust_process_file_c(RustLSPContext *ctx, TSNode root);
+
+TEST(rustlsp_file_walk_parity) {
+    const char *sources[] = {
+        "",
+        "mod sibling; mod sibling; mod other; mod inline {}",
+        "fn first() { target(); } fn second() { target(); }",
+        "fn before() { let a = CONFIG; target(); } const CONFIG: u64 = 1; "
+        "static ENABLED: bool = true; fn after() { target(); }",
+        "mod inner { fn inline() { target(); } mod deeper { fn skipped() { target(); } } }",
+        "impl Widget { fn with_self(&mut self, (a, b): (u64, bool)) { target(); } }",
+        "impl Writer for Widget { fn write(&self) { target(); } } "
+        "impl<T: Copy> Writer for T { fn generic(&self) { target(); } }",
+        "fn constrained<T: Writer + Copy>(arg: T) where T: Send { target(); } "
+        "fn following() { target(); }",
+        "fn run() { announce!(); } macro_rules! announce { () => { target() }; }",
+    };
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_rust()));
+    for (size_t i = 0; i < sizeof(sources) / sizeof(sources[0]); i++) {
+        const char *source = sources[i];
+        int len = (int)strlen(source);
+        TSTree *tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)len);
+        ASSERT_NOT_NULL(tree);
+        TSNode root = ts_tree_root_node(tree);
+        ASSERT_FALSE(ts_node_has_error(root));
+        CBMArena arena;
+        cbm_arena_init(&arena);
+        CBMTypeRegistry registry;
+        cbm_registry_init(&registry, &arena);
+        cbm_registry_add_type(&registry, (CBMRegisteredType){
+            .qualified_name = "demo.main.Widget", .short_name = "Widget",
+        });
+        cbm_registry_add_type(&registry, (CBMRegisteredType){
+            .qualified_name = "demo.main.Writer", .short_name = "Writer", .is_interface = true,
+        });
+        cbm_registry_add_func(&registry, (CBMRegisteredFunc){
+            .qualified_name = "demo.main.target", .short_name = "target",
+            .signature = cbm_type_func(&arena, NULL, NULL, NULL),
+        });
+        cbm_registry_finalize(&registry);
+        CBMResolvedCallArray rust_rows = {0}, legacy_rows = {0};
+        CBMCallArray rust_carriers = {0}, legacy_carriers = {0};
+        RustLSPContext rust, legacy;
+        rust_lsp_init(&rust, &arena, source, len, &registry, "demo.main", &rust_rows);
+        rust_lsp_init(&legacy, &arena, source, len, &registry, "demo.main", &legacy_rows);
+        rust.syn_calls = &rust_carriers;
+        legacy.syn_calls = &legacy_carriers;
+        CBMScope *file_scope = rust.current_scope;
+        rust_lsp_process_file(&rust, root);
+        cbm_rust_process_file_c(&legacy, root);
+        if (rust_rows.count != legacy_rows.count || rust.eval_step_count != legacy.eval_step_count) {
+            printf("\n  Rust file walk differs for %s\n", source);
+        }
+        ASSERT_EQ(legacy.eval_step_count, rust.eval_step_count);
+        ASSERT_EQ(legacy.macro_rules_count, rust.macro_rules_count);
+        ASSERT_EQ(legacy_rows.count, rust_rows.count);
+        ASSERT_EQ(legacy_carriers.count, rust_carriers.count);
+        for (int j = 0; j < rust_rows.count; j++) {
+            const CBMResolvedCall *actual = &rust_rows.items[j];
+            const CBMResolvedCall *expected = &legacy_rows.items[j];
+            ASSERT_STR_EQ(expected->caller_qn, actual->caller_qn);
+            ASSERT_STR_EQ(expected->callee_qn, actual->callee_qn);
+            ASSERT_STR_EQ(expected->strategy, actual->strategy);
+            ASSERT_STR_EQ(expected->reason, actual->reason);
+            ASSERT_TRUE(expected->confidence == actual->confidence);
+            ASSERT_EQ(expected->kind, actual->kind);
+            ASSERT_EQ(expected->site_start_byte, actual->site_start_byte);
+            ASSERT_EQ(expected->site_end_byte, actual->site_end_byte);
+        }
+        for (int j = 0; j < rust_carriers.count; j++) {
+            const CBMCall *actual = &rust_carriers.items[j];
+            const CBMCall *expected = &legacy_carriers.items[j];
+            ASSERT_STR_EQ(expected->enclosing_func_qn, actual->enclosing_func_qn);
+            ASSERT_STR_EQ(expected->callee_name, actual->callee_name);
+            ASSERT_EQ(expected->requires_lsp_resolution, actual->requires_lsp_resolution);
+            ASSERT_EQ(expected->site_start_byte, actual->site_start_byte);
+            ASSERT_EQ(expected->site_end_byte, actual->site_end_byte);
+        }
+        const char *modules[] = {"sibling", "other", "inline", "deeper"};
+        for (size_t j = 0; j < sizeof(modules) / sizeof(modules[0]); j++) {
+            int expected = (i == 1 && j < 2) ? 1 : -1;
+            ASSERT_EQ(expected, cbm_idxmemo_get(&rust.declared_modules, modules[j]));
+            ASSERT_EQ(expected, cbm_idxmemo_get(&legacy.declared_modules, modules[j]));
+        }
+        ASSERT_TRUE(cbm_type_equal(cbm_scope_lookup(rust.current_scope, "CONFIG"),
+                                   cbm_scope_lookup(legacy.current_scope, "CONFIG")));
+        ASSERT_TRUE(cbm_type_equal(cbm_scope_lookup(rust.current_scope, "ENABLED"),
+                                   cbm_scope_lookup(legacy.current_scope, "ENABLED")));
+        ASSERT_TRUE(rust.current_scope == file_scope);
+        ASSERT_EQ(0, rust.type_param_bound_count);
+        ASSERT_NULL(rust.enclosing_func_qn);
+        ASSERT_NULL(rust.self_type_qn);
+        ASSERT_NULL(rust.self_trait_qn);
+        cbm_arena_destroy(&arena);
+        ts_tree_delete(tree);
+    }
+    ts_parser_delete(parser);
+    printf("\n  Verified %zu Rust file walk parity cases.\n", sizeof(sources) / sizeof(sources[0]));
+    PASS();
+}
+
 void suite_rust_lsp(void) {
+    RUN_TEST(rustlsp_file_walk_parity);
     RUN_TEST(rustlsp_body_walk_regression);
     RUN_TEST(rustlsp_expr_calls_regression);
     RUN_TEST(rustlsp_registry_trait_regression);
