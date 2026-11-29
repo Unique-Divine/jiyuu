@@ -2012,6 +2012,11 @@ typedef struct {
     int rep_count;
 } MacroEnv;
 
+extern bool cbm_rust_macro_match(const char *pattern, int pattern_len, const char *input,
+                                  int input_len, MacroEnv *env);
+extern char *cbm_rust_macro_substitute(CBMArena *arena, const char *body, int body_len,
+                                        const MacroEnv *env);
+
 /* Skip leading ASCII whitespace and Rust line comments. */
 static int macro_skip_ws(const char *s, int len, int from) {
     while (from < len) {
@@ -2238,7 +2243,7 @@ static const MacroBinding *macro_env_lookup(const MacroEnv *env, const char *nam
 /* Match a pattern against an input. Pattern fragments like `$x:expr`
  * bind into `env`. Returns true if the pattern matches the whole input
  * (or up to the end of pattern, with trailing whitespace in input). */
-static bool macro_pattern_match(const char *pat, int pat_len, const char *in, int in_len,
+bool cbm_rust_macro_match_c(const char *pat, int pat_len, const char *in, int in_len,
                                 MacroEnv *env) {
     int pp = 0; /* pattern pos */
     int ip = 0; /* input pos */
@@ -2336,7 +2341,7 @@ static bool macro_pattern_match(const char *pat, int pat_len, const char *in, in
 
 /* Substitute env bindings into the transcriber text. Allocates a
  * fresh string in the arena. */
-static char *macro_substitute(CBMArena *arena, const char *xs, int xs_len, const MacroEnv *env) {
+char *cbm_rust_macro_substitute_c(CBMArena *arena, const char *xs, int xs_len, const MacroEnv *env) {
     /* Estimate output size: each metavar expansion could be up to
      * ~256 bytes; bound the total at xs_len * 4 + 4KB. */
     int cap = xs_len * 4 + 4096;
@@ -2355,7 +2360,7 @@ static char *macro_substitute(CBMArena *arena, const char *xs, int xs_len, const
                 int after = macro_consume_balanced(xs, xs_len, xp + 1);
                 int body_end = after - 1;
                 /* Emit the body recursively substituted. */
-                char *inner = macro_substitute(arena, xs + body_start, body_end - body_start, env);
+                char *inner = cbm_rust_macro_substitute_c(arena, xs + body_start, body_end - body_start, env);
                 if (inner) {
                     int il = (int)strlen(inner);
                     if (op + il < cap) {
@@ -2399,6 +2404,27 @@ static char *macro_substitute(CBMArena *arena, const char *xs, int xs_len, const
     return out;
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
+const char *cbm_rust_macro_text_test(CBMArena *arena, const char *pattern, const char *input,
+                                     const char *body, bool reference, bool *matched) {
+    MacroEnv env = {0};
+    *matched = false;
+    if (pattern && input) {
+        int pattern_len = (int)strlen(pattern);
+        int input_len = (int)strlen(input);
+        *matched = reference
+                       ? cbm_rust_macro_match_c(pattern, pattern_len, input, input_len, &env)
+                       : cbm_rust_macro_match(pattern, pattern_len, input, input_len, &env);
+    }
+    if (!body) {
+        return NULL;
+    }
+    int body_len = (int)strlen(body);
+    return reference ? cbm_rust_macro_substitute_c(arena, body, body_len, &env)
+                     : cbm_rust_macro_substitute(arena, body, body_len, &env);
+}
+#endif
+
 /* Re-parse a user macro's transcriber body as a synthetic Rust
  * function and walk it for calls. */
 extern const TSLanguage *tree_sitter_rust(void);
@@ -2441,7 +2467,7 @@ static void rust_expand_user_macro(RustLSPContext *ctx, const char *mname, TSNod
         }
         memset(&env, 0, sizeof(env));
         if (r->pattern_text && inv_args &&
-            macro_pattern_match(r->pattern_text, r->pattern_len, inv_args, inv_args_len, &env)) {
+            cbm_rust_macro_match(r->pattern_text, r->pattern_len, inv_args, inv_args_len, &env)) {
             hit = r;
             break;
         }
@@ -2455,7 +2481,7 @@ static void rust_expand_user_macro(RustLSPContext *ctx, const char *mname, TSNod
 
     /* Substitute the bound metavars into the transcriber body. */
     char *substituted =
-        macro_substitute(ctx->arena, hit->transcriber_text, hit->transcriber_len, &env);
+        cbm_rust_macro_substitute(ctx->arena, hit->transcriber_text, hit->transcriber_len, &env);
     if (!substituted)
         return;
 
