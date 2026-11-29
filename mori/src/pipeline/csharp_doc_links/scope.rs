@@ -96,7 +96,7 @@ pub(super) struct Member {
     arity: c_int,
     pub(super) kind: u8,
     pub(super) explicit: bool,
-    is_static: bool,
+    pub(super) is_static: bool,
     pub(super) name: *const c_char,
     pub(super) signature: *const c_char,
     params: c_int,
