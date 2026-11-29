@@ -489,6 +489,10 @@ mod python_fields;
 mod python_import_binding;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/python_module_globals.rs"]
+mod python_module_globals;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/python_module_scope.rs"]
 mod python_module_scope;
 

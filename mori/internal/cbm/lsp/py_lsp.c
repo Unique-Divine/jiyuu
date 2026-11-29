@@ -2639,6 +2639,33 @@ static void py_process_class(PyLSPContext *ctx, TSNode class_node) {
     py_process_class_in(ctx, class_node, NULL);
 }
 
+static bool py_root_record_class(PyLSPContext *ctx, CBMScope *names, const TSNode *node) {
+    CBM_MSAN_WRITTEN(node, sizeof(*node));
+    char *name = py_node_text(ctx, *node);
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (ctx->test_root_name_failure == 1)
+        name = NULL;
+    else if (ctx->test_root_name_failure == 2)
+        name = "";
+#endif
+    return name && name[0] && cbm_scope_bind_checked(names, name, cbm_type_unknown());
+}
+
+typedef bool (*PyRememberClass)(PyLSPContext *, CBMScope *, const TSNode *);
+typedef bool (*PyClassSetContains)(const CBMScope *, const char *);
+
+extern bool mori_py_collect_root_classes(PyLSPContext *, CBMScope *, const TSNode *, PyRememberClass);
+extern bool mori_py_external_class_visible(const CBMTypeRegistry *, const char *, const char *,
+                                           const char *, bool, const CBMScope *, PyClassSetContains);
+extern const char *mori_py_wildcard_binding(const char *, const char *, const char *, const char *);
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+static _Thread_local bool py_test_use_c_globals;
+
+void cbm_py_lsp_test_use_c_globals(bool enabled) {
+    py_test_use_c_globals = enabled;
+}
+
 /* Module bindings are replayed in source order before deferred function bodies
  * are analyzed. Class definitions always replace an earlier callable identity;
  * the registry decides whether the resulting class type is known precisely. */
@@ -2647,7 +2674,7 @@ static void py_process_class(PyLSPContext *ctx, TSNode class_node) {
  * asking "does the root define a class named X?" by rescanning the root once
  * per registry type made module assembly O(types x top-level statements).
  * Returns NULL if a class name or set entry cannot be collected completely. */
-static CBMScope *py_root_class_names(PyLSPContext *ctx, const PyKids *rk) {
+static CBMScope *py_root_class_names_c(PyLSPContext *ctx, const PyKids *rk) {
     CBMScope *names = cbm_scope_push(ctx->arena, NULL);
     if (!names)
         return NULL;
@@ -2660,16 +2687,24 @@ static CBMScope *py_root_class_names(PyLSPContext *ctx, const PyKids *rk) {
         }
         if (strcmp(kind, "class_definition") != 0)
             continue;
-        char *name = py_node_text(ctx, ts_node_child_by_field_name(node, "name", 4));
-#ifdef CBM_ENABLE_TEST_SEAMS
-        if (ctx->test_root_name_failure == 1)
-            name = NULL;
-        else if (ctx->test_root_name_failure == 2)
-            name = "";
-#endif
-        if (!name || !name[0] || !cbm_scope_bind_checked(names, name, cbm_type_unknown()))
+        TSNode name = ts_node_child_by_field_name(node, "name", 4);
+        if (!py_root_record_class(ctx, names, &name))
             return NULL;
     }
+    return names;
+}
+#endif
+
+static CBMScope *py_root_class_names(PyLSPContext *ctx, TSNode root) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (py_test_use_c_globals) {
+        PyKids rk = py_kids(ctx->arena, root);
+        return py_root_class_names_c(ctx, &rk);
+    }
+#endif
+    CBMScope *names = cbm_scope_push(ctx->arena, NULL);
+    if (!names || !mori_py_collect_root_classes(ctx, names, &root, py_root_record_class))
+        return NULL;
     return names;
 }
 
@@ -2705,6 +2740,7 @@ static char *py_module_prefix(CBMArena *scratch, const char *module_qn, size_t l
     return prefix;
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 /* A class declared inside a def -- django's per-test `class MyModelAdmin`, an
  * app factory's local class, and anything nested in one -- is a local of that
  * def, not a global of the module: bound here by its short name, every
@@ -2726,15 +2762,39 @@ static bool py_type_is_function_local(const PyLSPContext *ctx, const char *qn, s
     }
     return false;
 }
+#endif
+
+static bool py_defined_class(const CBMScope *defined, const char *name) {
+    return cbm_scope_lookup_local(defined, name) != NULL;
+}
+
+static bool py_external_class_visible(PyLSPContext *ctx, const CBMScope *defined,
+                                      const char *qn, const char *name, size_t prefix_len,
+                                      bool package_scope) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (py_test_use_c_globals) {
+        if (!qn || !name || strncmp(qn, ctx->module_qn, prefix_len) != 0 ||
+            qn[prefix_len] != '.' || cbm_scope_lookup_local(defined, name))
+            return false;
+        if (package_scope && strchr(qn + prefix_len + 1, '.'))
+            return false;
+        return !py_type_is_function_local(ctx, qn, prefix_len);
+    }
+#else
+    (void)prefix_len;
+#endif
+    return mori_py_external_class_visible(ctx->registry, ctx->module_qn, qn, name, package_scope,
+                                          defined, py_defined_class);
+}
 
 /* A project registry can contain another file's class in the same logical
  * Python module. Keep those cross-file globals available, but do not prebind
  * classes declared by this source: their binding epoch belongs in the ordered
  * replay below. */
-static void py_bind_external_module_classes(PyLSPContext *ctx, const PyKids *rk) {
+static void py_bind_external_module_classes(PyLSPContext *ctx, TSNode root) {
     if (!ctx || !ctx->registry || !ctx->module_qn)
         return;
-    CBMScope *defined = py_root_class_names(ctx, rk);
+    CBMScope *defined = py_root_class_names(ctx, root);
     if (!defined) {
         /* Without the set no external class can be proven undeclared here;
          * binding none is the fail-closed direction. */
@@ -2769,13 +2829,8 @@ static void py_bind_external_module_classes(PyLSPContext *ctx, const PyKids *rk)
             const CBMRegisteredType *type = &link->types[i];
             const char *qn = type->qualified_name;
             const char *name = type->short_name;
-            if (!qn || !name || strncmp(qn, ctx->module_qn, prefix_len) != 0 ||
-                qn[prefix_len] != '.' || cbm_scope_lookup_local(defined, name))
+            if (!py_external_class_visible(ctx, defined, qn, name, prefix_len, package_scope))
                 continue;
-            if (package_scope && strchr(qn + prefix_len + 1, '.'))
-                continue; /* submodule/nested classes are not package globals */
-            if (py_type_is_function_local(ctx, qn, prefix_len))
-                continue; /* a def-local class is no module global (#1548) */
             py_scope_bind(ctx, name, cbm_type_named(ctx->arena, qn));
         }
         if (prefix)
@@ -2792,12 +2847,12 @@ static void py_bind_external_module_classes(PyLSPContext *ctx, const PyKids *rk)
 
 #ifdef CBM_ENABLE_TEST_SEAMS
 void cbm_py_lsp_test_bind_external_classes(PyLSPContext *ctx, TSNode root) {
-    PyKids rk = py_kids(ctx->arena, root);
-    py_bind_external_module_classes(ctx, &rk);
+    py_bind_external_module_classes(ctx, root);
 }
 #endif
 
-static void py_bind_module_class(PyLSPContext *ctx, TSNode class_node) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+static void py_bind_module_class_c(PyLSPContext *ctx, TSNode class_node) {
     if (!ctx || ts_node_is_null(class_node) || !ctx->module_qn)
         return;
     TSNode name_node = ts_node_child_by_field_name(class_node, "name", 4);
@@ -2821,7 +2876,7 @@ static void py_bind_module_class(PyLSPContext *ctx, TSNode class_node) {
  * keeps ordinary direct-call resolution stable. When a definition actually
  * replaces a prior binding (import, wildcard uncertainty, class, assignment),
  * record the new exact callable value or clear the stale identity. */
-static void py_bind_module_function(PyLSPContext *ctx, TSNode func_node) {
+static void py_bind_module_function_c(PyLSPContext *ctx, TSNode func_node) {
     if (!ctx || ts_node_is_null(func_node) || !ctx->module_qn)
         return;
     TSNode name_node = ts_node_child_by_field_name(func_node, "name", 4);
@@ -2845,6 +2900,78 @@ static void py_bind_module_function(PyLSPContext *ctx, TSNode func_node) {
     } else {
         py_scope_bind(ctx, name, cbm_type_unknown());
     }
+}
+#endif
+
+typedef struct {
+    bool (*contains)(PyLSPContext *, const char *);
+    const char *(*class_name)(PyLSPContext *, const char *);
+    const char *(*function_name)(PyLSPContext *, const char *);
+    void (*bind)(PyLSPContext *, const char *, const CBMType *, const char *);
+    void (*disable_proof)(PyLSPContext *);
+} PyModuleDefinitionBindings;
+
+extern void mori_py_bind_module_definition(PyLSPContext *, CBMArena *, const char *,
+                                           const PyExpressionNative *,
+                                           const PyModuleDefinitionBindings *, const TSNode *, bool);
+
+static bool py_module_replaces_binding(PyLSPContext *ctx, const char *name) {
+    return cbm_scope_contains(ctx->current_scope, name);
+}
+
+static const char *py_module_registered_class(PyLSPContext *ctx, const char *qn) {
+    const CBMRegisteredType *type = cbm_registry_lookup_type(ctx->registry, qn);
+    return type ? type->qualified_name : NULL;
+}
+
+static const char *py_module_registered_function(PyLSPContext *ctx, const char *qn) {
+    const CBMRegisteredFunc *func = cbm_registry_lookup_func(ctx->registry, qn);
+    return py_func_is_exact_callable_value(func) ? func->qualified_name : NULL;
+}
+
+static const PyModuleDefinitionBindings py_module_definition_bindings = {
+    .contains = py_module_replaces_binding,
+    .class_name = py_module_registered_class,
+    .function_name = py_module_registered_function,
+    .bind = py_statement_bind,
+    .disable_proof = py_disable_callable_value_proof,
+};
+
+static void py_bind_module_definition(PyLSPContext *ctx, const TSNode *node, bool is_class) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (py_test_use_c_globals) {
+        CBM_MSAN_WRITTEN(node, sizeof(*node));
+        if (is_class)
+            py_bind_module_class_c(ctx, *node);
+        else
+            py_bind_module_function_c(ctx, *node);
+        return;
+    }
+#endif
+    if (!ctx)
+        return;
+    mori_py_bind_module_definition(ctx, ctx->arena, ctx->module_qn, &py_expression_native,
+                                    &py_module_definition_bindings, node, is_class);
+}
+
+static const char *py_wildcard_binding_name(const char *module, size_t prefix_len,
+                                            const CBMRegisteredFunc *func) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (py_test_use_c_globals) {
+        const char *qn = func->qualified_name;
+        if (!qn || func->receiver_type || strncmp(qn, module, prefix_len) != 0 ||
+            qn[prefix_len] != '.')
+            return NULL;
+        const char *suffix = qn + prefix_len + 1;
+        if (!suffix[0] || strchr(suffix, '.'))
+            return NULL;
+        return func->short_name ? func->short_name : suffix;
+    }
+#else
+    (void)prefix_len;
+#endif
+    return mori_py_wildcard_binding(module, func->qualified_name, func->short_name,
+                                     func->receiver_type);
 }
 
 static void py_invalidate_registry_module_functions(PyLSPContext *ctx,
@@ -2874,14 +3001,9 @@ static void py_invalidate_registry_module_functions(PyLSPContext *ctx,
             if (i < 0)
                 break;
             const CBMRegisteredFunc *func = &link->funcs[i];
-            const char *qn = func->qualified_name;
-            if (!qn || func->receiver_type || strncmp(qn, ctx->module_qn, prefix_len) != 0 ||
-                qn[prefix_len] != '.')
-                continue;
-            const char *suffix = qn + prefix_len + 1;
-            if (!suffix[0] || strchr(suffix, '.'))
-                continue;
-            py_scope_bind(ctx, func->short_name ? func->short_name : suffix, cbm_type_unknown());
+            const char *name = py_wildcard_binding_name(ctx->module_qn, prefix_len, func);
+            if (name)
+                py_scope_bind(ctx, name, cbm_type_unknown());
         }
         if (prefix)
             visits += it.visits;
@@ -3014,13 +3136,11 @@ static void py_module_replay_local(PyLSPContext *ctx, const TSNode *node, const 
 }
 
 static void py_module_bind_function(PyLSPContext *ctx, const TSNode *node) {
-    CBM_MSAN_WRITTEN(node, sizeof(*node));
-    py_bind_module_function(ctx, *node);
+    py_bind_module_definition(ctx, node, false);
 }
 
 static void py_module_bind_class(PyLSPContext *ctx, const TSNode *node) {
-    CBM_MSAN_WRITTEN(node, sizeof(*node));
-    py_bind_module_class(ctx, *node);
+    py_bind_module_definition(ctx, node, true);
 }
 
 static void py_module_execute_class(PyLSPContext *ctx, const TSNode *node) {
@@ -3111,9 +3231,8 @@ static void py_lsp_process_tree(PyLSPContext *ctx, TSNode root) {
     CBMResolvedCall *original_tail = tail_count ? ctx->resolved_calls->items + tail_start : NULL;
     if (tail_count)
         memcpy(saved_tail, original_tail, (size_t)tail_count * sizeof(*saved_tail));
-    PyKids rk = py_kids(ctx->arena, root);
     py_classify_imports_for_root(ctx, root);
-    py_bind_external_module_classes(ctx, &rk);
+    py_bind_external_module_classes(ctx, root);
     unsigned char *consumed_imports = NULL;
     if (ctx->import_count > 0) {
         consumed_imports = (unsigned char *)cbm_arena_alloc(ctx->arena, (size_t)ctx->import_count);
