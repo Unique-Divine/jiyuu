@@ -1,6 +1,6 @@
 //! Resolve Java method and constructor references.
 
-use std::ffi::{CStr, c_char, c_int};
+use std::ffi::{CStr, c_int};
 use std::ptr::null;
 
 use crate::go_eval::native::{TypeView, view_type};
