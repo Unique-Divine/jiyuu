@@ -1316,6 +1316,73 @@ TEST(doclinks_cs_hierarchy) {
     PASS();
 }
 
+TEST(doclinks_cs_entity_names_parity) {
+    char tmp[] = "/tmp/cbm_dlcs_entities_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    const char project[] = "<Project Sdk=\"Microsoft.NET.Sdk\">\n</Project>\n";
+    th_write_file(TH_PATH(tmp, "app/Empty.cs"), "");
+    th_write_file(TH_PATH(tmp, "app/App.csproj"), project);
+    th_write_file(TH_PATH(tmp, "facade/ref/Acme.Facade.csproj"), project);
+    th_write_file(TH_PATH(tmp, "shared/impl/Bag.cs"),
+                  "namespace Acme.Coll {\n"
+                  "    public class Bag { public void Add() { } public class Nested { } }\n"
+                  "    public class Twice { }\n"
+                  "}\n");
+    th_write_file(TH_PATH(tmp, "second/Twice.cs"),
+                  "namespace Acme.Coll { public class Twice { } }\n");
+    th_write_file(TH_PATH(tmp, "facade/ref/Stubs.cs"),
+                  "namespace Acme.Coll {\n"
+                  "    public partial class Bag {\n"
+                  "        public void Add() { }\n"
+                  "        public void OnlyStub() { }\n"
+                  "        public class Nested { }\n"
+                  "    }\n"
+                  "    public partial class Twice { }\n"
+                  "    /// <summary><see cref=\"Bag.OnlyStub\"/></summary>\n"
+                  "    public class UsesFacade { }\n"
+                  "}\n");
+    th_write_file(TH_PATH(tmp, "app/Docs.cs"),
+                  "using Alias = Acme.Coll.Bag;\n"
+                  "/// <summary><see cref=\"Alias\"/> <see cref=\"Acme.Coll.Bag.Add\"/>\n"
+                  "/// <see cref=\"Acme.Coll.Bag.Nested\"/> <see cref=\"Acme.Coll.Twice\"/>\n"
+                  "/// </summary>\n"
+                  "public class Docs { }\n");
+
+    char rust_db[512];
+    char c_db[512];
+    snprintf(rust_db, sizeof(rust_db), "%s/rust.db", tmp);
+    snprintf(c_db, sizeof(c_db), "%s/c.db", tmp);
+    ASSERT_EQ(dm_index(tmp, rust_db, NULL), 0);
+    cbm_doclink_cs_test_use_c_entity_names(true);
+    int rc = dm_index(tmp, c_db, NULL);
+    cbm_doclink_cs_test_use_c_entity_names(false);
+    ASSERT_EQ(rc, 0);
+    char *rust = dm_doclink_state(rust_db);
+    char *c = dm_doclink_state(c_db);
+    ASSERT_NOT_NULL(rust);
+    ASSERT_NOT_NULL(c);
+    ASSERT_STR_EQ(rust, c);
+    free(rust);
+    free(c);
+
+    char props[256];
+    int n;
+    dm_edge(rust_db, "app.Docs.Docs", "impl.Bag.Bag", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    ASSERT_NOT_NULL(strstr(props, "\"tier\":\"unique\""));
+    dm_edge(rust_db, "app.Docs.Docs", "impl.Bag.Bag.Add", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    dm_edge(rust_db, "app.Docs.Docs", "impl.Bag.Bag.Nested", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    dm_edge(rust_db, "ref.Stubs.UsesFacade", "ref.Stubs.Bag.OnlyStub", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    char reason[80];
+    dm_row(rust_db, "app/Docs.cs", "Acme.Coll.Twice", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "ambiguous");
+    th_cleanup(tmp);
+    PASS();
+}
+
 /* ── Suite ───────────────────────────────────────────────────────── */
 
 SUITE(doclinks) {
@@ -1359,4 +1426,5 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_cs_declaration_targets);
     RUN_TEST(doclinks_cs_lexical_lookup);
     RUN_TEST(doclinks_cs_hierarchy);
+    RUN_TEST(doclinks_cs_entity_names_parity);
 }
