@@ -907,6 +907,11 @@ static void register_local_func_or_type_from_file(JavaLSPContext *ctx, CBMTypeRe
 }
 
 #ifdef CBM_ENABLE_TEST_SEAMS
+void cbm_java_register_file_defs_rust(JavaLSPContext *ctx, CBMTypeRegistry *reg,
+                                      CBMFileResult *result) {
+    register_local_func_or_type_from_file(ctx, reg, result);
+}
+
 void cbm_java_register_file_defs_c(JavaLSPContext *ctx, CBMTypeRegistry *reg,
                                    CBMFileResult *result) {
     CBMArena *a = ctx->arena;

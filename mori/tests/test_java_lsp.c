@@ -3913,6 +3913,243 @@ TEST(jlsp_call_walk_regression) {
     PASS();
 }
 
+static bool jlsp_equal_file_def_names(const char **a, const char **b) {
+    if (!a || !b)
+        return a == b;
+    while (*a && *b) {
+        if (strcmp(*a++, *b++) != 0)
+            return false;
+    }
+    return *a == *b;
+}
+
+static bool jlsp_equal_file_def_types(const CBMType **a, const CBMType **b) {
+    if (!a || !b)
+        return a == b;
+    while (*a && *b) {
+        if (!cbm_type_equal(*a++, *b++))
+            return false;
+    }
+    return *a == *b;
+}
+
+static int jlsp_compare_file_def_registries(const CBMTypeRegistry *c, const CBMTypeRegistry *rust) {
+    ASSERT_EQ(c->type_count, rust->type_count);
+    ASSERT_EQ(c->func_count, rust->func_count);
+    ASSERT_EQ(c->type_qn_entry_count, rust->type_qn_entry_count);
+
+    for (int i = 0; i < c->type_count; i++) {
+        const CBMRegisteredType *a = &c->types[i], *b = &rust->types[i];
+        ASSERT_STR_EQ(a->qualified_name, b->qualified_name);
+        ASSERT_STR_EQ(a->short_name, b->short_name);
+        ASSERT_STR_EQ(a->namespace_qn, b->namespace_qn);
+        ASSERT_EQ(a->is_interface, b->is_interface);
+        ASSERT(jlsp_equal_file_def_names(a->embedded_types, b->embedded_types));
+    }
+    for (int i = 0; i < c->func_count; i++) {
+        const CBMRegisteredFunc *a = &c->funcs[i], *b = &rust->funcs[i];
+        ASSERT_STR_EQ(a->qualified_name, b->qualified_name);
+        ASSERT_STR_EQ(a->short_name, b->short_name);
+        ASSERT(jlsp_equal_optional_text(a->receiver_type, b->receiver_type));
+        ASSERT_EQ(a->min_params, b->min_params);
+        ASSERT_NOT_NULL(a->signature);
+        ASSERT_NOT_NULL(b->signature);
+        ASSERT_EQ(CBM_TYPE_FUNC, a->signature->kind);
+        ASSERT_EQ(CBM_TYPE_FUNC, b->signature->kind);
+        ASSERT(jlsp_equal_file_def_names(a->signature->data.func.param_names,
+                                         b->signature->data.func.param_names));
+        ASSERT(jlsp_equal_file_def_types(a->signature->data.func.param_types,
+                                         b->signature->data.func.param_types));
+        ASSERT(jlsp_equal_file_def_types(a->signature->data.func.return_types,
+                                         b->signature->data.func.return_types));
+    }
+    return 0;
+}
+
+static int jlsp_check_synthetic_file_defs(const CBMTypeRegistry *reg, const char *namespace_qn,
+                                          bool has_module) {
+    ASSERT_EQ(4, reg->type_count);
+    ASSERT_EQ(4, reg->func_count);
+    const char *child_bases[] = {
+        "fixture.Main.Peer", "java.lang.Exception", "external.Generic", "java.lang.Object",
+        has_module ? "fixture.Main.Absent" : "Absent", NULL,
+    };
+    const char *peer_bases[] = {"java.util.ArrayList", NULL};
+    const char *object_base[] = {"java.lang.Object", NULL};
+    const struct {
+        const char *qn;
+        const char *short_name;
+        const char **bases;
+        bool interface;
+    } types[] = {
+        {"fixture.Main.Owner.Child", "Child", child_bases, false},
+        {"fixture.Main.Peer", "Peer", peer_bases, false},
+        {"fixture.Main.Contract", "Contract", NULL, true},
+        {"fixture.Main.Plain", "Plain", object_base, false},
+    };
+    for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); i++) {
+        const CBMRegisteredType *row = &reg->types[i];
+        ASSERT_STR_EQ(types[i].qn, row->qualified_name);
+        ASSERT_STR_EQ(types[i].short_name, row->short_name);
+        ASSERT_STR_EQ(namespace_qn ? namespace_qn : types[i].qn, row->namespace_qn);
+        ASSERT_EQ(types[i].interface, row->is_interface);
+        ASSERT(jlsp_equal_file_def_names(types[i].bases, row->embedded_types));
+    }
+    const CBMRegisteredType *shared = cbm_registry_lookup_type(reg, "fixture.Main.Shared");
+    ASSERT_NOT_NULL(shared);
+    ASSERT_NULL(shared->embedded_types);
+
+    CBMArena *arena = reg->arena;
+    const CBMType *unknown = cbm_type_unknown();
+    const CBMType *integer = cbm_type_builtin(arena, "int");
+    const CBMType *boolean = cbm_type_builtin(arena, "boolean");
+    const CBMType *peer_slice = cbm_type_slice(arena, cbm_type_named(arena, "fixture.Main.Peer"));
+    const CBMType *counted[] = {integer, unknown, unknown, peer_slice, unknown, integer, NULL};
+    const CBMType *legacy[] = {boolean, boolean, NULL};
+    const CBMType *unknowns[] = {unknown, unknown, NULL};
+    const CBMType *string_return[] = {cbm_type_named(arena, "java.lang.String"), NULL};
+    const CBMType *int_return[] = {integer, NULL};
+    const char *names[] = {"first", "second", NULL};
+    const struct {
+        const char *qn;
+        const char *name;
+        const char *receiver;
+        const char **names;
+        const CBMType **params;
+        const CBMType **returns;
+    } functions[] = {
+        {"fixture.Main.Owner.Child.pick", "pick", types[0].qn, NULL, counted, string_return},
+        {"fixture.Main.Owner.Child.pick", "pick", types[0].qn, names, legacy, int_return},
+        {"fixture.Main.loose", "loose", NULL, NULL, unknowns, NULL},
+        {"fixture.Main.Owner.Child.Child", "Child", types[0].qn, NULL, NULL, NULL},
+    };
+    for (size_t i = 0; i < sizeof(functions) / sizeof(functions[0]); i++) {
+        const CBMRegisteredFunc *row = &reg->funcs[i];
+        ASSERT_STR_EQ(functions[i].qn, row->qualified_name);
+        ASSERT_STR_EQ(functions[i].name, row->short_name);
+        ASSERT(jlsp_equal_optional_text(functions[i].receiver, row->receiver_type));
+        ASSERT_EQ(-1, row->min_params);
+        ASSERT_NOT_NULL(row->signature);
+        ASSERT_EQ(CBM_TYPE_FUNC, row->signature->kind);
+        ASSERT(jlsp_equal_file_def_names(functions[i].names, row->signature->data.func.param_names));
+        ASSERT(jlsp_equal_file_def_types(functions[i].params, row->signature->data.func.param_types));
+        ASSERT(jlsp_equal_file_def_types(functions[i].returns, row->signature->data.func.return_types));
+    }
+    return 0;
+}
+
+TEST(jlsp_file_defs_parity) {
+    const char *child_bases[] = {"Peer<T>", "Exception", "external.Generic<X.Y>", "", "Absent", NULL};
+    const char *peer_bases[] = {"java.util.ArrayList<String>", NULL};
+    const char *counted[] = {"int", "?", NULL, "Peer[]", "", "int"};
+    const char *legacy[] = {"boolean", "boolean", NULL};
+    const char *legacy_returns[] = {"int", "boolean", NULL};
+    const char *names[] = {"first", "second", NULL};
+    const char *empty[] = {NULL};
+    CBMDefinition defs[] = {
+        {.qualified_name = "fixture.Main.Owner.Child", .name = "Child", .label = "Class",
+         .base_classes = child_bases},
+        {.qualified_name = "fixture.Main.Peer", .name = "Peer", .label = "Enum"},
+        {.qualified_name = "fixture.Main.Shared", .name = "Shared", .label = "Class",
+         .base_classes = child_bases},
+        {.qualified_name = "fixture.Main.Contract", .name = "Contract", .label = "Interface",
+         .base_classes = empty},
+        {.qualified_name = "fixture.Main.Plain", .name = "Plain", .label = "Type"},
+        {.qualified_name = "fixture.Main.Peer", .name = "Duplicate", .label = "Class",
+         .base_classes = peer_bases},
+        {.qualified_name = "fixture.Main.bad", .name = "bad", .label = "Field"},
+        {.name = "missing_qualified", .label = "Class"},
+        {.qualified_name = "fixture.Main.missing_name", .label = "Method"},
+        {.qualified_name = "fixture.Main.Owner.Child.pick", .name = "pick", .label = "Method",
+         .parent_class = "fixture.Main.Owner.Child", .signature_param_types = counted,
+         .signature_param_count = 6, .param_types = legacy, .param_names = names,
+         .return_type = "String", .return_types = legacy_returns},
+        {.qualified_name = "fixture.Main.Owner.Child.pick", .name = "pick", .label = "Method",
+         .parent_class = "fixture.Main.Owner.Child", .param_types = legacy, .param_names = names,
+         .return_type = "", .return_types = legacy_returns},
+        {.qualified_name = "fixture.Main.loose", .name = "loose", .label = "Function",
+         .signature_param_count = 2, .param_types = legacy},
+        {.qualified_name = "fixture.Main.Owner.Child.Child", .name = "Child", .label = "Constructor",
+         .parent_class = "fixture.Main.Owner.Child", .signature_param_types = empty,
+         .param_types = legacy, .param_names = names},
+    };
+    CBMFileResult empty_file = {0};
+    CBMFileResult synthetic = {.defs = {.items = defs, .count = sizeof(defs) / sizeof(defs[0])}};
+    const struct {
+        const char *source;
+        const char *package;
+        const char *module;
+        bool indexed;
+        bool hand_built;
+        int type_count;
+        int func_count;
+    } cases[] = {
+        {NULL, NULL, NULL, false, false, 0, 0},
+        {NULL, "", "", true, false, 0, 0},
+        {"class Child extends Base { int twice(int x) { return x; } } class Base {}",
+         NULL, NULL, true, false, 2, 1},
+        {"class Outer { interface Contract {} class Child extends Base implements Contract {}"
+         " class Base {} Child build(Child arg) { return arg; } }",
+         "fixture.pkg", NULL, false, false, 4, 1},
+        {NULL, NULL, "fixture.Main", true, true, 4, 4},
+        {NULL, "fixture.pkg", "fixture.Main", false, true, 4, 4},
+        {NULL, "", "", true, true, 4, 4},
+        {NULL, NULL, NULL, false, true, 4, 4},
+    };
+    size_t count = sizeof(cases) / sizeof(cases[0]);
+    for (size_t i = 0; i < count; i++) {
+        CBMFileResult *result = cases[i].hand_built ? &synthetic : &empty_file;
+        if (cases[i].source) {
+            result = extract_java(cases[i].source);
+            ASSERT_NOT_NULL(result);
+        }
+        const char *module = cases[i].source ? result->module_qn : cases[i].module;
+        const char *namespace_qn = cases[i].package && cases[i].package[0] ? cases[i].package
+                                   : module && module[0]                 ? module : NULL;
+        CBMArena arena, scratch;
+        cbm_arena_init(&arena);
+        cbm_arena_init(&scratch);
+        CBMTypeRegistry shared;
+        cbm_registry_init(&shared, &arena);
+        cbm_registry_add_type(&shared, (CBMRegisteredType){
+            .qualified_name = "fixture.Main.Shared", .short_name = "Shared",
+        });
+        cbm_registry_finalize(&shared);
+
+        CBMTypeRegistry regs[2];
+        void (*register_defs[])(JavaLSPContext *, CBMTypeRegistry *, CBMFileResult *) = {
+            cbm_java_register_file_defs_c, cbm_java_register_file_defs_rust,
+        };
+        int failed = 0;
+        for (size_t impl = 0; impl < sizeof(register_defs) / sizeof(register_defs[0]); impl++) {
+            CBMTypeRegistry *reg = &regs[impl];
+            cbm_registry_init(reg, &arena);
+            reg->tail_arena = cases[i].indexed ? &scratch : NULL;
+            reg->fallback = &shared;
+            JavaLSPContext ctx;
+            java_lsp_init(&ctx, &arena, "", 0, reg, cases[i].package, module, NULL);
+            register_defs[impl](&ctx, reg, result);
+            if (reg->type_count != cases[i].type_count || reg->func_count != cases[i].func_count ||
+                (cases[i].hand_built && jlsp_check_synthetic_file_defs(reg, namespace_qn, module && module[0]))) {
+                printf("\n  Java file definition case %zu, implementation %zu, got %d types and %d methods\n",
+                       i, impl, reg->type_count, reg->func_count);
+                failed++;
+            }
+        }
+        if (jlsp_compare_file_def_registries(&regs[0], &regs[1])) {
+            printf("\n  Java file definition case %zu differed between C and Rust\n", i);
+            failed++;
+        }
+        cbm_arena_destroy(&scratch);
+        cbm_arena_destroy(&arena);
+        if (cases[i].source)
+            cbm_free_result(result);
+        ASSERT_EQ(0, failed);
+    }
+    printf("\n  Compared %zu Java file definition cases in C and Rust.\n", count);
+    PASS();
+}
+
 void suite_java_lsp(void) {
     RUN_TEST(jlsp_type_node_regression);
     RUN_TEST(jlsp_member_lookup_regression);
@@ -3929,6 +4166,7 @@ void suite_java_lsp(void) {
     RUN_TEST(jlsp_lambda_carrier_regression);
     RUN_TEST(jlsp_method_reference_regression);
     RUN_TEST(jlsp_call_walk_regression);
+    RUN_TEST(jlsp_file_defs_parity);
     /* Strings / java.lang */
     RUN_TEST(jlsp_string_length);
     RUN_TEST(jlsp_string_concat_method);
