@@ -43,13 +43,10 @@
 static void rust_resolve_calls_in_node(RustLSPContext *ctx, TSNode node);
 static void rust_emit_resolved_call(RustLSPContext *ctx, const char *callee_qn,
                                     const char *strategy, float confidence);
-static void rust_inject_syn_call(RustLSPContext *ctx, const char *callee_qn);
 static bool rust_map_source_range(const RustLSPContext *ctx, uint32_t start, uint32_t end,
                                   uint32_t *mapped_start, uint32_t *mapped_end);
 static void rust_emit_unresolved_call(RustLSPContext *ctx, const char *expr_text,
                                       const char *reason);
-static const CBMType *rust_lookup_field(RustLSPContext *ctx, const char *type_qn,
-                                        const char *field_name, int depth);
 static const CBMRegisteredFunc *rust_lookup_method_in_trait(RustLSPContext *ctx,
                                                             const char *trait_qn,
                                                             const char *method_name,
@@ -67,8 +64,6 @@ extern void cbm_rust_path_strip_impl_args(char *path);
 extern bool cbm_rust_derefs_to_first_arg(const char *type_qn);
 static const char *rust_lookup_type_param_bound(RustLSPContext *ctx, const char *name);
 static void rust_collect_bounds_from_text(RustLSPContext *ctx, const char *text);
-static void rust_record_type_param_bound(RustLSPContext *ctx, const char *param_name,
-                                         const char *trait_qn);
 
 void rust_lsp_init(RustLSPContext *ctx, CBMArena *arena, const char *source, int source_len,
                    const CBMTypeRegistry *registry, const char *module_qn,
@@ -138,174 +133,75 @@ typedef struct {
     CBMIdxMemo ambiguous;
 } RustTraitNameIndex;
 
-static void rust_trait_name_index_add(RustTraitNameIndex *index, CBMArena *arena,
-                                      const CBMTypeRegistry *reg, const char *key, int type_index) {
-    if (!index || !arena || !reg || !key || !key[0] || type_index < 0 ||
-        type_index >= reg->type_count) {
-        return;
-    }
-    int32_t previous = cbm_idxmemo_get(&index->unique, key);
-    if (previous < 0) {
-        cbm_idxmemo_put_if_absent(&index->unique, arena, key, type_index);
-        return;
-    }
-    const char *previous_qn = reg->types[previous].qualified_name;
-    const char *current_qn = reg->types[type_index].qualified_name;
-    if (previous_qn && current_qn && strcmp(previous_qn, current_qn) != 0) {
-        cbm_idxmemo_put_if_absent(&index->ambiguous, arena, key, 1);
-    }
+typedef struct {
+    const CBMTypeRegistry *registry;
+    CBMIdxMemo *unique;
+    CBMIdxMemo *ambiguous;
+    int count;
+} RustTraitIndexView;
+
+typedef struct {
+    const char *name;
+    bool is_interface;
+} RustTraitRow;
+
+RustTraitRow cbm_rust_trait_registry_row(const CBMTypeRegistry *registry, int index) {
+    const CBMRegisteredType *row = &registry->types[index];
+    return (RustTraitRow){row->qualified_name, row->is_interface};
+}
+
+int cbm_rust_trait_index_get(const CBMIdxMemo *memo, const char *key) {
+    return cbm_idxmemo_get(memo, key);
+}
+
+void cbm_rust_trait_index_put(CBMIdxMemo *memo, CBMArena *arena, const char *key, int value) {
+    cbm_idxmemo_put_if_absent(memo, arena, key, value);
+}
+
+const char ***cbm_rust_registry_embedded(CBMRegisteredType *row) {
+    return &row->embedded_types;
+}
+
+extern void cbm_rust_build_trait_name_index(CBMArena *arena, const RustTraitIndexView *view);
+extern const char *cbm_rust_canonical_impl_trait(CBMArena *arena, const RustTraitIndexView *view,
+                                                 const char *raw, const char *module);
+extern void cbm_rust_registered_type_add_embedded(CBMArena *arena, CBMRegisteredType *row,
+                                                   const char *name);
+
+static RustTraitIndexView rust_trait_index_view(RustTraitNameIndex *index,
+                                               const CBMTypeRegistry *registry) {
+    return (RustTraitIndexView){
+        registry, &index->unique, &index->ambiguous, registry ? registry->type_count : 0,
+    };
 }
 
 static void rust_trait_name_index_build(RustTraitNameIndex *index, CBMArena *arena,
-                                        const CBMTypeRegistry *reg) {
+                                        const CBMTypeRegistry *registry) {
     memset(index, 0, sizeof(*index));
-    if (!arena || !reg) {
-        return;
-    }
-    for (int i = 0; i < reg->type_count; i++) {
-        const CBMRegisteredType *type = &reg->types[i];
-        if (!type->is_interface || !type->qualified_name) {
-            continue;
-        }
-        const char *suffix = type->qualified_name;
-        for (;;) {
-            rust_trait_name_index_add(index, arena, reg, suffix, i);
-            const char *dot = strchr(suffix, '.');
-            if (!dot || !dot[1]) {
-                break;
-            }
-            suffix = dot + 1;
-        }
-    }
+    RustTraitIndexView view = rust_trait_index_view(index, registry);
+    cbm_rust_build_trait_name_index(arena, &view);
 }
 
-static const char *rust_trait_name_index_lookup(const RustTraitNameIndex *index,
-                                                const CBMTypeRegistry *reg, const char *key) {
-    if (!index || !reg || !key || cbm_idxmemo_get(&index->ambiguous, key) >= 0) {
+static const char *rust_canonical_impl_trait(CBMArena *arena, const CBMTypeRegistry *registry,
+                                             RustTraitNameIndex *index, const char *raw,
+                                             const char *module) {
+    if (!index) {
         return NULL;
     }
-    int32_t type_index = cbm_idxmemo_get(&index->unique, key);
-    if (type_index < 0 || type_index >= reg->type_count) {
-        return NULL;
-    }
-    return reg->types[type_index].qualified_name;
+    RustTraitIndexView view = rust_trait_index_view(index, registry);
+    return cbm_rust_canonical_impl_trait(arena, &view, raw, module);
 }
 
-static const char *rust_canonical_impl_trait(CBMArena *arena, const CBMTypeRegistry *reg,
-                                             const RustTraitNameIndex *index, const char *raw_trait,
-                                             const char *def_module_qn) {
-    if (!arena || !reg || !index || !raw_trait || !raw_trait[0]) {
-        return NULL;
-    }
-    while (isspace((unsigned char)*raw_trait)) {
-        raw_trait++;
-    }
-    if (strncmp(raw_trait, "dyn ", 4) == 0) {
-        raw_trait += 4;
-    } else if (strncmp(raw_trait, "impl ", 5) == 0) {
-        raw_trait += 5;
-    }
-    const char *normalized = cbm_rust_path_normalize(arena, raw_trait);
-    if (!normalized || !normalized[0]) {
-        return NULL;
-    }
-
-    /* A bare/relative trait declared in the impl's own module is exact and
-     * therefore wins even if another module declares the same leaf. */
-    const char *relative = normalized;
-    if (strncmp(relative, "self.", 5) == 0) {
-        relative += 5;
-    }
-    if (def_module_qn && relative[0] && strncmp(relative, "crate.", 6) != 0 &&
-        strncmp(relative, "super.", 6) != 0) {
-        const char *local = cbm_arena_sprintf(arena, "%s.%s", def_module_qn, relative);
-        const char *local_qn = rust_trait_name_index_lookup(index, reg, local);
-        if (local_qn) {
-            return local_qn;
-        }
-    }
-
-    const char *exact = rust_trait_name_index_lookup(index, reg, normalized);
-    if (exact) {
-        return exact;
-    }
-
-    /* Prelude traits have canonical external QNs.  This remains fail-closed:
-     * the canonical QN must actually be registered in this registry. */
-    if (!strchr(normalized, '.')) {
-        const char *prelude = cbm_rust_path_prelude(normalized);
-        const char *prelude_qn = rust_trait_name_index_lookup(index, reg, prelude);
-        if (prelude_qn) {
-            return prelude_qn;
-        }
-    }
-
-    /* `crate::x::Trait` has no literal `crate` segment in extracted QNs.
-     * Resolve its semantic tail only when globally unique. */
-    const char *suffix = normalized;
-    if (strncmp(suffix, "crate.", 6) == 0) {
-        suffix += 6;
-    } else {
-        while (strncmp(suffix, "super.", 6) == 0) {
-            suffix += 6;
-        }
-    }
-    return rust_trait_name_index_lookup(index, reg, suffix);
+static void rust_registered_type_add_embedded(CBMArena *arena, CBMRegisteredType *row,
+                                               const char *name) {
+    cbm_rust_registered_type_add_embedded(arena, row, name);
 }
 
-static void rust_registered_type_add_embedded(CBMArena *arena, CBMRegisteredType *type,
-                                              const char *embedded_qn) {
-    if (!arena || !type || !embedded_qn || !embedded_qn[0]) {
-        return;
-    }
-    int count = 0;
-    if (type->embedded_types) {
-        while (type->embedded_types[count]) {
-            if (strcmp(type->embedded_types[count], embedded_qn) == 0) {
-                return;
-            }
-            count++;
-        }
-    }
-    const char **items =
-        (const char **)cbm_arena_alloc(arena, (size_t)(count + 2) * sizeof(*items));
-    if (!items) {
-        return;
-    }
-    for (int i = 0; i < count; i++) {
-        items[i] = type->embedded_types[i];
-    }
-    items[count] = embedded_qn;
-    items[count + 1] = NULL;
-    type->embedded_types = items;
-}
-
-/* Strip a leading `&` / `&mut` reference prefix from a textual type so we
- * can compare the inner head segment against builtins. */
-static const char *skip_ref_prefix(const char *text) {
-    if (!text) {
-        return text;
-    }
-    while (*text == '&' || isspace((unsigned char)*text)) {
-        text++;
-    }
-    if (strncmp(text, "mut ", 4) == 0) {
-        text += 4;
-        while (isspace((unsigned char)*text)) {
-            text++;
-        }
-    }
-    /* Also strip a single explicit lifetime: `'a ` */
-    if (*text == '\'') {
-        text++;
-        while (*text && (isalnum((unsigned char)*text) || *text == '_')) {
-            text++;
-        }
-        while (isspace((unsigned char)*text)) {
-            text++;
-        }
-    }
-    return text;
+const char *cbm_rust_trait_name_for_test(CBMArena *arena, const CBMTypeRegistry *registry,
+                                          const char *raw, const char *module) {
+    RustTraitNameIndex index;
+    rust_trait_name_index_build(&index, arena, registry);
+    return rust_canonical_impl_trait(arena, registry, &index, raw, module);
 }
 
 void *cbm_rust_path_arena_alloc(CBMArena *arena, size_t bytes) {
@@ -403,1031 +299,53 @@ static const CBMType *rust_signature_param_type_adapter(CBMArena *arena, const c
  * 5. Generic substitution
  * ════════════════════════════════════════════════════════════════════ */
 
-/* Recursively substitute every `TYPE_PARAM` reference in `t` whose name
- * matches `params[i]` with `args[i]`. Preserves structure for composite
- * types. */
-static const CBMType *rust_substitute_type(CBMArena *arena, const CBMType *t, const char **params,
-                                           const CBMType **args) {
-    if (!t || !params || !args) {
-        return t;
-    }
-    switch (t->kind) {
-    case CBM_TYPE_TYPE_PARAM:
-        for (int i = 0; params[i]; i++) {
-            if (strcmp(t->data.type_param.name, params[i]) == 0) {
-                return args[i];
-            }
-        }
-        return t;
-    case CBM_TYPE_REFERENCE:
-        return cbm_type_reference(
-            arena, rust_substitute_type(arena, t->data.reference.elem, params, args));
-    case CBM_TYPE_POINTER:
-        return cbm_type_pointer(arena,
-                                rust_substitute_type(arena, t->data.pointer.elem, params, args));
-    case CBM_TYPE_SLICE:
-        return cbm_type_slice(arena, rust_substitute_type(arena, t->data.slice.elem, params, args));
-    case CBM_TYPE_TEMPLATE: {
-        const CBMType *new_args[16];
-        int n = 0;
-        for (; n < t->data.template_type.arg_count && n < 16; n++) {
-            new_args[n] =
-                rust_substitute_type(arena, t->data.template_type.template_args[n], params, args);
-        }
-        return cbm_type_template(arena, t->data.template_type.template_name, new_args, n);
-    }
-    case CBM_TYPE_TUPLE: {
-        const CBMType *new_elems[16];
-        int n = 0;
-        for (; n < t->data.tuple.count && n < 16; n++) {
-            new_elems[n] = rust_substitute_type(arena, t->data.tuple.elems[n], params, args);
-        }
-        return cbm_type_tuple(arena, new_elems, n);
-    }
-    default:
-        return t;
-    }
-}
-
-/* Naive Hindley-Milner-style type unification. Walks `param_type`
- * structurally against `arg_type`; whenever a `TYPE_PARAM` is bound for
- * the first time, store the corresponding `arg_type`. Subsequent
- * conflicting bindings are ignored (best-effort). */
-static void rust_unify_type(const CBMType *param_type, const CBMType *arg_type,
-                            const char **type_param_names, const CBMType **inferred,
-                            int param_count) {
-    if (!param_type || !arg_type || cbm_type_is_unknown(arg_type)) {
-        return;
-    }
-    if (param_type->kind == CBM_TYPE_TYPE_PARAM) {
-        for (int i = 0; i < param_count; i++) {
-            if (strcmp(param_type->data.type_param.name, type_param_names[i]) == 0) {
-                if (!inferred[i]) {
-                    inferred[i] = arg_type;
-                }
-                return;
-            }
-        }
-        return;
-    }
-    if (param_type->kind == CBM_TYPE_REFERENCE && arg_type->kind == CBM_TYPE_REFERENCE) {
-        rust_unify_type(param_type->data.reference.elem, arg_type->data.reference.elem,
-                        type_param_names, inferred, param_count);
-        return;
-    }
-    if (param_type->kind == CBM_TYPE_REFERENCE) {
-        rust_unify_type(param_type->data.reference.elem, arg_type, type_param_names, inferred,
-                        param_count);
-        return;
-    }
-    if (param_type->kind == CBM_TYPE_SLICE && arg_type->kind == CBM_TYPE_SLICE) {
-        rust_unify_type(param_type->data.slice.elem, arg_type->data.slice.elem, type_param_names,
-                        inferred, param_count);
-        return;
-    }
-    if (param_type->kind == CBM_TYPE_TEMPLATE && arg_type->kind == CBM_TYPE_TEMPLATE) {
-        if (param_type->data.template_type.arg_count == arg_type->data.template_type.arg_count) {
-            int ac = param_type->data.template_type.arg_count;
-            for (int i = 0; i < ac; i++) {
-                rust_unify_type(param_type->data.template_type.template_args[i],
-                                arg_type->data.template_type.template_args[i], type_param_names,
-                                inferred, param_count);
-            }
-        }
-        return;
-    }
-    /* TUPLE unification — needed for tuple-return generics like
-     * `fn pair<A, B>(a: A, b: B) -> (A, B)`. */
-    if (param_type->kind == CBM_TYPE_TUPLE && arg_type->kind == CBM_TYPE_TUPLE) {
-        int pc = param_type->data.tuple.count;
-        int ac = arg_type->data.tuple.count;
-        int min_ = pc < ac ? pc : ac;
-        for (int i = 0; i < min_; i++) {
-            rust_unify_type(param_type->data.tuple.elems[i], arg_type->data.tuple.elems[i],
-                            type_param_names, inferred, param_count);
-        }
-        return;
-    }
-    /* POINTER unification. */
-    if (param_type->kind == CBM_TYPE_POINTER && arg_type->kind == CBM_TYPE_POINTER) {
-        rust_unify_type(param_type->data.pointer.elem, arg_type->data.pointer.elem,
-                        type_param_names, inferred, param_count);
-        return;
-    }
-    /* Bidirectional fallback: if `arg_type` (rather than `param_type`)
-     * carries the type-param marker, swap and retry. This lets
-     * `unify(known_concrete, fresh_var)` solve the var. */
-    if (arg_type->kind == CBM_TYPE_TYPE_PARAM) {
-        rust_unify_type(arg_type, param_type, type_param_names, inferred, param_count);
-        return;
-    }
-}
-
-/* Apply a solved type-param environment to a type, recursively
- * substituting bound param names with their concrete types. Returns
- * the substituted type (arena-allocated when new structure is built).
- *
- * This is the post-solve step of HM-lite: after `rust_unify_type` has
- * filled the `inferred` array, this helper walks a target type and
- * rewrites every `TYPE_PARAM` reference. */
-static const CBMType *rust_apply_subst(CBMArena *arena, const CBMType *t, const char **names,
-                                       const CBMType **inferred, int count) {
-    if (!t)
-        return t;
-    switch (t->kind) {
-    case CBM_TYPE_TYPE_PARAM:
-        for (int i = 0; i < count; i++) {
-            if (inferred[i] && names[i] && strcmp(t->data.type_param.name, names[i]) == 0) {
-                return inferred[i];
-            }
-        }
-        return t;
-    case CBM_TYPE_REFERENCE:
-        return cbm_type_reference(
-            arena, rust_apply_subst(arena, t->data.reference.elem, names, inferred, count));
-    case CBM_TYPE_POINTER:
-        return cbm_type_pointer(
-            arena, rust_apply_subst(arena, t->data.pointer.elem, names, inferred, count));
-    case CBM_TYPE_SLICE:
-        return cbm_type_slice(arena,
-                              rust_apply_subst(arena, t->data.slice.elem, names, inferred, count));
-    case CBM_TYPE_TEMPLATE: {
-        int n = t->data.template_type.arg_count;
-        if (n <= 0)
-            return t;
-        const CBMType *new_args[16];
-        if (n > 16)
-            n = 16;
-        for (int i = 0; i < n; i++) {
-            new_args[i] = rust_apply_subst(arena, t->data.template_type.template_args[i], names,
-                                           inferred, count);
-        }
-        return cbm_type_template(arena, t->data.template_type.template_name, new_args, n);
-    }
-    case CBM_TYPE_TUPLE: {
-        int n = t->data.tuple.count;
-        if (n <= 0)
-            return t;
-        const CBMType *new_elems[16];
-        if (n > 16)
-            n = 16;
-        for (int i = 0; i < n; i++) {
-            new_elems[i] = rust_apply_subst(arena, t->data.tuple.elems[i], names, inferred, count);
-        }
-        return cbm_type_tuple(arena, new_elems, n);
-    }
-    default:
-        return t;
-    }
-}
-
 /* ════════════════════════════════════════════════════════════════════
  * 6. Expression evaluator
  * ════════════════════════════════════════════════════════════════════ */
 
-/* Evaluate the type of a literal child like `integer_literal`, `float_literal`,
- * `string_literal`, `char_literal`, `boolean_literal`. */
-static const CBMType *rust_eval_literal_type(RustLSPContext *ctx, const char *kind, TSNode node) {
-    if (strcmp(kind, "integer_literal") == 0) {
-        char *text = rust_node_text(ctx, node);
-        /* Look at suffix. */
-        if (text) {
-            /* Strip leading `-` if any. */
-            const char *p = text;
-            if (*p == '-')
-                p++;
-            /* Find suffix start (first non-digit/non-_/non-x/non-X/non-hex). */
-            while (*p && (isdigit((unsigned char)*p) || *p == '_' || *p == '.' || *p == 'x' ||
-                          *p == 'X' || *p == 'b' || *p == 'B' || *p == 'o' || *p == 'O' ||
-                          (*p >= 'a' && *p <= 'f') || (*p >= 'A' && *p <= 'F'))) {
-                p++;
-            }
-            if (*p) {
-                return cbm_type_builtin(ctx->arena, p);
-            }
-        }
-        return cbm_type_builtin(ctx->arena, "i32");
-    }
-    if (strcmp(kind, "float_literal") == 0) {
-        char *text = rust_node_text(ctx, node);
-        if (text) {
-            const char *p = text;
-            while (*p && (isdigit((unsigned char)*p) || *p == '.' || *p == 'e' || *p == 'E' ||
-                          *p == '+' || *p == '-' || *p == '_')) {
-                p++;
-            }
-            if (*p) {
-                return cbm_type_builtin(ctx->arena, p);
-            }
-        }
-        return cbm_type_builtin(ctx->arena, "f64");
-    }
-    if (strcmp(kind, "string_literal") == 0 || strcmp(kind, "raw_string_literal") == 0) {
-        /* &'static str — represented as &str */
-        return cbm_type_reference(ctx->arena, cbm_type_builtin(ctx->arena, "str"));
-    }
-    if (strcmp(kind, "char_literal") == 0) {
-        return cbm_type_builtin(ctx->arena, "char");
-    }
-    if (strcmp(kind, "boolean_literal") == 0 || strcmp(kind, "true") == 0 ||
-        strcmp(kind, "false") == 0) {
-        return cbm_type_builtin(ctx->arena, "bool");
-    }
-    return cbm_type_unknown();
+typedef const CBMType *(*RustValueEval)(RustLSPContext *ctx, const TSNode *node);
+typedef const char *(*RustValueResolve)(RustLSPContext *ctx, const char *path);
+
+extern const CBMType *cbm_rust_eval_value_type(RustLSPContext *ctx, CBMArena *arena,
+                                               const char *source, const TSNode *node,
+                                               RustValueEval evaluate, RustValueEval parse,
+                                               RustValueResolve resolve);
+extern const CBMType *cbm_rust_refine_value_type(const CBMType *synthesized,
+                                                const CBMType *expected);
+
+static const CBMType *rust_eval_value_visit(RustLSPContext *ctx, const TSNode *node) {
+    return rust_eval_expr_type(ctx, *node);
 }
 
-/* Look up the registered method or field type for a field/method-style
- * access. Order: inherent method → field → trait method (with single-impl
- * preference). */
-static const CBMType *rust_eval_member_access(RustLSPContext *ctx, const CBMType *recv,
-                                              const char *member);
+const CBMType *cbm_rust_statement_parse_type(RustLSPContext *ctx, const TSNode *node);
+
+static const CBMType *rust_eval_value(RustLSPContext *ctx, const TSNode *node) {
+    return cbm_rust_eval_value_type(ctx, ctx->arena, ctx->source, node, rust_eval_value_visit,
+                                    cbm_rust_statement_parse_type, resolve_path_to_type_qn);
+}
+
+typedef struct {
+    const CBMType *signature;
+    const char *receiver;
+    const char *short_name;
+    const char *const *type_params;
+} RustExprFunction;
+
+RustExprFunction cbm_rust_expr_function(const CBMRegisteredFunc *row) {
+    return row ? (RustExprFunction){
+        row->signature, row->receiver_type, row->short_name, row->type_param_names,
+    } : (RustExprFunction){0};
+}
+
+const char *cbm_rust_expr_resolve_use(RustLSPContext *ctx, const char *name) {
+    return rust_resolve_use(ctx, name);
+}
+
+extern const CBMType *cbm_rust_eval_expr_type(RustLSPContext *ctx, const TSNode *node,
+                                              RustValueEval evaluate, RustValueEval fallback);
 
 const CBMType *rust_eval_expr_type(RustLSPContext *ctx, TSNode node) {
-    if (ts_node_is_null(node)) {
-        return cbm_type_unknown();
-    }
-    const char *kind = ts_node_type(node);
-
-    /* Identifier: scope or registered symbol. */
-    if (strcmp(kind, "identifier") == 0) {
-        char *name = rust_node_text(ctx, node);
-        if (!name) {
-            return cbm_type_unknown();
-        }
-        const CBMType *t = cbm_scope_lookup(ctx->current_scope, name);
-        if (!cbm_type_is_unknown(t)) {
-            return t;
-        }
-        /* Module-level function. */
-        const CBMRegisteredFunc *f =
-            cbm_registry_lookup_symbol(ctx->registry, ctx->module_qn, name);
-        if (f && f->signature) {
-            return f->signature;
-        }
-        /* Use-aliased symbol: resolve path then look up. */
-        const char *full = rust_resolve_use(ctx, name);
-        if (full) {
-            const char *qn = cbm_rust_path_normalize(ctx->arena, full);
-            const CBMRegisteredFunc *uf = cbm_registry_lookup_func(ctx->registry, qn);
-            if (uf && uf->signature) {
-                return uf->signature;
-            }
-            const CBMRegisteredType *ut = cbm_registry_lookup_type(ctx->registry, qn);
-            if (ut) {
-                return cbm_type_named(ctx->arena, qn);
-            }
-        }
-        /* Same-module type? */
-        const char *type_qn = cbm_arena_sprintf(ctx->arena, "%s.%s", ctx->module_qn, name);
-        if (cbm_registry_lookup_type(ctx->registry, type_qn)) {
-            return cbm_type_named(ctx->arena, type_qn);
-        }
-        return cbm_type_unknown();
-    }
-
-    /* self_parameter token: bound in scope as `self`. */
-    if (strcmp(kind, "self") == 0 || strcmp(kind, "self_parameter") == 0) {
-        return cbm_scope_lookup(ctx->current_scope, "self");
-    }
-
-    /* scoped_identifier: A::B::C — could be a function or a type. */
-    if (strcmp(kind, "scoped_identifier") == 0) {
-        char *path = rust_node_text(ctx, node);
-        if (!path) {
-            return cbm_type_unknown();
-        }
-        const char *qn = rust_resolve_path_expr(ctx, path);
-        if (!qn) {
-            return cbm_type_unknown();
-        }
-        const CBMRegisteredFunc *f = cbm_registry_lookup_func(ctx->registry, qn);
-        if (f && f->signature) {
-            return f->signature;
-        }
-        if (cbm_registry_lookup_type(ctx->registry, qn)) {
-            return cbm_type_named(ctx->arena, qn);
-        }
-        return cbm_type_unknown();
-    }
-
-    /* generic_function: foo::<T> */
-    if (strcmp(kind, "generic_function") == 0) {
-        TSNode fn = ts_node_child_by_field_name(node, "function", 8);
-        if (!ts_node_is_null(fn)) {
-            return rust_eval_expr_type(ctx, fn);
-        }
-    }
-
-    /* field_expression: obj.field or obj.0 (tuple) */
-    if (strcmp(kind, "field_expression") == 0) {
-        TSNode value = ts_node_child_by_field_name(node, "value", 5);
-        TSNode field = ts_node_child_by_field_name(node, "field", 5);
-        if (ts_node_is_null(value) || ts_node_is_null(field)) {
-            return cbm_type_unknown();
-        }
-        const CBMType *recv = rust_eval_expr_type(ctx, value);
-        const char *fk = ts_node_type(field);
-        if (strcmp(fk, "integer_literal") == 0) {
-            /* Tuple field access. */
-            if (recv) {
-                const CBMType *base = recv;
-                while (base && base->kind == CBM_TYPE_REFERENCE) {
-                    base = base->data.reference.elem;
-                }
-                if (base && base->kind == CBM_TYPE_TUPLE) {
-                    char *idx_text = rust_node_text(ctx, field);
-                    int idx = atoi(idx_text);
-                    if (idx >= 0 && idx < base->data.tuple.count) {
-                        return base->data.tuple.elems[idx];
-                    }
-                }
-            }
-            return cbm_type_unknown();
-        }
-        char *fname = rust_node_text(ctx, field);
-        if (!fname) {
-            return cbm_type_unknown();
-        }
-        return rust_eval_member_access(ctx, recv, fname);
-    }
-
-    /* call_expression: any callable invocation. */
-    if (strcmp(kind, "call_expression") == 0) {
-        TSNode func_node = ts_node_child_by_field_name(node, "function", 8);
-        TSNode args_node = ts_node_child_by_field_name(node, "arguments", 9);
-        if (ts_node_is_null(func_node)) {
-            return cbm_type_unknown();
-        }
-        const char *fk = ts_node_type(func_node);
-
-        /* Constructor of a tuple struct, unit-like struct, or stdlib
-         * factory invoked via path. Try the registry; on miss, also try
-         * UFCS-style method lookup to catch `String::new()`,
-         * `Vec::new()`, etc. */
-        if (strcmp(fk, "identifier") == 0 || strcmp(fk, "scoped_identifier") == 0) {
-            char *path = rust_node_text(ctx, func_node);
-            if (path) {
-                /* Strip ALL turbofish (`::<...>`) so the lookup below
-                 * ignores explicit type arguments — handles forms like
-                 * `Vec::<i32>::new` and `parse::<u32>`. */
-                cbm_rust_path_strip_turbofish(path);
-                const char *qn = rust_resolve_path_expr(ctx, path);
-                if (qn) {
-                    const CBMRegisteredType *rt = cbm_registry_lookup_type(ctx->registry, qn);
-                    if (rt) {
-                        return cbm_type_named(ctx->arena, qn);
-                    }
-                    const CBMRegisteredFunc *f = cbm_registry_lookup_func(ctx->registry, qn);
-                    if (f && f->signature && f->signature->kind == CBM_TYPE_FUNC) {
-                        const CBMType *const *rt_arr = f->signature->data.func.return_types;
-                        if (rt_arr && rt_arr[0]) {
-                            const CBMType *ret = rt_arr[0];
-                            /* Constructor-style on a stdlib receiver with
-                             * `unknown` return — substitute the receiver
-                             * type so chains keep typing. The heuristic
-                             * matches `new`, `default`, anything starting
-                             * with `from_` / `with_`, plus a small list of
-                             * common factory verbs.
-                             *
-                             * For smart-pointer factories (`Box::new`,
-                             * `Rc::new`, `Arc::new`, `RefCell::new`,
-                             * `Pin::new`, `Mutex::new`, `RwLock::new`)
-                             * we also try to capture the first call
-                             * argument's type as a TEMPLATE arg so the
-                             * Deref chain has something to peel. */
-                            if (f->receiver_type && cbm_type_is_unknown(ret) && f->short_name &&
-                                (strcmp(f->short_name, "new") == 0 ||
-                                 strcmp(f->short_name, "default") == 0 ||
-                                 strcmp(f->short_name, "open") == 0 ||
-                                 strcmp(f->short_name, "create") == 0 ||
-                                 strcmp(f->short_name, "create_new") == 0 ||
-                                 strcmp(f->short_name, "bind") == 0 ||
-                                 strcmp(f->short_name, "connect") == 0 ||
-                                 strcmp(f->short_name, "spawn") == 0 ||
-                                 strcmp(f->short_name, "now") == 0 ||
-                                 strncmp(f->short_name, "from_", 5) == 0 ||
-                                 strncmp(f->short_name, "with_", 5) == 0 ||
-                                 strcmp(f->short_name, "from") == 0)) {
-                                /* Detect smart-pointer wrappers and
-                                 * capture the first arg's type so
-                                 * `let b = Box::new(x); b.method()`
-                                 * dispatches via Deref. */
-                                bool is_wrapper = strcmp(f->short_name, "new") == 0 &&
-                                                  cbm_rust_derefs_to_first_arg(f->receiver_type);
-                                if (is_wrapper && !ts_node_is_null(args_node)) {
-                                    uint32_t anc = ts_node_named_child_count(args_node);
-                                    if (anc > 0) {
-                                        const CBMType *arg_t = rust_eval_expr_type(
-                                            ctx, ts_node_named_child(args_node, 0));
-                                        if (arg_t && !cbm_type_is_unknown(arg_t)) {
-                                            return cbm_type_template(ctx->arena, f->receiver_type,
-                                                                     &arg_t, 1);
-                                        }
-                                    }
-                                }
-                                return cbm_type_named(ctx->arena, f->receiver_type);
-                            }
-                            /* Self -> receiver_type substitution. */
-                            if (f->receiver_type && ret->kind == CBM_TYPE_NAMED &&
-                                strcmp(ret->data.named.qualified_name, "Self") == 0) {
-                                return cbm_type_named(ctx->arena, f->receiver_type);
-                            }
-                            return ret;
-                        }
-                    }
-                    /* UFCS path lookup: split off short name and try
-                     * `cbm_registry_lookup_method`. */
-                    const char *dot = strrchr(qn, '.');
-                    if (dot) {
-                        char *head = cbm_arena_strndup(ctx->arena, qn, (size_t)(dot - qn));
-                        const char *short_name = dot + 1;
-                        const CBMRegisteredFunc *m =
-                            cbm_registry_lookup_method_aliased(ctx->registry, head, short_name);
-                        if (!m && ctx->module_qn) {
-                            const char *full_head =
-                                cbm_arena_sprintf(ctx->arena, "%s.%s", ctx->module_qn, head);
-                            m = cbm_registry_lookup_method_aliased(ctx->registry, full_head,
-                                                                   short_name);
-                            if (m)
-                                head = (char *)full_head;
-                        }
-                        if (m && m->signature && m->signature->kind == CBM_TYPE_FUNC &&
-                            m->signature->data.func.return_types &&
-                            m->signature->data.func.return_types[0]) {
-                            const CBMType *ret = m->signature->data.func.return_types[0];
-                            /* Substitute Self / unknown returns with the
-                             * receiver type so chained calls keep typing. */
-                            if (ret->kind == CBM_TYPE_NAMED &&
-                                strcmp(ret->data.named.qualified_name, "Self") == 0) {
-                                return cbm_type_named(ctx->arena, head);
-                            }
-                            if (cbm_type_is_unknown(ret) &&
-                                (strcmp(short_name, "new") == 0 ||
-                                 strcmp(short_name, "default") == 0 ||
-                                 strcmp(short_name, "with_capacity") == 0 ||
-                                 strcmp(short_name, "from") == 0)) {
-                                /* Smart-pointer wrap: capture first arg
-                                 * type into a TEMPLATE so Deref can peel. */
-                                if (strcmp(short_name, "new") == 0 &&
-                                    cbm_rust_derefs_to_first_arg(head) &&
-                                    !ts_node_is_null(args_node)) {
-                                    uint32_t anc = ts_node_named_child_count(args_node);
-                                    if (anc > 0) {
-                                        const CBMType *arg_t = rust_eval_expr_type(
-                                            ctx, ts_node_named_child(args_node, 0));
-                                        if (arg_t && !cbm_type_is_unknown(arg_t)) {
-                                            return cbm_type_template(ctx->arena, head, &arg_t, 1);
-                                        }
-                                    }
-                                }
-                                return cbm_type_named(ctx->arena, head);
-                            }
-                            return ret;
-                        }
-                    }
-                }
-            }
-        }
-
-        /* Method call expressed as field_expression callee. */
-        if (strcmp(fk, "field_expression") == 0) {
-            TSNode value = ts_node_child_by_field_name(func_node, "value", 5);
-            TSNode field = ts_node_child_by_field_name(func_node, "field", 5);
-            if (!ts_node_is_null(value) && !ts_node_is_null(field)) {
-                const CBMType *recv = rust_eval_expr_type(ctx, value);
-                char *mname = rust_node_text(ctx, field);
-                if (mname && recv) {
-                    const CBMType *base = recv;
-                    while (base && base->kind == CBM_TYPE_REFERENCE) {
-                        base = base->data.reference.elem;
-                    }
-                    /* Template Vec<T> method handling */
-                    if (base && base->kind == CBM_TYPE_TEMPLATE) {
-                        const char *tname = base->data.template_type.template_name;
-                        /* Iterator-producing methods on Vec/&[T]/Option/Result/HashMap. */
-                        if (strstr(tname, "Vec") || strstr(tname, "VecDeque") ||
-                            strstr(tname, "HashSet") || strstr(tname, "BTreeSet")) {
-                            if (strcmp(mname, "iter") == 0 || strcmp(mname, "iter_mut") == 0 ||
-                                strcmp(mname, "into_iter") == 0 || strcmp(mname, "drain") == 0) {
-                                /* Iterator<Item=T> — represent loosely as the elem type for our
-                                 * downstream chain calls. Even when the elem type is not
-                                 * known, return Iterator (with no args) so further chain calls
-                                 * can still attribute via Iterator's registered methods. */
-                                if (base->data.template_type.arg_count > 0) {
-                                    return cbm_type_template(
-                                        ctx->arena, "core.iter.Iterator",
-                                        &base->data.template_type.template_args[0], 1);
-                                }
-                                return cbm_type_template(ctx->arena, "core.iter.Iterator", NULL, 0);
-                            }
-                            /* Methods returning the element type directly. */
-                            if (strcmp(mname, "remove") == 0 || strcmp(mname, "swap_remove") == 0) {
-                                if (base->data.template_type.arg_count > 0) {
-                                    return base->data.template_type.template_args[0];
-                                }
-                            }
-                            if (strcmp(mname, "len") == 0 || strcmp(mname, "capacity") == 0) {
-                                return cbm_type_builtin(ctx->arena, "usize");
-                            }
-                            if (strcmp(mname, "is_empty") == 0 || strcmp(mname, "contains") == 0) {
-                                return cbm_type_builtin(ctx->arena, "bool");
-                            }
-                            if (strcmp(mname, "first") == 0 || strcmp(mname, "last") == 0 ||
-                                strcmp(mname, "get") == 0 || strcmp(mname, "pop") == 0) {
-                                if (base->data.template_type.arg_count > 0) {
-                                    const CBMType *opt_args[1] = {
-                                        base->data.template_type.template_args[0]};
-                                    return cbm_type_template(ctx->arena, "core.option.Option",
-                                                             opt_args, 1);
-                                }
-                            }
-                            if (strcmp(mname, "as_slice") == 0) {
-                                if (base->data.template_type.arg_count > 0) {
-                                    return cbm_type_reference(
-                                        ctx->arena,
-                                        cbm_type_slice(ctx->arena,
-                                                       base->data.template_type.template_args[0]));
-                                }
-                            }
-                        }
-                        if (strstr(tname, "Option")) {
-                            if (strcmp(mname, "unwrap") == 0 || strcmp(mname, "expect") == 0 ||
-                                strcmp(mname, "unwrap_or") == 0 ||
-                                strcmp(mname, "unwrap_or_default") == 0 ||
-                                strcmp(mname, "unwrap_or_else") == 0) {
-                                if (base->data.template_type.arg_count > 0) {
-                                    return base->data.template_type.template_args[0];
-                                }
-                            }
-                            if (strcmp(mname, "is_some") == 0 || strcmp(mname, "is_none") == 0) {
-                                return cbm_type_builtin(ctx->arena, "bool");
-                            }
-                            if (strcmp(mname, "as_ref") == 0) {
-                                if (base->data.template_type.arg_count > 0) {
-                                    const CBMType *arg0 = cbm_type_reference(
-                                        ctx->arena, base->data.template_type.template_args[0]);
-                                    return cbm_type_template(ctx->arena, "core.option.Option",
-                                                             &arg0, 1);
-                                }
-                            }
-                        }
-                        if (strstr(tname, "Result")) {
-                            if (strcmp(mname, "unwrap") == 0 || strcmp(mname, "expect") == 0 ||
-                                strcmp(mname, "unwrap_or") == 0) {
-                                if (base->data.template_type.arg_count > 0) {
-                                    return base->data.template_type.template_args[0];
-                                }
-                            }
-                            if (strcmp(mname, "ok") == 0 &&
-                                base->data.template_type.arg_count > 0) {
-                                const CBMType *a0 = base->data.template_type.template_args[0];
-                                return cbm_type_template(ctx->arena, "core.option.Option", &a0, 1);
-                            }
-                            if (strcmp(mname, "err") == 0 &&
-                                base->data.template_type.arg_count > 1) {
-                                const CBMType *a1 = base->data.template_type.template_args[1];
-                                return cbm_type_template(ctx->arena, "core.option.Option", &a1, 1);
-                            }
-                            if (strcmp(mname, "is_ok") == 0 || strcmp(mname, "is_err") == 0) {
-                                return cbm_type_builtin(ctx->arena, "bool");
-                            }
-                        }
-                        if (strstr(tname, "Iterator")) {
-                            /* map/filter/take/skip/rev/chain → Iterator (with the relevant elem) */
-                            if (strcmp(mname, "collect") == 0) {
-                                /* Often Vec<Item>; without turbofish info we model as Vec<elem>. */
-                                if (base->data.template_type.arg_count > 0) {
-                                    return cbm_type_template(ctx->arena, "alloc.vec.Vec",
-                                                             base->data.template_type.template_args,
-                                                             base->data.template_type.arg_count);
-                                }
-                            }
-                            if (strcmp(mname, "count") == 0 || strcmp(mname, "len") == 0) {
-                                return cbm_type_builtin(ctx->arena, "usize");
-                            }
-                            if (strcmp(mname, "next") == 0 || strcmp(mname, "last") == 0 ||
-                                strcmp(mname, "nth") == 0 || strcmp(mname, "find") == 0 ||
-                                strcmp(mname, "max") == 0 || strcmp(mname, "min") == 0 ||
-                                strcmp(mname, "max_by") == 0 || strcmp(mname, "min_by") == 0) {
-                                if (base->data.template_type.arg_count > 0) {
-                                    const CBMType *a0 = base->data.template_type.template_args[0];
-                                    return cbm_type_template(ctx->arena, "core.option.Option", &a0,
-                                                             1);
-                                }
-                            }
-                            if (strcmp(mname, "filter") == 0 || strcmp(mname, "take") == 0 ||
-                                strcmp(mname, "skip") == 0 || strcmp(mname, "rev") == 0 ||
-                                strcmp(mname, "cloned") == 0 || strcmp(mname, "copied") == 0 ||
-                                strcmp(mname, "step_by") == 0 || strcmp(mname, "fuse") == 0 ||
-                                strcmp(mname, "peekable") == 0 || strcmp(mname, "by_ref") == 0 ||
-                                strcmp(mname, "take_while") == 0 ||
-                                strcmp(mname, "skip_while") == 0 || strcmp(mname, "inspect") == 0) {
-                                return base; /* preserves Iterator<Item> */
-                            }
-                            if ((strcmp(mname, "sum") == 0 || strcmp(mname, "product") == 0 ||
-                                 strcmp(mname, "fold") == 0 || strcmp(mname, "reduce") == 0) &&
-                                base->data.template_type.arg_count > 0) {
-                                return base->data.template_type.template_args[0];
-                            }
-                            if (strcmp(mname, "any") == 0 || strcmp(mname, "all") == 0) {
-                                return cbm_type_builtin(ctx->arena, "bool");
-                            }
-                            if (strcmp(mname, "position") == 0) {
-                                const CBMType *usize = cbm_type_builtin(ctx->arena, "usize");
-                                return cbm_type_template(ctx->arena, "core.option.Option", &usize,
-                                                         1);
-                            }
-                            if (strcmp(mname, "enumerate") == 0 &&
-                                base->data.template_type.arg_count > 0) {
-                                /* Iterator<(usize, T)>. */
-                                const CBMType *pair[2] = {
-                                    cbm_type_builtin(ctx->arena, "usize"),
-                                    base->data.template_type.template_args[0]};
-                                const CBMType *tup = cbm_type_tuple(ctx->arena, pair, 2);
-                                return cbm_type_template(ctx->arena, "core.iter.Iterator", &tup, 1);
-                            }
-                        }
-                        /* HashMap<K, V> / BTreeMap<K, V> generics. */
-                        if (strstr(tname, "HashMap") || strstr(tname, "BTreeMap")) {
-                            if (strcmp(mname, "len") == 0) {
-                                return cbm_type_builtin(ctx->arena, "usize");
-                            }
-                            if (strcmp(mname, "is_empty") == 0 ||
-                                strcmp(mname, "contains_key") == 0) {
-                                return cbm_type_builtin(ctx->arena, "bool");
-                            }
-                            if (strcmp(mname, "get") == 0 || strcmp(mname, "get_mut") == 0 ||
-                                strcmp(mname, "remove") == 0) {
-                                if (base->data.template_type.arg_count > 1) {
-                                    const CBMType *v = base->data.template_type.template_args[1];
-                                    return cbm_type_template(ctx->arena, "core.option.Option", &v,
-                                                             1);
-                                }
-                            }
-                            if (strcmp(mname, "iter") == 0 || strcmp(mname, "iter_mut") == 0) {
-                                /* Iterator<(K, V)>. */
-                                if (base->data.template_type.arg_count > 1) {
-                                    const CBMType *pair[2] = {
-                                        base->data.template_type.template_args[0],
-                                        base->data.template_type.template_args[1]};
-                                    const CBMType *tup = cbm_type_tuple(ctx->arena, pair, 2);
-                                    return cbm_type_template(ctx->arena, "core.iter.Iterator", &tup,
-                                                             1);
-                                }
-                            }
-                            if (strcmp(mname, "keys") == 0 &&
-                                base->data.template_type.arg_count > 0) {
-                                return cbm_type_template(ctx->arena, "core.iter.Iterator",
-                                                         &base->data.template_type.template_args[0],
-                                                         1);
-                            }
-                            if (strcmp(mname, "values") == 0 &&
-                                base->data.template_type.arg_count > 1) {
-                                return cbm_type_template(ctx->arena, "core.iter.Iterator",
-                                                         &base->data.template_type.template_args[1],
-                                                         1);
-                            }
-                        }
-                    }
-                    /* Fall through: registered method on the named type.
-                     * Unwrap the resulting FUNC signature to its first
-                     * return type so chains like
-                     * `String::new().to_uppercase().len()` keep typing
-                     * across each link. */
-                    const CBMType *t = rust_eval_member_access(ctx, recv, mname);
-                    if (t && t->kind == CBM_TYPE_FUNC && t->data.func.return_types &&
-                        t->data.func.return_types[0]) {
-                        const CBMType *ret = t->data.func.return_types[0];
-                        /* Self -> receiver. */
-                        if (ret->kind == CBM_TYPE_NAMED &&
-                            strcmp(ret->data.named.qualified_name, "Self") == 0) {
-                            const CBMType *rb = recv;
-                            while (rb && rb->kind == CBM_TYPE_REFERENCE)
-                                rb = rb->data.reference.elem;
-                            if (rb && rb->kind == CBM_TYPE_NAMED) {
-                                return cbm_type_named(ctx->arena, rb->data.named.qualified_name);
-                            }
-                        }
-                        return ret;
-                    }
-                    return t;
-                }
-            }
-        }
-
-        /* Fallback: function expression's return type. */
-        const CBMType *func_type = rust_eval_expr_type(ctx, func_node);
-        if (func_type && func_type->kind == CBM_TYPE_FUNC && func_type->data.func.return_types &&
-            func_type->data.func.return_types[0]) {
-            return func_type->data.func.return_types[0];
-        }
-        if (func_type && func_type->kind == CBM_TYPE_NAMED) {
-            return func_type;
-        }
-        return cbm_type_unknown();
-    }
-
-    /* macro_invocation: vec!, format!, … */
-    if (strcmp(kind, "macro_invocation") == 0) {
-        TSNode mname = ts_node_child_by_field_name(node, "macro", 5);
-        if (ts_node_is_null(mname) && ts_node_named_child_count(node) > 0) {
-            mname = ts_node_named_child(node, 0);
-        }
-        char *name = rust_node_text(ctx, mname);
-        if (!name) {
-            return cbm_type_unknown();
-        }
-        if (strcmp(name, "vec") == 0) {
-            /* vec![T] — peek first argument's type. */
-            TSNode args = ts_node_child_by_field_name(node, "arguments", 9);
-            if (!ts_node_is_null(args)) {
-                /* args is a token_tree; skim its named children for the first
-                 * expression token. */
-                uint32_t nc = ts_node_named_child_count(args);
-                for (uint32_t i = 0; i < nc; i++) {
-                    TSNode c = ts_node_named_child(args, i);
-                    const CBMType *elem = rust_eval_expr_type(ctx, c);
-                    if (elem && !cbm_type_is_unknown(elem)) {
-                        return cbm_type_template(ctx->arena, "alloc.vec.Vec", &elem, 1);
-                    }
-                }
-            }
-            return cbm_type_template(ctx->arena, "alloc.vec.Vec", NULL, 0);
-        }
-        if (cbm_rust_is_string_macro(name)) {
-            return cbm_type_named(ctx->arena, "alloc.string.String");
-        }
-        if (cbm_rust_is_void_macro(name)) {
-            return cbm_type_builtin(ctx->arena, "()");
-        }
-        return cbm_type_unknown();
-    }
-
-    /* reference_expression: &x or &mut x */
-    if (strcmp(kind, "reference_expression") == 0) {
-        TSNode value = ts_node_child_by_field_name(node, "value", 5);
-        if (ts_node_is_null(value) && ts_node_named_child_count(node) > 0) {
-            value = ts_node_named_child(node, 0);
-        }
-        return cbm_type_reference(ctx->arena, rust_eval_expr_type(ctx, value));
-    }
-
-    /* unary_expression — *x dereferences, !x is bool, -x same as operand */
-    if (strcmp(kind, "unary_expression") == 0) {
-        TSNode operand = ts_node_named_child_count(node) > 0
-                             ? ts_node_named_child(node, ts_node_named_child_count(node) - 1)
-                             : (TSNode){0};
-        char *op = NULL;
-        for (uint32_t i = 0; i < ts_node_child_count(node); i++) {
-            TSNode c = ts_node_child(node, i);
-            if (!ts_node_is_named(c)) {
-                op = rust_node_text(ctx, c);
-                if (op)
-                    break;
-            }
-        }
-        const CBMType *inner =
-            ts_node_is_null(operand) ? cbm_type_unknown() : rust_eval_expr_type(ctx, operand);
-        if (op && strcmp(op, "*") == 0) {
-            if (inner && inner->kind == CBM_TYPE_REFERENCE) {
-                return inner->data.reference.elem;
-            }
-            if (inner && inner->kind == CBM_TYPE_POINTER) {
-                return inner->data.pointer.elem;
-            }
-            return inner;
-        }
-        if (op && strcmp(op, "!") == 0) {
-            return cbm_type_builtin(ctx->arena, "bool");
-        }
-        return inner;
-    }
-
-    /* binary_expression — comparisons → bool, logical → bool, arith → left */
-    if (strcmp(kind, "binary_expression") == 0) {
-        TSNode left = ts_node_child_by_field_name(node, "left", 4);
-        for (uint32_t i = 0; i < ts_node_child_count(node); i++) {
-            TSNode c = ts_node_child(node, i);
-            if (ts_node_is_named(c))
-                continue;
-            char *op = rust_node_text(ctx, c);
-            if (!op)
-                continue;
-            if (strcmp(op, "==") == 0 || strcmp(op, "!=") == 0 || strcmp(op, "<") == 0 ||
-                strcmp(op, ">") == 0 || strcmp(op, "<=") == 0 || strcmp(op, ">=") == 0 ||
-                strcmp(op, "&&") == 0 || strcmp(op, "||") == 0) {
-                return cbm_type_builtin(ctx->arena, "bool");
-            }
-            break;
-        }
-        if (!ts_node_is_null(left)) {
-            return rust_eval_expr_type(ctx, left);
-        }
-        return cbm_type_unknown();
-    }
-
-    /* index_expression */
-    if (strcmp(kind, "index_expression") == 0) {
-        TSNode value = ts_node_child_by_field_name(node, "value", 5);
-        if (ts_node_is_null(value) && ts_node_named_child_count(node) > 0) {
-            value = ts_node_named_child(node, 0);
-        }
-        const CBMType *op_type = rust_eval_expr_type(ctx, value);
-        const CBMType *base = op_type;
-        while (base && base->kind == CBM_TYPE_REFERENCE)
-            base = base->data.reference.elem;
-        if (base && base->kind == CBM_TYPE_SLICE) {
-            return base->data.slice.elem;
-        }
-        if (base && base->kind == CBM_TYPE_TEMPLATE) {
-            const char *nm = base->data.template_type.template_name;
-            if ((strstr(nm, "Vec") || strstr(nm, "VecDeque")) &&
-                base->data.template_type.arg_count > 0) {
-                return base->data.template_type.template_args[0];
-            }
-            if ((strstr(nm, "HashMap") || strstr(nm, "BTreeMap")) &&
-                base->data.template_type.arg_count > 1) {
-                return base->data.template_type.template_args[1];
-            }
-        }
-        return cbm_type_unknown();
-    }
-
-    /* parenthesized_expression */
-    if (strcmp(kind, "parenthesized_expression") == 0 && ts_node_named_child_count(node) > 0) {
-        return rust_eval_expr_type(ctx, ts_node_named_child(node, 0));
-    }
-
-    /* try_expression: e? — peel one Result<T, _> / Option<T> layer. */
-    if (strcmp(kind, "try_expression") == 0 && ts_node_named_child_count(node) > 0) {
-        const CBMType *inner = rust_eval_expr_type(ctx, ts_node_named_child(node, 0));
-        if (inner && inner->kind == CBM_TYPE_TEMPLATE) {
-            const char *nm = inner->data.template_type.template_name;
-            if ((strstr(nm, "Result") || strstr(nm, "Option")) &&
-                inner->data.template_type.arg_count > 0) {
-                return inner->data.template_type.template_args[0];
-            }
-        }
-        return inner;
-    }
-
-    /* await_expression: future.await — peel one Future / Poll layer naively. */
-    if (strcmp(kind, "await_expression") == 0 && ts_node_named_child_count(node) > 0) {
-        const CBMType *inner = rust_eval_expr_type(ctx, ts_node_named_child(node, 0));
-        if (inner && inner->kind == CBM_TYPE_TEMPLATE && inner->data.template_type.arg_count > 0) {
-            return inner->data.template_type.template_args[0];
-        }
-        return inner;
-    }
-
-    /* type_cast_expression: x as T */
-    if (strcmp(kind, "type_cast_expression") == 0) {
-        TSNode tn = ts_node_child_by_field_name(node, "type", 4);
-        if (!ts_node_is_null(tn)) {
-            return rust_parse_type_node(ctx, tn);
-        }
-    }
-
-    /* tuple_expression */
-    if (strcmp(kind, "tuple_expression") == 0) {
-        const CBMType *elems[16];
-        int count = 0;
-        uint32_t nc = ts_node_named_child_count(node);
-        for (uint32_t i = 0; i < nc && count < 16; i++) {
-            elems[count++] = rust_eval_expr_type(ctx, ts_node_named_child(node, i));
-        }
-        if (count == 0) {
-            return cbm_type_builtin(ctx->arena, "()");
-        }
-        if (count == 1) {
-            return elems[0];
-        }
-        return cbm_type_tuple(ctx->arena, elems, count);
-    }
-
-    /* array_expression: [a, b, c] */
-    if (strcmp(kind, "array_expression") == 0) {
-        if (ts_node_named_child_count(node) > 0) {
-            const CBMType *elem = rust_eval_expr_type(ctx, ts_node_named_child(node, 0));
-            return cbm_type_slice(ctx->arena, elem);
-        }
-        return cbm_type_unknown();
-    }
-
-    /* range_expression: a..b, a..=b, a.., ..b, .. — model as
-     * Iterator<elem> so chains like `(0..n).map(...).count()` keep
-     * typing. The element type is the type of the start/end expr. */
-    if (strcmp(kind, "range_expression") == 0) {
-        const CBMType *elem_type = NULL;
-        uint32_t nc = ts_node_named_child_count(node);
-        for (uint32_t i = 0; i < nc; i++) {
-            TSNode c = ts_node_named_child(node, i);
-            const CBMType *t = rust_eval_expr_type(ctx, c);
-            if (t && !cbm_type_is_unknown(t)) {
-                elem_type = t;
-                break;
-            }
-        }
-        if (elem_type) {
-            return cbm_type_template(ctx->arena, "core.iter.Iterator", &elem_type, 1);
-        }
-        return cbm_type_template(ctx->arena, "core.iter.Iterator", NULL, 0);
-    }
-
-    /* unit_expression */
-    if (strcmp(kind, "unit_expression") == 0) {
-        return cbm_type_builtin(ctx->arena, "()");
-    }
-
-    /* struct_expression: Foo { … } */
-    if (strcmp(kind, "struct_expression") == 0) {
-        TSNode name_node = ts_node_child_by_field_name(node, "name", 4);
-        if (ts_node_is_null(name_node) && ts_node_named_child_count(node) > 0) {
-            name_node = ts_node_named_child(node, 0);
-        }
-        if (!ts_node_is_null(name_node)) {
-            char *path = rust_node_text(ctx, name_node);
-            if (path) {
-                return cbm_type_named(ctx->arena, resolve_path_to_type_qn(ctx, path));
-            }
-        }
-        return cbm_type_unknown();
-    }
-
-    /* if_expression / match_expression / block / loop_expression — value of
-     * the trailing expression in the consequence. */
-    if (strcmp(kind, "if_expression") == 0) {
-        TSNode cons = ts_node_child_by_field_name(node, "consequence", 11);
-        if (!ts_node_is_null(cons)) {
-            return rust_eval_expr_type(ctx, cons);
-        }
-    }
-    if (strcmp(kind, "match_expression") == 0) {
-        /* Take the type of the first arm's value if available. */
-        TSNode body = ts_node_child_by_field_name(node, "body", 4);
-        if (!ts_node_is_null(body)) {
-            uint32_t nc = ts_node_named_child_count(body);
-            for (uint32_t i = 0; i < nc; i++) {
-                TSNode arm = ts_node_named_child(body, i);
-                if (strcmp(ts_node_type(arm), "match_arm") == 0) {
-                    TSNode v = ts_node_child_by_field_name(arm, "value", 5);
-                    if (!ts_node_is_null(v)) {
-                        return rust_eval_expr_type(ctx, v);
-                    }
-                }
-            }
-        }
-    }
-    if (strcmp(kind, "block") == 0) {
-        /* Find the last expression child (the trailing expression of the block). */
-        uint32_t nc = ts_node_named_child_count(node);
-        TSNode last = {0};
-        bool found = false;
-        for (uint32_t i = nc; i > 0; i--) {
-            TSNode c = ts_node_named_child(node, i - 1);
-            const char *ck = ts_node_type(c);
-            if (strcmp(ck, "expression_statement") != 0 && strcmp(ck, "let_declaration") != 0 &&
-                strcmp(ck, "empty_statement") != 0 && strcmp(ck, "line_comment") != 0 &&
-                strcmp(ck, "block_comment") != 0) {
-                last = c;
-                found = true;
-                break;
-            }
-        }
-        if (found) {
-            return rust_eval_expr_type(ctx, last);
-        }
-        return cbm_type_builtin(ctx->arena, "()");
-    }
-    if (strcmp(kind, "loop_expression") == 0) {
-        return cbm_type_builtin(ctx->arena, "()");
-    }
-
-    /* closure_expression: |a, b| body — best effort. Return type comes from
-     * the body's last expression if present. */
-    if (strcmp(kind, "closure_expression") == 0) {
-        TSNode body = ts_node_child_by_field_name(node, "body", 4);
-        if (ts_node_is_null(body)) {
-            return cbm_type_func(ctx->arena, NULL, NULL, NULL);
-        }
-        return cbm_type_func(ctx->arena, NULL, NULL, NULL);
-    }
-
-    /* Literals fall through. */
-    if (strcmp(kind, "integer_literal") == 0 || strcmp(kind, "float_literal") == 0 ||
-        strcmp(kind, "string_literal") == 0 || strcmp(kind, "raw_string_literal") == 0 ||
-        strcmp(kind, "char_literal") == 0 || strcmp(kind, "boolean_literal") == 0 ||
-        strcmp(kind, "true") == 0 || strcmp(kind, "false") == 0) {
-        return rust_eval_literal_type(ctx, kind, node);
-    }
-
-    /* break / continue / return — expressions with no useful type for callers. */
-    if (strcmp(kind, "return_expression") == 0 || strcmp(kind, "break_expression") == 0 ||
-        strcmp(kind, "continue_expression") == 0 || strcmp(kind, "yield_expression") == 0) {
-        return cbm_type_builtin(ctx->arena, "!");
-    }
-
-    return cbm_type_unknown();
+    return cbm_rust_eval_expr_type(ctx, &node, rust_eval_value_visit, rust_eval_value);
 }
 
 /* Bidirectional wrapper. Evaluate `node` with an `expected` hint. The
@@ -1435,106 +353,11 @@ const CBMType *rust_eval_expr_type(RustLSPContext *ctx, TSNode node) {
  * type (unknown, or a TEMPLATE without args, or a NAMED that the hint
  * refines), we substitute the hint when it matches structurally. */
 const CBMType *rust_eval_expr_typed(RustLSPContext *ctx, TSNode node, const CBMType *expected) {
-    const CBMType *synth = rust_eval_expr_type(ctx, node);
-    if (!expected)
-        return synth;
-    if (!synth || cbm_type_is_unknown(synth)) {
-        return expected;
-    }
-    /* Template with same head and missing args -> use expected. */
-    if (synth->kind == CBM_TYPE_TEMPLATE && expected->kind == CBM_TYPE_TEMPLATE &&
-        synth->data.template_type.template_name && expected->data.template_type.template_name &&
-        strcmp(synth->data.template_type.template_name,
-               expected->data.template_type.template_name) == 0 &&
-        synth->data.template_type.arg_count == 0 && expected->data.template_type.arg_count > 0) {
-        return expected;
-    }
-    /* NAMED matches expected NAMED — no refinement needed. */
-    if (synth->kind == CBM_TYPE_NAMED && expected->kind == CBM_TYPE_TEMPLATE &&
-        synth->data.named.qualified_name && expected->data.template_type.template_name &&
-        strcmp(synth->data.named.qualified_name, expected->data.template_type.template_name) == 0) {
-        return expected; /* refine NAMED → TEMPLATE with args */
-    }
-    return synth;
+    return cbm_rust_refine_value_type(rust_eval_expr_type(ctx, node), expected);
 }
 
 /* Member access type: returns the CBMType for `recv.field_or_method`.
  * Methods return their FUNC signature; fields return the field type. */
-static const CBMType *rust_eval_member_access(RustLSPContext *ctx, const CBMType *recv,
-                                              const char *member) {
-    if (!recv || !member)
-        return cbm_type_unknown();
-    /* Auto-deref through references. */
-    const CBMType *base = recv;
-    while (base && (base->kind == CBM_TYPE_REFERENCE || base->kind == CBM_TYPE_POINTER)) {
-        base = (base->kind == CBM_TYPE_REFERENCE) ? base->data.reference.elem
-                                                  : base->data.pointer.elem;
-    }
-    if (!base)
-        return cbm_type_unknown();
-
-    const char *type_qn = NULL;
-    const CBMType **template_args = NULL;
-    int template_count = 0;
-    const char **template_params = NULL;
-
-    if (base->kind == CBM_TYPE_NAMED) {
-        type_qn = base->data.named.qualified_name;
-    } else if (base->kind == CBM_TYPE_TEMPLATE) {
-        type_qn = base->data.template_type.template_name;
-        template_args = (const CBMType **)base->data.template_type.template_args;
-        template_count = base->data.template_type.arg_count;
-    } else if (base->kind == CBM_TYPE_BUILTIN) {
-        /* Map a few primitives into stdlib QNs so registered methods on
-         * `str`/`String`/integers are findable. */
-        const char *nm = base->data.builtin.name;
-        if (strcmp(nm, "str") == 0)
-            type_qn = "core.str";
-        else if (strcmp(nm, "String") == 0)
-            type_qn = "alloc.string.String";
-        else
-            type_qn = nm;
-    } else if (base->kind == CBM_TYPE_SLICE) {
-        type_qn = "core.slice";
-    } else {
-        return cbm_type_unknown();
-    }
-    if (!type_qn)
-        return cbm_type_unknown();
-
-    /* Check inherent method first. */
-    const CBMRegisteredFunc *method = rust_lookup_method(ctx, type_qn, member);
-    if (method && method->signature) {
-        if (template_args && method->type_param_names) {
-            template_params = method->type_param_names;
-            const CBMType *sub =
-                rust_substitute_type(ctx->arena, method->signature, template_params, template_args);
-            return sub;
-        }
-        /* Substitute any Self placeholder on the return type. */
-        const CBMType *sig = method->signature;
-        if (sig && sig->kind == CBM_TYPE_FUNC && sig->data.func.return_types &&
-            sig->data.func.return_types[0]) {
-            const CBMType *ret = sig->data.func.return_types[0];
-            if (ret && ret->kind == CBM_TYPE_NAMED &&
-                strcmp(ret->data.named.qualified_name, "Self") == 0) {
-                return cbm_type_named(ctx->arena, type_qn);
-            }
-        }
-        return method->signature;
-    }
-
-    /* Field on the type's RegisteredType. */
-    const CBMType *ft = rust_lookup_field(ctx, type_qn, member, 0);
-    if (ft) {
-        if (template_args && template_params) {
-            return rust_substitute_type(ctx->arena, ft, template_params, template_args);
-        }
-        return ft;
-    }
-    return cbm_type_unknown();
-}
-
 /* ════════════════════════════════════════════════════════════════════
  * 7. Method dispatch + field lookup
  * ════════════════════════════════════════════════════════════════════ */
@@ -1644,8 +467,6 @@ void cbm_rust_dispatch_memo_insert(RustLSPContext *ctx, uint64_t key) {
     cbm_negmemo_insert(&ctx->neg_memo, ctx->arena, key);
 }
 
-extern const CBMType *cbm_rust_lookup_field(const CBMTypeRegistry *registry, const char *receiver,
-                                            const char *field, int depth);
 extern const CBMType *cbm_rust_deref_step(CBMArena *arena, const CBMTypeRegistry *registry,
                                           const CBMType *ty);
 extern const CBMRegisteredFunc *cbm_rust_lookup_method(const CBMTypeRegistry *registry,
@@ -1660,11 +481,6 @@ extern const CBMRegisteredFunc *cbm_rust_resolve_trait_method(
 extern const CBMRegisteredFunc *cbm_rust_find_sole_trait_impl(
     RustLSPContext *ctx, const CBMTypeRegistry *registry, const char *trait, const char *method,
     int *out_count);
-
-static const CBMType *rust_lookup_field(RustLSPContext *ctx, const char *type_qn,
-                                        const char *field_name, int depth) {
-    return cbm_rust_lookup_field(ctx->registry, type_qn, field_name, depth);
-}
 
 static const CBMType *rust_deref_step(RustLSPContext *ctx, const CBMType *t) {
     return cbm_rust_deref_step(ctx->arena, ctx->registry, t);
@@ -1703,104 +519,87 @@ static const CBMRegisteredFunc *rust_find_sole_trait_impl(RustLSPContext *ctx,
  * 8. Macro handling
  * ════════════════════════════════════════════════════════════════════ */
 
-/* Walk a `macro_invocation`'s `token_tree` looking for nested call/method
- * call expressions. We do this so calls inside `vec![foo()]`,
- * `assert_eq!(a.bar(), 0)`, and `dbg!(get_value())` still get attributed
- * to the enclosing function. */
+typedef struct {
+    const char **source;
+    int *length;
+    int *depth;
+    int *inject_calls;
+    bool *map_active;
+    uint32_t *map_start;
+    uint32_t *map_end;
+    uint32_t *original_start;
+    uint32_t *emit_start;
+    uint32_t *emit_end;
+} RustMacroExpandState;
+
+RustMacroExpandState cbm_rust_macro_expand_state(RustLSPContext *ctx) {
+    return (RustMacroExpandState){
+        .source = &ctx->source,
+        .length = &ctx->source_len,
+        .depth = &ctx->macro_expand_depth,
+        .inject_calls = &ctx->inject_syn_calls,
+        .map_active = &ctx->site_map_active,
+        .map_start = &ctx->site_map_synthetic_start_byte,
+        .map_end = &ctx->site_map_synthetic_end_byte,
+        .original_start = &ctx->site_map_original_start_byte,
+        .emit_start = &ctx->emit_site_start_byte,
+        .emit_end = &ctx->emit_site_end_byte,
+    };
+}
+
+bool cbm_rust_macro_memo_seen(RustLSPContext *ctx, uint8_t tag, const char *name,
+                              const char *body, bool reset) {
+    if (reset && ctx->macro_memo.slots) {
+        memset(ctx->macro_memo.slots, 0, sizeof(uint64_t) * (size_t)ctx->macro_memo.cap);
+        ctx->macro_memo.count = 0;
+    }
+    uint64_t key = cbm_negmemo_key(tag, name, body);
+    if (cbm_negmemo_contains(&ctx->macro_memo, key)) {
+        return true;
+    }
+    cbm_negmemo_insert(&ctx->macro_memo, ctx->arena, key);
+    return false;
+}
+
+bool cbm_rust_macro_root(TSTree *tree, TSNode *root) {
+    *root = ts_tree_root_node(tree);
+    return ts_node_has_error(*root);
+}
+
+void cbm_rust_macro_resolve_calls(RustLSPContext *ctx, const TSNode *node) {
+    rust_resolve_calls_in_node(ctx, *node);
+}
+
+extern void cbm_rust_walk_macro_tokens(RustLSPContext *ctx, const TSNode *node);
+extern void cbm_rust_expand_user_macro(RustLSPContext *ctx, const char *name,
+                                        const TSNode *invocation);
+extern void cbm_rust_resolve_macro_args(RustLSPContext *ctx, const TSNode *invocation);
+
 static void rust_walk_macro_tokens(RustLSPContext *ctx, TSNode node) {
-    if (ts_node_is_null(node))
-        return;
-    const char *kind = ts_node_type(node);
-    if (strcmp(kind, "call_expression") == 0 || strcmp(kind, "macro_invocation") == 0 ||
-        strcmp(kind, "field_expression") == 0) {
-        rust_resolve_calls_in_node(ctx, node);
-        return;
-    }
-    uint32_t nc = ts_node_child_count(node);
-    for (uint32_t i = 0; i < nc; i++) {
-        TSNode c = ts_node_child(node, i);
-        if (!ts_node_is_null(c))
-            rust_walk_macro_tokens(ctx, c);
-    }
+    cbm_rust_walk_macro_tokens(ctx, &node);
 }
 
-/* Map a Rust infix/index operator token to the std::ops trait method that
- * the compiler desugars it to. `a + b` calls `Add::add`, `a[i]` calls
- * `Index::index`, etc. Returns NULL for operators with no overloadable
- * trait method (comparison/logical operators route through PartialEq /
- * PartialOrd whose methods we don't model here — sound to skip). */
-static const char *rust_binop_trait_method(const char *op_text) {
-    if (!op_text)
-        return NULL;
-    if (strcmp(op_text, "+") == 0)
-        return "add";
-    if (strcmp(op_text, "-") == 0)
-        return "sub";
-    if (strcmp(op_text, "*") == 0)
-        return "mul";
-    if (strcmp(op_text, "/") == 0)
-        return "div";
-    if (strcmp(op_text, "%") == 0)
-        return "rem";
-    if (strcmp(op_text, "&") == 0)
-        return "bitand";
-    if (strcmp(op_text, "|") == 0)
-        return "bitor";
-    if (strcmp(op_text, "^") == 0)
-        return "bitxor";
-    if (strcmp(op_text, "<<") == 0)
-        return "shl";
-    if (strcmp(op_text, ">>") == 0)
-        return "shr";
-    return NULL;
+static void rust_expand_user_macro(RustLSPContext *ctx, const char *name, TSNode invocation) {
+    cbm_rust_expand_user_macro(ctx, name, &invocation);
 }
 
-/* If `recv` is a user-defined NAMED type that defines operator method
- * `method` (via inherent impl or `impl <trait> for T`), emit a CALLS edge to
- * it. Models Rust operator-overload desugaring (`a + b` → T::add, `a[i]` →
- * T::index). Sound-only: we emit nothing when the operand type is unknown,
- * primitive, or the type has no such method registered — so we never guess on
- * built-in arithmetic. */
-static void rust_emit_operator_call(RustLSPContext *ctx, const CBMType *recv, const char *method,
-                                    TSNode site) {
-    if (!recv || !method)
-        return;
-    const CBMType *base = recv;
-    while (base && (base->kind == CBM_TYPE_REFERENCE || base->kind == CBM_TYPE_POINTER)) {
-        base = (base->kind == CBM_TYPE_REFERENCE) ? base->data.reference.elem
-                                                  : base->data.pointer.elem;
-    }
-    /* Only user-defined named types — built-in arithmetic must not emit. */
-    if (!base || base->kind != CBM_TYPE_NAMED)
-        return;
-    const char *type_qn = base->data.named.qualified_name;
-    if (!type_qn || cbm_rust_is_primitive(type_qn))
-        return;
-    int impl_count = 0;
-    const CBMRegisteredFunc *m = rust_resolve_trait_method(ctx, type_qn, method, &impl_count, NULL);
-    if (m && m->qualified_name) {
-        uint32_t saved_start = ctx->emit_site_start_byte;
-        uint32_t saved_end = ctx->emit_site_end_byte;
-        uint32_t mapped_start = 0;
-        uint32_t mapped_end = 0;
-        bool mapped = !ts_node_is_null(site) &&
-                      rust_map_source_range(ctx, ts_node_start_byte(site), ts_node_end_byte(site),
-                                            &mapped_start, &mapped_end);
-        ctx->emit_site_start_byte = mapped ? mapped_start : 0;
-        ctx->emit_site_end_byte = mapped ? mapped_end : 0;
-        rust_emit_resolved_call(ctx, m->qualified_name, "lsp_operator_trait",
-                                CBM_RUST_CONF_OPERATOR);
-        /* `a + b` is a binary_expression, never a syntactic call node, so the
-         * extractor produced no CBMCall to pair with the resolved_call above.
-         * Inject one so the pipeline emits the CALLS edge. Inside a built-in
-         * expression macro rust_emit_resolved_call already injects through
-         * inject_syn_calls; outside it, inject explicitly. Generated
-         * macro_rules! source has no faithful mapped site and stays semantic
-         * only. */
-        if (mapped && ctx->inject_syn_calls == 0)
-            rust_inject_syn_call(ctx, m->qualified_name);
-        ctx->emit_site_start_byte = saved_start;
-        ctx->emit_site_end_byte = saved_end;
+static void rust_resolve_macro_arg_exprs(RustLSPContext *ctx, TSNode invocation) {
+    cbm_rust_resolve_macro_args(ctx, &invocation);
+}
+
+extern const char *cbm_rust_binop_trait_method(const char *operator_text);
+extern void cbm_rust_emit_operator(RustLSPContext *ctx, const CBMTypeRegistry *registry,
+                                     const CBMType *receiver, const char *method,
+                                     const TSNode *site, int inject_calls);
+
+static const char *rust_binop_trait_method(const char *operator_text) {
+    return cbm_rust_binop_trait_method(operator_text);
+}
+
+static void rust_emit_operator_call(RustLSPContext *ctx, const CBMType *receiver,
+                                    const char *method, TSNode site) {
+    if (ctx) {
+        cbm_rust_emit_operator(ctx, ctx->registry, receiver, method, &site, ctx->inject_syn_calls);
     }
 }
 
@@ -1815,159 +614,39 @@ static void rust_emit_operator_call(RustLSPContext *ctx, const CBMType *recv, co
  * Recursion guard caps expansion depth at 8 (matches the rustc
  * default for macro recursion safety). */
 
-typedef struct RustMacroRule {
-    const char *macro_name;
-    const char *pattern_text; /* left-hand side (without outer brackets) */
-    int pattern_len;
-    const char *transcriber_text;
-    int transcriber_len;
-    uint32_t definition_start_byte;
-    uint32_t definition_end_byte;
-    uint32_t scope_start_byte;
-    uint32_t scope_end_byte;
-} RustMacroRule;
+typedef struct {
+    CBMArena *arena;
+    const char *source;
+    const char *root_source;
+    RustMacroRule ***rows;
+    int *count;
+    uint32_t origin;
+    bool has_origin;
+} RustMacroRulesView;
 
-/* Strip a single outer pair of matching brackets from a token-tree
- * text representation. Returns the inner span via out_text/out_len.
- * If no brackets, returns the original. */
-static void rust_macro_strip_outer(const char *tt, int len, const char **out_text, int *out_len) {
-    if (len >= 2 && ((tt[0] == '{' && tt[len - 1] == '}') || (tt[0] == '(' && tt[len - 1] == ')') ||
-                     (tt[0] == '[' && tt[len - 1] == ']'))) {
-        *out_text = tt + 1;
-        *out_len = len - 2;
-    } else {
-        *out_text = tt;
-        *out_len = len;
-    }
+RustMacroRulesView cbm_rust_macro_rules_view(RustLSPContext *ctx) {
+    return (RustMacroRulesView){
+        .arena = ctx->arena,
+        .source = ctx->source,
+        .root_source = ctx->root_source,
+        .rows = &ctx->macro_rules_arr,
+        .count = &ctx->macro_rules_count,
+        .origin = ctx->macro_origin_byte,
+        .has_origin = ctx->macro_origin_valid,
+    };
 }
 
-static void rust_record_macro_rule(RustLSPContext *ctx, const char *macro_name, TSNode pattern,
-                                   TSNode transcriber, TSNode definition, TSNode scope) {
-    if (!ctx || !macro_name || ts_node_is_null(transcriber))
-        return;
-    if (ctx->macro_rules_count % 16 == 0) {
-        int new_cap = ctx->macro_rules_count + 16;
-        struct RustMacroRule **narr = (struct RustMacroRule **)cbm_arena_alloc(
-            ctx->arena, new_cap * sizeof(struct RustMacroRule *));
-        if (!narr)
-            return;
-        if (ctx->macro_rules_arr && ctx->macro_rules_count > 0) {
-            memcpy(narr, ctx->macro_rules_arr,
-                   ctx->macro_rules_count * sizeof(struct RustMacroRule *));
-        }
-        ctx->macro_rules_arr = narr;
-    }
-    RustMacroRule *r = (RustMacroRule *)cbm_arena_alloc(ctx->arena, sizeof(*r));
-    if (!r)
-        return;
-    memset(r, 0, sizeof(*r));
-    r->macro_name = cbm_arena_strdup(ctx->arena, macro_name);
-    r->definition_start_byte = ts_node_start_byte(definition);
-    r->definition_end_byte = ts_node_end_byte(definition);
-    r->scope_start_byte = ts_node_start_byte(scope);
-    r->scope_end_byte = ts_node_end_byte(scope);
-
-    /* Cache pattern text for matching at invocation time. */
-    if (!ts_node_is_null(pattern)) {
-        char *pt = cbm_node_text(ctx->arena, pattern, ctx->source);
-        if (pt) {
-            const char *inner;
-            int inner_len;
-            rust_macro_strip_outer(pt, (int)strlen(pt), &inner, &inner_len);
-            r->pattern_text = cbm_arena_strndup(ctx->arena, inner, (size_t)inner_len);
-            r->pattern_len = inner_len;
-        }
-    }
-
-    char *tt = cbm_node_text(ctx->arena, transcriber, ctx->source);
-    if (tt) {
-        int len = (int)strlen(tt);
-        const char *inner;
-        int inner_len;
-        rust_macro_strip_outer(tt, len, &inner, &inner_len);
-        r->transcriber_text = cbm_arena_strndup(ctx->arena, inner, (size_t)inner_len);
-        r->transcriber_len = inner_len;
-    }
-    ctx->macro_rules_arr[ctx->macro_rules_count++] = r;
-}
-
+extern void cbm_rust_collect_macro_rules(RustLSPContext *ctx, const TSNode *root);
+extern RustMacroRule *cbm_rust_visible_macro_definition(RustLSPContext *ctx,
+                                                       const char *name,
+                                                       const TSNode *invocation);
 static void rust_collect_macro_rules(RustLSPContext *ctx, TSNode root) {
-    if (ts_node_is_null(root))
-        return;
-    uint32_t nc = ts_node_child_count(root);
-    for (uint32_t i = 0; i < nc; i++) {
-        TSNode c = ts_node_child(root, i);
-        if (ts_node_is_null(c))
-            continue;
-        const char *k = ts_node_type(c);
-        if (strcmp(k, "macro_definition") == 0) {
-            TSNode name_node = ts_node_child_by_field_name(c, "name", 4);
-            if (ts_node_is_null(name_node))
-                continue;
-            char *macro_name = rust_node_text(ctx, name_node);
-            if (!macro_name)
-                continue;
-            uint32_t mnc = ts_node_child_count(c);
-            for (uint32_t j = 0; j < mnc; j++) {
-                TSNode rule = ts_node_child(c, j);
-                if (ts_node_is_null(rule) || !ts_node_is_named(rule))
-                    continue;
-                if (strcmp(ts_node_type(rule), "macro_rule") != 0)
-                    continue;
-                TSNode left = ts_node_child_by_field_name(rule, "left", 4);
-                TSNode right = ts_node_child_by_field_name(rule, "right", 5);
-                if (!ts_node_is_null(right)) {
-                    rust_record_macro_rule(ctx, macro_name, left, right, c, root);
-                }
-            }
-        } else if (strcmp(k, "mod_item") == 0) {
-            TSNode body = ts_node_child_by_field_name(c, "body", 4);
-            if (!ts_node_is_null(body))
-                rust_collect_macro_rules(ctx, body);
-        }
-    }
+    cbm_rust_collect_macro_rules(ctx, &root);
 }
 
-/* macro_rules! uses textual scope: a definition is visible only after its
- * declaration, inside the containing module. A nested module may shadow an
- * outer definition; within one scope the latest preceding definition wins.
- * Every rule belonging to the selected definition shares the same source
- * coordinates, so expansion can still try its patterns in declaration order. */
-static RustMacroRule *rust_visible_macro_definition(RustLSPContext *ctx, const char *macro_name,
+static RustMacroRule *rust_visible_macro_definition(RustLSPContext *ctx, const char *name,
                                                     TSNode invocation) {
-    if (!ctx || !macro_name || !ctx->macro_rules_arr)
-        return NULL;
-
-    uint32_t position = 0;
-    bool have_position = false;
-    if (ctx->macro_origin_valid) {
-        position = ctx->macro_origin_byte;
-        have_position = true;
-    } else if (ctx->source == ctx->root_source && !ts_node_is_null(invocation)) {
-        position = ts_node_start_byte(invocation);
-        have_position = true;
-    }
-    if (!have_position)
-        return NULL;
-
-    RustMacroRule *best = NULL;
-    uint32_t best_scope_width = UINT32_MAX;
-    for (int i = 0; i < ctx->macro_rules_count; i++) {
-        RustMacroRule *rule = ctx->macro_rules_arr[i];
-        if (!rule || !rule->macro_name || strcmp(rule->macro_name, macro_name) != 0 ||
-            position < rule->definition_end_byte || position < rule->scope_start_byte ||
-            position > rule->scope_end_byte) {
-            continue;
-        }
-        uint32_t scope_width = rule->scope_end_byte - rule->scope_start_byte;
-        if (!best || scope_width < best_scope_width ||
-            (scope_width == best_scope_width &&
-             rule->definition_start_byte > best->definition_start_byte)) {
-            best = rule;
-            best_scope_width = scope_width;
-        }
-    }
-    return best;
+    return cbm_rust_visible_macro_definition(ctx, name, &invocation);
 }
 
 static bool rust_has_visible_macro_definition(RustLSPContext *ctx, const char *macro_name,
@@ -2017,270 +696,6 @@ const char *cbm_rust_macro_text_test(CBMArena *arena, const char *pattern, const
 }
 #endif
 
-/* Re-parse a user macro's transcriber body as a synthetic Rust
- * function and walk it for calls. */
-extern const TSLanguage *tree_sitter_rust(void);
-static void rust_expand_user_macro(RustLSPContext *ctx, const char *mname, TSNode invocation) {
-    if (!ctx || !mname || !ctx->macro_rules_arr)
-        return;
-    if (ctx->macro_expand_depth >= 8)
-        return;
-
-    RustMacroRule *visible = rust_visible_macro_definition(ctx, mname, invocation);
-    if (!visible)
-        return;
-
-    /* Try each rule from the lexically selected definition until one matches;
-     * first matching rule wins. */
-    RustMacroRule *hit = NULL;
-    MacroEnv env;
-    memset(&env, 0, sizeof(env));
-
-    /* Extract the invocation argument text. */
-    const char *inv_args = NULL;
-    int inv_args_len = 0;
-    if (!ts_node_is_null(invocation)) {
-        TSNode args_tt = ts_node_child_by_field_name(invocation, "arguments", 9);
-        if (!ts_node_is_null(args_tt)) {
-            char *at = cbm_node_text(ctx->arena, args_tt, ctx->source);
-            if (at) {
-                rust_macro_strip_outer(at, (int)strlen(at), &inv_args, &inv_args_len);
-            }
-        }
-    }
-
-    for (int i = 0; i < ctx->macro_rules_count; i++) {
-        RustMacroRule *r = ctx->macro_rules_arr[i];
-        if (strcmp(r->macro_name, mname) != 0 ||
-            r->definition_start_byte != visible->definition_start_byte ||
-            r->scope_start_byte != visible->scope_start_byte ||
-            r->scope_end_byte != visible->scope_end_byte) {
-            continue;
-        }
-        memset(&env, 0, sizeof(env));
-        if (r->pattern_text && inv_args &&
-            cbm_rust_macro_match(r->pattern_text, r->pattern_len, inv_args, inv_args_len, &env)) {
-            hit = r;
-            break;
-        }
-        /* Fall back to first-rule match without arg substitution if
-         * the pattern doesn't match — still expand to walk the body. */
-        if (!hit)
-            hit = r;
-    }
-    if (!hit || !hit->transcriber_text || hit->transcriber_len <= 0)
-        return;
-
-    /* Substitute the bound metavars into the transcriber body. */
-    char *substituted =
-        cbm_rust_macro_substitute(ctx->arena, hit->transcriber_text, hit->transcriber_len, &env);
-    if (!substituted)
-        return;
-
-    /* Expansion memo (see RustLSPContext.macro_memo): reset per top-level
-     * invocation, dedup identical (macro, substituted body) within the
-     * recursion chain — kills the exponential breadth of self-recursive
-     * macro_rules without losing any distinctly-attributed source site. */
-    if (ctx->macro_expand_depth == 0 && ctx->macro_memo.slots) {
-        memset(ctx->macro_memo.slots, 0, sizeof(uint64_t) * (size_t)ctx->macro_memo.cap);
-        ctx->macro_memo.count = 0;
-    }
-    uint64_t mm_key = cbm_negmemo_key(3, mname, substituted);
-    if (cbm_negmemo_contains(&ctx->macro_memo, mm_key)) {
-        return;
-    }
-    cbm_negmemo_insert(&ctx->macro_memo, ctx->arena, mm_key);
-
-    /* Wrap and parse. */
-    char *wrapped = cbm_arena_sprintf(ctx->arena, "fn __cbm_macro_expand() { %s; }\n", substituted);
-    if (!wrapped)
-        return;
-
-    TSParser *parser = ts_parser_new();
-    if (!parser)
-        return;
-    ts_parser_set_language(parser, tree_sitter_rust());
-    TSTree *tree = ts_parser_parse_string(parser, NULL, wrapped, (uint32_t)strlen(wrapped));
-    if (tree) {
-        ctx->macro_expand_depth++;
-        TSNode root = ts_tree_root_node(tree);
-        uint32_t rnc = ts_node_child_count(root);
-        for (uint32_t i = 0; i < rnc; i++) {
-            TSNode top = ts_node_child(root, i);
-            if (ts_node_is_null(top))
-                continue;
-            if (strcmp(ts_node_type(top), "function_item") != 0)
-                continue;
-            TSNode body = ts_node_child_by_field_name(top, "body", 4);
-            if (ts_node_is_null(body))
-                continue;
-            /* Swap source so node_text inside reads from `wrapped`. A
-             * transcriber is generated source: even when this expansion was
-             * reached through a mapped built-in-macro argument, its offsets
-             * do not have an affine relationship to the invocation tokens. */
-            const char *saved_source = ctx->source;
-            int saved_len = ctx->source_len;
-            bool saved_map_active = ctx->site_map_active;
-            uint32_t saved_map_synthetic_start = ctx->site_map_synthetic_start_byte;
-            uint32_t saved_map_synthetic_end = ctx->site_map_synthetic_end_byte;
-            uint32_t saved_map_original_start = ctx->site_map_original_start_byte;
-            uint32_t saved_emit_start = ctx->emit_site_start_byte;
-            uint32_t saved_emit_end = ctx->emit_site_end_byte;
-            ctx->source = wrapped;
-            ctx->source_len = (int)strlen(wrapped);
-            ctx->site_map_active = false;
-            ctx->emit_site_start_byte = 0;
-            ctx->emit_site_end_byte = 0;
-            rust_resolve_calls_in_node(ctx, body);
-            ctx->source = saved_source;
-            ctx->source_len = saved_len;
-            ctx->site_map_active = saved_map_active;
-            ctx->site_map_synthetic_start_byte = saved_map_synthetic_start;
-            ctx->site_map_synthetic_end_byte = saved_map_synthetic_end;
-            ctx->site_map_original_start_byte = saved_map_original_start;
-            ctx->emit_site_start_byte = saved_emit_start;
-            ctx->emit_site_end_byte = saved_emit_end;
-        }
-        ctx->macro_expand_depth--;
-        ts_tree_delete(tree);
-    }
-    ts_parser_delete(parser);
-}
-
-/* Re-parse the argument list of a built-in expression-macro (format!,
- * println!, assert!, …) as ordinary Rust expressions and walk them for
- * calls. The tree-sitter-rust grammar tokenises macro arguments rather than
- * parsing them as expression AST, so a method call like `format!("{}",
- * d.label())` never appears as a call_expression/field_expression node and
- * rust_walk_macro_tokens cannot recover it. Because these macros DO evaluate
- * their arguments as normal expressions, re-parsing the argument text and
- * resolving calls in it is sound — it recovers exactly the calls the program
- * makes. We wrap the args in a block so each comma-separated argument parses
- * as its own statement; the current scope (params/locals) is preserved so
- * typed receivers still resolve. */
-static void rust_resolve_macro_arg_exprs(RustLSPContext *ctx, TSNode invocation) {
-    if (!ctx || ts_node_is_null(invocation))
-        return;
-    if (ctx->macro_expand_depth >= 8)
-        return;
-
-    /* The grammar exposes the argument list as a `token_tree` child rather
-     * than via an `arguments` field, so locate it by node type. */
-    TSNode args_tt = {0};
-    uint32_t inc = ts_node_child_count(invocation);
-    for (uint32_t i = 0; i < inc; i++) {
-        TSNode c = ts_node_child(invocation, i);
-        if (!ts_node_is_null(c) && strcmp(ts_node_type(c), "token_tree") == 0) {
-            args_tt = c;
-            break;
-        }
-    }
-    if (ts_node_is_null(args_tt))
-        return;
-    char *at = cbm_node_text(ctx->arena, args_tt, ctx->source);
-    if (!at)
-        return;
-    const char *inner;
-    int inner_len;
-    rust_macro_strip_outer(at, (int)strlen(at), &inner, &inner_len);
-    if (inner_len <= 0)
-        return;
-    char *arg_text = cbm_arena_strndup(ctx->arena, inner, (size_t)inner_len);
-    if (!arg_text)
-        return;
-
-    /* Same expansion memo as rust_expand_user_macro (site tag 4), but ONLY
-     * inside a recursion chain (depth > 0): there the identical argument text
-     * is re-parsed on every re-expansion of a self-recursive macro and has no
-     * distinct source site. Top-level invocations (depth 0) always parse —
-     * identical args in different enclosing functions attribute differently
-     * and must all be walked. */
-    if (ctx->macro_expand_depth > 0) {
-        uint64_t am_key = cbm_negmemo_key(4, arg_text, NULL);
-        if (cbm_negmemo_contains(&ctx->macro_memo, am_key)) {
-            return;
-        }
-        cbm_negmemo_insert(&ctx->macro_memo, ctx->arena, am_key);
-    }
-
-    /* Wrap the comma-separated arguments in a tuple expression so the whole
-     * thing parses as one valid expression (a trailing format-spec arg like
-     * `width = w` would otherwise break statement parsing). Calls inside any
-     * element are still walked. */
-    static const char macro_arg_prefix[] = "fn __cbm_macro_args() { let _ = (";
-    char *wrapped = cbm_arena_sprintf(ctx->arena, "%s%s); }\n", macro_arg_prefix, arg_text);
-    if (!wrapped)
-        return;
-
-    TSParser *parser = ts_parser_new();
-    if (!parser)
-        return;
-    ts_parser_set_language(parser, tree_sitter_rust());
-    TSTree *tree = ts_parser_parse_string(parser, NULL, wrapped, (uint32_t)strlen(wrapped));
-    if (tree) {
-        TSNode root = ts_tree_root_node(tree);
-        /* Bail out if the synthetic source failed to parse cleanly — a
-         * format-string-only arg, named args, or other non-expression token
-         * soup must not produce bogus edges. */
-        if (!ts_node_has_error(root)) {
-            ctx->macro_expand_depth++;
-            uint32_t rnc = ts_node_child_count(root);
-            for (uint32_t i = 0; i < rnc; i++) {
-                TSNode top = ts_node_child(root, i);
-                if (ts_node_is_null(top))
-                    continue;
-                if (strcmp(ts_node_type(top), "function_item") != 0)
-                    continue;
-                TSNode body = ts_node_child_by_field_name(top, "body", 4);
-                if (ts_node_is_null(body))
-                    continue;
-                const char *saved_source = ctx->source;
-                int saved_len = ctx->source_len;
-                bool saved_map_active = ctx->site_map_active;
-                uint32_t saved_map_synthetic_start = ctx->site_map_synthetic_start_byte;
-                uint32_t saved_map_synthetic_end = ctx->site_map_synthetic_end_byte;
-                uint32_t saved_map_original_start = ctx->site_map_original_start_byte;
-
-                /* `arg_text` is a byte-for-byte copy of the token tree's inner
-                 * text. Translate that inner range through any enclosing
-                 * built-in-macro map before switching to the synthetic wrapper.
-                 * If the current source is macro_rules!-generated, no faithful
-                 * original occurrence exists and the new map stays disabled. */
-                uint32_t inner_start = ts_node_start_byte(args_tt) + (uint32_t)(inner - at);
-                uint32_t inner_end = inner_start + (uint32_t)inner_len;
-                uint32_t original_start = 0;
-                uint32_t original_end = 0;
-                bool mapped = rust_map_source_range(ctx, inner_start, inner_end, &original_start,
-                                                    &original_end);
-                ctx->source = wrapped;
-                ctx->source_len = (int)strlen(wrapped);
-                ctx->site_map_active = mapped;
-                if (mapped) {
-                    ctx->site_map_synthetic_start_byte = (uint32_t)strlen(macro_arg_prefix);
-                    ctx->site_map_synthetic_end_byte =
-                        ctx->site_map_synthetic_start_byte + (uint32_t)inner_len;
-                    ctx->site_map_original_start_byte = original_start;
-                }
-                /* The syntactic extractor never produced call nodes for these
-                 * macro-hidden expressions, so resolved_calls emitted here have
-                 * no CBMCall to pair with. Inject matching synthetic calls. */
-                ctx->inject_syn_calls++;
-                rust_resolve_calls_in_node(ctx, body);
-                ctx->inject_syn_calls--;
-                ctx->source = saved_source;
-                ctx->source_len = saved_len;
-                ctx->site_map_active = saved_map_active;
-                ctx->site_map_synthetic_start_byte = saved_map_synthetic_start;
-                ctx->site_map_synthetic_end_byte = saved_map_synthetic_end;
-                ctx->site_map_original_start_byte = saved_map_original_start;
-            }
-            ctx->macro_expand_depth--;
-        }
-        ts_tree_delete(tree);
-    }
-    ts_parser_delete(parser);
-}
-
 /* ════════════════════════════════════════════════════════════════════
  * 9. Statement / pattern binding
  * ════════════════════════════════════════════════════════════════════ */
@@ -2320,11 +735,13 @@ typedef struct {
     const CBMType *const *children;
     int count;
     unsigned int kind;
-} RustPatternType;
+} RustTypeView;
 
-_Static_assert(CBM_TYPE_NAMED == 1 && CBM_TYPE_TUPLE == 10 && CBM_TYPE_REFERENCE == 12 &&
+_Static_assert(CBM_TYPE_NAMED == 1 && CBM_TYPE_POINTER == 2 && CBM_TYPE_SLICE == 3 &&
+                   CBM_TYPE_FUNC == 6 && CBM_TYPE_BUILTIN == 9 &&
+                   CBM_TYPE_TYPE_PARAM == 11 && CBM_TYPE_TUPLE == 10 && CBM_TYPE_REFERENCE == 12 &&
                    CBM_TYPE_TEMPLATE == 14,
-               "keep Rust binding type kinds in sync");
+               "keep Rust type kinds in sync");
 
 RustStatementView cbm_rust_statement_view(RustLSPContext *ctx) {
     return (RustStatementView){
@@ -2338,17 +755,32 @@ RustStatementView cbm_rust_statement_view(RustLSPContext *ctx) {
     };
 }
 
-RustPatternType cbm_rust_pattern_type(const CBMType *type) {
+RustTypeView cbm_rust_type_view(const CBMType *type) {
     if (!type) {
-        return (RustPatternType){0};
+        return (RustTypeView){0};
     }
-    RustPatternType view = {.kind = type->kind};
+    RustTypeView view = {.kind = type->kind};
     switch (type->kind) {
+    case CBM_TYPE_TYPE_PARAM:
+        view.name = type->data.type_param.name;
+        break;
     case CBM_TYPE_NAMED:
         view.name = type->data.named.qualified_name;
         break;
+    case CBM_TYPE_POINTER:
+        view.inner = type->data.pointer.elem;
+        break;
+    case CBM_TYPE_SLICE:
+        view.inner = type->data.slice.elem;
+        break;
     case CBM_TYPE_REFERENCE:
         view.inner = type->data.reference.elem;
+        break;
+    case CBM_TYPE_FUNC:
+        view.children = type->data.func.return_types;
+        break;
+    case CBM_TYPE_BUILTIN:
+        view.name = type->data.builtin.name;
         break;
     case CBM_TYPE_TUPLE:
         view.children = type->data.tuple.elems;
@@ -2506,7 +938,6 @@ void cbm_rust_output_push_resolution(RustLSPContext *ctx, const RustOutputResolu
 
 extern bool cbm_rust_map_source_range(const RustLSPContext *ctx, uint32_t start, uint32_t end,
                                       uint32_t *mapped_start, uint32_t *mapped_end);
-extern void cbm_rust_inject_synthetic_call(RustLSPContext *ctx, const char *callee);
 extern void cbm_rust_ensure_macro_carrier(RustLSPContext *ctx, const char *name, const char *callee);
 extern void cbm_rust_emit_resolved(RustLSPContext *ctx, const char *callee, const char *strategy,
                                    float confidence, const char *reason);
@@ -2517,10 +948,6 @@ extern void cbm_rust_emit_reference(RustLSPContext *ctx, const char *callee, con
 static bool rust_map_source_range(const RustLSPContext *ctx, uint32_t start, uint32_t end,
                                   uint32_t *mapped_start, uint32_t *mapped_end) {
     return cbm_rust_map_source_range(ctx, start, end, mapped_start, mapped_end);
-}
-
-static void rust_inject_syn_call(RustLSPContext *ctx, const char *callee_qn) {
-    cbm_rust_inject_synthetic_call(ctx, callee_qn);
 }
 
 static void rust_ensure_known_macro_carrier(RustLSPContext *ctx, const char *macro_name,
@@ -3484,156 +1911,25 @@ static void rust_process_function(RustLSPContext *ctx, TSNode func_node, const c
     ctx->type_param_bound_count = saved_bound_count;
 }
 
-/* Walk an `impl_item`, processing each `function_item` inside its body
- * with the appropriate `self_type_qn` (and `self_trait_qn` for trait impls). */
-/* Chalk-lite: record a `T: Trait` bound in the per-function bound
- * environment. The arrays grow by 8 to keep allocs cheap. */
-static void rust_record_type_param_bound(RustLSPContext *ctx, const char *param_name,
-                                         const char *trait_qn) {
-    if (!ctx || !param_name || !trait_qn)
-        return;
-    /* Grow by 8s. */
-    if (ctx->type_param_bound_count % 8 == 0) {
-        int new_cap = ctx->type_param_bound_count + 8;
-        void *narr = cbm_arena_alloc(ctx->arena, new_cap * sizeof(*ctx->type_param_bounds));
-        if (!narr)
-            return;
-        if (ctx->type_param_bounds && ctx->type_param_bound_count > 0) {
-            memcpy(narr, ctx->type_param_bounds,
-                   ctx->type_param_bound_count * sizeof(*ctx->type_param_bounds));
-        }
-        ctx->type_param_bounds = narr;
-    }
-    ctx->type_param_bounds[ctx->type_param_bound_count].param_name =
-        cbm_arena_strdup(ctx->arena, param_name);
-    ctx->type_param_bounds[ctx->type_param_bound_count].trait_qn =
-        cbm_arena_strdup(ctx->arena, trait_qn);
-    ctx->type_param_bound_count++;
+typedef struct {
+    CBMArena *arena;
+    CBMRustTypeParamBound **entries;
+    int *count;
+} RustBoundsView;
+
+RustBoundsView cbm_rust_bounds_view(RustLSPContext *ctx) {
+    return (RustBoundsView){ctx->arena, &ctx->type_param_bounds, &ctx->type_param_bound_count};
 }
 
-/* Look up the first trait bound for a given type-param name. Returns
- * NULL if `name` has no bound recorded. */
+extern const char *cbm_rust_lookup_type_param_bound(RustLSPContext *ctx, const char *name);
+extern void cbm_rust_collect_bounds_from_text(RustLSPContext *ctx, const char *text);
+
 static const char *rust_lookup_type_param_bound(RustLSPContext *ctx, const char *name) {
-    if (!ctx || !name)
-        return NULL;
-    for (int i = 0; i < ctx->type_param_bound_count; i++) {
-        if (strcmp(ctx->type_param_bounds[i].param_name, name) == 0) {
-            return ctx->type_param_bounds[i].trait_qn;
-        }
-    }
-    return NULL;
+    return cbm_rust_lookup_type_param_bound(ctx, name);
 }
 
-/* Parse the impl/function's <T: Bound + Bound, U: Bound> + where clause
- * text into the per-context bound environment. We don't reason about
- * lifetimes; we record only trait bounds and associated-type bindings.
- *
- * Format we accept (simplified TOML-like grammar):
- *   `<T: Clone + Debug, U: Iterator<Item = V>>`
- *   `where T: Clone, U: Iterator<Item = V>`
- *
- * Multiple bounds are split on `+` (top-level), entries on `,`. */
 static void rust_collect_bounds_from_text(RustLSPContext *ctx, const char *text) {
-    if (!ctx || !text)
-        return;
-    /* Walk text, find segments separated by `,` at top depth. For each
-     * segment, split on `:` to get (param, bound-list); split bounds on `+`
-     * at top depth. Resolve each bound through the path resolver to its QN. */
-    int len = (int)strlen(text);
-    int from = 0;
-    while (from < len) {
-        /* Skip whitespace + leading 'where'/punct. */
-        while (from < len && (text[from] == ' ' || text[from] == '\n' || text[from] == '<' ||
-                              text[from] == ',' || text[from] == '>' || text[from] == 'w')) {
-            if (text[from] == 'w' && from + 5 < len && strncmp(text + from, "where", 5) == 0) {
-                from += 5;
-            } else {
-                from++;
-            }
-        }
-        if (from >= len)
-            break;
-
-        /* Param name. */
-        int name_start = from;
-        if (text[from] == '\'') {
-            /* Lifetime — skip. */
-            from++;
-            while (from < len && (isalnum((unsigned char)text[from]) || text[from] == '_'))
-                from++;
-            continue;
-        }
-        while (from < len && (isalnum((unsigned char)text[from]) || text[from] == '_'))
-            from++;
-        int name_end = from;
-        if (name_end == name_start) {
-            from++;
-            continue;
-        }
-        char *pname =
-            cbm_arena_strndup(ctx->arena, text + name_start, (size_t)(name_end - name_start));
-        /* Look for `:`. */
-        while (from < len && (text[from] == ' ' || text[from] == '\t'))
-            from++;
-        if (from >= len || text[from] != ':') {
-            /* No bound; skip to next entry. */
-            while (from < len && text[from] != ',' && text[from] != '>' && text[from] != '\n')
-                from++;
-            continue;
-        }
-        from++; /* consume `:` */
-
-        /* Bound list: split on `+` at depth 0, terminated by `,` / `>` /
-         * end of where clause. */
-        int depth = 0;
-        int bound_start = from;
-        while (from < len) {
-            char c = text[from];
-            if (c == '<' || c == '(' || c == '[')
-                depth++;
-            else if (c == '>' || c == ')' || c == ']') {
-                if (depth == 0)
-                    break;
-                depth--;
-            } else if (depth == 0 && (c == '+' || c == ',' || c == '\n')) {
-                /* End of one bound. */
-                int b_end = from;
-                /* Trim trailing whitespace. */
-                while (b_end > bound_start && (text[b_end - 1] == ' ' || text[b_end - 1] == '\t')) {
-                    b_end--;
-                }
-                /* Trim leading whitespace. */
-                int b_start = bound_start;
-                while (b_start < b_end && (text[b_start] == ' ' || text[b_start] == '\t')) {
-                    b_start++;
-                }
-                if (b_end > b_start) {
-                    char *btext =
-                        cbm_arena_strndup(ctx->arena, text + b_start, (size_t)(b_end - b_start));
-                    /* Strip any `<…>` associated-type suffix for the
-                     * trait QN lookup — we keep the trait name only. */
-                    char *langle = strchr(btext, '<');
-                    if (langle)
-                        *langle = '\0';
-                    const char *qn = rust_resolve_path_expr(ctx, btext);
-                    if (qn) {
-                        rust_record_type_param_bound(ctx, pname, qn);
-                    }
-                }
-                if (c == '+') {
-                    from++;
-                    bound_start = from;
-                    continue;
-                }
-                /* End of entry. */
-                break;
-            }
-            from++;
-        }
-        /* Advance past entry terminator. */
-        if (from < len && (text[from] == ',' || text[from] == '\n'))
-            from++;
-    }
+    cbm_rust_collect_bounds_from_text(ctx, text);
 }
 
 /* Helper: does `name` appear in the impl's `<T, U, ...>` type
