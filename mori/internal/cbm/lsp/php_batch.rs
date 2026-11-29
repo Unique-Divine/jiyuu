@@ -191,8 +191,7 @@ unsafe extern "C" fn cbm_php_run_batch_rust(
 
 /// # Safety
 /// The file context and non-null names borrow the live file and output arena.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_php_emit_call_rust(
+pub(crate) unsafe fn emit_call(
     ctx: *const PhpContext,
     callee: *const c_char,
     strategy: *const c_char,

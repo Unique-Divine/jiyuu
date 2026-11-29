@@ -8,7 +8,7 @@ use crate::php_batch::cbm_php_call_site_view;
 use crate::php_callable_sites::{
     is_first_class_callable, reference_leaf, source_bytes,
 };
-use crate::php_calls::{INVOCATION, REFERENCE, cbm_php_resolve_call};
+use crate::php_calls::{INVOCATION, REFERENCE, resolve_call};
 use crate::php_doc_comments::{cbm_php_bind_doc_tags, cbm_php_clean_doc};
 use crate::php_file_walk::cbm_php_visit_file_statement;
 use crate::php_names::cbm_php_scope_view;
@@ -18,7 +18,6 @@ use crate::php_scopes::cbm_php_process_function_scope;
 use crate::php_statement_bindings::bind_statement;
 
 unsafe extern "C" {
-    fn cbm_php_body_call(ctx: *mut PhpContext, node: &RawNode, reference: bool);
     fn cbm_php_body_named_receiver(
         ctx: *mut PhpContext,
         node: &RawNode,
@@ -32,12 +31,7 @@ unsafe extern "C" {
 
 /// # Safety
 /// The PHP context and call borrow the live source and output arena.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_php_body_call_rust(
-    ctx: *mut PhpContext,
-    node: &RawNode,
-    reference: bool,
-) {
+unsafe fn record_call(ctx: *mut PhpContext, node: &RawNode, reference: bool) {
     if node.is_null() {
         return;
     }
@@ -45,7 +39,7 @@ unsafe extern "C" fn cbm_php_body_call_rust(
     let view = unsafe { cbm_php_call_site_view(ctx) };
     let first = unsafe { view.calls.as_ref() }.map_or(-1, |calls| calls.count);
     let kind = if reference { REFERENCE } else { INVOCATION };
-    unsafe { cbm_php_resolve_call(ctx, call.as_raw(), kind) };
+    unsafe { resolve_call(ctx, call.as_raw(), kind) };
     let site = if reference {
         reference_leaf(call, unsafe { source_bytes(view.source, view.len) })
     } else {
@@ -183,7 +177,7 @@ impl Walk {
             | b"nullsafe_member_call_expression"
             | b"scoped_call_expression" => {
                 let reference = is_first_class_callable(node);
-                unsafe { cbm_php_body_call(self.ctx, raw, reference) };
+                unsafe { record_call(self.ctx, raw, reference) };
                 if !reference {
                     match kind {
                         b"function_call_expression" => {

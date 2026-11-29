@@ -7837,43 +7837,39 @@ TEST(phplsp_callable_sites) {
     cbm_registry_finalize(&reg);
     int mismatches = 0;
     const int count = (int)(sizeof(expected) / sizeof(expected[0]));
-    for (int use_c = 0; use_c <= 1; use_c++) {
-        const char *backend = use_c ? "C" : "Rust";
-        CBMResolvedCallArray calls = {0};
-        PHPLSPContext ctx;
-        php_lsp_init(&ctx, &arena, source, source_len, &reg, "test.main", &calls);
-        ctx.use_c_call_sites = use_c != 0;
-        php_lsp_process_file(&ctx, ts_tree_root_node(tree));
-        if (calls.count != count) {
-            printf("\n  PHP %s callable sites: %d rows, expected %d\n", backend, calls.count, count);
+    CBMResolvedCallArray calls = {0};
+    PHPLSPContext ctx;
+    php_lsp_init(&ctx, &arena, source, source_len, &reg, "test.main", &calls);
+    php_lsp_process_file(&ctx, ts_tree_root_node(tree));
+    if (calls.count != count) {
+        printf("\n  PHP callable sites: %d rows, expected %d\n", calls.count, count);
+        mismatches++;
+    }
+    for (int i = 0; i < calls.count && i < count; i++) {
+        const CBMResolvedCall *call = &calls.items[i];
+        const char *anchor = strstr(source, expected[i].anchor);
+        uint32_t start = anchor ? (uint32_t)((size_t)(anchor - source) + expected[i].offset)
+                                : UINT32_MAX;
+        uint32_t end = start + (uint32_t)expected[i].length;
+        if (call->kind != expected[i].kind || call->site_start_byte != start ||
+            call->site_end_byte != end ||
+            !phplookup_same(call->caller_qn, "test.main.walk") ||
+            !phplookup_same(call->callee_qn, expected[i].callee) ||
+            !phplookup_same(call->strategy, expected[i].strategy) ||
+            call->confidence != expected[i].confidence || call->reason ||
+            call->source_origin || call->callee_sig) {
+            printf("\n  PHP callable sites row %d: got %s [%d %u-%u], "
+                   "expected %s [%d %u-%u]\n", i,
+                   call->callee_qn ? call->callee_qn : "(null)", call->kind,
+                   call->site_start_byte, call->site_end_byte, expected[i].callee,
+                   expected[i].kind, start, end);
             mismatches++;
-        }
-        for (int i = 0; i < calls.count && i < count; i++) {
-            const CBMResolvedCall *call = &calls.items[i];
-            const char *anchor = strstr(source, expected[i].anchor);
-            uint32_t start = anchor ? (uint32_t)((size_t)(anchor - source) + expected[i].offset)
-                                    : UINT32_MAX;
-            uint32_t end = start + (uint32_t)expected[i].length;
-            if (call->kind != expected[i].kind || call->site_start_byte != start ||
-                call->site_end_byte != end ||
-                !phplookup_same(call->caller_qn, "test.main.walk") ||
-                !phplookup_same(call->callee_qn, expected[i].callee) ||
-                !phplookup_same(call->strategy, expected[i].strategy) ||
-                call->confidence != expected[i].confidence || call->reason ||
-                call->source_origin || call->callee_sig) {
-                printf("\n  PHP %s callable sites row %d: got %s [%d %u-%u], "
-                       "expected %s [%d %u-%u]\n", backend, i,
-                       call->callee_qn ? call->callee_qn : "(null)", call->kind,
-                       call->site_start_byte, call->site_end_byte, expected[i].callee,
-                       expected[i].kind, start, end);
-                mismatches++;
-            }
         }
     }
     cbm_arena_destroy(&arena);
     ts_tree_delete(tree);
     ASSERT_EQ(0, mismatches);
-    printf("\n  Compared metadata and spans for %d PHP callable site rows and two suppressed dynamic names.\n", count);
+    printf("\n  Checked metadata and spans for %d PHP callable site rows and two suppressed dynamic names.\n", count);
     PASS();
 }
 

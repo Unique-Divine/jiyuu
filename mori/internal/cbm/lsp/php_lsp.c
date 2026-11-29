@@ -272,8 +272,6 @@ void cbm_php_write_doc_alias_table(PHPLSPContext *ctx, const CBMPHPDocAliases *a
 }
 
 extern bool cbm_php_call_has_dynamic_member(const TSNode *node, const char *source, int len);
-extern void cbm_php_callable_reference_leaf(const TSNode *node, const char *source, int len,
-                                            TSNode *out);
 
 /* ── expression evaluation ──────────────────────────────────────── */
 
@@ -347,40 +345,6 @@ const CBMType *php_eval_expr_type(PHPLSPContext *ctx, TSNode node) {
     return cbm_php_eval_expression(ctx, &node);
 }
 
-/* ── emit ───────────────────────────────────────────────────────── */
-
-static void emit_resolved_reason_kind(PHPLSPContext *ctx, const char *callee_qn,
-                                      const char *strategy, float confidence, const char *reason,
-                                      CBMResolvedKind kind) {
-    if (!ctx->resolved_calls || !callee_qn || !ctx->enclosing_func_qn)
-        return;
-    CBMResolvedCall rc = {0};
-    rc.caller_qn = ctx->enclosing_func_qn;
-    rc.callee_qn = callee_qn;
-    rc.strategy = strategy;
-    rc.confidence = confidence;
-    rc.reason = reason;
-    rc.kind = kind;
-    cbm_resolvedcall_push(ctx->resolved_calls, ctx->arena, rc);
-}
-
-static TSNode php_callable_reference_leaf(PHPLSPContext *ctx, TSNode call) {
-    TSNode leaf = {0};
-    cbm_php_callable_reference_leaf(&call, ctx->source, ctx->source_len, &leaf);
-    cbm_ffi_ts_node_written(&leaf);
-    return leaf;
-}
-
-static void php_stamp_resolved_site(PHPLSPContext *ctx, int first, TSNode site) {
-    if (!ctx->resolved_calls || ts_node_is_null(site) || first < 0) {
-        return;
-    }
-    for (int i = first; i < ctx->resolved_calls->count; i++) {
-        ctx->resolved_calls->items[i].site_start_byte = ts_node_start_byte(site);
-        ctx->resolved_calls->items[i].site_end_byte = ts_node_end_byte(site);
-    }
-}
-
 /* ── call resolution ────────────────────────────────────────────── */
 
 typedef struct {
@@ -395,11 +359,6 @@ void cbm_php_visit_short_functions(const PHPLSPContext *ctx, const char *name,
                                    CBMPHPFunctionVisitor visit, void *data);
 const char *cbm_php_eval_receiver(PHPLSPContext *ctx, const TSNode *node);
 bool cbm_php_dynamic_member_reference(PHPLSPContext *ctx, const TSNode *node);
-void cbm_php_emit_call(PHPLSPContext *ctx, const char *qn, const char *strategy,
-                       float confidence, const char *reason, int kind);
-extern void cbm_php_resolve_call(PHPLSPContext *ctx, const TSNode *call, int kind);
-extern void cbm_php_emit_call_rust(PHPLSPContext *ctx, const char *qn, const char *strategy,
-                                   float confidence, const char *reason, int kind);
 
 CBMPHPCallFunctionView cbm_php_call_function_view(const CBMRegisteredFunc *row) {
     return (CBMPHPCallFunctionView){row->qualified_name, row->receiver_type, row->short_name};
@@ -432,21 +391,8 @@ bool cbm_php_dynamic_member_reference(PHPLSPContext *ctx, const TSNode *node) {
     return cbm_php_call_has_dynamic_member(node, ctx->source, ctx->source_len);
 }
 
-void cbm_php_emit_call(PHPLSPContext *ctx, const char *qn, const char *strategy,
-                       float confidence, const char *reason, int kind) {
-    if (ctx->use_c_call_sites)
-        emit_resolved_reason_kind(ctx, qn, strategy, confidence, reason, (CBMResolvedKind)kind);
-    else
-        cbm_php_emit_call_rust(ctx, qn, strategy, confidence, reason, kind);
-}
-
-static void php_resolve_call(PHPLSPContext *ctx, TSNode call, CBMResolvedKind kind) {
-    cbm_php_resolve_call(ctx, &call, (int)kind);
-}
-
 bool cbm_php_is_receiver_type(const CBMType *type);
 CBMScope *cbm_php_swap_scope(PHPLSPContext *ctx, CBMScope *scope);
-void cbm_php_body_call(PHPLSPContext *ctx, const TSNode *node, bool reference);
 bool cbm_php_body_named_receiver(PHPLSPContext *ctx, const TSNode *node, const char **name);
 const char *cbm_php_body_swap_class(PHPLSPContext *ctx, const char *name);
 
@@ -469,7 +415,6 @@ typedef struct {
 } CBMPHPCallSiteView;
 
 CBMPHPCallSiteView cbm_php_call_site_view(const PHPLSPContext *ctx);
-extern void cbm_php_body_call_rust(PHPLSPContext *ctx, const TSNode *node, bool reference);
 
 CBMPHPCallSiteView cbm_php_call_site_view(const PHPLSPContext *ctx) {
     return (CBMPHPCallSiteView){ctx->source, ctx->source_len, ctx->resolved_calls,
@@ -481,22 +426,6 @@ void cbm_php_push_call(CBMResolvedCallArray *calls, CBMArena *arena, const CBMRe
 void cbm_php_push_call(CBMResolvedCallArray *calls, CBMArena *arena, const CBMResolvedCall *row) {
     CBM_MSAN_WRITTEN(row, sizeof(*row));
     cbm_resolvedcall_push(calls, arena, *row);
-}
-
-static void php_body_call_c(PHPLSPContext *ctx, const TSNode *node, bool reference) {
-    cbm_ffi_ts_node_written(node);
-    int first = ctx->resolved_calls ? ctx->resolved_calls->count : -1;
-    php_resolve_call(ctx, *node,
-                     reference ? CBM_RESOLVED_CALL_REFERENCE : CBM_RESOLVED_INVOCATION);
-    TSNode site = reference ? php_callable_reference_leaf(ctx, *node) : *node;
-    php_stamp_resolved_site(ctx, first, site);
-}
-
-void cbm_php_body_call(PHPLSPContext *ctx, const TSNode *node, bool reference) {
-    if (ctx->use_c_call_sites)
-        php_body_call_c(ctx, node, reference);
-    else
-        cbm_php_body_call_rust(ctx, node, reference);
 }
 
 bool cbm_php_body_named_receiver(PHPLSPContext *ctx, const TSNode *node, const char **name) {

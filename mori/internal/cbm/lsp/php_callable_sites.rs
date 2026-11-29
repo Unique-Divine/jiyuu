@@ -150,23 +150,3 @@ unsafe extern "C" fn cbm_php_call_has_dynamic_member(
             source_bytes(source, len)
         })
 }
-
-/// # Safety
-/// The node belongs to the live tree for the borrowed source bytes. The output
-/// points to writable space for one node, which still borrows that tree.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_php_callable_reference_leaf(
-    node: &RawNode,
-    source: *const c_char,
-    len: c_int,
-    out: &mut RawNode,
-) {
-    *out = if node.is_null() {
-        RawNode::NULL
-    } else {
-        reference_leaf(unsafe { Node::from_root(node) }, unsafe {
-            source_bytes(source, len)
-        })
-        .map_or(RawNode::NULL, |leaf| *leaf.as_raw())
-    };
-}
