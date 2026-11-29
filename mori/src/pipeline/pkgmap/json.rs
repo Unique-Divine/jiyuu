@@ -7,10 +7,10 @@ use std::ptr::NonNull;
 
 use super::c_bytes;
 
-pub(super) struct Document(NonNull<c_void>);
+pub(crate) struct Document(NonNull<c_void>);
 
 #[derive(Clone, Copy)]
-pub(super) struct Value<'a>(*const c_void, PhantomData<&'a Document>);
+pub(crate) struct Value<'a>(*const c_void, PhantomData<&'a Document>);
 
 impl Document {
     pub fn read(bytes: &[u8]) -> Option<Self> {

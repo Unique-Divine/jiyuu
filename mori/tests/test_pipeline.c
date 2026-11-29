@@ -28165,7 +28165,7 @@ TEST(gitdiff_parse_hunks_deletion) {
     PASS();
 }
 
-/* ── Config helpers (pass_configures.c) ───────────────────────── */
+/* ── Config helpers (configures.rs) ───────────────────────── */
 
 TEST(configures_is_env_var_name) {
     ASSERT(cbm_is_env_var_name("DATABASE_URL"));

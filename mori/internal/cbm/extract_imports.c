@@ -17,8 +17,6 @@
 /* Local constants for magic number elimination. */
 enum {
     MIN_WOLFRAM_CHILDREN = 2,
-    /* Nested `#if` branches followed while collecting C includes. */
-    C_INCLUDE_NEST_LIMIT = 64,
     SECOND_IDX = 1,
 };
 
@@ -1491,126 +1489,10 @@ CBMPyNamespaceStatus cbm_extract_python_namespace_facts(CBMExtractCtx *ctx) {
 
 // --- ES module imports (JS/TS/TSX) ---
 // import X from "Y"; import {A, B} from "Y"; import * as X from "Y"
-// const X = require("Y")
-
-// Find the source string node in an ES import_statement.
-static TSNode find_es_source_node(TSNode node) {
-    TSNode source_node = ts_node_child_by_field_name(node, TS_FIELD("source"));
-    if (ts_node_is_null(source_node)) {
-        uint32_t nc = ts_node_child_count(node);
-        for (int j = (int)nc - SKIP_ONE; j >= 0; j--) {
-            TSNode c = ts_node_child(node, (uint32_t)j);
-            const char *ck = ts_node_type(c);
-            if (strcmp(ck, "string") == 0 || strcmp(ck, "string_literal") == 0) {
-                return c;
-            }
-        }
-    }
-    return source_node;
-}
-
-// Process named_imports: import {A, B as C} from "path".
-static bool process_named_imports(CBMExtractCtx *ctx, TSNode sub, const char *path) {
-    CBMArena *a = ctx->arena;
-    bool found = false;
-    uint32_t nc2 = ts_node_child_count(sub);
-    for (uint32_t m = 0; m < nc2; m++) {
-        TSNode imp_spec = ts_node_child(sub, m);
-        if (strcmp(ts_node_type(imp_spec), "import_specifier") != 0) {
-            continue;
-        }
-        TSNode local = ts_node_child_by_field_name(imp_spec, TS_FIELD("alias"));
-        TSNode orig = ts_node_child_by_field_name(imp_spec, TS_FIELD("name"));
-        if (ts_node_is_null(orig) && ts_node_child_count(imp_spec) > 0) {
-            orig = ts_node_child(imp_spec, 0);
-        }
-        if (!ts_node_is_null(orig)) {
-            char *member = cbm_node_text(a, orig, ctx->source);
-            char *local_name =
-                !ts_node_is_null(local) ? cbm_node_text(a, local, ctx->source) : member;
-            /* The member the local binds survives an alias: a call through
-             * `navigate` from `{ get as navigate }` is the module's `get`. */
-            CBMImport imp = {.local_name = local_name, .module_path = path, .member = member};
-            cbm_imports_push(&ctx->result->imports, a, imp);
-            found = true;
-        }
-    }
-    return found;
-}
-
-// Process an import_clause node: default, namespace, and named imports.
-static bool process_import_clause(CBMExtractCtx *ctx, TSNode clause, const char *path) {
-    CBMArena *a = ctx->arena;
-    bool found = false;
-    uint32_t cc = ts_node_child_count(clause);
-    for (uint32_t k = 0; k < cc; k++) {
-        TSNode sub = ts_node_child(clause, k);
-        const char *sk = ts_node_type(sub);
-        if (strcmp(sk, "identifier") == 0) {
-            char *name = cbm_node_text(a, sub, ctx->source);
-            CBMImport imp = {.local_name = name, .module_path = path, .is_default = true};
-            cbm_imports_push(&ctx->result->imports, a, imp);
-            found = true;
-        } else if (strcmp(sk, "namespace_import") == 0) {
-            TSNode as_name = ts_node_child_by_field_name(sub, TS_FIELD("name"));
-            if (ts_node_is_null(as_name) && ts_node_child_count(sub) > 0) {
-                as_name = ts_node_child(sub, ts_node_child_count(sub) - SKIP_ONE);
-            }
-            if (!ts_node_is_null(as_name)) {
-                char *name = cbm_node_text(a, as_name, ctx->source);
-                CBMImport imp = {.local_name = name, .module_path = path};
-                cbm_imports_push(&ctx->result->imports, a, imp);
-                found = true;
-            }
-        } else if (strcmp(sk, "named_imports") == 0) {
-            if (process_named_imports(ctx, sub, path)) {
-                found = true;
-            }
-        }
-    }
-    return found;
-}
-
-/* Static imports for JavaScript, ArkTS, and embedded scripts. */
-static bool process_es_import_statement(CBMExtractCtx *ctx, TSNode node) {
-    CBMArena *a = ctx->arena;
-    TSNode source_node = find_es_source_node(node);
-    if (ts_node_is_null(source_node)) {
-        return false;
-    }
-    char *path = strip_quotes(a, cbm_node_text(a, source_node, ctx->source));
-    if (!path || !path[0]) {
-        return false;
-    }
-    uint32_t nc = ts_node_child_count(node);
-    bool found = false;
-    for (uint32_t j = 0; j < nc; j++) {
-        TSNode child = ts_node_child(node, j);
-        const char *ck = ts_node_type(child);
-        if (strcmp(ck, "identifier") == 0) {
-            char *name = cbm_node_text(a, child, ctx->source);
-            CBMImport imp = {.local_name = name, .module_path = path};
-            cbm_imports_push(&ctx->result->imports, a, imp);
-            found = true;
-        } else if (strcmp(ck, "import_clause") == 0) {
-            if (process_import_clause(ctx, child, path)) {
-                found = true;
-            }
-        }
-    }
-    if (!found) {
-        /* A side-effect import (`import './polyfills'`) binds no name. */
-        CBMImport imp = {
-            .local_name = path_last(a, path), .module_path = path, .local_name_synthesized = true};
-        cbm_imports_push(&ctx->result->imports, a, imp);
-    }
-    return true;
-}
-
 /* The sink receives nodes borrowed from the live tree. C keeps ownership
  * of import rows and their strings. */
 typedef bool (*ts_static_import_emit_t)(void *, TSNode, const TSNode *, const TSNode *, bool);
-extern bool mori_ts_extract_static_import(TSNode node, void *context, ts_static_import_emit_t emit);
+extern bool mori_es_extract_static_import(TSNode node, void *context, ts_static_import_emit_t emit);
 
 typedef struct {
     CBMExtractCtx *ctx;
@@ -1650,153 +1532,62 @@ static bool emit_ts_static_import(void *context, TSNode source, const TSNode *lo
     return true;
 }
 
-static bool process_ts_static_import(CBMExtractCtx *ctx, TSNode node) {
+static bool process_rust_es_static_import(void *context, TSNode node, bool typescript) {
+    CBMExtractCtx *ctx = context;
     TSStaticImportOutput output = {.ctx = ctx};
-    if (!mori_ts_extract_static_import(node, &output, emit_ts_static_import)) {
+    cbm_ffi_ts_node_written(&node);
+    if (!mori_es_extract_static_import(node, &output, emit_ts_static_import)) {
         return false;
     }
-    cbm_log_debug("extract.ts_static_import", "implementation", "rust", "file",
-                  ctx->rel_path ? ctx->rel_path : "");
+    if (typescript) {
+        cbm_log_debug("extract.ts_static_import", "implementation", "rust", "file",
+                      ctx->rel_path ? ctx->rel_path : "");
+    }
     return true;
 }
 
-/* The identifier a require call is bound to when no declarator holds the call
- * itself: a lazy assignment `winston = require('winston')`, or a declarator
- * over one member `const dns = require('dns').promises`. NULL otherwise. */
-static const char *commonjs_require_bound_name(CBMExtractCtx *ctx, TSNode parent) {
-    if (ts_node_is_null(parent)) {
-        return NULL;
-    }
-    TSNode name = {0};
-    const char *kind = ts_node_type(parent);
-    if (strcmp(kind, "assignment_expression") == 0) {
-        name = ts_node_child_by_field_name(parent, TS_FIELD("left"));
-    } else if (strcmp(kind, "member_expression") == 0) {
-        TSNode declarator = ts_node_parent(parent);
-        if (!ts_node_is_null(declarator) &&
-            strcmp(ts_node_type(declarator), "variable_declarator") == 0) {
-            name = ts_node_child_by_field_name(declarator, TS_FIELD("name"));
-        }
-    }
-    if (ts_node_is_null(name) || strcmp(ts_node_type(name), "identifier") != 0) {
-        return NULL;
-    }
-    return cbm_node_text(ctx->arena, name, ctx->source);
+typedef struct {
+    const char *data;
+    size_t len;
+} NativeImportBytes;
+
+typedef struct {
+    NativeImportBytes local;
+    NativeImportBytes path;
+    NativeImportBytes member;
+    bool is_default;
+    bool local_name_synthesized;
+    int kind;
+} NativeImportRow;
+
+typedef void (*native_import_emit_t)(void *, const NativeImportRow *);
+typedef bool (*es_static_extract_t)(void *, TSNode, bool);
+extern void mori_es_extract_imports(TSNode root, const char *source, size_t source_len,
+                                   void *context, native_import_emit_t emit,
+                                   es_static_extract_t extract_static, bool typescript);
+
+static void emit_native_import(void *context, const NativeImportRow *row) {
+    CBMExtractCtx *ctx = context;
+    CBMArena *arena = ctx->arena;
+    CBM_MSAN_WRITTEN(row, sizeof(*row));
+    /* PHP grouped paths can be assembled in Rust. The synthesized local name
+     * can borrow a suffix of these same bytes. */
+    CBM_MSAN_WRITTEN(row->path.data, row->path.len);
+    CBMImport import = {
+        .local_name = cbm_arena_strndup(arena, row->local.data, row->local.len),
+        .module_path = cbm_arena_strndup(arena, row->path.data, row->path.len),
+        .member = cbm_arena_strndup(arena, row->member.data, row->member.len),
+        .is_default = row->is_default,
+        .local_name_synthesized = row->local_name_synthesized,
+        .kind = (CBMImportKind)row->kind,
+    };
+    cbm_imports_push(&ctx->result->imports, arena, import);
 }
 
-/* Handle CommonJS `require("path")` call_expression nodes.  The local name
- * is derived from the enclosing variable_declarator / assignment when
- * possible (so `const foo = require('./foo')` emits local_name="foo"),
- * otherwise falls back to the last path component. */
-static bool process_commonjs_require(CBMExtractCtx *ctx, TSNode call) {
-    CBMArena *a = ctx->arena;
-    if (ts_node_child_count(call) < MIN_WOLFRAM_CHILDREN) {
-        return false;
-    }
-    /* Callee must be the identifier "require". */
-    TSNode fn = ts_node_child_by_field_name(call, TS_FIELD("function"));
-    if (ts_node_is_null(fn)) {
-        fn = ts_node_child(call, 0);
-    }
-    if (ts_node_is_null(fn)) {
-        return false;
-    }
-    const char *fn_kind = ts_node_type(fn);
-    if (strcmp(fn_kind, "identifier") != 0) {
-        return false;
-    }
-    char *fn_name = cbm_node_text(a, fn, ctx->source);
-    if (!fn_name || strcmp(fn_name, "require") != 0) {
-        return false;
-    }
-
-    /* First string literal child of the argument list is the module path. */
-    TSNode args = ts_node_child_by_field_name(call, TS_FIELD("arguments"));
-    if (ts_node_is_null(args)) {
-        return false;
-    }
-    uint32_t argc = ts_node_named_child_count(args);
-    char *path = NULL;
-    for (uint32_t i = 0; i < argc; i++) {
-        TSNode arg = ts_node_named_child(args, i);
-        const char *ak = ts_node_type(arg);
-        if (strcmp(ak, "string") == 0 || strcmp(ak, "string_literal") == 0 ||
-            strcmp(ak, "template_string") == 0) {
-            path = strip_quotes(a, cbm_node_text(a, arg, ctx->source));
-            break;
-        }
-    }
-    if (!path || !path[0]) {
-        return false;
-    }
-
-    /* Infer local name from enclosing variable_declarator.  Tree-sitter's JS
-     * grammar wraps `const foo = require(..)` as
-     *   lexical_declaration → variable_declarator { name: identifier, value: call } */
-    const char *local_name = NULL;
-    TSNode parent = ts_node_parent(call);
-    if (!ts_node_is_null(parent) && strcmp(ts_node_type(parent), "variable_declarator") == 0) {
-        TSNode name_node = ts_node_child_by_field_name(parent, TS_FIELD("name"));
-        if (!ts_node_is_null(name_node) && strcmp(ts_node_type(name_node), "identifier") == 0) {
-            local_name = cbm_node_text(a, name_node, ctx->source);
-        }
-    }
-    /* No declarator binds the module (`require('x').y`, a destructuring, a
-     * lazy assignment or a bare side-effect require): the path's last segment
-     * stands in. It is still a real binding when the statement binds exactly
-     * that name (#1128). */
-    bool synthesized = local_name == NULL;
-    if (synthesized) {
-        local_name = path_last(a, path);
-        const char *bound = commonjs_require_bound_name(ctx, parent);
-        synthesized = !(bound && local_name && strcmp(bound, local_name) == 0);
-    }
-
-    CBMImport imp = {
-        .local_name = local_name, .module_path = path, .local_name_synthesized = synthesized};
-    cbm_imports_push(&ctx->result->imports, a, imp);
-    return true;
-}
-
-static void walk_es_imports(CBMExtractCtx *ctx, TSNode root, bool rust_static) {
-    TSNodeStack stack;
-    ts_nstack_init(&stack, ctx, CBM_SZ_512);
-    ts_nstack_push(&stack, root);
-
-    while (stack.count > 0) {
-        TSNode node = ts_nstack_pop(&stack);
-        const char *kind = ts_node_type(node);
-        bool push_children = true;
-
-        if (strcmp(kind, "import_statement") == 0) {
-            push_children = rust_static ? !process_ts_static_import(ctx, node)
-                                        : !process_es_import_statement(ctx, node);
-        } else if (strcmp(kind, "export_statement") == 0) {
-            /* Re-export: `export { x } from './mod'` / `export * from './mod'`.
-             * It carries a `source` string just like an import and creates the
-             * same module dependency. */
-            TSNode src = ts_node_child_by_field_name(node, TS_FIELD("source"));
-            if (!ts_node_is_null(src)) {
-                char *path = strip_quotes(ctx->arena, cbm_node_text(ctx->arena, src, ctx->source));
-                if (path && path[0]) {
-                    /* A re-export binds no local name in this file. */
-                    CBMImport imp = {.local_name = path_last(ctx->arena, path),
-                                     .module_path = path,
-                                     .local_name_synthesized = true};
-                    cbm_imports_push(&ctx->result->imports, ctx->arena, imp);
-                }
-            }
-        } else if (strcmp(kind, "call_expression") == 0) {
-            /* CommonJS require() — only consume the node if we recognized
-             * it as a require call; otherwise keep traversing the children. */
-            if (process_commonjs_require(ctx, node)) {
-                push_children = false;
-            }
-        }
-
-        if (push_children) {
-            ts_nstack_push_children(&stack, node);
-        }
+static void walk_es_imports(CBMExtractCtx *ctx, TSNode root, bool typescript) {
+    if (ctx->source_len >= 0) {
+        mori_es_extract_imports(root, ctx->source, (size_t)ctx->source_len, ctx, emit_native_import,
+                                process_rust_es_static_import, typescript);
     }
 }
 
@@ -1808,36 +1599,14 @@ static void parse_es_imports(CBMExtractCtx *ctx) {
 // --- Java imports ---
 // import_declaration -> scoped_identifier
 
+extern void mori_java_extract_imports(TSNode root, const char *source, size_t source_len,
+                                     void *context, native_import_emit_t emit);
+
 static void parse_java_imports(CBMExtractCtx *ctx) {
-    CBMArena *a = ctx->arena;
-
-    TSTreeCursor cursor = ts_tree_cursor_new(ctx->root);
-    if (!ts_tree_cursor_goto_first_child(&cursor)) {
-        ts_tree_cursor_delete(&cursor);
-        return;
+    if (ctx->source_len >= 0) {
+        mori_java_extract_imports(ctx->root, ctx->source, (size_t)ctx->source_len, ctx,
+                                  emit_native_import);
     }
-    do {
-        TSNode node = ts_tree_cursor_current_node(&cursor);
-        if (strcmp(ts_node_type(node), "import_declaration") != 0) {
-            continue;
-        }
-
-        // Get the full import path (skip "import" and "static" keywords)
-        uint32_t nc = ts_node_child_count(node);
-        for (uint32_t j = 0; j < nc; j++) {
-            TSNode child = ts_node_child(node, j);
-            const char *ck = ts_node_type(child);
-            if (strcmp(ck, "scoped_identifier") == 0 || strcmp(ck, "identifier") == 0) {
-                char *path = cbm_node_text(a, child, ctx->source);
-                if (path && path[0]) {
-                    CBMImport imp = {.local_name = path_last(a, path), .module_path = path};
-                    cbm_imports_push(&ctx->result->imports, a, imp);
-                }
-                break;
-            }
-        }
-    } while (ts_tree_cursor_goto_next_sibling(&cursor));
-    ts_tree_cursor_delete(&cursor);
 }
 
 // --- Rust imports ---
@@ -1917,307 +1686,52 @@ static void parse_rust_imports(CBMExtractCtx *ctx) {
 // --- C/C++ imports ---
 // preproc_include -> path or string_literal
 
-// Find the path node inside a preproc_include/preproc_import node.
-static TSNode find_include_path_node(TSNode node) {
-    TSNode path_node = ts_node_child_by_field_name(node, TS_FIELD("path"));
-    if (ts_node_is_null(path_node)) {
-        uint32_t nc = ts_node_child_count(node);
-        for (uint32_t j = 0; j < nc; j++) {
-            TSNode c = ts_node_child(node, j);
-            const char *ck = ts_node_type(c);
-            if (strcmp(ck, "string_literal") == 0 || strcmp(ck, "system_lib_string") == 0) {
-                return c;
-            }
-        }
-    }
-    return path_node;
-}
-
-// Strip angle brackets from a system include path (<stdio.h> → stdio.h).
-static char *strip_angle_brackets(CBMArena *a, char *path) {
-    if (path && path[0] == '<') {
-        size_t len = strlen(path);
-        if (len > SKIP_ONE && path[len - SKIP_ONE] == '>') {
-            return cbm_arena_strndup(a, path + SKIP_ONE, len - PAIR_LEN);
-        }
-    }
-    return path;
-}
-
-/* Node kinds that only group file-level items: the branches of `#if` /
- * `#ifdef` (an include guard is one) and the body of `extern "C" { ... }`. */
-static bool is_c_include_container(const char *kind) {
-    return strcmp(kind, "preproc_if") == 0 || strcmp(kind, "preproc_ifdef") == 0 ||
-           strcmp(kind, "preproc_else") == 0 || strcmp(kind, "preproc_elif") == 0 ||
-           strcmp(kind, "preproc_elifdef") == 0 || strcmp(kind, "linkage_specification") == 0 ||
-           strcmp(kind, "declaration_list") == 0;
-}
-
-/* Collect the includes among `parent`'s children, descending into
- * preprocessor branches: every header keeps its includes inside its include
- * guard, so the top level alone gave a guarded header no imports at all. */
-static void parse_c_imports_in(CBMExtractCtx *ctx, TSNode parent, int depth) {
-    CBMArena *a = ctx->arena;
-
-    TSTreeCursor cursor = ts_tree_cursor_new(parent);
-    if (!ts_tree_cursor_goto_first_child(&cursor)) {
-        ts_tree_cursor_delete(&cursor);
-        return;
-    }
-    do {
-        TSNode node = ts_tree_cursor_current_node(&cursor);
-        const char *kind = ts_node_type(node);
-        if (strcmp(kind, "preproc_include") != 0 && strcmp(kind, "preproc_import") != 0) {
-            if (depth < C_INCLUDE_NEST_LIMIT && is_c_include_container(kind)) {
-                parse_c_imports_in(ctx, node, depth + SKIP_ONE);
-            }
-            continue;
-        }
-
-        TSNode path_node = find_include_path_node(node);
-        if (ts_node_is_null(path_node)) {
-            continue;
-        }
-
-        char *path = strip_quotes(a, cbm_node_text(a, path_node, ctx->source));
-        path = strip_angle_brackets(a, path);
-        if (!path || !path[0]) {
-            continue;
-        }
-
-        CBMImport imp = {.local_name = path_last(a, path), .module_path = path};
-        cbm_imports_push(&ctx->result->imports, a, imp);
-    } while (ts_tree_cursor_goto_next_sibling(&cursor));
-    ts_tree_cursor_delete(&cursor);
-}
+extern void mori_c_extract_include_imports(TSNode root, const char *source, size_t source_len,
+                                          void *context, native_import_emit_t emit);
 
 static void parse_c_imports(CBMExtractCtx *ctx) {
-    parse_c_imports_in(ctx, ctx->root, 0);
+    if (ctx->source_len >= 0) {
+        mori_c_extract_include_imports(ctx->root, ctx->source, (size_t)ctx->source_len, ctx,
+                                       emit_native_import);
+    }
 }
 
 // --- Ruby imports ---
 // call nodes: require("X"), require_relative("X")
 
-// Check if a Ruby call node is a require/require_relative, return method name or NULL.
-static const char *ruby_require_method(CBMArena *a, TSNode node, const char *source) {
-    TSNode method = ts_node_child_by_field_name(node, TS_FIELD("method"));
-    if (ts_node_is_null(method) && ts_node_child_count(node) > 0) {
-        method = ts_node_child(node, 0);
-    }
-    if (ts_node_is_null(method)) {
-        return NULL;
-    }
-    char *name = cbm_node_text(a, method, source);
-    if (!name || (strcmp(name, "require") != 0 && strcmp(name, "require_relative") != 0)) {
-        return NULL;
-    }
-    return name;
-}
-
-// Extract string argument from a Ruby require/require_relative call.
-static char *extract_ruby_require_arg(CBMArena *a, TSNode node, const char *source) {
-    TSNode args = ts_node_child_by_field_name(node, TS_FIELD("arguments"));
-    if (ts_node_is_null(args)) {
-        if (ts_node_child_count(node) > SECOND_IDX) {
-            args = ts_node_child(node, SECOND_IDX);
-        }
-    }
-    if (ts_node_is_null(args)) {
-        return NULL;
-    }
-
-    uint32_t ac = ts_node_child_count(args);
-    for (uint32_t j = 0; j < ac; j++) {
-        TSNode c = ts_node_child(args, j);
-        const char *ck = ts_node_type(c);
-        if (strcmp(ck, "string") == 0 || strcmp(ck, "string_literal") == 0) {
-            return strip_quotes(a, cbm_node_text(a, c, source));
-        }
-    }
-    return strip_quotes(a, cbm_node_text(a, args, source));
-}
+extern void mori_ruby_extract_imports(TSNode root, const char *source, size_t source_len,
+                                     void *context, native_import_emit_t emit);
 
 static void parse_ruby_imports(CBMExtractCtx *ctx) {
-    CBMArena *a = ctx->arena;
-
-    TSTreeCursor cursor = ts_tree_cursor_new(ctx->root);
-    if (!ts_tree_cursor_goto_first_child(&cursor)) {
-        ts_tree_cursor_delete(&cursor);
-        return;
+    if (ctx->source_len >= 0) {
+        mori_ruby_extract_imports(ctx->root, ctx->source, (size_t)ctx->source_len, ctx,
+                                  emit_native_import);
     }
-    do {
-        TSNode node = ts_tree_cursor_current_node(&cursor);
-        const char *kind = ts_node_type(node);
-        if (strcmp(kind, "call") != 0 && strcmp(kind, "command_call") != 0) {
-            continue;
-        }
-
-        if (!ruby_require_method(a, node, ctx->source)) {
-            continue;
-        }
-
-        char *arg_text = extract_ruby_require_arg(a, node, ctx->source);
-        if (!arg_text || !arg_text[0]) {
-            continue;
-        }
-
-        CBMImport imp = {.local_name = path_last(a, arg_text), .module_path = arg_text};
-        cbm_imports_push(&ctx->result->imports, a, imp);
-    } while (ts_tree_cursor_goto_next_sibling(&cursor));
-    ts_tree_cursor_delete(&cursor);
 }
 
 // --- Lua imports ---
 // function_call: require("X")
 
+extern void mori_lua_extract_imports(TSNode root, const char *source, size_t source_len,
+                                    void *context, native_import_emit_t emit);
+
 static void parse_lua_imports(CBMExtractCtx *ctx) {
-    CBMArena *a = ctx->arena;
-
-    TSTreeCursor cursor = ts_tree_cursor_new(ctx->root);
-    if (!ts_tree_cursor_goto_first_child(&cursor)) {
-        ts_tree_cursor_delete(&cursor);
-        return;
+    if (ctx->source_len >= 0) {
+        mori_lua_extract_imports(ctx->root, ctx->source, (size_t)ctx->source_len, ctx,
+                                 emit_native_import);
     }
-    do {
-        TSNode node = ts_tree_cursor_current_node(&cursor);
-        // Lua: local X = require("Y") → assignment_statement or variable_declaration
-        // containing function_call(require, "Y")
-        char *text = cbm_node_text(a, node, ctx->source);
-        if (!text) {
-            continue;
-        }
-        if (strstr(text, "require") == NULL) {
-            continue;
-        }
-
-        // Simple extraction: find require("...") pattern in node text
-        const char *req = strstr(text, "require");
-        if (!req) {
-            continue;
-        }
-
-        // Find the string argument
-        const char *open = strchr(req, '(');
-        if (!open) {
-            open = strchr(req, '"');
-        }
-        if (!open) {
-            open = strchr(req, '\'');
-        }
-        if (!open) {
-            continue;
-        }
-
-        const char *q1 = strchr(open, '"');
-        const char *q2 = strchr(open, '\'');
-        if (!q1 && !q2) {
-            continue;
-        }
-        const char *start = q1 && (!q2 || q1 < q2) ? q1 : q2;
-        char delim = *start;
-        start++;
-        const char *end = strchr(start, delim);
-        if (!end) {
-            continue;
-        }
-
-        char *mod = cbm_arena_strndup(a, start, (size_t)(end - start));
-        CBMImport imp = {.local_name = path_last(a, mod), .module_path = mod};
-        cbm_imports_push(&ctx->result->imports, a, imp);
-    } while (ts_tree_cursor_goto_next_sibling(&cursor));
-    ts_tree_cursor_delete(&cursor);
 }
 
 // --- R imports: library()/require()/source() + box::use() (#218) ---
 
-// Emit an IMPORTS edge for a module path string (strips a trailing [symbols]
-// list and surrounding quotes; uses the last path segment as the local name).
-static void r_push_import(CBMExtractCtx *ctx, const char *raw) {
-    CBMArena *a = ctx->arena;
-    if (!raw || !raw[0]) {
-        return;
-    }
-    char *mod = strip_quotes(a, raw);
-    // box::use specs look like "shiny[moduleServer, NS]" or
-    // "app/logic/validation[validate_input]" — the module path is the part
-    // before the '[' symbol list.
-    char *bracket = strchr(mod, '[');
-    if (bracket) {
-        *bracket = '\0';
-    }
-    // Trim trailing whitespace left by truncation.
-    size_t len = strlen(mod);
-    while (len > 0 && (mod[len - SKIP_ONE] == ' ' || mod[len - SKIP_ONE] == '\t' ||
-                       mod[len - SKIP_ONE] == '\n')) {
-        mod[--len] = '\0';
-    }
-    if (mod[0] == '\0') {
-        return;
-    }
-    CBMImport imp = {.local_name = path_last(a, mod), .module_path = mod};
-    cbm_imports_push(&ctx->result->imports, a, imp);
-}
-
-// Recursively scan R for import-producing calls.
-static void r_collect_imports(CBMExtractCtx *ctx, TSNode node) { // NOLINT(misc-no-recursion)
-    if (strcmp(ts_node_type(node), "call") == 0) {
-        TSNode fn = ts_node_child_by_field_name(node, TS_FIELD("function"));
-        TSNode args = ts_node_child_by_field_name(node, TS_FIELD("arguments"));
-        if (!ts_node_is_null(fn) && !ts_node_is_null(args)) {
-            const char *ft = ts_node_type(fn);
-            if (strcmp(ft, "namespace_operator") == 0) {
-                // box::use(mod[syms], pkg/path[syms], ...) — one IMPORTS per arg.
-                TSNode lhs = ts_node_child_by_field_name(fn, TS_FIELD("lhs"));
-                TSNode rhs = ts_node_child_by_field_name(fn, TS_FIELD("rhs"));
-                char *lt =
-                    ts_node_is_null(lhs) ? NULL : cbm_node_text(ctx->arena, lhs, ctx->source);
-                char *rt =
-                    ts_node_is_null(rhs) ? NULL : cbm_node_text(ctx->arena, rhs, ctx->source);
-                if (lt && rt && strcmp(lt, "box") == 0 && strcmp(rt, "use") == 0) {
-                    uint32_t na = ts_node_named_child_count(args);
-                    for (uint32_t i = 0; i < na; i++) {
-                        TSNode arg = ts_node_named_child(args, i);
-                        if (strcmp(ts_node_type(arg), "argument") != 0) {
-                            continue;
-                        }
-                        TSNode val = ts_node_child_by_field_name(arg, TS_FIELD("value"));
-                        if (!ts_node_is_null(val)) {
-                            r_push_import(ctx, cbm_node_text(ctx->arena, val, ctx->source));
-                        }
-                    }
-                }
-            } else if (strcmp(ft, "identifier") == 0) {
-                // library(pkg) / require(pkg) / requireNamespace("pkg") /
-                // loadNamespace("pkg") / source("file.R") — first arg is the module.
-                char *fname = cbm_node_text(ctx->arena, fn, ctx->source);
-                if (fname &&
-                    (strcmp(fname, "library") == 0 || strcmp(fname, "require") == 0 ||
-                     strcmp(fname, "requireNamespace") == 0 ||
-                     strcmp(fname, "loadNamespace") == 0 || strcmp(fname, "source") == 0)) {
-                    uint32_t na = ts_node_named_child_count(args);
-                    for (uint32_t i = 0; i < na; i++) {
-                        TSNode arg = ts_node_named_child(args, i);
-                        if (strcmp(ts_node_type(arg), "argument") != 0) {
-                            continue;
-                        }
-                        TSNode val = ts_node_child_by_field_name(arg, TS_FIELD("value"));
-                        if (!ts_node_is_null(val)) {
-                            r_push_import(ctx, cbm_node_text(ctx->arena, val, ctx->source));
-                        }
-                        break; // first positional argument only
-                    }
-                }
-            }
-        }
-    }
-    uint32_t n = ts_node_named_child_count(node);
-    for (uint32_t i = 0; i < n; i++) {
-        r_collect_imports(ctx, ts_node_named_child(node, i));
-    }
-}
+extern void mori_r_extract_imports(TSNode root, const char *source, size_t source_len,
+                                  void *context, native_import_emit_t emit);
 
 static void parse_r_imports(CBMExtractCtx *ctx) {
-    r_collect_imports(ctx, ctx->root);
+    if (ctx->source_len >= 0) {
+        mori_r_extract_imports(ctx->root, ctx->source, (size_t)ctx->source_len, ctx,
+                               emit_native_import);
+    }
 }
 
 // --- Generic import parsing for languages with simple import_declaration ---
@@ -2296,40 +1810,22 @@ static void parse_generic_imports(CBMExtractCtx *ctx, const char *node_type) {
     ts_tree_cursor_delete(&cursor);
 }
 
-// --- Kotlin imports ---
-// tree-sitter-kotlin nests imports: source_file -> import_list -> import_header*.
-// parse_generic_imports only scans the DIRECT children of root, and "import" is
-// the keyword token (anon_sym_import), not a statement node — so a generic
-// match on "import" finds nothing.  Descend into import_list (and accept a bare
-// import_header for grammar variants) and reuse the generic path extractors.
 static void extract_one_import_header(CBMExtractCtx *ctx, TSNode header) {
     if (!try_generic_path_fields(ctx, header)) {
         generic_import_from_text(ctx, header);
     }
 }
 
+// --- Kotlin imports ---
+
+extern void mori_kotlin_extract_imports(TSNode root, const char *source, size_t source_len,
+                                       void *context, native_import_emit_t emit);
+
 static void parse_kotlin_imports(CBMExtractCtx *ctx) {
-    TSTreeCursor cursor = ts_tree_cursor_new(ctx->root);
-    if (!ts_tree_cursor_goto_first_child(&cursor)) {
-        ts_tree_cursor_delete(&cursor);
-        return;
+    if (ctx->source_len >= 0) {
+        mori_kotlin_extract_imports(ctx->root, ctx->source, (size_t)ctx->source_len, ctx,
+                                    emit_native_import);
     }
-    do {
-        TSNode node = ts_tree_cursor_current_node(&cursor);
-        const char *kind = ts_node_type(node);
-        if (strcmp(kind, "import_header") == 0) {
-            extract_one_import_header(ctx, node);
-        } else if (strcmp(kind, "import_list") == 0) {
-            uint32_t nc = ts_node_child_count(node);
-            for (uint32_t j = 0; j < nc; j++) {
-                TSNode child = ts_node_child(node, j);
-                if (strcmp(ts_node_type(child), "import_header") == 0) {
-                    extract_one_import_header(ctx, child);
-                }
-            }
-        }
-    } while (ts_tree_cursor_goto_next_sibling(&cursor));
-    ts_tree_cursor_delete(&cursor);
 }
 
 // Find the first descendant node of `type` (DFS, pre-order). Returns true and
@@ -2510,182 +2006,27 @@ static void parse_wolfram_imports(CBMExtractCtx *ctx) {
 }
 
 // --- PHP imports ---
-// tree-sitter-php models `use Foo\Bar;` as a `namespace_use_declaration`
-// containing one or more `namespace_use_clause` nodes (each a qualified_name,
-// optionally aliased via `as`).  Grouped `use Foo\{A, B};` uses a
-// `namespace_use_group` with `namespace_use_group_clause` children.  The bare
-// require/include forms remain `expression_statement`s and are still handled by
-// the text fallback.  Take the first qualified_name/name descendant of each
-// clause as the module path.
-// `use function` / `use const` carry the keyword as an anonymous direct child
-// of the declaration (flat form) or of the clause (grouped form
-// `use A\{function f, const C, K}`). DEFAULT when neither is present.
-static CBMImportKind php_use_kind(TSNode node) {
-    uint32_t n = ts_node_child_count(node);
-    for (uint32_t i = 0; i < n; i++) {
-        TSNode c = ts_node_child(node, i);
-        if (ts_node_is_named(c)) {
-            continue;
-        }
-        const char *k = ts_node_type(c);
-        if (strcmp(k, "function") == 0) {
-            return CBM_IMPORT_KIND_FUNCTION;
-        }
-        if (strcmp(k, "const") == 0) {
-            return CBM_IMPORT_KIND_CONST;
-        }
-    }
-    return CBM_IMPORT_KIND_DEFAULT;
-}
 
-static void emit_php_use_clause(CBMExtractCtx *ctx, TSNode clause, const char *group_prefix,
-                                CBMImportKind decl_kind) {
-    CBMArena *a = ctx->arena;
-    // The path node is the qualified_name / namespace_name / name child.
-    TSNode path_node = clause;
-    bool found = false;
-    static const char *path_kinds[] = {"qualified_name", "namespace_name", "name", NULL};
-    for (const char **k = path_kinds; *k && !found; k++) {
-        if (find_first_descendant_of(clause, *k, &path_node)) {
-            found = true;
-        }
-    }
-    if (!found) {
-        return;
-    }
-    char *path = cbm_node_text(a, path_node, ctx->source);
-    if (!path || !path[0]) {
-        return;
-    }
-    if (group_prefix && group_prefix[0]) {
-        path = cbm_arena_sprintf(a, "%s\\%s", group_prefix, path);
-    }
-    // Alias: an `as` clause provides a trailing identifier (the second name).
-    TSNode alias = ts_node_child_by_field_name(clause, TS_FIELD("alias"));
-    const char *local =
-        !ts_node_is_null(alias) ? cbm_node_text(a, alias, ctx->source) : path_last(a, path);
-    CBMImportKind kind = decl_kind != CBM_IMPORT_KIND_DEFAULT ? decl_kind : php_use_kind(clause);
-    CBMImport imp = {.local_name = local, .module_path = path, .kind = kind};
-    cbm_imports_push(&ctx->result->imports, a, imp);
-}
-
-static void emit_php_use_decl(CBMExtractCtx *ctx, TSNode decl) {
-    CBMArena *a = ctx->arena;
-    const CBMImportKind decl_kind = php_use_kind(decl);
-    // Grouped form: namespace_use_group with a leading prefix qualified_name.
-    TSNode group = decl;
-    if (find_first_descendant_of(decl, "namespace_use_group", &group)) {
-        // The prefix is the qualified_name sibling preceding the group within decl.
-        char *prefix = NULL;
-        uint32_t dc = ts_node_named_child_count(decl);
-        for (uint32_t i = 0; i < dc; i++) {
-            TSNode c = ts_node_named_child(decl, i);
-            const char *ck = ts_node_type(c);
-            if (strcmp(ck, "qualified_name") == 0 || strcmp(ck, "namespace_name") == 0 ||
-                strcmp(ck, "name") == 0) {
-                prefix = cbm_node_text(a, c, ctx->source);
-                break;
-            }
-        }
-        uint32_t gc = ts_node_named_child_count(group);
-        for (uint32_t i = 0; i < gc; i++) {
-            TSNode clause = ts_node_named_child(group, i);
-            const char *ck = ts_node_type(clause);
-            if (strcmp(ck, "namespace_use_group_clause") == 0 ||
-                strcmp(ck, "namespace_use_clause") == 0) {
-                emit_php_use_clause(ctx, clause, prefix, decl_kind);
-            }
-        }
-        return;
-    }
-    // Flat form: one or more namespace_use_clause children.
-    uint32_t dc = ts_node_named_child_count(decl);
-    bool any = false;
-    for (uint32_t i = 0; i < dc; i++) {
-        TSNode clause = ts_node_named_child(decl, i);
-        if (strcmp(ts_node_type(clause), "namespace_use_clause") == 0) {
-            emit_php_use_clause(ctx, clause, NULL, decl_kind);
-            any = true;
-        }
-    }
-    if (!any) {
-        // Some grammar versions inline the path directly under the declaration.
-        emit_php_use_clause(ctx, decl, NULL, decl_kind);
-    }
-}
+extern void mori_php_extract_imports(TSNode root, const char *source, size_t source_len,
+                                    void *context, native_import_emit_t emit);
 
 static void parse_php_imports(CBMExtractCtx *ctx) {
-    TSTreeCursor cursor = ts_tree_cursor_new(ctx->root);
-    if (!ts_tree_cursor_goto_first_child(&cursor)) {
-        ts_tree_cursor_delete(&cursor);
-        return;
+    if (ctx->source_len >= 0) {
+        mori_php_extract_imports(ctx->root, ctx->source, (size_t)ctx->source_len, ctx,
+                                 emit_native_import);
     }
-    do {
-        TSNode node = ts_tree_cursor_current_node(&cursor);
-        const char *kind = ts_node_type(node);
-        if (strcmp(kind, "namespace_use_declaration") == 0) {
-            emit_php_use_decl(ctx, node);
-        } else if (strcmp(kind, "expression_statement") == 0) {
-            // require / include / require_once / include_once
-            if (!try_generic_path_fields(ctx, node)) {
-                generic_import_from_text(ctx, node);
-            }
-        }
-    } while (ts_tree_cursor_goto_next_sibling(&cursor));
-    ts_tree_cursor_delete(&cursor);
 }
 
 // --- C# imports ---
-// tree-sitter-c-sharp models `using System.Text;` as a `using_directive`.
-// The namespace path is a `qualified_name`/`identifier` child.  For an alias
-// form `using F = System.IO.File;` the directive has a `name` field holding the
-// alias identifier `F` and a separate qualified_name on the right of `=` — the
-// generic path-field extractor wrongly returns the alias `F`, so we instead
-// take the LAST qualified_name/identifier (the real namespace/type), and use
-// the `name` field as local_name when present.
+
+extern void mori_csharp_extract_imports(TSNode root, const char *source, size_t source_len,
+                                       void *context, native_import_emit_t emit);
+
 static void parse_csharp_imports(CBMExtractCtx *ctx) {
-    CBMArena *a = ctx->arena;
-    TSTreeCursor cursor = ts_tree_cursor_new(ctx->root);
-    if (!ts_tree_cursor_goto_first_child(&cursor)) {
-        ts_tree_cursor_delete(&cursor);
-        return;
+    if (ctx->source_len >= 0) {
+        mori_csharp_extract_imports(ctx->root, ctx->source, (size_t)ctx->source_len, ctx,
+                                    emit_native_import);
     }
-    do {
-        TSNode node = ts_tree_cursor_current_node(&cursor);
-        if (strcmp(ts_node_type(node), "using_directive") != 0) {
-            continue;
-        }
-        // Find the right-most qualified_name / identifier (the namespace/type),
-        // which is the import target even in the alias form `using F = X;`.
-        TSNode path_node = node;
-        bool found = false;
-        uint32_t nc = ts_node_named_child_count(node);
-        for (int i = (int)nc - 1; i >= 0; i--) {
-            TSNode c = ts_node_named_child(node, (uint32_t)i);
-            const char *ck = ts_node_type(c);
-            if (strcmp(ck, "qualified_name") == 0 || strcmp(ck, "identifier") == 0 ||
-                strcmp(ck, "member_access_expression") == 0 || strcmp(ck, "name") == 0) {
-                path_node = c;
-                found = true;
-                break;
-            }
-        }
-        char *path = found ? cbm_node_text(a, path_node, ctx->source) : NULL;
-        if (!path || !path[0]) {
-            // Fallback to text stripping (handles `using static X;`).
-            if (!try_generic_path_fields(ctx, node)) {
-                generic_import_from_text(ctx, node);
-            }
-            continue;
-        }
-        // Alias name, if any.
-        TSNode alias = ts_node_child_by_field_name(node, TS_FIELD("alias"));
-        const char *local =
-            !ts_node_is_null(alias) ? cbm_node_text(a, alias, ctx->source) : path_last(a, path);
-        CBMImport imp = {.local_name = local, .module_path = path};
-        cbm_imports_push(&ctx->result->imports, a, imp);
-    } while (ts_tree_cursor_goto_next_sibling(&cursor));
-    ts_tree_cursor_delete(&cursor);
 }
 
 // --- Generic spec-driven imports ---
