@@ -29,6 +29,7 @@
  */
 #include "test_framework.h"
 #include "cbm.h"
+#include "../src/foundation/hash_table.h"
 #include "../src/pipeline/lsp_resolve.h"
 #include "lsp/kotlin_lsp.h"
 #include <inttypes.h>
@@ -42,6 +43,12 @@ extern const CBMType *cbm_kotlin_stdlib_method_return_type(CBMArena *arena,
                                                           const char *class_qn,
                                                           const char *method);
 extern char *cbm_kotlin_repair_source(CBMArena *arena, const char *source, int len, int *out_len);
+extern const char *cbm_kotlin_resolve_class_name_c(KotlinLSPContext *ctx, const char *name);
+extern const char *cbm_kotlin_resolve_function_name_c(KotlinLSPContext *ctx, const char *name);
+extern const char *cbm_kotlin_parse_package_header(CBMArena *arena, const char *source,
+                                                   size_t len, const TSNode *node);
+extern const char *cbm_kotlin_parse_package_header_c(KotlinLSPContext *ctx, TSNode node);
+extern void cbm_kotlin_parse_import_directive_c(KotlinLSPContext *ctx, TSNode node);
 
 /* ── helpers ───────────────────────────────────────────────── */
 
@@ -1794,6 +1801,143 @@ TEST(ktlsp_source_repair_regression) {
     PASS();
 }
 
+TEST(ktlsp_names_and_imports_parity) {
+    const char source[] =
+        "package demo . use\n"
+        "import external.Network as Alias\n"
+        "import wildcard.*\n"
+        "import external.back as pick\n"
+        "import external.Leaf\n";
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_kotlin()));
+    TSTree *tree = ts_parser_parse_string(parser, NULL, source, sizeof(source) - 1);
+    ASSERT_NOT_NULL(tree);
+    TSNode root = ts_tree_root_node(tree);
+    ASSERT_TRUE(!ts_node_has_error(root));
+
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry, fallback;
+    cbm_registry_init(&fallback, &arena);
+    cbm_registry_init(&registry, &arena);
+    registry.fallback = &fallback;
+    cbm_kotlin_stdlib_register(&fallback, &arena);
+
+    const char *const class_qns[] = {"demo.use.PackageFirst", "BareFirst", "wildcard.WildcardType"};
+    for (size_t i = 0; i < sizeof(class_qns) / sizeof(class_qns[0]); i++) {
+        cbm_registry_add_type(&fallback, (CBMRegisteredType){.qualified_name = class_qns[i]});
+    }
+    const CBMRegisteredFunc functions[] = {
+        {.qualified_name = "external.back", .short_name = "back"},
+        {.qualified_name = "external.Module.ModuleCall", .short_name = "ModuleCall"},
+        {.qualified_name = "external.extension.skip", .short_name = "skip",
+         .receiver_type = "external.R"},
+        {.qualified_name = "demo.use.skip", .short_name = "skip"},
+        {.qualified_name = "wildcard.route", .short_name = "route"},
+        {.qualified_name = "external.Unique.fire", .short_name = "fire"},
+        {.qualified_name = "a.a.tie", .short_name = "tie"},
+        {.qualified_name = "b.b.tie", .short_name = "tie"},
+    };
+    for (size_t i = 0; i < sizeof(functions) / sizeof(functions[0]); i++) {
+        cbm_registry_add_func(&fallback, functions[i]);
+    }
+    cbm_registry_add_func(&registry, functions[5]);
+    CBMHashTable *cross = cbm_ht_create(8);
+    ASSERT_NOT_NULL(cross);
+    cbm_ht_set(cross, "Across", (void *)"external.Across");
+    cbm_ht_set(cross, "Ambiguous", (void *)"");
+
+    KotlinLSPContext actual, reference;
+    CBMResolvedCallArray resolved = {0};
+    kotlin_lsp_init(&actual, &arena, source, sizeof(source) - 1, &registry, "", "demo.Main",
+                    "demo", NULL, &resolved);
+    kotlin_lsp_init(&reference, &arena, source, sizeof(source) - 1, &registry, "", "demo.Main",
+                    "demo", NULL, &resolved);
+    actual.cross_type_short = cross;
+    reference.cross_type_short = cross;
+    kotlin_lsp_process_file(&actual, root);
+    TSNode package = ts_node_named_child(root, 0);
+    reference.package_qn = cbm_kotlin_parse_package_header_c(&reference, package);
+    ASSERT_STR_EQ("demo.use", actual.package_qn);
+    ASSERT_STR_EQ(reference.package_qn, actual.package_qn);
+    TSNode empty = {0};
+    ASSERT_STR_EQ("", cbm_kotlin_parse_package_header(&arena, source, sizeof(source) - 1, &empty));
+    ASSERT_STR_EQ("", cbm_kotlin_parse_package_header_c(&reference, empty));
+    cbm_kotlin_parse_import_directive_c(&reference, empty);
+    for (uint32_t i = 1; i < ts_node_named_child_count(root); i++) {
+        TSNode imported = ts_node_named_child(root, i);
+        if (strcmp(ts_node_type(imported), "import_list") == 0) {
+            for (uint32_t j = 0; j < ts_node_named_child_count(imported); j++) {
+                cbm_kotlin_parse_import_directive_c(&reference, ts_node_named_child(imported, j));
+            }
+        } else {
+            cbm_kotlin_parse_import_directive_c(&reference, imported);
+        }
+    }
+    ASSERT_EQ(4, actual.import_count);
+    ASSERT_EQ(reference.import_count, actual.import_count);
+    for (int i = 0; i < actual.import_count; i++) {
+        ASSERT_STR_EQ(reference.import_locals[i], actual.import_locals[i]);
+        ASSERT_STR_EQ(reference.import_targets[i], actual.import_targets[i]);
+        ASSERT_EQ(reference.import_kinds[i], actual.import_kinds[i]);
+    }
+
+    const struct {
+        const char *local;
+        const char *target;
+        CBMKotlinUseKind kind;
+    } extra[] = {
+        {"PackageFirst", "external.PackageFirst", CBM_KT_USE_TYPE},
+        {"BareFirst", "external.BareFirst", CBM_KT_USE_TYPE},
+        {"Dup", "external.Property", CBM_KT_USE_PROPERTY},
+        {"Dup", "external.First", CBM_KT_USE_UNKNOWN},
+        {"Dup", "external.Second", CBM_KT_USE_TYPE},
+        {"ModuleCall", "external.Module", CBM_KT_USE_FUNCTION},
+        {"skip", "external.extension.skip", CBM_KT_USE_FUNCTION},
+    };
+    for (size_t i = 0; i < sizeof(extra) / sizeof(extra[0]); i++) {
+        kotlin_lsp_add_import(&reference, extra[i].local, extra[i].target, extra[i].kind);
+        kotlin_lsp_add_import(&actual, extra[i].local, extra[i].target, extra[i].kind);
+    }
+    for (int i = 0; i < 32; i++) {
+        kotlin_lsp_add_import(&reference, "Dup", "external.Later", CBM_KT_USE_TYPE);
+        kotlin_lsp_add_import(&actual, "Dup", "external.Later", CBM_KT_USE_TYPE);
+    }
+    const struct {
+        const char *name;
+        const char *expected;
+    } classes[] = {
+        {NULL, NULL}, {"", NULL}, {"outside.Type", "outside.Type"},
+        {"PackageFirst", "demo.use.PackageFirst"}, {"BareFirst", "BareFirst"},
+        {"Alias", "external.Network"}, {"Leaf", "external.Leaf"},
+        {"Dup", "external.First"}, {"WildcardType", "wildcard.WildcardType"},
+        {"String", "kotlin.String"}, {"Across", "external.Across"},
+        {"Ambiguous", "demo.use.Ambiguous"}, {"Missing", "demo.use.Missing"},
+    }, calls[] = {
+        {NULL, NULL}, {"", NULL}, {"outside.call", "outside.call"},
+        {"pick", "external.back"}, {"Alias", NULL},
+        {"ModuleCall", "external.Module.ModuleCall"}, {"skip", "demo.use.skip"},
+        {"route", "wildcard.route"}, {"println", "kotlin.io.println"},
+        {"fire", "external.Unique.fire"}, {"tie", NULL}, {"missing", NULL},
+    };
+    for (size_t i = 0; i < sizeof(classes) / sizeof(classes[0]); i++) {
+        ASSERT_STR_EQ(classes[i].expected, cbm_kotlin_resolve_class_name_c(&reference, classes[i].name));
+        ASSERT_STR_EQ(classes[i].expected, kotlin_resolve_class_name(&actual, classes[i].name));
+    }
+    for (size_t i = 0; i < sizeof(calls) / sizeof(calls[0]); i++) {
+        ASSERT_STR_EQ(calls[i].expected, cbm_kotlin_resolve_function_name_c(&reference, calls[i].name));
+        ASSERT_STR_EQ(calls[i].expected, kotlin_resolve_function_name(&actual, calls[i].name));
+    }
+    cbm_ht_free(cross);
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+    ts_parser_delete(parser);
+    printf("\n  Verified %zu Kotlin name cases and %d import rows.\n",
+           sizeof(classes) / sizeof(classes[0]) + sizeof(calls) / sizeof(calls[0]), 4);
+    PASS();
+}
+
 /* ── suite registration ────────────────────────────────────── */
 
 SUITE(kotlin_lsp) {
@@ -1801,6 +1945,7 @@ SUITE(kotlin_lsp) {
     RUN_TEST(ktlsp_builtins_regression);
     RUN_TEST(ktlsp_member_lookup_regression);
     RUN_TEST(ktlsp_source_repair_regression);
+    RUN_TEST(ktlsp_names_and_imports_parity);
     RUN_TEST(ktlsp_package_set);
     RUN_TEST(ktlsp_explicit_import_function);
     RUN_TEST(ktlsp_explicit_import_type);
