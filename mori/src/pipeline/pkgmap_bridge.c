@@ -225,13 +225,17 @@ bool cbm_pkgmap_json_bool(const yyjson_val *value, bool *boolean) {
     return yyjson_is_bool(value);
 }
 
-bool cbm_pkgmap_json_array_size(const yyjson_val *value, size_t *count) {
+bool cbm_pkgmap_json_array_first(const yyjson_val *value, size_t *count,
+                                 const yyjson_val **next) {
     *count = yyjson_arr_size(value);
+    *next = yyjson_arr_get_first(value);
     return yyjson_is_arr(value);
 }
 
-const yyjson_val *cbm_pkgmap_json_array_at(const yyjson_val *value, size_t index) {
-    return yyjson_arr_get(value, index);
+const yyjson_val *cbm_pkgmap_json_array_next(const yyjson_val **next) {
+    const yyjson_val *value = *next;
+    *next = unsafe_yyjson_get_next(value);
+    return value;
 }
 
 yyjson_mut_val *cbm_pkgmap_json_object(yyjson_mut_doc *doc) {
