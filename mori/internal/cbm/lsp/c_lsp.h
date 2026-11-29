@@ -215,11 +215,11 @@ uint64_t cbm_c_lsp_test_dedup_hash(const char *caller, const char *type, const c
 bool cbm_c_lsp_test_dedup_insert(CBMCLSPTestSet *set, uint64_t hash, bool reject_allocation);
 bool cbm_c_lsp_test_dedup_contains(const CBMCLSPTestSet *set, uint64_t hash);
 void cbm_c_lsp_test_dedup_free(CBMCLSPTestSet *set);
-bool cbm_c_lsp_test_type_first_alloc(CTypeFirstIndex *ix, CBMArena *arena, int cap, bool legacy);
+bool cbm_c_lsp_test_type_first_alloc(CTypeFirstIndex *ix, CBMArena *arena, int cap);
 void cbm_c_lsp_test_type_first_note(CTypeFirstIndex *ix, CBMArena *arena,
-                                    const CBMTypeRegistry *reg, int index, bool legacy);
+                                    const CBMTypeRegistry *reg, int index);
 int cbm_c_lsp_test_type_first_find(const CTypeFirstIndex *ix, const CBMTypeRegistry *reg,
-                                   const char *qn, bool legacy);
+                                   const char *qn);
 // Field lookup through c_lsp.c's Rust bridge. field_name NULL
 // resolves the receiver type; field_type non-NULL receives the field's type
 // and the call returns NULL; otherwise the call returns the declaring type.

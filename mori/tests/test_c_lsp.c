@@ -1932,39 +1932,36 @@ TEST(clsp_type_first_duplicate_and_growth) {
         {.qualified_name = duplicate}, {.qualified_name = "Q"},
     };
     CBMTypeRegistry reg = {.types = types, .type_count = 4};
-    for (int implementation = 0; implementation < 2; implementation++) {
-        bool legacy = implementation == 0;
-        CBMArena scratch;
-        cbm_arena_init(&scratch);
-        CTypeFirstIndex index = {0};
-        ASSERT_TRUE(cbm_c_lsp_test_type_first_alloc(&index, &scratch, 4, legacy));
-        ASSERT_EQ(cbm_c_lsp_test_type_first_find(&index, &reg, "A", legacy), -1);
+    CBMArena scratch;
+    cbm_arena_init(&scratch);
+    CTypeFirstIndex index = {0};
+    ASSERT_TRUE(cbm_c_lsp_test_type_first_alloc(&index, &scratch, 4));
+    ASSERT_EQ(cbm_c_lsp_test_type_first_find(&index, &reg, "A"), -1);
 
-        // A, I, Q, and Y share their low hash bits at both capacities.
-        (void)cbm_lsp_work_take();
-        cbm_c_lsp_test_type_first_note(&index, &scratch, &reg, 0, legacy);
-        cbm_c_lsp_test_type_first_note(&index, &scratch, &reg, 1, legacy);
-        ASSERT_EQ(cbm_lsp_work_take(), 1);
-        ASSERT_EQ(index.cap, 4);
-        ASSERT_EQ(index.count, 2);
+    // A, I, Q, and Y share their low hash bits at both capacities.
+    (void)cbm_lsp_work_take();
+    cbm_c_lsp_test_type_first_note(&index, &scratch, &reg, 0);
+    cbm_c_lsp_test_type_first_note(&index, &scratch, &reg, 1);
+    ASSERT_EQ(cbm_lsp_work_take(), 1);
+    ASSERT_EQ(index.cap, 4);
+    ASSERT_EQ(index.count, 2);
 
-        cbm_c_lsp_test_type_first_note(&index, &scratch, &reg, 2, legacy);
-        ASSERT_EQ(cbm_lsp_work_take(), 1);
-        ASSERT_EQ(index.cap, 8);
-        ASSERT_EQ(index.count, 2);
-        ASSERT_EQ(cbm_c_lsp_test_type_first_find(&index, &reg, "A", legacy), 0);
-        ASSERT_EQ(cbm_c_lsp_test_type_first_find(&index, &reg, "I", legacy), 1);
-        ASSERT_EQ(cbm_lsp_work_take(), 1);
+    cbm_c_lsp_test_type_first_note(&index, &scratch, &reg, 2);
+    ASSERT_EQ(cbm_lsp_work_take(), 1);
+    ASSERT_EQ(index.cap, 8);
+    ASSERT_EQ(index.count, 2);
+    ASSERT_EQ(cbm_c_lsp_test_type_first_find(&index, &reg, "A"), 0);
+    ASSERT_EQ(cbm_c_lsp_test_type_first_find(&index, &reg, "I"), 1);
+    ASSERT_EQ(cbm_lsp_work_take(), 1);
 
-        cbm_c_lsp_test_type_first_note(&index, &scratch, &reg, 3, legacy);
-        ASSERT_EQ(cbm_lsp_work_take(), 2);
-        ASSERT_EQ(index.count, 3);
-        ASSERT_EQ(cbm_c_lsp_test_type_first_find(&index, &reg, "Q", legacy), 3);
-        ASSERT_EQ(cbm_lsp_work_take(), 2);
-        ASSERT_EQ(cbm_c_lsp_test_type_first_find(&index, &reg, "Y", legacy), -1);
-        ASSERT_EQ(cbm_lsp_work_take(), 3);
-        cbm_arena_destroy(&scratch);
-    }
+    cbm_c_lsp_test_type_first_note(&index, &scratch, &reg, 3);
+    ASSERT_EQ(cbm_lsp_work_take(), 2);
+    ASSERT_EQ(index.count, 3);
+    ASSERT_EQ(cbm_c_lsp_test_type_first_find(&index, &reg, "Q"), 3);
+    ASSERT_EQ(cbm_lsp_work_take(), 2);
+    ASSERT_EQ(cbm_c_lsp_test_type_first_find(&index, &reg, "Y"), -1);
+    ASSERT_EQ(cbm_lsp_work_take(), 3);
+    cbm_arena_destroy(&scratch);
     PASS();
 }
 
@@ -1975,35 +1972,32 @@ TEST(clsp_type_first_allocation_fallback) {
     };
     CBMTypeRegistry reg = {.types = types, .type_count = 4};
     CBMArena closed = {0};
-    for (int implementation = 0; implementation < 2; implementation++) {
-        bool legacy = implementation == 0;
-        CBMArena scratch;
-        cbm_arena_init(&scratch);
-        CTypeFirstIndex index = {0};
+    CBMArena scratch;
+    cbm_arena_init(&scratch);
+    CTypeFirstIndex index = {0};
 
-        ASSERT_FALSE(cbm_c_lsp_test_type_first_alloc(&index, &closed, 4, legacy));
-        ASSERT_EQ(index.cap, 0);
-        (void)cbm_lsp_work_take();
-        ASSERT_EQ(cbm_c_lsp_test_type_first_find(&index, &reg, "A", legacy), 0);
-        ASSERT_EQ(cbm_lsp_work_take(), 1);
+    ASSERT_FALSE(cbm_c_lsp_test_type_first_alloc(&index, &closed, 4));
+    ASSERT_EQ(index.cap, 0);
+    (void)cbm_lsp_work_take();
+    ASSERT_EQ(cbm_c_lsp_test_type_first_find(&index, &reg, "A"), 0);
+    ASSERT_EQ(cbm_lsp_work_take(), 1);
 
-        ASSERT_TRUE(cbm_c_lsp_test_type_first_alloc(&index, &scratch, 4, legacy));
-        cbm_c_lsp_test_type_first_note(&index, &scratch, &reg, 0, legacy);
-        cbm_c_lsp_test_type_first_note(&index, &scratch, &reg, 1, legacy);
-        cbm_c_lsp_test_type_first_note(&index, &closed, &reg, 2, legacy);
-        ASSERT_EQ(index.cap, 0);
-        ASSERT_EQ(index.count, 2);
-        cbm_c_lsp_test_type_first_note(&index, &scratch, &reg, 3, legacy);
-        ASSERT_EQ(index.cap, 0);
-        (void)cbm_lsp_work_take();
-        ASSERT_EQ(cbm_c_lsp_test_type_first_find(&index, &reg, "A", legacy), 0);
-        ASSERT_EQ(cbm_lsp_work_take(), 1);
-        ASSERT_EQ(cbm_c_lsp_test_type_first_find(&index, &reg, "Q", legacy), 3);
-        ASSERT_EQ(cbm_lsp_work_take(), 4);
-        ASSERT_EQ(cbm_c_lsp_test_type_first_find(&index, &reg, "Y", legacy), -1);
-        ASSERT_EQ(cbm_lsp_work_take(), 4);
-        cbm_arena_destroy(&scratch);
-    }
+    ASSERT_TRUE(cbm_c_lsp_test_type_first_alloc(&index, &scratch, 4));
+    cbm_c_lsp_test_type_first_note(&index, &scratch, &reg, 0);
+    cbm_c_lsp_test_type_first_note(&index, &scratch, &reg, 1);
+    cbm_c_lsp_test_type_first_note(&index, &closed, &reg, 2);
+    ASSERT_EQ(index.cap, 0);
+    ASSERT_EQ(index.count, 2);
+    cbm_c_lsp_test_type_first_note(&index, &scratch, &reg, 3);
+    ASSERT_EQ(index.cap, 0);
+    (void)cbm_lsp_work_take();
+    ASSERT_EQ(cbm_c_lsp_test_type_first_find(&index, &reg, "A"), 0);
+    ASSERT_EQ(cbm_lsp_work_take(), 1);
+    ASSERT_EQ(cbm_c_lsp_test_type_first_find(&index, &reg, "Q"), 3);
+    ASSERT_EQ(cbm_lsp_work_take(), 4);
+    ASSERT_EQ(cbm_c_lsp_test_type_first_find(&index, &reg, "Y"), -1);
+    ASSERT_EQ(cbm_lsp_work_take(), 4);
+    cbm_arena_destroy(&scratch);
     PASS();
 }
 
