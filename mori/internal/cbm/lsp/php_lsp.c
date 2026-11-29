@@ -2273,7 +2273,32 @@ void php_lsp_collect_declaration(PHPLSPContext *ctx, TSNode decl) {
     cbm_php_collect_declaration(ctx, &decl);
 }
 
+extern void cbm_php_collect_file_declarations(PHPLSPContext *ctx, const TSNode *root);
+extern void cbm_php_process_file(PHPLSPContext *ctx, const TSNode *root);
+void cbm_php_visit_file_class(PHPLSPContext *ctx, const TSNode *node);
+void cbm_php_visit_file_function(PHPLSPContext *ctx, const TSNode *node);
+void cbm_php_visit_file_statement(PHPLSPContext *ctx, const TSNode *node);
+
 void php_lsp_process_file(PHPLSPContext *ctx, TSNode root) {
+    cbm_php_process_file(ctx, &root);
+}
+
+void cbm_php_visit_file_class(PHPLSPContext *ctx, const TSNode *node) {
+    cbm_ffi_ts_node_written(node);
+    process_class_decl(ctx, *node);
+}
+
+void cbm_php_visit_file_function(PHPLSPContext *ctx, const TSNode *node) {
+    cbm_ffi_ts_node_written(node);
+    process_function_like(ctx, *node);
+}
+
+void cbm_php_visit_file_statement(PHPLSPContext *ctx, const TSNode *node) {
+    cbm_ffi_ts_node_written(node);
+    php_resolve_calls_in_node(ctx, *node);
+}
+
+void php_lsp_process_file_c(PHPLSPContext *ctx, TSNode root) {
     if (ts_node_is_null(root))
         return;
 
@@ -3854,15 +3879,7 @@ void cbm_run_php_lsp(CBMArena *arena, CBMFileResult *result, const char *source,
     {
         /* First pass to populate the use map (so type names in property
          * declarations resolve correctly). */
-        /* Collect top-level children once (O(n)); ts_node_child(root,i) is O(i) → O(n²). */
-        uint32_t pkn = 0;
-        TSNode *pkids = cbm_lsp_collect_children(ctx.arena, root, &pkn);
-        for (uint32_t i = 0; i < pkn; i++) {
-            TSNode c = pkids[i];
-            const char *k = ts_node_type(c);
-            if (strcmp(k, "namespace_definition") == 0 || strcmp(k, "namespace_use_declaration") == 0)
-                php_lsp_collect_declaration(&ctx, c);
-        }
+        cbm_php_collect_file_declarations(&ctx, &root);
         cbm_php_refine_lsp_registry(&ctx, &reg, root);
         /* Reset namespace/use state — process_file will re-collect. */
         ctx.current_namespace_qn = "";
@@ -4133,15 +4150,7 @@ void cbm_run_php_lsp_cross_with_bindings(CBMArena *arena, const char *source, in
      * to populate typed-property field maps so $this->prop and $obj->prop
      * resolve to the right type during the call walk. */
     {
-        /* Collect top-level children once (O(n)); ts_node_child(root,i) is O(i) → O(n²). */
-        uint32_t pkn = 0;
-        TSNode *pkids = cbm_lsp_collect_children(ctx.arena, root, &pkn);
-        for (uint32_t i = 0; i < pkn; i++) {
-            TSNode c = pkids[i];
-            const char *k = ts_node_type(c);
-            if (strcmp(k, "namespace_definition") == 0 || strcmp(k, "namespace_use_declaration") == 0)
-                php_lsp_collect_declaration(&ctx, c);
-        }
+        cbm_php_collect_file_declarations(&ctx, &root);
         php_lsp_collect_external_uses(&ctx, bindings);
         cbm_php_refine_lsp_registry(&ctx, &reg, root);
         ctx.current_namespace_qn = "";

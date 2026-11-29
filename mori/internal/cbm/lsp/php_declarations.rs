@@ -110,7 +110,7 @@ fn collect_use_declaration(ctx: *mut PhpContext, declaration: Node<'_>) {
 /// C supplies a live PHP context and source. The declaration is null or
 /// belongs to the tree parsed from that source.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_php_collect_declaration(
+pub(crate) unsafe extern "C" fn cbm_php_collect_declaration(
     ctx: *mut PhpContext,
     declaration: &RawNode,
 ) {

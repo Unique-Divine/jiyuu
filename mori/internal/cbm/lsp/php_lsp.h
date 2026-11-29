@@ -101,6 +101,7 @@ void php_lsp_collect_external_uses(PHPLSPContext *ctx, const CBMPHPImportBinding
 
 /* Process a file's AST: walk top-level decls, then function/method bodies. */
 void php_lsp_process_file(PHPLSPContext *ctx, TSNode root);
+void php_lsp_process_file_c(PHPLSPContext *ctx, TSNode root);
 
 /* Refine an already-populated registry from local class ASTs: declared and
  * PHPDoc returns, trait flattening, and typed fields. */

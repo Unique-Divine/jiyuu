@@ -388,6 +388,10 @@ mod php_signature;
 #[path = "../internal/cbm/lsp/php_import_bindings.rs"]
 mod php_import_bindings;
 
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_file_walk.rs"]
+mod php_file_walk;
+
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "../internal/cbm/lsp/ruby_lookup.rs"]
 mod ruby_lookup;
