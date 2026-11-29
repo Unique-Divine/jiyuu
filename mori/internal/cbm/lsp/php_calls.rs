@@ -5,6 +5,7 @@ use std::ptr;
 
 use crate::native_tree::{BorrowedNode as Node, RawNode};
 use crate::native_type_registry::{RegisteredFunc, cbm_registry_lookup_func};
+use crate::php_batch::emit_call;
 use crate::php_names::{
     ScopeView, cbm_arena_sprintf, cbm_php_scope_view, php_resolve_class_name,
 };
@@ -13,7 +14,8 @@ use crate::php_resolver::native::{
 };
 use crate::php_use_table::{FUNCTION, cbm_php_find_use};
 
-const REFERENCE: c_int = 1;
+pub(crate) const INVOCATION: c_int = 0;
+pub(crate) const REFERENCE: c_int = 1;
 
 #[repr(C)]
 struct FunctionView {
@@ -38,14 +40,6 @@ unsafe extern "C" {
         ctx: *mut PhpContext,
         node: &RawNode,
     ) -> bool;
-    fn cbm_php_emit_call(
-        ctx: *mut PhpContext,
-        qn: *const c_char,
-        strategy: *const c_char,
-        confidence: f32,
-        reason: *const c_char,
-        kind: c_int,
-    );
 }
 
 /// # Safety
@@ -99,7 +93,7 @@ impl Pass {
         reason: *const c_char,
     ) {
         unsafe {
-            cbm_php_emit_call(
+            emit_call(
                 self.ctx,
                 qn,
                 strategy.as_ptr(),
@@ -312,9 +306,8 @@ impl Pass {
 }
 
 /// # Safety
-/// C supplies the live LSP context and a call node from its parsed source.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_php_resolve_call(
+/// The live LSP context and parsed call node belong to the same source.
+pub(crate) unsafe fn resolve_call(
     ctx: *mut PhpContext,
     call: &RawNode,
     kind: c_int,

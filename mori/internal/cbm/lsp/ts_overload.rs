@@ -5,17 +5,13 @@ use std::ptr::null;
 
 use crate::go_eval::native::Type;
 use crate::native_tree::RawNode;
+use crate::native_type_registry::cbm_arena_strndup;
 use crate::native_type_registry::{RegisteredFunc, TypeRegistry};
 use crate::ts_type_text::ffi::mark_written;
 
 type Target = *const RegisteredFunc;
 
 unsafe extern "C" {
-    fn cbm_arena_strndup(
-        arena: *mut c_void,
-        text: *const c_char,
-        len: usize,
-    ) -> *mut c_char;
     fn ts_eval_expr_type(ctx: *mut c_void, node: RawNode) -> Type;
     fn cbm_registry_lookup_method_by_args(
         registry: *const TypeRegistry,
@@ -139,7 +135,8 @@ unsafe extern "C" fn cbm_rust_ts_symbol_overload(
             .and_then(|prefix| prefix.strip_suffix(b"."))
             .filter(|prefix| !prefix.is_empty())
             .map_or(module, |prefix| {
-                cbm_arena_strndup(arena, module, prefix.len()).cast_const()
+                cbm_arena_strndup(arena.cast(), module, prefix.len())
+                    .cast_const()
             });
         let args = Arguments::evaluate(ctx, args);
         if Arguments::uses_types(args.count) {

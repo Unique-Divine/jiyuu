@@ -60,7 +60,7 @@ typedef struct {
      * type aliases like `@phpstan-type UserId int|string` and references
      * to `UserId` in @var/@param/@return all resolve to the aliased type.
      */
-    const char **phpstan_alias_names;  /* arena-allocated, NULL-terminated */
+    const char **phpstan_alias_names;  /* arena-allocated, indexed by count */
     const CBMType **phpstan_alias_types;
     int phpstan_alias_count;
     int phpstan_alias_cap;
@@ -68,7 +68,7 @@ typedef struct {
     /* Recursion guard for php_eval_expr_type. */
     int eval_depth;
 
-    /* AST-walk recursion depth for php_resolve_calls_in_node (guards stack
+    /* AST-walk recursion depth for PHP body traversal (guards stack
      * overflow on deeply-nested/cyclic files; see cbm_lsp_max_walk_depth).
      * Zero via memset. */
     int walk_depth;
