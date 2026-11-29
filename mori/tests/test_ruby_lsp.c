@@ -1541,6 +1541,203 @@ TEST(rubylsp_stdlib_seed_survives_alloc_failure) {
     PASS();
 }
 
+
+typedef struct {
+    const char *caller;
+    const char *callee;
+    const char *strategy;
+    float confidence;
+    const char *site;
+    int occurrence;
+} RubyExpectedCall;
+
+#define RUBY_CALL(caller, callee, strategy, confidence, site, occurrence) \
+    {"test.main." caller, "test.main." callee, "ruby_" strategy, confidence, site, occurrence}
+
+static int check_expected_ruby_calls(const char *source, const CBMFileResult *result,
+                                     const RubyExpectedCall *expected, int count) {
+    ASSERT(result);
+    ASSERT_FALSE(result->lsp_skipped);
+    ASSERT_EQ(result->resolved_calls.count, count);
+    for (int i = 0; i < count; i++) {
+        const CBMResolvedCall *call = &result->resolved_calls.items[i];
+        const RubyExpectedCall *want = &expected[i];
+        const char *start = source;
+        size_t length = strlen(want->site);
+        for (int n = 0; n < want->occurrence; n++) {
+            start = strstr(start, want->site);
+            ASSERT(start);
+            start += length;
+        }
+        ASSERT_STR_EQ(call->caller_qn, want->caller);
+        ASSERT_STR_EQ(call->callee_qn, want->callee);
+        ASSERT_STR_EQ(call->strategy, want->strategy);
+        ASSERT(call->confidence == want->confidence);
+        ASSERT_NULL(call->reason);
+        ASSERT_NULL(call->callee_sig);
+        ASSERT_EQ(call->kind, CBM_RESOLVED_INVOCATION);
+        ASSERT_EQ(call->source_origin, CBM_SOURCE_ORIGIN_RAW);
+        ASSERT_EQ(call->site_start_byte, start - length - source);
+        ASSERT_EQ(call->site_end_byte, start - source);
+    }
+    PASS();
+}
+
+static int check_ruby_calls(const char *source, const RubyExpectedCall *expected, int count) {
+    CBMFileResult *result = extract_ruby(source);
+    int status = check_expected_ruby_calls(source, result, expected, count);
+    cbm_free_result(result);
+    return status;
+}
+
+TEST(rubylsp_port_empty_file) {
+    return check_ruby_calls("", NULL, 0);
+}
+
+TEST(rubylsp_port_ordered_dispatch_and_local_scopes) {
+    const char *source =
+        "module Greeter\n"
+        "  def greet; end\n"
+        "end\n"
+        "class Base\n"
+        "  def ping; end\n"
+        "end\n"
+        "class Box < Base\n"
+        "  include Greeter\n"
+        "  def self.build; end\n"
+        "  def initialize\n"
+        "    @target = Box.new\n"
+        "  end\n"
+        "  def ping\n"
+        "    super\n"
+        "  end\n"
+        "  def run(input)\n"
+        "    Box.build\n"
+        "    Box.new.greet\n"
+        "    @target.greet\n"
+        "    x ||= Box.new\n"
+        "    x.greet\n"
+        "    [1].each { |x| x.greet }\n"
+        "    x.greet\n"
+        "    self.ping\n"
+        "    helper()\n"
+        "    x, other = input\n"
+        "    x.greet\n"
+        "  end\n"
+        "end\n"
+        "def helper; end";
+    const RubyExpectedCall expected[] = {
+        RUBY_CALL("Box.initialize", "Box", "constructor", 0.95f, "Box.new", 1),
+        RUBY_CALL("Box.ping", "Base.ping", "method_super", 0.95f, "super", 1),
+        RUBY_CALL("Box.run", "Box.build", "class_method", 0.95f, "Box.build", 1),
+        RUBY_CALL("Box.run", "Greeter.greet", "method_chained", 0.90f, "Box.new.greet", 1),
+        RUBY_CALL("Box.run", "Box", "constructor", 0.95f, "Box.new", 2),
+        RUBY_CALL("Box.run", "Greeter.greet", "ivar_method", 0.90f, "@target.greet", 1),
+        RUBY_CALL("Box.run", "Box", "constructor", 0.95f, "Box.new", 3),
+        RUBY_CALL("Box.run", "Greeter.greet", "method_typed", 0.90f, "x.greet", 1),
+        RUBY_CALL("Box.run", "Greeter.greet", "method_typed", 0.90f, "x.greet", 3),
+        RUBY_CALL("Box.run", "Box.ping", "self_dispatch", 0.95f, "self.ping", 1),
+        RUBY_CALL("Box.run", "helper", "function_local", 0.95f, "helper()", 1),
+    };
+    return check_ruby_calls(source, expected, sizeof(expected) / sizeof(expected[0]));
+}
+
+TEST(rubylsp_port_unseen_ancestors_and_rebound_self) {
+    const char *source =
+        "def hidden; end\n"
+        "class Closed\n"
+        "  prepend Missing\n"
+        "  def greet; end\n"
+        "  def probe\n"
+        "    self.greet\n"
+        "    hidden()\n"
+        "  end\n"
+        "end\n"
+        "class Open\n"
+        "  def greet; end\n"
+        "  def probe(input)\n"
+        "    @a = Open.new\n"
+        "    input.instance_eval(self.greet) { self.greet; @a = input }\n"
+        "    @a.greet\n"
+        "    self.greet\n"
+        "  end\n"
+        "end\n";
+    const RubyExpectedCall expected[] = {
+        RUBY_CALL("Open.probe", "Open", "constructor", 0.95f, "Open.new", 1),
+        RUBY_CALL("Open.probe", "Open.greet", "self_dispatch", 0.95f, "self.greet", 2),
+        RUBY_CALL("Open.probe", "Open.greet", "ivar_method", 0.90f, "@a.greet", 1),
+        RUBY_CALL("Open.probe", "Open.greet", "self_dispatch", 0.95f, "self.greet", 4),
+    };
+    return check_ruby_calls(source, expected, sizeof(expected) / sizeof(expected[0]));
+}
+
+TEST(rubylsp_port_compact_constants_and_reopened_classes) {
+    const char *source =
+        "module Admin\n"
+        "  class Model < ApplicationRecord; end\n"
+        "end\n"
+        "class Admin::Model\n"
+        "  def display; end\n"
+        "end\n"
+        "module Admin\n"
+        "  class Model\n"
+        "    def display; end\n"
+        "  end\n"
+        "end\n"
+        "def run\n"
+        "  ::Admin::Model.where(active: true).first.display\n"
+        "  Admin::Model.new.display\n"
+        "end\n";
+    const RubyExpectedCall expected[] = {
+        RUBY_CALL("run", "Admin.Model.display", "method_chained", 0.90f,
+                  "::Admin::Model.where(active: true).first.display", 1),
+        RUBY_CALL("run", "Admin.Model.display", "method_chained", 0.90f,
+                  "Admin::Model.new.display", 1),
+        RUBY_CALL("run", "Admin.Model", "constructor", 0.95f, "Admin::Model.new", 1),
+    };
+    return check_ruby_calls(source, expected, sizeof(expected) / sizeof(expected[0]));
+}
+
+TEST(rubylsp_port_expression_depth) {
+    const char *source =
+        "class Box\n"
+        "  def greet; end\n"
+        "end\n"
+        "def run\n"
+        "  ((((((Box.new)))))).greet\n"
+        "  ((((((((Box.new)))))))).greet\n"
+        "end\n";
+    const RubyExpectedCall expected[] = {
+        RUBY_CALL("run", "Box.greet", "method_typed", 0.90f, "((((((Box.new)))))).greet", 1),
+        RUBY_CALL("run", "Box", "constructor", 0.95f, "Box.new", 1),
+        RUBY_CALL("run", "Box", "constructor", 0.95f, "Box.new", 2),
+    };
+    return check_ruby_calls(source, expected, sizeof(expected) / sizeof(expected[0]));
+}
+
+TEST(rubylsp_port_ancestor_depth) {
+    char source[2048] = "class C0\n  def ping; end\nend\n";
+    size_t used = strlen(source);
+    for (int i = 1; i <= 17; i++) {
+        size_t available = sizeof(source) - used;
+        int written = snprintf(source + used, available, "class C%d < C%d; end\n", i, i - 1);
+        ASSERT(written > 0 && (size_t)written < available);
+        used += (size_t)written;
+    }
+    const char *run = "def run\n  C16.new.ping\n  C17.new.ping\nend\n";
+    ASSERT(strlen(run) < sizeof(source) - used);
+    memcpy(source + used, run, strlen(run) + 1);
+
+    const RubyExpectedCall expected[] = {
+        RUBY_CALL("run", "C0.ping", "method_chained", 0.90f, "C16.new.ping", 1),
+        RUBY_CALL("run", "C16", "constructor", 0.95f, "C16.new", 1),
+        RUBY_CALL("run", "C17", "constructor", 0.95f, "C17.new", 1),
+    };
+    return check_ruby_calls(source, expected, sizeof(expected) / sizeof(expected[0]));
+}
+
+#undef RUBY_CALL
+
 /* ── suite ──────────────────────────────────────────────────────── */
 
 void suite_ruby_lsp(void) {
@@ -1580,4 +1777,10 @@ void suite_ruby_lsp(void) {
     RUN_TEST(rubylsp_mixin_walk_visits_each_module_once);
     RUN_TEST(rubylsp_const_path_is_linear);
     RUN_TEST(rubylsp_stdlib_seed_survives_alloc_failure);
+    RUN_TEST(rubylsp_port_empty_file);
+    RUN_TEST(rubylsp_port_ordered_dispatch_and_local_scopes);
+    RUN_TEST(rubylsp_port_unseen_ancestors_and_rebound_self);
+    RUN_TEST(rubylsp_port_compact_constants_and_reopened_classes);
+    RUN_TEST(rubylsp_port_expression_depth);
+    RUN_TEST(rubylsp_port_ancestor_depth);
 }
