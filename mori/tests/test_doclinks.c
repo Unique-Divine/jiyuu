@@ -2104,6 +2104,56 @@ TEST(doclinks_cs_link_dispatch) {
     PASS();
 }
 
+TEST(doclinks_cs_project_usings_parity) {
+    char tmp[] = "/tmp/cbm_dlcs_project_usings_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    th_write_file(TH_PATH(tmp, "App/App.csproj"),
+                  "<Project Sdk=\"Microsoft.NET.Sdk\">\n"
+                  "  <ItemGroup><Using Include=\"Library.Tool\" Alias=\"ProjectTool\"/></ItemGroup>\n"
+                  "</Project>\n");
+    th_write_file(TH_PATH(tmp, "App/Directory.Build.props"),
+                  "<Project><ItemGroup><Using Include=\"Library\"/></ItemGroup></Project>\n");
+    th_write_file(TH_PATH(tmp, "App/Imports.cs"), "global using Library;\nglobal using Library;\n");
+    th_write_file(TH_PATH(tmp, "App/Empty.cs"), "");
+    th_write_file(TH_PATH(tmp, "Library.cs"),
+                  "namespace Library { public class Tool { } public class Helper { } }\n");
+    th_write_file(TH_PATH(tmp, "App/Docs.cs"),
+                  "/// <see cref=\"ProjectTool\"/> <see cref=\"Helper\"/> <see cref=\"Tool\"/>\n"
+                  "public class Docs { }\n");
+    th_write_file(TH_PATH(tmp, "Outside/Docs.cs"),
+                  "/// <see cref=\"ProjectTool\"/>\npublic class Docs { }\n");
+
+    char rust_db[512];
+    char c_db[512];
+    snprintf(rust_db, sizeof(rust_db), "%s/rust.db", tmp);
+    snprintf(c_db, sizeof(c_db), "%s/c.db", tmp);
+    ASSERT_EQ(dm_index(tmp, rust_db, NULL), 0);
+    cbm_doclink_cs_test_use_c_project_usings(true);
+    int rc = dm_index(tmp, c_db, NULL);
+    cbm_doclink_cs_test_use_c_project_usings(false);
+    ASSERT_EQ(rc, 0);
+    char *rust = dm_doclink_state(rust_db);
+    char *c = dm_doclink_state(c_db);
+    ASSERT_NOT_NULL(rust);
+    ASSERT_NOT_NULL(c);
+    ASSERT_STR_EQ(rust, c);
+    free(rust);
+    free(c);
+
+    char props[256];
+    int n;
+    dm_edge(rust_db, "App.Docs.Docs", "Library.Tool", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    ASSERT_NOT_NULL(strstr(props, "\"count\":2"));
+    dm_edge(rust_db, "App.Docs.Docs", "Library.Helper", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    char reason[80];
+    dm_row(rust_db, "Outside/Docs.cs", "ProjectTool", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "missing");
+    th_cleanup(tmp);
+    PASS();
+}
+
 /* ── Suite ───────────────────────────────────────────────────────── */
 
 SUITE(doclinks) {
@@ -2162,4 +2212,5 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_cs_inherited);
     RUN_TEST(doclinks_cs_member_views);
     RUN_TEST(doclinks_cs_link_dispatch);
+    RUN_TEST(doclinks_cs_project_usings_parity);
 }
