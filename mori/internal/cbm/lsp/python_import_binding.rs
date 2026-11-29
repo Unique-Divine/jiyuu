@@ -50,7 +50,7 @@ struct File<'a> {
     qualify: Qualify,
 }
 
-fn module(statement: Node<'_>) -> Option<Node<'_>> {
+pub(crate) fn module(statement: Node<'_>) -> Option<Node<'_>> {
     statement.field(c"module_name").or_else(|| {
         statement.named_children().find(|child| {
             matches!(

@@ -3108,6 +3108,7 @@ static void py_bind_module_function(PyLSPContext *ctx, TSNode func_node) {
     }
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 static bool py_import_statement_is_wildcard(TSNode stmt) {
     uint32_t count = ts_node_named_child_count(stmt);
     for (uint32_t i = 0; i < count; i++) {
@@ -3116,6 +3117,7 @@ static bool py_import_statement_is_wildcard(TSNode stmt) {
     }
     return false;
 }
+#endif
 
 static void py_invalidate_registry_module_functions(PyLSPContext *ctx,
                                                     const CBMTypeRegistry *registry) {
@@ -3197,6 +3199,13 @@ static char *py_import_item_local_name(PyLSPContext *ctx, TSNode item, bool from
     if (dot)
         *dot = '\0';
     return name;
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+static _Thread_local bool py_test_use_c_module;
+
+void cbm_py_lsp_test_use_c_module(bool enabled) {
+    py_test_use_c_module = enabled;
 }
 
 /* Invalidate one syntactic binding target without treating attribute or
@@ -3331,7 +3340,7 @@ static void py_invalidate_import_bindings(PyLSPContext *ctx, TSNode stmt) {
  * statements. Only names that occur in a binding position lose exact callable
  * identity. Nested lexical bodies are not walked after their definition name,
  * and annotation-only assignments do not replace a runtime value. */
-static void py_invalidate_possible_bindings(PyLSPContext *ctx, TSNode node, int depth) {
+static void py_invalidate_possible_bindings_c(PyLSPContext *ctx, TSNode node, int depth) {
     if (!ctx || ts_node_is_null(node))
         return;
     if (depth > 64) {
@@ -3467,6 +3476,8 @@ static void py_invalidate_possible_bindings(PyLSPContext *ctx, TSNode node, int 
         py_invalidate_possible_bindings(ctx, py_kid(&nk, i), depth + 1);
 }
 
+#endif
+
 static bool py_replayable_import_kind(PyDirectImportKind kind) {
     return kind == PY_DIRECT_IMPORT_UNALIASED || kind == PY_DIRECT_IMPORT_ALIASED ||
            kind == PY_FROM_IMPORT;
@@ -3515,6 +3526,7 @@ static void py_replay_import_local(PyLSPContext *ctx, TSNode stmt, const char *l
     py_bind_import_index(ctx, chosen, false);
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 static void py_replay_import_statement(PyLSPContext *ctx, TSNode stmt, unsigned char *consumed) {
     if (py_import_statement_is_wildcard(stmt)) {
         py_invalidate_module_bindings_for_wildcard(ctx);
@@ -3572,49 +3584,125 @@ static bool py_expression_is_annotation_only_assignment(TSNode statement) {
     return !ts_node_is_null(annotation) && ts_node_is_null(value);
 }
 
-static void py_lsp_process_tree(PyLSPContext *ctx, TSNode root);
+#endif
 
-void py_lsp_process_file(PyLSPContext *ctx, TSNode root) {
-    if (!ctx || ctx->eval_failure || ts_node_is_null(root))
-        return;
-    /* The import join holds this tree's nodes: it lives for this walk only. */
-    CBMArena join_arena;
-    cbm_arena_init_lazy(&join_arena, PY_IMPORT_JOIN_BLOCK);
-    struct PyImportJoin join = {.arena = &join_arena};
-    struct PyImportJoin *outer = ctx->import_join;
-    ctx->import_join = &join;
-    py_lsp_process_tree(ctx, root);
-    ctx->import_join = outer;
-    cbm_arena_destroy(&join_arena);
+typedef struct {
+    bool (*failed)(PyLSPContext *);
+    void (*bind)(PyLSPContext *, const char *, const CBMType *, const char *);
+    void (*disable_proof)(PyLSPContext *);
+    void (*wildcard)(PyLSPContext *);
+    const char *(*import_name)(PyLSPContext *, const TSNode *, bool);
+    void (*replay_local)(PyLSPContext *, const TSNode *, const char *, unsigned char *);
+    void (*bind_function)(PyLSPContext *, const TSNode *);
+    void (*bind_class)(PyLSPContext *, const TSNode *);
+    void (*execute_class)(PyLSPContext *, const TSNode *);
+    void (*decorators)(PyLSPContext *, const TSNode *);
+    void (*walk)(PyLSPContext *, const TSNode *);
+    void (*function_body)(PyLSPContext *, const TSNode *);
+    void (*class_methods)(PyLSPContext *, const TSNode *);
+    bool (*annotation_frame)(PyLSPContext *);
+    CBMScope *(*use_annotation_frame)(PyLSPContext *);
+    void (*use_runtime_frame)(PyLSPContext *, CBMScope *);
+} PyModuleNative;
+
+extern void mori_py_replay_module(PyLSPContext *, CBMArena *, const PyExpressionNative *,
+                                  const PyModuleNative *, const TSNode *, unsigned char *);
+extern void mori_py_invalidate_possible_bindings(PyLSPContext *, CBMArena *,
+                                                  const PyExpressionNative *, const PyModuleNative *,
+                                                  const TSNode *, int);
+
+static const char *py_module_import_name(PyLSPContext *ctx, const TSNode *node, bool from) {
+    CBM_MSAN_WRITTEN(node, sizeof(*node));
+    return py_import_item_local_name(ctx, *node, from);
 }
 
-static void py_lsp_process_tree(PyLSPContext *ctx, TSNode root) {
-    int resolved_start = ctx->resolved_calls ? ctx->resolved_calls->count : 0;
-    int synthetic_start = ctx->syn_calls ? ctx->syn_calls->count : 0;
-    /* Only invocation dedup mutates prior rows, within this fixed tail.
-     * Snapshot once per walk: no full-output copy or fallible rollback allocation. */
-    int tail_count =
-        resolved_start < PY_RESOLVED_DEDUP_WINDOW ? resolved_start : PY_RESOLVED_DEDUP_WINDOW;
-    int tail_start = resolved_start - tail_count;
-    CBMResolvedCall saved_tail[PY_RESOLVED_DEDUP_WINDOW];
-    CBMResolvedCall *original_tail = tail_count ? ctx->resolved_calls->items + tail_start : NULL;
-    if (tail_count)
-        memcpy(saved_tail, original_tail, (size_t)tail_count * sizeof(*saved_tail));
-    PyKids rk = py_kids(ctx->arena, root);
-    py_classify_imports_for_root(ctx, root);
-    py_bind_external_module_classes(ctx, &rk);
-    unsigned char *consumed_imports = NULL;
-    if (ctx->import_count > 0) {
-        consumed_imports = (unsigned char *)cbm_arena_alloc(ctx->arena, (size_t)ctx->import_count);
-        if (consumed_imports)
-            memset(consumed_imports, 0, (size_t)ctx->import_count);
-    }
+static void py_module_replay_local(PyLSPContext *ctx, const TSNode *node, const char *local,
+                                    unsigned char *consumed) {
+    CBM_MSAN_WRITTEN(node, sizeof(*node));
+    py_replay_import_local(ctx, *node, local, consumed);
+}
 
+static void py_module_bind_function(PyLSPContext *ctx, const TSNode *node) {
+    CBM_MSAN_WRITTEN(node, sizeof(*node));
+    py_bind_module_function(ctx, *node);
+}
+
+static void py_module_bind_class(PyLSPContext *ctx, const TSNode *node) {
+    CBM_MSAN_WRITTEN(node, sizeof(*node));
+    py_bind_module_class(ctx, *node);
+}
+
+static void py_module_execute_class(PyLSPContext *ctx, const TSNode *node) {
+    CBM_MSAN_WRITTEN(node, sizeof(*node));
+    py_exec_class_definition(ctx, *node);
+}
+
+static void py_module_decorators(PyLSPContext *ctx, const TSNode *node) {
+    CBM_MSAN_WRITTEN(node, sizeof(*node));
+    py_resolve_decorators(ctx, *node);
+}
+
+static void py_module_function_body(PyLSPContext *ctx, const TSNode *node) {
+    CBM_MSAN_WRITTEN(node, sizeof(*node));
+    py_process_function(ctx, *node, NULL);
+}
+
+static void py_module_class_methods(PyLSPContext *ctx, const TSNode *node) {
+    CBM_MSAN_WRITTEN(node, sizeof(*node));
+    py_process_class(ctx, *node);
+}
+
+static bool py_module_annotation_frame(PyLSPContext *ctx) {
+    if (!ctx->annotation_scope)
+        ctx->annotation_scope = cbm_scope_push(ctx->arena, NULL);
+    return ctx->annotation_scope != NULL;
+}
+
+static CBMScope *py_module_use_annotation_frame(PyLSPContext *ctx) {
+    CBMScope *saved = ctx->current_scope;
+    ctx->current_scope = ctx->annotation_scope;
+    return saved;
+}
+
+static void py_module_use_runtime_frame(PyLSPContext *ctx, CBMScope *saved) {
+    ctx->current_scope = saved;
+}
+
+static const PyModuleNative py_module_native = {
+    .failed = py_walk_failed,
+    .bind = py_statement_bind,
+    .disable_proof = py_disable_callable_value_proof,
+    .wildcard = py_invalidate_module_bindings_for_wildcard,
+    .import_name = py_module_import_name,
+    .replay_local = py_module_replay_local,
+    .bind_function = py_module_bind_function,
+    .bind_class = py_module_bind_class,
+    .execute_class = py_module_execute_class,
+    .decorators = py_module_decorators,
+    .walk = py_statement_walk,
+    .function_body = py_module_function_body,
+    .class_methods = py_module_class_methods,
+    .annotation_frame = py_module_annotation_frame,
+    .use_annotation_frame = py_module_use_annotation_frame,
+    .use_runtime_frame = py_module_use_runtime_frame,
+};
+
+static void py_invalidate_possible_bindings(PyLSPContext *ctx, TSNode node, int depth) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (py_test_use_c_module) {
+        py_invalidate_possible_bindings_c(ctx, node, depth);
+        return;
+    }
+#endif
+    mori_py_invalidate_possible_bindings(ctx, ctx ? ctx->arena : NULL, &py_expression_native,
+                                         &py_module_native, &node, depth);
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+static void py_replay_module_c(PyLSPContext *ctx, const PyKids *root,
+                               unsigned char *consumed_imports) {
+    PyKids rk = *root;
     uint32_t nc = rk.n;
-    const char *prev_func = ctx->enclosing_func_qn;
-    /* Extraction uses the file's Module QN at top level. Keep the caller
-     * arena-owned for cross-file APIs whose module_qn input may be temporary. */
-    ctx->enclosing_func_qn = cbm_arena_sprintf(ctx->arena, "%s", ctx->file_module_qn);
     // Pass 1: execute top-level binding effects in source order. Function
     // bodies remain deferred until the final module scope has been assembled.
     for (uint32_t i = 0; i < nc && !ctx->eval_failure; i++) {
@@ -3703,6 +3791,60 @@ static void py_lsp_process_tree(PyLSPContext *ctx, TSNode root) {
                 py_process_class(ctx, def);
             }
         }
+    }
+}
+#endif
+
+static void py_lsp_process_tree(PyLSPContext *ctx, TSNode root);
+
+void py_lsp_process_file(PyLSPContext *ctx, TSNode root) {
+    if (!ctx || ctx->eval_failure || ts_node_is_null(root))
+        return;
+    /* The import join holds this tree's nodes: it lives for this walk only. */
+    CBMArena join_arena;
+    cbm_arena_init_lazy(&join_arena, PY_IMPORT_JOIN_BLOCK);
+    struct PyImportJoin join = {.arena = &join_arena};
+    struct PyImportJoin *outer = ctx->import_join;
+    ctx->import_join = &join;
+    py_lsp_process_tree(ctx, root);
+    ctx->import_join = outer;
+    cbm_arena_destroy(&join_arena);
+}
+
+static void py_lsp_process_tree(PyLSPContext *ctx, TSNode root) {
+    int resolved_start = ctx->resolved_calls ? ctx->resolved_calls->count : 0;
+    int synthetic_start = ctx->syn_calls ? ctx->syn_calls->count : 0;
+    /* Only invocation dedup mutates prior rows, within this fixed tail.
+     * Snapshot once per walk: no full-output copy or fallible rollback allocation. */
+    int tail_count =
+        resolved_start < PY_RESOLVED_DEDUP_WINDOW ? resolved_start : PY_RESOLVED_DEDUP_WINDOW;
+    int tail_start = resolved_start - tail_count;
+    CBMResolvedCall saved_tail[PY_RESOLVED_DEDUP_WINDOW];
+    CBMResolvedCall *original_tail = tail_count ? ctx->resolved_calls->items + tail_start : NULL;
+    if (tail_count)
+        memcpy(saved_tail, original_tail, (size_t)tail_count * sizeof(*saved_tail));
+    PyKids rk = py_kids(ctx->arena, root);
+    py_classify_imports_for_root(ctx, root);
+    py_bind_external_module_classes(ctx, &rk);
+    unsigned char *consumed_imports = NULL;
+    if (ctx->import_count > 0) {
+        consumed_imports = (unsigned char *)cbm_arena_alloc(ctx->arena, (size_t)ctx->import_count);
+        if (consumed_imports)
+            memset(consumed_imports, 0, (size_t)ctx->import_count);
+    }
+
+    const char *prev_func = ctx->enclosing_func_qn;
+    /* Extraction uses the file's Module QN at top level. Keep the caller
+     * arena-owned for cross-file APIs whose module_qn input may be temporary. */
+    ctx->enclosing_func_qn = cbm_arena_sprintf(ctx->arena, "%s", ctx->file_module_qn);
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (py_test_use_c_module) {
+        py_replay_module_c(ctx, &rk, consumed_imports);
+    } else
+#endif
+    {
+        mori_py_replay_module(ctx, ctx->arena, &py_expression_native, &py_module_native, &root,
+                              consumed_imports);
     }
     ctx->enclosing_func_qn = prev_func;
     if (ctx->eval_failure) {

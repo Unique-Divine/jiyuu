@@ -484,6 +484,10 @@ mod python_expression;
 #[path = "../internal/cbm/lsp/python_import_binding.rs"]
 mod python_import_binding;
 
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/python_module_scope.rs"]
+mod python_module_scope;
+
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "../internal/cbm/lsp/python_mro.rs"]
 mod python_mro;
