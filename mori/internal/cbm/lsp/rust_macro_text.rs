@@ -10,6 +10,7 @@ const MAX_BINDINGS: usize = 32;
 const MAX_NAME_BYTES: usize = 32;
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 struct Binding {
     name: [u8; MAX_NAME_BYTES],
     value: *const u8,
@@ -18,12 +19,24 @@ struct Binding {
 
 // The C expander clears this environment before matching a rule.
 #[repr(C)]
-struct Bindings {
+pub(super) struct Bindings {
     entries: [Binding; MAX_BINDINGS],
     count: c_int,
 }
 
 impl Bindings {
+    pub(super) fn empty() -> Self {
+        const EMPTY: Binding = Binding {
+            name: [0; MAX_NAME_BYTES],
+            value: ptr::null(),
+            value_len: 0,
+        };
+        Self {
+            entries: [EMPTY; MAX_BINDINGS],
+            count: 0,
+        }
+    }
+
     fn bind(&mut self, name: &[u8], value: &[u8]) -> bool {
         if name.is_empty() || name.len() >= MAX_NAME_BYTES {
             return false;
@@ -352,7 +365,7 @@ unsafe fn substitute(
 /// The strings cover their lengths and outlive the captured bindings. The
 /// caller lends initialized, exclusive binding storage.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_macro_match(
+pub(super) unsafe extern "C" fn cbm_rust_macro_match(
     pattern: *const u8,
     pattern_len: c_int,
     input: *const u8,
@@ -372,7 +385,7 @@ unsafe extern "C" fn cbm_rust_macro_match(
 /// # Safety
 /// The caller lends live bindings, transcriber text, and an arena for the output.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_macro_substitute(
+pub(super) unsafe extern "C" fn cbm_rust_macro_substitute(
     arena: *mut Arena,
     text: *const u8,
     len: c_int,
