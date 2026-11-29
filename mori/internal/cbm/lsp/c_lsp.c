@@ -1523,20 +1523,21 @@ static const CBMType *c_eval_expr_type_inner(CLSPContext *ctx, TSNode node);
 #define C_EVAL_DEPTH_LIMIT 256
 enum { C_EVAL_MEMO_INITIAL_CAP = 64, C_EVAL_CHAIN_INITIAL_CAP = 64 };
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 static uint32_t c_eval_memo_hash(const void *id) {
     uintptr_t v = (uintptr_t)id >> 3; /* node structs are >=8-byte aligned */
     return (uint32_t)((v ^ (v >> 29)) * 2654435761u);
 }
 
 /* Empty the memo for a new outermost evaluation: O(slots the last one used). */
-static void c_eval_memo_reset(CLSPContext *ctx) {
+static void c_eval_memo_reset_c(CLSPContext *ctx) {
     for (int i = 0; i < ctx->eval_memo_count; i++) {
         ctx->eval_memo[ctx->eval_memo_used[i]].node_id = NULL;
     }
     ctx->eval_memo_count = 0;
 }
 
-static const CBMType *c_eval_memo_lookup(const CLSPContext *ctx, const void *id) {
+static const CBMType *c_eval_memo_lookup_c(const CLSPContext *ctx, const void *id) {
     if (ctx->eval_memo_cap == 0) {
         return NULL;
     }
@@ -1562,6 +1563,7 @@ static void c_eval_memo_place(CLSPContext *ctx, const void *id, const CBMType *r
     ctx->eval_memo[i].result = result;
     ctx->eval_memo_used[ctx->eval_memo_count++] = (int)i;
 }
+#endif
 
 static void *c_eval_memo_alloc(CLSPContext *ctx, size_t size) {
 #ifdef CBM_ENABLE_TEST_SEAMS
@@ -1573,9 +1575,10 @@ static void *c_eval_memo_alloc(CLSPContext *ctx, size_t size) {
     return cbm_arena_alloc(ctx->arena, size);
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 /* Memoization is required to bound receiver re-evaluation. An allocation
  * failure stops this file's refinement and is reported to the caller. */
-static bool c_eval_memo_insert(CLSPContext *ctx, const void *id, const CBMType *result) {
+static bool c_eval_memo_insert_c(CLSPContext *ctx, const void *id, const CBMType *result) {
     if (ctx->eval_memo_count >= ctx->eval_memo_cap / 2) {
         if (ctx->eval_memo_cap > INT_MAX / 2)
             return false;
@@ -1605,6 +1608,60 @@ static bool c_eval_memo_insert(CLSPContext *ctx, const void *id, const CBMType *
     c_eval_memo_place(ctx, id, result);
     return true;
 }
+#endif
+
+typedef struct {
+    struct CLSPEvalMemoSlot *slots;
+    int *used;
+    int capacity;
+    int count;
+} CLSPMemoView;
+
+extern void cbm_rust_c_eval_memo_reset(struct CLSPEvalMemoSlot *, const int *, int);
+extern const CBMType *cbm_rust_c_eval_memo_lookup(const struct CLSPEvalMemoSlot *, int,
+                                                 const void *);
+extern bool cbm_rust_c_eval_memo_insert(CLSPMemoView *, const void *, const CBMType *,
+                                        CLSPContext *, void *(*)(CLSPContext *, size_t));
+
+static void c_eval_memo_reset(CLSPContext *ctx) {
+    cbm_rust_c_eval_memo_reset(ctx->eval_memo, ctx->eval_memo_used, ctx->eval_memo_count);
+    ctx->eval_memo_count = 0;
+}
+
+static const CBMType *c_eval_memo_lookup(const CLSPContext *ctx, const void *id) {
+    return cbm_rust_c_eval_memo_lookup(ctx->eval_memo, ctx->eval_memo_cap, id);
+}
+
+/* A rejected allocation stops refinement. Keep the old table available until then. */
+static bool c_eval_memo_insert(CLSPContext *ctx, const void *id, const CBMType *result) {
+    CLSPMemoView memo = {ctx->eval_memo, ctx->eval_memo_used, ctx->eval_memo_cap,
+                         ctx->eval_memo_count};
+    if (!cbm_rust_c_eval_memo_insert(&memo, id, result, ctx, c_eval_memo_alloc))
+        return false;
+    ctx->eval_memo = memo.slots;
+    ctx->eval_memo_used = memo.used;
+    ctx->eval_memo_cap = memo.capacity;
+    ctx->eval_memo_count = memo.count;
+    return true;
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+void cbm_c_lsp_test_eval_memo_reset(CLSPContext *ctx, bool legacy) {
+    if (legacy)
+        c_eval_memo_reset_c(ctx);
+    else
+        c_eval_memo_reset(ctx);
+}
+
+const CBMType *cbm_c_lsp_test_eval_memo_lookup(const CLSPContext *ctx, const void *id, bool legacy) {
+    return legacy ? c_eval_memo_lookup_c(ctx, id) : c_eval_memo_lookup(ctx, id);
+}
+
+bool cbm_c_lsp_test_eval_memo_insert(CLSPContext *ctx, const void *id, const CBMType *type,
+                                     bool legacy) {
+    return legacy ? c_eval_memo_insert_c(ctx, id, type) : c_eval_memo_insert(ctx, id, type);
+}
+#endif
 
 /* --- Left-associative chains are evaluated iteratively ------------------
  * A chain's length is not nesting. `a + b + ... + z`, `x.a().b()...`,
