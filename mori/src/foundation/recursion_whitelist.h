@@ -17,9 +17,6 @@
  *   - glob_match, glob_match_star, glob_match_doublestar
  *   - glob_match_doublestar_slash, glob_match_doublestar_any
  *
- * R import scanner (bounded by source-file AST depth):
- *   - r_collect_imports
- *
  * Extraction descendant search (bounded by AST depth):
  *   - find_first_descendant_by_kind (Verilog/SystemVerilog name wrappers)
  *   - find_first_descendant_of (Dart/Zig import URI/string nesting)
@@ -31,5 +28,5 @@
     "parse_or_expr", "parse_xor_expr", "parse_and_expr", "parse_not_expr", "parse_atom_expr",   \
         "eval_expr", "eval_expr_partial", "cypher_expr_selectivity", "glob_match",              \
         "glob_match_star", "glob_match_doublestar", "glob_match_doublestar_slash",              \
-        "glob_match_doublestar_any", "parse_bool_expr", "parse_bool_atom", "r_collect_imports", \
+        "glob_match_doublestar_any", "parse_bool_expr", "parse_bool_atom",                       \
         "find_first_descendant_by_kind", "find_first_descendant_of"
