@@ -7285,6 +7285,134 @@ TEST(phplsp_stored_signatures) {
     PASS();
 }
 
+TEST(phplsp_pipeline_import_evidence_parity) {
+    static const CBMLSPDef defs[] = {
+        {.qualified_name = "p.else.User", .short_name = "User", .label = "Class", .def_module_qn = "p.else"},
+        {.qualified_name = "p.core.User", .short_name = "User", .label = "Class", .def_module_qn = "p.core"},
+        {.qualified_name = "p.core.User", .short_name = "User", .label = "Class", .def_module_qn = "p.core"},
+        {.qualified_name = "p.core.Helper.render", .short_name = "render", .label = "Method", .def_module_qn = "p.core"},
+        {.qualified_name = "p.core.render", .short_name = "render", .label = "Function", .def_module_qn = "p.core"},
+        {.qualified_name = "p.core.VALUE", .short_name = "VALUE", .label = "Constant", .def_module_qn = "p.core"},
+        {.qualified_name = "p.core.BACKUP", .short_name = "BACKUP", .label = "Variable", .def_module_qn = "p.core"},
+        {.qualified_name = "p.types.First.Dupe", .short_name = "Dupe", .label = "Class", .def_module_qn = "p.ambiguous"},
+        {.qualified_name = "p.types.Second.Dupe", .short_name = "Dupe", .label = "Class", .def_module_qn = "p.ambiguous"},
+        {.qualified_name = "p.else.Feature", .short_name = "Feature", .label = "Trait", .def_module_qn = "p.else"},
+        {.qualified_name = "p.else.OnlyElse", .short_name = "OnlyElse", .label = "Enum", .def_module_qn = "p.else"},
+    };
+    CBMImport imports[] = {
+        {.local_name = "Public", .module_path = "Vendor\\Users\\User"},
+        {.local_name = "Public", .module_path = "Project\\Fns\\render", .kind = CBM_IMPORT_KIND_FUNCTION},
+        {.local_name = "Public", .module_path = "Project\\Fns\\VALUE", .kind = CBM_IMPORT_KIND_CONST},
+        {.local_name = "Legacy", .module_path = "Project\\Fns\\BACKUP", .kind = CBM_IMPORT_KIND_CONST},
+        {.local_name = "Ambiguous", .module_path = "\\Vendor\\Dupe"},
+        {.local_name = "Exact", .module_path = "Vendor\\Feature"},
+        {.local_name = "Outside", .module_path = "Vendor\\OnlyElse"},
+        {.local_name = "MissingPath"},
+        {.local_name = "EmptyLeaf", .module_path = "Vendor\\"},
+        {.local_name = "", .module_path = "Vendor\\EmptyLocal"},
+        {.module_path = "Vendor\\Skipped"},
+        {.local_name = "Missing", .module_path = "\\Vendor\\Item"},
+        {.local_name = "MissingAgain", .module_path = "Vendor\\Item"},
+        {.local_name = "MissingFunction", .module_path = "Vendor\\fn", .kind = CBM_IMPORT_KIND_FUNCTION},
+        {.local_name = "MissingConst", .module_path = "Vendor\\CONSTANT", .kind = CBM_IMPORT_KIND_CONST},
+        {.local_name = "", .module_path = "Vendor\\Missing"},
+        {.local_name = "EmptyPath", .module_path = ""},
+        {.local_name = "Root", .module_path = "\\"},
+    };
+    const char *targets[] = {
+        "p.core.__file__", "p.core.__file__", "p.core.__file__", "p.core.__file__",
+        "p.ambiguous.__file__", "p.else.Feature", "p.core.__file__", "p.core.__file__",
+        "p.core.__file__", "p.core.__file__", "p.core.__file__",
+        NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+    };
+    ASSERT_EQ(sizeof(imports) / sizeof(imports[0]), sizeof(targets) / sizeof(targets[0]));
+    CBMImportArray rows = {.items = imports, .count = (int)(sizeof(imports) / sizeof(imports[0]))};
+    CBMImportArray empty = {0};
+    const CBMPHPImportBindings known = {&rows, targets};
+    const CBMPHPImportBindings known_empty = {&empty, targets};
+    const CBMPHPImportBindings missing_targets = {&rows, NULL};
+    const CBMPHPImportBindings missing_imports = {NULL, targets};
+    static const PHPDeclUse expected[] = {
+        {"Public", "p.core.User", CBM_PHP_USE_CLASS},
+        {"Public", "p.core.render", CBM_PHP_USE_FUNCTION},
+        {"Public", "p.core.VALUE", CBM_PHP_USE_CONST},
+        {"Legacy", "p.core.BACKUP", CBM_PHP_USE_CONST},
+        {"Ambiguous", "Vendor.Dupe", CBM_PHP_USE_CLASS},
+        {"Exact", "p.else.Feature", CBM_PHP_USE_CLASS},
+        {"Outside", "Vendor.OnlyElse", CBM_PHP_USE_CLASS},
+        {"MissingPath", "p.core.__file__", CBM_PHP_USE_CLASS},
+        {"EmptyLeaf", "p.core.__file__", CBM_PHP_USE_CLASS},
+        {"", "Vendor.EmptyLocal", CBM_PHP_USE_CLASS},
+    };
+    static const char *const external[] = {"Vendor.Item", "Vendor.Item", ""};
+    const struct {
+        const CBMPHPImportBindings *evidence;
+        bool complete;
+        int use_count;
+        int external_count;
+    } cases[] = {
+        {NULL, false, 0, 0},
+        {&missing_targets, false, 0, 0},
+        {&missing_imports, false, 0, 0},
+        {&known_empty, true, 0, 0},
+        {&known, true, (int)(sizeof(expected) / sizeof(expected[0])),
+         (int)(sizeof(external) / sizeof(external[0]))},
+    };
+    size_t count = sizeof(cases) / sizeof(cases[0]);
+    int mismatches = 0;
+    for (size_t i = 0; i < count; i++) {
+        for (int use_c = 0; use_c <= 1; use_c++) {
+            const char *backend = use_c ? "C" : "Rust";
+            CBMArena arena;
+            cbm_arena_init(&arena);
+            PHPLSPContext ctx;
+            php_lsp_init(&ctx, &arena, "", 0, NULL, "test.main", NULL);
+            int def_count = (int)(sizeof(defs) / sizeof(defs[0]));
+            bool complete = use_c
+                                ? php_lsp_bind_pipeline_imports_c(&ctx, cases[i].evidence, defs, def_count)
+                                : php_lsp_bind_pipeline_imports(&ctx, cases[i].evidence, defs, def_count);
+            if (use_c)
+                php_lsp_collect_external_uses_c(&ctx, cases[i].evidence);
+            else
+                php_lsp_collect_external_uses(&ctx, cases[i].evidence);
+            if (complete != cases[i].complete || (ctx.external_use_qns != NULL) != cases[i].complete ||
+                ctx.use_count != cases[i].use_count || ctx.external_use_count != cases[i].external_count) {
+                printf("\n  PHP import evidence case %zu %s: complete %d, uses %d, external %d, "
+                       "expected %d, %d, %d\n", i, backend, complete, ctx.use_count,
+                       ctx.external_use_count, cases[i].complete, cases[i].use_count,
+                       cases[i].external_count);
+                mismatches++;
+            } else {
+                for (int j = 0; j < ctx.use_count; j++) {
+                    if ((int)ctx.use_kinds[j] != expected[j].kind ||
+                        !phplookup_same(ctx.use_local_names[j], expected[j].local) ||
+                        !phplookup_same(ctx.use_target_qns[j], expected[j].target)) {
+                        printf("\n  PHP import evidence case %zu %s use %d: got %d %s -> %s, "
+                               "expected %d %s -> %s\n", i, backend, j, (int)ctx.use_kinds[j],
+                               ctx.use_local_names[j] ? ctx.use_local_names[j] : "(null)",
+                               ctx.use_target_qns[j] ? ctx.use_target_qns[j] : "(null)",
+                               expected[j].kind, expected[j].local, expected[j].target);
+                        mismatches++;
+                    }
+                }
+                for (int j = 0; j < ctx.external_use_count; j++) {
+                    if (!phplookup_same(ctx.external_use_qns[j], external[j])) {
+                        printf("\n  PHP import evidence case %zu %s external %d: got %s, expected %s\n",
+                               i, backend, j,
+                               ctx.external_use_qns[j] ? ctx.external_use_qns[j] : "(null)", external[j]);
+                        mismatches++;
+                    }
+                }
+            }
+            cbm_arena_destroy(&arena);
+        }
+    }
+    ASSERT_EQ(0, mismatches);
+    printf("\n  Compared %zu PHP import evidence fixtures, %zu bound uses, and %zu external uses in C and Rust.\n",
+           count, sizeof(expected) / sizeof(expected[0]), sizeof(external) / sizeof(external[0]));
+    PASS();
+}
+
 SUITE(php_lsp) {
     RUN_TEST(phplsp_declared_types);
     RUN_TEST(phplsp_namespace_and_use_declarations);
@@ -7292,6 +7420,7 @@ SUITE(php_lsp) {
     RUN_TEST(phplsp_phpdoc_comments_and_tags);
     RUN_TEST(phplsp_class_names);
     RUN_TEST(phplsp_stored_signatures);
+    RUN_TEST(phplsp_pipeline_import_evidence_parity);
     RUN_TEST(phplsp_project_function_binding_keeps_its_exact_target);
     RUN_TEST(phplsp_vendor_function_and_const_do_not_veto_project_class_alias);
     RUN_TEST(phplsp_vendor_complete_empty_is_distinct_from_unknown);
