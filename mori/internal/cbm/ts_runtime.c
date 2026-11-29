@@ -18,6 +18,11 @@ cbm_ts_node_byte_range cbm_ffi_ts_node_byte_range(const TSNode *node) {
     return (cbm_ts_node_byte_range){ts_node_start_byte(*node), ts_node_end_byte(*node)};
 }
 
+cbm_ts_node_rows cbm_ffi_ts_node_rows(const TSNode *node) {
+    cbm_ffi_ts_node_written(node);
+    return (cbm_ts_node_rows){ts_node_start_point(*node).row, ts_node_end_point(*node).row};
+}
+
 uint32_t cbm_ffi_ts_node_child_count(const TSNode *node) {
     cbm_ffi_ts_node_written(node);
     return ts_node_child_count(*node);
@@ -70,6 +75,12 @@ static void cbm_ffi_ts_cursor_written(const TSTreeCursor *cursor) {
     CBM_MSAN_WRITTEN(&inner->stack.capacity, sizeof(inner->stack.capacity));
     CBM_MSAN_WRITTEN(&inner->root_alias_symbol, sizeof(inner->root_alias_symbol));
 #endif
+}
+
+void cbm_ffi_ts_tree_cursor_reset(TSTreeCursor *cursor, const TSNode *node) {
+    cbm_ffi_ts_cursor_written(cursor);
+    cbm_ffi_ts_node_written(node);
+    ts_tree_cursor_reset(cursor, *node);
 }
 
 void cbm_ffi_ts_tree_cursor_reset_to(TSTreeCursor *cursor, const TSTreeCursor *source) {
