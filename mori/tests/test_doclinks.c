@@ -1370,6 +1370,64 @@ TEST(doclinks_cs_entity_names) {
     PASS();
 }
 
+TEST(doclinks_cs_import_indexes_parity) {
+    char tmp[] = "/tmp/cbm_dlcs_imports_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    th_write_file(TH_PATH(tmp, "Empty.cs"), "");
+    th_write_file(TH_PATH(tmp, "App.csproj"),
+                  "<Project Sdk=\"Microsoft.NET.Sdk\">\n</Project>\n");
+    th_write_file(TH_PATH(tmp, "Defs.cs"),
+                  "namespace Picks.Left {\n"
+                  "    public class Choice { }\n"
+                  "    public class OnlyLeft { }\n"
+                  "    public static class Tools { public static int Value; }\n"
+                  "}\n"
+                  "namespace Picks.Right { public class Choice { } }\n");
+    th_write_file(TH_PATH(tmp, "Globals.cs"),
+                  "global using Picks.Right;\n"
+                  "global using Alias = Picks.Left.OnlyLeft;\n");
+    th_write_file(TH_PATH(tmp, "Docs.cs"),
+                  "using Picks.Left;\n"
+                  "using static Picks.Left.Tools;\n"
+                  "using static Picks.Left.Tools;\n"
+                  "/// <summary><see cref=\"Choice\"/> <see cref=\"OnlyLeft\"/>\n"
+                  "/// <see cref=\"Alias\"/> <see cref=\"Value\"/>\n"
+                  "/// <see cref=\"Unavailable\"/></summary>\n"
+                  "public class Docs { }\n");
+
+    char rust_db[512];
+    char c_db[512];
+    snprintf(rust_db, sizeof(rust_db), "%s/rust.db", tmp);
+    snprintf(c_db, sizeof(c_db), "%s/c.db", tmp);
+    ASSERT_EQ(dm_index(tmp, rust_db, NULL), 0);
+    cbm_doclink_cs_test_use_c_import_indexes(true);
+    int rc = dm_index(tmp, c_db, NULL);
+    cbm_doclink_cs_test_use_c_import_indexes(false);
+    ASSERT_EQ(rc, 0);
+    char *rust = dm_doclink_state(rust_db);
+    char *c = dm_doclink_state(c_db);
+    ASSERT_NOT_NULL(rust);
+    ASSERT_NOT_NULL(c);
+    ASSERT_STR_EQ(rust, c);
+    free(rust);
+    free(c);
+
+    char props[256];
+    int n;
+    dm_edge(rust_db, "Docs.Docs", "Defs.OnlyLeft", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    ASSERT_NOT_NULL(strstr(props, "\"count\":2"));
+    dm_edge(rust_db, "Docs.Docs", "Defs.Tools.Value", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    char reason[80];
+    dm_row(rust_db, "Docs.cs", "Choice", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "ambiguous");
+    dm_row(rust_db, "Docs.cs", "Unavailable", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "missing");
+    th_cleanup(tmp);
+    PASS();
+}
+
 /* ── Suite ───────────────────────────────────────────────────────── */
 
 SUITE(doclinks) {
@@ -1414,4 +1472,5 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_cs_lexical_lookup);
     RUN_TEST(doclinks_cs_hierarchy);
     RUN_TEST(doclinks_cs_entity_names);
+    RUN_TEST(doclinks_cs_import_indexes_parity);
 }
