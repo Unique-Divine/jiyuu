@@ -53,7 +53,6 @@ typedef struct {
     int count;
     int cap;
 } KtCrossFieldList;
-#include <ctype.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -149,16 +148,6 @@ extern bool cbm_kotlin_identifier_is_direct_argument(const TSNode *node);
 extern const char *cbm_kotlin_exact_callable_reference_target(
     KotlinLSPContext *ctx, const CBMScope *scope, const CBMTypeRegistry *registry, const TSNode *node);
 
-bool cbm_kotlin_direct_unnamed_token_c(TSNode node, const char *token);
-const char *cbm_kotlin_binary_operator_method_c(TSNode node);
-const char *cbm_kotlin_unary_operator_method_c(TSNode node);
-bool cbm_kotlin_index_is_write_lhs_c(TSNode node);
-const CBMType *cbm_kotlin_eval_literal_type_c(KotlinLSPContext *ctx, TSNode node);
-bool cbm_kotlin_callable_reference_has_ambiguous_parent_c(TSNode node);
-bool cbm_kotlin_identifier_is_value_occurrence_c(TSNode node);
-bool cbm_kotlin_identifier_is_direct_argument_c(TSNode node);
-const char *cbm_kotlin_exact_callable_reference_target_c(KotlinLSPContext *ctx, TSNode node);
-
 static char *kt_node_text(KotlinLSPContext *ctx, TSNode node) {
     if (ts_node_is_null(node)) {
         return NULL;
@@ -200,110 +189,6 @@ static bool kt_node_kind_in(TSNode n, const char *const *kinds) {
     for (int i = 0; kinds[i]; i++) {
         if (strcmp(k, kinds[i]) == 0) {
             return true;
-        }
-    }
-    return false;
-}
-
-bool cbm_kotlin_direct_unnamed_token_c(TSNode node, const char *token) {
-    uint32_t count = ts_node_child_count(node);
-    for (uint32_t i = 0; i < count; i++) {
-        TSNode child = ts_node_child(node, i);
-        if (!ts_node_is_named(child) && strcmp(ts_node_type(child), token) == 0) {
-            return true;
-        }
-    }
-    return false;
-}
-
-const char *cbm_kotlin_binary_operator_method_c(TSNode node) {
-    if (cbm_kotlin_direct_unnamed_token_c(node, "===") ||
-        cbm_kotlin_direct_unnamed_token_c(node, "!==")) {
-        return NULL;
-    }
-    if (cbm_kotlin_direct_unnamed_token_c(node, "==") ||
-        cbm_kotlin_direct_unnamed_token_c(node, "!=")) {
-        return "equals";
-    }
-    if (cbm_kotlin_direct_unnamed_token_c(node, "..<"))
-        return "rangeUntil";
-    if (cbm_kotlin_direct_unnamed_token_c(node, ".."))
-        return "rangeTo";
-    if (cbm_kotlin_direct_unnamed_token_c(node, "<=") ||
-        cbm_kotlin_direct_unnamed_token_c(node, ">=") ||
-        cbm_kotlin_direct_unnamed_token_c(node, "<") ||
-        cbm_kotlin_direct_unnamed_token_c(node, ">")) {
-        return "compareTo";
-    }
-    if (cbm_kotlin_direct_unnamed_token_c(node, "+"))
-        return "plus";
-    if (cbm_kotlin_direct_unnamed_token_c(node, "-"))
-        return "minus";
-    if (cbm_kotlin_direct_unnamed_token_c(node, "*"))
-        return "times";
-    if (cbm_kotlin_direct_unnamed_token_c(node, "/"))
-        return "div";
-    if (cbm_kotlin_direct_unnamed_token_c(node, "%"))
-        return "rem";
-    return NULL;
-}
-
-const char *cbm_kotlin_unary_operator_method_c(TSNode node) {
-    const char *kind = ts_node_type(node);
-    if (strcmp(kind, "postfix_expression") == 0) {
-        if (cbm_kotlin_direct_unnamed_token_c(node, "++"))
-            return "inc";
-        if (cbm_kotlin_direct_unnamed_token_c(node, "--"))
-            return "dec";
-        return NULL;
-    }
-    if (cbm_kotlin_direct_unnamed_token_c(node, "++"))
-        return "inc";
-    if (cbm_kotlin_direct_unnamed_token_c(node, "--"))
-        return "dec";
-    if (cbm_kotlin_direct_unnamed_token_c(node, "!"))
-        return "not";
-    if (cbm_kotlin_direct_unnamed_token_c(node, "-"))
-        return "unaryMinus";
-    if (cbm_kotlin_direct_unnamed_token_c(node, "+"))
-        return "unaryPlus";
-    return NULL;
-}
-
-static bool kt_node_contains(TSNode outer, TSNode inner) {
-    return !ts_node_is_null(outer) && !ts_node_is_null(inner) &&
-           ts_node_start_byte(outer) <= ts_node_start_byte(inner) &&
-           ts_node_end_byte(outer) >= ts_node_end_byte(inner);
-}
-
-static bool kt_node_is_update(TSNode node) {
-    const char *kind = ts_node_type(node);
-    return (strcmp(kind, "prefix_expression") == 0 || strcmp(kind, "postfix_expression") == 0 ||
-            strcmp(kind, "unary_expression") == 0) &&
-           (cbm_kotlin_direct_unnamed_token_c(node, "++") ||
-            cbm_kotlin_direct_unnamed_token_c(node, "--"));
-}
-
-bool cbm_kotlin_index_is_write_lhs_c(TSNode index) {
-    for (TSNode parent = ts_node_parent(index); !ts_node_is_null(parent);
-         parent = ts_node_parent(parent)) {
-        const char *kind = ts_node_type(parent);
-        if (strcmp(kind, "assignment") == 0) {
-            TSNode lhs = kt_field_named(parent, "left");
-            if (ts_node_is_null(lhs) && ts_node_named_child_count(parent) > 0) {
-                lhs = ts_node_named_child(parent, 0);
-            }
-            return kt_node_contains(lhs, index);
-        }
-        if (kt_node_is_update(parent)) {
-            return kt_node_contains(parent, index);
-        }
-        if (strcmp(kind, "parenthesized_expression") != 0 &&
-            strcmp(kind, "directly_assignable_expression") != 0 &&
-            strcmp(kind, "assignable_expression") != 0 &&
-            strcmp(kind, "parenthesized_directly_assignable_expression") != 0 &&
-            strcmp(kind, "expression") != 0) {
-            break;
         }
     }
     return false;
@@ -1921,137 +1806,6 @@ char *cbm_kotlin_type_node_text(KotlinLSPContext *ctx, const TSNode *node) {
 
 /* ── expression type inference ────────────────────────────────────── */
 
-const CBMType *cbm_kotlin_eval_literal_type_c(KotlinLSPContext *ctx, TSNode node) {
-    const char *kind = ts_node_type(node);
-    if (strcmp(kind, "string_literal") == 0 || strcmp(kind, "multiline_string_literal") == 0) {
-        return cbm_type_named(ctx->arena, "kotlin.String");
-    }
-    if (strcmp(kind, "character_literal") == 0) {
-        return cbm_type_named(ctx->arena, "kotlin.Char");
-    }
-    if (strcmp(kind, "number_literal") == 0) {
-        char *txt = kt_node_text(ctx, node);
-        if (!txt) {
-            return cbm_type_named(ctx->arena, "kotlin.Int");
-        }
-        size_t l = strlen(txt);
-        if (l == 0) {
-            return cbm_type_named(ctx->arena, "kotlin.Int");
-        }
-        char tail = (char)tolower((unsigned char)txt[l - 1]);
-        if (tail == 'l') {
-            return cbm_type_named(ctx->arena, "kotlin.Long");
-        }
-        if (tail == 'f') {
-            return cbm_type_named(ctx->arena, "kotlin.Float");
-        }
-        if (strchr(txt, '.') || strchr(txt, 'e') || strchr(txt, 'E')) {
-            return cbm_type_named(ctx->arena, "kotlin.Double");
-        }
-        return cbm_type_named(ctx->arena, "kotlin.Int");
-    }
-    if (strcmp(kind, "float_literal") == 0) {
-        return cbm_type_named(ctx->arena, "kotlin.Double");
-    }
-    if (strcmp(kind, "boolean_literal") == 0) {
-        return cbm_type_named(ctx->arena, "kotlin.Boolean");
-    }
-    if (strcmp(kind, "null_literal") == 0 ||
-        (kt_node_text(ctx, node) && strcmp(kt_node_text(ctx, node), "null") == 0)) {
-        return cbm_type_named(ctx->arena, "kotlin.Nothing");
-    }
-    return cbm_type_unknown();
-}
-
-bool cbm_kotlin_callable_reference_has_ambiguous_parent_c(TSNode node) {
-    TSNode child = node;
-    for (int depth = 0; depth < 8; depth++) {
-        TSNode parent = ts_node_parent(child);
-        if (ts_node_is_null(parent))
-            return false;
-        const char *kind = ts_node_type(parent);
-        if (strcmp(kind, "if_expression") == 0 || strcmp(kind, "when_expression") == 0 ||
-            strcmp(kind, "elvis_expression") == 0) {
-            return true;
-        }
-        /* Stop once the reference is the whole value at a precision-bearing
-         * boundary. A direct property initializer or call argument is exact;
-         * nested branch/map/operator expressions are not. */
-        if (strcmp(kind, "property_declaration") == 0 || strcmp(kind, "value_argument") == 0 ||
-            strcmp(kind, "call_expression") == 0 || strcmp(kind, "return_expression") == 0) {
-            return false;
-        }
-        if (strcmp(kind, "binary_expression") == 0 || strcmp(kind, "additive_expression") == 0 ||
-            strcmp(kind, "multiplicative_expression") == 0) {
-            return true;
-        }
-        child = parent;
-    }
-    return false;
-}
-
-bool cbm_kotlin_identifier_is_value_occurrence_c(TSNode node) {
-    TSNode parent = ts_node_parent(node);
-    if (ts_node_is_null(parent))
-        return false;
-    const char *kind = ts_node_type(parent);
-    if (strcmp(kind, "variable_declaration") == 0 || strcmp(kind, "parameter") == 0 ||
-        strcmp(kind, "class_parameter") == 0 || strcmp(kind, "function_declaration") == 0 ||
-        strcmp(kind, "class_declaration") == 0 || strcmp(kind, "object_declaration") == 0 ||
-        strcmp(kind, "import") == 0 || strcmp(kind, "import_header") == 0 ||
-        strcmp(kind, "package_header") == 0 || strcmp(kind, "user_type") == 0 ||
-        strcmp(kind, "callable_reference") == 0 ||
-        /* A single-expression function body (`fun f() = holder::handler`) is an
-         * unconditional context: the expression IS the value, no branch selects
-         * among candidates. Treating it as ambiguous silently dropped the
-         * reference to the name-only registry fallback, whose winner among
-         * same-named symbols is registration order -- readdir order -- and so
-         * differed between platforms. */
-        strcmp(kind, "function_body") == 0) {
-        return false;
-    }
-    if (strcmp(kind, "navigation_expression") == 0) {
-        return ts_node_named_child_count(parent) > 0 &&
-               ts_node_eq(node, ts_node_named_child(parent, 0));
-    }
-    if (strcmp(kind, "call_expression") == 0) {
-        return ts_node_named_child_count(parent) == 0 ||
-               !ts_node_eq(node, ts_node_named_child(parent, 0));
-    }
-    return true;
-}
-
-bool cbm_kotlin_identifier_is_direct_argument_c(TSNode node) {
-    TSNode child = node;
-    for (int depth = 0; depth < 5; depth++) {
-        TSNode parent = ts_node_parent(child);
-        if (ts_node_is_null(parent))
-            return false;
-        const char *kind = ts_node_type(parent);
-        if (strcmp(kind, "value_argument") == 0) {
-            return ts_node_named_child_count(parent) == 1 &&
-                   ts_node_eq(child, ts_node_named_child(parent, 0));
-        }
-        if (strcmp(kind, "value_arguments") == 0) {
-            /* Older grammar revisions put a bare expression directly under
-             * the argument list. Reaching that list without traversing a
-             * member/operator node still proves a direct value occurrence. */
-            return true;
-        }
-        if (strcmp(kind, "expression") != 0 && strcmp(kind, "primary_expression") != 0 &&
-            strcmp(kind, "parenthesized_expression") != 0 &&
-            strcmp(kind, "annotated_expression") != 0) {
-            return false;
-        }
-        if (ts_node_named_child_count(parent) != 1 ||
-            !ts_node_eq(child, ts_node_named_child(parent, 0))) {
-            return false;
-        }
-        child = parent;
-    }
-    return false;
-}
-
 /* Pure target lookup used by lexical alias binding. It accepts only direct,
  * unambiguous references whose receiver identity is statically proven:
  * receiverless `::name`, a registered type `Type::member`, or a lexically
@@ -2062,62 +1816,6 @@ static const char *kt_exact_callable_reference_target(KotlinLSPContext *ctx, TSN
         return NULL;
     }
     return cbm_kotlin_exact_callable_reference_target(ctx, ctx->current_scope, ctx->registry, &node);
-}
-
-const char *cbm_kotlin_exact_callable_reference_target_c(KotlinLSPContext *ctx, TSNode node) {
-    if (!ctx || ts_node_is_null(node))
-        return NULL;
-    const char *kind = ts_node_type(node);
-    if (strcmp(kind, "expression") == 0 || strcmp(kind, "primary_expression") == 0 ||
-        strcmp(kind, "parenthesized_expression") == 0 ||
-        strcmp(kind, "annotated_expression") == 0) {
-        return ts_node_named_child_count(node) == 1
-                   ? cbm_kotlin_exact_callable_reference_target_c(ctx, ts_node_named_child(node, 0))
-                   : NULL;
-    }
-    if (strcmp(kind, "callable_reference") != 0 ||
-        cbm_kotlin_callable_reference_has_ambiguous_parent_c(node)) {
-        return NULL;
-    }
-    uint32_t count = ts_node_named_child_count(node);
-    if (count == 0 || count > 2)
-        return NULL;
-    TSNode member_node = ts_node_named_child(node, count - 1);
-    char *member = kt_node_text(ctx, member_node);
-    if (!member)
-        return NULL;
-
-    if (count == 2) {
-        TSNode receiver_node = ts_node_named_child(node, 0);
-        char *receiver_name = kt_node_text(ctx, receiver_node);
-        if (!receiver_name || !receiver_name[0])
-            return NULL;
-
-        const char *receiver_qn = NULL;
-        if (cbm_scope_contains(ctx->current_scope, receiver_name)) {
-            const CBMType *receiver_type = cbm_scope_lookup(ctx->current_scope, receiver_name);
-            receiver_qn = kt_type_qn_of(receiver_type);
-        } else {
-            const char *candidate = kotlin_resolve_class_name(ctx, receiver_name);
-            if (candidate && ctx->registry && cbm_registry_lookup_type(ctx->registry, candidate)) {
-                receiver_qn = candidate;
-            }
-        }
-        if (!receiver_qn)
-            return NULL;
-        const CBMRegisteredFunc *method = kotlin_lookup_method(ctx, receiver_qn, member);
-        return method ? method->qualified_name : NULL;
-    }
-
-    if (cbm_scope_contains(ctx->current_scope, member)) {
-        return cbm_scope_lookup_callable(ctx->current_scope, member);
-    }
-
-    const char *class_qn = kotlin_resolve_class_name(ctx, member);
-    if (class_qn && ctx->registry && cbm_registry_lookup_type(ctx->registry, class_qn)) {
-        return kt_materialized_constructor_qn(ctx, class_qn);
-    }
-    return kotlin_resolve_function_name(ctx, member);
 }
 
 const CBMType *kotlin_eval_expr_type(KotlinLSPContext *ctx, TSNode node) {

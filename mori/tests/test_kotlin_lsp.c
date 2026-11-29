@@ -49,15 +49,6 @@ extern bool cbm_kotlin_identifier_is_value_occurrence(const TSNode *node);
 extern bool cbm_kotlin_identifier_is_direct_argument(const TSNode *node);
 extern const char *cbm_kotlin_exact_callable_reference_target(
     KotlinLSPContext *ctx, const CBMScope *scope, const CBMTypeRegistry *registry, const TSNode *node);
-extern bool cbm_kotlin_direct_unnamed_token_c(TSNode node, const char *token);
-extern const char *cbm_kotlin_binary_operator_method_c(TSNode node);
-extern const char *cbm_kotlin_unary_operator_method_c(TSNode node);
-extern bool cbm_kotlin_index_is_write_lhs_c(TSNode node);
-extern const CBMType *cbm_kotlin_eval_literal_type_c(KotlinLSPContext *ctx, TSNode node);
-extern bool cbm_kotlin_callable_reference_has_ambiguous_parent_c(TSNode node);
-extern bool cbm_kotlin_identifier_is_value_occurrence_c(TSNode node);
-extern bool cbm_kotlin_identifier_is_direct_argument_c(TSNode node);
-extern const char *cbm_kotlin_exact_callable_reference_target_c(KotlinLSPContext *ctx, TSNode node);
 extern void cbm_kotlin_inject_builtins(CBMFileResult *result, CBMArena *arena);
 extern const CBMType *cbm_kotlin_stdlib_method_return_type(CBMArena *arena,
                                                           const char *class_qn,
@@ -2042,7 +2033,7 @@ TEST(ktlsp_cross_signature_type_regression) {
     PASS();
 }
 
-TEST(ktlsp_expression_classification_parity) {
+TEST(ktlsp_expression_classification_regression) {
     const char source[] =
         "fun classify(left: Int, right: Int) {\n"
         "    val sum = left + right\n"
@@ -2140,43 +2131,34 @@ TEST(ktlsp_expression_classification_parity) {
         switch (cases[i].classification) {
         case TOKEN:
             ASSERT_EQ(yes, cbm_kotlin_direct_unnamed_token(&node, name));
-            ASSERT_EQ(yes, cbm_kotlin_direct_unnamed_token_c(node, name));
             break;
         case BINARY:
             ASSERT_STR_EQ(name, cbm_kotlin_binary_operator_method(&node));
-            ASSERT_STR_EQ(name, cbm_kotlin_binary_operator_method_c(node));
             break;
         case UNARY:
             ASSERT_STR_EQ(name, cbm_kotlin_unary_operator_method(&node));
-            ASSERT_STR_EQ(name, cbm_kotlin_unary_operator_method_c(node));
             break;
         case INDEX:
             ASSERT_EQ(yes, cbm_kotlin_index_is_write_lhs(&node));
-            ASSERT_EQ(yes, cbm_kotlin_index_is_write_lhs_c(node));
             break;
         case LITERAL: {
             const CBMType *expected = cbm_type_named(&arena, name);
             ASSERT_TRUE(cbm_type_equal(expected, cbm_kotlin_eval_literal_type(&arena, source,
                                                                              len, &node)));
-            ASSERT_TRUE(cbm_type_equal(expected, cbm_kotlin_eval_literal_type_c(&ctx, node)));
             break;
         }
         case AMBIGUOUS:
             ASSERT_EQ(yes, cbm_kotlin_callable_reference_has_ambiguous_parent(&node));
-            ASSERT_EQ(yes, cbm_kotlin_callable_reference_has_ambiguous_parent_c(node));
             break;
         case VALUE:
             ASSERT_EQ(yes, cbm_kotlin_identifier_is_value_occurrence(&node));
-            ASSERT_EQ(yes, cbm_kotlin_identifier_is_value_occurrence_c(node));
             break;
         case ARGUMENT:
             ASSERT_EQ(yes, cbm_kotlin_identifier_is_direct_argument(&node));
-            ASSERT_EQ(yes, cbm_kotlin_identifier_is_direct_argument_c(node));
             break;
         case REFERENCE:
             ASSERT_STR_EQ(name, cbm_kotlin_exact_callable_reference_target(
                                     &ctx, ctx.current_scope, &registry, &node));
-            ASSERT_STR_EQ(name, cbm_kotlin_exact_callable_reference_target_c(&ctx, node));
             break;
         }
     }
@@ -2197,7 +2179,7 @@ SUITE(kotlin_lsp) {
     RUN_TEST(ktlsp_source_repair_regression);
     RUN_TEST(ktlsp_names_and_imports_regression);
     RUN_TEST(ktlsp_cross_signature_type_regression);
-    RUN_TEST(ktlsp_expression_classification_parity);
+    RUN_TEST(ktlsp_expression_classification_regression);
     RUN_TEST(ktlsp_package_set);
     RUN_TEST(ktlsp_explicit_import_function);
     RUN_TEST(ktlsp_explicit_import_type);
