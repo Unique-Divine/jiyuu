@@ -326,6 +326,10 @@ mod go_results;
 mod resolver;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/go_resolver_bridge.rs"]
+mod go_resolver_bridge;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/go_eval.rs"]
 mod go_eval;
 
