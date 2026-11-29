@@ -1,5 +1,7 @@
 //! C# document-link resolution and incremental scope rules.
 
+mod dispatch;
+mod scope;
 mod usings;
 
 use std::ffi::{CStr, c_char, c_int};
