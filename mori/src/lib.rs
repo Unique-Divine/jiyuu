@@ -717,6 +717,10 @@ mod rust_file_walk;
 mod rust_resolve_calls;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/rust_local_defs.rs"]
+mod rust_local_defs;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/rust_call_output.rs"]
 mod rust_call_output;
 

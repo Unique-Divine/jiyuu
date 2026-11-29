@@ -14,26 +14,29 @@ type Name = *const c_char;
 type Memo = c_void;
 
 #[repr(C)]
-struct TraitIndex {
+pub(super) struct TraitIndex {
     registry: *const TypeRegistry,
     unique: *mut Memo,
     ambiguous: *mut Memo,
-    count: c_int,
+    pub(super) count: c_int,
 }
 
 #[repr(C)]
-struct TraitRow {
-    name: Name,
+pub(super) struct TraitRow {
+    pub(super) name: Name,
     is_interface: bool,
 }
 
 unsafe extern "C" {
-    fn cbm_rust_trait_registry_row(
+    pub(super) fn cbm_rust_trait_registry_row(
         registry: *const TypeRegistry,
         index: c_int,
     ) -> TraitRow;
-    fn cbm_rust_trait_index_get(memo: *const Memo, key: Name) -> c_int;
-    fn cbm_rust_trait_index_put(
+    pub(super) fn cbm_rust_trait_index_get(
+        memo: *const Memo,
+        key: Name,
+    ) -> c_int;
+    pub(super) fn cbm_rust_trait_index_put(
         memo: *mut Memo,
         arena: *mut Arena,
         key: Name,
@@ -93,7 +96,7 @@ impl TraitIndex {
 /// # Safety
 /// The index borrows a live registry and newly cleared native memos.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_build_trait_name_index(
+pub(super) unsafe extern "C" fn cbm_rust_build_trait_name_index(
     arena: *mut Arena,
     index: &TraitIndex,
 ) {
@@ -126,7 +129,7 @@ unsafe extern "C" fn cbm_rust_build_trait_name_index(
 /// # Safety
 /// Each non-null name is NUL-terminated and the index remains live.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_canonical_impl_trait(
+pub(super) unsafe extern "C" fn cbm_rust_canonical_impl_trait(
     arena: *mut Arena,
     index: &TraitIndex,
     raw: Name,

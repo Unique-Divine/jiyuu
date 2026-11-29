@@ -1022,19 +1022,96 @@ static const char *rust_method_key(RustFirstRows *rows, const char *receiver, co
 
 /* Build the registry from the per-file `result->defs`, `result->impl_traits`,
  * and a Rust prelude seed. */
-void cbm_rust_build_local_registry(CBMArena *arena, CBMTypeRegistry *reg, CBMFileResult *result,
-                                   const char *module_qn, TSNode root, const char *source) {
+typedef struct {
+    const char *qualified_name;
+    const char *name;
+    const char *label;
+    const char *receiver;
+    const char *impl_trait;
+    const char *return_type;
+    const char *const *return_types;
+    const char *const *param_names;
+    const char *const *param_types;
+    const char *const *signature_text;
+    int signature_count;
+    bool is_abstract;
+} RustLocalDefinition;
 
-    cbm_registry_init(reg, arena);
-    cbm_rust_stdlib_register(reg, arena);
+typedef struct {
+    CBMArena *arena;
+    CBMTypeRegistry *registry;
+    const CBMFileResult *result;
+    int count;
+    const char *module;
+    CBMIdxMemo *type_index;
+    RustTraitIndexView *trait_index;
+} RustLocalDefs;
 
+typedef struct {
+    const char *qualified;
+    const char *name;
+    const char *receiver;
+    const CBMType *signature;
+    const char *trait_name;
+    unsigned int flags;
+} RustLocalRoutine;
+
+_Static_assert(CBM_FUNC_FLAG_RUST_TRAIT_IMPL == (1 << 8) &&
+                   CBM_FUNC_FLAG_RUST_ABSTRACT == (1 << 9),
+               "keep Rust registration flags in sync");
+
+int cbm_rust_local_type_count(const CBMTypeRegistry *registry) {
+    return registry->type_count;
+}
+
+RustLocalDefinition cbm_rust_local_def(const CBMFileResult *result, int index) {
+    const CBMDefinition *def = &result->defs.items[index];
+    return (RustLocalDefinition){
+        .qualified_name = def->qualified_name,
+        .name = def->name,
+        .label = def->label,
+        .receiver = def->parent_class,
+        .impl_trait = def->impl_trait,
+        .return_type = def->return_type,
+        .return_types = def->return_types,
+        .param_names = def->param_names,
+        .param_types = def->param_types,
+        .signature_text = def->signature_param_types,
+        .signature_count = def->signature_param_count,
+        .is_abstract = def->is_abstract,
+    };
+}
+
+void cbm_rust_local_add_type(CBMTypeRegistry *registry, const char *qualified, const char *short_name,
+                             bool interface) {
+    cbm_registry_add_type(registry, (CBMRegisteredType){
+        .qualified_name = qualified, .short_name = short_name, .is_interface = interface,
+    });
+}
+
+void cbm_rust_local_add_routine(CBMTypeRegistry *registry, const RustLocalRoutine *routine) {
+    cbm_registry_add_func(registry, (CBMRegisteredFunc){
+        .qualified_name = routine->qualified,
+        .short_name = routine->name,
+        .receiver_type = routine->receiver,
+        .signature = routine->signature,
+        .impl_trait_qn = routine->trait_name,
+        .flags = routine->flags,
+        .min_params = -1,
+    });
+}
+
+extern void cbm_rust_register_local_defs(const RustLocalDefs *file);
+
+static void rust_register_local_defs_c(CBMArena *arena, CBMTypeRegistry *reg,
+                                        CBMFileResult *result, const char *module_qn,
+                                        CBMIdxMemo *type_index, RustTraitNameIndex *trait_names) {
     /* Phase A1: register all type containers first. Trait provenance on a
      * later method can then be canonicalized without declaration-order or
      * leaf-first guesses. */
-    CBMIdxMemo type_idx = {0};
     for (int i = 0; i < reg->type_count; i++) {
         if (reg->types[i].qualified_name) {
-            cbm_idxmemo_put_if_absent(&type_idx, arena, reg->types[i].qualified_name, i);
+            cbm_idxmemo_put_if_absent(type_index, arena, reg->types[i].qualified_name, i);
         }
     }
     for (int i = 0; i < result->defs.count; i++) {
@@ -1048,10 +1125,9 @@ void cbm_rust_build_local_registry(CBMArena *arena, CBMTypeRegistry *reg, CBMFil
         rt.short_name = d->name;
         rt.is_interface = (strcmp(d->label, "Interface") == 0 || strcmp(d->label, "Trait") == 0);
         cbm_registry_add_type(reg, rt);
-        cbm_idxmemo_put_if_absent(&type_idx, arena, rt.qualified_name, reg->type_count - 1);
+        cbm_idxmemo_put_if_absent(type_index, arena, rt.qualified_name, reg->type_count - 1);
     }
-    RustTraitNameIndex trait_names;
-    rust_trait_name_index_build(&trait_names, arena, reg);
+    rust_trait_name_index_build(trait_names, arena, reg);
 
     /* Phase A2: register every Function/Method definition. */
     for (int i = 0; i < result->defs.count; i++) {
@@ -1071,7 +1147,7 @@ void cbm_rust_build_local_registry(CBMArena *arena, CBMTypeRegistry *reg, CBMFil
             if (d->impl_trait) {
                 rf.flags |= CBM_FUNC_FLAG_RUST_TRAIT_IMPL;
                 rf.impl_trait_qn =
-                    rust_canonical_impl_trait(arena, reg, &trait_names, d->impl_trait, module_qn);
+                    rust_canonical_impl_trait(arena, reg, trait_names, d->impl_trait, module_qn);
             }
 
             /* Build FUNC sig from return_types / param_types. */
@@ -1120,20 +1196,37 @@ void cbm_rust_build_local_registry(CBMArena *arena, CBMTypeRegistry *reg, CBMFil
 
             if (strcmp(d->label, "Method") == 0 && d->parent_class) {
                 rf.receiver_type = d->parent_class;
-                if (cbm_idxmemo_get(&type_idx, rf.receiver_type) < 0) {
+                if (cbm_idxmemo_get(type_index, rf.receiver_type) < 0) {
                     CBMRegisteredType auto_t;
                     memset(&auto_t, 0, sizeof(auto_t));
                     auto_t.qualified_name = rf.receiver_type;
                     const char *dot = strrchr(rf.receiver_type, '.');
                     auto_t.short_name = dot ? cbm_arena_strdup(arena, dot + 1) : rf.receiver_type;
                     cbm_registry_add_type(reg, auto_t);
-                    cbm_idxmemo_put_if_absent(&type_idx, arena, auto_t.qualified_name,
+                    cbm_idxmemo_put_if_absent(type_index, arena, auto_t.qualified_name,
                                               reg->type_count - 1);
                 }
             }
 
             cbm_registry_add_func(reg, rf);
         }
+    }
+
+}
+
+static void rust_build_local_registry(CBMArena *arena, CBMTypeRegistry *reg, CBMFileResult *result,
+                                       const char *module_qn, TSNode root, const char *source,
+                                       bool use_c_defs) {
+    cbm_registry_init(reg, arena);
+    cbm_rust_stdlib_register(reg, arena);
+    CBMIdxMemo type_idx = {0};
+    RustTraitNameIndex trait_names = {0};
+    if (use_c_defs) {
+        rust_register_local_defs_c(arena, reg, result, module_qn, &type_idx, &trait_names);
+    } else {
+        RustTraitIndexView traits = rust_trait_index_view(&trait_names, reg);
+        RustLocalDefs file = {arena, reg, result, result->defs.count, module_qn, &type_idx, &traits};
+        cbm_rust_register_local_defs(&file);
     }
 
     /* Phase B: walk the AST to extract struct fields + record `impl Trait
@@ -1629,6 +1722,18 @@ void cbm_rust_build_local_registry(CBMArena *arena, CBMTypeRegistry *reg, CBMFil
         }
         rust_registered_type_add_embedded(arena, rt, trait_qn);
     }
+}
+
+void cbm_rust_build_local_registry(CBMArena *arena, CBMTypeRegistry *registry,
+                                  CBMFileResult *result, const char *module, TSNode root,
+                                  const char *source) {
+    rust_build_local_registry(arena, registry, result, module, root, source, false);
+}
+
+void cbm_rust_build_local_registry_defs_c(CBMArena *arena, CBMTypeRegistry *registry,
+                                         CBMFileResult *result, const char *module, TSNode root,
+                                         const char *source) {
+    rust_build_local_registry(arena, registry, result, module, root, source, true);
 }
 
 void cbm_run_rust_lsp_with_manifest(CBMArena *arena, CBMFileResult *result, const char *source,
