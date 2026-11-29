@@ -6,6 +6,7 @@ pub(super) mod member_candidates;
 mod outcomes;
 mod path;
 mod resolve_usings;
+mod scope_candidates;
 
 use super::{Reference, Segment};
 use crate::{ffi_output, native_graph_buffer::Node};
@@ -128,7 +129,7 @@ struct Use {
 }
 
 #[repr(C)]
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct Query {
     name: *const c_char,
     arity: c_int,
