@@ -99,7 +99,7 @@ impl Aliases {
 /// # Safety
 /// Non-null arguments borrow the file context, alias name, and type.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_php_add_doc_alias_rust(
+pub(crate) unsafe extern "C" fn cbm_php_add_phpstan_alias(
     ctx: *mut PhpContext,
     name: *const c_char,
     ty: Type,
@@ -122,7 +122,7 @@ unsafe extern "C" fn cbm_php_add_doc_alias_rust(
 /// # Safety
 /// Non-null arguments borrow the file context and lookup name.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_php_find_doc_alias_rust(
+pub(crate) unsafe extern "C" fn cbm_php_lookup_phpstan_alias(
     ctx: *mut PhpContext,
     name: *const c_char,
 ) -> Type {

@@ -9594,7 +9594,7 @@ TEST(phplsp_use_table) {
 const CBMType *cbm_php_lookup_phpstan_alias(PHPLSPContext *ctx, const char *name);
 void cbm_php_add_phpstan_alias(PHPLSPContext *ctx, const char *name, const CBMType *type);
 
-TEST(phplsp_doc_alias_parity) {
+TEST(phplsp_doc_aliases) {
     static const char source[] =
         "<?php\n"
         "/**\n"
@@ -9633,61 +9633,57 @@ TEST(phplsp_doc_alias_parity) {
     }
 
     int mismatches = 0;
-    for (int use_c = 0; use_c <= 1; use_c++) {
-        const char *backend = use_c ? "C" : "Rust";
-        CBMArena arena;
-        cbm_arena_init(&arena);
-        CBMTypeRegistry registry;
-        cbm_registry_init(&registry, &arena);
-        phplookup_type(&registry, "test.main.Docs", "Docs", NULL, NULL, NULL);
-        cbm_registry_finalize(&registry);
-        PHPLSPContext ctx;
-        php_lsp_init(&ctx, &arena, source, len, &registry, "test.main", NULL);
-        ctx.use_c_doc_aliases = use_c != 0;
-        const CBMType *integer = cbm_type_builtin(&arena, "int");
-        const CBMType *string = cbm_type_builtin(&arena, "string");
-        cbm_php_add_phpstan_alias(&ctx, NULL, integer);
-        cbm_php_add_phpstan_alias(&ctx, "Absent", NULL);
-        if (ctx.phpstan_alias_count != 0 || cbm_php_lookup_phpstan_alias(&ctx, "Absent")) {
-            printf("\n  PHP %s empty document alias storage was populated\n", backend);
-            mismatches++;
-        }
-        cbm_php_refine_lsp_registry(&ctx, &registry, ts_tree_root_node(tree));
-        if (ctx.phpstan_alias_count != 18 || ctx.phpstan_alias_cap != 32 ||
-            cbm_php_lookup_phpstan_alias(&ctx, NULL) ||
-            cbm_php_lookup_phpstan_alias(&ctx, "Absent")) {
-            printf("\n  PHP %s doc alias metadata: got %d aliases at capacity %d\n", backend,
-                   ctx.phpstan_alias_count, ctx.phpstan_alias_cap);
-            mismatches++;
-        }
-        for (int i = 0; i < 18 && i < ctx.phpstan_alias_count; i++) {
-            char alias[16];
-            if (i == 17)
-                snprintf(alias, sizeof(alias), "Indirect");
-            else
-                snprintf(alias, sizeof(alias), "A%d", i);
-            const CBMType *want = i == 0 || i == 17 ? integer : string;
-            const CBMType *got = ctx.phpstan_alias_types[i];
-            if (!phplookup_same(ctx.phpstan_alias_names[i], alias) || !cbm_type_equal(got, want) ||
-                !cbm_type_equal(cbm_php_lookup_phpstan_alias(&ctx, alias), want)) {
-                printf("\n  PHP %s doc alias row %d: wanted %s with type ", backend, i, alias);
-                phplsp_print_doc_type(want);
-                printf(", got ");
-                phplsp_print_doc_type(got);
-                printf("\n");
-                mismatches++;
-            }
-        }
-        cbm_arena_destroy(&arena);
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    phplookup_type(&registry, "test.main.Docs", "Docs", NULL, NULL, NULL);
+    cbm_registry_finalize(&registry);
+    PHPLSPContext ctx;
+    php_lsp_init(&ctx, &arena, source, len, &registry, "test.main", NULL);
+    const CBMType *integer = cbm_type_builtin(&arena, "int");
+    const CBMType *string = cbm_type_builtin(&arena, "string");
+    cbm_php_add_phpstan_alias(&ctx, NULL, integer);
+    cbm_php_add_phpstan_alias(&ctx, "Absent", NULL);
+    if (ctx.phpstan_alias_count != 0 || cbm_php_lookup_phpstan_alias(&ctx, "Absent")) {
+        printf("\n  PHP empty document alias storage was populated\n");
+        mismatches++;
     }
+    cbm_php_refine_lsp_registry(&ctx, &registry, ts_tree_root_node(tree));
+    if (ctx.phpstan_alias_count != 18 || ctx.phpstan_alias_cap != 32 ||
+        cbm_php_lookup_phpstan_alias(&ctx, NULL) ||
+        cbm_php_lookup_phpstan_alias(&ctx, "Absent")) {
+        printf("\n  PHP doc alias metadata: got %d aliases at capacity %d\n",
+               ctx.phpstan_alias_count, ctx.phpstan_alias_cap);
+        mismatches++;
+    }
+    for (int i = 0; i < 18 && i < ctx.phpstan_alias_count; i++) {
+        char alias[16];
+        if (i == 17)
+            snprintf(alias, sizeof(alias), "Indirect");
+        else
+            snprintf(alias, sizeof(alias), "A%d", i);
+        const CBMType *want = i == 0 || i == 17 ? integer : string;
+        const CBMType *got = ctx.phpstan_alias_types[i];
+        if (!phplookup_same(ctx.phpstan_alias_names[i], alias) || !cbm_type_equal(got, want) ||
+            !cbm_type_equal(cbm_php_lookup_phpstan_alias(&ctx, alias), want)) {
+            printf("\n  PHP doc alias row %d: wanted %s with type ", i, alias);
+            phplsp_print_doc_type(want);
+            printf(", got ");
+            phplsp_print_doc_type(got);
+            printf("\n");
+            mismatches++;
+        }
+    }
+    cbm_arena_destroy(&arena);
     ts_tree_delete(tree);
     ASSERT_EQ(0, mismatches);
-    printf("\n  Compared 18 ordered PHPDoc aliases through two table growth boundaries.\n");
+    printf("\n  Checked 18 ordered PHPDoc aliases through two table growth boundaries.\n");
     PASS();
 }
 
 SUITE(php_lsp) {
-    RUN_TEST(phplsp_doc_alias_parity);
+    RUN_TEST(phplsp_doc_aliases);
     RUN_TEST(phplsp_use_table);
     RUN_TEST(phplsp_batch_run);
     RUN_TEST(phplsp_cross_run);

@@ -60,7 +60,7 @@ typedef struct {
      * type aliases like `@phpstan-type UserId int|string` and references
      * to `UserId` in @var/@param/@return all resolve to the aliased type.
      */
-    const char **phpstan_alias_names;  /* arena-allocated, NULL-terminated */
+    const char **phpstan_alias_names;  /* arena-allocated, indexed by count */
     const CBMType **phpstan_alias_types;
     int phpstan_alias_count;
     int phpstan_alias_cap;
@@ -80,9 +80,6 @@ typedef struct {
 
     /* Debug mode (CBM_LSP_DEBUG env). */
     bool debug;
-
-    /* Select C PHPDoc alias storage for comparison. */
-    bool use_c_doc_aliases;
 } PHPLSPContext;
 
 /* Initialize a PHPLSPContext for processing one file. */
