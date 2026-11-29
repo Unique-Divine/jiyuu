@@ -1885,165 +1885,6 @@ static int extra_range(const cs_index_t *ix, int twin, const char *name, int ari
 
 /* ── Import candidate indexes ───────────────────────────────────── */
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static atomic_bool cs_test_use_c_import_indexes;
-
-void cbm_doclink_cs_test_use_c_import_indexes(bool on) {
-    atomic_store(&cs_test_use_c_import_indexes, on);
-}
-
-static int alias_id_cmp(const void *a, const void *b) {
-    const cs_alias_id_t *x = (const cs_alias_id_t *)a;
-    const cs_alias_id_t *y = (const cs_alias_id_t *)b;
-    cs_index_work(SKIP_ONE);
-    int order = strcmp(x->name, y->name);
-    return order ? order : (x->id > y->id) - (x->id < y->id);
-}
-
-static int using_id_cmp(const void *a, const void *b) {
-    const cs_using_id_t *x = (const cs_using_id_t *)a;
-    const cs_using_id_t *y = (const cs_using_id_t *)b;
-    cs_index_work(SKIP_ONE);
-    if (x->scope != y->scope) {
-        return (x->scope > y->scope) - (x->scope < y->scope);
-    }
-    return (x->id > y->id) - (x->id < y->id);
-}
-
-static int name_scope_cmp(const void *a, const void *b) {
-    const cs_name_scope_t *x = (const cs_name_scope_t *)a;
-    const cs_name_scope_t *y = (const cs_name_scope_t *)b;
-    cs_index_work(SKIP_ONE);
-    int order = strcmp(x->name, y->name);
-    if (order) {
-        return order;
-    }
-    if (x->top != y->top) {
-        return x->top ? 1 : -1;
-    }
-    return (x->scope > y->scope) - (x->scope < y->scope);
-}
-
-static void *import_array(cs_index_t *ix, size_t n, size_t size) {
-    if (n > SIZE_MAX / size) {
-        ix->oom = true;
-        return NULL;
-    }
-    return n ? ix_alloc(ix, n * size) : NULL;
-}
-
-/* One repository-wide pass, never one member-table expansion per import.
- * Include test-only names and extras: the ordinary resolver, not this
- * candidate filter, decides visibility, arity and unseen-part ambiguity. */
-static bool build_name_scopes_c(cs_index_t *ix) {
-    size_t n = 0;
-    const int counts[] = {ix->ntops, ix->nkids, ix->nmrefs, ix->nextras};
-    for (size_t i = 0; i < sizeof(counts) / sizeof(counts[0]); i++) {
-        if ((size_t)counts[i] > SIZE_MAX - n) {
-            ix->oom = true;
-            return false;
-        }
-        n += (size_t)counts[i];
-    }
-    cs_name_scope_t *rows = (cs_name_scope_t *)import_array(ix, n, sizeof(*rows));
-    if (n && !rows) {
-        return false;
-    }
-    size_t w = 0;
-    for (int i = 0; i < ix->ntops; i++) {
-        cs_index_work(SKIP_ONE);
-        rows[w++] =
-            (cs_name_scope_t){.name = ix->tops[i].name, .scope = ix->tops[i].scope, .top = true};
-    }
-    for (int i = 0; i < ix->nkids; i++) {
-        cs_index_work(SKIP_ONE);
-        rows[w++] = (cs_name_scope_t){.name = ix->kids[i].name, .scope = ix->kids[i].scope};
-    }
-    for (int i = 0; i < ix->nmrefs; i++) {
-        cs_index_work(SKIP_ONE);
-        rows[w++] = (cs_name_scope_t){.name = mref_member(ix, &ix->mrefs[i])->name,
-                                      .scope = ix->mrefs[i].ent};
-    }
-    for (int i = 0; i < ix->nextras; i++) {
-        cs_index_work(SKIP_ONE);
-        rows[w++] = (cs_name_scope_t){.name = ix->extras[i].name, .scope = ix->extras[i].twin};
-    }
-    if (w > 1) {
-        qsort(rows, w, sizeof(*rows), name_scope_cmp);
-    }
-    size_t out = 0;
-    for (size_t i = 0; i < w; i++) {
-        if (!out || name_scope_cmp(&rows[out - SKIP_ONE], &rows[i])) {
-            rows[out++] = rows[i];
-        }
-    }
-    ix->name_scopes = rows;
-    ix->nname_scopes = out;
-    ix->name_scopes_ready = true;
-    return true;
-}
-
-/* Build only after these directives have resolved. A static import is
- * associated with its own entity and its twin, without copying either
- * entity's declarations into every region that imports it. */
-static bool build_using_index_c(cs_index_t *ix, const cs_using_t *us, int n,
-                                cs_using_index_t *index) {
-    cs_using_index_t out = {0};
-    for (int i = 0; i < n; i++) {
-        cs_index_work(SKIP_ONE);
-        const cs_using_t *u = &us[i];
-        if (u->kind == 'a') {
-            out.naliases++;
-        } else if (u->kind == 'n' && u->ns >= 0) {
-            out.nnamespaces++;
-        } else if (u->kind == 's' && u->ent >= 0) {
-            size_t extra = ix->ents[u->ent].twin >= 0 ? PAIR_LEN : SKIP_ONE;
-            if (extra > SIZE_MAX - out.nentities) {
-                ix->oom = true;
-                return false;
-            }
-            out.nentities += extra;
-        }
-    }
-    out.aliases = (cs_alias_id_t *)import_array(ix, out.naliases, sizeof(*out.aliases));
-    out.namespaces = (cs_using_id_t *)import_array(ix, out.nnamespaces, sizeof(*out.namespaces));
-    out.entities = (cs_using_id_t *)import_array(ix, out.nentities, sizeof(*out.entities));
-    if (ix->oom) {
-        return false;
-    }
-    size_t a = 0;
-    size_t ns = 0;
-    size_t e = 0;
-    for (int i = 0; i < n; i++) {
-        cs_index_work(SKIP_ONE);
-        const cs_using_t *u = &us[i];
-        if (u->kind == 'a') {
-            out.aliases[a++] = (cs_alias_id_t){.name = u->alias, .id = i};
-        } else if (u->kind == 'n' && u->ns >= 0) {
-            out.namespaces[ns++] = (cs_using_id_t){.scope = u->ns, .id = i};
-        } else if (u->kind == 's' && u->ent >= 0) {
-            out.entities[e++] = (cs_using_id_t){.scope = u->ent, .id = i};
-            int twin = ix->ents[u->ent].twin;
-            if (twin >= 0) {
-                out.entities[e++] = (cs_using_id_t){.scope = twin, .id = i};
-            }
-        }
-    }
-    if (a > 1) {
-        qsort(out.aliases, a, sizeof(*out.aliases), alias_id_cmp);
-    }
-    if (ns > 1) {
-        qsort(out.namespaces, ns, sizeof(*out.namespaces), using_id_cmp);
-    }
-    if (e > 1) {
-        qsort(out.entities, e, sizeof(*out.entities), using_id_cmp);
-    }
-    out.ready = true;
-    *index = out;
-    return true;
-}
-#endif
-
 typedef struct {
     cs_index_t *ix;
     void *(*allocate)(void *, size_t);
@@ -2107,11 +1948,6 @@ extern bool mori_cs_doclink_build_name_scopes(const cs_names_in_t *input, cs_nam
 extern bool mori_cs_doclink_build_using_index(const cs_usings_in_t *input, cs_usings_out_t *out);
 
 static bool build_name_scopes(cs_index_t *ix) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&cs_test_use_c_import_indexes)) {
-        return build_name_scopes_c(ix);
-    }
-#endif
     const cs_names_in_t input = {
         ix, import_allocate, import_row, {ix->ntops, ix->nkids, ix->nmrefs, ix->nextras},
     };
@@ -2129,11 +1965,6 @@ static bool build_name_scopes(cs_index_t *ix) {
 
 static bool build_using_index(cs_index_t *ix, const cs_using_t *us, int n,
                               cs_using_index_t *index) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&cs_test_use_c_import_indexes)) {
-        return build_using_index_c(ix, us, n, index);
-    }
-#endif
     const cs_usings_in_t input = {ix, import_allocate, us, import_directive, n};
     cs_usings_out_t out;
     if (!mori_cs_doclink_build_using_index(&input, &out) || ix->oom) {
