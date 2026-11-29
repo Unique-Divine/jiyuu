@@ -7019,6 +7019,8 @@ extern const char *cbm_rust_path_leaf(const char *path);
 extern const char *cbm_rust_path_prelude(const char *name);
 extern void cbm_rust_path_strip_turbofish(char *path);
 extern void cbm_rust_path_strip_impl_args(char *path);
+extern const char *cbm_rust_path_test_resolve_c(RustLSPContext *ctx, const char *path,
+                                                bool type_path);
 
 static bool rustpath_same(const char *want, const char *got) {
     return want == got || (want && got && strcmp(want, got) == 0);
@@ -7100,10 +7102,18 @@ static int rustpath_check_scene(const RustPathScene *scene, const RustPathCase *
     for (size_t i = 0; i < count; i++) {
         const RustPathCase *c = &cases[i];
         const char *expr = cbm_rust_path_test_resolve(&ctx, c->path, false);
+        const char *c_expr = cbm_rust_path_test_resolve_c(&ctx, c->path, false);
+        if (!rustpath_same(c_expr, expr)) {
+            mismatches += rustpath_report("expression parity", c->path, c_expr, expr);
+        }
         if (!rustpath_same(c->expr, expr)) {
             mismatches += rustpath_report("expr", c->path, c->expr, expr);
         }
         const char *type = cbm_rust_path_test_resolve(&ctx, c->path, true);
+        const char *c_type = cbm_rust_path_test_resolve_c(&ctx, c->path, true);
+        if (!rustpath_same(c_type, type)) {
+            mismatches += rustpath_report("type parity", c->path, c_type, type);
+        }
         if (!rustpath_same(c->type, type)) {
             mismatches += rustpath_report("type", c->path, c->type, type);
         }
@@ -7175,12 +7185,24 @@ TEST(rustlsp_scoped_path_resolution) {
                                        sizeof(root_cases) / sizeof(root_cases[0]));
     mismatches += rustpath_check_scene(&closed_scene, closed_cases,
                                        sizeof(closed_cases) / sizeof(closed_cases[0]));
-    if (cbm_rust_path_test_resolve(NULL, "a::b", false) == NULL ||
-        strcmp(cbm_rust_path_test_resolve(NULL, "a::b", false), "a::b") != 0 ||
-        cbm_rust_path_test_resolve(NULL, "a::b", true) != NULL) {
-        mismatches += rustpath_report("null context", "a::b", "a::b / (null)", "?");
+    const char *no_context[] = {NULL, "", "a::b"};
+    for (size_t i = 0; i < sizeof(no_context) / sizeof(no_context[0]); i++) {
+        const char *path = no_context[i];
+        for (int type = 0; type < 2; type++) {
+            const char *want = type ? NULL : path;
+            const char *c = cbm_rust_path_test_resolve_c(NULL, path, type != 0);
+            const char *rust = cbm_rust_path_test_resolve(NULL, path, type != 0);
+            ASSERT_STR_EQ(c, rust);
+            ASSERT_STR_EQ(want, rust);
+        }
     }
     ASSERT_EQ(0, mismatches);
+    const size_t paths = sizeof(module_cases) / sizeof(module_cases[0]) +
+                         sizeof(bare_cases) / sizeof(bare_cases[0]) +
+                         sizeof(root_cases) / sizeof(root_cases[0]) +
+                         sizeof(closed_cases) / sizeof(closed_cases[0]) +
+                         sizeof(no_context) / sizeof(no_context[0]);
+    printf("\n  Verified %zu Rust path entry parity cases.\n", 2 * paths);
     PASS();
 }
 
