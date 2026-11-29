@@ -38,7 +38,6 @@
 
 extern const TSLanguage *tree_sitter_kotlin(void);
 extern void cbm_kotlin_inject_builtins(CBMFileResult *result, CBMArena *arena);
-extern void cbm_kotlin_inject_builtins_c(CBMFileResult *result, CBMArena *arena);
 
 /* ── helpers ───────────────────────────────────────────────── */
 
@@ -1512,7 +1511,7 @@ TEST(ktlsp_type_node_regression) {
     PASS();
 }
 
-TEST(ktlsp_builtins_parity) {
+TEST(ktlsp_builtins_regression) {
     const char *const sources[] = {
         "",
         "fun describe(value: ExternalType) = value.toString()\n",
@@ -1525,17 +1524,11 @@ TEST(ktlsp_builtins_parity) {
     for (size_t i = 0; i < sizeof(sources) / sizeof(sources[0]); i++) {
         CBMFileResult *actual = extract_kotlin(sources[i]);
         ASSERT_NOT_NULL(actual);
-        CBMFileResult reference = {0};
-        cbm_kotlin_inject_builtins_c(&reference, &actual->arena);
-        ASSERT_EQ(count, reference.defs.count);
         ASSERT_GTE(actual->defs.count, count);
 
         int first = actual->defs.count - count;
-        cbm_kotlin_inject_builtins_c(NULL, &actual->arena);
         cbm_kotlin_inject_builtins(NULL, &actual->arena);
-        cbm_kotlin_inject_builtins_c(&reference, NULL);
         cbm_kotlin_inject_builtins(actual, NULL);
-        ASSERT_EQ(count, reference.defs.count);
         ASSERT_EQ(first + count, actual->defs.count);
 
         // Force the second injection to grow an array that already holds definitions.
@@ -1544,7 +1537,6 @@ TEST(ktlsp_builtins_parity) {
         ASSERT_EQ(first + 2 * count, actual->defs.count);
         for (int row = 0; row < 2 * count; row++) {
             int builtin = row % count;
-            const CBMDefinition *expected = &reference.defs.items[builtin];
             const CBMDefinition *got = &actual->defs.items[first + row];
             ASSERT_STR_EQ(qns[builtin], got->qualified_name);
             ASSERT_STR_EQ(names[builtin], got->name);
@@ -1552,15 +1544,9 @@ TEST(ktlsp_builtins_parity) {
             ASSERT_STR_EQ("<kotlin-builtins>", got->file_path);
             ASSERT_EQ(1, got->start_line);
             ASSERT_EQ(1, got->end_line);
-            ASSERT_STR_EQ(expected->qualified_name, got->qualified_name);
-            ASSERT_STR_EQ(expected->name, got->name);
-            ASSERT_STR_EQ(expected->label, got->label);
-            ASSERT_STR_EQ(expected->file_path, got->file_path);
-            ASSERT_EQ(expected->start_line, got->start_line);
-            ASSERT_EQ(expected->end_line, got->end_line);
-            ASSERT_EQ(expected->complexity, got->complexity);
-            ASSERT_EQ(expected->is_exported, got->is_exported);
-            ASSERT_STR_EQ(expected->docstring, got->docstring);
+            ASSERT_EQ(0, got->complexity);
+            ASSERT_EQ(false, got->is_exported);
+            ASSERT_STR_EQ(NULL, got->docstring);
         }
         cbm_free_result(actual);
     }
@@ -1573,7 +1559,7 @@ TEST(ktlsp_builtins_parity) {
 
 SUITE(kotlin_lsp) {
     RUN_TEST(ktlsp_type_node_regression);
-    RUN_TEST(ktlsp_builtins_parity);
+    RUN_TEST(ktlsp_builtins_regression);
     RUN_TEST(ktlsp_package_set);
     RUN_TEST(ktlsp_explicit_import_function);
     RUN_TEST(ktlsp_explicit_import_type);

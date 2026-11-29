@@ -59,8 +59,6 @@ typedef struct {
 #include <stdlib.h>
 #include <string.h>
 
-#include "kotlin_builtins.c"
-
 extern void cbm_kotlin_inject_builtins(CBMFileResult *result, CBMArena *arena);
 void cbm_kotlin_push_builtin_def(CBMFileResult *result, CBMArena *arena, const char *qn,
                                  const char *name, const char *label, const char *file_path,
