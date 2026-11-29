@@ -1092,6 +1092,64 @@ static void kt_process_object_decl(KotlinLSPContext *ctx, TSNode node, bool is_c
     }
 }
 
+extern const char **cbm_kotlin_method_dsl_receiver(KotlinLSPContext *ctx, CBMArena *arena,
+                                                    const TSNode *method);
+const char **cbm_kotlin_method_dsl_receiver_c(KotlinLSPContext *ctx, const TSNode *method);
+
+const char **cbm_kotlin_method_dsl_receiver_c(KotlinLSPContext *ctx, const TSNode *method) {
+    TSNode c = *method;
+    TSNode params = kt_child_kind(c, "function_value_parameters");
+    if (!ts_node_is_null(params)) {
+        uint32_t pnc = ts_node_named_child_count(params);
+        for (uint32_t pi = 0; pi < pnc; pi++) {
+            TSNode p = ts_node_named_child(params, pi);
+            if (!kt_node_is(p, "parameter")) {
+                continue;
+            }
+            TSNode tn = kt_field_named(p, "type");
+            if (ts_node_is_null(tn)) {
+                tn = kt_child_kind(p, "type");
+            }
+            if (ts_node_is_null(tn)) {
+                tn = kt_child_kind(p, "function_type");
+            }
+            TSNode ft = kt_node_is(tn, "function_type")
+                            ? tn
+                            : kt_find_descendant_kind(tn, "function_type", 3);
+            if (ts_node_is_null(ft)) {
+                continue;
+            }
+            TSNode recv = kt_child_kind_named(ft, "user_type");
+            if (ts_node_is_null(recv)) {
+                continue;
+            }
+            char *rt_text = kt_node_text(ctx, recv);
+            if (!rt_text) {
+                continue;
+            }
+            const char *resolved = kotlin_resolve_class_name(ctx, rt_text);
+            if (!resolved) {
+                continue;
+            }
+            const char **dq =
+                (const char **)cbm_arena_alloc(ctx->arena, 2 * sizeof(const char *));
+            if (dq) {
+                char *tag = (char *)cbm_arena_alloc(
+                    ctx->arena, strlen("lambda_receiver:") + strlen(resolved) + 1);
+                if (tag) {
+                    strcpy(tag, "lambda_receiver:");
+                    strcat(tag, resolved);
+                    dq[0] = tag;
+                    dq[1] = NULL;
+                    return dq;
+                }
+            }
+            break;
+        }
+    }
+    return NULL;
+}
+
 static void kt_register_class_members(KotlinLSPContext *ctx, const char *class_qn, TSNode body,
                                       bool is_object) {
     (void)is_object;
@@ -1118,63 +1176,7 @@ static void kt_register_class_members(KotlinLSPContext *ctx, const char *class_q
             rf.receiver_type = class_qn;
             rf.min_params = 0;
             rf.signature = cbm_kotlin_ast_signature(ctx, ctx->arena, &c);
-            /* DSL receiver detection: scan the function's parameters for
-             * a function_type node whose first child is a `user_type`
-             * (the receiver, as in `Foo.() -> Unit`). Stash the receiver
-             * QN in decorator_qns[0] with a `lambda_receiver:` prefix
-             * so kt_process_call_with_lambda can pick it up at the call
-             * site and propagate it as the lambda's `this`. */
-            {
-                TSNode params = kt_child_kind(c, "function_value_parameters");
-                if (!ts_node_is_null(params)) {
-                    uint32_t pnc = ts_node_named_child_count(params);
-                    for (uint32_t pi = 0; pi < pnc; pi++) {
-                        TSNode p = ts_node_named_child(params, pi);
-                        if (!kt_node_is(p, "parameter")) {
-                            continue;
-                        }
-                        TSNode tn = kt_field_named(p, "type");
-                        if (ts_node_is_null(tn)) {
-                            tn = kt_child_kind(p, "type");
-                        }
-                        if (ts_node_is_null(tn)) {
-                            tn = kt_child_kind(p, "function_type");
-                        }
-                        TSNode ft = kt_node_is(tn, "function_type")
-                                        ? tn
-                                        : kt_find_descendant_kind(tn, "function_type", 3);
-                        if (ts_node_is_null(ft)) {
-                            continue;
-                        }
-                        TSNode recv = kt_child_kind_named(ft, "user_type");
-                        if (ts_node_is_null(recv)) {
-                            continue;
-                        }
-                        char *rt_text = kt_node_text(ctx, recv);
-                        if (!rt_text) {
-                            continue;
-                        }
-                        const char *resolved = kotlin_resolve_class_name(ctx, rt_text);
-                        if (!resolved) {
-                            continue;
-                        }
-                        const char **dq =
-                            (const char **)cbm_arena_alloc(ctx->arena, 2 * sizeof(const char *));
-                        if (dq) {
-                            char *tag = (char *)cbm_arena_alloc(
-                                ctx->arena, strlen("lambda_receiver:") + strlen(resolved) + 1);
-                            if (tag) {
-                                strcpy(tag, "lambda_receiver:");
-                                strcat(tag, resolved);
-                                dq[0] = tag;
-                                dq[1] = NULL;
-                                rf.decorator_qns = dq;
-                            }
-                        }
-                        break;
-                    }
-                }
-            }
+            rf.decorator_qns = cbm_kotlin_method_dsl_receiver(ctx, ctx->arena, &c);
             cbm_registry_add_func((CBMTypeRegistry *)ctx->registry, rf);
         } else if (strcmp(kind, "property_declaration") == 0) {
             /* Property — we don't track types deeply here, just register existence */

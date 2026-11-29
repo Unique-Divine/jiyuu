@@ -450,6 +450,10 @@ mod kotlin_class_fields;
 mod kotlin_type_declaration;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_dsl_receiver.rs"]
+mod kotlin_dsl_receiver;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/kotlin_signature_types.rs"]
 mod kotlin_signature_types;
 
