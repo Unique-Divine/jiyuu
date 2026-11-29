@@ -2,6 +2,7 @@
 
 use crate::native_graph_buffer::{
     Node, cbm_gbuf_find_by_label, cbm_gbuf_find_by_name, cbm_gbuf_find_by_qn,
+    cbm_pipeline_file_node,
 };
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
@@ -15,11 +16,6 @@ const ALIAS_DEPTH: usize = 12;
 const INCLUDE_FILE_MAX: usize = 8 * 1024 * 1024;
 
 unsafe extern "C" {
-    fn cbm_pipeline_file_node(
-        graph: *const c_void,
-        project: *const c_char,
-        path: *const c_char,
-    ) -> *const Node;
     fn cbm_doclink_md_folder(
         md: *const c_void,
         path: *const c_char,
