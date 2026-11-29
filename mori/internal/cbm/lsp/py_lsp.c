@@ -128,104 +128,12 @@ static TSNode py_kid(const PyKids *k, uint32_t i) {
     return k->kids ? k->kids[i] : ts_node_named_child(k->node, i);
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-static _Thread_local bool py_test_use_c_call_output;
-
-/* Decorators are extracted as raw syntax (`@property`, `@pkg.cache(...)`),
- * not resolved qualified names.  Preserve the raw array for sound callable-
- * value admission, while parsing only enough of the spelling to retain the
- * existing descriptive flags used by Python type inference. */
-static bool py_decorator_short_name_is(const char *raw, const char *expected) {
-    if (!raw || !expected)
-        return false;
-    while (*raw && (isspace((unsigned char)*raw) || *raw == '@'))
-        raw++;
-    const char *end = raw;
-    const char *leaf = raw;
-    while (*end && *end != '(' && !isspace((unsigned char)*end)) {
-        if (*end == '.')
-            leaf = end + 1;
-        end++;
-    }
-    size_t expected_len = strlen(expected);
-    return (size_t)(end - leaf) == expected_len && strncmp(leaf, expected, expected_len) == 0;
-}
-
-static void py_register_func_decorators_c(CBMRegisteredFunc *func, const char **decorators) {
-    if (!func)
-        return;
-    func->decorator_qns = decorators;
-    if (!decorators)
-        return;
-    for (int i = 0; decorators[i]; i++) {
-        const char *decorator = decorators[i];
-        if (py_decorator_short_name_is(decorator, "property"))
-            func->flags |= CBM_FUNC_FLAG_PROPERTY;
-        else if (py_decorator_short_name_is(decorator, "classmethod"))
-            func->flags |= CBM_FUNC_FLAG_CLASSMETHOD;
-        else if (py_decorator_short_name_is(decorator, "staticmethod"))
-            func->flags |= CBM_FUNC_FLAG_STATICMETHOD;
-        else if (py_decorator_short_name_is(decorator, "abstractmethod"))
-            func->flags |= CBM_FUNC_FLAG_ABSTRACTMETHOD;
-        else if (py_decorator_short_name_is(decorator, "overload"))
-            func->flags |= CBM_FUNC_FLAG_OVERLOAD;
-        else if (py_decorator_short_name_is(decorator, "final"))
-            func->flags |= CBM_FUNC_FLAG_FINAL;
-    }
-}
-
-/* Python defines `@decorator def f` as rebinding `f = decorator(f)`.  Until
- * decorator identity and composition are semantically resolved, the raw
- * decorated definition cannot prove that a value occurrence denotes the
- * exact underlying function.  Fail closed to ordinary USAGE. */
-static bool py_func_is_exact_callable_value_c(const CBMRegisteredFunc *func) {
-    return func && func->qualified_name &&
-           !(func->flags &
-             (CBM_FUNC_FLAG_PROPERTY | CBM_FUNC_FLAG_OVERLOAD | CBM_FUNC_FLAG_AMBIGUOUS_BINDING)) &&
-           (!func->decorator_qns || !func->decorator_qns[0]);
-}
-
-/* Reuse the QN snapshot for duplicate marks and later submodule probes.
- * The graph cannot identify one exact callable value for a duplicate QN;
- * ordinary exact lookups retain their original registration-order policy. */
-static void py_mark_ambiguous_callable_bindings_c(CBMTypeRegistry *registry, CBMArena *idx_arena) {
-    if (!registry)
-        return;
-    cbm_registry_build_func_qn_order(registry, idx_arena);
-    if (registry->func_count <= 1)
-        return;
-    const CBMRegistryQNEntry *sorted = registry->func_qn_sorted;
-    if (!sorted || registry->func_qn_sorted_upto != registry->func_count) {
-        for (int i = 0; i < registry->func_count; i++)
-            registry->funcs[i].flags |= CBM_FUNC_FLAG_AMBIGUOUS_BINDING;
-        return;
-    }
-    int count = registry->func_qn_sorted_count;
-    for (int first = 0; first < count;) {
-        int end = first + 1;
-        while (end < count && strcmp(sorted[first].qualified_name, sorted[end].qualified_name) == 0)
-            end++;
-        if (end - first > 1) {
-            for (int i = first; i < end; i++)
-                registry->funcs[sorted[i].func_index].flags |= CBM_FUNC_FLAG_AMBIGUOUS_BINDING;
-        }
-        first = end;
-    }
-}
-#endif
-
 extern int mori_py_decorator_flags(const char **);
 extern bool mori_py_exact_callable_value(const char *, int, const char **);
 extern void mori_py_mark_ambiguous_bindings(CBMTypeRegistry *, int, const CBMRegistryQNEntry *,
                                             int, int, void (*)(CBMTypeRegistry *, int));
 
 static void py_register_func_decorators(CBMRegisteredFunc *func, const char **decorators) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (py_test_use_c_call_output) {
-        py_register_func_decorators_c(func, decorators);
-        return;
-    }
-#endif
     if (!func)
         return;
     func->decorator_qns = decorators;
@@ -233,10 +141,6 @@ static void py_register_func_decorators(CBMRegisteredFunc *func, const char **de
 }
 
 static bool py_func_is_exact_callable_value(const CBMRegisteredFunc *func) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (py_test_use_c_call_output)
-        return py_func_is_exact_callable_value_c(func);
-#endif
     return func && mori_py_exact_callable_value(func->qualified_name, func->flags,
                                                 func->decorator_qns);
 }
@@ -246,12 +150,6 @@ static void py_mark_ambiguous_func(CBMTypeRegistry *registry, int row) {
 }
 
 static void py_mark_ambiguous_callable_bindings(CBMTypeRegistry *registry, CBMArena *idx_arena) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (py_test_use_c_call_output) {
-        py_mark_ambiguous_callable_bindings_c(registry, idx_arena);
-        return;
-    }
-#endif
     if (!registry)
         return;
     cbm_registry_build_func_qn_order(registry, idx_arena);
@@ -853,103 +751,6 @@ static char *py_node_text(PyLSPContext *ctx, TSNode node) {
 
 enum { PY_RESOLVED_DEDUP_WINDOW = 256 };
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-void cbm_py_lsp_test_use_c_call_output(bool enabled) {
-    py_test_use_c_call_output = enabled;
-}
-
-static void py_emit_resolved_call_reason_c(PyLSPContext *ctx, const char *callee_qn,
-                                         const char *strategy, float confidence, const char *reason,
-                                         TSNode site) {
-    if (!ctx || !ctx->resolved_calls || !callee_qn || !ctx->enclosing_func_qn)
-        return;
-    uint32_t site_start = ts_node_is_null(site) ? 0 : ts_node_start_byte(site);
-    uint32_t site_end = ts_node_is_null(site) ? 0 : ts_node_end_byte(site);
-    // Dedupe by exact invocation identity. Bounded-window scan: most duplicate
-    // emissions are nearby in time (same expression evaluated by both
-    // resolver and emitter passes), so checking only the last DEDUP_WINDOW
-    // entries catches the common case while keeping per-emission O(1).
-    // Without this cap the dedup is O(N) per emission -> O(N^2) per file
-    // and dominates above ~1k call sites.
-    int n = ctx->resolved_calls->count;
-    int start = n > PY_RESOLVED_DEDUP_WINDOW ? n - PY_RESOLVED_DEDUP_WINDOW : 0;
-    for (int i = start; i < n; i++) {
-        CBMResolvedCall *rc = &ctx->resolved_calls->items[i];
-        if (rc->kind == CBM_RESOLVED_INVOCATION && rc->site_start_byte == site_start &&
-            rc->site_end_byte == site_end && rc->caller_qn && rc->callee_qn &&
-            strcmp(rc->caller_qn, ctx->enclosing_func_qn) == 0 &&
-            strcmp(rc->callee_qn, callee_qn) == 0) {
-            if (confidence > rc->confidence) {
-                rc->confidence = confidence;
-                rc->strategy = strategy;
-                rc->reason = reason ? cbm_arena_strdup(ctx->arena, reason) : NULL;
-            }
-            return;
-        }
-    }
-    CBMResolvedCall rc = {0};
-    rc.caller_qn = ctx->enclosing_func_qn;
-    rc.callee_qn = cbm_arena_strdup(ctx->arena, callee_qn);
-    rc.strategy = strategy;
-    rc.confidence = confidence;
-    rc.reason = reason ? cbm_arena_strdup(ctx->arena, reason) : NULL;
-    rc.kind = CBM_RESOLVED_INVOCATION;
-    rc.site_start_byte = site_start;
-    rc.site_end_byte = site_end;
-    cbm_resolvedcall_push(ctx->resolved_calls, ctx->arena, rc);
-}
-
-static void py_emit_resolved_reference_c(PyLSPContext *ctx, const char *callee_qn,
-                                       const char *source_name, TSNode site, const char *strategy) {
-    if (!ctx || !ctx->resolved_calls || !callee_qn || !ctx->enclosing_func_qn ||
-        ts_node_is_null(site)) {
-        return;
-    }
-    uint32_t start = ts_node_start_byte(site);
-    uint32_t end = ts_node_end_byte(site);
-    for (int i = ctx->resolved_calls->count - 1; i >= 0; i--) {
-        CBMResolvedCall *existing = &ctx->resolved_calls->items[i];
-        if (existing->kind == CBM_RESOLVED_CALL_REFERENCE && existing->site_start_byte == start &&
-            existing->site_end_byte == end && existing->caller_qn && existing->callee_qn &&
-            strcmp(existing->caller_qn, ctx->enclosing_func_qn) == 0 &&
-            strcmp(existing->callee_qn, callee_qn) == 0) {
-            return;
-        }
-    }
-    CBMResolvedCall rc = {0};
-    rc.caller_qn = ctx->enclosing_func_qn;
-    rc.callee_qn = cbm_arena_strdup(ctx->arena, callee_qn);
-    rc.strategy = strategy ? strategy : "lsp_callable_value_reference";
-    rc.confidence = 0.97f;
-    const char *leaf = strrchr(callee_qn, '.');
-    leaf = leaf ? leaf + 1 : callee_qn;
-    rc.reason = source_name && strcmp(source_name, leaf) != 0
-                    ? cbm_arena_strdup(ctx->arena, source_name)
-                    : NULL;
-    rc.kind = CBM_RESOLVED_CALL_REFERENCE;
-    rc.site_start_byte = start;
-    rc.site_end_byte = end;
-    cbm_resolvedcall_push(ctx->resolved_calls, ctx->arena, rc);
-}
-
-static void py_emit_unresolved_reference_c(PyLSPContext *ctx, const char *candidate_qn, TSNode site) {
-    if (!ctx || !ctx->resolved_calls || !candidate_qn || !ctx->enclosing_func_qn ||
-        ts_node_is_null(site)) {
-        return;
-    }
-    CBMResolvedCall rc = {0};
-    rc.caller_qn = ctx->enclosing_func_qn;
-    rc.callee_qn = cbm_arena_strdup(ctx->arena, candidate_qn);
-    rc.strategy = "lsp_unresolved";
-    rc.confidence = 0.0f;
-    rc.reason = "callable_value_not_in_registry";
-    rc.kind = CBM_RESOLVED_CALL_REFERENCE;
-    rc.site_start_byte = ts_node_start_byte(site);
-    rc.site_end_byte = ts_node_end_byte(site);
-    cbm_resolvedcall_push(ctx->resolved_calls, ctx->arena, rc);
-}
-#endif
-
 typedef void (*PyResolvedPush)(CBMResolvedCallArray *, CBMArena *, CBMResolvedCall);
 
 extern void mori_py_emit_invocation(CBMResolvedCallArray *, CBMArena *, const char *,
@@ -962,12 +763,6 @@ extern void mori_py_emit_reference(CBMResolvedCallArray *, CBMArena *, const cha
 static void py_emit_resolved_call_reason(PyLSPContext *ctx, const char *callee_qn,
                                          const char *strategy, float confidence, const char *reason,
                                          TSNode site) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (py_test_use_c_call_output) {
-        py_emit_resolved_call_reason_c(ctx, callee_qn, strategy, confidence, reason, site);
-        return;
-    }
-#endif
     if (!ctx)
         return;
     uint32_t start = ts_node_is_null(site) ? 0 : ts_node_start_byte(site);
@@ -984,12 +779,6 @@ static void py_emit_resolved_call(PyLSPContext *ctx, const char *callee_qn, cons
 
 static void py_emit_resolved_reference(PyLSPContext *ctx, const char *callee_qn,
                                        const char *source_name, TSNode site, const char *strategy) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (py_test_use_c_call_output) {
-        py_emit_resolved_reference_c(ctx, callee_qn, source_name, site, strategy);
-        return;
-    }
-#endif
     if (!ctx || ts_node_is_null(site))
         return;
     mori_py_emit_reference(ctx->resolved_calls, ctx->arena, ctx->enclosing_func_qn, callee_qn,
@@ -998,12 +787,6 @@ static void py_emit_resolved_reference(PyLSPContext *ctx, const char *callee_qn,
 }
 
 static void py_emit_unresolved_reference(PyLSPContext *ctx, const char *candidate_qn, TSNode site) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (py_test_use_c_call_output) {
-        py_emit_unresolved_reference_c(ctx, candidate_qn, site);
-        return;
-    }
-#endif
     if (!ctx || ts_node_is_null(site))
         return;
     mori_py_emit_reference(ctx->resolved_calls, ctx->arena, ctx->enclosing_func_qn, candidate_qn,
