@@ -6,16 +6,13 @@ use crate::go_eval::native::{Type, cbm_type_unknown};
 use crate::kotlin_ast_signature::child_kind;
 use crate::kotlin_declarations::name_child;
 use crate::kotlin_type_node::{
-    KotlinContext, cbm_kotlin_parse_type_node, cbm_kotlin_type_node_text,
+    KotlinContext, cbm_kotlin_eval_expression_type, cbm_kotlin_parse_type_node,
+    cbm_kotlin_type_node_text,
 };
 use crate::native_tree::{BorrowedNode, RawNode};
 use crate::native_type_registry::Arena;
 
 unsafe extern "C" {
-    fn cbm_kotlin_field_initializer_type(
-        ctx: *mut KotlinContext,
-        node: &RawNode,
-    ) -> Type;
     fn cbm_kotlin_bind_top_level_property(
         ctx: *mut KotlinContext,
         name: *const c_char,
@@ -67,7 +64,7 @@ unsafe extern "C" fn cbm_kotlin_register_property_declaration(
         let ty = if let Some(node) = annotation {
             cbm_kotlin_parse_type_node(ctx, arena, node.as_raw())
         } else if let Some(node) = initializer(property) {
-            cbm_kotlin_field_initializer_type(ctx, node.as_raw())
+            cbm_kotlin_eval_expression_type(ctx, node.as_raw())
         } else {
             cbm_type_unknown()
         };
