@@ -36,6 +36,9 @@
 #include <stdio.h>
 #include <string.h>
 
+extern const TSLanguage *tree_sitter_kotlin(void);
+extern const CBMType *cbm_kotlin_parse_type_node_c(KotlinLSPContext *ctx, TSNode node);
+
 /* ── helpers ───────────────────────────────────────────────── */
 
 static CBMFileResult *extract_kotlin(const char *source) {
@@ -1418,9 +1421,104 @@ TEST(ktlsp_callable_ref_class_literal) {
     PASS();
 }
 
+TEST(ktlsp_type_node_parity) {
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    if (!ts_parser_set_language(parser, tree_sitter_kotlin())) {
+        ts_parser_delete(parser);
+        FAIL("failed to load the Kotlin grammar");
+    }
+
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    cbm_kotlin_stdlib_register(&registry, &arena);
+    const struct {
+        const char *parameter;
+        const char *kind;
+        const char *expected_qn;
+    } cases[] = {
+        {"", NULL, NULL},
+        {"v: String", "user_type", "kotlin.String"},
+        {"v: String?", "nullable_type", "kotlin.String"},
+        {"v: (String)?", "nullable_type", "kotlin.String"},
+        {"v: (String) -> Int", "function_type", NULL},
+        {"v: Alias", "user_type", "first.Target"},
+        {"v: missing.Type", "user_type", "missing.Type"},
+        {"v: missing . Type", "user_type", "missing.Type"},
+        {"v: Missing", "user_type", "demo.Missing"},
+        {"v: List<List<String?>>", "user_type", "kotlin.collections.List"},
+        {"v: Box<Int, Int, String, String, Int, Int, String, String, Int, Int, "
+         "String, String, Int, Int, String, String, Int>",
+         "user_type", "demo.Box"},
+        {"v: String?", "quest", ""},
+    };
+
+    int mismatches = 0;
+    size_t count = sizeof(cases) / sizeof(cases[0]);
+    for (size_t i = 0; i < count; i++) {
+        char source[256];
+        int len = snprintf(source, sizeof(source), "fun take(%s) {}", cases[i].parameter);
+        TSTree *tree = len >= 0 && (size_t)len < sizeof(source)
+                           ? ts_parser_parse_string(parser, NULL, source, (uint32_t)len)
+                           : NULL;
+        if (!tree) {
+            printf("\n  Could not parse Kotlin type case %zu (%s)\n", i, cases[i].parameter);
+            mismatches++;
+            continue;
+        }
+        TSNode root = ts_tree_root_node(tree);
+        TSNode function = ts_node_named_child(root, 0);
+        TSNode params = ts_node_named_child(function, 1);
+        TSNode parameter = ts_node_named_child(params, 0);
+        TSNode node = ts_node_is_null(parameter) ? (TSNode){0} : ts_node_named_child(parameter, 1);
+        if (cases[i].kind && strcmp(cases[i].kind, "quest") == 0 && !ts_node_is_null(node)) {
+            node = ts_node_named_child(node, 1);
+        }
+        const char *kind = ts_node_is_null(node) ? NULL : ts_node_type(node);
+        if (ts_node_has_error(root) || (kind == NULL) != (cases[i].kind == NULL) ||
+            (kind && strcmp(kind, cases[i].kind) != 0)) {
+            printf("\n  Kotlin type case %zu (%s): expected %s node, found %s\n", i,
+                   cases[i].parameter, cases[i].kind ? cases[i].kind : "no",
+                   kind ? kind : "none");
+            mismatches++;
+        } else {
+            KotlinLSPContext ctx;
+            kotlin_lsp_init(&ctx, &arena, source, len, &registry, "demo", "demo.Main",
+                            "test", NULL, NULL);
+            kotlin_lsp_add_import(&ctx, "Alias", "first.Target", CBM_KT_USE_TYPE);
+            kotlin_lsp_add_import(&ctx, "Alias", "second.Target", CBM_KT_USE_TYPE);
+            const CBMType *expected = cases[i].expected_qn
+                                          ? cbm_type_named(&arena, cases[i].expected_qn)
+                                          : cbm_type_unknown();
+            const CBMType *reference = cbm_kotlin_parse_type_node_c(&ctx, node);
+            const CBMType *actual = kotlin_parse_type_node(&ctx, node);
+            if (!cbm_type_equal(reference, actual) || !cbm_type_equal(expected, actual)) {
+                const char *reference_qn = reference->kind == CBM_TYPE_NAMED
+                                               ? reference->data.named.qualified_name : NULL;
+                const char *actual_qn = actual->kind == CBM_TYPE_NAMED
+                                            ? actual->data.named.qualified_name : NULL;
+                printf("\n  Kotlin type case %zu (%s): C %s, Rust %s, expected %s\n", i,
+                       cases[i].parameter, reference_qn ? reference_qn : "<unknown>",
+                       actual_qn ? actual_qn : "<unknown>",
+                       cases[i].expected_qn ? cases[i].expected_qn : "<unknown>");
+                mismatches++;
+            }
+        }
+        ts_tree_delete(tree);
+    }
+    cbm_arena_destroy(&arena);
+    ts_parser_delete(parser);
+    ASSERT_EQ(0, mismatches);
+    printf("\n  Verified %zu Kotlin type node cases.\n", count);
+    PASS();
+}
+
 /* ── suite registration ────────────────────────────────────── */
 
 SUITE(kotlin_lsp) {
+    RUN_TEST(ktlsp_type_node_parity);
     RUN_TEST(ktlsp_package_set);
     RUN_TEST(ktlsp_explicit_import_function);
     RUN_TEST(ktlsp_explicit_import_type);
