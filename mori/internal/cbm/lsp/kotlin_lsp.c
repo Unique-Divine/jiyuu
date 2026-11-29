@@ -59,9 +59,25 @@ typedef struct {
 #include <stdlib.h>
 #include <string.h>
 
-/* Minimal Kotlin universal builtins as real graph nodes (kt_builtins_inject_defs).
- * Amalgamation-included (see lsp_all.c); mirror of py_builtins.c. */
 #include "kotlin_builtins.c"
+
+extern void cbm_kotlin_inject_builtins(CBMFileResult *result, CBMArena *arena);
+void cbm_kotlin_push_builtin_def(CBMFileResult *result, CBMArena *arena, const char *qn,
+                                 const char *name, const char *label, const char *file_path,
+                                 int line);
+
+void cbm_kotlin_push_builtin_def(CBMFileResult *result, CBMArena *arena, const char *qn,
+                                 const char *name, const char *label, const char *file_path,
+                                 int line) {
+    CBMDefinition def = {0};
+    def.name = name;
+    def.qualified_name = qn;
+    def.label = label;
+    def.file_path = file_path;
+    def.start_line = line;
+    def.end_line = line;
+    cbm_defs_push(&result->defs, arena, def);
+}
 
 #define KT_EVAL_MAX_DEPTH 32
 #define KT_IMPORT_INITIAL_CAP 16
@@ -5186,7 +5202,7 @@ void cbm_run_kotlin_lsp(CBMArena *arena, CBMFileResult *result, const char *sour
 
     /* Inject kotlin.Any universal-method nodes (toString/equals/hashCode) so the
      * lsp_kt_any fallback emitted above has a target node to form a CALLS edge. */
-    kt_builtins_inject_defs(result, arena);
+    cbm_kotlin_inject_builtins(result, arena);
 
     if (patched_tree) {
         ts_tree_delete(patched_tree);

@@ -51,7 +51,9 @@ static const KtBuiltinNode kKtBuiltinNodes[] = {
  * have no body, so complexity/line-range/etc. are irrelevant, and a synthetic
  * file_path keeps them out of any real source file's def list.
  */
-static void kt_builtins_inject_defs(CBMFileResult *result, CBMArena *arena) {
+void cbm_kotlin_inject_builtins_c(CBMFileResult *result, CBMArena *arena);
+
+void cbm_kotlin_inject_builtins_c(CBMFileResult *result, CBMArena *arena) {
     if (!result || !arena) {
         return;
     }

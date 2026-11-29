@@ -397,6 +397,10 @@ mod go_types_native;
 mod native_tree;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_builtins.rs"]
+mod kotlin_builtins;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/kotlin_type_node.rs"]
 mod kotlin_type_node;
 
