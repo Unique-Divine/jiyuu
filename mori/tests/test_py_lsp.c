@@ -5806,7 +5806,7 @@ static int check_output_transaction(const char *source, int seeded, int fail_aft
     } else {
         ASSERT_GT(resolved[1].count, seeded);
         ASSERT_EQ(syntactic[1].count, 2);
-        ASSERT_GT(resolved[1].items[seeded - 1].confidence, 0.1f);
+        ASSERT(resolved[1].items[seeded - 1].confidence > 0.1f);
     }
     if (seeded > 256 && occurrence)
         ASSERT(resolved[1].items[0].confidence == 0.1f);
