@@ -1220,13 +1220,6 @@ static const CBMType *py_eval_expr_type_uncached(PyLSPContext *ctx, const TSNode
 
 typedef CBMPyTypeCacheEntry *(*PyAllocateTypeCache)(PyLSPContext *, size_t);
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-extern const CBMType *mori_py_eval_cache_lookup(const CBMPyTypeCache *, const void *);
-extern bool mori_py_eval_cache_insert(CBMPyTypeCache *, PyLSPContext *, PyAllocateTypeCache,
-                                      const void *, const CBMType *);
-extern TSNode mori_py_chain_operand(const TSNode *);
-#endif
-
 static CBMPyTypeCacheEntry *py_allocate_type_cache(PyLSPContext *ctx, size_t size) {
 #ifdef CBM_ENABLE_TEST_SEAMS
     if (ctx->test_memo_allocations_left == 0)
@@ -1239,134 +1232,6 @@ static CBMPyTypeCacheEntry *py_allocate_type_cache(PyLSPContext *ctx, size_t siz
         memset(entries, 0, size);
     return entries;
 }
-
-#ifdef CBM_ENABLE_TEST_SEAMS
-static _Thread_local bool py_test_use_c_eval_driver;
-
-void cbm_py_lsp_test_use_c_eval_driver(bool enabled) {
-    py_test_use_c_eval_driver = enabled;
-}
-
-static const CBMType *py_type_cache_lookup(const PyLSPContext *ctx, const void *id) {
-    return mori_py_eval_cache_lookup(&ctx->type_cache, id);
-}
-
-static bool py_type_cache_insert(PyLSPContext *ctx, const void *id, const CBMType *result) {
-    return mori_py_eval_cache_insert(&ctx->type_cache, ctx, py_allocate_type_cache, id, result);
-}
-
-/* ── Left-associative chains are evaluated iteratively ───────────────────
- *
- * A chain's length is not nesting. `a + b + ... + z`, `x.a().b()...`,
- * `x.f.g.h`, `m[i][j]`, `a if p else b if q else ...` and runs of
- * parentheses are trees in which every link derives its type from ONE chain
- * operand. Recursing through them spent native stack and a
- * PY_LSP_MAX_EVAL_DEPTH unit per link, so a 300-term sum exceeded the guard
- * and rolled back the whole file.
- *
- * py_eval_expr_type therefore first walks down the chain operands below the
- * node, then evaluates them innermost first, each at the caller's depth. When
- * a link is evaluated, its chain operand is already cached, so the
- * evaluator's own recursive call into it is a cache hit one frame deep. The
- * types are exactly the recursive ones: every node is still evaluated by
- * py_eval_expr_type_uncached, the cache is generation-checked (evaluation
- * never binds or restores scope, and if it did a stale entry would simply
- * miss and recurse), and only an operand the uncached evaluator always
- * evaluates is pre-evaluated, so no node is evaluated that the recursion
- * would not have evaluated. Operands in any other position (call arguments,
- * container elements, dictionary keys and values, await operands, ...) are
- * genuine nesting and still count depth. */
-
-static TSNode py_chain_operand(TSNode node) {
-    return mori_py_chain_operand(&node);
-}
-
-/* Push a pending link. On allocation failure the caller stops collecting:
- * the rest of the chain is then evaluated recursively, under the depth
- * guard, exactly as before -- slower to fail, never a wrong type. */
-static bool py_eval_chain_push(PyLSPContext *ctx, TSNode link) {
-    if (ctx->eval_chain_len == ctx->eval_chain_cap) {
-        if (ctx->eval_chain_cap > INT_MAX / 2)
-            return false;
-        int new_cap = ctx->eval_chain_cap ? ctx->eval_chain_cap * 2 : 64;
-        if ((size_t)new_cap > SIZE_MAX / sizeof(TSNode))
-            return false;
-        TSNode *grown = (TSNode *)cbm_arena_alloc(ctx->arena, (size_t)new_cap * sizeof(TSNode));
-        if (!grown)
-            return false;
-        if (ctx->eval_chain_len > 0)
-            memcpy(grown, ctx->eval_chain, (size_t)ctx->eval_chain_len * sizeof(TSNode));
-        ctx->eval_chain = grown;
-        ctx->eval_chain_cap = new_cap;
-    }
-    ctx->eval_chain[ctx->eval_chain_len++] = link;
-    return true;
-}
-
-/* One real evaluation of a node that has no live cache entry. */
-static const CBMType *py_eval_expr_type_node(PyLSPContext *ctx, TSNode node) {
-    uint32_t trunc_before = ctx->eval_truncations;
-    ctx->eval_depth++;
-    const CBMType *result = py_eval_expr_type_uncached(ctx, &node);
-    ctx->eval_depth--;
-    if (!result)
-        result = cbm_type_unknown();
-
-    /* Only cache full-fidelity results: if any descendant evaluation was
-     * cut off by the depth cap, this result may be a truncated `unknown`.
-     * The sticky failure stops this walk instead of repeating uncached branches;
-     * a fresh walk starts with a fresh cache. */
-    if (!ctx->eval_failure && ctx->eval_truncations == trunc_before &&
-        !py_type_cache_insert(ctx, node.id, result))
-        ctx->eval_failure = CBM_LSP_MEMO_FAILED;
-    return ctx->eval_failure ? cbm_type_unknown() : result;
-}
-
-/* Evaluate the uncached chain operands below `node`, innermost first.
- * Nested evaluations push above the links still pending, so the stack is
- * shared; a link's index is re-read after each evaluation (it may grow). */
-static void py_eval_chain_operands(PyLSPContext *ctx, TSNode node) {
-    int base = ctx->eval_chain_len;
-    for (TSNode op = py_chain_operand(node); !ts_node_is_null(op); op = py_chain_operand(op)) {
-        if (py_type_cache_lookup(ctx, op.id) || !py_eval_chain_push(ctx, op))
-            break;
-    }
-    for (int i = ctx->eval_chain_len - 1; i >= base && !ctx->eval_failure; i--) {
-        TSNode link = ctx->eval_chain[i];
-        ctx->eval_chain_len = i;
-        if (!py_type_cache_lookup(ctx, link.id))
-            (void)py_eval_expr_type_node(ctx, link);
-    }
-    ctx->eval_chain_len = base;
-}
-
-/* Memoizing, depth-guarded wrapper — the function every call site in this
- * file goes through. */
-static const CBMType *py_eval_expr_type_c(PyLSPContext *ctx, TSNode node) {
-    if (!ctx || ctx->eval_failure || ts_node_is_null(node))
-        return cbm_type_unknown();
-
-    /* Depth cap (issue #720): the evaluator recurses once per expression
-     * nesting level, so a pathologically deep expression (tens of
-     * thousands of nested brackets) overflowed the native stack. At the
-     * existing bound, stop this walk explicitly; never memoize a truncated
-     * result as complete. Chain links do not nest (see above). */
-    if (ctx->eval_depth >= PY_LSP_MAX_EVAL_DEPTH) {
-        ctx->eval_truncations++;
-        ctx->eval_failure = CBM_LSP_DEPTH_EXCEEDED;
-        return cbm_type_unknown();
-    }
-
-    const CBMType *cached = py_type_cache_lookup(ctx, node.id);
-    if (cached)
-        return cached;
-
-    py_eval_chain_operands(ctx, node);
-    if (ctx->eval_failure)
-        return cbm_type_unknown();
-    return py_eval_expr_type_node(ctx, node);
-}
-#endif
 
 typedef struct {
     CBMPyTypeCache *cache;
@@ -1388,10 +1253,6 @@ extern const CBMType *mori_py_evaluate_expression(PyLSPContext *, CBMArena *,
                                                   const TSNode *, int);
 
 static const CBMType *py_eval_expr_type(PyLSPContext *ctx, TSNode node) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (py_test_use_c_eval_driver)
-        return py_eval_expr_type_c(ctx, node);
-#endif
     if (!ctx)
         return cbm_type_unknown();
     static const PyEvalNative native = {

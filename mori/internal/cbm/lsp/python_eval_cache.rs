@@ -110,11 +110,7 @@ impl Cache {
 
 /// # Safety
 /// C supplies a live cache and node identity for the duration of the call.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_py_eval_cache_lookup(
-    cache: *const Cache,
-    node: *const c_void,
-) -> Type {
+unsafe fn eval_cache_lookup(cache: *const Cache, node: *const c_void) -> Type {
     // SAFETY: The caller lends the cache and its live arena table.
     unsafe {
         let cache = &*cache;
@@ -133,8 +129,7 @@ unsafe extern "C" fn mori_py_eval_cache_lookup(
 /// # Safety
 /// C supplies an exclusive cache borrow and keeps the type and node live for
 /// the file. The callback allocates zeroed storage from the file arena.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_py_eval_cache_insert(
+unsafe fn eval_cache_insert(
     cache: *mut Cache,
     context: *mut c_void,
     allocate: Allocate,
@@ -192,8 +187,7 @@ fn chain_operand(node: BorrowedNode<'_>) -> Option<BorrowedNode<'_>> {
 /// # Safety
 /// C lends a live Tree-sitter node and keeps its tree alive while using the
 /// returned node.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_py_chain_operand(node: *const RawNode) -> RawNode {
+unsafe fn raw_chain_operand(node: *const RawNode) -> RawNode {
     // SAFETY: C supplies the node and owns its live tree.
     let node = unsafe { BorrowedNode::from_root(&*node) };
     chain_operand(node).map_or(RawNode::NULL, |operand| *operand.as_raw())
@@ -234,7 +228,7 @@ impl Evaluation<'_> {
 
     unsafe fn cached(&self, node: RawNode) -> Type {
         // SAFETY: The cache and node identity belong to the same live file.
-        unsafe { mori_py_eval_cache_lookup(self.state.cache, node.identity()) }
+        unsafe { eval_cache_lookup(self.state.cache, node.identity()) }
     }
 
     unsafe fn push(&self, link: RawNode) -> bool {
@@ -284,7 +278,7 @@ impl Evaluation<'_> {
             }
             if !self.failed()
                 && self.state.truncations.read() == truncated
-                && !mori_py_eval_cache_insert(
+                && !eval_cache_insert(
                     self.state.cache,
                     self.context,
                     self.native.allocate_cache,
@@ -304,12 +298,12 @@ impl Evaluation<'_> {
         // SAFETY: The native file and its tree stay live through nested evaluations.
         unsafe {
             let base = self.state.length.read();
-            let mut operand = mori_py_chain_operand(&node);
+            let mut operand = raw_chain_operand(&node);
             while !operand.is_null()
                 && self.cached(operand).is_null()
                 && self.push(operand)
             {
-                operand = mori_py_chain_operand(&operand);
+                operand = raw_chain_operand(&operand);
             }
             for index in (base..self.state.length.read()).rev() {
                 if self.failed() {
