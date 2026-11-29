@@ -1626,6 +1626,216 @@ TEST(doclinks_cs_declaration_targets) {
     PASS();
 }
 
+TEST(doclinks_cs_lexical_lookup) {
+    char tmp[] = "/tmp/cbm_dlcs_lookup_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    th_write_file(TH_PATH(tmp, "app/Empty.cs"), "");
+    th_write_file(TH_PATH(tmp, "app/App.csproj"),
+                  "<Project Sdk=\"Microsoft.NET.Sdk\">\n</Project>\n");
+    th_write_file(TH_PATH(tmp, "app/Globals.cs"),
+                  "global using Library;\n"
+                  "global using static Library.Tools;\n"
+                  "global using GlobalPick = Library.Target;\n");
+    th_write_file(TH_PATH(tmp, "lib/Targets.cs"),
+                  "namespace Library {\n"
+                  "    public class Target { }\n"
+                  "    public class Other { }\n"
+                  "    public static class Tools { public static int Value; }\n"
+                  "}\n");
+    th_write_file(TH_PATH(tmp, "tests/Target.cs"),
+                  "namespace Client.Scope { public class Target { } }\n");
+    th_write_file(TH_PATH(tmp, "app/Docs.cs"),
+                  "namespace Client.Scope {\n"
+                  "    using LocalPick = Library.Other;\n"
+                  "    using Collision = Library.Other;\n"
+                  "    public class Collision { }\n"
+                  "    /// <summary><see cref=\"GlobalPick\"/> <see cref=\"LocalPick\"/>\n"
+                  "    /// <see cref=\"Target\"/> <see cref=\"Value\"/>\n"
+                  "    /// <see cref=\"Collision\"/> <see cref=\"Unavailable\"/></summary>\n"
+                  "    public class Docs<T> {\n"
+                  "        /// <summary><see cref=\"T\"/> <see cref=\"U\"/></summary>\n"
+                  "        public void Read<U>() { }\n"
+                  "    }\n"
+                  "}\n");
+
+    char db[512];
+    snprintf(db, sizeof(db), "%s/lookup.db", tmp);
+    ASSERT_EQ(dm_index(tmp, db, NULL), 0);
+
+    char props[256];
+    int n;
+    dm_edge(db, "Docs.Docs", "Targets.Target", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    ASSERT_NOT_NULL(strstr(props, "\"count\":2"));
+    dm_edge(db, "Docs.Docs", "Targets.Other", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    dm_edge(db, "Docs.Docs", "Targets.Tools.Value", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    char reason[80];
+    dm_row(db, "app/Docs.cs", "Collision", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "ambiguous");
+    dm_row(db, "app/Docs.cs", "Unavailable", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "missing");
+    const char *ordered = "SELECT count(*) FROM doc_link_unresolved a "
+                          "JOIN doc_link_unresolved b ON a.rowid < b.rowid "
+                          "WHERE a.raw = 'Collision' AND b.raw = 'Unavailable'";
+    ASSERT_EQ(dm_count(db, ordered), 1);
+    ASSERT_EQ(dm_count(db, "SELECT count(*) FROM doc_link_unresolved WHERE raw IN ('T','U')"),
+              0);
+    th_cleanup(tmp);
+    PASS();
+}
+
+TEST(doclinks_cs_hierarchy) {
+    char tmp[] = "/tmp/cbm_dlcs_hierarchy_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    th_write_file(TH_PATH(tmp, "Empty.cs"), "");
+    th_write_file(TH_PATH(tmp, "Types.cs"),
+                  "namespace Library {\n"
+                  "    public class OpenRoot : ThirdParty.Parent { }\n"
+                  "    public partial class OpenMid : OpenRoot { }\n"
+                  "    public partial class OpenMid : OpenRoot { }\n"
+                  "    public class OpenLeaf : OpenMid { }\n"
+                  "    public class ClosedRoot { }\n"
+                  "    public class ClosedLeaf : ClosedRoot { }\n"
+                  "    public class LoopA : LoopB { }\n"
+                  "    public class LoopB : LoopA, ThirdParty.Marker { }\n"
+                  "    public class SelfRoot : SelfRoot { }\n"
+                  "}\n");
+    th_write_file(TH_PATH(tmp, "Docs.cs"),
+                  "using Library;\n"
+                  "/// <summary><see cref=\"OpenLeaf\"/> <see cref=\"ClosedLeaf\"/>\n"
+                  "/// <see cref=\"OpenLeaf.Absent\"/> <see cref=\"ClosedLeaf.Absent\"/>\n"
+                  "/// <see cref=\"LoopA.Absent\"/> <see cref=\"SelfRoot.Absent\"/></summary>\n"
+                  "public class Docs { }\n");
+
+    char db[512];
+    snprintf(db, sizeof(db), "%s/hierarchy.db", tmp);
+    ASSERT_EQ(dm_index(tmp, db, NULL), 0);
+
+    char props[256];
+    int n;
+    dm_edge(db, "Docs.Docs", "Types.OpenLeaf", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    dm_edge(db, "Docs.Docs", "Types.ClosedLeaf", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    const struct {
+        const char *raw;
+        const char *reason;
+    } rows[] = {
+        {"OpenLeaf.Absent", "external"},
+        {"ClosedLeaf.Absent", "missing"},
+        {"LoopA.Absent", "external"},
+        {"SelfRoot.Absent", "missing"},
+    };
+    char reason[80];
+    for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
+        dm_row(db, "Docs.cs", rows[i].raw, reason, sizeof(reason), NULL, 0);
+        ASSERT_STR_EQ(reason, rows[i].reason);
+    }
+    th_cleanup(tmp);
+    PASS();
+}
+
+TEST(doclinks_cs_entity_names) {
+    char tmp[] = "/tmp/cbm_dlcs_entities_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    const char project[] = "<Project Sdk=\"Microsoft.NET.Sdk\">\n</Project>\n";
+    th_write_file(TH_PATH(tmp, "app/Empty.cs"), "");
+    th_write_file(TH_PATH(tmp, "app/App.csproj"), project);
+    th_write_file(TH_PATH(tmp, "facade/ref/Acme.Facade.csproj"), project);
+    th_write_file(TH_PATH(tmp, "shared/impl/Bag.cs"),
+                  "namespace Acme.Coll {\n"
+                  "    public class Bag { public void Add() { } public class Nested { } }\n"
+                  "    public class Twice { }\n"
+                  "}\n");
+    th_write_file(TH_PATH(tmp, "second/Twice.cs"),
+                  "namespace Acme.Coll { public class Twice { } }\n");
+    th_write_file(TH_PATH(tmp, "facade/ref/Stubs.cs"),
+                  "namespace Acme.Coll {\n"
+                  "    public partial class Bag {\n"
+                  "        public void Add() { }\n"
+                  "        public void OnlyStub() { }\n"
+                  "        public class Nested { }\n"
+                  "    }\n"
+                  "    public partial class Twice { }\n"
+                  "    /// <summary><see cref=\"Bag.OnlyStub\"/></summary>\n"
+                  "    public class UsesFacade { }\n"
+                  "}\n");
+    th_write_file(TH_PATH(tmp, "app/Docs.cs"),
+                  "using Alias = Acme.Coll.Bag;\n"
+                  "/// <summary><see cref=\"Alias\"/> <see cref=\"Acme.Coll.Bag.Add\"/>\n"
+                  "/// <see cref=\"Acme.Coll.Bag.Nested\"/> <see cref=\"Acme.Coll.Twice\"/>\n"
+                  "/// </summary>\n"
+                  "public class Docs { }\n");
+
+    char db[512];
+    snprintf(db, sizeof(db), "%s/entities.db", tmp);
+    ASSERT_EQ(dm_index(tmp, db, NULL), 0);
+
+    char props[256];
+    int n;
+    dm_edge(db, "app.Docs.Docs", "impl.Bag.Bag", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    ASSERT_NOT_NULL(strstr(props, "\"tier\":\"unique\""));
+    dm_edge(db, "app.Docs.Docs", "impl.Bag.Bag.Add", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    dm_edge(db, "app.Docs.Docs", "impl.Bag.Bag.Nested", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    dm_edge(db, "ref.Stubs.UsesFacade", "ref.Stubs.Bag.OnlyStub", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    char reason[80];
+    dm_row(db, "app/Docs.cs", "Acme.Coll.Twice", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "ambiguous");
+    th_cleanup(tmp);
+    PASS();
+}
+
+TEST(doclinks_cs_import_indexes) {
+    char tmp[] = "/tmp/cbm_dlcs_imports_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    th_write_file(TH_PATH(tmp, "Empty.cs"), "");
+    th_write_file(TH_PATH(tmp, "App.csproj"),
+                  "<Project Sdk=\"Microsoft.NET.Sdk\">\n</Project>\n");
+    th_write_file(TH_PATH(tmp, "Defs.cs"),
+                  "namespace Picks.Left {\n"
+                  "    public class Choice { }\n"
+                  "    public class OnlyLeft { }\n"
+                  "    public static class Tools { public static int Value; }\n"
+                  "}\n"
+                  "namespace Picks.Right { public class Choice { } }\n");
+    th_write_file(TH_PATH(tmp, "Globals.cs"),
+                  "global using Picks.Right;\n"
+                  "global using Alias = Picks.Left.OnlyLeft;\n");
+    th_write_file(TH_PATH(tmp, "Docs.cs"),
+                  "using Picks.Left;\n"
+                  "using static Picks.Left.Tools;\n"
+                  "using static Picks.Left.Tools;\n"
+                  "/// <summary><see cref=\"Choice\"/> <see cref=\"OnlyLeft\"/>\n"
+                  "/// <see cref=\"Alias\"/> <see cref=\"Value\"/>\n"
+                  "/// <see cref=\"Unavailable\"/></summary>\n"
+                  "public class Docs { }\n");
+
+    char db[512];
+    snprintf(db, sizeof(db), "%s/imports.db", tmp);
+    ASSERT_EQ(dm_index(tmp, db, NULL), 0);
+
+    char props[256];
+    int n;
+    dm_edge(db, "Docs.Docs", "Defs.OnlyLeft", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    ASSERT_NOT_NULL(strstr(props, "\"count\":2"));
+    dm_edge(db, "Docs.Docs", "Defs.Tools.Value", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    char reason[80];
+    dm_row(db, "Docs.cs", "Choice", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "ambiguous");
+    dm_row(db, "Docs.cs", "Unavailable", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "missing");
+    th_cleanup(tmp);
+    PASS();
+}
+
 /* ── Suite ───────────────────────────────────────────────────────── */
 
 int test_rst_resolver_regression(void);
@@ -1681,4 +1891,8 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_cs_signature);
     RUN_TEST(doclinks_cs_member_candidates);
     RUN_TEST(doclinks_cs_declaration_targets);
+    RUN_TEST(doclinks_cs_lexical_lookup);
+    RUN_TEST(doclinks_cs_hierarchy);
+    RUN_TEST(doclinks_cs_entity_names);
+    RUN_TEST(doclinks_cs_import_indexes);
 }

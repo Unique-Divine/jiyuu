@@ -755,17 +755,6 @@ static bool cs_ci_suffix(const char *s, const char *sfx) {
     return true;
 }
 
-static int count_list(const char *s, char sep) {
-    if (!s || !s[0]) {
-        return 0;
-    }
-    int n = 1;
-    for (const char *p = s; *p; p++) {
-        n += *p == sep;
-    }
-    return n;
-}
-
 /* ── Namespaces ──────────────────────────────────────────────────── */
 
 static bool ns_key(char *key, size_t cap, int parent, const char *seg, size_t len) {
@@ -1536,209 +1525,40 @@ static bool entity_units(cs_index_t *ix) {
     return true;
 }
 
-static bool ent_in_unit(const cs_entity_t *e, int unit) {
-    return bsearch(&unit, e->units, (size_t)e->nunits, sizeof(int), int_cmp) != NULL;
+typedef struct {
+    cs_named_t *tops;
+    int ntops;
+    cs_named_t *kids;
+    int nkids;
+} cs_name_tables_t;
+
+static void *alloc_named_table(void *ix, size_t bytes) {
+    return ix_alloc(ix, bytes);
 }
 
-/* ── Types by scope and name ─────────────────────────────────────── */
+extern bool mori_cs_doclink_build_named(void *ix, void *(*alloc)(void *, size_t),
+                                        const cs_entity_t *entities, int count,
+                                        cs_name_tables_t *out);
+extern void mori_cs_doclink_entity_twins(cs_entity_t *entities, int count,
+                                         const cs_name_tables_t *tables);
 
-/* Order: scope, name, arity, then the owner -- the shared trees' (the
- * directories' complete declarations, then the parts: CS_POOL) before the
- * assemblies' -- then the entity. */
-static int named_key_cmp(const cs_named_t *e, int scope, const char *name, int arity) {
-    if (e->scope != scope) {
-        return e->scope < scope ? -1 : 1;
-    }
-    int c = strcmp(e->name, name);
-    if (c) {
-        return c;
-    }
-    return (e->arity > arity) - (e->arity < arity);
-}
+_Static_assert(CS_NONE == -1 && CS_POOL == -1 && CS_AMBIGUOUS == -2, "C# entity name ABI");
 
-static int named_cmp(const void *a, const void *b) {
-    const cs_named_t *x = (const cs_named_t *)a;
-    const cs_named_t *y = (const cs_named_t *)b;
-    int c = named_key_cmp(x, y->scope, y->name, y->arity);
-    if (c) {
-        return c;
-    }
-    if (x->owner != y->owner) {
-        return x->owner < y->owner ? -1 : 1;
-    }
-    return (x->ent > y->ent) - (x->ent < y->ent);
-}
-
-/* The entry of `owner` within [lo, hi) (one scope, name and arity: sorted by
- * owner, and an owner has one entity there), or CS_NONE. */
-static int named_of_owner(const cs_named_t *arr, int lo, int hi, int owner) {
-    while (lo < hi) {
-        int mid = lo + ((hi - lo) / PAIR_LEN);
-        if (arr[mid].owner < owner) {
-            lo = mid + SKIP_ONE;
-        } else if (arr[mid].owner > owner) {
-            hi = mid;
-        } else {
-            return mid;
-        }
-    }
-    return CS_NONE;
-}
-
-/* Where the assemblies' entries start within [lo, hi): before it stand the
- * shared trees'. */
-static int named_first_assembly(const cs_named_t *arr, int lo, int hi) {
-    while (lo < hi) {
-        int mid = lo + ((hi - lo) / PAIR_LEN);
-        if (arr[mid].owner < 0) {
-            lo = mid + SKIP_ONE;
-        } else {
-            hi = mid;
-        }
-    }
-    return lo;
-}
-
-/* [return, *hi) of arr[0..n): the entries of this scope, name and arity. */
-static int named_range(const cs_named_t *arr, int n, int scope, const char *name, int arity,
-                       int *hi) {
-    int lo = 0;
-    int end = n;
-    while (lo < end) {
-        int mid = lo + ((end - lo) / PAIR_LEN);
-        if (named_key_cmp(&arr[mid], scope, name, arity) < 0) {
-            lo = mid + SKIP_ONE;
-        } else {
-            end = mid;
-        }
-    }
-    int a = lo;
-    end = n;
-    while (a < end) {
-        int mid = a + ((end - a) / PAIR_LEN);
-        if (named_key_cmp(&arr[mid], scope, name, arity) <= 0) {
-            a = mid + SKIP_ONE;
-        } else {
-            end = mid;
-        }
-    }
-    *hi = a;
-    return lo;
-}
-
-/* The two tables: top-level types by namespace, nested types by their outer
- * entity. */
 static bool build_named(cs_index_t *ix) {
-    for (int i = 0; i < ix->nents; i++) {
-        ix->ntops += ix->ents[i].parent < 0;
-    }
-    ix->nkids = ix->nents - ix->ntops;
-    ix->tops = (cs_named_t *)ix_alloc(ix, (size_t)ix->ntops * sizeof(cs_named_t));
-    ix->kids = (cs_named_t *)ix_alloc(ix, (size_t)ix->nkids * sizeof(cs_named_t));
-    if (!ix->tops || !ix->kids) {
+    cs_name_tables_t out;
+    if (!mori_cs_doclink_build_named(ix, alloc_named_table, ix->ents, ix->nents, &out)) {
         return false;
     }
-    int t = 0;
-    int k = 0;
-    for (int i = 0; i < ix->nents; i++) {
-        const cs_entity_t *e = &ix->ents[i];
-        cs_named_t row = {.scope = e->parent >= 0 ? e->parent : e->ns,
-                          .name = e->name,
-                          .arity = e->arity,
-                          .owner = e->owner,
-                          .ent = i};
-        if (e->parent >= 0) {
-            ix->kids[k++] = row;
-        } else {
-            ix->tops[t++] = row;
-        }
-    }
-    if (ix->ntops > 1) {
-        qsort(ix->tops, (size_t)ix->ntops, sizeof(cs_named_t), named_cmp);
-    }
-    if (ix->nkids > 1) {
-        qsort(ix->kids, (size_t)ix->nkids, sizeof(cs_named_t), named_cmp);
-    }
+    ix->tops = out.tops;
+    ix->ntops = out.ntops;
+    ix->kids = out.kids;
+    ix->nkids = out.nkids;
     return true;
 }
 
-/* True when an assembly among tops[lo, hi) -- the assemblies' types of the
- * shared declaration `shared`'s name -- holds an implementation of the name
- * that is no part of that declaration: a complete type, or parts where the
- * shared declaration is no partial type. Every contract of the name asks;
- * the assemblies are walked for the first, and the answer is kept with the
- * shared declaration. */
-static bool rival_implementation(cs_index_t *ix, int lo, int hi, int shared) {
-    cs_entity_t *s = &ix->ents[shared];
-    if (!s->rival_known) {
-        bool pool = s->owner == CS_POOL;
-        for (int i = lo; !s->rival && i < hi; i++) {
-            const cs_entity_t *e = &ix->ents[ix->tops[i].ent];
-            s->rival = e->has_impl && !(pool && e->impl_partial);
-        }
-        s->rival_known = true;
-    }
-    return s->rival;
-}
-
-/* The shared trees' declaration that belongs to an assembly's type: its
- * twin. Two rules give a top-level type one:
- *   - parts: a type an assembly's implementation declares `partial` has the
- *     shared trees' parts of that name (CS_POOL) as parts of it -- what a
- *     reference sees of a partial type is its own assembly's parts and the
- *     shared trees'. A complete type has no further parts;
- *   - contract: an assembly whose every declaration of the type stands in a
- *     project directory named `ref` holds only the contract. `ref` is the
- *     .NET convention for reference-assembly sources, and the rule joins a
- *     contract to the one implementation it can belong to: the declaration
- *     the shared trees hold of that full name and arity, when they hold
- *     exactly one (the parts of one tree count as one) and no assembly
- *     holds another implementation of it. The stub is then no second type.
- *     Nothing is chosen between two trees' declarations, two
- *     implementations or two assemblies: no join there.
- * A type nested in a type that has a twin has the one of its name nested in
- * the twin. An entity is made after its outer type's, so one pass in order
- * sees every outer type first. What the twin says of the type (test code,
- * hidden members) is folded into it. */
 static void entity_twins(cs_index_t *ix) {
-    for (int i = 0; i < ix->nents; i++) {
-        cs_entity_t *e = &ix->ents[i];
-        int hi = 0;
-        if (e->parent >= 0) {
-            int outer = ix->ents[e->parent].twin;
-            if (outer < 0) {
-                continue;
-            }
-            int lo = named_range(ix->kids, ix->nkids, outer, e->name, e->arity, &hi);
-            e->twin = lo < hi ? ix->kids[lo].ent : CS_NONE;
-            e->joined = e->twin >= 0 && ix->ents[e->parent].joined;
-        } else {
-            if (e->owner < 0 || (e->has_impl && !e->impl_partial)) {
-                continue;
-            }
-            int lo = named_range(ix->tops, ix->ntops, e->ns, e->name, e->arity, &hi);
-            int split = named_first_assembly(ix->tops, lo, hi);
-            int at = CS_NONE;
-            if (e->has_impl) {
-                at = named_of_owner(ix->tops, lo, split, CS_POOL);
-            } else if (split - lo == SKIP_ONE && ix->ents[ix->tops[lo].ent].nunits == SKIP_ONE &&
-                       !rival_implementation(ix, split, hi, ix->tops[lo].ent)) {
-                at = lo;
-                e->joined = true;
-            }
-            e->twin = at >= 0 ? ix->tops[at].ent : CS_NONE;
-        }
-        if (e->twin >= 0) {
-            cs_entity_t *parts = &ix->ents[e->twin];
-            e->incomplete = e->incomplete || parts->incomplete;
-            e->any_prod = e->any_prod || parts->any_prod;
-            e->all_test = e->all_test && parts->all_test;
-            parts->used = true;
-            if (!e->has_impl) {
-                parts->stub = parts->stub == CS_NONE ? i : CS_AMBIGUOUS;
-            }
-        }
-    }
+    const cs_name_tables_t tables = {ix->tops, ix->ntops, ix->kids, ix->nkids};
+    mori_cs_doclink_entity_twins(ix->ents, ix->nents, &tables);
 }
 
 /* ── Node binding ────────────────────────────────────────────────── */
@@ -2065,154 +1885,94 @@ static int extra_range(const cs_index_t *ix, int twin, const char *name, int ari
 
 /* ── Import candidate indexes ───────────────────────────────────── */
 
-static int alias_id_cmp(const void *a, const void *b) {
-    const cs_alias_id_t *x = (const cs_alias_id_t *)a;
-    const cs_alias_id_t *y = (const cs_alias_id_t *)b;
-    cs_index_work(SKIP_ONE);
-    int order = strcmp(x->name, y->name);
-    return order ? order : (x->id > y->id) - (x->id < y->id);
+typedef struct {
+    cs_index_t *ix;
+    void *(*allocate)(void *, size_t);
+    cs_name_scope_t (*row)(const cs_index_t *, int, int);
+    int counts[4];
+} cs_names_in_t;
+
+typedef struct {
+    cs_name_scope_t *rows;
+    size_t count;
+    uint64_t work;
+} cs_names_out_t;
+
+typedef struct {
+    const char *name;
+    int ns;
+    int entity;
+    int twin;
+    char kind;
+} cs_directive_t;
+
+typedef struct {
+    cs_index_t *ix;
+    void *(*allocate)(void *, size_t);
+    const cs_using_t *usings;
+    cs_directive_t (*at)(const cs_index_t *, const cs_using_t *, int);
+    int count;
+} cs_usings_in_t;
+
+typedef struct {
+    cs_using_index_t index;
+    uint64_t work;
+} cs_usings_out_t;
+
+static void *import_allocate(void *work, size_t size) {
+    return ix_alloc(work, size);
 }
 
-static int using_id_cmp(const void *a, const void *b) {
-    const cs_using_id_t *x = (const cs_using_id_t *)a;
-    const cs_using_id_t *y = (const cs_using_id_t *)b;
-    cs_index_work(SKIP_ONE);
-    if (x->scope != y->scope) {
-        return (x->scope > y->scope) - (x->scope < y->scope);
+static cs_name_scope_t import_row(const cs_index_t *ix, int table, int id) {
+    switch (table) {
+    case 0:
+        return (cs_name_scope_t){.name = ix->tops[id].name, .scope = ix->tops[id].scope, .top = true};
+    case 1:
+        return (cs_name_scope_t){.name = ix->kids[id].name, .scope = ix->kids[id].scope};
+    case 2: {
+        const cs_mref_t *ref = &ix->mrefs[id];
+        return (cs_name_scope_t){.name = mref_member(ix, ref)->name, .scope = ref->ent};
     }
-    return (x->id > y->id) - (x->id < y->id);
+    default:
+        return (cs_name_scope_t){.name = ix->extras[id].name, .scope = ix->extras[id].twin};
+    }
 }
 
-static int name_scope_cmp(const void *a, const void *b) {
-    const cs_name_scope_t *x = (const cs_name_scope_t *)a;
-    const cs_name_scope_t *y = (const cs_name_scope_t *)b;
-    cs_index_work(SKIP_ONE);
-    int order = strcmp(x->name, y->name);
-    if (order) {
-        return order;
-    }
-    if (x->top != y->top) {
-        return x->top ? 1 : -1;
-    }
-    return (x->scope > y->scope) - (x->scope < y->scope);
+static cs_directive_t import_directive(const cs_index_t *ix, const cs_using_t *us, int id) {
+    const cs_using_t *u = &us[id];
+    int twin = u->kind == 's' && u->ent >= 0 ? ix->ents[u->ent].twin : CS_NONE;
+    return (cs_directive_t){u->alias, u->ns, u->ent, twin, u->kind};
 }
 
-static void *import_array(cs_index_t *ix, size_t n, size_t size) {
-    if (n > SIZE_MAX / size) {
-        ix->oom = true;
-        return NULL;
-    }
-    return n ? ix_alloc(ix, n * size) : NULL;
-}
+extern bool mori_cs_doclink_build_name_scopes(const cs_names_in_t *input, cs_names_out_t *out);
+extern bool mori_cs_doclink_build_using_index(const cs_usings_in_t *input, cs_usings_out_t *out);
 
-/* One repository-wide pass, never one member-table expansion per import.
- * Include test-only names and extras: the ordinary resolver, not this
- * candidate filter, decides visibility, arity and unseen-part ambiguity. */
 static bool build_name_scopes(cs_index_t *ix) {
-    size_t n = 0;
-    const int counts[] = {ix->ntops, ix->nkids, ix->nmrefs, ix->nextras};
-    for (size_t i = 0; i < sizeof(counts) / sizeof(counts[0]); i++) {
-        if ((size_t)counts[i] > SIZE_MAX - n) {
-            ix->oom = true;
-            return false;
-        }
-        n += (size_t)counts[i];
-    }
-    cs_name_scope_t *rows = (cs_name_scope_t *)import_array(ix, n, sizeof(*rows));
-    if (n && !rows) {
+    const cs_names_in_t input = {
+        ix, import_allocate, import_row, {ix->ntops, ix->nkids, ix->nmrefs, ix->nextras},
+    };
+    cs_names_out_t out;
+    if (!mori_cs_doclink_build_name_scopes(&input, &out)) {
+        ix->oom = true;
         return false;
     }
-    size_t w = 0;
-    for (int i = 0; i < ix->ntops; i++) {
-        cs_index_work(SKIP_ONE);
-        rows[w++] =
-            (cs_name_scope_t){.name = ix->tops[i].name, .scope = ix->tops[i].scope, .top = true};
-    }
-    for (int i = 0; i < ix->nkids; i++) {
-        cs_index_work(SKIP_ONE);
-        rows[w++] = (cs_name_scope_t){.name = ix->kids[i].name, .scope = ix->kids[i].scope};
-    }
-    for (int i = 0; i < ix->nmrefs; i++) {
-        cs_index_work(SKIP_ONE);
-        rows[w++] = (cs_name_scope_t){.name = mref_member(ix, &ix->mrefs[i])->name,
-                                      .scope = ix->mrefs[i].ent};
-    }
-    for (int i = 0; i < ix->nextras; i++) {
-        cs_index_work(SKIP_ONE);
-        rows[w++] = (cs_name_scope_t){.name = ix->extras[i].name, .scope = ix->extras[i].twin};
-    }
-    if (w > 1) {
-        qsort(rows, w, sizeof(*rows), name_scope_cmp);
-    }
-    size_t out = 0;
-    for (size_t i = 0; i < w; i++) {
-        if (!out || name_scope_cmp(&rows[out - SKIP_ONE], &rows[i])) {
-            rows[out++] = rows[i];
-        }
-    }
-    ix->name_scopes = rows;
-    ix->nname_scopes = out;
+    ix->name_scopes = out.rows;
+    ix->nname_scopes = out.count;
     ix->name_scopes_ready = true;
+    cs_index_work(out.work);
     return true;
 }
 
-/* Build only after these directives have resolved. A static import is
- * associated with its own entity and its twin, without copying either
- * entity's declarations into every region that imports it. */
 static bool build_using_index(cs_index_t *ix, const cs_using_t *us, int n,
                               cs_using_index_t *index) {
-    cs_using_index_t out = {0};
-    for (int i = 0; i < n; i++) {
-        cs_index_work(SKIP_ONE);
-        const cs_using_t *u = &us[i];
-        if (u->kind == 'a') {
-            out.naliases++;
-        } else if (u->kind == 'n' && u->ns >= 0) {
-            out.nnamespaces++;
-        } else if (u->kind == 's' && u->ent >= 0) {
-            size_t extra = ix->ents[u->ent].twin >= 0 ? PAIR_LEN : SKIP_ONE;
-            if (extra > SIZE_MAX - out.nentities) {
-                ix->oom = true;
-                return false;
-            }
-            out.nentities += extra;
-        }
-    }
-    out.aliases = (cs_alias_id_t *)import_array(ix, out.naliases, sizeof(*out.aliases));
-    out.namespaces = (cs_using_id_t *)import_array(ix, out.nnamespaces, sizeof(*out.namespaces));
-    out.entities = (cs_using_id_t *)import_array(ix, out.nentities, sizeof(*out.entities));
-    if (ix->oom) {
+    const cs_usings_in_t input = {ix, import_allocate, us, import_directive, n};
+    cs_usings_out_t out;
+    if (!mori_cs_doclink_build_using_index(&input, &out) || ix->oom) {
+        ix->oom = true;
         return false;
     }
-    size_t a = 0;
-    size_t ns = 0;
-    size_t e = 0;
-    for (int i = 0; i < n; i++) {
-        cs_index_work(SKIP_ONE);
-        const cs_using_t *u = &us[i];
-        if (u->kind == 'a') {
-            out.aliases[a++] = (cs_alias_id_t){.name = u->alias, .id = i};
-        } else if (u->kind == 'n' && u->ns >= 0) {
-            out.namespaces[ns++] = (cs_using_id_t){.scope = u->ns, .id = i};
-        } else if (u->kind == 's' && u->ent >= 0) {
-            out.entities[e++] = (cs_using_id_t){.scope = u->ent, .id = i};
-            int twin = ix->ents[u->ent].twin;
-            if (twin >= 0) {
-                out.entities[e++] = (cs_using_id_t){.scope = twin, .id = i};
-            }
-        }
-    }
-    if (a > 1) {
-        qsort(out.aliases, a, sizeof(*out.aliases), alias_id_cmp);
-    }
-    if (ns > 1) {
-        qsort(out.namespaces, ns, sizeof(*out.namespaces), using_id_cmp);
-    }
-    if (e > 1) {
-        qsort(out.entities, e, sizeof(*out.entities), using_id_cmp);
-    }
-    out.ready = true;
-    *index = out;
+    *index = out.index;
+    cs_index_work(out.work);
     return true;
 }
 
@@ -2279,22 +2039,11 @@ static cs_view_t view_of(const cs_index_t *ix, int ent) {
 
 /* ── Visibility and candidates ───────────────────────────────────── */
 
+extern bool mori_cs_doclink_entity_visible(const cs_entity_t *entities, int count,
+                                           const cs_ctx_t *c, int entity);
+
 static bool ent_visible(const cs_ctx_t *c, int ent) {
-    const cs_index_t *ix = c->ix;
-    const cs_entity_t *e = &ix->ents[ent];
-    if (c->prod) {
-        return e->any_prod;
-    }
-    /* test code: a global-namespace test type (and what it holds) is local
-     * to its own program */
-    int top = ent;
-    while (ix->ents[top].parent >= 0) {
-        top = ix->ents[top].parent;
-    }
-    if (ix->ents[top].all_test && ix->ents[top].ns == 0) {
-        return ent_in_unit(&ix->ents[top], c->unit);
-    }
-    return true;
+    return mori_cs_doclink_entity_visible(c->ix->ents, c->ix->nents, c, ent);
 }
 
 /* What a name was found to be at one scope level. */
@@ -2354,112 +2103,32 @@ static int ns_in_view(const cs_ctx_t *c, int parent, const char *seg, size_t len
     return child;
 }
 
-/* Every type among tops[lo, hi) -- other owners' types of one name -- is a
- * candidate: one binds, several are ambiguous (`why`). Nothing chooses
- * between two of them. */
-static void add_owners(const cs_ctx_t *c, int lo, int hi, cs_why_t why, cs_found_t *fd) {
-    if (hi - lo > CS_MAX_FOREIGN) {
-        fd->n += PAIR_LEN; /* more of them than one lookup compares: ambiguous */
-        fd->why = CS_WHY_LIMIT;
-        return;
-    }
-    int before = fd->n;
-    for (int i = lo; i < hi; i++) {
-        found_add_type(c, fd, c->ix->tops[i].ent);
-    }
-    if (fd->n - before > SKIP_ONE) {
-        fd->why = why;
-    }
-}
+typedef struct {
+    const cs_entity_t *entities;
+    int count;
+    cs_name_tables_t names;
+} cs_type_index_t;
 
-/* The entry among tops[lo, split) -- the shared trees' declarations of one
- * name -- that is the context's own: what its own tree declares (a complete
- * type, or a part of the shared trees' partial one). CS_NONE for a file of a
- * project, and when the tree declares none. */
-static int own_shared(const cs_ctx_t *c, int lo, int split) {
-    const cs_index_t *ix = c->ix;
-    if (c->group >= 0 || c->unit < 0 || lo >= split) {
-        return CS_NONE;
-    }
-    int mine = named_of_owner(ix->tops, lo, split, shared_owner(c->unit));
-    int last = split - SKIP_ONE; /* the parts stand last among the shared trees' */
-    if (mine < 0 && ix->tops[last].owner == CS_POOL &&
-        ent_in_unit(&ix->ents[ix->tops[last].ent], c->unit)) {
-        mine = last;
-    }
-    return mine;
-}
+typedef struct {
+    int scope;
+    const char *name;
+    int arity;
+    bool top;
+} cs_type_query_t;
 
-/* The top-level types of one namespace, name and arity a reference from this
- * context can mean: its own assembly's type (for a file of a shared tree:
- * what its own tree declares). Else every shared tree's and every other
- * assembly's type of that name alike: one binds, several are ambiguous. An
- * assembly's type that has the shared trees' declaration as its twin is that
- * declaration seen from the assembly, and no second type. */
-static void add_top_types(const cs_ctx_t *c, int ns, const char *name, int arity, cs_found_t *fd) {
-    const cs_named_t *arr = c->ix->tops;
-    int hi = 0;
-    int lo = named_range(arr, c->ix->ntops, ns, name, arity, &hi);
-    if (lo >= hi) {
-        return;
-    }
-    int split = named_first_assembly(arr, lo, hi);
-    int mine = c->group >= 0 ? named_of_owner(arr, split, hi, c->group) : own_shared(c, lo, split);
-    if (mine >= 0) {
-        found_add_type(c, fd, arr[mine].ent);
-        return;
-    }
-    int before = fd->n;
-    add_owners(c, lo, split, CS_WHY_SHARED, fd);
-    int shared = fd->n - before;
-    if (hi - split > CS_MAX_FOREIGN) {
-        fd->n += PAIR_LEN; /* more of them than one lookup compares: ambiguous */
-        fd->why = CS_WHY_LIMIT;
-        return;
-    }
-    bool joined = false;
-    for (int i = split; i < hi; i++) {
-        const cs_entity_t *e = &c->ix->ents[arr[i].ent];
-        if (e->twin < 0 || !ent_visible(c, e->twin)) {
-            found_add_type(c, fd, arr[i].ent);
-        } else {
-            joined = joined || e->joined;
-        }
-    }
-    if (fd->n - before > SKIP_ONE && shared < PAIR_LEN) {
-        fd->why = CS_WHY_ASSEMBLIES;
-    }
-    /* the name is one type only because a stub was joined to it */
-    fd->joined = fd->joined || (joined && fd->n - before == SKIP_ONE);
-}
+_Static_assert(CS_MAX_FOREIGN == 64 && CS_WHY_SHARED == 1 && CS_WHY_ASSEMBLIES == 2 &&
+                   CS_WHY_LIMIT == 5,
+               "C# type lookup ABI");
 
-/* The type of this name and arity nested in `outer`: declared in that type
- * itself, or in the shared trees' declaration that belongs to it. */
-static void add_nested_types(const cs_ctx_t *c, int outer, const char *name, int arity,
-                             cs_found_t *fd) {
-    const cs_index_t *ix = c->ix;
-    cs_view_t v = view_of(ix, outer);
-    for (int k = 0; k < v.n; k++) {
-        int hi = 0;
-        int lo = named_range(ix->kids, ix->nkids, v.ent[k], name, arity, &hi);
-        if (lo < hi) {
-            /* one entity per outer type; the one of the type itself has the
-             * twin's as its own twin */
-            found_add_type(c, fd, ix->kids[lo].ent);
-            /* a contract's nested type that only the joined implementation has */
-            fd->joined = fd->joined || (k > 0 && ix->ents[outer].joined);
-            return;
-        }
-    }
-}
+extern void mori_cs_doclink_add_types(const cs_type_index_t *ix, const cs_ctx_t *c,
+                                      const cs_type_query_t *q, cs_found_t *fd);
 
 static void add_types(const cs_ctx_t *c, bool top, int scope, const char *name, int arity,
                       cs_found_t *fd) {
-    if (top) {
-        add_top_types(c, scope, name, arity, fd);
-    } else {
-        add_nested_types(c, scope, name, arity, fd);
-    }
+    const cs_index_t *ix = c->ix;
+    const cs_type_index_t view = {ix->ents, ix->nents, {ix->tops, ix->ntops, ix->kids, ix->nkids}};
+    const cs_type_query_t query = {scope, name, arity, top};
+    mori_cs_doclink_add_types(&view, c, &query, fd);
 }
 
 /* What a lookup asks one scope for. A parameter list is no part of it: the
@@ -3492,106 +3161,111 @@ static void using_step(const cs_ctx_t *c, int region, const cs_using_t *us, int 
     }
 }
 
-/* True when the lookup is settled by what the last level added. A level that
- * had only invisible candidates does not bind: the lookup goes on, and
- * remembers. */
-static bool settled(cs_found_t *fd, bool *invisible) {
-    *invisible = *invisible || fd->invisible;
-    fd->invisible = false;
-    return fd->n > 0;
+typedef struct {
+    const char *name;
+    int entity;
+    int outer;
+} cs_dispatch_decl_t;
+
+static cs_dispatch_decl_t dispatch_declaration(const cs_ctx_t *c, int local) {
+    const cs_type_t *type = &c->f->types[local];
+    return (cs_dispatch_decl_t){type->name, type->entity, type->outer};
 }
 
-/* Look a simple name up the way the compiler does in a cref: the documented
- * method's type parameters; for every enclosing type its type parameters and
- * what it declares itself; for every enclosing namespace its types and
- * namespaces, and where a namespace declaration of the file stands, that
- * declaration's aliases and then its usings. The first level that has the
- * name decides. One step per enclosing type and per enclosing namespace: the
- * scanner bounds both nestings. *statics: the name came through a `using
- * static`. */
+typedef struct {
+    int ns;
+    int parent;
+} cs_lexical_region_t;
+
+typedef struct {
+    int (*method_owner)(const cs_ctx_t *);
+    bool (*parameter)(const cs_ctx_t *, int, const char *, size_t);
+    cs_dispatch_decl_t (*declaration)(const cs_ctx_t *, int);
+    void (*level_entity)(const cs_ctx_t *, int, const cs_query_t *, cs_found_t *);
+    cs_lexical_region_t (*region)(const cs_ctx_t *, int);
+    int (*namespace_parent)(const cs_ctx_t *, int);
+    void (*namespace_types)(const cs_ctx_t *, int, const cs_query_t *, cs_found_t *);
+    int (*namespace_child)(const cs_ctx_t *, int, const char *, size_t);
+    void (*aliases)(const cs_ctx_t *, int, bool, const cs_query_t *, cs_found_t *);
+    bool (*usings)(const cs_ctx_t *, int, bool, const cs_query_t *, cs_found_t *);
+} cs_lexical_api_t;
+
+typedef struct {
+    cs_found_t found;
+    bool statics;
+    uint64_t visits;
+} cs_lexical_lookup_t;
+
+static int lexical_method_owner(const cs_ctx_t *c) {
+    return c->f->ntypes + c->member;
+}
+
+static bool lexical_parameter(const cs_ctx_t *c, int owner, const char *name, size_t len) {
+    return tparam_find(c->f, owner, name, len) >= 0;
+}
+
+static cs_lexical_region_t lexical_region(const cs_ctx_t *c, int region) {
+    const cs_region_t *r = &c->f->regions[region];
+    return (cs_lexical_region_t){r->ns, r->parent};
+}
+
+static int lexical_namespace_parent(const cs_ctx_t *c, int ns) {
+    return c->ix->nss[ns].parent;
+}
+
+static void lexical_namespace_types(const cs_ctx_t *c, int ns, const cs_query_t *q, cs_found_t *fd) {
+    add_types(c, true, ns, q->name, type_arity(q->arity), fd);
+}
+
+static void lexical_aliases(const cs_ctx_t *c, int region, bool globals, const cs_query_t *q,
+                           cs_found_t *fd) {
+    if (region >= 0) {
+        const cs_region_t *r = &c->f->regions[region];
+        if (r->u_lo < r->u_hi) {
+            level_aliases(c, c->f->usings + r->u_lo, r->u_hi - r->u_lo, &r->using_index, q, fd);
+        }
+    }
+    if (globals) {
+        const cs_unit_t *u = &c->ix->units[c->unit];
+        level_aliases(c, u->usings, u->nusings, &u->using_index, q, fd);
+    }
+}
+
+static bool lexical_usings(const cs_ctx_t *c, int region, bool globals, const cs_query_t *q,
+                          cs_found_t *fd) {
+    const cs_region_t *r = region >= 0 ? &c->f->regions[region] : NULL;
+    int n = r ? r->u_hi - r->u_lo : 0;
+    const cs_unit_t *u = globals ? &c->ix->units[c->unit] : NULL;
+    if (n == 0 && !u) {
+        return false;
+    }
+    const cs_using_t *usings = n > 0 ? c->f->usings + r->u_lo : NULL;
+    using_step(c, region, usings, n, r ? &r->using_index : NULL, u, q, fd);
+    return true;
+}
+
+static const cs_lexical_api_t lexical_api = {
+    .method_owner = lexical_method_owner,
+    .parameter = lexical_parameter,
+    .declaration = dispatch_declaration,
+    .level_entity = level_entity,
+    .region = lexical_region,
+    .namespace_parent = lexical_namespace_parent,
+    .namespace_types = lexical_namespace_types,
+    .namespace_child = ns_in_view,
+    .aliases = lexical_aliases,
+    .usings = lexical_usings,
+};
+
+extern void mori_cs_doclink_lookup_name(const cs_lexical_api_t *api, const cs_ctx_t *c,
+                                        const cs_query_t *q, cs_lexical_lookup_t *out);
+
 static void lookup(const cs_ctx_t *c, const cs_query_t *q, cs_found_t *fd, bool *statics) {
-    const cs_index_t *ix = c->ix;
-    const cs_file_t *f = c->f;
-    size_t nl = strlen(q->name);
-    bool invisible = false;
-    memset(fd, 0, sizeof(*fd));
-    *statics = false;
-    if (q->arity <= 0 && c->member >= 0 &&
-        tparam_find(f, f->ntypes + c->member, q->name, nl) >= 0) {
-        found_add(fd, 'L', CS_NONE);
-        return;
-    }
-    for (int t = c->type; t >= 0; t = f->types[t].outer) {
-        cs_work(SKIP_ONE);
-        if (q->arity <= 0 && tparam_find(f, t, q->name, nl) >= 0) {
-            found_add(fd, 'L', CS_NONE);
-            return;
-        }
-        level_entity(c, f->types[t].entity, q, fd);
-        if (settled(fd, &invisible)) {
-            return;
-        }
-    }
-    int reg = c->region;
-    for (int ns = f->regions[reg].ns;; ns = ix->nss[ns].parent) {
-        cs_work(SKIP_ONE);
-        add_types(c, true, ns, q->name, type_arity(q->arity), fd);
-        int child = q->arity > 0 ? CS_NONE : ns_in_view(c, ns, q->name, nl);
-        if (child >= 0) {
-            found_add(fd, 'N', child);
-        }
-        /* a declaration of this namespace stands here: its directives are
-         * asked, unless they are the peers of the directive being resolved */
-        bool here = reg >= 0 && f->regions[reg].ns == ns;
-        bool asked = here && reg != c->skip_region;
-        const cs_using_t *us = asked ? f->usings + f->regions[reg].u_lo : NULL;
-        int nus = asked ? f->regions[reg].u_hi - f->regions[reg].u_lo : 0;
-        const cs_using_index_t *usi = asked ? &f->regions[reg].using_index : NULL;
-        const cs_unit_t *unit = (ns == 0 && c->unit >= 0) ? &ix->units[c->unit] : NULL;
-        if (fd->n > 0) {
-            /* C# rejects an alias beside a type or namespace of its name */
-            cs_found_t alias = {0};
-            level_aliases(c, us, nus, usi, q, &alias);
-            if (unit) {
-                level_aliases(c, unit->usings, unit->nusings, &unit->using_index, q, &alias);
-            }
-            fd->n += alias.n > 0;
-            fd->in_namespace = true;
-        }
-        if (settled(fd, &invisible)) {
-            return;
-        }
-        level_aliases(c, us, nus, usi, q, fd);
-        if (unit) {
-            level_aliases(c, unit->usings, unit->nusings, &unit->using_index, q, fd);
-        }
-        if (settled(fd, &invisible)) {
-            fd->exact = true;
-            return;
-        }
-        if (nus > 0 || unit) {
-            /* Nothing is found yet (settled), and a step only adds: the step
-             * is asked on its own and its candidates are the level's. */
-            cs_found_t step = {0};
-            using_step(c, asked ? reg : CS_NONE, us, nus, usi, unit, q, &step);
-            fd->first = step.first;
-            fd->n = step.n;
-            fd->invisible = step.invisible;
-            fd->why = step.why;
-            fd->joined = fd->joined || step.joined;
-        }
-        if (settled(fd, &invisible)) {
-            *statics = fd->first.kind == 'M';
-            return;
-        }
-        if (here) {
-            reg = f->regions[reg].parent;
-        }
-        if (ns == 0) {
-            break;
-        }
-    }
-    fd->invisible = invisible;
+    cs_lexical_lookup_t out;
+    mori_cs_doclink_lookup_name(&lexical_api, c, q, &out);
+    *fd = out.found;
+    *statics = out.statics;
+    cs_work(out.visits);
 }
 
 /* ── Paths ───────────────────────────────────────────────────────── */
@@ -3780,19 +3454,8 @@ static bool accessor_result(const cs_ctx_t *c, int ent, const cs_seg_t *seg, boo
 
 typedef struct {
     const char *name;
-    int entity;
-    int outer;
-} cs_dispatch_decl_t;
-
-typedef struct {
-    const char *name;
     int arity;
 } cs_dispatch_entity_t;
-
-static cs_dispatch_decl_t dispatch_declaration(const cs_ctx_t *c, int local) {
-    const cs_type_t *type = &c->f->types[local];
-    return (cs_dispatch_decl_t){type->name, type->entity, type->outer};
-}
 
 static cs_dispatch_entity_t dispatch_entity(const cs_ctx_t *c, int entity) {
     const cs_entity_t *type = &c->ix->ents[entity];
@@ -4037,115 +3700,107 @@ static int base_entity(const cs_ctx_t *c, const char *s, size_t n) {
     return tp.st == CS_TP_TYPE ? tp.ent : CS_NONE;
 }
 
-/* The base types of every entity, from the base lists of all its
- * declarations. A base that names nothing of the repository leaves the
- * hierarchy open. false when memory ran out. */
+typedef struct {
+    cs_index_t *ix;
+    cs_memo_t memo;
+} cs_hierarchy_work_t;
+
+typedef struct {
+    const cs_decl_t *rows;
+    int count;
+} cs_hierarchy_declarations_t;
+
+typedef struct {
+    cs_hierarchy_declarations_t (*declarations)(const cs_hierarchy_work_t *, int);
+    const char *(*written)(const cs_hierarchy_work_t *, const cs_decl_t *);
+    int *(*allocate)(cs_hierarchy_work_t *, int, size_t);
+    int (*resolve)(cs_hierarchy_work_t *, const cs_decl_t *, const char *, size_t);
+    void (*finish)(cs_hierarchy_work_t *, int, int, bool);
+} cs_base_api_t;
+
+static cs_hierarchy_declarations_t base_declarations(const cs_hierarchy_work_t *work, int ent) {
+    const cs_entity_t *e = &work->ix->ents[ent];
+    return (cs_hierarchy_declarations_t){e->decls, e->ndecls};
+}
+
+static const char *base_written(const cs_hierarchy_work_t *work, const cs_decl_t *decl) {
+    return work->ix->files[decl->file].types[decl->type].bases;
+}
+
+static int *base_allocate(cs_hierarchy_work_t *work, int ent, size_t count) {
+    cs_entity_t *e = &work->ix->ents[ent];
+    e->bases = (int *)ix_alloc(work->ix, count * sizeof(int));
+    return e->bases;
+}
+
+static int base_resolve(cs_hierarchy_work_t *work, const cs_decl_t *decl, const char *name,
+                        size_t length) {
+    const cs_type_t *t = &work->ix->files[decl->file].types[decl->type];
+    cs_ctx_t c;
+    ctx_at(&c, work->ix, decl->file, t->region, t->outer);
+    c.prod = false;
+    c.memo = &work->memo;
+    return base_entity(&c, name, length);
+}
+
+static void base_finish(cs_hierarchy_work_t *work, int ent, int count, bool open) {
+    cs_entity_t *e = &work->ix->ents[ent];
+    e->nbases = count;
+    e->open = e->open || open;
+}
+
+static const cs_base_api_t base_api = {
+    .declarations = base_declarations,
+    .written = base_written,
+    .allocate = base_allocate,
+    .resolve = base_resolve,
+    .finish = base_finish,
+};
+
+typedef struct {
+    const int *bases;
+    int count;
+    int twin;
+    bool open;
+} cs_hierarchy_parents_t;
+
+typedef struct {
+    cs_hierarchy_parents_t (*parents)(const cs_index_t *, int);
+    bool (*mark)(cs_index_t *, int);
+} cs_openness_api_t;
+
+static cs_hierarchy_parents_t hierarchy_parents(const cs_index_t *ix, int ent) {
+    const cs_entity_t *e = &ix->ents[ent];
+    return (cs_hierarchy_parents_t){e->bases, e->nbases, e->twin, e->open};
+}
+
+static bool hierarchy_mark(cs_index_t *ix, int ent) {
+    cs_entity_t *e = &ix->ents[ent];
+    bool changed = !e->open_any;
+    e->open_any = true;
+    return changed;
+}
+
+static const cs_openness_api_t openness_api = {
+    .parents = hierarchy_parents,
+    .mark = hierarchy_mark,
+};
+
+extern bool mori_cs_doclink_resolve_bases(const cs_base_api_t *api, cs_hierarchy_work_t *work,
+                                          int entities);
+extern bool mori_cs_doclink_spread_open(const cs_openness_api_t *api, cs_index_t *ix, int entities);
+
 static bool resolve_bases(cs_index_t *ix) {
-    /* listed[b] == e + 1: b is in e's base list already (a partial type's
-     * declarations may each write the same base) */
-    int *listed =
-        (int *)cbm_calloc(CBM_MEM_CLASS_OTHER, ((size_t)ix->nents + SKIP_ONE) * sizeof(int));
-    bool ok = listed != NULL;
-    cs_memo_t memo; /* every directive is resolved: what a lookup remembers stays true */
-    memo_init(&memo);
-    for (int ei = 0; ok && ei < ix->nents; ei++) {
-        cs_entity_t *e = &ix->ents[ei];
-        int written = 0;
-        for (int d = 0; d < e->ndecls; d++) {
-            written += count_list(ix->files[e->decls[d].file].types[e->decls[d].type].bases, '|');
-        }
-        if (written == 0) {
-            continue;
-        }
-        e->bases = (int *)ix_alloc(ix, (size_t)written * sizeof(int));
-        ok = e->bases != NULL;
-        for (int d = 0; ok && d < e->ndecls; d++) {
-            const cs_type_t *t = &ix->files[e->decls[d].file].types[e->decls[d].type];
-            cs_ctx_t c;
-            /* a base list is written outside the type it belongs to */
-            ctx_at(&c, ix, e->decls[d].file, t->region, t->outer);
-            c.prod = false; /* a declared base is whatever the compiler bound */
-            c.memo = &memo;
-            for (const char *p = t->bases; p && *p;) {
-                const char *bar = strchr(p, '|');
-                size_t n = bar ? (size_t)(bar - p) : strlen(p);
-                int base = base_entity(&c, p, n);
-                if (base < 0) {
-                    e->open = true; /* the hierarchy goes on outside the repository */
-                } else if (base != ei && listed[base] != ei + SKIP_ONE) {
-                    listed[base] = ei + SKIP_ONE;
-                    e->bases[e->nbases++] = base;
-                }
-                p = bar ? bar + SKIP_ONE : NULL;
-            }
-        }
-    }
-    memo_destroy(&memo);
-    cbm_free(CBM_MEM_CLASS_OTHER, listed);
+    cs_hierarchy_work_t work = {.ix = ix};
+    memo_init(&work.memo);
+    bool ok = mori_cs_doclink_resolve_bases(&base_api, &work, ix->nents);
+    memo_destroy(&work.memo);
     ix->oom = ix->oom || !ok;
     return ok;
 }
 
-/* How many entities `e` takes its openness from: its bases, and the shared
- * trees' parts that belong to it (what they derive from, it derives from). */
-static int upper_count(const cs_entity_t *e) {
-    return e->nbases + (e->twin >= 0 ? SKIP_ONE : 0);
-}
-
-static int upper_at(const cs_entity_t *e, int k) {
-    return k < e->nbases ? e->bases[k] : e->twin;
-}
-
-/* open_any: a type whose own base, or a base of one of its supertypes, is
- * outside the repository. Spread from the open types to everything derived
- * from them, breadth first over the reversed base lists (a base list that
- * goes round in a circle ends at the types already marked). false when
- * memory ran out. */
 static bool spread_open(cs_index_t *ix) {
-    size_t n = (size_t)ix->nents;
-    int *first = (int *)cbm_calloc(CBM_MEM_CLASS_OTHER, (n + PAIR_LEN) * sizeof(int));
-    int *queue = (int *)cbm_alloc(CBM_MEM_CLASS_OTHER, (n + SKIP_ONE) * sizeof(int));
-    size_t edges = 0;
-    for (int i = 0; i < ix->nents; i++) {
-        edges += (size_t)upper_count(&ix->ents[i]);
-    }
-    int *derived = (int *)cbm_alloc(CBM_MEM_CLASS_OTHER, (edges + SKIP_ONE) * sizeof(int));
-    bool ok = first && queue && derived;
-    if (ok) {
-        int qn = 0;
-        /* first[b + 2] counts the types derived from b; after the running
-         * sum first[b + 1] is where b's list starts, and filling the lists
-         * moves it to where the list ends: first[b] .. first[b + 1] */
-        for (int i = 0; i < ix->nents; i++) {
-            for (int b = 0; b < upper_count(&ix->ents[i]); b++) {
-                first[upper_at(&ix->ents[i], b) + PAIR_LEN]++;
-            }
-        }
-        for (size_t i = PAIR_LEN; i < n + PAIR_LEN; i++) {
-            first[i] += first[i - SKIP_ONE];
-        }
-        for (int i = 0; i < ix->nents; i++) {
-            for (int b = 0; b < upper_count(&ix->ents[i]); b++) {
-                derived[first[upper_at(&ix->ents[i], b) + SKIP_ONE]++] = i;
-            }
-            if (ix->ents[i].open) {
-                ix->ents[i].open_any = true;
-                queue[qn++] = i;
-            }
-        }
-        for (int head = 0; head < qn; head++) {
-            int b = queue[head];
-            for (int k = first[b]; k < first[b + SKIP_ONE]; k++) {
-                if (!ix->ents[derived[k]].open_any) {
-                    ix->ents[derived[k]].open_any = true;
-                    queue[qn++] = derived[k];
-                }
-            }
-        }
-    }
-    cbm_free(CBM_MEM_CLASS_OTHER, first);
-    cbm_free(CBM_MEM_CLASS_OTHER, queue);
-    cbm_free(CBM_MEM_CLASS_OTHER, derived);
+    bool ok = mori_cs_doclink_spread_open(&openness_api, ix, ix->nents);
     ix->oom = ix->oom || !ok;
     return ok;
 }

@@ -1,6 +1,8 @@
 //! C# document-link resolution and incremental scope rules.
 
 mod dispatch;
+mod entities;
+mod hierarchy;
 mod scope;
 mod usings;
 
