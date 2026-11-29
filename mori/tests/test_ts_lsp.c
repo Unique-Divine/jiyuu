@@ -6182,6 +6182,64 @@ TEST(tslsp_call_dispatch_shadow) {
                                names, qns, 1, expected, sizeof(expected) / sizeof(expected[0]));
 }
 
+static int check_overload_resolution(const char *source, int min_count) {
+    cbm_ts_lsp_test_set_overload_legacy(true);
+    CBMFileResult *legacy = extract_ts(source);
+    long legacy_budget = cbm_ts_lsp_test_budget_remaining();
+    cbm_ts_lsp_test_set_overload_legacy(false);
+    CBMFileResult *rust = extract_ts(source);
+    ASSERT_NOT_NULL(legacy);
+    ASSERT_NOT_NULL(rust);
+    ASSERT_EQ(rust->resolved_calls.count, legacy->resolved_calls.count);
+    ASSERT_EQ(cbm_ts_lsp_test_budget_remaining(), legacy_budget);
+    ASSERT_GTE(rust->resolved_calls.count, min_count);
+    for (int i = 0; i < rust->resolved_calls.count; i++) {
+        const CBMResolvedCall *a = &rust->resolved_calls.items[i];
+        const CBMResolvedCall *b = &legacy->resolved_calls.items[i];
+        ASSERT_STR_EQ(a->caller_qn, b->caller_qn);
+        ASSERT_STR_EQ(a->callee_qn, b->callee_qn);
+        ASSERT_STR_EQ(a->strategy, b->strategy);
+        ASSERT_STR_EQ(a->reason, b->reason);
+        ASSERT_FLOAT_EQ(a->confidence, b->confidence, 0.0);
+        ASSERT_EQ(a->kind, b->kind);
+        ASSERT_EQ(a->site_start_byte, b->site_start_byte);
+        ASSERT_EQ(a->site_end_byte, b->site_end_byte);
+        ASSERT_EQ(a->source_origin, b->source_origin);
+        ASSERT_STR_EQ(a->callee_sig, b->callee_sig);
+    }
+    cbm_free_result(rust);
+    cbm_free_result(legacy);
+    PASS();
+}
+
+TEST(tslsp_overload_port_empty) {
+    return check_overload_resolution("", 0);
+}
+
+TEST(tslsp_overload_port_free_function) {
+    return check_overload_resolution(
+        "class Text { render() {} } class Count { value() {} }\n"
+        "function parse(x: string): Text { return new Text(); }\n"
+        "function parse(x: number): Count { return new Count(); }\n"
+        "function go() { parse('x').render(); parse(3).value(); parse('x').render(); }", 6);
+}
+
+TEST(tslsp_overload_port_inherited_method) {
+    return check_overload_resolution(
+        "class Text { render() {} } class Count { value() {} }\n"
+        "class Codec { read(x: string): Text { return new Text(); }\n"
+        "              read(x: number): Count { return new Count(); } }\n"
+        "class Child extends Codec {}\n"
+        "function go(c: Child) { c.read('x').render(); c.read(1).value(); }", 4);
+}
+
+TEST(tslsp_overload_port_argument_boundaries) {
+    return check_overload_resolution(
+        "class Codec { read(...args: number[]) {} }\n"
+        "function go(c: Codec) { c.read(); c.read(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16);\n"
+        "c.read(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17); }", 3);
+}
+
 /* ── Suite registration ────────────────────────────────────────────────────── */
 
 SUITE(ts_lsp) {
@@ -6712,6 +6770,10 @@ SUITE(ts_lsp) {
     RUN_TEST(tslsp_call_dispatch_namespace_and_method);
     RUN_TEST(tslsp_call_dispatch_alias_and_reference);
     RUN_TEST(tslsp_call_dispatch_shadow);
+    RUN_TEST(tslsp_overload_port_empty);
+    RUN_TEST(tslsp_overload_port_free_function);
+    RUN_TEST(tslsp_overload_port_inherited_method);
+    RUN_TEST(tslsp_overload_port_argument_boundaries);
     RUN_TEST(tslsp_expression_parity_empty_and_primitive);
     RUN_TEST(tslsp_expression_parity_generic_and_await);
     RUN_TEST(tslsp_expression_parity_object_order);
