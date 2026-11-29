@@ -21,6 +21,9 @@ mod architecture_projection;
 #[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/closure_plan.rs"]
 mod closure_plan;
+#[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/compile_commands.rs"]
+mod compile_commands;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/complexity/mod.rs"]
 mod complexity;
@@ -75,6 +78,12 @@ mod extraction_schedule;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "foundation/ffi_output.rs"]
 mod ffi_output;
+#[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/git_diff.rs"]
+mod git_diff;
+#[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/git_history.rs"]
+mod git_history;
 #[cfg(feature = "native-engine-abi")]
 #[path = "graph_buffer/graph_buffer_merge.rs"]
 mod graph_buffer_merge;
@@ -139,6 +148,12 @@ mod semantic_admission;
 #[path = "pipeline/semantic_candidates.rs"]
 mod semantic_candidates;
 #[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/semantic_edges/mod.rs"]
+mod semantic_edges;
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/service_patterns.rs"]
+mod service_patterns;
+#[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/shell_pass.rs"]
 mod shell_pass;
 #[cfg(any(feature = "native-engine-abi", test))]
@@ -147,6 +162,9 @@ mod similarity;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "mcp/snippet_window/mod.rs"]
 mod snippet_window;
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/spawn_patterns.rs"]
+mod spawn_patterns;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/swift_owner_index.rs"]
 mod swift_owner_index;
@@ -294,6 +312,10 @@ pub use staged_graph::native::register as mori_register_staged_graph_writer;
 mod index_manifest;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/dbt.rs"]
+mod dbt;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/graphql_extract.rs"]
 mod graphql_extract;
 
@@ -315,6 +337,10 @@ mod go_results;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "../internal/cbm/lsp/resolver.rs"]
 mod resolver;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/go_resolver_bridge.rs"]
+mod go_resolver_bridge;
 
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/go_eval.rs"]
@@ -353,6 +379,13 @@ mod go_types_native;
 mod native_tree;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/rust_cargo.rs"]
+mod rust_cargo;
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/rust_rustdoc.rs"]
+mod rust_rustdoc;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/native_type_registry.rs"]
 mod native_type_registry;
 
@@ -377,6 +410,10 @@ mod php_doc_type;
 mod ruby_lookup;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/ruby_lsp.rs"]
+mod ruby_lsp;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/node_helpers.rs"]
 mod node_helpers;
 
@@ -391,6 +428,10 @@ mod c_field_lookup;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "../internal/cbm/lsp/perl_packages/mod.rs"]
 mod perl_packages;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/perl_resolver.rs"]
+mod perl_resolver;
 
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "../internal/cbm/lsp/ts_type_text.rs"]
@@ -409,6 +450,9 @@ mod markdown_extract;
 mod ts_static_imports;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/c_include_imports.rs"]
+mod c_include_imports;
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/csharp_imports.rs"]
 mod csharp_imports;
 #[cfg(feature = "native-engine-abi")]
@@ -421,11 +465,23 @@ mod java_imports;
 #[path = "../internal/cbm/kotlin_imports.rs"]
 mod kotlin_imports;
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lua_imports.rs"]
+mod lua_imports;
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/native_imports.rs"]
 mod native_imports;
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/php_imports.rs"]
 mod php_imports;
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/python_namespace_facts.rs"]
+mod python_namespace_facts;
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/r_imports.rs"]
+mod r_imports;
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/ruby_imports.rs"]
+mod ruby_imports;
 
 #[cfg(feature = "native-engine-abi")]
 #[path = "cli/activation_transaction/mod.rs"]
