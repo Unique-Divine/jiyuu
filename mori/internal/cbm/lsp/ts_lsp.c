@@ -198,70 +198,6 @@ static bool node_kind_is(TSNode node, const char *kind) {
     return strcmp(ts_node_type(node), kind) == 0;
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-static _Thread_local bool g_ts_emit_legacy;
-
-void cbm_ts_lsp_test_set_emit_legacy(bool legacy) {
-    g_ts_emit_legacy = legacy;
-}
-
-static void ts_emit_resolved_call_reason_at_c(TSLSPContext *ctx, const char *callee_qn,
-                                            const char *strategy, float confidence,
-                                            const char *reason, TSNode site) {
-    if (!ctx || !ctx->resolved_calls || !callee_qn || !ctx->enclosing_func_qn)
-        return;
-    CBMResolvedCall rc = {0};
-    rc.caller_qn = ctx->enclosing_func_qn;
-    rc.callee_qn = callee_qn;
-    rc.strategy = strategy ? strategy : "lsp_ts";
-    rc.confidence = confidence;
-    rc.reason = reason;
-    rc.kind = CBM_RESOLVED_INVOCATION;
-    if (!ts_node_is_null(site)) {
-        rc.site_start_byte = ts_node_start_byte(site);
-        rc.site_end_byte = ts_node_end_byte(site);
-    }
-    cbm_resolvedcall_push(ctx->resolved_calls, ctx->arena, rc);
-}
-
-static void ts_emit_resolved_reference_reason_c(TSLSPContext *ctx, const char *callee_qn,
-                                              const char *strategy, float confidence,
-                                              const char *reason, TSNode site) {
-    if (!ctx || !ctx->resolved_calls || !callee_qn || !ctx->enclosing_func_qn ||
-        ts_node_is_null(site)) {
-        return;
-    }
-    CBMResolvedCall rc = {0};
-    rc.caller_qn = ctx->enclosing_func_qn;
-    rc.callee_qn = callee_qn;
-    rc.strategy = strategy ? strategy : "lsp_ts_value_reference";
-    rc.confidence = confidence;
-    rc.reason = reason;
-    rc.kind = CBM_RESOLVED_CALL_REFERENCE;
-    rc.site_start_byte = ts_node_start_byte(site);
-    rc.site_end_byte = ts_node_end_byte(site);
-    cbm_resolvedcall_push(ctx->resolved_calls, ctx->arena, rc);
-}
-
-static void ts_emit_unresolved_call_at_c(TSLSPContext *ctx, const char *expr_text, const char *reason,
-                                       TSNode site) {
-    if (!ctx || !ctx->resolved_calls || !ctx->enclosing_func_qn)
-        return;
-    CBMResolvedCall rc = {0};
-    rc.caller_qn = ctx->enclosing_func_qn;
-    rc.callee_qn = expr_text ? expr_text : "?";
-    rc.strategy = "lsp_unresolved";
-    rc.confidence = 0.0f;
-    rc.reason = reason;
-    rc.kind = CBM_RESOLVED_INVOCATION;
-    if (!ts_node_is_null(site)) {
-        rc.site_start_byte = ts_node_start_byte(site);
-        rc.site_end_byte = ts_node_end_byte(site);
-    }
-    cbm_resolvedcall_push(ctx->resolved_calls, ctx->arena, rc);
-}
-#endif
-
 enum { TS_EMIT_CALL = 0, TS_EMIT_REFERENCE = 1, TS_EMIT_UNRESOLVED = 2 };
 
 _Static_assert(CBM_RESOLVED_INVOCATION == 0 && CBM_RESOLVED_CALL_REFERENCE == 1 &&
@@ -292,12 +228,6 @@ static void ts_emit_rust(TSLSPContext *ctx, const char *callee, const char *stra
 static void ts_emit_resolved_call_reason_at(TSLSPContext *ctx, const char *callee_qn,
                                             const char *strategy, float confidence,
                                             const char *reason, TSNode site) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (g_ts_emit_legacy) {
-        ts_emit_resolved_call_reason_at_c(ctx, callee_qn, strategy, confidence, reason, site);
-        return;
-    }
-#endif
     ts_emit_rust(ctx, callee_qn, strategy, confidence, reason, site, TS_EMIT_CALL);
 }
 
@@ -309,12 +239,6 @@ static void ts_emit_resolved_call_at(TSLSPContext *ctx, const char *callee_qn, c
 static void ts_emit_resolved_reference_reason(TSLSPContext *ctx, const char *callee_qn,
                                               const char *strategy, float confidence,
                                               const char *reason, TSNode site) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (g_ts_emit_legacy) {
-        ts_emit_resolved_reference_reason_c(ctx, callee_qn, strategy, confidence, reason, site);
-        return;
-    }
-#endif
     ts_emit_rust(ctx, callee_qn, strategy, confidence, reason, site, TS_EMIT_REFERENCE);
 }
 
@@ -325,12 +249,6 @@ static void ts_emit_resolved_reference(TSLSPContext *ctx, const char *callee_qn,
 
 static void ts_emit_unresolved_call_at(TSLSPContext *ctx, const char *expr_text, const char *reason,
                                        TSNode site) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (g_ts_emit_legacy) {
-        ts_emit_unresolved_call_at_c(ctx, expr_text, reason, site);
-        return;
-    }
-#endif
     ts_emit_rust(ctx, expr_text, NULL, 0.0f, reason, site, TS_EMIT_UNRESOLVED);
 }
 

@@ -5668,37 +5668,36 @@ static int check_emitted_calls(const char *source, int expected_calls, int expec
     };
     CBMArena arena;
     cbm_arena_init(&arena);
-    CBMResolvedCallArray rust = {0}, legacy = {0};
+    CBMResolvedCallArray resolved = {0};
     int len = (int)strlen(source);
-    cbm_ts_lsp_test_set_emit_legacy(true);
     cbm_run_ts_lsp_cross(&arena, source, len, "test.main", false, false, false, defs, 3,
-                         NULL, NULL, 0, NULL, &legacy);
-    cbm_ts_lsp_test_set_emit_legacy(false);
-    cbm_run_ts_lsp_cross(&arena, source, len, "test.main", false, false, false, defs, 3,
-                         NULL, NULL, 0, NULL, &rust);
-    ASSERT_EQ(rust.count, legacy.count);
+                         NULL, NULL, 0, NULL, &resolved);
     int calls = 0, references = 0, diagnostics = 0;
-    for (int i = 0; i < rust.count; i++) {
-        const CBMResolvedCall *a = &rust.items[i];
-        const CBMResolvedCall *b = &legacy.items[i];
-        ASSERT_STR_EQ(a->caller_qn, b->caller_qn);
-        ASSERT_STR_EQ(a->callee_qn, b->callee_qn);
-        ASSERT_STR_EQ(a->strategy, b->strategy);
-        ASSERT_FLOAT_EQ(a->confidence, b->confidence, 0.0);
-        ASSERT_STR_EQ(a->reason, b->reason);
-        ASSERT_EQ(a->kind, b->kind);
-        ASSERT_EQ(a->site_start_byte, b->site_start_byte);
-        ASSERT_EQ(a->site_end_byte, b->site_end_byte);
-        ASSERT_EQ(a->source_origin, b->source_origin);
-        ASSERT_STR_EQ(a->callee_sig, b->callee_sig);
-        ASSERT_GT(a->site_end_byte, a->site_start_byte);
-        ASSERT_LTE(a->site_end_byte, (uint32_t)len);
-        if (a->kind == CBM_RESOLVED_CALL_REFERENCE)
+    for (int i = 0; i < resolved.count; i++) {
+        const CBMResolvedCall *row = &resolved.items[i];
+        ASSERT_STR_EQ(row->caller_qn, "test.main.go");
+        ASSERT_GT(row->site_end_byte, row->site_start_byte);
+        ASSERT_LTE(row->site_end_byte, (uint32_t)len);
+        ASSERT_EQ(row->source_origin, CBM_SOURCE_ORIGIN_RAW);
+        ASSERT(row->callee_sig == NULL);
+        if (row->kind == CBM_RESOLVED_CALL_REFERENCE) {
+            ASSERT_STR_EQ(row->callee_qn, "test.main.target");
+            ASSERT_STR_EQ(row->strategy, "lsp_ts_same_module_value_reference");
+            ASSERT_FLOAT_EQ(row->confidence, 0.95f, 0.0);
             references++;
-        else if (a->confidence > 0)
+        } else if (row->confidence > 0) {
+            ASSERT_STR_EQ(row->callee_qn, calls == 1 ? "test.main.target" : "test.main.apply");
+            ASSERT_STR_EQ(row->strategy, "lsp_ts_local");
+            ASSERT_FLOAT_EQ(row->confidence, 0.95f, 0.0);
             calls++;
-        else
+        } else {
+            ASSERT_STR_EQ(row->callee_qn, "missing");
+            ASSERT_STR_EQ(row->strategy, "lsp_unresolved");
+            const char *reason = diagnostics == 0 ? "method_not_in_registry"
+                                                  : "func_not_in_registry";
+            ASSERT_STR_EQ(row->reason, reason);
             diagnostics++;
+        }
     }
     cbm_arena_destroy(&arena);
     ASSERT_EQ(calls, expected_calls);
