@@ -2509,13 +2509,146 @@ void rust_process_statement(RustLSPContext *ctx, TSNode node) {
  * 10. Function & file walk
  * ════════════════════════════════════════════════════════════════════ */
 
+typedef struct {
+    const char *source;
+    const char *original_source;
+    uint32_t synthetic_start;
+    uint32_t synthetic_end;
+    uint32_t original_start;
+    bool active;
+} RustOutputMap;
+
+typedef struct {
+    CBMArena *arena;
+    const char *caller;
+    uint32_t site_start;
+    uint32_t site_end;
+    int synthetic_count;
+    bool inject_synthetic;
+    bool has_resolved_calls;
+} RustOutputView;
+
+typedef struct {
+    const char *caller;
+    const char *name;
+    uint32_t site_start;
+    uint32_t site_end;
+    bool *must_resolve;
+} RustOutputCarrier;
+
+typedef struct {
+    const char *caller;
+    const char *callee;
+    const char *strategy;
+    const char *reason;
+    float confidence;
+    unsigned int kind;
+    uint32_t site_start;
+    uint32_t site_end;
+} RustOutputResolution;
+
+_Static_assert(CBM_RESOLVED_INVOCATION == 0 && CBM_RESOLVED_CALL_REFERENCE == 1,
+               "keep the Rust output row kinds in sync");
+
+RustOutputMap cbm_rust_output_map(const RustLSPContext *ctx) {
+    return (RustOutputMap){
+        .source = ctx->source,
+        .original_source = ctx->root_source,
+        .synthetic_start = ctx->site_map_synthetic_start_byte,
+        .synthetic_end = ctx->site_map_synthetic_end_byte,
+        .original_start = ctx->site_map_original_start_byte,
+        .active = ctx->site_map_active,
+    };
+}
+
+RustOutputView cbm_rust_output_view(RustLSPContext *ctx) {
+    return (RustOutputView){
+        .arena = ctx->arena,
+        .caller = ctx->enclosing_func_qn,
+        .site_start = ctx->emit_site_start_byte,
+        .site_end = ctx->emit_site_end_byte,
+        .synthetic_count = ctx->syn_calls ? ctx->syn_calls->count : -1,
+        .inject_synthetic = ctx->inject_syn_calls > 0,
+        .has_resolved_calls = ctx->resolved_calls != NULL,
+    };
+}
+
+RustOutputCarrier cbm_rust_output_carrier(RustLSPContext *ctx, int index) {
+    CBMCall *call = &ctx->syn_calls->items[index];
+    return (RustOutputCarrier){
+        .caller = call->enclosing_func_qn,
+        .name = call->callee_name,
+        .site_start = call->site_start_byte,
+        .site_end = call->site_end_byte,
+        .must_resolve = &call->requires_lsp_resolution,
+    };
+}
+
+bool cbm_rust_output_is_keyword(const char *name) {
+    return cbm_is_keyword(name, CBM_LANG_RUST);
+}
+
+void cbm_rust_output_push_carrier(RustLSPContext *ctx, const char *callee, uint32_t start,
+                                  uint32_t end, bool must_resolve) {
+    cbm_calls_push(ctx->syn_calls, ctx->arena, (CBMCall){
+        .callee_name = callee,
+        .enclosing_func_qn = ctx->enclosing_func_qn,
+        .site_start_byte = start,
+        .site_end_byte = end,
+        .requires_lsp_resolution = must_resolve,
+    });
+}
+
+void cbm_rust_output_push_resolution(RustLSPContext *ctx, const RustOutputResolution *row) {
+    cbm_resolvedcall_push(ctx->resolved_calls, ctx->arena, (CBMResolvedCall){
+        .caller_qn = row->caller,
+        .callee_qn = row->callee,
+        .strategy = row->strategy,
+        .reason = row->reason,
+        .confidence = row->confidence,
+        .kind = (CBMResolvedKind)row->kind,
+        .site_start_byte = row->site_start,
+        .site_end_byte = row->site_end,
+    });
+}
+
+extern bool cbm_rust_map_source_range(const RustLSPContext *ctx, uint32_t start, uint32_t end,
+                                      uint32_t *mapped_start, uint32_t *mapped_end);
+extern void cbm_rust_inject_synthetic_call(RustLSPContext *ctx, const char *callee);
+extern void cbm_rust_ensure_macro_carrier(RustLSPContext *ctx, const char *name, const char *callee);
+extern void cbm_rust_emit_resolved(RustLSPContext *ctx, const char *callee, const char *strategy,
+                                   float confidence, const char *reason);
+extern void cbm_rust_emit_unresolved(RustLSPContext *ctx, const char *expression, const char *reason);
+extern void cbm_rust_emit_reference(RustLSPContext *ctx, const char *callee, const char *reason,
+                                    uint32_t start, uint32_t end, float confidence);
+
+static bool rust_map_source_range(const RustLSPContext *ctx, uint32_t start, uint32_t end,
+                                  uint32_t *mapped_start, uint32_t *mapped_end) {
+    return cbm_rust_map_source_range(ctx, start, end, mapped_start, mapped_end);
+}
+
+static void rust_inject_syn_call(RustLSPContext *ctx, const char *callee_qn) {
+    cbm_rust_inject_synthetic_call(ctx, callee_qn);
+}
+
+static void rust_ensure_known_macro_carrier(RustLSPContext *ctx, const char *macro_name,
+                                            const char *callee_qn) {
+    cbm_rust_ensure_macro_carrier(ctx, macro_name, callee_qn);
+}
+
+static void rust_emit_resolved_call_reason(RustLSPContext *ctx, const char *callee_qn,
+                                           const char *strategy, float confidence,
+                                           const char *reason) {
+    cbm_rust_emit_resolved(ctx, callee_qn, strategy, confidence, reason);
+}
+
 /* Inject a synthetic CBMCall into result->calls so the downstream pipeline
  * (cbm_pipeline_find_lsp_resolution) can pair it with the resolved_call and
  * emit a CALLS edge. `callee_qn`'s last dot segment is used as the textual
  * callee_name, matching how the resolver's short-name comparison works. Only
  * used for calls the syntactic extractor cannot see (operator desugaring,
  * macro-hidden method calls). */
-static bool rust_map_source_range(const RustLSPContext *ctx, uint32_t start, uint32_t end,
+bool cbm_rust_map_source_range_c(const RustLSPContext *ctx, uint32_t start, uint32_t end,
                                   uint32_t *mapped_start, uint32_t *mapped_end) {
     if (!ctx || !mapped_start || !mapped_end || end <= start)
         return false;
@@ -2539,7 +2672,7 @@ static bool rust_map_source_range(const RustLSPContext *ctx, uint32_t start, uin
     return true;
 }
 
-static void rust_inject_syn_call(RustLSPContext *ctx, const char *callee_qn) {
+void cbm_rust_inject_synthetic_call_c(RustLSPContext *ctx, const char *callee_qn) {
     if (!ctx || !ctx->syn_calls || !callee_qn || !ctx->enclosing_func_qn)
         return;
     const char *dot = strrchr(callee_qn, '.');
@@ -2563,7 +2696,7 @@ static void rust_inject_syn_call(RustLSPContext *ctx, const char *callee_qn) {
  * carrier and require that semantic result: a same-named local function must
  * never win through the legacy fallback. Non-keyword macros already have a
  * parser carrier, so leave them alone to avoid duplicate cross-pass carriers. */
-static void rust_ensure_known_macro_carrier(RustLSPContext *ctx, const char *macro_name,
+void cbm_rust_ensure_macro_carrier_c(RustLSPContext *ctx, const char *macro_name,
                                             const char *callee_qn) {
     if (!ctx || !ctx->syn_calls || !macro_name || !callee_qn ||
         !cbm_is_keyword(macro_name, CBM_LANG_RUST) ||
@@ -2586,10 +2719,10 @@ static void rust_ensure_known_macro_carrier(RustLSPContext *ctx, const char *mac
         call->requires_lsp_resolution = true;
         return;
     }
-    rust_inject_syn_call(ctx, callee_qn);
+    cbm_rust_inject_synthetic_call_c(ctx, callee_qn);
 }
 
-static void rust_emit_resolved_call_reason(RustLSPContext *ctx, const char *callee_qn,
+void cbm_rust_emit_resolved_c(RustLSPContext *ctx, const char *callee_qn,
                                            const char *strategy, float confidence,
                                            const char *reason) {
     if (!ctx || !ctx->resolved_calls || !callee_qn || !ctx->enclosing_func_qn)
@@ -2606,8 +2739,23 @@ static void rust_emit_resolved_call_reason(RustLSPContext *ctx, const char *call
     };
     cbm_resolvedcall_push(ctx->resolved_calls, ctx->arena, rc);
     if (ctx->inject_syn_calls > 0 && ctx->emit_site_end_byte > ctx->emit_site_start_byte) {
-        rust_inject_syn_call(ctx, callee_qn);
+        cbm_rust_inject_synthetic_call_c(ctx, callee_qn);
     }
+}
+
+void cbm_rust_emit_reference_c(RustLSPContext *ctx, const char *target, const char *source_name,
+                                uint32_t start, uint32_t end, float confidence) {
+    CBMResolvedCall reference = {
+        .caller_qn = ctx->enclosing_func_qn,
+        .callee_qn = target,
+        .strategy = "lsp_callable_value_reference",
+        .confidence = confidence,
+        .reason = source_name,
+        .kind = CBM_RESOLVED_CALL_REFERENCE,
+        .site_start_byte = start,
+        .site_end_byte = end,
+    };
+    cbm_resolvedcall_push(ctx->resolved_calls, ctx->arena, reference);
 }
 
 static void rust_emit_resolved_call(RustLSPContext *ctx, const char *callee_qn,
@@ -2720,21 +2868,16 @@ static void rust_resolve_callable_argument_references(RustLSPContext *ctx, TSNod
                                    &end)) {
             continue;
         }
-        CBMResolvedCall reference = {
-            .caller_qn = ctx->enclosing_func_qn,
-            .callee_qn = target,
-            .strategy = "lsp_callable_value_reference",
-            .confidence = CBM_RUST_CONF_DIRECT,
-            .reason = source_name,
-            .kind = CBM_RESOLVED_CALL_REFERENCE,
-            .site_start_byte = start,
-            .site_end_byte = end,
-        };
-        cbm_resolvedcall_push(ctx->resolved_calls, ctx->arena, reference);
+        cbm_rust_emit_reference(ctx, target, source_name, start, end, CBM_RUST_CONF_DIRECT);
     }
 }
 
 static void rust_emit_unresolved_call(RustLSPContext *ctx, const char *expr_text,
+                                      const char *reason) {
+    cbm_rust_emit_unresolved(ctx, expr_text, reason);
+}
+
+void cbm_rust_emit_unresolved_c(RustLSPContext *ctx, const char *expr_text,
                                       const char *reason) {
     if (!ctx || !ctx->resolved_calls || !ctx->enclosing_func_qn)
         return;
