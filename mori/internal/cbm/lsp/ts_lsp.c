@@ -198,10 +198,14 @@ static bool node_kind_is(TSNode node, const char *kind) {
     return strcmp(ts_node_type(node), kind) == 0;
 }
 
-/* `reason` carries the name written at the site when it differs from the
- * callee's leaf (`bar()` through `import { foo as bar }`): the pipeline joins an
- * alias strategy by that name instead of by the callee QN's last segment. */
-static void ts_emit_resolved_call_reason_at(TSLSPContext *ctx, const char *callee_qn,
+#ifdef CBM_ENABLE_TEST_SEAMS
+static _Thread_local bool g_ts_emit_legacy;
+
+void cbm_ts_lsp_test_set_emit_legacy(bool legacy) {
+    g_ts_emit_legacy = legacy;
+}
+
+static void ts_emit_resolved_call_reason_at_c(TSLSPContext *ctx, const char *callee_qn,
                                             const char *strategy, float confidence,
                                             const char *reason, TSNode site) {
     if (!ctx || !ctx->resolved_calls || !callee_qn || !ctx->enclosing_func_qn)
@@ -220,12 +224,7 @@ static void ts_emit_resolved_call_reason_at(TSLSPContext *ctx, const char *calle
     cbm_resolvedcall_push(ctx->resolved_calls, ctx->arena, rc);
 }
 
-static void ts_emit_resolved_call_at(TSLSPContext *ctx, const char *callee_qn, const char *strategy,
-                                     float confidence, TSNode site) {
-    ts_emit_resolved_call_reason_at(ctx, callee_qn, strategy, confidence, NULL, site);
-}
-
-static void ts_emit_resolved_reference_reason(TSLSPContext *ctx, const char *callee_qn,
+static void ts_emit_resolved_reference_reason_c(TSLSPContext *ctx, const char *callee_qn,
                                               const char *strategy, float confidence,
                                               const char *reason, TSNode site) {
     if (!ctx || !ctx->resolved_calls || !callee_qn || !ctx->enclosing_func_qn ||
@@ -244,12 +243,7 @@ static void ts_emit_resolved_reference_reason(TSLSPContext *ctx, const char *cal
     cbm_resolvedcall_push(ctx->resolved_calls, ctx->arena, rc);
 }
 
-static void ts_emit_resolved_reference(TSLSPContext *ctx, const char *callee_qn,
-                                       const char *strategy, float confidence, TSNode site) {
-    ts_emit_resolved_reference_reason(ctx, callee_qn, strategy, confidence, NULL, site);
-}
-
-static void ts_emit_unresolved_call_at(TSLSPContext *ctx, const char *expr_text, const char *reason,
+static void ts_emit_unresolved_call_at_c(TSLSPContext *ctx, const char *expr_text, const char *reason,
                                        TSNode site) {
     if (!ctx || !ctx->resolved_calls || !ctx->enclosing_func_qn)
         return;
@@ -265,6 +259,79 @@ static void ts_emit_unresolved_call_at(TSLSPContext *ctx, const char *expr_text,
         rc.site_end_byte = ts_node_end_byte(site);
     }
     cbm_resolvedcall_push(ctx->resolved_calls, ctx->arena, rc);
+}
+#endif
+
+enum { TS_EMIT_CALL = 0, TS_EMIT_REFERENCE = 1, TS_EMIT_UNRESOLVED = 2 };
+
+_Static_assert(CBM_RESOLVED_INVOCATION == 0 && CBM_RESOLVED_CALL_REFERENCE == 1 &&
+                   CBM_SOURCE_ORIGIN_RAW == 0,
+               "Rust TypeScript resolved call tags match C");
+
+static void ts_push_resolved_call(CBMResolvedCallArray *output, CBMArena *arena,
+                                  const CBMResolvedCall *row) {
+    cbm_resolvedcall_push(output, arena, *row);
+}
+
+extern void cbm_rust_ts_emit_call(CBMResolvedCallArray *output, CBMArena *arena, const char *caller,
+                                 const char *callee, const char *strategy, float confidence,
+                                 const char *reason, TSNode site, unsigned int mode,
+                                 void (*push)(CBMResolvedCallArray *, CBMArena *,
+                                              const CBMResolvedCall *));
+
+static void ts_emit_rust(TSLSPContext *ctx, const char *callee, const char *strategy,
+                         float confidence, const char *reason, TSNode site, unsigned int mode) {
+    if (ctx)
+        cbm_rust_ts_emit_call(ctx->resolved_calls, ctx->arena, ctx->enclosing_func_qn, callee,
+                              strategy, confidence, reason, site, mode, ts_push_resolved_call);
+}
+
+/* `reason` carries the name written at the site when it differs from the
+ * callee's leaf (`bar()` through `import { foo as bar }`): the pipeline joins an
+ * alias strategy by that name instead of by the callee QN's last segment. */
+static void ts_emit_resolved_call_reason_at(TSLSPContext *ctx, const char *callee_qn,
+                                            const char *strategy, float confidence,
+                                            const char *reason, TSNode site) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (g_ts_emit_legacy) {
+        ts_emit_resolved_call_reason_at_c(ctx, callee_qn, strategy, confidence, reason, site);
+        return;
+    }
+#endif
+    ts_emit_rust(ctx, callee_qn, strategy, confidence, reason, site, TS_EMIT_CALL);
+}
+
+static void ts_emit_resolved_call_at(TSLSPContext *ctx, const char *callee_qn, const char *strategy,
+                                     float confidence, TSNode site) {
+    ts_emit_resolved_call_reason_at(ctx, callee_qn, strategy, confidence, NULL, site);
+}
+
+static void ts_emit_resolved_reference_reason(TSLSPContext *ctx, const char *callee_qn,
+                                              const char *strategy, float confidence,
+                                              const char *reason, TSNode site) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (g_ts_emit_legacy) {
+        ts_emit_resolved_reference_reason_c(ctx, callee_qn, strategy, confidence, reason, site);
+        return;
+    }
+#endif
+    ts_emit_rust(ctx, callee_qn, strategy, confidence, reason, site, TS_EMIT_REFERENCE);
+}
+
+static void ts_emit_resolved_reference(TSLSPContext *ctx, const char *callee_qn,
+                                       const char *strategy, float confidence, TSNode site) {
+    ts_emit_resolved_reference_reason(ctx, callee_qn, strategy, confidence, NULL, site);
+}
+
+static void ts_emit_unresolved_call_at(TSLSPContext *ctx, const char *expr_text, const char *reason,
+                                       TSNode site) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (g_ts_emit_legacy) {
+        ts_emit_unresolved_call_at_c(ctx, expr_text, reason, site);
+        return;
+    }
+#endif
+    ts_emit_rust(ctx, expr_text, NULL, 0.0f, reason, site, TS_EMIT_UNRESOLVED);
 }
 
 /* Parse a textual TS type into a CBMType through ts_type_text.rs. The parser

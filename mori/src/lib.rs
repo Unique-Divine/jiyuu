@@ -415,6 +415,10 @@ mod ts_conditional;
 mod ts_stdlib;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/ts_emit.rs"]
+mod ts_emit;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/rust_use_imports.rs"]
 mod rust_use_imports;
 
