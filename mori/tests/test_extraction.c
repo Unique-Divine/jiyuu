@@ -9,6 +9,7 @@
 #include "spawn_patterns.h"
 #include "cbm.h"
 #include "doclink.h"
+#include "extract_url_fold.h"
 #include "foundation/mem_core.h"
 #include "foundation/platform.h"
 #include "foundation/slab_alloc.h"
@@ -9614,6 +9615,136 @@ TEST(extract_ts_url_fold_no_fabrication_issue1147) {
 }
 
 /* Shared folding must preserve topic/string identity before service resolution. */
+static int compare_url_fold_calls(const CBMFileResult *rust, const CBMFileResult *c) {
+    ASSERT_NOT_NULL(rust);
+    ASSERT_NOT_NULL(c);
+    ASSERT_FALSE(rust->has_error);
+    ASSERT_FALSE(c->has_error);
+    ASSERT_EQ(rust->calls.count, c->calls.count);
+    for (int i = 0; i < rust->calls.count; i++) {
+        const CBMCall *actual = &rust->calls.items[i];
+        const CBMCall *expected = &c->calls.items[i];
+        ASSERT_STR_EQ(actual->callee_name, expected->callee_name);
+        ASSERT_STR_EQ(actual->enclosing_func_qn, expected->enclosing_func_qn);
+        ASSERT_EQ(actual->site_start_byte, expected->site_start_byte);
+        ASSERT_STR_EQ(actual->first_string_arg, expected->first_string_arg);
+        ASSERT_STR_EQ(actual->graphql_sig, expected->graphql_sig);
+        ASSERT_EQ(actual->arg_count, expected->arg_count);
+        for (int j = 0; j < actual->arg_count; j++) {
+            ASSERT_STR_EQ(actual->args[j].expr, expected->args[j].expr);
+            ASSERT_STR_EQ(actual->args[j].keyword, expected->args[j].keyword);
+            ASSERT_EQ(actual->args[j].index, expected->args[j].index);
+            ASSERT_STR_EQ(actual->args[j].value, expected->args[j].value);
+            ASSERT_STR_EQ(actual->args[j].url_value, expected->args[j].url_value);
+        }
+    }
+    return 0;
+}
+
+TEST(extract_url_fold_c_rust_parity) {
+    char bounds[4096];
+    const int size = snprintf(
+        bounds, sizeof(bounds),
+        "const A = '/%0510d'; const B = '/%0511d';\n"
+        "fetch(A); fetch(B); fetch(`/%0510d`); fetch(`/%0511d`);\n"
+        "fetch(((((((((((((((((`/bounded`)))))))))))))))));\n"
+        "fetch((((((((((((((((((`/overflow`))))))))))))))))));\n"
+        "const C%0254d = '/name-ok'; const C%0255d = '/name-too-long';\n"
+        "fetch(C%0254d); fetch(C%0255d);\n",
+        1, 2, 1, 2, 1, 2, 1, 2);
+    ASSERT_TRUE(size > 0 && (size_t)size < sizeof(bounds));
+    char map_bounds[8192];
+    size_t used = 0;
+    for (int i = 0; i <= CBM_MAX_STRING_CONSTANTS; i++) {
+        const int n = snprintf(map_bounds + used, sizeof(map_bounds) - used,
+                               "const K%d = '/path/%d';\n", i, i);
+        ASSERT_TRUE(n > 0 && (size_t)n < sizeof(map_bounds) - used);
+        used += (size_t)n;
+    }
+    const int tail = snprintf(map_bounds + used, sizeof(map_bounds) - used,
+                              "fetch(K%d); fetch(K%d);\n",
+                              CBM_MAX_STRING_CONSTANTS - 1, CBM_MAX_STRING_CONSTANTS);
+    ASSERT_TRUE(tail > 0 && (size_t)tail < sizeof(map_bounds) - used);
+
+    const struct {
+        CBMLanguage lang;
+        const char *path;
+        const char *source;
+    } fixtures[] = {
+        {CBM_LANG_TYPESCRIPT, "routes.ts",
+         "const BASE = 'api/'; const SCHEME = 'https:/';\n"
+         "const ROOT = '/one/'; var DUP = '/first'; var DUP = '/second';\n"
+         "const PATH = Object.freeze(({ BASE, nested: { 'key': BASE + '/item' } }) as const);\n"
+         "const DEEP = { one: { two: { three: { four: '/four', deep: { five: '/five' } } } } };\n"
+         "function route(id: string) {\n"
+         "  fetch(PATH.nested.key!); fetch(PATH.BASE + '/more');\n"
+         "  fetch(DEEP.one.two.three.four); fetch(DEEP.one.two.three.deep.five);\n"
+         "  fetch(`${SCHEME}/example.test/x`); fetch(DUP); fetch(DUP);\n"
+         "  fetch(`${missing}/items/${id}`); fetch(`${missing}/${id}`);\n"
+         "  fetch(`${missing}some/path`); fetch(`${missing}bare`);\n"
+         "  mqtt.publish(ROOT + '/events', 'payload');\n"
+         "  api.post(BASE + '/items', id); mqtt.publish(`${id}/events`, 'payload');\n"
+         "}\n"},
+        {CBM_LANG_PYTHON, "routes.py",
+         "import requests\n"
+         "BASE = '/v1/'\n"
+         "ROOT = 'https://svc.test'\n"
+         "PATH = BASE + '/users'\n"
+         "def route(id):\n"
+         "    requests.get(url=PATH)\n"
+         "    requests.get(rf'{ROOT}/items/{{literal}}/{id}')\n"
+         "    requests.get(r'/v1/prefix')\n"
+         "    requests.post('/v1/' 'adjacent', json={})\n"
+         "    requests.get(unknown + '/items')\n"
+         "    requests.get(unknown + '/')\n"
+         "    requests.get(BASE * 2)\n"},
+        {CBM_LANG_JAVASCRIPT, "routes.js",
+         "const BASE = '/v1'; fetch(`${BASE}/js`); fetch(`${BASE}/js`);\n"},
+        {CBM_LANG_TSX, "routes.tsx",
+         "const BASE = '/v1'; function View() { fetch(`${BASE}/tsx`); return <div/>; }\n"},
+        {CBM_LANG_TYPESCRIPT, "bounds.ts", bounds},
+        {CBM_LANG_TYPESCRIPT, "map_bounds.ts", map_bounds},
+        {CBM_LANG_TYPESCRIPT, "empty.ts", ""},
+    };
+    const size_t count = sizeof(fixtures) / sizeof(fixtures[0]);
+    int calls = 0;
+    int args = 0;
+    puts("");
+    for (size_t i = 0; i < count; i++) {
+        CBMFileResult *rust = extract(fixtures[i].source, fixtures[i].lang, "fold", fixtures[i].path);
+        cbm_test_url_fold_use_c(true);
+        CBMFileResult *c = extract(fixtures[i].source, fixtures[i].lang, "fold", fixtures[i].path);
+        cbm_test_url_fold_use_c(false);
+        const int result = compare_url_fold_calls(rust, c);
+        if (result == 0) {
+            printf("    URL-fold parity %s [%d calls]\n", fixtures[i].path, rust->calls.count);
+            for (int j = 0; j < rust->calls.count; j++) {
+                const CBMCall *call = &rust->calls.items[j];
+                printf("      %s path=%.80s\n", call->callee_name,
+                       call->first_string_arg ? call->first_string_arg : "(null)");
+                for (int k = 0; k < call->arg_count; k++) {
+                    const CBMCallArg *arg = &call->args[k];
+                    printf("        raw=%.80s url=%.80s\n", arg->value ? arg->value : "(null)",
+                           arg->url_value ? arg->url_value : "(null)");
+                }
+                args += call->arg_count;
+            }
+            calls += rust->calls.count;
+        } else {
+            printf("    URL-fold parity mismatch in %s\n", fixtures[i].path);
+        }
+        cbm_free_result(rust);
+        cbm_free_result(c);
+        if (result != 0) {
+            return result;
+        }
+    }
+    ASSERT_TRUE(calls > 0);
+    printf("    URL-fold parity matched %zu fixtures, %d calls, and %d ordered arguments\n",
+           count, calls, args);
+    PASS();
+}
+
 TEST(extract_ts_folded_topics_keep_raw_identity) {
     CBMFileResult *r = extract(
         "const TENANT = 'tenant';\n"
@@ -17250,6 +17381,7 @@ SUITE(extraction) {
     RUN_TEST(extract_py_prefixed_string_url_controls_issue523);
     RUN_TEST(extract_ts_const_template_url_issue1147);
     RUN_TEST(extract_ts_url_fold_no_fabrication_issue1147);
+    RUN_TEST(extract_url_fold_c_rust_parity);
     RUN_TEST(extract_ts_folded_topics_keep_raw_identity);
     RUN_TEST(extract_py_folded_topic_keywords_keep_raw_identity);
     RUN_TEST(extract_ts_folded_config_url_and_exclusions);
