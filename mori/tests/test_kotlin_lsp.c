@@ -40,11 +40,8 @@
 extern const TSLanguage *tree_sitter_kotlin(void);
 extern char *cbm_kotlin_extension_receiver_text(KotlinLSPContext *ctx, const TSNode *function,
                                                  const TSNode *name);
-extern char *cbm_kotlin_extension_receiver_text_c(KotlinLSPContext *ctx, const TSNode *function,
-                                                   const TSNode *name);
 extern const CBMType *cbm_kotlin_ast_signature(KotlinLSPContext *ctx, CBMArena *arena,
                                                const TSNode *declaration);
-extern const CBMType *cbm_kotlin_ast_signature_c(KotlinLSPContext *ctx, const TSNode *declaration);
 extern bool cbm_kotlin_direct_unnamed_token(const TSNode *node, const char *token);
 extern const char *cbm_kotlin_binary_operator_method(const TSNode *node);
 extern const char *cbm_kotlin_unary_operator_method(const TSNode *node);
@@ -2177,7 +2174,7 @@ TEST(ktlsp_expression_classification_regression) {
     PASS();
 }
 
-TEST(ktlsp_ast_signature_parity) {
+TEST(ktlsp_ast_signature_regression) {
     const struct {
         const char *source;
         const char *name;
@@ -2245,35 +2242,28 @@ TEST(ktlsp_ast_signature_parity) {
         KotlinLSPContext ctx;
         kotlin_lsp_init(&ctx, &arena, source, len, &registry, "demo", "demo.Main",
                         "demo", "Main.kt", NULL);
-        ASSERT_STR_EQ(cases[i].receiver, cbm_kotlin_extension_receiver_text_c(&ctx, &declaration,
-                                                                           &name));
         ASSERT_STR_EQ(cases[i].receiver, cbm_kotlin_extension_receiver_text(&ctx, &declaration,
                                                                           &name));
-        const CBMType *actual = cbm_kotlin_ast_signature(&ctx, &arena, &declaration);
-        const CBMType *reference = cbm_kotlin_ast_signature_c(&ctx, &declaration);
-        const CBMType *signatures[] = {actual, reference};
-        for (size_t version = 0; version < sizeof(signatures) / sizeof(signatures[0]); version++) {
-            const CBMType *signature = signatures[version];
-            ASSERT_NOT_NULL(signature);
-            ASSERT_EQ(CBM_TYPE_FUNC, signature->kind);
-            ASSERT_TRUE(signature->data.func.param_names == NULL);
-            const CBMType **params = signature->data.func.param_types;
-            ASSERT_EQ(cases[i].param_count == 0, params == NULL);
-            for (size_t j = 0; j < cases[i].param_count; j++) {
-                const CBMType *expected = cases[i].params[j]
-                                              ? cbm_type_named(&arena, cases[i].params[j])
-                                              : cbm_type_unknown();
-                ASSERT_TRUE(cbm_type_equal(expected, params[j]));
-            }
-            if (params) {
-                ASSERT_TRUE(params[cases[i].param_count] == NULL);
-            }
-            const CBMType **returns = signature->data.func.return_types;
-            ASSERT_EQ(cases[i].returns == NULL, returns == NULL);
-            if (returns) {
-                ASSERT_TRUE(cbm_type_equal(cbm_type_named(&arena, cases[i].returns), returns[0]));
-                ASSERT_TRUE(returns[1] == NULL);
-            }
+        const CBMType *signature = cbm_kotlin_ast_signature(&ctx, &arena, &declaration);
+        ASSERT_NOT_NULL(signature);
+        ASSERT_EQ(CBM_TYPE_FUNC, signature->kind);
+        ASSERT_TRUE(signature->data.func.param_names == NULL);
+        const CBMType **params = signature->data.func.param_types;
+        ASSERT_EQ(cases[i].param_count == 0, params == NULL);
+        for (size_t j = 0; j < cases[i].param_count; j++) {
+            const CBMType *expected = cases[i].params[j]
+                                          ? cbm_type_named(&arena, cases[i].params[j])
+                                          : cbm_type_unknown();
+            ASSERT_TRUE(cbm_type_equal(expected, params[j]));
+        }
+        if (params) {
+            ASSERT_TRUE(params[cases[i].param_count] == NULL);
+        }
+        const CBMType **returns = signature->data.func.return_types;
+        ASSERT_EQ(cases[i].returns == NULL, returns == NULL);
+        if (returns) {
+            ASSERT_TRUE(cbm_type_equal(cbm_type_named(&arena, cases[i].returns), returns[0]));
+            ASSERT_TRUE(returns[1] == NULL);
         }
         ts_tree_delete(tree);
     }
@@ -2293,7 +2283,7 @@ SUITE(kotlin_lsp) {
     RUN_TEST(ktlsp_names_and_imports_regression);
     RUN_TEST(ktlsp_cross_signature_type_regression);
     RUN_TEST(ktlsp_expression_classification_regression);
-    RUN_TEST(ktlsp_ast_signature_parity);
+    RUN_TEST(ktlsp_ast_signature_regression);
     RUN_TEST(ktlsp_package_set);
     RUN_TEST(ktlsp_explicit_import_function);
     RUN_TEST(ktlsp_explicit_import_type);
