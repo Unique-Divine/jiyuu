@@ -37,6 +37,7 @@
 #include "kotlin_lsp.h"
 #include "lsp_work.h"
 #include "../helpers.h"
+#include "../native_tree_ffi.h"
 /* CBMHashTable — cross-registry field bucketing. Relative path: the LSP
  * amalgamation compiles with -Iinternal/cbm only, not -Isrc. */
 #include "../../../src/foundation/hash_table.h"
@@ -2263,7 +2264,24 @@ static void kt_process_property_decl(KotlinLSPContext *ctx, TSNode node) {
 
 /* ── type parsing ─────────────────────────────────────────────────── */
 
+extern const CBMType *cbm_kotlin_parse_type_node(KotlinLSPContext *ctx, CBMArena *arena,
+                                                 const TSNode *node);
+const CBMType *cbm_kotlin_parse_type_node_c(KotlinLSPContext *ctx, TSNode node);
+char *cbm_kotlin_type_node_text(KotlinLSPContext *ctx, const TSNode *node);
+
 const CBMType *kotlin_parse_type_node(KotlinLSPContext *ctx, TSNode node) {
+    if (ts_node_is_null(node)) {
+        return cbm_type_unknown();
+    }
+    return cbm_kotlin_parse_type_node(ctx, ctx->arena, &node);
+}
+
+char *cbm_kotlin_type_node_text(KotlinLSPContext *ctx, const TSNode *node) {
+    cbm_ffi_ts_node_written(node);
+    return kt_node_text(ctx, *node);
+}
+
+const CBMType *cbm_kotlin_parse_type_node_c(KotlinLSPContext *ctx, TSNode node) {
     if (ts_node_is_null(node)) {
         return cbm_type_unknown();
     }
@@ -2272,20 +2290,20 @@ const CBMType *kotlin_parse_type_node(KotlinLSPContext *ctx, TSNode node) {
         /* Unwrap to inner type */
         uint32_t nc = ts_node_named_child_count(node);
         if (nc > 0) {
-            return kotlin_parse_type_node(ctx, ts_node_named_child(node, 0));
+            return cbm_kotlin_parse_type_node_c(ctx, ts_node_named_child(node, 0));
         }
     }
     if (strcmp(kind, "nullable_type") == 0) {
         TSNode inner = ts_node_named_child(node, 0);
-        return kotlin_parse_type_node(ctx, inner);
+        return cbm_kotlin_parse_type_node_c(ctx, inner);
     }
     if (strcmp(kind, "non_nullable_type") == 0) {
         TSNode inner = ts_node_named_child(node, 0);
-        return kotlin_parse_type_node(ctx, inner);
+        return cbm_kotlin_parse_type_node_c(ctx, inner);
     }
     if (strcmp(kind, "parenthesized_type") == 0) {
         TSNode inner = ts_node_named_child(node, 0);
-        return kotlin_parse_type_node(ctx, inner);
+        return cbm_kotlin_parse_type_node_c(ctx, inner);
     }
     if (strcmp(kind, "function_type") == 0) {
         /* (A, B) -> R — represent as CALLABLE for completeness */
@@ -2944,7 +2962,7 @@ const CBMType *kotlin_eval_expr_type(KotlinLSPContext *ctx, TSNode node) {
         if (!ts_node_is_null(delegation)) {
             TSNode ut = kt_find_descendant_kind(delegation, "user_type", 5);
             if (!ts_node_is_null(ut)) {
-                result = kt_eval_user_type(ctx, ut);
+                result = kotlin_parse_type_node(ctx, ut);
                 goto out;
             }
         }
