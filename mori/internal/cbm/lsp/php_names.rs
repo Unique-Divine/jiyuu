@@ -5,6 +5,7 @@ use std::ptr;
 
 use crate::native_type_registry::{Arena, TypeRegistry, cbm_arena_alloc};
 use crate::php_resolver::native::PhpContext;
+use crate::php_use_table::{CLASS, cbm_php_find_use};
 
 #[repr(C)]
 pub(crate) struct ScopeView {
@@ -18,12 +19,13 @@ pub(crate) struct ScopeView {
     pub(crate) namespace: *const c_char,
 }
 
+// The Java type-node module declares cbm_arena_sprintf with an untyped arena
+// pointer and a `*const c_char` result. Both name the same variadic C function
+// and pass pointers, so the ABI is identical. Rust reports the clash on
+// whichever declaration it sees second, so both blocks carry the allowance.
+#[allow(clashing_extern_declarations)]
 unsafe extern "C" {
     pub(crate) fn cbm_php_scope_view(ctx: *const PhpContext) -> ScopeView;
-    fn cbm_php_find_class_use(
-        ctx: *mut PhpContext,
-        name: *const c_char,
-    ) -> *const c_char;
     fn cbm_arena_strndup(
         arena: *mut c_void,
         text: *const c_char,
@@ -150,7 +152,7 @@ pub(crate) unsafe extern "C" fn php_resolve_class_name(
     let first = unsafe {
         cbm_arena_strndup(view.arena.cast(), name.as_ptr().cast(), split)
     };
-    let target = unsafe { cbm_php_find_class_use(ctx, first) };
+    let target = unsafe { cbm_php_find_use(ctx, first, CLASS) };
     if !target.is_null() {
         if separator.is_some() {
             let rest = unsafe { dotted(view.arena, &name[split..]) };

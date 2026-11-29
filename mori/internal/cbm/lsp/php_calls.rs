@@ -11,6 +11,7 @@ use crate::php_names::{
 use crate::php_resolver::native::{
     PhpContext, cbm_php_external_qn, cbm_php_node_text, php_lookup_method,
 };
+use crate::php_use_table::{FUNCTION, cbm_php_find_use};
 
 const REFERENCE: c_int = 1;
 
@@ -23,10 +24,6 @@ struct FunctionView {
 
 unsafe extern "C" {
     fn cbm_php_call_function_view(row: *const RegisteredFunc) -> FunctionView;
-    fn cbm_php_find_function_use(
-        ctx: *mut PhpContext,
-        name: *const c_char,
-    ) -> *const c_char;
     fn cbm_php_visit_short_functions(
         ctx: *const PhpContext,
         name: *const c_char,
@@ -165,7 +162,7 @@ impl Pass {
             return;
         }
 
-        let alias = unsafe { cbm_php_find_function_use(self.ctx, name) };
+        let alias = unsafe { cbm_php_find_use(self.ctx, name, FUNCTION) };
         if !alias.is_null() {
             let function =
                 unsafe { cbm_registry_lookup_func(self.view.registry, alias) };
