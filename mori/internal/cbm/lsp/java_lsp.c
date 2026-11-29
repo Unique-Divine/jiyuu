@@ -856,31 +856,6 @@ const CBMType *java_lookup_field_type(JavaLSPContext *ctx, const char *class_qn,
                                       JAVA_LSP_MAX_INHERIT_HOPS);
 }
 
-const CBMType *java_lookup_field_type_c(JavaLSPContext *ctx, const char *class_qn,
-                                        const char *field_name) {
-    if (!class_qn || !field_name)
-        return cbm_type_unknown();
-    const char *cur = class_qn;
-    for (int hops = 0; hops < JAVA_LSP_MAX_INHERIT_HOPS && cur; hops++) {
-        const CBMRegisteredType *rt = cbm_registry_lookup_type(ctx->registry, cur);
-        if (!rt)
-            break;
-        if (rt->field_names && rt->field_types) {
-            for (int i = 0; rt->field_names[i]; i++) {
-                if (strcmp(rt->field_names[i], field_name) == 0) {
-                    return rt->field_types[i];
-                }
-            }
-        }
-        if (rt->embedded_types && rt->embedded_types[0]) {
-            cur = rt->embedded_types[0];
-        } else {
-            cur = NULL;
-        }
-    }
-    return cbm_type_unknown();
-}
-
 /* Resolve `recv.member` for non-method member access. */
 static const CBMType *resolve_member_type(JavaLSPContext *ctx, const CBMType *recv,
                                           const char *member_name) {
@@ -907,34 +882,6 @@ const CBMRegisteredFunc *java_lookup_method(JavaLSPContext *ctx, const char *cla
         return NULL;
     return cbm_java_lookup_method(ctx->registry, class_qn, method_name, arg_count,
                                   JAVA_LSP_MAX_INHERIT_HOPS);
-}
-
-const CBMRegisteredFunc *java_lookup_method_c(JavaLSPContext *ctx, const char *class_qn,
-                                              const char *method_name, int arg_count) {
-    if (!class_qn || !method_name)
-        return NULL;
-    const char *cur = class_qn;
-    const CBMRegisteredFunc *fallback = NULL;
-    for (int hops = 0; hops < JAVA_LSP_MAX_INHERIT_HOPS && cur; hops++) {
-        /* Try arg-count-aware lookup first. */
-        const CBMRegisteredFunc *m =
-            cbm_registry_lookup_method_by_args(ctx->registry, cur, method_name, arg_count);
-        if (m)
-            return m;
-        /* Otherwise capture any name match as fallback. */
-        if (!fallback) {
-            fallback = cbm_registry_lookup_method(ctx->registry, cur, method_name);
-        }
-        const CBMRegisteredType *rt = cbm_registry_lookup_type(ctx->registry, cur);
-        if (!rt)
-            break;
-        if (rt->embedded_types && rt->embedded_types[0]) {
-            cur = rt->embedded_types[0];
-        } else {
-            cur = NULL;
-        }
-    }
-    return fallback;
 }
 
 /* A type declared in the project: the cross registrar and the own-file pass

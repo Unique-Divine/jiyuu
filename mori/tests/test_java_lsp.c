@@ -1909,7 +1909,7 @@ TEST(jlsp_type_node_regression) {
     PASS();
 }
 
-TEST(jlsp_member_lookup_parity) {
+TEST(jlsp_member_lookup_regression) {
     CBMArena arena;
     cbm_arena_init(&arena);
     CBMTypeRegistry registry;
@@ -2011,36 +2011,33 @@ TEST(jlsp_member_lookup_parity) {
     size_t field_count = sizeof(fields) / sizeof(fields[0]);
     size_t call_count = sizeof(calls) / sizeof(calls[0]);
     for (size_t i = 0; i < field_count; i++) {
-        const CBMType *c = java_lookup_field_type_c(&ctx, fields[i].owner, fields[i].name);
-        const CBMType *rust = java_lookup_field_type(&ctx, fields[i].owner, fields[i].name);
-        if (rust != c || rust != fields[i].expected) {
+        const CBMType *actual = java_lookup_field_type(&ctx, fields[i].owner, fields[i].name);
+        if (actual != fields[i].expected) {
             printf("\n  Java field lookup case %zu differs\n", i);
             mismatches++;
         }
     }
     for (size_t i = 0; i < call_count; i++) {
-        const CBMRegisteredFunc *c =
-            java_lookup_method_c(&ctx, calls[i].owner, calls[i].name, calls[i].arity);
-        const CBMRegisteredFunc *rust =
+        const CBMRegisteredFunc *function =
             java_lookup_method(&ctx, calls[i].owner, calls[i].name, calls[i].arity);
-        const char *actual = rust ? rust->qualified_name : NULL;
+        const char *actual = function ? function->qualified_name : NULL;
         const char *expected = calls[i].expected;
-        if (rust != c || (expected ? !actual || strcmp(expected, actual) != 0 : actual != NULL)) {
-            printf("\n  Java method lookup case %zu: C %s, Rust %s, expected %s\n", i,
-                   c ? c->qualified_name : "(none)", actual ? actual : "(none)",
+        if (expected ? !actual || strcmp(expected, actual) != 0 : actual != NULL) {
+            printf("\n  Java method lookup case %zu: got %s, expected %s\n", i,
+                   actual ? actual : "(none)",
                    expected ? expected : "(none)");
             mismatches++;
         }
     }
     cbm_arena_destroy(&arena);
     ASSERT_EQ(0, mismatches);
-    printf("\n  Compared %zu Java member lookup cases in C and Rust.\n", field_count + call_count);
+    printf("\n  Verified %zu Java member lookup cases.\n", field_count + call_count);
     PASS();
 }
 
 void suite_java_lsp(void) {
     RUN_TEST(jlsp_type_node_regression);
-    RUN_TEST(jlsp_member_lookup_parity);
+    RUN_TEST(jlsp_member_lookup_regression);
     /* Strings / java.lang */
     RUN_TEST(jlsp_string_length);
     RUN_TEST(jlsp_string_concat_method);
