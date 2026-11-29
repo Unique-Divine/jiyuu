@@ -94,6 +94,8 @@ void cbm_ts_lsp_test_collect_import_aliases(TSLSPContext *ctx, TSNode root);
 const CBMType *cbm_ts_lsp_test_parse_type_text(CBMArena *arena, const char *text,
                                               const char *module_qn);
 void cbm_ts_lsp_test_set_type_budget(long budget);
+bool cbm_ts_lsp_test_is_assignable(TSLSPContext *ctx, const CBMType *a, const CBMType *b,
+                                  bool legacy);
 // Complexity-regression seam: remaining expression-eval budget / warned flag
 // for the calling thread, valid after a cbm_run_ts_lsp on the same thread.
 long cbm_ts_lsp_test_budget_remaining(void);

@@ -417,6 +417,7 @@ static const CBMType **parse_param_types_array(CBMArena *arena, const char **tex
 // Cycle/depth guard: max 64 nested calls. Pair-cache keyed on pointer identity
 // (sufficient given arena-stable types within a single resolver pass).
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 #define TS_RELATER_MAX_DEPTH 64
 #define TS_RELATER_CACHE_SIZE 256
 
@@ -687,7 +688,7 @@ done:
 }
 
 // Public entry point. Allocates a small per-call cache on the stack.
-static bool ts_is_assignable(TSLSPContext *ctx, const CBMType *a, const CBMType *b) {
+static bool ts_is_assignable_c(TSLSPContext *ctx, const CBMType *a, const CBMType *b) {
     if (!ctx || !a || !b)
         return false;
     TSRelaterCacheSlot cache[TS_RELATER_CACHE_SIZE];
@@ -698,6 +699,90 @@ static bool ts_is_assignable(TSLSPContext *ctx, const CBMType *a, const CBMType 
     }
     return ts_is_assignable_inner(ctx, a, b, 0, cache) ? true : false;
 }
+#endif
+
+typedef struct {
+    const CBMType *type;
+    unsigned int kind;
+    const char *name;
+    const char *value;
+    const CBMType **children;
+    int count;
+    const CBMType *return_type;
+} TSRelaterTypeView;
+
+_Static_assert(CBM_TYPE_NAMED == 1 && CBM_TYPE_FUNC == 6 && CBM_TYPE_BUILTIN == 9 &&
+                   CBM_TYPE_TUPLE == 10 && CBM_TYPE_TYPE_PARAM == 11 && CBM_TYPE_TEMPLATE == 14 &&
+                   CBM_TYPE_UNION == 16 && CBM_TYPE_INTERSECTION == 21 && CBM_TYPE_TS_LITERAL == 22,
+               "Rust TypeScript relater type tags match CBMTypeKind");
+
+static TSRelaterTypeView ts_relater_type_view(const CBMType *type) {
+    if (type->kind == CBM_TYPE_ALIAS)
+        type = cbm_type_resolve_alias(type);
+    if (!type)
+        return (TSRelaterTypeView){0};
+
+    TSRelaterTypeView view = {.type = type, .kind = type->kind};
+    switch (type->kind) {
+    case CBM_TYPE_NAMED:
+        view.name = type->data.named.qualified_name;
+        break;
+    case CBM_TYPE_BUILTIN:
+        view.name = type->data.builtin.name;
+        break;
+    case CBM_TYPE_TYPE_PARAM:
+        view.name = type->data.type_param.name;
+        break;
+    case CBM_TYPE_TS_LITERAL:
+        view.name = type->data.literal_ts.tag;
+        view.value = type->data.literal_ts.value;
+        break;
+    case CBM_TYPE_TUPLE:
+        view.children = type->data.tuple.elems;
+        view.count = type->data.tuple.count;
+        break;
+    case CBM_TYPE_TEMPLATE:
+        view.name = type->data.template_type.template_name;
+        view.children = type->data.template_type.template_args;
+        view.count = type->data.template_type.arg_count;
+        break;
+    case CBM_TYPE_UNION:
+    case CBM_TYPE_INTERSECTION:
+        view.children = type->data.union_type.members;
+        view.count = type->data.union_type.count;
+        break;
+    case CBM_TYPE_FUNC:
+        view.children = type->data.func.param_types;
+        if (type->data.func.return_types)
+            view.return_type = type->data.func.return_types[0];
+        break;
+    default:
+        break;
+    }
+    return view;
+}
+
+static const char *const *ts_relater_embedded_types(const void *registry, const char *qn) {
+    const CBMRegisteredType *type = cbm_registry_lookup_type(registry, qn);
+    return type ? type->embedded_types : NULL;
+}
+
+extern bool cbm_rust_ts_is_assignable(const void *registry, const CBMType *a, const CBMType *b,
+                                    TSRelaterTypeView (*view_type)(const CBMType *),
+                                    const char *const *(*embedded_types)(const void *,
+                                                                        const char *));
+
+static bool ts_is_assignable(TSLSPContext *ctx, const CBMType *a, const CBMType *b) {
+    return ctx && cbm_rust_ts_is_assignable(ctx->registry, a, b, ts_relater_type_view,
+                                          ts_relater_embedded_types);
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+bool cbm_ts_lsp_test_is_assignable(TSLSPContext *ctx, const CBMType *a, const CBMType *b,
+                                  bool legacy) {
+    return legacy ? ts_is_assignable_c(ctx, a, b) : ts_is_assignable(ctx, a, b);
+}
+#endif
 
 // ── Type evaluation ───────────────────────────────────────────────────────────
 

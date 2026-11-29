@@ -399,6 +399,10 @@ mod ts_import_aliases;
 mod ts_jsdoc;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/ts_relater.rs"]
+mod ts_relater;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/rust_use_imports.rs"]
 mod rust_use_imports;
 
