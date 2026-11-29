@@ -38,6 +38,10 @@
 #include <string.h>
 
 extern const TSLanguage *tree_sitter_kotlin(void);
+extern void cbm_kotlin_bind_function_parameters(KotlinLSPContext *ctx, CBMArena *arena,
+                                                  CBMScope *scope, const CBMType *this_type,
+                                                  const TSNode *function);
+extern void cbm_kotlin_bind_function_parameters_c(KotlinLSPContext *ctx, TSNode function);
 extern void cbm_kotlin_register_property_declaration(KotlinLSPContext *ctx, CBMArena *arena,
                                                       const TSNode *declaration);
 extern void cbm_kotlin_register_function_declaration(KotlinLSPContext *ctx, CBMArena *arena,
@@ -2730,6 +2734,79 @@ TEST(ktlsp_top_level_property_regression) {
     PASS();
 }
 
+TEST(ktlsp_function_parameters_parity) {
+    const struct {
+        const char *source;
+        bool receiver;
+        struct {
+            const char *name;
+            const char *type;
+        } bindings[4];
+    } cases[] = {
+        {.source = "", .receiver = true},
+        {.source = "fun plain() {}\n"},
+        {"fun demo.Box.member() {}\n", true, {{"this", "demo.Box"}}},
+        {"fun demo.Box.member(first: demo.Item?, block: () -> Unit, last: demo.Result = make()) {}\n",
+         true, {{"first", "demo.Item"}, {"block", NULL}, {"last", "demo.Result"}, {"this", "demo.Box"}}},
+        {"fun duplicate(x: demo.First, y: demo.Other, x: demo.Last) {}\n",
+         false, {{"x", "demo.Last"}, {"y", "demo.Other"}}},
+    };
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_kotlin()));
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const char *source = cases[i].source;
+        int len = (int)strlen(source);
+        TSTree *tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)len);
+        ASSERT_NOT_NULL(tree);
+        TSNode root = ts_tree_root_node(tree);
+        ASSERT_TRUE(!ts_node_has_error(root));
+        TSNode function = ts_node_named_child(root, 0);
+        KotlinLSPContext ctx;
+        kotlin_lsp_init(&ctx, &arena, source, len, &registry, "demo", "demo.Main", "demo", NULL, NULL);
+        ctx.this_type = cases[i].receiver ? cbm_type_named(&arena, "demo.Box") : NULL;
+        CBMScope *rust = ctx.current_scope;
+        cbm_kotlin_bind_function_parameters(&ctx, &arena, rust, ctx.this_type, &function);
+        CBMScope *c = cbm_scope_push(&arena, NULL);
+        ctx.current_scope = c;
+        cbm_kotlin_bind_function_parameters_c(&ctx, function);
+        ASSERT_EQ(c->binding_count, rust->binding_count);
+        int count = 0;
+        for (size_t j = 0; j < sizeof(cases[i].bindings) / sizeof(cases[i].bindings[0]); j++) {
+            const char *name = cases[i].bindings[j].name;
+            if (!name) {
+                break;
+            }
+            ASSERT_NOT_NULL(rust->chunks);
+            ASSERT_NOT_NULL(c->chunks);
+            ASSERT_TRUE(count < rust->chunks->used);
+            ASSERT_TRUE(count < c->chunks->used);
+            const CBMVarBinding *binding = &rust->chunks->bindings[count];
+            const CBMVarBinding *expected = &c->chunks->bindings[count];
+            ASSERT_STR_EQ(expected->name, binding->name);
+            ASSERT_TRUE(cbm_type_equal(expected->type, binding->type));
+            ASSERT_STR_EQ(expected->callable_qn, binding->callable_qn);
+            ASSERT_STR_EQ(name, binding->name);
+            const char *type = cases[i].bindings[j].type;
+            ASSERT_TRUE(cbm_type_equal(type ? cbm_type_named(&arena, type) : cbm_type_unknown(),
+                                       binding->type));
+            ASSERT_TRUE(binding->callable_qn == NULL);
+            count++;
+        }
+        ASSERT_EQ(count, rust->binding_count);
+        ts_tree_delete(tree);
+    }
+    cbm_arena_destroy(&arena);
+    ts_parser_delete(parser);
+    printf("\n  Verified %zu Kotlin function parameter binding cases.\n",
+           sizeof(cases) / sizeof(cases[0]));
+    PASS();
+}
+
 /* ── suite registration ────────────────────────────────────── */
 
 SUITE(kotlin_lsp) {
@@ -2748,6 +2825,7 @@ SUITE(kotlin_lsp) {
     RUN_TEST(ktlsp_method_dsl_receiver_regression);
     RUN_TEST(ktlsp_function_declaration_regression);
     RUN_TEST(ktlsp_top_level_property_regression);
+    RUN_TEST(ktlsp_function_parameters_parity);
     RUN_TEST(ktlsp_package_set);
     RUN_TEST(ktlsp_explicit_import_function);
     RUN_TEST(ktlsp_explicit_import_type);
