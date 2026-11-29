@@ -855,6 +855,56 @@ TEST(doclinks_rs_scope_bounds) {
     PASS();
 }
 
+TEST(doclinks_rs_binding_parity_repository) {
+    char tmp[] = "/tmp/cbm_dlrs_bindings_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    th_write_file(TH_PATH(tmp, "Cargo.toml"),
+                  "[package]\nname = \"binding-fixture\"\nedition = \"2021\"\n");
+    th_write_file(TH_PATH(tmp, "src/empty.rs"), "");
+    th_write_file(TH_PATH(tmp, "src/defs.rs"),
+                  "pub struct Tool;\n"
+                  "impl Tool { pub fn first(&self) {} pub fn second(&self) {} }\n");
+    th_write_file(TH_PATH(tmp, "src/lib.rs"),
+                  "pub mod defs;\n"
+                  "pub use self::Renamed as Again;\n"
+                  "pub use crate::defs::Tool as Renamed;\n"
+                  "pub type Alias = Again;\n"
+                  "pub enum Tone { Light, Dark }\n"
+                  "pub use Tone::*;\n"
+                  "/// [Again] [Renamed] [Alias::second] [Alias::first]\n"
+                  "/// [Tone::Dark] [Dark] [MissingOne]\n"
+                  "/// [MissingTwo]\n"
+                  "pub struct Links;\n");
+    char rust_db[512];
+    char c_db[512];
+    snprintf(rust_db, sizeof(rust_db), "%s/rust.db", tmp);
+    snprintf(c_db, sizeof(c_db), "%s/c.db", tmp);
+    ASSERT_EQ(dm_index(tmp, rust_db, NULL), 0);
+    cbm_doclink_rs_test_use_c_bindings(true);
+    int rc = dm_index(tmp, c_db, NULL);
+    cbm_doclink_rs_test_use_c_bindings(false);
+    ASSERT_EQ(rc, 0);
+    char *rust = dm_doclink_state(rust_db);
+    char *c = dm_doclink_state(c_db);
+    ASSERT_NOT_NULL(rust);
+    ASSERT_NOT_NULL(c);
+    ASSERT_STR_EQ(rust, c);
+    free(rust);
+    free(c);
+    char props[256];
+    int n;
+    dm_edge(rust_db, "Links", "defs.Tool", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    ASSERT_NOT_NULL(strstr(props, "\"line\":7"));
+    ASSERT_NOT_NULL(strstr(props, "\"count\":2"));
+    ASSERT_EQ(dm_count(rust_db, "SELECT count(*) FROM doc_link_unresolved a "
+                                "JOIN doc_link_unresolved b ON a.rowid < b.rowid "
+                                "WHERE a.raw = 'MissingOne' AND b.raw = 'MissingTwo'"),
+              1);
+    th_cleanup(tmp);
+    PASS();
+}
+
 /* ── Suite ───────────────────────────────────────────────────────── */
 
 SUITE(doclinks) {
@@ -887,6 +937,7 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_fenced_code_block_bare_mention_pinned);
     RUN_TEST(doclinks_rs_line_indexes_repository);
     RUN_TEST(doclinks_rs_line_indexes_bounds);
+    RUN_TEST(doclinks_rs_binding_parity_repository);
     RUN_TEST(doclinks_rs_scope_repository);
     RUN_TEST(doclinks_rs_scope_bounds);
     RUN_TEST(doclinks_rs_reference_repository);
