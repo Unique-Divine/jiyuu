@@ -1674,7 +1674,7 @@ TEST(doclinks_cs_using_resolution) {
     PASS();
 }
 
-TEST(doclinks_cs_scope_transaction_parity) {
+TEST(doclinks_cs_scope_transaction) {
     const char *paths[] = {"a/tests/Hidden.cs", "b/Bad.cs", "c/Repair.cs"};
     const char *texts[] = {
         "namespace Hidden { public class Target { } }\n",
@@ -1714,11 +1714,7 @@ TEST(doclinks_cs_scope_transaction_parity) {
     };
     const cbm_doclink_resolver_t *resolver = &cbm_doclink_cs_resolver;
     void *index = resolver->build(&in);
-    cbm_doclink_cs_test_use_c_scope_transactions(true);
-    void *c_index = resolver->build(&in);
-    cbm_doclink_cs_test_use_c_scope_transactions(false);
     ASSERT_NOT_NULL(index);
-    ASSERT_NOT_NULL(c_index);
 
     const struct {
         const char *raw;
@@ -1734,15 +1730,7 @@ TEST(doclinks_cs_scope_transaction_parity) {
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         const CBMDocLink link = {.raw = cases[i].raw, .def_line = 1};
         cbm_doclink_outcome_t out = {0};
-        cbm_doclink_outcome_t c = {0};
         resolver->resolve(index, NULL, cases[i].run_file, &link, graph, &out);
-        resolver->resolve(c_index, NULL, cases[i].run_file, &link, graph, &c);
-        ASSERT_EQ(out.kind, c.kind);
-        ASSERT_EQ(out.reason, c.reason);
-        ASSERT_EQ(out.exact, c.exact);
-        ASSERT_EQ(out.target_first, c.target_first);
-        ASSERT_EQ(out.target_last, c.target_last);
-        ASSERT_TRUE(out.target == c.target);
         if (cases[i].target) {
             ASSERT_EQ(out.kind, CBM_DOCLINK_EDGE);
             ASSERT_NOT_NULL(out.target);
@@ -1753,7 +1741,6 @@ TEST(doclinks_cs_scope_transaction_parity) {
             ASSERT_NULL(out.target);
         }
     }
-    resolver->destroy(c_index);
     resolver->destroy(index);
     files[1].run_file = -1;
     ASSERT_NULL(resolver->build(&in));
@@ -1814,5 +1801,5 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_cs_units);
     RUN_TEST(doclinks_cs_entity_build);
     RUN_TEST(doclinks_cs_using_resolution);
-    RUN_TEST(doclinks_cs_scope_transaction_parity);
+    RUN_TEST(doclinks_cs_scope_transaction);
 }

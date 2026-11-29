@@ -3,7 +3,7 @@
 use super::super::NAME_CAPACITY;
 use super::{MAX_NEST, NONE};
 use crate::native_hash_table::{HashTable, cbm_ht_get, cbm_ht_set};
-use std::ffi::{CStr, c_char, c_int, c_void};
+use std::ffi::{c_char, c_int, c_void};
 use std::io::Write as _;
 use std::{ptr, slice};
 
@@ -153,32 +153,6 @@ impl NamespaceTable {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn mori_cs_doclink_namespace_key(
-    output: *mut c_char,
-    capacity: usize,
-    parent: c_int,
-    name: *const c_char,
-    len: usize,
-) -> bool {
-    if capacity == 0 || len == 0 || len >= NAME_CAPACITY {
-        return false;
-    }
-    // SAFETY: The caller provides a readable segment span and writable key storage.
-    let name = unsafe { slice::from_raw_parts(name.cast(), len) };
-    let mut key = [0; KEY_CAPACITY];
-    let Some(written) = format_key(&mut key, parent, name) else {
-        return false;
-    };
-    if written >= capacity {
-        return false;
-    }
-    unsafe {
-        ptr::copy_nonoverlapping(key.as_ptr(), output.cast(), written + 1)
-    };
-    true
-}
-
-#[unsafe(no_mangle)]
 unsafe extern "C" fn mori_cs_doclink_find_namespace(
     keys: *const HashTable,
     parent: c_int,
@@ -192,15 +166,4 @@ unsafe extern "C" fn mori_cs_doclink_find_namespace(
     let name = unsafe { slice::from_raw_parts(name.cast(), len) };
     let mut key = [0u8; KEY_CAPACITY];
     format_key(&mut key, parent, name).map_or(NONE, |_| get(keys, &key))
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_cs_doclink_make_namespace_path(
-    table: *const NamespaceTable,
-    parent: c_int,
-    path: *const c_char,
-) -> c_int {
-    // SAFETY: The builder supplies an exclusive index and an arena-owned C string.
-    let (table, path) = unsafe { (&*table, CStr::from_ptr(path)) };
-    table.make_path(parent, path.to_bytes()).unwrap_or(NONE)
 }

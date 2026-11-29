@@ -658,66 +658,6 @@ static bool ht_mark(cs_index_t *ix, CBMHashTable *ht, const char *key) {
     return true;
 }
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static atomic_bool cs_test_use_c_scope_transactions;
-
-void cbm_doclink_cs_test_use_c_scope_transactions(bool on) {
-    atomic_store(&cs_test_use_c_scope_transactions, on);
-}
-
-/* Grow an undo array to hold one more entry. false when memory ran out. */
-static bool undo_room(cs_index_t *ix, void **arr, int n, int *cap, size_t size) {
-    if (n < *cap) {
-        return true;
-    }
-    int ncap = *cap ? *cap * PAIR_LEN : CBM_SZ_16;
-    void *grown = cbm_alloc(CBM_MEM_CLASS_OTHER, (size_t)ncap * size);
-    if (!grown) {
-        ix->oom = true;
-        return false;
-    }
-    if (n > 0) {
-        memcpy(grown, *arr, (size_t)n * size);
-    }
-    cbm_free(CBM_MEM_CLASS_OTHER, *arr);
-    *arr = grown;
-    *cap = ncap;
-    return true;
-}
-
-/* Remember the flags of namespace `ns` before the file's scope sets them. */
-static bool undo_note_ns(cs_index_t *ix, int ns) {
-    cs_undo_t *u = &ix->undo;
-    if (ns >= u->nnss) {
-        return true; /* made by this file: taken back as a whole */
-    }
-    if (!undo_room(ix, (void **)&u->flags, u->nflags, &u->cap_flags, sizeof(cs_ns_was_t))) {
-        return false;
-    }
-    u->flags[u->nflags++] =
-        (cs_ns_was_t){.ns = ns, .declared = ix->nss[ns].declared, .prod = ix->nss[ns].prod};
-    return true;
-}
-
-/* A type name declared in `f` at a place no namespace or outer type could be
- * established for. Product code never binds test-only declarations, so a name
- * only test files quarantine blocks references from test files only. */
-static bool quarantine_name(cs_index_t *ix, const cs_file_t *f, const char *name) {
-    CBMHashTable *ht = f->is_test ? ix->quarantine_test : ix->quarantine;
-    if (cbm_ht_get(ht, name)) {
-        return true;
-    }
-    char *k = ix_strdup(ix, name);
-    cs_undo_t *u = &ix->undo;
-    if (!k || !undo_room(ix, (void **)&u->marks, u->nmarks, &u->cap_marks, sizeof(cs_mark_was_t))) {
-        return false;
-    }
-    cbm_ht_set(ht, k, (void *)k);
-    u->marks[u->nmarks++] = (cs_mark_was_t){.ht = ht, .key = k};
-    return true;
-}
-#endif
-
 static bool cs_is_test_path(const char *rel) {
     /* C# test code: a directory named tests/test, or a *.Tests / *.UnitTests /
      * *.FunctionalTests project directory (the prototype's rule). */
@@ -779,21 +719,11 @@ static const char *namespace_duplicate(cs_index_t *ix, const char *bytes, size_t
     return ix_strndup(ix, bytes, length);
 }
 
-extern bool mori_cs_doclink_namespace_key(char *key, size_t cap, int parent, const char *seg,
-                                           size_t len);
 extern int mori_cs_doclink_find_namespace(const CBMHashTable *keys, int parent, const char *seg,
                                            size_t len);
-extern int mori_cs_doclink_make_namespace_path(const cs_namespace_table_t *table, int parent,
-                                                const char *path);
 
 _Static_assert(CS_NAME_BUF == 513 && CBM_SZ_16 == 16 && CBM_SZ_256 == 256 && CS_MAX_NEST == 64,
                "C# namespace table ABI");
-
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static bool ns_key(char *key, size_t cap, int parent, const char *seg, size_t len) {
-    return mori_cs_doclink_namespace_key(key, cap, parent, seg, len);
-}
-#endif
 
 static int ns_find(const cs_index_t *ix, int parent, const char *seg, size_t len) {
     return mori_cs_doclink_find_namespace(ix->ns_by_key, parent, seg, len);
@@ -805,13 +735,6 @@ static cs_namespace_table_t namespace_table(cs_index_t *ix) {
     };
 }
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static int ns_make_path(cs_index_t *ix, int parent, const char *path) {
-    const cs_namespace_table_t table = namespace_table(ix);
-    return mori_cs_doclink_make_namespace_path(&table, parent, path);
-}
-#endif
-
 /* ── Scope blob parsing ──────────────────────────────────────────── */
 
 typedef struct {
@@ -822,25 +745,6 @@ typedef struct {
 static void *scope_alloc(void *work, size_t size) {
     return ix_alloc(((cs_scope_work_t *)work)->index, size);
 }
-
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static int scope_namespace_c(void *work, int parent, const char *path) {
-    cs_scope_work_t *w = (cs_scope_work_t *)work;
-    cs_index_t *ix = w->index;
-    int ns = ns_make_path(ix, parent, path);
-    if (ns < 0 || !undo_note_ns(ix, ns)) {
-        return CS_NONE;
-    }
-    ix->nss[ns].declared = true;
-    for (int up = ns; !w->file->is_test && up > 0 && !ix->nss[up].prod; up = ix->nss[up].parent) {
-        if (!undo_note_ns(ix, up)) {
-            return CS_NONE;
-        }
-        ix->nss[up].prod = true;
-    }
-    return ns;
-}
-#endif
 
 typedef struct {
     cs_index_t *index;
@@ -882,11 +786,6 @@ extern void mori_cs_doclink_scope_begin(const cs_scope_transaction_t *transactio
 extern void mori_cs_doclink_scope_rollback(const cs_scope_transaction_t *transaction);
 
 static int scope_namespace(void *work, int parent, const char *path) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&cs_test_use_c_scope_transactions)) {
-        return scope_namespace_c(work, parent, path);
-    }
-#endif
     cs_scope_work_t *w = work;
     const cs_namespace_table_t table = namespace_table(w->index);
     const cs_scope_transaction_t transaction = scope_transaction(w->index, &table);
@@ -895,11 +794,6 @@ static int scope_namespace(void *work, int parent, const char *path) {
 
 static bool scope_quarantine(void *work, const char *name) {
     cs_scope_work_t *w = (cs_scope_work_t *)work;
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&cs_test_use_c_scope_transactions)) {
-        return quarantine_name(w->index, w->file, name);
-    }
-#endif
     const cs_namespace_table_t table = namespace_table(w->index);
     const cs_scope_transaction_t transaction = scope_transaction(w->index, &table);
     return mori_cs_doclink_scope_quarantine(&transaction, name, w->file->is_test);
@@ -3440,58 +3334,13 @@ static bool build_tables(cs_index_t *ix, const cbm_doclink_build_in_t *in) {
     return collect_projects(ix, in);
 }
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-/* Start the undo record of one file's scope. */
-static void undo_begin_c(cs_index_t *ix) {
-    ix->undo.nnss = ix->nnss;
-    ix->undo.nflags = 0;
-    ix->undo.nmarks = 0;
-}
-
-/* Take back what the file's scope set in the shared tables: the names it
- * quarantined, the flags it set on namespaces that were there before it, and
- * the namespaces it made. */
-static void undo_scope_c(cs_index_t *ix) {
-    cs_undo_t *u = &ix->undo;
-    for (int i = u->nmarks - SKIP_ONE; i >= 0; i--) {
-        cbm_ht_delete(u->marks[i].ht, u->marks[i].key);
-    }
-    for (int i = u->nflags - SKIP_ONE; i >= 0; i--) {
-        ix->nss[u->flags[i].ns].declared = u->flags[i].declared;
-        ix->nss[u->flags[i].ns].prod = u->flags[i].prod;
-    }
-    for (int id = ix->nnss - SKIP_ONE; id >= u->nnss; id--) {
-        char key[CS_NAME_BUF + CBM_SZ_16];
-        const cs_ns_t *n = &ix->nss[id];
-        if (ns_key(key, sizeof(key), n->parent, n->name, strlen(n->name))) {
-            cbm_ht_delete(ix->ns_by_key, key);
-        }
-    }
-    ix->nnss = u->nnss;
-    u->nflags = 0;
-    u->nmarks = 0;
-}
-#endif
-
 static void undo_begin(cs_index_t *ix) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&cs_test_use_c_scope_transactions)) {
-        undo_begin_c(ix);
-        return;
-    }
-#endif
     const cs_namespace_table_t table = namespace_table(ix);
     const cs_scope_transaction_t transaction = scope_transaction(ix, &table);
     mori_cs_doclink_scope_begin(&transaction);
 }
 
 static void undo_scope(cs_index_t *ix) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&cs_test_use_c_scope_transactions)) {
-        undo_scope_c(ix);
-        return;
-    }
-#endif
     const cs_namespace_table_t table = namespace_table(ix);
     const cs_scope_transaction_t transaction = scope_transaction(ix, &table);
     mori_cs_doclink_scope_rollback(&transaction);
