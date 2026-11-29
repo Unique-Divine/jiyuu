@@ -19,7 +19,7 @@ unsafe extern "C" {
         ctx: *mut PhpContext,
         name: *const c_char,
     ) -> Type;
-    fn cbm_type_template(
+    pub(crate) fn cbm_type_template(
         arena: *mut c_void,
         name: *const c_char,
         args: *const Type,

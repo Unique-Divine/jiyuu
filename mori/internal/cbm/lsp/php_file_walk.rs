@@ -84,7 +84,7 @@ fn visit_namespace(ctx: *mut PhpContext, namespace: Node<'_>) {
 /// # Safety
 /// The context and the tree parsed from its source are live for this call.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_php_collect_file_declarations(
+pub(crate) unsafe extern "C" fn cbm_php_collect_file_declarations(
     ctx: *mut PhpContext,
     root: &RawNode,
 ) {
@@ -96,7 +96,10 @@ unsafe extern "C" fn cbm_php_collect_file_declarations(
 /// # Safety
 /// The context and the tree parsed from its source are live for this call.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_php_process_file(ctx: *mut PhpContext, root: &RawNode) {
+pub(crate) unsafe extern "C" fn cbm_php_process_file(
+    ctx: *mut PhpContext,
+    root: &RawNode,
+) {
     if root.is_null() {
         return;
     }
