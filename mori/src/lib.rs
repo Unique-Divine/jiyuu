@@ -139,11 +139,29 @@ mod pkgmap;
 #[path = "pipeline/rst_doc_links.rs"]
 mod rst_doc_links;
 #[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/rust_doc_bindings.rs"]
+mod rust_doc_bindings;
+#[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/rust_doc_cargo.rs"]
 mod rust_doc_cargo;
 #[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/rust_doc_index.rs"]
+mod rust_doc_index;
+#[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/rust_doc_lines.rs"]
+mod rust_doc_lines;
+#[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/rust_doc_lookup.rs"]
+mod rust_doc_lookup;
+#[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/rust_doc_path.rs"]
 mod rust_doc_path;
+#[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/rust_doc_reference.rs"]
+mod rust_doc_reference;
+#[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/rust_doc_scope.rs"]
+mod rust_doc_scope;
 #[cfg(feature = "native-engine-abi")]
 #[path = "mcp/search/mod.rs"]
 mod search;
@@ -449,6 +467,22 @@ mod php_callable_sites;
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/php_body_walk.rs"]
 mod php_body_walk;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_expr.rs"]
+mod php_expr;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_statement_bindings.rs"]
+mod php_statement_bindings;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_narrowing.rs"]
+mod php_narrowing;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_property_types.rs"]
+mod php_property_types;
 
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "../internal/cbm/lsp/ruby_lookup.rs"]
