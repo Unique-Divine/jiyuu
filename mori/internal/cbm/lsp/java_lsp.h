@@ -148,6 +148,12 @@ const CBMRegisteredFunc *java_lookup_method(JavaLSPContext *ctx, const char *cla
 const CBMType *java_lookup_field_type(JavaLSPContext *ctx, const char *class_qn,
                                       const char *field_name);
 
+/* C references for the Java LSP parity suite. */
+const CBMType *java_lookup_field_type_c(JavaLSPContext *ctx, const char *class_qn,
+                                        const char *field_name);
+const CBMRegisteredFunc *java_lookup_method_c(JavaLSPContext *ctx, const char *class_qn,
+                                              const char *method_name, int arg_count);
+
 /* ── Top-level entry points ───────────────────────────────────────── */
 
 /* Single-file LSP: build registry from file defs + stdlib, walk and resolve. */

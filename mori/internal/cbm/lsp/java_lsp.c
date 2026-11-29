@@ -825,9 +825,39 @@ static const CBMType *eval_field_access(JavaLSPContext *ctx, TSNode node) {
     return cbm_type_unknown();
 }
 
+typedef struct {
+    const char **field_names;
+    const CBMType **field_types;
+    const char *super_qn;
+} JavaTypeMembers;
+
+extern const CBMType *cbm_java_lookup_field_type(const CBMTypeRegistry *registry,
+                                                const char *class_qn, const char *field_name,
+                                                int max_hops);
+extern const CBMRegisteredFunc *cbm_java_lookup_method(const CBMTypeRegistry *registry,
+                                                      const char *class_qn, const char *method_name,
+                                                      int arg_count, int max_hops);
+JavaTypeMembers cbm_java_type_members(const CBMRegisteredType *row);
+
+JavaTypeMembers cbm_java_type_members(const CBMRegisteredType *row) {
+    return (JavaTypeMembers){
+        .field_names = row->field_names,
+        .field_types = row->field_types,
+        .super_qn = row->embedded_types ? row->embedded_types[0] : NULL,
+    };
+}
+
 /* Lookup a field's type on a class, walking the parent chain. */
 const CBMType *java_lookup_field_type(JavaLSPContext *ctx, const char *class_qn,
                                       const char *field_name) {
+    if (!class_qn || !field_name)
+        return cbm_type_unknown();
+    return cbm_java_lookup_field_type(ctx->registry, class_qn, field_name,
+                                      JAVA_LSP_MAX_INHERIT_HOPS);
+}
+
+const CBMType *java_lookup_field_type_c(JavaLSPContext *ctx, const char *class_qn,
+                                        const char *field_name) {
     if (!class_qn || !field_name)
         return cbm_type_unknown();
     const char *cur = class_qn;
@@ -873,6 +903,14 @@ static const CBMType *resolve_member_type(JavaLSPContext *ctx, const CBMType *re
 
 const CBMRegisteredFunc *java_lookup_method(JavaLSPContext *ctx, const char *class_qn,
                                             const char *method_name, int arg_count) {
+    if (!class_qn || !method_name)
+        return NULL;
+    return cbm_java_lookup_method(ctx->registry, class_qn, method_name, arg_count,
+                                  JAVA_LSP_MAX_INHERIT_HOPS);
+}
+
+const CBMRegisteredFunc *java_lookup_method_c(JavaLSPContext *ctx, const char *class_qn,
+                                              const char *method_name, int arg_count) {
     if (!class_qn || !method_name)
         return NULL;
     const char *cur = class_qn;
