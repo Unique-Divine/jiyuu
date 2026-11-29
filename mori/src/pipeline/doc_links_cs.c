@@ -155,7 +155,6 @@
 #include "helpers.h" /* cbm_fqn_module_source_lang */
 #include "pipeline/doc_links_msbuild.h"
 #include "foundation/arena.h"
-#include "foundation/compat_thread.h"
 #include "foundation/constants.h"
 #include "foundation/hash_table.h"
 #include "foundation/log.h"
@@ -547,11 +546,7 @@ typedef struct {
     int rejected;        /* files whose scope, written in this run, was refused */
     /* the unit part of the using steps, shared by the resolve workers; made
      * once the index is complete (NULL before, and when memory ran out) */
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    bool c_unit_memo;
-    struct cs_unit_memo *unit_memo;
-#endif
-    void *rust_unit_memo;
+    void *unit_memo;
 } cs_index_t;
 
 #if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
@@ -2187,152 +2182,6 @@ static void memo_destroy(cs_memo_t *m) {
     memset(m, 0, sizeof(*m));
 }
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-enum { CS_MEMO_KEY = CS_NAME_BUF + CBM_SZ_128 };
-
-static atomic_bool cs_test_use_c_unit_memo;
-
-void cbm_doclink_cs_test_use_c_unit_memo(bool on) {
-    atomic_store(&cs_test_use_c_unit_memo, on);
-}
-
-/* The unit part of a using step (R1): which of a unit's directives give a
- * query anything, in order, up to where they alone decide it. What a
- * directive gives reads only the context's unit, assembly and product flag
- * (level_using), so the list is the same for every file of the unit that
- * asks the query: it is found once per run, shared by the resolve workers
- * (guarded), and each file then asks only those directives after its own --
- * stopping where the walk of all of them would, which is never later than
- * where they alone are decided. Each list is found once: by the first
- * worker that asks for it, while the others that ask for the same key hold
- * on until it is there (a step's cost never depends on the scheduling). A
- * memo that ran out of memory stops remembering; the lookups stay exact. */
-typedef struct cs_unit_step {
-    cbm_mutex_t mu; /* held by the worker that finds the list, until it is there */
-    int *ids;       /* the directives, in order (memory-core block, or NULL) */
-    int n;
-    bool failed;               /* memory ran out finding it: askers walk all directives */
-    struct cs_unit_step *next; /* every step, for the memo's release */
-} cs_unit_step_t;
-
-typedef struct cs_unit_memo {
-    cbm_mutex_t mu;      /* guards steps, arena, all and off */
-    CBMHashTable *steps; /* key -> cs_unit_step_t in `arena` */
-    CBMArena arena;
-    cs_unit_step_t *all;
-    bool off;
-} cs_unit_memo_t;
-
-static cs_unit_memo_t *unit_memo_new(void) {
-    cs_unit_memo_t *m = (cs_unit_memo_t *)cbm_calloc(CBM_MEM_CLASS_OTHER, sizeof(*m));
-    if (!m) {
-        return NULL;
-    }
-    cbm_mutex_init(&m->mu);
-    cbm_arena_init_lazy(&m->arena, CBM_ARENA_APPEND_BLOCK);
-    return m;
-}
-
-static void unit_memo_free(cs_unit_memo_t *m) {
-    if (!m) {
-        return;
-    }
-    for (cs_unit_step_t *e = m->all; e; e = e->next) {
-        cbm_mutex_destroy(&e->mu);
-        cbm_free(CBM_MEM_CLASS_OTHER, e->ids);
-    }
-    cbm_ht_free(m->steps);
-    cbm_arena_destroy(&m->arena);
-    cbm_mutex_destroy(&m->mu);
-    cbm_free(CBM_MEM_CLASS_OTHER, m);
-}
-
-/* The key of one unit step: everything it reads. false when it does not fit. */
-static bool unit_key(char *buf, size_t cap, const cs_ctx_t *c, const cs_query_t *q) {
-    int n = snprintf(buf, cap, "%d|%d|%d|%d|%d%d%d%c|%s", c->unit, c->group, (int)c->prod, q->arity,
-                     (int)q->types_only, (int)q->statics, (int)q->ctors, q->kind ? q->kind : '-',
-                     q->name);
-    return n > 0 && (size_t)n < cap;
-}
-
-/* The step under `key` (the caller holds the memo's lock); a new one is
- * added with its lock held, and *mine set: the caller finds its list. NULL
- * when memory ran out. */
-static cs_unit_step_t *unit_step_at(cs_unit_memo_t *m, const char *key, bool *mine) {
-    *mine = false;
-    if (!m->steps) {
-        m->steps = cbm_ht_create(CBM_SZ_64);
-        if (!m->steps) {
-            return NULL;
-        }
-    }
-    cs_unit_step_t *had = (cs_unit_step_t *)cbm_ht_get(m->steps, key);
-    if (had) {
-        return had;
-    }
-    char *k = cbm_arena_strdup(&m->arena, key);
-    cs_unit_step_t *e = (cs_unit_step_t *)cbm_arena_alloc(&m->arena, sizeof(*e));
-    if (!k || !e) {
-        return NULL;
-    }
-    memset(e, 0, sizeof(*e));
-    cbm_mutex_init(&e->mu);
-    cbm_mutex_lock(&e->mu);
-    e->next = m->all;
-    m->all = e;
-    cbm_ht_set(m->steps, k, e);
-    if (cbm_ht_get(m->steps, k) != e) {
-        e->failed = true; /* an insert that did not take: kept for release only */
-        cbm_mutex_unlock(&e->mu);
-        return NULL;
-    }
-    *mine = true;
-    return e;
-}
-
-/* What the unit's directives give the query after the region's (`fd`). */
-static void unit_usings_c(const cs_ctx_t *c, const cs_unit_t *unit, const cs_query_t *q,
-                        cs_found_t *fd) {
-    bool a_type_name = false;
-    if (!usings_may_give(c, unit->nusings, &unit->using_index, q, &a_type_name)) {
-        return; /* nothing to ask, nothing to remember */
-    }
-    cs_unit_memo_t *m = c->ix->unit_memo;
-    char key[CS_MEMO_KEY];
-    cs_unit_step_t *e = NULL;
-    bool mine = false;
-    if (m && unit_key(key, sizeof(key), c, q)) {
-        cs_work(SKIP_ONE);
-        cbm_mutex_lock(&m->mu);
-        e = m->off ? NULL : unit_step_at(m, key, &mine);
-        m->off = m->off || !e;
-        cbm_mutex_unlock(&m->mu);
-    }
-    if (e && mine) {
-        cs_active_rec_t rec = {0};
-        cs_found_t alone = {0};
-        level_usings(c, unit->usings, unit->nusings, &unit->using_index, q, &alone, &rec);
-        e->failed = rec.failed;
-        e->ids = rec.failed ? NULL : rec.ids;
-        e->n = rec.failed ? 0 : rec.n;
-        if (rec.failed) {
-            cbm_free(CBM_MEM_CLASS_OTHER, rec.ids);
-        }
-        cbm_mutex_unlock(&e->mu);
-    } else if (e) {
-        cbm_mutex_lock(&e->mu); /* the list is there once its finder lets go */
-        cbm_mutex_unlock(&e->mu);
-    }
-    if (!e || e->failed) {
-        level_usings(c, unit->usings, unit->nusings, &unit->using_index, q, fd, NULL);
-        return;
-    }
-    for (int i = 0; i < e->n && !found_decided(fd); i++) {
-        level_using(c, &unit->usings[e->ids[i]], q, a_type_name, fd);
-    }
-}
-#endif
-
 typedef struct {
     bool (*prescreen)(const cs_ctx_t *, const cs_unit_t *, const cs_query_t *, bool *);
     void (*scan)(const cs_ctx_t *, const cs_unit_t *, const cs_query_t *, cs_found_t *,
@@ -2364,14 +2213,8 @@ static void unit_add(const cs_ctx_t *c, const cs_unit_t *unit, int id, const cs_
 
 static void unit_usings(const cs_ctx_t *c, const cs_unit_t *unit, const cs_query_t *q,
                         cs_found_t *found) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (c->ix->c_unit_memo) {
-        unit_usings_c(c, unit, q, found);
-        return;
-    }
-#endif
     static const cs_unit_memo_api_t api = {unit_may_give, unit_scan, unit_add, cs_work};
-    mori_cs_doclink_unit_using_step(&api, c, unit, c->ix->rust_unit_memo, q, found);
+    mori_cs_doclink_unit_using_step(&api, c, unit, c->ix->unit_memo, q, found);
 }
 
 typedef struct {
@@ -3037,10 +2880,7 @@ static void cs_destroy(void *index) {
                  (unsigned long long)(ix->stats ? atomic_load(&ix->stats->rejected) : 0));
         cbm_log_warn("doc_links.cs.rejected_scopes", "files", files, "references", refs);
     }
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    unit_memo_free(ix->unit_memo);
-#endif
-    mori_cs_doclink_unit_memo_free(ix->rust_unit_memo);
+    mori_cs_doclink_unit_memo_free(ix->unit_memo);
     cbm_free(CBM_MEM_CLASS_OTHER, ix->undo.flags);
     cbm_free(CBM_MEM_CLASS_OTHER, ix->undo.marks);
     cbm_free(CBM_MEM_CLASS_OTHER, ix->stats);
@@ -3358,18 +3198,10 @@ static void *cs_build(const cbm_doclink_build_in_t *in) {
     /* only now: what the build's own lookups saw of the units' directives
      * was not yet the whole index (NULL when memory ran out: no memo) */
 #if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    ix->c_unit_memo = atomic_load(&cs_test_use_c_unit_memo);
     if (!atomic_load(&cs_test_no_unit_memo))
 #endif
     {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-        if (ix->c_unit_memo) {
-            ix->unit_memo = unit_memo_new();
-        } else
-#endif
-        {
-            ix->rust_unit_memo = mori_cs_doclink_unit_memo_new();
-        }
+        ix->unit_memo = mori_cs_doclink_unit_memo_new();
     }
     log_index(ix, &msb);
     return ix;

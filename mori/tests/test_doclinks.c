@@ -1905,7 +1905,7 @@ TEST(doclinks_cs_local_memo) {
     PASS();
 }
 
-TEST(doclinks_cs_unit_memo_parity) {
+TEST(doclinks_cs_unit_memo) {
     char tmp[] = "/tmp/cbm_dlcs_unit_memo_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
     th_write_file(TH_PATH(tmp, "App.csproj"),
@@ -1927,34 +1927,21 @@ TEST(doclinks_cs_unit_memo_parity) {
         th_write_file(TH_PATH(tmp, path), source);
     }
 
-    char rust_db[512];
-    char c_db[512];
-    snprintf(rust_db, sizeof(rust_db), "%s/rust.db", tmp);
-    snprintf(c_db, sizeof(c_db), "%s/c.db", tmp);
-    ASSERT_EQ(dm_index(tmp, rust_db, NULL), 0);
-    cbm_doclink_cs_test_use_c_unit_memo(true);
-    int rc = dm_index(tmp, c_db, NULL);
-    cbm_doclink_cs_test_use_c_unit_memo(false);
-    ASSERT_EQ(rc, 0);
-    char *rust = dm_doclink_state(rust_db);
-    char *c = dm_doclink_state(c_db);
-    ASSERT_NOT_NULL(rust);
-    ASSERT_NOT_NULL(c);
-    ASSERT_STR_EQ(rust, c);
-    free(rust);
-    free(c);
+    char db[512];
+    snprintf(db, sizeof(db), "%s/unit-memo.db", tmp);
+    ASSERT_EQ(dm_index(tmp, db, NULL), 0);
 
     char props[256];
     for (int i = 0; i < DOCS; i++) {
         char qn[40];
         int n;
         snprintf(qn, sizeof(qn), "Docs%d.Docs%d", i, i);
-        dm_edge(rust_db, qn, "Outer.Only", props, sizeof(props), &n);
+        dm_edge(db, qn, "Outer.Only", props, sizeof(props), &n);
         ASSERT_EQ(n, 1);
     }
     const char *ambiguous = "SELECT COUNT(*) FROM doc_link_unresolved WHERE raw = 'Both' "
                             "AND reason = 'ambiguous'";
-    ASSERT_EQ(dm_count(rust_db, ambiguous), DOCS);
+    ASSERT_EQ(dm_count(db, ambiguous), DOCS);
     th_cleanup(tmp);
     PASS();
 }
@@ -2013,5 +2000,5 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_cs_outcomes);
     RUN_TEST(doclinks_cs_scope_candidates);
     RUN_TEST(doclinks_cs_local_memo);
-    RUN_TEST(doclinks_cs_unit_memo_parity);
+    RUN_TEST(doclinks_cs_unit_memo);
 }
