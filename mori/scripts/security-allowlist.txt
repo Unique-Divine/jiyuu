@@ -62,8 +62,6 @@ src/mcp/mcp.c:cbm_popen:update check to api.github.com (hardcoded URL)
 src/mcp/mcp.c:popen:via cbm_popen wrapper calls
 
 # ── Pipeline: git history parsing (git log) ────────────────────────────────
-src/pipeline/pass_githistory.c:cbm_popen:git log for file history (path validated)
-src/pipeline/pass_githistory.c:popen:via cbm_popen wrapper call
 
 # ── Pipeline: artifact persistence (git HEAD hash, merge driver config) ────
 src/pipeline/artifact.c:cbm_popen:git rev-parse HEAD for artifact metadata (hardcoded cmd)
