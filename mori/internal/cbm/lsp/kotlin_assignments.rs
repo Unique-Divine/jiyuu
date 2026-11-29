@@ -20,7 +20,9 @@ unsafe extern "C" {
     ) -> bool;
 }
 
-fn bare_identifier(mut node: BorrowedNode<'_>) -> Option<BorrowedNode<'_>> {
+pub(crate) fn bare_identifier(
+    mut node: BorrowedNode<'_>,
+) -> Option<BorrowedNode<'_>> {
     for _ in 0..5 {
         match node.kind().to_bytes() {
             b"identifier" | b"simple_identifier" => return Some(node),
@@ -72,7 +74,7 @@ unsafe extern "C" fn cbm_kotlin_bare_assignable_identifier(
 /// context's source tree. The scope slot belongs to the context and can
 /// change during RHS evaluation.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_kotlin_bind_assignment(
+pub(crate) unsafe extern "C" fn cbm_kotlin_bind_assignment(
     ctx: *mut KotlinContext,
     scope: *mut *mut c_void,
     registry: *const TypeRegistry,

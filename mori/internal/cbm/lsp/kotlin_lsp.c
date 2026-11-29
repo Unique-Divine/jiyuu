@@ -2285,7 +2285,25 @@ extern void cbm_kotlin_process_local_function(
     KotlinLSPContext *ctx, CBMArena *arena, CBMScope **scope, const char **enclosing_func,
     const char *module, const char *package, const CBMType *this_type, const TSNode *declaration);
 
+extern void cbm_kotlin_process_statement(
+    KotlinLSPContext *ctx, CBMArena *arena, const CBMTypeRegistry *registry, CBMScope **scope,
+    const char **enclosing_func, const char *module, const char *package, const CBMType **it_type,
+    const CBMType **this_type, const TSNode *statement);
+void cbm_kotlin_visit_navigation(KotlinLSPContext *ctx, const TSNode *navigation);
+void cbm_kotlin_process_statement_c(KotlinLSPContext *ctx, TSNode stmt);
+
+void cbm_kotlin_visit_navigation(KotlinLSPContext *ctx, const TSNode *navigation) {
+    cbm_ffi_ts_node_written(navigation);
+    (void)kt_eval_navigation_expression_type(ctx, *navigation);
+}
+
 static void kt_process_statement(KotlinLSPContext *ctx, TSNode stmt) {
+    cbm_kotlin_process_statement(ctx, ctx->arena, ctx->registry, &ctx->current_scope,
+                                      &ctx->enclosing_func_qn, ctx->module_qn, ctx->package_qn,
+                                      &ctx->it_type, &ctx->this_type, &stmt);
+}
+
+void cbm_kotlin_process_statement_c(KotlinLSPContext *ctx, TSNode stmt) {
     if (ts_node_is_null(stmt)) {
         return;
     }
