@@ -194,8 +194,6 @@ static bool node_kind_is(TSNode node, const char *kind) {
     return strcmp(ts_node_type(node), kind) == 0;
 }
 
-enum { TS_EMIT_CALL = 0, TS_EMIT_REFERENCE = 1, TS_EMIT_UNRESOLVED = 2 };
-
 _Static_assert(CBM_RESOLVED_INVOCATION == 0 && CBM_RESOLVED_CALL_REFERENCE == 1 &&
                    CBM_SOURCE_ORIGIN_RAW == 0,
                "Rust TypeScript resolved call tags match C");
@@ -217,27 +215,6 @@ static void ts_emit_rust(TSLSPContext *ctx, const char *callee, const char *stra
         cbm_rust_ts_emit_call(ctx->resolved_calls, ctx->arena, ctx->enclosing_func_qn, callee,
                               strategy, confidence, reason, site, mode, ts_push_resolved_call);
 }
-
-#ifdef CBM_ENABLE_TEST_SEAMS
-/* `reason` carries the name written at the site when it differs from the
- * callee's leaf (`bar()` through `import { foo as bar }`): the pipeline joins an
- * alias strategy by that name instead of by the callee QN's last segment. */
-static void ts_emit_resolved_call_reason_at(TSLSPContext *ctx, const char *callee_qn,
-                                            const char *strategy, float confidence,
-                                            const char *reason, TSNode site) {
-    ts_emit_rust(ctx, callee_qn, strategy, confidence, reason, site, TS_EMIT_CALL);
-}
-
-static void ts_emit_resolved_call_at(TSLSPContext *ctx, const char *callee_qn, const char *strategy,
-                                     float confidence, TSNode site) {
-    ts_emit_resolved_call_reason_at(ctx, callee_qn, strategy, confidence, NULL, site);
-}
-
-static void ts_emit_unresolved_call_at(TSLSPContext *ctx, const char *expr_text, const char *reason,
-                                       TSNode site) {
-    ts_emit_rust(ctx, expr_text, NULL, 0.0f, reason, site, TS_EMIT_UNRESOLVED);
-}
-#endif
 
 /* Parse a textual TS type into a CBMType through ts_type_text.rs. The parser
  * trims a leading ":" and surrounding whitespace, charges the thread's type
@@ -539,9 +516,6 @@ static TSSymbolContext ts_symbol_context(TSLSPContext *ctx) {
 }
 
 extern const CBMScope *cbm_rust_ts_scope_binding_owner(const CBMScope *scope, const char *name);
-extern const char *cbm_rust_ts_import_export_name(const char *const *names,
-                                                   const char *const *exports, int count,
-                                                   const char *local);
 extern const CBMType *cbm_rust_ts_type_of_identifier(const TSSymbolContext *ctx, const char *name);
 extern const char *cbm_rust_ts_builtin_wrapper_class(const char *name);
 
@@ -551,22 +525,6 @@ extern const char *cbm_rust_ts_builtin_wrapper_class(const char *name);
 static const CBMScope *ts_scope_binding_owner(const CBMScope *scope, const char *name) {
     return cbm_rust_ts_scope_binding_owner(scope, name);
 }
-
-#ifdef CBM_ENABLE_TEST_SEAMS
-static bool ts_scope_has_binding(const CBMScope *scope, const char *name) {
-    return ts_scope_binding_owner(scope, name) != NULL;
-}
-
-/* The member an import binding names in its module: the exported name of a
- * renamed named import (`foo` for `import { foo as bar }`, #2297), else the
- * binding itself. Callers have already matched `local` to an import binding. */
-static const char *ts_import_export_name(const TSLSPContext *ctx, const char *local) {
-    return ctx ? cbm_rust_ts_import_export_name(ctx->import_alias_locals,
-                                                ctx->import_alias_exports, ctx->import_alias_count,
-                                                local)
-               : local;
-}
-#endif
 
 static void ts_block_shadowed_reference_usage(TSLSPContext *ctx, const char *name, TSNode site) {
     if (!ctx || !ctx->usages || !name || !ctx->enclosing_func_qn || ts_node_is_null(site)) {
@@ -1576,107 +1534,10 @@ static const CBMType *narrow_discriminated_union(TSLSPContext *ctx, TSNode condi
     return NULL;
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-static _Thread_local bool g_ts_jsx_legacy;
-
-void cbm_ts_lsp_test_set_jsx_legacy(bool legacy) {
-    g_ts_jsx_legacy = legacy;
-}
-
-// Resolve a JSX element opening — emits a resolved call edge for component invocations.
-// `<Foo prop={x}/>` and `<Foo>...</Foo>` both invoke the component as a function.
-// Lowercase first letter is treated as a JSX intrinsic (HTML element) and ignored.
-static void resolve_jsx_element_c(TSLSPContext *ctx, TSNode element_node) {
-    if (!ctx->jsx_mode)
-        return;
-    // The element's first named child is the opening element (or self-closing).
-    const char *kind = ts_node_type(element_node);
-    TSNode tag = element_node;
-    if (strcmp(kind, "jsx_element") == 0) {
-        TSNode opening = ts_node_named_child(element_node, 0);
-        if (!ts_node_is_null(opening))
-            tag = opening;
-    }
-
-    // Get the name from the opening / self_closing element. Field is "name".
-    TSNode name_node = ts_node_child_by_field_name(tag, "name", TS_LSP_FIELD_LEN("name"));
-    if (ts_node_is_null(name_node))
-        return;
-    char *tag_name = node_text(ctx, name_node);
-    if (!tag_name || !tag_name[0])
-        return;
-    // Lowercase first → intrinsic (HTML element). Skip emission.
-    if (tag_name[0] >= 'a' && tag_name[0] <= 'z')
-        return;
-
-    /* Parameters and locals own the JSX identifier before module/import
-     * symbols.  They may still be callable at runtime, but without a graph
-     * node for that lexical value we must fail closed instead of redirecting
-     * the tag to a same-named component definition. */
-    if (ts_scope_has_binding(ctx->current_scope, tag_name))
-        return;
-
-    // Resolve as a free-function/component call.
-    if (ctx->module_qn) {
-        const CBMRegisteredFunc *f =
-            cbm_registry_lookup_symbol(ctx->registry, ctx->module_qn, tag_name);
-        if (f) {
-            ts_emit_resolved_call_at(ctx, f->qualified_name, "lsp_ts_jsx", 0.95f, tag);
-            return;
-        }
-    }
-    // Try imports.
-    for (int i = ts_import_first(ctx, tag_name); i >= 0; i = ts_import_next(ctx, tag_name, i)) {
-        const char *lname = ctx->import_local_names ? ctx->import_local_names[i] : NULL;
-        const char *mqn = ctx->import_module_qns ? ctx->import_module_qns[i] : NULL;
-        if (lname && mqn && strcmp(lname, tag_name) == 0) {
-            /* A relative module path ("./widget") is unresolved at the per-file
-             * stage — it is the raw specifier, not a module QN, so "./widget.Widget"
-             * matches no node and (winning the join on equal confidence) would drop
-             * the edge. The cross-file pass re-runs with the path resolved to the
-             * real module QN and emits the correct resolution, so skip the per-file
-             * emission for relative specifiers and let that one stand. */
-            if (mqn[0] == '.') {
-                ts_emit_unresolved_call_at(ctx, tag_name, "jsx_import_unresolved_path", tag);
-                return;
-            }
-            /* The import establishes lexical ownership, but a raw package or
-             * tsconfig-alias specifier is not a semantic target.  Require the
-             * current (per-file or cross-file overlay) registry to materialize
-             * the exact component before emitting CALLS.  An unresolved
-             * per-file row deliberately keeps the file eligible for the
-             * cross-file pass, where resolved import QNs and project defs are
-             * available. */
-            const char *member = ts_import_export_name(ctx, tag_name);
-            const CBMRegisteredFunc *f = cbm_registry_lookup_symbol(ctx->registry, mqn, member);
-            if (f && member != tag_name) {
-                ts_emit_resolved_call_reason_at(ctx, f->qualified_name, "lsp_import_alias", 0.95f,
-                                                tag_name, tag);
-                return;
-            }
-            if (f) {
-                ts_emit_resolved_call_at(ctx, f->qualified_name, "lsp_ts_jsx_import", 0.95f, tag);
-                return;
-            }
-            ts_emit_unresolved_call_at(ctx, tag_name, "jsx_component_not_in_registry", tag);
-            return;
-        }
-    }
-    ts_emit_unresolved_call_at(ctx, tag_name, "jsx_component_not_in_registry", tag);
-}
-
-#endif
-
 extern void cbm_rust_ts_resolve_jsx(const TSResolveCallInput *input,
                                        const TSResolveCallOps *ops, TSNode element);
 
 static void resolve_jsx_element(TSLSPContext *ctx, TSNode element) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (g_ts_jsx_legacy) {
-        resolve_jsx_element_c(ctx, element);
-        return;
-    }
-#endif
     if (!ctx->jsx_mode)
         return;
     TSSymbolContext symbols = ts_symbol_context(ctx);

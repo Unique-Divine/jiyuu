@@ -6466,28 +6466,12 @@ typedef struct {
 } TSJSXPortCall;
 
 static int check_jsx_port(const char *source, const TSJSXPortCall *expected, int count) {
-    cbm_ts_lsp_test_set_jsx_legacy(true);
-    CBMFileResult *legacy = extract_tsx(source);
-    cbm_ts_lsp_test_set_jsx_legacy(false);
     CBMFileResult *rust = extract_tsx(source);
-    ASSERT_NOT_NULL(legacy);
     ASSERT_NOT_NULL(rust);
-    ASSERT_EQ(rust->resolved_calls.count, legacy->resolved_calls.count);
     ASSERT_EQ(rust->resolved_calls.count, count);
     const char *cursor = source;
     for (int i = 0; i < rust->resolved_calls.count; i++) {
         const CBMResolvedCall *a = &rust->resolved_calls.items[i];
-        const CBMResolvedCall *b = &legacy->resolved_calls.items[i];
-        ASSERT_STR_EQ(a->caller_qn, b->caller_qn);
-        ASSERT_STR_EQ(a->callee_qn, b->callee_qn);
-        ASSERT_STR_EQ(a->strategy, b->strategy);
-        ASSERT_STR_EQ(a->reason, b->reason);
-        ASSERT_FLOAT_EQ(a->confidence, b->confidence, 0.0);
-        ASSERT_EQ(a->kind, b->kind);
-        ASSERT_EQ(a->site_start_byte, b->site_start_byte);
-        ASSERT_EQ(a->site_end_byte, b->site_end_byte);
-        ASSERT_EQ(a->source_origin, b->source_origin);
-        ASSERT_STR_EQ(a->callee_sig, b->callee_sig);
         const TSJSXPortCall *want = &expected[i];
         const char *start = strstr(cursor, want->tag);
         ASSERT_NOT_NULL(start);
@@ -6502,7 +6486,6 @@ static int check_jsx_port(const char *source, const TSJSXPortCall *expected, int
         ASSERT_FLOAT_EQ(a->confidence, want->reason ? 0.0f : 0.95f, 0.0);
         cursor = start + length;
     }
-    cbm_free_result(legacy);
     cbm_free_result(rust);
     PASS();
 }

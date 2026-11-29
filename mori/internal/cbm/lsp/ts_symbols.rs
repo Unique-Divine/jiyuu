@@ -96,7 +96,7 @@ impl Context {
     pub(crate) fn alias(&self, local: *const c_char) -> *const c_char {
         // SAFETY: The caller lends the local name and both parallel alias arrays.
         unsafe {
-            cbm_rust_ts_import_export_name(
+            import_export_name(
                 self.alias_names,
                 self.alias_exports,
                 self.alias_count,
@@ -261,8 +261,7 @@ unsafe extern "C" fn cbm_rust_ts_scope_binding_owner(
 
 /// # Safety
 /// Both arrays borrow count live alias rows and local is null or a C string.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_ts_import_export_name(
+unsafe fn import_export_name(
     names: *const *const c_char,
     exports: *const *const c_char,
     count: c_int,
