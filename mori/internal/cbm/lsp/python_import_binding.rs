@@ -710,3 +710,100 @@ unsafe extern "C" fn mori_py_replay_import_local(
         }
     }
 }
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_py_import_local_name(
+    source: &Source,
+    item: &RawNode,
+    from_import: bool,
+) -> Name {
+    // SAFETY: This node borrows the call's live source and tree.
+    unsafe {
+        let item = Node::from_root(item);
+        let (name, dotted_root) = match item.kind().to_bytes() {
+            b"aliased_import" => (item.field(c"alias"), false),
+            b"identifier" | b"dotted_name" => (Some(item), !from_import),
+            _ => return ptr::null(),
+        };
+        let Some(text) = name.and_then(|node| node.text(source_bytes(source)))
+        else {
+            return ptr::null();
+        };
+        let name = copy_text(source.arena, text);
+        if !name.is_null()
+            && dotted_root
+            && let Some(dot) = CStr::from_ptr(name)
+                .to_bytes()
+                .iter()
+                .position(|&byte| byte == b'.')
+        {
+            ffi_output::write(name.cast_mut().add(dot), 0);
+        }
+        name
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_py_classify_import_match(
+    result: &Match,
+    qn: &mut Name,
+) -> c_int {
+    let kind = result.classification(qn);
+    // SAFETY: The canonical-name slot is initialized on return.
+    unsafe { ffi_output::written(qn, 1) };
+    kind
+}
+
+#[repr(C)]
+struct Imported {
+    index: c_int,
+    qn: Name,
+}
+
+type NextImport = unsafe extern "C" fn(Context, Name, c_int) -> c_int;
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_py_find_imported(
+    context: Context,
+    name: Name,
+    mut previous: c_int,
+    rows: &ImportRows,
+    next: NextImport,
+) -> Imported {
+    const NOT_FOUND: Imported = Imported {
+        index: -1,
+        qn: ptr::null(),
+    };
+    if name.is_null() {
+        return NOT_FOUND;
+    }
+
+    // SAFETY: C supplies an arena-owned spelling and index. The columns each
+    // cover count rows, and the kind column may be absent.
+    unsafe {
+        let name = CStr::from_ptr(name);
+        loop {
+            let index = next(context, name.as_ptr(), previous);
+            if index < 0 || index >= rows.count {
+                return NOT_FOUND;
+            }
+            previous = index;
+            let local = rows.names.add(index as usize).read();
+            let qn = rows.canonical.add(index as usize).read();
+            if local.is_null() || qn.is_null() || CStr::from_ptr(local) != name {
+                continue;
+            }
+            let kind = if rows.kinds.is_null() {
+                UNKNOWN
+            } else {
+                c_int::from(rows.kinds.add(index as usize).read())
+            };
+            if kind == FROM
+                || (kind == UNKNOWN
+                    && inferred_from_style(name, CStr::from_ptr(qn)))
+            {
+                return Imported { index, qn };
+            }
+        }
+    }
+}
