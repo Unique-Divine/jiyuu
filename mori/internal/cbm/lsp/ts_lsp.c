@@ -3210,12 +3210,14 @@ void cbm_ts_lsp_test_collect_import_aliases(TSLSPContext *ctx, TSNode root) {
 
 // ── Stdlib seeds (Phase 5 will replace with generator) ────────────────────────
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 static const CBMType *tt_builtin(CBMArena *a, const char *n) {
     return cbm_type_builtin(a, n);
 }
 static const CBMType *tt_param(CBMArena *a, const char *n) {
     return cbm_type_type_param(a, n);
 }
+#endif
 
 static void ts_reg_method(CBMTypeRegistry *reg, CBMArena *arena, const char *recv_qn,
                           const char *name, const CBMType *ret_type) {
@@ -3230,6 +3232,7 @@ static void ts_reg_method(CBMTypeRegistry *reg, CBMArena *arena, const char *rec
     cbm_registry_add_func(reg, rf);
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 static void reg_type_with_methods(CBMTypeRegistry *reg, CBMArena *arena, const char *qn,
                                   const char *short_name, const char **type_params,
                                   const char **method_names, const CBMType **method_returns) {
@@ -3266,7 +3269,7 @@ static void reg_type_with_methods(CBMTypeRegistry *reg, CBMArena *arena, const c
     }
 }
 
-void cbm_ts_stdlib_register(CBMTypeRegistry *reg, CBMArena *arena) {
+static void ts_stdlib_register_c(CBMTypeRegistry *reg, CBMArena *arena) {
     if (!reg || !arena)
         return;
 
@@ -3828,6 +3831,80 @@ void cbm_ts_stdlib_register(CBMTypeRegistry *reg, CBMArena *arena) {
         reg_type_with_methods(reg, arena, "Window", "Window", NULL, win_methods, win_returns);
     }
 }
+#endif
+
+typedef struct {
+    const char *name;
+    const CBMType *returns;
+} TSStdlibMethod;
+
+static void ts_stdlib_register_type(CBMTypeRegistry *reg, CBMArena *arena, const char *qn,
+                                    const char *const *params, size_t param_count,
+                                    const TSStdlibMethod *methods, size_t method_count) {
+    CBMRegisteredType type = {.qualified_name = cbm_arena_strdup(arena, qn),
+                              .short_name = cbm_arena_strdup(arena, qn)};
+    if (param_count) {
+        const char **names = cbm_arena_alloc(arena, (param_count + 1) * sizeof(*names));
+        if (names) {
+            for (size_t i = 0; i < param_count; i++)
+                names[i] = params[i];
+            names[param_count] = NULL;
+            type.type_param_names = names;
+        }
+    }
+    const char **qns = cbm_arena_alloc(arena, (method_count + 1) * sizeof(*qns));
+    const char **names = cbm_arena_alloc(arena, (method_count + 1) * sizeof(*names));
+    if (qns && names) {
+        for (size_t i = 0; i < method_count; i++) {
+            names[i] = cbm_arena_strdup(arena, methods[i].name);
+            qns[i] = cbm_arena_sprintf(arena, "%s.%s", qn, methods[i].name);
+        }
+        names[method_count] = NULL;
+        qns[method_count] = NULL;
+        type.method_names = names;
+        type.method_qns = qns;
+    }
+    cbm_registry_add_type(reg, type);
+    for (size_t i = 0; i < method_count; i++)
+        ts_reg_method(reg, arena, qn, methods[i].name, methods[i].returns);
+}
+
+static void ts_stdlib_patch_first_method(CBMTypeRegistry *reg, CBMArena *arena, const char *owner,
+                                         const char *name, const CBMType *signature) {
+    const char *qn = cbm_arena_sprintf(arena, "%s.%s", owner, name);
+    if (!qn)
+        return;
+    for (int i = 0; i < reg->func_count; i++) {
+        if (reg->funcs[i].qualified_name && strcmp(reg->funcs[i].qualified_name, qn) == 0) {
+            reg->funcs[i].signature = signature;
+            return;
+        }
+    }
+}
+
+typedef void (*TSStdlibRegisterMethod)(CBMTypeRegistry *, CBMArena *, const char *, const char *,
+                                       const CBMType *);
+
+extern void cbm_rust_ts_stdlib_register(
+    CBMTypeRegistry *reg, CBMArena *arena,
+    void (*register_type)(CBMTypeRegistry *, CBMArena *, const char *, const char *const *,
+                          size_t, const TSStdlibMethod *, size_t),
+    TSStdlibRegisterMethod register_method, TSStdlibRegisterMethod patch_first_method);
+
+void cbm_ts_stdlib_register(CBMTypeRegistry *reg, CBMArena *arena) {
+    if (reg && arena)
+        cbm_rust_ts_stdlib_register(reg, arena, ts_stdlib_register_type, ts_reg_method,
+                                    ts_stdlib_patch_first_method);
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+void cbm_ts_lsp_test_stdlib_register(CBMTypeRegistry *reg, CBMArena *arena, bool legacy) {
+    if (legacy)
+        ts_stdlib_register_c(reg, arena);
+    else
+        cbm_ts_stdlib_register(reg, arena);
+}
+#endif
 
 // ── Single-file entry point ───────────────────────────────────────────────────
 

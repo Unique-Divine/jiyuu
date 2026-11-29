@@ -19,7 +19,8 @@ unsafe extern "C" {
         len: usize,
     ) -> *mut c_char;
 
-    fn cbm_type_type_param(arena: Arena, name: *const c_char) -> Type;
+    pub(crate) fn cbm_type_type_param(arena: Arena, name: *const c_char)
+    -> Type;
     fn cbm_type_infer(arena: Arena, name: *const c_char) -> Type;
     fn cbm_type_typeof_query(arena: Arena, expr: *const c_char) -> Type;
     fn cbm_type_keyof(arena: Arena, operand: Type) -> Type;
@@ -30,7 +31,7 @@ unsafe extern "C" {
         yes: Type,
         no: Type,
     ) -> Type;
-    fn cbm_type_func(
+    pub(crate) fn cbm_type_func(
         arena: Arena,
         names: *const *const c_char,
         types: *const Type,
