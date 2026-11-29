@@ -6831,6 +6831,75 @@ TEST(tslsp_flow_typeof_else_scope) {
                       "String.trim", "x.trim()");
 }
 
+static int check_node_walk(const char *source, const char *target, const char *site, const char *strategy) {
+    cbm_ts_lsp_test_set_node_walk_legacy(true);
+    CBMFileResult *legacy = extract_ts(source);
+    long legacy_budget = cbm_ts_lsp_test_budget_remaining();
+    cbm_ts_lsp_test_set_node_walk_legacy(false);
+    CBMFileResult *rust = extract_ts(source);
+    ASSERT_NOT_NULL(legacy);
+    ASSERT_NOT_NULL(rust);
+    ASSERT_EQ(rust->resolved_calls.count, legacy->resolved_calls.count);
+    ASSERT_EQ(cbm_ts_lsp_test_budget_remaining(), legacy_budget);
+    int matches = 0;
+    for (int i = 0; i < rust->resolved_calls.count; i++) {
+        const CBMResolvedCall *a = &rust->resolved_calls.items[i];
+        const CBMResolvedCall *b = &legacy->resolved_calls.items[i];
+        ASSERT_STR_EQ(a->caller_qn, b->caller_qn);
+        ASSERT_STR_EQ(a->callee_qn, b->callee_qn);
+        ASSERT_STR_EQ(a->strategy, b->strategy);
+        ASSERT_STR_EQ(a->reason, b->reason);
+        ASSERT_FLOAT_EQ(a->confidence, b->confidence, 0.0);
+        ASSERT_EQ(a->kind, b->kind);
+        ASSERT_EQ(a->site_start_byte, b->site_start_byte);
+        ASSERT_EQ(a->site_end_byte, b->site_end_byte);
+        ASSERT_EQ(a->source_origin, b->source_origin);
+        ASSERT_STR_EQ(a->callee_sig, b->callee_sig);
+        if (a->confidence > 0 && strstr(a->callee_qn, target)) {
+            ASSERT_NOT_NULL(site);
+            const char *start = strstr(source, site);
+            ASSERT_NOT_NULL(start);
+            ASSERT_STR_EQ(a->strategy, strategy);
+            ASSERT_FLOAT_EQ(a->confidence, 0.95f, 0.0);
+            ASSERT_EQ(a->site_start_byte, (uint32_t)(start - source));
+            ASSERT_EQ(a->site_end_byte, a->site_start_byte + (uint32_t)strlen(site));
+            matches++;
+        }
+    }
+    cbm_free_result(rust);
+    cbm_free_result(legacy);
+    ASSERT_EQ(matches, site ? 1 : 0);
+    PASS();
+}
+
+TEST(tslsp_node_walk_empty) {
+    return check_node_walk("", ".Box.run", NULL, "lsp_ts_method");
+}
+
+TEST(tslsp_node_walk_contextual_callback) {
+    return check_node_walk("class Box { run(): void {} }\n"
+                           "function go(boxes: Box[]) { boxes.map(b => b.run()); }",
+                           ".Box.run", "b.run()", "lsp_ts_method");
+}
+
+TEST(tslsp_node_walk_namespace) {
+    return check_node_walk("namespace App {\n"
+                           "  export namespace Utils {\n"
+                           "    export function clamp (): number { return 1; }\n"
+                           "    export function normalise(): number { return clamp(); }\n"
+                           "  }\n"
+                           "  export class Config { constructor() { Utils.normalise(); } }\n"
+                           "}\n",
+                           ".App.Utils.clamp", "clamp()", "lsp_ts_local");
+}
+
+TEST(tslsp_node_walk_nested_block) {
+    return check_node_walk("class A { run(): void {} }\n"
+                           "class B { run(): void {} }\n"
+                           "function go(x: A) { { let x = new B(); x.run(); } x.run(); }",
+                           ".B.run", "x.run()", "lsp_ts_method");
+}
+
 /* ── Suite registration ────────────────────────────────────────────────────── */
 
 SUITE(ts_lsp) {
@@ -7406,6 +7475,10 @@ SUITE(ts_lsp) {
     RUN_TEST(tslsp_flow_nested_condition);
     RUN_TEST(tslsp_flow_switch_and_default);
     RUN_TEST(tslsp_flow_typeof_else_scope);
+    RUN_TEST(tslsp_node_walk_empty);
+    RUN_TEST(tslsp_node_walk_contextual_callback);
+    RUN_TEST(tslsp_node_walk_namespace);
+    RUN_TEST(tslsp_node_walk_nested_block);
     RUN_TEST(tslsp_expression_parity_empty_and_primitive);
     RUN_TEST(tslsp_expression_parity_generic_and_await);
     RUN_TEST(tslsp_expression_parity_object_order);
