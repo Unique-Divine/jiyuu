@@ -4997,24 +4997,21 @@ static void refine_ast_signatures(TSLSPContext *ctx, TSNode root, CBMTypeRegistr
     cbm_free(CBM_MEM_CLASS_EXTRACT, index.slots);
 }
 
-// Parse a JSDoc comment block for `@param {T} name` and `@returns {T}` tags. For each
-// match, returns the type as a parsed CBMType. Used in `js_mode` to infer signatures
-// for JavaScript files where there are no inline type annotations.
-//
-// Pragmatic v1: scans the comment text linearly. Handles:
-//   * @param {T} name — description
-//   * @returns {T} — description
-//   * @return {T}
-// Skips: nested braces in the type, complex JSDoc syntax (callback definitions,
-//        @typedef, etc.). Falls back gracefully on UNKNOWN.
 typedef struct {
     const char *name;
     const CBMType *type;
 } JSDocParam;
 
-static void parse_jsdoc_block(TSLSPContext *ctx, const char *text, size_t len,
-                              JSDocParam *out_params, int *out_param_count, int max_params,
-                              const CBMType **out_return) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+static _Thread_local bool g_ts_jsdoc_legacy;
+
+void cbm_ts_lsp_test_set_jsdoc_legacy(bool legacy) {
+    g_ts_jsdoc_legacy = legacy;
+}
+
+static void parse_jsdoc_block_c(TSLSPContext *ctx, const char *text, size_t len,
+                                JSDocParam *out_params, int *out_param_count, int max_params,
+                                const CBMType **out_return) {
     *out_return = NULL;
     *out_param_count = 0;
     if (!text || len == 0)
@@ -5086,6 +5083,49 @@ static void parse_jsdoc_block(TSLSPContext *ctx, const char *text, size_t len,
             (*out_param_count)++;
         }
     }
+}
+#endif
+
+extern void cbm_rust_ts_scan_jsdoc(const char *text, size_t len, void *context,
+                                   void (*emit)(void *, const char *, size_t, const char *,
+                                                size_t));
+
+typedef struct {
+    TSLSPContext *ctx;
+    JSDocParam *params;
+    int param_count;
+    int max_params;
+    const CBMType *return_type;
+} JSDocOutput;
+
+static void ts_emit_jsdoc_tag(void *context, const char *type, size_t type_len, const char *name,
+                              size_t name_len) {
+    JSDocOutput *out = context;
+    TSLSPContext *ctx = out->ctx;
+    char *type_text = cbm_arena_strndup(ctx->arena, type, type_len);
+    const CBMType *parsed = parse_ts_type_text(ctx->arena, type_text, ctx->module_qn);
+    if (!name) {
+        out->return_type = parsed;
+    } else if (name_len && out->param_count < out->max_params) {
+        out->params[out->param_count].name = cbm_arena_strndup(ctx->arena, name, name_len);
+        out->params[out->param_count].type = parsed;
+        out->param_count++;
+    }
+}
+
+static void parse_jsdoc_block(TSLSPContext *ctx, const char *text, size_t len,
+                              JSDocParam *out_params, int *out_param_count, int max_params,
+                              const CBMType **out_return) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (g_ts_jsdoc_legacy) {
+        parse_jsdoc_block_c(ctx, text, len, out_params, out_param_count, max_params, out_return);
+        return;
+    }
+#endif
+    JSDocOutput out = {.ctx = ctx, .params = out_params, .max_params = max_params};
+    cbm_rust_ts_scan_jsdoc(text, len, &out, ts_emit_jsdoc_tag);
+    *out_return = out.return_type;
+    *out_param_count = out.param_count;
 }
 
 // For each function_declaration in `js_mode` with a JSDoc-style comment immediately

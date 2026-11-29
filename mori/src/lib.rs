@@ -395,6 +395,10 @@ mod ts_type_text;
 mod ts_import_aliases;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/ts_jsdoc.rs"]
+mod ts_jsdoc;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/rust_use_imports.rs"]
 mod rust_use_imports;
 
