@@ -723,202 +723,6 @@ static const char *class_qn_for_node(PHPLSPContext *ctx, TSNode class_node) {
     return cbm_arena_strdup(ctx->arena, cname);
 }
 
-static void extract_property_decl(PHPLSPContext *ctx, TSNode prop_decl, php_class_fields_t *out) {
-    TSNode tnode = ts_node_child_by_field_name(prop_decl, "type", 4);
-    const CBMType *ptype = NULL;
-    if (!ts_node_is_null(tnode))
-        ptype = php_parse_type_node(ctx, tnode);
-    if (!ptype || ptype->kind == CBM_TYPE_UNKNOWN) {
-        /* Tree-sitter-php may put the type as a named child without field. */
-        uint32_t nc = ts_node_child_count(prop_decl);
-        for (uint32_t i = 0; i < nc; i++) {
-            TSNode c = ts_node_child(prop_decl, i);
-            if (ts_node_is_null(c) || !ts_node_is_named(c))
-                continue;
-            const char *k = ts_node_type(c);
-            if (strcmp(k, "named_type") == 0 || strcmp(k, "primitive_type") == 0 ||
-                strcmp(k, "union_type") == 0 || strcmp(k, "intersection_type") == 0 ||
-                strcmp(k, "optional_type") == 0) {
-                ptype = php_parse_type_node(ctx, c);
-                break;
-            }
-        }
-    }
-    if (!ptype || ptype->kind == CBM_TYPE_UNKNOWN)
-        return;
-
-    /* Find the property_element children (each has variable_name + maybe default). */
-    uint32_t nc = ts_node_child_count(prop_decl);
-    for (uint32_t i = 0; i < nc; i++) {
-        TSNode c = ts_node_child(prop_decl, i);
-        if (ts_node_is_null(c) || !ts_node_is_named(c))
-            continue;
-        const char *k = ts_node_type(c);
-        if (strcmp(k, "property_element") == 0) {
-            uint32_t bnc = ts_node_child_count(c);
-            for (uint32_t j = 0; j < bnc; j++) {
-                TSNode b = ts_node_child(c, j);
-                if (!ts_node_is_null(b) && ts_node_is_named(b) &&
-                    strcmp(ts_node_type(b), "variable_name") == 0) {
-                    char *vt = php_node_text(ctx, b);
-                    if (!vt)
-                        continue;
-                    const char *name = (vt[0] == '$') ? vt + 1 : vt;
-                    add_field(out, ctx->arena, name, ptype);
-                    break;
-                }
-            }
-        } else if (strcmp(k, "variable_name") == 0) {
-            char *vt = php_node_text(ctx, c);
-            if (vt) {
-                const char *name = (vt[0] == '$') ? vt + 1 : vt;
-                add_field(out, ctx->arena, name, ptype);
-            }
-        }
-    }
-}
-
-static void extract_promoted_param(PHPLSPContext *ctx, TSNode param, php_class_fields_t *out) {
-    /* property_promotion_parameter has: visibility/readonly modifiers,
-     * type, variable_name. */
-    TSNode tnode = ts_node_child_by_field_name(param, "type", 4);
-    const CBMType *ptype = NULL;
-    if (!ts_node_is_null(tnode))
-        ptype = php_parse_type_node(ctx, tnode);
-    if (!ptype || ptype->kind == CBM_TYPE_UNKNOWN) {
-        uint32_t nc = ts_node_child_count(param);
-        for (uint32_t i = 0; i < nc; i++) {
-            TSNode c = ts_node_child(param, i);
-            if (ts_node_is_null(c) || !ts_node_is_named(c))
-                continue;
-            const char *k = ts_node_type(c);
-            if (strcmp(k, "named_type") == 0 || strcmp(k, "primitive_type") == 0 ||
-                strcmp(k, "union_type") == 0 || strcmp(k, "intersection_type") == 0 ||
-                strcmp(k, "optional_type") == 0) {
-                ptype = php_parse_type_node(ctx, c);
-                break;
-            }
-        }
-    }
-    if (!ptype || ptype->kind == CBM_TYPE_UNKNOWN)
-        return;
-    TSNode vname = ts_node_child_by_field_name(param, "name", 4);
-    if (ts_node_is_null(vname)) {
-        uint32_t nc = ts_node_child_count(param);
-        for (uint32_t i = 0; i < nc; i++) {
-            TSNode c = ts_node_child(param, i);
-            if (!ts_node_is_null(c) && strcmp(ts_node_type(c), "variable_name") == 0) {
-                vname = c;
-                break;
-            }
-        }
-    }
-    if (ts_node_is_null(vname))
-        return;
-    char *vt = php_node_text(ctx, vname);
-    if (!vt)
-        return;
-    const char *n = (vt[0] == '$') ? vt + 1 : vt;
-    add_field(out, ctx->arena, n, ptype);
-}
-
-/* Look at __construct: any `$this->X = $param;` where $param is a typed
- * parameter contributes a field type for X. */
-static void extract_ctor_assignments(PHPLSPContext *ctx, TSNode ctor_method,
-                                     php_class_fields_t *out) {
-    TSNode params = ts_node_child_by_field_name(ctor_method, "parameters", 10);
-    /* Build a small param-name -> type map for this constructor. */
-    const char *names[32];
-    const CBMType *types[32];
-    int pc = 0;
-    if (!ts_node_is_null(params)) {
-        uint32_t nc = ts_node_child_count(params);
-        for (uint32_t i = 0; i < nc && pc < 32; i++) {
-            TSNode p = ts_node_child(params, i);
-            if (ts_node_is_null(p) || !ts_node_is_named(p))
-                continue;
-            const char *pk = ts_node_type(p);
-            if (strcmp(pk, "simple_parameter") != 0 &&
-                strcmp(pk, "property_promotion_parameter") != 0) {
-                continue;
-            }
-            TSNode tnode = ts_node_child_by_field_name(p, "type", 4);
-            const CBMType *ptype = NULL;
-            if (!ts_node_is_null(tnode))
-                ptype = php_parse_type_node(ctx, tnode);
-            if (!ptype || ptype->kind == CBM_TYPE_UNKNOWN)
-                continue;
-            TSNode name_node = ts_node_child_by_field_name(p, "name", 4);
-            if (ts_node_is_null(name_node)) {
-                uint32_t pnc = ts_node_child_count(p);
-                for (uint32_t j = 0; j < pnc; j++) {
-                    TSNode c = ts_node_child(p, j);
-                    if (!ts_node_is_null(c) && strcmp(ts_node_type(c), "variable_name") == 0) {
-                        name_node = c;
-                        break;
-                    }
-                }
-            }
-            if (ts_node_is_null(name_node))
-                continue;
-            char *vt = php_node_text(ctx, name_node);
-            if (!vt)
-                continue;
-            names[pc] = cbm_arena_strdup(ctx->arena, (vt[0] == '$') ? vt + 1 : vt);
-            types[pc] = ptype;
-            pc++;
-        }
-    }
-    if (pc == 0)
-        return;
-
-    /* Walk the body, looking for `$this->X = $name;` patterns. */
-    TSNode body = ts_node_child_by_field_name(ctor_method, "body", 4);
-    if (ts_node_is_null(body))
-        return;
-    /* Iterative DFS. */
-    TSNode stack[64];
-    int top = 0;
-    stack[top++] = body;
-    while (top > 0) {
-        TSNode n = stack[--top];
-        if (ts_node_is_null(n))
-            continue;
-        const char *k = ts_node_type(n);
-        if (strcmp(k, "assignment_expression") == 0) {
-            TSNode lhs = ts_node_child_by_field_name(n, "left", 4);
-            TSNode rhs = ts_node_child_by_field_name(n, "right", 5);
-            if (!ts_node_is_null(lhs) && !ts_node_is_null(rhs) &&
-                strcmp(ts_node_type(lhs), "member_access_expression") == 0 &&
-                strcmp(ts_node_type(rhs), "variable_name") == 0) {
-                /* lhs = $this->X */
-                TSNode obj = ts_node_child_by_field_name(lhs, "object", 6);
-                TSNode fname = ts_node_child_by_field_name(lhs, "name", 4);
-                if (!ts_node_is_null(obj) && !ts_node_is_null(fname)) {
-                    char *ot = php_node_text(ctx, obj);
-                    char *fn = php_node_text(ctx, fname);
-                    char *rt = php_node_text(ctx, rhs);
-                    if (ot && fn && rt && (ot[0] == '$') && strcmp(ot + 1, "this") == 0) {
-                        const char *rname = (rt[0] == '$') ? rt + 1 : rt;
-                        for (int i = 0; i < pc; i++) {
-                            if (strcmp(names[i], rname) == 0) {
-                                add_field(out, ctx->arena, fn, types[i]);
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        uint32_t cnt = ts_node_child_count(n);
-        for (uint32_t i = 0; i < cnt && top < 64; i++) {
-            TSNode c = ts_node_child(n, i);
-            if (!ts_node_is_null(c))
-                stack[top++] = c;
-        }
-    }
-}
-
 /* Parse a class-level docblock for @property / @method tags and register
  * them as virtual fields and methods on the class. Used heavily by
  * Eloquent and other dynamic-PHP frameworks.
@@ -1708,10 +1512,7 @@ static void process_class_for_fields(PHPLSPContext *ctx, CBMTypeRegistry *reg, T
             continue;
         const char *k = ts_node_type(c);
         if (strcmp(k, "property_declaration") == 0) {
-            if (ctx->use_c_property_types)
-                extract_property_decl(ctx, c, f);
-            else
-                cbm_php_collect_property_types(ctx, &c, f);
+            cbm_php_collect_property_types(ctx, &c, f);
         } else if (strcmp(k, "enum_case") == 0) {
             /* Enum case: Suit::Hearts → typed as the enum itself. */
             TSNode case_name;
@@ -1752,18 +1553,12 @@ static void process_class_for_fields(PHPLSPContext *ctx, CBMTypeRegistry *reg, T
                     if (ts_node_is_null(p) || !ts_node_is_named(p))
                         continue;
                     if (strcmp(ts_node_type(p), "property_promotion_parameter") == 0) {
-                        if (ctx->use_c_property_types)
-                            extract_promoted_param(ctx, p, f);
-                        else
-                            cbm_php_collect_property_types(ctx, &p, f);
+                        cbm_php_collect_property_types(ctx, &p, f);
                     }
                 }
             }
             if (is_ctor) {
-                if (ctx->use_c_property_types)
-                    extract_ctor_assignments(ctx, c, f);
-                else
-                    cbm_php_collect_property_types(ctx, &c, f);
+                cbm_php_collect_property_types(ctx, &c, f);
             }
 
             /* Re-parse the declared return type via php_parse_type_node so

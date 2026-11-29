@@ -8293,7 +8293,7 @@ TEST(phplsp_narrowing) {
     PASS();
 }
 
-TEST(phplsp_property_type_parity) {
+TEST(phplsp_property_types) {
     static const char holder[] =
         "<?php class Holder {\n"
         "    public First $left, $right;\n"
@@ -8357,55 +8357,52 @@ TEST(phplsp_property_type_parity) {
             mismatches++;
             continue;
         }
-        for (int use_c = 0; use_c <= 1; use_c++) {
-            CBMArena arena;
-            cbm_arena_init(&arena);
-            CBMTypeRegistry reg;
-            cbm_registry_init(&reg, &arena);
-            phplookup_type(&reg, cases[i].class_qn, cases[i].class_name, NULL, NULL, NULL);
-            cbm_registry_finalize(&reg);
-            PHPLSPContext ctx;
-            php_lsp_init(&ctx, &arena, cases[i].source, source_len, &reg, "test.main", NULL);
-            ctx.use_c_property_types = use_c != 0;
-            cbm_php_refine_lsp_registry(&ctx, &reg, ts_tree_root_node(tree));
-            const CBMRegisteredType *type = cbm_registry_lookup_type(&reg, cases[i].class_qn);
-            int actual = 0;
-            if (type && type->field_names) {
-                for (; type->field_names[actual]; actual++) {
-                    if (actual >= cases[i].count)
-                        continue;
-                    const struct Field *expected = &cases[i].fields[actual];
-                    const CBMType *ty = type->field_types ? type->field_types[actual] : NULL;
-                    const char *qn = ty && ty->kind == CBM_TYPE_NAMED
-                                         ? ty->data.named.qualified_name : NULL;
-                    if (!phplookup_same(type->field_names[actual], expected->name) ||
-                        !phplookup_same(qn, expected->type)) {
-                        printf("\n  PHP %s property %s row %d: got %s:%s, expected %s:%s\n",
-                               use_c ? "C" : "Rust", cases[i].class_name, actual,
-                               type->field_names[actual], qn ? qn : "(null)",
-                               expected->name, expected->type);
-                        mismatches++;
-                    }
+        CBMArena arena;
+        cbm_arena_init(&arena);
+        CBMTypeRegistry reg;
+        cbm_registry_init(&reg, &arena);
+        phplookup_type(&reg, cases[i].class_qn, cases[i].class_name, NULL, NULL, NULL);
+        cbm_registry_finalize(&reg);
+        PHPLSPContext ctx;
+        php_lsp_init(&ctx, &arena, cases[i].source, source_len, &reg, "test.main", NULL);
+        cbm_php_refine_lsp_registry(&ctx, &reg, ts_tree_root_node(tree));
+        const CBMRegisteredType *type = cbm_registry_lookup_type(&reg, cases[i].class_qn);
+        int actual = 0;
+        if (type && type->field_names) {
+            for (; type->field_names[actual]; actual++) {
+                if (actual >= cases[i].count)
+                    continue;
+                const struct Field *expected = &cases[i].fields[actual];
+                const CBMType *ty = type->field_types ? type->field_types[actual] : NULL;
+                const char *qn = ty && ty->kind == CBM_TYPE_NAMED
+                                     ? ty->data.named.qualified_name : NULL;
+                if (!phplookup_same(type->field_names[actual], expected->name) ||
+                    !phplookup_same(qn, expected->type)) {
+                    printf("\n  PHP property %s row %d: got %s:%s, expected %s:%s\n",
+                           cases[i].class_name, actual,
+                           type->field_names[actual], qn ? qn : "(null)",
+                           expected->name, expected->type);
+                    mismatches++;
                 }
             }
-            if (!type || actual != cases[i].count) {
-                printf("\n  PHP %s property %s: got %d fields, expected %d\n", use_c ? "C" : "Rust",
-                       cases[i].class_name, actual, cases[i].count);
-                mismatches++;
-            }
-            cbm_arena_destroy(&arena);
         }
+        if (!type || actual != cases[i].count) {
+            printf("\n  PHP property %s: got %d fields, expected %d\n",
+                   cases[i].class_name, actual, cases[i].count);
+            mismatches++;
+        }
+        cbm_arena_destroy(&arena);
         fields += cases[i].count;
         ts_tree_delete(tree);
     }
     ts_parser_delete(parser);
     ASSERT_EQ(0, mismatches);
-    printf("\n  Compared %d ordered PHP property rows across %zu class fixtures.\n", fields, count);
+    printf("\n  Checked %d ordered PHP property rows across %zu class fixtures.\n", fields, count);
     PASS();
 }
 
 SUITE(php_lsp) {
-    RUN_TEST(phplsp_property_type_parity);
+    RUN_TEST(phplsp_property_types);
     RUN_TEST(phplsp_declared_types);
     RUN_TEST(phplsp_namespace_and_use_declarations);
     RUN_TEST(phplsp_phpdoc_types);
