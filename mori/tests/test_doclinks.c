@@ -1415,6 +1415,65 @@ TEST(doclinks_cs_import_indexes) {
     PASS();
 }
 
+TEST(doclinks_cs_namespaces_parity) {
+    char tmp[] = "/tmp/cbm_dlcs_namespaces_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    th_write_file(TH_PATH(tmp, "Empty.cs"), "");
+    FILE *rows = fopen(TH_PATH(tmp, "Rows.cs"), "w");
+    ASSERT_NOT_NULL(rows);
+    for (int i = 0; i < 260; i++) {
+        fprintf(rows, "namespace Catalog.Row%d { public class Item%d { } }\n", i, i);
+    }
+    ASSERT_EQ(fclose(rows), 0);
+    th_write_file(TH_PATH(tmp, "One.cs"),
+                  "namespace Catalog.Shared { public class Thing { } }\n");
+    th_write_file(TH_PATH(tmp, "Two.cs"),
+                  "namespace Catalog.Shared { public class Other { } }\n"
+                  "namespace Catalog.Grüße { public class NonAscii { } }\n");
+    th_write_file(TH_PATH(tmp, "tests/Hidden.cs"),
+                  "namespace Catalog.Tests { public class Hidden { } }\n");
+    th_write_file(TH_PATH(tmp, "Docs.cs"),
+                  "using Alias = Catalog.Shared;\n"
+                  "/// <summary><see cref=\"Catalog.Row0.Item0\"/>\n"
+                  "/// <see cref=\"Catalog.Row259.Item259\"/> <see cref=\"Alias.Thing\"/>\n"
+                  "/// <see cref=\"global::Catalog.Shared.Other\"/>\n"
+                  "/// <see cref=\"Catalog.Grüße.NonAscii\"/> <see cref=\"Catalog.Tests.Hidden\"/>\n"
+                  "/// <see cref=\"Catalog.Row1.Absent\"/></summary>\n"
+                  "public class Docs { }\n");
+
+    char rust_db[512];
+    char c_db[512];
+    snprintf(rust_db, sizeof(rust_db), "%s/rust.db", tmp);
+    snprintf(c_db, sizeof(c_db), "%s/c.db", tmp);
+    ASSERT_EQ(dm_index(tmp, rust_db, NULL), 0);
+    cbm_doclink_cs_test_use_c_namespaces(true);
+    int rc = dm_index(tmp, c_db, NULL);
+    cbm_doclink_cs_test_use_c_namespaces(false);
+    ASSERT_EQ(rc, 0);
+    char *rust = dm_doclink_state(rust_db);
+    char *c = dm_doclink_state(c_db);
+    ASSERT_NOT_NULL(rust);
+    ASSERT_NOT_NULL(c);
+    ASSERT_STR_EQ(rust, c);
+    free(rust);
+    free(c);
+
+    char props[256];
+    int n;
+    const char *targets[] = {"Rows.Item0", "Rows.Item259", "One.Thing", "Two.Other", "Two.NonAscii"};
+    for (size_t i = 0; i < sizeof(targets) / sizeof(targets[0]); i++) {
+        dm_edge(rust_db, "Docs.Docs", targets[i], props, sizeof(props), &n);
+        ASSERT_EQ(n, 1);
+    }
+    char reason[80];
+    dm_row(rust_db, "Docs.cs", "Catalog.Tests.Hidden", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "test_only_target");
+    dm_row(rust_db, "Docs.cs", "Catalog.Row1.Absent", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "missing");
+    th_cleanup(tmp);
+    PASS();
+}
+
 /* ── Suite ───────────────────────────────────────────────────────── */
 
 SUITE(doclinks) {
@@ -1460,4 +1519,5 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_cs_hierarchy);
     RUN_TEST(doclinks_cs_entity_names);
     RUN_TEST(doclinks_cs_import_indexes);
+    RUN_TEST(doclinks_cs_namespaces_parity);
 }
