@@ -7,7 +7,7 @@ use crate::native_graph_buffer::{Node, cbm_gbuf_find_by_qn};
 use crate::native_hash_table::{
     HashTable, cbm_ht_create, cbm_ht_free, cbm_ht_get,
 };
-use crate::native_type_registry::{Arena, cbm_arena_alloc};
+use crate::native_type_registry::Arena;
 
 use super::rust_doc_bindings::{
     AssociatedItems, Bindings, Input as BindingInput, alias_end,
