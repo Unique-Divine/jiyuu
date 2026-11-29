@@ -155,18 +155,6 @@ impl LocalClassWalk {
     }
 }
 
-/// # Safety
-///
-/// C supplies a node from a live tree and initializes the output to a null
-/// node. A present type body replaces that output.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_java_type_body(node: &RawNode, out: &mut RawNode) {
-    // SAFETY: The node borrows the live tree for this call.
-    if let Some(body) = type_body(unsafe { BorrowedNode::from_root(node) }) {
-        *out = *body.as_raw();
-    }
-}
-
 struct Walk<'a> {
     ctx: *mut JavaContext,
     view: &'a WalkView,

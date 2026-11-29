@@ -586,19 +586,6 @@ void java_lsp_process_file(JavaLSPContext *ctx, TSNode root) {
     cbm_java_walk_file(ctx, &view, &root);
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-extern void cbm_java_type_body(const TSNode *node, TSNode *out);
-
-static TSNode java_type_declaration_body(TSNode node) {
-    TSNode body = {0};
-    if (!ts_node_is_null(node)) {
-        cbm_java_type_body(&node, &body);
-        cbm_ffi_ts_node_written(&body);
-    }
-    return body;
-}
-#endif
-
 /* ── Call-edge resolution ─────────────────────────────────────────── */
 
 typedef struct {
@@ -971,111 +958,6 @@ void java_lsp_populate_fields(JavaLSPContext *ctx, CBMTypeRegistry *reg, TSNode 
                                  &class_node);
     }
 }
-
-#ifdef CBM_ENABLE_TEST_SEAMS
-/* Append (field_name, field_type) to the registry slot for `class_qn`.
- * Used by populate_class_fields_from_ast so eval_field_access can resolve
- * `obj.field.method()` for arbitrary receivers, not just `this`. */
-static void append_field_to_class(CBMTypeRegistry *reg, CBMArena *a, const char *class_qn,
-                                  const char *field_name, const CBMType *ftype) {
-    CBMRegisteredType *slot = cbm_registry_first_own_type(reg, class_qn);
-    if (!slot)
-        return;
-
-    int existing = 0;
-    if (slot->field_names) {
-        while (slot->field_names[existing])
-            existing++;
-    }
-    const char **new_names =
-        (const char **)cbm_arena_alloc(a, (size_t)(existing + 2) * sizeof(*new_names));
-    const CBMType **new_types =
-        (const CBMType **)cbm_arena_alloc(a, (size_t)(existing + 2) * sizeof(*new_types));
-    if (!new_names || !new_types)
-        return;
-    for (int j = 0; j < existing; j++) {
-        new_names[j] = slot->field_names[j];
-        new_types[j] = slot->field_types[j];
-    }
-    new_names[existing] = cbm_arena_strdup(a, field_name);
-    new_types[existing] = ftype ? ftype : cbm_type_unknown();
-    new_names[existing + 1] = NULL;
-    new_types[existing + 1] = NULL;
-    slot->field_names = new_names;
-    slot->field_types = new_types;
-}
-
-/* Walk a class_declaration / interface_declaration / enum_declaration body
- * and append each field_declaration to its containing class's registry
- * field arrays. Recurses into nested type declarations. */
-static void populate_class_fields_from_ast(JavaLSPContext *ctx, CBMTypeRegistry *reg,
-                                           TSNode class_node, const char *enclosing_class_qn) {
-    if (ts_node_is_null(class_node))
-        return;
-    const char *kind = ts_node_type(class_node);
-    if (strcmp(kind, "class_declaration") != 0 && strcmp(kind, "interface_declaration") != 0 &&
-        strcmp(kind, "enum_declaration") != 0 && strcmp(kind, "record_declaration") != 0) {
-        return;
-    }
-    TSNode name_node = ts_node_child_by_field_name(class_node, "name", 4);
-    if (ts_node_is_null(name_node))
-        return;
-    char *cname = java_node_text(ctx, name_node);
-    if (!cname)
-        return;
-
-    char *class_qn;
-    if (enclosing_class_qn) {
-        class_qn = cbm_arena_sprintf(ctx->arena, "%s.%s", enclosing_class_qn, cname);
-    } else if (ctx->module_qn && ctx->module_qn[0]) {
-        class_qn = cbm_arena_sprintf(ctx->arena, "%s.%s", ctx->module_qn, cname);
-    } else {
-        class_qn = cbm_arena_strdup(ctx->arena, cname);
-    }
-
-    TSNode body = java_type_declaration_body(class_node);
-    if (ts_node_is_null(body))
-        return;
-    /* Snapshot enclosing-class stack so java_parse_type_node sees inner-class
-     * scope when parsing field types like `Greeter` inside class `Main`. */
-    const char *saved_enc = ctx->enclosing_class_qn;
-    ctx->enclosing_class_qn = class_qn;
-    cbm_java_push_enclosing_class(ctx, class_qn);
-
-    uint32_t n = ts_node_named_child_count(body);
-    for (uint32_t i = 0; i < n; i++) {
-        TSNode c = ts_node_named_child(body, i);
-        const char *ck = ts_node_type(c);
-        if (strcmp(ck, "field_declaration") == 0) {
-            TSNode tn = ts_node_child_by_field_name(c, "type", 4);
-            const CBMType *ftype =
-                ts_node_is_null(tn) ? cbm_type_unknown() : java_parse_type_node(ctx, tn);
-            uint32_t fcc = ts_node_named_child_count(c);
-            for (uint32_t j = 0; j < fcc; j++) {
-                TSNode dec = ts_node_named_child(c, j);
-                if (strcmp(ts_node_type(dec), "variable_declarator") != 0)
-                    continue;
-                TSNode dname = ts_node_child_by_field_name(dec, "name", 4);
-                if (ts_node_is_null(dname))
-                    continue;
-                char *fname = java_node_text(ctx, dname);
-                if (fname)
-                    append_field_to_class(reg, ctx->arena, class_qn, fname, ftype);
-            }
-        } else if (strcmp(ck, "class_declaration") == 0 ||
-                   strcmp(ck, "interface_declaration") == 0 ||
-                   strcmp(ck, "enum_declaration") == 0 || strcmp(ck, "record_declaration") == 0) {
-            populate_class_fields_from_ast(ctx, reg, c, class_qn);
-        }
-    }
-    cbm_java_pop_enclosing_class(ctx);
-    ctx->enclosing_class_qn = saved_enc;
-}
-
-void java_lsp_populate_fields_c(JavaLSPContext *ctx, CBMTypeRegistry *reg, TSNode class_node) {
-    populate_class_fields_from_ast(ctx, reg, class_node, NULL);
-}
-#endif
 
 /* ── Top-level entry: cbm_run_java_lsp ────────────────────────────── */
 

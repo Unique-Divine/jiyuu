@@ -4319,7 +4319,7 @@ static bool jlsp_fields_match(CBMArena *arena, const CBMTypeRegistry *reg,
     return !row->field_names[i] && !row->field_types[i];
 }
 
-TEST(jlsp_field_metadata_parity) {
+TEST(jlsp_field_metadata_regression) {
     const struct {
         const char *source;
         bool bare_module;
@@ -4402,64 +4402,50 @@ TEST(jlsp_field_metadata_parity) {
         });
         cbm_registry_finalize(&shared);
 
-        CBMTypeRegistry regs[2];
-        void (*populate[])(JavaLSPContext *, CBMTypeRegistry *, TSNode) = {
-            java_lsp_populate_fields_c, java_lsp_populate_fields,
-        };
+        CBMTypeRegistry reg;
         int expected_rows = cases[i].rows[1].owner ? 2 : 1;
-        for (size_t impl = 0; impl < sizeof(populate) / sizeof(populate[0]); impl++) {
-            CBMTypeRegistry *reg = &regs[impl];
-            cbm_registry_init(reg, &arena);
-            reg->fallback = &shared;
-            for (size_t j = 0; j < sizeof(cases[i].rows) / sizeof(cases[i].rows[0]); j++) {
-                const JavaFieldFixture *row = &cases[i].rows[j];
-                if (!row->owner)
-                    break;
-                const char *dot = strrchr(row->owner, '.');
-                cbm_registry_add_type(reg, (CBMRegisteredType){
-                    .qualified_name = row->owner, .short_name = dot ? dot + 1 : row->owner,
-                    .field_names = row->seeded ? seed_names : NULL,
-                    .field_types = row->seeded ? seed_types : NULL,
-                });
-            }
-            if (cases[i].indexed)
-                cbm_registry_index_types_into(reg, &arena);
-
-            JavaLSPContext ctx;
-            java_lsp_init(&ctx, &arena, source, (int)len, reg, NULL, module, NULL);
-            const char *saved = "fixture.Saved";
-            const char *stack[4] = {saved};
-            ctx.enclosing_class_qn = saved;
-            ctx.enclosing_class_stack = stack;
-            ctx.enclosing_class_depth = 1;
-            ctx.enclosing_class_cap = (int)(sizeof(stack) / sizeof(stack[0]));
-            CBMScope *scope = ctx.current_scope;
-            uint32_t children = ts_node_is_null(root) ? 0 : ts_node_named_child_count(root);
-            if (children == 0)
-                populate[impl](&ctx, reg, root);
-            for (uint32_t j = 0; j < children; j++)
-                populate[impl](&ctx, reg, ts_node_named_child(root, j));
-            if (ctx.enclosing_class_qn != saved || ctx.enclosing_class_depth != 1 ||
-                ctx.enclosing_class_stack[0] != saved || ctx.current_scope != scope ||
-                reg->type_count != expected_rows ||
-                shared.types[0].field_names != seed_names || shared.types[0].field_types != seed_types) {
-                printf("\n  Java field metadata case %zu, implementation %zu changed context or fallback\n",
-                       i, impl);
-                failed++;
-            }
-            for (int j = 0; j < expected_rows && j < reg->type_count; j++) {
-                if (!jlsp_fields_match(&arena, reg, &reg->types[j], &cases[i].rows[j])) {
-                    printf("\n  Java field metadata case %zu, implementation %zu differed at row %d\n",
-                           i, impl, j);
-                    failed++;
-                }
-            }
+        cbm_registry_init(&reg, &arena);
+        reg.fallback = &shared;
+        for (size_t j = 0; j < sizeof(cases[i].rows) / sizeof(cases[i].rows[0]); j++) {
+            const JavaFieldFixture *row = &cases[i].rows[j];
+            if (!row->owner)
+                break;
+            const char *dot = strrchr(row->owner, '.');
+            cbm_registry_add_type(&reg, (CBMRegisteredType){
+                .qualified_name = row->owner, .short_name = dot ? dot + 1 : row->owner,
+                .field_names = row->seeded ? seed_names : NULL,
+                .field_types = row->seeded ? seed_types : NULL,
+            });
         }
-        for (int j = 0; j < expected_rows && j < regs[0].type_count && j < regs[1].type_count; j++) {
-            const CBMRegisteredType *c = &regs[0].types[j], *rust = &regs[1].types[j];
-            if (!jlsp_equal_file_def_names(c->field_names, rust->field_names) ||
-                !jlsp_equal_file_def_types(c->field_types, rust->field_types)) {
-                printf("\n  Java field metadata case %zu, row %d differed between C and Rust\n", i, j);
+        if (cases[i].indexed)
+            cbm_registry_index_types_into(&reg, &arena);
+
+        JavaLSPContext ctx;
+        java_lsp_init(&ctx, &arena, source, (int)len, &reg, NULL, module, NULL);
+        const char *saved = "fixture.Saved";
+        const char *stack[4] = {saved};
+        ctx.enclosing_class_qn = saved;
+        ctx.enclosing_class_stack = stack;
+        ctx.enclosing_class_depth = 1;
+        ctx.enclosing_class_cap = (int)(sizeof(stack) / sizeof(stack[0]));
+        CBMScope *scope = ctx.current_scope;
+        uint32_t children = ts_node_is_null(root) ? 0 : ts_node_named_child_count(root);
+        if (children == 0)
+            java_lsp_populate_fields(&ctx, &reg, root);
+        for (uint32_t j = 0; j < children; j++)
+            java_lsp_populate_fields(&ctx, &reg, ts_node_named_child(root, j));
+        if (ctx.enclosing_class_qn != saved || ctx.enclosing_class_depth != 1 ||
+            ctx.enclosing_class_stack[0] != saved || ctx.current_scope != scope ||
+            reg.type_count != expected_rows ||
+            shared.types[0].field_names != seed_names || shared.types[0].field_types != seed_types) {
+            printf("\n  Java field metadata case %zu changed context or fallback\n",
+                   i);
+            failed++;
+        }
+        for (int j = 0; j < expected_rows && j < reg.type_count; j++) {
+            if (!jlsp_fields_match(&arena, &reg, &reg.types[j], &cases[i].rows[j])) {
+                printf("\n  Java field metadata case %zu differed at row %d\n",
+                       i, j);
                 failed++;
             }
         }
@@ -4469,7 +4455,7 @@ TEST(jlsp_field_metadata_parity) {
     }
     ts_parser_delete(parser);
     ASSERT_EQ(0, failed);
-    printf("\n  Compared %zu Java field metadata cases in C and Rust.\n", count);
+    printf("\n  Verified %zu Java field metadata cases.\n", count);
     PASS();
 }
 
@@ -4491,7 +4477,7 @@ void suite_java_lsp(void) {
     RUN_TEST(jlsp_call_walk_regression);
     RUN_TEST(jlsp_file_defs_regression);
     RUN_TEST(jlsp_signature_patch_regression);
-    RUN_TEST(jlsp_field_metadata_parity);
+    RUN_TEST(jlsp_field_metadata_regression);
     /* Strings / java.lang */
     RUN_TEST(jlsp_string_length);
     RUN_TEST(jlsp_string_concat_method);

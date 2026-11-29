@@ -131,9 +131,6 @@ void java_lsp_patch_signatures(JavaLSPContext *ctx, CBMTypeRegistry *reg, TSNode
 
 /* Populate field metadata for a class and its nested declarations. */
 void java_lsp_populate_fields(JavaLSPContext *ctx, CBMTypeRegistry *reg, TSNode class_node);
-#ifdef CBM_ENABLE_TEST_SEAMS
-void java_lsp_populate_fields_c(JavaLSPContext *ctx, CBMTypeRegistry *reg, TSNode class_node);
-#endif
 
 /* Evaluate the type of an arbitrary Java expression node. May return
  * cbm_type_unknown(); never returns NULL. */
