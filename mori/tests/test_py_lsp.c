@@ -3213,6 +3213,111 @@ static char *pylsp_long_chain_source(bool receiver, int links) {
     return src;
 }
 
+static CBMFileResult *extract_py_eval_cache_case(const char *source, bool use_c, int fail_after,
+                                                 bool depth_failure, uint64_t *work) {
+    cbm_py_lsp_test_use_c_eval_cache(use_c);
+    cbm_py_lsp_test_memo_fail_after(fail_after);
+    cbm_py_lsp_test_depth_fail(depth_failure);
+    (void)cbm_lsp_work_take();
+    CBMFileResult *result = extract_py(source);
+    *work = cbm_lsp_work_take();
+    cbm_py_lsp_test_depth_fail(false);
+    cbm_py_lsp_test_memo_fail_after(-1);
+    cbm_py_lsp_test_use_c_eval_cache(false);
+    return result;
+}
+
+static int compare_py_eval_cache(const char *source, int fail_after, bool depth_failure,
+                                 const char *expected_error, int min_resolved) {
+    uint64_t c_work, rust_work;
+    CBMFileResult *c = extract_py_eval_cache_case(source, true, fail_after, depth_failure, &c_work);
+    CBMFileResult *rust =
+        extract_py_eval_cache_case(source, false, fail_after, depth_failure, &rust_work);
+    ASSERT_NOT_NULL(c);
+    ASSERT_NOT_NULL(rust);
+    ASSERT_EQ(c->has_error, expected_error != NULL);
+    ASSERT_EQ(c->lsp_skipped, expected_error != NULL);
+    ASSERT_STR_EQ(c->error_msg, expected_error);
+    ASSERT_EQ(rust->has_error, c->has_error);
+    ASSERT_EQ(rust->lsp_skipped, c->lsp_skipped);
+    ASSERT_STR_EQ(rust->error_msg, c->error_msg);
+    ASSERT_EQ(rust_work, c_work);
+    ASSERT_GTE(c->resolved_calls.count, min_resolved);
+    if (expected_error)
+        ASSERT_EQ(c->resolved_calls.count, 0);
+    ASSERT_EQ(rust->resolved_calls.count, c->resolved_calls.count);
+    for (int i = 0; i < c->resolved_calls.count; ++i) {
+        const CBMResolvedCall *a = &c->resolved_calls.items[i];
+        const CBMResolvedCall *b = &rust->resolved_calls.items[i];
+        ASSERT_STR_EQ(b->caller_qn, a->caller_qn);
+        ASSERT_STR_EQ(b->callee_qn, a->callee_qn);
+        ASSERT_STR_EQ(b->strategy, a->strategy);
+        ASSERT_STR_EQ(b->reason, a->reason);
+        ASSERT_STR_EQ(b->callee_sig, a->callee_sig);
+        ASSERT_EQ(b->kind, a->kind);
+        ASSERT_EQ(b->source_origin, a->source_origin);
+        ASSERT_EQ(b->site_start_byte, a->site_start_byte);
+        ASSERT_EQ(b->site_end_byte, a->site_end_byte);
+        ASSERT(b->confidence == a->confidence);
+    }
+    ASSERT_EQ(rust->calls.count, c->calls.count);
+    for (int i = 0; i < c->calls.count; ++i) {
+        const CBMCall *a = &c->calls.items[i];
+        const CBMCall *b = &rust->calls.items[i];
+        ASSERT_STR_EQ(b->callee_name, a->callee_name);
+        ASSERT_STR_EQ(b->enclosing_func_qn, a->enclosing_func_qn);
+        ASSERT_EQ(b->site_start_byte, a->site_start_byte);
+        ASSERT_EQ(b->site_end_byte, a->site_end_byte);
+        ASSERT_EQ(b->requires_lsp_resolution, a->requires_lsp_resolution);
+    }
+    cbm_free_result(c);
+    cbm_free_result(rust);
+    PASS();
+}
+
+TEST(pylsp_eval_cache_empty_parity) {
+    return compare_py_eval_cache("", -1, false, NULL, 0);
+}
+
+TEST(pylsp_eval_cache_scope_replay_parity) {
+    static const char source[] =
+        "class A:\n"
+        "    def __add__(self, other): return self\n"
+        "class B:\n"
+        "    def __add__(self, other): return self\n"
+        "def run(a: A, b: B, flag: bool):\n"
+        "    combine = lambda x: x + x\n"
+        "    combine(a)\n"
+        "    combine(b)\n"
+        "    return (([a][0] if flag else b if flag else a))\n";
+    return compare_py_eval_cache(source, -1, false, NULL, 1);
+}
+
+TEST(pylsp_eval_cache_long_chain_parity) {
+    for (int receiver = 0; receiver < 2; ++receiver) {
+        char *source = pylsp_long_chain_source(receiver != 0, pylsp_long_chain_sizes[0]);
+        ASSERT_NOT_NULL(source);
+        int result = compare_py_eval_cache(source, -1, false, NULL, 3);
+        free(source);
+        ASSERT_EQ(result, 0);
+    }
+    PASS();
+}
+
+TEST(pylsp_eval_cache_failures_parity) {
+    int length = 0;
+    char *source = pylsp_work_fixture(200, &length);
+    ASSERT_NOT_NULL(source);
+    int initial = compare_py_eval_cache(source, 0, false, CBM_PY_LSP_MEMO_ERROR, 0);
+    int growth = compare_py_eval_cache(source, 1, false, CBM_PY_LSP_MEMO_ERROR, 0);
+    int depth = compare_py_eval_cache(source, -1, true, CBM_PY_LSP_DEPTH_ERROR, 0);
+    free(source);
+    ASSERT_EQ(initial, 0);
+    ASSERT_EQ(growth, 0);
+    ASSERT_EQ(depth, 0);
+    PASS();
+}
+
 /* The full per-file extraction runs at the smallest size only: its Python
  * usage pass climbs every identifier's ancestors with ts_node_parent, itself
  * O(depth), which is cubic in one deep expression -- a separate cost outside
@@ -6239,6 +6344,10 @@ SUITE(py_lsp) {
     RUN_TEST(pylsp_registry_text_empty);
     RUN_TEST(pylsp_registry_text_order_and_duplicates);
     RUN_TEST(pylsp_registry_text_long_lists);
+    RUN_TEST(pylsp_eval_cache_empty_parity);
+    RUN_TEST(pylsp_eval_cache_scope_replay_parity);
+    RUN_TEST(pylsp_eval_cache_long_chain_parity);
+    RUN_TEST(pylsp_eval_cache_failures_parity);
     RUN_TEST(pylsp_range_order_boundaries_and_null_contract);
     RUN_TEST(pylsp_range_growth_rebuild_seal_and_independent_failure);
     RUN_TEST(pylsp_range_invalid_snapshot_uses_complete_scan);
