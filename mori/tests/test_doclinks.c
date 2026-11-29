@@ -1674,6 +1674,96 @@ TEST(doclinks_cs_using_resolution) {
     PASS();
 }
 
+TEST(doclinks_cs_scope_transaction_parity) {
+    const char *paths[] = {"a/tests/Hidden.cs", "b/Bad.cs", "c/Repair.cs"};
+    const char *texts[] = {
+        "namespace Hidden { public class Target { } }\n",
+        "namespace Hidden { public class Rejected { } }\n"
+        "namespace Ghost { public class Lost { } }\n",
+        "namespace Other { public class Helper { } }\n"
+        "namespace Ghost { public class Restored { } }\n",
+    };
+    CBMFileResult *results[3];
+    for (size_t i = 0; i < sizeof(results) / sizeof(results[0]); i++) {
+        results[i] = dm_extract(texts[i], CBM_LANG_CSHARP, paths[i]);
+        ASSERT_NOT_NULL(results[i]);
+        ASSERT_NOT_NULL(results[i]->doc_scope);
+    }
+    // The bad outer index is decoded after the preceding namespaces and types.
+    char bad_scope[1024];
+    int len = snprintf(bad_scope, sizeof(bad_scope), "%sT\t0\t1\t1\tc\t99\tBroken\t\t\n",
+                       results[1]->doc_scope);
+    ASSERT_GT(len, 0);
+    ASSERT_LT((size_t)len, sizeof(bad_scope));
+
+    cbm_gbuf_t *graph = cbm_gbuf_new("p", ".");
+    ASSERT_NOT_NULL(graph);
+    ASSERT_GT(cbm_gbuf_upsert_node(graph, "Class", "Target", "p.a.tests.Hidden.Target",
+                                  paths[0], 1, 1, NULL), 0);
+    ASSERT_GT(cbm_gbuf_upsert_node(graph, "Class", "Restored", "p.c.Repair.Restored",
+                                  paths[2], 2, 2, NULL), 0);
+    const cbm_pipeline_ctx_t ctx = {.project_name = "p"};
+    cbm_doclink_file_t files[] = {
+        {.rel_path = paths[0], .scope = results[0]->doc_scope, .run_file = 0},
+        {.rel_path = paths[1], .scope = bad_scope, .run_file = 1},
+        {.rel_path = paths[2], .scope = results[2]->doc_scope, .run_file = 2},
+        {.rel_path = "Docs.cs", .run_file = 3},
+    };
+    const cbm_doclink_build_in_t in = {
+        .ctx = &ctx, .graph = graph, .files = files, .file_count = 4, .run_file_count = 4,
+    };
+    const cbm_doclink_resolver_t *resolver = &cbm_doclink_cs_resolver;
+    void *index = resolver->build(&in);
+    cbm_doclink_cs_test_use_c_scope_transactions(true);
+    void *c_index = resolver->build(&in);
+    cbm_doclink_cs_test_use_c_scope_transactions(false);
+    ASSERT_NOT_NULL(index);
+    ASSERT_NOT_NULL(c_index);
+
+    const struct {
+        const char *raw;
+        int run_file;
+        const char *target;
+        cbm_doclink_reason_t reason;
+    } cases[] = {
+        {"Ghost.Restored", 3, "p.c.Repair.Restored", CBM_DOCLINK_REASON_MISSING},
+        {"Hidden.Target", 3, NULL, CBM_DOCLINK_REASON_TEST_ONLY},
+        {"Rejected", 3, NULL, CBM_DOCLINK_REASON_GRAPH_GAP},
+        {"Ghost.Restored", 1, NULL, CBM_DOCLINK_REASON_GRAPH_GAP},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const CBMDocLink link = {.raw = cases[i].raw, .def_line = 1};
+        cbm_doclink_outcome_t out = {0};
+        cbm_doclink_outcome_t c = {0};
+        resolver->resolve(index, NULL, cases[i].run_file, &link, graph, &out);
+        resolver->resolve(c_index, NULL, cases[i].run_file, &link, graph, &c);
+        ASSERT_EQ(out.kind, c.kind);
+        ASSERT_EQ(out.reason, c.reason);
+        ASSERT_EQ(out.exact, c.exact);
+        ASSERT_EQ(out.target_first, c.target_first);
+        ASSERT_EQ(out.target_last, c.target_last);
+        ASSERT_TRUE(out.target == c.target);
+        if (cases[i].target) {
+            ASSERT_EQ(out.kind, CBM_DOCLINK_EDGE);
+            ASSERT_NOT_NULL(out.target);
+            ASSERT_STR_EQ(out.target->qualified_name, cases[i].target);
+        } else {
+            ASSERT_EQ(out.kind, CBM_DOCLINK_UNRESOLVED);
+            ASSERT_EQ(out.reason, cases[i].reason);
+            ASSERT_NULL(out.target);
+        }
+    }
+    resolver->destroy(c_index);
+    resolver->destroy(index);
+    files[1].run_file = -1;
+    ASSERT_NULL(resolver->build(&in));
+    cbm_gbuf_free(graph);
+    for (size_t i = 0; i < sizeof(results) / sizeof(results[0]); i++) {
+        cbm_free_result(results[i]);
+    }
+    PASS();
+}
+
 /* ── Suite ───────────────────────────────────────────────────────── */
 
 SUITE(doclinks) {
@@ -1724,4 +1814,5 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_cs_units);
     RUN_TEST(doclinks_cs_entity_build);
     RUN_TEST(doclinks_cs_using_resolution);
+    RUN_TEST(doclinks_cs_scope_transaction_parity);
 }
