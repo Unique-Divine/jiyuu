@@ -38,6 +38,12 @@
 #include <string.h>
 
 extern const TSLanguage *tree_sitter_kotlin(void);
+extern void cbm_kotlin_bind_assignment(KotlinLSPContext *ctx, CBMScope **scope,
+                                        const CBMTypeRegistry *registry, const TSNode *assignment);
+extern void cbm_kotlin_invalidate_branch_aliases(KotlinLSPContext *ctx, CBMScope *scope,
+                                                  const TSNode *node);
+extern void cbm_kotlin_bind_assignment_c(KotlinLSPContext *ctx, TSNode assignment);
+extern void cbm_kotlin_invalidate_branch_aliases_c(KotlinLSPContext *ctx, TSNode node);
 extern void cbm_kotlin_bind_function_parameters(KotlinLSPContext *ctx, CBMArena *arena,
                                                   CBMScope *scope, const CBMType *this_type,
                                                   const TSNode *function);
@@ -2796,9 +2802,111 @@ TEST(ktlsp_function_parameters_regression) {
     PASS();
 }
 
+TEST(ktlsp_assignment_alias_parity) {
+    const struct {
+        const char *statement;
+        bool branch;
+        const char *target;
+        const char *strategy;
+        CBMResolvedKind kind;
+    } cases[] = {
+        {.statement = "", .target = "demo.original"},
+        {"ref = ::replacement", false, "demo.replacement", "lsp_kt_callable_ref",
+         CBM_RESOLVED_CALL_REFERENCE},
+        {"ref = replacement()", false, NULL, "lsp_kt_top_level", CBM_RESOLVED_INVOCATION},
+        {.statement = "unbound = ::replacement", .target = "demo.original"},
+        {.statement = "holder.ref = ::replacement", .target = "demo.original"},
+        {.statement = "if (true) {\n ref = ::replacement\n ref = ::replacement\n }", .branch = true},
+        {.statement = "if (true) {\n val deferred = { ref = ::replacement }\n"
+                      " fun nested() { ref = ::replacement }\n }",
+         .branch = true, .target = "demo.original"},
+    };
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_kotlin()));
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    cbm_registry_add_func(&registry, (CBMRegisteredFunc){
+        .qualified_name = "demo.replacement", .short_name = "replacement",
+    });
+    const CBMType *type = cbm_type_named(&arena, "demo.Callable");
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const char *prefix = "fun check() {\n";
+        const char *source = cbm_arena_sprintf(&arena, "%s%s\n}\n", prefix, cases[i].statement);
+        int len = (int)strlen(source);
+        TSTree *tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)len);
+        ASSERT_NOT_NULL(tree);
+        TSNode root = ts_tree_root_node(tree);
+        ASSERT_TRUE(!ts_node_has_error(root));
+        TSNode node = {0};
+        if (cases[i].statement[0]) {
+            uint32_t start = (uint32_t)strlen(prefix);
+            uint32_t end = start + (uint32_t)strlen(cases[i].statement);
+            node = ts_node_named_descendant_for_byte_range(root, start, end);
+            ASSERT_STR_EQ(cases[i].branch ? "if_expression" : "assignment", ts_node_type(node));
+        }
+        CBMResolvedCallArray rust_calls = {0}, c_calls = {0};
+        KotlinLSPContext rust, c;
+        kotlin_lsp_init(&rust, &arena, source, len, &registry, "demo", "demo.Main", "demo", NULL,
+                        &rust_calls);
+        kotlin_lsp_init(&c, &arena, source, len, &registry, "demo", "demo.Main", "demo", NULL,
+                        &c_calls);
+        rust.enclosing_func_qn = c.enclosing_func_qn = "demo.check";
+        cbm_scope_bind_callable(rust.current_scope, "ref", type, "demo.original");
+        cbm_scope_bind_callable(c.current_scope, "ref", type, "demo.original");
+        rust.current_scope = cbm_scope_push(&arena, rust.current_scope);
+        c.current_scope = cbm_scope_push(&arena, c.current_scope);
+        if (cases[i].branch) {
+            cbm_kotlin_invalidate_branch_aliases(&rust, rust.current_scope, &node);
+            cbm_kotlin_invalidate_branch_aliases_c(&c, node);
+        } else {
+            cbm_kotlin_bind_assignment(&rust, &rust.current_scope, &registry, &node);
+            cbm_kotlin_bind_assignment_c(&c, node);
+        }
+        ASSERT_STR_EQ(cbm_scope_lookup_callable(c.current_scope, "ref"),
+                      cbm_scope_lookup_callable(rust.current_scope, "ref"));
+        ASSERT_STR_EQ(cases[i].target, cbm_scope_lookup_callable(rust.current_scope, "ref"));
+        ASSERT_TRUE(cbm_scope_lookup_local(rust.current_scope, "ref") == NULL);
+        ASSERT_TRUE(cbm_scope_lookup_local(c.current_scope, "ref") == NULL);
+        ASSERT_TRUE(cbm_type_equal(type, cbm_scope_lookup(rust.current_scope, "ref")));
+        ASSERT_TRUE(cbm_type_equal(cbm_scope_lookup(c.current_scope, "ref"),
+                                   cbm_scope_lookup(rust.current_scope, "ref")));
+        ASSERT_EQ(c_calls.count, rust_calls.count);
+        ASSERT_EQ(cases[i].strategy != NULL, rust_calls.count);
+        if (rust_calls.count) {
+            const CBMResolvedCall *actual = &rust_calls.items[0];
+            const CBMResolvedCall *expected = &c_calls.items[0];
+            ASSERT_STR_EQ(expected->caller_qn, actual->caller_qn);
+            ASSERT_STR_EQ(expected->callee_qn, actual->callee_qn);
+            ASSERT_STR_EQ(expected->strategy, actual->strategy);
+            ASSERT_STR_EQ(expected->reason, actual->reason);
+            ASSERT_STR_EQ(expected->callee_sig, actual->callee_sig);
+            ASSERT_EQ(expected->kind, actual->kind);
+            ASSERT_TRUE(expected->confidence == actual->confidence);
+            ASSERT_EQ(expected->site_start_byte, actual->site_start_byte);
+            ASSERT_EQ(expected->site_end_byte, actual->site_end_byte);
+            ASSERT_EQ(expected->source_origin, actual->source_origin);
+            ASSERT_STR_EQ("demo.check", actual->caller_qn);
+            ASSERT_STR_EQ("demo.replacement", actual->callee_qn);
+            ASSERT_STR_EQ(cases[i].strategy, actual->strategy);
+            ASSERT_EQ(cases[i].kind, actual->kind);
+            ASSERT_TRUE(actual->confidence == 0.95f);
+            ASSERT_TRUE(actual->site_end_byte > actual->site_start_byte);
+        }
+        ts_tree_delete(tree);
+    }
+    cbm_arena_destroy(&arena);
+    ts_parser_delete(parser);
+    printf("\n  Verified %zu Kotlin assignment alias cases.\n", sizeof(cases) / sizeof(cases[0]));
+    PASS();
+}
+
 /* ── suite registration ────────────────────────────────────── */
 
 SUITE(kotlin_lsp) {
+    RUN_TEST(ktlsp_assignment_alias_parity);
     RUN_TEST(ktlsp_type_node_regression);
     RUN_TEST(ktlsp_builtins_regression);
     RUN_TEST(ktlsp_member_lookup_regression);
