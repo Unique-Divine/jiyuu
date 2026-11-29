@@ -2241,6 +2241,177 @@ TEST(tslsp_shape_sweep_field_limit) {
     return check_shape_sweep(source, 3);
 }
 
+TEST(tslsp_registry_population_file_members) {
+    const char *bases[] = {" extends Base<T>", "implements lib.Mixin", NULL};
+    CBMDefinition defs[] = {
+        {.label = "Class", .qualified_name = "test.main.Box", .name = "Box",
+         .base_classes = bases},
+        {.label = "Method", .qualified_name = "test.main.Box.read", .name = "read"},
+        {.label = "Method", .qualified_name = "test.main.Auto.run", .name = "run"},
+        {.label = "Method", .qualified_name = "test.main.Box.write", .name = "write"},
+        {.label = "Method", .qualified_name = "test.main.Box.read", .name = "read"},
+        {.label = "Variable", .qualified_name = "test.main.ignored", .name = "ignored"},
+    };
+    CBMFileResult file = {0};
+    file.defs.items = defs;
+    file.defs.count = sizeof(defs) / sizeof(defs[0]);
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    for (int i = 0; i < 2; i++) {
+        CBMTypeRegistry reg;
+        cbm_registry_init(&reg, &arena);
+        cbm_ts_lsp_test_register_file_defs(&arena, &reg, &file, "test.main", i == 0);
+        ASSERT_EQ(reg.type_count, 2);
+        ASSERT_EQ(reg.func_count, 4);
+        const CBMRegisteredType *box = &reg.types[0];
+        ASSERT_STR_EQ(box->qualified_name, "test.main.Box");
+        ASSERT_STR_EQ(box->embedded_types[0], "test.main.Base");
+        ASSERT_STR_EQ(box->embedded_types[1], "lib.Mixin");
+        ASSERT_NULL(box->embedded_types[2]);
+        ASSERT_STR_EQ(box->method_names[0], "read");
+        ASSERT_STR_EQ(box->method_names[1], "write");
+        ASSERT_STR_EQ(box->method_names[2], "read");
+        ASSERT_NULL(box->method_names[3]);
+        ASSERT_STR_EQ(box->method_qns[1], "test.main.Box.write");
+        ASSERT_STR_EQ(reg.types[1].short_name, "Auto");
+        ASSERT_STR_EQ(reg.types[1].method_qns[0], "test.main.Auto.run");
+        ASSERT_STR_EQ(reg.funcs[1].receiver_type, "test.main.Auto");
+    }
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+TEST(tslsp_registry_population_file_signatures) {
+    const char *ordered[] = {"number", "?", "number"};
+    const char *legacy_names[] = {"arg", NULL};
+    const char *legacy_types[] = {"string", NULL};
+    CBMDefinition defs[] = {
+        {.label = "Function", .qualified_name = "test.main.ordered", .name = "ordered",
+         .return_type = ": number", .return_types = legacy_types,
+         .signature_param_types = ordered, .signature_param_count = 3,
+         .param_names = legacy_names, .param_types = legacy_types},
+        {.label = "Function", .qualified_name = "test.main.legacy", .name = "legacy",
+         .return_types = legacy_types, .param_names = legacy_names, .param_types = legacy_types},
+        {.label = "Function", .qualified_name = "test.main.empty", .name = "empty",
+         .signature_param_types = ordered, .param_names = legacy_names,
+         .param_types = legacy_types},
+    };
+    CBMFileResult file = {0};
+    file.defs.items = defs;
+    file.defs.count = sizeof(defs) / sizeof(defs[0]);
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    const CBMType *number = cbm_type_builtin(&arena, "number");
+    const CBMType *string = cbm_type_builtin(&arena, "string");
+    long budgets[2];
+    for (int i = 0; i < 2; i++) {
+        CBMTypeRegistry reg;
+        cbm_registry_init(&reg, &arena);
+        cbm_ts_lsp_test_set_type_budget(10000);
+        cbm_ts_lsp_test_register_file_defs(&arena, &reg, &file, "test.main", i == 0);
+        budgets[i] = cbm_ts_lsp_test_budget_remaining();
+        ASSERT_EQ(reg.func_count, 3);
+        ASSERT_EQ(reg.type_count, 0);
+        const CBMType *sig = reg.funcs[0].signature;
+        ASSERT_NULL(sig->data.func.param_names);
+        ASSERT(cbm_type_equal(sig->data.func.param_types[0], number));
+        ASSERT(cbm_type_is_unknown(sig->data.func.param_types[1]));
+        ASSERT(cbm_type_equal(sig->data.func.param_types[2], number));
+        ASSERT_NULL(sig->data.func.param_types[3]);
+        ASSERT(cbm_type_equal(sig->data.func.return_types[0], number));
+        ASSERT_NULL(sig->data.func.return_types[1]);
+        sig = reg.funcs[1].signature;
+        ASSERT_STR_EQ(sig->data.func.param_names[0], "arg");
+        ASSERT(cbm_type_equal(sig->data.func.param_types[0], string));
+        ASSERT(cbm_type_equal(sig->data.func.return_types[0], string));
+        sig = reg.funcs[2].signature;
+        ASSERT_NULL(sig->data.func.param_names);
+        ASSERT_NULL(sig->data.func.param_types);
+    }
+    ASSERT_EQ(budgets[0], budgets[1]);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+TEST(tslsp_registry_population_cross_shapes) {
+    CBMLSPDef def = {
+        .label = "Interface", .qualified_name = "lib.Box", .short_name = "Box",
+        .def_module_qn = "lib", .embedded_types = "lib.Base|lib.Mixin",
+        .field_defs = "first:number|ignored|last:string", .method_names_str = "read|write|read",
+    };
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    const CBMType *number = cbm_type_builtin(&arena, "number");
+    const CBMType *string = cbm_type_builtin(&arena, "string");
+    long budgets[3];
+    for (int i = 0; i < 3; i++) {
+        CBMTypeRegistry reg;
+        cbm_registry_init(&reg, &arena);
+        cbm_ts_lsp_test_set_type_budget(10000);
+        cbm_ts_lsp_test_register_cross_defs(&arena, &reg, &def, 1, i);
+        budgets[i] = cbm_ts_lsp_test_budget_remaining();
+        ASSERT_EQ(reg.type_count, 1);
+        ASSERT_EQ(reg.func_count, 0);
+        const CBMRegisteredType *box = &reg.types[0];
+        ASSERT_TRUE(box->is_interface);
+        ASSERT_STR_EQ(box->embedded_types[0], "lib.Base");
+        ASSERT_STR_EQ(box->embedded_types[1], "lib.Mixin");
+        ASSERT_NULL(box->embedded_types[2]);
+        ASSERT_STR_EQ(box->field_names[0], "first");
+        ASSERT_STR_EQ(box->field_names[1], "last");
+        ASSERT_NULL(box->field_names[2]);
+        ASSERT(cbm_type_equal(box->field_types[0], number));
+        ASSERT(cbm_type_equal(box->field_types[1], string));
+        ASSERT_NULL(box->field_types[2]);
+        ASSERT_STR_EQ(box->method_qns[0], "lib.Box.read");
+        ASSERT_STR_EQ(box->method_qns[1], "lib.Box.write");
+        ASSERT_STR_EQ(box->method_qns[2], "lib.Box.read");
+        ASSERT_NULL(box->method_qns[3]);
+    }
+    ASSERT_EQ(budgets[0], budgets[1]);
+    ASSERT_EQ(budgets[0], budgets[2]);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+TEST(tslsp_registry_population_cross_signatures) {
+    const char *ordered[] = {"number", "?", "number"};
+    CBMLSPDef def = {
+        .label = "Method", .qualified_name = "lib.Box.read", .short_name = "read",
+        .def_module_qn = "lib", .receiver_type = "lib.Box", .return_types = "string|number",
+        .signature_param_types = ordered, .signature_param_count = 3,
+    };
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    const CBMType *number = cbm_type_builtin(&arena, "number");
+    const CBMType *string = cbm_type_builtin(&arena, "string");
+    long budgets[3];
+    for (int i = 0; i < 3; i++) {
+        CBMTypeRegistry reg;
+        cbm_registry_init(&reg, &arena);
+        cbm_ts_lsp_test_set_type_budget(10000);
+        cbm_ts_lsp_test_register_cross_defs(&arena, &reg, &def, 1, i);
+        budgets[i] = cbm_ts_lsp_test_budget_remaining();
+        ASSERT_EQ(reg.type_count, 0);
+        ASSERT_EQ(reg.func_count, 1);
+        ASSERT_STR_EQ(reg.funcs[0].receiver_type, "lib.Box");
+        ASSERT_EQ(reg.funcs[0].min_params, -1);
+        const CBMType *sig = reg.funcs[0].signature;
+        ASSERT_NULL(sig->data.func.param_names);
+        ASSERT(cbm_type_equal(sig->data.func.param_types[0], number));
+        ASSERT(cbm_type_is_unknown(sig->data.func.param_types[1]));
+        ASSERT(cbm_type_equal(sig->data.func.param_types[2], number));
+        ASSERT_NULL(sig->data.func.param_types[3]);
+        ASSERT(cbm_type_equal(sig->data.func.return_types[0], string));
+        ASSERT(cbm_type_equal(sig->data.func.return_types[1], number));
+        ASSERT_NULL(sig->data.func.return_types[2]);
+    }
+    ASSERT_EQ(budgets[0], budgets[1]);
+    ASSERT_EQ(budgets[0], budgets[2]);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
 static int check_interface_signature(const char *source, const char *const *params,
                                      const char *return_type, int minimum) {
     TSParser *parser = ts_parser_new();
@@ -7949,6 +8120,10 @@ SUITE(ts_lsp) {
     RUN_TEST(tslsp_shape_sweep_class);
     RUN_TEST(tslsp_shape_sweep_overloads);
     RUN_TEST(tslsp_shape_sweep_field_limit);
+    RUN_TEST(tslsp_registry_population_file_members);
+    RUN_TEST(tslsp_registry_population_file_signatures);
+    RUN_TEST(tslsp_registry_population_cross_shapes);
+    RUN_TEST(tslsp_registry_population_cross_signatures);
     RUN_TEST(tslsp_walk_pending_count_rejects_overflow);
     RUN_TEST(tslsp_signature_walk_lookup_scales_linearly);
     RUN_TEST(tslsp_stress_declarations_past_stack_cap);
