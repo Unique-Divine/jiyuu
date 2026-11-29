@@ -43,7 +43,6 @@
 static void rust_resolve_calls_in_node(RustLSPContext *ctx, TSNode node);
 static void rust_emit_resolved_call(RustLSPContext *ctx, const char *callee_qn,
                                     const char *strategy, float confidence);
-static void rust_inject_syn_call(RustLSPContext *ctx, const char *callee_qn);
 static bool rust_map_source_range(const RustLSPContext *ctx, uint32_t start, uint32_t end,
                                   uint32_t *mapped_start, uint32_t *mapped_end);
 static void rust_emit_unresolved_call(RustLSPContext *ctx, const char *expr_text,
@@ -1435,86 +1434,6 @@ static void rust_emit_operator_call(RustLSPContext *ctx, const CBMType *receiver
     }
 }
 
-/* Map a Rust infix/index operator token to the std::ops trait method that
- * the compiler desugars it to. `a + b` calls `Add::add`, `a[i]` calls
- * `Index::index`, etc. Returns NULL for operators with no overloadable
- * trait method (comparison/logical operators route through PartialEq /
- * PartialOrd whose methods we don't model here — sound to skip). */
-const char *cbm_rust_binop_trait_method_c(const char *op_text) {
-    if (!op_text)
-        return NULL;
-    if (strcmp(op_text, "+") == 0)
-        return "add";
-    if (strcmp(op_text, "-") == 0)
-        return "sub";
-    if (strcmp(op_text, "*") == 0)
-        return "mul";
-    if (strcmp(op_text, "/") == 0)
-        return "div";
-    if (strcmp(op_text, "%") == 0)
-        return "rem";
-    if (strcmp(op_text, "&") == 0)
-        return "bitand";
-    if (strcmp(op_text, "|") == 0)
-        return "bitor";
-    if (strcmp(op_text, "^") == 0)
-        return "bitxor";
-    if (strcmp(op_text, "<<") == 0)
-        return "shl";
-    if (strcmp(op_text, ">>") == 0)
-        return "shr";
-    return NULL;
-}
-
-/* If `recv` is a user-defined NAMED type that defines operator method
- * `method` (via inherent impl or `impl <trait> for T`), emit a CALLS edge to
- * it. Models Rust operator-overload desugaring (`a + b` → T::add, `a[i]` →
- * T::index). Sound-only: we emit nothing when the operand type is unknown,
- * primitive, or the type has no such method registered — so we never guess on
- * built-in arithmetic. */
-void cbm_rust_emit_operator_c(RustLSPContext *ctx, const CBMType *recv, const char *method,
-                                    TSNode site) {
-    if (!recv || !method)
-        return;
-    const CBMType *base = recv;
-    while (base && (base->kind == CBM_TYPE_REFERENCE || base->kind == CBM_TYPE_POINTER)) {
-        base = (base->kind == CBM_TYPE_REFERENCE) ? base->data.reference.elem
-                                                  : base->data.pointer.elem;
-    }
-    /* Only user-defined named types — built-in arithmetic must not emit. */
-    if (!base || base->kind != CBM_TYPE_NAMED)
-        return;
-    const char *type_qn = base->data.named.qualified_name;
-    if (!type_qn || cbm_rust_is_primitive(type_qn))
-        return;
-    int impl_count = 0;
-    const CBMRegisteredFunc *m = rust_resolve_trait_method(ctx, type_qn, method, &impl_count, NULL);
-    if (m && m->qualified_name) {
-        uint32_t saved_start = ctx->emit_site_start_byte;
-        uint32_t saved_end = ctx->emit_site_end_byte;
-        uint32_t mapped_start = 0;
-        uint32_t mapped_end = 0;
-        bool mapped = !ts_node_is_null(site) &&
-                      rust_map_source_range(ctx, ts_node_start_byte(site), ts_node_end_byte(site),
-                                            &mapped_start, &mapped_end);
-        ctx->emit_site_start_byte = mapped ? mapped_start : 0;
-        ctx->emit_site_end_byte = mapped ? mapped_end : 0;
-        rust_emit_resolved_call(ctx, m->qualified_name, "lsp_operator_trait",
-                                CBM_RUST_CONF_OPERATOR);
-        /* `a + b` is a binary_expression, never a syntactic call node, so the
-         * extractor produced no CBMCall to pair with the resolved_call above.
-         * Inject one so the pipeline emits the CALLS edge. Inside a built-in
-         * expression macro rust_emit_resolved_call already injects through
-         * inject_syn_calls; outside it, inject explicitly. Generated
-         * macro_rules! source has no faithful mapped site and stays semantic
-         * only. */
-        if (mapped && ctx->inject_syn_calls == 0)
-            rust_inject_syn_call(ctx, m->qualified_name);
-        ctx->emit_site_start_byte = saved_start;
-        ctx->emit_site_end_byte = saved_end;
-    }
-}
-
 /* ── User-defined macro_rules! support ────────────────────────────
  *
  * Strategy: collect every `macro_rules!` definition in the file
@@ -1840,7 +1759,6 @@ void cbm_rust_output_push_resolution(RustLSPContext *ctx, const RustOutputResolu
 
 extern bool cbm_rust_map_source_range(const RustLSPContext *ctx, uint32_t start, uint32_t end,
                                       uint32_t *mapped_start, uint32_t *mapped_end);
-extern void cbm_rust_inject_synthetic_call(RustLSPContext *ctx, const char *callee);
 extern void cbm_rust_ensure_macro_carrier(RustLSPContext *ctx, const char *name, const char *callee);
 extern void cbm_rust_emit_resolved(RustLSPContext *ctx, const char *callee, const char *strategy,
                                    float confidence, const char *reason);
@@ -1851,10 +1769,6 @@ extern void cbm_rust_emit_reference(RustLSPContext *ctx, const char *callee, con
 static bool rust_map_source_range(const RustLSPContext *ctx, uint32_t start, uint32_t end,
                                   uint32_t *mapped_start, uint32_t *mapped_end) {
     return cbm_rust_map_source_range(ctx, start, end, mapped_start, mapped_end);
-}
-
-static void rust_inject_syn_call(RustLSPContext *ctx, const char *callee_qn) {
-    cbm_rust_inject_synthetic_call(ctx, callee_qn);
 }
 
 static void rust_ensure_known_macro_carrier(RustLSPContext *ctx, const char *macro_name,
