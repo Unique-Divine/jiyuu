@@ -2993,60 +2993,10 @@ static void kt_resolve_calls_in_node_inner(KotlinLSPContext *ctx, TSNode node) {
 extern void cbm_kotlin_bind_function_parameters(KotlinLSPContext *ctx, CBMArena *arena,
                                                   CBMScope *scope, const CBMType *this_type,
                                                   const TSNode *function);
-void cbm_kotlin_bind_function_parameters_c(KotlinLSPContext *ctx, TSNode func_node);
 
 static void kt_bind_function_params(KotlinLSPContext *ctx, TSNode func_node) {
     cbm_kotlin_bind_function_parameters(ctx, ctx->arena, ctx->current_scope, ctx->this_type,
                                           &func_node);
-}
-
-void cbm_kotlin_bind_function_parameters_c(KotlinLSPContext *ctx, TSNode func_node) {
-    TSNode params = kt_field_named(func_node, "parameters");
-    if (ts_node_is_null(params)) {
-        params = kt_child_kind(func_node, "function_value_parameters");
-    }
-    if (ts_node_is_null(params)) {
-        return;
-    }
-    uint32_t nc = ts_node_named_child_count(params);
-    for (uint32_t i = 0; i < nc; i++) {
-        TSNode p = ts_node_named_child(params, i);
-        if (!kt_node_is(p, "parameter") && !kt_node_is(p, "_lambda_parameter")) {
-            continue;
-        }
-        TSNode name = kt_field_named(p, "name");
-        if (ts_node_is_null(name)) {
-            name = kt_name_child(p);
-        }
-        if (ts_node_is_null(name)) {
-            name = kt_child_kind_named(p, "simple_identifier");
-        }
-        if (ts_node_is_null(name)) {
-            continue;
-        }
-        char *pname = kt_node_text(ctx, name);
-        if (!pname) {
-            continue;
-        }
-        TSNode type_node = kt_field_named(p, "type");
-        if (ts_node_is_null(type_node)) {
-            type_node = kt_child_kind(p, "type");
-        }
-        if (ts_node_is_null(type_node)) {
-            type_node = kt_child_kind(p, "user_type");
-        }
-        if (ts_node_is_null(type_node)) {
-            type_node = kt_child_kind(p, "nullable_type");
-        }
-        const CBMType *t = ts_node_is_null(type_node) ? cbm_type_unknown()
-                                                      : kotlin_parse_type_node(ctx, type_node);
-        cbm_scope_bind(ctx->current_scope, cbm_arena_strdup(ctx->arena, pname), t);
-    }
-
-    /* For extension fun and method: bind `this` */
-    if (ctx->this_type) {
-        cbm_scope_bind(ctx->current_scope, "this", ctx->this_type);
-    }
 }
 
 /* ── top-level walking ────────────────────────────────────────────── */

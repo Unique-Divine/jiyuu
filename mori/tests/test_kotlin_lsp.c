@@ -41,7 +41,6 @@ extern const TSLanguage *tree_sitter_kotlin(void);
 extern void cbm_kotlin_bind_function_parameters(KotlinLSPContext *ctx, CBMArena *arena,
                                                   CBMScope *scope, const CBMType *this_type,
                                                   const TSNode *function);
-extern void cbm_kotlin_bind_function_parameters_c(KotlinLSPContext *ctx, TSNode function);
 extern void cbm_kotlin_register_property_declaration(KotlinLSPContext *ctx, CBMArena *arena,
                                                       const TSNode *declaration);
 extern void cbm_kotlin_register_function_declaration(KotlinLSPContext *ctx, CBMArena *arena,
@@ -2734,7 +2733,7 @@ TEST(ktlsp_top_level_property_regression) {
     PASS();
 }
 
-TEST(ktlsp_function_parameters_parity) {
+TEST(ktlsp_function_parameters_regression) {
     const struct {
         const char *source;
         bool receiver;
@@ -2769,27 +2768,17 @@ TEST(ktlsp_function_parameters_parity) {
         KotlinLSPContext ctx;
         kotlin_lsp_init(&ctx, &arena, source, len, &registry, "demo", "demo.Main", "demo", NULL, NULL);
         ctx.this_type = cases[i].receiver ? cbm_type_named(&arena, "demo.Box") : NULL;
-        CBMScope *rust = ctx.current_scope;
-        cbm_kotlin_bind_function_parameters(&ctx, &arena, rust, ctx.this_type, &function);
-        CBMScope *c = cbm_scope_push(&arena, NULL);
-        ctx.current_scope = c;
-        cbm_kotlin_bind_function_parameters_c(&ctx, function);
-        ASSERT_EQ(c->binding_count, rust->binding_count);
+        CBMScope *scope = ctx.current_scope;
+        cbm_kotlin_bind_function_parameters(&ctx, &arena, scope, ctx.this_type, &function);
         int count = 0;
         for (size_t j = 0; j < sizeof(cases[i].bindings) / sizeof(cases[i].bindings[0]); j++) {
             const char *name = cases[i].bindings[j].name;
             if (!name) {
                 break;
             }
-            ASSERT_NOT_NULL(rust->chunks);
-            ASSERT_NOT_NULL(c->chunks);
-            ASSERT_TRUE(count < rust->chunks->used);
-            ASSERT_TRUE(count < c->chunks->used);
-            const CBMVarBinding *binding = &rust->chunks->bindings[count];
-            const CBMVarBinding *expected = &c->chunks->bindings[count];
-            ASSERT_STR_EQ(expected->name, binding->name);
-            ASSERT_TRUE(cbm_type_equal(expected->type, binding->type));
-            ASSERT_STR_EQ(expected->callable_qn, binding->callable_qn);
+            ASSERT_NOT_NULL(scope->chunks);
+            ASSERT_TRUE(count < scope->chunks->used);
+            const CBMVarBinding *binding = &scope->chunks->bindings[count];
             ASSERT_STR_EQ(name, binding->name);
             const char *type = cases[i].bindings[j].type;
             ASSERT_TRUE(cbm_type_equal(type ? cbm_type_named(&arena, type) : cbm_type_unknown(),
@@ -2797,7 +2786,7 @@ TEST(ktlsp_function_parameters_parity) {
             ASSERT_TRUE(binding->callable_qn == NULL);
             count++;
         }
-        ASSERT_EQ(count, rust->binding_count);
+        ASSERT_EQ(count, scope->binding_count);
         ts_tree_delete(tree);
     }
     cbm_arena_destroy(&arena);
@@ -2825,7 +2814,7 @@ SUITE(kotlin_lsp) {
     RUN_TEST(ktlsp_method_dsl_receiver_regression);
     RUN_TEST(ktlsp_function_declaration_regression);
     RUN_TEST(ktlsp_top_level_property_regression);
-    RUN_TEST(ktlsp_function_parameters_parity);
+    RUN_TEST(ktlsp_function_parameters_regression);
     RUN_TEST(ktlsp_package_set);
     RUN_TEST(ktlsp_explicit_import_function);
     RUN_TEST(ktlsp_explicit_import_type);
