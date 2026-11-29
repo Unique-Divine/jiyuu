@@ -38,6 +38,10 @@
 #include <string.h>
 
 extern const TSLanguage *tree_sitter_kotlin(void);
+extern void cbm_kotlin_process_call_with_lambda(
+    KotlinLSPContext *ctx, CBMArena *arena, const CBMTypeRegistry *registry, CBMScope **scope,
+    const CBMType **it_type, const CBMType **this_type, const TSNode *call);
+extern void cbm_kotlin_process_call_with_lambda_c(KotlinLSPContext *ctx, TSNode call);
 extern void cbm_kotlin_process_lambda(KotlinLSPContext *ctx, CBMArena *arena, CBMScope **scope,
                                       const CBMType **it_type, const CBMType **this_type,
                                       const CBMType *receiver_type, const TSNode *lambda);
@@ -3179,9 +3183,107 @@ TEST(ktlsp_lambda_walk_regression) {
     PASS();
 }
 
+TEST(ktlsp_trailing_lambda_calls_parity) {
+    const struct {
+        const char *call;
+        const char *targets[2];
+        int count;
+    } cases[] = {
+        {"accept(make())", {"demo.accept", "demo.make"}, 2},
+        {"obj.build { touch() }", {"demo.Outer.build", "demo.Receiver.touch"}, 2},
+        {"obj.run { it.touch() }", {"demo.Outer.run", "demo.Outer.touch"}, 2},
+        {"build { touch() }", {"demo.build", "demo.Receiver.touch"}, 2},
+        {"missing { touch() }", {"demo.Ambient.touch"}, 1},
+        {"accept { }", {"demo.accept"}, 1},
+    };
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_kotlin()));
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    const char *hints[] = {"other", "lambda_receiver:demo.Receiver",
+                           "lambda_receiver:demo.Ambient", NULL};
+    const CBMRegisteredFunc funcs[] = {
+        {.qualified_name = "demo.accept", .short_name = "accept"},
+        {.qualified_name = "demo.make", .short_name = "make"},
+        {.qualified_name = "demo.build", .short_name = "build", .decorator_qns = hints},
+        {.qualified_name = "demo.Outer.build", .short_name = "build", .receiver_type = "demo.Outer",
+         .decorator_qns = hints},
+        {.qualified_name = "demo.Outer.run", .short_name = "run", .receiver_type = "demo.Outer"},
+        {.qualified_name = "demo.Outer.touch", .short_name = "touch", .receiver_type = "demo.Outer"},
+        {.qualified_name = "demo.Receiver.touch", .short_name = "touch", .receiver_type = "demo.Receiver"},
+        {.qualified_name = "demo.Ambient.touch", .short_name = "touch", .receiver_type = "demo.Ambient"},
+    };
+    for (size_t i = 0; i < sizeof(funcs) / sizeof(funcs[0]); i++) {
+        cbm_registry_add_func(&registry, funcs[i]);
+    }
+    const char *prefix = "fun check() {\n ";
+    uint32_t start = (uint32_t)strlen(prefix);
+    const CBMType *outer = cbm_type_named(&arena, "demo.Outer");
+    const CBMType *ambient = cbm_type_named(&arena, "demo.Ambient");
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const char *source = cbm_arena_sprintf(&arena, "%s%s\n}\n", prefix, cases[i].call);
+        uint32_t len = (uint32_t)strlen(source);
+        TSTree *tree = ts_parser_parse_string(parser, NULL, source, len);
+        ASSERT_NOT_NULL(tree);
+        TSNode root = ts_tree_root_node(tree);
+        ASSERT_TRUE(!ts_node_has_error(root));
+        uint32_t end = start + (uint32_t)strlen(cases[i].call);
+        TSNode call = ts_node_named_descendant_for_byte_range(root, start, end);
+        ASSERT_TRUE(!ts_node_is_null(call));
+        ASSERT_STR_EQ("call_expression", ts_node_type(call));
+        CBMResolvedCallArray rust_calls = {0}, c_calls = {0};
+        KotlinLSPContext rust, c;
+        kotlin_lsp_init(&rust, &arena, source, (int)len, &registry, "demo", "demo.Main",
+                        "demo", NULL, &rust_calls);
+        kotlin_lsp_init(&c, &arena, source, (int)len, &registry, "demo", "demo.Main",
+                        "demo", NULL, &c_calls);
+        rust.enclosing_func_qn = c.enclosing_func_qn = "demo.check";
+        rust.this_type = c.this_type = ambient;
+        CBMScope *rust_scope = rust.current_scope;
+        CBMScope *c_scope = c.current_scope;
+        cbm_scope_bind(rust_scope, "obj", outer);
+        cbm_scope_bind(c_scope, "obj", outer);
+        cbm_kotlin_process_call_with_lambda(&rust, &arena, &registry, &rust.current_scope,
+                                             &rust.it_type, &rust.this_type, &call);
+        cbm_kotlin_process_call_with_lambda_c(&c, call);
+        ASSERT_TRUE(rust.current_scope == rust_scope && c.current_scope == c_scope);
+        ASSERT_TRUE(rust.this_type == ambient && c.this_type == ambient);
+        ASSERT_TRUE(rust.it_type == NULL && c.it_type == NULL);
+        ASSERT_EQ(c_calls.count, rust_calls.count);
+        ASSERT_EQ(cases[i].count, rust_calls.count);
+        for (int j = 0; j < rust_calls.count; j++) {
+            const CBMResolvedCall *actual = &rust_calls.items[j];
+            const CBMResolvedCall *expected = &c_calls.items[j];
+            ASSERT_STR_EQ(expected->caller_qn, actual->caller_qn);
+            ASSERT_STR_EQ(expected->callee_qn, actual->callee_qn);
+            ASSERT_STR_EQ(expected->strategy, actual->strategy);
+            ASSERT_STR_EQ(expected->reason, actual->reason);
+            ASSERT_STR_EQ(expected->callee_sig, actual->callee_sig);
+            ASSERT_TRUE(expected->confidence == actual->confidence);
+            ASSERT_EQ(expected->kind, actual->kind);
+            ASSERT_EQ(expected->site_start_byte, actual->site_start_byte);
+            ASSERT_EQ(expected->site_end_byte, actual->site_end_byte);
+            ASSERT_EQ(expected->source_origin, actual->source_origin);
+            ASSERT_STR_EQ("demo.check", actual->caller_qn);
+            ASSERT_STR_EQ(cases[i].targets[j], actual->callee_qn);
+            ASSERT_EQ(CBM_RESOLVED_INVOCATION, actual->kind);
+            ASSERT_TRUE(actual->site_end_byte > actual->site_start_byte);
+        }
+        ts_tree_delete(tree);
+    }
+    cbm_arena_destroy(&arena);
+    ts_parser_delete(parser);
+    printf("\n  Verified %zu Kotlin trailing lambda call cases.\n", sizeof(cases) / sizeof(cases[0]));
+    PASS();
+}
+
 /* ── suite registration ────────────────────────────────────── */
 
 SUITE(kotlin_lsp) {
+    RUN_TEST(ktlsp_trailing_lambda_calls_parity);
     RUN_TEST(ktlsp_lambda_walk_regression);
     RUN_TEST(ktlsp_for_statement_regression);
     RUN_TEST(ktlsp_when_smart_cast_regression);
