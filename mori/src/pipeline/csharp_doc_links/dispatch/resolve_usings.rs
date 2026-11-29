@@ -149,6 +149,7 @@ impl Resolver<'_> {
             }
         }
         unsafe {
+            ffi_output::written(unit.usings, unit.count as usize);
             (self.api.index_scope)(
                 self.input.index,
                 unit.usings,
@@ -186,6 +187,9 @@ impl Resolver<'_> {
             };
             let using_index = unsafe { &raw mut (*region).index };
             if !unsafe {
+                if !usings.is_null() {
+                    ffi_output::written(usings, (hi - lo) as usize);
+                }
                 (self.api.index_scope)(
                     self.input.index,
                     usings,
@@ -209,6 +213,7 @@ impl Resolver<'_> {
                 });
             unsafe { (*region).open = open };
         }
+        unsafe { ffi_output::written(file.regions, file.count as usize) };
         true
     }
 }

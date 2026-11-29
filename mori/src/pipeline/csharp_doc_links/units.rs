@@ -1,6 +1,9 @@
 //! Group C# files into project directories and project-less source trees.
 
-use super::scope::UsingIndex;
+mod global_usings;
+mod projects;
+
+use super::scope::{Using, UsingIndex};
 use crate::ffi_output;
 use crate::native_hash_table::{HashTable, cbm_ht_get, cbm_ht_set};
 use std::ffi::{CStr, c_char, c_int, c_void};
@@ -14,7 +17,7 @@ struct Unit {
     directory: *const c_char,
     group: c_int,
     reference: bool,
-    usings: *mut c_void,
+    usings: *mut Using,
     using_count: c_int,
     using_capacity: c_int,
     using_index: UsingIndex,
@@ -109,6 +112,7 @@ impl UnitTables {
             unsafe {
                 if id > 0 {
                     ptr::copy_nonoverlapping(*self.units, rows, id as usize);
+                    ffi_output::written(rows, id as usize);
                 }
                 *self.units = rows;
                 *self.capacity = next;
@@ -138,7 +142,9 @@ impl UnitTables {
         }
         // SAFETY: Capacity is reserved and this directory key lives with the index.
         unsafe {
-            (*self.units).add(id as usize).write(unit);
+            let row = (*self.units).add(id as usize);
+            row.write(unit);
+            ffi_output::written(row, 1);
             *self.count = id + 1;
         }
         insert(self.by_directory, stored, (id + 1) as isize);
@@ -160,6 +166,7 @@ impl Directory<'_> {
 
     fn truncate(&mut self, len: usize) -> &CStr {
         self.scratch[len] = 0;
+        ffi_output::bytes(&self.scratch[..=len]);
         // SAFETY: Path bytes have no interior NUL, and the buffer ends at the terminator.
         unsafe { CStr::from_bytes_with_nul_unchecked(&self.scratch[..=len]) }
     }

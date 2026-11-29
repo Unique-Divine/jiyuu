@@ -56,11 +56,11 @@ impl Default for UsingIndex {
 }
 
 #[repr(C)]
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub(super) struct Using {
-    region: c_int,
+    pub(super) region: c_int,
     pub(super) kind: u8,
-    global: bool,
+    pub(super) global: bool,
     pub(super) alias: *const c_char,
     pub(super) target: *const c_char,
     pub(super) namespace: c_int,

@@ -4,6 +4,7 @@ use super::super::NAME_CAPACITY;
 use super::super::dispatch::declarations::Full;
 use super::super::scope::{Region, Type};
 use super::{Allocate, Entity, NONE, POOL, initialized};
+use crate::ffi_output;
 use crate::native_hash_table::{HashTable, cbm_ht_get, cbm_ht_set};
 use std::collections::HashSet;
 use std::ffi::{CStr, c_char, c_int, c_void};
@@ -114,6 +115,7 @@ impl Builder {
         // SAFETY: The scope reader stores declaration names as C strings in the arena.
         let name = unsafe { CStr::from_ptr(declaration.name) };
         writer.write_all(name.to_bytes_with_nul()).ok()?;
+        ffi_output::bytes(&key);
         let key = key.as_ptr().cast();
         let found = unsafe { cbm_ht_get(self.keys, key) } as isize;
         if found > 0 {
@@ -137,6 +139,7 @@ impl Builder {
             unsafe {
                 if id > 0 {
                     ptr::copy_nonoverlapping(*self.entities, rows, id as usize);
+                    ffi_output::written(rows, id as usize);
                 }
                 (self.free_entities)((*self.entities).cast());
                 *self.entities = rows;
@@ -167,7 +170,9 @@ impl Builder {
         };
         // SAFETY: The entity row fits the table, and the key lives in the arena.
         unsafe {
-            (*self.entities).add(id as usize).write(row);
+            let output = (*self.entities).add(id as usize);
+            output.write(row);
+            ffi_output::written(output, 1);
             *self.count = id + 1;
             cbm_ht_set(
                 self.keys,
@@ -200,7 +205,8 @@ impl Builder {
                         entity.declarations.cast(),
                         rows,
                         count as usize,
-                    )
+                    );
+                    ffi_output::written(rows, count as usize);
                 };
             }
             entity.declarations = rows.cast();
@@ -208,11 +214,12 @@ impl Builder {
         }
         // SAFETY: The declaration array has space for one more initialized row.
         unsafe {
-            entity
+            let row = entity
                 .declarations
                 .cast::<Declaration>()
-                .add(count as usize)
-                .write(Declaration { file: id, local })
+                .add(count as usize);
+            row.write(Declaration { file: id, local });
+            ffi_output::written(row, 1);
         };
         entity.declaration_count += 1;
         entity.any_product |= !file.test;
@@ -299,6 +306,7 @@ impl Builder {
                 c_int::from(group.iter().any(|row| !self.file(row.file).test));
         }
         if units >= 2 {
+            ffi_output::rows(fulls);
             entity.full = fulls.as_mut_ptr().cast();
             entity.full_count = count as c_int;
             entity.full_units = units;
@@ -331,6 +339,7 @@ impl Builder {
                 distinct += 1;
             }
         }
+        ffi_output::rows(&units[..distinct]);
         entity.unit_count = distinct as c_int;
         Some(())
     }

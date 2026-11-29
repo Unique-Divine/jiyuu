@@ -2527,6 +2527,43 @@ TEST(doclinks_cs_link_dispatch) {
     PASS();
 }
 
+TEST(doclinks_cs_project_usings) {
+    char tmp[] = "/tmp/cbm_dlcs_project_usings_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    th_write_file(TH_PATH(tmp, "App/App.csproj"),
+                  "<Project Sdk=\"Microsoft.NET.Sdk\">\n"
+                  "  <ItemGroup><Using Include=\"Library.Tool\" Alias=\"ProjectTool\"/></ItemGroup>\n"
+                  "</Project>\n");
+    th_write_file(TH_PATH(tmp, "App/Directory.Build.props"),
+                  "<Project><ItemGroup><Using Include=\"Library\"/></ItemGroup></Project>\n");
+    th_write_file(TH_PATH(tmp, "App/Imports.cs"), "global using Library;\nglobal using Library;\n");
+    th_write_file(TH_PATH(tmp, "App/Empty.cs"), "");
+    th_write_file(TH_PATH(tmp, "Library.cs"),
+                  "namespace Library { public class Tool { } public class Helper { } }\n");
+    th_write_file(TH_PATH(tmp, "App/Docs.cs"),
+                  "/// <see cref=\"ProjectTool\"/> <see cref=\"Helper\"/> <see cref=\"Tool\"/>\n"
+                  "public class Docs { }\n");
+    th_write_file(TH_PATH(tmp, "Outside/Docs.cs"),
+                  "/// <see cref=\"ProjectTool\"/>\npublic class Docs { }\n");
+
+    char db[512];
+    snprintf(db, sizeof(db), "%s/graph.db", tmp);
+    ASSERT_EQ(dm_index(tmp, db, NULL), 0);
+
+    char props[256];
+    int n;
+    dm_edge(db, "App.Docs.Docs", "Library.Tool", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    ASSERT_NOT_NULL(strstr(props, "\"count\":2"));
+    dm_edge(db, "App.Docs.Docs", "Library.Helper", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    char reason[80];
+    dm_row(db, "Outside/Docs.cs", "ProjectTool", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "missing");
+    th_cleanup(tmp);
+    PASS();
+}
+
 /* ── Suite ───────────────────────────────────────────────────────── */
 
 int test_rst_resolver_regression(void);
@@ -2599,4 +2636,5 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_cs_inherited);
     RUN_TEST(doclinks_cs_member_views);
     RUN_TEST(doclinks_cs_link_dispatch);
+    RUN_TEST(doclinks_cs_project_usings);
 }

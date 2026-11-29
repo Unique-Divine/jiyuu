@@ -160,7 +160,6 @@
 #include "foundation/log.h"
 #include "foundation/mem_core.h"
 
-#include <ctype.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -435,12 +434,6 @@ typedef struct {
     bool open; /* a global using could not be evaluated, or names something outside */
 } cs_unit_t;
 
-/* A directory that holds project files. */
-typedef struct {
-    int count;        /* its *.csproj files */
-    const char *stem; /* the name of the first, without the extension */
-} cs_pdir_t;
-
 /* Why a reference is ambiguous. The row says `ambiguous`; the index's log
  * line says how many references of each kind there were. */
 typedef enum {
@@ -522,7 +515,7 @@ typedef struct {
     int nunits;
     int ucap;
     cbm_msb_t *msb;             /* the repository's MSBuild project files */
-    CBMHashTable *project_dirs; /* directory -> cs_pdir_t: the ones that hold a *.csproj */
+    CBMHashTable *project_dirs; /* metadata for directories that hold a *.csproj */
     const char **projects;      /* the *.csproj files, in path order */
     int nprojects;
     CBMHashTable *project_above; /* directories with a *.csproj in or below them */
@@ -643,20 +636,6 @@ static bool ht_mark(cs_index_t *ix, CBMHashTable *ht, const char *key) {
         return false;
     }
     cbm_ht_set(ht, k, (void *)k);
-    return true;
-}
-
-static bool cs_ci_suffix(const char *s, const char *sfx) {
-    size_t n = strlen(s);
-    size_t sl = strlen(sfx);
-    if (n < sl) {
-        return false;
-    }
-    for (size_t i = 0; i < sl; i++) {
-        if (tolower((unsigned char)s[n - sl + i]) != sfx[i]) {
-            return false;
-        }
-    }
     return true;
 }
 
@@ -819,78 +798,27 @@ static bool parse_scope(cs_index_t *ix, cs_file_t *f, const char *blob) {
  * discovery did not take -- a symbolic link, a named pipe -- is no project
  * file. */
 
-static const char CS_PROJECT_EXT[] = ".csproj";
+typedef struct {
+    cs_index_t *index;
+    void *(*allocate)(cs_index_t *, size_t);
+    const char *(*duplicate)(cs_index_t *, const char *, size_t);
+    const cbm_doclink_file_t *files;
+    int file_count;
+    const char ***paths;
+    int *count;
+    CBMHashTable *directories;
+    CBMHashTable *ancestors;
+    cbm_msb_t *model;
+} cs_project_builder_t;
 
-/* Length of the directory above the one of length `len` in `path`. */
-static size_t parent_dir_len(const char *path, size_t len) {
-    while (len > 0 && path[len - SKIP_ONE] != '/') {
-        len--;
-    }
-    return len > 0 ? len - SKIP_ONE : 0;
-}
+extern bool mori_cs_doclink_collect_projects(const cs_project_builder_t *input);
 
-/* Take the project files out of the resolver's file list: every MSBuild blob
- * goes to the evaluator, every *.csproj marks its directory as a project and
- * names it. false when memory ran out. */
 static bool collect_projects(cs_index_t *ix, const cbm_doclink_build_in_t *in) {
-    int n = 0;
-    for (int i = 0; i < in->file_count; i++) {
-        n += cs_ci_suffix(in->files[i].rel_path, CS_PROJECT_EXT);
-    }
-    ix->projects = (const char **)ix_alloc(ix, (size_t)n * sizeof(char *));
-    if (!ix->projects) {
-        return false;
-    }
-    for (int i = 0; i < in->file_count; i++) {
-        const cbm_doclink_file_t *src = &in->files[i];
-        if (cbm_msb_is_project_scope(src->scope) &&
-            !cbm_msb_add(ix->msb, src->rel_path, src->scope)) {
-            return false;
-        }
-        /* a project file of an SDK that compiles nothing (it runs build steps
-         * or builds other projects) is the project of no source file */
-        if (!cs_ci_suffix(src->rel_path, CS_PROJECT_EXT) ||
-            !cbm_msb_compiles(ix->msb, src->rel_path)) {
-            continue;
-        }
-        const char *slash = strrchr(src->rel_path, '/');
-        const char *name = slash ? slash + SKIP_ONE : src->rel_path;
-        char *dir = ix_strndup(ix, src->rel_path, slash ? (size_t)(slash - src->rel_path) : 0);
-        char *path = ix_strdup(ix, src->rel_path);
-        if (!dir || !path) {
-            return false;
-        }
-        ix->projects[ix->nprojects++] = path; /* the file list is in path order */
-        cs_pdir_t *pd = (cs_pdir_t *)cbm_ht_get(ix->project_dirs, dir);
-        if (pd) {
-            pd->count++;
-            continue;
-        }
-        pd = (cs_pdir_t *)ix_zalloc(ix, sizeof(*pd));
-        char *stem = ix_strndup(ix, name, strlen(name) - (sizeof(CS_PROJECT_EXT) - SKIP_ONE));
-        if (!pd || !stem) {
-            return false;
-        }
-        pd->count = SKIP_ONE;
-        pd->stem = stem;
-        cbm_ht_set(ix->project_dirs, dir, pd);
-        /* the directory and every one above it has a project in or below
-         * it; one that is marked has its upper ones marked already */
-        for (size_t len = strlen(dir);; len = parent_dir_len(dir, len)) {
-            char *above = ix_strndup(ix, dir, len);
-            if (!above) {
-                return false;
-            }
-            if (cbm_ht_get(ix->project_above, above)) {
-                break;
-            }
-            cbm_ht_set(ix->project_above, above, above);
-            if (len == 0) {
-                break;
-            }
-        }
-    }
-    return true;
+    const cs_project_builder_t input = {
+        ix, ix_alloc, namespace_duplicate, in->files, in->file_count, &ix->projects,
+        &ix->nprojects, ix->project_dirs, ix->project_above, ix->msb,
+    };
+    return mori_cs_doclink_collect_projects(&input);
 }
 
 typedef struct {
@@ -934,115 +862,36 @@ static int unit_of(cs_index_t *ix, CBMHashTable *dir_unit, const char *rel) {
     return out.unit;
 }
 
-static bool unit_add_using(cs_index_t *ix, cs_unit_t *u, char kind, const char *alias,
-                           const char *target) {
-    if (u->nusings >= u->cap) {
-        int ncap = u->cap ? u->cap * PAIR_LEN : CBM_SZ_8;
-        cs_using_t *grown = (cs_using_t *)ix_alloc(ix, (size_t)ncap * sizeof(cs_using_t));
-        if (!grown) {
-            return false;
-        }
-        if (u->nusings > 0) {
-            memcpy(grown, u->usings, (size_t)u->nusings * sizeof(cs_using_t));
-        }
-        u->usings = grown;
-        u->cap = ncap;
-    }
-    char *a = ix_strdup(ix, alias);
-    char *t = ix_strdup(ix, target);
-    if (!a || !t) {
-        return false;
-    }
-    u->usings[u->nusings++] = (cs_using_t){
-        .kind = kind, .global = true, .alias = a, .target = t, .ns = CS_NONE, .ent = CS_NONE};
-    return true;
-}
-
-static int unit_using_cmp(const void *a, const void *b) {
-    const cs_using_t *x = (const cs_using_t *)a;
-    const cs_using_t *y = (const cs_using_t *)b;
-    if (x->kind != y->kind) {
-        return x->kind < y->kind ? -1 : 1;
-    }
-    int c = strcmp(x->alias, y->alias);
-    return c ? c : strcmp(x->target, y->target);
-}
-
 /* What the project files could not tell, over all of them. */
 typedef struct {
     int unevaluable;
     int outside;
 } cs_msb_totals_t;
 
-/* Global usings of every unit: the `global using` directives of its files
- * (of a namespace, of a type's static members, of an alias alike) and the
- * <Using> items of every project file in its directory -- all of them, in
- * path order, so the union does not depend on how a directory is listed.
- * false when memory ran out. */
+typedef struct {
+    cs_index_t *index;
+    void *(*allocate)(cs_index_t *, size_t);
+    const char *(*duplicate)(cs_index_t *, const char *, size_t);
+    const cs_file_t *files;
+    int file_count;
+    cs_unit_t *units;
+    int unit_count;
+    const CBMHashTable *unit_by_dir;
+    const char *const *projects;
+    int project_count;
+    const cbm_msb_t *model;
+    const bool *oom;
+} cs_project_usings_t;
+
+extern bool mori_cs_doclink_collect_using_directives(const cs_project_usings_t *input,
+                                                       cs_msb_totals_t *totals);
+
 static bool units_collect_usings(cs_index_t *ix, cs_msb_totals_t *totals) {
-    for (int fi = 0; fi < ix->nfiles; fi++) {
-        const cs_file_t *f = &ix->files[fi];
-        for (int u = 0; f->unit >= 0 && u < f->nusings; u++) {
-            const cs_using_t *us = &f->usings[u];
-            if (us->global &&
-                !unit_add_using(ix, &ix->units[f->unit], us->kind, us->alias, us->target)) {
-                return false;
-            }
-        }
-    }
-    cbm_msb_eval_context_t *eval_context = cbm_msb_eval_context_new(ix->msb);
-    if (!eval_context) {
-        return false;
-    }
-    for (int p = 0; p < ix->nprojects; p++) {
-        const char *slash = strrchr(ix->projects[p], '/');
-        char *dir = ix_strndup(ix, ix->projects[p], slash ? (size_t)(slash - ix->projects[p]) : 0);
-        intptr_t unit = dir ? (intptr_t)cbm_ht_get(ix->unit_by_dir, dir) : 0;
-        if (unit <= 0) {
-            continue; /* a project directory without a C# file */
-        }
-        cs_unit_t *u = &ix->units[unit - SKIP_ONE];
-        if (!cbm_msb_has(ix->msb, ix->projects[p])) {
-            /* a *.csproj the extractor has no blob for: what it sets is not known */
-            totals->unevaluable++;
-            u->open = true;
-            continue;
-        }
-        cbm_msb_result_t res;
-        if (!cbm_msb_eval_context_eval(eval_context, ix->projects[p], &res)) {
-            cbm_msb_eval_context_free(eval_context);
-            return false;
-        }
-        bool ok = true;
-        for (int k = 0; ok && k < res.count; k++) {
-            ok = unit_add_using(ix, u, res.usings[k].kind, res.usings[k].alias,
-                                res.usings[k].target);
-        }
-        u->open = u->open || res.open;
-        totals->unevaluable += res.unevaluable;
-        totals->outside += res.outside;
-        cbm_msb_result_free(&res);
-        if (!ok) {
-            cbm_msb_eval_context_free(eval_context);
-            return false;
-        }
-    }
-    cbm_msb_eval_context_free(eval_context);
-    for (int ui = 0; ui < ix->nunits; ui++) {
-        cs_unit_t *u = &ix->units[ui];
-        if (u->nusings < PAIR_LEN) {
-            continue;
-        }
-        qsort(u->usings, (size_t)u->nusings, sizeof(cs_using_t), unit_using_cmp);
-        int w = 0;
-        for (int i = 1; i < u->nusings; i++) {
-            if (unit_using_cmp(&u->usings[w], &u->usings[i]) != 0) {
-                u->usings[++w] = u->usings[i];
-            }
-        }
-        u->nusings = w + SKIP_ONE;
-    }
-    return !ix->oom;
+    const cs_project_usings_t input = {
+        ix, ix_alloc, namespace_duplicate, ix->files, ix->nfiles, ix->units, ix->nunits,
+        ix->unit_by_dir, ix->projects, ix->nprojects, ix->msb, &ix->oom,
+    };
+    return mori_cs_doclink_collect_using_directives(&input, totals);
 }
 
 /* ── Entities ────────────────────────────────────────────────────── */

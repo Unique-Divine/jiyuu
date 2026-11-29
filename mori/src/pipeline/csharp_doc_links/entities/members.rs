@@ -175,6 +175,7 @@ impl Builder {
                         (row.class, row.file, row.declaration)
                     });
             }
+            unsafe { ffi_output::written(output, decls.len()) };
             entity.binds = output.cast();
         }
         Some(())
@@ -233,6 +234,7 @@ impl Builder {
         for (index, key) in keys.iter().enumerate() {
             unsafe { rows.add(index).write(key.row) };
         }
+        unsafe { ffi_output::written(rows, keys.len()) };
         Some(Rows {
             rows,
             count: keys.len() as c_int,
@@ -302,6 +304,7 @@ impl Builder {
                 distinct += 1;
             }
         }
+        ffi_output::rows(&ordered[..distinct]);
         Some(Rows {
             rows,
             count: distinct as c_int,
