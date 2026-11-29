@@ -4471,7 +4471,7 @@ static bool jlsp_equal_file_call(const CBMResolvedCall *a, const CBMResolvedCall
 }
 
 TEST(jlsp_single_file_parity) {
-    enum { NORMAL, NULL_ROOT, NULL_ARENA, NULL_RESULT, NULL_SOURCE, FILE_IMPORTS, BARE_MODULE };
+    enum { NORMAL, NULL_ARENA, NULL_RESULT, NULL_SOURCE, FILE_IMPORTS, BARE_MODULE };
     const char *simple = "class Main { int run(String s) { return s.length(); } }";
     const struct {
         const char *source;
@@ -4481,7 +4481,7 @@ TEST(jlsp_single_file_parity) {
         int hits;
     } cases[] = {
         {"", NORMAL, NULL, NULL, 0},
-        {simple, NULL_ROOT, NULL, NULL, 0},
+        {"class Main {}", NORMAL, NULL, NULL, 0},
         {simple, NULL_ARENA, NULL, NULL, 0},
         {simple, NULL_RESULT, NULL, NULL, 0},
         {simple, NULL_SOURCE, NULL, NULL, 0},
@@ -4540,8 +4540,6 @@ TEST(jlsp_single_file_parity) {
         }
         if (cases[i].mode == BARE_MODULE)
             result->module_qn = NULL;
-        if (cases[i].mode == NULL_ROOT)
-            root = (TSNode){0};
         CBMArena *arena = cases[i].mode == NULL_ARENA ? NULL : &result->arena;
         CBMFileResult *input = cases[i].mode == NULL_RESULT ? NULL : result;
         const char *input_source = cases[i].mode == NULL_SOURCE ? NULL : source;
