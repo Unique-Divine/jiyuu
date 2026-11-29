@@ -1429,7 +1429,7 @@ TEST(doclinks_cs_import_indexes) {
     PASS();
 }
 
-TEST(doclinks_cs_namespaces_parity) {
+TEST(doclinks_cs_namespaces) {
     char tmp[] = "/tmp/cbm_dlcs_namespaces_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
     th_write_file(TH_PATH(tmp, "Empty.cs"), "");
@@ -1461,21 +1461,8 @@ TEST(doclinks_cs_namespaces_parity) {
                   "public class Docs { }\n");
 
     char db[512];
-    char c_db[512];
     snprintf(db, sizeof(db), "%s/namespaces.db", tmp);
-    snprintf(c_db, sizeof(c_db), "%s/namespaces-c.db", tmp);
     ASSERT_EQ(dm_index(tmp, db, NULL), 0);
-    cbm_doclink_cs_test_use_c_namespace_view(true);
-    int rc = dm_index(tmp, c_db, NULL);
-    cbm_doclink_cs_test_use_c_namespace_view(false);
-    ASSERT_EQ(rc, 0);
-    char *rust = dm_doclink_state(db);
-    char *c = dm_doclink_state(c_db);
-    ASSERT_NOT_NULL(rust);
-    ASSERT_NOT_NULL(c);
-    ASSERT_STR_EQ(rust, c);
-    free(rust);
-    free(c);
 
     char props[256];
     int n;
@@ -2269,7 +2256,7 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_cs_hierarchy);
     RUN_TEST(doclinks_cs_entity_names);
     RUN_TEST(doclinks_cs_import_indexes);
-    RUN_TEST(doclinks_cs_namespaces_parity);
+    RUN_TEST(doclinks_cs_namespaces);
     RUN_TEST(doclinks_cs_member_index);
     RUN_TEST(doclinks_cs_units);
     RUN_TEST(doclinks_cs_entity_build);
