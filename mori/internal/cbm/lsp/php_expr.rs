@@ -14,6 +14,7 @@ use crate::native_type_registry::{
 };
 use crate::php_callable_sites::is_first_class_callable;
 use crate::php_doc_type::cbm_type_template;
+use crate::php_field_storage::cbm_php_field_type;
 use crate::php_names::{
     ScopeView, cbm_arena_sprintf, cbm_php_scope_view, php_resolve_class_name,
 };
@@ -52,8 +53,7 @@ pub(crate) unsafe fn template_value(ty: Type) -> Option<Type> {
 }
 
 unsafe extern "C" {
-    fn cbm_php_eval_enter(ctx: *mut PhpContext) -> bool;
-    fn cbm_php_eval_leave(ctx: *mut PhpContext);
+    fn cbm_php_eval_depth(ctx: *mut PhpContext) -> *mut c_int;
     fn cbm_scope_lookup(scope: *const c_void, name: *const c_char) -> Type;
     fn cbm_arena_strdup(arena: *mut Arena, text: *const c_char) -> *mut c_char;
     fn cbm_php_first_short_function(
@@ -61,11 +61,6 @@ unsafe extern "C" {
         name: *const c_char,
     ) -> *const RegisteredFunc;
     fn cbm_php_function_signature(row: *const RegisteredFunc) -> Type;
-    fn cbm_php_field_type(
-        ctx: *mut PhpContext,
-        class: *const c_char,
-        name: *const c_char,
-    ) -> Type;
     pub(crate) fn cbm_php_template_view(ty: Type) -> Template;
     fn cbm_php_template_parameters(
         ctx: *mut PhpContext,
@@ -73,6 +68,8 @@ unsafe extern "C" {
     ) -> *const *const c_char;
     fn cbm_ffi_mark_written(address: *const c_void, size: usize);
 }
+
+const EVAL_MAX_DEPTH: c_int = 32;
 
 struct Eval {
     ctx: *mut PhpContext,
@@ -455,11 +452,14 @@ impl Eval {
         let Some(node) = node else {
             return unsafe { cbm_type_unknown() };
         };
-        if !unsafe { cbm_php_eval_enter(self.ctx) } {
+        let depth = unsafe { cbm_php_eval_depth(self.ctx) };
+        if unsafe { *depth } >= EVAL_MAX_DEPTH {
             return unsafe { cbm_type_unknown() };
         }
+        // Keep the pointer raw while recursive evaluation uses the same counter.
+        unsafe { *depth += 1 };
         let ty = self.eval_node(node);
-        unsafe { cbm_php_eval_leave(self.ctx) };
+        unsafe { *depth -= 1 };
         result_or_unknown(ty)
     }
 }
