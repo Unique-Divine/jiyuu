@@ -5320,7 +5320,7 @@ TEST(jlsp_cross_fallback_regression) {
     PASS();
 }
 
-TEST(jlsp_cross_batch_parity) {
+TEST(jlsp_cross_batch_regression) {
     const char *first = "class Main { void run(Alias p) { p.hit(); p.hit(); } }";
     const char *last = "class Other { int run(String s) { return s.length(); } }";
     const char *names[] = {NULL, "Alias", "Alias"};
@@ -5393,33 +5393,24 @@ TEST(jlsp_cross_batch_parity) {
     size_t count = sizeof(cases) / sizeof(cases[0]);
     int failed = 0;
     for (size_t i = 0; i < count; i++) {
-        CBMBatchJavaLSPFile rust_files[FILE_COUNT];
-        memcpy(rust_files, files, sizeof(files));
-        if (cases[i].parse_last)
-            rust_files[3].cached_tree = NULL;
+        files[3].cached_tree = cases[i].parse_last ? NULL : last_tree;
 
-        CBMArena c_arena, rust_arena;
-        cbm_arena_init(&c_arena);
-        cbm_arena_init(&rust_arena);
-        CBMResolvedCallArray c_calls[SLOTS] = {0}, calls[SLOTS] = {0};
+        CBMArena arena;
+        cbm_arena_init(&arena);
+        CBMResolvedCallArray calls[SLOTS] = {0};
         for (int j = 0; j < SLOTS; j++) {
             CBMResolvedCall seed = {.caller_qn = seeds[j], .strategy = "seed", .confidence = 0.37f};
-            cbm_resolvedcall_push(&c_calls[j], &c_arena, seed);
-            cbm_resolvedcall_push(&calls[j], &rust_arena, seed);
+            cbm_resolvedcall_push(&calls[j], &arena, seed);
         }
-        cbm_batch_java_lsp_cross_c(cases[i].null_arena ? NULL : &c_arena,
-                                    cases[i].null_files ? NULL : files, cases[i].count, c_calls);
-        cbm_batch_java_lsp_cross(cases[i].null_arena ? NULL : &rust_arena,
-                                  cases[i].null_files ? NULL : rust_files, cases[i].count, calls);
+        cbm_batch_java_lsp_cross(cases[i].null_arena ? NULL : &arena,
+                                 cases[i].null_files ? NULL : files, cases[i].count, calls);
 
         for (int j = 0; j < SLOTS; j++) {
             bool ran = !cases[i].null_files && !cases[i].null_arena && j < cases[i].count;
             int want = 1 + (ran ? expected[j].hits : 0);
             CBMResolvedCall seed = {.caller_qn = seeds[j], .strategy = "seed", .confidence = 0.37f};
-            bool matches = calls[j].count == want && c_calls[j].count == want &&
+            bool matches = calls[j].count == want &&
                            jlsp_equal_file_call(&seed, &calls[j].items[0]);
-            for (int k = 0; matches && k < want; k++)
-                matches = jlsp_equal_file_call(&c_calls[j].items[k], &calls[j].items[k]);
             for (int k = 1; matches && j < FILE_COUNT && k < want; k++) {
                 const CBMResolvedCall *call = &calls[j].items[k];
                 const char *site = expected[j].site;
@@ -5436,13 +5427,12 @@ TEST(jlsp_cross_batch_parity) {
                           (k == 1 || calls[j].items[k - 1].site_end_byte <= call->site_start_byte);
             }
             if (!matches) {
-                printf("\n  Java cross batch case %zu slot %d got %d C rows and %d Rust rows, "
-                       "expected %d\n", i, j, c_calls[j].count, calls[j].count, want);
+                printf("\n  Java cross batch case %zu slot %d got %d rows, expected %d\n",
+                       i, j, calls[j].count, want);
                 failed++;
             }
         }
-        cbm_arena_destroy(&rust_arena);
-        cbm_arena_destroy(&c_arena);
+        cbm_arena_destroy(&arena);
     }
     ASSERT_FALSE(ts_node_has_error(ts_tree_root_node(first_tree)));
     ASSERT_FALSE(ts_node_has_error(ts_tree_root_node(empty_tree)));
@@ -5452,7 +5442,7 @@ TEST(jlsp_cross_batch_parity) {
     ts_tree_delete(last_tree);
     ts_parser_delete(parser);
     ASSERT_EQ(0, failed);
-    printf("\n  Compared %zu Java cross batch cases in C and Rust.\n", count);
+    printf("\n  Verified %zu Java cross batch cases.\n", count);
     PASS();
 }
 
@@ -5480,7 +5470,7 @@ void suite_java_lsp(void) {
     RUN_TEST(jlsp_shared_registry_regression);
     RUN_TEST(jlsp_file_overlay_regression);
     RUN_TEST(jlsp_cross_fallback_regression);
-    RUN_TEST(jlsp_cross_batch_parity);
+    RUN_TEST(jlsp_cross_batch_regression);
     /* Strings / java.lang */
     RUN_TEST(jlsp_string_length);
     RUN_TEST(jlsp_string_concat_method);

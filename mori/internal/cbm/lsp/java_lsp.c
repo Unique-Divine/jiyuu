@@ -1266,17 +1266,3 @@ void cbm_run_java_lsp_cross(CBMArena *arena, const char *source, int source_len,
     };
     cbm_java_run_cross_fallback(&ctx, &view);
 }
-
-#ifdef CBM_ENABLE_TEST_SEAMS
-void cbm_batch_java_lsp_cross_c(CBMArena *arena, CBMBatchJavaLSPFile *files, int file_count,
-                                CBMResolvedCallArray *out) {
-    if (!files || file_count <= 0)
-        return;
-    for (int i = 0; i < file_count; i++) {
-        cbm_run_java_lsp_cross(arena, files[i].source, files[i].source_len, files[i].module_qn,
-                               files[i].defs, files[i].def_count, files[i].import_names,
-                               files[i].import_qns, files[i].import_count, files[i].cached_tree,
-                               &out[i]);
-    }
-}
-#endif
