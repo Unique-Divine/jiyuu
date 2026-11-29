@@ -403,11 +403,19 @@ static void *ix_calloc(rs_index_t *ix, size_t count, size_t size) {
     return p;
 }
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+static atomic_bool rs_test_use_c_scope;
+
+void cbm_doclink_rs_test_use_c_scope(bool enabled) {
+    atomic_store(&rs_test_use_c_scope, enabled);
+}
+
 static char *ix_strdup(rs_index_t *ix, const char *s) {
     char *p = cbm_arena_strdup(&ix->arena, s ? s : "");
     ix->oom = ix->oom || !p;
     return p;
 }
+#endif
 
 static char *ix_strndup(rs_index_t *ix, const char *s, size_t n) {
     char *p = cbm_arena_strndup(&ix->arena, s, n);
@@ -420,6 +428,7 @@ static const char *rs_plain(const char *name) {
     return (name[0] == 'r' && name[1] == '#' && name[PAIR_LEN]) ? name + PAIR_LEN : name;
 }
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 /* Split `line` in place at tabs into at most `max` fields; the count. */
 static int rs_fields(char *line, char **out, int max) {
     int n = 0;
@@ -432,6 +441,7 @@ static int rs_fields(char *line, char **out, int max) {
     }
     return n;
 }
+#endif
 
 static bool rs_ends_with(const char *s, const char *suffix) {
     size_t n = strlen(s);
@@ -585,6 +595,7 @@ typedef struct {
     int macdecls;
 } rs_counts_t;
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 /* The number of comma-separated names a W record carries. */
 static int rs_count_names(const char *line, const char *end) {
     int n = SKIP_ONE;
@@ -594,7 +605,7 @@ static int rs_count_names(const char *line, const char *end) {
     return n;
 }
 
-static void rs_count_blob(const char *blob, rs_counts_t *c) {
+static void rs_count_blob_c(const char *blob, rs_counts_t *c) {
     for (const char *p = blob; p && *p;) {
         const char *eol = strchr(p, '\n');
         switch (p[0]) {
@@ -639,7 +650,7 @@ static void rs_count_blob(const char *blob, rs_counts_t *c) {
 }
 
 /* True when `scope` is a manifest's blob: the line after the tag is "C". */
-static bool rs_blob_is_manifest(const char *scope) {
+static bool rs_blob_is_manifest_c(const char *scope) {
     const char *nl = scope ? strchr(scope, '\n') : NULL;
     return nl && nl[SKIP_ONE] == 'C' && (nl[PAIR_LEN] == '\n' || nl[PAIR_LEN] == '\0');
 }
@@ -962,7 +973,7 @@ static void rs_read_record(rs_reader_t *r, char *line) {
 }
 
 /* Read the scope blob of source file `fi` (its modules are allocated). */
-static void rs_read_source(rs_index_t *ix, int fi, const char *blob) {
+static void rs_read_source_c(rs_index_t *ix, int fi, const char *blob) {
     rs_file_t *f = &ix->files[fi];
     f->decl_first = ix->ndecls;
     f->item_first = ix->nitems;
@@ -995,6 +1006,94 @@ static void rs_read_source(rs_index_t *ix, int fi, const char *blob) {
     if (r.next_mod != f->nmods) {
         f->broken = true; /* a module record was not read: its number names nothing */
     }
+}
+#endif
+
+typedef struct {
+    void *rows;
+    int len;
+} rs_scope_table_t;
+
+typedef struct {
+    CBMArena *arena;
+    bool oom;
+    rs_mod_t *modules;
+    rs_scope_table_t decls;
+    rs_scope_table_t items;
+    rs_scope_table_t members;
+    rs_scope_table_t impls;
+    rs_scope_table_t imports;
+    rs_scope_table_t maybes;
+    const char **maybe_names;
+    rs_scope_table_t macuses;
+    rs_scope_table_t macdecls;
+    rs_scope_table_t scopes;
+    rs_scope_table_t locals;
+    rs_scope_table_t unowned;
+} rs_scope_tables_t;
+
+void mori_rust_doc_scope_count(const char *blob, rs_counts_t *counts);
+bool mori_rust_doc_scope_is_manifest(const char *scope);
+const char *mori_rust_doc_source_scope(const char *scope);
+void mori_rust_doc_scope_read(rs_scope_tables_t *tables, rs_file_t *file, int file_id,
+                              const char *blob);
+
+static void rs_count_blob(const char *blob, rs_counts_t *counts) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&rs_test_use_c_scope)) {
+        rs_count_blob_c(blob, counts);
+        return;
+    }
+#endif
+    mori_rust_doc_scope_count(blob, counts);
+}
+
+static bool rs_blob_is_manifest(const char *scope) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&rs_test_use_c_scope)) {
+        return rs_blob_is_manifest_c(scope);
+    }
+#endif
+    return mori_rust_doc_scope_is_manifest(scope);
+}
+
+static void rs_read_source(rs_index_t *ix, int fi, const char *blob) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&rs_test_use_c_scope)) {
+        rs_read_source_c(ix, fi, blob);
+        return;
+    }
+#endif
+    rs_scope_tables_t tables = {
+        .arena = &ix->arena,
+        .oom = ix->oom,
+        .modules = ix->mods,
+        .decls = {ix->decls, ix->ndecls},
+        .items = {ix->items, ix->nitems},
+        .members = {ix->members, ix->nmembers},
+        .impls = {ix->impls, ix->nimpls},
+        .imports = {ix->imports, ix->nimports},
+        .maybes = {ix->maybes, ix->nmaybes},
+        .maybe_names = ix->maybe_names,
+        .macuses = {ix->macuses, ix->nmacuses},
+        .macdecls = {ix->macdecls, ix->nmacdecls},
+        .scopes = {ix->scopes, ix->nscopes},
+        .locals = {ix->locals, ix->nlocals},
+        .unowned = {ix->unowned, ix->nunowned},
+    };
+    mori_rust_doc_scope_read(&tables, &ix->files[fi], fi, blob);
+    ix->oom = tables.oom;
+    ix->ndecls = tables.decls.len;
+    ix->nitems = tables.items.len;
+    ix->nmembers = tables.members.len;
+    ix->nimpls = tables.impls.len;
+    ix->nimports = tables.imports.len;
+    ix->nmaybes = tables.maybes.len;
+    ix->nmacuses = tables.macuses.len;
+    ix->nmacdecls = tables.macdecls.len;
+    ix->nscopes = tables.scopes.len;
+    ix->nlocals = tables.locals.len;
+    ix->nunowned = tables.unowned.len;
 }
 
 /* The Rust topology builder borrows the resolver's source and manifest facts.
@@ -2726,13 +2825,18 @@ static void rs_line_indexes(rs_index_t *ix) {
 /* The scope blob of a Rust source file, NULL when it has none this code
  * reads. */
 static const char *rs_source_blob(const char *scope) {
-    static const char tag[] = CBM_DOCLINK_RS_SCOPE_TAG;
-    const size_t tl = sizeof(tag) - SKIP_ONE;
-    if (!scope || strncmp(scope, tag, tl) != 0 || (scope[tl] != '\n' && scope[tl] != '\0') ||
-        rs_blob_is_manifest(scope)) {
-        return NULL;
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&rs_test_use_c_scope)) {
+        static const char tag[] = CBM_DOCLINK_RS_SCOPE_TAG;
+        const size_t tl = sizeof(tag) - SKIP_ONE;
+        if (!scope || strncmp(scope, tag, tl) != 0 || (scope[tl] != '\n' && scope[tl] != '\0') ||
+            rs_blob_is_manifest_c(scope)) {
+            return NULL;
+        }
+        return scope;
     }
-    return scope;
+#endif
+    return mori_rust_doc_source_scope(scope);
 }
 
 static void rs_count_add(rs_counts_t *sum, const rs_counts_t *c) {

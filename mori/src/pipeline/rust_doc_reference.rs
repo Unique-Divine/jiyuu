@@ -26,10 +26,10 @@ pub(crate) struct DocLink {
 }
 
 #[repr(C)]
-struct ParsedPath {
+pub(super) struct ParsedPath {
     segments: [[c_char; SEGMENT_CAPACITY]; MAX_SEGMENTS],
-    count: c_int,
-    global: bool,
+    pub(super) count: c_int,
+    pub(super) global: bool,
     disambiguator: c_int,
 }
 
@@ -40,6 +40,34 @@ unsafe extern "C" {
         lenient: bool,
         out: *mut ParsedPath,
     ) -> c_int;
+}
+
+impl ParsedPath {
+    pub(super) fn parse(raw: &CStr) -> Option<Self> {
+        let mut parsed = MaybeUninit::uninit();
+        let status = unsafe {
+            cbm_doclink_rs_parse_path(
+                raw.as_ptr(),
+                raw.to_bytes().len(),
+                false,
+                parsed.as_mut_ptr(),
+            )
+        };
+        (status == 0).then(|| unsafe { parsed.assume_init() })
+    }
+
+    pub(super) fn names(&self) -> impl Iterator<Item = Name> + '_ {
+        self.segments[..self.count as usize].iter().map(|segment| {
+            if segment[0] == b'r' as c_char
+                && segment[1] == b'#' as c_char
+                && segment[2] != 0
+            {
+                segment[2..].as_ptr()
+            } else {
+                segment.as_ptr()
+            }
+        })
+    }
 }
 
 #[repr(C)]
@@ -156,19 +184,9 @@ pub(crate) unsafe extern "C" fn mori_rust_doc_resolve_reference(
     out: *mut c_void,
 ) -> c_int {
     let raw = unsafe { CStr::from_ptr(link.raw) };
-    let mut parsed = MaybeUninit::uninit();
-    if unsafe {
-        cbm_doclink_rs_parse_path(
-            link.raw,
-            raw.to_bytes().len(),
-            false,
-            parsed.as_mut_ptr(),
-        )
-    } != 0
-    {
+    let Some(parsed) = ParsedPath::parse(raw) else {
         return UNPARSEABLE;
-    }
-    let parsed = unsafe { parsed.assume_init() };
+    };
     let file_level = link.flags & FILE_LINK != 0;
     let line = link.def_line;
     if !file_level && file.err_line != 0 && line >= file.err_line {
@@ -177,15 +195,8 @@ pub(crate) unsafe extern "C" fn mori_rust_doc_resolve_reference(
 
     let count = parsed.count as usize;
     let mut segments = [ptr::null(); MAX_SEGMENTS];
-    for (input, segment) in parsed.segments[..count].iter().zip(&mut segments) {
-        *segment = if input[0] == b'r' as c_char
-            && input[1] == b'#' as c_char
-            && input[2] != 0
-        {
-            input[2..].as_ptr()
-        } else {
-            input.as_ptr()
-        };
+    for (slot, name) in segments.iter_mut().zip(parsed.names()) {
+        *slot = name;
     }
     let single = count == 1
         && !parsed.global
