@@ -909,13 +909,13 @@ impl At<'_> {
         out: &mut Candidates,
     ) -> bool {
         let index = self.lookup.index;
-        let row = unsafe { row(index.items, item) };
-        let mut unsure = row.impl_count as usize > MAX_STEPS;
+        let type_item = unsafe { row(index.items, item) };
+        let mut unsure = type_item.impl_count as usize > MAX_STEPS;
         let entries = unsafe {
             range(
                 index.item_impls,
-                row.impl_first,
-                row.impl_count.min(MAX_STEPS as c_int),
+                type_item.impl_first,
+                type_item.impl_count.min(MAX_STEPS as c_int),
             )
         };
         for entry in entries {
