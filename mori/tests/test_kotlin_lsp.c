@@ -42,7 +42,6 @@ extern const CBMType *cbm_kotlin_stdlib_method_return_type(CBMArena *arena,
                                                           const char *class_qn,
                                                           const char *method);
 extern char *cbm_kotlin_repair_source(CBMArena *arena, const char *source, int len, int *out_len);
-extern char *cbm_kotlin_repair_source_c(CBMArena *arena, const char *source, int len, int *out_len);
 
 /* ── helpers ───────────────────────────────────────────────── */
 
@@ -1708,7 +1707,7 @@ TEST(ktlsp_member_lookup_regression) {
     PASS();
 }
 
-TEST(ktlsp_source_repair_parity) {
+TEST(ktlsp_source_repair_regression) {
     char wide_interface[2048] = "interface Wide {\n";
     char wide_repaired[2048] = "interface Wide {\n";
     char wide_receivers[4096] = {0};
@@ -1768,30 +1767,27 @@ TEST(ktlsp_source_repair_parity) {
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         int len = cases[i].source ? (int)strlen(cases[i].source) : 0;
         int expected_len = cases[i].expected ? (int)strlen(cases[i].expected) : -1;
-        int c_len = -1, rust_len = -1;
-        const char *reference = cbm_kotlin_repair_source_c(&arena, cases[i].source, len, &c_len);
+        int rust_len = -1;
         const char *actual = cbm_kotlin_repair_source(&arena, cases[i].source, len, &rust_len);
-        if (expected_len != rust_len || c_len != rust_len ||
+        if (expected_len != rust_len ||
             (actual == NULL) != (cases[i].expected == NULL) ||
-            (actual == NULL) != (reference == NULL) ||
-            (actual && (strcmp(actual, cases[i].expected) || strcmp(actual, reference)))) {
-            printf("\n  Kotlin source repair case %zu: lengths C %d, Rust %d, expected %d\n",
-                   i, c_len, rust_len, expected_len);
+            (actual && strcmp(actual, cases[i].expected))) {
+            printf("\n  Kotlin source repair case %zu: length %d, expected %d\n",
+                   i, rust_len, expected_len);
             if (len < 256) {
-                printf("  C: %s\n  Rust: %s\n", reference ? reference : "(null)",
-                       actual ? actual : "(null)");
+                printf("  Got: %s\n  Expected: %s\n", actual ? actual : "(null)",
+                       cases[i].expected ? cases[i].expected : "(null)");
             }
             mismatches++;
         }
     }
     const char prefix_source[] = "interface Base {}\nval lambda: Base {}\nclass Marker";
     int prefix_len = (int)(sizeof("interface Base {}\nval lambda: Base {}") - 1);
-    int c_len = -1, rust_len = -1;
-    const char *reference = cbm_kotlin_repair_source_c(&arena, prefix_source, prefix_len, &c_len);
+    int rust_len = -1;
+    const char expected[] = "interface Base {}\nval lambda: Base (){}";
     const char *actual = cbm_kotlin_repair_source(&arena, prefix_source, prefix_len, &rust_len);
-    ASSERT_STR_EQ("interface Base {}\nval lambda: Base (){}", actual);
-    ASSERT_STR_EQ(reference, actual);
-    ASSERT_EQ(c_len, rust_len);
+    ASSERT_STR_EQ(expected, actual);
+    ASSERT_EQ((int)(sizeof(expected) - 1), rust_len);
     cbm_arena_destroy(&arena);
     ASSERT_EQ(0, mismatches);
     printf("\n  Verified %zu Kotlin source repair cases.\n", sizeof(cases) / sizeof(cases[0]) + 1);
@@ -1804,7 +1800,7 @@ SUITE(kotlin_lsp) {
     RUN_TEST(ktlsp_type_node_regression);
     RUN_TEST(ktlsp_builtins_regression);
     RUN_TEST(ktlsp_member_lookup_regression);
-    RUN_TEST(ktlsp_source_repair_parity);
+    RUN_TEST(ktlsp_source_repair_regression);
     RUN_TEST(ktlsp_package_set);
     RUN_TEST(ktlsp_explicit_import_function);
     RUN_TEST(ktlsp_explicit_import_type);
