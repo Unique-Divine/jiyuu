@@ -1242,20 +1242,6 @@ const TSStdlibOps cbm_ts_stdlib_ops = {
     .method_at = ts_stdlib_method_at,
 };
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-extern void cbm_rust_ts_stdlib_register(CBMTypeRegistry *, CBMArena *, const TSStdlibOps *);
-void cbm_ts_lsp_test_stdlib_bridge_c(CBMTypeRegistry *reg, CBMArena *arena) {
-    if (reg && arena)
-        cbm_rust_ts_stdlib_register(reg, arena, &cbm_ts_stdlib_ops);
-}
-#endif
-
-extern void cbm_rust_ts_seed_stdlib(CBMTypeRegistry *, CBMArena *);
-
-void cbm_ts_stdlib_register(CBMTypeRegistry *reg, CBMArena *arena) {
-    cbm_rust_ts_seed_stdlib(reg, arena);
-}
-
 // ── Single-file entry point ───────────────────────────────────────────────────
 
 /* The next function after `row` (-1: the first) whose receiver is `owner`, in

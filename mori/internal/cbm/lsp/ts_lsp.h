@@ -199,9 +199,6 @@ void cbm_run_ts_lsp_cross_with_registry(CBMArena *arena, const char *source, int
 // Object, Function, console, JSON) into a registry. v1 is hand-curated; a generator script
 // will replace this in v1.3.
 void cbm_ts_stdlib_register(CBMTypeRegistry *reg, CBMArena *arena);
-#ifdef CBM_ENABLE_TEST_SEAMS
-void cbm_ts_lsp_test_stdlib_bridge_c(CBMTypeRegistry *reg, CBMArena *arena);
-#endif
 
 // TEST HOOKS: count of full per-file cross-registry builds (the quadratic the
 // shared-registry dispatch eliminates; must stay 0 on the shared path).

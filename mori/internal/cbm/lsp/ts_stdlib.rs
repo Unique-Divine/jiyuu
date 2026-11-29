@@ -598,29 +598,16 @@ impl Registry<'_> {
     }
 }
 
-/// # Safety
-/// The caller supplies a live registry and arena, and callbacks that borrow
-/// them for this call.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_ts_stdlib_register(
-    native: *mut TypeRegistry,
-    arena: *mut Arena,
-    ops: &Operations,
-) {
-    Registry { native, arena, ops }.seed();
-}
-
 /// A non-null registry and arena must remain live through seeding.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_ts_seed_stdlib(
+unsafe extern "C" fn cbm_ts_stdlib_register(
     native: *mut TypeRegistry,
     arena: *mut Arena,
 ) {
     if !native.is_null() && !arena.is_null() {
         // SAFETY: The caller lends both objects and the native callback
         // table describes the registry's row layout.
-        unsafe {
-            cbm_rust_ts_stdlib_register(native, arena, &cbm_ts_stdlib_ops)
-        };
+        let ops = unsafe { &cbm_ts_stdlib_ops };
+        Registry { native, arena, ops }.seed();
     }
 }
