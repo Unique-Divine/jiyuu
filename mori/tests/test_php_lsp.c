@@ -6841,9 +6841,104 @@ TEST(phplsp_namespace_and_use_declarations) {
     PASS();
 }
 
+static void phplsp_print_doc_type(const CBMType *type) {
+    if (type->kind == CBM_TYPE_TEMPLATE) {
+        printf("%s<", type->data.template_type.template_name);
+        for (int i = 0; i < type->data.template_type.arg_count; i++) {
+            if (i != 0)
+                printf(", ");
+            phplsp_print_doc_type(type->data.template_type.template_args[i]);
+        }
+        printf(">");
+    } else {
+        const char *name = phplsp_declared_type_name(type);
+        printf("%s", name ? name : "(unknown)");
+    }
+}
+
+TEST(phplsp_phpdoc_type_parity) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    PHPLSPContext ctx;
+    php_lsp_init(&ctx, &arena, "", 0, NULL, "test.main", NULL);
+    php_lsp_add_use(&ctx, "Imported", "lib.Model", CBM_PHP_USE_CLASS);
+    php_lsp_add_use(&ctx, "DocAlias", "lib.Unused", CBM_PHP_USE_CLASS);
+
+    const CBMType *unknown = cbm_type_unknown();
+    const CBMType *user = cbm_type_named(&arena, "test.main.User");
+    const CBMType *imported = cbm_type_named(&arena, "lib.Model");
+    const CBMType *integer = cbm_type_builtin(&arena, "int");
+    const CBMType *string = cbm_type_builtin(&arena, "string");
+    const CBMType *doc_alias = cbm_type_template(&arena, "array", (const CBMType *[]){user}, 1);
+    const char *alias_names[] = {"DocAlias"};
+    const CBMType *alias_types[] = {doc_alias};
+    ctx.phpstan_alias_names = alias_names;
+    ctx.phpstan_alias_types = alias_types;
+    ctx.phpstan_alias_count = 1;
+    const CBMType *indexed_users =
+        cbm_type_template(&arena, "array", (const CBMType *[]){integer, user}, 2);
+    const CBMType *bag = cbm_type_template(&arena, "test.main.Bag", (const CBMType *[]){user}, 1);
+
+    const struct {
+        const char *spelling;
+        const CBMType *type;
+    } cases[] = {
+        {NULL, unknown},
+        {"", unknown},
+        {" ?User", user},
+        {"\t\\Vendor\\User", cbm_type_named(&arena, "Vendor.User")},
+        {"Imported", imported},
+        {"null", unknown},
+        {"null|null|User|Ignored", user},
+        {"null |User", unknown},
+        {"string|User", string},
+        {"DocAlias", doc_alias},
+        {"DocAlias<Ignored>", doc_alias},
+        {"array{name: string, age: int}", cbm_type_builtin(&arena, "array")},
+        {"Collection<User>", cbm_type_template(&arena, "test.main.Collection",
+                                               (const CBMType *[]){user}, 1)},
+        {"Collection<array<int, User>, Imported>",
+         cbm_type_template(&arena, "test.main.Collection",
+                           (const CBMType *[]){indexed_users, imported}, 2)},
+        {"array< User ,\tstring  >",
+         cbm_type_template(&arena, "array", (const CBMType *[]){user, string}, 2)},
+        {"Pair<User, User>",
+         cbm_type_template(&arena, "test.main.Pair", (const CBMType *[]){user, user}, 2)},
+        {"Tuple<User, int, string, User, int, string>",
+         cbm_type_template(&arena, "test.main.Tuple",
+                           (const CBMType *[]){user, integer, string, user, integer, string}, 6)},
+        {"Bag<>", cbm_type_template(&arena, "test.main.Bag", NULL, 0)},
+        {"Bag<, User, >", bag},
+        {"Bag<User", bag},
+        {"User[]", cbm_type_named(&arena, "test.main.User[]")},
+    };
+    size_t count = sizeof(cases) / sizeof(cases[0]);
+    int mismatches = 0;
+    for (size_t i = 0; i < count; i++) {
+        const CBMType *c = php_resolve_phpdoc_type_c(&ctx, cases[i].spelling);
+        const CBMType *rust = php_resolve_phpdoc_type(&ctx, cases[i].spelling);
+        if (!cbm_type_equal(c, rust) || !cbm_type_equal(rust, cases[i].type)) {
+            printf("\n  PHPDoc case %zu (%s): C ", i,
+                   cases[i].spelling ? cases[i].spelling : "(null)");
+            phplsp_print_doc_type(c);
+            printf(", Rust ");
+            phplsp_print_doc_type(rust);
+            printf(", expected ");
+            phplsp_print_doc_type(cases[i].type);
+            printf("\n");
+            mismatches++;
+        }
+    }
+    cbm_arena_destroy(&arena);
+    ASSERT_EQ(0, mismatches);
+    printf("\n  Compared %zu PHPDoc type cases in C and Rust.\n", count);
+    PASS();
+}
+
 SUITE(php_lsp) {
     RUN_TEST(phplsp_declared_types);
     RUN_TEST(phplsp_namespace_and_use_declarations);
+    RUN_TEST(phplsp_phpdoc_type_parity);
     RUN_TEST(phplsp_project_function_binding_keeps_its_exact_target);
     RUN_TEST(phplsp_vendor_function_and_const_do_not_veto_project_class_alias);
     RUN_TEST(phplsp_vendor_complete_empty_is_distinct_from_unknown);
