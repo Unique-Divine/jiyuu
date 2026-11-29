@@ -1932,6 +1932,19 @@ TEST(doclinks_cs_unit_memo) {
     char db[512];
     snprintf(db, sizeof(db), "%s/unit-memo.db", tmp);
     ASSERT_EQ(dm_index(tmp, db, NULL), 0);
+    char c_db[512];
+    snprintf(c_db, sizeof(c_db), "%s/unit-memo-c.db", tmp);
+    cbm_doclink_cs_test_use_c_using_scan(true);
+    int rc = dm_index(tmp, c_db, NULL);
+    cbm_doclink_cs_test_use_c_using_scan(false);
+    ASSERT_EQ(rc, 0);
+    char *rust = dm_doclink_state(db);
+    char *c = dm_doclink_state(c_db);
+    ASSERT_NOT_NULL(rust);
+    ASSERT_NOT_NULL(c);
+    ASSERT_STR_EQ(rust, c);
+    free(rust);
+    free(c);
 
     char props[256];
     for (int i = 0; i < DOCS; i++) {
