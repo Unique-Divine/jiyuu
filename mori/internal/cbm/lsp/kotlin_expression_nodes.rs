@@ -35,7 +35,7 @@ unsafe extern "C" {
         class: *const c_char,
         name: *const c_char,
     ) -> *const RegisteredFunc;
-    fn kotlin_resolve_function_name(
+    pub(crate) fn kotlin_resolve_function_name(
         ctx: *mut KotlinContext,
         name: *const c_char,
     ) -> *const c_char;

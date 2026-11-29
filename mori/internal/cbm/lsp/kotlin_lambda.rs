@@ -26,7 +26,7 @@ unsafe extern "C" {
 /// The caller lends the context, arena, current-scope and receiver slots, and
 /// a node from its live tree. Callbacks can read or change the slots.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_kotlin_process_lambda(
+pub(crate) unsafe extern "C" fn cbm_kotlin_process_lambda(
     ctx: *mut KotlinContext,
     arena: *mut Arena,
     scope: *mut *mut c_void,

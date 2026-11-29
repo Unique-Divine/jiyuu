@@ -2479,7 +2479,40 @@ static void kt_process_lambda(KotlinLSPContext *ctx, TSNode lambda, const CBMTyp
                                receiver_type, &lambda);
 }
 
+extern void cbm_kotlin_process_call_with_lambda(
+    KotlinLSPContext *ctx, CBMArena *arena, const CBMTypeRegistry *registry, CBMScope **scope,
+    const CBMType **it_type, const CBMType **this_type, const TSNode *call);
+void cbm_kotlin_resolve_outer_call(KotlinLSPContext *ctx, const TSNode *call);
+void cbm_kotlin_resolve_call_child(KotlinLSPContext *ctx, const TSNode *child);
+char *cbm_kotlin_navigation_member_text(KotlinLSPContext *ctx, const TSNode *navigation);
+const char *const *cbm_kotlin_registered_func_decorators(const CBMRegisteredFunc *fn);
+void cbm_kotlin_process_call_with_lambda_c(KotlinLSPContext *ctx, TSNode call_node);
+
+void cbm_kotlin_resolve_outer_call(KotlinLSPContext *ctx, const TSNode *call) {
+    cbm_ffi_ts_node_written(call);
+    (void)kt_eval_call_expression_type(ctx, *call);
+}
+
+void cbm_kotlin_resolve_call_child(KotlinLSPContext *ctx, const TSNode *child) {
+    cbm_ffi_ts_node_written(child);
+    kt_resolve_calls_in_node(ctx, *child);
+}
+
+char *cbm_kotlin_navigation_member_text(KotlinLSPContext *ctx, const TSNode *navigation) {
+    cbm_ffi_ts_node_written(navigation);
+    return kt_node_text(ctx, kt_nav_member_node(*navigation));
+}
+
+const char *const *cbm_kotlin_registered_func_decorators(const CBMRegisteredFunc *fn) {
+    return fn->decorator_qns;
+}
+
 static void kt_process_call_with_lambda(KotlinLSPContext *ctx, TSNode call_node) {
+    cbm_kotlin_process_call_with_lambda(ctx, ctx->arena, ctx->registry, &ctx->current_scope,
+                                         &ctx->it_type, &ctx->this_type, &call_node);
+}
+
+void cbm_kotlin_process_call_with_lambda_c(KotlinLSPContext *ctx, TSNode call_node) {
     /* If call has trailing lambda, propagate the receiver type as `it`.
      *   xs.forEach { println(it) }   — `it` is element type of xs
      *   "abc".let { … }              — `it` is String
