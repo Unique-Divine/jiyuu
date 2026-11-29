@@ -1657,7 +1657,7 @@ TEST(doclinks_cs_declaration_targets) {
     PASS();
 }
 
-TEST(doclinks_cs_lexical_directives_parity) {
+TEST(doclinks_cs_lexical_lookup) {
     char tmp[] = "/tmp/cbm_dlcs_lookup_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
     th_write_file(TH_PATH(tmp, "app/Empty.cs"), "");
@@ -1693,25 +1693,8 @@ TEST(doclinks_cs_lexical_directives_parity) {
                   "}\n");
 
     char db[512];
-    char c_db[512];
     snprintf(db, sizeof(db), "%s/lookup.db", tmp);
-    snprintf(c_db, sizeof(c_db), "%s/lookup-c.db", tmp);
-    cbm_doclink_cs_test_work_reset();
     ASSERT_EQ(dm_index(tmp, db, NULL), 0);
-    uint64_t rust_work = cbm_doclink_cs_test_work();
-    cbm_doclink_cs_test_work_reset();
-    cbm_doclink_cs_test_use_c_lexical_directives(true);
-    int rc = dm_index(tmp, c_db, NULL);
-    cbm_doclink_cs_test_use_c_lexical_directives(false);
-    ASSERT_EQ(rc, 0);
-    ASSERT_EQ(rust_work, cbm_doclink_cs_test_work());
-    char *rust = dm_doclink_state(db);
-    char *c = dm_doclink_state(c_db);
-    ASSERT_NOT_NULL(rust);
-    ASSERT_NOT_NULL(c);
-    ASSERT_STR_EQ(rust, c);
-    free(rust);
-    free(c);
 
     char props[256];
     int n;
@@ -1733,7 +1716,6 @@ TEST(doclinks_cs_lexical_directives_parity) {
                           "JOIN doc_link_unresolved b ON a.rowid < b.rowid "
                           "WHERE a.raw = 'Collision' AND b.raw = 'Unavailable'";
     ASSERT_EQ(dm_count(db, ordered), 1);
-    ASSERT_EQ(dm_count(c_db, ordered), 1);
     ASSERT_EQ(dm_count(db, "SELECT count(*) FROM doc_link_unresolved WHERE raw IN ('T','U')"),
               0);
     th_cleanup(tmp);
@@ -2781,7 +2763,7 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_cs_signature);
     RUN_TEST(doclinks_cs_member_candidates);
     RUN_TEST(doclinks_cs_declaration_targets);
-    RUN_TEST(doclinks_cs_lexical_directives_parity);
+    RUN_TEST(doclinks_cs_lexical_lookup);
     RUN_TEST(doclinks_cs_hierarchy);
     RUN_TEST(doclinks_cs_entity_names);
     RUN_TEST(doclinks_cs_import_indexes);

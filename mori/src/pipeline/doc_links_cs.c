@@ -1897,41 +1897,6 @@ static void lexical_namespace_types(const cs_ctx_t *c, int ns, const cs_query_t 
     add_types(c, true, ns, q->name, type_arity(q->arity), fd);
 }
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static atomic_bool cs_test_use_c_lexical_directives;
-
-void cbm_doclink_cs_test_use_c_lexical_directives(bool on) {
-    atomic_store(&cs_test_use_c_lexical_directives, on);
-}
-
-static void lexical_aliases_c(const cs_ctx_t *c, int region, bool globals, const cs_query_t *q,
-                           cs_found_t *fd) {
-    if (region >= 0) {
-        const cs_region_t *r = &c->f->regions[region];
-        if (r->u_lo < r->u_hi) {
-            level_aliases(c, c->f->usings + r->u_lo, r->u_hi - r->u_lo, &r->using_index, q, fd);
-        }
-    }
-    if (globals) {
-        const cs_unit_t *u = &c->ix->units[c->unit];
-        level_aliases(c, u->usings, u->nusings, &u->using_index, q, fd);
-    }
-}
-
-static bool lexical_usings_c(const cs_ctx_t *c, int region, bool globals, const cs_query_t *q,
-                          cs_found_t *fd) {
-    const cs_region_t *r = region >= 0 ? &c->f->regions[region] : NULL;
-    int n = r ? r->u_hi - r->u_lo : 0;
-    const cs_unit_t *u = globals ? &c->ix->units[c->unit] : NULL;
-    if (n == 0 && !u) {
-        return false;
-    }
-    const cs_using_t *usings = n > 0 ? c->f->usings + r->u_lo : NULL;
-    using_step(c, region, usings, n, r ? &r->using_index : NULL, u, q, fd);
-    return true;
-}
-#endif
-
 extern void mori_cs_doclink_lexical_aliases(
     const cs_ctx_t *c, const cs_unit_t *units, int region, bool globals, const cs_query_t *q,
     cs_found_t *found,
@@ -1945,22 +1910,11 @@ extern bool mori_cs_doclink_lexical_usings(
 
 static void lexical_aliases(const cs_ctx_t *c, int region, bool globals, const cs_query_t *q,
                            cs_found_t *fd) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&cs_test_use_c_lexical_directives)) {
-        lexical_aliases_c(c, region, globals, q, fd);
-        return;
-    }
-#endif
     mori_cs_doclink_lexical_aliases(c, c->ix->units, region, globals, q, fd, level_aliases);
 }
 
 static bool lexical_usings(const cs_ctx_t *c, int region, bool globals, const cs_query_t *q,
                           cs_found_t *fd) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&cs_test_use_c_lexical_directives)) {
-        return lexical_usings_c(c, region, globals, q, fd);
-    }
-#endif
     return mori_cs_doclink_lexical_usings(c, c->ix->units, region, globals, q, fd, using_step);
 }
 
