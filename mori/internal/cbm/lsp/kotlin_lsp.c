@@ -2464,7 +2464,23 @@ static void kt_process_for_statement(KotlinLSPContext *ctx, TSNode node) {
     cbm_kotlin_process_for_statement(ctx, ctx->arena, &ctx->current_scope, &node);
 }
 
+extern void cbm_kotlin_process_lambda(KotlinLSPContext *ctx, CBMArena *arena, CBMScope **scope,
+                                      const CBMType **it_type, const CBMType **this_type,
+                                      const CBMType *receiver_type, const TSNode *lambda);
+void cbm_kotlin_visit_lambda_statement(KotlinLSPContext *ctx, const TSNode *statement);
+void cbm_kotlin_process_lambda_c(KotlinLSPContext *ctx, TSNode lambda, const CBMType *receiver_type);
+
+void cbm_kotlin_visit_lambda_statement(KotlinLSPContext *ctx, const TSNode *statement) {
+    cbm_ffi_ts_node_written(statement);
+    kt_process_statement(ctx, *statement);
+}
+
 static void kt_process_lambda(KotlinLSPContext *ctx, TSNode lambda, const CBMType *receiver_type) {
+    cbm_kotlin_process_lambda(ctx, ctx->arena, &ctx->current_scope, &ctx->it_type, &ctx->this_type,
+                               receiver_type, &lambda);
+}
+
+void cbm_kotlin_process_lambda_c(KotlinLSPContext *ctx, TSNode lambda, const CBMType *receiver_type) {
     /* lambda_literal: '{' lambda_parameters? '->' statements '}'
      * If no parameters, `it` is bound to the receiver. */
     if (ts_node_is_null(lambda)) {

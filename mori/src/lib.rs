@@ -482,6 +482,10 @@ mod kotlin_when_smart_cast;
 mod kotlin_for_statement;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_lambda.rs"]
+mod kotlin_lambda;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/kotlin_signature_types.rs"]
 mod kotlin_signature_types;
 
