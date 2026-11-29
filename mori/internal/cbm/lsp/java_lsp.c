@@ -1091,7 +1091,18 @@ void cbm_java_register_lsp_defs(CBMArena *arena, CBMTypeRegistry *reg, const CBM
  * internal/cbm layer free of src/pipeline includes. */
 extern void cbm_pxc_count_perfile_defs(uint64_t defs);
 
-CBMTypeRegistry *cbm_java_build_cross_registry(CBMArena *arena, CBMLSPDef *defs, int def_count) {
+typedef struct {
+    const char *label;
+    bool jvm;
+} JavaCrossDefKind;
+
+CBMTypeRegistry *cbm_java_new_cross_registry(CBMArena *arena);
+JavaCrossDefKind cbm_java_cross_def_kind(const CBMLSPDef *defs, int index);
+void cbm_java_seal_cross_registry(CBMArena *arena, CBMTypeRegistry *reg);
+extern CBMTypeRegistry *cbm_java_build_cross_registry_rust(CBMArena *arena, const CBMLSPDef *defs,
+                                                           int count, size_t stride);
+
+CBMTypeRegistry *cbm_java_new_cross_registry(CBMArena *arena) {
     if (!arena) {
         return NULL;
     }
@@ -1101,6 +1112,32 @@ CBMTypeRegistry *cbm_java_build_cross_registry(CBMArena *arena, CBMLSPDef *defs,
     }
     cbm_registry_init(reg, arena);
     cbm_java_stdlib_register(reg, arena);
+    return reg;
+}
+
+JavaCrossDefKind cbm_java_cross_def_kind(const CBMLSPDef *defs, int index) {
+    const CBMLSPDef *def = &defs[index];
+    return (JavaCrossDefKind){
+        .label = def->label,
+        .jvm = def->lang == CBM_LANG_JAVA || def->lang == CBM_LANG_KOTLIN,
+    };
+}
+
+void cbm_java_seal_cross_registry(CBMArena *arena, CBMTypeRegistry *reg) {
+    cbm_registry_build_type_qn_order(reg, arena);
+    reg->read_only = true;
+}
+
+CBMTypeRegistry *cbm_java_build_cross_registry(CBMArena *arena, CBMLSPDef *defs, int def_count) {
+    return cbm_java_build_cross_registry_rust(arena, defs, def_count, sizeof(*defs));
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+CBMTypeRegistry *cbm_java_build_cross_registry_c(CBMArena *arena, CBMLSPDef *defs, int def_count) {
+    CBMTypeRegistry *reg = cbm_java_new_cross_registry(arena);
+    if (!reg)
+        return NULL;
+
     /* Two-phase registration, same idiom as the per-file Pass 1a/1b split.
      *
      * Func registration parses signatures, and java_parse_signature_text qualifies
@@ -1159,6 +1196,8 @@ CBMTypeRegistry *cbm_java_build_cross_registry(CBMArena *arena, CBMLSPDef *defs,
     reg->read_only = true; /* seal: shared Tier-2 registry is read-only during resolve */
     return reg;
 }
+
+#endif
 
 /* Per-file resolve against the shared base. The overlay holds exactly THIS
  * FILE's own definitions (from the extract result), because signature patching

@@ -176,6 +176,9 @@ void cbm_java_register_lsp_defs(CBMArena *arena, CBMTypeRegistry *reg, const CBM
  * resolve each file against it with a small own-module overlay. Skips the
  * per-file registry build that made cross-file LSP O(files x corpus_defs). */
 CBMTypeRegistry *cbm_java_build_cross_registry(CBMArena *arena, CBMLSPDef *defs, int def_count);
+#ifdef CBM_ENABLE_TEST_SEAMS
+CBMTypeRegistry *cbm_java_build_cross_registry_c(CBMArena *arena, CBMLSPDef *defs, int def_count);
+#endif
 void cbm_run_java_lsp_cross_with_registry(CBMArena *arena, CBMFileResult *result,
                                           const char *source, int source_len, const char *module_qn,
                                           CBMTypeRegistry *reg, const char **import_names,
