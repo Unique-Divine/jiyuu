@@ -1810,7 +1810,7 @@ TEST(jlsp_real_corpus_parity_90_percent) {
 
 /* ── Suite registration ──────────────────────────────────────────── */
 
-TEST(jlsp_type_node_parity) {
+TEST(jlsp_type_node_regression) {
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
     if (!ts_parser_set_language(parser, tree_sitter_java())) {
@@ -1893,11 +1893,10 @@ TEST(jlsp_type_node_parity) {
             JavaLSPContext ctx;
             java_lsp_init(&ctx, &arena, source, len, &registry, "", "test.Main", NULL);
             java_lsp_add_import(&ctx, "Outer", "lib.Outer", CBM_JAVA_IMPORT_TYPE);
-            const CBMType *c = java_parse_type_node_c(&ctx, type_node);
-            const CBMType *rust = java_parse_type_node(&ctx, type_node);
-            if (!cbm_type_equal(c, rust) || !cbm_type_equal(cases[i].expected, rust)) {
-                printf("\n  Java type case %zu (%s): C kind %d, Rust kind %d, expected kind %d\n",
-                       i, cases[i].member, c->kind, rust->kind, cases[i].expected->kind);
+            const CBMType *actual = java_parse_type_node(&ctx, type_node);
+            if (!cbm_type_equal(cases[i].expected, actual)) {
+                printf("\n  Java type case %zu (%s): got kind %d, expected kind %d\n",
+                       i, cases[i].member, actual->kind, cases[i].expected->kind);
                 mismatches++;
             }
         }
@@ -1906,12 +1905,12 @@ TEST(jlsp_type_node_parity) {
     cbm_arena_destroy(&arena);
     ts_parser_delete(parser);
     ASSERT_EQ(0, mismatches);
-    printf("\n  Compared %zu Java type node cases in C and Rust.\n", count);
+    printf("\n  Verified %zu Java type node cases.\n", count);
     PASS();
 }
 
 void suite_java_lsp(void) {
-    RUN_TEST(jlsp_type_node_parity);
+    RUN_TEST(jlsp_type_node_regression);
     /* Strings / java.lang */
     RUN_TEST(jlsp_string_length);
     RUN_TEST(jlsp_string_concat_method);
