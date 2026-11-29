@@ -240,12 +240,6 @@ void cbm_php_visit_short_types(const CBMTypeRegistry *reg, const char *name,
     }
 }
 
-/* Detect a __call / __callStatic on a class chain. */
-static bool class_has_magic_call(PHPLSPContext *ctx, const char *class_qn, bool is_static) {
-    const char *magic = is_static ? "__callStatic" : "__call";
-    return php_lookup_method(ctx, class_qn, magic) != NULL;
-}
-
 /* ── type parsing ───────────────────────────────────────────────── */
 
 extern const CBMType *cbm_php_parse_type_node(PHPLSPContext *ctx, CBMArena *arena,
@@ -807,11 +801,6 @@ static void emit_resolved_reason_kind(PHPLSPContext *ctx, const char *callee_qn,
     cbm_resolvedcall_push(ctx->resolved_calls, ctx->arena, rc);
 }
 
-static void emit_resolved_kind(PHPLSPContext *ctx, const char *callee_qn, const char *strategy,
-                               float confidence, CBMResolvedKind kind) {
-    emit_resolved_reason_kind(ctx, callee_qn, strategy, confidence, NULL, kind);
-}
-
 static bool php_dynamic_reference_expr(PHPLSPContext *ctx, TSNode expr) {
     if (ts_node_is_null(expr)) {
         return false;
@@ -923,45 +912,6 @@ static void php_stamp_resolved_site(PHPLSPContext *ctx, int first, TSNode site) 
         ctx->resolved_calls->items[i].site_start_byte = ts_node_start_byte(site);
         ctx->resolved_calls->items[i].site_end_byte = ts_node_end_byte(site);
     }
-}
-
-/* The method of a class the index does not hold. When the class came from a
- * vendor `use` (cross-file mode), the row is emitted above the pipeline's
- * confidence floor as php_external_receiver: the receiver is PROVEN to be a
- * type outside the project, so no name-only fallback may bind the call to a
- * same-named project method (#1186). Otherwise the existing low-confidence
- * `unindexed_strategy` row. */
-static void emit_external_or_unindexed(PHPLSPContext *ctx, const char *class_qn,
-                                       const char *method_name, const char *unindexed_strategy,
-                                       CBMResolvedKind kind) {
-    const char *target = cbm_arena_sprintf(ctx->arena, "%s.%s", class_qn, method_name);
-    if (cbm_php_external_qn(ctx, class_qn)) {
-        emit_resolved_kind(ctx, target, "php_external_receiver", 0.95f, kind);
-        return;
-    }
-    emit_resolved_kind(ctx, target, unindexed_strategy, 0.55f, kind);
-}
-
-/* A method the registry DOES hold on a class reached through a vendor `use`
- * (a seeded library type such as GuzzleHttp.Client) is just as far outside
- * the project: the graph has no node for it either, so its row must carry the
- * same php_external_receiver proof, or the pipeline falls through to a
- * name-only binding of the call to a same-named project method (#1186). */
-static const char *php_receiver_strategy(const PHPLSPContext *ctx, const char *class_qn,
-                                         const char *strategy) {
-    return cbm_php_external_qn(ctx, class_qn) ? "php_external_receiver" : strategy;
-}
-
-static void emit_unresolved(PHPLSPContext *ctx, const char *expr_text, const char *reason) {
-    if (!ctx->resolved_calls || !ctx->enclosing_func_qn)
-        return;
-    CBMResolvedCall rc = {0};
-    rc.caller_qn = ctx->enclosing_func_qn;
-    rc.callee_qn = expr_text ? expr_text : "?";
-    rc.strategy = "lsp_unresolved";
-    rc.confidence = 0.0f;
-    rc.reason = reason;
-    cbm_resolvedcall_push(ctx->resolved_calls, ctx->arena, rc);
 }
 
 /* ── statement-level scope binding ──────────────────────────────── */
@@ -1190,222 +1140,8 @@ void cbm_php_emit_call(PHPLSPContext *ctx, const char *qn, const char *strategy,
     emit_resolved_reason_kind(ctx, qn, strategy, confidence, reason, (CBMResolvedKind)kind);
 }
 
-static void resolve_function_call_c(PHPLSPContext *ctx, TSNode call, CBMResolvedKind kind) {
-    TSNode fn = ts_node_child_by_field_name(call, "function", 8);
-    if (ts_node_is_null(fn))
-        return;
-    char *name = php_node_text(ctx, fn);
-    if (!name)
-        return;
-
-    /* In PHP, `$handler(...)` is syntactically a function-call expression but
-     * a typed object value dispatches to its materialized `__invoke` method.
-     * This is precise only for a first-class callable and a receiver type whose
-     * exact method exists in the registry; otherwise leave it unresolved so
-     * the usage pipeline can retain ordinary value semantics. */
-    if (kind == CBM_RESOLVED_CALL_REFERENCE && strcmp(ts_node_type(fn), "variable_name") == 0) {
-        const CBMType *receiver = php_eval_expr_type(ctx, fn);
-        const char *class_qn = NULL;
-        if (receiver && receiver->kind == CBM_TYPE_NAMED) {
-            class_qn = receiver->data.named.qualified_name;
-        } else if (receiver && receiver->kind == CBM_TYPE_TEMPLATE) {
-            class_qn = receiver->data.template_type.template_name;
-        }
-        const CBMRegisteredFunc *invoke =
-            class_qn ? php_lookup_method(ctx, class_qn, "__invoke") : NULL;
-        if (invoke && invoke->qualified_name) {
-            emit_resolved_reason_kind(ctx, invoke->qualified_name, "php_invokable_reference", 0.95f,
-                                      name, kind);
-        }
-        return;
-    }
-
-    /* `use function Foo\\bar;` mapping. */
-    const char *target = find_use(ctx, name, CBM_PHP_USE_FUNCTION);
-    if (target) {
-        const CBMRegisteredFunc *f = cbm_registry_lookup_func(ctx->registry, target);
-        if (f) {
-            emit_resolved_kind(ctx, f->qualified_name, "php_function_namespaced", 0.95f, kind);
-            return;
-        }
-    }
-
-    /* Current namespace, then global fallback. */
-    if (ctx->current_namespace_qn && ctx->current_namespace_qn[0]) {
-        const char *ns_qn = cbm_arena_sprintf(ctx->arena, "%s.%s", ctx->current_namespace_qn, name);
-        const CBMRegisteredFunc *f = cbm_registry_lookup_func(ctx->registry, ns_qn);
-        if (f) {
-            emit_resolved_kind(ctx, f->qualified_name, "php_function_namespaced", 0.95f, kind);
-            return;
-        }
-    }
-
-    /* Look for any free function with this short_name. Prefer the one in the
-     * file's project (i.e. with the longest module-prefix overlap). */
-    const CBMRegisteredFunc *best = NULL;
-    int best_score = -1;
-    CBMFreeFuncIter named = {0};
-    if (ctx->registry)
-        php_free_funcs_by_name(ctx->registry, name, &named);
-    for (int i = -1; ctx->registry && (i = cbm_free_func_iter_next(&named)) >= 0;) {
-        CBM_LSP_WORK(1);
-        const CBMRegisteredFunc *cand = &ctx->registry->funcs[i];
-        if (cand->receiver_type)
-            continue;
-        if (!cand->short_name || strcmp(cand->short_name, name) != 0)
-            continue;
-        int score = 0;
-        if (cand->qualified_name && ctx->module_qn) {
-            const char *m = ctx->module_qn;
-            const char *q = cand->qualified_name;
-            while (*m && *q && *m == *q) {
-                if (*m == '.')
-                    score++;
-                m++;
-                q++;
-            }
-        }
-        if (score > best_score) {
-            best_score = score;
-            best = cand;
-        }
-    }
-    if (best) {
-        emit_resolved_kind(ctx, best->qualified_name, "php_function_global_fallback", 0.70f, kind);
-        return;
-    }
-    /* Unresolved — but DO NOT emit unresolved noise here; the unified
-     * extractor already records the call edge. We only contribute when we
-     * can correct or refine attribution. */
-    (void)emit_unresolved;
-}
-
-static void resolve_member_call_c(PHPLSPContext *ctx, TSNode call, CBMResolvedKind kind) {
-    TSNode obj = ts_node_child_by_field_name(call, "object", 6);
-    TSNode name_node = ts_node_child_by_field_name(call, "name", 4);
-    if (ts_node_is_null(name_node))
-        return;
-    if (kind == CBM_RESOLVED_CALL_REFERENCE &&
-        php_callable_reference_has_dynamic_member_name(ctx, call)) {
-        return;
-    }
-    char *method_name = php_node_text(ctx, name_node);
-    if (!method_name)
-        return;
-    if (ts_node_is_null(obj))
-        return;
-
-    const CBMType *recv = php_eval_expr_type(ctx, obj);
-    if (!recv)
-        return;
-    const char *class_qn = NULL;
-    if (recv->kind == CBM_TYPE_NAMED) {
-        class_qn = recv->data.named.qualified_name;
-    } else if (recv->kind == CBM_TYPE_TEMPLATE) {
-        /* `Collection<User>` resolves methods on `Collection`. */
-        class_qn = recv->data.template_type.template_name;
-    }
-    if (!class_qn)
-        return; /* unknown receiver; defer */
-    const CBMRegisteredFunc *f = php_lookup_method(ctx, class_qn, method_name);
-    if (f) {
-        const char *strategy = (f->receiver_type && strcmp(f->receiver_type, class_qn) == 0)
-                                   ? "php_method_typed"
-                                   : "php_method_inherited";
-        emit_resolved_kind(ctx, f->qualified_name, php_receiver_strategy(ctx, class_qn, strategy),
-                           0.95f, kind);
-        return;
-    }
-    /* Receiver known but method missing — magic __call? The call dispatches to
-     * the class's __call handler, so resolve to <class>.__call (a real node).
-     * The textual callee is the dynamic method name (`anything`), not `__call`,
-     * so stash it in reason for the join (lsp_resolve.h, php_method_dynamic).
-     * Emit above the join's confidence floor — dispatch to __call is certain. */
-    if (class_has_magic_call(ctx, class_qn, false)) {
-        emit_resolved_reason_kind(ctx, cbm_arena_sprintf(ctx->arena, "%s.__call", class_qn),
-                                  "php_method_dynamic", 0.85f, method_name, kind);
-        return;
-    }
-    /* Receiver known but class not in registry (e.g. vendor type not indexed,
-     * or method genuinely missing). Emit a synthetic resolved call pointing
-     * at "<class_qn>.<method>" so the pipeline bridge can BLOCK the unified
-     * extractor's likely-incorrect short-name fallback. The bridge filters
-     * unknown targets and yields no edge — better than a wrong edge. */
-    emit_external_or_unindexed(ctx, class_qn, method_name, "php_method_typed_unindexed", kind);
-}
-
-static void resolve_static_call_c(PHPLSPContext *ctx, TSNode call, CBMResolvedKind kind) {
-    TSNode scope = ts_node_child_by_field_name(call, "scope", 5);
-    TSNode name_node = ts_node_child_by_field_name(call, "name", 4);
-    if (ts_node_is_null(name_node))
-        return;
-    if (kind == CBM_RESOLVED_CALL_REFERENCE &&
-        php_callable_reference_has_dynamic_member_name(ctx, call)) {
-        return;
-    }
-    char *method_name = php_node_text(ctx, name_node);
-    if (!method_name)
-        return;
-
-    const char *class_qn = NULL;
-    const char *strategy = "php_static_resolved";
-    if (!ts_node_is_null(scope)) {
-        char *cls = php_node_text(ctx, scope);
-        if (cls) {
-            if (strcmp(cls, "self") == 0 || strcmp(cls, "static") == 0) {
-                class_qn = ctx->enclosing_class_qn;
-                strategy = "php_self_static";
-            } else if (strcmp(cls, "parent") == 0) {
-                class_qn = ctx->enclosing_parent_qn;
-                strategy = "php_self_static";
-            } else {
-                class_qn = php_resolve_class_name(ctx, cls);
-                strategy = php_receiver_strategy(ctx, class_qn, strategy);
-            }
-        }
-    }
-    if (!class_qn)
-        return;
-
-    const CBMRegisteredFunc *f = php_lookup_method(ctx, class_qn, method_name);
-    if (f) {
-        emit_resolved_kind(ctx, f->qualified_name, strategy, 0.95f, kind);
-        return;
-    }
-    /* A first-class reference to an absent static method has an exact target
-     * only when a materialized `__callStatic` exists. Preserve the source name
-     * as the occurrence-join reason, but point at the real method node. Normal
-     * facade invocations retain their existing low-confidence behavior. */
-    const CBMRegisteredFunc *magic_static = php_lookup_method(ctx, class_qn, "__callStatic");
-    if (magic_static && kind == CBM_RESOLVED_CALL_REFERENCE) {
-        emit_resolved_reason_kind(ctx, magic_static->qualified_name, "php_static_magic_reference",
-                                  0.95f, method_name, kind);
-        return;
-    }
-    /* Facade detection: class has __callStatic in its chain. */
-    if (magic_static) {
-        emit_resolved_kind(ctx, cbm_arena_sprintf(ctx->arena, "%s.%s", class_qn, method_name),
-                           "php_dynamic_unresolved", 0.10f, kind);
-        return;
-    }
-    /* Class resolved (e.g., from a `use` clause), method unknown — emit
-     * synthetic resolved call so the pipeline bridge can suppress the
-     * unified extractor's name-fallback misroute. */
-    emit_external_or_unindexed(ctx, class_qn, method_name, "php_static_unindexed", kind);
-}
-
 static void php_resolve_call(PHPLSPContext *ctx, TSNode call, CBMResolvedKind kind) {
-    if (!ctx->use_c_call_dispatch) {
-        cbm_php_resolve_call(ctx, &call, (int)kind);
-        return;
-    }
-    const char *call_kind = ts_node_type(call);
-    if (strcmp(call_kind, "function_call_expression") == 0)
-        resolve_function_call_c(ctx, call, kind);
-    else if (strcmp(call_kind, "scoped_call_expression") == 0)
-        resolve_static_call_c(ctx, call, kind);
-    else
-        resolve_member_call_c(ctx, call, kind);
+    cbm_php_resolve_call(ctx, &call, (int)kind);
 }
 
 /* ── type narrowing ─────────────────────────────────────────────────

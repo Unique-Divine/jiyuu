@@ -131,6 +131,8 @@ impl Pass {
         method: *const c_char,
         strategy: &CStr,
     ) {
+        // Carry the known receiver through the pipeline join so a same-named
+        // project method cannot stand in for this missing method.
         let qn = unsafe {
             cbm_arena_sprintf(self.view.arena, c"%s.%s".as_ptr(), class, method)
         };
