@@ -17402,75 +17402,69 @@ extern const TSLanguage *tree_sitter_cpp(void);
 
 TEST(clsp_chain_stack_growth) {
     uint8_t identities[130] = {0};
-    for (int implementation = 0; implementation < 2; implementation++) {
-        bool legacy = implementation == 0;
-        CBMArena arena;
-        cbm_arena_init(&arena);
-        CLSPContext ctx = {.arena = &arena};
-        for (uint32_t i = 0; i < 129; i++) {
-            TSNode link = {.context = {i, i + 1, i + 2, i + 3}, .id = &identities[i]};
-            ASSERT_TRUE(cbm_c_lsp_test_chain_push(&ctx, link, legacy));
-            ASSERT_EQ(ctx.eval_chain_len, (int)i + 1);
-            ASSERT_EQ(ctx.eval_chain_cap, i < 64 ? 64 : i < 128 ? 128 : 256);
-        }
-        for (uint32_t i = 0; i < 129; i++) {
-            TSNode saved = ctx.eval_chain[i];
-            ASSERT(saved.id == &identities[i]);
-            ASSERT_NULL(saved.tree);
-            for (uint32_t j = 0; j < 4; j++)
-                ASSERT_EQ(saved.context[j], i + j);
-        }
-
-        // A nested evaluation can reuse slots above the pending prefix.
-        TSNode *storage = ctx.eval_chain;
-        ctx.eval_chain_len = 64;
-        TSNode link = {.id = &identities[129]};
-        ASSERT_TRUE(cbm_c_lsp_test_chain_push(&ctx, link, legacy));
-        ASSERT(ctx.eval_chain == storage);
-        ASSERT_EQ(ctx.eval_chain_cap, 256);
-        ASSERT_EQ(ctx.eval_chain_len, 65);
-        ASSERT(ctx.eval_chain[63].id == &identities[63]);
-        ASSERT(ctx.eval_chain[64].id == &identities[129]);
-        cbm_arena_destroy(&arena);
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CLSPContext ctx = {.arena = &arena};
+    for (uint32_t i = 0; i < 129; i++) {
+        TSNode link = {.context = {i, i + 1, i + 2, i + 3}, .id = &identities[i]};
+        ASSERT_TRUE(cbm_c_lsp_test_chain_push(&ctx, link));
+        ASSERT_EQ(ctx.eval_chain_len, (int)i + 1);
+        ASSERT_EQ(ctx.eval_chain_cap, i < 64 ? 64 : i < 128 ? 128 : 256);
     }
+    for (uint32_t i = 0; i < 129; i++) {
+        TSNode saved = ctx.eval_chain[i];
+        ASSERT(saved.id == &identities[i]);
+        ASSERT_NULL(saved.tree);
+        for (uint32_t j = 0; j < 4; j++)
+            ASSERT_EQ(saved.context[j], i + j);
+    }
+
+    // A nested evaluation can reuse slots above the pending prefix.
+    TSNode *storage = ctx.eval_chain;
+    ctx.eval_chain_len = 64;
+    TSNode link = {.id = &identities[129]};
+    ASSERT_TRUE(cbm_c_lsp_test_chain_push(&ctx, link));
+    ASSERT(ctx.eval_chain == storage);
+    ASSERT_EQ(ctx.eval_chain_cap, 256);
+    ASSERT_EQ(ctx.eval_chain_len, 65);
+    ASSERT(ctx.eval_chain[63].id == &identities[63]);
+    ASSERT(ctx.eval_chain[64].id == &identities[129]);
+    cbm_arena_destroy(&arena);
     PASS();
 }
 
 TEST(clsp_chain_stack_allocation_failure) {
     uint8_t identities[65] = {0};
     CBMArena closed = {0};
-    for (int implementation = 0; implementation < 2; implementation++) {
-        bool legacy = implementation == 0;
-        CBMArena arena;
-        cbm_arena_init(&arena);
-        CLSPContext ctx = {.arena = &closed};
-        TSNode pending = {.id = &identities[64]};
-        ASSERT_FALSE(cbm_c_lsp_test_chain_push(&ctx, pending, legacy));
-        ASSERT_NULL(ctx.eval_chain);
-        ASSERT_EQ(ctx.eval_chain_len, 0);
-        ASSERT_EQ(ctx.eval_chain_cap, 0);
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CLSPContext ctx = {.arena = &closed};
+    TSNode pending = {.id = &identities[64]};
+    ASSERT_FALSE(cbm_c_lsp_test_chain_push(&ctx, pending));
+    ASSERT_NULL(ctx.eval_chain);
+    ASSERT_EQ(ctx.eval_chain_len, 0);
+    ASSERT_EQ(ctx.eval_chain_cap, 0);
 
-        ctx.arena = &arena;
-        for (int i = 0; i < 64; i++) {
-            TSNode link = {.id = &identities[i]};
-            ASSERT_TRUE(cbm_c_lsp_test_chain_push(&ctx, link, legacy));
-        }
-        TSNode *storage = ctx.eval_chain;
-        ctx.arena = &closed;
-        ASSERT_FALSE(cbm_c_lsp_test_chain_push(&ctx, pending, legacy));
-        ASSERT(ctx.eval_chain == storage);
-        ASSERT_EQ(ctx.eval_chain_len, 64);
-        ASSERT_EQ(ctx.eval_chain_cap, 64);
-        for (int i = 0; i < 64; i++)
-            ASSERT(ctx.eval_chain[i].id == &identities[i]);
-
-        ctx.arena = &arena;
-        ASSERT_TRUE(cbm_c_lsp_test_chain_push(&ctx, pending, legacy));
-        ASSERT_EQ(ctx.eval_chain_cap, 128);
-        ASSERT_EQ(ctx.eval_chain_len, 65);
-        ASSERT(ctx.eval_chain[64].id == &identities[64]);
-        cbm_arena_destroy(&arena);
+    ctx.arena = &arena;
+    for (int i = 0; i < 64; i++) {
+        TSNode link = {.id = &identities[i]};
+        ASSERT_TRUE(cbm_c_lsp_test_chain_push(&ctx, link));
     }
+    TSNode *storage = ctx.eval_chain;
+    ctx.arena = &closed;
+    ASSERT_FALSE(cbm_c_lsp_test_chain_push(&ctx, pending));
+    ASSERT(ctx.eval_chain == storage);
+    ASSERT_EQ(ctx.eval_chain_len, 64);
+    ASSERT_EQ(ctx.eval_chain_cap, 64);
+    for (int i = 0; i < 64; i++)
+        ASSERT(ctx.eval_chain[i].id == &identities[i]);
+
+    ctx.arena = &arena;
+    ASSERT_TRUE(cbm_c_lsp_test_chain_push(&ctx, pending));
+    ASSERT_EQ(ctx.eval_chain_cap, 128);
+    ASSERT_EQ(ctx.eval_chain_len, 65);
+    ASSERT(ctx.eval_chain[64].id == &identities[64]);
+    cbm_arena_destroy(&arena);
     PASS();
 }
 
