@@ -62,7 +62,6 @@ static const CBMType *eval_member_call_type(PHPLSPContext *ctx, TSNode call_node
 static const CBMType *eval_object_creation_type(PHPLSPContext *ctx, TSNode node);
 static void bind_phpdoc_var(PHPLSPContext *ctx, const char *docstring);
 static void parse_phpdoc_for_params(PHPLSPContext *ctx, const char *docstring, TSNode params);
-static const CBMType *resolve_phpdoc_type(PHPLSPContext *ctx, const char *type_text);
 static char *fetch_leading_phpdoc(PHPLSPContext *ctx, TSNode node);
 
 /* ── helpers ────────────────────────────────────────────────────── */
@@ -355,6 +354,14 @@ const CBMType *php_parse_type_node(PHPLSPContext *ctx, TSNode node) {
 
 /* ── PHPDoc minimal parser ──────────────────────────────────────── */
 
+extern const CBMType *cbm_php_resolve_phpdoc_type(PHPLSPContext *ctx, CBMArena *arena,
+                                                const char *text);
+const CBMType *cbm_php_lookup_phpstan_alias(PHPLSPContext *ctx, const char *name);
+
+const CBMType *php_resolve_phpdoc_type(PHPLSPContext *ctx, const char *text) {
+    return cbm_php_resolve_phpdoc_type(ctx, ctx->arena, text);
+}
+
 /* Strip leading "/**", trailing "*​/", and per-line "*" prefixes. Returns a
  * mutable arena-allocated cleaned copy. */
 static char *phpdoc_clean(CBMArena *a, const char *raw) {
@@ -436,7 +443,7 @@ static int parse_phpdoc_template_args(PHPLSPContext *ctx, const char *p, const C
         }
         if (arg_len > 0) {
             char *arg_text = cbm_arena_strndup(ctx->arena, arg_start, arg_len);
-            const CBMType *arg_type = resolve_phpdoc_type(ctx, arg_text);
+            const CBMType *arg_type = php_resolve_phpdoc_type_c(ctx, arg_text);
             if (count >= cap) {
                 int new_cap = cap * 2;
                 const CBMType **new_buf = (const CBMType **)cbm_arena_alloc(
@@ -488,7 +495,7 @@ static void php_add_phpstan_alias(PHPLSPContext *ctx, const char *name, const CB
     ctx->phpstan_alias_count++;
 }
 
-static const CBMType *php_lookup_phpstan_alias(PHPLSPContext *ctx, const char *name) {
+const CBMType *cbm_php_lookup_phpstan_alias(PHPLSPContext *ctx, const char *name) {
     if (!ctx || !name)
         return NULL;
     for (int i = 0; i < ctx->phpstan_alias_count; i++) {
@@ -499,7 +506,7 @@ static const CBMType *php_lookup_phpstan_alias(PHPLSPContext *ctx, const char *n
     return NULL;
 }
 
-static const CBMType *resolve_phpdoc_type(PHPLSPContext *ctx, const char *type_text) {
+const CBMType *php_resolve_phpdoc_type_c(PHPLSPContext *ctx, const char *type_text) {
     if (!type_text || !*type_text)
         return cbm_type_unknown();
     /* Skip whitespace + nullable */
@@ -520,7 +527,7 @@ static const CBMType *resolve_phpdoc_type(PHPLSPContext *ctx, const char *type_t
     if (strcmp(first, "null") == 0) {
         /* take next member */
         if (type_text[end] == '|')
-            return resolve_phpdoc_type(ctx, type_text + end + 1);
+            return php_resolve_phpdoc_type_c(ctx, type_text + end + 1);
         return cbm_type_unknown();
     }
 
@@ -534,7 +541,7 @@ static const CBMType *resolve_phpdoc_type(PHPLSPContext *ctx, const char *type_t
 
     /* @phpstan-type alias takes precedence over name resolution. */
     {
-        const CBMType *aliased = php_lookup_phpstan_alias(ctx, first);
+        const CBMType *aliased = cbm_php_lookup_phpstan_alias(ctx, first);
         if (aliased)
             return aliased;
     }
@@ -601,7 +608,7 @@ static void parse_phpdoc_for_params(PHPLSPContext *ctx, const char *docstring, T
         if (p == name_start)
             continue;
         char *vname = cbm_arena_strndup(ctx->arena, name_start, (size_t)(p - name_start));
-        const CBMType *t = resolve_phpdoc_type(ctx, type_text);
+        const CBMType *t = php_resolve_phpdoc_type(ctx, type_text);
         if (vname && t && t->kind != CBM_TYPE_UNKNOWN) {
             cbm_scope_bind(ctx->current_scope, vname, t);
         }
@@ -646,7 +653,7 @@ static void bind_phpdoc_var(PHPLSPContext *ctx, const char *docstring) {
         if (p == name_start)
             continue;
         char *vname = cbm_arena_strndup(ctx->arena, name_start, (size_t)(p - name_start));
-        const CBMType *t = resolve_phpdoc_type(ctx, type_text);
+        const CBMType *t = php_resolve_phpdoc_type(ctx, type_text);
         if (vname && t && t->kind != CBM_TYPE_UNKNOWN) {
             cbm_scope_bind(ctx->current_scope, vname, t);
         }
@@ -3281,7 +3288,7 @@ static void apply_phpdoc_class_tags(PHPLSPContext *ctx, CBMTypeRegistry *reg, co
                 }
                 if (!*type_text)
                     continue;
-                const CBMType *aliased = resolve_phpdoc_type(ctx, type_text);
+                const CBMType *aliased = php_resolve_phpdoc_type(ctx, type_text);
                 if (aliased && aliased->kind != CBM_TYPE_UNKNOWN) {
                     php_add_phpstan_alias(ctx, alias_name, aliased);
                 }
@@ -3349,7 +3356,7 @@ static void apply_phpdoc_class_tags(PHPLSPContext *ctx, CBMTypeRegistry *reg, co
                 continue;
             char *parent_text =
                 cbm_arena_strndup(ctx->arena, parent_start, (size_t)(p - parent_start));
-            const CBMType *parent_type = resolve_phpdoc_type(ctx, parent_text);
+            const CBMType *parent_type = php_resolve_phpdoc_type(ctx, parent_text);
             const char *parent_qn = NULL;
             if (parent_type && parent_type->kind == CBM_TYPE_NAMED) {
                 parent_qn = parent_type->data.named.qualified_name;
@@ -3419,7 +3426,7 @@ static void apply_phpdoc_class_tags(PHPLSPContext *ctx, CBMTypeRegistry *reg, co
         if (p == name_start)
             continue;
         char *fname = cbm_arena_strndup(ctx->arena, name_start, (size_t)(p - name_start));
-        const CBMType *t = resolve_phpdoc_type(ctx, type_text);
+        const CBMType *t = php_resolve_phpdoc_type(ctx, type_text);
         if (out_fields && fname && t && t->kind != CBM_TYPE_UNKNOWN) {
             add_field(out_fields, ctx->arena, fname, t);
         }
@@ -3460,7 +3467,7 @@ static void apply_phpdoc_class_tags(PHPLSPContext *ctx, CBMTypeRegistry *reg, co
         rf.short_name = mname;
         rf.receiver_type = class_qn;
         rf.min_params = -1;
-        const CBMType *ret = resolve_phpdoc_type(ctx, type_text);
+        const CBMType *ret = php_resolve_phpdoc_type(ctx, type_text);
         const CBMType **rets = (const CBMType **)cbm_arena_alloc(ctx->arena, 2 * sizeof(*rets));
         if (rets) {
             rets[0] = ret;
@@ -4047,7 +4054,7 @@ static void process_class_for_fields(PHPLSPContext *ctx, CBMTypeRegistry *reg, T
                                 break;
                             }
                         if (!ret_t)
-                            ret_t = resolve_phpdoc_type(ctx, type_text);
+                            ret_t = php_resolve_phpdoc_type(ctx, type_text);
                         if (ret_t && ret_t->kind != CBM_TYPE_UNKNOWN) {
                             /* Find the registered method by receiver_type=cqn,
                              * short_name=mn and patch its signature. */

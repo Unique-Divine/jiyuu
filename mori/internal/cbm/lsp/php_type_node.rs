@@ -1,19 +1,17 @@
 //! Resolve declared PHP types to the LSP's arena-owned type records.
 
-use std::ffi::{c_char, c_void};
+use std::ffi::c_void;
 
 use crate::go_eval::native::{
     Type, cbm_type_builtin, cbm_type_named, cbm_type_unknown,
 };
 use crate::native_tree::{BorrowedNode, RawNode};
-use crate::php_resolver::native::{PhpContext, cbm_php_node_text};
+use crate::php_resolver::native::{
+    PhpContext, cbm_php_is_builtin_type_name, cbm_php_node_text,
+    php_resolve_class_name,
+};
 
 unsafe extern "C" {
-    fn cbm_php_is_builtin_type_name(name: *const c_char) -> bool;
-    fn php_resolve_class_name(
-        ctx: *mut PhpContext,
-        name: *const c_char,
-    ) -> *const c_char;
     fn cbm_php_type_is_concrete(ty: Type) -> bool;
 }
 

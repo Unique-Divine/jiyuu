@@ -368,6 +368,10 @@ mod php_type_node;
 #[path = "../internal/cbm/lsp/php_declarations.rs"]
 mod php_declarations;
 
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_doc_type.rs"]
+mod php_doc_type;
+
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "../internal/cbm/lsp/ruby_lookup.rs"]
 mod ruby_lookup;
