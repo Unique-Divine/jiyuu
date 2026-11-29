@@ -2039,6 +2039,81 @@ TEST(doclinks_cs_member_views) {
     PASS();
 }
 
+TEST(doclinks_cs_link_dispatch_parity) {
+    const char *path = "Scope.cs";
+    CBMFileResult *source = dm_extract(
+        "namespace Library {\n"
+        "    public class Target { }\n"
+        "    public class Scope<T> {\n"
+        "        public void Method<U>() { }\n"
+        "    }\n"
+        "}\n",
+        CBM_LANG_CSHARP, path);
+    ASSERT_NOT_NULL(source);
+    ASSERT_NOT_NULL(source->doc_scope);
+    cbm_gbuf_t *graph = cbm_gbuf_new("p", ".");
+    ASSERT_NOT_NULL(graph);
+    ASSERT_GT(cbm_gbuf_upsert_node(graph, "Class", "Target", "p.Scope.Target", path, 2, 2, NULL), 0);
+    const cbm_pipeline_ctx_t ctx = {.project_name = "p"};
+    const cbm_doclink_file_t files[] = {
+        {.rel_path = path, .scope = source->doc_scope, .run_file = 0},
+        {.rel_path = "Empty.cs", .run_file = 1},
+    };
+    const cbm_doclink_build_in_t in = {
+        .ctx = &ctx, .graph = graph, .files = files, .file_count = 2, .run_file_count = 2,
+    };
+    const cbm_doclink_resolver_t *resolver = &cbm_doclink_cs_resolver;
+    void *index = resolver->build(&in);
+    ASSERT_NOT_NULL(index);
+    const struct {
+        const char *raw;
+        int file;
+        bool file_doc;
+        cbm_doclink_kind_t kind;
+        cbm_doclink_reason_t reason;
+    } cases[] = {
+        {"global::Library.Target", 0, true, CBM_DOCLINK_EDGE, CBM_DOCLINK_REASON_MISSING},
+        {"T", 0, false, CBM_DOCLINK_LOCAL, CBM_DOCLINK_REASON_MISSING},
+        {"U", 0, false, CBM_DOCLINK_LOCAL, CBM_DOCLINK_REASON_MISSING},
+        {"U", 0, true, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_MISSING},
+        {"Unavailable", 1, false, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_MISSING},
+        {"int[]", 1, false, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_EXTERNAL},
+        {NULL, 1, false, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_UNPARSEABLE},
+        {NULL, -1, false, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_MISSING},
+        {NULL, 2, false, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_MISSING},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const CBMDocLink link = {.raw = cases[i].raw,
+                                 .def_line = 4,
+                                 .flags = cases[i].file_doc ? CBM_DOCLINK_FLAG_FILE : 0};
+        cbm_doclink_outcome_t out = {.target_first = 5, .target_last = 9};
+        cbm_doclink_outcome_t c = out;
+        resolver->resolve(index, NULL, cases[i].file, &link, graph, &out);
+        cbm_doclink_cs_test_use_c_link_dispatch(true);
+        resolver->resolve(index, NULL, cases[i].file, &link, graph, &c);
+        cbm_doclink_cs_test_use_c_link_dispatch(false);
+        ASSERT_EQ(out.kind, c.kind);
+        ASSERT_EQ(out.reason, c.reason);
+        ASSERT_EQ(out.exact, c.exact);
+        ASSERT_EQ(out.target_first, c.target_first);
+        ASSERT_EQ(out.target_last, c.target_last);
+        ASSERT_TRUE(out.target == c.target);
+        ASSERT_EQ(out.kind, cases[i].kind);
+        ASSERT_EQ(out.reason, cases[i].reason);
+        ASSERT_EQ(out.target_first, 5);
+        ASSERT_EQ(out.target_last, 9);
+        if (out.kind == CBM_DOCLINK_EDGE) {
+            ASSERT_NOT_NULL(out.target);
+            ASSERT_TRUE(out.exact);
+            ASSERT_STR_EQ(out.target->qualified_name, "p.Scope.Target");
+        }
+    }
+    resolver->destroy(index);
+    cbm_gbuf_free(graph);
+    cbm_free_result(source);
+    PASS();
+}
+
 /* ── Suite ───────────────────────────────────────────────────────── */
 
 SUITE(doclinks) {
@@ -2096,4 +2171,5 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_cs_unit_memo);
     RUN_TEST(doclinks_cs_inherited);
     RUN_TEST(doclinks_cs_member_views);
+    RUN_TEST(doclinks_cs_link_dispatch_parity);
 }
