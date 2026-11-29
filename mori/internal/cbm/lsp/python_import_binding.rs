@@ -198,20 +198,6 @@ impl File<'_> {
 }
 
 /// # Safety
-/// Both pointers are null or valid C strings for the duration of the call.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_py_import_is_from_style(
-    local: Name,
-    qn: Name,
-) -> bool {
-    if local.is_null() || qn.is_null() {
-        return false;
-    }
-    // SAFETY: C keeps both non-null strings alive.
-    unsafe { inferred_from_style(CStr::from_ptr(local), CStr::from_ptr(qn)) }
-}
-
-/// # Safety
 /// C supplies the source for both nodes, their live tree, and an initialized
 /// match record. The local name and qualified path are live C strings.
 #[unsafe(no_mangle)]

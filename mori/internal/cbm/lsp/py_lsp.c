@@ -370,26 +370,6 @@ static int py_import_row_next(const PyLSPContext *ctx, const char *local, int ro
                               row);
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-static _Thread_local bool py_test_use_c_import_lookup;
-
-void cbm_py_lsp_test_use_c_import_lookup(bool enabled) {
-    py_test_use_c_import_lookup = enabled;
-}
-
-/* Determine whether this import is an `import X` style binding (binds the
- * module itself) or a `from X import Y` style binding (binds Y, an
- * attribute of module X). Heuristic: if module_qn ends in `.<local_name>`
- * and has at least two components, it's a from-import; otherwise it's a
- * straight module import. Matches the shape produced by extract_imports.c.
- */
-extern bool mori_py_import_is_from_style(const char *, const char *);
-
-static bool import_is_from_style(const char *local, const char *module) {
-    return mori_py_import_is_from_style(local, module);
-}
-#endif
-
 typedef enum {
     PY_DIRECT_IMPORT_UNKNOWN = 0,
     PY_DIRECT_IMPORT_UNALIASED,
@@ -404,18 +384,6 @@ typedef struct {
     PyDirectImportKind kind;
     const char *canonical_qn;
 } PyImportSyntaxMatch;
-
-#ifdef CBM_ENABLE_TEST_SEAMS
-static char *py_import_node_text_dup(PyLSPContext *ctx, TSNode node) {
-    if (!ctx || ts_node_is_null(node))
-        return NULL;
-    uint32_t start = ts_node_start_byte(node);
-    uint32_t end = ts_node_end_byte(node);
-    if (end < start || (int)end > ctx->source_len)
-        return NULL;
-    return cbm_arena_strndup(ctx->arena, ctx->source + start, (size_t)(end - start));
-}
-#endif
 
 typedef struct {
     CBMArena *arena;
@@ -556,20 +524,6 @@ static void py_import_join_match(PyLSPContext *ctx, const void *scope, const cha
     }
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-static PyDirectImportKind py_import_match_result(PyImportSyntaxMatch *match, const char **qn_io) {
-    if (!match || !qn_io)
-        return PY_DIRECT_IMPORT_UNKNOWN;
-    if (match->count == 0)
-        return PY_IMPORT_UNCLASSIFIED;
-    if (match->count > 1)
-        return PY_IMPORT_AMBIGUOUS;
-    if (match->kind == PY_FROM_IMPORT && match->canonical_qn)
-        *qn_io = match->canonical_qn;
-    return match->kind;
-}
-#endif
-
 extern PyDirectImportKind mori_py_classify_import_match(const PyImportSyntaxMatch *, const char **);
 
 static PyDirectImportKind py_import_kind_from_statement(PyLSPContext *ctx, TSNode stmt,
@@ -582,23 +536,8 @@ static PyDirectImportKind py_import_kind_from_statement(PyLSPContext *ctx, TSNod
         py_import_join_match(ctx, stmt.id, local, qn, &match);
     else
         py_import_match_statement(ctx, stmt, local, qn, &match);
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (py_test_use_c_import_lookup)
-        return py_import_match_result(&match, qn_io);
-#endif
     return mori_py_classify_import_match(&match, qn_io);
 }
-
-#ifdef CBM_ENABLE_TEST_SEAMS
-static bool py_import_index_is_from_binding(const PyLSPContext *ctx, int index) {
-    if (!ctx || index < 0 || index >= ctx->import_count)
-        return false;
-    if (ctx->import_kinds && ctx->import_kinds[index] == PY_FROM_IMPORT)
-        return true;
-    return (!ctx->import_kinds || ctx->import_kinds[index] == PY_DIRECT_IMPORT_UNKNOWN) &&
-           import_is_from_style(ctx->import_local_names[index], ctx->import_module_qns[index]);
-}
-#endif
 
 typedef struct {
     const char **names;
@@ -1589,21 +1528,6 @@ static const char *py_call_aliased_scope_named(PyLSPContext *ctx, PyCallName nam
     return type && type->kind == CBM_TYPE_NAMED ? type->data.named.qualified_name : NULL;
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-static PyCallImport py_call_imported_c(PyLSPContext *ctx, PyCallName spelling, int previous) {
-    const char *name = py_call_name(spelling);
-    int index = previous < 0 ? py_import_row_first(ctx, name)
-                             : py_import_row_next(ctx, name, previous);
-    for (; index >= 0; index = py_import_row_next(ctx, name, index)) {
-        const char *local = ctx->import_local_names[index];
-        const char *qn = ctx->import_module_qns[index];
-        if (local && qn && strcmp(local, name) == 0 && py_import_index_is_from_binding(ctx, index))
-            return (PyCallImport){index, qn};
-    }
-    return (PyCallImport){-1, NULL};
-}
-#endif
-
 typedef int (*PyNextImport)(PyLSPContext *, const char *, int);
 
 extern PyCallImport mori_py_find_imported(PyLSPContext *, const char *, int, const PyImportRows *,
@@ -1614,10 +1538,6 @@ static int py_next_import(PyLSPContext *ctx, const char *name, int previous) {
 }
 
 static PyCallImport py_call_imported(PyLSPContext *ctx, PyCallName spelling, int previous) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (py_test_use_c_import_lookup)
-        return py_call_imported_c(ctx, spelling, previous);
-#endif
     const PyImportRows rows = py_import_rows_view(ctx);
     return mori_py_find_imported(ctx, py_call_name(spelling), previous, &rows, py_next_import);
 }
@@ -2505,32 +2425,9 @@ static void py_invalidate_module_bindings_for_wildcard(PyLSPContext *ctx) {
     py_invalidate_registry_module_functions(ctx, ctx->registry);
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-static char *py_import_item_local_name_c(PyLSPContext *ctx, TSNode item, bool from_import) {
-    const char *kind = ts_node_type(item);
-    if (strcmp(kind, "aliased_import") == 0) {
-        TSNode alias = ts_node_child_by_field_name(item, "alias", 5);
-        return py_import_node_text_dup(ctx, alias);
-    }
-    if (strcmp(kind, "identifier") != 0 && strcmp(kind, "dotted_name") != 0)
-        return NULL;
-    char *name = py_import_node_text_dup(ctx, item);
-    if (!name || from_import)
-        return name;
-    char *dot = strchr(name, '.');
-    if (dot)
-        *dot = '\0';
-    return name;
-}
-#endif
-
 extern const char *mori_py_import_local_name(const PyImportSource *, const TSNode *, bool);
 
 static const char *py_import_item_local_name(PyLSPContext *ctx, TSNode item, bool from_import) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (py_test_use_c_import_lookup)
-        return py_import_item_local_name_c(ctx, item, from_import);
-#endif
     const PyImportSource source = {ctx->arena, ctx->source, ctx->source_len};
     return mori_py_import_local_name(&source, &item, from_import);
 }

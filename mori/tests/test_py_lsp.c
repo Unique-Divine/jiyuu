@@ -2024,56 +2024,37 @@ static int check_import_lookup(const char *source, const char **names, const cha
         {.qualified_name = "project.use.accept", .short_name = "accept",
          .label = "Function", .def_module_qn = "project.use", .lang = CBM_LANG_PYTHON},
     };
-    CBMArena arenas[2];
-    CBMResolvedCallArray outputs[2] = {0};
-    CBMLSPStatus statuses[2];
-    for (int mode = 0; mode < 2; mode++) {
-        cbm_arena_init(&arenas[mode]);
-        cbm_py_lsp_test_use_c_import_lookup(mode == 0);
-        statuses[mode] = cbm_run_py_lsp_cross_status(
-            &arenas[mode], source, (int)strlen(source), "project.use", defs, 3,
-            names, qns, count, NULL, &outputs[mode], NULL);
-        cbm_py_lsp_test_use_c_import_lookup(false);
-    }
-    ASSERT_EQ(statuses[0], CBM_LSP_COMPLETE);
-    ASSERT_EQ(statuses[1], statuses[0]);
-    ASSERT_EQ(outputs[1].count, outputs[0].count);
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMResolvedCallArray output = {0};
+    CBMLSPStatus status = cbm_run_py_lsp_cross_status(
+        &arena, source, (int)strlen(source), "project.use", defs, 3,
+        names, qns, count, NULL, &output, NULL);
+    ASSERT_EQ(status, CBM_LSP_COMPLETE);
     int found = 0;
-    for (int i = 0; i < outputs[1].count; i++) {
-        const CBMResolvedCall *expected = &outputs[0].items[i];
-        const CBMResolvedCall *actual = &outputs[1].items[i];
-        ASSERT_STR_EQ(actual->caller_qn, expected->caller_qn);
-        ASSERT_STR_EQ(actual->callee_qn, expected->callee_qn);
-        ASSERT_STR_EQ(actual->strategy, expected->strategy);
-        ASSERT_STR_EQ(actual->reason, expected->reason);
-        ASSERT_STR_EQ(actual->callee_sig, expected->callee_sig);
-        ASSERT_EQ(actual->kind, expected->kind);
-        ASSERT_EQ(actual->source_origin, expected->source_origin);
-        ASSERT_EQ(actual->site_start_byte, expected->site_start_byte);
-        ASSERT_EQ(actual->site_end_byte, expected->site_end_byte);
-        ASSERT(actual->confidence == expected->confidence);
+    for (int i = 0; i < output.count; i++) {
+        const CBMResolvedCall *actual = &output.items[i];
         if (actual->kind == kind && actual->callee_qn &&
             (!target || strcmp(actual->callee_qn, target) == 0))
             found++;
     }
     ASSERT_EQ(found, matches);
-    for (int mode = 0; mode < 2; mode++)
-        cbm_arena_destroy(&arenas[mode]);
+    cbm_arena_destroy(&arena);
     PASS();
 }
 
-TEST(pylsp_import_lookup_empty_parity) {
+TEST(pylsp_import_lookup_empty) {
     return check_import_lookup("\n", NULL, NULL, 0, NULL, CBM_RESOLVED_INVOCATION, 0);
 }
 
-TEST(pylsp_import_lookup_dotted_root_parity) {
+TEST(pylsp_import_lookup_dotted_root) {
     const char *names[] = {"os"};
     const char *qns[] = {"os.path"};
     return check_import_lookup("import os.path\ndef use(): return os.path.join('a', 'b')\n",
                                names, qns, 1, "os.path.join", CBM_RESOLVED_INVOCATION, 1);
 }
 
-TEST(pylsp_import_lookup_named_alias_parity) {
+TEST(pylsp_import_lookup_named_alias) {
     const char *names[] = {"target"};
     const char *qns[] = {"project.target"};
     return check_import_lookup("from target import handler as target\n"
@@ -2083,7 +2064,7 @@ TEST(pylsp_import_lookup_named_alias_parity) {
                                CBM_RESOLVED_CALL_REFERENCE, 1);
 }
 
-TEST(pylsp_import_lookup_conflicting_forms_parity) {
+TEST(pylsp_import_lookup_conflicting_forms) {
     const char *names[] = {"callback", "callback"};
     const char *qns[] = {"project.target", "project.target.handler"};
     return check_import_lookup("from target import handler as callback\n"
@@ -7651,10 +7632,10 @@ SUITE(py_lsp) {
     RUN_TEST(pylsp_import_rows_dotted_prefixes);
     RUN_TEST(pylsp_import_rows_capacity);
     RUN_TEST(pylsp_import_rows_rebinding);
-    RUN_TEST(pylsp_import_lookup_empty_parity);
-    RUN_TEST(pylsp_import_lookup_dotted_root_parity);
-    RUN_TEST(pylsp_import_lookup_named_alias_parity);
-    RUN_TEST(pylsp_import_lookup_conflicting_forms_parity);
+    RUN_TEST(pylsp_import_lookup_empty);
+    RUN_TEST(pylsp_import_lookup_dotted_root);
+    RUN_TEST(pylsp_import_lookup_named_alias);
+    RUN_TEST(pylsp_import_lookup_conflicting_forms);
     RUN_TEST(pylsp_import_binding_aliases);
     RUN_TEST(pylsp_import_binding_relative_and_duplicate);
     RUN_TEST(pylsp_import_binding_synthetic_prefixes);
