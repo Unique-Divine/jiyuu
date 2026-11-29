@@ -6777,6 +6777,77 @@ TEST(tslsp_narrowing_discriminant) {
                            ".B.ping", "x.ping()");
 }
 
+static int check_flow(const char *source, const char *target, const char *site) {
+    cbm_ts_lsp_test_set_flow_legacy(true);
+    CBMFileResult *legacy = extract_ts(source);
+    long legacy_budget = cbm_ts_lsp_test_budget_remaining();
+    cbm_ts_lsp_test_set_flow_legacy(false);
+    CBMFileResult *rust = extract_ts(source);
+    ASSERT_NOT_NULL(legacy);
+    ASSERT_NOT_NULL(rust);
+    ASSERT_EQ(rust->resolved_calls.count, legacy->resolved_calls.count);
+    ASSERT_EQ(cbm_ts_lsp_test_budget_remaining(), legacy_budget);
+    int matches = 0;
+    for (int i = 0; i < rust->resolved_calls.count; i++) {
+        const CBMResolvedCall *a = &rust->resolved_calls.items[i];
+        const CBMResolvedCall *b = &legacy->resolved_calls.items[i];
+        ASSERT_STR_EQ(a->caller_qn, b->caller_qn);
+        ASSERT_STR_EQ(a->callee_qn, b->callee_qn);
+        ASSERT_STR_EQ(a->strategy, b->strategy);
+        ASSERT_STR_EQ(a->reason, b->reason);
+        ASSERT_FLOAT_EQ(a->confidence, b->confidence, 0.0);
+        ASSERT_EQ(a->kind, b->kind);
+        ASSERT_EQ(a->site_start_byte, b->site_start_byte);
+        ASSERT_EQ(a->site_end_byte, b->site_end_byte);
+        ASSERT_EQ(a->source_origin, b->source_origin);
+        ASSERT_STR_EQ(a->callee_sig, b->callee_sig);
+        if (a->confidence > 0 && strstr(a->callee_qn, target)) {
+            ASSERT_NOT_NULL(site);
+            const char *start = strstr(source, site);
+            ASSERT_NOT_NULL(start);
+            ASSERT_STR_EQ(a->strategy, "lsp_ts_method");
+            ASSERT_FLOAT_EQ(a->confidence, 0.95f, 0.0);
+            ASSERT_EQ(a->site_start_byte, (uint32_t)(start - source));
+            ASSERT_EQ(a->site_end_byte, a->site_start_byte + (uint32_t)strlen(site));
+            matches++;
+        }
+    }
+    cbm_free_result(rust);
+    cbm_free_result(legacy);
+    ASSERT_EQ(matches, site ? 1 : 0);
+    PASS();
+}
+
+TEST(tslsp_flow_empty) {
+    return check_flow("", ".A.ping", NULL);
+}
+
+TEST(tslsp_flow_nested_condition) {
+    return check_flow("class A { ping(): void {} }\n"
+                      "class B { ping(): void {} }\n"
+                      "function check(x: A | B): boolean { return true; }\n"
+                      "function go(x: A | B) { if (check(x)) { if (x instanceof A) x.ping(); } }",
+                      ".A.ping", "x.ping()");
+}
+
+TEST(tslsp_flow_switch_and_default) {
+    return check_flow("interface A { kind: 'a'; ping(): void; }\n"
+                      "interface B { kind: 'b'; ping(): void; }\n"
+                      "function go(x: A | B) { switch (x.kind) {\n"
+                      "  default: console.log('default'); break;\n"
+                      "  case 'a': x.ping(); break;\n"
+                      "  case 'b': x.ping(); break;\n"
+                      "} }",
+                      ".A.ping", "x.ping()");
+}
+
+TEST(tslsp_flow_typeof_else_scope) {
+    return check_flow("function go(x: string | number) {\n"
+                      "    if (typeof x === 'number') { x.toFixed(2); } else { x.trim(); }\n"
+                      "}",
+                      "String.trim", "x.trim()");
+}
+
 /* ── Suite registration ────────────────────────────────────────────────────── */
 
 SUITE(ts_lsp) {
@@ -7348,6 +7419,10 @@ SUITE(ts_lsp) {
     RUN_TEST(tslsp_narrowing_instanceof);
     RUN_TEST(tslsp_narrowing_typeof_inverse);
     RUN_TEST(tslsp_narrowing_discriminant);
+    RUN_TEST(tslsp_flow_empty);
+    RUN_TEST(tslsp_flow_nested_condition);
+    RUN_TEST(tslsp_flow_switch_and_default);
+    RUN_TEST(tslsp_flow_typeof_else_scope);
     RUN_TEST(tslsp_expression_parity_empty_and_primitive);
     RUN_TEST(tslsp_expression_parity_generic_and_await);
     RUN_TEST(tslsp_expression_parity_object_order);
