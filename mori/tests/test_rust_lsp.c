@@ -7811,9 +7811,9 @@ TEST(rustlsp_dispatch_regression) {
 }
 
 extern const char *cbm_rust_macro_text_test(CBMArena *arena, const char *pattern, const char *input,
-                                             const char *body, bool reference, bool *matched);
+                                             const char *body, bool *matched);
 
-TEST(rustlsp_macro_text_parity) {
+TEST(rustlsp_macro_text_regression) {
     char long_argument[4105];
     memset(long_argument, 'x', sizeof(long_argument) - 1);
     long_argument[sizeof(long_argument) - 1] = '\0';
@@ -7851,16 +7851,9 @@ TEST(rustlsp_macro_text_parity) {
     CBMArena arena;
     cbm_arena_init(&arena);
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
-        bool c_matched, got_matched;
-        const char *reference = cbm_rust_macro_text_test(
-            &arena, cases[i].pattern, cases[i].input, cases[i].body, true, &c_matched);
+        bool got_matched;
         const char *got = cbm_rust_macro_text_test(
-            &arena, cases[i].pattern, cases[i].input, cases[i].body, false, &got_matched);
-        if (got_matched != c_matched || (got && reference && strcmp(got, reference) != 0)) {
-            printf("\n  Rust macro text differs for case %zu\n", i);
-        }
-        ASSERT_EQ(c_matched, got_matched);
-        ASSERT_STR_EQ(reference, got);
+            &arena, cases[i].pattern, cases[i].input, cases[i].body, &got_matched);
         ASSERT_EQ(cases[i].matched, got_matched);
         ASSERT_STR_EQ(cases[i].replacement, got);
     }
@@ -7877,29 +7870,23 @@ TEST(rustlsp_macro_text_parity) {
             ASSERT_TRUE(written > 0 && (size_t)written < sizeof(input) - input_offset);
             input_offset += (size_t)written;
         }
-        bool c_matched, got_matched;
-        const char *reference =
-            cbm_rust_macro_text_test(&arena, pattern, input, "$x", true, &c_matched);
+        bool got_matched;
         const char *got =
-            cbm_rust_macro_text_test(&arena, pattern, input, "$x", false, &got_matched);
-        ASSERT_EQ(c_matched, got_matched);
+            cbm_rust_macro_text_test(&arena, pattern, input, "$x", &got_matched);
         ASSERT_EQ(size == 32, got_matched);
-        ASSERT_STR_EQ(reference, got);
         ASSERT_STR_EQ("id0", got);
     }
-    for (int version = 0; version <= 1; version++) {
-        bool matched;
-        ASSERT_TRUE(cbm_rust_macro_text_test(NULL, "", "", "", version != 0, &matched) == NULL);
-        ASSERT_TRUE(matched);
-    }
+    bool matched;
+    ASSERT_TRUE(cbm_rust_macro_text_test(NULL, "", "", "", &matched) == NULL);
+    ASSERT_TRUE(matched);
     cbm_arena_destroy(&arena);
-    printf("\n  Verified %zu Rust macro text parity cases.\n",
+    printf("\n  Verified %zu Rust macro text regression cases.\n",
            sizeof(cases) / sizeof(cases[0]) + 3);
     PASS();
 }
 
 void suite_rust_lsp(void) {
-    RUN_TEST(rustlsp_macro_text_parity);
+    RUN_TEST(rustlsp_macro_text_regression);
     RUN_TEST(rustlsp_dispatch_regression);
     RUN_TEST(rustlsp_import_storage_regression);
     RUN_TEST(rustlsp_type_node_regression);

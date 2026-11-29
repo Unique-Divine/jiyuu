@@ -16,7 +16,7 @@ struct Binding {
     value_len: c_int,
 }
 
-// The C expansion code lends the initialized prefix of its macro environment.
+// The C expander clears this environment before matching a rule.
 #[repr(C)]
 struct Bindings {
     entries: [Binding; MAX_BINDINGS],
