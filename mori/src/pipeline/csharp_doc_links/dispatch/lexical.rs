@@ -49,7 +49,7 @@ struct ScopeApi {
 }
 
 #[repr(C)]
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct NameLookup {
     found: Found,
     through_static: bool,
