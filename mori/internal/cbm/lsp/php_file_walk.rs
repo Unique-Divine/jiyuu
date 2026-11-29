@@ -1,18 +1,12 @@
 //! Walk top-level PHP declarations in the order used by the LSP.
 
 use crate::native_tree::{BorrowedNode as Node, RawNode};
+use crate::php_body_walk::cbm_php_visit_file_statement;
 use crate::php_declarations::cbm_php_collect_declaration;
 use crate::php_resolver::native::PhpContext;
 use crate::php_scopes::{
     cbm_php_process_class_scope, cbm_php_process_function_scope,
 };
-
-unsafe extern "C" {
-    pub(crate) fn cbm_php_visit_file_statement(
-        ctx: *mut PhpContext,
-        node: &RawNode,
-    );
-}
 
 fn collect_declarations(ctx: *mut PhpContext, root: Node<'_>) {
     for node in root.children() {

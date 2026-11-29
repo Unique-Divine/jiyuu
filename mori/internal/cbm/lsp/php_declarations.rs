@@ -1,10 +1,14 @@
 //! Read namespace and use declarations for the PHP LSP context.
 
-use std::ffi::c_char;
+use std::ffi::{CStr, c_char};
 use std::ptr;
 
 use crate::native_tree::{BorrowedNode as Node, RawNode};
+use crate::php_names::{
+    cbm_arena_sprintf, cbm_php_scope_view, cbm_php_short_name, dotted,
+};
 use crate::php_resolver::native::{PhpContext, cbm_php_node_text};
+use crate::php_use_table::php_lsp_add_use;
 
 // Matches the use-kind constants in php_lsp.h.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -16,14 +20,58 @@ enum UseKind {
 }
 
 unsafe extern "C" {
-    fn cbm_php_set_namespace(ctx: *mut PhpContext, name: *const c_char);
-    fn cbm_php_store_use(
+    fn cbm_php_set_normalized_namespace(
         ctx: *mut PhpContext,
-        name: &RawNode,
-        alias: *const RawNode,
-        prefix: *const c_char,
-        kind: UseKind,
+        name: *const c_char,
     );
+}
+
+/// # Safety
+/// The live file context owns the namespace string. A non-null source name
+/// is terminated and lives through the call.
+unsafe fn set_namespace(ctx: *mut PhpContext, name: *const c_char) {
+    let normalized: *const c_char = if name.is_null() {
+        ptr::null()
+    } else {
+        let view = unsafe { cbm_php_scope_view(ctx) };
+        unsafe { dotted(view.arena, CStr::from_ptr(name).to_bytes()) }
+    };
+    unsafe { cbm_php_set_normalized_namespace(ctx, normalized) };
+}
+
+/// # Safety
+/// The file context, target and optional alias borrow the same live parsed
+/// source. A non-null prefix lives through the call.
+unsafe fn store_use(
+    ctx: *mut PhpContext,
+    target: &RawNode,
+    alias: *const RawNode,
+    prefix: *const c_char,
+    kind: UseKind,
+) {
+    let mut full = unsafe { cbm_php_node_text(ctx, target) };
+    if full.is_null() {
+        return;
+    }
+    let arena = unsafe { cbm_php_scope_view(ctx) }.arena;
+    if !prefix.is_null() && unsafe { *prefix } != 0 {
+        full = unsafe {
+            cbm_arena_sprintf(arena, c"%s\\%s".as_ptr(), prefix, full)
+        };
+        if full.is_null() {
+            return;
+        }
+    }
+    let target = unsafe { dotted(arena, CStr::from_ptr(full).to_bytes()) };
+    let alias = unsafe { alias.as_ref() }.map_or(ptr::null(), |alias| unsafe {
+        cbm_php_node_text(ctx, alias)
+    });
+    let local = if alias.is_null() {
+        unsafe { cbm_php_short_name(target) }
+    } else {
+        alias
+    };
+    unsafe { php_lsp_add_use(ctx, local, target, kind as i32) };
 }
 
 fn use_kind(node: Node<'_>, fallback: UseKind) -> UseKind {
@@ -68,8 +116,8 @@ fn collect_use_clause(
     if let Some(target) = target {
         let alias = alias.as_ref().map_or(ptr::null(), |node| node.as_raw());
         // SAFETY: The context, nodes, and any prefix are borrowed for this
-        // synchronous call. C stores its own arena copies.
-        unsafe { cbm_php_store_use(ctx, target.as_raw(), alias, prefix, kind) };
+        // synchronous call. The use table copies names into the file arena.
+        unsafe { store_use(ctx, target.as_raw(), alias, prefix, kind) };
     }
 }
 
@@ -129,7 +177,7 @@ pub(crate) unsafe extern "C" fn cbm_php_collect_declaration(
             {
                 let name = unsafe { cbm_php_node_text(ctx, child.as_raw()) };
                 if !name.is_null() {
-                    unsafe { cbm_php_set_namespace(ctx, name) };
+                    unsafe { set_namespace(ctx, name) };
                     break;
                 }
             }
