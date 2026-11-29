@@ -202,12 +202,10 @@ typedef struct {
     int capacity;
     int count;
 } CBMCLSPTestSet;
-uint64_t cbm_c_lsp_test_dedup_hash(const char *caller, const char *type, const char *member,
-                                  bool legacy);
-bool cbm_c_lsp_test_dedup_insert(CBMCLSPTestSet *set, uint64_t hash, bool reject_allocation,
-                                 bool legacy);
-bool cbm_c_lsp_test_dedup_contains(const CBMCLSPTestSet *set, uint64_t hash, bool legacy);
-void cbm_c_lsp_test_dedup_free(CBMCLSPTestSet *set, bool legacy);
+uint64_t cbm_c_lsp_test_dedup_hash(const char *caller, const char *type, const char *member);
+bool cbm_c_lsp_test_dedup_insert(CBMCLSPTestSet *set, uint64_t hash, bool reject_allocation);
+bool cbm_c_lsp_test_dedup_contains(const CBMCLSPTestSet *set, uint64_t hash);
+void cbm_c_lsp_test_dedup_free(CBMCLSPTestSet *set);
 // Field lookup through c_lsp.c's Rust bridge. field_name NULL
 // resolves the receiver type; field_type non-NULL receives the field's type
 // and the call returns NULL; otherwise the call returns the declaring type.

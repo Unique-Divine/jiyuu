@@ -1870,68 +1870,58 @@ TEST(clsp_dedup_hashes) {
         {"f\xff", "Ty", "field", UINT64_C(0xf94e83388ed0b34e)},
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
-        uint64_t rust = cbm_c_lsp_test_dedup_hash(
-            cases[i].caller, cases[i].type, cases[i].member, false);
-        uint64_t c = cbm_c_lsp_test_dedup_hash(
-            cases[i].caller, cases[i].type, cases[i].member, true);
-        ASSERT(rust == c);
-        ASSERT(rust == cases[i].hash);
+        uint64_t hash = cbm_c_lsp_test_dedup_hash(cases[i].caller, cases[i].type, cases[i].member);
+        ASSERT(hash == cases[i].hash);
     }
     PASS();
 }
 
 TEST(clsp_dedup_collision_and_growth) {
-    for (int implementation = 0; implementation < 2; implementation++) {
-        bool legacy = implementation == 0;
-        CBMCLSPTestSet set = {0};
-        ASSERT_FALSE(cbm_c_lsp_test_dedup_contains(&set, 1023, legacy));
-        for (uint64_t i = 0; i < 716; i++)
-            ASSERT_TRUE(cbm_c_lsp_test_dedup_insert(&set, 1023 + i * 1024, false, legacy));
-        ASSERT_EQ(set.capacity, 1024);
-        ASSERT_EQ(set.count, 716);
-        ASSERT_FALSE(cbm_c_lsp_test_dedup_contains(&set, 1023 + UINT64_C(716) * 1024, legacy));
+    CBMCLSPTestSet set = {0};
+    ASSERT_FALSE(cbm_c_lsp_test_dedup_contains(&set, 1023));
+    for (uint64_t i = 0; i < 716; i++)
+        ASSERT_TRUE(cbm_c_lsp_test_dedup_insert(&set, 1023 + i * 1024, false));
+    ASSERT_EQ(set.capacity, 1024);
+    ASSERT_EQ(set.count, 716);
+    ASSERT_FALSE(cbm_c_lsp_test_dedup_contains(&set, 1023 + UINT64_C(716) * 1024));
 
-        // A duplicate can trigger growth before lookup without adding a row.
-        ASSERT_FALSE(cbm_c_lsp_test_dedup_insert(&set, 1023, false, legacy));
-        ASSERT_EQ(set.capacity, 2048);
-        ASSERT_EQ(set.count, 716);
-        for (uint64_t i = 0; i < 716; i++)
-            ASSERT_TRUE(cbm_c_lsp_test_dedup_contains(&set, 1023 + i * 1024, legacy));
-        ASSERT_FALSE(cbm_c_lsp_test_dedup_contains(&set, 1023 + UINT64_C(716) * 1024, legacy));
-        cbm_c_lsp_test_dedup_free(&set, legacy);
-        ASSERT_NULL(set.slots);
-        ASSERT_EQ(set.capacity, 0);
-        ASSERT_EQ(set.count, 0);
-    }
+    // A duplicate can trigger growth before lookup without adding a row.
+    ASSERT_FALSE(cbm_c_lsp_test_dedup_insert(&set, 1023, false));
+    ASSERT_EQ(set.capacity, 2048);
+    ASSERT_EQ(set.count, 716);
+    for (uint64_t i = 0; i < 716; i++)
+        ASSERT_TRUE(cbm_c_lsp_test_dedup_contains(&set, 1023 + i * 1024));
+    ASSERT_FALSE(cbm_c_lsp_test_dedup_contains(&set, 1023 + UINT64_C(716) * 1024));
+    cbm_c_lsp_test_dedup_free(&set);
+    ASSERT_NULL(set.slots);
+    ASSERT_EQ(set.capacity, 0);
+    ASSERT_EQ(set.count, 0);
     PASS();
 }
 
 TEST(clsp_dedup_failed_allocation) {
-    for (int implementation = 0; implementation < 2; implementation++) {
-        bool legacy = implementation == 0;
-        CBMCLSPTestSet set = {0};
-        ASSERT_TRUE(cbm_c_lsp_test_dedup_insert(&set, 1, true, legacy));
-        ASSERT_NULL(set.slots);
-        ASSERT_EQ(set.capacity, 0);
-        ASSERT_EQ(set.count, 0);
-        ASSERT_FALSE(cbm_c_lsp_test_dedup_contains(&set, 1, legacy));
-        for (uint64_t hash = 1; hash <= 716; hash++)
-            ASSERT_TRUE(cbm_c_lsp_test_dedup_insert(&set, hash, false, legacy));
+    CBMCLSPTestSet set = {0};
+    ASSERT_TRUE(cbm_c_lsp_test_dedup_insert(&set, 1, true));
+    ASSERT_NULL(set.slots);
+    ASSERT_EQ(set.capacity, 0);
+    ASSERT_EQ(set.count, 0);
+    ASSERT_FALSE(cbm_c_lsp_test_dedup_contains(&set, 1));
+    for (uint64_t hash = 1; hash <= 716; hash++)
+        ASSERT_TRUE(cbm_c_lsp_test_dedup_insert(&set, hash, false));
 
-        uint64_t *original = set.slots;
-        ASSERT_TRUE(cbm_c_lsp_test_dedup_insert(&set, 717, true, legacy));
-        ASSERT_FALSE(cbm_c_lsp_test_dedup_insert(&set, 1, true, legacy));
-        ASSERT(set.slots == original);
-        ASSERT_EQ(set.capacity, 1024);
-        ASSERT_EQ(set.count, 717);
-        for (uint64_t hash = 1; hash <= 717; hash++)
-            ASSERT_TRUE(cbm_c_lsp_test_dedup_contains(&set, hash, legacy));
+    uint64_t *original = set.slots;
+    ASSERT_TRUE(cbm_c_lsp_test_dedup_insert(&set, 717, true));
+    ASSERT_FALSE(cbm_c_lsp_test_dedup_insert(&set, 1, true));
+    ASSERT(set.slots == original);
+    ASSERT_EQ(set.capacity, 1024);
+    ASSERT_EQ(set.count, 717);
+    for (uint64_t hash = 1; hash <= 717; hash++)
+        ASSERT_TRUE(cbm_c_lsp_test_dedup_contains(&set, hash));
 
-        ASSERT_TRUE(cbm_c_lsp_test_dedup_insert(&set, 718, false, legacy));
-        ASSERT_EQ(set.capacity, 2048);
-        ASSERT_EQ(set.count, 718);
-        cbm_c_lsp_test_dedup_free(&set, legacy);
-    }
+    ASSERT_TRUE(cbm_c_lsp_test_dedup_insert(&set, 718, false));
+    ASSERT_EQ(set.capacity, 2048);
+    ASSERT_EQ(set.count, 718);
+    cbm_c_lsp_test_dedup_free(&set);
     PASS();
 }
 
