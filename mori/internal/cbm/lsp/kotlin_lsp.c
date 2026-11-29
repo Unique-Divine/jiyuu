@@ -2398,28 +2398,6 @@ static void kt_process_if_expression(KotlinLSPContext *ctx, TSNode node) {
 
 extern void cbm_kotlin_bind_when_entry(KotlinLSPContext *ctx, CBMArena *arena, CBMScope *scope,
                                         const char *subject_name, const TSNode *entry);
-void cbm_kotlin_bind_when_entry_c(KotlinLSPContext *ctx, const char *subject_name, TSNode entry);
-
-void cbm_kotlin_bind_when_entry_c(KotlinLSPContext *ctx, const char *subject_name, TSNode entry) {
-    uint32_t en = ts_node_named_child_count(entry);
-    for (uint32_t e = 0; e < en; e++) {
-        TSNode ec = ts_node_named_child(entry, e);
-        if (kt_node_is(ec, "_when_condition") || kt_node_is(ec, "when_condition") ||
-            kt_node_is(ec, "type_test")) {
-            TSNode tt = kt_find_descendant_kind(ec, "type", 3);
-            if (ts_node_is_null(tt)) {
-                tt = kt_find_descendant_kind(ec, "user_type", 3);
-            }
-            if (!ts_node_is_null(tt) && subject_name) {
-                const CBMType *narrow = kotlin_parse_type_node(ctx, tt);
-                if (!cbm_type_is_unknown(narrow)) {
-                    cbm_scope_bind(ctx->current_scope,
-                                   cbm_arena_strdup(ctx->arena, subject_name), narrow);
-                }
-            }
-        }
-    }
-}
 
 static void kt_process_when_expression(KotlinLSPContext *ctx, TSNode node) {
     /* when (subject) { entries } — bind subject type as `it`-like? Actually

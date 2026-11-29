@@ -40,8 +40,6 @@
 extern const TSLanguage *tree_sitter_kotlin(void);
 extern void cbm_kotlin_bind_when_entry(KotlinLSPContext *ctx, CBMArena *arena, CBMScope *scope,
                                         const char *subject_name, const TSNode *entry);
-extern void cbm_kotlin_bind_when_entry_c(KotlinLSPContext *ctx, const char *subject_name,
-                                         TSNode entry);
 extern void cbm_kotlin_apply_if_smart_cast(KotlinLSPContext *ctx, CBMArena *arena,
                                            CBMScope *scope, const TSNode *condition,
                                            bool then_branch);
@@ -2942,7 +2940,7 @@ TEST(ktlsp_if_smart_cast_regression) {
     PASS();
 }
 
-TEST(ktlsp_when_smart_cast_parity) {
+TEST(ktlsp_when_smart_cast_regression) {
     const struct {
         const char *subject;
         const char *entry;
@@ -2983,18 +2981,12 @@ TEST(ktlsp_when_smart_cast_parity) {
                         "demo", NULL, NULL);
         CBMScope *parent = ctx.current_scope;
         cbm_scope_bind(parent, "x", original);
-        CBMScope *rust = cbm_scope_push(&arena, parent);
-        ctx.current_scope = rust;
-        cbm_kotlin_bind_when_entry(&ctx, &arena, rust, subject_name, &entry);
-        CBMScope *c = cbm_scope_push(&arena, parent);
-        ctx.current_scope = c;
-        cbm_kotlin_bind_when_entry_c(&ctx, subject_name, entry);
-        ASSERT_EQ(c->binding_count, rust->binding_count);
-        ASSERT_TRUE(cbm_type_equal(cbm_scope_lookup(c, "x"), cbm_scope_lookup(rust, "x")));
+        ctx.current_scope = cbm_scope_push(&arena, parent);
+        cbm_kotlin_bind_when_entry(&ctx, &arena, ctx.current_scope, subject_name, &entry);
         const char *narrowed = cases[i].narrowed;
-        ASSERT_EQ(narrowed != NULL, rust->binding_count);
+        ASSERT_EQ(narrowed != NULL, ctx.current_scope->binding_count);
         const CBMType *expected = narrowed ? cbm_type_named(&arena, narrowed) : original;
-        ASSERT_TRUE(cbm_type_equal(expected, cbm_scope_lookup(rust, "x")));
+        ASSERT_TRUE(cbm_type_equal(expected, cbm_scope_lookup(ctx.current_scope, "x")));
         ASSERT_TRUE(cbm_type_equal(original, cbm_scope_lookup(parent, "x")));
         ts_tree_delete(tree);
     }
@@ -3007,7 +2999,7 @@ TEST(ktlsp_when_smart_cast_parity) {
 /* ── suite registration ────────────────────────────────────── */
 
 SUITE(kotlin_lsp) {
-    RUN_TEST(ktlsp_when_smart_cast_parity);
+    RUN_TEST(ktlsp_when_smart_cast_regression);
     RUN_TEST(ktlsp_if_smart_cast_regression);
     RUN_TEST(ktlsp_assignment_alias_regression);
     RUN_TEST(ktlsp_type_node_regression);
