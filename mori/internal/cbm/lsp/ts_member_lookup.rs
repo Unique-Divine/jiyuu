@@ -3,7 +3,6 @@
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::mem::size_of;
 use std::ptr::{null, null_mut};
-use std::slice;
 
 use crate::go_eval::native::{Type, cbm_type_named, cbm_type_unknown};
 use crate::native_type_registry::{
