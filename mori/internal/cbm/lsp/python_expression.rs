@@ -95,6 +95,119 @@ pub(crate) struct Native {
     make: unsafe extern "C" fn(Context, Kind, Name, *const Type, c_int) -> Type,
 }
 
+fn substitute_self(
+    expression: &Expression<'_>,
+    ty: Type,
+    receiver: Name,
+) -> Type {
+    if ty.is_null() {
+        return ty;
+    }
+    let view = expression.view(ty);
+    if view.kind == Kind::NAMED
+        && matches!(
+            view.name().map(CStr::to_bytes),
+            Some(b"Self" | b"typing.Self" | b"typing_extensions.Self")
+        )
+    {
+        return expression.make(Kind::NAMED, receiver, &[]);
+    }
+    if view.kind != Kind::UNION {
+        return ty;
+    }
+
+    let members = view.children();
+    // SAFETY: The caller's arena is live. Fill the initialized prefix before handing it to C.
+    unsafe {
+        let substituted: *mut Type = cbm_arena_alloc(
+            expression.arena,
+            (members.len() + 1) * std::mem::size_of::<Type>(),
+        )
+        .cast();
+        if substituted.is_null() {
+            return ty;
+        }
+        for (index, &member) in members.iter().enumerate() {
+            substituted
+                .add(index)
+                .write(substitute_self(expression, member, receiver));
+        }
+        expression.make(
+            Kind::UNION,
+            ptr::null(),
+            std::slice::from_raw_parts(substituted, members.len()),
+        )
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_py_function_return(
+    context: Context,
+    arena: *mut Arena,
+    native: &Native,
+    returns: *const Type,
+    receiver: Name,
+) -> Type {
+    if returns.is_null() {
+        return unknown();
+    }
+    // SAFETY: The native function lends a NULL-terminated return array.
+    unsafe {
+        let mut count = 0;
+        while !returns.add(count).read().is_null() {
+            count += 1;
+        }
+        let expression = Expression::new(context, arena, native);
+        let base = match count {
+            0 => return unknown(),
+            1 => returns.read(),
+            _ => expression.make(
+                Kind::TUPLE,
+                ptr::null(),
+                std::slice::from_raw_parts(returns, count),
+            ),
+        };
+        if receiver.is_null() {
+            base
+        } else {
+            substitute_self(&expression, base, receiver)
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_py_iterable_element(
+    context: Context,
+    arena: *mut Arena,
+    native: &Native,
+    ty: Type,
+) -> Type {
+    let expression = Expression::new(context, arena, native);
+    let view = expression.view(ty);
+    if view.kind != Kind::TEMPLATE {
+        return unknown();
+    }
+    let Some(name) = view.name() else {
+        return unknown();
+    };
+    let args = view.children();
+    let Some(&first) = args.first() else {
+        return unknown();
+    };
+    match name.to_bytes() {
+        b"ItemsView" | b"dict_items" => {
+            args.get(..2).map_or_else(unknown, |pair| {
+                expression.make(Kind::TUPLE, ptr::null(), pair)
+            })
+        }
+        b"tuple" if args.len() > 1 => {
+            expression.make(Kind::UNION, ptr::null(), args)
+        }
+        // All other templates, including mapping keys, use the first argument.
+        _ => first,
+    }
+}
+
 unsafe extern "C" {
     fn atoi(input: Name) -> c_int;
 }

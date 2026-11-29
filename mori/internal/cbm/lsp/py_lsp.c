@@ -1148,6 +1148,13 @@ static PyModuleMember py_module_member(PyLSPContext *ctx, const char *module_qn,
 
 /* ── The C3 method resolution order ──────────────────────────────── */
 
+#ifdef CBM_ENABLE_TEST_SEAMS
+static _Thread_local bool py_test_use_c_receivers;
+
+void cbm_py_lsp_test_use_c_receivers(bool enabled) {
+    py_test_use_c_receivers = enabled;
+}
+
 /* Maximum order accepted by the Rust merge, including the class itself. */
 #define PY_C3_MAX 64
 
@@ -1164,12 +1171,12 @@ static uint32_t py_mro_hash(const char *qn) {
 
 static const CBMPyMroCacheEntry *py_mro_cache_find(const PyLSPContext *ctx, const char *qn,
                                                    uint32_t h) {
-    if (!ctx->mro_cache || ctx->mro_cache_cap == 0)
+    if (!ctx->mro_cache.entries || ctx->mro_cache.capacity == 0)
         return NULL;
-    uint32_t mask = (uint32_t)ctx->mro_cache_cap - 1;
+    uint32_t mask = (uint32_t)ctx->mro_cache.capacity - 1;
     uint32_t idx = h & mask;
-    for (int probed = 0; probed < ctx->mro_cache_cap; probed++) {
-        const CBMPyMroCacheEntry *e = &ctx->mro_cache[idx];
+    for (int probed = 0; probed < ctx->mro_cache.capacity; probed++) {
+        const CBMPyMroCacheEntry *e = &ctx->mro_cache.entries[idx];
         if (!e->qn)
             return NULL;
         if (e->hash == h && strcmp(e->qn, qn) == 0)
@@ -1182,17 +1189,17 @@ static const CBMPyMroCacheEntry *py_mro_cache_find(const PyLSPContext *ctx, cons
 /* Doubles the table (arena allocation: the old table is freed with the
  * per-file arena). */
 static bool py_mro_cache_grow(PyLSPContext *ctx) {
-    if (ctx->mro_cache_cap >= PY_MRO_CACHE_MAX_CAP)
+    if (ctx->mro_cache.capacity >= PY_MRO_CACHE_MAX_CAP)
         return false;
-    int new_cap = ctx->mro_cache_cap ? ctx->mro_cache_cap * 2 : PY_MRO_CACHE_INITIAL_CAP;
+    int new_cap = ctx->mro_cache.capacity ? ctx->mro_cache.capacity * 2 : PY_MRO_CACHE_INITIAL_CAP;
     CBMPyMroCacheEntry *entries = (CBMPyMroCacheEntry *)cbm_arena_alloc(
         ctx->arena, (size_t)new_cap * sizeof(CBMPyMroCacheEntry));
     if (!entries)
         return false;
     memset(entries, 0, (size_t)new_cap * sizeof(CBMPyMroCacheEntry));
     uint32_t mask = (uint32_t)new_cap - 1;
-    for (int i = 0; i < ctx->mro_cache_cap; i++) {
-        const CBMPyMroCacheEntry *e = &ctx->mro_cache[i];
+    for (int i = 0; i < ctx->mro_cache.capacity; i++) {
+        const CBMPyMroCacheEntry *e = &ctx->mro_cache.entries[i];
         if (!e->qn)
             continue;
         uint32_t idx = e->hash & mask;
@@ -1200,8 +1207,8 @@ static bool py_mro_cache_grow(PyLSPContext *ctx) {
             idx = (idx + 1) & mask;
         entries[idx] = *e;
     }
-    ctx->mro_cache = entries;
-    ctx->mro_cache_cap = new_cap;
+    ctx->mro_cache.entries = entries;
+    ctx->mro_cache.capacity = new_cap;
     return true;
 }
 
@@ -1209,22 +1216,22 @@ static bool py_mro_cache_grow(PyLSPContext *ctx) {
  * costs a recomputation later. */
 static void py_mro_cache_put(PyLSPContext *ctx, const char *qn, uint32_t h, const char *const *mro,
                              int len) {
-    if ((ctx->mro_cache_count + 1) * 4 > ctx->mro_cache_cap * 3 && !py_mro_cache_grow(ctx))
+    if ((ctx->mro_cache.count + 1) * 4 > ctx->mro_cache.capacity * 3 && !py_mro_cache_grow(ctx))
         return;
     const char *key = cbm_arena_strdup(ctx->arena, qn);
     if (!key)
         return;
-    uint32_t mask = (uint32_t)ctx->mro_cache_cap - 1;
+    uint32_t mask = (uint32_t)ctx->mro_cache.capacity - 1;
     uint32_t idx = h & mask;
-    while (ctx->mro_cache[idx].qn)
+    while (ctx->mro_cache.entries[idx].qn)
         idx = (idx + 1) & mask;
-    ctx->mro_cache[idx].qn = key;
-    ctx->mro_cache[idx].hash = h;
-    ctx->mro_cache[idx].len = len;
-    ctx->mro_cache[idx].mro = mro;
-    ctx->mro_cache_count++;
+    ctx->mro_cache.entries[idx].qn = key;
+    ctx->mro_cache.entries[idx].hash = h;
+    ctx->mro_cache.entries[idx].len = len;
+    ctx->mro_cache.entries[idx].mro = mro;
+    ctx->mro_cache.count++;
 }
-
+#endif
 
 typedef struct {
     const char *const *bases;
@@ -1264,16 +1271,17 @@ static const CBMRegisteredFunc *py_mro_method(PyLSPContext *ctx, const char *typ
     return cbm_registry_lookup_method(ctx->registry, type, member);
 }
 
-static PyMroOrder py_mro_find_order(PyLSPContext *ctx, const char *name) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+static PyMroOrder py_mro_find_order_c(PyLSPContext *ctx, const char *name) {
     const CBMPyMroCacheEntry *entry = py_mro_cache_find(ctx, name, py_mro_hash(name));
     return entry ? (PyMroOrder){entry->mro, entry->len} : (PyMroOrder){NULL, -2};
 }
 
-static void py_mro_keep_order(PyLSPContext *ctx, const char *name, PyMroOrder order) {
+static void py_mro_keep_order_c(PyLSPContext *ctx, const char *name, PyMroOrder order) {
     py_mro_cache_put(ctx, name, py_mro_hash(name), order.names, order.len);
 }
 
-static PyMroOrder py_mro_copy_order(PyLSPContext *ctx, PyMroOrder order) {
+static PyMroOrder py_mro_copy_order_c(PyLSPContext *ctx, PyMroOrder order) {
     if (order.len < 1 || order.len > PY_C3_MAX)
         return (PyMroOrder){NULL, -1};
     size_t bytes = (size_t)order.len * sizeof(*order.names);
@@ -1285,6 +1293,37 @@ static PyMroOrder py_mro_copy_order(PyLSPContext *ctx, PyMroOrder order) {
     /* Caller spellings can come from temporary buffers. Orders live for the file. */
     copy[0] = cbm_arena_strdup(ctx->arena, copy[0]);
     return copy[0] ? (PyMroOrder){copy, order.len} : (PyMroOrder){NULL, -1};
+}
+#endif
+
+extern PyMroOrder mori_py_mro_cache_lookup(const CBMPyMroCache *, const char *);
+extern void mori_py_mro_cache_keep(CBMPyMroCache *, CBMArena *, const char *, PyMroOrder);
+extern PyMroOrder mori_py_mro_copy_order(CBMArena *, PyMroOrder);
+
+static PyMroOrder py_mro_find_order(PyLSPContext *ctx, const char *name) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (py_test_use_c_receivers)
+        return py_mro_find_order_c(ctx, name);
+#endif
+    return mori_py_mro_cache_lookup(&ctx->mro_cache, name);
+}
+
+static void py_mro_keep_order(PyLSPContext *ctx, const char *name, PyMroOrder order) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (py_test_use_c_receivers) {
+        py_mro_keep_order_c(ctx, name, order);
+        return;
+    }
+#endif
+    mori_py_mro_cache_keep(&ctx->mro_cache, ctx->arena, name, order);
+}
+
+static PyMroOrder py_mro_copy_order(PyLSPContext *ctx, PyMroOrder order) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (py_test_use_c_receivers)
+        return py_mro_copy_order_c(ctx, order);
+#endif
+    return mori_py_mro_copy_order(ctx->arena, order);
 }
 
 static const PyMroNative py_mro_native = {
@@ -1403,6 +1442,7 @@ static void py_register_instance_field(PyLSPContext *ctx, const char *class_qn,
 
 /* ── expression typing ────────────────────────────────────────── */
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 /* Substitute "Self" / "typing.Self" return types with the receiver type.
  * Walks the type recursively so `Optional[Self]` becomes `Optional[R]`. */
 static const CBMType *py_substitute_self(PyLSPContext *ctx, const CBMType *t,
@@ -1433,7 +1473,7 @@ static const CBMType *py_substitute_self(PyLSPContext *ctx, const CBMType *t,
 /* If `func_qn` is a registered function, return its return type. When
  * called on a receiver, pass receiver_qn to substitute Self return
  * types; pass NULL otherwise. */
-static const CBMType *py_func_return_type_recv(PyLSPContext *ctx, const char *func_qn,
+static const CBMType *py_func_return_type_recv_c(PyLSPContext *ctx, const char *func_qn,
                                                const char *receiver_qn) {
     if (!ctx || !func_qn)
         return cbm_type_unknown();
@@ -1466,7 +1506,7 @@ static const CBMType *py_func_return_type_recv(PyLSPContext *ctx, const char *fu
  * ...) since `for x in (a, b)` yields heterogeneous types. dict_items /
  * ItemsView return tuple[K, V] so unpacking works. NAMED("list") with
  * no template args -> UNKNOWN. */
-static const CBMType *py_iterable_element_type(PyLSPContext *ctx, const CBMType *iter_type) {
+static const CBMType *py_iterable_element_type_c(PyLSPContext *ctx, const CBMType *iter_type) {
     if (!iter_type)
         return cbm_type_unknown();
     if (iter_type->kind == CBM_TYPE_TEMPLATE) {
@@ -1511,6 +1551,7 @@ static const CBMType *py_iterable_element_type(PyLSPContext *ctx, const CBMType 
     }
     return cbm_type_unknown();
 }
+#endif
 
 /* The real recursive-descent evaluator. Never call directly — go through
  * the memoizing, depth-guarded py_eval_expr_type wrapper below
@@ -1687,6 +1728,37 @@ static const CBMType *py_expression_make(PyLSPContext *ctx, PyExpressionKind kin
     default:
         return cbm_type_unknown();
     }
+}
+
+static const PyExpressionNative py_expression_native;
+
+extern const CBMType *mori_py_function_return(PyLSPContext *, CBMArena *,
+                                             const PyExpressionNative *, const CBMType **,
+                                             const char *);
+extern const CBMType *mori_py_iterable_element(PyLSPContext *, CBMArena *,
+                                              const PyExpressionNative *, const CBMType *);
+
+static const CBMType *py_func_return_type_recv(PyLSPContext *ctx, const char *func_qn,
+                                               const char *receiver_qn) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (py_test_use_c_receivers)
+        return py_func_return_type_recv_c(ctx, func_qn, receiver_qn);
+#endif
+    if (!ctx || !func_qn)
+        return cbm_type_unknown();
+    const CBMRegisteredFunc *func = cbm_registry_lookup_func(ctx->registry, func_qn);
+    if (!func || !func->signature || func->signature->kind != CBM_TYPE_FUNC)
+        return cbm_type_unknown();
+    return mori_py_function_return(ctx, ctx->arena, &py_expression_native,
+                                   func->signature->data.func.return_types, receiver_qn);
+}
+
+static const CBMType *py_iterable_element_type(PyLSPContext *ctx, const CBMType *type) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (py_test_use_c_receivers)
+        return py_iterable_element_type_c(ctx, type);
+#endif
+    return mori_py_iterable_element(ctx, ctx ? ctx->arena : NULL, &py_expression_native, type);
 }
 
 static const PyExpressionNative py_expression_native = {

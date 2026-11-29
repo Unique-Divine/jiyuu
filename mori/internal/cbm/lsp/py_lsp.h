@@ -57,6 +57,12 @@ typedef struct {
     const char *const *mro; // arena-allocated, mro[0] is the class (or its alias target)
 } CBMPyMroCacheEntry;
 
+typedef struct {
+    CBMPyMroCacheEntry *entries;
+    int count;
+    int capacity;
+} CBMPyMroCache;
+
 // PyLSPContext holds state for one Python file's type evaluation.
 typedef struct {
     const char *class_qn;
@@ -147,9 +153,7 @@ typedef struct {
     CBMLSPStatus eval_failure;       // sticky: explicit failure makes this walk incomplete
     // C3 orders of the classes whose attributes this file looks up: one
     // linearization per class, open addressing, arena-allocated.
-    CBMPyMroCacheEntry *mro_cache;
-    int mro_cache_count; // occupied slots (kept < 75% of cap)
-    int mro_cache_cap;   // power-of-two capacity
+    CBMPyMroCache mro_cache;
     // Pending links of the left-associative chains being evaluated
     // iteratively (operator, receiver, subscript, conditional and
     // parenthesis chains): one stack shared by nested evaluations.
@@ -217,6 +221,7 @@ void cbm_python_stdlib_register(CBMTypeRegistry *reg, CBMArena *arena);
 #define CBM_PY_LSP_SCOPE_ERROR "Python symbol scope allocation failure"
 void cbm_py_lsp_record_failure(CBMFileResult *result, CBMLSPStatus status);
 #ifdef CBM_ENABLE_TEST_SEAMS
+void cbm_py_lsp_test_use_c_receivers(bool enabled);
 void cbm_py_lsp_test_memo_fail_after(int successful_allocations);
 void cbm_py_lsp_test_depth_fail(bool enabled);
 void cbm_py_lsp_test_scope_fail_after(int successful_allocations);
