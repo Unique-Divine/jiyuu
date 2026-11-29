@@ -372,8 +372,8 @@ fn binding_snapshot(
 
     for &edge in edges {
         let edge = unsafe { edge.as_ref()? };
-        let target = graph.id(edge.target)?.qn()?;
-        let props = Document::read(unsafe { c_bytes(edge.properties) }?)?;
+        let target = graph.id(edge.target_id)?.qn()?;
+        let props = Document::read(unsafe { c_bytes(edge.properties_json) }?)?;
         let obj = props.root();
         let local = obj.get(LOCAL);
         let rows = obj.get(BINDINGS).array()?;
