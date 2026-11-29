@@ -21,6 +21,9 @@ mod architecture_projection;
 #[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/closure_plan.rs"]
 mod closure_plan;
+#[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/compile_commands.rs"]
+mod compile_commands;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/complexity/mod.rs"]
 mod complexity;
@@ -75,6 +78,12 @@ mod extraction_schedule;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "foundation/ffi_output.rs"]
 mod ffi_output;
+#[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/git_diff.rs"]
+mod git_diff;
+#[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/git_history.rs"]
+mod git_history;
 #[cfg(feature = "native-engine-abi")]
 #[path = "graph_buffer/graph_buffer_merge.rs"]
 mod graph_buffer_merge;
