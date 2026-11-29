@@ -1621,7 +1621,7 @@ TEST(doclinks_cs_entity_build) {
     PASS();
 }
 
-TEST(doclinks_cs_using_resolution_parity) {
+TEST(doclinks_cs_using_resolution) {
     char tmp[] = "/tmp/cbm_dlcs_using_resolution_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
     th_write_file(TH_PATH(tmp, "App.csproj"),
@@ -1653,35 +1653,22 @@ TEST(doclinks_cs_using_resolution_parity) {
                   "    }\n"
                   "}\n");
 
-    char rust_db[512];
-    char c_db[512];
-    snprintf(rust_db, sizeof(rust_db), "%s/rust.db", tmp);
-    snprintf(c_db, sizeof(c_db), "%s/c.db", tmp);
-    ASSERT_EQ(dm_index(tmp, rust_db, NULL), 0);
-    cbm_doclink_cs_test_use_c_using_resolution(true);
-    int rc = dm_index(tmp, c_db, NULL);
-    cbm_doclink_cs_test_use_c_using_resolution(false);
-    ASSERT_EQ(rc, 0);
-    char *rust = dm_doclink_state(rust_db);
-    char *c = dm_doclink_state(c_db);
-    ASSERT_NOT_NULL(rust);
-    ASSERT_NOT_NULL(c);
-    ASSERT_STR_EQ(rust, c);
-    free(rust);
-    free(c);
+    char db[512];
+    snprintf(db, sizeof(db), "%s/usings.db", tmp);
+    ASSERT_EQ(dm_index(tmp, db, NULL), 0);
 
     char props[256];
     int n;
-    dm_edge(rust_db, "Use.Use", "Defs.Target", props, sizeof(props), &n);
+    dm_edge(db, "Use.Use", "Defs.Target", props, sizeof(props), &n);
     ASSERT_EQ(n, 1);
-    dm_edge(rust_db, "Use.Use", "Defs.Statics.Value", props, sizeof(props), &n);
+    dm_edge(db, "Use.Use", "Defs.Statics.Value", props, sizeof(props), &n);
     ASSERT_EQ(n, 1);
-    dm_edge(rust_db, "Use.Mask", "Defs.Target", props, sizeof(props), &n);
+    dm_edge(db, "Use.Mask", "Defs.Target", props, sizeof(props), &n);
     ASSERT_EQ(n, 1);
     char reason[80];
-    dm_row(rust_db, "Use.cs", "Parent", reason, sizeof(reason), NULL, 0);
+    dm_row(db, "Use.cs", "Parent", reason, sizeof(reason), NULL, 0);
     ASSERT_STR_EQ(reason, "external");
-    dm_row(rust_db, "Use.cs", "Use.Absent", reason, sizeof(reason), NULL, 0);
+    dm_row(db, "Use.cs", "Use.Absent", reason, sizeof(reason), NULL, 0);
     ASSERT_STR_EQ(reason, "external");
     th_cleanup(tmp);
     PASS();
@@ -1736,5 +1723,5 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_cs_member_index);
     RUN_TEST(doclinks_cs_units);
     RUN_TEST(doclinks_cs_entity_build);
-    RUN_TEST(doclinks_cs_using_resolution_parity);
+    RUN_TEST(doclinks_cs_using_resolution);
 }

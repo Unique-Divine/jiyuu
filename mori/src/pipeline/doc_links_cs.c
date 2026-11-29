@@ -1507,12 +1507,6 @@ static cs_res_t res_ambiguous(cs_why_t why) {
     return (cs_res_t){.st = CS_UNRES, .reason = CBM_DOCLINK_REASON_AMBIGUOUS, .why = why};
 }
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static bool res_is(const cs_res_t *r, int reason) {
-    return r->st == CS_UNRES && r->reason == reason;
-}
-#endif
-
 /* An entity and the shared trees' declaration that belongs to it: what a
  * reference sees of one type is in at most these two. */
 typedef struct {
@@ -1809,8 +1803,6 @@ typedef struct {
 
 /* The Rust parser borrows type argument spans from the input for the
  * duration of the using, base, or cref lookup. */
-extern bool mori_cs_doclink_parse_name(const char *text, size_t len, cs_seg_t *segs, int *nsegs,
-                                       bool *glob);
 extern bool mori_cs_doclink_parse_cref(const char *text, cs_ref_t *ref);
 extern bool mori_cs_doclink_unparsed_keyword(const char *text);
 
@@ -2990,9 +2982,6 @@ _Static_assert(CS_TP_TYPE == 0 && CS_TP_NS == 1 && CS_TP_PARTIAL == 2 && CS_TP_N
 
 extern void mori_cs_doclink_resolve_form(const cs_dispatch_t *lookup, const cs_ctx_t *ctx,
                                          const cs_ref_t *ref, cs_res_t *out);
-extern void mori_cs_doclink_resolve_path(const cs_dispatch_t *lookup, const cs_ctx_t *ctx,
-                                         const cs_seg_t *segs, int count, bool qualifier,
-                                         cs_tp_t *out);
 
 static const cs_dispatch_t lookup_api = {
     .path_unfound = path_unfound,
@@ -3016,14 +3005,6 @@ static const cs_dispatch_t lookup_api = {
     .simple_unfound = simple_unfound,
     .known_type_name = dispatch_known_type,
 };
-
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static cs_tp_t resolve_path(const cs_ctx_t *c, const cs_seg_t *segs, int n, bool qualifier) {
-    cs_tp_t out;
-    mori_cs_doclink_resolve_path(&lookup_api, c, segs, n, qualifier, &out);
-    return out;
-}
-#endif
 
 static cs_res_t resolve_ref(const cs_ctx_t *c, const cs_ref_t *r) {
     cs_res_t out;
@@ -3076,127 +3057,6 @@ static bool source_location(const cs_file_t *f, uint32_t line, bool file_doc,
 }
 
 /* ── Usings and base lists ───────────────────────────────────────── */
-
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static atomic_bool cs_test_use_c_using_resolution;
-
-void cbm_doclink_cs_test_use_c_using_resolution(bool on) {
-    atomic_store(&cs_test_use_c_using_resolution, on);
-}
-
-/* What a using directive names: a namespace into u->ns, a type into u->ent
- * (CS_AMBIGUOUS for several). Both stay CS_NONE for what the repository does
- * not have. `c` is the scope the directive is resolved in. */
-static void resolve_using(cs_using_t *u, const cs_ctx_t *c) {
-    cs_seg_t segs[CS_MAX_SEGS];
-    int n = 0;
-    cs_ctx_t at = *c;
-    bool glob = false;
-    u->ns = CS_NONE;
-    u->ent = CS_NONE;
-    if (!mori_cs_doclink_parse_name(u->target, strlen(u->target), segs, &n, &glob)) {
-        return;
-    }
-    at.glob = at.glob || glob;
-    cs_tp_t tp = resolve_path(&at, segs, n, false);
-    if (tp.st == CS_TP_NS && u->kind != 's') {
-        u->ns = tp.ns;
-    } else if (tp.st == CS_TP_TYPE && u->kind != 'n') {
-        u->ent = tp.ent;
-        u->joined = tp.joined;
-    } else if (tp.st == CS_TP_RES && res_is(&tp.res, CBM_DOCLINK_REASON_AMBIGUOUS) &&
-               u->kind != 'n') {
-        u->ent = CS_AMBIGUOUS;
-    }
-}
-
-/* True when the directive brings in names the repository does not declare:
- * a namespace it has no declaration of (or a standard-library one, which it
- * never has all of), a type it does not have. (An alias brings one name, and
- * says so itself where it is used.) */
-static bool using_opens(const cs_index_t *ix, const cs_using_t *u) {
-    if (u->kind == 'n') {
-        return u->ns < 0 || !ix->nss[u->ns].declared || ix->nss[u->ns].standard;
-    }
-    return u->kind == 's' && u->ent == CS_NONE;
-}
-
-/* What every using directive names, and which scopes are open. A directive
- * at the top of a file, a `global using` and a project file's <Using> are
- * resolved from the global namespace: nothing else is in scope there (the
- * directives beside it are not). A directive inside a namespace declaration
- * is resolved in that namespace, without that declaration's own directives. */
-static bool resolve_usings_c(cs_index_t *ix) {
-    for (int ui = 0; ui < ix->nunits; ui++) {
-        cs_unit_t *unit = &ix->units[ui];
-        cs_ctx_t c = {.ix = ix,
-                      .type = CS_NONE,
-                      .member = CS_NONE,
-                      .unit = ui,
-                      .group = unit->group,
-                      .glob = true,
-                      .skip_region = CS_NONE};
-        for (int i = 0; i < unit->nusings; i++) {
-            resolve_using(&unit->usings[i], &c);
-            unit->open = unit->open || using_opens(ix, &unit->usings[i]);
-        }
-        if (!build_using_index(ix, unit->usings, unit->nusings, &unit->using_index)) {
-            return false;
-        }
-    }
-    /* A lookup asks only regions above the directive's own, whose directives
-     * are resolved already: what it remembers of them stays true. */
-    cs_memo_t memo;
-    memo_init(&memo);
-    for (int fi = 0; fi < ix->nfiles; fi++) {
-        cs_file_t *f = &ix->files[fi];
-        /* Regions are in ancestor order. Publish an outer region's index
-         * before resolving its children's targets; a region's own imports
-         * remain excluded by skip_region during their resolution. */
-        for (int r = 0; r < f->nregions; r++) {
-            cs_region_t *reg = &f->regions[r];
-            for (int i = reg->u_lo; i < reg->u_hi; i++) {
-                cs_ctx_t c;
-                ctx_at(&c, ix, fi, r, CS_NONE);
-                c.prod = false; /* a directive names whatever the compiler bound */
-                c.glob = r == 0;
-                c.skip_region = r;
-                c.memo = &memo;
-                resolve_using(&f->usings[i], &c);
-            }
-            const cs_using_t *us = reg->u_hi > reg->u_lo ? f->usings + reg->u_lo : NULL;
-            if (!build_using_index(ix, us, reg->u_hi - reg->u_lo, &reg->using_index)) {
-                memo_destroy(&memo);
-                return false;
-            }
-        }
-        for (int r = 0; r < f->nregions; r++) {
-            cs_region_t *reg = &f->regions[r];
-            reg->open = r > 0 && f->regions[reg->parent].open;
-            for (int i = reg->u_lo; !reg->open && i < reg->u_hi; i++) {
-                reg->open = using_opens(ix, &f->usings[i]);
-            }
-        }
-    }
-    memo_destroy(&memo);
-    return true;
-}
-
-/* The entity a written base type names in the scope of its declaration, or
- * CS_NONE. */
-static int base_entity_c(const cs_ctx_t *c, const char *s, size_t n) {
-    cs_seg_t segs[CS_MAX_SEGS];
-    int nsegs = 0;
-    cs_ctx_t at = *c;
-    bool glob = false;
-    if (!mori_cs_doclink_parse_name(s, n, segs, &nsegs, &glob)) {
-        return CS_NONE;
-    }
-    at.glob = glob;
-    cs_tp_t tp = resolve_path(&at, segs, nsegs, false);
-    return tp.st == CS_TP_TYPE ? tp.ent : CS_NONE;
-}
-#endif
 
 typedef struct {
     int group;
@@ -3281,22 +3141,12 @@ extern int mori_cs_doclink_resolve_base(const cs_dispatch_t *lookup, const cs_ct
                                         const char *name, size_t length);
 
 static bool resolve_usings(cs_index_t *ix) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&cs_test_use_c_using_resolution)) {
-        return resolve_usings_c(ix);
-    }
-#endif
     cs_using_work_t work = {.ix = ix};
     const cs_using_resolution_in_t input = {ix, &work, ix->nfiles, ix->nunits};
     return mori_cs_doclink_resolve_usings(&using_resolution_api, &lookup_api, &input);
 }
 
 static int base_entity(const cs_ctx_t *c, const char *name, size_t length) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&cs_test_use_c_using_resolution)) {
-        return base_entity_c(c, name, length);
-    }
-#endif
     return mori_cs_doclink_resolve_base(&lookup_api, c, name, length);
 }
 

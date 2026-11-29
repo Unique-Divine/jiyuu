@@ -7,7 +7,6 @@ use super::{
 };
 use crate::ffi_output;
 use std::ffi::{CStr, c_int};
-use std::slice;
 
 const PATH_PARTIAL: c_int = 2;
 
@@ -175,25 +174,4 @@ impl Lookup {
         };
         self.path_from(context, start, rest)
     }
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_cs_doclink_resolve_path(
-    lookup: *const Lookup,
-    context: *const Context,
-    segments: *const Segment,
-    count: c_int,
-    qualifier: bool,
-    out: *mut Path,
-) {
-    // SAFETY: The C entry point supplies the initialized segment slice and
-    // keeps it alive while inspecting the returned path.
-    let segments = if count <= 0 {
-        &[]
-    } else {
-        unsafe { slice::from_raw_parts(segments, count as usize) }
-    };
-    let path =
-        unsafe { (&*lookup).resolve_path(&*context, segments, qualifier) };
-    unsafe { ffi_output::write(out, path) };
 }
