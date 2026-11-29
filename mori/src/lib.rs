@@ -462,6 +462,10 @@ mod kotlin_function_declaration;
 mod kotlin_top_level_property;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_function_parameters.rs"]
+mod kotlin_function_parameters;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/kotlin_signature_types.rs"]
 mod kotlin_signature_types;
 

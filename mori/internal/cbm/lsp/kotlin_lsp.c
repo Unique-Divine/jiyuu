@@ -2990,7 +2990,17 @@ static void kt_resolve_calls_in_node_inner(KotlinLSPContext *ctx, TSNode node) {
     }
 }
 
+extern void cbm_kotlin_bind_function_parameters(KotlinLSPContext *ctx, CBMArena *arena,
+                                                  CBMScope *scope, const CBMType *this_type,
+                                                  const TSNode *function);
+void cbm_kotlin_bind_function_parameters_c(KotlinLSPContext *ctx, TSNode func_node);
+
 static void kt_bind_function_params(KotlinLSPContext *ctx, TSNode func_node) {
+    cbm_kotlin_bind_function_parameters(ctx, ctx->arena, ctx->current_scope, ctx->this_type,
+                                          &func_node);
+}
+
+void cbm_kotlin_bind_function_parameters_c(KotlinLSPContext *ctx, TSNode func_node) {
     TSNode params = kt_field_named(func_node, "parameters");
     if (ts_node_is_null(params)) {
         params = kt_child_kind(func_node, "function_value_parameters");
