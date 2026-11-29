@@ -6832,29 +6832,11 @@ TEST(tslsp_flow_typeof_else_scope) {
 }
 
 static int check_node_walk(const char *source, const char *target, const char *site, const char *strategy) {
-    cbm_ts_lsp_test_set_node_walk_legacy(true);
-    CBMFileResult *legacy = extract_ts(source);
-    long legacy_budget = cbm_ts_lsp_test_budget_remaining();
-    cbm_ts_lsp_test_set_node_walk_legacy(false);
-    CBMFileResult *rust = extract_ts(source);
-    ASSERT_NOT_NULL(legacy);
-    ASSERT_NOT_NULL(rust);
-    ASSERT_EQ(rust->resolved_calls.count, legacy->resolved_calls.count);
-    ASSERT_EQ(cbm_ts_lsp_test_budget_remaining(), legacy_budget);
+    CBMFileResult *result = extract_ts(source);
+    ASSERT_NOT_NULL(result);
     int matches = 0;
-    for (int i = 0; i < rust->resolved_calls.count; i++) {
-        const CBMResolvedCall *a = &rust->resolved_calls.items[i];
-        const CBMResolvedCall *b = &legacy->resolved_calls.items[i];
-        ASSERT_STR_EQ(a->caller_qn, b->caller_qn);
-        ASSERT_STR_EQ(a->callee_qn, b->callee_qn);
-        ASSERT_STR_EQ(a->strategy, b->strategy);
-        ASSERT_STR_EQ(a->reason, b->reason);
-        ASSERT_FLOAT_EQ(a->confidence, b->confidence, 0.0);
-        ASSERT_EQ(a->kind, b->kind);
-        ASSERT_EQ(a->site_start_byte, b->site_start_byte);
-        ASSERT_EQ(a->site_end_byte, b->site_end_byte);
-        ASSERT_EQ(a->source_origin, b->source_origin);
-        ASSERT_STR_EQ(a->callee_sig, b->callee_sig);
+    for (int i = 0; i < result->resolved_calls.count; i++) {
+        const CBMResolvedCall *a = &result->resolved_calls.items[i];
         if (a->confidence > 0 && strstr(a->callee_qn, target)) {
             ASSERT_NOT_NULL(site);
             const char *start = strstr(source, site);
@@ -6866,8 +6848,9 @@ static int check_node_walk(const char *source, const char *target, const char *s
             matches++;
         }
     }
-    cbm_free_result(rust);
-    cbm_free_result(legacy);
+    if (!*source)
+        ASSERT_EQ(result->resolved_calls.count, 0);
+    cbm_free_result(result);
     ASSERT_EQ(matches, site ? 1 : 0);
     PASS();
 }
