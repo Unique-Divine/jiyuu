@@ -3492,6 +3492,13 @@ static void using_step(const cs_ctx_t *c, int region, const cs_using_t *us, int 
     }
 }
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+static atomic_bool cs_test_use_c_lexical_lookup;
+
+void cbm_doclink_cs_test_use_c_lexical_lookup(bool on) {
+    atomic_store(&cs_test_use_c_lexical_lookup, on);
+}
+
 /* True when the lookup is settled by what the last level added. A level that
  * had only invisible candidates does not bind: the lookup goes on, and
  * remembers. */
@@ -3509,7 +3516,7 @@ static bool settled(cs_found_t *fd, bool *invisible) {
  * name decides. One step per enclosing type and per enclosing namespace: the
  * scanner bounds both nestings. *statics: the name came through a `using
  * static`. */
-static void lookup(const cs_ctx_t *c, const cs_query_t *q, cs_found_t *fd, bool *statics) {
+static void lookup_c(const cs_ctx_t *c, const cs_query_t *q, cs_found_t *fd, bool *statics) {
     const cs_index_t *ix = c->ix;
     const cs_file_t *f = c->f;
     size_t nl = strlen(q->name);
@@ -3592,6 +3599,120 @@ static void lookup(const cs_ctx_t *c, const cs_query_t *q, cs_found_t *fd, bool 
         }
     }
     fd->invisible = invisible;
+}
+#endif
+
+typedef struct {
+    const char *name;
+    int entity;
+    int outer;
+} cs_dispatch_decl_t;
+
+static cs_dispatch_decl_t dispatch_declaration(const cs_ctx_t *c, int local) {
+    const cs_type_t *type = &c->f->types[local];
+    return (cs_dispatch_decl_t){type->name, type->entity, type->outer};
+}
+
+typedef struct {
+    int ns;
+    int parent;
+} cs_lexical_region_t;
+
+typedef struct {
+    int (*method_owner)(const cs_ctx_t *);
+    bool (*parameter)(const cs_ctx_t *, int, const char *, size_t);
+    cs_dispatch_decl_t (*declaration)(const cs_ctx_t *, int);
+    void (*level_entity)(const cs_ctx_t *, int, const cs_query_t *, cs_found_t *);
+    cs_lexical_region_t (*region)(const cs_ctx_t *, int);
+    int (*namespace_parent)(const cs_ctx_t *, int);
+    void (*namespace_types)(const cs_ctx_t *, int, const cs_query_t *, cs_found_t *);
+    int (*namespace_child)(const cs_ctx_t *, int, const char *, size_t);
+    void (*aliases)(const cs_ctx_t *, int, bool, const cs_query_t *, cs_found_t *);
+    bool (*usings)(const cs_ctx_t *, int, bool, const cs_query_t *, cs_found_t *);
+} cs_lexical_api_t;
+
+typedef struct {
+    cs_found_t found;
+    bool statics;
+    uint64_t visits;
+} cs_lexical_lookup_t;
+
+static int lexical_method_owner(const cs_ctx_t *c) {
+    return c->f->ntypes + c->member;
+}
+
+static bool lexical_parameter(const cs_ctx_t *c, int owner, const char *name, size_t len) {
+    return tparam_find(c->f, owner, name, len) >= 0;
+}
+
+static cs_lexical_region_t lexical_region(const cs_ctx_t *c, int region) {
+    const cs_region_t *r = &c->f->regions[region];
+    return (cs_lexical_region_t){r->ns, r->parent};
+}
+
+static int lexical_namespace_parent(const cs_ctx_t *c, int ns) {
+    return c->ix->nss[ns].parent;
+}
+
+static void lexical_namespace_types(const cs_ctx_t *c, int ns, const cs_query_t *q, cs_found_t *fd) {
+    add_types(c, true, ns, q->name, type_arity(q->arity), fd);
+}
+
+static void lexical_aliases(const cs_ctx_t *c, int region, bool globals, const cs_query_t *q,
+                           cs_found_t *fd) {
+    if (region >= 0) {
+        const cs_region_t *r = &c->f->regions[region];
+        if (r->u_lo < r->u_hi) {
+            level_aliases(c, c->f->usings + r->u_lo, r->u_hi - r->u_lo, &r->using_index, q, fd);
+        }
+    }
+    if (globals) {
+        const cs_unit_t *u = &c->ix->units[c->unit];
+        level_aliases(c, u->usings, u->nusings, &u->using_index, q, fd);
+    }
+}
+
+static bool lexical_usings(const cs_ctx_t *c, int region, bool globals, const cs_query_t *q,
+                          cs_found_t *fd) {
+    const cs_region_t *r = region >= 0 ? &c->f->regions[region] : NULL;
+    int n = r ? r->u_hi - r->u_lo : 0;
+    const cs_unit_t *u = globals ? &c->ix->units[c->unit] : NULL;
+    if (n == 0 && !u) {
+        return false;
+    }
+    const cs_using_t *usings = n > 0 ? c->f->usings + r->u_lo : NULL;
+    using_step(c, region, usings, n, r ? &r->using_index : NULL, u, q, fd);
+    return true;
+}
+
+static const cs_lexical_api_t lexical_api = {
+    .method_owner = lexical_method_owner,
+    .parameter = lexical_parameter,
+    .declaration = dispatch_declaration,
+    .level_entity = level_entity,
+    .region = lexical_region,
+    .namespace_parent = lexical_namespace_parent,
+    .namespace_types = lexical_namespace_types,
+    .namespace_child = ns_in_view,
+    .aliases = lexical_aliases,
+    .usings = lexical_usings,
+};
+
+extern void mori_cs_doclink_lookup_name(const cs_lexical_api_t *api, const cs_ctx_t *c,
+                                        const cs_query_t *q, cs_lexical_lookup_t *out);
+
+static void lookup(const cs_ctx_t *c, const cs_query_t *q, cs_found_t *fd, bool *statics) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&cs_test_use_c_lexical_lookup)) {
+        lookup_c(c, q, fd, statics);
+        return;
+    }
+#endif
+    cs_lexical_lookup_t out;
+    mori_cs_doclink_lookup_name(&lexical_api, c, q, &out);
+    *fd = out.found;
+    *statics = out.statics;
+    cs_work(out.visits);
 }
 
 /* ── Paths ───────────────────────────────────────────────────────── */
@@ -3780,19 +3901,8 @@ static bool accessor_result(const cs_ctx_t *c, int ent, const cs_seg_t *seg, boo
 
 typedef struct {
     const char *name;
-    int entity;
-    int outer;
-} cs_dispatch_decl_t;
-
-typedef struct {
-    const char *name;
     int arity;
 } cs_dispatch_entity_t;
-
-static cs_dispatch_decl_t dispatch_declaration(const cs_ctx_t *c, int local) {
-    const cs_type_t *type = &c->f->types[local];
-    return (cs_dispatch_decl_t){type->name, type->entity, type->outer};
-}
 
 static cs_dispatch_entity_t dispatch_entity(const cs_ctx_t *c, int entity) {
     const cs_entity_t *type = &c->ix->ents[entity];
