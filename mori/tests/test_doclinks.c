@@ -1461,6 +1461,75 @@ TEST(doclinks_cs_namespaces) {
     PASS();
 }
 
+TEST(doclinks_cs_member_index_parity) {
+    char tmp[] = "/tmp/cbm_dlcs_member_index_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    th_write_file(TH_PATH(tmp, "Empty.cs"), "");
+    th_write_file(TH_PATH(tmp, "library/Lib.csproj"),
+                  "<Project Sdk=\"Microsoft.NET.Sdk\">\n</Project>\n");
+    th_write_file(TH_PATH(tmp, "shared/Core.cs"),
+                  "namespace Library {\n"
+                  "    public partial class Wrap { public void Shared() { } }\n"
+                  "    /// <summary><see cref=\"Wrap.Shared()\"/> <see cref=\"Wrap.Extra()\"/>\n"
+                  "    /// <see cref=\"Wrap.Nested\"/></summary>\n"
+                  "    public class UsesShared { }\n"
+                  "}\n");
+    th_write_file(TH_PATH(tmp, "library/Own.cs"),
+                  "namespace Library {\n"
+                  "    public interface IHidden { void Hidden(); }\n"
+                  "    public partial class Wrap : IHidden {\n"
+                  "        public void Extra(int value) { }\n"
+                  "        public void Extra() { }\n"
+                  "        public class Nested { }\n"
+                  "        void IHidden.Hidden() { }\n"
+                  "        public static Wrap operator +(Wrap a, Wrap b) { return a; }\n"
+                  "    }\n"
+                  "    /// <summary><see cref=\"Wrap.Shared()\"/> <see cref=\"Wrap.Extra()\"/>\n"
+                  "    /// <see cref=\"Wrap.Nested\"/> <see cref=\"Wrap.Hidden\"/>\n"
+                  "    /// <see cref=\"Wrap.operator +\"/></summary>\n"
+                  "    public class UsesOwn { }\n"
+                  "}\n");
+
+    char rust_db[512];
+    char c_db[512];
+    snprintf(rust_db, sizeof(rust_db), "%s/rust.db", tmp);
+    snprintf(c_db, sizeof(c_db), "%s/c.db", tmp);
+    ASSERT_EQ(dm_index(tmp, rust_db, NULL), 0);
+    cbm_doclink_cs_test_use_c_member_index(true);
+    int rc = dm_index(tmp, c_db, NULL);
+    cbm_doclink_cs_test_use_c_member_index(false);
+    ASSERT_EQ(rc, 0);
+    char *rust = dm_doclink_state(rust_db);
+    char *c = dm_doclink_state(c_db);
+    ASSERT_NOT_NULL(rust);
+    ASSERT_NOT_NULL(c);
+    ASSERT_STR_EQ(rust, c);
+    free(rust);
+    free(c);
+
+    char props[256];
+    int n;
+    dm_edge(rust_db, "Core.UsesShared", "Core.Wrap.Shared", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    dm_edge(rust_db, "Own.UsesOwn", "Core.Wrap.Shared", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    dm_edge(rust_db, "Own.UsesOwn", "Own.Wrap.Extra", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    dm_edge(rust_db, "Own.UsesOwn", "Own.Wrap.Nested", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    char reason[80];
+    dm_row(rust_db, "shared/Core.cs", "Wrap.Extra()", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "ambiguous");
+    dm_row(rust_db, "shared/Core.cs", "Wrap.Nested", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "ambiguous");
+    dm_row(rust_db, "library/Own.cs", "Wrap.Hidden", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "missing");
+    dm_row(rust_db, "library/Own.cs", "Wrap.operator +", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "graph_gap");
+    th_cleanup(tmp);
+    PASS();
+}
+
 /* ── Suite ───────────────────────────────────────────────────────── */
 
 SUITE(doclinks) {
@@ -1507,4 +1576,5 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_cs_entity_names);
     RUN_TEST(doclinks_cs_import_indexes);
     RUN_TEST(doclinks_cs_namespaces);
+    RUN_TEST(doclinks_cs_member_index_parity);
 }
