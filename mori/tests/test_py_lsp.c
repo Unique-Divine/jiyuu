@@ -3140,6 +3140,121 @@ TEST(pylsp_recursive_lambda_rewalk_is_bounded) {
 
 /* The re-walk guard is released after each walk, so a later call to the same
  * lambda still binds its own argument type: both A.m and B.m resolve. */
+
+static int compare_dispatch_calls(const CBMResolvedCallArray *c, const CBMResolvedCallArray *rust) {
+    ASSERT_EQ(rust->count, c->count);
+    for (int i = 0; i < c->count; i++) {
+        const CBMResolvedCall *expected = &c->items[i];
+        const CBMResolvedCall *actual = &rust->items[i];
+        ASSERT_STR_EQ(actual->caller_qn, expected->caller_qn);
+        ASSERT_STR_EQ(actual->callee_qn, expected->callee_qn);
+        ASSERT_STR_EQ(actual->strategy, expected->strategy);
+        ASSERT_STR_EQ(actual->reason, expected->reason);
+        ASSERT_STR_EQ(actual->callee_sig, expected->callee_sig);
+        ASSERT_EQ(actual->kind, expected->kind);
+        ASSERT_EQ(actual->source_origin, expected->source_origin);
+        ASSERT_EQ(actual->site_start_byte, expected->site_start_byte);
+        ASSERT_EQ(actual->site_end_byte, expected->site_end_byte);
+        ASSERT(actual->confidence == expected->confidence);
+    }
+    PASS();
+}
+
+
+static int check_dispatch(const char *source, const char *caller, const char *target,
+                          const char *excluded, int expected_calls) {
+    cbm_py_lsp_test_use_c_dispatch(true);
+    (void)cbm_lsp_work_take();
+    CBMFileResult *c = extract_py(source);
+    uint64_t c_work = cbm_lsp_work_take();
+    cbm_py_lsp_test_use_c_dispatch(false);
+    CBMFileResult *rust = extract_py(source);
+    uint64_t rust_work = cbm_lsp_work_take();
+    ASSERT_NOT_NULL(c);
+    ASSERT_NOT_NULL(rust);
+    ASSERT(!c->has_error && !c->lsp_skipped);
+    ASSERT(!rust->has_error && !rust->lsp_skipped);
+    ASSERT_EQ(rust_work, c_work);
+    ASSERT_EQ(compare_dispatch_calls(&c->resolved_calls, &rust->resolved_calls), 0);
+    if (target) {
+        int hits = 0;
+        for (int i = 0; i < rust->resolved_calls.count; i++) {
+            const CBMResolvedCall *row = &rust->resolved_calls.items[i];
+            if (row->caller_qn && row->callee_qn && strstr(row->caller_qn, caller) &&
+                strstr(row->callee_qn, target))
+                hits++;
+        }
+        ASSERT_EQ(hits, expected_calls);
+    } else {
+        ASSERT_EQ(rust->resolved_calls.count, 0);
+    }
+    if (excluded)
+        ASSERT_EQ(find_resolved(rust, caller, excluded), -1);
+    cbm_free_result(c);
+    cbm_free_result(rust);
+    PASS();
+}
+
+TEST(pylsp_dispatch_empty_parity) {
+    return check_dispatch("", NULL, NULL, NULL, 0);
+}
+
+TEST(pylsp_dispatch_lambda_growth_and_overwrite_parity) {
+    static const char prefix[] =
+        "class Item:\n"
+        "    def first(self): return 1\n"
+        "    def second(self): return 2\n"
+        "selected = lambda item: item.first()\n";
+    char source[1024] = {0};
+    memcpy(source, prefix, sizeof(prefix));
+    size_t size = sizeof(prefix) - 1;
+    for (int i = 0; i < 12; i++) {
+        int n = snprintf(source + size, sizeof(source) - size, "f%d = lambda x: x\n", i);
+        ASSERT(n > 0 && (size_t)n < sizeof(source) - size);
+        size += (size_t)n;
+    }
+    static const char suffix[] =
+        "selected = lambda item=None: item.second()\n"
+        "selected(Item())\n";
+    ASSERT(size + sizeof(suffix) <= sizeof(source));
+    memcpy(source + size, suffix, sizeof(suffix));
+    return check_dispatch(source, "<lambda>", "Item.second", "Item.first", 1);
+}
+
+TEST(pylsp_dispatch_recursive_lambda_parity) {
+    static const char source[] =
+        "def helper(): return 0\n"
+        "count = lambda n: helper() if n == 0 else count(n - 1)\n"
+        "even = lambda n: helper() if n == 0 else odd(n - 1)\n"
+        "odd = lambda n: even(n - 1)\n"
+        "count(3)\n"
+        "even(4)\n";
+    return check_dispatch(source, "<lambda>", ".helper", NULL, 2);
+}
+
+TEST(pylsp_dispatch_dict_growth_and_duplicate_key_parity) {
+    static const char prefix[] =
+        "def first(): return 1\n"
+        "def second(): return 2\n"
+        "dispatch = {'same': first, 'same': second";
+    char source[1024] = {0};
+    memcpy(source, prefix, sizeof(prefix));
+    size_t size = sizeof(prefix) - 1;
+    for (int i = 0; i < 18; i++) {
+        int n = snprintf(source + size, sizeof(source) - size, ", 'slot%d': second", i);
+        ASSERT(n > 0 && (size_t)n < sizeof(source) - size);
+        size += (size_t)n;
+    }
+    static const char suffix[] =
+        "}\n"
+        "def use(): return dispatch['same']()\n"
+        "def tail(): return dispatch['slot17']()\n";
+    ASSERT(size + sizeof(suffix) <= sizeof(source));
+    memcpy(source + size, suffix, sizeof(suffix));
+    ASSERT_EQ(check_dispatch(source, "use", ".first", ".second", 1), 0);
+    return check_dispatch(source, "tail", ".second", NULL, 1);
+}
+
 TEST(pylsp_lambda_rewalk_guard_released_between_calls) {
     CBMFileResult *r = extract_py("class A:\n"
                                   "    def m(self):\n"
@@ -7351,6 +7466,10 @@ SUITE(py_lsp) {
     RUN_TEST(pylsp_dunder_same_leaf_occurrences_join_by_exact_site);
     RUN_TEST(pylsp_lambda_rewalk_dedupes_dunder_occurrence);
     RUN_TEST(pylsp_recursive_lambda_rewalk_is_bounded);
+    RUN_TEST(pylsp_dispatch_empty_parity);
+    RUN_TEST(pylsp_dispatch_lambda_growth_and_overwrite_parity);
+    RUN_TEST(pylsp_dispatch_recursive_lambda_parity);
+    RUN_TEST(pylsp_dispatch_dict_growth_and_duplicate_key_parity);
     RUN_TEST(pylsp_lambda_rewalk_guard_released_between_calls);
     RUN_TEST(pylsp_ordinary_same_leaf_calls_join_by_exact_site);
     /* Round 6 — generators, dataclasses, properties */
