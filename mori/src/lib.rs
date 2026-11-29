@@ -426,6 +426,10 @@ mod java_method;
 mod java_reference;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_signature_patch.rs"]
+mod java_signature_patch;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/java_signature_text.rs"]
 mod java_signature_text;
 

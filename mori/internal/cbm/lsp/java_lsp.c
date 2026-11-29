@@ -905,14 +905,35 @@ void java_lsp_register_file_defs(JavaLSPContext *ctx, CBMTypeRegistry *reg,
  * directly from the source (with generics preserved) and replaces the
  * registered func's signature with a template-aware version. */
 
-static void patch_method_signatures_from_ast(JavaLSPContext *ctx, CBMTypeRegistry *reg,
-                                             TSNode class_node, const char *enclosing_class_qn);
+typedef struct {
+    const char *qualified;
+    const CBMType **signature;
+} JavaSignatureRow;
+
+JavaSignatureRow cbm_java_signature_row(CBMTypeRegistry *reg, int index);
+int cbm_java_signature_row_next(JavaLSPContext *ctx, const CBMTypeRegistry *reg, const char *qn,
+                                int row);
+extern void cbm_java_patch_signatures(JavaLSPContext *ctx, CBMTypeRegistry *reg, CBMArena *arena,
+                                      const char **enclosing_class, const char *module,
+                                      const TSNode *class_node);
+
+JavaSignatureRow cbm_java_signature_row(CBMTypeRegistry *reg, int index) {
+    CBMRegisteredFunc *row = &reg->funcs[index];
+    return (JavaSignatureRow){.qualified = row->qualified_name, .signature = &row->signature};
+}
+
+void java_lsp_patch_signatures(JavaLSPContext *ctx, CBMTypeRegistry *reg, TSNode class_node) {
+    if (!ts_node_is_null(class_node)) {
+        cbm_java_patch_signatures(ctx, reg, ctx->arena, &ctx->enclosing_class_qn, ctx->module_qn,
+                                  &class_node);
+    }
+}
 
 /* The next registered function of this QN after `row` (-1: the first), in
  * registration order. By name when the caller listed the functions in
  * ctx->func_names and none was added since; otherwise by a scan. */
-static int java_func_row_next(JavaLSPContext *ctx, const CBMTypeRegistry *reg, const char *qn,
-                              int row) {
+int cbm_java_signature_row_next(JavaLSPContext *ctx, const CBMTypeRegistry *reg, const char *qn,
+                                int row) {
     if (ctx->func_names && ctx->func_name_count == reg->func_count) {
         return row < 0 ? cbm_name_rows_first(&ctx->func_rows, ctx->func_rows_arena, ctx->func_names,
                                              ctx->func_name_count, qn)
@@ -927,6 +948,7 @@ static int java_func_row_next(JavaLSPContext *ctx, const CBMTypeRegistry *reg, c
     return -1;
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 static void patch_one_method(JavaLSPContext *ctx, CBMTypeRegistry *reg, TSNode method_node,
                              const char *class_qn, bool is_constructor) {
     TSNode name_node = ts_node_child_by_field_name(method_node, "name", 4);
@@ -972,8 +994,8 @@ static void patch_one_method(JavaLSPContext *ctx, CBMTypeRegistry *reg, TSNode m
      * first QN match keeps the legacy no-signature path best-effort. */
     CBMRegisteredFunc *slot = NULL;
     CBMRegisteredFunc *first_qn_match = NULL;
-    for (int fi = java_func_row_next(ctx, reg, method_qn, -1); fi >= 0;
-         fi = java_func_row_next(ctx, reg, method_qn, fi)) {
+    for (int fi = cbm_java_signature_row_next(ctx, reg, method_qn, -1); fi >= 0;
+         fi = cbm_java_signature_row_next(ctx, reg, method_qn, fi)) {
         CBMRegisteredFunc *candidate = &reg->funcs[fi];
         if (!candidate->qualified_name || strcmp(candidate->qualified_name, method_qn) != 0)
             continue;
@@ -1066,6 +1088,11 @@ static void patch_method_signatures_from_ast(JavaLSPContext *ctx, CBMTypeRegistr
     cbm_java_pop_enclosing_class(ctx);
     ctx->enclosing_class_qn = saved;
 }
+
+void java_lsp_patch_signatures_c(JavaLSPContext *ctx, CBMTypeRegistry *reg, TSNode class_node) {
+    patch_method_signatures_from_ast(ctx, reg, class_node, NULL);
+}
+#endif
 
 /* ── AST-driven field metadata population ─────────────────────────── */
 
@@ -1235,7 +1262,7 @@ void cbm_run_java_lsp(CBMArena *arena, CBMFileResult *result, const char *source
         if (strcmp(ck, "class_declaration") == 0 || strcmp(ck, "interface_declaration") == 0 ||
             strcmp(ck, "enum_declaration") == 0 || strcmp(ck, "record_declaration") == 0) {
             populate_class_fields_from_ast(&ctx, &reg, c, NULL);
-            patch_method_signatures_from_ast(&ctx, &reg, c, NULL);
+            java_lsp_patch_signatures(&ctx, &reg, c);
         }
     }
     ctx.func_names = NULL;

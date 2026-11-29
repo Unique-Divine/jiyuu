@@ -126,6 +126,12 @@ void java_lsp_process_file(JavaLSPContext *ctx, TSNode root);
 void java_lsp_register_file_defs(JavaLSPContext *ctx, CBMTypeRegistry *reg,
                                  const CBMFileResult *result);
 
+/* Rebuild the registered signatures for a class and its nested declarations. */
+void java_lsp_patch_signatures(JavaLSPContext *ctx, CBMTypeRegistry *reg, TSNode class_node);
+#ifdef CBM_ENABLE_TEST_SEAMS
+void java_lsp_patch_signatures_c(JavaLSPContext *ctx, CBMTypeRegistry *reg, TSNode class_node);
+#endif
+
 /* Evaluate the type of an arbitrary Java expression node. May return
  * cbm_type_unknown(); never returns NULL. */
 const CBMType *java_eval_expr_type(JavaLSPContext *ctx, TSNode node);

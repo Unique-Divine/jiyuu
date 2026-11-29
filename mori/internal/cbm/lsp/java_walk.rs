@@ -44,11 +44,11 @@ unsafe extern "C" {
         target: *const c_char,
         kind: c_int,
     );
-    fn cbm_java_push_enclosing_class(
+    pub(crate) fn cbm_java_push_enclosing_class(
         ctx: *mut JavaContext,
         class: *const c_char,
     );
-    fn cbm_java_pop_enclosing_class(ctx: *mut JavaContext);
+    pub(crate) fn cbm_java_pop_enclosing_class(ctx: *mut JavaContext);
 }
 
 fn is_type_declaration(kind: &CStr) -> bool {
@@ -62,7 +62,7 @@ fn is_type_declaration(kind: &CStr) -> bool {
     )
 }
 
-fn type_body(node: BorrowedNode<'_>) -> Option<BorrowedNode<'_>> {
+pub(crate) fn type_body(node: BorrowedNode<'_>) -> Option<BorrowedNode<'_>> {
     let body = node.field(c"body")?;
     if body.kind() == c"enum_body" {
         // Enum member declarations follow the constants in a separate node.
