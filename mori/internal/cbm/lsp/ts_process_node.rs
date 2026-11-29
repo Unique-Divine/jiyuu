@@ -38,7 +38,6 @@ struct Operations {
     resolve_call: unsafe extern "C" fn(Native, RawNode, bool),
     signature_for_call: unsafe extern "C" fn(Native, RawNode, RawNode) -> Type,
     view_type: ViewType,
-    process_callback: Option<unsafe extern "C" fn(Native, RawNode, Type)>,
     resolve_jsx: unsafe extern "C" fn(Native, RawNode),
     process_flow: unsafe extern "C" fn(Native, RawNode, bool),
     bind_parameter: unsafe extern "C" fn(Native, RawNode),
@@ -98,11 +97,7 @@ impl Context<'_> {
                 {
                     let shape = (self.ops.view_type)(ty);
                     if shape.kind == FUNC {
-                        if let Some(legacy) = self.ops.process_callback {
-                            legacy(native, arg, ty);
-                        } else {
-                            self.callback(arg, shape.children);
-                        }
+                        self.callback(arg, shape.children);
                         continue;
                     }
                 }

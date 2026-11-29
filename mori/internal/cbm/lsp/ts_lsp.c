@@ -1025,109 +1025,6 @@ static const CBMType *ts_signature_for_call(TSLSPContext *ctx, TSNode function, 
                                        function, args);
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-static _Thread_local bool g_ts_callback_walk_legacy;
-
-void cbm_ts_lsp_test_set_callback_walk_legacy(bool legacy) {
-    g_ts_callback_walk_legacy = legacy;
-}
-
-// Process an arrow_function or function_expression as a callback whose param types are
-// contextually typed by the enclosing call (e.g. `arr.map(x => x.length)` — `x` should
-// be bound to `arr`'s element type via Array<T>.map's `(x: T) => U` signature). The
-// caller passes `expected` = the FUNC type the callback must conform to.
-static void process_callback_arrow_c(TSLSPContext *ctx, TSNode arrow, const CBMType *expected) {
-    if (ts_node_is_null(arrow) || !expected || expected->kind != CBM_TYPE_FUNC)
-        return;
-
-    CBMScope *saved = ctx->current_scope;
-    ctx->current_scope = cbm_scope_push(ctx->arena, saved);
-
-    // Tree-sitter typescript shapes for arrow functions:
-    //   `(x, y) => body`  → parameters: formal_parameters
-    //   `x => body`       → parameter: identifier (singular field)
-    TSNode params =
-        ts_node_child_by_field_name(arrow, "parameters", TS_LSP_FIELD_LEN("parameters"));
-    TSNode bare_param =
-        ts_node_child_by_field_name(arrow, "parameter", TS_LSP_FIELD_LEN("parameter"));
-    int idx = 0;
-    if (!ts_node_is_null(bare_param)) {
-        // Single bare param: `x => ...`.
-        const char *pk = ts_node_type(bare_param);
-        if (strcmp(pk, "identifier") == 0) {
-            char *nm = node_text(ctx, bare_param);
-            const CBMType *pt =
-                (expected->data.func.param_types && expected->data.func.param_types[0])
-                    ? expected->data.func.param_types[0]
-                    : cbm_type_unknown();
-            if (nm)
-                cbm_scope_bind(ctx->current_scope, nm, pt);
-        }
-    } else if (!ts_node_is_null(params)) {
-        uint32_t pc = ts_node_named_child_count(params);
-        for (uint32_t i = 0; i < pc; i++) {
-            TSNode p = ts_node_named_child(params, i);
-            if (ts_node_is_null(p))
-                continue;
-            const char *pk = ts_node_type(p);
-            const char *pname = NULL;
-            const CBMType *expected_pt =
-                (expected->data.func.param_types && expected->data.func.param_types[idx])
-                    ? expected->data.func.param_types[idx]
-                    : NULL;
-
-            if (strcmp(pk, "identifier") == 0) {
-                pname = node_text(ctx, p);
-            } else {
-                // required_parameter / optional_parameter — extract pattern.
-                TSNode pp = ts_node_child_by_field_name(p, "pattern", TS_LSP_FIELD_LEN("pattern"));
-                if (ts_node_is_null(pp)) {
-                    pp = ts_node_child_by_field_name(p, "name", TS_LSP_FIELD_LEN("name"));
-                }
-                if (!ts_node_is_null(pp) && strcmp(ts_node_type(pp), "identifier") == 0) {
-                    pname = node_text(ctx, pp);
-                }
-                // If the param has its own annotation, use that. Otherwise use expected.
-                TSNode tann = ts_node_child_by_field_name(p, "type", TS_LSP_FIELD_LEN("type"));
-                if (!ts_node_is_null(tann)) {
-                    TSNode tch = (strcmp(ts_node_type(tann), "type_annotation") == 0)
-                                     ? ts_node_named_child(tann, 0)
-                                     : tann;
-                    if (!ts_node_is_null(tch)) {
-                        const CBMType *annotated = ts_parse_type_node(ctx, tch);
-                        if (!cbm_type_is_unknown(annotated)) {
-                            expected_pt = annotated;
-                        }
-                    }
-                }
-            }
-            if (pname) {
-                cbm_scope_bind(ctx->current_scope, pname,
-                               expected_pt ? expected_pt : cbm_type_unknown());
-            }
-            idx++;
-        }
-    }
-
-    TSNode body = ts_node_child_by_field_name(arrow, "body", TS_LSP_FIELD_LEN("body"));
-    if (!ts_node_is_null(body)) {
-        if (strcmp(ts_node_type(body), "statement_block") == 0) {
-            TSTreeCursor cursor = ts_tree_cursor_new(body);
-            if (ts_tree_cursor_goto_first_child(&cursor)) {
-                do {
-                    process_node(ctx, ts_tree_cursor_current_node(&cursor));
-                } while (ts_tree_cursor_goto_next_sibling(&cursor));
-            }
-            ts_tree_cursor_delete(&cursor);
-        } else {
-            process_node(ctx, body);
-        }
-    }
-
-    ctx->current_scope = saved;
-}
-#endif
-
 typedef struct {
     TSLSPContext *native;
     CBMArena *arena;
@@ -1222,7 +1119,6 @@ typedef struct {
     void (*resolve_call)(TSLSPContext *, TSNode, bool);
     const CBMType *(*signature_for_call)(TSLSPContext *, TSNode, TSNode);
     TSRelaterTypeView (*view_type)(const CBMType *);
-    void (*process_callback)(TSLSPContext *, TSNode, const CBMType *);
     void (*resolve_jsx)(TSLSPContext *, TSNode);
     void (*process_flow)(TSLSPContext *, TSNode, bool);
     void (*bind_parameter)(TSLSPContext *, TSNode);
@@ -1272,14 +1168,6 @@ extern void cbm_rust_ts_process_node(const TSNodeWalkInput *, TSNode, const TSNo
 static void process_node(TSLSPContext *ctx, TSNode node) {
     if (ctx && !ts_node_is_null(node)) {
         TSNodeWalkInput input = {ctx, ctx->arena, ctx->source, ctx->jsx_mode};
-#ifdef CBM_ENABLE_TEST_SEAMS
-        if (g_ts_callback_walk_legacy) {
-            TSNodeWalkOps ops = ts_node_walk_ops;
-            ops.process_callback = process_callback_arrow_c;
-            cbm_rust_ts_process_node(&input, node, &ops);
-            return;
-        }
-#endif
         cbm_rust_ts_process_node(&input, node, &ts_node_walk_ops);
     }
 }
