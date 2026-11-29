@@ -64,20 +64,6 @@ const char *cbm_php_node_text(PHPLSPContext *ctx, const TSNode *node) {
     return php_node_text(ctx, *node);
 }
 
-static TSNode child_named(TSNode parent, const char *kind) {
-    if (ts_node_is_null(parent))
-        return parent;
-    uint32_t nc = ts_node_child_count(parent);
-    for (uint32_t i = 0; i < nc; i++) {
-        TSNode c = ts_node_child(parent, i);
-        if (!ts_node_is_null(c) && strcmp(ts_node_type(c), kind) == 0)
-            return c;
-    }
-    TSNode null_node;
-    memset(&null_node, 0, sizeof(null_node));
-    return null_node;
-}
-
 /* ── init / context ─────────────────────────────────────────────── */
 
 void php_lsp_init(PHPLSPContext *ctx, CBMArena *arena, const char *source, int source_len,
@@ -635,8 +621,6 @@ typedef struct {
     int cap;
 } php_class_field_table_t;
 
-extern void cbm_php_collect_property_types(PHPLSPContext *ctx, const TSNode *node,
-                                            php_class_fields_t *fields);
 void cbm_php_add_field(php_class_fields_t *fields, CBMArena *arena, const char *name,
                         const CBMType *type);
 
@@ -701,23 +685,6 @@ void cbm_php_add_field(php_class_fields_t *fields, CBMArena *arena, const char *
     add_field(fields, arena, name, type);
 }
 
-/* Compute the dotted class QN for a given class_declaration node, matching
- * how the unified extractor names defs (module_qn-prefixed). */
-static const char *class_qn_for_node(PHPLSPContext *ctx, TSNode class_node) {
-    TSNode name_node = ts_node_child_by_field_name(class_node, "name", 4);
-    if (ts_node_is_null(name_node))
-        return NULL;
-    char *cname = php_node_text(ctx, name_node);
-    if (!cname)
-        return NULL;
-    if (ctx->module_qn) {
-        return cbm_arena_sprintf(ctx->arena, "%s.%s", ctx->module_qn, cname);
-    }
-    return cbm_arena_strdup(ctx->arena, cname);
-}
-
-extern void cbm_php_apply_class_doc(PHPLSPContext *ctx, CBMTypeRegistry *reg, const char *class_qn,
-                                    const char *doc, php_class_fields_t *fields);
 void cbm_php_add_phpstan_alias(PHPLSPContext *ctx, const char *name, const CBMType *type);
 CBMRegisteredType *cbm_php_own_type(CBMTypeRegistry *reg, const char *class_qn);
 const char *const *cbm_php_ast_parents(const CBMRegisteredType *row);
@@ -783,8 +750,6 @@ static void php_trait_index_free(struct php_trait_index *ix) {
 /* Copy one method `src` of the trait into class_qn (see
  * flatten_trait_into_class). Reads src before registering, because
  * cbm_registry_add_func may move reg->funcs. */
-extern void cbm_php_process_trait_use(PHPLSPContext *ctx, CBMTypeRegistry *reg, const char *class_qn,
-                                      const TSNode *node);
 typedef struct {
     const char *receiver;
     const char *name;
@@ -845,9 +810,6 @@ static int php_first_method_row(const CBMTypeRegistry *reg, const char *receiver
     return lowest;
 }
 
-extern void cbm_php_refine_method_return(PHPLSPContext *ctx, CBMTypeRegistry *reg,
-                                         const char *class_qn, const char *name,
-                                         const TSNode *node);
 const char *const *cbm_php_own_template_names(const CBMRegisteredType *row);
 int cbm_php_method_start(const CBMTypeRegistry *reg, const char *class_qn, const char *name);
 void cbm_php_set_method_signature(CBMTypeRegistry *reg, int index, const CBMType *signature);
@@ -865,230 +827,7 @@ void cbm_php_set_method_signature(CBMTypeRegistry *reg, int index, const CBMType
     reg->funcs[index].signature = signature;
 }
 
-static void process_class_for_fields(PHPLSPContext *ctx, CBMTypeRegistry *reg, TSNode class_node,
-                                     php_class_field_table_t *tab) {
-    const char *cqn = class_qn_for_node(ctx, class_node);
-    if (!cqn)
-        return;
-    php_class_fields_t *f = fields_for(tab, cqn, ctx->arena);
-    if (!f)
-        return;
-
-    /* PHPDoc on the class itself: @property + @method tags. */
-    char *class_doc = php_lsp_fetch_phpdoc(ctx, class_node);
-    if (class_doc) {
-        cbm_php_apply_class_doc(ctx, reg, cqn, class_doc, f);
-    }
-
-    /* Belt-and-suspenders: walk the class declaration's `base_clause` and
-     * `class_interface_clause` to gather extends/implements QNs and append
-     * them to the registered type's embedded_types. The unified extractor
-     * is supposed to populate base_classes for class_declaration but
-     * may miss interface_declaration's `extends Base` chain or use a
-     * raw form (with backslashes) that doesn't round-trip cleanly.
-     * Doing this AST extraction here keeps the LSP self-sufficient. */
-    {
-        const char *parent_qns[16];
-        int parent_count = 0;
-        uint32_t cnc = ts_node_child_count(class_node);
-        for (uint32_t i = 0; i < cnc && parent_count < 16; i++) {
-            TSNode c = ts_node_child(class_node, i);
-            if (ts_node_is_null(c) || !ts_node_is_named(c))
-                continue;
-            const char *k = ts_node_type(c);
-            if (strcmp(k, "base_clause") != 0 && strcmp(k, "class_interface_clause") != 0) {
-                continue;
-            }
-            uint32_t bnc = ts_node_child_count(c);
-            for (uint32_t j = 0; j < bnc && parent_count < 16; j++) {
-                TSNode bc = ts_node_child(c, j);
-                if (ts_node_is_null(bc) || !ts_node_is_named(bc))
-                    continue;
-                const char *bk = ts_node_type(bc);
-                if (strcmp(bk, "name") != 0 && strcmp(bk, "qualified_name") != 0)
-                    continue;
-                char *t = php_node_text(ctx, bc);
-                if (!t)
-                    continue;
-                const char *resolved = php_resolve_class_name(ctx, t);
-                if (!resolved)
-                    continue;
-                parent_qns[parent_count++] = resolved;
-            }
-        }
-        if (parent_count > 0) {
-            for (int t = 0; t < reg->type_count; t++) {
-                if (strcmp(reg->types[t].qualified_name, cqn) != 0)
-                    continue;
-                /* Merge with existing embedded_types — dedup. */
-                int existing = 0;
-                if (reg->types[t].embedded_types) {
-                    while (reg->types[t].embedded_types[existing])
-                        existing++;
-                }
-                int total = existing;
-                for (int p = 0; p < parent_count; p++) {
-                    bool seen = false;
-                    for (int e = 0; e < existing; e++) {
-                        if (strcmp(reg->types[t].embedded_types[e], parent_qns[p]) == 0) {
-                            seen = true;
-                            break;
-                        }
-                    }
-                    if (!seen)
-                        total++;
-                }
-                if (total == existing)
-                    break;
-                const char **expanded = (const char **)cbm_arena_alloc(
-                    ctx->arena, (size_t)(total + 1) * sizeof(*expanded));
-                if (!expanded)
-                    break;
-                int wi = 0;
-                for (int e = 0; e < existing; e++)
-                    expanded[wi++] = reg->types[t].embedded_types[e];
-                for (int p = 0; p < parent_count; p++) {
-                    bool seen = false;
-                    for (int e = 0; e < existing; e++) {
-                        if (strcmp(reg->types[t].embedded_types[e], parent_qns[p]) == 0) {
-                            seen = true;
-                            break;
-                        }
-                    }
-                    if (!seen)
-                        expanded[wi++] = parent_qns[p];
-                }
-                expanded[wi] = NULL;
-                reg->types[t].embedded_types = expanded;
-                break;
-            }
-        }
-    }
-
-    TSNode body = ts_node_child_by_field_name(class_node, "body", 4);
-    if (ts_node_is_null(body))
-        body = child_named(class_node, "declaration_list");
-    if (ts_node_is_null(body))
-        body = child_named(class_node, "enum_declaration_list");
-    if (ts_node_is_null(body))
-        return;
-
-    uint32_t nc = ts_node_child_count(body);
-    for (uint32_t i = 0; i < nc; i++) {
-        TSNode c = ts_node_child(body, i);
-        if (ts_node_is_null(c) || !ts_node_is_named(c))
-            continue;
-        const char *k = ts_node_type(c);
-        if (strcmp(k, "property_declaration") == 0) {
-            cbm_php_collect_property_types(ctx, &c, f);
-        } else if (strcmp(k, "enum_case") == 0) {
-            /* Enum case: Suit::Hearts → typed as the enum itself. */
-            TSNode case_name;
-            memset(&case_name, 0, sizeof(case_name));
-            uint32_t enc = ts_node_child_count(c);
-            for (uint32_t j = 0; j < enc; j++) {
-                TSNode cc = ts_node_child(c, j);
-                if (!ts_node_is_null(cc) && ts_node_is_named(cc) &&
-                    strcmp(ts_node_type(cc), "name") == 0) {
-                    case_name = cc;
-                    break;
-                }
-            }
-            if (!ts_node_is_null(case_name)) {
-                char *cn = php_node_text(ctx, case_name);
-                if (cn) {
-                    /* Register as a static field of the enum type. The
-                     * field-name model already handles $this->prop; for
-                     * static access Suit::Hearts the eval of class_constant_access
-                     * handles below. */
-                    add_field(f, ctx->arena, cn, cbm_type_named(ctx->arena, cqn));
-                }
-            }
-        } else if (strcmp(k, "use_declaration") == 0) {
-            /* Trait `use Foo;` inside a class body. */
-            cbm_php_process_trait_use(ctx, reg, cqn, &c);
-        } else if (strcmp(k, "method_declaration") == 0) {
-            /* Constructor: scan params for property_promotion_parameter and
-             * scan body for $this->X = $param assignments. */
-            TSNode mname = ts_node_child_by_field_name(c, "name", 4);
-            char *mn = !ts_node_is_null(mname) ? php_node_text(ctx, mname) : NULL;
-            bool is_ctor = mn && strcmp(mn, "__construct") == 0;
-            TSNode params = ts_node_child_by_field_name(c, "parameters", 10);
-            if (!ts_node_is_null(params)) {
-                uint32_t pnc = ts_node_child_count(params);
-                for (uint32_t j = 0; j < pnc; j++) {
-                    TSNode p = ts_node_child(params, j);
-                    if (ts_node_is_null(p) || !ts_node_is_named(p))
-                        continue;
-                    if (strcmp(ts_node_type(p), "property_promotion_parameter") == 0) {
-                        cbm_php_collect_property_types(ctx, &p, f);
-                    }
-                }
-            }
-            if (is_ctor) {
-                cbm_php_collect_property_types(ctx, &c, f);
-            }
-
-            cbm_php_refine_method_return(ctx, reg, cqn, mn, &c);
-        }
-    }
-}
-
-static void php_lsp_collect_class_fields(PHPLSPContext *ctx, CBMTypeRegistry *reg, TSNode root,
-                                         php_class_field_table_t *tab) {
-    if (ts_node_is_null(root))
-        return;
-    /* TWO PASSES so trait/interface declared-return-types get patched
-     * BEFORE classes that use them — otherwise flatten_trait_into_class
-     * sees stale (BUILTIN/UNKNOWN) signatures and can't perform the
-     * trait `self` substitution.
-     *
-     * Pass 1: traits and interfaces (declarators that don't pull from
-     * other classes via `use`).
-     * Pass 2: classes and enums (which may `use Trait;` and need the
-     * trait's signatures already patched).
-     */
-    /* The index lives in the call's arena, not on this stack frame: ctx keeps
-     * a pointer to it for the duration of the pass. On an allocation failure
-     * it stays NULL and flatten_trait_into_class runs the full scan. */
-    struct php_trait_index *trait_index =
-        (struct php_trait_index *)cbm_arena_alloc(ctx->arena, sizeof(*trait_index));
-    if (trait_index) {
-        memset(trait_index, 0, sizeof(*trait_index));
-    }
-    struct php_trait_index *outer_index = ctx->trait_index;
-    ctx->trait_index = trait_index;
-    for (int pass = 0; pass < 2; pass++) {
-        TSNode stack[256];
-        int top = 0;
-        stack[top++] = root;
-        while (top > 0) {
-            TSNode n = stack[--top];
-            if (ts_node_is_null(n))
-                continue;
-            const char *k = ts_node_type(n);
-            bool is_trait_or_iface =
-                (strcmp(k, "trait_declaration") == 0 || strcmp(k, "interface_declaration") == 0);
-            bool is_class_or_enum =
-                (strcmp(k, "class_declaration") == 0 || strcmp(k, "enum_declaration") == 0);
-            if ((pass == 0 && is_trait_or_iface) || (pass == 1 && is_class_or_enum)) {
-                process_class_for_fields(ctx, reg, n, tab);
-            }
-            uint32_t nc = ts_node_child_count(n);
-            for (uint32_t i = 0; i < nc && top < 256; i++) {
-                TSNode c = ts_node_child(n, i);
-                if (!ts_node_is_null(c) && ts_node_is_named(c))
-                    stack[top++] = c;
-            }
-        }
-    }
-    if (trait_index) {
-        php_trait_index_free(trait_index);
-    }
-    ctx->trait_index = outer_index;
-}
-
-extern void cbm_php_collect_class_fields_rust(PHPLSPContext *ctx, CBMTypeRegistry *reg,
+extern void cbm_php_collect_class_fields(PHPLSPContext *ctx, CBMTypeRegistry *reg,
                                               const TSNode *root, php_class_field_table_t *table);
 struct php_trait_index *cbm_php_begin_trait_index(PHPLSPContext *ctx);
 void cbm_php_finish_trait_index(PHPLSPContext *ctx, struct php_trait_index *previous);
@@ -1120,10 +859,7 @@ void cbm_php_refine_lsp_registry(PHPLSPContext *ctx, CBMTypeRegistry *reg, TSNod
         return;
 
     php_class_field_table_t tab = {0};
-    if (ctx->use_c_class_refinement)
-        php_lsp_collect_class_fields(ctx, reg, root, &tab);
-    else
-        cbm_php_collect_class_fields_rust(ctx, reg, &root, &tab);
+    cbm_php_collect_class_fields(ctx, reg, &root, &tab);
     for (int i = 0; i < tab.count; i++) {
         php_class_fields_t *fields = &tab.items[i];
         if (fields->count == 0)

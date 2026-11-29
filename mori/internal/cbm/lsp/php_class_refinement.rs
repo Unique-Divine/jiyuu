@@ -296,7 +296,7 @@ impl Refine {
 /// # Safety
 /// The live file context, registry, field table, and parsed source are borrowed.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_php_collect_class_fields_rust(
+unsafe extern "C" fn cbm_php_collect_class_fields(
     ctx: *mut PhpContext,
     reg: *mut TypeRegistry,
     root: &RawNode,
