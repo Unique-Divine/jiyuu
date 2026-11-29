@@ -10,7 +10,6 @@ use crate::php_callable_sites::{
 };
 use crate::php_calls::{INVOCATION, REFERENCE, resolve_call};
 use crate::php_doc_comments::{cbm_php_bind_doc_tags, cbm_php_clean_doc};
-use crate::php_file_walk::cbm_php_visit_file_statement;
 use crate::php_names::cbm_php_scope_view;
 use crate::php_narrowing::{narrow_assert, narrow_if};
 use crate::php_resolver::native::{PhpContext, cbm_php_node_text};
@@ -206,22 +205,10 @@ impl Walk {
 }
 
 /// # Safety
-/// The native context holds the current recursion depth and lends the live tree.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_php_walk_body_node(
-    ctx: *mut PhpContext,
-    node: &RawNode,
-) {
-    if !node.is_null() {
-        Walk { ctx }.visit(unsafe { Node::from_root(node) });
-    }
-}
-
-/// # Safety
 /// The native context holds the current recursion depth and lends the live
 /// tree. The walk restores the prior depth before returning.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_php_visit_body_rust(
+pub(crate) unsafe extern "C" fn cbm_php_visit_file_statement(
     ctx: *mut PhpContext,
     node: &RawNode,
 ) {
@@ -232,7 +219,9 @@ unsafe extern "C" fn cbm_php_visit_body_rust(
     // Keep the pointer raw across recursive walks of the same context.
     unsafe {
         *depth += 1;
-        cbm_php_walk_body_node(ctx, node);
+        if !node.is_null() {
+            Walk { ctx }.visit(Node::from_root(node));
+        }
         *depth -= 1;
     }
 }

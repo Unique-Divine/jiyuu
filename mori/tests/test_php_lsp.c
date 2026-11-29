@@ -8092,35 +8092,31 @@ TEST(phplsp_expression_types) {
             TSNode stmt = ts_node_named_child(root, ts_node_named_child_count(root) - 1);
             expr = ts_node_named_child(stmt, 0);
         }
-        for (int use_c = 0; use_c <= 1; use_c++) {
-            const char *backend = use_c ? "C" : "Rust";
-            PHPLSPContext ctx;
-            php_lsp_init(&ctx, &arena, source, len, &reg, "test.main", NULL);
-            ctx.use_c_depth_guards = use_c != 0;
-            ctx.current_namespace_qn = "App";
-            ctx.enclosing_class_qn = "test.main.Factory";
-            ctx.eval_depth = cases[i].initial_depth;
-            cbm_scope_bind(ctx.current_scope, "item", item);
-            cbm_scope_bind(ctx.current_scope, "factory", factory);
-            cbm_scope_bind(ctx.current_scope, "array", array);
-            cbm_scope_bind(ctx.current_scope, "box", box);
-            const CBMType *got = php_eval_expr_type(&ctx, expr);
-            if (!cbm_type_equal(got, cases[i].want) || ctx.eval_depth != cases[i].initial_depth) {
-                printf("\n  PHP %s expression case %zu (%s): got ", backend, i,
-                       cases[i].expr ? cases[i].expr : "(empty)");
-                phplsp_print_doc_type(got);
-                printf(" at depth %d, expected ", ctx.eval_depth);
-                phplsp_print_doc_type(cases[i].want);
-                printf(" at depth %d\n", cases[i].initial_depth);
-                mismatches++;
-            }
+        PHPLSPContext ctx;
+        php_lsp_init(&ctx, &arena, source, len, &reg, "test.main", NULL);
+        ctx.current_namespace_qn = "App";
+        ctx.enclosing_class_qn = "test.main.Factory";
+        ctx.eval_depth = cases[i].initial_depth;
+        cbm_scope_bind(ctx.current_scope, "item", item);
+        cbm_scope_bind(ctx.current_scope, "factory", factory);
+        cbm_scope_bind(ctx.current_scope, "array", array);
+        cbm_scope_bind(ctx.current_scope, "box", box);
+        const CBMType *got = php_eval_expr_type(&ctx, expr);
+        if (!cbm_type_equal(got, cases[i].want) || ctx.eval_depth != cases[i].initial_depth) {
+            printf("\n  PHP expression case %zu (%s): got ", i,
+                   cases[i].expr ? cases[i].expr : "(empty)");
+            phplsp_print_doc_type(got);
+            printf(" at depth %d, expected ", ctx.eval_depth);
+            phplsp_print_doc_type(cases[i].want);
+            printf(" at depth %d\n", cases[i].initial_depth);
+            mismatches++;
         }
         ts_tree_delete(tree);
     }
     ts_parser_delete(parser);
     cbm_arena_destroy(&arena);
     ASSERT_EQ(0, mismatches);
-    printf("\n  Compared %zu PHP expression types, including three depth cases.\n", count);
+    printf("\n  Checked %zu PHP expression types, including depth boundaries.\n", count);
     PASS();
 }
 
@@ -9800,7 +9796,7 @@ TEST(phplsp_field_storage) {
 
 void cbm_php_visit_file_statement(PHPLSPContext *ctx, const TSNode *node);
 
-TEST(phplsp_body_depth_parity) {
+TEST(phplsp_body_depth) {
     static const char source[] = "<?php helper();";
     const int len = (int)(sizeof(source) - 1);
     TSParser *parser = ts_parser_new();
@@ -9830,45 +9826,41 @@ TEST(phplsp_body_depth_parity) {
 
     int mismatches = 0;
     const int limit = cbm_lsp_max_walk_depth();
-    for (int use_c = 0; use_c <= 1; use_c++) {
-        const char *backend = use_c ? "C" : "Rust";
-        CBMArena arena;
-        cbm_arena_init(&arena);
-        CBMTypeRegistry registry;
-        cbm_registry_init(&registry, &arena);
-        CBMLSPDef def = {.qualified_name = "test.main.helper", .short_name = "helper",
-                         .label = "Function"};
-        cbm_php_register_lsp_defs(&arena, &arena, &registry, &def, 1);
-        cbm_registry_finalize(&registry);
-        for (int i = 0; i < 3; i++) {
-            const int initial = limit - 2 + i;
-            const int count = i == 0 ? 1 : 0;
-            CBMResolvedCallArray calls = {0};
-            PHPLSPContext ctx;
-            php_lsp_init(&ctx, &arena, source, len, &registry, "test.main", &calls);
-            ctx.enclosing_func_qn = "test.main.walk";
-            ctx.walk_depth = initial;
-            ctx.use_c_depth_guards = use_c != 0;
-            cbm_php_visit_file_statement(&ctx, &stmt);
-            const char *callee = calls.count ? calls.items[0].callee_qn : NULL;
-            if (ctx.walk_depth != initial || calls.count != count ||
-                !phplookup_same(callee, count ? "test.main.helper" : NULL)) {
-                printf("\n  PHP %s body depth case %d: got %d call rows and %s depth, expected %d with restored depth\n",
-                       backend, i, calls.count, ctx.walk_depth == initial ? "restored" : "changed",
-                       count);
-                mismatches++;
-            }
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    CBMLSPDef def = {.qualified_name = "test.main.helper", .short_name = "helper",
+                     .label = "Function"};
+    cbm_php_register_lsp_defs(&arena, &arena, &registry, &def, 1);
+    cbm_registry_finalize(&registry);
+    for (int i = 0; i < 3; i++) {
+        const int initial = limit - 2 + i;
+        const int count = i == 0 ? 1 : 0;
+        CBMResolvedCallArray calls = {0};
+        PHPLSPContext ctx;
+        php_lsp_init(&ctx, &arena, source, len, &registry, "test.main", &calls);
+        ctx.enclosing_func_qn = "test.main.walk";
+        ctx.walk_depth = initial;
+        cbm_php_visit_file_statement(&ctx, &stmt);
+        const char *callee = calls.count ? calls.items[0].callee_qn : NULL;
+        if (ctx.walk_depth != initial || calls.count != count ||
+            !phplookup_same(callee, count ? "test.main.helper" : NULL)) {
+            printf("\n  PHP body depth case %d: got %d call rows and %s depth, expected %d with restored depth\n",
+                   i, calls.count, ctx.walk_depth == initial ? "restored" : "changed",
+                   count);
+            mismatches++;
         }
-        cbm_arena_destroy(&arena);
     }
+    cbm_arena_destroy(&arena);
     ts_tree_delete(tree);
     ASSERT_EQ(0, mismatches);
-    printf("\n  Compared three PHP walk depth cases at the recursion limit.\n");
+    printf("\n  Checked three PHP walk depth cases at the recursion limit.\n");
     PASS();
 }
 
 SUITE(php_lsp) {
-    RUN_TEST(phplsp_body_depth_parity);
+    RUN_TEST(phplsp_body_depth);
     RUN_TEST(phplsp_field_storage);
     RUN_TEST(phplsp_doc_aliases);
     RUN_TEST(phplsp_use_table);

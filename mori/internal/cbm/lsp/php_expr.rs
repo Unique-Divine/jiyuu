@@ -53,8 +53,6 @@ pub(crate) unsafe fn template_value(ty: Type) -> Option<Type> {
 }
 
 unsafe extern "C" {
-    fn cbm_php_eval_enter(ctx: *mut PhpContext) -> bool;
-    fn cbm_php_eval_leave(ctx: *mut PhpContext);
     fn cbm_php_eval_depth(ctx: *mut PhpContext) -> *mut c_int;
     fn cbm_scope_lookup(scope: *const c_void, name: *const c_char) -> Type;
     fn cbm_arena_strdup(arena: *mut Arena, text: *const c_char) -> *mut c_char;
@@ -455,23 +453,13 @@ impl Eval {
             return unsafe { cbm_type_unknown() };
         };
         let depth = unsafe { cbm_php_eval_depth(self.ctx) };
-        if depth.is_null() {
-            if !unsafe { cbm_php_eval_enter(self.ctx) } {
-                return unsafe { cbm_type_unknown() };
-            }
-        } else {
-            if unsafe { *depth } >= EVAL_MAX_DEPTH {
-                return unsafe { cbm_type_unknown() };
-            }
-            unsafe { *depth += 1 };
+        if unsafe { *depth } >= EVAL_MAX_DEPTH {
+            return unsafe { cbm_type_unknown() };
         }
+        // Keep the pointer raw while recursive evaluation uses the same counter.
+        unsafe { *depth += 1 };
         let ty = self.eval_node(node);
-        if depth.is_null() {
-            unsafe { cbm_php_eval_leave(self.ctx) };
-        } else {
-            // Recursive calls use the same context without borrowing the counter.
-            unsafe { *depth -= 1 };
-        }
+        unsafe { *depth -= 1 };
         result_or_unknown(ty)
     }
 }

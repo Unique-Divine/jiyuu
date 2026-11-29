@@ -68,7 +68,7 @@ typedef struct {
     /* Recursion guard for php_eval_expr_type. */
     int eval_depth;
 
-    /* AST-walk recursion depth for php_resolve_calls_in_node (guards stack
+    /* AST-walk recursion depth for PHP body traversal (guards stack
      * overflow on deeply-nested/cyclic files; see cbm_lsp_max_walk_depth).
      * Zero via memset. */
     int walk_depth;
@@ -80,9 +80,6 @@ typedef struct {
 
     /* Debug mode (CBM_LSP_DEBUG env). */
     bool debug;
-
-    /* Select C recursion limits for comparison. */
-    bool use_c_depth_guards;
 } PHPLSPContext;
 
 /* Initialize a PHPLSPContext for processing one file. */

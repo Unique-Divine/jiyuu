@@ -29,14 +29,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#define PHP_EVAL_MAX_DEPTH 32
-
 extern const TSLanguage *tree_sitter_php_only(void);
-
-/* Forward decls */
-extern void cbm_php_walk_body_node(PHPLSPContext *ctx, const TSNode *node);
-
-extern void cbm_php_visit_body_rust(PHPLSPContext *ctx, const TSNode *node);
 
 typedef struct {
     int *depth;
@@ -49,20 +42,6 @@ CBMPHPWalkLimit cbm_php_walk_limit(PHPLSPContext *ctx) {
     return (CBMPHPWalkLimit){&ctx->walk_depth, cbm_lsp_max_walk_depth()};
 }
 
-/* Depth-guarded entry for the AST call-resolution walk. The walk recurses once
- * per nesting level; a deeply-nested or cyclic file can overflow the native
- * stack (SIGSEGV) and take down the whole index. Past the cap the subtree is
- * skipped — its calls stay unresolved, which is graceful degradation, not a
- * crash. The cap is CBM_LSP_MAX_WALK_DEPTH, env-overridable via the same name.
- * The walk_depth-- runs after the inner returns, so early returns in the body
- * never leak the counter. */
-static void php_resolve_calls_in_node(PHPLSPContext *ctx, TSNode node) {
-    if (ctx->walk_depth >= cbm_lsp_max_walk_depth())
-        return;
-    ctx->walk_depth++;
-    cbm_php_walk_body_node(ctx, &node);
-    ctx->walk_depth--;
-}
 /* ── helpers ────────────────────────────────────────────────────── */
 
 static char *php_node_text(PHPLSPContext *ctx, TSNode node) {
@@ -296,28 +275,15 @@ typedef struct {
 } CBMPHPTemplateView;
 
 extern const CBMType *cbm_php_eval_expression(PHPLSPContext *ctx, const TSNode *node);
-bool cbm_php_eval_enter(PHPLSPContext *ctx);
-void cbm_php_eval_leave(PHPLSPContext *ctx);
 const CBMRegisteredFunc *cbm_php_first_short_function(const PHPLSPContext *ctx, const char *name);
 const CBMType *cbm_php_function_signature(const CBMRegisteredFunc *row);
 CBMPHPTemplateView cbm_php_template_view(const CBMType *type);
 const char *const *cbm_php_template_parameters(PHPLSPContext *ctx, const char *class_qn);
 
-bool cbm_php_eval_enter(PHPLSPContext *ctx) {
-    if (ctx->eval_depth >= PHP_EVAL_MAX_DEPTH)
-        return false;
-    ctx->eval_depth++;
-    return true;
-}
-
-void cbm_php_eval_leave(PHPLSPContext *ctx) {
-    ctx->eval_depth--;
-}
-
 int *cbm_php_eval_depth(PHPLSPContext *ctx);
 
 int *cbm_php_eval_depth(PHPLSPContext *ctx) {
-    return ctx->use_c_depth_guards ? NULL : &ctx->eval_depth;
+    return &ctx->eval_depth;
 }
 
 const CBMRegisteredFunc *cbm_php_first_short_function(const PHPLSPContext *ctx, const char *name) {
@@ -492,18 +458,8 @@ void php_lsp_collect_declaration(PHPLSPContext *ctx, TSNode decl) {
     cbm_php_collect_declaration(ctx, &decl);
 }
 
-void cbm_php_visit_file_statement(PHPLSPContext *ctx, const TSNode *node);
-
 void php_lsp_process_file(PHPLSPContext *ctx, TSNode root) {
     cbm_php_process_file(ctx, &root);
-}
-
-void cbm_php_visit_file_statement(PHPLSPContext *ctx, const TSNode *node) {
-    cbm_ffi_ts_node_written(node);
-    if (ctx->use_c_depth_guards)
-        php_resolve_calls_in_node(ctx, *node);
-    else
-        cbm_php_visit_body_rust(ctx, node);
 }
 
 void cbm_php_set_registered_fields(CBMRegisteredType *row, const char **names,
