@@ -499,10 +499,14 @@ static const CBMType *simplify_type(TSLSPContext *ctx, const CBMType *t) {
     return t;
 }
 
-/* cbm_scope_lookup intentionally collapses an absent binding and an UNKNOWN
- * binding to the same type. Reference resolution needs the stronger question:
- * even an untyped local/parameter shadows an import and must block promotion. */
-static const CBMScope *ts_scope_binding_owner(const CBMScope *scope, const char *name) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+static _Thread_local bool g_ts_symbols_legacy;
+
+void cbm_ts_lsp_test_set_symbols_legacy(bool legacy) {
+    g_ts_symbols_legacy = legacy;
+}
+
+static const CBMScope *ts_scope_binding_owner_c(const CBMScope *scope, const char *name) {
     if (!name) {
         return NULL;
     }
@@ -514,14 +518,11 @@ static const CBMScope *ts_scope_binding_owner(const CBMScope *scope, const char 
     return NULL;
 }
 
-static bool ts_scope_has_binding(const CBMScope *scope, const char *name) {
-    return ts_scope_binding_owner(scope, name) != NULL;
+static bool ts_scope_has_binding_c(const CBMScope *scope, const char *name) {
+    return ts_scope_binding_owner_c(scope, name) != NULL;
 }
 
-/* The member an import binding names in its module: the exported name of a
- * renamed named import (`foo` for `import { foo as bar }`, #2297), else the
- * binding itself. Callers have already matched `local` to an import binding. */
-static const char *ts_import_export_name(const TSLSPContext *ctx, const char *local) {
+static const char *ts_import_export_name_c(const TSLSPContext *ctx, const char *local) {
     if (!ctx || !local)
         return local;
     for (int i = 0; i < ctx->import_alias_count; i++) {
@@ -531,15 +532,7 @@ static const char *ts_import_export_name(const TSLSPContext *ctx, const char *lo
     return local;
 }
 
-/* Full QN of an imported symbol. An import value is normally the module QN
- * (symbol = module + "." + name), but may already be the symbol QN. When the
- * module QN ends in ".name" the spelling is ambiguous: `Foo.ts` exporting
- * `Foo` (module `x.Foo`, symbol `x.Foo.Foo`) looks exactly like an
- * already-qualified value. Treating it as the symbol typed every imported
- * same-name class as its module (#1354), so the registry decides: a
- * registered `module.name` wins, else the value is the symbol. Two hashed
- * lookups on a finalized/sealed registry, only in the ambiguous case. */
-static const char *ts_import_symbol_qn(TSLSPContext *ctx, const char *module_qn, const char *name) {
+static const char *ts_import_symbol_qn_c(TSLSPContext *ctx, const char *module_qn, const char *name) {
     if (!ctx || !module_qn || !name) {
         return NULL;
     }
@@ -557,23 +550,17 @@ static const char *ts_import_symbol_qn(TSLSPContext *ctx, const char *module_qn,
     return appended;
 }
 
-/* Same-file function values use only the exact current-module QN. No short-name,
- * suffix, overload-arity, or project-wide uniqueness fallback is admissible. */
-static const CBMRegisteredFunc *ts_exact_same_module_function(TSLSPContext *ctx, const char *name) {
+static const CBMRegisteredFunc *ts_exact_same_module_function_c(TSLSPContext *ctx, const char *name) {
     if (!ctx || !ctx->registry || !ctx->module_qn || !name ||
-        ts_scope_has_binding(ctx->current_scope, name)) {
+        ts_scope_has_binding_c(ctx->current_scope, name)) {
         return NULL;
     }
     const char *full_qn = cbm_arena_sprintf(ctx->arena, "%s.%s", ctx->module_qn, name);
     return full_qn ? cbm_registry_lookup_func(ctx->registry, full_qn) : NULL;
 }
 
-/* Return a function only when the local import binding maps to one unambiguous
- * module and that module contains the exact QN of the member the binding names
- * (the exported name for `import { foo as bar }`). A renamed import of a name
- * the module does not export fails closed and remains USAGE. */
-static const CBMRegisteredFunc *ts_exact_imported_function(TSLSPContext *ctx, const char *name) {
-    if (!ctx || !ctx->registry || !name || ts_scope_has_binding(ctx->current_scope, name)) {
+static const CBMRegisteredFunc *ts_exact_imported_function_c(TSLSPContext *ctx, const char *name) {
+    if (!ctx || !ctx->registry || !name || ts_scope_has_binding_c(ctx->current_scope, name)) {
         return NULL;
     }
     const char *matched_module = NULL;
@@ -592,40 +579,17 @@ static const CBMRegisteredFunc *ts_exact_imported_function(TSLSPContext *ctx, co
         return NULL;
     }
     const char *full_qn =
-        ts_import_symbol_qn(ctx, matched_module, ts_import_export_name(ctx, name));
+        ts_import_symbol_qn_c(ctx, matched_module, ts_import_export_name_c(ctx, name));
     return full_qn ? cbm_registry_lookup_func(ctx->registry, full_qn) : NULL;
 }
 
-static void ts_block_shadowed_reference_usage(TSLSPContext *ctx, const char *name, TSNode site) {
-    if (!ctx || !ctx->usages || !name || !ctx->enclosing_func_qn || ts_node_is_null(site)) {
-        return;
-    }
-    const CBMScope *binding_scope = ts_scope_binding_owner(ctx->current_scope, name);
-    if (!binding_scope) {
-        return;
-    }
-    uint32_t start = ts_node_start_byte(site);
-    uint32_t end = ts_node_end_byte(site);
-    for (int i = 0; i < ctx->usages->count; i++) {
-        CBMUsage *usage = &ctx->usages->items[i];
-        if (usage->kind == CBM_USAGE_VALUE && usage->may_be_call_reference && usage->ref_name &&
-            usage->enclosing_func_qn && strcmp(usage->ref_name, name) == 0 &&
-            strcmp(usage->enclosing_func_qn, ctx->enclosing_func_qn) == 0 &&
-            usage->site_start_byte == start && usage->site_end_byte == end) {
-            usage->semantic_reference_blocked = true;
-            usage->semantic_reference_local_shadow = binding_scope->parent != NULL;
-            return;
-        }
-    }
-}
-
-static const CBMType *type_of_identifier(TSLSPContext *ctx, const char *name) {
+static const CBMType *type_of_identifier_c(TSLSPContext *ctx, const char *name) {
     if (!ctx || !name)
         return cbm_type_unknown();
 
     // Scope lookup (params, locals).
     const CBMType *t = cbm_scope_lookup(ctx->current_scope, name);
-    if (ts_scope_has_binding(ctx->current_scope, name))
+    if (ts_scope_has_binding_c(ctx->current_scope, name))
         return t ? t : cbm_type_unknown();
 
     // Imports: bare identifier matching an import binding. Compute the full symbol QN
@@ -640,7 +604,7 @@ static const CBMType *type_of_identifier(TSLSPContext *ctx, const char *name) {
 
         // Construct the full symbol QN using the same convention as exact
         // imported function-value resolution.
-        const char *full_qn = ts_import_symbol_qn(ctx, mqn, ts_import_export_name(ctx, name));
+        const char *full_qn = ts_import_symbol_qn_c(ctx, mqn, ts_import_export_name_c(ctx, name));
 
         // Try the symbol lookup precedence: registered func, then registered type.
         const CBMRegisteredFunc *f = cbm_registry_lookup_func(ctx->registry, full_qn);
@@ -680,9 +644,7 @@ static const CBMType *type_of_identifier(TSLSPContext *ctx, const char *name) {
     return cbm_type_unknown();
 }
 
-// Map BUILTIN type names to their wrapper class for method dispatch.
-// `"x".split(...)` works because TS treats string primitives as having String prototype.
-static const char *builtin_wrapper_class(const char *builtin_name) {
+static const char *builtin_wrapper_class_c(const char *builtin_name) {
     if (!builtin_name)
         return NULL;
     if (strcmp(builtin_name, "string") == 0)
@@ -696,6 +658,192 @@ static const char *builtin_wrapper_class(const char *builtin_name) {
     if (strcmp(builtin_name, "symbol") == 0)
         return "Symbol";
     return NULL;
+}
+#endif
+
+_Static_assert(offsetof(CBMScope, parent) == 0,
+               "Rust reads the lexical parent from the native scope prefix");
+
+typedef struct {
+    void *native;
+    CBMArena *arena;
+    const CBMScope *scope;
+    const CBMTypeRegistry *registry;
+    const char *module_qn;
+    const char **import_names;
+    const char **import_modules;
+    int import_count;
+    const char **alias_names;
+    const char **alias_exports;
+    int alias_count;
+    const char *(*join)(CBMArena *, const char *, const char *);
+    int (*import_row)(void *, const char *, int);
+    const CBMType *(*signature)(const CBMRegisteredFunc *);
+} TSSymbolContext;
+
+static const char *ts_symbol_join(CBMArena *arena, const char *scope, const char *name) {
+    return cbm_arena_sprintf(arena, "%s.%s", scope, name);
+}
+
+static int ts_symbol_import_row(void *native, const char *name, int after) {
+    TSLSPContext *ctx = native;
+    return after < 0 ? ts_import_first(ctx, name) : ts_import_next(ctx, name, after);
+}
+
+static const CBMType *ts_symbol_signature(const CBMRegisteredFunc *function) {
+    return function ? function->signature : NULL;
+}
+
+static TSSymbolContext ts_symbol_context(TSLSPContext *ctx) {
+    return (TSSymbolContext){
+        .native = ctx,
+        .arena = ctx->arena,
+        .scope = ctx->current_scope,
+        .registry = ctx->registry,
+        .module_qn = ctx->module_qn,
+        .import_names = ctx->import_local_names,
+        .import_modules = ctx->import_module_qns,
+        .import_count = ctx->import_count,
+        .alias_names = ctx->import_alias_locals,
+        .alias_exports = ctx->import_alias_exports,
+        .alias_count = ctx->import_alias_count,
+        .join = ts_symbol_join,
+        .import_row = ts_symbol_import_row,
+        .signature = ts_symbol_signature,
+    };
+}
+
+extern const CBMScope *cbm_rust_ts_scope_binding_owner(const CBMScope *scope, const char *name);
+extern const char *cbm_rust_ts_import_export_name(const char *const *names,
+                                                   const char *const *exports, int count,
+                                                   const char *local);
+extern const char *cbm_rust_ts_import_symbol_qn(const TSSymbolContext *ctx,
+                                                 const char *module_qn, const char *name);
+extern const CBMRegisteredFunc *cbm_rust_ts_exact_same_module_function(const TSSymbolContext *ctx,
+                                                                       const char *name);
+extern const CBMRegisteredFunc *cbm_rust_ts_exact_imported_function(const TSSymbolContext *ctx,
+                                                                    const char *name);
+extern const CBMType *cbm_rust_ts_type_of_identifier(const TSSymbolContext *ctx, const char *name);
+extern const char *cbm_rust_ts_builtin_wrapper_class(const char *name);
+
+/* cbm_scope_lookup intentionally collapses an absent binding and an UNKNOWN
+ * binding to the same type. Reference resolution needs the stronger question:
+ * even an untyped local/parameter shadows an import and must block promotion. */
+static const CBMScope *ts_scope_binding_owner(const CBMScope *scope, const char *name) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (g_ts_symbols_legacy)
+        return ts_scope_binding_owner_c(scope, name);
+#endif
+    return cbm_rust_ts_scope_binding_owner(scope, name);
+}
+
+static bool ts_scope_has_binding(const CBMScope *scope, const char *name) {
+    return ts_scope_binding_owner(scope, name) != NULL;
+}
+
+/* The member an import binding names in its module: the exported name of a
+ * renamed named import (`foo` for `import { foo as bar }`, #2297), else the
+ * binding itself. Callers have already matched `local` to an import binding. */
+static const char *ts_import_export_name(const TSLSPContext *ctx, const char *local) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (g_ts_symbols_legacy)
+        return ts_import_export_name_c(ctx, local);
+#endif
+    return ctx ? cbm_rust_ts_import_export_name(ctx->import_alias_locals,
+                                                ctx->import_alias_exports, ctx->import_alias_count,
+                                                local)
+               : local;
+}
+
+/* Full QN of an imported symbol. An import value is normally the module QN
+ * (symbol = module + "." + name), but may already be the symbol QN. When the
+ * module QN ends in ".name" the spelling is ambiguous: `Foo.ts` exporting
+ * `Foo` (module `x.Foo`, symbol `x.Foo.Foo`) looks exactly like an
+ * already-qualified value. Treating it as the symbol typed every imported
+ * same-name class as its module (#1354), so the registry decides: a
+ * registered `module.name` wins, else the value is the symbol. Two hashed
+ * lookups on a finalized/sealed registry, only in the ambiguous case. */
+static const char *ts_import_symbol_qn(TSLSPContext *ctx, const char *module_qn, const char *name) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (g_ts_symbols_legacy)
+        return ts_import_symbol_qn_c(ctx, module_qn, name);
+#endif
+    if (!ctx)
+        return NULL;
+    TSSymbolContext native = ts_symbol_context(ctx);
+    return cbm_rust_ts_import_symbol_qn(&native, module_qn, name);
+}
+
+/* Same-file function values use only the exact current-module QN. No short-name,
+ * suffix, overload-arity, or project-wide uniqueness fallback is admissible. */
+static const CBMRegisteredFunc *ts_exact_same_module_function(TSLSPContext *ctx, const char *name) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (g_ts_symbols_legacy)
+        return ts_exact_same_module_function_c(ctx, name);
+#endif
+    if (!ctx)
+        return NULL;
+    TSSymbolContext native = ts_symbol_context(ctx);
+    return cbm_rust_ts_exact_same_module_function(&native, name);
+}
+
+/* Return a function only when the local import binding maps to one unambiguous
+ * module and that module contains the exact QN of the member the binding names
+ * (the exported name for `import { foo as bar }`). A renamed import of a name
+ * the module does not export fails closed and remains USAGE. */
+static const CBMRegisteredFunc *ts_exact_imported_function(TSLSPContext *ctx, const char *name) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (g_ts_symbols_legacy)
+        return ts_exact_imported_function_c(ctx, name);
+#endif
+    if (!ctx)
+        return NULL;
+    TSSymbolContext native = ts_symbol_context(ctx);
+    return cbm_rust_ts_exact_imported_function(&native, name);
+}
+
+static void ts_block_shadowed_reference_usage(TSLSPContext *ctx, const char *name, TSNode site) {
+    if (!ctx || !ctx->usages || !name || !ctx->enclosing_func_qn || ts_node_is_null(site)) {
+        return;
+    }
+    const CBMScope *binding_scope = ts_scope_binding_owner(ctx->current_scope, name);
+    if (!binding_scope) {
+        return;
+    }
+    uint32_t start = ts_node_start_byte(site);
+    uint32_t end = ts_node_end_byte(site);
+    for (int i = 0; i < ctx->usages->count; i++) {
+        CBMUsage *usage = &ctx->usages->items[i];
+        if (usage->kind == CBM_USAGE_VALUE && usage->may_be_call_reference && usage->ref_name &&
+            usage->enclosing_func_qn && strcmp(usage->ref_name, name) == 0 &&
+            strcmp(usage->enclosing_func_qn, ctx->enclosing_func_qn) == 0 &&
+            usage->site_start_byte == start && usage->site_end_byte == end) {
+            usage->semantic_reference_blocked = true;
+            usage->semantic_reference_local_shadow = binding_scope->parent != NULL;
+            return;
+        }
+    }
+}
+
+static const CBMType *type_of_identifier(TSLSPContext *ctx, const char *name) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (g_ts_symbols_legacy)
+        return type_of_identifier_c(ctx, name);
+#endif
+    if (!ctx)
+        return cbm_type_unknown();
+    TSSymbolContext native = ts_symbol_context(ctx);
+    return cbm_rust_ts_type_of_identifier(&native, name);
+}
+
+// Map BUILTIN type names to their wrapper class for method dispatch.
+// `"x".split(...)` works because TS treats string primitives as having String prototype.
+static const char *builtin_wrapper_class(const char *builtin_name) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (g_ts_symbols_legacy)
+        return builtin_wrapper_class_c(builtin_name);
+#endif
+    return cbm_rust_ts_builtin_wrapper_class(builtin_name);
 }
 
 // Look up a property `name` on a receiver type. Returns the property type or UNKNOWN.
