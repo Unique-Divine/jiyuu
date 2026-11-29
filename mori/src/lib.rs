@@ -685,6 +685,10 @@ mod rust_macro_rules;
 mod rust_macro_expand;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/rust_operator.rs"]
+mod rust_operator;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/rust_call_output.rs"]
 mod rust_call_output;
 

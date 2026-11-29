@@ -654,7 +654,7 @@ unsafe extern "C" fn cbm_rust_lookup_method_in_trait(
 /// The context, registry, and query strings stay live. Non-null outputs must
 /// be writable through this call.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_resolve_trait_method(
+pub(super) unsafe extern "C" fn cbm_rust_resolve_trait_method(
     ctx: *mut c_void,
     registry: *const TypeRegistry,
     receiver: *const c_char,

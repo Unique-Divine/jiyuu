@@ -1419,12 +1419,28 @@ static void rust_resolve_macro_arg_exprs(RustLSPContext *ctx, TSNode invocation)
     cbm_rust_resolve_macro_args(ctx, &invocation);
 }
 
+extern const char *cbm_rust_binop_trait_method(const char *operator_text);
+extern void cbm_rust_emit_operator(RustLSPContext *ctx, const CBMTypeRegistry *registry,
+                                     const CBMType *receiver, const char *method,
+                                     const TSNode *site, int inject_calls);
+
+static const char *rust_binop_trait_method(const char *operator_text) {
+    return cbm_rust_binop_trait_method(operator_text);
+}
+
+static void rust_emit_operator_call(RustLSPContext *ctx, const CBMType *receiver,
+                                    const char *method, TSNode site) {
+    if (ctx) {
+        cbm_rust_emit_operator(ctx, ctx->registry, receiver, method, &site, ctx->inject_syn_calls);
+    }
+}
+
 /* Map a Rust infix/index operator token to the std::ops trait method that
  * the compiler desugars it to. `a + b` calls `Add::add`, `a[i]` calls
  * `Index::index`, etc. Returns NULL for operators with no overloadable
  * trait method (comparison/logical operators route through PartialEq /
  * PartialOrd whose methods we don't model here — sound to skip). */
-static const char *rust_binop_trait_method(const char *op_text) {
+const char *cbm_rust_binop_trait_method_c(const char *op_text) {
     if (!op_text)
         return NULL;
     if (strcmp(op_text, "+") == 0)
@@ -1456,7 +1472,7 @@ static const char *rust_binop_trait_method(const char *op_text) {
  * T::index). Sound-only: we emit nothing when the operand type is unknown,
  * primitive, or the type has no such method registered — so we never guess on
  * built-in arithmetic. */
-static void rust_emit_operator_call(RustLSPContext *ctx, const CBMType *recv, const char *method,
+void cbm_rust_emit_operator_c(RustLSPContext *ctx, const CBMType *recv, const char *method,
                                     TSNode site) {
     if (!recv || !method)
         return;

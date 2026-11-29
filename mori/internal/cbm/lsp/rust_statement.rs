@@ -68,7 +68,9 @@ unsafe extern "C" {
         ctx: *mut c_void,
         node: &RawNode,
     ) -> Name;
-    fn cbm_rust_statement_function_qn(row: *const RegisteredFunc) -> Name;
+    pub(super) fn cbm_rust_statement_function_qn(
+        row: *const RegisteredFunc,
+    ) -> Name;
 }
 
 struct Walker<'a> {
