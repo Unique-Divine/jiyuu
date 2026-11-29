@@ -458,6 +458,10 @@ mod kotlin_dsl_receiver;
 mod kotlin_function_declaration;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_top_level_property.rs"]
+mod kotlin_top_level_property;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/kotlin_signature_types.rs"]
 mod kotlin_signature_types;
 

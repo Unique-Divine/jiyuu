@@ -1182,7 +1182,20 @@ static void kt_process_function_decl(KotlinLSPContext *ctx, TSNode node) {
                                              ctx->enclosing_class_qn);
 }
 
+extern void cbm_kotlin_register_property_declaration(KotlinLSPContext *ctx, CBMArena *arena,
+                                                      const TSNode *declaration);
+void cbm_kotlin_bind_top_level_property(KotlinLSPContext *ctx, const char *name, const CBMType *type);
+void cbm_kotlin_register_property_declaration_c(KotlinLSPContext *ctx, TSNode node);
+
+void cbm_kotlin_bind_top_level_property(KotlinLSPContext *ctx, const char *name, const CBMType *type) {
+    cbm_scope_bind(ctx->current_scope, cbm_arena_strdup(ctx->arena, name), type);
+}
+
 static void kt_process_property_decl(KotlinLSPContext *ctx, TSNode node) {
+    cbm_kotlin_register_property_declaration(ctx, ctx->arena, &node);
+}
+
+void cbm_kotlin_register_property_declaration_c(KotlinLSPContext *ctx, TSNode node) {
     /* property_declaration: ('val'|'var') variable_declaration ('=' expr)? */
     TSNode var = kt_child_kind(node, "variable_declaration");
     if (ts_node_is_null(var)) {
