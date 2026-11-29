@@ -3,7 +3,9 @@
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr::null;
 
-use crate::native_type_registry::{TypeRegistry, cbm_registry_lookup_type};
+use crate::native_type_registry::{
+    Arena, TypeRegistry, cbm_registry_lookup_type,
+};
 
 const NAME_CAPACITY: usize = 1024;
 const IMPORT_TYPE: c_int = 0;
@@ -16,7 +18,7 @@ struct JavaContext {
 
 #[repr(C)]
 struct TypeNameView {
-    arena: *mut c_void,
+    arena: *mut Arena,
     registry: *const TypeRegistry,
     module: *const c_char,
     package: *const c_char,
@@ -48,7 +50,7 @@ unsafe extern "C" {
         visitor: ShortTypeVisitor,
         data: *mut c_void,
     );
-    fn cbm_arena_strdup(arena: *mut c_void, name: *const c_char) -> *mut c_char;
+    fn cbm_arena_strdup(arena: *mut Arena, name: *const c_char) -> *mut c_char;
     fn cbm_ffi_mark_written(address: *const c_void, size: usize);
 }
 
