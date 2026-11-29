@@ -56,6 +56,10 @@ unsafe extern "C" {
         registry: *mut TypeRegistry,
         qn: *const c_char,
     ) -> *mut RegisteredFunc;
+    pub(crate) fn cbm_registry_first_own_type(
+        registry: *mut TypeRegistry,
+        qn: *const c_char,
+    ) -> *mut RegisteredType;
     pub(crate) fn cbm_registry_lookup_symbol(
         registry: *const TypeRegistry,
         package: *const c_char,

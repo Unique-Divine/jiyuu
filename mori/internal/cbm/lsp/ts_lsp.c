@@ -1889,6 +1889,7 @@ extern const CBMType *cbm_rust_ts_interface_method_signature(
     TSLSPContext *, CBMArena *, const char *, TSNode, int *,
     const CBMType *(*parse_type)(TSLSPContext *, TSNode));
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 /* Interface overloads can share a qualified name. Build each signature from its declaration. */
 static const CBMType *interface_method_signature_from_ast(TSLSPContext *ctx, TSNode method,
                                                           int *out_min_params) {
@@ -1896,7 +1897,6 @@ static const CBMType *interface_method_signature_from_ast(TSLSPContext *ctx, TSN
                                                  out_min_params, ts_parse_type_node);
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
 const CBMType *cbm_ts_lsp_test_interface_method_signature(TSLSPContext *ctx, TSNode method,
                                                           int *out_min_params) {
     return interface_method_signature_from_ast(ctx, method, out_min_params);
@@ -1910,6 +1910,7 @@ extern int cbm_rust_ts_collect_param_properties(
     TSLSPContext *, CBMArena *, const char *, TSNode, const char **, const CBMType **, int, int,
     const CBMType *(*parse_type)(TSLSPContext *, TSNode));
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 static const CBMType *ts_field_decl_type(TSLSPContext *ctx, TSNode node) {
     return cbm_rust_ts_field_decl_type(ctx, node, ts_parse_type_node, ts_new_expression_type);
 }
@@ -1920,7 +1921,6 @@ static int ts_collect_param_properties(TSLSPContext *ctx, TSNode node, const cha
                                                count, cap, ts_parse_type_node);
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
 const CBMType *cbm_ts_lsp_test_field_type(TSLSPContext *ctx, TSNode node) {
     return ts_field_decl_type(ctx, node);
 }
@@ -1931,9 +1931,10 @@ int cbm_ts_lsp_test_collect_param_properties(TSLSPContext *ctx, TSNode node, con
 }
 #endif
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 // AST sweep: walk class/interface bodies to collect field names+types and refine
 // embedded_types / type_param_names.
-static void ast_sweep_shapes(TSLSPContext *ctx, TSNode root, CBMTypeRegistry *reg) {
+static void ast_sweep_shapes_c(TSLSPContext *ctx, TSNode root, CBMTypeRegistry *reg) {
     if (ts_node_is_null(root) || !reg)
         return;
     uint32_t kn = 0;
@@ -2116,6 +2117,77 @@ static void ast_sweep_shapes(TSLSPContext *ctx, TSNode root, CBMTypeRegistry *re
         }
     }
 }
+#endif
+
+typedef struct {
+    const CBMType *(*parse)(TSLSPContext *, TSNode);
+    const CBMType *(*new_type)(TSLSPContext *, TSNode);
+    char *(*duplicate)(CBMArena *, const char *);
+    void (*add_alias)(CBMTypeRegistry *, const char *, const char *, const char *);
+    void (*set_alias)(CBMRegisteredType *, const char *);
+    void (*add_method)(CBMTypeRegistry *, const char *, const char *, const char *,
+                       const CBMType *, int);
+    void (*set_fields)(CBMRegisteredType *, const char **, const CBMType **);
+    void (*set_methods)(CBMRegisteredType *, const char **, const char **);
+} TSShapeOps;
+
+static void ts_shape_add_alias(CBMTypeRegistry *reg, const char *qn, const char *name,
+                               const char *alias) {
+    CBMRegisteredType row = {.qualified_name = qn, .short_name = name, .alias_of = alias};
+    cbm_registry_add_type(reg, row);
+}
+
+static void ts_shape_set_alias(CBMRegisteredType *row, const char *alias) {
+    row->alias_of = alias;
+}
+
+static void ts_shape_add_method(CBMTypeRegistry *reg, const char *qn, const char *name,
+                                const char *owner, const CBMType *signature, int minimum) {
+    CBMRegisteredFunc row = {.qualified_name = qn, .short_name = name, .receiver_type = owner,
+                             .signature = signature, .min_params = minimum};
+    cbm_registry_add_func(reg, row);
+}
+
+static void ts_shape_set_fields(CBMRegisteredType *row, const char **names, const CBMType **types) {
+    row->field_names = names;
+    row->field_types = types;
+}
+
+static void ts_shape_set_methods(CBMRegisteredType *row, const char **names, const char **qns) {
+    row->method_names = names;
+    row->method_qns = qns;
+}
+
+static const TSShapeOps ts_shape_ops = {
+    .parse = ts_parse_type_node,
+    .new_type = ts_new_expression_type,
+    .duplicate = cbm_arena_strdup,
+    .add_alias = ts_shape_add_alias,
+    .set_alias = ts_shape_set_alias,
+    .add_method = ts_shape_add_method,
+    .set_fields = ts_shape_set_fields,
+    .set_methods = ts_shape_set_methods,
+};
+
+extern void cbm_rust_ts_sweep_shapes(const TSSignaturePassInput *, const TSSignaturePassOps *,
+                                     const TSShapeOps *, TSNode, TSLSPContext *);
+
+static void ast_sweep_shapes(TSLSPContext *ctx, TSNode root, CBMTypeRegistry *reg) {
+    if (!ts_node_is_null(root) && reg) {
+        TSSignaturePassInput input = {ctx->arena, ctx->source, ctx->module_qn, reg};
+        cbm_rust_ts_sweep_shapes(&input, &ts_signature_pass_ops, &ts_shape_ops, root, ctx);
+    }
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+void cbm_ts_lsp_test_sweep_shapes(TSLSPContext *ctx, TSNode root, CBMTypeRegistry *reg,
+                                  bool legacy) {
+    if (legacy)
+        ast_sweep_shapes_c(ctx, root, reg);
+    else
+        ast_sweep_shapes(ctx, root, reg);
+}
+#endif
 
 void cbm_run_ts_lsp(CBMArena *arena, CBMFileResult *result, const char *source, int source_len,
                     TSNode root, bool js_mode, bool jsx_mode, bool dts_mode) {

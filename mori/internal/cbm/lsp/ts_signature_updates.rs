@@ -7,8 +7,9 @@ use std::slice;
 use crate::go_eval::native::{Type, cbm_type_unknown};
 use crate::native_tree::RawNode;
 use crate::native_type_registry::{
-    Arena, RegisteredFunc, TypeRegistry, cbm_arena_alloc,
-    cbm_registry_first_own_func, cbm_registry_lookup_func,
+    Arena, RegisteredFunc, RegisteredType, TypeRegistry, cbm_arena_alloc,
+    cbm_registry_first_own_func, cbm_registry_first_own_type,
+    cbm_registry_lookup_func,
 };
 use crate::node_helpers::cbm_node_text;
 use crate::ts_member_lookup::cbm_type_substitute;
@@ -302,6 +303,243 @@ unsafe extern "C" fn cbm_rust_ts_infer_implicit_returns(
 }
 
 type ParseNodeType = unsafe extern "C" fn(*mut c_void, RawNode) -> Type;
+
+#[repr(C)]
+struct ShapeOperations {
+    parse: ParseNodeType,
+    new_type: ParseNodeType,
+    duplicate: unsafe extern "C" fn(*mut Arena, *const c_char) -> *mut c_char,
+    add_alias: unsafe extern "C" fn(
+        *mut TypeRegistry,
+        *const c_char,
+        *const c_char,
+        *const c_char,
+    ),
+    set_alias: unsafe extern "C" fn(*mut RegisteredType, *const c_char),
+    add_method: unsafe extern "C" fn(
+        *mut TypeRegistry,
+        *const c_char,
+        *const c_char,
+        *const c_char,
+        Type,
+        c_int,
+    ),
+    set_fields: unsafe extern "C" fn(
+        *mut RegisteredType,
+        *const *const c_char,
+        *const Type,
+    ),
+    set_methods: unsafe extern "C" fn(
+        *mut RegisteredType,
+        *const *const c_char,
+        *const *const c_char,
+    ),
+}
+
+struct ShapeSweep<'a> {
+    input: &'a Input,
+    ops: &'a Operations,
+    shapes: &'a ShapeOperations,
+    context: *mut c_void,
+}
+
+impl ShapeSweep<'_> {
+    unsafe fn alias(
+        &self,
+        node: RawNode,
+        name: *const c_char,
+        qn: *const c_char,
+    ) {
+        // SAFETY: The alias node, strings, and registry belong to the file resolver.
+        unsafe {
+            let Some(value) = node.field(c"value") else {
+                return;
+            };
+            let arena = self.input.arena;
+            let value = cbm_node_text(arena.cast(), value, self.input.source);
+            let mut alias = null();
+            if !value.is_null() {
+                let bytes = CStr::from_ptr(value).to_bytes();
+                if !bytes.is_empty()
+                    && !bytes.iter().any(|&b| matches!(b, b' ' | b'|' | b'&'))
+                {
+                    alias = if bytes[0].is_ascii_uppercase()
+                        && !bytes.contains(&b'.')
+                    {
+                        (self.ops.qualify)(arena, self.input.module, value)
+                    } else {
+                        (self.shapes.duplicate)(arena, value)
+                    };
+                }
+            }
+            let row = cbm_registry_first_own_type(self.input.registry, qn);
+            if row.is_null() {
+                (self.shapes.add_alias)(self.input.registry, qn, name, alias);
+            } else if !alias.is_null() {
+                (self.shapes.set_alias)(row, alias);
+            }
+        }
+    }
+
+    unsafe fn members(&self, body: RawNode, qn: *const c_char, interface: bool) {
+        // SAFETY: The registry owns the row and every member node belongs to the live tree.
+        unsafe {
+            let row = cbm_registry_first_own_type(self.input.registry, qn);
+            if row.is_null() {
+                return;
+            }
+            const LIMIT: usize = 63;
+            let mut field_names = [null(); LIMIT + 1];
+            let mut field_types = [null(); LIMIT + 1];
+            let mut field_count = 0;
+            let mut method_names = [null(); LIMIT + 1];
+            let mut method_qns = [null(); LIMIT + 1];
+            let mut method_count = 0;
+            let arena = self.input.arena;
+            let source = self.input.source;
+            for member in body.named_children() {
+                if field_count == LIMIT {
+                    break;
+                }
+                match member.kind().to_bytes() {
+                    b"public_field_definition" | b"property_signature" => {
+                        let Some(name) = member.field(c"name") else {
+                            continue;
+                        };
+                        let name = cbm_node_text(arena.cast(), name, source);
+                        if name.is_null() {
+                            continue;
+                        }
+                        field_names[field_count] = name;
+                        field_types[field_count] = cbm_rust_ts_field_decl_type(
+                            self.context,
+                            member,
+                            self.shapes.parse,
+                            self.shapes.new_type,
+                        );
+                        field_count += 1;
+                    }
+                    b"method_definition" if !interface => {
+                        field_count = cbm_rust_ts_collect_param_properties(
+                            self.context,
+                            arena,
+                            source,
+                            member,
+                            field_names.as_mut_ptr(),
+                            field_types.as_mut_ptr(),
+                            field_count as c_int,
+                            LIMIT as c_int,
+                            self.shapes.parse,
+                        ) as usize;
+                    }
+                    b"method_signature" if interface && method_count < LIMIT => {
+                        let Some(name) = member.field(c"name") else {
+                            continue;
+                        };
+                        let name = cbm_node_text(arena.cast(), name, source);
+                        if name.is_null() {
+                            continue;
+                        }
+                        let mut minimum = -1;
+                        let signature = cbm_rust_ts_interface_method_signature(
+                            self.context,
+                            arena,
+                            source,
+                            member,
+                            &mut minimum,
+                            self.shapes.parse,
+                        );
+                        let qualified = (self.ops.qualify)(arena, qn, name);
+                        method_names[method_count] = name;
+                        method_qns[method_count] = qualified;
+                        method_count += 1;
+                        (self.shapes.add_method)(
+                            self.input.registry,
+                            qualified,
+                            name,
+                            qn,
+                            signature,
+                            minimum,
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            if field_count > 0 {
+                let names = copy_to_arena(arena, &field_names[..=field_count]);
+                let types = copy_to_arena(arena, &field_types[..=field_count]);
+                if !names.is_null() && !types.is_null() {
+                    (self.shapes.set_fields)(row, names, types);
+                }
+            }
+            if method_count > 0 {
+                let names = copy_to_arena(arena, &method_names[..=method_count]);
+                let qns = copy_to_arena(arena, &method_qns[..=method_count]);
+                if !names.is_null() && !qns.is_null() {
+                    (self.shapes.set_methods)(row, names, qns);
+                }
+            }
+        }
+    }
+}
+
+/// The syntax tree and mutable registry belong to the live file resolver.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_rust_ts_sweep_shapes(
+    input: &Input,
+    ops: &Operations,
+    shapes: &ShapeOperations,
+    root: RawNode,
+    context: *mut c_void,
+) {
+    // SAFETY: The caller lends the root and native context for this pass.
+    unsafe {
+        let mut count = 0;
+        let nodes = (ops.collect_children)(input.arena, root, &mut count);
+        if count == 0 || input.module.is_null() {
+            return;
+        }
+        let pass = ShapeSweep {
+            input,
+            ops,
+            shapes,
+            context,
+        };
+        for &node in slice::from_raw_parts(nodes, count as usize) {
+            let decl = if node.is(c"export_statement") {
+                node.field(c"declaration").unwrap_or(node)
+            } else {
+                node
+            };
+            let kind = decl.kind().to_bytes();
+            let body = match kind {
+                b"type_alias_declaration" if decl.field(c"value").is_some() => {
+                    None
+                }
+                b"class_declaration" | b"interface_declaration" => {
+                    let Some(body) = decl.field(c"body") else {
+                        continue;
+                    };
+                    Some(body)
+                }
+                _ => continue,
+            };
+            let Some(name) = decl.field(c"name") else {
+                continue;
+            };
+            let name = cbm_node_text(input.arena.cast(), name, input.source);
+            if name.is_null() {
+                continue;
+            }
+            let qn = (ops.qualify)(input.arena, input.module, name);
+            if let Some(body) = body {
+                pass.members(body, qn, kind == b"interface_declaration");
+            } else {
+                pass.alias(decl, name, qn);
+            }
+        }
+    }
+}
 
 /// The caller lends the field node and the native resolver used by both callbacks.
 #[unsafe(no_mangle)]

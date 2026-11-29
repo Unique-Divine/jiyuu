@@ -89,6 +89,8 @@ static inline int ts_import_next(const TSLSPContext *ctx, const char *name, int 
 }
 
 #ifdef CBM_ENABLE_TEST_SEAMS
+void cbm_ts_lsp_test_sweep_shapes(TSLSPContext *ctx, TSNode root, CBMTypeRegistry *reg,
+                                  bool legacy);
 const CBMType *cbm_ts_lsp_test_field_type(TSLSPContext *ctx, TSNode node);
 int cbm_ts_lsp_test_collect_param_properties(TSLSPContext *ctx, TSNode node, const char **names,
                                              const CBMType **types, int count, int cap);
