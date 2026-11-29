@@ -7985,7 +7985,7 @@ TEST(phplsp_body_walk) {
     PASS();
 }
 
-TEST(phplsp_expression_type_parity) {
+TEST(phplsp_expression_types) {
     CBMArena arena;
     cbm_arena_init(&arena);
     const CBMType *unknown = cbm_type_unknown();
@@ -8081,34 +8081,31 @@ TEST(phplsp_expression_type_parity) {
             TSNode stmt = ts_node_named_child(root, ts_node_named_child_count(root) - 1);
             expr = ts_node_named_child(stmt, 0);
         }
-        for (int use_c = 0; use_c <= 1; use_c++) {
-            PHPLSPContext ctx;
-            php_lsp_init(&ctx, &arena, source, len, &reg, "test.main", NULL);
-            ctx.current_namespace_qn = "App";
-            ctx.enclosing_class_qn = "test.main.Factory";
-            ctx.eval_depth = cases[i].initial_depth;
-            ctx.use_c_expression_types = use_c != 0;
-            cbm_scope_bind(ctx.current_scope, "item", item);
-            cbm_scope_bind(ctx.current_scope, "factory", factory);
-            cbm_scope_bind(ctx.current_scope, "array", array);
-            cbm_scope_bind(ctx.current_scope, "box", box);
-            const CBMType *got = php_eval_expr_type(&ctx, expr);
-            if (!cbm_type_equal(got, cases[i].want) || ctx.eval_depth != cases[i].initial_depth) {
-                printf("\n  PHP %s expression case %zu (%s): got ", use_c ? "C" : "Rust", i,
-                       cases[i].expr ? cases[i].expr : "(empty)");
-                phplsp_print_doc_type(got);
-                printf(" at depth %d, expected ", ctx.eval_depth);
-                phplsp_print_doc_type(cases[i].want);
-                printf(" at depth %d\n", cases[i].initial_depth);
-                mismatches++;
-            }
+        PHPLSPContext ctx;
+        php_lsp_init(&ctx, &arena, source, len, &reg, "test.main", NULL);
+        ctx.current_namespace_qn = "App";
+        ctx.enclosing_class_qn = "test.main.Factory";
+        ctx.eval_depth = cases[i].initial_depth;
+        cbm_scope_bind(ctx.current_scope, "item", item);
+        cbm_scope_bind(ctx.current_scope, "factory", factory);
+        cbm_scope_bind(ctx.current_scope, "array", array);
+        cbm_scope_bind(ctx.current_scope, "box", box);
+        const CBMType *got = php_eval_expr_type(&ctx, expr);
+        if (!cbm_type_equal(got, cases[i].want) || ctx.eval_depth != cases[i].initial_depth) {
+            printf("\n  PHP expression case %zu (%s): got ", i,
+                   cases[i].expr ? cases[i].expr : "(empty)");
+            phplsp_print_doc_type(got);
+            printf(" at depth %d, expected ", ctx.eval_depth);
+            phplsp_print_doc_type(cases[i].want);
+            printf(" at depth %d\n", cases[i].initial_depth);
+            mismatches++;
         }
         ts_tree_delete(tree);
     }
     ts_parser_delete(parser);
     cbm_arena_destroy(&arena);
     ASSERT_EQ(0, mismatches);
-    printf("\n  Compared %zu PHP expression types in C and Rust, including depth boundaries.\n", count);
+    printf("\n  Checked %zu PHP expression types, including depth boundaries.\n", count);
     PASS();
 }
 
@@ -8125,7 +8122,7 @@ SUITE(php_lsp) {
     RUN_TEST(phplsp_call_dispatch);
     RUN_TEST(phplsp_callable_sites);
     RUN_TEST(phplsp_body_walk);
-    RUN_TEST(phplsp_expression_type_parity);
+    RUN_TEST(phplsp_expression_types);
     RUN_TEST(phplsp_project_function_binding_keeps_its_exact_target);
     RUN_TEST(phplsp_vendor_function_and_const_do_not_veto_project_class_alias);
     RUN_TEST(phplsp_vendor_complete_empty_is_distinct_from_unknown);
