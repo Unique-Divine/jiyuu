@@ -7412,7 +7412,156 @@ TEST(rustlsp_use_collection_regression) {
     PASS();
 }
 
+extern const CBMType *cbm_rust_parse_type_node_c(RustLSPContext *ctx, TSNode node);
+extern const CBMType *cbm_rust_parse_type_text(CBMArena *arena, const char *text,
+                                              const char *module, const char *const *parameters);
+extern const CBMType *cbm_rust_parse_type_text_c(CBMArena *arena, const char *text,
+                                                const char *module, const char **parameters);
+
+TEST(rustlsp_type_node_parity) {
+    const struct {
+        const char *source;
+        CBMTypeKind kind;
+        int arity;
+        const char *qn;
+    } cases[] = {
+        {"", CBM_TYPE_UNKNOWN, 0, NULL},
+        {"type Demo = i32;", CBM_TYPE_BUILTIN, 0, NULL},
+        {"type Demo = Self;", CBM_TYPE_NAMED, 0, "demo.main.Owner"},
+        {"type Demo = std::io::Read;", CBM_TYPE_NAMED, 0, NULL},
+        {"type Demo = &'a mut i32;", CBM_TYPE_REFERENCE, 0, NULL},
+        {"type Demo = *const u8;", CBM_TYPE_POINTER, 0, NULL},
+        {"type Demo = [u8; 4];", CBM_TYPE_SLICE, 0, NULL},
+        {"type Demo = [str];", CBM_TYPE_SLICE, 0, NULL},
+        {"type Demo = (i8,);", CBM_TYPE_BUILTIN, 0, NULL},
+        {"type Demo = ();", CBM_TYPE_BUILTIN, 0, NULL},
+        {"type Demo = !;", CBM_TYPE_BUILTIN, 0, NULL},
+        {"type Demo = Wrapper<'a>;", CBM_TYPE_NAMED, 0, NULL},
+        {"type Demo = Wrapper<'a, i32, Result<u8, u8>>;", CBM_TYPE_TEMPLATE, 2, NULL},
+        {"type Demo = fn(i32) -> u64;", CBM_TYPE_FUNC, 0, NULL},
+        {"type Demo = dyn Read;", CBM_TYPE_NAMED, 0, NULL},
+        {"type Demo = impl Read;", CBM_TYPE_NAMED, 0, NULL},
+        {"type Demo = (i8, i8, i8, i8, i8, i8, i8, i8, i8, i8, i8, i8, i8, i8, i8, u8, u16);",
+         CBM_TYPE_TUPLE, 16, NULL},
+        {"type Demo = Wide<i8, i8, i8, i8, i8, i8, i8, i8, i8, i8, i8, i8, i8, i8, u8, u16>;",
+         CBM_TYPE_TEMPLATE, 15, NULL},
+    };
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_rust()));
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const char *source = cases[i].source;
+        int len = (int)strlen(source);
+        TSTree *tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)len);
+        ASSERT_NOT_NULL(tree);
+        TSNode root = ts_tree_root_node(tree);
+        ASSERT_TRUE(!ts_node_has_error(root));
+        TSNode node = {0};
+        if (len) {
+            TSNode declaration = ts_node_named_child(root, 0);
+            node = ts_node_child_by_field_name(declaration, "type", 4);
+            ASSERT_TRUE(!ts_node_is_null(node));
+        }
+        CBMArena arena;
+        cbm_arena_init(&arena);
+        RustLSPContext ctx;
+        rust_lsp_init(&ctx, &arena, source, len, NULL, "demo.main", NULL);
+        ctx.self_type_qn = "demo.main.Owner";
+        const CBMType *actual = rust_parse_type_node(&ctx, node);
+        const CBMType *reference = cbm_rust_parse_type_node_c(&ctx, node);
+        ASSERT_NOT_NULL(actual);
+        ASSERT_NOT_NULL(reference);
+        ASSERT_EQ(cases[i].kind, actual->kind);
+        if (actual->kind == CBM_TYPE_FUNC) {
+            ASSERT_EQ(CBM_TYPE_FUNC, reference->kind);
+            ASSERT_TRUE(!reference->data.func.param_names && !reference->data.func.param_types &&
+                        !reference->data.func.return_types);
+            ASSERT_TRUE(!actual->data.func.param_names && !actual->data.func.param_types &&
+                        !actual->data.func.return_types);
+        } else {
+            if (!cbm_type_equal(reference, actual)) {
+                printf("\n  Rust type node differs for %s\n", source);
+            }
+            ASSERT_TRUE(cbm_type_equal(reference, actual));
+        }
+        if (cases[i].qn) {
+            ASSERT_STR_EQ(cases[i].qn, actual->data.named.qualified_name);
+        }
+        if (actual->kind == CBM_TYPE_TUPLE) {
+            ASSERT_EQ(cases[i].arity, actual->data.tuple.count);
+            ASSERT_STR_EQ("u8", actual->data.tuple.elems[15]->data.builtin.name);
+        } else if (actual->kind == CBM_TYPE_TEMPLATE) {
+            ASSERT_EQ(cases[i].arity, actual->data.template_type.arg_count);
+        }
+        cbm_arena_destroy(&arena);
+        ts_tree_delete(tree);
+    }
+    ts_parser_delete(parser);
+    printf("\n  Verified %zu Rust type node parity cases.\n", sizeof(cases) / sizeof(cases[0]));
+    PASS();
+}
+
+TEST(rustlsp_type_text_parity) {
+    const struct {
+        const char *text;
+        CBMTypeKind kind;
+        const char *named;
+        int arity;
+    } cases[] = {
+        {NULL, CBM_TYPE_UNKNOWN, NULL, 0},
+        {"", CBM_TYPE_UNKNOWN, NULL, 0},
+        {" \t", CBM_TYPE_NAMED, "demo.main.", 0},
+        {"for<'a", CBM_TYPE_UNKNOWN, NULL, 0},
+        {"for<'a, 'b> &'a T", CBM_TYPE_REFERENCE, NULL, 0},
+        {" 'x Self", CBM_TYPE_NAMED, "Self", 0},
+        {"&'a mut Option<T>", CBM_TYPE_REFERENCE, NULL, 0},
+        {"*const crate::nested::Item", CBM_TYPE_POINTER, NULL, 0},
+        {"*mut T", CBM_TYPE_POINTER, NULL, 0},
+        {"[T; 7]", CBM_TYPE_SLICE, NULL, 0},
+        {"(T)", CBM_TYPE_TYPE_PARAM, NULL, 0},
+        {"(T, T, Vec<K>,)", CBM_TYPE_TUPLE, NULL, 3},
+        {"()", CBM_TYPE_BUILTIN, NULL, 0},
+        {"!", CBM_TYPE_BUILTIN, NULL, 0},
+        {"fn() -> R", CBM_TYPE_NAMED, "demo.main.fn() -> R", 0},
+        {"Result<'a, T, (K, T)>", CBM_TYPE_TEMPLATE, NULL, 2},
+        {"Vec<'a>", CBM_TYPE_TEMPLATE, NULL, 0},
+        {"i32<String>", CBM_TYPE_BUILTIN, NULL, 0},
+        {"std.io.Read", CBM_TYPE_NAMED, "std.io.Read", 0},
+        {"crate::leaf", CBM_TYPE_NAMED, "crate.leaf", 0},
+        {"Wide<i8,i8,i8,i8,i8,i8,i8,i8,i8,i8,i8,i8,i8,i8,u8,u16>",
+         CBM_TYPE_TEMPLATE, NULL, 15},
+    };
+    const char *parameters[] = {"T", "K", "T", NULL};
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const CBMType *actual =
+            cbm_rust_parse_type_text(&arena, cases[i].text, "demo.main", parameters);
+        const CBMType *reference =
+            cbm_rust_parse_type_text_c(&arena, cases[i].text, "demo.main", parameters);
+        ASSERT_NOT_NULL(actual);
+        if (!cbm_type_equal(reference, actual)) {
+            printf("\n  Rust type text differs for case %zu\n", i);
+        }
+        ASSERT_TRUE(cbm_type_equal(reference, actual));
+        ASSERT_EQ(cases[i].kind, actual->kind);
+        if (cases[i].named) {
+            ASSERT_STR_EQ(cases[i].named, actual->data.named.qualified_name);
+        }
+        if (actual->kind == CBM_TYPE_TEMPLATE) {
+            ASSERT_EQ(cases[i].arity, actual->data.template_type.arg_count);
+        } else if (actual->kind == CBM_TYPE_TUPLE) {
+            ASSERT_EQ(cases[i].arity, actual->data.tuple.count);
+        }
+    }
+    cbm_arena_destroy(&arena);
+    printf("\n  Verified %zu Rust type text parity cases.\n", sizeof(cases) / sizeof(cases[0]));
+    PASS();
+}
+
 void suite_rust_lsp(void) {
+    RUN_TEST(rustlsp_type_node_parity);
+    RUN_TEST(rustlsp_type_text_parity);
     RUN_TEST(rustlsp_use_collection_regression);
     RUN_TEST(rustlsp_builtin_classifier_regression);
     /* Free function dispatch */
