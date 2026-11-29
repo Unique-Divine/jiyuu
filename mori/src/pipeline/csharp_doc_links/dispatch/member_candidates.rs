@@ -290,12 +290,12 @@ impl Candidates<'_> {
             };
         }
         // SAFETY: The parsed reference borrows a live NUL-terminated signature.
-        let (reference, query) = unsafe { (&*usage.reference, &*self.query) };
+        let reference = unsafe { &*usage.reference };
         let spans = unsafe {
             (self.api.signature_spans)(
                 self.context,
                 entity,
-                query.name,
+                self.query.name,
                 1,
                 reference.signature.as_ptr().cast(),
             )
