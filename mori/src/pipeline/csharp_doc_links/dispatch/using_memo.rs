@@ -5,6 +5,7 @@ use crate::ffi_output;
 use crate::native_hash_table::{
     HashTable, cbm_ht_create, cbm_ht_get, cbm_ht_set,
 };
+use crate::native_type_registry::{Arena, cbm_arena_alloc};
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::io::Write;
 
@@ -13,7 +14,7 @@ const KEY_CAPACITY: usize = 513 + 128;
 #[repr(C)]
 struct Memo {
     steps: *mut *mut HashTable,
-    arena: *mut c_void,
+    arena: *mut Arena,
     off: *mut bool,
 }
 
@@ -46,8 +47,7 @@ struct StepApi {
 }
 
 unsafe extern "C" {
-    fn cbm_arena_alloc(arena: *mut c_void, bytes: usize) -> *mut c_void;
-    fn cbm_arena_strdup(arena: *mut c_void, key: *const c_char) -> *mut c_char;
+    fn cbm_arena_strdup(arena: *mut Arena, key: *const c_char) -> *mut c_char;
 }
 
 fn key_at(
