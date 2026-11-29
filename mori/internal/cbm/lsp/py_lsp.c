@@ -434,35 +434,9 @@ static int py_import_row_next(const PyLSPContext *ctx, const char *local, int ro
  * and has at least two components, it's a from-import; otherwise it's a
  * straight module import. Matches the shape produced by extract_imports.c.
  */
-#ifdef CBM_ENABLE_TEST_SEAMS
-static _Thread_local bool py_test_use_c_import_binding;
-
-void cbm_py_lsp_test_use_c_import_binding(bool enabled) {
-    py_test_use_c_import_binding = enabled;
-}
-
-static bool import_is_from_style_c(const char *local_name, const char *module_qn) {
-    if (!local_name || !module_qn)
-        return false;
-    size_t local_len = strlen(local_name);
-    size_t mod_len = strlen(module_qn);
-    if (mod_len <= local_len)
-        return false;
-    if (module_qn[mod_len - local_len - 1] != '.')
-        return false;
-    if (strcmp(module_qn + mod_len - local_len, local_name) != 0)
-        return false;
-    return true;
-}
-#endif
-
 extern bool mori_py_import_is_from_style(const char *, const char *);
 
 static bool import_is_from_style(const char *local, const char *module) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (py_test_use_c_import_binding)
-        return import_is_from_style_c(local, module);
-#endif
     return mori_py_import_is_from_style(local, module);
 }
 
@@ -481,32 +455,6 @@ typedef struct {
     const char *canonical_qn;
 } PyImportSyntaxMatch;
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-static bool py_import_node_text_equals(const PyLSPContext *ctx, TSNode node, const char *expected) {
-    if (!ctx || !expected || ts_node_is_null(node))
-        return false;
-    uint32_t start = ts_node_start_byte(node);
-    uint32_t end = ts_node_end_byte(node);
-    size_t expected_len = strlen(expected);
-    return end >= start && (int)end <= ctx->source_len && (size_t)(end - start) == expected_len &&
-           memcmp(ctx->source + start, expected, expected_len) == 0;
-}
-
-static bool py_qn_has_boundary_suffix(const char *qualified_name, const char *suffix) {
-    if (!qualified_name || !suffix)
-        return false;
-    while (*suffix == '.')
-        suffix++;
-    size_t qn_len = strlen(qualified_name);
-    size_t suffix_len = strlen(suffix);
-    if (suffix_len == 0 || qn_len < suffix_len)
-        return false;
-    size_t start = qn_len - suffix_len;
-    return (start == 0 || qualified_name[start - 1] == '.') &&
-           strcmp(qualified_name + start, suffix) == 0;
-}
-#endif
-
 static char *py_import_node_text_dup(PyLSPContext *ctx, TSNode node) {
     if (!ctx || ts_node_is_null(node))
         return NULL;
@@ -517,144 +465,11 @@ static char *py_import_node_text_dup(PyLSPContext *ctx, TSNode node) {
     return cbm_arena_strndup(ctx->arena, ctx->source + start, (size_t)(end - start));
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-static TSNode py_from_import_module_node_c(TSNode statement) {
-    TSNode module = ts_node_child_by_field_name(statement, "module_name", 11);
-    if (!ts_node_is_null(module))
-        return module;
-    uint32_t count = ts_node_named_child_count(statement);
-    for (uint32_t i = 0; i < count; i++) {
-        TSNode child = ts_node_named_child(statement, i);
-        const char *kind = ts_node_type(child);
-        if (strcmp(kind, "dotted_name") == 0 || strcmp(kind, "relative_import") == 0)
-            return child;
-    }
-    return (TSNode){0};
-}
-#endif
-
 extern TSNode mori_py_from_import_module(const TSNode *);
 
 static TSNode py_from_import_module_node(TSNode statement) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (py_test_use_c_import_binding)
-        return py_from_import_module_node_c(statement);
-#endif
     return mori_py_from_import_module(&statement);
 }
-
-#ifdef CBM_ENABLE_TEST_SEAMS
-static bool py_import_node_root_equals(PyLSPContext *ctx, TSNode node, const char *expected_root) {
-    char *text = py_import_node_text_dup(ctx, node);
-    if (!text || !expected_root)
-        return false;
-    size_t root_len = strlen(expected_root);
-    size_t text_len = strlen(text);
-    if (root_len > text_len)
-        return false;
-    return strncmp(text, expected_root, root_len) == 0 &&
-           (text[root_len] == '\0' || text[root_len] == '.');
-}
-
-static void py_import_syntax_match_add(PyImportSyntaxMatch *match, PyDirectImportKind kind,
-                                       const char *canonical_qn) {
-    if (!match)
-        return;
-    match->count++;
-    if (match->count == 1) {
-        match->kind = kind;
-        match->canonical_qn = canonical_qn;
-    }
-}
-
-/* The graph import map can only name the imported module. Python extraction
- * intentionally records the same metadata for
- *
- *   from target import handler as callback
- *   import target.handler as callback
- *
- * so only the parsed statement can decide whether `handler` is a member or
- * part of a module path. Canonicalize a proven from-import once, before scope
- * binding: `<project>.target` becomes `<project>.target.handler`. The sealed
- * registry then retains responsibility for proving that the exact target is
- * an undecorated, unambiguous callable. */
-static const char *py_canonical_from_import_qn(PyLSPContext *ctx, TSNode statement,
-                                               TSNode imported_name, const char *incoming_qn) {
-    if (!ctx || !incoming_qn || ts_node_is_null(statement) || ts_node_is_null(imported_name))
-        return NULL;
-    TSNode module = py_from_import_module_node(statement);
-
-    char *member = py_import_node_text_dup(ctx, imported_name);
-    char *module_text = py_import_node_text_dup(ctx, module);
-    if (!member || !member[0])
-        return NULL;
-    const char *module_suffix = module_text;
-    while (module_suffix && *module_suffix == '.')
-        module_suffix++;
-
-    const char *full_suffix = module_suffix && module_suffix[0]
-                                  ? cbm_arena_sprintf(ctx->arena, "%s.%s", module_suffix, member)
-                                  : member;
-    if (!full_suffix)
-        return NULL;
-    if (py_qn_has_boundary_suffix(incoming_qn, full_suffix))
-        return incoming_qn;
-    if (module_suffix && module_suffix[0] &&
-        !py_qn_has_boundary_suffix(incoming_qn, module_suffix)) {
-        return NULL;
-    }
-    return cbm_arena_sprintf(ctx->arena, "%s.%s", incoming_qn, member);
-}
-
-/* CBMImport intentionally stores only the local spelling and module path.
- * Recover the binding form from the AST, but require exactly one top-level
- * binding for the local name. Python permits later imports to rebind the same
- * local; selecting the first would turn conflicting runtime identities into
- * false semantic proof. */
-static void py_import_match_item_c(PyLSPContext *ctx, TSNode stmt, bool from_import, TSNode item,
-                                   const char *local, const char *qn, PyImportSyntaxMatch *match) {
-    const char *kind = ts_node_type(item);
-    if (from_import) {
-        if (strcmp(kind, "aliased_import") == 0) {
-            TSNode name = ts_node_child_by_field_name(item, "name", 4);
-            TSNode alias = ts_node_child_by_field_name(item, "alias", 5);
-            if (py_import_node_text_equals(ctx, alias, local)) {
-                const char *canonical = py_canonical_from_import_qn(ctx, stmt, name, qn);
-                py_import_syntax_match_add(match,
-                                           canonical ? PY_FROM_IMPORT : PY_IMPORT_UNCLASSIFIED,
-                                           canonical ? canonical : qn);
-            }
-        } else if ((strcmp(kind, "identifier") == 0 || strcmp(kind, "dotted_name") == 0) &&
-                   py_import_node_text_equals(ctx, item, local)) {
-            const char *canonical = py_canonical_from_import_qn(ctx, stmt, item, qn);
-            py_import_syntax_match_add(match, canonical ? PY_FROM_IMPORT : PY_IMPORT_UNCLASSIFIED,
-                                       canonical ? canonical : qn);
-        }
-        return;
-    }
-    if (strcmp(kind, "aliased_import") == 0) {
-        TSNode name = ts_node_child_by_field_name(item, "name", 4);
-        TSNode alias = ts_node_child_by_field_name(item, "alias", 5);
-        if (py_import_node_text_equals(ctx, alias, local)) {
-            char *imported_path = py_import_node_text_dup(ctx, name);
-            PyDirectImportKind matched_kind =
-                imported_path && py_qn_has_boundary_suffix(qn, imported_path)
-                    ? PY_DIRECT_IMPORT_ALIASED
-                    : PY_IMPORT_UNCLASSIFIED;
-            py_import_syntax_match_add(match, matched_kind, qn);
-        }
-    } else if ((strcmp(kind, "dotted_name") == 0 || strcmp(kind, "identifier") == 0) &&
-               py_import_node_root_equals(ctx, item, local)) {
-        char *imported_path = py_import_node_text_dup(ctx, item);
-        PyDirectImportKind matched_kind =
-            imported_path && py_qn_has_boundary_suffix(qn, imported_path)
-                ? PY_DIRECT_IMPORT_UNALIASED
-                : PY_IMPORT_UNCLASSIFIED;
-        py_import_syntax_match_add(match, matched_kind, qn);
-    }
-}
-
-#endif
 
 typedef struct {
     CBMArena *arena;
@@ -673,12 +488,6 @@ static const char *py_import_qualified_name(CBMArena *arena, const char *left, c
 
 static void py_import_match_item(PyLSPContext *ctx, TSNode statement, bool from_import, TSNode item,
                                  const char *local, const char *qn, PyImportSyntaxMatch *match) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (py_test_use_c_import_binding) {
-        py_import_match_item_c(ctx, statement, from_import, item, local, qn, match);
-        return;
-    }
-#endif
     const PyImportSource source = {ctx->arena, ctx->source, ctx->source_len};
     mori_py_import_match_item(&source, &statement, &item, from_import, local, qn, match,
                                py_import_qualified_name);
@@ -887,38 +696,6 @@ static bool py_import_index_is_from_binding(const PyLSPContext *ctx, int index) 
            import_is_from_style(ctx->import_local_names[index], ctx->import_module_qns[index]);
 }
 
-/* For an unaliased `import a.b.c`, also bind every dotted prefix as MODULE so
- * that `a.b.c.fn()` style chained access walks correctly: `a` -> MODULE(a),
- * `a.b` -> MODULE(a.b), `a.b.c` -> MODULE(a.b.c). */
-#ifdef CBM_ENABLE_TEST_SEAMS
-static void py_bind_dotted_prefixes(PyLSPContext *ctx, const char *qn) {
-    if (!ctx || !qn)
-        return;
-    const char *p = qn;
-    for (;;) {
-        const char *dot = strchr(p, '.');
-        if (!dot)
-            break;
-        size_t prefix_len = (size_t)(dot - qn);
-        char *prefix = (char *)cbm_arena_alloc(ctx->arena, prefix_len + 1);
-        if (!prefix)
-            return;
-        memcpy(prefix, qn, prefix_len);
-        prefix[prefix_len] = '\0';
-        // Also bind the *short top-level name* — for `import a.b.c`,
-        // the source typically writes `a.b.c.fn()` and `a` must be in
-        // scope as MODULE("a") (not the full QN, since attribute access
-        // walks one segment at a time).
-        const char *short_name = strrchr(prefix, '.');
-        const char *bind_short = short_name ? short_name + 1 : prefix;
-        if (cbm_type_is_unknown(cbm_scope_lookup(ctx->current_scope, bind_short))) {
-            py_scope_bind(ctx, bind_short, cbm_type_module(ctx->arena, prefix));
-        }
-        p = dot + 1;
-    }
-}
-#endif
-
 static void py_classify_imports_for_root(PyLSPContext *ctx, TSNode root) {
     if (!ctx)
         return;
@@ -991,60 +768,6 @@ static const CBMType *py_canonical_named_import(PyLSPContext *ctx, int index, co
     return named;
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-static void py_bind_import_index_c(PyLSPContext *ctx, int index, bool synthetic_fallback) {
-    if (!ctx || !ctx->current_scope || index < 0 || index >= ctx->import_count)
-        return;
-    const char *local = ctx->import_local_names[index];
-    const char *qn = ctx->import_module_qns[index];
-    if (!local || !qn || strcmp(local, "*") == 0)
-        return;
-
-    PyDirectImportKind direct_kind =
-        ctx->import_kinds ? (PyDirectImportKind)ctx->import_kinds[index] : PY_DIRECT_IMPORT_UNKNOWN;
-    bool from_style = direct_kind == PY_FROM_IMPORT ||
-                      (direct_kind == PY_DIRECT_IMPORT_UNKNOWN && import_is_from_style(local, qn));
-    const CBMType *t;
-    if (direct_kind == PY_DIRECT_IMPORT_UNALIASED) {
-        // Python binds only the root of an unaliased dotted import.
-        t = cbm_type_module(ctx->arena, local);
-    } else if (direct_kind == PY_DIRECT_IMPORT_ALIASED) {
-        t = cbm_type_module(ctx->arena, qn);
-    } else if (from_style) {
-        // `from X import Y` — bind Y to NAMED(X.Y). Phase 6 attribute
-        // resolution checks the registry to upgrade to MODULE / class
-        // / function as appropriate.
-        t = cbm_type_named(ctx->arena, qn);
-    } else if (strchr(qn, '.') != NULL) {
-        // Dotted path whose tail does NOT match the local name: an
-        // ALIASED binding — `from X import Y as Z` (Z names function/
-        // class X.Y) or `import a.b as z` (z names module a.b). The
-        // CBMImport shape cannot distinguish the two, but NAMED(qn)
-        // covers both: phase 6 upgrades it to the registered function/
-        // class for the from-import and to MODULE for the module alias.
-        // Binding MODULE here made `g()` calls on `from m import f as g`
-        // resolve as calls on a module — lsp=MISS, and the whole CALLS
-        // edge was lost (#988).
-        t = cbm_type_named(ctx->arena, qn);
-    } else {
-        // `import X` / `import X as Y` (single segment) — MODULE(X).
-        t = cbm_type_module(ctx->arena, qn);
-    }
-    if (t->kind == CBM_TYPE_NAMED)
-        t = py_canonical_named_import(ctx, index, &qn, t);
-    const CBMRegisteredFunc *imported =
-        from_style && ctx->registry ? cbm_registry_lookup_func(ctx->registry, qn) : NULL;
-    if (py_func_is_exact_callable_value(imported)) {
-        py_scope_bind_callable(ctx, local, t, imported->qualified_name);
-    } else {
-        py_scope_bind(ctx, local, t);
-    }
-    if (direct_kind == PY_DIRECT_IMPORT_UNALIASED || synthetic_fallback)
-        py_bind_dotted_prefixes(ctx, qn);
-}
-
-#endif
-
 typedef struct {
     const CBMType *(*make_type)(PyLSPContext *, const char *, bool);
     const CBMType *(*canonical)(PyLSPContext *, int, const char **, const CBMType *);
@@ -1088,12 +811,6 @@ static void py_import_bind_prefix(PyLSPContext *ctx, const char *local, const ch
 static void py_bind_import_index(PyLSPContext *ctx, int index, bool synthetic_fallback) {
     if (!ctx || !ctx->current_scope || index < 0 || index >= ctx->import_count)
         return;
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (py_test_use_c_import_binding) {
-        py_bind_import_index_c(ctx, index, synthetic_fallback);
-        return;
-    }
-#endif
     static const PyImportBindNative native = {
         .make_type = py_import_make_type,
         .canonical = py_import_canonical_type,

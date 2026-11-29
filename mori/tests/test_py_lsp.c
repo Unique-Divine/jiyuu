@@ -1567,23 +1567,17 @@ static PyImportReferenceCounts pylsp_import_reference_counts(
     return counts;
 }
 
-static int compare_import_binding(const char *source, const char *local, const char *qn,
-                                  const char *first_target, const char *second_target,
-                                  int expected_first) {
-    cbm_py_lsp_test_use_c_import_binding(true);
-    PyImportReferenceCounts c =
+static int check_import_binding(const char *source, const char *local, const char *qn,
+                                const char *first_target, const char *second_target,
+                                int expected_first) {
+    PyImportReferenceCounts counts =
         pylsp_import_reference_counts(source, local, qn, first_target, second_target);
-    cbm_py_lsp_test_use_c_import_binding(false);
-    PyImportReferenceCounts rust =
-        pylsp_import_reference_counts(source, local, qn, first_target, second_target);
-    ASSERT_EQ(c.first_target, expected_first);
-    ASSERT_EQ(c.second_target, 0);
-    ASSERT_EQ(rust.first_target, c.first_target);
-    ASSERT_EQ(rust.second_target, c.second_target);
+    ASSERT_EQ(counts.first_target, expected_first);
+    ASSERT_EQ(counts.second_target, 0);
     PASS();
 }
 
-TEST(pylsp_import_binding_aliases_parity) {
+TEST(pylsp_import_binding_aliases) {
     static const char from_source[] =
         "from target import handler as target\n"
         "def accept(fn): pass\n"
@@ -1594,13 +1588,13 @@ TEST(pylsp_import_binding_aliases_parity) {
         "def accept(fn): pass\n"
         "def crossArgument():\n"
         "    accept(handler)\n";
-    ASSERT_EQ(compare_import_binding(from_source, "target", "project.target",
+    ASSERT_EQ(check_import_binding(from_source, "target", "project.target",
                                      "project.target.handler", "project.target.target", 1), 0);
-    return compare_import_binding(direct_source, "handler", "project.target.handler",
+    return check_import_binding(direct_source, "handler", "project.target.handler",
                                    "project.target.handler", NULL, 0);
 }
 
-TEST(pylsp_import_binding_relative_and_duplicate_parity) {
+TEST(pylsp_import_binding_relative_and_duplicate) {
     static const char relative[] =
         "from .target import handler as cb\n"
         "def accept(fn): pass\n"
@@ -1612,37 +1606,35 @@ TEST(pylsp_import_binding_relative_and_duplicate_parity) {
         "def accept(fn): pass\n"
         "def crossArgument():\n"
         "    accept(cb)\n";
-    ASSERT_EQ(compare_import_binding(relative, "cb", "project.target",
+    ASSERT_EQ(check_import_binding(relative, "cb", "project.target",
                                      "project.target.handler", NULL, 1), 0);
-    return compare_import_binding(duplicate, "cb", "project.target", "project.target.handler",
+    return check_import_binding(duplicate, "cb", "project.target", "project.target.handler",
                                    NULL, 0);
 }
 
-TEST(pylsp_import_binding_synthetic_prefixes_parity) {
+TEST(pylsp_import_binding_synthetic_prefixes) {
     const char *locals[] = {"root", "handler", "*"};
     const char *qns[] = {"root.pkg.deep", "outer.handler", "star.source"};
-    const char *lookups[] = {"root", "pkg", "handler", "deep", "*", "star"};
-    CBMArena arenas[2];
-    CBMTypeRegistry registries[2];
-    PyLSPContext contexts[2];
-    for (int i = 0; i < 2; ++i) {
-        cbm_arena_init(&arenas[i]);
-        cbm_registry_init(&registries[i], &arenas[i]);
-        cbm_py_lsp_test_use_c_import_binding(i == 0);
-        bind_imports_into_ctx(&contexts[i], &arenas[i], &registries[i], locals, qns, 3);
-    }
-    cbm_py_lsp_test_use_c_import_binding(false);
-    for (size_t i = 0; i < sizeof(lookups) / sizeof(lookups[0]); ++i) {
-        const CBMType *c = py_lsp_lookup_in_scope(&contexts[0], lookups[i]);
-        const CBMType *r = py_lsp_lookup_in_scope(&contexts[1], lookups[i]);
-        ASSERT_EQ(r->kind, c->kind);
-        if (c->kind == CBM_TYPE_MODULE)
-            ASSERT_STR_EQ(r->data.module.module_qn, c->data.module.module_qn);
-        if (c->kind == CBM_TYPE_NAMED)
-            ASSERT_STR_EQ(r->data.named.qualified_name, c->data.named.qualified_name);
-    }
-    cbm_arena_destroy(&arenas[0]);
-    cbm_arena_destroy(&arenas[1]);
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    PyLSPContext ctx;
+    bind_imports_into_ctx(&ctx, &arena, &registry, locals, qns, 3);
+
+    const CBMType *root = py_lsp_lookup_in_scope(&ctx, "root");
+    const CBMType *pkg = py_lsp_lookup_in_scope(&ctx, "pkg");
+    const CBMType *handler = py_lsp_lookup_in_scope(&ctx, "handler");
+    ASSERT_EQ(root->kind, CBM_TYPE_NAMED);
+    ASSERT_STR_EQ(root->data.named.qualified_name, "root.pkg.deep");
+    ASSERT_EQ(pkg->kind, CBM_TYPE_MODULE);
+    ASSERT_STR_EQ(pkg->data.module.module_qn, "root.pkg");
+    ASSERT_EQ(handler->kind, CBM_TYPE_NAMED);
+    ASSERT_STR_EQ(handler->data.named.qualified_name, "outer.handler");
+    ASSERT(cbm_type_is_unknown(py_lsp_lookup_in_scope(&ctx, "deep")));
+    ASSERT(cbm_type_is_unknown(py_lsp_lookup_in_scope(&ctx, "*")));
+    ASSERT(cbm_type_is_unknown(py_lsp_lookup_in_scope(&ctx, "star")));
+    cbm_arena_destroy(&arena);
     PASS();
 }
 
@@ -6539,9 +6531,9 @@ SUITE(py_lsp) {
     RUN_TEST(pylsp_statements_assignment);
     RUN_TEST(pylsp_statements_context_and_iteration);
     RUN_TEST(pylsp_statements_narrowing);
-    RUN_TEST(pylsp_import_binding_aliases_parity);
-    RUN_TEST(pylsp_import_binding_relative_and_duplicate_parity);
-    RUN_TEST(pylsp_import_binding_synthetic_prefixes_parity);
+    RUN_TEST(pylsp_import_binding_aliases);
+    RUN_TEST(pylsp_import_binding_relative_and_duplicate);
+    RUN_TEST(pylsp_import_binding_synthetic_prefixes);
     RUN_TEST(pylsp_range_order_boundaries_and_null_contract);
     RUN_TEST(pylsp_range_growth_rebuild_seal_and_independent_failure);
     RUN_TEST(pylsp_range_invalid_snapshot_uses_complete_scan);
