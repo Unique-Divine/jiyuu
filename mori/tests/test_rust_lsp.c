@@ -7606,35 +7606,21 @@ TEST(rustlsp_import_storage_regression) {
 
 extern const CBMType *cbm_rust_lookup_field(const CBMTypeRegistry *registry, const char *receiver,
                                             const char *name, int depth);
-extern const CBMType *cbm_rust_lookup_field_c(RustLSPContext *ctx, const char *receiver,
-                                              const char *name, int depth);
 extern const CBMType *cbm_rust_deref_step(CBMArena *arena, const CBMTypeRegistry *registry,
                                           const CBMType *ty);
-extern const CBMType *cbm_rust_deref_step_c(RustLSPContext *ctx, const CBMType *ty);
-extern const CBMRegisteredFunc *cbm_rust_lookup_method_c(RustLSPContext *ctx, const char *type,
-                                                         const char *name);
 extern const CBMRegisteredFunc *cbm_rust_lookup_method_in_trait(const CBMTypeRegistry *registry,
                                                                 const char *trait,
                                                                 const char *name, bool abstract);
-extern const CBMRegisteredFunc *cbm_rust_lookup_method_in_trait_c(RustLSPContext *ctx,
-                                                                  const char *trait,
-                                                                  const char *name, bool abstract);
 extern const CBMRegisteredFunc *cbm_rust_resolve_trait_method(
     RustLSPContext *ctx, const CBMTypeRegistry *registry, const char *receiver, const char *method,
     int *out_count, bool *out_trait_dispatch);
-extern const CBMRegisteredFunc *cbm_rust_resolve_trait_method_c(
-    RustLSPContext *ctx, const char *receiver, const char *method, int *out_count,
-    bool *out_trait_dispatch);
 extern const CBMRegisteredFunc *cbm_rust_find_sole_trait_impl(
     RustLSPContext *ctx, const CBMTypeRegistry *registry, const char *trait, const char *method,
     int *out_count);
-extern const CBMRegisteredFunc *cbm_rust_find_sole_trait_impl_c(
-    RustLSPContext *ctx, const char *trait, const char *method, int *out_count);
 
-TEST(rustlsp_dispatch_parity) {
-    CBMArena arena, reference_arena;
+TEST(rustlsp_dispatch_regression) {
+    CBMArena arena;
     cbm_arena_init(&arena);
-    cbm_arena_init(&reference_arena);
     CBMTypeRegistry registry, fallback;
     cbm_registry_init(&registry, &arena);
     cbm_registry_init(&fallback, &arena);
@@ -7705,9 +7691,8 @@ TEST(rustlsp_dispatch_parity) {
     cbm_registry_finalize(&registry);
     registry.fallback = &fallback;
     registry.read_only = true;
-    RustLSPContext actual, reference;
+    RustLSPContext actual;
     rust_lsp_init(&actual, &arena, "", 0, &registry, "demo", NULL);
-    rust_lsp_init(&reference, &reference_arena, "", 0, &registry, "demo", NULL);
 
     const struct {
         const char *receiver;
@@ -7730,15 +7715,10 @@ TEST(rustlsp_dispatch_parity) {
     };
     size_t count = 0;
     for (size_t i = 0; i < sizeof(dispatch) / sizeof(dispatch[0]); i++) {
-        int got_count = -1, c_count = -1;
-        bool got_trait = true, c_trait = true;
+        int got_count = -1;
+        bool got_trait = true;
         const CBMRegisteredFunc *got = cbm_rust_resolve_trait_method(
             &actual, &registry, dispatch[i].receiver, dispatch[i].name, &got_count, &got_trait);
-        const CBMRegisteredFunc *want = cbm_rust_resolve_trait_method_c(
-            &reference, dispatch[i].receiver, dispatch[i].name, &c_count, &c_trait);
-        ASSERT_TRUE(got == want);
-        ASSERT_EQ(c_count, got_count);
-        ASSERT_EQ(c_trait, got_trait);
         ASSERT_STR_EQ(dispatch[i].result, got ? got->qualified_name : NULL);
         ASSERT_EQ(dispatch[i].count, got_count);
         ASSERT_EQ(dispatch[i].via_trait, got_trait);
@@ -7757,7 +7737,6 @@ TEST(rustlsp_dispatch_parity) {
     };
     for (size_t i = 0; i < sizeof(plain) / sizeof(plain[0]); i++) {
         const CBMRegisteredFunc *got = rust_lookup_method(&actual, plain[i].receiver, plain[i].name);
-        ASSERT_TRUE(got == cbm_rust_lookup_method_c(&reference, plain[i].receiver, plain[i].name));
         ASSERT_STR_EQ(plain[i].result, got ? got->qualified_name : NULL);
         count++;
     }
@@ -7765,8 +7744,6 @@ TEST(rustlsp_dispatch_parity) {
     for (int allow = 0; allow <= 1; allow++) {
         const CBMRegisteredFunc *got =
             cbm_rust_lookup_method_in_trait(&registry, "demo.Required", "need", allow != 0);
-        ASSERT_TRUE(got ==
-                    cbm_rust_lookup_method_in_trait_c(&reference, "demo.Required", "need", allow != 0));
         ASSERT_STR_EQ(allow ? "demo.Required.need" : NULL, got ? got->qualified_name : NULL);
         count++;
     }
@@ -7784,18 +7761,13 @@ TEST(rustlsp_dispatch_parity) {
         {"demo.Missing", "run", NULL, 0},
     };
     for (size_t i = 0; i < sizeof(sole) / sizeof(sole[0]); i++) {
-        int got_count = -1, c_count = -1;
+        int got_count = -1;
         const CBMRegisteredFunc *got = cbm_rust_find_sole_trait_impl(
             &actual, &registry, sole[i].trait, sole[i].name, &got_count);
-        const CBMRegisteredFunc *want = cbm_rust_find_sole_trait_impl_c(
-            &reference, sole[i].trait, sole[i].name, &c_count);
-        ASSERT_TRUE(got == want);
-        ASSERT_EQ(c_count, got_count);
         ASSERT_EQ(sole[i].implementers, got_count);
         ASSERT_STR_EQ(sole[i].result, got ? got->qualified_name : NULL);
         count++;
     }
-    ASSERT_EQ(reference.neg_memo.count, actual.neg_memo.count);
     ASSERT_EQ(2, actual.neg_memo.count);
 
     const struct {
@@ -7813,8 +7785,6 @@ TEST(rustlsp_dispatch_parity) {
     for (size_t i = 0; i < sizeof(field_cases) / sizeof(field_cases[0]); i++) {
         const CBMType *got =
             cbm_rust_lookup_field(&registry, field_cases[i].receiver, "value", field_cases[i].depth);
-        ASSERT_TRUE(got == cbm_rust_lookup_field_c(
-                               &reference, field_cases[i].receiver, "value", field_cases[i].depth));
         ASSERT_TRUE(got == field_cases[i].result);
         count++;
     }
@@ -7832,19 +7802,16 @@ TEST(rustlsp_dispatch_parity) {
     };
     for (size_t i = 0; i < sizeof(deref_cases) / sizeof(deref_cases[0]); i++) {
         const CBMType *got = cbm_rust_deref_step(&arena, &registry, deref_cases[i].receiver);
-        const CBMType *want = cbm_rust_deref_step_c(&reference, deref_cases[i].receiver);
-        ASSERT_TRUE(cbm_type_equal(got, want));
         ASSERT_TRUE(cbm_type_equal(got, deref_cases[i].result));
         count++;
     }
-    cbm_arena_destroy(&reference_arena);
     cbm_arena_destroy(&arena);
-    printf("\n  Verified %zu Rust dispatch parity cases.\n", count);
+    printf("\n  Verified %zu Rust dispatch regression cases.\n", count);
     PASS();
 }
 
 void suite_rust_lsp(void) {
-    RUN_TEST(rustlsp_dispatch_parity);
+    RUN_TEST(rustlsp_dispatch_regression);
     RUN_TEST(rustlsp_import_storage_regression);
     RUN_TEST(rustlsp_type_node_regression);
     RUN_TEST(rustlsp_type_text_regression);
