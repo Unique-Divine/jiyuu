@@ -1138,7 +1138,7 @@ TEST(doclinks_cs_member_candidates) {
     PASS();
 }
 
-TEST(doclinks_cs_declaration_targets_parity) {
+TEST(doclinks_cs_declaration_targets) {
     char tmp[] = "/tmp/cbm_dlcs_targets_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
     const char project[] = "<Project Sdk=\"Microsoft.NET.Sdk\">\n</Project>\n";
@@ -1177,22 +1177,9 @@ TEST(doclinks_cs_declaration_targets_parity) {
                   "/// </summary>\n"
                   "public class Docs { }\n");
 
-    char rust_db[512];
-    char c_db[512];
-    snprintf(rust_db, sizeof(rust_db), "%s/rust.db", tmp);
-    snprintf(c_db, sizeof(c_db), "%s/c.db", tmp);
-    ASSERT_EQ(dm_index(tmp, rust_db, NULL), 0);
-    cbm_doclink_cs_test_use_c_declaration_targets(true);
-    int rc = dm_index(tmp, c_db, NULL);
-    cbm_doclink_cs_test_use_c_declaration_targets(false);
-    ASSERT_EQ(rc, 0);
-    char *rust = dm_doclink_state(rust_db);
-    char *c = dm_doclink_state(c_db);
-    ASSERT_NOT_NULL(rust);
-    ASSERT_NOT_NULL(c);
-    ASSERT_STR_EQ(rust, c);
-    free(rust);
-    free(c);
+    char db[512];
+    snprintf(db, sizeof(db), "%s/targets.db", tmp);
+    ASSERT_EQ(dm_index(tmp, db, NULL), 0);
 
     const struct {
         const char *source;
@@ -1208,11 +1195,11 @@ TEST(doclinks_cs_declaration_targets_parity) {
     char props[256];
     int n;
     for (size_t i = 0; i < sizeof(edges) / sizeof(edges[0]); i++) {
-        dm_edge(rust_db, edges[i].source, edges[i].target, props, sizeof(props), &n);
+        dm_edge(db, edges[i].source, edges[i].target, props, sizeof(props), &n);
         ASSERT_EQ(n, 1);
     }
     char reason[80];
-    dm_row(rust_db, "app/Docs.cs", "Library.Flavor", reason, sizeof(reason), NULL, 0);
+    dm_row(db, "app/Docs.cs", "Library.Flavor", reason, sizeof(reason), NULL, 0);
     ASSERT_STR_EQ(reason, "ambiguous");
     th_cleanup(tmp);
     PASS();
@@ -1258,5 +1245,5 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_cs_reference_path);
     RUN_TEST(doclinks_cs_signature);
     RUN_TEST(doclinks_cs_member_candidates);
-    RUN_TEST(doclinks_cs_declaration_targets_parity);
+    RUN_TEST(doclinks_cs_declaration_targets);
 }

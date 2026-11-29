@@ -2216,124 +2216,6 @@ static bool build_using_index(cs_index_t *ix, const cs_using_t *us, int n,
     return true;
 }
 
-/* ── Choosing the declaration a reference binds ──────────────────── */
-
-/* Number of leading directories two paths share. */
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static int common_dir_prefix(const char *a, const char *b) {
-    int n = 0;
-    for (;;) {
-        const char *sa = strchr(a, '/');
-        const char *sb = strchr(b, '/');
-        if (!sa || !sb) {
-            return n;
-        }
-        size_t la = (size_t)(sa - a);
-        if (la != (size_t)(sb - b) || memcmp(a, b, la) != 0) {
-            return n;
-        }
-        n++;
-        a = sa + SKIP_ONE;
-        b = sb + SKIP_ONE;
-    }
-}
-
-/* Length of the first `dirs` directories of `path`, each with its '/'. */
-static size_t dir_prefix_len(const char *path, int dirs) {
-    const char *p = path;
-    for (int i = 0; i < dirs; i++) {
-        const char *slash = strchr(p, '/');
-        if (!slash) {
-            break;
-        }
-        p = slash + SKIP_ONE;
-    }
-    return (size_t)(p - path);
-}
-
-/* Of the declarations [lo, hi) -- one class, so in path order -- the one a
- * reference written in file `src` binds (a choice of presentation among the
- * parts of one type, made without a scan): the one in `src` itself; else the
- * first one in the directory that shares the longest leading path with it;
- * else the first. */
-static int nearest_bind(const cs_index_t *ix, const cs_bind_t *arr, int lo, int hi, int src) {
-    int a = lo;
-    int b = hi;
-    while (a < b) {
-        int mid = a + ((b - a) / PAIR_LEN);
-        if (arr[mid].file < src) {
-            a = mid + SKIP_ONE;
-        } else {
-            b = mid;
-        }
-    }
-    if (a < hi && arr[a].file == src) {
-        return a;
-    }
-    const char *sp = ix->files[src].rel_path;
-    int left = a > lo ? common_dir_prefix(ix->files[arr[a - SKIP_ONE].file].rel_path, sp) : 0;
-    int right = a < hi ? common_dir_prefix(ix->files[arr[a].file].rel_path, sp) : 0;
-    int best = left > right ? left : right;
-    if (best == 0) {
-        return lo;
-    }
-    /* the entries before `a` that share those directories are the last ones
-     * before it: the first of them */
-    size_t plen = dir_prefix_len(sp, best);
-    int x = lo;
-    int y = a;
-    while (x < y) {
-        int mid = x + ((y - x) / PAIR_LEN);
-        if (strncmp(ix->files[arr[mid].file].rel_path, sp, plen) < 0) {
-            x = mid + SKIP_ONE;
-        } else {
-            y = mid;
-        }
-    }
-    return x;
-}
-
-/* [return, *hi): the declarations of class `cls` among arr[0, n), which is
- * sorted by class first. */
-static int class_range(const cs_bind_t *arr, int n, unsigned char cls, int *out_hi) {
-    int a = 0;
-    int b = n;
-    while (a < b) {
-        int mid = a + ((b - a) / PAIR_LEN);
-        if (arr[mid].cls < cls) {
-            a = mid + SKIP_ONE;
-        } else {
-            b = mid;
-        }
-    }
-    int first = a;
-    b = n;
-    while (a < b) {
-        int mid = a + ((b - a) / PAIR_LEN);
-        if (arr[mid].cls <= cls) {
-            a = mid + SKIP_ONE;
-        } else {
-            b = mid;
-        }
-    }
-    *out_hi = a;
-    return first;
-}
-
-/* True when a declaration in file `fa` is the better one to bind than one in
- * `fb`, for a reference written in `src`: its own file, then the longer
- * shared path, then the path order. */
-static bool file_nearer(const cs_index_t *ix, int fa, int fb, int src) {
-    if ((fa == src) != (fb == src)) {
-        return fa == src;
-    }
-    const char *sp = ix->files[src].rel_path;
-    int pa = common_dir_prefix(ix->files[fa].rel_path, sp);
-    int pb = common_dir_prefix(ix->files[fb].rel_path, sp);
-    return pa != pb ? pa > pb : fa < fb;
-}
-#endif
-
 /* ── Resolution context ──────────────────────────────────────────── */
 
 enum { CS_OK = 0, CS_UNRES, CS_LOCAL };
@@ -2371,18 +2253,6 @@ typedef struct {
     cs_memo_t *memo;
 } cs_ctx_t;
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static atomic_bool cs_test_use_c_declaration_targets;
-
-void cbm_doclink_cs_test_use_c_declaration_targets(bool on) {
-    atomic_store(&cs_test_use_c_declaration_targets, on);
-}
-
-static cs_res_t res_edge(const cbm_gbuf_node_t *n, bool exact) {
-    return (cs_res_t){.st = CS_OK, .node = n, .exact = exact};
-}
-#endif
-
 static cs_res_t res_unres(int reason) {
     return (cs_res_t){.st = CS_UNRES, .reason = reason};
 }
@@ -2406,43 +2276,6 @@ static cs_view_t view_of(const cs_index_t *ix, int ent) {
     int twin = ix->ents[ent].twin;
     return (cs_view_t){.ent = {ent, twin}, .n = twin >= 0 ? PAIR_LEN : SKIP_ONE};
 }
-
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-/* The node of the nearest of `e`'s own declarations of one class -- an
- * implementation's, or (`stub`) a reference assembly's stub's -- that has
- * one; never a test declaration's for product code. NULL when none has. */
-static const cbm_gbuf_node_t *class_node(const cs_ctx_t *c, const cs_entity_t *e, bool stub) {
-    const cs_index_t *ix = c->ix;
-    const cs_bind_t *best = NULL;
-    for (int test = 0; test <= (c->prod ? 0 : SKIP_ONE); test++) {
-        int b = 0;
-        int a =
-            class_range(e->binds, e->ndecls,
-                        (unsigned char)((stub ? CS_CLS_REF : 0) | (test ? CS_CLS_TEST : 0)), &b);
-        if (a >= b) {
-            continue;
-        }
-        const cs_bind_t *at = &e->binds[nearest_bind(ix, e->binds, a, b, c->file)];
-        if (!best || file_nearer(ix, at->file, best->file, c->file)) {
-            best = at;
-        }
-    }
-    return best ? ix->files[best->file].types[best->type].node : NULL;
-}
-
-/* True when one of `e`'s own declarations is in view, with a node or
- * without: for product code one that is not test code. */
-static bool declared_in_view(const cs_ctx_t *c, const cs_entity_t *e) {
-    for (int cls = 0; cls < CS_CLS_COUNT; cls++) {
-        int b = 0;
-        if (!(c->prod && (cls & CS_CLS_TEST)) &&
-            class_range(e->binds, e->ndecls, (unsigned char)cls, &b) < b) {
-            return true;
-        }
-    }
-    return false;
-}
-#endif
 
 /* ── Visibility and candidates ───────────────────────────────────── */
 
@@ -2826,52 +2659,6 @@ extern bool mori_cs_doclink_unparsed_keyword(const char *text);
 
 /* ── Results ─────────────────────────────────────────────────────── */
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-/* Where the complete declarations of `e` in units before `unit` end. */
-static int fulls_before(const cs_entity_t *e, int unit) {
-    int lo = 0;
-    int hi = e->nfulls;
-    while (lo < hi) {
-        int mid = lo + ((hi - lo) / PAIR_LEN);
-        if (e->fulls[mid].unit < unit) {
-            lo = mid + SKIP_ONE;
-        } else {
-            hi = mid;
-        }
-    }
-    return lo;
-}
-
-/* The complete declaration of `e` that stands in the referencing file's own
- * project (or shared tree) and that it may bind: one with a node when
- * there is one, the nearest of several. NULL when there is none -- and when
- * that unit holds more of them than one lookup compares (*too_many). */
-static const cs_full_t *own_full(const cs_ctx_t *c, const cs_entity_t *e, bool *too_many) {
-    const cs_index_t *ix = c->ix;
-    int lo = fulls_before(e, c->unit);
-    int hi = fulls_before(e, c->unit + SKIP_ONE);
-    if (hi - lo > CS_MAX_OVERLOADS) {
-        *too_many = true;
-        return NULL;
-    }
-    const cs_full_t *best = NULL;
-    bool best_node = false;
-    for (int i = lo; i < hi; i++) {
-        const cs_full_t *d = &e->fulls[i];
-        if (c->prod && ix->files[d->file].is_test) {
-            continue;
-        }
-        bool node = ix->files[d->file].types[d->type].node != NULL;
-        if (!best || (node && !best_node) ||
-            (node == best_node && file_nearer(ix, d->file, best->file, c->file))) {
-            best = d;
-            best_node = node;
-        }
-    }
-    return best;
-}
-#endif
-
 /* The one assembly that has only stubs of the type and takes the shared
  * trees' declaration `ent` as its implementation; CS_NONE when there is
  * none, or more than one. Its stubs are the type's stubs: where the
@@ -2881,159 +2668,6 @@ static int stub_user(const cs_index_t *ix, int ent) {
     int stub = ix->ents[ent].stub;
     return stub >= 0 ? stub : CS_NONE;
 }
-
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-typedef enum { CS_PICK_NODE = 0, CS_PICK_GAP, CS_PICK_AMBIGUOUS } cs_pick_t;
-
-/* The implementation's node among one entity's own declarations. What is an
- * alternative is not chosen between:
- *   - complete declarations of the type in two or more projects (the
- *     flavours of one assembly's type): the one of the referencing file's own
- *     project is meant -- and when that one has no node, no other flavour's
- *     stands in for it;
- *   - parts in two or more shared trees, which may or may not be compiled
- *     together: the ones of the referencing file's own tree.
- * From anywhere else the type is AMBIGUOUS (*why). GAP when no
- * implementation in view has a node. */
-static cs_pick_t impl_node(const cs_ctx_t *c, const cs_entity_t *e, const cbm_gbuf_node_t **node,
-                           cs_why_t *why) {
-    if ((c->prod ? e->full_units_prod : e->full_units) >= PAIR_LEN) {
-        bool too_many = false;
-        const cs_full_t *own = own_full(c, e, &too_many);
-        if (!own) {
-            *why = too_many ? CS_WHY_LIMIT : CS_WHY_FLAVOURS;
-            return CS_PICK_AMBIGUOUS;
-        }
-        *node = c->ix->files[own->file].types[own->type].node;
-        return *node ? CS_PICK_NODE : CS_PICK_GAP;
-    }
-    if (e->shared_parts && e->nunits >= PAIR_LEN && !ent_in_unit(e, c->unit)) {
-        *why = CS_WHY_SHARED;
-        return CS_PICK_AMBIGUOUS;
-    }
-    *node = class_node(c, e, false);
-    return *node ? CS_PICK_NODE : CS_PICK_GAP;
-}
-
-/* The type's node for a reference from this context: an implementation's --
- * of the type's own declarations, then of the shared trees' declaration that
- * belongs to it -- and a reference assembly's stub's only when no
- * implementation has one. Never a test declaration for product code. A
- * visible type whose eligible declarations all lack a node is a graph gap. A
- * node that is the type's only because a contract is joined to its
- * implementation is never an exact binding. */
-static cs_res_t type_result_c(const cs_ctx_t *c, int ent, bool exact) {
-    const cs_index_t *ix = c->ix;
-    cs_view_t v = view_of(ix, ent);
-    const cbm_gbuf_node_t *node = NULL;
-    bool in_view = false;
-    for (int k = 0; k < v.n; k++) {
-        const cs_entity_t *e = &ix->ents[v.ent[k]];
-        cs_why_t why = CS_WHY_SCOPE;
-        cs_pick_t p = impl_node(c, e, &node, &why);
-        if (p == CS_PICK_NODE) {
-            return res_edge(node, exact && !(k > 0 && ix->ents[ent].joined));
-        }
-        if (p == CS_PICK_AMBIGUOUS) {
-            return res_ambiguous(why);
-        }
-        in_view = in_view || declared_in_view(c, e);
-    }
-    for (int k = 0; k < v.n; k++) {
-        node = class_node(c, &ix->ents[v.ent[k]], true);
-        if (node) {
-            return res_edge(node, exact);
-        }
-    }
-    int stubs = stub_user(ix, ent);
-    node = stubs >= 0 ? class_node(c, &ix->ents[stubs], true) : NULL;
-    if (node) {
-        return res_edge(node, false);
-    }
-    return res_unres(in_view ? CBM_DOCLINK_REASON_GRAPH_GAP : CBM_DOCLINK_REASON_TEST_ONLY);
-}
-
-/* Bind the members in `sp` -- one name, group and signature: the
- * declarations of one member. An implementation's node before a reference
- * assembly's stub's; never a test declaration for product code; the nearest
- * of several. Declarations of the member in two or more projects (or shared
- * trees) are alternatives: the one of the referencing file's own is meant,
- * and from anywhere else none can be chosen. More declarations than
- * one lookup compares are ambiguous as well. `view`: the type the members
- * were looked up in (CS_NONE: none to speak of) -- a member a contract has
- * only through the implementation joined to it is never an exact binding. */
-static cs_res_t bind_members_c(const cs_ctx_t *c, const cs_mspans_t *sp, bool exact, int view) {
-    const cs_index_t *ix = c->ix;
-    if (sp->total > CS_MAX_OVERLOADS) {
-        return res_ambiguous(CS_WHY_LIMIT);
-    }
-    int first_unit = CS_NONE;
-    bool several = false;
-    bool own = false;
-    bool visible = false;
-    for (int s = 0; s < sp->n; s++) {
-        for (int i = sp->lo[s]; i < sp->hi[s]; i++) {
-            const cs_mref_t *r = &ix->mrefs[i];
-            if (!mref_visible(c, r)) {
-                continue;
-            }
-            visible = true;
-            if (r->cls & CS_CLS_REF) {
-                continue;
-            }
-            int unit = ix->files[r->file].unit;
-            own = own || unit == c->unit;
-            several = several || (first_unit >= 0 && unit != first_unit);
-            first_unit = first_unit >= 0 ? first_unit : unit;
-        }
-    }
-    if (!visible) {
-        return res_unres(CBM_DOCLINK_REASON_TEST_ONLY);
-    }
-    if (several && !own) {
-        return res_ambiguous(CS_WHY_FLAVOURS);
-    }
-    /* an implementation's node (the own one of alternatives), else a stub's */
-    const cs_mref_t *best[PAIR_LEN] = {NULL, NULL};
-    for (int s = 0; s < sp->n; s++) {
-        for (int i = sp->lo[s]; i < sp->hi[s]; i++) {
-            const cs_mref_t *r = &ix->mrefs[i];
-            bool stub = (r->cls & CS_CLS_REF) != 0;
-            if (!mref_visible(c, r) || (r->cls & CS_CLS_NO_NODE) ||
-                (!stub && several && ix->files[r->file].unit != c->unit)) {
-                continue;
-            }
-            if (!best[stub] || file_nearer(ix, r->file, best[stub]->file, c->file)) {
-                best[stub] = r;
-            }
-        }
-    }
-    const cs_mref_t *pick = best[0] ? best[0] : best[SKIP_ONE];
-    if (!pick) {
-        return res_unres(CBM_DOCLINK_REASON_GRAPH_GAP);
-    }
-    bool through_join = view >= 0 && ix->ents[view].joined && pick->ent != view;
-    return res_edge(mref_member(ix, pick)->node, exact && !through_join);
-}
-
-/* Bind the type's members of one name, group and signature. A member whose
- * implementation has no node is its stub's, where one assembly's stubs stand
- * for this declaration (stub_user): never an exact binding. */
-static cs_res_t bind_signature_c(const cs_ctx_t *c, int ent, const char *name, int group,
-                                 const char *sig, bool exact) {
-    cs_mspans_t sp = mref_spans(c->ix, ent, name, group, sig);
-    cs_res_t res = bind_members_c(c, &sp, exact, ent);
-    int stubs = res_is(&res, CBM_DOCLINK_REASON_GRAPH_GAP) ? stub_user(c->ix, ent) : CS_NONE;
-    if (stubs >= 0) {
-        cs_mspans_t of_stubs = mref_spans(c->ix, stubs, name, group, sig);
-        cs_res_t stub = bind_members_c(c, &of_stubs, false, CS_NONE);
-        if (stub.st == CS_OK) {
-            return stub;
-        }
-    }
-    return res;
-}
-#endif
 
 typedef struct {
     const cs_bind_t *binds;
@@ -3131,22 +2765,12 @@ extern void mori_cs_doclink_signature_target(const cs_declaration_api_t *api, co
                                              const cs_signature_target_t *input, cs_res_t *out);
 
 static cs_res_t type_result(const cs_ctx_t *c, int entity, bool exact) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&cs_test_use_c_declaration_targets)) {
-        return type_result_c(c, entity, exact);
-    }
-#endif
     cs_res_t out;
     mori_cs_doclink_type_target(&declaration_api, c, entity, exact, &out);
     return out;
 }
 
 static cs_res_t bind_members(const cs_ctx_t *c, const cs_mspans_t *spans, bool exact, int entity) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&cs_test_use_c_declaration_targets)) {
-        return bind_members_c(c, spans, exact, entity);
-    }
-#endif
     cs_res_t out;
     mori_cs_doclink_member_target(&declaration_api, c, c->ix->mrefs, spans, exact, entity, &out);
     return out;
@@ -3154,11 +2778,6 @@ static cs_res_t bind_members(const cs_ctx_t *c, const cs_mspans_t *spans, bool e
 
 static cs_res_t bind_signature(const cs_ctx_t *c, int entity, const char *name, int group,
                                const char *signature, bool exact) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&cs_test_use_c_declaration_targets)) {
-        return bind_signature_c(c, entity, name, group, signature, exact);
-    }
-#endif
     const cs_signature_target_t input = {entity, name, group, signature, exact};
     cs_res_t out;
     mori_cs_doclink_signature_target(&declaration_api, c, c->ix->mrefs, &input, &out);
