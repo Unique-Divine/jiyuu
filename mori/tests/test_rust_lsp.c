@@ -9491,7 +9491,132 @@ TEST(rustlsp_shared_registry_regression) {
     PASS();
 }
 
+extern void cbm_run_rust_lsp_with_manifest_c(CBMArena *arena, CBMFileResult *result,
+                                              const char *source, int length, TSNode root,
+                                              const CBMCargoManifest *manifest);
+extern void cbm_run_rust_lsp_cross_with_manifest_c(
+    CBMArena *arena, const char *source, int length, const char *module, CBMRustLSPDef *defs,
+    int count, const char **names, const char **paths, int imports, TSTree *cached,
+    const CBMCargoManifest *manifest, CBMResolvedCallArray *out, CBMCallArray *synthetic);
+extern void cbm_run_rust_lsp_cross_with_registry_c(
+    CBMArena *arena, const char *source, int length, const char *module,
+    const CBMTypeRegistry *registry, const char **names, const char **paths, int imports,
+    TSTree *cached, const CBMCargoManifest *manifest, CBMResolvedCallArray *out,
+    CBMCallArray *synthetic);
+
+TEST(rustlsp_entry_points_parity) {
+    const char *sources[] = {
+        "",
+        "fn local() {} fn run() { local(); local(); }",
+        "fn run() { imported(); println!(\"{}\", imported()); }",
+        "macro_rules! wrap { () => { imported() }; } fn run() { wrap!(); }",
+        "fn run() { external::fetch(); maybe_missing(); }",
+    };
+    const char *names[] = {"imported", "imported"};
+    const char *paths[] = {"external.fetch", "external.missing"};
+    CBMRustLSPDef definitions[] = {
+        {.qualified_name = "external.fetch", .short_name = "fetch",
+         .def_module_qn = "external", .label = "Function", .return_types = "u64"},
+    };
+    CBMLSPDef shared_defs[] = {
+        {.qualified_name = "external.fetch", .short_name = "fetch", .def_module_qn = "external",
+         .label = "Function", .return_types = "u64", .lang = CBM_LANG_RUST},
+    };
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_rust()));
+    CBMArena shared_arena;
+    cbm_arena_init(&shared_arena);
+    CBMTypeRegistry *registry = cbm_rust_build_cross_registry(&shared_arena, shared_defs, 1);
+    ASSERT_NOT_NULL(registry);
+    size_t comparisons = 0;
+    for (size_t i = 0; i < sizeof(sources) / sizeof(sources[0]); i++) {
+        const char *source = sources[i];
+        int length = (int)strlen(source);
+        TSTree *tree = cbm_parse_source(parser, source, (uint32_t)length, (TSParseOptions){0});
+        ASSERT_NOT_NULL(tree);
+        TSNode root = ts_tree_root_node(tree);
+        ASSERT_FALSE(ts_node_has_error(root));
+        CBMFileResult *extraction = extract_rust(source);
+        ASSERT_NOT_NULL(extraction);
+
+        for (size_t mode = 0; mode < 5; mode++) {
+            CBMArena a, b;
+            cbm_arena_init(&a);
+            cbm_arena_init(&b);
+            CBMResolvedCallArray rust_rows = {0}, legacy_rows = {0};
+            CBMCallArray rust_synthetic = {0}, legacy_synthetic = {0};
+            if (mode == 0) {
+                CBMFileResult rust = {
+                    .defs = extraction->defs, .imports = extraction->imports,
+                    .impl_traits = extraction->impl_traits, .module_qn = extraction->module_qn,
+                };
+                CBMFileResult legacy = rust;
+                cbm_run_rust_lsp_with_manifest(&a, &rust, source, length, root, NULL);
+                cbm_run_rust_lsp_with_manifest_c(&b, &legacy, source, length, root, NULL);
+                rust_rows = rust.resolved_calls;
+                legacy_rows = legacy.resolved_calls;
+                rust_synthetic = rust.calls;
+                legacy_synthetic = legacy.calls;
+            } else if (mode < 3) {
+                TSTree *cached = mode == 2 ? tree : NULL;
+                cbm_run_rust_lsp_cross_with_manifest(
+                    &a, source, length, "demo.main", definitions, 1, names, paths, 2, cached,
+                    NULL, &rust_rows, &rust_synthetic);
+                cbm_run_rust_lsp_cross_with_manifest_c(
+                    &b, source, length, "demo.main", definitions, 1, names, paths, 2, cached,
+                    NULL, &legacy_rows, &legacy_synthetic);
+            } else {
+                TSTree *cached = mode == 4 ? tree : NULL;
+                cbm_run_rust_lsp_cross_with_registry(
+                    &a, source, length, "demo.main", registry, names, paths, 2, cached,
+                    NULL, &rust_rows, &rust_synthetic);
+                cbm_run_rust_lsp_cross_with_registry_c(
+                    &b, source, length, "demo.main", registry, names, paths, 2, cached,
+                    NULL, &legacy_rows, &legacy_synthetic);
+            }
+            if (rust_rows.count != legacy_rows.count || rust_synthetic.count != legacy_synthetic.count) {
+                printf("\n  Rust entry point mode %zu differs for %s\n", mode, source);
+            }
+            ASSERT_EQ(legacy_rows.count, rust_rows.count);
+            ASSERT_EQ(legacy_synthetic.count, rust_synthetic.count);
+            for (int j = 0; j < rust_rows.count; j++) {
+                const CBMResolvedCall *actual = &rust_rows.items[j], *expected = &legacy_rows.items[j];
+                ASSERT_STR_EQ(expected->caller_qn, actual->caller_qn);
+                ASSERT_STR_EQ(expected->callee_qn, actual->callee_qn);
+                ASSERT_STR_EQ(expected->strategy, actual->strategy);
+                ASSERT_STR_EQ(expected->reason, actual->reason);
+                ASSERT_EQ(expected->kind, actual->kind);
+                ASSERT_EQ(expected->site_start_byte, actual->site_start_byte);
+                ASSERT_EQ(expected->site_end_byte, actual->site_end_byte);
+                ASSERT_EQ(expected->source_origin, actual->source_origin);
+                ASSERT_STR_EQ(expected->callee_sig, actual->callee_sig);
+                ASSERT_TRUE(expected->confidence == actual->confidence);
+            }
+            for (int j = 0; j < rust_synthetic.count; j++) {
+                const CBMCall *actual = &rust_synthetic.items[j], *expected = &legacy_synthetic.items[j];
+                ASSERT_STR_EQ(expected->callee_name, actual->callee_name);
+                ASSERT_STR_EQ(expected->enclosing_func_qn, actual->enclosing_func_qn);
+                ASSERT_EQ(expected->site_start_byte, actual->site_start_byte);
+                ASSERT_EQ(expected->site_end_byte, actual->site_end_byte);
+                ASSERT_EQ(expected->requires_lsp_resolution, actual->requires_lsp_resolution);
+            }
+            cbm_arena_destroy(&b);
+            cbm_arena_destroy(&a);
+            comparisons++;
+        }
+        ASSERT_FALSE(ts_node_is_null(ts_tree_root_node(tree)));
+        cbm_free_result(extraction);
+        ts_tree_delete(tree);
+    }
+    cbm_arena_destroy(&shared_arena);
+    ts_parser_delete(parser);
+    printf("\n  Verified %zu Rust resolver entry-point parity cases.\n", comparisons);
+    PASS();
+}
+
 void suite_rust_lsp(void) {
+    RUN_TEST(rustlsp_entry_points_parity);
     RUN_TEST(rustlsp_shared_registry_regression);
     RUN_TEST(rustlsp_local_refinement_regression);
     RUN_TEST(rustlsp_derive_registry_regression);
