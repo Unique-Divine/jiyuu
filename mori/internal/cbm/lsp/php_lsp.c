@@ -30,7 +30,6 @@
 #include <unistd.h>
 
 #define PHP_EVAL_MAX_DEPTH 32
-#define PHP_USE_INITIAL_CAP 16
 
 extern const TSLanguage *tree_sitter_php_only(void);
 
@@ -83,32 +82,40 @@ void php_lsp_init(PHPLSPContext *ctx, CBMArena *arena, const char *source, int s
     ctx->debug = (dbg && dbg[0]);
 }
 
-void php_lsp_add_use(PHPLSPContext *ctx, const char *local_name, const char *target_qn,
-                     int use_kind) {
-    if (!local_name || !target_qn)
-        return;
-    if (ctx->use_count >= ctx->use_cap) {
-        int new_cap = ctx->use_cap ? ctx->use_cap * 2 : PHP_USE_INITIAL_CAP;
-        const char **nl = (const char **)cbm_arena_alloc(ctx->arena, (size_t)new_cap * sizeof(*nl));
-        const char **nq = (const char **)cbm_arena_alloc(ctx->arena, (size_t)new_cap * sizeof(*nq));
-        int *nk = (int *)cbm_arena_alloc(ctx->arena, (size_t)new_cap * sizeof(int));
-        if (!nl || !nq || !nk)
-            return;
-        for (int i = 0; i < ctx->use_count; i++) {
-            nl[i] = ctx->use_local_names[i];
-            nq[i] = ctx->use_target_qns[i];
-            nk[i] = (int)ctx->use_kinds[i];
-        }
-        ctx->use_local_names = nl;
-        ctx->use_target_qns = nq;
-        /* re-cast to the enum-typed pointer */
-        ctx->use_kinds = (void *)nk;
-        ctx->use_cap = new_cap;
-    }
-    ctx->use_local_names[ctx->use_count] = cbm_arena_strdup(ctx->arena, local_name);
-    ctx->use_target_qns[ctx->use_count] = cbm_arena_strdup(ctx->arena, target_qn);
-    ((int *)ctx->use_kinds)[ctx->use_count] = use_kind;
-    ctx->use_count++;
+typedef struct {
+    CBMArena *arena;
+    const char **names;
+    const char **targets;
+    int *kinds;
+    int count;
+    int capacity;
+} CBMPHPUseTable;
+
+CBMPHPUseTable cbm_php_use_table(const PHPLSPContext *ctx);
+void cbm_php_write_use_table(PHPLSPContext *ctx, const CBMPHPUseTable *table);
+int cbm_php_first_use_index(PHPLSPContext *ctx, const char *name);
+int cbm_php_next_use_index(const PHPLSPContext *ctx, const char *name, int index);
+
+CBMPHPUseTable cbm_php_use_table(const PHPLSPContext *ctx) {
+    return (CBMPHPUseTable){ctx->arena, ctx->use_local_names, ctx->use_target_qns,
+                            (int *)ctx->use_kinds, ctx->use_count, ctx->use_cap};
+}
+
+void cbm_php_write_use_table(PHPLSPContext *ctx, const CBMPHPUseTable *table) {
+    ctx->use_local_names = table->names;
+    ctx->use_target_qns = table->targets;
+    ctx->use_kinds = (void *)table->kinds;
+    ctx->use_count = table->count;
+    ctx->use_cap = table->capacity;
+}
+
+int cbm_php_first_use_index(PHPLSPContext *ctx, const char *name) {
+    return cbm_name_rows_first(&ctx->use_rows, ctx->arena, ctx->use_local_names,
+                               ctx->use_count, name);
+}
+
+int cbm_php_next_use_index(const PHPLSPContext *ctx, const char *name, int index) {
+    return cbm_name_rows_next(&ctx->use_rows, ctx->use_local_names, ctx->use_count, name, index);
 }
 
 /* The registry's free functions of this short name, in registration order, through
@@ -120,21 +127,6 @@ static void php_free_funcs_by_name(const CBMTypeRegistry *reg, const char *name,
     cbm_registry_free_funcs_by_short_name(reg, name, it);
     if (it->chain_idx < 0 && !reg->ffunc_short_buckets)
         it->tail_i = 0;
-}
-
-/* The uses with this local name, in table order (lsp_name_rows.h): a scan per
- * name made a file of thousands of `use` declarations quadratic. */
-static const char *find_use(PHPLSPContext *ctx, const char *local_name, int kind) {
-    for (int i = cbm_name_rows_first(&ctx->use_rows, ctx->arena, ctx->use_local_names,
-                                     ctx->use_count, local_name);
-         i >= 0; i = cbm_name_rows_next(&ctx->use_rows, ctx->use_local_names, ctx->use_count,
-                                        local_name, i)) {
-        if ((int)ctx->use_kinds[i] != kind)
-            continue;
-        if (strcmp(ctx->use_local_names[i], local_name) == 0)
-            return ctx->use_target_qns[i];
-    }
-    return NULL;
 }
 
 typedef struct {
@@ -149,16 +141,11 @@ typedef struct {
 } CBMPHPScopeView;
 
 CBMPHPScopeView cbm_php_scope_view(const PHPLSPContext *ctx);
-const char *cbm_php_find_class_use(PHPLSPContext *ctx, const char *name);
 
 CBMPHPScopeView cbm_php_scope_view(const PHPLSPContext *ctx) {
     return (CBMPHPScopeView){ctx->arena, ctx->current_scope, ctx->enclosing_func_qn,
                             ctx->enclosing_class_qn, ctx->enclosing_parent_qn, ctx->module_qn,
                             ctx->registry, ctx->current_namespace_qn};
-}
-
-const char *cbm_php_find_class_use(PHPLSPContext *ctx, const char *name) {
-    return find_use(ctx, name, CBM_PHP_USE_CLASS);
 }
 
 /* Type and method lookup live in php_resolver/ (Rust): cbm_php_lookup_type,
@@ -423,7 +410,6 @@ typedef struct {
 
 typedef void (*CBMPHPFunctionVisitor)(void *, const CBMRegisteredFunc *);
 CBMPHPCallFunctionView cbm_php_call_function_view(const CBMRegisteredFunc *row);
-const char *cbm_php_find_function_use(PHPLSPContext *ctx, const char *name);
 void cbm_php_visit_short_functions(const PHPLSPContext *ctx, const char *name,
                                    CBMPHPFunctionVisitor visit, void *data);
 const char *cbm_php_eval_receiver(PHPLSPContext *ctx, const TSNode *node);
@@ -434,10 +420,6 @@ extern void cbm_php_resolve_call(PHPLSPContext *ctx, const TSNode *call, int kin
 
 CBMPHPCallFunctionView cbm_php_call_function_view(const CBMRegisteredFunc *row) {
     return (CBMPHPCallFunctionView){row->qualified_name, row->receiver_type, row->short_name};
-}
-
-const char *cbm_php_find_function_use(PHPLSPContext *ctx, const char *name) {
-    return find_use(ctx, name, CBM_PHP_USE_FUNCTION);
 }
 
 void cbm_php_visit_short_functions(const PHPLSPContext *ctx, const char *name,
@@ -1080,131 +1062,77 @@ void cbm_run_php_lsp_cross(CBMArena *arena, const char *source, int source_len,
                                         NULL);
 }
 
+typedef struct {
+    TSParser *parser;
+    TSTree *tree;
+    TSNode root;
+} CBMPHPCrossTree;
+
+typedef struct {
+    CBMArena *arena;
+    CBMArena *index_arena;
+    CBMTypeRegistry *registry;
+    PHPLSPContext *context;
+    const char *source;
+    int source_len;
+    const char *module_qn;
+    const CBMLSPDef *defs;
+    int def_count;
+    const char **import_names;
+    const char **import_qns;
+    int import_count;
+    TSTree *cached_tree;
+    CBMResolvedCallArray *out;
+    const CBMPHPImportBindings *bindings;
+} CBMPHPCrossRun;
+
+extern void cbm_php_run_cross_rust(const CBMPHPCrossRun *run);
+bool cbm_php_prepare_cross_tree(const char *source, int source_len, TSTree *cached,
+                                 CBMPHPCrossTree *parsed);
+int cbm_php_active_use_count(const PHPLSPContext *ctx);
+
+bool cbm_php_prepare_cross_tree(const char *source, int source_len, TSTree *cached,
+                                 CBMPHPCrossTree *parsed) {
+    parsed->tree = cached;
+    if (!cached) {
+        parsed->parser = ts_parser_new();
+        if (!parsed->parser)
+            return false;
+        ts_parser_set_language(parsed->parser, tree_sitter_php_only());
+        parsed->tree = cbm_parse_source(parsed->parser, source, (uint32_t)source_len, (TSParseOptions){0});
+        if (!parsed->tree)
+            return false;
+    }
+    parsed->root = ts_tree_root_node(parsed->tree);
+    return true;
+}
+
+int cbm_php_active_use_count(const PHPLSPContext *ctx) {
+    return ctx->use_count;
+}
+
 void cbm_run_php_lsp_cross_with_bindings(CBMArena *arena, const char *source, int source_len,
                                          const char *module_qn, CBMLSPDef *defs, int def_count,
                                          const char **import_names, const char **import_qns,
                                          int import_count, TSTree *cached_tree,
                                          CBMResolvedCallArray *out,
                                          const CBMPHPImportBindings *bindings) {
-    if (!arena || !source || source_len <= 0 || !out)
-        return;
-    /* The retained source is the file on disk; read it the way the per-file
-     * extract did, so the cached tree and node text agree (#2000). */
-    source = cbm_php_mask_inline_html(arena, source, source_len);
-
-    TSParser *parser = NULL;
-    TSTree *tree = cached_tree;
-    bool owns_tree = false;
-    if (!tree) {
-        parser = ts_parser_new();
-        if (!parser)
-            return;
-        ts_parser_set_language(parser, tree_sitter_php_only());
-        tree = cbm_parse_source(parser, source, (uint32_t)source_len, (TSParseOptions){0});
-        owns_tree = true;
-        if (!tree) {
-            ts_parser_delete(parser);
-            return;
-        }
-    }
-    TSNode root = ts_tree_root_node(tree);
-
-    CBMTypeRegistry reg;
-    cbm_registry_init(&reg, arena);
-    cbm_php_stdlib_register(&reg, arena);
-    /* Index allocations go to a per-call scratch arena: reg's arena is the
-     * pipeline-lifetime result arena, and per-file bucket allocations there
-     * accumulate GBs across a large repo. The scratch dies with this call. */
-    CBMArena idx_arena;
-    cbm_arena_init(&idx_arena);
-    cbm_php_register_lsp_defs(arena, &idx_arena, &reg, defs, def_count);
-
-    /* Finalize registry — O(1) lookups. See go_lsp.c "3c. Finalize"
-     * comment for the rationale. */
-    cbm_registry_finalize_into(&reg, &idx_arena);
-
-    PHPLSPContext ctx;
-    php_lsp_init(&ctx, arena, source, source_len, &reg, module_qn, out);
-
-    /* Caller-supplied imports register first. process_file's own AST walk
-     * adds file-internal `use` declarations on top of these. */
-    if (!php_lsp_bind_pipeline_imports(&ctx, bindings, defs, def_count)) {
-        for (int i = 0; i < import_count; i++) {
-            if (import_names && import_qns && import_names[i] && import_qns[i]) {
-                php_lsp_add_use(&ctx, import_names[i], import_qns[i], CBM_PHP_USE_CLASS);
-            }
-        }
-    }
-    int supplied_use_count = ctx.use_count;
-
-    /* Class field collection — same flow as cbm_run_php_lsp. Walks the AST
-     * to populate typed-property field maps so $this->prop and $obj->prop
-     * resolve to the right type during the call walk. */
-    {
-        cbm_php_collect_file_declarations(&ctx, &root);
-        php_lsp_collect_external_uses(&ctx, bindings);
-        cbm_php_refine_lsp_registry(&ctx, &reg, root);
-        ctx.current_namespace_qn = "";
-        /* Reset to caller-supplied uses only — process_file re-adds AST uses. */
-        ctx.use_count = supplied_use_count;
-        ctx.use_rows = (CBMNameRows){0};
-    }
-
-    php_lsp_process_file(&ctx, root);
-    cbm_arena_destroy(&idx_arena);
-
-    if (owns_tree && tree)
-        ts_tree_delete(tree);
-    if (parser)
-        ts_parser_delete(parser);
+    CBMArena index_arena;
+    CBMTypeRegistry registry;
+    PHPLSPContext context;
+    const CBMPHPCrossRun run = {
+        arena, &index_arena, &registry, &context, source, source_len, module_qn,
+        defs, def_count, import_names, import_qns, import_count, cached_tree, out, bindings,
+    };
+    cbm_php_run_cross_rust(&run);
 }
+
+extern void cbm_php_run_batch_rust(CBMArena *arena, CBMArena *scratch,
+                                    const CBMBatchPHPLSPFile *files, int file_count,
+                                    CBMResolvedCallArray *out);
 
 void cbm_batch_php_lsp_cross(CBMArena *arena, CBMBatchPHPLSPFile *files, int file_count,
                              CBMResolvedCallArray *out) {
-    if (!arena || !files || file_count <= 0 || !out)
-        return;
-
-    for (int f = 0; f < file_count; f++) {
-        CBMBatchPHPLSPFile *file = &files[f];
-        memset(&out[f], 0, sizeof(CBMResolvedCallArray));
-        if (!file->source || file->source_len <= 0)
-            continue;
-
-        CBMArena file_arena;
-        cbm_arena_init(&file_arena);
-
-        CBMResolvedCallArray file_out;
-        memset(&file_out, 0, sizeof(file_out));
-
-        cbm_run_php_lsp_cross(&file_arena, file->source, file->source_len, file->module_qn,
-                              file->defs, file->def_count, file->import_names, file->import_qns,
-                              file->import_count, file->cached_tree, &file_out);
-
-        if (file_out.count > 0) {
-            out[f].count = file_out.count;
-            out[f].items = (CBMResolvedCall *)cbm_arena_alloc(arena, (size_t)file_out.count *
-                                                                         sizeof(CBMResolvedCall));
-            if (out[f].items) {
-                for (int j = 0; j < file_out.count; j++) {
-                    CBMResolvedCall *src = &file_out.items[j];
-                    CBMResolvedCall *dst = &out[f].items[j];
-                    memset(dst, 0, sizeof(*dst));
-                    dst->caller_qn =
-                        src->caller_qn ? cbm_arena_strdup(arena, src->caller_qn) : NULL;
-                    dst->callee_qn =
-                        src->callee_qn ? cbm_arena_strdup(arena, src->callee_qn) : NULL;
-                    dst->strategy = src->strategy ? cbm_arena_strdup(arena, src->strategy) : NULL;
-                    dst->confidence = src->confidence;
-                    dst->reason = src->reason ? cbm_arena_strdup(arena, src->reason) : NULL;
-                    dst->kind = src->kind;
-                    dst->site_start_byte = src->site_start_byte;
-                    dst->site_end_byte = src->site_end_byte;
-                }
-            } else {
-                out[f].count = 0;
-            }
-        }
-
-        cbm_arena_destroy(&file_arena);
-    }
+    CBMArena scratch;
+    cbm_php_run_batch_rust(arena, &scratch, files, file_count, out);
 }

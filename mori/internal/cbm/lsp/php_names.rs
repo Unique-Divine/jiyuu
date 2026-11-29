@@ -5,6 +5,7 @@ use std::ptr;
 
 use crate::native_type_registry::{Arena, TypeRegistry, cbm_arena_alloc};
 use crate::php_resolver::native::PhpContext;
+use crate::php_use_table::{CLASS, cbm_php_find_use};
 
 #[repr(C)]
 pub(crate) struct ScopeView {
@@ -20,10 +21,6 @@ pub(crate) struct ScopeView {
 
 unsafe extern "C" {
     pub(crate) fn cbm_php_scope_view(ctx: *const PhpContext) -> ScopeView;
-    fn cbm_php_find_class_use(
-        ctx: *mut PhpContext,
-        name: *const c_char,
-    ) -> *const c_char;
     fn cbm_arena_strndup(
         arena: *mut c_void,
         text: *const c_char,
@@ -150,7 +147,7 @@ pub(crate) unsafe extern "C" fn php_resolve_class_name(
     let first = unsafe {
         cbm_arena_strndup(view.arena.cast(), name.as_ptr().cast(), split)
     };
-    let target = unsafe { cbm_php_find_class_use(ctx, first) };
+    let target = unsafe { cbm_php_find_use(ctx, first, CLASS) };
     if !target.is_null() {
         if separator.is_some() {
             let rest = unsafe { dotted(view.arena, &name[split..]) };
