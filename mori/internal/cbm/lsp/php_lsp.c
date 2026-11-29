@@ -94,53 +94,6 @@ static TSNode child_named(TSNode parent, const char *kind) {
     return null_node;
 }
 
-/* PHP qualified names use "." in the graph (project.path.module.class[.method]).
- * Convert "App\\Models\\User" to "App.Models.User" so we can compose with
- * module_qn (which already uses ".") and look up registry entries. */
-char *cbm_php_ns_to_dot_c(CBMArena *a, const char *ns) {
-    if (!ns)
-        return NULL;
-    size_t n = strlen(ns);
-    char *out = (char *)cbm_arena_alloc(a, n + 1);
-    if (!out)
-        return NULL;
-    for (size_t i = 0; i < n; i++) {
-        char c = ns[i];
-        out[i] = (c == '\\') ? '.' : c;
-    }
-    out[n] = '\0';
-    /* Trim leading dot from "\\Foo". */
-    if (out[0] == '.')
-        return out + 1;
-    return out;
-}
-
-/* Return the substring after the last '.' or '\\'. */
-const char *cbm_php_short_name_c(const char *qn) {
-    if (!qn)
-        return NULL;
-    const char *last = qn;
-    for (const char *p = qn; *p; p++) {
-        if (*p == '.' || *p == '\\')
-            last = p + 1;
-    }
-    return last;
-}
-
-bool cbm_php_is_builtin_type_name_c(const char *n) {
-    if (!n)
-        return false;
-    static const char *const builtins[] = {
-        "int",   "integer",  "float",    "double", "string", "bool",   "boolean",
-        "array", "callable", "iterable", "object", "void",   "mixed",  "never",
-        "null",  "true",     "false",    "self",   "static", "parent", NULL};
-    for (int i = 0; builtins[i]; i++) {
-        if (strcmp(n, builtins[i]) == 0)
-            return true;
-    }
-    return false;
-}
-
 /* ── init / context ─────────────────────────────────────────────── */
 
 void php_lsp_init(PHPLSPContext *ctx, CBMArena *arena, const char *source, int source_len,
@@ -231,68 +184,6 @@ CBMPHPClassNameView cbm_php_class_name_view(const PHPLSPContext *ctx) {
 
 const char *cbm_php_find_class_use(PHPLSPContext *ctx, const char *name) {
     return find_use(ctx, name, CBM_PHP_USE_CLASS);
-}
-
-/* Resolve a class identifier to a fully-qualified registry key.
- *   - Fully-qualified ("\\Foo\\Bar"):       FOO.BAR — strip leading slash.
- *   - Aliased / single segment matches a use:  the use target.
- *   - First segment matches a use:               substitute and append remainder.
- *   - Otherwise:                                 prefix with current_namespace_qn (or module).
- *
- * Returns an arena-allocated string in dotted form. May return NULL for builtins. */
-const char *php_resolve_class_name_c(PHPLSPContext *ctx, const char *name) {
-    if (!name || !*name)
-        return NULL;
-
-    /* Self / static / parent are class-relative pseudo-types and must be
-     * checked BEFORE the builtin-name check, since they're listed as
-     * builtins above for type-parsing purposes. */
-    if (strcmp(name, "self") == 0 || strcmp(name, "static") == 0) {
-        return ctx->enclosing_class_qn;
-    }
-    if (strcmp(name, "parent") == 0) {
-        return ctx->enclosing_parent_qn;
-    }
-    if (cbm_php_is_builtin_type_name_c(name))
-        return NULL;
-
-    /* Fully-qualified — leading backslash. */
-    if (name[0] == '\\') {
-        return cbm_php_ns_to_dot_c(ctx->arena, name + 1);
-    }
-
-    /* Split first segment. */
-    const char *sep = name;
-    while (*sep && *sep != '\\')
-        sep++;
-    char *first;
-    if (*sep) {
-        first = cbm_arena_strndup(ctx->arena, name, (size_t)(sep - name));
-    } else {
-        first = cbm_arena_strdup(ctx->arena, name);
-    }
-
-    const char *use_target = find_use(ctx, first, CBM_PHP_USE_CLASS);
-    if (use_target) {
-        if (*sep) {
-            /* use App\\Models as M;  M\\User -> App.Models.User */
-            return cbm_arena_sprintf(ctx->arena, "%s%s", use_target,
-                                     cbm_php_ns_to_dot_c(ctx->arena, sep));
-        }
-        return use_target;
-    }
-
-    /* Fallback for a same-file class reference: prefer module_qn-prefixed QN
-     * because that's what the unified extractor records. The PHP namespace
-     * declaration is *not* incorporated into the unified extractor's QNs
-     * (defs are keyed by file path + class name), so building from
-     * current_namespace_qn here would diverge and miss every same-file
-     * lookup. */
-    if (ctx->module_qn && ctx->module_qn[0]) {
-        return cbm_arena_sprintf(ctx->arena, "%s.%s", ctx->module_qn,
-                                 cbm_php_ns_to_dot_c(ctx->arena, name));
-    }
-    return cbm_php_ns_to_dot_c(ctx->arena, name);
 }
 
 /* Type and method lookup live in php_resolver/ (Rust): cbm_php_lookup_type,

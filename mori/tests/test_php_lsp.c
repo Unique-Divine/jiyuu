@@ -7065,7 +7065,7 @@ TEST(phplsp_phpdoc_comments_and_tags) {
     PASS();
 }
 
-TEST(phplsp_class_name_parity) {
+TEST(phplsp_class_names) {
 #define LONG_PHP_NAME "A1234567890123456789012345678901234567890123456789012345678901234567890Class"
     static const struct {
         const char *name;
@@ -7138,27 +7138,22 @@ TEST(phplsp_class_name_parity) {
         php_lsp_add_use(&ctx, "Alias", "Vendor.Models", CBM_PHP_USE_CLASS);
         php_lsp_add_use(&ctx, "Alias", "Vendor.Second", CBM_PHP_USE_CLASS);
         for (size_t j = 0; j < class_count; j++) {
-            const char *c = php_resolve_class_name_c(&ctx, classes[j].name);
-            const char *rust = php_resolve_class_name(&ctx, classes[j].name);
+            const char *actual = php_resolve_class_name(&ctx, classes[j].name);
             const char *expected = i == 0 ? classes[j].in_class : classes[j].without_module;
-            if (!phplookup_same(c, rust) || !phplookup_same(rust, expected)) {
-                printf("\n  PHP class-name case %zu in context %zu: C [%s], Rust [%s], expected [%s]\n",
-                       j, i, c ? c : "(null)", rust ? rust : "(null)",
-                       expected ? expected : "(null)");
+            if (!phplookup_same(actual, expected)) {
+                printf("\n  PHP class-name case %zu in context %zu: got [%s], expected [%s]\n",
+                       j, i, actual ? actual : "(null)", expected ? expected : "(null)");
                 mismatches++;
             }
         }
     }
     for (size_t i = 0; i < name_count; i++) {
-        const char *c_dotted = cbm_php_ns_to_dot_c(&arena, names[i].input);
-        const char *rust_dotted = cbm_php_ns_to_dot(&arena, names[i].input);
-        const char *c_short = cbm_php_short_name_c(names[i].input);
-        const char *rust_short = cbm_php_short_name(names[i].input);
-        if (!phplookup_same(c_dotted, rust_dotted) || !phplookup_same(rust_dotted, names[i].dotted) ||
-            !phplookup_same(c_short, rust_short) || !phplookup_same(rust_short, names[i].short_name)) {
-            printf("\n  PHP name case %zu: C [%s, %s], Rust [%s, %s], expected [%s, %s]\n", i,
-                   c_dotted ? c_dotted : "(null)", c_short ? c_short : "(null)",
-                   rust_dotted ? rust_dotted : "(null)", rust_short ? rust_short : "(null)",
+        const char *dotted = cbm_php_ns_to_dot(&arena, names[i].input);
+        const char *short_name = cbm_php_short_name(names[i].input);
+        if (!phplookup_same(dotted, names[i].dotted) ||
+            !phplookup_same(short_name, names[i].short_name)) {
+            printf("\n  PHP name case %zu: got [%s, %s], expected [%s, %s]\n", i,
+                   dotted ? dotted : "(null)", short_name ? short_name : "(null)",
                    names[i].dotted ? names[i].dotted : "(null)",
                    names[i].short_name ? names[i].short_name : "(null)");
             mismatches++;
@@ -7167,17 +7162,16 @@ TEST(phplsp_class_name_parity) {
     for (size_t i = 0; i < builtin_count + other_count; i++) {
         bool expected = i < builtin_count;
         const char *name = expected ? builtins[i] : other_names[i - builtin_count];
-        bool c = cbm_php_is_builtin_type_name_c(name);
-        bool rust = cbm_php_is_builtin_type_name(name);
-        if (c != rust || rust != expected) {
-            printf("\n  PHP builtin name %s: C %d, Rust %d, expected %d\n",
-                   name ? name : "(null)", c, rust, expected);
+        bool actual = cbm_php_is_builtin_type_name(name);
+        if (actual != expected) {
+            printf("\n  PHP builtin name %s: got %d, expected %d\n",
+                   name ? name : "(null)", actual, expected);
             mismatches++;
         }
     }
     cbm_arena_destroy(&arena);
     ASSERT_EQ(0, mismatches);
-    printf("\n  Compared %zu PHP class lookups, %zu name spellings, and %zu builtin checks in C and Rust.\n",
+    printf("\n  Checked %zu PHP class lookups, %zu name spellings, and %zu builtin checks.\n",
            module_count * class_count, name_count, builtin_count + other_count);
     PASS();
 }
@@ -7187,7 +7181,7 @@ SUITE(php_lsp) {
     RUN_TEST(phplsp_namespace_and_use_declarations);
     RUN_TEST(phplsp_phpdoc_types);
     RUN_TEST(phplsp_phpdoc_comments_and_tags);
-    RUN_TEST(phplsp_class_name_parity);
+    RUN_TEST(phplsp_class_names);
     RUN_TEST(phplsp_project_function_binding_keeps_its_exact_target);
     RUN_TEST(phplsp_vendor_function_and_const_do_not_veto_project_class_alias);
     RUN_TEST(phplsp_vendor_complete_empty_is_distinct_from_unknown);

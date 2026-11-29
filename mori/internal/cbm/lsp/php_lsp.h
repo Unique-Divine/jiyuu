@@ -121,11 +121,6 @@ char *cbm_php_ns_to_dot(CBMArena *arena, const char *name);
 const char *cbm_php_short_name(const char *name);
 bool cbm_php_is_builtin_type_name(const char *name);
 
-const char *php_resolve_class_name_c(PHPLSPContext *ctx, const char *name);
-char *cbm_php_ns_to_dot_c(CBMArena *arena, const char *name);
-const char *cbm_php_short_name_c(const char *name);
-bool cbm_php_is_builtin_type_name_c(const char *name);
-
 /* Look up a method on a class, walking parent chain (registry-based).
  * Implemented in Rust (php_resolver/native.rs). */
 const CBMRegisteredFunc *php_lookup_method(PHPLSPContext *ctx, const char *class_qn,
