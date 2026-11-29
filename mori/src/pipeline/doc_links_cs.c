@@ -2019,14 +2019,6 @@ static cs_mb_t members_result(const cs_ctx_t *c, int ent, const cs_query_t *q, c
     return decision.state;
 }
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static cs_mb_t members_plain(const cs_ctx_t *c, int ent, const cs_query_t *q, bool exact,
-                             cs_res_t *res) {
-    const cs_use_t use = {.exact = exact};
-    return members_result(c, ent, q, &use, res);
-}
-#endif
-
 /* True when a part of the type `ent` that this reference does not see
  * declares `name`. `ent` is a shared trees' declaration that assemblies have
  * as a part of their type, seen here without one of them: the reference
@@ -2061,40 +2053,6 @@ static bool unseen_part_declares(const cs_ctx_t *c, int ent, const char *name, i
     return lo < hi && (ix->extras[lo].prod || !c->prod);
 }
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-/* The reason for a member a type does not show (`name`, when it has one). */
-static cs_res_t member_unfound(const cs_ctx_t *c, int ent, const char *name, int arity) {
-    const cs_entity_t *e = &c->ix->ents[ent];
-    cs_why_t why = CS_WHY_PARTS;
-    if (name && unseen_part_declares(c, ent, name, arity, false, &why)) {
-        return res_ambiguous(why);
-    }
-    if (e->incomplete) {
-        return res_unres(CBM_DOCLINK_REASON_GRAPH_GAP); /* a parse error hides members */
-    }
-    return res_unres(e->open_any ? CBM_DOCLINK_REASON_EXTERNAL : CBM_DOCLINK_REASON_MISSING);
-}
-
-/* A member the implementation does not show because a parse error hides it,
- * looked up in the stubs that stand for this declaration (stub_user). true
- * when a stub binds it: never an exact binding. */
-static bool stub_member(const cs_ctx_t *c, int ent, const cs_query_t *q, const cs_use_t *u,
-                        cs_res_t *res) {
-    int stubs = c->ix->ents[ent].incomplete ? stub_user(c->ix, ent) : CS_NONE;
-    cs_res_t of_stubs = res_unres(CBM_DOCLINK_REASON_MISSING);
-    cs_use_t via = *u;
-    via.exact = false;
-    via.exact_type = false;
-    if (stubs < 0 || members_result(c, stubs, q, &via, &of_stubs) != CS_MB_RES ||
-        of_stubs.st != CS_OK) {
-        return false;
-    }
-    of_stubs.exact = false;
-    *res = of_stubs;
-    return true;
-}
-#endif
-
 /* True when `ent` declares an instance constructor without parameters. */
 static bool declares_default_ctor(const cs_ctx_t *c, int ent) {
     const cs_index_t *ix = c->ix;
@@ -2108,59 +2066,6 @@ static bool declares_default_ctor(const cs_ctx_t *c, int ent) {
     }
     return false;
 }
-
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-/* A constructor of `ent`. A type has the instance constructors its source
- * writes (a primary constructor among them: the scope records it), and ones
- * no source writes: the parameterless one of a struct, and of a class or
- * record that writes none; a record's copy constructor. Those are declared
- * and have no node. No constructor is inherited. */
-static cs_res_t ctor_result(const cs_ctx_t *c, int ent, const cs_use_t *u) {
-    const cs_entity_t *e = &c->ix->ents[ent];
-    cs_query_t q = {.name = e->name, .arity = CS_ARITY_NONE, .ctors = true, .kind = 'c'};
-    cs_res_t res = res_unres(CBM_DOCLINK_REASON_MISSING);
-    cs_mb_t st = members_result(c, ent, &q, u, &res);
-    bool value_type = e->kind == 's' || e->kind == 't';
-    bool record = e->kind == 'r' || e->kind == 't';
-    if (st == CS_MB_RES) {
-        /* a struct has its parameterless constructor beside the one it writes */
-        bool second =
-            !u->has_params && value_type && res.st == CS_OK && !declares_default_ctor(c, ent);
-        return second ? res_ambiguous(CS_WHY_SCOPE) : res;
-    }
-    if (st == CS_MB_INVISIBLE) {
-        return res_unres(CBM_DOCLINK_REASON_TEST_ONLY);
-    }
-    if (e->incomplete) {
-        return res_unres(CBM_DOCLINK_REASON_GRAPH_GAP);
-    }
-    bool supplied = value_type || (st == CS_MB_NONE && (e->kind == 'c' || e->kind == 'r'));
-    if (supplied && (!u->has_params || u->r->nparams == 0)) {
-        return res_unres(CBM_DOCLINK_REASON_GRAPH_GAP);
-    }
-    if (record && u->has_params && u->r->nparams == SKIP_ONE &&
-        strcmp(u->r->params[0], e->name) == 0) {
-        return res_unres(CBM_DOCLINK_REASON_GRAPH_GAP);
-    }
-    return res_unres(CBM_DOCLINK_REASON_MISSING);
-}
-
-/* The static constructor of `ent` (a doc ID's `#cctor`). */
-static cs_res_t static_ctor_result(const cs_ctx_t *c, int ent, bool exact) {
-    cs_query_t q = {.name = c->ix->ents[ent].name,
-                    .arity = CS_ARITY_NONE,
-                    .statics = true,
-                    .ctors = true,
-                    .kind = 'c'};
-    cs_res_t res = res_unres(CBM_DOCLINK_REASON_MISSING);
-    cs_mb_t st = members_plain(c, ent, &q, exact, &res);
-    if (st == CS_MB_RES) {
-        return res;
-    }
-    return st == CS_MB_INVISIBLE ? res_unres(CBM_DOCLINK_REASON_TEST_ONLY)
-                                 : member_unfound(c, ent, NULL, CS_ARITY_NONE);
-}
-#endif
 
 /* ── Scope lookup ────────────────────────────────────────────────── */
 
@@ -2724,29 +2629,6 @@ static void lookup(const cs_ctx_t *c, const cs_query_t *q, cs_found_t *fd, bool 
     cs_work(out.visits);
 }
 
-/* ── Paths ───────────────────────────────────────────────────────── */
-
-typedef enum {
-    CS_TP_TYPE = 0, /* the path names the type `ent` */
-    CS_TP_NS,       /* ... the namespace `ns` */
-    CS_TP_PARTIAL,  /* the type `ent` was reached; it has no type by the next segment */
-    CS_TP_NSFAIL,   /* the namespace `ns` was reached; it has nothing by the next segment */
-    CS_TP_RES,      /* `res` is the answer */
-} cs_tp_kind_t;
-
-typedef struct {
-    cs_tp_kind_t st;
-    int ent;
-    int ns;
-    bool exact;           /* the path itself is a qualified name (or an alias, or absolute) */
-    bool in_ns;           /* its first segment is of an enclosing namespace (or absolute): one
-                           * more segment makes a qualified name of it */
-    const cs_seg_t *next; /* CS_TP_PARTIAL: the segment the type has nothing by */
-    bool joined;          /* a segment is one type only because a contract is joined to its
-                           * implementation: nothing bound through the path is exact */
-    cs_res_t res;
-} cs_tp_t;
-
 /* An open scope: a using in view names a namespace or type the repository
  * does not declare, or the project's global usings could not be evaluated.
  * A name found nowhere may come from there. */
@@ -2756,55 +2638,6 @@ static bool scope_open(const cs_ctx_t *c) {
     }
     return c->f->regions[c->region].open;
 }
-
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-/* Why a simple name was found at no scope level. */
-static cs_res_t simple_unfound(const cs_ctx_t *c) {
-    const cs_index_t *ix = c->ix;
-    if (scope_open(c)) {
-        return res_unres(CBM_DOCLINK_REASON_EXTERNAL);
-    }
-    bool hidden = false;
-    for (int t = c->type; t >= 0; t = c->f->types[t].outer) {
-        const cs_entity_t *e = &ix->ents[c->f->types[t].entity];
-        if (e->open_any) {
-            return res_unres(CBM_DOCLINK_REASON_EXTERNAL); /* a base outside the repository */
-        }
-        hidden = hidden || e->incomplete;
-    }
-    /* An enclosing type with members a parse error hides: the name may be
-     * one of them. */
-    return res_unres(hidden ? CBM_DOCLINK_REASON_GRAPH_GAP : CBM_DOCLINK_REASON_MISSING);
-}
-
-/* A namespace as a reference's target: declared, and without a node. */
-static cs_res_t namespace_result(void) {
-    return res_unres(CBM_DOCLINK_REASON_GRAPH_GAP);
-}
-
-/* The reason for a path that ended at a namespace without the next name: a
- * namespace the repository declares has no such type (missing); one it only
- * has namespaces under, and the global one, hold nothing of the repository
- * (the name is outside) -- and so is what a standard-library namespace lacks,
- * declared or not. */
-static cs_res_t namespace_unfound(const cs_ctx_t *c, int ns) {
-    const cs_ns_t *n = &c->ix->nss[ns];
-    return res_unres((n->declared && !n->standard) ? CBM_DOCLINK_REASON_MISSING
-                                                   : CBM_DOCLINK_REASON_EXTERNAL);
-}
-
-/* The reason for a path that did not come to a type or a namespace. */
-static cs_res_t path_unfound(const cs_ctx_t *c, const cs_tp_t *tp) {
-    if (tp->st == CS_TP_RES) {
-        return tp->res;
-    }
-    if (tp->st == CS_TP_NSFAIL) {
-        return namespace_unfound(c, tp->ns);
-    }
-    return member_unfound(c, tp->ent, tp->next ? tp->next->name : NULL,
-                          tp->next ? tp->next->arity : CS_ARITY_NONE);
-}
-#endif
 
 /* ── Members of a type ───────────────────────────────────────────── */
 
@@ -2880,38 +2713,6 @@ static bool inherited_result(const cs_ctx_t *c, int ent, const cs_seg_t *seg, co
     return false;
 }
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-/* A property or an event by its accessor's name (get_X, set_X; add_X,
- * remove_X). The compiler binds the accessor; the graph keeps an accessor in
- * its property or event, so that is the node. An indexer's accessors
- * (get_Item, set_Item) have none. */
-static bool accessor_result(const cs_ctx_t *c, int ent, const cs_seg_t *seg, bool exact,
-                            cs_res_t *res) {
-    static const struct {
-        const char *prefix;
-        char kind;
-    } acc[] = {{"get_", 'p'}, {"set_", 'p'}, {"add_", 'e'}, {"remove_", 'e'}};
-    for (size_t a = 0; seg->arity <= 0 && a < sizeof(acc) / sizeof(acc[0]); a++) {
-        size_t al = strlen(acc[a].prefix);
-        if (strncmp(seg->name, acc[a].prefix, al) != 0 || !seg->name[al]) {
-            continue;
-        }
-        cs_query_t q = {.name = seg->name + al, .arity = CS_ARITY_NONE, .kind = acc[a].kind};
-        cs_mb_t st = members_plain(c, ent, &q, exact, res);
-        if (st == CS_MB_INVISIBLE) {
-            *res = res_unres(CBM_DOCLINK_REASON_TEST_ONLY);
-        } else if (st != CS_MB_RES && acc[a].kind == 'p' && strcmp(q.name, "Item") == 0 &&
-                   special_declared(c, ent, "this")) {
-            *res = res_unres(CBM_DOCLINK_REASON_GRAPH_GAP);
-        } else if (st != CS_MB_RES) {
-            continue;
-        }
-        return true;
-    }
-    return false;
-}
-#endif
-
 typedef struct {
     const char *name;
     int arity;
@@ -2961,41 +2762,6 @@ typedef struct {
     int (*stub)(const cs_ctx_t *, int);
 } cs_outcome_api_t;
 
-typedef struct {
-    cs_res_t (*path_unfound)(const cs_ctx_t *, const cs_tp_t *);
-    cs_res_t (*namespace_result)(void);
-    cs_res_t (*namespace_unfound)(const cs_ctx_t *, int);
-    cs_res_t (*constructor)(const cs_ctx_t *, int, const cs_use_t *);
-    cs_res_t (*static_constructor)(const cs_ctx_t *, int, bool);
-    bool (*accessor)(const cs_ctx_t *, int, const cs_seg_t *, bool, cs_res_t *);
-    bool (*stub)(const cs_ctx_t *, int, const cs_query_t *, const cs_use_t *, cs_res_t *);
-    cs_res_t (*member_unfound)(const cs_ctx_t *, int, const char *, int);
-    cs_res_t (*simple_unfound)(const cs_ctx_t *);
-} cs_legacy_outcomes_t;
-
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static atomic_bool cs_test_use_c_outcomes;
-
-void cbm_doclink_cs_test_use_c_outcomes(bool on) {
-    atomic_store(&cs_test_use_c_outcomes, on);
-}
-
-static const cs_legacy_outcomes_t *legacy_outcomes(void) {
-    static const cs_legacy_outcomes_t legacy = {
-        .path_unfound = path_unfound,
-        .namespace_result = namespace_result,
-        .namespace_unfound = namespace_unfound,
-        .constructor = ctor_result,
-        .static_constructor = static_ctor_result,
-        .accessor = accessor_result,
-        .stub = stub_member,
-        .member_unfound = member_unfound,
-        .simple_unfound = simple_unfound,
-    };
-    return atomic_load(&cs_test_use_c_outcomes) ? &legacy : NULL;
-}
-#endif
-
 /* The reference rules use lookup facts from the project-wide index. */
 typedef struct {
     void (*add_types)(const cs_ctx_t *, bool, int, const char *, int, cs_found_t *);
@@ -3010,7 +2776,6 @@ typedef struct {
     bool (*inherited)(const cs_ctx_t *, int, const cs_seg_t *, const cs_use_t *, char, cs_res_t *);
     bool (*known_type_name)(const cs_ctx_t *, const char *);
     cs_outcome_api_t outcomes;
-    const cs_legacy_outcomes_t *(*legacy_outcomes)(void);
 } cs_dispatch_t;
 
 _Static_assert(CS_NONE == -1 && CS_UNRES == 1 && CS_LOCAL == 2 &&
@@ -3018,10 +2783,6 @@ _Static_assert(CS_NONE == -1 && CS_UNRES == 1 && CS_LOCAL == 2 &&
                    CBM_DOCLINK_REASON_EXTERNAL == 2 && CBM_DOCLINK_REASON_TEST_ONLY == 3 &&
                    CBM_DOCLINK_REASON_GRAPH_GAP == 5 && CBM_DOCLINK_REASON_UNPARSEABLE == 6,
                "C# reference result ABI");
-_Static_assert(CS_TP_TYPE == 0 && CS_TP_NS == 1 && CS_TP_PARTIAL == 2 && CS_TP_NSFAIL == 3 &&
-                   CS_TP_RES == 4 &&
-                   CS_MB_INVISIBLE == 1 && CS_MB_RES == 3,
-               "C# path and member lookup ABI");
 
 extern void mori_cs_doclink_resolve_form(const cs_dispatch_t *lookup, const cs_ctx_t *ctx,
                                          const cs_ref_t *ref, cs_res_t *out);
@@ -3040,9 +2801,6 @@ static const cs_dispatch_t lookup_api = {
     .known_type_name = dispatch_known_type,
     .outcomes = {outcome_entity, declares_default_ctor, outcome_missing_part, scope_open,
                  outcome_namespace_open, outcome_stub},
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    .legacy_outcomes = legacy_outcomes,
-#endif
 };
 
 static cs_res_t resolve_ref(const cs_ctx_t *c, const cs_ref_t *r) {

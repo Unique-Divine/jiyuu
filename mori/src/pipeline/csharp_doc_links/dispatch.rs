@@ -9,7 +9,7 @@ mod resolve_usings;
 
 use super::{Reference, Segment};
 use crate::{ffi_output, native_graph_buffer::Node};
-use outcomes::{LegacyOutcomes, OutcomeApi};
+use outcomes::OutcomeApi;
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr;
 
@@ -79,7 +79,6 @@ pub(super) struct Context {
     memo: *mut c_void,
 }
 
-#[repr(C)]
 #[derive(Clone, Copy, Default)]
 struct Path {
     status: c_int,
@@ -208,7 +207,6 @@ struct Lookup {
     ) -> bool,
     known_type_name: unsafe extern "C" fn(*const Context, *const c_char) -> bool,
     outcome_api: OutcomeApi,
-    legacy_outcomes: Option<unsafe extern "C" fn() -> *const LegacyOutcomes>,
 }
 
 // The callbacks borrow initialized values for the duration of the call.
