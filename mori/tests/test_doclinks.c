@@ -1045,7 +1045,7 @@ TEST(doclinks_cs_reference_path) {
     PASS();
 }
 
-TEST(doclinks_cs_signature_count_parity) {
+TEST(doclinks_cs_signature) {
     char tmp[] = "/tmp/cbm_dlcs_signature_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
     th_write_file(TH_PATH(tmp, "Empty.cs"), "");
@@ -1079,26 +1079,8 @@ TEST(doclinks_cs_signature_count_parity) {
                   "public class Docs { }\n");
 
     char db[512];
-    char c_db[512];
     snprintf(db, sizeof(db), "%s/signature.db", tmp);
-    snprintf(c_db, sizeof(c_db), "%s/signature-c.db", tmp);
-    cbm_doclink_cs_test_work_reset();
     ASSERT_EQ(dm_index(tmp, db, NULL), 0);
-    uint64_t rust_work = cbm_doclink_cs_test_work();
-    cbm_doclink_cs_test_work_reset();
-    cbm_doclink_cs_test_use_c_signature_count(true);
-    int rc = dm_index(tmp, c_db, NULL);
-    cbm_doclink_cs_test_use_c_signature_count(false);
-    ASSERT_EQ(rc, 0);
-    ASSERT_GT(rust_work, 0);
-    ASSERT_EQ(rust_work, cbm_doclink_cs_test_work());
-    char *rust = dm_doclink_state(db);
-    char *c = dm_doclink_state(c_db);
-    ASSERT_NOT_NULL(rust);
-    ASSERT_NOT_NULL(c);
-    ASSERT_STR_EQ(rust, c);
-    free(rust);
-    free(c);
 
     char props[256];
     int n;
@@ -2284,7 +2266,7 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_cs_rejected_scope);
     RUN_TEST(doclinks_cs_reference_binding);
     RUN_TEST(doclinks_cs_reference_path);
-    RUN_TEST(doclinks_cs_signature_count_parity);
+    RUN_TEST(doclinks_cs_signature);
     RUN_TEST(doclinks_cs_member_candidates);
     RUN_TEST(doclinks_cs_declaration_targets);
     RUN_TEST(doclinks_cs_lexical_lookup);

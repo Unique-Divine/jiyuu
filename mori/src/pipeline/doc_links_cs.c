@@ -1501,36 +1501,16 @@ typedef struct {
     bool exact_type; /* ... and of a type the whole path names */
 } cs_use_t;
 
-enum { CS_FIT_NO = 0, CS_FIT_UNKNOWN, CS_FIT_EXACT };
-
 extern int mori_cs_doclink_signature_fit(const cs_scope_tables_t *tables, const cs_ref_t *ref,
                                          int type_segment, int member_segment, int member,
                                          void (*work)(uint64_t));
 
-_Static_assert(CS_NONE == -1 && CS_FIT_NO == 0 && CS_FIT_UNKNOWN == 1 && CS_FIT_EXACT == 2,
-               "C# parameter and signature ABI");
-
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static atomic_bool cs_test_use_c_signature_count;
-
-void cbm_doclink_cs_test_use_c_signature_count(bool on) {
-    atomic_store(&cs_test_use_c_signature_count, on);
-}
-#endif
-
 static int sig_fit(const cs_ctx_t *c, const cs_ref_t *r, cs_where_t w, const cs_mref_t *mr) {
     const cs_file_t *f = &c->ix->files[mr->file];
-    void (*work)(uint64_t) = NULL;
 #if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&cs_test_use_c_signature_count)) {
-        int params = f->members[mr->midx].nparams;
-        if (params != r->nparams) {
-            return CS_FIT_NO;
-        }
-        cs_work((uint64_t)params);
-    } else {
-        work = cs_work;
-    }
+    void (*work)(uint64_t) = cs_work;
+#else
+    void (*work)(uint64_t) = NULL;
 #endif
     const cs_scope_tables_t tables = {
         .types = f->types,
