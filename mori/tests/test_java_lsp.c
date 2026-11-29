@@ -2204,11 +2204,157 @@ TEST(jlsp_signature_text_regression) {
     PASS();
 }
 
+TEST(jlsp_expression_dispatch_parity) {
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    if (!ts_parser_set_language(parser, tree_sitter_java())) {
+        ts_parser_delete(parser);
+        FAIL("failed to load the Java grammar");
+    }
+
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    cbm_java_stdlib_register(&registry, &arena);
+    const CBMType *unknown = cbm_type_unknown();
+    const CBMType *integer = cbm_type_builtin(&arena, "int");
+    const CBMType *long_integer = cbm_type_builtin(&arena, "long");
+    const CBMType *floating = cbm_type_builtin(&arena, "float");
+    const CBMType *boolean = cbm_type_builtin(&arena, "boolean");
+    const CBMType *string = cbm_type_named(&arena, "java.lang.String");
+    const CBMType *array = cbm_type_slice(&arena, integer);
+    const char *field_names[] = {"field", NULL};
+    const CBMType *field_types[] = {string, NULL};
+    cbm_registry_add_type(&registry, (CBMRegisteredType){
+        .qualified_name = "fixture.Main.Subject", .short_name = "Subject",
+        .field_names = field_names, .field_types = field_types,
+    });
+    cbm_registry_finalize(&registry);
+
+    const struct {
+        const char *expression;
+        const CBMType *expected;
+        int depth;
+        bool receiver;
+        const char *super_qn;
+    } cases[] = {
+        {NULL, unknown, 0, false, NULL},
+        {"42", integer, 0, false, NULL},
+        {"42l", long_integer, 0, false, NULL},
+        {"0xF1", integer, 0, false, NULL},
+        {"0b101L", long_integer, 0, false, NULL},
+        {"077", integer, 0, false, NULL},
+        {"1.5", cbm_type_builtin(&arena, "double"), 0, false, NULL},
+        {".5F", floating, 0, false, NULL},
+        {"0x1.0p2f", floating, 0, false, NULL},
+        {"true", boolean, 0, false, NULL},
+        {"false", boolean, 0, false, NULL},
+        {"'a'", cbm_type_builtin(&arena, "char"), 0, false, NULL},
+        {"\"value\"", string, 0, false, NULL},
+        {"null", unknown, 0, false, NULL},
+        {"this", cbm_type_named(&arena, "fixture.Main.Subject"), 0, false, NULL},
+        {"super.toString()", cbm_type_named(&arena, "fixture.Base"), 0, true, "fixture.Base"},
+        {"super.toString()", cbm_type_named(&arena, "java.lang.Object"), 0, true, NULL},
+        {"s", string, 0, false, NULL},
+        {"unknownName", unknown, 0, false, NULL},
+        {"String.class", cbm_type_named(&arena, "java.lang.Class"), 0, false, NULL},
+        {"this.field", string, 0, false, NULL},
+        {"s.length()", integer, 0, false, NULL},
+        {"new String()", string, 0, false, NULL},
+        {"new int[5]", array, 0, false, NULL},
+        {"(String) s", string, 0, false, NULL},
+        {"true ? 1 : 2L", integer, 0, false, NULL},
+        {"true ? null : s", string, 0, false, NULL},
+        {"1 < 2", boolean, 0, false, NULL},
+        {"1 + 2L", integer, 0, false, NULL},
+        {"1 + s", string, 0, false, NULL},
+        {"s instanceof String", boolean, 0, false, NULL},
+        {"!true", boolean, 0, false, NULL},
+        {"++n", integer, 0, false, NULL},
+        {"arr[0]", integer, 0, false, NULL},
+        {"s = \"other\"", string, 0, false, NULL},
+        {"x -> x", unknown, 0, false, NULL},
+        {"String::length", unknown, 0, false, NULL},
+        {"switch (1) { default -> { yield 1; } }", unknown, 0, false, NULL},
+        {"(1)", integer, 30, false, NULL},
+        {"(1)", unknown, 31, false, NULL},
+        {"-1L", unknown, 31, false, NULL},
+        {"1", unknown, 32, false, NULL},
+    };
+
+    int mismatches = 0;
+    size_t count = sizeof(cases) / sizeof(cases[0]);
+    for (size_t i = 0; i < count; i++) {
+        const char *expression = cases[i].expression;
+        char source[160] = "";
+        int len = 0;
+        TSTree *tree = NULL;
+        TSNode node = {0};
+        if (expression) {
+            len = snprintf(source, sizeof(source), "class Subject { Object value = %s; }",
+                           expression);
+            tree = len >= 0 && (size_t)len < sizeof(source)
+                       ? ts_parser_parse_string(parser, NULL, source, (uint32_t)len)
+                       : NULL;
+            if (tree) {
+                TSNode root = ts_tree_root_node(tree);
+                TSNode class_node = ts_node_named_child(root, 0);
+                TSNode body = ts_node_is_null(class_node) ? (TSNode){0}
+                                   : ts_node_child_by_field_name(class_node, "body", 4);
+                TSNode field = ts_node_is_null(body) ? (TSNode){0} : ts_node_named_child(body, 0);
+                TSNode declarator = ts_node_is_null(field) ? (TSNode){0}
+                                        : ts_node_child_by_field_name(field, "declarator", 10);
+                if (!ts_node_has_error(root) && !ts_node_is_null(declarator)) {
+                    node = ts_node_child_by_field_name(declarator, "value", 5);
+                    if (cases[i].receiver && !ts_node_is_null(node)) {
+                        node = ts_node_child_by_field_name(node, "object", 6);
+                    }
+                }
+            }
+        }
+        if (expression && ts_node_is_null(node)) {
+            printf("\n  Missing Java expression case %zu (%s)\n", i, expression);
+            mismatches++;
+        } else {
+            JavaLSPContext ctx;
+            java_lsp_init(&ctx, &arena, source, len, &registry, "fixture", "fixture.Main", NULL);
+            ctx.enclosing_class_qn = "fixture.Main.Subject";
+            ctx.enclosing_super_qn = cases[i].super_qn;
+            cbm_scope_bind(ctx.current_scope, "s", string);
+            cbm_scope_bind(ctx.current_scope, "n", integer);
+            cbm_scope_bind(ctx.current_scope, "arr", array);
+            ctx.eval_depth = cases[i].depth;
+            const CBMType *c = java_eval_expr_type_c(&ctx, node);
+            int c_depth = ctx.eval_depth;
+            ctx.eval_depth = cases[i].depth;
+            const CBMType *rust = java_eval_expr_type(&ctx, node);
+            if (!cbm_type_equal(c, rust) || !cbm_type_equal(cases[i].expected, rust) ||
+                c_depth != cases[i].depth || ctx.eval_depth != cases[i].depth) {
+                printf("\n  Java expression case %zu (%s): kinds C %d, Rust %d, expected %d, "
+                       "depths C %d, Rust %d, expected %d\n",
+                       i, expression ? expression : "(none)", c->kind, rust->kind,
+                       cases[i].expected->kind, c_depth, ctx.eval_depth, cases[i].depth);
+                mismatches++;
+            }
+        }
+        if (tree) {
+            ts_tree_delete(tree);
+        }
+    }
+    cbm_arena_destroy(&arena);
+    ts_parser_delete(parser);
+    ASSERT_EQ(0, mismatches);
+    printf("\n  Compared %zu Java expression type cases in C and Rust.\n", count);
+    PASS();
+}
+
 void suite_java_lsp(void) {
     RUN_TEST(jlsp_type_node_regression);
     RUN_TEST(jlsp_member_lookup_regression);
     RUN_TEST(jlsp_type_name_regression);
     RUN_TEST(jlsp_signature_text_regression);
+    RUN_TEST(jlsp_expression_dispatch_parity);
     /* Strings / java.lang */
     RUN_TEST(jlsp_string_length);
     RUN_TEST(jlsp_string_concat_method);
