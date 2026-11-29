@@ -1,6 +1,6 @@
 //! Find and create namespace paths in the native C# scope index.
 
-use super::super::NAME_CAPACITY;
+use super::super::{NAME_CAPACITY, dispatch::Context};
 use super::{MAX_NEST, NONE};
 use crate::ffi_output;
 use crate::native_hash_table::{HashTable, cbm_ht_get, cbm_ht_set};
@@ -184,4 +184,40 @@ unsafe extern "C" fn mori_cs_doclink_find_namespace(
     let name = unsafe { slice::from_raw_parts(name.cast(), len) };
     let mut key = [0u8; KEY_CAPACITY];
     format_key(&mut key, parent, name).map_or(NONE, |_| get(keys, &key))
+}
+
+// A hidden namespace cannot shadow a name at an outer scope level.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_cs_doclink_namespace_in_view(
+    keys: *const HashTable,
+    rows: *const Namespace,
+    context: *const Context,
+    parent: c_int,
+    name: *const c_char,
+    len: usize,
+) -> c_int {
+    // SAFETY: The lookup context and the namespace rows belong to the live index.
+    let context = unsafe { &*context };
+    let child =
+        unsafe { mori_cs_doclink_find_namespace(keys, parent, name, len) };
+    if child >= 0
+        && context.product
+        && !unsafe { (*rows.add(child as usize)).product }
+    {
+        if !context.passed_over.is_null() {
+            unsafe { ffi_output::write(context.passed_over, true) };
+        }
+        return NONE;
+    }
+    child
+}
+
+// An open namespace may contain names supplied outside the repository.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_cs_doclink_namespace_open(
+    row: *const Namespace,
+) -> bool {
+    // SAFETY: The caller supplies an initialized row from the live namespace table.
+    let row = unsafe { &*row };
+    !row.declared || row.standard
 }
