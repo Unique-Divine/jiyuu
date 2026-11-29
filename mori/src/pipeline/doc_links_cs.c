@@ -3068,6 +3068,13 @@ typedef enum {
     CS_MB_RES,       /* *res is the answer */
 } cs_mb_t;
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+static atomic_bool cs_test_use_c_member_candidates;
+
+void cbm_doclink_cs_test_use_c_member_candidates(bool on) {
+    atomic_store(&cs_test_use_c_member_candidates, on);
+}
+
 /* The selected members of one side (generic callables, non-generic ones,
  * values): how many, and whether they are one declaration's worth -- one
  * signature and arity. */
@@ -3093,8 +3100,8 @@ static void side_add(cs_side_t *s, const cs_member_t *m) {
  * list: one member binds; a method name without type arguments means the
  * non-generic methods when there are any; an overload group, and a method
  * beside a value of the same name, are ambiguous. */
-static cs_mb_t members_plain(const cs_ctx_t *c, int ent, const cs_query_t *q, bool exact,
-                             cs_res_t *res) {
+static cs_mb_t members_plain_c(const cs_ctx_t *c, int ent, const cs_query_t *q, bool exact,
+                               cs_res_t *res) {
     const cs_index_t *ix = c->ix;
     cs_mspans_t sp = member_spans(c, ent, q);
     if (sp.total == 0) {
@@ -3142,8 +3149,8 @@ static cs_mb_t members_plain(const cs_ctx_t *c, int ent, const cs_query_t *q, bo
  * only when there is none, one whose difference is a type nothing is known
  * about. A non-generic match stands before a generic one; several distinct
  * matches are ambiguous. A value never takes a parameter list. */
-static cs_mb_t members_signed(const cs_ctx_t *c, int ent, const cs_query_t *q, const cs_use_t *u,
-                              cs_res_t *res) {
+static cs_mb_t members_signed_c(const cs_ctx_t *c, int ent, const cs_query_t *q, const cs_use_t *u,
+                                cs_res_t *res) {
     const cs_index_t *ix = c->ix;
     cs_mspans_t sp = member_spans(c, ent, q);
     if (sp.total == 0) {
@@ -3192,11 +3199,86 @@ static cs_mb_t members_signed(const cs_ctx_t *c, int ent, const cs_query_t *q, c
     }
     return invisible ? CS_MB_INVISIBLE : CS_MB_NONE;
 }
+#endif
+
+typedef struct {
+    const char *sig;
+    int arity;
+    char kind;
+    bool is_static;
+} cs_member_info_t;
+
+static cs_member_info_t member_definition(const cs_ctx_t *c, const cs_mref_t *ref) {
+    const cs_member_t *m = mref_member(c->ix, ref);
+    return (cs_member_info_t){m->sig, m->arity, m->kind, m->is_static};
+}
+
+static cs_res_t bind_written_signature(const cs_ctx_t *c, int ent, const cs_query_t *q,
+                                        const cs_use_t *u) {
+    cs_mspans_t written = mref_spans(c->ix, ent, q->name, SKIP_ONE, u->r->sig);
+    return written.total > 0 && !u->r->sig_unknown ? bind_members(c, &written, u->exact, ent)
+                                                    : res_ambiguous(CS_WHY_LIMIT);
+}
+
+typedef struct {
+    cs_member_info_t (*definition)(const cs_ctx_t *, const cs_mref_t *);
+    int (*fit)(const cs_ctx_t *, const cs_ref_t *, cs_where_t, const cs_mref_t *);
+    cs_res_t (*bind)(const cs_ctx_t *, int, const char *, int, const char *, bool);
+    cs_res_t (*bind_written)(const cs_ctx_t *, int, const cs_query_t *, const cs_use_t *);
+} cs_member_api_t;
+
+typedef struct {
+    const cs_mref_t *members;
+    cs_mspans_t spans;
+    int ent;
+    const cs_query_t *query;
+    const cs_use_t *use;
+} cs_member_input_t;
+
+typedef struct {
+    cs_mb_t state;
+    cs_res_t resolution;
+    uint64_t visits;
+} cs_member_decision_t;
+
+_Static_assert(CS_MAX_OVERLOADS == 256 && PAIR_LEN == 2 && CS_CLS_TEST == 1 &&
+                   CS_MB_NONE == 0 && CS_MB_INVISIBLE == 1 && CS_MB_MISMATCH == 2 &&
+                   CS_MB_RES == 3 && CS_WHY_SCOPE == 0 && CS_WHY_LIMIT == 5,
+               "C# member selection ABI");
+
+extern void mori_cs_doclink_choose_member(const cs_member_api_t *api, const cs_ctx_t *ctx,
+                                           const cs_member_input_t *input,
+                                           cs_member_decision_t *out);
+
+static const cs_member_api_t member_api = {
+    .definition = member_definition,
+    .fit = sig_fit,
+    .bind = bind_signature,
+    .bind_written = bind_written_signature,
+};
 
 static cs_mb_t members_result(const cs_ctx_t *c, int ent, const cs_query_t *q, const cs_use_t *u,
                               cs_res_t *res) {
-    return u->has_params ? members_signed(c, ent, q, u, res)
-                         : members_plain(c, ent, q, u->exact, res);
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&cs_test_use_c_member_candidates)) {
+        return u->has_params ? members_signed_c(c, ent, q, u, res)
+                             : members_plain_c(c, ent, q, u->exact, res);
+    }
+#endif
+    const cs_member_input_t input = {c->ix->mrefs, member_spans(c, ent, q), ent, q, u};
+    cs_member_decision_t decision;
+    mori_cs_doclink_choose_member(&member_api, c, &input, &decision);
+    cs_work(decision.visits);
+    if (decision.state == CS_MB_RES) {
+        *res = decision.resolution;
+    }
+    return decision.state;
+}
+
+static cs_mb_t members_plain(const cs_ctx_t *c, int ent, const cs_query_t *q, bool exact,
+                             cs_res_t *res) {
+    const cs_use_t use = {.exact = exact};
+    return members_result(c, ent, q, &use, res);
 }
 
 /* True when a part of the type `ent` that this reference does not see
