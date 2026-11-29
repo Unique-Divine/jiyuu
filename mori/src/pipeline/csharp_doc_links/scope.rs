@@ -28,9 +28,9 @@ pub(super) struct UsingIndex {
 
 #[repr(C)]
 #[derive(Default)]
-struct Region {
+pub(super) struct Region {
     parent: c_int,
-    namespace: c_int,
+    pub(super) namespace: c_int,
     start: u32,
     end: u32,
     using_start: c_int,
@@ -69,18 +69,18 @@ struct Using {
 #[repr(C)]
 #[derive(Default)]
 pub(super) struct Type {
-    region: c_int,
+    pub(super) region: c_int,
     start: u32,
     end: u32,
-    kind: u8,
-    partial: bool,
-    incomplete: bool,
+    pub(super) kind: u8,
+    pub(super) partial: bool,
+    pub(super) incomplete: bool,
     owns_node: bool,
-    outer: c_int,
+    pub(super) outer: c_int,
     depth: c_int,
-    name: *const c_char,
+    pub(super) name: *const c_char,
     bases: *const c_char,
-    arity: c_int,
+    pub(super) arity: c_int,
     pub(super) entity: c_int,
     gid: c_int,
     pub(super) node: *const Node,

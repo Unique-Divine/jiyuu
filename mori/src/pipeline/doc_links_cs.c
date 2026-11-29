@@ -1121,6 +1121,13 @@ static bool units_collect_usings(cs_index_t *ix, cs_msb_totals_t *totals) {
 
 /* ── Entities ────────────────────────────────────────────────────── */
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+static atomic_bool cs_test_use_c_entity_build;
+
+void cbm_doclink_cs_test_use_c_entity_build(bool on) {
+    atomic_store(&cs_test_use_c_entity_build, on);
+}
+
 /* The owner of a complete declaration in the shared tree `unit`. */
 static int shared_owner(int unit) {
     return -(unit + PAIR_LEN);
@@ -1250,7 +1257,7 @@ static int decl_owner(const cs_index_t *ix, const cs_file_t *f, const cs_type_t 
 /* The entity of every declared type. An outer type stands before the types
  * it holds, so its entity is known when theirs is asked for. false when
  * memory ran out. */
-static bool build_entities(cs_index_t *ix) {
+static bool build_entities_c(cs_index_t *ix) {
     CBMHashTable *partials = cbm_ht_create(CBM_SZ_1K);
     CBMArena keys;
     cbm_arena_init(&keys);
@@ -1297,7 +1304,7 @@ static int full_cmp(const void *a, const void *b) {
  * projects (or shared trees): the flavours of one type, alternatives of each
  * other. A reference assembly's stubs stand behind and are not
  * counted. false when memory ran out. */
-static bool entity_fulls(cs_index_t *ix) {
+static bool entity_fulls_c(cs_index_t *ix) {
     for (int i = 0; i < ix->nents; i++) {
         cs_entity_t *e = &ix->ents[i];
         int n = 0;
@@ -1343,7 +1350,7 @@ static bool entity_fulls(cs_index_t *ix) {
 }
 
 /* The projects and shared trees that declare each entity: sorted, unique. */
-static bool entity_units(cs_index_t *ix) {
+static bool entity_units_c(cs_index_t *ix) {
     for (int i = 0; i < ix->nents; i++) {
         cs_entity_t *e = &ix->ents[i];
         e->units = (int *)ix_alloc(ix, (size_t)e->ndecls * sizeof(int));
@@ -1363,6 +1370,104 @@ static bool entity_units(cs_index_t *ix) {
         e->nunits = e->ndecls > 0 ? w + SKIP_ONE : 0;
     }
     return true;
+}
+#endif
+
+typedef struct {
+    cs_type_t *types;
+    const cs_region_t *regions;
+    int count;
+    int unit;
+    int assembly;
+    bool test;
+    bool stub;
+} cs_entity_source_t;
+
+typedef struct {
+    cs_index_t *index;
+    cs_entity_t **entities;
+    int *count;
+    int *capacity;
+    CBMHashTable *keys;
+    int files;
+    cs_entity_source_t (*source)(const cs_index_t *, int);
+    void *(*allocate)(cs_index_t *, size_t);
+    void *(*allocate_entities)(cs_index_t *, size_t);
+    void (*free_entities)(void *);
+    const char *(*duplicate_key)(cs_index_t *, const char *);
+    bool (*mark_type)(cs_index_t *, const char *);
+} cs_entity_builder_t;
+
+static cs_entity_source_t entity_source(const cs_index_t *ix, int file) {
+    const cs_file_t *f = &ix->files[file];
+    return (cs_entity_source_t){
+        f->types, f->regions, f->ntypes, f->unit, ix->units[f->unit].group, f->is_test, f->is_ref,
+    };
+}
+
+static void *allocate_entity_rows(cs_index_t *ix, size_t bytes) {
+    void *rows = cbm_alloc(CBM_MEM_CLASS_OTHER, bytes);
+    ix->oom = ix->oom || !rows;
+    return rows;
+}
+
+static void free_entity_rows(void *rows) {
+    cbm_free(CBM_MEM_CLASS_OTHER, rows);
+}
+
+static const char *duplicate_entity_key(cs_index_t *ix, const char *key) {
+    return ix_strdup(ix, key);
+}
+
+static bool mark_entity_type(cs_index_t *ix, const char *name) {
+    return ht_mark(ix, ix->type_names, name);
+}
+
+static cs_entity_builder_t entity_builder(cs_index_t *ix) {
+    return (cs_entity_builder_t){
+        ix, &ix->ents, &ix->nents, &ix->ecap, ix->ent_by_key, ix->nfiles,
+        entity_source, ix_alloc, allocate_entity_rows, free_entity_rows,
+        duplicate_entity_key, mark_entity_type,
+    };
+}
+
+_Static_assert(CS_NAME_BUF == 513 && CBM_SZ_64 == 64 && CBM_SZ_1K == 1024 && CS_POOL == -1,
+               "C# entity builder ABI");
+
+extern bool mori_cs_doclink_build_entities(const cs_entity_builder_t *builder);
+extern bool mori_cs_doclink_entity_fulls(const cs_entity_builder_t *builder);
+extern bool mori_cs_doclink_entity_units(const cs_entity_builder_t *builder);
+
+static bool build_entities(cs_index_t *ix) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&cs_test_use_c_entity_build)) {
+        return build_entities_c(ix);
+    }
+#endif
+    const cs_entity_builder_t builder = entity_builder(ix);
+    bool ok = mori_cs_doclink_build_entities(&builder);
+    ix->oom = ix->oom || !ok;
+    return ok;
+}
+
+static bool entity_fulls(cs_index_t *ix) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&cs_test_use_c_entity_build)) {
+        return entity_fulls_c(ix);
+    }
+#endif
+    const cs_entity_builder_t builder = entity_builder(ix);
+    return mori_cs_doclink_entity_fulls(&builder);
+}
+
+static bool entity_units(cs_index_t *ix) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&cs_test_use_c_entity_build)) {
+        return entity_units_c(ix);
+    }
+#endif
+    const cs_entity_builder_t builder = entity_builder(ix);
+    return mori_cs_doclink_entity_units(&builder);
 }
 
 typedef struct {

@@ -22,10 +22,10 @@ pub(in crate::csharp_doc_links) struct Bind {
 }
 
 #[repr(C)]
-struct Full {
-    unit: c_int,
-    file: c_int,
-    declaration: c_int,
+pub(in crate::csharp_doc_links) struct Full {
+    pub(in crate::csharp_doc_links) unit: c_int,
+    pub(in crate::csharp_doc_links) file: c_int,
+    pub(in crate::csharp_doc_links) declaration: c_int,
 }
 
 #[repr(C)]
