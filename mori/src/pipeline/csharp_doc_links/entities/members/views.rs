@@ -3,8 +3,8 @@
 use super::super::super::dispatch::{Context, member_candidates::Spans};
 use super::super::{Entity, NONE, lookup::visible};
 use super::{
-    Builder, Extra, MemberQuery, MemberRef, initialized,
-    mori_cs_doclink_member_range, name, range,
+    Builder, Extra, MemberQuery, MemberRef, initialized, member_range, name,
+    range,
 };
 use crate::ffi_output;
 use crate::native_hash_table::{HashTable, cbm_ht_get};
@@ -46,7 +46,7 @@ unsafe extern "C" fn mori_cs_doclink_member_spans(
         let query = MemberQuery { entity, ..*query };
         let mut high = 0;
         let low = unsafe {
-            mori_cs_doclink_member_range(
+            member_range(
                 index.builder,
                 index.members,
                 index.member_count,

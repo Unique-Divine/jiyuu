@@ -1992,7 +1992,7 @@ TEST(doclinks_cs_inherited) {
     PASS();
 }
 
-TEST(doclinks_cs_member_views_parity) {
+TEST(doclinks_cs_member_views) {
     char tmp[] = "/tmp/cbm_dlcs_member_views_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
     const char project[] = "<Project Sdk=\"Microsoft.NET.Sdk\">\n</Project>\n";
@@ -2018,35 +2018,22 @@ TEST(doclinks_cs_member_views_parity) {
                   "/// <see cref=\"Tool.Shared()\"/> <see cref=\"Tool.Only()\"/>\n"
                   "public class Docs { }\n");
 
-    char rust_db[512];
-    char c_db[512];
-    snprintf(rust_db, sizeof(rust_db), "%s/rust.db", tmp);
-    snprintf(c_db, sizeof(c_db), "%s/c.db", tmp);
-    ASSERT_EQ(dm_index(tmp, rust_db, NULL), 0);
-    cbm_doclink_cs_test_use_c_member_views(true);
-    int rc = dm_index(tmp, c_db, NULL);
-    cbm_doclink_cs_test_use_c_member_views(false);
-    ASSERT_EQ(rc, 0);
-    char *rust = dm_doclink_state(rust_db);
-    char *c = dm_doclink_state(c_db);
-    ASSERT_NOT_NULL(rust);
-    ASSERT_NOT_NULL(c);
-    ASSERT_STR_EQ(rust, c);
-    free(rust);
-    free(c);
+    char db[512];
+    snprintf(db, sizeof(db), "%s/graph.db", tmp);
+    ASSERT_EQ(dm_index(tmp, db, NULL), 0);
 
     char props[256];
     int n;
-    dm_edge(rust_db, "one.Docs.Docs", "Core.Tool.Shared", props, sizeof(props), &n);
+    dm_edge(db, "one.Docs.Docs", "Core.Tool.Shared", props, sizeof(props), &n);
     ASSERT_EQ(n, 1);
-    dm_edge(rust_db, "one.Docs.Docs", "Part.Tool.Only", props, sizeof(props), &n);
+    dm_edge(db, "one.Docs.Docs", "Part.Tool.Only", props, sizeof(props), &n);
     ASSERT_EQ(n, 1);
-    dm_edge(rust_db, "two.Docs.Docs", "Core.Tool.Shared", props, sizeof(props), &n);
+    dm_edge(db, "two.Docs.Docs", "Core.Tool.Shared", props, sizeof(props), &n);
     ASSERT_EQ(n, 1);
     char reason[80];
-    dm_row(rust_db, "one/Docs.cs", "Tool.get_Item", reason, sizeof(reason), NULL, 0);
+    dm_row(db, "one/Docs.cs", "Tool.get_Item", reason, sizeof(reason), NULL, 0);
     ASSERT_STR_EQ(reason, "graph_gap");
-    dm_row(rust_db, "two/Docs.cs", "Tool.Only()", reason, sizeof(reason), NULL, 0);
+    dm_row(db, "two/Docs.cs", "Tool.Only()", reason, sizeof(reason), NULL, 0);
     ASSERT_STR_EQ(reason, "ambiguous");
     th_cleanup(tmp);
     PASS();
@@ -2108,5 +2095,5 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_cs_local_memo);
     RUN_TEST(doclinks_cs_unit_memo);
     RUN_TEST(doclinks_cs_inherited);
-    RUN_TEST(doclinks_cs_member_views_parity);
+    RUN_TEST(doclinks_cs_member_views);
 }
