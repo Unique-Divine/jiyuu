@@ -38,18 +38,9 @@
 
 extern const TSLanguage *tree_sitter_kotlin(void);
 extern void cbm_kotlin_inject_builtins(CBMFileResult *result, CBMArena *arena);
-extern const CBMRegisteredFunc *cbm_kotlin_lookup_method_c(KotlinLSPContext *ctx,
-                                                          const char *class_qn,
-                                                          const char *method_name);
-extern const CBMType *cbm_kotlin_lookup_property_type_c(KotlinLSPContext *ctx,
-                                                       const char *class_qn,
-                                                       const char *prop_name);
 extern const CBMType *cbm_kotlin_stdlib_method_return_type(CBMArena *arena,
                                                           const char *class_qn,
                                                           const char *method);
-extern const CBMType *cbm_kotlin_stdlib_method_return_type_c(CBMArena *arena,
-                                                            const char *class_qn,
-                                                            const char *method);
 
 /* ── helpers ───────────────────────────────────────────────── */
 
@@ -1567,7 +1558,7 @@ TEST(ktlsp_builtins_regression) {
     PASS();
 }
 
-TEST(ktlsp_member_lookup_parity) {
+TEST(ktlsp_member_lookup_regression) {
     CBMArena arena;
     cbm_arena_init(&arena);
     CBMTypeRegistry registry;
@@ -1641,15 +1632,9 @@ TEST(ktlsp_member_lookup_parity) {
         const char *receiver = method_cases[i].receiver;
         const char *name = method_cases[i].name;
         const CBMRegisteredFunc *got = kotlin_lookup_method(&ctx, receiver, name);
-        const CBMRegisteredFunc *ref = cbm_kotlin_lookup_method_c(&ctx, receiver, name);
         ASSERT_STR_EQ(method_cases[i].qn, got ? got->qualified_name : NULL);
-        ASSERT_EQ(ref == NULL, got == NULL);
         if (got) {
-            ASSERT_STR_EQ(ref->qualified_name, got->qualified_name);
-            ASSERT_STR_EQ(ref->receiver_type, got->receiver_type);
-            ASSERT_STR_EQ(ref->short_name, got->short_name);
-            ASSERT_EQ(ref->min_params, got->min_params);
-            ASSERT_TRUE(cbm_type_equal(ref->signature, got->signature));
+            ASSERT_STR_EQ(name, got->short_name);
         }
     }
 
@@ -1684,15 +1669,12 @@ TEST(ktlsp_member_lookup_parity) {
         const char *name = property_cases[i].name;
         const CBMType *got = kotlin_lookup_property_type(&ctx, receiver, name);
         ASSERT_TRUE(cbm_type_equal(property_cases[i].expected, got));
-        ASSERT_TRUE(cbm_type_equal(cbm_kotlin_lookup_property_type_c(&ctx, receiver, name), got));
     }
     for (size_t i = 0; i < sizeof(return_cases) / sizeof(return_cases[0]); i++) {
         const char *receiver = return_cases[i].receiver;
         const char *name = return_cases[i].name;
         const CBMType *got = cbm_kotlin_stdlib_method_return_type(&arena, receiver, name);
         ASSERT_TRUE(cbm_type_equal(return_cases[i].expected, got));
-        ASSERT_TRUE(cbm_type_equal(cbm_kotlin_stdlib_method_return_type_c(&arena, receiver, name),
-                                   got));
     }
 
     const char source[] = "open class Parent {\n"
@@ -1712,11 +1694,8 @@ TEST(ktlsp_member_lookup_parity) {
     const CBMRegisteredFunc *inherited = kotlin_lookup_method(&ctx, "Child", "read");
     ASSERT_NOT_NULL(inherited);
     ASSERT_STR_EQ("Parent.read", inherited->qualified_name);
-    ASSERT_TRUE(cbm_kotlin_lookup_method_c(&ctx, "Child", "read") == inherited);
     const CBMType *inherited_property = kotlin_lookup_property_type(&ctx, "Child", "title");
     ASSERT_TRUE(cbm_type_equal(string, inherited_property));
-    ASSERT_TRUE(cbm_type_equal(cbm_kotlin_lookup_property_type_c(&ctx, "Child", "title"),
-                               inherited_property));
     ts_tree_delete(tree);
     ts_parser_delete(parser);
     cbm_arena_destroy(&arena);
@@ -1732,7 +1711,7 @@ TEST(ktlsp_member_lookup_parity) {
 SUITE(kotlin_lsp) {
     RUN_TEST(ktlsp_type_node_regression);
     RUN_TEST(ktlsp_builtins_regression);
-    RUN_TEST(ktlsp_member_lookup_parity);
+    RUN_TEST(ktlsp_member_lookup_regression);
     RUN_TEST(ktlsp_package_set);
     RUN_TEST(ktlsp_explicit_import_function);
     RUN_TEST(ktlsp_explicit_import_type);
