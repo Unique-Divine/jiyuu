@@ -370,7 +370,9 @@ fn skip_type_arguments(bytes: &[u8]) -> usize {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_path_strip_turbofish(path: *mut c_char) {
+pub(super) unsafe extern "C" fn cbm_rust_path_strip_turbofish(
+    path: *mut c_char,
+) {
     if path.is_null() {
         return;
     }

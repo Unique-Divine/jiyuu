@@ -32,12 +32,12 @@ struct ScopeOps {
 }
 
 #[repr(C)]
-struct StatementView {
-    arena: *mut Arena,
-    source: Name,
-    module: Name,
-    scope: Scope,
-    registry: *const TypeRegistry,
+pub(super) struct StatementView {
+    pub(super) arena: *mut Arena,
+    pub(super) source: Name,
+    pub(super) module: Name,
+    pub(super) scope: Scope,
+    pub(super) registry: *const TypeRegistry,
     ops: *const ScopeOps,
     unconditional: bool,
 }
@@ -52,7 +52,7 @@ pub(super) struct TypeView {
 }
 
 unsafe extern "C" {
-    fn cbm_rust_statement_view(ctx: *mut c_void) -> StatementView;
+    pub(super) fn cbm_rust_statement_view(ctx: *mut c_void) -> StatementView;
     pub(super) fn cbm_rust_type_view(ty: Type) -> TypeView;
     fn cbm_rust_statement_parse_type(ctx: *mut c_void, node: &RawNode) -> Type;
     fn cbm_rust_statement_eval(

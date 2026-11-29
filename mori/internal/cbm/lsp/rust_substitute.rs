@@ -87,7 +87,7 @@ impl Substitution {
 /// The type is live, the parameter names are terminated, and the argument
 /// array has one element per parameter. The arena owns any rebuilt types.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_substitute_type(
+pub(super) unsafe extern "C" fn cbm_rust_substitute_type(
     arena: *mut c_void,
     ty: Type,
     params: *const Name,
