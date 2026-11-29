@@ -1021,6 +1021,9 @@ static void process_if_statement(PHPLSPContext *ctx, TSNode node) {
 bool cbm_php_is_receiver_type(const CBMType *type);
 void cbm_php_body_if(PHPLSPContext *ctx, const TSNode *node);
 void cbm_php_body_assert(PHPLSPContext *ctx, const TSNode *node);
+extern void cbm_php_if_narrowing(PHPLSPContext *ctx, const TSNode *node);
+extern void cbm_php_assert_narrowing(PHPLSPContext *ctx, const TSNode *node);
+CBMScope *cbm_php_swap_scope(PHPLSPContext *ctx, CBMScope *scope);
 void cbm_php_body_call(PHPLSPContext *ctx, const TSNode *node, bool reference);
 bool cbm_php_body_named_receiver(PHPLSPContext *ctx, const TSNode *node, const char **name);
 const char *cbm_php_body_swap_class(PHPLSPContext *ctx, const char *name);
@@ -1031,12 +1034,24 @@ bool cbm_php_is_receiver_type(const CBMType *type) {
 
 void cbm_php_body_if(PHPLSPContext *ctx, const TSNode *node) {
     cbm_ffi_ts_node_written(node);
-    process_if_statement(ctx, *node);
+    if (ctx->use_c_narrowing)
+        process_if_statement(ctx, *node);
+    else
+        cbm_php_if_narrowing(ctx, node);
 }
 
 void cbm_php_body_assert(PHPLSPContext *ctx, const TSNode *node) {
     cbm_ffi_ts_node_written(node);
-    apply_assert_narrowing(ctx, *node);
+    if (ctx->use_c_narrowing)
+        apply_assert_narrowing(ctx, *node);
+    else
+        cbm_php_assert_narrowing(ctx, node);
+}
+
+CBMScope *cbm_php_swap_scope(PHPLSPContext *ctx, CBMScope *scope) {
+    CBMScope *previous = ctx->current_scope;
+    ctx->current_scope = scope;
+    return previous;
 }
 
 void cbm_php_body_call(PHPLSPContext *ctx, const TSNode *node, bool reference) {

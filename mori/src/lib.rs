@@ -416,6 +416,10 @@ mod php_expr;
 #[path = "../internal/cbm/lsp/php_statement_bindings.rs"]
 mod php_statement_bindings;
 
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_narrowing.rs"]
+mod php_narrowing;
+
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "../internal/cbm/lsp/ruby_lookup.rs"]
 mod ruby_lookup;

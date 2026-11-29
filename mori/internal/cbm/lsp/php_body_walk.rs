@@ -27,7 +27,9 @@ unsafe extern "C" {
     ) -> *const c_char;
 }
 
-fn arguments<'tree>(call: Node<'tree>) -> impl Iterator<Item = Node<'tree>> {
+pub(crate) fn arguments<'tree>(
+    call: Node<'tree>,
+) -> impl Iterator<Item = Node<'tree>> {
     call.field(c"arguments").into_iter().flat_map(|args| {
         args.named_children().map(|arg| {
             if arg.kind() == c"argument" {
