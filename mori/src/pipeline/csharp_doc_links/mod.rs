@@ -615,8 +615,7 @@ fn scope_delta(
 type RemovedName =
     unsafe extern "C" fn(*mut std::ffi::c_void, *const c_char, usize) -> bool;
 
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_cs_doclink_scope_delta(
+unsafe fn scope_delta_records(
     stored: *const c_char,
     fresh: *const c_char,
     isolated: bool,

@@ -1,6 +1,5 @@
 //! Record and undo the namespace and quarantine changes made by one scope.
 
-use super::NONE;
 use super::namespaces::{KEY_CAPACITY, NamespaceTable, format_key};
 use crate::ffi_output;
 use crate::native_hash_table::{
@@ -205,36 +204,4 @@ impl Transaction {
         undo.flag_count = 0;
         undo.mark_count = 0;
     }
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_cs_doclink_scope_namespace(
-    transaction: *const Transaction,
-    parent: c_int,
-    path: *const c_char,
-    test: bool,
-) -> c_int {
-    // SAFETY: The parser owns the live scope transaction and its path string.
-    let (transaction, path) = unsafe { (&*transaction, CStr::from_ptr(path)) };
-    transaction
-        .publish_namespace(parent, path, test)
-        .unwrap_or(NONE)
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_cs_doclink_scope_quarantine(
-    transaction: *const Transaction,
-    name: *const c_char,
-    test: bool,
-) -> bool {
-    // SAFETY: The parser owns the live scope transaction and its name string.
-    (unsafe { &*transaction }).quarantine(name, test).is_some()
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_cs_doclink_scope_begin(
-    transaction: *const Transaction,
-) {
-    // SAFETY: The parser owns the live scope transaction and index.
-    (unsafe { &*transaction }).begin();
 }
