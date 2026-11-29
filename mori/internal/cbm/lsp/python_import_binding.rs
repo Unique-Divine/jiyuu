@@ -198,17 +198,6 @@ impl File<'_> {
 }
 
 /// # Safety
-/// The caller lends a live statement and its tree.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_py_from_import_module(
-    statement: *const RawNode,
-) -> RawNode {
-    // SAFETY: The statement and any returned child borrow the caller's tree.
-    let statement = unsafe { Node::from_root(&*statement) };
-    module(statement).map_or(RawNode::NULL, |child| *child.as_raw())
-}
-
-/// # Safety
 /// Both pointers are null or valid C strings for the duration of the call.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn mori_py_import_is_from_style(

@@ -463,14 +463,6 @@ static char *py_import_node_text_dup(PyLSPContext *ctx, TSNode node) {
     return cbm_arena_strndup(ctx->arena, ctx->source + start, (size_t)(end - start));
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-extern TSNode mori_py_from_import_module(const TSNode *);
-
-static TSNode py_from_import_module_node(TSNode statement) {
-    return mori_py_from_import_module(&statement);
-}
-#endif
-
 typedef struct {
     CBMArena *arena;
     const char *bytes;
@@ -493,33 +485,6 @@ static void py_import_match_item(PyLSPContext *ctx, TSNode statement, bool from_
                                py_import_qualified_name);
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-static _Thread_local bool py_test_use_c_import_rows;
-
-void cbm_py_lsp_test_use_c_import_rows(bool enabled) {
-    py_test_use_c_import_rows = enabled;
-}
-
-static void py_import_match_statement_c(PyLSPContext *ctx, TSNode stmt, const char *local,
-                                      const char *qn, PyImportSyntaxMatch *match) {
-    if (!ctx || ts_node_is_null(stmt) || !local || !qn || !match)
-        return;
-    const char *stmt_kind = ts_node_type(stmt);
-    bool from_import = strcmp(stmt_kind, "import_from_statement") == 0;
-    if (!from_import && strcmp(stmt_kind, "import_statement") != 0)
-        return;
-    TSNode module = from_import ? py_from_import_module_node(stmt) : (TSNode){0};
-    uint32_t import_count = ts_node_named_child_count(stmt);
-    for (uint32_t j = 0; j < import_count; j++) {
-        CBM_LSP_WORK(1);
-        TSNode item = ts_node_named_child(stmt, j);
-        if (from_import && !ts_node_is_null(module) && ts_node_eq(item, module))
-            continue;
-        py_import_match_item(ctx, stmt, from_import, item, local, qn, match);
-    }
-}
-#endif
-
 static void py_import_count_visit(void) {
     CBM_LSP_WORK(1);
 }
@@ -530,12 +495,6 @@ extern void mori_py_import_scan_statement(const PyImportSource *, const TSNode *
 
 static void py_import_match_statement(PyLSPContext *ctx, TSNode stmt, const char *local,
                                       const char *qn, PyImportSyntaxMatch *match) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (py_test_use_c_import_rows) {
-        py_import_match_statement_c(ctx, stmt, local, qn, match);
-        return;
-    }
-#endif
     if (!ctx || !match)
         return;
     const PyImportSource source = {ctx->arena, ctx->source, ctx->source_len};
@@ -590,57 +549,6 @@ static bool py_import_join_file(struct PyImportJoin *join, PyImportItem item, co
     return true;
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-/* The name an item binds, as py_import_match_item reads it; *name stays NULL
- * when the item binds none. False only when memory ran out. */
-static bool py_import_join_item_name(PyLSPContext *ctx, struct PyImportJoin *join, TSNode node,
-                                     char **name) {
-    *name = NULL;
-    if (ts_node_is_null(node))
-        return true;
-    uint32_t start = ts_node_start_byte(node);
-    uint32_t end = ts_node_end_byte(node);
-    if (end < start || (int)end > ctx->source_len)
-        return true;
-    *name = cbm_arena_strndup(join->arena, ctx->source + start, (size_t)(end - start));
-    return *name != NULL;
-}
-
-static bool py_import_join_items_c(PyLSPContext *ctx, struct PyImportJoin *join, TSNode stmt,
-                                 bool from_import, bool module_list) {
-    TSNode module = from_import ? py_from_import_module_node(stmt) : (TSNode){0};
-    PyKids kids = py_kids(join->arena, stmt);
-    for (uint32_t i = 0; i < kids.n; i++) {
-        TSNode item = py_kid(&kids, i);
-        if (from_import && !ts_node_is_null(module) && ts_node_eq(item, module))
-            continue;
-        const char *kind = ts_node_type(item);
-        bool aliased = strcmp(kind, "aliased_import") == 0;
-        if (!aliased && strcmp(kind, "identifier") != 0 && strcmp(kind, "dotted_name") != 0)
-            continue;
-        char *name = NULL;
-        TSNode named = aliased ? ts_node_child_by_field_name(item, "alias", 5) : item;
-        if (!py_import_join_item_name(ctx, join, named, &name))
-            return false;
-        if (!name)
-            continue;
-        PyImportItem row = {.statement = stmt, .item = item, .from_import = from_import};
-        /* `import a.b.c` binds a, and answers for a, a.b and a.b.c. */
-        if (!aliased && !from_import) {
-            for (char *dot = strchr(name, '.'); dot; dot = strchr(dot + 1, '.')) {
-                char *prefix = cbm_arena_strndup(join->arena, name, (size_t)(dot - name));
-                if (!prefix || !py_import_join_file(join, row, prefix, module_list))
-                    return false;
-            }
-        }
-        if (!py_import_join_file(join, row, name, module_list))
-            return false;
-    }
-    PyImportItem own = {.statement = stmt, .from_import = from_import};
-    return py_import_join_file(join, own, NULL, false);
-}
-#endif
-
 typedef bool (*PyFileImport)(struct PyImportJoin *, const TSNode *, const TSNode *, bool,
                               const char *, bool);
 extern bool mori_py_import_join_items(struct PyImportJoin *, const PyImportSource *, const TSNode *,
@@ -657,10 +565,6 @@ static bool py_import_file_item(struct PyImportJoin *join, const TSNode *stateme
 
 static bool py_import_join_items(PyLSPContext *ctx, struct PyImportJoin *join, TSNode statement,
                                  bool from_import, bool module_list) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (py_test_use_c_import_rows)
-        return py_import_join_items_c(ctx, join, statement, from_import, module_list);
-#endif
     const PyImportSource source = {join->arena, ctx->source, ctx->source_len};
     return mori_py_import_join_items(join, &source, &statement, from_import, module_list,
                                      py_import_file_item);
@@ -723,30 +627,6 @@ static PyDirectImportKind py_import_kind_from_statement(PyLSPContext *ctx, TSNod
     return py_import_match_result(&match, qn_io);
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-/* stmts: the root's import statements, collected once per root by the caller
- * (#1527) -- only they can match, and rescanning every top-level statement
- * once per import made classification O(imports x module size). `joined`:
- * their items are filed by name, so only the items binding `local` are asked. */
-static PyDirectImportKind py_import_kind_from_ast(PyLSPContext *ctx, bool have_root, bool joined,
-                                                  const TSNode *stmts, uint32_t stmt_count,
-                                                  const char *local, const char **qn_io) {
-    const char *qn = qn_io ? *qn_io : NULL;
-    if (!ctx || !local || !qn || !qn_io || !have_root)
-        return PY_DIRECT_IMPORT_UNKNOWN;
-
-    PyImportSyntaxMatch match = {0};
-    if (joined) {
-        py_import_join_match(ctx, NULL, local, qn, &match);
-        return py_import_match_result(&match, qn_io);
-    }
-    for (uint32_t i = 0; i < stmt_count; i++) {
-        py_import_match_statement(ctx, stmts[i], local, qn, &match);
-    }
-    return py_import_match_result(&match, qn_io);
-}
-#endif
-
 static bool py_import_index_is_from_binding(const PyLSPContext *ctx, int index) {
     if (!ctx || index < 0 || index >= ctx->import_count)
         return false;
@@ -755,48 +635,6 @@ static bool py_import_index_is_from_binding(const PyLSPContext *ctx, int index) 
     return (!ctx->import_kinds || ctx->import_kinds[index] == PY_DIRECT_IMPORT_UNKNOWN) &&
            import_is_from_style(ctx->import_local_names[index], ctx->import_module_qns[index]);
 }
-
-#ifdef CBM_ENABLE_TEST_SEAMS
-static void py_classify_imports_for_root_c(PyLSPContext *ctx, TSNode root) {
-    if (!ctx)
-        return;
-    /* A null root classifies every import UNKNOWN, as it always has; so does
-     * a root whose statement list cannot be allocated (no proof either way). */
-    bool have_root = !ts_node_is_null(root);
-    TSNode *stmts = NULL;
-    uint32_t stmt_count = 0;
-    if (have_root && ctx->import_count > 0) {
-        PyKids rk = py_kids(ctx->arena, root);
-        if (rk.n > 0) {
-            stmts = (TSNode *)cbm_arena_alloc(ctx->arena, (size_t)rk.n * sizeof(TSNode));
-            if (!stmts)
-                have_root = false;
-        }
-        for (uint32_t i = 0; stmts && i < rk.n; i++) {
-            TSNode c = py_kid(&rk, i);
-            const char *ck = ts_node_type(c);
-            if (strcmp(ck, "import_statement") == 0 || strcmp(ck, "import_from_statement") == 0)
-                stmts[stmt_count++] = c;
-        }
-    }
-    /* A statement the join could not file leaves every import to the scan. */
-    bool joined =
-        have_root && ctx->import_count > 0 && ctx->import_join && !ctx->import_join->failed;
-    for (uint32_t i = 0; joined && i < stmt_count; i++)
-        joined = py_import_join_statement(ctx, stmts[i], true);
-    for (int i = 0; i < ctx->import_count; i++) {
-        const char *local = ctx->import_local_names[i];
-        const char *qn = ctx->import_module_qns[i];
-        if (!local || !qn)
-            continue;
-        PyDirectImportKind direct_kind =
-            py_import_kind_from_ast(ctx, have_root, joined, stmts, stmt_count, local, &qn);
-        ctx->import_module_qns[i] = qn;
-        if (ctx->import_kinds)
-            ctx->import_kinds[i] = (unsigned char)direct_kind;
-    }
-}
-#endif
 
 typedef struct {
     const char **names;
@@ -826,12 +664,6 @@ static PyImportRows py_import_rows_view(PyLSPContext *ctx) {
 }
 
 static void py_classify_imports_for_root(PyLSPContext *ctx, TSNode root) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (py_test_use_c_import_rows) {
-        py_classify_imports_for_root_c(ctx, root);
-        return;
-    }
-#endif
     if (!ctx)
         return;
     static const PyImportClassifyNative native = {
@@ -2998,56 +2830,6 @@ static char *py_import_item_local_name(PyLSPContext *ctx, TSNode item, bool from
     return name;
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-static bool py_replayable_import_kind(PyDirectImportKind kind) {
-    return kind == PY_DIRECT_IMPORT_UNALIASED || kind == PY_DIRECT_IMPORT_ALIASED ||
-           kind == PY_FROM_IMPORT;
-}
-
-/* Replay one syntactic local-binding occurrence. UNKNOWN is installed first,
- * so missing, conflicting, or project-prefix-ambiguous metadata fails closed.
- * Exactly one canonical target may then upgrade that occurrence. */
-static void py_replay_import_local_c(PyLSPContext *ctx, TSNode stmt, const char *local,
-                                   unsigned char *consumed) {
-    if (!ctx || !local || !local[0])
-        return;
-    py_scope_bind(ctx, local, cbm_type_unknown());
-    if (ctx->import_count > 0 && !consumed)
-        return;
-
-    int chosen = -1;
-    PyDirectImportKind chosen_kind = PY_IMPORT_UNCLASSIFIED;
-    const char *chosen_qn = NULL;
-    bool conflicting_target = false;
-    for (int i = py_import_row_first(ctx, local); i >= 0; i = py_import_row_next(ctx, local, i)) {
-        if ((consumed && consumed[i]) || !ctx->import_local_names[i] ||
-            !ctx->import_module_qns[i] || strcmp(ctx->import_local_names[i], local) != 0) {
-            continue;
-        }
-        const char *candidate_qn = ctx->import_module_qns[i];
-        PyDirectImportKind kind = py_import_kind_from_statement(ctx, stmt, local, &candidate_qn);
-        if (!py_replayable_import_kind(kind))
-            continue;
-        if (!chosen_qn) {
-            chosen = i;
-            chosen_kind = kind;
-            chosen_qn = candidate_qn;
-        } else if (strcmp(chosen_qn, candidate_qn) != 0 || chosen_kind != kind) {
-            conflicting_target = true;
-        }
-    }
-    if (chosen < 0 || conflicting_target)
-        return;
-
-    ctx->import_module_qns[chosen] = chosen_qn;
-    if (ctx->import_kinds)
-        ctx->import_kinds[chosen] = (unsigned char)chosen_kind;
-    if (consumed)
-        consumed[chosen] = 1;
-    py_bind_import_index(ctx, chosen, false);
-}
-#endif
-
 typedef struct {
     int (*first)(PyLSPContext *, const char *);
     int (*next)(const PyLSPContext *, const char *, int);
@@ -3072,12 +2854,6 @@ static void py_replay_import_unknown(PyLSPContext *ctx, const char *local) {
 
 static void py_replay_import_local(PyLSPContext *ctx, TSNode stmt, const char *local,
                                    unsigned char *consumed) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (py_test_use_c_import_rows) {
-        py_replay_import_local_c(ctx, stmt, local, consumed);
-        return;
-    }
-#endif
     if (!ctx)
         return;
     static const PyImportReplayNative native = {
