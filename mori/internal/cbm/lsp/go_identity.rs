@@ -90,8 +90,7 @@ pub(crate) fn init_qn(
     Some(qn)
 }
 
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_go_receiver_type_name(
+pub(crate) unsafe fn mori_go_receiver_type_name(
     arena: *mut c_void,
     receiver: *const RawNode,
     source: *const u8,
@@ -107,8 +106,7 @@ unsafe extern "C" fn mori_go_receiver_type_name(
     unsafe { cbm_go_eval_copy_name(arena, name.as_ptr(), name.len()) }
 }
 
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_go_init_qn(
+pub(crate) unsafe fn mori_go_init_qn(
     arena: *mut c_void,
     base: *const c_char,
     path: *const c_char,
