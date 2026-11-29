@@ -462,6 +462,34 @@ mod kotlin_function_declaration;
 mod kotlin_top_level_property;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_function_parameters.rs"]
+mod kotlin_function_parameters;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_assignments.rs"]
+mod kotlin_assignments;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_if_smart_cast.rs"]
+mod kotlin_if_smart_cast;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_when_smart_cast.rs"]
+mod kotlin_when_smart_cast;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_for_statement.rs"]
+mod kotlin_for_statement;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_lambda.rs"]
+mod kotlin_lambda;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_trailing_lambda.rs"]
+mod kotlin_trailing_lambda;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/kotlin_signature_types.rs"]
 mod kotlin_signature_types;
 
