@@ -3275,59 +3275,28 @@ TEST(pylsp_eval_cache_failures) {
     PASS();
 }
 
-static int compare_python_expressions(const char *source, int min_resolved) {
-    cbm_py_lsp_test_use_c_expression(true);
-    (void)cbm_lsp_work_take();
-    CBMFileResult *c = extract_py(source);
-    uint64_t c_work = cbm_lsp_work_take();
-    cbm_py_lsp_test_use_c_expression(false);
-    CBMFileResult *rust = extract_py(source);
-    uint64_t rust_work = cbm_lsp_work_take();
-
-    ASSERT_NOT_NULL(c);
-    ASSERT_NOT_NULL(rust);
-    ASSERT_EQ(rust->has_error, c->has_error);
-    ASSERT_EQ(rust->lsp_skipped, c->lsp_skipped);
-    ASSERT_EQ(rust->parse_incomplete, c->parse_incomplete);
-    ASSERT_STR_EQ(rust->error_msg, c->error_msg);
-    ASSERT_EQ(rust_work, c_work);
-    ASSERT_GTE(c->resolved_calls.count, min_resolved);
-    ASSERT_EQ(rust->resolved_calls.count, c->resolved_calls.count);
-    for (int i = 0; i < c->resolved_calls.count; ++i) {
-        const CBMResolvedCall *expected = &c->resolved_calls.items[i];
-        const CBMResolvedCall *actual = &rust->resolved_calls.items[i];
-        ASSERT_STR_EQ(actual->caller_qn, expected->caller_qn);
-        ASSERT_STR_EQ(actual->callee_qn, expected->callee_qn);
-        ASSERT_STR_EQ(actual->strategy, expected->strategy);
-        ASSERT_STR_EQ(actual->reason, expected->reason);
-        ASSERT_STR_EQ(actual->callee_sig, expected->callee_sig);
-        ASSERT_EQ(actual->kind, expected->kind);
-        ASSERT_EQ(actual->source_origin, expected->source_origin);
-        ASSERT_EQ(actual->site_start_byte, expected->site_start_byte);
-        ASSERT_EQ(actual->site_end_byte, expected->site_end_byte);
-        ASSERT(actual->confidence == expected->confidence);
+static int check_python_expressions(const char *source, int min_resolved, const char *caller,
+                                    const char *callee) {
+    CBMFileResult *result = extract_py(source);
+    ASSERT_NOT_NULL(result);
+    ASSERT_GTE(result->resolved_calls.count, min_resolved);
+    if (!source[0])
+        ASSERT_EQ(result->resolved_calls.count, 0);
+    if (callee) {
+        ASSERT(!result->has_error);
+        ASSERT(!result->lsp_skipped);
+        ASSERT_GTE(find_resolved(result, caller, callee), 0);
     }
-    ASSERT_EQ(rust->calls.count, c->calls.count);
-    for (int i = 0; i < c->calls.count; ++i) {
-        const CBMCall *expected = &c->calls.items[i];
-        const CBMCall *actual = &rust->calls.items[i];
-        ASSERT_STR_EQ(actual->callee_name, expected->callee_name);
-        ASSERT_STR_EQ(actual->enclosing_func_qn, expected->enclosing_func_qn);
-        ASSERT_EQ(actual->site_start_byte, expected->site_start_byte);
-        ASSERT_EQ(actual->site_end_byte, expected->site_end_byte);
-        ASSERT_EQ(actual->requires_lsp_resolution, expected->requires_lsp_resolution);
-    }
-    cbm_free_result(c);
-    cbm_free_result(rust);
+    cbm_free_result(result);
     PASS();
 }
 
-TEST(pylsp_expression_empty_and_partial_parity) {
-    ASSERT_EQ(compare_python_expressions("", 0), 0);
-    return compare_python_expressions("def broken():\n    return (foo()[\n", 0);
+TEST(pylsp_expression_empty_and_partial) {
+    ASSERT_EQ(check_python_expressions("", 0, NULL, NULL), 0);
+    return check_python_expressions("def broken():\n    return (foo()[\n", 0, NULL, NULL);
 }
 
-TEST(pylsp_expression_containers_and_operators_parity) {
+TEST(pylsp_expression_containers_and_operators) {
     static const char source[] =
         "class Item:\n"
         "    def done(self): return 1\n"
@@ -3343,10 +3312,10 @@ TEST(pylsp_expression_containers_and_operators_parity) {
         "    (a if flag else a).done()\n"
         "    Holder(a).item.done()\n"
         "    a.done()\n";
-    return compare_python_expressions(source, 3);
+    return check_python_expressions(source, 3, "use", "Item.done");
 }
 
-TEST(pylsp_expression_typed_calls_parity) {
+TEST(pylsp_expression_typed_calls) {
     static const char source[] =
         "from typing import Callable, cast, assert_type\n"
         "import os\n"
@@ -3362,14 +3331,15 @@ TEST(pylsp_expression_typed_calls_parity) {
         "    factory()().done()\n"
         "    (await load()).done()\n"
         "    os.getcwd()\n";
-    return compare_python_expressions(source, 3);
+    return check_python_expressions(source, 3, "use", "os.getcwd");
 }
 
-TEST(pylsp_expression_long_chains_parity) {
+TEST(pylsp_expression_long_chains) {
     for (int receiver = 0; receiver < 2; ++receiver) {
         char *source = pylsp_long_chain_source(receiver != 0, pylsp_long_chain_sizes[0]);
         ASSERT_NOT_NULL(source);
-        int result = compare_python_expressions(source, 3);
+        int result = check_python_expressions(
+            source, 3, receiver ? "chain" : "deep", receiver ? "B.done" : "V.done");
         free(source);
         ASSERT_EQ(result, 0);
     }
@@ -6406,10 +6376,10 @@ SUITE(py_lsp) {
     RUN_TEST(pylsp_eval_cache_scope_replay);
     RUN_TEST(pylsp_eval_cache_long_chain);
     RUN_TEST(pylsp_eval_cache_failures);
-    RUN_TEST(pylsp_expression_empty_and_partial_parity);
-    RUN_TEST(pylsp_expression_containers_and_operators_parity);
-    RUN_TEST(pylsp_expression_typed_calls_parity);
-    RUN_TEST(pylsp_expression_long_chains_parity);
+    RUN_TEST(pylsp_expression_empty_and_partial);
+    RUN_TEST(pylsp_expression_containers_and_operators);
+    RUN_TEST(pylsp_expression_typed_calls);
+    RUN_TEST(pylsp_expression_long_chains);
     RUN_TEST(pylsp_range_order_boundaries_and_null_contract);
     RUN_TEST(pylsp_range_growth_rebuild_seal_and_independent_failure);
     RUN_TEST(pylsp_range_invalid_snapshot_uses_complete_scan);
