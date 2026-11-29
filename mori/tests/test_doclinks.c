@@ -2608,6 +2608,73 @@ TEST(doclinks_cs_project_usings) {
     PASS();
 }
 
+TEST(doclinks_cs_scope_open_parity) {
+    char tmp[] = "/tmp/cbm_dlcs_scope_open_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    const char project[] = "<Project Sdk=\"Microsoft.NET.Sdk\">\n</Project>\n";
+    th_write_file(TH_PATH(tmp, "Closed/Closed.csproj"), project);
+    th_write_file(TH_PATH(tmp, "Closed/Docs.cs"),
+                  "namespace ClosedScope {\n"
+                  "    /// <see cref=\"Absent\"/>\n"
+                  "    public class ClosedDoc { }\n"
+                  "}\n"
+                  "namespace LocalScope {\n"
+                  "    using External.LocalApi;\n"
+                  "    /// <see cref=\"LocalMissing\"/>\n"
+                  "    public class LocalDoc { }\n"
+                  "}\n");
+    th_write_file(TH_PATH(tmp, "Open/Open.csproj"), project);
+    th_write_file(TH_PATH(tmp, "Open/Imports.cs"), "global using External.ProjectApi;\n");
+    th_write_file(TH_PATH(tmp, "Open/Docs.cs"),
+                  "public class LocalTarget { }\n"
+                  "/// <see cref=\"ProjectMissing\"/> <see cref=\"LocalTarget\"/>\n"
+                  "/// <see cref=\"LocalTarget\"/>\n"
+                  "public class ProjectDoc { }\n");
+    th_write_file(TH_PATH(tmp, "Loose.cs"),
+                  "/// <see cref=\"LooseMissing\"/>\npublic class LooseDoc { }\n");
+    th_write_file(TH_PATH(tmp, "Empty.cs"), "");
+
+    char db[512];
+    char c_db[512];
+    snprintf(db, sizeof(db), "%s/graph.db", tmp);
+    snprintf(c_db, sizeof(c_db), "%s/graph-c.db", tmp);
+    ASSERT_EQ(dm_index(tmp, db, NULL), 0);
+    cbm_doclink_cs_test_use_c_scope_open(true);
+    int rc = dm_index(tmp, c_db, NULL);
+    cbm_doclink_cs_test_use_c_scope_open(false);
+    ASSERT_EQ(rc, 0);
+    char *rust = dm_doclink_state(db);
+    char *c = dm_doclink_state(c_db);
+    ASSERT_NOT_NULL(rust);
+    ASSERT_NOT_NULL(c);
+    ASSERT_STR_EQ(rust, c);
+    free(rust);
+    free(c);
+
+    const struct {
+        const char *file;
+        const char *raw;
+        const char *reason;
+    } cases[] = {
+        {"Closed/Docs.cs", "Absent", "missing"},
+        {"Closed/Docs.cs", "LocalMissing", "external"},
+        {"Open/Docs.cs", "ProjectMissing", "external"},
+        {"Loose.cs", "LooseMissing", "missing"},
+    };
+    char reason[80];
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        dm_row(db, cases[i].file, cases[i].raw, reason, sizeof(reason), NULL, 0);
+        ASSERT_STR_EQ(reason, cases[i].reason);
+    }
+    char props[256];
+    int n;
+    dm_edge(db, "Open.Docs.ProjectDoc", "Open.Docs.LocalTarget", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    ASSERT_NOT_NULL(strstr(props, "\"count\":2"));
+    th_cleanup(tmp);
+    PASS();
+}
+
 TEST(doclinks_cs_index_build) {
     char tmp[] = "/tmp/cbm_dlcs_index_build_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
@@ -2722,5 +2789,6 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_cs_member_views);
     RUN_TEST(doclinks_cs_link_dispatch);
     RUN_TEST(doclinks_cs_project_usings);
+    RUN_TEST(doclinks_cs_scope_open_parity);
     RUN_TEST(doclinks_cs_index_build);
 }
