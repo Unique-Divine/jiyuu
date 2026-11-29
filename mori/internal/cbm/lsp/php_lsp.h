@@ -128,12 +128,6 @@ const CBMType *cbm_php_parse_return_type_text(CBMArena *arena, const char *text,
                                               const char **use_target_qns, int use_count);
 const char **cbm_php_split_pipe(CBMArena *arena, const char *text);
 
-const CBMType *cbm_php_parse_return_type_text_c(CBMArena *arena, const char *text,
-                                                const char *module_qn, const char *namespace_qn,
-                                                const char **use_local_names,
-                                                const char **use_target_qns, int use_count);
-const char **cbm_php_split_pipe_c(CBMArena *arena, const char *text);
-
 /* Look up a method on a class, walking parent chain (registry-based).
  * Implemented in Rust (php_resolver/native.rs). */
 const CBMRegisteredFunc *php_lookup_method(PHPLSPContext *ctx, const char *class_qn,

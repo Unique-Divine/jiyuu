@@ -2375,79 +2375,6 @@ void php_lsp_process_file(PHPLSPContext *ctx, TSNode root) {
 
 /* ── parse return-type text from CBMDefinition.return_type ──────── */
 
-const CBMType *cbm_php_parse_return_type_text_c(CBMArena *arena, const char *text,
-                                             const char *module_qn,
-                                             const char *current_namespace_qn,
-                                             const char **use_local_names,
-                                             const char **use_target_qns, int use_count) {
-    if (!text || !*text)
-        return cbm_type_unknown();
-    /* Skip leading ":?" / "?". */
-    while (*text == ':' || *text == ' ' || *text == '?')
-        text++;
-    if (cbm_php_is_builtin_type_name(text))
-        return cbm_type_builtin(arena, text);
-
-    /* If union/intersection, take leftmost non-null. */
-    const char *bar = strchr(text, '|');
-    const char *amp = strchr(text, '&');
-    const char *cut = NULL;
-    if (bar && (!amp || bar < amp))
-        cut = bar;
-    else if (amp)
-        cut = amp;
-    char *first;
-    if (cut) {
-        first = cbm_arena_strndup(arena, text, (size_t)(cut - text));
-    } else {
-        first = cbm_arena_strdup(arena, text);
-    }
-    if (!first)
-        return cbm_type_unknown();
-    /* trim. */
-    while (*first == ' ' || *first == '?')
-        first++;
-    char *end = first + strlen(first);
-    while (end > first && (end[-1] == ' '))
-        end--;
-    *end = '\0';
-    if (!*first || strcmp(first, "null") == 0)
-        return cbm_type_unknown();
-    if (cbm_php_is_builtin_type_name(first))
-        return cbm_type_builtin(arena, first);
-
-    /* Resolve via use map. */
-    if (first[0] == '\\') {
-        return cbm_type_named(arena, cbm_php_ns_to_dot(arena, first + 1));
-    }
-    /* Find first segment for use lookup. */
-    const char *bs = first;
-    while (*bs && *bs != '\\')
-        bs++;
-    char *first_seg = (*bs) ? cbm_arena_strndup(arena, first, (size_t)(bs - first))
-                            : cbm_arena_strdup(arena, first);
-    for (int i = 0; i < use_count; i++) {
-        if (strcmp(use_local_names[i], first_seg) == 0) {
-            const char *target = use_target_qns[i];
-            if (*bs) {
-                return cbm_type_named(
-                    arena, cbm_arena_sprintf(arena, "%s%s", target, cbm_php_ns_to_dot(arena, bs)));
-            }
-            return cbm_type_named(arena, target);
-        }
-    }
-    /* Fallback: current namespace prefix. */
-    if (current_namespace_qn && *current_namespace_qn) {
-        return cbm_type_named(arena, cbm_arena_sprintf(arena, "%s.%s", current_namespace_qn,
-                                                       cbm_php_ns_to_dot(arena, first)));
-    }
-    if (module_qn) {
-        return cbm_type_named(
-            arena, cbm_arena_sprintf(arena, "%s.%s", module_qn, cbm_php_ns_to_dot(arena, first)));
-    }
-    return cbm_type_named(arena, cbm_php_ns_to_dot(arena, first));
-}
-
 typedef struct {
     const char *module_qn;
     const char *namespace_qn;
@@ -3965,38 +3892,6 @@ void cbm_run_php_lsp(CBMArena *arena, CBMFileResult *result, const char *source,
 }
 
 /* ── Cross-file + batch ───────────────────────────────────────── */
-
-/* Split a "|"-separated list into a NULL-terminated array of arena copies. */
-const char **cbm_php_split_pipe_c(CBMArena *arena, const char *text) {
-    if (!text || !text[0])
-        return NULL;
-    int count = 1;
-    for (const char *p = text; *p; p++)
-        if (*p == '|')
-            count++;
-    const char **out =
-        (const char **)cbm_arena_alloc(arena, (size_t)(count + 1) * sizeof(const char *));
-    if (!out)
-        return NULL;
-    int idx = 0;
-    const char *start = text;
-    for (const char *p = text;; p++) {
-        if (*p == '|' || *p == '\0') {
-            size_t n = (size_t)(p - start);
-            char *s = (char *)cbm_arena_alloc(arena, n + 1);
-            if (!s)
-                return NULL;
-            memcpy(s, start, n);
-            s[n] = '\0';
-            out[idx++] = s;
-            if (*p == '\0')
-                break;
-            start = p + 1;
-        }
-    }
-    out[idx] = NULL;
-    return out;
-}
 
 /* Build a registry from caller-supplied CBMLSPDef[] — covers both the source
  * file's own defs and cross-file referenced defs. PHP labels recognised:

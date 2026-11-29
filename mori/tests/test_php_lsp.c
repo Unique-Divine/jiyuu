@@ -7176,7 +7176,7 @@ TEST(phplsp_class_names) {
     PASS();
 }
 
-TEST(phplsp_stored_signature_parity) {
+TEST(phplsp_stored_signatures) {
 #define LONG_SIGNATURE "A1234567890123456789012345678901234567890123456789012345678901234567890Type"
     static const struct {
         const char *text;
@@ -7237,45 +7237,39 @@ TEST(phplsp_stored_signature_parity) {
     cbm_arena_init(&arena);
     for (size_t i = 0; i < scene_count; i++) {
         for (size_t j = 0; j < type_count; j++) {
-            const CBMType *c = cbm_php_parse_return_type_text_c(
-                &arena, types[j].text, scenes[i].module, scenes[i].namespace, local, targets, 2);
-            const CBMType *rust = cbm_php_parse_return_type_text(
+            const CBMType *type = cbm_php_parse_return_type_text(
                 &arena, types[j].text, scenes[i].module, scenes[i].namespace, local, targets, 2);
             const char *name = types[j].name;
             if (types[j].prefix && scenes[i].prefix)
                 name = cbm_arena_sprintf(&arena, "%s.%s", scenes[i].prefix, name);
-            const char *actual = phplsp_declared_type_name(rust);
-            if (!cbm_type_equal(c, rust) || rust->kind != types[j].kind ||
-                !phplookup_same(actual, name)) {
-                printf("\n  PHP stored signature case %zu in scene %zu: C ", j, i);
-                phplsp_print_doc_type(c);
-                printf(", Rust ");
-                phplsp_print_doc_type(rust);
+            const char *actual = phplsp_declared_type_name(type);
+            if (type->kind != types[j].kind || !phplookup_same(actual, name)) {
+                printf("\n  PHP stored signature case %zu in scene %zu: got ", j, i);
+                phplsp_print_doc_type(type);
                 printf(", expected %d/%s\n", types[j].kind, name ? name : "(none)");
                 mismatches++;
             }
         }
     }
     for (size_t i = 0; i < list_count; i++) {
-        const char **c = cbm_php_split_pipe_c(&arena, lists[i].text);
-        const char **rust = cbm_php_split_pipe(&arena, lists[i].text);
+        const char **items = cbm_php_split_pipe(&arena, lists[i].text);
         if (!lists[i].items[0]) {
-            if (c || rust) {
+            if (items) {
                 printf("\n  PHP stored list %zu: expected no list\n", i);
                 mismatches++;
             }
             continue;
         }
-        if (!c || !rust) {
-            printf("\n  PHP stored list %zu missing from %s\n", i, !c ? "C" : "Rust");
+        if (!items) {
+            printf("\n  PHP stored list %zu is missing\n", i);
             mismatches++;
             continue;
         }
         for (size_t j = 0;; j++) {
             const char *expected = lists[i].items[j];
-            if (!phplookup_same(c[j], rust[j]) || !phplookup_same(rust[j], expected)) {
-                printf("\n  PHP stored list %zu item %zu: C [%s], Rust [%s], expected [%s]\n", i, j,
-                       c[j] ? c[j] : "(end)", rust[j] ? rust[j] : "(end)",
+            if (!phplookup_same(items[j], expected)) {
+                printf("\n  PHP stored list %zu item %zu: got [%s], expected [%s]\n", i, j,
+                       items[j] ? items[j] : "(end)",
                        expected ? expected : "(end)");
                 mismatches++;
                 break;
@@ -7286,7 +7280,7 @@ TEST(phplsp_stored_signature_parity) {
     }
     cbm_arena_destroy(&arena);
     ASSERT_EQ(0, mismatches);
-    printf("\n  Compared %zu stored PHP signature types and %zu pipe-separated lists in C and Rust.\n",
+    printf("\n  Checked %zu stored PHP signature types and %zu pipe-separated lists.\n",
            scene_count * type_count, list_count);
     PASS();
 }
@@ -7297,7 +7291,7 @@ SUITE(php_lsp) {
     RUN_TEST(phplsp_phpdoc_types);
     RUN_TEST(phplsp_phpdoc_comments_and_tags);
     RUN_TEST(phplsp_class_names);
-    RUN_TEST(phplsp_stored_signature_parity);
+    RUN_TEST(phplsp_stored_signatures);
     RUN_TEST(phplsp_project_function_binding_keeps_its_exact_target);
     RUN_TEST(phplsp_vendor_function_and_const_do_not_veto_project_class_alias);
     RUN_TEST(phplsp_vendor_complete_empty_is_distinct_from_unknown);
