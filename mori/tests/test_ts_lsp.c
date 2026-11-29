@@ -6681,6 +6681,70 @@ TEST(tslsp_import_storage_alias_growth) {
     return test_tslsp_import_aliases_capacity_growth();
 }
 
+static int check_bindings(const char *source, const char *target, const char *site) {
+    cbm_ts_lsp_test_set_bindings_legacy(true);
+    CBMFileResult *legacy = extract_ts(source);
+    long legacy_budget = cbm_ts_lsp_test_budget_remaining();
+    cbm_ts_lsp_test_set_bindings_legacy(false);
+    CBMFileResult *rust = extract_ts(source);
+    ASSERT_NOT_NULL(legacy);
+    ASSERT_NOT_NULL(rust);
+    ASSERT_EQ(rust->resolved_calls.count, legacy->resolved_calls.count);
+    ASSERT_EQ(cbm_ts_lsp_test_budget_remaining(), legacy_budget);
+    int matches = 0;
+    for (int i = 0; i < rust->resolved_calls.count; i++) {
+        const CBMResolvedCall *a = &rust->resolved_calls.items[i];
+        const CBMResolvedCall *b = &legacy->resolved_calls.items[i];
+        ASSERT_STR_EQ(a->caller_qn, b->caller_qn);
+        ASSERT_STR_EQ(a->callee_qn, b->callee_qn);
+        ASSERT_STR_EQ(a->strategy, b->strategy);
+        ASSERT_STR_EQ(a->reason, b->reason);
+        ASSERT_FLOAT_EQ(a->confidence, b->confidence, 0.0);
+        ASSERT_EQ(a->kind, b->kind);
+        ASSERT_EQ(a->site_start_byte, b->site_start_byte);
+        ASSERT_EQ(a->site_end_byte, b->site_end_byte);
+        ASSERT_EQ(a->source_origin, b->source_origin);
+        ASSERT_STR_EQ(a->callee_sig, b->callee_sig);
+        if (a->confidence > 0 && strstr(a->callee_qn, target)) {
+            ASSERT_NOT_NULL(site);
+            const char *start = strstr(source, site);
+            ASSERT_NOT_NULL(start);
+            ASSERT_STR_EQ(a->strategy, "lsp_ts_method");
+            ASSERT_FLOAT_EQ(a->confidence, 0.95f, 0.0);
+            ASSERT_EQ(a->site_start_byte, (uint32_t)(start - source));
+            ASSERT_EQ(a->site_end_byte, a->site_start_byte + (uint32_t)strlen(site));
+            matches++;
+        }
+    }
+    cbm_free_result(rust);
+    cbm_free_result(legacy);
+    ASSERT_EQ(matches, site ? 1 : 0);
+    PASS();
+}
+
+TEST(tslsp_bindings_empty) {
+    return check_bindings("", ".Box.run", NULL);
+}
+
+TEST(tslsp_bindings_tuple_declaration) {
+    return check_bindings("class Box { run(): void {} }\n"
+                          "function pair(): [Box, number] { return [new Box(), 42]; }\n"
+                          "function go() { const [b, n] = pair(); b.run(); }",
+                          ".Box.run", "b.run()");
+}
+
+TEST(tslsp_bindings_renamed_inline_parameter) {
+    return check_bindings("class Box { run(): void {} }\n"
+                          "function go({item: b}: {item: Box}) { b.run(); }",
+                          ".Box.run", "b.run()");
+}
+
+TEST(tslsp_bindings_for_of) {
+    return check_bindings("class Box { run(): void {} }\n"
+                          "function go(boxes: Box[]) { for (const b of boxes) { b.run(); } }",
+                          ".Box.run", "b.run()");
+}
+
 /* ── Suite registration ────────────────────────────────────────────────────── */
 
 SUITE(ts_lsp) {
@@ -7244,6 +7308,10 @@ SUITE(ts_lsp) {
     RUN_TEST(tslsp_import_storage_duplicate_order);
     RUN_TEST(tslsp_import_storage_closed);
     RUN_TEST(tslsp_import_storage_alias_growth);
+    RUN_TEST(tslsp_bindings_empty);
+    RUN_TEST(tslsp_bindings_tuple_declaration);
+    RUN_TEST(tslsp_bindings_renamed_inline_parameter);
+    RUN_TEST(tslsp_bindings_for_of);
     RUN_TEST(tslsp_expression_parity_empty_and_primitive);
     RUN_TEST(tslsp_expression_parity_generic_and_await);
     RUN_TEST(tslsp_expression_parity_object_order);
