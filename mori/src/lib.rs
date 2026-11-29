@@ -815,6 +815,10 @@ mod ts_static_imports;
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/c_include_imports.rs"]
 mod c_include_imports;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/c_qualified_name.rs"]
+mod c_qualified_name;
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/csharp_imports.rs"]
 mod csharp_imports;

@@ -663,6 +663,13 @@ static bool is_c_builtin_func(const char *name) {
 
 // Build a qualified name from a namespace-qualified identifier.
 // Converts "::" to "." for our QN format.
+extern const char *cbm_rust_c_build_qn(CBMArena *arena, const char *text);
+
+static const char *c_build_qn(CLSPContext *ctx, const char *text) {
+    return cbm_rust_c_build_qn(ctx->arena, text);
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
 // Inline ABI namespaces to strip during QN construction.
 // Only ABI-internal segments, NOT __detail (contains internal types).
 static bool is_inline_abi_ns(const char *seg, size_t seg_len) {
@@ -671,7 +678,7 @@ static bool is_inline_abi_ns(const char *seg, size_t seg_len) {
            (seg_len == 9 && memcmp(seg, "__gnu_cxx", 9) == 0);
 }
 
-static const char *c_build_qn(CLSPContext *ctx, const char *text) {
+static const char *c_build_qn_c(CLSPContext *ctx, const char *text) {
     if (!text)
         return NULL;
     // Replace :: with . and strip inline ABI namespaces
@@ -704,6 +711,12 @@ static const char *c_build_qn(CLSPContext *ctx, const char *text) {
     buf[j] = '\0';
     return buf;
 }
+
+const char *cbm_c_lsp_test_build_qn(CBMArena *arena, const char *text, bool legacy) {
+    CLSPContext ctx = {.arena = arena};
+    return legacy ? c_build_qn_c(&ctx, text) : c_build_qn(&ctx, text);
+}
+#endif
 
 // --- Name lookup (C++ multi-scope resolution) ---
 
