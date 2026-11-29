@@ -1,10 +1,16 @@
 //! C# document-link resolution and incremental scope rules.
 
+mod dispatch;
+mod entities;
+mod hierarchy;
+mod index_build;
+mod scope;
+mod units;
 mod usings;
 
+use crate::ffi_output;
 use std::ffi::{CStr, c_char, c_int};
 use std::ptr;
-use std::slice;
 
 const MAX_SEGMENTS: usize = 16;
 const MAX_PARAMS: usize = 24;
@@ -172,6 +178,7 @@ fn metadata_arity(bytes: &[u8]) -> c_int {
     {
         number[start + index] = digit;
     }
+    ffi_output::bytes(&number);
     // SAFETY: number always has a trailing NUL.
     unsafe { atoi(number.as_ptr().cast()) }
 }
@@ -496,36 +503,9 @@ fn parse_cref(raw: &[u8], reference: &mut Reference) -> bool {
     true
 }
 
-// The C caller owns all input and output storage. Type argument spans borrow
-// the original input through the synchronous lookup.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_cs_doclink_parse_name(
-    input: *const u8,
-    len: usize,
-    segments: *mut Segment,
-    count: *mut c_int,
-    global: *mut bool,
-) -> bool {
-    // SAFETY: C passes a valid name span and a MAX_SEGMENTS output array.
-    let bytes = unsafe { slice::from_raw_parts(input, len) };
-    let stripped = bytes.strip_prefix(b"global::");
-    let parsed = path(stripped.unwrap_or(bytes), |index, segment| unsafe {
-        segments.add(index).write(segment);
-    });
-    unsafe {
-        global.write(stripped.is_some());
-        count.write(parsed.unwrap_or(0) as c_int);
-    }
-    parsed.is_some()
-}
-
-// The C caller supplies a writable Reference and a NUL-terminated cref, or
+// The caller supplies a writable Reference and a NUL-terminated cref, or
 // NULL for a missing cref. A successful Reference borrows that same cref.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_cs_doclink_parse_cref(
-    input: *const c_char,
-    out: *mut Reference,
-) -> bool {
+unsafe fn parse_reference(input: *const c_char, out: *mut Reference) -> bool {
     if input.is_null() {
         return false;
     }
@@ -537,10 +517,7 @@ unsafe extern "C" fn mori_cs_doclink_parse_cref(
 
 // An unsupported type form beginning with a C# keyword still names a System
 // type. Overlong input cannot be classified by its prefix.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_cs_doclink_unparsed_keyword(
-    input: *const c_char,
-) -> bool {
+unsafe fn unparsed_keyword(input: *const c_char) -> bool {
     if input.is_null() {
         return false;
     }
