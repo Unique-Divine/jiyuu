@@ -8396,7 +8396,7 @@ TEST(rustlsp_macro_rules_regression) {
     PASS();
 }
 
-TEST(rustlsp_macro_expansion_parity) {
+TEST(rustlsp_macro_expansion_regression) {
     const struct {
         const char *source;
         int target_calls;
@@ -8422,9 +8422,8 @@ TEST(rustlsp_macro_expansion_parity) {
         ASSERT_NOT_NULL(tree);
         TSNode root = ts_tree_root_node(tree);
         ASSERT_FALSE(ts_node_has_error(root));
-        CBMArena arena, reference_arena;
+        CBMArena arena;
         cbm_arena_init(&arena);
-        cbm_arena_init(&reference_arena);
         CBMTypeRegistry registry;
         cbm_registry_init(&registry, &arena);
         const CBMType *signature = cbm_type_func(&arena, NULL, NULL, NULL);
@@ -8435,56 +8434,40 @@ TEST(rustlsp_macro_expansion_parity) {
             .qualified_name = "demo.main.other", .short_name = "other", .signature = signature,
         });
         cbm_registry_finalize(&registry);
-        CBMResolvedCallArray rows = {0}, reference_rows = {0};
-        CBMCallArray synthetic = {0}, reference_synthetic = {0};
-        RustLSPContext actual, reference;
+        CBMResolvedCallArray rows = {0};
+        CBMCallArray synthetic = {0};
+        RustLSPContext actual;
         rust_lsp_init(&actual, &arena, source, len, &registry, "demo.main", &rows);
-        rust_lsp_init(&reference, &reference_arena, source, len, &registry, "demo.main", &reference_rows);
         actual.syn_calls = &synthetic;
-        reference.syn_calls = &reference_synthetic;
-        reference.use_c_macro_expansion = true;
         rust_lsp_process_file(&actual, root);
-        rust_lsp_process_file(&reference, root);
-        ASSERT_EQ(reference_rows.count, rows.count);
         int target_calls = 0;
         for (int j = 0; j < rows.count; j++) {
-            const CBMResolvedCall *row = &rows.items[j], *other = &reference_rows.items[j];
-            ASSERT_STR_EQ(other->caller_qn, row->caller_qn);
-            ASSERT_STR_EQ(other->callee_qn, row->callee_qn);
-            ASSERT_STR_EQ(other->strategy, row->strategy);
-            ASSERT_STR_EQ(other->reason, row->reason);
-            ASSERT_EQ(other->confidence, row->confidence);
-            ASSERT_EQ(other->kind, row->kind);
-            ASSERT_EQ(other->site_start_byte, row->site_start_byte);
-            ASSERT_EQ(other->site_end_byte, row->site_end_byte);
+            const CBMResolvedCall *row = &rows.items[j];
+            ASSERT_STR_EQ("demo.main.run", row->caller_qn);
+            ASSERT_EQ(CBM_RESOLVED_INVOCATION, row->kind);
             target_calls += row->callee_qn && strcmp(row->callee_qn, "demo.main.target") == 0;
         }
         ASSERT_EQ(cases[i].target_calls, target_calls);
-        ASSERT_EQ(reference_synthetic.count, synthetic.count);
         for (int j = 0; j < synthetic.count; j++) {
-            const CBMCall *row = &synthetic.items[j], *other = &reference_synthetic.items[j];
-            ASSERT_STR_EQ(other->enclosing_func_qn, row->enclosing_func_qn);
-            ASSERT_STR_EQ(other->callee_name, row->callee_name);
-            ASSERT_EQ(other->site_start_byte, row->site_start_byte);
-            ASSERT_EQ(other->site_end_byte, row->site_end_byte);
-            ASSERT_EQ(other->requires_lsp_resolution, row->requires_lsp_resolution);
+            const CBMCall *row = &synthetic.items[j];
+            ASSERT_STR_EQ("demo.main.run", row->enclosing_func_qn);
+            ASSERT_TRUE(row->site_end_byte > row->site_start_byte);
         }
         ASSERT_TRUE(actual.source == source);
         ASSERT_EQ(len, actual.source_len);
         ASSERT_EQ(0, actual.macro_expand_depth);
         ASSERT_EQ(0, actual.inject_syn_calls);
         ASSERT_FALSE(actual.site_map_active);
-        cbm_arena_destroy(&reference_arena);
         cbm_arena_destroy(&arena);
         ts_tree_delete(tree);
     }
     ts_parser_delete(parser);
-    printf("\n  Verified %zu Rust macro expansion parity cases.\n", sizeof(cases) / sizeof(cases[0]));
+    printf("\n  Verified %zu Rust macro expansion regression cases.\n", sizeof(cases) / sizeof(cases[0]));
     PASS();
 }
 
 void suite_rust_lsp(void) {
-    RUN_TEST(rustlsp_macro_expansion_parity);
+    RUN_TEST(rustlsp_macro_expansion_regression);
     RUN_TEST(rustlsp_macro_rules_regression);
     RUN_TEST(rustlsp_value_type_regression);
     RUN_TEST(rustlsp_bounds_regression);

@@ -2,7 +2,6 @@
 
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr::{self, null, null_mut};
-use std::slice;
 
 use crate::ffi_output;
 use crate::native_tree::{BorrowedNode as Node, RawNode};
@@ -257,28 +256,5 @@ pub(super) unsafe extern "C" fn cbm_rust_visible_macro_definition(
             return null_mut();
         };
         rules.visible(CStr::from_ptr(name), position)
-    }
-}
-
-/// # Safety
-/// The native caller lends the input span and both output locations.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_macro_strip_outer(
-    text: Name,
-    len: c_int,
-    output: *mut Name,
-    output_len: *mut c_int,
-) {
-    // SAFETY: The C caller supplies readable bytes and exclusive output slots.
-    unsafe {
-        let (text, len) = if len >= 2 && !text.is_null() {
-            let inside =
-                strip_outer(slice::from_raw_parts(text.cast(), len as usize));
-            (inside.as_ptr().cast(), inside.len() as c_int)
-        } else {
-            (text, len)
-        };
-        ffi_output::write(output, text);
-        ffi_output::write(output_len, len);
     }
 }

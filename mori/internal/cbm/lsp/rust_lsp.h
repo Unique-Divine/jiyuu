@@ -146,7 +146,6 @@ typedef struct {
      * recursive; we cap at 8 nested expansions to keep the walker
      * bounded. */
     int macro_expand_depth;
-    bool use_c_macro_expansion; /* parity fixture */
 
     /* Pathological-input guard: counts the number of call-resolution
      * + type-evaluation steps spent on the current file. When the
