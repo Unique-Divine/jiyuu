@@ -4853,7 +4853,140 @@ TEST(routes_express_get_survives_xlang_guard_parallel) {
  *  SUITE
  * ══════════════════════════════════════════════════════════════════ */
 
+
+TEST(service_pattern_classification) {
+    static const struct {
+        const char *qn;
+        const char *name;
+        const char *project;
+        cbm_svc_kind_t kind;
+    } cases[] = {
+        {NULL, NULL, NULL, CBM_SVC_NONE},
+        {"", "", "", CBM_SVC_NONE},
+        {"proj.plugin.loader", "loader", "proj", CBM_SVC_NONE},
+        {"proj.myrequests.requests.get", "get", "proj", CBM_SVC_HTTP},
+        {"proj.requests.gin.RouterGroup.GET", "GET", "proj", CBM_SVC_ROUTE_REG},
+        {"proj.HttpClient.GetAsync", "GetAsync", "proj", CBM_SVC_HTTP},
+        {"proj.urllib2.urlopen", "urlopen", "proj", CBM_SVC_HTTP},
+        {"proj.worker.run(_:Alamofire)", "run", "proj", CBM_SVC_NONE},
+        {"Dio.src.nav.navigateTo", "navigateTo", "Dio", CBM_SVC_NONE},
+        {"proj.KafkaProducer.send", "send", "proj", CBM_SVC_ASYNC},
+        {"proj.axios.get", "get", "proj", CBM_SVC_HTTP},
+    };
+    const size_t count = sizeof(cases) / sizeof(cases[0]);
+    cbm_service_pattern_cache_begin();
+    for (size_t i = 0; i < count; i++) {
+        const char *qn = cases[i].qn;
+        const char *name = cases[i].name;
+        const char *project = cases[i].project;
+        ASSERT_EQ(cbm_service_pattern_match_in_project(qn, name, project), cases[i].kind);
+        ASSERT_EQ(cbm_service_pattern_match_in_project(qn, name, project), cases[i].kind);
+    }
+    ASSERT_STR_EQ(cbm_service_pattern_broker("proj.KafkaProducer.send"), "kafka");
+    cbm_service_pattern_cache_end();
+    PASS();
+}
+
+TEST(service_pattern_route_and_mux) {
+    static const struct {
+        const char *callee;
+        const char *literal;
+        bool route;
+    } cases[] = {
+        {NULL, NULL, false},
+        {"", "", false},
+        {"requests.get", " '/api/orders' ", true},
+        {"Route.add", "/v2/openapi.json?raw=1", true},
+        {"Route.add", "/store/catalog.json", false},
+        {"Route.add", "// a comment", false},
+        {"Route.add", "/* comment */", false},
+        {"Route.add", "/*", true},
+        {"path.join", "/store/items", false},
+        {"this.$router.push", "/dashboard", true},
+        {"this.history.replace", "/dashboard", false},
+        {"window.location.assign", "/dashboard", true},
+        {"HttpClient.SendAsync", "https://orders.example/api/orders", true},
+        {"mux.HandleFunc", "GET example.net/v1/item", false},
+        {"mux.Handle", "POST /v1/item", false},
+        {"mux.Handle", "example.net/v1/item", false},
+        {"mux.Handle", "/v1/item", true},
+        {"mux.Handle", "https://example.net/v1/item", true},
+    };
+    const size_t count = sizeof(cases) / sizeof(cases[0]);
+    for (size_t i = 0; i < count; i++) {
+        const char *callee = cases[i].callee;
+        const char *literal = cases[i].literal;
+        ASSERT_EQ(cbm_service_pattern_is_http_route_literal(literal, callee), cases[i].route);
+    }
+    ASSERT_TRUE(cbm_service_pattern_is_client_navigation(true, "this.$router.push"));
+    ASSERT_TRUE(cbm_service_pattern_is_client_navigation(true, "this.history.replace"));
+    ASSERT_TRUE(cbm_service_pattern_is_client_navigation(true, "window.location.assign"));
+    ASSERT_FALSE(cbm_service_pattern_is_client_navigation(false, "this.$router.push"));
+    ASSERT_TRUE(cbm_service_pattern_is_global_fetch("fetch"));
+    ASSERT_FALSE(cbm_service_pattern_is_global_fetch("client.fetch"));
+    ASSERT_TRUE(cbm_service_pattern_is_comment_text("// a comment"));
+    ASSERT_TRUE(cbm_service_pattern_is_comment_text("/* comment */"));
+    ASSERT_FALSE(cbm_service_pattern_is_comment_text("/*"));
+    ASSERT_STR_EQ(cbm_service_pattern_http_method("requests.get"), "GET");
+    ASSERT_NULL(cbm_service_pattern_http_method("HttpClient.SendAsync"));
+    ASSERT_STR_EQ(cbm_service_pattern_route_method("router::get"), "GET");
+
+    const char *pattern = "GET example.net/v1/item";
+    char method[8];
+    ASSERT_TRUE(cbm_service_pattern_mux_split(pattern, method, sizeof(method)) == strchr(pattern, '/'));
+    ASSERT_STR_EQ(method, "GET");
+    ASSERT_TRUE(cbm_service_pattern_mux_route_path("mux.HandleFunc", pattern) == strchr(pattern, '/'));
+    ASSERT_NULL(cbm_service_pattern_mux_route_path("mux.Handle", "https://example.net/v1/item"));
+    ASSERT_NULL(cbm_service_pattern_mux_split("/v1/item", method, sizeof(method)));
+    char small[3];
+    ASSERT_NULL(cbm_service_pattern_mux_split("GET /v1/item", small, sizeof(small)));
+    ASSERT_STR_EQ(small, "");
+
+    char route[1025];
+    memset(route, 'x', sizeof(route));
+    route[0] = '/';
+    route[1023] = '\0';
+    ASSERT_TRUE(cbm_service_pattern_is_http_route_literal(route, NULL));
+    route[1023] = 'x';
+    route[1024] = '\0';
+    ASSERT_FALSE(cbm_service_pattern_is_http_route_literal(route, NULL));
+
+    PASS();
+}
+
+
+TEST(service_pattern_graphql_signature_abi) {
+    const char *doc = "query Q { viewer { id id } } mutation M { add { id } }";
+    bool shorthand = true;
+    char *signature = cbm_service_pattern_graphql_signature_alloc(doc, true, &shorthand);
+    ASSERT_NOT_NULL(signature);
+    ASSERT_STR_EQ(signature, "query|Q|viewer,viewer.id\nmutation|M|add,add.id");
+    ASSERT_FALSE(shorthand);
+
+    const char *kind = NULL;
+    char name[3];
+    ASSERT_TRUE(cbm_service_pattern_graphql_sig_parts(signature, &kind, name, sizeof(name)) ==
+                signature + 8);
+    ASSERT_STR_EQ(kind, "query");
+    ASSERT_STR_EQ(name, "Q");
+    ASSERT_STR_EQ(cbm_service_pattern_graphql_sig_next(signature), "mutation|M|add,add.id");
+    ASSERT_TRUE(cbm_service_pattern_graphql_sig_has_paths(signature));
+
+    char *selected = cbm_service_pattern_graphql_sig_select(signature, "M");
+    ASSERT_STR_EQ(selected, "mutation|M|add,add.id");
+    free(selected);
+    free(signature);
+
+    static const char nested[] = "${foo({pattern: /[}]/, a: `${bar}`})}tail";
+    ASSERT_STR_EQ(cbm_service_pattern_js_interpolation_end(nested), "tail");
+    PASS();
+}
+
+
 SUITE(edge_types_probe) {
+    RUN_TEST(service_pattern_classification);
+    RUN_TEST(service_pattern_route_and_mux);
+    RUN_TEST(service_pattern_graphql_signature_abi);
     /* HANDLES — route→handler across web frameworks */
     RUN_TEST(calls_jsx_component_via_tsconfig_alias_parallel_issue1085);
     RUN_TEST(graphql_route_keyed_by_operation_name_issue598);
