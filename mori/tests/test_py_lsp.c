@@ -5717,6 +5717,7 @@ TEST(pylsp_class_frame_failure_restores_context_and_stops) {
     PASS();
 }
 
+
 static int check_output_transaction(const char *source, int seeded, int fail_after) {
     static const char site[] = "item + item";
     const char *occurrence = strstr(source, site);
@@ -5726,92 +5727,62 @@ static int check_output_transaction(const char *source, int seeded, int fail_aft
         {.qualified_name = "test.main.S.__add__", .short_name = "__add__", .label = "Method",
          .receiver_type = "test.main.S", .def_module_qn = "test.main", .lang = CBM_LANG_PYTHON},
     };
-    enum { MODES = 2, MAX_SEEDED = 260 };
+    enum { MAX_SEEDED = 260 };
     ASSERT(seeded >= 0 && seeded <= MAX_SEEDED);
-    CBMArena arenas[MODES];
-    CBMResolvedCall initial[MODES][MAX_SEEDED];
-    CBMResolvedCallArray resolved[MODES] = {0};
-    CBMCall carrier[MODES] = {0};
-    CBMCallArray syntactic[MODES] = {0};
-    CBMLSPStatus status[MODES];
-    for (int mode = 0; mode < MODES; mode++) {
-        cbm_arena_init(&arenas[mode]);
-        if (seeded > 0) {
-            memset(initial[mode], 0, sizeof(initial[mode]));
-            for (int i = 0; i < seeded; i++) {
-                initial[mode][i].caller_qn = "test.main";
-                initial[mode][i].callee_qn = "test.main.prior";
-            }
-            if (occurrence) {
-                CBMResolvedCall prior = {
-                    .caller_qn = "test.main",
-                    .callee_qn = "test.main.S.__add__",
-                    .site_start_byte = (uint32_t)(occurrence - source),
-                    .site_end_byte = (uint32_t)(occurrence - source + strlen(site)),
-                    .confidence = 0.1f,
-                    .strategy = "prior.strategy",
-                    .reason = "prior.reason",
-                };
-                initial[mode][0] = prior;
-                initial[mode][seeded - 1] = prior;
-            }
-            resolved[mode] = (CBMResolvedCallArray){
-                .items = initial[mode], .count = seeded, .cap = seeded};
-            carrier[mode].callee_name = "prior.carrier";
-            syntactic[mode] = (CBMCallArray){.items = &carrier[mode], .count = 1, .cap = 1};
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMResolvedCall initial[MAX_SEEDED] = {0};
+    CBMResolvedCallArray resolved = {0};
+    CBMCall carrier = {.callee_name = "prior.carrier"};
+    CBMCallArray syntactic = {0};
+    if (seeded > 0) {
+        for (int i = 0; i < seeded; i++) {
+            initial[i].caller_qn = "test.main";
+            initial[i].callee_qn = "test.main.prior";
         }
-        cbm_py_lsp_test_use_c_transaction(mode == 0);
-        cbm_py_lsp_test_class_frame_fail_after(fail_after);
-        status[mode] = cbm_run_py_lsp_cross_status(
-            &arenas[mode], source, (int)strlen(source), "test.main", defs, 2, NULL, NULL, 0,
-            NULL, &resolved[mode], &syntactic[mode]);
-        cbm_py_lsp_test_class_frame_fail_after(-1);
-        cbm_py_lsp_test_use_c_transaction(false);
+        if (occurrence) {
+            CBMResolvedCall prior = {
+                .caller_qn = "test.main",
+                .callee_qn = "test.main.S.__add__",
+                .site_start_byte = (uint32_t)(occurrence - source),
+                .site_end_byte = (uint32_t)(occurrence - source + strlen(site)),
+                .confidence = 0.1f,
+                .strategy = "prior.strategy",
+                .reason = "prior.reason",
+            };
+            initial[0] = prior;
+            initial[seeded - 1] = prior;
+        }
+        resolved = (CBMResolvedCallArray){.items = initial, .count = seeded, .cap = seeded};
+        syntactic = (CBMCallArray){.items = &carrier, .count = 1, .cap = 1};
     }
 
-    ASSERT_EQ(status[0], status[1]);
-    ASSERT_EQ(resolved[0].count, resolved[1].count);
-    ASSERT_EQ(syntactic[0].count, syntactic[1].count);
-    for (int i = 0; i < resolved[1].count; i++) {
-        const CBMResolvedCall *expected = &resolved[0].items[i];
-        const CBMResolvedCall *actual = &resolved[1].items[i];
-        ASSERT_STR_EQ(actual->caller_qn, expected->caller_qn);
-        ASSERT_STR_EQ(actual->callee_qn, expected->callee_qn);
-        ASSERT_STR_EQ(actual->strategy, expected->strategy);
-        ASSERT_STR_EQ(actual->reason, expected->reason);
-        ASSERT_STR_EQ(actual->callee_sig, expected->callee_sig);
-        ASSERT_EQ(actual->kind, expected->kind);
-        ASSERT_EQ(actual->source_origin, expected->source_origin);
-        ASSERT_EQ(actual->site_start_byte, expected->site_start_byte);
-        ASSERT_EQ(actual->site_end_byte, expected->site_end_byte);
-        ASSERT(actual->confidence == expected->confidence);
-    }
-    for (int i = 0; i < syntactic[1].count; i++) {
-        const CBMCall *expected = &syntactic[0].items[i];
-        const CBMCall *actual = &syntactic[1].items[i];
-        ASSERT_STR_EQ(actual->enclosing_func_qn, expected->enclosing_func_qn);
-        ASSERT_STR_EQ(actual->callee_name, expected->callee_name);
-        ASSERT_EQ(actual->site_start_byte, expected->site_start_byte);
-        ASSERT_EQ(actual->site_end_byte, expected->site_end_byte);
-        ASSERT_EQ(actual->requires_lsp_resolution, expected->requires_lsp_resolution);
-    }
-    ASSERT_EQ(status[1], fail_after >= 0 ? CBM_LSP_SCOPE_FAILED : CBM_LSP_COMPLETE);
+    cbm_py_lsp_test_class_frame_fail_after(fail_after);
+    CBMLSPStatus status = cbm_run_py_lsp_cross_status(
+        &arena, source, (int)strlen(source), "test.main", defs, 2, NULL, NULL, 0,
+        NULL, &resolved, &syntactic);
+    cbm_py_lsp_test_class_frame_fail_after(-1);
+
+    ASSERT_EQ(status, fail_after >= 0 ? CBM_LSP_SCOPE_FAILED : CBM_LSP_COMPLETE);
     if (fail_after >= 0 || !occurrence) {
-        ASSERT_EQ(resolved[1].count, seeded);
-        ASSERT_EQ(syntactic[1].count, seeded > 0 ? 1 : 0);
+        ASSERT_EQ(resolved.count, seeded);
+        ASSERT_EQ(syntactic.count, seeded > 0 ? 1 : 0);
         if (seeded > 0 && occurrence) {
-            ASSERT(resolved[1].items[seeded - 1].confidence == 0.1f);
-            ASSERT(initial[1][seeded - 1].confidence == 0.1f);
+            const CBMResolvedCall *tail = &resolved.items[seeded - 1];
+            ASSERT(tail->confidence == 0.1f);
+            ASSERT(initial[seeded - 1].confidence == 0.1f);
+            ASSERT_STR_EQ(tail->strategy, "prior.strategy");
+            ASSERT_STR_EQ(tail->reason, "prior.reason");
+            ASSERT_STR_EQ(syntactic.items[0].callee_name, "prior.carrier");
         }
     } else {
-        ASSERT_GT(resolved[1].count, seeded);
-        ASSERT_EQ(syntactic[1].count, 2);
-        ASSERT(resolved[1].items[seeded - 1].confidence > 0.1f);
+        ASSERT_GT(resolved.count, seeded);
+        ASSERT_EQ(syntactic.count, 2);
+        ASSERT(resolved.items[seeded - 1].confidence > 0.1f);
     }
     if (seeded > 256 && occurrence)
-        ASSERT(resolved[1].items[0].confidence == 0.1f);
-    for (int mode = 0; mode < MODES; mode++)
-        cbm_arena_destroy(&arenas[mode]);
+        ASSERT(resolved.items[0].confidence == 0.1f);
+    cbm_arena_destroy(&arena);
     PASS();
 }
 
@@ -5821,19 +5792,19 @@ static const char output_transaction_source[] =
     "    item + item\n"
     "    class Inner: pass\n";
 
-TEST(pylsp_output_transaction_empty_parity) {
+TEST(pylsp_output_transaction_empty) {
     return check_output_transaction("\n", 0, -1);
 }
 
-TEST(pylsp_output_transaction_restore_one_parity) {
+TEST(pylsp_output_transaction_restore_one) {
     return check_output_transaction(output_transaction_source, 1, 1);
 }
 
-TEST(pylsp_output_transaction_restore_bounded_tail_parity) {
+TEST(pylsp_output_transaction_restore_bounded_tail) {
     return check_output_transaction(output_transaction_source, 260, 1);
 }
 
-TEST(pylsp_output_transaction_commit_parity) {
+TEST(pylsp_output_transaction_commit) {
     return check_output_transaction(output_transaction_source, 260, -1);
 }
 
@@ -7633,10 +7604,10 @@ SUITE(py_lsp) {
     RUN_TEST(pylsp_class_comprehensions_separate_iterable_and_body_scopes);
     RUN_TEST(pylsp_class_legacy_dispatch_cannot_bypass_or_publish_shadows);
     RUN_TEST(pylsp_class_frame_failure_restores_context_and_stops);
-    RUN_TEST(pylsp_output_transaction_empty_parity);
-    RUN_TEST(pylsp_output_transaction_restore_one_parity);
-    RUN_TEST(pylsp_output_transaction_restore_bounded_tail_parity);
-    RUN_TEST(pylsp_output_transaction_commit_parity);
+    RUN_TEST(pylsp_output_transaction_empty);
+    RUN_TEST(pylsp_output_transaction_restore_one);
+    RUN_TEST(pylsp_output_transaction_restore_bounded_tail);
+    RUN_TEST(pylsp_output_transaction_commit);
     RUN_TEST(pylsp_class_frame_failure_rolls_back_raw_and_cross_outputs);
 
     RUN_TEST(pylsp_init_scope_context_and_helper);

@@ -734,10 +734,6 @@ static char *py_node_text(PyLSPContext *ctx, TSNode node) {
     return out;
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-enum { PY_RESOLVED_DEDUP_WINDOW = 256 };
-#endif
-
 typedef void (*PyResolvedPush)(CBMResolvedCallArray *, CBMArena *, CBMResolvedCall);
 
 extern void mori_py_emit_invocation(CBMResolvedCallArray *, CBMArena *, const char *,
@@ -2664,51 +2660,12 @@ static CBMLSPStatus py_lsp_walk_tree(PyLSPContext *ctx, const TSNode *root) {
     return ctx->eval_failure;
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-static _Thread_local bool py_test_use_c_transaction;
-
-void cbm_py_lsp_test_use_c_transaction(bool enabled) {
-    py_test_use_c_transaction = enabled;
-}
-
-static void py_lsp_process_tree_c(PyLSPContext *ctx, TSNode root) {
-    int resolved_start = ctx->resolved_calls ? ctx->resolved_calls->count : 0;
-    int synthetic_start = ctx->syn_calls ? ctx->syn_calls->count : 0;
-    /* Only invocation dedup mutates prior rows, within this fixed tail.
-     * Snapshot once per walk: no full-output copy or fallible rollback allocation. */
-    int tail_count =
-        resolved_start < PY_RESOLVED_DEDUP_WINDOW ? resolved_start : PY_RESOLVED_DEDUP_WINDOW;
-    int tail_start = resolved_start - tail_count;
-    CBMResolvedCall saved_tail[PY_RESOLVED_DEDUP_WINDOW];
-    CBMResolvedCall *original_tail = tail_count ? ctx->resolved_calls->items + tail_start : NULL;
-    if (tail_count)
-        memcpy(saved_tail, original_tail, (size_t)tail_count * sizeof(*saved_tail));
-    if (py_lsp_walk_tree(ctx, &root)) {
-        if (tail_count) {
-            memcpy(original_tail, saved_tail, (size_t)tail_count * sizeof(*saved_tail));
-            memcpy(ctx->resolved_calls->items + tail_start, saved_tail,
-                   (size_t)tail_count * sizeof(*saved_tail));
-        }
-        if (ctx->resolved_calls)
-            ctx->resolved_calls->count = resolved_start;
-        if (ctx->syn_calls)
-            ctx->syn_calls->count = synthetic_start;
-    }
-}
-#endif
-
 typedef CBMLSPStatus (*PyTreeWalk)(PyLSPContext *, const TSNode *);
 
 extern void mori_py_walk_output_transaction(PyLSPContext *, CBMResolvedCallArray *,
                                             CBMCallArray *, const TSNode *, PyTreeWalk);
 
 static void py_lsp_process_tree(PyLSPContext *ctx, TSNode root) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (py_test_use_c_transaction) {
-        py_lsp_process_tree_c(ctx, root);
-        return;
-    }
-#endif
     mori_py_walk_output_transaction(ctx, ctx->resolved_calls, ctx->syn_calls, &root,
                                     py_lsp_walk_tree);
 }
