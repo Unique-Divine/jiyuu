@@ -11,14 +11,14 @@ use crate::native_tree::{BorrowedNode, RawNode};
 const MAX_TYPE_ARGUMENTS: usize = 16;
 
 #[repr(C)]
-struct JavaContext {
+pub(crate) struct JavaContext {
     _opaque: [u8; 0],
 }
 
 type Arena = *mut c_void;
 
 unsafe extern "C" {
-    fn cbm_java_type_node_text(
+    pub(crate) fn cbm_java_type_node_text(
         ctx: *mut JavaContext,
         node: &RawNode,
     ) -> *const c_char;

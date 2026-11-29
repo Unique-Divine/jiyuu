@@ -72,8 +72,10 @@ static const CBMType *eval_cast(JavaLSPContext *ctx, TSNode node);
 static const CBMType *eval_ternary(JavaLSPContext *ctx, TSNode node);
 static const CBMType *eval_binary(JavaLSPContext *ctx, TSNode node);
 static const CBMType *eval_unary(JavaLSPContext *ctx, TSNode node);
+#ifdef CBM_ENABLE_TEST_SEAMS
 static const CBMType *eval_lambda(JavaLSPContext *ctx, TSNode node);
 static const CBMType *eval_method_reference(JavaLSPContext *ctx, TSNode node);
+#endif
 static const CBMType *resolve_identifier_type(JavaLSPContext *ctx, const char *name);
 static const CBMType *resolve_member_type(JavaLSPContext *ctx, const CBMType *recv_type,
                                           const char *member_name);
@@ -426,7 +428,84 @@ const char *java_resolve_type_name(JavaLSPContext *ctx, const char *name) {
 
 /* ── Expression-type evaluation ───────────────────────────────────── */
 
+enum JavaExpressionAction {
+    JAVA_EXPR_EVALUATE,
+    JAVA_EXPR_PARSE_TYPE,
+    JAVA_EXPR_IDENTIFIER,
+    JAVA_EXPR_FIELD,
+    JAVA_EXPR_METHOD,
+    JAVA_EXPR_NEW,
+    JAVA_EXPR_CAST,
+    JAVA_EXPR_TERNARY,
+    JAVA_EXPR_BINARY,
+    JAVA_EXPR_UNARY,
+    JAVA_EXPR_SUBSCRIPT,
+};
+
+extern const CBMType *cbm_java_eval_expression(JavaLSPContext *ctx, CBMArena *arena,
+                                               const TSNode *node, const char *class_qn,
+                                               const char *super_qn);
+const CBMType *cbm_java_eval_expression_action(JavaLSPContext *ctx, const TSNode *node, int action);
+
+const CBMType *cbm_java_eval_expression_action(JavaLSPContext *ctx, const TSNode *node, int action) {
+    cbm_ffi_ts_node_written(node);
+    switch (action) {
+    case JAVA_EXPR_EVALUATE:
+        return java_eval_expr_type(ctx, *node);
+    case JAVA_EXPR_PARSE_TYPE:
+        return java_parse_type_node(ctx, *node);
+    case JAVA_EXPR_IDENTIFIER:
+        return resolve_identifier_type(ctx, java_node_text(ctx, *node));
+    case JAVA_EXPR_FIELD:
+        return eval_field_access(ctx, *node);
+    case JAVA_EXPR_METHOD:
+        return eval_method_invocation(ctx, *node);
+    case JAVA_EXPR_NEW:
+        return eval_object_creation(ctx, *node);
+    case JAVA_EXPR_CAST:
+        return eval_cast(ctx, *node);
+    case JAVA_EXPR_TERNARY:
+        return eval_ternary(ctx, *node);
+    case JAVA_EXPR_BINARY:
+        return eval_binary(ctx, *node);
+    case JAVA_EXPR_UNARY:
+        return eval_unary(ctx, *node);
+    case JAVA_EXPR_SUBSCRIPT:
+        return eval_array_access(ctx, *node);
+    default:
+        return cbm_type_unknown();
+    }
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+static _Thread_local JavaLSPContext *java_eval_reference_ctx;
+static const CBMType *java_eval_expr_type_reference(JavaLSPContext *ctx, TSNode node);
+
+const CBMType *java_eval_expr_type_c(JavaLSPContext *ctx, TSNode node) {
+    JavaLSPContext *previous = java_eval_reference_ctx;
+    java_eval_reference_ctx = ctx;
+    const CBMType *type = java_eval_expr_type(ctx, node);
+    java_eval_reference_ctx = previous;
+    return type;
+}
+#endif
+
 const CBMType *java_eval_expr_type(JavaLSPContext *ctx, TSNode node) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (ctx && ctx == java_eval_reference_ctx)
+        return java_eval_expr_type_reference(ctx, node);
+#endif
+    if (ts_node_is_null(node) || ctx->eval_depth >= JAVA_LSP_MAX_EVAL_DEPTH)
+        return cbm_type_unknown();
+    ctx->eval_depth++;
+    const CBMType *result = cbm_java_eval_expression(ctx, ctx->arena, &node,
+                                                     ctx->enclosing_class_qn, ctx->enclosing_super_qn);
+    ctx->eval_depth--;
+    return result ? result : cbm_type_unknown();
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+static const CBMType *java_eval_expr_type_reference(JavaLSPContext *ctx, TSNode node) {
     if (ts_node_is_null(node))
         return cbm_type_unknown();
     if (ctx->eval_depth >= JAVA_LSP_MAX_EVAL_DEPTH)
@@ -630,6 +709,7 @@ out:
     ctx->eval_depth--;
     return result ? result : cbm_type_unknown();
 }
+#endif
 
 /* Resolve identifier to a type.
  * Order: local scope → fields of enclosing class (walking outer classes) →
@@ -1142,6 +1222,7 @@ static const CBMType *eval_unary(JavaLSPContext *ctx, TSNode node) {
     return java_eval_expr_type(ctx, operand);
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 static const CBMType *eval_lambda(JavaLSPContext *ctx, TSNode node) {
     (void)node;
     /* Without a SAM target type, the lambda is functional-interface-typed —
@@ -1155,6 +1236,7 @@ static const CBMType *eval_method_reference(JavaLSPContext *ctx, TSNode node) {
     (void)node;
     return cbm_type_unknown();
 }
+#endif
 
 /* ── Statement processing — bind into scope ───────────────────────── */
 
