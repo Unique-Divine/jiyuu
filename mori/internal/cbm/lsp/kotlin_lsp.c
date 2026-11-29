@@ -2131,6 +2131,13 @@ static void kt_process_block_stmts(KotlinLSPContext *ctx, TSNode block) {
     }
 }
 
+void cbm_kotlin_visit_block_statements(KotlinLSPContext *ctx, const TSNode *block);
+
+void cbm_kotlin_visit_block_statements(KotlinLSPContext *ctx, const TSNode *block) {
+    cbm_ffi_ts_node_written(block);
+    kt_process_block_stmts(ctx, *block);
+}
+
 extern void cbm_kotlin_register_property_delegate(KotlinLSPContext *ctx,
                                                     const char *const *enclosing_class,
                                                     const char *explicit_owner, const TSNode *prop);
@@ -2201,7 +2208,15 @@ extern void cbm_kotlin_apply_if_smart_cast(KotlinLSPContext *ctx, CBMArena *aren
                                            CBMScope *scope, const TSNode *condition,
                                            bool then_branch);
 
+extern void cbm_kotlin_process_if_expression(KotlinLSPContext *ctx, CBMArena *arena,
+                                               CBMScope **scope, const TSNode *node);
+void cbm_kotlin_process_if_expression_c(KotlinLSPContext *ctx, TSNode node);
+
 static void kt_process_if_expression(KotlinLSPContext *ctx, TSNode node) {
+    cbm_kotlin_process_if_expression(ctx, ctx->arena, &ctx->current_scope, &node);
+}
+
+void cbm_kotlin_process_if_expression_c(KotlinLSPContext *ctx, TSNode node) {
     TSNode cond = kt_field_named(node, "condition");
     if (ts_node_is_null(cond)) {
         cond = kt_child_kind(node, "condition");
