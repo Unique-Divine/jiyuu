@@ -673,6 +673,80 @@ TEST(tslsp_module_named_import_call) {
     PASS();
 }
 
+extern const TSLanguage *tree_sitter_typescript(void);
+
+typedef struct {
+    const char *local;
+    const char *exported;
+} TSImportAlias;
+
+static int check_import_aliases(const char *source, bool has_import_map,
+                                const TSImportAlias *expected, int expected_count) {
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_typescript()));
+    uint32_t len = (uint32_t)strlen(source);
+    TSTree *tree = ts_parser_parse_string(parser, NULL, source, len);
+    ASSERT_NOT_NULL(tree);
+    TSNode root = ts_tree_root_node(tree);
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    TSLSPContext rust;
+    ts_lsp_init(&rust, &arena, source, (int)len, NULL, "test.main", false, false, false, NULL);
+    if (has_import_map)
+        ts_lsp_add_import(&rust, "binding", "test.lib");
+    TSLSPContext legacy = rust;
+    cbm_ts_lsp_test_collect_import_aliases(&rust, root, false);
+    cbm_ts_lsp_test_collect_import_aliases(&legacy, root, true);
+
+    ASSERT_EQ(rust.import_alias_count, legacy.import_alias_count);
+    ASSERT_EQ(rust.import_alias_count, expected_count);
+    for (int i = 0; i < expected_count; i++) {
+        ASSERT_STR_EQ(rust.import_alias_locals[i], legacy.import_alias_locals[i]);
+        ASSERT_STR_EQ(rust.import_alias_exports[i], legacy.import_alias_exports[i]);
+        ASSERT_STR_EQ(rust.import_alias_locals[i], expected[i].local);
+        ASSERT_STR_EQ(rust.import_alias_exports[i], expected[i].exported);
+    }
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+    ts_parser_delete(parser);
+    PASS();
+}
+
+TEST(tslsp_import_aliases_empty) {
+    return check_import_aliases("", true, NULL, 0);
+}
+
+TEST(tslsp_import_aliases_no_import_map) {
+    return check_import_aliases("import { exported as local } from './lib';", false, NULL, 0);
+}
+
+TEST(tslsp_import_aliases_filters_and_order) {
+    static const char source[] =
+        "import main, { foo as alias, bar, same as same, default as d, 'x-y' as quoted, "
+        "foo as other } from './lib';\n"
+        "import * as namespace from './lib';\n"
+        "import './side-effects';\n"
+        "export { foo as reexport } from './lib';\n"
+        "import type { Model as LocalModel } from './lib';\n"
+        "import { last as alias } from './second';\n";
+    const TSImportAlias expected[] = {
+        {"alias", "foo"}, {"other", "foo"}, {"LocalModel", "Model"}, {"alias", "last"},
+    };
+    return check_import_aliases(source, true, expected, 4);
+}
+
+TEST(tslsp_import_aliases_capacity_growth) {
+    static const char source[] =
+        "import { a as a1, b as b1, c as c1, d as d1, e as e1, f as f1, g as g1, h as h1, "
+        "i as i1 } from './lib';";
+    const TSImportAlias expected[] = {
+        {"a1", "a"}, {"b1", "b"}, {"c1", "c"}, {"d1", "d"}, {"e1", "e"},
+        {"f1", "f"}, {"g1", "g"}, {"h1", "h"}, {"i1", "i"},
+    };
+    return check_import_aliases(source, true, expected, 9);
+}
+
 /* ── Category 25: diagnostics (unresolved-call markers) ───────────────────── */
 
 TEST(tslsp_diag_unknown_call_emits_unresolved) {
@@ -5352,6 +5426,10 @@ SUITE(ts_lsp) {
 
     /* Category 20: imports */
     RUN_TEST(tslsp_module_named_import_call);
+    RUN_TEST(tslsp_import_aliases_empty);
+    RUN_TEST(tslsp_import_aliases_no_import_map);
+    RUN_TEST(tslsp_import_aliases_filters_and_order);
+    RUN_TEST(tslsp_import_aliases_capacity_growth);
 
     /* Category 25: diagnostics */
     RUN_TEST(tslsp_diag_unknown_call_emits_unresolved);

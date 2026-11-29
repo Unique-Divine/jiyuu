@@ -3675,7 +3675,7 @@ static void ts_lsp_collect_import_aliases(TSLSPContext *ctx, TSNode root) {
 }
 
 #ifdef CBM_ENABLE_TEST_SEAMS
-void cbm_ts_lsp_test_collect_import_aliases_c(TSLSPContext *ctx, TSNode root) {
+static void ts_lsp_collect_import_aliases_c(TSLSPContext *ctx, TSNode root) {
     if (!ctx || !ctx->arena || ts_node_is_null(root) || ctx->import_count == 0)
         return;
     uint32_t kn = 0;
@@ -3703,6 +3703,13 @@ void cbm_ts_lsp_test_collect_import_aliases_c(TSLSPContext *ctx, TSNode root) {
                 ts_lsp_add_import_alias(ctx, local, exported);
         }
     }
+}
+
+void cbm_ts_lsp_test_collect_import_aliases(TSLSPContext *ctx, TSNode root, bool legacy) {
+    if (legacy)
+        ts_lsp_collect_import_aliases_c(ctx, root);
+    else
+        ts_lsp_collect_import_aliases(ctx, root);
 }
 #endif
 
