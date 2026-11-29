@@ -412,6 +412,10 @@ mod php_body_walk;
 #[path = "../internal/cbm/lsp/php_expr.rs"]
 mod php_expr;
 
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_statement_bindings.rs"]
+mod php_statement_bindings;
+
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "../internal/cbm/lsp/ruby_lookup.rs"]
 mod ruby_lookup;

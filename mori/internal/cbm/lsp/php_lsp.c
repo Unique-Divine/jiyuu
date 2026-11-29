@@ -1188,6 +1188,8 @@ static void process_if_statement(PHPLSPContext *ctx, TSNode node) {
 void cbm_php_body_assignment(PHPLSPContext *ctx, const TSNode *node);
 void cbm_php_body_foreach(PHPLSPContext *ctx, const TSNode *node);
 void cbm_php_body_catch(PHPLSPContext *ctx, const TSNode *node);
+extern void cbm_php_bind_statement(PHPLSPContext *ctx, const TSNode *node);
+bool cbm_php_is_receiver_type(const CBMType *type);
 void cbm_php_body_if(PHPLSPContext *ctx, const TSNode *node);
 void cbm_php_body_assert(PHPLSPContext *ctx, const TSNode *node);
 void cbm_php_body_call(PHPLSPContext *ctx, const TSNode *node, bool reference);
@@ -1196,17 +1198,30 @@ const char *cbm_php_body_swap_class(PHPLSPContext *ctx, const char *name);
 
 void cbm_php_body_assignment(PHPLSPContext *ctx, const TSNode *node) {
     cbm_ffi_ts_node_written(node);
-    process_assignment(ctx, *node);
+    if (ctx->use_c_statement_bindings)
+        process_assignment(ctx, *node);
+    else
+        cbm_php_bind_statement(ctx, node);
 }
 
 void cbm_php_body_foreach(PHPLSPContext *ctx, const TSNode *node) {
     cbm_ffi_ts_node_written(node);
-    process_foreach(ctx, *node);
+    if (ctx->use_c_statement_bindings)
+        process_foreach(ctx, *node);
+    else
+        cbm_php_bind_statement(ctx, node);
 }
 
 void cbm_php_body_catch(PHPLSPContext *ctx, const TSNode *node) {
     cbm_ffi_ts_node_written(node);
-    process_catch(ctx, *node);
+    if (ctx->use_c_statement_bindings)
+        process_catch(ctx, *node);
+    else
+        cbm_php_bind_statement(ctx, node);
+}
+
+bool cbm_php_is_receiver_type(const CBMType *type) {
+    return type && (type->kind == CBM_TYPE_NAMED || type->kind == CBM_TYPE_TEMPLATE);
 }
 
 void cbm_php_body_if(PHPLSPContext *ctx, const TSNode *node) {

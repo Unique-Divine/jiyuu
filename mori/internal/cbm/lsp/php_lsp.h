@@ -80,6 +80,9 @@ typedef struct {
 
     /* Debug mode (CBM_LSP_DEBUG env). */
     bool debug;
+
+    /* Select C assignment, foreach, and catch bindings for parity. */
+    bool use_c_statement_bindings;
 } PHPLSPContext;
 
 /* Initialize a PHPLSPContext for processing one file. */

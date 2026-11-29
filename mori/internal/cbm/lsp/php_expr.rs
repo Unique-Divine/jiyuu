@@ -27,6 +27,26 @@ struct Template {
     present: bool,
 }
 
+impl Template {
+    fn value(&self) -> Option<Type> {
+        if self.args.is_null() {
+            return None;
+        }
+        let first = unsafe { *self.args };
+        if first.is_null() {
+            return None;
+        }
+        let second = unsafe { *self.args.add(1) };
+        Some(if second.is_null() { first } else { second })
+    }
+}
+
+/// # Safety
+/// A non-null type must belong to the live file arena or registry.
+pub(crate) unsafe fn template_value(ty: Type) -> Option<Type> {
+    unsafe { cbm_php_template_view(ty) }.value()
+}
+
 unsafe extern "C" {
     fn cbm_php_eval_enter(ctx: *mut PhpContext) -> bool;
     fn cbm_php_eval_leave(ctx: *mut PhpContext);
@@ -72,7 +92,9 @@ fn result_or_unknown(ty: Type) -> Type {
     }
 }
 
-fn first_return(row: *const RegisteredFunc) -> Type {
+/// # Safety
+/// A non-null row must belong to the live registry.
+pub(crate) unsafe fn first_return(row: *const RegisteredFunc) -> Type {
     let sig = unsafe { cbm_php_function_signature(row) };
     if let TypeView::Function(sig) = unsafe { view_type(sig) } {
         sig.returns().next().unwrap_or(ptr::null())
@@ -177,12 +199,12 @@ impl Eval {
         if row.is_null() && !self.view.registry.is_null() {
             row = unsafe { cbm_php_first_short_function(self.ctx, name) };
         }
-        first_return(row)
+        unsafe { first_return(row) }
     }
 
     fn method(&self, class: *const c_char, name: *const c_char) -> Type {
         let row = unsafe { php_lookup_method(&*self.ctx, class, name) };
-        first_return(row)
+        unsafe { first_return(row) }
     }
 
     fn member_call(&self, call: Node<'_>) -> Type {
@@ -269,15 +291,7 @@ impl Eval {
         let receiver = self.eval(object);
         let template = unsafe { cbm_php_template_view(receiver) };
         if template.present {
-            if template.args.is_null() {
-                return ptr::null();
-            }
-            let first = unsafe { *template.args };
-            if first.is_null() {
-                return ptr::null();
-            }
-            let second = unsafe { *template.args.add(1) };
-            return if second.is_null() { first } else { second };
+            return template.value().unwrap_or(ptr::null());
         }
         if let TypeView::Named(class) = unsafe { view_type(receiver) } {
             self.method(class.as_ptr(), c"offsetGet".as_ptr())
@@ -385,7 +399,7 @@ impl Eval {
 /// # Safety
 /// C supplies the file context and a node parsed from its source.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_php_eval_expression(
+pub(crate) unsafe extern "C" fn cbm_php_eval_expression(
     ctx: *mut PhpContext,
     node: &RawNode,
 ) -> Type {
