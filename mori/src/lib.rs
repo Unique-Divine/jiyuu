@@ -394,6 +394,10 @@ mod native_type_registry;
 mod java_member_lookup;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_signature_text.rs"]
+mod java_signature_text;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/java_type_name.rs"]
 mod java_type_name;
 

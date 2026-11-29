@@ -26,7 +26,7 @@ unsafe extern "C" {
         ctx: *const JavaContext,
         name: *const c_char,
     ) -> bool;
-    fn cbm_java_named_type_name(ty: Type) -> *const c_char;
+    pub(crate) fn cbm_java_named_type_name(ty: Type) -> *const c_char;
     fn java_resolve_type_name(
         ctx: *mut JavaContext,
         name: *const c_char,
@@ -42,7 +42,7 @@ unsafe extern "C" {
         ...
     ) -> *const c_char;
     fn cbm_type_type_param(arena: Arena, name: *const c_char) -> Type;
-    fn cbm_type_template(
+    pub(crate) fn cbm_type_template(
         arena: Arena,
         name: *const c_char,
         args: *const Type,

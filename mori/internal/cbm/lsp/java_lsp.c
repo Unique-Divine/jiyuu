@@ -3054,15 +3054,31 @@ static const char **split_generic_args(CBMArena *a, const char *inside, int *out
     return result;
 }
 
-/* Parse a type-text into a CBMType, with full inner-class qualification.
- * `parent_class` is the QN of the enclosing class (NULL at file scope), used
- * to qualify unqualified inner-class references. `reg` is consulted to
- * confirm matches before committing to a candidate QN.
- *
- * Preserves generic template arguments: "Consumer<String>" parses to a
- * TEMPLATE("java.util.function.Consumer", [String]) so the SAM-binder
- * downstream can substitute the lambda's parameter type correctly. */
-static const CBMType *parse_param_text_full(CBMArena *a, const char *text, const char *parent_class,
+typedef struct {
+    const char **primitives;
+    const char **java_lang;
+    const char **fallback_packages;
+} JavaSignatureNames;
+
+extern const CBMType *cbm_java_parse_signature_text(CBMArena *arena, const char *text,
+                                                    const char *parent_class,
+                                                    const char *module_qn,
+                                                    const CBMTypeRegistry *registry,
+                                                    const JavaSignatureNames *names);
+
+/* Keep generic arguments for lambda parameter inference and qualify inner classes
+ * against the registry when an enclosing class is known. */
+const CBMType *java_parse_signature_text(CBMArena *a, const char *text, const char *parent_class,
+                                         const char *module_qn, const CBMTypeRegistry *reg) {
+    static const JavaSignatureNames names = {
+        .primitives = JAVA_PRIMITIVES,
+        .java_lang = JAVA_LANG_TYPES,
+        .fallback_packages = JAVA_FALLBACK_PACKAGES,
+    };
+    return cbm_java_parse_signature_text(a, text, parent_class, module_qn, reg, &names);
+}
+
+const CBMType *java_parse_signature_text_c(CBMArena *a, const char *text, const char *parent_class,
                                             const char *module_qn, const CBMTypeRegistry *reg) {
     if (!text)
         return cbm_type_unknown();
@@ -3159,7 +3175,7 @@ static const CBMType *parse_param_text_full(CBMArena *a, const char *text, const
             const CBMType **gargs =
                 (const CBMType **)cbm_arena_alloc(a, (size_t)(gc + 1) * sizeof(*gargs));
             for (int i = 0; i < gc; i++) {
-                gargs[i] = parse_param_text_full(a, arg_strs[i], parent_class, module_qn, reg);
+                gargs[i] = java_parse_signature_text_c(a, arg_strs[i], parent_class, module_qn, reg);
             }
             gargs[gc] = NULL;
             base = cbm_type_template(a, base->data.named.qualified_name, gargs, gc);
@@ -3173,7 +3189,7 @@ static const CBMType *parse_param_text_full(CBMArena *a, const char *text, const
 /* Backwards-compatible wrapper for callers that don't know the parent_class
  * context. Used by cbm_run_java_lsp_cross. */
 static const CBMType *parse_param_text(CBMArena *a, const char *text, const char *module_qn) {
-    return parse_param_text_full(a, text, NULL, module_qn, NULL);
+    return java_parse_signature_text(a, text, NULL, module_qn, NULL);
 }
 
 typedef struct {
@@ -3185,7 +3201,7 @@ typedef struct {
 static const CBMType *java_signature_parse_type(CBMArena *arena, const char *text,
                                                 void *parser_ctx) {
     const JavaSignatureParseContext *ctx = (const JavaSignatureParseContext *)parser_ctx;
-    return parse_param_text_full(arena, text, ctx ? ctx->parent_class : NULL,
+    return java_parse_signature_text(arena, text, ctx ? ctx->parent_class : NULL,
                                  ctx ? ctx->module_qn : NULL, ctx ? ctx->registry : NULL);
 }
 
@@ -3375,7 +3391,7 @@ static void register_local_func_or_type_from_file(JavaLSPContext *ctx, CBMTypeRe
                         (const CBMType **)cbm_arena_alloc(a, (size_t)(pc + 1) * sizeof(*ptypes));
                     for (int j = 0; j < pc; j++) {
                         ptypes[j] =
-                            parse_param_text_full(a, d->param_types[j], parent, module_qn, reg);
+                            java_parse_signature_text(a, d->param_types[j], parent, module_qn, reg);
                     }
                     ptypes[pc] = NULL;
                 }
@@ -3386,11 +3402,11 @@ static void register_local_func_or_type_from_file(JavaLSPContext *ctx, CBMTypeRe
         const CBMType **rtypes = NULL;
         if (d->return_type && d->return_type[0]) {
             rtypes = (const CBMType **)cbm_arena_alloc(a, 2 * sizeof(*rtypes));
-            rtypes[0] = parse_param_text_full(a, d->return_type, parent, module_qn, reg);
+            rtypes[0] = java_parse_signature_text(a, d->return_type, parent, module_qn, reg);
             rtypes[1] = NULL;
         } else if (d->return_types && d->return_types[0]) {
             rtypes = (const CBMType **)cbm_arena_alloc(a, 2 * sizeof(*rtypes));
-            rtypes[0] = parse_param_text_full(a, d->return_types[0], parent, module_qn, reg);
+            rtypes[0] = java_parse_signature_text(a, d->return_types[0], parent, module_qn, reg);
             rtypes[1] = NULL;
         }
         rf.signature = cbm_type_func(a, param_names, ptypes, rtypes);
@@ -3868,7 +3884,7 @@ CBMTypeRegistry *cbm_java_build_cross_registry(CBMArena *arena, CBMLSPDef *defs,
     cbm_java_stdlib_register(reg, arena);
     /* Two-phase registration, same idiom as the per-file Pass 1a/1b split.
      *
-     * Func registration parses signatures, and parse_param_text_full qualifies
+     * Func registration parses signatures, and java_parse_signature_text qualifies
      * bare type names via cbm_registry_lookup_type. Before finalize that lookup
      * is a LINEAR scan over every type registered so far, so one mixed pass is
      * O(defs x types) — measured 0.44 ms/def at 689k defs, i.e. a ~300 s
@@ -3876,7 +3892,7 @@ CBMTypeRegistry *cbm_java_build_cross_registry(CBMArena *arena, CBMLSPDef *defs,
      *
      * Register all TYPES first (their registration does no lookups), finalize
      * once so the type-QN buckets exist, then register FUNCS with O(1) type
-     * lookups, and finalize again to index the funcs. parse_param_text_full
+     * lookups, and finalize again to index the funcs. java_parse_signature_text
      * takes the registry const — no stub types appear post-finalize, so the
      * post-finalize tail stays empty. Bonus over the old one-pass order: a
      * signature can now resolve a type that appears LATER in defs[], the same
