@@ -1492,6 +1492,17 @@ void cbm_extract_nextjs_routes(CBMExtractCtx *ctx);
  * (route_path.c) */
 const char *cbm_route_canon_path(const char *in, char *out, size_t out_sz);
 
+/* Fold Python and JS/TS call arguments over the file's string constant map. */
+bool cbm_url_fold_lang(CBMLanguage lang);
+bool cbm_url_has_literal_path(const char *url);
+void cbm_url_fold_record_constant(CBMExtractCtx *ctx, const char *name, TSNode value);
+/* Recover the literal path after an unknown base and normalize slash joins. */
+const char *cbm_url_fold_call_url(CBMExtractCtx *ctx, TSNode arg);
+/* Preserve raw separators and unresolved placeholders for non-URL strings. */
+const char *cbm_url_fold_call_raw(CBMExtractCtx *ctx, TSNode arg);
+/* Require a known leading value for CBMCallArg.value. */
+const char *cbm_url_fold_exact(CBMExtractCtx *ctx, TSNode arg);
+
 // Single-pass unified extraction (replaces the 7 calls above except defs+imports).
 void cbm_extract_unified(CBMExtractCtx *ctx);
 

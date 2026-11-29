@@ -471,7 +471,7 @@ fn record_value(
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn mori_url_fold_lang(language: c_int) -> bool {
+extern "C" fn cbm_url_fold_lang(language: c_int) -> bool {
     matches!(
         language,
         lang::PYTHON | lang::JAVASCRIPT | lang::TYPESCRIPT | lang::TSX
@@ -481,7 +481,7 @@ extern "C" fn mori_url_fold_lang(language: c_int) -> bool {
 /// # Safety
 /// A non-null URL must be a live C string.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn mori_url_has_literal_path(url: *const c_char) -> bool {
+unsafe extern "C" fn cbm_url_has_literal_path(url: *const c_char) -> bool {
     // SAFETY: The caller supplies the live string or null.
     !url.is_null() && literal_path(unsafe { CStr::from_ptr(url).to_bytes() })
 }

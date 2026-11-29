@@ -4,9 +4,7 @@
 #include "lang_specs.h"
 #include "macro_table.h"
 #include "extract_unified.h"
-#include "extract_url_fold.h" // URL constant folding (#706, #1147)
 #include "foundation/constants.h"
-#include "foundation/compat.h"
 #include "extract_node_stack.h"
 #include "service_patterns.h" // cbm_service_pattern_route_method (#952)
 #include "tree_sitter/api.h"  // TSNode, ts_node_*
@@ -33,8 +31,6 @@ enum { HANDLER_START_IDX = 1 };
 
 /* Keep the Rust map layout in sync with CBMStringConstantMap. */
 _Static_assert(CBM_MAX_STRING_CONSTANTS == 256, "Rust string constant capacity");
-extern bool mori_url_fold_lang(CBMLanguage lang);
-extern bool mori_url_has_literal_path(const char *url);
 extern void mori_url_fold_record_constant(const TSNode *node, const char *source, size_t len,
                                           CBMArena *arena, CBMStringConstantMap *constants,
                                           const char *name);
@@ -42,53 +38,13 @@ extern const char *mori_url_fold_argument(const TSNode *node, const char *source
                                          CBMArena *arena, const CBMStringConstantMap *constants,
                                          bool url, bool exact);
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-static CBM_TLS bool url_fold_use_c;
-
-void cbm_test_url_fold_use_c(bool use_c) {
-    url_fold_use_c = use_c;
-}
-#endif
-
-bool cbm_url_fold_lang(CBMLanguage lang) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (url_fold_use_c) {
-        return cbm_c_url_fold_lang(lang);
-    }
-#endif
-    return mori_url_fold_lang(lang);
-}
-
-bool cbm_url_has_literal_path(const char *url) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (url_fold_use_c) {
-        return cbm_c_url_has_literal_path(url);
-    }
-#endif
-    return mori_url_has_literal_path(url);
-}
-
 void cbm_url_fold_record_constant(CBMExtractCtx *ctx, const char *name, TSNode value) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (url_fold_use_c) {
-        cbm_c_url_fold_record_constant(ctx, name, value);
-        return;
-    }
-#endif
     mori_url_fold_record_constant(&value, ctx->source, (size_t)ctx->source_len, ctx->arena,
                                   &ctx->string_constants, name);
 }
 
 static const char *fold_url_argument(CBMExtractCtx *ctx, TSNode arg, bool url, bool exact) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (url_fold_use_c) {
-        if (url) {
-            return cbm_c_url_fold_call_url(ctx, arg);
-        }
-        return exact ? cbm_c_url_fold_exact(ctx, arg) : cbm_c_url_fold_call_raw(ctx, arg);
-    }
-#endif
-    if (!mori_url_fold_lang(ctx->language)) {
+    if (!cbm_url_fold_lang(ctx->language)) {
         return NULL;
     }
     return mori_url_fold_argument(&arg, ctx->source, (size_t)ctx->source_len, ctx->arena,
