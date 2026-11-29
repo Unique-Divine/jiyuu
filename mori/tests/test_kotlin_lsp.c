@@ -40,7 +40,6 @@
 extern const TSLanguage *tree_sitter_kotlin(void);
 extern const char **cbm_kotlin_method_dsl_receiver(KotlinLSPContext *ctx, CBMArena *arena,
                                                     const TSNode *method);
-extern const char **cbm_kotlin_method_dsl_receiver_c(KotlinLSPContext *ctx, const TSNode *method);
 extern bool cbm_kotlin_type_declaration_qn(KotlinLSPContext *ctx, CBMArena *arena,
                                             const TSNode *declaration, const char *prefix,
                                             bool companion, const char **qualified_name);
@@ -2568,7 +2567,7 @@ TEST(ktlsp_type_declaration_identity_regression) {
     PASS();
 }
 
-TEST(ktlsp_method_dsl_receiver_parity) {
+TEST(ktlsp_method_dsl_receiver_regression) {
     const struct {
         const char *source;
         const char *decorator;
@@ -2601,14 +2600,10 @@ TEST(ktlsp_method_dsl_receiver_parity) {
         KotlinLSPContext ctx;
         kotlin_lsp_init(&ctx, &arena, source, len, &registry, "demo", "demo.Main",
                         "demo", "Main.kt", NULL);
-        const char **reference = cbm_kotlin_method_dsl_receiver_c(&ctx, &method);
         const char **actual = cbm_kotlin_method_dsl_receiver(&ctx, &arena, &method);
-        ASSERT_EQ(reference == NULL, actual == NULL);
         ASSERT_EQ(cases[i].decorator == NULL, actual == NULL);
         if (actual) {
-            ASSERT_STR_EQ(reference[0], actual[0]);
             ASSERT_STR_EQ(cases[i].decorator, actual[0]);
-            ASSERT_TRUE(reference[1] == NULL);
             ASSERT_TRUE(actual[1] == NULL);
         }
         ts_tree_delete(tree);
@@ -2634,7 +2629,7 @@ SUITE(kotlin_lsp) {
     RUN_TEST(ktlsp_inheritance_regression);
     RUN_TEST(ktlsp_class_field_regression);
     RUN_TEST(ktlsp_type_declaration_identity_regression);
-    RUN_TEST(ktlsp_method_dsl_receiver_parity);
+    RUN_TEST(ktlsp_method_dsl_receiver_regression);
     RUN_TEST(ktlsp_package_set);
     RUN_TEST(ktlsp_explicit_import_function);
     RUN_TEST(ktlsp_explicit_import_type);
