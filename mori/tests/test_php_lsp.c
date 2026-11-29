@@ -9300,7 +9300,108 @@ TEST(phplsp_cross_registration) {
     PASS();
 }
 
+extern void cbm_run_php_lsp_c(CBMArena *arena, CBMFileResult *result, const char *source,
+                              int source_len, TSNode root);
+
+TEST(phplsp_local_run_parity) {
+    static const char *const sources[] = {
+        "<?php\nnamespace App;\n"
+        "class Item { public function go() {} }\n"
+        "class Runner {\n"
+        "    public Item $field;\n"
+        "    public function run(Item $arg) {\n"
+        "        $arg->go(); $this->field->go(); helper(...); helper();\n"
+        "    }\n"
+        "}\n"
+        "function helper() {}\n",
+        "<?php class Empty {}",
+    };
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT(ts_parser_set_language(parser, tree_sitter_php_only()));
+    const size_t count = sizeof(sources) / sizeof(sources[0]);
+    int mismatches = 0;
+    int calls = 0;
+    for (size_t i = 0; i < count; i++) {
+        int len = (int)strlen(sources[i]);
+        TSTree *tree = ts_parser_parse_string(parser, NULL, sources[i], (uint32_t)len);
+        CBMFileResult *parsed = extract_php(sources[i]);
+        if (!tree || !parsed || ts_node_has_error(ts_tree_root_node(tree))) {
+            if (tree)
+                ts_tree_delete(tree);
+            if (parsed)
+                cbm_free_result(parsed);
+            printf("\n  Could not extract PHP local run fixture %zu\n", i);
+            mismatches++;
+            continue;
+        }
+        CBMArena arena;
+        cbm_arena_init(&arena);
+        CBMFileResult c = *parsed, rust = *parsed;
+        c.resolved_calls = (CBMResolvedCallArray){0};
+        rust.resolved_calls = (CBMResolvedCallArray){0};
+        cbm_run_php_lsp_c(&arena, &c, sources[i], len, ts_tree_root_node(tree));
+        cbm_run_php_lsp(&arena, &rust, sources[i], len, ts_tree_root_node(tree));
+        if (c.resolved_calls.count != rust.resolved_calls.count ||
+            c.resolved_calls.count != (i == 0 ? 4 : 0)) {
+            printf("\n  PHP local run fixture %zu: C %d call rows, Rust %d\n",
+                   i, c.resolved_calls.count, rust.resolved_calls.count);
+            mismatches++;
+        }
+        for (int j = 0; j < c.resolved_calls.count && j < rust.resolved_calls.count; j++) {
+            const CBMResolvedCall *a = &c.resolved_calls.items[j];
+            const CBMResolvedCall *b = &rust.resolved_calls.items[j];
+            if (!phplookup_same(a->caller_qn, b->caller_qn) ||
+                !phplookup_same(a->callee_qn, b->callee_qn) ||
+                !phplookup_same(a->strategy, b->strategy) || !phplookup_same(a->reason, b->reason) ||
+                a->kind != b->kind || a->confidence != b->confidence ||
+                a->site_start_byte != b->site_start_byte || a->site_end_byte != b->site_end_byte ||
+                a->source_origin != b->source_origin || !phplookup_same(a->callee_sig, b->callee_sig)) {
+                printf("\n  PHP local run row %d: C %s at %u-%u, Rust %s at %u-%u\n",
+                       j, a->callee_qn, a->site_start_byte, a->site_end_byte,
+                       b->callee_qn, b->site_start_byte, b->site_end_byte);
+                mismatches++;
+            }
+        }
+        if (i == 0 && rust.resolved_calls.count == 4) {
+            static const struct {
+                const char *anchor;
+                const char *callee;
+                size_t span;
+                CBMResolvedKind kind;
+            } expected[] = {
+                {"$arg->go()", ".Item.go", sizeof("$arg->go()") - 1, CBM_RESOLVED_INVOCATION},
+                {"$this->field->go()", ".Item.go", sizeof("$this->field->go()") - 1,
+                 CBM_RESOLVED_INVOCATION},
+                {"helper(...)", ".helper", sizeof("helper") - 1, CBM_RESOLVED_CALL_REFERENCE},
+                {"helper();", ".helper", sizeof("helper()") - 1, CBM_RESOLVED_INVOCATION},
+            };
+            for (int j = 0; j < rust.resolved_calls.count; j++) {
+                const CBMResolvedCall *row = &rust.resolved_calls.items[j];
+                const char *anchor = strstr(sources[i], expected[j].anchor);
+                const uint32_t start = anchor ? (uint32_t)(anchor - sources[i]) : UINT32_MAX;
+                if (!anchor || !row->caller_qn || !strstr(row->caller_qn, ".Runner.run") ||
+                    !row->callee_qn || !strstr(row->callee_qn, expected[j].callee) ||
+                    row->kind != expected[j].kind || row->site_start_byte != start ||
+                    row->site_end_byte != start + (uint32_t)expected[j].span) {
+                    printf("\n  PHP single-file run row %d differs at %s\n", j, expected[j].anchor);
+                    mismatches++;
+                }
+            }
+        }
+        calls += rust.resolved_calls.count;
+        cbm_arena_destroy(&arena);
+        cbm_free_result(parsed);
+        ts_tree_delete(tree);
+    }
+    ts_parser_delete(parser);
+    ASSERT_EQ(0, mismatches);
+    printf("\n  Compared %d ordered calls in %zu PHP single-file runs.\n", calls, count);
+    PASS();
+}
+
 SUITE(php_lsp) {
+    RUN_TEST(phplsp_local_run_parity);
     RUN_TEST(phplsp_cross_registration);
     RUN_TEST(phplsp_local_registration);
     RUN_TEST(phplsp_class_refinement);
