@@ -3939,24 +3939,65 @@ static char *pylsp_long_chain_source(bool receiver, int links) {
     return src;
 }
 
-static int check_py_eval_cache(const char *source, int fail_after, bool depth_failure,
-                               const char *expected_error, int min_resolved) {
+static int compare_eval_driver_calls(const CBMResolvedCallArray *c, const CBMResolvedCallArray *rust) {
+    ASSERT_EQ(rust->count, c->count);
+    for (int i = 0; i < c->count; i++) {
+        const CBMResolvedCall *expected = &c->items[i];
+        const CBMResolvedCall *actual = &rust->items[i];
+        ASSERT_STR_EQ(actual->caller_qn, expected->caller_qn);
+        ASSERT_STR_EQ(actual->callee_qn, expected->callee_qn);
+        ASSERT_STR_EQ(actual->strategy, expected->strategy);
+        ASSERT_STR_EQ(actual->reason, expected->reason);
+        ASSERT_STR_EQ(actual->callee_sig, expected->callee_sig);
+        ASSERT_EQ(actual->kind, expected->kind);
+        ASSERT_EQ(actual->source_origin, expected->source_origin);
+        ASSERT_EQ(actual->site_start_byte, expected->site_start_byte);
+        ASSERT_EQ(actual->site_end_byte, expected->site_end_byte);
+        ASSERT(actual->confidence == expected->confidence);
+    }
+    PASS();
+}
+
+
+static CBMFileResult *extract_py_eval_fixture(const char *source, int fail_after,
+                                               bool depth_failure) {
     cbm_py_lsp_test_memo_fail_after(fail_after);
     cbm_py_lsp_test_depth_fail(depth_failure);
     CBMFileResult *result = extract_py(source);
     cbm_py_lsp_test_depth_fail(false);
     cbm_py_lsp_test_memo_fail_after(-1);
+    return result;
+}
 
+static int check_py_eval_cache(const char *source, int fail_after, bool depth_failure,
+                               const char *expected_error, int min_resolved) {
+    cbm_py_lsp_test_use_c_eval_driver(true);
+    (void)cbm_lsp_work_take();
+    CBMFileResult *c = extract_py_eval_fixture(source, fail_after, depth_failure);
+    uint64_t c_work = cbm_lsp_work_take();
+    cbm_py_lsp_test_use_c_eval_driver(false);
+    CBMFileResult *result = extract_py_eval_fixture(source, fail_after, depth_failure);
+    uint64_t rust_work = cbm_lsp_work_take();
+
+    ASSERT_NOT_NULL(c);
     ASSERT_NOT_NULL(result);
+    ASSERT_EQ(result->has_error, c->has_error);
+    ASSERT_EQ(result->lsp_skipped, c->lsp_skipped);
+    ASSERT_EQ(result->parse_incomplete, c->parse_incomplete);
+    ASSERT_STR_EQ(result->error_msg, c->error_msg);
+    ASSERT_EQ(rust_work, c_work);
+    ASSERT_EQ(compare_eval_driver_calls(&c->resolved_calls, &result->resolved_calls), 0);
     ASSERT_EQ(result->has_error, expected_error != NULL);
     ASSERT_EQ(result->lsp_skipped, expected_error != NULL);
     ASSERT_STR_EQ(result->error_msg, expected_error);
     ASSERT_GTE(result->resolved_calls.count, min_resolved);
     if (expected_error || !source[0])
         ASSERT_EQ(result->resolved_calls.count, 0);
+    cbm_free_result(c);
     cbm_free_result(result);
     PASS();
 }
+
 
 TEST(pylsp_eval_cache_empty) {
     return check_py_eval_cache("", -1, false, NULL, 0);
