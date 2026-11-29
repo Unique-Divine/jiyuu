@@ -92,7 +92,7 @@ impl Lookup {
         current
     }
 
-    fn resolve_path(
+    pub(super) fn resolve_path(
         &self,
         context: &Context,
         segments: &[Segment],

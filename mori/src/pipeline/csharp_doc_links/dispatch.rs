@@ -159,12 +159,6 @@ struct EntityName {
 
 #[repr(C)]
 struct Lookup {
-    path: unsafe extern "C" fn(
-        *const Context,
-        *const Segment,
-        c_int,
-        bool,
-    ) -> Path,
     path_unfound:
         unsafe extern "C" fn(*const Context, *const Path) -> Resolution,
     add_types: unsafe extern "C" fn(
@@ -550,14 +544,9 @@ impl Lookup {
     fn operator(&self, context: &Context, reference: &Reference) -> Resolution {
         let name = reference.operator_name.as_ptr().cast();
         if reference.segment_count > 0 {
-            let path = unsafe {
-                (self.path)(
-                    context,
-                    reference.segments.as_ptr(),
-                    reference.segment_count,
-                    true,
-                )
-            };
+            let segments =
+                &reference.segments[..reference.segment_count as usize];
+            let path = self.resolve_path(context, segments, true);
             return match path.status {
                 PATH_NAMESPACE => unsafe {
                     (self.namespace_unfound)(context, path.namespace)
@@ -597,9 +586,11 @@ impl Lookup {
     ) -> Resolution {
         let count = reference.segment_count;
         let last = &reference.segments[(count - 1) as usize];
-        let path = unsafe {
-            (self.path)(context, reference.segments.as_ptr(), count - 1, true)
-        };
+        let path = self.resolve_path(
+            context,
+            &reference.segments[..(count - 1) as usize],
+            true,
+        );
         let mut usage = Use {
             reference,
             has_params: params,
@@ -681,14 +672,9 @@ impl Lookup {
         };
         borrowed(&absolute);
         if matches!(reference.doc_id, b'T' | b'N') {
-            let path = unsafe {
-                (self.path)(
-                    &absolute,
-                    reference.segments.as_ptr(),
-                    reference.segment_count,
-                    false,
-                )
-            };
+            let segments =
+                &reference.segments[..reference.segment_count as usize];
+            let path = self.resolve_path(&absolute, segments, false);
             if path.status == PATH_RESULT {
                 return path.resolution;
             }

@@ -4041,59 +4041,6 @@ typedef struct {
     cs_res_t res;
 } cs_tp_t;
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static atomic_bool cs_test_use_c_path;
-
-void cbm_doclink_cs_test_use_c_path(bool on) {
-    atomic_store(&cs_test_use_c_path, on);
-}
-
-static cs_tp_t tp_res(cs_res_t r) {
-    return (cs_tp_t){.st = CS_TP_RES, .res = r};
-}
-
-/* Follow segs[from, n) from where `cur` stands: each is a member of what the
- * one before named -- a namespace or type of a namespace, a type nested in a
- * type. There is no second try from anywhere else. */
-static cs_tp_t path_from(const cs_ctx_t *c, cs_tp_t cur, const cs_seg_t *segs, int from, int n) {
-    for (int i = from; i < n; i++) {
-        cs_found_t fd = {0};
-        if (cur.st == CS_TP_NS) {
-            int child = segs[i].arity > 0
-                            ? CS_NONE
-                            : ns_in_view(c, cur.ns, segs[i].name, strlen(segs[i].name));
-            add_types(c, true, cur.ns, segs[i].name, type_arity(segs[i].arity), &fd);
-            if (child >= 0 && fd.n == 0 && !fd.invisible) {
-                cur.ns = child;
-                continue;
-            }
-            fd.n += child >= 0;
-        } else {
-            add_types(c, false, cur.ent, segs[i].name, type_arity(segs[i].arity), &fd);
-        }
-        if (fd.n > SKIP_ONE) {
-            return tp_res(found_ambiguous(&fd));
-        }
-        if (fd.n == 0) {
-            if (fd.invisible) {
-                return tp_res(res_unres(CBM_DOCLINK_REASON_TEST_ONLY));
-            }
-            cur.st = cur.st == CS_TP_NS ? CS_TP_NSFAIL : CS_TP_PARTIAL;
-            cur.next = &segs[i];
-            return cur;
-        }
-        cur.st = CS_TP_TYPE;
-        cur.ent = fd.first.id;
-        if (fd.joined) {
-            cur.joined = true;
-            cur.exact = false;
-            cur.in_ns = false;
-        }
-    }
-    return cur;
-}
-#endif
-
 /* An open scope: a using in view names a namespace or type the repository
  * does not declare, or the project's global usings could not be evaluated.
  * A name found nowhere may come from there. */
@@ -4122,69 +4069,6 @@ static cs_res_t simple_unfound(const cs_ctx_t *c) {
      * one of them. */
     return res_unres(hidden ? CBM_DOCLINK_REASON_GRAPH_GAP : CBM_DOCLINK_REASON_MISSING);
 }
-
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-/* The path segs[0, n): a type, a namespace, or how far it got. The first
- * segment is a simple name that names a type or a namespace in scope;
- * `global::` and a doc ID start at the global namespace instead. `qualifier`:
- * the path qualifies a name that follows it. */
-static cs_tp_t resolve_path_c(const cs_ctx_t *c, const cs_seg_t *segs, int n, bool qualifier) {
-    if (c->glob) {
-        return path_from(c, (cs_tp_t){.st = CS_TP_NS, .ns = 0, .exact = true, .in_ns = true}, segs,
-                         0, n);
-    }
-    if (n <= 0) {
-        return tp_res(res_unres(CBM_DOCLINK_REASON_UNPARSEABLE));
-    }
-    cs_query_t q = {.name = segs[0].name, .arity = segs[0].arity, .types_only = true};
-    cs_found_t fd;
-    bool statics = false;
-    lookup(c, &q, &fd, &statics);
-    if (fd.n > SKIP_ONE) {
-        return tp_res(found_ambiguous(&fd));
-    }
-    if (fd.n == 0) {
-        if (fd.invisible) {
-            return tp_res(res_unres(CBM_DOCLINK_REASON_TEST_ONLY));
-        }
-        if (n == SKIP_ONE && !qualifier) {
-            return tp_res(simple_unfound(c));
-        }
-        /* a qualifier that is no namespace and no type in scope: a type of
-         * the repository that is not in scope here, or a namespace the
-         * repository does not declare */
-        return tp_res(res_unres(cbm_ht_get(c->ix->type_names, segs[0].name)
-                                    ? CBM_DOCLINK_REASON_MISSING
-                                    : CBM_DOCLINK_REASON_EXTERNAL));
-    }
-    /* exact: a name through an alias, and a qualified name -- two segments
-     * or more, the first found among an enclosing namespace's own types and
-     * namespaces. A name found by its simple name alone, or through a using,
-     * is what the scope makes of it. */
-    bool exact = (fd.exact || (n > SKIP_ONE && fd.in_namespace)) && !fd.joined;
-    bool in_ns = (fd.exact || fd.in_namespace) && !fd.joined;
-    switch (fd.first.kind) {
-    case 'T':
-        return path_from(c,
-                         (cs_tp_t){.st = CS_TP_TYPE,
-                                   .ent = fd.first.id,
-                                   .exact = exact,
-                                   .in_ns = in_ns,
-                                   .joined = fd.joined},
-                         segs, SKIP_ONE, n);
-    case 'N':
-        return path_from(
-            c, (cs_tp_t){.st = CS_TP_NS, .ns = fd.first.id, .exact = exact, .in_ns = in_ns}, segs,
-            SKIP_ONE, n);
-    case 'L':
-        /* a type parameter: nothing is a member of one */
-        return tp_res(n == SKIP_ONE ? (cs_res_t){.st = CS_LOCAL}
-                                    : res_unres(CBM_DOCLINK_REASON_MISSING));
-    default:
-        return tp_res(res_unres(CBM_DOCLINK_REASON_EXTERNAL));
-    }
-}
-#endif
 
 /* A namespace as a reference's target: declared, and without a node. */
 static cs_res_t namespace_result(void) {
@@ -4345,7 +4229,6 @@ static bool dispatch_known_type(const cs_ctx_t *c, const char *name) {
 
 /* The reference rules use lookup facts from the project-wide index. */
 typedef struct {
-    cs_tp_t (*path)(const cs_ctx_t *, const cs_seg_t *, int, bool);
     cs_res_t (*path_unfound)(const cs_ctx_t *, const cs_tp_t *);
     void (*add_types)(const cs_ctx_t *, bool, int, const char *, int, cs_found_t *);
     int (*namespace_in_view)(const cs_ctx_t *, int, const char *, size_t);
@@ -4384,10 +4267,7 @@ extern void mori_cs_doclink_resolve_path(const cs_dispatch_t *lookup, const cs_c
                                          const cs_seg_t *segs, int count, bool qualifier,
                                          cs_tp_t *out);
 
-static cs_tp_t resolve_path(const cs_ctx_t *c, const cs_seg_t *segs, int n, bool qualifier);
-
 static const cs_dispatch_t lookup_api = {
-    .path = resolve_path,
     .path_unfound = path_unfound,
     .add_types = add_types,
     .namespace_in_view = ns_in_view,
@@ -4411,11 +4291,6 @@ static const cs_dispatch_t lookup_api = {
 };
 
 static cs_tp_t resolve_path(const cs_ctx_t *c, const cs_seg_t *segs, int n, bool qualifier) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&cs_test_use_c_path)) {
-        return resolve_path_c(c, segs, n, qualifier);
-    }
-#endif
     cs_tp_t out;
     mori_cs_doclink_resolve_path(&lookup_api, c, segs, n, qualifier, &out);
     return out;
