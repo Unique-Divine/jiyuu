@@ -9512,7 +9512,91 @@ TEST(phplsp_batch_run) {
     PASS();
 }
 
+extern const char *cbm_php_find_function_use(PHPLSPContext *ctx, const char *name);
+
+TEST(phplsp_use_table_parity) {
+    char source[2048] = "<?php\n";
+    int len = (int)strlen(source);
+    for (int i = 0; i < 37; i++) {
+        const size_t available = sizeof(source) - (size_t)len;
+        const int added = snprintf(source + len, available, "use lib\\Type%02d as Alias%02d;\n", i, i);
+        ASSERT(added > 0 && (size_t)added < available);
+        len += added;
+    }
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    TSTree *tree = ts_parser_set_language(parser, tree_sitter_php_only())
+                       ? ts_parser_parse_string(parser, NULL, source, (uint32_t)len)
+                       : NULL;
+    ts_parser_delete(parser);
+    if (!tree || ts_node_has_error(ts_tree_root_node(tree))) {
+        if (tree)
+            ts_tree_delete(tree);
+        FAIL("could not parse the PHP use table fixture");
+    }
+    TSNode root = ts_tree_root_node(tree);
+    int mismatches = 0;
+    for (int use_c = 0; use_c <= 1; use_c++) {
+        const char *backend = use_c ? "C" : "Rust";
+        CBMArena arena;
+        cbm_arena_init(&arena);
+        PHPLSPContext ctx;
+        php_lsp_init(&ctx, &arena, source, len, NULL, "test.main", NULL);
+        ctx.use_c_uses = use_c != 0;
+        if (cbm_php_find_function_use(&ctx, "absent")) {
+            printf("\n  PHP %s use table: unexpected entry in empty table\n", backend);
+            mismatches++;
+        }
+        php_lsp_add_use(&ctx, NULL, "discarded", CBM_PHP_USE_CLASS);
+        php_lsp_add_use(&ctx, "discarded", NULL, CBM_PHP_USE_CLASS);
+        php_lsp_add_use(&ctx, "Thing", "vendor.First", CBM_PHP_USE_CLASS);
+        php_lsp_add_use(&ctx, "Thing", "vendor.call", CBM_PHP_USE_FUNCTION);
+        php_lsp_add_use(&ctx, "Thing", "vendor.VALUE", CBM_PHP_USE_CONST);
+        php_lsp_add_use(&ctx, "Thing", "vendor.Second", CBM_PHP_USE_CLASS);
+        int i = 0;
+        for (uint32_t n = 0; n < ts_node_named_child_count(root); n++) {
+            TSNode declaration = ts_node_named_child(root, n);
+            if (strcmp(ts_node_type(declaration), "namespace_use_declaration") != 0)
+                continue;
+            char name[24], target[32];
+            snprintf(name, sizeof(name), "Alias%02d", i);
+            snprintf(target, sizeof(target), "lib.Type%02d", i);
+            php_lsp_collect_declaration(&ctx, declaration);
+            i++;
+            if (!phplookup_same(php_resolve_class_name(&ctx, name), target)) {
+                printf("\n  PHP %s use table: could not look up newly added %s\n", backend, name);
+                mismatches++;
+            }
+        }
+        php_lsp_add_use(&ctx, "tail", "lib.tail", CBM_PHP_USE_FUNCTION);
+        if (ctx.use_count != 42 || ctx.use_cap != 64 ||
+            !phplookup_same(php_resolve_class_name(&ctx, "Thing"), "vendor.First") ||
+            !phplookup_same(cbm_php_find_function_use(&ctx, "Thing"), "vendor.call") ||
+            !phplookup_same(cbm_php_find_function_use(&ctx, "tail"), "lib.tail") ||
+            cbm_php_find_function_use(&ctx, "absent") ||
+            !phplookup_same(php_resolve_class_name(&ctx, "Alias00"), "lib.Type00")) {
+            printf("\n  PHP %s use table: %d rows at capacity %d or incorrect lookup order\n",
+                   backend, ctx.use_count, ctx.use_cap);
+            mismatches++;
+        }
+        if (ctx.use_count >= 4 &&
+            (ctx.use_kinds[0] != CBM_PHP_USE_CLASS || ctx.use_kinds[1] != CBM_PHP_USE_FUNCTION ||
+             ctx.use_kinds[2] != CBM_PHP_USE_CONST || ctx.use_kinds[3] != CBM_PHP_USE_CLASS ||
+             !phplookup_same(ctx.use_local_names[2], "Thing") ||
+             !phplookup_same(ctx.use_target_qns[2], "vendor.VALUE"))) {
+            printf("\n  PHP %s use table: duplicate rows changed order or kind\n", backend);
+            mismatches++;
+        }
+        cbm_arena_destroy(&arena);
+    }
+    ts_tree_delete(tree);
+    ASSERT_EQ(0, mismatches);
+    printf("\n  Compared 42 PHP use rows, duplicate lookup order, and two growth boundaries.\n");
+    PASS();
+}
+
 SUITE(php_lsp) {
+    RUN_TEST(phplsp_use_table_parity);
     RUN_TEST(phplsp_batch_run);
     RUN_TEST(phplsp_cross_run);
     RUN_TEST(phplsp_local_run);
