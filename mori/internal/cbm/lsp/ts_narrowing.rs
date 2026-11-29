@@ -184,7 +184,7 @@ impl Context {
             let property = CStr::from_ptr(property);
             let literal = CStr::from_ptr(literal).to_bytes();
             let literal = unquote(literal).unwrap_or(literal);
-            let union = cbm_scope_lookup(self.scope, name);
+            let union = cbm_scope_lookup(self.scope.cast(), name);
             let ty = self.union_member(union, property, literal);
             if ty.is_null() {
                 Narrowing::NONE
@@ -363,7 +363,7 @@ impl Flow<'_> {
                 return None;
             }
             let scope = (self.ops.current_scope)(self.types.native);
-            let type_ = cbm_scope_lookup(scope.cast_const(), name);
+            let type_ = cbm_scope_lookup(scope.cast(), name);
             let shape = (self.types.view_type)(type_);
             (shape.kind == UNION).then_some((name, property, type_))
         }
