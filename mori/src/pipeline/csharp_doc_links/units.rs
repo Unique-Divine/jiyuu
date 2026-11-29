@@ -17,10 +17,10 @@ pub(super) struct Unit {
     directory: *const c_char,
     group: c_int,
     reference: bool,
-    usings: *mut Using,
-    using_count: c_int,
+    pub(super) usings: *mut Using,
+    pub(super) using_count: c_int,
     using_capacity: c_int,
-    using_index: UsingIndex,
+    pub(super) using_index: UsingIndex,
     pub(super) open: bool,
 }
 
