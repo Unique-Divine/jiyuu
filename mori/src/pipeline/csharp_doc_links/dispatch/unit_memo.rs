@@ -6,7 +6,7 @@ use crate::ffi_output;
 use crate::native_hash_table::{
     HashTable, cbm_ht_create, cbm_ht_free, cbm_ht_get, cbm_ht_set,
 };
-use std::ffi::{CStr, c_char, c_int, c_void};
+use std::ffi::{CStr, c_int, c_void};
 use std::ptr;
 use std::sync::{Mutex, OnceLock};
 
