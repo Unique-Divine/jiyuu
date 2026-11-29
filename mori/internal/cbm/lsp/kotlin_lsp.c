@@ -144,8 +144,6 @@ extern const CBMType *cbm_kotlin_eval_literal_type(CBMArena *arena, const char *
 extern bool cbm_kotlin_callable_reference_has_ambiguous_parent(const TSNode *node);
 extern bool cbm_kotlin_identifier_is_value_occurrence(const TSNode *node);
 extern bool cbm_kotlin_identifier_is_direct_argument(const TSNode *node);
-extern const char *cbm_kotlin_exact_callable_reference_target(
-    KotlinLSPContext *ctx, const CBMScope *scope, const CBMTypeRegistry *registry, const TSNode *node);
 
 static char *kt_node_text(KotlinLSPContext *ctx, TSNode node) {
     if (ts_node_is_null(node)) {
@@ -1217,18 +1215,6 @@ char *cbm_kotlin_type_node_text(KotlinLSPContext *ctx, const TSNode *node) {
 
 /* ── expression type inference ────────────────────────────────────── */
 
-/* Pure target lookup used by lexical alias binding. It accepts only direct,
- * unambiguous references whose receiver identity is statically proven:
- * receiverless `::name`, a registered type `Type::member`, or a lexically
- * typed value `instance::member`. More complex receiver expressions stay
- * ordinary usages. */
-static const char *kt_exact_callable_reference_target(KotlinLSPContext *ctx, TSNode node) {
-    if (!ctx) {
-        return NULL;
-    }
-    return cbm_kotlin_exact_callable_reference_target(ctx, ctx->current_scope, ctx->registry, &node);
-}
-
 const CBMType *kotlin_eval_expr_type(KotlinLSPContext *ctx, TSNode node) {
     if (ts_node_is_null(node) || !ctx) {
         return cbm_type_unknown();
@@ -2174,7 +2160,6 @@ void cbm_kotlin_emit_destructure_call(KotlinLSPContext *ctx, const char *qn, con
 extern void cbm_kotlin_bind_single_property(
     KotlinLSPContext *ctx, CBMArena *arena, const CBMTypeRegistry *registry, CBMScope **scope,
     const char *const *enclosing_class, const TSNode *property);
-void cbm_kotlin_bind_single_property_c(KotlinLSPContext *ctx, TSNode prop);
 
 static void kt_bind_property_to_scope(KotlinLSPContext *ctx, TSNode prop) {
     /* property_declaration: ('val'|'var') (variable_declaration | multi_variable_declaration)
@@ -2196,82 +2181,6 @@ static void kt_bind_property_to_scope(KotlinLSPContext *ctx, TSNode prop) {
     }
     cbm_kotlin_bind_single_property(ctx, ctx->arena, ctx->registry, &ctx->current_scope,
                                       &ctx->enclosing_class_qn, &prop);
-}
-
-void cbm_kotlin_bind_single_property_c(KotlinLSPContext *ctx, TSNode prop) {
-    TSNode var = kt_child_kind(prop, "variable_declaration");
-    if (ts_node_is_null(var)) {
-        return;
-    }
-    TSNode id = kt_name_child(var);
-    if (ts_node_is_null(id)) {
-        id = kt_child_kind_named(var, "simple_identifier");
-    }
-    if (ts_node_is_null(id)) {
-        return;
-    }
-    char *name = kt_node_text(ctx, id);
-    if (!name) {
-        return;
-    }
-    /* Type annotation? */
-    TSNode type_node = kt_child_kind(var, "type");
-    if (ts_node_is_null(type_node)) {
-        type_node = kt_child_kind(var, "user_type");
-    }
-    if (ts_node_is_null(type_node)) {
-        type_node = kt_child_kind(var, "nullable_type");
-    }
-
-    /* Property delegation records the proven operators here, but does not emit
-     * declaration-time calls. getValue/setValue are emitted only at actual
-     * read/write occurrences below. */
-    TSNode delegate = kt_child_kind(prop, "property_delegate");
-    if (!ts_node_is_null(delegate)) {
-        kt_register_property_delegate(ctx, prop, NULL);
-    } else {
-        /* Class delegate metadata is copied into a method's lexical frame so
-         * bare member reads work. An ordinary local declaration in that same
-         * frame shadows the member and must clear only that copied metadata. */
-        cbm_kotlin_clear_lexical_delegate_binding(ctx, ctx->current_scope, name);
-    }
-
-    TSNode initializer;
-    memset(&initializer, 0, sizeof(initializer));
-    const CBMType *t = cbm_type_unknown();
-    if (!ts_node_is_null(type_node)) {
-        t = kotlin_parse_type_node(ctx, type_node);
-    }
-    /* Grammar variants can expose wrapper/accessor children before the real
-     * initializer. Preserve the original first-known-type behavior instead of
-     * committing to the first non-declaration child. */
-    uint32_t nc = ts_node_named_child_count(prop);
-    for (uint32_t i = 0; i < nc; i++) {
-        TSNode child = ts_node_named_child(prop, i);
-        const char *child_kind = ts_node_type(child);
-        if (strcmp(child_kind, "variable_declaration") == 0 ||
-            strcmp(child_kind, "modifiers") == 0 || strcmp(child_kind, "property_delegate") == 0) {
-            continue;
-        }
-        if (ts_node_is_null(initializer) || kt_exact_callable_reference_target(ctx, child)) {
-            initializer = child;
-        }
-        if (ts_node_is_null(type_node)) {
-            const CBMType *candidate = kotlin_eval_expr_type(ctx, child);
-            if (!cbm_type_is_unknown(candidate)) {
-                t = candidate;
-                break;
-            }
-        }
-    }
-    const char *callable_qn =
-        ts_node_is_null(initializer) ? NULL : kt_exact_callable_reference_target(ctx, initializer);
-    if (callable_qn) {
-        cbm_scope_bind_callable(ctx->current_scope, cbm_arena_strdup(ctx->arena, name), t,
-                                callable_qn);
-    } else {
-        cbm_scope_bind(ctx->current_scope, cbm_arena_strdup(ctx->arena, name), t);
-    }
 }
 
 extern bool cbm_kotlin_bare_assignable_identifier(const TSNode *node, TSNode *identifier);
