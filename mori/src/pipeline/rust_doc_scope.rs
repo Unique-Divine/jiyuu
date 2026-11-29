@@ -17,17 +17,17 @@ type Name = *const c_char;
 #[derive(Default)]
 #[repr(C)]
 pub(crate) struct Counts {
-    modules: c_int,
-    decls: c_int,
-    items: c_int,
-    members: c_int,
-    impls: c_int,
-    imports: c_int,
-    maybes: c_int,
-    locals: c_int,
-    unowned: c_int,
-    macro_uses: c_int,
-    macro_decls: c_int,
+    pub(super) modules: c_int,
+    pub(super) decls: c_int,
+    pub(super) items: c_int,
+    pub(super) members: c_int,
+    pub(super) impls: c_int,
+    pub(super) imports: c_int,
+    pub(super) maybes: c_int,
+    pub(super) locals: c_int,
+    pub(super) unowned: c_int,
+    pub(super) macro_uses: c_int,
+    pub(super) macro_decls: c_int,
 }
 
 #[repr(C)]
@@ -182,9 +182,9 @@ pub(super) struct MacroUse {
 }
 
 #[repr(C)]
-struct Table<T> {
-    rows: *mut T,
-    len: c_int,
+pub(super) struct Table<T> {
+    pub(super) rows: *mut T,
+    pub(super) len: c_int,
 }
 
 impl<T> Table<T> {
@@ -197,25 +197,25 @@ impl<T> Table<T> {
 
 #[repr(C)]
 pub(crate) struct ScopeTables {
-    arena: *mut Arena,
-    oom: bool,
-    modules: *mut ModuleRow,
-    decls: Table<DeclRow>,
-    items: Table<ItemRow>,
-    members: Table<MemberRow>,
-    impls: Table<ImplRow>,
-    imports: Table<ImportRow>,
-    maybes: Table<RefRow>,
-    maybe_names: *mut Name,
-    macro_uses: Table<MacroUse>,
-    macro_decls: Table<MacroDecl>,
-    scopes: Table<Scope>,
-    locals: Table<Note>,
-    unowned: Table<Note>,
+    pub(super) arena: *mut Arena,
+    pub(super) oom: bool,
+    pub(super) modules: *mut ModuleRow,
+    pub(super) decls: Table<DeclRow>,
+    pub(super) items: Table<ItemRow>,
+    pub(super) members: Table<MemberRow>,
+    pub(super) impls: Table<ImplRow>,
+    pub(super) imports: Table<ImportRow>,
+    pub(super) maybes: Table<RefRow>,
+    pub(super) maybe_names: *mut Name,
+    pub(super) macro_uses: Table<MacroUse>,
+    pub(super) macro_decls: Table<MacroDecl>,
+    pub(super) scopes: Table<Scope>,
+    pub(super) locals: Table<Note>,
+    pub(super) unowned: Table<Note>,
 }
 
 impl ScopeTables {
-    fn alloc<T>(&mut self, count: usize) -> *mut T {
+    pub(super) fn alloc<T>(&mut self, count: usize) -> *mut T {
         let size = (count * mem::size_of::<T>()).max(1);
         let result = unsafe { cbm_arena_alloc(self.arena, size) }.cast::<T>();
         self.oom |= result.is_null();

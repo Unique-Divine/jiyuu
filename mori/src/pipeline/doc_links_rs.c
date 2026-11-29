@@ -58,6 +58,8 @@
  */
 #include "pipeline/doc_links.h"
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+
 #include "doclink.h"
 #include "helpers.h" /* cbm_fqn_compute, cbm_fqn_module_source_lang, cbm_is_test_file */
 #include "foundation/arena.h"
@@ -1688,7 +1690,7 @@ _Static_assert(CBM_DOCLINK_DELTA_LOCAL == 0 && CBM_DOCLINK_DELTA_GLOBAL == 1 && 
 int mori_rust_doc_scope_delta(const char *stored, const char *fresh, cbm_doclink_name_fn removed,
                               void *ud);
 
-const cbm_doclink_resolver_t cbm_doclink_rs_resolver = {
+const cbm_doclink_resolver_t cbm_doclink_rs_c_resolver = {
     .langs = {CBM_LANG_RUST, CBM_LANG_TOML},
     .lang_count = 2,
     .scope_tag = CBM_DOCLINK_RS_SCOPE_TAG,
@@ -1697,3 +1699,5 @@ const cbm_doclink_resolver_t cbm_doclink_rs_resolver = {
     .resolve = rs_resolve,
     .scope_delta = mori_rust_doc_scope_delta,
 };
+
+#endif

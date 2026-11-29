@@ -17,12 +17,12 @@ type Name = *const c_char;
 
 #[repr(C)]
 pub(crate) struct DocLink {
-    source_qn: Name,
-    raw: Name,
-    line: u32,
-    def_line: u32,
-    syntax: u16,
-    flags: u16,
+    pub(super) source_qn: Name,
+    pub(super) raw: Name,
+    pub(super) line: u32,
+    pub(super) def_line: u32,
+    pub(super) syntax: u16,
+    pub(super) flags: u16,
 }
 
 #[repr(C)]
@@ -71,44 +71,46 @@ impl ParsedPath {
 }
 
 #[repr(C)]
-struct Path {
-    segments: *const Name,
-    count: c_int,
-    global: bool,
+pub(super) struct Path {
+    pub(super) segments: *const Name,
+    pub(super) count: c_int,
+    pub(super) global: bool,
 }
 
 #[repr(C)]
-struct Query<'a> {
-    index: *const c_void,
-    file: *const c_void,
-    link: &'a DocLink,
-    path: Path,
-    disambiguator: c_int,
-    module: c_int,
-    self_entity: Entity,
-    single: bool,
-    file_level: bool,
-    product: bool,
+pub(super) struct Query<'a> {
+    pub(super) index: *const c_void,
+    pub(super) file: *const c_void,
+    pub(super) link: &'a DocLink,
+    pub(super) path: Path,
+    pub(super) disambiguator: c_int,
+    pub(super) module: c_int,
+    pub(super) self_entity: Entity,
+    pub(super) single: bool,
+    pub(super) file_level: bool,
+    pub(super) product: bool,
 }
 
 #[repr(C)]
 pub(crate) struct FileLines {
-    file: *const c_void,
-    module: c_int,
-    err_line: u32,
-    spans: *const Span,
-    span_count: c_int,
-    scopes: *const Scope,
-    scope_count: c_int,
-    tests: *const u32,
-    test_count: c_int,
+    pub(super) file: *const c_void,
+    pub(super) module: c_int,
+    pub(super) err_line: u32,
+    pub(super) spans: *const Span,
+    pub(super) span_count: c_int,
+    pub(super) scopes: *const Scope,
+    pub(super) scope_count: c_int,
+    pub(super) tests: *const u32,
+    pub(super) test_count: c_int,
 }
 
 #[repr(C)]
 pub(crate) struct Ops {
-    impl_self: unsafe extern "C" fn(*const c_void, c_int) -> Entity,
-    product: unsafe extern "C" fn(*const c_void, c_int, Entity) -> bool,
-    decide: unsafe extern "C" fn(&Query<'_>, *const c_void, *mut c_void),
+    pub(super) impl_self: unsafe extern "C" fn(*const c_void, c_int) -> Entity,
+    pub(super) product:
+        unsafe extern "C" fn(*const c_void, c_int, Entity) -> bool,
+    pub(super) decide:
+        unsafe extern "C" fn(&Query<'_>, *const c_void, *mut c_void),
 }
 
 // A zero-length arena range can point past the last record.

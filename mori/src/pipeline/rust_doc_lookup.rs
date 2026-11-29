@@ -28,48 +28,48 @@ const BIND_MAYBE: c_int = 3;
 type Name = *const c_char;
 
 #[repr(C)]
-struct Attachment {
-    child: c_int,
-    decl: c_int,
+pub(super) struct Attachment {
+    pub(super) child: c_int,
+    pub(super) decl: c_int,
 }
 
 #[repr(C)]
-struct Dependency {
-    name: Name,
-    target: Entity,
+pub(super) struct Dependency {
+    pub(super) name: Name,
+    pub(super) target: Entity,
 }
 
 #[repr(C)]
-struct Package {
-    lib_name: Name,
-    lib_root: c_int,
-    edition: c_int,
-    broken: bool,
-    dependencies: *const Dependency,
-    dependency_count: c_int,
+pub(super) struct Package {
+    pub(super) lib_name: Name,
+    pub(super) lib_root: c_int,
+    pub(super) edition: c_int,
+    pub(super) broken: bool,
+    pub(super) dependencies: *const Dependency,
+    pub(super) dependency_count: c_int,
 }
 
 #[repr(C)]
 pub(crate) struct LookupIndex {
-    files: *const SourceFile,
-    modules: *const ModuleRow,
-    decls: *const DeclRow,
-    attachments: *const Attachment,
-    items: *const ItemRow,
-    members: *const MemberRow,
-    impls: *const ImplRow,
-    item_impls: *const ItemImpl,
-    associated: *const Associated,
-    associated_count: c_int,
-    imports: *const ImportRow,
-    globs: *const RefRow,
-    named: *const RefRow,
-    bindings: *const Binding,
-    macro_uses: *const MacroUse,
-    macro_use_count: c_int,
-    macro_decls: *const MacroDecl,
-    macro_decl_count: c_int,
-    packages: *const Package,
+    pub(super) files: *const SourceFile,
+    pub(super) modules: *const ModuleRow,
+    pub(super) decls: *const DeclRow,
+    pub(super) attachments: *const Attachment,
+    pub(super) items: *const ItemRow,
+    pub(super) members: *const MemberRow,
+    pub(super) impls: *const ImplRow,
+    pub(super) item_impls: *const ItemImpl,
+    pub(super) associated: *const Associated,
+    pub(super) associated_count: c_int,
+    pub(super) imports: *const ImportRow,
+    pub(super) globs: *const RefRow,
+    pub(super) named: *const RefRow,
+    pub(super) bindings: *const Binding,
+    pub(super) macro_uses: *const MacroUse,
+    pub(super) macro_use_count: c_int,
+    pub(super) macro_decls: *const MacroDecl,
+    pub(super) macro_decl_count: c_int,
+    pub(super) packages: *const Package,
 }
 
 unsafe fn row<'a, T>(rows: *const T, id: c_int) -> &'a T {
@@ -1256,13 +1256,13 @@ static PATH_OPS: PathOps = PathOps {
 
 #[repr(C)]
 pub(crate) struct FindInput {
-    module: c_int,
-    segments: *const Name,
-    count: c_int,
-    global: bool,
-    mask: c_int,
-    self_entity: Entity,
-    import: c_int,
+    pub(super) module: c_int,
+    pub(super) segments: *const Name,
+    pub(super) count: c_int,
+    pub(super) global: bool,
+    pub(super) mask: c_int,
+    pub(super) self_entity: Entity,
+    pub(super) import: c_int,
 }
 
 /// The host supplies immutable lookup tables and valid, parsed path segments.

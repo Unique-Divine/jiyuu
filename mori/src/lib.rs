@@ -127,6 +127,9 @@ mod rust_doc_bindings;
 #[path = "pipeline/rust_doc_cargo.rs"]
 mod rust_doc_cargo;
 #[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/rust_doc_index.rs"]
+mod rust_doc_index;
+#[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/rust_doc_lines.rs"]
 mod rust_doc_lines;
 #[cfg(feature = "native-engine-abi")]

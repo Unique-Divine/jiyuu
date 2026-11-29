@@ -579,45 +579,46 @@ fn matches_disambiguator(dis: i32, entity: Entity, kind: u8) -> bool {
 }
 
 #[repr(C)]
-struct TargetFacts {
-    path: Name,
-    prefix: Name,
-    suffix: Name,
-    label: Name,
-    product: bool,
-    external: bool,
+pub(super) struct TargetFacts {
+    pub(super) path: Name,
+    pub(super) prefix: Name,
+    pub(super) suffix: Name,
+    pub(super) label: Name,
+    pub(super) product: bool,
+    pub(super) external: bool,
 }
 
 #[repr(C)]
-struct GraphNode {
-    node: *const c_void,
-    path: Name,
-    label: Name,
+pub(super) struct GraphNode {
+    pub(super) node: *const c_void,
+    pub(super) path: Name,
+    pub(super) label: Name,
 }
 
 #[repr(C)]
 pub(crate) struct LinkContext {
-    dis: i32,
-    single: bool,
-    product: bool,
-    first: Name,
-    last: Name,
+    pub(super) dis: i32,
+    pub(super) single: bool,
+    pub(super) product: bool,
+    pub(super) first: Name,
+    pub(super) last: Name,
 }
 
 #[repr(C)]
 pub(crate) struct LinkOps {
-    find: unsafe extern "C" fn(*const c_void, i32, &mut Found),
-    collapse: unsafe extern "C" fn(*const c_void, &mut Candidates),
-    entity_kind: unsafe extern "C" fn(*const c_void, Entity) -> u8,
-    target: unsafe extern "C" fn(*const c_void, Entity) -> TargetFacts,
-    by_qn: unsafe extern "C" fn(*const c_void, Name) -> GraphNode,
-    hidden: unsafe extern "C" fn(*const c_void, i32, Name) -> bool,
-    local: unsafe extern "C" fn(*const c_void, Name) -> bool,
-    unowned: unsafe extern "C" fn(*const c_void) -> bool,
+    pub(super) find: unsafe extern "C" fn(*const c_void, i32, &mut Found),
+    pub(super) collapse: unsafe extern "C" fn(*const c_void, &mut Candidates),
+    pub(super) entity_kind: unsafe extern "C" fn(*const c_void, Entity) -> u8,
+    pub(super) target:
+        unsafe extern "C" fn(*const c_void, Entity) -> TargetFacts,
+    pub(super) by_qn: unsafe extern "C" fn(*const c_void, Name) -> GraphNode,
+    pub(super) hidden: unsafe extern "C" fn(*const c_void, i32, Name) -> bool,
+    pub(super) local: unsafe extern "C" fn(*const c_void, Name) -> bool,
+    pub(super) unowned: unsafe extern "C" fn(*const c_void) -> bool,
 }
 
 #[repr(i32)]
-enum Reason {
+pub(super) enum Reason {
     Missing = 0,
     Ambiguous = 1,
     External = 2,
@@ -627,10 +628,10 @@ enum Reason {
 
 #[repr(C)]
 pub(crate) struct Outcome {
-    target: *const c_void,
-    reason: Reason,
-    exact: bool,
-    local: bool,
+    pub(super) target: *const c_void,
+    pub(super) reason: Reason,
+    pub(super) exact: bool,
+    pub(super) local: bool,
 }
 
 impl Outcome {

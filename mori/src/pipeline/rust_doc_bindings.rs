@@ -46,41 +46,41 @@ pub(super) struct Associated {
 
 #[repr(C)]
 pub(crate) struct Input {
-    arena: *mut Arena,
-    files: *const SourceFile,
-    modules: *mut ModuleRow,
-    module_count: c_int,
-    decls: *const DeclRow,
-    decl_count: c_int,
-    items: *mut ItemRow,
-    item_count: c_int,
-    members: *mut MemberRow,
-    impls: *mut ImplRow,
-    impl_count: c_int,
-    imports: *const ImportRow,
-    import_count: c_int,
-    maybes: *const RefRow,
-    maybe_names: *const Name,
-    maybe_count: c_int,
-    blanket: *mut HashTable,
+    pub(super) arena: *mut Arena,
+    pub(super) files: *const SourceFile,
+    pub(super) modules: *mut ModuleRow,
+    pub(super) module_count: c_int,
+    pub(super) decls: *const DeclRow,
+    pub(super) decl_count: c_int,
+    pub(super) items: *mut ItemRow,
+    pub(super) item_count: c_int,
+    pub(super) members: *mut MemberRow,
+    pub(super) impls: *mut ImplRow,
+    pub(super) impl_count: c_int,
+    pub(super) imports: *const ImportRow,
+    pub(super) import_count: c_int,
+    pub(super) maybes: *const RefRow,
+    pub(super) maybe_names: *const Name,
+    pub(super) maybe_count: c_int,
+    pub(super) blanket: *mut HashTable,
 }
 
 #[repr(C)]
 pub(crate) struct Bindings {
-    bindings: *mut Binding,
-    binding_count: c_int,
-    globs: *mut RefRow,
-    glob_count: c_int,
-    named: *mut RefRow,
-    named_count: c_int,
+    pub(super) bindings: *mut Binding,
+    pub(super) binding_count: c_int,
+    pub(super) globs: *mut RefRow,
+    pub(super) glob_count: c_int,
+    pub(super) named: *mut RefRow,
+    pub(super) named_count: c_int,
 }
 
 #[repr(C)]
 pub(crate) struct AssociatedItems {
-    item_impls: *mut ItemImpl,
-    item_impl_count: c_int,
-    associated: *mut Associated,
-    associated_count: c_int,
+    pub(super) item_impls: *mut ItemImpl,
+    pub(super) item_impl_count: c_int,
+    pub(super) associated: *mut Associated,
+    pub(super) associated_count: c_int,
 }
 
 fn alloc<T>(arena: *mut Arena, count: usize) -> *mut T {
