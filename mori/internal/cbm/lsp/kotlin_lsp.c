@@ -700,6 +700,14 @@ static void kt_emit_delegate_access(KotlinLSPContext *ctx, const char *name, con
     }
 }
 
+extern char *cbm_kotlin_extension_receiver_text(KotlinLSPContext *ctx, const TSNode *function,
+                                                 const TSNode *name);
+extern const CBMType *cbm_kotlin_ast_signature(KotlinLSPContext *ctx, CBMArena *arena,
+                                               const TSNode *declaration);
+char *cbm_kotlin_extension_receiver_text_c(KotlinLSPContext *ctx, const TSNode *function,
+                                            const TSNode *name);
+const CBMType *cbm_kotlin_ast_signature_c(KotlinLSPContext *ctx, const TSNode *declaration);
+
 /* Detect a function_declaration's extension receiver type. The
  * tree-sitter Kotlin grammar inlines the rule `_receiver_type` (a hidden
  * rule starting with '_'), so the receiver doesn't appear as a named
@@ -849,6 +857,25 @@ static const CBMType *kt_build_func_sig_with_return(KotlinLSPContext *ctx,
         returns[1] = NULL;
     }
     return cbm_type_func(ctx->arena, NULL, param_types, returns);
+}
+
+char *cbm_kotlin_extension_receiver_text_c(KotlinLSPContext *ctx, const TSNode *function,
+                                            const TSNode *name) {
+    char *text = NULL;
+    (void)kt_find_extension_receiver(ctx, *function, *name, &text);
+    return text;
+}
+
+const CBMType *cbm_kotlin_ast_signature_c(KotlinLSPContext *ctx, const TSNode *declaration) {
+    const CBMType **params = kt_signature_param_types_from_ast(ctx, *declaration);
+    const CBMType *returns = NULL;
+    if (!kt_node_is(*declaration, "secondary_constructor")) {
+        TSNode node = kt_find_return_type(*declaration);
+        if (!ts_node_is_null(node)) {
+            returns = kotlin_parse_type_node(ctx, node);
+        }
+    }
+    return kt_build_func_sig_with_return(ctx, params, returns);
 }
 
 /* ── public API ───────────────────────────────────────────────────── */
@@ -1575,14 +1602,7 @@ static void kt_register_class_members(KotlinLSPContext *ctx, const char *class_q
             rf.short_name = fname;
             rf.receiver_type = class_qn;
             rf.min_params = 0;
-            const CBMType **param_types = kt_signature_param_types_from_ast(ctx, c);
-            const CBMType *return_type = NULL;
-            /* Capture return type for chain tracking. */
-            TSNode rt_node = kt_find_return_type(c);
-            if (!ts_node_is_null(rt_node)) {
-                return_type = kotlin_parse_type_node(ctx, rt_node);
-            }
-            rf.signature = kt_build_func_sig_with_return(ctx, param_types, return_type);
+            rf.signature = cbm_kotlin_ast_signature(ctx, ctx->arena, &c);
             /* DSL receiver detection: scan the function's parameters for
              * a function_type node whose first child is a `user_type`
              * (the receiver, as in `Foo.() -> Unit`). Stash the receiver
@@ -1668,8 +1688,7 @@ static void kt_register_class_members(KotlinLSPContext *ctx, const char *class_q
             rf.short_name = "<init>";
             rf.receiver_type = class_qn;
             rf.min_params = 0;
-            rf.signature =
-                kt_build_func_sig_with_return(ctx, kt_signature_param_types_from_ast(ctx, c), NULL);
+            rf.signature = cbm_kotlin_ast_signature(ctx, ctx->arena, &c);
             cbm_registry_add_func((CBMTypeRegistry *)ctx->registry, rf);
         } else if (strcmp(kind, "enum_entry") == 0) {
             /* Enum entry — register a "field" of the enum class */
@@ -1689,13 +1708,7 @@ static void kt_process_function_decl(KotlinLSPContext *ctx, TSNode node) {
     if (!fname) {
         return;
     }
-    /* Detect extension function via the new helper which walks children
-     * for a type-shaped node preceding the name. Handles the inlined
-     * `_receiver_type` rule that tree-sitter doesn't expose as a named
-     * child. */
-    char *recv_text = NULL;
-    TSNode receiver = kt_find_extension_receiver(ctx, node, name, &recv_text);
-    (void)receiver;
+    char *recv_text = cbm_kotlin_extension_receiver_text(ctx, &node, &name);
     if (recv_text) {
         char *lt = strchr(recv_text, '<');
         if (lt) {
@@ -1722,14 +1735,7 @@ static void kt_process_function_decl(KotlinLSPContext *ctx, TSNode node) {
     } else {
         rf.qualified_name = kt_join_dot(ctx->arena, ctx->package_qn, fname);
     }
-    const CBMType **param_types = kt_signature_param_types_from_ast(ctx, node);
-    const CBMType *return_type = NULL;
-    /* Capture return type for chain tracking. */
-    TSNode rt_node = kt_find_return_type(node);
-    if (!ts_node_is_null(rt_node)) {
-        return_type = kotlin_parse_type_node(ctx, rt_node);
-    }
-    rf.signature = kt_build_func_sig_with_return(ctx, param_types, return_type);
+    rf.signature = cbm_kotlin_ast_signature(ctx, ctx->arena, &node);
     cbm_registry_add_func((CBMTypeRegistry *)ctx->registry, rf);
 }
 
