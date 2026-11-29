@@ -6,7 +6,7 @@ use std::ptr;
 use crate::ffi_output;
 use crate::go_eval::native::Type;
 use crate::native_tree::{BorrowedNode as Node, RawNode};
-use crate::native_type_registry::Arena;
+use crate::native_type_registry::{Arena, cbm_arena_alloc};
 use crate::node_helpers::cbm_arena_strndup;
 
 type Name = *const c_char;
@@ -239,11 +239,7 @@ unsafe extern "C" fn mori_py_import_match_item(
     // SAFETY: The host owns the nodes, the result slot, the source and arena.
     unsafe {
         let source = &*source;
-        let bytes = if source.bytes.is_null() || source.len <= 0 {
-            &[]
-        } else {
-            std::slice::from_raw_parts(source.bytes, source.len as usize)
-        };
+        let bytes = source_bytes(source);
         File {
             arena: source.arena,
             source: bytes,
@@ -340,6 +336,389 @@ unsafe extern "C" fn mori_py_bind_import(
                 CStr::from_ptr(target),
                 native.prefix,
             );
+        }
+    }
+}
+
+const UNKNOWN: c_int = 0;
+const AMBIGUOUS: c_int = 4;
+
+impl Match {
+    const EMPTY: Self = Self {
+        count: 0,
+        kind: UNKNOWN,
+        canonical: ptr::null(),
+    };
+
+    fn classification(&self, qn: &mut Name) -> c_int {
+        match self.count {
+            0 => UNCLASSIFIED,
+            1 => {
+                if self.kind == FROM && !self.canonical.is_null() {
+                    *qn = self.canonical;
+                }
+                self.kind
+            }
+            _ => AMBIGUOUS,
+        }
+    }
+}
+
+fn from_import(statement: Node<'_>) -> Option<bool> {
+    match statement.kind().to_bytes() {
+        b"import_from_statement" => Some(true),
+        b"import_statement" => Some(false),
+        _ => None,
+    }
+}
+
+type Work = unsafe extern "C" fn();
+type FileImport = unsafe extern "C" fn(
+    Context,
+    *const RawNode,
+    *const RawNode,
+    bool,
+    Name,
+    bool,
+) -> bool;
+
+impl File<'_> {
+    fn visit_statement(
+        &self,
+        statement: Node<'_>,
+        local: &CStr,
+        qn: &CStr,
+        result: &mut Match,
+        work: Work,
+    ) {
+        let Some(from) = from_import(statement) else {
+            return;
+        };
+        let module = if from { module(statement) } else { None };
+        for item in statement.named_children() {
+            // SAFETY: The native callback records one visit for the current file.
+            unsafe { work() };
+            if module.is_some_and(|module| item.same_as(module)) {
+                continue;
+            }
+            self.match_item(statement, item, from, local, qn, result);
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_py_import_scan_statement(
+    source: &Source,
+    statement: &RawNode,
+    local: Name,
+    qn: Name,
+    result: &mut Match,
+    qualify: Qualify,
+    work: Work,
+) {
+    if statement.is_null() || local.is_null() || qn.is_null() {
+        return;
+    }
+    // SAFETY: The native resolver lends its source, tree, and strings.
+    unsafe {
+        let file = File {
+            arena: source.arena,
+            source: source_bytes(source),
+            qualify,
+        };
+        file.visit_statement(
+            Node::from_root(statement),
+            CStr::from_ptr(local),
+            CStr::from_ptr(qn),
+            result,
+            work,
+        );
+    }
+}
+
+unsafe fn source_bytes(source: &Source) -> &[u8] {
+    if source.bytes.is_null() || source.len <= 0 {
+        &[]
+    } else {
+        // SAFETY: C supplies the live source for both native tree nodes.
+        unsafe { std::slice::from_raw_parts(source.bytes, source.len as usize) }
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_py_import_join_items(
+    join: Context,
+    source: &Source,
+    statement: &RawNode,
+    from: bool,
+    module_list: bool,
+    file: FileImport,
+) -> bool {
+    // SAFETY: The statement and source borrow the native resolver's tree.
+    let (statement, bytes) =
+        unsafe { (Node::from_root(statement), source_bytes(source)) };
+    let module = if from { module(statement) } else { None };
+    for item in statement.named_children() {
+        if module.is_some_and(|module| item.same_as(module)) {
+            continue;
+        }
+        let alias = item.kind().to_bytes() == b"aliased_import";
+        let name = if alias {
+            item.field(c"alias")
+        } else if matches!(
+            item.kind().to_bytes(),
+            b"identifier" | b"dotted_name"
+        ) {
+            Some(item)
+        } else {
+            None
+        };
+        let Some(text) = name.and_then(|name| name.text(bytes)) else {
+            continue;
+        };
+        // Preserve the complete spelling and every dotted direct-import prefix.
+        let full = copy_text(source.arena, text);
+        if full.is_null() {
+            return false;
+        }
+        let store = |name| {
+            // SAFETY: Rows borrow this live tree and use the join's arena-owned spelling.
+            unsafe {
+                file(
+                    join,
+                    statement.as_raw(),
+                    item.as_raw(),
+                    from,
+                    name,
+                    module_list,
+                )
+            }
+        };
+        if !alias && !from {
+            // SAFETY: The arena copy is a terminated spelling, as read by the native index.
+            let spelling = unsafe { CStr::from_ptr(full) }.to_bytes();
+            for (dot, _) in spelling
+                .iter()
+                .enumerate()
+                .filter(|(_, byte)| **byte == b'.')
+            {
+                let prefix = copy_text(source.arena, &spelling[..dot]);
+                if prefix.is_null() || !store(prefix) {
+                    return false;
+                }
+            }
+        }
+        if !store(full) {
+            return false;
+        }
+    }
+    // SAFETY: The native join uses a NULL item and name to record the statement itself.
+    unsafe {
+        file(
+            join,
+            statement.as_raw(),
+            &RawNode::NULL,
+            from,
+            ptr::null(),
+            false,
+        )
+    }
+}
+
+#[repr(C)]
+struct ClassifyNative {
+    join_statement: unsafe extern "C" fn(Context, *const RawNode, bool) -> bool,
+    join_match:
+        unsafe extern "C" fn(Context, *const c_void, Name, Name, *mut Match),
+    work: Work,
+    qualify: Qualify,
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_py_classify_imports(
+    context: Context,
+    source: &Source,
+    root: &RawNode,
+    rows: &ImportRows,
+    join_available: bool,
+    native: &ClassifyNative,
+) {
+    if rows.count <= 0 {
+        return;
+    }
+    // SAFETY: C lends the file's tree, source, arena and initialized import arrays.
+    unsafe {
+        let mut have_root = !root.is_null();
+        let mut statements: &[RawNode] = &[];
+        if have_root {
+            let root = Node::from_root(root);
+            let count = root.named_child_count() as usize;
+            if count > 0 {
+                let items: *mut RawNode = cbm_arena_alloc(
+                    source.arena,
+                    count * std::mem::size_of::<RawNode>(),
+                )
+                .cast();
+                have_root = !items.is_null();
+                if have_root {
+                    let mut written = 0;
+                    for statement in root.named_children() {
+                        if from_import(statement).is_some() {
+                            items.add(written).write(*statement.as_raw());
+                            written += 1;
+                        }
+                    }
+                    statements = std::slice::from_raw_parts(items, written);
+                }
+            }
+        }
+
+        let joined = have_root
+            && join_available
+            && statements.iter().all(|statement| {
+                (native.join_statement)(context, statement, true)
+            });
+        let file = File {
+            arena: source.arena,
+            source: source_bytes(source),
+            qualify: native.qualify,
+        };
+        for index in 0..rows.count as usize {
+            let local = rows.names.add(index).read();
+            let mut qn = rows.canonical.add(index).read();
+            if local.is_null() || qn.is_null() {
+                continue;
+            }
+            let kind = if !have_root {
+                UNKNOWN
+            } else {
+                let mut result = Match::EMPTY;
+                if joined {
+                    ffi_output::written(&result, 1);
+                    (native.join_match)(
+                        context,
+                        ptr::null(),
+                        local,
+                        qn,
+                        &mut result,
+                    );
+                } else {
+                    let spelling = CStr::from_ptr(local);
+                    let path = CStr::from_ptr(qn);
+                    for statement in statements {
+                        file.visit_statement(
+                            Node::from_root(statement),
+                            spelling,
+                            path,
+                            &mut result,
+                            native.work,
+                        );
+                    }
+                }
+                result.classification(&mut qn)
+            };
+            ffi_output::write(rows.canonical.add(index), qn);
+            if !rows.kinds.is_null() {
+                ffi_output::write(rows.kinds.add(index), kind as u8);
+            }
+        }
+    }
+}
+
+#[repr(C)]
+struct ImportRows {
+    names: *const Name,
+    canonical: *mut Name,
+    kinds: *mut u8,
+    count: c_int,
+}
+
+#[repr(C)]
+struct ReplayNative {
+    first: unsafe extern "C" fn(Context, Name) -> c_int,
+    next: unsafe extern "C" fn(*const c_void, Name, c_int) -> c_int,
+    kind:
+        unsafe extern "C" fn(Context, *const RawNode, Name, *mut Name) -> c_int,
+    bind_unknown: unsafe extern "C" fn(Context, Name),
+    bind_index: unsafe extern "C" fn(Context, c_int, bool),
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_py_replay_import_local(
+    context: Context,
+    statement: &RawNode,
+    local: Name,
+    consumed: *mut u8,
+    rows: &ImportRows,
+    native: &ReplayNative,
+) {
+    if context.is_null() || local.is_null() {
+        return;
+    }
+    // SAFETY: The native file lends the statement, its live arena strings, and its import rows.
+    unsafe {
+        let spelling = CStr::from_ptr(local);
+        if spelling.to_bytes().is_empty() {
+            return;
+        }
+        (native.bind_unknown)(context, local);
+        if rows.count > 0 && consumed.is_null() {
+            return;
+        }
+
+        let mut selected = None;
+        let mut conflicting = false;
+        let mut previous = None;
+        let indices = std::iter::from_fn(|| {
+            let row = match previous {
+                None => (native.first)(context, local),
+                Some(previous) => {
+                    (native.next)(context.cast_const(), local, previous)
+                }
+            };
+            previous = Some(row);
+            (row >= 0).then_some(row)
+        });
+        for row in indices {
+            let index = row as usize;
+            if !consumed.is_null() && consumed.add(index).read() != 0 {
+                continue;
+            }
+            let name = rows.names.add(index).read();
+            let mut canonical = rows.canonical.add(index).read();
+            if name.is_null()
+                || canonical.is_null()
+                || CStr::from_ptr(name) != spelling
+            {
+                continue;
+            }
+            ffi_output::written(&canonical, 1);
+            let kind = (native.kind)(context, statement, local, &mut canonical);
+            if !matches!(kind, DIRECT | ALIASED | FROM) {
+                continue;
+            }
+            if let Some((_, old, old_kind)) = selected {
+                if kind != old_kind
+                    || CStr::from_ptr(canonical) != CStr::from_ptr(old)
+                {
+                    conflicting = true;
+                }
+            } else {
+                selected = Some((row, canonical, kind));
+            }
+        }
+        if let Some((row, canonical, kind)) = selected
+            && !conflicting
+        {
+            let index = row as usize;
+            ffi_output::write(rows.canonical.add(index), canonical);
+            if !rows.kinds.is_null() {
+                ffi_output::write(rows.kinds.add(index), kind as u8);
+            }
+            if !consumed.is_null() {
+                ffi_output::write(consumed.add(index), 1);
+            }
+            (native.bind_index)(context, row, false);
         }
     }
 }
