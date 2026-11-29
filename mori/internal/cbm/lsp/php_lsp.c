@@ -71,6 +71,13 @@ static char *php_node_text(PHPLSPContext *ctx, TSNode node) {
     return cbm_node_text(ctx->arena, node, ctx->source);
 }
 
+const char *cbm_php_node_text(PHPLSPContext *ctx, const TSNode *node);
+
+const char *cbm_php_node_text(PHPLSPContext *ctx, const TSNode *node) {
+    cbm_ffi_ts_node_written(node);
+    return php_node_text(ctx, *node);
+}
+
 static bool node_is(TSNode n, const char *kind) {
     if (ts_node_is_null(n))
         return false;
@@ -335,13 +342,7 @@ static bool class_has_magic_call(PHPLSPContext *ctx, const char *class_qn, bool 
 
 extern const CBMType *cbm_php_parse_type_node(PHPLSPContext *ctx, CBMArena *arena,
                                              const TSNode *node);
-const char *cbm_php_type_node_text(PHPLSPContext *ctx, const TSNode *node);
 bool cbm_php_type_is_concrete(const CBMType *type);
-
-const char *cbm_php_type_node_text(PHPLSPContext *ctx, const TSNode *node) {
-    cbm_ffi_ts_node_written(node);
-    return php_node_text(ctx, *node);
-}
 
 bool cbm_php_type_is_concrete(const CBMType *type) {
     return type && type->kind != CBM_TYPE_UNKNOWN &&
@@ -2600,6 +2601,32 @@ static void process_class_decl(PHPLSPContext *ctx, TSNode node) {
 
 /* ── top-level pass ─────────────────────────────────────────────── */
 
+extern void cbm_php_collect_declaration(PHPLSPContext *ctx, const TSNode *decl);
+void cbm_php_set_namespace(PHPLSPContext *ctx, const char *name);
+void cbm_php_store_use(PHPLSPContext *ctx, const TSNode *name_node, const TSNode *alias_node,
+                       const char *prefix, int kind);
+
+void cbm_php_set_namespace(PHPLSPContext *ctx, const char *name) {
+    ctx->current_namespace_qn = php_ns_to_dot(ctx->arena, name);
+}
+
+void cbm_php_store_use(PHPLSPContext *ctx, const TSNode *name_node, const TSNode *alias_node,
+                       const char *prefix, int kind) {
+    const char *full = cbm_php_node_text(ctx, name_node);
+    if (!full)
+        return;
+    if (prefix && prefix[0]) {
+        full = cbm_arena_sprintf(ctx->arena, "%s\\%s", prefix, full);
+        if (!full)
+            return;
+    }
+    char *dotted = php_ns_to_dot(ctx->arena, full);
+    const char *local = alias_node ? cbm_php_node_text(ctx, alias_node) : NULL;
+    if (!local)
+        local = php_short_name(dotted);
+    php_lsp_add_use(ctx, local, dotted, kind);
+}
+
 /* Collect a single namespace_use_clause's local→target mapping and add.
  *
  * tree-sitter-php emits `use Vendor\X as Y;` either as a use_clause with
@@ -2641,26 +2668,9 @@ static void collect_use_clause(PHPLSPContext *ctx, TSNode use_clause, int kind,
             }
         }
     }
-    if (ts_node_is_null(name_node))
-        return;
-    char *full = php_node_text(ctx, name_node);
-    if (!full)
-        return;
-    if (prefix && prefix[0]) {
-        full = cbm_arena_sprintf(ctx->arena, "%s\\%s", prefix, full);
-        if (!full)
-            return;
-    }
-    char *dotted = php_ns_to_dot(ctx->arena, full);
-    const char *local = NULL;
-    if (!ts_node_is_null(alias_node)) {
-        local = php_node_text(ctx, alias_node);
-    }
-    if (!local) {
-        /* Default: last segment. */
-        local = php_short_name(dotted);
-    }
-    php_lsp_add_use(ctx, local, dotted, kind);
+    if (!ts_node_is_null(name_node))
+        cbm_php_store_use(ctx, &name_node, ts_node_is_null(alias_node) ? NULL : &alias_node,
+                          prefix, kind);
 }
 
 /* The `function` / `const` keyword of a use: an anonymous direct child of the
@@ -2729,11 +2739,22 @@ static void set_namespace_from_decl(PHPLSPContext *ctx, TSNode ns_decl) {
         if (strcmp(k, "namespace_name") == 0) {
             char *t = php_node_text(ctx, c);
             if (t) {
-                ctx->current_namespace_qn = php_ns_to_dot(ctx->arena, t);
+                cbm_php_set_namespace(ctx, t);
                 return;
             }
         }
     }
+}
+
+void php_lsp_collect_declaration_c(PHPLSPContext *ctx, TSNode decl) {
+    if (node_is(decl, "namespace_definition"))
+        set_namespace_from_decl(ctx, decl);
+    else if (node_is(decl, "namespace_use_declaration"))
+        collect_use_declaration(ctx, decl);
+}
+
+void php_lsp_collect_declaration(PHPLSPContext *ctx, TSNode decl) {
+    cbm_php_collect_declaration(ctx, &decl);
 }
 
 void php_lsp_process_file(PHPLSPContext *ctx, TSNode root) {
@@ -2747,11 +2768,8 @@ void php_lsp_process_file(PHPLSPContext *ctx, TSNode root) {
     for (uint32_t i = 0; i < kn; i++) {
         TSNode c = kids[i];
         const char *k = ts_node_type(c);
-        if (strcmp(k, "namespace_definition") == 0) {
-            set_namespace_from_decl(ctx, c);
-        } else if (strcmp(k, "namespace_use_declaration") == 0) {
-            collect_use_declaration(ctx, c);
-        }
+        if (strcmp(k, "namespace_definition") == 0 || strcmp(k, "namespace_use_declaration") == 0)
+            php_lsp_collect_declaration(ctx, c);
     }
 
     /* Pass 2: process classes and top-level functions. */
@@ -2767,7 +2785,7 @@ void php_lsp_process_file(PHPLSPContext *ctx, TSNode root) {
         } else if (strcmp(k, "namespace_definition") == 0) {
             /* Body-style: namespace App { ... }. Set namespace + collect
              * use clauses inside the block, then walk children. */
-            set_namespace_from_decl(ctx, c);
+            php_lsp_collect_declaration(ctx, c);
             /* Collect any namespace_use_declaration inside the block. */
             uint32_t nc2 = ts_node_child_count(c);
             for (uint32_t i2 = 0; i2 < nc2; i2++) {
@@ -2775,7 +2793,7 @@ void php_lsp_process_file(PHPLSPContext *ctx, TSNode root) {
                 if (ts_node_is_null(ch) || !ts_node_is_named(ch))
                     continue;
                 if (strcmp(ts_node_type(ch), "namespace_use_declaration") == 0) {
-                    collect_use_declaration(ctx, ch);
+                    php_lsp_collect_declaration(ctx, ch);
                 } else if (strcmp(ts_node_type(ch), "declaration_list") == 0) {
                     /* use clauses can also appear inside the declaration_list. */
                     uint32_t ncc = ts_node_child_count(ch);
@@ -2784,7 +2802,7 @@ void php_lsp_process_file(PHPLSPContext *ctx, TSNode root) {
                         if (ts_node_is_null(cch) || !ts_node_is_named(cch))
                             continue;
                         if (strcmp(ts_node_type(cch), "namespace_use_declaration") == 0) {
-                            collect_use_declaration(ctx, cch);
+                            php_lsp_collect_declaration(ctx, cch);
                         }
                     }
                 }
@@ -4399,11 +4417,8 @@ void cbm_run_php_lsp(CBMArena *arena, CBMFileResult *result, const char *source,
         for (uint32_t i = 0; i < pkn; i++) {
             TSNode c = pkids[i];
             const char *k = ts_node_type(c);
-            if (strcmp(k, "namespace_definition") == 0) {
-                set_namespace_from_decl(&ctx, c);
-            } else if (strcmp(k, "namespace_use_declaration") == 0) {
-                collect_use_declaration(&ctx, c);
-            }
+            if (strcmp(k, "namespace_definition") == 0 || strcmp(k, "namespace_use_declaration") == 0)
+                php_lsp_collect_declaration(&ctx, c);
         }
         cbm_php_refine_lsp_registry(&ctx, &reg, root);
         /* Reset namespace/use state — process_file will re-collect. */
@@ -4734,11 +4749,8 @@ void cbm_run_php_lsp_cross_with_bindings(CBMArena *arena, const char *source, in
         for (uint32_t i = 0; i < pkn; i++) {
             TSNode c = pkids[i];
             const char *k = ts_node_type(c);
-            if (strcmp(k, "namespace_definition") == 0) {
-                set_namespace_from_decl(&ctx, c);
-            } else if (strcmp(k, "namespace_use_declaration") == 0) {
-                collect_use_declaration(&ctx, c);
-            }
+            if (strcmp(k, "namespace_definition") == 0 || strcmp(k, "namespace_use_declaration") == 0)
+                php_lsp_collect_declaration(&ctx, c);
         }
         php_collect_external_uses(&ctx, bindings);
         cbm_php_refine_lsp_registry(&ctx, &reg, root);

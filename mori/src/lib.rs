@@ -364,6 +364,10 @@ mod php_resolver;
 #[path = "../internal/cbm/lsp/php_type_node.rs"]
 mod php_type_node;
 
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_declarations.rs"]
+mod php_declarations;
+
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "../internal/cbm/lsp/ruby_lookup.rs"]
 mod ruby_lookup;

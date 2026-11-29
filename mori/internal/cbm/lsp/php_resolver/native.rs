@@ -3,6 +3,7 @@ use std::ffi::{CStr, c_char, c_int, c_void};
 use std::marker::PhantomData;
 use std::ptr;
 
+use crate::native_tree::RawNode;
 use crate::native_type_registry::{
     Arena, RegisteredFunc, RegisteredType, TypeRegistry, cbm_arena_alloc,
     cbm_registry_lookup_func, cbm_registry_lookup_method,
@@ -10,7 +11,7 @@ use crate::native_type_registry::{
 };
 
 #[repr(C)]
-struct PhpContext {
+pub(crate) struct PhpContext {
     _opaque: [u8; 0],
 }
 
@@ -32,6 +33,10 @@ struct TypeView {
 }
 
 unsafe extern "C" {
+    pub(crate) fn cbm_php_node_text(
+        ctx: *mut PhpContext,
+        node: &RawNode,
+    ) -> *const c_char;
     fn cbm_php_resolver_view(ctx: *const PhpContext) -> ResolverView;
     fn cbm_php_type_view(ty: *const RegisteredType) -> TypeView;
     fn cbm_php_visit_short_types(

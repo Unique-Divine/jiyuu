@@ -6,17 +6,9 @@ use crate::go_eval::native::{
     Type, cbm_type_builtin, cbm_type_named, cbm_type_unknown,
 };
 use crate::native_tree::{BorrowedNode, RawNode};
-
-#[repr(C)]
-struct PhpContext {
-    _opaque: [u8; 0],
-}
+use crate::php_resolver::native::{PhpContext, cbm_php_node_text};
 
 unsafe extern "C" {
-    fn cbm_php_type_node_text(
-        ctx: *mut PhpContext,
-        node: &RawNode,
-    ) -> *const c_char;
     fn cbm_php_is_builtin_type_name(name: *const c_char) -> bool;
     fn php_resolve_class_name(
         ctx: *mut PhpContext,
@@ -54,8 +46,7 @@ impl TypeParser {
             }
             _ => {
                 // SAFETY: The live context allocates the node text in its arena.
-                let text =
-                    unsafe { cbm_php_type_node_text(self.ctx, node.as_raw()) };
+                let text = unsafe { cbm_php_node_text(self.ctx, node.as_raw()) };
                 if kind == c"primitive_type" {
                     let name = if text.is_null() {
                         c"mixed".as_ptr()
