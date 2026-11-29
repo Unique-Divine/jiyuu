@@ -132,8 +132,6 @@ static TSNode kt_child_kind_named(TSNode parent, const char *kind);
 static TSNode kt_field_named(TSNode parent, const char *field);
 static bool kt_node_is(TSNode n, const char *kind);
 static bool kt_node_kind_in(TSNode n, const char *const *kinds);
-static const char *kt_resolve_in_default_imports(KotlinLSPContext *ctx, const char *name,
-                                                 CBMKotlinUseKind kind);
 static const CBMType *kt_try_smart_cast(KotlinLSPContext *ctx, TSNode call_or_nav);
 
 /* ── helpers ──────────────────────────────────────────────────────── */
@@ -1071,8 +1069,6 @@ CBMKotlinFunctionName cbm_kotlin_registry_function(const CBMTypeRegistry *reg, i
 CBMKotlinFunctionName cbm_kotlin_function_name(const CBMRegisteredFunc *row);
 extern const char *cbm_kotlin_resolve_class_name(KotlinLSPContext *ctx, const char *name);
 extern const char *cbm_kotlin_resolve_function_name(KotlinLSPContext *ctx, const char *name);
-const char *cbm_kotlin_resolve_class_name_c(KotlinLSPContext *ctx, const char *name);
-const char *cbm_kotlin_resolve_function_name_c(KotlinLSPContext *ctx, const char *name);
 
 CBMKotlinNameContext cbm_kotlin_name_context(const KotlinLSPContext *ctx) {
     return (CBMKotlinNameContext){
@@ -1097,215 +1093,8 @@ const char *kotlin_resolve_class_name(KotlinLSPContext *ctx, const char *name) {
     return cbm_kotlin_resolve_class_name(ctx, name);
 }
 
-const char *cbm_kotlin_resolve_class_name_c(KotlinLSPContext *ctx, const char *name) {
-    if (!ctx || !name || !*name) {
-        return NULL;
-    }
-    /* Already qualified? */
-    if (strchr(name, '.')) {
-        /* Prefix with project? Best-effort heuristic: leave as-is, the
-         * pipeline will retry with project prefix on miss. */
-        return cbm_arena_strdup(ctx->arena, name);
-    }
-
-    /* Same-package lookup: <package>.<name> */
-    if (ctx->package_qn && *ctx->package_qn) {
-        char *cand = kt_join_dot(ctx->arena, ctx->package_qn, name);
-        if (ctx->registry && cbm_registry_lookup_type(ctx->registry, cand)) {
-            return cand;
-        }
-        /* Project-qualified candidate — keep alongside as fallback */
-    }
-
-    /* Bare-name lookup: when the file has no `package` declaration, all
-     * user-defined types are registered under their unqualified name.
-     * Check this BEFORE default imports so a user-defined `StringBuilder`
-     * or `Logger` shadows the stdlib one with the same short name —
-     * matching how the official compiler resolves names. */
-    if (ctx->registry && cbm_registry_lookup_type(ctx->registry, name)) {
-        return cbm_arena_strdup(ctx->arena, name);
-    }
-
-    /* Explicit imports */
-    for (int i = kt_import_first(ctx, name); i >= 0; i = kt_import_next(ctx, name, i)) {
-        const char *local = ctx->import_locals[i];
-        if (local && strcmp(local, name) == 0 &&
-            (ctx->import_kinds[i] == CBM_KT_USE_TYPE ||
-             ctx->import_kinds[i] == CBM_KT_USE_UNKNOWN)) {
-            return ctx->import_targets[i];
-        }
-    }
-
-    /* Wildcard imports + default imports */
-    for (int i = 0; i < ctx->import_count; i++) {
-        if (ctx->import_kinds[i] == CBM_KT_USE_WILDCARD && ctx->import_targets[i]) {
-            char *cand = kt_join_dot(ctx->arena, ctx->import_targets[i], name);
-            if (ctx->registry && cbm_registry_lookup_type(ctx->registry, cand)) {
-                return cand;
-            }
-        }
-    }
-
-    int n = 0;
-    const char *const *defs = cbm_kotlin_default_import_packages(&n);
-    for (int i = 0; i < n; i++) {
-        char *cand = kt_join_dot(ctx->arena, defs[i], name);
-        if (ctx->registry && cbm_registry_lookup_type(ctx->registry, cand)) {
-            return cand;
-        }
-    }
-
-    /* Cross-file short-name resolution: a project type with this UNIQUE short
-     * name wins over the blind same-package guess below, which composes
-     * <this file's module>.<name> and so can never name a type defined in
-     * another file without an import. Hash lookup, no scan; an ambiguous
-     * short name resolves nothing here (fail closed) and falls through. */
-    if (ctx->cross_type_short) {
-        const char *qn =
-            (const char *)cbm_ht_get((const CBMHashTable *)ctx->cross_type_short, name);
-        if (qn && qn[0]) {
-            return qn;
-        }
-    }
-
-    /* Same-package fallback — even if not in registry, useful for cross-file
-     * lookups via the pipeline's <project>.<qn> retry. */
-    if (ctx->package_qn && *ctx->package_qn) {
-        return kt_join_dot(ctx->arena, ctx->package_qn, name);
-    }
-    return cbm_arena_strdup(ctx->arena, name);
-}
-
 const char *kotlin_resolve_function_name(KotlinLSPContext *ctx, const char *name) {
     return cbm_kotlin_resolve_function_name(ctx, name);
-}
-
-const char *cbm_kotlin_resolve_function_name_c(KotlinLSPContext *ctx, const char *name) {
-    if (!ctx || !name || !*name) {
-        return NULL;
-    }
-    if (strchr(name, '.')) {
-        return cbm_arena_strdup(ctx->arena, name);
-    }
-
-    /* Explicit function import. Import extraction carries use-kind UNKNOWN,
-     * and the project import map may carry the imported MODULE rather than the
-     * symbol itself. Prove that the candidate is a registered top-level
-     * function before accepting it; otherwise `import values.handler` where
-     * handler is a property would fabricate a callable target. */
-    for (int i = kt_import_first(ctx, name); i >= 0; i = kt_import_next(ctx, name, i)) {
-        const char *local = ctx->import_locals[i];
-        if (local && strcmp(local, name) == 0 &&
-            (ctx->import_kinds[i] == CBM_KT_USE_FUNCTION ||
-             ctx->import_kinds[i] == CBM_KT_USE_UNKNOWN)) {
-            const char *target = ctx->import_targets[i];
-            const CBMRegisteredFunc *direct =
-                ctx->registry && target ? cbm_registry_lookup_func(ctx->registry, target) : NULL;
-            if (direct && !direct->receiver_type && direct->qualified_name) {
-                return direct->qualified_name;
-            }
-            if (ctx->registry && target) {
-                char *member = kt_join_dot(ctx->arena, target, name);
-                const CBMRegisteredFunc *from_module =
-                    member ? cbm_registry_lookup_func(ctx->registry, member) : NULL;
-                if (from_module && !from_module->receiver_type && from_module->qualified_name) {
-                    return from_module->qualified_name;
-                }
-            }
-        }
-    }
-
-    /* Same-package top-level fun */
-    if (ctx->package_qn && *ctx->package_qn) {
-        char *cand = kt_join_dot(ctx->arena, ctx->package_qn, name);
-        if (ctx->registry && cbm_registry_lookup_func(ctx->registry, cand)) {
-            return cand;
-        }
-    }
-
-    /* Bare-name lookup for files without a package declaration. */
-    if (ctx->registry && cbm_registry_lookup_func(ctx->registry, name)) {
-        return cbm_arena_strdup(ctx->arena, name);
-    }
-
-    /* Wildcard imports */
-    for (int i = 0; i < ctx->import_count; i++) {
-        if (ctx->import_kinds[i] == CBM_KT_USE_WILDCARD && ctx->import_targets[i]) {
-            char *cand = kt_join_dot(ctx->arena, ctx->import_targets[i], name);
-            if (ctx->registry && cbm_registry_lookup_func(ctx->registry, cand)) {
-                return cand;
-            }
-        }
-    }
-
-    /* Default imports */
-    const char *via_default = kt_resolve_in_default_imports(ctx, name, CBM_KT_USE_FUNCTION);
-    if (via_default) {
-        return via_default;
-    }
-
-    /* Cross-file sole-definer fallback. In the default package (no `package`
-     * declaration) a top-level `double()` in Util.kt is callable bare from
-     * Main.kt, but its registered QN embeds the defining file's path
-     * ("<project>.Util.double") which the caller can't reconstruct.  When the
-     * project-wide registry holds EXACTLY ONE top-level function (receiver_type
-     * == NULL) whose short name matches, resolve to it.  Bounded to a single
-     * candidate so an ambiguous name (>1 definer) is left unresolved — sound,
-     * mirroring the registry's "unique_name" strategy.  Runs only after the
-     * package/import/bare/default-import lookups miss, so it never overrides a
-     * more specific match; in the per-file pass the registry holds just this
-     * file's defs, so the candidate is the file's own sole top-level fun. */
-    /* The cross-file walk runs on an own-file overlay chained to the cross
-     * registry (#1555), so the candidates span the whole chain; a function
-     * registered in both layers under one QN is one candidate. */
-    {
-        const char *only_qn = NULL;
-        int matches = 0;
-        for (const CBMTypeRegistry *r = ctx->registry; r && matches < 2; r = r->fallback) {
-            for (int i = 0; r->funcs && i < r->func_count && matches < 2; i++) {
-                const CBMRegisteredFunc *f = &r->funcs[i];
-                if (!f->qualified_name || !f->short_name) {
-                    continue;
-                }
-                if (f->receiver_type) { /* method / extension — not a bare top-level fun */
-                    continue;
-                }
-                if (strcmp(f->short_name, name) == 0 &&
-                    !(only_qn && strcmp(only_qn, f->qualified_name) == 0)) {
-                    only_qn = f->qualified_name;
-                    matches++;
-                }
-            }
-        }
-        if (matches == 1 && only_qn) {
-            return cbm_arena_strdup(ctx->arena, only_qn);
-        }
-    }
-
-    return NULL;
-}
-
-static const char *kt_resolve_in_default_imports(KotlinLSPContext *ctx, const char *name,
-                                                 CBMKotlinUseKind kind) {
-    int n = 0;
-    const char *const *defs = cbm_kotlin_default_import_packages(&n);
-    for (int i = 0; i < n; i++) {
-        char *cand = kt_join_dot(ctx->arena, defs[i], name);
-        if (!ctx->registry) {
-            continue;
-        }
-        if (kind == CBM_KT_USE_FUNCTION || kind == CBM_KT_USE_UNKNOWN) {
-            if (cbm_registry_lookup_func(ctx->registry, cand)) {
-                return cand;
-            }
-        }
-        if (kind == CBM_KT_USE_TYPE || kind == CBM_KT_USE_UNKNOWN) {
-            if (cbm_registry_lookup_type(ctx->registry, cand)) {
-                return cand;
-            }
-        }
-    }
-    return NULL;
 }
 
 typedef struct {
@@ -1398,117 +1187,15 @@ extern const char *cbm_kotlin_parse_package_header(CBMArena *arena, const char *
                                                    size_t len, const TSNode *node);
 extern void cbm_kotlin_parse_import_directive(KotlinLSPContext *ctx, const char *source,
                                              size_t len, const TSNode *node);
-const char *cbm_kotlin_parse_package_header_c(KotlinLSPContext *ctx, TSNode header);
-void cbm_kotlin_parse_import_directive_c(KotlinLSPContext *ctx, TSNode imp);
 
 static const char *kt_parse_package_header(KotlinLSPContext *ctx, TSNode header) {
     size_t len = ctx->source_len > 0 ? (size_t)ctx->source_len : 0;
     return cbm_kotlin_parse_package_header(ctx->arena, ctx->source, len, &header);
 }
 
-const char *cbm_kotlin_parse_package_header_c(KotlinLSPContext *ctx, TSNode header) {
-    if (ts_node_is_null(header)) {
-        return "";
-    }
-    /* package_header: 'package' identifier ('.' identifier)* ';'
-     * The grammar has either `qualified_identifier` or a sequence of
-     * identifiers; we extract the textual span between 'package' and
-     * the trailing semi/newline. */
-    TSNode qid = kt_child_kind_named(header, "qualified_identifier");
-    if (ts_node_is_null(qid)) {
-        qid = kt_name_child(header);
-    }
-    if (ts_node_is_null(qid)) {
-        return "";
-    }
-    char *txt = kt_node_text(ctx, qid);
-    if (!txt) {
-        return "";
-    }
-    /* Strip whitespace around dots */
-    char *out = (char *)cbm_arena_alloc(ctx->arena, strlen(txt) + 1);
-    if (!out) {
-        return "";
-    }
-    int oi = 0;
-    for (int i = 0; txt[i]; i++) {
-        if (txt[i] != ' ' && txt[i] != '\t' && txt[i] != '\n' && txt[i] != '\r') {
-            out[oi++] = txt[i];
-        }
-    }
-    out[oi] = '\0';
-    return out;
-}
-
 static void kt_parse_import_directive(KotlinLSPContext *ctx, TSNode imp) {
     size_t len = ctx->source_len > 0 ? (size_t)ctx->source_len : 0;
     cbm_kotlin_parse_import_directive(ctx, ctx->source, len, &imp);
-}
-
-void cbm_kotlin_parse_import_directive_c(KotlinLSPContext *ctx, TSNode imp) {
-    if (ts_node_is_null(imp)) {
-        return;
-    }
-    /* Tree-sitter shape:
-     *   import 'import' qualified_identifier ('.*' | 'as' identifier)?
-     */
-    TSNode qid = kt_child_kind_named(imp, "qualified_identifier");
-    if (ts_node_is_null(qid)) {
-        qid = kt_name_child(imp);
-    }
-    if (ts_node_is_null(qid)) {
-        return;
-    }
-    char *qid_text = kt_node_text(ctx, qid);
-    if (!qid_text) {
-        return;
-    }
-    /* Compress whitespace */
-    char *cleaned = (char *)cbm_arena_alloc(ctx->arena, strlen(qid_text) + 1);
-    int oi = 0;
-    for (int i = 0; qid_text[i]; i++) {
-        if (qid_text[i] != ' ' && qid_text[i] != '\t' && qid_text[i] != '\n' &&
-            qid_text[i] != '\r') {
-            cleaned[oi++] = qid_text[i];
-        }
-    }
-    cleaned[oi] = '\0';
-
-    /* Detect wildcard suffix `.*` in raw text */
-    char *full_text = kt_node_text(ctx, imp);
-    bool wildcard = (full_text && strstr(full_text, ".*"));
-
-    /* Detect `as <alias>` */
-    const char *alias = NULL;
-    if (full_text) {
-        const char *as_kw = strstr(full_text, " as ");
-        if (as_kw) {
-            const char *p = as_kw + 4;
-            while (*p == ' ' || *p == '\t') {
-                p++;
-            }
-            char *al = (char *)cbm_arena_alloc(ctx->arena, 128);
-            if (al) {
-                int ai = 0;
-                while (*p && (isalnum((unsigned char)*p) || *p == '_') && ai < 127) {
-                    al[ai++] = *p++;
-                }
-                al[ai] = '\0';
-                if (ai > 0) {
-                    alias = al;
-                }
-            }
-        }
-    }
-
-    if (wildcard) {
-        kotlin_lsp_add_import(ctx, NULL, cleaned, CBM_KT_USE_WILDCARD);
-        return;
-    }
-
-    /* Default: kind = UNKNOWN — we'll match it both ways at lookup time. */
-    const char *local = alias ? alias : kt_short(cleaned);
-    kotlin_lsp_add_import(ctx, local, cleaned, CBM_KT_USE_UNKNOWN);
 }
 
 /* ── definition collection ────────────────────────────────────────── */
