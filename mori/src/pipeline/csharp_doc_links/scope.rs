@@ -269,7 +269,7 @@ fn list_count(field: &[u8], separator: u8) -> c_int {
     1 + field.iter().filter(|&&b| b == separator).count() as c_int
 }
 
-fn lines(input: &[u8]) -> impl Iterator<Item = &[u8]> {
+fn lines(input: &[u8]) -> impl Iterator<Item = &[u8]> + Clone {
     input
         .strip_suffix(b"\n")
         .unwrap_or(input)
