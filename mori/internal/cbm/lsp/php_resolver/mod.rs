@@ -173,7 +173,7 @@ impl<'a, R: Registry<'a>, E: Iterator<Item = &'a CStr> + Clone>
 }
 
 #[cfg(feature = "native-engine-abi")]
-mod native;
+pub(crate) mod native;
 
 #[cfg(test)]
 mod tests;
