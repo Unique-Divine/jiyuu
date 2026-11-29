@@ -1776,6 +1776,188 @@ TEST(clsp_lambda_body_inference) {
     PASS();
 }
 
+static int check_clsp_builtin_names(const char *const *names, bool expected,
+                                    bool (*check)(const char *)) {
+    for (int i = 0; names[i]; i++) {
+        ASSERT_EQ(check(names[i]), expected);
+    }
+    return 0;
+}
+
+TEST(clsp_builtin_type_spellings) {
+    const char *known[] = {
+        "int", "char", "short", "long", "float", "double", "void", "bool",
+        "size_t", "ssize_t", "ptrdiff_t", "intptr_t", "uintptr_t",
+        "int8_t", "int16_t", "int32_t", "int64_t",
+        "uint8_t", "uint16_t", "uint32_t", "uint64_t",
+        "wchar_t", "char16_t", "char32_t", "char8_t", "unsigned", "signed", NULL,
+    };
+    const char *other[] = {"", "_Bool", "const int", "unsigned int", "std::size_t", "int128_t",
+                           "SIZE_T", "int ", "int8_typedef", NULL};
+    ASSERT_EQ(check_clsp_builtin_names(known, true, cbm_c_lsp_test_builtin_type), 0);
+    return check_clsp_builtin_names(other, false, cbm_c_lsp_test_builtin_type);
+}
+
+TEST(clsp_builtin_function_spellings) {
+    const char *known[] = {
+        "__builtin_expect", "__builtin_unreachable", "__builtin_offsetof",
+        "__builtin_va_start", "__builtin_va_end", "__builtin_va_arg",
+        "sizeof", "alignof", "_Alignof", "typeof", "decltype", "static_assert",
+        "_Static_assert", NULL,
+    };
+    const char *other[] = {"", "strlen", "memcpy", "__builtin_memcpy", "__builtin_expect_with_probability",
+                           "va_start", "Sizeof", "scope.typeof", "sizeof ", NULL};
+    ASSERT_EQ(check_clsp_builtin_names(known, true, cbm_c_lsp_test_builtin_func), 0);
+    return check_clsp_builtin_names(other, false, cbm_c_lsp_test_builtin_func);
+}
+
+typedef struct {
+    const char *input;
+    const char *expected;
+} CQnCase;
+
+static int check_clsp_qualified_names(const CQnCase *cases, size_t count) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    for (size_t i = 0; i < count; i++) {
+        ASSERT_STR_EQ(cbm_c_lsp_test_build_qn(&arena, cases[i].input), cases[i].expected);
+    }
+    cbm_arena_destroy(&arena);
+    return 0;
+}
+
+TEST(clsp_qualified_name_separators) {
+    const CQnCase cases[] = {
+        {NULL, NULL}, {"", ""}, {"leaf", "leaf"}, {"ns::item::leaf", "ns.item.leaf"},
+        {"::root::Name", ".root.Name"}, {"A:::B:C", "A.:B:C"}, {"\xff::Name", "\xff.Name"},
+    };
+    return check_clsp_qualified_names(cases, sizeof(cases) / sizeof(cases[0]));
+}
+
+TEST(clsp_qualified_name_inline_abi_names) {
+    const CQnCase cases[] = {
+        {"std::__1::string", "stdstring"},
+        {"std::__cxx11::basic_string", "stdbasic_string"},
+        {"std::__gnu_cxx::iterator", "stditerator"},
+        {"std::__detail::node", "std.__detail.node"},
+        {"std::__11::string", "std.__11.string"},
+        {"std::__1", "std.__1"},
+        {"__1::leaf", "__1.leaf"},
+        {"std::__1::", "std"},
+        {"std::__1::__cxx11::name", "std__cxx11.name"},
+    };
+    return check_clsp_qualified_names(cases, sizeof(cases) / sizeof(cases[0]));
+}
+
+TEST(clsp_qualified_name_unavailable_arena) {
+    const char *input = "ns::item";
+    CBMArena closed = {0};
+    ASSERT(cbm_c_lsp_test_build_qn(&closed, input) == input);
+    ASSERT(cbm_c_lsp_test_build_qn(NULL, input) == input);
+    PASS();
+}
+
+static int check_clsp_return_type(CBMArena *arena, const char *text, const char *module,
+                                  const CBMType *expected) {
+    ASSERT(cbm_type_equal(cbm_c_lsp_test_parse_return_type_text(arena, text, module), expected));
+    return 0;
+}
+
+TEST(clsp_return_type_text_scalars_and_wrappers) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    const CBMType *unknown = cbm_type_unknown();
+    const CBMType *integer = cbm_type_builtin(&arena, "int");
+    const CBMType *char_ptr = cbm_type_pointer(&arena, cbm_type_builtin(&arena, "char"));
+    const CBMType *project_ops = cbm_type_named(&arena, "project.Ops");
+    const CBMType *api_ops = cbm_type_named(&arena, "api.Ops");
+    const struct {
+        const char *text;
+        const char *module;
+        const CBMType *type;
+    } cases[] = {
+        {NULL, NULL, unknown},
+        {"", "project", unknown},
+        {"const ", "project", cbm_type_named(&arena, "project.")},
+        {"enum volatile const int", "project", integer},
+        {"char *const __restrict", "project", char_ptr},
+        {"const struct Ops *", "project", cbm_type_pointer(&arena, project_ops)},
+        {"char *[4]", "project", cbm_type_slice(&arena, char_ptr)},
+        {"api::Ops &", "project", cbm_type_reference(&arena, api_ops)},
+        {"api::Ops & &", "project", cbm_type_rvalue_ref(&arena, api_ops)},
+        {"decltype(Ops())", "project", project_ops},
+        {"decltype(auto)", "project", unknown},
+        {"decltype()", NULL, cbm_type_named(&arena, "decltype()")},
+        {"T1", "project", cbm_type_type_param(&arena, "T1")},
+        {"A", "project", cbm_type_named(&arena, "project.A")},
+        {"A:::B", "project", cbm_type_named(&arena, "A.:B")},
+        {"\xff::Kind", "", cbm_type_named(&arena, "\xff.Kind")},
+        {"std::__1::string", "project", cbm_type_named(&arena, "std.__1.string")},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        ASSERT_EQ(check_clsp_return_type(&arena, cases[i].text, cases[i].module, cases[i].type), 0);
+    }
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+TEST(clsp_return_type_text_templates) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    const CBMType *integer = cbm_type_builtin(&arena, "int");
+    const CBMType *letter = cbm_type_builtin(&arena, "char");
+    const CBMType *inner_args[] = {integer, letter};
+    const CBMType *outer_args[] = {
+        cbm_type_reference(&arena, cbm_type_named(&arena, "api.Ops")),
+        cbm_type_template(&arena, "std.Pair", inner_args, 2),
+        cbm_type_type_param(&arena, "T"),
+    };
+    const CBMType *outer = cbm_type_template(&arena, "project.Holder", outer_args, 3);
+    ASSERT_EQ(check_clsp_return_type(&arena, "Holder <api::Ops &, std::Pair<int, char>, , T>",
+                                     "project", outer), 0);
+    const CBMType *dotted = cbm_type_template(&arena, "api.Empty", NULL, 0);
+    ASSERT_EQ(check_clsp_return_type(&arena, "api.Empty<>", "project", dotted), 0);
+
+    const CBMType *capped_args[16];
+    for (size_t i = 0; i < sizeof(capped_args) / sizeof(capped_args[0]); i++)
+        capped_args[i] = integer;
+    const CBMType *capped = cbm_type_template(&arena, "Packed", capped_args, 16);
+    ASSERT_EQ(check_clsp_return_type(&arena, "Packed<int,int,int,int,int,int,int,int,"
+                                             "int,int,int,int,int,int,int,int,char>",
+                                     NULL, capped), 0);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+TEST(clsp_return_type_text_function_pointers) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    const CBMType *integer = cbm_type_builtin(&arena, "int");
+    const CBMType *named_ptr = cbm_type_pointer(&arena, cbm_type_named(&arena, "api.Ops"));
+    const struct {
+        const char *text;
+        const CBMType *result;
+    } cases[] = {
+        {"int (*)(void)", integer},
+        {"api::Ops * (*[4])(int, char)", named_ptr},
+        {"decltype(int (*)(char))", integer},
+        {" (*)(int)", cbm_type_unknown()},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const CBMType *parsed = cbm_c_lsp_test_parse_return_type_text(
+            &arena, cases[i].text, "project");
+        ASSERT_NOT_NULL(parsed);
+        ASSERT_EQ(parsed->kind, CBM_TYPE_FUNC);
+        ASSERT_NULL(parsed->data.func.param_names);
+        ASSERT_NULL(parsed->data.func.param_types);
+        ASSERT_NOT_NULL(parsed->data.func.return_types);
+        ASSERT(cbm_type_equal(parsed->data.func.return_types[0], cases[i].result));
+        ASSERT_NULL(parsed->data.func.return_types[1]);
+    }
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
 TEST(clsp_inline_namespace_libc) {
     CBMFileResult *r = extract_cpp("\n"
                                    "namespace std {\n"
@@ -16967,6 +17149,77 @@ TEST(scope_issue1527_recovery_sizes_from_all_bindings) {
     PASS();
 }
 
+TEST(clsp_eval_memo_growth_and_reset) {
+    uint64_t keys[33][64] = {{0}};
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CLSPContext ctx = {.arena = &arena, .test_memo_allocations_left = -1};
+    const CBMType *value = cbm_type_unknown();
+    ASSERT_NULL(cbm_c_lsp_test_eval_memo_lookup(&ctx, &keys[0]));
+    for (int i = 0; i < 33; i++)
+        ASSERT_TRUE(cbm_c_lsp_test_eval_memo_insert(&ctx, &keys[i], value));
+    ASSERT_EQ(ctx.eval_memo_cap, 128);
+    ASSERT_EQ(ctx.eval_memo_count, 33);
+    for (int i = 0; i < 33; i++)
+        ASSERT(cbm_c_lsp_test_eval_memo_lookup(&ctx, &keys[i]) == value);
+
+    cbm_c_lsp_test_eval_memo_reset(&ctx);
+    ASSERT_EQ(ctx.eval_memo_cap, 128);
+    ASSERT_EQ(ctx.eval_memo_count, 0);
+    for (int i = 0; i < 33; i++)
+        ASSERT_NULL(cbm_c_lsp_test_eval_memo_lookup(&ctx, &keys[i]));
+    ASSERT_TRUE(cbm_c_lsp_test_eval_memo_insert(&ctx, &keys[0], value));
+    ASSERT(cbm_c_lsp_test_eval_memo_lookup(&ctx, &keys[0]) == value);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+TEST(clsp_eval_memo_failed_initial_allocation) {
+    uint64_t key = 0;
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CLSPContext ctx = {.arena = &arena};
+    for (int allowed = 0; allowed < 2; allowed++) {
+        ctx.test_memo_allocations_left = allowed;
+        ASSERT_FALSE(cbm_c_lsp_test_eval_memo_insert(&ctx, &key, cbm_type_unknown()));
+        ASSERT_NULL(ctx.eval_memo);
+        ASSERT_NULL(ctx.eval_memo_used);
+        ASSERT_EQ(ctx.eval_memo_cap, 0);
+        ASSERT_EQ(ctx.eval_memo_count, 0);
+    }
+    ctx.test_memo_allocations_left = -1;
+    ASSERT_TRUE(cbm_c_lsp_test_eval_memo_insert(&ctx, &key, cbm_type_unknown()));
+    ASSERT_EQ(ctx.eval_memo_cap, 64);
+    ASSERT_EQ(ctx.eval_memo_count, 1);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+TEST(clsp_eval_memo_failed_growth_keeps_entries) {
+    uint64_t keys[33][64] = {{0}};
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CLSPContext ctx = {.arena = &arena, .test_memo_allocations_left = -1};
+    const CBMType *value = cbm_type_unknown();
+    for (int i = 0; i < 32; i++)
+        ASSERT_TRUE(cbm_c_lsp_test_eval_memo_insert(&ctx, &keys[i], value));
+    struct CLSPEvalMemoSlot *slots = ctx.eval_memo;
+    int *used = ctx.eval_memo_used;
+    for (int allowed = 0; allowed < 2; allowed++) {
+        ctx.test_memo_allocations_left = allowed;
+        ASSERT_FALSE(cbm_c_lsp_test_eval_memo_insert(&ctx, &keys[32], value));
+        ASSERT(ctx.eval_memo == slots);
+        ASSERT(ctx.eval_memo_used == used);
+        ASSERT_EQ(ctx.eval_memo_cap, 64);
+        ASSERT_EQ(ctx.eval_memo_count, 32);
+        for (int i = 0; i < 32; i++)
+            ASSERT(cbm_c_lsp_test_eval_memo_lookup(&ctx, &keys[i]) == value);
+        ASSERT_NULL(cbm_c_lsp_test_eval_memo_lookup(&ctx, &keys[32]));
+    }
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
 /* Initial allocation, second allocation, and later growth fail independently
  * of the arena. The failure must be explicit, not an uncached exponential walk. */
 TEST(clsp_issue1527_memo_allocation_failure_is_reported) {
@@ -17343,6 +17596,9 @@ SUITE(c_lsp) {
     RUN_TEST(clsp_issue1527_depth_failure_reports_all_entry_points);
     RUN_TEST(scope_issue1527_recovery_sizes_from_all_bindings);
     RUN_TEST(clsp_issue1527_memo_allocation_failure_is_reported);
+    RUN_TEST(clsp_eval_memo_growth_and_reset);
+    RUN_TEST(clsp_eval_memo_failed_initial_allocation);
+    RUN_TEST(clsp_eval_memo_failed_growth_keeps_entries);
     RUN_TEST(clsp_issue1527_memo_and_depth_failures_are_sticky);
     RUN_TEST(clsp_issue1527_preprocessed_memo_failure_is_reported);
     RUN_TEST(clsp_issue1527_preprocessed_depth_failure_is_reported);
@@ -17464,6 +17720,14 @@ SUITE(c_lsp) {
     RUN_TEST(clsp_lambda_trailing_return);
     RUN_TEST(clsp_lambda_body_inference);
     RUN_TEST(clsp_inline_namespace_libc);
+    RUN_TEST(clsp_builtin_type_spellings);
+    RUN_TEST(clsp_builtin_function_spellings);
+    RUN_TEST(clsp_qualified_name_separators);
+    RUN_TEST(clsp_qualified_name_inline_abi_names);
+    RUN_TEST(clsp_qualified_name_unavailable_arena);
+    RUN_TEST(clsp_return_type_text_scalars_and_wrappers);
+    RUN_TEST(clsp_return_type_text_templates);
+    RUN_TEST(clsp_return_type_text_function_pointers);
     RUN_TEST(clsp_inline_namespace_gcc);
     RUN_TEST(clsp_implicit_string_conversion);
     RUN_TEST(clsp_numeric_promotion);
