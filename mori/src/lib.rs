@@ -401,12 +401,20 @@ mod native_tree;
 mod kotlin_builtins;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_import_binding.rs"]
+mod kotlin_import_binding;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/kotlin_member_lookup.rs"]
 mod kotlin_member_lookup;
 
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/kotlin_method_returns.rs"]
 mod kotlin_method_returns;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_names.rs"]
+mod kotlin_names;
 
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/kotlin_source_repair.rs"]

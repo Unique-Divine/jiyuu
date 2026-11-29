@@ -33,7 +33,7 @@ unsafe extern "C" {
         receiver: *const c_char,
         name: *const c_char,
     ) -> *const RegisteredFunc;
-    fn kt_join_dot(
+    pub(crate) fn kt_join_dot(
         arena: *mut c_void,
         prefix: *const c_char,
         name: *const c_char,

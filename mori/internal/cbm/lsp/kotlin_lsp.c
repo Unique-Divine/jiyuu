@@ -1029,16 +1029,75 @@ void kotlin_lsp_add_import(KotlinLSPContext *ctx, const char *local_name, const 
 
 /* The imports with this local name, in table order (lsp_name_rows.h): a scan per
  * use made a file of thousands of imports quadratic. */
-static int kt_import_first(KotlinLSPContext *ctx, const char *name) {
+int kt_import_first(KotlinLSPContext *ctx, const char *name);
+int kt_import_next(const KotlinLSPContext *ctx, const char *name, int row);
+
+int kt_import_first(KotlinLSPContext *ctx, const char *name) {
     return cbm_name_rows_first(&ctx->import_rows, ctx->arena, ctx->import_locals, ctx->import_count,
                                name);
 }
 
-static int kt_import_next(const KotlinLSPContext *ctx, const char *name, int row) {
+int kt_import_next(const KotlinLSPContext *ctx, const char *name, int row) {
     return cbm_name_rows_next(&ctx->import_rows, ctx->import_locals, ctx->import_count, name, row);
 }
 
+typedef struct {
+    CBMArena *arena;
+    const CBMTypeRegistry *registry;
+    const char *package_qn;
+    const char *const *locals;
+    const char *const *targets;
+    const CBMKotlinUseKind *kinds;
+    int count;
+    const CBMHashTable *cross_type_short;
+} CBMKotlinNameContext;
+
+typedef struct {
+    const char *qualified;
+    const char *short_name;
+    const char *receiver;
+} CBMKotlinFunctionName;
+
+typedef struct {
+    int count;
+    const CBMTypeRegistry *fallback;
+} CBMKotlinRegistryFunctions;
+
+_Static_assert(sizeof(CBMKotlinUseKind) == sizeof(int), "Kotlin import kind must match Rust c_int");
+
+CBMKotlinNameContext cbm_kotlin_name_context(const KotlinLSPContext *ctx);
+CBMKotlinRegistryFunctions cbm_kotlin_registry_functions(const CBMTypeRegistry *reg);
+CBMKotlinFunctionName cbm_kotlin_registry_function(const CBMTypeRegistry *reg, int row);
+CBMKotlinFunctionName cbm_kotlin_function_name(const CBMRegisteredFunc *row);
+extern const char *cbm_kotlin_resolve_class_name(KotlinLSPContext *ctx, const char *name);
+extern const char *cbm_kotlin_resolve_function_name(KotlinLSPContext *ctx, const char *name);
+const char *cbm_kotlin_resolve_class_name_c(KotlinLSPContext *ctx, const char *name);
+const char *cbm_kotlin_resolve_function_name_c(KotlinLSPContext *ctx, const char *name);
+
+CBMKotlinNameContext cbm_kotlin_name_context(const KotlinLSPContext *ctx) {
+    return (CBMKotlinNameContext){
+        ctx->arena, ctx->registry, ctx->package_qn, ctx->import_locals, ctx->import_targets,
+        ctx->import_kinds, ctx->import_count, ctx->cross_type_short,
+    };
+}
+
+CBMKotlinRegistryFunctions cbm_kotlin_registry_functions(const CBMTypeRegistry *reg) {
+    return (CBMKotlinRegistryFunctions){reg->funcs ? reg->func_count : 0, reg->fallback};
+}
+
+CBMKotlinFunctionName cbm_kotlin_function_name(const CBMRegisteredFunc *row) {
+    return (CBMKotlinFunctionName){row->qualified_name, row->short_name, row->receiver_type};
+}
+
+CBMKotlinFunctionName cbm_kotlin_registry_function(const CBMTypeRegistry *reg, int row) {
+    return cbm_kotlin_function_name(&reg->funcs[row]);
+}
+
 const char *kotlin_resolve_class_name(KotlinLSPContext *ctx, const char *name) {
+    return cbm_kotlin_resolve_class_name(ctx, name);
+}
+
+const char *cbm_kotlin_resolve_class_name_c(KotlinLSPContext *ctx, const char *name) {
     if (!ctx || !name || !*name) {
         return NULL;
     }
@@ -1118,6 +1177,10 @@ const char *kotlin_resolve_class_name(KotlinLSPContext *ctx, const char *name) {
 }
 
 const char *kotlin_resolve_function_name(KotlinLSPContext *ctx, const char *name) {
+    return cbm_kotlin_resolve_function_name(ctx, name);
+}
+
+const char *cbm_kotlin_resolve_function_name_c(KotlinLSPContext *ctx, const char *name) {
     if (!ctx || !name || !*name) {
         return NULL;
     }
@@ -1331,7 +1394,19 @@ const CBMType *kotlin_lookup_property_type(KotlinLSPContext *ctx, const char *cl
 
 /* ── package and import parsing ───────────────────────────────────── */
 
+extern const char *cbm_kotlin_parse_package_header(CBMArena *arena, const char *source,
+                                                   size_t len, const TSNode *node);
+extern void cbm_kotlin_parse_import_directive(KotlinLSPContext *ctx, const char *source,
+                                             size_t len, const TSNode *node);
+const char *cbm_kotlin_parse_package_header_c(KotlinLSPContext *ctx, TSNode header);
+void cbm_kotlin_parse_import_directive_c(KotlinLSPContext *ctx, TSNode imp);
+
 static const char *kt_parse_package_header(KotlinLSPContext *ctx, TSNode header) {
+    size_t len = ctx->source_len > 0 ? (size_t)ctx->source_len : 0;
+    return cbm_kotlin_parse_package_header(ctx->arena, ctx->source, len, &header);
+}
+
+const char *cbm_kotlin_parse_package_header_c(KotlinLSPContext *ctx, TSNode header) {
     if (ts_node_is_null(header)) {
         return "";
     }
@@ -1366,6 +1441,11 @@ static const char *kt_parse_package_header(KotlinLSPContext *ctx, TSNode header)
 }
 
 static void kt_parse_import_directive(KotlinLSPContext *ctx, TSNode imp) {
+    size_t len = ctx->source_len > 0 ? (size_t)ctx->source_len : 0;
+    cbm_kotlin_parse_import_directive(ctx, ctx->source, len, &imp);
+}
+
+void cbm_kotlin_parse_import_directive_c(KotlinLSPContext *ctx, TSNode imp) {
     if (ts_node_is_null(imp)) {
         return;
     }
