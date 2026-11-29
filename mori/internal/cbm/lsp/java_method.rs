@@ -49,14 +49,6 @@ pub(crate) fn map_like(qn: &[u8]) -> bool {
     )
 }
 
-/// # Safety
-///
-/// A non-null pointer addresses a borrowed C string.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_java_is_map_like(qn: *const c_char) -> bool {
-    !qn.is_null() && map_like(unsafe { CStr::from_ptr(qn) }.to_bytes())
-}
-
 fn generic_argument(owner: &[u8], method: &[u8], count: usize) -> Option<usize> {
     if count == 0 {
         return None;

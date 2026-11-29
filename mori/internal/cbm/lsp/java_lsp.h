@@ -121,11 +121,6 @@ void java_lsp_add_import(JavaLSPContext *ctx, const char *local_name, const char
 /* ── Walking / resolution ─────────────────────────────────────────── */
 
 void java_lsp_process_file(JavaLSPContext *ctx, TSNode root);
-#ifdef CBM_ENABLE_TEST_SEAMS
-void java_lsp_process_file_c_lambdas(JavaLSPContext *ctx, TSNode root);
-const CBMType *java_propagate_template_c(CBMArena *arena, const char *receiver, const char *method,
-                                       const CBMType *const *args, int count, const CBMType *result);
-#endif
 
 /* Evaluate the type of an arbitrary Java expression node. May return
  * cbm_type_unknown(); never returns NULL. */

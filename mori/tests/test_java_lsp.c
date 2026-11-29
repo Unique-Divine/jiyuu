@@ -3321,7 +3321,7 @@ TEST(jlsp_call_edge_regression) {
     PASS();
 }
 
-TEST(jlsp_lambda_inference_parity) {
+TEST(jlsp_lambda_inference_regression) {
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
     if (!ts_parser_set_language(parser, tree_sitter_java())) {
@@ -3446,54 +3446,29 @@ TEST(jlsp_lambda_inference_parity) {
             continue;
         }
         TSNode root = ts_tree_root_node(tree);
-        CBMResolvedCallArray outputs[2] = {0};
-        void (*walkers[])(JavaLSPContext *, TSNode) = {
-            java_lsp_process_file_c_lambdas, java_lsp_process_file,
-        };
-        for (size_t w = 0; w < sizeof(walkers) / sizeof(walkers[0]); w++) {
-            JavaLSPContext ctx;
-            java_lsp_init(&ctx, &arena, source, len, &registry, "fixture", "fixture.Main", &outputs[w]);
-            CBMScope *scope = ctx.current_scope;
-            walkers[w](&ctx, root);
-            if (ctx.current_scope != scope || scope->binding_count || ctx.walk_depth) {
-                printf("\n  Java lambda case %zu, implementation %zu, scope was not restored\n", i, w);
-                mismatches++;
-            }
-            for (size_t e = 0; e < sizeof(cases[i].expected) / sizeof(cases[i].expected[0]); e++) {
-                const char *callee = cases[i].expected[e].callee;
-                if (!callee)
-                    continue;
-                int found = 0;
-                for (int j = 0; j < outputs[w].count; j++) {
-                    const CBMResolvedCall *call = &outputs[w].items[j];
-                    if (jlsp_equal_optional_text(call->callee_qn, callee) &&
-                        jlsp_equal_optional_text(call->reason, cases[i].expected[e].reason))
-                        found++;
-                }
-                if (found != cases[i].expected[e].count) {
-                    printf("\n  Java lambda case %zu, implementation %zu, %s calls %d/%d\n",
-                           i, w, callee, found, cases[i].expected[e].count);
-                    mismatches++;
-                }
-            }
-        }
-        if (outputs[0].count != outputs[1].count) {
-            printf("\n  Java lambda case %zu, ordered call counts C %d, Rust %d\n",
-                   i, outputs[0].count, outputs[1].count);
+        CBMResolvedCallArray output = {0};
+        JavaLSPContext ctx;
+        java_lsp_init(&ctx, &arena, source, len, &registry, "fixture", "fixture.Main", &output);
+        CBMScope *scope = ctx.current_scope;
+        java_lsp_process_file(&ctx, root);
+        if (ctx.current_scope != scope || scope->binding_count || ctx.walk_depth) {
+            printf("\n  Java lambda case %zu, scope was not restored\n", i);
             mismatches++;
         }
-        for (int j = 0; j < outputs[0].count && j < outputs[1].count; j++) {
-            const CBMResolvedCall *c = &outputs[0].items[j];
-            const CBMResolvedCall *rust = &outputs[1].items[j];
-            if (!jlsp_equal_optional_text(c->caller_qn, rust->caller_qn) ||
-                !jlsp_equal_optional_text(c->callee_qn, rust->callee_qn) ||
-                !jlsp_equal_optional_text(c->strategy, rust->strategy) ||
-                !jlsp_equal_optional_text(c->reason, rust->reason) ||
-                !jlsp_equal_optional_text(c->callee_sig, rust->callee_sig) ||
-                c->confidence != rust->confidence || c->kind != rust->kind ||
-                c->source_origin != rust->source_origin ||
-                c->site_start_byte != rust->site_start_byte || c->site_end_byte != rust->site_end_byte) {
-                printf("\n  Java lambda case %zu, call %d differed between C and Rust\n", i, j);
+        for (size_t e = 0; e < sizeof(cases[i].expected) / sizeof(cases[i].expected[0]); e++) {
+            const char *callee = cases[i].expected[e].callee;
+            if (!callee)
+                continue;
+            int found = 0;
+            for (int j = 0; j < output.count; j++) {
+                const CBMResolvedCall *call = &output.items[j];
+                if (jlsp_equal_optional_text(call->callee_qn, callee) &&
+                    jlsp_equal_optional_text(call->reason, cases[i].expected[e].reason))
+                    found++;
+            }
+            if (found != cases[i].expected[e].count) {
+                printf("\n  Java lambda case %zu, %s calls %d/%d\n",
+                       i, callee, found, cases[i].expected[e].count);
                 mismatches++;
             }
         }
@@ -3502,7 +3477,7 @@ TEST(jlsp_lambda_inference_parity) {
     cbm_arena_destroy(&arena);
     ts_parser_delete(parser);
     ASSERT_EQ(0, mismatches);
-    printf("\n  Compared %zu Java lambda inference cases in C and Rust.\n", count);
+    printf("\n  Verified %zu Java lambda inference cases.\n", count);
     PASS();
 }
 
@@ -3510,7 +3485,7 @@ extern const CBMType *cbm_java_propagate_template(CBMArena *arena, const char *r
                                                 const char *method, const CBMType *const *args,
                                                 int count, const CBMType *result);
 
-TEST(jlsp_lambda_carrier_parity) {
+TEST(jlsp_lambda_carrier_regression) {
     CBMArena arena;
     cbm_arena_init(&arena);
     const CBMType *key = cbm_type_named(&arena, "java.lang.String");
@@ -3551,11 +3526,9 @@ TEST(jlsp_lambda_carrier_parity) {
     int mismatches = 0;
     size_t count = sizeof(cases) / sizeof(cases[0]);
     for (size_t i = 0; i < count; i++) {
-        const CBMType *c = java_propagate_template_c(&arena, cases[i].receiver, cases[i].method,
-                                                   cases[i].args, cases[i].count, cases[i].result);
-        const CBMType *rust = cbm_java_propagate_template(&arena, cases[i].receiver, cases[i].method,
+        const CBMType *actual = cbm_java_propagate_template(&arena, cases[i].receiver, cases[i].method,
                                                         cases[i].args, cases[i].count, cases[i].result);
-        if (!cbm_type_equal(c, rust) || !cbm_type_equal(rust, cases[i].expected)) {
+        if (!cbm_type_equal(actual, cases[i].expected)) {
             printf("\n  Java lambda carrier case %zu (%s.%s) differed\n",
                    i, cases[i].receiver, cases[i].method);
             mismatches++;
@@ -3563,7 +3536,7 @@ TEST(jlsp_lambda_carrier_parity) {
     }
     cbm_arena_destroy(&arena);
     ASSERT_EQ(0, mismatches);
-    printf("\n  Compared %zu Java lambda carrier cases in C and Rust.\n", count);
+    printf("\n  Verified %zu Java lambda carrier cases.\n", count);
     PASS();
 }
 
@@ -3579,8 +3552,8 @@ void suite_java_lsp(void) {
     RUN_TEST(jlsp_statement_scope_regression);
     RUN_TEST(jlsp_top_level_walk_regression);
     RUN_TEST(jlsp_call_edge_regression);
-    RUN_TEST(jlsp_lambda_inference_parity);
-    RUN_TEST(jlsp_lambda_carrier_parity);
+    RUN_TEST(jlsp_lambda_inference_regression);
+    RUN_TEST(jlsp_lambda_carrier_regression);
     /* Strings / java.lang */
     RUN_TEST(jlsp_string_length);
     RUN_TEST(jlsp_string_concat_method);
