@@ -2204,6 +2204,22 @@ TEST(jlsp_signature_text_regression) {
     PASS();
 }
 
+static TSNode jlsp_initializer_node(const TSTree *tree) {
+    if (!tree)
+        return (TSNode){0};
+    TSNode root = ts_tree_root_node(tree);
+    if (ts_node_has_error(root))
+        return (TSNode){0};
+    TSNode class_node = ts_node_named_child(root, 0);
+    TSNode body = ts_node_is_null(class_node) ? (TSNode){0}
+                       : ts_node_child_by_field_name(class_node, "body", 4);
+    TSNode field = ts_node_is_null(body) ? (TSNode){0} : ts_node_named_child(body, 0);
+    TSNode declarator = ts_node_is_null(field) ? (TSNode){0}
+                               : ts_node_child_by_field_name(field, "declarator", 10);
+    return ts_node_is_null(declarator) ? (TSNode){0}
+               : ts_node_child_by_field_name(declarator, "value", 5);
+}
+
 TEST(jlsp_expression_dispatch_regression) {
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
@@ -2297,20 +2313,9 @@ TEST(jlsp_expression_dispatch_regression) {
             tree = len >= 0 && (size_t)len < sizeof(source)
                        ? ts_parser_parse_string(parser, NULL, source, (uint32_t)len)
                        : NULL;
-            if (tree) {
-                TSNode root = ts_tree_root_node(tree);
-                TSNode class_node = ts_node_named_child(root, 0);
-                TSNode body = ts_node_is_null(class_node) ? (TSNode){0}
-                                   : ts_node_child_by_field_name(class_node, "body", 4);
-                TSNode field = ts_node_is_null(body) ? (TSNode){0} : ts_node_named_child(body, 0);
-                TSNode declarator = ts_node_is_null(field) ? (TSNode){0}
-                                        : ts_node_child_by_field_name(field, "declarator", 10);
-                if (!ts_node_has_error(root) && !ts_node_is_null(declarator)) {
-                    node = ts_node_child_by_field_name(declarator, "value", 5);
-                    if (cases[i].receiver && !ts_node_is_null(node)) {
-                        node = ts_node_child_by_field_name(node, "object", 6);
-                    }
-                }
+            node = jlsp_initializer_node(tree);
+            if (cases[i].receiver && !ts_node_is_null(node)) {
+                node = ts_node_child_by_field_name(node, "object", 6);
             }
         }
         if (expression && ts_node_is_null(node)) {
@@ -2345,12 +2350,156 @@ TEST(jlsp_expression_dispatch_regression) {
     PASS();
 }
 
+TEST(jlsp_access_parity) {
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    if (!ts_parser_set_language(parser, tree_sitter_java())) {
+        ts_parser_delete(parser);
+        FAIL("failed to load the Java grammar");
+    }
+
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    const CBMType *unknown = cbm_type_unknown();
+    const CBMType *integer = cbm_type_builtin(&arena, "int");
+    const CBMType *string = cbm_type_named(&arena, "java.lang.String");
+    const CBMType *subject = cbm_type_named(&arena, "fixture.Main.Subject");
+    const CBMType *box = cbm_type_named(&arena, "fixture.Box");
+    const char *parents[] = {"fixture.Base", NULL};
+    const char *subject_fields[] = {"same", "shadow", "scopeFirst", "link", "own", NULL};
+    const CBMType *subject_types[] = {integer, integer, integer, box, integer, NULL};
+    const char *base_fields[] = {"inherited", NULL};
+    const CBMType *base_types[] = {string, NULL};
+    const char *outer_fields[] = {"inherited", "outer", NULL};
+    const CBMType *outer_types[] = {integer, string, NULL};
+    const char *outermost_fields[] = {"outermost", NULL};
+    const CBMType *outermost_types[] = {integer, NULL};
+    const char *static_fields[] = {"shared", "String", "unusable", NULL};
+    const CBMType *static_types[] = {string, integer, integer, NULL};
+    const char *box_fields[] = {"value", NULL};
+    const CBMType *box_types[] = {integer, NULL};
+    const CBMRegisteredType types[] = {
+        {.qualified_name = "fixture.Main.Subject", .short_name = "Subject",
+         .field_names = subject_fields, .field_types = subject_types, .embedded_types = parents},
+        {.qualified_name = "fixture.Base", .short_name = "Base",
+         .field_names = base_fields, .field_types = base_types},
+        {.qualified_name = "fixture.Outer", .short_name = "Outer",
+         .field_names = outer_fields, .field_types = outer_types},
+        {.qualified_name = "fixture.Outermost", .short_name = "Outermost",
+         .field_names = outermost_fields, .field_types = outermost_types},
+        {.qualified_name = "fixture.Statics", .short_name = "Statics",
+         .field_names = static_fields, .field_types = static_types},
+        {.qualified_name = "fixture.Box", .short_name = "Box",
+         .field_names = box_fields, .field_types = box_types},
+    };
+    for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); i++) {
+        cbm_registry_add_type(&registry, types[i]);
+    }
+    cbm_registry_finalize(&registry);
+
+    char source[128] = "";
+    JavaLSPContext ctx;
+    java_lsp_init(&ctx, &arena, source, 0, &registry, "fixture", "fixture.Main", NULL);
+    const char *enclosing[] = {"fixture.Outermost", NULL, "fixture.Outer", "fixture.Main.Subject"};
+    ctx.enclosing_class_qn = enclosing[3];
+    ctx.enclosing_class_stack = enclosing;
+    ctx.enclosing_class_depth = 4;
+    cbm_scope_bind(ctx.current_scope, "same", string);
+    cbm_scope_bind(ctx.current_scope, "shadow", unknown);
+    cbm_scope_bind(ctx.current_scope, "scopeFirst", string);
+    cbm_scope_bind(ctx.current_scope, "fallback", string);
+    cbm_scope_bind(ctx.current_scope, "obj", subject);
+    cbm_scope_bind(ctx.current_scope, "box", cbm_type_template(&arena, "fixture.Box", &string, 1));
+    cbm_scope_bind(ctx.current_scope, "arr", cbm_type_slice(&arena, integer));
+    cbm_scope_bind(ctx.current_scope, "System", subject);
+    java_lsp_add_import(&ctx, "shared", "foreign.Shared", CBM_JAVA_IMPORT_TYPE);
+    java_lsp_add_import(&ctx, "shared", "fixture.Statics.shared", CBM_JAVA_IMPORT_STATIC);
+    java_lsp_add_import(&ctx, "shared", "fixture.Missing.shared", CBM_JAVA_IMPORT_STATIC);
+    java_lsp_add_import(&ctx, "String", "fixture.Missing.String", CBM_JAVA_IMPORT_STATIC);
+    java_lsp_add_import(&ctx, "String", "fixture.Statics.String", CBM_JAVA_IMPORT_STATIC);
+    java_lsp_add_import(&ctx, "unusable", "unqualified", CBM_JAVA_IMPORT_STATIC);
+    java_lsp_add_import(&ctx, "unusable", "fixture.Statics.unusable", CBM_JAVA_IMPORT_STATIC);
+    java_lsp_add_import(&ctx, "Imported", "foreign.Model", CBM_JAVA_IMPORT_TYPE);
+
+    const CBMType *print_stream = cbm_type_named(&arena, "java.io.PrintStream");
+    const struct {
+        const char *expression;
+        const CBMType *expected;
+    } cases[] = {
+        {NULL, unknown},
+        {"same", string},
+        {"shadow", integer},
+        {"own", integer},
+        {"inherited", string},
+        {"outer", string},
+        {"outermost", integer},
+        {"shared", string},
+        {"String", unknown},
+        {"unusable", unknown},
+        {"Imported", cbm_type_named(&arena, "foreign.Model")},
+        {"Subject", subject},
+        {"missing", unknown},
+        {"System.out", print_stream},
+        {"System.err", print_stream},
+        {"System.in", cbm_type_named(&arena, "java.io.InputStream")},
+        {"arr.length", integer},
+        {"arr.absent", unknown},
+        {"this.scopeFirst", string},
+        {"obj.scopeFirst", integer},
+        {"obj.inherited", string},
+        {"box.value", integer},
+        {"obj.link.value", integer},
+        {"missing.fallback", string},
+        {"obj.absent", unknown},
+    };
+
+    int mismatches = 0;
+    size_t count = sizeof(cases) / sizeof(cases[0]);
+    for (size_t i = 0; i < count; i++) {
+        const char *expression = cases[i].expression;
+        TSTree *tree = NULL;
+        if (expression) {
+            int len = snprintf(source, sizeof(source), "class Subject { Object value = %s; }",
+                               expression);
+            if (len >= 0 && (size_t)len < sizeof(source)) {
+                ctx.source_len = len;
+                tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)len);
+            }
+        }
+        TSNode node = jlsp_initializer_node(tree);
+        if (expression && ts_node_is_null(node)) {
+            printf("\n  Missing Java access case %zu (%s)\n", i, expression);
+            mismatches++;
+        } else {
+            const CBMType *c = java_eval_access_c(&ctx, node);
+            const CBMType *rust = java_eval_expr_type(&ctx, node);
+            if (!cbm_type_equal(c, rust) || !cbm_type_equal(cases[i].expected, rust)) {
+                printf("\n  Java access case %zu (%s): C kind %d, Rust kind %d, expected kind %d\n",
+                       i, expression ? expression : "(none)", c->kind, rust->kind,
+                       cases[i].expected->kind);
+                mismatches++;
+            }
+        }
+        if (tree) {
+            ts_tree_delete(tree);
+        }
+    }
+    cbm_arena_destroy(&arena);
+    ts_parser_delete(parser);
+    ASSERT_EQ(0, mismatches);
+    printf("\n  Compared %zu Java access type cases in C and Rust.\n", count);
+    PASS();
+}
+
 void suite_java_lsp(void) {
     RUN_TEST(jlsp_type_node_regression);
     RUN_TEST(jlsp_member_lookup_regression);
     RUN_TEST(jlsp_type_name_regression);
     RUN_TEST(jlsp_signature_text_regression);
     RUN_TEST(jlsp_expression_dispatch_regression);
+    RUN_TEST(jlsp_access_parity);
     /* Strings / java.lang */
     RUN_TEST(jlsp_string_length);
     RUN_TEST(jlsp_string_concat_method);
