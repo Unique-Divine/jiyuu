@@ -999,22 +999,17 @@ void cbm_kotlin_register_top_level_alias(KotlinLSPContext *ctx, const char *qual
 extern const char **cbm_kotlin_inheritance(KotlinLSPContext *ctx, CBMArena *arena,
                                            const TSNode *declaration, bool class_decl);
 
+extern bool cbm_kotlin_type_declaration_qn(KotlinLSPContext *ctx, CBMArena *arena,
+                                            const TSNode *declaration, const char *prefix,
+                                            bool companion, const char **qualified_name);
+extern bool cbm_kotlin_type_declaration_is_interface(KotlinLSPContext *ctx,
+                                                      const TSNode *declaration);
+
 static const char *kt_qn_for_class_decl(KotlinLSPContext *ctx, TSNode class_node) {
-    TSNode name = kt_field_named(class_node, "name");
-    if (ts_node_is_null(name)) {
-        name = kt_name_child(class_node);
-    }
-    if (ts_node_is_null(name)) {
-        return NULL;
-    }
-    char *short_name = kt_node_text(ctx, name);
-    if (!short_name) {
-        return NULL;
-    }
-    if (ctx->enclosing_class_qn) {
-        return kt_join_dot(ctx->arena, ctx->enclosing_class_qn, short_name);
-    }
-    return kt_join_dot(ctx->arena, ctx->package_qn, short_name);
+    const char *prefix = ctx->enclosing_class_qn ? ctx->enclosing_class_qn : ctx->package_qn;
+    const char *qualified_name = NULL;
+    cbm_kotlin_type_declaration_qn(ctx, ctx->arena, &class_node, prefix, false, &qualified_name);
+    return qualified_name;
 }
 
 extern const char **cbm_kotlin_class_fields(KotlinLSPContext *ctx, CBMArena *arena,
@@ -1038,46 +1033,7 @@ static void kt_process_class_decl(KotlinLSPContext *ctx, TSNode node) {
 
     rt.embedded_types = cbm_kotlin_inheritance(ctx, ctx->arena, &node, true);
 
-    /* Determine if interface */
-    TSNode mods = kt_child_kind(node, "modifiers");
-    bool is_interface = false;
-    if (!ts_node_is_null(mods)) {
-        char *mod_text = kt_node_text(ctx, mods);
-        if (mod_text && strstr(mod_text, "interface") != NULL) {
-            is_interface = true;
-        }
-    }
-    /* Also possible: the class_declaration's first child is 'class' or
-     * 'interface' keyword text. */
-    {
-        char *full = kt_node_text(ctx, node);
-        if (full) {
-            /* crude check: starts-with "interface " (after modifiers). */
-            const char *p = full;
-            while (*p && (*p == ' ' || *p == '\t' || *p == '\n')) {
-                p++;
-            }
-            /* Skip annotations + modifiers tokens */
-            while (*p && *p != 'c' && *p != 'i') {
-                /* find class/interface keyword */
-                const char *cls = strstr(p, "class ");
-                const char *iface = strstr(p, "interface ");
-                if (cls && (!iface || cls < iface)) {
-                    p = cls;
-                    break;
-                }
-                if (iface) {
-                    p = iface;
-                    break;
-                }
-                p = "";
-            }
-            if (p && strncmp(p, "interface", 9) == 0) {
-                is_interface = true;
-            }
-        }
-    }
-    rt.is_interface = is_interface;
+    rt.is_interface = cbm_kotlin_type_declaration_is_interface(ctx, &node);
 
     rt.field_names = cbm_kotlin_class_fields(ctx, ctx->arena, &node, &rt.field_types);
 
@@ -1098,26 +1054,15 @@ static void kt_process_class_decl(KotlinLSPContext *ctx, TSNode node) {
 
 static void kt_process_object_decl(KotlinLSPContext *ctx, TSNode node, bool is_companion,
                                    const char *outer_class_qn) {
-    TSNode name = kt_field_named(node, "name");
-    if (ts_node_is_null(name)) {
-        name = kt_name_child(node);
+    const char *prefix = ctx->enclosing_class_qn;
+    if (is_companion && outer_class_qn) {
+        prefix = outer_class_qn;
+    } else if (!is_companion && !prefix) {
+        prefix = ctx->package_qn;
     }
-    char *short_name = ts_node_is_null(name) ? NULL : kt_node_text(ctx, name);
     const char *obj_qn = NULL;
-    if (is_companion) {
-        /* `companion object [Name]` — if no name given, use "Companion" */
-        const char *companion_name = (short_name && *short_name) ? short_name : "Companion";
-        obj_qn = kt_join_dot(ctx->arena, outer_class_qn ? outer_class_qn : ctx->enclosing_class_qn,
-                             companion_name);
-    } else {
-        if (!short_name) {
-            return;
-        }
-        if (ctx->enclosing_class_qn) {
-            obj_qn = kt_join_dot(ctx->arena, ctx->enclosing_class_qn, short_name);
-        } else {
-            obj_qn = kt_join_dot(ctx->arena, ctx->package_qn, short_name);
-        }
+    if (!cbm_kotlin_type_declaration_qn(ctx, ctx->arena, &node, prefix, is_companion, &obj_qn)) {
+        return;
     }
 
     CBMRegisteredType rt = {0};
@@ -1147,6 +1092,9 @@ static void kt_process_object_decl(KotlinLSPContext *ctx, TSNode node, bool is_c
     }
 }
 
+extern const char **cbm_kotlin_method_dsl_receiver(KotlinLSPContext *ctx, CBMArena *arena,
+                                                    const TSNode *method);
+
 static void kt_register_class_members(KotlinLSPContext *ctx, const char *class_qn, TSNode body,
                                       bool is_object) {
     (void)is_object;
@@ -1173,63 +1121,7 @@ static void kt_register_class_members(KotlinLSPContext *ctx, const char *class_q
             rf.receiver_type = class_qn;
             rf.min_params = 0;
             rf.signature = cbm_kotlin_ast_signature(ctx, ctx->arena, &c);
-            /* DSL receiver detection: scan the function's parameters for
-             * a function_type node whose first child is a `user_type`
-             * (the receiver, as in `Foo.() -> Unit`). Stash the receiver
-             * QN in decorator_qns[0] with a `lambda_receiver:` prefix
-             * so kt_process_call_with_lambda can pick it up at the call
-             * site and propagate it as the lambda's `this`. */
-            {
-                TSNode params = kt_child_kind(c, "function_value_parameters");
-                if (!ts_node_is_null(params)) {
-                    uint32_t pnc = ts_node_named_child_count(params);
-                    for (uint32_t pi = 0; pi < pnc; pi++) {
-                        TSNode p = ts_node_named_child(params, pi);
-                        if (!kt_node_is(p, "parameter")) {
-                            continue;
-                        }
-                        TSNode tn = kt_field_named(p, "type");
-                        if (ts_node_is_null(tn)) {
-                            tn = kt_child_kind(p, "type");
-                        }
-                        if (ts_node_is_null(tn)) {
-                            tn = kt_child_kind(p, "function_type");
-                        }
-                        TSNode ft = kt_node_is(tn, "function_type")
-                                        ? tn
-                                        : kt_find_descendant_kind(tn, "function_type", 3);
-                        if (ts_node_is_null(ft)) {
-                            continue;
-                        }
-                        TSNode recv = kt_child_kind_named(ft, "user_type");
-                        if (ts_node_is_null(recv)) {
-                            continue;
-                        }
-                        char *rt_text = kt_node_text(ctx, recv);
-                        if (!rt_text) {
-                            continue;
-                        }
-                        const char *resolved = kotlin_resolve_class_name(ctx, rt_text);
-                        if (!resolved) {
-                            continue;
-                        }
-                        const char **dq =
-                            (const char **)cbm_arena_alloc(ctx->arena, 2 * sizeof(const char *));
-                        if (dq) {
-                            char *tag = (char *)cbm_arena_alloc(
-                                ctx->arena, strlen("lambda_receiver:") + strlen(resolved) + 1);
-                            if (tag) {
-                                strcpy(tag, "lambda_receiver:");
-                                strcat(tag, resolved);
-                                dq[0] = tag;
-                                dq[1] = NULL;
-                                rf.decorator_qns = dq;
-                            }
-                        }
-                        break;
-                    }
-                }
-            }
+            rf.decorator_qns = cbm_kotlin_method_dsl_receiver(ctx, ctx->arena, &c);
             cbm_registry_add_func((CBMTypeRegistry *)ctx->registry, rf);
         } else if (strcmp(kind, "property_declaration") == 0) {
             /* Property — we don't track types deeply here, just register existence */
@@ -1266,100 +1158,40 @@ static void kt_register_class_members(KotlinLSPContext *ctx, const char *class_q
     }
 }
 
+extern void cbm_kotlin_register_function_declaration(KotlinLSPContext *ctx, CBMArena *arena,
+                                                      const TSNode *declaration,
+                                                      const char *package, const char *enclosing);
+void cbm_kotlin_add_declared_function(KotlinLSPContext *ctx, const char *short_name,
+                                       const char *qualified_name, const char *receiver,
+                                       const CBMType *signature);
+
+void cbm_kotlin_add_declared_function(KotlinLSPContext *ctx, const char *short_name,
+                                       const char *qualified_name, const char *receiver,
+                                       const CBMType *signature) {
+    CBMRegisteredFunc function = {
+        .short_name = short_name,
+        .qualified_name = qualified_name,
+        .receiver_type = receiver,
+        .signature = signature,
+    };
+    cbm_registry_add_func((CBMTypeRegistry *)ctx->registry, function);
+}
+
 static void kt_process_function_decl(KotlinLSPContext *ctx, TSNode node) {
-    TSNode name = kt_field_named(node, "name");
-    if (ts_node_is_null(name)) {
-        name = kt_name_child(node);
-    }
-    if (ts_node_is_null(name)) {
-        return;
-    }
-    char *fname = kt_node_text(ctx, name);
-    if (!fname) {
-        return;
-    }
-    char *recv_text = cbm_kotlin_extension_receiver_text(ctx, &node, &name);
-    if (recv_text) {
-        char *lt = strchr(recv_text, '<');
-        if (lt) {
-            *lt = '\0';
-        }
-        size_t rlen = strlen(recv_text);
-        while (rlen > 0 && (recv_text[rlen - 1] == '?' || recv_text[rlen - 1] == ' ' ||
-                            recv_text[rlen - 1] == '\t' || recv_text[rlen - 1] == '\n')) {
-            recv_text[--rlen] = '\0';
-        }
-    }
+    cbm_kotlin_register_function_declaration(ctx, ctx->arena, &node, ctx->package_qn,
+                                             ctx->enclosing_class_qn);
+}
 
-    CBMRegisteredFunc rf = {0};
-    rf.short_name = fname;
-    rf.min_params = 0;
+extern void cbm_kotlin_register_property_declaration(KotlinLSPContext *ctx, CBMArena *arena,
+                                                      const TSNode *declaration);
+void cbm_kotlin_bind_top_level_property(KotlinLSPContext *ctx, const char *name, const CBMType *type);
 
-    if (recv_text && *recv_text) {
-        const char *recv_qn = kotlin_resolve_class_name(ctx, recv_text);
-        rf.receiver_type = recv_qn;
-        rf.qualified_name = kt_join_dot(ctx->arena, ctx->package_qn, fname);
-    } else if (ctx->enclosing_class_qn) {
-        rf.receiver_type = ctx->enclosing_class_qn;
-        rf.qualified_name = kt_join_dot(ctx->arena, ctx->enclosing_class_qn, fname);
-    } else {
-        rf.qualified_name = kt_join_dot(ctx->arena, ctx->package_qn, fname);
-    }
-    rf.signature = cbm_kotlin_ast_signature(ctx, ctx->arena, &node);
-    cbm_registry_add_func((CBMTypeRegistry *)ctx->registry, rf);
+void cbm_kotlin_bind_top_level_property(KotlinLSPContext *ctx, const char *name, const CBMType *type) {
+    cbm_scope_bind(ctx->current_scope, cbm_arena_strdup(ctx->arena, name), type);
 }
 
 static void kt_process_property_decl(KotlinLSPContext *ctx, TSNode node) {
-    /* property_declaration: ('val'|'var') variable_declaration ('=' expr)? */
-    TSNode var = kt_child_kind(node, "variable_declaration");
-    if (ts_node_is_null(var)) {
-        return;
-    }
-    /* The variable_declaration's identifier becomes a top-level binding. */
-    TSNode id = kt_name_child(var);
-    if (ts_node_is_null(id)) {
-        id = kt_child_kind_named(var, "simple_identifier");
-    }
-    if (ts_node_is_null(id)) {
-        return;
-    }
-    char *pname = kt_node_text(ctx, id);
-    if (!pname) {
-        return;
-    }
-    /* Type annotation? */
-    TSNode type_node = kt_child_kind(var, "type");
-    if (ts_node_is_null(type_node)) {
-        type_node = kt_child_kind(var, "user_type");
-    }
-    if (ts_node_is_null(type_node)) {
-        type_node = kt_child_kind(var, "nullable_type");
-    }
-    const CBMType *pt = cbm_type_unknown();
-    if (!ts_node_is_null(type_node)) {
-        pt = kotlin_parse_type_node(ctx, type_node);
-    } else {
-        /* Try inferring from the initializer */
-        TSNode init = kt_field_named(node, "value");
-        if (ts_node_is_null(init)) {
-            /* Last named child may be the initializer */
-            uint32_t nc = ts_node_named_child_count(node);
-            if (nc > 0) {
-                TSNode last = ts_node_named_child(node, nc - 1);
-                const char *kk = ts_node_type(last);
-                if (strstr(kk, "expression") || strstr(kk, "literal") ||
-                    strcmp(kk, "call_expression") == 0 ||
-                    strcmp(kk, "navigation_expression") == 0 || strcmp(kk, "lambda_literal") == 0) {
-                    init = last;
-                }
-            }
-        }
-        if (!ts_node_is_null(init)) {
-            pt = kotlin_eval_expr_type(ctx, init);
-        }
-    }
-    /* Bind into file scope so top-level-property references resolve. */
-    cbm_scope_bind(ctx->current_scope, cbm_arena_strdup(ctx->arena, pname), pt);
+    cbm_kotlin_register_property_declaration(ctx, ctx->arena, &node);
 }
 
 /* ── type parsing ─────────────────────────────────────────────────── */
