@@ -406,6 +406,10 @@ mod java_call_walk;
 mod java_expression;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_file_defs.rs"]
+mod java_file_defs;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/java_lambda.rs"]
 mod java_lambda;
 

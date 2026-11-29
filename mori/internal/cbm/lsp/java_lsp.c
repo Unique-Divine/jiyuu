@@ -56,7 +56,6 @@ static const CBMType *eval_field_access(JavaLSPContext *ctx, TSNode node);
 static const CBMType *resolve_identifier_type(JavaLSPContext *ctx, const char *name);
 static void register_local_func_or_type_from_file(JavaLSPContext *ctx, CBMTypeRegistry *reg,
                                                   CBMFileResult *result);
-static const char *strip_generics(CBMArena *a, const char *type_text);
 static char *java_node_text(JavaLSPContext *ctx, TSNode node);
 static const CBMType *box_primitive(CBMArena *a, const char *prim);
 
@@ -147,6 +146,7 @@ static char *java_node_text(JavaLSPContext *ctx, TSNode node) {
     return cbm_node_text(ctx->arena, node, ctx->source);
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 /* Strip generic parameters from a type text (List<String> → List). */
 static const char *strip_generics(CBMArena *a, const char *type_text) {
     if (!type_text)
@@ -156,6 +156,7 @@ static const char *strip_generics(CBMArena *a, const char *type_text) {
         return type_text;
     return cbm_arena_strndup(a, type_text, (size_t)(lt - type_text));
 }
+#endif
 
 /* Map primitive name → boxed wrapper QN. */
 static const CBMType *box_primitive(CBMArena *a, const char *prim) {
@@ -812,8 +813,102 @@ static const CBMType *java_signature_parse_type(CBMArena *arena, const char *tex
                                  ctx ? ctx->module_qn : NULL, ctx ? ctx->registry : NULL);
 }
 
+typedef struct {
+    const char *qualified;
+    const char *name;
+    const char *label;
+    const char *parent;
+    const char **bases;
+    const char **ordered_params;
+    int ordered_count;
+    const char **legacy_params;
+    const char **param_names;
+    const char *return_type;
+    const char **legacy_returns;
+} JavaFileDef;
+
+typedef struct {
+    const char ***bases;
+    bool interface;
+} JavaFileOwnType;
+
+JavaFileDef cbm_java_file_def(const CBMDefinition *defs, int index);
+void cbm_java_add_file_type(CBMTypeRegistry *reg, const char *qualified, const char *name,
+                            const char *namespace_qn, bool interface);
+JavaFileOwnType cbm_java_file_own_type(CBMTypeRegistry *reg, const char *qualified);
+const CBMType **cbm_java_file_signature_params(CBMArena *arena, const char **texts, int count,
+                                               const char *parent, const char *module,
+                                               const CBMTypeRegistry *reg);
+void cbm_java_add_file_func(CBMTypeRegistry *reg, CBMArena *arena, const char *qualified,
+                            const char *name, const char *receiver, const char **param_names,
+                            const CBMType **params, const CBMType **returns);
+extern void cbm_java_register_file_defs(CBMArena *arena, CBMTypeRegistry *reg, CBMArena *index_arena,
+                                         const CBMDefinition *defs, int count, const char *package,
+                                         const char *module, const char **java_lang);
+
+JavaFileDef cbm_java_file_def(const CBMDefinition *defs, int index) {
+    const CBMDefinition *def = &defs[index];
+    return (JavaFileDef){
+        .qualified = def->qualified_name,
+        .name = def->name,
+        .label = def->label,
+        .parent = def->parent_class,
+        .bases = def->base_classes,
+        .ordered_params = def->signature_param_types,
+        .ordered_count = def->signature_param_count,
+        .legacy_params = def->param_types,
+        .param_names = def->param_names,
+        .return_type = def->return_type,
+        .legacy_returns = def->return_types,
+    };
+}
+
+void cbm_java_add_file_type(CBMTypeRegistry *reg, const char *qualified, const char *name,
+                            const char *namespace_qn, bool interface) {
+    cbm_registry_add_type(reg, (CBMRegisteredType){
+        .qualified_name = qualified,
+        .short_name = name,
+        .namespace_qn = namespace_qn,
+        .is_interface = interface,
+    });
+}
+
+JavaFileOwnType cbm_java_file_own_type(CBMTypeRegistry *reg, const char *qualified) {
+    CBMRegisteredType *slot = cbm_registry_first_own_type(reg, qualified);
+    return slot ? (JavaFileOwnType){.bases = &slot->embedded_types, .interface = slot->is_interface}
+                : (JavaFileOwnType){0};
+}
+
+const CBMType **cbm_java_file_signature_params(CBMArena *arena, const char **texts, int count,
+                                               const char *parent, const char *module,
+                                               const CBMTypeRegistry *reg) {
+    JavaSignatureParseContext ctx = {.parent_class = parent, .module_qn = module, .registry = reg};
+    return cbm_type_materialize_signature_params(arena, texts, count, java_signature_parse_type,
+                                                 &ctx);
+}
+
+void cbm_java_add_file_func(CBMTypeRegistry *reg, CBMArena *arena, const char *qualified,
+                            const char *name, const char *receiver, const char **param_names,
+                            const CBMType **params, const CBMType **returns) {
+    cbm_registry_add_func(reg, (CBMRegisteredFunc){
+        .qualified_name = qualified,
+        .short_name = name,
+        .receiver_type = receiver,
+        .min_params = -1,
+        .signature = cbm_type_func(arena, param_names, params, returns),
+    });
+}
+
 static void register_local_func_or_type_from_file(JavaLSPContext *ctx, CBMTypeRegistry *reg,
                                                   CBMFileResult *result) {
+    cbm_java_register_file_defs(ctx->arena, reg, reg->tail_arena, result->defs.items,
+                                result->defs.count, ctx->package_name, ctx->module_qn,
+                                JAVA_LANG_TYPES);
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+void cbm_java_register_file_defs_c(JavaLSPContext *ctx, CBMTypeRegistry *reg,
+                                   CBMFileResult *result) {
     CBMArena *a = ctx->arena;
     const char *module_qn = ctx->module_qn;
 
@@ -1023,6 +1118,8 @@ static void register_local_func_or_type_from_file(JavaLSPContext *ctx, CBMTypeRe
         cbm_registry_add_func(reg, rf);
     }
 }
+
+#endif
 
 /* ── AST-driven param-type patching ──────────────────────────────────
  *
