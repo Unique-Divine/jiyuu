@@ -1525,219 +1525,6 @@ static bool entity_units(cs_index_t *ix) {
     return true;
 }
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static bool ent_in_unit(const cs_entity_t *e, int unit) {
-    return bsearch(&unit, e->units, (size_t)e->nunits, sizeof(int), int_cmp) != NULL;
-}
-
-/* ── Types by scope and name ─────────────────────────────────────── */
-
-/* Order: scope, name, arity, then the owner -- the shared trees' (the
- * directories' complete declarations, then the parts: CS_POOL) before the
- * assemblies' -- then the entity. */
-static int named_key_cmp(const cs_named_t *e, int scope, const char *name, int arity) {
-    if (e->scope != scope) {
-        return e->scope < scope ? -1 : 1;
-    }
-    int c = strcmp(e->name, name);
-    if (c) {
-        return c;
-    }
-    return (e->arity > arity) - (e->arity < arity);
-}
-
-static int named_cmp(const void *a, const void *b) {
-    const cs_named_t *x = (const cs_named_t *)a;
-    const cs_named_t *y = (const cs_named_t *)b;
-    int c = named_key_cmp(x, y->scope, y->name, y->arity);
-    if (c) {
-        return c;
-    }
-    if (x->owner != y->owner) {
-        return x->owner < y->owner ? -1 : 1;
-    }
-    return (x->ent > y->ent) - (x->ent < y->ent);
-}
-
-/* The entry of `owner` within [lo, hi) (one scope, name and arity: sorted by
- * owner, and an owner has one entity there), or CS_NONE. */
-static int named_of_owner(const cs_named_t *arr, int lo, int hi, int owner) {
-    while (lo < hi) {
-        int mid = lo + ((hi - lo) / PAIR_LEN);
-        if (arr[mid].owner < owner) {
-            lo = mid + SKIP_ONE;
-        } else if (arr[mid].owner > owner) {
-            hi = mid;
-        } else {
-            return mid;
-        }
-    }
-    return CS_NONE;
-}
-
-/* Where the assemblies' entries start within [lo, hi): before it stand the
- * shared trees'. */
-static int named_first_assembly(const cs_named_t *arr, int lo, int hi) {
-    while (lo < hi) {
-        int mid = lo + ((hi - lo) / PAIR_LEN);
-        if (arr[mid].owner < 0) {
-            lo = mid + SKIP_ONE;
-        } else {
-            hi = mid;
-        }
-    }
-    return lo;
-}
-
-/* [return, *hi) of arr[0..n): the entries of this scope, name and arity. */
-static int named_range(const cs_named_t *arr, int n, int scope, const char *name, int arity,
-                       int *hi) {
-    int lo = 0;
-    int end = n;
-    while (lo < end) {
-        int mid = lo + ((end - lo) / PAIR_LEN);
-        if (named_key_cmp(&arr[mid], scope, name, arity) < 0) {
-            lo = mid + SKIP_ONE;
-        } else {
-            end = mid;
-        }
-    }
-    int a = lo;
-    end = n;
-    while (a < end) {
-        int mid = a + ((end - a) / PAIR_LEN);
-        if (named_key_cmp(&arr[mid], scope, name, arity) <= 0) {
-            a = mid + SKIP_ONE;
-        } else {
-            end = mid;
-        }
-    }
-    *hi = a;
-    return lo;
-}
-
-static atomic_bool cs_test_use_c_entity_names;
-
-void cbm_doclink_cs_test_use_c_entity_names(bool on) {
-    atomic_store(&cs_test_use_c_entity_names, on);
-}
-
-/* The two tables: top-level types by namespace, nested types by their outer
- * entity. */
-static bool build_named_c(cs_index_t *ix) {
-    for (int i = 0; i < ix->nents; i++) {
-        ix->ntops += ix->ents[i].parent < 0;
-    }
-    ix->nkids = ix->nents - ix->ntops;
-    ix->tops = (cs_named_t *)ix_alloc(ix, (size_t)ix->ntops * sizeof(cs_named_t));
-    ix->kids = (cs_named_t *)ix_alloc(ix, (size_t)ix->nkids * sizeof(cs_named_t));
-    if (!ix->tops || !ix->kids) {
-        return false;
-    }
-    int t = 0;
-    int k = 0;
-    for (int i = 0; i < ix->nents; i++) {
-        const cs_entity_t *e = &ix->ents[i];
-        cs_named_t row = {.scope = e->parent >= 0 ? e->parent : e->ns,
-                          .name = e->name,
-                          .arity = e->arity,
-                          .owner = e->owner,
-                          .ent = i};
-        if (e->parent >= 0) {
-            ix->kids[k++] = row;
-        } else {
-            ix->tops[t++] = row;
-        }
-    }
-    if (ix->ntops > 1) {
-        qsort(ix->tops, (size_t)ix->ntops, sizeof(cs_named_t), named_cmp);
-    }
-    if (ix->nkids > 1) {
-        qsort(ix->kids, (size_t)ix->nkids, sizeof(cs_named_t), named_cmp);
-    }
-    return true;
-}
-
-/* True when an assembly among tops[lo, hi) -- the assemblies' types of the
- * shared declaration `shared`'s name -- holds an implementation of the name
- * that is no part of that declaration: a complete type, or parts where the
- * shared declaration is no partial type. Every contract of the name asks;
- * the assemblies are walked for the first, and the answer is kept with the
- * shared declaration. */
-static bool rival_implementation(cs_index_t *ix, int lo, int hi, int shared) {
-    cs_entity_t *s = &ix->ents[shared];
-    if (!s->rival_known) {
-        bool pool = s->owner == CS_POOL;
-        for (int i = lo; !s->rival && i < hi; i++) {
-            const cs_entity_t *e = &ix->ents[ix->tops[i].ent];
-            s->rival = e->has_impl && !(pool && e->impl_partial);
-        }
-        s->rival_known = true;
-    }
-    return s->rival;
-}
-
-/* The shared trees' declaration that belongs to an assembly's type: its
- * twin. Two rules give a top-level type one:
- *   - parts: a type an assembly's implementation declares `partial` has the
- *     shared trees' parts of that name (CS_POOL) as parts of it -- what a
- *     reference sees of a partial type is its own assembly's parts and the
- *     shared trees'. A complete type has no further parts;
- *   - contract: an assembly whose every declaration of the type stands in a
- *     project directory named `ref` holds only the contract. `ref` is the
- *     .NET convention for reference-assembly sources, and the rule joins a
- *     contract to the one implementation it can belong to: the declaration
- *     the shared trees hold of that full name and arity, when they hold
- *     exactly one (the parts of one tree count as one) and no assembly
- *     holds another implementation of it. The stub is then no second type.
- *     Nothing is chosen between two trees' declarations, two
- *     implementations or two assemblies: no join there.
- * A type nested in a type that has a twin has the one of its name nested in
- * the twin. An entity is made after its outer type's, so one pass in order
- * sees every outer type first. What the twin says of the type (test code,
- * hidden members) is folded into it. */
-static void entity_twins_c(cs_index_t *ix) {
-    for (int i = 0; i < ix->nents; i++) {
-        cs_entity_t *e = &ix->ents[i];
-        int hi = 0;
-        if (e->parent >= 0) {
-            int outer = ix->ents[e->parent].twin;
-            if (outer < 0) {
-                continue;
-            }
-            int lo = named_range(ix->kids, ix->nkids, outer, e->name, e->arity, &hi);
-            e->twin = lo < hi ? ix->kids[lo].ent : CS_NONE;
-            e->joined = e->twin >= 0 && ix->ents[e->parent].joined;
-        } else {
-            if (e->owner < 0 || (e->has_impl && !e->impl_partial)) {
-                continue;
-            }
-            int lo = named_range(ix->tops, ix->ntops, e->ns, e->name, e->arity, &hi);
-            int split = named_first_assembly(ix->tops, lo, hi);
-            int at = CS_NONE;
-            if (e->has_impl) {
-                at = named_of_owner(ix->tops, lo, split, CS_POOL);
-            } else if (split - lo == SKIP_ONE && ix->ents[ix->tops[lo].ent].nunits == SKIP_ONE &&
-                       !rival_implementation(ix, split, hi, ix->tops[lo].ent)) {
-                at = lo;
-                e->joined = true;
-            }
-            e->twin = at >= 0 ? ix->tops[at].ent : CS_NONE;
-        }
-        if (e->twin >= 0) {
-            cs_entity_t *parts = &ix->ents[e->twin];
-            e->incomplete = e->incomplete || parts->incomplete;
-            e->any_prod = e->any_prod || parts->any_prod;
-            e->all_test = e->all_test && parts->all_test;
-            parts->used = true;
-            if (!e->has_impl) {
-                parts->stub = parts->stub == CS_NONE ? i : CS_AMBIGUOUS;
-            }
-        }
-    }
-}
-#endif
-
 typedef struct {
     cs_named_t *tops;
     int ntops;
@@ -1758,11 +1545,6 @@ extern void mori_cs_doclink_entity_twins(cs_entity_t *entities, int count,
 _Static_assert(CS_NONE == -1 && CS_POOL == -1 && CS_AMBIGUOUS == -2, "C# entity name ABI");
 
 static bool build_named(cs_index_t *ix) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&cs_test_use_c_entity_names)) {
-        return build_named_c(ix);
-    }
-#endif
     cs_name_tables_t out;
     if (!mori_cs_doclink_build_named(ix, alloc_named_table, ix->ents, ix->nents, &out)) {
         return false;
@@ -1775,12 +1557,6 @@ static bool build_named(cs_index_t *ix) {
 }
 
 static void entity_twins(cs_index_t *ix) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&cs_test_use_c_entity_names)) {
-        entity_twins_c(ix);
-        return;
-    }
-#endif
     const cs_name_tables_t tables = {ix->tops, ix->ntops, ix->kids, ix->nkids};
     mori_cs_doclink_entity_twins(ix->ents, ix->nents, &tables);
 }
@@ -2323,35 +2099,10 @@ static cs_view_t view_of(const cs_index_t *ix, int ent) {
 
 /* ── Visibility and candidates ───────────────────────────────────── */
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static bool ent_visible_c(const cs_ctx_t *c, int ent) {
-    const cs_index_t *ix = c->ix;
-    const cs_entity_t *e = &ix->ents[ent];
-    if (c->prod) {
-        return e->any_prod;
-    }
-    /* test code: a global-namespace test type (and what it holds) is local
-     * to its own program */
-    int top = ent;
-    while (ix->ents[top].parent >= 0) {
-        top = ix->ents[top].parent;
-    }
-    if (ix->ents[top].all_test && ix->ents[top].ns == 0) {
-        return ent_in_unit(&ix->ents[top], c->unit);
-    }
-    return true;
-}
-#endif
-
 extern bool mori_cs_doclink_entity_visible(const cs_entity_t *entities, int count,
                                            const cs_ctx_t *c, int entity);
 
 static bool ent_visible(const cs_ctx_t *c, int ent) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&cs_test_use_c_entity_names)) {
-        return ent_visible_c(c, ent);
-    }
-#endif
     return mori_cs_doclink_entity_visible(c->ix->ents, c->ix->nents, c, ent);
 }
 
@@ -2412,116 +2163,6 @@ static int ns_in_view(const cs_ctx_t *c, int parent, const char *seg, size_t len
     return child;
 }
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-/* Every type among tops[lo, hi) -- other owners' types of one name -- is a
- * candidate: one binds, several are ambiguous (`why`). Nothing chooses
- * between two of them. */
-static void add_owners(const cs_ctx_t *c, int lo, int hi, cs_why_t why, cs_found_t *fd) {
-    if (hi - lo > CS_MAX_FOREIGN) {
-        fd->n += PAIR_LEN; /* more of them than one lookup compares: ambiguous */
-        fd->why = CS_WHY_LIMIT;
-        return;
-    }
-    int before = fd->n;
-    for (int i = lo; i < hi; i++) {
-        found_add_type(c, fd, c->ix->tops[i].ent);
-    }
-    if (fd->n - before > SKIP_ONE) {
-        fd->why = why;
-    }
-}
-
-/* The entry among tops[lo, split) -- the shared trees' declarations of one
- * name -- that is the context's own: what its own tree declares (a complete
- * type, or a part of the shared trees' partial one). CS_NONE for a file of a
- * project, and when the tree declares none. */
-static int own_shared(const cs_ctx_t *c, int lo, int split) {
-    const cs_index_t *ix = c->ix;
-    if (c->group >= 0 || c->unit < 0 || lo >= split) {
-        return CS_NONE;
-    }
-    int mine = named_of_owner(ix->tops, lo, split, shared_owner(c->unit));
-    int last = split - SKIP_ONE; /* the parts stand last among the shared trees' */
-    if (mine < 0 && ix->tops[last].owner == CS_POOL &&
-        ent_in_unit(&ix->ents[ix->tops[last].ent], c->unit)) {
-        mine = last;
-    }
-    return mine;
-}
-
-/* The top-level types of one namespace, name and arity a reference from this
- * context can mean: its own assembly's type (for a file of a shared tree:
- * what its own tree declares). Else every shared tree's and every other
- * assembly's type of that name alike: one binds, several are ambiguous. An
- * assembly's type that has the shared trees' declaration as its twin is that
- * declaration seen from the assembly, and no second type. */
-static void add_top_types(const cs_ctx_t *c, int ns, const char *name, int arity, cs_found_t *fd) {
-    const cs_named_t *arr = c->ix->tops;
-    int hi = 0;
-    int lo = named_range(arr, c->ix->ntops, ns, name, arity, &hi);
-    if (lo >= hi) {
-        return;
-    }
-    int split = named_first_assembly(arr, lo, hi);
-    int mine = c->group >= 0 ? named_of_owner(arr, split, hi, c->group) : own_shared(c, lo, split);
-    if (mine >= 0) {
-        found_add_type(c, fd, arr[mine].ent);
-        return;
-    }
-    int before = fd->n;
-    add_owners(c, lo, split, CS_WHY_SHARED, fd);
-    int shared = fd->n - before;
-    if (hi - split > CS_MAX_FOREIGN) {
-        fd->n += PAIR_LEN; /* more of them than one lookup compares: ambiguous */
-        fd->why = CS_WHY_LIMIT;
-        return;
-    }
-    bool joined = false;
-    for (int i = split; i < hi; i++) {
-        const cs_entity_t *e = &c->ix->ents[arr[i].ent];
-        if (e->twin < 0 || !ent_visible(c, e->twin)) {
-            found_add_type(c, fd, arr[i].ent);
-        } else {
-            joined = joined || e->joined;
-        }
-    }
-    if (fd->n - before > SKIP_ONE && shared < PAIR_LEN) {
-        fd->why = CS_WHY_ASSEMBLIES;
-    }
-    /* the name is one type only because a stub was joined to it */
-    fd->joined = fd->joined || (joined && fd->n - before == SKIP_ONE);
-}
-
-/* The type of this name and arity nested in `outer`: declared in that type
- * itself, or in the shared trees' declaration that belongs to it. */
-static void add_nested_types(const cs_ctx_t *c, int outer, const char *name, int arity,
-                             cs_found_t *fd) {
-    const cs_index_t *ix = c->ix;
-    cs_view_t v = view_of(ix, outer);
-    for (int k = 0; k < v.n; k++) {
-        int hi = 0;
-        int lo = named_range(ix->kids, ix->nkids, v.ent[k], name, arity, &hi);
-        if (lo < hi) {
-            /* one entity per outer type; the one of the type itself has the
-             * twin's as its own twin */
-            found_add_type(c, fd, ix->kids[lo].ent);
-            /* a contract's nested type that only the joined implementation has */
-            fd->joined = fd->joined || (k > 0 && ix->ents[outer].joined);
-            return;
-        }
-    }
-}
-
-static void add_types_c(const cs_ctx_t *c, bool top, int scope, const char *name, int arity,
-                        cs_found_t *fd) {
-    if (top) {
-        add_top_types(c, scope, name, arity, fd);
-    } else {
-        add_nested_types(c, scope, name, arity, fd);
-    }
-}
-#endif
-
 typedef struct {
     const cs_entity_t *entities;
     int count;
@@ -2544,12 +2185,6 @@ extern void mori_cs_doclink_add_types(const cs_type_index_t *ix, const cs_ctx_t 
 
 static void add_types(const cs_ctx_t *c, bool top, int scope, const char *name, int arity,
                       cs_found_t *fd) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&cs_test_use_c_entity_names)) {
-        add_types_c(c, top, scope, name, arity, fd);
-        return;
-    }
-#endif
     const cs_index_t *ix = c->ix;
     const cs_type_index_t view = {ix->ents, ix->nents, {ix->tops, ix->ntops, ix->kids, ix->nkids}};
     const cs_type_query_t query = {scope, name, arity, top};
