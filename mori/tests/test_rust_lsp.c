@@ -8277,11 +8277,15 @@ TEST(rustlsp_value_type_parity) {
         ASSERT_NOT_NULL(tree);
         TSNode root = ts_tree_root_node(tree);
         ASSERT_FALSE(ts_node_has_error(root));
-        TSNode fn = ts_node_named_child(root, 0);
-        TSNode body = ts_node_child_by_field_name(fn, "body", 4);
-        TSNode statement = ts_node_named_child(body, 0);
-        TSNode node = ts_node_child_by_field_name(statement, "value", 5);
+        TSNode node = {0};
         if (cases[i].expression) {
+            TSNode fn = ts_node_named_child(root, 0);
+            ASSERT_FALSE(ts_node_is_null(fn));
+            TSNode body = ts_node_child_by_field_name(fn, "body", 4);
+            ASSERT_FALSE(ts_node_is_null(body));
+            TSNode statement = ts_node_named_child(body, 0);
+            ASSERT_FALSE(ts_node_is_null(statement));
+            node = ts_node_child_by_field_name(statement, "value", 5);
             ASSERT_FALSE(ts_node_is_null(node));
         }
         RustLSPContext ctx;
