@@ -6713,13 +6713,12 @@ typedef struct {
     int kind;
 } PHPDeclUse;
 
-static void phplsp_collect_fixture_declarations(PHPLSPContext *ctx, TSNode root,
-                                                void (*collect)(PHPLSPContext *, TSNode)) {
-    collect(ctx, (TSNode){0});
+static void phplsp_collect_fixture_declarations(PHPLSPContext *ctx, TSNode root) {
+    php_lsp_collect_declaration(ctx, (TSNode){0});
     uint32_t count = ts_node_named_child_count(root);
     for (uint32_t i = 0; i < count; i++) {
         TSNode node = ts_node_named_child(root, i);
-        collect(ctx, node);
+        php_lsp_collect_declaration(ctx, node);
         if (strcmp(ts_node_type(node), "namespace_definition") != 0)
             continue;
         TSNode body = ts_node_child_by_field_name(node, "body", 4);
@@ -6727,11 +6726,11 @@ static void phplsp_collect_fixture_declarations(PHPLSPContext *ctx, TSNode root,
             continue;
         uint32_t body_count = ts_node_named_child_count(body);
         for (uint32_t j = 0; j < body_count; j++)
-            collect(ctx, ts_node_named_child(body, j));
+            php_lsp_collect_declaration(ctx, ts_node_named_child(body, j));
     }
 }
 
-TEST(phplsp_namespace_and_use_parity) {
+TEST(phplsp_namespace_and_use_declarations) {
     const struct {
         const char *name;
         const char *source;
@@ -6806,52 +6805,45 @@ TEST(phplsp_namespace_and_use_parity) {
             mismatches++;
             continue;
         }
-        void (*collectors[])(PHPLSPContext *, TSNode) = {
-            php_lsp_collect_declaration_c, php_lsp_collect_declaration,
-        };
-        for (size_t j = 0; j < sizeof(collectors) / sizeof(collectors[0]); j++) {
-            const char *backend = j == 0 ? "C" : "Rust";
-            CBMArena arena;
-            cbm_arena_init(&arena);
-            PHPLSPContext ctx;
-            php_lsp_init(&ctx, &arena, cases[i].source, len, NULL, "test.main", NULL);
-            phplsp_collect_fixture_declarations(&ctx, ts_tree_root_node(tree), collectors[j]);
-            if (!phplookup_same(cases[i].namespace_qn, ctx.current_namespace_qn) ||
-                cases[i].use_count != ctx.use_count) {
-                printf("\n  %s %s: namespace %s, %d uses, expected %s, %d uses\n", cases[i].name,
-                       backend, ctx.current_namespace_qn ? ctx.current_namespace_qn : "(null)",
-                       ctx.use_count, cases[i].namespace_qn, cases[i].use_count);
-                mismatches++;
-            } else {
-                for (int k = 0; k < ctx.use_count; k++) {
-                    const PHPDeclUse *use = &cases[i].uses[k];
-                    if (use->kind != (int)ctx.use_kinds[k] ||
-                        !phplookup_same(use->local, ctx.use_local_names[k]) ||
-                        !phplookup_same(use->target, ctx.use_target_qns[k])) {
-                        printf("\n  %s %s use %d: got %d %s -> %s, expected %d %s -> %s\n",
-                               cases[i].name, backend, k, (int)ctx.use_kinds[k],
-                               ctx.use_local_names[k] ? ctx.use_local_names[k] : "(null)",
-                               ctx.use_target_qns[k] ? ctx.use_target_qns[k] : "(null)", use->kind,
-                               use->local, use->target);
-                        mismatches++;
-                    }
+        CBMArena arena;
+        cbm_arena_init(&arena);
+        PHPLSPContext ctx;
+        php_lsp_init(&ctx, &arena, cases[i].source, len, NULL, "test.main", NULL);
+        phplsp_collect_fixture_declarations(&ctx, ts_tree_root_node(tree));
+        if (!phplookup_same(cases[i].namespace_qn, ctx.current_namespace_qn) ||
+            cases[i].use_count != ctx.use_count) {
+            printf("\n  %s: namespace %s, %d uses, expected %s, %d uses\n", cases[i].name,
+                   ctx.current_namespace_qn ? ctx.current_namespace_qn : "(null)",
+                   ctx.use_count, cases[i].namespace_qn, cases[i].use_count);
+            mismatches++;
+        } else {
+            for (int k = 0; k < ctx.use_count; k++) {
+                const PHPDeclUse *use = &cases[i].uses[k];
+                if (use->kind != (int)ctx.use_kinds[k] ||
+                    !phplookup_same(use->local, ctx.use_local_names[k]) ||
+                    !phplookup_same(use->target, ctx.use_target_qns[k])) {
+                    printf("\n  %s use %d: got %d %s -> %s, expected %d %s -> %s\n",
+                           cases[i].name, k, (int)ctx.use_kinds[k],
+                           ctx.use_local_names[k] ? ctx.use_local_names[k] : "(null)",
+                           ctx.use_target_qns[k] ? ctx.use_target_qns[k] : "(null)", use->kind,
+                           use->local, use->target);
+                    mismatches++;
                 }
             }
-            cbm_arena_destroy(&arena);
         }
+        cbm_arena_destroy(&arena);
         rows += cases[i].use_count;
         ts_tree_delete(tree);
     }
     ts_parser_delete(parser);
     ASSERT_EQ(0, mismatches);
-    printf("\n  Compared %zu PHP namespace and use fixtures and %d use rows in C and Rust.\n",
-           count, rows);
+    printf("\n  Checked %zu PHP namespace and use fixtures and %d use rows.\n", count, rows);
     PASS();
 }
 
 SUITE(php_lsp) {
     RUN_TEST(phplsp_declared_types);
-    RUN_TEST(phplsp_namespace_and_use_parity);
+    RUN_TEST(phplsp_namespace_and_use_declarations);
     RUN_TEST(phplsp_project_function_binding_keeps_its_exact_target);
     RUN_TEST(phplsp_vendor_function_and_const_do_not_veto_project_class_alias);
     RUN_TEST(phplsp_vendor_complete_empty_is_distinct_from_unknown);

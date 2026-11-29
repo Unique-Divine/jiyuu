@@ -93,7 +93,6 @@ void php_lsp_add_use(PHPLSPContext *ctx, const char *local_name, const char *tar
 
 /* Collect a namespace name or use declaration into the file context. */
 void php_lsp_collect_declaration(PHPLSPContext *ctx, TSNode decl);
-void php_lsp_collect_declaration_c(PHPLSPContext *ctx, TSNode decl);
 
 /* Process a file's AST: walk top-level decls, then function/method bodies. */
 void php_lsp_process_file(PHPLSPContext *ctx, TSNode root);
