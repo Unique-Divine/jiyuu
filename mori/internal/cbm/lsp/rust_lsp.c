@@ -67,8 +67,6 @@ extern void cbm_rust_path_strip_impl_args(char *path);
 extern bool cbm_rust_derefs_to_first_arg(const char *type_qn);
 static const char *rust_lookup_type_param_bound(RustLSPContext *ctx, const char *name);
 static void rust_collect_bounds_from_text(RustLSPContext *ctx, const char *text);
-static void rust_record_type_param_bound(RustLSPContext *ctx, const char *param_name,
-                                         const char *trait_qn);
 
 void rust_lsp_init(RustLSPContext *ctx, CBMArena *arena, const char *source, int source_len,
                    const CBMTypeRegistry *registry, const char *module_qn,
@@ -3484,12 +3482,31 @@ static void rust_process_function(RustLSPContext *ctx, TSNode func_node, const c
     ctx->type_param_bound_count = saved_bound_count;
 }
 
-/* Walk an `impl_item`, processing each `function_item` inside its body
- * with the appropriate `self_type_qn` (and `self_trait_qn` for trait impls). */
+typedef struct {
+    CBMArena *arena;
+    CBMRustTypeParamBound **entries;
+    int *count;
+} RustBoundsView;
+
+RustBoundsView cbm_rust_bounds_view(RustLSPContext *ctx) {
+    return (RustBoundsView){ctx->arena, &ctx->type_param_bounds, &ctx->type_param_bound_count};
+}
+
+extern const char *cbm_rust_lookup_type_param_bound(RustLSPContext *ctx, const char *name);
+extern void cbm_rust_collect_bounds_from_text(RustLSPContext *ctx, const char *text);
+
+static const char *rust_lookup_type_param_bound(RustLSPContext *ctx, const char *name) {
+    return cbm_rust_lookup_type_param_bound(ctx, name);
+}
+
+static void rust_collect_bounds_from_text(RustLSPContext *ctx, const char *text) {
+    cbm_rust_collect_bounds_from_text(ctx, text);
+}
+
 /* Chalk-lite: record a `T: Trait` bound in the per-function bound
  * environment. The arrays grow by 8 to keep allocs cheap. */
-static void rust_record_type_param_bound(RustLSPContext *ctx, const char *param_name,
-                                         const char *trait_qn) {
+static void rust_record_type_param_bound_c(RustLSPContext *ctx, const char *param_name,
+                                           const char *trait_qn) {
     if (!ctx || !param_name || !trait_qn)
         return;
     /* Grow by 8s. */
@@ -3513,7 +3530,7 @@ static void rust_record_type_param_bound(RustLSPContext *ctx, const char *param_
 
 /* Look up the first trait bound for a given type-param name. Returns
  * NULL if `name` has no bound recorded. */
-static const char *rust_lookup_type_param_bound(RustLSPContext *ctx, const char *name) {
+const char *cbm_rust_lookup_type_param_bound_c(RustLSPContext *ctx, const char *name) {
     if (!ctx || !name)
         return NULL;
     for (int i = 0; i < ctx->type_param_bound_count; i++) {
@@ -3533,7 +3550,7 @@ static const char *rust_lookup_type_param_bound(RustLSPContext *ctx, const char 
  *   `where T: Clone, U: Iterator<Item = V>`
  *
  * Multiple bounds are split on `+` (top-level), entries on `,`. */
-static void rust_collect_bounds_from_text(RustLSPContext *ctx, const char *text) {
+void cbm_rust_collect_bounds_from_text_c(RustLSPContext *ctx, const char *text) {
     if (!ctx || !text)
         return;
     /* Walk text, find segments separated by `,` at top depth. For each
@@ -3617,7 +3634,7 @@ static void rust_collect_bounds_from_text(RustLSPContext *ctx, const char *text)
                         *langle = '\0';
                     const char *qn = rust_resolve_path_expr(ctx, btext);
                     if (qn) {
-                        rust_record_type_param_bound(ctx, pname, qn);
+                        rust_record_type_param_bound_c(ctx, pname, qn);
                     }
                 }
                 if (c == '+') {

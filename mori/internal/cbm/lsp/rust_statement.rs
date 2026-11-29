@@ -60,7 +60,10 @@ unsafe extern "C" {
         node: &RawNode,
         expected: Type,
     ) -> Type;
-    fn cbm_rust_statement_resolve_path(ctx: *mut c_void, path: Name) -> Name;
+    pub(super) fn cbm_rust_statement_resolve_path(
+        ctx: *mut c_void,
+        path: Name,
+    ) -> Name;
     fn cbm_rust_statement_resolve_callable(
         ctx: *mut c_void,
         node: &RawNode,

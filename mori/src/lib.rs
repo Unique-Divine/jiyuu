@@ -628,6 +628,10 @@ mod rust_call_output;
 #[path = "../internal/cbm/lsp/rust_statement.rs"]
 mod rust_statement;
 
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/rust_bounds.rs"]
+mod rust_bounds;
+
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "../internal/cbm/lsp/c_field_lookup/mod.rs"]
 mod c_field_lookup;

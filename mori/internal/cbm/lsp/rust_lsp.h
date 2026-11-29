@@ -50,6 +50,11 @@ struct CBMCargoManifest;
 #define CBM_RUST_CONF_MACRO_KNOWN 0.85f /* known std macro mapped to fn */
 #define CBM_RUST_CONF_OPERATOR 0.88f    /* a+b → T::add (operator trait) */
 
+typedef struct {
+    const char *param_name;
+    const char *trait_qn;
+} CBMRustTypeParamBound;
+
 /* Rust-flavoured LSP context: one per file, lifetime tied to a single
  * `cbm_extract_file()` invocation (or the cross-file caller's arena). */
 typedef struct {
@@ -157,10 +162,7 @@ typedef struct {
      *
      * Arrays are arena-allocated and reset on every function entry.
      */
-    struct {
-        const char *param_name; /* "T", "U", "Item" */
-        const char *trait_qn;   /* "core.clone.Clone" */
-    } *type_param_bounds;
+    CBMRustTypeParamBound *type_param_bounds;
     int type_param_bound_count;
 
     struct {
