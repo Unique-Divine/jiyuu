@@ -6,7 +6,7 @@ use crate::native_doc_links::{
 };
 use crate::native_graph_buffer::Node;
 use std::ffi::{CStr, CString, c_char, c_int, c_ulong, c_void};
-use std::{ptr, slice};
+use std::slice;
 
 const EXPAND_PASSES: usize = 10;
 const TAG_COUNT: usize = 16;
