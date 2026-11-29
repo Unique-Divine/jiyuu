@@ -142,7 +142,7 @@ pub(crate) struct PathOps {
     pub(super) parents:
         unsafe extern "C" fn(*const c_void, i32, &mut Candidates),
     pub(super) root_member: ScopeLookup,
-    member:
+    pub(super) member:
         unsafe extern "C" fn(*const c_void, Entity, Name, i32, &mut Candidates),
     pub(super) collapse: unsafe extern "C" fn(*const c_void, &mut Candidates),
     pub(super) block_import: unsafe extern "C" fn(*const c_void),
