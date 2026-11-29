@@ -1164,7 +1164,6 @@ extern void cbm_kotlin_register_function_declaration(KotlinLSPContext *ctx, CBMA
 void cbm_kotlin_add_declared_function(KotlinLSPContext *ctx, const char *short_name,
                                        const char *qualified_name, const char *receiver,
                                        const CBMType *signature);
-void cbm_kotlin_register_function_declaration_c(KotlinLSPContext *ctx, TSNode node);
 
 void cbm_kotlin_add_declared_function(KotlinLSPContext *ctx, const char *short_name,
                                        const char *qualified_name, const char *receiver,
@@ -1181,49 +1180,6 @@ void cbm_kotlin_add_declared_function(KotlinLSPContext *ctx, const char *short_n
 static void kt_process_function_decl(KotlinLSPContext *ctx, TSNode node) {
     cbm_kotlin_register_function_declaration(ctx, ctx->arena, &node, ctx->package_qn,
                                              ctx->enclosing_class_qn);
-}
-
-void cbm_kotlin_register_function_declaration_c(KotlinLSPContext *ctx, TSNode node) {
-    TSNode name = kt_field_named(node, "name");
-    if (ts_node_is_null(name)) {
-        name = kt_name_child(node);
-    }
-    if (ts_node_is_null(name)) {
-        return;
-    }
-    char *fname = kt_node_text(ctx, name);
-    if (!fname) {
-        return;
-    }
-    char *recv_text = cbm_kotlin_extension_receiver_text(ctx, &node, &name);
-    if (recv_text) {
-        char *lt = strchr(recv_text, '<');
-        if (lt) {
-            *lt = '\0';
-        }
-        size_t rlen = strlen(recv_text);
-        while (rlen > 0 && (recv_text[rlen - 1] == '?' || recv_text[rlen - 1] == ' ' ||
-                            recv_text[rlen - 1] == '\t' || recv_text[rlen - 1] == '\n')) {
-            recv_text[--rlen] = '\0';
-        }
-    }
-
-    CBMRegisteredFunc rf = {0};
-    rf.short_name = fname;
-    rf.min_params = 0;
-
-    if (recv_text && *recv_text) {
-        const char *recv_qn = kotlin_resolve_class_name(ctx, recv_text);
-        rf.receiver_type = recv_qn;
-        rf.qualified_name = kt_join_dot(ctx->arena, ctx->package_qn, fname);
-    } else if (ctx->enclosing_class_qn) {
-        rf.receiver_type = ctx->enclosing_class_qn;
-        rf.qualified_name = kt_join_dot(ctx->arena, ctx->enclosing_class_qn, fname);
-    } else {
-        rf.qualified_name = kt_join_dot(ctx->arena, ctx->package_qn, fname);
-    }
-    rf.signature = cbm_kotlin_ast_signature(ctx, ctx->arena, &node);
-    cbm_registry_add_func((CBMTypeRegistry *)ctx->registry, rf);
 }
 
 static void kt_process_property_decl(KotlinLSPContext *ctx, TSNode node) {

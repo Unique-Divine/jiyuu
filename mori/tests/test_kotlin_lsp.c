@@ -41,7 +41,6 @@ extern const TSLanguage *tree_sitter_kotlin(void);
 extern void cbm_kotlin_register_function_declaration(KotlinLSPContext *ctx, CBMArena *arena,
                                                       const TSNode *declaration,
                                                       const char *package, const char *enclosing);
-extern void cbm_kotlin_register_function_declaration_c(KotlinLSPContext *ctx, TSNode node);
 extern const char **cbm_kotlin_method_dsl_receiver(KotlinLSPContext *ctx, CBMArena *arena,
                                                     const TSNode *method);
 extern bool cbm_kotlin_type_declaration_qn(KotlinLSPContext *ctx, CBMArena *arena,
@@ -2618,7 +2617,7 @@ TEST(ktlsp_method_dsl_receiver_regression) {
     PASS();
 }
 
-TEST(ktlsp_function_declaration_parity) {
+TEST(ktlsp_function_declaration_regression) {
     const struct {
         const char *source;
         const char *enclosing;
@@ -2649,24 +2648,16 @@ TEST(ktlsp_function_declaration_parity) {
         TSNode root = ts_tree_root_node(tree);
         ASSERT_TRUE(!ts_node_has_error(root));
         TSNode declaration = ts_node_named_child(root, 0);
-        CBMTypeRegistry actual, reference;
+        CBMTypeRegistry actual;
         cbm_registry_init(&actual, &arena);
-        cbm_registry_init(&reference, &arena);
         KotlinLSPContext ctx;
         kotlin_lsp_init(&ctx, &arena, source, len, &actual, "demo", "demo.Main", "demo", NULL, NULL);
         ctx.enclosing_class_qn = cases[i].enclosing;
         cbm_kotlin_register_function_declaration(&ctx, &arena, &declaration, ctx.package_qn,
                                                   ctx.enclosing_class_qn);
-        ctx.registry = &reference;
-        cbm_kotlin_register_function_declaration_c(&ctx, declaration);
-        const CBMTypeRegistry *registries[] = {&actual, &reference};
-        for (size_t version = 0; version < sizeof(registries) / sizeof(registries[0]); version++) {
-            const CBMTypeRegistry *registry = registries[version];
-            ASSERT_EQ(cases[i].qn != NULL, registry->func_count);
-            if (registry->func_count == 0) {
-                continue;
-            }
-            const CBMRegisteredFunc *func = &registry->funcs[0];
+        ASSERT_EQ(cases[i].qn != NULL, actual.func_count);
+        if (actual.func_count > 0) {
+            const CBMRegisteredFunc *func = &actual.funcs[0];
             ASSERT_STR_EQ(cases[i].qn, func->qualified_name);
             ASSERT_STR_EQ(cases[i].name, func->short_name);
             ASSERT_STR_EQ(cases[i].receiver, func->receiver_type);
@@ -2711,7 +2702,7 @@ SUITE(kotlin_lsp) {
     RUN_TEST(ktlsp_class_field_regression);
     RUN_TEST(ktlsp_type_declaration_identity_regression);
     RUN_TEST(ktlsp_method_dsl_receiver_regression);
-    RUN_TEST(ktlsp_function_declaration_parity);
+    RUN_TEST(ktlsp_function_declaration_regression);
     RUN_TEST(ktlsp_package_set);
     RUN_TEST(ktlsp_explicit_import_function);
     RUN_TEST(ktlsp_explicit_import_type);
