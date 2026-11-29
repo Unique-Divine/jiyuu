@@ -9087,7 +9087,154 @@ TEST(phplsp_class_refinement) {
     PASS();
 }
 
+extern void cbm_php_register_local_defs_c(CBMArena *arena, CBMTypeRegistry *reg,
+                                          const CBMFileResult *result, const char *module_qn);
+extern void cbm_php_register_local_defs_rust(CBMArena *arena, CBMTypeRegistry *reg,
+                                             const CBMFileResult *result, const char *module_qn);
+
+static bool phplsp_same_name_list(const char *const *a, const char *const *b) {
+    if (!a || !b)
+        return a == b;
+    for (int i = 0; a[i] || b[i]; i++) {
+        if (!phplookup_same(a[i], b[i]))
+            return false;
+    }
+    return true;
+}
+
+static bool phplsp_same_type_list(const CBMType *const *a, const CBMType *const *b) {
+    if (!a || !b)
+        return a == b;
+    for (int i = 0; a[i] || b[i]; i++) {
+        if (!cbm_type_equal(a[i], b[i]))
+            return false;
+    }
+    return true;
+}
+
+static bool phplsp_same_signature(const CBMType *a, const CBMType *b) {
+    if (!a || !b || a->kind != CBM_TYPE_FUNC || b->kind != CBM_TYPE_FUNC)
+        return cbm_type_equal(a, b);
+    return phplsp_same_name_list(a->data.func.param_names, b->data.func.param_names) &&
+           phplsp_same_type_list(a->data.func.param_types, b->data.func.param_types) &&
+           phplsp_same_type_list(a->data.func.return_types, b->data.func.return_types);
+}
+
+TEST(phplsp_local_registration_parity) {
+    const char *source =
+        "<?php\nnamespace Demo;\n"
+        "interface Contract {}\n"
+        "trait Reusable { public function flag(): bool { return true; } }\n"
+        "enum Choice { case First; }\n"
+        "class ParentType {}\n"
+        "class Service extends ParentType implements Contract {\n"
+        "    public function run(int $first, $gap, ?Choice $third): Choice { return $third; }\n"
+        "}\n"
+        "function make(Service $input, string $name): Service { return $input; }\n";
+    CBMFileResult *parsed = extract_php(source);
+    ASSERT_NOT_NULL(parsed);
+    const char *legacy_params[] = {"Thing", "string", NULL};
+    const char *counted_params[] = {"int", NULL, "Thing"};
+    const char *parents[] = {"Plain", "\\Vendor\\Base", "Dotted.Space", NULL};
+    CBMDefinition legacy_defs[] = {
+        {.qualified_name = "test.main.Base", .name = "Base", .label = "Class", .base_classes = parents},
+        {.qualified_name = "test.main.old", .name = "old", .label = "Function",
+         .param_types = legacy_params, .return_type = "Thing"},
+        {.qualified_name = "test.main.Base.counted", .name = "counted", .label = "Method",
+         .parent_class = "test.main.Base", .param_types = legacy_params,
+         .signature_param_types = counted_params, .signature_param_count = 3},
+        {.qualified_name = "test.main.ignored", .label = "Method"},
+    };
+    CBMFileResult legacy = {.module_qn = "test.main",
+                            .defs = {.items = legacy_defs, .count = 4, .cap = 4}};
+    CBMFileResult empty = {.module_qn = "test.empty"};
+    const CBMFileResult *fixtures[] = {parsed, &legacy, &empty};
+    const size_t fixture_count = sizeof(fixtures) / sizeof(fixtures[0]);
+    int mismatches = 0;
+    int types = 0;
+    int funcs = 0;
+    for (size_t i = 0; i < fixture_count; i++) {
+        CBMArena arena;
+        cbm_arena_init(&arena);
+        CBMTypeRegistry c, rust;
+        cbm_registry_init(&c, &arena);
+        cbm_registry_init(&rust, &arena);
+        cbm_php_register_local_defs_c(&arena, &c, fixtures[i], fixtures[i]->module_qn);
+        cbm_php_register_local_defs_rust(&arena, &rust, fixtures[i], fixtures[i]->module_qn);
+        if (c.type_count != rust.type_count || c.func_count != rust.func_count ||
+            (i == 0 && (c.type_count == 0 || c.func_count == 0)) ||
+            (i == 1 && (c.type_count != 1 || c.func_count != 2)) ||
+            (i == 2 && (c.type_count != 0 || c.func_count != 0))) {
+            printf("\n  PHP local fixture %zu: C %d types and %d functions, Rust %d and %d\n",
+                   i, c.type_count, c.func_count, rust.type_count, rust.func_count);
+            mismatches++;
+        }
+        for (int j = 0; j < c.type_count && j < rust.type_count; j++) {
+            const CBMRegisteredType *a = &c.types[j];
+            const CBMRegisteredType *b = &rust.types[j];
+            if (!phplookup_same(a->qualified_name, b->qualified_name) ||
+                !phplookup_same(a->short_name, b->short_name) || a->is_interface != b->is_interface ||
+                !phplsp_same_name_list(a->embedded_types, b->embedded_types) ||
+                !phplsp_same_name_list(a->method_names, b->method_names) ||
+                !phplsp_same_name_list(a->method_qns, b->method_qns)) {
+                printf("\n  PHP local fixture %zu type %d: C %s, Rust %s\n", i, j,
+                       a->qualified_name, b->qualified_name);
+                mismatches++;
+            }
+        }
+        for (int j = 0; j < c.func_count && j < rust.func_count; j++) {
+            const CBMRegisteredFunc *a = &c.funcs[j];
+            const CBMRegisteredFunc *b = &rust.funcs[j];
+            if (!phplookup_same(a->qualified_name, b->qualified_name) ||
+                !phplookup_same(a->short_name, b->short_name) ||
+                !phplookup_same(a->receiver_type, b->receiver_type) ||
+                a->min_params != b->min_params ||
+                !phplsp_same_name_list(a->type_param_names, b->type_param_names) ||
+                !phplsp_same_signature(a->signature, b->signature)) {
+                printf("\n  PHP local fixture %zu function %d: C %s, Rust %s\n", i, j,
+                       a->qualified_name, b->qualified_name);
+                mismatches++;
+            }
+        }
+        if (i == 1 && rust.type_count == 1 && rust.func_count == 2) {
+            const char *expected_parents[] = {"test.main.Plain", "Vendor.Base", "Dotted.Space", NULL};
+            const CBMType *thing = cbm_type_named(&arena, "test.main.Thing");
+            const CBMType *string = cbm_type_builtin(&arena, "string");
+            const CBMType *integer = cbm_type_builtin(&arena, "int");
+            const CBMType *unknown = cbm_type_unknown();
+            const CBMType *legacy_parameters[] = {thing, string, NULL};
+            const CBMType *counted_parameters[] = {integer, unknown, thing, NULL};
+            const CBMType *old_return[] = {thing, NULL};
+            const CBMType *counted_return[] = {unknown, NULL};
+            const CBMType *old_signature = cbm_type_func(&arena, NULL, legacy_parameters, old_return);
+            const CBMType *counted_signature =
+                cbm_type_func(&arena, NULL, counted_parameters, counted_return);
+            const CBMRegisteredFunc *old = &rust.funcs[0];
+            const CBMRegisteredFunc *counted = &rust.funcs[1];
+            if (!phplookup_same(rust.types[0].qualified_name, "test.main.Base") ||
+                !phplsp_same_name_list(rust.types[0].embedded_types, expected_parents) ||
+                !phplookup_same(old->qualified_name, "test.main.old") || old->receiver_type ||
+                !phplsp_same_signature(old->signature, old_signature) ||
+                !phplookup_same(counted->qualified_name, "test.main.Base.counted") ||
+                !phplookup_same(counted->receiver_type, "test.main.Base") ||
+                !phplsp_same_signature(counted->signature, counted_signature)) {
+                printf("\n  PHP local legacy and counted signature projections differ\n");
+                mismatches++;
+            }
+        }
+        types += rust.type_count;
+        funcs += rust.func_count;
+        cbm_arena_destroy(&arena);
+    }
+    cbm_free_result(parsed);
+    ASSERT_EQ(0, mismatches);
+    printf("\n  Compared %d PHP local type rows and %d function rows across %zu fixtures.\n",
+           types, funcs, fixture_count);
+    PASS();
+}
+
 SUITE(php_lsp) {
+    RUN_TEST(phplsp_local_registration_parity);
     RUN_TEST(phplsp_class_refinement);
     RUN_TEST(phplsp_method_returns);
     RUN_TEST(phplsp_trait_flattening);
