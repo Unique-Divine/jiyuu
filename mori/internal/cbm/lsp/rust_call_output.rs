@@ -117,7 +117,7 @@ impl Output {
 /// # Safety
 /// The context stays live. Non-null output pointers must be writable.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_map_source_range(
+pub(super) unsafe extern "C" fn cbm_rust_map_source_range(
     ctx: *const c_void,
     start: u32,
     end: u32,

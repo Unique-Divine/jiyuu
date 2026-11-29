@@ -23,7 +23,6 @@
  *   - Persistent results use ctx->arena; temporary walk/index buffers use tracked allocations.
  *   - ts_emit_resolved_call requires a non-NULL enclosing_func_qn — calls outside any
  *     function (module top-level) are not emitted.
- *   - eval_depth caps at TS_LSP_MAX_EVAL_DEPTH to defend against pathological recursion.
  */
 
 #include "ts_lsp.h"
@@ -51,64 +50,17 @@ void cbm_ts_full_registry_builds_reset(void) {
     atomic_store(&g_ts_full_reg_builds, 0);
 }
 
-/* Dynamic work budget for parse_ts_type_text (thread-local, reset at every
- * per-file/per-build entry point). Nested type expressions rescan their
- * child slices, so the budget scales with input length instead of fixing
- * a maximum depth: budget =
- * 1M + 64 x source_len units, each call charging 1 + slice_len/16 — i.e.
- * total scanned bytes are bounded at ~1024x the source size, generous
- * enough that no real-world file ever hits it. CBM_TS_TYPE_BUDGET (absolute
- * units) overrides. On exhaustion: WARN once per window, then return
- * UNKNOWN — the same graceful degradation the parser already uses for
- * constructs it does not model. -1 = unlimited (no entry point armed it). */
-static _Thread_local long g_ts_type_budget = -1;
-static _Thread_local bool g_ts_type_budget_warned;
 #ifdef CBM_ENABLE_TEST_SEAMS
 static _Thread_local unsigned long g_ts_signature_lookup_work;
 static _Thread_local int g_ts_max_member_lookup_steps;
 static _Thread_local int g_ts_max_method_lookup_steps;
+
 #endif
 
+extern void cbm_rust_ts_reset_type_budget(size_t source_len, const char *override);
+
 static void ts_type_budget_reset(size_t source_len) {
-    const char *e = cbm_runtime_getenv("CBM_TS_TYPE_BUDGET");
-    if (e && e[0]) {
-        long v = atol(e);
-        g_ts_type_budget = (v > 0) ? v : -1;
-    } else {
-        g_ts_type_budget = 1000000 + (long)source_len * 64;
-    }
-    g_ts_type_budget_warned = false;
-}
-
-/* Bumped on every degraded eval return (depth cap or budget exhaustion). An
- * evaluation whose subtree bumped this counter must NOT be memoized: its value
- * embeds the degradation, and first-eval-wins would freeze it for call sites
- * that could have evaluated the node fully. */
-static _Thread_local unsigned long g_ts_eval_degraded;
-
-/* Expression-type memo (per file): node.id -> evaluated CBMType.
- *
- * ts_signature_for_call re-evaluates a call's argument expressions while
- * resolving overloads, and boolean/spread chains re-enter the same
- * subexpression once per enclosing alternative — the TS suite's
- * objectSpreadRepeatedComplexity.js builds a union of 2^(n-1) members and
- * measured 11+ s for a 3.6 KB file while emitting the same 5-node graph
- * v0.9.0 emits in 0.14 s. Expression types are position-pure within a file
- * pass (one node = one scope path, and the per-file walk is single-threaded
- * and deterministic), so one eval per node is the correct semantics, not a
- * cache trade-off. Degraded results are never stored (see
- * g_ts_eval_degraded). Arena-backed, linear-probed, power-of-two capacity;
- * grows by rehash and dies with the file pass. */
-extern const CBMType *cbm_rust_ts_memo_get(const struct TsEvalMemo *memo, const void *id);
-extern void cbm_rust_ts_memo_put(CBMArena *arena, struct TsEvalMemo **memo, const void *id,
-                                const CBMType *type);
-
-static const CBMType *ts_memo_get(const struct TsEvalMemo *memo, const void *id) {
-    return cbm_rust_ts_memo_get(memo, id);
-}
-
-static void ts_memo_put(TSLSPContext *ctx, const void *id, const CBMType *type) {
-    cbm_rust_ts_memo_put(ctx->arena, &ctx->eval_memo, id, type);
+    cbm_rust_ts_reset_type_budget(source_len, cbm_runtime_getenv("CBM_TS_TYPE_BUDGET"));
 }
 
 #ifdef CBM_ENABLE_TEST_SEAMS
@@ -116,12 +68,6 @@ static void ts_memo_put(TSLSPContext *ctx, const void *id, const CBMType *type) 
  * the warned flag after a cbm_run_ts_lsp call. Budget units consumed are a
  * deterministic work counter — the memo turns the spread-bomb class from
  * O(2^n) evals into O(nodes), which tests assert without wall-clock. */
-long cbm_ts_lsp_test_budget_remaining(void) {
-    return g_ts_type_budget;
-}
-bool cbm_ts_lsp_test_budget_warned(void) {
-    return g_ts_type_budget_warned;
-}
 unsigned long cbm_ts_lsp_test_signature_lookup_work(void) {
     return g_ts_signature_lookup_work;
 }
@@ -133,7 +79,6 @@ int cbm_ts_lsp_test_max_method_lookup_steps(void) {
 }
 #endif
 
-#define TS_LSP_MAX_EVAL_DEPTH 64
 #define TS_LSP_FIELD_LEN(s) ((uint32_t)(sizeof(s) - 1))
 
 // Tree-sitter grammar entry points for the three TS dialects (compiled into the binary).
@@ -153,32 +98,14 @@ static const CBMRegisteredFunc *lookup_method(TSLSPContext *ctx, const CBMType *
                                               const char *method_name);
 static char *node_text(TSLSPContext *ctx, TSNode node);
 
-// Collect a node's children into an arena array via a single O(n) cursor pass.
-// Returns NULL (and sets *out_n=0) for a childless node or on OOM. Use this in
-// place of the `for (i=0; i<count; i++) ts_node_child(node, i)` idiom: in
-// tree-sitter ts_node_child(node, i) is O(i), so that loop is O(n²) on a wide
-// node — e.g. a program root holding hundreds of thousands of top-level nodes
-// (the reallyLargeFile.ts fixture is 583K lines of comment markup → 583K
-// children, which made the per-file LSP passes run for ~133 minutes).
-static TSNode *collect_children(CBMArena *arena, TSNode node, uint32_t *out_n) {
-    uint32_t nc = ts_node_child_count(node);
-    *out_n = 0;
-    if (nc == 0)
-        return NULL;
-    TSNode *kids = (TSNode *)cbm_arena_alloc(arena, (size_t)nc * sizeof(TSNode));
-    if (!kids)
-        return NULL;
-    uint32_t kn = 0;
-    TSTreeCursor cur = ts_tree_cursor_new(node);
-    if (ts_tree_cursor_goto_first_child(&cur)) {
-        do {
-            kids[kn++] = ts_tree_cursor_current_node(&cur);
-        } while (kn < nc && ts_tree_cursor_goto_next_sibling(&cur));
-    }
-    ts_tree_cursor_delete(&cur);
-    *out_n = kn;
-    return kids;
+#ifdef CBM_ENABLE_TEST_SEAMS
+extern TSNode *cbm_rust_ts_collect_children(CBMArena *arena, TSNode node, uint32_t *out_n);
+
+TSNode *cbm_ts_lsp_test_collect_children(CBMArena *arena, TSNode node, uint32_t *count) {
+    return cbm_rust_ts_collect_children(arena, node, count);
 }
+#endif
+
 static const CBMType *simplify_type(TSLSPContext *ctx, const CBMType *t);
 static const CBMType *unwrap_passthrough_template(const CBMType *t);
 
@@ -214,19 +141,16 @@ static void ts_emit_rust(TSLSPContext *ctx, const char *callee, const char *stra
  * trims a leading ":" and surrounding whitespace, charges the thread's type
  * budget for every slice it reads, and returns UNKNOWN once the budget runs
  * out. */
-extern const CBMType *cbm_rust_ts_parse_type_text(CBMArena *arena, const char *text,
-                                                  const char *module_qn, long *budget);
+static void ts_warn_type_text_budget(const char *module_qn) {
+    fprintf(stderr, "  [tslsp] type-text parse budget exhausted (module %s); returning unknown\n",
+            module_qn ? module_qn : "?");
+}
+
+extern const CBMType *cbm_rust_ts_parse_budgeted_type_text(
+    CBMArena *, const char *, const char *, void (*)(const char *));
 
 static const CBMType *parse_ts_type_text(CBMArena *arena, const char *text, const char *module_qn) {
-    const bool budget_armed = g_ts_type_budget >= 0;
-    const CBMType *type = cbm_rust_ts_parse_type_text(arena, text, module_qn, &g_ts_type_budget);
-    if (budget_armed && g_ts_type_budget < 0 && !g_ts_type_budget_warned) {
-        g_ts_type_budget_warned = true;
-        fprintf(stderr,
-                "  [tslsp] type-text parse budget exhausted (module %s); returning unknown\n",
-                module_qn ? module_qn : "?");
-    }
-    return type;
+    return cbm_rust_ts_parse_budgeted_type_text(arena, text, module_qn, ts_warn_type_text_budget);
 }
 
 #ifdef CBM_ENABLE_TEST_SEAMS
@@ -235,10 +159,10 @@ const CBMType *cbm_ts_lsp_test_parse_type_text(CBMArena *arena, const char *text
     return parse_ts_type_text(arena, text, module_qn);
 }
 
-void cbm_ts_lsp_test_set_type_budget(long budget) {
-    g_ts_type_budget = budget;
-    g_ts_type_budget_warned = false;
+void cbm_ts_lsp_test_reset_work_budget(size_t len, const char *override) {
+    cbm_rust_ts_reset_type_budget(len, override);
 }
+
 #endif
 
 typedef struct {
@@ -765,68 +689,27 @@ static const TSExpressionOps ts_expression_ops = {
     .debug_return = ts_expression_debug_return,
 };
 
-extern const CBMType *cbm_rust_ts_eval_expression(const TSExpressionInput *input,
-                                                   const TSExpressionOps *ops, TSNode node);
+static void ts_warn_eval_budget(void) {
+    fprintf(stderr, "  [tslsp] expression-eval budget exhausted; degrading to unknown\n");
+}
+
+typedef struct {
+    struct TsEvalMemo **memo;
+    int *depth;
+} TSExpressionState;
+
+extern const CBMType *cbm_rust_ts_eval_expression_guarded(
+    const TSExpressionInput *, const TSExpressionOps *, TSNode, const TSExpressionState *,
+    void (*)(void));
 
 const CBMType *ts_eval_expr_type(TSLSPContext *ctx, TSNode node) {
-    if (!ctx || ts_node_is_null(node))
+    if (!ctx)
         return cbm_type_unknown();
-    /* Memo hit: O(1), charges no budget, ignores depth — the value came from a
-     * completed, non-degraded evaluation of this exact node. */
-    {
-        const CBMType *memo = ts_memo_get(ctx->eval_memo, node.id);
-        if (memo)
-            return memo;
-    }
-    if (ctx->eval_depth > TS_LSP_MAX_EVAL_DEPTH) {
-        g_ts_eval_degraded++;
-        return cbm_type_unknown();
-    }
-    /* Depth alone does not bound WORK: crafted expressions (e.g. the TS test
-     * suite's repeated object spreads) stay under the depth cap while fanning
-     * out exponentially — one 3.6 KB baseline file measured 11 s here. Charge
-     * the same per-file budget the type-text parser uses and degrade to
-     * UNKNOWN on exhaustion, exactly like that path. */
-    if (g_ts_type_budget >= 0) {
-        /* An eval entry does ~two orders of magnitude more work than one
-         * text-parse unit (allocations, lookups, recursion bookkeeping), so it
-         * charges accordingly — otherwise the default per-file budget still
-         * permits ~12 s of evaluation on a crafted file. Normal files run
-         * hundreds-to-thousands of entries, far under any budget. */
-        g_ts_type_budget -= 16;
-        if (g_ts_type_budget < 0) {
-            if (!g_ts_type_budget_warned) {
-                g_ts_type_budget_warned = true;
-                fprintf(stderr, "  [tslsp] expression-eval budget exhausted; degrading to "
-                                "unknown\n");
-            }
-            g_ts_eval_degraded++;
-            return cbm_type_unknown();
-        }
-    }
-    ctx->eval_depth++;
-    /* Snapshot for the memo-store guard: any degraded return in this subtree
-     * bumps the counter and blocks the store below. */
-    unsigned long degraded_before = g_ts_eval_degraded;
-
-    TSExpressionInput input = {
-        .native = ctx,
-        .arena = ctx->arena,
-        .source = ctx->source,
-        .module = ctx->module_qn,
-        .class = ctx->enclosing_class_qn,
-        .registry = ctx->registry,
-        .debug = ctx->debug,
-    };
-    const CBMType *result = cbm_rust_ts_eval_expression(&input, &ts_expression_ops, node);
-
-    ctx->eval_depth--;
-    /* Store only completed, non-degraded evaluations (see g_ts_eval_degraded);
-     * result is never NULL here (initialized to unknown), so NULL stays the
-     * empty-slot sentinel. */
-    if (result && g_ts_eval_degraded == degraded_before)
-        ts_memo_put(ctx, node.id, result);
-    return result;
+    const TSExpressionInput input = {ctx, ctx->arena, ctx->source, ctx->module_qn,
+                                     ctx->enclosing_class_qn, ctx->registry, ctx->debug};
+    const TSExpressionState state = {&ctx->eval_memo, &ctx->eval_depth};
+    return cbm_rust_ts_eval_expression_guarded(&input, &ts_expression_ops, node, &state,
+                                               ts_warn_eval_budget);
 }
 
 // Walk a parsed type and replace NAMED references whose bare name matches a known
@@ -1163,7 +1046,6 @@ typedef struct {
 } TSFileSignatureParameters;
 
 typedef struct {
-    TSNode *(*arena_children)(CBMArena *, TSNode, uint32_t *);
     const char *(*module)(TSLSPContext *);
     const char *(*qualify)(CBMArena *, const char *, const char *);
     TSFileWalkFrame (*enter)(TSLSPContext *, const char *, const char *);
@@ -1209,7 +1091,6 @@ static TSFileSignatureParameters ts_file_walk_parameters(const CBMRegisteredFunc
 }
 
 static const TSFileWalkOps ts_file_walk_ops = {
-    .arena_children = collect_children,
     .module = ts_walk_current_module,
     .qualify = ts_symbol_join,
     .enter = ts_file_walk_enter,
@@ -1323,82 +1204,43 @@ void cbm_ts_lsp_test_collect_import_aliases(TSLSPContext *ctx, TSNode root) {
 
 // ── Stdlib seeds (Phase 5 will replace with generator) ────────────────────────
 
-static void ts_reg_method(CBMTypeRegistry *reg, CBMArena *arena, const char *recv_qn,
-                          const char *name, const CBMType *ret_type) {
-    CBMRegisteredFunc rf;
-    memset(&rf, 0, sizeof(rf));
-    rf.qualified_name = cbm_arena_sprintf(arena, "%s.%s", recv_qn, name);
-    rf.short_name = cbm_arena_strdup(arena, name);
-    rf.receiver_type = cbm_arena_strdup(arena, recv_qn);
-    rf.min_params = -1;
-    const CBMType *rets[2] = {ret_type ? ret_type : cbm_type_unknown(), NULL};
-    rf.signature = cbm_type_func(arena, NULL, NULL, rets);
-    cbm_registry_add_func(reg, rf);
-}
+typedef struct {
+    const char *qn;
+    const CBMType **signature;
+} TSStdlibMethodSlot;
 
 typedef struct {
-    const char *name;
-    const CBMType *returns;
-} TSStdlibMethod;
+    const char *(*join)(CBMArena *, const char *, const char *);
+    void (*add_type)(CBMTypeRegistry *, const char *, const char *, const char **, const char **,
+                     const char **);
+    void (*add_method)(CBMTypeRegistry *, const char *, const char *, const char *,
+                       const CBMType *, int);
+    TSStdlibMethodSlot (*method_at)(CBMTypeRegistry *, int);
+} TSStdlibOps;
 
-static void ts_stdlib_register_type(CBMTypeRegistry *reg, CBMArena *arena, const char *qn,
-                                    const char *const *params, size_t param_count,
-                                    const TSStdlibMethod *methods, size_t method_count) {
-    CBMRegisteredType type = {.qualified_name = cbm_arena_strdup(arena, qn),
-                              .short_name = cbm_arena_strdup(arena, qn)};
-    if (param_count) {
-        const char **names = cbm_arena_alloc(arena, (param_count + 1) * sizeof(*names));
-        if (names) {
-            for (size_t i = 0; i < param_count; i++)
-                names[i] = params[i];
-            names[param_count] = NULL;
-            type.type_param_names = names;
-        }
-    }
-    const char **qns = cbm_arena_alloc(arena, (method_count + 1) * sizeof(*qns));
-    const char **names = cbm_arena_alloc(arena, (method_count + 1) * sizeof(*names));
-    if (qns && names) {
-        for (size_t i = 0; i < method_count; i++) {
-            names[i] = cbm_arena_strdup(arena, methods[i].name);
-            qns[i] = cbm_arena_sprintf(arena, "%s.%s", qn, methods[i].name);
-        }
-        names[method_count] = NULL;
-        qns[method_count] = NULL;
-        type.method_names = names;
-        type.method_qns = qns;
-    }
-    cbm_registry_add_type(reg, type);
-    for (size_t i = 0; i < method_count; i++)
-        ts_reg_method(reg, arena, qn, methods[i].name, methods[i].returns);
+static void ts_stdlib_add_type(CBMTypeRegistry *reg, const char *qn, const char *name,
+                               const char **params, const char **methods, const char **method_qns) {
+    CBMRegisteredType row = {.qualified_name = qn, .short_name = name, .type_param_names = params,
+                             .method_names = methods, .method_qns = method_qns};
+    cbm_registry_add_type(reg, row);
 }
 
-static void ts_stdlib_patch_first_method(CBMTypeRegistry *reg, CBMArena *arena, const char *owner,
-                                         const char *name, const CBMType *signature) {
-    const char *qn = cbm_arena_sprintf(arena, "%s.%s", owner, name);
-    if (!qn)
-        return;
-    for (int i = 0; i < reg->func_count; i++) {
-        if (reg->funcs[i].qualified_name && strcmp(reg->funcs[i].qualified_name, qn) == 0) {
-            reg->funcs[i].signature = signature;
-            return;
-        }
-    }
+static TSStdlibMethodSlot ts_stdlib_method_at(CBMTypeRegistry *reg, int index) {
+    if (index >= reg->func_count)
+        return (TSStdlibMethodSlot){0};
+    CBMRegisteredFunc *row = &reg->funcs[index];
+    return (TSStdlibMethodSlot){row->qualified_name, &row->signature};
 }
 
-typedef void (*TSStdlibRegisterMethod)(CBMTypeRegistry *, CBMArena *, const char *, const char *,
-                                       const CBMType *);
+static void ts_shape_add_method(CBMTypeRegistry *, const char *, const char *, const char *,
+                                const CBMType *, int);
 
-extern void cbm_rust_ts_stdlib_register(
-    CBMTypeRegistry *reg, CBMArena *arena,
-    void (*register_type)(CBMTypeRegistry *, CBMArena *, const char *, const char *const *,
-                          size_t, const TSStdlibMethod *, size_t),
-    TSStdlibRegisterMethod register_method, TSStdlibRegisterMethod patch_first_method);
-
-void cbm_ts_stdlib_register(CBMTypeRegistry *reg, CBMArena *arena) {
-    if (reg && arena)
-        cbm_rust_ts_stdlib_register(reg, arena, ts_stdlib_register_type, ts_reg_method,
-                                    ts_stdlib_patch_first_method);
-}
+const TSStdlibOps cbm_ts_stdlib_ops = {
+    .join = ts_symbol_join,
+    .add_type = ts_stdlib_add_type,
+    .add_method = ts_shape_add_method,
+    .method_at = ts_stdlib_method_at,
+};
 
 // ── Single-file entry point ───────────────────────────────────────────────────
 
@@ -1539,7 +1381,6 @@ typedef struct {
 } TSSignaturePassInput;
 
 typedef struct {
-    TSNode *(*collect_children)(CBMArena *, TSNode, uint32_t *);
     const char *(*qualify)(CBMArena *, const char *, const char *);
     TSSignatureView (*read_signature)(const CBMRegisteredFunc *);
     void (*write_signature)(CBMRegisteredFunc *, const CBMType *);
@@ -1565,7 +1406,6 @@ extern void cbm_rust_ts_infer_implicit_returns(
     const CBMType *(*infer_return)(TSLSPContext *, TSNode));
 
 static const TSSignaturePassOps ts_signature_pass_ops = {
-    .collect_children = collect_children,
     .qualify = ts_symbol_join,
     .read_signature = ts_read_signature,
     .write_signature = ts_write_signature,
@@ -1807,6 +1647,13 @@ typedef struct {
 } TSCrossDefinition;
 
 typedef struct {
+    const char *module;
+    bool ts_only;
+    bool (*in_ts_family)(const void *, int);
+    const char *(*module_of)(const void *, int);
+} TSCrossSelection;
+
+typedef struct {
     const char *qn;
     const char *name;
     const char **embedded;
@@ -1860,6 +1707,15 @@ static TSCrossDefinition ts_cross_definition(const void *defs, int index) {
                               d->receiver_type};
 }
 
+static bool ts_definition_in_ts_family(const void *defs, int index) {
+    CBMLanguage lang = ((const CBMLSPDef *)defs)[index].lang;
+    return lang == CBM_LANG_JAVASCRIPT || lang == CBM_LANG_TYPESCRIPT || lang == CBM_LANG_TSX;
+}
+
+static const char *ts_definition_module(const void *defs, int index) {
+    return ((const CBMLSPDef *)defs)[index].def_module_qn;
+}
+
 static void ts_population_add_type(CBMTypeRegistry *reg, const TSPopulationType *type) {
     CBMRegisteredType row = {.qualified_name = type->qn, .short_name = type->name,
                              .embedded_types = type->embedded, .field_names = type->fields,
@@ -1908,7 +1764,7 @@ extern void cbm_rust_ts_register_file_defs(CBMArena *, CBMTypeRegistry *, const 
                                            const char *, const TSPopulationOps *,
                                            TSFileDefinition (*)(const void *, int));
 extern void cbm_rust_ts_register_cross_defs(CBMArena *, CBMTypeRegistry *, const void *, int,
-                                            const TSPopulationOps *,
+                                            const TSCrossSelection *, const TSPopulationOps *,
                                             TSCrossDefinition (*)(const void *, int));
 extern void cbm_rust_ts_attach_file_methods(CBMArena *, CBMTypeRegistry *, CBMArena *,
                                             CBMNameRows *, int, int, const TSMethodRowsOps *);
@@ -1926,9 +1782,17 @@ static void register_file_defs(CBMArena *arena, CBMTypeRegistry *reg, CBMFileRes
 }
 
 static void ts_register_lsp_defs(CBMArena *arena, CBMTypeRegistry *reg, CBMLSPDef *defs,
-                                 int count) {
-    cbm_rust_ts_register_cross_defs(arena, reg, defs, count, &ts_population_ops,
+                                 int count, const char *module, bool ts_only) {
+    const TSCrossSelection selection = {module, ts_only, ts_definition_in_ts_family,
+                                        ts_definition_module};
+    cbm_rust_ts_register_cross_defs(arena, reg, defs, count, &selection, &ts_population_ops,
                                     ts_cross_definition);
+}
+
+static void ts_register_overlay_defs(CBMArena *arena, CBMTypeRegistry *reg, CBMLSPDef *defs,
+                                     int count, const char *module) {
+    if (module)
+        ts_register_lsp_defs(arena, reg, defs, count, module, false);
 }
 
 #ifdef CBM_ENABLE_TEST_SEAMS
@@ -1995,36 +1859,42 @@ void cbm_run_ts_lsp(CBMArena *arena, CBMFileResult *result, const char *source, 
 #ifdef CBM_ENABLE_TEST_SEAMS
 void cbm_ts_lsp_test_register_cross_defs(CBMArena *arena, CBMTypeRegistry *reg, CBMLSPDef *defs,
                                          int count) {
-    ts_register_lsp_defs(arena, reg, defs, count);
+    ts_register_lsp_defs(arena, reg, defs, count, NULL, false);
+}
+
+void cbm_ts_lsp_test_register_project_defs(CBMArena *arena, CBMTypeRegistry *reg, CBMLSPDef *defs,
+                                           int count) {
+    ts_register_lsp_defs(arena, reg, defs, count, NULL, true);
+}
+
+void cbm_ts_lsp_test_register_overlay_defs(CBMArena *arena, CBMTypeRegistry *reg, CBMLSPDef *defs,
+                                           int count, const char *module) {
+    ts_register_overlay_defs(arena, reg, defs, count, module);
 }
 #endif
 
-/* Tier 2: build a project-wide TS/JS/TSX registry ONCE from all defs
- * (filters by lang). Shared READ-ONLY *base* across resolve workers.
- * Per-file overlays (built by cbm_run_ts_lsp_cross_with_registry)
- * chain to this via the registry fallback pointer. */
-CBMTypeRegistry *cbm_ts_build_cross_registry(CBMArena *arena, CBMLSPDef *defs, int def_count) {
-    if (!arena)
-        return NULL;
-    CBMTypeRegistry *reg = (CBMTypeRegistry *)cbm_arena_alloc(arena, sizeof(*reg));
-    if (!reg)
-        return NULL;
-    cbm_registry_init(reg, arena);
-    cbm_ts_stdlib_register(reg, arena);
-    /* Budget scales with the def volume this build parses type texts for. */
-    ts_type_budget_reset((size_t)(def_count > 0 ? def_count : 1) * 1024);
-    for (int i = 0; i < def_count; i++) {
-        CBMLSPDef *d = &defs[i];
-        if (d->lang != CBM_LANG_JAVASCRIPT && d->lang != CBM_LANG_TYPESCRIPT &&
-            d->lang != CBM_LANG_TSX) {
-            continue;
-        }
-        ts_register_lsp_defs(arena, reg, d, 1);
-    }
-    cbm_registry_finalize(reg);
-    reg->read_only = true; /* seal: shared Tier-2 registry is read-only during resolve */
-    return reg;
+static void ts_project_populate(CBMArena *arena, CBMTypeRegistry *reg, CBMLSPDef *defs, int count) {
+    ts_register_lsp_defs(arena, reg, defs, count, NULL, true);
 }
+
+static void ts_project_seal(CBMTypeRegistry *reg) {
+    reg->read_only = true;
+}
+
+typedef struct {
+    size_t registry_size;
+    void (*initialize)(CBMTypeRegistry *, CBMArena *);
+    void (*seed)(CBMTypeRegistry *, CBMArena *);
+    void (*reset_budget)(size_t);
+    void (*populate)(CBMArena *, CBMTypeRegistry *, CBMLSPDef *, int);
+    void (*finalize)(CBMTypeRegistry *);
+    void (*seal)(CBMTypeRegistry *);
+} TSProjectRegistryOps;
+
+const TSProjectRegistryOps cbm_ts_project_registry_ops = {
+    sizeof(CBMTypeRegistry), cbm_registry_init, cbm_ts_stdlib_register, ts_type_budget_reset,
+    ts_project_populate, cbm_registry_finalize, ts_project_seal,
+};
 
 /* Tier 2 per-file resolve. Builds a SMALL per-file overlay registry P
  * containing only this file's own-module defs (so the AST refinement
@@ -2049,13 +1919,7 @@ void cbm_run_ts_lsp_cross_with_registry(CBMArena *arena, const char *source, int
     CBMTypeRegistry overlay;
     cbm_registry_init(&overlay, arena);
     overlay.fallback = reg;
-    for (int i = 0; i < def_count; i++) {
-        CBMLSPDef *d = &defs[i];
-        const char *dm = d->def_module_qn ? d->def_module_qn : "";
-        if (module_qn && strcmp(dm, module_qn) == 0) {
-            ts_register_lsp_defs(arena, &overlay, d, 1);
-        }
-    }
+    ts_register_overlay_defs(arena, &overlay, defs, def_count, module_qn);
 
     TSTree *tree = cached_tree;
     bool owns_tree = false;
@@ -2120,7 +1984,7 @@ void cbm_run_ts_lsp_cross(CBMArena *arena, const char *source, int source_len,
     cbm_registry_init(&reg, arena);
     cbm_ts_stdlib_register(&reg, arena);
 
-    ts_register_lsp_defs(arena, &reg, defs, def_count);
+    ts_register_lsp_defs(arena, &reg, defs, def_count, NULL, false);
 
     // Use cached tree if available; otherwise parse internally and own it.
     TSTree *tree = cached_tree;
@@ -2175,22 +2039,4 @@ void cbm_run_ts_lsp_cross(CBMArena *arena, const char *source, int source_len,
 
     if (owns_tree)
         ts_tree_delete(tree);
-}
-
-// ── Batch cross-file (Phase 3) ────────────────────────────────────────────────
-
-void cbm_batch_ts_lsp_cross(CBMArena *arena, CBMBatchTSLSPFile *files, int file_count,
-                            CBMResolvedCallArray *out) {
-    if (!arena || !files || !out || file_count <= 0)
-        return;
-    // Project-scope merging happens implicitly: every file's CBMLSPDef set already
-    // includes both same-file and cross-file defs (built by the caller). The plan §17
-    // finding #4 fix ensures the *caller* (pass_calls.c) merges interface declarations
-    // by QN before passing them in.
-    for (int i = 0; i < file_count; i++) {
-        CBMBatchTSLSPFile *f = &files[i];
-        cbm_run_ts_lsp_cross(arena, f->source, f->source_len, f->module_qn, f->js_mode, f->jsx_mode,
-                             f->dts_mode, f->defs, f->def_count, f->import_names, f->import_qns,
-                             f->import_count, f->cached_tree, &out[i]);
-    }
 }

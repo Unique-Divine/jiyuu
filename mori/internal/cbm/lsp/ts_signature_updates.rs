@@ -1,6 +1,6 @@
 //! JSDoc and implicit return updates to registered routines.
 
-use std::ffi::{CStr, c_char, c_int, c_uint, c_void};
+use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr::{copy_nonoverlapping, null};
 use std::slice;
 
@@ -16,7 +16,9 @@ use crate::ts_member_lookup::cbm_type_substitute;
 use crate::ts_type_text::ffi::{
     cbm_type_func, cbm_type_type_param, mark_written,
 };
-use crate::ts_walk::{Overflow, walk_signature_declarations};
+use crate::ts_walk::{
+    Overflow, cbm_rust_ts_collect_children, walk_signature_declarations,
+};
 
 const MAX_PARAMS: usize = 16;
 
@@ -99,8 +101,6 @@ struct Input {
 
 #[repr(C)]
 struct Operations {
-    collect_children:
-        unsafe extern "C" fn(*mut Arena, RawNode, *mut c_uint) -> *mut RawNode,
     qualify: unsafe extern "C" fn(
         *mut Arena,
         *const c_char,
@@ -211,7 +211,7 @@ unsafe extern "C" fn cbm_rust_ts_apply_jsdoc_signatures(
     // SAFETY: The caller keeps native state and the collected children alive through the pass.
     unsafe {
         let mut count = 0;
-        let nodes = (ops.collect_children)(input.arena, root, &mut count);
+        let nodes = cbm_rust_ts_collect_children(input.arena, root, &mut count);
         if count == 0 {
             return;
         }
@@ -243,7 +243,7 @@ unsafe extern "C" fn cbm_rust_ts_infer_implicit_returns(
     // SAFETY: Native entry points keep the input, registry rows, and trees live.
     unsafe {
         let mut count = 0;
-        let nodes = (ops.collect_children)(input.arena, root, &mut count);
+        let nodes = cbm_rust_ts_collect_children(input.arena, root, &mut count);
         if count == 0 {
             return;
         }
@@ -489,7 +489,7 @@ unsafe extern "C" fn cbm_rust_ts_sweep_shapes(
     // SAFETY: The caller lends the root and native context for this pass.
     unsafe {
         let mut count = 0;
-        let nodes = (ops.collect_children)(input.arena, root, &mut count);
+        let nodes = cbm_rust_ts_collect_children(input.arena, root, &mut count);
         if count == 0 || input.module.is_null() {
             return;
         }
