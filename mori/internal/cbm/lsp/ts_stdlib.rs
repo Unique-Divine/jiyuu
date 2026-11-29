@@ -1,63 +1,71 @@
 //! TypeScript and JavaScript standard-library entries used by the resolver.
 
-use std::ffi::{CStr, c_char, c_int, c_void};
+use std::ffi::{CStr, c_char, c_int};
 use std::ptr::null;
 
 use crate::go_eval::native::{
     Type, cbm_type_builtin, cbm_type_named, cbm_type_unknown,
 };
-use crate::native_type_registry::TypeRegistry;
+use crate::native_type_registry::{Arena, TypeRegistry, cbm_arena_strndup};
+use crate::ts_registry_population::{array, finish, slots};
 use crate::ts_type_text::ffi::{
     cbm_type_func, cbm_type_template, cbm_type_type_param, mark_written,
 };
 
-type Arena = *mut c_void;
+type Names = *const *const c_char;
 
 #[repr(C)]
-struct Method {
-    name: *const c_char,
-    returns: Type,
+struct MethodSlot {
+    qn: *const c_char,
+    signature: *mut Type,
 }
 
-type RegisterType = unsafe extern "C" fn(
-    *mut TypeRegistry,
-    Arena,
-    *const c_char,
-    *const *const c_char,
-    usize,
-    *const Method,
-    usize,
-);
-type RegisterMethod = unsafe extern "C" fn(
-    *mut TypeRegistry,
-    Arena,
-    *const c_char,
-    *const c_char,
-    Type,
-);
+#[repr(C)]
+struct Operations {
+    join: unsafe extern "C" fn(
+        *mut Arena,
+        *const c_char,
+        *const c_char,
+    ) -> *const c_char,
+    add_type: unsafe extern "C" fn(
+        *mut TypeRegistry,
+        *const c_char,
+        *const c_char,
+        Names,
+        Names,
+        Names,
+    ),
+    add_method: unsafe extern "C" fn(
+        *mut TypeRegistry,
+        *const c_char,
+        *const c_char,
+        *const c_char,
+        Type,
+        c_int,
+    ),
+    method_at: unsafe extern "C" fn(*mut TypeRegistry, c_int) -> MethodSlot,
+}
 
-struct Registry {
+struct Registry<'a> {
     native: *mut TypeRegistry,
-    arena: Arena,
-    register_type: RegisterType,
-    register_method: RegisterMethod,
-    patch_array_method: RegisterMethod,
+    arena: *mut Arena,
+    ops: &'a Operations,
 }
 
-impl Registry {
+impl Registry<'_> {
     fn builtin(&self, name: &CStr) -> Type {
         // SAFETY: The resolver lends a live arena and the constructor copies the name.
-        unsafe { cbm_type_builtin(self.arena, name.as_ptr()) }
+        unsafe { cbm_type_builtin(self.arena.cast(), name.as_ptr()) }
     }
 
     fn named(&self, name: &CStr) -> Type {
         // SAFETY: The resolver lends a live arena and the constructor copies the name.
-        unsafe { cbm_type_named(self.arena, name.as_ptr()) }
+        unsafe { cbm_type_named(self.arena.cast(), name.as_ptr()) }
     }
 
     fn parameter(&self, name: &CStr) -> Type {
         // SAFETY: The resolver lends a live arena and the constructor copies the name.
-        unsafe { cbm_type_type_param(self.arena, name.as_ptr()) }
+        unsafe { cbm_type_type_param(self.arena.cast(), name.as_ptr()) }
     }
 
     fn template<const N: usize>(&self, name: &CStr, args: [Type; N]) -> Type {
@@ -65,7 +73,7 @@ impl Registry {
         // SAFETY: All arguments belong to the arena. The constructor copies N slots.
         unsafe {
             cbm_type_template(
-                self.arena,
+                self.arena.cast(),
                 name.as_ptr(),
                 args.as_ptr(),
                 N as c_int,
@@ -83,11 +91,18 @@ impl Registry {
         // SAFETY: Names are static and the constructor copies the three terminated arrays.
         unsafe {
             cbm_type_func(
-                self.arena,
+                self.arena.cast(),
                 names.as_ptr(),
                 params.as_ptr(),
                 returns.as_ptr(),
             )
+        }
+    }
+
+    unsafe fn copy_name(&self, name: &CStr) -> *const c_char {
+        // SAFETY: The name has exactly this many bytes before its terminator.
+        unsafe {
+            cbm_arena_strndup(self.arena, name.as_ptr(), name.to_bytes().len())
         }
     }
 
@@ -97,38 +112,77 @@ impl Registry {
         parameters: [&'static CStr; P],
         methods: [(&CStr, Type); M],
     ) {
-        let parameters = parameters.map(CStr::as_ptr);
-        let methods = methods.map(|(name, returns)| Method {
-            name: name.as_ptr(),
-            returns,
-        });
-        mark_written(&parameters);
-        mark_written(&methods);
-        // SAFETY: The registry and arena stay live. The callback copies method names
-        // and parameter pointers from the counted arrays before returning.
+        // SAFETY: Seed names stay live. The arena owns all arrays lent to the registry.
         unsafe {
-            (self.register_type)(
-                self.native,
-                self.arena,
-                name.as_ptr(),
-                parameters.as_ptr(),
-                P,
-                methods.as_ptr(),
-                M,
-            );
+            let qn = self.copy_name(name);
+            let short = self.copy_name(name);
+            let params =
+                array(self.arena, parameters.map(CStr::as_ptr).into_iter(), P);
+            let count = methods.len();
+            let qns: *mut *const c_char = slots(self.arena, count + 1);
+            let names: *mut *const c_char = slots(self.arena, count + 1);
+            let (names, qns) = if !names.is_null() && !qns.is_null() {
+                for (i, &(method, _)) in methods.iter().enumerate() {
+                    names.add(i).write(self.copy_name(method));
+                    qns.add(i).write((self.ops.join)(
+                        self.arena,
+                        name.as_ptr(),
+                        method.as_ptr(),
+                    ));
+                }
+                (finish(names, count), finish(qns, count))
+            } else {
+                (null(), null())
+            };
+            (self.ops.add_type)(self.native, qn, short, params, names, qns);
+        }
+        for (method, returns) in methods {
+            self.method(name, method, returns);
         }
     }
 
     fn method(&self, owner: &CStr, name: &CStr, returns: Type) {
-        // SAFETY: The callback copies the names and borrows an arena-owned return type.
+        // SAFETY: The names are live and the native constructors use this arena.
         unsafe {
-            (self.register_method)(
-                self.native,
-                self.arena,
-                owner.as_ptr(),
-                name.as_ptr(),
-                returns,
-            )
+            let qn = (self.ops.join)(self.arena, owner.as_ptr(), name.as_ptr());
+            let name = self.copy_name(name);
+            let owner = self.copy_name(owner);
+            let returns = if returns.is_null() {
+                cbm_type_unknown()
+            } else {
+                returns
+            };
+            let returns = [returns, null()];
+            mark_written(&returns);
+            let signature = cbm_type_func(
+                self.arena.cast(),
+                null(),
+                null(),
+                returns.as_ptr(),
+            );
+            (self.ops.add_method)(self.native, qn, name, owner, signature, -1);
+        }
+    }
+
+    fn patch_method(&self, owner: &CStr, name: &CStr, signature: Type) {
+        // SAFETY: The native lookup lends each row's signature slot until the
+        // next mutation. This scan only writes to the first matching slot.
+        unsafe {
+            let qn = (self.ops.join)(self.arena, owner.as_ptr(), name.as_ptr());
+            if qn.is_null() {
+                return;
+            }
+            let qn = CStr::from_ptr(qn);
+            for i in 0.. {
+                let row = (self.ops.method_at)(self.native, i);
+                if row.signature.is_null() {
+                    break;
+                }
+                if !row.qn.is_null() && CStr::from_ptr(row.qn) == qn {
+                    row.signature.write(signature);
+                    break;
+                }
+            }
         }
     }
 
@@ -187,16 +241,7 @@ impl Registry {
         ] {
             let callback = self.function(c"x", t, callback_return);
             let signature = self.function(c"callback", callback, returns);
-            // SAFETY: The callback borrows the live registry and signature.
-            unsafe {
-                (self.patch_array_method)(
-                    self.native,
-                    self.arena,
-                    c"Array".as_ptr(),
-                    name.as_ptr(),
-                    signature,
-                );
-            }
+            self.patch_method(c"Array", name, signature);
         }
 
         let promise_t = self.template(c"Promise", [self.parameter(c"T")]);
@@ -555,17 +600,8 @@ impl Registry {
 #[unsafe(no_mangle)]
 unsafe extern "C" fn cbm_rust_ts_stdlib_register(
     native: *mut TypeRegistry,
-    arena: Arena,
-    register_type: RegisterType,
-    register_method: RegisterMethod,
-    patch_array_method: RegisterMethod,
+    arena: *mut Arena,
+    ops: &Operations,
 ) {
-    Registry {
-        native,
-        arena,
-        register_type,
-        register_method,
-        patch_array_method,
-    }
-    .seed();
+    Registry { native, arena, ops }.seed();
 }
