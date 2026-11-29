@@ -2204,61 +2204,11 @@ static void kt_invalidate_conditionally_assigned_aliases(KotlinLSPContext *ctx, 
     cbm_kotlin_invalidate_branch_aliases(ctx, ctx ? ctx->current_scope : NULL, &node);
 }
 
-extern void cbm_kotlin_apply_if_smart_cast(KotlinLSPContext *ctx, CBMArena *arena,
-                                           CBMScope *scope, const TSNode *condition,
-                                           bool then_branch);
-
 extern void cbm_kotlin_process_if_expression(KotlinLSPContext *ctx, CBMArena *arena,
                                                CBMScope **scope, const TSNode *node);
-void cbm_kotlin_process_if_expression_c(KotlinLSPContext *ctx, TSNode node);
 
 static void kt_process_if_expression(KotlinLSPContext *ctx, TSNode node) {
     cbm_kotlin_process_if_expression(ctx, ctx->arena, &ctx->current_scope, &node);
-}
-
-void cbm_kotlin_process_if_expression_c(KotlinLSPContext *ctx, TSNode node) {
-    TSNode cond = kt_field_named(node, "condition");
-    if (ts_node_is_null(cond)) {
-        cond = kt_child_kind(node, "condition");
-    }
-    if (ts_node_is_null(cond)) {
-        /* parenthesized condition fallback */
-        cond = ts_node_named_child(node, 0);
-    }
-
-    TSNode then_b = kt_field_named(node, "then");
-    if (ts_node_is_null(then_b)) {
-        /* Find the first non-condition block/expression */
-        uint32_t nc = ts_node_named_child_count(node);
-        for (uint32_t i = 1; i < nc; i++) {
-            TSNode c = ts_node_named_child(node, i);
-            const char *k = ts_node_type(c);
-            if (strcmp(k, "block") == 0 || strcmp(k, "control_structure_body") == 0 ||
-                strstr(k, "expression")) {
-                then_b = c;
-                break;
-            }
-        }
-    }
-
-    if (!ts_node_is_null(then_b)) {
-        ctx->current_scope = cbm_scope_push(ctx->arena, ctx->current_scope);
-        if (!ts_node_is_null(cond)) {
-            cbm_kotlin_apply_if_smart_cast(ctx, ctx->arena, ctx->current_scope, &cond, true);
-        }
-        if (kt_node_is(then_b, "block") || kt_node_is(then_b, "control_structure_body")) {
-            kt_process_block_stmts(ctx, then_b);
-        } else {
-            kt_resolve_calls_in_node(ctx, then_b);
-            kotlin_eval_expr_type(ctx, then_b);
-        }
-        ctx->current_scope = cbm_scope_pop(ctx->current_scope);
-    }
-    /* Resolve calls inside the condition itself */
-    if (!ts_node_is_null(cond)) {
-        kt_resolve_calls_in_node(ctx, cond);
-    }
-    kt_invalidate_conditionally_assigned_aliases(ctx, node);
 }
 
 extern void cbm_kotlin_bind_when_entry(KotlinLSPContext *ctx, CBMArena *arena, CBMScope *scope,
