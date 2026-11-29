@@ -105,7 +105,7 @@ pub(crate) unsafe extern "C" fn cbm_php_parse_return_type_text(
 ///
 /// C lends the file arena and a nullable NUL-terminated list.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_php_split_pipe(
+pub(crate) unsafe extern "C" fn cbm_php_split_pipe(
     arena: *mut Arena,
     text: *const c_char,
 ) -> *mut *const c_char {

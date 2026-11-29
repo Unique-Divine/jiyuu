@@ -894,9 +894,8 @@ int cbm_php_local_definition_count(const CBMFileResult *result);
 CBMPHPLocalDefinition cbm_php_local_definition_view(const CBMFileResult *result, int index);
 void cbm_php_register_type_row(CBMTypeRegistry *reg, const char *qn, const char *name,
                                 bool interface, const char **parents, const char **methods);
-void cbm_php_register_func_row(CBMTypeRegistry *reg, CBMArena *arena, const char *qn,
-                                const char *name, const char *receiver, const CBMType **params,
-                                const CBMType **returns);
+void cbm_php_register_func_row(CBMTypeRegistry *reg, const char *qn, const char *name,
+                                const char *receiver, const CBMType *signature);
 
 int cbm_php_local_definition_count(const CBMFileResult *result) {
     return result->defs.count;
@@ -916,13 +915,12 @@ void cbm_php_register_type_row(CBMTypeRegistry *reg, const char *qn, const char 
                                                   .method_names = methods});
 }
 
-void cbm_php_register_func_row(CBMTypeRegistry *reg, CBMArena *arena, const char *qn,
-                                const char *name, const char *receiver, const CBMType **params,
-                                const CBMType **returns) {
+void cbm_php_register_func_row(CBMTypeRegistry *reg, const char *qn, const char *name,
+                                const char *receiver, const CBMType *signature) {
     cbm_registry_add_func(reg,
                           (CBMRegisteredFunc){.qualified_name = qn, .short_name = name,
                                               .receiver_type = receiver,
-                                              .signature = cbm_type_func(arena, NULL, params, returns)});
+                                              .signature = signature});
 }
 
 void cbm_run_php_lsp(CBMArena *arena, CBMFileResult *result, const char *source, int source_len,
@@ -999,8 +997,37 @@ void cbm_run_php_lsp(CBMArena *arena, CBMFileResult *result, const char *source,
  * functions. Return type strings are parsed via cbm_php_parse_return_type_text using
  * each def's def_module_qn so bare type names qualify against the module
  * where the def lives, not the importer's module. */
-void cbm_php_register_lsp_defs(CBMArena *arena, CBMArena *idx_arena, CBMTypeRegistry *reg,
-                               const CBMLSPDef *defs, int def_count) {
+typedef struct {
+    const char *qn;
+    const char *name;
+    const char *label;
+    const char *module;
+    const char *namespace_name;
+    const char *receiver;
+    const char *parents;
+    const char *methods;
+    const char *const *params;
+    const char *returns;
+    int param_count;
+    bool interface;
+} CBMPHPCrossDefinition;
+
+extern void cbm_php_register_lsp_defs_rust(CBMArena *arena, CBMArena *idx_arena, CBMTypeRegistry *reg,
+                                            const CBMLSPDef *defs, int def_count);
+void cbm_php_register_lsp_defs_c(CBMArena *arena, CBMArena *idx_arena, CBMTypeRegistry *reg,
+                                 const CBMLSPDef *defs, int def_count);
+CBMPHPCrossDefinition cbm_php_cross_definition_view(const CBMLSPDef *defs, int index);
+
+CBMPHPCrossDefinition cbm_php_cross_definition_view(const CBMLSPDef *defs, int index) {
+    const CBMLSPDef *d = &defs[index];
+    return (CBMPHPCrossDefinition){d->qualified_name, d->short_name, d->label, d->def_module_qn,
+                                    d->namespace_name, d->receiver_type, d->embedded_types,
+                                    d->method_names_str, d->signature_param_types, d->return_types,
+                                    d->signature_param_count, d->is_interface};
+}
+
+void cbm_php_register_lsp_defs_c(CBMArena *arena, CBMArena *idx_arena, CBMTypeRegistry *reg,
+                                 const CBMLSPDef *defs, int def_count) {
     /* Pass 1: types only. The method pass below probes the registry per
      * Method def (receiver auto-registration); doing that against an
      * unfinalized registry is a LINEAR scan over the growing type table —
@@ -1099,6 +1126,11 @@ void cbm_php_register_lsp_defs(CBMArena *arena, CBMArena *idx_arena, CBMTypeRegi
             cbm_registry_add_func(reg, rf);
         }
     }
+}
+
+void cbm_php_register_lsp_defs(CBMArena *arena, CBMArena *idx_arena, CBMTypeRegistry *reg,
+                               const CBMLSPDef *defs, int def_count) {
+    cbm_php_register_lsp_defs_rust(arena, idx_arena, reg, defs, def_count);
 }
 
 typedef struct {

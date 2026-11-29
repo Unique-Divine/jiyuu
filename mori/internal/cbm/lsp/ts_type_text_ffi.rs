@@ -4,7 +4,7 @@ use std::ffi::{CStr, CString, c_char, c_int, c_long, c_void};
 use std::ptr::null;
 
 use crate::go_eval::native::{
-    Type, cbm_type_builtin, cbm_type_named, cbm_type_unknown,
+    Type, cbm_type_builtin, cbm_type_func, cbm_type_named, cbm_type_unknown,
 };
 
 use super::{MAX_MEMBERS, Name, Param, Shape, charge_budget, parse};
@@ -29,12 +29,6 @@ unsafe extern "C" {
         extends: Type,
         yes: Type,
         no: Type,
-    ) -> Type;
-    fn cbm_type_func(
-        arena: Arena,
-        names: *const *const c_char,
-        types: *const Type,
-        returns: *const Type,
     ) -> Type;
     fn cbm_type_tuple(arena: Arena, elems: *const Type, count: c_int) -> Type;
     fn cbm_type_union(arena: Arena, members: *const Type, count: c_int) -> Type;
