@@ -99,6 +99,7 @@ bool cbm_ts_lsp_test_is_assignable(TSLSPContext *ctx, const CBMType *a, const CB
 // for the calling thread, valid after a cbm_run_ts_lsp on the same thread.
 long cbm_ts_lsp_test_budget_remaining(void);
 bool cbm_ts_lsp_test_budget_warned(void);
+void cbm_ts_lsp_test_set_resolve_call_legacy(bool legacy);
 const CBMType *cbm_ts_lsp_test_eval_member_type(TSLSPContext *ctx, const CBMType *object,
                                                const CBMType *key, bool keyof);
 const CBMType *cbm_ts_lsp_test_eval_conditional(TSLSPContext *ctx, const CBMType *type, int depth);

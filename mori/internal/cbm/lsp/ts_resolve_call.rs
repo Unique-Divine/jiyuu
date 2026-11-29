@@ -1,0 +1,384 @@
+//! Call and callable-reference dispatch in the TypeScript resolver.
+
+use std::ffi::{CStr, c_char, c_uint, c_void};
+use std::ptr::null;
+
+use crate::go_eval::native::Type;
+use crate::native_tree::RawNode;
+use crate::native_type_registry::RegisteredFunc;
+use crate::node_helpers::cbm_node_text;
+use crate::ts_relater::{NAMED, TEMPLATE, ViewType};
+use crate::ts_symbols::{
+    Context as Symbols, cbm_rust_ts_exact_imported_function,
+    cbm_rust_ts_exact_same_module_function,
+};
+
+type Native = *mut c_void;
+type Target = *const RegisteredFunc;
+
+const CALL: c_uint = 0;
+const REFERENCE: c_uint = 1;
+const UNRESOLVED: c_uint = 2;
+const CONFIDENCE: f32 = 0.95;
+
+#[repr(C)]
+struct Operations {
+    view_type: ViewType,
+    evaluate: unsafe extern "C" fn(Native, RawNode) -> Type,
+    simplify: unsafe extern "C" fn(Native, Type) -> Type,
+    unwrap: unsafe extern "C" fn(Type) -> Type,
+    lookup_method: unsafe extern "C" fn(Native, Type, *const c_char) -> Target,
+    method_for_call:
+        unsafe extern "C" fn(Native, Type, *const c_char, RawNode) -> Target,
+    symbol_for_call: unsafe extern "C" fn(
+        Native,
+        *const c_char,
+        *const c_char,
+        RawNode,
+    ) -> Target,
+    namespace_call: unsafe extern "C" fn(
+        Native,
+        *const c_char,
+        *const c_char,
+        RawNode,
+        *mut bool,
+    ) -> Target,
+    mark_shadow: unsafe extern "C" fn(Native, *const c_char, RawNode),
+    emit: unsafe extern "C" fn(
+        Native,
+        *const c_char,
+        *const c_char,
+        f32,
+        *const c_char,
+        RawNode,
+        c_uint,
+    ),
+}
+
+#[repr(C)]
+struct Input {
+    native: Native,
+    arena: *mut c_void,
+    source: *const c_char,
+    symbols: *const Symbols,
+    has_caller: bool,
+    cross_file: bool,
+}
+
+struct Context<'a> {
+    input: &'a Input,
+    symbols: &'a Symbols,
+    ops: &'a Operations,
+}
+
+fn qualified_name(target: Target) -> *const c_char {
+    // SAFETY: A native registered function starts with its qualified-name pointer.
+    unsafe {
+        target
+            .cast::<*const c_char>()
+            .as_ref()
+            .copied()
+            .unwrap_or(null())
+    }
+}
+
+impl Context<'_> {
+    fn text(&self, node: RawNode) -> *const c_char {
+        // SAFETY: The caller lends the arena and a source buffer covering this tree.
+        unsafe { cbm_node_text(self.input.arena, node, self.input.source) }
+    }
+
+    fn resolved(
+        &self,
+        target: Target,
+        strategy: &CStr,
+        reason: *const c_char,
+        site: RawNode,
+        mode: c_uint,
+    ) {
+        // SAFETY: The emitter borrows the resolver, live target name, and site.
+        unsafe {
+            (self.ops.emit)(
+                self.input.native,
+                qualified_name(target),
+                strategy.as_ptr(),
+                CONFIDENCE,
+                reason,
+                site,
+                mode,
+            );
+        }
+    }
+
+    fn missing(&self, name: *const c_char, reason: &CStr, site: RawNode) {
+        // SAFETY: The emitter borrows the resolver, optional name, and live site.
+        unsafe {
+            (self.ops.emit)(
+                self.input.native,
+                name,
+                null(),
+                0.0,
+                reason.as_ptr(),
+                site,
+                UNRESOLVED,
+            )
+        };
+    }
+
+    fn bound_method_reference(&self, node: RawNode) {
+        if !self.input.cross_file {
+            return;
+        }
+        // SAFETY: The argument and each child borrow the live syntax tree.
+        unsafe {
+            let (Some(object), Some(property)) =
+                (node.field(c"object"), node.field(c"property"))
+            else {
+                return;
+            };
+            if !object.is(c"identifier") || !property.is(c"property_identifier")
+            {
+                return;
+            }
+            let object_name = self.text(object);
+            let method_name = self.text(property);
+            if object_name.is_null()
+                || method_name.is_null()
+                || !self.symbols.has_binding(object_name)
+            {
+                return;
+            }
+            let recv = (self.ops.evaluate)(self.input.native, object);
+            if recv.is_null() {
+                return;
+            }
+            let base = (self.ops.simplify)(self.input.native, recv);
+            if base.is_null() {
+                return;
+            }
+            let base = (self.ops.unwrap)(base);
+            if base.is_null()
+                || !matches!((self.ops.view_type)(base).kind, NAMED | TEMPLATE)
+            {
+                return;
+            }
+            let target =
+                (self.ops.lookup_method)(self.input.native, recv, method_name);
+            if !qualified_name(target).is_null() {
+                self.resolved(
+                    target,
+                    c"lsp_ts_bound_method_value_reference",
+                    null(),
+                    property,
+                    REFERENCE,
+                );
+            }
+        }
+    }
+
+    fn references(&self, call: RawNode) {
+        if !self.input.has_caller {
+            return;
+        }
+        // SAFETY: The call and its arguments borrow one live syntax tree.
+        unsafe {
+            let Some(args) = call.field(c"arguments") else {
+                return;
+            };
+            for arg in args.named_children() {
+                if arg.is(c"member_expression") {
+                    self.bound_method_reference(arg);
+                } else if arg.is(c"identifier") {
+                    let name = self.text(arg);
+                    if self.symbols.has_binding(name) {
+                        (self.ops.mark_shadow)(self.input.native, name, arg);
+                        continue;
+                    }
+                    if !self.input.cross_file {
+                        continue;
+                    }
+                    let local = cbm_rust_ts_exact_same_module_function(
+                        self.symbols,
+                        name,
+                    );
+                    if !local.is_null() {
+                        self.resolved(
+                            local,
+                            c"lsp_ts_same_module_value_reference",
+                            null(),
+                            arg,
+                            REFERENCE,
+                        );
+                        continue;
+                    }
+                    let imported =
+                        cbm_rust_ts_exact_imported_function(self.symbols, name);
+                    if !imported.is_null() {
+                        if self.symbols.alias(name) != name {
+                            self.resolved(
+                                imported,
+                                c"lsp_callable_value_reference",
+                                name,
+                                arg,
+                                REFERENCE,
+                            );
+                        } else {
+                            self.resolved(
+                                imported,
+                                c"lsp_ts_import_value_reference",
+                                null(),
+                                arg,
+                                REFERENCE,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn method_call(&self, call: RawNode, function: RawNode, args: RawNode) {
+        // SAFETY: The caller provides live call, callee, and argument nodes.
+        unsafe {
+            let (Some(object), Some(property)) =
+                (function.field(c"object"), function.field(c"property"))
+            else {
+                return;
+            };
+            let method_name = self.text(property);
+            if method_name.is_null() {
+                return;
+            }
+            if object.is(c"identifier") {
+                let owner = self.text(object);
+                if !owner.is_null() && !self.symbols.has_binding(owner) {
+                    let mut is_import = false;
+                    let target = (self.ops.namespace_call)(
+                        self.input.native,
+                        owner,
+                        method_name,
+                        args,
+                        &mut is_import,
+                    );
+                    if !target.is_null() {
+                        self.resolved(
+                            target,
+                            c"lsp_ts_namespace",
+                            null(),
+                            call,
+                            CALL,
+                        );
+                        return;
+                    }
+                    if is_import {
+                        self.missing(
+                            self.symbols.joined(owner, method_name),
+                            c"module_symbol_not_in_registry",
+                            call,
+                        );
+                        return;
+                    }
+                }
+            }
+            let receiver = (self.ops.evaluate)(self.input.native, object);
+            let target = (self.ops.method_for_call)(
+                self.input.native,
+                receiver,
+                method_name,
+                args,
+            );
+            if target.is_null() {
+                self.missing(method_name, c"method_not_in_registry", call);
+            } else {
+                self.resolved(target, c"lsp_ts_method", null(), call, CALL);
+            }
+        }
+    }
+
+    fn identifier_call(&self, call: RawNode, function: RawNode, args: RawNode) {
+        let name = self.text(function);
+        if name.is_null() || self.symbols.has_binding(name) {
+            return;
+        }
+        // SAFETY: The callee name and all symbol and argument data remain live.
+        unsafe {
+            let module = self.symbols.module_qn;
+            if !module.is_null() {
+                let local = (self.ops.symbol_for_call)(
+                    self.input.native,
+                    module,
+                    name,
+                    args,
+                );
+                if !local.is_null() {
+                    self.resolved(local, c"lsp_ts_local", null(), call, CALL);
+                    return;
+                }
+            }
+            if let Some(module) =
+                self.symbols.import_modules(CStr::from_ptr(name)).next()
+            {
+                let member = self.symbols.alias(name);
+                let target = (self.ops.symbol_for_call)(
+                    self.input.native,
+                    module,
+                    member,
+                    args,
+                );
+                if target.is_null() {
+                    self.missing(
+                        self.symbols.joined(module, member),
+                        c"import_symbol_not_in_registry",
+                        call,
+                    );
+                } else if member != name {
+                    self.resolved(target, c"lsp_import_alias", name, call, CALL);
+                } else {
+                    self.resolved(target, c"lsp_ts_import", null(), call, CALL);
+                }
+                return;
+            }
+            self.missing(name, c"func_not_in_registry", call);
+        }
+    }
+
+    fn call(&self, call: RawNode) {
+        // SAFETY: The caller lends the call site and its whole syntax tree.
+        unsafe {
+            let Some(mut function) = call.field(c"function") else {
+                return;
+            };
+            if function.is(c"await_expression") {
+                function = function.named_children().next().unwrap_or(function);
+            }
+            let args = call.field(c"arguments").unwrap_or(RawNode::NULL);
+            if function.is(c"member_expression") {
+                self.method_call(call, function, args);
+            } else if function.is(c"identifier") {
+                self.identifier_call(call, function, args);
+            }
+        }
+    }
+}
+
+/// # Safety
+/// All inputs and callback results borrow the caller's live resolver and tree.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_rust_ts_resolve_call(
+    input: &Input,
+    ops: &Operations,
+    call: RawNode,
+    references: bool,
+) {
+    let ctx = Context {
+        input,
+        // SAFETY: The caller supplies the same live symbol context for this evaluation.
+        symbols: unsafe { &*input.symbols },
+        ops,
+    };
+    if references {
+        ctx.references(call);
+    } else {
+        ctx.call(call);
+    }
+}

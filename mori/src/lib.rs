@@ -439,6 +439,10 @@ mod ts_member_lookup;
 mod ts_expression;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/ts_resolve_call.rs"]
+mod ts_resolve_call;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/rust_use_imports.rs"]
 mod rust_use_imports;
 

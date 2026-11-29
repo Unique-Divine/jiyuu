@@ -1475,7 +1475,14 @@ void ts_process_statement(TSLSPContext *ctx, TSNode node) {
 
 // ── Call resolution + tree walk ───────────────────────────────────────────────
 
-static void resolve_value_references_at(TSLSPContext *ctx, TSNode call_node) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+static _Thread_local bool g_ts_resolve_call_legacy;
+
+void cbm_ts_lsp_test_set_resolve_call_legacy(bool legacy) {
+    g_ts_resolve_call_legacy = legacy;
+}
+
+static void resolve_value_references_at_c(TSLSPContext *ctx, TSNode call_node) {
     if (!ctx || !ctx->enclosing_func_qn) {
         return;
     }
@@ -1555,7 +1562,7 @@ static void resolve_value_references_at(TSLSPContext *ctx, TSNode call_node) {
     }
 }
 
-static TSNode unwrap_await_callee(TSNode node) {
+static TSNode unwrap_await_callee_c(TSNode node) {
     if (ts_node_is_null(node) || strcmp(ts_node_type(node), "await_expression") != 0 ||
         ts_node_named_child_count(node) == 0) {
         return node;
@@ -1563,9 +1570,9 @@ static TSNode unwrap_await_callee(TSNode node) {
     return ts_node_named_child(node, 0);
 }
 
-static void resolve_call_at(TSLSPContext *ctx, TSNode call_node) {
+static void resolve_call_at_c(TSLSPContext *ctx, TSNode call_node) {
     TSNode fn = ts_node_child_by_field_name(call_node, "function", TS_LSP_FIELD_LEN("function"));
-    fn = unwrap_await_callee(fn);
+    fn = unwrap_await_callee_c(fn);
     if (ts_node_is_null(fn))
         return;
 
@@ -1657,6 +1664,83 @@ static void resolve_call_at(TSLSPContext *ctx, TSNode call_node) {
         }
         ts_emit_unresolved_call_at(ctx, name, "func_not_in_registry", call_node);
     }
+}
+#endif
+
+typedef struct {
+    TSRelaterTypeView (*view_type)(const CBMType *);
+    const CBMType *(*evaluate)(TSLSPContext *, TSNode);
+    const CBMType *(*simplify)(TSLSPContext *, const CBMType *);
+    const CBMType *(*unwrap)(const CBMType *);
+    const CBMRegisteredFunc *(*lookup_method)(TSLSPContext *, const CBMType *, const char *);
+    const CBMRegisteredFunc *(*method_for_call)(TSLSPContext *, const CBMType *, const char *,
+                                                TSNode);
+    const CBMRegisteredFunc *(*symbol_for_call)(TSLSPContext *, const char *, const char *, TSNode);
+    const CBMRegisteredFunc *(*namespace_call)(TSLSPContext *, const char *, const char *, TSNode,
+                                                bool *);
+    void (*mark_shadow)(TSLSPContext *, const char *, TSNode);
+    void (*emit)(TSLSPContext *, const char *, const char *, float, const char *, TSNode,
+                 unsigned int);
+} TSResolveCallOps;
+
+typedef struct {
+    TSLSPContext *native;
+    CBMArena *arena;
+    const char *source;
+    const TSSymbolContext *symbols;
+    bool has_caller;
+    bool cross_file;
+} TSResolveCallInput;
+
+static const TSResolveCallOps ts_resolve_call_ops = {
+    .view_type = ts_type_view,
+    .evaluate = ts_eval_expr_type,
+    .simplify = simplify_type,
+    .unwrap = unwrap_passthrough_template,
+    .lookup_method = lookup_method,
+    .method_for_call = ts_lookup_method_for_call,
+    .symbol_for_call = ts_lookup_symbol_for_call,
+    .namespace_call = ts_lookup_namespace_call,
+    .mark_shadow = ts_block_shadowed_reference_usage,
+    .emit = ts_emit_rust,
+};
+
+extern void cbm_rust_ts_resolve_call(const TSResolveCallInput *input, const TSResolveCallOps *ops,
+                                       TSNode call, bool references);
+
+static void ts_resolve_call_rust(TSLSPContext *ctx, TSNode call, bool references) {
+    if (!ctx)
+        return;
+    TSSymbolContext symbols = ts_symbol_context(ctx);
+    TSResolveCallInput input = {
+        .native = ctx,
+        .arena = ctx->arena,
+        .source = ctx->source,
+        .symbols = &symbols,
+        .has_caller = ctx->enclosing_func_qn != NULL,
+        .cross_file = ctx->cross_file_mode,
+    };
+    cbm_rust_ts_resolve_call(&input, &ts_resolve_call_ops, call, references);
+}
+
+static void resolve_value_references_at(TSLSPContext *ctx, TSNode call) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (g_ts_resolve_call_legacy) {
+        resolve_value_references_at_c(ctx, call);
+        return;
+    }
+#endif
+    ts_resolve_call_rust(ctx, call, true);
+}
+
+static void resolve_call_at(TSLSPContext *ctx, TSNode call) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (g_ts_resolve_call_legacy) {
+        resolve_call_at_c(ctx, call);
+        return;
+    }
+#endif
+    ts_resolve_call_rust(ctx, call, false);
 }
 
 // Process an arrow_function or function_expression as a callback whose param types are

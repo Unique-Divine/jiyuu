@@ -32,12 +32,12 @@ type ImportRow =
 type Signature = unsafe extern "C" fn(*const RegisteredFunc) -> Type;
 
 #[repr(C)]
-struct Context {
+pub(crate) struct Context {
     native: *mut c_void,
     arena: *mut c_void,
     scope: *const Scope,
     registry: *const TypeRegistry,
-    module_qn: *const c_char,
+    pub(crate) module_qn: *const c_char,
     import_names: *const *const c_char,
     import_modules: *const *const c_char,
     import_count: c_int,
@@ -50,12 +50,17 @@ struct Context {
 }
 
 impl Context {
+    pub(crate) fn has_binding(&self, name: *const c_char) -> bool {
+        // SAFETY: The lookup borrows this resolver's lexical scopes and name.
+        !unsafe { cbm_rust_ts_scope_binding_owner(self.scope, name) }.is_null()
+    }
+
     fn named(&self, name: *const c_char) -> Type {
         // SAFETY: The resolver lends a live arena and the constructor copies the name.
         unsafe { cbm_type_named(self.arena, name) }
     }
 
-    fn joined(
+    pub(crate) fn joined(
         &self,
         scope: *const c_char,
         name: *const c_char,
@@ -80,7 +85,7 @@ impl Context {
         unsafe { (self.signature)(function) }
     }
 
-    fn alias(&self, local: *const c_char) -> *const c_char {
+    pub(crate) fn alias(&self, local: *const c_char) -> *const c_char {
         // SAFETY: The caller lends the local name and both parallel alias arrays.
         unsafe {
             cbm_rust_ts_import_export_name(
@@ -121,7 +126,7 @@ impl Context {
         }
     }
 
-    fn import_modules(
+    pub(crate) fn import_modules(
         &self,
         name: &CStr,
     ) -> impl Iterator<Item = *const c_char> {
@@ -282,7 +287,7 @@ unsafe extern "C" fn cbm_rust_ts_import_symbol_qn(
 /// # Safety
 /// Context and names are borrowed from the live resolver for the call.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_ts_exact_same_module_function(
+pub(crate) unsafe extern "C" fn cbm_rust_ts_exact_same_module_function(
     ctx: &Context,
     name: *const c_char,
 ) -> *const RegisteredFunc {
@@ -304,7 +309,7 @@ unsafe extern "C" fn cbm_rust_ts_exact_same_module_function(
 /// # Safety
 /// Context and names are borrowed from the live resolver for the call.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_ts_exact_imported_function(
+pub(crate) unsafe extern "C" fn cbm_rust_ts_exact_imported_function(
     ctx: &Context,
     name: *const c_char,
 ) -> *const RegisteredFunc {
