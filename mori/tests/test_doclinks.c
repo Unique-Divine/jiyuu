@@ -571,6 +571,40 @@ TEST(doclinks_emits_in_file_then_target_id_order) {
     PASS();
 }
 
+static int doclinks_index_with_c(const char *repo, const char *db) {
+    cbm_doclink_rs_test_use_c_index(true);
+    int rc = dm_index(repo, db, NULL);
+    cbm_doclink_rs_test_use_c_index(false);
+    return rc;
+}
+
+static int doclinks_compare_rs_databases(const char *rust_db, const char *c_db) {
+    char *rust = dm_doclink_state(rust_db);
+    char *c = dm_doclink_state(c_db);
+    ASSERT_NOT_NULL(rust);
+    ASSERT_NOT_NULL(c);
+    ASSERT_STR_EQ(rust, c);
+    free(rust);
+    free(c);
+    return 0;
+}
+
+static int doclinks_compare_rs_repository(const char *repo, const char *rust_db) {
+    char c_db[512];
+    snprintf(c_db, sizeof(c_db), "%s/c.db", repo);
+    ASSERT_EQ(doclinks_index_with_c(repo, c_db), 0);
+    return doclinks_compare_rs_databases(rust_db, c_db);
+}
+
+static int doclinks_compare_rs_outcomes(cbm_doclink_outcome_t rust, cbm_doclink_outcome_t c) {
+    ASSERT_EQ(rust.kind, c.kind);
+    ASSERT_STR_EQ(rust.target ? rust.target->qualified_name : NULL,
+                  c.target ? c.target->qualified_name : NULL);
+    ASSERT_EQ(rust.reason, c.reason);
+    ASSERT_EQ(rust.exact, c.exact);
+    return 0;
+}
+
 static void doclinks_write_rs_fixture(const char *tmp) {
     th_write_file(TH_PATH(tmp, "Cargo.toml"),
                   "[package]\nname = \"line-index\"\nedition = \"2021\"\n");
@@ -599,7 +633,7 @@ static void doclinks_write_rs_fixture(const char *tmp) {
                   "pub fn after_modules() {}\n");
 }
 
-TEST(doclinks_rs_line_indexes_repository) {
+TEST(doclinks_rs_line_indexes_parity_repository) {
     char tmp[] = "/tmp/cbm_dlrs_lines_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
     doclinks_write_rs_fixture(tmp);
@@ -607,6 +641,7 @@ TEST(doclinks_rs_line_indexes_repository) {
     char db[512];
     snprintf(db, sizeof(db), "%s/rust.db", tmp);
     ASSERT_EQ(dm_index(tmp, db, NULL), 0);
+    ASSERT_EQ(doclinks_compare_rs_repository(tmp, db), 0);
 
     char props[256];
     int n;
@@ -629,7 +664,7 @@ TEST(doclinks_rs_line_indexes_repository) {
     PASS();
 }
 
-TEST(doclinks_rs_line_indexes_bounds) {
+TEST(doclinks_rs_line_indexes_parity_bounds) {
     const char *path = "src/lib.rs";
     CBMFileResult *file = dm_extract("pub struct Root;\n", CBM_LANG_RUST, path);
     ASSERT_NOT_NULL(file);
@@ -647,13 +682,18 @@ TEST(doclinks_rs_line_indexes_bounds) {
         in.file_count = file_count;
         in.run_file_count = file_count;
         void *index = resolver->build(&in);
+        void *c_index = cbm_doclink_rs_c_resolver.build(&in);
         ASSERT_NOT_NULL(index);
+        ASSERT_NOT_NULL(c_index);
         for (int run_file = -1; run_file <= 1; run_file++) {
             const uint32_t lines[] = {0, 1, 2, UINT32_MAX};
             for (size_t i = 0; i < sizeof(lines) / sizeof(lines[0]); i++) {
                 link.def_line = lines[i];
                 cbm_doclink_outcome_t out = {0};
                 resolver->resolve(index, NULL, run_file, &link, graph, &out);
+                cbm_doclink_outcome_t c_out = {0};
+                cbm_doclink_rs_c_resolver.resolve(c_index, NULL, run_file, &link, graph, &c_out);
+                ASSERT_EQ(doclinks_compare_rs_outcomes(out, c_out), 0);
                 if (file_count == 1 && run_file == 0) {
                     ASSERT_EQ(out.kind, CBM_DOCLINK_EDGE);
                     ASSERT_NOT_NULL(out.target);
@@ -666,13 +706,14 @@ TEST(doclinks_rs_line_indexes_bounds) {
             }
         }
         resolver->destroy(index);
+        cbm_doclink_rs_c_resolver.destroy(c_index);
     }
     cbm_gbuf_free(graph);
     cbm_free_result(file);
     PASS();
 }
 
-TEST(doclinks_rs_reference_repository) {
+TEST(doclinks_rs_reference_parity_repository) {
     char tmp[] = "/tmp/cbm_dlrs_ref_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
     doclinks_write_rs_fixture(tmp);
@@ -683,6 +724,7 @@ TEST(doclinks_rs_reference_repository) {
     char db[512];
     snprintf(db, sizeof(db), "%s/rust.db", tmp);
     ASSERT_EQ(dm_index(tmp, db, NULL), 0);
+    ASSERT_EQ(doclinks_compare_rs_repository(tmp, db), 0);
 
     ASSERT_EQ(dm_count(db, "SELECT count(*) FROM doc_link_unresolved "
                                  "WHERE rel_path = 'src/empty.rs' AND raw = 'Root(x)' "
@@ -698,7 +740,7 @@ TEST(doclinks_rs_reference_repository) {
     PASS();
 }
 
-TEST(doclinks_rs_reference_notes_and_bounds) {
+TEST(doclinks_rs_reference_parity_notes_and_bounds) {
     const char *path = "src/lib.rs";
     CBMFileResult *file = dm_extract("pub struct Root;\npub fn documented() {}\n", CBM_LANG_RUST,
                                      path);
@@ -721,7 +763,9 @@ TEST(doclinks_rs_reference_notes_and_bounds) {
     };
     const cbm_doclink_resolver_t *resolver = &cbm_doclink_rs_resolver;
     void *index = resolver->build(&in);
+    void *c_index = cbm_doclink_rs_c_resolver.build(&in);
     ASSERT_NOT_NULL(index);
+    ASSERT_NOT_NULL(c_index);
 
     char too_long[CBM_DOCLINK_RS_RAW_CAP + 1];
     memset(too_long, 'a', sizeof(too_long) - 1);
@@ -755,6 +799,9 @@ TEST(doclinks_rs_reference_notes_and_bounds) {
                                  .flags = cases[i].flags};
         cbm_doclink_outcome_t out = {0};
         resolver->resolve(index, NULL, 0, &link, graph, &out);
+        cbm_doclink_outcome_t c_out = {0};
+        cbm_doclink_rs_c_resolver.resolve(c_index, NULL, 0, &link, graph, &c_out);
+        ASSERT_EQ(doclinks_compare_rs_outcomes(out, c_out), 0);
         ASSERT_EQ(out.kind, cases[i].kind);
         if (out.kind == CBM_DOCLINK_UNRESOLVED) {
             ASSERT_EQ(out.reason, cases[i].reason);
@@ -764,12 +811,13 @@ TEST(doclinks_rs_reference_notes_and_bounds) {
         }
     }
     resolver->destroy(index);
+    cbm_doclink_rs_c_resolver.destroy(c_index);
     cbm_gbuf_free(graph);
     cbm_free_result(file);
     PASS();
 }
 
-TEST(doclinks_rs_scope_repository) {
+TEST(doclinks_rs_scope_parity_repository) {
     char tmp[] = "/tmp/cbm_dlrs_scope_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
     th_write_file(TH_PATH(tmp, "Cargo.toml"),
@@ -792,6 +840,7 @@ TEST(doclinks_rs_scope_repository) {
     char db[512];
     snprintf(db, sizeof(db), "%s/rust.db", tmp);
     ASSERT_EQ(dm_index(tmp, db, NULL), 0);
+    ASSERT_EQ(doclinks_compare_rs_repository(tmp, db), 0);
 
     char props[256];
     int n;
@@ -810,7 +859,7 @@ TEST(doclinks_rs_scope_repository) {
     PASS();
 }
 
-TEST(doclinks_rs_scope_bounds) {
+TEST(doclinks_rs_scope_parity_bounds) {
     const char *path = "src/lib.rs";
     cbm_gbuf_t *graph = cbm_gbuf_new("p", ".");
     ASSERT_NOT_NULL(graph);
@@ -839,9 +888,14 @@ TEST(doclinks_rs_scope_bounds) {
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         files[0].scope = cases[i].blob;
         void *index = resolver->build(&in);
+        void *c_index = cbm_doclink_rs_c_resolver.build(&in);
         ASSERT_NOT_NULL(index);
+        ASSERT_NOT_NULL(c_index);
         cbm_doclink_outcome_t out = {0};
         resolver->resolve(index, NULL, 0, &link, graph, &out);
+        cbm_doclink_outcome_t c_out = {0};
+        cbm_doclink_rs_c_resolver.resolve(c_index, NULL, 0, &link, graph, &c_out);
+        ASSERT_EQ(doclinks_compare_rs_outcomes(out, c_out), 0);
         ASSERT_EQ(out.kind, cases[i].kind);
         if (out.kind == CBM_DOCLINK_EDGE) {
             ASSERT_NOT_NULL(out.target);
@@ -850,12 +904,13 @@ TEST(doclinks_rs_scope_bounds) {
             ASSERT_EQ(out.reason, CBM_DOCLINK_REASON_GRAPH_GAP);
         }
         resolver->destroy(index);
+        cbm_doclink_rs_c_resolver.destroy(c_index);
     }
     cbm_gbuf_free(graph);
     PASS();
 }
 
-TEST(doclinks_rs_binding_repository) {
+TEST(doclinks_rs_binding_parity_repository) {
     char tmp[] = "/tmp/cbm_dlrs_bindings_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
     th_write_file(TH_PATH(tmp, "Cargo.toml"),
@@ -878,6 +933,7 @@ TEST(doclinks_rs_binding_repository) {
     char db[512];
     snprintf(db, sizeof(db), "%s/rust.db", tmp);
     ASSERT_EQ(dm_index(tmp, db, NULL), 0);
+    ASSERT_EQ(doclinks_compare_rs_repository(tmp, db), 0);
     char props[256];
     int n;
     dm_edge(db, "Links", "defs.Tool", props, sizeof(props), &n);
@@ -892,7 +948,7 @@ TEST(doclinks_rs_binding_repository) {
     PASS();
 }
 
-TEST(doclinks_rs_lookup_repository) {
+TEST(doclinks_rs_lookup_parity_repository) {
     char tmp[] = "/tmp/cbm_dlrs_lookup_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
     th_write_file(TH_PATH(tmp, "Cargo.toml"),
@@ -928,6 +984,7 @@ TEST(doclinks_rs_lookup_repository) {
     char db[512];
     snprintf(db, sizeof(db), "%s/rust.db", tmp);
     ASSERT_EQ(dm_index(tmp, db, NULL), 0);
+    ASSERT_EQ(doclinks_compare_rs_repository(tmp, db), 0);
     char props[256];
     int n;
     dm_edge(db, "Links", "src.lib.Root", props, sizeof(props), &n);
@@ -945,7 +1002,7 @@ TEST(doclinks_rs_lookup_repository) {
     PASS();
 }
 
-TEST(doclinks_rs_index_full_and_incremental) {
+TEST(doclinks_rs_index_parity_full_and_incremental) {
     char tmp[] = "/tmp/cbm_dlrs_index_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
     th_write_file(TH_PATH(tmp, "Cargo.toml"),
@@ -954,6 +1011,8 @@ TEST(doclinks_rs_index_full_and_incremental) {
                   "pub struct First;\npub struct Second;\n");
     char db[512];
     snprintf(db, sizeof(db), "%s/rust.db", tmp);
+    char c_db[512];
+    snprintf(c_db, sizeof(c_db), "%s/c.db", tmp);
     const char *sources[] = {
         "pub mod definitions;\n"
         "/// [definitions::First] [definitions::First]\n"
@@ -969,6 +1028,12 @@ TEST(doclinks_rs_index_full_and_incremental) {
         if (pass > 0) {
             ASSERT_EQ(cbm_pipeline_incremental_test_last_route(), CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
         }
+        cbm_pipeline_incremental_test_reset_faults();
+        ASSERT_EQ(doclinks_index_with_c(tmp, c_db), 0);
+        if (pass > 0) {
+            ASSERT_EQ(cbm_pipeline_incremental_test_last_route(), CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+        }
+        ASSERT_EQ(doclinks_compare_rs_databases(db, c_db), 0);
         char props[256];
         int n;
         dm_edge(db, "Links", pass == 0 ? "definitions.First" : "definitions.Second",
@@ -1014,13 +1079,13 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_backtick_basename_does_not_fuzzy_match);
     RUN_TEST(doclinks_crlf_line_endings);
     RUN_TEST(doclinks_fenced_code_block_bare_mention_pinned);
-    RUN_TEST(doclinks_rs_line_indexes_repository);
-    RUN_TEST(doclinks_rs_line_indexes_bounds);
-    RUN_TEST(doclinks_rs_index_full_and_incremental);
-    RUN_TEST(doclinks_rs_lookup_repository);
-    RUN_TEST(doclinks_rs_binding_repository);
-    RUN_TEST(doclinks_rs_scope_repository);
-    RUN_TEST(doclinks_rs_scope_bounds);
-    RUN_TEST(doclinks_rs_reference_repository);
-    RUN_TEST(doclinks_rs_reference_notes_and_bounds);
+    RUN_TEST(doclinks_rs_line_indexes_parity_repository);
+    RUN_TEST(doclinks_rs_line_indexes_parity_bounds);
+    RUN_TEST(doclinks_rs_index_parity_full_and_incremental);
+    RUN_TEST(doclinks_rs_lookup_parity_repository);
+    RUN_TEST(doclinks_rs_binding_parity_repository);
+    RUN_TEST(doclinks_rs_scope_parity_repository);
+    RUN_TEST(doclinks_rs_scope_parity_bounds);
+    RUN_TEST(doclinks_rs_reference_parity_repository);
+    RUN_TEST(doclinks_rs_reference_parity_notes_and_bounds);
 }
