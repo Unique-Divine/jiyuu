@@ -31,7 +31,7 @@ impl EvalMemo {
     unsafe fn with_capacity(arena: *mut Arena, capacity: u32) -> Option<Self> {
         // SAFETY: Both arrays use the file's live arena.
         let keys: *mut *const c_void = unsafe { allocate(arena, capacity) };
-        let values = unsafe { allocate(arena, capacity) };
+        let values: *mut Type = unsafe { allocate(arena, capacity) };
         if keys.is_null() || values.is_null() {
             return None;
         }
