@@ -201,8 +201,7 @@ impl Context {
 
 /// # Safety
 /// The context lends the source, tree, scope, and arena through this call.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_ts_narrow_condition(
+unsafe fn narrow_condition(
     ctx: &Context,
     condition: RawNode,
     discriminated: bool,
@@ -315,11 +314,9 @@ impl Flow<'_> {
                     scope: scope.cast_const(),
                     ..*self.types
                 };
-                narrow =
-                    cbm_rust_ts_narrow_condition(&current, condition, false);
+                narrow = narrow_condition(&current, condition, false);
                 if narrow.name.is_null() || narrow.ty.is_null() {
-                    narrow =
-                        cbm_rust_ts_narrow_condition(&current, condition, true);
+                    narrow = narrow_condition(&current, condition, true);
                 }
             }
             for (node, inverted) in [(consequence, false), (alternative, true)] {

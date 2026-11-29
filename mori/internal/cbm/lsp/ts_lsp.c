@@ -1145,12 +1145,6 @@ typedef struct {
     const CBMType *(*parse_class)(TSLSPContext *, const char *);
 } TSNarrowingContext;
 
-typedef struct {
-    const char *name;
-    const CBMType *type;
-    bool inverted;
-} TSNarrowing;
-
 static TSMemberFields ts_narrowing_fields(const CBMRegisteredType *row) {
     return (TSMemberFields){row->field_names, row->field_types};
 }
@@ -1171,28 +1165,6 @@ static TSNarrowingContext ts_narrowing_context(TSLSPContext *ctx) {
         .parse_class = ts_narrowing_class,
     };
 }
-
-extern TSNarrowing cbm_rust_ts_narrow_condition(const TSNarrowingContext *, TSNode, bool);
-
-#ifdef CBM_ENABLE_TEST_SEAMS
-static bool extract_narrowing(TSLSPContext *ctx, TSNode condition, const char **out_var,
-                              const CBMType **out_type, bool *out_inverted) {
-    TSNarrowingContext input = ts_narrowing_context(ctx);
-    TSNarrowing narrow = cbm_rust_ts_narrow_condition(&input, condition, false);
-    *out_var = narrow.name;
-    *out_type = narrow.type;
-    *out_inverted = narrow.inverted;
-    return narrow.name && narrow.type;
-}
-
-static const CBMType *narrow_discriminated_union(TSLSPContext *ctx, TSNode condition,
-                                                 const char **out_var) {
-    TSNarrowingContext input = ts_narrowing_context(ctx);
-    TSNarrowing narrow = cbm_rust_ts_narrow_condition(&input, condition, true);
-    *out_var = narrow.name;
-    return narrow.type;
-}
-#endif
 
 extern void cbm_rust_ts_resolve_jsx(const TSResolveCallInput *input,
                                        const TSResolveCallOps *ops, TSNode element);
@@ -1236,204 +1208,6 @@ static void process_namespace_member(TSLSPContext *ctx, TSNode node) {
     process_node(ctx, node);
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-static _Thread_local bool g_ts_flow_legacy;
-
-void cbm_ts_lsp_test_set_flow_legacy(bool legacy) {
-    g_ts_flow_legacy = legacy;
-}
-
-static void ts_process_flow_c(TSLSPContext *ctx, TSNode node) {
-    const char *kind = ts_node_type(node);
-    // Switch-statement narrowing: `switch (x.kind) { case 'foo': ... }` — narrow x
-    // to the union member whose discriminant property matches the case literal.
-    if (strcmp(kind, "switch_statement") == 0) {
-        TSNode value = ts_node_child_by_field_name(node, "value", TS_LSP_FIELD_LEN("value"));
-        TSNode body = ts_node_child_by_field_name(node, "body", TS_LSP_FIELD_LEN("body"));
-        // Walk the value expression so any nested calls resolve.
-        if (!ts_node_is_null(value))
-            process_node(ctx, value);
-
-        // Identify discriminant: switch on `x.kind` member_expression.
-        const char *disc_var = NULL;
-        const char *disc_prop = NULL;
-        const CBMType *var_union = NULL;
-        if (!ts_node_is_null(value)) {
-            // Strip parens.
-            TSNode v = value;
-            while (!ts_node_is_null(v) &&
-                   strcmp(ts_node_type(v), "parenthesized_expression") == 0) {
-                v = ts_node_named_child(v, 0);
-            }
-            if (!ts_node_is_null(v) && strcmp(ts_node_type(v), "member_expression") == 0) {
-                TSNode obj = ts_node_child_by_field_name(v, "object", TS_LSP_FIELD_LEN("object"));
-                TSNode prop =
-                    ts_node_child_by_field_name(v, "property", TS_LSP_FIELD_LEN("property"));
-                if (!ts_node_is_null(obj) && !ts_node_is_null(prop) &&
-                    strcmp(ts_node_type(obj), "identifier") == 0) {
-                    disc_var = node_text(ctx, obj);
-                    disc_prop = node_text(ctx, prop);
-                    if (disc_var) {
-                        const CBMType *t = cbm_scope_lookup(ctx->current_scope, disc_var);
-                        if (t && t->kind == CBM_TYPE_UNION)
-                            var_union = t;
-                    }
-                }
-            }
-        }
-
-        // Walk each switch_case in the body; narrow x in each case's scope.
-        if (!ts_node_is_null(body)) {
-            uint32_t bnc = ts_node_named_child_count(body);
-            for (uint32_t i = 0; i < bnc; i++) {
-                TSNode case_node = ts_node_named_child(body, i);
-                if (ts_node_is_null(case_node))
-                    continue;
-                const char *ck = ts_node_type(case_node);
-                if (strcmp(ck, "switch_case") != 0 && strcmp(ck, "switch_default") != 0) {
-                    process_node(ctx, case_node);
-                    continue;
-                }
-
-                // Find this case's literal value.
-                const CBMType *narrowed = NULL;
-                if (var_union && disc_prop && strcmp(ck, "switch_case") == 0) {
-                    TSNode case_value =
-                        ts_node_child_by_field_name(case_node, "value", TS_LSP_FIELD_LEN("value"));
-                    if (!ts_node_is_null(case_value) &&
-                        strcmp(ts_node_type(case_value), "string") == 0) {
-                        char *lit = node_text(ctx, case_value);
-                        if (lit) {
-                            size_t ll = strlen(lit);
-                            if (ll >= 2 && (lit[0] == '"' || lit[0] == '\'') &&
-                                lit[ll - 1] == lit[0]) {
-                                lit[ll - 1] = '\0';
-                                lit++;
-                            }
-                            // Match member with matching discriminant field literal.
-                            for (int mi = 0; mi < var_union->data.union_type.count; mi++) {
-                                const CBMType *m = var_union->data.union_type.members[mi];
-                                if (!m || m->kind != CBM_TYPE_NAMED)
-                                    continue;
-                                const CBMRegisteredType *rt = cbm_registry_lookup_type(
-                                    ctx->registry, m->data.named.qualified_name);
-                                if (!rt || !rt->field_names || !rt->field_types)
-                                    continue;
-                                for (int fj = 0; rt->field_names[fj]; fj++) {
-                                    if (strcmp(rt->field_names[fj], disc_prop) != 0)
-                                        continue;
-                                    const CBMType *ft = rt->field_types[fj];
-                                    if (!ft)
-                                        continue;
-                                    if (ft->kind == CBM_TYPE_TS_LITERAL &&
-                                        ft->data.literal_ts.value &&
-                                        strcmp(ft->data.literal_ts.value, lit) == 0) {
-                                        narrowed = m;
-                                        break;
-                                    }
-                                    if (ft->kind == CBM_TYPE_NAMED &&
-                                        ft->data.named.qualified_name) {
-                                        const char *qn = ft->data.named.qualified_name;
-                                        size_t qnl = strlen(qn);
-                                        if (qnl >= 2 && (qn[0] == '\'' || qn[0] == '"') &&
-                                            qn[qnl - 1] == qn[0] &&
-                                            strncmp(qn + 1, lit, qnl - 2) == 0 &&
-                                            strlen(lit) == qnl - 2) {
-                                            narrowed = m;
-                                            break;
-                                        }
-                                    }
-                                }
-                                if (narrowed)
-                                    break;
-                            }
-                        }
-                    }
-                }
-
-                // Walk case body with narrowed scope if applicable.
-                CBMScope *saved = ctx->current_scope;
-                if (narrowed && disc_var) {
-                    ctx->current_scope = cbm_scope_push(ctx->arena, saved);
-                    cbm_scope_bind(ctx->current_scope, disc_var, narrowed);
-                }
-                // case_node's children include the value and the case body.
-                uint32_t cnc = ts_node_child_count(case_node);
-                for (uint32_t j = 0; j < cnc; j++) {
-                    process_node(ctx, ts_node_child(case_node, j));
-                }
-                ctx->current_scope = saved;
-            }
-        }
-        return;
-    }
-
-    // Flow-sensitive narrowing for `if (...) { consequence } else { alternative }`.
-    // Recognises `x instanceof T`, `typeof x === 'string'`, and `x.kind === 'lit'`
-    // (discriminated union). Narrowed binding is pushed into a child scope for the
-    // matching branch; the other branch sees the original type.
-    if (strcmp(kind, "if_statement") == 0) {
-        TSNode condition =
-            ts_node_child_by_field_name(node, "condition", TS_LSP_FIELD_LEN("condition"));
-        TSNode consequence =
-            ts_node_child_by_field_name(node, "consequence", TS_LSP_FIELD_LEN("consequence"));
-        TSNode alt =
-            ts_node_child_by_field_name(node, "alternative", TS_LSP_FIELD_LEN("alternative"));
-
-        // Walk the condition itself so any nested calls there resolve too.
-        if (!ts_node_is_null(condition))
-            process_node(ctx, condition);
-
-        // 1. Try simple narrowing (instanceof, typeof).
-        const char *nv = NULL;
-        const CBMType *nt = NULL;
-        bool inverted = false;
-        bool ok = extract_narrowing(ctx, condition, &nv, &nt, &inverted);
-
-        // 2. Try discriminated-union narrowing if simple narrowing didn't apply.
-        if (!ok) {
-            const char *dv = NULL;
-            const CBMType *dt = narrow_discriminated_union(ctx, condition, &dv);
-            if (dv && dt) {
-                nv = dv;
-                nt = dt;
-                inverted = false;
-                ok = true;
-            }
-        }
-
-        // Walk consequence with narrowed binding (for the truthy branch unless inverted).
-        if (!ts_node_is_null(consequence)) {
-            if (ok && nv && nt && !inverted) {
-                CBMScope *saved = ctx->current_scope;
-                ctx->current_scope = cbm_scope_push(ctx->arena, saved);
-                cbm_scope_bind(ctx->current_scope, nv, nt);
-                process_node(ctx, consequence);
-                ctx->current_scope = saved;
-            } else {
-                process_node(ctx, consequence);
-            }
-        }
-
-        // Walk alternative with negated narrowing for typeof case (instanceof+union
-        // narrowing inverse is harder — skip).
-        if (!ts_node_is_null(alt)) {
-            if (ok && nv && nt && inverted) {
-                CBMScope *saved = ctx->current_scope;
-                ctx->current_scope = cbm_scope_push(ctx->arena, saved);
-                cbm_scope_bind(ctx->current_scope, nv, nt);
-                process_node(ctx, alt);
-                ctx->current_scope = saved;
-            } else {
-                process_node(ctx, alt);
-            }
-        }
-
-        return; // Skip default recurse.
-    }
-}
-#endif
-
 typedef struct {
     void (*process)(TSLSPContext *, TSNode);
     CBMScope *(*current_scope)(TSLSPContext *);
@@ -1464,12 +1238,6 @@ static const TSFlowOps ts_flow_ops = {
 extern void cbm_rust_ts_process_flow(const TSNarrowingContext *, TSNode, const TSFlowOps *, bool);
 
 static void ts_process_flow(TSLSPContext *ctx, TSNode node, bool switch_case) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (g_ts_flow_legacy) {
-        ts_process_flow_c(ctx, node);
-        return;
-    }
-#endif
     TSNarrowingContext input = ts_narrowing_context(ctx);
     cbm_rust_ts_process_flow(&input, node, &ts_flow_ops, switch_case);
 }
