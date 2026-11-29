@@ -4459,6 +4459,158 @@ TEST(jlsp_field_metadata_regression) {
     PASS();
 }
 
+static bool jlsp_equal_file_call(const CBMResolvedCall *a, const CBMResolvedCall *b) {
+    return jlsp_equal_optional_text(a->caller_qn, b->caller_qn) &&
+           jlsp_equal_optional_text(a->callee_qn, b->callee_qn) &&
+           jlsp_equal_optional_text(a->strategy, b->strategy) &&
+           jlsp_equal_optional_text(a->reason, b->reason) &&
+           jlsp_equal_optional_text(a->callee_sig, b->callee_sig) &&
+           a->confidence == b->confidence && a->kind == b->kind &&
+           a->site_start_byte == b->site_start_byte && a->site_end_byte == b->site_end_byte &&
+           a->source_origin == b->source_origin;
+}
+
+TEST(jlsp_single_file_parity) {
+    enum { NORMAL, NULL_ROOT, NULL_ARENA, NULL_RESULT, NULL_SOURCE, FILE_IMPORTS, BARE_MODULE };
+    const char *simple = "class Main { int run(String s) { return s.length(); } }";
+    const struct {
+        const char *source;
+        int mode;
+        const char *caller;
+        const char *callee;
+        int hits;
+    } cases[] = {
+        {"", NORMAL, NULL, NULL, 0},
+        {simple, NULL_ROOT, NULL, NULL, 0},
+        {simple, NULL_ARENA, NULL, NULL, 0},
+        {simple, NULL_RESULT, NULL, NULL, 0},
+        {simple, NULL_SOURCE, NULL, NULL, 0},
+        {"class Main { int run(Alias s) { return s.length(); } }",
+         FILE_IMPORTS, "run", "String.length", 1},
+        {simple, BARE_MODULE, "Main.run", "String.length", 1},
+        {"class Main { static class Box { String label = \"x\"; }"
+         " int run(Box b) { return b.label.length(); } }",
+         NORMAL, "run", "String.length", 1},
+        {"import java.util.function.Consumer; class Main {"
+         " void accept() {} void accept(Consumer<String> c) { c.accept(\"x\"); }"
+         " void go() { accept(s -> s.toUpperCase()); } }",
+         NORMAL, "go", "String.toUpperCase", 1},
+        {"import static java.lang.Math.sqrt; class Main {"
+         " double run(double x) { return sqrt(x); } }",
+         NORMAL, "run", "Math.sqrt", 1},
+        {"import java.util.*; class Main {"
+         " void run() { HashMap<String, Integer> m = new HashMap<>(); m.put(\"x\", 1); } }",
+         NORMAL, "run", "HashMap.put", 1},
+        {"class Main { void run(String s) { s.length(); s.length(); } }",
+         NORMAL, "run", "String.length", 2},
+    };
+    const CBMResolvedCall seed = {
+        .caller_qn = "test.seed", .callee_qn = "test.seed.target", .strategy = "seed",
+        .confidence = 0.37f,
+    };
+    CBMImport imports[] = {
+        {.local_name = "Invalid"},
+        {.module_path = "unused.MissingAlias"},
+        {.local_name = "Alias", .module_path = "java.lang.String"},
+        {.local_name = "Alias", .module_path = "java.lang.String"},
+    };
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT(ts_parser_set_language(parser, tree_sitter_java()));
+    size_t count = sizeof(cases) / sizeof(cases[0]);
+    int failed = 0;
+    for (size_t i = 0; i < count; i++) {
+        const char *source = cases[i].source;
+        uint32_t len = (uint32_t)strlen(source);
+        TSTree *tree = ts_parser_parse_string(parser, NULL, source, len);
+        ASSERT_NOT_NULL(tree);
+        TSNode root = ts_tree_root_node(tree);
+        ASSERT_FALSE(ts_node_has_error(root));
+        CBMFileResult empty = {0};
+        CBMFileResult *result = len ? extract_java(source) : &empty;
+        ASSERT_NOT_NULL(result);
+        if (result == &empty)
+            cbm_arena_init(&result->arena);
+        CBMResolvedCallArray extracted = result->resolved_calls;
+        CBMImportArray original_imports = result->imports;
+        if (cases[i].mode == FILE_IMPORTS) {
+            int import_count = (int)(sizeof(imports) / sizeof(imports[0]));
+            result->imports = (CBMImportArray){.items = imports, .count = import_count,
+                                                .cap = import_count};
+        }
+        if (cases[i].mode == BARE_MODULE)
+            result->module_qn = NULL;
+        if (cases[i].mode == NULL_ROOT)
+            root = (TSNode){0};
+        CBMArena *arena = cases[i].mode == NULL_ARENA ? NULL : &result->arena;
+        CBMFileResult *input = cases[i].mode == NULL_RESULT ? NULL : result;
+        const char *input_source = cases[i].mode == NULL_SOURCE ? NULL : source;
+
+        CBMResolvedCallArray outputs[2];
+        void (*resolvers[])(CBMArena *, CBMFileResult *, const char *, int, TSNode) = {
+            cbm_run_java_lsp_c, cbm_run_java_lsp,
+        };
+        for (size_t impl = 0; impl < sizeof(resolvers) / sizeof(resolvers[0]); impl++) {
+            result->resolved_calls = (CBMResolvedCallArray){0};
+            cbm_resolvedcall_push(&result->resolved_calls, &result->arena, seed);
+            resolvers[impl](arena, input, input_source, (int)len, root);
+            CBMResolvedCallArray calls = result->resolved_calls;
+            outputs[impl] = calls;
+            bool matches = calls.count > 0 && jlsp_equal_file_call(&seed, &calls.items[0]);
+            int hits = 0;
+            for (int j = 1; j < calls.count; j++) {
+                const CBMResolvedCall *call = &calls.items[j];
+                if (call->site_start_byte >= call->site_end_byte || call->site_end_byte > len ||
+                    call->source_origin != CBM_SOURCE_ORIGIN_RAW) {
+                    matches = false;
+                }
+                if (cases[i].callee && call->caller_qn && call->callee_qn &&
+                    call->confidence >= 0.5f && strstr(call->caller_qn, cases[i].caller) &&
+                    strstr(call->callee_qn, cases[i].callee)) {
+                    hits++;
+                }
+            }
+            if (cases[i].mode == NORMAL) {
+                matches = matches && calls.count == extracted.count + 1;
+                for (int j = 0; matches && j < extracted.count; j++)
+                    matches = jlsp_equal_file_call(&extracted.items[j], &calls.items[j + 1]);
+            } else if (cases[i].hits == 0) {
+                matches = matches && calls.count == 1;
+            }
+            if (!matches || hits != cases[i].hits) {
+                printf("\n  Java single-file case %zu, implementation %zu got %d rows and %d matching calls\n",
+                       i, impl, calls.count, hits);
+                failed++;
+            }
+        }
+        if (outputs[0].count != outputs[1].count) {
+            printf("\n  Java single-file case %zu count differs between C and Rust (%d/%d)\n",
+                   i, outputs[0].count, outputs[1].count);
+            failed++;
+        }
+        for (int j = 0; j < outputs[0].count && j < outputs[1].count; j++) {
+            if (!jlsp_equal_file_call(&outputs[0].items[j], &outputs[1].items[j])) {
+                const CBMResolvedCall *c = &outputs[0].items[j], *rust = &outputs[1].items[j];
+                printf("\n  Java single-file case %zu row %d differs between C and Rust (%s/%s)\n",
+                       i, j, c->callee_qn ? c->callee_qn : "(null)",
+                       rust->callee_qn ? rust->callee_qn : "(null)");
+                failed++;
+            }
+        }
+
+        result->imports = original_imports;
+        if (result == &empty)
+            cbm_arena_destroy(&result->arena);
+        else
+            cbm_free_result(result);
+        ts_tree_delete(tree);
+    }
+    ts_parser_delete(parser);
+    ASSERT_EQ(0, failed);
+    printf("\n  Compared %zu Java single-file cases in C and Rust.\n", count);
+    PASS();
+}
+
 void suite_java_lsp(void) {
     RUN_TEST(jlsp_type_node_regression);
     RUN_TEST(jlsp_member_lookup_regression);
@@ -4478,6 +4630,7 @@ void suite_java_lsp(void) {
     RUN_TEST(jlsp_file_defs_regression);
     RUN_TEST(jlsp_signature_patch_regression);
     RUN_TEST(jlsp_field_metadata_regression);
+    RUN_TEST(jlsp_single_file_parity);
     /* Strings / java.lang */
     RUN_TEST(jlsp_string_length);
     RUN_TEST(jlsp_string_concat_method);
