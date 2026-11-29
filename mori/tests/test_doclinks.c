@@ -754,7 +754,8 @@ TEST(doclinks_rs_reference_parity_notes_and_bounds) {
         {"Root", "p.other.documented", 2, 0, CBM_DOCLINK_EDGE, 0},
         {"r#shadow", source, 2, 0, CBM_DOCLINK_LOCAL, 0},
         {"third", source, 2, 0, CBM_DOCLINK_LOCAL, 0},
-        {"r#shadow", source, 3, 0, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_MISSING},
+        // This file has no Cargo manifest, so unresolved extern names are graph gaps.
+        {"r#shadow", source, 3, 0, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_GRAPH_GAP},
         {"Root", source, 4, 0, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_GRAPH_GAP},
         {"Root", source, UINT32_MAX, CBM_DOCLINK_FLAG_FILE, CBM_DOCLINK_EDGE, 0},
         {"bad path", source, 4, 0, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_UNPARSEABLE},
