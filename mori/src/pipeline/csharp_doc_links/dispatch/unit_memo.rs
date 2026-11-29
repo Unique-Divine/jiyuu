@@ -19,11 +19,47 @@ unsafe extern "C" {
 
 #[repr(C)]
 #[derive(Default)]
-struct Active {
+pub(super) struct Active {
     ids: *mut c_int,
     count: c_int,
     capacity: c_int,
     failed: bool,
+}
+
+impl Active {
+    pub(super) fn push(&mut self, id: c_int) {
+        if self.count == self.capacity {
+            let capacity = if self.capacity == 0 {
+                16
+            } else {
+                self.capacity * 2
+            };
+            let bytes = capacity as usize * size_of::<c_int>();
+            let grown =
+                unsafe { cbm_alloc(MEMORY_OTHER, bytes) }.cast::<c_int>();
+            if grown.is_null() {
+                self.failed = true;
+                return;
+            }
+            // SAFETY: The old buffer holds count values, and the new one
+            // has room for those values and the directive being recorded.
+            unsafe {
+                if self.count > 0 {
+                    ptr::copy_nonoverlapping(
+                        self.ids,
+                        grown,
+                        self.count as usize,
+                    );
+                    ffi_output::written(grown, self.count as usize);
+                }
+                cbm_free(MEMORY_OTHER, self.ids.cast());
+            }
+            self.ids = grown;
+            self.capacity = capacity;
+        }
+        unsafe { ffi_output::write(self.ids.add(self.count as usize), id) };
+        self.count += 1;
+    }
 }
 
 struct Memo {

@@ -11,6 +11,7 @@ mod resolve_usings;
 mod scope_candidates;
 mod unit_memo;
 mod using_memo;
+mod using_scan;
 
 use super::{Reference, Segment};
 use crate::{ffi_output, native_graph_buffer::Node};
