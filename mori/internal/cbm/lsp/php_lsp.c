@@ -971,8 +971,18 @@ static void flatten_trait_into_class(PHPLSPContext *ctx, CBMTypeRegistry *reg, c
     }
 }
 
-static void process_trait_use(PHPLSPContext *ctx, CBMTypeRegistry *reg, const char *class_qn,
-                              TSNode use_decl) {
+extern void cbm_php_process_trait_use(PHPLSPContext *ctx, CBMTypeRegistry *reg, const char *class_qn,
+                                      const TSNode *node);
+void cbm_php_flatten_trait(PHPLSPContext *ctx, CBMTypeRegistry *reg, const char *class_qn,
+                            const char *trait_qn, const char *alias, const char *method);
+
+void cbm_php_flatten_trait(PHPLSPContext *ctx, CBMTypeRegistry *reg, const char *class_qn,
+                            const char *trait_qn, const char *alias, const char *method) {
+    flatten_trait_into_class(ctx, reg, class_qn, trait_qn, alias, method);
+}
+
+static void process_trait_use_c(PHPLSPContext *ctx, CBMTypeRegistry *reg, const char *class_qn,
+                                TSNode use_decl) {
     /* Collect the named traits and any `as` alias clauses. */
     const char *trait_qns[16];
     int trait_count = 0;
@@ -1067,6 +1077,14 @@ static void process_trait_use(PHPLSPContext *ctx, CBMTypeRegistry *reg, const ch
             }
         }
     }
+}
+
+static void process_trait_use(PHPLSPContext *ctx, CBMTypeRegistry *reg, const char *class_qn,
+                              TSNode use_decl) {
+    if (ctx->use_c_trait_uses)
+        process_trait_use_c(ctx, reg, class_qn, use_decl);
+    else
+        cbm_php_process_trait_use(ctx, reg, class_qn, &use_decl);
 }
 
 /* Where a scan for the first function of reg itself with this receiver and name
