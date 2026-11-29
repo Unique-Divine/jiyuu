@@ -17,6 +17,10 @@ struct JavaContext {
 
 type Arena = *mut c_void;
 
+// The PHP name module declares cbm_arena_sprintf with a typed `*mut Arena` and
+// a `*mut c_char` result; this module keeps the untyped arena pointer. Both
+// name the same C function and pass pointers, so the ABI is identical.
+#[allow(clashing_extern_declarations)]
 unsafe extern "C" {
     fn cbm_java_type_node_text(
         ctx: *mut JavaContext,
