@@ -1,27 +1,15 @@
 //! Resolve declared PHP types to the LSP's arena-owned type records.
 
-use std::ffi::{c_char, c_void};
+use std::ffi::c_void;
 
 use crate::go_eval::native::{
     Type, cbm_type_builtin, cbm_type_named, cbm_type_unknown,
 };
 use crate::native_tree::{BorrowedNode, RawNode};
-
-#[repr(C)]
-struct PhpContext {
-    _opaque: [u8; 0],
-}
+use crate::php_names::{cbm_php_is_builtin_type_name, php_resolve_class_name};
+use crate::php_resolver::native::{PhpContext, cbm_php_node_text};
 
 unsafe extern "C" {
-    fn cbm_php_type_node_text(
-        ctx: *mut PhpContext,
-        node: &RawNode,
-    ) -> *const c_char;
-    fn cbm_php_is_builtin_type_name(name: *const c_char) -> bool;
-    fn php_resolve_class_name(
-        ctx: *mut PhpContext,
-        name: *const c_char,
-    ) -> *const c_char;
     fn cbm_php_type_is_concrete(ty: Type) -> bool;
 }
 
@@ -54,8 +42,7 @@ impl TypeParser {
             }
             _ => {
                 // SAFETY: The live context allocates the node text in its arena.
-                let text =
-                    unsafe { cbm_php_type_node_text(self.ctx, node.as_raw()) };
+                let text = unsafe { cbm_php_node_text(self.ctx, node.as_raw()) };
                 if kind == c"primitive_type" {
                     let name = if text.is_null() {
                         c"mixed".as_ptr()
@@ -89,7 +76,7 @@ impl TypeParser {
 /// the tree parsed from that context's source. The returned type remains
 /// owned by the arena, or is the static unknown type.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_php_parse_type_node(
+pub(crate) unsafe extern "C" fn cbm_php_parse_type_node(
     ctx: *mut PhpContext,
     arena: *mut c_void,
     node: &RawNode,

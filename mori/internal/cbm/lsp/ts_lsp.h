@@ -89,18 +89,28 @@ static inline int ts_import_next(const TSLSPContext *ctx, const char *name, int 
 }
 
 #ifdef CBM_ENABLE_TEST_SEAMS
+const CBMType *cbm_ts_lsp_test_simplify(TSLSPContext *ctx, const CBMType *type);
+void cbm_ts_lsp_test_block_shadow(TSLSPContext *ctx, const char *name, TSNode site);
+const CBMType *cbm_ts_lsp_test_rewrite_import_types(TSLSPContext *ctx, const CBMType *type);
+void cbm_ts_lsp_test_collect_import_aliases(TSLSPContext *ctx, TSNode root);
 // Exercise the Rust type-text parser through the resolver's budget wrapper.
 const CBMType *cbm_ts_lsp_test_parse_type_text(CBMArena *arena, const char *text,
                                               const char *module_qn);
 void cbm_ts_lsp_test_set_type_budget(long budget);
+bool cbm_ts_lsp_test_is_assignable(TSLSPContext *ctx, const CBMType *a, const CBMType *b);
 // Complexity-regression seam: remaining expression-eval budget / warned flag
 // for the calling thread, valid after a cbm_run_ts_lsp on the same thread.
 long cbm_ts_lsp_test_budget_remaining(void);
 bool cbm_ts_lsp_test_budget_warned(void);
+const CBMType *cbm_ts_lsp_test_eval_member_type(TSLSPContext *ctx, const CBMType *object,
+                                               const CBMType *key, bool keyof);
+const CBMType *cbm_ts_lsp_test_eval_conditional(TSLSPContext *ctx, const CBMType *type, int depth);
 // Registry entries/probes visited by the two AST signature passes in the last run.
 unsigned long cbm_ts_lsp_test_signature_lookup_work(void);
 // Inspect signature-index selection and checked walker addition without huge ASTs.
 int cbm_ts_lsp_test_signature_func_index(CBMTypeRegistry *reg, const char *qn);
+int cbm_ts_lsp_test_signature_index_work(CBMTypeRegistry *reg, const char *qn,
+                                         bool force_scan, unsigned long *work);
 int cbm_ts_lsp_test_walk_pending_count(int top, uint32_t count);
 // Maximum recursive calls in one member/method lookup during the last TS LSP run,
 // including attempts rejected by the depth or visited-type guard.
