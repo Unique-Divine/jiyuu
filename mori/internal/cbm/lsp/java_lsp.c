@@ -82,7 +82,7 @@ static bool is_node_kind(TSNode node, const char *kind);
 static TSNode child_by_kind(TSNode parent, const char *kind);
 static const CBMType *box_primitive(CBMArena *a, const char *prim);
 static int count_call_args(TSNode call_node);
-static const CBMType *propagate_template(CBMArena *a, const char *recv_qn, const char *method_name,
+const CBMType *cbm_java_propagate_template(CBMArena *a, const char *recv_qn, const char *method_name,
                                          const CBMType *const *recv_targs, int recv_targ_count,
                                          const CBMType *return_t);
 static bool method_implies_lambda_args(const char *recv_qn, const char *method_name,
@@ -91,6 +91,7 @@ static bool method_implies_lambda_args(const char *recv_qn, const char *method_n
 static void resolve_method_reference(JavaLSPContext *ctx, TSNode mref,
                                      const CBMRegisteredFunc *outer_resolved, int arg_index,
                                      const CBMType *recv_type);
+bool cbm_java_is_map_like(const char *qn);
 static bool is_map_like(const char *qn);
 
 /* ── Built-in primitive table ─────────────────────────────────────── */
@@ -490,7 +491,7 @@ typedef struct {
     const char **import_names;
     const char **import_targets;
     const int *import_kinds;
-} JavaIdentifierView;
+} JavaLookupView;
 
 typedef struct {
     const char *owner;
@@ -498,7 +499,7 @@ typedef struct {
 } JavaFieldReceiver;
 
 extern const CBMType *cbm_java_resolve_identifier(JavaLSPContext *ctx, const char *name,
-                                                 const JavaIdentifierView *view);
+                                                 const JavaLookupView *view);
 extern const CBMType *cbm_java_eval_field_access(JavaLSPContext *ctx, CBMArena *arena,
                                                 const CBMScope *scope, const TSNode *node);
 JavaFieldReceiver cbm_java_field_receiver(const CBMType *type);
@@ -515,10 +516,8 @@ JavaFieldReceiver cbm_java_field_receiver(const CBMType *type) {
     return receiver;
 }
 
-static const CBMType *resolve_identifier_type(JavaLSPContext *ctx, const char *name) {
-    if (!name)
-        return cbm_type_unknown();
-    const JavaIdentifierView view = {
+static JavaLookupView java_lookup_view(const JavaLSPContext *ctx) {
+    return (JavaLookupView){
         .arena = ctx->arena,
         .scope = ctx->current_scope,
         .class_qn = ctx->enclosing_class_qn,
@@ -528,6 +527,12 @@ static const CBMType *resolve_identifier_type(JavaLSPContext *ctx, const char *n
         .import_targets = ctx->import_target_qns,
         .import_kinds = ctx->import_kinds,
     };
+}
+
+static const CBMType *resolve_identifier_type(JavaLSPContext *ctx, const char *name) {
+    if (!name)
+        return cbm_type_unknown();
+    const JavaLookupView view = java_lookup_view(ctx);
     return cbm_java_resolve_identifier(ctx, name, &view);
 }
 
@@ -584,6 +589,78 @@ static bool java_is_project_type(const CBMRegisteredType *rt) {
 
 /* ── Method-invocation evaluation ─────────────────────────────────── */
 
+typedef struct {
+    const char *qn;
+    const CBMType *const *args;
+    int arg_count;
+    bool is_template;
+} JavaMethodReceiver;
+
+extern const CBMType *cbm_java_eval_method_invocation(JavaLSPContext *ctx, const TSNode *node,
+                                                     const JavaLookupView *view,
+                                                     const char *super_qn);
+const CBMType *cbm_java_method_signature(const CBMRegisteredFunc *function);
+JavaMethodReceiver cbm_java_method_receiver(const CBMType *type);
+
+const CBMType *cbm_java_method_signature(const CBMRegisteredFunc *function) {
+    return function ? function->signature : NULL;
+}
+
+JavaMethodReceiver cbm_java_method_receiver(const CBMType *type) {
+    if (type && type->kind == CBM_TYPE_TEMPLATE) {
+        return (JavaMethodReceiver){
+            .qn = type->data.template_type.template_name,
+            .args = type->data.template_type.template_args,
+            .arg_count = type->data.template_type.arg_count,
+            .is_template = true,
+        };
+    }
+    if (type && type->kind == CBM_TYPE_NAMED) {
+        return (JavaMethodReceiver){.qn = type->data.named.qualified_name};
+    }
+    return (JavaMethodReceiver){0};
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+static _Thread_local JavaLSPContext *java_method_reference_ctx;
+static const CBMType *eval_method_invocation_reference(JavaLSPContext *ctx, TSNode node);
+
+const CBMType *java_eval_method_invocation_c(JavaLSPContext *ctx, TSNode node) {
+    JavaLSPContext *previous = java_method_reference_ctx;
+    java_method_reference_ctx = ctx;
+    const CBMType *result = java_eval_expr_type(ctx, node);
+    java_method_reference_ctx = previous;
+    return result;
+}
+#endif
+
+static const CBMType *eval_method_invocation(JavaLSPContext *ctx, TSNode node) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (ctx == java_method_reference_ctx)
+        return eval_method_invocation_reference(ctx, node);
+#endif
+    const JavaLookupView view = java_lookup_view(ctx);
+    return cbm_java_eval_method_invocation(ctx, &node, &view, ctx->enclosing_super_qn);
+}
+
+static bool is_map_like(const char *qn) {
+    static const char *known[] = {
+        "java.util.Map",
+        "java.util.HashMap",
+        "java.util.TreeMap",
+        "java.util.LinkedHashMap",
+        "java.util.concurrent.ConcurrentHashMap",
+        "java.util.concurrent.ConcurrentMap",
+        NULL,
+    };
+    for (int i = 0; known[i]; i++) {
+        if (strcmp(known[i], qn) == 0)
+            return true;
+    }
+    return false;
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
 static const CBMType *java_return_type_of(const CBMRegisteredFunc *f) {
     if (!f || !f->signature)
         return cbm_type_unknown();
@@ -624,23 +701,6 @@ static bool is_value_typed_container(const char *qn) {
         "java.util.stream.Stream", "java.util.Queue",
         "java.util.Deque",         "java.util.ArrayDeque",
         "java.util.PriorityQueue", NULL,
-    };
-    for (int i = 0; known[i]; i++) {
-        if (strcmp(known[i], qn) == 0)
-            return true;
-    }
-    return false;
-}
-
-static bool is_map_like(const char *qn) {
-    static const char *known[] = {
-        "java.util.Map",
-        "java.util.HashMap",
-        "java.util.TreeMap",
-        "java.util.LinkedHashMap",
-        "java.util.concurrent.ConcurrentHashMap",
-        "java.util.concurrent.ConcurrentMap",
-        NULL,
     };
     for (int i = 0; known[i]; i++) {
         if (strcmp(known[i], qn) == 0)
@@ -709,7 +769,7 @@ static const CBMType *substitute_generic_return(JavaLSPContext *ctx, const char 
     return fallback;
 }
 
-static const CBMType *eval_method_invocation(JavaLSPContext *ctx, TSNode node) {
+static const CBMType *eval_method_invocation_reference(JavaLSPContext *ctx, TSNode node) {
     TSNode obj = ts_node_child_by_field_name(node, "object", 6);
     TSNode name_node = ts_node_child_by_field_name(node, "name", 4);
     if (ts_node_is_null(name_node))
@@ -788,7 +848,7 @@ static const CBMType *eval_method_invocation(JavaLSPContext *ctx, TSNode node) {
                     subst = ret;
                 /* Wrap NAMED carriers (Stream, Iterator, Optional, ...) as
                  * TEMPLATE so chained methods retain type-arg context. */
-                subst = propagate_template(ctx->arena, base_qn, mname,
+                subst = cbm_java_propagate_template(ctx->arena, base_qn, mname,
                                            base->data.template_type.template_args,
                                            base->data.template_type.arg_count, subst);
                 return subst;
@@ -807,6 +867,8 @@ static const CBMType *eval_method_invocation(JavaLSPContext *ctx, TSNode node) {
     }
     return cbm_type_unknown();
 }
+
+#endif
 
 /* `new Foo<T>()` */
 static const CBMType *eval_object_creation(JavaLSPContext *ctx, TSNode node) {
@@ -2084,7 +2146,7 @@ static bool method_implies_lambda_args(const char *recv_qn, const char *method_n
  * String inside the filter lambda — without propagation, stream() would
  * return bare NAMED(Stream) with no template args, and the SAM binder
  * couldn't substitute T0. */
-static const CBMType *propagate_template(CBMArena *a, const char *recv_qn, const char *method_name,
+const CBMType *cbm_java_propagate_template(CBMArena *a, const char *recv_qn, const char *method_name,
                                          const CBMType *const *recv_targs, int recv_targ_count,
                                          const CBMType *return_t) {
     if (!return_t || return_t->kind != CBM_TYPE_NAMED)

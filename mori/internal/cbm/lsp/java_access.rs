@@ -13,18 +13,18 @@ use crate::java_type_node::{
 };
 use crate::native_tree::{BorrowedNode, RawNode};
 
-const STATIC_IMPORT: c_int = 1;
+pub(crate) const STATIC_IMPORT: c_int = 1;
 
 #[repr(C)]
-struct IdentifierView {
-    arena: *mut c_void,
-    scope: *const c_void,
-    class_qn: *const c_char,
+pub(crate) struct LookupView {
+    pub(crate) arena: *mut c_void,
+    pub(crate) scope: *const c_void,
+    pub(crate) class_qn: *const c_char,
     enclosing_classes: *const *const c_char,
     enclosing_depth: c_int,
-    import_names: *const *const c_char,
-    import_targets: *const *const c_char,
-    import_kinds: *const c_int,
+    pub(crate) import_names: *const *const c_char,
+    pub(crate) import_targets: *const *const c_char,
+    pub(crate) import_kinds: *const c_int,
 }
 
 #[repr(C)]
@@ -34,8 +34,11 @@ struct FieldReceiver {
 }
 
 unsafe extern "C" {
-    fn cbm_scope_lookup(scope: *const c_void, name: *const c_char) -> Type;
-    fn cbm_type_is_unknown(ty: Type) -> bool;
+    pub(crate) fn cbm_scope_lookup(
+        scope: *const c_void,
+        name: *const c_char,
+    ) -> Type;
+    pub(crate) fn cbm_type_is_unknown(ty: Type) -> bool;
     fn java_lookup_field_type(
         ctx: *mut JavaContext,
         class_qn: *const c_char,
@@ -57,7 +60,7 @@ unsafe fn known(ty: Type) -> Option<Type> {
 unsafe extern "C" fn cbm_java_resolve_identifier(
     ctx: *mut JavaContext,
     name: *const c_char,
-    view: &IdentifierView,
+    view: &LookupView,
 ) -> Type {
     // SAFETY: The scope, enclosing classes, import rows, and arena belong to
     // the same context. Import iteration updates its index without moving rows.
