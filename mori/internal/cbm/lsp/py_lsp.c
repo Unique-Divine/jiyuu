@@ -1713,7 +1713,8 @@ static const CBMType *py_func_return_type_recv(PyLSPContext *ctx, const char *fu
  * no template args -> UNKNOWN. */
 /* Bind a `for X in ...` target. Supports identifier (single binding) and
  * pattern_list / tuple_pattern (destructure tuple element type). */
-static void py_bind_for_target(PyLSPContext *ctx, TSNode left, const CBMType *elem_type) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+static void py_bind_for_target_c(PyLSPContext *ctx, TSNode left, const CBMType *elem_type) {
     if (ts_node_is_null(left) || !ctx)
         return;
     const char *lk = ts_node_type(left);
@@ -1759,6 +1760,7 @@ static void py_bind_for_target(PyLSPContext *ctx, TSNode left, const CBMType *el
         }
     }
 }
+#endif
 
 static const CBMType *py_iterable_element_type(PyLSPContext *ctx, const CBMType *iter_type) {
     if (!iter_type)
@@ -1905,6 +1907,10 @@ static PyExpressionView py_expression_view(const CBMType *type) {
                                   .name = type->data.template_type.template_name,
                                   .children = type->data.template_type.template_args,
                                   .count = type->data.template_type.arg_count};
+    case CBM_TYPE_TUPLE:
+        return (PyExpressionView){.kind = PY_EXPRESSION_TUPLE,
+                                  .children = type->data.tuple.elems,
+                                  .count = type->data.tuple.count};
     case CBM_TYPE_UNION:
         return (PyExpressionView){.kind = PY_EXPRESSION_UNION,
                                   .children = type->data.union_type.members,
@@ -1979,26 +1985,27 @@ static const CBMType *py_expression_make(PyLSPContext *ctx, PyExpressionKind kin
     }
 }
 
+static const PyExpressionNative py_expression_native = {
+    .eval = py_expression_eval,
+    .text = py_expression_text,
+    .view = py_expression_view,
+    .resolve_alias = cbm_type_resolve_alias,
+    .binding = py_expression_binding,
+    .symbol = py_expression_symbol,
+    .class_exists = py_expression_class_exists,
+    .method = py_expression_method,
+    .field = py_lookup_field,
+    .module_member = py_expression_module_member,
+    .qualify = py_expression_qualify,
+    .is_submodule = py_expression_is_submodule,
+    .return_type = py_func_return_type_recv,
+    .annotation = py_resolve_annotation,
+    .element = py_iterable_element_type,
+    .make = py_expression_make,
+};
+
 static const CBMType *py_eval_expr_type_uncached(PyLSPContext *ctx, TSNode node) {
-    static const PyExpressionNative native = {
-        .eval = py_expression_eval,
-        .text = py_expression_text,
-        .view = py_expression_view,
-        .resolve_alias = cbm_type_resolve_alias,
-        .binding = py_expression_binding,
-        .symbol = py_expression_symbol,
-        .class_exists = py_expression_class_exists,
-        .method = py_expression_method,
-        .field = py_lookup_field,
-        .module_member = py_expression_module_member,
-        .qualify = py_expression_qualify,
-        .is_submodule = py_expression_is_submodule,
-        .return_type = py_func_return_type_recv,
-        .annotation = py_resolve_annotation,
-        .element = py_iterable_element_type,
-        .make = py_expression_make,
-    };
-    return mori_py_eval_uncached(ctx, ctx ? ctx->arena : NULL, &native, &node);
+    return mori_py_eval_uncached(ctx, ctx ? ctx->arena : NULL, &py_expression_native, &node);
 }
 
 /* ── py_eval_expr_type memoization + guards (issues #710, #720) ──────────
@@ -2176,7 +2183,15 @@ const CBMType *cbm_py_lsp_test_eval(PyLSPContext *ctx, TSNode node) {
 
 /* ── statement processing: bind from assignments, for-loops, with-as ──── */
 
-static void py_process_statement(PyLSPContext *ctx, TSNode node) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+static _Thread_local bool py_test_use_c_statement;
+static void py_walk_if_statement_c(PyLSPContext *ctx, TSNode node);
+
+void cbm_py_lsp_test_use_c_statement(bool enabled) {
+    py_test_use_c_statement = enabled;
+}
+
+static void py_process_statement_c(PyLSPContext *ctx, TSNode node) {
     if (!ctx || ctx->eval_failure || ts_node_is_null(node))
         return;
     const char *k = ts_node_type(node);
@@ -2481,6 +2496,135 @@ static void py_process_statement(PyLSPContext *ctx, TSNode node) {
         }
         return;
     }
+}
+
+#endif
+
+typedef struct {
+    const char *target;
+    bool lexical_alias;
+} PyStatementCallable;
+
+typedef struct {
+    PyStatementCallable (*callable)(PyLSPContext *, const TSNode *);
+    void (*reference)(PyLSPContext *, const char *, const char *, const TSNode *, const char *);
+    void (*bind)(PyLSPContext *, const char *, const CBMType *, const char *);
+    void (*lambda)(PyLSPContext *, const char *, const TSNode *);
+    void (*dictionary)(PyLSPContext *, const char *, const TSNode *);
+    void (*register_field)(PyLSPContext *, const char *, const char *, const CBMType *);
+    void (*invalidate)(PyLSPContext *, const TSNode *);
+    void (*walk)(PyLSPContext *, const TSNode *);
+    CBMScope *(*push_scope)(PyLSPContext *);
+    void (*restore_scope)(PyLSPContext *, CBMScope *);
+    const CBMType *(*lookup)(PyLSPContext *, const char *);
+} PyStatementNative;
+
+extern void mori_py_process_statement(PyLSPContext *, CBMArena *, const PyExpressionNative *,
+                                       const PyStatementNative *, const TSNode *, bool, const char *);
+extern void mori_py_bind_for_target(PyLSPContext *, CBMArena *, const PyExpressionNative *,
+                                    const PyStatementNative *, const TSNode *, const CBMType *);
+extern void mori_py_walk_if(PyLSPContext *, CBMArena *, const PyExpressionNative *,
+                            const PyStatementNative *, const TSNode *);
+
+static PyStatementCallable py_statement_callable(PyLSPContext *ctx, const TSNode *node) {
+    CBM_MSAN_WRITTEN(node, sizeof(*node));
+    PyStatementCallable proof = {0};
+    proof.target = py_exact_callable_target(ctx, *node, &proof.lexical_alias);
+    return proof;
+}
+
+static void py_statement_reference(PyLSPContext *ctx, const char *target, const char *name,
+                                    const TSNode *node, const char *strategy) {
+    CBM_MSAN_WRITTEN(node, sizeof(*node));
+    py_emit_resolved_reference(ctx, target, name, *node, strategy);
+}
+
+static void py_statement_bind(PyLSPContext *ctx, const char *name, const CBMType *type,
+                               const char *callable) {
+    if (callable)
+        py_scope_bind_callable(ctx, name, type, callable);
+    else
+        py_scope_bind(ctx, name, type);
+}
+
+static void py_statement_lambda(PyLSPContext *ctx, const char *name, const TSNode *node) {
+    CBM_MSAN_WRITTEN(node, sizeof(*node));
+    py_register_lambda(ctx, name, *node);
+}
+
+static void py_statement_dictionary(PyLSPContext *ctx, const char *name, const TSNode *node) {
+    CBM_MSAN_WRITTEN(node, sizeof(*node));
+    py_register_dict_literal(ctx, name, *node);
+}
+
+static void py_statement_invalidate(PyLSPContext *ctx, const TSNode *node) {
+    CBM_MSAN_WRITTEN(node, sizeof(*node));
+    py_invalidate_possible_bindings(ctx, *node, 0);
+}
+
+static void py_statement_walk(PyLSPContext *ctx, const TSNode *node) {
+    CBM_MSAN_WRITTEN(node, sizeof(*node));
+    py_resolve_calls_in(ctx, *node);
+}
+
+static CBMScope *py_statement_push_scope(PyLSPContext *ctx) {
+    CBMScope *saved = ctx->current_scope;
+    ctx->current_scope = py_scope_push_checked(ctx);
+    return saved;
+}
+
+static const CBMType *py_statement_lookup(PyLSPContext *ctx, const char *name) {
+    return cbm_scope_lookup(ctx->current_scope, name);
+}
+
+static const PyStatementNative py_statement_native = {
+    .callable = py_statement_callable,
+    .reference = py_statement_reference,
+    .bind = py_statement_bind,
+    .lambda = py_statement_lambda,
+    .dictionary = py_statement_dictionary,
+    .register_field = py_register_instance_field,
+    .invalidate = py_statement_invalidate,
+    .walk = py_statement_walk,
+    .push_scope = py_statement_push_scope,
+    .restore_scope = py_scope_restore,
+    .lookup = py_statement_lookup,
+};
+
+static void py_bind_for_target(PyLSPContext *ctx, TSNode node, const CBMType *type) {
+    if (!ctx || ts_node_is_null(node))
+        return;
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (py_test_use_c_statement) {
+        py_bind_for_target_c(ctx, node, type);
+        return;
+    }
+#endif
+    mori_py_bind_for_target(ctx, ctx->arena, &py_expression_native, &py_statement_native,
+                            &node, type);
+}
+
+static void py_process_statement(PyLSPContext *ctx, TSNode node) {
+    if (!ctx || ctx->eval_failure || ts_node_is_null(node))
+        return;
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (py_test_use_c_statement) {
+        py_process_statement_c(ctx, node);
+        return;
+    }
+#endif
+    mori_py_process_statement(ctx, ctx->arena, &py_expression_native, &py_statement_native,
+                               &node, ctx->class_body_outer_scope != NULL, ctx->enclosing_class_qn);
+}
+
+static void py_walk_if_statement(PyLSPContext *ctx, TSNode node) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (py_test_use_c_statement) {
+        py_walk_if_statement_c(ctx, node);
+        return;
+    }
+#endif
+    mori_py_walk_if(ctx, ctx->arena, &py_expression_native, &py_statement_native, &node);
 }
 
 /* ── Recursive walker: process statements + emit resolved_calls ── */
@@ -2813,6 +2957,7 @@ static void py_emit_call_for(PyLSPContext *ctx, TSNode call_node) {
                     ctx->class_body_outer_scope != NULL);
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 /* Detect `isinstance(x, T)` / `isinstance(x, (T1, T2))` and return
  * (var_name, narrowed_type). Returns true on match. */
 static bool py_match_isinstance(PyLSPContext *ctx, TSNode call_node, char **out_name,
@@ -3005,7 +3150,7 @@ static bool py_block_terminates(TSNode block) {
  * applies, then recurse. If the consequence terminates (return/raise),
  * apply the negated narrow to the *enclosing* scope so subsequent
  * statements see the narrowed type. */
-static void py_walk_if_statement(PyLSPContext *ctx, TSNode if_node) {
+static void py_walk_if_statement_c(PyLSPContext *ctx, TSNode if_node) {
     TSNode cond = ts_node_child_by_field_name(if_node, "condition", 9);
     TSNode body = ts_node_child_by_field_name(if_node, "consequence", 11);
     TSNode alt = ts_node_child_by_field_name(if_node, "alternative", 11);
@@ -3102,6 +3247,8 @@ static void py_walk_if_statement(PyLSPContext *ctx, TSNode if_node) {
         }
     }
 }
+
+#endif
 
 /* If `recv` is a user-defined NAMED type that defines `dunder`, emit a CALLS
  * edge to that dunder method (operator-overload / subscript desugaring).  This

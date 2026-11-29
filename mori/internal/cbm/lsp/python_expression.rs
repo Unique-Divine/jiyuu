@@ -9,41 +9,51 @@ use crate::native_tree::{BorrowedNode as Node, RawNode};
 use crate::native_type_registry::{Arena, cbm_arena_alloc};
 use crate::python_walk::dunder;
 
-type Context = *mut c_void;
-type Name = *const c_char;
+pub(crate) type Context = *mut c_void;
+pub(crate) type Name = *const c_char;
 
 #[repr(transparent)]
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct Kind(c_int);
+pub(crate) struct Kind(c_int);
 
 impl Kind {
-    const UNKNOWN: Self = Self(0);
-    const NAMED: Self = Self(1);
-    const BUILTIN: Self = Self(2);
+    pub(crate) const UNKNOWN: Self = Self(0);
+    pub(crate) const NAMED: Self = Self(1);
+    pub(crate) const BUILTIN: Self = Self(2);
     const TEMPLATE: Self = Self(3);
     const TUPLE: Self = Self(4);
-    const UNION: Self = Self(5);
+    pub(crate) const UNION: Self = Self(5);
     const MODULE: Self = Self(6);
     const CALLABLE: Self = Self(7);
     const OPTIONAL: Self = Self(9);
 }
 
 #[repr(C)]
-struct View {
-    kind: Kind,
-    name: Name,
+pub(crate) struct View {
+    pub(crate) kind: Kind,
+    pub(crate) name: Name,
     children: *const Type,
     count: c_int,
     returns: Type,
 }
 
 impl View {
-    fn name(&self) -> Option<&CStr> {
+    pub(crate) fn tuple_children(&self) -> &[Type] {
+        if self.kind == Kind::TUPLE
+            || (self.kind == Kind::TEMPLATE && self.name() == Some(c"tuple"))
+        {
+            self.children()
+        } else {
+            &[]
+        }
+    }
+
+    pub(crate) fn name(&self) -> Option<&CStr> {
         // SAFETY: The native view lends a NUL-terminated name, when present.
         (!self.name.is_null()).then(|| unsafe { CStr::from_ptr(self.name) })
     }
 
-    fn children(&self) -> &[Type] {
+    pub(crate) fn children(&self) -> &[Type] {
         if self.children.is_null() || self.count <= 0 {
             return &[];
         }
@@ -66,7 +76,7 @@ struct ModuleMember {
 }
 
 #[repr(C)]
-struct Native {
+pub(crate) struct Native {
     eval: unsafe extern "C" fn(Context, *const RawNode) -> Type,
     text: unsafe extern "C" fn(Context, *const RawNode) -> *mut c_char,
     view: unsafe extern "C" fn(Type) -> View,
@@ -89,36 +99,63 @@ unsafe extern "C" {
     fn atoi(input: Name) -> c_int;
 }
 
-struct Expression<'a> {
+pub(crate) struct Expression<'a> {
     context: Context,
-    arena: *mut Arena,
+    pub(crate) arena: *mut Arena,
     native: &'a Native,
 }
 
-fn unknown() -> Type {
+pub(crate) fn unknown() -> Type {
     // SAFETY: The unknown type is a native static singleton.
     unsafe { cbm_type_unknown() }
 }
 
-impl Expression<'_> {
-    fn eval(&self, node: Option<Node<'_>>) -> Type {
+impl<'a> Expression<'a> {
+    pub(crate) fn new(
+        context: Context,
+        arena: *mut Arena,
+        native: &'a Native,
+    ) -> Self {
+        Self {
+            context,
+            arena,
+            native,
+        }
+    }
+
+    pub(crate) fn annotation(&self, text: Name) -> Type {
+        // SAFETY: C borrows the live annotation and file scope.
+        unsafe { (self.native.annotation)(self.context, text) }
+    }
+
+    pub(crate) fn element(&self, ty: Type) -> Type {
+        // SAFETY: C borrows the live type and file arena.
+        unsafe { (self.native.element)(self.context, ty) }
+    }
+
+    pub(crate) fn eval(&self, node: Option<Node<'_>>) -> Type {
         // SAFETY: The caller keeps the context and the operand's tree alive.
         node.map_or_else(unknown, |node| unsafe {
             (self.native.eval)(self.context, node.as_raw())
         })
     }
 
-    fn text(&self, node: Node<'_>) -> *mut c_char {
+    pub(crate) fn text(&self, node: Node<'_>) -> *mut c_char {
         // SAFETY: C copies the borrowed node text into the file arena.
         unsafe { (self.native.text)(self.context, node.as_raw()) }
     }
 
-    fn view(&self, ty: Type) -> View {
+    pub(crate) fn view(&self, ty: Type) -> View {
         // SAFETY: The native view accepts arena types and null.
         unsafe { (self.native.view)(ty) }
     }
 
-    fn make(&self, kind: Kind, name: Name, children: &[Type]) -> Type {
+    pub(crate) fn make(
+        &self,
+        kind: Kind,
+        name: Name,
+        children: &[Type],
+    ) -> Type {
         // SAFETY: Rust initialized every element and the native constructor
         // copies any child array or name it retains.
         unsafe {
@@ -137,7 +174,7 @@ impl Expression<'_> {
         self.make(Kind::BUILTIN, name.as_ptr(), &[])
     }
 
-    fn template(&self, name: &CStr, args: &[Type]) -> Type {
+    pub(crate) fn template(&self, name: &CStr, args: &[Type]) -> Type {
         self.make(Kind::TEMPLATE, name.as_ptr(), args)
     }
 
@@ -146,12 +183,12 @@ impl Expression<'_> {
         unsafe { (self.native.qualify)(self.context, module, member) }
     }
 
-    fn returns(&self, function: Name, receiver: Name) -> Type {
+    pub(crate) fn returns(&self, function: Name, receiver: Name) -> Type {
         // SAFETY: The callback reads the named function from the live registry.
         unsafe { (self.native.return_type)(self.context, function, receiver) }
     }
 
-    fn method(&self, ty: Name, member: Name) -> Option<Name> {
+    pub(crate) fn method(&self, ty: Name, member: Name) -> Option<Name> {
         // SAFETY: Both names are borrowed from the live arena or static text.
         let method = unsafe { (self.native.method)(self.context, ty, member) };
         (!method.is_null()).then_some(method)
