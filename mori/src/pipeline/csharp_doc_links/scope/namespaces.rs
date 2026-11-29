@@ -1,0 +1,198 @@
+//! Find and create namespace paths in the native C# scope index.
+
+use super::super::NAME_CAPACITY;
+use super::{MAX_NEST, NONE};
+use crate::native_hash_table::{HashTable, cbm_ht_get, cbm_ht_set};
+use std::ffi::{CStr, c_char, c_int, c_void};
+use std::io::Write as _;
+use std::{ptr, slice};
+
+const KEY_CAPACITY: usize = NAME_CAPACITY + 16;
+const INITIAL_CAPACITY: c_int = 256;
+
+#[repr(C)]
+struct Namespace {
+    parent: c_int,
+    depth: c_int,
+    name: *const c_char,
+    declared: bool,
+    product: bool,
+    standard: bool,
+}
+
+#[repr(C)]
+struct NamespaceTable {
+    rows: *mut *mut Namespace,
+    count: *mut c_int,
+    capacity: *mut c_int,
+    keys: *mut HashTable,
+    index: *mut c_void,
+    allocate: unsafe extern "C" fn(*mut c_void, usize) -> *mut c_void,
+    duplicate:
+        unsafe extern "C" fn(*mut c_void, *const c_char, usize) -> *const c_char,
+}
+
+fn format_key(output: &mut [u8], parent: c_int, name: &[u8]) -> Option<usize> {
+    if name.is_empty() || name.len() >= NAME_CAPACITY {
+        return None;
+    }
+    let capacity = output.len();
+    let mut writer = output;
+    write!(writer, "{parent}\x1f").ok()?;
+    // snprintf with a string precision ends at the first NUL within the span.
+    let count = name
+        .iter()
+        .position(|&byte| byte == 0)
+        .unwrap_or(name.len());
+    writer.write_all(&name[..count]).ok()?;
+    writer.write_all(b"\0").ok()?;
+    Some(capacity - writer.len() - 1)
+}
+
+fn get(keys: *const HashTable, key: &[u8]) -> c_int {
+    // SAFETY: The caller provides a native table and a NUL-terminated key.
+    let id = unsafe { cbm_ht_get(keys, key.as_ptr().cast()) } as isize;
+    if id > 0 { (id - 1) as c_int } else { NONE }
+}
+
+impl NamespaceTable {
+    fn depth(&self, id: c_int) -> c_int {
+        // SAFETY: The current or newly created namespace belongs to this table.
+        unsafe { (*(*self.rows).add(id as usize)).depth }
+    }
+
+    fn ensure_capacity(&self, count: c_int) -> Option<()> {
+        // SAFETY: The index supplies its live namespace pointers and capacity.
+        let capacity = unsafe { *self.capacity };
+        if count < capacity {
+            return Some(());
+        }
+        let grown_capacity = if capacity > 0 {
+            capacity.checked_mul(2)?
+        } else {
+            INITIAL_CAPACITY
+        };
+        let bytes =
+            (grown_capacity as usize).checked_mul(size_of::<Namespace>())?;
+        let grown =
+            unsafe { (self.allocate)(self.index, bytes) }.cast::<Namespace>();
+        if grown.is_null() {
+            return None;
+        }
+        // SAFETY: The arena allocation holds the existing rows and the next row.
+        unsafe {
+            if count > 0 {
+                ptr::copy_nonoverlapping(*self.rows, grown, count as usize);
+            }
+            *self.rows = grown;
+            *self.capacity = grown_capacity;
+        }
+        Some(())
+    }
+
+    fn make(&self, parent: c_int, name: &[u8]) -> Option<c_int> {
+        let mut key = [0u8; KEY_CAPACITY];
+        let key_len = format_key(&mut key, parent, name)?;
+        let found = get(self.keys, &key);
+        if found >= 0 {
+            return Some(found);
+        }
+        // SAFETY: The index still owns the live count and arena allocator.
+        let id = unsafe { *self.count };
+        self.ensure_capacity(id)?;
+        let stored_key = unsafe {
+            (self.duplicate)(self.index, key.as_ptr().cast(), key_len)
+        };
+        let stored_name = unsafe {
+            (self.duplicate)(self.index, name.as_ptr().cast(), name.len())
+        };
+        if stored_key.is_null() || stored_name.is_null() {
+            return None;
+        }
+        let namespace = Namespace {
+            parent,
+            depth: self.depth(parent) + 1,
+            name: stored_name,
+            declared: false,
+            product: false,
+            standard: false,
+        };
+        // SAFETY: Capacity is reserved and both strings live with the index arena.
+        unsafe {
+            (*self.rows).add(id as usize).write(namespace);
+            *self.count = id + 1;
+            cbm_ht_set(
+                self.keys,
+                stored_key,
+                ptr::without_provenance_mut((id + 1) as usize),
+            );
+        }
+        Some(id)
+    }
+
+    fn make_path(&self, start: c_int, mut path: &[u8]) -> Option<c_int> {
+        let mut current = start;
+        while current >= 0 && !path.is_empty() {
+            if self.depth(current) >= MAX_NEST {
+                return None;
+            }
+            let dot = path.iter().position(|&byte| byte == b'.');
+            current = self.make(current, &path[..dot.unwrap_or(path.len())])?;
+            path = dot.map_or(&[], |dot| &path[dot + 1..]);
+        }
+        Some(current)
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_cs_doclink_namespace_key(
+    output: *mut c_char,
+    capacity: usize,
+    parent: c_int,
+    name: *const c_char,
+    len: usize,
+) -> bool {
+    if capacity == 0 || len == 0 || len >= NAME_CAPACITY {
+        return false;
+    }
+    // SAFETY: The caller provides a readable segment span and writable key storage.
+    let name = unsafe { slice::from_raw_parts(name.cast(), len) };
+    let mut key = [0; KEY_CAPACITY];
+    let Some(written) = format_key(&mut key, parent, name) else {
+        return false;
+    };
+    if written >= capacity {
+        return false;
+    }
+    unsafe {
+        ptr::copy_nonoverlapping(key.as_ptr(), output.cast(), written + 1)
+    };
+    true
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_cs_doclink_find_namespace(
+    keys: *const HashTable,
+    parent: c_int,
+    name: *const c_char,
+    len: usize,
+) -> c_int {
+    if len == 0 || len >= NAME_CAPACITY {
+        return NONE;
+    }
+    // SAFETY: The lookup's segment and hash table are live for this call.
+    let name = unsafe { slice::from_raw_parts(name.cast(), len) };
+    let mut key = [0u8; KEY_CAPACITY];
+    format_key(&mut key, parent, name).map_or(NONE, |_| get(keys, &key))
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_cs_doclink_make_namespace_path(
+    table: *const NamespaceTable,
+    parent: c_int,
+    path: *const c_char,
+) -> c_int {
+    // SAFETY: The builder supplies an exclusive index and an arena-owned C string.
+    let (table, path) = unsafe { (&*table, CStr::from_ptr(path)) };
+    table.make_path(parent, path.to_bytes()).unwrap_or(NONE)
+}

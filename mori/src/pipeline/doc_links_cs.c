@@ -757,7 +757,14 @@ static bool cs_ci_suffix(const char *s, const char *sfx) {
 
 /* ── Namespaces ──────────────────────────────────────────────────── */
 
-static bool ns_key(char *key, size_t cap, int parent, const char *seg, size_t len) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+static atomic_bool cs_test_use_c_namespaces;
+
+void cbm_doclink_cs_test_use_c_namespaces(bool on) {
+    atomic_store(&cs_test_use_c_namespaces, on);
+}
+
+static bool ns_key_c(char *key, size_t cap, int parent, const char *seg, size_t len) {
     if (len == 0 || len >= CS_NAME_BUF) {
         return false;
     }
@@ -766,9 +773,9 @@ static bool ns_key(char *key, size_t cap, int parent, const char *seg, size_t le
 }
 
 /* The namespace `seg` directly under `parent`, or CS_NONE. */
-static int ns_find(const cs_index_t *ix, int parent, const char *seg, size_t len) {
+static int ns_find_c(const cs_index_t *ix, int parent, const char *seg, size_t len) {
     char key[CS_NAME_BUF + CBM_SZ_16];
-    if (!ns_key(key, sizeof(key), parent, seg, len)) {
+    if (!ns_key_c(key, sizeof(key), parent, seg, len)) {
         return CS_NONE;
     }
     intptr_t v = (intptr_t)cbm_ht_get(ix->ns_by_key, key);
@@ -777,10 +784,10 @@ static int ns_find(const cs_index_t *ix, int parent, const char *seg, size_t len
 
 /* The same, created when it is not there yet. CS_NONE for a name that is
  * none, and when memory ran out. */
-static int ns_make(cs_index_t *ix, int parent, const char *seg, size_t len) {
-    int found = ns_find(ix, parent, seg, len);
+static int ns_make_c(cs_index_t *ix, int parent, const char *seg, size_t len) {
+    int found = ns_find_c(ix, parent, seg, len);
     char key[CS_NAME_BUF + CBM_SZ_16];
-    if (found >= 0 || !ns_key(key, sizeof(key), parent, seg, len)) {
+    if (found >= 0 || !ns_key_c(key, sizeof(key), parent, seg, len)) {
         return found;
     }
     if (ix->nnss >= ix->nscap) {
@@ -811,7 +818,7 @@ static int ns_make(cs_index_t *ix, int parent, const char *seg, size_t len) {
  * on the way; CS_NONE for a bad name, when memory ran out, and past the
  * scanner's nesting limit: a scope read back from the store is held to the
  * limit its writer keeps (every enclosing namespace is a lookup step). */
-static int ns_make_path(cs_index_t *ix, int from, const char *path) {
+static int ns_make_path_c(cs_index_t *ix, int from, const char *path) {
     int ns = from;
     for (const char *p = path; ns >= 0 && *p;) {
         if (ix->nss[ns].depth >= CS_MAX_NEST) {
@@ -819,10 +826,65 @@ static int ns_make_path(cs_index_t *ix, int from, const char *path) {
         }
         const char *dot = strchr(p, '.');
         size_t n = dot ? (size_t)(dot - p) : strlen(p);
-        ns = ns_make(ix, ns, p, n);
+        ns = ns_make_c(ix, ns, p, n);
         p = dot ? dot + SKIP_ONE : p + n;
     }
     return ns;
+}
+#endif
+
+typedef struct {
+    cs_ns_t **rows;
+    int *count;
+    int *capacity;
+    CBMHashTable *keys;
+    cs_index_t *index;
+    void *(*allocate)(cs_index_t *, size_t);
+    const char *(*duplicate)(cs_index_t *, const char *, size_t);
+} cs_namespace_table_t;
+
+static const char *namespace_duplicate(cs_index_t *ix, const char *bytes, size_t length) {
+    return ix_strndup(ix, bytes, length);
+}
+
+extern bool mori_cs_doclink_namespace_key(char *key, size_t cap, int parent, const char *seg,
+                                           size_t len);
+extern int mori_cs_doclink_find_namespace(const CBMHashTable *keys, int parent, const char *seg,
+                                           size_t len);
+extern int mori_cs_doclink_make_namespace_path(const cs_namespace_table_t *table, int parent,
+                                                const char *path);
+
+_Static_assert(CS_NAME_BUF == 513 && CBM_SZ_16 == 16 && CBM_SZ_256 == 256 && CS_MAX_NEST == 64,
+               "C# namespace table ABI");
+
+static bool ns_key(char *key, size_t cap, int parent, const char *seg, size_t len) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&cs_test_use_c_namespaces)) {
+        return ns_key_c(key, cap, parent, seg, len);
+    }
+#endif
+    return mori_cs_doclink_namespace_key(key, cap, parent, seg, len);
+}
+
+static int ns_find(const cs_index_t *ix, int parent, const char *seg, size_t len) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&cs_test_use_c_namespaces)) {
+        return ns_find_c(ix, parent, seg, len);
+    }
+#endif
+    return mori_cs_doclink_find_namespace(ix->ns_by_key, parent, seg, len);
+}
+
+static int ns_make_path(cs_index_t *ix, int parent, const char *path) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&cs_test_use_c_namespaces)) {
+        return ns_make_path_c(ix, parent, path);
+    }
+#endif
+    const cs_namespace_table_t table = {
+        &ix->nss, &ix->nnss, &ix->nscap, ix->ns_by_key, ix, ix_alloc, namespace_duplicate,
+    };
+    return mori_cs_doclink_make_namespace_path(&table, parent, path);
 }
 
 /* ── Scope blob parsing ──────────────────────────────────────────── */

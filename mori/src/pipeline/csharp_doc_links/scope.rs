@@ -1,6 +1,7 @@
 //! Read the cs1 scope records into the resolver's arena-owned tables.
 
 mod location;
+mod namespaces;
 mod node_binding;
 mod rejected;
 mod signature;
