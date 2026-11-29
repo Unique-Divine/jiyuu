@@ -1132,6 +1132,33 @@ CBMTypeRegistry *cbm_java_build_cross_registry(CBMArena *arena, CBMLSPDef *defs,
     return cbm_java_build_cross_registry_rust(arena, defs, def_count, sizeof(*defs));
 }
 
+typedef struct {
+    CBMTypeRegistry *registry;
+    const CBMFileResult *result;
+    CBMArena *scratch;
+    const JavaWalkView *walk;
+    const char *source;
+    TSTree *cached_tree;
+    const char **import_names;
+    const char **import_qns;
+    int source_len;
+    int import_count;
+    int def_count;
+} JavaOverlayView;
+
+extern void cbm_java_run_file_overlay(JavaLSPContext *ctx, const JavaOverlayView *view);
+TSTree *cbm_java_parse_overlay_tree(const char *source, uint32_t len);
+
+TSTree *cbm_java_parse_overlay_tree(const char *source, uint32_t len) {
+    TSParser *parser = ts_parser_new();
+    if (!parser)
+        return NULL;
+    ts_parser_set_language(parser, tree_sitter_java());
+    TSTree *tree = cbm_parse_source(parser, source, len, (TSParseOptions){0});
+    ts_parser_delete(parser);
+    return tree;
+}
+
 /* Per-file resolve against the shared base. The overlay holds exactly THIS
  * FILE's own definitions (from the extract result), because signature patching
  * refines signatures from the AST and those writes must land on a private
@@ -1148,6 +1175,43 @@ void cbm_run_java_lsp_cross_with_registry(CBMArena *arena, CBMFileResult *result
                                           CBMTypeRegistry *reg, const char **import_names,
                                           const char **import_qns, int import_count,
                                           TSTree *cached_tree, CBMResolvedCallArray *out) {
+    if (!arena || !result || !source || !reg || !out)
+        return;
+
+    CBMTypeRegistry overlay;
+    cbm_registry_init(&overlay, arena);
+    overlay.fallback = reg;
+
+    JavaLSPContext ctx;
+    java_lsp_init(&ctx, arena, source, source_len, &overlay, NULL, module_qn, out);
+
+    /* Keep per-file index buckets out of the pipeline-lifetime arena. */
+    CBMArena idx_arena;
+    cbm_arena_init(&idx_arena);
+    overlay.tail_arena = &idx_arena;
+    const JavaWalkView walk = java_lsp_walk_view(&ctx);
+    const JavaOverlayView view = {
+        .registry = &overlay,
+        .result = result,
+        .scratch = &idx_arena,
+        .walk = &walk,
+        .source = source,
+        .cached_tree = cached_tree,
+        .import_names = import_names,
+        .import_qns = import_qns,
+        .source_len = source_len,
+        .import_count = import_count,
+        .def_count = result->defs.count,
+    };
+    cbm_java_run_file_overlay(&ctx, &view);
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+void cbm_run_java_lsp_cross_with_registry_c(CBMArena *arena, CBMFileResult *result,
+                                           const char *source, int source_len, const char *module_qn,
+                                           CBMTypeRegistry *reg, const char **import_names,
+                                           const char **import_qns, int import_count,
+                                           TSTree *cached_tree, CBMResolvedCallArray *out) {
     if (!arena || !result || !source || !reg || !out) {
         return;
     }
@@ -1202,6 +1266,7 @@ void cbm_run_java_lsp_cross_with_registry(CBMArena *arena, CBMFileResult *result
         ts_tree_delete(tree);
     }
 }
+#endif
 
 /* The per-file fallback when no shared cross registry was built. Its
  * registry has no fallback layer, so the external receiver check never fires
