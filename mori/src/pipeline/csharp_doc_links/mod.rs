@@ -3,6 +3,7 @@
 mod dispatch;
 mod entities;
 mod hierarchy;
+mod index_build;
 mod scope;
 mod units;
 mod usings;

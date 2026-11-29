@@ -12,13 +12,26 @@ pub(super) const KEY_CAPACITY: usize = NAME_CAPACITY + 16;
 const INITIAL_CAPACITY: c_int = 256;
 
 #[repr(C)]
-pub(super) struct Namespace {
+pub(in crate::csharp_doc_links) struct Namespace {
     pub(super) parent: c_int,
     depth: c_int,
     pub(super) name: *const c_char,
     pub(super) declared: bool,
     pub(super) product: bool,
     pub(super) standard: bool,
+}
+
+impl Namespace {
+    pub(in crate::csharp_doc_links) fn root() -> Self {
+        Self {
+            parent: -1,
+            depth: 0,
+            name: ffi_output::c_str(c""),
+            declared: false,
+            product: false,
+            standard: false,
+        }
+    }
 }
 
 #[repr(C)]

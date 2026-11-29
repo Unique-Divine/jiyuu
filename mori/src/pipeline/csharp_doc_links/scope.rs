@@ -2,8 +2,8 @@
 
 pub(in crate::csharp_doc_links) mod files;
 mod location;
-mod namespaces;
-mod node_binding;
+pub(in crate::csharp_doc_links) mod namespaces;
+pub(in crate::csharp_doc_links) mod node_binding;
 mod rejected;
 mod signature;
 mod transactions;

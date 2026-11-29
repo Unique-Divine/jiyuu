@@ -161,7 +161,7 @@ fn bind(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn mori_cs_doclink_bind_nodes(
+pub(in crate::csharp_doc_links) unsafe extern "C" fn mori_cs_doclink_bind_nodes(
     graph: *const c_void,
     module: *const c_char,
     types: *mut Type,

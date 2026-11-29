@@ -2511,8 +2511,9 @@ static void *build_failed(cs_index_t *ix, const char *step, const char *reason, 
     return NULL;
 }
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 /* The index's tables and the project files. false when memory ran out. */
-static bool build_tables(cs_index_t *ix, const cbm_doclink_build_in_t *in) {
+static bool build_tables_c(cs_index_t *ix, const cbm_doclink_build_in_t *in) {
     cbm_arena_init(&ix->arena);
     ix->project = in->ctx->project_name;
     ix->bind_inherited = CS_BIND_INHERITED;
@@ -2554,6 +2555,55 @@ static bool build_tables(cs_index_t *ix, const cbm_doclink_build_in_t *in) {
     ix->nnss = SKIP_ONE;
     ix->nss[0] = (cs_ns_t){.parent = CS_NONE, .name = ""};
     return collect_projects(ix, in);
+}
+#endif
+
+typedef struct {
+    cs_index_t *index;
+    CBMArena *arena;
+    CBMHashTable **hashes[10];
+    cs_stats_t **stats;
+    size_t stats_bytes;
+    cbm_msb_t **model;
+    cs_file_t **files;
+    int file_count;
+    int **run_to_file;
+    int run_count;
+    cs_ns_t **namespaces;
+    int *namespace_count;
+    int *namespace_capacity;
+    void *(*allocate_zeroed)(cs_index_t *, size_t);
+} cs_index_tables_t;
+
+extern bool mori_cs_doclink_init_tables(const cs_index_tables_t *input);
+
+static bool build_tables(cs_index_t *ix, const cbm_doclink_build_in_t *in) {
+    ix->project = in->ctx->project_name;
+    ix->bind_inherited = CS_BIND_INHERITED;
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    ix->bind_inherited = ix->bind_inherited || atomic_load(&cs_test_enable_inherited);
+#endif
+    ix->nfiles = in->file_count;
+    ix->run_count = in->run_file_count;
+    const cs_index_tables_t tables = {
+        .index = ix,
+        .arena = &ix->arena,
+        .hashes = {&ix->ns_by_key, &ix->ent_by_key, &ix->type_names, &ix->quarantine,
+                   &ix->quarantine_test, &ix->unit_by_dir, &ix->project_dirs,
+                   &ix->project_above, &ix->group_by_stem, &ix->specials},
+        .stats = &ix->stats,
+        .stats_bytes = sizeof(cs_stats_t),
+        .model = &ix->msb,
+        .files = &ix->files,
+        .file_count = in->file_count,
+        .run_to_file = &ix->run_to_file,
+        .run_count = in->run_file_count,
+        .namespaces = &ix->nss,
+        .namespace_count = &ix->nnss,
+        .namespace_capacity = &ix->nscap,
+        .allocate_zeroed = ix_zalloc,
+    };
+    return mori_cs_doclink_init_tables(&tables) && collect_projects(ix, in);
 }
 
 static void undo_begin(cs_index_t *ix) {
@@ -2660,6 +2710,7 @@ static const char *build_files(cs_index_t *ix, const cbm_doclink_build_in_t *in)
     return mori_cs_doclink_build_files(&input, &api);
 }
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 typedef struct {
     const char *path;
     int idx;
@@ -2674,7 +2725,7 @@ static int file_order_cmp(const void *a, const void *b) {
 
 /* Bind every file's declarations to graph nodes in path order. Return false
  * when memory runs out. */
-static bool build_nodes(cs_index_t *ix, const cbm_gbuf_t *g) {
+static bool build_nodes_c(cs_index_t *ix, const cbm_gbuf_t *g) {
     cs_file_order_t *order = (cs_file_order_t *)cbm_alloc(
         CBM_MEM_CLASS_OTHER, (size_t)(ix->nfiles ? ix->nfiles : 1) * sizeof(*order));
     bool ok = order != NULL;
@@ -2697,6 +2748,14 @@ static bool build_nodes(cs_index_t *ix, const cbm_gbuf_t *g) {
     }
     cbm_free(CBM_MEM_CLASS_OTHER, order);
     return ok;
+}
+#endif
+
+extern bool mori_cs_doclink_bind_file_nodes(const cbm_gbuf_t *graph, cs_file_t *files,
+                                           int count, bool *oom, void (*work)(uint64_t));
+
+static bool bind_index_nodes(cs_index_t *ix, const cbm_doclink_build_in_t *in) {
+    return mori_cs_doclink_bind_file_nodes(in->graph, ix->files, ix->nfiles, &ix->oom, cs_scratch_work);
 }
 
 static void log_index(const cs_index_t *ix, const cs_msb_totals_t *msb) {
@@ -2730,12 +2789,19 @@ static void log_index(const cs_index_t *ix, const cs_msb_totals_t *msb) {
                  "imports_outside", b[2], "open_projects", b[3]);
 }
 
-static void *cs_build(const cbm_doclink_build_in_t *in) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+static atomic_bool cs_test_use_c_index_build;
+
+void cbm_doclink_cs_test_use_c_index_build(bool on) {
+    atomic_store(&cs_test_use_c_index_build, on);
+}
+
+static void *cs_build_c(const cbm_doclink_build_in_t *in) {
     cs_index_t *ix = (cs_index_t *)cbm_calloc(CBM_MEM_CLASS_OTHER, sizeof(*ix));
     if (!ix) {
         return NULL;
     }
-    if (!build_tables(ix, in)) {
+    if (!build_tables_c(ix, in)) {
         return build_failed(ix, "tables", "alloc", NULL);
     }
     const char *bad = build_files(ix, in);
@@ -2750,7 +2816,7 @@ static void *cs_build(const cbm_doclink_build_in_t *in) {
         return build_failed(ix, "entities", "alloc", NULL);
     }
     entity_twins(ix);
-    if (!build_nodes(ix, in->graph) || !build_binds(ix) || !build_mrefs(ix) || !build_extras(ix)) {
+    if (!build_nodes_c(ix, in->graph) || !build_binds(ix) || !build_mrefs(ix) || !build_extras(ix)) {
         return build_failed(ix, "nodes", "alloc", NULL);
     }
     if (!build_name_scopes(ix) || !resolve_usings(ix)) {
@@ -2769,6 +2835,82 @@ static void *cs_build(const cbm_doclink_build_in_t *in) {
     }
     log_index(ix, &msb);
     return ix;
+}
+#endif
+
+typedef struct {
+    cs_index_t *(*allocate)(void);
+    bool (*tables)(cs_index_t *, const cbm_doclink_build_in_t *);
+    const char *(*files)(cs_index_t *, const cbm_doclink_build_in_t *);
+    bool (*project_usings)(cs_index_t *, cs_msb_totals_t *);
+    bool (*entities)(cs_index_t *);
+    bool (*entity_units)(cs_index_t *);
+    bool (*complete_declarations)(cs_index_t *);
+    bool (*type_names)(cs_index_t *);
+    void (*join_projects)(cs_index_t *);
+    bool (*graph_nodes)(cs_index_t *, const cbm_doclink_build_in_t *);
+    bool (*declarations)(cs_index_t *);
+    bool (*member_names)(cs_index_t *);
+    bool (*extra_parts)(cs_index_t *);
+    bool (*import_names)(cs_index_t *);
+    bool (*using_targets)(cs_index_t *);
+    bool (*base_types)(cs_index_t *);
+    bool (*open_bases)(cs_index_t *);
+    bool (*oom)(cs_index_t *);
+    void (*finish)(cs_index_t *, const cs_msb_totals_t *);
+    void *(*failed)(cs_index_t *, const char *, const char *, const char *);
+} cs_index_builder_t;
+
+extern void *mori_cs_doclink_build(const cs_index_builder_t *api, const cbm_doclink_build_in_t *in);
+
+static cs_index_t *allocate_index(void) {
+    return cbm_calloc(CBM_MEM_CLASS_OTHER, sizeof(cs_index_t));
+}
+
+static bool index_oom(cs_index_t *ix) {
+    return ix->oom;
+}
+
+static void publish_index(cs_index_t *ix, const cs_msb_totals_t *totals) {
+    /* Build lookups ran before all the unit directives were available. */
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (!atomic_load(&cs_test_no_unit_memo))
+#endif
+    {
+        ix->unit_memo = mori_cs_doclink_unit_memo_new();
+    }
+    log_index(ix, totals);
+}
+
+static void *cs_build(const cbm_doclink_build_in_t *in) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&cs_test_use_c_index_build)) {
+        return cs_build_c(in);
+    }
+#endif
+    static const cs_index_builder_t api = {
+        .allocate = allocate_index,
+        .tables = build_tables,
+        .files = build_files,
+        .project_usings = units_collect_usings,
+        .entities = build_entities,
+        .entity_units = entity_units,
+        .complete_declarations = entity_fulls,
+        .type_names = build_named,
+        .join_projects = entity_twins,
+        .graph_nodes = bind_index_nodes,
+        .declarations = build_binds,
+        .member_names = build_mrefs,
+        .extra_parts = build_extras,
+        .import_names = build_name_scopes,
+        .using_targets = resolve_usings,
+        .base_types = resolve_bases,
+        .open_bases = spread_open,
+        .oom = index_oom,
+        .finish = publish_index,
+        .failed = build_failed,
+    };
+    return mori_cs_doclink_build(&api, in);
 }
 
 /* The working state of one file's references: the memo of their lookups. */
