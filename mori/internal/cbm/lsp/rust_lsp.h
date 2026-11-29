@@ -154,6 +154,7 @@ typedef struct {
      * Mirrors the cap added to `c_lsp.c` since the worktree branched
      * (RUST_LSP_FOLLOWUP §B.2). */
     int eval_step_count;
+    bool use_c_body_walker; /* parity fixture */
 
     /* Cargo.toml manifest, when the caller has parsed one and routed
      * it through. The resolver consults `dep_count`/`member_count` so

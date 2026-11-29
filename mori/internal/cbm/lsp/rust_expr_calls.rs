@@ -76,7 +76,10 @@ unsafe fn is_self(ty: Type) -> bool {
 
 /// # Safety
 /// Each reference link belongs to the current context.
-unsafe fn dereference(mut ty: Type, through_pointers: bool) -> (Type, TypeView) {
+pub(super) unsafe fn dereference(
+    mut ty: Type,
+    through_pointers: bool,
+) -> (Type, TypeView) {
     // SAFETY: Each inner type is borrowed from its arena or registry.
     unsafe {
         let mut view = cbm_rust_type_view(ty);

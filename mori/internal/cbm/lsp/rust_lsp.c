@@ -1484,8 +1484,59 @@ static void rust_resolve_call_expression(RustLSPContext *ctx, TSNode node) {
 
 /* Walk every node in a function body, recording calls and refining scope
  * for control-flow constructs that bind variables. */
-#define CBM_RUST_EVAL_STEP_CAP 200000 /* per-file budget */
+typedef struct {
+    CBMArena *arena;
+    const char *source;
+    const CBMTypeRegistry *registry;
+    CBMScope **scope;
+    int *steps;
+    int *callable_flow;
+    const CBMType **pending_closure;
+    uint32_t *emit_start;
+    uint32_t *emit_end;
+    uint32_t *macro_origin;
+    bool *macro_origin_valid;
+    const int *inject_calls;
+} RustBodyView;
+
+RustBodyView cbm_rust_body_view(RustLSPContext *ctx) {
+    return (RustBodyView){
+        .arena = ctx->arena,
+        .source = ctx->source,
+        .registry = ctx->registry,
+        .scope = &ctx->current_scope,
+        .steps = &ctx->eval_step_count,
+        .callable_flow = &ctx->callable_control_flow_depth,
+        .pending_closure = &ctx->pending_closure_param_type,
+        .emit_start = &ctx->emit_site_start_byte,
+        .emit_end = &ctx->emit_site_end_byte,
+        .macro_origin = &ctx->macro_origin_byte,
+        .macro_origin_valid = &ctx->macro_origin_valid,
+        .inject_calls = &ctx->inject_syn_calls,
+    };
+}
+
+void cbm_rust_body_call(RustLSPContext *ctx, const TSNode *node) {
+    rust_resolve_call_expression(ctx, *node);
+}
+
+const CBMType *cbm_rust_body_eval(RustLSPContext *ctx, const TSNode *node) {
+    return rust_eval_expr_type(ctx, *node);
+}
+
+extern void cbm_rust_resolve_body(RustLSPContext *ctx, const TSNode *node);
+static void rust_resolve_calls_in_node_c(RustLSPContext *ctx, TSNode node);
+
 static void rust_resolve_calls_in_node(RustLSPContext *ctx, TSNode node) {
+    if (ctx && ctx->use_c_body_walker) {
+        rust_resolve_calls_in_node_c(ctx, node);
+    } else {
+        cbm_rust_resolve_body(ctx, &node);
+    }
+}
+
+#define CBM_RUST_EVAL_STEP_CAP 200000 /* per-file budget */
+static void rust_resolve_calls_in_node_c(RustLSPContext *ctx, TSNode node) {
     if (ts_node_is_null(node))
         return;
     /* Pathological-input guard: bail out once we've spent too many
@@ -1825,7 +1876,7 @@ static void rust_resolve_calls_in_node(RustLSPContext *ctx, TSNode node) {
     for (uint32_t i = 0; i < nc; i++) {
         TSNode c = ts_node_child(node, i);
         if (!ts_node_is_null(c)) {
-            rust_resolve_calls_in_node(ctx, c);
+            rust_resolve_calls_in_node_c(ctx, c);
         }
     }
 

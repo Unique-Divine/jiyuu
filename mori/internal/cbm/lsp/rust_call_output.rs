@@ -211,7 +211,7 @@ unsafe extern "C" fn cbm_rust_inject_synthetic_call(
 /// The caller lends a live context and non-null C strings for the duration
 /// of the lookup, plus exclusive access to its synthetic call array.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_ensure_macro_carrier(
+pub(super) unsafe extern "C" fn cbm_rust_ensure_macro_carrier(
     ctx: *mut c_void,
     name: Name,
     callee: Name,
@@ -256,7 +256,7 @@ unsafe extern "C" fn cbm_rust_ensure_macro_carrier(
 /// # Safety
 /// The context and any non-null strings stay live as long as the output list.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_emit_resolved(
+pub(super) unsafe extern "C" fn cbm_rust_emit_resolved(
     ctx: *mut c_void,
     callee: Name,
     strategy: Name,
