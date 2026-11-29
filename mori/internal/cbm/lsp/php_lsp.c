@@ -981,112 +981,6 @@ void cbm_php_flatten_trait(PHPLSPContext *ctx, CBMTypeRegistry *reg, const char 
     flatten_trait_into_class(ctx, reg, class_qn, trait_qn, alias, method);
 }
 
-static void process_trait_use_c(PHPLSPContext *ctx, CBMTypeRegistry *reg, const char *class_qn,
-                                TSNode use_decl) {
-    /* Collect the named traits and any `as` alias clauses. */
-    const char *trait_qns[16];
-    int trait_count = 0;
-
-    uint32_t nc = ts_node_child_count(use_decl);
-    for (uint32_t i = 0; i < nc && trait_count < 16; i++) {
-        TSNode c = ts_node_child(use_decl, i);
-        if (ts_node_is_null(c) || !ts_node_is_named(c))
-            continue;
-        const char *k = ts_node_type(c);
-        if (strcmp(k, "name") == 0 || strcmp(k, "qualified_name") == 0) {
-            char *tn = php_node_text(ctx, c);
-            if (tn) {
-                const char *resolved = php_resolve_class_name(ctx, tn);
-                if (resolved)
-                    trait_qns[trait_count++] = resolved;
-            }
-        }
-    }
-
-    /* First, do the default flatten for all traits. */
-    for (int i = 0; i < trait_count; i++) {
-        flatten_trait_into_class(ctx, reg, class_qn, trait_qns[i], NULL, NULL);
-    }
-
-    /* Process `use_list` block for `as` / `insteadof` clauses. The block is
-     * either named "body" or a sibling. */
-    for (uint32_t i = 0; i < nc; i++) {
-        TSNode c = ts_node_child(use_decl, i);
-        if (ts_node_is_null(c) || !ts_node_is_named(c))
-            continue;
-        const char *k = ts_node_type(c);
-        if (strcmp(k, "use_list") != 0 && strcmp(k, "use_clause") != 0) {
-            uint32_t bnc = ts_node_child_count(c);
-            for (uint32_t j = 0; j < bnc; j++) {
-                TSNode cc = ts_node_child(c, j);
-                if (ts_node_is_null(cc) || !ts_node_is_named(cc))
-                    continue;
-                const char *kk = ts_node_type(cc);
-                if (strcmp(kk, "use_as_clause") == 0) {
-                    /* Trait::method as alias  OR  method as alias */
-                    char *trait_text = NULL;
-                    char *method_text = NULL;
-                    char *alias_text = NULL;
-                    uint32_t anc = ts_node_child_count(cc);
-                    for (uint32_t a = 0; a < anc; a++) {
-                        TSNode ch = ts_node_child(cc, a);
-                        if (ts_node_is_null(ch) || !ts_node_is_named(ch))
-                            continue;
-                        const char *ck = ts_node_type(ch);
-                        if (strcmp(ck, "class_constant_access_expression") == 0) {
-                            /* Trait::method */
-                            uint32_t cc2 = ts_node_child_count(ch);
-                            for (uint32_t a2 = 0; a2 < cc2; a2++) {
-                                TSNode subch = ts_node_child(ch, a2);
-                                if (ts_node_is_null(subch) || !ts_node_is_named(subch))
-                                    continue;
-                                const char *sck = ts_node_type(subch);
-                                if (strcmp(sck, "name") == 0 ||
-                                    strcmp(sck, "qualified_name") == 0) {
-                                    if (!trait_text)
-                                        trait_text = php_node_text(ctx, subch);
-                                    else
-                                        method_text = php_node_text(ctx, subch);
-                                }
-                            }
-                        } else if (strcmp(ck, "name") == 0) {
-                            char *t = php_node_text(ctx, ch);
-                            if (!method_text)
-                                method_text = t;
-                            else
-                                alias_text = t;
-                        }
-                    }
-                    if (alias_text && method_text) {
-                        const char *trait_qn_resolved = NULL;
-                        if (trait_text) {
-                            trait_qn_resolved = php_resolve_class_name(ctx, trait_text);
-                        } else if (trait_count > 0) {
-                            trait_qn_resolved = trait_qns[0];
-                        }
-                        if (trait_qn_resolved) {
-                            flatten_trait_into_class(ctx, reg, class_qn, trait_qn_resolved,
-                                                     alias_text, method_text);
-                        }
-                    }
-                }
-                /* `use_instead_of_clause` is recognised but not yet
-                 * implemented — last-flatten-wins semantics already match
-                 * the common case where the resolution clause picks a
-                 * specific implementation. */
-            }
-        }
-    }
-}
-
-static void process_trait_use(PHPLSPContext *ctx, CBMTypeRegistry *reg, const char *class_qn,
-                              TSNode use_decl) {
-    if (ctx->use_c_trait_uses)
-        process_trait_use_c(ctx, reg, class_qn, use_decl);
-    else
-        cbm_php_process_trait_use(ctx, reg, class_qn, &use_decl);
-}
-
 /* Where a scan for the first function of reg itself with this receiver and name
  * can start: the lowest row the method iterator yields (reg's own rows only: its
  * index chain, in whichever order that was built, then the rows behind it; every
@@ -1244,7 +1138,7 @@ static void process_class_for_fields(PHPLSPContext *ctx, CBMTypeRegistry *reg, T
             }
         } else if (strcmp(k, "use_declaration") == 0) {
             /* Trait `use Foo;` inside a class body. */
-            process_trait_use(ctx, reg, cqn, c);
+            cbm_php_process_trait_use(ctx, reg, cqn, &c);
         } else if (strcmp(k, "method_declaration") == 0) {
             /* Constructor: scan params for property_promotion_parameter and
              * scan body for $this->X = $param assignments. */

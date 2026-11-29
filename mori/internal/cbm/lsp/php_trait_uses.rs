@@ -117,7 +117,7 @@ impl TraitUse {
 /// # Safety
 /// C lends the live PHP context and registry, the class name, and its parsed use node.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_php_process_trait_use(
+pub(crate) unsafe extern "C" fn cbm_php_process_trait_use(
     ctx: *mut PhpContext,
     reg: *mut TypeRegistry,
     class: *const c_char,

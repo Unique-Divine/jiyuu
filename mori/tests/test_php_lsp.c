@@ -8677,7 +8677,7 @@ TEST(phplsp_template_substitution) {
     PASS();
 }
 
-TEST(phplsp_trait_use_syntax_parity) {
+TEST(phplsp_trait_use_syntax) {
     static const char source[] =
         "<?php\n"
         "trait A { use A; }\n"
@@ -8699,73 +8699,67 @@ TEST(phplsp_trait_use_syntax_parity) {
             ts_tree_delete(tree);
         FAIL("could not parse PHP trait use fixture");
     }
-    CBMArena arenas[2];
-    CBMTypeRegistry registries[2];
+    static const struct {
+        const char *receiver;
+        const char *name;
+    } expected[] = {
+        {"test.main.A", "shared"},
+        {"test.main.B", "shared"},
+        {"test.main.B", "other"},
+        {"test.main.Bounded", "shared"},
+        {"test.main.Repeated", "shared"},
+        {"test.main.Repeated", "shared"},
+        {"test.main.Consumer", "shared"},
+        {"test.main.Consumer", "shared"},
+        {"test.main.Consumer", "other"},
+    };
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry reg;
+    cbm_registry_init(&reg, &arena);
+    phplookup_type(&reg, "test.main.A", "A", NULL, NULL, NULL);
+    phplookup_type(&reg, "test.main.B", "B", NULL, NULL, NULL);
+    phplookup_type(&reg, "test.main.Consumer", "Consumer", NULL, NULL, NULL);
+    phplookup_type(&reg, "test.main.Repeated", "Repeated", NULL, NULL, NULL);
+    phplookup_type(&reg, "test.main.Bounded", "Bounded", NULL, NULL, NULL);
+    phplookup_type(&reg, "test.main.Missing", "Missing", NULL, NULL, NULL);
+    phplookup_method(&reg, "test.main.A", "shared");
+    phplookup_method(&reg, "test.main.B", "shared");
+    phplookup_method(&reg, "test.main.B", "other");
+    cbm_registry_finalize(&reg);
+    PHPLSPContext ctx;
+    php_lsp_init(&ctx, &arena, source, len, &reg, "test.main", NULL);
+    cbm_php_refine_lsp_registry(&ctx, &reg, ts_tree_root_node(tree));
+
+    const int count = (int)(sizeof(expected) / sizeof(expected[0]));
     int mismatches = 0;
-    for (int use_c = 0; use_c <= 1; use_c++) {
-        CBMArena *arena = &arenas[use_c];
-        CBMTypeRegistry *reg = &registries[use_c];
-        cbm_arena_init(arena);
-        cbm_registry_init(reg, arena);
-        phplookup_type(reg, "test.main.A", "A", NULL, NULL, NULL);
-        phplookup_type(reg, "test.main.B", "B", NULL, NULL, NULL);
-        phplookup_type(reg, "test.main.Consumer", "Consumer", NULL, NULL, NULL);
-        phplookup_type(reg, "test.main.Repeated", "Repeated", NULL, NULL, NULL);
-        phplookup_type(reg, "test.main.Bounded", "Bounded", NULL, NULL, NULL);
-        phplookup_type(reg, "test.main.Missing", "Missing", NULL, NULL, NULL);
-        phplookup_method(reg, "test.main.A", "shared");
-        phplookup_method(reg, "test.main.B", "shared");
-        phplookup_method(reg, "test.main.B", "other");
-        cbm_registry_finalize(reg);
-        PHPLSPContext ctx;
-        php_lsp_init(&ctx, arena, source, len, reg, "test.main", NULL);
-        ctx.use_c_trait_uses = use_c != 0;
-        cbm_php_refine_lsp_registry(&ctx, reg, ts_tree_root_node(tree));
-        int own_methods = 0;
-        for (int i = 0; i < reg->func_count; i++) {
-            if (phplookup_same(reg->funcs[i].receiver_type, "test.main.A"))
-                own_methods++;
-        }
-        if (own_methods != 1 || !cbm_registry_lookup_func(reg, "test.main.Consumer.shared") ||
-            !cbm_registry_lookup_func(reg, "test.main.Consumer.other") ||
-            !cbm_registry_lookup_func(reg, "test.main.Repeated.shared") ||
-            !cbm_registry_lookup_func(reg, "test.main.Bounded.shared") ||
-            cbm_registry_lookup_func(reg, "test.main.Bounded.other") || ctx.trait_index) {
-            printf("\n  PHP %s trait uses: wrong self-use, default uses, or 16-trait boundary\n",
-                   use_c ? "C" : "Rust");
-            mismatches++;
-        }
-    }
-    const CBMTypeRegistry *rust = &registries[0];
-    const CBMTypeRegistry *c = &registries[1];
-    if (rust->func_count != c->func_count) {
-        printf("\n  PHP trait uses: C has %d functions, Rust has %d\n", c->func_count, rust->func_count);
+    if (reg.func_count != count || ctx.trait_index) {
+        printf("\n  PHP trait uses: got %d function rows, expected %d and restored index\n",
+               reg.func_count, count);
         mismatches++;
     }
-    for (int i = 0; i < rust->func_count && i < c->func_count; i++) {
-        const CBMRegisteredFunc *old = &c->funcs[i];
-        const CBMRegisteredFunc *new = &rust->funcs[i];
-        if (!phplookup_same(old->qualified_name, new->qualified_name) ||
-            !phplookup_same(old->receiver_type, new->receiver_type) ||
-            !phplookup_same(old->short_name, new->short_name) ||
-            old->min_params != new->min_params || !cbm_type_equal(old->signature, new->signature)) {
-            printf("\n  PHP trait use row %d: C %s, Rust %s\n", i,
-                   old->qualified_name ? old->qualified_name : "(null)",
-                   new->qualified_name ? new->qualified_name : "(null)");
+    for (int k = 0; k < count && k < reg.func_count; k++) {
+        const CBMRegisteredFunc *row = &reg.funcs[k];
+        const char *qn = cbm_arena_sprintf(&arena, "%s.%s", expected[k].receiver, expected[k].name);
+        if (!phplookup_same(row->qualified_name, qn) ||
+            !phplookup_same(row->receiver_type, expected[k].receiver) ||
+            !phplookup_same(row->short_name, expected[k].name) ||
+            row->min_params != -1 || row->signature) {
+            printf("\n  PHP trait use row %d: got %s, expected %s\n", k,
+                   row->qualified_name ? row->qualified_name : "(null)", qn);
             mismatches++;
         }
     }
-    int added = rust->func_count - 3;
-    cbm_arena_destroy(&arenas[1]);
-    cbm_arena_destroy(&arenas[0]);
+    cbm_arena_destroy(&arena);
     ts_tree_delete(tree);
     ASSERT_EQ(0, mismatches);
-    printf("\n  Compared %d ordered PHP trait use rows, including self-use and the 16-trait limit.\n", added);
+    printf("\n  Checked %d ordered PHP trait use rows, including self-use and the 16-trait limit.\n",
+           count - 3);
     PASS();
 }
 
 SUITE(php_lsp) {
-    RUN_TEST(phplsp_trait_use_syntax_parity);
+    RUN_TEST(phplsp_trait_use_syntax);
     RUN_TEST(phplsp_template_substitution);
     RUN_TEST(phplsp_class_doc);
     RUN_TEST(phplsp_property_types);
