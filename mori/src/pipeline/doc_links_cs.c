@@ -1519,26 +1519,6 @@ static cs_res_t found_ambiguous(const cs_found_t *fd) {
     return res_ambiguous(fd->why);
 }
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static void found_add(cs_found_t *fd, char kind, int id) {
-    if (fd->n > 0 && fd->first.kind == kind && fd->first.id == id) {
-        return;
-    }
-    if (fd->n == 0) {
-        fd->first = (cs_cand_t){.kind = kind, .id = id};
-    }
-    fd->n++;
-}
-
-static void found_add_type(const cs_ctx_t *c, cs_found_t *fd, int ent) {
-    if (ent_visible(c, ent)) {
-        found_add(fd, 'T', ent);
-    } else {
-        fd->invisible = true;
-    }
-}
-#endif
-
 /* The namespace `seg` under `parent` as this context sees it. For product
  * code a namespace that only test code declares does not exist: it is of no
  * program product code is compiled with, so its name neither stands in the
@@ -1641,52 +1621,6 @@ static cs_mspans_t member_spans(const cs_ctx_t *c, int ent, const cs_query_t *q)
 /* True when the member takes part in a lookup of this query: methods of any
  * arity for a name without type arguments, of that arity with them; every
  * other member only without them. */
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static bool member_viable(const cs_ctx_t *c, const cs_mref_t *r, const cs_query_t *q) {
-    const cs_member_t *m = mref_member(c->ix, r);
-    if (r->group == PAIR_LEN || (q->kind && m->kind != q->kind)) {
-        return false; /* an operator or indexer has no identifier */
-    }
-    if (q->ctors) {
-        return m->kind == 'c' && m->is_static == q->statics;
-    }
-    if (q->statics && !m->is_static) {
-        return false;
-    }
-    return m->kind == 'c' ? (q->arity <= 0 || m->arity == q->arity) : q->arity <= 0;
-}
-
-static bool mref_visible(const cs_ctx_t *c, const cs_mref_t *r) {
-    return !(c->prod && (r->cls & CS_CLS_TEST));
-}
-
-enum { CS_HAS_NONE = 0, CS_HAS_VISIBLE, CS_HAS_INVISIBLE };
-
-/* Does `ent` itself declare a member the query finds? A group larger than a
- * lookup compares counts as there (and comes out ambiguous). */
-static int members_named_c(const cs_ctx_t *c, int ent, const cs_query_t *q) {
-    const cs_index_t *ix = c->ix;
-    cs_mspans_t sp = member_spans(c, ent, q);
-    if (sp.total > CS_MAX_OVERLOADS) {
-        return CS_HAS_VISIBLE;
-    }
-    int state = CS_HAS_NONE;
-    for (int s = 0; s < sp.n; s++) {
-        for (int i = sp.lo[s]; i < sp.hi[s]; i++) {
-            cs_work(SKIP_ONE);
-            if (!member_viable(c, &ix->mrefs[i], q)) {
-                continue;
-            }
-            if (mref_visible(c, &ix->mrefs[i])) {
-                return CS_HAS_VISIBLE;
-            }
-            state = CS_HAS_INVISIBLE;
-        }
-    }
-    return state;
-}
-#endif
-
 /* True when `ent` -- or the shared trees' declaration that belongs to it --
  * declares an operator or an indexer by this name (its token, or `this`)
  * that the context may see: asked of what was noted when the members were
@@ -2081,111 +2015,12 @@ static void level_aliases(const cs_ctx_t *c, const cs_using_t *us, int n,
 static void level_using(const cs_ctx_t *c, const cs_using_t *u, const cs_query_t *q,
                         bool a_type_name, cs_found_t *fd);
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static atomic_bool cs_test_use_c_scope_candidates;
-
-void cbm_doclink_cs_test_use_c_scope_candidates(bool on) {
-    atomic_store(&cs_test_use_c_scope_candidates, on);
-}
-
-/* The types nested in `ent` and the members it declares itself, by the
- * query. A doc ID's member kind names a member, never a nested type. */
-static void level_entity_c(const cs_ctx_t *c, int ent, const cs_query_t *q, cs_found_t *fd) {
-    /* the shared trees' declaration seen without an assembly's own parts of
-     * the type: a name those parts declare is not told from what is here */
-    cs_why_t why = CS_WHY_PARTS;
-    if (c->ix->ents[ent].used &&
-        unseen_part_declares(c, ent, q->name, q->arity, q->types_only, &why)) {
-        fd->n += PAIR_LEN;
-        fd->why = why;
-        return;
-    }
-    if (!q->kind) {
-        add_types(c, false, ent, q->name, type_arity(q->arity), fd);
-    }
-    if (q->types_only) {
-        return;
-    }
-    int has = members_named_c(c, ent, q);
-    if (has == CS_HAS_VISIBLE) {
-        found_add(fd, 'M', ent);
-    } else if (has == CS_HAS_INVISIBLE) {
-        fd->invisible = true;
-    }
-}
-
-/* What an alias was resolved to, as a candidate. */
-static void add_alias_target(const cs_ctx_t *c, const cs_using_t *u, cs_found_t *fd) {
-    if (u->ent >= 0) {
-        found_add_type(c, fd, u->ent);
-        fd->joined = fd->joined || u->joined;
-    } else if (u->ent == CS_AMBIGUOUS) {
-        fd->n += PAIR_LEN;
-    } else if (u->ns >= 0) {
-        found_add(fd, 'N', u->ns);
-    } else {
-        found_add(fd, 'X', CS_NONE);
-    }
-}
-#endif
-
 /* True once a level has two candidates: the lookup is ambiguous whatever the
  * directives after them bring, so they are not asked (S5). Which candidate
  * came first, and whether there was one, never depends on the ones skipped. */
 static bool found_decided(const cs_found_t *fd) {
     return fd->n > SKIP_ONE;
 }
-
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static void level_aliases_c(const cs_ctx_t *c, const cs_using_t *us, int n,
-                          const cs_using_index_t *index, const cs_query_t *q, cs_found_t *fd) {
-    /* an alias names a type or a namespace: no candidate for `Name{T}` */
-    if (q->arity > 0) {
-        return;
-    }
-    if (!index || !index->ready) {
-        for (int i = 0; i < n && !found_decided(fd); i++) {
-            cs_work(SKIP_ONE);
-            if (us[i].kind == 'a' && strcmp(us[i].alias, q->name) == 0) {
-                add_alias_target(c, &us[i], fd);
-            }
-        }
-        return;
-    }
-    size_t lo = 0;
-    size_t hi = index->naliases;
-    while (lo < hi) {
-        cs_work(SKIP_ONE);
-        size_t mid = lo + (hi - lo) / PAIR_LEN;
-        if (strcmp(index->aliases[mid].name, q->name) < 0) {
-            lo = mid + SKIP_ONE;
-        } else {
-            hi = mid;
-        }
-    }
-    for (size_t i = lo; i < index->naliases && !found_decided(fd); i++) {
-        cs_work(SKIP_ONE);
-        if (strcmp(index->aliases[i].name, q->name)) {
-            break;
-        }
-        add_alias_target(c, &us[index->aliases[i].id], fd);
-    }
-}
-
-/* The original resolver is shared by the full scan and candidate path. */
-static void level_using_c(const cs_ctx_t *c, const cs_using_t *u, const cs_query_t *q,
-                        bool a_type_name, cs_found_t *fd) {
-    cs_work(SKIP_ONE);
-    if (u->kind == 'n' && u->ns >= 0 && a_type_name) {
-        /* a using brings a namespace's types, not the namespaces in it */
-        add_types(c, true, u->ns, q->name, type_arity(q->arity), fd);
-    } else if (u->kind == 's' && u->ent >= 0) {
-        cs_query_t statics = *q;
-        statics.statics = true;
-        level_entity(c, u->ent, &statics, fd);
-    }
-}
-#endif
 
 /* The directives of a using step that give a query anything, in order (R1):
  * noted while the step is walked, for the unit memo. */
@@ -2859,12 +2694,6 @@ static int candidate_named_members(const cs_ctx_t *c, int ent, const cs_query_t 
 }
 
 static void level_entity(const cs_ctx_t *c, int ent, const cs_query_t *q, cs_found_t *fd) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&cs_test_use_c_scope_candidates)) {
-        level_entity_c(c, ent, q, fd);
-        return;
-    }
-#endif
     static const cs_entity_candidates_t api = {&lookup_api, candidate_unseen_reason,
                                                candidate_named_members};
     mori_cs_doclink_level_entity(&api, c, ent, q, fd);
@@ -2872,23 +2701,11 @@ static void level_entity(const cs_ctx_t *c, int ent, const cs_query_t *q, cs_fou
 
 static void level_aliases(const cs_ctx_t *c, const cs_using_t *us, int n,
                           const cs_using_index_t *index, const cs_query_t *q, cs_found_t *fd) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&cs_test_use_c_scope_candidates)) {
-        level_aliases_c(c, us, n, index, q, fd);
-        return;
-    }
-#endif
     cs_work(mori_cs_doclink_add_aliases(c, ent_visible, us, n, index, q, fd));
 }
 
 static void level_using(const cs_ctx_t *c, const cs_using_t *u, const cs_query_t *q,
                         bool a_type_name, cs_found_t *fd) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&cs_test_use_c_scope_candidates)) {
-        level_using_c(c, u, q, a_type_name, fd);
-        return;
-    }
-#endif
     cs_work(SKIP_ONE);
     mori_cs_doclink_add_using(&lookup_api, c, u, q, a_type_name, fd);
 }
