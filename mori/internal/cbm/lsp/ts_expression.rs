@@ -1,6 +1,6 @@
 //! Expression type cases for the TypeScript resolver.
 
-use std::ffi::{CStr, c_char, c_int, c_long, c_ulong, c_void};
+use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr::null;
 
 use crate::go_eval::native::{
@@ -16,10 +16,14 @@ use crate::ts_relater::{
 use crate::ts_type_text::ffi::{
     cbm_type_template, cbm_type_tuple, cbm_type_union, mark_written,
 };
+use crate::ts_work_budget::{
+    charge_expression, degraded_evaluations, record_degraded_evaluation,
+};
 
 const BUILTIN: u32 = 9;
 const MAX_OBJECT_FIELDS: usize = 31;
 const MAX_INFER_ARGS: usize = 7;
+const MAX_EVAL_DEPTH: c_int = 64;
 
 type Arena = *mut c_void;
 type Native = *mut c_void;
@@ -73,9 +77,6 @@ struct Input {
 struct EvalState {
     memo: *mut *mut EvalMemo,
     depth: *mut c_int,
-    budget: *mut c_long,
-    warned: *mut bool,
-    degraded: *mut c_ulong,
 }
 
 struct Context<'a> {
@@ -450,7 +451,6 @@ unsafe extern "C" fn cbm_rust_ts_eval_expression_guarded(
     ops: &Operations,
     node: RawNode,
     state: &EvalState,
-    max_depth: c_int,
     warn: unsafe extern "C" fn(),
 ) -> Type {
     if node.is_null() {
@@ -465,29 +465,16 @@ unsafe extern "C" fn cbm_rust_ts_eval_expression_guarded(
             return cached;
         }
         let depth = state.depth.read();
-        if depth > max_depth {
-            state.degraded.write(state.degraded.read().wrapping_add(1));
+        if depth > MAX_EVAL_DEPTH || !charge_expression(warn) {
+            record_degraded_evaluation();
             return unknown();
         }
-        let budget = state.budget.read();
-        if budget >= 0 {
-            let remaining = budget - 16;
-            state.budget.write(remaining);
-            if remaining < 0 {
-                if !state.warned.read() {
-                    state.warned.write(true);
-                    warn();
-                }
-                state.degraded.write(state.degraded.read().wrapping_add(1));
-                return unknown();
-            }
-        }
         state.depth.write(depth + 1);
-        let degraded = state.degraded.read();
+        let degraded = degraded_evaluations();
         let result = Context { input, ops }.expression(node);
         state.depth.write(state.depth.read() - 1);
         // A descendant that hit a limit may have produced an incomplete type.
-        if !result.is_null() && state.degraded.read() == degraded {
+        if !result.is_null() && degraded_evaluations() == degraded {
             memo_put(input.arena.cast(), state.memo, id, result);
         }
         result

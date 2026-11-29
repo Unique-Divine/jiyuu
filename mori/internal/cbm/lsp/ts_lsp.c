@@ -23,7 +23,6 @@
  *   - Persistent results use ctx->arena; temporary walk/index buffers use tracked allocations.
  *   - ts_emit_resolved_call requires a non-NULL enclosing_func_qn — calls outside any
  *     function (module top-level) are not emitted.
- *   - eval_depth caps at TS_LSP_MAX_EVAL_DEPTH to defend against pathological recursion.
  */
 
 #include "ts_lsp.h"
@@ -61,16 +60,14 @@ void cbm_ts_full_registry_builds_reset(void) {
  * units) overrides. On exhaustion: WARN once per window, then return
  * UNKNOWN — the same graceful degradation the parser already uses for
  * constructs it does not model. -1 = unlimited (no entry point armed it). */
+#ifdef CBM_ENABLE_TEST_SEAMS
 static _Thread_local long g_ts_type_budget = -1;
 static _Thread_local bool g_ts_type_budget_warned;
-#ifdef CBM_ENABLE_TEST_SEAMS
 static _Thread_local unsigned long g_ts_signature_lookup_work;
 static _Thread_local int g_ts_max_member_lookup_steps;
 static _Thread_local int g_ts_max_method_lookup_steps;
-#endif
 
-static void ts_type_budget_reset(size_t source_len) {
-    const char *e = cbm_runtime_getenv("CBM_TS_TYPE_BUDGET");
+static void ts_type_budget_reset_c(size_t source_len, const char *e) {
     if (e && e[0]) {
         long v = atol(e);
         g_ts_type_budget = (v > 0) ? v : -1;
@@ -79,24 +76,19 @@ static void ts_type_budget_reset(size_t source_len) {
     }
     g_ts_type_budget_warned = false;
 }
+#endif
 
-/* Bumped on every degraded eval return (depth cap or budget exhaustion). An
- * evaluation whose subtree bumped this counter must NOT be memoized: its value
- * embeds the degradation, and first-eval-wins would freeze it for call sites
- * that could have evaluated the node fully. */
-static _Thread_local unsigned long g_ts_eval_degraded;
+extern void cbm_rust_ts_reset_type_budget(size_t source_len, const char *override);
+
+static void ts_type_budget_reset(size_t source_len) {
+    cbm_rust_ts_reset_type_budget(source_len, cbm_runtime_getenv("CBM_TS_TYPE_BUDGET"));
+}
 
 #ifdef CBM_ENABLE_TEST_SEAMS
 /* Complexity-regression seam: expose the thread's remaining eval budget and
  * the warned flag after a cbm_run_ts_lsp call. Budget units consumed are a
  * deterministic work counter — the memo turns the spread-bomb class from
  * O(2^n) evals into O(nodes), which tests assert without wall-clock. */
-long cbm_ts_lsp_test_budget_remaining(void) {
-    return g_ts_type_budget;
-}
-bool cbm_ts_lsp_test_budget_warned(void) {
-    return g_ts_type_budget_warned;
-}
 unsigned long cbm_ts_lsp_test_signature_lookup_work(void) {
     return g_ts_signature_lookup_work;
 }
@@ -108,7 +100,6 @@ int cbm_ts_lsp_test_max_method_lookup_steps(void) {
 }
 #endif
 
-#define TS_LSP_MAX_EVAL_DEPTH 64
 #define TS_LSP_FIELD_LEN(s) ((uint32_t)(sizeof(s) - 1))
 
 // Tree-sitter grammar entry points for the three TS dialects (compiled into the binary).
@@ -171,10 +162,23 @@ static void ts_emit_rust(TSLSPContext *ctx, const char *callee, const char *stra
  * trims a leading ":" and surrounding whitespace, charges the thread's type
  * budget for every slice it reads, and returns UNKNOWN once the budget runs
  * out. */
+static void ts_warn_type_text_budget(const char *module_qn) {
+    fprintf(stderr, "  [tslsp] type-text parse budget exhausted (module %s); returning unknown\n",
+            module_qn ? module_qn : "?");
+}
+
+extern const CBMType *cbm_rust_ts_parse_budgeted_type_text(
+    CBMArena *, const char *, const char *, void (*)(const char *));
+
+static const CBMType *parse_ts_type_text(CBMArena *arena, const char *text, const char *module_qn) {
+    return cbm_rust_ts_parse_budgeted_type_text(arena, text, module_qn, ts_warn_type_text_budget);
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
 extern const CBMType *cbm_rust_ts_parse_type_text(CBMArena *arena, const char *text,
                                                   const char *module_qn, long *budget);
 
-static const CBMType *parse_ts_type_text(CBMArena *arena, const char *text, const char *module_qn) {
+static const CBMType *parse_ts_type_text_c(CBMArena *arena, const char *text, const char *module_qn) {
     const bool budget_armed = g_ts_type_budget >= 0;
     const CBMType *type = cbm_rust_ts_parse_type_text(arena, text, module_qn, &g_ts_type_budget);
     if (budget_armed && g_ts_type_budget < 0 && !g_ts_type_budget_warned) {
@@ -186,15 +190,30 @@ static const CBMType *parse_ts_type_text(CBMArena *arena, const char *text, cons
     return type;
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
 const CBMType *cbm_ts_lsp_test_parse_type_text(CBMArena *arena, const char *text,
                                               const char *module_qn) {
     return parse_ts_type_text(arena, text, module_qn);
 }
 
-void cbm_ts_lsp_test_set_type_budget(long budget) {
-    g_ts_type_budget = budget;
-    g_ts_type_budget_warned = false;
+void cbm_ts_lsp_test_reset_work_budget(size_t len, const char *override, bool legacy) {
+    if (legacy)
+        ts_type_budget_reset_c(len, override);
+    else
+        cbm_rust_ts_reset_type_budget(len, override);
+}
+
+const CBMType *cbm_ts_lsp_test_parse_work_budget(CBMArena *arena, const char *text, bool legacy,
+                                                long *remaining, bool *warned) {
+    if (legacy) {
+        const CBMType *type = parse_ts_type_text_c(arena, text, "pkg.api");
+        *remaining = g_ts_type_budget;
+        *warned = g_ts_type_budget_warned;
+        return type;
+    }
+    const CBMType *type = parse_ts_type_text(arena, text, "pkg.api");
+    *remaining = cbm_ts_lsp_test_budget_remaining();
+    *warned = cbm_ts_lsp_test_budget_warned();
+    return type;
 }
 #endif
 
@@ -729,24 +748,20 @@ static void ts_warn_eval_budget(void) {
 typedef struct {
     struct TsEvalMemo **memo;
     int *depth;
-    long *budget;
-    bool *warned;
-    unsigned long *degraded;
 } TSExpressionState;
 
 extern const CBMType *cbm_rust_ts_eval_expression_guarded(
     const TSExpressionInput *, const TSExpressionOps *, TSNode, const TSExpressionState *,
-    int, void (*)(void));
+    void (*)(void));
 
 const CBMType *ts_eval_expr_type(TSLSPContext *ctx, TSNode node) {
     if (!ctx)
         return cbm_type_unknown();
     const TSExpressionInput input = {ctx, ctx->arena, ctx->source, ctx->module_qn,
                                      ctx->enclosing_class_qn, ctx->registry, ctx->debug};
-    const TSExpressionState state = {&ctx->eval_memo, &ctx->eval_depth, &g_ts_type_budget,
-                                      &g_ts_type_budget_warned, &g_ts_eval_degraded};
+    const TSExpressionState state = {&ctx->eval_memo, &ctx->eval_depth};
     return cbm_rust_ts_eval_expression_guarded(&input, &ts_expression_ops, node, &state,
-                                               TS_LSP_MAX_EVAL_DEPTH, ts_warn_eval_budget);
+                                               ts_warn_eval_budget);
 }
 
 // Walk a parsed type and replace NAMED references whose bare name matches a known

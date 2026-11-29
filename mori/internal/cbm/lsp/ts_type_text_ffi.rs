@@ -161,7 +161,7 @@ unsafe fn emit(arena: Arena, shape: Shape<'_>, children: &[Type]) -> Type {
 /// The caller supplies a live CBM arena and a writable, thread-local budget.
 /// Each string is either null or a readable NUL-terminated C string.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_ts_parse_type_text(
+pub(crate) unsafe extern "C" fn cbm_rust_ts_parse_type_text(
     arena: Arena,
     text: *const c_char,
     module: *const c_char,
