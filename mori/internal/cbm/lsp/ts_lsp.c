@@ -2139,68 +2139,6 @@ void ts_lsp_init(TSLSPContext *ctx, CBMArena *arena, const char *source, int sou
 
 enum { TS_SCRATCH_ARENA_BLOCK = 4096 };
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-static _Thread_local bool g_ts_import_storage_legacy;
-
-void cbm_ts_lsp_test_set_import_storage_legacy(bool legacy) {
-    g_ts_import_storage_legacy = legacy;
-}
-
-enum { TS_IMPORT_FIRST_CAPACITY = 8 };
-
-static void ts_lsp_add_import_c(TSLSPContext *ctx, const char *local_name, const char *module_qn) {
-    if (!ctx || !ctx->arena || !local_name || !module_qn)
-        return;
-    /* The arrays double when full: copied on every import, a file of thousands of
-     * imports was quadratic. */
-    if (ctx->import_count == ctx->import_capacity) {
-        int capacity = ctx->import_capacity ? ctx->import_capacity * 2 : TS_IMPORT_FIRST_CAPACITY;
-        const char **names =
-            (const char **)cbm_arena_alloc(ctx->arena, (size_t)capacity * sizeof(const char *));
-        const char **qns =
-            (const char **)cbm_arena_alloc(ctx->arena, (size_t)capacity * sizeof(const char *));
-        if (!names || !qns)
-            return;
-        for (int i = 0; i < ctx->import_count; i++) {
-            CBM_LSP_WORK(1);
-            names[i] = ctx->import_local_names ? ctx->import_local_names[i] : NULL;
-            qns[i] = ctx->import_module_qns ? ctx->import_module_qns[i] : NULL;
-        }
-        ctx->import_local_names = names;
-        ctx->import_module_qns = qns;
-        ctx->import_capacity = capacity;
-    }
-    ctx->import_local_names[ctx->import_count] = cbm_arena_strdup(ctx->arena, local_name);
-    ctx->import_module_qns[ctx->import_count] = cbm_arena_strdup(ctx->arena, module_qn);
-    ctx->import_count++;
-}
-
-static void ts_lsp_add_import_alias_c(void *context, const char *local, const char *exported) {
-    TSLSPContext *ctx = context;
-    if ((size_t)ctx->import_alias_count == ctx->import_alias_capacity) {
-        /* The arena retains old arrays: grow geometrically so collecting A
-         * aliases retains O(A) pointers instead of O(A squared). */
-        size_t capacity = ctx->import_alias_capacity ? ctx->import_alias_capacity * 2 : 8;
-        const char **locals =
-            (const char **)cbm_arena_alloc(ctx->arena, capacity * sizeof(const char *));
-        const char **exports =
-            (const char **)cbm_arena_alloc(ctx->arena, capacity * sizeof(const char *));
-        if (!locals || !exports)
-            return;
-        for (int i = 0; i < ctx->import_alias_count; i++) {
-            locals[i] = ctx->import_alias_locals[i];
-            exports[i] = ctx->import_alias_exports[i];
-        }
-        ctx->import_alias_locals = locals;
-        ctx->import_alias_exports = exports;
-        ctx->import_alias_capacity = capacity;
-    }
-    ctx->import_alias_locals[ctx->import_alias_count] = local;
-    ctx->import_alias_exports[ctx->import_alias_count] = exported;
-    ctx->import_alias_count++;
-}
-#endif
-
 extern void cbm_rust_ts_add_import(CBMArena *, const char ***, const char ***, int *, int *,
                                     const char *, const char *, char *(*)(CBMArena *, const char *),
                                     void (*)(int));
@@ -2216,12 +2154,6 @@ static void ts_import_record_copies(int count) {
 #endif
 
 void ts_lsp_add_import(TSLSPContext *ctx, const char *local, const char *module) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (g_ts_import_storage_legacy) {
-        ts_lsp_add_import_c(ctx, local, module);
-        return;
-    }
-#endif
     if (ctx && ctx->arena && local && module)
         cbm_rust_ts_add_import(ctx->arena, &ctx->import_local_names, &ctx->import_module_qns,
                               &ctx->import_count, &ctx->import_capacity, local, module,
@@ -2230,12 +2162,6 @@ void ts_lsp_add_import(TSLSPContext *ctx, const char *local, const char *module)
 
 static void ts_lsp_add_import_alias(void *context, const char *local, const char *exported) {
     TSLSPContext *ctx = context;
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (g_ts_import_storage_legacy) {
-        ts_lsp_add_import_alias_c(ctx, local, exported);
-        return;
-    }
-#endif
     cbm_rust_ts_add_import_alias(ctx->arena, &ctx->import_alias_locals, &ctx->import_alias_exports,
                                 &ctx->import_alias_count, &ctx->import_alias_capacity, local, exported);
 }
