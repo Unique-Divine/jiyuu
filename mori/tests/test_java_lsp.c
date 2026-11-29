@@ -2492,6 +2492,185 @@ TEST(jlsp_access_regression) {
     PASS();
 }
 
+TEST(jlsp_method_invocation_parity) {
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    if (!ts_parser_set_language(parser, tree_sitter_java())) {
+        ts_parser_delete(parser);
+        FAIL("failed to load the Java grammar");
+    }
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    const CBMType *unknown = cbm_type_unknown();
+    const CBMType *integer = cbm_type_builtin(&arena, "int");
+    const CBMType *floating = cbm_type_builtin(&arena, "float");
+    const CBMType *boolean = cbm_type_builtin(&arena, "boolean");
+    const CBMType *object = cbm_type_named(&arena, "java.lang.Object");
+    const CBMType *string = cbm_type_named(&arena, "java.lang.String");
+    const CBMType *boxed_int = cbm_type_named(&arena, "java.lang.Integer");
+    const CBMType *boxed_bool = cbm_type_named(&arena, "java.lang.Boolean");
+    const CBMType *stream = cbm_type_named(&arena, "java.util.stream.Stream");
+    const CBMType *optional = cbm_type_named(&arena, "java.util.Optional");
+    const CBMType *set = cbm_type_named(&arena, "java.util.Set");
+    const CBMType *collection = cbm_type_named(&arena, "java.util.Collection");
+    const char *parents[] = {"fixture.Base", NULL};
+    cbm_registry_add_type(&registry, (CBMRegisteredType){
+        .qualified_name = "fixture.Main.Subject", .short_name = "Subject", .embedded_types = parents,
+    });
+    cbm_registry_add_type(&registry, (CBMRegisteredType){
+        .qualified_name = "fixture.Main.Utility", .short_name = "Utility",
+    });
+    cbm_registry_add_type(&registry, (CBMRegisteredType){
+        .qualified_name = "fixture.Main.Shadowed", .short_name = "Shadowed",
+    });
+    const struct {
+        const char *owner;
+        const char *method;
+        int arity;
+        const CBMType *result;
+    } methods[] = {
+        {"fixture.Main.Subject", "pick", 0, string},
+        {"fixture.Main.Subject", "pick", 1, integer},
+        {"fixture.Main.Subject", "noResult", 0, NULL},
+        {"fixture.Base", "baseCall", 0, floating},
+        {"java.lang.Object", "toString", 0, string},
+        {"foreign.Helpers", "imported", 0, string},
+        {"fixture.Main.Utility", "staticCall", 0, boolean},
+        {"fixture.Main.Shadowed", "staticCall", 0, boolean},
+        {"fixture.ObjectTarget", "staticCall", 0, string},
+        {"java.util.List", "get", 1, object},
+        {"java.util.List", "opaque", 0, object},
+        {"java.util.List", "size", 0, integer},
+        {"java.util.List", "stream", 0, stream},
+        {"java.util.stream.Stream", "findFirst", 0, optional},
+        {"java.util.Optional", "get", 0, object},
+        {"java.util.Map", "get", 1, object},
+        {"java.util.Map", "keySet", 0, set},
+        {"java.util.Map", "values", 0, collection},
+        {"java.util.Map.Entry", "getKey", 0, object},
+        {"java.util.Map.Entry", "getValue", 0, object},
+        {"java.util.function.Function", "apply", 1, object},
+        {"java.util.function.BiFunction", "apply", 2, object},
+        {"java.util.function.Supplier", "get", 0, object},
+        {"foreign.Container", "get", 1, object},
+    };
+    for (size_t i = 0; i < sizeof(methods) / sizeof(methods[0]); i++) {
+        const CBMType *parameters[3] = {0};
+        for (int j = 0; j < methods[i].arity; j++) {
+            parameters[j] = integer;
+        }
+        const CBMType *returns[] = {methods[i].result, NULL};
+        cbm_registry_add_func(&registry, (CBMRegisteredFunc){
+            .qualified_name = cbm_arena_sprintf(&arena, "%s.%s", methods[i].owner, methods[i].method),
+            .receiver_type = methods[i].owner, .short_name = methods[i].method,
+            .min_params = -1, .signature = cbm_type_func(&arena, NULL, parameters, returns),
+        });
+    }
+    cbm_registry_finalize(&registry);
+
+    char source[128] = "";
+    JavaLSPContext ctx;
+    java_lsp_init(&ctx, &arena, source, 0, &registry, "fixture", "fixture.Main", NULL);
+    ctx.enclosing_class_qn = "fixture.Main.Subject";
+    cbm_scope_bind(ctx.current_scope, "obj", cbm_type_named(&arena, ctx.enclosing_class_qn));
+    cbm_scope_bind(ctx.current_scope, "arr", cbm_type_slice(&arena, integer));
+    cbm_scope_bind(ctx.current_scope, "Shadowed", cbm_type_named(&arena, "fixture.ObjectTarget"));
+    const CBMType *pair[] = {string, boxed_int};
+    const CBMType *function_args[] = {boxed_int, string};
+    const CBMType *bi_args[] = {string, boxed_int, boxed_bool};
+    const CBMType *missing_arg = NULL;
+    cbm_scope_bind(ctx.current_scope, "list", cbm_type_template(&arena, "java.util.List", &string, 1));
+    cbm_scope_bind(ctx.current_scope, "map", cbm_type_template(&arena, "java.util.Map", pair, 2));
+    cbm_scope_bind(ctx.current_scope, "shortMap", cbm_type_template(&arena, "java.util.Map", &string, 1));
+    cbm_scope_bind(ctx.current_scope, "entry", cbm_type_template(&arena, "java.util.Map.Entry", pair, 2));
+    cbm_scope_bind(ctx.current_scope, "function", cbm_type_template(&arena, "java.util.function.Function", function_args, 2));
+    cbm_scope_bind(ctx.current_scope, "bi", cbm_type_template(&arena, "java.util.function.BiFunction", bi_args, 3));
+    cbm_scope_bind(ctx.current_scope, "supplier", cbm_type_template(&arena, "java.util.function.Supplier", &string, 1));
+    cbm_scope_bind(ctx.current_scope, "custom", cbm_type_template(&arena, "foreign.Container", &string, 1));
+    cbm_scope_bind(ctx.current_scope, "nullList", cbm_type_template(&arena, "java.util.List", &missing_arg, 1));
+    java_lsp_add_import(&ctx, "imported", "foreign.Imported", CBM_JAVA_IMPORT_TYPE);
+    java_lsp_add_import(&ctx, "imported", "unqualified", CBM_JAVA_IMPORT_STATIC);
+    java_lsp_add_import(&ctx, "imported", "foreign.Missing.imported", CBM_JAVA_IMPORT_STATIC);
+    java_lsp_add_import(&ctx, "imported", "foreign.Helpers.imported", CBM_JAVA_IMPORT_STATIC);
+
+    const struct {
+        const char *expression;
+        const CBMType *expected;
+        const char *super_qn;
+    } cases[] = {
+        {NULL, unknown, NULL},
+        {"pick()", string, NULL},
+        {"pick(1)", integer, NULL},
+        {"this.pick(1)", integer, NULL},
+        {"imported()", string, NULL},
+        {"noResult()", unknown, NULL},
+        {"super.baseCall()", floating, "fixture.Base"},
+        {"super.toString()", string, NULL},
+        {"Utility.staticCall()", boolean, NULL},
+        {"Shadowed.staticCall()", string, NULL},
+        {"obj.baseCall()", floating, NULL},
+        {"Utility.missing()", unknown, NULL},
+        {"missing.method()", unknown, NULL},
+        {"arr.clone()", unknown, NULL},
+        {"list.get(0)", string, NULL},
+        {"list.opaque()", object, NULL},
+        {"list.size()", integer, NULL},
+        {"list.stream()", cbm_type_template(&arena, "java.util.stream.Stream", &string, 1), NULL},
+        {"list.stream().findFirst().get()", string, NULL},
+        {"map.get(0)", boxed_int, NULL},
+        {"map.keySet()", cbm_type_template(&arena, "java.util.Set", &string, 1), NULL},
+        {"map.values()", cbm_type_template(&arena, "java.util.Collection", &string, 1), NULL},
+        {"shortMap.get(0)", object, NULL},
+        {"entry.getKey()", string, NULL},
+        {"entry.getValue()", boxed_int, NULL},
+        {"function.apply(1)", string, NULL},
+        {"bi.apply(1, 2)", boxed_bool, NULL},
+        {"supplier.get()", string, NULL},
+        {"custom.get(0)", object, NULL},
+        {"nullList.get(0)", object, NULL},
+    };
+
+    int mismatches = 0;
+    size_t count = sizeof(cases) / sizeof(cases[0]);
+    for (size_t i = 0; i < count; i++) {
+        const char *expression = cases[i].expression;
+        TSTree *tree = NULL;
+        if (expression) {
+            int len = snprintf(source, sizeof(source), "class Subject { Object value = %s; }",
+                               expression);
+            if (len >= 0 && (size_t)len < sizeof(source)) {
+                ctx.source_len = len;
+                tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)len);
+            }
+        }
+        TSNode node = jlsp_initializer_node(tree);
+        if (expression && ts_node_is_null(node)) {
+            printf("\n  Missing Java invocation case %zu (%s)\n", i, expression);
+            mismatches++;
+        } else {
+            ctx.enclosing_super_qn = cases[i].super_qn;
+            const CBMType *c = java_eval_method_invocation_c(&ctx, node);
+            const CBMType *rust = java_eval_expr_type(&ctx, node);
+            if (!cbm_type_equal(c, rust) || !cbm_type_equal(cases[i].expected, rust)) {
+                printf("\n  Java invocation case %zu (%s): C kind %d, Rust kind %d, expected kind %d\n",
+                       i, expression ? expression : "(none)", c->kind, rust->kind,
+                       cases[i].expected->kind);
+                mismatches++;
+            }
+        }
+        if (tree) {
+            ts_tree_delete(tree);
+        }
+    }
+    cbm_arena_destroy(&arena);
+    ts_parser_delete(parser);
+    ASSERT_EQ(0, mismatches);
+    printf("\n  Compared %zu Java method invocation type cases in C and Rust.\n", count);
+    PASS();
+}
+
 void suite_java_lsp(void) {
     RUN_TEST(jlsp_type_node_regression);
     RUN_TEST(jlsp_member_lookup_regression);
@@ -2499,6 +2678,7 @@ void suite_java_lsp(void) {
     RUN_TEST(jlsp_signature_text_regression);
     RUN_TEST(jlsp_expression_dispatch_regression);
     RUN_TEST(jlsp_access_regression);
+    RUN_TEST(jlsp_method_invocation_parity);
     /* Strings / java.lang */
     RUN_TEST(jlsp_string_length);
     RUN_TEST(jlsp_string_concat_method);
