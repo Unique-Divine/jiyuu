@@ -321,6 +321,10 @@ mod type_assigns;
 #[path = "../internal/cbm/url_fold.rs"]
 mod url_fold;
 
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/route_path.rs"]
+mod route_path;
+
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "../internal/cbm/lsp/go_cross.rs"]
 mod go_cross;

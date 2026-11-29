@@ -8,6 +8,8 @@
 #include <stdbool.h>
 #include <stddef.h>
 
+#ifdef CBM_ENABLE_TEST_SEAMS
+
 /* True for characters that may appear in a ":name" route parameter. */
 static inline bool is_route_ident_char(char c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
@@ -25,7 +27,7 @@ static inline bool is_route_ident_char(char c) {
  * Parameter names are intentionally discarded so the same logical endpoint
  * matches across services that name the path variable differently. Static path
  * text is copied verbatim; the result never exceeds the input length. */
-const char *cbm_route_canon_path(const char *in, char *out, size_t out_sz) {
+const char *cbm_test_c_route_canon_path(const char *in, char *out, size_t out_sz) {
     if (out == NULL || out_sz == 0) {
         /* WHY: cppcheck value-flow follows a caller that passes an as-yet
          * uninitialized output buffer (e.g. `char cpath[256];`) and flags this
@@ -96,3 +98,5 @@ const char *cbm_route_canon_path(const char *in, char *out, size_t out_sz) {
     out[oi] = '\0';
     return out;
 }
+
+#endif

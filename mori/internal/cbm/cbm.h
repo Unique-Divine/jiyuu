@@ -1491,6 +1491,9 @@ void cbm_extract_nextjs_routes(CBMExtractCtx *ctx);
  * input length, so out_sz >= strlen(in) + 1 always suffices. Returns out.
  * (route_path.c) */
 const char *cbm_route_canon_path(const char *in, char *out, size_t out_sz);
+#ifdef CBM_ENABLE_TEST_SEAMS
+const char *cbm_test_c_route_canon_path(const char *in, char *out, size_t out_sz);
+#endif
 
 /* Fold Python and JS/TS call arguments over the file's string constant map. */
 bool cbm_url_fold_lang(CBMLanguage lang);
