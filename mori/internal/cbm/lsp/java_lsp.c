@@ -177,22 +177,6 @@ static bool is_node_kind(TSNode node, const char *kind) {
     return strcmp(ts_node_type(node), kind) == 0;
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-static TSNode child_by_kind(TSNode parent, const char *kind) {
-    if (ts_node_is_null(parent))
-        return parent;
-    uint32_t n = ts_node_named_child_count(parent);
-    for (uint32_t i = 0; i < n; i++) {
-        TSNode c = ts_node_named_child(parent, i);
-        if (strcmp(ts_node_type(c), kind) == 0)
-            return c;
-    }
-    TSNode null_node;
-    memset(&null_node, 0, sizeof(null_node));
-    return null_node;
-}
-#endif
-
 static int count_call_args(TSNode call_node) {
     if (ts_node_is_null(call_node))
         return 0;
@@ -614,188 +598,18 @@ void cbm_java_process_block_child(JavaLSPContext *ctx, const TSNode *node) {
     java_resolve_calls_in_node(ctx, *node);
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-static _Thread_local JavaLSPContext *java_statement_reference_ctx;
-static void process_statement_c(JavaLSPContext *ctx, TSNode node);
-static void process_local_var_decl(JavaLSPContext *ctx, TSNode node);
-static void process_enhanced_for(JavaLSPContext *ctx, TSNode node);
-static void process_block_c(JavaLSPContext *ctx, TSNode node);
-
-void java_process_statement_c(JavaLSPContext *ctx, TSNode node) {
-    JavaLSPContext *previous = java_statement_reference_ctx;
-    java_statement_reference_ctx = ctx;
-    java_process_statement(ctx, node);
-    java_statement_reference_ctx = previous;
-}
-#endif
-
 void java_process_statement(JavaLSPContext *ctx, TSNode node) {
     if (ts_node_is_null(node) || ctx->statement_depth >= JAVA_LSP_MAX_STMT_DEPTH)
         return;
     ctx->statement_depth++;
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (ctx == java_statement_reference_ctx) {
-        process_statement_c(ctx, node);
-    } else
-#endif
-    {
-        cbm_java_process_statement(ctx, ctx->arena, &ctx->current_scope, &node);
-    }
+    cbm_java_process_statement(ctx, ctx->arena, &ctx->current_scope, &node);
     ctx->statement_depth--;
 }
 
 static void process_block(JavaLSPContext *ctx, TSNode node) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (ctx == java_statement_reference_ctx) {
-        process_block_c(ctx, node);
-        return;
-    }
-#endif
     cbm_java_process_block(ctx, ctx->arena, &ctx->current_scope,
                            ts_node_is_null(node) ? NULL : &node);
 }
-
-#ifdef CBM_ENABLE_TEST_SEAMS
-static void process_statement_c(JavaLSPContext *ctx, TSNode node) {
-    const char *kind = ts_node_type(node);
-
-    if (strcmp(kind, "local_variable_declaration") == 0) {
-        process_local_var_decl(ctx, node);
-    } else if (strcmp(kind, "enhanced_for_statement") == 0) {
-        process_enhanced_for(ctx, node);
-    } else if (strcmp(kind, "block") == 0) {
-        process_block(ctx, node);
-    } else if (strcmp(kind, "resource") == 0) {
-        /* try-with-resources: `try (BufferedReader br = new ...())`.
-         * tree-sitter-java models each resource as a `resource` node with
-         * type + name + value fields (or an existing-variable reference). */
-        TSNode rtype = ts_node_child_by_field_name(node, "type", 4);
-        TSNode rname = ts_node_child_by_field_name(node, "name", 4);
-        TSNode rvalue = ts_node_child_by_field_name(node, "value", 5);
-        char *rn = ts_node_is_null(rname) ? NULL : java_node_text(ctx, rname);
-        if (rn) {
-            const CBMType *rt = cbm_type_unknown();
-            bool is_var = false;
-            if (!ts_node_is_null(rtype) && strcmp(ts_node_type(rtype), "type_identifier") == 0) {
-                char *tt = java_node_text(ctx, rtype);
-                if (tt && strcmp(tt, "var") == 0)
-                    is_var = true;
-            }
-            if (!is_var && !ts_node_is_null(rtype)) {
-                rt = java_parse_type_node(ctx, rtype);
-            }
-            if ((is_var || cbm_type_is_unknown(rt)) && !ts_node_is_null(rvalue)) {
-                rt = java_eval_expr_type(ctx, rvalue);
-            }
-            cbm_scope_bind(ctx->current_scope, rn, rt ? rt : cbm_type_unknown());
-        }
-    } else if (strcmp(kind, "catch_clause") == 0) {
-        /* catch (Type|Type2 var) { body } — bind var into a fresh scope. */
-        TSNode formal = ts_node_child_by_field_name(node, "parameter", 9);
-        if (ts_node_is_null(formal)) {
-            formal = child_by_kind(node, "catch_formal_parameter");
-        }
-        if (!ts_node_is_null(formal)) {
-            TSNode pname = ts_node_child_by_field_name(formal, "name", 4);
-            TSNode ptype = ts_node_child_by_field_name(formal, "type", 4);
-            if (ts_node_is_null(ptype))
-                ptype = child_by_kind(formal, "catch_type");
-            char *pn = ts_node_is_null(pname) ? NULL : java_node_text(ctx, pname);
-            if (pn) {
-                /* catch_type may be a union_type — pick the first union member. */
-                const CBMType *pt = cbm_type_unknown();
-                if (!ts_node_is_null(ptype)) {
-                    if (strcmp(ts_node_type(ptype), "catch_type") == 0 &&
-                        ts_node_named_child_count(ptype) > 0) {
-                        pt = java_parse_type_node(ctx, ts_node_named_child(ptype, 0));
-                    } else {
-                        pt = java_parse_type_node(ctx, ptype);
-                    }
-                }
-                cbm_scope_bind(ctx->current_scope, pn, pt);
-            }
-        }
-    }
-}
-
-static void process_local_var_decl(JavaLSPContext *ctx, TSNode node) {
-    TSNode type_node = ts_node_child_by_field_name(node, "type", 4);
-    const CBMType *static_type =
-        ts_node_is_null(type_node) ? cbm_type_unknown() : java_parse_type_node(ctx, type_node);
-    bool is_var =
-        !ts_node_is_null(type_node) && strcmp(ts_node_type(type_node), "type_identifier") == 0 && ({
-            char *txt = java_node_text(ctx, type_node);
-            txt &&strcmp(txt, "var") == 0;
-        });
-
-    /* Walk variable_declarator children. */
-    uint32_t n = ts_node_named_child_count(node);
-    for (uint32_t i = 0; i < n; i++) {
-        TSNode c = ts_node_named_child(node, i);
-        if (strcmp(ts_node_type(c), "variable_declarator") != 0)
-            continue;
-        TSNode name_node = ts_node_child_by_field_name(c, "name", 4);
-        TSNode value_node = ts_node_child_by_field_name(c, "value", 5);
-        if (ts_node_is_null(name_node))
-            continue;
-        char *vname = java_node_text(ctx, name_node);
-        if (!vname)
-            continue;
-        const CBMType *bind_type = static_type;
-        if ((is_var || cbm_type_is_unknown(bind_type)) && !ts_node_is_null(value_node)) {
-            bind_type = java_eval_expr_type(ctx, value_node);
-        }
-        cbm_scope_bind(ctx->current_scope, vname, bind_type ? bind_type : cbm_type_unknown());
-    }
-}
-
-static void process_enhanced_for(JavaLSPContext *ctx, TSNode node) {
-    TSNode type_node = ts_node_child_by_field_name(node, "type", 4);
-    TSNode name_node = ts_node_child_by_field_name(node, "name", 4);
-    TSNode value_node = ts_node_child_by_field_name(node, "value", 5);
-    char *vname = ts_node_is_null(name_node) ? NULL : java_node_text(ctx, name_node);
-    if (!vname)
-        return;
-
-    /* `var x : xs` — explicit-var inference. tree-sitter exposes "var" as a
-     * type_identifier whose text is exactly "var". */
-    bool is_var = false;
-    if (!ts_node_is_null(type_node) && strcmp(ts_node_type(type_node), "type_identifier") == 0) {
-        char *tt = java_node_text(ctx, type_node);
-        if (tt && strcmp(tt, "var") == 0)
-            is_var = true;
-    }
-
-    const CBMType *t = (is_var || ts_node_is_null(type_node))
-                           ? cbm_type_unknown()
-                           : java_parse_type_node(ctx, type_node);
-
-    /* When type is `var` or unparseable, infer from the iterable. */
-    if (cbm_type_is_unknown(t) && !ts_node_is_null(value_node)) {
-        const CBMType *iter_t = java_eval_expr_type(ctx, value_node);
-        if (iter_t && iter_t->kind == CBM_TYPE_SLICE) {
-            t = iter_t->data.slice.elem;
-        } else if (iter_t && iter_t->kind == CBM_TYPE_TEMPLATE &&
-                   iter_t->data.template_type.arg_count > 0 &&
-                   iter_t->data.template_type.template_args[0]) {
-            t = iter_t->data.template_type.template_args[0];
-        }
-    }
-    cbm_scope_bind(ctx->current_scope, vname, t ? t : cbm_type_unknown());
-}
-
-static void process_block_c(JavaLSPContext *ctx, TSNode node) {
-    CBMScope *saved = ctx->current_scope;
-    ctx->current_scope = cbm_scope_push(ctx->arena, saved);
-    uint32_t n = ts_node_named_child_count(node);
-    for (uint32_t i = 0; i < n; i++) {
-        TSNode c = ts_node_named_child(node, i);
-        java_process_statement(ctx, c);
-        java_resolve_calls_in_node(ctx, c);
-    }
-    ctx->current_scope = saved;
-}
-#endif
 
 /* ── Top-level walk ───────────────────────────────────────────────── */
 
