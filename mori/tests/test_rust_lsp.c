@@ -8135,11 +8135,9 @@ TEST(rustlsp_statement_binding_regression) {
 }
 
 extern void cbm_rust_collect_bounds_from_text(RustLSPContext *ctx, const char *text);
-extern void cbm_rust_collect_bounds_from_text_c(RustLSPContext *ctx, const char *text);
 extern const char *cbm_rust_lookup_type_param_bound(RustLSPContext *ctx, const char *name);
-extern const char *cbm_rust_lookup_type_param_bound_c(RustLSPContext *ctx, const char *name);
 
-TEST(rustlsp_bounds_parity) {
+TEST(rustlsp_bounds_regression) {
     static const CBMRustTypeParamBound generics[] = {
         {"T", "core.clone.Clone"}, {"T", "core.fmt.Debug"}, {"U", "core.fmt.Display"},
     };
@@ -8176,37 +8174,28 @@ TEST(rustlsp_bounds_parity) {
          growth, 9, "I", "core.clone.Clone"},
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
-        CBMArena arena, reference_arena;
+        CBMArena arena;
         cbm_arena_init(&arena);
-        cbm_arena_init(&reference_arena);
-        RustLSPContext actual, reference;
+        RustLSPContext actual;
         rust_lsp_init(&actual, &arena, "", 0, NULL, "demo.main", NULL);
-        rust_lsp_init(&reference, &reference_arena, "", 0, NULL, "demo.main", NULL);
         cbm_rust_collect_bounds_from_text(&actual, cases[i].text);
-        cbm_rust_collect_bounds_from_text_c(&reference, cases[i].text);
-        ASSERT_EQ(reference.type_param_bound_count, actual.type_param_bound_count);
         ASSERT_EQ(cases[i].count, actual.type_param_bound_count);
         for (int row = 0; row < cases[i].count; row++) {
             const CBMRustTypeParamBound *expected = &cases[i].rows[row];
-            const CBMRustTypeParamBound *other = &reference.type_param_bounds[row];
             const CBMRustTypeParamBound *got = &actual.type_param_bounds[row];
-            ASSERT_STR_EQ(other->param_name, got->param_name);
-            ASSERT_STR_EQ(other->trait_qn, got->trait_qn);
             ASSERT_STR_EQ(expected->param_name, got->param_name);
             ASSERT_STR_EQ(expected->trait_qn, got->trait_qn);
         }
         const char *bound = cbm_rust_lookup_type_param_bound(&actual, cases[i].lookup);
-        ASSERT_STR_EQ(cbm_rust_lookup_type_param_bound_c(&reference, cases[i].lookup), bound);
         ASSERT_STR_EQ(cases[i].first_bound, bound);
-        cbm_arena_destroy(&reference_arena);
         cbm_arena_destroy(&arena);
     }
-    printf("\n  Verified %zu Rust trait bound parity cases.\n", sizeof(cases) / sizeof(cases[0]));
+    printf("\n  Verified %zu Rust trait bound regression cases.\n", sizeof(cases) / sizeof(cases[0]));
     PASS();
 }
 
 void suite_rust_lsp(void) {
-    RUN_TEST(rustlsp_bounds_parity);
+    RUN_TEST(rustlsp_bounds_regression);
     RUN_TEST(rustlsp_statement_binding_regression);
     RUN_TEST(rustlsp_source_range_regression);
     RUN_TEST(rustlsp_call_output_regression);
