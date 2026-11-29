@@ -2042,6 +2042,107 @@ TEST(tslsp_signature_type_parameters_limit) {
         "test.main.id", "test.main.T15", NULL, names);
 }
 
+static int check_field_type(const char *source, const char *expected) {
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_typescript()));
+    TSTree *tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)strlen(source));
+    ASSERT_NOT_NULL(tree);
+    TSNode declaration = ts_node_named_child(ts_tree_root_node(tree), 0);
+    TSNode field = ts_node_named_child(ts_node_child_by_field_name(declaration, "body", 4), 0);
+    ASSERT_FALSE(ts_node_is_null(field));
+
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry reg;
+    cbm_registry_init(&reg, &arena);
+    TSLSPContext ctx;
+    ts_lsp_init(&ctx, &arena, source, (int)strlen(source), &reg, "test.main", false, false,
+                false, NULL);
+    cbm_ts_lsp_test_set_type_budget(10000);
+    const CBMType *want = expected ? cbm_ts_lsp_test_parse_type_text(&arena, expected, "test.main")
+                                   : cbm_type_unknown();
+    cbm_ts_lsp_test_set_type_budget(10000);
+    const CBMType *legacy = cbm_ts_lsp_test_field_type(&ctx, field, true);
+    long budget = cbm_ts_lsp_test_budget_remaining();
+    cbm_ts_lsp_test_set_type_budget(10000);
+    const CBMType *actual = cbm_ts_lsp_test_field_type(&ctx, field, false);
+    ASSERT(cbm_type_equal(legacy, actual));
+    ASSERT(cbm_type_equal(actual, want));
+    ASSERT_EQ(cbm_ts_lsp_test_budget_remaining(), budget);
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+    ts_parser_delete(parser);
+    PASS();
+}
+
+TEST(tslsp_field_extraction_annotation) {
+    return check_field_type("class Model { field: number = new lib.Service(); }", "number");
+}
+
+TEST(tslsp_field_extraction_initializer) {
+    return check_field_type("class Model { field = new lib.Service(); }", "lib.Service");
+}
+
+TEST(tslsp_field_extraction_other_initializer) {
+    return check_field_type("class Model { field = makeService(); }", NULL);
+}
+
+static int check_parameter_properties(int cap) {
+    const char *source = "class Model {"
+                         "constructor(unmarked: number, private annotated: string, readonly plain) {}"
+                         " method(private unused: number) {} }";
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_typescript()));
+    TSTree *tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)strlen(source));
+    ASSERT_NOT_NULL(tree);
+    TSNode declaration = ts_node_named_child(ts_tree_root_node(tree), 0);
+    TSNode body = ts_node_child_by_field_name(declaration, "body", 4);
+    TSNode constructor = ts_node_named_child(body, 0);
+    TSNode method = ts_node_named_child(body, 1);
+    ASSERT_FALSE(ts_node_is_null(constructor));
+    ASSERT_FALSE(ts_node_is_null(method));
+
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    TSLSPContext ctx;
+    ts_lsp_init(&ctx, &arena, source, (int)strlen(source), NULL, "test.main", false, false,
+                false, NULL);
+    const CBMType *text = cbm_type_builtin(&arena, "string");
+    long budgets[2];
+    for (int i = 0; i < 2; i++) {
+        const char *names[4] = {"existing"};
+        const CBMType *types[4] = {text};
+        cbm_ts_lsp_test_set_type_budget(10000);
+        ASSERT_EQ(cbm_ts_lsp_test_collect_param_properties(
+                      &ctx, method, names, types, 1, cap, i == 0),
+                  1);
+        int count = cbm_ts_lsp_test_collect_param_properties(
+            &ctx, constructor, names, types, 1, cap, i == 0);
+        budgets[i] = cbm_ts_lsp_test_budget_remaining();
+        ASSERT_EQ(count, cap);
+        ASSERT_STR_EQ(names[0], "existing");
+        ASSERT(types[0] == text);
+        ASSERT_STR_EQ(names[1], "annotated");
+        ASSERT(cbm_type_equal(types[1], text));
+        if (cap == 3) {
+            ASSERT_STR_EQ(names[2], "plain");
+            ASSERT(cbm_type_is_unknown(types[2]));
+        }
+        ASSERT_NULL(names[cap]);
+        ASSERT_NULL(types[cap]);
+    }
+    ASSERT_EQ(budgets[0], budgets[1]);
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+    ts_parser_delete(parser);
+    PASS();
+}
+
+TEST(tslsp_field_extraction_constructor) { return check_parameter_properties(3); }
+TEST(tslsp_field_extraction_capacity) { return check_parameter_properties(2); }
+
 static int check_interface_signature(const char *source, const char *const *params,
                                      const char *return_type, int minimum) {
     TSParser *parser = ts_parser_new();
@@ -7741,6 +7842,11 @@ SUITE(ts_lsp) {
     RUN_TEST(tslsp_interface_signature_optional_parameter);
     RUN_TEST(tslsp_interface_signature_this_parameter);
     RUN_TEST(tslsp_interface_signature_rest_parameter);
+    RUN_TEST(tslsp_field_extraction_annotation);
+    RUN_TEST(tslsp_field_extraction_initializer);
+    RUN_TEST(tslsp_field_extraction_other_initializer);
+    RUN_TEST(tslsp_field_extraction_constructor);
+    RUN_TEST(tslsp_field_extraction_capacity);
     RUN_TEST(tslsp_walk_pending_count_rejects_overflow);
     RUN_TEST(tslsp_signature_walk_lookup_scales_linearly);
     RUN_TEST(tslsp_stress_declarations_past_stack_cap);
