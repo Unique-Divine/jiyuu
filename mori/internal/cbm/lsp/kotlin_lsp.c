@@ -4465,6 +4465,8 @@ static const CBMType *kt_try_smart_cast(KotlinLSPContext *ctx, TSNode call_or_na
 
 /* Tree-sitter handle for re-parsing repaired sources. */
 extern const TSLanguage *tree_sitter_kotlin(void);
+extern char *cbm_kotlin_repair_source(CBMArena *arena, const char *src, int src_len, int *out_len);
+char *cbm_kotlin_repair_source_c(CBMArena *arena, const char *src, int src_len, int *out_len);
 
 /* Detect bodyless interface methods (`fun foo()` without `: ReturnType`
  * and without `{ … }`) inside `interface X { … }` bodies — the vendored
@@ -4483,8 +4485,7 @@ extern const TSLanguage *tree_sitter_kotlin(void);
  * Returns NULL when no patches were applied (caller keeps original
  * source). Otherwise the returned arena-allocated buffer is a complete
  * patched source. */
-static char *kt_repair_bodyless_interface_methods(CBMArena *arena, const char *src, int src_len,
-                                                  int *out_len) {
+char *cbm_kotlin_repair_source_c(CBMArena *arena, const char *src, int src_len, int *out_len) {
     if (!src || src_len <= 0) {
         return NULL;
     }
@@ -4941,8 +4942,7 @@ void cbm_run_kotlin_lsp(CBMArena *arena, CBMFileResult *result, const char *sour
      * ERROR nodes and loses parts of the file. Patch the source and
      * re-parse. */
     int patched_len = 0;
-    char *patched_src =
-        kt_repair_bodyless_interface_methods(arena, source, source_len, &patched_len);
+    char *patched_src = cbm_kotlin_repair_source(arena, source, source_len, &patched_len);
     TSTree *patched_tree = NULL;
     TSNode use_root = root;
     const char *use_source = source;

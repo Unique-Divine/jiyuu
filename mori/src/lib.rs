@@ -409,6 +409,10 @@ mod kotlin_member_lookup;
 mod kotlin_method_returns;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_source_repair.rs"]
+mod kotlin_source_repair;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/kotlin_type_node.rs"]
 mod kotlin_type_node;
 
