@@ -3603,10 +3603,9 @@ typedef struct {
     size_t capacity;
 } TSSignatureIndex;
 
-static void ts_signature_work(void) {
 #ifdef CBM_ENABLE_TEST_SEAMS
+static void ts_signature_work(void) {
     g_ts_signature_lookup_work++;
-#endif
 }
 
 static size_t ts_signature_slot(const TSSignatureIndex *index, const char *qn) {
@@ -3624,7 +3623,7 @@ static size_t ts_signature_slot(const TSSignatureIndex *index, const char *qn) {
     }
 }
 
-static TSSignatureIndex ts_signature_index(CBMTypeRegistry *reg) {
+static TSSignatureIndex ts_signature_index_c(CBMTypeRegistry *reg) {
     TSSignatureIndex index = {0};
     if (reg->func_count <= 0 || (size_t)reg->func_count > SIZE_MAX / 2)
         return index;
@@ -3653,8 +3652,8 @@ static TSSignatureIndex ts_signature_index(CBMTypeRegistry *reg) {
     return index;
 }
 
-static CBMRegisteredFunc *ts_signature_func(CBMTypeRegistry *reg, const TSSignatureIndex *index,
-                                            const char *qn) {
+static CBMRegisteredFunc *ts_signature_func_c(CBMTypeRegistry *reg, const TSSignatureIndex *index,
+                                              const char *qn) {
     if (!qn)
         return NULL;
     if (index->slots)
@@ -3666,6 +3665,41 @@ static CBMRegisteredFunc *ts_signature_func(CBMTypeRegistry *reg, const TSSignat
     }
     return NULL;
 }
+#endif
+
+_Static_assert(offsetof(CBMRegisteredFunc, qualified_name) == 0,
+               "Rust reads the qualified name from the native function row prefix");
+
+extern TSSignatureIndex cbm_rust_ts_signature_index(CBMRegisteredFunc *rows, int count,
+                                                    size_t stride, unsigned long *work,
+                                                    void *(*allocate)(size_t));
+extern CBMRegisteredFunc *cbm_rust_ts_signature_func(CBMRegisteredFunc *rows, int count,
+                                                     size_t stride, unsigned long *work,
+                                                     const TSSignatureIndex *index,
+                                                     const char *qn);
+
+static unsigned long *ts_signature_work_counter(void) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    return &g_ts_signature_lookup_work;
+#else
+    return NULL;
+#endif
+}
+
+static void *ts_signature_alloc(size_t bytes) {
+    return cbm_alloc(CBM_MEM_CLASS_EXTRACT, bytes);
+}
+
+static TSSignatureIndex ts_signature_index(CBMTypeRegistry *reg) {
+    return cbm_rust_ts_signature_index(reg->funcs, reg->func_count, sizeof(*reg->funcs),
+                                        ts_signature_work_counter(), ts_signature_alloc);
+}
+
+static CBMRegisteredFunc *ts_signature_func(CBMTypeRegistry *reg, const TSSignatureIndex *index,
+                                            const char *qn) {
+    return cbm_rust_ts_signature_func(reg->funcs, reg->func_count, sizeof(*reg->funcs),
+                                       ts_signature_work_counter(), index, qn);
+}
 
 #ifdef CBM_ENABLE_TEST_SEAMS
 int cbm_ts_lsp_test_signature_func_index(CBMTypeRegistry *reg, const char *qn) {
@@ -3673,6 +3707,20 @@ int cbm_ts_lsp_test_signature_func_index(CBMTypeRegistry *reg, const char *qn) {
     CBMRegisteredFunc *func = ts_signature_func(reg, &index, qn);
     int result = func ? (int)(func - reg->funcs) : -1;
     cbm_free(CBM_MEM_CLASS_EXTRACT, index.slots);
+    return result;
+}
+
+int cbm_ts_lsp_test_signature_index_variant(CBMTypeRegistry *reg, const char *qn, bool legacy,
+                                           bool force_scan, unsigned long *work) {
+    unsigned long initial_work = g_ts_signature_lookup_work;
+    TSSignatureIndex index = {0};
+    if (!force_scan)
+        index = legacy ? ts_signature_index_c(reg) : ts_signature_index(reg);
+    CBMRegisteredFunc *func = legacy ? ts_signature_func_c(reg, &index, qn)
+                                     : ts_signature_func(reg, &index, qn);
+    int result = func ? (int)(func - reg->funcs) : -1;
+    cbm_free(CBM_MEM_CLASS_EXTRACT, index.slots);
+    *work = g_ts_signature_lookup_work - initial_work;
     return result;
 }
 #endif

@@ -419,6 +419,10 @@ mod ts_stdlib;
 mod ts_emit;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/ts_signature_index.rs"]
+mod ts_signature_index;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/rust_use_imports.rs"]
 mod rust_use_imports;
 
