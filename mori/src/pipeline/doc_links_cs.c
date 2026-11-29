@@ -895,8 +895,17 @@ typedef struct {
 extern bool mori_cs_doclink_read_scope(const char *blob, const cs_scope_reader_t *reader,
                                       cs_scope_tables_t *out);
 
-/* Position of the type parameter `name` of `owner` in `f`, or CS_NONE. */
-static int tparam_find(const cs_file_t *f, int owner, const char *name, size_t len) {
+extern int mori_cs_doclink_parameter_position(const cs_tparam_t *parameters, int count, int owner,
+                                              const char *name, size_t length);
+
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+static atomic_bool cs_test_use_c_signature;
+
+void cbm_doclink_cs_test_use_c_signature(bool on) {
+    atomic_store(&cs_test_use_c_signature, on);
+}
+
+static int tparam_find_c(const cs_file_t *f, int owner, const char *name, size_t len) {
     int lo = 0;
     int hi = f->ntparams;
     while (lo < hi) {
@@ -915,6 +924,17 @@ static int tparam_find(const cs_file_t *f, int owner, const char *name, size_t l
         }
     }
     return CS_NONE;
+}
+#endif
+
+/* Position of the type parameter `name` of `owner` in `f`, or CS_NONE. */
+static int tparam_find(const cs_file_t *f, int owner, const char *name, size_t len) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&cs_test_use_c_signature)) {
+        return tparam_find_c(f, owner, name, len);
+    }
+#endif
+    return mori_cs_doclink_parameter_position(f->tparams, f->ntparams, owner, name, len);
 }
 
 static bool parse_scope(cs_index_t *ix, cs_file_t *f, const char *blob) {
@@ -2822,6 +2842,7 @@ typedef struct {
     bool keyword;       /* a keyword alias, rewritten to its System type */
 } cs_ref_t;
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 static bool is_open_bracket(char c) {
     return c == '<' || c == '{' || c == '[' || c == '(';
 }
@@ -2829,6 +2850,7 @@ static bool is_open_bracket(char c) {
 static bool is_close_bracket(char c) {
     return c == '>' || c == '}' || c == ']' || c == ')';
 }
+#endif
 
 /* The Rust parser borrows type argument spans from the input for the
  * duration of the using, base, or cref lookup. */
@@ -3058,6 +3080,9 @@ typedef struct {
     bool exact_type; /* ... and of a type the whole path names */
 } cs_use_t;
 
+enum { CS_FIT_NO = 0, CS_FIT_UNKNOWN, CS_FIT_EXACT };
+
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 static size_t suffix_start(const char *s, size_t n) {
     size_t e = n;
     while (e > 0 && strchr("[],*", s[e - SKIP_ONE])) {
@@ -3153,13 +3178,11 @@ static bool same_type_variable(const cs_ctx_t *c, const cs_ref_t *r, cs_where_t 
     return false;
 }
 
-enum { CS_FIT_NO = 0, CS_FIT_UNKNOWN, CS_FIT_EXACT };
-
 /* How the written parameter list fits a declared signature: EXACT when every
  * parameter type is the declared one (the same text, or the same type
  * variable), UNKNOWN when the rest are types nothing is known about on
  * either side ("?"), NO otherwise. */
-static int sig_fit(const cs_ctx_t *c, const cs_ref_t *r, cs_where_t w, const cs_mref_t *mr) {
+static int sig_fit_c(const cs_ctx_t *c, const cs_ref_t *r, cs_where_t w, const cs_mref_t *mr) {
     const char *sig = mref_member(c->ix, mr)->sig;
     /* counted when the declaration was read: a declared signature is not
      * walked for every reference that cannot mean it */
@@ -3190,6 +3213,35 @@ static int sig_fit(const cs_ctx_t *c, const cs_ref_t *r, cs_where_t w, const cs_
         p = e ? e + SKIP_ONE : p + dn;
     }
     return fit;
+}
+#endif
+
+extern int mori_cs_doclink_signature_fit(const cs_scope_tables_t *tables, const cs_ref_t *ref,
+                                         int type_segment, int member_segment, int member);
+
+_Static_assert(CS_NONE == -1 && CS_FIT_NO == 0 && CS_FIT_UNKNOWN == 1 && CS_FIT_EXACT == 2,
+               "C# parameter and signature ABI");
+
+static int sig_fit(const cs_ctx_t *c, const cs_ref_t *r, cs_where_t w, const cs_mref_t *mr) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&cs_test_use_c_signature)) {
+        return sig_fit_c(c, r, w, mr);
+    }
+#endif
+    const cs_file_t *f = &c->ix->files[mr->file];
+    int params = f->members[mr->midx].nparams;
+    if (params != r->nparams) {
+        return CS_FIT_NO;
+    }
+    cs_work((uint64_t)params);
+    const cs_scope_tables_t tables = {
+        .types = f->types,
+        .ntypes = f->ntypes,
+        .members = f->members,
+        .tparams = f->tparams,
+        .ntparams = f->ntparams,
+    };
+    return mori_cs_doclink_signature_fit(&tables, r, w.type_seg, w.member_seg, mr->midx);
 }
 
 typedef enum {

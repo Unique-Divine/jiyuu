@@ -3,6 +3,7 @@
 mod location;
 mod node_binding;
 mod rejected;
+mod signature;
 
 use super::NAME_CAPACITY;
 use crate::{ffi_output, native_graph_buffer::Node};
