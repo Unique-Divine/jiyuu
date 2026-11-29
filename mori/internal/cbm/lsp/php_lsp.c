@@ -1080,12 +1080,19 @@ void cbm_run_php_lsp_cross(CBMArena *arena, const char *source, int source_len,
                                         NULL);
 }
 
-void cbm_run_php_lsp_cross_with_bindings(CBMArena *arena, const char *source, int source_len,
-                                         const char *module_qn, CBMLSPDef *defs, int def_count,
-                                         const char **import_names, const char **import_qns,
-                                         int import_count, TSTree *cached_tree,
-                                         CBMResolvedCallArray *out,
-                                         const CBMPHPImportBindings *bindings) {
+void cbm_run_php_lsp_cross_with_bindings_c(CBMArena *arena, const char *source, int source_len,
+                                           const char *module_qn, CBMLSPDef *defs, int def_count,
+                                           const char **import_names, const char **import_qns,
+                                           int import_count, TSTree *cached_tree,
+                                           CBMResolvedCallArray *out,
+                                           const CBMPHPImportBindings *bindings);
+
+void cbm_run_php_lsp_cross_with_bindings_c(CBMArena *arena, const char *source, int source_len,
+                                           const char *module_qn, CBMLSPDef *defs, int def_count,
+                                           const char **import_names, const char **import_qns,
+                                           int import_count, TSTree *cached_tree,
+                                           CBMResolvedCallArray *out,
+                                           const CBMPHPImportBindings *bindings) {
     if (!arena || !source || source_len <= 0 || !out)
         return;
     /* The retained source is the file on disk; read it the way the per-file
@@ -1157,6 +1164,71 @@ void cbm_run_php_lsp_cross_with_bindings(CBMArena *arena, const char *source, in
         ts_tree_delete(tree);
     if (parser)
         ts_parser_delete(parser);
+}
+
+typedef struct {
+    TSParser *parser;
+    TSTree *tree;
+    TSNode root;
+} CBMPHPCrossTree;
+
+typedef struct {
+    CBMArena *arena;
+    CBMArena *index_arena;
+    CBMTypeRegistry *registry;
+    PHPLSPContext *context;
+    const char *source;
+    int source_len;
+    const char *module_qn;
+    const CBMLSPDef *defs;
+    int def_count;
+    const char **import_names;
+    const char **import_qns;
+    int import_count;
+    TSTree *cached_tree;
+    CBMResolvedCallArray *out;
+    const CBMPHPImportBindings *bindings;
+} CBMPHPCrossRun;
+
+extern void cbm_php_run_cross_rust(const CBMPHPCrossRun *run);
+bool cbm_php_prepare_cross_tree(const char *source, int source_len, TSTree *cached,
+                                 CBMPHPCrossTree *parsed);
+int cbm_php_active_use_count(const PHPLSPContext *ctx);
+
+bool cbm_php_prepare_cross_tree(const char *source, int source_len, TSTree *cached,
+                                 CBMPHPCrossTree *parsed) {
+    parsed->tree = cached;
+    if (!cached) {
+        parsed->parser = ts_parser_new();
+        if (!parsed->parser)
+            return false;
+        ts_parser_set_language(parsed->parser, tree_sitter_php_only());
+        parsed->tree = cbm_parse_source(parsed->parser, source, (uint32_t)source_len, (TSParseOptions){0});
+        if (!parsed->tree)
+            return false;
+    }
+    parsed->root = ts_tree_root_node(parsed->tree);
+    return true;
+}
+
+int cbm_php_active_use_count(const PHPLSPContext *ctx) {
+    return ctx->use_count;
+}
+
+void cbm_run_php_lsp_cross_with_bindings(CBMArena *arena, const char *source, int source_len,
+                                         const char *module_qn, CBMLSPDef *defs, int def_count,
+                                         const char **import_names, const char **import_qns,
+                                         int import_count, TSTree *cached_tree,
+                                         CBMResolvedCallArray *out,
+                                         const CBMPHPImportBindings *bindings) {
+    CBMArena index_arena;
+    CBMTypeRegistry registry;
+    PHPLSPContext context;
+    const CBMPHPCrossRun run = {
+        arena, &index_arena, &registry, &context, source, source_len, module_qn,
+        defs, def_count, import_names, import_qns, import_count, cached_tree, out, bindings,
+    };
+    cbm_php_run_cross_rust(&run);
 }
 
 void cbm_batch_php_lsp_cross(CBMArena *arena, CBMBatchPHPLSPFile *files, int file_count,

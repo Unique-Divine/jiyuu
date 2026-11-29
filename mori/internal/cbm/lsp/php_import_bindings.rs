@@ -31,7 +31,7 @@ unsafe extern "C" {
         defs: *const c_void,
         i: c_int,
     ) -> Definition;
-    fn php_lsp_add_use(
+    pub(crate) fn php_lsp_add_use(
         ctx: *mut PhpContext,
         local: *const c_char,
         target: *const c_char,
@@ -42,7 +42,7 @@ unsafe extern "C" {
     fn cbm_php_append_external_use(ctx: *mut PhpContext, qn: *const c_char);
 }
 
-const CLASS: c_int = 0;
+pub(crate) const CLASS: c_int = 0;
 const FUNCTION: c_int = 1;
 const CONSTANT: c_int = 2;
 
@@ -127,7 +127,7 @@ impl Import {
 /// C supplies a live file context and its arena, nullable import evidence,
 /// and the definition rows used to resolve its bound imports.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_php_bind_pipeline_imports(
+pub(crate) unsafe extern "C" fn cbm_php_bind_pipeline_imports(
     ctx: *mut PhpContext,
     arena: *mut Arena,
     bindings: *const c_void,
@@ -153,7 +153,7 @@ unsafe extern "C" fn cbm_php_bind_pipeline_imports(
 /// # Safety
 /// C supplies a live file context and its arena, and nullable import evidence.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_php_collect_external_uses(
+pub(crate) unsafe extern "C" fn cbm_php_collect_external_uses(
     ctx: *mut PhpContext,
     arena: *mut Arena,
     bindings: *const c_void,
