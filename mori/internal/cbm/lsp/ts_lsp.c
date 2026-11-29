@@ -23,7 +23,6 @@
  *   - Persistent results use ctx->arena; temporary walk/index buffers use tracked allocations.
  *   - ts_emit_resolved_call requires a non-NULL enclosing_func_qn — calls outside any
  *     function (module top-level) are not emitted.
- *   - eval_depth caps at TS_LSP_MAX_EVAL_DEPTH to defend against pathological recursion.
  */
 
 #include "ts_lsp.h"
@@ -51,64 +50,17 @@ void cbm_ts_full_registry_builds_reset(void) {
     atomic_store(&g_ts_full_reg_builds, 0);
 }
 
-/* Dynamic work budget for parse_ts_type_text (thread-local, reset at every
- * per-file/per-build entry point). Nested type expressions rescan their
- * child slices, so the budget scales with input length instead of fixing
- * a maximum depth: budget =
- * 1M + 64 x source_len units, each call charging 1 + slice_len/16 — i.e.
- * total scanned bytes are bounded at ~1024x the source size, generous
- * enough that no real-world file ever hits it. CBM_TS_TYPE_BUDGET (absolute
- * units) overrides. On exhaustion: WARN once per window, then return
- * UNKNOWN — the same graceful degradation the parser already uses for
- * constructs it does not model. -1 = unlimited (no entry point armed it). */
-static _Thread_local long g_ts_type_budget = -1;
-static _Thread_local bool g_ts_type_budget_warned;
 #ifdef CBM_ENABLE_TEST_SEAMS
 static _Thread_local unsigned long g_ts_signature_lookup_work;
 static _Thread_local int g_ts_max_member_lookup_steps;
 static _Thread_local int g_ts_max_method_lookup_steps;
+
 #endif
 
+extern void cbm_rust_ts_reset_type_budget(size_t source_len, const char *override);
+
 static void ts_type_budget_reset(size_t source_len) {
-    const char *e = cbm_runtime_getenv("CBM_TS_TYPE_BUDGET");
-    if (e && e[0]) {
-        long v = atol(e);
-        g_ts_type_budget = (v > 0) ? v : -1;
-    } else {
-        g_ts_type_budget = 1000000 + (long)source_len * 64;
-    }
-    g_ts_type_budget_warned = false;
-}
-
-/* Bumped on every degraded eval return (depth cap or budget exhaustion). An
- * evaluation whose subtree bumped this counter must NOT be memoized: its value
- * embeds the degradation, and first-eval-wins would freeze it for call sites
- * that could have evaluated the node fully. */
-static _Thread_local unsigned long g_ts_eval_degraded;
-
-/* Expression-type memo (per file): node.id -> evaluated CBMType.
- *
- * ts_signature_for_call re-evaluates a call's argument expressions while
- * resolving overloads, and boolean/spread chains re-enter the same
- * subexpression once per enclosing alternative — the TS suite's
- * objectSpreadRepeatedComplexity.js builds a union of 2^(n-1) members and
- * measured 11+ s for a 3.6 KB file while emitting the same 5-node graph
- * v0.9.0 emits in 0.14 s. Expression types are position-pure within a file
- * pass (one node = one scope path, and the per-file walk is single-threaded
- * and deterministic), so one eval per node is the correct semantics, not a
- * cache trade-off. Degraded results are never stored (see
- * g_ts_eval_degraded). Arena-backed, linear-probed, power-of-two capacity;
- * grows by rehash and dies with the file pass. */
-extern const CBMType *cbm_rust_ts_memo_get(const struct TsEvalMemo *memo, const void *id);
-extern void cbm_rust_ts_memo_put(CBMArena *arena, struct TsEvalMemo **memo, const void *id,
-                                const CBMType *type);
-
-static const CBMType *ts_memo_get(const struct TsEvalMemo *memo, const void *id) {
-    return cbm_rust_ts_memo_get(memo, id);
-}
-
-static void ts_memo_put(TSLSPContext *ctx, const void *id, const CBMType *type) {
-    cbm_rust_ts_memo_put(ctx->arena, &ctx->eval_memo, id, type);
+    cbm_rust_ts_reset_type_budget(source_len, cbm_runtime_getenv("CBM_TS_TYPE_BUDGET"));
 }
 
 #ifdef CBM_ENABLE_TEST_SEAMS
@@ -116,12 +68,6 @@ static void ts_memo_put(TSLSPContext *ctx, const void *id, const CBMType *type) 
  * the warned flag after a cbm_run_ts_lsp call. Budget units consumed are a
  * deterministic work counter — the memo turns the spread-bomb class from
  * O(2^n) evals into O(nodes), which tests assert without wall-clock. */
-long cbm_ts_lsp_test_budget_remaining(void) {
-    return g_ts_type_budget;
-}
-bool cbm_ts_lsp_test_budget_warned(void) {
-    return g_ts_type_budget_warned;
-}
 unsigned long cbm_ts_lsp_test_signature_lookup_work(void) {
     return g_ts_signature_lookup_work;
 }
@@ -133,7 +79,6 @@ int cbm_ts_lsp_test_max_method_lookup_steps(void) {
 }
 #endif
 
-#define TS_LSP_MAX_EVAL_DEPTH 64
 #define TS_LSP_FIELD_LEN(s) ((uint32_t)(sizeof(s) - 1))
 
 // Tree-sitter grammar entry points for the three TS dialects (compiled into the binary).
@@ -196,19 +141,16 @@ static void ts_emit_rust(TSLSPContext *ctx, const char *callee, const char *stra
  * trims a leading ":" and surrounding whitespace, charges the thread's type
  * budget for every slice it reads, and returns UNKNOWN once the budget runs
  * out. */
-extern const CBMType *cbm_rust_ts_parse_type_text(CBMArena *arena, const char *text,
-                                                  const char *module_qn, long *budget);
+static void ts_warn_type_text_budget(const char *module_qn) {
+    fprintf(stderr, "  [tslsp] type-text parse budget exhausted (module %s); returning unknown\n",
+            module_qn ? module_qn : "?");
+}
+
+extern const CBMType *cbm_rust_ts_parse_budgeted_type_text(
+    CBMArena *, const char *, const char *, void (*)(const char *));
 
 static const CBMType *parse_ts_type_text(CBMArena *arena, const char *text, const char *module_qn) {
-    const bool budget_armed = g_ts_type_budget >= 0;
-    const CBMType *type = cbm_rust_ts_parse_type_text(arena, text, module_qn, &g_ts_type_budget);
-    if (budget_armed && g_ts_type_budget < 0 && !g_ts_type_budget_warned) {
-        g_ts_type_budget_warned = true;
-        fprintf(stderr,
-                "  [tslsp] type-text parse budget exhausted (module %s); returning unknown\n",
-                module_qn ? module_qn : "?");
-    }
-    return type;
+    return cbm_rust_ts_parse_budgeted_type_text(arena, text, module_qn, ts_warn_type_text_budget);
 }
 
 #ifdef CBM_ENABLE_TEST_SEAMS
@@ -217,10 +159,10 @@ const CBMType *cbm_ts_lsp_test_parse_type_text(CBMArena *arena, const char *text
     return parse_ts_type_text(arena, text, module_qn);
 }
 
-void cbm_ts_lsp_test_set_type_budget(long budget) {
-    g_ts_type_budget = budget;
-    g_ts_type_budget_warned = false;
+void cbm_ts_lsp_test_reset_work_budget(size_t len, const char *override) {
+    cbm_rust_ts_reset_type_budget(len, override);
 }
+
 #endif
 
 typedef struct {
@@ -747,68 +689,27 @@ static const TSExpressionOps ts_expression_ops = {
     .debug_return = ts_expression_debug_return,
 };
 
-extern const CBMType *cbm_rust_ts_eval_expression(const TSExpressionInput *input,
-                                                   const TSExpressionOps *ops, TSNode node);
+static void ts_warn_eval_budget(void) {
+    fprintf(stderr, "  [tslsp] expression-eval budget exhausted; degrading to unknown\n");
+}
+
+typedef struct {
+    struct TsEvalMemo **memo;
+    int *depth;
+} TSExpressionState;
+
+extern const CBMType *cbm_rust_ts_eval_expression_guarded(
+    const TSExpressionInput *, const TSExpressionOps *, TSNode, const TSExpressionState *,
+    void (*)(void));
 
 const CBMType *ts_eval_expr_type(TSLSPContext *ctx, TSNode node) {
-    if (!ctx || ts_node_is_null(node))
+    if (!ctx)
         return cbm_type_unknown();
-    /* Memo hit: O(1), charges no budget, ignores depth — the value came from a
-     * completed, non-degraded evaluation of this exact node. */
-    {
-        const CBMType *memo = ts_memo_get(ctx->eval_memo, node.id);
-        if (memo)
-            return memo;
-    }
-    if (ctx->eval_depth > TS_LSP_MAX_EVAL_DEPTH) {
-        g_ts_eval_degraded++;
-        return cbm_type_unknown();
-    }
-    /* Depth alone does not bound WORK: crafted expressions (e.g. the TS test
-     * suite's repeated object spreads) stay under the depth cap while fanning
-     * out exponentially — one 3.6 KB baseline file measured 11 s here. Charge
-     * the same per-file budget the type-text parser uses and degrade to
-     * UNKNOWN on exhaustion, exactly like that path. */
-    if (g_ts_type_budget >= 0) {
-        /* An eval entry does ~two orders of magnitude more work than one
-         * text-parse unit (allocations, lookups, recursion bookkeeping), so it
-         * charges accordingly — otherwise the default per-file budget still
-         * permits ~12 s of evaluation on a crafted file. Normal files run
-         * hundreds-to-thousands of entries, far under any budget. */
-        g_ts_type_budget -= 16;
-        if (g_ts_type_budget < 0) {
-            if (!g_ts_type_budget_warned) {
-                g_ts_type_budget_warned = true;
-                fprintf(stderr, "  [tslsp] expression-eval budget exhausted; degrading to "
-                                "unknown\n");
-            }
-            g_ts_eval_degraded++;
-            return cbm_type_unknown();
-        }
-    }
-    ctx->eval_depth++;
-    /* Snapshot for the memo-store guard: any degraded return in this subtree
-     * bumps the counter and blocks the store below. */
-    unsigned long degraded_before = g_ts_eval_degraded;
-
-    TSExpressionInput input = {
-        .native = ctx,
-        .arena = ctx->arena,
-        .source = ctx->source,
-        .module = ctx->module_qn,
-        .class = ctx->enclosing_class_qn,
-        .registry = ctx->registry,
-        .debug = ctx->debug,
-    };
-    const CBMType *result = cbm_rust_ts_eval_expression(&input, &ts_expression_ops, node);
-
-    ctx->eval_depth--;
-    /* Store only completed, non-degraded evaluations (see g_ts_eval_degraded);
-     * result is never NULL here (initialized to unknown), so NULL stays the
-     * empty-slot sentinel. */
-    if (result && g_ts_eval_degraded == degraded_before)
-        ts_memo_put(ctx, node.id, result);
-    return result;
+    const TSExpressionInput input = {ctx, ctx->arena, ctx->source, ctx->module_qn,
+                                     ctx->enclosing_class_qn, ctx->registry, ctx->debug};
+    const TSExpressionState state = {&ctx->eval_memo, &ctx->eval_depth};
+    return cbm_rust_ts_eval_expression_guarded(&input, &ts_expression_ops, node, &state,
+                                               ts_warn_eval_budget);
 }
 
 // Walk a parsed type and replace NAMED references whose bare name matches a known
@@ -1334,19 +1235,12 @@ static TSStdlibMethodSlot ts_stdlib_method_at(CBMTypeRegistry *reg, int index) {
 static void ts_shape_add_method(CBMTypeRegistry *, const char *, const char *, const char *,
                                 const CBMType *, int);
 
-static const TSStdlibOps ts_stdlib_ops = {
+const TSStdlibOps cbm_ts_stdlib_ops = {
     .join = ts_symbol_join,
     .add_type = ts_stdlib_add_type,
     .add_method = ts_shape_add_method,
     .method_at = ts_stdlib_method_at,
 };
-
-extern void cbm_rust_ts_stdlib_register(CBMTypeRegistry *, CBMArena *, const TSStdlibOps *);
-
-void cbm_ts_stdlib_register(CBMTypeRegistry *reg, CBMArena *arena) {
-    if (reg && arena)
-        cbm_rust_ts_stdlib_register(reg, arena, &ts_stdlib_ops);
-}
 
 // ── Single-file entry point ───────────────────────────────────────────────────
 
@@ -1979,25 +1873,28 @@ void cbm_ts_lsp_test_register_overlay_defs(CBMArena *arena, CBMTypeRegistry *reg
 }
 #endif
 
-/* Tier 2: build a project-wide TS/JS/TSX registry ONCE from all defs
- * (filters by lang). Shared READ-ONLY *base* across resolve workers.
- * Per-file overlays (built by cbm_run_ts_lsp_cross_with_registry)
- * chain to this via the registry fallback pointer. */
-CBMTypeRegistry *cbm_ts_build_cross_registry(CBMArena *arena, CBMLSPDef *defs, int def_count) {
-    if (!arena)
-        return NULL;
-    CBMTypeRegistry *reg = (CBMTypeRegistry *)cbm_arena_alloc(arena, sizeof(*reg));
-    if (!reg)
-        return NULL;
-    cbm_registry_init(reg, arena);
-    cbm_ts_stdlib_register(reg, arena);
-    /* Budget scales with the def volume this build parses type texts for. */
-    ts_type_budget_reset((size_t)(def_count > 0 ? def_count : 1) * 1024);
-    ts_register_lsp_defs(arena, reg, defs, def_count, NULL, true);
-    cbm_registry_finalize(reg);
-    reg->read_only = true; /* seal: shared Tier-2 registry is read-only during resolve */
-    return reg;
+static void ts_project_populate(CBMArena *arena, CBMTypeRegistry *reg, CBMLSPDef *defs, int count) {
+    ts_register_lsp_defs(arena, reg, defs, count, NULL, true);
 }
+
+static void ts_project_seal(CBMTypeRegistry *reg) {
+    reg->read_only = true;
+}
+
+typedef struct {
+    size_t registry_size;
+    void (*initialize)(CBMTypeRegistry *, CBMArena *);
+    void (*seed)(CBMTypeRegistry *, CBMArena *);
+    void (*reset_budget)(size_t);
+    void (*populate)(CBMArena *, CBMTypeRegistry *, CBMLSPDef *, int);
+    void (*finalize)(CBMTypeRegistry *);
+    void (*seal)(CBMTypeRegistry *);
+} TSProjectRegistryOps;
+
+const TSProjectRegistryOps cbm_ts_project_registry_ops = {
+    sizeof(CBMTypeRegistry), cbm_registry_init, cbm_ts_stdlib_register, ts_type_budget_reset,
+    ts_project_populate, cbm_registry_finalize, ts_project_seal,
+};
 
 /* Tier 2 per-file resolve. Builds a SMALL per-file overlay registry P
  * containing only this file's own-module defs (so the AST refinement

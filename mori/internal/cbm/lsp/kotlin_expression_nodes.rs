@@ -13,7 +13,7 @@ use crate::native_type_registry::{
 };
 
 unsafe extern "C" {
-    pub(super) fn cbm_scope_contains(
+    pub(crate) fn cbm_scope_contains(
         scope: *const c_void,
         name: *const c_char,
     ) -> bool;
@@ -22,20 +22,20 @@ unsafe extern "C" {
         scope: *const c_void,
         name: *const c_char,
     ) -> *const c_char;
-    fn kt_type_qn_of(ty: Type) -> *const c_char;
-    fn cbm_kotlin_registered_func_qn(
+    pub(crate) fn kt_type_qn_of(ty: Type) -> *const c_char;
+    pub(crate) fn cbm_kotlin_registered_func_qn(
         func: *const RegisteredFunc,
     ) -> *const c_char;
     fn kt_materialized_constructor_qn(
         ctx: *mut KotlinContext,
         class: *const c_char,
     ) -> *const c_char;
-    fn kotlin_lookup_method(
+    pub(crate) fn kotlin_lookup_method(
         ctx: *mut KotlinContext,
         class: *const c_char,
         name: *const c_char,
     ) -> *const RegisteredFunc;
-    fn kotlin_resolve_function_name(
+    pub(crate) fn kotlin_resolve_function_name(
         ctx: *mut KotlinContext,
         name: *const c_char,
     ) -> *const c_char;
@@ -299,7 +299,7 @@ unsafe extern "C" fn cbm_kotlin_identifier_is_direct_argument(
 /// The caller lends the live Kotlin context and its scope and registry.
 /// A non-null node belongs to the tree parsed from the context's source.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_kotlin_exact_callable_reference_target(
+pub(crate) unsafe extern "C" fn cbm_kotlin_exact_callable_reference_target(
     ctx: *mut KotlinContext,
     scope: *const c_void,
     registry: *const TypeRegistry,
