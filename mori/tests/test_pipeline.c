@@ -33886,6 +33886,10 @@ static int index_semantic_fixture(const char *root, const char *database, cbm_in
     if (!p) {
         return -1;
     }
+    if (!cbm_pipeline_set_project_name(p, "tmp-cbm_semparity-a1b2c3")) {
+        cbm_pipeline_free(p);
+        return -1;
+    }
     cbm_pipeline_set_doc_candidates_enabled(p, true);
     cbm_setenv("CBM_SEMANTIC_THRESHOLD", "0.3", 1);
     if (batch) {
@@ -33926,7 +33930,8 @@ static int check_semantic_fixture(sqlite3 *full, sqlite3 *db, const char *name, 
 
 TEST(pipeline_semantic_real_inputs) {
     char tmp[256];
-    snprintf(tmp, sizeof(tmp), "/tmp/cbm_semparity_XXXXXX");
+    // A path-derived project name would put `user` in every function's tokens.
+    snprintf(tmp, sizeof(tmp), "/tmp/cbm_semparity_AbUser_XXXXXX");
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
     write_doc_candidate_fixture(tmp);
     static const struct {
