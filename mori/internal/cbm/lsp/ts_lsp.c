@@ -762,76 +762,6 @@ const CBMType *cbm_ts_lsp_test_eval_member_type(TSLSPContext *ctx, const CBMType
 }
 #endif
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-static _Thread_local bool g_ts_overload_legacy;
-
-void cbm_ts_lsp_test_set_overload_legacy(bool legacy) {
-    g_ts_overload_legacy = legacy;
-}
-
-/* Select one overload for both edge emission and call-expression return
- * typing.  The first lookup preserves wrapper/alias/inheritance/template/union
- * traversal; its receiver identifies the concrete overload set. */
-static const CBMRegisteredFunc *ts_lookup_method_for_call_c(TSLSPContext *ctx, const CBMType *recv,
-                                                          const char *method_name, TSNode args) {
-    const CBMRegisteredFunc *fallback = lookup_method(ctx, recv, method_name);
-    if (!fallback || !fallback->receiver_type)
-        return fallback;
-
-    int arg_count = ts_node_is_null(args) ? 0 : (int)ts_node_named_child_count(args);
-    const CBMRegisteredFunc *selected = NULL;
-    if (arg_count > 0 && arg_count <= 16) {
-        const CBMType *arg_types[16] = {0};
-        for (int i = 0; i < arg_count; i++) {
-            arg_types[i] = ts_eval_expr_type(ctx, ts_node_named_child(args, (uint32_t)i));
-        }
-        selected = cbm_registry_lookup_method_by_types(ctx->registry, fallback->receiver_type,
-                                                       method_name, arg_types, arg_count);
-    } else {
-        selected = cbm_registry_lookup_method_by_args(ctx->registry, fallback->receiver_type,
-                                                      method_name, arg_count);
-    }
-    return selected ? selected : fallback;
-}
-
-/* Select a free function/namespace export by the same ordered argument types
- * used for method overloads.  Edge emission and expression return typing must
- * share this decision; otherwise the graph can point at one overload while a
- * chained call is typed from another. */
-static const CBMRegisteredFunc *ts_lookup_symbol_for_call_c(TSLSPContext *ctx, const char *module_qn,
-                                                          const char *symbol_name, TSNode args) {
-    if (!ctx || !ctx->registry || !module_qn || !symbol_name)
-        return NULL;
-
-    /* Import maps may carry either a module QN or an already-qualified symbol
-     * QN.  The registry overload APIs accept the former, so strip one exact
-     * trailing `.symbol` before lookup instead of producing x.symbol.symbol. */
-    const char *lookup_module = module_qn;
-    size_t module_len = strlen(module_qn);
-    size_t symbol_len = strlen(symbol_name);
-    if (module_len > symbol_len + 1 && module_qn[module_len - symbol_len - 1] == '.' &&
-        strcmp(module_qn + module_len - symbol_len, symbol_name) == 0) {
-        lookup_module = cbm_arena_strndup(ctx->arena, module_qn, module_len - symbol_len - 1);
-    }
-
-    int arg_count = ts_node_is_null(args) ? 0 : (int)ts_node_named_child_count(args);
-    const CBMRegisteredFunc *selected = NULL;
-    if (arg_count > 0 && arg_count <= 16) {
-        const CBMType *arg_types[16] = {0};
-        for (int i = 0; i < arg_count; i++)
-            arg_types[i] = ts_eval_expr_type(ctx, ts_node_named_child(args, (uint32_t)i));
-        selected = cbm_registry_lookup_symbol_by_types(ctx->registry, lookup_module, symbol_name,
-                                                       arg_types, arg_count);
-    }
-    if (!selected) {
-        selected = cbm_registry_lookup_symbol_by_args(ctx->registry, lookup_module, symbol_name,
-                                                      arg_count);
-    }
-    return selected;
-}
-
-#endif
-
 extern const CBMRegisteredFunc *cbm_rust_ts_method_overload(
     TSLSPContext *ctx, const CBMTypeRegistry *registry, const CBMRegisteredFunc *fallback,
     const char *receiver, const char *name, TSNode args);
@@ -843,10 +773,6 @@ extern const CBMRegisteredFunc *cbm_rust_ts_symbol_overload(
  * Its receiver identifies the concrete overload set for the Rust selector. */
 static const CBMRegisteredFunc *ts_lookup_method_for_call(TSLSPContext *ctx, const CBMType *recv,
                                                           const char *method_name, TSNode args) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (g_ts_overload_legacy)
-        return ts_lookup_method_for_call_c(ctx, recv, method_name, args);
-#endif
     const CBMRegisteredFunc *fallback = lookup_method(ctx, recv, method_name);
     if (!fallback)
         return NULL;
@@ -856,10 +782,6 @@ static const CBMRegisteredFunc *ts_lookup_method_for_call(TSLSPContext *ctx, con
 
 static const CBMRegisteredFunc *ts_lookup_symbol_for_call(TSLSPContext *ctx, const char *module_qn,
                                                           const char *symbol_name, TSNode args) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (g_ts_overload_legacy)
-        return ts_lookup_symbol_for_call_c(ctx, module_qn, symbol_name, args);
-#endif
     return ctx ? cbm_rust_ts_symbol_overload(ctx, ctx->arena, ctx->registry, module_qn,
                                               symbol_name, args) : NULL;
 }

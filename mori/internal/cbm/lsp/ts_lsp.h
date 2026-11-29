@@ -89,7 +89,6 @@ static inline int ts_import_next(const TSLSPContext *ctx, const char *name, int 
 }
 
 #ifdef CBM_ENABLE_TEST_SEAMS
-void cbm_ts_lsp_test_set_overload_legacy(bool legacy);
 void cbm_ts_lsp_test_collect_import_aliases(TSLSPContext *ctx, TSNode root);
 // Exercise the Rust type-text parser through the resolver's budget wrapper.
 const CBMType *cbm_ts_lsp_test_parse_type_text(CBMArena *arena, const char *text,
