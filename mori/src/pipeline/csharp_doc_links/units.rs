@@ -1,6 +1,9 @@
 //! Group C# files into project directories and project-less source trees.
 
-use super::scope::UsingIndex;
+mod global_usings;
+mod projects;
+
+use super::scope::{Using, UsingIndex};
 use crate::ffi_output;
 use crate::native_hash_table::{HashTable, cbm_ht_get, cbm_ht_set};
 use std::ffi::{CStr, c_char, c_int, c_void};
@@ -14,7 +17,7 @@ struct Unit {
     directory: *const c_char,
     group: c_int,
     reference: bool,
-    usings: *mut c_void,
+    usings: *mut Using,
     using_count: c_int,
     using_capacity: c_int,
     using_index: UsingIndex,

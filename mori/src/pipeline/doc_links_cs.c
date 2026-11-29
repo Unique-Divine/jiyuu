@@ -646,6 +646,7 @@ static bool ht_mark(cs_index_t *ix, CBMHashTable *ht, const char *key) {
     return true;
 }
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 static bool cs_ci_suffix(const char *s, const char *sfx) {
     size_t n = strlen(s);
     size_t sl = strlen(sfx);
@@ -659,6 +660,7 @@ static bool cs_ci_suffix(const char *s, const char *sfx) {
     }
     return true;
 }
+#endif
 
 /* ── Namespaces ──────────────────────────────────────────────────── */
 
@@ -819,6 +821,13 @@ static bool parse_scope(cs_index_t *ix, cs_file_t *f, const char *blob) {
  * discovery did not take -- a symbolic link, a named pipe -- is no project
  * file. */
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+static atomic_bool cs_test_use_c_project_usings;
+
+void cbm_doclink_cs_test_use_c_project_usings(bool on) {
+    atomic_store(&cs_test_use_c_project_usings, on);
+}
+
 static const char CS_PROJECT_EXT[] = ".csproj";
 
 /* Length of the directory above the one of length `len` in `path`. */
@@ -832,7 +841,7 @@ static size_t parent_dir_len(const char *path, size_t len) {
 /* Take the project files out of the resolver's file list: every MSBuild blob
  * goes to the evaluator, every *.csproj marks its directory as a project and
  * names it. false when memory ran out. */
-static bool collect_projects(cs_index_t *ix, const cbm_doclink_build_in_t *in) {
+static bool collect_projects_c(cs_index_t *ix, const cbm_doclink_build_in_t *in) {
     int n = 0;
     for (int i = 0; i < in->file_count; i++) {
         n += cs_ci_suffix(in->files[i].rel_path, CS_PROJECT_EXT);
@@ -892,6 +901,35 @@ static bool collect_projects(cs_index_t *ix, const cbm_doclink_build_in_t *in) {
     }
     return true;
 }
+#endif
+
+typedef struct {
+    cs_index_t *index;
+    void *(*allocate)(cs_index_t *, size_t);
+    const char *(*duplicate)(cs_index_t *, const char *, size_t);
+    const cbm_doclink_file_t *files;
+    int file_count;
+    const char ***paths;
+    int *count;
+    CBMHashTable *directories;
+    CBMHashTable *ancestors;
+    cbm_msb_t *model;
+} cs_project_builder_t;
+
+extern bool mori_cs_doclink_collect_projects(const cs_project_builder_t *input);
+
+static bool collect_projects(cs_index_t *ix, const cbm_doclink_build_in_t *in) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&cs_test_use_c_project_usings)) {
+        return collect_projects_c(ix, in);
+    }
+#endif
+    const cs_project_builder_t input = {
+        ix, ix_alloc, namespace_duplicate, in->files, in->file_count, &ix->projects,
+        &ix->nprojects, ix->project_dirs, ix->project_above, ix->msb,
+    };
+    return mori_cs_doclink_collect_projects(&input);
+}
 
 typedef struct {
     cs_index_t *index;
@@ -934,6 +972,7 @@ static int unit_of(cs_index_t *ix, CBMHashTable *dir_unit, const char *rel) {
     return out.unit;
 }
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 static bool unit_add_using(cs_index_t *ix, cs_unit_t *u, char kind, const char *alias,
                            const char *target) {
     if (u->nusings >= u->cap) {
@@ -967,6 +1006,7 @@ static int unit_using_cmp(const void *a, const void *b) {
     int c = strcmp(x->alias, y->alias);
     return c ? c : strcmp(x->target, y->target);
 }
+#endif
 
 /* What the project files could not tell, over all of them. */
 typedef struct {
@@ -974,12 +1014,13 @@ typedef struct {
     int outside;
 } cs_msb_totals_t;
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 /* Global usings of every unit: the `global using` directives of its files
  * (of a namespace, of a type's static members, of an alias alike) and the
  * <Using> items of every project file in its directory -- all of them, in
  * path order, so the union does not depend on how a directory is listed.
  * false when memory ran out. */
-static bool units_collect_usings(cs_index_t *ix, cs_msb_totals_t *totals) {
+static bool units_collect_usings_c(cs_index_t *ix, cs_msb_totals_t *totals) {
     for (int fi = 0; fi < ix->nfiles; fi++) {
         const cs_file_t *f = &ix->files[fi];
         for (int u = 0; f->unit >= 0 && u < f->nusings; u++) {
@@ -1043,6 +1084,38 @@ static bool units_collect_usings(cs_index_t *ix, cs_msb_totals_t *totals) {
         u->nusings = w + SKIP_ONE;
     }
     return !ix->oom;
+}
+#endif
+
+typedef struct {
+    cs_index_t *index;
+    void *(*allocate)(cs_index_t *, size_t);
+    const char *(*duplicate)(cs_index_t *, const char *, size_t);
+    const cs_file_t *files;
+    int file_count;
+    cs_unit_t *units;
+    int unit_count;
+    const CBMHashTable *unit_by_dir;
+    const char *const *projects;
+    int project_count;
+    const cbm_msb_t *model;
+    const bool *oom;
+} cs_project_usings_t;
+
+extern bool mori_cs_doclink_collect_using_directives(const cs_project_usings_t *input,
+                                                       cs_msb_totals_t *totals);
+
+static bool units_collect_usings(cs_index_t *ix, cs_msb_totals_t *totals) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&cs_test_use_c_project_usings)) {
+        return units_collect_usings_c(ix, totals);
+    }
+#endif
+    const cs_project_usings_t input = {
+        ix, ix_alloc, namespace_duplicate, ix->files, ix->nfiles, ix->units, ix->nunits,
+        ix->unit_by_dir, ix->projects, ix->nprojects, ix->msb, &ix->oom,
+    };
+    return mori_cs_doclink_collect_using_directives(&input, totals);
 }
 
 /* ── Entities ────────────────────────────────────────────────────── */
