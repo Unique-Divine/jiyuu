@@ -47,6 +47,16 @@ extern const char *cbm_kotlin_parse_package_header(CBMArena *arena, const char *
                                                    size_t len, const TSNode *node);
 extern void cbm_kotlin_parse_import_directive(KotlinLSPContext *ctx, const char *source,
                                              size_t len, const TSNode *node);
+extern const CBMType *cbm_kotlin_signature_parse_type(CBMArena *arena, const char *text,
+                                                      const char *namespace_qn,
+                                                      const char *module_qn);
+extern const CBMType *cbm_kotlin_signature_parse_type_c(CBMArena *arena, const char *text,
+                                                        const char *namespace_qn,
+                                                        const char *module_qn);
+extern const CBMType *cbm_kotlin_cross_return_type(CBMArena *arena, const char *text,
+                                                   const char *namespace_qn);
+extern const CBMType *cbm_kotlin_cross_return_type_c(CBMArena *arena, const char *text,
+                                                     const char *namespace_qn);
 
 /* ── helpers ───────────────────────────────────────────────── */
 
@@ -1926,6 +1936,102 @@ TEST(ktlsp_names_and_imports_regression) {
     PASS();
 }
 
+TEST(ktlsp_cross_signature_type_parity) {
+    const struct {
+        const char *text;
+        const char *package;
+        const char *module;
+        const char *expected_qn;
+    } parameters[] = {
+        {NULL, "pkg", "test.Main", NULL},
+        {"", "pkg", "test.Main", NULL},
+        {"\t \n", "pkg", "test.Main", NULL},
+        {"\tString??\r\n", "pkg", "test.Main", "kotlin.String"},
+        {"String ??", "pkg", "test.Main", "pkg.String "},
+        {"Integer", "pkg", "test.Main", "kotlin.Int"},
+        {"void", "pkg", "test.Main", "kotlin.Unit"},
+        {"Wrapped<String>?", "pkg", "test.Main", "pkg.Wrapped"},
+        {"external.Other<Int>", "pkg", "test.Main", "external.Other"},
+        {"Wrapped", "", "test.Main", "test.Main.Wrapped"},
+        {"Wrapped", NULL, NULL, "Wrapped"},
+        {"<Int>", "pkg", "test.Main", NULL},
+        {"??", "pkg", "test.Main", NULL},
+    };
+    const struct {
+        const char *text;
+        const char *package;
+        const char *expected_qn;
+    } returns[] = {
+        {NULL, "pkg", NULL},
+        {"", "pkg", NULL},
+        {"|String", "pkg", NULL},
+        {"String|Int|String", "pkg", "kotlin.String"},
+        {"Char||String", "pkg", "kotlin.Char"},
+        {"Wrapped|Wrapped", "pkg", "pkg.Wrapped"},
+        {"external.Other|String", "pkg", "external.Other"},
+        {"Wrapped", "", "Wrapped"},
+        {"String ", "pkg", "pkg.String "},
+    };
+
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    for (size_t i = 0; i < sizeof(parameters) / sizeof(parameters[0]); i++) {
+        const char *text = parameters[i].text;
+        const char *package = parameters[i].package;
+        const char *module = parameters[i].module;
+        const char *qn = parameters[i].expected_qn;
+        const CBMType *expected = qn ? cbm_type_named(&arena, qn) : cbm_type_unknown();
+        const CBMType *reference = cbm_kotlin_signature_parse_type_c(&arena, text, package, module);
+        const CBMType *actual = cbm_kotlin_signature_parse_type(&arena, text, package, module);
+        ASSERT_TRUE(cbm_type_equal(expected, reference));
+        ASSERT_TRUE(cbm_type_equal(expected, actual));
+    }
+    for (size_t i = 0; i < sizeof(returns) / sizeof(returns[0]); i++) {
+        const char *qn = returns[i].expected_qn;
+        const CBMType *expected = qn ? cbm_type_named(&arena, qn) : NULL;
+        const CBMType *reference =
+            cbm_kotlin_cross_return_type_c(&arena, returns[i].text, returns[i].package);
+        const CBMType *actual =
+            cbm_kotlin_cross_return_type(&arena, returns[i].text, returns[i].package);
+        ASSERT_TRUE(cbm_type_equal(expected, reference));
+        ASSERT_TRUE(cbm_type_equal(expected, actual));
+    }
+
+    const char *params[] = {"Wrapped<Int>", "String?", "Wrapped<Int>"};
+    const CBMLSPDef def = {
+        .qualified_name = "test.Main.make",
+        .short_name = "make",
+        .label = "Function",
+        .lang = CBM_LANG_KOTLIN,
+        .def_module_qn = "test.Main",
+        .namespace_name = "pkg",
+        .return_types = "Wrapped",
+        .signature_param_types = params,
+        .signature_param_count = 3,
+    };
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    cbm_kotlin_register_lsp_defs(&arena, &registry, &def, 1, NULL);
+    const CBMRegisteredFunc *function = cbm_registry_lookup_func(&registry, "test.Main.make");
+    ASSERT_NOT_NULL(function);
+    ASSERT_NOT_NULL(function->signature);
+    ASSERT_EQ(CBM_TYPE_FUNC, function->signature->kind);
+    const CBMType **registered = function->signature->data.func.param_types;
+    ASSERT_NOT_NULL(registered);
+    const CBMType *wrapped = cbm_type_named(&arena, "pkg.Wrapped");
+    const CBMType *string = cbm_type_named(&arena, "kotlin.String");
+    ASSERT_TRUE(cbm_type_equal(wrapped, registered[0]));
+    ASSERT_TRUE(cbm_type_equal(string, registered[1]));
+    ASSERT_TRUE(cbm_type_equal(wrapped, registered[2]));
+    ASSERT_TRUE(registered[3] == NULL);
+    ASSERT_NOT_NULL(function->signature->data.func.return_types);
+    ASSERT_TRUE(cbm_type_equal(wrapped, function->signature->data.func.return_types[0]));
+    cbm_arena_destroy(&arena);
+    printf("\n  Verified %zu Kotlin cross-file type cases.\n",
+           sizeof(parameters) / sizeof(parameters[0]) + sizeof(returns) / sizeof(returns[0]) + 1);
+    PASS();
+}
+
 /* ── suite registration ────────────────────────────────────── */
 
 SUITE(kotlin_lsp) {
@@ -1934,6 +2040,7 @@ SUITE(kotlin_lsp) {
     RUN_TEST(ktlsp_member_lookup_regression);
     RUN_TEST(ktlsp_source_repair_regression);
     RUN_TEST(ktlsp_names_and_imports_regression);
+    RUN_TEST(ktlsp_cross_signature_type_parity);
     RUN_TEST(ktlsp_package_set);
     RUN_TEST(ktlsp_explicit_import_function);
     RUN_TEST(ktlsp_explicit_import_type);
