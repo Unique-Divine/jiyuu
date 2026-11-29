@@ -22,15 +22,15 @@ unsafe extern "C" {
         scope: *const c_void,
         name: *const c_char,
     ) -> *const c_char;
-    fn kt_type_qn_of(ty: Type) -> *const c_char;
-    fn cbm_kotlin_registered_func_qn(
+    pub(crate) fn kt_type_qn_of(ty: Type) -> *const c_char;
+    pub(crate) fn cbm_kotlin_registered_func_qn(
         func: *const RegisteredFunc,
     ) -> *const c_char;
     fn kt_materialized_constructor_qn(
         ctx: *mut KotlinContext,
         class: *const c_char,
     ) -> *const c_char;
-    fn kotlin_lookup_method(
+    pub(crate) fn kotlin_lookup_method(
         ctx: *mut KotlinContext,
         class: *const c_char,
         name: *const c_char,

@@ -2440,7 +2440,32 @@ static void kt_process_when_expression(KotlinLSPContext *ctx, TSNode node) {
     (void)subject_type;
 }
 
+extern void cbm_kotlin_process_for_statement(KotlinLSPContext *ctx, CBMArena *arena,
+                                              CBMScope **scope, const TSNode *node);
+void cbm_kotlin_emit_iterator_call(KotlinLSPContext *ctx, const char *qn, const TSNode *site);
+void cbm_kotlin_visit_for_body(KotlinLSPContext *ctx, const TSNode *body);
+void cbm_kotlin_process_for_statement_c(KotlinLSPContext *ctx, TSNode node);
+
+void cbm_kotlin_emit_iterator_call(KotlinLSPContext *ctx, const char *qn, const TSNode *site) {
+    cbm_ffi_ts_node_written(site);
+    kt_emit_resolved_at(ctx, qn, "lsp_kt_iterator", KT_CONF_METHOD, *site);
+}
+
+void cbm_kotlin_visit_for_body(KotlinLSPContext *ctx, const TSNode *body) {
+    cbm_ffi_ts_node_written(body);
+    if (kt_node_is(*body, "block")) {
+        kt_process_block_stmts(ctx, *body);
+    } else {
+        kt_resolve_calls_in_node(ctx, *body);
+        kotlin_eval_expr_type(ctx, *body);
+    }
+}
+
 static void kt_process_for_statement(KotlinLSPContext *ctx, TSNode node) {
+    cbm_kotlin_process_for_statement(ctx, ctx->arena, &ctx->current_scope, &node);
+}
+
+void cbm_kotlin_process_for_statement_c(KotlinLSPContext *ctx, TSNode node) {
     /* for (x in iter) body
      *
      * Kotlin desugars this to roughly:

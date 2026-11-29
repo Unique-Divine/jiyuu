@@ -114,7 +114,7 @@ unsafe extern "C" fn cbm_kotlin_bind_assignment(
 /// The context and scope stay live, and the node belongs to the context's
 /// source tree.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_kotlin_invalidate_branch_aliases(
+pub(crate) unsafe extern "C" fn cbm_kotlin_invalidate_branch_aliases(
     ctx: *mut KotlinContext,
     scope: *mut c_void,
     node: &RawNode,
