@@ -133,9 +133,6 @@ const CBMType *java_parse_type_node(JavaLSPContext *ctx, TSNode node);
 /* Parse a type spelling stored in a Java definition's signature. */
 const CBMType *java_parse_signature_text(CBMArena *a, const char *text, const char *parent_class,
                                          const char *module_qn, const CBMTypeRegistry *reg);
-/* C reference for the Java LSP parity suite. */
-const CBMType *java_parse_signature_text_c(CBMArena *a, const char *text, const char *parent_class,
-                                           const char *module_qn, const CBMTypeRegistry *reg);
 
 /* Process a Java statement, binding any declared variables/parameters into
  * the current scope. */

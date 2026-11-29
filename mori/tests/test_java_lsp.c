@@ -2126,7 +2126,7 @@ TEST(jlsp_type_name_regression) {
     PASS();
 }
 
-TEST(jlsp_signature_text_parity) {
+TEST(jlsp_signature_text_regression) {
     CBMArena arena;
     cbm_arena_init(&arena);
     CBMTypeRegistry registry;
@@ -2190,18 +2190,17 @@ TEST(jlsp_signature_text_parity) {
         const char *parent = cases[i].without_context ? NULL : "fixture.Owner.Nested";
         const char *module = cases[i].without_context ? NULL : "fixture.Main";
         const CBMTypeRegistry *reg = cases[i].without_context ? NULL : &registry;
-        const CBMType *c = java_parse_signature_text_c(&arena, cases[i].text, parent, module, reg);
-        const CBMType *rust = java_parse_signature_text(&arena, cases[i].text, parent, module, reg);
-        if (!cbm_type_equal(c, rust) || !cbm_type_equal(cases[i].expected, rust)) {
-            printf("\n  Java signature case %zu (%s): C kind %d, Rust kind %d, expected kind %d\n",
-                   i, cases[i].text ? cases[i].text : "(none)", c->kind, rust->kind,
+        const CBMType *actual = java_parse_signature_text(&arena, cases[i].text, parent, module, reg);
+        if (!cbm_type_equal(cases[i].expected, actual)) {
+            printf("\n  Java signature case %zu (%s): got kind %d, expected kind %d\n",
+                   i, cases[i].text ? cases[i].text : "(none)", actual->kind,
                    cases[i].expected->kind);
             mismatches++;
         }
     }
     cbm_arena_destroy(&arena);
     ASSERT_EQ(0, mismatches);
-    printf("\n  Compared %zu Java signature type cases in C and Rust.\n", count);
+    printf("\n  Verified %zu Java signature type cases.\n", count);
     PASS();
 }
 
@@ -2209,7 +2208,7 @@ void suite_java_lsp(void) {
     RUN_TEST(jlsp_type_node_regression);
     RUN_TEST(jlsp_member_lookup_regression);
     RUN_TEST(jlsp_type_name_regression);
-    RUN_TEST(jlsp_signature_text_parity);
+    RUN_TEST(jlsp_signature_text_regression);
     /* Strings / java.lang */
     RUN_TEST(jlsp_string_length);
     RUN_TEST(jlsp_string_concat_method);

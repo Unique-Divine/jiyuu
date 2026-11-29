@@ -81,7 +81,6 @@ static void resolve_method_call(JavaLSPContext *ctx, TSNode call);
 static void register_local_func_or_type_from_file(JavaLSPContext *ctx, CBMTypeRegistry *reg,
                                                   CBMFileResult *result);
 static const char *strip_generics(CBMArena *a, const char *type_text);
-static const char *unwrap_array_text(CBMArena *a, const char *type_text, int *out_array_dim);
 static char *java_node_text(JavaLSPContext *ctx, TSNode node);
 static bool is_node_kind(TSNode node, const char *kind);
 static TSNode child_by_kind(TSNode parent, const char *kind);
@@ -126,16 +125,6 @@ static const char *JAVA_BOXED[] = {"java.lang.Boolean",   "java.lang.Byte",
                                    "java.lang.Integer",   "java.lang.Long",
                                    "java.lang.Float",     "java.lang.Double",
                                    "java.lang.Void",      NULL};
-
-static bool is_java_primitive(const char *name) {
-    if (!name)
-        return false;
-    for (int i = 0; JAVA_PRIMITIVES[i]; i++) {
-        if (strcmp(name, JAVA_PRIMITIVES[i]) == 0)
-            return true;
-    }
-    return false;
-}
 
 /* Auto-imported java.lang single-type names. The JLS §7.5.5 says all classes
  * in java.lang are imported on demand into every compilation unit. */
@@ -232,25 +221,6 @@ static const char *strip_generics(CBMArena *a, const char *type_text) {
     if (!lt)
         return type_text;
     return cbm_arena_strndup(a, type_text, (size_t)(lt - type_text));
-}
-
-/* Strip array suffix (`int[]` → `int`, `String[][]` → `String`, dim=2). */
-static const char *unwrap_array_text(CBMArena *a, const char *type_text, int *out_dim) {
-    if (out_dim)
-        *out_dim = 0;
-    if (!type_text)
-        return NULL;
-    size_t n = strlen(type_text);
-    int dim = 0;
-    while (n >= 2 && type_text[n - 1] == ']' && type_text[n - 2] == '[') {
-        n -= 2;
-        dim++;
-    }
-    if (out_dim)
-        *out_dim = dim;
-    if (dim == 0)
-        return type_text;
-    return cbm_arena_strndup(a, type_text, n);
 }
 
 /* Map primitive name → boxed wrapper QN. */
@@ -3003,57 +2973,6 @@ static void java_resolve_calls_in_node_inner(JavaLSPContext *ctx, TSNode node) {
 
 /* ── File-defs registration ───────────────────────────────────────── */
 
-/* Parse a comma-separated list at the outermost generic level of `text`.
- * `text` is the substring INSIDE the angle brackets, e.g. for
- * "Map<String, List<Integer>>" the caller would pass "String, List<Integer>".
- *
- * Returns a NULL-terminated array of arena-allocated substrings; sets
- * *out_count to the number of args. */
-static const char **split_generic_args(CBMArena *a, const char *inside, int *out_count) {
-    *out_count = 0;
-    if (!inside || !inside[0])
-        return NULL;
-    const char *args[16];
-    int count = 0;
-    int depth = 0;
-    const char *seg_start = inside;
-    for (const char *p = inside; *p; p++) {
-        if (*p == '<')
-            depth++;
-        else if (*p == '>')
-            depth--;
-        else if (*p == ',' && depth == 0) {
-            /* trim leading whitespace from seg_start */
-            while (seg_start < p && (*seg_start == ' ' || *seg_start == '\t'))
-                seg_start++;
-            const char *seg_end = p;
-            while (seg_end > seg_start && (seg_end[-1] == ' ' || seg_end[-1] == '\t'))
-                seg_end--;
-            if (count < 16 && seg_end > seg_start) {
-                args[count++] = cbm_arena_strndup(a, seg_start, (size_t)(seg_end - seg_start));
-            }
-            seg_start = p + 1;
-        }
-    }
-    /* last segment */
-    while (*seg_start == ' ' || *seg_start == '\t')
-        seg_start++;
-    const char *seg_end = inside + strlen(inside);
-    while (seg_end > seg_start && (seg_end[-1] == ' ' || seg_end[-1] == '\t'))
-        seg_end--;
-    if (count < 16 && seg_end > seg_start) {
-        args[count++] = cbm_arena_strndup(a, seg_start, (size_t)(seg_end - seg_start));
-    }
-    if (count == 0)
-        return NULL;
-    const char **result = (const char **)cbm_arena_alloc(a, (size_t)(count + 1) * sizeof(*result));
-    for (int i = 0; i < count; i++)
-        result[i] = args[i];
-    result[count] = NULL;
-    *out_count = count;
-    return result;
-}
-
 typedef struct {
     const char **primitives;
     const char **java_lang;
@@ -3076,114 +2995,6 @@ const CBMType *java_parse_signature_text(CBMArena *a, const char *text, const ch
         .fallback_packages = JAVA_FALLBACK_PACKAGES,
     };
     return cbm_java_parse_signature_text(a, text, parent_class, module_qn, reg, &names);
-}
-
-const CBMType *java_parse_signature_text_c(CBMArena *a, const char *text, const char *parent_class,
-                                            const char *module_qn, const CBMTypeRegistry *reg) {
-    if (!text)
-        return cbm_type_unknown();
-    int dim = 0;
-    const char *no_arr = unwrap_array_text(a, text, &dim);
-    const char *no_gen = strip_generics(a, no_arr);
-
-    /* Extract the inside-of-angles for generic-arg recursion. */
-    const char *gen_args_inner = NULL;
-    if (no_arr) {
-        const char *lt = strchr(no_arr, '<');
-        if (lt) {
-            /* find matching '>' at depth 0 */
-            int depth = 0;
-            const char *gt = NULL;
-            for (const char *p = lt; *p; p++) {
-                if (*p == '<')
-                    depth++;
-                else if (*p == '>') {
-                    depth--;
-                    if (depth == 0) {
-                        gt = p;
-                        break;
-                    }
-                }
-            }
-            if (gt && gt > lt + 1) {
-                gen_args_inner = cbm_arena_strndup(a, lt + 1, (size_t)(gt - lt - 1));
-            }
-        }
-    }
-
-    const CBMType *base = NULL;
-    if (no_gen && is_java_primitive(no_gen)) {
-        base = cbm_type_builtin(a, no_gen);
-    } else if (no_gen) {
-        if (strchr(no_gen, '.')) {
-            base = cbm_type_named(a, no_gen);
-        } else {
-            /* Try java.lang well-knowns. */
-            for (int i = 0; JAVA_LANG_TYPES[i]; i++) {
-                if (strcmp(JAVA_LANG_TYPES[i], no_gen) == 0) {
-                    base = cbm_type_named(a, cbm_arena_sprintf(a, "java.lang.%s", no_gen));
-                    break;
-                }
-            }
-            /* Walk parent_class chain trying parent.X, parent.parent.X, ... */
-            if (!base && parent_class && reg) {
-                const char *cur = parent_class;
-                while (cur) {
-                    const char *cand = cbm_arena_sprintf(a, "%s.%s", cur, no_gen);
-                    if (cbm_registry_lookup_type(reg, cand)) {
-                        base = cbm_type_named(a, cand);
-                        break;
-                    }
-                    const char *last_dot = strrchr(cur, '.');
-                    if (!last_dot)
-                        break;
-                    cur = cbm_arena_strndup(a, cur, (size_t)(last_dot - cur));
-                }
-            }
-            /* Common Java-stdlib package fallback — tries java.util,
-             * java.util.function, etc. so user methods declaring
-             * `Consumer<String>` resolve to java.util.function.Consumer
-             * even if the import wasn't threaded into this codepath. */
-            if (!base && reg) {
-                for (int i = 0; JAVA_FALLBACK_PACKAGES[i]; i++) {
-                    const char *cand =
-                        cbm_arena_sprintf(a, "%s.%s", JAVA_FALLBACK_PACKAGES[i], no_gen);
-                    if (cbm_registry_lookup_type(reg, cand)) {
-                        base = cbm_type_named(a, cand);
-                        break;
-                    }
-                }
-            }
-            /* Fallback: module_qn.X (same package, top-level class). */
-            if (!base) {
-                if (module_qn && module_qn[0]) {
-                    base = cbm_type_named(a, cbm_arena_sprintf(a, "%s.%s", module_qn, no_gen));
-                } else {
-                    base = cbm_type_named(a, no_gen);
-                }
-            }
-        }
-    }
-    if (!base)
-        base = cbm_type_unknown();
-    /* If we extracted generic args and the base is NAMED, wrap as TEMPLATE
-     * with each arg recursively parsed. */
-    if (gen_args_inner && base && base->kind == CBM_TYPE_NAMED) {
-        int gc = 0;
-        const char **arg_strs = split_generic_args(a, gen_args_inner, &gc);
-        if (arg_strs && gc > 0) {
-            const CBMType **gargs =
-                (const CBMType **)cbm_arena_alloc(a, (size_t)(gc + 1) * sizeof(*gargs));
-            for (int i = 0; i < gc; i++) {
-                gargs[i] = java_parse_signature_text_c(a, arg_strs[i], parent_class, module_qn, reg);
-            }
-            gargs[gc] = NULL;
-            base = cbm_type_template(a, base->data.named.qualified_name, gargs, gc);
-        }
-    }
-    while (dim-- > 0)
-        base = cbm_type_slice(a, base);
-    return base;
 }
 
 /* Backwards-compatible wrapper for callers that don't know the parent_class
