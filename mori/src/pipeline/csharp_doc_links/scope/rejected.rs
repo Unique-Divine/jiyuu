@@ -40,7 +40,7 @@ fn marked_rejected(scope: &[u8]) -> bool {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn mori_cs_doclink_scope_marked_rejected(
+pub(super) unsafe extern "C" fn mori_cs_doclink_scope_marked_rejected(
     scope: *const c_char,
 ) -> bool {
     // SAFETY: A non-null scope is a C string supplied by the index.
@@ -85,7 +85,7 @@ unsafe extern "C" fn mori_cs_doclink_rejected_scope(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn mori_cs_doclink_quarantine_refused(
+pub(super) unsafe extern "C" fn mori_cs_doclink_quarantine_refused(
     scope: *const c_char,
     work: *mut c_void,
     quarantine: unsafe extern "C" fn(*mut c_void, *const c_char) -> bool,

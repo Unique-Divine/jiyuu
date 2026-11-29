@@ -17,7 +17,7 @@ pub(super) struct Namespace {
     pub(super) name: *const c_char,
     pub(super) declared: bool,
     pub(super) product: bool,
-    standard: bool,
+    pub(super) standard: bool,
 }
 
 #[repr(C)]

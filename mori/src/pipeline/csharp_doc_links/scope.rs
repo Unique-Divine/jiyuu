@@ -1,5 +1,6 @@
 //! Read the cs1 scope records into the resolver's arena-owned tables.
 
+pub(in crate::csharp_doc_links) mod files;
 mod location;
 mod namespaces;
 mod node_binding;

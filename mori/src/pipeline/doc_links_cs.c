@@ -209,7 +209,9 @@ typedef struct {
  * outside -- also where the repository declares that namespace. No other
  * root is treated so, and no list of names stands behind this: every other
  * namespace is the repository's as soon as a file declares it. */
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 static const char CS_STANDARD_ROOT[] = "System";
+#endif
 
 /* The IDs below retain the original directive order. Two written directives
  * remain two candidates even when they name the same target. */
@@ -655,6 +657,7 @@ static bool ht_mark(cs_index_t *ix, CBMHashTable *ht, const char *key) {
     return true;
 }
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 static bool cs_is_test_path(const char *rel) {
     /* C# test code: a directory named tests/test, or a *.Tests / *.UnitTests /
      * *.FunctionalTests project directory (the prototype's rule). */
@@ -685,6 +688,7 @@ static bool cs_is_test_path(const char *rel) {
         p = slash + SKIP_ONE;
     }
 }
+#endif
 
 static bool cs_ci_suffix(const char *s, const char *sfx) {
     size_t n = strlen(s);
@@ -2815,21 +2819,25 @@ static void undo_begin(cs_index_t *ix) {
     mori_cs_doclink_scope_begin(&transaction);
 }
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 static void undo_scope(cs_index_t *ix) {
     const cs_namespace_table_t table = namespace_table(ix);
     const cs_scope_transaction_t transaction = scope_transaction(ix, &table);
     mori_cs_doclink_scope_rollback(&transaction);
 }
+#endif
 
 extern bool mori_cs_doclink_scope_marked_rejected(const char *scope);
 extern char *mori_cs_doclink_rejected_scope(const char *scope);
 extern bool mori_cs_doclink_quarantine_refused(const char *scope, void *work,
                                                bool (*quarantine)(void *work, const char *name));
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 static bool quarantine_refused(cs_index_t *ix, const cs_file_t *f, const char *scope) {
     cs_scope_work_t work = {.index = ix, .file = f};
     return mori_cs_doclink_quarantine_refused(scope, &work, scope_quarantine);
 }
+#endif
 
 /* Whether this reader takes a scope blob written in this run: its record
  * checks, on an index of the blob's own (what makes a blob refused depends on
@@ -2883,6 +2891,13 @@ void cbm_doclink_cs_test_unit_memo(bool on) {
 }
 #endif
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+static atomic_bool cs_test_use_c_file_scopes;
+
+void cbm_doclink_cs_test_use_c_file_scopes(bool on) {
+    atomic_store(&cs_test_use_c_file_scopes, on);
+}
+
 /* Every file of the index with what its scope declares. A scope read back
  * from the store that this reader refuses is not one this code wrote: the
  * index is not built over it (nothing may be resolved around a declaration
@@ -2894,7 +2909,7 @@ void cbm_doclink_cs_test_unit_memo(bool on) {
  * reference to one of them from any file is a graph gap too. A scope stored
  * as the rejected marker is read as in the run that refused it.
  * Returns "" when memory ran out, NULL when all is well. */
-static const char *build_files(cs_index_t *ix, const cbm_doclink_build_in_t *in) {
+static const char *build_files_c(cs_index_t *ix, const cbm_doclink_build_in_t *in) {
     CBMHashTable *dir_unit = cbm_ht_create(CBM_SZ_1K);
     const char *bad = dir_unit ? NULL : "";
     for (int i = 0; !bad && i < in->file_count; i++) {
@@ -2953,6 +2968,55 @@ static const char *build_files(cs_index_t *ix, const cbm_doclink_build_in_t *in)
             n->parent == 0 ? strcmp(n->name, CS_STANDARD_ROOT) == 0 : ix->nss[n->parent].standard;
     }
     return bad;
+}
+#endif
+
+typedef struct {
+    cs_index_t *index;
+    const cbm_doclink_file_t *inputs;
+    cs_file_t *files;
+    int count;
+    int *run_to_file;
+    int run_count;
+    const bool *oom;
+    const cs_scope_transaction_t *transaction;
+    int *rejected;
+} cs_file_builder_t;
+
+typedef struct {
+    const char *(*module)(cs_index_t *, const char *);
+    void *(*allocate)(cs_index_t *, size_t);
+    int (*unit)(cs_index_t *, CBMHashTable *, const char *);
+    bool (*stub)(cs_index_t *, int);
+} cs_file_builder_api_t;
+
+static const char *file_module(cs_index_t *ix, const char *path) {
+    return cbm_fqn_module_source_lang(&ix->arena, ix->project, path, CBM_LANG_CSHARP);
+}
+
+static bool unit_is_reference(cs_index_t *ix, int unit) {
+    return ix->units[unit].is_ref;
+}
+
+extern const char *mori_cs_doclink_build_files(const cs_file_builder_t *input,
+                                                const cs_file_builder_api_t *api);
+
+static const char *build_files(cs_index_t *ix, const cbm_doclink_build_in_t *in) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&cs_test_use_c_file_scopes)) {
+        return build_files_c(ix, in);
+    }
+#endif
+    static const cs_file_builder_api_t api = {
+        file_module, ix_alloc, unit_of, unit_is_reference,
+    };
+    const cs_namespace_table_t table = namespace_table(ix);
+    const cs_scope_transaction_t transaction = scope_transaction(ix, &table);
+    const cs_file_builder_t input = {
+        ix, in->files, ix->files, in->file_count, ix->run_to_file, in->run_file_count,
+        &ix->oom, &transaction, &ix->rejected,
+    };
+    return mori_cs_doclink_build_files(&input, &api);
 }
 
 typedef struct {
