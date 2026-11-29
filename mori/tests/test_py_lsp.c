@@ -1840,6 +1840,125 @@ static int check_import_binding(const char *source, const char *local, const cha
     PASS();
 }
 
+
+static int compare_import_row_calls(const CBMResolvedCallArray *c, const CBMResolvedCallArray *rust) {
+    ASSERT_EQ(rust->count, c->count);
+    for (int i = 0; i < c->count; i++) {
+        const CBMResolvedCall *expected = &c->items[i];
+        const CBMResolvedCall *actual = &rust->items[i];
+        ASSERT_STR_EQ(actual->caller_qn, expected->caller_qn);
+        ASSERT_STR_EQ(actual->callee_qn, expected->callee_qn);
+        ASSERT_STR_EQ(actual->strategy, expected->strategy);
+        ASSERT_STR_EQ(actual->reason, expected->reason);
+        ASSERT_STR_EQ(actual->callee_sig, expected->callee_sig);
+        ASSERT_EQ(actual->kind, expected->kind);
+        ASSERT_EQ(actual->source_origin, expected->source_origin);
+        ASSERT_EQ(actual->site_start_byte, expected->site_start_byte);
+        ASSERT_EQ(actual->site_end_byte, expected->site_end_byte);
+        ASSERT(actual->confidence == expected->confidence);
+    }
+    PASS();
+}
+
+
+static int check_import_row_source(const char *source, int min_resolved) {
+    cbm_py_lsp_test_use_c_import_rows(true);
+    (void)cbm_lsp_work_take();
+    CBMFileResult *c = extract_py(source);
+    uint64_t c_work = cbm_lsp_work_take();
+    cbm_py_lsp_test_use_c_import_rows(false);
+    CBMFileResult *rust = extract_py(source);
+    uint64_t rust_work = cbm_lsp_work_take();
+    ASSERT_NOT_NULL(c);
+    ASSERT_NOT_NULL(rust);
+    ASSERT(!c->has_error && !c->lsp_skipped);
+    ASSERT(!rust->has_error && !rust->lsp_skipped);
+    ASSERT_EQ(rust_work, c_work);
+    ASSERT_EQ(compare_import_row_calls(&c->resolved_calls, &rust->resolved_calls), 0);
+    ASSERT_GTE(rust->resolved_calls.count, min_resolved);
+    cbm_free_result(c);
+    cbm_free_result(rust);
+    PASS();
+}
+
+TEST(pylsp_import_rows_empty_parity) {
+    return check_import_row_source("", 0);
+}
+
+TEST(pylsp_import_rows_dotted_prefixes_parity) {
+    static const char source[] =
+        "import xml.etree.ElementTree\n"
+        "import xml.etree.ElementTree as Elem\n"
+        "from pathlib import Path as P\n"
+        "from typing import TYPE_CHECKING\n"
+        "if TYPE_CHECKING:\n"
+        "    from pathlib import Path as CheckedPath\n"
+        "def use():\n"
+        "    xml.etree.ElementTree.fromstring('<root/>')\n"
+        "    Elem.fromstring('<root/>')\n"
+        "    return P('.')\n"
+        "def check(path: CheckedPath): return path.exists()\n";
+    return check_import_row_source(source, 0);
+}
+
+TEST(pylsp_import_rows_capacity_parity) {
+    char source[4096] = {0};
+    size_t offset = 0;
+    for (int i = 0; i < 64; i++) {
+        int n = snprintf(source + offset, sizeof(source) - offset,
+                         "import source%d.part.module as alias%d\n", i, i);
+        ASSERT(n > 0 && (size_t)n < sizeof(source) - offset);
+        offset += (size_t)n;
+    }
+    static const char suffix[] = "def target(): return 1\nvalue = target()\n";
+    ASSERT(offset + sizeof(suffix) <= sizeof(source));
+    memcpy(source + offset, suffix, sizeof(suffix));
+    return check_import_row_source(source, 1);
+}
+
+TEST(pylsp_import_rows_rebinding_parity) {
+    static const char source[] =
+        "from library import first as selected\n"
+        "before = selected()\n"
+        "from library import second as selected\n"
+        "after = selected()\n";
+    CBMLSPDef defs[] = {
+        {.qualified_name = "project.library.first",
+         .short_name = "first",
+         .label = "Function",
+         .def_module_qn = "project.library",
+         .lang = CBM_LANG_PYTHON},
+        {.qualified_name = "project.library.second",
+         .short_name = "second",
+         .label = "Function",
+         .def_module_qn = "project.library",
+         .lang = CBM_LANG_PYTHON},
+    };
+    const char *names[] = {"selected", "selected"};
+    const char *qns[] = {"project.library.first", "project.library.second"};
+    CBMArena c_arena, rust_arena;
+    cbm_arena_init(&c_arena);
+    cbm_arena_init(&rust_arena);
+    CBMResolvedCallArray c = {0}, rust = {0};
+    cbm_py_lsp_test_use_c_import_rows(true);
+    CBMLSPStatus c_status = cbm_run_py_lsp_cross_status(
+        &c_arena, source, (int)(sizeof(source) - 1), "project.use", defs, 2,
+        names, qns, 2, NULL, &c, NULL);
+    cbm_py_lsp_test_use_c_import_rows(false);
+    CBMLSPStatus rust_status = cbm_run_py_lsp_cross_status(
+        &rust_arena, source, (int)(sizeof(source) - 1), "project.use", defs, 2,
+        names, qns, 2, NULL, &rust, NULL);
+    ASSERT_EQ(c_status, CBM_LSP_COMPLETE);
+    ASSERT_EQ(rust_status, c_status);
+    ASSERT_EQ(compare_import_row_calls(&c, &rust), 0);
+    int first = find_resolved_arr(&rust, "project.use", "project.library.first");
+    int second = find_resolved_arr(&rust, "project.use", "project.library.second");
+    ASSERT(first >= 0 && second > first);
+    cbm_arena_destroy(&c_arena);
+    cbm_arena_destroy(&rust_arena);
+    PASS();
+}
+
 TEST(pylsp_import_binding_aliases) {
     static const char from_source[] =
         "from target import handler as target\n"
@@ -7097,6 +7216,10 @@ SUITE(py_lsp) {
     RUN_TEST(pylsp_statements_assignment);
     RUN_TEST(pylsp_statements_context_and_iteration);
     RUN_TEST(pylsp_statements_narrowing);
+    RUN_TEST(pylsp_import_rows_empty_parity);
+    RUN_TEST(pylsp_import_rows_dotted_prefixes_parity);
+    RUN_TEST(pylsp_import_rows_capacity_parity);
+    RUN_TEST(pylsp_import_rows_rebinding_parity);
     RUN_TEST(pylsp_import_binding_aliases);
     RUN_TEST(pylsp_import_binding_relative_and_duplicate);
     RUN_TEST(pylsp_import_binding_synthetic_prefixes);
