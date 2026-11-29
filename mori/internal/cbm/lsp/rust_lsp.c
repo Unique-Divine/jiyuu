@@ -1409,7 +1409,17 @@ void cbm_run_rust_lsp_cross(CBMArena *arena, const char *source, int source_len,
                                          out, NULL);
 }
 
-void cbm_batch_rust_lsp_cross(CBMArena *arena, CBMBatchRustLSPFile *files, int file_count,
+extern void cbm_rust_run_batch(CBMArena *arena, CBMArena *scratch,
+                                const CBMBatchRustLSPFile *files, int count,
+                                CBMResolvedCallArray *out);
+
+void cbm_batch_rust_lsp_cross(CBMArena *arena, CBMBatchRustLSPFile *files, int count,
+                              CBMResolvedCallArray *out) {
+    CBMArena scratch;
+    cbm_rust_run_batch(arena, &scratch, files, count, out);
+}
+
+void cbm_batch_rust_lsp_cross_c(CBMArena *arena, CBMBatchRustLSPFile *files, int file_count,
                               CBMResolvedCallArray *out) {
     if (!files || file_count <= 0 || !out)
         return;
