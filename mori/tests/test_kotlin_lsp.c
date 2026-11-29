@@ -38,6 +38,11 @@
 #include <string.h>
 
 extern const TSLanguage *tree_sitter_kotlin(void);
+extern void cbm_kotlin_apply_if_smart_cast(KotlinLSPContext *ctx, CBMArena *arena,
+                                           CBMScope *scope, const TSNode *condition,
+                                           bool then_branch);
+extern void cbm_kotlin_apply_if_smart_cast_c(KotlinLSPContext *ctx, TSNode condition,
+                                             bool then_branch);
 extern void cbm_kotlin_bind_assignment(KotlinLSPContext *ctx, CBMScope **scope,
                                         const CBMTypeRegistry *registry, const TSNode *assignment);
 extern void cbm_kotlin_invalidate_branch_aliases(KotlinLSPContext *ctx, CBMScope *scope,
@@ -2878,9 +2883,71 @@ TEST(ktlsp_assignment_alias_regression) {
     PASS();
 }
 
+TEST(ktlsp_if_smart_cast_parity) {
+    const struct {
+        const char *condition;
+        bool then_branch;
+        bool narrows;
+    } cases[] = {
+        {"x is demo.Item", true, true},
+        {"x !is demo.Item", true, true},
+        {"x in items", true, false},
+        {"holder.x is demo.Item", true, false},
+        {"true", true, false},
+        {"x is demo.Item", false, false},
+    };
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_kotlin()));
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    const CBMType *original = cbm_type_named(&arena, "kotlin.Any");
+    const CBMType *narrowed = cbm_type_named(&arena, "demo.Item");
+    const char *prefix = "fun check() {\n if (";
+    uint32_t start = (uint32_t)strlen(prefix);
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const char *source = cbm_arena_sprintf(&arena, "%s%s) { work() }\n}\n", prefix,
+                                              cases[i].condition);
+        uint32_t len = (uint32_t)strlen(source);
+        TSTree *tree = ts_parser_parse_string(parser, NULL, source, len);
+        ASSERT_NOT_NULL(tree);
+        TSNode root = ts_tree_root_node(tree);
+        ASSERT_TRUE(!ts_node_has_error(root));
+        uint32_t end = start + (uint32_t)strlen(cases[i].condition);
+        TSNode condition = ts_node_named_descendant_for_byte_range(root, start, end);
+        ASSERT_TRUE(!ts_node_is_null(condition));
+        ASSERT_EQ(start, ts_node_start_byte(condition));
+        ASSERT_EQ(end, ts_node_end_byte(condition));
+        KotlinLSPContext ctx;
+        kotlin_lsp_init(&ctx, &arena, source, (int)len, &registry, "demo", "demo.Main",
+                        "demo", NULL, NULL);
+        CBMScope *parent = ctx.current_scope;
+        cbm_scope_bind(parent, "x", original);
+        CBMScope *rust = cbm_scope_push(&arena, parent);
+        cbm_kotlin_apply_if_smart_cast(&ctx, &arena, rust, &condition, cases[i].then_branch);
+        CBMScope *c = cbm_scope_push(&arena, parent);
+        ctx.current_scope = c;
+        cbm_kotlin_apply_if_smart_cast_c(&ctx, condition, cases[i].then_branch);
+        ASSERT_EQ(c->binding_count, rust->binding_count);
+        ASSERT_TRUE(cbm_type_equal(cbm_scope_lookup(c, "x"), cbm_scope_lookup(rust, "x")));
+        ASSERT_EQ(cases[i].narrows, rust->binding_count);
+        ASSERT_TRUE(cbm_type_equal(cases[i].narrows ? narrowed : original,
+                                   cbm_scope_lookup(rust, "x")));
+        ASSERT_TRUE(cbm_type_equal(original, cbm_scope_lookup(parent, "x")));
+        ts_tree_delete(tree);
+    }
+    cbm_arena_destroy(&arena);
+    ts_parser_delete(parser);
+    printf("\n  Verified %zu Kotlin if smart-cast cases.\n", sizeof(cases) / sizeof(cases[0]));
+    PASS();
+}
+
 /* ── suite registration ────────────────────────────────────── */
 
 SUITE(kotlin_lsp) {
+    RUN_TEST(ktlsp_if_smart_cast_parity);
     RUN_TEST(ktlsp_assignment_alias_regression);
     RUN_TEST(ktlsp_type_node_regression);
     RUN_TEST(ktlsp_builtins_regression);
