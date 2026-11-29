@@ -210,16 +210,14 @@ impl FileBuild {
             }
             unsafe {
                 transaction.rollback();
-                ffi_output::write(
-                    file,
-                    File {
-                        path: input.path,
-                        module,
-                        test,
-                        rejected: true,
-                        ..File::default()
-                    },
-                );
+                file.write(File {
+                    path: input.path,
+                    module,
+                    test,
+                    rejected: true,
+                    ..File::default()
+                });
+                ffi_output::written(file, 1);
                 *self.rejected += 1;
             }
             if !unsafe {
@@ -238,13 +236,11 @@ impl FileBuild {
                 (*file).regions = region;
                 (*file).region_count = 1;
                 if !region.is_null() {
-                    ffi_output::write(
-                        region,
-                        Region {
-                            parent: NONE,
-                            ..Region::default()
-                        },
-                    );
+                    region.write(Region {
+                        parent: NONE,
+                        ..Region::default()
+                    });
+                    ffi_output::written(region, 1);
                 }
             }
         }
