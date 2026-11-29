@@ -2091,7 +2091,7 @@ TEST(doclinks_cs_entity_build) {
     PASS();
 }
 
-TEST(doclinks_cs_using_resolution) {
+TEST(doclinks_cs_lookup_context_parity) {
     char tmp[] = "/tmp/cbm_dlcs_using_resolution_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
     th_write_file(TH_PATH(tmp, "App.csproj"),
@@ -2105,6 +2105,11 @@ TEST(doclinks_cs_using_resolution) {
     th_write_file(TH_PATH(tmp, "Globals.cs"),
                   "global using Base = global::Lib;\n"
                   "global using static Lib.Statics;\n");
+    th_write_file(TH_PATH(tmp, "tests/Only.cs"),
+                  "namespace TestLibrary { public class Helper { } }\n");
+    th_write_file(TH_PATH(tmp, "tests/Docs.cs"),
+                  "/// <see cref=\"global::TestLibrary.Helper\"/>\n"
+                  "public class TestDoc { }\n");
     th_write_file(TH_PATH(tmp, "Use.cs"),
                   "namespace App {\n"
                   "    using Parent = Lib;\n"
@@ -2113,6 +2118,7 @@ TEST(doclinks_cs_using_resolution) {
                   "        using Again = Base.Target;\n"
                   "        /// <see cref=\"Pick\"/> <see cref=\"Again\"/> <see cref=\"Value\"/>\n"
                   "        /// <see cref=\"Use.Absent\"/>\n"
+                  "        /// <see cref=\"global::TestLibrary.Helper\"/>\n"
                   "        public class Use : Pick { }\n"
                   "    }\n"
                   "    namespace Sibling {\n"
@@ -2124,22 +2130,45 @@ TEST(doclinks_cs_using_resolution) {
                   "}\n");
 
     char db[512];
+    char c_db[512];
     snprintf(db, sizeof(db), "%s/usings.db", tmp);
+    snprintf(c_db, sizeof(c_db), "%s/usings-c.db", tmp);
     ASSERT_EQ(dm_index(tmp, db, NULL), 0);
+    cbm_doclink_cs_test_use_c_lookup_context(true);
+    int rc = dm_index(tmp, c_db, NULL);
+    cbm_doclink_cs_test_use_c_lookup_context(false);
+    ASSERT_EQ(rc, 0);
+    char *rust = dm_doclink_state(db);
+    char *c = dm_doclink_state(c_db);
+    ASSERT_NOT_NULL(rust);
+    ASSERT_NOT_NULL(c);
+    ASSERT_STR_EQ(rust, c);
+    free(rust);
+    free(c);
 
     char props[256];
     int n;
     dm_edge(db, "Use.Use", "Defs.Target", props, sizeof(props), &n);
     ASSERT_EQ(n, 1);
+    ASSERT_NOT_NULL(strstr(props, "\"count\":2"));
     dm_edge(db, "Use.Use", "Defs.Statics.Value", props, sizeof(props), &n);
     ASSERT_EQ(n, 1);
     dm_edge(db, "Use.Mask", "Defs.Target", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    dm_edge(db, "Docs.TestDoc", "Only.Helper", props, sizeof(props), &n);
     ASSERT_EQ(n, 1);
     char reason[80];
     dm_row(db, "Use.cs", "Parent", reason, sizeof(reason), NULL, 0);
     ASSERT_STR_EQ(reason, "external");
     dm_row(db, "Use.cs", "Use.Absent", reason, sizeof(reason), NULL, 0);
     ASSERT_STR_EQ(reason, "external");
+    dm_row(db, "Use.cs", "global::TestLibrary.Helper", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "test_only_target");
+    const char *ordered = "SELECT count(*) FROM doc_link_unresolved a "
+                          "JOIN doc_link_unresolved b ON a.rowid < b.rowid "
+                          "WHERE a.raw = 'Use.Absent' AND b.raw = 'global::TestLibrary.Helper'";
+    ASSERT_EQ(dm_count(db, ordered), 1);
+    ASSERT_EQ(dm_count(c_db, ordered), 1);
     th_cleanup(tmp);
     PASS();
 }
@@ -2771,7 +2800,7 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_cs_member_index);
     RUN_TEST(doclinks_cs_units);
     RUN_TEST(doclinks_cs_entity_build);
-    RUN_TEST(doclinks_cs_using_resolution);
+    RUN_TEST(doclinks_cs_lookup_context_parity);
     RUN_TEST(doclinks_cs_scope_transaction);
     RUN_TEST(doclinks_cs_outcomes);
     RUN_TEST(doclinks_cs_scope_candidates);
