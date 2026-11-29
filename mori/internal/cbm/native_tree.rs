@@ -138,10 +138,6 @@ impl RawNode {
         self.id.is_null()
     }
 
-    pub(crate) fn identity(self) -> *const c_void {
-        self.id
-    }
-
     /// # Safety
     /// The node and its ancestors must borrow a live tree.
     pub(crate) unsafe fn parent(self) -> Option<Self> {
