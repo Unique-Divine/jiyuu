@@ -2035,7 +2035,7 @@ TEST(jlsp_member_lookup_regression) {
     PASS();
 }
 
-TEST(jlsp_type_name_parity) {
+TEST(jlsp_type_name_regression) {
     CBMArena arena;
     cbm_arena_init(&arena);
     CBMTypeRegistry registry;
@@ -2111,27 +2111,25 @@ TEST(jlsp_type_name_parity) {
     int mismatches = 0;
     size_t count = sizeof(cases) / sizeof(cases[0]);
     for (size_t i = 0; i < count; i++) {
-        const char *c = java_resolve_type_name_c(&ctx, cases[i].name);
-        const char *rust = java_resolve_type_name(&ctx, cases[i].name);
+        const char *actual = java_resolve_type_name(&ctx, cases[i].name);
         const char *expected = cases[i].expected;
-        bool c_matches = expected ? c && strcmp(c, expected) == 0 : c == NULL;
-        bool rust_matches = expected ? rust && strcmp(rust, expected) == 0 : rust == NULL;
-        if (!c_matches || !rust_matches) {
-            printf("\n  Java type-name case %zu: C %.80s, Rust %.80s, expected %.80s\n",
-                   i, c ? c : "(none)", rust ? rust : "(none)", expected ? expected : "(none)");
+        bool matches = expected ? actual && strcmp(actual, expected) == 0 : actual == NULL;
+        if (!matches) {
+            printf("\n  Java type-name case %zu: got %.80s, expected %.80s\n",
+                   i, actual ? actual : "(none)", expected ? expected : "(none)");
             mismatches++;
         }
     }
     cbm_arena_destroy(&arena);
     ASSERT_EQ(0, mismatches);
-    printf("\n  Compared %zu Java type-name cases in C and Rust.\n", count);
+    printf("\n  Verified %zu Java type-name cases.\n", count);
     PASS();
 }
 
 void suite_java_lsp(void) {
     RUN_TEST(jlsp_type_node_regression);
     RUN_TEST(jlsp_member_lookup_regression);
-    RUN_TEST(jlsp_type_name_parity);
+    RUN_TEST(jlsp_type_name_regression);
     /* Strings / java.lang */
     RUN_TEST(jlsp_string_length);
     RUN_TEST(jlsp_string_concat_method);
