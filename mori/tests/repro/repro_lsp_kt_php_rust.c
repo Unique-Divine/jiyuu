@@ -652,7 +652,7 @@ TEST(repro_lsp_kt_lambda_it) {
 TEST(repro_lsp_kt_any) {
     /* x.toString() on an unknown-typed receiver resolves to kotlin.Any.toString
      * (the universal-method fallback) and forms a CALLS edge to the injected
-     * kotlin.Any.toString node (kotlin_builtins.c). */
+     * kotlin.Any.toString node. */
     return assert_lsp_strategy("main.kt", kKtAny, "lsp_kt_any");
 }
 TEST(repro_lsp_kt_destructure) {
