@@ -22,6 +22,10 @@ pub(crate) struct Scope {
     parent: *const Scope,
 }
 
+// The PHP resolver modules declare cbm_scope_lookup with an untyped
+// `*const c_void` scope; this module names the same C `CBMScope` as `Scope`.
+// Both are pointers to one C struct, so the ABI is identical.
+#[allow(clashing_extern_declarations)]
 unsafe extern "C" {
     pub(crate) fn cbm_scope_lookup(
         scope: *const c_void,
