@@ -490,6 +490,10 @@ mod kotlin_lambda;
 mod kotlin_trailing_lambda;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_property_delegate.rs"]
+mod kotlin_property_delegate;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/kotlin_signature_types.rs"]
 mod kotlin_signature_types;
 
@@ -527,6 +531,10 @@ mod java_call_walk;
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/java_cross_defs.rs"]
 mod java_cross_defs;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_cross_registry.rs"]
+mod java_cross_registry;
 
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/java_expression.rs"]
@@ -915,6 +923,14 @@ mod c_eval_memo;
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/c_type_text.rs"]
 mod c_type_text;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/c_dynamic_resolver.rs"]
+mod c_dynamic_resolver;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/c_dedup_set.rs"]
+mod c_dedup_set;
 
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/csharp_imports.rs"]
