@@ -169,7 +169,7 @@ unsafe fn walk_node(
     // SAFETY: The context and tree outlive resolution, and the scope slot
     // stays raw while nested callbacks may mutate it.
     unsafe {
-        let child = |node| walk(ctx, arena, scope, depth, limit, node);
+        let child = move |node| walk(ctx, arena, scope, depth, limit, node);
         let kind = node.kind();
         match kind.to_bytes() {
             b"method_reference" => {
