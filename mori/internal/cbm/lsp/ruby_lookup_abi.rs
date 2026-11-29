@@ -1,9 +1,6 @@
-//! The C walker owns one ancestry handle per file. Input strings are read
-//! during the call. Local constant QNs are borrowed from the handle after
-//! collection. The caller must copy them to the file arena before retaining
-//! them in emitted rows. Registry callbacks return native typed identities.
+//! Native ancestry probes used by the extraction fixtures.
 
-use super::{Ancestry, Lookup, MixinKind, Search, Side, constant_at};
+use super::{Ancestry, Lookup, Search, Side, constant_at};
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::ptr;
 
@@ -57,30 +54,6 @@ unsafe extern "C" fn mori_ruby_ancestry_declare(
     };
     let parent = (!parent.is_null()).then(|| unsafe { CStr::from_ptr(parent) });
     ancestry.declare(qn, nesting.to_bytes(), path, parent);
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_ruby_ancestry_mixin(
-    ancestry: &mut Ancestry,
-    owner: *const c_char,
-    nesting: *const c_char,
-    path: *const c_char,
-    kind: c_int,
-) {
-    let kind = match kind {
-        0 => MixinKind::Include,
-        1 => MixinKind::Prepend,
-        2 => MixinKind::Extend,
-        _ => return,
-    };
-    let (owner, nesting, path) = unsafe {
-        (
-            CStr::from_ptr(owner),
-            CStr::from_ptr(nesting),
-            CStr::from_ptr(path),
-        )
-    };
-    ancestry.mixin(owner, kind, nesting.to_bytes(), path);
 }
 
 #[unsafe(no_mangle)]
@@ -149,27 +122,4 @@ unsafe extern "C" fn mori_ruby_ancestry_lookup(
         Lookup::Blocked => result.blocked = true,
     }
     result
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_ruby_ancestry_is_ar_model(
-    ancestry: &Ancestry,
-    qn: *const c_char,
-    max_depth: u32,
-) -> bool {
-    !qn.is_null()
-        && ancestry.is_ar_model(unsafe { CStr::from_ptr(qn) }, max_depth)
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_ruby_ancestry_counts(
-    ancestry: &Ancestry,
-    mixins: &mut usize,
-) -> usize {
-    *mixins = ancestry
-        .classes
-        .values()
-        .map(|c| c.includes.len() + c.prepends.len() + c.extends.len())
-        .sum();
-    ancestry.classes.len()
 }

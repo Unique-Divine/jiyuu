@@ -37,6 +37,11 @@ unsafe extern "C" {
     /// or a failed allocation.
     pub(crate) fn cbm_arena_alloc(arena: *mut Arena, n: usize) -> *mut c_void;
 
+    pub(crate) fn cbm_registry_finalize_into(
+        registry: *mut TypeRegistry,
+        arena: *mut Arena,
+    );
+
     // The registry owns the returned rows; callers keep it alive while they
     // borrow them.
     pub(crate) fn cbm_registry_lookup_type(
