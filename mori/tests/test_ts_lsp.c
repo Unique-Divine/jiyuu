@@ -5025,10 +5025,7 @@ TEST(tslsp_relater_union_member_dispatch) {
 
 static int check_assignability(TSLSPContext *ctx, const CBMType *left, const CBMType *right,
                                bool expected) {
-    bool rust = cbm_ts_lsp_test_is_assignable(ctx, left, right, false);
-    bool legacy = cbm_ts_lsp_test_is_assignable(ctx, left, right, true);
-    ASSERT_EQ(rust, legacy);
-    ASSERT_EQ(rust, expected);
+    ASSERT_EQ(cbm_ts_lsp_test_is_assignable(ctx, left, right), expected);
     PASS();
 }
 
