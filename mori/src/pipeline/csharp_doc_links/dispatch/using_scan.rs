@@ -6,7 +6,7 @@ use super::unit_memo::Active;
 use super::{Context, Found, Query, borrowed};
 use crate::ffi_output;
 use crate::native_hash_table::{HashTable, cbm_ht_get};
-use std::ffi::{c_int, c_void};
+use std::ffi::c_int;
 
 fn may_give(
     names: *const HashTable,
