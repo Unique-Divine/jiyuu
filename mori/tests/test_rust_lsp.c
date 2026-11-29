@@ -7887,25 +7887,15 @@ TEST(rustlsp_macro_text_regression) {
 
 extern bool cbm_rust_map_source_range(const RustLSPContext *ctx, uint32_t start, uint32_t end,
                                       uint32_t *mapped_start, uint32_t *mapped_end);
-extern bool cbm_rust_map_source_range_c(const RustLSPContext *ctx, uint32_t start, uint32_t end,
-                                        uint32_t *mapped_start, uint32_t *mapped_end);
 extern void cbm_rust_inject_synthetic_call(RustLSPContext *ctx, const char *callee);
-extern void cbm_rust_inject_synthetic_call_c(RustLSPContext *ctx, const char *callee);
 extern void cbm_rust_ensure_macro_carrier(RustLSPContext *ctx, const char *name, const char *callee);
-extern void cbm_rust_ensure_macro_carrier_c(RustLSPContext *ctx, const char *name, const char *callee);
 extern void cbm_rust_emit_resolved(RustLSPContext *ctx, const char *callee, const char *strategy,
                                    float confidence, const char *reason);
-extern void cbm_rust_emit_resolved_c(RustLSPContext *ctx, const char *callee, const char *strategy,
-                                     float confidence, const char *reason);
 extern void cbm_rust_emit_unresolved(RustLSPContext *ctx, const char *expression, const char *reason);
-extern void cbm_rust_emit_unresolved_c(RustLSPContext *ctx, const char *expression,
-                                       const char *reason);
 extern void cbm_rust_emit_reference(RustLSPContext *ctx, const char *callee, const char *reason,
                                     uint32_t start, uint32_t end, float confidence);
-extern void cbm_rust_emit_reference_c(RustLSPContext *ctx, const char *callee, const char *reason,
-                                      uint32_t start, uint32_t end, float confidence);
 
-TEST(rustlsp_source_range_parity) {
+TEST(rustlsp_source_range_regression) {
     char original[] = "fn run() { println!(\"{}\", a.f()); }";
     char expanded[] = "fn wrapper() {\"{}\"; a.f();}";
     const struct {
@@ -7936,82 +7926,59 @@ TEST(rustlsp_source_range_parity) {
         ctx.source = cases[i].same_source ? original : expanded;
         ctx.site_map_active = cases[i].map_active;
         ctx.site_map_original_start_byte = cases[i].original_start;
-        uint32_t ref_start = 77, ref_end = 88, got_start = 77, got_end = 88;
-        bool reference =
-            cbm_rust_map_source_range_c(&ctx, cases[i].start, cases[i].end, &ref_start, &ref_end);
+        uint32_t got_start = 77, got_end = 88;
         bool actual =
             cbm_rust_map_source_range(&ctx, cases[i].start, cases[i].end, &got_start, &got_end);
-        ASSERT_EQ(reference, actual);
-        ASSERT_EQ(ref_start, got_start);
-        ASSERT_EQ(ref_end, got_end);
         ASSERT_EQ(cases[i].mapped, actual);
         ASSERT_EQ(cases[i].expected_start, got_start);
         ASSERT_EQ(cases[i].expected_end, got_end);
     }
     uint32_t offset = 77;
-    ASSERT_FALSE(cbm_rust_map_source_range_c(&ctx, 24, 26, &offset, &offset));
-    ASSERT_EQ(3, offset);
     ASSERT_FALSE(cbm_rust_map_source_range(&ctx, 24, 26, &offset, &offset));
     ASSERT_EQ(3, offset);
-    ASSERT_FALSE(cbm_rust_map_source_range_c(NULL, 24, 26, &offset, &offset));
     ASSERT_FALSE(cbm_rust_map_source_range(NULL, 24, 26, &offset, &offset));
-    ASSERT_FALSE(cbm_rust_map_source_range_c(&ctx, 24, 26, NULL, &offset));
     ASSERT_FALSE(cbm_rust_map_source_range(&ctx, 24, 26, NULL, &offset));
-    printf("\n  Verified %zu Rust source range parity cases.\n",
+    printf("\n  Verified %zu Rust source range regression cases.\n",
            sizeof(cases) / sizeof(cases[0]) + 3);
     PASS();
 }
 
-TEST(rustlsp_call_output_parity) {
-    const struct {
-        void (*inject)(RustLSPContext *, const char *);
-        void (*macro_carrier)(RustLSPContext *, const char *, const char *);
-        void (*resolved)(RustLSPContext *, const char *, const char *, float, const char *);
-        void (*unresolved)(RustLSPContext *, const char *, const char *);
-        void (*reference)(RustLSPContext *, const char *, const char *, uint32_t, uint32_t, float);
-    } versions[] = {
-        {cbm_rust_inject_synthetic_call, cbm_rust_ensure_macro_carrier, cbm_rust_emit_resolved,
-         cbm_rust_emit_unresolved, cbm_rust_emit_reference},
-        {cbm_rust_inject_synthetic_call_c, cbm_rust_ensure_macro_carrier_c, cbm_rust_emit_resolved_c,
-         cbm_rust_emit_unresolved_c, cbm_rust_emit_reference_c},
+TEST(rustlsp_call_output_regression) {
+    CBMArena arena;
+    CBMCallArray synthetic = {0};
+    CBMResolvedCallArray resolved = {0};
+    cbm_arena_init(&arena);
+    RustLSPContext ctx = {
+        .arena = &arena,
+        .enclosing_func_qn = "demo.run",
+        .emit_site_start_byte = 12,
+        .emit_site_end_byte = 20,
+        .syn_calls = &synthetic,
+        .resolved_calls = &resolved,
+        .inject_syn_calls = 1,
     };
-    CBMArena arenas[2];
-    CBMCallArray synthetic[2] = {0};
-    CBMResolvedCallArray resolved[2] = {0};
-    for (size_t i = 0; i < sizeof(versions) / sizeof(versions[0]); i++) {
-        cbm_arena_init(&arenas[i]);
-        RustLSPContext ctx = {
-            .arena = &arenas[i],
-            .enclosing_func_qn = "demo.run",
-            .emit_site_start_byte = 12,
-            .emit_site_end_byte = 20,
-            .syn_calls = &synthetic[i],
-            .resolved_calls = &resolved[i],
-            .inject_syn_calls = 1,
-        };
-        CBMCall seed = {
-            .callee_name = "panic",
-            .enclosing_func_qn = ctx.enclosing_func_qn,
-            .site_start_byte = 12,
-            .site_end_byte = 20,
-        };
-        cbm_calls_push(ctx.syn_calls, ctx.arena, seed);
-        cbm_calls_push(ctx.syn_calls, ctx.arena, seed);
-        versions[i].resolved(&ctx, "demo.Widget.render", "lsp_method", .95f, "inherent");
-        versions[i].resolved(&ctx, NULL, "lsp_method", .95f, NULL);
-        versions[i].unresolved(&ctx, NULL, "macro_miss");
-        versions[i].reference(&ctx, "demo.callback", "callback", 30, 43, CBM_RUST_CONF_DIRECT);
-        versions[i].macro_carrier(&ctx, "println", "std.macros.println");
-        versions[i].macro_carrier(&ctx, "println", "std.macros.println");
-        versions[i].macro_carrier(&ctx, "panic", "std.macros.panic");
-        versions[i].macro_carrier(&ctx, "custom_macro", "demo.custom_macro");
-        ctx.emit_site_end_byte = 12;
-        versions[i].inject(&ctx, "pkg.loose");
-        versions[i].inject(&ctx, "pkg.");
-        versions[i].macro_carrier(&ctx, "panic", "std.macros.panic");
-        ctx.enclosing_func_qn = NULL;
-        versions[i].resolved(&ctx, "demo.unreachable", "lsp_method", .95f, NULL);
-    }
+    CBMCall seed = {
+        .callee_name = "panic",
+        .enclosing_func_qn = ctx.enclosing_func_qn,
+        .site_start_byte = 12,
+        .site_end_byte = 20,
+    };
+    cbm_calls_push(ctx.syn_calls, ctx.arena, seed);
+    cbm_calls_push(ctx.syn_calls, ctx.arena, seed);
+    cbm_rust_emit_resolved(&ctx, "demo.Widget.render", "lsp_method", .95f, "inherent");
+    cbm_rust_emit_resolved(&ctx, NULL, "lsp_method", .95f, NULL);
+    cbm_rust_emit_unresolved(&ctx, NULL, "macro_miss");
+    cbm_rust_emit_reference(&ctx, "demo.callback", "callback", 30, 43, CBM_RUST_CONF_DIRECT);
+    cbm_rust_ensure_macro_carrier(&ctx, "println", "std.macros.println");
+    cbm_rust_ensure_macro_carrier(&ctx, "println", "std.macros.println");
+    cbm_rust_ensure_macro_carrier(&ctx, "panic", "std.macros.panic");
+    cbm_rust_ensure_macro_carrier(&ctx, "custom_macro", "demo.custom_macro");
+    ctx.emit_site_end_byte = 12;
+    cbm_rust_inject_synthetic_call(&ctx, "pkg.loose");
+    cbm_rust_inject_synthetic_call(&ctx, "pkg.");
+    cbm_rust_ensure_macro_carrier(&ctx, "panic", "std.macros.panic");
+    ctx.enclosing_func_qn = NULL;
+    cbm_rust_emit_resolved(&ctx, "demo.unreachable", "lsp_method", .95f, NULL);
     const CBMResolvedCall expected[] = {
         {.caller_qn = "demo.run", .callee_qn = "demo.Widget.render", .strategy = "lsp_method",
          .confidence = .95f, .reason = "inherent", .kind = CBM_RESOLVED_INVOCATION,
@@ -8030,39 +7997,37 @@ TEST(rustlsp_call_output_parity) {
         {.callee_name = "println", .site_start_byte = 12, .site_end_byte = 20, .requires_lsp_resolution = true},
         {.callee_name = "loose"},
     };
-    for (size_t i = 0; i < sizeof(versions) / sizeof(versions[0]); i++) {
-        ASSERT_EQ(sizeof(expected) / sizeof(expected[0]), resolved[i].count);
-        ASSERT_EQ(sizeof(expected_synthetic) / sizeof(expected_synthetic[0]), synthetic[i].count);
-        for (int j = 0; j < resolved[i].count; j++) {
-            const CBMResolvedCall *row = &resolved[i].items[j];
-            ASSERT_STR_EQ(expected[j].caller_qn, row->caller_qn);
-            ASSERT_STR_EQ(expected[j].callee_qn, row->callee_qn);
-            ASSERT_STR_EQ(expected[j].strategy, row->strategy);
-            ASSERT_STR_EQ(expected[j].reason, row->reason);
-            ASSERT_TRUE(expected[j].confidence == row->confidence);
-            ASSERT_EQ(expected[j].kind, row->kind);
-            ASSERT_EQ(expected[j].site_start_byte, row->site_start_byte);
-            ASSERT_EQ(expected[j].site_end_byte, row->site_end_byte);
-            ASSERT_EQ(CBM_SOURCE_ORIGIN_RAW, row->source_origin);
-            ASSERT_TRUE(row->callee_sig == NULL);
-        }
-        for (int j = 0; j < synthetic[i].count; j++) {
-            const CBMCall *row = &synthetic[i].items[j];
-            ASSERT_STR_EQ("demo.run", row->enclosing_func_qn);
-            ASSERT_STR_EQ(expected_synthetic[j].callee_name, row->callee_name);
-            ASSERT_EQ(expected_synthetic[j].site_start_byte, row->site_start_byte);
-            ASSERT_EQ(expected_synthetic[j].site_end_byte, row->site_end_byte);
-            ASSERT_EQ(expected_synthetic[j].requires_lsp_resolution, row->requires_lsp_resolution);
-        }
-        cbm_arena_destroy(&arenas[i]);
+    ASSERT_EQ(sizeof(expected) / sizeof(expected[0]), resolved.count);
+    ASSERT_EQ(sizeof(expected_synthetic) / sizeof(expected_synthetic[0]), synthetic.count);
+    for (int j = 0; j < resolved.count; j++) {
+        const CBMResolvedCall *row = &resolved.items[j];
+        ASSERT_STR_EQ(expected[j].caller_qn, row->caller_qn);
+        ASSERT_STR_EQ(expected[j].callee_qn, row->callee_qn);
+        ASSERT_STR_EQ(expected[j].strategy, row->strategy);
+        ASSERT_STR_EQ(expected[j].reason, row->reason);
+        ASSERT_TRUE(expected[j].confidence == row->confidence);
+        ASSERT_EQ(expected[j].kind, row->kind);
+        ASSERT_EQ(expected[j].site_start_byte, row->site_start_byte);
+        ASSERT_EQ(expected[j].site_end_byte, row->site_end_byte);
+        ASSERT_EQ(CBM_SOURCE_ORIGIN_RAW, row->source_origin);
+        ASSERT_TRUE(row->callee_sig == NULL);
     }
-    printf("\n  Verified 3 resolution rows and 5 synthetic rows in Rust call output parity.\n");
+    for (int j = 0; j < synthetic.count; j++) {
+        const CBMCall *row = &synthetic.items[j];
+        ASSERT_STR_EQ("demo.run", row->enclosing_func_qn);
+        ASSERT_STR_EQ(expected_synthetic[j].callee_name, row->callee_name);
+        ASSERT_EQ(expected_synthetic[j].site_start_byte, row->site_start_byte);
+        ASSERT_EQ(expected_synthetic[j].site_end_byte, row->site_end_byte);
+        ASSERT_EQ(expected_synthetic[j].requires_lsp_resolution, row->requires_lsp_resolution);
+    }
+    cbm_arena_destroy(&arena);
+    printf("\n  Verified 3 resolution rows and 5 synthetic rows in Rust call output regression.\n");
     PASS();
 }
 
 void suite_rust_lsp(void) {
-    RUN_TEST(rustlsp_source_range_parity);
-    RUN_TEST(rustlsp_call_output_parity);
+    RUN_TEST(rustlsp_source_range_regression);
+    RUN_TEST(rustlsp_call_output_regression);
     RUN_TEST(rustlsp_macro_text_regression);
     RUN_TEST(rustlsp_dispatch_regression);
     RUN_TEST(rustlsp_import_storage_regression);
