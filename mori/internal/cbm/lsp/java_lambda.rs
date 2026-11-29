@@ -23,7 +23,7 @@ unsafe extern "C" {
     fn cbm_java_resolve_lambda_body(ctx: *mut JavaContext, node: &RawNode);
 }
 
-fn sam_arity(name: &[u8]) -> Option<c_int> {
+pub(crate) fn sam_arity(name: &[u8]) -> Option<c_int> {
     match name {
         b"java.util.function.Supplier"
         | b"java.util.function.IntSupplier"
@@ -56,18 +56,6 @@ fn sam_arity(name: &[u8]) -> Option<c_int> {
         | b"java.util.Comparator" => Some(2),
         _ => None,
     }
-}
-
-/// # Safety
-///
-/// A non-null interface name borrows a terminated C string.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_java_sam_arity(name: *const c_char) -> c_int {
-    if name.is_null() {
-        return -1;
-    }
-    // SAFETY: The native caller lends this string for the lookup.
-    sam_arity(unsafe { CStr::from_ptr(name) }.to_bytes()).unwrap_or(-1)
 }
 
 enum Parameters<'a> {
@@ -193,7 +181,7 @@ fn heuristic(
 /// C lends the file context, its arena and scope slot, the live call node,
 /// and any registry function or receiver type used for inference.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_java_bind_lambda_args(
+pub(crate) unsafe extern "C" fn cbm_java_bind_lambda_args(
     ctx: *mut JavaContext,
     arena: *mut Arena,
     scope: *mut Scope,
