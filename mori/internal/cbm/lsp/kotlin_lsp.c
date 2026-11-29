@@ -2347,49 +2347,9 @@ static void kt_invalidate_conditionally_assigned_aliases(KotlinLSPContext *ctx, 
     cbm_kotlin_invalidate_branch_aliases(ctx, ctx ? ctx->current_scope : NULL, &node);
 }
 
-/* Smart-cast inside `if (x is Foo)`. Detects pattern in stmt and binds
- * narrowed type into a child scope on the then-branch. */
 extern void cbm_kotlin_apply_if_smart_cast(KotlinLSPContext *ctx, CBMArena *arena,
                                            CBMScope *scope, const TSNode *condition,
                                            bool then_branch);
-void cbm_kotlin_apply_if_smart_cast_c(KotlinLSPContext *ctx, TSNode condition_expr,
-                                     bool then_branch);
-
-void cbm_kotlin_apply_if_smart_cast_c(KotlinLSPContext *ctx, TSNode condition_expr,
-                                     bool then_branch) {
-    if (ts_node_is_null(condition_expr) || !then_branch) {
-        return;
-    }
-    /* is_expression (older) or check_expression (newer grammar): <expr> 'is'
-     * <type>. Only `is`/`!is` narrows the type — skip `in` membership. */
-    bool is_check = kt_node_is(condition_expr, "is_expression");
-    if (!is_check && kt_node_is(condition_expr, "check_expression")) {
-        char *ctext = kt_node_text(ctx, condition_expr);
-        if (ctext &&
-            (cbm_memmem(ctext, strlen(ctext), " is ", 4) != NULL || strstr(ctext, "!is") != NULL)) {
-            is_check = true;
-        }
-    }
-    if (!is_check) {
-        return;
-    }
-    TSNode lhs = ts_node_named_child(condition_expr, 0);
-    TSNode rhs = ts_node_named_child(condition_expr, ts_node_named_child_count(condition_expr) - 1);
-    if (ts_node_is_null(lhs) || ts_node_is_null(rhs)) {
-        return;
-    }
-    if (!(kt_node_is(lhs, "identifier") || kt_node_is(lhs, "simple_identifier"))) {
-        return;
-    }
-    char *name = kt_node_text(ctx, lhs);
-    if (!name) {
-        return;
-    }
-    const CBMType *t = kotlin_parse_type_node(ctx, rhs);
-    if (!cbm_type_is_unknown(t)) {
-        cbm_scope_bind(ctx->current_scope, cbm_arena_strdup(ctx->arena, name), t);
-    }
-}
 
 static void kt_process_if_expression(KotlinLSPContext *ctx, TSNode node) {
     TSNode cond = kt_field_named(node, "condition");
