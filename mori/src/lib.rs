@@ -729,6 +729,10 @@ mod rust_derive_methods;
 mod rust_local_refine;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/rust_cross_defs.rs"]
+mod rust_cross_defs;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/rust_call_output.rs"]
 mod rust_call_output;
 

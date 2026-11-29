@@ -20,7 +20,7 @@ use crate::rust_type_parse::cbm_rust_parse_type_text;
 type Name = *const c_char;
 type Names = *const Name;
 
-const ABSTRACT: c_uint = 1 << 9;
+pub(super) const ABSTRACT: c_uint = 1 << 9;
 pub(super) const TRAIT_IMPL: c_uint = 1 << 8;
 
 #[repr(C)]
@@ -83,7 +83,7 @@ unsafe extern "C" {
 
 /// # Safety
 /// The module pointer and all type text must be live terminated strings.
-unsafe extern "C" fn parse_parameter(
+pub(super) unsafe extern "C" fn parse_parameter(
     arena: *mut Arena,
     text: Name,
     data: *mut c_void,

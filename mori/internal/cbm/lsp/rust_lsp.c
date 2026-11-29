@@ -1260,7 +1260,68 @@ extern const TSLanguage *tree_sitter_rust(void);
  * `module_qn` is ONLY the fallback used to qualify a def's return type when that def
  * carries no def_module_qn; pass NULL for the shared build (all_defs always carry
  * def_module_qn — verified: 0 NULL across the C + Rust kernel corpora). */
-static void rust_populate_cross_registry(CBMTypeRegistry *reg, CBMArena *arena,
+typedef struct {
+    CBMArena *arena;
+    CBMTypeRegistry *native;
+    const char *module;
+    CBMIdxMemo *types;
+    RustTraitIndexView *traits;
+} RustCrossRegistryView;
+
+extern void cbm_rust_populate_cross_defs(const RustCrossRegistryView *view,
+                                          const CBMRustLSPDef *definitions, int count);
+extern CBMTypeRegistry *cbm_rust_build_shared_registry(CBMArena *arena,
+                                                       const CBMLSPDef *definitions, int count);
+
+CBMRegisteredType *cbm_rust_cross_type(CBMTypeRegistry *registry, int row) {
+    return &registry->types[row];
+}
+
+CBMTypeRegistry *cbm_rust_cross_alloc_registry(CBMArena *arena) {
+    return cbm_arena_alloc(arena, sizeof(CBMTypeRegistry));
+}
+
+void cbm_rust_cross_seal(CBMTypeRegistry *registry) {
+    registry->read_only = true;
+}
+
+bool cbm_rust_cross_project_def(const CBMLSPDef *definitions, int index, CBMRustLSPDef *out) {
+    const CBMLSPDef *def = &definitions[index];
+    if (def->lang != CBM_LANG_RUST) {
+        return false;
+    }
+    *out = (CBMRustLSPDef){
+        .qualified_name = def->qualified_name,
+        .short_name = def->short_name,
+        .label = def->label,
+        .receiver_type = def->receiver_type,
+        .def_module_qn = def->def_module_qn,
+        .return_types = def->return_types,
+        .embedded_types = def->embedded_types,
+        .field_defs = def->field_defs,
+        .method_names_str = def->method_names_str,
+        .signature_param_types = def->signature_param_types,
+        .signature_param_count = def->signature_param_count,
+        .trait_qn = def->trait_qn,
+        .is_interface = def->is_interface,
+        .is_rust_impl_relation = def->is_rust_impl_relation,
+        .is_abstract = def->is_abstract,
+    };
+    return true;
+}
+
+void cbm_rust_cross_populate(CBMTypeRegistry *registry, CBMArena *arena,
+                               const CBMRustLSPDef *defs, int count, const char *module) {
+    cbm_registry_init(registry, arena);
+    cbm_rust_stdlib_register(registry, arena);
+    CBMIdxMemo type_index = {0};
+    RustTraitNameIndex trait_index = {0};
+    RustTraitIndexView traits = rust_trait_index_view(&trait_index, registry);
+    RustCrossRegistryView view = {arena, registry, module, &type_index, &traits};
+    cbm_rust_populate_cross_defs(&view, defs, count);
+}
+
+static void rust_populate_cross_registry_c(CBMTypeRegistry *reg, CBMArena *arena,
                                          CBMRustLSPDef *defs, int def_count,
                                          const char *module_qn) {
     cbm_registry_init(reg, arena);
@@ -1452,7 +1513,11 @@ static void rust_resolve_against_registry(CBMArena *arena, const char *source, i
  * all_defs is mixed-language: only Rust defs are registered, exactly like the
  * per-file conversion, so a Perl `new` or a C function can never become the
  * target of a Rust call (the Go builder filters the same way). */
-CBMTypeRegistry *cbm_rust_build_cross_registry(CBMArena *arena, CBMLSPDef *defs, int def_count) {
+CBMTypeRegistry *cbm_rust_build_cross_registry(CBMArena *arena, CBMLSPDef *defs, int count) {
+    return cbm_rust_build_shared_registry(arena, defs, count);
+}
+
+CBMTypeRegistry *cbm_rust_build_cross_registry_c(CBMArena *arena, CBMLSPDef *defs, int def_count) {
     if (!arena)
         return NULL;
     CBMTypeRegistry *reg = (CBMTypeRegistry *)cbm_arena_alloc(arena, sizeof(*reg));
@@ -1486,7 +1551,7 @@ CBMTypeRegistry *cbm_rust_build_cross_registry(CBMArena *arena, CBMLSPDef *defs,
             n++;
         }
     }
-    rust_populate_cross_registry(reg, arena, n > 0 ? rdefs : NULL, n, /*module_qn=*/NULL);
+    rust_populate_cross_registry_c(reg, arena, n > 0 ? rdefs : NULL, n, /*module_qn=*/NULL);
     reg->read_only = true; /* seal: shared Tier-2 registry is read-only during resolve */
     return reg;
 }
@@ -1556,7 +1621,7 @@ void cbm_run_rust_lsp_cross_with_manifest(CBMArena *arena, const char *source, i
 
     /* Build registry from cross-file defs + stdlib (per-file). */
     CBMTypeRegistry reg;
-    rust_populate_cross_registry(&reg, arena, defs, def_count, module_qn);
+    cbm_rust_cross_populate(&reg, arena, defs, def_count, module_qn);
 
     rust_resolve_against_registry(arena, source, source_len, module_qn, &reg, import_names,
                                   import_qns, import_count, root, manifest, out, synthetic_calls);
