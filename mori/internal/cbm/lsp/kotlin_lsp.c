@@ -1185,7 +1185,6 @@ static void kt_process_function_decl(KotlinLSPContext *ctx, TSNode node) {
 extern void cbm_kotlin_register_property_declaration(KotlinLSPContext *ctx, CBMArena *arena,
                                                       const TSNode *declaration);
 void cbm_kotlin_bind_top_level_property(KotlinLSPContext *ctx, const char *name, const CBMType *type);
-void cbm_kotlin_register_property_declaration_c(KotlinLSPContext *ctx, TSNode node);
 
 void cbm_kotlin_bind_top_level_property(KotlinLSPContext *ctx, const char *name, const CBMType *type) {
     cbm_scope_bind(ctx->current_scope, cbm_arena_strdup(ctx->arena, name), type);
@@ -1193,59 +1192,6 @@ void cbm_kotlin_bind_top_level_property(KotlinLSPContext *ctx, const char *name,
 
 static void kt_process_property_decl(KotlinLSPContext *ctx, TSNode node) {
     cbm_kotlin_register_property_declaration(ctx, ctx->arena, &node);
-}
-
-void cbm_kotlin_register_property_declaration_c(KotlinLSPContext *ctx, TSNode node) {
-    /* property_declaration: ('val'|'var') variable_declaration ('=' expr)? */
-    TSNode var = kt_child_kind(node, "variable_declaration");
-    if (ts_node_is_null(var)) {
-        return;
-    }
-    /* The variable_declaration's identifier becomes a top-level binding. */
-    TSNode id = kt_name_child(var);
-    if (ts_node_is_null(id)) {
-        id = kt_child_kind_named(var, "simple_identifier");
-    }
-    if (ts_node_is_null(id)) {
-        return;
-    }
-    char *pname = kt_node_text(ctx, id);
-    if (!pname) {
-        return;
-    }
-    /* Type annotation? */
-    TSNode type_node = kt_child_kind(var, "type");
-    if (ts_node_is_null(type_node)) {
-        type_node = kt_child_kind(var, "user_type");
-    }
-    if (ts_node_is_null(type_node)) {
-        type_node = kt_child_kind(var, "nullable_type");
-    }
-    const CBMType *pt = cbm_type_unknown();
-    if (!ts_node_is_null(type_node)) {
-        pt = kotlin_parse_type_node(ctx, type_node);
-    } else {
-        /* Try inferring from the initializer */
-        TSNode init = kt_field_named(node, "value");
-        if (ts_node_is_null(init)) {
-            /* Last named child may be the initializer */
-            uint32_t nc = ts_node_named_child_count(node);
-            if (nc > 0) {
-                TSNode last = ts_node_named_child(node, nc - 1);
-                const char *kk = ts_node_type(last);
-                if (strstr(kk, "expression") || strstr(kk, "literal") ||
-                    strcmp(kk, "call_expression") == 0 ||
-                    strcmp(kk, "navigation_expression") == 0 || strcmp(kk, "lambda_literal") == 0) {
-                    init = last;
-                }
-            }
-        }
-        if (!ts_node_is_null(init)) {
-            pt = kotlin_eval_expr_type(ctx, init);
-        }
-    }
-    /* Bind into file scope so top-level-property references resolve. */
-    cbm_scope_bind(ctx->current_scope, cbm_arena_strdup(ctx->arena, pname), pt);
 }
 
 /* ── type parsing ─────────────────────────────────────────────────── */
