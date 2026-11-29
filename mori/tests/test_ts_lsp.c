@@ -1854,35 +1854,30 @@ static int check_implicit_return_signature(const char *source, const char *old_r
     const CBMType *old = cbm_type_func(&arena, names, types, returns);
     const CBMType *expected =
         expected_return ? cbm_type_builtin(&arena, expected_return) : cbm_type_unknown();
-    long budgets[2];
-    for (int i = 0; i < 2; i++) {
-        CBMTypeRegistry reg;
-        cbm_registry_init(&reg, &arena);
-        CBMRegisteredFunc row = {
-            .qualified_name = "test.main.go", .short_name = "go", .signature = old,
-        };
-        cbm_registry_add_func(&reg, row);
-        cbm_registry_add_func(&reg, row);
-        ASSERT_EQ(reg.func_count, 2);
+    CBMTypeRegistry reg;
+    cbm_registry_init(&reg, &arena);
+    CBMRegisteredFunc row = {
+        .qualified_name = "test.main.go", .short_name = "go", .signature = old,
+    };
+    cbm_registry_add_func(&reg, row);
+    cbm_registry_add_func(&reg, row);
+    ASSERT_EQ(reg.func_count, 2);
 
-        TSLSPContext ctx;
-        ts_lsp_init(&ctx, &arena, source, (int)strlen(source), &reg, "test.main", false, false,
-                    false, NULL);
-        cbm_ts_lsp_test_set_type_budget(10000);
-        cbm_ts_lsp_test_infer_implicit_returns(&ctx, ts_tree_root_node(tree), &reg, i == 0);
-        budgets[i] = cbm_ts_lsp_test_budget_remaining();
-        const CBMType *signature = reg.funcs[0].signature;
-        ASSERT(reg.funcs[1].signature == old);
-        ASSERT_EQ(signature != old, patched);
-        ASSERT_EQ(signature->kind, CBM_TYPE_FUNC);
-        ASSERT_STR_EQ(signature->data.func.param_names[0], "x");
-        ASSERT_NULL(signature->data.func.param_names[1]);
-        ASSERT(cbm_type_equal(signature->data.func.param_types[0], param));
-        ASSERT_NULL(signature->data.func.param_types[1]);
-        ASSERT(cbm_type_equal(signature->data.func.return_types[0], expected));
-        ASSERT_NULL(signature->data.func.return_types[1]);
-    }
-    ASSERT_EQ(budgets[0], budgets[1]);
+    TSLSPContext ctx;
+    ts_lsp_init(&ctx, &arena, source, (int)strlen(source), &reg, "test.main", false, false,
+                false, NULL);
+    cbm_ts_lsp_test_set_type_budget(10000);
+    cbm_ts_lsp_test_infer_implicit_returns(&ctx, ts_tree_root_node(tree), &reg);
+    const CBMType *signature = reg.funcs[0].signature;
+    ASSERT(reg.funcs[1].signature == old);
+    ASSERT_EQ(signature != old, patched);
+    ASSERT_EQ(signature->kind, CBM_TYPE_FUNC);
+    ASSERT_STR_EQ(signature->data.func.param_names[0], "x");
+    ASSERT_NULL(signature->data.func.param_names[1]);
+    ASSERT(cbm_type_equal(signature->data.func.param_types[0], param));
+    ASSERT_NULL(signature->data.func.param_types[1]);
+    ASSERT(cbm_type_equal(signature->data.func.return_types[0], expected));
+    ASSERT_NULL(signature->data.func.return_types[1]);
     cbm_arena_destroy(&arena);
     ts_tree_delete(tree);
     ts_parser_delete(parser);

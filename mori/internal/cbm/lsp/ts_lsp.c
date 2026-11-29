@@ -2134,75 +2134,6 @@ void cbm_ts_lsp_test_apply_jsdoc_signatures(TSLSPContext *ctx, TSNode root, CBMT
 }
 #endif
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-// For each function_declaration whose registered signature has no return type, infer
-// it from the body and rebuild the signature. This mirrors typescript-go's
-// implicit return-type inference at a coarse level (single-return common case).
-static void infer_implicit_returns_c(TSLSPContext *ctx, TSNode root, CBMTypeRegistry *reg) {
-    if (ts_node_is_null(root) || !reg || !ctx->module_qn)
-        return;
-    uint32_t kn = 0;
-    TSNode *kids = collect_children(ctx->arena, root, &kn);
-
-    for (uint32_t i = 0; i < kn; i++) {
-        TSNode n = kids[i];
-        const char *k = ts_node_type(n);
-
-        TSNode decl = n;
-        if (strcmp(k, "export_statement") == 0) {
-            TSNode d =
-                ts_node_child_by_field_name(n, "declaration", TS_LSP_FIELD_LEN("declaration"));
-            if (!ts_node_is_null(d)) {
-                decl = d;
-                k = ts_node_type(decl);
-            }
-        }
-
-        if (strcmp(k, "function_declaration") != 0)
-            continue;
-
-        TSNode name_node = ts_node_child_by_field_name(decl, "name", TS_LSP_FIELD_LEN("name"));
-        TSNode body = ts_node_child_by_field_name(decl, "body", TS_LSP_FIELD_LEN("body"));
-        if (ts_node_is_null(name_node) || ts_node_is_null(body))
-            continue;
-
-        char *fname = node_text(ctx, name_node);
-        if (!fname)
-            continue;
-        const char *fqn = cbm_arena_sprintf(ctx->arena, "%s.%s", ctx->module_qn, fname);
-        const CBMRegisteredFunc *existing = cbm_registry_lookup_func(reg, fqn);
-        if (!existing)
-            continue;
-        // Only infer when the existing signature lacks an explicit return type.
-        if (existing->signature && existing->signature->kind == CBM_TYPE_FUNC &&
-            existing->signature->data.func.return_types &&
-            existing->signature->data.func.return_types[0] &&
-            !cbm_type_is_unknown(existing->signature->data.func.return_types[0])) {
-            continue;
-        }
-
-        const CBMType *inferred = infer_return_type_from_body(ctx, body);
-        if (cbm_type_is_unknown(inferred))
-            continue;
-
-        // Build a new FUNC signature carrying over params from the existing one (if any).
-        const char **param_names = NULL;
-        const CBMType **param_types = NULL;
-        if (existing->signature && existing->signature->kind == CBM_TYPE_FUNC) {
-            param_names = existing->signature->data.func.param_names;
-            param_types = existing->signature->data.func.param_types;
-        }
-        const CBMType *rets[2] = {inferred, NULL};
-        const CBMType *new_sig = cbm_type_func(ctx->arena, param_names, param_types, rets);
-
-        // Patch the registered func in place: its first registration.
-        CBMRegisteredFunc *patched = cbm_registry_first_own_func(reg, fqn);
-        if (patched)
-            patched->signature = new_sig;
-    }
-}
-#endif
-
 static void infer_implicit_returns(TSLSPContext *ctx, TSNode root, CBMTypeRegistry *reg) {
     if (!ts_node_is_null(root) && reg && ctx->module_qn) {
         TSSignaturePassInput input = {ctx->arena, ctx->source, ctx->module_qn, reg};
@@ -2212,12 +2143,8 @@ static void infer_implicit_returns(TSLSPContext *ctx, TSNode root, CBMTypeRegist
 }
 
 #ifdef CBM_ENABLE_TEST_SEAMS
-void cbm_ts_lsp_test_infer_implicit_returns(TSLSPContext *ctx, TSNode root, CBMTypeRegistry *reg,
-                                           bool legacy) {
-    if (legacy)
-        infer_implicit_returns_c(ctx, root, reg);
-    else
-        infer_implicit_returns(ctx, root, reg);
+void cbm_ts_lsp_test_infer_implicit_returns(TSLSPContext *ctx, TSNode root, CBMTypeRegistry *reg) {
+    infer_implicit_returns(ctx, root, reg);
 }
 #endif
 
