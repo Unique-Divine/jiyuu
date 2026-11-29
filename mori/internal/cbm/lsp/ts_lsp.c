@@ -1917,29 +1917,6 @@ void cbm_ts_lsp_test_register_overlay_defs(CBMArena *arena, CBMTypeRegistry *reg
 }
 #endif
 
-/* Tier 2: build a project-wide TS/JS/TSX registry ONCE from all defs
- * (filters by lang). Shared READ-ONLY *base* across resolve workers.
- * Per-file overlays (built by cbm_run_ts_lsp_cross_with_registry)
- * chain to this via the registry fallback pointer. */
-#ifdef CBM_ENABLE_TEST_SEAMS
-CBMTypeRegistry *cbm_ts_lsp_test_build_cross_registry_c(CBMArena *arena, CBMLSPDef *defs,
-                                                       int def_count) {
-    if (!arena)
-        return NULL;
-    CBMTypeRegistry *reg = (CBMTypeRegistry *)cbm_arena_alloc(arena, sizeof(*reg));
-    if (!reg)
-        return NULL;
-    cbm_registry_init(reg, arena);
-    cbm_ts_stdlib_register(reg, arena);
-    /* Budget scales with the def volume this build parses type texts for. */
-    ts_type_budget_reset((size_t)(def_count > 0 ? def_count : 1) * 1024);
-    ts_register_lsp_defs(arena, reg, defs, def_count, NULL, true);
-    cbm_registry_finalize(reg);
-    reg->read_only = true; /* seal: shared Tier-2 registry is read-only during resolve */
-    return reg;
-}
-#endif
-
 static void ts_project_populate(CBMArena *arena, CBMTypeRegistry *reg, CBMLSPDef *defs, int count) {
     ts_register_lsp_defs(arena, reg, defs, count, NULL, true);
 }
@@ -1962,12 +1939,6 @@ const TSProjectRegistryOps cbm_ts_project_registry_ops = {
     sizeof(CBMTypeRegistry), cbm_registry_init, cbm_ts_stdlib_register, ts_type_budget_reset,
     ts_project_populate, cbm_registry_finalize, ts_project_seal,
 };
-
-extern CBMTypeRegistry *cbm_rust_ts_build_cross_registry(CBMArena *, CBMLSPDef *, int);
-
-CBMTypeRegistry *cbm_ts_build_cross_registry(CBMArena *arena, CBMLSPDef *defs, int def_count) {
-    return cbm_rust_ts_build_cross_registry(arena, defs, def_count);
-}
 
 /* Tier 2 per-file resolve. Builds a SMALL per-file overlay registry P
  * containing only this file's own-module defs (so the AST refinement

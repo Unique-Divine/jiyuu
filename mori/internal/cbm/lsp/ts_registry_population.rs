@@ -519,9 +519,10 @@ unsafe extern "C" {
     static cbm_ts_project_registry_ops: ProjectOps;
 }
 
-/// The caller lends the project arena and its definition rows.
+/// Build a shared read-only TS/JS/TSX registry. The caller lends
+/// the project arena and its definition rows.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_ts_build_cross_registry(
+unsafe extern "C" fn cbm_ts_build_cross_registry(
     arena: *mut Arena,
     defs: *mut c_void,
     count: c_int,
