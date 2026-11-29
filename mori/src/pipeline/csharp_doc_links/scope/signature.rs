@@ -39,7 +39,7 @@ fn argument_at(segment: &Segment, name: &[u8]) -> Option<c_int> {
     let mut depth = 0;
     let mut start = 0;
     let mut position = 0;
-    for (index, byte) in args.iter().copied().chain([b',']).enumerate() {
+    for (index, byte) in args.iter().chain(b",").copied().enumerate() {
         if open(byte) {
             depth += 1;
         } else if close(byte) {
