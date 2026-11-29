@@ -673,17 +673,6 @@ static cs_namespace_table_t namespace_table(cs_index_t *ix) {
 
 /* ── Scope blob parsing ──────────────────────────────────────────── */
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-typedef struct {
-    cs_index_t *index;
-    const cs_file_t *file;
-} cs_scope_work_t;
-
-static void *scope_alloc(void *work, size_t size) {
-    return ix_alloc(((cs_scope_work_t *)work)->index, size);
-}
-#endif
-
 typedef struct {
     cs_index_t *index;
     const cs_namespace_table_t *table;
@@ -716,34 +705,6 @@ static cs_scope_transaction_t scope_transaction(cs_index_t *ix, const cs_namespa
     };
 }
 
-extern int mori_cs_doclink_scope_namespace(const cs_scope_transaction_t *transaction, int parent,
-                                           const char *path, bool test);
-extern bool mori_cs_doclink_scope_quarantine(const cs_scope_transaction_t *transaction,
-                                              const char *name, bool test);
-extern void mori_cs_doclink_scope_begin(const cs_scope_transaction_t *transaction);
-
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static int scope_namespace(void *work, int parent, const char *path) {
-    cs_scope_work_t *w = work;
-    const cs_namespace_table_t table = namespace_table(w->index);
-    const cs_scope_transaction_t transaction = scope_transaction(w->index, &table);
-    return mori_cs_doclink_scope_namespace(&transaction, parent, path, w->file->is_test);
-}
-
-static bool scope_quarantine(void *work, const char *name) {
-    cs_scope_work_t *w = (cs_scope_work_t *)work;
-    const cs_namespace_table_t table = namespace_table(w->index);
-    const cs_scope_transaction_t transaction = scope_transaction(w->index, &table);
-    return mori_cs_doclink_scope_quarantine(&transaction, name, w->file->is_test);
-}
-
-typedef struct {
-    void *work;
-    void *(*alloc)(void *work, size_t size);
-    int (*declare_namespace)(void *work, int parent, const char *path);
-    bool (*quarantine)(void *work, const char *name);
-} cs_scope_reader_t;
-#endif
 
 typedef struct {
     cs_region_t *regions;
@@ -761,11 +722,6 @@ typedef struct {
     int *members_by_start;
 } cs_scope_tables_t;
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-extern bool mori_cs_doclink_read_scope(const char *blob, const cs_scope_reader_t *reader,
-                                      cs_scope_tables_t *out);
-#endif
-
 extern int mori_cs_doclink_parameter_position(const cs_tparam_t *parameters, int count, int owner,
                                               const char *name, size_t length);
 
@@ -773,31 +729,6 @@ extern int mori_cs_doclink_parameter_position(const cs_tparam_t *parameters, int
 static int tparam_find(const cs_file_t *f, int owner, const char *name, size_t len) {
     return mori_cs_doclink_parameter_position(f->tparams, f->ntparams, owner, name, len);
 }
-
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static bool parse_scope(cs_index_t *ix, cs_file_t *f, const char *blob) {
-    cs_scope_work_t work = {.index = ix, .file = f};
-    const cs_scope_reader_t reader = {&work, scope_alloc, scope_namespace, scope_quarantine};
-    cs_scope_tables_t tables;
-    if (!mori_cs_doclink_read_scope(blob, &reader, &tables)) {
-        return false;
-    }
-    f->regions = tables.regions;
-    f->nregions = tables.nregions;
-    f->usings = tables.usings;
-    f->nusings = tables.nusings;
-    f->types = tables.types;
-    f->ntypes = tables.ntypes;
-    f->members = tables.members;
-    f->nmembers = tables.nmembers;
-    f->unplaced = tables.unplaced;
-    f->nunplaced = tables.nunplaced;
-    f->tparams = tables.tparams;
-    f->ntparams = tables.ntparams;
-    f->members_by_start = tables.members_by_start;
-    return true;
-}
-#endif
 
 /* ── Units (C# projects) and their global usings ─────────────────── */
 
@@ -2563,21 +2494,6 @@ static bool build_tables(cs_index_t *ix, const cbm_doclink_build_in_t *in) {
     return mori_cs_doclink_init_tables(&tables) && collect_projects(ix, in);
 }
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static atomic_bool cs_test_use_c_scope_hooks;
-
-void cbm_doclink_cs_test_use_c_scope_hooks(bool on) {
-    atomic_store(&cs_test_use_c_scope_hooks, on);
-}
-
-static void undo_begin(cs_index_t *ix) {
-    const cs_namespace_table_t table = namespace_table(ix);
-    const cs_scope_transaction_t transaction = scope_transaction(ix, &table);
-    mori_cs_doclink_scope_begin(&transaction);
-}
-#endif
-
-extern bool mori_cs_doclink_scope_marked_rejected(const char *scope);
 extern char *mori_cs_doclink_rejected_scope(const char *scope);
 
 extern int mori_cs_doclink_scope_accepts(const char *scope, int (*check)(const char *));
@@ -2601,19 +2517,9 @@ static int validate_scope_records(const char *scope) {
         ix->nscap = CBM_SZ_16;
         ix->nnss = SKIP_ONE;
         ix->nss[0] = (cs_ns_t){.parent = CS_NONE, .name = ""};
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-        if (atomic_load(&cs_test_use_c_scope_hooks)) {
-            cs_file_t f = {.rel_path = "Scope.cs"};
-            undo_begin(ix);
-            bool parsed = parse_scope(ix, &f, scope);
-            accepted = ix->oom ? CBM_NOT_FOUND : (parsed ? SKIP_ONE : 0);
-        } else
-#endif
-        {
-            const cs_namespace_table_t table = namespace_table(ix);
-            const cs_scope_transaction_t transaction = scope_transaction(ix, &table);
-            accepted = mori_cs_doclink_validate_scope(scope, ix, &transaction, &ix->oom, ix_alloc);
-        }
+        const cs_namespace_table_t table = namespace_table(ix);
+        const cs_scope_transaction_t transaction = scope_transaction(ix, &table);
+        accepted = mori_cs_doclink_validate_scope(scope, ix, &transaction, &ix->oom, ix_alloc);
     }
     cbm_ht_free(ix->ns_by_key);
     cbm_ht_free(ix->quarantine);
@@ -2626,14 +2532,6 @@ static int validate_scope_records(const char *scope) {
 }
 
 static int cs_scope_accepted(const char *scope) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&cs_test_use_c_scope_hooks)) {
-        if (!scope || cbm_msb_is_project_scope(scope) || mori_cs_doclink_scope_marked_rejected(scope)) {
-            return SKIP_ONE;
-        }
-        return validate_scope_records(scope);
-    }
-#endif
     return mori_cs_doclink_scope_accepts(scope, validate_scope_records);
 }
 
@@ -2887,26 +2785,11 @@ static void cs_resolve(const void *index, void *state, int run_file, const CBMDo
 
 /* ── Incremental scope rules ─────────────────────────────────────── */
 
-extern int mori_cs_doclink_scope_delta(const char *stored, const char *fresh, bool isolated,
-                                      cbm_doclink_name_fn removed, void *ud);
 extern int mori_cs_doclink_incremental_delta(const char *stored, const char *fresh,
-                                             cbm_doclink_name_fn removed, void *ud);
+                                            cbm_doclink_name_fn removed, void *ud);
 
 _Static_assert(CBM_DOCLINK_DELTA_LOCAL == 0 && CBM_DOCLINK_DELTA_GLOBAL == 1 && CBM_NOT_FOUND == -1,
                "C# scope delta ABI");
-
-static int cs_scope_delta(const char *stored, const char *fresh, cbm_doclink_name_fn removed,
-                          void *ud) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&cs_test_use_c_scope_hooks)) {
-        bool isolated = cbm_msb_is_project_scope(stored) || cbm_msb_is_project_scope(fresh) ||
-                        mori_cs_doclink_scope_marked_rejected(stored) ||
-                        mori_cs_doclink_scope_marked_rejected(fresh);
-        return mori_cs_doclink_scope_delta(stored, fresh, isolated, removed, ud);
-    }
-#endif
-    return mori_cs_doclink_incremental_delta(stored, fresh, removed, ud);
-}
 
 /* XML is listed for the MSBuild project files: their scope blobs carry the C#
  * tag, and the index needs the ones of this run as it needs the stored ones.
@@ -2920,7 +2803,7 @@ const cbm_doclink_resolver_t cbm_doclink_cs_resolver = {
     .file_begin = cs_file_begin,
     .file_end = cs_file_end,
     .resolve = cs_resolve,
-    .scope_delta = cs_scope_delta,
+    .scope_delta = mori_cs_doclink_incremental_delta,
     .scope_accepted = cs_scope_accepted,
     .rejected_scope = mori_cs_doclink_rejected_scope,
 };

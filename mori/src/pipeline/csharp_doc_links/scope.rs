@@ -535,19 +535,3 @@ fn read_scope(reader: &Reader, blob: &CStr) -> Option<Tables> {
         },
     })
 }
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_cs_doclink_read_scope(
-    blob: *const c_char,
-    reader: *const Reader,
-    out: *mut Tables,
-) -> bool {
-    // SAFETY: C supplies a live reader, a NUL-terminated scope and writable
-    // output. The reader's allocations live until the index is destroyed.
-    let (reader, blob) = unsafe { (&*reader, CStr::from_ptr(blob)) };
-    let Some(tables) = read_scope(reader, blob) else {
-        return false;
-    };
-    unsafe { ffi_output::write(out, tables) };
-    true
-}

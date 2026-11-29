@@ -646,12 +646,7 @@ TEST(doclinks_cs_scope_bounds) {
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         files[0].scope = cases[i].scope;
-        int accepted = resolver->scope_accepted(cases[i].scope);
-        cbm_doclink_cs_test_use_c_scope_hooks(true);
-        int c_accepted = resolver->scope_accepted(cases[i].scope);
-        cbm_doclink_cs_test_use_c_scope_hooks(false);
-        ASSERT_EQ(accepted, c_accepted);
-        ASSERT_EQ(accepted, cases[i].accepted);
+        ASSERT_EQ(resolver->scope_accepted(cases[i].scope), cases[i].accepted);
         void *index = resolver->build(&in);
         ASSERT_NOT_NULL(index);
         cbm_doclink_outcome_t out = {0};
@@ -860,10 +855,6 @@ TEST(doclinks_cs_rejected_scope) {
     };
     for (size_t i = 0; i < sizeof(changes) / sizeof(changes[0]); i++) {
         int delta = resolver->scope_delta(changes[i].stored, changes[i].fresh, NULL, NULL);
-        cbm_doclink_cs_test_use_c_scope_hooks(true);
-        int c_delta = resolver->scope_delta(changes[i].stored, changes[i].fresh, NULL, NULL);
-        cbm_doclink_cs_test_use_c_scope_hooks(false);
-        ASSERT_EQ(delta, c_delta);
         ASSERT_EQ(delta, changes[i].delta);
     }
     cbm_free(CBM_MEM_CLASS_OTHER, empty);
@@ -875,12 +866,7 @@ TEST(doclinks_cs_rejected_scope) {
         memcpy(bound, prefix, prefix_len);
         memset(bound + prefix_len, 'x', len);
         memcpy(bound + prefix_len + len, "\n", sizeof("\n"));
-        int accepted = resolver->scope_accepted(bound);
-        cbm_doclink_cs_test_use_c_scope_hooks(true);
-        int c_accepted = resolver->scope_accepted(bound);
-        cbm_doclink_cs_test_use_c_scope_hooks(false);
-        ASSERT_EQ(accepted, c_accepted);
-        ASSERT_EQ(accepted, len == 512);
+        ASSERT_EQ(resolver->scope_accepted(bound), len == 512);
     }
 
     cbm_gbuf_t *graph = cbm_gbuf_new("p", ".");

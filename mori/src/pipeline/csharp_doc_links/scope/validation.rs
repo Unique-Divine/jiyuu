@@ -1,8 +1,8 @@
 //! Check stored scope records and classify scope changes for incremental indexing.
 
-use super::super::{RemovedName, mori_cs_doclink_scope_delta};
+use super::super::{RemovedName, scope_delta_records};
 use super::files::{ScopeRead, cbm_msb_is_project_scope};
-use super::rejected::mori_cs_doclink_scope_marked_rejected;
+use super::rejected::is_rejected_scope;
 use super::transactions::Transaction;
 use std::ffi::{CStr, c_char, c_int, c_void};
 
@@ -13,10 +13,7 @@ unsafe extern "C" fn mori_cs_doclink_scope_accepts(
 ) -> c_int {
     // SAFETY: A scope is NULL or borrows the stored, NUL-terminated input.
     if scope.is_null()
-        || unsafe {
-            cbm_msb_is_project_scope(scope)
-                || mori_cs_doclink_scope_marked_rejected(scope)
-        }
+        || unsafe { cbm_msb_is_project_scope(scope) || is_rejected_scope(scope) }
     {
         return 1;
     }
@@ -59,10 +56,8 @@ unsafe extern "C" fn mori_cs_doclink_incremental_delta(
     let isolated = unsafe {
         cbm_msb_is_project_scope(stored)
             || cbm_msb_is_project_scope(fresh)
-            || mori_cs_doclink_scope_marked_rejected(stored)
-            || mori_cs_doclink_scope_marked_rejected(fresh)
+            || is_rejected_scope(stored)
+            || is_rejected_scope(fresh)
     };
-    unsafe {
-        mori_cs_doclink_scope_delta(stored, fresh, isolated, removed, data)
-    }
+    unsafe { scope_delta_records(stored, fresh, isolated, removed, data) }
 }

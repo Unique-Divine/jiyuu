@@ -1,8 +1,6 @@
 //! Publish each file's C# scope and assign it to a project or shared tree.
 
-use super::rejected::{
-    mori_cs_doclink_scope_marked_rejected, quarantine_refused,
-};
+use super::rejected::{is_rejected_scope, quarantine_refused};
 use super::transactions::Transaction;
 use super::{
     Member, NONE, Reader, Region, Span, Tables, Type, TypeParameter, Using,
@@ -183,7 +181,7 @@ impl FileBuild {
         } else {
             input.scope
         };
-        let marked = unsafe { mori_cs_doclink_scope_marked_rejected(scope) };
+        let marked = unsafe { is_rejected_scope(scope) };
         let transaction = unsafe { &*self.transaction };
         transaction.begin();
         let mut work = ScopeRead {
