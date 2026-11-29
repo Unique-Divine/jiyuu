@@ -6602,7 +6602,113 @@ TEST(phplsp_type_and_method_lookup) {
     ASSERT_EQ(0, mismatches);
     PASS();
 }
+
+extern const TSLanguage *tree_sitter_php_only(void);
+
+static const char *phplsp_declared_type_name(const CBMType *type) {
+    if (type->kind == CBM_TYPE_NAMED)
+        return type->data.named.qualified_name;
+    if (type->kind == CBM_TYPE_BUILTIN)
+        return type->data.builtin.name;
+    return NULL;
+}
+
+TEST(phplsp_declared_types) {
+#define PHP_LONG_TYPE "A1234567890123456789012345678901234567890123456789012345678901234567890LongType"
+    static const struct {
+        const char *spelling;
+        CBMTypeKind kind;
+        const char *name;
+        bool is_cast;
+    } cases[] = {
+        {"", CBM_TYPE_UNKNOWN, NULL, false},
+        {"int", CBM_TYPE_BUILTIN, "int", false},
+        {"int", CBM_TYPE_BUILTIN, "int", true},
+        {"self", CBM_TYPE_NAMED, "test.main.Subject", false},
+        {"parent", CBM_TYPE_UNKNOWN, NULL, false},
+        {"Local", CBM_TYPE_NAMED, "test.main.Local", false},
+        {"?Alias", CBM_TYPE_NAMED, "lib.Model", false},
+        {"?parent", CBM_TYPE_UNKNOWN, NULL, false},
+        {"\\Vendor\\Model", CBM_TYPE_NAMED, "Vendor.Model", false},
+        {"null|Local", CBM_TYPE_NAMED, "test.main.Local", false},
+        {"parent|Local", CBM_TYPE_NAMED, "test.main.Local", false},
+        {"Local|Alias", CBM_TYPE_NAMED, "test.main.Local", false},
+        {"Alias|Local", CBM_TYPE_NAMED, "lib.Model", false},
+        {"Alias|Alias|Local", CBM_TYPE_NAMED, "lib.Model", false},
+        {"int|Local", CBM_TYPE_BUILTIN, "int", false},
+        {"Alias&Local", CBM_TYPE_NAMED, "lib.Model", false},
+        {"(Alias&Local)|Other", CBM_TYPE_NAMED, "lib.Model", false},
+        {PHP_LONG_TYPE, CBM_TYPE_NAMED, "test.main." PHP_LONG_TYPE, false},
+    };
+#undef PHP_LONG_TYPE
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    if (!ts_parser_set_language(parser, tree_sitter_php_only())) {
+        ts_parser_delete(parser);
+        FAIL("failed to load the PHP grammar");
+    }
+
+    size_t count = sizeof(cases) / sizeof(cases[0]);
+    int mismatches = 0;
+    for (size_t i = 0; i < count; i++) {
+        char source[256];
+        const char *format = cases[i].is_cast ? "<?php function typed() { return (%s) $x; }"
+                                              : "<?php function typed(%s $x) {}";
+        int len = snprintf(source, sizeof(source), format, cases[i].spelling);
+        TSTree *tree = len >= 0 && (size_t)len < sizeof(source)
+                           ? ts_parser_parse_string(parser, NULL, source, (uint32_t)len)
+                           : NULL;
+        if (!tree) {
+            printf("\n  Could not parse declared type case %zu (%s)\n", i, cases[i].spelling);
+            mismatches++;
+            continue;
+        }
+        TSNode root = ts_tree_root_node(tree);
+        TSNode function = ts_node_named_child(root, ts_node_named_child_count(root) - 1);
+        TSNode typed_node;
+        if (cases[i].is_cast) {
+            TSNode body = ts_node_child_by_field_name(function, "body", 4);
+            TSNode stmt = ts_node_named_child(body, 0);
+            typed_node = ts_node_named_child(stmt, 0);
+        } else {
+            TSNode parameters = ts_node_child_by_field_name(function, "parameters", 10);
+            typed_node = ts_node_named_child(parameters, 0);
+        }
+        TSNode type_node = ts_node_child_by_field_name(typed_node, "type", 4);
+        if (ts_node_has_error(root) || ts_node_is_null(typed_node) ||
+            (ts_node_is_null(type_node) != (cases[i].spelling[0] == '\0'))) {
+            printf("\n  Missing type syntax for declared type case %zu (%s)\n", i,
+                   cases[i].spelling);
+            mismatches++;
+            ts_tree_delete(tree);
+            continue;
+        }
+
+        CBMArena arena;
+        cbm_arena_init(&arena);
+        PHPLSPContext ctx;
+        php_lsp_init(&ctx, &arena, source, len, NULL, "test.main", NULL);
+        ctx.enclosing_class_qn = "test.main.Subject";
+        php_lsp_add_use(&ctx, "Alias", "lib.Model", CBM_PHP_USE_CLASS);
+        const CBMType *type = php_parse_type_node(&ctx, type_node);
+        const char *name = phplsp_declared_type_name(type);
+        if (type->kind != cases[i].kind || !phplookup_same(cases[i].name, name)) {
+            printf("\n  Declared type case %zu (%s): got %d/%s, expected %d/%s\n", i,
+                   cases[i].spelling, type->kind, name ? name : "(none)", cases[i].kind,
+                   cases[i].name ? cases[i].name : "(none)");
+            mismatches++;
+        }
+        cbm_arena_destroy(&arena);
+        ts_tree_delete(tree);
+    }
+    ts_parser_delete(parser);
+    ASSERT_EQ(0, mismatches);
+    printf("\n  Checked %zu PHP declared type cases.\n", count);
+    PASS();
+}
+
 SUITE(php_lsp) {
+    RUN_TEST(phplsp_declared_types);
     RUN_TEST(phplsp_project_function_binding_keeps_its_exact_target);
     RUN_TEST(phplsp_vendor_function_and_const_do_not_veto_project_class_alias);
     RUN_TEST(phplsp_vendor_complete_empty_is_distinct_from_unknown);

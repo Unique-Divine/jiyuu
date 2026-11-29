@@ -1614,8 +1614,7 @@ int cbm_pipeline_pass_doclinks(cbm_pipeline_ctx_t *ctx);
 /* Pre-dump pass: SIMILAR_TO edges via MinHash fingerprinting. */
 int cbm_pipeline_pass_similarity(cbm_pipeline_ctx_t *ctx);
 
-/* Pre-dump pass: SEMANTICALLY_RELATED edges via algorithmic embeddings.
- * Opt-in: only runs when CBM_SEMANTIC_ENABLED=1. */
+/* Pre-dump pass: semantic vectors, SEMANTICALLY_RELATED edges, and doc candidates. */
 int cbm_pipeline_pass_semantic_edges(cbm_pipeline_ctx_t *ctx);
 
 /* Pre-dump pass: interprocedural complexity propagation (Tier B).
@@ -1878,14 +1877,14 @@ int cbm_pipeline_build_fresh_semantic_manifest(cbm_pipeline_t *p, const char *pr
  *      image reference says its container (USAGE {ref:image, container}) and
  *      a Dockerfile's Module its image's files (image_context, image_files,
  *      image_ignore). A workload or compose service CONNECTS_TO the Service
- *      its environment addresses (extract_k8s.c, pass_docker.c). A script's
+ *      its environment addresses (extract_k8s.rs, pass_docker.c). A script's
  *      curl / wget HTTP_CALLS the Route of the URL it states (pass_shell.c).
  *      A kustomize patch OVERRIDEs the objects of its build it changes, its
  *      file an IMPORTS of the kustomization; a Resource keeps the version of
  *      its apiVersion and its labels; a kustomization DEPLOYS the charts it inflates
  *      (helmCharts); an object a namePrefix / nameSuffix renames has a
  *      variant Resource {ecosystem:kustomize} with its deployed name, which
- *      OVERRIDEs {via:namePrefix|nameSuffix} it (extract_k8s.c,
+ *      OVERRIDEs {via:namePrefix|nameSuffix} it (extract_k8s.rs,
  *      pass_k8s.c). A Terraform reference
  *      USAGEs {ref, via:terraform}, from its block, the block of its module
  *      (directory) declaring it (one in depends_on: DEPENDS_ON), instead of

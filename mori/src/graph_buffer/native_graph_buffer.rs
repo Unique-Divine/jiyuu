@@ -70,6 +70,14 @@ unsafe extern "C" {
         count: *mut c_int,
     ) -> c_int;
 
+    pub(super) fn cbm_gbuf_find_edges_by_source_type(
+        graph: *const c_void,
+        source: i64,
+        kind: *const c_char,
+        edges: *mut *const *const Edge,
+        count: *mut c_int,
+    ) -> c_int;
+
     pub(super) fn cbm_gbuf_insert_edge(
         graph: *mut c_void,
         source: i64,

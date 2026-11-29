@@ -6,6 +6,7 @@
  * verifying definitions, calls, and imports are correctly extracted.
  */
 #include "test_framework.h"
+#include "spawn_patterns.h"
 #include "cbm.h"
 #include "doclink.h"
 #include "foundation/mem_core.h"
@@ -3105,6 +3106,151 @@ TEST(elixir_channels_pubsub_and_handle_in) {
     /* A bare push/broadcast inside the channel module is an emit. */
     ASSERT(has_channel(r, "pong", "phoenix_channel", CBM_CHANNEL_EMIT));
     cbm_free_result(r);
+    PASS();
+}
+
+
+static bool channel_records_match(const char *source, CBMLanguage lang, const char *expected) {
+    TSParser *parser = ts_parser_new();
+    TSTree *tree = NULL;
+    CBMFileResult *result = NULL;
+    CBMArena scratch;
+    cbm_arena_init(&scratch);
+    bool matches = false;
+    const int len = (int)strlen(source);
+    if (!parser || !ts_parser_set_language(parser, cbm_ts_language(lang))) {
+        goto done;
+    }
+    tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)len);
+    result = cbm_result_alloc();
+    if (!tree || !result) {
+        goto done;
+    }
+    cbm_arena_init(&result->arena);
+    CBMExtractCtx ctx = {
+        .source = source, .source_len = len, .language = lang,
+        .root = ts_tree_root_node(tree), .scratch = &scratch,
+        .arena = &result->arena, .result = result,
+    };
+    cbm_extract_channels(&ctx);
+
+    char records[1024] = "";
+    size_t used = 0;
+    for (int i = 0; i < result->channels.count; i++) {
+        const CBMChannel *channel = &result->channels.items[i];
+        int added = snprintf(records + used, sizeof(records) - used, "%s|%s|%s|%d\n",
+                             channel->channel_name, channel->transport,
+                             channel->enclosing_func_qn ? channel->enclosing_func_qn : "",
+                             (int)channel->direction);
+        if (added < 0 || (size_t)added >= sizeof(records) - used) {
+            fprintf(stderr, "channel records exceed the test buffer for language %d\n", (int)lang);
+            goto done;
+        }
+        used += (size_t)added;
+    }
+    matches = strcmp(records, expected) == 0;
+    if (!matches) {
+        fprintf(stderr, "channel records for language %d\nexpected:\n%sactual:\n%s",
+                (int)lang, expected, records);
+    }
+done:
+    cbm_free_result(result);
+    cbm_arena_destroy(&scratch);
+    if (tree) {
+        ts_tree_delete(tree);
+    }
+    if (parser) {
+        ts_parser_delete(parser);
+    }
+    return matches;
+}
+
+TEST(extract_channels_ordered_records) {
+    static const struct {
+        CBMLanguage lang;
+        const char *source;
+        const char *records;
+    } cases[] = {
+        {CBM_LANG_JAVASCRIPT,
+         "const TOPIC = 'first'; let TOPIC = 'second';\n"
+         "function send() { socket.emit(TOPIC); bus.once('ready', f); misc.on('no', f); }\n"
+         "producer.send('kafka'); channel.consume('rabbit', f); this.channel.consume('skip', f);\n"
+         "socket.on('', f); socket.emit(TOPIC);",
+         "first|socketio|send|0\n"
+         "ready|event_emitter|send|1\n"
+         "kafka|kafka||0\n"
+         "rabbit|rabbitmq||1\n"
+         "|socketio||1\n"
+         "first|socketio||0\n"},
+        {CBM_LANG_TYPESCRIPT,
+         "const TOPIC = 'room'; const f = () => socket.on(TOPIC, receive);",
+         "room|socketio||1\n"},
+        {CBM_LANG_PYTHON,
+         "TOPIC = 'first'\nTOPIC = 'second'\n"
+         "@sio.on(TOPIC)\ndef watch():\n"
+         "    websocket.send_text('reply')\n    producer.on('fallback')\n",
+         "first|socketio||1\n"
+         "first|socketio||1\n"
+         "reply|websocket|watch|0\n"
+         "fallback|kafka|watch|1\n"},
+        {CBM_LANG_GO,
+         "package example\nfunc relay() { c.WriteJSON(v); c.ReadMessage(); other.ReadMessage() }",
+         "relay|websocket|relay|0\n"
+         "relay|websocket|relay|1\n"},
+        {CBM_LANG_JAVA,
+         "class Hub { @OnMessage void receive() { remote.sendText(msg); }\n"
+         "  @MessageMapping void broadcast() { template.convertAndSend(\"/topic\", msg); } }",
+         "receive|websocket|receive|1\n"
+         "receive|websocket|receive|0\n"
+         "(spring_ws)|spring_websocket|broadcast|1\n"
+         "/topic|spring_websocket|broadcast|0\n"},
+        {CBM_LANG_CSHARP,
+         "class Hub { void Relay() { Clients.All.SendAsync(\"news\", payload); "
+         "connection.On(\"news\", callback); other.SendAsync(\"skip\"); } }",
+         "news|signalr|Relay|0\n"
+         "news|signalr|Relay|1\n"},
+        {CBM_LANG_RUBY,
+         "def relay\nActionCable.server.broadcast('news', payload)\nstream_from 'news'\nend",
+         "news|actioncable||0\n"
+         "news|actioncable||1\n"},
+        {CBM_LANG_ELIXIR,
+         "defmodule Hub do\n"
+         "  def handle_in(\"news\", payload, socket) when is_map(socket) do\n"
+         "    Phoenix.PubSub.broadcast(Hub.PubSub, \"news\", payload)\n"
+         "    push(socket, \"reply\", payload)\n"
+         "  end\nend",
+         "news|phoenix_channel||1\n"
+         "news|phoenix_pubsub||0\n"
+         "reply|phoenix_channel||0\n"},
+        {CBM_LANG_RUST,
+         "fn relay() { sink.send(payload); stream.next(); other.next(); }",
+         "relay|websocket|relay|0\n"
+         "relay|websocket|relay|1\n"},
+        {CBM_LANG_TYPESCRIPT, "", ""},
+        {CBM_LANG_BASH, "echo ok\n", ""},
+    };
+    const size_t count = sizeof(cases) / sizeof(cases[0]);
+    for (size_t i = 0; i < count; i++) {
+        ASSERT_TRUE(channel_records_match(cases[i].source, cases[i].lang, cases[i].records));
+    }
+    PASS();
+}
+
+TEST(extract_channels_constant_and_stack_bounds) {
+    enum { SOURCE_CAP = 32768, WIDE = 4097, CONSTANTS = 257 };
+    char source[SOURCE_CAP];
+    size_t offset = 0;
+    for (int i = 0; i < CONSTANTS; i++) {
+        offset += (size_t)snprintf(source + offset, sizeof(source) - offset,
+                                   "const KEY%d = 'event%d';\n", i, i);
+    }
+    for (int i = 0; i < WIDE; i++) {
+        offset += (size_t)snprintf(source + offset, sizeof(source) - offset, "0;\n");
+    }
+    snprintf(source + offset, sizeof(source) - offset,
+             "socket.emit(KEY255); socket.emit(KEY256); socket.on('after', receive);\n");
+    ASSERT_TRUE(channel_records_match(source, CBM_LANG_TYPESCRIPT,
+                                      "event255|socketio||0\nafter|socketio||1\n"));
     PASS();
 }
 
@@ -7547,6 +7693,161 @@ TEST(extract_python_nested_def_env_access_attributed_to_it_issue1548) {
     }
     ASSERT_EQ(seen, 3);
     cbm_free_result(r);
+    PASS();
+}
+
+static int check_env_accesses(const CBMFileResult *result, const CBMEnvAccess *expected,
+                              bool walk_limited) {
+    ASSERT_NOT_NULL(result);
+    ASSERT_FALSE(result->has_error);
+    ASSERT_EQ(result->walk_truncated, walk_limited);
+    int expected_count = 0;
+    while (expected && expected[expected_count].env_key) {
+        expected_count++;
+    }
+    ASSERT_EQ(result->env_accesses.count, expected_count);
+    for (int i = 0; i < expected_count; i++) {
+        const CBMEnvAccess *access = &result->env_accesses.items[i];
+        ASSERT_STR_EQ(access->env_key, expected[i].env_key);
+        ASSERT_STR_EQ(access->enclosing_func_qn, expected[i].enclosing_func_qn);
+    }
+    return 0;
+}
+
+TEST(extract_env_accesses_regression) {
+    const struct {
+        CBMLanguage lang;
+        const char *path;
+        const char *source;
+        int len;
+        const CBMEnvAccess *expected;
+        bool walk_limited;
+    } fixtures[] = {
+#define ENV_ROWS(...) ((const CBMEnvAccess[]){__VA_ARGS__, {0}})
+#define ENV_FIXTURE(lang, path, source, expected) \
+    {CBM_LANG_##lang, path, source, sizeof(source) - 1, expected, false}
+        ENV_FIXTURE(PYTHON, "scope.py",
+                    "import os\n"
+                    "root = os.getenv('ROOT_KEY')\n"
+                    "def outer():\n"
+                    "    a = os.environ[\t'OUTER_KEY']\n"
+                    "    def inner():\n"
+                    "        return os.environ.get(\"INNER_KEY\", 'FALLBACK')\n"
+                    "    return a, os.getenv('OUTER_KEY'), os.environ[OUTER_KEY]\n",
+                    ENV_ROWS({"ROOT_KEY", "env.scope"}, {"OUTER_KEY", "env.scope.outer"},
+                             {"INNER_KEY", "env.scope.outer.inner"},
+                             {"OUTER_KEY", "env.scope.outer"}, {"OUTER_KEY", "env.scope.outer"})),
+        ENV_FIXTURE(PYTHON, "names.py",
+                    "first = os.getenv( # comment before the key\n"
+                    "    'HIDDEN_KEY')\n"
+                    "short = os.getenv('A')\n"
+                    "digits = os.getenv('_99')\n"
+                    "lower = os.getenv('lower')\n"
+                    "empty = os.getenv('')\n"
+                    "mixed = os.getenv('BAD-KEY')\n"
+                    "padded = os.environ['TRAILING_KEY' ]\n"
+                    "escaped = os.getenv('ESCAPED\\x41')\n"
+                    "nul = os.getenv('NUL\0KEY')\n"
+                    "missing = os.getenv()\n"
+                    "unicode = os.getenv('É_KEY')\n"
+                    "unrelated = other.getenv('WRONG_CALLEE')\n"
+                    "accepted = os.environ['A0_']\n"
+                    "attribute = os.environ.DOT_KEY\n"
+                    "last = os.getenv('LAST_KEY')",
+                    ENV_ROWS({"A0_", "env.names"}, {"DOT_KEY", "env.names"},
+                             {"LAST_KEY", "env.names"})),
+        ENV_FIXTURE(PYTHON, "empty.py", "", NULL),
+        {CBM_LANG_PYTHON, "budget.py", "os.getenv('FIRST_KEY')\nos.getenv('LATE_KEY')\n",
+         sizeof("os.getenv('FIRST_KEY')\nos.getenv('LATE_KEY')\n") - 1,
+         ENV_ROWS({"FIRST_KEY", "env.budget"}), true},
+        ENV_FIXTURE(GO, "config.go",
+                    "package config\n"
+                    "func read() { os.Getenv(`RAW_KEY`); os.LookupEnv(\"LOOKUP_KEY\") }\n",
+                    ENV_ROWS({"RAW_KEY", "env.read"}, {"LOOKUP_KEY", "env.read"})),
+        ENV_FIXTURE(JAVASCRIPT, "config.js",
+                    "function read() {\n"
+                    "  return [process.env.JS_KEY, process.env['BRACKET_KEY'],\n"
+                    "          process.env.JS_KEY.trim(), other.env.UNRELATED];\n"
+                    "}\n",
+                    ENV_ROWS({"JS_KEY", "env.config.read"}, {"JS_KEY", "env.config.read"})),
+        ENV_FIXTURE(TYPESCRIPT, "config.ts", "export const key = process.env.TS_KEY",
+                    ENV_ROWS({"TS_KEY", "env.config"})),
+        ENV_FIXTURE(TSX, "config.tsx", "export const view = <p>{process.env.TSX_KEY}</p>;\n",
+                    ENV_ROWS({"TSX_KEY", "env.config"})),
+        ENV_FIXTURE(ARKTS, "config.ets", "const key: string = process.env.ARK_KEY;\n",
+                    ENV_ROWS({"ARK_KEY", "env.config"})),
+        ENV_FIXTURE(RUST, "config.rs",
+                    "fn read() { std::env::var(\"RUST_KEY\"); env::var(\"SHORT_KEY\"); }\n",
+                    ENV_ROWS({"RUST_KEY", "env.config.read"}, {"SHORT_KEY", "env.config.read"})),
+        ENV_FIXTURE(C, "config.c",
+                    "const char *read(void) { return getenv(\"C_KEY\"); }\n",
+                    ENV_ROWS({"C_KEY", "env.config.read"})),
+        ENV_FIXTURE(CPP, "config.cpp",
+                    "auto read() { return std::getenv(\"CPP_KEY\"); }\n",
+                    ENV_ROWS({"CPP_KEY", "env.config.read"})),
+        ENV_FIXTURE(CUDA, "config.cu", "auto read() { return getenv(\"CUDA_KEY\"); }\n",
+                    ENV_ROWS({"CUDA_KEY", "env.config.read"})),
+        ENV_FIXTURE(JAVA, "Config.java",
+                    "class Config { String read() { return System.getenv(\"JAVA_KEY\"); } }\n",
+                    NULL),
+        ENV_FIXTURE(CSHARP, "Config.cs",
+                    "class Config { string Read() => "
+                    "Environment.GetEnvironmentVariable(\"CS_KEY\"); }\n",
+                    ENV_ROWS({"CS_KEY", "env.Config.Config.Read"})),
+        ENV_FIXTURE(PHP, "config.php",
+                    "<?php $key = getenv('PHP_KEY'); $fallback = env('PHP_FALLBACK');\n",
+                    ENV_ROWS({"PHP_KEY", "env.config"}, {"PHP_FALLBACK", "env.config"})),
+        ENV_FIXTURE(LUA, "config.lua", "local key = os.getenv('LUA_KEY')\n", NULL),
+        ENV_FIXTURE(SCALA, "Config.scala",
+                    "object Config { val key = sys.env(\"SCALA_KEY\") }\n",
+                    ENV_ROWS({"SCALA_KEY", "env.Config"})),
+        ENV_FIXTURE(KOTLIN, "Config.kt", "val key = System.getenv(\"KOTLIN_KEY\")\n", NULL),
+        ENV_FIXTURE(RUBY, "config.rb", "key = ENV['RUBY_KEY']\n", NULL),
+        ENV_FIXTURE(ZIG, "config.zig", "const key = std.os.getenv(\"ZIG_KEY\");\n",
+                    ENV_ROWS({"ZIG_KEY", "env.config"})),
+        ENV_FIXTURE(ELIXIR, "config.ex", "key = System.get_env(\"ELIXIR_KEY\")\n", NULL),
+        ENV_FIXTURE(HASKELL, "Config.hs",
+                    "module Config where\nkey = lookupEnv \"HASKELL_KEY\"\n", NULL),
+        ENV_FIXTURE(OCAML, "config.ml", "let key = Sys.getenv \"OCAML_KEY\"\n", NULL),
+        ENV_FIXTURE(PERL, "config.pl", "my $key = $ENV{'PERL_KEY'};\n", NULL),
+        ENV_FIXTURE(R, "config.r", "key <- Sys.getenv('R_KEY')\n",
+                    ENV_ROWS({"R_KEY", "env.config"})),
+        ENV_FIXTURE(FSHARP, "Config.fs",
+                    "module Config\nlet key = Environment.GetEnvironmentVariable(\"FS_KEY\")\n",
+                    NULL),
+        ENV_FIXTURE(JULIA, "config.jl", "key = ENV[\"JULIA_KEY\"]\n", NULL),
+        ENV_FIXTURE(NIX, "config.nix", "builtins.getEnv \"NIX_KEY\"\n", NULL),
+        ENV_FIXTURE(FORTRAN, "config.f90",
+                    "program config\ncharacter(32) :: key\n"
+                    "call get_environment_variable('FORTRAN_KEY', key)\nend program config\n", NULL),
+#undef ENV_FIXTURE
+#undef ENV_ROWS
+    };
+    const size_t count = sizeof(fixtures) / sizeof(fixtures[0]);
+    int total_records = 0;
+    puts("");
+    for (size_t i = 0; i < count; i++) {
+        if (fixtures[i].walk_limited) {
+            ASSERT_EQ(cbm_setenv("CBM_TEST_WALK_BUDGET_NODES", "8", 1), 0);
+        }
+        CBMFileResult *result = cbm_extract_file(fixtures[i].source, fixtures[i].len, fixtures[i].lang,
+                                                "env", fixtures[i].path, 0, NULL, NULL);
+        if (fixtures[i].walk_limited) {
+            cbm_unsetenv("CBM_TEST_WALK_BUDGET_NODES");
+        }
+        const int status = check_env_accesses(result, fixtures[i].expected, fixtures[i].walk_limited);
+        if (status != 0) {
+            printf("    env-access regression in %s\n", fixtures[i].path);
+        } else {
+            total_records += result->env_accesses.count;
+        }
+        cbm_free_result(result);
+        if (status != 0) {
+            return status;
+        }
+    }
+    printf("    env-access regression checked %zu fixtures and %d ordered records\n", count,
+           total_records);
     PASS();
 }
 
@@ -15347,6 +15648,162 @@ static const char PY_FACTS_ORDERED[] = "def item():\n    return 1\n"
                                        "from two.shared import *\n"
                                        "class Local:\n    pass\n";
 
+static bool check_python_namespace_case(TSParser *parser, const char *source,
+                                        const char *path, int count, int allocation_limit,
+                                        const char *const *local_names) {
+    uint32_t len = (uint32_t)strlen(source);
+    TSTree *tree = ts_parser_parse_string(parser, NULL, source, len);
+    if (!tree)
+        return false;
+
+    CBMFileResult result = {0};
+    cbm_arena_init(&result.arena);
+    CBMExtractCtx ctx = {.source = source,
+                         .source_len = (int)len,
+                         .rel_path = path,
+                         .language = CBM_LANG_PYTHON,
+                         .root = ts_tree_root_node(tree),
+                         .arena = &result.arena,
+                         .result = &result};
+    cbm_py_namespace_test_capture_fail_after(allocation_limit);
+    CBMPyNamespaceStatus status = cbm_extract_python_namespace_facts(&ctx);
+    cbm_py_namespace_test_capture_fail_after(-1);
+    ts_tree_delete(tree);
+
+    const CBMPyNamespaceFacts *facts = &result.py_namespace;
+    bool ok = cbm_py_namespace_facts_valid(facts) && py_facts_owned(&result.arena, facts) &&
+              (count >= 0 ? status == CBM_PY_NS_COMPLETE && facts->count == count
+                          : status == CBM_PY_NS_INCOMPLETE &&
+                                facts->failure == CBM_PY_NS_FAILURE_ALLOCATION);
+    for (int i = 0; ok && local_names && i < count; i++)
+        ok = cmp_str_eq(facts->items[i].local_name, local_names[i]);
+    if (!ok)
+        printf("  Namespace status %d, count %d, failure %d\n", (int)status, facts->count,
+               (int)facts->failure);
+    cbm_arena_destroy(&result.arena);
+    return ok;
+}
+
+TEST(python_namespace_facts_capture_regressions) {
+    static const char boot[] = "def boot(unused):\n"
+                               "    import outer.pkg.first as first_alias\n"
+                               "    from .second.deep import item\n"
+                               "    from ..pkg import third as third_alias\n"
+                               "    from outer.pkg import third\n"
+                               "    from . import fourth, fourth as other\n"
+                               "boot(locals())\n"
+                               "boot(globals())\n";
+    static const char *const package_bindings[] = {
+        "boot", "first", "second", "third", "third", "fourth", "fourth",
+        "first", "second", "third", "third", "fourth", "fourth",
+    };
+    static const char *const type_checking_bindings[] = {
+        "X", "Y", "X", "X", "Y", "Y", NULL, "final",
+    };
+    static const struct {
+        const char *name;
+        const char *path;
+        const char *source;
+        int count;
+        const char *const *local_names;
+    } cases[] = {
+        {"empty source", "empty.py", "", 0, NULL},
+        {"ordered imports and repeated bindings", "pkg/__init__.py", PY_FACTS_ORDERED, 12, NULL},
+        {"all operations and duplicate names", "pkg/__init__.py",
+         "__all__ = ['x', # duplicate\n   'x', '']\n"
+         "__all__ += ('y',)\n"
+         "__all__ = [r'x']\n"
+         "del __all__\n",
+         4, NULL},
+        {"nested type checking and runtime alternatives", "pkg/__init__.py",
+         "if typing.TYPE_CHECKING:\n"
+         "    from .one import X, Y\n"
+         "    if TYPE_CHECKING:\n"
+         "        from .two import X\n"
+         "    else:\n"
+         "        import runtime.X as X\n"
+         "elif different:\n"
+         "    try:\n"
+         "        from runtime import Y\n"
+         "    except ImportError:\n"
+         "        from alternate import Y\n"
+         "else:\n"
+         "    from runtime import *\n"
+         "from . import final\n",
+         8, type_checking_bindings},
+        {"rollback after a partial statement", "mod.py",
+         "import valid, caf\xc3\xa9\ndel keep, holder.field\nfrom . import after\n", 3, NULL},
+        {"future imports and evaluated strings", "pkg/__init__.py",
+         "\"\"\"module docstring\"\"\"\n"
+         "from __future__ import (annotations as ann, generator_stop)\n"
+         "\"alpha\" 'beta'\nf'{value}'\n",
+         3, NULL},
+        {"class and definition effects", "mod.py",
+         "class Documented:\n"
+         "    'class docstring'\n"
+         "    def run(self):\n"
+         "        pass\n"
+         "class Derived(Base):\n    pass\n"
+         "@tag\ndef registered():\n    pass\n"
+         "def setup(arg=make()):\n    pass\n"
+         "setup()\n",
+         7, NULL},
+        {"known function repeatedly installs package attributes", "pkg/__init__.py", boot, 13,
+         package_bindings},
+        {"known function called from a plain module", "pkg/mod.py", boot, 1, NULL},
+        {"known function called without a package path", "__init__.py", boot, 3, NULL},
+        {"unplaceable relative import in known function", "pkg/__init__.py",
+         "def boot():\n    from . import early\n    from ...pkg import late\nboot()\n", 2, NULL},
+        {"known function refers to a prior definition", "pkg/__init__.py",
+         "def helper():\n    pass\ndef boot(unused):\n    helper()\nboot(locals())\n", 3, NULL},
+        {"star import obscures the latest binding", "pkg/__init__.py",
+         "def boot():\n    pass\nfrom . import *\nboot()\n", 3, NULL},
+        {"parse error after a valid import", "mod.py", "from pkg import Before\ndef broken(:\n",
+         1, NULL},
+    };
+
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    bool ok = ts_parser_set_language(parser, cbm_ts_language(CBM_LANG_PYTHON));
+    size_t case_count = sizeof(cases) / sizeof(cases[0]);
+    for (size_t i = 0; ok && i < case_count; i++) {
+        ok = check_python_namespace_case(parser, cases[i].source, cases[i].path, cases[i].count,
+                                         -1, cases[i].local_names);
+        if (!ok)
+            printf("  Python namespace case: %s\n", cases[i].name);
+    }
+
+    /* The innermost identifier is safe at depth 63 and an effect at depth 64. */
+    for (int depth = 63; ok && depth <= 64; depth++) {
+        char source[160] = "value = ";
+        size_t pos = strlen(source);
+        memset(source + pos, '[', (size_t)depth);
+        pos += (size_t)depth;
+        source[pos++] = 'x';
+        memset(source + pos, ']', (size_t)depth);
+        pos += (size_t)depth;
+        source[pos++] = '\n';
+        source[pos] = '\0';
+        ok = check_python_namespace_case(parser, source, "mod.py", depth == 63 ? 1 : 2, -1, NULL);
+        if (!ok)
+            printf("  Python namespace case: safe expression at depth %d\n", depth);
+    }
+
+    static const char allocation_source[] =
+        "from .pkg import Item as Local\n__all__ = ['Local', '']\n";
+    for (int limit = 0; ok && limit <= 8; limit++) {
+        ok = check_python_namespace_case(parser, allocation_source, "pkg/__init__.py",
+                                         limit == 8 ? 2 : -1, limit, NULL);
+        if (!ok)
+            printf("  Python namespace case: capture allocation limit %d\n", limit);
+    }
+    ts_parser_delete(parser);
+    ASSERT_TRUE(ok);
+    printf("  Python namespace regression cases passed: %zu sources and 9 allocation limits\n",
+           case_count + 2);
+    PASS();
+}
+
 TEST(python_namespace_facts_preserve_order_and_import_provenance) {
     CBMFileResult *r = extract(PY_FACTS_ORDERED, CBM_LANG_PYTHON, "t", "pkg/__init__.py");
     bool ok = r && !r->has_error && !r->parse_incomplete &&
@@ -15619,7 +16076,7 @@ TEST(python_namespace_facts_init_call_allowlist) {
 TEST(python_namespace_facts_distinguish_all_operations_and_unknowns) {
     static const char source[] = "__all__ = ['old']; __all__ = []\n"
                                  "__all__ = dynamic\n"
-                                 "__all__ = ('new', '_private', 'a,b', '')\n"
+                                 "__all__ = ('new', '_private', 'a,b', '', 'new')\n"
                                  "__all__ += ('new',)\n"
                                  "__all__ -= []\n"
                                  "del __all__\n";
@@ -15636,9 +16093,10 @@ TEST(python_namespace_facts_distinguish_all_operations_and_unknowns) {
              f[1].name_count == 0 && f[1].names == NULL &&
              f[1].sequence_kind == CBM_PY_NS_SEQUENCE_LIST && f[2].kind == CBM_PY_NS_ALL_UNKNOWN &&
              f[3].kind == CBM_PY_NS_ALL_SET && f[3].sequence_kind == CBM_PY_NS_SEQUENCE_TUPLE &&
-             f[3].name_count == 4 && strcmp(f[3].names[0], "new") == 0 &&
+             f[3].name_count == 5 && strcmp(f[3].names[0], "new") == 0 &&
              strcmp(f[3].names[1], "_private") == 0 && strcmp(f[3].names[2], "a,b") == 0 &&
-             strcmp(f[3].names[3], "") == 0 && f[4].kind == CBM_PY_NS_ALL_APPEND &&
+             strcmp(f[3].names[3], "") == 0 && strcmp(f[3].names[4], "new") == 0 &&
+             f[4].kind == CBM_PY_NS_ALL_APPEND &&
              f[4].name_count == 1 && strcmp(f[4].names[0], "new") == 0 &&
              f[5].kind == CBM_PY_NS_ALL_UNKNOWN && f[6].kind == CBM_PY_NS_ALL_DELETE;
     }
@@ -16044,7 +16502,138 @@ TEST(extraction_tree_sitter_slab_malloc_aborts_on_failure) {
 }
 #endif
 
+TEST(spawn_patterns_extracted_calls) {
+    static const struct {
+        CBMLanguage lang;
+        const char *name;
+        const char *content;
+    } fixtures[] = {
+        {CBM_LANG_PYTHON, "tools.py",
+         "import subprocess as sp\n"
+         "def build(tool):\n"
+         "    sp.run(tool)\n"
+         "    sp.check_output([\"make\", \"all\"])\n"},
+        {CBM_LANG_C, "clean.c", "int clean(void) { return system(\"rm -rf build\"); }\n"},
+        {CBM_LANG_GO, "deploy.go", "package main\nimport \"os/exec\"\n"
+         "func deploy() { exec.Command(\"kubectl\", \"apply\").Run() }\n"},
+        {CBM_LANG_JAVASCRIPT, "launch.js", "const { spawn } = require(\"child_process\");\n"
+         "function start() { spawn(\"node\", [\"server.js\"]); }\n"},
+        {CBM_LANG_PYTHON, "empty.py", ""},
+    };
+    static const struct {
+        const char *name;
+        const char *program;
+    } expected[] = {
+        {"subprocess.run", CBM_SPAWN_DYNAMIC},
+        {"subprocess.check_output", "make"},
+        {"system", "rm"},
+        {"os/exec.Command", "kubectl"},
+        {"spawn", "node"},
+    };
+    const size_t file_count = sizeof(fixtures) / sizeof(fixtures[0]);
+    const size_t expected_count = sizeof(expected) / sizeof(expected[0]);
+    size_t spawn_count = 0;
+    int call_count = 0;
+    for (size_t i = 0; i < file_count; i++) {
+        CBMLanguage lang = fixtures[i].lang;
+        CBMFileResult *result = cbm_extract_file(fixtures[i].content, (int)strlen(fixtures[i].content),
+                                                lang, "spawn_parity", fixtures[i].name, 0, NULL, NULL);
+        ASSERT_NOT_NULL(result);
+        const CBMImportArray *imports = &result->imports;
+        cbm_spawn_file_begin(imports->items, imports->count);
+        for (int j = 0; j < result->calls.count; j++) {
+            const CBMCall *call = &result->calls.items[j];
+            const cbm_spawn_api_t *api =
+                cbm_spawn_match(lang, call->callee_name, imports->items, imports->count);
+            call_count++;
+            if (api) {
+                char actual[CBM_SPAWN_PROGRAM_MAX];
+                cbm_spawn_program(api, lang, call, actual, sizeof(actual));
+                ASSERT_TRUE(spawn_count < expected_count);
+                ASSERT_STR_EQ(api->api, expected[spawn_count].name);
+                ASSERT_STR_EQ(actual, expected[spawn_count].program);
+                spawn_count++;
+            }
+        }
+        cbm_spawn_file_end();
+        cbm_free_result(result);
+    }
+    ASSERT_EQ(spawn_count, expected_count);
+    ASSERT_EQ(call_count, 6);
+    PASS();
+}
+
+TEST(spawn_patterns_boundaries) {
+    const CBMImport imports[] = {
+        {.local_name = "sp"},
+        {.local_name = "sp", .module_path = "subprocess"},
+        {.local_name = "sp", .module_path = "not_subprocess"},
+        {.local_name = "typed", .module_path = "System.Process.Typed"},
+    };
+    struct {
+        CBMLanguage lang;
+        const char *callee;
+        const char *api;
+        const char *module;
+    } matches[] = {
+        {CBM_LANG_PYTHON, NULL, NULL, NULL},
+        {CBM_LANG_PYTHON, "", NULL, NULL},
+        {CBM_LANG_PYTHON, "sp.run", "subprocess.run", NULL},
+        {CBM_LANG_PYTHON, ".sp.run", NULL, NULL},
+        {CBM_LANG_HASKELL, "runProcess", "runProcess", "System.Process"},
+        {CBM_LANG_HTML, "system", NULL, NULL},
+    };
+    const int import_count = (int)(sizeof(imports) / sizeof(imports[0]));
+    const size_t match_count = sizeof(matches) / sizeof(matches[0]);
+    cbm_spawn_file_begin(imports, import_count);
+    for (size_t i = 0; i < match_count; i++) {
+        const cbm_spawn_api_t *rust =
+            cbm_spawn_match(matches[i].lang, matches[i].callee, imports, import_count);
+
+        if (matches[i].api) {
+            ASSERT_NOT_NULL(rust);
+            ASSERT_STR_EQ(rust->api, matches[i].api);
+            if (matches[i].module) {
+                ASSERT_STR_EQ(rust->module, matches[i].module);
+            }
+        } else {
+            ASSERT_NULL(rust);
+        }
+    }
+    cbm_spawn_file_end();
+
+    const cbm_spawn_api_t *rust = cbm_spawn_match(CBM_LANG_C, "CreateProcessW", NULL, 0);
+
+    ASSERT_NOT_NULL(rust);
+
+    char command[CBM_SPAWN_PROGRAM_MAX + 3] = {0};
+    char name[CBM_SPAWN_PROGRAM_MAX] = {0};
+    memset(name, 'x', sizeof(name) - 1);
+    snprintf(command, sizeof(command), "\"%s\"", name);
+    CBMCallArg args[] = {{.expr = "NULL", .index = 0}, {.expr = command, .index = 1}};
+    const CBMCall call = {.callee_name = "CreateProcessW", .args = args, .arg_count = 2};
+    char actual[CBM_SPAWN_PROGRAM_MAX];
+    cbm_spawn_program(rust, CBM_LANG_C, &call, actual, sizeof(actual));
+
+
+    ASSERT_STR_EQ(actual, name);
+    command[CBM_SPAWN_PROGRAM_MAX] = 'x';
+    command[CBM_SPAWN_PROGRAM_MAX + 1] = '"';
+    cbm_spawn_program(rust, CBM_LANG_C, &call, actual, sizeof(actual));
+
+
+    ASSERT_STR_EQ(actual, CBM_SPAWN_DYNAMIC);
+    cbm_spawn_program(rust, CBM_LANG_C, &call, actual, 4);
+
+
+    ASSERT_STR_EQ(actual, "<dy");
+
+    PASS();
+}
+
 SUITE(extraction) {
+    RUN_TEST(spawn_patterns_extracted_calls);
+    RUN_TEST(spawn_patterns_boundaries);
 #ifdef _WIN32
     RUN_TEST(extraction_marker_round_trips_non_ascii_environment_path);
 #endif
@@ -16060,6 +16649,7 @@ SUITE(extraction) {
     /* Initialize extraction library */
     cbm_init();
 
+    RUN_TEST(python_namespace_facts_capture_regressions);
     RUN_TEST(python_namespace_facts_preserve_order_and_import_provenance);
     RUN_TEST(python_namespace_facts_distinguish_all_operations_and_unknowns);
     RUN_TEST(python_namespace_facts_unknown_effects_and_body_stability);
@@ -16246,6 +16836,8 @@ SUITE(extraction) {
     RUN_TEST(extract_elixir_guarded_def_head_scope);
     RUN_TEST(extract_elixir_guarded_def_head_guard_usages);
     RUN_TEST(elixir_channels_pubsub_and_handle_in);
+    RUN_TEST(extract_channels_ordered_records);
+    RUN_TEST(extract_channels_constant_and_stack_bounds);
     RUN_TEST(elixir_complexity_and_fingerprint);
     RUN_TEST(elixir_folded_clause_metrics_cover_every_clause);
     RUN_TEST(elixir_complexity_wide_body_exceeds_old_stack_cap);
@@ -16488,6 +17080,7 @@ SUITE(extraction) {
     RUN_TEST(extract_python_nested_def_named_like_its_method_issue1548);
     RUN_TEST(extract_python_lambda_and_comprehension_stay_in_enclosing_def_issue1548);
     RUN_TEST(extract_python_nested_def_env_access_attributed_to_it_issue1548);
+    RUN_TEST(extract_env_accesses_regression);
     RUN_TEST(js_index_module_qn_not_collide_with_folder);
     RUN_TEST(python_regular_module_qn_unchanged);
     RUN_TEST(extract_java_method_annotations_issue382);
