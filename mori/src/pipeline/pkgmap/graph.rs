@@ -5,7 +5,7 @@ use super::{HashTable, c_bytes, cbm_ht_get, free, mark_cstr};
 pub(super) use crate::native_graph_buffer::Node;
 use crate::native_graph_buffer::{
     Edge, cbm_gbuf_find_by_id, cbm_gbuf_find_by_name, cbm_gbuf_find_by_qn,
-    cbm_gbuf_find_edges_by_source_type,
+    cbm_gbuf_find_edges_by_source_type, cbm_pipeline_file_node,
 };
 use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_void};
 use std::ptr::{null, null_mut};
@@ -292,7 +292,7 @@ impl<'a> Resolution<'a> {
     pub fn file(&self, path: &[u8]) -> Option<&'a Node> {
         with_c_string(path, |path| unsafe {
             cbm_pipeline_file_node(
-                self.graph,
+                self.graph_ptr.cast(),
                 self.modules.project,
                 path.as_ptr(),
             )
@@ -371,11 +371,6 @@ unsafe extern "C" {
         path: *const c_char,
         name: *const c_char,
     ) -> *mut c_char;
-    pub(super) fn cbm_pipeline_file_node(
-        graph: *const Buffer,
-        project: *const c_char,
-        path: *const c_char,
-    ) -> *const Node;
     pub(super) fn cbm_gbuf_insert_edge(
         graph: *mut c_void,
         src: i64,
