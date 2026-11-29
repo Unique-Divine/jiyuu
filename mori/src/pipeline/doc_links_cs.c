@@ -1206,6 +1206,13 @@ typedef struct {
     cs_why_t why;      /* what made several of them, when it was not the scope's rules */
 } cs_found_t;
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+static atomic_bool cs_test_use_c_namespace_view;
+
+void cbm_doclink_cs_test_use_c_namespace_view(bool on) {
+    atomic_store(&cs_test_use_c_namespace_view, on);
+}
+
 /* The namespace `seg` under `parent` as this context sees it. For product
  * code a namespace that only test code declares does not exist: it is of no
  * program product code is compiled with, so its name neither stands in the
@@ -1213,7 +1220,7 @@ typedef struct {
  * repository's. CS_NONE when none is in view. That one was passed over is
  * noted in the context (what the reference names may then be test code's:
  * resolve_ref asks). */
-static int ns_in_view(const cs_ctx_t *c, int parent, const char *seg, size_t len) {
+static int ns_in_view_c(const cs_ctx_t *c, int parent, const char *seg, size_t len) {
     int child = ns_find(c->ix, parent, seg, len);
     if (child >= 0 && c->prod && !c->ix->nss[child].prod) {
         if (c->passed_over) {
@@ -1222,6 +1229,31 @@ static int ns_in_view(const cs_ctx_t *c, int parent, const char *seg, size_t len
         return CS_NONE;
     }
     return child;
+}
+#endif
+
+extern int mori_cs_doclink_namespace_in_view(const CBMHashTable *keys, const cs_ns_t *rows,
+                                             const cs_ctx_t *c, int parent, const char *seg,
+                                             size_t len);
+extern bool mori_cs_doclink_namespace_open(const cs_ns_t *row);
+
+static int ns_in_view(const cs_ctx_t *c, int parent, const char *seg, size_t len) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&cs_test_use_c_namespace_view)) {
+        return ns_in_view_c(c, parent, seg, len);
+    }
+#endif
+    return mori_cs_doclink_namespace_in_view(c->ix->ns_by_key, c->ix->nss, c, parent, seg, len);
+}
+
+static bool namespace_open(const cs_index_t *ix, int id) {
+    const cs_ns_t *row = &ix->nss[id];
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&cs_test_use_c_namespace_view)) {
+        return !row->declared || row->standard;
+    }
+#endif
+    return mori_cs_doclink_namespace_open(row);
 }
 
 typedef struct {
@@ -2012,8 +2044,7 @@ static int outcome_missing_part(const cs_ctx_t *c, int ent, const char *name, in
 }
 
 static bool outcome_namespace_open(const cs_ctx_t *c, int id) {
-    const cs_ns_t *n = &c->ix->nss[id];
-    return !n->declared || n->standard;
+    return namespace_open(c->ix, id);
 }
 
 static int outcome_stub(const cs_ctx_t *c, int id) {
@@ -2236,10 +2267,6 @@ static void using_lookup_context(cs_using_work_t *work, int file, int region, cs
     c->memo = &work->memo;
 }
 
-static bool using_namespace_open(const cs_index_t *ix, int ns) {
-    return !ix->nss[ns].declared || ix->nss[ns].standard;
-}
-
 static void using_memo_start(cs_using_work_t *work) {
     memo_init(&work->memo);
 }
@@ -2252,7 +2279,7 @@ static const cs_using_resolution_api_t using_resolution_api = {
     .unit = using_unit_scope,
     .file = using_file_scope,
     .context = using_lookup_context,
-    .open_namespace = using_namespace_open,
+    .open_namespace = namespace_open,
     .index_scope = build_using_index,
     .memo_start = using_memo_start,
     .memo_finish = using_memo_finish,
