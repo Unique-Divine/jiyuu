@@ -737,6 +737,10 @@ mod ts_relater;
 mod ts_eval_memo;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/ts_work_budget.rs"]
+mod ts_work_budget;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/ts_conditional.rs"]
 mod ts_conditional;
 
