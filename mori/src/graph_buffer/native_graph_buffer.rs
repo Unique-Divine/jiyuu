@@ -91,4 +91,15 @@ unsafe extern "C" {
         kind: *const c_char,
         props: *const c_char,
     ) -> i64;
+
+    pub(super) fn cbm_gbuf_upsert_node(
+        graph: *mut c_void,
+        label: *const c_char,
+        name: *const c_char,
+        qualified_name: *const c_char,
+        file_path: *const c_char,
+        start_line: c_int,
+        end_line: c_int,
+        props: *const c_char,
+    ) -> i64;
 }
