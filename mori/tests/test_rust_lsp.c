@@ -8841,7 +8841,112 @@ TEST(rustlsp_expr_calls_regression) {
     PASS();
 }
 
+static bool rustlsp_optional_str_eq(const char *a, const char *b) {
+    return a == b || (a && b && strcmp(a, b) == 0);
+}
+
+static bool rustlsp_equal_resolution(const CBMResolvedCall *a, const CBMResolvedCall *b) {
+    return rustlsp_optional_str_eq(a->caller_qn, b->caller_qn) &&
+           rustlsp_optional_str_eq(a->callee_qn, b->callee_qn) &&
+           rustlsp_optional_str_eq(a->strategy, b->strategy) &&
+           rustlsp_optional_str_eq(a->reason, b->reason) && a->confidence == b->confidence &&
+           a->kind == b->kind && a->site_start_byte == b->site_start_byte &&
+           a->site_end_byte == b->site_end_byte;
+}
+
+static bool rustlsp_equal_carrier(const CBMCall *a, const CBMCall *b) {
+    return rustlsp_optional_str_eq(a->enclosing_func_qn, b->enclosing_func_qn) &&
+           rustlsp_optional_str_eq(a->callee_name, b->callee_name) &&
+           a->requires_lsp_resolution == b->requires_lsp_resolution &&
+           a->site_start_byte == b->site_start_byte && a->site_end_byte == b->site_end_byte;
+}
+
+TEST(rustlsp_body_walk_parity) {
+    const struct {
+        const char *source;
+        int target_calls;
+        int starting_steps;
+    } cases[] = {
+        {"", 0, 0},
+        {"fn run() {}", 0, 0},
+        {"fn run() { first(); first(); }", 2, 0},
+        {"fn run() { let _name = { first(); first() }; { first(); } }", 3, 0},
+        {"fn run() { if ready { first(); } else { first(); } while ready { first(); } }", 3, 0},
+        {"fn run() { if let Some(name) = maybe { first(); } "
+         "while let Some(name) = maybe { first(); } }", 2, 0},
+        {"fn run() { for name in values { first(); } "
+         "let _ = |param| { first(); }; match maybe { Some(y) => first(), _ => first() }; }", 4, 0},
+        {"fn run() { let _ = (1 + first(), values[first()]); &(first()); }", 3, 0},
+        {"fn run() { println!(\"{}\", first()); }", 1, 0},
+        {"fn run() { first(); }", 0, 200000},
+        {"fn run() { first(); }", 0, 200001},
+    };
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_rust()));
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const char *source = cases[i].source;
+        int len = (int)strlen(source);
+        TSTree *tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)len);
+        ASSERT_NOT_NULL(tree);
+        TSNode root = ts_tree_root_node(tree);
+        ASSERT_FALSE(ts_node_has_error(root));
+        CBMArena arena;
+        cbm_arena_init(&arena);
+        CBMTypeRegistry registry;
+        cbm_registry_init(&registry, &arena);
+        const CBMType *returns[] = {cbm_type_builtin(&arena, "u64"), NULL};
+        cbm_registry_add_func(&registry, (CBMRegisteredFunc){
+            .qualified_name = "demo.main.first", .short_name = "first",
+            .signature = cbm_type_func(&arena, NULL, NULL, returns),
+        });
+        cbm_registry_finalize(&registry);
+        CBMResolvedCallArray rust_rows = {0}, legacy_rows = {0};
+        CBMCallArray rust_carriers = {0}, legacy_carriers = {0};
+        RustLSPContext rust, legacy;
+        rust_lsp_init(&rust, &arena, source, len, &registry, "demo.main", &rust_rows);
+        rust_lsp_init(&legacy, &arena, source, len, &registry, "demo.main", &legacy_rows);
+        rust.syn_calls = &rust_carriers;
+        legacy.syn_calls = &legacy_carriers;
+        legacy.use_c_body_walker = true;
+        rust.eval_step_count = legacy.eval_step_count = cases[i].starting_steps;
+        CBMScope *rust_scope = rust.current_scope;
+        rust_lsp_process_file(&rust, root);
+        rust_lsp_process_file(&legacy, root);
+        if (rust_rows.count != legacy_rows.count || rust.eval_step_count != legacy.eval_step_count) {
+            printf("\n  Rust body walk differs for %s\n", source);
+        }
+        ASSERT_EQ(legacy.eval_step_count, rust.eval_step_count);
+        ASSERT_EQ(legacy_rows.count, rust_rows.count);
+        ASSERT_EQ(legacy_carriers.count, rust_carriers.count);
+        int target_calls = 0;
+        for (int j = 0; j < rust_rows.count; j++) {
+            const CBMResolvedCall *row = &rust_rows.items[j];
+            ASSERT_TRUE(rustlsp_equal_resolution(row, &legacy_rows.items[j]));
+            ASSERT_STR_EQ("demo.main.run", row->caller_qn);
+            target_calls += row->kind == CBM_RESOLVED_INVOCATION && row->callee_qn &&
+                            strcmp(row->callee_qn, "demo.main.first") == 0;
+        }
+        ASSERT_EQ(cases[i].target_calls, target_calls);
+        for (int j = 0; j < rust_carriers.count; j++) {
+            ASSERT_TRUE(rustlsp_equal_carrier(&rust_carriers.items[j], &legacy_carriers.items[j]));
+        }
+        ASSERT_TRUE(rust.current_scope == rust_scope);
+        ASSERT_TRUE(rust.source == source);
+        ASSERT_EQ(0, rust.callable_control_flow_depth);
+        ASSERT_EQ(0, rust.inject_syn_calls);
+        ASSERT_FALSE(rust.macro_origin_valid);
+        ASSERT_NULL(rust.pending_closure_param_type);
+        cbm_arena_destroy(&arena);
+        ts_tree_delete(tree);
+    }
+    ts_parser_delete(parser);
+    printf("\n  Verified %zu Rust body walk parity cases.\n", sizeof(cases) / sizeof(cases[0]));
+    PASS();
+}
+
 void suite_rust_lsp(void) {
+    RUN_TEST(rustlsp_body_walk_parity);
     RUN_TEST(rustlsp_expr_calls_regression);
     RUN_TEST(rustlsp_registry_trait_regression);
     RUN_TEST(rustlsp_substitution_regression);
