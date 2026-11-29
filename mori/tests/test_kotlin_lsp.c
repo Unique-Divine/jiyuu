@@ -38,6 +38,26 @@
 #include <string.h>
 
 extern const TSLanguage *tree_sitter_kotlin(void);
+extern bool cbm_kotlin_direct_unnamed_token(const TSNode *node, const char *token);
+extern const char *cbm_kotlin_binary_operator_method(const TSNode *node);
+extern const char *cbm_kotlin_unary_operator_method(const TSNode *node);
+extern bool cbm_kotlin_index_is_write_lhs(const TSNode *node);
+extern const CBMType *cbm_kotlin_eval_literal_type(CBMArena *arena, const char *source,
+                                                  int len, const TSNode *node);
+extern bool cbm_kotlin_callable_reference_has_ambiguous_parent(const TSNode *node);
+extern bool cbm_kotlin_identifier_is_value_occurrence(const TSNode *node);
+extern bool cbm_kotlin_identifier_is_direct_argument(const TSNode *node);
+extern const char *cbm_kotlin_exact_callable_reference_target(
+    KotlinLSPContext *ctx, const CBMScope *scope, const CBMTypeRegistry *registry, const TSNode *node);
+extern bool cbm_kotlin_direct_unnamed_token_c(TSNode node, const char *token);
+extern const char *cbm_kotlin_binary_operator_method_c(TSNode node);
+extern const char *cbm_kotlin_unary_operator_method_c(TSNode node);
+extern bool cbm_kotlin_index_is_write_lhs_c(TSNode node);
+extern const CBMType *cbm_kotlin_eval_literal_type_c(KotlinLSPContext *ctx, TSNode node);
+extern bool cbm_kotlin_callable_reference_has_ambiguous_parent_c(TSNode node);
+extern bool cbm_kotlin_identifier_is_value_occurrence_c(TSNode node);
+extern bool cbm_kotlin_identifier_is_direct_argument_c(TSNode node);
+extern const char *cbm_kotlin_exact_callable_reference_target_c(KotlinLSPContext *ctx, TSNode node);
 extern void cbm_kotlin_inject_builtins(CBMFileResult *result, CBMArena *arena);
 extern const CBMType *cbm_kotlin_stdlib_method_return_type(CBMArena *arena,
                                                           const char *class_qn,
@@ -2022,6 +2042,152 @@ TEST(ktlsp_cross_signature_type_regression) {
     PASS();
 }
 
+TEST(ktlsp_expression_classification_parity) {
+    const char source[] =
+        "fun classify(left: Int, right: Int) {\n"
+        "    val sum = left + right\n"
+        "    val order = left < right\n"
+        "    val equal = left == right\n"
+        "    val identical = left === right\n"
+        "    val range = left..<right\n"
+        "    val negated = -left\n"
+        "    counter++\n"
+        "    val text = \"expression\"\n"
+        "    val nil = null\n"
+        "    val read = box[0]\n"
+        "    box[1] = 1\n"
+        "    consume(picked)\n"
+        "    consume(deepArg + right)\n"
+        "    val direct = ::render\n"
+        "    val bound = holder::render\n"
+        "    val alias = ::local\n"
+        "    val choice = if (true) ::branch else ::render\n"
+        "}\n";
+    int len = (int)(sizeof(source) - 1);
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_kotlin()));
+    TSTree *tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)len);
+    ASSERT_NOT_NULL(tree);
+    TSNode root = ts_tree_root_node(tree);
+    ASSERT_TRUE(!ts_node_has_error(root));
+
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    CBMRegisteredType holder = {.qualified_name = "demo.Holder", .short_name = "Holder"};
+    cbm_registry_add_type(&registry, holder);
+    CBMRegisteredFunc methods[] = {
+        {.qualified_name = "demo.render", .short_name = "render"},
+        {.qualified_name = "demo.branch", .short_name = "branch"},
+        {.qualified_name = "demo.Holder.render", .short_name = "render",
+         .receiver_type = "demo.Holder"},
+    };
+    for (size_t i = 0; i < sizeof(methods) / sizeof(methods[0]); i++) {
+        cbm_registry_add_func(&registry, methods[i]);
+    }
+    KotlinLSPContext ctx;
+    CBMResolvedCallArray resolved = {0};
+    kotlin_lsp_init(&ctx, &arena, source, len, &registry, "demo", "demo.Main",
+                    "demo", "Main.kt", &resolved);
+    cbm_scope_bind(ctx.current_scope, "holder", cbm_type_named(&arena, "demo.Holder"));
+    cbm_scope_bind_callable(ctx.current_scope, "local", cbm_type_unknown(), "demo.render");
+
+    enum { TOKEN, BINARY, UNARY, INDEX, LITERAL, AMBIGUOUS, VALUE, ARGUMENT, REFERENCE };
+    const struct {
+        const char *text;
+        int classification;
+        const char *name;
+        bool yes;
+    } cases[] = {
+        {"left + right", TOKEN, "+", true},
+        {"left + right", TOKEN, "right", false},
+        {"left + right", BINARY, "plus", false},
+        {"left < right", BINARY, "compareTo", false},
+        {"left == right", BINARY, "equals", false},
+        {"left === right", BINARY, NULL, false},
+        {"left..<right", BINARY, "rangeUntil", false},
+        {"-left", UNARY, "unaryMinus", false},
+        {"counter++", UNARY, "inc", false},
+        {"box[0]", INDEX, NULL, false},
+        {"box[1]", INDEX, NULL, true},
+        {"\"expression\"", LITERAL, "kotlin.String", false},
+        {"null", LITERAL, "kotlin.Nothing", false},
+        {"true", LITERAL, "kotlin.Boolean", false},
+        {"::render", AMBIGUOUS, NULL, false},
+        {"::branch", AMBIGUOUS, NULL, true},
+        {"picked", VALUE, NULL, true},
+        {"consume", VALUE, NULL, false},
+        {"picked", ARGUMENT, NULL, true},
+        {"deepArg", ARGUMENT, NULL, false},
+        {"::render", REFERENCE, "demo.render", false},
+        {"holder::render", REFERENCE, "demo.Holder.render", false},
+        {"::local", REFERENCE, "demo.render", false},
+        {"::branch", REFERENCE, NULL, false},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const char *start = strstr(source, cases[i].text);
+        ASSERT_NOT_NULL(start);
+        uint32_t from = (uint32_t)(start - source);
+        uint32_t to = from + (uint32_t)strlen(cases[i].text);
+        TSNode node = ts_node_named_descendant_for_byte_range(root, from, to);
+        ASSERT_TRUE(!ts_node_is_null(node));
+        ASSERT_EQ(from, ts_node_start_byte(node));
+        ASSERT_EQ(to, ts_node_end_byte(node));
+        const char *name = cases[i].name;
+        bool yes = cases[i].yes;
+        switch (cases[i].classification) {
+        case TOKEN:
+            ASSERT_EQ(yes, cbm_kotlin_direct_unnamed_token(&node, name));
+            ASSERT_EQ(yes, cbm_kotlin_direct_unnamed_token_c(node, name));
+            break;
+        case BINARY:
+            ASSERT_STR_EQ(name, cbm_kotlin_binary_operator_method(&node));
+            ASSERT_STR_EQ(name, cbm_kotlin_binary_operator_method_c(node));
+            break;
+        case UNARY:
+            ASSERT_STR_EQ(name, cbm_kotlin_unary_operator_method(&node));
+            ASSERT_STR_EQ(name, cbm_kotlin_unary_operator_method_c(node));
+            break;
+        case INDEX:
+            ASSERT_EQ(yes, cbm_kotlin_index_is_write_lhs(&node));
+            ASSERT_EQ(yes, cbm_kotlin_index_is_write_lhs_c(node));
+            break;
+        case LITERAL: {
+            const CBMType *expected = cbm_type_named(&arena, name);
+            ASSERT_TRUE(cbm_type_equal(expected, cbm_kotlin_eval_literal_type(&arena, source,
+                                                                             len, &node)));
+            ASSERT_TRUE(cbm_type_equal(expected, cbm_kotlin_eval_literal_type_c(&ctx, node)));
+            break;
+        }
+        case AMBIGUOUS:
+            ASSERT_EQ(yes, cbm_kotlin_callable_reference_has_ambiguous_parent(&node));
+            ASSERT_EQ(yes, cbm_kotlin_callable_reference_has_ambiguous_parent_c(node));
+            break;
+        case VALUE:
+            ASSERT_EQ(yes, cbm_kotlin_identifier_is_value_occurrence(&node));
+            ASSERT_EQ(yes, cbm_kotlin_identifier_is_value_occurrence_c(node));
+            break;
+        case ARGUMENT:
+            ASSERT_EQ(yes, cbm_kotlin_identifier_is_direct_argument(&node));
+            ASSERT_EQ(yes, cbm_kotlin_identifier_is_direct_argument_c(node));
+            break;
+        case REFERENCE:
+            ASSERT_STR_EQ(name, cbm_kotlin_exact_callable_reference_target(
+                                    &ctx, ctx.current_scope, &registry, &node));
+            ASSERT_STR_EQ(name, cbm_kotlin_exact_callable_reference_target_c(&ctx, node));
+            break;
+        }
+    }
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+    ts_parser_delete(parser);
+    printf("\n  Verified %zu Kotlin expression classification cases.\n",
+           sizeof(cases) / sizeof(cases[0]));
+    PASS();
+}
+
 /* ── suite registration ────────────────────────────────────── */
 
 SUITE(kotlin_lsp) {
@@ -2031,6 +2197,7 @@ SUITE(kotlin_lsp) {
     RUN_TEST(ktlsp_source_repair_regression);
     RUN_TEST(ktlsp_names_and_imports_regression);
     RUN_TEST(ktlsp_cross_signature_type_regression);
+    RUN_TEST(ktlsp_expression_classification_parity);
     RUN_TEST(ktlsp_package_set);
     RUN_TEST(ktlsp_explicit_import_function);
     RUN_TEST(ktlsp_explicit_import_type);
