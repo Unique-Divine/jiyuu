@@ -35,7 +35,11 @@ impl Entity {
     }
 }
 
-fn visible(entities: &[Entity], context: &Context, id: c_int) -> bool {
+pub(super) fn visible(
+    entities: &[Entity],
+    context: &Context,
+    id: c_int,
+) -> bool {
     let mut entity = &entities[id as usize];
     if context.product {
         return entity.any_product;
