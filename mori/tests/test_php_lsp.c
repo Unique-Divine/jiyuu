@@ -9087,8 +9087,6 @@ TEST(phplsp_class_refinement) {
     PASS();
 }
 
-extern void cbm_php_register_local_defs_c(CBMArena *arena, CBMTypeRegistry *reg,
-                                          const CBMFileResult *result, const char *module_qn);
 extern void cbm_php_register_local_defs_rust(CBMArena *arena, CBMTypeRegistry *reg,
                                              const CBMFileResult *result, const char *module_qn);
 
@@ -9120,7 +9118,7 @@ static bool phplsp_same_signature(const CBMType *a, const CBMType *b) {
            phplsp_same_type_list(a->data.func.return_types, b->data.func.return_types);
 }
 
-TEST(phplsp_local_registration_parity) {
+TEST(phplsp_local_registration) {
     const char *source =
         "<?php\nnamespace Demo;\n"
         "interface Contract {}\n"
@@ -9156,44 +9154,36 @@ TEST(phplsp_local_registration_parity) {
     for (size_t i = 0; i < fixture_count; i++) {
         CBMArena arena;
         cbm_arena_init(&arena);
-        CBMTypeRegistry c, rust;
-        cbm_registry_init(&c, &arena);
+        CBMTypeRegistry rust;
         cbm_registry_init(&rust, &arena);
-        cbm_php_register_local_defs_c(&arena, &c, fixtures[i], fixtures[i]->module_qn);
         cbm_php_register_local_defs_rust(&arena, &rust, fixtures[i], fixtures[i]->module_qn);
-        if (c.type_count != rust.type_count || c.func_count != rust.func_count ||
-            (i == 0 && (c.type_count == 0 || c.func_count == 0)) ||
-            (i == 1 && (c.type_count != 1 || c.func_count != 2)) ||
-            (i == 2 && (c.type_count != 0 || c.func_count != 0))) {
-            printf("\n  PHP local fixture %zu: C %d types and %d functions, Rust %d and %d\n",
-                   i, c.type_count, c.func_count, rust.type_count, rust.func_count);
+        static const int expected_types[] = {5, 1, 0};
+        static const int expected_funcs[] = {3, 2, 0};
+        if (rust.type_count != expected_types[i] || rust.func_count != expected_funcs[i]) {
+            printf("\n  PHP local fixture %zu: got %d types and %d functions, expected %d and %d\n",
+                   i, rust.type_count, rust.func_count, expected_types[i], expected_funcs[i]);
             mismatches++;
         }
-        for (int j = 0; j < c.type_count && j < rust.type_count; j++) {
-            const CBMRegisteredType *a = &c.types[j];
-            const CBMRegisteredType *b = &rust.types[j];
-            if (!phplookup_same(a->qualified_name, b->qualified_name) ||
-                !phplookup_same(a->short_name, b->short_name) || a->is_interface != b->is_interface ||
-                !phplsp_same_name_list(a->embedded_types, b->embedded_types) ||
-                !phplsp_same_name_list(a->method_names, b->method_names) ||
-                !phplsp_same_name_list(a->method_qns, b->method_qns)) {
-                printf("\n  PHP local fixture %zu type %d: C %s, Rust %s\n", i, j,
-                       a->qualified_name, b->qualified_name);
-                mismatches++;
+        if (i == 0 && rust.type_count == 5 && rust.func_count == 3) {
+            const char *type_names[] = {"Contract", "Reusable", "Choice", "ParentType", "Service"};
+            const char *func_names[] = {"flag", "run", "make"};
+            const char *receivers[] = {rust.types[1].qualified_name, rust.types[4].qualified_name, NULL};
+            for (int j = 0; j < 5; j++) {
+                const CBMRegisteredType *row = &rust.types[j];
+                if (!phplookup_same(type_names[j], row->short_name) || row->is_interface != (j == 0)) {
+                    printf("\n  PHP local parsed type row %d: got %s, expected %s\n", j,
+                           row->short_name ? row->short_name : "(null)", type_names[j]);
+                    mismatches++;
+                }
             }
-        }
-        for (int j = 0; j < c.func_count && j < rust.func_count; j++) {
-            const CBMRegisteredFunc *a = &c.funcs[j];
-            const CBMRegisteredFunc *b = &rust.funcs[j];
-            if (!phplookup_same(a->qualified_name, b->qualified_name) ||
-                !phplookup_same(a->short_name, b->short_name) ||
-                !phplookup_same(a->receiver_type, b->receiver_type) ||
-                a->min_params != b->min_params ||
-                !phplsp_same_name_list(a->type_param_names, b->type_param_names) ||
-                !phplsp_same_signature(a->signature, b->signature)) {
-                printf("\n  PHP local fixture %zu function %d: C %s, Rust %s\n", i, j,
-                       a->qualified_name, b->qualified_name);
-                mismatches++;
+            for (int j = 0; j < 3; j++) {
+                const CBMRegisteredFunc *row = &rust.funcs[j];
+                if (!phplookup_same(func_names[j], row->short_name) ||
+                    !phplookup_same(receivers[j], row->receiver_type)) {
+                    printf("\n  PHP local parsed function row %d: got %s, expected %s\n", j,
+                           row->short_name ? row->short_name : "(null)", func_names[j]);
+                    mismatches++;
+                }
             }
         }
         if (i == 1 && rust.type_count == 1 && rust.func_count == 2) {
@@ -9228,13 +9218,13 @@ TEST(phplsp_local_registration_parity) {
     }
     cbm_free_result(parsed);
     ASSERT_EQ(0, mismatches);
-    printf("\n  Compared %d PHP local type rows and %d function rows across %zu fixtures.\n",
+    printf("\n  Checked %d PHP local type rows and %d function rows across %zu fixtures.\n",
            types, funcs, fixture_count);
     PASS();
 }
 
 SUITE(php_lsp) {
-    RUN_TEST(phplsp_local_registration_parity);
+    RUN_TEST(phplsp_local_registration);
     RUN_TEST(phplsp_class_refinement);
     RUN_TEST(phplsp_method_returns);
     RUN_TEST(phplsp_trait_flattening);

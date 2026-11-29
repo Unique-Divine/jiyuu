@@ -231,7 +231,7 @@ impl Registry {
 /// # Safety
 /// The caller lends the live arena, registry, extracted rows, and module name.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_php_register_local_defs_rust(
+pub(crate) unsafe extern "C" fn cbm_php_register_local_defs_rust(
     arena: *mut Arena,
     reg: *mut TypeRegistry,
     result: *const c_void,

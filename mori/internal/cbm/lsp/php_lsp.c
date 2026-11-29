@@ -890,8 +890,6 @@ typedef struct {
 
 extern void cbm_php_register_local_defs_rust(CBMArena *arena, CBMTypeRegistry *reg,
                                              const CBMFileResult *result, const char *module_qn);
-void cbm_php_register_local_defs_c(CBMArena *arena, CBMTypeRegistry *reg,
-                                    const CBMFileResult *result, const char *module_qn);
 int cbm_php_local_definition_count(const CBMFileResult *result);
 CBMPHPLocalDefinition cbm_php_local_definition_view(const CBMFileResult *result, int index);
 void cbm_php_register_type_row(CBMTypeRegistry *reg, const char *qn, const char *name,
@@ -925,103 +923,6 @@ void cbm_php_register_func_row(CBMTypeRegistry *reg, CBMArena *arena, const char
                           (CBMRegisteredFunc){.qualified_name = qn, .short_name = name,
                                               .receiver_type = receiver,
                                               .signature = cbm_type_func(arena, NULL, params, returns)});
-}
-
-void cbm_php_register_local_defs_c(CBMArena *arena, CBMTypeRegistry *reg,
-                                    const CBMFileResult *result, const char *module_qn) {
-    /* Phase B: register types and methods/functions from this file's defs.
-     * We do not yet know the namespace mapping for the type's QN, so we
-     * trust the QN that the unified extractor already produced. */
-    for (int i = 0; i < result->defs.count; i++) {
-        CBMDefinition *d = &result->defs.items[i];
-        if (!d->qualified_name || !d->name || !d->label)
-            continue;
-
-        if (strcmp(d->label, "Class") == 0 || strcmp(d->label, "Interface") == 0 ||
-            strcmp(d->label, "Trait") == 0 || strcmp(d->label, "Enum") == 0 ||
-            strcmp(d->label, "Type") == 0) {
-            CBMRegisteredType rt;
-            memset(&rt, 0, sizeof(rt));
-            rt.qualified_name = d->qualified_name;
-            rt.short_name = d->name;
-            rt.is_interface = (strcmp(d->label, "Interface") == 0);
-
-            /* Hoist base_classes as embedded_types so php_lookup_method's
-             * parent walk works. */
-            if (d->base_classes) {
-                int bc = 0;
-                while (d->base_classes[bc])
-                    bc++;
-                if (bc > 0) {
-                    const char **emb = (const char **)cbm_arena_alloc(
-                        arena, (size_t)(bc + 1) * sizeof(const char *));
-                    if (emb) {
-                        for (int j = 0; j < bc; j++) {
-                            const char *base = d->base_classes[j];
-                            /* Try same-module, then bare. */
-                            const char *qualified = base;
-                            if (base[0] != '\\' && !strchr(base, '.')) {
-                                qualified = cbm_arena_sprintf(arena, "%s.%s", module_qn, base);
-                            } else if (base[0] == '\\') {
-                                qualified = cbm_php_ns_to_dot(arena, base + 1);
-                            } else {
-                                qualified = cbm_php_ns_to_dot(arena, base);
-                            }
-                            emb[j] = qualified;
-                        }
-                        emb[bc] = NULL;
-                        rt.embedded_types = emb;
-                    }
-                }
-            }
-            cbm_registry_add_type(reg, rt);
-        }
-
-        if (strcmp(d->label, "Function") == 0 || strcmp(d->label, "Method") == 0) {
-            CBMRegisteredFunc rf;
-            memset(&rf, 0, sizeof(rf));
-            rf.qualified_name = d->qualified_name;
-            rf.short_name = d->name;
-            if (strcmp(d->label, "Method") == 0 && d->parent_class) {
-                rf.receiver_type = d->parent_class;
-            }
-            PHPSignatureParseContext parse_ctx = {
-                .module_qn = module_qn,
-                .namespace_qn = NULL,
-                .use_local_names = NULL,
-                .use_target_qns = NULL,
-                .use_count = 0,
-            };
-            const CBMType **param_types = NULL;
-            if (d->signature_param_types || d->signature_param_count > 0) {
-                param_types = cbm_type_materialize_signature_params(
-                    arena, d->signature_param_types, d->signature_param_count,
-                    php_signature_parse_type, &parse_ctx);
-            } else if (!d->signature_param_types && d->signature_param_count == 0 &&
-                       d->param_types) {
-                /* Legacy CBMDefinition callers have no counted carrier. Keep
-                 * their historical projection as a local-only fallback. */
-                int legacy_count = 0;
-                while (d->param_types[legacy_count])
-                    legacy_count++;
-                param_types = cbm_type_materialize_signature_params(
-                    arena, d->param_types, legacy_count, php_signature_parse_type, &parse_ctx);
-            }
-            /* Build a signature carrying ordered params plus the return type. */
-            const CBMType *ret_t =
-                d->return_type
-                    ? cbm_php_parse_return_type_text(arena, d->return_type, module_qn, NULL, NULL, NULL, 0)
-                    : cbm_type_unknown();
-            const CBMType **rets =
-                (const CBMType **)cbm_arena_alloc(arena, 2 * sizeof(const CBMType *));
-            if (rets) {
-                rets[0] = ret_t;
-                rets[1] = NULL;
-            }
-            rf.signature = cbm_type_func(arena, NULL, param_types, rets);
-            cbm_registry_add_func(reg, rf);
-        }
-    }
 }
 
 void cbm_run_php_lsp(CBMArena *arena, CBMFileResult *result, const char *source, int source_len,
