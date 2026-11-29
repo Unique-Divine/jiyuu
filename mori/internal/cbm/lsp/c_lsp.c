@@ -1518,80 +1518,6 @@ bool cbm_c_lsp_test_eval_memo_insert(CLSPContext *ctx, const void *id, const CBM
  * Operands in any other position (call arguments, lambda bodies, std::move
  * operands, unary operands, ...) are genuine nesting and still count depth. */
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-/* A binary operator whose result is bool: c_eval_expr_type_inner returns
- * bool for it WITHOUT evaluating the left operand. Mirrors its operator test
- * (the first anonymous child's source text). */
-static bool c_binary_yields_bool(const CLSPContext *ctx, TSNode node) {
-    static const char *const bool_ops[] = {"==", "!=", "<", ">", "<=", ">=", "&&", "||"};
-    uint32_t nc = ts_node_child_count(node);
-    for (uint32_t i = 0; i < nc; i++) {
-        TSNode child = ts_node_child(node, i);
-        if (ts_node_is_named(child)) {
-            continue;
-        }
-        uint32_t start = ts_node_start_byte(child);
-        uint32_t end = ts_node_end_byte(child);
-        if (end > (uint32_t)ctx->source_len) {
-            return true; /* unreadable operator: do not pre-evaluate */
-        }
-        size_t len = end > start ? (size_t)(end - start) : 0;
-        for (size_t k = 0; k < sizeof(bool_ops) / sizeof(bool_ops[0]); k++) {
-            if (strlen(bool_ops[k]) == len && memcmp(ctx->source + start, bool_ops[k], len) == 0) {
-                return true;
-            }
-        }
-        return false;
-    }
-    return false;
-}
-
-/* The chain operand of a link: the operand c_eval_expr_type_inner evaluates
- * first and unconditionally, whose type the link's type is derived from. A
- * null node when `node` is not a chain link. */
-static TSNode c_chain_operand_c(const CLSPContext *ctx, TSNode node) {
-    const TSNode none = {0};
-    const char *kind = ts_node_type(node);
-    if (strcmp(kind, "field_expression") == 0) {
-        if (ts_node_is_null(ts_node_child_by_field_name(node, "field", 5))) {
-            return none;
-        }
-        return ts_node_child_by_field_name(node, "argument", 8);
-    }
-    if (strcmp(kind, "call_expression") == 0) {
-        TSNode fn = ts_node_child_by_field_name(node, "function", 8);
-        if (ts_node_is_null(fn)) {
-            return none;
-        }
-        /* A callee name is a leaf, and std::move/std::forward evaluate their
-         * argument instead of the callee: neither continues a chain. */
-        const char *fk = ts_node_type(fn);
-        if (strcmp(fk, "identifier") == 0 || strcmp(fk, "qualified_identifier") == 0 ||
-            strcmp(fk, "scoped_identifier") == 0 || strcmp(fk, "template_function") == 0) {
-            return none;
-        }
-        return fn;
-    }
-    if (strcmp(kind, "subscript_expression") == 0) {
-        return ts_node_child_by_field_name(node, "argument", 8);
-    }
-    if (strcmp(kind, "binary_expression") == 0) {
-        return c_binary_yields_bool(ctx, node) ? none
-                                               : ts_node_child_by_field_name(node, "left", 4);
-    }
-    if (strcmp(kind, "conditional_expression") == 0) {
-        return ts_node_child_by_field_name(node, "consequence", 11);
-    }
-    if (strcmp(kind, "parenthesized_expression") == 0) {
-        return ts_node_named_child_count(node) > 0 ? ts_node_named_child(node, 0) : none;
-    }
-    if (strcmp(kind, "comma_expression") == 0) {
-        return ts_node_child_by_field_name(node, "right", 5);
-    }
-    return none;
-}
-#endif
-
 extern void cbm_rust_c_chain_operand(TSNode, const char *, uint32_t, TSNode *);
 
 static TSNode c_chain_operand(const CLSPContext *ctx, TSNode node) {
@@ -1601,9 +1527,9 @@ static TSNode c_chain_operand(const CLSPContext *ctx, TSNode node) {
 }
 
 #ifdef CBM_ENABLE_TEST_SEAMS
-TSNode cbm_c_lsp_test_chain_operand(TSNode node, const char *source, int source_len, bool legacy) {
+TSNode cbm_c_lsp_test_chain_operand(TSNode node, const char *source, int source_len) {
     CLSPContext ctx = {.source = source, .source_len = source_len};
-    return legacy ? c_chain_operand_c(&ctx, node) : c_chain_operand(&ctx, node);
+    return c_chain_operand(&ctx, node);
 }
 #endif
 

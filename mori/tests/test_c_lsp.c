@@ -17422,17 +17422,15 @@ static int check_clsp_chain_operands(const char *source, const CChainOperandCase
         TSNode expression = ts_node_named_child(statement, 0);
         ASSERT(!ts_node_is_null(expression));
         int source_len = cases[i].truncated_source ? 0 : (int)strlen(source);
-        TSNode rust = cbm_c_lsp_test_chain_operand(expression, source, source_len, false);
-        TSNode c = cbm_c_lsp_test_chain_operand(expression, source, source_len, true);
-        ASSERT(ts_node_eq(rust, c));
+        TSNode selected = cbm_c_lsp_test_chain_operand(expression, source, source_len);
         if (cases[i].operand) {
-            ASSERT(!ts_node_is_null(rust));
-            uint32_t start = ts_node_start_byte(rust);
-            uint32_t length = ts_node_end_byte(rust) - start;
+            ASSERT(!ts_node_is_null(selected));
+            uint32_t start = ts_node_start_byte(selected);
+            uint32_t length = ts_node_end_byte(selected) - start;
             ASSERT_EQ(length, strlen(cases[i].operand));
             ASSERT(memcmp(source + start, cases[i].operand, length) == 0);
         } else {
-            ASSERT(ts_node_is_null(rust));
+            ASSERT(ts_node_is_null(selected));
         }
     }
     ts_tree_delete(tree);
