@@ -2214,7 +2214,15 @@ static void kt_process_if_expression(KotlinLSPContext *ctx, TSNode node) {
 extern void cbm_kotlin_bind_when_entry(KotlinLSPContext *ctx, CBMArena *arena, CBMScope *scope,
                                         const char *subject_name, const TSNode *entry);
 
+extern void cbm_kotlin_process_when_expression(KotlinLSPContext *ctx, CBMArena *arena,
+                                                 CBMScope **scope, const TSNode *node);
+void cbm_kotlin_process_when_expression_c(KotlinLSPContext *ctx, TSNode node);
+
 static void kt_process_when_expression(KotlinLSPContext *ctx, TSNode node) {
+    cbm_kotlin_process_when_expression(ctx, ctx->arena, &ctx->current_scope, &node);
+}
+
+void cbm_kotlin_process_when_expression_c(KotlinLSPContext *ctx, TSNode node) {
     /* when (subject) { entries } — bind subject type as `it`-like? Actually
      * Kotlin's `when (x) { is Foo -> ... }` creates smart-cast on x. */
     TSNode subject = kt_child_kind(node, "when_subject");
