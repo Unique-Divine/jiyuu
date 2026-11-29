@@ -596,6 +596,71 @@ TEST(rst_section_text_cut) {
     PASS();
 }
 
+int test_rst_resolver_parity(void) {
+    char tmp[] = "/tmp/cbm_dlrst_parity_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    char repo[512];
+    char rust_db[512];
+    char c_db[512];
+    snprintf(repo, sizeof(repo), "%s/repo", tmp);
+    snprintf(rust_db, sizeof(rust_db), "%s/rust.db", tmp);
+    snprintf(c_db, sizeof(c_db), "%s/c.db", tmp);
+    rst_write_repo(repo, "from .base import Model\n"
+                         "from .other import Model\n"
+                         "from .sub.thing import helper as aid\n");
+    th_write_file(TH_PATH(repo, "docs/empty.rst"), "");
+    char target[2201];
+    memset(target, 'x', sizeof(target) - 1);
+    target[sizeof(target) - 1] = '\0';
+    char page[4096];
+    snprintf(page, sizeof(page),
+             "Parity\n======\n\n"
+             ":func:`pkg.aid`, :class:`pkg.Model`, :class:`pkg.Model`.\n\n"
+             ":class:`Model`, :class:`pkg.Missing`, :class:`!pkg.Model`.\n\n"
+             ".. literalinclude:: ../pkg/views.py\n"
+             "   :lines: 2-\n\n"
+             ":class:`pkg.%.1024s`\n\n"
+             ":class:`pkg.%s`\n", target, target);
+    th_write_file(TH_PATH(repo, "docs/parity.rst"), page);
+
+    dm_ship_held_families();
+    cbm_doclinks_test_use_resolver(&cbm_doclink_rst_c_resolver);
+    int c_result = dm_index(repo, c_db, NULL);
+    cbm_doclinks_test_use_resolver(NULL);
+    int rust_result = dm_index(repo, rust_db, NULL);
+    cbm_doclink_test_reset_ships();
+    ASSERT_EQ(c_result, 0);
+    ASSERT_EQ(rust_result, 0);
+
+    char *reference = dm_doclink_state_in_order(c_db, true);
+    char *rust = dm_doclink_state_in_order(rust_db, true);
+    ASSERT_NOT_NULL(reference);
+    ASSERT_NOT_NULL(rust);
+    ASSERT_STR_EQ(rust, reference);
+    free(reference);
+    free(rust);
+
+    ASSERT_TRUE(rst_edge(rust_db, "docs.parity.Parity", "pkg.base.Model",
+                         "\"line\":4,\"count\":2"));
+    ASSERT_TRUE(rst_edge(rust_db, "docs.parity.Parity", "pkg.views.View.dispatch",
+                         "\"target_lines\":[2,3]"));
+    ASSERT_EQ(dm_count(rust_db, "SELECT COUNT(*) FROM doc_link_unresolved "
+                               "WHERE rel_path='docs/parity.rst' AND reason='ambiguous'"), 1);
+    ASSERT_EQ(dm_count(rust_db, "SELECT COUNT(*) FROM doc_link_unresolved "
+                               "WHERE rel_path='docs/parity.rst' AND reason='unparseable' "
+                               "AND length(raw)>=4096"), 1);
+    ASSERT_EQ(dm_count(rust_db, "SELECT COUNT(*) FROM doc_link_unresolved "
+                               "WHERE rel_path='docs/parity.rst' AND reason='missing' "
+                               "AND length(raw)>2048"), 1);
+    ASSERT_EQ(dm_count(rust_db, "SELECT COUNT(*) FROM doc_link_unresolved "
+                               "WHERE rel_path='docs/empty.rst'"), 0);
+    printf(" (%d edges, %d unresolved rows) ",
+           dm_count(rust_db, "SELECT COUNT(*) FROM edges WHERE type='MENTIONS'"),
+           dm_count(rust_db, "SELECT COUNT(*) FROM doc_link_unresolved"));
+    th_cleanup(tmp);
+    PASS();
+}
+
 SUITE(doc_links_rst) {
     dm_ship_held_families();
     RUN_TEST(rst_scan_structure);

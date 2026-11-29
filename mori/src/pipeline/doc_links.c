@@ -71,6 +71,25 @@ static int resolver_slot(CBMLanguage lang) {
     return CBM_NOT_FOUND;
 }
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+static _Atomic(const cbm_doclink_resolver_t *) test_resolver;
+
+void cbm_doclinks_test_use_resolver(const cbm_doclink_resolver_t *resolver) {
+    atomic_store(&test_resolver, resolver);
+}
+#endif
+
+static const cbm_doclink_resolver_t *resolver_for_slot(int slot) {
+    const cbm_doclink_resolver_t *resolver = DOCLINK_RESOLVERS[slot];
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    const cbm_doclink_resolver_t *reference = atomic_load(&test_resolver);
+    if (reference && reference->langs[0] == resolver->langs[0]) {
+        return reference;
+    }
+#endif
+    return resolver;
+}
+
 /* True when the scope blob's tag line is `tag`. */
 static bool scope_has_tag(const char *scope, const char *tag) {
     if (!scope || !tag) {
@@ -283,7 +302,7 @@ static bool build_language(cbm_doclinks_t *dl, int slot, const cbm_pipeline_ctx_
                            const cbm_file_info_t *files, int file_count, CBMFileResult **cache,
                            const cbm_doclink_scope_t *base, int base_count, const cbm_gbuf_t *graph,
                            const char **why) {
-    const cbm_doclink_resolver_t *R = DOCLINK_RESOLVERS[slot];
+    const cbm_doclink_resolver_t *R = resolver_for_slot(slot);
     int cap = 0;
     for (int i = 0; i < file_count; i++) {
         cap += resolver_has_lang(R, files[i].language);
@@ -507,7 +526,7 @@ void cbm_doclinks_resolve_file(cbm_doclinks_t *dl, int file_idx, const CBMFileRe
     int64_t started = doclinks_now_ns();
     const cbm_file_info_t *fi = &dl->files[file_idx];
     int slot = resolver_slot(fi->language);
-    const cbm_doclink_resolver_t *R = slot >= 0 ? DOCLINK_RESOLVERS[slot] : NULL;
+    const cbm_doclink_resolver_t *R = slot >= 0 ? resolver_for_slot(slot) : NULL;
     const void *index = slot >= 0 ? dl->index[slot] : NULL;
     int n = result->doc_links.count;
     doclink_mention_t *mentions =
@@ -706,7 +725,7 @@ void cbm_doclinks_free(cbm_doclinks_t *dl) {
     }
     for (int s = 0; s < DOCLINK_RESOLVER_COUNT; s++) {
         if (dl->index[s]) {
-            DOCLINK_RESOLVERS[s]->destroy(dl->index[s]);
+            resolver_for_slot(s)->destroy(dl->index[s]);
         }
     }
     if (dl->rows) {
