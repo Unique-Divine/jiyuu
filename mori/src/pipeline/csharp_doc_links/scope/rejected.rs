@@ -39,10 +39,7 @@ fn marked_rejected(scope: &[u8]) -> bool {
     })
 }
 
-#[unsafe(no_mangle)]
-pub(super) unsafe extern "C" fn mori_cs_doclink_scope_marked_rejected(
-    scope: *const c_char,
-) -> bool {
+pub(super) unsafe fn is_rejected_scope(scope: *const c_char) -> bool {
     // SAFETY: A non-null scope is a C string supplied by the index.
     !scope.is_null()
         && marked_rejected(unsafe { CStr::from_ptr(scope) }.to_bytes())

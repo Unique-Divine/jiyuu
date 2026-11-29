@@ -81,7 +81,7 @@ pub(super) struct Context {
     pub(super) product: bool,
     global: bool,
     skip_region: c_int,
-    passed_over: *mut bool,
+    pub(super) passed_over: *mut bool,
     memo: *mut c_void,
 }
 
