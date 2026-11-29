@@ -8,6 +8,7 @@ use crate::native_parser::{
 };
 use crate::native_tree::RawNode;
 use crate::native_type_registry::{Arena, TypeRegistry};
+use crate::php_field_storage::cbm_php_refine_fields;
 use crate::php_file_walk::{
     cbm_php_collect_file_declarations, cbm_php_process_file,
 };
@@ -35,11 +36,6 @@ unsafe extern "C" {
         reg: *const TypeRegistry,
         module: *const c_char,
         out: *mut c_void,
-    );
-    fn cbm_php_refine_registry_from_node(
-        ctx: *mut PhpContext,
-        reg: *mut TypeRegistry,
-        root: &RawNode,
     );
     fn cbm_php_reset_ast_uses(ctx: *mut PhpContext, count: c_int);
     fn cbm_php_local_debug(
@@ -105,7 +101,7 @@ unsafe extern "C" fn cbm_php_run_local_rust(run: &LocalRun, root: &RawNode) {
             run.out,
         );
         cbm_php_collect_file_declarations(run.context, root);
-        cbm_php_refine_registry_from_node(run.context, run.registry, root);
+        cbm_php_refine_fields(run.context, run.registry, root);
         cbm_php_reset_ast_uses(run.context, 0);
 
         // Trait flattening appends rows during refinement. Rebuild the index
@@ -231,11 +227,7 @@ unsafe extern "C" fn cbm_php_run_cross_rust(run: &CrossRun) {
         let supplied = cbm_php_active_use_count(run.context);
         cbm_php_collect_file_declarations(run.context, &parsed.root);
         cbm_php_collect_external_uses(run.context, run.arena, run.bindings);
-        cbm_php_refine_registry_from_node(
-            run.context,
-            run.registry,
-            &parsed.root,
-        );
+        cbm_php_refine_fields(run.context, run.registry, &parsed.root);
         cbm_php_reset_ast_uses(run.context, supplied);
         cbm_php_process_file(run.context, &parsed.root);
         cbm_arena_destroy(run.index_arena);

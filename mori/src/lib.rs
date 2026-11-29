@@ -430,6 +430,22 @@ mod kotlin_method_returns;
 mod kotlin_names;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_ast_signature.rs"]
+mod kotlin_ast_signature;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_declarations.rs"]
+mod kotlin_declarations;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_inheritance.rs"]
+mod kotlin_inheritance;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_class_fields.rs"]
+mod kotlin_class_fields;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/kotlin_signature_types.rs"]
 mod kotlin_signature_types;
 
@@ -553,6 +569,10 @@ mod php_property_types;
 mod php_doc_class;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_doc_aliases.rs"]
+mod php_doc_aliases;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/php_trait_uses.rs"]
 mod php_trait_uses;
 
@@ -567,6 +587,10 @@ mod php_method_returns;
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/php_class_refinement.rs"]
 mod php_class_refinement;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_field_storage.rs"]
+mod php_field_storage;
 
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/php_registry_seed.rs"]
