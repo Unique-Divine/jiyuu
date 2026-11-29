@@ -448,6 +448,10 @@ mod php_class_refinement;
 #[path = "../internal/cbm/lsp/php_registry_seed.rs"]
 mod php_registry_seed;
 
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_run.rs"]
+mod php_run;
+
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "../internal/cbm/lsp/ruby_lookup.rs"]
 mod ruby_lookup;

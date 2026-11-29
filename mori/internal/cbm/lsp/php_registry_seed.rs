@@ -51,7 +51,7 @@ unsafe extern "C" {
         defs: *const c_void,
         index: c_int,
     ) -> CrossDefinition;
-    fn cbm_registry_finalize_into(
+    pub(crate) fn cbm_registry_finalize_into(
         reg: *mut TypeRegistry,
         index_arena: *mut Arena,
     );

@@ -905,7 +905,10 @@ void cbm_php_register_func_row(CBMTypeRegistry *reg, const char *qn, const char 
                                               .signature = signature});
 }
 
-void cbm_run_php_lsp(CBMArena *arena, CBMFileResult *result, const char *source, int source_len,
+void cbm_run_php_lsp_c(CBMArena *arena, CBMFileResult *result, const char *source, int source_len,
+                       TSNode root);
+
+void cbm_run_php_lsp_c(CBMArena *arena, CBMFileResult *result, const char *source, int source_len,
                      TSNode root) {
     if (!result || !arena || ts_node_is_null(root))
         return;
@@ -969,6 +972,70 @@ void cbm_run_php_lsp(CBMArena *arena, CBMFileResult *result, const char *source,
         }
     }
     cbm_arena_destroy(&idx_arena);
+}
+
+typedef struct {
+    CBMArena *arena;
+    CBMArena *index_arena;
+    CBMTypeRegistry *registry;
+    PHPLSPContext *context;
+    const CBMFileResult *result;
+    CBMResolvedCallArray *out;
+    const char *module_qn;
+    const char *source;
+    int source_len;
+} CBMPHPLocalRun;
+
+extern void cbm_php_run_local_rust(const CBMPHPLocalRun *run, const TSNode *root);
+void cbm_php_set_first_registered(CBMTypeRegistry *reg);
+void cbm_php_refine_registry_from_node(PHPLSPContext *ctx, CBMTypeRegistry *reg,
+                                        const TSNode *root);
+void cbm_php_reset_ast_uses(PHPLSPContext *ctx, int count);
+void cbm_php_local_debug(const PHPLSPContext *ctx, const CBMTypeRegistry *reg,
+                          const CBMFileResult *result);
+
+void cbm_php_set_first_registered(CBMTypeRegistry *reg) {
+    reg->index_first_registered = true;
+}
+
+void cbm_php_refine_registry_from_node(PHPLSPContext *ctx, CBMTypeRegistry *reg,
+                                        const TSNode *root) {
+    cbm_ffi_ts_node_written(root);
+    cbm_php_refine_lsp_registry(ctx, reg, *root);
+}
+
+void cbm_php_reset_ast_uses(PHPLSPContext *ctx, int count) {
+    ctx->current_namespace_qn = "";
+    ctx->use_count = count;
+    ctx->use_rows = (CBMNameRows){0};
+}
+
+void cbm_php_local_debug(const PHPLSPContext *ctx, const CBMTypeRegistry *reg,
+                          const CBMFileResult *result) {
+    if (!ctx->debug)
+        return;
+    const char *module_qn = result->module_qn;
+    fprintf(stderr, "[php_lsp] module=%s defs=%d types=%d funcs=%d resolved=%d\n",
+            module_qn ? module_qn : "?", result->defs.count, reg->type_count, reg->func_count,
+            result->resolved_calls.count);
+    for (int i = 0; i < result->resolved_calls.count; i++) {
+        const CBMResolvedCall *rc = &result->resolved_calls.items[i];
+        fprintf(stderr, "[php_lsp]   %s -> %s [%s %.2f]\n", rc->caller_qn ? rc->caller_qn : "?",
+                rc->callee_qn ? rc->callee_qn : "?", rc->strategy ? rc->strategy : "?",
+                rc->confidence);
+    }
+}
+
+void cbm_run_php_lsp(CBMArena *arena, CBMFileResult *result, const char *source, int source_len,
+                     TSNode root) {
+    if (!result || !arena || ts_node_is_null(root))
+        return;
+    CBMTypeRegistry reg;
+    CBMArena index_arena;
+    PHPLSPContext ctx;
+    CBMPHPLocalRun run = {arena, &index_arena, &reg, &ctx, result, &result->resolved_calls,
+                          result->module_qn, source, source_len};
+    cbm_php_run_local_rust(&run, &root);
 }
 
 /* ── Cross-file + batch ───────────────────────────────────────── */
