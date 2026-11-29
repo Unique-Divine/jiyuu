@@ -2456,7 +2456,7 @@ static void cbm_pipeline_extract_infra_routes(const cbm_pipeline_ctx_t *ctx, cbm
 /* Run decorator_tags, configlink, and route matching passes. */
 typedef void (*predump_pass_fn)(cbm_pipeline_ctx_t *);
 static void predump_deco(cbm_pipeline_ctx_t *ctx) {
-    cbm_pipeline_pass_decorator_tags(ctx->gbuf, ctx->project_name);
+    mori_pipeline_pass_decorator_tags(ctx->gbuf, ctx->project_name);
 }
 static void predump_route(cbm_pipeline_ctx_t *ctx) {
     cbm_pipeline_create_route_nodes(ctx->gbuf);
@@ -2469,7 +2469,7 @@ static void predump_sem(cbm_pipeline_ctx_t *ctx) {
     cbm_pipeline_pass_semantic_edges(ctx);
 }
 static void predump_cfg(cbm_pipeline_ctx_t *ctx) {
-    cbm_pipeline_pass_configlink(ctx);
+    mori_pipeline_pass_configlink(ctx->gbuf);
 }
 static void predump_operator(cbm_pipeline_ctx_t *ctx) {
     (void)cbm_pipeline_pass_operator(ctx);
@@ -2484,7 +2484,7 @@ static void predump_ensemble(cbm_pipeline_ctx_t *ctx) {
     cbm_pipeline_pass_ensemble_routing(ctx);
 }
 static void predump_importance(cbm_pipeline_ctx_t *ctx) {
-    cbm_pipeline_pass_importance(ctx);
+    mori_pipeline_pass_importance(ctx->gbuf);
 }
 
 /* Phase boundary for memory attribution. Two instruments, both already in
@@ -4332,6 +4332,26 @@ static int dump_and_persist_hashes(cbm_pipeline_t *p, const cbm_file_hash_t *bas
     return 0;
 }
 
+int cbm_pipeline_githistory_apply(cbm_pipeline_ctx_t *ctx, const cbm_githistory_result_t *result) {
+    return mori_pipeline_githistory_apply(ctx->gbuf, ctx->project_name, result);
+}
+
+int cbm_pipeline_pass_githistory(cbm_pipeline_ctx_t *ctx) {
+    cbm_log_info("pass.start", "pass", "githistory");
+
+    cbm_githistory_result_t result = {0};
+    cbm_pipeline_githistory_compute(ctx->repo_path, &result);
+    int edge_count = 0;
+    if (result.count > 0 || result.file_temporal_count > 0) {
+        edge_count = cbm_pipeline_githistory_apply(ctx, &result);
+    }
+    free(result.couplings);
+    free(result.file_temporal);
+    cbm_log_info("pass.done", "pass", "githistory", "commits", itoa_buf(result.commit_count),
+                 "edges", itoa_buf(edge_count));
+    return 0;
+}
+
 /* Run githistory pass. */
 static int run_githistory(cbm_pipeline_t *p, cbm_pipeline_ctx_t *ctx) {
     if (p->frozen) {
@@ -4445,7 +4465,7 @@ static int full_tests(cbm_full_build_t *run) {
     struct timespec t;
     cbm_clock_gettime(CLOCK_MONOTONIC, &t);
     CBM_PROF_START(t_tests);
-    int rc = cbm_pipeline_pass_tests(run->ctx, run->files, run->file_count);
+    int rc = mori_pipeline_pass_tests(run->ctx->gbuf, run->ctx->project_name);
     CBM_PROF_END_N("pipeline", "pass_tests", t_tests, run->file_count);
     cbm_log_info("pass.timing", "pass", "tests", "elapsed_ms", itoa_buf((int)elapsed_ms(t)));
     pipeline_phase_mark("tests");

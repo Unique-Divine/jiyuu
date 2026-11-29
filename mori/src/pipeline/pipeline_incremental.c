@@ -1669,7 +1669,7 @@ static void row_dep_visitor(const char *key, void *value, void *userdata) {
 /* Files whose unresolved doc-link rows mention a removed name as an
  * identifier token. Keys are borrowed from `rows`. */
 /* A byte of an identifier as the resolvers read one: a letter, a digit, '_',
- * and every byte of a multi-byte character (doc_links_cs.c ident_ok). */
+ * and every byte of a multi-byte character (csharp_doc_links identifier). */
 static bool doc_row_ident_byte(unsigned char c) {
     return isalnum(c) || c == '_' || c >= CBM_SZ_128;
 }
@@ -2090,11 +2090,11 @@ static int incr_file_run_step(incremental_file_run_t *run, incremental_file_phas
     case INCR_DOC_LINKS:
         return cbm_pipeline_pass_doc_links(run->ctx, run->files, run->count);
     case INCR_TESTS:
-        return cbm_pipeline_pass_tests(run->ctx, run->files, run->count);
+        return mori_pipeline_pass_tests(run->ctx->gbuf, run->ctx->project_name);
     case INCR_DECORATOR_TAGS:
-        return cbm_pipeline_pass_decorator_tags(run->ctx->gbuf, run->project);
+        return mori_pipeline_pass_decorator_tags(run->ctx->gbuf, run->project);
     case INCR_CONFIGLINK:
-        return cbm_pipeline_pass_configlink(run->ctx);
+        return mori_pipeline_pass_configlink(run->ctx->gbuf);
     case INCR_OPERATOR:
         return cbm_pipeline_pass_operator(run->ctx);
     case INCR_PROJECT_DOC_LINKS:
@@ -2104,7 +2104,7 @@ static int incr_file_run_step(incremental_file_run_t *run, incremental_file_phas
     case INCR_SEMANTIC_EDGES:
         return cbm_pipeline_pass_semantic_edges(run->ctx);
     case INCR_IMPORTANCE:
-        cbm_pipeline_pass_importance(run->ctx);
+        mori_pipeline_pass_importance(run->ctx->gbuf);
         return 0;
     }
     return CBM_NOT_FOUND;
@@ -3037,7 +3037,7 @@ static const char *closure_ansible_dependent_decline(cbm_store_t *store, const c
     return NULL;
 }
 
-/* The env join (pass_envjoin.c) reads each image's files from its
+/* The env join (envjoin.rs) reads each image's files from its
  * Dockerfile's Module, stored with the ignore patterns of its context: an
  * ignore file changing, or a deletion of a file an image copies (which
  * context a Dockerfile's sources resolve in can follow it), declines to the
@@ -3985,7 +3985,7 @@ static int run_closure_delta(cbm_pipeline_t *p, const char *db_path, const char 
     /* An Image's build edges (Image -> Dockerfile, pass_docker.c) belong to
      * the skaffold / compose file declaring them, not to either end: the K8s
      * pass just recomputed them from every build file, so they replace the
-     * staging set wholesale. So do the env join's edges (pass_envjoin.c),
+     * staging set wholesale. So do the env join's edges (envjoin.rs),
      * recomputed from this repair's files and the stored rest. */
     if (cbm_delta_drop_edges_from_label(staging, project, CBM_BUILD_EDGE_TYPE,
                                         CBM_BUILD_EDGE_SOURCE) < 0 ||
@@ -4632,7 +4632,7 @@ int cbm_pipeline_run_incremental(cbm_pipeline_t *p, const char *db_path, cbm_fil
     /* An Image's build edges (Image -> Dockerfile, pass_docker.c) belong to
      * the skaffold / compose file declaring them, not to either end: the K8s
      * pass recomputes them all from every build file, so none is kept (nor
-     * captured below). Neither is an env join edge (pass_envjoin.c): the
+     * captured below). Neither is an env join edge (envjoin.rs): the
      * join recomputes them all over the whole loaded graph. */
     CBMArena decl_arena; /* the files that declared image builds before */
     cbm_arena_init_lazy(&decl_arena, CBM_SZ_4K);

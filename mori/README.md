@@ -526,10 +526,9 @@ The log event `cross_repo.recovery_driver` identifies the backend.
 
 ### GraphQL SDL Extraction
 
-Set `MORI_IMPL_GRAPHQL_EXTRACT=rust` when starting the daemon to select Rust
-for GraphQL schema field spans, operation roots, and parser input escape masking.
-Both paths use the same Tree-sitter parser and the original source bytes
-for field metadata. The worker log records both callbacks at debug level.
+Rust reads GraphQL field spans. Set `MORI_IMPL_GRAPHQL_EXTRACT=rust` when
+starting the linked daemon to also use Rust for operation roots and parser
+input escape masking. The worker logs record which extractors ran.
 
 ### Markdown Section Extraction
 
@@ -541,10 +540,10 @@ The worker debug log records `extract.markdown_sections`.
 
 ### Python Import Extraction
 
-Set `MORI_IMPL_PYTHON_IMPORTS=rust` when starting the daemon to read Python
-import statements through Rust. The worker debug event
-`extract.python_imports` identifies the backend. C emits the arena rows,
-applies the annotation-only import rules, and resolves names across files.
+Rust reads Python import statements. The worker debug event
+`extract.python_imports` records `implementation=rust`. C emits the arena
+rows, applies the annotation-only import rules, and resolves names across
+files.
 
 ### Sharing a Graph With a Team
 

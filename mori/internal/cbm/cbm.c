@@ -5,6 +5,7 @@
 #include "foundation/mem_core.h"   // class accounting for the bound allocators
 #include "foundation/mem_events.h" // waste sanitizer: the bound allocators bypass every observer
 #include "foundation/log.h"        // cbm_log_warn -- extract.lsp.skipped
+#include "foundation/sanitized.h"
 #include "cbm.h"
 #include "arena.h"   // CBMArena, cbm_arena_init/alloc/strdup/destroy
 #include "graphql_extract.h"
@@ -31,6 +32,7 @@
 #include "foundation/compat_fs.h"  // cbm_fopen — crash-supervisor per-file marker write
 #include "foundation/hash_table.h" // CBMHashTable — crash-supervisor quarantine set
 #include "foundation/str_util.h"   // cbm_json_escape — variants file_path
+#include "foundation/ts_alloc.h"
 #include "tree_sitter/api.h" // TSParser, TSNode, TSTree, TSInput, TSLanguage, TSPoint, TSParseOptions, TSParseState
 #include "foundation/platform.h"
 #include "foundation/constants.h"
@@ -817,7 +819,7 @@ static int cbm_sqlite_roundup(int n) {
 /* Same reasoning as the sqlite bindings: tree-sitter allocates its parse trees
  * through these, and they too skip the interposer. */
 static void *cbm_ts_malloc(size_t n) {
-    void *block = mi_malloc(n);
+    void *block = cbm_ts_alloc_or_abort(mi_malloc(n), 1, n);
     if (block) {
         cbm_mem_class_add_external(CBM_MEM_CLASS_TS_TREE, mi_usable_size(block));
     }
@@ -825,7 +827,7 @@ static void *cbm_ts_malloc(size_t n) {
     return block;
 }
 static void *cbm_ts_calloc(size_t count, size_t size) {
-    void *block = mi_calloc(count, size);
+    void *block = cbm_ts_alloc_or_abort(mi_calloc(count, size), count, size);
     if (block) {
         cbm_mem_class_add_external(CBM_MEM_CLASS_TS_TREE, mi_usable_size(block));
     }
@@ -837,6 +839,7 @@ static void *cbm_ts_realloc(void *p, size_t n) {
     CBM_MEMEV_BACKING(1);
     void *grown = mi_realloc(p, n);
     CBM_MEMEV_BACKING(-1);
+    grown = cbm_ts_alloc_or_abort(grown, 1, n);
     if (grown) {
         cbm_mem_class_remove_external(CBM_MEM_CLASS_TS_TREE, old_size);
         cbm_mem_class_add_external(CBM_MEM_CLASS_TS_TREE, mi_usable_size(grown));
@@ -3879,6 +3882,196 @@ static void cbm_swift_type_imports(CBMFileResult *result, CBMLanguage language) 
     }
 }
 
+typedef void (*DbtRelationSink)(void *context, const char *model, size_t model_len,
+                                 const char *name, size_t name_len, uint32_t first, uint32_t end);
+extern void mori_extract_dbt(const char *source, uint32_t source_len, const char *path,
+                            const TSLanguage *grammar, void *context, DbtRelationSink sink);
+
+typedef struct {
+    CBMExtractCtx *ctx;
+    const char *model_qn;
+} DbtResult;
+
+static void store_dbt_relation(void *context, const char *model, size_t model_len, const char *name,
+                              size_t name_len, uint32_t first, uint32_t end) {
+    DbtResult *result = context;
+    CBMExtractCtx *ctx = result->ctx;
+    CBM_MSAN_WRITTEN(name, name_len);
+    const char *relation = cbm_arena_strndup(ctx->arena, name, name_len);
+    if (!relation) {
+        return;
+    }
+    if (!result->model_qn) {
+        CBM_MSAN_WRITTEN(model, model_len);
+        const char *stem = cbm_arena_strndup(ctx->arena, model, model_len);
+        if (!stem) {
+            return;
+        }
+        result->model_qn = cbm_fqn_compute(ctx->arena, ctx->project, ctx->rel_path, stem);
+        if (!result->model_qn) {
+            return;
+        }
+        cbm_defs_push(&ctx->result->defs, ctx->arena,
+                      (CBMDefinition){.name = stem,
+                                      .qualified_name = result->model_qn,
+                                      .label = "Model",
+                                      .file_path = ctx->rel_path,
+                                      .start_line = TS_LINE_OFFSET,
+                                      .end_line = ts_node_end_point(ctx->root).row + TS_LINE_OFFSET,
+                                      .is_exported = true});
+    }
+    cbm_usages_push(&ctx->result->usages, ctx->arena,
+                    (CBMUsage){.ref_name = relation,
+                               .enclosing_func_qn = result->model_qn,
+                               .site_start_byte = first,
+                               .site_end_byte = end});
+}
+
+static void extract_dbt(CBMExtractCtx *ctx) {
+    if (!ctx->source || ctx->source_len <= 0 || !ctx->rel_path) {
+        return;
+    }
+    const TSLanguage *grammar = cbm_ts_language(CBM_LANG_JINJA2);
+    if (grammar) {
+        DbtResult result = {.ctx = ctx};
+        mori_extract_dbt(ctx->source, (uint32_t)ctx->source_len, ctx->rel_path, grammar, &result,
+                         store_dbt_relation);
+    }
+}
+
+typedef struct {
+    const char *bytes;
+    size_t len;
+} K8sText;
+
+typedef struct {
+    K8sText name;
+    K8sText qn;
+    K8sText version;
+    K8sText labels;
+    int first_line;
+    int last_line;
+} K8sDefView;
+
+typedef struct {
+    CBMK8sFactKind fact;
+    int def_index;
+    K8sText kind, ns, name, via, edge, route, container, key;
+    K8sText group, version, path, selector, url, release;
+    int line, start_line, end_line;
+} K8sFactView;
+
+typedef struct {
+    int (*definition)(void *, const K8sDefView *);
+    void (*import)(void *, const K8sText *, const K8sText *);
+    void (*fact)(void *, const K8sFactView *);
+    void (*deploy_namespace)(void *, const K8sText *);
+} K8sSinks;
+
+extern void mori_extract_k8s(TSNode root, const char *source, size_t source_len,
+                             CBMLanguage language, const char *project, const char *path,
+                             const char *module, void *context, const K8sSinks *sinks);
+
+typedef struct {
+    CBMExtractCtx *ctx;
+    int first_fact;
+} K8sSinkContext;
+
+static const char *store_k8s_text(CBMArena *arena, K8sText text) {
+    return text.bytes ? cbm_arena_strndup(arena, text.len ? text.bytes : "", text.len) : NULL;
+}
+
+static int store_k8s_definition(void *userdata, const K8sDefView *view) {
+    K8sSinkContext *context = userdata;
+    CBMExtractCtx *ctx = context->ctx;
+    CBMArena *arena = ctx->arena;
+    CBMDefinition def = {
+        .name = store_k8s_text(arena, view->name),
+        .qualified_name = store_k8s_text(arena, view->qn),
+        .label = cbm_arena_strdup(arena, "Resource"),
+        .file_path = ctx->rel_path,
+        .start_line = view->first_line,
+        .end_line = view->last_line,
+    };
+    if (view->version.bytes || view->labels.bytes) {
+        const char **props = cbm_arena_alloc(arena, 5 * sizeof(*props));
+        if (props) {
+            int n = 0;
+            if (view->version.bytes) {
+                props[n++] = "version";
+                props[n++] = store_k8s_text(arena, view->version);
+            }
+            if (view->labels.bytes) {
+                props[n++] = "labels";
+                props[n++] = store_k8s_text(arena, view->labels);
+            }
+            props[n] = NULL;
+            def.extra_props = props;
+        }
+    }
+    cbm_defs_push(&ctx->result->defs, arena, def);
+    context->first_fact = ctx->result->k8s_facts.count;
+    return ctx->result->defs.count - 1;
+}
+
+static void store_k8s_import(void *userdata, const K8sText *name, const K8sText *path) {
+    K8sSinkContext *context = userdata;
+    CBMExtractCtx *ctx = context->ctx;
+    CBMImport import = {
+        .local_name = store_k8s_text(ctx->arena, *name),
+        .module_path = store_k8s_text(ctx->arena, *path),
+    };
+    cbm_imports_push(&ctx->result->imports, ctx->arena, import);
+}
+
+static void store_k8s_fact(void *userdata, const K8sFactView *row) {
+    K8sSinkContext *context = userdata;
+    CBMArena *arena = context->ctx->arena;
+    CBMK8sFact fact = {
+        .fact = row->fact,
+        .def_index = row->def_index,
+        .kind = store_k8s_text(arena, row->kind),
+        .ns = store_k8s_text(arena, row->ns),
+        .name = store_k8s_text(arena, row->name),
+        .via = store_k8s_text(arena, row->via),
+        .edge = store_k8s_text(arena, row->edge),
+        .route = store_k8s_text(arena, row->route),
+        .container = store_k8s_text(arena, row->container),
+        .key = store_k8s_text(arena, row->key),
+        .group = store_k8s_text(arena, row->group),
+        .version = store_k8s_text(arena, row->version),
+        .path = store_k8s_text(arena, row->path),
+        .selector = store_k8s_text(arena, row->selector),
+        .url = store_k8s_text(arena, row->url),
+        .release = store_k8s_text(arena, row->release),
+        .line = row->line,
+        .start_line = row->start_line,
+        .end_line = row->end_line,
+    };
+    cbm_k8sfact_push(&context->ctx->result->k8s_facts, arena, fact);
+}
+
+static void store_k8s_deploy_namespace(void *userdata, const K8sText *ns) {
+    K8sSinkContext *context = userdata;
+    CBMK8sFactArray *facts = &context->ctx->result->k8s_facts;
+    for (int i = context->first_fact; i < facts->count; i++) {
+        if (facts->items[i].fact == CBM_K8S_FACT_DEPLOY) {
+            facts->items[i].ns = store_k8s_text(context->ctx->arena, *ns);
+        }
+    }
+}
+
+void cbm_extract_k8s(CBMExtractCtx *ctx) {
+    if (!ctx->source || ctx->source_len < 0) {
+        return;
+    }
+    static const K8sSinks sinks = {store_k8s_definition, store_k8s_import, store_k8s_fact,
+                                   store_k8s_deploy_namespace};
+    K8sSinkContext context = {.ctx = ctx};
+    mori_extract_k8s(ctx->root, ctx->source, (size_t)ctx->source_len, ctx->language,
+                      ctx->project, ctx->rel_path, ctx->module_qn, &context, &sinks);
+}
+
 static CBMFileResult *extract_file_ex_body(const char *source, int source_len, CBMLanguage language,
                                            const char *project, const char *rel_path,
                                            int64_t timeout_micros, const char **extra_defines,
@@ -4166,7 +4359,7 @@ static CBMFileResult *extract_file_ex_body(const char *source, int source_len, C
                      rel_path ? rel_path : "");
     }
 
-    // Channel detection (Socket.IO / EventEmitter) — JS/TS only.
+    // Channel detection for the supported pub/sub APIs.
     cbm_extract_channels(&ctx);
 
     // Diagrams: blocks of documents and diagram files (self-gated by language).
@@ -4187,7 +4380,7 @@ static CBMFileResult *extract_file_ex_body(const char *source, int source_len, C
     // which the SQL grammar cannot read. Self-gated — SQL files only, and only
     // those carrying a real dbt builtin call.
     if (ctx.language == CBM_LANG_SQL) {
-        cbm_extract_dbt(&ctx);
+        extract_dbt(&ctx);
     }
 
     // LSP type-aware call/usage resolution (per-file). Runs in every mode;
@@ -4969,6 +5162,38 @@ CBMFileResult *cbm_extract_file_ex_with_tests(
     return cbm_extract_file_ex_with_tests_cancellable(
         source, source_len, language, project, rel_path, timeout_micros, extra_defines,
         include_paths, macro_table, return_type_table, test_declarations, NULL);
+}
+
+typedef void (*CBMChannelSink)(void *context, const char *name, size_t name_len,
+                               const char *transport, const char *function, size_t function_len,
+                               CBMChannelDirection direction);
+extern void mori_extract_channels(TSNode root, const char *source, size_t source_len,
+                                  CBMLanguage language, CBMArena *scratch, void *context,
+                                  CBMChannelSink sink);
+
+static void store_extracted_channel(void *context, const char *name, size_t name_len,
+                                    const char *transport, const char *function,
+                                    size_t function_len, CBMChannelDirection direction) {
+    CBMExtractCtx *ctx = context;
+    const char *saved_name = cbm_arena_strndup(ctx->arena, name, name_len);
+    if (!saved_name) {
+        return;
+    }
+    CBMChannel channel = {
+        .channel_name = saved_name,
+        .transport = transport,
+        .enclosing_func_qn = function ? cbm_arena_strndup(ctx->arena, function, function_len) : NULL,
+        .direction = direction,
+    };
+    cbm_channels_push(&ctx->result->channels, ctx->arena, channel);
+}
+
+void cbm_extract_channels(CBMExtractCtx *ctx) {
+    if (!ctx->source || ctx->source_len < 0) {
+        return;
+    }
+    mori_extract_channels(ctx->root, ctx->source, (size_t)ctx->source_len, ctx->language,
+                          ctx->scratch ? ctx->scratch : ctx->arena, ctx, store_extracted_channel);
 }
 
 CBMFileResult *cbm_extract_file_ex_with_tests_cancellable(

@@ -3,28 +3,15 @@ use std::ffi::{CStr, c_char, c_int, c_void};
 use std::marker::PhantomData;
 use std::ptr;
 
-#[repr(C)]
-struct PhpContext {
-    _opaque: [u8; 0],
-}
+use crate::native_tree::RawNode;
+use crate::native_type_registry::{
+    Arena, RegisteredFunc, RegisteredType, TypeRegistry, cbm_arena_alloc,
+    cbm_registry_lookup_func, cbm_registry_lookup_method,
+    cbm_registry_lookup_type,
+};
 
 #[repr(C)]
-struct Arena {
-    _opaque: [u8; 0],
-}
-
-#[repr(C)]
-struct TypeRegistry {
-    _opaque: [u8; 0],
-}
-
-#[repr(C)]
-struct RegisteredType {
-    _opaque: [u8; 0],
-}
-
-#[repr(C)]
-struct RegisteredFunc {
+pub(crate) struct PhpContext {
     _opaque: [u8; 0],
 }
 
@@ -38,36 +25,26 @@ struct ResolverView {
 }
 
 #[repr(C)]
-struct TypeView {
-    qn: *const c_char,
+pub(crate) struct TypeView {
+    pub(crate) qn: *const c_char,
     parents: *const *const c_char,
     method_names: *const *const c_char,
     method_qns: *const *const c_char,
 }
 
 unsafe extern "C" {
+    pub(crate) fn cbm_php_node_text(
+        ctx: *mut PhpContext,
+        node: &RawNode,
+    ) -> *const c_char;
     fn cbm_php_resolver_view(ctx: *const PhpContext) -> ResolverView;
-    fn cbm_php_type_view(ty: *const RegisteredType) -> TypeView;
+    pub(crate) fn cbm_php_type_view(ty: *const RegisteredType) -> TypeView;
     fn cbm_php_visit_short_types(
         registry: *const TypeRegistry,
         name: *const c_char,
         visit: extern "C" fn(*mut c_void, *const RegisteredType),
         data: *mut c_void,
     );
-    fn cbm_php_arena_alloc(arena: *mut Arena, n: usize) -> *mut c_void;
-    fn cbm_php_registry_type(
-        registry: *const TypeRegistry,
-        qn: *const c_char,
-    ) -> *const RegisteredType;
-    fn cbm_php_registry_method(
-        registry: *const TypeRegistry,
-        receiver: *const c_char,
-        name: *const c_char,
-    ) -> *const RegisteredFunc;
-    fn cbm_php_registry_func(
-        registry: *const TypeRegistry,
-        qn: *const c_char,
-    ) -> *const RegisteredFunc;
 }
 
 #[derive(Clone)]
@@ -130,7 +107,7 @@ impl<'a> Registry<'a> for NativeRegistry<'a> {
     type Method = *const RegisteredFunc;
 
     fn exact_type(&self, qn: &CStr) -> Option<Self::Type> {
-        let ty = unsafe { cbm_php_registry_type(self.registry, qn.as_ptr()) };
+        let ty = unsafe { cbm_registry_lookup_type(self.registry, qn.as_ptr()) };
         (!ty.is_null()).then_some(ty)
     }
 
@@ -139,7 +116,7 @@ impl<'a> Registry<'a> for NativeRegistry<'a> {
     fn joined_type(&self, prefix: &[u8], qn: &CStr) -> Option<Self::Type> {
         let qn = qn.to_bytes_with_nul();
         let len = prefix.len() + 1 + qn.len();
-        let key = unsafe { cbm_php_arena_alloc(self.arena, len) }.cast::<u8>();
+        let key = unsafe { cbm_arena_alloc(self.arena, len) }.cast::<u8>();
         if key.is_null() {
             return None;
         }
@@ -154,7 +131,7 @@ impl<'a> Registry<'a> for NativeRegistry<'a> {
 
     fn method(&self, receiver: &CStr, name: &CStr) -> Option<Self::Method> {
         let row = unsafe {
-            cbm_php_registry_method(
+            cbm_registry_lookup_method(
                 self.registry,
                 receiver.as_ptr(),
                 name.as_ptr(),
@@ -164,7 +141,8 @@ impl<'a> Registry<'a> for NativeRegistry<'a> {
     }
 
     fn function(&self, qn: &CStr) -> Option<Self::Method> {
-        let row = unsafe { cbm_php_registry_func(self.registry, qn.as_ptr()) };
+        let row =
+            unsafe { cbm_registry_lookup_func(self.registry, qn.as_ptr()) };
         (!row.is_null()).then_some(row)
     }
 
@@ -238,7 +216,7 @@ fn resolver(
 
 /// Resolve a PHP class QN to its registered type row, or NULL.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_php_lookup_type(
+pub(crate) unsafe extern "C" fn cbm_php_lookup_type(
     ctx: &PhpContext,
     qn: *const c_char,
 ) -> *const RegisteredType {
@@ -250,7 +228,7 @@ unsafe extern "C" fn cbm_php_lookup_type(
 
 /// True when `qn` names, or lies under, an unresolved vendor `use` target.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_php_external_qn(
+pub(crate) unsafe extern "C" fn cbm_php_external_qn(
     ctx: &PhpContext,
     qn: *const c_char,
 ) -> bool {
@@ -259,7 +237,7 @@ unsafe extern "C" fn cbm_php_external_qn(
 
 /// Look up `name` on `class` or its ancestors, or return NULL.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn php_lookup_method(
+pub(crate) unsafe extern "C" fn php_lookup_method(
     ctx: &PhpContext,
     class: *const c_char,
     name: *const c_char,

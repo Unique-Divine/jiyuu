@@ -187,6 +187,34 @@ void cbm_c_lsp_record_failure(CBMFileResult *result, CBMLSPStatus status);
 void cbm_c_lsp_test_memo_fail_after(int successful_allocations);
 void cbm_c_lsp_test_depth_fail(bool enabled);
 uint32_t cbm_c_lsp_test_walks_take(void);
+const char *cbm_c_lsp_test_build_qn(CBMArena *arena, const char *text);
+bool cbm_c_lsp_test_builtin_type(const char *name);
+bool cbm_c_lsp_test_builtin_func(const char *name);
+void cbm_c_lsp_test_eval_memo_reset(CLSPContext *ctx);
+const CBMType *cbm_c_lsp_test_eval_memo_lookup(const CLSPContext *ctx, const void *id);
+bool cbm_c_lsp_test_eval_memo_insert(CLSPContext *ctx, const void *id, const CBMType *type);
+const CBMType *cbm_c_lsp_test_parse_return_type_text(CBMArena *arena, const char *text,
+                                                    const char *module_qn);
+const char *cbm_c_lsp_test_dll_resolve_name(CBMArena *arena, const char *source, TSNode expr,
+                                           bool *out_has_cast);
+typedef struct {
+    uint64_t *slots;
+    int capacity;
+    int count;
+} CBMCLSPTestSet;
+uint64_t cbm_c_lsp_test_dedup_hash(const char *caller, const char *type, const char *member);
+bool cbm_c_lsp_test_dedup_insert(CBMCLSPTestSet *set, uint64_t hash, bool reject_allocation);
+bool cbm_c_lsp_test_dedup_contains(const CBMCLSPTestSet *set, uint64_t hash);
+void cbm_c_lsp_test_dedup_free(CBMCLSPTestSet *set);
+// Field lookup through c_lsp.c's Rust bridge. field_name NULL
+// resolves the receiver type; field_type non-NULL receives the field's type
+// and the call returns NULL; otherwise the call returns the declaring type.
+const CBMRegisteredType *cbm_c_lsp_test_field_lookup(CBMArena *arena,
+                                                     const CBMTypeRegistry *registry,
+                                                     const char *module_qn,
+                                                     const char **include_ns_qns, int include_count,
+                                                     const char *type_qn, const char *field_name,
+                                                     const CBMType **field_type);
 #endif
 
 // Cross-file LSP: build registry from defs + stdlib, re-parse and resolve.
