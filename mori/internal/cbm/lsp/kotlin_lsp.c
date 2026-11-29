@@ -999,45 +999,31 @@ void cbm_kotlin_register_top_level_alias(KotlinLSPContext *ctx, const char *qual
 extern const char **cbm_kotlin_inheritance(KotlinLSPContext *ctx, CBMArena *arena,
                                            const TSNode *declaration, bool class_decl);
 
-static const char *kt_qn_for_class_decl(KotlinLSPContext *ctx, TSNode class_node) {
-    TSNode name = kt_field_named(class_node, "name");
+extern bool cbm_kotlin_type_declaration_qn(KotlinLSPContext *ctx, CBMArena *arena,
+                                            const TSNode *declaration, const char *prefix,
+                                            bool companion, const char **qualified_name);
+extern bool cbm_kotlin_type_declaration_is_interface(KotlinLSPContext *ctx,
+                                                      const TSNode *declaration);
+bool cbm_kotlin_type_declaration_qn_c(KotlinLSPContext *ctx, const TSNode *declaration,
+                                      const char *prefix, bool companion, const char **qualified_name);
+bool cbm_kotlin_type_declaration_is_interface_c(KotlinLSPContext *ctx, const TSNode *declaration);
+
+bool cbm_kotlin_type_declaration_qn_c(KotlinLSPContext *ctx, const TSNode *declaration,
+                                      const char *prefix, bool companion, const char **qualified_name) {
+    TSNode name = kt_field_named(*declaration, "name");
     if (ts_node_is_null(name)) {
-        name = kt_name_child(class_node);
+        name = kt_name_child(*declaration);
     }
-    if (ts_node_is_null(name)) {
-        return NULL;
+    const char *short_name = kt_node_text(ctx, name);
+    if (companion && (!short_name || !*short_name)) {
+        short_name = "Companion";
     }
-    char *short_name = kt_node_text(ctx, name);
-    if (!short_name) {
-        return NULL;
-    }
-    if (ctx->enclosing_class_qn) {
-        return kt_join_dot(ctx->arena, ctx->enclosing_class_qn, short_name);
-    }
-    return kt_join_dot(ctx->arena, ctx->package_qn, short_name);
+    *qualified_name = short_name ? kt_join_dot(ctx->arena, prefix, short_name) : NULL;
+    return short_name != NULL;
 }
 
-extern const char **cbm_kotlin_class_fields(KotlinLSPContext *ctx, CBMArena *arena,
-                                            const TSNode *declaration, const CBMType ***field_types);
-const CBMType *cbm_kotlin_field_initializer_type(KotlinLSPContext *ctx, const TSNode *node);
-
-const CBMType *cbm_kotlin_field_initializer_type(KotlinLSPContext *ctx, const TSNode *node) {
-    cbm_ffi_ts_node_written(node);
-    return kotlin_eval_expr_type(ctx, *node);
-}
-
-static void kt_process_class_decl(KotlinLSPContext *ctx, TSNode node) {
-    const char *class_qn = kt_qn_for_class_decl(ctx, node);
-    if (!class_qn) {
-        return;
-    }
-    /* Register the class skeleton */
-    CBMRegisteredType rt = {0};
-    rt.qualified_name = class_qn;
-    rt.short_name = kt_short(class_qn);
-
-    rt.embedded_types = cbm_kotlin_inheritance(ctx, ctx->arena, &node, true);
-
+bool cbm_kotlin_type_declaration_is_interface_c(KotlinLSPContext *ctx, const TSNode *declaration) {
+    TSNode node = *declaration;
     /* Determine if interface */
     TSNode mods = kt_child_kind(node, "modifiers");
     bool is_interface = false;
@@ -1077,7 +1063,38 @@ static void kt_process_class_decl(KotlinLSPContext *ctx, TSNode node) {
             }
         }
     }
-    rt.is_interface = is_interface;
+    return is_interface;
+}
+
+static const char *kt_qn_for_class_decl(KotlinLSPContext *ctx, TSNode class_node) {
+    const char *prefix = ctx->enclosing_class_qn ? ctx->enclosing_class_qn : ctx->package_qn;
+    const char *qualified_name = NULL;
+    cbm_kotlin_type_declaration_qn(ctx, ctx->arena, &class_node, prefix, false, &qualified_name);
+    return qualified_name;
+}
+
+extern const char **cbm_kotlin_class_fields(KotlinLSPContext *ctx, CBMArena *arena,
+                                            const TSNode *declaration, const CBMType ***field_types);
+const CBMType *cbm_kotlin_field_initializer_type(KotlinLSPContext *ctx, const TSNode *node);
+
+const CBMType *cbm_kotlin_field_initializer_type(KotlinLSPContext *ctx, const TSNode *node) {
+    cbm_ffi_ts_node_written(node);
+    return kotlin_eval_expr_type(ctx, *node);
+}
+
+static void kt_process_class_decl(KotlinLSPContext *ctx, TSNode node) {
+    const char *class_qn = kt_qn_for_class_decl(ctx, node);
+    if (!class_qn) {
+        return;
+    }
+    /* Register the class skeleton */
+    CBMRegisteredType rt = {0};
+    rt.qualified_name = class_qn;
+    rt.short_name = kt_short(class_qn);
+
+    rt.embedded_types = cbm_kotlin_inheritance(ctx, ctx->arena, &node, true);
+
+    rt.is_interface = cbm_kotlin_type_declaration_is_interface(ctx, &node);
 
     rt.field_names = cbm_kotlin_class_fields(ctx, ctx->arena, &node, &rt.field_types);
 
@@ -1098,26 +1115,15 @@ static void kt_process_class_decl(KotlinLSPContext *ctx, TSNode node) {
 
 static void kt_process_object_decl(KotlinLSPContext *ctx, TSNode node, bool is_companion,
                                    const char *outer_class_qn) {
-    TSNode name = kt_field_named(node, "name");
-    if (ts_node_is_null(name)) {
-        name = kt_name_child(node);
+    const char *prefix = ctx->enclosing_class_qn;
+    if (is_companion && outer_class_qn) {
+        prefix = outer_class_qn;
+    } else if (!is_companion && !prefix) {
+        prefix = ctx->package_qn;
     }
-    char *short_name = ts_node_is_null(name) ? NULL : kt_node_text(ctx, name);
     const char *obj_qn = NULL;
-    if (is_companion) {
-        /* `companion object [Name]` — if no name given, use "Companion" */
-        const char *companion_name = (short_name && *short_name) ? short_name : "Companion";
-        obj_qn = kt_join_dot(ctx->arena, outer_class_qn ? outer_class_qn : ctx->enclosing_class_qn,
-                             companion_name);
-    } else {
-        if (!short_name) {
-            return;
-        }
-        if (ctx->enclosing_class_qn) {
-            obj_qn = kt_join_dot(ctx->arena, ctx->enclosing_class_qn, short_name);
-        } else {
-            obj_qn = kt_join_dot(ctx->arena, ctx->package_qn, short_name);
-        }
+    if (!cbm_kotlin_type_declaration_qn(ctx, ctx->arena, &node, prefix, is_companion, &obj_qn)) {
+        return;
     }
 
     CBMRegisteredType rt = {0};
