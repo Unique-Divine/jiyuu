@@ -7,16 +7,16 @@ use crate::go_eval::native::{Type, cbm_type_named, cbm_type_unknown};
 use crate::native_tree::{BorrowedNode, RawNode};
 
 #[repr(C)]
-struct KotlinContext {
+pub(crate) struct KotlinContext {
     _opaque: [u8; 0],
 }
 
 unsafe extern "C" {
-    fn cbm_kotlin_type_node_text(
+    pub(crate) fn cbm_kotlin_type_node_text(
         ctx: *mut KotlinContext,
         node: &RawNode,
     ) -> *mut c_char;
-    fn kotlin_resolve_class_name(
+    pub(crate) fn kotlin_resolve_class_name(
         ctx: *mut KotlinContext,
         name: *const c_char,
     ) -> *const c_char;

@@ -123,7 +123,8 @@ static const CBMType *kt_eval_navigation_expression_type_at(KotlinLSPContext *ct
                                                             TSNode site);
 static void kt_process_block_stmts(KotlinLSPContext *ctx, TSNode block);
 static void kt_bind_function_params(KotlinLSPContext *ctx, TSNode func_node);
-static const char *kt_type_qn_of(const CBMType *t);
+const char *kt_type_qn_of(const CBMType *t);
+const char *kt_materialized_constructor_qn(KotlinLSPContext *ctx, const char *class_qn);
 char *kt_join_dot(CBMArena *a, const char *prefix, const char *name);
 static const char *kt_short(const char *qn);
 static char *kt_node_text(KotlinLSPContext *ctx, TSNode node);
@@ -135,6 +136,28 @@ static bool kt_node_kind_in(TSNode n, const char *const *kinds);
 static const CBMType *kt_try_smart_cast(KotlinLSPContext *ctx, TSNode call_or_nav);
 
 /* ── helpers ──────────────────────────────────────────────────────── */
+
+extern bool cbm_kotlin_direct_unnamed_token(const TSNode *node, const char *token);
+extern const char *cbm_kotlin_binary_operator_method(const TSNode *node);
+extern const char *cbm_kotlin_unary_operator_method(const TSNode *node);
+extern bool cbm_kotlin_index_is_write_lhs(const TSNode *node);
+extern const CBMType *cbm_kotlin_eval_literal_type(CBMArena *arena, const char *source,
+                                                  int len, const TSNode *node);
+extern bool cbm_kotlin_callable_reference_has_ambiguous_parent(const TSNode *node);
+extern bool cbm_kotlin_identifier_is_value_occurrence(const TSNode *node);
+extern bool cbm_kotlin_identifier_is_direct_argument(const TSNode *node);
+extern const char *cbm_kotlin_exact_callable_reference_target(
+    KotlinLSPContext *ctx, const CBMScope *scope, const CBMTypeRegistry *registry, const TSNode *node);
+
+bool cbm_kotlin_direct_unnamed_token_c(TSNode node, const char *token);
+const char *cbm_kotlin_binary_operator_method_c(TSNode node);
+const char *cbm_kotlin_unary_operator_method_c(TSNode node);
+bool cbm_kotlin_index_is_write_lhs_c(TSNode node);
+const CBMType *cbm_kotlin_eval_literal_type_c(KotlinLSPContext *ctx, TSNode node);
+bool cbm_kotlin_callable_reference_has_ambiguous_parent_c(TSNode node);
+bool cbm_kotlin_identifier_is_value_occurrence_c(TSNode node);
+bool cbm_kotlin_identifier_is_direct_argument_c(TSNode node);
+const char *cbm_kotlin_exact_callable_reference_target_c(KotlinLSPContext *ctx, TSNode node);
 
 static char *kt_node_text(KotlinLSPContext *ctx, TSNode node) {
     if (ts_node_is_null(node)) {
@@ -182,7 +205,7 @@ static bool kt_node_kind_in(TSNode n, const char *const *kinds) {
     return false;
 }
 
-static bool kt_direct_unnamed_token(TSNode node, const char *token) {
+bool cbm_kotlin_direct_unnamed_token_c(TSNode node, const char *token) {
     uint32_t count = ts_node_child_count(node);
     for (uint32_t i = 0; i < count; i++) {
         TSNode child = ts_node_child(node, i);
@@ -193,51 +216,56 @@ static bool kt_direct_unnamed_token(TSNode node, const char *token) {
     return false;
 }
 
-static const char *kt_binary_operator_method(TSNode node) {
-    if (kt_direct_unnamed_token(node, "===") || kt_direct_unnamed_token(node, "!==")) {
+const char *cbm_kotlin_binary_operator_method_c(TSNode node) {
+    if (cbm_kotlin_direct_unnamed_token_c(node, "===") ||
+        cbm_kotlin_direct_unnamed_token_c(node, "!==")) {
         return NULL;
     }
-    if (kt_direct_unnamed_token(node, "==") || kt_direct_unnamed_token(node, "!=")) {
+    if (cbm_kotlin_direct_unnamed_token_c(node, "==") ||
+        cbm_kotlin_direct_unnamed_token_c(node, "!=")) {
         return "equals";
     }
-    if (kt_direct_unnamed_token(node, "..<"))
+    if (cbm_kotlin_direct_unnamed_token_c(node, "..<"))
         return "rangeUntil";
-    if (kt_direct_unnamed_token(node, ".."))
+    if (cbm_kotlin_direct_unnamed_token_c(node, ".."))
         return "rangeTo";
-    if (kt_direct_unnamed_token(node, "<=") || kt_direct_unnamed_token(node, ">=") ||
-        kt_direct_unnamed_token(node, "<") || kt_direct_unnamed_token(node, ">")) {
+    if (cbm_kotlin_direct_unnamed_token_c(node, "<=") ||
+        cbm_kotlin_direct_unnamed_token_c(node, ">=") ||
+        cbm_kotlin_direct_unnamed_token_c(node, "<") ||
+        cbm_kotlin_direct_unnamed_token_c(node, ">")) {
         return "compareTo";
     }
-    if (kt_direct_unnamed_token(node, "+"))
+    if (cbm_kotlin_direct_unnamed_token_c(node, "+"))
         return "plus";
-    if (kt_direct_unnamed_token(node, "-"))
+    if (cbm_kotlin_direct_unnamed_token_c(node, "-"))
         return "minus";
-    if (kt_direct_unnamed_token(node, "*"))
+    if (cbm_kotlin_direct_unnamed_token_c(node, "*"))
         return "times";
-    if (kt_direct_unnamed_token(node, "/"))
+    if (cbm_kotlin_direct_unnamed_token_c(node, "/"))
         return "div";
-    if (kt_direct_unnamed_token(node, "%"))
+    if (cbm_kotlin_direct_unnamed_token_c(node, "%"))
         return "rem";
     return NULL;
 }
 
-static const char *kt_unary_operator_method(TSNode node, const char *kind) {
+const char *cbm_kotlin_unary_operator_method_c(TSNode node) {
+    const char *kind = ts_node_type(node);
     if (strcmp(kind, "postfix_expression") == 0) {
-        if (kt_direct_unnamed_token(node, "++"))
+        if (cbm_kotlin_direct_unnamed_token_c(node, "++"))
             return "inc";
-        if (kt_direct_unnamed_token(node, "--"))
+        if (cbm_kotlin_direct_unnamed_token_c(node, "--"))
             return "dec";
         return NULL;
     }
-    if (kt_direct_unnamed_token(node, "++"))
+    if (cbm_kotlin_direct_unnamed_token_c(node, "++"))
         return "inc";
-    if (kt_direct_unnamed_token(node, "--"))
+    if (cbm_kotlin_direct_unnamed_token_c(node, "--"))
         return "dec";
-    if (kt_direct_unnamed_token(node, "!"))
+    if (cbm_kotlin_direct_unnamed_token_c(node, "!"))
         return "not";
-    if (kt_direct_unnamed_token(node, "-"))
+    if (cbm_kotlin_direct_unnamed_token_c(node, "-"))
         return "unaryMinus";
-    if (kt_direct_unnamed_token(node, "+"))
+    if (cbm_kotlin_direct_unnamed_token_c(node, "+"))
         return "unaryPlus";
     return NULL;
 }
@@ -252,10 +280,11 @@ static bool kt_node_is_update(TSNode node) {
     const char *kind = ts_node_type(node);
     return (strcmp(kind, "prefix_expression") == 0 || strcmp(kind, "postfix_expression") == 0 ||
             strcmp(kind, "unary_expression") == 0) &&
-           (kt_direct_unnamed_token(node, "++") || kt_direct_unnamed_token(node, "--"));
+           (cbm_kotlin_direct_unnamed_token_c(node, "++") ||
+            cbm_kotlin_direct_unnamed_token_c(node, "--"));
 }
 
-static bool kt_index_is_write_lhs(TSNode index) {
+bool cbm_kotlin_index_is_write_lhs_c(TSNode index) {
     for (TSNode parent = ts_node_parent(index); !ts_node_is_null(parent);
          parent = ts_node_parent(parent)) {
         const char *kind = ts_node_type(parent);
@@ -375,7 +404,7 @@ char *kt_join_dot(CBMArena *a, const char *prefix, const char *name) {
     return out;
 }
 
-static const char *kt_type_qn_of(const CBMType *t) {
+const char *kt_type_qn_of(const CBMType *t) {
     if (!t) {
         return NULL;
     }
@@ -739,7 +768,8 @@ static int kt_delegate_access_mode(KotlinLSPContext *ctx, TSNode expression) {
             return KT_DELEGATE_WRITE;
         }
         if (strcmp(kind, "postfix_expression") == 0 || strcmp(kind, "prefix_expression") == 0) {
-            if (kt_direct_unnamed_token(parent, "++") || kt_direct_unnamed_token(parent, "--")) {
+            if (cbm_kotlin_direct_unnamed_token(&parent, "++") ||
+                cbm_kotlin_direct_unnamed_token(&parent, "--")) {
                 return KT_DELEGATE_READ | KT_DELEGATE_WRITE;
             }
         }
@@ -1159,7 +1189,7 @@ const CBMRegisteredFunc *kotlin_lookup_method(KotlinLSPContext *ctx, const char 
  * kotlin_lookup_method's alias/super walk. The same-file registrar records a
  * secondary constructor as `<init>`; the definition extractor materializes it
  * under the class name so reference-site and graph target share the same leaf. */
-static const char *kt_materialized_constructor_qn(KotlinLSPContext *ctx, const char *class_qn) {
+const char *kt_materialized_constructor_qn(KotlinLSPContext *ctx, const char *class_qn) {
     if (!ctx || !ctx->registry || !class_qn) {
         return NULL;
     }
@@ -1891,7 +1921,7 @@ char *cbm_kotlin_type_node_text(KotlinLSPContext *ctx, const TSNode *node) {
 
 /* ── expression type inference ────────────────────────────────────── */
 
-static const CBMType *kt_eval_literal_type(KotlinLSPContext *ctx, TSNode node) {
+const CBMType *cbm_kotlin_eval_literal_type_c(KotlinLSPContext *ctx, TSNode node) {
     const char *kind = ts_node_type(node);
     if (strcmp(kind, "string_literal") == 0 || strcmp(kind, "multiline_string_literal") == 0) {
         return cbm_type_named(ctx->arena, "kotlin.String");
@@ -1933,7 +1963,7 @@ static const CBMType *kt_eval_literal_type(KotlinLSPContext *ctx, TSNode node) {
     return cbm_type_unknown();
 }
 
-static bool kt_callable_reference_has_ambiguous_parent(TSNode node) {
+bool cbm_kotlin_callable_reference_has_ambiguous_parent_c(TSNode node) {
     TSNode child = node;
     for (int depth = 0; depth < 8; depth++) {
         TSNode parent = ts_node_parent(child);
@@ -1960,7 +1990,7 @@ static bool kt_callable_reference_has_ambiguous_parent(TSNode node) {
     return false;
 }
 
-static bool kt_identifier_is_value_occurrence(TSNode node) {
+bool cbm_kotlin_identifier_is_value_occurrence_c(TSNode node) {
     TSNode parent = ts_node_parent(node);
     if (ts_node_is_null(parent))
         return false;
@@ -1991,7 +2021,7 @@ static bool kt_identifier_is_value_occurrence(TSNode node) {
     return true;
 }
 
-static bool kt_identifier_is_direct_argument(TSNode node) {
+bool cbm_kotlin_identifier_is_direct_argument_c(TSNode node) {
     TSNode child = node;
     for (int depth = 0; depth < 5; depth++) {
         TSNode parent = ts_node_parent(child);
@@ -2028,6 +2058,13 @@ static bool kt_identifier_is_direct_argument(TSNode node) {
  * typed value `instance::member`. More complex receiver expressions stay
  * ordinary usages. */
 static const char *kt_exact_callable_reference_target(KotlinLSPContext *ctx, TSNode node) {
+    if (!ctx) {
+        return NULL;
+    }
+    return cbm_kotlin_exact_callable_reference_target(ctx, ctx->current_scope, ctx->registry, &node);
+}
+
+const char *cbm_kotlin_exact_callable_reference_target_c(KotlinLSPContext *ctx, TSNode node) {
     if (!ctx || ts_node_is_null(node))
         return NULL;
     const char *kind = ts_node_type(node);
@@ -2035,11 +2072,11 @@ static const char *kt_exact_callable_reference_target(KotlinLSPContext *ctx, TSN
         strcmp(kind, "parenthesized_expression") == 0 ||
         strcmp(kind, "annotated_expression") == 0) {
         return ts_node_named_child_count(node) == 1
-                   ? kt_exact_callable_reference_target(ctx, ts_node_named_child(node, 0))
+                   ? cbm_kotlin_exact_callable_reference_target_c(ctx, ts_node_named_child(node, 0))
                    : NULL;
     }
     if (strcmp(kind, "callable_reference") != 0 ||
-        kt_callable_reference_has_ambiguous_parent(node)) {
+        cbm_kotlin_callable_reference_has_ambiguous_parent_c(node)) {
         return NULL;
     }
     uint32_t count = ts_node_named_child_count(node);
@@ -2106,7 +2143,7 @@ const CBMType *kotlin_eval_expr_type(KotlinLSPContext *ctx, TSNode node) {
     if (strcmp(kind, "string_literal") == 0 || strcmp(kind, "multiline_string_literal") == 0 ||
         strcmp(kind, "character_literal") == 0 || strcmp(kind, "number_literal") == 0 ||
         strcmp(kind, "float_literal") == 0 || strcmp(kind, "boolean_literal") == 0) {
-        result = kt_eval_literal_type(ctx, node);
+        result = cbm_kotlin_eval_literal_type(ctx->arena, ctx->source, ctx->source_len, &node);
         goto out;
     }
     if (strcmp(kind, "identifier") == 0 || strcmp(kind, "simple_identifier") == 0) {
@@ -2130,7 +2167,7 @@ const CBMType *kotlin_eval_expr_type(KotlinLSPContext *ctx, TSNode node) {
         const CBMType *t = cbm_scope_lookup(ctx->current_scope, name);
         if (cbm_scope_contains(ctx->current_scope, name)) {
             const char *callable_qn = cbm_scope_lookup_callable(ctx->current_scope, name);
-            if (callable_qn && kt_identifier_is_direct_argument(node)) {
+            if (callable_qn && cbm_kotlin_identifier_is_direct_argument(&node)) {
                 kt_emit_resolved_reference_at(ctx, callable_qn, "lsp_callable_value_reference",
                                               name, KT_CONF_TOP_LEVEL, node);
             }
@@ -2198,7 +2235,7 @@ const CBMType *kotlin_eval_expr_type(KotlinLSPContext *ctx, TSNode node) {
         /* Read only the direct unnamed operator token. Source slices between
          * operands also contain comments and can accidentally name a different
          * convention. Assignment operators intentionally remain fail-closed. */
-        const char *op_method = kt_binary_operator_method(node);
+        const char *op_method = cbm_kotlin_binary_operator_method(&node);
         if (op_method && lhs_t && !cbm_type_is_unknown(lhs_t)) {
             const char *lhs_qn = kt_type_qn_of(lhs_t);
             if (lhs_qn) {
@@ -2229,7 +2266,7 @@ const CBMType *kotlin_eval_expr_type(KotlinLSPContext *ctx, TSNode node) {
         if (nc > 0) {
             TSNode operand = ts_node_named_child(node, 0);
             const CBMType *t = kotlin_eval_expr_type(ctx, operand);
-            const char *op_method = kt_unary_operator_method(node, kind);
+            const char *op_method = cbm_kotlin_unary_operator_method(&node);
             if (op_method && t && !cbm_type_is_unknown(t)) {
                 const char *qn = kt_type_qn_of(t);
                 if (qn) {
@@ -2249,8 +2286,9 @@ const CBMType *kotlin_eval_expr_type(KotlinLSPContext *ctx, TSNode node) {
          * check (no method). Newer tree-sitter-kotlin emits both as
          * `check_expression`; disambiguate via the operator token. */
         bool is_membership =
-            (kt_direct_unnamed_token(node, "in") || kt_direct_unnamed_token(node, "!in")) &&
-            !kt_direct_unnamed_token(node, "is");
+            (cbm_kotlin_direct_unnamed_token(&node, "in") ||
+             cbm_kotlin_direct_unnamed_token(&node, "!in")) &&
+            !cbm_kotlin_direct_unnamed_token(&node, "is");
         uint32_t nc = ts_node_named_child_count(node);
         if (is_membership && nc >= 2) {
             TSNode container = ts_node_named_child(node, nc - 1);
@@ -2269,7 +2307,7 @@ const CBMType *kotlin_eval_expr_type(KotlinLSPContext *ctx, TSNode node) {
     }
     if (strcmp(kind, "index_expression") == 0 || strcmp(kind, "indexing_expression") == 0) {
         /* `a[i]` desugars to `a.get(i)`. */
-        if (kt_index_is_write_lhs(node)) {
+        if (cbm_kotlin_index_is_write_lhs(&node)) {
             /* A write/update requires set or compound-set semantics. Do not
              * emit a misleading read-side get row while those are unproved. */
             result = cbm_type_unknown();
@@ -2298,7 +2336,7 @@ const CBMType *kotlin_eval_expr_type(KotlinLSPContext *ctx, TSNode node) {
         goto out;
     }
     if (strcmp(kind, "callable_reference") == 0) {
-        if (kt_callable_reference_has_ambiguous_parent(node)) {
+        if (cbm_kotlin_callable_reference_has_ambiguous_parent(&node)) {
             /* Each branch mention remains an ordinary parser USAGE. Promoting
              * one branch would falsely claim the expression selects one target. */
             result = cbm_type_unknown();
@@ -3837,7 +3875,7 @@ static void kt_resolve_calls_in_node_inner(KotlinLSPContext *ctx, TSNode node) {
     } else if (strcmp(kind, "property_declaration") == 0) {
         kt_bind_property_to_scope(ctx, node);
     } else if ((strcmp(kind, "identifier") == 0 || strcmp(kind, "simple_identifier") == 0) &&
-               kt_identifier_is_value_occurrence(node)) {
+               cbm_kotlin_identifier_is_value_occurrence(&node)) {
         (void)kotlin_eval_expr_type(ctx, node);
     }
     uint32_t nc = ts_node_child_count(node);

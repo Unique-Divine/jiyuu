@@ -401,6 +401,10 @@ mod native_tree;
 mod kotlin_builtins;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_expression_nodes.rs"]
+mod kotlin_expression_nodes;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/kotlin_import_binding.rs"]
 mod kotlin_import_binding;
 
