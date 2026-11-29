@@ -2,14 +2,10 @@
 
 use std::ffi::{CStr, c_char, c_int, c_void};
 
+use crate::native_type_registry::cbm_arena_strndup;
 use crate::{lang_specs::lang, native_tree::RawNode};
 
 unsafe extern "C" {
-    fn cbm_arena_strndup(
-        arena: *mut c_void,
-        source: *const c_char,
-        len: usize,
-    ) -> *mut c_char;
     fn cbm_ffi_mark_written(address: *const c_void, size: usize);
 }
 
@@ -31,7 +27,7 @@ pub unsafe extern "C" fn cbm_node_text(
         } else {
             (source.add(range.start), range.len())
         };
-        cbm_arena_strndup(arena, source, len)
+        cbm_arena_strndup(arena.cast(), source, len)
     }
 }
 

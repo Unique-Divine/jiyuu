@@ -8,7 +8,7 @@ use crate::go_eval::native::{Type, cbm_type_unknown};
 use crate::native_tree::RawNode;
 use crate::native_type_registry::{
     Arena, RegisteredFunc, RegisteredType, TypeRegistry, cbm_arena_alloc,
-    cbm_registry_first_own_func, cbm_registry_first_own_type,
+    cbm_arena_strndup, cbm_registry_first_own_func, cbm_registry_first_own_type,
     cbm_registry_lookup_func,
 };
 use crate::node_helpers::cbm_node_text;
@@ -22,11 +22,6 @@ const MAX_PARAMS: usize = 16;
 
 unsafe extern "C" {
     fn cbm_type_is_unknown(ty: Type) -> bool;
-    fn cbm_arena_strndup(
-        arena: *mut c_void,
-        text: *const c_char,
-        len: usize,
-    ) -> *mut c_char;
 }
 
 type ParseType =
@@ -151,13 +146,12 @@ unsafe fn apply_signature(
         let mut count = 0;
         let mut returns = null();
         scan_tags(&text[3..], |ty, name| {
-            let ty_text =
-                cbm_arena_strndup(arena.cast(), ty.as_ptr().cast(), ty.len());
+            let ty_text = cbm_arena_strndup(arena, ty.as_ptr().cast(), ty.len());
             let ty = parse_type(arena, ty_text, input.module);
             if let Some(name) = name {
                 if !name.is_empty() && count < MAX_PARAMS {
                     names[count] = cbm_arena_strndup(
-                        arena.cast(),
+                        arena,
                         name.as_ptr().cast(),
                         name.len(),
                     );
