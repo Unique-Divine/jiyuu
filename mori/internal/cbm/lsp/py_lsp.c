@@ -1327,15 +1327,22 @@ const char *cbm_py_mro_test_super(PyLSPContext *ctx, const char *class_qn, const
 }
 #endif
 
+#ifdef CBM_ENABLE_TEST_SEAMS
+static _Thread_local bool py_test_use_c_fields;
+
+void cbm_py_lsp_test_use_c_fields(bool enabled) {
+    py_test_use_c_fields = enabled;
+}
+
 /* Per-file field overlay: look up a (class_qn, field_name) recorded during resolve
  * against the sealed shared registry. Linear scan — the overlay only holds fields
  * discovered in THIS file's own classes, so it is small. */
 static const CBMType *py_overlay_lookup_field(const PyLSPContext *ctx, const char *class_qn,
                                               const char *field_name) {
-    for (int i = 0; i < ctx->field_overlay_count; i++) {
-        if (strcmp(ctx->field_overlay[i].class_qn, class_qn) == 0 &&
-            strcmp(ctx->field_overlay[i].field_name, field_name) == 0)
-            return ctx->field_overlay[i].field_type;
+    for (int i = 0; i < ctx->field_overlay.count; i++) {
+        if (strcmp(ctx->field_overlay.rows[i].class_qn, class_qn) == 0 &&
+            strcmp(ctx->field_overlay.rows[i].field_name, field_name) == 0)
+            return ctx->field_overlay.rows[i].field_type;
     }
     return NULL;
 }
@@ -1346,25 +1353,25 @@ static const CBMType *py_overlay_lookup_field(const PyLSPContext *ctx, const cha
  * transient node-text buffer. */
 static void py_overlay_register_field(PyLSPContext *ctx, const char *class_qn,
                                       const char *field_name, const CBMType *field_type) {
-    for (int i = 0; i < ctx->field_overlay_count; i++) {
-        if (strcmp(ctx->field_overlay[i].class_qn, class_qn) == 0 &&
-            strcmp(ctx->field_overlay[i].field_name, field_name) == 0) {
-            ctx->field_overlay[i].field_type = field_type;
+    for (int i = 0; i < ctx->field_overlay.count; i++) {
+        if (strcmp(ctx->field_overlay.rows[i].class_qn, class_qn) == 0 &&
+            strcmp(ctx->field_overlay.rows[i].field_name, field_name) == 0) {
+            ctx->field_overlay.rows[i].field_type = field_type;
             return;
         }
     }
-    if (ctx->field_overlay_count >= ctx->field_overlay_cap) {
-        int new_cap = ctx->field_overlay_cap == 0 ? 16 : ctx->field_overlay_cap * 2;
-        void *na = cbm_arena_alloc(ctx->arena, (size_t)new_cap * sizeof(*ctx->field_overlay));
+    if (ctx->field_overlay.count >= ctx->field_overlay.capacity) {
+        int new_cap = ctx->field_overlay.capacity == 0 ? 16 : ctx->field_overlay.capacity * 2;
+        void *na = cbm_arena_alloc(ctx->arena, (size_t)new_cap * sizeof(*ctx->field_overlay.rows));
         if (!na) {
             py_disable_callable_value_proof(ctx);
             return;
         }
-        if (ctx->field_overlay && ctx->field_overlay_count > 0)
-            memcpy(na, ctx->field_overlay,
-                   (size_t)ctx->field_overlay_count * sizeof(*ctx->field_overlay));
-        ctx->field_overlay = na;
-        ctx->field_overlay_cap = new_cap;
+        if (ctx->field_overlay.rows && ctx->field_overlay.count > 0)
+            memcpy(na, ctx->field_overlay.rows,
+                   (size_t)ctx->field_overlay.count * sizeof(*ctx->field_overlay.rows));
+        ctx->field_overlay.rows = na;
+        ctx->field_overlay.capacity = new_cap;
     }
     const char *stored_class = cbm_arena_strdup(ctx->arena, class_qn);
     const char *stored_field = cbm_arena_strdup(ctx->arena, field_name);
@@ -1372,10 +1379,10 @@ static void py_overlay_register_field(PyLSPContext *ctx, const char *class_qn,
         py_disable_callable_value_proof(ctx);
         return;
     }
-    ctx->field_overlay[ctx->field_overlay_count].class_qn = stored_class;
-    ctx->field_overlay[ctx->field_overlay_count].field_name = stored_field;
-    ctx->field_overlay[ctx->field_overlay_count].field_type = field_type;
-    ctx->field_overlay_count++;
+    ctx->field_overlay.rows[ctx->field_overlay.count].class_qn = stored_class;
+    ctx->field_overlay.rows[ctx->field_overlay.count].field_name = stored_field;
+    ctx->field_overlay.rows[ctx->field_overlay.count].field_type = field_type;
+    ctx->field_overlay.count++;
 }
 
 /* Look up a field on a registered type. Walks alias / embedded chain
@@ -1423,7 +1430,7 @@ static const CBMType *py_lookup_field_depth(PyLSPContext *ctx, const char *type_
     return NULL;
 }
 
-static const CBMType *py_lookup_field(PyLSPContext *ctx, const char *type_qn,
+static const CBMType *py_lookup_field_c(PyLSPContext *ctx, const char *type_qn,
                                       const char *field_name) {
     return py_lookup_field_depth(ctx, type_qn, field_name, 0);
 }
@@ -1432,7 +1439,7 @@ static const CBMType *py_lookup_field(PyLSPContext *ctx, const char *type_qn,
  * Idempotent — re-registering the same name overwrites the existing
  * entry. Mutates the array in place by allocating a new (slightly
  * larger) array on each call; not a hot path so the cost is acceptable. */
-static void py_register_instance_field(PyLSPContext *ctx, const char *class_qn,
+static void py_register_instance_field_c(PyLSPContext *ctx, const char *class_qn,
                                        const char *field_name, const CBMType *field_type) {
     if (!ctx || !ctx->registry || !class_qn || !field_name || !field_type)
         return;
@@ -1489,6 +1496,92 @@ static void py_register_instance_field(PyLSPContext *ctx, const char *class_qn,
     new_types[new_count] = NULL;
     rt->field_names = new_names;
     rt->field_types = new_types;
+}
+
+#endif
+
+typedef struct {
+    const char **names;
+    const CBMType **types;
+} PyRegisteredFields;
+
+typedef struct {
+    PyRegisteredFields fields;
+    const char *alias;
+    const char **bases;
+} PyFieldLookup;
+
+typedef struct {
+    bool (*lookup)(const CBMTypeRegistry *, const char *, PyFieldLookup *);
+    CBMRegisteredType *(*update)(CBMTypeRegistry *, const char *, PyRegisteredFields *);
+    void (*replace)(CBMRegisteredType *, PyRegisteredFields);
+    void (*disable_proof)(PyLSPContext *);
+} PyFieldNative;
+
+extern const CBMType *mori_py_lookup_field(const CBMTypeRegistry *, const PyFieldOverlay *,
+                                          const PyFieldNative *, const char *, const char *, int);
+extern void mori_py_register_instance_field(PyLSPContext *, CBMArena *, CBMTypeRegistry *,
+                                            PyFieldOverlay *, const PyFieldNative *,
+                                            const char *, const char *, const CBMType *);
+
+static bool py_field_lookup_view(const CBMTypeRegistry *registry, const char *class_qn,
+                                 PyFieldLookup *view) {
+    const CBMRegisteredType *row = cbm_registry_lookup_type(registry, class_qn);
+    if (!row)
+        return false;
+    *view = (PyFieldLookup){
+        .fields = {row->field_names, row->field_types},
+        .alias = row->alias_of,
+        .bases = row->embedded_types,
+    };
+    return true;
+}
+
+static CBMRegisteredType *py_field_update(CBMTypeRegistry *head, const char *class_qn,
+                                          PyRegisteredFields *fields) {
+    CBMRegisteredType *row = cbm_registry_type_for_update(head, class_qn);
+    if (row)
+        *fields = (PyRegisteredFields){row->field_names, row->field_types};
+    return row;
+}
+
+static void py_field_replace(CBMRegisteredType *row, PyRegisteredFields fields) {
+    row->field_names = fields.names;
+    row->field_types = fields.types;
+}
+
+static const PyFieldNative py_field_native = {
+    .lookup = py_field_lookup_view,
+    .update = py_field_update,
+    .replace = py_field_replace,
+    .disable_proof = py_disable_callable_value_proof,
+};
+
+static const CBMType *py_lookup_field(PyLSPContext *ctx, const char *type_qn,
+                                     const char *field_name) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (py_test_use_c_fields)
+        return py_lookup_field_c(ctx, type_qn, field_name);
+#endif
+    if (!ctx)
+        return NULL;
+    return mori_py_lookup_field(ctx->registry, &ctx->field_overlay, &py_field_native, type_qn,
+                               field_name, CBM_LSP_MAX_LOOKUP_DEPTH);
+}
+
+static void py_register_instance_field(PyLSPContext *ctx, const char *class_qn,
+                                       const char *field_name, const CBMType *field_type) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (py_test_use_c_fields) {
+        py_register_instance_field_c(ctx, class_qn, field_name, field_type);
+        return;
+    }
+#endif
+    if (!ctx || !ctx->registry)
+        return;
+    PyFieldOverlay *overlay = ctx->registry->read_only ? &ctx->field_overlay : NULL;
+    mori_py_register_instance_field(ctx, ctx->arena, ctx->registry_head, overlay, &py_field_native,
+                                    class_qn, field_name, field_type);
 }
 
 /* ── expression typing ────────────────────────────────────────── */

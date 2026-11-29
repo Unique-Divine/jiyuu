@@ -481,6 +481,10 @@ mod python_eval_cache;
 mod python_expression;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/python_fields.rs"]
+mod python_fields;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/python_import_binding.rs"]
 mod python_import_binding;
 

@@ -59,6 +59,18 @@ typedef struct {
 
 // PyLSPContext holds state for one Python file's type evaluation.
 typedef struct {
+    const char *class_qn;
+    const char *field_name;
+    const CBMType *field_type;
+} PyFieldEntry;
+
+typedef struct {
+    PyFieldEntry *rows;
+    int count;
+    int capacity;
+} PyFieldOverlay;
+
+typedef struct {
     CBMArena *arena;
     const char *source;
     int source_len;
@@ -164,13 +176,7 @@ typedef struct {
     // resolution is preserved with zero shared mutation. Arena-allocated (per-file
     // lifetime); holds no pointer into the shared registry, and the shared registry
     // holds none into it. Mutable per-file registries keep the direct write.
-    struct {
-        const char *class_qn;
-        const char *field_name;
-        const CBMType *field_type;
-    } *field_overlay;
-    int field_overlay_count;
-    int field_overlay_cap;
+    PyFieldOverlay field_overlay;
 
     // Debug mode (CBM_LSP_DEBUG env, shared across all language LSPs).
     bool debug;
@@ -211,6 +217,7 @@ void cbm_python_stdlib_register(CBMTypeRegistry *reg, CBMArena *arena);
 #define CBM_PY_LSP_SCOPE_ERROR "Python symbol scope allocation failure"
 void cbm_py_lsp_record_failure(CBMFileResult *result, CBMLSPStatus status);
 #ifdef CBM_ENABLE_TEST_SEAMS
+void cbm_py_lsp_test_use_c_fields(bool enabled);
 void cbm_py_lsp_test_memo_fail_after(int successful_allocations);
 void cbm_py_lsp_test_depth_fail(bool enabled);
 void cbm_py_lsp_test_scope_fail_after(int successful_allocations);
