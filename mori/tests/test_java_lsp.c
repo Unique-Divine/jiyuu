@@ -3933,39 +3933,6 @@ static bool jlsp_equal_file_def_types(const CBMType **a, const CBMType **b) {
     return *a == *b;
 }
 
-static int jlsp_compare_file_def_registries(const CBMTypeRegistry *c, const CBMTypeRegistry *rust) {
-    ASSERT_EQ(c->type_count, rust->type_count);
-    ASSERT_EQ(c->func_count, rust->func_count);
-    ASSERT_EQ(c->type_qn_entry_count, rust->type_qn_entry_count);
-
-    for (int i = 0; i < c->type_count; i++) {
-        const CBMRegisteredType *a = &c->types[i], *b = &rust->types[i];
-        ASSERT_STR_EQ(a->qualified_name, b->qualified_name);
-        ASSERT_STR_EQ(a->short_name, b->short_name);
-        ASSERT_STR_EQ(a->namespace_qn, b->namespace_qn);
-        ASSERT_EQ(a->is_interface, b->is_interface);
-        ASSERT(jlsp_equal_file_def_names(a->embedded_types, b->embedded_types));
-    }
-    for (int i = 0; i < c->func_count; i++) {
-        const CBMRegisteredFunc *a = &c->funcs[i], *b = &rust->funcs[i];
-        ASSERT_STR_EQ(a->qualified_name, b->qualified_name);
-        ASSERT_STR_EQ(a->short_name, b->short_name);
-        ASSERT(jlsp_equal_optional_text(a->receiver_type, b->receiver_type));
-        ASSERT_EQ(a->min_params, b->min_params);
-        ASSERT_NOT_NULL(a->signature);
-        ASSERT_NOT_NULL(b->signature);
-        ASSERT_EQ(CBM_TYPE_FUNC, a->signature->kind);
-        ASSERT_EQ(CBM_TYPE_FUNC, b->signature->kind);
-        ASSERT(jlsp_equal_file_def_names(a->signature->data.func.param_names,
-                                         b->signature->data.func.param_names));
-        ASSERT(jlsp_equal_file_def_types(a->signature->data.func.param_types,
-                                         b->signature->data.func.param_types));
-        ASSERT(jlsp_equal_file_def_types(a->signature->data.func.return_types,
-                                         b->signature->data.func.return_types));
-    }
-    return 0;
-}
-
 static int jlsp_check_synthetic_file_defs(const CBMTypeRegistry *reg, const char *namespace_qn,
                                           bool has_module) {
     ASSERT_EQ(4, reg->type_count);
@@ -4038,7 +4005,7 @@ static int jlsp_check_synthetic_file_defs(const CBMTypeRegistry *reg, const char
     return 0;
 }
 
-TEST(jlsp_file_defs_parity) {
+TEST(jlsp_file_defs_regression) {
     const char *child_bases[] = {"Peer<T>", "Exception", "external.Generic<X.Y>", "", "Absent", NULL};
     const char *peer_bases[] = {"java.util.ArrayList<String>", NULL};
     const char *counted[] = {"int", "?", NULL, "Peer[]", "", "int"};
@@ -4116,37 +4083,28 @@ TEST(jlsp_file_defs_parity) {
         });
         cbm_registry_finalize(&shared);
 
-        CBMTypeRegistry regs[2];
-        void (*register_defs[])(JavaLSPContext *, CBMTypeRegistry *, CBMFileResult *) = {
-            cbm_java_register_file_defs_c, cbm_java_register_file_defs_rust,
-        };
-        int failed = 0;
-        for (size_t impl = 0; impl < sizeof(register_defs) / sizeof(register_defs[0]); impl++) {
-            CBMTypeRegistry *reg = &regs[impl];
-            cbm_registry_init(reg, &arena);
-            reg->tail_arena = cases[i].indexed ? &scratch : NULL;
-            reg->fallback = &shared;
-            JavaLSPContext ctx;
-            java_lsp_init(&ctx, &arena, "", 0, reg, cases[i].package, module, NULL);
-            register_defs[impl](&ctx, reg, result);
-            if (reg->type_count != cases[i].type_count || reg->func_count != cases[i].func_count ||
-                (cases[i].hand_built && jlsp_check_synthetic_file_defs(reg, namespace_qn, module && module[0]))) {
-                printf("\n  Java file definition case %zu, implementation %zu, got %d types and %d methods\n",
-                       i, impl, reg->type_count, reg->func_count);
-                failed++;
-            }
-        }
-        if (jlsp_compare_file_def_registries(&regs[0], &regs[1])) {
-            printf("\n  Java file definition case %zu differed between C and Rust\n", i);
-            failed++;
+        CBMTypeRegistry reg;
+        cbm_registry_init(&reg, &arena);
+        reg.tail_arena = cases[i].indexed ? &scratch : NULL;
+        reg.fallback = &shared;
+        JavaLSPContext ctx;
+        java_lsp_init(&ctx, &arena, "", 0, &reg, cases[i].package, module, NULL);
+        java_lsp_register_file_defs(&ctx, &reg, result);
+        bool failed = reg.type_count != cases[i].type_count ||
+                      reg.func_count != cases[i].func_count ||
+                      (cases[i].hand_built &&
+                       jlsp_check_synthetic_file_defs(&reg, namespace_qn, module && module[0]));
+        if (failed) {
+            printf("\n  Java file definition case %zu, got %d types and %d methods\n",
+                   i, reg.type_count, reg.func_count);
         }
         cbm_arena_destroy(&scratch);
         cbm_arena_destroy(&arena);
         if (cases[i].source)
             cbm_free_result(result);
-        ASSERT_EQ(0, failed);
+        ASSERT_FALSE(failed);
     }
-    printf("\n  Compared %zu Java file definition cases in C and Rust.\n", count);
+    printf("\n  Verified %zu Java file definition cases.\n", count);
     PASS();
 }
 
@@ -4166,7 +4124,7 @@ void suite_java_lsp(void) {
     RUN_TEST(jlsp_lambda_carrier_regression);
     RUN_TEST(jlsp_method_reference_regression);
     RUN_TEST(jlsp_call_walk_regression);
-    RUN_TEST(jlsp_file_defs_parity);
+    RUN_TEST(jlsp_file_defs_regression);
     /* Strings / java.lang */
     RUN_TEST(jlsp_string_length);
     RUN_TEST(jlsp_string_concat_method);

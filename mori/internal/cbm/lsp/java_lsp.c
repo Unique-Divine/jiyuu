@@ -54,8 +54,6 @@ static void java_resolve_calls_in_node(JavaLSPContext *ctx, TSNode node);
 static const CBMType *eval_method_invocation(JavaLSPContext *ctx, TSNode node);
 static const CBMType *eval_field_access(JavaLSPContext *ctx, TSNode node);
 static const CBMType *resolve_identifier_type(JavaLSPContext *ctx, const char *name);
-static void register_local_func_or_type_from_file(JavaLSPContext *ctx, CBMTypeRegistry *reg,
-                                                  CBMFileResult *result);
 static char *java_node_text(JavaLSPContext *ctx, TSNode node);
 static const CBMType *box_primitive(CBMArena *a, const char *prim);
 
@@ -145,18 +143,6 @@ static const char *JAVA_LANG_TYPES[] = {"Object",
 static char *java_node_text(JavaLSPContext *ctx, TSNode node) {
     return cbm_node_text(ctx->arena, node, ctx->source);
 }
-
-#ifdef CBM_ENABLE_TEST_SEAMS
-/* Strip generic parameters from a type text (List<String> → List). */
-static const char *strip_generics(CBMArena *a, const char *type_text) {
-    if (!type_text)
-        return NULL;
-    const char *lt = strchr(type_text, '<');
-    if (!lt)
-        return type_text;
-    return cbm_arena_strndup(a, type_text, (size_t)(lt - type_text));
-}
-#endif
 
 /* Map primitive name → boxed wrapper QN. */
 static const CBMType *box_primitive(CBMArena *a, const char *prim) {
@@ -899,232 +885,12 @@ void cbm_java_add_file_func(CBMTypeRegistry *reg, CBMArena *arena, const char *q
     });
 }
 
-static void register_local_func_or_type_from_file(JavaLSPContext *ctx, CBMTypeRegistry *reg,
-                                                  CBMFileResult *result) {
+void java_lsp_register_file_defs(JavaLSPContext *ctx, CBMTypeRegistry *reg,
+                                 const CBMFileResult *result) {
     cbm_java_register_file_defs(ctx->arena, reg, reg->tail_arena, result->defs.items,
                                 result->defs.count, ctx->package_name, ctx->module_qn,
                                 JAVA_LANG_TYPES);
 }
-
-#ifdef CBM_ENABLE_TEST_SEAMS
-void cbm_java_register_file_defs_rust(JavaLSPContext *ctx, CBMTypeRegistry *reg,
-                                      CBMFileResult *result) {
-    register_local_func_or_type_from_file(ctx, reg, result);
-}
-
-void cbm_java_register_file_defs_c(JavaLSPContext *ctx, CBMTypeRegistry *reg,
-                                   CBMFileResult *result) {
-    CBMArena *a = ctx->arena;
-    const char *module_qn = ctx->module_qn;
-
-    /* Pass 1a: register all class/interface types WITHOUT embedded_types so
-     * that subsequent base-class qualification (Pass 1b) can look them up
-     * regardless of source order. */
-    for (int i = 0; i < result->defs.count; i++) {
-        CBMDefinition *d = &result->defs.items[i];
-        if (!d->qualified_name || !d->name || !d->label)
-            continue;
-        if (strcmp(d->label, "Class") != 0 && strcmp(d->label, "Interface") != 0 &&
-            strcmp(d->label, "Enum") != 0 && strcmp(d->label, "Type") != 0) {
-            continue;
-        }
-        if (cbm_registry_lookup_type(reg, d->qualified_name))
-            continue;
-        CBMRegisteredType stub;
-        memset(&stub, 0, sizeof(stub));
-        stub.qualified_name = d->qualified_name;
-        stub.short_name = d->name;
-        stub.is_interface = (strcmp(d->label, "Interface") == 0);
-        stub.namespace_qn = (ctx->package_name && ctx->package_name[0]) ? ctx->package_name
-                            : (module_qn && module_qn[0])               ? module_qn
-                                                                        : d->qualified_name;
-        cbm_registry_add_type(reg, stub);
-    }
-    /* Every local type is in: from here on a type is found by name, not by a scan of
-     * every registered type per definition (first registrations, as the scan). */
-    if (reg->tail_arena)
-        cbm_registry_index_types_into(reg, reg->tail_arena);
-
-    /* Pass 1b: now that every local type is in the registry, walk again and
-     * fill in embedded_types using the parent_class chain. We mutate the
-     * registry entry in place via the type lookup (CBMRegisteredType *). */
-    for (int i = 0; i < result->defs.count; i++) {
-        CBMDefinition *d = &result->defs.items[i];
-        if (!d->qualified_name || !d->name || !d->label)
-            continue;
-        if (strcmp(d->label, "Class") != 0 && strcmp(d->label, "Interface") != 0 &&
-            strcmp(d->label, "Enum") != 0 && strcmp(d->label, "Type") != 0) {
-            continue;
-        }
-        const CBMRegisteredType *existing = cbm_registry_lookup_type(reg, d->qualified_name);
-        if (!existing)
-            continue;
-        CBMRegisteredType rt = *existing; /* Will be re-added; lookup_type returns the
-                                             registry's stored copy. We instead build a
-                                             local copy and let cbm_registry_add_type's
-                                             de-dup not apply — but since we already
-                                             added the stub in Pass 1a, we must mutate
-                                             in-place. The registry exposes its arrays;
-                                             do the in-place update directly. */
-        (void)rt;
-        /* Locate the actual entry in reg->types[] and write into it. */
-        CBMRegisteredType *slot = cbm_registry_first_own_type(reg, d->qualified_name);
-        if (!slot)
-            continue;
-        if (d->base_classes) {
-            int bc_count = 0;
-            while (d->base_classes[bc_count])
-                bc_count++;
-            if (bc_count > 0) {
-                const char **emb =
-                    (const char **)cbm_arena_alloc(a, (size_t)(bc_count + 1) * sizeof(*emb));
-                for (int j = 0; j < bc_count; j++) {
-                    const char *bc = d->base_classes[j];
-                    if (!bc || !bc[0]) {
-                        emb[j] = "java.lang.Object";
-                        continue;
-                    }
-                    const char *no_gen = strip_generics(a, bc);
-                    /* If the base name is unqualified, try in order:
-                     *   1. java.lang well-knowns
-                     *   2. parent_class.bc (and walking up its dotted parents)
-                     *   3. module_qn.bc (same package)
-                     * We pick the first match that exists in the registry. */
-                    if (!strchr(no_gen, '.')) {
-                        const char *resolved = NULL;
-                        for (int k = 0; JAVA_LANG_TYPES[k]; k++) {
-                            if (strcmp(JAVA_LANG_TYPES[k], no_gen) == 0) {
-                                resolved = cbm_arena_sprintf(a, "java.lang.%s", no_gen);
-                                break;
-                            }
-                        }
-                        /* extract_defs only sets parent_class on Method defs,
-                         * not on Class defs. Derive a parent QN from the
-                         * class's own qualified_name by peeling the last
-                         * segment ("test.Main.Main.Dog" → "test.Main.Main"). */
-                        const char *parent_qn = d->parent_class;
-                        if (!parent_qn && d->qualified_name) {
-                            const char *last_dot_qn = strrchr(d->qualified_name, '.');
-                            if (last_dot_qn) {
-                                parent_qn =
-                                    cbm_arena_strndup(a, d->qualified_name,
-                                                      (size_t)(last_dot_qn - d->qualified_name));
-                            }
-                        }
-                        if (!resolved && parent_qn) {
-                            const char *cur = parent_qn;
-                            while (cur && !resolved) {
-                                const char *cand = cbm_arena_sprintf(a, "%s.%s", cur, no_gen);
-                                if (cbm_registry_lookup_type(reg, cand)) {
-                                    resolved = cand;
-                                    break;
-                                }
-                                const char *last_dot = strrchr(cur, '.');
-                                if (!last_dot)
-                                    break;
-                                cur = cbm_arena_strndup(a, cur, (size_t)(last_dot - cur));
-                            }
-                        }
-                        if (!resolved && module_qn && module_qn[0]) {
-                            resolved = cbm_arena_sprintf(a, "%s.%s", module_qn, no_gen);
-                        }
-                        emb[j] = resolved ? resolved : cbm_arena_strdup(a, no_gen);
-                    } else {
-                        emb[j] = cbm_arena_strdup(a, no_gen);
-                    }
-                }
-                emb[bc_count] = NULL;
-                slot->embedded_types = emb;
-            }
-        }
-        /* JLS §8.1.4: every class without an explicit `extends` implicitly
-         * extends java.lang.Object. Without this, walks like
-         * `obj.toString()` on a user class fail because the inheritance
-         * walk has no Object link. */
-        if (!slot->embedded_types && !slot->is_interface) {
-            const char **emb = (const char **)cbm_arena_alloc(a, 2 * sizeof(*emb));
-            if (emb) {
-                emb[0] = "java.lang.Object";
-                emb[1] = NULL;
-                slot->embedded_types = emb;
-            }
-        }
-    }
-
-    /* Field metadata is populated by the AST walk inside process_class_decl,
-     * since CBMDefinition doesn't carry a per-field type for Java. See
-     * register_class_field_in_registry below. */
-
-    /* Register methods. */
-    for (int i = 0; i < result->defs.count; i++) {
-        CBMDefinition *d = &result->defs.items[i];
-        if (!d->qualified_name || !d->name || !d->label)
-            continue;
-        if (strcmp(d->label, "Method") != 0 && strcmp(d->label, "Function") != 0 &&
-            strcmp(d->label, "Constructor") != 0) {
-            continue;
-        }
-        CBMRegisteredFunc rf;
-        memset(&rf, 0, sizeof(rf));
-        rf.qualified_name = d->qualified_name;
-        rf.short_name = d->name;
-        rf.min_params = -1;
-
-        /* Build param types — qualify with parent_class chain so inner-class
-         * references like `Box` inside `Main` resolve to "test.Main.Main.Box"
-         * not "test.Main.Box". */
-        const char *parent = d->parent_class;
-        const CBMType **ptypes = NULL;
-        const char **param_names = NULL;
-        if (d->signature_param_types || d->signature_param_count > 0) {
-            JavaSignatureParseContext parse_ctx = {
-                .parent_class = parent,
-                .module_qn = module_qn,
-                .registry = reg,
-            };
-            ptypes = cbm_type_materialize_signature_params(a, d->signature_param_types,
-                                                           d->signature_param_count,
-                                                           java_signature_parse_type, &parse_ctx);
-        } else if (!d->signature_param_types && d->signature_param_count == 0) {
-            /* Compatibility for callers that still construct CBMDefinition by
-             * hand.  The legacy projection is deduplicated/non-positional, so
-             * it is consulted only when the counted carrier is wholly absent. */
-            if (d->param_types) {
-                int pc = 0;
-                while (d->param_types[pc])
-                    pc++;
-                if (pc > 0) {
-                    ptypes =
-                        (const CBMType **)cbm_arena_alloc(a, (size_t)(pc + 1) * sizeof(*ptypes));
-                    for (int j = 0; j < pc; j++) {
-                        ptypes[j] =
-                            java_parse_signature_text(a, d->param_types[j], parent, module_qn, reg);
-                    }
-                    ptypes[pc] = NULL;
-                }
-            }
-            param_names = d->param_names;
-        }
-        /* Build return types — single return only in Java. */
-        const CBMType **rtypes = NULL;
-        if (d->return_type && d->return_type[0]) {
-            rtypes = (const CBMType **)cbm_arena_alloc(a, 2 * sizeof(*rtypes));
-            rtypes[0] = java_parse_signature_text(a, d->return_type, parent, module_qn, reg);
-            rtypes[1] = NULL;
-        } else if (d->return_types && d->return_types[0]) {
-            rtypes = (const CBMType **)cbm_arena_alloc(a, 2 * sizeof(*rtypes));
-            rtypes[0] = java_parse_signature_text(a, d->return_types[0], parent, module_qn, reg);
-            rtypes[1] = NULL;
-        }
-        rf.signature = cbm_type_func(a, param_names, ptypes, rtypes);
-        if (d->parent_class) {
-            rf.receiver_type = d->parent_class;
-        }
-        cbm_registry_add_func(reg, rf);
-    }
-}
-
-#endif
 
 /* ── AST-driven param-type patching ──────────────────────────────────
  *
@@ -1446,7 +1212,7 @@ void cbm_run_java_lsp(CBMArena *arena, CBMFileResult *result, const char *source
     CBMArena scratch;
     cbm_arena_init_lazy(&scratch, JAVA_SCRATCH_ARENA_BLOCK);
     reg.tail_arena = &scratch;
-    register_local_func_or_type_from_file(&ctx, &reg, result);
+    java_lsp_register_file_defs(&ctx, &reg, result);
 
     /* Overloads share a QN, so patching a method asks for all of its registrations. */
     ctx.func_rows_arena = &scratch;
@@ -1683,7 +1449,7 @@ void cbm_run_java_lsp_cross_with_registry(CBMArena *arena, CBMFileResult *result
     CBMArena idx_arena;
     cbm_arena_init(&idx_arena);
     overlay.tail_arena = &idx_arena;
-    register_local_func_or_type_from_file(&ctx, &overlay, result);
+    java_lsp_register_file_defs(&ctx, &overlay, result);
     cbm_pxc_count_perfile_defs((uint64_t)result->defs.count);
     cbm_registry_finalize_into(&overlay, &idx_arena);
 
