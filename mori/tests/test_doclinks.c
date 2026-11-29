@@ -1075,6 +1075,82 @@ TEST(doclinks_cs_signature) {
     PASS();
 }
 
+TEST(doclinks_cs_member_candidates_parity) {
+    char tmp[] = "/tmp/cbm_dlcs_members_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    th_write_file(TH_PATH(tmp, "Empty.cs"), "");
+
+    FILE *source = fopen(TH_PATH(tmp, "Choices.cs"), "w");
+    ASSERT_NOT_NULL(source);
+    fputs("namespace Library { public class Choices {\n"
+          "    public void Choose<T>(T value) { }\n"
+          "    public void Choose(int value) { }\n"
+          "    public void Mixed(bool value) { }\n"
+          "    public void Mixed(int value) { }\n",
+          source);
+    for (int i = 0; i < 256; i++) {
+        fprintf(source, "    public void Wide(Shape%d value) { }\n", i);
+        if (i < 255) {
+            fprintf(source, "    public void Bounded(Shape%d value) { }\n", i);
+        }
+    }
+    fputs("    public void Wide() { }\n    public void Bounded() { }\n} }\n", source);
+    ASSERT_EQ(fclose(source), 0);
+
+    th_write_file(TH_PATH(tmp, "Docs.cs"),
+                  "using Library;\n"
+                  "/// <summary><see cref=\"Choices.Choose\"/> <see cref=\"Choices.Choose(int)\"/>\n"
+                  "/// <see cref=\"Choices.Choose(int,int)\"/> <see cref=\"Choices.Mixed\"/>\n"
+                  "/// <see cref=\"Choices.Wide()\"/> <see cref=\"Choices.Wide(long)\"/>\n"
+                  "/// <see cref=\"Choices.Bounded()\"/> <see cref=\"Choices.Bounded(long)\"/>\n"
+                  "/// </summary>\n"
+                  "public class Docs { }\n");
+
+    char rust_db[512];
+    char c_db[512];
+    snprintf(rust_db, sizeof(rust_db), "%s/rust.db", tmp);
+    snprintf(c_db, sizeof(c_db), "%s/c.db", tmp);
+    ASSERT_EQ(dm_index(tmp, rust_db, NULL), 0);
+    cbm_doclink_cs_test_use_c_member_candidates(true);
+    int rc = dm_index(tmp, c_db, NULL);
+    cbm_doclink_cs_test_use_c_member_candidates(false);
+    ASSERT_EQ(rc, 0);
+    char *rust = dm_doclink_state(rust_db);
+    char *c = dm_doclink_state(c_db);
+    ASSERT_NOT_NULL(rust);
+    ASSERT_NOT_NULL(c);
+    ASSERT_STR_EQ(rust, c);
+    free(rust);
+    free(c);
+
+    char props[256];
+    int n;
+    dm_edge(rust_db, "Docs.Docs", "Choices.Choices.Choose", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    ASSERT_NOT_NULL(strstr(props, "\"count\":2"));
+    ASSERT_NOT_NULL(strstr(props, "\"line\":2"));
+    dm_edge(rust_db, "Docs.Docs", "Choices.Choices.Wide", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    dm_edge(rust_db, "Docs.Docs", "Choices.Choices.Bounded", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    const struct {
+        const char *raw;
+        const char *reason;
+    } rows[] = {
+        {"Choices.Choose(int,int)", "missing"},
+        {"Choices.Mixed", "ambiguous"},
+        {"Choices.Wide(long)", "ambiguous"},
+        {"Choices.Bounded(long)", "missing"},
+    };
+    char reason[80];
+    for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
+        dm_row(rust_db, "Docs.cs", rows[i].raw, reason, sizeof(reason), NULL, 0);
+        ASSERT_STR_EQ(reason, rows[i].reason);
+    }
+    th_cleanup(tmp);
+    PASS();
+}
+
 /* ── Suite ───────────────────────────────────────────────────────── */
 
 SUITE(doclinks) {
@@ -1114,4 +1190,5 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_cs_reference_binding);
     RUN_TEST(doclinks_cs_reference_path);
     RUN_TEST(doclinks_cs_signature);
+    RUN_TEST(doclinks_cs_member_candidates_parity);
 }
