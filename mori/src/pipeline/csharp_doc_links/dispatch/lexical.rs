@@ -57,7 +57,7 @@ struct NameLookup {
 }
 
 impl Found {
-    fn add(&mut self, kind: u8, id: c_int) {
+    pub(in crate::csharp_doc_links) fn add(&mut self, kind: u8, id: c_int) {
         if self.count > 0 && self.first.kind == kind && self.first.id == id {
             return;
         }

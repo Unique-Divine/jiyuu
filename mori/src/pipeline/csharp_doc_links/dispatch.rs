@@ -60,16 +60,16 @@ impl Resolution {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct Context {
+pub(super) struct Context {
     index: *const c_void,
     file_index: c_int,
     file: *const c_void,
     enclosing_type: c_int,
     member: c_int,
     region: c_int,
-    unit: c_int,
-    group: c_int,
-    product: bool,
+    pub(super) unit: c_int,
+    pub(super) group: c_int,
+    pub(super) product: bool,
     global: bool,
     skip_region: c_int,
     passed_over: *mut bool,
@@ -98,14 +98,14 @@ struct Candidate {
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
-struct Found {
+pub(super) struct Found {
     first: Candidate,
-    count: c_int,
-    invisible: bool,
+    pub(super) count: c_int,
+    pub(super) invisible: bool,
     exact: bool,
     in_namespace: bool,
-    joined: bool,
-    why: c_int,
+    pub(super) joined: bool,
+    pub(super) why: c_int,
 }
 
 #[repr(C)]

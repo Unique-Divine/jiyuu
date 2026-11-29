@@ -1525,6 +1525,7 @@ static bool entity_units(cs_index_t *ix) {
     return true;
 }
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 static bool ent_in_unit(const cs_entity_t *e, int unit) {
     return bsearch(&unit, e->units, (size_t)e->nunits, sizeof(int), int_cmp) != NULL;
 }
@@ -1615,9 +1616,15 @@ static int named_range(const cs_named_t *arr, int n, int scope, const char *name
     return lo;
 }
 
+static atomic_bool cs_test_use_c_entity_names;
+
+void cbm_doclink_cs_test_use_c_entity_names(bool on) {
+    atomic_store(&cs_test_use_c_entity_names, on);
+}
+
 /* The two tables: top-level types by namespace, nested types by their outer
  * entity. */
-static bool build_named(cs_index_t *ix) {
+static bool build_named_c(cs_index_t *ix) {
     for (int i = 0; i < ix->nents; i++) {
         ix->ntops += ix->ents[i].parent < 0;
     }
@@ -1689,7 +1696,7 @@ static bool rival_implementation(cs_index_t *ix, int lo, int hi, int shared) {
  * the twin. An entity is made after its outer type's, so one pass in order
  * sees every outer type first. What the twin says of the type (test code,
  * hidden members) is folded into it. */
-static void entity_twins(cs_index_t *ix) {
+static void entity_twins_c(cs_index_t *ix) {
     for (int i = 0; i < ix->nents; i++) {
         cs_entity_t *e = &ix->ents[i];
         int hi = 0;
@@ -1728,6 +1735,54 @@ static void entity_twins(cs_index_t *ix) {
             }
         }
     }
+}
+#endif
+
+typedef struct {
+    cs_named_t *tops;
+    int ntops;
+    cs_named_t *kids;
+    int nkids;
+} cs_name_tables_t;
+
+static void *alloc_named_table(void *ix, size_t bytes) {
+    return ix_alloc(ix, bytes);
+}
+
+extern bool mori_cs_doclink_build_named(void *ix, void *(*alloc)(void *, size_t),
+                                        const cs_entity_t *entities, int count,
+                                        cs_name_tables_t *out);
+extern void mori_cs_doclink_entity_twins(cs_entity_t *entities, int count,
+                                         const cs_name_tables_t *tables);
+
+_Static_assert(CS_NONE == -1 && CS_POOL == -1 && CS_AMBIGUOUS == -2, "C# entity name ABI");
+
+static bool build_named(cs_index_t *ix) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&cs_test_use_c_entity_names)) {
+        return build_named_c(ix);
+    }
+#endif
+    cs_name_tables_t out;
+    if (!mori_cs_doclink_build_named(ix, alloc_named_table, ix->ents, ix->nents, &out)) {
+        return false;
+    }
+    ix->tops = out.tops;
+    ix->ntops = out.ntops;
+    ix->kids = out.kids;
+    ix->nkids = out.nkids;
+    return true;
+}
+
+static void entity_twins(cs_index_t *ix) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&cs_test_use_c_entity_names)) {
+        entity_twins_c(ix);
+        return;
+    }
+#endif
+    const cs_name_tables_t tables = {ix->tops, ix->ntops, ix->kids, ix->nkids};
+    mori_cs_doclink_entity_twins(ix->ents, ix->nents, &tables);
 }
 
 /* ── Node binding ────────────────────────────────────────────────── */
@@ -2268,7 +2323,8 @@ static cs_view_t view_of(const cs_index_t *ix, int ent) {
 
 /* ── Visibility and candidates ───────────────────────────────────── */
 
-static bool ent_visible(const cs_ctx_t *c, int ent) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+static bool ent_visible_c(const cs_ctx_t *c, int ent) {
     const cs_index_t *ix = c->ix;
     const cs_entity_t *e = &ix->ents[ent];
     if (c->prod) {
@@ -2284,6 +2340,19 @@ static bool ent_visible(const cs_ctx_t *c, int ent) {
         return ent_in_unit(&ix->ents[top], c->unit);
     }
     return true;
+}
+#endif
+
+extern bool mori_cs_doclink_entity_visible(const cs_entity_t *entities, int count,
+                                           const cs_ctx_t *c, int entity);
+
+static bool ent_visible(const cs_ctx_t *c, int ent) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&cs_test_use_c_entity_names)) {
+        return ent_visible_c(c, ent);
+    }
+#endif
+    return mori_cs_doclink_entity_visible(c->ix->ents, c->ix->nents, c, ent);
 }
 
 /* What a name was found to be at one scope level. */
@@ -2343,6 +2412,7 @@ static int ns_in_view(const cs_ctx_t *c, int parent, const char *seg, size_t len
     return child;
 }
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 /* Every type among tops[lo, hi) -- other owners' types of one name -- is a
  * candidate: one binds, several are ambiguous (`why`). Nothing chooses
  * between two of them. */
@@ -2442,13 +2512,48 @@ static void add_nested_types(const cs_ctx_t *c, int outer, const char *name, int
     }
 }
 
-static void add_types(const cs_ctx_t *c, bool top, int scope, const char *name, int arity,
-                      cs_found_t *fd) {
+static void add_types_c(const cs_ctx_t *c, bool top, int scope, const char *name, int arity,
+                        cs_found_t *fd) {
     if (top) {
         add_top_types(c, scope, name, arity, fd);
     } else {
         add_nested_types(c, scope, name, arity, fd);
     }
+}
+#endif
+
+typedef struct {
+    const cs_entity_t *entities;
+    int count;
+    cs_name_tables_t names;
+} cs_type_index_t;
+
+typedef struct {
+    int scope;
+    const char *name;
+    int arity;
+    bool top;
+} cs_type_query_t;
+
+_Static_assert(CS_MAX_FOREIGN == 64 && CS_WHY_SHARED == 1 && CS_WHY_ASSEMBLIES == 2 &&
+                   CS_WHY_LIMIT == 5,
+               "C# type lookup ABI");
+
+extern void mori_cs_doclink_add_types(const cs_type_index_t *ix, const cs_ctx_t *c,
+                                      const cs_type_query_t *q, cs_found_t *fd);
+
+static void add_types(const cs_ctx_t *c, bool top, int scope, const char *name, int arity,
+                      cs_found_t *fd) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&cs_test_use_c_entity_names)) {
+        add_types_c(c, top, scope, name, arity, fd);
+        return;
+    }
+#endif
+    const cs_index_t *ix = c->ix;
+    const cs_type_index_t view = {ix->ents, ix->nents, {ix->tops, ix->ntops, ix->kids, ix->nkids}};
+    const cs_type_query_t query = {scope, name, arity, top};
+    mori_cs_doclink_add_types(&view, c, &query, fd);
 }
 
 /* What a lookup asks one scope for. A parameter list is no part of it: the
