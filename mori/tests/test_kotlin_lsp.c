@@ -41,7 +41,6 @@ extern const TSLanguage *tree_sitter_kotlin(void);
 extern void cbm_kotlin_process_call_with_lambda(
     KotlinLSPContext *ctx, CBMArena *arena, const CBMTypeRegistry *registry, CBMScope **scope,
     const CBMType **it_type, const CBMType **this_type, const TSNode *call);
-extern void cbm_kotlin_process_call_with_lambda_c(KotlinLSPContext *ctx, TSNode call);
 extern void cbm_kotlin_process_lambda(KotlinLSPContext *ctx, CBMArena *arena, CBMScope **scope,
                                       const CBMType **it_type, const CBMType **this_type,
                                       const CBMType *receiver_type, const TSNode *lambda);
@@ -3183,7 +3182,7 @@ TEST(ktlsp_lambda_walk_regression) {
     PASS();
 }
 
-TEST(ktlsp_trailing_lambda_calls_parity) {
+TEST(ktlsp_trailing_lambda_calls_regression) {
     const struct {
         const char *call;
         const char *targets[2];
@@ -3234,39 +3233,22 @@ TEST(ktlsp_trailing_lambda_calls_parity) {
         TSNode call = ts_node_named_descendant_for_byte_range(root, start, end);
         ASSERT_TRUE(!ts_node_is_null(call));
         ASSERT_STR_EQ("call_expression", ts_node_type(call));
-        CBMResolvedCallArray rust_calls = {0}, c_calls = {0};
-        KotlinLSPContext rust, c;
-        kotlin_lsp_init(&rust, &arena, source, (int)len, &registry, "demo", "demo.Main",
-                        "demo", NULL, &rust_calls);
-        kotlin_lsp_init(&c, &arena, source, (int)len, &registry, "demo", "demo.Main",
-                        "demo", NULL, &c_calls);
-        rust.enclosing_func_qn = c.enclosing_func_qn = "demo.check";
-        rust.this_type = c.this_type = ambient;
-        CBMScope *rust_scope = rust.current_scope;
-        CBMScope *c_scope = c.current_scope;
-        cbm_scope_bind(rust_scope, "obj", outer);
-        cbm_scope_bind(c_scope, "obj", outer);
-        cbm_kotlin_process_call_with_lambda(&rust, &arena, &registry, &rust.current_scope,
-                                             &rust.it_type, &rust.this_type, &call);
-        cbm_kotlin_process_call_with_lambda_c(&c, call);
-        ASSERT_TRUE(rust.current_scope == rust_scope && c.current_scope == c_scope);
-        ASSERT_TRUE(rust.this_type == ambient && c.this_type == ambient);
-        ASSERT_TRUE(rust.it_type == NULL && c.it_type == NULL);
-        ASSERT_EQ(c_calls.count, rust_calls.count);
-        ASSERT_EQ(cases[i].count, rust_calls.count);
-        for (int j = 0; j < rust_calls.count; j++) {
-            const CBMResolvedCall *actual = &rust_calls.items[j];
-            const CBMResolvedCall *expected = &c_calls.items[j];
-            ASSERT_STR_EQ(expected->caller_qn, actual->caller_qn);
-            ASSERT_STR_EQ(expected->callee_qn, actual->callee_qn);
-            ASSERT_STR_EQ(expected->strategy, actual->strategy);
-            ASSERT_STR_EQ(expected->reason, actual->reason);
-            ASSERT_STR_EQ(expected->callee_sig, actual->callee_sig);
-            ASSERT_TRUE(expected->confidence == actual->confidence);
-            ASSERT_EQ(expected->kind, actual->kind);
-            ASSERT_EQ(expected->site_start_byte, actual->site_start_byte);
-            ASSERT_EQ(expected->site_end_byte, actual->site_end_byte);
-            ASSERT_EQ(expected->source_origin, actual->source_origin);
+        CBMResolvedCallArray calls = {0};
+        KotlinLSPContext ctx;
+        kotlin_lsp_init(&ctx, &arena, source, (int)len, &registry, "demo", "demo.Main",
+                        "demo", NULL, &calls);
+        ctx.enclosing_func_qn = "demo.check";
+        ctx.this_type = ambient;
+        CBMScope *scope = ctx.current_scope;
+        cbm_scope_bind(scope, "obj", outer);
+        cbm_kotlin_process_call_with_lambda(&ctx, &arena, &registry, &ctx.current_scope,
+                                             &ctx.it_type, &ctx.this_type, &call);
+        ASSERT_TRUE(ctx.current_scope == scope);
+        ASSERT_TRUE(ctx.this_type == ambient);
+        ASSERT_TRUE(ctx.it_type == NULL);
+        ASSERT_EQ(cases[i].count, calls.count);
+        for (int j = 0; j < calls.count; j++) {
+            const CBMResolvedCall *actual = &calls.items[j];
             ASSERT_STR_EQ("demo.check", actual->caller_qn);
             ASSERT_STR_EQ(cases[i].targets[j], actual->callee_qn);
             ASSERT_EQ(CBM_RESOLVED_INVOCATION, actual->kind);
@@ -3283,7 +3265,7 @@ TEST(ktlsp_trailing_lambda_calls_parity) {
 /* ── suite registration ────────────────────────────────────── */
 
 SUITE(kotlin_lsp) {
-    RUN_TEST(ktlsp_trailing_lambda_calls_parity);
+    RUN_TEST(ktlsp_trailing_lambda_calls_regression);
     RUN_TEST(ktlsp_lambda_walk_regression);
     RUN_TEST(ktlsp_for_statement_regression);
     RUN_TEST(ktlsp_when_smart_cast_regression);

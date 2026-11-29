@@ -2464,19 +2464,11 @@ static void kt_process_for_statement(KotlinLSPContext *ctx, TSNode node) {
     cbm_kotlin_process_for_statement(ctx, ctx->arena, &ctx->current_scope, &node);
 }
 
-extern void cbm_kotlin_process_lambda(KotlinLSPContext *ctx, CBMArena *arena, CBMScope **scope,
-                                      const CBMType **it_type, const CBMType **this_type,
-                                      const CBMType *receiver_type, const TSNode *lambda);
 void cbm_kotlin_visit_lambda_statement(KotlinLSPContext *ctx, const TSNode *statement);
 
 void cbm_kotlin_visit_lambda_statement(KotlinLSPContext *ctx, const TSNode *statement) {
     cbm_ffi_ts_node_written(statement);
     kt_process_statement(ctx, *statement);
-}
-
-static void kt_process_lambda(KotlinLSPContext *ctx, TSNode lambda, const CBMType *receiver_type) {
-    cbm_kotlin_process_lambda(ctx, ctx->arena, &ctx->current_scope, &ctx->it_type, &ctx->this_type,
-                               receiver_type, &lambda);
 }
 
 extern void cbm_kotlin_process_call_with_lambda(
@@ -2486,7 +2478,6 @@ void cbm_kotlin_resolve_outer_call(KotlinLSPContext *ctx, const TSNode *call);
 void cbm_kotlin_resolve_call_child(KotlinLSPContext *ctx, const TSNode *child);
 char *cbm_kotlin_navigation_member_text(KotlinLSPContext *ctx, const TSNode *navigation);
 const char *const *cbm_kotlin_registered_func_decorators(const CBMRegisteredFunc *fn);
-void cbm_kotlin_process_call_with_lambda_c(KotlinLSPContext *ctx, TSNode call_node);
 
 void cbm_kotlin_resolve_outer_call(KotlinLSPContext *ctx, const TSNode *call) {
     cbm_ffi_ts_node_written(call);
@@ -2510,107 +2501,6 @@ const char *const *cbm_kotlin_registered_func_decorators(const CBMRegisteredFunc
 static void kt_process_call_with_lambda(KotlinLSPContext *ctx, TSNode call_node) {
     cbm_kotlin_process_call_with_lambda(ctx, ctx->arena, ctx->registry, &ctx->current_scope,
                                          &ctx->it_type, &ctx->this_type, &call_node);
-}
-
-void cbm_kotlin_process_call_with_lambda_c(KotlinLSPContext *ctx, TSNode call_node) {
-    /* If call has trailing lambda, propagate the receiver type as `it`.
-     *   xs.forEach { println(it) }   — `it` is element type of xs
-     *   "abc".let { … }              — `it` is String
-     */
-    uint32_t nc = ts_node_named_child_count(call_node);
-    /* Resolve callee normally for emission */
-    (void)kt_eval_call_expression_type(ctx, call_node);
-    /* The outer call resolver does not evaluate value arguments. Walk every
-     * non-callee child so nested calls and callable references such as
-     * `accept(::handler)` receive their own occurrence-exact resolutions.
-     * Lambda nodes are deliberately skipped by the generic walker and are
-     * processed below with their receiver-aware scope. */
-    for (uint32_t i = 1; i < nc; i++) {
-        kt_resolve_calls_in_node(ctx, ts_node_named_child(call_node, i));
-    }
-    /* Find trailing lambda */
-    TSNode lambda;
-    memset(&lambda, 0, sizeof(lambda));
-    for (uint32_t i = 0; i < nc; i++) {
-        TSNode c = ts_node_named_child(call_node, i);
-        /* Newer tree-sitter-kotlin nests the trailing lambda inside a
-         * `call_suffix` node; descend into it. */
-        if (kt_node_is(c, "call_suffix")) {
-            TSNode al = kt_child_kind(c, "annotated_lambda");
-            if (ts_node_is_null(al)) {
-                al = kt_child_kind(c, "lambda_literal");
-            }
-            if (ts_node_is_null(al)) {
-                continue;
-            }
-            c = al;
-        }
-        if (kt_node_is(c, "annotated_lambda") || kt_node_is(c, "lambda_literal")) {
-            lambda = c;
-            /* Could be wrapped in annotated_lambda */
-            if (kt_node_is(c, "annotated_lambda")) {
-                TSNode inner = kt_child_kind(c, "lambda_literal");
-                if (!ts_node_is_null(inner)) {
-                    lambda = inner;
-                }
-            }
-            break;
-        }
-    }
-    if (ts_node_is_null(lambda)) {
-        return;
-    }
-    /* Receiver type for `it` and DSL `this`:
-     *   - If callee is `recv.fn` and the resolved fn has a
-     *     `lambda_receiver:` decorator hint stamped at registration, use
-     *     that as the lambda's `this` (DSL builders).
-     *   - Otherwise pass the navigation receiver's type as `it`.
-     */
-    const CBMType *recv_t = NULL;
-    TSNode callee = ts_node_named_child(call_node, 0);
-    if (kt_node_is(callee, "navigation_expression")) {
-        TSNode rcv_node = ts_node_named_child(callee, 0);
-        const CBMType *outer_recv = kotlin_eval_expr_type(ctx, rcv_node);
-        const char *outer_qn = kt_type_qn_of(outer_recv);
-        if (outer_qn) {
-            TSNode sel = kt_nav_member_node(callee);
-            char *member = kt_node_text(ctx, sel);
-            if (member) {
-                const CBMRegisteredFunc *rf = kotlin_lookup_method(ctx, outer_qn, member);
-                if (rf && rf->decorator_qns) {
-                    for (int i = 0; rf->decorator_qns[i]; i++) {
-                        const char *d = rf->decorator_qns[i];
-                        if (strncmp(d, "lambda_receiver:", 16) == 0) {
-                            recv_t = cbm_type_named(ctx->arena, d + 16);
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-        if (!recv_t) {
-            recv_t = outer_recv;
-        }
-    } else if (kt_node_is(callee, "identifier") || kt_node_is(callee, "simple_identifier")) {
-        /* Bare-fun call: check the resolved function's lambda receiver. */
-        char *fname = kt_node_text(ctx, callee);
-        if (fname) {
-            const char *fn_qn = kotlin_resolve_function_name(ctx, fname);
-            if (fn_qn && ctx->registry) {
-                const CBMRegisteredFunc *rf = cbm_registry_lookup_func(ctx->registry, fn_qn);
-                if (rf && rf->decorator_qns) {
-                    for (int i = 0; rf->decorator_qns[i]; i++) {
-                        const char *d = rf->decorator_qns[i];
-                        if (strncmp(d, "lambda_receiver:", 16) == 0) {
-                            recv_t = cbm_type_named(ctx->arena, d + 16);
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-    }
-    kt_process_lambda(ctx, lambda, recv_t);
 }
 
 static void kt_process_statement(KotlinLSPContext *ctx, TSNode stmt) {
