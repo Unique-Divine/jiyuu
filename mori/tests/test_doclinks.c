@@ -1264,6 +1264,20 @@ TEST(doclinks_cs_rejected_scope) {
     ASSERT_NOT_NULL(empty);
     ASSERT_STR_EQ(marker, "cs1\n!\trejected\nQ\tHidden\nQ\tHidden\nQ\tGrüße\n");
     ASSERT_STR_EQ(empty, "cs1\n!\trejected\n");
+    const struct {
+        const char *stored;
+        const char *fresh;
+        int delta;
+    } changes[] = {
+        {marker, marker, CBM_DOCLINK_DELTA_LOCAL},
+        {marker, empty, CBM_DOCLINK_DELTA_GLOBAL},
+        {source->doc_scope, marker, CBM_DOCLINK_DELTA_GLOBAL},
+        {source->doc_scope, source->doc_scope, CBM_DOCLINK_DELTA_LOCAL},
+    };
+    for (size_t i = 0; i < sizeof(changes) / sizeof(changes[0]); i++) {
+        int delta = resolver->scope_delta(changes[i].stored, changes[i].fresh, NULL, NULL);
+        ASSERT_EQ(delta, changes[i].delta);
+    }
     cbm_free(CBM_MEM_CLASS_OTHER, empty);
 
     const char *prefix = "cs1\n!\trejected\nQ\t";
@@ -1853,12 +1867,17 @@ TEST(doclinks_cs_namespaces) {
                   "namespace Catalog.Grüße { public class NonAscii { } }\n");
     th_write_file(TH_PATH(tmp, "tests/Hidden.cs"),
                   "namespace Catalog.Tests { public class Hidden { } }\n");
+    th_write_file(TH_PATH(tmp, "System.cs"),
+                  "namespace System { public class FrameworkMarker { } }\n");
     th_write_file(TH_PATH(tmp, "Docs.cs"),
                   "using Alias = Catalog.Shared;\n"
+                  "using System;\n"
                   "/// <summary><see cref=\"Catalog.Row0.Item0\"/>\n"
                   "/// <see cref=\"Catalog.Row259.Item259\"/> <see cref=\"Alias.Thing\"/>\n"
                   "/// <see cref=\"global::Catalog.Shared.Other\"/>\n"
                   "/// <see cref=\"Catalog.Grüße.NonAscii\"/> <see cref=\"Catalog.Tests.Hidden\"/>\n"
+                  "/// <see cref=\"Catalog.Absent\"/> <see cref=\"System.Absent\"/>\n"
+                  "/// <see cref=\"FrameworkMarker\"/> <see cref=\"UnqualifiedMissing\"/>\n"
                   "/// <see cref=\"Catalog.Row1.Absent\"/></summary>\n"
                   "public class Docs { }\n");
 
@@ -1868,7 +1887,10 @@ TEST(doclinks_cs_namespaces) {
 
     char props[256];
     int n;
-    const char *targets[] = {"Rows.Item0", "Rows.Item259", "One.Thing", "Two.Other", "Two.NonAscii"};
+    const char *targets[] = {
+        "Rows.Item0", "Rows.Item259", "One.Thing", "Two.Other", "Two.NonAscii",
+        "System.FrameworkMarker",
+    };
     for (size_t i = 0; i < sizeof(targets) / sizeof(targets[0]); i++) {
         dm_edge(db, "Docs.Docs", targets[i], props, sizeof(props), &n);
         ASSERT_EQ(n, 1);
@@ -1878,6 +1900,11 @@ TEST(doclinks_cs_namespaces) {
     ASSERT_STR_EQ(reason, "test_only_target");
     dm_row(db, "Docs.cs", "Catalog.Row1.Absent", reason, sizeof(reason), NULL, 0);
     ASSERT_STR_EQ(reason, "missing");
+    const char *open_names[] = {"Catalog.Absent", "System.Absent", "UnqualifiedMissing"};
+    for (size_t i = 0; i < sizeof(open_names) / sizeof(open_names[0]); i++) {
+        dm_row(db, "Docs.cs", open_names[i], reason, sizeof(reason), NULL, 0);
+        ASSERT_STR_EQ(reason, "external");
+    }
     th_cleanup(tmp);
     PASS();
 }
