@@ -1517,6 +1517,74 @@ TEST(doclinks_cs_member_index) {
     PASS();
 }
 
+TEST(doclinks_cs_units_parity) {
+    char tmp[] = "/tmp/cbm_dlcs_units_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    const char project[] = "<Project Sdk=\"Microsoft.NET.Sdk\">\n</Project>\n";
+    th_write_file(TH_PATH(tmp, "kit/a/Kit.csproj"), project);
+    th_write_file(TH_PATH(tmp, "kit/b/Kit.csproj"), project);
+    th_write_file(TH_PATH(tmp, "kit/ref/Kit.csproj"), project);
+    th_write_file(TH_PATH(tmp, "app/App.csproj"), project);
+    th_write_file(TH_PATH(tmp, "app/Empty.cs"), "");
+    th_write_file(TH_PATH(tmp, "kit/a/Impl.cs"),
+                  "namespace Library { public class Widget { public void Work() { } } }\n");
+    th_write_file(TH_PATH(tmp, "kit/b/Impl.cs"),
+                  "namespace Library { public class Widget { public void Work() { } } }\n");
+    th_write_file(TH_PATH(tmp, "kit/ref/Stubs.cs"),
+                  "namespace Library {\n"
+                  "    public class Widget { public void StubOnly() { } }\n"
+                  "}\n");
+    th_write_file(TH_PATH(tmp, "kit/a/sub/Docs.cs"),
+                  "/// <summary><see cref=\"Library.Widget\"/>\n"
+                  "/// <see cref=\"Library.Widget.Work()\"/>\n"
+                  "/// <see cref=\"Library.Widget.StubOnly()\"/></summary>\n"
+                  "public class Docs { }\n");
+    th_write_file(TH_PATH(tmp, "app/Outside.cs"),
+                  "/// <summary><see cref=\"Library.Widget\"/>\n"
+                  "/// <see cref=\"Library.Widget.Work()\"/></summary>\n"
+                  "public class Outside { }\n");
+    th_write_file(TH_PATH(tmp, "shared/a/Defs.cs"),
+                  "namespace Library { public class Shared { } }\n");
+    th_write_file(TH_PATH(tmp, "shared/b/sub/Use.cs"),
+                  "/// <summary><see cref=\"Library.Shared\"/></summary>\n"
+                  "public class Use { }\n");
+
+    char rust_db[512];
+    char c_db[512];
+    snprintf(rust_db, sizeof(rust_db), "%s/rust.db", tmp);
+    snprintf(c_db, sizeof(c_db), "%s/c.db", tmp);
+    ASSERT_EQ(dm_index(tmp, rust_db, NULL), 0);
+    cbm_doclink_cs_test_use_c_units(true);
+    int rc = dm_index(tmp, c_db, NULL);
+    cbm_doclink_cs_test_use_c_units(false);
+    ASSERT_EQ(rc, 0);
+    char *rust = dm_doclink_state(rust_db);
+    char *c = dm_doclink_state(c_db);
+    ASSERT_NOT_NULL(rust);
+    ASSERT_NOT_NULL(c);
+    ASSERT_STR_EQ(rust, c);
+    free(rust);
+    free(c);
+
+    char props[256];
+    int n;
+    dm_edge(rust_db, "sub.Docs.Docs", "a.Impl.Widget", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    dm_edge(rust_db, "sub.Docs.Docs", "a.Impl.Widget.Work", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    dm_edge(rust_db, "sub.Docs.Docs", "ref.Stubs.Widget.StubOnly", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    dm_edge(rust_db, "sub.Use.Use", "a.Defs.Shared", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    char reason[80];
+    dm_row(rust_db, "app/Outside.cs", "Library.Widget", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "ambiguous");
+    dm_row(rust_db, "app/Outside.cs", "Library.Widget.Work()", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "ambiguous");
+    th_cleanup(tmp);
+    PASS();
+}
+
 /* ── Suite ───────────────────────────────────────────────────────── */
 
 SUITE(doclinks) {
@@ -1564,4 +1632,5 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_cs_import_indexes);
     RUN_TEST(doclinks_cs_namespaces);
     RUN_TEST(doclinks_cs_member_index);
+    RUN_TEST(doclinks_cs_units_parity);
 }
