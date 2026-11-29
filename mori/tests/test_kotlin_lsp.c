@@ -42,8 +42,6 @@ extern void cbm_kotlin_bind_assignment(KotlinLSPContext *ctx, CBMScope **scope,
                                         const CBMTypeRegistry *registry, const TSNode *assignment);
 extern void cbm_kotlin_invalidate_branch_aliases(KotlinLSPContext *ctx, CBMScope *scope,
                                                   const TSNode *node);
-extern void cbm_kotlin_bind_assignment_c(KotlinLSPContext *ctx, TSNode assignment);
-extern void cbm_kotlin_invalidate_branch_aliases_c(KotlinLSPContext *ctx, TSNode node);
 extern void cbm_kotlin_bind_function_parameters(KotlinLSPContext *ctx, CBMArena *arena,
                                                   CBMScope *scope, const CBMType *this_type,
                                                   const TSNode *function);
@@ -2802,7 +2800,7 @@ TEST(ktlsp_function_parameters_regression) {
     PASS();
 }
 
-TEST(ktlsp_assignment_alias_parity) {
+TEST(ktlsp_assignment_alias_regression) {
     const struct {
         const char *statement;
         bool branch;
@@ -2847,47 +2845,24 @@ TEST(ktlsp_assignment_alias_parity) {
             node = ts_node_named_descendant_for_byte_range(root, start, end);
             ASSERT_STR_EQ(cases[i].branch ? "if_expression" : "assignment", ts_node_type(node));
         }
-        CBMResolvedCallArray rust_calls = {0}, c_calls = {0};
-        KotlinLSPContext rust, c;
-        kotlin_lsp_init(&rust, &arena, source, len, &registry, "demo", "demo.Main", "demo", NULL,
-                        &rust_calls);
-        kotlin_lsp_init(&c, &arena, source, len, &registry, "demo", "demo.Main", "demo", NULL,
-                        &c_calls);
-        rust.enclosing_func_qn = c.enclosing_func_qn = "demo.check";
-        cbm_scope_bind_callable(rust.current_scope, "ref", type, "demo.original");
-        cbm_scope_bind_callable(c.current_scope, "ref", type, "demo.original");
-        rust.current_scope = cbm_scope_push(&arena, rust.current_scope);
-        c.current_scope = cbm_scope_push(&arena, c.current_scope);
+        CBMResolvedCallArray calls = {0};
+        KotlinLSPContext ctx;
+        kotlin_lsp_init(&ctx, &arena, source, len, &registry, "demo", "demo.Main", "demo", NULL,
+                        &calls);
+        ctx.enclosing_func_qn = "demo.check";
+        cbm_scope_bind_callable(ctx.current_scope, "ref", type, "demo.original");
+        ctx.current_scope = cbm_scope_push(&arena, ctx.current_scope);
         if (cases[i].branch) {
-            cbm_kotlin_invalidate_branch_aliases(&rust, rust.current_scope, &node);
-            cbm_kotlin_invalidate_branch_aliases_c(&c, node);
+            cbm_kotlin_invalidate_branch_aliases(&ctx, ctx.current_scope, &node);
         } else {
-            cbm_kotlin_bind_assignment(&rust, &rust.current_scope, &registry, &node);
-            cbm_kotlin_bind_assignment_c(&c, node);
+            cbm_kotlin_bind_assignment(&ctx, &ctx.current_scope, &registry, &node);
         }
-        ASSERT_STR_EQ(cbm_scope_lookup_callable(c.current_scope, "ref"),
-                      cbm_scope_lookup_callable(rust.current_scope, "ref"));
-        ASSERT_STR_EQ(cases[i].target, cbm_scope_lookup_callable(rust.current_scope, "ref"));
-        ASSERT_TRUE(cbm_scope_lookup_local(rust.current_scope, "ref") == NULL);
-        ASSERT_TRUE(cbm_scope_lookup_local(c.current_scope, "ref") == NULL);
-        ASSERT_TRUE(cbm_type_equal(type, cbm_scope_lookup(rust.current_scope, "ref")));
-        ASSERT_TRUE(cbm_type_equal(cbm_scope_lookup(c.current_scope, "ref"),
-                                   cbm_scope_lookup(rust.current_scope, "ref")));
-        ASSERT_EQ(c_calls.count, rust_calls.count);
-        ASSERT_EQ(cases[i].strategy != NULL, rust_calls.count);
-        if (rust_calls.count) {
-            const CBMResolvedCall *actual = &rust_calls.items[0];
-            const CBMResolvedCall *expected = &c_calls.items[0];
-            ASSERT_STR_EQ(expected->caller_qn, actual->caller_qn);
-            ASSERT_STR_EQ(expected->callee_qn, actual->callee_qn);
-            ASSERT_STR_EQ(expected->strategy, actual->strategy);
-            ASSERT_STR_EQ(expected->reason, actual->reason);
-            ASSERT_STR_EQ(expected->callee_sig, actual->callee_sig);
-            ASSERT_EQ(expected->kind, actual->kind);
-            ASSERT_TRUE(expected->confidence == actual->confidence);
-            ASSERT_EQ(expected->site_start_byte, actual->site_start_byte);
-            ASSERT_EQ(expected->site_end_byte, actual->site_end_byte);
-            ASSERT_EQ(expected->source_origin, actual->source_origin);
+        ASSERT_STR_EQ(cases[i].target, cbm_scope_lookup_callable(ctx.current_scope, "ref"));
+        ASSERT_TRUE(cbm_scope_lookup_local(ctx.current_scope, "ref") == NULL);
+        ASSERT_TRUE(cbm_type_equal(type, cbm_scope_lookup(ctx.current_scope, "ref")));
+        ASSERT_EQ(cases[i].strategy != NULL, calls.count);
+        if (calls.count) {
+            const CBMResolvedCall *actual = &calls.items[0];
             ASSERT_STR_EQ("demo.check", actual->caller_qn);
             ASSERT_STR_EQ("demo.replacement", actual->callee_qn);
             ASSERT_STR_EQ(cases[i].strategy, actual->strategy);
@@ -2906,7 +2881,7 @@ TEST(ktlsp_assignment_alias_parity) {
 /* ── suite registration ────────────────────────────────────── */
 
 SUITE(kotlin_lsp) {
-    RUN_TEST(ktlsp_assignment_alias_parity);
+    RUN_TEST(ktlsp_assignment_alias_regression);
     RUN_TEST(ktlsp_type_node_regression);
     RUN_TEST(ktlsp_builtins_regression);
     RUN_TEST(ktlsp_member_lookup_regression);

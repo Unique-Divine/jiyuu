@@ -2338,95 +2338,13 @@ extern void cbm_kotlin_bind_assignment(KotlinLSPContext *ctx, CBMScope **scope,
                                         const CBMTypeRegistry *registry, const TSNode *assignment);
 extern void cbm_kotlin_invalidate_branch_aliases(KotlinLSPContext *ctx, CBMScope *scope,
                                                   const TSNode *node);
-void cbm_kotlin_bind_assignment_c(KotlinLSPContext *ctx, TSNode assignment);
-void cbm_kotlin_invalidate_branch_aliases_c(KotlinLSPContext *ctx, TSNode node);
-
-static TSNode kt_bare_assignable_identifier_c(TSNode node) {
-    TSNode none;
-    memset(&none, 0, sizeof(none));
-    for (int depth = 0; depth < 5 && !ts_node_is_null(node); depth++) {
-        if (kt_node_is(node, "identifier") || kt_node_is(node, "simple_identifier")) {
-            return node;
-        }
-        const char *kind = ts_node_type(node);
-        if (strcmp(kind, "directly_assignable_expression") != 0 &&
-            strcmp(kind, "assignable_expression") != 0 &&
-            strcmp(kind, "parenthesized_directly_assignable_expression") != 0 &&
-            strcmp(kind, "expression") != 0 && strcmp(kind, "primary_expression") != 0 &&
-            strcmp(kind, "parenthesized_expression") != 0) {
-            return none;
-        }
-        if (ts_node_named_child_count(node) != 1)
-            return none;
-        node = ts_node_named_child(node, 0);
-    }
-    return none;
-}
 
 static void kt_bind_assignment_to_scope(KotlinLSPContext *ctx, TSNode assignment) {
     cbm_kotlin_bind_assignment(ctx, &ctx->current_scope, ctx->registry, &assignment);
 }
 
-void cbm_kotlin_bind_assignment_c(KotlinLSPContext *ctx, TSNode assignment) {
-    TSNode lhs = kt_field_named(assignment, "left");
-    TSNode rhs = kt_field_named(assignment, "right");
-    uint32_t nc = ts_node_named_child_count(assignment);
-    if (ts_node_is_null(lhs) && nc > 0)
-        lhs = ts_node_named_child(assignment, 0);
-    if (ts_node_is_null(rhs) && nc > 1)
-        rhs = ts_node_named_child(assignment, nc - 1);
-    lhs = kt_bare_assignable_identifier_c(lhs);
-    if (ts_node_is_null(lhs) || ts_node_is_null(rhs)) {
-        return;
-    }
-    char *name = kt_node_text(ctx, lhs);
-    if (!name || !cbm_scope_contains(ctx->current_scope, name))
-        return;
-
-    const char *callable_qn = kt_exact_callable_reference_target(ctx, rhs);
-    (void)kotlin_eval_expr_type(ctx, rhs);
-    if (callable_qn) {
-        cbm_scope_update_callable(ctx->current_scope, name, callable_qn);
-    } else {
-        /* Dynamic/branch reassignment invalidates an earlier exact alias. */
-        cbm_scope_update_callable(ctx->current_scope, name, NULL);
-    }
-}
-
 static void kt_invalidate_conditionally_assigned_aliases(KotlinLSPContext *ctx, TSNode node) {
     cbm_kotlin_invalidate_branch_aliases(ctx, ctx ? ctx->current_scope : NULL, &node);
-}
-
-void cbm_kotlin_invalidate_branch_aliases_c(KotlinLSPContext *ctx, TSNode node) {
-    if (!ctx || ts_node_is_null(node))
-        return;
-    const char *kind = ts_node_type(node);
-    if (strcmp(kind, "function_declaration") == 0 || strcmp(kind, "class_declaration") == 0 ||
-        strcmp(kind, "object_declaration") == 0 || strcmp(kind, "lambda_literal") == 0 ||
-        strcmp(kind, "anonymous_function") == 0) {
-        return;
-    }
-    if (strcmp(kind, "assignment") == 0) {
-        TSNode lhs = kt_field_named(node, "left");
-        if (ts_node_is_null(lhs) && ts_node_named_child_count(node) > 0) {
-            lhs = ts_node_named_child(node, 0);
-        }
-        lhs = kt_bare_assignable_identifier_c(lhs);
-        if (!ts_node_is_null(lhs)) {
-            char *name = kt_node_text(ctx, lhs);
-            if (name) {
-                /* The branch may or may not execute, so the post-merge value
-                 * no longer proves either the old or assigned callable. Keep
-                 * their occurrence-level references, but clear later alias use. */
-                cbm_scope_update_callable(ctx->current_scope, name, NULL);
-            }
-        }
-        return;
-    }
-    uint32_t nc = ts_node_named_child_count(node);
-    for (uint32_t i = 0; i < nc; i++) {
-        cbm_kotlin_invalidate_branch_aliases_c(ctx, ts_node_named_child(node, i));
-    }
 }
 
 /* Smart-cast inside `if (x is Foo)`. Detects pattern in stmt and binds
