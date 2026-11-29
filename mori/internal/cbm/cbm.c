@@ -4020,14 +4020,6 @@ typedef void (*DbtRelationSink)(void *context, const char *model, size_t model_l
 extern void mori_extract_dbt(const char *source, uint32_t source_len, const char *path,
                             const TSLanguage *grammar, void *context, DbtRelationSink sink);
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-static CBM_TLS bool dbt_use_c;
-
-void cbm_test_dbt_use_c(bool use_c) {
-    dbt_use_c = use_c;
-}
-#endif
-
 typedef struct {
     CBMExtractCtx *ctx;
     const char *model_qn;
@@ -4069,12 +4061,6 @@ static void store_dbt_relation(void *context, const char *model, size_t model_le
 }
 
 static void extract_dbt(CBMExtractCtx *ctx) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (dbt_use_c) {
-        cbm_extract_dbt(ctx);
-        return;
-    }
-#endif
     if (!ctx->source || ctx->source_len <= 0 || !ctx->rel_path) {
         return;
     }
