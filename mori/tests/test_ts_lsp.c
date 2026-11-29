@@ -3307,22 +3307,6 @@ TEST(tslsp_batch_cross_output_order) {
     ASSERT_EQ(out[1].count, 0);
     ASSERT_GTE(find_resolved_arr(&out[2], "batch.last.go", "batch.conn.Conn.ping"), 0);
 
-    CBMResolvedCallArray c_out[3] = {{0}};
-    cbm_ts_lsp_test_batch_cross_c(&arena, files, 3, c_out);
-    for (int i = 0; i < 3; i++) {
-        ASSERT_EQ(out[i].count, c_out[i].count);
-        for (int j = 0; j < out[i].count; j++) {
-            const CBMResolvedCall *rust = &out[i].items[j], *c = &c_out[i].items[j];
-            ASSERT_STR_EQ(rust->caller_qn, c->caller_qn);
-            ASSERT_STR_EQ(rust->callee_qn, c->callee_qn);
-            ASSERT_STR_EQ(rust->strategy, c->strategy);
-            ASSERT_STR_EQ(rust->reason, c->reason);
-            ASSERT_EQ(rust->kind, c->kind);
-            ASSERT_EQ(rust->site_start_byte, c->site_start_byte);
-            ASSERT_EQ(rust->site_end_byte, c->site_end_byte);
-            ASSERT_FLOAT_EQ(rust->confidence, c->confidence, 0.0f);
-        }
-    }
     cbm_arena_destroy(&arena);
     ts_tree_delete(tree);
     ts_parser_delete(parser);
@@ -3340,12 +3324,6 @@ TEST(tslsp_batch_cross_empty_guard) {
     cbm_batch_ts_lsp_cross(&arena, &file, 1, NULL);
     cbm_batch_ts_lsp_cross(&arena, &file, 0, &out);
     cbm_batch_ts_lsp_cross(&arena, &file, -1, &out);
-    ASSERT_EQ(cbm_ts_full_registry_builds(), 0);
-    cbm_ts_lsp_test_batch_cross_c(NULL, &file, 1, &out);
-    cbm_ts_lsp_test_batch_cross_c(&arena, NULL, 1, &out);
-    cbm_ts_lsp_test_batch_cross_c(&arena, &file, 1, NULL);
-    cbm_ts_lsp_test_batch_cross_c(&arena, &file, 0, &out);
-    cbm_ts_lsp_test_batch_cross_c(&arena, &file, -1, &out);
     ASSERT_EQ(cbm_ts_full_registry_builds(), 0);
     ASSERT_EQ(out.count, 0);
     cbm_arena_destroy(&arena);

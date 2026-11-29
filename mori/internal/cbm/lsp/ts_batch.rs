@@ -51,7 +51,7 @@ unsafe extern "C" {
 /// The caller lends both arrays of `count` rows and the arena, sources,
 /// definition lists, and any cached trees for the duration of the batch.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_ts_batch_cross(
+unsafe extern "C" fn cbm_batch_ts_lsp_cross(
     arena: *mut Arena,
     files: *const BatchFile,
     count: c_int,
