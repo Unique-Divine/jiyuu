@@ -942,9 +942,12 @@ TEST(doclinks_cs_reference_binding_parity) {
 
     char props[256];
     int n;
-    dm_edge(rust_db, "Docs.Docs", "Target.Target", props, sizeof(props), &n);
-    ASSERT_EQ(n, 1);
-    ASSERT_NOT_NULL(strstr(props, "\"count\":2"));
+    ASSERT_EQ(dm_count(rust_db, "SELECT count(*) FROM edges e JOIN nodes s ON s.id = e.source_id "
+                               "JOIN nodes t ON t.id = e.target_id WHERE e.type = 'MENTIONS' "
+                               "AND s.qualified_name LIKE '%.Docs.Docs' AND t.label = 'Class' "
+                               "AND t.qualified_name LIKE '%.Target.Target' "
+                               "AND json_extract(e.properties, '$.count') = 2"),
+              1);
     dm_edge(rust_db, "Docs.Docs", "Target.Target.Work", props, sizeof(props), &n);
     ASSERT_EQ(n, 1);
     ASSERT_NOT_NULL(strstr(props, "\"line\":4"));
