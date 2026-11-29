@@ -1,10 +1,14 @@
 //! Read namespace and use declarations for the PHP LSP context.
 
-use std::ffi::c_char;
+use std::ffi::{CStr, c_char};
 use std::ptr;
 
 use crate::native_tree::{BorrowedNode as Node, RawNode};
+use crate::php_names::{
+    cbm_arena_sprintf, cbm_php_scope_view, cbm_php_short_name, dotted,
+};
 use crate::php_resolver::native::{PhpContext, cbm_php_node_text};
+use crate::php_use_table::php_lsp_add_use;
 
 // Matches the use-kind constants in php_lsp.h.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -17,6 +21,10 @@ enum UseKind {
 
 unsafe extern "C" {
     fn cbm_php_set_namespace(ctx: *mut PhpContext, name: *const c_char);
+    fn cbm_php_set_normalized_namespace(
+        ctx: *mut PhpContext,
+        name: *const c_char,
+    );
     fn cbm_php_store_use(
         ctx: *mut PhpContext,
         name: &RawNode,
@@ -24,6 +32,59 @@ unsafe extern "C" {
         prefix: *const c_char,
         kind: UseKind,
     );
+}
+
+/// # Safety
+/// The live file context owns the namespace string. A non-null source name
+/// is terminated and lives through the call.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_php_set_namespace_rust(
+    ctx: *mut PhpContext,
+    name: *const c_char,
+) {
+    let normalized: *const c_char = if name.is_null() {
+        ptr::null()
+    } else {
+        let view = unsafe { cbm_php_scope_view(ctx) };
+        unsafe { dotted(view.arena, CStr::from_ptr(name).to_bytes()) }
+    };
+    unsafe { cbm_php_set_normalized_namespace(ctx, normalized) };
+}
+
+/// # Safety
+/// The file context, target and optional alias borrow the same live parsed
+/// source. A non-null prefix lives through the call.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_php_store_use_rust(
+    ctx: *mut PhpContext,
+    target: &RawNode,
+    alias: *const RawNode,
+    prefix: *const c_char,
+    kind: UseKind,
+) {
+    let mut full = unsafe { cbm_php_node_text(ctx, target) };
+    if full.is_null() {
+        return;
+    }
+    let arena = unsafe { cbm_php_scope_view(ctx) }.arena;
+    if !prefix.is_null() && unsafe { *prefix } != 0 {
+        full = unsafe {
+            cbm_arena_sprintf(arena, c"%s\\%s".as_ptr(), prefix, full)
+        };
+        if full.is_null() {
+            return;
+        }
+    }
+    let target = unsafe { dotted(arena, CStr::from_ptr(full).to_bytes()) };
+    let alias = unsafe { alias.as_ref() }.map_or(ptr::null(), |alias| unsafe {
+        cbm_php_node_text(ctx, alias)
+    });
+    let local = if alias.is_null() {
+        unsafe { cbm_php_short_name(target) }
+    } else {
+        alias
+    };
+    unsafe { php_lsp_add_use(ctx, local, target, kind as i32) };
 }
 
 fn use_kind(node: Node<'_>, fallback: UseKind) -> UseKind {

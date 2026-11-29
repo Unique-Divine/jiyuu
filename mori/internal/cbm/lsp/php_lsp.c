@@ -499,16 +499,31 @@ void cbm_php_set_class_scope(PHPLSPContext *ctx, const char *class_qn, const cha
 extern void cbm_php_collect_file_declarations(PHPLSPContext *ctx, const TSNode *root);
 extern void cbm_php_process_file(PHPLSPContext *ctx, const TSNode *root);
 extern void cbm_php_collect_declaration(PHPLSPContext *ctx, const TSNode *decl);
+extern void cbm_php_set_namespace_rust(PHPLSPContext *ctx, const char *name);
+extern void cbm_php_store_use_rust(PHPLSPContext *ctx, const TSNode *name_node,
+                                    const TSNode *alias_node, const char *prefix, int kind);
+void cbm_php_set_normalized_namespace(PHPLSPContext *ctx, const char *name);
 void cbm_php_set_namespace(PHPLSPContext *ctx, const char *name);
 void cbm_php_store_use(PHPLSPContext *ctx, const TSNode *name_node, const TSNode *alias_node,
                        const char *prefix, int kind);
 
+void cbm_php_set_normalized_namespace(PHPLSPContext *ctx, const char *name) {
+    ctx->current_namespace_qn = name;
+}
+
 void cbm_php_set_namespace(PHPLSPContext *ctx, const char *name) {
-    ctx->current_namespace_qn = cbm_php_ns_to_dot(ctx->arena, name);
+    if (ctx->use_c_declaration_names)
+        ctx->current_namespace_qn = cbm_php_ns_to_dot(ctx->arena, name);
+    else
+        cbm_php_set_namespace_rust(ctx, name);
 }
 
 void cbm_php_store_use(PHPLSPContext *ctx, const TSNode *name_node, const TSNode *alias_node,
                        const char *prefix, int kind) {
+    if (!ctx->use_c_declaration_names) {
+        cbm_php_store_use_rust(ctx, name_node, alias_node, prefix, kind);
+        return;
+    }
     const char *full = cbm_php_node_text(ctx, name_node);
     if (!full)
         return;
