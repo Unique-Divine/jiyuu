@@ -462,6 +462,34 @@ mod kotlin_function_declaration;
 mod kotlin_top_level_property;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_function_parameters.rs"]
+mod kotlin_function_parameters;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_assignments.rs"]
+mod kotlin_assignments;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_if_smart_cast.rs"]
+mod kotlin_if_smart_cast;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_when_smart_cast.rs"]
+mod kotlin_when_smart_cast;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_for_statement.rs"]
+mod kotlin_for_statement;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_lambda.rs"]
+mod kotlin_lambda;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_trailing_lambda.rs"]
+mod kotlin_trailing_lambda;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/kotlin_signature_types.rs"]
 mod kotlin_signature_types;
 
@@ -493,8 +521,24 @@ mod java_access;
 mod java_call;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_call_walk.rs"]
+mod java_call_walk;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_cross_defs.rs"]
+mod java_cross_defs;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/java_expression.rs"]
 mod java_expression;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_fields.rs"]
+mod java_fields;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_file_defs.rs"]
+mod java_file_defs;
 
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/java_lambda.rs"]
@@ -509,8 +553,20 @@ mod java_member_lookup;
 mod java_method;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_reference.rs"]
+mod java_reference;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_signature_patch.rs"]
+mod java_signature_patch;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/java_signature_text.rs"]
 mod java_signature_text;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_single_file.rs"]
+mod java_single_file;
 
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/java_statement.rs"]
@@ -765,6 +821,10 @@ mod ts_relater;
 mod ts_eval_memo;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/ts_work_budget.rs"]
+mod ts_work_budget;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/ts_conditional.rs"]
 mod ts_conditional;
 
@@ -843,6 +903,23 @@ mod ts_static_imports;
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/c_include_imports.rs"]
 mod c_include_imports;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/c_qualified_name.rs"]
+mod c_qualified_name;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/c_builtin_names.rs"]
+mod c_builtin_names;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/c_eval_memo.rs"]
+mod c_eval_memo;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/c_type_text.rs"]
+mod c_type_text;
+
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/csharp_imports.rs"]
 mod csharp_imports;
