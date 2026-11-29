@@ -64,7 +64,7 @@ extern const char *cbm_rust_path_leaf(const char *path);
 extern const char *cbm_rust_path_prelude(const char *name);
 extern void cbm_rust_path_strip_turbofish(char *path);
 extern void cbm_rust_path_strip_impl_args(char *path);
-static bool rust_type_derefs_to_first_arg(const char *type_qn);
+extern bool cbm_rust_derefs_to_first_arg(const char *type_qn);
 static const char *rust_lookup_type_param_bound(RustLSPContext *ctx, const char *name);
 static void rust_collect_bounds_from_text(RustLSPContext *ctx, const char *text);
 static void rust_record_type_param_bound(RustLSPContext *ctx, const char *param_name,
@@ -813,7 +813,7 @@ const CBMType *rust_eval_expr_type(RustLSPContext *ctx, TSNode node) {
                                  * `let b = Box::new(x); b.method()`
                                  * dispatches via Deref. */
                                 bool is_wrapper = strcmp(f->short_name, "new") == 0 &&
-                                                  rust_type_derefs_to_first_arg(f->receiver_type);
+                                                  cbm_rust_derefs_to_first_arg(f->receiver_type);
                                 if (is_wrapper && !ts_node_is_null(args_node)) {
                                     uint32_t anc = ts_node_named_child_count(args_node);
                                     if (anc > 0) {
@@ -869,7 +869,7 @@ const CBMType *rust_eval_expr_type(RustLSPContext *ctx, TSNode node) {
                                 /* Smart-pointer wrap: capture first arg
                                  * type into a TEMPLATE so Deref can peel. */
                                 if (strcmp(short_name, "new") == 0 &&
-                                    rust_type_derefs_to_first_arg(head) &&
+                                    cbm_rust_derefs_to_first_arg(head) &&
                                     !ts_node_is_null(args_node)) {
                                     uint32_t anc = ts_node_named_child_count(args_node);
                                     if (anc > 0) {
@@ -1539,7 +1539,167 @@ static const CBMType *rust_eval_member_access(RustLSPContext *ctx, const CBMType
  * 7. Method dispatch + field lookup
  * ════════════════════════════════════════════════════════════════════ */
 
+typedef struct {
+    const char *name;
+    const char *alias;
+    const char *const *fields;
+    const CBMType *const *field_types;
+    const char *const *embedded;
+    bool is_trait;
+} RustDispatchType;
+
+typedef struct {
+    const CBMRegisteredFunc *row;
+    const char *trait_name;
+    int index;
+    bool is_trait_impl;
+    bool is_abstract;
+} RustDispatchMethod;
+
+typedef struct {
+    const char *name;
+    const CBMType *first_argument;
+    bool is_template;
+} RustDispatchDeref;
+
+typedef bool (*RustMethodVisitor)(void *, const RustDispatchMethod *);
+typedef bool (*RustImplementerVisitor)(void *, const CBMRegisteredType *);
+
+_Static_assert(CBM_LSP_MAX_LOOKUP_DEPTH == 16, "keep the Rust dispatch depth in sync");
+
+RustDispatchType cbm_rust_dispatch_type(const CBMRegisteredType *row) {
+    return (RustDispatchType){
+        .name = row->qualified_name,
+        .alias = row->alias_of,
+        .fields = row->field_names,
+        .field_types = row->field_types,
+        .embedded = row->embedded_types,
+        .is_trait = row->is_interface,
+    };
+}
+
+RustDispatchDeref cbm_rust_dispatch_deref(const CBMType *ty) {
+    if (ty && ty->kind == CBM_TYPE_TEMPLATE) {
+        return (RustDispatchDeref){
+            .name = ty->data.template_type.template_name,
+            .first_argument = ty->data.template_type.arg_count > 0 &&
+                                      ty->data.template_type.template_args
+                                  ? ty->data.template_type.template_args[0]
+                                  : NULL,
+            .is_template = true,
+        };
+    }
+    return (RustDispatchDeref){
+        .name = ty && ty->kind == CBM_TYPE_NAMED ? ty->data.named.qualified_name : NULL,
+    };
+}
+
+const CBMTypeRegistry *cbm_rust_dispatch_fallback(const CBMTypeRegistry *registry) {
+    return registry->fallback;
+}
+
+void cbm_rust_dispatch_methods(const CBMTypeRegistry *registry, const char *receiver,
+                               const char *name, void *data, RustMethodVisitor visit) {
+    CBMMethodIter iter;
+    cbm_registry_methods(registry, receiver, name, &iter);
+    for (int index; (index = cbm_method_iter_next(&iter)) >= 0;) {
+        const CBMRegisteredFunc *row = &registry->funcs[index];
+        RustDispatchMethod method = {
+            .row = row,
+            .trait_name = row->impl_trait_qn,
+            .index = index,
+            .is_trait_impl = (row->flags & CBM_FUNC_FLAG_RUST_TRAIT_IMPL) != 0,
+            .is_abstract = (row->flags & CBM_FUNC_FLAG_RUST_ABSTRACT) != 0,
+        };
+        if (!visit(data, &method)) {
+            break;
+        }
+    }
+}
+
+void cbm_rust_dispatch_implementers(const CBMTypeRegistry *registry, const char *bare, void *data,
+                                    RustImplementerVisitor visit) {
+    if (!registry) {
+        return;
+    }
+    CBMTypeEmbedIter iter;
+    cbm_registry_types_by_embedded_bare(registry, bare, &iter);
+    for (int index; (index = cbm_type_embed_iter_next(&iter)) >= 0;) {
+        if (!visit(data, &registry->types[index])) {
+            break;
+        }
+    }
+}
+
+uint64_t cbm_rust_dispatch_memo_key(RustLSPContext *ctx, uint8_t site, const char *first,
+                                    const char *second) {
+    return ctx->registry && ctx->registry->read_only ? cbm_negmemo_key(site, first, second) : 0;
+}
+
+bool cbm_rust_dispatch_memo_contains(RustLSPContext *ctx, uint64_t key) {
+    return cbm_negmemo_contains(&ctx->neg_memo, key);
+}
+
+void cbm_rust_dispatch_memo_insert(RustLSPContext *ctx, uint64_t key) {
+    cbm_negmemo_insert(&ctx->neg_memo, ctx->arena, key);
+}
+
+extern const CBMType *cbm_rust_lookup_field(const CBMTypeRegistry *registry, const char *receiver,
+                                            const char *field, int depth);
+extern const CBMType *cbm_rust_deref_step(CBMArena *arena, const CBMTypeRegistry *registry,
+                                          const CBMType *ty);
+extern const CBMRegisteredFunc *cbm_rust_lookup_method(const CBMTypeRegistry *registry,
+                                                       const char *receiver, const char *name);
+extern const CBMRegisteredFunc *cbm_rust_lookup_method_in_trait(const CBMTypeRegistry *registry,
+                                                                const char *trait,
+                                                                const char *method,
+                                                                bool allow_abstract);
+extern const CBMRegisteredFunc *cbm_rust_resolve_trait_method(
+    RustLSPContext *ctx, const CBMTypeRegistry *registry, const char *receiver, const char *method,
+    int *out_count, bool *out_trait_dispatch);
+extern const CBMRegisteredFunc *cbm_rust_find_sole_trait_impl(
+    RustLSPContext *ctx, const CBMTypeRegistry *registry, const char *trait, const char *method,
+    int *out_count);
+
 static const CBMType *rust_lookup_field(RustLSPContext *ctx, const char *type_qn,
+                                        const char *field_name, int depth) {
+    return cbm_rust_lookup_field(ctx->registry, type_qn, field_name, depth);
+}
+
+static const CBMType *rust_deref_step(RustLSPContext *ctx, const CBMType *t) {
+    return cbm_rust_deref_step(ctx->arena, ctx->registry, t);
+}
+
+const CBMRegisteredFunc *rust_lookup_method(RustLSPContext *ctx, const char *type_qn,
+                                            const char *member_name) {
+    return cbm_rust_lookup_method(ctx->registry, type_qn, member_name);
+}
+
+static const CBMRegisteredFunc *rust_lookup_method_in_trait(RustLSPContext *ctx,
+                                                            const char *trait_qn,
+                                                            const char *method_name,
+                                                            bool allow_abstract) {
+    return cbm_rust_lookup_method_in_trait(ctx ? ctx->registry : NULL, trait_qn, method_name,
+                                           allow_abstract);
+}
+
+static const CBMRegisteredFunc *rust_resolve_trait_method(RustLSPContext *ctx,
+                                                          const char *receiver_type_qn,
+                                                          const char *method_name,
+                                                          int *out_impl_count,
+                                                          bool *out_trait_dispatch) {
+    return cbm_rust_resolve_trait_method(ctx, ctx ? ctx->registry : NULL, receiver_type_qn,
+                                         method_name, out_impl_count, out_trait_dispatch);
+}
+
+static const CBMRegisteredFunc *rust_find_sole_trait_impl(RustLSPContext *ctx,
+                                                          const char *trait_qn,
+                                                          const char *method_name, int *out_n) {
+    return cbm_rust_find_sole_trait_impl(ctx, ctx ? ctx->registry : NULL, trait_qn, method_name,
+                                         out_n);
+}
+
+const CBMType *cbm_rust_lookup_field_c(RustLSPContext *ctx, const char *type_qn,
                                         const char *field_name, int depth) {
     if (!type_qn || !field_name || depth > CBM_LSP_MAX_LOOKUP_DEPTH)
         return NULL;
@@ -1547,7 +1707,7 @@ static const CBMType *rust_lookup_field(RustLSPContext *ctx, const char *type_qn
     if (!rt)
         return NULL;
     if (rt->alias_of)
-        return rust_lookup_field(ctx, rt->alias_of, field_name, depth + 1);
+        return cbm_rust_lookup_field_c(ctx, rt->alias_of, field_name, depth + 1);
     if (rt->field_names) {
         for (int i = 0; rt->field_names[i]; i++) {
             if (strcmp(rt->field_names[i], field_name) == 0 && rt->field_types &&
@@ -1558,7 +1718,7 @@ static const CBMType *rust_lookup_field(RustLSPContext *ctx, const char *type_qn
     }
     if (rt->embedded_types) {
         for (int i = 0; rt->embedded_types[i]; i++) {
-            const CBMType *f = rust_lookup_field(ctx, rt->embedded_types[i], field_name, depth + 1);
+            const CBMType *f = cbm_rust_lookup_field_c(ctx, rt->embedded_types[i], field_name, depth + 1);
             if (f)
                 return f;
         }
@@ -1600,7 +1760,7 @@ static bool rust_type_derefs_to_first_arg(const char *type_qn) {
  * for a registered `embedded_types` entry whose tail is "Target=<U>" or,
  * for stdlib smart pointers, peel the first template arg. Returns NULL
  * if no Deref relationship is known. */
-static const CBMType *rust_deref_step(RustLSPContext *ctx, const CBMType *t) {
+const CBMType *cbm_rust_deref_step_c(RustLSPContext *ctx, const CBMType *t) {
     if (!t)
         return NULL;
     /* Smart pointers: Box<T>, Rc<T>, Arc<T>, etc. The grammar gives us a
@@ -1782,12 +1942,12 @@ static const CBMRegisteredFunc *rust_lookup_method_depth(RustLSPContext *ctx, co
     return NULL;
 }
 
-const CBMRegisteredFunc *rust_lookup_method(RustLSPContext *ctx, const char *type_qn,
+const CBMRegisteredFunc *cbm_rust_lookup_method_c(RustLSPContext *ctx, const char *type_qn,
                                             const char *member_name) {
     return rust_lookup_method_depth(ctx, type_qn, member_name, 0);
 }
 
-static const CBMRegisteredFunc *rust_lookup_method_in_trait(RustLSPContext *ctx,
+const CBMRegisteredFunc *cbm_rust_lookup_method_in_trait_c(RustLSPContext *ctx,
                                                             const char *trait_qn,
                                                             const char *method_name,
                                                             bool allow_abstract) {
@@ -1819,14 +1979,14 @@ static const CBMRegisteredFunc *rust_lookup_method_in_trait(RustLSPContext *ctx,
         RustLSPContext fallback_ctx = *ctx;
         fallback_ctx.registry = reg->fallback;
         fallback_ctx.use_rows = (CBMNameRows){0}; /* the copy must not grow ctx's chains */
-        return rust_lookup_method_in_trait(&fallback_ctx, trait_qn, method_name, allow_abstract);
+        return cbm_rust_lookup_method_in_trait_c(&fallback_ctx, trait_qn, method_name, allow_abstract);
     }
     return NULL;
 }
 
 /* Resolve an ordinary method call with Rust precedence: inherent first,
  * concrete trait override second, then an unambiguous trait default. */
-static const CBMRegisteredFunc *rust_resolve_trait_method(RustLSPContext *ctx,
+const CBMRegisteredFunc *cbm_rust_resolve_trait_method_c(RustLSPContext *ctx,
                                                           const char *receiver_type_qn,
                                                           const char *method_name,
                                                           int *out_impl_count,
@@ -1842,7 +2002,7 @@ static const CBMRegisteredFunc *rust_resolve_trait_method(RustLSPContext *ctx,
     const CBMRegisteredType *receiver_type = cbm_registry_lookup_type(reg, receiver_type_qn);
     if (receiver_type && receiver_type->is_interface) {
         const CBMRegisteredFunc *trait_method =
-            rust_lookup_method_in_trait(ctx, receiver_type_qn, method_name, true);
+            cbm_rust_lookup_method_in_trait_c(ctx, receiver_type_qn, method_name, true);
         if (trait_method && out_impl_count) {
             *out_impl_count = 2; /* dynamic/bound trait dispatch */
         }
@@ -1915,7 +2075,7 @@ static const CBMRegisteredFunc *rust_resolve_trait_method(RustLSPContext *ctx,
                 continue;
             }
             const CBMRegisteredFunc *candidate =
-                rust_lookup_method_in_trait(ctx, trait_qn, method_name, false);
+                cbm_rust_lookup_method_in_trait_c(ctx, trait_qn, method_name, false);
             if (!candidate) {
                 continue;
             }
@@ -1951,7 +2111,7 @@ static const CBMRegisteredFunc *rust_resolve_trait_method(RustLSPContext *ctx,
 // Type-level impl links are canonical full QNs. Concrete lookup additionally
 // requires the function's exact impl-trait provenance, so an inherent method
 // with the same receiver/name can never satisfy this trait-specific path.
-static const CBMRegisteredFunc *rust_find_sole_trait_impl(RustLSPContext *ctx, const char *trait_qn,
+const CBMRegisteredFunc *cbm_rust_find_sole_trait_impl_c(RustLSPContext *ctx, const char *trait_qn,
                                                           const char *method_name, int *out_n) {
     if (out_n)
         *out_n = 0;

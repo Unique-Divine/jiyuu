@@ -612,6 +612,10 @@ mod rust_imports;
 #[path = "../internal/cbm/lsp/rust_type_parse.rs"]
 mod rust_type_parse;
 
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/rust_dispatch.rs"]
+mod rust_dispatch;
+
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "../internal/cbm/lsp/c_field_lookup/mod.rs"]
 mod c_field_lookup;
