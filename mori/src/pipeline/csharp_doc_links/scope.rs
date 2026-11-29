@@ -5,6 +5,7 @@ mod namespaces;
 mod node_binding;
 mod rejected;
 mod signature;
+mod transactions;
 
 use super::NAME_CAPACITY;
 use crate::{ffi_output, native_graph_buffer::Node};

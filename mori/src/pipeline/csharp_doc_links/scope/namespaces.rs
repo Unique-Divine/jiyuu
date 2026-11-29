@@ -7,32 +7,36 @@ use std::ffi::{CStr, c_char, c_int, c_void};
 use std::io::Write as _;
 use std::{ptr, slice};
 
-const KEY_CAPACITY: usize = NAME_CAPACITY + 16;
+pub(super) const KEY_CAPACITY: usize = NAME_CAPACITY + 16;
 const INITIAL_CAPACITY: c_int = 256;
 
 #[repr(C)]
-struct Namespace {
-    parent: c_int,
+pub(super) struct Namespace {
+    pub(super) parent: c_int,
     depth: c_int,
-    name: *const c_char,
-    declared: bool,
-    product: bool,
+    pub(super) name: *const c_char,
+    pub(super) declared: bool,
+    pub(super) product: bool,
     standard: bool,
 }
 
 #[repr(C)]
-struct NamespaceTable {
-    rows: *mut *mut Namespace,
-    count: *mut c_int,
+pub(super) struct NamespaceTable {
+    pub(super) rows: *mut *mut Namespace,
+    pub(super) count: *mut c_int,
     capacity: *mut c_int,
-    keys: *mut HashTable,
+    pub(super) keys: *mut HashTable,
     index: *mut c_void,
     allocate: unsafe extern "C" fn(*mut c_void, usize) -> *mut c_void,
     duplicate:
         unsafe extern "C" fn(*mut c_void, *const c_char, usize) -> *const c_char,
 }
 
-fn format_key(output: &mut [u8], parent: c_int, name: &[u8]) -> Option<usize> {
+pub(super) fn format_key(
+    output: &mut [u8],
+    parent: c_int,
+    name: &[u8],
+) -> Option<usize> {
     if name.is_empty() || name.len() >= NAME_CAPACITY {
         return None;
     }
@@ -130,7 +134,11 @@ impl NamespaceTable {
         Some(id)
     }
 
-    fn make_path(&self, start: c_int, mut path: &[u8]) -> Option<c_int> {
+    pub(super) fn make_path(
+        &self,
+        start: c_int,
+        mut path: &[u8],
+    ) -> Option<c_int> {
         let mut current = start;
         while current >= 0 && !path.is_empty() {
             if self.depth(current) >= MAX_NEST {
