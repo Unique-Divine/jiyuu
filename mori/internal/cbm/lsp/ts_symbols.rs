@@ -60,7 +60,7 @@ pub(crate) struct Context {
 impl Context {
     pub(crate) fn has_binding(&self, name: *const c_char) -> bool {
         // SAFETY: The lookup borrows this resolver's lexical scopes and name.
-        !unsafe { cbm_rust_ts_scope_binding_owner(self.scope, name) }.is_null()
+        !unsafe { scope_binding_owner(self.scope, name) }.is_null()
     }
 
     fn named(&self, name: *const c_char) -> Type {
@@ -173,9 +173,7 @@ impl Context {
     pub(crate) fn identifier(&self, name: &CStr) -> Type {
         // SAFETY: The caller lends the live lexical scopes and input name.
         let scoped = unsafe { cbm_scope_lookup(self.scope, name.as_ptr()) };
-        if !unsafe { cbm_rust_ts_scope_binding_owner(self.scope, name.as_ptr()) }
-            .is_null()
-        {
+        if !unsafe { scope_binding_owner(self.scope, name.as_ptr()) }.is_null() {
             return if scoped.is_null() {
                 unsafe { cbm_type_unknown() }
             } else {
@@ -213,10 +211,8 @@ impl Context {
 
     fn exact_imported(&self, name: &CStr) -> *const RegisteredFunc {
         if self.registry.is_null()
-            || !unsafe {
-                cbm_rust_ts_scope_binding_owner(self.scope, name.as_ptr())
-            }
-            .is_null()
+            || !unsafe { scope_binding_owner(self.scope, name.as_ptr()) }
+                .is_null()
         {
             return null();
         }
@@ -241,8 +237,8 @@ impl Context {
 
 /// # Safety
 /// Non-null inputs borrow the scope chain and a C string for this call.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_ts_scope_binding_owner(
+/// An unknown local still owns its name and blocks import promotion.
+unsafe fn scope_binding_owner(
     mut scope: *const Scope,
     name: *const c_char,
 ) -> *const Scope {
@@ -293,7 +289,7 @@ pub(crate) unsafe extern "C" fn cbm_rust_ts_exact_same_module_function(
     if ctx.registry.is_null()
         || ctx.module_qn.is_null()
         || name.is_null()
-        || !unsafe { cbm_rust_ts_scope_binding_owner(ctx.scope, name) }.is_null()
+        || !unsafe { scope_binding_owner(ctx.scope, name) }.is_null()
     {
         return null();
     }
@@ -593,7 +589,7 @@ unsafe extern "C" fn cbm_rust_ts_block_shadowed_usage(
     }
     // SAFETY: All pointers borrow the resolver, source tree and exact usage rows.
     unsafe {
-        let owner = cbm_rust_ts_scope_binding_owner(scope, name);
+        let owner = scope_binding_owner(scope, name);
         if owner.is_null() {
             return;
         }

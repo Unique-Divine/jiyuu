@@ -6522,7 +6522,7 @@ TEST(tslsp_jsx_port_unresolved_imports) {
                           expected, 3);
 }
 
-static int check_shadow_usage(bool legacy, int fixture) {
+static int check_shadow_usage(int fixture) {
     const char *source = "function go() { accept(run); accept(run); }";
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
@@ -6565,7 +6565,7 @@ static int check_shadow_usage(bool legacy, int fixture) {
     rows[5].ref_name = "other";
     CBMUsageArray usages = {.items = rows, .count = fixture == 0 ? 0 : 8, .cap = 8};
     ctx.usages = &usages;
-    cbm_ts_lsp_test_block_shadow(&ctx, "run", site, legacy);
+    cbm_ts_lsp_test_block_shadow(&ctx, "run", site);
 
     for (int i = 0; i < 8; i++) {
         ASSERT_EQ(rows[i].semantic_reference_blocked, i == 6 && fixture >= 2);
@@ -6577,17 +6577,10 @@ static int check_shadow_usage(bool legacy, int fixture) {
     PASS();
 }
 
-#define CHECK_SHADOW_USAGE(fixture)                                                                \
-    do {                                                                                           \
-        ASSERT_EQ(check_shadow_usage(true, (fixture)), 0);                                          \
-        return check_shadow_usage(false, (fixture));                                               \
-    } while (0)
-
-TEST(tslsp_shadow_usage_empty) { CHECK_SHADOW_USAGE(0); }
-TEST(tslsp_shadow_usage_unbound) { CHECK_SHADOW_USAGE(1); }
-TEST(tslsp_shadow_usage_first_exact_module) { CHECK_SHADOW_USAGE(2); }
-TEST(tslsp_shadow_usage_first_exact_local) { CHECK_SHADOW_USAGE(3); }
-#undef CHECK_SHADOW_USAGE
+TEST(tslsp_shadow_usage_empty) { return check_shadow_usage(0); }
+TEST(tslsp_shadow_usage_unbound) { return check_shadow_usage(1); }
+TEST(tslsp_shadow_usage_first_exact_module) { return check_shadow_usage(2); }
+TEST(tslsp_shadow_usage_first_exact_local) { return check_shadow_usage(3); }
 
 /* ── Suite registration ────────────────────────────────────────────────────── */
 
