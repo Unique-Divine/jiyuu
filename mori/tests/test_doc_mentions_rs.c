@@ -3,7 +3,7 @@
  *
  * Extraction (internal/cbm/doclink_rs.c): which text is a link, the path
  * grammar, the scope blob of a source file and of a Cargo manifest.
- * Resolution (src/pipeline/doc_links_rs.c): every pipeline test indexes a real
+ * Resolution (src/pipeline/rust_doc_index.rs): every pipeline test indexes a real
  * fixture through cbm_pipeline_run and reads the published database (helpers:
  * test_doc_mentions_helpers.h).
  */

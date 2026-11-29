@@ -1426,9 +1426,8 @@ bool cbm_lang_resolution_compatible(CBMLanguage caller, CBMLanguage target) {
            (target == CBM_LANG_PYTHON && cf == XL_FAM_OBJECTSCRIPT);
 }
 
-/* Synthetic definition sources minted by a language's own LSP layer
- * (py_builtins.c, kotlin_builtins.c). They have no real file to detect, but
- * their language is a fact of the injecting LSP. */
+/* Python and Kotlin LSP passes assign synthetic paths to their builtin
+ * definitions. Derive the language from that path. */
 CBMLanguage cbm_registry_synthetic_path_language(const char *file_path) {
     if (!file_path) {
         return CBM_LANG_COUNT;
