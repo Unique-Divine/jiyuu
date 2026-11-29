@@ -5,6 +5,7 @@
 #include "foundation/mem_core.h"   // class accounting for the bound allocators
 #include "foundation/mem_events.h" // waste sanitizer: the bound allocators bypass every observer
 #include "foundation/log.h"        // cbm_log_warn -- extract.lsp.skipped
+#include "foundation/sanitized.h"
 #include "cbm.h"
 #include "arena.h"   // CBMArena, cbm_arena_init/alloc/strdup/destroy
 #include "graphql_extract.h"
@@ -3881,6 +3882,63 @@ static void cbm_swift_type_imports(CBMFileResult *result, CBMLanguage language) 
     }
 }
 
+typedef void (*DbtRelationSink)(void *context, const char *model, size_t model_len,
+                                 const char *name, size_t name_len, uint32_t first, uint32_t end);
+extern void mori_extract_dbt(const char *source, uint32_t source_len, const char *path,
+                            const TSLanguage *grammar, void *context, DbtRelationSink sink);
+
+typedef struct {
+    CBMExtractCtx *ctx;
+    const char *model_qn;
+} DbtResult;
+
+static void store_dbt_relation(void *context, const char *model, size_t model_len, const char *name,
+                              size_t name_len, uint32_t first, uint32_t end) {
+    DbtResult *result = context;
+    CBMExtractCtx *ctx = result->ctx;
+    CBM_MSAN_WRITTEN(name, name_len);
+    const char *relation = cbm_arena_strndup(ctx->arena, name, name_len);
+    if (!relation) {
+        return;
+    }
+    if (!result->model_qn) {
+        CBM_MSAN_WRITTEN(model, model_len);
+        const char *stem = cbm_arena_strndup(ctx->arena, model, model_len);
+        if (!stem) {
+            return;
+        }
+        result->model_qn = cbm_fqn_compute(ctx->arena, ctx->project, ctx->rel_path, stem);
+        if (!result->model_qn) {
+            return;
+        }
+        cbm_defs_push(&ctx->result->defs, ctx->arena,
+                      (CBMDefinition){.name = stem,
+                                      .qualified_name = result->model_qn,
+                                      .label = "Model",
+                                      .file_path = ctx->rel_path,
+                                      .start_line = TS_LINE_OFFSET,
+                                      .end_line = ts_node_end_point(ctx->root).row + TS_LINE_OFFSET,
+                                      .is_exported = true});
+    }
+    cbm_usages_push(&ctx->result->usages, ctx->arena,
+                    (CBMUsage){.ref_name = relation,
+                               .enclosing_func_qn = result->model_qn,
+                               .site_start_byte = first,
+                               .site_end_byte = end});
+}
+
+static void extract_dbt(CBMExtractCtx *ctx) {
+    if (!ctx->source || ctx->source_len <= 0 || !ctx->rel_path) {
+        return;
+    }
+    const TSLanguage *grammar = cbm_ts_language(CBM_LANG_JINJA2);
+    if (grammar) {
+        DbtResult result = {.ctx = ctx};
+        mori_extract_dbt(ctx->source, (uint32_t)ctx->source_len, ctx->rel_path, grammar, &result,
+                         store_dbt_relation);
+    }
+}
+
 typedef struct {
     const char *bytes;
     size_t len;
@@ -4322,7 +4380,7 @@ static CBMFileResult *extract_file_ex_body(const char *source, int source_len, C
     // which the SQL grammar cannot read. Self-gated — SQL files only, and only
     // those carrying a real dbt builtin call.
     if (ctx.language == CBM_LANG_SQL) {
-        cbm_extract_dbt(&ctx);
+        extract_dbt(&ctx);
     }
 
     // LSP type-aware call/usage resolution (per-file). Runs in every mode;

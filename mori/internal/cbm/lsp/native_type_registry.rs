@@ -42,6 +42,16 @@ unsafe extern "C" {
         len: usize,
     ) -> *mut c_char;
 
+    pub(crate) fn cbm_arena_strdup(
+        arena: *mut Arena,
+        name: *const c_char,
+    ) -> *mut c_char;
+
+    pub(crate) fn cbm_registry_finalize_into(
+        registry: *mut TypeRegistry,
+        arena: *mut Arena,
+    );
+
     // The registry owns the returned rows; callers keep it alive while they
     // borrow them.
     pub(crate) fn cbm_registry_lookup_type(
