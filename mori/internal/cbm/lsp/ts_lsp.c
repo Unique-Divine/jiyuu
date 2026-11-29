@@ -1025,7 +1025,8 @@ const CBMType *ts_eval_expr_type(TSLSPContext *ctx, TSNode node) {
 // Naming convention: ctx->import_module_qns[i] is the imported module's QN (e.g.
 // "test.conn"); to get the full type QN, we append the local-binding name. Falls back
 // to the original type if no match.
-static const CBMType *resolve_type_with_imports(TSLSPContext *ctx, const CBMType *t) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+static const CBMType *resolve_type_with_imports_c(TSLSPContext *ctx, const CBMType *t) {
     if (!t || !ctx)
         return t;
 
@@ -1065,7 +1066,7 @@ static const CBMType *resolve_type_with_imports(TSLSPContext *ctx, const CBMType
         if (!new_args)
             return t;
         for (int i = 0; i < ac; i++) {
-            new_args[i] = resolve_type_with_imports(ctx, t->data.template_type.template_args[i]);
+            new_args[i] = resolve_type_with_imports_c(ctx, t->data.template_type.template_args[i]);
         }
         new_args[ac] = NULL;
         return cbm_type_template(ctx->arena, t->data.template_type.template_name, new_args, ac);
@@ -1079,7 +1080,7 @@ static const CBMType *resolve_type_with_imports(TSLSPContext *ctx, const CBMType
         if (!new_members)
             return t;
         for (int i = 0; i < mc; i++) {
-            new_members[i] = resolve_type_with_imports(ctx, t->data.union_type.members[i]);
+            new_members[i] = resolve_type_with_imports_c(ctx, t->data.union_type.members[i]);
         }
         new_members[mc] = NULL;
         return t->kind == CBM_TYPE_UNION ? cbm_type_union(ctx->arena, new_members, mc)
@@ -1087,6 +1088,25 @@ static const CBMType *resolve_type_with_imports(TSLSPContext *ctx, const CBMType
     }
     return t;
 }
+#endif
+
+extern const CBMType *cbm_rust_ts_rewrite_import_types(
+    const TSSymbolContext *ctx, const CBMType *type,
+    TSRelaterTypeView (*view_type)(const CBMType *));
+
+static const CBMType *resolve_type_with_imports(TSLSPContext *ctx, const CBMType *type) {
+    if (!ctx || !type)
+        return type;
+    TSSymbolContext symbols = ts_symbol_context(ctx);
+    return cbm_rust_ts_rewrite_import_types(&symbols, type, ts_type_view);
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+const CBMType *cbm_ts_lsp_test_rewrite_import_types(TSLSPContext *ctx, const CBMType *type,
+                                                     bool legacy) {
+    return legacy ? resolve_type_with_imports_c(ctx, type) : resolve_type_with_imports(ctx, type);
+}
+#endif
 
 const CBMType *ts_parse_type_node(TSLSPContext *ctx, TSNode node) {
     if (!ctx || ts_node_is_null(node))

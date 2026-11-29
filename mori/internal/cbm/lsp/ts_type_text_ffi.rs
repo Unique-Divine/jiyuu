@@ -47,7 +47,7 @@ unsafe extern "C" {
         members: *const Type,
         count: c_int,
     ) -> Type;
-    fn cbm_type_intersection(
+    pub(crate) fn cbm_type_intersection(
         arena: Arena,
         members: *const Type,
         count: c_int,

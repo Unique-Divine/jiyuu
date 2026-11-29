@@ -16,7 +16,7 @@ pub(crate) const TUPLE: c_uint = 10;
 pub(crate) const TYPE_PARAM: c_uint = 11;
 pub(crate) const TEMPLATE: c_uint = 14;
 pub(crate) const UNION: c_uint = 16;
-const INTERSECTION: c_uint = 21;
+pub(crate) const INTERSECTION: c_uint = 21;
 const LITERAL: c_uint = 22;
 pub(crate) const INFER: c_uint = 28;
 

@@ -2,14 +2,20 @@
 
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr::null;
+use std::slice;
 
 use crate::go_eval::native::{Type, cbm_type_named, cbm_type_unknown};
 use crate::native_tree::RawNode;
 use crate::native_type_registry::{
-    RegisteredFunc, TypeRegistry, cbm_registry_lookup_func,
+    RegisteredFunc, TypeRegistry, cbm_arena_alloc, cbm_registry_lookup_func,
     cbm_registry_lookup_type,
 };
 use crate::node_helpers::cbm_node_text;
+
+use crate::ts_relater::{INTERSECTION, NAMED, TEMPLATE, UNION, ViewType};
+use crate::ts_type_text::ffi::{
+    cbm_type_intersection, cbm_type_template, cbm_type_union, mark_written,
+};
 
 #[repr(C)]
 struct Scope {
@@ -495,4 +501,85 @@ unsafe extern "C" fn cbm_rust_ts_lookup_namespace_call(
         }
         target
     }
+}
+
+impl Context {
+    fn resolve_type_imports(&self, ty: Type, view_type: ViewType) -> Type {
+        if ty.is_null() {
+            return ty;
+        }
+        // SAFETY: The type is live in the resolver's arena.
+        let shape = unsafe { view_type(ty) };
+        if shape.kind == NAMED {
+            let Some(name) = shape.name() else {
+                return ty;
+            };
+            let full = name.to_bytes();
+            let bare = match full.iter().rposition(|&byte| byte == b'.') {
+                Some(dot) => CStr::from_bytes_with_nul(
+                    &name.to_bytes_with_nul()[dot + 1..],
+                )
+                .expect("suffix of a C string has one terminator"),
+                None => {
+                    if !self.module_qn.is_null() {
+                        let local = self.joined(self.module_qn, name.as_ptr());
+                        if self.has_type(local) {
+                            return self.named(local);
+                        }
+                    }
+                    name
+                }
+            };
+            return self.import_modules(bare).next().map_or(ty, |module| {
+                self.named(self.imported_qn(module, self.alias(bare.as_ptr())))
+            });
+        }
+        if !matches!(shape.kind, TEMPLATE | UNION | INTERSECTION)
+            || shape.children.is_null()
+            || shape.count <= 0
+        {
+            return ty;
+        }
+
+        let count = shape.count as usize + 1;
+        let Some(bytes) = count.checked_mul(size_of::<Type>()) else {
+            return ty;
+        };
+        // SAFETY: The resolver lends an arena that remains live through the recursion.
+        let args =
+            unsafe { cbm_arena_alloc(self.arena.cast(), bytes).cast::<Type>() };
+        if args.is_null() {
+            return ty;
+        }
+        for (index, &child) in shape.children().iter().enumerate() {
+            let resolved = self.resolve_type_imports(child, view_type);
+            // SAFETY: Only initialized child pointers are written within the allocation.
+            unsafe { args.add(index).write(resolved) };
+        }
+        // SAFETY: The list has exactly shape.count initialized entries and a terminator.
+        unsafe {
+            args.add(count - 1).write(null());
+            mark_written(slice::from_raw_parts(args, count));
+            match shape.kind {
+                TEMPLATE => {
+                    cbm_type_template(self.arena, shape.name, args, shape.count)
+                }
+                UNION => cbm_type_union(self.arena, args, shape.count),
+                _ => cbm_type_intersection(self.arena, args, shape.count),
+            }
+        }
+    }
+}
+
+/// # Safety
+/// C lends a live context, optional arena type, and a reader for native types.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_rust_ts_rewrite_import_types(
+    ctx: *const Context,
+    ty: Type,
+    view_type: ViewType,
+) -> Type {
+    // SAFETY: The pointer is either null or borrowed for the recursive walk.
+    unsafe { ctx.as_ref() }
+        .map_or(ty, |ctx| ctx.resolve_type_imports(ty, view_type))
 }
