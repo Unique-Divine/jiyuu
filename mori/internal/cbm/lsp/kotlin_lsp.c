@@ -996,6 +996,62 @@ void cbm_kotlin_register_top_level_alias(KotlinLSPContext *ctx, const char *qual
     cbm_registry_add_type((CBMTypeRegistry *)ctx->registry, type);
 }
 
+extern const char **cbm_kotlin_inheritance(KotlinLSPContext *ctx, CBMArena *arena,
+                                           const TSNode *declaration, bool class_decl);
+const char **cbm_kotlin_inheritance_c(KotlinLSPContext *ctx, const TSNode *declaration,
+                                     bool class_decl);
+
+const char **cbm_kotlin_inheritance_c(KotlinLSPContext *ctx, const TSNode *declaration,
+                                     bool class_decl) {
+    if (ts_node_is_null(*declaration)) {
+        return NULL;
+    }
+    TSNode delegation = kt_child_kind(*declaration, "delegation_specifiers");
+    TSNode container = ts_node_is_null(delegation) ? *declaration : delegation;
+    const char *parents[16];
+    int count = 0;
+    uint32_t nc = ts_node_named_child_count(container);
+    for (uint32_t i = 0; i < nc && count < 15; i++) {
+        TSNode child = ts_node_named_child(container, i);
+        if (!kt_node_is(child, "delegation_specifier")) {
+            continue;
+        }
+        TSNode type = kt_find_descendant_kind(child, "user_type", 4);
+        if (class_decl && ts_node_is_null(type)) {
+            type = kt_find_descendant_kind(child, "constructor_invocation", 4);
+            if (!ts_node_is_null(type)) {
+                type = kt_find_descendant_kind(type, "user_type", 3);
+            }
+        }
+        if (ts_node_is_null(type)) {
+            continue;
+        }
+        char *text = kt_node_text(ctx, type);
+        if (!text) {
+            continue;
+        }
+        char *generic = strchr(text, '<');
+        if (generic) {
+            *generic = '\0';
+        }
+        const char *resolved = kotlin_resolve_class_name(ctx, text);
+        if (resolved) {
+            parents[count++] = resolved;
+        }
+    }
+    if (count == 0) {
+        return NULL;
+    }
+    const char **embedded = cbm_arena_alloc(ctx->arena, (size_t)(count + 1) * sizeof(*embedded));
+    if (embedded) {
+        for (int i = 0; i < count; i++) {
+            embedded[i] = parents[i];
+        }
+        embedded[count] = NULL;
+    }
+    return embedded;
+}
+
 static const char *kt_qn_for_class_decl(KotlinLSPContext *ctx, TSNode class_node) {
     TSNode name = kt_field_named(class_node, "name");
     if (ts_node_is_null(name)) {
@@ -1024,54 +1080,7 @@ static void kt_process_class_decl(KotlinLSPContext *ctx, TSNode node) {
     rt.qualified_name = class_qn;
     rt.short_name = kt_short(class_qn);
 
-    /* Collect inheritance. Older grammars wrap specifiers in a
-     * `delegation_specifiers` node; newer tree-sitter-kotlin places
-     * `delegation_specifier` directly under the class declaration. */
-    TSNode delegation = kt_child_kind(node, "delegation_specifiers");
-    {
-        TSNode dcontainer = ts_node_is_null(delegation) ? node : delegation;
-        const char *parents[16];
-        int parent_count = 0;
-        uint32_t dnc = ts_node_named_child_count(dcontainer);
-        for (uint32_t di = 0; di < dnc && parent_count < 15; di++) {
-            TSNode dc = ts_node_named_child(dcontainer, di);
-            if (kt_node_is(dc, "delegation_specifier")) {
-                /* Find user_type or constructor_invocation */
-                TSNode ut = kt_find_descendant_kind(dc, "user_type", 4);
-                if (ts_node_is_null(ut)) {
-                    ut = kt_find_descendant_kind(dc, "constructor_invocation", 4);
-                    if (!ts_node_is_null(ut)) {
-                        ut = kt_find_descendant_kind(ut, "user_type", 3);
-                    }
-                }
-                if (!ts_node_is_null(ut)) {
-                    char *name_text = kt_node_text(ctx, ut);
-                    if (name_text) {
-                        /* Strip generics */
-                        char *lt = strchr(name_text, '<');
-                        if (lt) {
-                            *lt = '\0';
-                        }
-                        const char *resolved = kotlin_resolve_class_name(ctx, name_text);
-                        if (resolved) {
-                            parents[parent_count++] = resolved;
-                        }
-                    }
-                }
-            }
-        }
-        if (parent_count > 0) {
-            const char **embedded = (const char **)cbm_arena_alloc(
-                ctx->arena, sizeof(const char *) * (size_t)(parent_count + 1));
-            if (embedded) {
-                for (int p = 0; p < parent_count; p++) {
-                    embedded[p] = parents[p];
-                }
-                embedded[parent_count] = NULL;
-                rt.embedded_types = embedded;
-            }
-        }
-    }
+    rt.embedded_types = cbm_kotlin_inheritance(ctx, ctx->arena, &node, true);
 
     /* Determine if interface */
     TSNode mods = kt_child_kind(node, "modifiers");
@@ -1288,46 +1297,7 @@ static void kt_process_object_decl(KotlinLSPContext *ctx, TSNode node, bool is_c
     rt.qualified_name = obj_qn;
     rt.short_name = kt_short(obj_qn);
 
-    /* Inheritance for object (delegation_specifiers wrapper in older grammars,
-     * else delegation_specifier directly under the object declaration). */
-    TSNode delegation = kt_child_kind(node, "delegation_specifiers");
-    {
-        TSNode dcontainer = ts_node_is_null(delegation) ? node : delegation;
-        const char *parents[16];
-        int parent_count = 0;
-        uint32_t dnc = ts_node_named_child_count(dcontainer);
-        for (uint32_t di = 0; di < dnc && parent_count < 15; di++) {
-            TSNode dc = ts_node_named_child(dcontainer, di);
-            if (!kt_node_is(dc, "delegation_specifier")) {
-                continue;
-            }
-            TSNode ut = kt_find_descendant_kind(dc, "user_type", 4);
-            if (!ts_node_is_null(ut)) {
-                char *t = kt_node_text(ctx, ut);
-                if (t) {
-                    char *lt = strchr(t, '<');
-                    if (lt) {
-                        *lt = '\0';
-                    }
-                    const char *resolved = kotlin_resolve_class_name(ctx, t);
-                    if (resolved) {
-                        parents[parent_count++] = resolved;
-                    }
-                }
-            }
-        }
-        if (parent_count > 0) {
-            const char **embedded = (const char **)cbm_arena_alloc(
-                ctx->arena, sizeof(const char *) * (size_t)(parent_count + 1));
-            if (embedded) {
-                for (int p = 0; p < parent_count; p++) {
-                    embedded[p] = parents[p];
-                }
-                embedded[parent_count] = NULL;
-                rt.embedded_types = embedded;
-            }
-        }
-    }
+    rt.embedded_types = cbm_kotlin_inheritance(ctx, ctx->arena, &node, false);
 
     rt.is_object = true; /* object / companion object → static-like member calls */
     cbm_registry_add_type((CBMTypeRegistry *)ctx->registry, rt);

@@ -15,7 +15,7 @@ unsafe extern "C" {
     fn cbm_type_is_unknown(ty: Type) -> bool;
 }
 
-fn child_kind<'tree>(
+pub(crate) fn child_kind<'tree>(
     parent: BorrowedNode<'tree>,
     kind: &CStr,
 ) -> Option<BorrowedNode<'tree>> {
