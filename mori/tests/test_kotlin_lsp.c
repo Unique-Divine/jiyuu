@@ -38,6 +38,10 @@
 #include <string.h>
 
 extern const TSLanguage *tree_sitter_kotlin(void);
+extern const char **cbm_kotlin_class_fields(KotlinLSPContext *ctx, CBMArena *arena,
+                                             const TSNode *declaration, const CBMType ***field_types);
+extern const char **cbm_kotlin_class_fields_c(KotlinLSPContext *ctx, const TSNode *declaration,
+                                               const CBMType ***field_types);
 extern const char **cbm_kotlin_inheritance(KotlinLSPContext *ctx, CBMArena *arena,
                                             const TSNode *declaration, bool class_decl);
 extern void cbm_kotlin_collect_top_level_decls(KotlinLSPContext *ctx, CBMArena *arena,
@@ -2408,6 +2412,100 @@ TEST(ktlsp_inheritance_regression) {
     PASS();
 }
 
+TEST(ktlsp_class_field_parity) {
+    char wide[2048] = "class Wide(val first: String) {\n";
+    size_t used = strlen(wide);
+    for (int j = 0; j < 65; j++) {
+        int written = snprintf(wide + used, sizeof(wide) - used, "    val f%d: Int = 0\n", j);
+        ASSERT_TRUE(written > 0 && (size_t)written < sizeof(wide) - used);
+        used += (size_t)written;
+    }
+    ASSERT_TRUE(sizeof(wide) - used >= sizeof("}\n"));
+    memcpy(wide + used, "}\n", sizeof("}\n"));
+    const struct {
+        const char *source;
+        size_t count;
+        const char *names[5];
+        const char *types[5];
+    } cases[] = {
+        {"", 0, {NULL}, {NULL}},
+        {"class Plain(value: String) {}\n", 0, {NULL}, {NULL}},
+        {"class Mixed(val first: String, plain: Int, var second: Boolean?) {\n"
+         "    private val annotated: Int = 0\n"
+         "    val inferred = \"text\"\n"
+         "    val unresolved = missing\n"
+         "}\n",
+         5, {"first", "second", "annotated", "inferred", "unresolved"},
+         {"kotlin.String", "kotlin.Boolean", "kotlin.Int", "kotlin.String", NULL}},
+        {"class Duplicate(val value: String) {\n    val value: Int = 0\n}\n",
+         2, {"value", "value"}, {"kotlin.String", "kotlin.Int"}},
+        {wide, 63, {NULL}, {NULL}},
+    };
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_kotlin()));
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    cbm_kotlin_stdlib_register(&registry, &arena);
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const char *source = cases[i].source;
+        int len = (int)strlen(source);
+        TSTree *tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)len);
+        ASSERT_NOT_NULL(tree);
+        TSNode root = ts_tree_root_node(tree);
+        ASSERT_TRUE(!ts_node_has_error(root));
+        TSNode declaration = ts_node_named_child(root, 0);
+        if (len != 0) {
+            ASSERT_TRUE(!ts_node_is_null(declaration));
+            ASSERT_STR_EQ("class_declaration", ts_node_type(declaration));
+        }
+        KotlinLSPContext ctx;
+        kotlin_lsp_init(&ctx, &arena, source, len, &registry, "demo", "demo.Main",
+                        "demo", "Main.kt", NULL);
+        const CBMType **types = NULL;
+        const char **names = cbm_kotlin_class_fields(&ctx, &arena, &declaration, &types);
+        const CBMType **reference_types = NULL;
+        const char **reference = cbm_kotlin_class_fields_c(&ctx, &declaration, &reference_types);
+        ASSERT_EQ(cases[i].count == 0, names == NULL);
+        ASSERT_EQ(cases[i].count == 0, types == NULL);
+        ASSERT_EQ(cases[i].count == 0, reference == NULL);
+        ASSERT_EQ(cases[i].count == 0, reference_types == NULL);
+        for (size_t j = 0; j < cases[i].count; j++) {
+            char field[16];
+            const char *name;
+            const char *qn;
+            if (source == wide) {
+                if (j > 0) {
+                    snprintf(field, sizeof(field), "f%zu", j - 1);
+                }
+                name = j == 0 ? "first" : field;
+                qn = j == 0 ? "kotlin.String" : "kotlin.Int";
+            } else {
+                name = cases[i].names[j];
+                qn = cases[i].types[j];
+            }
+            const CBMType *expected = qn ? cbm_type_named(&arena, qn) : cbm_type_unknown();
+            ASSERT_STR_EQ(name, names[j]);
+            ASSERT_STR_EQ(name, reference[j]);
+            ASSERT_TRUE(cbm_type_equal(expected, types[j]));
+            ASSERT_TRUE(cbm_type_equal(expected, reference_types[j]));
+        }
+        if (names) {
+            ASSERT_TRUE(names[cases[i].count] == NULL);
+            ASSERT_TRUE(types[cases[i].count] == NULL);
+            ASSERT_TRUE(reference[cases[i].count] == NULL);
+            ASSERT_TRUE(reference_types[cases[i].count] == NULL);
+        }
+        ts_tree_delete(tree);
+    }
+    cbm_arena_destroy(&arena);
+    ts_parser_delete(parser);
+    printf("\n  Verified %zu Kotlin class field cases.\n", sizeof(cases) / sizeof(cases[0]));
+    PASS();
+}
+
 /* ── suite registration ────────────────────────────────────── */
 
 SUITE(kotlin_lsp) {
@@ -2421,6 +2519,7 @@ SUITE(kotlin_lsp) {
     RUN_TEST(ktlsp_ast_signature_regression);
     RUN_TEST(ktlsp_top_level_declaration_regression);
     RUN_TEST(ktlsp_inheritance_regression);
+    RUN_TEST(ktlsp_class_field_parity);
     RUN_TEST(ktlsp_package_set);
     RUN_TEST(ktlsp_explicit_import_function);
     RUN_TEST(ktlsp_explicit_import_type);
