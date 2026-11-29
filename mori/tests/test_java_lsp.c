@@ -4108,6 +4108,214 @@ TEST(jlsp_file_defs_regression) {
     PASS();
 }
 
+static bool jlsp_equal_patched_signatures(const CBMType *a, const CBMType *b) {
+    if (!a || !b || a->kind != CBM_TYPE_FUNC || b->kind != CBM_TYPE_FUNC)
+        return cbm_type_equal(a, b);
+    return jlsp_equal_file_def_names(a->data.func.param_names, b->data.func.param_names) &&
+           jlsp_equal_file_def_types(a->data.func.param_types, b->data.func.param_types) &&
+           jlsp_equal_file_def_types(a->data.func.return_types, b->data.func.return_types);
+}
+
+TEST(jlsp_signature_patch_parity) {
+    enum { SCAN, INDEXED, STALE_INDEX };
+    const struct {
+        const char *source;
+        const char *qn;
+        int arities[3];
+        int count;
+        int index_mode;
+        int patched;
+        const char *params[3];
+        const char *returns;
+        bool empty_param_list;
+        bool bare_module;
+    } cases[] = {
+        {.qn = "fixture.Main.Subject.m", .count = 1, .patched = -1},
+        {.source = "", .qn = "fixture.Main.Subject.m", .count = 1, .patched = -1},
+        {.source = "class Subject { class Item {}"
+                   " String m(List<Item> values, int[] indexes) { return \"\"; } }",
+         .qn = "fixture.Main.Subject.m", .arities = {1, 2, 2}, .count = 3,
+         .index_mode = INDEXED, .patched = 1,
+         .params = {"java.util.List<fixture.Main.Subject.Item>", "int[]"},
+         .returns = "java.lang.String"},
+        {.source = "class Subject { void m(int n) {} String m(String s) { return s; } }",
+         .qn = "fixture.Main.Subject.m", .arities = {1, 1}, .count = 2, .patched = 0,
+         .index_mode = STALE_INDEX, .params = {"java.lang.String"}, .returns = "java.lang.String"},
+        {.source = "class Subject { int m(int a, int b) { return a; } }",
+         .qn = "fixture.Main.Subject.m", .arities = {-1, 0, 1}, .count = 3,
+         .patched = 0, .params = {"int", "int"}, .returns = "int"},
+        {.source = "class Subject { class Item {} Subject(Item item) {} }",
+         .qn = "fixture.Main.Subject.Subject", .arities = {1}, .count = 1,
+         .index_mode = INDEXED, .patched = 0, .params = {"fixture.Main.Subject.Item"},
+         .returns = "fixture.Main.Subject"},
+        {.source = "class Subject { interface Contract { Item read(Item item); } class Item {} }",
+         .qn = "fixture.Main.Subject.Contract.read", .arities = {1}, .count = 1,
+         .patched = 0, .params = {"fixture.Main.Subject.Item"}, .returns = "fixture.Main.Subject.Item"},
+        {.source = "enum Color { RED; int code() { return 1; } }",
+         .qn = "fixture.Main.Color.code", .count = 1, .index_mode = INDEXED,
+         .patched = 0, .returns = "int"},
+        {.source = "record Subject(int value) { public int value() { return value; } }",
+         .qn = "fixture.Main.Subject.value", .count = 1, .patched = 0, .returns = "int"},
+        {.source = "@interface Subject { int m(); }",
+         .qn = "fixture.Main.Subject.m", .count = 1, .patched = -1},
+        {.source = "class Subject { void m(String... names) {} }",
+         .qn = "fixture.Main.Subject.m", .arities = {1}, .count = 1,
+         .patched = 0, .params = {"..."}, .returns = "void"},
+        {.source = "class Subject { void m(Subject this) {} }",
+         .qn = "fixture.Main.Subject.m", .count = 1, .patched = 0,
+         .returns = "void", .empty_param_list = true},
+        {.source = "class Subject { int m() { return 0; } }",
+         .qn = "Subject.m", .count = 1, .patched = 0, .returns = "int", .bare_module = true},
+        {.source = "class Subject { int m() { return 0; } }",
+         .qn = "fixture.Main.Subject.other", .count = 1, .patched = -1},
+    };
+
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT(ts_parser_set_language(parser, tree_sitter_java()));
+    size_t count = sizeof(cases) / sizeof(cases[0]);
+    int failed = 0;
+    for (size_t i = 0; i < count; i++) {
+        const char *source = cases[i].source ? cases[i].source : "";
+        const char *module = cases[i].bare_module ? "" : "fixture.Main";
+        uint32_t len = (uint32_t)strlen(source);
+        TSTree *tree = cases[i].source ? ts_parser_parse_string(parser, NULL, source, len) : NULL;
+        TSNode root = tree ? ts_tree_root_node(tree) : (TSNode){0};
+        if (cases[i].source && (!tree || ts_node_has_error(root))) {
+            printf("\n  Java signature patch case %zu failed to parse\n", i);
+            failed++;
+            if (tree)
+                ts_tree_delete(tree);
+            continue;
+        }
+        CBMArena arena;
+        cbm_arena_init(&arena);
+        const CBMType *signatures[2][3] = {0};
+        void (*patchers[])(JavaLSPContext *, CBMTypeRegistry *, TSNode) = {
+            java_lsp_patch_signatures_c, java_lsp_patch_signatures,
+        };
+
+        for (size_t impl = 0; impl < sizeof(patchers) / sizeof(patchers[0]); impl++) {
+            CBMTypeRegistry reg;
+            cbm_registry_init(&reg, &arena);
+            cbm_registry_add_type(&reg, (CBMRegisteredType){
+                .qualified_name = "fixture.Main.Subject.Item", .short_name = "Item",
+            });
+            cbm_registry_add_type(&reg, (CBMRegisteredType){
+                .qualified_name = "java.util.List", .short_name = "List", .is_interface = true,
+            });
+            const char *names[3] = {0};
+            const CBMType *original[3] = {0};
+            const char *short_name = strrchr(cases[i].qn, '.') + 1;
+            for (int j = 0; j < cases[i].count; j++) {
+                int arity = cases[i].arities[j];
+                if (arity >= 0) {
+                    const CBMType *params[3] = {0};
+                    const char *param_names[3] = {0};
+                    for (int k = 0; k < arity; k++) {
+                        params[k] = cbm_type_unknown();
+                        param_names[k] = "legacy";
+                    }
+                    original[j] = cbm_type_func(&arena, arity ? param_names : NULL,
+                                                arity ? params : NULL, NULL);
+                }
+                cbm_registry_add_func(&reg, (CBMRegisteredFunc){
+                    .qualified_name = cases[i].qn,
+                    .short_name = short_name,
+                    .signature = original[j],
+                });
+                names[j] = cases[i].qn;
+            }
+            JavaLSPContext ctx;
+            java_lsp_init(&ctx, &arena, source, (int)len, &reg, NULL, module, NULL);
+            if (cases[i].index_mode != SCAN) {
+                ctx.func_names = names;
+                ctx.func_name_count = reg.func_count - (cases[i].index_mode == STALE_INDEX);
+                ctx.func_rows_arena = &arena;
+            }
+            const char *saved = "fixture.Saved";
+            const char *stack[4] = {saved};
+            ctx.enclosing_class_qn = saved;
+            ctx.enclosing_class_stack = stack;
+            ctx.enclosing_class_depth = 1;
+            ctx.enclosing_class_cap = (int)(sizeof(stack) / sizeof(stack[0]));
+            CBMScope *scope = ctx.current_scope;
+            uint32_t children = ts_node_is_null(root) ? 0 : ts_node_named_child_count(root);
+            if (children == 0)
+                patchers[impl](&ctx, &reg, root);
+            for (uint32_t j = 0; j < children; j++)
+                patchers[impl](&ctx, &reg, ts_node_named_child(root, j));
+            if (ctx.enclosing_class_qn != saved || ctx.enclosing_class_depth != 1 ||
+                ctx.enclosing_class_stack[0] != saved || ctx.current_scope != scope) {
+                printf("\n  Java signature patch case %zu, implementation %zu, changed context\n",
+                       i, impl);
+                failed++;
+            }
+
+            for (int j = 0; j < cases[i].count; j++) {
+                const CBMType *signature = reg.funcs[j].signature;
+                signatures[impl][j] = signature;
+                if ((signature != original[j]) != (j == cases[i].patched)) {
+                    printf("\n  Java signature patch case %zu, implementation %zu, changed the wrong row %d\n",
+                           i, impl, j);
+                    failed++;
+                }
+            }
+            if (cases[i].patched < 0)
+                continue;
+
+            const CBMType *signature = reg.funcs[cases[i].patched].signature;
+            if (!signature || signature->kind != CBM_TYPE_FUNC) {
+                printf("\n  Java signature patch case %zu, implementation %zu, missing function type\n",
+                       i, impl);
+                failed++;
+                continue;
+            }
+            const CBMType *expected_return[] = {
+                java_parse_signature_text(&arena, cases[i].returns, NULL, module, &reg), NULL,
+            };
+            const CBMType **params = signature->data.func.param_types;
+            int arity = 0;
+            for (int j = 0; params && params[j]; j++)
+                arity++;
+            const CBMType *expected_params[3] = {0};
+            int expected_arity = 0;
+            for (; cases[i].params[expected_arity]; expected_arity++) {
+                const char *text = cases[i].params[expected_arity];
+                if (strcmp(text, "...") != 0) {
+                    expected_params[expected_arity] =
+                        java_parse_signature_text(&arena, text, NULL, module, &reg);
+                }
+            }
+            bool matches = arity == expected_arity &&
+                           (!!params == (expected_arity != 0 || cases[i].empty_param_list));
+            for (int j = 0; matches && j < arity; j++) {
+                matches = expected_params[j] ? cbm_type_equal(params[j], expected_params[j])
+                                             : params[j]->kind == CBM_TYPE_SLICE;
+            }
+            if (!matches || signature->data.func.param_names ||
+                !jlsp_equal_file_def_types(expected_return, signature->data.func.return_types)) {
+                printf("\n  Java signature patch case %zu, implementation %zu, differed at row %d\n",
+                       i, impl, cases[i].patched);
+                failed++;
+            }
+        }
+        for (int j = 0; j < cases[i].count; j++) {
+            if (!jlsp_equal_patched_signatures(signatures[0][j], signatures[1][j])) {
+                printf("\n  Java signature patch case %zu, row %d differed between C and Rust\n", i, j);
+                failed++;
+            }
+        }
+        cbm_arena_destroy(&arena);
+        if (tree)
+            ts_tree_delete(tree);
+    }
+    ts_parser_delete(parser);
+    ASSERT_EQ(0, failed);
+    printf("\n  Compared %zu Java signature patch cases in C and Rust.\n", count);
+    PASS();
+}
+
 void suite_java_lsp(void) {
     RUN_TEST(jlsp_type_node_regression);
     RUN_TEST(jlsp_member_lookup_regression);
@@ -4125,6 +4333,7 @@ void suite_java_lsp(void) {
     RUN_TEST(jlsp_method_reference_regression);
     RUN_TEST(jlsp_call_walk_regression);
     RUN_TEST(jlsp_file_defs_regression);
+    RUN_TEST(jlsp_signature_patch_parity);
     /* Strings / java.lang */
     RUN_TEST(jlsp_string_length);
     RUN_TEST(jlsp_string_concat_method);
