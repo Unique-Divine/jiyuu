@@ -137,6 +137,9 @@ const CBMType *java_parse_signature_text(CBMArena *a, const char *text, const ch
 /* Process a Java statement, binding any declared variables/parameters into
  * the current scope. */
 void java_process_statement(JavaLSPContext *ctx, TSNode node);
+#ifdef CBM_ENABLE_TEST_SEAMS
+void java_process_statement_c(JavaLSPContext *ctx, TSNode node);
+#endif
 
 /* Resolve a Java type name (bare or qualified) against the current scope
  * (imports + java.lang + same package). Returns the registered FQN or NULL. */

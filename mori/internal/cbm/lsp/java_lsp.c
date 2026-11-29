@@ -58,8 +58,6 @@ static void process_method_decl(JavaLSPContext *ctx, TSNode node, const char *cl
 static void process_constructor_decl(JavaLSPContext *ctx, TSNode node, const char *class_qn,
                                      const char *super_qn);
 static void process_field_decl(JavaLSPContext *ctx, TSNode node);
-static void process_local_var_decl(JavaLSPContext *ctx, TSNode node);
-static void process_enhanced_for(JavaLSPContext *ctx, TSNode node);
 static void process_block(JavaLSPContext *ctx, TSNode node);
 static void java_emit_resolved(JavaLSPContext *ctx, const char *callee_qn, const char *strategy,
                                float confidence);
@@ -73,7 +71,6 @@ static void register_local_func_or_type_from_file(JavaLSPContext *ctx, CBMTypeRe
 static const char *strip_generics(CBMArena *a, const char *type_text);
 static char *java_node_text(JavaLSPContext *ctx, TSNode node);
 static bool is_node_kind(TSNode node, const char *kind);
-static TSNode child_by_kind(TSNode parent, const char *kind);
 static const CBMType *box_primitive(CBMArena *a, const char *prim);
 static int count_call_args(TSNode call_node);
 const CBMType *cbm_java_propagate_template(CBMArena *a, const char *recv_qn, const char *method_name,
@@ -180,6 +177,7 @@ static bool is_node_kind(TSNode node, const char *kind) {
     return strcmp(ts_node_type(node), kind) == 0;
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 static TSNode child_by_kind(TSNode parent, const char *kind) {
     if (ts_node_is_null(parent))
         return parent;
@@ -193,6 +191,7 @@ static TSNode child_by_kind(TSNode parent, const char *kind) {
     memset(&null_node, 0, sizeof(null_node));
     return null_node;
 }
+#endif
 
 static int count_call_args(TSNode call_node) {
     if (ts_node_is_null(call_node))
@@ -603,10 +602,61 @@ static const CBMType *eval_method_invocation(JavaLSPContext *ctx, TSNode node) {
 
 /* ── Statement processing — bind into scope ───────────────────────── */
 
+extern void cbm_java_process_statement(JavaLSPContext *ctx, CBMArena *arena,
+                                        CBMScope **scope, const TSNode *node);
+extern void cbm_java_process_block(JavaLSPContext *ctx, CBMArena *arena,
+                                   CBMScope **scope, const TSNode *node);
+void cbm_java_process_block_child(JavaLSPContext *ctx, const TSNode *node);
+
+void cbm_java_process_block_child(JavaLSPContext *ctx, const TSNode *node) {
+    cbm_ffi_ts_node_written(node);
+    java_process_statement(ctx, *node);
+    java_resolve_calls_in_node(ctx, *node);
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+static _Thread_local JavaLSPContext *java_statement_reference_ctx;
+static void process_statement_c(JavaLSPContext *ctx, TSNode node);
+static void process_local_var_decl(JavaLSPContext *ctx, TSNode node);
+static void process_enhanced_for(JavaLSPContext *ctx, TSNode node);
+static void process_block_c(JavaLSPContext *ctx, TSNode node);
+
+void java_process_statement_c(JavaLSPContext *ctx, TSNode node) {
+    JavaLSPContext *previous = java_statement_reference_ctx;
+    java_statement_reference_ctx = ctx;
+    java_process_statement(ctx, node);
+    java_statement_reference_ctx = previous;
+}
+#endif
+
 void java_process_statement(JavaLSPContext *ctx, TSNode node) {
     if (ts_node_is_null(node) || ctx->statement_depth >= JAVA_LSP_MAX_STMT_DEPTH)
         return;
     ctx->statement_depth++;
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (ctx == java_statement_reference_ctx) {
+        process_statement_c(ctx, node);
+    } else
+#endif
+    {
+        cbm_java_process_statement(ctx, ctx->arena, &ctx->current_scope, &node);
+    }
+    ctx->statement_depth--;
+}
+
+static void process_block(JavaLSPContext *ctx, TSNode node) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (ctx == java_statement_reference_ctx) {
+        process_block_c(ctx, node);
+        return;
+    }
+#endif
+    cbm_java_process_block(ctx, ctx->arena, &ctx->current_scope,
+                           ts_node_is_null(node) ? NULL : &node);
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+static void process_statement_c(JavaLSPContext *ctx, TSNode node) {
     const char *kind = ts_node_type(node);
 
     if (strcmp(kind, "local_variable_declaration") == 0) {
@@ -666,8 +716,6 @@ void java_process_statement(JavaLSPContext *ctx, TSNode node) {
             }
         }
     }
-
-    ctx->statement_depth--;
 }
 
 static void process_local_var_decl(JavaLSPContext *ctx, TSNode node) {
@@ -736,7 +784,7 @@ static void process_enhanced_for(JavaLSPContext *ctx, TSNode node) {
     cbm_scope_bind(ctx->current_scope, vname, t ? t : cbm_type_unknown());
 }
 
-static void process_block(JavaLSPContext *ctx, TSNode node) {
+static void process_block_c(JavaLSPContext *ctx, TSNode node) {
     CBMScope *saved = ctx->current_scope;
     ctx->current_scope = cbm_scope_push(ctx->arena, saved);
     uint32_t n = ts_node_named_child_count(node);
@@ -747,6 +795,7 @@ static void process_block(JavaLSPContext *ctx, TSNode node) {
     }
     ctx->current_scope = saved;
 }
+#endif
 
 /* ── Top-level walk ───────────────────────────────────────────────── */
 

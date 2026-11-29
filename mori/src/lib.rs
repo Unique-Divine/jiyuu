@@ -410,6 +410,10 @@ mod java_method;
 mod java_signature_text;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_statement.rs"]
+mod java_statement;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/java_type_name.rs"]
 mod java_type_name;
 

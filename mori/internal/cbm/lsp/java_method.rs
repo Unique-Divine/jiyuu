@@ -16,10 +16,10 @@ use crate::native_tree::{BorrowedNode, RawNode};
 use crate::native_type_registry::RegisteredFunc;
 
 #[repr(C)]
-struct MethodReceiver {
+pub(crate) struct MethodReceiver {
     qn: *const c_char,
-    args: *const Type,
-    arg_count: c_int,
+    pub(crate) args: *const Type,
+    pub(crate) arg_count: c_int,
     is_template: bool,
 }
 
@@ -31,7 +31,7 @@ unsafe extern "C" {
         arity: c_int,
     ) -> *const RegisteredFunc;
     fn cbm_java_method_signature(function: *const RegisteredFunc) -> Type;
-    fn cbm_java_method_receiver(ty: Type) -> MethodReceiver;
+    pub(crate) fn cbm_java_method_receiver(ty: Type) -> MethodReceiver;
     fn cbm_java_propagate_template(
         arena: *mut c_void,
         owner: *const c_char,
