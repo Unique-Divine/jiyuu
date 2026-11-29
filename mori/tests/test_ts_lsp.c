@@ -3869,6 +3869,66 @@ TEST(tslsp_stress_many_classes) {
     PASS();
 }
 
+static int check_signature_index(CBMTypeRegistry *reg, const char *qn, bool force_scan,
+                                 int expected) {
+    unsigned long legacy_work, rust_work;
+    int legacy = cbm_ts_lsp_test_signature_index_variant(reg, qn, true, force_scan, &legacy_work);
+    int rust = cbm_ts_lsp_test_signature_index_variant(reg, qn, false, force_scan, &rust_work);
+    ASSERT_EQ(rust, legacy);
+    ASSERT_EQ(rust_work, legacy_work);
+    ASSERT_EQ(rust, expected);
+    PASS();
+}
+
+TEST(tslsp_signature_index_empty) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry reg;
+    cbm_registry_init(&reg, &arena);
+    ASSERT_EQ(check_signature_index(&reg, "test.module.f", false, -1), 0);
+    ASSERT_EQ(check_signature_index(&reg, NULL, false, -1), 0);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+TEST(tslsp_signature_index_duplicates_and_fallback) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry reg, fallback;
+    cbm_registry_init(&reg, &arena);
+    cbm_registry_init(&fallback, &arena);
+    reg.fallback = &fallback;
+    const char *names[] = {NULL, "test.module.same", "test.module.other",
+                           "test.module.same", "test.module.Same"};
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++)
+        cbm_registry_add_func(&reg, (CBMRegisteredFunc){.qualified_name = names[i]});
+    cbm_registry_add_func(&fallback, (CBMRegisteredFunc){.qualified_name = "test.base.f"});
+    ASSERT_EQ(check_signature_index(&reg, "test.module.same", false, 1), 0);
+    ASSERT_EQ(check_signature_index(&reg, "test.module.Same", false, 4), 0);
+    ASSERT_EQ(check_signature_index(&reg, "test.base.f", false, -1), 0);
+    ASSERT_EQ(check_signature_index(&reg, "test.module.same", true, 1), 0);
+    ASSERT_EQ(check_signature_index(&reg, "test.base.f", true, -1), 0);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+TEST(tslsp_signature_index_capacity_and_collision) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry reg;
+    cbm_registry_init(&reg, &arena);
+    const char *names[] = {"test.module.fn7", "test.module.fn30", "test.module.fn0",
+                           "test.module.fn1", "test.module.fn2",  "test.module.fn3",
+                           "test.module.fn4", "test.module.fn5",  "test.module.fn6"};
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++)
+        cbm_registry_add_func(&reg, (CBMRegisteredFunc){.qualified_name = names[i]});
+    ASSERT_EQ(check_signature_index(&reg, names[0], false, 0), 0);
+    ASSERT_EQ(check_signature_index(&reg, names[1], false, 1), 0);
+    ASSERT_EQ(check_signature_index(&reg, names[8], false, 8), 0);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
 TEST(tslsp_signature_walk_keeps_first_local_registration) {
     CBMRegisteredFunc base_funcs[] = {{.qualified_name = "test.base.only"}};
     CBMTypeRegistry base = {.funcs = base_funcs, .func_count = 1, .read_only = true};
@@ -6093,6 +6153,9 @@ SUITE(ts_lsp) {
     /* Stress tests */
     RUN_TEST(tslsp_stress_many_classes);
     RUN_TEST(tslsp_signature_walk_keeps_first_local_registration);
+    RUN_TEST(tslsp_signature_index_empty);
+    RUN_TEST(tslsp_signature_index_duplicates_and_fallback);
+    RUN_TEST(tslsp_signature_index_capacity_and_collision);
     RUN_TEST(tslsp_walk_pending_count_rejects_overflow);
     RUN_TEST(tslsp_signature_walk_lookup_scales_linearly);
     RUN_TEST(tslsp_stress_declarations_past_stack_cap);
