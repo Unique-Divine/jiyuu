@@ -1246,12 +1246,6 @@ typedef struct {
     cs_memo_t *memo;
 } cs_ctx_t;
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static cs_res_t res_ambiguous(cs_why_t why) {
-    return (cs_res_t){.st = CS_UNRES, .reason = CBM_DOCLINK_REASON_AMBIGUOUS, .why = why};
-}
-#endif
-
 /* ── Visibility and candidates ───────────────────────────────────── */
 
 extern bool mori_cs_doclink_entity_visible(const cs_entity_t *entities, int count,
@@ -1364,14 +1358,6 @@ extern void mori_cs_doclink_query_member_spans(const cs_member_view_t *index,
                                               cs_mspans_t *out);
 extern bool mori_cs_doclink_declares_default_constructor(const cs_member_view_t *index, int ent);
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static atomic_bool cs_test_use_c_member_policy;
-
-void cbm_doclink_cs_test_use_c_member_policy(bool on) {
-    atomic_store(&cs_test_use_c_member_policy, on);
-}
-#endif
-
 static cs_mspans_t mref_spans(const cs_index_t *ix, int ent, const char *name, int group,
                               const char *sig) {
     const cs_member_builder_t builder = member_builder((cs_index_t *)ix);
@@ -1385,14 +1371,6 @@ static cs_mspans_t mref_spans(const cs_index_t *ix, int ent, const char *name, i
 /* The members `ent` declares under the query's name. A type's own name names
  * its constructors, which no lookup by name finds. */
 static cs_mspans_t member_spans(const cs_ctx_t *c, int ent, const cs_query_t *q) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&cs_test_use_c_member_policy)) {
-        if (!q->ctors && strcmp(q->name, c->ix->ents[ent].name) == 0) {
-            return (cs_mspans_t){0};
-        }
-        return mref_spans(c->ix, ent, q->name, CS_NONE, NULL);
-    }
-#endif
     const cs_index_t *ix = c->ix;
     const cs_member_builder_t builder = member_builder((cs_index_t *)ix);
     const cs_member_view_t index = {&builder, ix->ents, ix->nents, ix->mrefs, ix->nmrefs};
@@ -1637,22 +1615,12 @@ static cs_member_info_t member_definition(const cs_ctx_t *c, const cs_mref_t *re
     return (cs_member_info_t){m->sig, m->arity, m->kind, m->is_static};
 }
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static cs_res_t bind_written_signature(const cs_ctx_t *c, int ent, const cs_query_t *q,
-                                        const cs_use_t *u) {
-    cs_mspans_t written = mref_spans(c->ix, ent, q->name, SKIP_ONE, u->r->sig);
-    return written.total > 0 && !u->r->sig_unknown ? bind_members(c, &written, u->exact, ent)
-                                                    : res_ambiguous(CS_WHY_LIMIT);
-}
-#endif
-
 typedef struct {
     cs_member_info_t (*definition)(const cs_ctx_t *, const cs_mref_t *);
     int (*fit)(const cs_ctx_t *, const cs_ref_t *, cs_where_t, const cs_mref_t *);
     cs_res_t (*bind)(const cs_ctx_t *, int, const char *, int, const char *, bool);
     cs_mspans_t (*signature_spans)(const cs_ctx_t *, int, const char *, int, const char *);
     cs_res_t (*bind_spans)(const cs_ctx_t *, const cs_mspans_t *, bool, int);
-    cs_res_t (*bind_written)(const cs_ctx_t *, int, const cs_query_t *, const cs_use_t *);
 } cs_member_api_t;
 
 typedef struct {
@@ -1692,13 +1660,7 @@ static cs_mb_t members_result(const cs_ctx_t *c, int ent, const cs_query_t *q, c
                               cs_res_t *res) {
     const cs_member_input_t input = {c->ix->mrefs, member_spans(c, ent, q), ent, q, u};
     cs_member_decision_t decision;
-    cs_member_api_t api = member_api;
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&cs_test_use_c_member_policy)) {
-        api.bind_written = bind_written_signature;
-    }
-#endif
-    mori_cs_doclink_choose_member(&api, c, &input, &decision);
+    mori_cs_doclink_choose_member(&member_api, c, &input, &decision);
     cs_work(decision.visits);
     if (decision.state == CS_MB_RES) {
         *res = decision.resolution;
@@ -1747,19 +1709,6 @@ static bool unseen_part_declares(const cs_ctx_t *c, int ent, const char *name, i
 /* True when `ent` declares an instance constructor without parameters. */
 static bool declares_default_ctor(const cs_ctx_t *c, int ent) {
     const cs_index_t *ix = c->ix;
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&cs_test_use_c_member_policy)) {
-        cs_mspans_t sp = mref_spans(ix, ent, ix->ents[ent].name, SKIP_ONE, "");
-        for (int s = 0; s < sp.n; s++) {
-            for (int i = sp.lo[s]; i < sp.hi[s]; i++) {
-                if (!mref_member(ix, &ix->mrefs[i])->is_static) {
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
-#endif
     const cs_member_builder_t builder = member_builder((cs_index_t *)ix);
     const cs_member_view_t index = {&builder, ix->ents, ix->nents, ix->mrefs, ix->nmrefs};
     return mori_cs_doclink_declares_default_constructor(&index, ent);

@@ -101,14 +101,6 @@ struct MemberApi {
         bool,
         c_int,
     ) -> Resolution,
-    bind_written: Option<
-        unsafe extern "C" fn(
-            *const Context,
-            c_int,
-            *const Query,
-            *const Use,
-        ) -> Resolution,
-    >,
 }
 
 #[repr(C)]
@@ -284,11 +276,6 @@ impl Candidates<'_> {
             return Resolution::ambiguous(LIMIT_AMBIGUITY);
         }
         let entity = self.input.entity;
-        if let Some(legacy) = self.api.bind_written {
-            return unsafe {
-                legacy(self.context, entity, self.query, self.input.usage)
-            };
-        }
         // SAFETY: The parsed reference borrows a live NUL-terminated signature.
         let reference = unsafe { &*usage.reference };
         let spans = unsafe {
