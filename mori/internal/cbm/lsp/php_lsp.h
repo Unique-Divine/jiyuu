@@ -80,9 +80,6 @@ typedef struct {
 
     /* Debug mode (CBM_LSP_DEBUG env). */
     bool debug;
-
-    /* Select C method return type substitution for parity. */
-    bool use_c_template_substitution;
 } PHPLSPContext;
 
 /* Initialize a PHPLSPContext for processing one file. */

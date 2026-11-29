@@ -70,13 +70,10 @@ unsafe extern "C" {
         name: *const c_char,
     ) -> Type;
     pub(crate) fn cbm_php_template_view(ty: Type) -> Template;
-    fn cbm_php_eval_substitute(
+    fn cbm_php_template_parameters(
         ctx: *mut PhpContext,
         class: *const c_char,
-        ty: Type,
-        args: *const Type,
-        arg_count: c_int,
-    ) -> Type;
+    ) -> *const *const c_char;
     fn cbm_ffi_mark_written(address: *const c_void, size: usize);
 }
 
@@ -158,10 +155,9 @@ unsafe fn substitute(
 }
 
 /// # Safety
-/// C supplies a live arena, type, null-terminated parameter names, and an
+/// The arena, type, and null-terminated parameter names stay live, and an
 /// array of arg_count type pointers if args is non-null.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_php_substitute_type(
+unsafe fn substitute_type(
     arena: *mut Arena,
     ty: Type,
     params: *const *const c_char,
@@ -305,10 +301,12 @@ impl Eval {
             let result = self.method(template.name, name);
             if !result.is_null() {
                 return unsafe {
-                    cbm_php_eval_substitute(
-                        self.ctx,
-                        template.name,
+                    let params =
+                        cbm_php_template_parameters(self.ctx, template.name);
+                    substitute_type(
+                        self.view.arena,
                         result,
+                        params,
                         template.args,
                         template.count,
                     )

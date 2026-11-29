@@ -51,10 +51,6 @@ static void php_resolve_calls_in_node(PHPLSPContext *ctx, TSNode node) {
     cbm_php_walk_body_node(ctx, &node);
     ctx->walk_depth--;
 }
-static const CBMType *php_substitute_template(CBMArena *arena, const CBMType *t,
-                                              const char *const *param_names,
-                                              const CBMType *const *args);
-
 /* ── helpers ────────────────────────────────────────────────────── */
 
 static char *php_node_text(PHPLSPContext *ctx, TSNode node) {
@@ -340,11 +336,7 @@ const CBMRegisteredFunc *cbm_php_first_short_function(const PHPLSPContext *ctx, 
 const CBMType *cbm_php_function_signature(const CBMRegisteredFunc *row);
 const CBMType *cbm_php_field_type(PHPLSPContext *ctx, const char *class_qn, const char *name);
 CBMPHPTemplateView cbm_php_template_view(const CBMType *type);
-extern const CBMType *cbm_php_substitute_type(CBMArena *arena, const CBMType *type,
-                                              const char *const *params,
-                                              const CBMType *const *args, int arg_count);
-const CBMType *cbm_php_eval_substitute(PHPLSPContext *ctx, const char *class_qn, const CBMType *type,
-                                       const CBMType *const *args, int arg_count);
+const char *const *cbm_php_template_parameters(PHPLSPContext *ctx, const char *class_qn);
 
 bool cbm_php_eval_enter(PHPLSPContext *ctx) {
     if (ctx->eval_depth >= PHP_EVAL_MAX_DEPTH)
@@ -392,14 +384,9 @@ CBMPHPTemplateView cbm_php_template_view(const CBMType *type) {
                                 type->data.template_type.arg_count};
 }
 
-const CBMType *cbm_php_eval_substitute(PHPLSPContext *ctx, const char *class_qn, const CBMType *type,
-                                       const CBMType *const *args, int arg_count) {
+const char *const *cbm_php_template_parameters(PHPLSPContext *ctx, const char *class_qn) {
     const CBMRegisteredType *row = cbm_php_lookup_type(ctx, class_qn);
-    if (!row || !row->type_param_names || !args)
-        return type;
-    if (ctx->use_c_template_substitution)
-        return php_substitute_template(ctx->arena, type, row->type_param_names, args);
-    return cbm_php_substitute_type(ctx->arena, type, row->type_param_names, args, arg_count);
+    return row ? row->type_param_names : NULL;
 }
 
 const CBMType *php_eval_expr_type(PHPLSPContext *ctx, TSNode node) {
@@ -727,41 +714,6 @@ static const char *class_qn_for_node(PHPLSPContext *ctx, TSNode class_node) {
         return cbm_arena_sprintf(ctx->arena, "%s.%s", ctx->module_qn, cname);
     }
     return cbm_arena_strdup(ctx->arena, cname);
-}
-
-/* Substitute the type parameters in `t` according to a parallel
- * (param_names, args) mapping, returning a new arena-allocated CBMType. */
-static const CBMType *php_substitute_template(CBMArena *arena, const CBMType *t,
-                                              const char *const *param_names,
-                                              const CBMType *const *args) {
-    if (!t || !param_names || !args)
-        return t;
-    if (t->kind == CBM_TYPE_NAMED && t->data.named.qualified_name) {
-        const char *qn = t->data.named.qualified_name;
-        for (int i = 0; param_names[i]; i++) {
-            if (strcmp(qn, param_names[i]) == 0) {
-                return args[i] ? args[i] : t;
-            }
-        }
-        return t;
-    }
-    if (t->kind == CBM_TYPE_TEMPLATE) {
-        /* Recurse into args. */
-        int n = t->data.template_type.arg_count;
-        if (n <= 0 || !t->data.template_type.template_args)
-            return t;
-        const CBMType **new_args =
-            (const CBMType **)cbm_arena_alloc(arena, (size_t)(n + 1) * sizeof(*new_args));
-        if (!new_args)
-            return t;
-        for (int i = 0; i < n; i++) {
-            new_args[i] = php_substitute_template(arena, t->data.template_type.template_args[i],
-                                                  param_names, args);
-        }
-        new_args[n] = NULL;
-        return cbm_type_template(arena, t->data.template_type.template_name, new_args, n);
-    }
-    return t;
 }
 
 extern void cbm_php_apply_class_doc(PHPLSPContext *ctx, CBMTypeRegistry *reg, const char *class_qn,

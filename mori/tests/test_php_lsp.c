@@ -8577,7 +8577,7 @@ TEST(phplsp_class_doc) {
     PASS();
 }
 
-TEST(phplsp_template_substitution_parity) {
+TEST(phplsp_template_substitution) {
     static const char *params[] = {"T", "U", "T", NULL};
     CBMArena arena;
     cbm_arena_init(&arena);
@@ -8656,32 +8656,29 @@ TEST(phplsp_template_substitution_parity) {
         }
         TSNode root = ts_tree_root_node(tree);
         TSNode expr = ts_node_named_child(ts_node_named_child(root, ts_node_named_child_count(root) - 1), 0);
-        for (int use_c = 0; use_c <= 1; use_c++) {
-            PHPLSPContext ctx;
-            php_lsp_init(&ctx, &arena, cases[i].source, len, &reg, "test.main", NULL);
-            ctx.use_c_template_substitution = use_c != 0;
-            cbm_scope_bind(ctx.current_scope, "box", cases[i].receiver);
-            const CBMType *got = php_eval_expr_type(&ctx, expr);
-            if (!cbm_type_equal(got, cases[i].want)) {
-                printf("\n  PHP %s template case %zu: got ", use_c ? "C" : "Rust", i);
-                phplsp_print_doc_type(got);
-                printf(", expected ");
-                phplsp_print_doc_type(cases[i].want);
-                printf("\n");
-                mismatches++;
-            }
+        PHPLSPContext ctx;
+        php_lsp_init(&ctx, &arena, cases[i].source, len, &reg, "test.main", NULL);
+        cbm_scope_bind(ctx.current_scope, "box", cases[i].receiver);
+        const CBMType *got = php_eval_expr_type(&ctx, expr);
+        if (!cbm_type_equal(got, cases[i].want)) {
+            printf("\n  PHP template case %zu: got ", i);
+            phplsp_print_doc_type(got);
+            printf(", expected ");
+            phplsp_print_doc_type(cases[i].want);
+            printf("\n");
+            mismatches++;
         }
         ts_tree_delete(tree);
     }
     ts_parser_delete(parser);
     cbm_arena_destroy(&arena);
     ASSERT_EQ(0, mismatches);
-    printf("\n  Compared %zu PHP template substitution cases in C and Rust.\n", count);
+    printf("\n  Checked %zu PHP template substitution cases.\n", count);
     PASS();
 }
 
 SUITE(php_lsp) {
-    RUN_TEST(phplsp_template_substitution_parity);
+    RUN_TEST(phplsp_template_substitution);
     RUN_TEST(phplsp_class_doc);
     RUN_TEST(phplsp_property_types);
     RUN_TEST(phplsp_declared_types);
