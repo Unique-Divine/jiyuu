@@ -45,7 +45,7 @@ fn qualify<'a>(
 
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "go_cross_native.rs"]
-mod rows;
+pub(crate) mod rows;
 
 #[cfg(test)]
 #[path = "go_cross_tests.rs"]
