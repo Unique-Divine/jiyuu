@@ -449,6 +449,10 @@ mod php_method_returns;
 mod php_class_refinement;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/php_field_storage.rs"]
+mod php_field_storage;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/php_registry_seed.rs"]
 mod php_registry_seed;
 
