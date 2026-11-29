@@ -624,6 +624,10 @@ mod rust_macro_text;
 #[path = "../internal/cbm/lsp/rust_call_output.rs"]
 mod rust_call_output;
 
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/rust_statement.rs"]
+mod rust_statement;
+
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "../internal/cbm/lsp/c_field_lookup/mod.rs"]
 mod c_field_lookup;

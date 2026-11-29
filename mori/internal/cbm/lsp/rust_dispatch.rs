@@ -588,7 +588,7 @@ unsafe extern "C" fn cbm_rust_deref_step(
 /// # Safety
 /// The registry and non-null query names remain live through the lookup.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_lookup_field(
+pub(super) unsafe extern "C" fn cbm_rust_lookup_field(
     registry: *const TypeRegistry,
     receiver: *const c_char,
     name: *const c_char,

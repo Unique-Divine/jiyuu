@@ -2285,10 +2285,122 @@ static void rust_resolve_macro_arg_exprs(RustLSPContext *ctx, TSNode invocation)
  * 9. Statement / pattern binding
  * ════════════════════════════════════════════════════════════════════ */
 
+static const char *rust_resolve_callable_value(RustLSPContext *ctx, TSNode value,
+                                               const char **source_name);
+
+typedef struct {
+    void (*bind)(CBMScope *, const char *, const CBMType *);
+    void (*bind_callable)(CBMScope *, const char *, const CBMType *, const char *);
+    bool (*contains)(const CBMScope *, const char *);
+    const char *(*lookup_callable)(const CBMScope *, const char *);
+    bool (*update_callable)(CBMScope *, const char *, const char *);
+} RustStatementScopeOps;
+
+static const RustStatementScopeOps RUST_STATEMENT_SCOPE = {
+    .bind = cbm_scope_bind,
+    .bind_callable = cbm_scope_bind_callable,
+    .contains = cbm_scope_contains,
+    .lookup_callable = cbm_scope_lookup_callable,
+    .update_callable = cbm_scope_update_callable,
+};
+
+typedef struct {
+    CBMArena *arena;
+    const char *source;
+    const char *module;
+    CBMScope *scope;
+    const CBMTypeRegistry *registry;
+    const RustStatementScopeOps *ops;
+    bool unconditional;
+} RustStatementView;
+
+typedef struct {
+    const char *name;
+    const CBMType *inner;
+    const CBMType *const *children;
+    int count;
+    unsigned int kind;
+} RustPatternType;
+
+_Static_assert(CBM_TYPE_NAMED == 1 && CBM_TYPE_TUPLE == 10 && CBM_TYPE_REFERENCE == 12 &&
+                   CBM_TYPE_TEMPLATE == 14,
+               "keep Rust binding type kinds in sync");
+
+RustStatementView cbm_rust_statement_view(RustLSPContext *ctx) {
+    return (RustStatementView){
+        .arena = ctx->arena,
+        .source = ctx->source,
+        .module = ctx->module_qn,
+        .scope = ctx->current_scope,
+        .registry = ctx->registry,
+        .ops = &RUST_STATEMENT_SCOPE,
+        .unconditional = ctx->callable_control_flow_depth == 0,
+    };
+}
+
+RustPatternType cbm_rust_pattern_type(const CBMType *type) {
+    if (!type) {
+        return (RustPatternType){0};
+    }
+    RustPatternType view = {.kind = type->kind};
+    switch (type->kind) {
+    case CBM_TYPE_NAMED:
+        view.name = type->data.named.qualified_name;
+        break;
+    case CBM_TYPE_REFERENCE:
+        view.inner = type->data.reference.elem;
+        break;
+    case CBM_TYPE_TUPLE:
+        view.children = type->data.tuple.elems;
+        view.count = type->data.tuple.count;
+        break;
+    case CBM_TYPE_TEMPLATE:
+        view.name = type->data.template_type.template_name;
+        view.children = type->data.template_type.template_args;
+        view.count = type->data.template_type.arg_count;
+        break;
+    default:
+        break;
+    }
+    return view;
+}
+
+const CBMType *cbm_rust_statement_parse_type(RustLSPContext *ctx, const TSNode *node) {
+    return rust_parse_type_node(ctx, *node);
+}
+
+const CBMType *cbm_rust_statement_eval(RustLSPContext *ctx, const TSNode *node,
+                                      const CBMType *expected) {
+    return rust_eval_expr_typed(ctx, *node, expected);
+}
+
+const char *cbm_rust_statement_resolve_path(RustLSPContext *ctx, const char *path) {
+    return rust_resolve_path_expr(ctx, path);
+}
+
+const char *cbm_rust_statement_resolve_callable(RustLSPContext *ctx, const TSNode *node) {
+    return rust_resolve_callable_value(ctx, *node, NULL);
+}
+
+const char *cbm_rust_statement_function_qn(const CBMRegisteredFunc *func) {
+    return func->qualified_name;
+}
+
+extern void cbm_rust_bind_pattern(RustLSPContext *ctx, const TSNode *pattern, const CBMType *type);
+extern void cbm_rust_process_statement(RustLSPContext *ctx, const TSNode *node);
+
+static void rust_bind_pattern(RustLSPContext *ctx, TSNode pattern, const CBMType *type) {
+    cbm_rust_bind_pattern(ctx, &pattern, type);
+}
+
+void rust_process_statement(RustLSPContext *ctx, TSNode node) {
+    cbm_rust_process_statement(ctx, &node);
+}
+
 /* Recursively bind every identifier inside a pattern node to the given
  * fallback type. Handles tuple_pattern, struct_pattern, tuple_struct_pattern,
  * ref_pattern, mut_pattern, captured_pattern, identifier. */
-static void rust_bind_pattern(RustLSPContext *ctx, TSNode pattern, const CBMType *type) {
+void cbm_rust_bind_pattern_c(RustLSPContext *ctx, TSNode pattern, const CBMType *type) {
     if (ts_node_is_null(pattern))
         return;
     const char *kind = ts_node_type(pattern);
@@ -2311,13 +2423,13 @@ static void rust_bind_pattern(RustLSPContext *ctx, TSNode pattern, const CBMType
         }
         TSNode sub = ts_node_child_by_field_name(pattern, "pattern", 7);
         if (!ts_node_is_null(sub))
-            rust_bind_pattern(ctx, sub, type);
+            cbm_rust_bind_pattern_c(ctx, sub, type);
         return;
     }
     if (strcmp(kind, "ref_pattern") == 0 || strcmp(kind, "mut_pattern") == 0 ||
         strcmp(kind, "reference_pattern") == 0) {
         if (ts_node_named_child_count(pattern) > 0) {
-            rust_bind_pattern(ctx, ts_node_named_child(pattern, 0), type);
+            cbm_rust_bind_pattern_c(ctx, ts_node_named_child(pattern, 0), type);
         }
         return;
     }
@@ -2331,7 +2443,7 @@ static void rust_bind_pattern(RustLSPContext *ctx, TSNode pattern, const CBMType
             if (base && base->kind == CBM_TYPE_TUPLE && (int)i < base->data.tuple.count) {
                 elem_t = base->data.tuple.elems[i];
             }
-            rust_bind_pattern(ctx, ts_node_named_child(pattern, i), elem_t);
+            cbm_rust_bind_pattern_c(ctx, ts_node_named_child(pattern, i), elem_t);
         }
         return;
     }
@@ -2347,7 +2459,7 @@ static void rust_bind_pattern(RustLSPContext *ctx, TSNode pattern, const CBMType
         uint32_t nc = ts_node_named_child_count(pattern);
         /* First named child is the path; subsequent are sub-patterns. */
         for (uint32_t i = 1; i < nc; i++) {
-            rust_bind_pattern(ctx, ts_node_named_child(pattern, i), inner);
+            cbm_rust_bind_pattern_c(ctx, ts_node_named_child(pattern, i), inner);
         }
         return;
     }
@@ -2379,7 +2491,7 @@ static void rust_bind_pattern(RustLSPContext *ctx, TSNode pattern, const CBMType
                 if (!ft)
                     ft = cbm_type_unknown();
                 if (!ts_node_is_null(pat_node)) {
-                    rust_bind_pattern(ctx, pat_node, ft);
+                    cbm_rust_bind_pattern_c(ctx, pat_node, ft);
                 } else {
                     cbm_scope_bind(ctx->current_scope, fname, ft);
                 }
@@ -2398,17 +2510,14 @@ static void rust_bind_pattern(RustLSPContext *ctx, TSNode pattern, const CBMType
     if (strcmp(kind, "or_pattern") == 0) {
         /* For an OR pattern we attempt to bind names from the first branch. */
         if (ts_node_named_child_count(pattern) > 0) {
-            rust_bind_pattern(ctx, ts_node_named_child(pattern, 0), type);
+            cbm_rust_bind_pattern_c(ctx, ts_node_named_child(pattern, 0), type);
         }
         return;
     }
     /* Other patterns we ignore for binding purposes. */
 }
 
-static const char *rust_resolve_callable_value(RustLSPContext *ctx, TSNode value,
-                                               const char **source_name);
-
-void rust_process_statement(RustLSPContext *ctx, TSNode node) {
+void cbm_rust_process_statement_c(RustLSPContext *ctx, TSNode node) {
     if (ts_node_is_null(node))
         return;
     const char *kind = ts_node_type(node);
@@ -2437,7 +2546,7 @@ void rust_process_statement(RustLSPContext *ctx, TSNode node) {
         if (!let_type)
             let_type = cbm_type_unknown();
         if (!ts_node_is_null(pat))
-            rust_bind_pattern(ctx, pat, let_type);
+            cbm_rust_bind_pattern_c(ctx, pat, let_type);
         if (!ts_node_is_null(pat) && strcmp(ts_node_type(pat), "identifier") == 0 &&
             !ts_node_is_null(val)) {
             char *binding_name = rust_node_text(ctx, pat);
