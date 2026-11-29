@@ -19,6 +19,11 @@ pub(crate) struct ScopeView {
     pub(crate) namespace: *const c_char,
 }
 
+// The Java type-node module declares cbm_arena_sprintf with an untyped arena
+// pointer and a `*const c_char` result. Both name the same variadic C function
+// and pass pointers, so the ABI is identical. Rust reports the clash on
+// whichever declaration it sees second, so both blocks carry the allowance.
+#[allow(clashing_extern_declarations)]
 unsafe extern "C" {
     pub(crate) fn cbm_php_scope_view(ctx: *const PhpContext) -> ScopeView;
     fn cbm_arena_strndup(
