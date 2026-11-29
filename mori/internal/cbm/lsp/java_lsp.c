@@ -34,6 +34,7 @@
 #include "java_lsp.h"
 #include "lsp_work.h"
 #include "../helpers.h"
+#include "../native_tree_ffi.h"
 
 #include <ctype.h>
 #include <stdint.h>
@@ -357,7 +358,32 @@ static void pop_enclosing_class(JavaLSPContext *ctx) {
 
 static const CBMType *parse_type_arguments(JavaLSPContext *ctx, TSNode targs_node);
 
+extern const CBMType *cbm_java_parse_type_node(JavaLSPContext *ctx, CBMArena *arena,
+                                              const TSNode *node);
+const char *cbm_java_type_node_text(JavaLSPContext *ctx, const TSNode *node);
+bool cbm_java_type_is_registered(const JavaLSPContext *ctx, const char *name);
+const char *cbm_java_named_type_name(const CBMType *type);
+
+const char *cbm_java_type_node_text(JavaLSPContext *ctx, const TSNode *node) {
+    cbm_ffi_ts_node_written(node);
+    return java_node_text(ctx, *node);
+}
+
+bool cbm_java_type_is_registered(const JavaLSPContext *ctx, const char *name) {
+    return cbm_registry_lookup_type(ctx->registry, name) != NULL;
+}
+
+const char *cbm_java_named_type_name(const CBMType *type) {
+    return type && type->kind == CBM_TYPE_NAMED ? type->data.named.qualified_name : NULL;
+}
+
 const CBMType *java_parse_type_node(JavaLSPContext *ctx, TSNode node) {
+    if (ts_node_is_null(node))
+        return cbm_type_unknown();
+    return cbm_java_parse_type_node(ctx, ctx->arena, &node);
+}
+
+const CBMType *java_parse_type_node_c(JavaLSPContext *ctx, TSNode node) {
     if (ts_node_is_null(node))
         return cbm_type_unknown();
     const char *kind = ts_node_type(node);
@@ -413,7 +439,7 @@ const CBMType *java_parse_type_node(JavaLSPContext *ctx, TSNode node) {
         TSNode raw = ts_node_named_child(node, 0);
         TSNode targs =
             ts_node_named_child_count(node) > 1 ? ts_node_named_child(node, 1) : (TSNode){0};
-        const CBMType *base = java_parse_type_node(ctx, raw);
+        const CBMType *base = java_parse_type_node_c(ctx, raw);
         const char *base_qn = NULL;
         if (base && base->kind == CBM_TYPE_NAMED)
             base_qn = base->data.named.qualified_name;
@@ -425,7 +451,7 @@ const CBMType *java_parse_type_node(JavaLSPContext *ctx, TSNode node) {
         if (!ts_node_is_null(targs) && strcmp(ts_node_type(targs), "type_arguments") == 0) {
             uint32_t tn = ts_node_named_child_count(targs);
             for (uint32_t ti = 0; ti < tn && arg_count < 16; ti++) {
-                arg_buf[arg_count++] = java_parse_type_node(ctx, ts_node_named_child(targs, ti));
+                arg_buf[arg_count++] = java_parse_type_node_c(ctx, ts_node_named_child(targs, ti));
             }
         }
         if (arg_count == 0) {
@@ -445,7 +471,7 @@ const CBMType *java_parse_type_node(JavaLSPContext *ctx, TSNode node) {
         if (ts_node_is_null(elem) && ts_node_named_child_count(node) > 0) {
             elem = ts_node_named_child(node, 0);
         }
-        return cbm_type_slice(ctx->arena, java_parse_type_node(ctx, elem));
+        return cbm_type_slice(ctx->arena, java_parse_type_node_c(ctx, elem));
     }
 
     /* type_parameter → identifier inside; treat as a TYPE_PARAM. */
@@ -461,7 +487,7 @@ const CBMType *java_parse_type_node(JavaLSPContext *ctx, TSNode node) {
     if (strcmp(kind, "wildcard") == 0) {
         uint32_t n = ts_node_named_child_count(node);
         if (n > 0)
-            return java_parse_type_node(ctx, ts_node_named_child(node, n - 1));
+            return java_parse_type_node_c(ctx, ts_node_named_child(node, n - 1));
         return cbm_type_unknown();
     }
 

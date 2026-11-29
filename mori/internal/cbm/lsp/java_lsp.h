@@ -129,6 +129,8 @@ const CBMType *java_eval_expr_type(JavaLSPContext *ctx, TSNode node);
 /* Convert a Java type AST node (type_identifier, generic_type, array_type,
  * scoped_type_identifier, void_type, integral_type, ...) into a CBMType. */
 const CBMType *java_parse_type_node(JavaLSPContext *ctx, TSNode node);
+/* C reference for the Java LSP parity suite. */
+const CBMType *java_parse_type_node_c(JavaLSPContext *ctx, TSNode node);
 
 /* Process a Java statement, binding any declared variables/parameters into
  * the current scope. */

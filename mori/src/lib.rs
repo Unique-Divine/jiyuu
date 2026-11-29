@@ -389,6 +389,10 @@ mod rust_rustdoc;
 #[path = "../internal/cbm/lsp/native_type_registry.rs"]
 mod native_type_registry;
 
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_type_node.rs"]
+mod java_type_node;
+
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "../internal/cbm/lsp/php_resolver/mod.rs"]
 mod php_resolver;
