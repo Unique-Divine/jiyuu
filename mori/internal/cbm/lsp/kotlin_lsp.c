@@ -107,7 +107,6 @@ static const CBMType *kt_eval_call_expression_type(KotlinLSPContext *ctx, TSNode
 static const CBMType *kt_eval_navigation_expression_type(KotlinLSPContext *ctx, TSNode node);
 static const CBMType *kt_eval_navigation_expression_type_at(KotlinLSPContext *ctx, TSNode node,
                                                             TSNode site);
-static const CBMType *kt_eval_user_type(KotlinLSPContext *ctx, TSNode node);
 static void kt_process_block_stmts(KotlinLSPContext *ctx, TSNode block);
 static void kt_bind_function_params(KotlinLSPContext *ctx, TSNode func_node);
 static const char *kt_type_qn_of(const CBMType *t);
@@ -2266,7 +2265,6 @@ static void kt_process_property_decl(KotlinLSPContext *ctx, TSNode node) {
 
 extern const CBMType *cbm_kotlin_parse_type_node(KotlinLSPContext *ctx, CBMArena *arena,
                                                  const TSNode *node);
-const CBMType *cbm_kotlin_parse_type_node_c(KotlinLSPContext *ctx, TSNode node);
 char *cbm_kotlin_type_node_text(KotlinLSPContext *ctx, const TSNode *node);
 
 const CBMType *kotlin_parse_type_node(KotlinLSPContext *ctx, TSNode node) {
@@ -2279,93 +2277,6 @@ const CBMType *kotlin_parse_type_node(KotlinLSPContext *ctx, TSNode node) {
 char *cbm_kotlin_type_node_text(KotlinLSPContext *ctx, const TSNode *node) {
     cbm_ffi_ts_node_written(node);
     return kt_node_text(ctx, *node);
-}
-
-const CBMType *cbm_kotlin_parse_type_node_c(KotlinLSPContext *ctx, TSNode node) {
-    if (ts_node_is_null(node)) {
-        return cbm_type_unknown();
-    }
-    const char *kind = ts_node_type(node);
-    if (strcmp(kind, "type") == 0) {
-        /* Unwrap to inner type */
-        uint32_t nc = ts_node_named_child_count(node);
-        if (nc > 0) {
-            return cbm_kotlin_parse_type_node_c(ctx, ts_node_named_child(node, 0));
-        }
-    }
-    if (strcmp(kind, "nullable_type") == 0) {
-        TSNode inner = ts_node_named_child(node, 0);
-        return cbm_kotlin_parse_type_node_c(ctx, inner);
-    }
-    if (strcmp(kind, "non_nullable_type") == 0) {
-        TSNode inner = ts_node_named_child(node, 0);
-        return cbm_kotlin_parse_type_node_c(ctx, inner);
-    }
-    if (strcmp(kind, "parenthesized_type") == 0) {
-        TSNode inner = ts_node_named_child(node, 0);
-        return cbm_kotlin_parse_type_node_c(ctx, inner);
-    }
-    if (strcmp(kind, "function_type") == 0) {
-        /* (A, B) -> R — represent as CALLABLE for completeness */
-        return cbm_type_unknown();
-    }
-    if (strcmp(kind, "user_type") == 0 || strcmp(kind, "_simple_user_type") == 0) {
-        return kt_eval_user_type(ctx, node);
-    }
-    /* Fallback: textual */
-    char *txt = kt_node_text(ctx, node);
-    if (!txt) {
-        return cbm_type_unknown();
-    }
-    /* Strip generics and nullability */
-    char *lt = strchr(txt, '<');
-    if (lt) {
-        *lt = '\0';
-    }
-    size_t tl = strlen(txt);
-    while (tl > 0 && txt[tl - 1] == '?') {
-        txt[--tl] = '\0';
-    }
-    /* Trim whitespace */
-    while (*txt == ' ' || *txt == '\t') {
-        txt++;
-    }
-    const char *resolved = kotlin_resolve_class_name(ctx, txt);
-    if (resolved) {
-        return cbm_type_named(ctx->arena, resolved);
-    }
-    return cbm_type_named(ctx->arena, txt);
-}
-
-static const CBMType *kt_eval_user_type(KotlinLSPContext *ctx, TSNode node) {
-    /* user_type: simple_user_type ('.' simple_user_type)*
-     * simple_user_type: identifier type_arguments? */
-    char *txt = kt_node_text(ctx, node);
-    if (!txt) {
-        return cbm_type_unknown();
-    }
-    /* Strip generics */
-    char *lt = strchr(txt, '<');
-    if (lt) {
-        *lt = '\0';
-    }
-    /* Strip whitespace */
-    char *clean = (char *)cbm_arena_alloc(ctx->arena, strlen(txt) + 1);
-    int oi = 0;
-    for (int i = 0; txt[i]; i++) {
-        if (txt[i] != ' ' && txt[i] != '\t' && txt[i] != '\n') {
-            clean[oi++] = txt[i];
-        }
-    }
-    clean[oi] = '\0';
-    if (oi == 0) {
-        return cbm_type_unknown();
-    }
-    const char *resolved = kotlin_resolve_class_name(ctx, clean);
-    if (!resolved) {
-        return cbm_type_named(ctx->arena, clean);
-    }
-    return cbm_type_named(ctx->arena, resolved);
 }
 
 /* ── expression type inference ────────────────────────────────────── */

@@ -37,7 +37,6 @@
 #include <string.h>
 
 extern const TSLanguage *tree_sitter_kotlin(void);
-extern const CBMType *cbm_kotlin_parse_type_node_c(KotlinLSPContext *ctx, TSNode node);
 
 /* ── helpers ───────────────────────────────────────────────── */
 
@@ -1421,7 +1420,7 @@ TEST(ktlsp_callable_ref_class_literal) {
     PASS();
 }
 
-TEST(ktlsp_type_node_parity) {
+TEST(ktlsp_type_node_regression) {
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
     if (!ts_parser_set_language(parser, tree_sitter_kotlin())) {
@@ -1492,16 +1491,12 @@ TEST(ktlsp_type_node_parity) {
             const CBMType *expected = cases[i].expected_qn
                                           ? cbm_type_named(&arena, cases[i].expected_qn)
                                           : cbm_type_unknown();
-            const CBMType *reference = cbm_kotlin_parse_type_node_c(&ctx, node);
             const CBMType *actual = kotlin_parse_type_node(&ctx, node);
-            if (!cbm_type_equal(reference, actual) || !cbm_type_equal(expected, actual)) {
-                const char *reference_qn = reference->kind == CBM_TYPE_NAMED
-                                               ? reference->data.named.qualified_name : NULL;
+            if (!cbm_type_equal(expected, actual)) {
                 const char *actual_qn = actual->kind == CBM_TYPE_NAMED
                                             ? actual->data.named.qualified_name : NULL;
-                printf("\n  Kotlin type case %zu (%s): C %s, Rust %s, expected %s\n", i,
-                       cases[i].parameter, reference_qn ? reference_qn : "<unknown>",
-                       actual_qn ? actual_qn : "<unknown>",
+                printf("\n  Kotlin type case %zu (%s): got %s, expected %s\n", i,
+                       cases[i].parameter, actual_qn ? actual_qn : "<unknown>",
                        cases[i].expected_qn ? cases[i].expected_qn : "<unknown>");
                 mismatches++;
             }
@@ -1518,7 +1513,7 @@ TEST(ktlsp_type_node_parity) {
 /* ── suite registration ────────────────────────────────────── */
 
 SUITE(kotlin_lsp) {
-    RUN_TEST(ktlsp_type_node_parity);
+    RUN_TEST(ktlsp_type_node_regression);
     RUN_TEST(ktlsp_package_set);
     RUN_TEST(ktlsp_explicit_import_function);
     RUN_TEST(ktlsp_explicit_import_type);
