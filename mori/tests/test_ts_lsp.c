@@ -1983,35 +1983,32 @@ static int check_signature_type_parameters(const char *source, const char *qn, c
     const CBMType *types[] = {named, NULL};
     const CBMType *old = cbm_type_func(&arena, names, types, types);
     const CBMType *want = converted ? cbm_type_type_param(&arena, converted) : named;
-    for (int i = 0; i < 2; i++) {
-        CBMTypeRegistry reg;
-        cbm_registry_init(&reg, &arena);
-        CBMRegisteredFunc row = {.qualified_name = qn, .signature = old};
-        cbm_registry_add_func(&reg, row);
-        cbm_registry_add_func(&reg, row);
-        ASSERT_EQ(reg.func_count, 2);
+    CBMTypeRegistry reg;
+    cbm_registry_init(&reg, &arena);
+    CBMRegisteredFunc row = {.qualified_name = qn, .signature = old};
+    cbm_registry_add_func(&reg, row);
+    cbm_registry_add_func(&reg, row);
+    ASSERT_EQ(reg.func_count, 2);
 
-        TSLSPContext ctx;
-        ts_lsp_init(&ctx, &arena, source, (int)strlen(source), &reg, "test.main", false, false,
-                    false, NULL);
-        cbm_ts_lsp_test_convert_signature_type_parameters(&ctx, ts_tree_root_node(tree), &reg,
-                                                            i == 0);
-        ASSERT(reg.funcs[1].signature == old);
-        ASSERT_NULL(reg.funcs[1].type_param_names);
-        const CBMRegisteredFunc *first = &reg.funcs[0];
-        ASSERT_NOT_NULL(first->type_param_names);
-        int count = 0;
-        while (expected[count]) {
-            ASSERT_STR_EQ(first->type_param_names[count], expected[count]);
-            count++;
-        }
-        ASSERT_NULL(first->type_param_names[count]);
-        const CBMType *signature = first->signature;
-        ASSERT_EQ(signature->kind, CBM_TYPE_FUNC);
-        ASSERT_STR_EQ(signature->data.func.param_names[0], "x");
-        ASSERT(cbm_type_equal(signature->data.func.param_types[0], want));
-        ASSERT(cbm_type_equal(signature->data.func.return_types[0], want));
+    TSLSPContext ctx;
+    ts_lsp_init(&ctx, &arena, source, (int)strlen(source), &reg, "test.main", false, false,
+                false, NULL);
+    cbm_ts_lsp_test_convert_signature_type_parameters(&ctx, ts_tree_root_node(tree), &reg);
+    ASSERT(reg.funcs[1].signature == old);
+    ASSERT_NULL(reg.funcs[1].type_param_names);
+    const CBMRegisteredFunc *first = &reg.funcs[0];
+    ASSERT_NOT_NULL(first->type_param_names);
+    int count = 0;
+    while (expected[count]) {
+        ASSERT_STR_EQ(first->type_param_names[count], expected[count]);
+        count++;
     }
+    ASSERT_NULL(first->type_param_names[count]);
+    const CBMType *signature = first->signature;
+    ASSERT_EQ(signature->kind, CBM_TYPE_FUNC);
+    ASSERT_STR_EQ(signature->data.func.param_names[0], "x");
+    ASSERT(cbm_type_equal(signature->data.func.param_types[0], want));
+    ASSERT(cbm_type_equal(signature->data.func.return_types[0], want));
     cbm_arena_destroy(&arena);
     ts_tree_delete(tree);
     ts_parser_delete(parser);

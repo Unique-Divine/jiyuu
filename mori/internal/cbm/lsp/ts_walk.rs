@@ -47,7 +47,6 @@ unsafe extern "C" fn cbm_rust_ts_walk_pending_count(
     -1
 }
 
-#[repr(C)]
 struct Stack {
     items: *mut RawNode,
     capacity: c_int,
@@ -83,8 +82,7 @@ impl Stack {
 
 /// # Safety
 /// The caller lends a live tree and a stack whose prefix through top is initialized.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_ts_walk_push_children(
+unsafe fn push_children(
     stack: &mut Stack,
     node: RawNode,
     inline: *const RawNode,
@@ -114,8 +112,7 @@ unsafe extern "C" fn cbm_rust_ts_walk_push_children(
 
 /// # Safety
 /// The caller lends a writable stack and a node that stays live for the walk.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_ts_walk_push(
+unsafe fn push_node(
     stack: &mut Stack,
     node: RawNode,
     inline: *const RawNode,
@@ -153,13 +150,8 @@ pub(crate) unsafe fn walk_signature_declarations(
     // SAFETY: All stack entries borrow the live tree and the inline storage
     // stays valid through any C-managed growth.
     unsafe {
-        let mut walking = cbm_rust_ts_walk_push_children(
-            &mut stack,
-            root,
-            inline.as_ptr(),
-            walker,
-            overflow,
-        );
+        let mut walking =
+            push_children(&mut stack, root, inline.as_ptr(), walker, overflow);
         while walking && stack.top > 0 {
             stack.top -= 1;
             let node = stack.items.add(stack.top as usize).read();
@@ -168,7 +160,7 @@ pub(crate) unsafe fn walk_signature_declarations(
             }
             match node.kind().to_bytes() {
                 b"export_statement" | b"class_body" => {
-                    walking = cbm_rust_ts_walk_push_children(
+                    walking = push_children(
                         &mut stack,
                         node,
                         inline.as_ptr(),
@@ -178,7 +170,7 @@ pub(crate) unsafe fn walk_signature_declarations(
                 }
                 b"class_declaration" => {
                     if let Some(body) = node.field(c"body") {
-                        walking = cbm_rust_ts_walk_push(
+                        walking = push_node(
                             &mut stack,
                             body,
                             inline.as_ptr(),
@@ -243,7 +235,7 @@ unsafe extern "C" fn cbm_rust_ts_infer_return_from_body(
             _ => {
                 // SAFETY: The node, inline storage, and stack remain live.
                 if !unsafe {
-                    cbm_rust_ts_walk_push_children(
+                    push_children(
                         &mut stack,
                         node,
                         inline.as_ptr(),

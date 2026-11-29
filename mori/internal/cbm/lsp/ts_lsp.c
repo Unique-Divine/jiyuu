@@ -1648,43 +1648,11 @@ static void ts_walk_overflow(int top, uint32_t count, const char *walker) {
 typedef void (*TSWalkOverflow)(int, uint32_t, const char *);
 
 #ifdef CBM_ENABLE_TEST_SEAMS
-enum { TS_WALK_STACK_INLINE = 256 };
-
-typedef struct {
-    TSNode *items;
-    int capacity;
-    int top;
-} TSWalkStack;
-
 extern int cbm_rust_ts_walk_pending_count(int top, uint32_t count, const char *walker,
                                           TSWalkOverflow overflow);
 
 int cbm_ts_lsp_test_walk_pending_count(int top, uint32_t count) {
     return cbm_rust_ts_walk_pending_count(top, count, "ts_lsp_test", ts_walk_overflow);
-}
-
-extern bool cbm_rust_ts_walk_push_children(TSWalkStack *stack, TSNode node, const TSNode *inline_buf,
-                                           const char *walker, TSWalkOverflow overflow);
-extern bool cbm_rust_ts_walk_push(TSWalkStack *stack, TSNode node, const TSNode *inline_buf,
-                                  const char *walker, TSWalkOverflow overflow);
-static bool ts_walk_push_children(TSNode **stack, int *cap, int *top, TSNode node,
-                                  const TSNode *inline_buf, const char *walker) {
-    TSWalkStack native = {*stack, *cap, *top};
-    bool pushed = cbm_rust_ts_walk_push_children(&native, node, inline_buf, walker, ts_walk_overflow);
-    *stack = native.items;
-    *cap = native.capacity;
-    *top = native.top;
-    return pushed;
-}
-
-static bool ts_walk_push(TSNode **stack, int *cap, int *top, TSNode node, const TSNode *inline_buf,
-                         const char *walker) {
-    TSWalkStack native = {*stack, *cap, *top};
-    bool pushed = cbm_rust_ts_walk_push(&native, node, inline_buf, walker, ts_walk_overflow);
-    *stack = native.items;
-    *cap = native.capacity;
-    *top = native.top;
-    return pushed;
 }
 #endif
 
@@ -1764,141 +1732,6 @@ int cbm_ts_lsp_test_signature_index_work(CBMTypeRegistry *reg, const char *qn,
 
 static void rebuild_signatures_from_ast(TSLSPContext *ctx, TSNode root, CBMTypeRegistry *reg,
                                         const TSSignatureIndex *index);
-
-#ifdef CBM_ENABLE_TEST_SEAMS
-// Convert NAMED references to TYPE_PARAM for any function whose declaration has a
-// `type_parameters` block. Without this, generic functions like `function id<T>(x: T): T`
-// register T as NAMED("module.T") instead of TYPE_PARAM("T"), defeating substitution.
-static void convert_signature_type_params_c(TSLSPContext *ctx, TSNode root, CBMTypeRegistry *reg,
-                                            const TSSignatureIndex *index) {
-    if (ts_node_is_null(root) || !reg || !ctx->module_qn)
-        return;
-
-    // Walk: function_declaration, class_declaration { method_definition }, plus exported.
-    // Seeded with every top-level child, so a file with more than 256 of them needs
-    // the growing stack (see TS_WALK_STACK_INLINE). If it cannot grow, the walk stops
-    // and the generics not yet reached keep their NAMED parameters.
-    TSNode inline_stack[TS_WALK_STACK_INLINE];
-    TSNode *stack = inline_stack;
-    int cap = TS_WALK_STACK_INLINE;
-    int top = 0;
-    bool walking =
-        ts_walk_push_children(&stack, &cap, &top, root, inline_stack, "ts_lsp_type_params");
-
-    while (walking && top > 0) {
-        TSNode n = stack[--top];
-        if (ts_node_is_null(n))
-            continue;
-        const char *k = ts_node_type(n);
-
-        // Recurse into export_statement and class_body.
-        if (strcmp(k, "export_statement") == 0 || strcmp(k, "class_body") == 0) {
-            walking =
-                ts_walk_push_children(&stack, &cap, &top, n, inline_stack, "ts_lsp_type_params");
-            continue;
-        }
-        if (strcmp(k, "class_declaration") == 0) {
-            TSNode body = ts_node_child_by_field_name(n, "body", TS_LSP_FIELD_LEN("body"));
-            if (!ts_node_is_null(body))
-                walking =
-                    ts_walk_push(&stack, &cap, &top, body, inline_stack, "ts_lsp_type_params");
-            continue;
-        }
-
-        bool is_func = (strcmp(k, "function_declaration") == 0);
-        bool is_method = (strcmp(k, "method_definition") == 0);
-        if (!is_func && !is_method)
-            continue;
-
-        TSNode tparams =
-            ts_node_child_by_field_name(n, "type_parameters", TS_LSP_FIELD_LEN("type_parameters"));
-        if (ts_node_is_null(tparams))
-            continue;
-
-        // Collect type param names.
-        const char *names[16] = {0};
-        const CBMType *args[16] = {0};
-        int tpc = 0;
-        uint32_t tnc = ts_node_named_child_count(tparams);
-        for (uint32_t i = 0; i < tnc && tpc < 15; i++) {
-            TSNode tp = ts_node_named_child(tparams, i);
-            if (ts_node_is_null(tp))
-                continue;
-            // type_parameter has child name (type_identifier or identifier).
-            TSNode tname = ts_node_child_by_field_name(tp, "name", TS_LSP_FIELD_LEN("name"));
-            if (ts_node_is_null(tname)) {
-                // First named child fallback.
-                if (ts_node_named_child_count(tp) > 0) {
-                    tname = ts_node_named_child(tp, 0);
-                }
-            }
-            if (ts_node_is_null(tname))
-                continue;
-            char *nm = node_text(ctx, tname);
-            if (!nm)
-                continue;
-            names[tpc] = nm;
-            args[tpc] = cbm_type_type_param(ctx->arena, nm);
-            tpc++;
-        }
-        names[tpc] = NULL;
-        args[tpc] = NULL;
-        if (tpc == 0)
-            continue;
-
-        // Resolve the function's QN.
-        TSNode name_node = ts_node_child_by_field_name(n, "name", TS_LSP_FIELD_LEN("name"));
-        if (ts_node_is_null(name_node))
-            continue;
-        char *fname = node_text(ctx, name_node);
-        if (!fname)
-            continue;
-
-        // For methods, the receiver class must be in QN. For free functions, just module.
-        const char *fqn = NULL;
-        if (is_func) {
-            fqn = cbm_arena_sprintf(ctx->arena, "%s.%s", ctx->module_qn, fname);
-        } else {
-            // Climb to enclosing class_declaration.
-            TSNode parent = ts_node_parent(n);
-            while (!ts_node_is_null(parent) &&
-                   strcmp(ts_node_type(parent), "class_declaration") != 0) {
-                parent = ts_node_parent(parent);
-            }
-            if (ts_node_is_null(parent))
-                continue;
-            TSNode cn = ts_node_child_by_field_name(parent, "name", TS_LSP_FIELD_LEN("name"));
-            if (ts_node_is_null(cn))
-                continue;
-            char *cname = node_text(ctx, cn);
-            if (!cname)
-                continue;
-            fqn = cbm_arena_sprintf(ctx->arena, "%s.%s.%s", ctx->module_qn, cname, fname);
-        }
-
-        // Patch the registered func's signature: rewrite NAMED → TYPE_PARAM.
-        CBMRegisteredFunc *func = ts_signature_func(reg, index, fqn);
-        if (func) {
-            const CBMType *old_sig = func->signature;
-            if (!old_sig)
-                continue;
-            const CBMType *new_sig = cbm_type_substitute(ctx->arena, old_sig, names, args);
-            if (new_sig)
-                func->signature = new_sig;
-            // Also store the type_param_names for later overload-by-types use.
-            const char **stored = (const char **)cbm_arena_alloc(
-                ctx->arena, (size_t)(tpc + 1) * sizeof(const char *));
-            if (stored) {
-                for (int ti = 0; ti < tpc; ti++)
-                    stored[ti] = names[ti];
-                stored[tpc] = NULL;
-                func->type_param_names = stored;
-            }
-        }
-    }
-    cbm_walk_stack_release(stack, inline_stack);
-}
-#endif
 
 static void convert_signature_type_params(TSLSPContext *ctx, TSNode root, CBMTypeRegistry *reg,
                                           const TSSignatureIndex *index);
@@ -2018,12 +1851,9 @@ void cbm_ts_lsp_test_rebuild_signatures(TSLSPContext *ctx, TSNode root, CBMTypeR
 }
 
 void cbm_ts_lsp_test_convert_signature_type_parameters(TSLSPContext *ctx, TSNode root,
-                                                       CBMTypeRegistry *reg, bool legacy) {
+                                                       CBMTypeRegistry *reg) {
     TSSignatureIndex index = ts_signature_index(reg);
-    if (legacy)
-        convert_signature_type_params_c(ctx, root, reg, &index);
-    else
-        convert_signature_type_params(ctx, root, reg, &index);
+    convert_signature_type_params(ctx, root, reg, &index);
     cbm_free(CBM_MEM_CLASS_EXTRACT, index.slots);
 }
 #endif
