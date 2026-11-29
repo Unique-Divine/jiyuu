@@ -296,5 +296,8 @@ unsafe extern "C" fn mori_cs_doclink_build_files(
     }
     unsafe { cbm_ht_free(cache) };
     input.standard_namespaces();
+    if error.is_null() {
+        unsafe { ffi_output::written(input.files, input.count as usize) };
+    }
     error
 }

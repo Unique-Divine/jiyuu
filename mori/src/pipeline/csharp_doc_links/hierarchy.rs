@@ -1,5 +1,6 @@
 //! Build the resolved C# base lists and propagate open hierarchies.
 
+use crate::ffi_output;
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::slice;
 
@@ -139,6 +140,7 @@ impl BaseLists<'_> {
                 }
             }
             unsafe {
+                ffi_output::written(output, count);
                 (self.api.finish)(self.work, entity, count as c_int, open)
             };
         }

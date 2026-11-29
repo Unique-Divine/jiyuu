@@ -2,6 +2,7 @@
 
 use super::super::NAME_CAPACITY;
 use super::{MAX_NEST, NONE};
+use crate::ffi_output;
 use crate::native_hash_table::{HashTable, cbm_ht_get, cbm_ht_set};
 use std::ffi::{c_char, c_int, c_void};
 use std::io::Write as _;
@@ -55,6 +56,7 @@ pub(super) fn format_key(
 
 fn get(keys: *const HashTable, key: &[u8]) -> c_int {
     // SAFETY: The caller provides a native table and a NUL-terminated key.
+    ffi_output::bytes(key);
     let id = unsafe { cbm_ht_get(keys, key.as_ptr().cast()) } as isize;
     if id > 0 { (id - 1) as c_int } else { NONE }
 }
@@ -87,6 +89,7 @@ impl NamespaceTable {
         unsafe {
             if count > 0 {
                 ptr::copy_nonoverlapping(*self.rows, grown, count as usize);
+                ffi_output::written(grown, count as usize);
             }
             *self.rows = grown;
             *self.capacity = grown_capacity;
@@ -123,7 +126,9 @@ impl NamespaceTable {
         };
         // SAFETY: Capacity is reserved and both strings live with the index arena.
         unsafe {
-            (*self.rows).add(id as usize).write(namespace);
+            let row = (*self.rows).add(id as usize);
+            row.write(namespace);
+            ffi_output::written(row, 1);
             *self.count = id + 1;
             cbm_ht_set(
                 self.keys,

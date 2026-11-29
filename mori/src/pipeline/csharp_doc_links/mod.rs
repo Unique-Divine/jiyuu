@@ -7,6 +7,7 @@ mod scope;
 mod units;
 mod usings;
 
+use crate::ffi_output;
 use std::ffi::{CStr, c_char, c_int};
 use std::ptr;
 
@@ -176,6 +177,7 @@ fn metadata_arity(bytes: &[u8]) -> c_int {
     {
         number[start + index] = digit;
     }
+    ffi_output::bytes(&number);
     // SAFETY: number always has a trailing NUL.
     unsafe { atoi(number.as_ptr().cast()) }
 }

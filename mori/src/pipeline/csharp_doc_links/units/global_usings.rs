@@ -222,6 +222,7 @@ impl Inputs {
                     unique += 1;
                 }
             }
+            ffi_output::rows(&directives[..unique]);
             unit.using_count = unique as c_int;
         }
     }

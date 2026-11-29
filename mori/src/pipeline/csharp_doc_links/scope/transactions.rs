@@ -2,6 +2,7 @@
 
 use super::NONE;
 use super::namespaces::{KEY_CAPACITY, NamespaceTable, format_key};
+use crate::ffi_output;
 use crate::native_hash_table::{
     HashTable, cbm_ht_delete, cbm_ht_get, cbm_ht_set,
 };
@@ -196,6 +197,7 @@ impl Transaction {
             let mut key = [0; KEY_CAPACITY];
             if format_key(&mut key, namespace.parent, name.to_bytes()).is_some()
             {
+                ffi_output::bytes(&key);
                 unsafe { cbm_ht_delete(table.keys, key.as_ptr().cast()) };
             }
         }
