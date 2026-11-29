@@ -136,12 +136,17 @@ static char *rust_node_text(RustLSPContext *ctx, TSNode node) {
  * 2. Builtin / prelude tables
  * ════════════════════════════════════════════════════════════════════ */
 
+extern bool cbm_rust_is_primitive(const char *name);
+extern bool cbm_rust_is_void_macro(const char *name);
+extern bool cbm_rust_is_string_macro(const char *name);
+extern bool cbm_rust_is_prelude_trait_method(const char *name);
+
 /* Rust primitive types that the grammar reports as `primitive_type`. */
 static const char *RUST_PRIMITIVES[] = {"i8",   "i16",  "i32", "i64",  "i128",  "isize", "u8",
                                         "u16",  "u32",  "u64", "u128", "usize", "f32",   "f64",
                                         "bool", "char", "str", "()",   "!",     NULL};
 
-static bool is_rust_primitive(const char *name) {
+bool cbm_rust_is_primitive_c(const char *name) {
     if (!name) {
         return false;
     }
@@ -155,7 +160,7 @@ static bool is_rust_primitive(const char *name) {
 
 /* Names of macros that behave like println-family: side effects only,
  * return type `()`. */
-static bool is_void_macro(const char *name) {
+bool cbm_rust_is_void_macro_c(const char *name) {
     if (!name) {
         return false;
     }
@@ -185,7 +190,7 @@ static bool is_void_macro(const char *name) {
 }
 
 /* Names of macros that produce a `String` value. */
-static bool is_string_macro(const char *name) {
+bool cbm_rust_is_string_macro_c(const char *name) {
     if (!name) {
         return false;
     }
@@ -197,7 +202,7 @@ static bool is_string_macro(const char *name) {
 /* Prelude trait names whose method short-names we treat as universally
  * available (for emit-on-best-effort when we cannot pin down the trait
  * impl). Borrowed from `core::prelude::v1`. */
-static bool is_prelude_trait_method(const char *method_name) {
+bool cbm_rust_is_prelude_trait_method_c(const char *method_name) {
     if (!method_name) {
         return false;
     }
@@ -481,7 +486,7 @@ static char *gather_scoped_path(RustLSPContext *ctx, TSNode node) {
 /* Resolve a textual Rust path (with `::`) into a registered type's QN, or
  * NULL if no match. */
 static const char *resolve_path_to_type_qn(RustLSPContext *ctx, const char *path) {
-    if (!ctx || !path || !path[0] || is_rust_primitive(path)) {
+    if (!ctx || !path || !path[0] || cbm_rust_is_primitive(path)) {
         return NULL;
     }
     return cbm_rust_path_resolve(ctx->arena, ctx, &RUST_PATH_LOOKUPS, path, ctx->module_qn,
@@ -515,7 +520,7 @@ const CBMType *rust_parse_type_node(RustLSPContext *ctx, TSNode node) {
         if (!name) {
             return cbm_type_unknown();
         }
-        if (is_rust_primitive(name)) {
+        if (cbm_rust_is_primitive(name)) {
             return cbm_type_builtin(ctx->arena, name);
         }
         if (strcmp(name, "Self") == 0 && ctx->self_type_qn) {
@@ -884,7 +889,7 @@ static const CBMType *parse_type_text_with_params(CBMArena *arena, const char *t
                 }
             }
             const char *head_qn = head;
-            if (is_rust_primitive(head)) {
+            if (cbm_rust_is_primitive(head)) {
                 /* Primitives don't take generics in practice except for str ref — pass through. */
                 return cbm_type_builtin(arena, head);
             }
@@ -894,7 +899,7 @@ static const CBMType *parse_type_text_with_params(CBMArena *arena, const char *t
     }
 
     /* Bare identifier or path. */
-    if (is_rust_primitive(text)) {
+    if (cbm_rust_is_primitive(text)) {
         return cbm_type_builtin(arena, text);
     }
     if (type_params) {
@@ -1691,10 +1696,10 @@ const CBMType *rust_eval_expr_type(RustLSPContext *ctx, TSNode node) {
             }
             return cbm_type_template(ctx->arena, "alloc.vec.Vec", NULL, 0);
         }
-        if (is_string_macro(name)) {
+        if (cbm_rust_is_string_macro(name)) {
             return cbm_type_named(ctx->arena, "alloc.string.String");
         }
-        if (is_void_macro(name)) {
+        if (cbm_rust_is_void_macro(name)) {
             return cbm_type_builtin(ctx->arena, "()");
         }
         return cbm_type_unknown();
@@ -2619,7 +2624,7 @@ static void rust_emit_operator_call(RustLSPContext *ctx, const CBMType *recv, co
     if (!base || base->kind != CBM_TYPE_NAMED)
         return;
     const char *type_qn = base->data.named.qualified_name;
-    if (!type_qn || is_rust_primitive(type_qn))
+    if (!type_qn || cbm_rust_is_primitive(type_qn))
         return;
     int impl_count = 0;
     const CBMRegisteredFunc *m = rust_resolve_trait_method(ctx, type_qn, method, &impl_count, NULL);
@@ -4029,7 +4034,7 @@ static void rust_resolve_call_expression_inner(RustLSPContext *ctx, TSNode node)
                 type_qn = "core.str";
             else if (strcmp(nm, "String") == 0)
                 type_qn = "alloc.string.String";
-            else if (is_rust_primitive(nm)) {
+            else if (cbm_rust_is_primitive(nm)) {
                 /* Primitive integer / float / char / bool / unit / never
                  * methods are registered under their primitive name. */
                 type_qn = nm;
@@ -4124,7 +4129,7 @@ static void rust_resolve_call_expression_inner(RustLSPContext *ctx, TSNode node)
             }
 
             /* Prelude trait method best-effort. */
-            if (is_prelude_trait_method(mname)) {
+            if (cbm_rust_is_prelude_trait_method(mname)) {
                 rust_emit_resolved_call(ctx, cbm_arena_sprintf(ctx->arena, "%s.%s", type_qn, mname),
                                         "lsp_prelude_trait", CBM_RUST_CONF_TRAIT_AMB);
                 return;

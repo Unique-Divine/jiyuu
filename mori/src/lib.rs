@@ -600,6 +600,10 @@ mod node_helpers;
 #[path = "../internal/cbm/lsp/rust_path.rs"]
 mod rust_path;
 
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/rust_builtins.rs"]
+mod rust_builtins;
+
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "../internal/cbm/lsp/c_field_lookup/mod.rs"]
 mod c_field_lookup;
