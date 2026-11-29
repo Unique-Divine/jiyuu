@@ -312,6 +312,10 @@ pub use staged_graph::native::register as mori_register_staged_graph_writer;
 mod index_manifest;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/dbt.rs"]
+mod dbt;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/graphql_extract.rs"]
 mod graphql_extract;
 
