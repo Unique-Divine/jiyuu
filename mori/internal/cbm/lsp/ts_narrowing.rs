@@ -16,6 +16,7 @@ use crate::ts_symbols::{Scope, cbm_scope_lookup};
 const LITERAL: u32 = 22;
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 struct Context {
     native: *mut c_void,
     arena: *mut c_void,
@@ -62,14 +63,12 @@ impl Context {
 
     unsafe fn binary(
         &self,
-        mut node: RawNode,
+        node: RawNode,
     ) -> Option<(*const c_char, RawNode, RawNode)> {
         // SAFETY: C lends the condition node's live tree.
         unsafe {
-            while !node.is_null() && node.is(c"parenthesized_expression") {
-                node = node.named_children().next()?;
-            }
-            if node.is_null() || !node.is(c"binary_expression") {
+            let node = strip_parens(node)?;
+            if !node.is(c"binary_expression") {
                 return None;
             }
             let op = self.text(node.field(c"operator")?);
@@ -185,11 +184,83 @@ impl Context {
             let property = CStr::from_ptr(property);
             let literal = CStr::from_ptr(literal).to_bytes();
             let literal = unquote(literal).unwrap_or(literal);
-            let union = (self.view_type)(cbm_scope_lookup(self.scope, name));
-            if union.kind != UNION || union.children.is_null() {
-                return Narrowing::NONE;
+            let union = cbm_scope_lookup(self.scope, name);
+            let ty = self.union_member(union, property, literal);
+            if ty.is_null() {
+                Narrowing::NONE
+            } else {
+                Narrowing {
+                    name,
+                    ty,
+                    inverted: false,
+                }
             }
-            for &member in union.children() {
+        }
+    }
+}
+
+/// # Safety
+/// The context lends the source, tree, scope, and arena through this call.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_rust_ts_narrow_condition(
+    ctx: &Context,
+    condition: RawNode,
+    discriminated: bool,
+) -> Narrowing {
+    // SAFETY: The caller provides live resolver inputs for both operand views.
+    unsafe {
+        let Some((op, left, right)) = ctx.binary(condition) else {
+            return Narrowing::NONE;
+        };
+        let op = CStr::from_ptr(op);
+        if discriminated {
+            ctx.discriminated(op, left, right)
+        } else {
+            ctx.ordinary(op, left, right)
+        }
+    }
+}
+
+type Native = *mut c_void;
+type LexicalScope = *mut Scope;
+
+#[repr(C)]
+struct FlowOperations {
+    process: unsafe extern "C" fn(Native, RawNode),
+    current_scope: unsafe extern "C" fn(Native) -> LexicalScope,
+    push_binding: unsafe extern "C" fn(Native, *const c_char, Type),
+    restore_scope: unsafe extern "C" fn(Native, LexicalScope),
+}
+
+struct Flow<'a> {
+    types: &'a Context,
+    ops: &'a FlowOperations,
+}
+
+unsafe fn strip_parens(mut node: RawNode) -> Option<RawNode> {
+    // SAFETY: C lends the tree for the entire branch walk.
+    unsafe {
+        while !node.is_null() && node.is(c"parenthesized_expression") {
+            node = node.named_children().next()?;
+        }
+    }
+    (!node.is_null()).then_some(node)
+}
+
+impl Context {
+    unsafe fn union_member(
+        &self,
+        union: Type,
+        property: &CStr,
+        literal: &[u8],
+    ) -> Type {
+        // SAFETY: The union, its members, and registry fields remain live in the resolver.
+        unsafe {
+            let view = (self.view_type)(union);
+            if view.kind != UNION || view.children.is_null() {
+                return null();
+            }
+            for &member in view.children() {
                 let view = (self.view_type)(member);
                 if view.kind != NAMED {
                     continue;
@@ -216,36 +287,176 @@ impl Context {
                         }
                     },
                 ) {
-                    return Narrowing {
-                        name,
-                        ty: member,
-                        inverted: false,
-                    };
+                    return member;
                 }
             }
-            Narrowing::NONE
+            null()
+        }
+    }
+}
+
+impl Flow<'_> {
+    unsafe fn process(&self, node: RawNode) {
+        // SAFETY: The resolver and tree remain live across this recursive walk.
+        unsafe { (self.ops.process)(self.types.native, node) };
+    }
+
+    unsafe fn if_branch(&self, statement: RawNode) {
+        // SAFETY: The caller lends the whole statement and its native resolver.
+        unsafe {
+            let condition = statement.field(c"condition");
+            let consequence = statement.field(c"consequence");
+            let alternative = statement.field(c"alternative");
+            let mut narrow = Narrowing::NONE;
+            if let Some(condition) = condition {
+                self.process(condition);
+                let scope = (self.ops.current_scope)(self.types.native);
+                let current = Context {
+                    scope: scope.cast_const(),
+                    ..*self.types
+                };
+                narrow =
+                    cbm_rust_ts_narrow_condition(&current, condition, false);
+                if narrow.name.is_null() || narrow.ty.is_null() {
+                    narrow =
+                        cbm_rust_ts_narrow_condition(&current, condition, true);
+                }
+            }
+            for (node, inverted) in [(consequence, false), (alternative, true)] {
+                let Some(node) = node else {
+                    continue;
+                };
+                if !narrow.name.is_null()
+                    && !narrow.ty.is_null()
+                    && narrow.inverted == inverted
+                {
+                    let saved = (self.ops.current_scope)(self.types.native);
+                    (self.ops.push_binding)(
+                        self.types.native,
+                        narrow.name,
+                        narrow.ty,
+                    );
+                    self.process(node);
+                    (self.ops.restore_scope)(self.types.native, saved);
+                } else {
+                    self.process(node);
+                }
+            }
+        }
+    }
+
+    unsafe fn switch_discriminant(
+        &self,
+        value: RawNode,
+    ) -> Option<(*const c_char, *const c_char, Type)> {
+        // SAFETY: The expression and lexical bindings stay live in the resolver.
+        unsafe {
+            let value = strip_parens(value)?;
+            if !value.is(c"member_expression") {
+                return None;
+            }
+            let object = value.field(c"object")?;
+            let property = value.field(c"property")?;
+            if !object.is(c"identifier") {
+                return None;
+            }
+            let name = self.types.text(object);
+            let property = self.types.text(property);
+            if name.is_null() || property.is_null() {
+                return None;
+            }
+            let scope = (self.ops.current_scope)(self.types.native);
+            let type_ = cbm_scope_lookup(scope.cast_const(), name);
+            let shape = (self.types.view_type)(type_);
+            (shape.kind == UNION).then_some((name, property, type_))
+        }
+    }
+
+    unsafe fn case_member(
+        &self,
+        case_node: RawNode,
+        discriminant: (*const c_char, *const c_char, Type),
+    ) -> Type {
+        // SAFETY: The case value and its discriminant belong to the active tree and scope.
+        unsafe {
+            let Some(value) = case_node.field(c"value") else {
+                return null();
+            };
+            if !value.is(c"string") {
+                return null();
+            }
+            let literal = self.types.text(value);
+            if literal.is_null() {
+                return null();
+            }
+            let literal = CStr::from_ptr(literal).to_bytes();
+            self.types.union_member(
+                discriminant.2,
+                CStr::from_ptr(discriminant.1),
+                unquote(literal).unwrap_or(literal),
+            )
+        }
+    }
+
+    unsafe fn switch_branches(&self, statement: RawNode) {
+        // SAFETY: C lends the statement tree and current lexical scope.
+        unsafe {
+            let value = statement.field(c"value");
+            let body = statement.field(c"body");
+            if let Some(value) = value {
+                self.process(value);
+            }
+            let discriminant =
+                value.and_then(|value| self.switch_discriminant(value));
+            let Some(body) = body else {
+                return;
+            };
+            for case_node in body.named_children() {
+                let is_case = case_node.is(c"switch_case");
+                if !is_case && !case_node.is(c"switch_default") {
+                    self.process(case_node);
+                    continue;
+                }
+                let narrowed = if is_case {
+                    discriminant
+                        .map_or(null(), |info| self.case_member(case_node, info))
+                } else {
+                    null()
+                };
+                let saved = (self.ops.current_scope)(self.types.native);
+                if let Some((name, _, _)) = discriminant
+                    && !narrowed.is_null()
+                {
+                    (self.ops.push_binding)(self.types.native, name, narrowed);
+                }
+                for child in case_node.children() {
+                    self.process(child);
+                }
+                (self.ops.restore_scope)(self.types.native, saved);
+            }
         }
     }
 }
 
 /// # Safety
-/// The context lends the source, tree, scope, and arena through this call.
+/// C lends the live resolver inputs, statement, and reentrant resolver operations.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_ts_narrow_condition(
-    ctx: &Context,
-    condition: RawNode,
-    discriminated: bool,
-) -> Narrowing {
-    // SAFETY: The caller provides live resolver inputs for both operand views.
+unsafe extern "C" fn cbm_rust_ts_process_flow(
+    context: &Context,
+    statement: RawNode,
+    ops: &FlowOperations,
+    switch: bool,
+) {
+    let flow = Flow {
+        types: context,
+        ops,
+    };
+    // SAFETY: The resolver retains the syntax tree and source during callbacks.
     unsafe {
-        let Some((op, left, right)) = ctx.binary(condition) else {
-            return Narrowing::NONE;
-        };
-        let op = CStr::from_ptr(op);
-        if discriminated {
-            ctx.discriminated(op, left, right)
+        if switch {
+            flow.switch_branches(statement);
         } else {
-            ctx.ordinary(op, left, right)
+            flow.if_branch(statement);
         }
     }
 }

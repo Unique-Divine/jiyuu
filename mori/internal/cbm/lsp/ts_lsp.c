@@ -1174,6 +1174,7 @@ static TSNarrowingContext ts_narrowing_context(TSLSPContext *ctx) {
 
 extern TSNarrowing cbm_rust_ts_narrow_condition(const TSNarrowingContext *, TSNode, bool);
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 static bool extract_narrowing(TSLSPContext *ctx, TSNode condition, const char **out_var,
                               const CBMType **out_type, bool *out_inverted) {
     TSNarrowingContext input = ts_narrowing_context(ctx);
@@ -1191,6 +1192,7 @@ static const CBMType *narrow_discriminated_union(TSLSPContext *ctx, TSNode condi
     *out_var = narrow.name;
     return narrow.type;
 }
+#endif
 
 extern void cbm_rust_ts_resolve_jsx(const TSResolveCallInput *input,
                                        const TSResolveCallOps *ops, TSNode element);
@@ -1234,93 +1236,15 @@ static void process_namespace_member(TSLSPContext *ctx, TSNode node) {
     process_node(ctx, node);
 }
 
-static void process_node(TSLSPContext *ctx, TSNode node) {
-    if (!ctx || ts_node_is_null(node))
-        return;
+#ifdef CBM_ENABLE_TEST_SEAMS
+static _Thread_local bool g_ts_flow_legacy;
+
+void cbm_ts_lsp_test_set_flow_legacy(bool legacy) {
+    g_ts_flow_legacy = legacy;
+}
+
+static void ts_process_flow_c(TSLSPContext *ctx, TSNode node) {
     const char *kind = ts_node_type(node);
-
-    /* A nested statement block owns `let`/`const` declarations. Function-body
-     * blocks are intentionally unwrapped by process_function_body(), so this
-     * branch applies only to nested lexical blocks and cannot hide parameters. */
-    if (strcmp(kind, "statement_block") == 0) {
-        CBMScope *saved = ctx->current_scope;
-        ctx->current_scope = cbm_scope_push(ctx->arena, saved);
-        TSTreeCursor cursor = ts_tree_cursor_new(node);
-        if (ts_tree_cursor_goto_first_child(&cursor)) {
-            do {
-                process_node(ctx, ts_tree_cursor_current_node(&cursor));
-            } while (ts_tree_cursor_goto_next_sibling(&cursor));
-        }
-        ts_tree_cursor_delete(&cursor);
-        ctx->current_scope = saved;
-        return;
-    }
-
-    // Scope-affecting statements bind first, then we recurse.
-    ts_process_statement(ctx, node);
-
-    if (strcmp(kind, "call_expression") == 0) {
-        resolve_call_at(ctx, node);
-        resolve_value_references_at(ctx, node);
-
-        // Contextual callback typing: when an arg is an arrow_function and the
-        // corresponding param of the called function is itself a FUNC, propagate the
-        // expected callback param types into the arrow's body before walking it.
-        // Handle arg processing manually for this path to avoid double-walking via
-        // default recurse below.
-        do {
-            TSNode fn_node =
-                ts_node_child_by_field_name(node, "function", TS_LSP_FIELD_LEN("function"));
-            if (ts_node_is_null(fn_node))
-                break;
-            TSNode args =
-                ts_node_child_by_field_name(node, "arguments", TS_LSP_FIELD_LEN("arguments"));
-            if (ts_node_is_null(args))
-                break;
-            const CBMType *fn_type = ts_signature_for_call(ctx, fn_node, args);
-            if (!fn_type || fn_type->kind != CBM_TYPE_FUNC)
-                break;
-            if (!fn_type->data.func.param_types)
-                break;
-
-            // Process the function child for nested call resolution.
-            process_node(ctx, fn_node);
-
-            // param_types is NULL-terminated (no count field). Measure its
-            // length so we never index past the terminator: a call may pass
-            // more args than the function declares params (e.g. excess/variadic
-            // args), and the extra args simply have no expected type. Indexing
-            // param_types[i] by the raw arg count read out of bounds → garbage
-            // CBMType* → crash on expected->kind.
-            uint32_t param_count = 0;
-            while (fn_type->data.func.param_types[param_count])
-                param_count++;
-
-            uint32_t argc = ts_node_named_child_count(args);
-            for (uint32_t i = 0; i < argc; i++) {
-                TSNode arg = ts_node_named_child(args, i);
-                if (ts_node_is_null(arg))
-                    continue;
-                const char *ak = ts_node_type(arg);
-                const CBMType *expected =
-                    (i < param_count) ? fn_type->data.func.param_types[i] : NULL;
-                if ((strcmp(ak, "arrow_function") == 0 || strcmp(ak, "function_expression") == 0) &&
-                    expected && expected->kind == CBM_TYPE_FUNC) {
-                    process_callback_arrow(ctx, arg, expected);
-                } else {
-                    process_node(ctx, arg);
-                }
-            }
-            return; // Skip default recurse since we processed children manually.
-        } while (0);
-    }
-
-    // JSX element resolution (TSX / JSX modes).
-    if (ctx->jsx_mode &&
-        (strcmp(kind, "jsx_element") == 0 || strcmp(kind, "jsx_self_closing_element") == 0)) {
-        resolve_jsx_element(ctx, node);
-    }
-
     // Switch-statement narrowing: `switch (x.kind) { case 'foo': ... }` — narrow x
     // to the union member whose discriminant property matches the case literal.
     if (strcmp(kind, "switch_statement") == 0) {
@@ -1506,6 +1430,140 @@ static void process_node(TSLSPContext *ctx, TSNode node) {
         }
 
         return; // Skip default recurse.
+    }
+}
+#endif
+
+typedef struct {
+    void (*process)(TSLSPContext *, TSNode);
+    CBMScope *(*current_scope)(TSLSPContext *);
+    void (*push_binding)(TSLSPContext *, const char *, const CBMType *);
+    void (*restore_scope)(TSLSPContext *, CBMScope *);
+} TSFlowOps;
+
+static CBMScope *ts_flow_scope(TSLSPContext *ctx) {
+    return ctx->current_scope;
+}
+
+static void ts_flow_push_binding(TSLSPContext *ctx, const char *name, const CBMType *type) {
+    ctx->current_scope = cbm_scope_push(ctx->arena, ctx->current_scope);
+    cbm_scope_bind(ctx->current_scope, name, type);
+}
+
+static void ts_flow_restore_scope(TSLSPContext *ctx, CBMScope *scope) {
+    ctx->current_scope = scope;
+}
+
+static const TSFlowOps ts_flow_ops = {
+    .process = process_node,
+    .current_scope = ts_flow_scope,
+    .push_binding = ts_flow_push_binding,
+    .restore_scope = ts_flow_restore_scope,
+};
+
+extern void cbm_rust_ts_process_flow(const TSNarrowingContext *, TSNode, const TSFlowOps *, bool);
+
+static void ts_process_flow(TSLSPContext *ctx, TSNode node, bool switch_case) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (g_ts_flow_legacy) {
+        ts_process_flow_c(ctx, node);
+        return;
+    }
+#endif
+    TSNarrowingContext input = ts_narrowing_context(ctx);
+    cbm_rust_ts_process_flow(&input, node, &ts_flow_ops, switch_case);
+}
+
+static void process_node(TSLSPContext *ctx, TSNode node) {
+    if (!ctx || ts_node_is_null(node))
+        return;
+    const char *kind = ts_node_type(node);
+
+    /* A nested statement block owns `let`/`const` declarations. Function-body
+     * blocks are intentionally unwrapped by process_function_body(), so this
+     * branch applies only to nested lexical blocks and cannot hide parameters. */
+    if (strcmp(kind, "statement_block") == 0) {
+        CBMScope *saved = ctx->current_scope;
+        ctx->current_scope = cbm_scope_push(ctx->arena, saved);
+        TSTreeCursor cursor = ts_tree_cursor_new(node);
+        if (ts_tree_cursor_goto_first_child(&cursor)) {
+            do {
+                process_node(ctx, ts_tree_cursor_current_node(&cursor));
+            } while (ts_tree_cursor_goto_next_sibling(&cursor));
+        }
+        ts_tree_cursor_delete(&cursor);
+        ctx->current_scope = saved;
+        return;
+    }
+
+    // Scope-affecting statements bind first, then we recurse.
+    ts_process_statement(ctx, node);
+
+    if (strcmp(kind, "call_expression") == 0) {
+        resolve_call_at(ctx, node);
+        resolve_value_references_at(ctx, node);
+
+        // Contextual callback typing: when an arg is an arrow_function and the
+        // corresponding param of the called function is itself a FUNC, propagate the
+        // expected callback param types into the arrow's body before walking it.
+        // Handle arg processing manually for this path to avoid double-walking via
+        // default recurse below.
+        do {
+            TSNode fn_node =
+                ts_node_child_by_field_name(node, "function", TS_LSP_FIELD_LEN("function"));
+            if (ts_node_is_null(fn_node))
+                break;
+            TSNode args =
+                ts_node_child_by_field_name(node, "arguments", TS_LSP_FIELD_LEN("arguments"));
+            if (ts_node_is_null(args))
+                break;
+            const CBMType *fn_type = ts_signature_for_call(ctx, fn_node, args);
+            if (!fn_type || fn_type->kind != CBM_TYPE_FUNC)
+                break;
+            if (!fn_type->data.func.param_types)
+                break;
+
+            // Process the function child for nested call resolution.
+            process_node(ctx, fn_node);
+
+            // param_types is NULL-terminated (no count field). Measure its
+            // length so we never index past the terminator: a call may pass
+            // more args than the function declares params (e.g. excess/variadic
+            // args), and the extra args simply have no expected type. Indexing
+            // param_types[i] by the raw arg count read out of bounds → garbage
+            // CBMType* → crash on expected->kind.
+            uint32_t param_count = 0;
+            while (fn_type->data.func.param_types[param_count])
+                param_count++;
+
+            uint32_t argc = ts_node_named_child_count(args);
+            for (uint32_t i = 0; i < argc; i++) {
+                TSNode arg = ts_node_named_child(args, i);
+                if (ts_node_is_null(arg))
+                    continue;
+                const char *ak = ts_node_type(arg);
+                const CBMType *expected =
+                    (i < param_count) ? fn_type->data.func.param_types[i] : NULL;
+                if ((strcmp(ak, "arrow_function") == 0 || strcmp(ak, "function_expression") == 0) &&
+                    expected && expected->kind == CBM_TYPE_FUNC) {
+                    process_callback_arrow(ctx, arg, expected);
+                } else {
+                    process_node(ctx, arg);
+                }
+            }
+            return; // Skip default recurse since we processed children manually.
+        } while (0);
+    }
+
+    // JSX element resolution (TSX / JSX modes).
+    if (ctx->jsx_mode &&
+        (strcmp(kind, "jsx_element") == 0 || strcmp(kind, "jsx_self_closing_element") == 0)) {
+        resolve_jsx_element(ctx, node);
+    }
+
+    if (strcmp(kind, "switch_statement") == 0 || strcmp(kind, "if_statement") == 0) {
+        ts_process_flow(ctx, node, strcmp(kind, "switch_statement") == 0);
+        return;
     }
 
     // Function-introducing nodes get their own scope + enclosing_func_qn handling.
