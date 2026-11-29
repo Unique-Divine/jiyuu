@@ -4975,6 +4975,103 @@ TEST(tslsp_nocrash_named_tuple) {
 
 /* ── keyof / T[K] / typeof in type position ─────────────────────────────────── */
 
+static int check_member_lookup(const char *source, const char *target, int expected) {
+    cbm_ts_lsp_test_set_member_lookup_legacy(true);
+    CBMFileResult *legacy = extract_ts(source);
+    int legacy_member_steps = cbm_ts_lsp_test_max_member_lookup_steps();
+    int legacy_method_steps = cbm_ts_lsp_test_max_method_lookup_steps();
+    cbm_ts_lsp_test_set_member_lookup_legacy(false);
+    CBMFileResult *rust = extract_ts(source);
+    ASSERT_NOT_NULL(legacy);
+    ASSERT_NOT_NULL(rust);
+    ASSERT_EQ(cbm_ts_lsp_test_max_member_lookup_steps(), legacy_member_steps);
+    ASSERT_EQ(cbm_ts_lsp_test_max_method_lookup_steps(), legacy_method_steps);
+    ASSERT_EQ(rust->resolved_calls.count, legacy->resolved_calls.count);
+    int matches = 0;
+    for (int i = 0; i < rust->resolved_calls.count; i++) {
+        const CBMResolvedCall *a = &rust->resolved_calls.items[i];
+        const CBMResolvedCall *b = &legacy->resolved_calls.items[i];
+        ASSERT_STR_EQ(a->caller_qn, b->caller_qn);
+        ASSERT_STR_EQ(a->callee_qn, b->callee_qn);
+        ASSERT_STR_EQ(a->strategy, b->strategy);
+        ASSERT_FLOAT_EQ(a->confidence, b->confidence, 0.0);
+        ASSERT_STR_EQ(a->reason, b->reason);
+        ASSERT_EQ(a->kind, b->kind);
+        ASSERT_EQ(a->site_start_byte, b->site_start_byte);
+        ASSERT_EQ(a->site_end_byte, b->site_end_byte);
+        ASSERT_EQ(a->source_origin, b->source_origin);
+        ASSERT_STR_EQ(a->callee_sig, b->callee_sig);
+        if (a->confidence > 0 && a->callee_qn && strstr(a->callee_qn, target))
+            matches++;
+    }
+    cbm_free_result(legacy);
+    cbm_free_result(rust);
+    ASSERT_EQ(matches, expected);
+    PASS();
+}
+
+TEST(tslsp_member_lookup_empty_and_builtin) {
+    ASSERT_EQ(check_member_lookup("", "String.trim", 0), 0);
+    return check_member_lookup("function go(value: string) { value.trim(); }", "String.trim", 1);
+}
+
+TEST(tslsp_member_lookup_inherited_field) {
+    return check_member_lookup("class Device { ping(): void {} }\n"
+                               "class Parent { client: Device; }\n"
+                               "class Child extends Parent {}\n"
+                               "function go(child: Child) { child.client.ping(); }",
+                               ".Device.ping", 1);
+}
+
+TEST(tslsp_member_lookup_union_and_cycle) {
+    return check_member_lookup("class A { ping(): void {} }\n"
+                               "class B { ping(): void {} }\n"
+                               "class X extends Y {}\n"
+                               "class Y extends X {}\n"
+                               "function go(x: A | B, cycle: X) { x.ping(); cycle.missing(); }",
+                               ".A.ping", 1);
+}
+
+TEST(tslsp_member_lookup_key_bounds_and_indexed_access) {
+    enum { FIELDS = 65 };
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry reg;
+    cbm_registry_init(&reg, &arena);
+    const CBMType *number = cbm_type_builtin(&arena, "number");
+    const char *names[FIELDS + 1] = {0};
+    const CBMType *types[FIELDS + 1] = {0};
+    for (int i = 0; i < FIELDS; i++) {
+        names[i] = cbm_arena_sprintf(&arena, "key%02d", i);
+        types[i] = number;
+    }
+    cbm_registry_add_type(
+        &reg, (CBMRegisteredType){.qualified_name = "test.Bag", .short_name = "Bag",
+                                  .field_names = names, .field_types = types});
+    cbm_registry_finalize(&reg);
+    TSLSPContext ctx = {.arena = &arena, .registry = &reg};
+    const CBMType *bag = cbm_type_named(&arena, "test.Bag");
+    const CBMType *key = cbm_type_ts_literal(&arena, "string", "key64");
+    cbm_ts_lsp_test_set_member_lookup_legacy(true);
+    const CBMType *legacy_keys = cbm_ts_lsp_test_eval_member_type(&ctx, bag, NULL, true);
+    const CBMType *legacy_field = cbm_ts_lsp_test_eval_member_type(&ctx, bag, key, false);
+    cbm_ts_lsp_test_set_member_lookup_legacy(false);
+    const CBMType *rust_keys = cbm_ts_lsp_test_eval_member_type(&ctx, bag, NULL, true);
+    const CBMType *rust_field = cbm_ts_lsp_test_eval_member_type(&ctx, bag, key, false);
+    ASSERT_EQ(legacy_keys->kind, CBM_TYPE_UNION);
+    ASSERT_EQ(rust_keys->kind, CBM_TYPE_UNION);
+    ASSERT_EQ(legacy_keys->data.union_type.count, 63);
+    ASSERT_EQ(rust_keys->data.union_type.count, 63);
+    for (int i = 0; i < 63; i++) {
+        ASSERT_TRUE(cbm_type_equal(legacy_keys->data.union_type.members[i],
+                                   rust_keys->data.union_type.members[i]));
+    }
+    ASSERT(rust_field == legacy_field);
+    ASSERT(rust_field == number);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
 TEST(tslsp_keyof_in_param_smoke) {
     CBMFileResult *r =
         extract_ts("interface User { name: string; age: number; }\n"
@@ -6398,6 +6495,10 @@ SUITE(ts_lsp) {
 
     /* keyof / typeof / indexed access (parsing) */
     RUN_TEST(tslsp_keyof_in_param_smoke);
+    RUN_TEST(tslsp_member_lookup_empty_and_builtin);
+    RUN_TEST(tslsp_member_lookup_inherited_field);
+    RUN_TEST(tslsp_member_lookup_union_and_cycle);
+    RUN_TEST(tslsp_member_lookup_key_bounds_and_indexed_access);
     RUN_TEST(tslsp_typeof_in_type_position);
     RUN_TEST(tslsp_indexed_access_smoke);
 
