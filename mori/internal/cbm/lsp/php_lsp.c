@@ -36,7 +36,7 @@
 extern const TSLanguage *tree_sitter_php_only(void);
 
 /* Forward decls */
-static void php_resolve_calls_in_node_inner(PHPLSPContext *ctx, TSNode node);
+extern void cbm_php_walk_body_node(PHPLSPContext *ctx, const TSNode *node);
 
 /* Depth-guarded entry for the AST call-resolution walk. The walk recurses once
  * per nesting level; a deeply-nested or cyclic file can overflow the native
@@ -49,26 +49,27 @@ static void php_resolve_calls_in_node(PHPLSPContext *ctx, TSNode node) {
     if (ctx->walk_depth >= cbm_lsp_max_walk_depth())
         return;
     ctx->walk_depth++;
-    php_resolve_calls_in_node_inner(ctx, node);
+    cbm_php_walk_body_node(ctx, &node);
     ctx->walk_depth--;
 }
-static void process_function_like(PHPLSPContext *ctx, TSNode node);
-static void process_class_decl(PHPLSPContext *ctx, TSNode node);
 static const CBMType *php_substitute_template(CBMArena *arena, const CBMType *t,
                                               const char *const *param_names,
                                               const CBMType *const *args);
 static const CBMType *eval_function_call_type(PHPLSPContext *ctx, TSNode call_node);
 static const CBMType *eval_member_call_type(PHPLSPContext *ctx, TSNode call_node);
 static const CBMType *eval_object_creation_type(PHPLSPContext *ctx, TSNode node);
-static void bind_phpdoc_var(PHPLSPContext *ctx, const char *docstring);
-static void parse_phpdoc_for_params(PHPLSPContext *ctx, const char *docstring, TSNode params);
-static const CBMType *resolve_phpdoc_type(PHPLSPContext *ctx, const char *type_text);
-static char *fetch_leading_phpdoc(PHPLSPContext *ctx, TSNode node);
 
 /* ── helpers ────────────────────────────────────────────────────── */
 
 static char *php_node_text(PHPLSPContext *ctx, TSNode node) {
     return cbm_node_text(ctx->arena, node, ctx->source);
+}
+
+const char *cbm_php_node_text(PHPLSPContext *ctx, const TSNode *node);
+
+const char *cbm_php_node_text(PHPLSPContext *ctx, const TSNode *node) {
+    cbm_ffi_ts_node_written(node);
+    return php_node_text(ctx, *node);
 }
 
 static bool node_is(TSNode n, const char *kind) {
@@ -89,55 +90,6 @@ static TSNode child_named(TSNode parent, const char *kind) {
     TSNode null_node;
     memset(&null_node, 0, sizeof(null_node));
     return null_node;
-}
-
-/* PHP qualified names use "." in the graph (project.path.module.class[.method]).
- * Convert "App\\Models\\User" to "App.Models.User" so we can compose with
- * module_qn (which already uses ".") and look up registry entries. */
-static char *php_ns_to_dot(CBMArena *a, const char *ns) {
-    if (!ns)
-        return NULL;
-    size_t n = strlen(ns);
-    char *out = (char *)cbm_arena_alloc(a, n + 1);
-    if (!out)
-        return NULL;
-    for (size_t i = 0; i < n; i++) {
-        char c = ns[i];
-        out[i] = (c == '\\') ? '.' : c;
-    }
-    out[n] = '\0';
-    /* Trim leading dot from "\\Foo". */
-    if (out[0] == '.')
-        return out + 1;
-    return out;
-}
-
-/* Return the substring after the last '.' or '\\'. */
-static const char *php_short_name(const char *qn) {
-    if (!qn)
-        return NULL;
-    const char *last = qn;
-    for (const char *p = qn; *p; p++) {
-        if (*p == '.' || *p == '\\')
-            last = p + 1;
-    }
-    return last;
-}
-
-bool cbm_php_is_builtin_type_name(const char *n);
-
-bool cbm_php_is_builtin_type_name(const char *n) {
-    if (!n)
-        return false;
-    static const char *const builtins[] = {
-        "int",   "integer",  "float",    "double", "string", "bool",   "boolean",
-        "array", "callable", "iterable", "object", "void",   "mixed",  "never",
-        "null",  "true",     "false",    "self",   "static", "parent", NULL};
-    for (int i = 0; builtins[i]; i++) {
-        if (strcmp(n, builtins[i]) == 0)
-            return true;
-    }
-    return false;
 }
 
 /* ── init / context ─────────────────────────────────────────────── */
@@ -213,66 +165,28 @@ static const char *find_use(PHPLSPContext *ctx, const char *local_name, int kind
     return NULL;
 }
 
-/* Resolve a class identifier to a fully-qualified registry key.
- *   - Fully-qualified ("\\Foo\\Bar"):       FOO.BAR — strip leading slash.
- *   - Aliased / single segment matches a use:  the use target.
- *   - First segment matches a use:               substitute and append remainder.
- *   - Otherwise:                                 prefix with current_namespace_qn (or module).
- *
- * Returns an arena-allocated string in dotted form. May return NULL for builtins. */
-const char *php_resolve_class_name(PHPLSPContext *ctx, const char *name) {
-    if (!name || !*name)
-        return NULL;
+typedef struct {
+    CBMArena *arena;
+    CBMScope *scope;
+    const char *enclosing_function;
+    const char *enclosing_class;
+    const char *parent_class;
+    const char *module;
+    const CBMTypeRegistry *registry;
+    const char *namespace_qn;
+} CBMPHPScopeView;
 
-    /* Self / static / parent are class-relative pseudo-types and must be
-     * checked BEFORE the builtin-name check, since they're listed as
-     * builtins above for type-parsing purposes. */
-    if (strcmp(name, "self") == 0 || strcmp(name, "static") == 0) {
-        return ctx->enclosing_class_qn;
-    }
-    if (strcmp(name, "parent") == 0) {
-        return ctx->enclosing_parent_qn;
-    }
-    if (cbm_php_is_builtin_type_name(name))
-        return NULL;
+CBMPHPScopeView cbm_php_scope_view(const PHPLSPContext *ctx);
+const char *cbm_php_find_class_use(PHPLSPContext *ctx, const char *name);
 
-    /* Fully-qualified — leading backslash. */
-    if (name[0] == '\\') {
-        return php_ns_to_dot(ctx->arena, name + 1);
-    }
+CBMPHPScopeView cbm_php_scope_view(const PHPLSPContext *ctx) {
+    return (CBMPHPScopeView){ctx->arena, ctx->current_scope, ctx->enclosing_func_qn,
+                            ctx->enclosing_class_qn, ctx->enclosing_parent_qn, ctx->module_qn,
+                            ctx->registry, ctx->current_namespace_qn};
+}
 
-    /* Split first segment. */
-    const char *sep = name;
-    while (*sep && *sep != '\\')
-        sep++;
-    char *first;
-    if (*sep) {
-        first = cbm_arena_strndup(ctx->arena, name, (size_t)(sep - name));
-    } else {
-        first = cbm_arena_strdup(ctx->arena, name);
-    }
-
-    const char *use_target = find_use(ctx, first, CBM_PHP_USE_CLASS);
-    if (use_target) {
-        if (*sep) {
-            /* use App\\Models as M;  M\\User -> App.Models.User */
-            return cbm_arena_sprintf(ctx->arena, "%s%s", use_target,
-                                     php_ns_to_dot(ctx->arena, sep));
-        }
-        return use_target;
-    }
-
-    /* Fallback for a same-file class reference: prefer module_qn-prefixed QN
-     * because that's what the unified extractor records. The PHP namespace
-     * declaration is *not* incorporated into the unified extractor's QNs
-     * (defs are keyed by file path + class name), so building from
-     * current_namespace_qn here would diverge and miss every same-file
-     * lookup. */
-    if (ctx->module_qn && ctx->module_qn[0]) {
-        return cbm_arena_sprintf(ctx->arena, "%s.%s", ctx->module_qn,
-                                 php_ns_to_dot(ctx->arena, name));
-    }
-    return php_ns_to_dot(ctx->arena, name);
+const char *cbm_php_find_class_use(PHPLSPContext *ctx, const char *name) {
+    return find_use(ctx, name, CBM_PHP_USE_CLASS);
 }
 
 /* Type and method lookup live in php_resolver/ (Rust): cbm_php_lookup_type,
@@ -325,23 +239,11 @@ void cbm_php_visit_short_types(const CBMTypeRegistry *reg, const char *name,
     }
 }
 
-/* Detect a __call / __callStatic on a class chain. */
-static bool class_has_magic_call(PHPLSPContext *ctx, const char *class_qn, bool is_static) {
-    const char *magic = is_static ? "__callStatic" : "__call";
-    return php_lookup_method(ctx, class_qn, magic) != NULL;
-}
-
 /* ── type parsing ───────────────────────────────────────────────── */
 
 extern const CBMType *cbm_php_parse_type_node(PHPLSPContext *ctx, CBMArena *arena,
                                              const TSNode *node);
-const char *cbm_php_type_node_text(PHPLSPContext *ctx, const TSNode *node);
 bool cbm_php_type_is_concrete(const CBMType *type);
-
-const char *cbm_php_type_node_text(PHPLSPContext *ctx, const TSNode *node) {
-    cbm_ffi_ts_node_written(node);
-    return php_node_text(ctx, *node);
-}
 
 bool cbm_php_type_is_concrete(const CBMType *type) {
     return type && type->kind != CBM_TYPE_UNKNOWN &&
@@ -354,108 +256,38 @@ const CBMType *php_parse_type_node(PHPLSPContext *ctx, TSNode node) {
 
 /* ── PHPDoc minimal parser ──────────────────────────────────────── */
 
-/* Strip leading "/**", trailing "*​/", and per-line "*" prefixes. Returns a
- * mutable arena-allocated cleaned copy. */
-static char *phpdoc_clean(CBMArena *a, const char *raw) {
-    if (!raw)
-        return NULL;
-    size_t n = strlen(raw);
-    char *out = (char *)cbm_arena_alloc(a, n + 1);
-    if (!out)
-        return NULL;
-    size_t w = 0;
-    size_t i = 0;
-    /* Skip leading /* and ** */
-    while (i < n && (raw[i] == '/' || raw[i] == '*' || raw[i] == ' ' || raw[i] == '\t'))
-        i++;
-    bool at_line_start = false;
-    for (; i < n; i++) {
-        char c = raw[i];
-        if (c == '\n') {
-            out[w++] = ' ';
-            at_line_start = true;
-            continue;
-        }
-        if (at_line_start) {
-            if (c == ' ' || c == '\t' || c == '*')
-                continue;
-            at_line_start = false;
-        }
-        out[w++] = c;
-    }
-    /* Trim trailing */ if (w >= 2 && out[w - 1] == '/' && out[w - 2] == '*')
-        w -= 2;
-    out[w] = '\0';
-    return out;
+extern char *cbm_php_clean_doc(CBMArena *arena, const char *raw);
+extern char *cbm_php_fetch_leading_doc(PHPLSPContext *ctx, CBMArena *arena,
+                                       const TSNode *node);
+extern void cbm_php_bind_doc_tags(PHPLSPContext *ctx, CBMArena *arena, const char *doc,
+                                  bool parameters);
+void cbm_php_doc_bind_type(PHPLSPContext *ctx, const char *name, const char *text);
+
+char *php_lsp_clean_phpdoc(CBMArena *arena, const char *raw) {
+    return cbm_php_clean_doc(arena, raw);
 }
 
-/* (next_tag helper not currently needed — phpdoc parsers use strstr inline.) */
+char *php_lsp_fetch_phpdoc(PHPLSPContext *ctx, TSNode node) {
+    return cbm_php_fetch_leading_doc(ctx, ctx->arena, &node);
+}
 
-/* Resolve a PHPDoc-style type spec (e.g. "App\\Foo|null", "?App\\Foo",
- * "Collection<User>", "string") to a CBMType. We strip nullables, take the
- * leftmost class in unions, drop generic <...> tails, then resolve. */
-/* Parse a `<...>` argument list into an arena-allocated NULL-terminated
- * array of CBMType*. Caller has already skipped past the leading '<'.
- * Returns the number of args parsed; *out_args is the array; *out_close
- * is set to the position just after the matching '>'. */
-static int parse_phpdoc_template_args(PHPLSPContext *ctx, const char *p, const CBMType ***out_args,
-                                      const char **out_close) {
-    /* Allocate a small buffer; grow if needed. */
-    int cap = 4;
-    int count = 0;
-    const CBMType **buf =
-        (const CBMType **)cbm_arena_alloc(ctx->arena, (size_t)(cap + 1) * sizeof(*buf));
-    if (!buf) {
-        *out_args = NULL;
-        *out_close = p;
-        return 0;
-    }
-    int depth = 1;
-    while (*p && depth > 0) {
-        while (*p == ' ' || *p == '\t' || *p == ',')
-            p++;
-        if (*p == '>')
-            break;
-        const char *arg_start = p;
-        while (*p && depth > 0) {
-            if (*p == '<')
-                depth++;
-            else if (*p == '>') {
-                depth--;
-                if (depth == 0)
-                    break;
-            } else if (*p == ',' && depth == 1) {
-                break;
-            }
-            p++;
-        }
-        size_t arg_len = (size_t)(p - arg_start);
-        while (arg_len > 0 && (arg_start[arg_len - 1] == ' ' || arg_start[arg_len - 1] == '\t')) {
-            arg_len--;
-        }
-        if (arg_len > 0) {
-            char *arg_text = cbm_arena_strndup(ctx->arena, arg_start, arg_len);
-            const CBMType *arg_type = resolve_phpdoc_type(ctx, arg_text);
-            if (count >= cap) {
-                int new_cap = cap * 2;
-                const CBMType **new_buf = (const CBMType **)cbm_arena_alloc(
-                    ctx->arena, (size_t)(new_cap + 1) * sizeof(*new_buf));
-                if (new_buf) {
-                    for (int i = 0; i < count; i++)
-                        new_buf[i] = buf[i];
-                    buf = new_buf;
-                    cap = new_cap;
-                }
-            }
-            buf[count++] = arg_type;
-        }
-    }
-    if (*p == '>')
-        p++;
-    buf[count] = NULL;
-    *out_args = buf;
-    *out_close = p;
-    return count;
+void php_lsp_bind_phpdoc(PHPLSPContext *ctx, const char *doc, bool parameters) {
+    if (doc && ctx->current_scope)
+        cbm_php_bind_doc_tags(ctx, ctx->arena, doc, parameters);
+}
+
+void cbm_php_doc_bind_type(PHPLSPContext *ctx, const char *name, const char *text) {
+    const CBMType *type = php_resolve_phpdoc_type(ctx, text);
+    if (name && type && type->kind != CBM_TYPE_UNKNOWN)
+        cbm_scope_bind(ctx->current_scope, name, type);
+}
+
+extern const CBMType *cbm_php_resolve_phpdoc_type(PHPLSPContext *ctx, CBMArena *arena,
+                                                const char *text);
+const CBMType *cbm_php_lookup_phpstan_alias(PHPLSPContext *ctx, const char *name);
+
+const CBMType *php_resolve_phpdoc_type(PHPLSPContext *ctx, const char *text) {
+    return cbm_php_resolve_phpdoc_type(ctx, ctx->arena, text);
 }
 
 /* Add a @phpstan-type alias to ctx (idempotent — keeps first definition). */
@@ -487,7 +319,7 @@ static void php_add_phpstan_alias(PHPLSPContext *ctx, const char *name, const CB
     ctx->phpstan_alias_count++;
 }
 
-static const CBMType *php_lookup_phpstan_alias(PHPLSPContext *ctx, const char *name) {
+const CBMType *cbm_php_lookup_phpstan_alias(PHPLSPContext *ctx, const char *name) {
     if (!ctx || !name)
         return NULL;
     for (int i = 0; i < ctx->phpstan_alias_count; i++) {
@@ -498,224 +330,10 @@ static const CBMType *php_lookup_phpstan_alias(PHPLSPContext *ctx, const char *n
     return NULL;
 }
 
-static const CBMType *resolve_phpdoc_type(PHPLSPContext *ctx, const char *type_text) {
-    if (!type_text || !*type_text)
-        return cbm_type_unknown();
-    /* Skip whitespace + nullable */
-    while (*type_text == ' ' || *type_text == '\t' || *type_text == '?')
-        type_text++;
-    /* Take portion up to first '|', ' ', '\t', '<' */
-    size_t end = 0;
-    while (type_text[end] && type_text[end] != '|' && type_text[end] != ' ' &&
-           type_text[end] != '\t' && type_text[end] != '<' && type_text[end] != '\n' &&
-           type_text[end] != ',' && type_text[end] != '>' && type_text[end] != '{') {
-        end++;
-    }
-    if (end == 0)
-        return cbm_type_unknown();
-    char *first = cbm_arena_strndup(ctx->arena, type_text, end);
-    if (!first)
-        return cbm_type_unknown();
-    if (strcmp(first, "null") == 0) {
-        /* take next member */
-        if (type_text[end] == '|')
-            return resolve_phpdoc_type(ctx, type_text + end + 1);
-        return cbm_type_unknown();
-    }
-
-    /* Generic? `Foo<Bar>` or `array<int, User>` */
-    bool has_generic = (type_text[end] == '<');
-    bool has_array_shape = (type_text[end] == '{');
-
-    /* `array{...}` shape — treat as plain array for now. */
-    if (has_array_shape)
-        return cbm_type_builtin(ctx->arena, "array");
-
-    /* @phpstan-type alias takes precedence over name resolution. */
-    {
-        const CBMType *aliased = php_lookup_phpstan_alias(ctx, first);
-        if (aliased)
-            return aliased;
-    }
-
-    if (cbm_php_is_builtin_type_name(first)) {
-        if (has_generic) {
-            /* `array<T>`, `iterable<T>`, `list<T>`, `callable<...>`. We
-             * preserve the template form so foreach can extract elements
-             * later. */
-            const CBMType **args = NULL;
-            const char *after = NULL;
-            int n = parse_phpdoc_template_args(ctx, type_text + end + 1, &args, &after);
-            return cbm_type_template(ctx->arena, first, args, n);
-        }
-        return cbm_type_builtin(ctx->arena, first);
-    }
-
-    const char *resolved = php_resolve_class_name(ctx, first);
-    if (!resolved)
-        return cbm_type_unknown();
-
-    if (has_generic) {
-        const CBMType **args = NULL;
-        const char *after = NULL;
-        int n = parse_phpdoc_template_args(ctx, type_text + end + 1, &args, &after);
-        return cbm_type_template(ctx->arena, resolved, args, n);
-    }
-    return cbm_type_named(ctx->arena, resolved);
-}
-
-/* @param Type $name — rebind matching parameter. Tolerates generic
- * `<...>` in the type token. */
-static void parse_phpdoc_for_params(PHPLSPContext *ctx, const char *docstring, TSNode params) {
-    (void)params;
-    if (!docstring || !ctx->current_scope)
-        return;
-    const char *p = docstring;
-    while ((p = strstr(p, "@param")) != NULL) {
-        p += 6;
-        while (*p == ' ' || *p == '\t')
-            p++;
-        const char *type_start = p;
-        int depth = 0;
-        while (*p && *p != '\n') {
-            if (*p == '<')
-                depth++;
-            else if (*p == '>')
-                depth--;
-            else if (depth == 0 && (*p == ' ' || *p == '\t' || *p == '$'))
-                break;
-            p++;
-        }
-        if (p == type_start)
-            continue;
-        char *type_text = cbm_arena_strndup(ctx->arena, type_start, (size_t)(p - type_start));
-        while (*p == ' ' || *p == '\t')
-            p++;
-        if (*p != '$')
-            continue;
-        p++;
-        const char *name_start = p;
-        while (*p && (isalnum((unsigned char)*p) || *p == '_'))
-            p++;
-        if (p == name_start)
-            continue;
-        char *vname = cbm_arena_strndup(ctx->arena, name_start, (size_t)(p - name_start));
-        const CBMType *t = resolve_phpdoc_type(ctx, type_text);
-        if (vname && t && t->kind != CBM_TYPE_UNKNOWN) {
-            cbm_scope_bind(ctx->current_scope, vname, t);
-        }
-    }
-}
-
-/* @var Type $name — bind a variable in current scope.
- * Generic types like `array<User>` may contain whitespace-free `<>` — we
- * tolerate those by including '<' and '>' in the type token. */
-static void bind_phpdoc_var(PHPLSPContext *ctx, const char *docstring) {
-    if (!docstring || !ctx->current_scope)
-        return;
-    const char *p = docstring;
-    while ((p = strstr(p, "@var")) != NULL) {
-        p += 4;
-        while (*p == ' ' || *p == '\t')
-            p++;
-        const char *type_start = p;
-        /* Take a type token: stop at whitespace or '$' (start of var name).
-         * Allow '<', '>', ',', '|', '?' inside the type. */
-        int depth = 0;
-        while (*p && *p != '\n') {
-            if (*p == '<')
-                depth++;
-            else if (*p == '>')
-                depth--;
-            else if (depth == 0 && (*p == ' ' || *p == '\t' || *p == '$'))
-                break;
-            p++;
-        }
-        if (p == type_start)
-            continue;
-        char *type_text = cbm_arena_strndup(ctx->arena, type_start, (size_t)(p - type_start));
-        while (*p == ' ' || *p == '\t')
-            p++;
-        if (*p != '$')
-            continue;
-        p++;
-        const char *name_start = p;
-        while (*p && (isalnum((unsigned char)*p) || *p == '_'))
-            p++;
-        if (p == name_start)
-            continue;
-        char *vname = cbm_arena_strndup(ctx->arena, name_start, (size_t)(p - name_start));
-        const CBMType *t = resolve_phpdoc_type(ctx, type_text);
-        if (vname && t && t->kind != CBM_TYPE_UNKNOWN) {
-            cbm_scope_bind(ctx->current_scope, vname, t);
-        }
-    }
-}
-
-/* Walk siblings backwards from `node` to find a leading PHPDoc comment
- * ("/**...*​/"). Returns cleaned doc text or NULL. */
-static char *fetch_leading_phpdoc(PHPLSPContext *ctx, TSNode node) {
-    TSNode parent = ts_node_parent(node);
-    if (ts_node_is_null(parent))
-        return NULL;
-    uint32_t nc = ts_node_child_count(parent);
-    /* Find index of node within parent. */
-    int idx = -1;
-    for (uint32_t i = 0; i < nc; i++) {
-        TSNode c = ts_node_child(parent, i);
-        if (ts_node_eq(c, node)) {
-            idx = (int)i;
-            break;
-        }
-    }
-    if (idx <= 0)
-        return NULL;
-    for (int i = idx - 1; i >= 0; i--) {
-        TSNode c = ts_node_child(parent, (uint32_t)i);
-        if (ts_node_is_null(c))
-            continue;
-        const char *k = ts_node_type(c);
-        if (strcmp(k, "comment") == 0) {
-            char *raw = php_node_text(ctx, c);
-            if (raw && raw[0] == '/' && raw[1] == '*' && raw[2] == '*') {
-                return phpdoc_clean(ctx->arena, raw);
-            }
-            return NULL;
-        }
-        /* Skip whitespace-only or attributes; stop at any other node. */
-        if (strcmp(k, "attribute_list") == 0 || strcmp(k, "attribute_group") == 0)
-            continue;
-        return NULL;
-    }
-    return NULL;
-}
-
-/* PHP 8.1 first-class callable syntax reuses call-expression nodes but its
- * argument list contains only a `variadic_placeholder`: `target(...)`,
- * `$obj->method(...)`, or `Type::method(...)`. It creates a Closure; it does
- * not invoke the target. */
-static bool php_is_first_class_callable(TSNode node) {
-    TSNode args = ts_node_child_by_field_name(node, "arguments", 9);
-    if (ts_node_is_null(args))
-        return false;
-
-    bool saw_placeholder = false;
-    int semantic_children = 0;
-    uint32_t child_count = ts_node_child_count(args);
-    for (uint32_t i = 0; i < child_count; i++) {
-        TSNode child = ts_node_child(args, i);
-        if (ts_node_is_null(child) || !ts_node_is_named(child))
-            continue;
-        const char *kind = ts_node_type(child);
-        if (strcmp(kind, "comment") == 0)
-            continue;
-        semantic_children++;
-        if (strcmp(kind, "variadic_placeholder") != 0)
-            return false;
-        saw_placeholder = true;
-    }
-    return saw_placeholder && semantic_children == 1;
-}
+extern bool cbm_php_first_class_callable(const TSNode *node);
+extern bool cbm_php_call_has_dynamic_member(const TSNode *node, const char *source, int len);
+extern void cbm_php_callable_reference_leaf(const TSNode *node, const char *source, int len,
+                                            TSNode *out);
 
 /* ── expression evaluation ──────────────────────────────────────── */
 
@@ -764,7 +382,7 @@ const CBMType *php_eval_expr_type(PHPLSPContext *ctx, TSNode node) {
                 strcmp(kind, "member_call_expression") == 0 ||
                 strcmp(kind, "nullsafe_member_call_expression") == 0 ||
                 strcmp(kind, "scoped_call_expression") == 0) &&
-               php_is_first_class_callable(node)) {
+               cbm_php_first_class_callable(&node)) {
         result = cbm_type_named(ctx->arena, "Closure");
     } else if (strcmp(kind, "member_call_expression") == 0 ||
                strcmp(kind, "nullsafe_member_call_expression") == 0 ||
@@ -1160,112 +778,11 @@ static void emit_resolved_reason_kind(PHPLSPContext *ctx, const char *callee_qn,
     cbm_resolvedcall_push(ctx->resolved_calls, ctx->arena, rc);
 }
 
-static void emit_resolved_kind(PHPLSPContext *ctx, const char *callee_qn, const char *strategy,
-                               float confidence, CBMResolvedKind kind) {
-    emit_resolved_reason_kind(ctx, callee_qn, strategy, confidence, NULL, kind);
-}
-
-static bool php_dynamic_reference_expr(PHPLSPContext *ctx, TSNode expr) {
-    if (ts_node_is_null(expr)) {
-        return false;
-    }
-    const char *kind = ts_node_type(expr);
-    if (strstr(kind, "subscript") || strstr(kind, "element_access") ||
-        strstr(kind, "index_expression") || strstr(kind, "computed")) {
-        return true;
-    }
-
-    static const char *const terminal_fields[] = {"property", "field",  "attribute",
-                                                  "name",     "method", NULL};
-    for (int i = 0; terminal_fields[i]; i++) {
-        TSNode terminal = ts_node_child_by_field_name(expr, terminal_fields[i],
-                                                      (uint32_t)strlen(terminal_fields[i]));
-        if (ts_node_is_null(terminal)) {
-            continue;
-        }
-        uint32_t start = ts_node_start_byte(terminal);
-        uint32_t expr_start = ts_node_start_byte(expr);
-        while (start > expr_start && isspace((unsigned char)ctx->source[start - 1])) {
-            start--;
-        }
-        return start > expr_start && ctx->source[start - 1] == '[';
-    }
-    return false;
-}
-
-static bool php_callable_reference_has_dynamic_member_name(PHPLSPContext *ctx, TSNode call) {
-    const char *call_kind = ts_node_type(call);
-    if (strcmp(call_kind, "member_call_expression") != 0 &&
-        strcmp(call_kind, "nullsafe_member_call_expression") != 0 &&
-        strcmp(call_kind, "scoped_call_expression") != 0) {
-        return false;
-    }
-
-    TSNode name = ts_node_child_by_field_name(call, "name", 4);
-    if (ts_node_is_null(name)) {
-        return false;
-    }
-    const char *name_kind = ts_node_type(name);
-    return strcmp(name_kind, "variable_name") == 0 ||
-           strcmp(name_kind, "dynamic_variable_name") == 0 || php_dynamic_reference_expr(ctx, name);
-}
-
-/* Mirror extract_calls.c's terminal_callee_leaf policy so the PHP LSP and
- * USAGE passes attach the same exact token occurrence to a first-class
- * callable, including qualified free-function references. */
-static TSNode php_reference_callee_leaf(PHPLSPContext *ctx, TSNode expr) {
-    static const char *const terminal_fields[] = {"property", "field", "attribute",
-                                                  "method",   "name",  NULL};
-    /* A loop for the same reason as terminal_callee_leaf: recursing once per
-     * wrapper level of the callee made stack use follow the nesting depth of
-     * the file. Same nodes, same order. */
-    for (;;) {
-        if (ts_node_is_null(expr) || php_dynamic_reference_expr(ctx, expr)) {
-            return (TSNode){0};
-        }
-
-        TSNode terminal = {0};
-        for (int i = 0; terminal_fields[i] && ts_node_is_null(terminal); i++) {
-            terminal = ts_node_child_by_field_name(expr, terminal_fields[i],
-                                                   (uint32_t)strlen(terminal_fields[i]));
-        }
-        if (!ts_node_is_null(terminal)) {
-            expr = terminal;
-            continue;
-        }
-
-        const char *kind = ts_node_type(expr);
-        if (strcmp(kind, "identifier") == 0 || strcmp(kind, "simple_identifier") == 0 ||
-            strcmp(kind, "type_identifier") == 0 || strcmp(kind, "field_identifier") == 0 ||
-            strcmp(kind, "property_identifier") == 0 || strcmp(kind, "name") == 0 ||
-            strcmp(kind, "variable_name") == 0 || strcmp(kind, "attribute") == 0 ||
-            strcmp(kind, "symbol") == 0 || strcmp(kind, "sym_lit") == 0 ||
-            strcmp(kind, "user_symbol") == 0) {
-            return expr;
-        }
-
-        uint32_t count = ts_node_named_child_count(expr);
-        if (count == 0) {
-            return (TSNode){0};
-        }
-        bool terminal_is_last = strstr(kind, "qualified") || strstr(kind, "scoped") ||
-                                strstr(kind, "member") || strstr(kind, "selector") ||
-                                strstr(kind, "navigation") || strstr(kind, "field_expression");
-        expr = ts_node_named_child(expr, terminal_is_last ? count - 1 : 0);
-    }
-}
-
-static TSNode php_callable_reference_leaf(PHPLSPContext *ctx, TSNode call, const char *kind) {
-    if (php_callable_reference_has_dynamic_member_name(ctx, call)) {
-        return (TSNode){0};
-    }
-    TSNode expr = {0};
-    if (strcmp(kind, "function_call_expression") == 0) {
-        expr = ts_node_child_by_field_name(call, "function", 8);
-    } else {
-        expr = ts_node_child_by_field_name(call, "name", 4);
-    }
-    return php_reference_callee_leaf(ctx, expr);
+static TSNode php_callable_reference_leaf(PHPLSPContext *ctx, TSNode call) {
+    TSNode leaf = {0};
+    cbm_php_callable_reference_leaf(&call, ctx->source, ctx->source_len, &leaf);
+    cbm_ffi_ts_node_written(&leaf);
+    return leaf;
 }
 
 static void php_stamp_resolved_site(PHPLSPContext *ctx, int first, TSNode site) {
@@ -1276,45 +793,6 @@ static void php_stamp_resolved_site(PHPLSPContext *ctx, int first, TSNode site) 
         ctx->resolved_calls->items[i].site_start_byte = ts_node_start_byte(site);
         ctx->resolved_calls->items[i].site_end_byte = ts_node_end_byte(site);
     }
-}
-
-/* The method of a class the index does not hold. When the class came from a
- * vendor `use` (cross-file mode), the row is emitted above the pipeline's
- * confidence floor as php_external_receiver: the receiver is PROVEN to be a
- * type outside the project, so no name-only fallback may bind the call to a
- * same-named project method (#1186). Otherwise the existing low-confidence
- * `unindexed_strategy` row. */
-static void emit_external_or_unindexed(PHPLSPContext *ctx, const char *class_qn,
-                                       const char *method_name, const char *unindexed_strategy,
-                                       CBMResolvedKind kind) {
-    const char *target = cbm_arena_sprintf(ctx->arena, "%s.%s", class_qn, method_name);
-    if (cbm_php_external_qn(ctx, class_qn)) {
-        emit_resolved_kind(ctx, target, "php_external_receiver", 0.95f, kind);
-        return;
-    }
-    emit_resolved_kind(ctx, target, unindexed_strategy, 0.55f, kind);
-}
-
-/* A method the registry DOES hold on a class reached through a vendor `use`
- * (a seeded library type such as GuzzleHttp.Client) is just as far outside
- * the project: the graph has no node for it either, so its row must carry the
- * same php_external_receiver proof, or the pipeline falls through to a
- * name-only binding of the call to a same-named project method (#1186). */
-static const char *php_receiver_strategy(const PHPLSPContext *ctx, const char *class_qn,
-                                         const char *strategy) {
-    return cbm_php_external_qn(ctx, class_qn) ? "php_external_receiver" : strategy;
-}
-
-static void emit_unresolved(PHPLSPContext *ctx, const char *expr_text, const char *reason) {
-    if (!ctx->resolved_calls || !ctx->enclosing_func_qn)
-        return;
-    CBMResolvedCall rc = {0};
-    rc.caller_qn = ctx->enclosing_func_qn;
-    rc.callee_qn = expr_text ? expr_text : "?";
-    rc.strategy = "lsp_unresolved";
-    rc.confidence = 0.0f;
-    rc.reason = reason;
-    cbm_resolvedcall_push(ctx->resolved_calls, ctx->arena, rc);
 }
 
 /* ── statement-level scope binding ──────────────────────────────── */
@@ -1486,208 +964,65 @@ static void process_catch(PHPLSPContext *ctx, TSNode node) {
 
 /* ── call resolution ────────────────────────────────────────────── */
 
-static void resolve_function_call(PHPLSPContext *ctx, TSNode call, CBMResolvedKind kind) {
-    TSNode fn = ts_node_child_by_field_name(call, "function", 8);
-    if (ts_node_is_null(fn))
+typedef struct {
+    const char *qn;
+    const char *receiver;
+    const char *name;
+} CBMPHPCallFunctionView;
+
+typedef void (*CBMPHPFunctionVisitor)(void *, const CBMRegisteredFunc *);
+CBMPHPCallFunctionView cbm_php_call_function_view(const CBMRegisteredFunc *row);
+const char *cbm_php_find_function_use(PHPLSPContext *ctx, const char *name);
+void cbm_php_visit_short_functions(const PHPLSPContext *ctx, const char *name,
+                                   CBMPHPFunctionVisitor visit, void *data);
+const char *cbm_php_eval_receiver(PHPLSPContext *ctx, const TSNode *node);
+bool cbm_php_dynamic_member_reference(PHPLSPContext *ctx, const TSNode *node);
+void cbm_php_emit_call(PHPLSPContext *ctx, const char *qn, const char *strategy,
+                       float confidence, const char *reason, int kind);
+extern void cbm_php_resolve_call(PHPLSPContext *ctx, const TSNode *call, int kind);
+
+CBMPHPCallFunctionView cbm_php_call_function_view(const CBMRegisteredFunc *row) {
+    return (CBMPHPCallFunctionView){row->qualified_name, row->receiver_type, row->short_name};
+}
+
+const char *cbm_php_find_function_use(PHPLSPContext *ctx, const char *name) {
+    return find_use(ctx, name, CBM_PHP_USE_FUNCTION);
+}
+
+void cbm_php_visit_short_functions(const PHPLSPContext *ctx, const char *name,
+                                   CBMPHPFunctionVisitor visit, void *data) {
+    if (!ctx->registry)
         return;
-    char *name = php_node_text(ctx, fn);
-    if (!name)
-        return;
-
-    /* In PHP, `$handler(...)` is syntactically a function-call expression but
-     * a typed object value dispatches to its materialized `__invoke` method.
-     * This is precise only for a first-class callable and a receiver type whose
-     * exact method exists in the registry; otherwise leave it unresolved so
-     * the usage pipeline can retain ordinary value semantics. */
-    if (kind == CBM_RESOLVED_CALL_REFERENCE && strcmp(ts_node_type(fn), "variable_name") == 0) {
-        const CBMType *receiver = php_eval_expr_type(ctx, fn);
-        const char *class_qn = NULL;
-        if (receiver && receiver->kind == CBM_TYPE_NAMED) {
-            class_qn = receiver->data.named.qualified_name;
-        } else if (receiver && receiver->kind == CBM_TYPE_TEMPLATE) {
-            class_qn = receiver->data.template_type.template_name;
-        }
-        const CBMRegisteredFunc *invoke =
-            class_qn ? php_lookup_method(ctx, class_qn, "__invoke") : NULL;
-        if (invoke && invoke->qualified_name) {
-            emit_resolved_reason_kind(ctx, invoke->qualified_name, "php_invokable_reference", 0.95f,
-                                      name, kind);
-        }
-        return;
-    }
-
-    /* `use function Foo\\bar;` mapping. */
-    const char *target = find_use(ctx, name, CBM_PHP_USE_FUNCTION);
-    if (target) {
-        const CBMRegisteredFunc *f = cbm_registry_lookup_func(ctx->registry, target);
-        if (f) {
-            emit_resolved_kind(ctx, f->qualified_name, "php_function_namespaced", 0.95f, kind);
-            return;
-        }
-    }
-
-    /* Current namespace, then global fallback. */
-    if (ctx->current_namespace_qn && ctx->current_namespace_qn[0]) {
-        const char *ns_qn = cbm_arena_sprintf(ctx->arena, "%s.%s", ctx->current_namespace_qn, name);
-        const CBMRegisteredFunc *f = cbm_registry_lookup_func(ctx->registry, ns_qn);
-        if (f) {
-            emit_resolved_kind(ctx, f->qualified_name, "php_function_namespaced", 0.95f, kind);
-            return;
-        }
-    }
-
-    /* Look for any free function with this short_name. Prefer the one in the
-     * file's project (i.e. with the longest module-prefix overlap). */
-    const CBMRegisteredFunc *best = NULL;
-    int best_score = -1;
     CBMFreeFuncIter named = {0};
-    if (ctx->registry)
-        php_free_funcs_by_name(ctx->registry, name, &named);
-    for (int i = -1; ctx->registry && (i = cbm_free_func_iter_next(&named)) >= 0;) {
+    php_free_funcs_by_name(ctx->registry, name, &named);
+    for (int i; (i = cbm_free_func_iter_next(&named)) >= 0;) {
         CBM_LSP_WORK(1);
-        const CBMRegisteredFunc *cand = &ctx->registry->funcs[i];
-        if (cand->receiver_type)
-            continue;
-        if (!cand->short_name || strcmp(cand->short_name, name) != 0)
-            continue;
-        int score = 0;
-        if (cand->qualified_name && ctx->module_qn) {
-            const char *m = ctx->module_qn;
-            const char *q = cand->qualified_name;
-            while (*m && *q && *m == *q) {
-                if (*m == '.')
-                    score++;
-                m++;
-                q++;
-            }
-        }
-        if (score > best_score) {
-            best_score = score;
-            best = cand;
-        }
+        visit(data, &ctx->registry->funcs[i]);
     }
-    if (best) {
-        emit_resolved_kind(ctx, best->qualified_name, "php_function_global_fallback", 0.70f, kind);
-        return;
-    }
-    /* Unresolved — but DO NOT emit unresolved noise here; the unified
-     * extractor already records the call edge. We only contribute when we
-     * can correct or refine attribution. */
-    (void)emit_unresolved;
 }
 
-static void resolve_member_call(PHPLSPContext *ctx, TSNode call, CBMResolvedKind kind) {
-    TSNode obj = ts_node_child_by_field_name(call, "object", 6);
-    TSNode name_node = ts_node_child_by_field_name(call, "name", 4);
-    if (ts_node_is_null(name_node))
-        return;
-    if (kind == CBM_RESOLVED_CALL_REFERENCE &&
-        php_callable_reference_has_dynamic_member_name(ctx, call)) {
-        return;
-    }
-    char *method_name = php_node_text(ctx, name_node);
-    if (!method_name)
-        return;
-    if (ts_node_is_null(obj))
-        return;
-
-    const CBMType *recv = php_eval_expr_type(ctx, obj);
-    if (!recv)
-        return;
-    const char *class_qn = NULL;
-    if (recv->kind == CBM_TYPE_NAMED) {
-        class_qn = recv->data.named.qualified_name;
-    } else if (recv->kind == CBM_TYPE_TEMPLATE) {
-        /* `Collection<User>` resolves methods on `Collection`. */
-        class_qn = recv->data.template_type.template_name;
-    }
-    if (!class_qn)
-        return; /* unknown receiver; defer */
-    const CBMRegisteredFunc *f = php_lookup_method(ctx, class_qn, method_name);
-    if (f) {
-        const char *strategy = (f->receiver_type && strcmp(f->receiver_type, class_qn) == 0)
-                                   ? "php_method_typed"
-                                   : "php_method_inherited";
-        emit_resolved_kind(ctx, f->qualified_name, php_receiver_strategy(ctx, class_qn, strategy),
-                           0.95f, kind);
-        return;
-    }
-    /* Receiver known but method missing — magic __call? The call dispatches to
-     * the class's __call handler, so resolve to <class>.__call (a real node).
-     * The textual callee is the dynamic method name (`anything`), not `__call`,
-     * so stash it in reason for the join (lsp_resolve.h, php_method_dynamic).
-     * Emit above the join's confidence floor — dispatch to __call is certain. */
-    if (class_has_magic_call(ctx, class_qn, false)) {
-        emit_resolved_reason_kind(ctx, cbm_arena_sprintf(ctx->arena, "%s.__call", class_qn),
-                                  "php_method_dynamic", 0.85f, method_name, kind);
-        return;
-    }
-    /* Receiver known but class not in registry (e.g. vendor type not indexed,
-     * or method genuinely missing). Emit a synthetic resolved call pointing
-     * at "<class_qn>.<method>" so the pipeline bridge can BLOCK the unified
-     * extractor's likely-incorrect short-name fallback. The bridge filters
-     * unknown targets and yields no edge — better than a wrong edge. */
-    emit_external_or_unindexed(ctx, class_qn, method_name, "php_method_typed_unindexed", kind);
+const char *cbm_php_eval_receiver(PHPLSPContext *ctx, const TSNode *node) {
+    cbm_ffi_ts_node_written(node);
+    const CBMType *type = php_eval_expr_type(ctx, *node);
+    if (type && type->kind == CBM_TYPE_NAMED)
+        return type->data.named.qualified_name;
+    if (type && type->kind == CBM_TYPE_TEMPLATE)
+        return type->data.template_type.template_name;
+    return NULL;
 }
 
-static void resolve_static_call(PHPLSPContext *ctx, TSNode call, CBMResolvedKind kind) {
-    TSNode scope = ts_node_child_by_field_name(call, "scope", 5);
-    TSNode name_node = ts_node_child_by_field_name(call, "name", 4);
-    if (ts_node_is_null(name_node))
-        return;
-    if (kind == CBM_RESOLVED_CALL_REFERENCE &&
-        php_callable_reference_has_dynamic_member_name(ctx, call)) {
-        return;
-    }
-    char *method_name = php_node_text(ctx, name_node);
-    if (!method_name)
-        return;
+bool cbm_php_dynamic_member_reference(PHPLSPContext *ctx, const TSNode *node) {
+    cbm_ffi_ts_node_written(node);
+    return cbm_php_call_has_dynamic_member(node, ctx->source, ctx->source_len);
+}
 
-    const char *class_qn = NULL;
-    const char *strategy = "php_static_resolved";
-    if (!ts_node_is_null(scope)) {
-        char *cls = php_node_text(ctx, scope);
-        if (cls) {
-            if (strcmp(cls, "self") == 0 || strcmp(cls, "static") == 0) {
-                class_qn = ctx->enclosing_class_qn;
-                strategy = "php_self_static";
-            } else if (strcmp(cls, "parent") == 0) {
-                class_qn = ctx->enclosing_parent_qn;
-                strategy = "php_self_static";
-            } else {
-                class_qn = php_resolve_class_name(ctx, cls);
-                strategy = php_receiver_strategy(ctx, class_qn, strategy);
-            }
-        }
-    }
-    if (!class_qn)
-        return;
+void cbm_php_emit_call(PHPLSPContext *ctx, const char *qn, const char *strategy,
+                       float confidence, const char *reason, int kind) {
+    emit_resolved_reason_kind(ctx, qn, strategy, confidence, reason, (CBMResolvedKind)kind);
+}
 
-    const CBMRegisteredFunc *f = php_lookup_method(ctx, class_qn, method_name);
-    if (f) {
-        emit_resolved_kind(ctx, f->qualified_name, strategy, 0.95f, kind);
-        return;
-    }
-    /* A first-class reference to an absent static method has an exact target
-     * only when a materialized `__callStatic` exists. Preserve the source name
-     * as the occurrence-join reason, but point at the real method node. Normal
-     * facade invocations retain their existing low-confidence behavior. */
-    const CBMRegisteredFunc *magic_static = php_lookup_method(ctx, class_qn, "__callStatic");
-    if (magic_static && kind == CBM_RESOLVED_CALL_REFERENCE) {
-        emit_resolved_reason_kind(ctx, magic_static->qualified_name, "php_static_magic_reference",
-                                  0.95f, method_name, kind);
-        return;
-    }
-    /* Facade detection: class has __callStatic in its chain. */
-    if (magic_static) {
-        emit_resolved_kind(ctx, cbm_arena_sprintf(ctx->arena, "%s.%s", class_qn, method_name),
-                           "php_dynamic_unresolved", 0.10f, kind);
-        return;
-    }
-    /* Class resolved (e.g., from a `use` clause), method unknown — emit
-     * synthetic resolved call so the pipeline bridge can suppress the
-     * unified extractor's name-fallback misroute. */
-    emit_external_or_unindexed(ctx, class_qn, method_name, "php_static_unindexed", kind);
+static void php_resolve_call(PHPLSPContext *ctx, TSNode call, CBMResolvedKind kind) {
+    cbm_php_resolve_call(ctx, &call, (int)kind);
 }
 
 /* ── type narrowing ─────────────────────────────────────────────────
@@ -2205,445 +1540,95 @@ static void process_if_statement(PHPLSPContext *ctx, TSNode node) {
     }
 }
 
-/* Walk a subtree, binding scope and resolving calls. */
-static void php_resolve_calls_in_node_inner(PHPLSPContext *ctx, TSNode node) {
-    if (ts_node_is_null(node))
-        return;
-    const char *kind = ts_node_type(node);
+void cbm_php_body_assignment(PHPLSPContext *ctx, const TSNode *node);
+void cbm_php_body_foreach(PHPLSPContext *ctx, const TSNode *node);
+void cbm_php_body_catch(PHPLSPContext *ctx, const TSNode *node);
+void cbm_php_body_if(PHPLSPContext *ctx, const TSNode *node);
+void cbm_php_body_assert(PHPLSPContext *ctx, const TSNode *node);
+void cbm_php_body_call(PHPLSPContext *ctx, const TSNode *node, bool reference);
+bool cbm_php_body_named_receiver(PHPLSPContext *ctx, const TSNode *node, const char **name);
+const char *cbm_php_body_swap_class(PHPLSPContext *ctx, const char *name);
 
-    /* Stop descending into nested function-likes — they are processed by
-     * process_function_like with their own scope. */
-    if (strcmp(kind, "function_definition") == 0 ||
-        strcmp(kind, "function_static_declaration") == 0 ||
-        strcmp(kind, "method_declaration") == 0 || strcmp(kind, "anonymous_function") == 0 ||
-        strcmp(kind, "arrow_function") == 0) {
-        process_function_like(ctx, node);
-        return;
-    }
+void cbm_php_body_assignment(PHPLSPContext *ctx, const TSNode *node) {
+    cbm_ffi_ts_node_written(node);
+    process_assignment(ctx, *node);
+}
 
-    /* Statement-level scope-binding observers. */
-    if (strcmp(kind, "assignment_expression") == 0) {
-        process_assignment(ctx, node);
-    } else if (strcmp(kind, "foreach_statement") == 0) {
-        process_foreach(ctx, node);
-    } else if (strcmp(kind, "catch_clause") == 0) {
-        process_catch(ctx, node);
-    } else if (strcmp(kind, "comment") == 0) {
-        char *raw = php_node_text(ctx, node);
-        if (raw && raw[0] == '/' && raw[1] == '*' && raw[2] == '*') {
-            char *cleaned = phpdoc_clean(ctx->arena, raw);
-            bind_phpdoc_var(ctx, cleaned);
-        }
-    } else if (strcmp(kind, "if_statement") == 0) {
-        process_if_statement(ctx, node);
-        return; /* process_if_statement already walked body under narrowing */
-    }
+void cbm_php_body_foreach(PHPLSPContext *ctx, const TSNode *node) {
+    cbm_ffi_ts_node_written(node);
+    process_foreach(ctx, *node);
+}
 
-    /* Call-resolution dispatch. A first-class callable has the same outer AST
-     * node as an invocation, so carry the semantic kind alongside resolution
-     * and skip invocation-only narrowing/binding effects. */
-    bool is_callable_reference = php_is_first_class_callable(node);
-    CBMResolvedKind resolved_kind =
-        is_callable_reference ? CBM_RESOLVED_CALL_REFERENCE : CBM_RESOLVED_INVOCATION;
-    if (strcmp(kind, "function_call_expression") == 0) {
-        int first = ctx->resolved_calls ? ctx->resolved_calls->count : -1;
-        resolve_function_call(ctx, node, resolved_kind);
-        if (is_callable_reference) {
-            php_stamp_resolved_site(ctx, first, php_callable_reference_leaf(ctx, node, kind));
-        } else {
-            php_stamp_resolved_site(ctx, first, node);
-        }
-        /* assert(...) in current scope narrows sequentially. */
-        if (!is_callable_reference)
-            apply_assert_narrowing(ctx, node);
-    } else if (strcmp(kind, "member_call_expression") == 0 ||
-               strcmp(kind, "nullsafe_member_call_expression") == 0) {
-        int first = ctx->resolved_calls ? ctx->resolved_calls->count : -1;
-        resolve_member_call(ctx, node, resolved_kind);
-        if (is_callable_reference) {
-            php_stamp_resolved_site(ctx, first, php_callable_reference_leaf(ctx, node, kind));
-        } else {
-            php_stamp_resolved_site(ctx, first, node);
-        }
-        /* Closure binding via $f->bindTo($obj). When $f is an inline
-         * closure literal AND the bindTo call's first arg is a typed
-         * variable, walk the closure body with $this rebound. We only
-         * support this for the inline-literal pattern; tracking
-         * Closure-as-value across assignments is deferred (closure
-         * value-typing is Phase 6+ infrastructure). */
-        TSNode obj = ts_node_child_by_field_name(node, "object", 6);
-        TSNode mname = ts_node_child_by_field_name(node, "name", 4);
-        if (!is_callable_reference && !ts_node_is_null(obj) && !ts_node_is_null(mname)) {
-            char *mn = php_node_text(ctx, mname);
-            const char *ok = ts_node_type(obj);
-            if (mn && strcmp(mn, "bindTo") == 0 &&
-                (strcmp(ok, "anonymous_function") == 0 || strcmp(ok, "arrow_function") == 0 ||
-                 strcmp(ok, "parenthesized_expression") == 0)) {
-                /* Resolve the second-arg's class. */
-                TSNode args = ts_node_child_by_field_name(node, "arguments", 9);
-                if (!ts_node_is_null(args)) {
-                    uint32_t anc = ts_node_child_count(args);
-                    for (uint32_t i = 0; i < anc; i++) {
-                        TSNode a = ts_node_child(args, i);
-                        if (ts_node_is_null(a) || !ts_node_is_named(a))
-                            continue;
-                        TSNode v = a;
-                        if (strcmp(ts_node_type(a), "argument") == 0) {
-                            uint32_t bnc = ts_node_child_count(a);
-                            for (uint32_t j = 0; j < bnc; j++) {
-                                TSNode b = ts_node_child(a, j);
-                                if (!ts_node_is_null(b) && ts_node_is_named(b)) {
-                                    v = b;
-                                    break;
-                                }
-                            }
-                        }
-                        const CBMType *t = php_eval_expr_type(ctx, v);
-                        if (t && t->kind == CBM_TYPE_NAMED) {
-                            const char *saved = ctx->enclosing_class_qn;
-                            ctx->enclosing_class_qn = t->data.named.qualified_name;
-                            php_resolve_calls_in_node(ctx, obj);
-                            ctx->enclosing_class_qn = saved;
-                        }
-                        break;
-                    }
-                }
-            }
-        }
-    } else if (strcmp(kind, "scoped_call_expression") == 0) {
-        int first = ctx->resolved_calls ? ctx->resolved_calls->count : -1;
-        resolve_static_call(ctx, node, resolved_kind);
-        if (is_callable_reference) {
-            php_stamp_resolved_site(ctx, first, php_callable_reference_leaf(ctx, node, kind));
-        } else {
-            php_stamp_resolved_site(ctx, first, node);
-        }
-        /* Closure binding via Closure::bind($f, $obj). Same shape as
-         * bindTo: rebind $this when the first arg is a closure literal
-         * and the second arg has a known class. */
-        TSNode scope = ts_node_child_by_field_name(node, "scope", 5);
-        TSNode mname2 = ts_node_child_by_field_name(node, "name", 4);
-        if (!is_callable_reference && !ts_node_is_null(scope) && !ts_node_is_null(mname2)) {
-            char *cls = php_node_text(ctx, scope);
-            char *mn = php_node_text(ctx, mname2);
-            bool is_closure_bind = mn && strcmp(mn, "bind") == 0 && cls &&
-                                   (strcmp(cls, "Closure") == 0 || strcmp(cls, "\\Closure") == 0);
-            if (is_closure_bind) {
-                TSNode args = ts_node_child_by_field_name(node, "arguments", 9);
-                if (!ts_node_is_null(args)) {
-                    TSNode closure_arg;
-                    memset(&closure_arg, 0, sizeof(closure_arg));
-                    TSNode obj_arg;
-                    memset(&obj_arg, 0, sizeof(obj_arg));
-                    int seen = 0;
-                    uint32_t anc = ts_node_child_count(args);
-                    for (uint32_t i = 0; i < anc; i++) {
-                        TSNode a = ts_node_child(args, i);
-                        if (ts_node_is_null(a) || !ts_node_is_named(a))
-                            continue;
-                        TSNode inner = a;
-                        if (strcmp(ts_node_type(a), "argument") == 0) {
-                            uint32_t bnc = ts_node_child_count(a);
-                            for (uint32_t j = 0; j < bnc; j++) {
-                                TSNode b = ts_node_child(a, j);
-                                if (!ts_node_is_null(b) && ts_node_is_named(b)) {
-                                    inner = b;
-                                    break;
-                                }
-                            }
-                        }
-                        if (seen == 0)
-                            closure_arg = inner;
-                        else if (seen == 1)
-                            obj_arg = inner;
-                        seen++;
-                    }
-                    if (!ts_node_is_null(closure_arg) && !ts_node_is_null(obj_arg)) {
-                        const char *ck = ts_node_type(closure_arg);
-                        if (strcmp(ck, "anonymous_function") == 0 ||
-                            strcmp(ck, "arrow_function") == 0) {
-                            const CBMType *t = php_eval_expr_type(ctx, obj_arg);
-                            if (t && t->kind == CBM_TYPE_NAMED) {
-                                const char *saved = ctx->enclosing_class_qn;
-                                ctx->enclosing_class_qn = t->data.named.qualified_name;
-                                php_resolve_calls_in_node(ctx, closure_arg);
-                                ctx->enclosing_class_qn = saved;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
+void cbm_php_body_catch(PHPLSPContext *ctx, const TSNode *node) {
+    cbm_ffi_ts_node_written(node);
+    process_catch(ctx, *node);
+}
 
-    /* Recurse via a cursor (O(n)); ts_node_child(node,i) is O(i) → O(n²) on a wide node. */
-    {
-        TSTreeCursor cursor = ts_tree_cursor_new(node);
-        if (ts_tree_cursor_goto_first_child(&cursor)) {
-            do {
-                php_resolve_calls_in_node(ctx, ts_tree_cursor_current_node(&cursor));
-            } while (ts_tree_cursor_goto_next_sibling(&cursor));
-        }
-        ts_tree_cursor_delete(&cursor);
-    }
+void cbm_php_body_if(PHPLSPContext *ctx, const TSNode *node) {
+    cbm_ffi_ts_node_written(node);
+    process_if_statement(ctx, *node);
+}
+
+void cbm_php_body_assert(PHPLSPContext *ctx, const TSNode *node) {
+    cbm_ffi_ts_node_written(node);
+    apply_assert_narrowing(ctx, *node);
+}
+
+void cbm_php_body_call(PHPLSPContext *ctx, const TSNode *node, bool reference) {
+    cbm_ffi_ts_node_written(node);
+    int first = ctx->resolved_calls ? ctx->resolved_calls->count : -1;
+    php_resolve_call(ctx, *node,
+                     reference ? CBM_RESOLVED_CALL_REFERENCE : CBM_RESOLVED_INVOCATION);
+    TSNode site = reference ? php_callable_reference_leaf(ctx, *node) : *node;
+    php_stamp_resolved_site(ctx, first, site);
+}
+
+bool cbm_php_body_named_receiver(PHPLSPContext *ctx, const TSNode *node, const char **name) {
+    cbm_ffi_ts_node_written(node);
+    const CBMType *type = php_eval_expr_type(ctx, *node);
+    if (!type || type->kind != CBM_TYPE_NAMED)
+        return false;
+    *name = type->data.named.qualified_name;
+    return true;
+}
+
+const char *cbm_php_body_swap_class(PHPLSPContext *ctx, const char *name) {
+    const char *previous = ctx->enclosing_class_qn;
+    ctx->enclosing_class_qn = name;
+    return previous;
 }
 
 /* ── function-like processing ───────────────────────────────────── */
 
-static void bind_typed_parameters(PHPLSPContext *ctx, TSNode params) {
-    if (ts_node_is_null(params))
-        return;
-    uint32_t nc = ts_node_child_count(params);
-    for (uint32_t i = 0; i < nc; i++) {
-        TSNode p = ts_node_child(params, i);
-        if (ts_node_is_null(p) || !ts_node_is_named(p))
-            continue;
-        const char *pk = ts_node_type(p);
-        if (strcmp(pk, "simple_parameter") != 0 && strcmp(pk, "variadic_parameter") != 0 &&
-            strcmp(pk, "property_promotion_parameter") != 0) {
-            continue;
-        }
-        TSNode tnode = ts_node_child_by_field_name(p, "type", 4);
-        const CBMType *ptype = cbm_type_unknown();
-        if (!ts_node_is_null(tnode))
-            ptype = php_parse_type_node(ctx, tnode);
-        TSNode name_node = ts_node_child_by_field_name(p, "name", 4);
-        if (ts_node_is_null(name_node)) {
-            /* fallback: first variable_name child */
-            uint32_t pnc = ts_node_child_count(p);
-            for (uint32_t j = 0; j < pnc; j++) {
-                TSNode c = ts_node_child(p, j);
-                if (!ts_node_is_null(c) && strcmp(ts_node_type(c), "variable_name") == 0) {
-                    name_node = c;
-                    break;
-                }
-            }
-        }
-        if (ts_node_is_null(name_node))
-            continue;
-        char *vt = php_node_text(ctx, name_node);
-        if (!vt)
-            continue;
-        const char *name = (vt[0] == '$') ? vt + 1 : vt;
-        /* Variadic parameter — `string ...$args` has type array<string>;
-         * we don't model array<T> in Phase 4h, so just bind as `array`. */
-        if (strcmp(pk, "variadic_parameter") == 0) {
-            ptype = cbm_type_builtin(ctx->arena, "array");
-        }
-        cbm_scope_bind(ctx->current_scope, name, ptype);
-    }
+void cbm_php_set_function_scope(PHPLSPContext *ctx, CBMScope *scope, const char *qn);
+void cbm_php_set_class_scope(PHPLSPContext *ctx, const char *class_qn, const char *parent_qn);
+
+void cbm_php_set_function_scope(PHPLSPContext *ctx, CBMScope *scope, const char *qn) {
+    ctx->current_scope = scope;
+    ctx->enclosing_func_qn = qn;
 }
 
-static void process_function_like(PHPLSPContext *ctx, TSNode node) {
-    const char *kind = ts_node_type(node);
-    bool is_method = (strcmp(kind, "method_declaration") == 0);
-    bool is_named = is_method || (strcmp(kind, "function_definition") == 0) ||
-                    (strcmp(kind, "function_static_declaration") == 0);
-
-    /* Save context. */
-    CBMScope *saved_scope = ctx->current_scope;
-    const char *saved_func = ctx->enclosing_func_qn;
-
-    ctx->current_scope = cbm_scope_push(ctx->arena, ctx->current_scope);
-
-    /* Determine func QN. Mirror what the unified extractor produces: classes
-     * and free functions are namespaced by file module_qn, NOT the PHP
-     * namespace declaration (the unified extractor ignores `namespace`).
-     * Method QN = enclosing_class_qn + "." + method_name. Free function QN =
-     * module_qn + "." + name. */
-    if (is_named) {
-        TSNode name_node = ts_node_child_by_field_name(node, "name", 4);
-        if (!ts_node_is_null(name_node)) {
-            char *fname = php_node_text(ctx, name_node);
-            if (fname) {
-                if (is_method && ctx->enclosing_class_qn) {
-                    ctx->enclosing_func_qn =
-                        cbm_arena_sprintf(ctx->arena, "%s.%s", ctx->enclosing_class_qn, fname);
-                } else if (ctx->module_qn) {
-                    ctx->enclosing_func_qn =
-                        cbm_arena_sprintf(ctx->arena, "%s.%s", ctx->module_qn, fname);
-                } else {
-                    ctx->enclosing_func_qn = cbm_arena_strdup(ctx->arena, fname);
-                }
-            }
-        }
-    }
-
-    /* Parameters. */
-    TSNode params = ts_node_child_by_field_name(node, "parameters", 10);
-    bind_typed_parameters(ctx, params);
-
-    /* Closure `use ($a, $b)` clause: copy captured-variable types from the
-     * parent scope into the closure scope. tree-sitter-php emits an
-     * `anonymous_function_use_clause` child of `anonymous_function`. */
-    if (strcmp(kind, "anonymous_function") == 0) {
-        uint32_t fnc = ts_node_child_count(node);
-        for (uint32_t i = 0; i < fnc; i++) {
-            TSNode c = ts_node_child(node, i);
-            if (ts_node_is_null(c) || !ts_node_is_named(c))
-                continue;
-            if (strcmp(ts_node_type(c), "anonymous_function_use_clause") != 0)
-                continue;
-            uint32_t unc = ts_node_child_count(c);
-            for (uint32_t j = 0; j < unc; j++) {
-                TSNode v = ts_node_child(c, j);
-                if (ts_node_is_null(v) || !ts_node_is_named(v))
-                    continue;
-                if (strcmp(ts_node_type(v), "variable_name") != 0)
-                    continue;
-                char *vt = php_node_text(ctx, v);
-                if (!vt)
-                    continue;
-                const char *vname = (vt[0] == '$') ? vt + 1 : vt;
-                /* Look up in saved parent scope (captured at this point). */
-                const CBMType *captured = cbm_scope_lookup(saved_scope, vname);
-                if (captured) {
-                    cbm_scope_bind(ctx->current_scope, vname, captured);
-                }
-            }
-        }
-    }
-
-    /* PHPDoc @param overrides. */
-    if (is_named) {
-        char *doc = fetch_leading_phpdoc(ctx, node);
-        if (doc)
-            parse_phpdoc_for_params(ctx, doc, params);
-    }
-
-    /* Walk body. */
-    TSNode body = ts_node_child_by_field_name(node, "body", 4);
-    if (ts_node_is_null(body)) {
-        /* Arrow function body is in field "body" too, but it's an expression.
-         * Try generic recursion as a fallback. */
-        uint32_t nc = ts_node_child_count(node);
-        for (uint32_t i = 0; i < nc; i++) {
-            TSNode c = ts_node_child(node, i);
-            if (!ts_node_is_null(c))
-                php_resolve_calls_in_node(ctx, c);
-        }
-    } else {
-        php_resolve_calls_in_node(ctx, body);
-    }
-
-    /* Restore. */
-    ctx->current_scope = saved_scope;
-    ctx->enclosing_func_qn = saved_func;
-}
-
-/* Find first base class (extends X) in a class_declaration, resolved. */
-static const char *find_extends_qn(PHPLSPContext *ctx, TSNode class_node) {
-    uint32_t nc = ts_node_child_count(class_node);
-    for (uint32_t i = 0; i < nc; i++) {
-        TSNode c = ts_node_child(class_node, i);
-        if (ts_node_is_null(c) || !ts_node_is_named(c))
-            continue;
-        if (strcmp(ts_node_type(c), "base_clause") != 0)
-            continue;
-        uint32_t bnc = ts_node_child_count(c);
-        for (uint32_t j = 0; j < bnc; j++) {
-            TSNode bc = ts_node_child(c, j);
-            if (ts_node_is_null(bc) || !ts_node_is_named(bc))
-                continue;
-            const char *bk = ts_node_type(bc);
-            if (strcmp(bk, "name") == 0 || strcmp(bk, "qualified_name") == 0) {
-                char *t = php_node_text(ctx, bc);
-                if (t)
-                    return php_resolve_class_name(ctx, t);
-            }
-        }
-    }
-    return NULL;
-}
-
-static void process_class_decl(PHPLSPContext *ctx, TSNode node) {
-    TSNode name_node = ts_node_child_by_field_name(node, "name", 4);
-    if (ts_node_is_null(name_node))
-        return;
-    char *cname = php_node_text(ctx, name_node);
-    if (!cname)
-        return;
-
-    const char *saved_class = ctx->enclosing_class_qn;
-    const char *saved_parent = ctx->enclosing_parent_qn;
-
-    /* enclosing_class_qn must match what the unified extractor records,
-     * which uses module_qn (file-path-based), NOT the PHP `namespace`
-     * declaration. */
-    if (ctx->module_qn) {
-        ctx->enclosing_class_qn = cbm_arena_sprintf(ctx->arena, "%s.%s", ctx->module_qn, cname);
-    } else {
-        ctx->enclosing_class_qn = cbm_arena_strdup(ctx->arena, cname);
-    }
-    ctx->enclosing_parent_qn = find_extends_qn(ctx, node);
-
-    /* Walk class body — pick out method_declaration nodes. */
-    TSNode body = ts_node_child_by_field_name(node, "body", 4);
-    if (ts_node_is_null(body))
-        body = child_named(node, "declaration_list");
-    if (!ts_node_is_null(body)) {
-        uint32_t nc = ts_node_child_count(body);
-        for (uint32_t i = 0; i < nc; i++) {
-            TSNode c = ts_node_child(body, i);
-            if (ts_node_is_null(c))
-                continue;
-            const char *k = ts_node_type(c);
-            if (strcmp(k, "method_declaration") == 0) {
-                process_function_like(ctx, c);
-            }
-        }
-    }
-
-    ctx->enclosing_class_qn = saved_class;
-    ctx->enclosing_parent_qn = saved_parent;
+void cbm_php_set_class_scope(PHPLSPContext *ctx, const char *class_qn, const char *parent_qn) {
+    ctx->enclosing_class_qn = class_qn;
+    ctx->enclosing_parent_qn = parent_qn;
 }
 
 /* ── top-level pass ─────────────────────────────────────────────── */
 
-/* Collect a single namespace_use_clause's local→target mapping and add.
- *
- * tree-sitter-php emits `use Vendor\X as Y;` either as a use_clause with
- * a `namespace_aliasing_clause` child wrapping the alias, or as a bare
- * sequence: qualified_name + literal `as` token + name. We accept both
- * shapes by treating the *second* name-like child as the alias when no
- * aliasing clause is present. A grouped clause (`use A\B\{C as D}`) names
- * its target relative to the group's namespace `prefix`. */
-static void collect_use_clause(PHPLSPContext *ctx, TSNode use_clause, int kind,
-                               const char *prefix) {
-    TSNode name_node;
-    memset(&name_node, 0, sizeof(name_node));
-    TSNode alias_node;
-    memset(&alias_node, 0, sizeof(alias_node));
-    int name_seen = 0;
-    uint32_t nc = ts_node_child_count(use_clause);
-    for (uint32_t i = 0; i < nc; i++) {
-        TSNode c = ts_node_child(use_clause, i);
-        if (ts_node_is_null(c) || !ts_node_is_named(c))
-            continue;
-        const char *k = ts_node_type(c);
-        if (strcmp(k, "qualified_name") == 0 || strcmp(k, "name") == 0) {
-            if (name_seen == 0) {
-                name_node = c;
-            } else if (name_seen == 1 && ts_node_is_null(alias_node)) {
-                /* Second name-shaped child = `as Alias`. */
-                alias_node = c;
-            }
-            name_seen++;
-        } else if (strcmp(k, "namespace_aliasing_clause") == 0) {
-            uint32_t ac = ts_node_child_count(c);
-            for (uint32_t j = 0; j < ac; j++) {
-                TSNode ach = ts_node_child(c, j);
-                if (!ts_node_is_null(ach) && ts_node_is_named(ach) &&
-                    strcmp(ts_node_type(ach), "name") == 0) {
-                    alias_node = ach;
-                    break;
-                }
-            }
-        }
-    }
-    if (ts_node_is_null(name_node))
-        return;
-    char *full = php_node_text(ctx, name_node);
+extern void cbm_php_collect_file_declarations(PHPLSPContext *ctx, const TSNode *root);
+extern void cbm_php_process_file(PHPLSPContext *ctx, const TSNode *root);
+extern void cbm_php_collect_declaration(PHPLSPContext *ctx, const TSNode *decl);
+void cbm_php_set_namespace(PHPLSPContext *ctx, const char *name);
+void cbm_php_store_use(PHPLSPContext *ctx, const TSNode *name_node, const TSNode *alias_node,
+                       const char *prefix, int kind);
+
+void cbm_php_set_namespace(PHPLSPContext *ctx, const char *name) {
+    ctx->current_namespace_qn = cbm_php_ns_to_dot(ctx->arena, name);
+}
+
+void cbm_php_store_use(PHPLSPContext *ctx, const TSNode *name_node, const TSNode *alias_node,
+                       const char *prefix, int kind) {
+    const char *full = cbm_php_node_text(ctx, name_node);
     if (!full)
         return;
     if (prefix && prefix[0]) {
@@ -2651,268 +1636,29 @@ static void collect_use_clause(PHPLSPContext *ctx, TSNode use_clause, int kind,
         if (!full)
             return;
     }
-    char *dotted = php_ns_to_dot(ctx->arena, full);
-    const char *local = NULL;
-    if (!ts_node_is_null(alias_node)) {
-        local = php_node_text(ctx, alias_node);
-    }
-    if (!local) {
-        /* Default: last segment. */
-        local = php_short_name(dotted);
-    }
+    char *dotted = cbm_php_ns_to_dot(ctx->arena, full);
+    const char *local = alias_node ? cbm_php_node_text(ctx, alias_node) : NULL;
+    if (!local)
+        local = cbm_php_short_name(dotted);
     php_lsp_add_use(ctx, local, dotted, kind);
 }
 
-/* The `function` / `const` keyword of a use: an anonymous direct child of the
- * declaration (flat form) or of one clause (grouped form
- * `use A\{function f, const C, K}`). `fallback` when neither is present.
- * Mirrors the extractor's php_use_kind (extract_imports.c). */
-static int php_use_keyword_kind(TSNode node, int fallback) {
-    uint32_t n = ts_node_child_count(node);
-    for (uint32_t i = 0; i < n; i++) {
-        TSNode c = ts_node_child(node, i);
-        if (ts_node_is_null(c) || ts_node_is_named(c))
-            continue;
-        const char *k = ts_node_type(c);
-        if (strcmp(k, "function") == 0)
-            return CBM_PHP_USE_FUNCTION;
-        if (strcmp(k, "const") == 0)
-            return CBM_PHP_USE_CONST;
-    }
-    return fallback;
+void php_lsp_collect_declaration(PHPLSPContext *ctx, TSNode decl) {
+    cbm_php_collect_declaration(ctx, &decl);
 }
 
-static void collect_use_declaration(PHPLSPContext *ctx, TSNode use_decl) {
-    /* Determine kind: function / const / class (default). */
-    int kind = php_use_keyword_kind(use_decl, CBM_PHP_USE_CLASS);
-    uint32_t nc = ts_node_child_count(use_decl);
-    const char *prefix = NULL;
-    for (uint32_t i = 0; i < nc; i++) {
-        TSNode c = ts_node_child(use_decl, i);
-        if (ts_node_is_null(c) || !ts_node_is_named(c))
-            continue;
-        const char *k = ts_node_type(c);
-        if (strcmp(k, "namespace_use_clause") == 0) {
-            collect_use_clause(ctx, c, kind, NULL);
-        } else if (strcmp(k, "namespace_name") == 0 || strcmp(k, "qualified_name") == 0 ||
-                   strcmp(k, "name") == 0) {
-            /* use App\{Foo}; — the group's namespace precedes the group. */
-            prefix = php_node_text(ctx, c);
-        } else if (strcmp(k, "namespace_use_group") == 0) {
-            /* use App\{Foo, Bar as B}; — recurse into clauses inside. Each
-             * clause names its target under the prefix, and carries its own
-             * `function` / `const` keyword when the declaration has none. */
-            uint32_t gc = ts_node_child_count(c);
-            for (uint32_t j = 0; j < gc; j++) {
-                TSNode gch = ts_node_child(c, j);
-                if (ts_node_is_null(gch) || !ts_node_is_named(gch))
-                    continue;
-                const char *gk = ts_node_type(gch);
-                if (strcmp(gk, "namespace_use_clause") == 0 ||
-                    strcmp(gk, "namespace_use_group_clause") == 0) {
-                    int clause_kind =
-                        kind == CBM_PHP_USE_CLASS ? php_use_keyword_kind(gch, kind) : kind;
-                    collect_use_clause(ctx, gch, clause_kind, prefix);
-                }
-            }
-        }
-    }
-}
-
-static void set_namespace_from_decl(PHPLSPContext *ctx, TSNode ns_decl) {
-    uint32_t nc = ts_node_child_count(ns_decl);
-    for (uint32_t i = 0; i < nc; i++) {
-        TSNode c = ts_node_child(ns_decl, i);
-        if (ts_node_is_null(c) || !ts_node_is_named(c))
-            continue;
-        const char *k = ts_node_type(c);
-        if (strcmp(k, "namespace_name") == 0) {
-            char *t = php_node_text(ctx, c);
-            if (t) {
-                ctx->current_namespace_qn = php_ns_to_dot(ctx->arena, t);
-                return;
-            }
-        }
-    }
-}
+void cbm_php_visit_file_statement(PHPLSPContext *ctx, const TSNode *node);
 
 void php_lsp_process_file(PHPLSPContext *ctx, TSNode root) {
-    if (ts_node_is_null(root))
-        return;
+    cbm_php_process_file(ctx, &root);
+}
 
-    /* Pass 1: namespace + use declarations. */
-    // Collect top-level children once (O(n)); ts_node_child(root,i) is O(i) → O(n²).
-    uint32_t kn = 0;
-    TSNode *kids = cbm_lsp_collect_children(ctx->arena, root, &kn);
-    for (uint32_t i = 0; i < kn; i++) {
-        TSNode c = kids[i];
-        const char *k = ts_node_type(c);
-        if (strcmp(k, "namespace_definition") == 0) {
-            set_namespace_from_decl(ctx, c);
-        } else if (strcmp(k, "namespace_use_declaration") == 0) {
-            collect_use_declaration(ctx, c);
-        }
-    }
-
-    /* Pass 2: process classes and top-level functions. */
-    for (uint32_t i = 0; i < kn; i++) {
-        TSNode c = kids[i];
-        const char *k = ts_node_type(c);
-        if (strcmp(k, "class_declaration") == 0 || strcmp(k, "trait_declaration") == 0 ||
-            strcmp(k, "interface_declaration") == 0 || strcmp(k, "enum_declaration") == 0) {
-            process_class_decl(ctx, c);
-        } else if (strcmp(k, "function_definition") == 0 ||
-                   strcmp(k, "function_static_declaration") == 0) {
-            process_function_like(ctx, c);
-        } else if (strcmp(k, "namespace_definition") == 0) {
-            /* Body-style: namespace App { ... }. Set namespace + collect
-             * use clauses inside the block, then walk children. */
-            set_namespace_from_decl(ctx, c);
-            /* Collect any namespace_use_declaration inside the block. */
-            uint32_t nc2 = ts_node_child_count(c);
-            for (uint32_t i2 = 0; i2 < nc2; i2++) {
-                TSNode ch = ts_node_child(c, i2);
-                if (ts_node_is_null(ch) || !ts_node_is_named(ch))
-                    continue;
-                if (strcmp(ts_node_type(ch), "namespace_use_declaration") == 0) {
-                    collect_use_declaration(ctx, ch);
-                } else if (strcmp(ts_node_type(ch), "declaration_list") == 0) {
-                    /* use clauses can also appear inside the declaration_list. */
-                    uint32_t ncc = ts_node_child_count(ch);
-                    for (uint32_t k3 = 0; k3 < ncc; k3++) {
-                        TSNode cch = ts_node_child(ch, k3);
-                        if (ts_node_is_null(cch) || !ts_node_is_named(cch))
-                            continue;
-                        if (strcmp(ts_node_type(cch), "namespace_use_declaration") == 0) {
-                            collect_use_declaration(ctx, cch);
-                        }
-                    }
-                }
-            }
-            /* The body of `namespace App { ... }` may be a `declaration_list`
-             * or a `compound_statement` depending on tree-sitter-php
-             * version. Iterate ALL named children of the namespace and
-             * dispatch any class/function/etc. seen at any depth. */
-            for (uint32_t j = 0; j < nc2; j++) {
-                TSNode bc = ts_node_child(c, j);
-                if (ts_node_is_null(bc) || !ts_node_is_named(bc))
-                    continue;
-                const char *bk = ts_node_type(bc);
-                if (strcmp(bk, "class_declaration") == 0 || strcmp(bk, "trait_declaration") == 0 ||
-                    strcmp(bk, "interface_declaration") == 0 ||
-                    strcmp(bk, "enum_declaration") == 0) {
-                    process_class_decl(ctx, bc);
-                } else if (strcmp(bk, "function_definition") == 0) {
-                    process_function_like(ctx, bc);
-                } else if (strcmp(bk, "declaration_list") == 0 ||
-                           strcmp(bk, "compound_statement") == 0) {
-                    /* Walk children of the body node. */
-                    uint32_t bn = ts_node_child_count(bc);
-                    for (uint32_t bi = 0; bi < bn; bi++) {
-                        TSNode bcc = ts_node_child(bc, bi);
-                        if (ts_node_is_null(bcc) || !ts_node_is_named(bcc))
-                            continue;
-                        const char *bbk = ts_node_type(bcc);
-                        if (strcmp(bbk, "class_declaration") == 0 ||
-                            strcmp(bbk, "trait_declaration") == 0 ||
-                            strcmp(bbk, "interface_declaration") == 0 ||
-                            strcmp(bbk, "enum_declaration") == 0) {
-                            process_class_decl(ctx, bcc);
-                        } else if (strcmp(bbk, "function_definition") == 0) {
-                            process_function_like(ctx, bcc);
-                        } else if (strcmp(bbk, "expression_statement") == 0 ||
-                                   strcmp(bbk, "echo_statement") == 0 ||
-                                   strcmp(bbk, "if_statement") == 0) {
-                            php_resolve_calls_in_node(ctx, bcc);
-                        }
-                    }
-                }
-            }
-        } else if (strcmp(k, "expression_statement") == 0 || strcmp(k, "if_statement") == 0 ||
-                   strcmp(k, "echo_statement") == 0) {
-            /* Top-level script code outside any function/class. Without an
-             * enclosing function we cannot emit resolved calls, but we still
-             * walk statements to populate scope for any subsequent function
-             * processing in this file. */
-            php_resolve_calls_in_node(ctx, c);
-        }
-    }
+void cbm_php_visit_file_statement(PHPLSPContext *ctx, const TSNode *node) {
+    cbm_ffi_ts_node_written(node);
+    php_resolve_calls_in_node(ctx, *node);
 }
 
 /* ── parse return-type text from CBMDefinition.return_type ──────── */
-
-static const CBMType *parse_return_type_text(CBMArena *arena, const char *text,
-                                             const char *module_qn,
-                                             const char *current_namespace_qn,
-                                             const char **use_local_names,
-                                             const char **use_target_qns, int use_count) {
-    if (!text || !*text)
-        return cbm_type_unknown();
-    /* Skip leading ":?" / "?". */
-    while (*text == ':' || *text == ' ' || *text == '?')
-        text++;
-    if (cbm_php_is_builtin_type_name(text))
-        return cbm_type_builtin(arena, text);
-
-    /* If union/intersection, take leftmost non-null. */
-    const char *bar = strchr(text, '|');
-    const char *amp = strchr(text, '&');
-    const char *cut = NULL;
-    if (bar && (!amp || bar < amp))
-        cut = bar;
-    else if (amp)
-        cut = amp;
-    char *first;
-    if (cut) {
-        first = cbm_arena_strndup(arena, text, (size_t)(cut - text));
-    } else {
-        first = cbm_arena_strdup(arena, text);
-    }
-    if (!first)
-        return cbm_type_unknown();
-    /* trim. */
-    while (*first == ' ' || *first == '?')
-        first++;
-    char *end = first + strlen(first);
-    while (end > first && (end[-1] == ' '))
-        end--;
-    *end = '\0';
-    if (!*first || strcmp(first, "null") == 0)
-        return cbm_type_unknown();
-    if (cbm_php_is_builtin_type_name(first))
-        return cbm_type_builtin(arena, first);
-
-    /* Resolve via use map. */
-    if (first[0] == '\\') {
-        return cbm_type_named(arena, php_ns_to_dot(arena, first + 1));
-    }
-    /* Find first segment for use lookup. */
-    const char *bs = first;
-    while (*bs && *bs != '\\')
-        bs++;
-    char *first_seg = (*bs) ? cbm_arena_strndup(arena, first, (size_t)(bs - first))
-                            : cbm_arena_strdup(arena, first);
-    for (int i = 0; i < use_count; i++) {
-        if (strcmp(use_local_names[i], first_seg) == 0) {
-            const char *target = use_target_qns[i];
-            if (*bs) {
-                return cbm_type_named(
-                    arena, cbm_arena_sprintf(arena, "%s%s", target, php_ns_to_dot(arena, bs)));
-            }
-            return cbm_type_named(arena, target);
-        }
-    }
-    /* Fallback: current namespace prefix. */
-    if (current_namespace_qn && *current_namespace_qn) {
-        return cbm_type_named(arena, cbm_arena_sprintf(arena, "%s.%s", current_namespace_qn,
-                                                       php_ns_to_dot(arena, first)));
-    }
-    if (module_qn) {
-        return cbm_type_named(
-            arena, cbm_arena_sprintf(arena, "%s.%s", module_qn, php_ns_to_dot(arena, first)));
-    }
-    return cbm_type_named(arena, php_ns_to_dot(arena, first));
-}
 
 typedef struct {
     const char *module_qn;
@@ -2925,7 +1671,7 @@ typedef struct {
 static const CBMType *php_signature_parse_type(CBMArena *arena, const char *text,
                                                void *parser_ctx) {
     const PHPSignatureParseContext *ctx = (const PHPSignatureParseContext *)parser_ctx;
-    return parse_return_type_text(arena, text, ctx ? ctx->module_qn : NULL,
+    return cbm_php_parse_return_type_text(arena, text, ctx ? ctx->module_qn : NULL,
                                   ctx ? ctx->namespace_qn : NULL, ctx ? ctx->use_local_names : NULL,
                                   ctx ? ctx->use_target_qns : NULL, ctx ? ctx->use_count : 0);
 }
@@ -3389,7 +2135,7 @@ static void apply_phpdoc_class_tags(PHPLSPContext *ctx, CBMTypeRegistry *reg, co
                 }
                 if (!*type_text)
                     continue;
-                const CBMType *aliased = resolve_phpdoc_type(ctx, type_text);
+                const CBMType *aliased = php_resolve_phpdoc_type(ctx, type_text);
                 if (aliased && aliased->kind != CBM_TYPE_UNKNOWN) {
                     php_add_phpstan_alias(ctx, alias_name, aliased);
                 }
@@ -3457,7 +2203,7 @@ static void apply_phpdoc_class_tags(PHPLSPContext *ctx, CBMTypeRegistry *reg, co
                 continue;
             char *parent_text =
                 cbm_arena_strndup(ctx->arena, parent_start, (size_t)(p - parent_start));
-            const CBMType *parent_type = resolve_phpdoc_type(ctx, parent_text);
+            const CBMType *parent_type = php_resolve_phpdoc_type(ctx, parent_text);
             const char *parent_qn = NULL;
             if (parent_type && parent_type->kind == CBM_TYPE_NAMED) {
                 parent_qn = parent_type->data.named.qualified_name;
@@ -3527,7 +2273,7 @@ static void apply_phpdoc_class_tags(PHPLSPContext *ctx, CBMTypeRegistry *reg, co
         if (p == name_start)
             continue;
         char *fname = cbm_arena_strndup(ctx->arena, name_start, (size_t)(p - name_start));
-        const CBMType *t = resolve_phpdoc_type(ctx, type_text);
+        const CBMType *t = php_resolve_phpdoc_type(ctx, type_text);
         if (out_fields && fname && t && t->kind != CBM_TYPE_UNKNOWN) {
             add_field(out_fields, ctx->arena, fname, t);
         }
@@ -3568,7 +2314,7 @@ static void apply_phpdoc_class_tags(PHPLSPContext *ctx, CBMTypeRegistry *reg, co
         rf.short_name = mname;
         rf.receiver_type = class_qn;
         rf.min_params = -1;
-        const CBMType *ret = resolve_phpdoc_type(ctx, type_text);
+        const CBMType *ret = php_resolve_phpdoc_type(ctx, type_text);
         const CBMType **rets = (const CBMType **)cbm_arena_alloc(ctx->arena, 2 * sizeof(*rets));
         if (rets) {
             rets[0] = ret;
@@ -3908,7 +2654,7 @@ static void process_class_for_fields(PHPLSPContext *ctx, CBMTypeRegistry *reg, T
         return;
 
     /* PHPDoc on the class itself: @property + @method tags. */
-    char *class_doc = fetch_leading_phpdoc(ctx, class_node);
+    char *class_doc = php_lsp_fetch_phpdoc(ctx, class_node);
     if (class_doc) {
         apply_phpdoc_class_tags(ctx, reg, cqn, class_doc, f);
     }
@@ -4064,7 +2810,7 @@ static void process_class_for_fields(PHPLSPContext *ctx, CBMTypeRegistry *reg, T
             /* Re-parse the declared return type via php_parse_type_node so
              * generic forms like `\Generator<int, User>` end up as
              * TEMPLATE types, not broken NAMED("Generator<int, User>")
-             * that the simpler parse_return_type_text produced earlier.
+             * that the simpler cbm_php_parse_return_type_text produced earlier.
              *
              * We temporarily set ctx->enclosing_class_qn so that
              * `self`/`static` in the return-type position resolve to the
@@ -4108,7 +2854,7 @@ static void process_class_for_fields(PHPLSPContext *ctx, CBMTypeRegistry *reg, T
              * registry's signature so chained calls can substitute through.
              * Runs after the declared-type pass so explicit @return wins
              * over an inferred declared type. */
-            char *mdoc = fetch_leading_phpdoc(ctx, c);
+            char *mdoc = php_lsp_fetch_phpdoc(ctx, c);
             if (mdoc && mn) {
                 const char *p = strstr(mdoc, "@return");
                 if (p) {
@@ -4155,7 +2901,7 @@ static void process_class_for_fields(PHPLSPContext *ctx, CBMTypeRegistry *reg, T
                                 break;
                             }
                         if (!ret_t)
-                            ret_t = resolve_phpdoc_type(ctx, type_text);
+                            ret_t = php_resolve_phpdoc_type(ctx, type_text);
                         if (ret_t && ret_t->kind != CBM_TYPE_UNKNOWN) {
                             /* Find the registered method by receiver_type=cqn,
                              * short_name=mn and patch its signature. */
@@ -4311,9 +3057,9 @@ void cbm_run_php_lsp(CBMArena *arena, CBMFileResult *result, const char *source,
                             if (base[0] != '\\' && !strchr(base, '.')) {
                                 qualified = cbm_arena_sprintf(arena, "%s.%s", module_qn, base);
                             } else if (base[0] == '\\') {
-                                qualified = php_ns_to_dot(arena, base + 1);
+                                qualified = cbm_php_ns_to_dot(arena, base + 1);
                             } else {
-                                qualified = php_ns_to_dot(arena, base);
+                                qualified = cbm_php_ns_to_dot(arena, base);
                             }
                             emb[j] = qualified;
                         }
@@ -4358,7 +3104,7 @@ void cbm_run_php_lsp(CBMArena *arena, CBMFileResult *result, const char *source,
             /* Build a signature carrying ordered params plus the return type. */
             const CBMType *ret_t =
                 d->return_type
-                    ? parse_return_type_text(arena, d->return_type, module_qn, NULL, NULL, NULL, 0)
+                    ? cbm_php_parse_return_type_text(arena, d->return_type, module_qn, NULL, NULL, NULL, 0)
                     : cbm_type_unknown();
             const CBMType **rets =
                 (const CBMType **)cbm_arena_alloc(arena, 2 * sizeof(const CBMType *));
@@ -4393,18 +3139,7 @@ void cbm_run_php_lsp(CBMArena *arena, CBMFileResult *result, const char *source,
     {
         /* First pass to populate the use map (so type names in property
          * declarations resolve correctly). */
-        /* Collect top-level children once (O(n)); ts_node_child(root,i) is O(i) → O(n²). */
-        uint32_t pkn = 0;
-        TSNode *pkids = cbm_lsp_collect_children(ctx.arena, root, &pkn);
-        for (uint32_t i = 0; i < pkn; i++) {
-            TSNode c = pkids[i];
-            const char *k = ts_node_type(c);
-            if (strcmp(k, "namespace_definition") == 0) {
-                set_namespace_from_decl(&ctx, c);
-            } else if (strcmp(k, "namespace_use_declaration") == 0) {
-                collect_use_declaration(&ctx, c);
-            }
-        }
+        cbm_php_collect_file_declarations(&ctx, &root);
         cbm_php_refine_lsp_registry(&ctx, &reg, root);
         /* Reset namespace/use state — process_file will re-collect. */
         ctx.current_namespace_qn = "";
@@ -4435,42 +3170,10 @@ void cbm_run_php_lsp(CBMArena *arena, CBMFileResult *result, const char *source,
 
 /* ── Cross-file + batch ───────────────────────────────────────── */
 
-/* Split a "|"-separated list into a NULL-terminated array of arena copies. */
-static const char **php_split_pipe(CBMArena *arena, const char *text) {
-    if (!text || !text[0])
-        return NULL;
-    int count = 1;
-    for (const char *p = text; *p; p++)
-        if (*p == '|')
-            count++;
-    const char **out =
-        (const char **)cbm_arena_alloc(arena, (size_t)(count + 1) * sizeof(const char *));
-    if (!out)
-        return NULL;
-    int idx = 0;
-    const char *start = text;
-    for (const char *p = text;; p++) {
-        if (*p == '|' || *p == '\0') {
-            size_t n = (size_t)(p - start);
-            char *s = (char *)cbm_arena_alloc(arena, n + 1);
-            if (!s)
-                return NULL;
-            memcpy(s, start, n);
-            s[n] = '\0';
-            out[idx++] = s;
-            if (*p == '\0')
-                break;
-            start = p + 1;
-        }
-    }
-    out[idx] = NULL;
-    return out;
-}
-
 /* Build a registry from caller-supplied CBMLSPDef[] — covers both the source
  * file's own defs and cross-file referenced defs. PHP labels recognised:
  * Class / Interface / Trait / Enum / Type for types; Function / Method for
- * functions. Return type strings are parsed via parse_return_type_text using
+ * functions. Return type strings are parsed via cbm_php_parse_return_type_text using
  * each def's def_module_qn so bare type names qualify against the module
  * where the def lives, not the importer's module. */
 void cbm_php_register_lsp_defs(CBMArena *arena, CBMArena *idx_arena, CBMTypeRegistry *reg,
@@ -4495,9 +3198,9 @@ void cbm_php_register_lsp_defs(CBMArena *arena, CBMArena *idx_arena, CBMTypeRegi
             rt.qualified_name = d->qualified_name; /* borrowed — d outlives this call */
             rt.short_name = d->short_name;
             rt.is_interface = d->is_interface || strcmp(d->label, "Interface") == 0;
-            rt.embedded_types = php_split_pipe(arena, d->embedded_types);
+            rt.embedded_types = cbm_php_split_pipe(arena, d->embedded_types);
             if (d->method_names_str && d->method_names_str[0]) {
-                rt.method_names = php_split_pipe(arena, d->method_names_str);
+                rt.method_names = cbm_php_split_pipe(arena, d->method_names_str);
             }
             cbm_registry_add_type(reg, rt);
         }
@@ -4534,9 +3237,9 @@ void cbm_php_register_lsp_defs(CBMArena *arena, CBMArena *idx_arena, CBMTypeRegi
 
             /* Build FUNC type from "|"-separated return-type texts. Each piece
              * is the unqualified return-type expression as it appears in the
-             * def-defining module's source. parse_return_type_text qualifies
+             * def-defining module's source. cbm_php_parse_return_type_text qualifies
              * bare type names against the def's own module_qn. */
-            const char **ret_strs = php_split_pipe(arena, d->return_types);
+            const char **ret_strs = cbm_php_split_pipe(arena, d->return_types);
             const CBMType **ret_types = NULL;
             if (ret_strs) {
                 int n = 0;
@@ -4547,7 +3250,7 @@ void cbm_php_register_lsp_defs(CBMArena *arena, CBMArena *idx_arena, CBMTypeRegi
                         arena, (size_t)(n + 1) * sizeof(const CBMType *));
                     if (ret_types) {
                         for (int j = 0; j < n; j++) {
-                            ret_types[j] = parse_return_type_text(arena, ret_strs[j], def_mod, NULL,
+                            ret_types[j] = cbm_php_parse_return_type_text(arena, ret_strs[j], def_mod, NULL,
                                                                   NULL, NULL, 0);
                         }
                         ret_types[n] = NULL;
@@ -4575,78 +3278,66 @@ void cbm_php_register_lsp_defs(CBMArena *arena, CBMArena *idx_arena, CBMTypeRegi
     }
 }
 
-static int php_pipeline_use_kind(CBMImportKind kind) {
-    if (kind == CBM_IMPORT_KIND_FUNCTION)
-        return CBM_PHP_USE_FUNCTION;
-    if (kind == CBM_IMPORT_KIND_CONST)
-        return CBM_PHP_USE_CONST;
-    return CBM_PHP_USE_CLASS;
+typedef struct {
+    const char *local;
+    const char *path;
+    const char *target;
+    int kind;
+} CBMPHPPipelineImportView;
+
+typedef struct {
+    const char *qn;
+    const char *name;
+    const char *label;
+    const char *module;
+} CBMPHPPipelineDefinitionView;
+
+int cbm_php_pipeline_binding_count(const CBMPHPImportBindings *bindings);
+CBMPHPPipelineImportView cbm_php_pipeline_import_view(const CBMPHPImportBindings *bindings, int i);
+CBMPHPPipelineDefinitionView cbm_php_pipeline_definition_view(const CBMLSPDef *defs, int i);
+bool cbm_php_reserve_external_uses(PHPLSPContext *ctx, int count);
+void cbm_php_append_external_use(PHPLSPContext *ctx, const char *qn);
+extern bool cbm_php_bind_pipeline_imports(PHPLSPContext *ctx, CBMArena *arena,
+                                         const CBMPHPImportBindings *bindings,
+                                         const CBMLSPDef *defs, int def_count);
+extern void cbm_php_collect_external_uses(PHPLSPContext *ctx, CBMArena *arena,
+                                          const CBMPHPImportBindings *bindings);
+
+int cbm_php_pipeline_binding_count(const CBMPHPImportBindings *bindings) {
+    if (!bindings || !bindings->imports || !bindings->targets)
+        return -1;
+    return bindings->imports->count > 0 ? bindings->imports->count : 0;
 }
 
-/* Import edges name files, while the use table names symbols. Bind only a
- * unique definition in that proven file; never use an unrelated short-name
- * match to manufacture the imported symbol. Namespace aliases retain their
- * source namespace spelling when no such definition exists. */
-static const char *php_pipeline_import_qn(PHPLSPContext *ctx, const CBMImport *imp,
-                                          const char *target, CBMLSPDef *defs, int def_count) {
-    const char *leaf = imp->module_path ? strrchr(imp->module_path, '\\') : NULL;
-    leaf = leaf ? leaf + 1 : imp->module_path;
-    if (!leaf || !leaf[0])
-        return target;
-    size_t target_len = strlen(target);
-    static const char file_suffix[] = ".__file__";
-    bool file = target_len >= sizeof(file_suffix) - 1 &&
-                strcmp(target + target_len - (sizeof(file_suffix) - 1), file_suffix) == 0;
-    size_t module_len = file ? target_len - (sizeof(file_suffix) - 1) : 0;
-    const char *found = NULL;
-    for (int i = 0; i < def_count; i++) {
-        const CBMLSPDef *def = &defs[i];
-        if (!def->qualified_name || !def->short_name || !def->label ||
-            strcmp(def->short_name, leaf) != 0)
-            continue;
-        bool in_file = file && def->def_module_qn && strlen(def->def_module_qn) == module_len &&
-                       strncmp(def->def_module_qn, target, module_len) == 0;
-        if (!in_file && strcmp(def->qualified_name, target) != 0)
-            continue;
-        bool kind_matches =
-            imp->kind == CBM_IMPORT_KIND_FUNCTION ? strcmp(def->label, "Function") == 0
-            : imp->kind == CBM_IMPORT_KIND_CONST
-                ? strcmp(def->label, "Constant") == 0 || strcmp(def->label, "Variable") == 0
-                : strcmp(def->label, "Class") == 0 || strcmp(def->label, "Interface") == 0 ||
-                      strcmp(def->label, "Trait") == 0 || strcmp(def->label, "Enum") == 0;
-        if (!kind_matches)
-            continue;
-        if (found && strcmp(found, def->qualified_name) != 0) {
-            found = NULL;
-            break;
-        }
-        found = def->qualified_name;
-    }
-    if (found)
-        return found;
-    const char *name = imp->module_path[0] == '\\' ? imp->module_path + 1 : imp->module_path;
-    return php_ns_to_dot(ctx->arena, name);
+CBMPHPPipelineImportView cbm_php_pipeline_import_view(const CBMPHPImportBindings *bindings, int i) {
+    const CBMImport *imp = &bindings->imports->items[i];
+    return (CBMPHPPipelineImportView){imp->local_name, imp->module_path, bindings->targets[i],
+                                      (int)imp->kind};
 }
 
-static void php_collect_external_uses(PHPLSPContext *ctx, const CBMPHPImportBindings *bindings) {
-    if (!bindings || !bindings->targets || !bindings->imports)
-        return;
-    int count = bindings->imports->count;
+CBMPHPPipelineDefinitionView cbm_php_pipeline_definition_view(const CBMLSPDef *defs, int i) {
+    const CBMLSPDef *def = &defs[i];
+    return (CBMPHPPipelineDefinitionView){def->qualified_name, def->short_name, def->label,
+                                          def->def_module_qn};
+}
+
+bool cbm_php_reserve_external_uses(PHPLSPContext *ctx, int count) {
     ctx->external_use_qns =
         cbm_arena_alloc(ctx->arena, (size_t)(count > 0 ? count : 1) * sizeof(char *));
-    if (!ctx->external_use_qns)
-        return;
-    for (int i = 0; i < count; i++) {
-        const CBMImport *imp = &bindings->imports->items[i];
-        if (imp->kind == CBM_IMPORT_KIND_DEFAULT && !bindings->targets[i] && imp->local_name &&
-            imp->local_name[0] && imp->module_path && imp->module_path[0]) {
-            const char *name =
-                imp->module_path[0] == '\\' ? imp->module_path + 1 : imp->module_path;
-            const char *qn = php_ns_to_dot(ctx->arena, name);
-            if (qn)
-                ctx->external_use_qns[ctx->external_use_count++] = qn;
-        }
-    }
+    return ctx->external_use_qns != NULL;
+}
+
+void cbm_php_append_external_use(PHPLSPContext *ctx, const char *qn) {
+    ctx->external_use_qns[ctx->external_use_count++] = qn;
+}
+
+bool php_lsp_bind_pipeline_imports(PHPLSPContext *ctx, const CBMPHPImportBindings *bindings,
+                                   const CBMLSPDef *defs, int def_count) {
+    return cbm_php_bind_pipeline_imports(ctx, ctx->arena, bindings, defs, def_count);
+}
+
+void php_lsp_collect_external_uses(PHPLSPContext *ctx, const CBMPHPImportBindings *bindings) {
+    cbm_php_collect_external_uses(ctx, ctx->arena, bindings);
 }
 
 void cbm_run_php_lsp_cross(CBMArena *arena, const char *source, int source_len,
@@ -4706,16 +3397,7 @@ void cbm_run_php_lsp_cross_with_bindings(CBMArena *arena, const char *source, in
 
     /* Caller-supplied imports register first. process_file's own AST walk
      * adds file-internal `use` declarations on top of these. */
-    if (bindings && bindings->targets && bindings->imports) {
-        for (int i = 0; i < bindings->imports->count; i++) {
-            const CBMImport *imp = &bindings->imports->items[i];
-            if (imp->local_name && bindings->targets[i])
-                php_lsp_add_use(
-                    &ctx, imp->local_name,
-                    php_pipeline_import_qn(&ctx, imp, bindings->targets[i], defs, def_count),
-                    php_pipeline_use_kind(imp->kind));
-        }
-    } else {
+    if (!php_lsp_bind_pipeline_imports(&ctx, bindings, defs, def_count)) {
         for (int i = 0; i < import_count; i++) {
             if (import_names && import_qns && import_names[i] && import_qns[i]) {
                 php_lsp_add_use(&ctx, import_names[i], import_qns[i], CBM_PHP_USE_CLASS);
@@ -4728,19 +3410,8 @@ void cbm_run_php_lsp_cross_with_bindings(CBMArena *arena, const char *source, in
      * to populate typed-property field maps so $this->prop and $obj->prop
      * resolve to the right type during the call walk. */
     {
-        /* Collect top-level children once (O(n)); ts_node_child(root,i) is O(i) → O(n²). */
-        uint32_t pkn = 0;
-        TSNode *pkids = cbm_lsp_collect_children(ctx.arena, root, &pkn);
-        for (uint32_t i = 0; i < pkn; i++) {
-            TSNode c = pkids[i];
-            const char *k = ts_node_type(c);
-            if (strcmp(k, "namespace_definition") == 0) {
-                set_namespace_from_decl(&ctx, c);
-            } else if (strcmp(k, "namespace_use_declaration") == 0) {
-                collect_use_declaration(&ctx, c);
-            }
-        }
-        php_collect_external_uses(&ctx, bindings);
+        cbm_php_collect_file_declarations(&ctx, &root);
+        php_lsp_collect_external_uses(&ctx, bindings);
         cbm_php_refine_lsp_registry(&ctx, &reg, root);
         ctx.current_namespace_qn = "";
         /* Reset to caller-supplied uses only — process_file re-adds AST uses. */
