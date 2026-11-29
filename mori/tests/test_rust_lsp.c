@@ -7412,13 +7412,10 @@ TEST(rustlsp_use_collection_regression) {
     PASS();
 }
 
-extern const CBMType *cbm_rust_parse_type_node_c(RustLSPContext *ctx, TSNode node);
 extern const CBMType *cbm_rust_parse_type_text(CBMArena *arena, const char *text,
                                               const char *module, const char *const *parameters);
-extern const CBMType *cbm_rust_parse_type_text_c(CBMArena *arena, const char *text,
-                                                const char *module, const char **parameters);
 
-TEST(rustlsp_type_node_parity) {
+TEST(rustlsp_type_node_regression) {
     const struct {
         const char *source;
         CBMTypeKind kind;
@@ -7468,21 +7465,11 @@ TEST(rustlsp_type_node_parity) {
         rust_lsp_init(&ctx, &arena, source, len, NULL, "demo.main", NULL);
         ctx.self_type_qn = "demo.main.Owner";
         const CBMType *actual = rust_parse_type_node(&ctx, node);
-        const CBMType *reference = cbm_rust_parse_type_node_c(&ctx, node);
         ASSERT_NOT_NULL(actual);
-        ASSERT_NOT_NULL(reference);
         ASSERT_EQ(cases[i].kind, actual->kind);
         if (actual->kind == CBM_TYPE_FUNC) {
-            ASSERT_EQ(CBM_TYPE_FUNC, reference->kind);
-            ASSERT_TRUE(!reference->data.func.param_names && !reference->data.func.param_types &&
-                        !reference->data.func.return_types);
             ASSERT_TRUE(!actual->data.func.param_names && !actual->data.func.param_types &&
                         !actual->data.func.return_types);
-        } else {
-            if (!cbm_type_equal(reference, actual)) {
-                printf("\n  Rust type node differs for %s\n", source);
-            }
-            ASSERT_TRUE(cbm_type_equal(reference, actual));
         }
         if (cases[i].qn) {
             ASSERT_STR_EQ(cases[i].qn, actual->data.named.qualified_name);
@@ -7492,16 +7479,28 @@ TEST(rustlsp_type_node_parity) {
             ASSERT_STR_EQ("u8", actual->data.tuple.elems[15]->data.builtin.name);
         } else if (actual->kind == CBM_TYPE_TEMPLATE) {
             ASSERT_EQ(cases[i].arity, actual->data.template_type.arg_count);
+            const CBMType **args = actual->data.template_type.template_args;
+            if (cases[i].arity == 2) {
+                ASSERT_EQ(CBM_TYPE_BUILTIN, args[0]->kind);
+                ASSERT_STR_EQ("i32", args[0]->data.builtin.name);
+                ASSERT_EQ(CBM_TYPE_TEMPLATE, args[1]->kind);
+                ASSERT_EQ(2, args[1]->data.template_type.arg_count);
+                ASSERT_TRUE(cbm_type_equal(args[1]->data.template_type.template_args[0],
+                                           args[1]->data.template_type.template_args[1]));
+            } else {
+                ASSERT_EQ(CBM_TYPE_BUILTIN, args[14]->kind);
+                ASSERT_STR_EQ("u8", args[14]->data.builtin.name);
+            }
         }
         cbm_arena_destroy(&arena);
         ts_tree_delete(tree);
     }
     ts_parser_delete(parser);
-    printf("\n  Verified %zu Rust type node parity cases.\n", sizeof(cases) / sizeof(cases[0]));
+    printf("\n  Verified %zu Rust type node regression cases.\n", sizeof(cases) / sizeof(cases[0]));
     PASS();
 }
 
-TEST(rustlsp_type_text_parity) {
+TEST(rustlsp_type_text_regression) {
     const struct {
         const char *text;
         CBMTypeKind kind;
@@ -7537,13 +7536,7 @@ TEST(rustlsp_type_text_parity) {
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         const CBMType *actual =
             cbm_rust_parse_type_text(&arena, cases[i].text, "demo.main", parameters);
-        const CBMType *reference =
-            cbm_rust_parse_type_text_c(&arena, cases[i].text, "demo.main", parameters);
         ASSERT_NOT_NULL(actual);
-        if (!cbm_type_equal(reference, actual)) {
-            printf("\n  Rust type text differs for case %zu\n", i);
-        }
-        ASSERT_TRUE(cbm_type_equal(reference, actual));
         ASSERT_EQ(cases[i].kind, actual->kind);
         if (cases[i].named) {
             ASSERT_STR_EQ(cases[i].named, actual->data.named.qualified_name);
@@ -7552,16 +7545,21 @@ TEST(rustlsp_type_text_parity) {
             ASSERT_EQ(cases[i].arity, actual->data.template_type.arg_count);
         } else if (actual->kind == CBM_TYPE_TUPLE) {
             ASSERT_EQ(cases[i].arity, actual->data.tuple.count);
+            const CBMType **parts = actual->data.tuple.elems;
+            ASSERT_EQ(CBM_TYPE_TYPE_PARAM, parts[0]->kind);
+            ASSERT_STR_EQ("T", parts[0]->data.type_param.name);
+            ASSERT_TRUE(cbm_type_equal(parts[0], parts[1]));
+            ASSERT_EQ(CBM_TYPE_TEMPLATE, parts[2]->kind);
         }
     }
     cbm_arena_destroy(&arena);
-    printf("\n  Verified %zu Rust type text parity cases.\n", sizeof(cases) / sizeof(cases[0]));
+    printf("\n  Verified %zu Rust type text regression cases.\n", sizeof(cases) / sizeof(cases[0]));
     PASS();
 }
 
 void suite_rust_lsp(void) {
-    RUN_TEST(rustlsp_type_node_parity);
-    RUN_TEST(rustlsp_type_text_parity);
+    RUN_TEST(rustlsp_type_node_regression);
+    RUN_TEST(rustlsp_type_text_regression);
     RUN_TEST(rustlsp_use_collection_regression);
     RUN_TEST(rustlsp_builtin_classifier_regression);
     /* Free function dispatch */
