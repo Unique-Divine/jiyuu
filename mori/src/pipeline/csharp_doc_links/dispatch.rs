@@ -7,6 +7,7 @@ mod outcomes;
 mod path;
 mod resolve_usings;
 mod scope_candidates;
+mod using_memo;
 
 use super::{Reference, Segment};
 use crate::{ffi_output, native_graph_buffer::Node};

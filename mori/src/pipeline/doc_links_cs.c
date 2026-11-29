@@ -2185,6 +2185,13 @@ static void memo_destroy(cs_memo_t *m) {
     memset(m, 0, sizeof(*m));
 }
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+static atomic_bool cs_test_use_c_local_memo;
+
+void cbm_doclink_cs_test_use_c_local_memo(bool on) {
+    atomic_store(&cs_test_use_c_local_memo, on);
+}
+
 /* The key of one using step; false when it does not fit (not remembered). */
 static bool memo_key(char *buf, size_t cap, const cs_ctx_t *c, int region, int unit,
                      const cs_query_t *q) {
@@ -2221,6 +2228,7 @@ static void memo_put(cs_memo_t *m, const char *key, const cs_found_t *step) {
     cbm_ht_set(m->steps, k, v);
     m->off = cbm_ht_get(m->steps, k) != v; /* an insert that did not take */
 }
+#endif
 
 /* The unit part of a using step (R1): which of a unit's directives give a
  * query anything, in order, up to where they alone decide it. What a
@@ -2358,10 +2366,11 @@ static void unit_usings(const cs_ctx_t *c, const cs_unit_t *unit, const cs_query
     }
 }
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 /* What the directives of this scope level give the query: the region's own
  * (`us`, when asked) and, at the global namespace, the unit's. Asked once per
  * key when the context has a memo. */
-static void using_step(const cs_ctx_t *c, int region, const cs_using_t *us, int nus,
+static void using_step_c(const cs_ctx_t *c, int region, const cs_using_t *us, int nus,
                        const cs_using_index_t *usi, const cs_unit_t *unit, const cs_query_t *q,
                        cs_found_t *step) {
     char key[CS_MEMO_KEY];
@@ -2377,6 +2386,57 @@ static void using_step(const cs_ctx_t *c, int region, const cs_using_t *us, int 
     if (keyed) {
         memo_put(c->memo, key, step);
     }
+}
+#endif
+
+typedef struct {
+    CBMHashTable **steps;
+    CBMArena *arena;
+    bool *off;
+} cs_memo_view_t;
+
+typedef struct {
+    int region;
+    const cs_using_t *us;
+    int nus;
+    const cs_using_index_t *index;
+    const cs_unit_t *unit;
+} cs_using_step_t;
+
+typedef struct {
+    void (*scan)(const cs_ctx_t *, const cs_using_t *, int, const cs_using_index_t *,
+                 const cs_query_t *, cs_found_t *);
+    void (*scan_unit)(const cs_ctx_t *, const cs_unit_t *, const cs_query_t *, cs_found_t *);
+    void (*work)(uint64_t);
+} cs_using_step_api_t;
+
+static void scan_using_step(const cs_ctx_t *c, const cs_using_t *us, int n,
+                            const cs_using_index_t *index, const cs_query_t *q,
+                            cs_found_t *found) {
+    level_usings(c, us, n, index, q, found, NULL);
+}
+
+extern void mori_cs_doclink_using_step(const cs_using_step_api_t *api, const cs_ctx_t *c,
+                                        const cs_memo_view_t *memo, const cs_using_step_t *step,
+                                        const cs_query_t *q, cs_found_t *found);
+
+static void using_step(const cs_ctx_t *c, int region, const cs_using_t *us, int nus,
+                       const cs_using_index_t *usi, const cs_unit_t *unit, const cs_query_t *q,
+                       cs_found_t *step) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&cs_test_use_c_local_memo)) {
+        using_step_c(c, region, us, nus, usi, unit, q, step);
+        return;
+    }
+#endif
+    static const cs_using_step_api_t api = {scan_using_step, unit_usings, cs_work};
+    cs_memo_t *m = c->memo;
+    cs_memo_view_t memo = {0};
+    if (m) {
+        memo = (cs_memo_view_t){&m->steps, &m->arena, &m->off};
+    }
+    const cs_using_step_t input = {region, us, nus, usi, unit};
+    mori_cs_doclink_using_step(&api, c, m ? &memo : NULL, &input, q, step);
 }
 
 typedef struct {
