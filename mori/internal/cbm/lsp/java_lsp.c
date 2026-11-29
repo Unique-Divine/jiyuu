@@ -1091,7 +1091,18 @@ void cbm_java_register_lsp_defs(CBMArena *arena, CBMTypeRegistry *reg, const CBM
  * internal/cbm layer free of src/pipeline includes. */
 extern void cbm_pxc_count_perfile_defs(uint64_t defs);
 
-CBMTypeRegistry *cbm_java_build_cross_registry(CBMArena *arena, CBMLSPDef *defs, int def_count) {
+typedef struct {
+    const char *label;
+    bool jvm;
+} JavaCrossDefKind;
+
+CBMTypeRegistry *cbm_java_new_cross_registry(CBMArena *arena);
+JavaCrossDefKind cbm_java_cross_def_kind(const CBMLSPDef *defs, int index);
+void cbm_java_seal_cross_registry(CBMArena *arena, CBMTypeRegistry *reg);
+extern CBMTypeRegistry *cbm_java_build_cross_registry_rust(CBMArena *arena, const CBMLSPDef *defs,
+                                                           int count, size_t stride);
+
+CBMTypeRegistry *cbm_java_new_cross_registry(CBMArena *arena) {
     if (!arena) {
         return NULL;
     }
@@ -1101,63 +1112,24 @@ CBMTypeRegistry *cbm_java_build_cross_registry(CBMArena *arena, CBMLSPDef *defs,
     }
     cbm_registry_init(reg, arena);
     cbm_java_stdlib_register(reg, arena);
-    /* Two-phase registration, same idiom as the per-file Pass 1a/1b split.
-     *
-     * Func registration parses signatures, and java_parse_signature_text qualifies
-     * bare type names via cbm_registry_lookup_type. Before finalize that lookup
-     * is a LINEAR scan over every type registered so far, so one mixed pass is
-     * O(defs x types) — measured 0.44 ms/def at 689k defs, i.e. a ~300 s
-     * sequential build that erased the win of sharing the registry at all.
-     *
-     * Register all TYPES first (their registration does no lookups), finalize
-     * once so the type-QN buckets exist, then register FUNCS with O(1) type
-     * lookups, and finalize again to index the funcs. java_parse_signature_text
-     * takes the registry const — no stub types appear post-finalize, so the
-     * post-finalize tail stays empty. Bonus over the old one-pass order: a
-     * signature can now resolve a type that appears LATER in defs[], the same
-     * source-order independence the per-file path already guarantees. */
-    /* def_count == 0 is a valid corpus (no Java files): arena_alloc(0) returns
-     * NULL, which must not be mistaken for OOM — the empty registry is still
-     * built, finalized, and shared. */
-    CBMLSPDef *jvm = NULL;
-    if (def_count > 0) {
-        jvm = (CBMLSPDef *)cbm_arena_alloc(arena, (size_t)def_count * sizeof(*jvm));
-        if (!jvm) {
-            return NULL;
-        }
-    }
-    /* Stable two-pass partition: types in defs[] order, then funcs in defs[]
-     * order. Func registration order is load-bearing — overload ties resolve
-     * to the FIRST registered QN match — so no swap-based partition. */
-    int total = 0;
-    for (int i = 0; i < def_count; i++) {
-        const char *lb = defs[i].label;
-        if ((defs[i].lang == CBM_LANG_JAVA || defs[i].lang == CBM_LANG_KOTLIN) && lb &&
-            (strcmp(lb, "Class") == 0 || strcmp(lb, "Interface") == 0 || strcmp(lb, "Enum") == 0 ||
-             strcmp(lb, "Type") == 0)) {
-            jvm[total++] = defs[i];
-        }
-    }
-    int type_count = total;
-    for (int i = 0; i < def_count; i++) {
-        const char *lb = defs[i].label;
-        if ((defs[i].lang == CBM_LANG_JAVA || defs[i].lang == CBM_LANG_KOTLIN) &&
-            !(lb && (strcmp(lb, "Class") == 0 || strcmp(lb, "Interface") == 0 ||
-                     strcmp(lb, "Enum") == 0 || strcmp(lb, "Type") == 0))) {
-            jvm[total++] = defs[i];
-        }
-    }
-    cbm_java_register_lsp_defs(arena, reg, jvm, type_count);
-    cbm_registry_finalize(reg);
-    if (total > type_count) { /* jvm is NULL for an empty corpus: no offset */
-        cbm_java_register_lsp_defs(arena, reg, jvm + type_count, total - type_count);
-    }
-    cbm_registry_finalize(reg);
-    /* External receiver classification asks "does the project declare a type in
-     * this package?" per unresolved receiver: a binary search on this order. */
-    cbm_registry_build_type_qn_order(reg, arena);
-    reg->read_only = true; /* seal: shared Tier-2 registry is read-only during resolve */
     return reg;
+}
+
+JavaCrossDefKind cbm_java_cross_def_kind(const CBMLSPDef *defs, int index) {
+    const CBMLSPDef *def = &defs[index];
+    return (JavaCrossDefKind){
+        .label = def->label,
+        .jvm = def->lang == CBM_LANG_JAVA || def->lang == CBM_LANG_KOTLIN,
+    };
+}
+
+void cbm_java_seal_cross_registry(CBMArena *arena, CBMTypeRegistry *reg) {
+    cbm_registry_build_type_qn_order(reg, arena);
+    reg->read_only = true;
+}
+
+CBMTypeRegistry *cbm_java_build_cross_registry(CBMArena *arena, CBMLSPDef *defs, int def_count) {
+    return cbm_java_build_cross_registry_rust(arena, defs, def_count, sizeof(*defs));
 }
 
 /* Per-file resolve against the shared base. The overlay holds exactly THIS
