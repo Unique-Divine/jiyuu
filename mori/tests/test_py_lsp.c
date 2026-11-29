@@ -1499,68 +1499,39 @@ TEST(pylsp_cross_registry_interleaved_order) {
 }
 
 
-static int compare_module_lookup_calls(const CBMResolvedCallArray *c, const CBMResolvedCallArray *rust) {
-    ASSERT_EQ(rust->count, c->count);
-    for (int i = 0; i < c->count; i++) {
-        const CBMResolvedCall *expected = &c->items[i];
-        const CBMResolvedCall *actual = &rust->items[i];
-        ASSERT_STR_EQ(actual->caller_qn, expected->caller_qn);
-        ASSERT_STR_EQ(actual->callee_qn, expected->callee_qn);
-        ASSERT_STR_EQ(actual->strategy, expected->strategy);
-        ASSERT_STR_EQ(actual->reason, expected->reason);
-        ASSERT_STR_EQ(actual->callee_sig, expected->callee_sig);
-        ASSERT_EQ(actual->kind, expected->kind);
-        ASSERT_EQ(actual->source_origin, expected->source_origin);
-        ASSERT_EQ(actual->site_start_byte, expected->site_start_byte);
-        ASSERT_EQ(actual->site_end_byte, expected->site_end_byte);
-        ASSERT(actual->confidence == expected->confidence);
-    }
-    PASS();
-}
-
-
 static int check_module_lookup(const char *source, const char *module, CBMLSPDef *defs,
                                int count, const char **names, const char **qns, int imports,
                                const char *target, const char *excluded, int expected) {
-    CBMArena c_arena, rust_arena;
-    cbm_arena_init(&c_arena);
-    cbm_arena_init(&rust_arena);
-    CBMResolvedCallArray c = {0}, rust = {0};
-    cbm_py_lsp_test_use_c_module_lookup(true);
-    CBMLSPStatus c_status = cbm_run_py_lsp_cross_status(
-        &c_arena, source, (int)strlen(source), module, defs, count, names, qns, imports,
-        NULL, &c, NULL);
-    cbm_py_lsp_test_use_c_module_lookup(false);
-    CBMLSPStatus rust_status = cbm_run_py_lsp_cross_status(
-        &rust_arena, source, (int)strlen(source), module, defs, count, names, qns, imports,
-        NULL, &rust, NULL);
-    ASSERT_EQ(c_status, CBM_LSP_COMPLETE);
-    ASSERT_EQ(rust_status, c_status);
-    ASSERT_EQ(compare_module_lookup_calls(&c, &rust), 0);
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMResolvedCallArray output = {0};
+    CBMLSPStatus status = cbm_run_py_lsp_cross_status(
+        &arena, source, (int)strlen(source), module, defs, count, names, qns, imports,
+        NULL, &output, NULL);
+    ASSERT_EQ(status, CBM_LSP_COMPLETE);
     if (target) {
         int found = 0;
-        for (int i = 0; i < rust.count; i++) {
-            const CBMResolvedCall *row = &rust.items[i];
+        for (int i = 0; i < output.count; i++) {
+            const CBMResolvedCall *row = &output.items[i];
             if (row->kind == CBM_RESOLVED_INVOCATION && row->callee_qn &&
                 strcmp(row->callee_qn, target) == 0)
                 found++;
         }
         ASSERT_EQ(found, expected);
     } else {
-        ASSERT_EQ(rust.count, expected);
+        ASSERT_EQ(output.count, expected);
     }
     if (excluded)
-        ASSERT_EQ(find_resolved_arr(&rust, module, excluded), -1);
-    cbm_arena_destroy(&c_arena);
-    cbm_arena_destroy(&rust_arena);
+        ASSERT_EQ(find_resolved_arr(&output, module, excluded), -1);
+    cbm_arena_destroy(&arena);
     PASS();
 }
 
-TEST(pylsp_namespace_lookup_empty_parity) {
+TEST(pylsp_namespace_lookup_empty) {
     return check_module_lookup("", "project.use", NULL, 0, NULL, NULL, 0, NULL, NULL, 0);
 }
 
-TEST(pylsp_namespace_lookup_package_before_root_parity) {
+TEST(pylsp_namespace_lookup_package_before_root) {
     static const char source[] = "import helper\ndef use(): return helper.run()\n";
     CBMLSPDef defs[] = {
         {.qualified_name = "project.pkg.helper.run",
@@ -1580,7 +1551,7 @@ TEST(pylsp_namespace_lookup_package_before_root_parity) {
                                "project.pkg.helper.run", "project.helper.run", 1);
 }
 
-TEST(pylsp_namespace_lookup_root_fallback_parity) {
+TEST(pylsp_namespace_lookup_root_fallback) {
     static const char source[] = "import helper\ndef use(): return helper.run()\n";
     CBMLSPDef defs[] = {
         {.qualified_name = "project.helper.run",
@@ -1595,7 +1566,7 @@ TEST(pylsp_namespace_lookup_root_fallback_parity) {
                                "project.helper.run", NULL, 1);
 }
 
-TEST(pylsp_namespace_lookup_reexport_parity) {
+TEST(pylsp_namespace_lookup_reexport) {
     static const char source[] =
         "import pkg as p\n"
         "p.alias()\n"
@@ -7570,10 +7541,10 @@ SUITE(py_lsp) {
     RUN_TEST(pylsp_registry_registration_source_signature);
     RUN_TEST(pylsp_registry_registration_cross_order);
     RUN_TEST(pylsp_cross_registry_interleaved_order);
-    RUN_TEST(pylsp_namespace_lookup_empty_parity);
-    RUN_TEST(pylsp_namespace_lookup_package_before_root_parity);
-    RUN_TEST(pylsp_namespace_lookup_root_fallback_parity);
-    RUN_TEST(pylsp_namespace_lookup_reexport_parity);
+    RUN_TEST(pylsp_namespace_lookup_empty);
+    RUN_TEST(pylsp_namespace_lookup_package_before_root);
+    RUN_TEST(pylsp_namespace_lookup_root_fallback);
+    RUN_TEST(pylsp_namespace_lookup_reexport);
     RUN_TEST(pylsp_crossfile_classmethod_on_class_issue228);
     RUN_TEST(pylsp_crossfile_inheritance);
     RUN_TEST(pylsp_crossfile_constructor_targets_init);

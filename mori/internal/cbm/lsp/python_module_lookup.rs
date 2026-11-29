@@ -75,6 +75,7 @@ impl Lookup {
                     };
                 }
             }
+            // Package exports are keyed by symbol scope without the file leaf.
             let extent = cbm_fqn_symbol_scope_len(module);
             let scope = if module.add(extent).read() != 0 {
                 cbm_arena_strndup(self.arena.cast(), module, extent)
@@ -154,6 +155,7 @@ unsafe extern "C" fn mori_py_module_member(
         }
         let file_bytes = CStr::from_ptr(file).to_bytes();
         let module = CStr::from_ptr(module);
+        // After the source spelling, probe the importing package, then the project root.
         let last = file_bytes.iter().rposition(|&byte| byte == b'.');
         let first = file_bytes.iter().position(|&byte| byte == b'.');
         if let Some(end) = last

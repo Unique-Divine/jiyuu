@@ -624,46 +624,6 @@ static void py_classify_imports_for_root(PyLSPContext *ctx, TSNode root) {
     mori_py_classify_imports(ctx, &source, &root, &rows, joined, &native);
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-static _Thread_local bool py_test_use_c_module_lookup;
-
-void cbm_py_lsp_test_use_c_module_lookup(bool enabled) {
-    py_test_use_c_module_lookup = enabled;
-}
-
-/* `from X import Y` names X.Y, which need not be a definition:
- *  - X re-exports Y (`from .fields import *` in X/__init__.py): bind the
- *    definition Y resolves to, and record that canonical QN for the import
- *    so every later consumer of the import metadata agrees;
- *  - Y is a submodule (`from django.db import models`): bind the MODULE, so
- *    `models.CharField` is a module-namespace lookup, not a class attribute.
- * A registered X.Y (the ordinary case) keeps its NAMED binding. */
-static const CBMType *py_canonical_named_import_c(PyLSPContext *ctx, int index, const char **qn_io,
-                                                const CBMType *named) {
-    const char *qn = *qn_io;
-    const CBMTypeRegistry *reg = ctx->registry;
-    if (!reg || cbm_registry_lookup_type(reg, qn) || cbm_registry_lookup_func(reg, qn))
-        return named;
-    const char *dot = strrchr(qn, '.');
-    if (dot && dot > qn) {
-        /* the export table is keyed by symbol scope: a package import value
-         * may still carry the package file identity (P.pkg.__init__.Y) */
-        char *module = cbm_arena_strndup(ctx->arena, qn, (size_t)(dot - qn));
-        if (module)
-            module[cbm_fqn_symbol_scope_len(module)] = '\0';
-        const char *target = module ? cbm_registry_lookup_export(reg, module, dot + 1) : NULL;
-        if (target) {
-            *qn_io = target;
-            ctx->import_module_qns[index] = target;
-            return cbm_type_named(ctx->arena, target);
-        }
-    }
-    if (cbm_registry_is_module(reg, qn))
-        return cbm_type_module(ctx->arena, qn);
-    return named;
-}
-#endif
-
 typedef struct {
     const char *target;
     bool module;
@@ -674,10 +634,6 @@ extern PyCanonicalImport mori_py_canonical_import(CBMArena *, const CBMTypeRegis
 
 static const CBMType *py_canonical_named_import(PyLSPContext *ctx, int index, const char **qn_io,
                                                 const CBMType *named) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (py_test_use_c_module_lookup)
-        return py_canonical_named_import_c(ctx, index, qn_io, named);
-#endif
     PyCanonicalImport result = mori_py_canonical_import(ctx->arena, ctx->registry, *qn_io);
     if (result.target) {
         *qn_io = result.target;
@@ -825,71 +781,6 @@ static void py_emit_unresolved_reference(PyLSPContext *ctx, const char *candidat
                             cbm_resolvedcall_push);
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-static PyModuleMember py_module_member_exact(PyLSPContext *ctx, const char *module_qn,
-                                             const char *name) {
-    PyModuleMember m = {0};
-    m.func = cbm_registry_lookup_symbol(ctx->registry, module_qn, name);
-    if (m.func)
-        return m;
-    const char *qn = cbm_arena_sprintf(ctx->arena, "%s.%s", module_qn, name);
-    m.type = qn ? cbm_registry_lookup_type(ctx->registry, qn) : NULL;
-    if (m.type)
-        return m;
-    /* Re-export: `module.name` is bound by the module's imports (the export
-     * table the cross registry materialized once, before its seal), keyed by
-     * the module symbol scope (a package without its `.__init__`). */
-    size_t scope_len = cbm_fqn_symbol_scope_len(module_qn);
-    const char *scope =
-        module_qn[scope_len] ? cbm_arena_strndup(ctx->arena, module_qn, scope_len) : module_qn;
-    const char *target = scope ? cbm_registry_lookup_export(ctx->registry, scope, name) : NULL;
-    if (target) {
-        m.func = cbm_registry_lookup_func(ctx->registry, target);
-        if (!m.func)
-            m.type = cbm_registry_lookup_type(ctx->registry, target);
-    }
-    return m;
-}
-
-/* `prefix.module_qn`, or NULL when module_qn already starts with prefix. */
-static const char *py_qualify_module(PyLSPContext *ctx, const char *prefix, size_t prefix_len,
-                                     const char *module_qn) {
-    if (prefix_len == 0 ||
-        (strncmp(module_qn, prefix, prefix_len) == 0 && module_qn[prefix_len] == '.'))
-        return NULL;
-    return cbm_arena_sprintf(ctx->arena, "%.*s.%s", (int)prefix_len, prefix, module_qn);
-}
-
-/* An in-project `import sibling` / `import pkg` binds the module by its
- * source spelling ("pkg"), while its defs are registered project-qualified.
- * Try the spelling as written, then qualified by the importing file's
- * package, then by the project root (the file module's first segment). */
-static PyModuleMember py_module_member_c(PyLSPContext *ctx, const char *module_qn, const char *name) {
-    PyModuleMember none = {0};
-    if (!ctx || !ctx->registry || !module_qn || !name)
-        return none;
-    PyModuleMember m = py_module_member_exact(ctx, module_qn, name);
-    if (m.func || m.type || !ctx->file_module_qn)
-        return m;
-    const char *file_mod = ctx->file_module_qn;
-    const char *last_dot = strrchr(file_mod, '.');
-    const char *first_dot = strchr(file_mod, '.');
-    if (last_dot && last_dot > file_mod) {
-        const char *qual =
-            py_qualify_module(ctx, file_mod, (size_t)(last_dot - file_mod), module_qn);
-        m = qual ? py_module_member_exact(ctx, qual, name) : none;
-        if (m.func || m.type)
-            return m;
-    }
-    if (first_dot && first_dot != last_dot) {
-        const char *qual =
-            py_qualify_module(ctx, file_mod, (size_t)(first_dot - file_mod), module_qn);
-        m = qual ? py_module_member_exact(ctx, qual, name) : none;
-    }
-    return m;
-}
-#endif
-
 typedef const char *(*PyModuleQualifyPrefix)(CBMArena *, const char *, size_t, const char *);
 
 extern PyModuleMember mori_py_module_member(CBMArena *, const CBMTypeRegistry *, const char *,
@@ -902,10 +793,6 @@ static const char *py_module_qualify_prefix(CBMArena *arena, const char *file, s
 }
 
 static PyModuleMember py_module_member(PyLSPContext *ctx, const char *module, const char *name) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (py_test_use_c_module_lookup)
-        return py_module_member_c(ctx, module, name);
-#endif
     if (!ctx)
         return (PyModuleMember){0};
     return mori_py_module_member(ctx->arena, ctx->registry, ctx->file_module_qn, module, name,
