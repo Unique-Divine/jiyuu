@@ -2075,6 +2075,7 @@ static void refine_ast_signatures(TSLSPContext *ctx, TSNode root, CBMTypeRegistr
     cbm_free(CBM_MEM_CLASS_EXTRACT, index.slots);
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 typedef struct {
     const char *name;
     const CBMType *type;
@@ -2118,7 +2119,7 @@ static void parse_jsdoc_block(TSLSPContext *ctx, const char *text, size_t len,
 
 // For each function_declaration in `js_mode` with a JSDoc-style comment immediately
 // before it, parse the comment and patch the registered func's signature.
-static void apply_jsdoc_signatures(TSLSPContext *ctx, TSNode root, CBMTypeRegistry *reg) {
+static void apply_jsdoc_signatures_c(TSLSPContext *ctx, TSNode root, CBMTypeRegistry *reg) {
     if (!ctx->js_mode || ts_node_is_null(root) || !reg || !ctx->module_qn)
         return;
 
@@ -2211,6 +2212,67 @@ static void apply_jsdoc_signatures(TSLSPContext *ctx, TSNode root, CBMTypeRegist
         }
     }
 }
+#endif
+
+typedef struct {
+    const char **names;
+    const CBMType **types;
+    const CBMType **returns;
+} TSJSDocSignature;
+
+typedef struct {
+    CBMArena *arena;
+    const char *source;
+    const char *module;
+    CBMTypeRegistry *registry;
+} TSJSDocInput;
+
+typedef struct {
+    TSNode *(*collect_children)(CBMArena *, TSNode, uint32_t *);
+    const char *(*qualify)(CBMArena *, const char *, const char *);
+    const CBMType *(*parse_type)(CBMArena *, const char *, const char *);
+    TSJSDocSignature (*read_signature)(const CBMRegisteredFunc *);
+    void (*write_signature)(CBMRegisteredFunc *, const CBMType *);
+} TSJSDocOps;
+
+static TSJSDocSignature ts_jsdoc_read_signature(const CBMRegisteredFunc *row) {
+    const CBMType *type = row->signature;
+    if (!type || type->kind != CBM_TYPE_FUNC)
+        return (TSJSDocSignature){0};
+    return (TSJSDocSignature){type->data.func.param_names, type->data.func.param_types,
+                             type->data.func.return_types};
+}
+
+static void ts_jsdoc_write_signature(CBMRegisteredFunc *row, const CBMType *type) {
+    row->signature = type;
+}
+
+extern void cbm_rust_ts_apply_jsdoc_signatures(const TSJSDocInput *, const TSJSDocOps *, TSNode);
+
+static const TSJSDocOps ts_jsdoc_ops = {
+    .collect_children = collect_children,
+    .qualify = ts_symbol_join,
+    .parse_type = parse_ts_type_text,
+    .read_signature = ts_jsdoc_read_signature,
+    .write_signature = ts_jsdoc_write_signature,
+};
+
+static void apply_jsdoc_signatures(TSLSPContext *ctx, TSNode root, CBMTypeRegistry *reg) {
+    if (ctx->js_mode && !ts_node_is_null(root) && reg && ctx->module_qn) {
+        TSJSDocInput input = {ctx->arena, ctx->source, ctx->module_qn, reg};
+        cbm_rust_ts_apply_jsdoc_signatures(&input, &ts_jsdoc_ops, root);
+    }
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+void cbm_ts_lsp_test_apply_jsdoc_signatures(TSLSPContext *ctx, TSNode root, CBMTypeRegistry *reg,
+                                            bool legacy) {
+    if (legacy)
+        apply_jsdoc_signatures_c(ctx, root, reg);
+    else
+        apply_jsdoc_signatures(ctx, root, reg);
+}
+#endif
 
 // For each function_declaration whose registered signature has no return type, infer
 // it from the body and rebuild the signature. This mirrors typescript-go's

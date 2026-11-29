@@ -23,6 +23,7 @@
  */
 #include "test_framework.h"
 #include "cbm.h"
+#include "lang_specs.h"
 #include "../src/foundation/compat.h"
 #include "../src/pipeline/lsp_resolve.h"
 #include "lsp/ts_lsp.h"
@@ -1764,6 +1765,81 @@ TEST(tslsp_jsdoc_ignored_in_ts_mode) {
     ASSERT_GTE(require_resolved(r, ".go", "run"), 0);
     cbm_free_result(r);
     PASS();
+}
+
+static int check_jsdoc_signature(const char *source, bool js_mode, const char *param,
+                                const char *param_type, const char *return_type, bool patched) {
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    CBMLanguage language = js_mode ? CBM_LANG_JAVASCRIPT : CBM_LANG_TYPESCRIPT;
+    ASSERT_TRUE(ts_parser_set_language(parser, cbm_ts_language(language)));
+    TSTree *tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)strlen(source));
+    ASSERT_NOT_NULL(tree);
+
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    const char *old_names[] = {"old", NULL};
+    const CBMType *old_types[] = {cbm_type_builtin(&arena, "string"), NULL};
+    const CBMType *old_returns[] = {cbm_type_builtin(&arena, "number"), NULL};
+    const CBMType *old = cbm_type_func(&arena, old_names, old_types, old_returns);
+    const CBMType *expected_param = cbm_type_builtin(&arena, param_type);
+    const CBMType *expected_return = cbm_type_builtin(&arena, return_type);
+    long budgets[2];
+    for (int i = 0; i < 2; i++) {
+        CBMTypeRegistry reg;
+        cbm_registry_init(&reg, &arena);
+        CBMRegisteredFunc row = {
+            .qualified_name = "test.main.go", .short_name = "go", .signature = old,
+        };
+        cbm_registry_add_func(&reg, row);
+        cbm_registry_add_func(&reg, row);
+        ASSERT_EQ(reg.func_count, 2);
+
+        TSLSPContext ctx;
+        ts_lsp_init(&ctx, &arena, source, (int)strlen(source), &reg, "test.main", js_mode, false,
+                    false, NULL);
+        cbm_ts_lsp_test_set_type_budget(10000);
+        cbm_ts_lsp_test_apply_jsdoc_signatures(&ctx, ts_tree_root_node(tree), &reg, i == 0);
+        budgets[i] = cbm_ts_lsp_test_budget_remaining();
+        const CBMType *signature = reg.funcs[0].signature;
+        ASSERT(reg.funcs[1].signature == old);
+        ASSERT_EQ(signature != old, patched);
+        ASSERT_EQ(signature->kind, CBM_TYPE_FUNC);
+        ASSERT_STR_EQ(signature->data.func.param_names[0], param);
+        ASSERT_NULL(signature->data.func.param_names[1]);
+        ASSERT(cbm_type_equal(signature->data.func.param_types[0], expected_param));
+        ASSERT_NULL(signature->data.func.param_types[1]);
+        ASSERT(cbm_type_equal(signature->data.func.return_types[0], expected_return));
+        ASSERT_NULL(signature->data.func.return_types[1]);
+    }
+    ASSERT_EQ(budgets[0], budgets[1]);
+
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+    ts_parser_delete(parser);
+    PASS();
+}
+
+TEST(tslsp_jsdoc_signature_parameter) {
+    return check_jsdoc_signature("/** @param {boolean} value */\nfunction go(value) {}",
+                                 true, "value", "boolean", "number", true);
+}
+
+TEST(tslsp_jsdoc_signature_return) {
+    return check_jsdoc_signature("/** @returns {boolean} */\nfunction go(old) {}",
+                                 true, "old", "string", "boolean", true);
+}
+
+TEST(tslsp_jsdoc_signature_adjacency) {
+    ASSERT_EQ(check_jsdoc_signature("/** @returns {boolean} */\n// Plain comment\nfunction go(old) {}",
+                                    true, "old", "string", "number", false), 0);
+    return check_jsdoc_signature("/** @returns {boolean} */\nconst other = 1;\nfunction go(old) {}",
+                                 true, "old", "string", "number", false);
+}
+
+TEST(tslsp_jsdoc_signature_typescript_mode) {
+    return check_jsdoc_signature("/** @returns {boolean} */\nfunction go(old) {}",
+                                 false, "old", "string", "number", false);
 }
 
 /* ── Category 31: real-library patterns (smoke) ────────────────────────────── */
@@ -7183,6 +7259,10 @@ SUITE(ts_lsp) {
     RUN_TEST(tslsp_jsdoc_array_generic);
     RUN_TEST(tslsp_jsdoc_promise_returns);
     RUN_TEST(tslsp_jsdoc_ignored_in_ts_mode);
+    RUN_TEST(tslsp_jsdoc_signature_parameter);
+    RUN_TEST(tslsp_jsdoc_signature_return);
+    RUN_TEST(tslsp_jsdoc_signature_adjacency);
+    RUN_TEST(tslsp_jsdoc_signature_typescript_mode);
 
     /* Category 31: real-library patterns */
     RUN_TEST(tslsp_real_express_handler);

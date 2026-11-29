@@ -198,6 +198,11 @@ impl RawNode {
         unsafe { cbm_ffi_ts_node_named_child_count(&self) }
     }
 
+    pub(crate) unsafe fn is_named(self) -> bool {
+        // SAFETY: The caller lends a node in a live tree.
+        unsafe { cbm_ffi_ts_node_is_named(&self) }
+    }
+
     pub(crate) unsafe fn named_children(self) -> impl Iterator<Item = Self> {
         // SAFETY: The count and yielded children belong to the same live tree.
         // Avoid allocating a cursor stack for leaf nodes.
@@ -206,7 +211,7 @@ impl RawNode {
                 .then(|| self.children())
                 .into_iter()
                 .flatten()
-                .filter(|child| cbm_ffi_ts_node_is_named(child))
+                .filter(|child| child.is_named())
         }
     }
 
