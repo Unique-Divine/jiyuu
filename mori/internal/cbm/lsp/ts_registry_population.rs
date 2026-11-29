@@ -58,6 +58,14 @@ struct CrossDefinition {
 }
 
 #[repr(C)]
+struct CrossSelection {
+    module: *const c_char,
+    ts_only: bool,
+    in_ts_family: unsafe extern "C" fn(*const c_void, c_int) -> bool,
+    module_of: unsafe extern "C" fn(*const c_void, c_int) -> *const c_char,
+}
+
+#[repr(C)]
 struct TypeRow {
     qn: *const c_char,
     name: *const c_char,
@@ -97,12 +105,15 @@ struct Population<'a> {
     ops: &'a Operations,
 }
 
-unsafe fn slots<T>(arena: *mut Arena, len: usize) -> *mut T {
+pub(crate) unsafe fn slots<T>(arena: *mut Arena, len: usize) -> *mut T {
     // SAFETY: The arena belongs to the caller and native allocation aligns pointer slots.
     unsafe { cbm_arena_alloc(arena, len * size_of::<T>()).cast() }
 }
 
-unsafe fn finish<T>(storage: *mut *const T, count: usize) -> *const *const T {
+pub(crate) unsafe fn finish<T>(
+    storage: *mut *const T,
+    count: usize,
+) -> *const *const T {
     // SAFETY: The caller initialized count slots and reserved the terminator slot.
     unsafe {
         storage.add(count).write(null());
@@ -111,7 +122,7 @@ unsafe fn finish<T>(storage: *mut *const T, count: usize) -> *const *const T {
     }
 }
 
-unsafe fn array<T>(
+pub(crate) unsafe fn array<T>(
     arena: *mut Arena,
     items: impl Iterator<Item = *const T>,
     count: usize,
@@ -467,6 +478,7 @@ unsafe extern "C" fn cbm_rust_ts_register_cross_defs(
     registry: *mut TypeRegistry,
     defs: *const c_void,
     count: c_int,
+    selection: &CrossSelection,
     ops: &Operations,
     definition: unsafe extern "C" fn(*const c_void, c_int) -> CrossDefinition,
 ) {
@@ -475,9 +487,19 @@ unsafe extern "C" fn cbm_rust_ts_register_cross_defs(
         registry,
         ops,
     };
-    for i in 0..count {
-        // SAFETY: The native caller lends count definition rows.
-        unsafe { population.cross(definition(defs, i)) };
+    // SAFETY: The native caller lends the module string and count definition rows.
+    unsafe {
+        let module =
+            (!selection.module.is_null()).then(|| bytes(selection.module));
+        for i in 0..count {
+            if (!selection.ts_only || (selection.in_ts_family)(defs, i))
+                && module.is_none_or(|module| {
+                    bytes((selection.module_of)(defs, i)) == module
+                })
+            {
+                population.cross(definition(defs, i));
+            }
+        }
     }
 }
 

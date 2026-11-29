@@ -89,10 +89,15 @@ static inline int ts_import_next(const TSLSPContext *ctx, const char *name, int 
 }
 
 #ifdef CBM_ENABLE_TEST_SEAMS
+TSNode *cbm_ts_lsp_test_collect_children(CBMArena *arena, TSNode node, uint32_t *count);
 void cbm_ts_lsp_test_register_file_defs(CBMArena *arena, CBMTypeRegistry *reg,
                                         CBMFileResult *result, const char *module_qn);
 void cbm_ts_lsp_test_register_cross_defs(CBMArena *arena, CBMTypeRegistry *reg, CBMLSPDef *defs,
                                          int count);
+void cbm_ts_lsp_test_register_project_defs(CBMArena *arena, CBMTypeRegistry *reg, CBMLSPDef *defs,
+                                           int count);
+void cbm_ts_lsp_test_register_overlay_defs(CBMArena *arena, CBMTypeRegistry *reg, CBMLSPDef *defs,
+                                           int count, const char *module);
 void cbm_ts_lsp_test_sweep_shapes(TSLSPContext *ctx, TSNode root, CBMTypeRegistry *reg);
 const CBMType *cbm_ts_lsp_test_field_type(TSLSPContext *ctx, TSNode node);
 int cbm_ts_lsp_test_collect_param_properties(TSLSPContext *ctx, TSNode node, const char **names,
