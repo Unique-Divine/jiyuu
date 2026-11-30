@@ -7139,8 +7139,13 @@ TEST(tslsp_eval_memo_grows) {
     return check_eval_memo(source, CALLS, "b.ping()");
 }
 
+typedef struct {
+    const char *site;
+    CBMResolvedKind kind;
+} TSEmittedSite;
+
 static int check_emitted_calls(const char *source, int expected_calls, int expected_references,
-                               int expected_diagnostics, const char *const *sites) {
+                               int expected_diagnostics, const TSEmittedSite *sites) {
     CBMLSPDef defs[] = {
         {.qualified_name = "test.main.target", .short_name = "target", .label = "Function",
          .lang = CBM_LANG_TYPESCRIPT, .def_module_qn = "test.main"},
@@ -7164,10 +7169,11 @@ static int check_emitted_calls(const char *source, int expected_calls, int expec
         ASSERT_GT(row->site_end_byte, row->site_start_byte);
         ASSERT_LTE(row->site_end_byte, (uint32_t)len);
         if (sites) {
-            next_site = strstr(next_site, sites[i]);
+            next_site = strstr(next_site, sites[i].site);
             ASSERT_NOT_NULL(next_site);
             ASSERT_EQ(row->site_start_byte, (uint32_t)(next_site - source));
-            ASSERT_EQ(row->site_end_byte, row->site_start_byte + (uint32_t)strlen(sites[i]));
+            ASSERT_EQ(row->site_end_byte, row->site_start_byte + (uint32_t)strlen(sites[i].site));
+            ASSERT_EQ(row->kind, sites[i].kind);
             next_site++;
         }
         ASSERT_EQ(row->source_origin, CBM_SOURCE_ORIGIN_RAW);
@@ -7205,7 +7211,13 @@ TEST(tslsp_emit_empty_and_module_scope) {
 }
 
 TEST(tslsp_emit_invocations_and_references) {
-    const char *sites[] = {"apply(target)", "target", "target()", "apply(target)", "target"};
+    const TSEmittedSite sites[] = {
+        {"apply(target)", CBM_RESOLVED_INVOCATION},
+        {"target", CBM_RESOLVED_CALL_REFERENCE},
+        {"target()", CBM_RESOLVED_INVOCATION},
+        {"apply(target)", CBM_RESOLVED_INVOCATION},
+        {"target", CBM_RESOLVED_CALL_REFERENCE},
+    };
     return check_emitted_calls("function target() {}\n"
                                 "function apply(cb: () => void) {}\n"
                                 "function go() { apply(target); target(); apply(target); }",
@@ -8118,11 +8130,12 @@ TEST(tslsp_narrowing_typeof_inverse) {
     ASSERT_EQ(check_walk_calls(extract_ts(source), source, "test.main.go", mixed, 2), 0);
 
     source = "function go(x: number | boolean) {\n"
-             "    if (typeof x !== 'number') { x.toString(); } else { x.toString(); }\n"
+             "    if (typeof x !== 'boolean') { x.toString(); } else { x.toString(); }\n"
              "}";
+    // The positive branch keeps the union. Only the else branch binds boolean.
     const TSWalkCall shared[] = {
-        {"Boolean.toString", "x.toString()", "lsp_ts_method"},
         {"Number.toString", "x.toString()", "lsp_ts_method"},
+        {"Boolean.toString", "x.toString()", "lsp_ts_method"},
     };
     return check_walk_calls(extract_ts(source), source, "test.main.go", shared, 2);
 }
