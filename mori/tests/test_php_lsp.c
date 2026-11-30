@@ -8733,6 +8733,7 @@ TEST(phplsp_trait_use_syntax) {
         "<?php\n"
         "trait A { use A; }\n"
         "trait B {}\n"
+        "trait T16 {}\n"
         "class Consumer { use A, B { A::shared insteadof B; B::other as consumerOther; } }\n"
         "class Repeated { use A; use A; }\n"
         "class Bounded { use A, T02, T03, T04, T05, T06, T07, T08, T09, T10,\n"
@@ -8753,16 +8754,19 @@ TEST(phplsp_trait_use_syntax) {
     static const struct {
         const char *receiver;
         const char *name;
+        int minimum;
     } expected[] = {
-        {"test.main.A", "shared"},
-        {"test.main.B", "shared"},
-        {"test.main.B", "other"},
-        {"test.main.Bounded", "shared"},
-        {"test.main.Repeated", "shared"},
-        {"test.main.Repeated", "shared"},
-        {"test.main.Consumer", "shared"},
-        {"test.main.Consumer", "shared"},
-        {"test.main.Consumer", "other"},
+        {"test.main.A", "shared", 1},
+        {"test.main.B", "shared", 2},
+        {"test.main.B", "other", -1},
+        {"test.main.T16", "edge", -1},
+        {"test.main.Bounded", "shared", 1},
+        {"test.main.Bounded", "edge", -1},
+        {"test.main.Repeated", "shared", 1},
+        {"test.main.Repeated", "shared", 1},
+        {"test.main.Consumer", "shared", 1},
+        {"test.main.Consumer", "shared", 2},
+        {"test.main.Consumer", "other", -1},
     };
     CBMArena arena;
     cbm_arena_init(&arena);
@@ -8770,13 +8774,19 @@ TEST(phplsp_trait_use_syntax) {
     cbm_registry_init(&reg, &arena);
     phplookup_type(&reg, "test.main.A", "A", NULL, NULL, NULL);
     phplookup_type(&reg, "test.main.B", "B", NULL, NULL, NULL);
+    phplookup_type(&reg, "test.main.T16", "T16", NULL, NULL, NULL);
     phplookup_type(&reg, "test.main.Consumer", "Consumer", NULL, NULL, NULL);
     phplookup_type(&reg, "test.main.Repeated", "Repeated", NULL, NULL, NULL);
     phplookup_type(&reg, "test.main.Bounded", "Bounded", NULL, NULL, NULL);
     phplookup_type(&reg, "test.main.Missing", "Missing", NULL, NULL, NULL);
-    phplookup_method(&reg, "test.main.A", "shared");
-    phplookup_method(&reg, "test.main.B", "shared");
+    cbm_registry_add_func(&reg, (CBMRegisteredFunc){
+        .qualified_name = "test.main.A.shared", .short_name = "shared",
+        .receiver_type = "test.main.A", .min_params = 1});
+    cbm_registry_add_func(&reg, (CBMRegisteredFunc){
+        .qualified_name = "test.main.B.shared", .short_name = "shared",
+        .receiver_type = "test.main.B", .min_params = 2});
     phplookup_method(&reg, "test.main.B", "other");
+    phplookup_method(&reg, "test.main.T16", "edge");
     cbm_registry_finalize(&reg);
     PHPLSPContext ctx;
     php_lsp_init(&ctx, &arena, source, len, &reg, "test.main", NULL);
@@ -8795,9 +8805,10 @@ TEST(phplsp_trait_use_syntax) {
         if (!phplookup_same(row->qualified_name, qn) ||
             !phplookup_same(row->receiver_type, expected[k].receiver) ||
             !phplookup_same(row->short_name, expected[k].name) ||
-            row->min_params != -1 || row->signature) {
-            printf("\n  PHP trait use row %d: got %s, expected %s\n", k,
-                   row->qualified_name ? row->qualified_name : "(null)", qn);
+            row->min_params != expected[k].minimum || row->signature) {
+            printf("\n  PHP trait use row %d: got %s arity %d, expected %s arity %d\n", k,
+                   row->qualified_name ? row->qualified_name : "(null)", row->min_params,
+                   qn, expected[k].minimum);
             mismatches++;
         }
     }
@@ -8805,7 +8816,7 @@ TEST(phplsp_trait_use_syntax) {
     ts_tree_delete(tree);
     ASSERT_EQ(0, mismatches);
     printf("\n  Checked %d ordered PHP trait use rows, including self-use and the 16-trait limit.\n",
-           count - 3);
+           count - 4);
     PASS();
 }
 
