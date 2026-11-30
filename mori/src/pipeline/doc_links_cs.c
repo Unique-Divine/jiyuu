@@ -655,15 +655,8 @@ static const char *namespace_duplicate(cs_index_t *ix, const char *bytes, size_t
     return ix_strndup(ix, bytes, length);
 }
 
-extern int mori_cs_doclink_find_namespace(const CBMHashTable *keys, int parent, const char *seg,
-                                           size_t len);
-
 _Static_assert(CS_NAME_BUF == 513 && CBM_SZ_16 == 16 && CBM_SZ_256 == 256 && CS_MAX_NEST == 64,
                "C# namespace table ABI");
-
-static int ns_find(const cs_index_t *ix, int parent, const char *seg, size_t len) {
-    return mori_cs_doclink_find_namespace(ix->ns_by_key, parent, seg, len);
-}
 
 static cs_namespace_table_t namespace_table(cs_index_t *ix) {
     return (cs_namespace_table_t){
@@ -1608,28 +1601,24 @@ typedef struct {
     bool types_only;
 } cs_part_query_t;
 
-typedef struct {
-    int why;
-    uint64_t visits;
-} cs_part_result_t;
-
 _Static_assert(CS_MAX_FOREIGN == 64 && CS_WHY_PARTS == 4 && CS_WHY_LIMIT == 5,
                "C# extra member view ABI");
 
-extern cs_part_result_t mori_cs_doclink_unseen_part(const cs_part_index_t *index, const cs_ctx_t *c,
-                                                    const cs_part_query_t *query);
+extern int mori_cs_doclink_unseen_part_reason(const cs_part_index_t *index, const cs_ctx_t *c,
+                                             const cs_part_query_t *query, bool require_used,
+                                             void (*work)(uint64_t));
 
-static bool unseen_part_declares(const cs_ctx_t *c, int ent, const char *name, int arity,
-                                 bool types_only, cs_why_t *why) {
+static int unseen_part_reason(const cs_ctx_t *c, int ent, const char *name, int arity,
+                              bool types_only, bool require_used) {
     const cs_index_t *ix = c->ix;
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    void (*work)(uint64_t) = cs_work;
+#else
+    void (*work)(uint64_t) = NULL;
+#endif
     const cs_part_index_t index = {ix->ents, ix->nents, ix->extras, ix->nextras};
     const cs_part_query_t query = {ent, name, arity, types_only};
-    cs_part_result_t result = mori_cs_doclink_unseen_part(&index, c, &query);
-    cs_work(result.visits);
-    if (result.why == CS_WHY_LIMIT) {
-        *why = CS_WHY_LIMIT;
-    }
-    return result.why >= 0;
+    return mori_cs_doclink_unseen_part_reason(&index, c, &query, require_used, work);
 }
 
 /* True when `ent` declares an instance constructor without parameters. */
@@ -1988,8 +1977,7 @@ static cs_outcome_entity_t outcome_entity(const cs_ctx_t *c, int id) {
 }
 
 static int outcome_missing_part(const cs_ctx_t *c, int ent, const char *name, int arity) {
-    cs_why_t why = CS_WHY_PARTS;
-    return unseen_part_declares(c, ent, name, arity, false, &why) ? (int)why : CS_NONE;
+    return unseen_part_reason(c, ent, name, arity, false, false);
 }
 
 static bool outcome_namespace_open(const cs_ctx_t *c, int id) {
@@ -2064,12 +2052,7 @@ extern void mori_cs_doclink_add_using(const cs_dispatch_t *lookup, const cs_ctx_
                                      bool known_type, cs_found_t *found);
 
 static int candidate_unseen_reason(const cs_ctx_t *c, int ent, const cs_query_t *q) {
-    cs_why_t why = CS_WHY_PARTS;
-    if (c->ix->ents[ent].used &&
-        unseen_part_declares(c, ent, q->name, q->arity, q->types_only, &why)) {
-        return (int)why;
-    }
-    return CS_NONE;
+    return unseen_part_reason(c, ent, q->name, q->arity, q->types_only, true);
 }
 
 static int candidate_named_members(const cs_ctx_t *c, int ent, const cs_query_t *q) {
@@ -2098,57 +2081,31 @@ static void level_using(const cs_ctx_t *c, const cs_using_t *u, const cs_query_t
 }
 
 typedef struct {
-    const cs_entity_t *entities;
-    int count;
-    int system_namespace;
-} cs_inherited_index_t;
-
-typedef struct {
     int entity;
     const cs_seg_t *segment;
     const cs_use_t *use;
     char kind;
 } cs_inherited_query_t;
 
-extern bool mori_cs_doclink_inherited_member(const cs_dispatch_t *lookup, const cs_ctx_t *c,
-                                              const cs_inherited_index_t *index,
+typedef struct {
+    const cs_entity_t *entities;
+    int count;
+    const CBMHashTable *namespace_keys;
+    bool enabled;
+} cs_inherited_binding_index_t;
+
+extern bool mori_cs_doclink_inherited_lookup(const cs_dispatch_t *lookup, const cs_ctx_t *c,
+                                              const cs_inherited_binding_index_t *index,
                                               const cs_inherited_query_t *input,
                                               void (*work)(uint64_t), cs_res_t *out);
 
 static bool inherited_result(const cs_ctx_t *c, int ent, const cs_seg_t *seg, const cs_use_t *u,
                              char kind, cs_res_t *res) {
-    if (!c->ix->bind_inherited) {
-        return false;
-    }
-    static const char system_ns[] = "System";
     const cs_index_t *ix = c->ix;
-    int system = ns_find(ix, 0, system_ns, sizeof(system_ns) - SKIP_ONE);
-    const cs_inherited_index_t index = {ix->ents, ix->nents, system};
+    const cs_inherited_binding_index_t index = {ix->ents, ix->nents, ix->ns_by_key,
+                                                ix->bind_inherited};
     const cs_inherited_query_t input = {ent, seg, u, kind};
-    return mori_cs_doclink_inherited_member(&lookup_api, c, &index, &input, cs_work, res);
-}
-
-/* ── Context ─────────────────────────────────────────────────────── */
-
-extern void mori_cs_doclink_context_at(cs_ctx_t *c, const cs_index_t *ix, const cs_file_t *file,
-                                      const cs_unit_t *units, int file_id, int region, int type);
-
-static void ctx_at(cs_ctx_t *c, const cs_index_t *ix, int file, int region, int type) {
-    mori_cs_doclink_context_at(c, ix, &ix->files[file], ix->units, file, region, type);
-}
-
-static cs_scope_tables_t reference_tables(const cs_file_t *f) {
-    return (cs_scope_tables_t){
-        .regions = f->regions,
-        .nregions = f->nregions,
-        .types = f->types,
-        .ntypes = f->ntypes,
-        .members = f->members,
-        .nmembers = f->nmembers,
-        .unplaced = f->unplaced,
-        .nunplaced = f->nunplaced,
-        .members_by_start = f->members_by_start,
-    };
+    return mori_cs_doclink_inherited_lookup(&lookup_api, c, &index, &input, cs_work, res);
 }
 
 /* ── Usings and base lists ───────────────────────────────────────── */
@@ -2168,14 +2125,12 @@ typedef struct {
 } cs_using_file_scope_t;
 
 typedef struct {
-    cs_index_t *ix;
     cs_memo_t memo;
 } cs_using_work_t;
 
 typedef struct {
     cs_using_unit_scope_t (*unit)(cs_index_t *, int);
     cs_using_file_scope_t (*file)(cs_index_t *, int);
-    void (*context)(cs_using_work_t *, int, int, cs_ctx_t *);
     bool (*open_namespace)(const cs_index_t *, int);
     bool (*index_scope)(cs_index_t *, const cs_using_t *, int, cs_using_index_t *);
     void (*memo_start)(cs_using_work_t *);
@@ -2187,6 +2142,9 @@ typedef struct {
     cs_using_work_t *work;
     int files;
     int units;
+    const cs_file_t *file_rows;
+    const cs_unit_t *unit_rows;
+    cs_memo_t *memo;
 } cs_using_resolution_in_t;
 
 static cs_using_unit_scope_t using_unit_scope(cs_index_t *ix, int id) {
@@ -2197,14 +2155,6 @@ static cs_using_unit_scope_t using_unit_scope(cs_index_t *ix, int id) {
 static cs_using_file_scope_t using_file_scope(cs_index_t *ix, int id) {
     cs_file_t *f = &ix->files[id];
     return (cs_using_file_scope_t){f->regions, f->nregions, f->usings};
-}
-
-static void using_lookup_context(cs_using_work_t *work, int file, int region, cs_ctx_t *c) {
-    ctx_at(c, work->ix, file, region, CS_NONE);
-    c->prod = false;
-    c->glob = region == 0;
-    c->skip_region = region;
-    c->memo = &work->memo;
 }
 
 static void using_memo_start(cs_using_work_t *work) {
@@ -2218,7 +2168,6 @@ static void using_memo_finish(cs_using_work_t *work) {
 static const cs_using_resolution_api_t using_resolution_api = {
     .unit = using_unit_scope,
     .file = using_file_scope,
-    .context = using_lookup_context,
     .open_namespace = namespace_open,
     .index_scope = build_using_index,
     .memo_start = using_memo_start,
@@ -2228,120 +2177,39 @@ static const cs_using_resolution_api_t using_resolution_api = {
 extern bool mori_cs_doclink_resolve_usings(const cs_using_resolution_api_t *api,
                                             const cs_dispatch_t *lookup,
                                             const cs_using_resolution_in_t *input);
-extern int mori_cs_doclink_resolve_base(const cs_dispatch_t *lookup, const cs_ctx_t *c,
-                                        const char *name, size_t length);
-
 static bool resolve_usings(cs_index_t *ix) {
-    cs_using_work_t work = {.ix = ix};
-    const cs_using_resolution_in_t input = {ix, &work, ix->nfiles, ix->nunits};
+    cs_using_work_t work = {0};
+    const cs_using_resolution_in_t input = {
+        ix, &work, ix->nfiles, ix->nunits, ix->files, ix->units, &work.memo,
+    };
     return mori_cs_doclink_resolve_usings(&using_resolution_api, &lookup_api, &input);
-}
-
-static int base_entity(const cs_ctx_t *c, const char *name, size_t length) {
-    return mori_cs_doclink_resolve_base(&lookup_api, c, name, length);
 }
 
 typedef struct {
     cs_index_t *ix;
-    cs_memo_t memo;
+    const cs_file_t *files;
+    const cs_unit_t *units;
+    const cs_dispatch_t *lookup;
+    cs_memo_t *memo;
+    void *(*allocate)(void *, size_t);
 } cs_hierarchy_work_t;
 
-typedef struct {
-    const cs_decl_t *rows;
-    int count;
-} cs_hierarchy_declarations_t;
-
-typedef struct {
-    cs_hierarchy_declarations_t (*declarations)(const cs_hierarchy_work_t *, int);
-    const char *(*written)(const cs_hierarchy_work_t *, const cs_decl_t *);
-    int *(*allocate)(cs_hierarchy_work_t *, int, size_t);
-    int (*resolve)(cs_hierarchy_work_t *, const cs_decl_t *, const char *, size_t);
-    void (*finish)(cs_hierarchy_work_t *, int, int, bool);
-} cs_base_api_t;
-
-static cs_hierarchy_declarations_t base_declarations(const cs_hierarchy_work_t *work, int ent) {
-    const cs_entity_t *e = &work->ix->ents[ent];
-    return (cs_hierarchy_declarations_t){e->decls, e->ndecls};
-}
-
-static const char *base_written(const cs_hierarchy_work_t *work, const cs_decl_t *decl) {
-    return work->ix->files[decl->file].types[decl->type].bases;
-}
-
-static int *base_allocate(cs_hierarchy_work_t *work, int ent, size_t count) {
-    cs_entity_t *e = &work->ix->ents[ent];
-    e->bases = (int *)ix_alloc(work->ix, count * sizeof(int));
-    return e->bases;
-}
-
-static int base_resolve(cs_hierarchy_work_t *work, const cs_decl_t *decl, const char *name,
-                        size_t length) {
-    const cs_type_t *t = &work->ix->files[decl->file].types[decl->type];
-    cs_ctx_t c;
-    ctx_at(&c, work->ix, decl->file, t->region, t->outer);
-    c.prod = false;
-    c.memo = &work->memo;
-    return base_entity(&c, name, length);
-}
-
-static void base_finish(cs_hierarchy_work_t *work, int ent, int count, bool open) {
-    cs_entity_t *e = &work->ix->ents[ent];
-    e->nbases = count;
-    e->open = e->open || open;
-}
-
-static const cs_base_api_t base_api = {
-    .declarations = base_declarations,
-    .written = base_written,
-    .allocate = base_allocate,
-    .resolve = base_resolve,
-    .finish = base_finish,
-};
-
-typedef struct {
-    const int *bases;
-    int count;
-    int twin;
-    bool open;
-} cs_hierarchy_parents_t;
-
-typedef struct {
-    cs_hierarchy_parents_t (*parents)(const cs_index_t *, int);
-    bool (*mark)(cs_index_t *, int);
-} cs_openness_api_t;
-
-static cs_hierarchy_parents_t hierarchy_parents(const cs_index_t *ix, int ent) {
-    const cs_entity_t *e = &ix->ents[ent];
-    return (cs_hierarchy_parents_t){e->bases, e->nbases, e->twin, e->open};
-}
-
-static bool hierarchy_mark(cs_index_t *ix, int ent) {
-    cs_entity_t *e = &ix->ents[ent];
-    bool changed = !e->open_any;
-    e->open_any = true;
-    return changed;
-}
-
-static const cs_openness_api_t openness_api = {
-    .parents = hierarchy_parents,
-    .mark = hierarchy_mark,
-};
-
-extern bool mori_cs_doclink_resolve_bases(const cs_base_api_t *api, cs_hierarchy_work_t *work,
-                                          int entities);
-extern bool mori_cs_doclink_spread_open(const cs_openness_api_t *api, cs_index_t *ix, int entities);
+extern bool mori_cs_doclink_resolve_bases(const cs_hierarchy_work_t *work,
+                                          cs_entity_t *rows, int entities);
+extern bool mori_cs_doclink_spread_open(cs_entity_t *rows, int entities);
 
 static bool resolve_bases(cs_index_t *ix) {
-    cs_hierarchy_work_t work = {.ix = ix};
-    memo_init(&work.memo);
-    bool ok = mori_cs_doclink_resolve_bases(&base_api, &work, ix->nents);
-    memo_destroy(&work.memo);
+    cs_memo_t memo;
+    const cs_hierarchy_work_t work = {ix, ix->files, ix->units, &lookup_api, &memo, import_allocate};
+    memo_init(&memo);
+    bool ok = mori_cs_doclink_resolve_bases(&work, ix->ents, ix->nents);
+    memo_destroy(&memo);
     ix->oom = ix->oom || !ok;
     return ok;
 }
 
 static bool spread_open(cs_index_t *ix) {
-    bool ok = mori_cs_doclink_spread_open(&openness_api, ix, ix->nents);
+    bool ok = mori_cs_doclink_spread_open(ix->ents, ix->nents);
     ix->oom = ix->oom || !ok;
     return ok;
 }
@@ -2688,21 +2556,6 @@ static void cs_file_end(void *state) {
 }
 
 typedef struct {
-    cs_ctx_t context;
-    cs_scope_tables_t tables;
-    bool rejected;
-    const CBMHashTable *quarantine;
-    const CBMHashTable *quarantine_test;
-    cs_stats_t *stats;
-} cs_link_source_t;
-
-typedef struct {
-    const char *raw;
-    uint32_t line;
-    bool file_doc;
-} cs_link_t;
-
-typedef struct {
     const cs_dispatch_t *lookup;
     void (*work)(uint64_t);
     void (*rejected)(cs_stats_t *);
@@ -2718,36 +2571,36 @@ static void count_ambiguous_link(cs_stats_t *stats, int why) {
 }
 
 _Static_assert(CBM_DOCLINK_EDGE == 0 && CBM_DOCLINK_UNRESOLVED == 1 && CBM_DOCLINK_LOCAL == 2 &&
-                   CS_OK == 0 && CS_WHY_COUNT == 6,
+                   CS_OK == 0 && CS_WHY_COUNT == 6 && CBM_DOCLINK_FLAG_FILE == 1,
                "C# documentation link ABI");
 
-extern void mori_cs_doclink_resolve_link(const cs_link_api_t *api, const cs_link_source_t *source,
-                                         void *state, const cs_link_t *link,
-                                         cbm_doclink_outcome_t *out);
+typedef struct {
+    const cs_file_t *files;
+    const cs_unit_t *units;
+    const int *run_to_file;
+    int run_count;
+    const CBMHashTable *quarantine;
+    const CBMHashTable *quarantine_test;
+    cs_stats_t *stats;
+} cs_link_index_t;
+
+static cs_link_index_t link_index(const void *index) {
+    const cs_index_t *ix = index;
+    return (cs_link_index_t){ix->files, ix->units, ix->run_to_file, ix->run_count, ix->quarantine,
+                             ix->quarantine_test, ix->stats};
+}
+
+extern void mori_cs_doclink_resolve_run_link(const cs_link_api_t *api, const void *index,
+                                            cs_link_index_t (*view)(const void *), void *state,
+                                            int run_file, const CBMDocLink *link,
+                                            cbm_doclink_outcome_t *out);
 
 static void cs_resolve(const void *index, void *state, int run_file, const CBMDocLink *link,
                        const cbm_gbuf_t *graph, cbm_doclink_outcome_t *out) {
     (void)graph;
     static const cs_link_api_t api = {&lookup_api, cs_work, count_rejected_link,
                                       count_ambiguous_link};
-    const cs_index_t *ix = index;
-    if (!ix || run_file < 0 || run_file >= ix->run_count || ix->run_to_file[run_file] < 0) {
-        mori_cs_doclink_resolve_link(&api, NULL, state, NULL, out);
-        return;
-    }
-    int file = ix->run_to_file[run_file];
-    const cs_file_t *f = &ix->files[file];
-    cs_link_source_t source = {
-        .tables = reference_tables(f),
-        .rejected = f->rejected,
-        .quarantine = ix->quarantine,
-        .quarantine_test = ix->quarantine_test,
-        .stats = ix->stats,
-    };
-    ctx_at(&source.context, ix, file, 0, CS_NONE);
-    const cs_link_t request = {link->raw, link->def_line,
-                              (link->flags & CBM_DOCLINK_FLAG_FILE) != 0};
-    mori_cs_doclink_resolve_link(&api, &source, state, &request, out);
+    mori_cs_doclink_resolve_run_link(&api, index, link_index, state, run_file, link, out);
 }
 
 /* ── Incremental scope rules ─────────────────────────────────────── */
