@@ -38,6 +38,10 @@
 #include <string.h>
 
 extern const TSLanguage *tree_sitter_kotlin(void);
+extern void cbm_run_kotlin_lsp_cross_c(CBMArena *arena, const char *source, int source_len,
+                                        const char *module_qn, CBMLSPDef *defs, int def_count,
+                                        const char **import_names, const char **import_qns,
+                                        int import_count, TSTree *tree, CBMResolvedCallArray *out);
 extern void cbm_kotlin_visit_top_level(KotlinLSPContext *ctx, const TSNode *root, const char *owner);
 extern void cbm_kotlin_visit_function_body(KotlinLSPContext *ctx, const TSNode *declaration,
                                              const char *function, const char *receiver);
@@ -4533,9 +4537,125 @@ TEST(ktlsp_cross_properties_regression) {
     PASS();
 }
 
+TEST(ktlsp_cross_file_parity) {
+    CBMLSPDef defs[] = {
+        {.qualified_name = "remote.First.act", .short_name = "act", .label = "Function"},
+        {.qualified_name = "remote.Second.act", .short_name = "act", .label = "Function"},
+        {.qualified_name = "remote.Box", .short_name = "Box", .label = "Class"},
+        {.qualified_name = "remote.Box.read", .short_name = "read", .label = "Method",
+         .receiver_type = "remote.Box", .return_types = "Int"},
+        {.qualified_name = "remote.Box", .short_name = "Box", .label = "Class"},
+        {.qualified_name = "remote.Props.status", .short_name = "status", .label = "Variable",
+         .receiver_type = "remote.Box", .return_types = "Int"},
+        {.qualified_name = "local.Local", .short_name = "Local", .label = "Class"},
+        {.qualified_name = "local.status", .short_name = "box", .label = "Variable",
+         .receiver_type = "local.Local", .return_types = "Any"},
+        {.qualified_name = "shadow.Box", .short_name = "Box", .label = "Class"},
+    };
+    const char *locals[] = {NULL, "broken", "route", "route", "alt"};
+    const char *targets[] = {"remote.Second.act", NULL, "remote.First.act",
+                             "remote.Second.act", "remote.Second.act"};
+    const struct {
+        const char *source;
+        const char *module;
+        int def_count;
+        bool imports;
+        bool cached;
+        const char *caller;
+        const char *callee;
+        const char *next_callee;
+    } cases[] = {
+        {"", "demo.Main", 0, false, false, NULL, NULL, NULL},
+        {"fun run() { println() }\n", NULL, 0, false, false, NULL, "kotlin.io.println", NULL},
+        {"fun run() { println() }", "solo", 0, false, false, "solo.run", "kotlin.io.println", NULL},
+        {"fun probe() {\n    route()\n    alt()\n}", "demo.Main", 2, true, false,
+         "demo.Main.probe", "remote.First.act", "remote.Second.act"},
+        {"fun probe() {\n    route()\n    alt()\n}", "demo.Main", 2, true, true,
+         "demo.Main.probe", "remote.First.act", "remote.Second.act"},
+        {"fun probe(box: Box) { box.read() }\n", "demo.Main", 5, false, false,
+         "demo.Main.probe", "remote.Box.read", NULL},
+        {"fun probe(box: Box) { box.read() }\n", "demo.Main", 9, false, false,
+         NULL, NULL, NULL},
+        {"fun probe(box: Box): Int = box.status\n", "demo.Main", 6, false, false,
+         "demo.Main.probe", "remote.Props.status", NULL},
+        {"package local\n\nclass Local(val box: Box) {\n    fun probe() { box.read() }\n}\n",
+         "demo.Main", 8, false, false, "local.Local.probe", "remote.Box.read", NULL},
+    };
+
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_kotlin()));
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const char *source = cases[i].source;
+        int len = (int)strlen(source);
+        TSTree *cached = NULL;
+        if (cases[i].cached) {
+            cached = cbm_parse_source(parser, source, (uint32_t)len, (TSParseOptions){0});
+            ASSERT_NOT_NULL(cached);
+            ASSERT_TRUE(!ts_node_is_null(ts_tree_root_node(cached)));
+        }
+        CBMArena arena;
+        cbm_arena_init(&arena);
+        CBMResolvedCallArray expected = {0}, actual = {0};
+        const char **import_names = cases[i].imports ? locals : NULL;
+        const char **import_qns = cases[i].imports ? targets : NULL;
+        int import_count = cases[i].imports ? (int)(sizeof(locals) / sizeof(locals[0])) : 0;
+        CBMLSPDef *rows = cases[i].def_count ? defs : NULL;
+        cbm_run_kotlin_lsp_cross_c(&arena, source, len, cases[i].module, rows, cases[i].def_count,
+                                    import_names, import_qns, import_count, cached, &expected);
+        cbm_run_kotlin_lsp_cross(&arena, source, len, cases[i].module, rows, cases[i].def_count,
+                                  import_names, import_qns, import_count, cached, &actual);
+        ASSERT_EQ(expected.count, actual.count);
+        for (int j = 0; j < actual.count; j++) {
+            const CBMResolvedCall *want = &expected.items[j], *got = &actual.items[j];
+            ASSERT_STR_EQ(want->caller_qn, got->caller_qn);
+            ASSERT_STR_EQ(want->callee_qn, got->callee_qn);
+            ASSERT_STR_EQ(want->strategy, got->strategy);
+            ASSERT_STR_EQ(want->reason, got->reason);
+            ASSERT_STR_EQ(want->callee_sig, got->callee_sig);
+            ASSERT_TRUE(want->confidence == got->confidence);
+            ASSERT_EQ(want->kind, got->kind);
+            ASSERT_EQ(want->site_start_byte, got->site_start_byte);
+            ASSERT_EQ(want->site_end_byte, got->site_end_byte);
+            ASSERT_EQ(want->source_origin, got->source_origin);
+        }
+        if (!cases[i].callee) {
+            ASSERT_EQ(0, actual.count);
+        } else {
+            ASSERT_TRUE(actual.count > 0);
+            int next = 0;
+            for (; next < actual.count; next++) {
+                const CBMResolvedCall *call = &actual.items[next];
+                if (call->callee_qn && strcmp(cases[i].callee, call->callee_qn) == 0) {
+                    if (cases[i].caller) {
+                        ASSERT_STR_EQ(cases[i].caller, call->caller_qn);
+                    }
+                    ASSERT_TRUE(call->site_end_byte <= (uint32_t)len);
+                    break;
+                }
+            }
+            ASSERT_TRUE(next < actual.count);
+            if (cases[i].next_callee) {
+                ASSERT_TRUE(next + 1 < actual.count);
+                ASSERT_STR_EQ(cases[i].next_callee, actual.items[next + 1].callee_qn);
+                ASSERT_TRUE(actual.items[next].site_start_byte < actual.items[next + 1].site_start_byte);
+            }
+        }
+        if (cached) {
+            ASSERT_EQ(len, ts_node_end_byte(ts_tree_root_node(cached)));
+            ts_tree_delete(cached);
+        }
+        cbm_arena_destroy(&arena);
+    }
+    ts_parser_delete(parser);
+    printf("\n  Verified %zu Kotlin cross-file driver cases.\n", sizeof(cases) / sizeof(cases[0]));
+    PASS();
+}
+
 /* ── suite registration ────────────────────────────────────── */
 
 SUITE(kotlin_lsp) {
+    RUN_TEST(ktlsp_cross_file_parity);
     RUN_TEST(ktlsp_cross_properties_regression);
     RUN_TEST(ktlsp_cross_definition_regression);
     RUN_TEST(ktlsp_run_file_regression);
