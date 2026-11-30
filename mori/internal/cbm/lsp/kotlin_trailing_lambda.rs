@@ -128,7 +128,7 @@ unsafe fn receiver_type(
 /// The caller lends a node from its live tree and the context, arena,
 /// registry, and scope and receiver slots used by resolver callbacks.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_kotlin_process_call_with_lambda(
+pub(crate) unsafe extern "C" fn cbm_kotlin_process_call_with_lambda(
     ctx: *mut KotlinContext,
     arena: *mut Arena,
     registry: *const TypeRegistry,

@@ -223,7 +223,7 @@ impl Rules {
 /// # Safety
 /// The root must borrow the live source and tree stored in the context.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_collect_macro_rules(
+pub(super) unsafe extern "C" fn cbm_rust_collect_macro_rules(
     ctx: *mut c_void,
     root: &RawNode,
 ) {
