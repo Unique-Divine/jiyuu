@@ -3,8 +3,8 @@
 use super::super::scope::{Region, Using, UsingIndex};
 use super::super::{MAX_SEGMENTS, Segment, path as parse_path};
 use super::{
-    AMBIGUOUS, Context, Lookup, NONE, PATH_NAMESPACE, PATH_RESULT, PATH_TYPE,
-    UNRESOLVED, borrowed,
+    AMBIGUOUS, Context, File, Lookup, NONE, PATH_NAMESPACE, PATH_RESULT,
+    PATH_TYPE, UNRESOLVED, Unit, borrowed,
 };
 use crate::ffi_output;
 use std::ffi::{CStr, c_int, c_void};
@@ -33,7 +33,8 @@ struct FileScope {
 struct UsingApi {
     unit: unsafe extern "C" fn(*mut c_void, c_int) -> UnitScope,
     file: unsafe extern "C" fn(*mut c_void, c_int) -> FileScope,
-    context: unsafe extern "C" fn(*mut c_void, c_int, c_int, *mut Context),
+    context:
+        Option<unsafe extern "C" fn(*mut c_void, c_int, c_int, *mut Context)>,
     open_namespace: unsafe extern "C" fn(*const c_void, c_int) -> bool,
     index_scope: unsafe extern "C" fn(
         *mut c_void,
@@ -51,6 +52,9 @@ struct Inputs {
     work: *mut c_void,
     files: c_int,
     units: c_int,
+    file_rows: *const File,
+    unit_rows: *const Unit,
+    memo: *mut c_void,
 }
 
 struct Resolver<'a> {
@@ -159,6 +163,34 @@ impl Resolver<'_> {
         }
     }
 
+    fn file_context(&self, id: c_int, region: c_int) -> Context {
+        if let Some(build) = self.api.context {
+            let mut context = MaybeUninit::uninit();
+            // SAFETY: The C callback initializes the context for this file and region.
+            unsafe {
+                build(self.input.work, id, region, context.as_mut_ptr());
+                return context.assume_init();
+            }
+        }
+        let input = self.input;
+        // SAFETY: The file and its unit belong to the live using index build.
+        let mut context = unsafe {
+            Context::at(
+                input.index,
+                input.file_rows.add(id as usize),
+                input.unit_rows,
+                id,
+                region,
+                NONE,
+            )
+        };
+        context.product = false;
+        context.global = region == 0;
+        context.skip_region = region;
+        context.memo = input.memo;
+        context
+    }
+
     fn file(&self, id: c_int) -> bool {
         let file = unsafe { (self.api.file)(self.input.index, id) };
         for i in 0..file.count as usize {
@@ -167,17 +199,7 @@ impl Resolver<'_> {
             let (lo, hi) =
                 unsafe { ((*region).using_start, (*region).using_end) };
             for j in lo..hi {
-                let mut context = MaybeUninit::uninit();
-                unsafe {
-                    (self.api.context)(
-                        self.input.work,
-                        id,
-                        i as c_int,
-                        context.as_mut_ptr(),
-                    )
-                };
-                // SAFETY: The context builder fills every field for this file and region.
-                let context = unsafe { context.assume_init() };
+                let context = self.file_context(id, i as c_int);
                 self.target(unsafe { file.usings.add(j as usize) }, &context);
             }
             let usings = if lo < hi {
