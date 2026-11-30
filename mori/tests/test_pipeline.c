@@ -20413,6 +20413,381 @@ TEST(testdetect_is_test_function) {
     PASS();
 }
 
+/* ── TESTS pass regression cases (test_edges.rs) ── */
+
+/* Fingerprint sorted graph rows and test detection verdicts. */
+#define PT_FNV_SEED UINT64_C(14695981039346656037)
+
+static uint64_t pt_fnv(uint64_t hash, const void *data, size_t size) {
+    const unsigned char *bytes = data;
+    for (size_t i = 0; i < size; i++) {
+        hash = (hash ^ bytes[i]) * UINT64_C(1099511628211);
+    }
+    return hash;
+}
+
+/* A fixed-seed generator so every run builds the same graphs. */
+static uint32_t pt_next(uint32_t *state) {
+    *state = *state * 1664525U + 1013904223U;
+    return *state >> 8;
+}
+
+/* Path and name pieces that hit every branch of the test rules: prefixes,
+ * suffixes, markers in the middle, leading and nested test directories. */
+static const char *const pt_path_pieces[] = {
+    "a",      "test",     "tests",      "_test",    ".go",  "test_",  ".py",    "/",
+    ".test.", ".spec.",   "ts",         "tsx",      "js",   "Test",   ".java",  "__tests__",
+    "spec",   "_spec.rb", "Spec.scala", ".kt",      ".cs",  ".php",   ".lua",   ".rs",
+    ".cpp",   "x",        "_test.go",   ".test.ts", "Spec", "/test/", "/spec/", "tests/",
+};
+static const char *const pt_name_pieces[] = {
+    "Test",  "test", "Benchmark", "Example", "_",     "A",   "a", "it",  "describe", "before",
+    "After", "All",  "Each",      "@",       "@test", "set", "X", "Zed", "able",     "ing",
+};
+
+static void pt_random_text(uint32_t *state, const char *const *pieces, int piece_count, char *out,
+                           size_t cap) {
+    int n = 1 + (int)(pt_next(state) % 6);
+    out[0] = '\0';
+    for (int i = 0; i < n; i++) {
+        const char *piece = pieces[pt_next(state) % (uint32_t)piece_count];
+        if (strlen(out) + strlen(piece) + 1 < cap) {
+            strcat(out, piece);
+        }
+    }
+}
+
+/* Hand-picked verdicts of the test rules, then a digest of their verdicts on
+ * generated paths, names, nodes and callers. */
+TEST(testdetect_rules_regression) {
+    static const struct {
+        const char *path;
+        bool test;
+    } paths[] = {
+        {"", false},
+        {"foo_test.go", true},
+        {"test_handler.py", true},
+        {"handler.test.js", true},
+        {"Component.spec.tsx", true},
+        {"OrderSpec.scala", true},
+        {"__tests__/Component.js", true},
+        {"tests/test_main.py", true},
+        {"spec/handler_spec.rb", true},
+        {"src/tests", false},
+        {"contest.go", false},
+        {"latest.py", false},
+        {"testdata/x.go", false},
+        {"dir/mytest_x.go", false},
+        {"/foo_test.go", true},
+        {"x_test.go_test.go", true},
+    };
+    for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); i++) {
+        ASSERT_EQ(cbm_is_test_path(paths[i].path), paths[i].test);
+    }
+    static const struct {
+        const char *name;
+        bool test;
+    } names[] = {
+        {"", false},         {"Test", true},          {"TestCreate", true}, {"Testable", false},
+        {"Benchmark", true}, {"Benchmarking", false}, {"Example", true},    {"ExampleUse", true},
+        {"Examples", false}, {"test", true},          {"tests", false},     {"testing", false},
+        {"testX", true},     {"test_", true},         {"it", true},         {"its", false},
+        {"@test", true},     {"@testset", true},      {"@tests", false},    {"beforeAll", true},
+        {"afterEach", true}, {"describe", true},      {"Describe", false},
+    };
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        ASSERT_EQ(cbm_is_test_func_name(names[i].name), names[i].test);
+    }
+    ASSERT_FALSE(cbm_is_test_path(NULL));
+    ASSERT_FALSE(cbm_is_test_func_name(NULL));
+    ASSERT_FALSE(cbm_node_is_test(NULL));
+
+    static const struct {
+        const char *props;
+        bool test;
+    } props[] = {
+        {"{}", false},
+        {"{\"is_test\":true}", true},
+        {"{\"is_test\": true}", false},
+        {"{\"a\":1,\"is_test\":true}", true},
+        {"{\"is_test\":false}", false},
+    };
+    cbm_gbuf_node_t node = {.id = 1, .label = "Function", .name = "f"};
+    for (size_t i = 0; i < sizeof(props) / sizeof(props[0]); i++) {
+        node.properties_json = (char *)props[i].props;
+        ASSERT_EQ(cbm_node_is_test(&node), props[i].test);
+    }
+    node.properties_json = NULL;
+    ASSERT_FALSE(cbm_node_is_test(&node));
+
+    uint32_t state = 0x7e575eedU;
+    char text[CBM_SZ_256];
+    uint64_t digest = PT_FNV_SEED;
+    for (int t = 0; t < 20000; t++) {
+        pt_random_text(&state, pt_path_pieces,
+                       (int)(sizeof(pt_path_pieces) / sizeof(pt_path_pieces[0])), text,
+                       sizeof(text));
+        unsigned char verdicts[3];
+        verdicts[0] = cbm_is_test_path(text);
+        node.properties_json = (char *)props[pt_next(&state) % 5].props;
+        CBMLanguage lang = (CBMLanguage)(pt_next(&state) % CBM_LANG_COUNT);
+        verdicts[1] = cbm_pipeline_caller_is_test(&node, text, lang);
+        pt_random_text(&state, pt_name_pieces,
+                       (int)(sizeof(pt_name_pieces) / sizeof(pt_name_pieces[0])), text,
+                       sizeof(text));
+        verdicts[2] = cbm_is_test_func_name(text);
+        digest = pt_fnv(digest, verdicts, sizeof(verdicts));
+    }
+    ASSERT_EQ(digest, UINT64_C(0x3784aec1c03a9877));
+    PASS();
+}
+
+#define PT_PROJECT "pt-proj"
+
+static void pt_file(cbm_gbuf_t *gb, const char *path) {
+    char *qn = cbm_pipeline_fqn_compute(PT_PROJECT, path, "__file__");
+    const char *slash = strrchr(path, '/');
+    cbm_gbuf_upsert_node(gb, "File", slash ? slash + 1 : path, qn, path, 1, 1, "{}");
+    free(qn);
+}
+
+static int64_t pt_def(cbm_gbuf_t *gb, const char *label, const char *name, const char *qn,
+                      const char *path, const char *props) {
+    return cbm_gbuf_upsert_node(gb, label, name, qn, path, 1, 2, props);
+}
+
+/* The fixture: File nodes for test files with and without production
+ * counterparts, Go/JS/Python tests that call production and test code,
+ * Python closures and test-local classes inside test functions, helpers
+ * nested in non-test functions, a scope that leaves the file, a qualified
+ * name past the scope limit, then a generated tangle of calls. */
+static void pt_build(cbm_gbuf_t *gb, uint32_t seed) {
+    static const char *const files[] = {
+        "pkg/foo.go",
+        "pkg/foo_test.go",
+        "a/test_mod.py",
+        "a/mod.py",
+        "src/x.test.ts",
+        "src/x.ts",
+        "src/y.spec.tsx",
+        "src/y.tsx",
+        "tests/util.go",
+        "OrderTest.java",
+        "Order.java",
+        "spec/m_spec.rb",
+        "/foo_test.go",
+        "foo.go",
+        "x_test.go_test.go",
+        "test_.py",
+        ".py",
+        "lib/__tests__/c.js",
+        "lib/c.js",
+        "a.test.b.spec.js",
+        "a.b.spec.js",
+        "app/tests/test_deep.py",
+        "app/tests/deep.py",
+        "orphan_test.go",
+    };
+    const int file_count = (int)(sizeof(files) / sizeof(files[0]));
+    for (int i = 0; i < file_count; i++) {
+        pt_file(gb, files[i]);
+    }
+
+    int64_t prod = pt_def(gb, "Function", "Run", "pt.pkg.Run", "pkg/foo.go", "{}");
+    int64_t prod_py = pt_def(gb, "Function", "work", "pt.a.mod.work", "a/mod.py", "{}");
+    int64_t marked =
+        pt_def(gb, "Function", "fixture", "pt.pkg.fixture", "pkg/foo.go", "{\"is_test\":true}");
+    int64_t go_test = pt_def(gb, "Function", "TestRun", "pt.pkg.TestRun", "pkg/foo_test.go", "{}");
+    int64_t go_helper = pt_def(gb, "Function", "setup", "pt.pkg.setup", "pkg/foo_test.go", "{}");
+    int64_t js_it = pt_def(gb, "Function", "it", "pt.src.x.it", "src/x.test.ts", "{}");
+    int64_t outer =
+        pt_def(gb, "Function", "test_outer", "pt.a.test_mod.test_outer", "a/test_mod.py", "{}");
+    int64_t inner =
+        pt_def(gb, "Function", "inner", "pt.a.test_mod.test_outer.inner", "a/test_mod.py", "{}");
+    int64_t deeper = pt_def(gb, "Method", "deeper", "pt.a.test_mod.test_outer.inner.K.deeper",
+                            "a/test_mod.py", "{}");
+    int64_t klass =
+        pt_def(gb, "Class", "Local", "pt.a.test_mod.test_outer.Local", "a/test_mod.py", "{}");
+    int64_t plain = pt_def(gb, "Function", "helper", "pt.a.test_mod.helper", "a/test_mod.py", "{}");
+    int64_t nested =
+        pt_def(gb, "Function", "nested", "pt.a.test_mod.helper.nested", "a/test_mod.py", "{}");
+    int64_t cross_outer =
+        pt_def(gb, "Function", "test_cross", "pt.a.test_mod.test_cross", "a/mod.py", "{}");
+    int64_t cross_inner =
+        pt_def(gb, "Function", "inner", "pt.a.test_mod.test_cross.inner", "a/test_mod.py", "{}");
+    int64_t go_closure =
+        pt_def(gb, "Function", "inner", "pt.pkg.TestRun.inner", "pkg/foo_test.go", "{}");
+    char long_qn[CBM_SZ_1K];
+    memset(long_qn, 0, sizeof(long_qn));
+    strcpy(long_qn, "pt.a.test_mod.test_outer.");
+    while (strlen(long_qn) < 600) {
+        strcat(long_qn, "x.");
+    }
+    strcat(long_qn, "inner");
+    int64_t too_long = pt_def(gb, "Function", "inner", long_qn, "a/test_mod.py", "{}");
+    int64_t no_name =
+        pt_def(gb, "Function", "", "pt.a.test_mod.test_outer.anon", "a/test_mod.py", "{}");
+
+    const int64_t sources[] = {go_test,    go_helper, js_it,   outer,  inner,
+                               deeper,     klass,     plain,   nested, cross_inner,
+                               go_closure, too_long,  no_name, marked, cross_outer};
+    const int64_t targets[] = {prod, prod_py, marked, go_helper, outer};
+    for (size_t s = 0; s < sizeof(sources) / sizeof(sources[0]); s++) {
+        for (size_t t = 0; t < sizeof(targets) / sizeof(targets[0]); t++) {
+            if (sources[s] != targets[t]) {
+                cbm_gbuf_insert_edge(gb, sources[s], targets[t], "CALLS", "{}");
+            }
+        }
+    }
+    /* A dangling CALLS edge: its target was never created. */
+    cbm_gbuf_insert_edge(gb, go_test, 999999, "CALLS", "{}");
+
+    static const char *const labels[] = {"Function", "Method", "Class", "Variable"};
+    static const char *const props[] = {"{}", "{\"is_test\":true}", "{\"is_test\":false}"};
+    uint32_t state = seed;
+    enum { PT_GEN_NODES = 160, PT_GEN_EDGES = 900 };
+    int64_t ids[PT_GEN_NODES];
+    char name[CBM_SZ_128];
+    char qn[CBM_SZ_512];
+    for (int i = 0; i < PT_GEN_NODES; i++) {
+        pt_random_text(&state, pt_name_pieces,
+                       (int)(sizeof(pt_name_pieces) / sizeof(pt_name_pieces[0])), name,
+                       sizeof(name));
+        const char *file = files[pt_next(&state) % (uint32_t)file_count];
+        /* Some generated defs nest under the fixed Python test scopes. */
+        uint32_t scope = pt_next(&state) % 4;
+        const char *prefix = scope == 0   ? "pt.a.test_mod.test_outer"
+                             : scope == 1 ? "pt.a.test_mod.helper"
+                                          : "pt.gen";
+        snprintf(qn, sizeof(qn), "%s.%s_%d", prefix, name, i);
+        const char *label = labels[pt_next(&state) % 4];
+        const char *properties = props[pt_next(&state) % 3];
+        ids[i] = pt_def(gb, label, name, qn, file, properties);
+    }
+    for (int e = 0; e < PT_GEN_EDGES; e++) {
+        int64_t a = ids[pt_next(&state) % PT_GEN_NODES];
+        int64_t b = ids[pt_next(&state) % PT_GEN_NODES];
+        cbm_gbuf_insert_edge(gb, a, b, pt_next(&state) % 5 == 0 ? "USAGE" : "CALLS", "{}");
+    }
+}
+
+typedef struct {
+    char **lines;
+    int count;
+    int cap;
+} pt_lines_t;
+
+static void pt_add_line(pt_lines_t *lines, const char *line) {
+    if (lines->count == lines->cap) {
+        lines->cap = lines->cap ? lines->cap * 2 : 256;
+        lines->lines = realloc(lines->lines, (size_t)lines->cap * sizeof(char *));
+    }
+    lines->lines[lines->count++] = strdup(line);
+}
+
+static void pt_collect_edge(const cbm_gbuf_edge_t *e, void *data) {
+    char line[CBM_SZ_256];
+    snprintf(line, sizeof(line), "%s %lld %lld %s", e->type, (long long)e->source_id,
+             (long long)e->target_id, e->properties_json ? e->properties_json : "(null)");
+    pt_add_line(data, line);
+}
+
+static void pt_collect_node(const cbm_gbuf_node_t *n, void *data) {
+    char line[2048];
+    snprintf(line, sizeof(line), "%lld %s %s %s %s %d %d %s", (long long)n->id,
+             n->label, n->name, n->qualified_name, n->file_path, n->start_line, n->end_line,
+             n->properties_json);
+    pt_add_line(data, line);
+}
+
+static int pt_cmp_line(const void *a, const void *b) {
+    return strcmp(*(char *const *)a, *(char *const *)b);
+}
+
+static void pt_edges(const cbm_gbuf_t *gb, pt_lines_t *out) {
+    memset(out, 0, sizeof(*out));
+    cbm_gbuf_foreach_edge(gb, pt_collect_edge, out);
+    qsort(out->lines, (size_t)out->count, sizeof(char *), pt_cmp_line);
+}
+
+static void pt_nodes(const cbm_gbuf_t *gb, pt_lines_t *out) {
+    memset(out, 0, sizeof(*out));
+    cbm_gbuf_foreach_node(gb, pt_collect_node, out);
+    qsort(out->lines, (size_t)out->count, sizeof(char *), pt_cmp_line);
+}
+
+static uint64_t pt_lines_digest(const pt_lines_t *lines) {
+    uint64_t digest = PT_FNV_SEED;
+    for (int i = 0; i < lines->count; i++) {
+        digest = pt_fnv(digest, lines->lines[i], strlen(lines->lines[i]) + 1);
+    }
+    return digest;
+}
+
+static void pt_lines_free(pt_lines_t *lines) {
+    for (int i = 0; i < lines->count; i++) {
+        free(lines->lines[i]);
+    }
+    free(lines->lines);
+}
+
+static int pt_count_prefix(const pt_lines_t *lines, const char *prefix) {
+    int n = 0;
+    for (int i = 0; i < lines->count; i++) {
+        n += strncmp(lines->lines[i], prefix, strlen(prefix)) == 0;
+    }
+    return n;
+}
+
+/* Sorted node and edge rows captured from the C pass on each seed. */
+TEST(tests_pass_regression) {
+    static const struct {
+        uint64_t node_digest;
+        int edge_count;
+        uint64_t edge_digest;
+    } expected[] = {
+        {UINT64_C(0x7dd94c0dacd550f6), 990, UINT64_C(0xf0fe86aa53748d82)},
+        {UINT64_C(0x8b0abadb84cc7b3a), 988, UINT64_C(0x4b5bef88e413e505)},
+        {UINT64_C(0x81f70943999c5d0f), 994, UINT64_C(0x076f87d4152340e8)},
+        {UINT64_C(0x8066e5551f9e0542), 991, UINT64_C(0x9cd3ec89042d9786)},
+        {UINT64_C(0xf1e6133e03941673), 993, UINT64_C(0xe37cc9fb2ba9c84c)},
+        {UINT64_C(0x4e4bf86c0d228b4e), 990, UINT64_C(0xc8c210102331eece)},
+        {UINT64_C(0x914c9f48413aba9a), 985, UINT64_C(0xad47924b73929715)},
+        {UINT64_C(0xa481182ebf963dcd), 999, UINT64_C(0x89d5a3acf575ced8)},
+        {UINT64_C(0xee0129794492d12d), 992, UINT64_C(0x1f6764de5c08fe94)},
+        {UINT64_C(0x85b37f3e9a256909), 1007, UINT64_C(0x9785cc4c2c75c572)},
+        {UINT64_C(0x1ca97939c3c3e052), 996, UINT64_C(0x6cc06dee1489dd15)},
+        {UINT64_C(0x52aa657e17b36418), 1004, UINT64_C(0xe7822ceb8f1614b3)},
+    };
+    for (size_t i = 0; i < sizeof(expected) / sizeof(expected[0]); i++) {
+        uint32_t seed = (uint32_t)i + 1;
+        cbm_gbuf_t *graph = cbm_gbuf_new(PT_PROJECT, "/tmp/pt");
+        ASSERT_NOT_NULL(graph);
+        pt_build(graph, seed * 2654435761U);
+        ASSERT_EQ(mori_pipeline_pass_tests(graph, PT_PROJECT), 0);
+
+        pt_lines_t nodes;
+        pt_lines_t edges;
+        pt_nodes(graph, &nodes);
+        pt_edges(graph, &edges);
+        ASSERT_EQ(pt_lines_digest(&nodes), expected[i].node_digest);
+        ASSERT_GT(pt_count_prefix(&edges, "TESTS "), 5);
+        ASSERT_GT(pt_count_prefix(&edges, "TESTS_FILE "), 5);
+        ASSERT_EQ(edges.count, expected[i].edge_count);
+        ASSERT_EQ(pt_lines_digest(&edges), expected[i].edge_digest);
+        pt_lines_free(&nodes);
+        pt_lines_free(&edges);
+        cbm_gbuf_free(graph);
+    }
+
+    cbm_gbuf_t *empty = cbm_gbuf_new(PT_PROJECT, "/tmp/pt");
+    ASSERT_NOT_NULL(empty);
+    ASSERT_EQ(mori_pipeline_pass_tests(empty, PT_PROJECT), 0);
+    ASSERT_EQ(cbm_gbuf_edge_count(empty), 0);
+    cbm_gbuf_free(empty);
+    PASS();
+}
+
 /* ── Implements pass tests (graph buffer based) ────────────────── */
 
 TEST(implements_creates_override) {
@@ -27642,7 +28017,7 @@ TEST(project_name_uniqueness) {
     PASS();
 }
 
-/* ── Git diff helpers (pass_gitdiff.c) ─────────────────────────── */
+/* ── Git diff helpers (git_diff.rs) ────────────────────────────── */
 
 TEST(gitdiff_parse_range_with_count) {
     int start, count;
@@ -27790,7 +28165,7 @@ TEST(gitdiff_parse_hunks_deletion) {
     PASS();
 }
 
-/* ── Config helpers (pass_configures.c) ───────────────────────── */
+/* ── Config helpers (configures.rs) ───────────────────────── */
 
 TEST(configures_is_env_var_name) {
     ASSERT(cbm_is_env_var_name("DATABASE_URL"));
@@ -28007,159 +28382,6 @@ TEST(configures_full_pipeline_integration) {
     teardown_lang_repo();
     PASS();
 }
-TEST(enrichment_split_camel_case) {
-    char *parts[8];
-    int n;
-
-    n = cbm_split_camel_case("GetMapping", parts, 8);
-    ASSERT_EQ(n, 2);
-    ASSERT_STR_EQ(parts[0], "Get");
-    ASSERT_STR_EQ(parts[1], "Mapping");
-    for (int i = 0; i < n; i++)
-        free(parts[i]);
-
-    n = cbm_split_camel_case("getMessage", parts, 8);
-    ASSERT_EQ(n, 2);
-    ASSERT_STR_EQ(parts[0], "get");
-    ASSERT_STR_EQ(parts[1], "Message");
-    for (int i = 0; i < n; i++)
-        free(parts[i]);
-
-    n = cbm_split_camel_case("cache", parts, 8);
-    ASSERT_EQ(n, 1);
-    ASSERT_STR_EQ(parts[0], "cache");
-    for (int i = 0; i < n; i++)
-        free(parts[i]);
-
-    n = cbm_split_camel_case("HTMLParser", parts, 8);
-    ASSERT_EQ(n, 1);
-    ASSERT_STR_EQ(parts[0], "HTMLParser");
-    for (int i = 0; i < n; i++)
-        free(parts[i]);
-
-    n = cbm_split_camel_case("", parts, 8);
-    ASSERT_EQ(n, 0);
-    PASS();
-}
-
-TEST(enrichment_tokenize_decorator) {
-    char *tokens[16];
-    int n;
-
-    n = cbm_tokenize_decorator("@Override", tokens, 16);
-    ASSERT_EQ(n, 1);
-    ASSERT_STR_EQ(tokens[0], "override");
-    for (int i = 0; i < n; i++)
-        free(tokens[i]);
-
-    n = cbm_tokenize_decorator("@Deprecated", tokens, 16);
-    ASSERT_EQ(n, 1);
-    ASSERT_STR_EQ(tokens[0], "deprecated");
-    for (int i = 0; i < n; i++)
-        free(tokens[i]);
-
-    n = cbm_tokenize_decorator("@Test", tokens, 16);
-    ASSERT_EQ(n, 1);
-    ASSERT_STR_EQ(tokens[0], "test");
-    for (int i = 0; i < n; i++)
-        free(tokens[i]);
-
-    n = cbm_tokenize_decorator("@login_required", tokens, 16);
-    ASSERT_EQ(n, 2);
-    ASSERT_STR_EQ(tokens[0], "login");
-    ASSERT_STR_EQ(tokens[1], "required");
-    for (int i = 0; i < n; i++)
-        free(tokens[i]);
-
-    n = cbm_tokenize_decorator("@cache", tokens, 16);
-    ASSERT_EQ(n, 1);
-    ASSERT_STR_EQ(tokens[0], "cache");
-    for (int i = 0; i < n; i++)
-        free(tokens[i]);
-
-    n = cbm_tokenize_decorator("@pytest.fixture", tokens, 16);
-    ASSERT_EQ(n, 2);
-    ASSERT_STR_EQ(tokens[0], "pytest");
-    ASSERT_STR_EQ(tokens[1], "fixture");
-    for (int i = 0; i < n; i++)
-        free(tokens[i]);
-
-    /* "get" is stopword → only "mapping" */
-    n = cbm_tokenize_decorator("@GetMapping(\"/api\")", tokens, 16);
-    ASSERT_EQ(n, 1);
-    ASSERT_STR_EQ(tokens[0], "mapping");
-    for (int i = 0; i < n; i++)
-        free(tokens[i]);
-
-    /* "post" passes, "mapping" passes */
-    n = cbm_tokenize_decorator("@PostMapping(\"/api\")", tokens, 16);
-    ASSERT_EQ(n, 2);
-    ASSERT_STR_EQ(tokens[0], "post");
-    ASSERT_STR_EQ(tokens[1], "mapping");
-    for (int i = 0; i < n; i++)
-        free(tokens[i]);
-
-    n = cbm_tokenize_decorator("@Transactional", tokens, 16);
-    ASSERT_EQ(n, 1);
-    ASSERT_STR_EQ(tokens[0], "transactional");
-    for (int i = 0; i < n; i++)
-        free(tokens[i]);
-
-    n = cbm_tokenize_decorator("@MessageMapping(\"/chat\")", tokens, 16);
-    ASSERT_EQ(n, 2);
-    ASSERT_STR_EQ(tokens[0], "message");
-    ASSERT_STR_EQ(tokens[1], "mapping");
-    for (int i = 0; i < n; i++)
-        free(tokens[i]);
-
-    /* Rust-style #[test] */
-    n = cbm_tokenize_decorator("#[test]", tokens, 16);
-    ASSERT_EQ(n, 1);
-    ASSERT_STR_EQ(tokens[0], "test");
-    for (int i = 0; i < n; i++)
-        free(tokens[i]);
-
-    /* #[derive(Debug)] */
-    n = cbm_tokenize_decorator("#[derive(Debug)]", tokens, 16);
-    ASSERT_EQ(n, 1);
-    ASSERT_STR_EQ(tokens[0], "derive");
-    for (int i = 0; i < n; i++)
-        free(tokens[i]);
-
-    /* Both "app" and "get" are stopwords → empty */
-    n = cbm_tokenize_decorator("@app.get(\"/api\")", tokens, 16);
-    ASSERT_EQ(n, 0);
-
-    /* "router" is stopword, "post" passes */
-    n = cbm_tokenize_decorator("@router.post(\"/api\")", tokens, 16);
-    ASSERT_EQ(n, 1);
-    ASSERT_STR_EQ(tokens[0], "post");
-    for (int i = 0; i < n; i++)
-        free(tokens[i]);
-
-    /* Too short after filtering */
-    n = cbm_tokenize_decorator("@x", tokens, 16);
-    ASSERT_EQ(n, 0);
-
-    /* Empty */
-    n = cbm_tokenize_decorator("", tokens, 16);
-    ASSERT_EQ(n, 0);
-
-    n = cbm_tokenize_decorator("@click.command", tokens, 16);
-    ASSERT_EQ(n, 2);
-    ASSERT_STR_EQ(tokens[0], "click");
-    ASSERT_STR_EQ(tokens[1], "command");
-    for (int i = 0; i < n; i++)
-        free(tokens[i]);
-
-    n = cbm_tokenize_decorator("@celery.task", tokens, 16);
-    ASSERT_EQ(n, 2);
-    ASSERT_STR_EQ(tokens[0], "celery");
-    ASSERT_STR_EQ(tokens[1], "task");
-    for (int i = 0; i < n; i++)
-        free(tokens[i]);
-    PASS();
-}
 
 /* ── Decorator tags integration tests (enrichment_test.go ports) ─ */
 
@@ -28335,7 +28557,7 @@ TEST(decorator_tags_java_class_methods) {
     PASS();
 }
 
-/* ── Compile commands helpers (pass_compile_commands.c) ────────── */
+/* ── Compile commands helpers (compile_commands.rs) ────────────── */
 
 TEST(compile_commands_split_command) {
     char *args[16];
@@ -31521,67 +31743,6 @@ TEST(config_ext_negative) {
     PASS();
 }
 
-TEST(split_camel_basic) {
-    /* Basic camelCase splitting */
-    char *parts[16];
-    int n;
-
-    n = cbm_split_camel_case("getCamelCase", parts, 16);
-    ASSERT_EQ(n, 3);
-    ASSERT_STR_EQ(parts[0], "get");
-    ASSERT_STR_EQ(parts[1], "Camel");
-    ASSERT_STR_EQ(parts[2], "Case");
-    for (int i = 0; i < n; i++)
-        free(parts[i]);
-
-    PASS();
-}
-
-TEST(split_camel_single_word) {
-    /* Single lowercase word — no splits */
-    char *parts[16];
-    int n = cbm_split_camel_case("hello", parts, 16);
-    ASSERT_EQ(n, 1);
-    ASSERT_STR_EQ(parts[0], "hello");
-    for (int i = 0; i < n; i++)
-        free(parts[i]);
-    PASS();
-}
-
-TEST(split_camel_empty) {
-    /* Empty string — should return 0 or 1 empty part */
-    char *parts[16];
-    int n = cbm_split_camel_case("", parts, 16);
-    for (int i = 0; i < n; i++)
-        free(parts[i]);
-    /* Either 0 parts or 1 empty part is acceptable */
-    ASSERT_TRUE(n >= 0 && n <= 1);
-    PASS();
-}
-
-TEST(tokenize_decorator_login_required) {
-    /* @login_required → ["login", "required"] */
-    char *tokens[16];
-    int n = cbm_tokenize_decorator("@login_required", tokens, 16);
-    ASSERT_EQ(n, 2);
-    ASSERT_STR_EQ(tokens[0], "login");
-    ASSERT_STR_EQ(tokens[1], "required");
-    for (int i = 0; i < n; i++)
-        free(tokens[i]);
-    PASS();
-}
-
-TEST(tokenize_decorator_single) {
-    /* @Override → ["override"] */
-    char *tokens[16];
-    int n = cbm_tokenize_decorator("@Override", tokens, 16);
-    ASSERT_EQ(n, 1);
-    ASSERT_STR_EQ(tokens[0], "override");
-    for (int i = 0; i < n; i++)
-        free(tokens[i]);
-    PASS();
-}
-
 TEST(split_command_basic) {
     /* Basic command splitting with spaces */
     char *args[16];
@@ -33276,10 +33437,12 @@ static bool sem_same_rows(sqlite3 *a, sqlite3 *b, const char *sql, int *rows) {
         int ra = sqlite3_step(sa);
         int rb = sqlite3_step(sb);
         if (ra != rb) {
+            printf("  result row %d: first status=%d, second status=%d\n", *rows, ra, rb);
             same = false;
             break;
         }
         if (ra != SQLITE_ROW) {
+            same = ra == SQLITE_DONE;
             break;
         }
         int cols = sqlite3_column_count(sa);
@@ -33288,6 +33451,10 @@ static bool sem_same_rows(sqlite3 *a, sqlite3 *b, const char *sql, int *rows) {
             const unsigned char *vb = sqlite3_column_text(sb, c);
             same = (va == NULL) == (vb == NULL) &&
                    (!va || strcmp((const char *)va, (const char *)vb) == 0);
+            if (!same) {
+                printf("  result row %d column %d: first=%s, second=%s\n", *rows, c,
+                       va ? (const char *)va : "(null)", vb ? (const char *)vb : "(null)");
+            }
         }
         (*rows)++;
     }
@@ -33611,6 +33778,190 @@ static void write_doc_candidate_fixture(const char *tmp) {
                     "The mail config loader now validates missing fields and writes the mail "
                     "config back to disk after parsing, so a parsed mail config file always "
                     "carries every field it needs.\n");
+}
+
+typedef struct {
+    const char *name;
+    int functions;
+    const char *threshold;
+    bool identical_fingerprints;
+    int edges;
+} semantic_graph_case_t;
+
+static cbm_gbuf_t *semantic_bound_graph(const char *root, const semantic_graph_case_t *test) {
+    cbm_gbuf_t *graph = cbm_gbuf_new("sem-parity", root);
+    if (!graph) {
+        return NULL;
+    }
+    char props[1024];
+    if (test->identical_fingerprints) {
+        cbm_minhash_t fingerprint = {0};
+        char hex[CBM_MINHASH_HEX_BUF];
+        cbm_minhash_to_hex(&fingerprint, hex, sizeof(hex));
+        snprintf(props, sizeof(props), "{\"return_type\":\"Config\",\"fp\":\"%s\"}", hex);
+    } else {
+        snprintf(props, sizeof(props), "{\"return_type\":\"Config\"}");
+    }
+    for (int i = 0; i < test->functions; i++) {
+        int j = test->functions - i - 1;
+        /* Unique QNs, equal tokens. Each function's RI signature is zero,
+         * so every band has exactly test->functions entries. */
+        char qn[] = "sem.LoadConfig.!!!!!!!!";
+        for (int bit = 0; bit < 8; bit++) {
+            qn[sizeof(qn) - 2 - (size_t)bit] = (j & (1 << bit)) ? '@' : '!';
+        }
+        if (!cbm_gbuf_upsert_node(graph, j % 2 ? "Method" : "Function", "LoadConfig", qn,
+                                   "config.go", j + 1, j + 1, props)) {
+            cbm_gbuf_free(graph);
+            return NULL;
+        }
+    }
+    return graph;
+}
+
+static uint64_t semantic_edge_digest(uint64_t hash, const char *value) {
+    const unsigned char *bytes = (const unsigned char *)value;
+    do {
+        hash = (hash ^ *bytes) * UINT64_C(1099511628211);
+    } while (*bytes++);
+    return hash;
+}
+
+static int check_semantic_graph_case(const char *root, const semantic_graph_case_t *test) {
+    cbm_gbuf_t *graph = semantic_bound_graph(root, test);
+    ASSERT_NOT_NULL(graph);
+    cbm_pipeline_ctx_t ctx = {.gbuf = graph, .mode = CBM_MODE_FULL};
+    cbm_setenv("CBM_SEMANTIC_THRESHOLD", test->threshold, 1);
+    int rc = cbm_pipeline_pass_semantic_edges(&ctx);
+    cbm_unsetenv("CBM_SEMANTIC_THRESHOLD");
+    ASSERT_EQ(rc, 0);
+    const cbm_gbuf_edge_t **edges = NULL;
+    int n = 0;
+    ASSERT_EQ(cbm_gbuf_find_edges_by_type(graph, "SEMANTICALLY_RELATED", &edges, &n), 0);
+    ASSERT_EQ(n, test->edges);
+
+    uint64_t digest = UINT64_C(1469598103934665603);
+    int degrees[256] = {0};
+    for (int i = 0; i < n; i++) {
+        const cbm_gbuf_node_t *src = cbm_gbuf_find_by_id(graph, edges[i]->source_id);
+        const cbm_gbuf_node_t *tgt = cbm_gbuf_find_by_id(graph, edges[i]->target_id);
+        digest = semantic_edge_digest(digest, src->qualified_name);
+        digest = semantic_edge_digest(digest, tgt->qualified_name);
+        digest = semantic_edge_digest(digest, edges[i]->properties_json);
+        degrees[src->start_line]++;
+        degrees[tgt->start_line]++;
+        ASSERT_LTE(degrees[src->start_line], CBM_SEM_MAX_EDGES);
+        ASSERT_LTE(degrees[tgt->start_line], CBM_SEM_MAX_EDGES);
+    }
+    if (n) {
+        ASSERT_EQ(degrees[1], CBM_SEM_MAX_EDGES);
+        /* Exact ordered edge identities and property bytes from both native
+         * C-vs-Rust CI jobs for PR #562. */
+        ASSERT_EQ(digest, UINT64_C(0xe096bd5d83555912));
+    }
+    printf("  semantic regression %s passed: %d edges, ordered digest %016llx\n",
+           test->name, n, (unsigned long long)digest);
+    cbm_gbuf_free(graph);
+    return 0;
+}
+
+TEST(pipeline_semantic_edge_bounds) {
+    static const semantic_graph_case_t cases[] = {
+        {"empty", 0, "0.01", false, 0},
+        {"single", 1, "0.01", false, 0},
+        {"near copy", 2, "0.01", true, 0},
+        {"tied at bucket limit", 200, "0.01", false, 991},
+        {"overfull bucket", 201, "0.01", false, 0},
+        {"above every score", 200, "1", false, 0},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        ASSERT_EQ(check_semantic_graph_case("/tmp", &cases[i]), 0);
+    }
+    PASS();
+}
+
+static int index_semantic_fixture(const char *root, const char *database, cbm_index_mode_t mode,
+                                  const char *batch) {
+    cbm_pipeline_t *p = cbm_pipeline_new(root, database, mode);
+    if (!p) {
+        return -1;
+    }
+    if (!cbm_pipeline_set_project_name(p, "tmp-cbm_semparity-a1b2c3")) {
+        cbm_pipeline_free(p);
+        return -1;
+    }
+    cbm_pipeline_set_doc_candidates_enabled(p, true);
+    cbm_setenv("CBM_SEMANTIC_THRESHOLD", "0.3", 1);
+    if (batch) {
+        cbm_setenv("CBM_SEM_BATCH", batch, 1);
+    }
+    int rc = cbm_pipeline_run(p);
+    cbm_unsetenv("CBM_SEM_BATCH");
+    cbm_unsetenv("CBM_SEMANTIC_THRESHOLD");
+    cbm_pipeline_free(p);
+    return rc;
+}
+
+static int check_semantic_fixture(sqlite3 *full, sqlite3 *db, const char *name, bool doc_only) {
+    int edges = 0, vectors = 0, tokens = 0, docs = 0;
+    static const char edge_sql[] =
+        "SELECT s.qualified_name, t.qualified_name, e.properties FROM edges e "
+        "JOIN nodes s ON s.id = e.source_id JOIN nodes t ON t.id = e.target_id "
+        "WHERE e.type = 'SEMANTICALLY_RELATED' ORDER BY 1, 2";
+    ASSERT_TRUE(sem_same_rows(doc_only ? db : full, db, edge_sql, &edges));
+    ASSERT_EQ(edges, doc_only ? 0 : 66);
+    ASSERT_TRUE(sem_same_rows(full, db,
+                              "SELECT n.qualified_name, hex(v.vector) FROM node_vectors v "
+                              "JOIN nodes n ON n.id = v.node_id ORDER BY 1", &vectors));
+    ASSERT_EQ(vectors, 31);
+    ASSERT_TRUE(sem_same_rows(full, db,
+                              "SELECT token, hex(vector), printf('%!.26g',idf) "
+                              "FROM token_vectors ORDER BY 1", &tokens));
+    ASSERT_EQ(tokens, 48);
+    ASSERT_TRUE(sem_same_rows(full, db,
+                              "SELECT section_qn, target_qn, rank, printf('%!.26g',score), "
+                              "printf('%!.26g',p), evidence FROM doc_link_candidates ORDER BY 1, 2, 3, 6",
+                              &docs));
+    ASSERT_EQ(docs, 6);
+    printf("  semantic regression %s passed: %d edges, %d function vectors, %d token vectors, %d doc candidates\n",
+           name, edges, vectors, tokens, docs);
+    return 0;
+}
+
+TEST(pipeline_semantic_real_inputs) {
+    char tmp[256];
+    // A path-derived project name would put `user` in every function's tokens.
+    snprintf(tmp, sizeof(tmp), "/tmp/cbm_semparity_AbUser_XXXXXX");
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    write_doc_candidate_fixture(tmp);
+    static const struct {
+        const char *name;
+        cbm_index_mode_t mode;
+        const char *batch;
+    } cases[] = {
+        {"Go corpus", CBM_MODE_FULL, NULL},
+        {"Go corpus batched", CBM_MODE_MODERATE, "5"},
+        {"Go corpus doc only", CBM_MODE_FAST, NULL},
+    };
+    cbm_store_t *full = NULL;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        char path[512];
+        snprintf(path, sizeof(path), "%s/semantic%zu.db", tmp, i);
+        ASSERT_EQ(index_semantic_fixture(tmp, path, cases[i].mode, cases[i].batch), 0);
+        cbm_store_t *store = cbm_store_open_path(path);
+        ASSERT_NOT_NULL(store);
+        if (!full) {
+            full = store;
+        }
+        ASSERT_EQ(check_semantic_fixture(cbm_store_get_db(full), cbm_store_get_db(store),
+                                          cases[i].name, cases[i].mode == CBM_MODE_FAST), 0);
+        if (store != full) {
+            cbm_store_close(store);
+        }
+    }
+    cbm_store_close(full);
+    th_rmtree(tmp);
+    PASS();
 }
 
 /* Doc -> code candidates end to end: a full index publishes a section's
@@ -35490,6 +35841,8 @@ SUITE(pipeline) {
     /* Test detection */
     RUN_TEST(testdetect_is_test_file);
     RUN_TEST(testdetect_is_test_function);
+    RUN_TEST(testdetect_rules_regression);
+    RUN_TEST(tests_pass_regression);
     /* Implements pass (graph buffer based) */
     RUN_TEST(implements_creates_override);
     RUN_TEST(implements_no_match);
@@ -35603,9 +35956,6 @@ SUITE(pipeline) {
     RUN_TEST(configures_non_config_file_skipped);
     RUN_TEST(configures_full_pipeline_integration);
     /* HTTP link pipeline integration */
-    /* Enrichment helpers */
-    RUN_TEST(enrichment_split_camel_case);
-    RUN_TEST(enrichment_tokenize_decorator);
     /* Decorator tags integration */
     RUN_TEST(decorator_tags_python_auto_discovery);
     RUN_TEST(decorator_tags_java_class_methods);
@@ -35726,13 +36076,6 @@ SUITE(pipeline) {
     /* Config extension detection */
     RUN_TEST(config_ext_positive);
     RUN_TEST(config_ext_negative);
-    /* Camel case splitting */
-    RUN_TEST(split_camel_basic);
-    RUN_TEST(split_camel_single_word);
-    RUN_TEST(split_camel_empty);
-    /* Decorator tokenization */
-    RUN_TEST(tokenize_decorator_login_required);
-    RUN_TEST(tokenize_decorator_single);
     /* Command splitting */
     RUN_TEST(split_command_basic);
     RUN_TEST(split_command_quoted);
@@ -35771,6 +36114,8 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_semantic_batched_matches_unbatched);
     RUN_TEST(pipeline_semantic_pair_signals_never_change_the_graph);
     RUN_TEST(pipeline_semantic_edges_carry_p);
+    RUN_TEST(pipeline_semantic_edge_bounds);
+    RUN_TEST(pipeline_semantic_real_inputs);
     RUN_TEST(pipeline_doc_candidates_published_and_kept_by_delta);
     RUN_TEST(pipeline_doc_candidates_off_stores_none_and_keeps_graph);
     RUN_TEST(pipeline_doc_candidates_off_clears_rows_on_delta);

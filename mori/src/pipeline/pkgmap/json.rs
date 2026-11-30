@@ -7,10 +7,10 @@ use std::ptr::NonNull;
 
 use super::c_bytes;
 
-pub(super) struct Document(NonNull<c_void>);
+pub(crate) struct Document(NonNull<c_void>);
 
 #[derive(Clone, Copy)]
-pub(super) struct Value<'a>(*const c_void, PhantomData<&'a Document>);
+pub(crate) struct Value<'a>(*const c_void, PhantomData<&'a Document>);
 
 impl Document {
     pub fn read(bytes: &[u8]) -> Option<Self> {
@@ -44,6 +44,16 @@ impl<'a> Value<'a> {
 
     pub fn string(self) -> Option<&'a [u8]> {
         unsafe { c_bytes(cbm_pkgmap_json_string(self.0)) }
+    }
+
+    pub fn c_string(self) -> Option<&'a CStr> {
+        let string = unsafe { cbm_pkgmap_json_string(self.0) };
+        // The string is NUL-terminated and owned by the borrowed Document.
+        (!string.is_null()).then(|| unsafe { CStr::from_ptr(string) })
+    }
+
+    pub fn is_missing(self) -> bool {
+        self.0.is_null()
     }
 
     pub fn pairs(self) -> impl Iterator<Item = (Self, Self)> + 'a {
@@ -99,12 +109,14 @@ impl<'a> Value<'a> {
 
     pub fn array(self) -> Option<impl ExactSizeIterator<Item = Self>> {
         let mut size = 0;
-        if !unsafe { cbm_pkgmap_json_array_size(self.0, &mut size) } {
+        let mut next = std::ptr::null();
+        if !unsafe { cbm_pkgmap_json_array_first(self.0, &mut size, &mut next) }
+        {
             return None;
         }
-        Some((0..size).map(move |index| {
+        Some((0..size).map(move |_| {
             Self(
-                unsafe { cbm_pkgmap_json_array_at(self.0, index) },
+                unsafe { cbm_pkgmap_json_array_next(&mut next) },
                 PhantomData,
             )
         }))
@@ -201,14 +213,12 @@ unsafe extern "C" {
     fn cbm_pkgmap_json_len(value: *const c_void) -> usize;
     fn cbm_pkgmap_json_int(value: *const c_void, number: *mut c_int) -> bool;
     fn cbm_pkgmap_json_bool(value: *const c_void, boolean: *mut bool) -> bool;
-    fn cbm_pkgmap_json_array_size(
+    fn cbm_pkgmap_json_array_first(
         value: *const c_void,
         count: *mut usize,
+        next: *mut *const c_void,
     ) -> bool;
-    fn cbm_pkgmap_json_array_at(
-        value: *const c_void,
-        index: usize,
-    ) -> *const c_void;
+    fn cbm_pkgmap_json_array_next(next: *mut *const c_void) -> *const c_void;
     fn yyjson_mut_doc_new(alloc: *const c_void) -> *mut c_void;
     fn yyjson_mut_doc_free(doc: *mut c_void);
     fn yyjson_val_mut_copy(

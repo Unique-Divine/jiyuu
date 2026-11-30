@@ -21,6 +21,201 @@ static CBMFileResult *extract_py(const char *source) {
                             "test", "main.py", 0, NULL, NULL);
 }
 
+static int check_builtin_defs(const char *source, int source_defs, bool duplicate_len) {
+    static const struct {
+        const char *qn;
+        const char *label;
+    } expected[] = {
+        {"builtins.len", "Function"},
+        {"builtins.print", "Function"},
+        {"builtins.str", "Class"},
+        {"builtins.int", "Class"},
+        {"builtins.list", "Class"},
+        {"builtins.dict", "Class"},
+        {"builtins.range", "Class"},
+        {"builtins.str.upper", "Method"},
+        {"builtins.str.lower", "Method"},
+        {"builtins.list.append", "Method"},
+        {"builtins.list.pop", "Method"},
+        {"builtins.dict.get", "Method"},
+    };
+    const int builtin_count = (int)(sizeof(expected) / sizeof(expected[0]));
+    CBMFileResult *result =
+        cbm_extract_file(source, (int)strlen(source), CBM_LANG_PYTHON,
+                         "builtins", "__init__.py", 0, NULL, NULL);
+    ASSERT_NOT_NULL(result);
+    ASSERT(!result->has_error);
+    ASSERT(!result->lsp_skipped);
+    ASSERT_EQ(result->defs.count, source_defs + builtin_count);
+    ASSERT_STR_EQ(result->defs.items[0].qualified_name, "builtins.__init__");
+
+    for (int i = 0; i < source_defs; i++) {
+        ASSERT_STR_EQ(result->defs.items[i].file_path, "__init__.py");
+    }
+    for (int i = 0; i < builtin_count; i++) {
+        const CBMDefinition *def = &result->defs.items[source_defs + i];
+        ASSERT_STR_EQ(def->qualified_name, expected[i].qn);
+        ASSERT_STR_EQ(def->name, strrchr(expected[i].qn, '.') + 1);
+        ASSERT_STR_EQ(def->label, expected[i].label);
+        ASSERT_STR_EQ(def->file_path, "<python-builtins>");
+        ASSERT_EQ(def->start_line, 1);
+        ASSERT_EQ(def->end_line, 1);
+        ASSERT_NULL(def->signature);
+        ASSERT_NULL(def->parent_class);
+        ASSERT(!def->is_exported);
+    }
+
+    if (duplicate_len) {
+        ASSERT_STR_EQ(result->defs.items[1].qualified_name, "builtins.len");
+    }
+    cbm_free_result(result);
+    PASS();
+}
+
+TEST(pylsp_builtin_defs_empty_file) {
+    return check_builtin_defs("", 1, false);
+}
+
+TEST(pylsp_builtin_defs_duplicate_qn) {
+    return check_builtin_defs("def len(values): return 0\n", 2, true);
+}
+
+TEST(pylsp_builtin_defs_grow_array) {
+    // 31 functions and the module fill the first definition allocation.
+    char source[1024] = {0};
+    size_t used = 0;
+    for (int i = 0; i < 31; i++) {
+        int n = snprintf(source + used, sizeof(source) - used,
+                         "def f%d(): return len([])\n", i);
+        ASSERT(n > 0 && (size_t)n < sizeof(source) - used);
+        used += (size_t)n;
+    }
+    return check_builtin_defs(source, 32, false);
+}
+
+static bool registry_names_equal(const char **left, const char *const *right) {
+    if (!left || !right)
+        return left == right;
+    while (*left && *right) {
+        if (strcmp(*left++, *right++) != 0)
+            return false;
+    }
+    return !*left && !*right;
+}
+
+static bool registry_named_types_match(const CBMType **types, const char *const *names) {
+    if (!types || !names)
+        return !types && !names;
+    while (*types && *names) {
+        if ((*types)->kind != CBM_TYPE_NAMED || !(*types)->data.named.qualified_name ||
+            strcmp((*types)->data.named.qualified_name, *names) != 0)
+            return false;
+        types++;
+        names++;
+    }
+    return !*types && !*names;
+}
+
+typedef struct {
+    const char *const *bases;
+    const char *const *methods;
+    const char *const *field_names;
+    const char *const *field_types;
+    const char *const *returns;
+} RegistryTextExpected;
+
+static int check_registry_text(const char *bases, const char *methods, const char *fields,
+                               const char *returns, RegistryTextExpected expected) {
+    CBMLSPDef defs[] = {
+        {.qualified_name = "pkg.model.Widget",
+         .short_name = "Widget",
+         .label = "Class",
+         .lang = CBM_LANG_PYTHON,
+         .embedded_types = bases,
+         .method_names_str = methods,
+         .field_defs = fields},
+        {.qualified_name = "pkg.model.make",
+         .short_name = "make",
+         .label = "Function",
+         .def_module_qn = "pkg.model",
+         .lang = CBM_LANG_PYTHON,
+         .return_types = returns},
+    };
+
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    ASSERT(cbm_py_lsp_test_register_defs(&arena, &registry, defs, 2));
+    const CBMRegisteredType *cls = cbm_registry_lookup_type(&registry, defs[0].qualified_name);
+    const CBMRegisteredFunc *fn = cbm_registry_lookup_func(&registry, defs[1].qualified_name);
+    ASSERT_NOT_NULL(cls);
+    ASSERT_NOT_NULL(fn);
+    ASSERT_NOT_NULL(fn->signature);
+    ASSERT_EQ(fn->signature->kind, CBM_TYPE_FUNC);
+
+    ASSERT(registry_names_equal(cls->embedded_types, expected.bases));
+    ASSERT(registry_names_equal(cls->method_names, expected.methods));
+    ASSERT(registry_names_equal(cls->field_names, expected.field_names));
+    ASSERT(registry_named_types_match(cls->field_types, expected.field_types));
+    ASSERT(registry_named_types_match(fn->signature->data.func.return_types, expected.returns));
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+TEST(pylsp_registry_text_empty) {
+    RegistryTextExpected empty = {0};
+    ASSERT_EQ(check_registry_text(NULL, NULL, NULL, NULL, empty), 0);
+    ASSERT_EQ(check_registry_text("", "", "", "", empty), 0);
+    return check_registry_text("", "", ":missing_name|bad|missing_type:", "", empty);
+}
+
+TEST(pylsp_registry_text_order_and_duplicates) {
+    const char *bases[] = {"pkg.Base", "", "pkg.Base", "", NULL};
+    const char *methods[] = {"", "run", "done", "run", NULL};
+    const char *field_names[] = {"item", "item", "other", NULL};
+    const char *field_types[] = {"pkg.Item", "pkg.Changed", "pkg.A:B", NULL};
+    const char *returns[] = {"pkg.Item", "", "pkg.Item", "", NULL};
+    RegistryTextExpected expected = {
+        .bases = bases,
+        .methods = methods,
+        .field_names = field_names,
+        .field_types = field_types,
+        .returns = returns,
+    };
+    return check_registry_text("pkg.Base||pkg.Base|", "|run|done|run",
+                                "item:pkg.Item||bad|item:pkg.Changed|other:pkg.A:B|",
+                                "pkg.Item||pkg.Item|", expected);
+}
+
+TEST(pylsp_registry_text_long_lists) {
+    enum { FIELD_COUNT = 128, PIPE_COUNT = 256 };
+    static const char field[] = "item:pkg.Item|";
+    char fields[FIELD_COUNT * (sizeof(field) - 1) + 1];
+    const char *field_names[FIELD_COUNT + 1] = {0};
+    const char *field_types[FIELD_COUNT + 1] = {0};
+    for (size_t i = 0; i < FIELD_COUNT; ++i) {
+        memcpy(fields + i * (sizeof(field) - 1), field, sizeof(field) - 1);
+        field_names[i] = "item";
+        field_types[i] = "pkg.Item";
+    }
+    fields[sizeof(fields) - 1] = '\0';
+    char pipes[PIPE_COUNT + 1];
+    memset(pipes, '|', sizeof(pipes) - 1);
+    pipes[sizeof(pipes) - 1] = '\0';
+    const char *pipe_parts[PIPE_COUNT + 2] = {0};
+    for (int i = 0; i <= PIPE_COUNT; ++i)
+        pipe_parts[i] = "";
+    RegistryTextExpected expected = {
+        .bases = pipe_parts,
+        .methods = pipe_parts,
+        .field_names = field_names,
+        .field_types = field_types,
+        .returns = pipe_parts,
+    };
+    return check_registry_text(pipes, pipes, fields, pipes, expected);
+}
+
 static int find_resolved(const CBMFileResult *r, const char *callerSub, const char *calleeSub) {
     for (int i = 0; i < r->resolved_calls.count; i++) {
         const CBMResolvedCall *rc = &r->resolved_calls.items[i];
@@ -659,6 +854,23 @@ TEST(pylsp_super_call) {
     PASS();
 }
 
+TEST(pylsp_c3_diamond_and_super_use_same_order) {
+    CBMFileResult *r = extract_py(
+        "class Root:\n"
+        "    def work(self): pass\n"
+        "class Left(Root): pass\n"
+        "class Right(Root):\n"
+        "    def work(self): pass\n"
+        "class Child(Left, Right):\n"
+        "    def direct(self): self.work()\n"
+        "    def via_super(self): super().work()\n");
+    ASSERT_NOT_NULL(r);
+    ASSERT_GTE(find_resolved(r, "Child.direct", "Right.work"), 0);
+    ASSERT_GTE(find_resolved(r, "Child.via_super", "Right.work"), 0);
+    cbm_free_result(r);
+    PASS();
+}
+
 TEST(pylsp_multi_inheritance_first_base) {
     CBMFileResult *r = extract_py(
         "class A:\n"
@@ -881,6 +1093,139 @@ TEST(pylsp_crossfile_typed_field_shared_registry) {
     PASS();
 }
 
+
+static int check_mutable_fields(const char *source, const char *callee) {
+    CBMFileResult *result = extract_py(source);
+
+    ASSERT_NOT_NULL(result);
+    ASSERT(!result->has_error && !result->lsp_skipped);
+    if (callee)
+        ASSERT_GTE(find_resolved(result, "use", callee), 0);
+    else
+        ASSERT_EQ(result->resolved_calls.count, 0);
+
+    cbm_free_result(result);
+    PASS();
+}
+
+TEST(pylsp_fields_empty) {
+    return check_mutable_fields("", NULL);
+}
+
+TEST(pylsp_fields_mutable_overwrite) {
+    static const char source[] =
+        "class First:\n"
+        "    def done(self): return 1\n"
+        "class Second:\n"
+        "    def done(self): return 2\n"
+        "class Base:\n"
+        "    part: First\n"
+        "class Receiver(Base):\n"
+        "    def __init__(self):\n"
+        "        self.part = First()\n"
+        "        self.part = Second()\n"
+        "    def use(self): return self.part.done()\n";
+    return check_mutable_fields(source, "Second.done");
+}
+
+TEST(pylsp_fields_sealed_overlay_growth) {
+    CBMArena registry_arena;
+    cbm_arena_init(&registry_arena);
+    CBMLSPDef defs[] = {
+        {.qualified_name = "test.main.Item",
+         .short_name = "Item",
+         .label = "Class",
+         .def_module_qn = "test.main",
+         .lang = CBM_LANG_PYTHON},
+        {.qualified_name = "test.main.Item.work",
+         .short_name = "work",
+         .label = "Method",
+         .receiver_type = "test.main.Item",
+         .def_module_qn = "test.main",
+         .lang = CBM_LANG_PYTHON},
+        {.qualified_name = "test.main.Other",
+         .short_name = "Other",
+         .label = "Class",
+         .def_module_qn = "test.main",
+         .lang = CBM_LANG_PYTHON},
+        {.qualified_name = "test.main.Owner",
+         .short_name = "Owner",
+         .label = "Class",
+         .def_module_qn = "test.main",
+         .lang = CBM_LANG_PYTHON},
+    };
+    CBMTypeRegistry *reg =
+        cbm_py_build_cross_registry(&registry_arena, defs, (int)(sizeof(defs) / sizeof(*defs)));
+    ASSERT_NOT_NULL(reg);
+    ASSERT(reg->read_only);
+    const CBMRegisteredType *owner = cbm_registry_lookup_type(reg, "test.main.Owner");
+    ASSERT_NOT_NULL(owner);
+    ASSERT_NULL(owner->field_names);
+
+    char source[1024] = "class Owner:\n    def __init__(self):\n";
+    size_t used = strlen(source);
+    for (int i = 0; i < 17; i++) {
+        int count = snprintf(source + used, sizeof(source) - used,
+                             "        self.field%d = Other()\n", i);
+        ASSERT(count > 0 && (size_t)count < sizeof(source) - used);
+        used += (size_t)count;
+    }
+    static const char suffix[] =
+        "        self.field0 = Item()\n"
+        "        self.field16 = Item()\n"
+        "    def use(self):\n"
+        "        self.field0.work()\n"
+        "        self.field16.work()\n";
+    ASSERT(used + sizeof(suffix) <= sizeof(source));
+    memcpy(source + used, suffix, sizeof(suffix));
+
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMResolvedCallArray result = {0};
+    ASSERT(cbm_run_py_lsp_cross_with_registry(
+        &arena, source, (int)strlen(source), "test.main", reg, NULL, NULL, 0, NULL, &result, NULL));
+    int calls = 0;
+    for (int i = 0; i < result.count; i++)
+        calls += strcmp(result.items[i].callee_qn, "test.main.Item.work") == 0;
+    ASSERT_EQ(calls, 2);
+    ASSERT_NULL(owner->field_names);
+    ASSERT_NULL(owner->field_types);
+    cbm_arena_destroy(&arena);
+    cbm_arena_destroy(&registry_arena);
+    PASS();
+}
+
+
+TEST(pylsp_fields_base_depth) {
+    static const char prefix[] =
+        "class Item:\n"
+        "    def work(self): return 1\n"
+        "class C0:\n"
+        "    part: Item\n";
+    char source[2048] = {0};
+    memcpy(source, prefix, sizeof(prefix));
+    size_t used = sizeof(prefix) - 1;
+    for (int i = 1; i <= CBM_LSP_MAX_LOOKUP_DEPTH + 1; i++) {
+        int count = snprintf(source + used, sizeof(source) - used,
+                             "class C%d(C%d): pass\n", i, i - 1);
+        ASSERT(count > 0 && (size_t)count < sizeof(source) - used);
+        used += (size_t)count;
+    }
+    int count = snprintf(source + used, sizeof(source) - used,
+                         "def within(value: C%d): return value.part.work()\n"
+                         "def outside(value: C%d): return value.part.work()\n",
+                         CBM_LSP_MAX_LOOKUP_DEPTH, CBM_LSP_MAX_LOOKUP_DEPTH + 1);
+    ASSERT(count > 0 && (size_t)count < sizeof(source) - used);
+
+    CBMFileResult *result = extract_py(source);
+    ASSERT_NOT_NULL(result);
+    ASSERT(!result->has_error && !result->lsp_skipped);
+    ASSERT_GTE(find_resolved(result, "within", "Item.work"), 0);
+    ASSERT_EQ(find_resolved(result, "outside", "Item.work"), -1);
+    cbm_free_result(result);
+    PASS();
+}
+
 /* Graph-quality guard for the Python seal fix (per-file field overlay). In the
  * FUSED path the shared Tier-2 registry is read_only, so `self.b = Bar()` can no
  * longer be recorded by mutating the shared registry; it is recorded in the per-file
@@ -934,6 +1279,136 @@ TEST(pylsp_fused_self_attr_chain_via_overlay) {
     ASSERT_NOT_NULL(foo);
     ASSERT_TRUE(foo->field_names == NULL);
 
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+
+static int check_source_registry(const char *source, const char *callee) {
+    CBMFileResult *result = extract_py(source);
+    ASSERT_NOT_NULL(result);
+    ASSERT(!result->has_error && !result->lsp_skipped);
+    if (callee)
+        ASSERT_GTE(find_resolved(result, "use", callee), 0);
+    else
+        ASSERT_EQ(result->resolved_calls.count, 0);
+    cbm_free_result(result);
+    PASS();
+}
+
+TEST(pylsp_registry_registration_empty) {
+    return check_source_registry("", NULL);
+}
+
+TEST(pylsp_registry_registration_source_bases) {
+    static const char source[] =
+        "class A0: pass\n"
+        "class A1: pass\n"
+        "class A2: pass\n"
+        "class A3: pass\n"
+        "class A4: pass\n"
+        "class A5: pass\n"
+        "class A6: pass\n"
+        "class A7: pass\n"
+        "class A8: pass\n"
+        "class A9:\n"
+        "    def work(self): return 1\n"
+        "class Meta(type): pass\n"
+        "class Child(A0[tuple[int, str]], A1, A2, A3, A4, A5, A6, A7, A8, A9, metaclass=Meta): pass\n"
+        "def use(child: Child): child.work()\n";
+    return check_source_registry(source, "A9.work");
+}
+
+TEST(pylsp_registry_registration_source_signature) {
+    static const char source[] =
+        "class Item:\n"
+        "    def work(self): return 1\n"
+        "def make(item: Item) -> list[Item]:\n"
+        "    return [item]\n"
+        "def use(item: Item):\n"
+        "    for row in make(item): row.work()\n";
+    return check_source_registry(source, "Item.work");
+}
+
+TEST(pylsp_registry_registration_cross_order) {
+    const char *params[] = {"Value", "list[Value]"};
+    const char *decorators[] = {"@classmethod", NULL};
+    CBMLSPDef defs[] = {
+        {.qualified_name = "pkg.A.make",
+         .short_name = "make",
+         .label = "Method",
+         .receiver_type = "pkg.A",
+         .def_module_qn = "pkg.__init__",
+         .return_types = "pkg.Value|pkg.A",
+         .signature_param_types = params,
+         .signature_param_count = 2,
+         .lang = CBM_LANG_PYTHON,
+         .decorators = decorators},
+        {.qualified_name = "pkg.A",
+         .short_name = "A",
+         .label = "Class",
+         .embedded_types = "pkg.Base|pkg.Other",
+         .field_defs = "part:pkg.Value|ignored|name:builtins.str",
+         .method_names_str = "make|work",
+         .lang = CBM_LANG_PYTHON},
+        {.qualified_name = "pkg.Protocol",
+         .short_name = "Protocol",
+         .label = "Protocol",
+         .lang = CBM_LANG_PYTHON},
+        {.qualified_name = "pkg.A.make",
+         .short_name = "make",
+         .label = "Method",
+         .receiver_type = "pkg.A",
+         .lang = CBM_LANG_PYTHON},
+        {.qualified_name = "pkg.Filtered",
+         .short_name = "Filtered",
+         .label = "Class",
+         .lang = CBM_LANG_GO},
+    };
+    const int count = (int)(sizeof(defs) / sizeof(*defs));
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry *reg = cbm_py_build_cross_registry(&arena, defs, count);
+    CBMTypeRegistry *base = cbm_py_build_cross_registry(&arena, NULL, 0);
+    ASSERT_NOT_NULL(reg);
+    ASSERT_NOT_NULL(base);
+    ASSERT(reg->read_only);
+    ASSERT_EQ(reg->type_count, base->type_count + 3);
+    ASSERT_EQ(reg->func_count, base->func_count + 2);
+    const CBMRegisteredType *placeholder = &reg->types[base->type_count];
+    ASSERT_STR_EQ(placeholder->qualified_name, "pkg.A");
+    ASSERT_NULL(placeholder->field_names);
+    const CBMRegisteredType *type = placeholder + 1;
+    ASSERT_STR_EQ(type->qualified_name, "pkg.A");
+    const char *bases[] = {"pkg.Base", "pkg.Other", NULL};
+    const char *methods[] = {"make", "work", NULL};
+    const char *fields[] = {"part", "name", NULL};
+    const char *field_types[] = {"pkg.Value", "builtins.str", NULL};
+    const char *returns[] = {"pkg.Value", "pkg.A", NULL};
+    ASSERT(registry_names_equal(type->embedded_types, bases));
+    ASSERT(registry_names_equal(type->method_names, methods));
+    ASSERT(registry_names_equal(type->field_names, fields));
+    ASSERT(registry_named_types_match(type->field_types, field_types));
+    const CBMRegisteredType *protocol = cbm_registry_lookup_type(reg, "pkg.Protocol");
+    ASSERT_NOT_NULL(protocol);
+    ASSERT(protocol->is_interface);
+    ASSERT_NULL(cbm_registry_lookup_type(reg, "pkg.Filtered"));
+    const CBMRegisteredFunc *make = &reg->funcs[base->func_count];
+    ASSERT_STR_EQ(make->qualified_name, "pkg.A.make");
+    ASSERT(make->flags & CBM_FUNC_FLAG_AMBIGUOUS_BINDING);
+    ASSERT(make->flags & CBM_FUNC_FLAG_CLASSMETHOD);
+    ASSERT_NOT_NULL(make->signature);
+    ASSERT_EQ(make->signature->kind, CBM_TYPE_FUNC);
+    ASSERT(registry_named_types_match(make->signature->data.func.return_types, returns));
+
+    CBMTypeRegistry fallback;
+    cbm_registry_init(&fallback, &arena);
+    ASSERT(cbm_py_lsp_test_register_defs(&arena, &fallback, defs, count));
+    ASSERT_EQ(fallback.type_count, 3);
+    ASSERT_EQ(fallback.func_count, 2);
+    ASSERT_STR_EQ(fallback.types[0].qualified_name, "pkg.A");
+    ASSERT(registry_names_equal(fallback.types[0].field_names, fields));
+    ASSERT_NOT_NULL(cbm_registry_lookup_type(&fallback, "pkg.Filtered"));
     cbm_arena_destroy(&arena);
     PASS();
 }
@@ -1022,6 +1497,101 @@ TEST(pylsp_cross_registry_interleaved_order) {
     cbm_arena_destroy(&arena);
     PASS();
 }
+
+
+static int check_module_lookup(const char *source, const char *module, CBMLSPDef *defs,
+                               int count, const char **names, const char **qns, int imports,
+                               const char *target, const char *excluded, int expected) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMResolvedCallArray output = {0};
+    CBMLSPStatus status = cbm_run_py_lsp_cross_status(
+        &arena, source, (int)strlen(source), module, defs, count, names, qns, imports,
+        NULL, &output, NULL);
+    ASSERT_EQ(status, CBM_LSP_COMPLETE);
+    if (target) {
+        int found = 0;
+        for (int i = 0; i < output.count; i++) {
+            const CBMResolvedCall *row = &output.items[i];
+            if (row->kind == CBM_RESOLVED_INVOCATION && row->callee_qn &&
+                strcmp(row->callee_qn, target) == 0)
+                found++;
+        }
+        ASSERT_EQ(found, expected);
+    } else {
+        ASSERT_EQ(output.count, expected);
+    }
+    if (excluded)
+        ASSERT_EQ(find_resolved_arr(&output, module, excluded), -1);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+TEST(pylsp_namespace_lookup_empty) {
+    return check_module_lookup("", "project.use", NULL, 0, NULL, NULL, 0, NULL, NULL, 0);
+}
+
+TEST(pylsp_namespace_lookup_package_before_root) {
+    static const char source[] = "import helper\ndef use(): return helper.run()\n";
+    CBMLSPDef defs[] = {
+        {.qualified_name = "project.pkg.helper.run",
+         .short_name = "run",
+         .label = "Function",
+         .def_module_qn = "project.pkg.helper",
+         .lang = CBM_LANG_PYTHON},
+        {.qualified_name = "project.helper.run",
+         .short_name = "run",
+         .label = "Function",
+         .def_module_qn = "project.helper",
+         .lang = CBM_LANG_PYTHON},
+    };
+    const char *names[] = {"helper"};
+    const char *qns[] = {"helper"};
+    return check_module_lookup(source, "project.pkg.use", defs, 2, names, qns, 1,
+                               "project.pkg.helper.run", "project.helper.run", 1);
+}
+
+TEST(pylsp_namespace_lookup_root_fallback) {
+    static const char source[] = "import helper\ndef use(): return helper.run()\n";
+    CBMLSPDef defs[] = {
+        {.qualified_name = "project.helper.run",
+         .short_name = "run",
+         .label = "Function",
+         .def_module_qn = "project.helper",
+         .lang = CBM_LANG_PYTHON},
+    };
+    const char *names[] = {"helper"};
+    const char *qns[] = {"helper"};
+    return check_module_lookup(source, "project.pkg.use", defs, 1, names, qns, 1,
+                               "project.helper.run", NULL, 1);
+}
+
+TEST(pylsp_namespace_lookup_reexport) {
+    static const char source[] =
+        "import pkg as p\n"
+        "p.alias()\n"
+        "from pkg import alias\n"
+        "alias()\n";
+    CBMLSPDef defs[] = {
+        {.qualified_name = "project.pkg.child.run",
+         .short_name = "run",
+         .label = "Function",
+         .def_module_qn = "project.pkg.child",
+         .lang = CBM_LANG_PYTHON},
+        {.qualified_name = "project.pkg.alias",
+         .short_name = "alias",
+         .label = "PyReexport",
+         .receiver_type = "project.pkg.child",
+         .def_module_qn = "project.pkg.__init__",
+         .method_names_str = "run",
+         .lang = CBM_LANG_PYTHON},
+    };
+    const char *names[] = {"p", "alias"};
+    const char *qns[] = {"project.pkg", "project.pkg.alias"};
+    return check_module_lookup(source, "project.use", defs, 2, names, qns, 2,
+                               "project.pkg.child.run", NULL, 2);
+}
+
 
 /* Issue #228: a class/static method invoked directly on a CROSS-FILE imported
  * class name — ActionRecordX.build_from_text(...) — produced no CALLS edge, so
@@ -1353,6 +1923,217 @@ static PyImportReferenceCounts pylsp_import_reference_counts(
     }
     cbm_arena_destroy(&arena);
     return counts;
+}
+
+static int check_import_binding(const char *source, const char *local, const char *qn,
+                                const char *first_target, const char *second_target,
+                                int expected_first) {
+    PyImportReferenceCounts counts =
+        pylsp_import_reference_counts(source, local, qn, first_target, second_target);
+    ASSERT_EQ(counts.first_target, expected_first);
+    ASSERT_EQ(counts.second_target, 0);
+    PASS();
+}
+
+
+static int check_import_row_source(const char *source, int min_resolved) {
+    CBMFileResult *result = extract_py(source);
+    ASSERT_NOT_NULL(result);
+    ASSERT(!result->has_error && !result->lsp_skipped);
+    ASSERT_GTE(result->resolved_calls.count, min_resolved);
+    cbm_free_result(result);
+    PASS();
+}
+
+TEST(pylsp_import_rows_empty) {
+    return check_import_row_source("", 0);
+}
+
+TEST(pylsp_import_rows_dotted_prefixes) {
+    static const char source[] =
+        "import xml.etree.ElementTree\n"
+        "import xml.etree.ElementTree as Elem\n"
+        "from pathlib import Path as P\n"
+        "from typing import TYPE_CHECKING\n"
+        "if TYPE_CHECKING:\n"
+        "    from pathlib import Path as CheckedPath\n"
+        "def use():\n"
+        "    xml.etree.ElementTree.fromstring('<root/>')\n"
+        "    Elem.fromstring('<root/>')\n"
+        "    return P('.')\n"
+        "def check(path: CheckedPath): return path.exists()\n";
+    return check_import_row_source(source, 0);
+}
+
+TEST(pylsp_import_rows_capacity) {
+    char source[4096] = {0};
+    size_t offset = 0;
+    for (int i = 0; i < 64; i++) {
+        int n = snprintf(source + offset, sizeof(source) - offset,
+                         "import source%d.part.module as alias%d\n", i, i);
+        ASSERT(n > 0 && (size_t)n < sizeof(source) - offset);
+        offset += (size_t)n;
+    }
+    static const char suffix[] = "def target(): return 1\nvalue = target()\n";
+    ASSERT(offset + sizeof(suffix) <= sizeof(source));
+    memcpy(source + offset, suffix, sizeof(suffix));
+    return check_import_row_source(source, 1);
+}
+
+TEST(pylsp_import_rows_rebinding) {
+    static const char source[] =
+        "from library import first as selected\n"
+        "before = selected()\n"
+        "from library import second as selected\n"
+        "after = selected()\n";
+    CBMLSPDef defs[] = {
+        {.qualified_name = "project.library.first",
+         .short_name = "first",
+         .label = "Function",
+         .def_module_qn = "project.library",
+         .lang = CBM_LANG_PYTHON},
+        {.qualified_name = "project.library.second",
+         .short_name = "second",
+         .label = "Function",
+         .def_module_qn = "project.library",
+         .lang = CBM_LANG_PYTHON},
+    };
+    const char *names[] = {"selected", "selected"};
+    const char *qns[] = {"project.library.first", "project.library.second"};
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMResolvedCallArray output = {0};
+    CBMLSPStatus status = cbm_run_py_lsp_cross_status(
+        &arena, source, (int)(sizeof(source) - 1), "project.use", defs, 2,
+        names, qns, 2, NULL, &output, NULL);
+    ASSERT_EQ(status, CBM_LSP_COMPLETE);
+    int first = find_resolved_arr(&output, "project.use", "project.library.first");
+    int second = find_resolved_arr(&output, "project.use", "project.library.second");
+    ASSERT(first >= 0 && second > first);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+static int check_import_lookup(const char *source, const char **names, const char **qns,
+                               int count, const char *target, CBMResolvedKind kind, int matches) {
+    CBMLSPDef defs[] = {
+        {.qualified_name = "project.target.handler", .short_name = "handler",
+         .label = "Function", .def_module_qn = "project.target", .lang = CBM_LANG_PYTHON},
+        {.qualified_name = "project.target.target", .short_name = "target",
+         .label = "Function", .def_module_qn = "project.target", .lang = CBM_LANG_PYTHON},
+        {.qualified_name = "project.use.accept", .short_name = "accept",
+         .label = "Function", .def_module_qn = "project.use", .lang = CBM_LANG_PYTHON},
+    };
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMResolvedCallArray output = {0};
+    CBMLSPStatus status = cbm_run_py_lsp_cross_status(
+        &arena, source, (int)strlen(source), "project.use", defs, 3,
+        names, qns, count, NULL, &output, NULL);
+    ASSERT_EQ(status, CBM_LSP_COMPLETE);
+    int found = 0;
+    for (int i = 0; i < output.count; i++) {
+        const CBMResolvedCall *actual = &output.items[i];
+        if (actual->kind == kind && actual->callee_qn &&
+            (!target || strcmp(actual->callee_qn, target) == 0))
+            found++;
+    }
+    ASSERT_EQ(found, matches);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+TEST(pylsp_import_lookup_empty) {
+    return check_import_lookup("\n", NULL, NULL, 0, NULL, CBM_RESOLVED_INVOCATION, 0);
+}
+
+TEST(pylsp_import_lookup_dotted_root) {
+    const char *names[] = {"os"};
+    const char *qns[] = {"os.path"};
+    return check_import_lookup("import os.path\ndef use(): return os.path.join('a', 'b')\n",
+                               names, qns, 1, "os.path.join", CBM_RESOLVED_INVOCATION, 1);
+}
+
+TEST(pylsp_import_lookup_named_alias) {
+    const char *names[] = {"target"};
+    const char *qns[] = {"project.target"};
+    return check_import_lookup("from target import handler as target\n"
+                               "def accept(fn): pass\n"
+                               "def use(): accept(target)\n",
+                               names, qns, 1, "project.target.handler",
+                               CBM_RESOLVED_CALL_REFERENCE, 1);
+}
+
+TEST(pylsp_import_lookup_conflicting_forms) {
+    const char *names[] = {"callback", "callback"};
+    const char *qns[] = {"project.target", "project.target.handler"};
+    return check_import_lookup("from target import handler as callback\n"
+                               "import target.handler as callback\n"
+                               "def accept(fn): pass\n"
+                               "def use(): accept(callback)\n",
+                               names, qns, 2, NULL, CBM_RESOLVED_CALL_REFERENCE, 0);
+}
+
+
+TEST(pylsp_import_binding_aliases) {
+    static const char from_source[] =
+        "from target import handler as target\n"
+        "def accept(fn): pass\n"
+        "def crossArgument():\n"
+        "    accept(target)\n";
+    static const char direct_source[] =
+        "import target.handler as handler\n"
+        "def accept(fn): pass\n"
+        "def crossArgument():\n"
+        "    accept(handler)\n";
+    ASSERT_EQ(check_import_binding(from_source, "target", "project.target",
+                                     "project.target.handler", "project.target.target", 1), 0);
+    return check_import_binding(direct_source, "handler", "project.target.handler",
+                                   "project.target.handler", NULL, 0);
+}
+
+TEST(pylsp_import_binding_relative_and_duplicate) {
+    static const char relative[] =
+        "from .target import handler as cb\n"
+        "def accept(fn): pass\n"
+        "def crossArgument():\n"
+        "    accept(cb)\n";
+    static const char duplicate[] =
+        "from target import handler as cb\n"
+        "import target.handler as cb\n"
+        "def accept(fn): pass\n"
+        "def crossArgument():\n"
+        "    accept(cb)\n";
+    ASSERT_EQ(check_import_binding(relative, "cb", "project.target",
+                                     "project.target.handler", NULL, 1), 0);
+    return check_import_binding(duplicate, "cb", "project.target", "project.target.handler",
+                                   NULL, 0);
+}
+
+TEST(pylsp_import_binding_synthetic_prefixes) {
+    const char *locals[] = {"root", "handler", "*"};
+    const char *qns[] = {"root.pkg.deep", "outer.handler", "star.source"};
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    PyLSPContext ctx;
+    bind_imports_into_ctx(&ctx, &arena, &registry, locals, qns, 3);
+
+    const CBMType *root = py_lsp_lookup_in_scope(&ctx, "root");
+    const CBMType *pkg = py_lsp_lookup_in_scope(&ctx, "pkg");
+    const CBMType *handler = py_lsp_lookup_in_scope(&ctx, "handler");
+    ASSERT_EQ(root->kind, CBM_TYPE_NAMED);
+    ASSERT_STR_EQ(root->data.named.qualified_name, "root.pkg.deep");
+    ASSERT_EQ(pkg->kind, CBM_TYPE_MODULE);
+    ASSERT_STR_EQ(pkg->data.module.module_qn, "root.pkg");
+    ASSERT_EQ(handler->kind, CBM_TYPE_NAMED);
+    ASSERT_STR_EQ(handler->data.named.qualified_name, "outer.handler");
+    ASSERT(cbm_type_is_unknown(py_lsp_lookup_in_scope(&ctx, "deep")));
+    ASSERT(cbm_type_is_unknown(py_lsp_lookup_in_scope(&ctx, "*")));
+    ASSERT(cbm_type_is_unknown(py_lsp_lookup_in_scope(&ctx, "star")));
+    cbm_arena_destroy(&arena);
+    PASS();
 }
 
 TEST(pylsp_from_import_alias_equal_module_leaf_targets_imported_member) {
@@ -1895,6 +2676,73 @@ TEST(pylsp_round1_forward_reference) {
     PASS();
 }
 
+
+static int check_receiver_types(const char *source, const char *caller, const char *callee) {
+    CBMFileResult *result = extract_py(source);
+    ASSERT_NOT_NULL(result);
+    ASSERT(!result->has_error && !result->lsp_skipped);
+    if (callee)
+        ASSERT_GTE(find_resolved(result, caller, callee), 0);
+    else
+        ASSERT_EQ(result->resolved_calls.count, 0);
+    cbm_free_result(result);
+    PASS();
+}
+
+TEST(pylsp_receivers_empty) {
+    return check_receiver_types("", NULL, NULL);
+}
+
+TEST(pylsp_receivers_self) {
+    static const char source[] =
+        "from typing import Self\n"
+        "class Base:\n"
+        "    def step(self) -> Self: return self\n"
+        "class Builder(Base):\n"
+        "    def finish(self): return 1\n"
+        "def use(): return Builder().step().step().finish()\n";
+    return check_receiver_types(source, "use", "Builder.finish");
+}
+
+TEST(pylsp_receivers_iterable) {
+    static const char source[] =
+        "from typing import Generator\n"
+        "class Key:\n"
+        "    def check(self): return 1\n"
+        "class Value:\n"
+        "    def work(self): return 1\n"
+        "def gen() -> Generator[Value, None, None]:\n"
+        "    yield Value()\n"
+        "def use(mapping: dict[Key, Value]):\n"
+        "    for key in mapping: key.check()\n"
+        "    for key, value in mapping.items():\n"
+        "        key.check()\n"
+        "        value.work()\n"
+        "    for item in gen(): item.work()\n";
+    return check_receiver_types(source, "use", "Value.work");
+}
+
+TEST(pylsp_receivers_mro_growth) {
+    static const char prefix[] =
+        "class Root:\n"
+        "    def work(self): return 1\n";
+    enum { CLASSES = 56 };
+    char source[4096] = {0};
+    memcpy(source, prefix, sizeof(prefix));
+    size_t used = sizeof(prefix) - 1;
+    for (int i = 0; i < CLASSES; i++) {
+        int n = snprintf(source + used, sizeof(source) - used,
+                         "class Child%d(Root): pass\n"
+                         "def use%d(): Child%d().work()\n", i, i, i);
+        ASSERT(n > 0 && (size_t)n < sizeof(source) - used);
+        used += (size_t)n;
+    }
+    static const char suffix[] = "def repeat(): Child0().work(); Child55().work()\n";
+    ASSERT(used + sizeof(suffix) <= sizeof(source));
+    memcpy(source + used, suffix, sizeof(suffix));
+    return check_receiver_types(source, "repeat", "Root.work");
+}
+
 TEST(pylsp_round1_self_return_chains) {
     /* class Builder:
      *   def step1(self) -> Self: return self
@@ -2250,6 +3098,59 @@ TEST(pylsp_round5_super_init) {
     PASS();
 }
 
+static int check_dunder_dispatch(const char *source, int expected_carriers, int expected_unresolved) {
+    CBMFileResult *result = extract_py(source);
+    ASSERT_NOT_NULL(result);
+    ASSERT_FALSE(result->has_error || result->parse_incomplete);
+    int unresolved = 0;
+    for (int i = 0; i < result->resolved_calls.count; i++) {
+        const CBMResolvedCall *actual = &result->resolved_calls.items[i];
+        if (actual->reason && strcmp(actual->reason, "operator_method_not_in_registry") == 0)
+            unresolved++;
+    }
+
+    int carriers = 0;
+    for (int i = 0; i < result->calls.count; i++) {
+        const CBMCall *actual = &result->calls.items[i];
+        if (actual->requires_lsp_resolution && actual->callee_name &&
+            strcmp(actual->callee_name, "__add__") == 0)
+            carriers++;
+    }
+
+    ASSERT_EQ(carriers, expected_carriers);
+    ASSERT_EQ(unresolved, expected_unresolved);
+    cbm_free_result(result);
+    PASS();
+}
+
+TEST(pylsp_dunder_dispatch_empty) {
+    return check_dunder_dispatch("", 0, 0);
+}
+
+TEST(pylsp_dunder_dispatch_missing_method) {
+    return check_dunder_dispatch("class Value: pass\n"
+                                 "def add(left: Value, right): return left + right\n"
+                                 "def unknown(left, right): return left + right\n", 0, 1);
+}
+
+TEST(pylsp_dunder_dispatch_distinct_sites) {
+    return check_dunder_dispatch("class Value:\n"
+                                 "    def __add__(self, other): return self\n"
+                                 "def add(left: Value, right):\n"
+                                 "    a = left + right\n"
+                                 "    return left + right\n", 2, 0);
+}
+
+TEST(pylsp_dunder_dispatch_lambda_replay) {
+    return check_dunder_dispatch("class Value:\n"
+                                 "    def __add__(self, other): return self\n"
+                                 "def add(left: Value, right: Value):\n"
+                                 "    add_pair = lambda first, second: first + second\n"
+                                 "    add_pair(left, right)\n"
+                                 "    return add_pair(left, right)\n", 1, 0);
+}
+
+
 /* Synthetic dunder calls have no ordinary tree-sitter `call` carrier. Two
  * different receiver classes can therefore produce the same textual leaf in
  * one caller. The synthetic carrier and semantic record must retain the exact
@@ -2446,6 +3347,90 @@ TEST(pylsp_recursive_lambda_rewalk_is_bounded) {
     PASS();
 }
 
+
+static int check_dispatch(const char *source, const char *caller, const char *target,
+                          const char *excluded, int expected_calls) {
+    CBMFileResult *result = extract_py(source);
+    ASSERT_NOT_NULL(result);
+    ASSERT(!result->has_error && !result->lsp_skipped);
+    if (target) {
+        int hits = 0;
+        for (int i = 0; i < result->resolved_calls.count; i++) {
+            const CBMResolvedCall *row = &result->resolved_calls.items[i];
+            if (row->caller_qn && row->callee_qn && strstr(row->caller_qn, caller) &&
+                strstr(row->callee_qn, target))
+                hits++;
+        }
+        ASSERT_EQ(hits, expected_calls);
+    } else {
+        ASSERT_EQ(result->resolved_calls.count, 0);
+    }
+    if (excluded)
+        ASSERT_EQ(find_resolved(result, caller, excluded), -1);
+    cbm_free_result(result);
+    PASS();
+}
+
+TEST(pylsp_dispatch_empty) {
+    return check_dispatch("", NULL, NULL, NULL, 0);
+}
+
+TEST(pylsp_dispatch_lambda_growth_and_overwrite) {
+    static const char prefix[] =
+        "class Item:\n"
+        "    def first(self): return 1\n"
+        "    def second(self): return 2\n"
+        "selected = lambda item: item.first()\n";
+    char source[1024] = {0};
+    memcpy(source, prefix, sizeof(prefix));
+    size_t size = sizeof(prefix) - 1;
+    for (int i = 0; i < 12; i++) {
+        int n = snprintf(source + size, sizeof(source) - size, "f%d = lambda x: x\n", i);
+        ASSERT(n > 0 && (size_t)n < sizeof(source) - size);
+        size += (size_t)n;
+    }
+    static const char suffix[] =
+        "selected = lambda item=None: item.second()\n"
+        "selected(Item())\n";
+    ASSERT(size + sizeof(suffix) <= sizeof(source));
+    memcpy(source + size, suffix, sizeof(suffix));
+    return check_dispatch(source, "<lambda>", "Item.second", "Item.first", 1);
+}
+
+TEST(pylsp_dispatch_recursive_lambda) {
+    static const char source[] =
+        "def helper(): return 0\n"
+        "count = lambda n: helper() if n == 0 else count(n - 1)\n"
+        "even = lambda n: helper() if n == 0 else odd(n - 1)\n"
+        "odd = lambda n: even(n - 1)\n"
+        "count(3)\n"
+        "even(4)\n";
+    return check_dispatch(source, "<lambda>", ".helper", NULL, 2);
+}
+
+TEST(pylsp_dispatch_dict_growth_and_duplicate_key) {
+    static const char prefix[] =
+        "def first(): return 1\n"
+        "def second(): return 2\n"
+        "dispatch = {'same': first, 'same': second";
+    char source[1024] = {0};
+    memcpy(source, prefix, sizeof(prefix));
+    size_t size = sizeof(prefix) - 1;
+    for (int i = 0; i < 18; i++) {
+        int n = snprintf(source + size, sizeof(source) - size, ", 'slot%d': second", i);
+        ASSERT(n > 0 && (size_t)n < sizeof(source) - size);
+        size += (size_t)n;
+    }
+    static const char suffix[] =
+        "}\n"
+        "def use(): return dispatch['same']()\n"
+        "def tail(): return dispatch['slot17']()\n";
+    ASSERT(size + sizeof(suffix) <= sizeof(source));
+    memcpy(source + size, suffix, sizeof(suffix));
+    ASSERT_EQ(check_dispatch(source, "use", ".first", ".second", 1), 0);
+    return check_dispatch(source, "tail", ".second", NULL, 1);
+}
+
 /* The re-walk guard is released after each walk, so a later call to the same
  * lambda still binds its own argument type: both A.m and B.m resolve. */
 TEST(pylsp_lambda_rewalk_guard_released_between_calls) {
@@ -2463,6 +3448,73 @@ TEST(pylsp_lambda_rewalk_guard_released_between_calls) {
     ASSERT_GTE(require_resolved(r, "<lambda>", ".B.m"), 0);
     cbm_free_result(r);
     PASS();
+}
+
+
+static int check_call_output(const char *source, const char *caller, const char *callee,
+                             CBMResolvedKind kind, int expected) {
+    CBMFileResult *result = extract_py(source);
+    ASSERT_NOT_NULL(result);
+    ASSERT(!result->has_error && !result->lsp_skipped);
+    if (!callee) {
+        ASSERT_EQ(result->resolved_calls.count, expected);
+    } else {
+        int found = 0;
+        for (int i = 0; i < result->resolved_calls.count; i++) {
+            const CBMResolvedCall *row = &result->resolved_calls.items[i];
+            if (row->kind == kind && row->caller_qn && row->callee_qn &&
+                strstr(row->caller_qn, caller) && strstr(row->callee_qn, callee))
+                found++;
+        }
+        ASSERT_EQ(found, expected);
+    }
+    cbm_free_result(result);
+    PASS();
+}
+
+TEST(pylsp_call_output_empty) {
+    return check_call_output("", NULL, NULL, CBM_RESOLVED_INVOCATION, 0);
+}
+
+TEST(pylsp_call_output_distinct_sites) {
+    static const char prefix[] = "def hit(): return 1\ndef use():\n";
+    char source[4096] = {0};
+    memcpy(source, prefix, sizeof(prefix));
+    size_t offset = sizeof(prefix) - 1;
+    enum { CALLS = 260 };
+    for (int i = 0; i < CALLS; i++) {
+        static const char statement[] = "    hit()\n";
+        ASSERT(offset + sizeof(statement) <= sizeof(source));
+        memcpy(source + offset, statement, sizeof(statement));
+        offset += sizeof(statement) - 1;
+    }
+    return check_call_output(source, "use", ".hit", CBM_RESOLVED_INVOCATION, CALLS);
+}
+
+TEST(pylsp_call_output_reference_alias) {
+    static const char source[] =
+        "def target(): return 1\n"
+        "def accept(value): return value\n"
+        "def use():\n"
+        "    alias = target\n"
+        "    accept(alias)\n";
+    return check_call_output(source, "use", ".target", CBM_RESOLVED_CALL_REFERENCE, 2);
+}
+
+TEST(pylsp_call_output_duplicate_and_decorated) {
+    static const char source[] =
+        "def accept(value): return value\n"
+        "def decorate(fn): return fn\n"
+        "@decorate\n"
+        "def decorated(): return 1\n"
+        "def duplicate(): return 2\n"
+        "def duplicate(): return 3\n"
+        "def use():\n"
+        "    accept(decorated)\n"
+        "    accept(duplicate)\n"
+        "    duplicate()\n";
+    ASSERT_EQ(check_call_output(source, "use", ".decorated", CBM_RESOLVED_CALL_REFERENCE, 0), 0);
+    return check_call_output(source, "use", ".duplicate", CBM_RESOLVED_CALL_REFERENCE, 0);
 }
 
 /* Parser-backed Python calls have the same occurrence-identity requirement as
@@ -2941,7 +3993,7 @@ TEST(pylsp_issue1527_memo_and_depth_failures_stop_work) {
         /* Pin the maximum-capacity refusal without allocating a huge table.
          * A NULL table bypasses lookup; insertion must report failed growth. */
         if (capacity_failure)
-            ctx.type_cache_cap = 1 << 26;
+            ctx.type_cache.capacity = 1 << 26;
         stopped =
             stopped && cbm_type_is_unknown(cbm_py_lsp_test_eval(&ctx, node)) && ctx.eval_failure;
         (void)cbm_lsp_work_take();
@@ -2999,6 +4051,360 @@ static char *pylsp_long_chain_source(bool receiver, int links) {
     }
     snprintf(src + pos, sz - pos, "def run():\n    s = S()\n    s.m()\n");
     return src;
+}
+
+static int check_py_eval_cache(const char *source, int fail_after, bool depth_failure,
+                               const char *expected_error, int min_resolved) {
+    cbm_py_lsp_test_memo_fail_after(fail_after);
+    cbm_py_lsp_test_depth_fail(depth_failure);
+    CBMFileResult *result = extract_py(source);
+    cbm_py_lsp_test_depth_fail(false);
+    cbm_py_lsp_test_memo_fail_after(-1);
+
+    ASSERT_NOT_NULL(result);
+    ASSERT_EQ(result->has_error, expected_error != NULL);
+    ASSERT_EQ(result->lsp_skipped, expected_error != NULL);
+    ASSERT_STR_EQ(result->error_msg, expected_error);
+    ASSERT_GTE(result->resolved_calls.count, min_resolved);
+    if (expected_error || !source[0])
+        ASSERT_EQ(result->resolved_calls.count, 0);
+    cbm_free_result(result);
+    PASS();
+}
+
+TEST(pylsp_eval_cache_empty) {
+    return check_py_eval_cache("", -1, false, NULL, 0);
+}
+
+TEST(pylsp_eval_cache_scope_replay) {
+    static const char source[] =
+        "class A:\n"
+        "    def __add__(self, other): return self\n"
+        "class B:\n"
+        "    def __add__(self, other): return self\n"
+        "def run(a: A, b: B, flag: bool):\n"
+        "    combine = lambda x: x + x\n"
+        "    combine(a)\n"
+        "    combine(b)\n"
+        "    return (([a][0] if flag else b if flag else a))\n";
+    return check_py_eval_cache(source, -1, false, NULL, 1);
+}
+
+TEST(pylsp_eval_cache_long_chain) {
+    for (int receiver = 0; receiver < 2; ++receiver) {
+        char *source = pylsp_long_chain_source(receiver != 0, pylsp_long_chain_sizes[0]);
+        ASSERT_NOT_NULL(source);
+        int result = check_py_eval_cache(source, -1, false, NULL, 3);
+        free(source);
+        ASSERT_EQ(result, 0);
+    }
+    PASS();
+}
+
+TEST(pylsp_eval_cache_failures) {
+    int length = 0;
+    char *source = pylsp_work_fixture(200, &length);
+    ASSERT_NOT_NULL(source);
+    int initial = check_py_eval_cache(source, 0, false, CBM_PY_LSP_MEMO_ERROR, 0);
+    int growth = check_py_eval_cache(source, 1, false, CBM_PY_LSP_MEMO_ERROR, 0);
+    int depth = check_py_eval_cache(source, -1, true, CBM_PY_LSP_DEPTH_ERROR, 0);
+    free(source);
+    ASSERT_EQ(initial, 0);
+    ASSERT_EQ(growth, 0);
+    ASSERT_EQ(depth, 0);
+    PASS();
+}
+
+static int check_python_expressions(const char *source, int min_resolved, const char *caller,
+                                    const char *callee) {
+    CBMFileResult *result = extract_py(source);
+    ASSERT_NOT_NULL(result);
+    ASSERT_GTE(result->resolved_calls.count, min_resolved);
+    if (!source[0])
+        ASSERT_EQ(result->resolved_calls.count, 0);
+    if (callee) {
+        ASSERT(!result->has_error);
+        ASSERT(!result->lsp_skipped);
+        ASSERT_GTE(find_resolved(result, caller, callee), 0);
+    }
+    cbm_free_result(result);
+    PASS();
+}
+
+TEST(pylsp_expression_empty_and_partial) {
+    ASSERT_EQ(check_python_expressions("", 0, NULL, NULL), 0);
+    return check_python_expressions("def broken():\n    return (foo()[\n", 0, NULL, NULL);
+}
+
+TEST(pylsp_expression_containers_and_operators) {
+    static const char source[] =
+        "class Item:\n"
+        "    def done(self): return 1\n"
+        "    def __add__(self, other) -> Item: return self\n"
+        "class Holder:\n"
+        "    def __init__(self, item: Item): self.item = item\n"
+        "def use(a: Item, flag: bool):\n"
+        "    ((a + Item())).done()\n"
+        "    ([a][0]).done()\n"
+        "    {\"key\": a}[\"key\"].done()\n"
+        "    value = {\"key\": a}\n"
+        "    value.pop(\"key\").done()\n"
+        "    (a if flag else a).done()\n"
+        "    Holder(a).item.done()\n"
+        "    a.done()\n";
+    return check_python_expressions(source, 3, "use", "Item.done");
+}
+
+TEST(pylsp_expression_typed_calls) {
+    static const char source[] =
+        "from typing import Callable, cast, assert_type\n"
+        "import os\n"
+        "class Item:\n"
+        "    def done(self): return 1\n"
+        "def factory() -> Callable[[], Item]: ...\n"
+        "async def load() -> Item: return Item()\n"
+        "async def use(make: Callable[[], Item], value: object, xs: list[Item]):\n"
+        "    cast(Item, value).done()\n"
+        "    assert_type(cast(Item, value), Item).done()\n"
+        "    next(iter(xs)).done()\n"
+        "    make().done()\n"
+        "    factory()().done()\n"
+        "    (await load()).done()\n"
+        "    os.getcwd()\n";
+    return check_python_expressions(source, 3, "use", "os.getcwd");
+}
+
+TEST(pylsp_expression_long_chains) {
+    for (int receiver = 0; receiver < 2; ++receiver) {
+        char *source = pylsp_long_chain_source(receiver != 0, pylsp_long_chain_sizes[0]);
+        ASSERT_NOT_NULL(source);
+        int result = check_python_expressions(
+            source, 3, receiver ? "chain" : "deep", receiver ? "B.done" : "V.done");
+        free(source);
+        ASSERT_EQ(result, 0);
+    }
+    PASS();
+}
+
+static int check_python_statements(const char *source, int min_resolved) {
+    CBMFileResult *result = extract_py(source);
+    ASSERT_NOT_NULL(result);
+    ASSERT_GTE(result->resolved_calls.count, min_resolved);
+    if (!source[0])
+        ASSERT_EQ(result->resolved_calls.count, 0);
+    if (min_resolved > 0) {
+        ASSERT(!result->has_error);
+        ASSERT(!result->lsp_skipped);
+        ASSERT_GTE(find_resolved(result, "use", "Item.done"), 0);
+    }
+    cbm_free_result(result);
+    PASS();
+}
+
+TEST(pylsp_statements_empty_and_partial) {
+    ASSERT_EQ(check_python_statements("", 0), 0);
+    return check_python_statements("def broken():\n    if (value :=\n", 0);
+}
+
+TEST(pylsp_statements_assignment) {
+    static const char source[] =
+        "class Item:\n"
+        "    def done(self): return 1\n"
+        "class Holder:\n"
+        "    def __init__(self, value: Item): self.value = value\n"
+        "def pair() -> tuple[Item, Item]: return Item(), Item()\n"
+        "def handler(): return 1\n"
+        "def use():\n"
+        "    first, second = pair()\n"
+        "    first, *rest = (first, second)\n"
+        "    label: Item = second\n"
+        "    alias = handler\n"
+        "    dispatch = {\"go\": handler}\n"
+        "    alias()\n"
+        "    dispatch[\"go\"]()\n"
+        "    Holder(label).value.done()\n"
+        "    first.done()\n"
+        "    label.done()\n";
+    return check_python_statements(source, 3);
+}
+
+TEST(pylsp_statements_context_and_iteration) {
+    static const char source[] =
+        "class Item:\n"
+        "    def done(self): return 1\n"
+        "class Manager:\n"
+        "    def __enter__(self) -> Item: return Item()\n"
+        "class Failure(Exception):\n"
+        "    def done(self): return 1\n"
+        "def use(xs: list[Item], m: dict[Item, str]):\n"
+        "    for item in xs: item.done()\n"
+        "    for key, value in m.items(): key.done()\n"
+        "    with Manager() as target: target.done()\n"
+        "    try:\n"
+        "        raise Failure()\n"
+        "    except Failure as err:\n"
+        "        err.done()\n";
+    return check_python_statements(source, 3);
+}
+
+TEST(pylsp_statements_narrowing) {
+    static const char source[] =
+        "from typing import Optional\n"
+        "class Item:\n"
+        "    def done(self): return 1\n"
+        "def use(x: Optional[Item], y: object):\n"
+        "    if x is not None: x.done()\n"
+        "    if (captured := x) is not None: captured.done()\n"
+        "    if None is x: return\n"
+        "    x.done()\n"
+        "    if not isinstance(y, Item): return\n"
+        "    y.done()\n";
+    return check_python_statements(source, 2);
+}
+
+static int check_python_definitions(const char *source, int fail_after, int min_resolved,
+                                    const char *caller) {
+    cbm_py_lsp_test_class_frame_fail_after(fail_after);
+    CBMFileResult *result = extract_py(source);
+    cbm_py_lsp_test_class_frame_fail_after(-1);
+
+    ASSERT_NOT_NULL(result);
+    ASSERT_GTE(result->resolved_calls.count, min_resolved);
+    if (fail_after == 0) {
+        ASSERT(result->has_error);
+        ASSERT(result->lsp_skipped);
+        ASSERT_STR_EQ(result->error_msg, CBM_PY_LSP_SCOPE_ERROR);
+        ASSERT_EQ(result->resolved_calls.count, 0);
+    }
+    if (!source[0])
+        ASSERT_EQ(result->resolved_calls.count, 0);
+    if (caller) {
+        ASSERT(!result->has_error);
+        ASSERT(!result->lsp_skipped);
+        ASSERT_GTE(find_resolved(result, caller, "Item.done"), 0);
+    }
+    cbm_free_result(result);
+    PASS();
+}
+
+TEST(pylsp_definitions_empty_and_partial) {
+    ASSERT_EQ(check_python_definitions("", -1, 0, NULL), 0);
+    return check_python_definitions("class Partial:\n    @wrap(\n", -1, 0, NULL);
+}
+
+TEST(pylsp_definitions_parameters_and_locals) {
+    static const char source[] =
+        "class Item:\n"
+        "    def done(self): return 1\n"
+        "def helper(): return 1\n"
+        "def run(item: Item, *args: Item, fallback: Item = None, **kwargs: Item):\n"
+        "    def inner():\n"
+        "        item.done()\n"
+        "    if True:\n"
+        "        def helper(): return 2\n"
+        "    inner()\n"
+        "    helper()\n"
+        "    args[0].done()\n"
+        "    kwargs[\"key\"].done()\n"
+        "    fallback.done()\n";
+    return check_python_definitions(source, -1, 3, "run");
+}
+
+TEST(pylsp_definitions_class_schedule) {
+    static const char source[] =
+        "class Item:\n"
+        "    def done(self): return 1\n"
+        "def decorate(): return 1\n"
+        "def make() -> Item: return Item()\n"
+        "@decorate()\n"
+        "class Outer:\n"
+        "    explicit: Item\n"
+        "    initial = make()\n"
+        "    @decorate()\n"
+        "    def use(self):\n"
+        "        self.value.done()\n"
+        "        self.explicit.done()\n"
+        "    def __init__(self):\n"
+        "        self.value = make()\n"
+        "    class Inner:\n"
+        "        def use(self, item: Item): item.done()\n";
+    return check_python_definitions(source, -1, 4, "use");
+}
+
+TEST(pylsp_definitions_class_scope_failure) {
+    return check_python_definitions("class Outer:\n    value = foo()\n", 0, 0, NULL);
+}
+
+static int check_python_module_scope(const char *source, int min_resolved) {
+    CBMFileResult *result = extract_py(source);
+    ASSERT_NOT_NULL(result);
+    ASSERT(!result->has_error);
+    ASSERT(!result->lsp_skipped);
+    ASSERT(!result->parse_incomplete);
+    ASSERT_GTE(result->resolved_calls.count, min_resolved);
+    cbm_free_result(result);
+    PASS();
+}
+
+TEST(pylsp_module_scope_empty_and_order) {
+    static const char source[] =
+        "class Item:\n"
+        "    def done(self): return 1\n"
+        "def first() -> Item: return Item()\n"
+        "def second() -> Item: return Item()\n"
+        "resolver = first\n"
+        "before = resolver().done()\n"
+        "resolver: object\n"
+        "resolver = second\n"
+        "def use(): resolver().done()\n";
+    ASSERT_EQ(check_python_module_scope("", 0), 0);
+    return check_python_module_scope(source, 3);
+}
+
+TEST(pylsp_module_scope_annotation_imports) {
+    static const char source[] =
+        "from typing import TYPE_CHECKING\n"
+        "if TYPE_CHECKING:\n"
+        "    from pathlib import Path as ImportedPath\n"
+        "def use(p: ImportedPath):\n"
+        "    p.exists()\n"
+        "    ImportedPath(\"example\")\n";
+    return check_python_module_scope(source, 0);
+}
+
+TEST(pylsp_module_scope_binding_effects) {
+    static const char source[] =
+        "def target(): return 1\n"
+        "def accept(value): return value\n"
+        "alias = target\n"
+        "if predicate:\n"
+        "    match value:\n"
+        "        case Box(payload=alias): pass\n"
+        "before = accept(alias)\n"
+        "alias = target\n"
+        "[(alias := value) for value in (0,)]\n"
+        "after = accept(alias)\n";
+    return check_python_module_scope(source, 2);
+}
+
+TEST(pylsp_module_scope_effect_depth) {
+    enum { NESTING = 80 };
+    static const char prefix[] =
+        "def target(): return 1\n"
+        "callback = target\n"
+        "if predicate:\n"
+        "    value = ";
+    static const char suffix[] = "\ndef use():\n    callback()\n";
+    char source[sizeof(prefix) + NESTING * 2 + sizeof(suffix)];
+    size_t pos = sizeof(prefix) - 1;
+    memcpy(source, prefix, pos);
+    memset(source + pos, '(', NESTING);
+    pos += NESTING;
+    source[pos++] = '1';
+    memset(source + pos, ')', NESTING);
+    pos += NESTING;
+    memcpy(source + pos, suffix, sizeof(suffix));
+    return check_python_module_scope(source, 0);
 }
 
 /* The full per-file extraction runs at the smallest size only: its Python
@@ -3084,6 +4490,97 @@ TEST(pylsp_issue1527_long_binary_chain_is_not_nesting) {
 
 TEST(pylsp_issue1527_long_receiver_chain_is_not_nesting) {
     return pylsp_long_chain_case(true);
+}
+
+
+static int check_module_bindings(const char *source, int min_resolved) {
+    CBMFileResult *result = extract_py(source);
+    ASSERT_NOT_NULL(result);
+    ASSERT(!result->has_error && !result->lsp_skipped);
+    ASSERT_GTE(result->resolved_calls.count, min_resolved);
+    cbm_free_result(result);
+    PASS();
+}
+
+TEST(pylsp_globals_empty) {
+    return check_module_bindings("", 0);
+}
+
+TEST(pylsp_globals_rebinding) {
+    static const char source[] =
+        "def target(): return 1\n"
+        "def decorate(value): return value\n"
+        "Callable = target\n"
+        "@decorate\n"
+        "class Callable:\n"
+        "    def work(self): return 1\n"
+        "class Alias:\n"
+        "    def work(self): return 2\n"
+        "def Alias(): return Callable()\n"
+        "def use(): return Alias().work()\n";
+    return check_module_bindings(source, 2);
+}
+
+TEST(pylsp_globals_wildcard) {
+    static const char source[] =
+        "def target(): return 1\n"
+        "before = target()\n"
+        "from vendor import *\n"
+        "shadowed = target()\n"
+        "def target(): return 2\n"
+        "last = target()\n";
+    return check_module_bindings(source, 1);
+}
+
+TEST(pylsp_globals_external_classes) {
+    static const char source[] =
+        "@decorate\n"
+        "class Local: pass\n";
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT(ts_parser_set_language(parser, tree_sitter_python()));
+    TSTree *tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)(sizeof(source) - 1));
+    ASSERT_NOT_NULL(tree);
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry reg;
+    cbm_registry_init(&reg, &arena);
+    cbm_registry_add_type(&reg, (CBMRegisteredType){
+        .qualified_name = "test.mod.Local", .short_name = "Local"});
+    cbm_registry_add_type(&reg, (CBMRegisteredType){
+        .qualified_name = "test.mod.External", .short_name = "External"});
+    cbm_registry_add_type(&reg, (CBMRegisteredType){
+        .qualified_name = "test.mod.sub.Inner", .short_name = "Inner"});
+    cbm_registry_add_type(&reg, (CBMRegisteredType){
+        .qualified_name = "test.mod.factory.Hidden", .short_name = "Hidden"});
+    cbm_registry_add_type(&reg, (CBMRegisteredType){
+        .qualified_name = "test.module.PrefixCollision", .short_name = "PrefixCollision"});
+    cbm_registry_add_func(&reg, (CBMRegisteredFunc){
+        .qualified_name = "test.mod.factory", .short_name = "factory"});
+    cbm_registry_build_type_qn_order(&reg, &arena);
+
+    const char *modules[] = {"test.mod", "test.mod.__init__"};
+    const char *names[] = {"Local", "External", "Inner", "Hidden", "PrefixCollision"};
+    for (int package = 0; package <= 1; package++) {
+        for (int failure = 0; failure <= 2; failure++) {
+            PyLSPContext ctx;
+            py_lsp_init(&ctx, &arena, source, (int)(sizeof(source) - 1), &reg, modules[package], NULL);
+            ctx.test_root_name_failure = failure;
+            cbm_py_lsp_test_bind_external_classes(&ctx, ts_tree_root_node(tree));
+            ASSERT_EQ(ctx.callable_value_proof_disabled, failure != 0);
+            const bool expected[] = {false, failure == 0, failure == 0 && !package, false, false};
+            for (size_t i = 0; i < sizeof(names) / sizeof(*names); i++) {
+                const CBMVarBinding *binding = cbm_scope_lookup_local(ctx.current_scope, names[i]);
+                ASSERT_EQ(binding != NULL, expected[i]);
+                if (binding)
+                    ASSERT_EQ(binding->type->kind, CBM_TYPE_NAMED);
+            }
+        }
+    }
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+    ts_parser_delete(parser);
+    PASS();
 }
 
 TEST(pylsp_issue1527_root_class_name_failure_binds_no_external_class) {
@@ -4281,6 +5778,98 @@ TEST(pylsp_class_frame_failure_restores_context_and_stops) {
     PASS();
 }
 
+
+static int check_output_transaction(const char *source, int seeded, int fail_after) {
+    static const char site[] = "item + item";
+    const char *occurrence = strstr(source, site);
+    CBMLSPDef defs[] = {
+        {.qualified_name = "test.main.S", .short_name = "S", .label = "Class",
+         .def_module_qn = "test.main", .lang = CBM_LANG_PYTHON},
+        {.qualified_name = "test.main.S.__add__", .short_name = "__add__", .label = "Method",
+         .receiver_type = "test.main.S", .def_module_qn = "test.main", .lang = CBM_LANG_PYTHON},
+    };
+    enum { MAX_SEEDED = 260 };
+    ASSERT(seeded >= 0 && seeded <= MAX_SEEDED);
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMResolvedCall initial[MAX_SEEDED] = {0};
+    CBMResolvedCallArray resolved = {0};
+    CBMCall carrier = {.callee_name = "prior.carrier"};
+    CBMCallArray syntactic = {0};
+    if (seeded > 0) {
+        for (int i = 0; i < seeded; i++) {
+            initial[i].caller_qn = "test.main";
+            initial[i].callee_qn = "test.main.prior";
+        }
+        if (occurrence) {
+            CBMResolvedCall prior = {
+                .caller_qn = "test.main",
+                .callee_qn = "test.main.S.__add__",
+                .site_start_byte = (uint32_t)(occurrence - source),
+                .site_end_byte = (uint32_t)(occurrence - source + strlen(site)),
+                .confidence = 0.1f,
+                .strategy = "prior.strategy",
+                .reason = "prior.reason",
+            };
+            initial[0] = prior;
+            initial[seeded - 1] = prior;
+        }
+        resolved = (CBMResolvedCallArray){.items = initial, .count = seeded, .cap = seeded};
+        syntactic = (CBMCallArray){.items = &carrier, .count = 1, .cap = 1};
+    }
+
+    cbm_py_lsp_test_class_frame_fail_after(fail_after);
+    CBMLSPStatus status = cbm_run_py_lsp_cross_status(
+        &arena, source, (int)strlen(source), "test.main", defs, 2, NULL, NULL, 0,
+        NULL, &resolved, &syntactic);
+    cbm_py_lsp_test_class_frame_fail_after(-1);
+
+    ASSERT_EQ(status, fail_after >= 0 ? CBM_LSP_SCOPE_FAILED : CBM_LSP_COMPLETE);
+    if (fail_after >= 0 || !occurrence) {
+        ASSERT_EQ(resolved.count, seeded);
+        ASSERT_EQ(syntactic.count, seeded > 0 ? 1 : 0);
+        if (seeded > 0 && occurrence) {
+            const CBMResolvedCall *tail = &resolved.items[seeded - 1];
+            ASSERT(tail->confidence == 0.1f);
+            ASSERT(initial[seeded - 1].confidence == 0.1f);
+            ASSERT_STR_EQ(tail->strategy, "prior.strategy");
+            ASSERT_STR_EQ(tail->reason, "prior.reason");
+            ASSERT_STR_EQ(syntactic.items[0].callee_name, "prior.carrier");
+        }
+    } else {
+        ASSERT_GT(resolved.count, seeded);
+        ASSERT_EQ(syntactic.count, 2);
+        ASSERT(resolved.items[seeded - 1].confidence > 0.1f);
+    }
+    if (seeded > 256 && occurrence)
+        ASSERT(resolved.items[0].confidence == 0.1f);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+static const char output_transaction_source[] =
+    "class Outer:\n"
+    "    item = S()\n"
+    "    item + item\n"
+    "    class Inner: pass\n";
+
+TEST(pylsp_output_transaction_empty) {
+    return check_output_transaction("\n", 0, -1);
+}
+
+TEST(pylsp_output_transaction_restore_one) {
+    return check_output_transaction(output_transaction_source, 1, 1);
+}
+
+TEST(pylsp_output_transaction_restore_bounded_tail) {
+    return check_output_transaction(output_transaction_source, 260, 1);
+}
+
+TEST(pylsp_output_transaction_commit) {
+    return check_output_transaction(output_transaction_source, 260, -1);
+}
+
+
 TEST(pylsp_class_frame_failure_rolls_back_raw_and_cross_outputs) {
     static const char source[] = "class Outer:\n    item = S()\n    item + item\n    item.m()\n"
                                  "    class Inner:\n        later = S(81)\n"
@@ -5229,7 +6818,835 @@ TEST(pylsp_range_wildcard_and_scratch_failures_keep_exact_later_calls) {
     PASS();
 }
 
+/* ── Inheritance and super() lookup cases (python_mro.rs) ─────────── */
+
+static const char **pympro_list(CBMArena *a, const char *const *names, int count) {
+    const char **out = cbm_arena_alloc(a, (size_t)(count + 1) * sizeof(*out));
+    for (int i = 0; i < count; i++)
+        out[i] = names[i];
+    out[count] = NULL;
+    return out;
+}
+
+static void pympro_class(CBMArena *a, CBMTypeRegistry *reg, const char *qn,
+                         const char *const *bases, int count, const char *alias) {
+    CBMRegisteredType t;
+    memset(&t, 0, sizeof(t));
+    t.qualified_name = qn;
+    const char *dot = strrchr(qn, '.');
+    t.short_name = dot ? dot + 1 : qn;
+    t.embedded_types = bases ? pympro_list(a, bases, count) : NULL;
+    t.alias_of = alias;
+    cbm_registry_add_type(reg, t);
+}
+
+static void pympro_method(CBMTypeRegistry *reg, const char *owner, const char *name) {
+    CBMRegisteredFunc f;
+    memset(&f, 0, sizeof(f));
+    f.qualified_name = cbm_arena_sprintf(reg->arena, "%s.%s", owner, name);
+    f.receiver_type = owner;
+    f.short_name = name;
+    f.min_params = -1;
+    cbm_registry_add_func(reg, f);
+}
+
+/* Diamonds, single and multiple inheritance, an inconsistent order, aliases,
+ * cycles, unknown and external bases, chains past the depth limit, and base
+ * lists at and past the 64-entry order limit. */
+static void pympro_registry(CBMArena *a, CBMTypeRegistry *reg) {
+    const char *lr[] = {"m.Left", "m.Right"};
+    const char *root[] = {"m.Root"};
+    pympro_class(a, reg, "m.Root", NULL, 0, NULL);
+    pympro_class(a, reg, "m.Left", root, 1, NULL);
+    pympro_class(a, reg, "m.Right", root, 1, NULL);
+    pympro_class(a, reg, "m.Child", lr, 2, NULL);
+    pympro_method(reg, "m.Root", "work");
+    pympro_method(reg, "m.Root", "__init__");
+    pympro_method(reg, "m.Right", "work");
+    pympro_method(reg, "m.Child", "own");
+
+    const char *base[] = {"m.Base"};
+    pympro_class(a, reg, "m.Base", NULL, 0, NULL);
+    pympro_class(a, reg, "m.Sub", base, 1, NULL);
+    pympro_method(reg, "m.Base", "go");
+
+    const char *ab[] = {"m.A", "m.B"};
+    const char *ba[] = {"m.B", "m.A"};
+    const char *fs[] = {"m.First", "m.Second"};
+    pympro_class(a, reg, "m.A", NULL, 0, NULL);
+    pympro_class(a, reg, "m.B", NULL, 0, NULL);
+    pympro_class(a, reg, "m.First", ab, 2, NULL);
+    pympro_class(a, reg, "m.Second", ba, 2, NULL);
+    pympro_class(a, reg, "m.Bad", fs, 2, NULL);
+    pympro_method(reg, "m.A", "work");
+    pympro_method(reg, "m.B", "work");
+    pympro_method(reg, "m.B", "__init__");
+
+    const char *alias[] = {"m.Alias"};
+    pympro_class(a, reg, "m.Alias", NULL, 0, "m.Right");
+    pympro_class(a, reg, "m.AliasChild", alias, 1, NULL);
+    pympro_class(a, reg, "m.AliasLoop", NULL, 0, "m.AliasLoop");
+
+    const char *cyc2[] = {"m.Cyc2"};
+    const char *cyc[] = {"m.Cyc"};
+    pympro_class(a, reg, "m.Cyc", cyc2, 1, NULL);
+    pympro_class(a, reg, "m.Cyc2", cyc, 1, NULL);
+
+    const char *ext[] = {"ext.Mixin", "m.Base"};
+    pympro_class(a, reg, "m.Ext", ext, 2, NULL);
+
+    /* m.D0 -> m.D1 -> ... -> m.D20, method on the last. */
+    for (int i = 0; i <= 20; i++) {
+        const char *qn = cbm_arena_sprintf(a, "m.D%d", i);
+        const char *next[] = {cbm_arena_sprintf(a, "m.D%d", i + 1)};
+        pympro_class(a, reg, qn, i < 20 ? next : NULL, i < 20 ? 1 : 0, NULL);
+    }
+    pympro_method(reg, "m.D20", "deep");
+    pympro_method(reg, "m.D10", "mid");
+
+    /* Wide63: 63 bases (order of 64), Wide64: 64 bases, Wide62Deep: 62
+     * bases plus Sub, whose order has two entries (65 in all). */
+    const char *wide[64];
+    for (int i = 0; i < 64; i++)
+        wide[i] = cbm_arena_sprintf(a, "w.W%d", i);
+    pympro_class(a, reg, "m.Wide63", wide, 63, NULL);
+    pympro_class(a, reg, "m.Wide64", wide, 64, NULL);
+    const char *wide_deep[63];
+    for (int i = 0; i < 62; i++)
+        wide_deep[i] = wide[i];
+    wide_deep[62] = "m.Sub";
+    pympro_class(a, reg, "m.Wide62Deep", wide_deep, 63, NULL);
+    pympro_class(a, reg, "w.W62", NULL, 0, NULL);
+    pympro_method(reg, "w.W62", "work");
+}
+
+static const char *const PYMRO_CLASSES[] = {
+    "m.Root",   "m.Left",      "m.Right",     "m.Child",  "m.Base",   "m.Sub",
+    "m.A",      "m.First",     "m.Second",    "m.Bad",    "m.Alias",  "m.AliasChild",
+    "m.AliasLoop", "m.Cyc",    "m.Ext",       "m.D0",     "m.D3",     "m.D10",
+    "m.Wide63", "m.Wide64",    "m.Wide62Deep", "m.Unknown", "ext.Mixin",
+};
+
+static const char *const PYMRO_MEMBERS[] = {"work", "__init__", "go", "own", "deep", "mid",
+                                            "missing"};
+
+/* Every (class, member) pair with a lookup or super() target, as the C
+ * reference resolved them before its removal. Other pairs resolve to none. */
+typedef struct {
+    const char *cls;
+    const char *member;
+    const char *lookup;
+    const char *super_target;
+} PyMroExpected;
+
+static const PyMroExpected PYMRO_EXPECTED[] = {
+    {"m.Root", "work", "m.Root.work", NULL},
+    {"m.Root", "__init__", "m.Root.__init__", NULL},
+    {"m.Left", "work", "m.Root.work", "m.Root.work"},
+    {"m.Left", "__init__", "m.Root.__init__", "m.Root.__init__"},
+    {"m.Right", "work", "m.Right.work", "m.Root.work"},
+    {"m.Right", "__init__", "m.Root.__init__", "m.Root.__init__"},
+    {"m.Child", "work", "m.Right.work", "m.Right.work"},
+    {"m.Child", "__init__", "m.Root.__init__", "m.Root.__init__"},
+    {"m.Child", "own", "m.Child.own", NULL},
+    {"m.Base", "go", "m.Base.go", NULL},
+    {"m.Sub", "__init__", NULL, "m.Base.__init__"},
+    {"m.Sub", "go", "m.Base.go", "m.Base.go"},
+    {"m.A", "work", "m.A.work", NULL},
+    {"m.First", "work", "m.A.work", "m.A.work"},
+    {"m.First", "__init__", "m.B.__init__", "m.B.__init__"},
+    {"m.Second", "work", "m.B.work", "m.B.work"},
+    {"m.Second", "__init__", "m.B.__init__", "m.B.__init__"},
+    {"m.Bad", "work", "m.A.work", "m.A.work"},
+    {"m.Bad", "__init__", "m.B.__init__", "m.B.__init__"},
+    {"m.Alias", "work", "m.Right.work", NULL},
+    {"m.Alias", "__init__", "m.Root.__init__", NULL},
+    {"m.AliasChild", "work", "m.Right.work", "m.Right.work"},
+    {"m.AliasChild", "__init__", "m.Root.__init__", "m.Root.__init__"},
+    {"m.Cyc", "__init__", NULL, "m.Cyc2.__init__"},
+    {"m.Ext", "__init__", NULL, "ext.Mixin.__init__"},
+    {"m.Ext", "go", "m.Base.go", "m.Base.go"},
+    {"m.D0", "__init__", NULL, "m.D1.__init__"},
+    {"m.D0", "mid", "m.D10.mid", "m.D10.mid"},
+    {"m.D3", "__init__", NULL, "m.D4.__init__"},
+    {"m.D3", "deep", NULL, "m.D20.deep"},
+    {"m.D3", "mid", "m.D10.mid", "m.D10.mid"},
+    {"m.D10", "__init__", NULL, "m.D11.__init__"},
+    {"m.D10", "deep", "m.D20.deep", "m.D20.deep"},
+    {"m.D10", "mid", "m.D10.mid", NULL},
+    {"m.Wide63", "work", "w.W62.work", "w.W62.work"},
+    {"m.Wide63", "__init__", NULL, "w.W0.__init__"},
+    {"m.Wide64", "work", "w.W62.work", "w.W62.work"},
+    {"m.Wide64", "__init__", NULL, "w.W0.__init__"},
+    {"m.Wide62Deep", "__init__", NULL, "w.W0.__init__"},
+    {"m.Wide62Deep", "go", "m.Base.go", "m.Base.go"},
+};
+
+static const PyMroExpected *pymro_expected(const char *cls, const char *member) {
+    for (size_t i = 0; i < sizeof(PYMRO_EXPECTED) / sizeof(PYMRO_EXPECTED[0]); i++) {
+        if (strcmp(PYMRO_EXPECTED[i].cls, cls) == 0 &&
+            strcmp(PYMRO_EXPECTED[i].member, member) == 0)
+            return &PYMRO_EXPECTED[i];
+    }
+    return NULL;
+}
+
+static bool pymro_same(const char *expected, const char *actual) {
+    return expected == actual || (expected && actual && strcmp(expected, actual) == 0);
+}
+
+static int pymro_check(PyLSPContext *ctx) {
+    int mismatches = 0;
+    for (size_t i = 0; i < sizeof(PYMRO_CLASSES) / sizeof(PYMRO_CLASSES[0]); i++) {
+        for (size_t j = 0; j < sizeof(PYMRO_MEMBERS) / sizeof(PYMRO_MEMBERS[0]); j++) {
+            const char *cls = PYMRO_CLASSES[i];
+            const char *member = PYMRO_MEMBERS[j];
+            const PyMroExpected *want = pymro_expected(cls, member);
+            const CBMRegisteredFunc *f = cbm_py_mro_test_lookup(ctx, cls, member);
+            const char *lookup = f ? f->qualified_name : NULL;
+            const char *super_target = cbm_py_mro_test_super(ctx, cls, member);
+            const char *want_lookup = want ? want->lookup : NULL;
+            const char *want_super = want ? want->super_target : NULL;
+            if (!pymro_same(want_lookup, lookup) || !pymro_same(want_super, super_target)) {
+                printf("  %s.%s: lookup=%s (want %s) super=%s (want %s)\n", cls, member,
+                       lookup ? lookup : "(null)", want_lookup ? want_lookup : "(null)",
+                       super_target ? super_target : "(null)",
+                       want_super ? want_super : "(null)");
+                mismatches++;
+            }
+        }
+    }
+    return mismatches;
+}
+
+TEST(pylsp_inheritance_lookup_cases) {
+    CBMArena a;
+    cbm_arena_init(&a);
+    CBMTypeRegistry reg;
+    cbm_registry_init(&reg, &a);
+    pympro_registry(&a, &reg);
+    PyLSPContext ctx;
+    py_lsp_init(&ctx, &a, "", 0, &reg, "m", NULL);
+    /* The second round reads the orders the first one cached. */
+    int mismatches = pymro_check(&ctx);
+    mismatches += pymro_check(&ctx);
+    cbm_arena_destroy(&a);
+    ASSERT_EQ(mismatches, 0);
+    PASS();
+}
+
+/* ── Annotation cases (python_annotation.rs) ─────────────────────────── */
+
+/* A compact spelling of an annotation's type: ? unknown, N:qn named,
+ * B:name builtin, T:name[args] template, U(members) union. */
+static void pyann_render(char *out, size_t cap, const CBMType *t) {
+    size_t len = strlen(out);
+    if (len + 1 >= cap)
+        return;
+    char *p = out + len;
+    size_t left = cap - len;
+    if (!t) {
+        snprintf(p, left, "NULL");
+        return;
+    }
+    switch (t->kind) {
+    case CBM_TYPE_UNKNOWN:
+        snprintf(p, left, "?");
+        return;
+    case CBM_TYPE_NAMED:
+        snprintf(p, left, "N:%s", t->data.named.qualified_name);
+        return;
+    case CBM_TYPE_BUILTIN:
+        snprintf(p, left, "B:%s", t->data.builtin.name);
+        return;
+    case CBM_TYPE_TEMPLATE:
+        snprintf(p, left, "T:%s[", t->data.template_type.template_name);
+        for (int i = 0; i < t->data.template_type.arg_count; i++) {
+            if (i)
+                strncat(out, ",", cap - strlen(out) - 1);
+            pyann_render(out, cap, t->data.template_type.template_args[i]);
+        }
+        strncat(out, "]", cap - strlen(out) - 1);
+        return;
+    case CBM_TYPE_UNION:
+        snprintf(p, left, "U(");
+        for (int i = 0; i < t->data.union_type.count; i++) {
+            if (i)
+                strncat(out, ",", cap - strlen(out) - 1);
+            pyann_render(out, cap, t->data.union_type.members[i]);
+        }
+        strncat(out, ")", cap - strlen(out) - 1);
+        return;
+    default:
+        snprintf(p, left, "K%d", (int)t->kind);
+        return;
+    }
+}
+
+/* The type each spelling resolved to through the C reference before its
+ * removal, in registry form (scoped 0) and in a file scope that binds
+ * Imported (scoped 1), with and without a module: builtins, None,
+ * Optional and Union spellings, PEP 604 unions, generic containers,
+ * quoted forward references, whitespace, malformed brackets, dotted,
+ * scope-bound and registered names, and deep nesting. */
+typedef struct {
+    int scoped;
+    const char *module_qn;
+    const char *ann;
+    const char *type;
+} PyAnnCase;
+
+static const PyAnnCase PYANN_CASES[] = {
+    {0, NULL, NULL, "?"},
+    {1, NULL, NULL, "?"},
+    {0, NULL, "", "?"},
+    {1, NULL, "", "?"},
+    {0, NULL, " ", "N: "},
+    {1, NULL, " ", "N: "},
+    {0, NULL, "int", "B:int"},
+    {1, NULL, "int", "B:int"},
+    {0, NULL, "str", "B:str"},
+    {1, NULL, "str", "B:str"},
+    {0, NULL, "bool", "B:bool"},
+    {1, NULL, "bool", "B:bool"},
+    {0, NULL, "float", "B:float"},
+    {1, NULL, "float", "B:float"},
+    {0, NULL, "bytes", "B:bytes"},
+    {1, NULL, "bytes", "B:bytes"},
+    {0, NULL, "None", "B:None"},
+    {1, NULL, "None", "B:None"},
+    {0, NULL, "object", "B:object"},
+    {1, NULL, "object", "B:object"},
+    {0, NULL, "Any", "N:Any"},
+    {1, NULL, "Any", "N:Any"},
+    {0, NULL, "Self", "N:Self"},
+    {1, NULL, "Self", "N:Self"},
+    {0, NULL, "Foo", "N:Foo"},
+    {1, NULL, "Foo", "N:Foo"},
+    {0, NULL, "  Foo  ", "N:  Foo  "},
+    {1, NULL, "  Foo  ", "N:  Foo  "},
+    {0, NULL, "'Foo'", "N:Foo"},
+    {1, NULL, "'Foo'", "N:Foo"},
+    {0, NULL, "\"Foo\"", "N:Foo"},
+    {1, NULL, "\"Foo\"", "N:Foo"},
+    {0, NULL, "'Foo", "N:'Foo"},
+    {1, NULL, "'Foo", "N:'Foo"},
+    {0, NULL, "Known", "N:Known"},
+    {1, NULL, "Known", "N:Known"},
+    {0, NULL, "Imported", "N:Imported"},
+    {1, NULL, "Imported", "N:ext.Imported"},
+    {0, NULL, "Imported.Inner", "N:Imported.Inner"},
+    {1, NULL, "Imported.Inner", "N:Imported.Inner"},
+    {0, NULL, "mod.Foo", "N:mod.Foo"},
+    {1, NULL, "mod.Foo", "N:mod.Foo"},
+    {0, NULL, "typing.Optional[Foo]", "U(N:Foo,B:None)"},
+    {1, NULL, "typing.Optional[Foo]", "U(N:Foo,B:None)"},
+    {0, NULL, "Optional[Foo]", "U(N:Foo,B:None)"},
+    {1, NULL, "Optional[Foo]", "U(N:Foo,B:None)"},
+    {0, NULL, "Optional [Foo]", "U(N:Foo,B:None)"},
+    {1, NULL, "Optional [Foo]", "U(N:Foo,B:None)"},
+    {0, NULL, "Optional[]", "N:Optional"},
+    {1, NULL, "Optional[]", "N:Optional"},
+    {0, NULL, "Optional['Foo']", "U(N:Foo,B:None)"},
+    {1, NULL, "Optional['Foo']", "U(N:Foo,B:None)"},
+    {0, NULL, "Optional[Union[A, B]]", "U(N:A,N:B,B:None)"},
+    {1, NULL, "Optional[Union[A, B]]", "U(N:A,N:B,B:None)"},
+    {0, NULL, "Union[A, B]", "U(N:A,N:B)"},
+    {1, NULL, "Union[A, B]", "U(N:A,N:B)"},
+    {0, NULL, "Union[A]", "N:A"},
+    {1, NULL, "Union[A]", "N:A"},
+    {0, NULL, "Union[]", "N:Union"},
+    {1, NULL, "Union[]", "N:Union"},
+    {0, NULL, "Union[A, B, A]", "U(N:A,N:B)"},
+    {1, NULL, "Union[A, B, A]", "U(N:A,N:B)"},
+    {0, NULL, "Union[int, None]", "U(B:int,B:None)"},
+    {1, NULL, "Union[int, None]", "U(B:int,B:None)"},
+    {0, NULL, "A | B", "N:A | B"},
+    {1, NULL, "A | B", "U(N:A,N:B)"},
+    {0, NULL, "A | None", "N:A | None"},
+    {1, NULL, "A | None", "U(N:A,B:None)"},
+    {0, NULL, "A|B|C", "N:A|B|C"},
+    {1, NULL, "A|B|C", "U(N:A,N:B,N:C)"},
+    {0, NULL, "int | 'Foo'", "N:int | 'Foo'"},
+    {1, NULL, "int | 'Foo'", "U(B:int,N:Foo)"},
+    {0, NULL, "None | Known", "N:None | Known"},
+    {1, NULL, "None | Known", "U(B:None,N:Known)"},
+    {0, NULL, "list[Foo]", "T:list[N:Foo]"},
+    {1, NULL, "list[Foo]", "T:list[N:Foo]"},
+    {0, NULL, "List[Foo]", "T:List[N:Foo]"},
+    {1, NULL, "List[Foo]", "T:List[N:Foo]"},
+    {0, NULL, "list[]", "N:list"},
+    {1, NULL, "list[]", "N:list"},
+    {0, NULL, "list[Known]", "T:list[N:Known]"},
+    {1, NULL, "list[Known]", "T:list[N:Known]"},
+    {0, NULL, "dict[str, Foo]", "T:dict[B:str,N:Foo]"},
+    {1, NULL, "dict[str, Foo]", "T:dict[B:str,N:Foo]"},
+    {0, NULL, "Dict[str, List[Foo]]", "T:Dict[B:str,T:List[N:Foo]]"},
+    {1, NULL, "Dict[str, List[Foo]]", "T:Dict[B:str,T:List[N:Foo]]"},
+    {0, NULL, "set[Optional['Foo']]", "T:set[U(N:Foo,B:None)]"},
+    {1, NULL, "set[Optional['Foo']]", "T:set[U(N:Foo,B:None)]"},
+    {0, NULL, "tuple[int, ...]", "T:tuple[B:int,N:...]"},
+    {1, NULL, "tuple[int, ...]", "T:tuple[B:int,N:...]"},
+    {0, NULL, "Tuple[int, str]", "T:Tuple[B:int,B:str]"},
+    {1, NULL, "Tuple[int, str]", "T:Tuple[B:int,B:str]"},
+    {0, NULL, "Callable[[int], str]", "T:Callable[T:[B:int],B:str]"},
+    {1, NULL, "Callable[[int], str]", "T:Callable[T:[B:int],B:str]"},
+    {0, NULL, "Literal['a']", "T:Literal[N:a]"},
+    {1, NULL, "Literal['a']", "T:Literal[N:a]"},
+    {0, NULL, "Annotated[Foo, 1]", "N:Foo"},
+    {1, NULL, "Annotated[Foo, 1]", "N:Foo"},
+    {0, NULL, "type[Foo]", "N:Foo"},
+    {1, NULL, "type[Foo]", "N:Foo"},
+    {0, NULL, "Type[Known]", "N:Known"},
+    {1, NULL, "Type[Known]", "N:Known"},
+    {0, NULL, "Awaitable[Foo]", "T:Awaitable[N:Foo]"},
+    {1, NULL, "Awaitable[Foo]", "T:Awaitable[N:Foo]"},
+    {0, NULL, "Iterator[Imported]", "T:Iterator[N:Imported]"},
+    {1, NULL, "Iterator[Imported]", "T:Iterator[N:ext.Imported]"},
+    {0, NULL, "Foo[", "N:Foo["},
+    {1, NULL, "Foo[", "N:Foo["},
+    {0, NULL, "Foo]", "N:Foo]"},
+    {1, NULL, "Foo]", "N:Foo]"},
+    {0, NULL, "Foo[]]", "N:Foo"},
+    {1, NULL, "Foo[]]", "N:Foo"},
+    {0, NULL, "[Foo]", "T:[N:Foo]"},
+    {1, NULL, "[Foo]", "T:[N:Foo]"},
+    {0, NULL, "Foo[Bar", "N:Foo[Bar"},
+    {1, NULL, "Foo[Bar", "N:Foo[Bar"},
+    {0, NULL, "list[list[list[list[Foo]]]]", "T:list[T:list[T:list[T:list[N:Foo]]]]"},
+    {1, NULL, "list[list[list[list[Foo]]]]", "T:list[T:list[T:list[T:list[N:Foo]]]]"},
+    {0, NULL, "Optional[list[A | B]]", "U(T:list[N:A | B],B:None)"},
+    {1, NULL, "Optional[list[A | B]]", "U(T:list[U(N:A,N:B)],B:None)"},
+    {0, NULL, "Imported[int]", "T:Imported[B:int]"},
+    {1, NULL, "Imported[int]", "T:Imported[B:int]"},
+    {0, NULL, "Known | int", "N:Known | int"},
+    {1, NULL, "Known | int", "U(N:Known,B:int)"},
+    {0, "pkg.mod", NULL, "?"},
+    {1, "pkg.mod", NULL, "?"},
+    {0, "pkg.mod", "", "?"},
+    {1, "pkg.mod", "", "?"},
+    {0, "pkg.mod", " ", "N:pkg.mod. "},
+    {1, "pkg.mod", " ", "N: "},
+    {0, "pkg.mod", "int", "B:int"},
+    {1, "pkg.mod", "int", "B:int"},
+    {0, "pkg.mod", "str", "B:str"},
+    {1, "pkg.mod", "str", "B:str"},
+    {0, "pkg.mod", "bool", "B:bool"},
+    {1, "pkg.mod", "bool", "B:bool"},
+    {0, "pkg.mod", "float", "B:float"},
+    {1, "pkg.mod", "float", "B:float"},
+    {0, "pkg.mod", "bytes", "B:bytes"},
+    {1, "pkg.mod", "bytes", "B:bytes"},
+    {0, "pkg.mod", "None", "B:None"},
+    {1, "pkg.mod", "None", "B:None"},
+    {0, "pkg.mod", "object", "B:object"},
+    {1, "pkg.mod", "object", "B:object"},
+    {0, "pkg.mod", "Any", "N:Any"},
+    {1, "pkg.mod", "Any", "N:Any"},
+    {0, "pkg.mod", "Self", "N:Self"},
+    {1, "pkg.mod", "Self", "N:Self"},
+    {0, "pkg.mod", "Foo", "N:pkg.mod.Foo"},
+    {1, "pkg.mod", "Foo", "N:Foo"},
+    {0, "pkg.mod", "  Foo  ", "N:pkg.mod.  Foo  "},
+    {1, "pkg.mod", "  Foo  ", "N:  Foo  "},
+    {0, "pkg.mod", "'Foo'", "N:pkg.mod.Foo"},
+    {1, "pkg.mod", "'Foo'", "N:Foo"},
+    {0, "pkg.mod", "\"Foo\"", "N:pkg.mod.Foo"},
+    {1, "pkg.mod", "\"Foo\"", "N:Foo"},
+    {0, "pkg.mod", "'Foo", "N:pkg.mod.'Foo"},
+    {1, "pkg.mod", "'Foo", "N:'Foo"},
+    {0, "pkg.mod", "Known", "N:pkg.mod.Known"},
+    {1, "pkg.mod", "Known", "N:pkg.mod.Known"},
+    {0, "pkg.mod", "Imported", "N:pkg.mod.Imported"},
+    {1, "pkg.mod", "Imported", "N:ext.Imported"},
+    {0, "pkg.mod", "Imported.Inner", "N:Imported.Inner"},
+    {1, "pkg.mod", "Imported.Inner", "N:Imported.Inner"},
+    {0, "pkg.mod", "mod.Foo", "N:mod.Foo"},
+    {1, "pkg.mod", "mod.Foo", "N:mod.Foo"},
+    {0, "pkg.mod", "typing.Optional[Foo]", "U(N:pkg.mod.Foo,B:None)"},
+    {1, "pkg.mod", "typing.Optional[Foo]", "U(N:Foo,B:None)"},
+    {0, "pkg.mod", "Optional[Foo]", "U(N:pkg.mod.Foo,B:None)"},
+    {1, "pkg.mod", "Optional[Foo]", "U(N:Foo,B:None)"},
+    {0, "pkg.mod", "Optional [Foo]", "U(N:pkg.mod.Foo,B:None)"},
+    {1, "pkg.mod", "Optional [Foo]", "U(N:Foo,B:None)"},
+    {0, "pkg.mod", "Optional[]", "N:Optional"},
+    {1, "pkg.mod", "Optional[]", "N:Optional"},
+    {0, "pkg.mod", "Optional['Foo']", "U(N:pkg.mod.Foo,B:None)"},
+    {1, "pkg.mod", "Optional['Foo']", "U(N:Foo,B:None)"},
+    {0, "pkg.mod", "Optional[Union[A, B]]", "U(N:pkg.mod.A,N:pkg.mod.B,B:None)"},
+    {1, "pkg.mod", "Optional[Union[A, B]]", "U(N:A,N:B,B:None)"},
+    {0, "pkg.mod", "Union[A, B]", "U(N:pkg.mod.A,N:pkg.mod.B)"},
+    {1, "pkg.mod", "Union[A, B]", "U(N:A,N:B)"},
+    {0, "pkg.mod", "Union[A]", "N:pkg.mod.A"},
+    {1, "pkg.mod", "Union[A]", "N:A"},
+    {0, "pkg.mod", "Union[]", "N:Union"},
+    {1, "pkg.mod", "Union[]", "N:Union"},
+    {0, "pkg.mod", "Union[A, B, A]", "U(N:pkg.mod.A,N:pkg.mod.B)"},
+    {1, "pkg.mod", "Union[A, B, A]", "U(N:A,N:B)"},
+    {0, "pkg.mod", "Union[int, None]", "U(B:int,B:None)"},
+    {1, "pkg.mod", "Union[int, None]", "U(B:int,B:None)"},
+    {0, "pkg.mod", "A | B", "N:pkg.mod.A | B"},
+    {1, "pkg.mod", "A | B", "U(N:A,N:B)"},
+    {0, "pkg.mod", "A | None", "N:pkg.mod.A | None"},
+    {1, "pkg.mod", "A | None", "U(N:A,B:None)"},
+    {0, "pkg.mod", "A|B|C", "N:pkg.mod.A|B|C"},
+    {1, "pkg.mod", "A|B|C", "U(N:A,N:B,N:C)"},
+    {0, "pkg.mod", "int | 'Foo'", "N:pkg.mod.int | 'Foo'"},
+    {1, "pkg.mod", "int | 'Foo'", "U(B:int,N:Foo)"},
+    {0, "pkg.mod", "None | Known", "N:pkg.mod.None | Known"},
+    {1, "pkg.mod", "None | Known", "U(B:None,N:pkg.mod.Known)"},
+    {0, "pkg.mod", "list[Foo]", "T:list[N:pkg.mod.Foo]"},
+    {1, "pkg.mod", "list[Foo]", "T:list[N:Foo]"},
+    {0, "pkg.mod", "List[Foo]", "T:List[N:pkg.mod.Foo]"},
+    {1, "pkg.mod", "List[Foo]", "T:List[N:Foo]"},
+    {0, "pkg.mod", "list[]", "N:pkg.mod.list"},
+    {1, "pkg.mod", "list[]", "N:list"},
+    {0, "pkg.mod", "list[Known]", "T:list[N:pkg.mod.Known]"},
+    {1, "pkg.mod", "list[Known]", "T:list[N:pkg.mod.Known]"},
+    {0, "pkg.mod", "dict[str, Foo]", "T:dict[B:str,N:pkg.mod.Foo]"},
+    {1, "pkg.mod", "dict[str, Foo]", "T:dict[B:str,N:Foo]"},
+    {0, "pkg.mod", "Dict[str, List[Foo]]", "T:Dict[B:str,T:List[N:pkg.mod.Foo]]"},
+    {1, "pkg.mod", "Dict[str, List[Foo]]", "T:Dict[B:str,T:List[N:Foo]]"},
+    {0, "pkg.mod", "set[Optional['Foo']]", "T:set[U(N:pkg.mod.Foo,B:None)]"},
+    {1, "pkg.mod", "set[Optional['Foo']]", "T:set[U(N:Foo,B:None)]"},
+    {0, "pkg.mod", "tuple[int, ...]", "T:tuple[B:int,N:...]"},
+    {1, "pkg.mod", "tuple[int, ...]", "T:tuple[B:int,N:...]"},
+    {0, "pkg.mod", "Tuple[int, str]", "T:Tuple[B:int,B:str]"},
+    {1, "pkg.mod", "Tuple[int, str]", "T:Tuple[B:int,B:str]"},
+    {0, "pkg.mod", "Callable[[int], str]", "T:Callable[T:[B:int],B:str]"},
+    {1, "pkg.mod", "Callable[[int], str]", "T:Callable[T:[B:int],B:str]"},
+    {0, "pkg.mod", "Literal['a']", "T:Literal[N:pkg.mod.a]"},
+    {1, "pkg.mod", "Literal['a']", "T:Literal[N:a]"},
+    {0, "pkg.mod", "Annotated[Foo, 1]", "N:pkg.mod.Foo"},
+    {1, "pkg.mod", "Annotated[Foo, 1]", "N:Foo"},
+    {0, "pkg.mod", "type[Foo]", "N:pkg.mod.Foo"},
+    {1, "pkg.mod", "type[Foo]", "N:Foo"},
+    {0, "pkg.mod", "Type[Known]", "N:pkg.mod.Known"},
+    {1, "pkg.mod", "Type[Known]", "N:pkg.mod.Known"},
+    {0, "pkg.mod", "Awaitable[Foo]", "T:Awaitable[N:pkg.mod.Foo]"},
+    {1, "pkg.mod", "Awaitable[Foo]", "T:Awaitable[N:Foo]"},
+    {0, "pkg.mod", "Iterator[Imported]", "T:Iterator[N:pkg.mod.Imported]"},
+    {1, "pkg.mod", "Iterator[Imported]", "T:Iterator[N:ext.Imported]"},
+    {0, "pkg.mod", "Foo[", "N:pkg.mod.Foo["},
+    {1, "pkg.mod", "Foo[", "N:Foo["},
+    {0, "pkg.mod", "Foo]", "N:pkg.mod.Foo]"},
+    {1, "pkg.mod", "Foo]", "N:Foo]"},
+    {0, "pkg.mod", "Foo[]]", "N:pkg.mod.Foo"},
+    {1, "pkg.mod", "Foo[]]", "N:Foo"},
+    {0, "pkg.mod", "[Foo]", "T:[N:pkg.mod.Foo]"},
+    {1, "pkg.mod", "[Foo]", "T:[N:Foo]"},
+    {0, "pkg.mod", "Foo[Bar", "N:pkg.mod.Foo[Bar"},
+    {1, "pkg.mod", "Foo[Bar", "N:Foo[Bar"},
+    {0, "pkg.mod", "list[list[list[list[Foo]]]]", "T:list[T:list[T:list[T:list[N:pkg.mod.Foo]]]]"},
+    {1, "pkg.mod", "list[list[list[list[Foo]]]]", "T:list[T:list[T:list[T:list[N:Foo]]]]"},
+    {0, "pkg.mod", "Optional[list[A | B]]", "U(T:list[N:pkg.mod.A | B],B:None)"},
+    {1, "pkg.mod", "Optional[list[A | B]]", "U(T:list[U(N:A,N:B)],B:None)"},
+    {0, "pkg.mod", "Imported[int]", "T:Imported[B:int]"},
+    {1, "pkg.mod", "Imported[int]", "T:Imported[B:int]"},
+    {0, "pkg.mod", "Known | int", "N:pkg.mod.Known | int"},
+    {1, "pkg.mod", "Known | int", "U(N:pkg.mod.Known,B:int)"},
+};
+
+TEST(pylsp_annotation_cases) {
+    CBMArena a;
+    cbm_arena_init(&a);
+    CBMTypeRegistry reg;
+    cbm_registry_init(&reg, &a);
+    CBMRegisteredType known;
+    memset(&known, 0, sizeof(known));
+    known.qualified_name = "pkg.mod.Known";
+    known.short_name = "Known";
+    cbm_registry_add_type(&reg, known);
+    int mismatches = 0;
+    for (size_t i = 0; i < sizeof(PYANN_CASES) / sizeof(PYANN_CASES[0]); i++) {
+        const PyAnnCase *want = &PYANN_CASES[i];
+        PyLSPContext ctx;
+        const char *locals[] = {"Imported"};
+        const char *qns[] = {"ext.Imported"};
+        bind_imports_into_ctx(&ctx, &a, &reg, locals, qns, 1);
+        ctx.module_qn = want->module_qn;
+        const CBMType *type = want->scoped
+                                  ? cbm_py_annotation_test_resolve(&ctx, want->ann)
+                                  : cbm_py_annotation_test_parse(&a, want->ann, want->module_qn);
+        char text[512] = "";
+        pyann_render(text, sizeof(text), type);
+        if (strcmp(text, want->type) != 0) {
+            printf("  %s(%s, module=%s): %s, want %s\n", want->scoped ? "resolve" : "parse",
+                   want->ann ? want->ann : "(null)", want->module_qn ? want->module_qn : "(null)",
+                   text, want->type);
+            mismatches++;
+        }
+    }
+    cbm_arena_destroy(&a);
+    ASSERT_EQ(mismatches, 0);
+    PASS();
+}
+
+/* The invocation resolver fixture, extracted under the sanitizers. */
+TEST(pylsp_invocation_fixture_extracts) {
+    CBMFileResult *r = extract_py(
+        "import os.path\n"
+        "\n"
+        "\n"
+        "def helper():\n"
+        "    return 1\n"
+        "\n"
+        "\n"
+        "def other():\n"
+        "    return 2\n"
+        "\n"
+        "\n"
+        "class Box:\n"
+        "    def __init__(self):\n"
+        "        self.size = 0\n"
+        "\n"
+        "    def grow(self):\n"
+        "        return self.size\n"
+        "\n"
+        "    @staticmethod\n"
+        "    def build():\n"
+        "        return Box()\n"
+        "\n"
+        "    @classmethod\n"
+        "    def create(cls):\n"
+        "        return cls()\n"
+        "\n"
+        "\n"
+        "HANDLERS = {\"a\": helper, \"b\": other}\n"
+        "square = lambda x: x * x\n"
+        "\n"
+        "\n"
+        "def direct():\n"
+        "    return helper()\n"
+        "\n"
+        "\n"
+        "def construct():\n"
+        "    box = Box()\n"
+        "    return box.grow()\n"
+        "\n"
+        "\n"
+        "def static_call():\n"
+        "    return Box.build()\n"
+        "\n"
+        "\n"
+        "def class_call():\n"
+        "    return Box.create()\n"
+        "\n"
+        "\n"
+        "def dispatch():\n"
+        "    return HANDLERS[\"a\"]()\n"
+        "\n"
+        "\n"
+        "def lambda_call():\n"
+        "    return square(3)\n"
+        "\n"
+        "\n"
+        "def alias_call():\n"
+        "    fn = helper\n"
+        "    return fn()\n"
+        "\n"
+        "\n"
+        "def module_call():\n"
+        "    return os.path.join(\"a\", \"b\")\n"
+        "\n"
+        "\n"
+        "def nested():\n"
+        "    def inner():\n"
+        "        return other()\n"
+        "\n"
+        "    return inner()\n");
+    ASSERT_NOT_NULL(r);
+    cbm_free_result(r);
+    PASS();
+}
+
+
+/* The callable-value resolver fixture, extracted under the sanitizers. */
+TEST(pylsp_callable_value_fixture_extracts) {
+    CBMFileResult *r = extract_py(
+        "import functools\n"
+        "\n"
+        "\n"
+        "def helper(value):\n"
+        "    return value\n"
+        "\n"
+        "\n"
+        "def other(value):\n"
+        "    return value\n"
+        "\n"
+        "\n"
+        "class Box:\n"
+        "    def method(self, value):\n"
+        "        return value\n"
+        "\n"
+        "\n"
+        "def apply(fn, value):\n"
+        "    return fn(value)\n"
+        "\n"
+        "\n"
+        "def passes_function():\n"
+        "    return apply(helper, 1)\n"
+        "\n"
+        "\n"
+        "def passes_method():\n"
+        "    box = Box()\n"
+        "    return apply(box.method, 2)\n"
+        "\n"
+        "\n"
+        "def partial():\n"
+        "    return functools.partial(helper, 3)\n"
+        "\n"
+        "\n"
+        "def keyword():\n"
+        "    return apply(fn=other, value=4)\n"
+        "\n"
+        "\n"
+        "def stored():\n"
+        "    fn = helper\n"
+        "    return apply(fn, 5)\n"
+        "\n"
+        "\n"
+        "def conditional(flag):\n"
+        "    return apply(helper if flag else other, 6)\n");
+    ASSERT_NOT_NULL(r);
+    cbm_free_result(r);
+    PASS();
+}
+
+
+/* The walk resolver fixture, extracted under the sanitizers. */
+TEST(pylsp_walk_fixture_extracts) {
+    CBMFileResult *r = extract_py(
+        "class Vector:\n"
+        "    def __add__(self, other):\n"
+        "        return self\n"
+        "\n"
+        "    def __getitem__(self, key):\n"
+        "        return key\n"
+        "\n"
+        "    def norm(self):\n"
+        "        return 1\n"
+        "\n"
+        "\n"
+        "class Resource:\n"
+        "    def __enter__(self):\n"
+        "        return self\n"
+        "\n"
+        "    def __exit__(self, *args):\n"
+        "        return False\n"
+        "\n"
+        "    def read(self):\n"
+        "        return 2\n"
+        "\n"
+        "\n"
+        "def make():\n"
+        "    return Vector()\n"
+        "\n"
+        "\n"
+        "def operators():\n"
+        "    a = make()\n"
+        "    b = make()\n"
+        "    total = a + b\n"
+        "    return total.norm()\n"
+        "\n"
+        "\n"
+        "def subscript():\n"
+        "    v = make()\n"
+        "    return v[0]\n"
+        "\n"
+        "\n"
+        "def comprehension():\n"
+        "    return [make().norm() for _ in [1, 2]]\n"
+        "\n"
+        "\n"
+        "def with_block():\n"
+        "    with Resource() as res:\n"
+        "        return res.read()\n"
+        "\n"
+        "\n"
+        "def branches(flag):\n"
+        "    if flag:\n"
+        "        v = make()\n"
+        "    else:\n"
+        "        v = Vector()\n"
+        "    return v.norm()\n"
+        "\n"
+        "\n"
+        "def loop():\n"
+        "    for v in [make(), make()]:\n"
+        "        v.norm()\n"
+        "\n"
+        "\n"
+        "def guarded():\n"
+        "    try:\n"
+        "        return make().norm()\n"
+        "    except ValueError:\n"
+        "        return None\n"
+        "\n"
+        "\n"
+        "class Holder:\n"
+        "    default = make()\n"
+        "\n"
+        "    def use(self):\n"
+        "        return self.default.norm()\n"
+        "\n"
+        "\n"
+        "def matched(value):\n"
+        "    match value:\n"
+        "        case Vector() as v:\n"
+        "            return v.norm()\n"
+        "        case [first, *rest]:\n"
+        "            return make()\n"
+        "    return None\n"
+        "\n"
+        "\n"
+        "def lambdas():\n"
+        "    pick = lambda: make()\n"
+        "    return pick().norm()\n");
+    ASSERT_NOT_NULL(r);
+    cbm_free_result(r);
+    PASS();
+}
+
+
 SUITE(py_lsp) {
+    RUN_TEST(pylsp_builtin_defs_empty_file);
+    RUN_TEST(pylsp_builtin_defs_duplicate_qn);
+    RUN_TEST(pylsp_builtin_defs_grow_array);
+    RUN_TEST(pylsp_registry_text_empty);
+    RUN_TEST(pylsp_registry_text_order_and_duplicates);
+    RUN_TEST(pylsp_registry_text_long_lists);
+    RUN_TEST(pylsp_eval_cache_empty);
+    RUN_TEST(pylsp_eval_cache_scope_replay);
+    RUN_TEST(pylsp_eval_cache_long_chain);
+    RUN_TEST(pylsp_eval_cache_failures);
+    RUN_TEST(pylsp_expression_empty_and_partial);
+    RUN_TEST(pylsp_expression_containers_and_operators);
+    RUN_TEST(pylsp_expression_typed_calls);
+    RUN_TEST(pylsp_expression_long_chains);
+    RUN_TEST(pylsp_statements_empty_and_partial);
+    RUN_TEST(pylsp_statements_assignment);
+    RUN_TEST(pylsp_statements_context_and_iteration);
+    RUN_TEST(pylsp_statements_narrowing);
+    RUN_TEST(pylsp_import_rows_empty);
+    RUN_TEST(pylsp_import_rows_dotted_prefixes);
+    RUN_TEST(pylsp_import_rows_capacity);
+    RUN_TEST(pylsp_import_rows_rebinding);
+    RUN_TEST(pylsp_import_lookup_empty);
+    RUN_TEST(pylsp_import_lookup_dotted_root);
+    RUN_TEST(pylsp_import_lookup_named_alias);
+    RUN_TEST(pylsp_import_lookup_conflicting_forms);
+    RUN_TEST(pylsp_import_binding_aliases);
+    RUN_TEST(pylsp_import_binding_relative_and_duplicate);
+    RUN_TEST(pylsp_import_binding_synthetic_prefixes);
+    RUN_TEST(pylsp_definitions_empty_and_partial);
+    RUN_TEST(pylsp_definitions_parameters_and_locals);
+    RUN_TEST(pylsp_definitions_class_schedule);
+    RUN_TEST(pylsp_definitions_class_scope_failure);
+    RUN_TEST(pylsp_module_scope_empty_and_order);
+    RUN_TEST(pylsp_module_scope_annotation_imports);
+    RUN_TEST(pylsp_module_scope_binding_effects);
+    RUN_TEST(pylsp_module_scope_effect_depth);
     RUN_TEST(pylsp_range_order_boundaries_and_null_contract);
     RUN_TEST(pylsp_range_growth_rebuild_seal_and_independent_failure);
     RUN_TEST(pylsp_range_invalid_snapshot_uses_complete_scan);
@@ -5252,6 +7669,10 @@ SUITE(py_lsp) {
     RUN_TEST(pylsp_class_comprehensions_separate_iterable_and_body_scopes);
     RUN_TEST(pylsp_class_legacy_dispatch_cannot_bypass_or_publish_shadows);
     RUN_TEST(pylsp_class_frame_failure_restores_context_and_stops);
+    RUN_TEST(pylsp_output_transaction_empty);
+    RUN_TEST(pylsp_output_transaction_restore_one);
+    RUN_TEST(pylsp_output_transaction_restore_bounded_tail);
+    RUN_TEST(pylsp_output_transaction_commit);
     RUN_TEST(pylsp_class_frame_failure_rolls_back_raw_and_cross_outputs);
 
     RUN_TEST(pylsp_init_scope_context_and_helper);
@@ -5267,6 +7688,10 @@ SUITE(py_lsp) {
     RUN_TEST(pylsp_issue1527_depth_failure_reports_all_entry_points);
     RUN_TEST(pylsp_issue1527_cross_memo_failure_fallback_reports_error);
     RUN_TEST(pylsp_issue1527_cross_memo_failure_preserves_completed_rows);
+    RUN_TEST(pylsp_globals_empty);
+    RUN_TEST(pylsp_globals_rebinding);
+    RUN_TEST(pylsp_globals_wildcard);
+    RUN_TEST(pylsp_globals_external_classes);
     RUN_TEST(pylsp_issue1527_root_class_name_failure_binds_no_external_class);
     RUN_TEST(pylsp_issue1527_memo_and_depth_failures_stop_work);
     RUN_TEST(pylsp_issue1527_memo_allocation_failure_is_reported);
@@ -5309,13 +7734,31 @@ SUITE(py_lsp) {
     RUN_TEST(pylsp_dataclass_constructor);
     RUN_TEST(pylsp_super_call);
     RUN_TEST(pylsp_multi_inheritance_first_base);
+    RUN_TEST(pylsp_c3_diamond_and_super_use_same_order);
+    RUN_TEST(pylsp_inheritance_lookup_cases);
+    RUN_TEST(pylsp_annotation_cases);
+    RUN_TEST(pylsp_invocation_fixture_extracts);
+    RUN_TEST(pylsp_callable_value_fixture_extracts);
+    RUN_TEST(pylsp_walk_fixture_extracts);
     RUN_TEST(pylsp_pep695_generic_class);
     /* Phase 9 — cross-file + batch */
     RUN_TEST(pylsp_crossfile_method_dispatch);
     RUN_TEST(pylsp_crossfile_receiver_through_typed_field);
     RUN_TEST(pylsp_crossfile_typed_field_shared_registry);
+    RUN_TEST(pylsp_fields_empty);
+    RUN_TEST(pylsp_fields_mutable_overwrite);
+    RUN_TEST(pylsp_fields_sealed_overlay_growth);
+    RUN_TEST(pylsp_fields_base_depth);
     RUN_TEST(pylsp_fused_self_attr_chain_via_overlay);
+    RUN_TEST(pylsp_registry_registration_empty);
+    RUN_TEST(pylsp_registry_registration_source_bases);
+    RUN_TEST(pylsp_registry_registration_source_signature);
+    RUN_TEST(pylsp_registry_registration_cross_order);
     RUN_TEST(pylsp_cross_registry_interleaved_order);
+    RUN_TEST(pylsp_namespace_lookup_empty);
+    RUN_TEST(pylsp_namespace_lookup_package_before_root);
+    RUN_TEST(pylsp_namespace_lookup_root_fallback);
+    RUN_TEST(pylsp_namespace_lookup_reexport);
     RUN_TEST(pylsp_crossfile_classmethod_on_class_issue228);
     RUN_TEST(pylsp_crossfile_inheritance);
     RUN_TEST(pylsp_crossfile_constructor_targets_init);
@@ -5343,6 +7786,10 @@ SUITE(py_lsp) {
     RUN_TEST(pylsp_round1_typing_cast);
     RUN_TEST(pylsp_round1_assert_type_passthrough);
     RUN_TEST(pylsp_round1_forward_reference);
+    RUN_TEST(pylsp_receivers_empty);
+    RUN_TEST(pylsp_receivers_self);
+    RUN_TEST(pylsp_receivers_iterable);
+    RUN_TEST(pylsp_receivers_mro_growth);
     RUN_TEST(pylsp_round1_self_return_chains);
     RUN_TEST(pylsp_round1_generic_subscript_annotation);
     /* Round 2 — narrowing */
@@ -5365,10 +7812,22 @@ SUITE(py_lsp) {
     RUN_TEST(pylsp_round5_dict_subscript_value_type);
     RUN_TEST(pylsp_round5_list_subscript_value_type);
     RUN_TEST(pylsp_round5_super_init);
+    RUN_TEST(pylsp_dunder_dispatch_empty);
+    RUN_TEST(pylsp_dunder_dispatch_missing_method);
+    RUN_TEST(pylsp_dunder_dispatch_distinct_sites);
+    RUN_TEST(pylsp_dunder_dispatch_lambda_replay);
     RUN_TEST(pylsp_dunder_same_leaf_occurrences_join_by_exact_site);
     RUN_TEST(pylsp_lambda_rewalk_dedupes_dunder_occurrence);
     RUN_TEST(pylsp_recursive_lambda_rewalk_is_bounded);
+    RUN_TEST(pylsp_dispatch_empty);
+    RUN_TEST(pylsp_dispatch_lambda_growth_and_overwrite);
+    RUN_TEST(pylsp_dispatch_recursive_lambda);
+    RUN_TEST(pylsp_dispatch_dict_growth_and_duplicate_key);
     RUN_TEST(pylsp_lambda_rewalk_guard_released_between_calls);
+    RUN_TEST(pylsp_call_output_empty);
+    RUN_TEST(pylsp_call_output_distinct_sites);
+    RUN_TEST(pylsp_call_output_reference_alias);
+    RUN_TEST(pylsp_call_output_duplicate_and_decorated);
     RUN_TEST(pylsp_ordinary_same_leaf_calls_join_by_exact_site);
     /* Round 6 — generators, dataclasses, properties */
     RUN_TEST(pylsp_round6_generator_yields_iterable);

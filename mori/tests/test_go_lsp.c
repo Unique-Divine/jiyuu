@@ -13,6 +13,7 @@
 #include "cbm.h"
 #include "lsp/go_lsp.h"
 #include "pipeline/lsp_resolve.h"
+#include "pipeline/pass_lsp_cross.h"
 
 /* ── Helpers ───────────────────────────────────────────────────── */
 
@@ -968,7 +969,14 @@ TEST(golsp_fast_crossfile_same_leaf_calls_preserve_exact_sites) {
 
     CBMTypeRegistry *reg = cbm_go_build_cross_registry(&r->arena, defs, 2);
     ASSERT_NOT_NULL(reg);
-    ASSERT_EQ(cbm_go_fast_resolve_qualified_calls(r, reg, NULL, NULL, 0), 0);
+    _Atomic int cancelled = 1;
+    int prior = r->resolved_calls.count;
+    ASSERT_EQ(cbm_go_resolve_cross_metadata(r, reg, NULL, NULL, 0, &cancelled),
+              CBM_GO_RESOLVE_CANCELLED);
+    ASSERT_EQ(r->resolved_calls.count, prior);
+    ASSERT_EQ(cbm_go_resolve_cross_metadata(r, reg, NULL, NULL, 1, NULL), CBM_GO_RESOLVE_FAILED);
+    ASSERT_EQ(r->resolved_calls.count, prior);
+    ASSERT_EQ(cbm_go_resolve_cross_metadata(r, reg, NULL, NULL, 0, NULL), CBM_GO_RESOLVE_COMPLETE);
 
     const CBMResolvedCall *a_semantic = NULL;
     const CBMResolvedCall *b_semantic = NULL;
@@ -1681,9 +1689,309 @@ TEST(golsp_crossfile_init_caller_qn_per_file) {
     PASS();
 }
 
+TEST(golsp_rust_walk_stages_results_until_complete) {
+    static const char source[] = "package app\nfunc Run() { Other() }\n";
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    CBMResolvedCall existing = {.callee_qn = "prior.Callee"};
+    CBMResolvedCallArray output = {.items = &existing, .count = 1, .cap = 1};
+    _Atomic int cancelled = 1;
+
+    CBMGoResolveStatus status = cbm_run_go_lsp_cross_with_registry_status(
+        &arena, source, (int)sizeof(source) - 1, "test.app", "app.go", &registry,
+        NULL, NULL, 0, NULL, &output, &cancelled);
+    ASSERT_EQ(status, CBM_GO_RESOLVE_CANCELLED);
+    ASSERT_EQ(output.count, 1);
+    ASSERT_TRUE(output.items == &existing);
+
+    atomic_store(&cancelled, 0);
+    status = cbm_run_go_lsp_cross_with_registry_status(
+        &arena, NULL, 0, "test.app", "app.go", &registry, NULL, NULL, 0, NULL,
+        &output, &cancelled);
+    ASSERT_EQ(status, CBM_GO_RESOLVE_UNAVAILABLE);
+    ASSERT_EQ(output.count, 1);
+    ASSERT_TRUE(output.items == &existing);
+
+    CBMArena exhausted = {0};
+    status = cbm_run_go_lsp_cross_with_registry_status(
+        &exhausted, source, (int)sizeof(source) - 1, "test.app", "app.go", &registry,
+        NULL, NULL, 0, NULL, &output, &cancelled);
+    ASSERT_EQ(status, CBM_GO_RESOLVE_FAILED);
+    ASSERT_EQ(output.count, 1);
+    ASSERT_TRUE(output.items == &existing);
+
+    status = cbm_run_go_lsp_cross_with_registry_status(
+        &arena, source, (int)sizeof(source) - 1, "test.app", "app.go", &registry,
+        NULL, NULL, 0, NULL, &output, &cancelled);
+    ASSERT_EQ(status, CBM_GO_RESOLVE_COMPLETE);
+    ASSERT_EQ(output.count, 2);
+    ASSERT_STR_EQ(output.items[0].callee_qn, "prior.Callee");
+    ASSERT_STR_EQ(output.items[1].callee_qn, "Other");
+    ASSERT_STR_EQ(output.items[1].reason, "function_not_in_registry");
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+/* Past the walk depth limit, only the deep subtree goes unresolved, as in the
+ * C walker. A 2000-term `+` chain nests both the walk and the expression
+ * evaluator past the default limit of 512; the call beside it must resolve
+ * and the file must not report a Go resolution error. */
+TEST(golsp_depth_limit_skips_only_deep_subtree) {
+    const int terms = 2000;
+    size_t size = (size_t)terms * 4 + 512;
+    char *source = malloc(size);
+    ASSERT_NOT_NULL(source);
+    char *p = source;
+    p += snprintf(p, size,
+                  "package main\n\n"
+                  "type Database struct{}\n\n"
+                  "func (d *Database) Query() int { return 1 }\n\n"
+                  "func doWork(db *Database, a int) int {\n\tx := a");
+    for (int i = 1; i < terms; i++) {
+        memcpy(p, " + a", 4);
+        p += 4;
+    }
+    snprintf(p, size - (size_t)(p - source), "\n\tdb.Query()\n\treturn x\n}\n");
+
+    CBMFileResult *r = extract_go(source);
+    free(source);
+    ASSERT_NOT_NULL(r);
+    ASSERT_FALSE(r->has_error);
+    ASSERT_FALSE(r->lsp_skipped);
+    ASSERT_GTE(require_resolved(r, "doWork", "Query"), 0);
+    cbm_free_result(r);
+    PASS();
+}
+
+TEST(golsp_bridge_local_init_and_alias) {
+    static const char source[] = "package main\n"
+                                 "import f \"fmt\"\n"
+                                 "type Widget struct{}\n"
+                                 "func (w *Widget) Run() {}\n"
+                                 "type Alias = Widget\n"
+                                 "func identity[T any](value T) T { return value }\n"
+                                 "func init() { w := &Alias{}; identity(w).Run(); f.Println(w) }\n"
+                                 "func init() { w := &Widget{}; w.Run(); w.Run() }\n";
+    CBMFileResult *r = extract_go(source);
+    ASSERT_NOT_NULL(r);
+    ASSERT_FALSE(r->has_error);
+    ASSERT_FALSE(r->lsp_skipped);
+    ASSERT_GTE(require_resolved(r, "init#main.go:1", "Widget.Run"), 0);
+    ASSERT_GTE(require_resolved(r, "init#main.go:1", "fmt.Println"), 0);
+    ASSERT_EQ(count_resolved(r, "init#main.go:2", "Widget.Run"), 2);
+    cbm_free_result(r);
+    PASS();
+}
+
+TEST(golsp_bridge_cross_import_order) {
+    /* Cross-file input can contain duplicate alias rows. Put the second on
+     * the next allocation block and check that the first still wins. */
+    enum { IMPORT_COUNT = 34 };
+    static const char source[] = "package main\n"
+                                 "func Run() { lib.Ping(); lib.Ping(); lib.Missing() }";
+    const char *names[IMPORT_COUNT];
+    const char *qns[IMPORT_COUNT];
+    for (int i = 0; i < IMPORT_COUNT; i++) {
+        names[i] = "unused";
+        qns[i] = "test.unused";
+    }
+    names[0] = names[IMPORT_COUNT - 1] = "lib";
+    qns[0] = "test.first";
+    qns[IMPORT_COUNT - 1] = "test.second";
+
+    CBMLSPDef defs[] = {
+        {.qualified_name = "test.first.Ping", .short_name = "Ping", .label = "Function",
+         .def_module_qn = "test.first", .lang = CBM_LANG_GO},
+        {.qualified_name = "test.second.Ping", .short_name = "Ping", .label = "Function",
+         .def_module_qn = "test.second", .lang = CBM_LANG_GO},
+    };
+    CBMFileResult *parsed = extract_go(source);
+    ASSERT_NOT_NULL(parsed);
+    ASSERT_NOT_NULL(parsed->cached_tree);
+    for (int use_registry = 0; use_registry <= 1; use_registry++) {
+        CBMArena arena;
+        cbm_arena_init(&arena);
+        CBMResolvedCallArray out = {0};
+        CBMGoResolveStatus status;
+        if (use_registry) {
+            CBMTypeRegistry *reg = cbm_go_build_cross_registry(&arena, defs, 2);
+            ASSERT_NOT_NULL(reg);
+            status = cbm_run_go_lsp_cross_with_registry_status(
+                &arena, source, (int)sizeof(source) - 1, "test.main", "main.go", reg,
+                names, qns, IMPORT_COUNT, parsed->cached_tree, &out, NULL);
+        } else {
+            status = cbm_run_go_lsp_cross_status(
+                &arena, source, (int)sizeof(source) - 1, "test.main", "main.go", defs, 2,
+                names, qns, IMPORT_COUNT, NULL, &out, NULL);
+        }
+        ASSERT_EQ(status, CBM_GO_RESOLVE_COMPLETE);
+        ASSERT_EQ(out.count, 3);
+        for (int i = 0; i < 2; i++) {
+            const CBMResolvedCall *row = &out.items[i];
+            ASSERT_STR_EQ(row->caller_qn, "test.main.Run");
+            ASSERT_STR_EQ(row->callee_qn, "test.first.Ping");
+            ASSERT_STR_EQ(row->strategy, "lsp_direct");
+            ASSERT_TRUE(row->confidence == 0.95f);
+            ASSERT_EQ(row->kind, CBM_RESOLVED_INVOCATION);
+            ASSERT_EQ(row->source_origin, CBM_SOURCE_ORIGIN_RAW);
+            ASSERT_TRUE(row->site_end_byte > row->site_start_byte);
+        }
+        ASSERT_TRUE(out.items[0].site_start_byte < out.items[1].site_start_byte);
+        ASSERT_STR_EQ(out.items[2].strategy, "lsp_unresolved");
+        ASSERT_STR_EQ(out.items[2].reason, "symbol_not_in_registry");
+        cbm_arena_destroy(&arena);
+    }
+    cbm_free_result(parsed);
+    PASS();
+}
+
+TEST(golsp_bridge_metadata_site_order) {
+    static const char source[] = "package main\nfunc Run() { Ping(); Ping() }\n";
+    CBMFileResult *r = extract_go(source);
+    ASSERT_NOT_NULL(r);
+    char *target = cbm_arena_sprintf(&r->arena, "%s.Ping", r->module_qn);
+    ASSERT_NOT_NULL(target);
+    CBMLSPDef def = {.qualified_name = target, .short_name = "Ping", .label = "Function",
+                     .def_module_qn = r->module_qn, .lang = CBM_LANG_GO};
+    ASSERT_EQ(r->resolved_calls.count, 2);
+    CBMTypeRegistry *reg = cbm_go_build_cross_registry(&r->arena, &def, 1);
+    ASSERT_NOT_NULL(reg);
+    ASSERT_EQ(cbm_go_resolve_cross_metadata(r, reg, NULL, NULL, 0, NULL), CBM_GO_RESOLVE_COMPLETE);
+    ASSERT_EQ(r->resolved_calls.count, 4);
+    for (int i = 0; i < 2; i++) {
+        const CBMResolvedCall *prior = &r->resolved_calls.items[i];
+        const CBMResolvedCall *row = &r->resolved_calls.items[i + 2];
+        ASSERT_STR_EQ(prior->strategy, "lsp_unresolved");
+        ASSERT_STR_EQ(row->caller_qn, prior->caller_qn);
+        ASSERT_STR_EQ(row->callee_qn, target);
+        ASSERT_STR_EQ(row->strategy, "lsp_strategy_cross_file");
+        ASSERT_TRUE(row->confidence == 0.92f);
+        ASSERT_EQ(row->kind, prior->kind);
+        ASSERT_EQ(row->source_origin, prior->source_origin);
+        ASSERT_EQ(row->site_start_byte, prior->site_start_byte);
+        ASSERT_EQ(row->site_end_byte, prior->site_end_byte);
+    }
+    cbm_free_result(r);
+    PASS();
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+TEST(golsp_bridge_cancel_and_input_bounds) {
+    static const char source[] = "package main\nfunc Run() { Ping(); Ping() }\n";
+    const struct {
+        int len;
+        int cancelled;
+        int cancel_after;
+        CBMGoResolveStatus expected;
+    } cases[] = {
+        {0, 0, -1, CBM_GO_RESOLVE_UNAVAILABLE},
+        {-1, 0, -1, CBM_GO_RESOLVE_UNAVAILABLE},
+        {0, 1, -1, CBM_GO_RESOLVE_CANCELLED},
+        {(int)sizeof(source) - 1, 0, 1, CBM_GO_RESOLVE_CANCELLED},
+    };
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMResolvedCall existing = {.callee_qn = "prior.Callee"};
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        CBMResolvedCallArray output = {.items = &existing, .count = 1, .cap = 1};
+        _Atomic int cancelled = cases[i].cancelled;
+        cbm_go_test_cancel_walk_after(cases[i].cancel_after);
+        CBMGoResolveStatus status = cbm_run_go_lsp_cross_status(
+            &arena, source, cases[i].len, "test.main", "main.go", NULL, 0, NULL, NULL,
+            0, NULL, &output, &cancelled);
+        cbm_go_test_cancel_walk_after(-1);
+        ASSERT_TRUE(output.items == &existing);
+        ASSERT_EQ(output.count, 1);
+        ASSERT_EQ(output.cap, 1);
+        ASSERT_EQ(status, cases[i].expected);
+    }
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+TEST(golsp_cancelled_cross_walk_discards_metadata_and_ast_rows) {
+    static const char source[] = "package app\nfunc Run() { Other(); Other() }\n";
+    CBMFileResult *result = extract_go(source);
+    ASSERT_NOT_NULL(result);
+    CBMResolvedCallArray original = result->resolved_calls;
+    ASSERT_GTE(original.count, 2);
+    char *target = cbm_arena_sprintf(&result->arena, "%s.Other", result->module_qn);
+    ASSERT_NOT_NULL(target);
+    CBMLSPDef definition = {.qualified_name = target,
+                            .short_name = "Other",
+                            .label = "Function",
+                            .def_module_qn = result->module_qn,
+                            .lang = CBM_LANG_GO};
+    CBMArena project;
+    cbm_arena_init(&project);
+    CBMCrossLspRegistries registries = {
+        .go = cbm_go_build_cross_registry(&project, &definition, 1),
+    };
+    ASSERT_NOT_NULL(registries.go);
+
+    for (int staged = 0; staged <= 1; staged++) {
+        cbm_go_test_cancel_walk_after(staged);
+        cbm_pxc_dispatch_file(CBM_LANG_GO, result, source, (int)sizeof(source) - 1, "app.go",
+                               result->module_qn, &registries, NULL, &definition, 1, NULL, NULL,
+                               0, NULL, NULL);
+        cbm_go_test_cancel_walk_after(-1);
+        ASSERT_EQ(result->resolved_calls.count, original.count);
+        ASSERT_TRUE(result->resolved_calls.items == original.items);
+        ASSERT_TRUE(!result->has_error);
+    }
+
+    cbm_pxc_dispatch_file(CBM_LANG_GO, result, source, (int)sizeof(source) - 1, "app.go",
+                           result->module_qn, &registries, NULL, &definition, 1, NULL, NULL,
+                           0, NULL, NULL);
+    ASSERT_GT(result->resolved_calls.count, original.count);
+    ASSERT_GTE(find_resolved_arr_confident(&result->resolved_calls, "Run", "Other"), 0);
+    cbm_arena_destroy(&project);
+    cbm_free_result(result);
+    PASS();
+}
+
+TEST(golsp_cancelled_extraction_keeps_prior_facts) {
+    static const char source[] = "package app\nfunc Run() { Other(); Other() }\n";
+    _Atomic int cancelled = 1;
+    CBMFileResult *result = cbm_extract_file_ex_with_tests_cancellable(
+        source, (int)sizeof(source) - 1, CBM_LANG_GO, "test", "app.go", 0,
+        NULL, NULL, NULL, NULL, NULL, &cancelled);
+    ASSERT_NOT_NULL(result);
+    ASSERT_TRUE(result->lsp_skipped);
+    ASSERT_EQ(result->resolved_calls.count, 0);
+    ASSERT_GT(result->defs.count, 0);
+    cbm_free_result(result);
+
+    atomic_store(&cancelled, 0);
+    cbm_go_test_cancel_walk_after(1);
+    result = cbm_extract_file_ex_with_tests_cancellable(
+        source, (int)sizeof(source) - 1, CBM_LANG_GO, "test", "app.go", 0,
+        NULL, NULL, NULL, NULL, NULL, &cancelled);
+    cbm_go_test_cancel_walk_after(-1);
+    ASSERT_NOT_NULL(result);
+    ASSERT_TRUE(result->lsp_skipped);
+    ASSERT_EQ(result->resolved_calls.count, 0);
+    ASSERT_GT(result->defs.count, 0);
+    cbm_free_result(result);
+    PASS();
+}
+#endif
+
 /* ── Suite ─────────────────────────────────────────────────────── */
 
 SUITE(go_lsp) {
+    RUN_TEST(golsp_rust_walk_stages_results_until_complete);
+    RUN_TEST(golsp_depth_limit_skips_only_deep_subtree);
+    RUN_TEST(golsp_bridge_local_init_and_alias);
+    RUN_TEST(golsp_bridge_cross_import_order);
+    RUN_TEST(golsp_bridge_metadata_site_order);
+#ifdef CBM_ENABLE_TEST_SEAMS
+    RUN_TEST(golsp_bridge_cancel_and_input_bounds);
+    RUN_TEST(golsp_cancelled_cross_walk_discards_metadata_and_ast_rows);
+    RUN_TEST(golsp_cancelled_extraction_keeps_prior_facts);
+#endif
     /* Single-file: param type inference */
     RUN_TEST(golsp_param_type_simple);
     RUN_TEST(golsp_param_type_multi);

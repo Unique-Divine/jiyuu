@@ -2,6 +2,7 @@
 #define CBM_H
 
 #include <stdint.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include "arena.h"
 #include "tree_sitter/api.h"
@@ -39,7 +40,7 @@ typedef enum {
 } CBMTestExtractStatus;
 
 // Language enum mirrors lang.Language in Go.
-// Order must match lang_specs.c tables.
+// Order must match the lang module in lang_specs.rs.
 typedef enum {
     CBM_LANG_GO = 0,
     CBM_LANG_PYTHON,
@@ -781,7 +782,7 @@ typedef struct {
     int cap;
 } CBMInfraBindingArray;
 
-/* A fact a Kubernetes manifest states about other objects (extract_k8s.c),
+/* A fact a Kubernetes manifest states about other objects (extract_k8s.rs),
  * resolved by the K8s pass against the objects of the source's bundle.
  *   CBM_K8S_FACT_REF: object def_index names a kind/ns/name object at a
  *     reference path (via), drawn as edge (USAGE, INFRA_MAPS, DEPENDS_ON or
@@ -1299,6 +1300,14 @@ CBMFileResult *cbm_extract_file_ex_with_tests(
     const char **include_paths, const CBMMacroTable *macro_table,
     const CBMReturnTypeTable *return_type_table, const cbm_test_declarations_t *test_declarations);
 
+/* The pipeline passes its cancel token to resolution in the extraction call. */
+CBMFileResult *cbm_extract_file_ex_with_tests_cancellable(
+    const char *source, int source_len, CBMLanguage language, const char *project,
+    const char *rel_path, int64_t timeout_micros, const char **extra_defines,
+    const char **include_paths, const CBMMacroTable *macro_table,
+    const CBMReturnTypeTable *return_type_table, const cbm_test_declarations_t *test_declarations,
+    const _Atomic int *cancelled);
+
 // Free all memory associated with a result.
 void cbm_free_result(CBMFileResult *result);
 
@@ -1439,10 +1448,6 @@ void cbm_extract_definitions(CBMExtractCtx *ctx);
 /* Internal companion for embedded-language trees that contribute definitions
  * to an existing host-file Module rather than minting a second Module. */
 void cbm_extract_definitions_without_module(CBMExtractCtx *ctx);
-// dbt lineage for Jinja-templated SQL models: emits a Model def plus one usage
-// per ref()/source() call. No-op unless the file parses as SQL and actually
-// contains a dbt builtin call. Defined in extract_dbt.c.
-void cbm_extract_dbt(CBMExtractCtx *ctx);
 // PHP source with its inline-HTML regions blanked so the php_only grammar can
 // parse past `?>` (#2000). Same length and line breaks as the input; returns
 // `source` itself when nothing needs rewriting. Defined in php_inline_html.c.
@@ -1451,7 +1456,6 @@ void cbm_extract_imports(CBMExtractCtx *ctx);
 void cbm_extract_usages(CBMExtractCtx *ctx);
 void cbm_extract_semantic(CBMExtractCtx *ctx);
 void cbm_extract_type_refs(CBMExtractCtx *ctx);
-void cbm_extract_env_accesses(CBMExtractCtx *ctx);
 void cbm_extract_type_assigns(CBMExtractCtx *ctx);
 void cbm_extract_channels(CBMExtractCtx *ctx);
 /* Diagrams (diagram.c): a Diagram definition per diagram -- a Markdown, reST

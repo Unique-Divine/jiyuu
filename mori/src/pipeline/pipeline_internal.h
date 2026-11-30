@@ -403,7 +403,7 @@ void cbm_pkg_entries_init(cbm_pkg_entries_t *e);
 void cbm_pkg_entries_free(cbm_pkg_entries_t *e);
 
 /* The env join's inputs held by the unchanged files of an incremental
- * repair (pass_envjoin.c), read from the store before the K8s pass; ids are
+ * repair (envjoin.rs), read from the store before the K8s pass; ids are
  * the stored rows, i.e. the repair buffer's proxies. */
 typedef struct {
     int64_t node;      /* a Dockerfile Module */
@@ -493,7 +493,7 @@ typedef struct {
     const cbm_stem_marks_t *stem_marks;
 
     /* An incremental repair: the env join's inputs held by the unchanged
-     * files (pass_envjoin.c). Borrowed; NULL in a full run. */
+     * files (envjoin.rs). Borrowed; NULL in a full run. */
     const cbm_envjoin_base_t *envjoin_base;
 
     /* Sequential cross-LSP registry arena. The lsp_cross pass builds its
@@ -740,14 +740,14 @@ static inline int cbm_pipeline_relpath_is_excluded(const char *rel_path, char *c
     return 0;
 }
 
-/* Diagrams (pass_diagrams.c). The DEFINES edge from a Diagram's or a
+/* Diagrams (pipeline/diagrams.rs). The DEFINES edge from a Diagram's or a
  * DiagramElement's container (the Section a diagram block sits in, the
  * Diagram of an element) to the definition's node; nothing for other
  * definitions. */
-void cbm_pipeline_diagram_parent_edge(cbm_pipeline_ctx_t *ctx, const CBMDefinition *def,
-                                      int64_t node_id);
+void mori_pipeline_diagram_parent_edge(cbm_gbuf_t *gbuf, const char *label,
+                                       const char *parent_class, int64_t node_id);
 /* The DIAGRAM_ARROW edges of one file's diagrams. */
-void cbm_pipeline_diagram_arrows(cbm_pipeline_ctx_t *ctx, const CBMFileResult *result);
+void mori_pipeline_diagram_arrows(cbm_gbuf_t *gbuf, const CBMDiagramArrow *arrows, int count);
 
 /* Get the current pipeline's package map (NULL if none). */
 CBMHashTable *cbm_pipeline_get_pkgmap(void);
@@ -1116,7 +1116,7 @@ const char *cbm_semantic_base_edge_type(const cbm_gbuf_node_t *base_node);
  * Returns edge count created. */
 int cbm_pipeline_override_explicit(cbm_pipeline_ctx_t *ctx);
 
-/* ── Git diff helpers (pass_gitdiff.c) ───────────────────────────── */
+/* ── Git diff helpers (git_diff.rs) ──────────────────────────────── */
 
 typedef struct {
     char status[CBM_SZ_4]; /* M/A/D/R */ /* "M", "A", "D", "R" */
@@ -1134,7 +1134,7 @@ int cbm_parse_name_status(const char *output, cbm_changed_file_t *out, int max_o
 /* Parse "start,count" or "start" → (start, count). */
 void cbm_parse_range(const char *s, int *out_start, int *out_count);
 
-/* ── Config helpers (pass_configures.c) ──────────────────────────── */
+/* ── Config helpers (configures.rs) ──────────────────────────── */
 
 /* Check if a string looks like an environment variable name
  * (uppercase + underscore + digits, at least 2 chars with uppercase). */
@@ -1142,24 +1142,13 @@ bool cbm_is_env_var_name(const char *s);
 
 /* Normalize a config key: split camelCase/snake/dots, lowercase.
  * Writes normalized form to norm_out (underscore-joined).
- * Returns token count. tokens_out[] receives borrowed pointers into norm_out. */
+ * Returns the token count before truncating the output. */
 int cbm_normalize_config_key(const char *key, char *norm_out, size_t norm_sz);
 
 /* Check if a file path has a config file extension (.toml, .yaml, .env, etc.) */
 bool cbm_has_config_extension(const char *path);
 
-/* ── Enrichment helpers (pass_enrichment.c) ──────────────────────── */
-
-/* Split camelCase string on lowercase→uppercase transitions.
- * Writes substrings to out[]. Returns count. Caller must free each out[i]. */
-int cbm_split_camel_case(const char *s, char **out, int max_out);
-
-/* Tokenize a decorator into lowercase words, filtering stopwords.
- * E.g. "@login_required" → ["login", "required"].
- * Writes words to out[]. Returns count. Caller must free each out[i]. */
-int cbm_tokenize_decorator(const char *dec, char **out, int max_out);
-
-/* ── Compile commands helpers (pass_compile_commands.c) ──────────── */
+/* ── Compile commands helpers (compile_commands.rs) ──────────────── */
 
 typedef struct {
     char **include_paths;
@@ -1362,7 +1351,14 @@ int cbm_pipeline_pass_usages(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *fil
 int cbm_pipeline_pass_semantic(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *files,
                                int file_count);
 
-int cbm_pipeline_pass_tests(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *files, int file_count);
+/* TESTS and TESTS_FILE edges (test_edges.rs). Reads CALLS edges, so it runs
+ * after the calls pass. `project` names the File QNs it looks up. Returns 0.
+ * The test-path and test-name rules it exports (cbm_is_test_path,
+ * cbm_is_test_func_name, cbm_node_is_test, cbm_pipeline_caller_is_test)
+ * also live in Rust; test_edges.rs hardcodes CBM_LANG_PYTHON. */
+int mori_pipeline_pass_tests(cbm_gbuf_t *gb, const char *project);
+_Static_assert(sizeof(CBMLanguage) == sizeof(int) && CBM_LANG_PYTHON == 1,
+               "test_edges.rs language ABI");
 
 int cbm_pipeline_pass_githistory(cbm_pipeline_ctx_t *ctx);
 
@@ -1384,11 +1380,15 @@ int cbm_pipeline_githistory_compute(const char *repo_path, cbm_githistory_result
 /* Apply pre-computed couplings to the graph buffer (main thread only). */
 int cbm_pipeline_githistory_apply(cbm_pipeline_ctx_t *ctx, const cbm_githistory_result_t *result);
 
-/* Pre-dump pass: decorator tags enrichment (operates on gbuf). */
-int cbm_pipeline_pass_decorator_tags(cbm_gbuf_t *gbuf, const char *project);
+int mori_pipeline_githistory_apply(cbm_gbuf_t *gbuf, const char *project,
+                                 const cbm_githistory_result_t *result);
+
+/* Pre-dump pass: decorator tags enrichment (operates on gbuf), in
+ * pipeline/decorator_tags. Returns how many nodes it tagged. */
+int mori_pipeline_pass_decorator_tags(cbm_gbuf_t *gbuf, const char *project);
 
 /* Pre-dump pass: config ↔ code linking. */
-int cbm_pipeline_pass_configlink(cbm_pipeline_ctx_t *ctx);
+int mori_pipeline_pass_configlink(cbm_gbuf_t *gb);
 
 /* Go Kubernetes operators (pass_operator.c): controller-runtime controllers
  * HANDLES the kinds they reconcile, CRDs -> their Go types, //go:embed files.
@@ -1565,11 +1565,20 @@ int64_t cbm_pipeline_env_setter(cbm_pipeline_ctx_t *ctx, const cbm_gbuf_node_t *
 void cbm_pipeline_pass_docker(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *files,
                               int file_count);
 
-/* The env join (pass_envjoin.c): a container's EnvVar CONFIGURES {strategy:
+/* The env join (envjoin.rs): a container's EnvVar CONFIGURES {strategy:
  * env_read} each reader of its name inside the files the container's image
  * is built from. Recomputes every such edge; after the Docker pass. Returns
  * how many. */
-int cbm_pipeline_env_join(cbm_pipeline_ctx_t *ctx);
+int mori_pipeline_env_join(cbm_gbuf_t *gb, const cbm_envjoin_set_row_t *sets, int set_count,
+                           const cbm_envjoin_img_row_t *images, int image_count,
+                           const cbm_envjoin_reader_row_t *readers, int reader_count);
+
+static inline int cbm_pipeline_env_join(cbm_pipeline_ctx_t *ctx) {
+    const cbm_envjoin_base_t *base = ctx->envjoin_base;
+    return base ? mori_pipeline_env_join(ctx->gbuf, base->sets, base->set_count, base->imgs,
+                                         base->img_count, base->readers, base->reader_count)
+                : mori_pipeline_env_join(ctx->gbuf, NULL, 0, NULL, 0, NULL, 0);
+}
 
 /* Whether a Dockerfile Module's properties (image_files) copy `path` into
  * the image, ignore patterns aside. */
@@ -1581,8 +1590,7 @@ int cbm_pipeline_pass_doclinks(cbm_pipeline_ctx_t *ctx);
 /* Pre-dump pass: SIMILAR_TO edges via MinHash fingerprinting. */
 int cbm_pipeline_pass_similarity(cbm_pipeline_ctx_t *ctx);
 
-/* Pre-dump pass: SEMANTICALLY_RELATED edges via algorithmic embeddings.
- * Opt-in: only runs when CBM_SEMANTIC_ENABLED=1. */
+/* Pre-dump pass: semantic vectors, SEMANTICALLY_RELATED edges, and doc candidates. */
 int cbm_pipeline_pass_semantic_edges(cbm_pipeline_ctx_t *ctx);
 
 /* Pre-dump pass: interprocedural complexity propagation (Tier B).
@@ -1600,7 +1608,7 @@ void cbm_pipeline_pass_complexity(cbm_pipeline_ctx_t *ctx);
  * earlier would see zero TESTS edges and num_refs = 0 everywhere. It is
  * therefore registered last in run_predump_passes and last in the incremental
  * post-pass sequence. */
-void cbm_pipeline_pass_importance(cbm_pipeline_ctx_t *ctx);
+void mori_pipeline_pass_importance(cbm_gbuf_t *gb);
 
 /* Gathered inputs for one symbol. Each scoring route fills this its own way
  * (gbuf lookups, or SQL aggregates) and then calls the ONE rule below. */
@@ -1612,12 +1620,7 @@ typedef struct {
     bool tests_target;       /* has an incoming TESTS edge */
 } cbm_importance_inputs_t;
 
-/* Both gathering routes use the same scorer. Register a replacement before
- * any indexing worker starts. The C build uses the native rule by default. */
-typedef double (*cbm_importance_scorer_fn)(int num_refs, int name_distinct_files,
-                                           bool private_name, bool distinctive_name,
-                                           bool test_scaffolding);
-void cbm_pipeline_set_importance_scorer(cbm_importance_scorer_fn scorer);
+/* Both gathering routes use this one rule (importance.rs). */
 double cbm_pipeline_importance_score(const cbm_importance_inputs_t *in);
 
 /* Produce a copy of `json` with the numeric "importance" key set to `score`,
@@ -1644,7 +1647,7 @@ int cbm_pipeline_importance_recompute_store(cbm_store_t *store, const char *proj
  * Runs before the importance rescore. 0 on success. */
 int cbm_pipeline_complexity_recompute_store(cbm_store_t *store, const char *project);
 
-/* Work counters for the importance pass (pass_importance.c). Deltas are read
+/* Work counters for the importance pass (importance.rs). Deltas are read
  * by the complexity suite's linearity gate; never reset by the pass itself, so
  * nested/repeated runs compose. g_importance_name_visits counts same-name-group
  * member visits during distinct-file counting — the quantity that goes
@@ -1846,18 +1849,18 @@ int cbm_pipeline_build_fresh_semantic_manifest(cbm_pipeline_t *p, const char *pr
  *      rebuilds once on upgrade.
  *   9: a container's variable reaches its program: the EnvVar a container
  *      sets CONFIGURES {strategy:env_read} the readers of its name inside the
- *      files the container's image is built from (pass_envjoin.c); a K8s
+ *      files the container's image is built from (envjoin.rs); a K8s
  *      image reference says its container (USAGE {ref:image, container}) and
  *      a Dockerfile's Module its image's files (image_context, image_files,
  *      image_ignore). A workload or compose service CONNECTS_TO the Service
- *      its environment addresses (extract_k8s.c, pass_docker.c). A script's
+ *      its environment addresses (extract_k8s.rs, pass_docker.c). A script's
  *      curl / wget HTTP_CALLS the Route of the URL it states (pass_shell.c).
  *      A kustomize patch OVERRIDEs the objects of its build it changes, its
  *      file an IMPORTS of the kustomization; a Resource keeps the version of
  *      its apiVersion and its labels; a kustomization DEPLOYS the charts it inflates
  *      (helmCharts); an object a namePrefix / nameSuffix renames has a
  *      variant Resource {ecosystem:kustomize} with its deployed name, which
- *      OVERRIDEs {via:namePrefix|nameSuffix} it (extract_k8s.c,
+ *      OVERRIDEs {via:namePrefix|nameSuffix} it (extract_k8s.rs,
  *      pass_k8s.c). A Terraform reference
  *      USAGEs {ref, via:terraform}, from its block, the block of its module
  *      (directory) declaring it (one in depends_on: DEPENDS_ON), instead of
@@ -2009,7 +2012,7 @@ int cbm_delta_drop_edgeless(cbm_store_t *store, const char *project, const char 
 #define CBM_BUILD_EDGE_TYPE "DEPENDS_ON"
 #define CBM_BUILD_EDGE_SOURCE "Image"
 /* The env join's edges (EnvVar -CONFIGURES {strategy:env_read}-> reader,
- * pass_envjoin.c) likewise: no other producer draws CONFIGURES from an
+ * envjoin.rs) likewise: no other producer draws CONFIGURES from an
  * EnvVar, every run recomputes them whole. */
 #define CBM_ENVJOIN_EDGE_TYPE "CONFIGURES"
 #define CBM_ENVJOIN_EDGE_SOURCE "EnvVar"

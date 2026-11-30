@@ -1300,7 +1300,7 @@ static const char *compute_func_qn(CBMExtractCtx *ctx, TSNode node, const CBMLan
     if (ctx->language == CBM_LANG_GO && strcmp(ts_node_type(node), "method_declaration") == 0) {
         TSNode recv = ts_node_child_by_field_name(node, TS_FIELD("receiver"));
         if (!ts_node_is_null(recv)) {
-            char *recv_type = cbm_go_receiver_type_name(ctx->arena, recv, ctx->source);
+            char *recv_type = cbm_go_receiver_type_name(ctx->arena, recv, ctx->source, ctx->source_len);
             if (recv_type && recv_type[0]) {
                 const char *type_qn = cbm_fqn_compute_source_lang(
                     ctx->arena, ctx->project, ctx->rel_path, recv_type, ctx->language);
@@ -1326,7 +1326,7 @@ static const char *compute_func_qn(CBMExtractCtx *ctx, TSNode node, const CBMLan
         /* NULL only on allocation failure: fall through to the flat QN, as
          * the receiver branch above does. */
         if (base_qn) {
-            return cbm_go_init_qn(ctx->arena, base_qn, ctx->rel_path, node, ctx->source);
+            return cbm_go_init_qn(ctx->arena, base_qn, ctx->rel_path, node, ctx->source, ctx->source_len);
         }
     }
 
@@ -3026,6 +3026,48 @@ static void push_boundary_scopes(CBMExtractCtx *ctx, TSNode node, const CBMLangS
         push_scope(state, SCOPE_LOOP, depth, NULL);
     } else if (spec->branching_node_types && cbm_kind_in_set(node, spec->branching_node_types)) {
         push_scope(state, SCOPE_BRANCH, depth, NULL);
+    }
+}
+
+typedef struct {
+    const char *bytes;
+    size_t len;
+} RustEnvKey;
+
+extern RustEnvKey mori_extract_env_key(const TSNode *node, const char *source, size_t source_len,
+                                       const char *const *patterns, bool is_call);
+
+static void handle_env_accesses(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec *spec,
+                                WalkState *state) {
+    const bool has_funcs = spec->env_access_functions && spec->env_access_functions[0];
+    const bool has_members = spec->env_access_member_patterns && spec->env_access_member_patterns[0];
+    if ((!has_funcs && !has_members) || !ctx->source || ctx->source_len <= 0) {
+        return;
+    }
+
+    const bool is_call = has_funcs && cbm_kind_in_set(node, spec->call_node_types);
+    const char *const *patterns = spec->env_access_functions;
+    if (!is_call) {
+        if (!has_members) {
+            return;
+        }
+        const char *kind = ts_node_type(node);
+        if (strcmp(kind, "member_expression") != 0 && strcmp(kind, "subscript") != 0 &&
+            strcmp(kind, "attribute") != 0) {
+            return;
+        }
+        patterns = spec->env_access_member_patterns;
+    }
+
+    const RustEnvKey key =
+        mori_extract_env_key(&node, ctx->source, (size_t)ctx->source_len, patterns, is_call);
+    if (key.bytes) {
+        const char *name = cbm_arena_strndup(ctx->arena, key.bytes, key.len);
+        if (name) {
+            cbm_envaccess_push(&ctx->result->env_accesses, ctx->arena,
+                               (CBMEnvAccess){.env_key = name,
+                                              .enclosing_func_qn = state->enclosing_func_qn});
+        }
     }
 }
 
