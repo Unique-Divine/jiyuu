@@ -12,6 +12,7 @@
 #include "pipeline/pipeline.h"
 #include "pipeline/pipeline_internal.h"
 #include "graph_buffer/graph_buffer.h"
+#include "foundation/log.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -2279,6 +2280,31 @@ TEST(doclinks_cs_scope_transaction) {
     PASS();
 }
 
+static char cs_ambiguity_record[256];
+static int cs_ambiguity_records;
+
+static void capture_cs_ambiguity(const char *line) {
+    if (strstr(line, "msg=doc_links.cs.ambiguous ")) {
+        snprintf(cs_ambiguity_record, sizeof(cs_ambiguity_record), "%s", line);
+        cs_ambiguity_records++;
+    }
+}
+
+static int index_cs_ambiguity(const char *repo, const char *db) {
+    CBMLogLevel level = cbm_log_get_level();
+    CBMLogFormat format = cbm_log_get_format();
+    cs_ambiguity_record[0] = '\0';
+    cs_ambiguity_records = 0;
+    cbm_log_set_level(CBM_LOG_INFO);
+    cbm_log_set_format(CBM_LOG_FORMAT_TEXT);
+    cbm_log_set_sink(capture_cs_ambiguity);
+    int rc = dm_index(repo, db, NULL);
+    cbm_log_set_sink(NULL);
+    cbm_log_set_format(format);
+    cbm_log_set_level(level);
+    return rc;
+}
+
 TEST(doclinks_cs_outcomes) {
     char tmp[] = "/tmp/cbm_dlcs_outcomes_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
@@ -2307,7 +2333,11 @@ TEST(doclinks_cs_outcomes) {
 
     char db[512];
     snprintf(db, sizeof(db), "%s/outcomes.db", tmp);
-    ASSERT_EQ(dm_index(tmp, db, NULL), 0);
+    ASSERT_EQ(index_cs_ambiguity(tmp, db), 0);
+    ASSERT_EQ(cs_ambiguity_records, 1);
+    const char *expected = "level=info msg=doc_links.cs.ambiguous scope_rules=1 shared_trees=0 "
+                           "assemblies=0 flavours=0 unseen_parts=0 limits=0";
+    ASSERT_STR_EQ(cs_ambiguity_record, expected);
 
     char props[256];
     int n;
@@ -2334,6 +2364,16 @@ TEST(doclinks_cs_outcomes) {
         dm_row(db, "Docs.cs", cases[i].raw, reason, sizeof(reason), NULL, 0);
         ASSERT_STR_EQ(reason, cases[i].reason);
     }
+    char quiet[512];
+    snprintf(quiet, sizeof(quiet), "%s/quiet", tmp);
+    th_write_file(TH_PATH(tmp, "quiet/Empty.cs"), "");
+    th_write_file(TH_PATH(tmp, "quiet/Docs.cs"),
+                  "/// <see cref=\"Missing\"/>\npublic class Docs { }\n");
+    snprintf(db, sizeof(db), "%s/quiet.db", tmp);
+    ASSERT_EQ(index_cs_ambiguity(quiet, db), 0);
+    ASSERT_EQ(cs_ambiguity_records, 0);
+    dm_row(db, "Docs.cs", "Missing", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "missing");
     th_cleanup(tmp);
     PASS();
 }
