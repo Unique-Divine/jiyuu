@@ -38,10 +38,6 @@
 #include <string.h>
 
 extern const TSLanguage *tree_sitter_kotlin(void);
-extern void cbm_kotlin_visit_cross_def(CBMTypeRegistry *reg, CBMArena *arena, const CBMLSPDef *d,
-                                       const CBMHashTable *field_map);
-extern void cbm_kotlin_register_cross_def_c(CBMTypeRegistry *reg, CBMArena *arena,
-                                            const CBMLSPDef *d, const CBMHashTable *field_map);
 extern void cbm_kotlin_visit_top_level(KotlinLSPContext *ctx, const TSNode *root, const char *owner);
 extern void cbm_kotlin_visit_function_body(KotlinLSPContext *ctx, const TSNode *declaration,
                                              const char *function, const char *receiver);
@@ -4339,7 +4335,7 @@ TEST(ktlsp_run_file_regression) {
     PASS();
 }
 
-TEST(ktlsp_cross_definition_parity) {
+TEST(ktlsp_cross_definition_regression) {
     const char *params[] = {"Wrapped<Int>", "?", "Wrapped<Int>"};
     const CBMLSPDef defs[] = {
         {.qualified_name = "demo.Box", .short_name = "Box", .label = "Class",
@@ -4362,64 +4358,14 @@ TEST(ktlsp_cross_definition_parity) {
 
     CBMArena arena;
     cbm_arena_init(&arena);
-    CBMTypeRegistry expected, actual, fields_only;
-    cbm_registry_init(&expected, &arena);
+    CBMTypeRegistry actual;
     cbm_registry_init(&actual, &arena);
-    cbm_registry_init(&fields_only, &arena);
     CBMHashTable *fields = NULL;
-    cbm_kotlin_register_lsp_defs(&arena, &fields_only, &defs[7], 1, &fields);
+    cbm_kotlin_register_lsp_defs(&arena, &actual, defs, (int)(sizeof(defs) / sizeof(defs[0])),
+                                  &fields);
     ASSERT_NOT_NULL(fields);
-    for (size_t i = 0; i < sizeof(defs) / sizeof(defs[0]); i++) {
-        cbm_kotlin_register_cross_def_c(&expected, &arena, &defs[i], fields);
-        cbm_kotlin_visit_cross_def(&actual, &arena, &defs[i], fields);
-        ASSERT_EQ(expected.type_count, actual.type_count);
-        ASSERT_EQ(expected.func_count, actual.func_count);
-    }
     ASSERT_EQ(4, actual.type_count);
     ASSERT_EQ(3, actual.func_count);
-    for (int i = 0; i < actual.type_count; i++) {
-        const CBMRegisteredType *want = &expected.types[i], *got = &actual.types[i];
-        ASSERT_STR_EQ(want->qualified_name, got->qualified_name);
-        ASSERT_STR_EQ(want->short_name, got->short_name);
-        ASSERT_EQ(want->is_interface, got->is_interface);
-        ASSERT_EQ(want->embedded_types != NULL, got->embedded_types != NULL);
-        if (want->embedded_types) {
-            int j = 0;
-            for (; want->embedded_types[j]; j++) {
-                ASSERT_STR_EQ(want->embedded_types[j], got->embedded_types[j]);
-            }
-            ASSERT_TRUE(got->embedded_types[j] == NULL);
-        }
-        ASSERT_TRUE(want->field_names == got->field_names && want->field_types == got->field_types);
-    }
-    for (int i = 0; i < actual.func_count; i++) {
-        const CBMRegisteredFunc *want = &expected.funcs[i], *got = &actual.funcs[i];
-        ASSERT_STR_EQ(want->qualified_name, got->qualified_name);
-        ASSERT_STR_EQ(want->short_name, got->short_name);
-        ASSERT_STR_EQ(want->receiver_type, got->receiver_type);
-        ASSERT_EQ(want->min_params, got->min_params);
-        ASSERT_NOT_NULL(want->signature);
-        ASSERT_NOT_NULL(got->signature);
-        ASSERT_EQ(CBM_TYPE_FUNC, want->signature->kind);
-        ASSERT_EQ(CBM_TYPE_FUNC, got->signature->kind);
-        ASSERT_TRUE(want->signature->data.func.param_names == NULL);
-        ASSERT_TRUE(got->signature->data.func.param_names == NULL);
-        const CBMType **want_types[] = {want->signature->data.func.param_types,
-                                        want->signature->data.func.return_types};
-        const CBMType **got_types[] = {got->signature->data.func.param_types,
-                                       got->signature->data.func.return_types};
-        for (int j = 0; j < 2; j++) {
-            ASSERT_EQ(want_types[j] != NULL, got_types[j] != NULL);
-            if (want_types[j]) {
-                int k = 0;
-                for (; want_types[j][k]; k++) {
-                    ASSERT_TRUE(cbm_type_equal(want_types[j][k], got_types[j][k]));
-                }
-                ASSERT_TRUE(got_types[j][k] == NULL);
-            }
-        }
-    }
-
     const CBMRegisteredType *box = cbm_registry_lookup_type(&actual, "demo.Box");
     ASSERT_NOT_NULL(box);
     ASSERT_NOT_NULL(box->embedded_types);
@@ -4472,7 +4418,7 @@ TEST(ktlsp_cross_definition_parity) {
 /* ── suite registration ────────────────────────────────────── */
 
 SUITE(kotlin_lsp) {
-    RUN_TEST(ktlsp_cross_definition_parity);
+    RUN_TEST(ktlsp_cross_definition_regression);
     RUN_TEST(ktlsp_run_file_regression);
     RUN_TEST(ktlsp_process_file_regression);
     RUN_TEST(ktlsp_top_level_walk_regression);

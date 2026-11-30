@@ -2412,46 +2412,11 @@ void cbm_run_kotlin_lsp(CBMArena *arena, CBMFileResult *result, const char *sour
 
 /* ── Cross-file LSP ───────────────────────────────────────────────── */
 
-/* Register one cross-file definition into the registry under its graph QN so
- * a call site in another file resolves to the right node. Types and functions
- * keep their full project-qualified QN; functions carry receiver_type so the
- * sole-definer fallback can tell a top-level fun from a method. */
-typedef struct {
-    const CBMLSPDef *def;
-} KotlinSignatureParseContext;
-
-extern const CBMType *cbm_kotlin_signature_parse_type(CBMArena *arena, const char *text,
-                                                      const char *namespace_qn,
-                                                      const char *module_qn);
 extern const CBMType *cbm_kotlin_cross_return_type(CBMArena *arena, const char *text,
                                                    const char *namespace_qn);
 
-static const CBMType *kt_signature_parse_type(CBMArena *arena, const char *text, void *parser_ctx) {
-    const KotlinSignatureParseContext *ctx = (const KotlinSignatureParseContext *)parser_ctx;
-    const CBMLSPDef *def = ctx ? ctx->def : NULL;
-    return cbm_kotlin_signature_parse_type(arena, text, def ? def->namespace_name : NULL,
-                                           def ? def->def_module_qn : NULL);
-}
-
 static const CBMType *kt_cross_return_type(CBMArena *arena, const CBMLSPDef *d) {
     return d ? cbm_kotlin_cross_return_type(arena, d->return_types, d->namespace_name) : NULL;
-}
-
-static const CBMType *kt_cross_func_sig_with_return(CBMArena *arena, const CBMLSPDef *d) {
-    const CBMType *ret = kt_cross_return_type(arena, d);
-    KotlinSignatureParseContext parse_ctx = {.def = d};
-    const CBMType **param_types = cbm_type_materialize_signature_params(
-        arena, d->signature_param_types, d->signature_param_count, kt_signature_parse_type,
-        &parse_ctx);
-    const CBMType **rets = NULL;
-    if (ret && !cbm_type_is_unknown(ret)) {
-        rets = (const CBMType **)cbm_arena_alloc(arena, 2 * sizeof(*rets));
-        if (!rets)
-            return NULL;
-        rets[0] = ret;
-        rets[1] = NULL;
-    }
-    return cbm_type_func(arena, NULL, param_types, rets);
 }
 
 typedef struct {
@@ -2475,10 +2440,6 @@ void cbm_kotlin_add_cross_type(CBMTypeRegistry *reg, const char *name, const cha
                                bool interface, const char **bases, const CBMHashTable *field_map);
 void cbm_kotlin_add_cross_func(CBMTypeRegistry *reg, const char *name, const char *qualified,
                                const char *receiver, const CBMType *signature);
-void cbm_kotlin_visit_cross_def(CBMTypeRegistry *reg, CBMArena *arena, const CBMLSPDef *d,
-                                const CBMHashTable *field_map);
-void cbm_kotlin_register_cross_def_c(CBMTypeRegistry *reg, CBMArena *arena, const CBMLSPDef *d,
-                                     const CBMHashTable *field_map);
 
 void cbm_kotlin_add_cross_type(CBMTypeRegistry *reg, const char *name, const char *qualified,
                                bool interface, const char **bases, const CBMHashTable *field_map) {
@@ -2501,8 +2462,8 @@ void cbm_kotlin_add_cross_func(CBMTypeRegistry *reg, const char *name, const cha
     cbm_registry_add_func(reg, func);
 }
 
-void cbm_kotlin_visit_cross_def(CBMTypeRegistry *reg, CBMArena *arena, const CBMLSPDef *d,
-                                const CBMHashTable *field_map) {
+static void kt_register_cross_def(CBMTypeRegistry *reg, CBMArena *arena, const CBMLSPDef *d,
+                                  const CBMHashTable *field_map) {
     const KotlinCrossDefinition def = {
         .qualified = d->qualified_name, .name = d->short_name, .label = d->label,
         .receiver = d->receiver_type, .namespace_qn = d->namespace_name, .module = d->def_module_qn,
@@ -2510,70 +2471,6 @@ void cbm_kotlin_visit_cross_def(CBMTypeRegistry *reg, CBMArena *arena, const CBM
         .param_count = d->signature_param_count, .interface = d->is_interface,
     };
     cbm_kotlin_register_cross_def(reg, arena, &def, field_map);
-}
-
-void cbm_kotlin_register_cross_def_c(CBMTypeRegistry *reg, CBMArena *arena, const CBMLSPDef *d,
-                                     const CBMHashTable *field_map) {
-    if (!d->qualified_name || !d->short_name || !d->label) {
-        return;
-    }
-    if (strcmp(d->label, "Class") == 0 || strcmp(d->label, "Interface") == 0 ||
-        strcmp(d->label, "Enum") == 0 || strcmp(d->label, "Type") == 0) {
-        CBMRegisteredType rt;
-        memset(&rt, 0, sizeof(rt));
-        rt.qualified_name = d->qualified_name;
-        rt.short_name = d->short_name;
-        rt.is_interface = (strcmp(d->label, "Interface") == 0) || d->is_interface;
-        if (field_map) {
-            const KtCrossFieldList *fl =
-                (const KtCrossFieldList *)cbm_ht_get((CBMHashTable *)field_map,
-                                                     d->qualified_name);
-            if (fl && fl->count > 0) {
-                rt.field_names = fl->names;
-                rt.field_types = fl->types;
-            }
-        }
-        if (d->embedded_types && d->embedded_types[0]) {
-            int n = 1;
-            for (const char *p = d->embedded_types; *p; p++) {
-                if (*p == '|') {
-                    n++;
-                }
-            }
-            const char **emb =
-                (const char **)cbm_arena_alloc(arena, (size_t)(n + 1) * sizeof(*emb));
-            int idx = 0;
-            const char *start = d->embedded_types;
-            while (*start) {
-                const char *end = start;
-                while (*end && *end != '|') {
-                    end++;
-                }
-                if (end > start) {
-                    emb[idx++] = cbm_arena_strndup(arena, start, (size_t)(end - start));
-                }
-                if (!*end) {
-                    break;
-                }
-                start = end + 1;
-            }
-            emb[idx] = NULL;
-            rt.embedded_types = emb;
-        }
-        cbm_registry_add_type(reg, rt);
-    } else if (strcmp(d->label, "Method") == 0 || strcmp(d->label, "Function") == 0 ||
-               strcmp(d->label, "Constructor") == 0) {
-        CBMRegisteredFunc rf;
-        memset(&rf, 0, sizeof(rf));
-        rf.qualified_name = d->qualified_name;
-        rf.short_name = d->short_name;
-        rf.min_params = -1;
-        /* receiver_type distinguishes a top-level fun (NULL) from a method
-         * (set) — the sole-definer fallback only matches top-level funs. */
-        rf.receiver_type = d->receiver_type;
-        rf.signature = kt_cross_func_sig_with_return(arena, d);
-        cbm_registry_add_func(reg, rf);
-    }
 }
 
 void cbm_kotlin_register_lsp_defs(CBMArena *arena, CBMTypeRegistry *reg, const CBMLSPDef *defs,
@@ -2638,7 +2535,7 @@ void cbm_kotlin_register_lsp_defs(CBMArena *arena, CBMTypeRegistry *reg, const C
         }
     }
     for (int i = 0; i < def_count; i++) {
-        cbm_kotlin_visit_cross_def(reg, arena, &defs[i], field_map);
+        kt_register_cross_def(reg, arena, &defs[i], field_map);
     }
     if (out_field_map) {
         /* Ownership transfers: the caller keeps the map alive for the resolve
