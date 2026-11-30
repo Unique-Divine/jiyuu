@@ -38,6 +38,8 @@
 #include <string.h>
 
 extern const TSLanguage *tree_sitter_kotlin(void);
+extern void cbm_kotlin_visit_top_level(KotlinLSPContext *ctx, const TSNode *root, const char *owner);
+extern void cbm_kotlin_walk_top_level_c(KotlinLSPContext *ctx, TSNode root, const char *owner);
 extern void cbm_kotlin_visit_function_body(KotlinLSPContext *ctx, const TSNode *declaration,
                                              const char *function, const char *receiver);
 extern void cbm_kotlin_walk_calls(
@@ -4112,9 +4114,110 @@ TEST(ktlsp_function_body_regression) {
     PASS();
 }
 
+TEST(ktlsp_top_level_walk_parity) {
+    const struct {
+        const char *source;
+        const char *caller;
+        const char *callee;
+    } cases[] = {
+        {"", NULL, NULL},
+        {"fun run() {\n first()\n second()\n first()\n}\n", "demo.run", "demo.second"},
+        {"val value = first()\nfun run() { second() }\n", "demo.value", "demo.first"},
+        {"class Outer {\n class Inner {\n  fun run() { first() }\n }\n}\n",
+         "demo.Outer.Inner.run", "demo.first"},
+        {"class Outer {\n companion object {\n  fun run() { first() }\n }\n}\n",
+         "demo.Outer.Companion.run", "demo.first"},
+        {"class Outer {\n init { first() }\n constructor(x: Int) { second() }\n}\n",
+         "demo.Outer.<init>", "demo.first"},
+        {"class Outer {\n fun read() { val local = item }\n val item by delegate\n}\n",
+         "demo.Outer.read", "demo.Delegate.getValue"},
+        {"fun Item.run() { first() }\n", "demo.run", "demo.first"},
+    };
+
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_kotlin()));
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    cbm_registry_add_func(&registry, (CBMRegisteredFunc){.qualified_name = "demo.first", .short_name = "first"});
+    cbm_registry_add_func(&registry, (CBMRegisteredFunc){.qualified_name = "demo.second", .short_name = "second"});
+    cbm_registry_add_func(&registry, (CBMRegisteredFunc){
+        .qualified_name = "demo.Delegate.getValue", .short_name = "getValue", .receiver_type = "demo.Delegate",
+    });
+    const char *fields[] = {"item", NULL};
+    const CBMType *types[] = {cbm_type_named(&arena, "kotlin.String"), NULL};
+    cbm_registry_add_type(&registry, (CBMRegisteredType){
+        .qualified_name = "demo.Outer", .short_name = "Outer", .field_names = fields, .field_types = types,
+    });
+    const CBMType *delegate = cbm_type_named(&arena, "demo.Delegate");
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const char *source = cases[i].source;
+        uint32_t len = (uint32_t)strlen(source);
+        TSTree *tree = ts_parser_parse_string(parser, NULL, source, len);
+        ASSERT_NOT_NULL(tree);
+        TSNode root = ts_tree_root_node(tree);
+        ASSERT_TRUE(!ts_node_is_null(root));
+        ASSERT_TRUE(!ts_node_has_error(root));
+
+        CBMResolvedCallArray calls[2] = {0};
+        for (size_t impl = 0; impl < sizeof(calls) / sizeof(calls[0]); impl++) {
+            KotlinLSPContext ctx;
+            kotlin_lsp_init(&ctx, &arena, source, (int)len, &registry, "demo", "demo.Main",
+                            "demo", NULL, &calls[impl]);
+            CBMScope *scope = ctx.current_scope;
+            cbm_scope_bind(scope, "delegate", delegate);
+            if (impl == 0) {
+                cbm_kotlin_walk_top_level_c(&ctx, root, NULL);
+            } else {
+                cbm_kotlin_visit_top_level(&ctx, &root, NULL);
+            }
+            ASSERT_TRUE(scope == ctx.current_scope);
+            ASSERT_TRUE(ctx.enclosing_func_qn == NULL);
+            ASSERT_TRUE(ctx.enclosing_class_qn == NULL);
+        }
+
+        const CBMResolvedCallArray *c_calls = &calls[0], *actual_calls = &calls[1];
+        ASSERT_EQ(c_calls->count, actual_calls->count);
+        bool found = false;
+        for (int j = 0; j < actual_calls->count; j++) {
+            const CBMResolvedCall *expected = &c_calls->items[j];
+            const CBMResolvedCall *actual = &actual_calls->items[j];
+            ASSERT_STR_EQ(expected->caller_qn, actual->caller_qn);
+            ASSERT_STR_EQ(expected->callee_qn, actual->callee_qn);
+            ASSERT_STR_EQ(expected->strategy, actual->strategy);
+            ASSERT_STR_EQ(expected->reason, actual->reason);
+            ASSERT_STR_EQ(expected->callee_sig, actual->callee_sig);
+            ASSERT_EQ(expected->kind, actual->kind);
+            ASSERT_EQ(expected->site_start_byte, actual->site_start_byte);
+            ASSERT_EQ(expected->site_end_byte, actual->site_end_byte);
+            ASSERT_EQ(expected->source_origin, actual->source_origin);
+            ASSERT_TRUE(expected->confidence == actual->confidence);
+
+            if (cases[i].caller && strcmp(cases[i].caller, actual->caller_qn) == 0 &&
+                strcmp(cases[i].callee, actual->callee_qn) == 0) {
+                found = true;
+            }
+        }
+        if (cases[i].caller) {
+            ASSERT_TRUE(found);
+        } else {
+            ASSERT_EQ(0, actual_calls->count);
+        }
+        ts_tree_delete(tree);
+    }
+    cbm_arena_destroy(&arena);
+    ts_parser_delete(parser);
+    printf("\n  Verified %zu Kotlin top-level walk cases.\n", sizeof(cases) / sizeof(cases[0]));
+    PASS();
+}
+
 /* ── suite registration ────────────────────────────────────── */
 
 SUITE(kotlin_lsp) {
+    RUN_TEST(ktlsp_top_level_walk_parity);
     RUN_TEST(ktlsp_function_body_regression);
     RUN_TEST(ktlsp_call_walk_regression);
     RUN_TEST(ktlsp_statement_dispatch_regression);
