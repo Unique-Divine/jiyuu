@@ -17853,9 +17853,7 @@ static int check_clsp_declarator_type(CLSPContext *ctx, TSNode node, const char 
                                       const CBMType *expected) {
     ASSERT_FALSE(ts_node_is_null(node));
     ASSERT_STR_EQ(ts_node_type(node), kind);
-    const CBMType *legacy = cbm_c_lsp_test_parse_declarator_type(ctx, node, true);
-    const CBMType *resolved = cbm_c_lsp_test_parse_declarator_type(ctx, node, false);
-    ASSERT_TRUE(cbm_type_equal(resolved, legacy));
+    const CBMType *resolved = c_parse_type_node(ctx, node);
     ASSERT_TRUE(cbm_type_equal(resolved, expected));
     return 0;
 }
@@ -17900,15 +17898,9 @@ TEST(clsp_declarator_type_array_and_function) {
     ASSERT_FALSE(ts_node_is_null(function));
     ASSERT_STR_EQ(ts_node_type(function), "function_declarator");
     // Function types compare by identity, so inspect the signature fields.
-    const CBMType *legacy = cbm_c_lsp_test_parse_declarator_type(&ctx, function, true);
-    const CBMType *resolved = cbm_c_lsp_test_parse_declarator_type(&ctx, function, false);
-    ASSERT_NOT_NULL(legacy);
+    const CBMType *resolved = c_parse_type_node(&ctx, function);
     ASSERT_NOT_NULL(resolved);
-    ASSERT_EQ(legacy->kind, CBM_TYPE_FUNC);
-    ASSERT_EQ(resolved->kind, legacy->kind);
-    ASSERT_NULL(legacy->data.func.param_names);
-    ASSERT_NULL(legacy->data.func.param_types);
-    ASSERT_NULL(legacy->data.func.return_types);
+    ASSERT_EQ(resolved->kind, CBM_TYPE_FUNC);
     ASSERT_NULL(resolved->data.func.param_names);
     ASSERT_NULL(resolved->data.func.param_types);
     ASSERT_NULL(resolved->data.func.return_types);
