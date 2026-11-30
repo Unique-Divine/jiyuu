@@ -208,10 +208,17 @@ static void c_add_ns_alias(CLSPContext *ctx, const char *alias, const char *full
     ctx->ns_alias_count++;
 }
 
+extern void cbm_rust_c_add_fp_target(CBMArena *, CBMCLSPFunctionPointers *, const CBMScope *,
+                                      const char *, const char *);
+extern void cbm_rust_c_update_fp_target(CBMArena *, CBMCLSPFunctionPointers *, const CBMScope *,
+                                         const char *, const char *);
+
+#ifdef CBM_ENABLE_TEST_SEAMS
 // --- Helper: track function pointer target ---
-static void c_add_fp_target(CLSPContext *ctx, const char *var_name, const char *target_qn) {
-    if (ctx->fp_count >= ctx->fp_cap) {
-        int new_cap = ctx->fp_cap == 0 ? 16 : ctx->fp_cap * 2;
+static void c_add_fp_target_c(CLSPContext *ctx, const char *var_name, const char *target_qn) {
+    CBMCLSPFunctionPointers *bindings = &ctx->fp_bindings;
+    if (bindings->count >= bindings->capacity) {
+        int new_cap = bindings->capacity == 0 ? 16 : bindings->capacity * 2;
         const char **new_names =
             (const char **)cbm_arena_alloc(ctx->arena, new_cap * sizeof(const char *));
         const char **new_qns =
@@ -220,20 +227,27 @@ static void c_add_fp_target(CLSPContext *ctx, const char *var_name, const char *
             (const CBMScope **)cbm_arena_alloc(ctx->arena, new_cap * sizeof(const CBMScope *));
         if (!new_names || !new_qns || !new_scopes)
             return;
-        if (ctx->fp_var_names && ctx->fp_count > 0) {
-            memcpy(new_names, ctx->fp_var_names, ctx->fp_count * sizeof(const char *));
-            memcpy(new_qns, ctx->fp_target_qns, ctx->fp_count * sizeof(const char *));
-            memcpy(new_scopes, ctx->fp_binding_scopes, ctx->fp_count * sizeof(const CBMScope *));
+        if (bindings->names && bindings->count > 0) {
+            memcpy(new_names, bindings->names, bindings->count * sizeof(const char *));
+            memcpy(new_qns, bindings->targets, bindings->count * sizeof(const char *));
+            memcpy(new_scopes, bindings->scopes, bindings->count * sizeof(const CBMScope *));
         }
-        ctx->fp_var_names = new_names;
-        ctx->fp_target_qns = new_qns;
-        ctx->fp_binding_scopes = new_scopes;
-        ctx->fp_cap = new_cap;
+        bindings->names = new_names;
+        bindings->targets = new_qns;
+        bindings->scopes = new_scopes;
+        bindings->capacity = new_cap;
     }
-    ctx->fp_var_names[ctx->fp_count] = cbm_arena_strdup(ctx->arena, var_name);
-    ctx->fp_target_qns[ctx->fp_count] = target_qn ? cbm_arena_strdup(ctx->arena, target_qn) : NULL;
-    ctx->fp_binding_scopes[ctx->fp_count] = ctx->current_scope;
-    ctx->fp_count++;
+    bindings->names[bindings->count] = cbm_arena_strdup(ctx->arena, var_name);
+    bindings->targets[bindings->count] = target_qn ? cbm_arena_strdup(ctx->arena, target_qn) : NULL;
+    bindings->scopes[bindings->count] = ctx->current_scope;
+    bindings->count++;
+}
+
+#endif
+
+static void c_add_fp_target(CLSPContext *ctx, const char *var_name, const char *target_qn) {
+    cbm_rust_c_add_fp_target(ctx->arena, &ctx->fp_bindings, ctx->current_scope, var_name,
+                             target_qn);
 }
 
 extern int cbm_rust_c_find_fp_binding_index(const char *const *, const CBMScope *const *, int,
@@ -242,8 +256,8 @@ extern int cbm_rust_c_find_fp_binding_index(const char *const *, const CBMScope 
 static int c_find_fp_binding_index(CLSPContext *ctx, const char *var_name) {
     if (!ctx)
         return -1;
-    return cbm_rust_c_find_fp_binding_index(ctx->fp_var_names, ctx->fp_binding_scopes,
-                                             ctx->fp_count, ctx->current_scope, var_name);
+    return cbm_rust_c_find_fp_binding_index(ctx->fp_bindings.names, ctx->fp_bindings.scopes,
+                                             ctx->fp_bindings.count, ctx->current_scope, var_name);
 }
 
 #ifdef CBM_ENABLE_TEST_SEAMS
@@ -255,19 +269,46 @@ int cbm_c_lsp_test_find_fp_binding_index(CLSPContext *ctx, const char *name) {
 // Look up an exact target; NULL also represents a present but ambiguous binding.
 static const char *c_lookup_fp_target(CLSPContext *ctx, const char *var_name) {
     int index = c_find_fp_binding_index(ctx, var_name);
-    return index >= 0 ? ctx->fp_target_qns[index] : NULL;
+    return index >= 0 ? ctx->fp_bindings.targets[index] : NULL;
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 // Reassignment updates the nearest visible fp binding. `target_qn == NULL`
 // records an explicit unknown state rather than leaking the previous target.
-static void c_update_fp_target(CLSPContext *ctx, const char *var_name, const char *target_qn) {
+static void c_update_fp_target_c(CLSPContext *ctx, const char *var_name, const char *target_qn) {
     if (!ctx || !var_name)
         return;
     int index = c_find_fp_binding_index(ctx, var_name);
     if (index >= 0) {
-        ctx->fp_target_qns[index] = target_qn ? cbm_arena_strdup(ctx->arena, target_qn) : NULL;
+        ctx->fp_bindings.targets[index] = target_qn ? cbm_arena_strdup(ctx->arena, target_qn) : NULL;
     }
 }
+
+#endif
+
+static void c_update_fp_target(CLSPContext *ctx, const char *var_name, const char *target_qn) {
+    if (ctx)
+        cbm_rust_c_update_fp_target(ctx->arena, &ctx->fp_bindings, ctx->current_scope, var_name,
+                                    target_qn);
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+void cbm_c_lsp_test_add_fp_target(CLSPContext *ctx, const char *name, const char *target,
+                                  bool legacy) {
+    if (legacy)
+        c_add_fp_target_c(ctx, name, target);
+    else
+        c_add_fp_target(ctx, name, target);
+}
+
+void cbm_c_lsp_test_update_fp_target(CLSPContext *ctx, const char *name, const char *target,
+                                     bool legacy) {
+    if (legacy)
+        c_update_fp_target_c(ctx, name, target);
+    else
+        c_update_fp_target(ctx, name, target);
+}
+#endif
 
 // --- Helper: extract function name from DLL/dynamic resolver call ---
 // Heuristic: if an expression is a call (possibly cast-wrapped) with a string
@@ -785,7 +826,7 @@ static const char *c_exact_function_target_from_expr(CLSPContext *ctx, TSNode ex
         }
         int fp_index = c_find_fp_binding_index(ctx, name);
         if (fp_index >= 0) {
-            return ctx->fp_target_qns[fp_index];
+            return ctx->fp_bindings.targets[fp_index];
         }
         if (cbm_scope_contains(ctx->current_scope, name)) {
             return NULL;
@@ -5153,7 +5194,7 @@ recurse:;
         strcmp(kind, "do_statement") == 0 || strcmp(kind, "switch_statement") == 0 ||
         strcmp(kind, "catch_clause") == 0;
 
-    int saved_fp_count = ctx->fp_count;
+    int saved_fp_count = ctx->fp_bindings.count;
     if (push_scope) {
         ctx->current_scope = cbm_scope_push(ctx->arena, ctx->current_scope);
     }
@@ -5224,7 +5265,7 @@ recurse:;
 
     if (push_scope) {
         ctx->current_scope = cbm_scope_pop(ctx->current_scope);
-        ctx->fp_count = saved_fp_count;
+        ctx->fp_bindings.count = saved_fp_count;
     }
     if (control_flow_scope) {
         ctx->control_flow_depth--;
@@ -5266,7 +5307,7 @@ static bool c_process_configured_test_body(CLSPContext *ctx, TSNode scope) {
     }
     const char *saved_func = ctx->enclosing_func_qn;
     CBMScope *saved_scope = ctx->current_scope;
-    int saved_fp_count = ctx->fp_count;
+    int saved_fp_count = ctx->fp_bindings.count;
     ctx->enclosing_func_qn = qn;
     ctx->current_scope = cbm_scope_push(ctx->arena, saved_scope);
     if (!ctx->current_scope) {
@@ -5282,7 +5323,7 @@ static bool c_process_configured_test_body(CLSPContext *ctx, TSNode scope) {
         }
         ts_tree_cursor_delete(&cursor);
     }
-    ctx->fp_count = saved_fp_count;
+    ctx->fp_bindings.count = saved_fp_count;
     ctx->current_scope = saved_scope;
     ctx->enclosing_func_qn = saved_func;
     return true;

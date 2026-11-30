@@ -16428,13 +16428,14 @@ TEST(clsp_fp_binding_latest_visible_row) {
     const char *names[] = {"fp", "fp", "fp", NULL, "other"};
     const char *targets[] = {"outer", "inner", NULL, NULL, "other"};
     const CBMScope *scopes[] = {outer, inner, inner, inner, inner};
-    CLSPContext ctx = {.current_scope = current, .fp_var_names = names,
-                       .fp_target_qns = targets, .fp_binding_scopes = scopes, .fp_count = 5};
+    CLSPContext ctx = {.current_scope = current,
+                       .fp_bindings = {.names = names, .targets = targets, .scopes = scopes,
+                                       .count = 5}};
     // A newer unresolved row still wins over the older exact target.
     ASSERT_EQ(check_clsp_fp_binding(&ctx, "fp", 2), 0);
 
     ctx.current_scope = outer;
-    ctx.fp_count = 1;
+    ctx.fp_bindings.count = 1;
     ASSERT_EQ(check_clsp_fp_binding(&ctx, "fp", 0), 0);
     cbm_arena_destroy(&arena);
     PASS();
@@ -16451,8 +16452,8 @@ TEST(clsp_fp_binding_ordinary_shadow) {
     cbm_scope_bind(middle, "other", cbm_type_unknown());
     const char *names[] = {"fp"};
     const CBMScope *scopes[] = {outer};
-    CLSPContext ctx = {.current_scope = current, .fp_var_names = names,
-                       .fp_binding_scopes = scopes, .fp_count = 1};
+    CLSPContext ctx = {.current_scope = current,
+                       .fp_bindings = {.names = names, .scopes = scopes, .count = 1}};
     ASSERT_EQ(check_clsp_fp_binding(&ctx, "fp", 0), 0);
     cbm_scope_bind(middle, "fp", cbm_type_unknown());
     ASSERT_EQ(check_clsp_fp_binding(&ctx, "fp", -1), 0);
@@ -16469,8 +16470,8 @@ TEST(clsp_fp_binding_inactive_scope) {
     ASSERT_NOT_NULL(current);
     const char *names[] = {"fp", "fp", "fp"};
     const CBMScope *scopes[] = {outer, inactive, NULL};
-    CLSPContext ctx = {.current_scope = current, .fp_var_names = names,
-                       .fp_binding_scopes = scopes, .fp_count = 3};
+    CLSPContext ctx = {.current_scope = current,
+                       .fp_bindings = {.names = names, .scopes = scopes, .count = 3}};
     ASSERT_EQ(check_clsp_fp_binding(&ctx, "fp", 0), 0);
     ASSERT_EQ(check_clsp_fp_binding(&ctx, NULL, -1), 0);
     ASSERT_EQ(check_clsp_fp_binding(NULL, "fp", -1), 0);
