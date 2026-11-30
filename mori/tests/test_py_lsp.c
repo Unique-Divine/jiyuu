@@ -4385,7 +4385,11 @@ static int check_ordered_invocations(const CBMFileResult *result, const char *so
         if (!selected)
             continue;
         ASSERT_LT(next, count);
-        const char *site = strstr(source, expected[next].expression);
+        const char *expression = expected[next].expression;
+        const char *site = strstr(source, expression);
+        for (size_t j = 0; site && j < next; j++)
+            if (strcmp(expected[j].expression, expression) == 0)
+                site = strstr(site + strlen(expression), expression);
         ASSERT_NOT_NULL(site);
         uint32_t start = (uint32_t)(site - source);
         ASSERT_EQ(check_invocation_row(row, expected[next].caller, expected[next].callee, start,
@@ -4488,24 +4492,22 @@ TEST(pylsp_expression_long_chains) {
     PASS();
 }
 
-static int check_python_statements(const char *source, int min_resolved) {
+static int check_python_statements(const char *source, const PyExpectedInvocation *expected,
+                                   size_t count) {
+    (void)cbm_lsp_work_take();
     CBMFileResult *result = extract_py(source);
-    ASSERT_NOT_NULL(result);
-    ASSERT_GTE(result->resolved_calls.count, min_resolved);
-    if (!source[0])
-        ASSERT_EQ(result->resolved_calls.count, 0);
-    if (min_resolved > 0) {
-        ASSERT(!result->has_error);
-        ASSERT(!result->lsp_skipped);
-        ASSERT_GTE(find_resolved(result, "use", "Item.done"), 0);
-    }
+    uint64_t work = cbm_lsp_work_take();
+    printf("    Python statement work at %s: %llu\n", expected[0].expression,
+           (unsigned long long)work);
+    ASSERT_GT(work, 0);
+    ASSERT_EQ(check_ordered_invocations(result, source, expected, count), 0);
     cbm_free_result(result);
     PASS();
 }
 
 TEST(pylsp_statements_empty_and_partial) {
-    ASSERT_EQ(check_python_statements("", 0), 0);
-    return check_python_statements("def broken():\n    if (value :=\n", 0);
+    ASSERT_EQ(check_python_empty_or_partial("", false), 0);
+    return check_python_empty_or_partial("def broken():\n    if (value :=\n", true);
 }
 
 TEST(pylsp_statements_assignment) {
@@ -4527,7 +4529,14 @@ TEST(pylsp_statements_assignment) {
         "    Holder(label).value.done()\n"
         "    first.done()\n"
         "    label.done()\n";
-    return check_python_statements(source, 3);
+    static const PyExpectedInvocation expected[] = {
+        {"test.main.use", "test.main.handler", "alias()"},
+        {"test.main.use", "test.main.handler", "dispatch[\"go\"]()"},
+        {"test.main.use", "test.main.Item.done", "Holder(label).value.done()"},
+        {"test.main.use", "test.main.Item.done", "first.done()"},
+        {"test.main.use", "test.main.Item.done", "label.done()"},
+    };
+    return check_python_statements(source, expected, sizeof(expected) / sizeof(*expected));
 }
 
 TEST(pylsp_statements_context_and_iteration) {
@@ -4546,7 +4555,13 @@ TEST(pylsp_statements_context_and_iteration) {
         "        raise Failure()\n"
         "    except Failure as err:\n"
         "        err.done()\n";
-    return check_python_statements(source, 3);
+    static const PyExpectedInvocation expected[] = {
+        {"test.main.use", "test.main.Item.done", "item.done()"},
+        {"test.main.use", "test.main.Item.done", "key.done()"},
+        {"test.main.use", "test.main.Item.done", "target.done()"},
+        {"test.main.use", "test.main.Failure.done", "err.done()"},
+    };
+    return check_python_statements(source, expected, sizeof(expected) / sizeof(*expected));
 }
 
 TEST(pylsp_statements_narrowing) {
@@ -4561,7 +4576,13 @@ TEST(pylsp_statements_narrowing) {
         "    x.done()\n"
         "    if not isinstance(y, Item): return\n"
         "    y.done()\n";
-    return check_python_statements(source, 2);
+    static const PyExpectedInvocation expected[] = {
+        {"test.main.use", "test.main.Item.done", "x.done()"},
+        {"test.main.use", "test.main.Item.done", "captured.done()"},
+        {"test.main.use", "test.main.Item.done", "x.done()"},
+        {"test.main.use", "test.main.Item.done", "y.done()"},
+    };
+    return check_python_statements(source, expected, sizeof(expected) / sizeof(*expected));
 }
 
 static int check_python_definitions(const char *source, int fail_after, int min_resolved,
