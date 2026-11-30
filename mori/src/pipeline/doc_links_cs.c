@@ -658,15 +658,6 @@ static const char *namespace_duplicate(cs_index_t *ix, const char *bytes, size_t
 _Static_assert(CS_NAME_BUF == 513 && CBM_SZ_16 == 16 && CBM_SZ_256 == 256 && CS_MAX_NEST == 64,
                "C# namespace table ABI");
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-extern int mori_cs_doclink_find_namespace(const CBMHashTable *keys, int parent, const char *seg,
-                                           size_t len);
-
-static int ns_find(const cs_index_t *ix, int parent, const char *seg, size_t len) {
-    return mori_cs_doclink_find_namespace(ix->ns_by_key, parent, seg, len);
-}
-#endif
-
 static cs_namespace_table_t namespace_table(cs_index_t *ix) {
     return (cs_namespace_table_t){
         &ix->nss, &ix->nnss, &ix->nscap, ix->ns_by_key, ix, ix_alloc, namespace_duplicate,
@@ -2106,38 +2097,6 @@ typedef struct {
     char kind;
 } cs_inherited_query_t;
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-typedef struct {
-    const cs_entity_t *entities;
-    int count;
-    int system_namespace;
-} cs_inherited_index_t;
-
-static atomic_bool cs_test_use_c_inherited_dispatch;
-
-void cbm_doclink_cs_test_use_c_inherited_dispatch(bool on) {
-    atomic_store(&cs_test_use_c_inherited_dispatch, on);
-}
-
-extern bool mori_cs_doclink_inherited_member(const cs_dispatch_t *lookup, const cs_ctx_t *c,
-                                              const cs_inherited_index_t *index,
-                                              const cs_inherited_query_t *input,
-                                              void (*work)(uint64_t), cs_res_t *out);
-
-static bool inherited_result_c(const cs_ctx_t *c, int ent, const cs_seg_t *seg, const cs_use_t *u,
-                               char kind, cs_res_t *res) {
-    if (!c->ix->bind_inherited) {
-        return false;
-    }
-    static const char system_ns[] = "System";
-    const cs_index_t *ix = c->ix;
-    int system = ns_find(ix, 0, system_ns, sizeof(system_ns) - SKIP_ONE);
-    const cs_inherited_index_t index = {ix->ents, ix->nents, system};
-    const cs_inherited_query_t input = {ent, seg, u, kind};
-    return mori_cs_doclink_inherited_member(&lookup_api, c, &index, &input, cs_work, res);
-}
-#endif
-
 typedef struct {
     const cs_entity_t *entities;
     int count;
@@ -2152,11 +2111,6 @@ extern bool mori_cs_doclink_inherited_lookup(const cs_dispatch_t *lookup, const 
 
 static bool inherited_result(const cs_ctx_t *c, int ent, const cs_seg_t *seg, const cs_use_t *u,
                              char kind, cs_res_t *res) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&cs_test_use_c_inherited_dispatch)) {
-        return inherited_result_c(c, ent, seg, u, kind, res);
-    }
-#endif
     const cs_index_t *ix = c->ix;
     const cs_inherited_binding_index_t index = {ix->ents, ix->nents, ix->ns_by_key,
                                                 ix->bind_inherited};

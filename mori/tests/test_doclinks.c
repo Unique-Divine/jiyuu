@@ -2433,7 +2433,7 @@ TEST(doclinks_cs_unit_memo) {
     PASS();
 }
 
-TEST(doclinks_cs_inherited_dispatch_parity) {
+TEST(doclinks_cs_inherited) {
     char tmp[] = "/tmp/cbm_dlcs_inherited_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
     th_write_file(TH_PATH(tmp, "Empty.cs"), "");
@@ -2461,24 +2461,11 @@ TEST(doclinks_cs_inherited_dispatch_parity) {
 
     for (int enabled = 0; enabled <= 1; enabled++) {
         char db[512];
-        char c_db[512];
         snprintf(db, sizeof(db), "%s/inherited-%d.db", tmp, enabled);
-        snprintf(c_db, sizeof(c_db), "%s/inherited-%d-c.db", tmp, enabled);
         cbm_doclink_cs_test_enable_inherited(enabled != 0);
-        int rust_rc = dm_index(tmp, db, NULL);
-        cbm_doclink_cs_test_use_c_inherited_dispatch(true);
-        int c_rc = dm_index(tmp, c_db, NULL);
-        cbm_doclink_cs_test_use_c_inherited_dispatch(false);
+        int rc = dm_index(tmp, db, NULL);
         cbm_doclink_cs_test_enable_inherited(false);
-        ASSERT_EQ(rust_rc, 0);
-        ASSERT_EQ(c_rc, 0);
-        char *rust = dm_doclink_state(db);
-        char *c = dm_doclink_state(c_db);
-        ASSERT_NOT_NULL(rust);
-        ASSERT_NOT_NULL(c);
-        ASSERT_STR_EQ(rust, c);
-        free(rust);
-        free(c);
+        ASSERT_EQ(rc, 0);
 
         char reason[80];
         if (!enabled) {
@@ -2814,7 +2801,7 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_cs_scope_candidates);
     RUN_TEST(doclinks_cs_local_memo);
     RUN_TEST(doclinks_cs_unit_memo);
-    RUN_TEST(doclinks_cs_inherited_dispatch_parity);
+    RUN_TEST(doclinks_cs_inherited);
     RUN_TEST(doclinks_cs_member_views);
     RUN_TEST(doclinks_cs_link_dispatch);
     RUN_TEST(doclinks_cs_project_usings);

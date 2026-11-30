@@ -1,7 +1,7 @@
 //! Look through the nearest supertypes when the resolver's inherited lookup is enabled.
 
 use super::super::entities::Entity;
-use super::super::scope::namespaces::mori_cs_doclink_find_namespace;
+use super::super::scope::namespaces::find_namespace;
 use super::{
     Context, Found, GRAPH_GAP, Lookup, MEMBER_INVISIBLE, MEMBER_RESOLVED,
     MISSING, Query, Resolution, Segment, TEST_ONLY, Use, borrowed,
@@ -13,13 +13,6 @@ use std::slice;
 
 const MAX_SUPERS: usize = 64;
 const MAX_ROOTS: usize = 3;
-
-#[repr(C)]
-struct BaseIndex {
-    entities: *const Entity,
-    count: c_int,
-    system_namespace: c_int,
-}
 
 #[repr(C)]
 struct BindingIndex {
@@ -135,37 +128,15 @@ unsafe extern "C" fn mori_cs_doclink_inherited_lookup(
     }
     let name = c"System";
     let system_namespace = unsafe {
-        mori_cs_doclink_find_namespace(
+        find_namespace(
             index.namespace_keys,
             0,
             name.as_ptr(),
             name.count_bytes(),
         )
     };
-    let bases = BaseIndex {
-        entities: index.entities,
-        count: index.count,
-        system_namespace,
-    };
-    unsafe {
-        mori_cs_doclink_inherited_member(
-            lookup, context, &bases, input, work, out,
-        )
-    }
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_cs_doclink_inherited_member(
-    lookup: *const Lookup,
-    context: *const Context,
-    index: *const BaseIndex,
-    input: *const InheritedQuery,
-    work: unsafe extern "C" fn(u64),
-    out: *mut Resolution,
-) -> bool {
-    // SAFETY: The resolver supplies a live index, parsed segment, and result.
-    let (lookup, context, index, input) =
-        unsafe { (&*lookup, &*context, &*index, &*input) };
+    // SAFETY: The enabled lookup borrows a parsed reference and its context.
+    let (lookup, context, input) = unsafe { (&*lookup, &*context, &*input) };
     let (segment, usage) = unsafe { (&*input.segment, &*input.usage) };
     let entities =
         unsafe { slice::from_raw_parts(index.entities, index.count as usize) };
@@ -175,7 +146,7 @@ unsafe extern "C" fn mori_cs_doclink_inherited_member(
     count += standard_roots(
         lookup,
         context,
-        index.system_namespace,
+        system_namespace,
         entities[input.entity as usize].kind,
         &mut ids[count..],
     );

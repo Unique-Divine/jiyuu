@@ -170,8 +170,7 @@ impl NamespaceTable {
     }
 }
 
-#[unsafe(no_mangle)]
-pub(in crate::csharp_doc_links) unsafe extern "C" fn mori_cs_doclink_find_namespace(
+pub(in crate::csharp_doc_links) unsafe fn find_namespace(
     keys: *const HashTable,
     parent: c_int,
     name: *const c_char,
@@ -198,8 +197,7 @@ unsafe extern "C" fn mori_cs_doclink_namespace_in_view(
 ) -> c_int {
     // SAFETY: The lookup context and the namespace rows belong to the live index.
     let context = unsafe { &*context };
-    let child =
-        unsafe { mori_cs_doclink_find_namespace(keys, parent, name, len) };
+    let child = unsafe { find_namespace(keys, parent, name, len) };
     if child >= 0
         && context.product
         && !unsafe { (*rows.add(child as usize)).product }
