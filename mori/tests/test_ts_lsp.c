@@ -1870,7 +1870,8 @@ TEST(tslsp_jsdoc_signature_typescript_mode) {
 }
 
 static int check_implicit_return_signature(const char *source, const char *old_return,
-                                            const char *expected_return, bool patched) {
+                                            const char *expected_return, bool patched,
+                                            bool finalized) {
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
     ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_typescript()));
@@ -1893,8 +1894,16 @@ static int check_implicit_return_signature(const char *source, const char *old_r
         .qualified_name = "test.main.go", .short_name = "go", .signature = old,
     };
     cbm_registry_add_func(&reg, row);
+    if (finalized) {
+        const CBMType *last_returns[] = {cbm_type_builtin(&arena, "string"), NULL};
+        row.signature = cbm_type_func(&arena, names, types, last_returns);
+    }
     cbm_registry_add_func(&reg, row);
     ASSERT_EQ(reg.func_count, 2);
+    if (finalized) {
+        cbm_registry_finalize(&reg);
+        ASSERT(cbm_registry_lookup_func(&reg, "test.main.go") == &reg.funcs[1]);
+    }
 
     TSLSPContext ctx;
     ts_lsp_init(&ctx, &arena, source, (int)strlen(source), &reg, "test.main", false, false,
@@ -1902,7 +1911,7 @@ static int check_implicit_return_signature(const char *source, const char *old_r
     cbm_ts_lsp_test_set_type_budget(10000);
     cbm_ts_lsp_test_infer_implicit_returns(&ctx, ts_tree_root_node(tree), &reg);
     const CBMType *signature = reg.funcs[0].signature;
-    ASSERT(reg.funcs[1].signature == old);
+    ASSERT(reg.funcs[1].signature == row.signature);
     ASSERT_EQ(signature != old, patched);
     ASSERT_EQ(signature->kind, CBM_TYPE_FUNC);
     ASSERT_STR_EQ(signature->data.func.param_names[0], "x");
@@ -1919,22 +1928,27 @@ static int check_implicit_return_signature(const char *source, const char *old_r
 
 TEST(tslsp_implicit_return_signature_plain) {
     return check_implicit_return_signature("function go(x: string) { return 42; }",
-                                           NULL, "number", true);
+                                           NULL, "number", true, false);
 }
 
 TEST(tslsp_implicit_return_signature_export) {
     return check_implicit_return_signature("export function go(x: string) { return 42; }",
-                                           NULL, "number", true);
+                                           NULL, "number", true, false);
 }
 
 TEST(tslsp_implicit_return_signature_preserve_explicit) {
     return check_implicit_return_signature("function go(x: string): string { return 42; }",
-                                           "string", "string", false);
+                                           "string", "string", false, false);
 }
 
 TEST(tslsp_implicit_return_signature_skip_nested) {
     return check_implicit_return_signature("function go(x: string) { function inner() { return 42; } }",
-                                           NULL, NULL, false);
+                                           NULL, NULL, false, false);
+}
+
+TEST(tslsp_implicit_return_signature_finalized_duplicate) {
+    return check_implicit_return_signature("function go(x: string) { return 42; }",
+                                           NULL, NULL, false, true);
 }
 
 static int check_rebuilt_signature(const char *source, const char *qn,
@@ -8306,6 +8320,7 @@ SUITE(ts_lsp) {
     RUN_TEST(tslsp_implicit_return_signature_export);
     RUN_TEST(tslsp_implicit_return_signature_preserve_explicit);
     RUN_TEST(tslsp_implicit_return_signature_skip_nested);
+    RUN_TEST(tslsp_implicit_return_signature_finalized_duplicate);
     RUN_TEST(tslsp_return_async_promise);
     RUN_TEST(tslsp_return_method_no_rttype);
 
