@@ -26,7 +26,7 @@ unsafe extern "C" {
 /// Non-null pointers must refer to a live file result and its arena. The
 /// caller must have exclusive access to the result's definition array.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_kotlin_inject_builtins(
+pub(crate) unsafe extern "C" fn cbm_kotlin_inject_builtins(
     result: *mut c_void,
     arena: *mut c_void,
 ) {
