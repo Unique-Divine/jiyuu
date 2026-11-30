@@ -678,10 +678,16 @@ pub(super) fn tokenize(
             cap as c_int,
         )
     } as usize;
+    let mut pushed = 0;
     for item in &items[..len] {
-        push(OwnedToken(TokenPtr(unsafe { item.assume_init() })));
+        // SAFETY: Native tokenization initialized the reported prefix.
+        let token = unsafe { item.assume_init() };
+        if !token.is_null() {
+            push(OwnedToken(TokenPtr(token)));
+            pushed += 1;
+        }
     }
-    len
+    pushed
 }
 
 pub(super) fn duplicate_token(text: &CStr) -> Option<OwnedToken> {
