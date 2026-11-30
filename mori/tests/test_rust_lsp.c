@@ -9742,6 +9742,7 @@ TEST(rustlsp_entry_points_regression) {
         "macro_rules! wrap { () => { imported() }; } fn run() { wrap!(); }",
         "fn run() { external::fetch(); maybe_missing(); }",
     };
+    const int row_counts[] = {0, 2, 3, 1, 2};
     const char *names[] = {"imported", "imported"};
     const char *paths[] = {"external.fetch", "external.missing"};
     CBMRustLSPDef definitions[] = {
@@ -9802,20 +9803,34 @@ TEST(rustlsp_entry_points_regression) {
                     &a, source, length, "demo.main", registry, names, paths, 2, cached,
                     NULL, &rust_rows, &rust_synthetic);
             }
+            const char *target = NULL;
+            const char *occurrence = NULL;
+            if (mode == 0 && i == 1) {
+                target = "test.src.main.local";
+                occurrence = "local();";
+            } else if (mode > 0 && i == 2) {
+                target = "external.fetch";
+                occurrence = "imported()";
+            }
             int targets = 0;
+            const char *next = source;
             for (int j = 0; j < rust_rows.count; j++) {
                 const CBMResolvedCall *row = &rust_rows.items[j];
                 ASSERT_NOT_NULL(row->caller_qn);
-                if (row->callee_qn && row->confidence > 0 &&
-                    strcmp(row->callee_qn, "external.fetch") == 0) {
+                if (target && row->callee_qn && row->confidence > 0 &&
+                    strcmp(row->callee_qn, target) == 0) {
+                    const char *site = strstr(next, occurrence);
+                    ASSERT_NOT_NULL(site);
+                    next = site + strlen(occurrence);
+                    ASSERT_EQ((uint32_t)(site - source), row->site_start_byte);
+                    const uint32_t end = (uint32_t)(next - source) - (i == 1 ? 1 : 0);
+                    ASSERT_EQ(end, row->site_end_byte);
                     targets++;
                 }
             }
-            if (i == 0) {
-                ASSERT_EQ(0, rust_rows.count);
-            } else if (mode > 0 && i == 2) {
-                ASSERT_EQ(2, targets);
-            }
+            ASSERT_EQ(row_counts[i], rust_rows.count);
+            ASSERT_EQ(target ? 2 : 0, targets);
+            ASSERT_EQ(i == 2 ? (mode == 0 ? 1 : 2) : 0, rust_synthetic.count);
             for (int j = 0; j < rust_synthetic.count; j++) {
                 const CBMCall *call = &rust_synthetic.items[j];
                 ASSERT_TRUE(call->site_end_byte > call->site_start_byte);
