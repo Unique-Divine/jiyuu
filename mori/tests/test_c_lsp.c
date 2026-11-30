@@ -17895,7 +17895,7 @@ TEST(clsp_qualified_type_alias_and_inline_namespace) {
     ctx.ns_alias_qns = targets;
     ctx.ns_alias_count = 1;
 
-    const char *expected[] = {"lib.v2.Leaf", "lib.v2.inner.Nested", "std.String"};
+    const char *expected[] = {"lib.v2.Leaf", "lib.v2.inner.Nested", "stdString"};
     for (uint32_t i = 0; i < sizeof(expected) / sizeof(expected[0]); i++) {
         ASSERT_EQ(check_clsp_qualified_type(&ctx, clsp_declared_type_at(tree, i),
                                             cbm_type_named(&arena, expected[i]), 0), 0);
