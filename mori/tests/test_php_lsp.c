@@ -8872,8 +8872,10 @@ TEST(phplsp_trait_flattening) {
 #endif
     cbm_php_refine_lsp_registry(&ctx, &reg, ts_tree_root_node(tree));
 #ifdef CBM_ENABLE_TEST_SEAMS
-    if (cbm_lsp_work_take() == 0) {
-        printf("\n  PHP trait flattening did not record work\n");
+    /* Five trait lookups, eight indexed rows, and eight copied methods. */
+    unsigned long work = cbm_lsp_work_take();
+    if (work != 21) {
+        printf("\n  PHP trait flattening recorded %lu work steps, expected 21\n", work);
         mismatches++;
     }
 #endif
