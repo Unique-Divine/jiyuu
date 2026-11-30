@@ -41,7 +41,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define JAVA_LSP_MAX_STMT_DEPTH 256
 #define JAVA_LSP_MAX_WALK_DEPTH 512
 #define JAVA_LSP_MAX_INHERIT_HOPS 32
 #define JAVA_LSP_MAX_OVERLOADS 64
@@ -523,8 +522,8 @@ static const CBMType *eval_method_invocation(JavaLSPContext *ctx, TSNode node) {
 
 /* ── Statement processing — bind into scope ───────────────────────── */
 
-extern void cbm_java_process_statement(JavaLSPContext *ctx, CBMArena *arena,
-                                        CBMScope **scope, const TSNode *node);
+extern void cbm_java_process_statement_guarded(JavaLSPContext *ctx, CBMArena *arena,
+                                                CBMScope **scope, const TSNode *node, int *depth);
 void cbm_java_process_block_child(JavaLSPContext *ctx, const TSNode *node);
 
 void cbm_java_process_block_child(JavaLSPContext *ctx, const TSNode *node) {
@@ -533,12 +532,37 @@ void cbm_java_process_block_child(JavaLSPContext *ctx, const TSNode *node) {
     java_resolve_calls_in_node(ctx, *node);
 }
 
-void java_process_statement(JavaLSPContext *ctx, TSNode node) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+#define JAVA_LSP_MAX_STMT_DEPTH 256
+
+extern void cbm_java_process_statement(JavaLSPContext *ctx, CBMArena *arena,
+                                        CBMScope **scope, const TSNode *node);
+static _Thread_local bool java_use_c_statement_depth;
+
+void cbm_java_test_use_c_statement_depth(bool use_c) {
+    java_use_c_statement_depth = use_c;
+}
+
+static void java_process_statement_c(JavaLSPContext *ctx, TSNode node) {
     if (ts_node_is_null(node) || ctx->statement_depth >= JAVA_LSP_MAX_STMT_DEPTH)
         return;
     ctx->statement_depth++;
     cbm_java_process_statement(ctx, ctx->arena, &ctx->current_scope, &node);
     ctx->statement_depth--;
+}
+#endif
+
+void java_process_statement(JavaLSPContext *ctx, TSNode node) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (java_use_c_statement_depth) {
+        java_process_statement_c(ctx, node);
+        return;
+    }
+#endif
+    if (ts_node_is_null(node))
+        return;
+    cbm_java_process_statement_guarded(ctx, ctx->arena, &ctx->current_scope, &node,
+                                       &ctx->statement_depth);
 }
 
 /* ── Top-level walk ───────────────────────────────────────────────── */
