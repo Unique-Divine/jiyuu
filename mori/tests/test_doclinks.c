@@ -1722,7 +1722,7 @@ TEST(doclinks_cs_lexical_lookup) {
     PASS();
 }
 
-TEST(doclinks_cs_hierarchy) {
+TEST(doclinks_cs_hierarchy_rows_parity) {
     char tmp[] = "/tmp/cbm_dlcs_hierarchy_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
     th_write_file(TH_PATH(tmp, "Empty.cs"), "");
@@ -1737,23 +1737,43 @@ TEST(doclinks_cs_hierarchy) {
                   "    public class LoopA : LoopB { }\n"
                   "    public class LoopB : LoopA, ThirdParty.Marker { }\n"
                   "    public class SelfRoot : SelfRoot { }\n"
+                  "    public interface OpenContract : ThirdParty.IMissing { }\n"
+                  "    public interface ViaFirst : OpenContract { }\n"
+                  "    public interface ViaSecond : OpenContract { }\n"
+                  "    public interface Diamond : ViaFirst, ViaSecond { }\n"
                   "}\n");
     th_write_file(TH_PATH(tmp, "Docs.cs"),
                   "using Library;\n"
                   "/// <summary><see cref=\"OpenLeaf\"/> <see cref=\"ClosedLeaf\"/>\n"
                   "/// <see cref=\"OpenLeaf.Absent\"/> <see cref=\"ClosedLeaf.Absent\"/>\n"
-                  "/// <see cref=\"LoopA.Absent\"/> <see cref=\"SelfRoot.Absent\"/></summary>\n"
+                  "/// <see cref=\"LoopA.Absent\"/> <see cref=\"SelfRoot.Absent\"/>\n"
+                  "/// <see cref=\"Diamond\"/> <see cref=\"Diamond.Absent\"/></summary>\n"
                   "public class Docs { }\n");
 
     char db[512];
+    char c_db[512];
     snprintf(db, sizeof(db), "%s/hierarchy.db", tmp);
+    snprintf(c_db, sizeof(c_db), "%s/hierarchy-c.db", tmp);
     ASSERT_EQ(dm_index(tmp, db, NULL), 0);
+    cbm_doclink_cs_test_use_c_hierarchy_rows(true);
+    int rc = dm_index(tmp, c_db, NULL);
+    cbm_doclink_cs_test_use_c_hierarchy_rows(false);
+    ASSERT_EQ(rc, 0);
+    char *rust = dm_doclink_state(db);
+    char *c = dm_doclink_state(c_db);
+    ASSERT_NOT_NULL(rust);
+    ASSERT_NOT_NULL(c);
+    ASSERT_STR_EQ(rust, c);
+    free(rust);
+    free(c);
 
     char props[256];
     int n;
     dm_edge(db, "Docs.Docs", "Types.OpenLeaf", props, sizeof(props), &n);
     ASSERT_EQ(n, 1);
     dm_edge(db, "Docs.Docs", "Types.ClosedLeaf", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    dm_edge(db, "Docs.Docs", "Types.Diamond", props, sizeof(props), &n);
     ASSERT_EQ(n, 1);
     const struct {
         const char *raw;
@@ -1763,12 +1783,18 @@ TEST(doclinks_cs_hierarchy) {
         {"ClosedLeaf.Absent", "missing"},
         {"LoopA.Absent", "external"},
         {"SelfRoot.Absent", "missing"},
+        {"Diamond.Absent", "external"},
     };
     char reason[80];
     for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
         dm_row(db, "Docs.cs", rows[i].raw, reason, sizeof(reason), NULL, 0);
         ASSERT_STR_EQ(reason, rows[i].reason);
     }
+    const char *ordered = "SELECT count(*) FROM doc_link_unresolved a "
+                          "JOIN doc_link_unresolved b ON a.rowid < b.rowid "
+                          "WHERE a.raw = 'OpenLeaf.Absent' AND b.raw = 'Diamond.Absent'";
+    ASSERT_EQ(dm_count(db, ordered), 1);
+    ASSERT_EQ(dm_count(c_db, ordered), 1);
     th_cleanup(tmp);
     PASS();
 }
@@ -2794,7 +2820,7 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_cs_member_candidates);
     RUN_TEST(doclinks_cs_declaration_targets);
     RUN_TEST(doclinks_cs_lexical_lookup);
-    RUN_TEST(doclinks_cs_hierarchy);
+    RUN_TEST(doclinks_cs_hierarchy_rows_parity);
     RUN_TEST(doclinks_cs_entity_names);
     RUN_TEST(doclinks_cs_import_indexes);
     RUN_TEST(doclinks_cs_namespaces);
