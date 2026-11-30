@@ -1,6 +1,6 @@
 //! File and routine boundaries for the TypeScript statement walk.
 
-use std::ffi::{c_char, c_uint, c_void};
+use std::ffi::{c_char, c_void};
 use std::ptr::null;
 use std::slice;
 
@@ -11,6 +11,7 @@ use crate::native_type_registry::{
 };
 use crate::node_helpers::cbm_node_text;
 use crate::ts_relater::terminated;
+use crate::ts_walk::cbm_rust_ts_collect_children;
 
 type Native = *mut c_void;
 type Scope = *mut c_void;
@@ -34,8 +35,6 @@ struct SignatureParameters {
 
 #[repr(C)]
 struct Operations {
-    arena_children:
-        unsafe extern "C" fn(*mut c_void, RawNode, *mut c_uint) -> *mut RawNode,
     module: unsafe extern "C" fn(Native) -> *const c_char,
     qualify: unsafe extern "C" fn(
         *mut c_void,
@@ -189,8 +188,11 @@ impl Context<'_> {
         // SAFETY: The collected children remain live through both passes.
         unsafe {
             let mut count = 0;
-            let nodes =
-                (self.ops.arena_children)(self.input.arena, root, &mut count);
+            let nodes = cbm_rust_ts_collect_children(
+                self.input.arena.cast(),
+                root,
+                &mut count,
+            );
             if count == 0 {
                 return;
             }
