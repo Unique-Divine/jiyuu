@@ -2348,6 +2348,11 @@ static void kt_debug_dump_ast(TSNode node, const char *src, int depth) {
     }
 }
 
+extern void cbm_kotlin_process_file(
+    KotlinLSPContext *ctx, CBMArena *arena, const char **package, const char *source,
+    int source_len, CBMTypeRegistry *registry, CBMArena *overlay_arena, const TSNode *root);
+void cbm_kotlin_process_file_c(KotlinLSPContext *ctx, TSNode root);
+
 void kotlin_lsp_process_file(KotlinLSPContext *ctx, TSNode root) {
     if (ts_node_is_null(root)) {
         return;
@@ -2358,6 +2363,11 @@ void kotlin_lsp_process_file(KotlinLSPContext *ctx, TSNode root) {
         fprintf(stderr, "=== END AST ===\n");
     }
 
+    cbm_kotlin_process_file(ctx, ctx->arena, &ctx->package_qn, ctx->source, ctx->source_len,
+                            (CBMTypeRegistry *)ctx->registry, ctx->overlay_index_arena, &root);
+}
+
+void cbm_kotlin_process_file_c(KotlinLSPContext *ctx, TSNode root) {
     /* 1. Package + imports */
     uint32_t nc = ts_node_named_child_count(root);
     for (uint32_t i = 0; i < nc; i++) {

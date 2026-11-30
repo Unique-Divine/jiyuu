@@ -68,7 +68,7 @@ fn alias(text: &[u8]) -> Option<&[u8]> {
 /// The caller supplies a live arena, a node from the matching live tree,
 /// and a source buffer that covers the node's byte range.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_kotlin_parse_package_header(
+pub(crate) unsafe extern "C" fn cbm_kotlin_parse_package_header(
     arena: *mut c_void,
     source: *const u8,
     len: usize,
@@ -100,7 +100,7 @@ unsafe extern "C" fn cbm_kotlin_parse_package_header(
 /// The caller lends a live Kotlin context, its source buffer, and a node
 /// in the corresponding live tree.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_kotlin_parse_import_directive(
+pub(crate) unsafe extern "C" fn cbm_kotlin_parse_import_directive(
     ctx: *mut c_void,
     source: *const u8,
     len: usize,
