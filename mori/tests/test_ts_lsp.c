@@ -7892,8 +7892,9 @@ static int check_simplify(int fixture) {
         ASSERT_STR_EQ(final->data.named.qualified_name, "test.main.A17");
     } else {
         const CBMType *alias = cbm_type_alias(&arena, "test.main.Name", string);
-        const CBMType *conditional = cbm_type_conditional(&arena, number, number, alias, number);
-        ASSERT(cbm_ts_lsp_test_simplify(&ctx, conditional) == string);
+        const CBMType *inner = cbm_type_conditional(&arena, number, number, alias, number);
+        const CBMType *outer = cbm_type_conditional(&arena, number, number, inner, number);
+        ASSERT(cbm_ts_lsp_test_simplify(&ctx, outer) == string);
     }
     cbm_arena_destroy(&arena);
     PASS();
