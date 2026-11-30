@@ -2500,7 +2500,7 @@ TEST(doclinks_cs_inherited) {
     PASS();
 }
 
-TEST(doclinks_cs_unseen_parts_parity) {
+TEST(doclinks_cs_member_views) {
     char tmp[] = "/tmp/cbm_dlcs_member_views_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
     const char project[] = "<Project Sdk=\"Microsoft.NET.Sdk\">\n</Project>\n";
@@ -2534,25 +2534,8 @@ TEST(doclinks_cs_unseen_parts_parity) {
                   "public class Docs { }\n");
 
     char db[512];
-    char c_db[512];
     snprintf(db, sizeof(db), "%s/graph.db", tmp);
-    snprintf(c_db, sizeof(c_db), "%s/graph-c.db", tmp);
-    cbm_doclink_cs_test_work_reset();
     ASSERT_EQ(dm_index(tmp, db, NULL), 0);
-    uint64_t rust_work = cbm_doclink_cs_test_work();
-    cbm_doclink_cs_test_work_reset();
-    cbm_doclink_cs_test_use_c_unseen_parts(true);
-    int rc = dm_index(tmp, c_db, NULL);
-    cbm_doclink_cs_test_use_c_unseen_parts(false);
-    ASSERT_EQ(rc, 0);
-    ASSERT_EQ(rust_work, cbm_doclink_cs_test_work());
-    char *rust = dm_doclink_state(db);
-    char *c = dm_doclink_state(c_db);
-    ASSERT_NOT_NULL(rust);
-    ASSERT_NOT_NULL(c);
-    ASSERT_STR_EQ(rust, c);
-    free(rust);
-    free(c);
 
     char props[256];
     int n;
@@ -2581,7 +2564,6 @@ TEST(doclinks_cs_unseen_parts_parity) {
                           "JOIN doc_link_unresolved b ON a.rowid < b.rowid "
                           "WHERE a.raw = 'Tool.Only()' AND b.raw = 'Tool.ForeignType'";
     ASSERT_EQ(dm_count(db, ordered), 1);
-    ASSERT_EQ(dm_count(c_db, ordered), 1);
     th_cleanup(tmp);
     PASS();
 }
@@ -2859,7 +2841,7 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_cs_local_memo);
     RUN_TEST(doclinks_cs_unit_memo);
     RUN_TEST(doclinks_cs_inherited);
-    RUN_TEST(doclinks_cs_unseen_parts_parity);
+    RUN_TEST(doclinks_cs_member_views);
     RUN_TEST(doclinks_cs_link_dispatch);
     RUN_TEST(doclinks_cs_project_usings);
     RUN_TEST(doclinks_cs_scope_open);

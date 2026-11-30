@@ -1604,35 +1604,6 @@ typedef struct {
 _Static_assert(CS_MAX_FOREIGN == 64 && CS_WHY_PARTS == 4 && CS_WHY_LIMIT == 5,
                "C# extra member view ABI");
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-typedef struct {
-    int why;
-    uint64_t visits;
-} cs_part_result_t;
-
-static atomic_bool cs_test_use_c_unseen_parts;
-
-void cbm_doclink_cs_test_use_c_unseen_parts(bool on) {
-    atomic_store(&cs_test_use_c_unseen_parts, on);
-}
-
-extern cs_part_result_t mori_cs_doclink_unseen_part(const cs_part_index_t *index, const cs_ctx_t *c,
-                                                    const cs_part_query_t *query);
-
-static bool unseen_part_declares(const cs_ctx_t *c, int ent, const char *name, int arity,
-                                 bool types_only, cs_why_t *why) {
-    const cs_index_t *ix = c->ix;
-    const cs_part_index_t index = {ix->ents, ix->nents, ix->extras, ix->nextras};
-    const cs_part_query_t query = {ent, name, arity, types_only};
-    cs_part_result_t result = mori_cs_doclink_unseen_part(&index, c, &query);
-    cs_work(result.visits);
-    if (result.why == CS_WHY_LIMIT) {
-        *why = CS_WHY_LIMIT;
-    }
-    return result.why >= 0;
-}
-#endif
-
 extern int mori_cs_doclink_unseen_part_reason(const cs_part_index_t *index, const cs_ctx_t *c,
                                              const cs_part_query_t *query, bool require_used,
                                              void (*work)(uint64_t));
@@ -1641,13 +1612,6 @@ static int unseen_part_reason(const cs_ctx_t *c, int ent, const char *name, int 
                               bool types_only, bool require_used) {
     const cs_index_t *ix = c->ix;
 #if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&cs_test_use_c_unseen_parts)) {
-        if (require_used && !ix->ents[ent].used) {
-            return CS_NONE;
-        }
-        cs_why_t why = CS_WHY_PARTS;
-        return unseen_part_declares(c, ent, name, arity, types_only, &why) ? (int)why : CS_NONE;
-    }
     void (*work)(uint64_t) = cs_work;
 #else
     void (*work)(uint64_t) = NULL;

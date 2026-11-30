@@ -125,7 +125,6 @@ struct PartQuery {
     types_only: bool,
 }
 
-#[repr(C)]
 struct ExtraResult {
     why: c_int,
     visits: u64,
@@ -146,21 +145,19 @@ unsafe extern "C" fn mori_cs_doclink_unseen_part_reason(
     {
         return NONE;
     }
-    let result = unsafe { mori_cs_doclink_unseen_part(index, context, query) };
+    let result = unseen_part(index, unsafe { &*context }, query);
     if let Some(work) = work {
         unsafe { work(result.visits) };
     }
     result.why
 }
 
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_cs_doclink_unseen_part(
-    index: *const ExtraIndex,
-    context: *const Context,
-    query: *const PartQuery,
+fn unseen_part(
+    index: &ExtraIndex,
+    context: &Context,
+    query: &PartQuery,
 ) -> ExtraResult {
     // SAFETY: The builder publishes complete immutable rows to lookup workers.
-    let (index, context, query) = unsafe { (&*index, &*context, &*query) };
     let extras = unsafe { initialized(index.extras, index.extra_count) };
     let entities = unsafe { initialized(index.entities, index.entity_count) };
     let written = name(query.name);
