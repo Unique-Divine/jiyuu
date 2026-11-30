@@ -3168,8 +3168,15 @@ static int check_dunder_dispatch(const char *source, int expected_carriers, int 
     int unresolved = 0;
     for (int i = 0; i < result->resolved_calls.count; i++) {
         const CBMResolvedCall *actual = &result->resolved_calls.items[i];
-        if (actual->reason && strcmp(actual->reason, "operator_method_not_in_registry") == 0)
+        if (actual->reason && strcmp(actual->reason, "operator_method_not_in_registry") == 0) {
+            static const char expression[] = "left + right";
+            const char *site = strstr(source, expression);
+            ASSERT_NOT_NULL(site);
+            uint32_t start = (uint32_t)(site - source);
+            ASSERT_EQ(check_invocation_row(actual, "test.main.add", "test.main.Value.__add__",
+                                           start, start + sizeof(expression) - 1), 0);
             unresolved++;
+        }
     }
 
     int carriers = 0;
@@ -3278,6 +3285,8 @@ TEST(pylsp_dunder_same_leaf_occurrences_join_by_exact_site) {
     ASSERT_EQ(alpha_call->site_end_byte, alpha_end);
     ASSERT_EQ(beta_call->site_start_byte, beta_start);
     ASSERT_EQ(beta_call->site_end_byte, beta_end);
+    ASSERT_EQ(alpha_call->start_line, 8);
+    ASSERT_EQ(beta_call->start_line, 9);
     ASSERT_TRUE(alpha_call->requires_lsp_resolution);
     ASSERT_TRUE(beta_call->requires_lsp_resolution);
 
