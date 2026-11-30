@@ -1562,7 +1562,6 @@ int cbm_ts_lsp_test_collect_param_properties(TSLSPContext *ctx, TSNode node, con
 typedef struct {
     const CBMType *(*parse)(TSLSPContext *, TSNode);
     const CBMType *(*new_type)(TSLSPContext *, TSNode);
-    char *(*duplicate)(CBMArena *, const char *);
     void (*add_alias)(CBMTypeRegistry *, const char *, const char *, const char *);
     void (*set_alias)(CBMRegisteredType *, const char *);
     void (*add_method)(CBMTypeRegistry *, const char *, const char *, const char *,
@@ -1601,7 +1600,6 @@ static void ts_shape_set_methods(CBMRegisteredType *row, const char **names, con
 static const TSShapeOps ts_shape_ops = {
     .parse = ts_parse_type_node,
     .new_type = ts_new_expression_type,
-    .duplicate = cbm_arena_strdup,
     .add_alias = ts_shape_add_alias,
     .set_alias = ts_shape_set_alias,
     .add_method = ts_shape_add_method,

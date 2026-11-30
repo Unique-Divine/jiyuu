@@ -302,7 +302,6 @@ type ParseNodeType = unsafe extern "C" fn(*mut c_void, RawNode) -> Type;
 struct ShapeOperations {
     parse: ParseNodeType,
     new_type: ParseNodeType,
-    duplicate: unsafe extern "C" fn(*mut Arena, *const c_char) -> *mut c_char,
     add_alias: unsafe extern "C" fn(
         *mut TypeRegistry,
         *const c_char,
@@ -362,7 +361,7 @@ impl ShapeSweep<'_> {
                     {
                         (self.ops.qualify)(arena, self.input.module, value)
                     } else {
-                        (self.shapes.duplicate)(arena, value)
+                        cbm_arena_strndup(arena, value, bytes.len())
                     };
                 }
             }
