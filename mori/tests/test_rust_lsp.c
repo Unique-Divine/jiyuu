@@ -9234,7 +9234,7 @@ TEST(rustlsp_local_defs_regression) {
     const char *sources[] = {
         "",
         "struct Pair(u64, bool); enum State { A, B } type Size = u64;",
-        "fn make(value: u64, flags: &mut Vec<bool>) -> (u64, bool) { (value, true) }",
+        "fn make(value: u64, flags: &mut Vec<bool>) -> (u64,bool) { (value, true) }",
         "fn no_args() {} fn no_return(input: bool) {} const COUNT: u64 = 4;",
         "struct Receiver; trait Runner { fn required(&self, x: u64) -> bool; "
         "fn ready(&self) -> bool { true } } "
@@ -9245,6 +9245,8 @@ TEST(rustlsp_local_defs_regression) {
         "struct Receiver; impl left::Reset for Receiver { fn reset(&self) {} }",
         "fn duplicate() -> bool { true } fn duplicate() -> u64 { 1 }",
     };
+    const int expected_types[] = {0, 3, 0, 0, 2, 3, 0};
+    const int expected_functions[] = {0, 0, 1, 2, 4, 3, 2};
     size_t seen_types = 0, seen_functions = 0;
     for (size_t i = 0; i < sizeof(sources) / sizeof(sources[0]); i++) {
         const char *source = sources[i];
@@ -9255,6 +9257,7 @@ TEST(rustlsp_local_defs_regression) {
         CBMTypeRegistry rust;
         cbm_rust_build_local_registry(
             &rust_arena, &rust, result, "test.src.main", (TSNode){0}, source);
+        int types = 0;
         for (int j = 0; j < rust.type_count; j++) {
             const CBMRegisteredType *row = &rust.types[j];
             if (!row->qualified_name || strncmp(row->qualified_name, "test.", 5) != 0) {
@@ -9265,8 +9268,12 @@ TEST(rustlsp_local_defs_regression) {
                 strcmp(row->short_name, "Reset") == 0) {
                 ASSERT_TRUE(row->is_interface);
             }
+            types++;
             seen_types++;
         }
+        ASSERT_EQ(expected_types[i], types);
+        int functions = 0;
+        int next_def = 0;
         for (int j = 0; j < rust.func_count; j++) {
             const CBMRegisteredFunc *row = &rust.funcs[j];
             if (!row->qualified_name || strncmp(row->qualified_name, "test.", 5) != 0) {
@@ -9276,14 +9283,39 @@ TEST(rustlsp_local_defs_regression) {
             ASSERT_NOT_NULL(row->signature);
             ASSERT_EQ(CBM_TYPE_FUNC, row->signature->kind);
             ASSERT_EQ(-1, row->min_params);
+            const CBMDefinition *expected_def = NULL;
+            while (next_def < result->defs.count) {
+                const CBMDefinition *def = &result->defs.items[next_def++];
+                if (strcmp(def->label, "Function") == 0 || strcmp(def->label, "Method") == 0) {
+                    expected_def = def;
+                    break;
+                }
+            }
+            ASSERT_NOT_NULL(expected_def);
+            ASSERT_STR_EQ(expected_def->qualified_name, row->qualified_name);
+            ASSERT_STR_EQ(expected_def->name, row->short_name);
+            ASSERT_EQ(expected_def->is_abstract, (row->flags & CBM_FUNC_FLAG_RUST_ABSTRACT) != 0);
+            ASSERT_EQ(expected_def->impl_trait != NULL, (row->flags & CBM_FUNC_FLAG_RUST_TRAIT_IMPL) != 0);
+            ASSERT_STR_EQ(strcmp(expected_def->label, "Method") == 0 ? expected_def->parent_class : NULL,
+                          row->receiver_type);
             if (i == 2 && strcmp(row->short_name, "make") == 0) {
                 ASSERT_NOT_NULL(row->signature->data.func.param_types);
-                const CBMType *expected[] = {cbm_type_builtin(&rust_arena, "u64"), NULL};
-                const CBMType *actual[] = {row->signature->data.func.param_types[0], NULL};
-                ASSERT_TRUE(rustlsp_registry_types_eq(expected, actual));
+                const CBMType *u64 = cbm_type_builtin(&rust_arena, "u64");
+                const CBMType *boolean = cbm_type_builtin(&rust_arena, "bool");
+                const CBMType *items[] = {u64, boolean};
+                const CBMType *returns[] = {cbm_type_tuple(&rust_arena, items, 2), NULL};
+                ASSERT_TRUE(cbm_type_equal(u64, row->signature->data.func.param_types[0]));
+                ASSERT_TRUE(rustlsp_registry_types_eq(returns, row->signature->data.func.return_types));
+            } else if (i == 6) {
+                ASSERT_STR_EQ("duplicate", row->short_name);
+                const char *type = functions == 0 ? "bool" : "u64";
+                const CBMType *returns[] = {cbm_type_builtin(&rust_arena, type), NULL};
+                ASSERT_TRUE(rustlsp_registry_types_eq(returns, row->signature->data.func.return_types));
             }
+            functions++;
             seen_functions++;
         }
+        ASSERT_EQ(expected_functions[i], functions);
         cbm_arena_destroy(&rust_arena);
         cbm_free_result(result);
     }
