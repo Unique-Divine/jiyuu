@@ -1120,13 +1120,15 @@ unsafe extern "C" fn cbm_service_pattern_graphql_operation(
 #[unsafe(no_mangle)]
 unsafe extern "C" fn cbm_service_pattern_js_interpolation_end(
     start: *const c_char,
+    length: usize,
 ) -> *const c_char {
-    // SAFETY: C supplies a live string starting at the interpolation opener.
-    let Some(text) = (unsafe { read(start) }) else {
+    if start.is_null() {
         return ptr::null();
-    };
-    let offset = graphql_document::interpolation_len(text.to_bytes());
-    // SAFETY: offset stays within the string including its terminator.
+    }
+    // SAFETY: C lends this initialized range starting at the interpolation opener.
+    let text = unsafe { std::slice::from_raw_parts(start.cast(), length) };
+    let offset = graphql_document::interpolation_len(text);
+    // SAFETY: The parser advances at most to the end of the borrowed range.
     unsafe { start.add(offset) }
 }
 

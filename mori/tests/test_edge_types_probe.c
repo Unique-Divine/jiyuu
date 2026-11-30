@@ -4980,7 +4980,9 @@ TEST(service_pattern_graphql_signature_abi) {
     free(signature);
 
     static const char nested[] = "${foo({pattern: /[}]/, a: `${bar}`})}tail";
-    ASSERT_STR_EQ(cbm_service_pattern_js_interpolation_end(nested), "tail");
+    ASSERT_STR_EQ(cbm_service_pattern_js_interpolation_end(nested, strlen(nested)), "tail");
+    const char *bounded = "${abc}tail";
+    ASSERT_TRUE(cbm_service_pattern_js_interpolation_end(bounded, 4) == bounded + 4);
     PASS();
 }
 
