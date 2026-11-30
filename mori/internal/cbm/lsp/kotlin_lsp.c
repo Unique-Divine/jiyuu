@@ -97,8 +97,6 @@ extern void cbm_kotlin_walk_calls(
     KotlinLSPContext *ctx, CBMArena *arena, const CBMTypeRegistry *registry, CBMScope **scope,
     const CBMType **it_type, const CBMType **this_type, int *depth, int limit,
     const CBMResolvedCallArray *calls, const TSNode *node);
-static void kt_resolve_calls_in_node_inner_c(KotlinLSPContext *ctx, TSNode node, int limit);
-void cbm_kotlin_walk_calls_c(KotlinLSPContext *ctx, TSNode node, int limit);
 
 static void kt_resolve_calls_in_node(KotlinLSPContext *ctx, TSNode node) {
     cbm_kotlin_walk_calls(ctx, ctx->arena, ctx->registry, &ctx->current_scope,
@@ -106,13 +104,6 @@ static void kt_resolve_calls_in_node(KotlinLSPContext *ctx, TSNode node) {
                            cbm_lsp_max_walk_depth(), ctx->resolved_calls, &node);
 }
 
-void cbm_kotlin_walk_calls_c(KotlinLSPContext *ctx, TSNode node, int limit) {
-    if (ctx->walk_depth >= limit)
-        return;
-    ctx->walk_depth++;
-    kt_resolve_calls_in_node_inner_c(ctx, node, limit);
-    ctx->walk_depth--;
-}
 static void kt_process_class_decl(KotlinLSPContext *ctx, TSNode node);
 static void kt_process_object_decl(KotlinLSPContext *ctx, TSNode node, bool is_companion,
                                    const char *outer_class_qn);
@@ -146,7 +137,6 @@ extern bool cbm_kotlin_index_is_write_lhs(const TSNode *node);
 extern const CBMType *cbm_kotlin_eval_literal_type(CBMArena *arena, const char *source,
                                                   int len, const TSNode *node);
 extern bool cbm_kotlin_callable_reference_has_ambiguous_parent(const TSNode *node);
-extern bool cbm_kotlin_identifier_is_value_occurrence(const TSNode *node);
 extern bool cbm_kotlin_identifier_is_direct_argument(const TSNode *node);
 
 static char *kt_node_text(KotlinLSPContext *ctx, TSNode node) {
@@ -2201,22 +2191,6 @@ void cbm_kotlin_walk_bind_property(KotlinLSPContext *ctx, const TSNode *property
     kt_bind_property_to_scope(ctx, *property);
 }
 
-extern void cbm_kotlin_process_if_expression(KotlinLSPContext *ctx, CBMArena *arena,
-                                               CBMScope **scope, const TSNode *node);
-
-static void kt_process_if_expression(KotlinLSPContext *ctx, TSNode node) {
-    cbm_kotlin_process_if_expression(ctx, ctx->arena, &ctx->current_scope, &node);
-}
-
-extern void cbm_kotlin_process_when_expression(KotlinLSPContext *ctx, CBMArena *arena,
-                                                 CBMScope **scope, const TSNode *node);
-
-static void kt_process_when_expression(KotlinLSPContext *ctx, TSNode node) {
-    cbm_kotlin_process_when_expression(ctx, ctx->arena, &ctx->current_scope, &node);
-}
-
-extern void cbm_kotlin_process_for_statement(KotlinLSPContext *ctx, CBMArena *arena,
-                                              CBMScope **scope, const TSNode *node);
 void cbm_kotlin_emit_iterator_call(KotlinLSPContext *ctx, const char *qn, const TSNode *site);
 void cbm_kotlin_visit_for_body(KotlinLSPContext *ctx, const TSNode *body);
 
@@ -2235,10 +2209,6 @@ void cbm_kotlin_visit_for_body(KotlinLSPContext *ctx, const TSNode *body) {
     }
 }
 
-static void kt_process_for_statement(KotlinLSPContext *ctx, TSNode node) {
-    cbm_kotlin_process_for_statement(ctx, ctx->arena, &ctx->current_scope, &node);
-}
-
 void cbm_kotlin_visit_lambda_statement(KotlinLSPContext *ctx, const TSNode *statement);
 
 void cbm_kotlin_visit_lambda_statement(KotlinLSPContext *ctx, const TSNode *statement) {
@@ -2246,9 +2216,6 @@ void cbm_kotlin_visit_lambda_statement(KotlinLSPContext *ctx, const TSNode *stat
     kt_process_statement(ctx, *statement);
 }
 
-extern void cbm_kotlin_process_call_with_lambda(
-    KotlinLSPContext *ctx, CBMArena *arena, const CBMTypeRegistry *registry, CBMScope **scope,
-    const CBMType **it_type, const CBMType **this_type, const TSNode *call);
 void cbm_kotlin_resolve_outer_call(KotlinLSPContext *ctx, const TSNode *call);
 void cbm_kotlin_resolve_call_child(KotlinLSPContext *ctx, const TSNode *child);
 char *cbm_kotlin_navigation_member_text(KotlinLSPContext *ctx, const TSNode *navigation);
@@ -2273,11 +2240,6 @@ const char *const *cbm_kotlin_registered_func_decorators(const CBMRegisteredFunc
     return fn->decorator_qns;
 }
 
-static void kt_process_call_with_lambda(KotlinLSPContext *ctx, TSNode call_node) {
-    cbm_kotlin_process_call_with_lambda(ctx, ctx->arena, ctx->registry, &ctx->current_scope,
-                                         &ctx->it_type, &ctx->this_type, &call_node);
-}
-
 extern void cbm_kotlin_process_local_function(
     KotlinLSPContext *ctx, CBMArena *arena, CBMScope **scope, const char **enclosing_func,
     const char *module, const char *package, const CBMType *this_type, const TSNode *declaration);
@@ -2297,77 +2259,6 @@ static void kt_process_statement(KotlinLSPContext *ctx, TSNode stmt) {
     cbm_kotlin_process_statement(ctx, ctx->arena, ctx->registry, &ctx->current_scope,
                                       &ctx->enclosing_func_qn, ctx->module_qn, ctx->package_qn,
                                       &ctx->it_type, &ctx->this_type, &stmt);
-}
-
-/* Generic walker that fires call resolution on every call_expression in
- * a subtree, *without* descending into nested function/class bodies (those
- * are processed separately with their own scope). */
-static void kt_resolve_calls_in_node_inner_c(KotlinLSPContext *ctx, TSNode node, int limit) {
-    if (ts_node_is_null(node)) {
-        return;
-    }
-    const char *kind = ts_node_type(node);
-    if (strcmp(kind, "function_declaration") == 0 || strcmp(kind, "class_declaration") == 0 ||
-        strcmp(kind, "object_declaration") == 0 || strcmp(kind, "lambda_literal") == 0 ||
-        strcmp(kind, "anonymous_function") == 0) {
-        /* Skip — handled elsewhere */
-        return;
-    }
-    if (strcmp(kind, "callable_reference") == 0) {
-        /* Callable references used as arguments are not type-evaluated by the
-         * outer call resolver. Resolve the reference occurrence explicitly,
-         * but avoid duplicating one already emitted while binding a property
-         * initializer. */
-        bool already_resolved = false;
-        if (ctx->resolved_calls) {
-            TSNode site = node;
-            uint32_t named = ts_node_named_child_count(node);
-            if (named > 0) {
-                site = ts_node_named_child(node, named - 1);
-            }
-            uint32_t start = ts_node_start_byte(site);
-            uint32_t end = ts_node_end_byte(site);
-            for (int i = 0; i < ctx->resolved_calls->count; i++) {
-                const CBMResolvedCall *resolved = &ctx->resolved_calls->items[i];
-                if (resolved->kind == CBM_RESOLVED_CALL_REFERENCE &&
-                    resolved->site_start_byte == start && resolved->site_end_byte == end) {
-                    already_resolved = true;
-                    break;
-                }
-            }
-        }
-        if (!already_resolved) {
-            (void)kotlin_eval_expr_type(ctx, node);
-        }
-        return;
-    }
-    if (strcmp(kind, "call_expression") == 0) {
-        kt_process_call_with_lambda(ctx, node);
-        /* The call handler already walks every non-callee child. Descending
-         * again here would visit its navigation-expression callee and emit a
-         * second semantic record for the same source occurrence. */
-        return;
-    } else if (strcmp(kind, "navigation_expression") == 0) {
-        kt_eval_navigation_expression_type(ctx, node);
-    } else if (strcmp(kind, "if_expression") == 0) {
-        kt_process_if_expression(ctx, node);
-        return;
-    } else if (strcmp(kind, "when_expression") == 0) {
-        kt_process_when_expression(ctx, node);
-        return;
-    } else if (strcmp(kind, "for_statement") == 0) {
-        kt_process_for_statement(ctx, node);
-        return;
-    } else if (strcmp(kind, "property_declaration") == 0) {
-        kt_bind_property_to_scope(ctx, node);
-    } else if ((strcmp(kind, "identifier") == 0 || strcmp(kind, "simple_identifier") == 0) &&
-               cbm_kotlin_identifier_is_value_occurrence(&node)) {
-        (void)kotlin_eval_expr_type(ctx, node);
-    }
-    uint32_t nc = ts_node_child_count(node);
-    for (uint32_t i = 0; i < nc; i++) {
-        cbm_kotlin_walk_calls_c(ctx, ts_node_child(node, i), limit);
-    }
 }
 
 extern void cbm_kotlin_bind_function_parameters(KotlinLSPContext *ctx, CBMArena *arena,
