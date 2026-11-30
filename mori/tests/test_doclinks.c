@@ -2129,7 +2129,7 @@ TEST(doclinks_cs_entity_build) {
     PASS();
 }
 
-TEST(doclinks_cs_using_resolution) {
+TEST(doclinks_cs_using_context_parity) {
     char tmp[] = "/tmp/cbm_dlcs_using_resolution_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
     th_write_file(TH_PATH(tmp, "App.csproj"),
@@ -2149,6 +2149,9 @@ TEST(doclinks_cs_using_resolution) {
                   "/// <see cref=\"global::TestLibrary.Helper\"/>\n"
                   "public class TestDoc { }\n");
     th_write_file(TH_PATH(tmp, "Use.cs"),
+                  "using FilePick = Lib.Target;\n"
+                  "/// <see cref=\"FilePick\"/>\n"
+                  "public class FileDoc { }\n"
                   "namespace App {\n"
                   "    using Parent = Lib;\n"
                   "    namespace Child {\n"
@@ -2168,11 +2171,30 @@ TEST(doclinks_cs_using_resolution) {
                   "}\n");
 
     char db[512];
+    char c_db[512];
     snprintf(db, sizeof(db), "%s/usings.db", tmp);
+    snprintf(c_db, sizeof(c_db), "%s/usings-c.db", tmp);
+    cbm_doclink_cs_test_work_reset();
     ASSERT_EQ(dm_index(tmp, db, NULL), 0);
+    uint64_t rust_work = cbm_doclink_cs_test_work();
+    cbm_doclink_cs_test_work_reset();
+    cbm_doclink_cs_test_use_c_using_context(true);
+    int rc = dm_index(tmp, c_db, NULL);
+    cbm_doclink_cs_test_use_c_using_context(false);
+    ASSERT_EQ(rc, 0);
+    ASSERT_EQ(rust_work, cbm_doclink_cs_test_work());
+    char *rust = dm_doclink_state_in_order(db, true);
+    char *c = dm_doclink_state_in_order(c_db, true);
+    ASSERT_NOT_NULL(rust);
+    ASSERT_NOT_NULL(c);
+    ASSERT_STR_EQ(rust, c);
+    free(rust);
+    free(c);
 
     char props[256];
     int n;
+    dm_edge(db, "Use.FileDoc", "Defs.Target", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
     dm_edge(db, "Use.Use", "Defs.Target", props, sizeof(props), &n);
     ASSERT_EQ(n, 1);
     ASSERT_NOT_NULL(strstr(props, "\"count\":2"));
@@ -2860,7 +2882,7 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_cs_member_index);
     RUN_TEST(doclinks_cs_units);
     RUN_TEST(doclinks_cs_entity_build);
-    RUN_TEST(doclinks_cs_using_resolution);
+    RUN_TEST(doclinks_cs_using_context_parity);
     RUN_TEST(doclinks_cs_scope_transaction);
     RUN_TEST(doclinks_cs_outcomes);
     RUN_TEST(doclinks_cs_scope_candidates);
