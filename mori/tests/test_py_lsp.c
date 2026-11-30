@@ -4742,9 +4742,12 @@ static int check_class_schedule_rows(const CBMFileResult *result, const char *so
         {"test.main.Outer.use", "test.main.Item.done", "self.explicit.done()", "self.explicit.done()", "lsp_method", 0.90f},
         {"test.main.Outer.Inner.use", "test.main.Item.done", "item.done()", "item.done()", "lsp_method", 0.90f},
     };
+    // The C reference visits Item() before the decorators and __init__ after use.
+    static const size_t syntactic_index[] = {1, 2, 3, 0, 6, 4, 5, 7};
     ASSERT_NOT_NULL(result);
     ASSERT(!result->has_error && !result->lsp_skipped && !result->parse_incomplete);
     ASSERT_EQ(result->resolved_calls.count, sizeof(expected) / sizeof(*expected));
+    ASSERT_EQ(result->calls.count, sizeof(syntactic_index) / sizeof(*syntactic_index));
     for (size_t i = 0; i < sizeof(expected) / sizeof(*expected); i++) {
         const char *anchor = strstr(source, expected[i].anchor);
         ASSERT_NOT_NULL(anchor);
@@ -4755,6 +4758,8 @@ static int check_class_schedule_rows(const CBMFileResult *result, const char *so
         ASSERT_EQ(check_invocation_row(row, expected[i].caller, expected[i].callee, start,
                                        start + strlen(expected[i].expression)), 0);
         ASSERT_EQ(check_invocation_metadata(row, expected[i].strategy, NULL, expected[i].confidence), 0);
+        ASSERT_EQ(check_syntactic_call(&result->calls.items[syntactic_index[i]], expected[i].caller,
+                                      source, start, start + strlen(expected[i].expression)), 0);
     }
     PASS();
 }
