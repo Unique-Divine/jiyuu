@@ -33426,8 +33426,16 @@ static void write_sem_family(const char *base, const char *file, const char *sub
     th_write_file(path, body);
 }
 
+static uint64_t semantic_edge_digest(uint64_t hash, const char *value) {
+    const unsigned char *bytes = (const unsigned char *)value;
+    do {
+        hash = (hash ^ *bytes) * UINT64_C(1099511628211);
+    } while (*bytes++);
+    return hash;
+}
+
 /* Step both statements in lockstep; every column of every row must match. */
-static bool sem_same_rows(sqlite3 *a, sqlite3 *b, const char *sql, int *rows) {
+static bool sem_same_rows(sqlite3 *a, sqlite3 *b, const char *sql, int *rows, uint64_t *digest) {
     sqlite3_stmt *sa = NULL;
     sqlite3_stmt *sb = NULL;
     bool same = sqlite3_prepare_v2(a, sql, -1, &sa, NULL) == SQLITE_OK &&
@@ -33451,6 +33459,9 @@ static bool sem_same_rows(sqlite3 *a, sqlite3 *b, const char *sql, int *rows) {
             const unsigned char *vb = sqlite3_column_text(sb, c);
             same = (va == NULL) == (vb == NULL) &&
                    (!va || strcmp((const char *)va, (const char *)vb) == 0);
+            if (same && digest && va) {
+                *digest = semantic_edge_digest(*digest, (const char *)va);
+            }
             if (!same) {
                 printf("  result row %d column %d: first=%s, second=%s\n", *rows, c,
                        va ? (const char *)va : "(null)", vb ? (const char *)vb : "(null)");
@@ -33519,17 +33530,17 @@ TEST(pipeline_semantic_batched_matches_unbatched) {
     ASSERT_TRUE(sem_same_rows(a, b,
                               "SELECT n.qualified_name, hex(v.vector) FROM node_vectors v "
                               "JOIN nodes n ON n.id = v.node_id ORDER BY n.qualified_name",
-                              &rows));
+                              &rows, NULL));
     ASSERT_EQ(rows, functions);
     ASSERT_TRUE(sem_same_rows(
-        a, b, "SELECT token, hex(vector), idf FROM token_vectors ORDER BY token", &rows));
+        a, b, "SELECT token, hex(vector), idf FROM token_vectors ORDER BY token", &rows, NULL));
     ASSERT_GT(rows, 0);
     ASSERT_TRUE(
         sem_same_rows(a, b,
                       "SELECT s.qualified_name, t.qualified_name, e.properties FROM edges e "
                       "JOIN nodes s ON s.id = e.source_id JOIN nodes t ON t.id = e.target_id "
                       "WHERE e.type = 'SEMANTICALLY_RELATED' ORDER BY 1, 2",
-                      &rows));
+                      &rows, NULL));
     ASSERT_GT(rows, 0);
 
     cbm_store_close(sp);
@@ -33587,7 +33598,7 @@ TEST(pipeline_semantic_pair_signals_never_change_the_graph) {
                       "SELECT s.qualified_name, t.qualified_name, e.properties FROM edges e "
                       "JOIN nodes s ON s.id = e.source_id JOIN nodes t ON t.id = e.target_id "
                       "WHERE e.type = 'SEMANTICALLY_RELATED' ORDER BY 1, 2",
-                      &edges));
+                      &edges, NULL));
     ASSERT_GT(edges, 0);
     cbm_store_close(sp);
     cbm_store_close(ss);
@@ -33821,14 +33832,6 @@ static cbm_gbuf_t *semantic_bound_graph(const char *root, const semantic_graph_c
     return graph;
 }
 
-static uint64_t semantic_edge_digest(uint64_t hash, const char *value) {
-    const unsigned char *bytes = (const unsigned char *)value;
-    do {
-        hash = (hash ^ *bytes) * UINT64_C(1099511628211);
-    } while (*bytes++);
-    return hash;
-}
-
 static int check_semantic_graph_case(const char *root, const semantic_graph_case_t *test) {
     cbm_gbuf_t *c = semantic_bound_graph(root, test, false);
     cbm_gbuf_t *rust = semantic_bound_graph(root, test, true);
@@ -33907,6 +33910,10 @@ static int index_semantic_fixture(const char *root, const char *database, cbm_in
     if (!p) {
         return -1;
     }
+    if (!cbm_pipeline_set_project_name(p, "tmp-cbm_semparity-a1b2c3")) {
+        cbm_pipeline_free(p);
+        return -1;
+    }
     cbm_pipeline_set_doc_candidates_enabled(p, true);
     cbm_setenv("CBM_SEMANTIC_THRESHOLD", "0.3", 1);
     if (batch) {
@@ -33934,27 +33941,29 @@ static int check_semantic_fixture(const char *root, int n, const char *name,
     ASSERT_NOT_NULL(rust);
     sqlite3 *a = cbm_store_get_db(c), *b = cbm_store_get_db(rust);
     int edges = 0, vectors = 0, tokens = 0, docs = 0;
+    uint64_t digest = UINT64_C(1469598103934665603);
     printf("  semantic parity %s: comparing persisted rows\n", name);
     ASSERT_TRUE(sem_same_rows(a, b,
                               "SELECT s.qualified_name, t.qualified_name, e.properties FROM edges e "
                               "JOIN nodes s ON s.id = e.source_id JOIN nodes t ON t.id = e.target_id "
                               "WHERE e.type = 'SEMANTICALLY_RELATED' ORDER BY 1, 2",
-                              &edges));
+                              &edges, &digest));
     ASSERT_EQ(edges > 0, mode != CBM_MODE_FAST);
     ASSERT_TRUE(sem_same_rows(a, b,
                               "SELECT n.qualified_name, hex(v.vector) FROM node_vectors v "
-                              "JOIN nodes n ON n.id = v.node_id ORDER BY 1", &vectors));
+                              "JOIN nodes n ON n.id = v.node_id ORDER BY 1", &vectors, &digest));
     ASSERT_GT(vectors, 5);
     ASSERT_TRUE(sem_same_rows(a, b,
-                              "SELECT token, hex(vector), printf('%!.26g',idf) FROM token_vectors ORDER BY 1", &tokens));
+                              "SELECT token, hex(vector), printf('%!.26g',idf) FROM token_vectors ORDER BY 1", &tokens, &digest));
     ASSERT_GT(tokens, 0);
     ASSERT_TRUE(sem_same_rows(a, b,
                               "SELECT section_qn, target_qn, rank, printf('%!.26g',score), "
                               "printf('%!.26g',p), evidence FROM doc_link_candidates ORDER BY 1, 2, 3, 6",
-                              &docs));
+                              &docs, &digest));
     ASSERT_GT(docs, 0);
     printf("  semantic parity %s passed: %d edges, %d function vectors, %d token vectors, %d doc candidates\n",
            name, edges, vectors, tokens, docs);
+    printf("  C semantic persisted digest %s: %016llx\n", name, (unsigned long long)digest);
     cbm_store_close(c);
     cbm_store_close(rust);
     return 0;
