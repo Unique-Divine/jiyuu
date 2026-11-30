@@ -17828,7 +17828,7 @@ TEST(clsp_issue1527_memo_allocation_failure_is_reported) {
 
 extern const TSLanguage *tree_sitter_cpp(void);
 
-static TSTree *parse_clsp_template_types(const char *source) {
+static TSTree *parse_clsp_type_declarations(const char *source) {
     TSParser *parser = ts_parser_new();
     if (!parser)
         return NULL;
@@ -17839,9 +17839,70 @@ static TSTree *parse_clsp_template_types(const char *source) {
     return tree;
 }
 
-static TSNode clsp_template_type_at(TSTree *tree, uint32_t index) {
+static TSNode clsp_declared_type_at(TSTree *tree, uint32_t index) {
     TSNode decl = ts_node_named_child(ts_tree_root_node(tree), index);
     return ts_node_child_by_field_name(decl, "type", 4);
+}
+
+static int check_clsp_qualified_type(CLSPContext *ctx, TSNode node,
+                                     const CBMType *expected, uint64_t work) {
+    ASSERT_FALSE(ts_node_is_null(node));
+    (void)cbm_lsp_work_take();
+    const CBMType *legacy = cbm_c_lsp_test_parse_qualified_type(ctx, node, true);
+    ASSERT_EQ(cbm_lsp_work_take(), work);
+    const CBMType *resolved = cbm_c_lsp_test_parse_qualified_type(ctx, node, false);
+    ASSERT_EQ(cbm_lsp_work_take(), work);
+    ASSERT_TRUE(cbm_type_equal(resolved, legacy));
+    ASSERT_TRUE(cbm_type_equal(resolved, expected));
+    return 0;
+}
+
+TEST(clsp_qualified_type_registry_probe) {
+    const char *source = "lib::Found a; lib::Missing b;";
+    TSTree *tree = parse_clsp_type_declarations(source);
+    ASSERT_NOT_NULL(tree);
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    // One unindexed row makes both the hit and the miss cost one probe.
+    add_clsp_scope_class(&registry, "lib.Found");
+    CLSPContext ctx;
+    c_lsp_init(&ctx, &arena, source, (int)strlen(source), &registry, "mod", true, NULL);
+    ASSERT_EQ(check_clsp_qualified_type(&ctx, clsp_declared_type_at(tree, 0),
+                                        cbm_type_named(&arena, "lib.Found"), 1), 0);
+    ASSERT_EQ(check_clsp_qualified_type(&ctx, clsp_declared_type_at(tree, 1),
+                                        cbm_type_named(&arena, "lib.Missing"), 1), 0);
+    ctx.arena = NULL;
+    ASSERT_EQ(check_clsp_qualified_type(&ctx, clsp_declared_type_at(tree, 0),
+                                        cbm_type_unknown(), 0), 0);
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+    PASS();
+}
+
+TEST(clsp_qualified_type_alias_and_inline_namespace) {
+    const char *source = "alias::Leaf a; alias::inner::Nested b; std::__1::String c;";
+    TSTree *tree = parse_clsp_type_declarations(source);
+    ASSERT_NOT_NULL(tree);
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CLSPContext ctx;
+    c_lsp_init(&ctx, &arena, source, (int)strlen(source), NULL, NULL, true, NULL);
+    const char *aliases[] = {"alias"};
+    const char *targets[] = {"lib::v2"};
+    ctx.ns_alias_names = aliases;
+    ctx.ns_alias_qns = targets;
+    ctx.ns_alias_count = 1;
+
+    const char *expected[] = {"lib.v2.Leaf", "lib.v2.inner.Nested", "std.String"};
+    for (uint32_t i = 0; i < sizeof(expected) / sizeof(expected[0]); i++) {
+        ASSERT_EQ(check_clsp_qualified_type(&ctx, clsp_declared_type_at(tree, i),
+                                            cbm_type_named(&arena, expected[i]), 0), 0);
+    }
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+    PASS();
 }
 
 static int check_clsp_template_type(CLSPContext *ctx, TSNode node, const CBMType *expected) {
@@ -17859,7 +17920,7 @@ TEST(clsp_template_type_bare_registry_order) {
     const char *source =
         "Exact<int> a; Local<int> b; Nearby<int> c; Combined<int> d; "
         "Standard<int> e; Missing<int> f; Empty<> g;";
-    TSTree *tree = parse_clsp_template_types(source);
+    TSTree *tree = parse_clsp_type_declarations(source);
     ASSERT_NOT_NULL(tree);
     CBMArena arena;
     cbm_arena_init(&arena);
@@ -17882,10 +17943,10 @@ TEST(clsp_template_type_bare_registry_order) {
     const char *expected[] = {"Exact", "mod.Local", "ns.Nearby", "mod.ns.Combined",
                               "std.Standard", "Missing"};
     for (uint32_t i = 0; i < sizeof(expected) / sizeof(expected[0]); i++) {
-        ASSERT_EQ(check_clsp_template_type(&ctx, clsp_template_type_at(tree, i),
+        ASSERT_EQ(check_clsp_template_type(&ctx, clsp_declared_type_at(tree, i),
                                            cbm_type_template(&arena, expected[i], args, 1)), 0);
     }
-    ASSERT_EQ(check_clsp_template_type(&ctx, clsp_template_type_at(tree, 6),
+    ASSERT_EQ(check_clsp_template_type(&ctx, clsp_declared_type_at(tree, 6),
                                        cbm_type_named(&arena, "Empty")), 0);
     cbm_arena_destroy(&arena);
     ts_tree_delete(tree);
@@ -17894,7 +17955,7 @@ TEST(clsp_template_type_bare_registry_order) {
 
 TEST(clsp_template_type_qualified_registry_order) {
     const char *source = "lib::Exact<int> a; alias::Box<int> b; missing::Box<int> c;";
-    TSTree *tree = parse_clsp_template_types(source);
+    TSTree *tree = parse_clsp_type_declarations(source);
     ASSERT_NOT_NULL(tree);
     CBMArena arena;
     cbm_arena_init(&arena);
@@ -17918,7 +17979,7 @@ TEST(clsp_template_type_qualified_registry_order) {
     const CBMType *args[] = {cbm_type_builtin(&arena, "int"), NULL};
     const char *expected[] = {"lib.Exact", "mod.lib.Box", "missing.Box"};
     for (uint32_t i = 0; i < sizeof(expected) / sizeof(expected[0]); i++) {
-        ASSERT_EQ(check_clsp_template_type(&ctx, clsp_template_type_at(tree, i),
+        ASSERT_EQ(check_clsp_template_type(&ctx, clsp_declared_type_at(tree, i),
                                            cbm_type_template(&arena, expected[i], args, 1)), 0);
     }
     cbm_arena_destroy(&arena);
@@ -17930,7 +17991,7 @@ TEST(clsp_template_type_arguments_and_limit) {
     const char *source = "Mixed<Inner<int>, 3, double> a; "
                          "Pack<int, int, int, int, int, int, int, int, int, int, "
                          "int, int, int, int, int, double> b;";
-    TSTree *tree = parse_clsp_template_types(source);
+    TSTree *tree = parse_clsp_type_declarations(source);
     ASSERT_NOT_NULL(tree);
     CBMArena arena;
     cbm_arena_init(&arena);
@@ -17944,12 +18005,12 @@ TEST(clsp_template_type_arguments_and_limit) {
         cbm_type_builtin(&arena, "double"),
         NULL,
     };
-    ASSERT_EQ(check_clsp_template_type(&ctx, clsp_template_type_at(tree, 0),
+    ASSERT_EQ(check_clsp_template_type(&ctx, clsp_declared_type_at(tree, 0),
                                        cbm_type_template(&arena, "Mixed", mixed, 3)), 0);
     const CBMType *pack[16] = {NULL};
     for (int i = 0; i < 15; i++)
         pack[i] = integer;
-    ASSERT_EQ(check_clsp_template_type(&ctx, clsp_template_type_at(tree, 1),
+    ASSERT_EQ(check_clsp_template_type(&ctx, clsp_declared_type_at(tree, 1),
                                        cbm_type_template(&arena, "Pack", pack, 15)), 0);
     cbm_arena_destroy(&arena);
     ts_tree_delete(tree);
@@ -18810,6 +18871,8 @@ SUITE(c_lsp) {
     RUN_TEST(clsp_fp_binding_latest_visible_row);
     RUN_TEST(clsp_fp_binding_ordinary_shadow);
     RUN_TEST(clsp_fp_binding_inactive_scope);
+    RUN_TEST(clsp_qualified_type_registry_probe);
+    RUN_TEST(clsp_qualified_type_alias_and_inline_namespace);
     RUN_TEST(clsp_template_type_bare_registry_order);
     RUN_TEST(clsp_template_type_qualified_registry_order);
     RUN_TEST(clsp_template_type_arguments_and_limit);
