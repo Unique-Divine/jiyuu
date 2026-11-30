@@ -103,7 +103,6 @@ static const CBMType *kt_eval_call_expression_type(KotlinLSPContext *ctx, TSNode
 static const CBMType *kt_eval_navigation_expression_type(KotlinLSPContext *ctx, TSNode node);
 static const CBMType *kt_eval_navigation_expression_type_at(KotlinLSPContext *ctx, TSNode node,
                                                             TSNode site);
-static void kt_process_block_stmts(KotlinLSPContext *ctx, TSNode block);
 const char *kt_type_qn_of(const CBMType *t);
 const char *kt_materialized_constructor_qn(KotlinLSPContext *ctx, const char *class_qn);
 char *kt_join_dot(CBMArena *a, const char *prefix, const char *name);
@@ -1746,24 +1745,6 @@ static const CBMType *kt_eval_navigation_expression_type_at(KotlinLSPContext *ct
 
 static void kt_process_statement(KotlinLSPContext *ctx, TSNode stmt);
 
-static void kt_process_block_stmts(KotlinLSPContext *ctx, TSNode block) {
-    if (ts_node_is_null(block)) {
-        return;
-    }
-    uint32_t nc = ts_node_named_child_count(block);
-    for (uint32_t i = 0; i < nc; i++) {
-        TSNode c = ts_node_named_child(block, i);
-        kt_process_statement(ctx, c);
-    }
-}
-
-void cbm_kotlin_visit_block_statements_c(KotlinLSPContext *ctx, const TSNode *block);
-
-void cbm_kotlin_visit_block_statements_c(KotlinLSPContext *ctx, const TSNode *block) {
-    cbm_ffi_ts_node_written(block);
-    kt_process_block_stmts(ctx, *block);
-}
-
 void cbm_kotlin_record_property_delegate(KotlinLSPContext *ctx, const char *owner, const char *name,
                                          const char *getter, const char *setter);
 
@@ -1816,21 +1797,10 @@ void cbm_kotlin_walk_bind_property(KotlinLSPContext *ctx, const TSNode *property
 }
 
 void cbm_kotlin_emit_iterator_call(KotlinLSPContext *ctx, const char *qn, const TSNode *site);
-void cbm_kotlin_visit_for_body_c(KotlinLSPContext *ctx, const TSNode *body);
 
 void cbm_kotlin_emit_iterator_call(KotlinLSPContext *ctx, const char *qn, const TSNode *site) {
     cbm_ffi_ts_node_written(site);
     kt_emit_resolved_at(ctx, qn, "lsp_kt_iterator", KT_CONF_METHOD, *site);
-}
-
-void cbm_kotlin_visit_for_body_c(KotlinLSPContext *ctx, const TSNode *body) {
-    cbm_ffi_ts_node_written(body);
-    if (kt_node_is(*body, "block")) {
-        kt_process_block_stmts(ctx, *body);
-    } else {
-        kt_resolve_calls_in_node(ctx, *body);
-        kotlin_eval_expr_type(ctx, *body);
-    }
 }
 
 void cbm_kotlin_visit_lambda_statement(KotlinLSPContext *ctx, const TSNode *statement);

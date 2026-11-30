@@ -39,9 +39,7 @@
 
 extern const TSLanguage *tree_sitter_kotlin(void);
 extern void cbm_kotlin_visit_block_statements(KotlinLSPContext *ctx, const TSNode *block);
-extern void cbm_kotlin_visit_block_statements_c(KotlinLSPContext *ctx, const TSNode *block);
 extern void cbm_kotlin_visit_for_body(KotlinLSPContext *ctx, const TSNode *body);
-extern void cbm_kotlin_visit_for_body_c(KotlinLSPContext *ctx, const TSNode *body);
 extern const CBMType *cbm_kotlin_eval_navigation_call(KotlinLSPContext *ctx, const TSNode *site,
                                                        const TSNode *nav);
 extern const CBMType *cbm_kotlin_eval_call_expression(KotlinLSPContext *ctx, const TSNode *call);
@@ -4968,7 +4966,7 @@ TEST(ktlsp_navigation_regression) {
     PASS();
 }
 
-TEST(ktlsp_statement_blocks_parity) {
+TEST(ktlsp_statement_blocks_regression) {
     const struct {
         const char *loop;
         bool for_body;
@@ -5027,38 +5025,17 @@ TEST(ktlsp_statement_blocks_parity) {
                 body = statements;
             }
         }
-        KotlinLSPContext reference, actual;
-        CBMResolvedCallArray expected = {0}, calls = {0};
-        kotlin_lsp_init(&reference, &arena, source, (int)strlen(source), &registry,
-                        "demo", "demo.Main", "demo", NULL, &expected);
+        KotlinLSPContext actual;
+        CBMResolvedCallArray calls = {0};
         kotlin_lsp_init(&actual, &arena, source, (int)strlen(source), &registry,
                         "demo", "demo.Main", "demo", NULL, &calls);
-        reference.enclosing_func_qn = actual.enclosing_func_qn = "demo.check";
-        cbm_scope_bind(reference.current_scope, "box", box);
+        actual.enclosing_func_qn = "demo.check";
         cbm_scope_bind(actual.current_scope, "box", box);
 
         if (cases[i].for_body) {
-            cbm_kotlin_visit_for_body_c(&reference, &body);
             cbm_kotlin_visit_for_body(&actual, &body);
         } else {
-            cbm_kotlin_visit_block_statements_c(&reference, &body);
             cbm_kotlin_visit_block_statements(&actual, &body);
-        }
-        ASSERT_TRUE(cbm_type_equal(cbm_scope_lookup(reference.current_scope, "item"),
-                                   cbm_scope_lookup(actual.current_scope, "item")));
-        ASSERT_EQ(expected.count, calls.count);
-        for (int j = 0; j < calls.count; j++) {
-            const CBMResolvedCall *want = &expected.items[j], *got = &calls.items[j];
-            ASSERT_STR_EQ(want->caller_qn, got->caller_qn);
-            ASSERT_STR_EQ(want->callee_qn, got->callee_qn);
-            ASSERT_STR_EQ(want->strategy, got->strategy);
-            ASSERT_STR_EQ(want->reason, got->reason);
-            ASSERT_STR_EQ(want->callee_sig, got->callee_sig);
-            ASSERT_TRUE(want->confidence == got->confidence);
-            ASSERT_EQ(want->kind, got->kind);
-            ASSERT_EQ(want->source_origin, got->source_origin);
-            ASSERT_EQ(want->site_start_byte, got->site_start_byte);
-            ASSERT_EQ(want->site_end_byte, got->site_end_byte);
         }
         ASSERT_EQ(cases[i].binds_item, cbm_scope_contains(actual.current_scope, "item"));
         if (cases[i].binds_item) {
@@ -5084,7 +5061,7 @@ TEST(ktlsp_statement_blocks_parity) {
 /* ── suite registration ────────────────────────────────────── */
 
 SUITE(kotlin_lsp) {
-    RUN_TEST(ktlsp_statement_blocks_parity);
+    RUN_TEST(ktlsp_statement_blocks_regression);
     RUN_TEST(ktlsp_navigation_regression);
     RUN_TEST(ktlsp_bare_call_regression);
     RUN_TEST(ktlsp_call_dispatch_regression);
