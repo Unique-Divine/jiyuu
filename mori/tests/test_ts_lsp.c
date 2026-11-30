@@ -2439,6 +2439,7 @@ TEST(tslsp_registry_population_file_signatures) {
     cbm_registry_init(&reg, &arena);
     cbm_ts_lsp_test_set_type_budget(10000);
     cbm_ts_lsp_test_register_file_defs(&arena, &reg, &file, "test.main");
+    ASSERT_EQ(cbm_ts_lsp_test_budget_remaining(), 9995);
     ASSERT_EQ(reg.func_count, 3);
     ASSERT_EQ(reg.type_count, 0);
     const CBMType *sig = reg.funcs[0].signature;
@@ -2474,6 +2475,7 @@ TEST(tslsp_registry_population_cross_shapes) {
     cbm_registry_init(&reg, &arena);
     cbm_ts_lsp_test_set_type_budget(10000);
     cbm_ts_lsp_test_register_cross_defs(&arena, &reg, &def, 1);
+    ASSERT_EQ(cbm_ts_lsp_test_budget_remaining(), 9998);
     ASSERT_EQ(reg.type_count, 1);
     ASSERT_EQ(reg.func_count, 0);
     const CBMRegisteredType *box = &reg.types[0];
@@ -2510,6 +2512,7 @@ TEST(tslsp_registry_population_cross_signatures) {
     cbm_registry_init(&reg, &arena);
     cbm_ts_lsp_test_set_type_budget(10000);
     cbm_ts_lsp_test_register_cross_defs(&arena, &reg, &def, 1);
+    ASSERT_EQ(cbm_ts_lsp_test_budget_remaining(), 9996);
     ASSERT_EQ(reg.type_count, 0);
     ASSERT_EQ(reg.func_count, 1);
     ASSERT_STR_EQ(reg.funcs[0].receiver_type, "lib.Box");
