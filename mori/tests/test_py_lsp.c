@@ -3499,8 +3499,37 @@ TEST(pylsp_dispatch_dict_growth_and_duplicate_key) {
         "def tail(): return dispatch['slot17']()\n";
     ASSERT(size + sizeof(suffix) <= sizeof(source));
     memcpy(source + size, suffix, sizeof(suffix));
-    ASSERT_EQ(check_dispatch(source, "use", ".first", ".second", 1), 0);
-    return check_dispatch(source, "tail", ".second", NULL, 1);
+    CBMFileResult *result = extract_py(source);
+    ASSERT_NOT_NULL(result);
+    ASSERT(!result->has_error && !result->lsp_skipped);
+    static const struct {
+        const char *caller;
+        const char *callee;
+        const char *expression;
+    } expected[] = {
+        {"test.main.use", "test.main.first", "dispatch['same']()"},
+        {"test.main.tail", "test.main.second", "dispatch['slot17']()"},
+    };
+    const int count = (int)(sizeof(expected) / sizeof(*expected));
+    int seen = 0;
+    for (int i = 0; i < result->resolved_calls.count; i++) {
+        const CBMResolvedCall *row = &result->resolved_calls.items[i];
+        if (row->kind != CBM_RESOLVED_INVOCATION || !row->caller_qn ||
+            (strcmp(row->caller_qn, "test.main.use") != 0 &&
+             strcmp(row->caller_qn, "test.main.tail") != 0))
+            continue;
+        ASSERT_LT(seen, count);
+        const char *site = strstr(source, expected[seen].expression);
+        ASSERT_NOT_NULL(site);
+        uint32_t start = (uint32_t)(site - source);
+        ASSERT_EQ(check_invocation_row(row, expected[seen].caller, expected[seen].callee, start,
+                                       start + strlen(expected[seen].expression)), 0);
+        ASSERT_STR_EQ(row->strategy, "lsp_dict_dispatch");
+        seen++;
+    }
+    ASSERT_EQ(seen, count);
+    cbm_free_result(result);
+    PASS();
 }
 
 /* The re-walk guard is released after each walk, so a later call to the same
