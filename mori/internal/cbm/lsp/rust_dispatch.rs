@@ -14,13 +14,13 @@ use crate::ts_relater::terminated;
 const MAX_LOOKUP_DEPTH: c_int = 16;
 
 #[repr(C)]
-struct RegisteredView {
+pub(super) struct RegisteredView {
     name: *const c_char,
     alias: *const c_char,
     fields: *const *const c_char,
     field_types: *const Type,
     embedded: *const *const c_char,
-    is_trait: bool,
+    pub(super) is_trait: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -45,7 +45,9 @@ type ImplementerVisitor =
     unsafe extern "C" fn(*mut c_void, *const RegisteredType) -> bool;
 
 unsafe extern "C" {
-    fn cbm_rust_dispatch_type(row: *const RegisteredType) -> RegisteredView;
+    pub(super) fn cbm_rust_dispatch_type(
+        row: *const RegisteredType,
+    ) -> RegisteredView;
     fn cbm_rust_dispatch_deref(ty: Type) -> DerefView;
     fn cbm_rust_dispatch_fallback(
         registry: *const TypeRegistry,
@@ -531,7 +533,7 @@ fn derefs_to_first_arg(name: &[u8]) -> bool {
 /// # Safety
 /// A non-null type name must be a live C string.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_derefs_to_first_arg(
+pub(super) unsafe extern "C" fn cbm_rust_derefs_to_first_arg(
     type_name: *const c_char,
 ) -> bool {
     // SAFETY: The null check guards the string read.
@@ -542,7 +544,7 @@ unsafe extern "C" fn cbm_rust_derefs_to_first_arg(
 /// # Safety
 /// The arena, registry, and type remain live for this call.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_deref_step(
+pub(super) unsafe extern "C" fn cbm_rust_deref_step(
     arena: *mut Arena,
     registry: *const TypeRegistry,
     ty: Type,
@@ -610,7 +612,7 @@ pub(super) unsafe extern "C" fn cbm_rust_lookup_field(
 /// # Safety
 /// The registry and any non-null query strings remain live through the lookup.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_lookup_method(
+pub(super) unsafe extern "C" fn cbm_rust_lookup_method(
     registry: *const TypeRegistry,
     receiver: *const c_char,
     name: *const c_char,
@@ -654,7 +656,7 @@ unsafe extern "C" fn cbm_rust_lookup_method_in_trait(
 /// The context, registry, and query strings stay live. Non-null outputs must
 /// be writable through this call.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_resolve_trait_method(
+pub(super) unsafe extern "C" fn cbm_rust_resolve_trait_method(
     ctx: *mut c_void,
     registry: *const TypeRegistry,
     receiver: *const c_char,
@@ -682,7 +684,7 @@ unsafe extern "C" fn cbm_rust_resolve_trait_method(
 /// The context, registry, and query strings stay live. A non-null count must
 /// be writable through this call.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_find_sole_trait_impl(
+pub(super) unsafe extern "C" fn cbm_rust_find_sole_trait_impl(
     ctx: *mut c_void,
     registry: *const TypeRegistry,
     trait_name: *const c_char,

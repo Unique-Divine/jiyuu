@@ -265,7 +265,7 @@ unsafe fn transcriber(
 /// # Safety
 /// The resolver context and the invocation's source must stay live.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_expand_user_macro(
+pub(super) unsafe extern "C" fn cbm_rust_expand_user_macro(
     ctx: *mut c_void,
     name: Name,
     invocation: &RawNode,
@@ -310,7 +310,7 @@ unsafe extern "C" fn cbm_rust_expand_user_macro(
 /// # Safety
 /// The resolver context and the invocation's source must stay live.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_resolve_macro_args(
+pub(super) unsafe extern "C" fn cbm_rust_resolve_macro_args(
     ctx: *mut c_void,
     invocation: &RawNode,
 ) {
@@ -372,7 +372,7 @@ unsafe extern "C" fn cbm_rust_resolve_macro_args(
 /// # Safety
 /// All token nodes and the resolver context must belong to the same live file.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_walk_macro_tokens(
+pub(super) unsafe extern "C" fn cbm_rust_walk_macro_tokens(
     ctx: *mut c_void,
     root: &RawNode,
 ) {
