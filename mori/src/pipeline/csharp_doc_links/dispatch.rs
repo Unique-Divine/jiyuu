@@ -82,7 +82,7 @@ pub(super) struct Context {
     global: bool,
     skip_region: c_int,
     pub(super) passed_over: *mut bool,
-    memo: *mut c_void,
+    pub(super) memo: *mut c_void,
 }
 
 #[unsafe(no_mangle)]
@@ -105,7 +105,7 @@ unsafe extern "C" fn mori_cs_doclink_context_at(
 }
 
 impl Context {
-    unsafe fn at(
+    pub(super) unsafe fn at(
         index: *const c_void,
         file: *const File,
         units: *const Unit,
@@ -222,7 +222,7 @@ struct EntityName {
 }
 
 #[repr(C)]
-struct Lookup {
+pub(super) struct Lookup {
     add_types: unsafe extern "C" fn(
         *const Context,
         bool,

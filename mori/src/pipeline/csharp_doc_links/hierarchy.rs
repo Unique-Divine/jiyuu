@@ -1,6 +1,11 @@
 //! Build the resolved C# base lists and propagate open hierarchies.
 
-use super::entities::Entity;
+use super::{
+    dispatch::{Context, Lookup},
+    entities::Entity,
+    scope::files::File,
+    units::Unit,
+};
 use crate::ffi_output;
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::slice;
@@ -18,17 +23,30 @@ struct Declarations {
 }
 
 #[repr(C)]
+struct BaseWork {
+    index: *mut c_void,
+    files: *const File,
+    units: *const Unit,
+    lookup: *const Lookup,
+    memo: *mut c_void,
+}
+
+#[repr(C)]
 struct BaseApi {
-    declarations: unsafe extern "C" fn(*const c_void, c_int) -> Declarations,
-    written:
-        unsafe extern "C" fn(*const c_void, *const Declaration) -> *const c_char,
-    allocate: unsafe extern "C" fn(*mut c_void, c_int, usize) -> *mut c_int,
-    resolve: unsafe extern "C" fn(
-        *mut c_void,
+    declarations: unsafe extern "C" fn(*const BaseWork, c_int) -> Declarations,
+    written: unsafe extern "C" fn(
+        *const BaseWork,
         *const Declaration,
-        *const c_char,
-        usize,
-    ) -> c_int,
+    ) -> *const c_char,
+    allocate: unsafe extern "C" fn(*const BaseWork, c_int, usize) -> *mut c_int,
+    resolve: Option<
+        unsafe extern "C" fn(
+            *const BaseWork,
+            *const Declaration,
+            *const c_char,
+            usize,
+        ) -> c_int,
+    >,
 }
 
 struct Parents {
@@ -93,7 +111,7 @@ fn zeroes(count: usize) -> Option<Vec<c_int>> {
 
 struct BaseLists<'a> {
     api: &'a BaseApi,
-    work: *mut c_void,
+    work: &'a BaseWork,
     rows: *mut Entity,
 }
 
@@ -106,6 +124,32 @@ impl BaseLists<'_> {
             // SAFETY: The declaration's base list is stored as a C string in the index.
             unsafe { CStr::from_ptr(source) }.to_bytes()
         }
+    }
+
+    fn resolve(&self, declaration: &Declaration, name: &[u8]) -> c_int {
+        if let Some(resolve) = self.api.resolve {
+            return unsafe {
+                resolve(self.work, declaration, name.as_ptr().cast(), name.len())
+            };
+        }
+
+        let work = self.work;
+        // SAFETY: The declaration points to a live type in its own file.
+        let mut context = unsafe {
+            let file = work.files.add(declaration.file as usize);
+            let ty = &*(*file).types.add(declaration.local as usize);
+            Context::at(
+                work.index,
+                file,
+                work.units,
+                declaration.file,
+                ty.region,
+                ty.outer,
+            )
+        };
+        context.product = false;
+        context.memo = work.memo;
+        unsafe { &*work.lookup }.resolve_base(&context, name)
     }
 
     fn resolve_all(&self, entities: c_int) -> Option<()> {
@@ -137,14 +181,7 @@ impl BaseLists<'_> {
                 while !list.is_empty() {
                     let delimiter = list.iter().position(|&byte| byte == b'|');
                     let len = delimiter.unwrap_or(list.len());
-                    let base = unsafe {
-                        (self.api.resolve)(
-                            self.work,
-                            declaration,
-                            list.as_ptr().cast(),
-                            len,
-                        )
-                    };
+                    let base = self.resolve(declaration, &list[..len]);
                     if base < 0 {
                         open = true;
                     } else if base != entity
@@ -221,12 +258,12 @@ fn mark_derived_open(openness: &Openness, entities: c_int) -> Option<()> {
 #[unsafe(no_mangle)]
 unsafe extern "C" fn mori_cs_doclink_resolve_bases(
     api: *const BaseApi,
-    work: *mut c_void,
+    work: *const BaseWork,
     rows: *mut Entity,
     entities: c_int,
 ) -> bool {
     // SAFETY: The callbacks access the live index and using memo for this build.
-    let api = unsafe { &*api };
+    let (api, work) = unsafe { (&*api, &*work) };
     BaseLists { api, work, rows }
         .resolve_all(entities)
         .is_some()

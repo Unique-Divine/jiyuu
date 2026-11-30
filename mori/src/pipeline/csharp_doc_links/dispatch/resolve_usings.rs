@@ -246,19 +246,29 @@ unsafe extern "C" fn mori_cs_doclink_resolve_base(
     // SAFETY: The caller keeps the lookup context and base-name span live for the call.
     let (lookup, context, name) =
         unsafe { (&*lookup, &*context, slice::from_raw_parts(written, length)) };
-    let mut segments =
-        [const { MaybeUninit::<Segment>::uninit() }; MAX_SEGMENTS];
-    let Some((count, global)) = written_name(name, &mut segments) else {
-        return NONE;
-    };
-    let segments =
-        unsafe { slice::from_raw_parts(segments.as_ptr().cast(), count) };
-    let at = Context { global, ..*context };
-    borrowed(&at);
-    let target = lookup.resolve_path(&at, segments, false);
-    if target.status == PATH_TYPE {
-        target.entity
-    } else {
-        NONE
+    lookup.resolve_base(context, name)
+}
+
+impl Lookup {
+    pub(in crate::csharp_doc_links) fn resolve_base(
+        &self,
+        context: &Context,
+        name: &[u8],
+    ) -> c_int {
+        let mut segments =
+            [const { MaybeUninit::<Segment>::uninit() }; MAX_SEGMENTS];
+        let Some((count, global)) = written_name(name, &mut segments) else {
+            return NONE;
+        };
+        let segments =
+            unsafe { slice::from_raw_parts(segments.as_ptr().cast(), count) };
+        let at = Context { global, ..*context };
+        borrowed(&at);
+        let target = self.resolve_path(&at, segments, false);
+        if target.status == PATH_TYPE {
+            target.entity
+        } else {
+            NONE
+        }
     }
 }
