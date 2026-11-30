@@ -7,6 +7,7 @@ use super::native::{
     cbm_rsq_encode, cbm_sem_normalize, cbm_sem_random_index,
     cbm_sem_vec_add_scaled, duplicate_token, json_string, run_chunks, tokenize,
 };
+use crate::ffi_output;
 use std::{
     borrow::Borrow,
     collections::HashSet,
@@ -64,7 +65,7 @@ fn add_vector_term(vector: &mut Dense, token: &CStr) {
     let mut ri = [0.0; DIM];
     // SAFETY: the C routines read a valid C string and fixed-size dense arrays.
     unsafe {
-        cbm_sem_random_index(token.as_ptr(), &mut ri);
+        cbm_sem_random_index(ffi_output::c_str(token), &mut ri);
         cbm_sem_vec_add_scaled(vector, &ri, 1.0);
     }
 }
@@ -87,7 +88,10 @@ pub(super) fn collect_signals(
             {
                 // SAFETY: the decoder fills exactly MINHASH_WORDS words.
                 function.has_minhash = unsafe {
-                    cbm_minhash_from_hex(hex.as_ptr(), &mut function.minhash)
+                    cbm_minhash_from_hex(
+                        ffi_output::c_str(&hex),
+                        &mut function.minhash,
+                    )
                 };
             }
         }
@@ -107,10 +111,12 @@ pub(super) fn collect_signals(
     }
 
     let mut api = [0.0; DIM];
+    ffi_output::rows(&api);
     for name in call_names(graph, node, true).into_iter().take(MAX_CALLEES) {
         add_vector_term(&mut api, name);
     }
     let mut types = [0.0; DIM];
+    ffi_output::rows(&types);
     let mut return_type = [0; 128];
     if let Some(value) = json_string(props, c"return_type", &mut return_type) {
         add_vector_term(&mut types, value);
@@ -119,6 +125,7 @@ pub(super) fn collect_signals(
         add_vector_term(&mut types, &value);
     }
     let mut decorators = [0.0; DIM];
+    ffi_output::rows(&decorators);
     for value in array_strings(props, "decorators") {
         add_vector_term(&mut decorators, &value);
     }
@@ -389,6 +396,7 @@ pub(super) fn build_function_vectors(
             }
             function.build_terms(corpus, tokens, indices);
             let mut dense = [0.0; DIM];
+            ffi_output::rows(&dense);
             // SAFETY: the corpus is finalized, and the accumulator is worker-owned.
             unsafe {
                 for &index in indices.iter() {
@@ -407,6 +415,7 @@ pub(super) fn build_function_vectors(
         },
     );
     for (function, qvec) in functions.iter().zip(qvecs.iter()) {
+        ffi_output::rows(qvec);
         // SAFETY: the graph copies each row. All readers have joined.
         unsafe {
             cbm_gbuf_store_vector(
