@@ -4,7 +4,7 @@ use std::ffi::{CStr, c_char, c_int};
 use std::ptr;
 
 use crate::native_tree::{BorrowedNode as Node, RawNode};
-use crate::php_batch::cbm_php_call_site_view;
+use crate::php_call_rows::cbm_php_call_site_view;
 use crate::php_callable_sites::{
     is_first_class_callable, reference_leaf, source_bytes,
 };
@@ -14,7 +14,7 @@ use crate::php_names::cbm_php_scope_view;
 use crate::php_narrowing::{narrow_assert, narrow_if};
 use crate::php_resolver::native::{PhpContext, cbm_php_node_text};
 use crate::php_scopes::cbm_php_process_function_scope;
-use crate::php_statement_bindings::bind_statement;
+use crate::php_statement_bindings::Bindings;
 
 unsafe extern "C" {
     fn cbm_php_walk_limit(ctx: *mut PhpContext) -> WalkLimit;
@@ -168,10 +168,14 @@ impl Walk {
                 unsafe { cbm_php_process_function_scope(self.ctx, raw) };
                 return;
             }
-            b"assignment_expression"
-            | b"foreach_statement"
-            | b"catch_clause" => {
-                unsafe { bind_statement(self.ctx, node) };
+            b"assignment_expression" => {
+                unsafe { Bindings::new(self.ctx) }.assignment(node);
+            }
+            b"foreach_statement" => {
+                unsafe { Bindings::new(self.ctx) }.foreach(node);
+            }
+            b"catch_clause" => {
+                unsafe { Bindings::new(self.ctx) }.catch(node);
             }
             b"comment" => self.bind_doc(node),
             b"if_statement" => {

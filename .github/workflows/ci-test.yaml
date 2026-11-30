@@ -521,6 +521,7 @@ jobs:
         edge_structural importance
         configlink config_passes
         git_passes
+        doc_links_md
     steps:
       - name: Unaffected project
         if: needs.changes.outputs.mori != 'true'

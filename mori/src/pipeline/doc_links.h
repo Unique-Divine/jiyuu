@@ -238,7 +238,7 @@ typedef struct {
 } cbm_doclink_resolver_t;
 
 extern const cbm_doclink_resolver_t cbm_doclink_cs_resolver;
-/* Markdown documents (doc_links_md.c): via "markdown". */
+/* Markdown documents use "markdown" for via. */
 extern const cbm_doclink_resolver_t cbm_doclink_md_resolver;
 /* PDF documents (doc_links_pdf.c): via "pdf". */
 extern const cbm_doclink_resolver_t cbm_doclink_pdf_resolver;

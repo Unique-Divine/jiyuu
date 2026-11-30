@@ -5,7 +5,54 @@ mod tables;
 
 use crate::ffi_output;
 use std::ffi::{CStr, c_char, c_int, c_void};
+use std::io::Write;
 use std::ptr;
+
+const AMBIGUITY_REASONS: usize = 6;
+const LOG_INFO: c_int = 1;
+
+unsafe extern "C" {
+    fn cbm_log(level: c_int, message: *const c_char, ...);
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_cs_doclink_log_ambiguous(
+    counts: *const [u64; AMBIGUITY_REASONS],
+) {
+    // SAFETY: The caller supplies the six counts in cs_why_t order.
+    let counts = unsafe { *counts };
+    if counts.into_iter().fold(0u64, u64::wrapping_add) == 0 {
+        return;
+    }
+
+    let values = counts.map(|count| {
+        let mut bytes = [0; 21];
+        let result = write!(&mut bytes[..], "{count}");
+        debug_assert!(result.is_ok());
+        bytes
+    });
+    // SAFETY: Each stack buffer contains a decimal count and a NUL terminator.
+    unsafe {
+        ffi_output::written(values.as_ptr(), values.len());
+        cbm_log(
+            LOG_INFO,
+            c"doc_links.cs.ambiguous".as_ptr(),
+            c"scope_rules".as_ptr(),
+            values[0].as_ptr().cast::<c_char>(),
+            c"shared_trees".as_ptr(),
+            values[1].as_ptr().cast::<c_char>(),
+            c"assemblies".as_ptr(),
+            values[2].as_ptr().cast::<c_char>(),
+            c"flavours".as_ptr(),
+            values[3].as_ptr().cast::<c_char>(),
+            c"unseen_parts".as_ptr(),
+            values[4].as_ptr().cast::<c_char>(),
+            c"limits".as_ptr(),
+            values[5].as_ptr().cast::<c_char>(),
+            ptr::null::<c_char>(),
+        );
+    }
+}
 
 #[repr(C)]
 #[derive(Default)]
