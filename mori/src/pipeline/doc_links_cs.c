@@ -2260,18 +2260,25 @@ static int base_resolve(cs_hierarchy_work_t *work, const cs_decl_t *decl, const 
     return base_entity(&c, name, length);
 }
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+static atomic_bool cs_test_use_c_hierarchy_rows;
+
+void cbm_doclink_cs_test_use_c_hierarchy_rows(bool on) {
+    atomic_store(&cs_test_use_c_hierarchy_rows, on);
+}
+
 static void base_finish(cs_hierarchy_work_t *work, int ent, int count, bool open) {
     cs_entity_t *e = &work->ix->ents[ent];
     e->nbases = count;
     e->open = e->open || open;
 }
+#endif
 
 static const cs_base_api_t base_api = {
     .declarations = base_declarations,
     .written = base_written,
     .allocate = base_allocate,
     .resolve = base_resolve,
-    .finish = base_finish,
 };
 
 typedef struct {
@@ -2286,6 +2293,7 @@ typedef struct {
     bool (*mark)(cs_index_t *, int);
 } cs_openness_api_t;
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 static cs_hierarchy_parents_t hierarchy_parents(const cs_index_t *ix, int ent) {
     const cs_entity_t *e = &ix->ents[ent];
     return (cs_hierarchy_parents_t){e->bases, e->nbases, e->twin, e->open};
@@ -2302,22 +2310,36 @@ static const cs_openness_api_t openness_api = {
     .parents = hierarchy_parents,
     .mark = hierarchy_mark,
 };
+#endif
 
 extern bool mori_cs_doclink_resolve_bases(const cs_base_api_t *api, cs_hierarchy_work_t *work,
-                                          int entities);
-extern bool mori_cs_doclink_spread_open(const cs_openness_api_t *api, cs_index_t *ix, int entities);
+                                          cs_entity_t *rows, int entities);
+extern bool mori_cs_doclink_spread_open(const cs_openness_api_t *api, cs_index_t *ix,
+                                        cs_entity_t *rows, int entities);
 
 static bool resolve_bases(cs_index_t *ix) {
     cs_hierarchy_work_t work = {.ix = ix};
+    cs_base_api_t api = base_api;
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&cs_test_use_c_hierarchy_rows)) {
+        api.finish = base_finish;
+    }
+#endif
     memo_init(&work.memo);
-    bool ok = mori_cs_doclink_resolve_bases(&base_api, &work, ix->nents);
+    bool ok = mori_cs_doclink_resolve_bases(&api, &work, ix->ents, ix->nents);
     memo_destroy(&work.memo);
     ix->oom = ix->oom || !ok;
     return ok;
 }
 
 static bool spread_open(cs_index_t *ix) {
-    bool ok = mori_cs_doclink_spread_open(&openness_api, ix, ix->nents);
+    const cs_openness_api_t *api = NULL;
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&cs_test_use_c_hierarchy_rows)) {
+        api = &openness_api;
+    }
+#endif
+    bool ok = mori_cs_doclink_spread_open(api, ix, ix->ents, ix->nents);
     ix->oom = ix->oom || !ok;
     return ok;
 }

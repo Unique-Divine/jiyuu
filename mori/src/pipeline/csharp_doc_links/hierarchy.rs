@@ -1,5 +1,6 @@
 //! Build the resolved C# base lists and propagate open hierarchies.
 
+use super::entities::Entity;
 use crate::ffi_output;
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::slice;
@@ -28,7 +29,7 @@ struct BaseApi {
         *const c_char,
         usize,
     ) -> c_int,
-    finish: unsafe extern "C" fn(*mut c_void, c_int, c_int, bool),
+    finish: Option<unsafe extern "C" fn(*mut c_void, c_int, c_int, bool)>,
 }
 
 #[repr(C)]
@@ -57,6 +58,39 @@ struct OpennessApi {
     mark: unsafe extern "C" fn(*mut c_void, c_int) -> bool,
 }
 
+struct Openness<'a> {
+    rows: *mut Entity,
+    native: Option<&'a OpennessApi>,
+    index: *mut c_void,
+}
+
+impl Openness<'_> {
+    fn parents(&self, id: c_int) -> Parents {
+        if let Some(api) = self.native {
+            return unsafe { (api.parents)(self.index, id) };
+        }
+        // SAFETY: The build supplies the initialized entity table.
+        let row = unsafe { &*self.rows.add(id as usize) };
+        Parents {
+            bases: row.bases,
+            count: row.base_count,
+            twin: row.twin,
+            open: row.open,
+        }
+    }
+
+    fn mark(&self, id: c_int) -> bool {
+        if let Some(api) = self.native {
+            return unsafe { (api.mark)(self.index, id) };
+        }
+        // SAFETY: The build has exclusive access to the entity being marked.
+        let row = unsafe { &mut *self.rows.add(id as usize) };
+        let changed = !row.open_any;
+        unsafe { ffi_output::write(&raw mut row.open_any, true) };
+        changed
+    }
+}
+
 unsafe fn initialized_rows<'a, T>(data: *const T, count: c_int) -> &'a [T] {
     if count == 0 {
         &[]
@@ -76,6 +110,7 @@ fn zeroes(count: usize) -> Option<Vec<c_int>> {
 struct BaseLists<'a> {
     api: &'a BaseApi,
     work: *mut c_void,
+    rows: *mut Entity,
 }
 
 impl BaseLists<'_> {
@@ -139,27 +174,31 @@ impl BaseLists<'_> {
                     list = delimiter.map_or(&[], |at| &list[at + 1..]);
                 }
             }
-            unsafe {
-                ffi_output::written(output, count);
-                (self.api.finish)(self.work, entity, count as c_int, open)
-            };
+            unsafe { ffi_output::written(output, count) };
+            if let Some(finish) = self.api.finish {
+                unsafe { finish(self.work, entity, count as c_int, open) };
+            } else {
+                // SAFETY: The base list is complete and this build owns the row.
+                let row = unsafe { &mut *self.rows.add(entity as usize) };
+                let open = row.open || open;
+                unsafe {
+                    ffi_output::write(&raw mut row.base_count, count as c_int);
+                    ffi_output::write(&raw mut row.open, open);
+                }
+            }
         }
         Some(())
     }
 }
 
-fn mark_derived_open(
-    api: &OpennessApi,
-    index: *mut c_void,
-    entities: c_int,
-) -> Option<()> {
+fn mark_derived_open(openness: &Openness<'_>, entities: c_int) -> Option<()> {
     let count = entities as usize;
     let mut first = zeroes(count + 2)?;
     let mut queue = Vec::new();
     queue.try_reserve_exact(count + 1).ok()?;
     let mut edges = 0usize;
     for entity in 0..entities {
-        let parents = unsafe { (api.parents)(index, entity) };
+        let parents = openness.parents(entity);
         for parent in parents.ids() {
             first[parent + 2] += 1;
             edges += 1;
@@ -172,14 +211,14 @@ fn mark_derived_open(
         first[i] += first[i - 1];
     }
     for entity in 0..entities {
-        let parents = unsafe { (api.parents)(index, entity) };
+        let parents = openness.parents(entity);
         for parent in parents.ids() {
             let after = &mut first[parent + 1];
             derived[*after as usize] = entity;
             *after += 1;
         }
         if parents.open {
-            unsafe { (api.mark)(index, entity) };
+            openness.mark(entity);
             queue.push(entity);
         }
     }
@@ -191,7 +230,7 @@ fn mark_derived_open(
         for &child in
             &derived[first[entity] as usize..first[entity + 1] as usize]
         {
-            if unsafe { (api.mark)(index, child) } {
+            if openness.mark(child) {
                 queue.push(child);
             }
         }
@@ -203,19 +242,28 @@ fn mark_derived_open(
 unsafe extern "C" fn mori_cs_doclink_resolve_bases(
     api: *const BaseApi,
     work: *mut c_void,
+    rows: *mut Entity,
     entities: c_int,
 ) -> bool {
     // SAFETY: The callbacks access the live index and using memo for this build.
     let api = unsafe { &*api };
-    BaseLists { api, work }.resolve_all(entities).is_some()
+    BaseLists { api, work, rows }
+        .resolve_all(entities)
+        .is_some()
 }
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn mori_cs_doclink_spread_open(
     api: *const OpennessApi,
     index: *mut c_void,
+    rows: *mut Entity,
     entities: c_int,
 ) -> bool {
     // SAFETY: The caller provides all base lists and mutable openness flags.
-    mark_derived_open(unsafe { &*api }, index, entities).is_some()
+    let openness = Openness {
+        rows,
+        native: unsafe { api.as_ref() },
+        index,
+    };
+    mark_derived_open(&openness, entities).is_some()
 }
