@@ -8809,6 +8809,8 @@ TEST(rustlsp_expr_calls_regression) {
     const CBMType *pair[] = {integer, boolean};
     const CBMType *tuple_ref = cbm_type_reference(&arena, cbm_type_tuple(&arena, pair, 2));
     const CBMType *vector = cbm_type_template(&arena, "alloc.vec.Vec", &integer, 1);
+    CBMType vec_without_arguments = *vector;
+    vec_without_arguments.data.template_type.template_args = NULL;
     const CBMType *maybe = cbm_type_template(&arena, "core.option.Option", &integer, 1);
     const CBMType *result = cbm_type_template(&arena, "core.result.Result", pair, 2);
     const CBMType *map = cbm_type_template(&arena, "std.collections.HashMap", pair, 2);
@@ -8828,6 +8830,7 @@ TEST(rustlsp_expr_calls_regression) {
         {"value.rebuild()", widget}, {"Widget::rebuild(value)", widget},
         {"tuple.0", integer}, {"tuple.1", boolean}, {"tuple.2", unknown},
         {"list.len()", size}, {"list.first()", maybe}, {"list.iter()", iterator},
+        {"list_without_arguments.len()", size},
         {"list.as_slice()", slice_ref}, {"list.iter().filter(pred).collect()", vector},
         {"items.rev()", iterator}, {"items.next()", maybe},
         {"maybe.unwrap()", integer}, {"maybe.is_some()", boolean},
@@ -8867,6 +8870,7 @@ TEST(rustlsp_expr_calls_regression) {
         cbm_scope_bind(ctx.current_scope, "value", widget);
         cbm_scope_bind(ctx.current_scope, "tuple", tuple_ref);
         cbm_scope_bind(ctx.current_scope, "list", vector);
+        cbm_scope_bind(ctx.current_scope, "list_without_arguments", &vec_without_arguments);
         cbm_scope_bind(ctx.current_scope, "maybe", maybe);
         cbm_scope_bind(ctx.current_scope, "result", result);
         cbm_scope_bind(ctx.current_scope, "map", map);
