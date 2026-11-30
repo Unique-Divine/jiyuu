@@ -494,6 +494,14 @@ mod kotlin_trailing_lambda;
 mod kotlin_property_delegate;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_destructuring.rs"]
+mod kotlin_destructuring;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_single_property.rs"]
+mod kotlin_single_property;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/kotlin_signature_types.rs"]
 mod kotlin_signature_types;
 

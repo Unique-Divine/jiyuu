@@ -38,6 +38,19 @@
 #include <string.h>
 
 extern const TSLanguage *tree_sitter_kotlin(void);
+extern void cbm_kotlin_process_when_expression(KotlinLSPContext *ctx, CBMArena *arena,
+                                                 CBMScope **scope, const TSNode *node);
+extern void cbm_kotlin_process_if_expression(KotlinLSPContext *ctx, CBMArena *arena,
+                                               CBMScope **scope, const TSNode *node);
+extern void cbm_kotlin_bind_single_property(
+    KotlinLSPContext *ctx, CBMArena *arena, const CBMTypeRegistry *registry, CBMScope **scope,
+    const char *const *enclosing_class, const TSNode *property);
+extern void cbm_kotlin_record_property_delegate(KotlinLSPContext *ctx, const char *owner,
+                                                const char *name, const char *getter,
+                                                const char *setter);
+extern void cbm_kotlin_bind_destructuring(KotlinLSPContext *ctx, CBMArena *arena,
+                                            CBMScope **scope, const TSNode *property,
+                                            const TSNode *variables);
 extern void cbm_kotlin_register_property_delegate(KotlinLSPContext *ctx,
                                                     const char *const *enclosing_class,
                                                     const char *explicit_owner,
@@ -3345,9 +3358,354 @@ TEST(ktlsp_property_delegate_regression) {
     PASS();
 }
 
+TEST(ktlsp_destructuring_scope_regression) {
+    const struct {
+        const char *property;
+        const char *type;
+        const char *targets[2];
+        int bindings;
+    } cases[] = {
+        {"val (a, b) = seed", "demo.Pair", {"demo.Pair.component1", "demo.Pair.component2"}, 2},
+        {"val (a, b) = seed", "demo.Partial", {"demo.Partial.component2"}, 2},
+        {"val (a, b) = seed", "demo.Other", {NULL}, 2},
+        {"val (a, b) = seed", NULL, {NULL}, 0},
+        {"val (a, a) = seed", "demo.Pair", {"demo.Pair.component1", "demo.Pair.component2"}, 1},
+    };
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_kotlin()));
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    const CBMRegisteredFunc methods[] = {
+        {.qualified_name = "demo.Pair.component2", .receiver_type = "demo.Pair", .short_name = "component2"},
+        {.qualified_name = "demo.Pair.component1", .receiver_type = "demo.Pair", .short_name = "component1"},
+        {.qualified_name = "demo.Partial.component2", .receiver_type = "demo.Partial", .short_name = "component2"},
+    };
+    for (size_t i = 0; i < sizeof(methods) / sizeof(methods[0]); i++) {
+        cbm_registry_add_func(&registry, methods[i]);
+    }
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const char *source = cbm_arena_sprintf(&arena, "%s\n", cases[i].property);
+        uint32_t len = (uint32_t)strlen(source);
+        TSTree *tree = ts_parser_parse_string(parser, NULL, source, len);
+        ASSERT_NOT_NULL(tree);
+        TSNode root = ts_tree_root_node(tree);
+        ASSERT_TRUE(!ts_node_has_error(root));
+        TSNode property = ts_node_named_child(root, 0);
+        ASSERT_TRUE(!ts_node_is_null(property));
+        ASSERT_STR_EQ("property_declaration", ts_node_type(property));
+        TSNode variables = {0};
+        uint32_t children = ts_node_named_child_count(property);
+        for (uint32_t j = 0; j < children; j++) {
+            TSNode child = ts_node_named_child(property, j);
+            if (strcmp(ts_node_type(child), "multi_variable_declaration") == 0) {
+                variables = child;
+                break;
+            }
+        }
+        ASSERT_TRUE(!ts_node_is_null(variables));
+        CBMResolvedCallArray calls = {0};
+        KotlinLSPContext ctx;
+        kotlin_lsp_init(&ctx, &arena, source, (int)len, &registry, "demo", "demo.Main",
+                        "demo", NULL, &calls);
+        ctx.enclosing_func_qn = "demo.check";
+        const CBMType *type = cases[i].type ? cbm_type_named(&arena, cases[i].type) : cbm_type_unknown();
+        cbm_scope_bind(ctx.current_scope, "seed", type);
+        cbm_kotlin_bind_destructuring(&ctx, &arena, &ctx.current_scope, &property, &variables);
+        ASSERT_EQ(cases[i].bindings + 1, ctx.current_scope->binding_count);
+        ASSERT_EQ(cases[i].bindings > 0, cbm_scope_contains(ctx.current_scope, "a"));
+        ASSERT_EQ(cases[i].bindings > 1, cbm_scope_contains(ctx.current_scope, "b"));
+        ASSERT_TRUE(cbm_type_is_unknown(cbm_scope_lookup(ctx.current_scope, "a")));
+        ASSERT_TRUE(cbm_type_is_unknown(cbm_scope_lookup(ctx.current_scope, "b")));
+        ASSERT_EQ((cases[i].targets[0] != NULL) + (cases[i].targets[1] != NULL), calls.count);
+        for (int j = 0; j < calls.count; j++) {
+            const CBMResolvedCall *actual = &calls.items[j];
+            ASSERT_STR_EQ("demo.check", actual->caller_qn);
+            ASSERT_STR_EQ(cases[i].targets[j], actual->callee_qn);
+            ASSERT_STR_EQ("lsp_kt_destructure", actual->strategy);
+            ASSERT_EQ(CBM_RESOLVED_INVOCATION, actual->kind);
+            ASSERT_TRUE(actual->confidence == 0.90f);
+            ASSERT_EQ(0, actual->site_start_byte);
+            ASSERT_EQ(len - 1, actual->site_end_byte);
+        }
+        ts_tree_delete(tree);
+    }
+    cbm_arena_destroy(&arena);
+    ts_parser_delete(parser);
+    printf("\n  Verified %zu Kotlin destructuring cases.\n", sizeof(cases) / sizeof(cases[0]));
+    PASS();
+}
+
+TEST(ktlsp_single_property_regression) {
+    const struct {
+        const char *source;
+        const char *type;
+        const char *callable;
+        bool emits_reference;
+        bool delegates;
+    } cases[] = {
+        {"val item: demo.Declared? = make()\n", "demo.Declared", NULL, false, false},
+        {"val item = \"text\"\n", "kotlin.String", NULL, false, false},
+        {"val item = missing\n", NULL, NULL, false, false},
+        {"val item = ::target\n", NULL, "demo.target", true, false},
+        {"val item: demo.Declared = ::target\n", "demo.Declared", "demo.target", false, false},
+        {"val item by seed\n", NULL, NULL, false, true},
+    };
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_kotlin()));
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    const CBMRegisteredFunc funcs[] = {
+        {.qualified_name = "demo.make", .short_name = "make"},
+        {.qualified_name = "demo.target", .short_name = "target"},
+        {.qualified_name = "demo.Delegate.getValue", .short_name = "getValue",
+         .receiver_type = "demo.Delegate"},
+    };
+    for (size_t i = 0; i < sizeof(funcs) / sizeof(funcs[0]); i++) {
+        cbm_registry_add_func(&registry, funcs[i]);
+    }
+    const CBMType *seed = cbm_type_named(&arena, "demo.Delegate");
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const char *source = cases[i].source;
+        uint32_t len = (uint32_t)strlen(source);
+        TSTree *tree = ts_parser_parse_string(parser, NULL, source, len);
+        ASSERT_NOT_NULL(tree);
+        TSNode root = ts_tree_root_node(tree);
+        ASSERT_TRUE(!ts_node_has_error(root));
+        TSNode property = ts_node_named_child(root, 0);
+        ASSERT_TRUE(!ts_node_is_null(property));
+        ASSERT_STR_EQ("property_declaration", ts_node_type(property));
+        CBMResolvedCallArray calls = {0};
+        KotlinLSPContext ctx;
+        kotlin_lsp_init(&ctx, &arena, source, (int)len, &registry, "demo", "demo.Main",
+                        "demo", NULL, &calls);
+        ctx.enclosing_func_qn = "demo.check";
+        cbm_scope_bind(ctx.current_scope, "seed", seed);
+        cbm_scope_bind_callable(ctx.current_scope, "item", cbm_type_unknown(), "demo.previous");
+        cbm_kotlin_record_property_delegate(&ctx, "demo.Holder", "item", "demo.Member.getValue",
+                                            "demo.Member.setValue");
+        cbm_kotlin_record_property_delegate(&ctx, NULL, "item", "demo.Member.getValue",
+                                            "demo.Member.setValue");
+        cbm_kotlin_bind_single_property(&ctx, &arena, &registry, &ctx.current_scope,
+                                          &ctx.enclosing_class_qn, &property);
+        const CBMType *expected_type = cases[i].type ? cbm_type_named(&arena, cases[i].type)
+                                                     : cbm_type_unknown();
+        ASSERT_EQ(2, ctx.current_scope->binding_count);
+        ASSERT_TRUE(cbm_type_equal(expected_type, cbm_scope_lookup(ctx.current_scope, "item")));
+        ASSERT_STR_EQ(cases[i].callable, cbm_scope_lookup_callable(ctx.current_scope, "item"));
+        ASSERT_EQ(2, ctx.delegate_count);
+        const CBMKotlinDelegateBinding *member = &ctx.delegate_bindings[0];
+        const CBMKotlinDelegateBinding *lexical = &ctx.delegate_bindings[1];
+        ASSERT_STR_EQ("demo.Holder", member->owner_qn);
+        ASSERT_STR_EQ("item", member->name);
+        ASSERT_STR_EQ("item", lexical->name);
+        ASSERT_STR_EQ("demo.Member.getValue", member->getter_qn);
+        ASSERT_STR_EQ("demo.Member.setValue", member->setter_qn);
+        ASSERT_TRUE(lexical->owner_qn == NULL && lexical->scope == ctx.current_scope);
+        ASSERT_STR_EQ(cases[i].delegates ? "demo.Delegate.getValue" : NULL, lexical->getter_qn);
+        ASSERT_TRUE(lexical->setter_qn == NULL);
+        ASSERT_EQ(cases[i].emits_reference, calls.count);
+        if (calls.count) {
+            const CBMResolvedCall *actual = &calls.items[0];
+            ASSERT_STR_EQ("demo.check", actual->caller_qn);
+            ASSERT_STR_EQ("demo.target", actual->callee_qn);
+            ASSERT_STR_EQ("lsp_kt_callable_ref", actual->strategy);
+            ASSERT_EQ(CBM_RESOLVED_CALL_REFERENCE, actual->kind);
+            ASSERT_TRUE(actual->confidence == 0.95f);
+            ASSERT_TRUE(actual->site_end_byte > actual->site_start_byte);
+        }
+        ts_tree_delete(tree);
+    }
+    cbm_arena_destroy(&arena);
+    ts_parser_delete(parser);
+    printf("\n  Verified %zu Kotlin single property cases.\n", sizeof(cases) / sizeof(cases[0]));
+    PASS();
+}
+
+TEST(ktlsp_if_expression_regression) {
+    const struct {
+        const char *statement;
+        bool invalidates_alias;
+        int call_count;
+        const char *targets[3];
+    } cases[] = {
+        {"if (gate()) {\n first()\n second()\n } else { ignored() }",
+         false, 3, {"demo.first", "demo.second", "demo.gate"}},
+        {"if (x is demo.Item) { x.work() }",
+         false, 1, {"demo.Item.work"}},
+        {"if (gate()) {}", false, 1, {"demo.gate"}},
+        {"if (true) {} else { ref = ::replacement }", true, 0, {NULL}},
+        {"if (true) {\n first()\n first()\n }",
+         false, 2, {"demo.first", "demo.first"}},
+    };
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_kotlin()));
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    const CBMRegisteredFunc funcs[] = {
+        {.qualified_name = "demo.gate", .short_name = "gate"},
+        {.qualified_name = "demo.first", .short_name = "first"},
+        {.qualified_name = "demo.second", .short_name = "second"},
+        {.qualified_name = "demo.ignored", .short_name = "ignored"},
+        {.qualified_name = "demo.replacement", .short_name = "replacement"},
+        {.qualified_name = "demo.Item.work", .short_name = "work", .receiver_type = "demo.Item"},
+    };
+    for (size_t i = 0; i < sizeof(funcs) / sizeof(funcs[0]); i++) {
+        cbm_registry_add_func(&registry, funcs[i]);
+    }
+    const CBMType *original = cbm_type_named(&arena, "kotlin.Any");
+
+    const char *prefix = "fun check() {\n";
+    uint32_t start = (uint32_t)strlen(prefix);
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const char *statement = cases[i].statement;
+        const char *source = cbm_arena_sprintf(&arena, "%s%s\n}\n", prefix, statement);
+        uint32_t len = (uint32_t)strlen(source);
+        TSTree *tree = ts_parser_parse_string(parser, NULL, source, len);
+        ASSERT_NOT_NULL(tree);
+        TSNode root = ts_tree_root_node(tree);
+        ASSERT_TRUE(!ts_node_has_error(root));
+        uint32_t end = start + (uint32_t)strlen(statement);
+        TSNode node = ts_node_named_descendant_for_byte_range(root, start, end);
+        ASSERT_TRUE(!ts_node_is_null(node));
+        ASSERT_STR_EQ("if_expression", ts_node_type(node));
+
+        CBMResolvedCallArray calls = {0};
+        KotlinLSPContext ctx;
+        kotlin_lsp_init(&ctx, &arena, source, (int)len, &registry, "demo", "demo.Main",
+                        "demo", NULL, &calls);
+        ctx.enclosing_func_qn = "demo.check";
+        CBMScope *scope = ctx.current_scope;
+        cbm_scope_bind(scope, "x", original);
+        cbm_scope_bind_callable(scope, "ref", original, "demo.original");
+        cbm_kotlin_process_if_expression(&ctx, &arena, &ctx.current_scope, &node);
+
+        ASSERT_TRUE(ctx.current_scope == scope);
+        ASSERT_EQ(2, scope->binding_count);
+        ASSERT_TRUE(cbm_type_equal(original, cbm_scope_lookup(scope, "x")));
+        ASSERT_STR_EQ(cases[i].invalidates_alias ? NULL : "demo.original",
+                      cbm_scope_lookup_callable(scope, "ref"));
+
+        ASSERT_EQ(cases[i].call_count, calls.count);
+        for (int j = 0; j < calls.count; j++) {
+            const CBMResolvedCall *actual = &calls.items[j];
+            bool method = strcmp(cases[i].targets[j], "demo.Item.work") == 0;
+            ASSERT_STR_EQ("demo.check", actual->caller_qn);
+            ASSERT_STR_EQ(cases[i].targets[j], actual->callee_qn);
+            ASSERT_STR_EQ(method ? "lsp_kt_method" : "lsp_kt_top_level", actual->strategy);
+            ASSERT_TRUE(actual->confidence == (method ? 0.90f : 0.95f));
+            ASSERT_EQ(CBM_RESOLVED_INVOCATION, actual->kind);
+            ASSERT_TRUE(actual->site_end_byte > actual->site_start_byte);
+        }
+        ts_tree_delete(tree);
+    }
+    cbm_arena_destroy(&arena);
+    ts_parser_delete(parser);
+    printf("\n  Verified %zu Kotlin if expression cases.\n", sizeof(cases) / sizeof(cases[0]));
+    PASS();
+}
+
+TEST(ktlsp_when_expression_regression) {
+    const struct {
+        const char *statement;
+        bool invalidates_alias;
+        int call_count;
+        const char *targets[5];
+    } cases[] = {
+        {"when (gate()) {\n 1 -> first()\n else -> second()\n }",
+         false, 5, {"demo.gate", "demo.first", "demo.first", "demo.second", "demo.second"}},
+        {"when (x) {\n is demo.Item -> x.work()\n else -> 0\n }",
+         false, 2, {"demo.Item.work", "demo.Item.work"}},
+        {"when {\n true -> first()\n else -> 0\n }",
+         false, 2, {"demo.first", "demo.first"}},
+        {"when (x) {\n else -> { ref = missing }\n }", true, 0, {NULL}},
+        {"when (x) {\n else -> {}\n }", false, 0, {NULL}},
+        {"when (x) {\n is demo.Other, is demo.Item -> x.work()\n else -> 0\n }",
+         false, 2, {"demo.Item.work", "demo.Item.work"}},
+    };
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_kotlin()));
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    const CBMRegisteredFunc funcs[] = {
+        {.qualified_name = "demo.gate", .short_name = "gate"},
+        {.qualified_name = "demo.first", .short_name = "first"},
+        {.qualified_name = "demo.second", .short_name = "second"},
+        {.qualified_name = "demo.Item.work", .short_name = "work", .receiver_type = "demo.Item"},
+    };
+    for (size_t i = 0; i < sizeof(funcs) / sizeof(funcs[0]); i++) {
+        cbm_registry_add_func(&registry, funcs[i]);
+    }
+    const CBMType *original = cbm_type_named(&arena, "kotlin.Any");
+
+    const char *prefix = "fun check() {\n";
+    uint32_t start = (uint32_t)strlen(prefix);
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const char *statement = cases[i].statement;
+        const char *source = cbm_arena_sprintf(&arena, "%s%s\n}\n", prefix, statement);
+        uint32_t len = (uint32_t)strlen(source);
+        TSTree *tree = ts_parser_parse_string(parser, NULL, source, len);
+        ASSERT_NOT_NULL(tree);
+        TSNode root = ts_tree_root_node(tree);
+        ASSERT_TRUE(!ts_node_has_error(root));
+        uint32_t end = start + (uint32_t)strlen(statement);
+        TSNode node = ts_node_named_descendant_for_byte_range(root, start, end);
+        ASSERT_TRUE(!ts_node_is_null(node));
+        ASSERT_STR_EQ("when_expression", ts_node_type(node));
+
+        CBMResolvedCallArray calls = {0};
+        KotlinLSPContext ctx;
+        kotlin_lsp_init(&ctx, &arena, source, (int)len, &registry, "demo", "demo.Main",
+                        "demo", NULL, &calls);
+        ctx.enclosing_func_qn = "demo.check";
+        CBMScope *scope = ctx.current_scope;
+        cbm_scope_bind(scope, "x", original);
+        cbm_scope_bind_callable(scope, "ref", original, "demo.original");
+        cbm_kotlin_process_when_expression(&ctx, &arena, &ctx.current_scope, &node);
+
+        ASSERT_TRUE(ctx.current_scope == scope);
+        ASSERT_EQ(2, scope->binding_count);
+        ASSERT_TRUE(cbm_type_equal(original, cbm_scope_lookup(scope, "x")));
+        ASSERT_STR_EQ(cases[i].invalidates_alias ? NULL : "demo.original",
+                      cbm_scope_lookup_callable(scope, "ref"));
+
+        ASSERT_EQ(cases[i].call_count, calls.count);
+        for (int j = 0; j < calls.count; j++) {
+            const CBMResolvedCall *actual = &calls.items[j];
+            bool method = strcmp(cases[i].targets[j], "demo.Item.work") == 0;
+            ASSERT_STR_EQ("demo.check", actual->caller_qn);
+            ASSERT_STR_EQ(cases[i].targets[j], actual->callee_qn);
+            ASSERT_STR_EQ(method ? "lsp_kt_method" : "lsp_kt_top_level", actual->strategy);
+            ASSERT_TRUE(actual->confidence == (method ? 0.90f : 0.95f));
+            ASSERT_EQ(CBM_RESOLVED_INVOCATION, actual->kind);
+            ASSERT_TRUE(actual->site_end_byte > actual->site_start_byte);
+        }
+        ts_tree_delete(tree);
+    }
+    cbm_arena_destroy(&arena);
+    ts_parser_delete(parser);
+    printf("\n  Verified %zu Kotlin when expression cases.\n", sizeof(cases) / sizeof(cases[0]));
+    PASS();
+}
+
 /* ── suite registration ────────────────────────────────────── */
 
 SUITE(kotlin_lsp) {
+    RUN_TEST(ktlsp_when_expression_regression);
+    RUN_TEST(ktlsp_if_expression_regression);
+    RUN_TEST(ktlsp_single_property_regression);
+    RUN_TEST(ktlsp_destructuring_scope_regression);
     RUN_TEST(ktlsp_property_delegate_regression);
     RUN_TEST(ktlsp_trailing_lambda_calls_regression);
     RUN_TEST(ktlsp_lambda_walk_regression);
