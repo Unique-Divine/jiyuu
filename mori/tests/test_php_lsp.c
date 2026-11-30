@@ -9490,6 +9490,34 @@ TEST(phplsp_local_run) {
     PASS();
 }
 
+TEST(phplsp_cross_run_prescan_property_import) {
+    const char *source = "<?php use Vendor\\Model as M;"
+                         "class Client { public M $item;"
+                         "public function run() { $this->item->send(); } }";
+    CBMLSPDef defs[] = {
+        {.qualified_name = "test.main.Client", .short_name = "Client", .label = "Class"},
+        {.qualified_name = "Vendor.Model", .short_name = "Model", .label = "Class"},
+        {.qualified_name = "Vendor.Model.send", .short_name = "send", .label = "Method",
+         .receiver_type = "Vendor.Model"},
+    };
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMResolvedCallArray out = {0};
+    cbm_run_php_lsp_cross_with_bindings(&arena, source, (int)strlen(source), "test.main",
+                                        defs, 3, NULL, NULL, 0, NULL, &out, NULL);
+    ASSERT_EQ(out.count, 1);
+    const CBMResolvedCall *call = &out.items[0];
+    ASSERT_STR_EQ(call->caller_qn, "test.main.Client.run");
+    ASSERT_STR_EQ(call->callee_qn, "Vendor.Model.send");
+    ASSERT_STR_EQ(call->strategy, "php_method_typed");
+    const char *site = strstr(source, "$this->item->send()");
+    ASSERT_NOT_NULL(site);
+    ASSERT_EQ(call->site_start_byte, (uint32_t)(site - source));
+    ASSERT_EQ(call->site_end_byte, call->site_start_byte + (uint32_t)strlen("$this->item->send()"));
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
 TEST(phplsp_cross_run) {
     static const char source[] =
         "<p>Prefix</p>\n<?php class Client { public function run(Thing $item) { $item->send(); } }";
@@ -9984,6 +10012,7 @@ SUITE(php_lsp) {
     RUN_TEST(phplsp_use_table);
     RUN_TEST(phplsp_batch_run);
     RUN_TEST(phplsp_cross_run);
+    RUN_TEST(phplsp_cross_run_prescan_property_import);
     RUN_TEST(phplsp_local_run);
     RUN_TEST(phplsp_cross_registration);
     RUN_TEST(phplsp_local_registration);
