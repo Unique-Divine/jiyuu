@@ -7479,66 +7479,88 @@ TEST(tslsp_call_dispatch_shadow) {
 }
 
 static int check_overload_resolution(const char *source, const char *target,
-                                     const char *strategy, const char **sites, int count) {
+                                     const char *strategy, const char **sites,
+                                     const char **chained, int count) {
     CBMFileResult *result = extract_ts(source);
     ASSERT_NOT_NULL(result);
-    if (!source[0])
-        ASSERT_EQ(result->resolved_calls.count, 0);
-    int matched = 0;
+    ASSERT_EQ(result->resolved_calls.count, chained ? 2 * count : count);
     const char *cursor = source;
-    for (int i = 0; i < result->resolved_calls.count; i++) {
-        const CBMResolvedCall *row = &result->resolved_calls.items[i];
-        if (!target || strcmp(row->callee_qn, target) != 0)
-            continue;
-        ASSERT_LT(matched, count);
+    const CBMResolvedCall *row = result->resolved_calls.items;
+    for (int i = 0; i < count; i++, row++) {
+        const char *span = strstr(cursor, sites[i]);
+        ASSERT_NOT_NULL(span);
+        uint32_t start = (uint32_t)(span - source);
+        cursor = span + strlen(sites[i]);
+        if (chained) {
+            const char *close = strchr(cursor, ')');
+            ASSERT_NOT_NULL(close);
+            ASSERT_EQ(row->kind, CBM_RESOLVED_INVOCATION);
+            ASSERT_STR_EQ(row->callee_qn, chained[i]);
+            ASSERT_STR_EQ(row->strategy, "lsp_ts_method");
+            ASSERT_FLOAT_EQ(row->confidence, 0.95f, 0.0);
+            ASSERT_EQ(row->site_start_byte, start);
+            ASSERT_EQ(row->site_end_byte, (uint32_t)(close + 1 - source));
+            row++;
+        }
         ASSERT_EQ(row->kind, CBM_RESOLVED_INVOCATION);
+        ASSERT_STR_EQ(row->callee_qn, target);
         ASSERT_STR_EQ(row->strategy, strategy);
         ASSERT_FLOAT_EQ(row->confidence, 0.95f, 0.0);
-        const char *span = strstr(cursor, sites[matched]);
-        ASSERT_NOT_NULL(span);
-        ASSERT_EQ(row->site_start_byte, (uint32_t)(span - source));
-        ASSERT_EQ(row->site_end_byte, row->site_start_byte + (uint32_t)strlen(sites[matched]));
-        cursor = span + strlen(sites[matched]);
-        matched++;
+        ASSERT_EQ(row->site_start_byte, start);
+        ASSERT_EQ(row->site_end_byte, (uint32_t)(cursor - source));
     }
     cbm_free_result(result);
-    ASSERT_EQ(matched, count);
     PASS();
 }
 
 TEST(tslsp_overload_port_empty) {
-    return check_overload_resolution("", NULL, NULL, NULL, 0);
+    return check_overload_resolution("", NULL, NULL, NULL, NULL, 0);
 }
 
 TEST(tslsp_overload_port_free_function) {
     const char *sites[] = {"parse('x')", "parse(3)", "parse('x')"};
+    const char *chained[] = {"test.main.Text.render", "test.main.Count.value", "test.main.Text.render"};
     return check_overload_resolution(
         "class Text { render() {} } class Count { value() {} }\n"
         "function parse(x: string): Text { return new Text(); }\n"
         "function parse(x: number): Count { return new Count(); }\n"
         "function go() { parse('x').render(); parse(3).value(); parse('x').render(); }",
-        "test.main.parse", "lsp_ts_local", sites, 3);
+        "test.main.parse", "lsp_ts_local", sites, chained, 3);
 }
 
 TEST(tslsp_overload_port_inherited_method) {
     const char *sites[] = {"c.read('x')", "c.read(1)"};
+    const char *chained[] = {"test.main.Text.render", "test.main.Count.value"};
     return check_overload_resolution(
         "class Text { render() {} } class Count { value() {} }\n"
         "class Codec { read(x: string): Text { return new Text(); }\n"
         "              read(x: number): Count { return new Count(); } }\n"
         "class Child extends Codec {}\n"
         "function go(c: Child) { c.read('x').render(); c.read(1).value(); }",
-        "test.main.Codec.read", "lsp_ts_method", sites, 2);
+        "test.main.Codec.read", "lsp_ts_method", sites, chained, 2);
 }
 
 TEST(tslsp_overload_port_argument_boundaries) {
     const char *sites[] = {"c.read()", "c.read(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16)",
                            "c.read(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17)"};
-    return check_overload_resolution(
+    ASSERT_EQ(check_overload_resolution(
         "class Codec { read(...args: number[]) {} }\n"
         "function go(c: Codec) { c.read(); c.read(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16);\n"
         "c.read(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17); }",
-        "test.main.Codec.read", "lsp_ts_method", sites, 3);
+        "test.main.Codec.read", "lsp_ts_method", sites, NULL, 3), 0);
+
+    const char *source_16 = "class Codec { read(...args: number[]) {} }\n"
+                            "function go(c: Codec) { c.read(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16); }   ";
+    const char *source_17 = "class Codec { read(...args: number[]) {} }\n"
+                            "function go(c: Codec) { c.read(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17); }";
+    ASSERT_EQ(strlen(source_16), strlen(source_17));
+    ASSERT_EQ(check_overload_resolution(source_16, "test.main.Codec.read", "lsp_ts_method",
+                                        &sites[1], NULL, 1), 0);
+    long budget_16 = cbm_ts_lsp_test_budget_remaining();
+    ASSERT_EQ(check_overload_resolution(source_17, "test.main.Codec.read", "lsp_ts_method",
+                                        &sites[2], NULL, 1), 0);
+    ASSERT_EQ(cbm_ts_lsp_test_budget_remaining(), budget_16 + 16 * 16);
+    PASS();
 }
 
 static int check_ctor_namespace(const char *source, const char **import_names,
