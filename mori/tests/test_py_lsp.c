@@ -4588,9 +4588,10 @@ TEST(pylsp_statements_narrowing) {
 static int check_python_definitions(const char *source, const PyExpectedInvocation *expected,
                                     size_t count) {
     CBMFileResult *result = extract_py(source);
-    ASSERT_EQ(check_ordered_invocations(result, source, expected, count), 0);
-    cbm_free_result(result);
-    PASS();
+    int status = check_ordered_invocations(result, source, expected, count);
+    if (result)
+        cbm_free_result(result);
+    return status;
 }
 
 TEST(pylsp_definitions_empty_and_partial) {
