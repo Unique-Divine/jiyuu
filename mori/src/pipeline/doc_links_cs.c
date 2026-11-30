@@ -2127,6 +2127,7 @@ static void ctx_at(cs_ctx_t *c, const cs_index_t *ix, int file, int region, int 
     mori_cs_doclink_context_at(c, ix, &ix->files[file], ix->units, file, region, type);
 }
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 static cs_scope_tables_t reference_tables(const cs_file_t *f) {
     return (cs_scope_tables_t){
         .regions = f->regions,
@@ -2140,6 +2141,7 @@ static cs_scope_tables_t reference_tables(const cs_file_t *f) {
         .members_by_start = f->members_by_start,
     };
 }
+#endif
 
 /* ── Usings and base lists ───────────────────────────────────────── */
 
@@ -2677,6 +2679,7 @@ static void cs_file_end(void *state) {
     }
 }
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 typedef struct {
     cs_ctx_t context;
     cs_scope_tables_t tables;
@@ -2691,6 +2694,7 @@ typedef struct {
     uint32_t line;
     bool file_doc;
 } cs_link_t;
+#endif
 
 typedef struct {
     const cs_dispatch_t *lookup;
@@ -2708,21 +2712,25 @@ static void count_ambiguous_link(cs_stats_t *stats, int why) {
 }
 
 _Static_assert(CBM_DOCLINK_EDGE == 0 && CBM_DOCLINK_UNRESOLVED == 1 && CBM_DOCLINK_LOCAL == 2 &&
-                   CS_OK == 0 && CS_WHY_COUNT == 6,
+                   CS_OK == 0 && CS_WHY_COUNT == 6 && CBM_DOCLINK_FLAG_FILE == 1,
                "C# documentation link ABI");
+
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+static atomic_bool cs_test_use_c_link_source;
+
+void cbm_doclink_cs_test_use_c_link_source(bool on) {
+    atomic_store(&cs_test_use_c_link_source, on);
+}
 
 extern void mori_cs_doclink_resolve_link(const cs_link_api_t *api, const cs_link_source_t *source,
                                          void *state, const cs_link_t *link,
                                          cbm_doclink_outcome_t *out);
 
-static void cs_resolve(const void *index, void *state, int run_file, const CBMDocLink *link,
-                       const cbm_gbuf_t *graph, cbm_doclink_outcome_t *out) {
-    (void)graph;
-    static const cs_link_api_t api = {&lookup_api, cs_work, count_rejected_link,
-                                      count_ambiguous_link};
+static void cs_resolve_c(const cs_link_api_t *api, const void *index, void *state, int run_file,
+                         const CBMDocLink *link, cbm_doclink_outcome_t *out) {
     const cs_index_t *ix = index;
     if (!ix || run_file < 0 || run_file >= ix->run_count || ix->run_to_file[run_file] < 0) {
-        mori_cs_doclink_resolve_link(&api, NULL, state, NULL, out);
+        mori_cs_doclink_resolve_link(api, NULL, state, NULL, out);
         return;
     }
     int file = ix->run_to_file[run_file];
@@ -2737,7 +2745,43 @@ static void cs_resolve(const void *index, void *state, int run_file, const CBMDo
     ctx_at(&source.context, ix, file, 0, CS_NONE);
     const cs_link_t request = {link->raw, link->def_line,
                               (link->flags & CBM_DOCLINK_FLAG_FILE) != 0};
-    mori_cs_doclink_resolve_link(&api, &source, state, &request, out);
+    mori_cs_doclink_resolve_link(api, &source, state, &request, out);
+}
+#endif
+
+typedef struct {
+    const cs_file_t *files;
+    const cs_unit_t *units;
+    const int *run_to_file;
+    int run_count;
+    const CBMHashTable *quarantine;
+    const CBMHashTable *quarantine_test;
+    cs_stats_t *stats;
+} cs_link_index_t;
+
+static cs_link_index_t link_index(const void *index) {
+    const cs_index_t *ix = index;
+    return (cs_link_index_t){ix->files, ix->units, ix->run_to_file, ix->run_count, ix->quarantine,
+                             ix->quarantine_test, ix->stats};
+}
+
+extern void mori_cs_doclink_resolve_run_link(const cs_link_api_t *api, const void *index,
+                                            cs_link_index_t (*view)(const void *), void *state,
+                                            int run_file, const CBMDocLink *link,
+                                            cbm_doclink_outcome_t *out);
+
+static void cs_resolve(const void *index, void *state, int run_file, const CBMDocLink *link,
+                       const cbm_gbuf_t *graph, cbm_doclink_outcome_t *out) {
+    (void)graph;
+    static const cs_link_api_t api = {&lookup_api, cs_work, count_rejected_link,
+                                      count_ambiguous_link};
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&cs_test_use_c_link_source)) {
+        cs_resolve_c(&api, index, state, run_file, link, out);
+        return;
+    }
+#endif
+    mori_cs_doclink_resolve_run_link(&api, index, link_index, state, run_file, link, out);
 }
 
 /* ── Incremental scope rules ─────────────────────────────────────── */

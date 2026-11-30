@@ -32,7 +32,7 @@ pub(in crate::csharp_doc_links) struct File {
     members_by_start: *mut c_int,
     type_parameters: *mut TypeParameter,
     type_parameter_count: c_int,
-    rejected: bool,
+    pub(in crate::csharp_doc_links) rejected: bool,
 }
 
 #[repr(C)]
@@ -140,6 +140,24 @@ unsafe extern "C" fn quarantine(work: *mut c_void, name: *const c_char) -> bool 
 }
 
 impl File {
+    pub(in crate::csharp_doc_links) fn reference_tables(&self) -> Tables {
+        Tables {
+            regions: self.regions,
+            region_count: self.region_count,
+            usings: ptr::null_mut(),
+            using_count: 0,
+            types: self.types,
+            type_count: self.type_count,
+            members: self.members,
+            member_count: self.member_count,
+            unplaced: self.unplaced,
+            unplaced_count: self.unplaced_count,
+            type_parameters: ptr::null_mut(),
+            type_parameter_count: 0,
+            members_by_start: self.members_by_start,
+        }
+    }
+
     fn publish(&mut self, tables: Tables) {
         self.regions = tables.regions;
         self.region_count = tables.region_count;

@@ -1,13 +1,16 @@
 //! Resolve one C# documentation link against the published index.
 
-use super::super::scope::Tables;
+use super::super::scope::{Tables, files::File};
+use super::super::units::Unit;
 use super::super::{Reference, parse_reference, unparsed_keyword};
 use super::{
-    Context, EXTERNAL, GRAPH_GAP, LOCAL, Lookup, MISSING, UNPARSEABLE, borrowed,
+    Context, EXTERNAL, GRAPH_GAP, LOCAL, Lookup, MISSING, NONE, UNPARSEABLE,
+    borrowed,
 };
 use crate::ffi_output;
 use crate::native_graph_buffer::Node;
 use crate::native_hash_table::{HashTable, cbm_ht_get};
+use crate::rust_doc_reference::{DocLink, FILE_LINK};
 use std::ffi::{c_char, c_int, c_void};
 use std::mem::MaybeUninit;
 use std::ptr;
@@ -22,6 +25,17 @@ struct Source {
     context: Context,
     tables: Tables,
     rejected: bool,
+    quarantine: *const HashTable,
+    quarantine_test: *const HashTable,
+    stats: *mut c_void,
+}
+
+#[repr(C)]
+struct SourceIndex {
+    files: *const File,
+    units: *const Unit,
+    run_to_file: *const c_int,
+    run_count: c_int,
     quarantine: *const HashTable,
     quarantine_test: *const HashTable,
     stats: *mut c_void,
@@ -50,6 +64,35 @@ struct ResolveApi {
     work: unsafe extern "C" fn(u64),
     rejected: unsafe extern "C" fn(*mut c_void),
     ambiguous: unsafe extern "C" fn(*mut c_void, c_int),
+}
+
+impl SourceIndex {
+    unsafe fn source(
+        &self,
+        index: *const c_void,
+        run_file: c_int,
+    ) -> Option<Source> {
+        if run_file >= self.run_count {
+            return None;
+        }
+        // SAFETY: The caller checked the lower bound and the map belongs to this index.
+        let file_id = unsafe { *self.run_to_file.add(run_file as usize) };
+        if file_id < 0 {
+            return None;
+        }
+        // SAFETY: A mapped file ID refers to an initialized file in this index.
+        let file = unsafe { self.files.add(file_id as usize) };
+        Some(Source {
+            context: unsafe {
+                Context::at(index, file, self.units, file_id, 0, NONE)
+            },
+            tables: unsafe { (*file).reference_tables() },
+            rejected: unsafe { (*file).rejected },
+            quarantine: self.quarantine,
+            quarantine_test: self.quarantine_test,
+            stats: self.stats,
+        })
+    }
 }
 
 impl Source {
@@ -82,6 +125,16 @@ impl Binding {
             reason,
             target: ptr::null(),
             exact: false,
+        }
+    }
+
+    unsafe fn publish(self, out: *mut Outcome) {
+        // SAFETY: The resolver supplies writable output fields and owns both line bounds.
+        unsafe {
+            ffi_output::write(&raw mut (*out).kind, self.kind);
+            ffi_output::write(&raw mut (*out).target, self.target);
+            ffi_output::write(&raw mut (*out).exact, self.exact);
+            ffi_output::write(&raw mut (*out).reason, self.reason);
         }
     }
 
@@ -167,10 +220,32 @@ unsafe extern "C" fn mori_cs_doclink_resolve_link(
         },
         None => Binding::unresolved(MISSING),
     };
-    unsafe {
-        ffi_output::write(&raw mut (*out).kind, resolved.kind);
-        ffi_output::write(&raw mut (*out).target, resolved.target);
-        ffi_output::write(&raw mut (*out).exact, resolved.exact);
-        ffi_output::write(&raw mut (*out).reason, resolved.reason);
+    unsafe { resolved.publish(out) };
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_cs_doclink_resolve_run_link(
+    api: *const ResolveApi,
+    index: *const c_void,
+    view: unsafe extern "C" fn(*const c_void) -> SourceIndex,
+    state: *mut c_void,
+    run_file: c_int,
+    link: *const DocLink,
+    out: *mut Outcome,
+) {
+    let mut binding = Binding::unresolved(MISSING);
+    // SAFETY: A mapped run file has a live link, lookup table and source index.
+    if !index.is_null()
+        && run_file >= 0
+        && let Some(source) = unsafe { view(index).source(index, run_file) }
+    {
+        let link = unsafe { &*link };
+        let request = Link {
+            raw: link.raw,
+            line: link.def_line,
+            file_doc: link.flags & FILE_LINK != 0,
+        };
+        binding = Binding::resolve(unsafe { &*api }, &source, state, &request);
     }
+    unsafe { binding.publish(out) };
 }
