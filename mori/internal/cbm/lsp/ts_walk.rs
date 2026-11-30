@@ -254,7 +254,7 @@ unsafe extern "C" fn cbm_rust_ts_infer_return_from_body(
         }
         match unsafe { node.kind() }.to_bytes() {
             b"return_statement" => {
-                if let Some(expr) = unsafe { node.named_children().next() } {
+                if let Some(expr) = unsafe { node.named_child(0) } {
                     let ty = unsafe { evaluate(context, expr) };
                     if !ty.is_null() && !unsafe { cbm_type_is_unknown(ty) } {
                         found = ty;

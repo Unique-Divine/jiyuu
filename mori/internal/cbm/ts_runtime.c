@@ -33,6 +33,11 @@ TSNode cbm_ffi_ts_node_child(const TSNode *node, uint32_t index) {
     return ts_node_child(*node, index);
 }
 
+TSNode cbm_ffi_ts_node_named_child(const TSNode *node, uint32_t index) {
+    cbm_ffi_ts_node_written(node);
+    return ts_node_named_child(*node, index);
+}
+
 bool cbm_ffi_ts_node_is_named(const TSNode *node) {
     cbm_ffi_ts_node_written(node);
     return ts_node_is_named(*node);

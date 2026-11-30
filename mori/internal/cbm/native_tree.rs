@@ -40,6 +40,7 @@ unsafe extern "C" {
     fn cbm_ffi_ts_node_rows(node: *const RawNode) -> RowRange;
     fn cbm_ffi_ts_node_child_count(node: *const RawNode) -> u32;
     fn cbm_ffi_ts_node_child(node: *const RawNode, index: u32) -> RawNode;
+    fn cbm_ffi_ts_node_named_child(node: *const RawNode, index: u32) -> RawNode;
     fn cbm_ffi_ts_node_is_named(node: *const RawNode) -> bool;
     fn cbm_ffi_ts_node_named_child_count(node: *const RawNode) -> u32;
     fn cbm_ffi_ts_node_parent(node: *const RawNode) -> RawNode;
@@ -195,6 +196,14 @@ impl RawNode {
             has_child = cursor.next_sibling();
             Some(child)
         })
+    }
+
+    /// # Safety
+    /// The node must borrow a live tree.
+    pub(crate) unsafe fn named_child(self, index: u32) -> Option<Self> {
+        // SAFETY: The caller lends a node in a live tree.
+        let child = unsafe { cbm_ffi_ts_node_named_child(&self, index) };
+        (!child.is_null()).then_some(child)
     }
 
     pub(crate) unsafe fn named_child_count(self) -> u32 {
