@@ -977,8 +977,12 @@ unsafe extern "C" fn cbm_spawn_program(
         } else {
             &[]
         };
-        // SAFETY: the caller supplies a live string or NULL.
-        let first = unsafe { c_bytes(call.first_string_arg) };
+        // SAFETY: the caller supplies a live string or NULL for valid counts.
+        let first = if call.arg_count >= 0 {
+            unsafe { c_bytes(call.first_string_arg) }
+        } else {
+            None
+        };
         arg_literal(args, first, language, api.arg, api.alt == ANY_LITERAL)
             .or_else(|| {
                 (api.alt >= 0)
