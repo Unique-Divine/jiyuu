@@ -32,12 +32,12 @@ struct ScopeOps {
 }
 
 #[repr(C)]
-struct StatementView {
-    arena: *mut Arena,
-    source: Name,
-    module: Name,
-    scope: Scope,
-    registry: *const TypeRegistry,
+pub(super) struct StatementView {
+    pub(super) arena: *mut Arena,
+    pub(super) source: Name,
+    pub(super) module: Name,
+    pub(super) scope: Scope,
+    pub(super) registry: *const TypeRegistry,
     ops: *const ScopeOps,
     unconditional: bool,
 }
@@ -52,9 +52,12 @@ pub(super) struct TypeView {
 }
 
 unsafe extern "C" {
-    fn cbm_rust_statement_view(ctx: *mut c_void) -> StatementView;
+    pub(super) fn cbm_rust_statement_view(ctx: *mut c_void) -> StatementView;
     pub(super) fn cbm_rust_type_view(ty: Type) -> TypeView;
-    fn cbm_rust_statement_parse_type(ctx: *mut c_void, node: &RawNode) -> Type;
+    pub(super) fn cbm_rust_statement_parse_type(
+        ctx: *mut c_void,
+        node: &RawNode,
+    ) -> Type;
     fn cbm_rust_statement_eval(
         ctx: *mut c_void,
         node: &RawNode,
@@ -68,7 +71,9 @@ unsafe extern "C" {
         ctx: *mut c_void,
         node: &RawNode,
     ) -> Name;
-    fn cbm_rust_statement_function_qn(row: *const RegisteredFunc) -> Name;
+    pub(super) fn cbm_rust_statement_function_qn(
+        row: *const RegisteredFunc,
+    ) -> Name;
 }
 
 struct Walker<'a> {
@@ -359,7 +364,7 @@ impl Walker<'_> {
 /// # Safety
 /// The context, source tree, and type stay live through binding.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_bind_pattern(
+pub(super) unsafe extern "C" fn cbm_rust_bind_pattern(
     ctx: *mut c_void,
     pattern: &RawNode,
     ty: Type,
@@ -378,7 +383,7 @@ unsafe extern "C" fn cbm_rust_bind_pattern(
 /// # Safety
 /// The context and source tree must remain live through the statement.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_process_statement(
+pub(super) unsafe extern "C" fn cbm_rust_process_statement(
     ctx: *mut c_void,
     node: &RawNode,
 ) {

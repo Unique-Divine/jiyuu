@@ -142,9 +142,6 @@ impl Signature<'_> {
     }
 
     fn fit(&self) -> c_int {
-        if self.member.params != self.reference.param_count {
-            return NO_FIT;
-        }
         if self.member.params == 0 {
             return EXACT_FIT;
         }
@@ -206,10 +203,19 @@ unsafe extern "C" fn mori_cs_doclink_signature_fit(
     type_segment: c_int,
     member_segment: c_int,
     member_index: c_int,
+    work: Option<unsafe extern "C" fn(u64)>,
 ) -> c_int {
     // SAFETY: The resolver provides initialized declaration tables and a valid
     // member index. The parsed reference and graph index live through lookup.
     let (tables, reference) = unsafe { (&*tables, &*reference) };
+    let member = unsafe { &*tables.members.add(member_index as usize) };
+    if member.params != reference.param_count {
+        return NO_FIT;
+    }
+    if let Some(work) = work {
+        // SAFETY: The native work callback only updates its test counter.
+        unsafe { work(member.params as u64) };
+    }
     let types = unsafe {
         slice::from_raw_parts(tables.types, tables.type_count as usize)
     };
@@ -223,7 +229,6 @@ unsafe extern "C" fn mori_cs_doclink_signature_fit(
             )
         }
     };
-    let member = unsafe { &*tables.members.add(member_index as usize) };
     Signature {
         reference,
         types,
