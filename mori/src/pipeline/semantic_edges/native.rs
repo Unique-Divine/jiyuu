@@ -667,7 +667,7 @@ pub(super) fn tokenize(
     available: usize,
     mut push: impl FnMut(OwnedToken),
 ) -> usize {
-    let mut items = [MaybeUninit::uninit(); 1024];
+    let mut items = [MaybeUninit::<*mut c_char>::uninit(); 1024];
     if available == 0 || text.is_none() {
         return 0;
     }
