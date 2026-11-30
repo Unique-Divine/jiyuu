@@ -16411,6 +16411,81 @@ TEST(clsp_cuda_repeated_same_leaf_calls_join_exact_occurrences) {
     return assert_cpp_family_repeated_method_occurrences(CBM_LANG_CUDA);
 }
 
+static int check_clsp_fp_binding(CLSPContext *ctx, const char *name, int expected) {
+    int rust = cbm_c_lsp_test_find_fp_binding_index(ctx, name, false);
+    int c = cbm_c_lsp_test_find_fp_binding_index(ctx, name, true);
+    ASSERT_EQ(rust, c);
+    ASSERT_EQ(rust, expected);
+    return 0;
+}
+
+TEST(clsp_fp_binding_latest_visible_row) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMScope *outer = cbm_scope_push(&arena, NULL);
+    CBMScope *inner = cbm_scope_push(&arena, outer);
+    CBMScope *current = cbm_scope_push(&arena, inner);
+    ASSERT_NOT_NULL(current);
+    cbm_scope_bind(outer, "fp", cbm_type_unknown());
+    cbm_scope_bind(inner, "fp", cbm_type_unknown());
+    const char *names[] = {"fp", "fp", "fp", NULL, "other"};
+    const char *targets[] = {"outer", "inner", NULL, NULL, "other"};
+    const CBMScope *scopes[] = {outer, inner, inner, inner, inner};
+    CLSPContext ctx = {.current_scope = current, .fp_var_names = names,
+                       .fp_target_qns = targets, .fp_binding_scopes = scopes, .fp_count = 5};
+    // A newer unresolved row still wins over the older exact target.
+    ASSERT_EQ(check_clsp_fp_binding(&ctx, "fp", 2), 0);
+
+    ctx.current_scope = outer;
+    ctx.fp_count = 1;
+    ASSERT_EQ(check_clsp_fp_binding(&ctx, "fp", 0), 0);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+TEST(clsp_fp_binding_ordinary_shadow) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMScope *outer = cbm_scope_push(&arena, NULL);
+    CBMScope *middle = cbm_scope_push(&arena, outer);
+    CBMScope *current = cbm_scope_push(&arena, middle);
+    ASSERT_NOT_NULL(current);
+    cbm_scope_bind(outer, "fp", cbm_type_unknown());
+    cbm_scope_bind(middle, "other", cbm_type_unknown());
+    const char *names[] = {"fp"};
+    const CBMScope *scopes[] = {outer};
+    CLSPContext ctx = {.current_scope = current, .fp_var_names = names,
+                       .fp_binding_scopes = scopes, .fp_count = 1};
+    ASSERT_EQ(check_clsp_fp_binding(&ctx, "fp", 0), 0);
+    cbm_scope_bind(middle, "fp", cbm_type_unknown());
+    ASSERT_EQ(check_clsp_fp_binding(&ctx, "fp", -1), 0);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+TEST(clsp_fp_binding_inactive_scope) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMScope *outer = cbm_scope_push(&arena, NULL);
+    CBMScope *inactive = cbm_scope_push(&arena, outer);
+    CBMScope *current = cbm_scope_push(&arena, outer);
+    ASSERT_NOT_NULL(current);
+    const char *names[] = {"fp", "fp", "fp"};
+    const CBMScope *scopes[] = {outer, inactive, NULL};
+    CLSPContext ctx = {.current_scope = current, .fp_var_names = names,
+                       .fp_binding_scopes = scopes, .fp_count = 3};
+    ASSERT_EQ(check_clsp_fp_binding(&ctx, "fp", 0), 0);
+    ASSERT_EQ(check_clsp_fp_binding(&ctx, NULL, -1), 0);
+    ASSERT_EQ(check_clsp_fp_binding(NULL, "fp", -1), 0);
+
+    ctx.current_scope = NULL;
+    ASSERT_EQ(check_clsp_fp_binding(&ctx, "fp", -1), 0);
+    ctx = (CLSPContext){0};
+    ASSERT_EQ(check_clsp_fp_binding(&ctx, "fp", -1), 0);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
 TEST(clsp_c_reassigned_function_pointer_calls_join_exact_occurrences) {
     static const char source[] = "static int alpha_target(void) { return 1; }\n"
                                  "static int bravo_target(void) { return 2; }\n"
@@ -18035,6 +18110,9 @@ SUITE(c_lsp) {
     RUN_TEST(clsp_issue1527_long_binary_chain_is_not_nesting);
     RUN_TEST(clsp_issue1527_long_receiver_chain_is_not_nesting);
     RUN_TEST(clsp_c_reassigned_function_pointer_calls_join_exact_occurrences);
+    RUN_TEST(clsp_fp_binding_latest_visible_row);
+    RUN_TEST(clsp_fp_binding_ordinary_shadow);
+    RUN_TEST(clsp_fp_binding_inactive_scope);
     RUN_TEST(clsp_c_nested_function_pointer_shadow_restores_outer_target);
     RUN_TEST(clsp_cpp_repeated_same_leaf_calls_join_exact_occurrences);
     RUN_TEST(clsp_cuda_repeated_same_leaf_calls_join_exact_occurrences);
