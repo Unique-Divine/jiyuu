@@ -189,7 +189,7 @@ impl Context<'_> {
             let Some(args) = call.field(c"arguments") else {
                 return;
             };
-            for arg in args.named_children() {
+            for arg in (0..args.named_child_count()).filter_map(|i| args.named_child(i)) {
                 if arg.is(c"member_expression") {
                     self.bound_method_reference(arg);
                 } else if arg.is(c"identifier") {
@@ -353,7 +353,7 @@ impl Context<'_> {
                 return;
             };
             if function.is(c"await_expression") {
-                function = function.named_children().next().unwrap_or(function);
+                function = function.named_child(0).unwrap_or(function);
             }
             let args = call.field(c"arguments").unwrap_or(RawNode::NULL);
             if function.is(c"member_expression") {
