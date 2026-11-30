@@ -43,7 +43,7 @@ unsafe extern "C" fn java_process_statement(
     // SAFETY: The context's arena and slots stay live through nested calls.
     unsafe {
         let state = cbm_java_statement_state(ctx);
-        cbm_java_process_statement_guarded(
+        process_statement_guarded(
             ctx,
             state.arena,
             state.scope,
@@ -76,10 +76,9 @@ pub(crate) unsafe fn process_block(
 
 /// # Safety
 ///
-/// C lends a live context, arena, scope and depth slots, and a non-null
+/// The caller lends a live context, arena, scope and depth slots, and a non-null
 /// node from the current tree.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_java_process_statement_guarded(
+unsafe fn process_statement_guarded(
     ctx: *mut JavaContext,
     arena: *mut Arena,
     scope: *mut Scope,

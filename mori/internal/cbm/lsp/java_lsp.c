@@ -541,19 +541,6 @@ void cbm_java_process_block_child(JavaLSPContext *ctx, const TSNode *node) {
     cbm_java_resolve_calls_in_node(ctx, node);
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-extern void cbm_java_process_statement_guarded(JavaLSPContext *ctx, CBMArena *arena,
-                                                CBMScope **scope, const TSNode *node, int *depth);
-void java_process_statement_c(JavaLSPContext *ctx, TSNode node);
-
-void java_process_statement_c(JavaLSPContext *ctx, TSNode node) {
-    if (ts_node_is_null(node))
-        return;
-    cbm_java_process_statement_guarded(ctx, ctx->arena, &ctx->current_scope, &node,
-                                       &ctx->statement_depth);
-}
-#endif
-
 /* ── Top-level walk ───────────────────────────────────────────────── */
 
 typedef struct {
