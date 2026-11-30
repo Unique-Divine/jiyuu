@@ -15,16 +15,17 @@ use crate::node_helpers::cbm_node_text;
 use crate::ts_type_text::ffi::cbm_type_template;
 
 #[repr(C)]
-struct TemplateTypeParser {
-    native: *mut c_void,
-    arena: *mut Arena,
-    registry: *const TypeRegistry,
-    source: *const c_char,
+pub(crate) struct TemplateTypeParser {
+    pub(crate) native: *mut c_void,
+    pub(crate) arena: *mut Arena,
+    pub(crate) registry: *const TypeRegistry,
+    pub(crate) source: *const c_char,
     module: *const c_char,
     namespace: *const c_char,
-    namespace_alias:
+    pub(crate) namespace_alias:
         unsafe extern "C" fn(*mut c_void, *const c_char) -> *const c_char,
-    parse_argument: unsafe extern "C" fn(*mut c_void, *const RawNode) -> Type,
+    pub(crate) parse_argument:
+        unsafe extern "C" fn(*mut c_void, *const RawNode) -> Type,
 }
 
 impl TemplateTypeParser {
@@ -86,7 +87,7 @@ impl TemplateTypeParser {
 /// The caller lends its parser context, a live template node, and its optional
 /// scope node. The argument callback may reenter the parser.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_c_parse_template_type(
+pub(crate) unsafe extern "C" fn cbm_rust_c_parse_template_type(
     parser: &TemplateTypeParser,
     node: RawNode,
     scope: RawNode,

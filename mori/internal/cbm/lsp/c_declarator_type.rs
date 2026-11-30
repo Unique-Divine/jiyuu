@@ -13,7 +13,7 @@ use crate::rust_rustdoc::cbm_type_reference;
 /// C lends a live declarator and the context used to parse its first named
 /// child. A null result tells the caller to continue dispatching the node.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_c_parse_declarator_type(
+pub(crate) unsafe extern "C" fn cbm_rust_c_parse_declarator_type(
     arena: *mut c_void,
     node: RawNode,
     native: *mut c_void,

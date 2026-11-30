@@ -662,8 +662,8 @@ typedef struct {
 
 extern const CBMType *cbm_rust_c_resolve_type_name(const CLSPTypeNameLookup *, const char *);
 
-static const CBMType *c_resolve_name_to_type(CLSPContext *ctx, const char *name) {
-    const CLSPTypeNameLookup lookup = {
+static CLSPTypeNameLookup c_type_name_lookup_view(const CLSPContext *ctx) {
+    return (CLSPTypeNameLookup){
         .names = c_name_lookup_view(ctx),
         .template_param_names = ctx->template_param_names,
         .template_param_defaults = ctx->template_param_defaults,
@@ -671,6 +671,10 @@ static const CBMType *c_resolve_name_to_type(CLSPContext *ctx, const char *name)
         .in_template = ctx->in_template,
         .cpp_mode = ctx->cpp_mode,
     };
+}
+
+static const CBMType *c_resolve_name_to_type(CLSPContext *ctx, const char *name) {
+    const CLSPTypeNameLookup lookup = c_type_name_lookup_view(ctx);
     return cbm_rust_c_resolve_type_name(&lookup, name);
 }
 
@@ -709,9 +713,8 @@ static const CBMType *c_parse_type_child(CLSPContext *ctx, const TSNode *node) {
     return c_parse_type_node(ctx, *node);
 }
 
-static const CBMType *c_parse_template_type(CLSPContext *ctx, TSNode node, TSNode scope,
-                                           bool qualified) {
-    const CLSPTemplateTypeParser parser = {
+static CLSPTemplateTypeParser c_template_type_parser(CLSPContext *ctx) {
+    return (CLSPTemplateTypeParser){
         .native = ctx,
         .arena = ctx->arena,
         .registry = ctx->registry,
@@ -721,6 +724,49 @@ static const CBMType *c_parse_template_type(CLSPContext *ctx, TSNode node, TSNod
         .namespace_alias = c_resolve_ns_alias,
         .parse_argument = c_parse_type_child,
     };
+}
+
+typedef struct {
+    CLSPTemplateTypeParser template_parser;
+    CLSPTypeNameLookup names;
+    const CBMType *(*evaluate)(CLSPContext *, const TSNode *);
+    const CBMType *(*anonymous_struct)(CBMArena *);
+} CLSPTypeAstParser;
+
+extern const CBMType *cbm_rust_c_parse_type_node(const CLSPTypeAstParser *, TSNode);
+extern const CBMType *cbm_rust_c_parse_declaration_type(const CLSPTypeAstParser *, TSNode);
+
+static const CBMType *c_eval_type_expression(CLSPContext *ctx, const TSNode *node) {
+    return c_eval_expr_type(ctx, *node);
+}
+
+static const CBMType *c_anonymous_struct_type(CBMArena *arena) {
+    CBMType *type = cbm_arena_alloc(arena, sizeof(CBMType));
+    memset(type, 0, sizeof(*type));
+    type->kind = CBM_TYPE_STRUCT;
+    return type;
+}
+
+static CLSPTypeAstParser c_type_ast_parser(CLSPContext *ctx) {
+    return (CLSPTypeAstParser){
+        .template_parser = c_template_type_parser(ctx),
+        .names = c_type_name_lookup_view(ctx),
+        .evaluate = c_eval_type_expression,
+        .anonymous_struct = c_anonymous_struct_type,
+    };
+}
+
+const CBMType *c_parse_type_node(CLSPContext *ctx, TSNode node) {
+    if (ts_node_is_null(node))
+        return cbm_type_unknown();
+    const CLSPTypeAstParser parser = c_type_ast_parser(ctx);
+    return cbm_rust_c_parse_type_node(&parser, node);
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+static const CBMType *c_parse_template_type(CLSPContext *ctx, TSNode node, TSNode scope,
+                                           bool qualified) {
+    const CLSPTemplateTypeParser parser = c_template_type_parser(ctx);
     return cbm_rust_c_parse_template_type(&parser, node, scope, qualified);
 }
 
@@ -735,7 +781,7 @@ extern const CBMType *cbm_rust_c_parse_declarator_type(
 // c_parse_type_node: AST type node -> CBMType
 // ============================================================================
 
-const CBMType *c_parse_type_node(CLSPContext *ctx, TSNode node) {
+static const CBMType *c_parse_type_node_c(CLSPContext *ctx, TSNode node) {
     if (ts_node_is_null(node))
         return cbm_type_unknown();
     const char *kind = ts_node_type(node);
@@ -810,10 +856,7 @@ const CBMType *c_parse_type_node(CLSPContext *ctx, TSNode node) {
                 return c_resolve_name_to_type(ctx, name);
         }
         // Anonymous struct
-        CBMType *t = (CBMType *)cbm_arena_alloc(ctx->arena, sizeof(CBMType));
-        memset(t, 0, sizeof(CBMType));
-        t->kind = CBM_TYPE_STRUCT;
-        return t;
+        return c_anonymous_struct_type(ctx->arena);
     }
 
     // enum_specifier
@@ -835,7 +878,7 @@ const CBMType *c_parse_type_node(CLSPContext *ctx, TSNode node) {
             TSNode child = ts_node_named_child(node, i);
             const char *ck = ts_node_type(child);
             if (strcmp(ck, "type_qualifier") != 0) {
-                return c_parse_type_node(ctx, child);
+                return c_parse_type_node_c(ctx, child);
             }
         }
         return cbm_type_unknown();
@@ -843,7 +886,7 @@ const CBMType *c_parse_type_node(CLSPContext *ctx, TSNode node) {
 
     // parenthesized_type: (T)
     if (strcmp(kind, "parenthesized_type") == 0 && ts_node_named_child_count(node) > 0) {
-        return c_parse_type_node(ctx, ts_node_named_child(node, 0));
+        return c_parse_type_node_c(ctx, ts_node_named_child(node, 0));
     }
 
     // dependent_type: in template scope
@@ -856,6 +899,11 @@ const CBMType *c_parse_type_node(CLSPContext *ctx, TSNode node) {
 
     return cbm_type_unknown();
 }
+
+const CBMType *cbm_c_lsp_test_parse_type_ast(CLSPContext *ctx, TSNode node, bool legacy) {
+    return legacy ? c_parse_type_node_c(ctx, node) : c_parse_type_node(ctx, node);
+}
+#endif
 
 // ============================================================================
 // c_simplify_type: multi-step type unwrapping (clangd simplifyType)
@@ -2677,7 +2725,13 @@ const CBMRegisteredType *cbm_c_lsp_test_field_lookup(CBMArena *arena,
 // ============================================================================
 
 // Parse a declaration to extract type and declarators
-static const CBMType *c_parse_declaration_type(CLSPContext *ctx, TSNode decl_node) {
+static const CBMType *c_parse_declaration_type(CLSPContext *ctx, TSNode node) {
+    const CLSPTypeAstParser parser = c_type_ast_parser(ctx);
+    return cbm_rust_c_parse_declaration_type(&parser, node);
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+static const CBMType *c_parse_declaration_type_c(CLSPContext *ctx, TSNode decl_node) {
     // Look for type node in declaration children
     uint32_t nc = ts_node_named_child_count(decl_node);
     for (uint32_t i = 0; i < nc; i++) {
@@ -2695,10 +2749,15 @@ static const CBMType *c_parse_declaration_type(CLSPContext *ctx, TSNode decl_nod
             continue;
 
         // Found a type node
-        return c_parse_type_node(ctx, child);
+        return c_parse_type_node_c(ctx, child);
     }
     return cbm_type_unknown();
 }
+
+const CBMType *cbm_c_lsp_test_parse_declaration_type(CLSPContext *ctx, TSNode node, bool legacy) {
+    return legacy ? c_parse_declaration_type_c(ctx, node) : c_parse_declaration_type(ctx, node);
+}
+#endif
 
 void c_process_statement(CLSPContext *ctx, TSNode node) {
     if (ctx->eval_failure)

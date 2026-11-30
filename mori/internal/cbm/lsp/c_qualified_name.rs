@@ -17,7 +17,7 @@ use crate::ts_type_text::ffi::mark_written;
 /// C lends a live qualified type node, its source and registry, and the
 /// context for the namespace alias callback.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_c_parse_qualified_type(
+pub(crate) unsafe extern "C" fn cbm_rust_c_parse_qualified_type(
     arena: *mut Arena,
     registry: *const TypeRegistry,
     source: *const c_char,
