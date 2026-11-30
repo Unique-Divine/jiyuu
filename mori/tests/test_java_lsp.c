@@ -2220,7 +2220,7 @@ static TSNode jlsp_initializer_node(const TSTree *tree) {
                : ts_node_child_by_field_name(declarator, "value", 5);
 }
 
-TEST(jlsp_expression_dispatch_regression) {
+TEST(jlsp_expression_depth_parity) {
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
     if (!ts_parser_set_language(parser, tree_sitter_java())) {
@@ -2297,29 +2297,37 @@ TEST(jlsp_expression_dispatch_regression) {
         {"(1)", unknown, 31, false, NULL},
         {"-1L", unknown, 31, false, NULL},
         {"1", unknown, 32, false, NULL},
+        {NULL, unknown, 32, false, NULL},
+        {"1", integer, 31, false, NULL},
+        {"1", unknown, 33, false, NULL},
+        {"(((1)))", integer, 28, false, NULL},
+        {"(((1)))", unknown, 29, false, NULL},
+        {"(((((((((((((((((((((((((((((((1)))))))))))))))))))))))))))))))", integer, 0, false, NULL},
+        {"((((((((((((((((((((((((((((((((1))))))))))))))))))))))))))))))))", unknown, 0, false, NULL},
+        {"true ? null : 2L", long_integer, 30, false, NULL},
+        {"true ? null : 2L", unknown, 31, false, NULL},
     };
 
     int mismatches = 0;
     size_t count = sizeof(cases) / sizeof(cases[0]);
     for (size_t i = 0; i < count; i++) {
         const char *expression = cases[i].expression;
-        char source[160] = "";
-        int len = 0;
-        TSTree *tree = NULL;
-        TSNode node = {0};
-        if (expression) {
-            len = snprintf(source, sizeof(source), "class Subject { Object value = %s; }",
-                           expression);
-            tree = len >= 0 && (size_t)len < sizeof(source)
-                       ? ts_parser_parse_string(parser, NULL, source, (uint32_t)len)
-                       : NULL;
-            node = jlsp_initializer_node(tree);
-            if (cases[i].receiver && !ts_node_is_null(node)) {
-                node = ts_node_child_by_field_name(node, "object", 6);
-            }
+        char source[160];
+        int len = expression
+                      ? snprintf(source, sizeof(source), "class Subject { Object value = %s; }",
+                                 expression)
+                      : snprintf(source, sizeof(source), "class Subject { Object value; }");
+        TSTree *tree = len >= 0 && (size_t)len < sizeof(source)
+                           ? ts_parser_parse_string(parser, NULL, source, (uint32_t)len)
+                           : NULL;
+        TSNode node = jlsp_initializer_node(tree);
+        if (cases[i].receiver && !ts_node_is_null(node)) {
+            node = ts_node_child_by_field_name(node, "object", 6);
         }
-        if (expression && ts_node_is_null(node)) {
-            printf("\n  Missing Java expression case %zu (%s)\n", i, expression);
+        bool has_initializer = !ts_node_is_null(node);
+        if (!tree || ts_node_has_error(ts_tree_root_node(tree)) ||
+            has_initializer != (expression != NULL)) {
+            printf("\n  Java expression depth case %zu has an invalid fixture tree\n", i);
             mismatches++;
         } else {
             JavaLSPContext ctx;
@@ -2330,12 +2338,17 @@ TEST(jlsp_expression_dispatch_regression) {
             cbm_scope_bind(ctx.current_scope, "n", integer);
             cbm_scope_bind(ctx.current_scope, "arr", array);
             ctx.eval_depth = cases[i].depth;
+            JavaLSPContext c_ctx = ctx;
+            cbm_java_test_use_c_eval_depth(true);
+            const CBMType *c_actual = java_eval_expr_type(&c_ctx, node);
+            cbm_java_test_use_c_eval_depth(false);
             const CBMType *actual = java_eval_expr_type(&ctx, node);
-            if (!cbm_type_equal(cases[i].expected, actual) || ctx.eval_depth != cases[i].depth) {
-                printf("\n  Java expression case %zu (%s): kind %d, expected %d, "
-                       "depth %d, expected %d\n",
-                       i, expression ? expression : "(none)", actual->kind,
-                       cases[i].expected->kind, ctx.eval_depth, cases[i].depth);
+            if (!cbm_type_equal(cases[i].expected, actual) || !cbm_type_equal(c_actual, actual) ||
+                ctx.eval_depth != cases[i].depth || c_ctx.eval_depth != cases[i].depth) {
+                printf("\n  Java expression depth case %zu (%s) kinds C/Rust/expected %d/%d/%d, "
+                       "depths %d/%d/%d\n", i, expression ? expression : "(none)",
+                       c_actual->kind, actual->kind, cases[i].expected->kind,
+                       c_ctx.eval_depth, ctx.eval_depth, cases[i].depth);
                 mismatches++;
             }
         }
@@ -2346,7 +2359,7 @@ TEST(jlsp_expression_dispatch_regression) {
     cbm_arena_destroy(&arena);
     ts_parser_delete(parser);
     ASSERT_EQ(0, mismatches);
-    printf("\n  Verified %zu Java expression type cases.\n", count);
+    printf("\n  Compared %zu Java expression depth cases in C and Rust.\n", count);
     PASS();
 }
 
@@ -5877,7 +5890,7 @@ void suite_java_lsp(void) {
     RUN_TEST(jlsp_member_lookup_regression);
     RUN_TEST(jlsp_type_name_regression);
     RUN_TEST(jlsp_signature_text_regression);
-    RUN_TEST(jlsp_expression_dispatch_regression);
+    RUN_TEST(jlsp_expression_depth_parity);
     RUN_TEST(jlsp_access_regression);
     RUN_TEST(jlsp_method_invocation_regression);
     RUN_TEST(jlsp_compound_expression_regression);
