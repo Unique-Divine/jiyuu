@@ -129,6 +129,10 @@ impl<'a> ManifestText<'a> {
                 self.eat(open);
                 let mut depth = 1;
                 while let Some(&byte) = self.0.first() {
+                    if byte == b'#' {
+                        self.skip_space_and_comments();
+                        continue;
+                    }
                     if self.string().is_some() {
                         continue;
                     }

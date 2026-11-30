@@ -6438,15 +6438,21 @@ TEST(rustlsp_cargo_empty_and_header_only) {
 }
 
 TEST(rustlsp_cargo_unsupported_workspace_member) {
-    const char *source = "[workspace]\nmembers = [1, 'ignored']\n[package]\nname = 'root'\n";
-    CBMArena arena;
-    cbm_arena_init(&arena);
-    CBMCargoManifest manifest;
-    cbm_cargo_parse(&arena, source, (int)strlen(source), &manifest);
-    ASSERT_TRUE(manifest.is_workspace_root);
-    ASSERT_EQ(0, manifest.member_count);
-    ASSERT_STR_EQ("root", manifest.package_name);
-    cbm_arena_destroy(&arena);
+    const char *sources[] = {
+        "[workspace]\nmembers = [1, 'ignored']\n[package]\nname = 'root'\n",
+        "[workspace]\nmembers = [1, # [\n]\n[package]\nname = 'root'\n",
+    };
+    for (size_t i = 0; i < sizeof(sources) / sizeof(sources[0]); i++) {
+        const char *source = sources[i];
+        CBMArena arena;
+        cbm_arena_init(&arena);
+        CBMCargoManifest manifest;
+        cbm_cargo_parse(&arena, source, (int)strlen(source), &manifest);
+        ASSERT_TRUE(manifest.is_workspace_root);
+        ASSERT_EQ(0, manifest.member_count);
+        ASSERT_STR_EQ("root", manifest.package_name);
+        cbm_arena_destroy(&arena);
+    }
     PASS();
 }
 
