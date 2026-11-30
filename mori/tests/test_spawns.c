@@ -102,6 +102,8 @@ static const char *sp_program(CBMLanguage lang, const char *callee, const char *
 
 TEST(spawn_program_rules) {
     char b[CBM_SPAWN_PROGRAM_MAX];
+    char aliased[CBM_SPAWN_PROGRAM_MAX] = "\"make all\"";
+    ASSERT_STR_EQ("make", sp_program(CBM_LANG_C, "system", aliased, NULL, NULL, 0, aliased));
     const CBMLanguage py = CBM_LANG_PYTHON;
     ASSERT_STR_EQ(sp_program(py, "subprocess.run", "[\"git\", \"status\"]", NULL, NULL, 0, b),
                   "git");

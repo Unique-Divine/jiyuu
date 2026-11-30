@@ -989,10 +989,11 @@ unsafe extern "C" fn cbm_spawn_program(
     let name =
         literal.map_or(DYNAMIC, |literal| program_word(literal, capacity));
     let len = name.len().min(capacity - 1);
-    // SAFETY: out has capacity writable bytes and does not overlap the input.
+    let mut staged = [0; PROGRAM_MAX];
+    staged[..len].copy_from_slice(&name[..len]);
+    // SAFETY: The output may alias the input, but it cannot alias the local copy.
     unsafe {
-        ptr::copy_nonoverlapping(name.as_ptr(), out.cast(), len);
-        out.add(len).write(0);
+        ptr::copy_nonoverlapping(staged.as_ptr(), out.cast(), len + 1);
         ffi_output::written(out, len + 1);
     }
 }
