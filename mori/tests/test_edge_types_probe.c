@@ -4955,6 +4955,16 @@ TEST(service_pattern_route_and_mux) {
 }
 
 
+TEST(route_canon_in_place_preserves_tail) {
+    char in_place[] = "/users/:id/pets/{pet}";
+    char expected[] = "/users/:id/pets/{pet}";
+    static const char normalized[] = "/users/{}/pets/{}";
+    memcpy(expected, normalized, sizeof(normalized));
+    ASSERT_TRUE(cbm_route_canon_path(in_place, in_place, sizeof(in_place)) == in_place);
+    ASSERT_EQ(0, memcmp(in_place, expected, sizeof(in_place)));
+    PASS();
+}
+
 TEST(service_pattern_graphql_signature_abi) {
     const char *doc = "query Q { viewer { id id } } mutation M { add { id } }";
     bool shorthand = true;
@@ -4987,6 +4997,7 @@ SUITE(edge_types_probe) {
     RUN_TEST(service_pattern_classification);
     RUN_TEST(service_pattern_route_and_mux);
     RUN_TEST(service_pattern_graphql_signature_abi);
+    RUN_TEST(route_canon_in_place_preserves_tail);
     /* HANDLES — route→handler across web frameworks */
     RUN_TEST(calls_jsx_component_via_tsconfig_alias_parallel_issue1085);
     RUN_TEST(graphql_route_keyed_by_operation_name_issue598);
