@@ -20,7 +20,6 @@ const UNRESOLVED: c_int = 1;
 const BOUND: c_int = 0;
 const WHY_COUNT: c_int = 6;
 
-#[repr(C)]
 struct Source {
     context: Context,
     tables: Tables,
@@ -41,7 +40,6 @@ struct SourceIndex {
     stats: *mut c_void,
 }
 
-#[repr(C)]
 struct Link {
     raw: *const c_char,
     line: u32,
@@ -203,24 +201,6 @@ impl Binding {
             }
         }
     }
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_cs_doclink_resolve_link(
-    api: *const ResolveApi,
-    source: *const Source,
-    state: *mut c_void,
-    link: *const Link,
-    out: *mut Outcome,
-) {
-    // SAFETY: The native vtable holds the live index and the incoming link.
-    let resolved = match unsafe { source.as_ref() } {
-        Some(source) => unsafe {
-            Binding::resolve(&*api, source, state, &*link)
-        },
-        None => Binding::unresolved(MISSING),
-    };
-    unsafe { resolved.publish(out) };
 }
 
 #[unsafe(no_mangle)]
