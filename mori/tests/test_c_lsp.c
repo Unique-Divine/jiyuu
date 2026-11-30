@@ -16498,6 +16498,111 @@ TEST(clsp_name_lookup_namespace_and_fallback) {
     PASS();
 }
 
+static int check_clsp_type_name(CLSPContext *ctx, const char *name, const CBMType *expected) {
+    const CBMType *legacy = cbm_c_lsp_test_resolve_type_name(ctx, name, true);
+    const CBMType *resolved = cbm_c_lsp_test_resolve_type_name(ctx, name, false);
+    ASSERT_TRUE(cbm_type_equal(resolved, legacy));
+    ASSERT_TRUE(cbm_type_equal(resolved, expected));
+    return 0;
+}
+
+TEST(clsp_type_name_local_precedence) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMScope *scope = cbm_scope_push(&arena, NULL);
+    ASSERT_NOT_NULL(scope);
+    const CBMType *concrete = cbm_type_named(&arena, "mod.Value");
+    const CBMType *default_type = cbm_type_named(&arena, "mod.Default");
+    cbm_scope_bind(scope, "int", cbm_type_alias(&arena, "int", concrete));
+    cbm_scope_bind(scope, "Alias", cbm_type_alias(
+        &arena, "Alias", cbm_type_alias(&arena, "Inner", concrete)));
+    cbm_scope_bind(scope, "T", cbm_type_alias(&arena, "T", cbm_type_unknown()));
+    cbm_scope_bind(scope, "U", concrete);
+    const char *params[] = {NULL, "Alias", "T", "U"};
+    const CBMType *defaults[] = {NULL, default_type, default_type, NULL};
+    CLSPContext ctx = {
+        .arena = &arena,
+        .current_scope = scope,
+        .template_param_names = params,
+        .template_param_defaults = defaults,
+        .template_param_count = 4,
+        .in_template = true,
+    };
+    ASSERT_EQ(check_clsp_type_name(&ctx, "int", cbm_type_builtin(&arena, "int")), 0);
+    ASSERT_EQ(check_clsp_type_name(&ctx, "Alias", concrete), 0);
+    ASSERT_EQ(check_clsp_type_name(&ctx, "T", default_type), 0);
+    ASSERT_EQ(check_clsp_type_name(&ctx, "U", cbm_type_type_param(&arena, "U")), 0);
+    ctx.template_param_defaults = NULL;
+    ASSERT_EQ(check_clsp_type_name(&ctx, "T", cbm_type_type_param(&arena, "T")), 0);
+    ctx.in_template = false;
+    ASSERT_EQ(check_clsp_type_name(&ctx, "U", cbm_type_named(&arena, "U")), 0);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+TEST(clsp_type_name_registry_order) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    const char *qualified[] = {
+        "imported.Type", "mod.Class.Type", "mod.ns.Type", "mod.Type",
+        "first.Type", "second.Type", "std.Type",
+    };
+    for (size_t i = 0; i < sizeof(qualified) / sizeof(qualified[0]); i++) {
+        cbm_registry_add_type(&registry,
+                              (CBMRegisteredType){.qualified_name = qualified[i], .short_name = "Type"});
+    }
+    cbm_registry_finalize(&registry);
+
+    const char *imports[] = {"Type", "Type"};
+    const char *import_qns[] = {"missing.Type", "imported.Type"};
+    const char *namespaces[] = {"missing", "first", "second"};
+    CLSPContext ctx = {
+        .arena = &arena,
+        .registry = &registry,
+        .using_decl_names = imports,
+        .using_decl_qns = import_qns,
+        .using_decl_count = 2,
+        .enclosing_class_qn = "mod.Class",
+        .current_namespace = "mod.ns",
+        .module_qn = "mod",
+        .using_namespaces = namespaces,
+        .using_ns_count = 3,
+        .cpp_mode = true,
+    };
+    ASSERT_EQ(check_clsp_type_name(&ctx, "Type", cbm_type_named(&arena, "imported.Type")), 0);
+    ctx.using_decl_count = 0;
+    ASSERT_EQ(check_clsp_type_name(&ctx, "Type", cbm_type_named(&arena, "mod.Class.Type")), 0);
+    ctx.enclosing_class_qn = NULL;
+    ASSERT_EQ(check_clsp_type_name(&ctx, "Type", cbm_type_named(&arena, "mod.ns.Type")), 0);
+    ctx.current_namespace = NULL;
+    ASSERT_EQ(check_clsp_type_name(&ctx, "Type", cbm_type_named(&arena, "mod.Type")), 0);
+    ctx.module_qn = "app";
+    ASSERT_EQ(check_clsp_type_name(&ctx, "Type", cbm_type_named(&arena, "first.Type")), 0);
+    ctx.using_ns_count = 0;
+    ASSERT_EQ(check_clsp_type_name(&ctx, "Type", cbm_type_named(&arena, "std.Type")), 0);
+    ctx.cpp_mode = false;
+    ASSERT_EQ(check_clsp_type_name(&ctx, "Type", cbm_type_named(&arena, "app.Type")), 0);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+TEST(clsp_type_name_fallback) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CLSPContext ctx = {.arena = &arena, .module_qn = "mod"};
+    ASSERT_EQ(check_clsp_type_name(&ctx, NULL, cbm_type_unknown()), 0);
+    ASSERT_EQ(check_clsp_type_name(&ctx, "Absent", cbm_type_named(&arena, "mod.Absent")), 0);
+    ctx.module_qn = NULL;
+    ASSERT_EQ(check_clsp_type_name(&ctx, "Absent", cbm_type_named(&arena, "Absent")), 0);
+    ctx.arena = NULL;
+    ctx.module_qn = "mod";
+    ASSERT_EQ(check_clsp_type_name(&ctx, "Absent", cbm_type_unknown()), 0);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
 static int check_clsp_fp_binding(CLSPContext *ctx, const char *name, int expected) {
     ASSERT_EQ(cbm_c_lsp_test_find_fp_binding_index(ctx, name), expected);
     return 0;
@@ -18484,6 +18589,9 @@ SUITE(c_lsp) {
     RUN_TEST(clsp_c_reassigned_function_pointer_calls_join_exact_occurrences);
     RUN_TEST(clsp_name_lookup_shadowing_and_using);
     RUN_TEST(clsp_name_lookup_namespace_and_fallback);
+    RUN_TEST(clsp_type_name_local_precedence);
+    RUN_TEST(clsp_type_name_registry_order);
+    RUN_TEST(clsp_type_name_fallback);
     RUN_TEST(clsp_fp_binding_latest_visible_row);
     RUN_TEST(clsp_fp_binding_ordinary_shadow);
     RUN_TEST(clsp_fp_binding_inactive_scope);
