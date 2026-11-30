@@ -17639,6 +17639,103 @@ TEST(clsp_issue1527_memo_allocation_failure_is_reported) {
 
 extern const TSLanguage *tree_sitter_cpp(void);
 
+static int check_clsp_exact_target(CLSPContext *ctx, TSNode expr, const char *expected) {
+    const char *legacy = cbm_c_lsp_test_exact_function_target(ctx, expr, true);
+    const char *resolved = cbm_c_lsp_test_exact_function_target(ctx, expr, false);
+    ASSERT_STR_EQ(resolved, legacy);
+    ASSERT_STR_EQ(resolved, expected);
+    return 0;
+}
+
+TEST(clsp_exact_target_expression_shapes) {
+    const char *source =
+        "void f() { handler; &handler; *handler; (handler); &(handler); handler();"
+        "1 ? handler : handler; (handler, handler); (void *)handler; &ns::handler; }";
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_cpp()));
+    TSTree *tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)strlen(source));
+    ts_parser_delete(parser);
+    ASSERT_NOT_NULL(tree);
+    TSNode function = ts_node_named_child(ts_tree_root_node(tree), 0);
+    TSNode body = ts_node_child_by_field_name(function, "body", 4);
+    const char *expected[] = {
+        "mod.handler", "mod.handler", NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+    };
+    ASSERT_EQ(ts_node_named_child_count(body), sizeof(expected) / sizeof(expected[0]));
+
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    cbm_registry_add_func(&registry, (CBMRegisteredFunc){
+                                        .qualified_name = "mod.handler", .short_name = "handler"});
+    cbm_registry_finalize(&registry);
+    CLSPContext ctx;
+    c_lsp_init(&ctx, &arena, source, (int)strlen(source), &registry, "mod", true, NULL);
+    for (uint32_t i = 0; i < sizeof(expected) / sizeof(expected[0]); i++) {
+        TSNode statement = ts_node_named_child(body, i);
+        ASSERT_STR_EQ(ts_node_type(statement), "expression_statement");
+        TSNode expr = ts_node_named_child(statement, 0);
+        ASSERT_FALSE(ts_node_is_null(expr));
+        ASSERT_EQ(check_clsp_exact_target(&ctx, expr, expected[i]), 0);
+    }
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+    PASS();
+}
+
+TEST(clsp_exact_target_lexical_bindings) {
+    const char *source = "void f(void) { fp; &fp; }";
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_cpp()));
+    TSTree *tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)strlen(source));
+    ts_parser_delete(parser);
+    ASSERT_NOT_NULL(tree);
+    TSNode function = ts_node_named_child(ts_tree_root_node(tree), 0);
+    TSNode body = ts_node_child_by_field_name(function, "body", 4);
+    TSNode identifier = ts_node_named_child(ts_node_named_child(body, 0), 0);
+    TSNode address = ts_node_named_child(ts_node_named_child(body, 1), 0);
+
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    cbm_registry_add_func(&registry, (CBMRegisteredFunc){
+                                        .qualified_name = "mod.fp", .short_name = "fp"});
+    cbm_registry_finalize(&registry);
+    CLSPContext ctx;
+    c_lsp_init(&ctx, &arena, source, (int)strlen(source), &registry, "mod", true, NULL);
+    ASSERT_EQ(check_clsp_exact_target(&ctx, identifier, "mod.fp"), 0);
+    ASSERT_EQ(check_clsp_exact_target(&ctx, address, "mod.fp"), 0);
+
+    cbm_c_lsp_test_add_fp_target(&ctx, "fp", "mod.exact");
+    ASSERT_EQ(check_clsp_exact_target(&ctx, identifier, "mod.exact"), 0);
+    ASSERT_EQ(check_clsp_exact_target(&ctx, address, "mod.fp"), 0);
+    cbm_c_lsp_test_update_fp_target(&ctx, "fp", NULL);
+    ASSERT_EQ(check_clsp_exact_target(&ctx, identifier, NULL), 0);
+    ASSERT_EQ(check_clsp_exact_target(&ctx, address, "mod.fp"), 0);
+    cbm_c_lsp_test_update_fp_target(&ctx, "fp", "mod.exact");
+
+    ctx.current_scope = cbm_scope_push(&arena, ctx.current_scope);
+    ASSERT_NOT_NULL(ctx.current_scope);
+    cbm_scope_bind(ctx.current_scope, "fp", cbm_type_unknown());
+    ASSERT_EQ(check_clsp_exact_target(&ctx, identifier, NULL), 0);
+    ASSERT_EQ(check_clsp_exact_target(&ctx, address, NULL), 0);
+    ctx.current_scope = cbm_scope_pop(ctx.current_scope);
+    ASSERT_EQ(check_clsp_exact_target(&ctx, identifier, "mod.exact"), 0);
+    ASSERT_EQ(check_clsp_exact_target(&ctx, (TSNode){0}, NULL), 0);
+    ASSERT_EQ(check_clsp_exact_target(NULL, identifier, NULL), 0);
+    ctx.arena = NULL;
+    ASSERT_EQ(check_clsp_exact_target(&ctx, identifier, NULL), 0);
+    ASSERT_EQ(check_clsp_exact_target(&ctx, address, NULL), 0);
+
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+    PASS();
+}
+
 TEST(clsp_adl_namespace_extraction) {
     static const struct {
         const char *qualified;
@@ -18393,6 +18490,8 @@ SUITE(c_lsp) {
     RUN_TEST(clsp_fp_binding_latest_visible_row);
     RUN_TEST(clsp_fp_binding_ordinary_shadow);
     RUN_TEST(clsp_fp_binding_inactive_scope);
+    RUN_TEST(clsp_exact_target_expression_shapes);
+    RUN_TEST(clsp_exact_target_lexical_bindings);
     RUN_TEST(clsp_fp_targets_grow);
     RUN_TEST(clsp_fp_targets_reassign_visible);
     RUN_TEST(clsp_fp_targets_failed_growth);
