@@ -147,7 +147,6 @@ pub(super) struct ImplRow {
 
 #[repr(C)]
 pub(super) struct ImportRow {
-    pub(super) file: c_int,
     pub(super) module: c_int,
     pub(super) vis: u8,
     pub(super) kind: u8,
@@ -155,11 +154,41 @@ pub(super) struct ImportRow {
     pub(super) segments: *mut Name,
     pub(super) count: c_int,
     pub(super) global: bool,
-    pub(super) spread: bool,
-    pub(super) state: c_int,
-    pub(super) done_pass: c_int,
+    spread: bool,
+    state: c_int,
+    done_pass: c_int,
     pub(super) seq: c_int,
-    pub(super) resolved: [Entity; 3],
+    resolved: [Entity; 3],
+}
+
+impl ImportRow {
+    pub(super) fn is_resolved(&self) -> bool {
+        self.state == 1
+    }
+
+    pub(super) fn is_ready(&self, pass: c_int) -> bool {
+        self.is_resolved() && (pass == 0 || self.done_pass < pass)
+    }
+
+    pub(super) fn entity(&self, namespace: usize) -> Entity {
+        self.resolved[namespace]
+    }
+
+    pub(super) fn spreads_weak_result(&self) -> bool {
+        self.spread
+    }
+
+    pub(super) fn finish(
+        &mut self,
+        resolved: [Entity; 3],
+        pass: c_int,
+        weak: bool,
+    ) {
+        self.resolved = resolved;
+        self.state = 1;
+        self.done_pass = pass;
+        self.spread = self.kind == b'b' && weak;
+    }
 }
 
 #[repr(C)]
@@ -463,7 +492,6 @@ impl Reader<'_> {
             return;
         };
         let mut row = ImportRow {
-            file: self.file_id,
             module,
             vis: first_byte(fields.get(2)),
             kind: first_byte(fields.get(3)),
