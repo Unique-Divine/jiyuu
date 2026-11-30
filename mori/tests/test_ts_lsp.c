@@ -7841,53 +7841,72 @@ TEST(tslsp_bindings_for_of) {
                           ".Box.run", "b.run()");
 }
 
-static int check_narrowing(const char *source, const char *target, const char *site) {
-    CBMFileResult *result = extract_ts(source);
+typedef struct {
+    const char *callee;
+    const char *site;
+    const char *strategy;
+} TSWalkCall;
+
+static int check_walk_calls(CBMFileResult *result, const char *source, const char *caller,
+                            const TSWalkCall *expected, int count) {
     ASSERT_NOT_NULL(result);
-    int matches = 0;
-    for (int i = 0; i < result->resolved_calls.count; i++) {
-        const CBMResolvedCall *a = &result->resolved_calls.items[i];
-        if (a->confidence > 0 && strstr(a->callee_qn, target)) {
-            ASSERT_NOT_NULL(site);
-            const char *start = strstr(source, site);
-            ASSERT_NOT_NULL(start);
-            ASSERT_STR_EQ(a->strategy, "lsp_ts_method");
-            ASSERT_FLOAT_EQ(a->confidence, 0.95f, 0.0);
-            ASSERT_EQ(a->site_start_byte, (uint32_t)(start - source));
-            ASSERT_EQ(a->site_end_byte, a->site_start_byte + (uint32_t)strlen(site));
-            matches++;
-        }
+    ASSERT_EQ(result->resolved_calls.count, count);
+    const char *cursor = source;
+    for (int i = 0; i < count; i++) {
+        const CBMResolvedCall *row = &result->resolved_calls.items[i];
+        const char *site = strstr(cursor, expected[i].site);
+        ASSERT_NOT_NULL(site);
+        ASSERT_STR_EQ(row->caller_qn, caller);
+        ASSERT_STR_EQ(row->callee_qn, expected[i].callee);
+        ASSERT_STR_EQ(row->strategy, expected[i].strategy);
+        ASSERT_FLOAT_EQ(row->confidence, 0.95f, 0.0);
+        ASSERT_EQ(row->kind, CBM_RESOLVED_INVOCATION);
+        ASSERT_EQ(row->site_start_byte, (uint32_t)(site - source));
+        ASSERT_EQ(row->site_end_byte, row->site_start_byte + (uint32_t)strlen(expected[i].site));
+        cursor = site + 1;
     }
-    if (!*source)
-        ASSERT_EQ(result->resolved_calls.count, 0);
     cbm_free_result(result);
-    ASSERT_EQ(matches, site ? 1 : 0);
     PASS();
 }
 
 TEST(tslsp_narrowing_empty) {
-    return check_narrowing("", ".A.ping", NULL);
+    return check_walk_calls(extract_ts(""), "", NULL, NULL, 0);
 }
 
 TEST(tslsp_narrowing_instanceof) {
-    return check_narrowing("class A { ping(): void {} }\n"
-                           "class B { ping(): void {} }\n"
-                           "function go(x: A | B) { if ((x instanceof A)) { x.ping(); } }",
-                           ".A.ping", "x.ping()");
+    const char *source = "class A { ping(): void {} }\n"
+                         "class B { ping(): void {} }\n"
+                         "function go(x: A | B) { if ((x instanceof B)) { x.ping(); } }";
+    const TSWalkCall expected[] = {{"test.main.B.ping", "x.ping()", "lsp_ts_method"}};
+    return check_walk_calls(extract_ts(source), source, "test.main.go", expected, 1);
 }
 
 TEST(tslsp_narrowing_typeof_inverse) {
-    return check_narrowing("function go(x: string | number) {\n"
-                           "    if (typeof x !== 'string') { x.toFixed(2); } else { x.trim(); }\n"
-                           "}",
-                           "String.trim", "x.trim()");
+    const char *source = "function go(x: string | number) {\n"
+                         "    if (typeof x !== 'string') { x.toFixed(2); } else { x.trim(); }\n"
+                         "}";
+    const TSWalkCall mixed[] = {
+        {"Number.toFixed", "x.toFixed(2)", "lsp_ts_method"},
+        {"String.trim", "x.trim()", "lsp_ts_method"},
+    };
+    ASSERT_EQ(check_walk_calls(extract_ts(source), source, "test.main.go", mixed, 2), 0);
+
+    source = "function go(x: number | boolean) {\n"
+             "    if (typeof x !== 'number') { x.toString(); } else { x.toString(); }\n"
+             "}";
+    const TSWalkCall shared[] = {
+        {"Boolean.toString", "x.toString()", "lsp_ts_method"},
+        {"Number.toString", "x.toString()", "lsp_ts_method"},
+    };
+    return check_walk_calls(extract_ts(source), source, "test.main.go", shared, 2);
 }
 
 TEST(tslsp_narrowing_discriminant) {
-    return check_narrowing("interface A { kind: 'a'; ping(): void; }\n"
-                           "interface B { kind: 'b'; ping(): void; }\n"
-                           "function go(x: A | B) { if (x.kind === 'b') { x.ping(); } }",
-                           ".B.ping", "x.ping()");
+    const char *source = "interface A { kind: 'a'; ping(): void; }\n"
+                         "interface B { kind: 'b'; ping(): void; }\n"
+                         "function go(x: A | B) { if (x.kind === 'b') { x.ping(); } }";
+    const TSWalkCall expected[] = {{"test.main.B.ping", "x.ping()", "lsp_ts_method"}};
+    return check_walk_calls(extract_ts(source), source, "test.main.go", expected, 1);
 }
 
 static int check_flow(const char *source, const char *target, const char *site) {
