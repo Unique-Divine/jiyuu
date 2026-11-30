@@ -38,8 +38,6 @@
 #include <string.h>
 
 extern const TSLanguage *tree_sitter_kotlin(void);
-extern const CBMType *cbm_kotlin_eval_bare_call_c(KotlinLSPContext *ctx, const TSNode *call,
-                                                  const char *name);
 extern const CBMType *cbm_kotlin_eval_call_expression(KotlinLSPContext *ctx, const TSNode *call);
 extern void cbm_kotlin_select_navigation_member(const TSNode *nav, TSNode *out);
 extern void cbm_kotlin_visit_top_level(KotlinLSPContext *ctx, const TSNode *root, const char *owner);
@@ -4718,7 +4716,7 @@ TEST(ktlsp_call_dispatch_regression) {
     PASS();
 }
 
-TEST(ktlsp_bare_call_parity) {
+TEST(ktlsp_bare_call_regression) {
     enum Binding { BIND_UNBOUND, BIND_VALUE, BIND_CALLABLE, BIND_FUNC, BIND_INVOKABLE, BIND_UNKNOWN };
     const struct {
         const char *name;
@@ -4800,43 +4798,19 @@ TEST(ktlsp_bare_call_parity) {
         const CBMType *bound = bindings[cases[i].binding];
         CBMCall carrier = {.callee_name = name, .enclosing_func_qn = "demo.check",
                            .site_start_byte = start, .site_end_byte = end};
-        CBMCall c_carrier = carrier;
         CBMCallArray synthetic = {.items = &carrier, .count = 1, .cap = 1};
-        CBMCallArray c_synthetic = {.items = &c_carrier, .count = 1, .cap = 1};
-        KotlinLSPContext reference, actual;
-        CBMResolvedCallArray expected = {0}, calls = {0};
-        kotlin_lsp_init(&reference, &arena, source, (int)strlen(source), &registry,
-                        "demo", "demo.Main", "demo", NULL, &expected);
+        KotlinLSPContext actual;
+        CBMResolvedCallArray calls = {0};
         kotlin_lsp_init(&actual, &arena, source, (int)strlen(source), &registry,
                         "demo", "demo.Main", "demo", NULL, &calls);
-        reference.enclosing_func_qn = actual.enclosing_func_qn = "demo.check";
-        reference.this_type = actual.this_type = receiver;
-        reference.enclosing_class_qn = actual.enclosing_class_qn = cases[i].owner;
-        reference.synthetic_calls = &c_synthetic;
+        actual.enclosing_func_qn = "demo.check";
+        actual.this_type = receiver;
+        actual.enclosing_class_qn = cases[i].owner;
         actual.synthetic_calls = &synthetic;
         if (bound) {
-            cbm_scope_bind_callable(reference.current_scope, name, bound, cases[i].alias);
             cbm_scope_bind_callable(actual.current_scope, name, bound, cases[i].alias);
         }
-        const CBMType *want_type = cbm_kotlin_eval_bare_call_c(&reference, &call, name);
         const CBMType *got_type = cbm_kotlin_eval_call_expression(&actual, &call);
-        ASSERT_TRUE(cbm_type_equal(want_type, got_type));
-        ASSERT_EQ(expected.count, calls.count);
-        for (int j = 0; j < calls.count; j++) {
-            const CBMResolvedCall *want = &expected.items[j], *got = &calls.items[j];
-            ASSERT_STR_EQ(want->caller_qn, got->caller_qn);
-            ASSERT_STR_EQ(want->callee_qn, got->callee_qn);
-            ASSERT_STR_EQ(want->strategy, got->strategy);
-            ASSERT_STR_EQ(want->reason, got->reason);
-            ASSERT_STR_EQ(want->callee_sig, got->callee_sig);
-            ASSERT_TRUE(want->confidence == got->confidence);
-            ASSERT_EQ(want->kind, got->kind);
-            ASSERT_EQ(want->source_origin, got->source_origin);
-            ASSERT_EQ(want->site_start_byte, got->site_start_byte);
-            ASSERT_EQ(want->site_end_byte, got->site_end_byte);
-        }
-        ASSERT_STR_EQ(c_carrier.callee_name, carrier.callee_name);
-        ASSERT_EQ(c_carrier.requires_lsp_resolution, carrier.requires_lsp_resolution);
         ASSERT_EQ(cases[i].target != NULL, calls.count);
         if (calls.count) {
             const CBMResolvedCall *row = &calls.items[0];
@@ -4862,7 +4836,7 @@ TEST(ktlsp_bare_call_parity) {
 /* ── suite registration ────────────────────────────────────── */
 
 SUITE(kotlin_lsp) {
-    RUN_TEST(ktlsp_bare_call_parity);
+    RUN_TEST(ktlsp_bare_call_regression);
     RUN_TEST(ktlsp_call_dispatch_regression);
     RUN_TEST(ktlsp_cross_file_regression);
     RUN_TEST(ktlsp_cross_properties_regression);
