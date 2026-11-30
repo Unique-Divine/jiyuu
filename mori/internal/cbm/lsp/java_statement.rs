@@ -59,17 +59,16 @@ unsafe extern "C" fn cbm_java_process_statement_guarded(
             return;
         }
         *depth += 1;
-        cbm_java_process_statement(ctx, arena, scope, node);
+        process_statement(ctx, arena, scope, node);
         *depth -= 1;
     }
 }
 
 /// # Safety
 ///
-/// C lends a live context, arena, and scope slot. The node belongs to its
+/// The caller lends a live context, arena, and scope slot. The node belongs to its
 /// live tree, and the caller has already applied the statement depth guard.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_java_process_statement(
+unsafe fn process_statement(
     ctx: *mut JavaContext,
     arena: *mut Arena,
     scope: *mut Scope,
