@@ -4313,10 +4313,12 @@ TEST(pylsp_eval_cache_nested_chain_growth) {
         "    def __add__(self, other) -> Item: return self\n"
         "    def done(self): return 1\n"
         "def use(a: Item):\n"
-        "    value = a + [a";
+        "    value = [a";
     static const char link[] = " + a";
     static const char index[] = "][0]";
     static const char suffix[] = "\n    value.done()\n";
+    /* The outer chain follows the subscript into the list. Evaluating its
+     * element grows the shared buffer while the outer links are pending. */
     enum { INNER = 192, OUTER = 96 };
     char source[sizeof(prefix) + (INNER + OUTER) * (sizeof(link) - 1) +
                 sizeof(index) + sizeof(suffix)];
