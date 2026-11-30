@@ -47,7 +47,6 @@
 
 /* Forward declarations ─────────────────────────────────────────────── */
 
-extern void cbm_java_resolve_calls_in_node(JavaLSPContext *ctx, const TSNode *node);
 static const CBMType *eval_method_invocation(JavaLSPContext *ctx, TSNode node);
 static const CBMType *eval_field_access(JavaLSPContext *ctx, TSNode node);
 static const CBMType *resolve_identifier_type(JavaLSPContext *ctx, const char *name);
@@ -533,13 +532,16 @@ JavaStatementState cbm_java_statement_state(JavaLSPContext *ctx) {
     return (JavaStatementState){ctx->arena, &ctx->current_scope, &ctx->statement_depth};
 }
 
-void cbm_java_process_block_child(JavaLSPContext *ctx, const TSNode *node);
+#ifdef CBM_ENABLE_TEST_SEAMS
+extern void cbm_java_resolve_calls_in_node(JavaLSPContext *ctx, const TSNode *node);
+void cbm_java_process_block_child_c(JavaLSPContext *ctx, const TSNode *node);
 
-void cbm_java_process_block_child(JavaLSPContext *ctx, const TSNode *node) {
+void cbm_java_process_block_child_c(JavaLSPContext *ctx, const TSNode *node) {
     cbm_ffi_ts_node_written(node);
     java_process_statement(ctx, *node);
     cbm_java_resolve_calls_in_node(ctx, node);
 }
+#endif
 
 /* ── Top-level walk ───────────────────────────────────────────────── */
 
@@ -554,9 +556,9 @@ typedef struct {
     const char **class_short;
 } JavaWalkView;
 
-extern void cbm_java_walk_file(JavaLSPContext *ctx, const JavaWalkView *view, const TSNode *root);
+JavaWalkView cbm_java_walk_view(JavaLSPContext *ctx);
 
-static JavaWalkView java_lsp_walk_view(JavaLSPContext *ctx) {
+JavaWalkView cbm_java_walk_view(JavaLSPContext *ctx) {
     return (JavaWalkView){
         .arena = ctx->arena,
         .module_qn = ctx->module_qn,
@@ -569,19 +571,17 @@ static JavaWalkView java_lsp_walk_view(JavaLSPContext *ctx) {
     };
 }
 
-void cbm_java_process_file_root(JavaLSPContext *ctx, const TSNode *root);
+#ifdef CBM_ENABLE_TEST_SEAMS
+extern void cbm_java_walk_file(JavaLSPContext *ctx, const JavaWalkView *view, const TSNode *root);
+void java_lsp_process_file_c(JavaLSPContext *ctx, TSNode root);
 
-void cbm_java_process_file_root(JavaLSPContext *ctx, const TSNode *root) {
-    CBM_MSAN_WRITTEN(root, sizeof(*root));
-    if (ts_node_is_null(*root))
+void java_lsp_process_file_c(JavaLSPContext *ctx, TSNode root) {
+    if (ts_node_is_null(root))
         return;
-    const JavaWalkView view = java_lsp_walk_view(ctx);
-    cbm_java_walk_file(ctx, &view, root);
+    const JavaWalkView view = cbm_java_walk_view(ctx);
+    cbm_java_walk_file(ctx, &view, &root);
 }
-
-void java_lsp_process_file(JavaLSPContext *ctx, TSNode root) {
-    cbm_java_process_file_root(ctx, &root);
-}
+#endif
 
 /* ── Call-edge resolution ─────────────────────────────────────────── */
 
@@ -713,12 +713,14 @@ JavaDispatchView cbm_java_dispatch_view(JavaLSPContext *ctx) {
 
 /* ── Lambda body callback ─────────────────────────────────────────── */
 
-void cbm_java_resolve_lambda_body(JavaLSPContext *ctx, const TSNode *node);
+#ifdef CBM_ENABLE_TEST_SEAMS
+void cbm_java_resolve_lambda_body_c(JavaLSPContext *ctx, const TSNode *node);
 
-void cbm_java_resolve_lambda_body(JavaLSPContext *ctx, const TSNode *node) {
+void cbm_java_resolve_lambda_body_c(JavaLSPContext *ctx, const TSNode *node) {
     cbm_ffi_ts_node_written(node);
     cbm_java_resolve_calls_in_node(ctx, node);
 }
+#endif
 
 /* ── Call walker ──────────────────────────────────────────────────── */
 
@@ -734,12 +736,14 @@ JavaCallWalkState cbm_java_call_walk_state(JavaLSPContext *ctx) {
     return (JavaCallWalkState){ctx->arena, &ctx->current_scope, &ctx->walk_depth};
 }
 
-void cbm_java_process_walk_statement(JavaLSPContext *ctx, const TSNode *node);
+#ifdef CBM_ENABLE_TEST_SEAMS
+void cbm_java_process_walk_statement_c(JavaLSPContext *ctx, const TSNode *node);
 
-void cbm_java_process_walk_statement(JavaLSPContext *ctx, const TSNode *node) {
+void cbm_java_process_walk_statement_c(JavaLSPContext *ctx, const TSNode *node) {
     cbm_ffi_ts_node_written(node);
     java_process_statement(ctx, *node);
 }
+#endif
 
 /* ── File-defs registration ───────────────────────────────────────── */
 
@@ -987,7 +991,7 @@ void cbm_run_java_lsp(CBMArena *arena, CBMFileResult *result, const char *source
     CBMArena scratch;
     cbm_arena_init_lazy(&scratch, JAVA_SCRATCH_ARENA_BLOCK);
 
-    const JavaWalkView walk = java_lsp_walk_view(&ctx);
+    const JavaWalkView walk = cbm_java_walk_view(&ctx);
     const JavaSingleFileView view = {
         .registry = &reg,
         .result = result,
@@ -1162,7 +1166,7 @@ void cbm_run_java_lsp_cross_with_registry(CBMArena *arena, CBMFileResult *result
     CBMArena idx_arena;
     cbm_arena_init(&idx_arena);
     overlay.tail_arena = &idx_arena;
-    const JavaWalkView walk = java_lsp_walk_view(&ctx);
+    const JavaWalkView walk = cbm_java_walk_view(&ctx);
     const JavaOverlayView view = {
         .registry = &overlay,
         .result = result,

@@ -103,6 +103,9 @@ mod kubernetes;
 #[path = "../internal/cbm/lang_specs.rs"]
 mod lang_specs;
 #[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/markdown_doc_links.rs"]
+mod markdown_doc_links;
+#[cfg(feature = "native-engine-abi")]
 #[path = "mcp/impact_graph.rs"]
 mod mcp_impact_graph;
 #[cfg(feature = "native-engine-abi")]
@@ -352,6 +355,10 @@ pub use graphql_extract::register as mori_register_graphql_extractor;
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/env_accesses.rs"]
 mod env_accesses;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/nextjs.rs"]
+mod nextjs;
 
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/type_assigns.rs"]

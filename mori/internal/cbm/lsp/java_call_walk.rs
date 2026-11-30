@@ -16,7 +16,7 @@ use crate::java_method::{cbm_java_method_receiver, java_lookup_method};
 use crate::java_reference::{
     cbm_java_bind_method_ref_args, cbm_java_resolve_method_reference,
 };
-use crate::java_statement::{Scope, cbm_scope_push};
+use crate::java_statement::{Scope, cbm_scope_push, java_process_statement};
 use crate::java_type_node::{
     JavaContext, cbm_java_type_node_text, java_resolve_type_name,
 };
@@ -38,7 +38,6 @@ unsafe extern "C" {
     fn cbm_java_call_sink(ctx: *const JavaContext) -> CallSink;
     fn cbm_java_dispatch_view(ctx: *mut JavaContext) -> DispatchView;
     fn cbm_java_call_walk_state(ctx: *mut JavaContext) -> CallWalkState;
-    fn cbm_java_process_walk_statement(ctx: *mut JavaContext, node: &RawNode);
 }
 
 fn arity(node: BorrowedNode<'_>) -> c_int {
@@ -243,14 +242,14 @@ unsafe fn walk_node(
             b"catch_clause" => {
                 let saved = *scope;
                 *scope = cbm_scope_push(arena, saved);
-                cbm_java_process_walk_statement(ctx, node.as_raw());
+                java_process_statement(ctx, *node.as_raw());
                 node.named_children().for_each(child);
                 *scope = saved;
                 return;
             }
             _ => {}
         }
-        cbm_java_process_walk_statement(ctx, node.as_raw());
+        java_process_statement(ctx, *node.as_raw());
         if kind != c"block" {
             node.named_children().for_each(child);
         }
@@ -262,7 +261,7 @@ unsafe fn walk_node(
 /// The caller lends a live context and a node from its current tree,
 /// or a null Tree-sitter node.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_java_resolve_calls_in_node(
+pub(crate) unsafe extern "C" fn cbm_java_resolve_calls_in_node(
     ctx: *mut JavaContext,
     node: &RawNode,
 ) {
