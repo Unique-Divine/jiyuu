@@ -2500,7 +2500,7 @@ TEST(doclinks_cs_inherited) {
     PASS();
 }
 
-TEST(doclinks_cs_member_views) {
+TEST(doclinks_cs_unseen_parts_parity) {
     char tmp[] = "/tmp/cbm_dlcs_member_views_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
     const char project[] = "<Project Sdk=\"Microsoft.NET.Sdk\">\n</Project>\n";
@@ -2512,29 +2512,55 @@ TEST(doclinks_cs_member_views) {
                   "    public partial class Tool {\n"
                   "        public void Shared() { }\n"
                   "        public int this[int index] { get { return index; } }\n"
+                  "        /// <see cref=\"Only()\"/> <see cref=\"ForeignType.Inner\"/>\n"
+                  "        public void Refer() { }\n"
                   "    }\n"
                   "}\n");
     th_write_file(TH_PATH(tmp, "one/Part.cs"),
-                  "namespace Library { public partial class Tool { public void Only() { } } }");
+                  "namespace Library { public partial class Tool {\n"
+                  "    public void Only() { }\n"
+                  "    public class ForeignType { public class Inner { } }\n"
+                  "} }\n");
     th_write_file(TH_PATH(tmp, "one/Docs.cs"),
                   "using Library;\n"
                   "/// <see cref=\"Tool.Shared()\"/> <see cref=\"Tool.Only()\"/>\n"
                   "/// <see cref=\"Tool.get_Item\"/>\n"
+                  "/// <see cref=\"Tool.ForeignType\"/>\n"
                   "public class Docs { }\n");
     th_write_file(TH_PATH(tmp, "two/Docs.cs"),
                   "using Library;\n"
                   "/// <see cref=\"Tool.Shared()\"/> <see cref=\"Tool.Only()\"/>\n"
+                  "/// <see cref=\"Tool.ForeignType\"/> <see cref=\"Tool.NotThere()\"/>\n"
                   "public class Docs { }\n");
 
     char db[512];
+    char c_db[512];
     snprintf(db, sizeof(db), "%s/graph.db", tmp);
+    snprintf(c_db, sizeof(c_db), "%s/graph-c.db", tmp);
+    cbm_doclink_cs_test_work_reset();
     ASSERT_EQ(dm_index(tmp, db, NULL), 0);
+    uint64_t rust_work = cbm_doclink_cs_test_work();
+    cbm_doclink_cs_test_work_reset();
+    cbm_doclink_cs_test_use_c_unseen_parts(true);
+    int rc = dm_index(tmp, c_db, NULL);
+    cbm_doclink_cs_test_use_c_unseen_parts(false);
+    ASSERT_EQ(rc, 0);
+    ASSERT_EQ(rust_work, cbm_doclink_cs_test_work());
+    char *rust = dm_doclink_state(db);
+    char *c = dm_doclink_state(c_db);
+    ASSERT_NOT_NULL(rust);
+    ASSERT_NOT_NULL(c);
+    ASSERT_STR_EQ(rust, c);
+    free(rust);
+    free(c);
 
     char props[256];
     int n;
     dm_edge(db, "one.Docs.Docs", "Core.Tool.Shared", props, sizeof(props), &n);
     ASSERT_EQ(n, 1);
     dm_edge(db, "one.Docs.Docs", "Part.Tool.Only", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    dm_edge(db, "one.Docs.Docs", "Part.Tool.ForeignType", props, sizeof(props), &n);
     ASSERT_EQ(n, 1);
     dm_edge(db, "two.Docs.Docs", "Core.Tool.Shared", props, sizeof(props), &n);
     ASSERT_EQ(n, 1);
@@ -2543,6 +2569,19 @@ TEST(doclinks_cs_member_views) {
     ASSERT_STR_EQ(reason, "graph_gap");
     dm_row(db, "two/Docs.cs", "Tool.Only()", reason, sizeof(reason), NULL, 0);
     ASSERT_STR_EQ(reason, "ambiguous");
+    dm_row(db, "two/Docs.cs", "Tool.ForeignType", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "ambiguous");
+    dm_row(db, "two/Docs.cs", "Tool.NotThere()", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "missing");
+    dm_row(db, "shared/Core.cs", "Only()", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "ambiguous");
+    dm_row(db, "shared/Core.cs", "ForeignType.Inner", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "ambiguous");
+    const char *ordered = "SELECT count(*) FROM doc_link_unresolved a "
+                          "JOIN doc_link_unresolved b ON a.rowid < b.rowid "
+                          "WHERE a.raw = 'Tool.Only()' AND b.raw = 'Tool.ForeignType'";
+    ASSERT_EQ(dm_count(db, ordered), 1);
+    ASSERT_EQ(dm_count(c_db, ordered), 1);
     th_cleanup(tmp);
     PASS();
 }
@@ -2820,7 +2859,7 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_cs_local_memo);
     RUN_TEST(doclinks_cs_unit_memo);
     RUN_TEST(doclinks_cs_inherited);
-    RUN_TEST(doclinks_cs_member_views);
+    RUN_TEST(doclinks_cs_unseen_parts_parity);
     RUN_TEST(doclinks_cs_link_dispatch);
     RUN_TEST(doclinks_cs_project_usings);
     RUN_TEST(doclinks_cs_scope_open);
