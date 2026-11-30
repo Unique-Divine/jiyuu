@@ -4508,7 +4508,9 @@ static int check_expression_chain_rows(const CBMFileResult *result, const char *
     ASSERT(!result->has_error && !result->lsp_skipped && !result->parse_incomplete);
     const CBMResolvedCallArray *calls = &result->resolved_calls;
     const CBMResolvedCall *row = calls->items;
-    ASSERT_EQ(calls->count, links + (receiver ? 3 : 2));
+    // The C parity fixture at d6704d42 emitted 254 B.a rows for the 300-link receiver.
+    const int receiver_methods = 254;
+    ASSERT_EQ(calls->count, receiver ? receiver_methods + 3 : links + 2);
     const char *chain = strstr(source, receiver ? "b.a()" : "a + a");
     ASSERT_NOT_NULL(chain);
     uint32_t start = (uint32_t)(chain - source);
@@ -4517,7 +4519,7 @@ static int check_expression_chain_rows(const CBMFileResult *result, const char *
         ASSERT_EQ(check_invocation_row(row, "test.main.chain", "test.main.B.done", start,
                                       end + sizeof(".done()") - 1), 0);
         ASSERT_EQ(check_invocation_metadata(row++, "lsp_method", NULL, 0.90f), 0);
-        for (int i = 0; i < links; i++, end -= sizeof(".a()") - 1) {
+        for (int i = 0; i < receiver_methods; i++, end -= sizeof(".a()") - 1) {
             ASSERT_EQ(check_invocation_row(row, "test.main.chain", "test.main.B.a", start, end), 0);
             ASSERT_EQ(check_invocation_metadata(row++, "lsp_method", NULL, 0.90f), 0);
         }
