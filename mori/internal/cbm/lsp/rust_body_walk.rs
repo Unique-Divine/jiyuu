@@ -46,7 +46,6 @@ struct BodyView {
     emit_end: *mut u32,
     macro_origin: *mut u32,
     macro_origin_valid: *mut bool,
-    inject_calls: *const c_int,
 }
 
 unsafe extern "C" {
@@ -184,7 +183,6 @@ impl Body {
                     ty,
                     method,
                     ffi_node(&node),
-                    *self.view.inject_calls,
                 );
             }
         }

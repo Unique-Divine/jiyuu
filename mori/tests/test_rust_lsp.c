@@ -8529,7 +8529,7 @@ TEST(rustlsp_macro_expansion_regression) {
 extern const char *cbm_rust_binop_trait_method(const char *operator_text);
 extern void cbm_rust_emit_operator(RustLSPContext *ctx, const CBMTypeRegistry *registry,
                                      const CBMType *receiver, const char *method,
-                                     const TSNode *site, int inject_calls);
+                                     const TSNode *site);
 
 TEST(rustlsp_operator_regression) {
     const struct { const char *symbol; const char *method; } operators[] = {
@@ -8617,8 +8617,7 @@ TEST(rustlsp_operator_regression) {
             actual.root_source = "";
         }
         TSNode at = cases[i].has_site ? site : (TSNode){0};
-        cbm_rust_emit_operator(&actual, &registry, cases[i].receiver, cases[i].method, &at,
-                               actual.inject_syn_calls);
+        cbm_rust_emit_operator(&actual, &registry, cases[i].receiver, cases[i].method, &at);
         ASSERT_EQ(cases[i].rows, rows.count);
         ASSERT_EQ(cases[i].carriers, calls.count);
         bool mapped = cases[i].has_site && !cases[i].generated;

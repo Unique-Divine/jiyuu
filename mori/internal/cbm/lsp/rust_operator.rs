@@ -52,7 +52,6 @@ pub(super) unsafe extern "C" fn cbm_rust_emit_operator(
     receiver: Type,
     method: Name,
     site: &RawNode,
-    inject_calls: c_int,
 ) {
     if ctx.is_null() || receiver.is_null() || method.is_null() {
         return;
@@ -99,6 +98,6 @@ pub(super) unsafe extern "C" fn cbm_rust_emit_operator(
             )
         };
         let range = mapped.then_some((start, end));
-        emit_operator(ctx, CStr::from_ptr(callee), range, inject_calls);
+        emit_operator(ctx, CStr::from_ptr(callee), range);
     }
 }

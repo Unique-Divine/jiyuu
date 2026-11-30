@@ -693,7 +693,7 @@ typedef struct {
     uint32_t site_start;
     uint32_t site_end;
     int synthetic_count;
-    bool inject_synthetic;
+    int injection_depth;
     bool has_resolved_calls;
 } RustOutputView;
 
@@ -737,7 +737,7 @@ RustOutputView cbm_rust_output_view(RustLSPContext *ctx) {
         .site_start = ctx->emit_site_start_byte,
         .site_end = ctx->emit_site_end_byte,
         .synthetic_count = ctx->syn_calls ? ctx->syn_calls->count : -1,
-        .inject_synthetic = ctx->inject_syn_calls > 0,
+        .injection_depth = ctx->inject_syn_calls,
         .has_resolved_calls = ctx->resolved_calls != NULL,
     };
 }
@@ -834,7 +834,6 @@ typedef struct {
     uint32_t *emit_end;
     uint32_t *macro_origin;
     bool *macro_origin_valid;
-    const int *inject_calls;
 } RustBodyView;
 
 RustBodyView cbm_rust_body_view(RustLSPContext *ctx) {
@@ -850,7 +849,6 @@ RustBodyView cbm_rust_body_view(RustLSPContext *ctx) {
         .emit_end = &ctx->emit_site_end_byte,
         .macro_origin = &ctx->macro_origin_byte,
         .macro_origin_valid = &ctx->macro_origin_valid,
-        .inject_calls = &ctx->inject_syn_calls,
     };
 }
 
