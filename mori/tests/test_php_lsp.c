@@ -599,9 +599,18 @@ TEST(phplsp_trait_method_flattened) {
         "    public function run(): void { $this->shared(); }\n"
         "}\n";
     CBMFileResult *r = extract_php(src);
-    ASSERT(r);
-    ASSERT(require_resolved(r, "C.run", "C.shared") >= 0 ||
-           require_resolved(r, "C.run", "T.shared") >= 0);
+    ASSERT_NOT_NULL(r);
+    ASSERT_EQ(r->resolved_calls.count, 1);
+    const CBMResolvedCall *call = &r->resolved_calls.items[0];
+    ASSERT_STR_EQ(call->caller_qn, "test.main.C.run");
+    ASSERT_STR_EQ(call->callee_qn, "test.main.C.shared");
+    ASSERT_STR_EQ(call->strategy, "php_method_typed");
+    ASSERT_FLOAT_EQ(call->confidence, 0.95f, 0.0);
+    ASSERT_EQ(call->kind, CBM_RESOLVED_INVOCATION);
+    const char *site = strstr(src, "$this->shared()");
+    ASSERT_NOT_NULL(site);
+    ASSERT_EQ(call->site_start_byte, (uint32_t)(site - src));
+    ASSERT_EQ(call->site_end_byte, call->site_start_byte + (uint32_t)strlen("$this->shared()"));
     cbm_free_result(r);
     PASS();
 }
