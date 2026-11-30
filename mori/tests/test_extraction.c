@@ -4352,6 +4352,30 @@ TEST(swift_wrapped_trailing_closure_keeps_one_complete_call) {
     PASS();
 }
 
+TEST(swift_constructor_assignment_with_recovered_declaration) {
+    const char *source = "let ready = Widget()\nlet incomplete =\n";
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, cbm_ts_language(CBM_LANG_SWIFT)));
+    TSTree *tree = cbm_parse_source(parser, source, (uint32_t)strlen(source), (TSParseOptions){0});
+    ASSERT_NOT_NULL(tree);
+    ASSERT_TRUE(ts_node_has_error(ts_tree_root_node(tree)));
+    ts_tree_delete(tree);
+    ts_parser_delete(parser);
+
+    CBMFileResult *r = extract(source, CBM_LANG_SWIFT, "t", "Recovery.swift");
+    ASSERT_NOT_NULL(r);
+    ASSERT_EQ(1, r->type_assigns.count);
+    const CBMTypeAssign *binding = &r->type_assigns.items[0];
+    ASSERT_STR_EQ("ready", binding->var_name);
+    ASSERT_STR_EQ("Widget", binding->type_name);
+    ASSERT_TRUE(binding->constructed);
+    ASSERT_EQ(sizeof("let ready = ") - 1, binding->value_start_byte);
+    ASSERT_EQ(sizeof("let ready = Widget()") - 1, binding->value_end_byte);
+    cbm_free_result(r);
+    PASS();
+}
+
 TEST(swift_selector_expands_only_lexical_function_aliases) {
     CBMFileResult *r =
         extract("typealias Plain = () -> Void\nstruct Payload {}\n"
@@ -16984,6 +17008,7 @@ SUITE(extraction) {
     RUN_TEST(swift_conditional_retry_keeps_the_better_parse_issue2061);
     RUN_TEST(swift_uncapped_selectors_keep_nested_return_types);
     RUN_TEST(swift_wrapped_trailing_closure_keeps_one_complete_call);
+    RUN_TEST(swift_constructor_assignment_with_recovered_declaration);
     RUN_TEST(swift_selector_expands_only_lexical_function_aliases);
     RUN_TEST(swift_multiple_trailing_closure_extraction);
     RUN_TEST(swift_trailing_closure_boundaries_survive_compact_and_spill);
