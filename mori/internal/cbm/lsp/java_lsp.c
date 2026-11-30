@@ -238,33 +238,6 @@ JavaEnclosingClasses cbm_java_enclosing_classes(JavaLSPContext *ctx) {
     };
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-void cbm_java_push_enclosing_class_c(JavaLSPContext *ctx, const char *class_qn);
-void cbm_java_pop_enclosing_class_c(JavaLSPContext *ctx);
-
-void cbm_java_push_enclosing_class_c(JavaLSPContext *ctx, const char *class_qn) {
-    if (ctx->enclosing_class_depth >= ctx->enclosing_class_cap) {
-        int new_cap = ctx->enclosing_class_cap == 0 ? 8 : ctx->enclosing_class_cap * 2;
-        const char **arr =
-            (const char **)cbm_arena_alloc(ctx->arena, (size_t)new_cap * sizeof(*arr));
-        if (!arr)
-            return;
-        if (ctx->enclosing_class_depth > 0) {
-            memcpy(arr, ctx->enclosing_class_stack,
-                   (size_t)ctx->enclosing_class_depth * sizeof(*arr));
-        }
-        ctx->enclosing_class_stack = arr;
-        ctx->enclosing_class_cap = new_cap;
-    }
-    ctx->enclosing_class_stack[ctx->enclosing_class_depth++] = class_qn;
-}
-
-void cbm_java_pop_enclosing_class_c(JavaLSPContext *ctx) {
-    if (ctx->enclosing_class_depth > 0)
-        ctx->enclosing_class_depth--;
-}
-#endif
-
 /* ── Type-AST → CBMType ───────────────────────────────────────────── */
 
 static const CBMType *parse_type_arguments(JavaLSPContext *ctx, TSNode targs_node);
