@@ -762,6 +762,7 @@ const CBMType *java_parse_signature_text(CBMArena *a, const char *text, const ch
     return cbm_java_parse_signature_text(a, text, parent_class, module_qn, reg, &names);
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 typedef struct {
     const char *parent_class;
     const char *module_qn;
@@ -774,6 +775,19 @@ static const CBMType *java_signature_parse_type(CBMArena *arena, const char *tex
     return java_parse_signature_text(arena, text, ctx ? ctx->parent_class : NULL,
                                  ctx ? ctx->module_qn : NULL, ctx ? ctx->registry : NULL);
 }
+
+const CBMType **cbm_java_file_signature_params_c(CBMArena *arena, const char **texts, int count,
+                                                 const char *parent, const char *module,
+                                                 const CBMTypeRegistry *reg);
+
+const CBMType **cbm_java_file_signature_params_c(CBMArena *arena, const char **texts, int count,
+                                                 const char *parent, const char *module,
+                                                 const CBMTypeRegistry *reg) {
+    JavaSignatureParseContext ctx = {.parent_class = parent, .module_qn = module, .registry = reg};
+    return cbm_type_materialize_signature_params(arena, texts, count, java_signature_parse_type,
+                                                 &ctx);
+}
+#endif
 
 typedef struct {
     const char *qualified;
@@ -798,9 +812,6 @@ JavaFileDef cbm_java_file_def(const CBMDefinition *defs, int index);
 void cbm_java_add_file_type(CBMTypeRegistry *reg, const char *qualified, const char *name,
                             const char *namespace_qn, bool interface, const char **embedded);
 JavaFileOwnType cbm_java_file_own_type(CBMTypeRegistry *reg, const char *qualified);
-const CBMType **cbm_java_file_signature_params(CBMArena *arena, const char **texts, int count,
-                                               const char *parent, const char *module,
-                                               const CBMTypeRegistry *reg);
 void cbm_java_add_file_func(CBMTypeRegistry *reg, CBMArena *arena, const char *qualified,
                             const char *name, const char *receiver, const char **param_names,
                             const CBMType **params, const CBMType **returns);
@@ -840,14 +851,6 @@ JavaFileOwnType cbm_java_file_own_type(CBMTypeRegistry *reg, const char *qualifi
     CBMRegisteredType *slot = cbm_registry_first_own_type(reg, qualified);
     return slot ? (JavaFileOwnType){.bases = &slot->embedded_types, .interface = slot->is_interface}
                 : (JavaFileOwnType){0};
-}
-
-const CBMType **cbm_java_file_signature_params(CBMArena *arena, const char **texts, int count,
-                                               const char *parent, const char *module,
-                                               const CBMTypeRegistry *reg) {
-    JavaSignatureParseContext ctx = {.parent_class = parent, .module_qn = module, .registry = reg};
-    return cbm_type_materialize_signature_params(arena, texts, count, java_signature_parse_type,
-                                                 &ctx);
 }
 
 void cbm_java_add_file_func(CBMTypeRegistry *reg, CBMArena *arena, const char *qualified,
