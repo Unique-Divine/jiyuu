@@ -17639,6 +17639,126 @@ TEST(clsp_issue1527_memo_allocation_failure_is_reported) {
 
 extern const TSLanguage *tree_sitter_cpp(void);
 
+TEST(clsp_adl_namespace_extraction) {
+    static const struct {
+        const char *qualified;
+        const char *expected;
+    } cases[] = {
+        {NULL, NULL},
+        {"Widget", NULL},
+        {".Widget", NULL},
+        {"lib.Widget", "lib"},
+        {"lib.detail.Widget", "lib.detail"},
+        {"lib.", "lib"},
+    };
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const char *c = cbm_c_lsp_test_adl_namespace(&arena, cases[i].qualified, true);
+        const char *rust = cbm_c_lsp_test_adl_namespace(&arena, cases[i].qualified, false);
+        ASSERT_STR_EQ(rust, c);
+        ASSERT_STR_EQ(rust, cases[i].expected);
+    }
+    ASSERT_NULL(cbm_c_lsp_test_adl_namespace(NULL, "lib.Widget", true));
+    ASSERT_NULL(cbm_c_lsp_test_adl_namespace(NULL, "lib.Widget", false));
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+static int check_clsp_adl_pair(CLSPContext *ctx, TSNode call, const char *name,
+                               const char *expected) {
+    const char *c = cbm_c_lsp_test_adl_resolve(ctx, name, call, true);
+    const char *rust = cbm_c_lsp_test_adl_resolve(ctx, name, call, false);
+    ASSERT_STR_EQ(rust, c);
+    ASSERT_STR_EQ(rust, expected);
+    return 0;
+}
+
+TEST(clsp_adl_namespace_order) {
+    const char *source = "void f() { invoke(missing, local, first, second); invoke(); }";
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_cpp()));
+    TSTree *tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)strlen(source));
+    ts_parser_delete(parser);
+    ASSERT_NOT_NULL(tree);
+    TSNode function = ts_node_named_child(ts_tree_root_node(tree), 0);
+    TSNode body = ts_node_child_by_field_name(function, "body", 4);
+    TSNode call = ts_node_named_child(ts_node_named_child(body, 0), 0);
+    TSNode empty_call = ts_node_named_child(ts_node_named_child(body, 1), 0);
+    ASSERT_STR_EQ(ts_node_type(call), "call_expression");
+    ASSERT_STR_EQ(ts_node_type(empty_call), "call_expression");
+
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    const CBMRegisteredFunc functions[] = {
+        {.qualified_name = "one.run", .short_name = "run"},
+        {.qualified_name = "mod.one.run", .short_name = "run"},
+        {.qualified_name = "mod.one.retry", .short_name = "retry"},
+        {.qualified_name = "two.retry", .short_name = "retry"},
+        {.qualified_name = "two.later", .short_name = "later"},
+    };
+    for (size_t i = 0; i < sizeof(functions) / sizeof(functions[0]); i++)
+        cbm_registry_add_func(&registry, functions[i]);
+    cbm_registry_finalize(&registry);
+
+    CLSPContext ctx;
+    c_lsp_init(&ctx, &arena, source, (int)strlen(source), &registry, "mod", true, NULL);
+    cbm_scope_bind(ctx.current_scope, "local", cbm_type_named(&arena, "Unqualified"));
+    const CBMType *first = cbm_type_named(&arena, "one.First");
+    cbm_scope_bind(ctx.current_scope, "first", cbm_type_reference(&arena, first));
+    cbm_scope_bind(ctx.current_scope, "second", cbm_type_named(&arena, "two.Second"));
+    ASSERT_EQ(check_clsp_adl_pair(&ctx, call, "run", "one.run"), 0);
+    ASSERT_EQ(check_clsp_adl_pair(&ctx, call, "retry", "mod.one.retry"), 0);
+    ASSERT_EQ(check_clsp_adl_pair(&ctx, call, "later", "two.later"), 0);
+    ASSERT_EQ(check_clsp_adl_pair(&ctx, call, NULL, NULL), 0);
+    ASSERT_EQ(check_clsp_adl_pair(&ctx, empty_call, "run", NULL), 0);
+    ctx.cpp_mode = false;
+    ASSERT_EQ(check_clsp_adl_pair(&ctx, call, "run", NULL), 0);
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+    PASS();
+}
+
+TEST(clsp_adl_unique_namespace_limit) {
+    const char *source = "void f() { invoke(a, a, b, c, d, e, f, g, h, i); }";
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_cpp()));
+    TSTree *tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)strlen(source));
+    ts_parser_delete(parser);
+    ASSERT_NOT_NULL(tree);
+    TSNode function = ts_node_named_child(ts_tree_root_node(tree), 0);
+    TSNode body = ts_node_child_by_field_name(function, "body", 4);
+    TSNode call = ts_node_named_child(ts_node_named_child(body, 0), 0);
+    ASSERT_STR_EQ(ts_node_type(call), "call_expression");
+
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    cbm_registry_add_func(&registry, (CBMRegisteredFunc){
+                                        .qualified_name = "n7.run", .short_name = "run"});
+    cbm_registry_add_func(&registry, (CBMRegisteredFunc){
+                                        .qualified_name = "n8.extra", .short_name = "extra"});
+    cbm_registry_finalize(&registry);
+
+    CLSPContext ctx;
+    c_lsp_init(&ctx, &arena, source, (int)strlen(source), &registry, "mod", true, NULL);
+    static const char *const names[] = {"a", "b", "c", "d", "e", "f", "g", "h", "i"};
+    for (int i = 0; i < 9; i++) {
+        const char *qn = cbm_arena_sprintf(&arena, "n%d.Type", i);
+        cbm_scope_bind(ctx.current_scope, names[i], cbm_type_named(&arena, qn));
+    }
+    ASSERT_EQ(check_clsp_adl_pair(&ctx, call, "run", "n7.run"), 0);
+    ASSERT_EQ(check_clsp_adl_pair(&ctx, call, "extra", NULL), 0);
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+    PASS();
+}
+
 TEST(clsp_chain_stack_growth) {
     uint8_t identities[130] = {0};
     CBMArena arena;
@@ -18386,6 +18506,9 @@ SUITE(c_lsp) {
     RUN_TEST(clsp_abseil_status_or);
     RUN_TEST(clsp_spdlog_logger);
     RUN_TEST(clsp_qtqstring);
+    RUN_TEST(clsp_adl_namespace_extraction);
+    RUN_TEST(clsp_adl_namespace_order);
+    RUN_TEST(clsp_adl_unique_namespace_limit);
     RUN_TEST(clsp_adl_swap);
     RUN_TEST(clsp_adl_operator_free_func);
     RUN_TEST(clsp_adl_std_sort);
