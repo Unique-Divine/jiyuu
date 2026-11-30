@@ -8303,6 +8303,7 @@ TEST(rustlsp_value_type_regression) {
         {"match true { true => 1u64, false => 2 }", u64, NULL},
         {"{ let x = false; }", unit, NULL},
         {"{ let x = false; 1u64 }", u64, NULL},
+        {"{ let x = false; 1u64 /* trailing comment */ }", u64, NULL},
         {"loop {}", unit, NULL},
         {"|| 1u64", cbm_type_func(&arena, NULL, NULL, NULL), NULL},
         {"return", cbm_type_builtin(&arena, "!"), NULL},
