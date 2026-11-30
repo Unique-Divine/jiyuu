@@ -52,22 +52,25 @@ unsafe extern "C" fn cbm_kotlin_select_navigation_member(
 ) {
     // SAFETY: The caller lends the tree and output slot.
     unsafe {
-        let selector =
-            BorrowedNode::from_root(nav)
-                .named_children()
-                .last()
-                .map(|last| {
-                    if last.kind() == c"navigation_suffix" {
-                        last.named_children()
-                            .find(|child| child.kind() == c"simple_identifier")
-                            .unwrap_or(last)
-                    } else {
-                        last
-                    }
-                });
+        let selector = navigation_member(BorrowedNode::from_root(nav));
         ffi_output::write(
             out,
             selector.map_or(RawNode::NULL, |node| *node.as_raw()),
         );
+    }
+}
+
+pub(crate) fn navigation_member(
+    nav: BorrowedNode<'_>,
+) -> Option<BorrowedNode<'_>> {
+    let last = nav.named_children().last()?;
+    if last.kind() == c"navigation_suffix" {
+        Some(
+            last.named_children()
+                .find(|child| child.kind() == c"simple_identifier")
+                .unwrap_or(last),
+        )
+    } else {
+        Some(last)
     }
 }

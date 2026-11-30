@@ -328,3 +328,31 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_register_lsp_defs(
         }
     }
 }
+
+/// # Safety
+/// The caller lends the live map and both names. An entry borrows the registry
+/// arena and its definition rows.
+pub(crate) unsafe fn cross_field_qn(
+    map: *const HashTable,
+    owner: Name,
+    member: Name,
+) -> Name {
+    if map.is_null() {
+        return ptr::null();
+    }
+    // SAFETY: The native table and its receiver field arrays remain live.
+    unsafe {
+        let Some(fields) = cbm_ht_get(map, owner).cast::<FieldList>().as_ref()
+        else {
+            return ptr::null();
+        };
+        let member = CStr::from_ptr(member);
+        for i in 0..fields.count as usize {
+            let name = *fields.names.add(i);
+            if !name.is_null() && CStr::from_ptr(name) == member {
+                return *fields.qns.add(i);
+            }
+        }
+        ptr::null()
+    }
+}

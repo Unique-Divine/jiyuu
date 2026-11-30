@@ -490,6 +490,10 @@ mod kotlin_call_walk;
 mod kotlin_call_dispatch;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_navigation.rs"]
+mod kotlin_navigation;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/kotlin_bare_call.rs"]
 mod kotlin_bare_call;
 

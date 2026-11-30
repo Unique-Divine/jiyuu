@@ -37,10 +37,11 @@ struct BoundCall {
 
 unsafe extern "C" {
     fn cbm_type_is_unknown(ty: Type) -> bool;
-    fn cbm_kotlin_bare_signature_return(function: *const RegisteredFunc)
-    -> Type;
+    pub(crate) fn cbm_kotlin_bare_signature_return(
+        function: *const RegisteredFunc,
+    ) -> Type;
     fn cbm_kotlin_bare_bound_call(ty: Type) -> BoundCall;
-    fn cbm_kotlin_emit_bare_call(
+    pub(crate) fn cbm_kotlin_emit_bare_call(
         ctx: *mut KotlinContext,
         call: &RawNode,
         target: Name,

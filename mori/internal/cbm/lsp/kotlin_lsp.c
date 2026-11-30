@@ -1704,8 +1704,61 @@ static const CBMType *kt_eval_navigation_expression_type(KotlinLSPContext *ctx, 
     return kt_eval_navigation_expression_type_at(ctx, node, node);
 }
 
+typedef struct {
+    CBMArena *arena;
+    const CBMTypeRegistry *registry;
+    const CBMHashTable *fields;
+    const char *class_qn;
+    const char *super_qn;
+    const CBMType *const *it_type;
+} KotlinNavigationView;
+
+extern const CBMType *cbm_kotlin_evaluate_navigation(KotlinLSPContext *ctx,
+                                                      const KotlinNavigationView *view,
+                                                      const TSNode *node, const TSNode *site);
+bool cbm_kotlin_navigation_is_object(const CBMTypeRegistry *registry, const char *owner);
+void cbm_kotlin_navigation_delegate(KotlinLSPContext *ctx, const char *member, const char *owner,
+                                     const TSNode *node, const TSNode *selector);
+void cbm_kotlin_emit_navigation_property(KotlinLSPContext *ctx, const char *owner,
+                                          const char *target, const TSNode *selector);
+const CBMType *cbm_kotlin_evaluate_navigation_c(KotlinLSPContext *ctx, const TSNode *node,
+                                                const TSNode *site);
+
+bool cbm_kotlin_navigation_is_object(const CBMTypeRegistry *registry, const char *owner) {
+    const CBMRegisteredType *type = cbm_registry_lookup_type(registry, owner);
+    return type && type->is_object;
+}
+
+void cbm_kotlin_navigation_delegate(KotlinLSPContext *ctx, const char *member, const char *owner,
+                                     const TSNode *node, const TSNode *selector) {
+    cbm_ffi_ts_node_written(node);
+    cbm_ffi_ts_node_written(selector);
+    kt_emit_delegate_access(ctx, member, owner, *node, *selector);
+}
+
+void cbm_kotlin_emit_navigation_property(KotlinLSPContext *ctx, const char *owner,
+                                          const char *target, const TSNode *selector) {
+    cbm_ffi_ts_node_written(selector);
+    if (ctx->debug) {
+        fprintf(stderr, "[kotlin_lsp] KTPROP recv_qn=%s prop_qn=%s\n", owner, target);
+    }
+    kt_emit_resolved_kind_at(ctx, target, "lsp_kt_property_ref", KT_CONF_METHOD,
+                             CBM_RESOLVED_CALL_REFERENCE, *selector);
+}
+
 static const CBMType *kt_eval_navigation_expression_type_at(KotlinLSPContext *ctx, TSNode node,
                                                             TSNode site) {
+    const KotlinNavigationView view = {
+        ctx->arena, ctx->registry, ctx->cross_field_map, ctx->enclosing_class_qn,
+        ctx->enclosing_super_qn, &ctx->it_type,
+    };
+    return cbm_kotlin_evaluate_navigation(ctx, &view, &node, &site);
+}
+
+const CBMType *cbm_kotlin_evaluate_navigation_c(KotlinLSPContext *ctx, const TSNode *navigation,
+                                                const TSNode *occurrence) {
+    TSNode node = *navigation;
+    TSNode site = *occurrence;
     /* navigation_expression: <expr> ('.'|'?.'|'!!.') (simple_identifier | navigation_suffix) */
     uint32_t nc = ts_node_named_child_count(node);
     if (nc < 2) {
