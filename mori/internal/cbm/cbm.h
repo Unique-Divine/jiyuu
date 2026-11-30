@@ -1484,9 +1484,9 @@ void cbm_extract_nextjs_routes(CBMExtractCtx *ctx);
  * "${...}") to a single "{}" token so that client call sites, server handlers
  * and OpenAPI operations rendezvous on the same Route QN regardless of
  * framework syntax. Parameter names are intentionally discarded ("/u/{id}" and
- * "/u/{slug}" both canonicalize to "/u/{}"). The result never exceeds the
- * input length, so out_sz >= strlen(in) + 1 always suffices. Returns out.
- * (route_path.c) */
+ * "/u/{slug}" both canonicalize to "/u/{}"). An unmatched opener can expand,
+ * as with "/<" becoming "/{}". Output stops before a placeholder that would
+ * not fit with the terminating NUL. Returns out. */
 const char *cbm_route_canon_path(const char *in, char *out, size_t out_sz);
 
 // Single-pass unified extraction (replaces the 7 calls above except defs+imports).
