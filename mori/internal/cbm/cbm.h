@@ -1455,7 +1455,6 @@ const char *cbm_php_mask_inline_html(CBMArena *arena, const char *source, int so
 void cbm_extract_imports(CBMExtractCtx *ctx);
 void cbm_extract_usages(CBMExtractCtx *ctx);
 void cbm_extract_semantic(CBMExtractCtx *ctx);
-void cbm_extract_type_refs(CBMExtractCtx *ctx);
 void cbm_extract_channels(CBMExtractCtx *ctx);
 /* Diagrams (diagram.c): a Diagram definition per diagram -- a Markdown, reST
  * or AsciiDoc block, or a diagram file -- with a DiagramElement definition per
@@ -1473,11 +1472,6 @@ void cbm_extract_diagram_file(CBMExtractCtx *ctx);
  * a doc link per operationId. Self-gated: openapi.json / swagger.json, and YAML
  * or JSON files whose root says `openapi` or `swagger`. */
 void cbm_extract_openapi(CBMExtractCtx *ctx);
-
-/* Next.js App Router route handlers (extract_nextjs.c): the HTTP verb Functions
- * a route file exports carry the route path its directories name. Self-gated:
- * TS / JS route.ts and route.js under app/ or src/app/. */
-void cbm_extract_nextjs_routes(CBMExtractCtx *ctx);
 
 /* Canonicalize route-path parameter placeholders (":id", "{id}", "<id>",
  * "${...}") to a single "{}" token so that client call sites, server handlers
