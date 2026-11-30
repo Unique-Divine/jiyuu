@@ -636,6 +636,10 @@ JavaDispatchType cbm_java_dispatch_type(const CBMRegisteredType *row);
 JavaDispatchType cbm_java_dispatch_type_at(const CBMTypeRegistry *registry, int i);
 JavaDispatchFunc cbm_java_dispatch_func(const CBMRegisteredFunc *row);
 bool cbm_java_registry_project_prefix_exists(const CBMTypeRegistry *base, const char *prefix);
+const CBMTypeRegistry *cbm_java_registry_fallback(const CBMTypeRegistry *registry);
+extern bool cbm_java_registry_project_prefix_exists_rust(const CBMTypeRegistry *base,
+                                                         const char *prefix, CBMArena *scratch,
+                                                         CBMQNPrefixIter *iter);
 void cbm_java_push_call(CBMResolvedCallArray *out, CBMArena *arena, const CBMResolvedCall *row);
 
 JavaDispatchType cbm_java_dispatch_type(const CBMRegisteredType *row) {
@@ -662,7 +666,18 @@ void cbm_java_push_call(CBMResolvedCallArray *out, CBMArena *arena, const CBMRes
     cbm_resolvedcall_push(out, arena, *row);
 }
 
-bool cbm_java_registry_project_prefix_exists(const CBMTypeRegistry *base, const char *prefix) {
+const CBMTypeRegistry *cbm_java_registry_fallback(const CBMTypeRegistry *registry) {
+    return registry->fallback;
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+static _Thread_local bool java_use_c_project_prefix;
+
+void cbm_java_test_use_c_project_prefix(bool use_c) {
+    java_use_c_project_prefix = use_c;
+}
+
+static bool java_registry_project_prefix_exists_c(const CBMTypeRegistry *base, const char *prefix) {
     CBMArena scratch;
     cbm_arena_init(&scratch);
     CBMQNPrefixIter it;
@@ -677,6 +692,20 @@ bool cbm_java_registry_project_prefix_exists(const CBMTypeRegistry *base, const 
             project = java_is_project_type(&reg->types[ti]);
         }
     }
+    cbm_arena_destroy(&scratch);
+    return project;
+}
+#endif
+
+bool cbm_java_registry_project_prefix_exists(const CBMTypeRegistry *base, const char *prefix) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (java_use_c_project_prefix)
+        return java_registry_project_prefix_exists_c(base, prefix);
+#endif
+    CBMArena scratch;
+    cbm_arena_init(&scratch);
+    CBMQNPrefixIter iter;
+    bool project = cbm_java_registry_project_prefix_exists_rust(base, prefix, &scratch, &iter);
     cbm_arena_destroy(&scratch);
     return project;
 }

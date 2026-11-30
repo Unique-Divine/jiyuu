@@ -120,6 +120,10 @@ void java_lsp_add_import(JavaLSPContext *ctx, const char *local_name, const char
 
 /* ── Walking / resolution ─────────────────────────────────────────── */
 
+#ifdef CBM_ENABLE_TEST_SEAMS
+void cbm_java_test_use_c_project_prefix(bool use_c);
+#endif
+
 void java_lsp_process_file(JavaLSPContext *ctx, TSNode root);
 
 /* Populate the file registry from extracted definitions. */
