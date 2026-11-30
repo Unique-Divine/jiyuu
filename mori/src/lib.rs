@@ -494,6 +494,26 @@ mod kotlin_when_smart_cast;
 mod kotlin_statement;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_call_walk.rs"]
+mod kotlin_call_walk;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_function_body.rs"]
+mod kotlin_function_body;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_top_level_walk.rs"]
+mod kotlin_top_level_walk;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_process_file.rs"]
+mod kotlin_process_file;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_run_file.rs"]
+mod kotlin_run_file;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/kotlin_for_statement.rs"]
 mod kotlin_for_statement;
 
@@ -1001,6 +1021,10 @@ mod c_dedup_set;
 mod c_first_type_index;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/c_adl.rs"]
+mod c_adl;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/c_chain_operand.rs"]
 mod c_chain_operand;
 
@@ -1011,6 +1035,14 @@ mod c_chain_stack;
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/c_chain_walk.rs"]
 mod c_chain_walk;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/c_fp_binding.rs"]
+mod c_fp_binding;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/c_name_lookup.rs"]
+mod c_name_lookup;
 
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/csharp_imports.rs"]

@@ -7,6 +7,16 @@
 #include "../cbm.h"
 #include "go_lsp.h" // for CBMLSPDef, CBMResolvedCallArray
 
+// Function pointer targets keyed by lexical binding. A NULL target hides
+// any outer exact target of the same name.
+typedef struct {
+    const char **names;
+    const char **targets;
+    const CBMScope **scopes;
+    int count;
+    int capacity;
+} CBMCLSPFunctionPointers;
+
 // CLSPContext holds state for C/C++ expression type evaluation within a file.
 typedef struct {
     CBMArena *arena;
@@ -86,14 +96,7 @@ typedef struct {
     int test_owner_seen_count;
     bool test_owner_error;
 
-    // Function pointer targets: lexical binding -> exact target function QN.
-    // A NULL target is an explicitly unknown/ambiguous binding and must shadow
-    // any outer exact target of the same name.
-    const char **fp_var_names;
-    const char **fp_target_qns;
-    const CBMScope **fp_binding_scopes;
-    int fp_count;
-    int fp_cap;
+    CBMCLSPFunctionPointers fp_bindings;
 
     // Template parameter defaults for current template scope
     const char **template_param_names;       // e.g., ["T", "U"]
@@ -223,6 +226,15 @@ int cbm_c_lsp_test_type_first_find(const CTypeFirstIndex *ix, const CBMTypeRegis
 TSNode cbm_c_lsp_test_chain_operand(TSNode node, const char *source, int source_len);
 bool cbm_c_lsp_test_chain_push(CLSPContext *ctx, TSNode link);
 void cbm_c_lsp_test_chain_operands(CLSPContext *ctx, TSNode node);
+int cbm_c_lsp_test_find_fp_binding_index(CLSPContext *ctx, const char *name);
+void cbm_c_lsp_test_add_fp_target(CLSPContext *ctx, const char *name, const char *target);
+void cbm_c_lsp_test_update_fp_target(CLSPContext *ctx, const char *name, const char *target);
+const char *cbm_c_lsp_test_resolve_name(CLSPContext *ctx, const char *name, bool check_scope);
+const char *cbm_c_lsp_test_adl_resolve(CLSPContext *ctx, const char *name, TSNode node);
+const char *cbm_c_lsp_test_adl_namespace(CBMArena *arena, const char *qn);
+const char *cbm_c_lsp_test_exact_function_target(CLSPContext *ctx, TSNode node);
+const CBMType *cbm_c_lsp_test_resolve_type_name(CLSPContext *ctx, const char *name);
+const char *cbm_c_lsp_test_resolve_scope_class(CLSPContext *ctx, const char *name);
 // Field lookup through c_lsp.c's Rust bridge. field_name NULL
 // resolves the receiver type; field_type non-NULL receives the field's type
 // and the call returns NULL; otherwise the call returns the declaring type.
