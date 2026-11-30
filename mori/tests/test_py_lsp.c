@@ -4575,15 +4575,15 @@ TEST(pylsp_globals_rebinding) {
         "    def work(self): return 2\n"
         "def Alias(): return Callable()\n"
         "def use(): return Alias().work()\n";
-    CBMFileResult *result = extract_py(source);
-    ASSERT_NOT_NULL(result);
-    ASSERT(!result->has_error && !result->lsp_skipped);
     const char *construct = strstr(source, "return Callable()");
     const char *invoke = strstr(source, "return Alias().work()");
     ASSERT_NOT_NULL(construct);
     ASSERT_NOT_NULL(invoke);
     construct += strlen("return ");
     invoke += strlen("return ");
+    CBMFileResult *result = extract_py(source);
+    ASSERT_NOT_NULL(result);
+    bool complete = !result->has_error && !result->lsp_skipped;
     int constructors = 0, matching_constructors = 0;
     check_global_invocation(&result->resolved_calls, source, construct, strlen("Callable()"),
                             "test.main.Alias", "test.main.Callable",
@@ -4595,6 +4595,7 @@ TEST(pylsp_globals_rebinding) {
     check_global_invocation(&result->resolved_calls, source, invoke, strlen("Alias().work()"),
                             "test.main.use", "test.main.Callable.work", &methods, &matching_methods);
     cbm_free_result(result);
+    ASSERT(complete);
     ASSERT_EQ(constructors, 1);
     ASSERT_EQ(matching_constructors, 1);
     ASSERT_EQ(calls, 1);
@@ -4611,20 +4612,28 @@ TEST(pylsp_globals_wildcard) {
         "shadowed = target()\n"
         "def target(): return 2\n"
         "last = target()\n";
+    const char *assignments[] = {"before = ", "shadowed = ", "last = "};
+    enum { SITES = sizeof(assignments) / sizeof(*assignments) };
+    const char *sites[SITES];
+    for (size_t i = 0; i < SITES; i++) {
+        sites[i] = strstr(source, assignments[i]);
+        ASSERT_NOT_NULL(sites[i]);
+        sites[i] += strlen(assignments[i]);
+    }
     CBMFileResult *result = extract_py(source);
     ASSERT_NOT_NULL(result);
-    ASSERT(!result->has_error && !result->lsp_skipped);
-    const char *assignments[] = {"before = ", "shadowed = ", "last = "};
-    for (size_t i = 0; i < sizeof(assignments) / sizeof(*assignments); i++) {
-        const char *site = strstr(source, assignments[i]);
-        ASSERT_NOT_NULL(site);
-        int seen = 0, matching = 0;
-        check_global_invocation(&result->resolved_calls, source, site + strlen(assignments[i]), strlen("target()"),
-                                "test.main", "test.main.target", &seen, &matching);
-        ASSERT_EQ(seen, i == 0 ? 1 : 0);
-        ASSERT_EQ(matching, seen);
-    }
+    bool complete = !result->has_error && !result->lsp_skipped;
+    int seen[SITES] = {0};
+    int matching[SITES] = {0};
+    for (size_t i = 0; i < SITES; i++)
+        check_global_invocation(&result->resolved_calls, source, sites[i], strlen("target()"),
+                                "test.main", "test.main.target", &seen[i], &matching[i]);
     cbm_free_result(result);
+    ASSERT(complete);
+    for (size_t i = 0; i < SITES; i++) {
+        ASSERT_EQ(seen[i], i == 0 ? 1 : 0);
+        ASSERT_EQ(matching[i], seen[i]);
+    }
     PASS();
 }
 
