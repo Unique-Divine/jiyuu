@@ -377,7 +377,7 @@ bool cbm_php_dynamic_member_reference(PHPLSPContext *ctx, const TSNode *node) {
 }
 
 bool cbm_php_is_receiver_type(const CBMType *type);
-CBMScope *cbm_php_swap_scope(PHPLSPContext *ctx, CBMScope *scope);
+void cbm_php_set_scope(PHPLSPContext *ctx, CBMScope *scope);
 bool cbm_php_body_named_receiver(PHPLSPContext *ctx, const TSNode *node, const char **name);
 const char *cbm_php_body_swap_class(PHPLSPContext *ctx, const char *name);
 
@@ -385,10 +385,8 @@ bool cbm_php_is_receiver_type(const CBMType *type) {
     return type && (type->kind == CBM_TYPE_NAMED || type->kind == CBM_TYPE_TEMPLATE);
 }
 
-CBMScope *cbm_php_swap_scope(PHPLSPContext *ctx, CBMScope *scope) {
-    CBMScope *previous = ctx->current_scope;
+void cbm_php_set_scope(PHPLSPContext *ctx, CBMScope *scope) {
     ctx->current_scope = scope;
-    return previous;
 }
 
 typedef struct {
