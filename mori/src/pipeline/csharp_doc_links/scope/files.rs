@@ -22,7 +22,7 @@ pub(in crate::csharp_doc_links) struct File {
     unplaced: *mut Span,
     unplaced_count: c_int,
     pub(in crate::csharp_doc_links) regions: *mut Region,
-    region_count: c_int,
+    pub(in crate::csharp_doc_links) region_count: c_int,
     pub(in crate::csharp_doc_links) usings: *mut Using,
     pub(in crate::csharp_doc_links) using_count: c_int,
     pub(in crate::csharp_doc_links) types: *mut Type,
