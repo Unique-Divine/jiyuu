@@ -38,6 +38,7 @@
 #include <string.h>
 
 extern const TSLanguage *tree_sitter_kotlin(void);
+extern void cbm_kotlin_process_file_c(KotlinLSPContext *ctx, TSNode root);
 extern void cbm_kotlin_visit_top_level(KotlinLSPContext *ctx, const TSNode *root, const char *owner);
 extern void cbm_kotlin_visit_function_body(KotlinLSPContext *ctx, const TSNode *declaration,
                                              const char *function, const char *receiver);
@@ -4193,9 +4194,113 @@ TEST(ktlsp_top_level_walk_regression) {
     PASS();
 }
 
+TEST(ktlsp_process_file_parity) {
+    const struct {
+        const char *source;
+        const char *package;
+        bool index_overlay;
+        const char *caller;
+        const char *callee;
+        int import_count;
+        const char *locals[3];
+        const char *imports[3];
+    } cases[] = {
+        {"", "initial", false, NULL, NULL, 0, {NULL}, {NULL}},
+        {"fun run() { first() }\n", "initial", false, "initial.run", "initial.first", 0, {NULL}, {NULL}},
+        {"package demo\nfun helper() {}\nfun run() { helper() }\n",
+         "demo", true, "demo.run", "demo.helper", 0, {NULL}, {NULL}},
+        {"package demo\nimport lib.first as picked\nimport lib.*\nfun run() { picked() }\n",
+         "demo", true, "demo.run", "lib.first", 2, {"picked", NULL}, {"lib.first", "lib"}},
+        {"package demo\nimport lib.first\nimport lib.first\nimport lib.*\nfun run() { first() }\n",
+         "demo", false, "demo.run", "lib.first", 3, {"first", "first", NULL},
+         {"lib.first", "lib.first", "lib"}},
+    };
+
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_kotlin()));
+    CBMArena arena;
+    cbm_arena_init(&arena);
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const char *source = cases[i].source;
+        uint32_t len = (uint32_t)strlen(source);
+        TSTree *tree = ts_parser_parse_string(parser, NULL, source, len);
+        ASSERT_NOT_NULL(tree);
+        TSNode root = ts_tree_root_node(tree);
+        ASSERT_TRUE(!ts_node_is_null(root));
+        ASSERT_TRUE(!ts_node_has_error(root));
+
+        CBMArena overlay;
+        cbm_arena_init(&overlay);
+        CBMResolvedCallArray calls[2] = {0};
+        CBMTypeRegistry regs[2];
+        KotlinLSPContext ctx[2];
+        for (size_t impl = 0; impl < sizeof(calls) / sizeof(calls[0]); impl++) {
+            CBMTypeRegistry *reg = &regs[impl];
+            cbm_registry_init(reg, &arena);
+            cbm_registry_add_func(reg, (CBMRegisteredFunc){.qualified_name = "lib.first", .short_name = "first"});
+            cbm_registry_add_func(reg, (CBMRegisteredFunc){.qualified_name = "initial.first", .short_name = "first"});
+            KotlinLSPContext *current = &ctx[impl];
+            kotlin_lsp_init(current, &arena, source, (int)len, reg, "initial", "initial.Main",
+                            "initial", NULL, &calls[impl]);
+            if (cases[i].index_overlay) {
+                current->overlay_index_arena = &overlay;
+            }
+            if (impl == 0) {
+                cbm_kotlin_process_file_c(current, root);
+            } else {
+                kotlin_lsp_process_file(current, root);
+            }
+            ASSERT_STR_EQ(cases[i].package, current->package_qn);
+            ASSERT_EQ(cases[i].import_count, current->import_count);
+            ASSERT_TRUE((reg->func_qn_buckets != NULL) == cases[i].index_overlay);
+            for (int j = 0; j < current->import_count; j++) {
+                ASSERT_STR_EQ(cases[i].locals[j], current->import_locals[j]);
+                ASSERT_STR_EQ(cases[i].imports[j], current->import_targets[j]);
+                ASSERT_EQ(cases[i].locals[j] ? CBM_KT_USE_UNKNOWN : CBM_KT_USE_WILDCARD,
+                          current->import_kinds[j]);
+            }
+        }
+
+        ASSERT_EQ(regs[0].func_count, regs[1].func_count);
+        ASSERT_EQ(regs[0].type_count, regs[1].type_count);
+        for (int j = 0; j < regs[0].func_count; j++) {
+            ASSERT_STR_EQ(regs[0].funcs[j].qualified_name, regs[1].funcs[j].qualified_name);
+        }
+        const CBMResolvedCallArray *c_calls = &calls[0], *actual_calls = &calls[1];
+        ASSERT_EQ(c_calls->count, actual_calls->count);
+        ASSERT_EQ(cases[i].caller ? 1 : 0, actual_calls->count);
+        for (int j = 0; j < actual_calls->count; j++) {
+            const CBMResolvedCall *expected = &c_calls->items[j];
+            const CBMResolvedCall *actual = &actual_calls->items[j];
+            ASSERT_STR_EQ(expected->caller_qn, actual->caller_qn);
+            ASSERT_STR_EQ(expected->callee_qn, actual->callee_qn);
+            ASSERT_STR_EQ(expected->strategy, actual->strategy);
+            ASSERT_STR_EQ(expected->reason, actual->reason);
+            ASSERT_STR_EQ(expected->callee_sig, actual->callee_sig);
+            ASSERT_EQ(expected->kind, actual->kind);
+            ASSERT_EQ(expected->site_start_byte, actual->site_start_byte);
+            ASSERT_EQ(expected->site_end_byte, actual->site_end_byte);
+            ASSERT_EQ(expected->source_origin, actual->source_origin);
+            ASSERT_TRUE(expected->confidence == actual->confidence);
+
+            ASSERT_STR_EQ(cases[i].caller, actual->caller_qn);
+            ASSERT_STR_EQ(cases[i].callee, actual->callee_qn);
+        }
+        cbm_arena_destroy(&overlay);
+        ts_tree_delete(tree);
+    }
+    cbm_arena_destroy(&arena);
+    ts_parser_delete(parser);
+    printf("\n  Verified %zu Kotlin file-processing cases.\n", sizeof(cases) / sizeof(cases[0]));
+    PASS();
+}
+
 /* ── suite registration ────────────────────────────────────── */
 
 SUITE(kotlin_lsp) {
+    RUN_TEST(ktlsp_process_file_parity);
     RUN_TEST(ktlsp_top_level_walk_regression);
     RUN_TEST(ktlsp_function_body_regression);
     RUN_TEST(ktlsp_call_walk_regression);
