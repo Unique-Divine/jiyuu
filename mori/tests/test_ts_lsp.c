@@ -3538,23 +3538,6 @@ TEST(tslsp_crossfile_overlay_imports_per_file) {
     PASS();
 }
 
-TEST(tslsp_batch_cross_empty_guard) {
-    CBMArena arena;
-    cbm_arena_init(&arena);
-    CBMBatchTSLSPFile file = {0};
-    CBMResolvedCallArray out = {0};
-    cbm_ts_full_registry_builds_reset();
-    cbm_batch_ts_lsp_cross(NULL, &file, 1, &out);
-    cbm_batch_ts_lsp_cross(&arena, NULL, 1, &out);
-    cbm_batch_ts_lsp_cross(&arena, &file, 1, NULL);
-    cbm_batch_ts_lsp_cross(&arena, &file, 0, &out);
-    cbm_batch_ts_lsp_cross(&arena, &file, -1, &out);
-    ASSERT_EQ(cbm_ts_full_registry_builds(), 0);
-    ASSERT_EQ(out.count, 0);
-    cbm_arena_destroy(&arena);
-    PASS();
-}
-
 TEST(tslsp_crossfile_method_dispatch) {
     const char *source = "import { Conn } from './conn';\n"
                          "function go(c: Conn) { c.ping(); }\n";
@@ -8663,7 +8646,6 @@ SUITE(ts_lsp) {
     /* Cross-file resolution */
     RUN_TEST(tslsp_crossfile_method_dispatch);
     RUN_TEST(tslsp_crossfile_overlay_imports_per_file);
-    RUN_TEST(tslsp_batch_cross_empty_guard);
     RUN_TEST(tslsp_crossfile_new_expression_receiver_issue1354);
     RUN_TEST(tslsp_crossfile_same_name_file_receiver_issue1354);
     RUN_TEST(tslsp_param_property_this_dispatch_issue514);

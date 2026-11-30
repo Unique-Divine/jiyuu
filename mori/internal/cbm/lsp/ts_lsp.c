@@ -16,8 +16,7 @@
  *   - Category 20: imports surface `module.symbol` resolution against the registry.
  *   - Category 25: emits unresolved-call diagnostics (confidence 0).
  *
- * Cross-file (Phase 3) merges defs project-wide before per-file resolution; see
- * cbm_batch_ts_lsp_cross.
+ * Cross-file resolution uses a shared project registry with a per-file overlay.
  *
  * Conventions (mirrors c_lsp / go_lsp):
  *   - Persistent results use ctx->arena; temporary walk/index buffers use tracked allocations.
