@@ -7539,7 +7539,7 @@ TEST(phplsp_function_and_class_scopes) {
         "<?php\n"
         "class Worker extends Base {\n"
         "    /** @param Item $doc */\n"
-        "    public function run(Item $entry, $doc, Item ...$rest) {\n"
+        "    public function run(Item $entry, object $doc, Item ...$rest) {\n"
         "        $entry->go();\n"
         "        $doc->go();\n"
         "        $rest->go();\n"
