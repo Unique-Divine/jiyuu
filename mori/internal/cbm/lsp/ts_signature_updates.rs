@@ -176,18 +176,16 @@ unsafe fn apply_signature(
             return;
         }
         let mut signature = (ops.read_signature)(row);
+        let return_types = [returns, null()];
         if !returns.is_null() && !cbm_type_is_unknown(returns) {
-            signature.returns = copy_to_arena(arena, &[returns, null()]);
+            mark_written(&return_types);
+            signature.returns = return_types.as_ptr();
         }
         if count > 0 {
-            let names = copy_to_arena(arena, &names[..=count]);
-            let types = copy_to_arena(arena, &types[..=count]);
-            (signature.names, signature.types) =
-                if names.is_null() || types.is_null() {
-                    (null(), null())
-                } else {
-                    (names, types)
-                };
+            mark_written(&names);
+            mark_written(&types);
+            signature.names = names.as_ptr();
+            signature.types = types.as_ptr();
         }
         let ty = cbm_type_func(
             arena.cast(),
