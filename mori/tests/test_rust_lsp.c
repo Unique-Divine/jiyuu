@@ -8278,6 +8278,7 @@ TEST(rustlsp_value_type_regression) {
         {"true", boolean, NULL},
         {"format!(\"hello\")", cbm_type_named(&arena, "alloc.string.String"), NULL},
         {"println!(\"hello\")", unit, NULL},
+        {"vec![1]", cbm_type_template(&arena, "alloc.vec.Vec", NULL, 0), NULL},
         {"vec![1]", vector_hint, vector_hint},
         {"&values", cbm_type_reference(&arena, vector_hint), NULL},
         {"*&1u64", u64, NULL},
