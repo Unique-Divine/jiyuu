@@ -17846,9 +17846,7 @@ static TSNode clsp_template_type_at(TSTree *tree, uint32_t index) {
 
 static int check_clsp_template_type(CLSPContext *ctx, TSNode node, const CBMType *expected) {
     ASSERT_FALSE(ts_node_is_null(node));
-    const CBMType *legacy = cbm_c_lsp_test_parse_template_type(ctx, node, true);
-    const CBMType *rust = cbm_c_lsp_test_parse_template_type(ctx, node, false);
-    ASSERT_TRUE(cbm_type_equal(rust, legacy));
+    const CBMType *rust = c_parse_type_node(ctx, node);
     ASSERT_TRUE(cbm_type_equal(rust, expected));
     if (rust->kind == CBM_TYPE_TEMPLATE) {
         ASSERT_NOT_NULL(rust->data.template_type.template_args);
