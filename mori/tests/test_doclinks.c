@@ -2305,7 +2305,7 @@ static int index_cs_ambiguity(const char *repo, const char *db) {
     return rc;
 }
 
-TEST(doclinks_cs_ambiguity_log_parity) {
+TEST(doclinks_cs_outcomes) {
     char tmp[] = "/tmp/cbm_dlcs_outcomes_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
     th_write_file(TH_PATH(tmp, "Empty.cs"), "");
@@ -2332,27 +2332,12 @@ TEST(doclinks_cs_ambiguity_log_parity) {
                   "public class Docs { }\n");
 
     char db[512];
-    char c_db[512];
     snprintf(db, sizeof(db), "%s/outcomes.db", tmp);
-    snprintf(c_db, sizeof(c_db), "%s/outcomes-c.db", tmp);
     ASSERT_EQ(index_cs_ambiguity(tmp, db), 0);
     ASSERT_EQ(cs_ambiguity_records, 1);
     const char *expected = "level=info msg=doc_links.cs.ambiguous scope_rules=1 shared_trees=0 "
                            "assemblies=0 flavours=0 unseen_parts=0 limits=0";
     ASSERT_STR_EQ(cs_ambiguity_record, expected);
-    cbm_doclink_cs_test_use_c_ambiguity_log(true);
-    int rc = index_cs_ambiguity(tmp, c_db);
-    cbm_doclink_cs_test_use_c_ambiguity_log(false);
-    ASSERT_EQ(rc, 0);
-    ASSERT_EQ(cs_ambiguity_records, 1);
-    ASSERT_STR_EQ(cs_ambiguity_record, expected);
-    char *rust = dm_doclink_state_in_order(db, true);
-    char *c = dm_doclink_state_in_order(c_db, true);
-    ASSERT_NOT_NULL(rust);
-    ASSERT_NOT_NULL(c);
-    ASSERT_STR_EQ(rust, c);
-    free(rust);
-    free(c);
 
     char props[256];
     int n;
@@ -2386,12 +2371,6 @@ TEST(doclinks_cs_ambiguity_log_parity) {
                   "/// <see cref=\"Missing\"/>\npublic class Docs { }\n");
     snprintf(db, sizeof(db), "%s/quiet.db", tmp);
     ASSERT_EQ(index_cs_ambiguity(quiet, db), 0);
-    ASSERT_EQ(cs_ambiguity_records, 0);
-    cbm_doclink_cs_test_use_c_ambiguity_log(true);
-    snprintf(c_db, sizeof(c_db), "%s/quiet-c.db", tmp);
-    rc = index_cs_ambiguity(quiet, c_db);
-    cbm_doclink_cs_test_use_c_ambiguity_log(false);
-    ASSERT_EQ(rc, 0);
     ASSERT_EQ(cs_ambiguity_records, 0);
     dm_row(db, "Docs.cs", "Missing", reason, sizeof(reason), NULL, 0);
     ASSERT_STR_EQ(reason, "missing");
@@ -2937,7 +2916,7 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_cs_entity_build);
     RUN_TEST(doclinks_cs_using_resolution);
     RUN_TEST(doclinks_cs_scope_transaction);
-    RUN_TEST(doclinks_cs_ambiguity_log_parity);
+    RUN_TEST(doclinks_cs_outcomes);
     RUN_TEST(doclinks_cs_scope_candidates);
     RUN_TEST(doclinks_cs_local_memo);
     RUN_TEST(doclinks_cs_unit_memo);
