@@ -1064,22 +1064,10 @@ void cbm_rust_local_add_routine(CBMTypeRegistry *registry, const RustLocalRoutin
     });
 }
 
-extern void cbm_rust_register_local_defs(const RustLocalDefs *file);
-
-CBMRegisteredType *cbm_rust_local_first_type(CBMTypeRegistry *reg, const CBMIdxMemo *index,
-                                             const char *qualified_name) {
+int cbm_rust_local_type_start(const CBMIdxMemo *index, const char *qualified_name) {
     CBM_LSP_WORK(1);
-    int first = cbm_idxmemo_get(index, qualified_name);
-    for (int i = first >= 0 ? first : reg->type_count; i < reg->type_count; i++) {
-        if (reg->types[i].qualified_name &&
-            strcmp(reg->types[i].qualified_name, qualified_name) == 0) {
-            return &reg->types[i];
-        }
-    }
-    return NULL;
+    return cbm_idxmemo_get(index, qualified_name);
 }
-
-extern void cbm_rust_register_derive_methods(const RustLocalDefs *file);
 
 typedef struct {
     CBMArena *arena;
@@ -1141,11 +1129,9 @@ RustRelation cbm_rust_refine_relation(const CBMFileResult *result, int index) {
     return (RustRelation){row->struct_name, row->struct_qn, row->trait_name};
 }
 
-extern void cbm_rust_refine_local_fields(const RustRefine *file, const TSNode *root);
-extern void cbm_rust_refine_local_methods(const RustRefine *file, const TSNode *root);
-extern void cbm_rust_refine_local_relations(const RustRefine *file);
-
-static void rust_build_local_registry(CBMArena *arena, CBMTypeRegistry *reg, CBMFileResult *result,
+extern void cbm_rust_refine_local_registry(const RustLocalDefs *file, const RustRefine *refine,
+                                           const TSNode *root);
+void cbm_rust_build_local_registry(CBMArena *arena, CBMTypeRegistry *reg, CBMFileResult *result,
                                        const char *module_qn, TSNode root, const char *source) {
     cbm_registry_init(reg, arena);
     cbm_rust_stdlib_register(reg, arena);
@@ -1153,23 +1139,12 @@ static void rust_build_local_registry(CBMArena *arena, CBMTypeRegistry *reg, CBM
     RustTraitNameIndex trait_names = {0};
     RustTraitIndexView traits = rust_trait_index_view(&trait_names, reg);
     RustLocalDefs file = {arena, reg, result, result->defs.count, module_qn, &type_idx, &traits};
-    cbm_rust_register_local_defs(&file);
-
     RustFirstRows first_rows;
     RustRefine refine = {
         arena, reg, result, module_qn, source, &type_idx, &traits, &first_rows,
         result->impl_traits.count,
     };
-    cbm_rust_refine_local_fields(&refine, &root);
-    cbm_rust_register_derive_methods(&file);
-    cbm_rust_refine_local_methods(&refine, &root);
-    cbm_rust_refine_local_relations(&refine);
-}
-
-void cbm_rust_build_local_registry(CBMArena *arena, CBMTypeRegistry *registry,
-                                  CBMFileResult *result, const char *module, TSNode root,
-                                  const char *source) {
-    rust_build_local_registry(arena, registry, result, module, root, source);
+    cbm_rust_refine_local_registry(&file, &refine, &root);
 }
 
 typedef struct {

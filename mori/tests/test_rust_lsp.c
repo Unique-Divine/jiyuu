@@ -9317,6 +9317,46 @@ TEST(rustlsp_derive_registry_regression) {
     PASS();
 }
 
+extern CBMRegisteredType *cbm_rust_local_first_type(CBMTypeRegistry *registry,
+                                                   const CBMIdxMemo *index, const char *name);
+TEST(rustlsp_local_type_selection_regression) {
+    CBMRegisteredType rows[] = {
+        {.qualified_name = "example.Other"},
+        {.qualified_name = "example.Record"},
+        {0},
+        {.qualified_name = "example.Record"},
+    };
+    CBMTypeRegistry registry = {.types = rows, .type_count = 4};
+    const struct {
+        const char *name;
+        int indexed_row;
+        int expected_row;
+    } cases[] = {
+        {"example.Record", 1, 1},
+        {"example.Record", 0, 1},
+        {"example.Record", 2, 3},
+        {"example.Record", 3, 3},
+        {"example.Record", 4, -1},
+        {"example.Record", -1, -1},
+        {"example.Missing", 0, -1},
+        {NULL, -1, -1},
+    };
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        CBMIdxMemo index = {0};
+        if (cases[i].indexed_row >= 0) {
+            cbm_idxmemo_put_if_absent(&index, &arena, cases[i].name, cases[i].indexed_row);
+        }
+        CBMRegisteredType *rust = cbm_rust_local_first_type(&registry, &index, cases[i].name);
+        int row = cases[i].expected_row;
+        ASSERT_TRUE(rust == (row < 0 ? NULL : &rows[row]));
+    }
+    cbm_arena_destroy(&arena);
+    printf("\n  Verified %zu Rust local type selection regression cases.\n", sizeof(cases) / sizeof(cases[0]));
+    PASS();
+}
+
 TEST(rustlsp_local_refinement_regression) {
     CBMArena inputs;
     cbm_arena_init(&inputs);
@@ -9338,6 +9378,7 @@ TEST(rustlsp_local_refinement_regression) {
         "struct Record; impl Missing for Record {}",
         "fn duplicate() -> u64 { 1 } fn duplicate() -> bool { true }",
         wide,
+        "#[derive(Clone)] struct Record; impl Record { fn clone(&self) -> Self { Record } }",
     };
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
@@ -9397,6 +9438,25 @@ TEST(rustlsp_local_refinement_regression) {
             ASSERT_NOT_NULL(record);
             const char *traits[] = {cbm_arena_sprintf(&a, "%s.Runner", module), NULL};
             ASSERT_TRUE(rustlsp_registry_names_eq(i == 5 ? traits : NULL, record->embedded_types));
+        }
+        if (i == 9) {
+            const char *record = cbm_arena_sprintf(&a, "%s.Record", module);
+            int clones = 0;
+            for (int row = 0; row < rust.func_count; row++) {
+                const CBMRegisteredFunc *routine = &rust.funcs[row];
+                if (!rustlsp_registry_name_eq(record, routine->receiver_type) ||
+                    !rustlsp_registry_name_eq("clone", routine->short_name)) {
+                    continue;
+                }
+                ASSERT_STR_EQ(clones == 0 ? NULL : "core.clone.Clone", routine->impl_trait_qn);
+                ASSERT_NOT_NULL(routine->signature);
+                ASSERT_NOT_NULL(routine->signature->data.func.return_types);
+                const CBMType *type = routine->signature->data.func.return_types[0];
+                ASSERT_NOT_NULL(type);
+                ASSERT_EQ(clones == 0 ? CBM_TYPE_NAMED : CBM_TYPE_UNKNOWN, type->kind);
+                clones++;
+            }
+            ASSERT_EQ(2, clones);
         }
         if (source == wide) {
             const char *name = cbm_arena_sprintf(&a, "%s.Record", module);
@@ -9655,6 +9715,7 @@ void suite_rust_lsp(void) {
     RUN_TEST(rustlsp_batch_regression);
     RUN_TEST(rustlsp_entry_points_regression);
     RUN_TEST(rustlsp_shared_registry_regression);
+    RUN_TEST(rustlsp_local_type_selection_regression);
     RUN_TEST(rustlsp_local_refinement_regression);
     RUN_TEST(rustlsp_derive_registry_regression);
     RUN_TEST(rustlsp_local_defs_regression);

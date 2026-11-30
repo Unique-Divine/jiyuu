@@ -277,7 +277,7 @@ impl FileDefs {
 /// # Safety
 /// The caller owns the initialized registry, extraction, and both table views.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_register_local_defs(file: &FileDefs) {
+pub(super) unsafe extern "C" fn cbm_rust_register_local_defs(file: &FileDefs) {
     // SAFETY: The registry and its build indices are exclusively borrowed here.
     unsafe {
         file.types();
