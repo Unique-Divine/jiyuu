@@ -14,12 +14,24 @@ unsafe extern "C" {
 /// fit in `usize`.
 pub(crate) unsafe fn written<T>(address: *const T, count: usize) {
     #[cfg(not(test))]
-    // SAFETY: the caller supplies the initialized range.
-    unsafe {
-        cbm_ffi_mark_written(address.cast(), std::mem::size_of::<T>() * count);
+    if count != 0 {
+        // SAFETY: the caller supplies the initialized range.
+        unsafe {
+            cbm_ffi_mark_written(
+                address.cast(),
+                std::mem::size_of::<T>() * count,
+            );
+        }
     }
     #[cfg(test)]
     let _ = (address, count);
+}
+
+/// Publish the initialized part of a Rust-written table to instrumented C.
+#[cfg(feature = "native-engine-abi")]
+pub(crate) fn rows<T>(rows: &[T]) {
+    // SAFETY: The slice contains exactly the initialized table rows.
+    unsafe { written(rows.as_ptr(), rows.len()) };
 }
 
 /// Write an output value before passing its storage back to C.
@@ -46,6 +58,5 @@ pub(crate) fn c_str(value: &CStr) -> *const c_char {
 /// Mark initialized Rust bytes before calling code that may use a C interceptor.
 #[cfg(feature = "native-engine-abi")]
 pub(crate) fn bytes(value: &[u8]) {
-    // SAFETY: a Rust byte slice carries its initialized length.
-    unsafe { written(value.as_ptr(), value.len()) }
+    rows(value);
 }
