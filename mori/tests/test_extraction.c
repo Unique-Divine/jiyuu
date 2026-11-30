@@ -5310,6 +5310,10 @@ TEST(dbt_ordered_relations) {
         }
         if (!cases[c].model) {
             ASSERT_NULL(model);
+            CBMFileResult *plain = extract(cases[c].source, CBM_LANG_SQL, "t", ".sql");
+            ASSERT_NOT_NULL(plain);
+            ASSERT_EQ(plain->usages.count, r->usages.count);
+            cbm_free_result(plain);
             cbm_free_result(r);
             continue;
         }
@@ -5319,6 +5323,9 @@ TEST(dbt_ordered_relations) {
                       cbm_fqn_compute(&r->arena, "t", cases[c].file, cases[c].model));
         ASSERT_STR_EQ(model->file_path, cases[c].file);
         ASSERT_EQ(model->start_line, 1);
+        if (c == 0) {
+            ASSERT_EQ(4, model->end_line);
+        }
         ASSERT(model->is_exported);
         const char *next = cases[c].source;
         size_t found = 0;
