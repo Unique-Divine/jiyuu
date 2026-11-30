@@ -41,9 +41,6 @@
 
 /* Forward declarations for early callers in the file. */
 static void rust_resolve_calls_in_node(RustLSPContext *ctx, TSNode node);
-static void rust_emit_unresolved_call(RustLSPContext *ctx, const char *expr_text,
-                                      const char *reason);
-static char *rust_node_text(RustLSPContext *ctx, TSNode node);
 extern bool cbm_rust_is_void_macro(const char *name);
 extern bool cbm_rust_is_string_macro(const char *name);
 extern const char *cbm_rust_path_normalize(CBMArena *arena, const char *path);
@@ -87,10 +84,6 @@ RustImportTable cbm_rust_import_table(RustLSPContext *ctx) {
         .glob_modules = &ctx->glob_module_qns,
         .glob_count = &ctx->glob_count,
     };
-}
-
-static char *rust_node_text(RustLSPContext *ctx, TSNode node) {
-    return cbm_node_text(ctx->arena, node, ctx->source);
 }
 
 /* ════════════════════════════════════════════════════════════════════
@@ -818,10 +811,6 @@ void cbm_rust_call_visit_free(const CBMTypeRegistry *registry, const char *name,
 
 extern void cbm_rust_resolve_call(RustLSPContext *ctx, const TSNode *node);
 
-static void rust_resolve_call_expression(RustLSPContext *ctx, TSNode node) {
-    cbm_rust_resolve_call(ctx, &node);
-}
-
 typedef struct {
     CBMArena *arena;
     const char *source;
@@ -853,7 +842,7 @@ RustBodyView cbm_rust_body_view(RustLSPContext *ctx) {
 }
 
 void cbm_rust_body_call(RustLSPContext *ctx, const TSNode *node) {
-    rust_resolve_call_expression(ctx, *node);
+    cbm_rust_resolve_call(ctx, node);
 }
 
 const CBMType *cbm_rust_body_eval(RustLSPContext *ctx, const TSNode *node) {
