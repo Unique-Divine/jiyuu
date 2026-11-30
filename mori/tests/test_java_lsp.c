@@ -5743,7 +5743,7 @@ TEST(jlsp_enclosing_classes_regression) {
     PASS();
 }
 
-TEST(jlsp_project_prefix_parity) {
+TEST(jlsp_project_prefix_regression) {
     const char *direct = "foreign.pkg.Present";
     const struct {
         const char *head_project;
@@ -5819,15 +5819,10 @@ TEST(jlsp_project_prefix_parity) {
         cbm_registry_finalize(&head);
         cbm_registry_finalize(&deep);
 
-        CBMResolvedCallArray calls = {0}, c_calls = {0};
-        JavaLSPContext ctx, c_ctx;
+        CBMResolvedCallArray calls = {0};
+        JavaLSPContext ctx;
         java_lsp_init(&ctx, &arena, source, (int)len, &registry, "fixture", "fixture", &calls);
-        java_lsp_init(&c_ctx, &arena, source, (int)len, &registry, "fixture", "fixture", &c_calls);
         int blocks = cases[i].fail_prefix_block ? 0 : -1;
-        cbm_registry_test_qn_prefix_block_fail_after(blocks);
-        cbm_java_test_use_c_project_prefix(true);
-        java_lsp_process_file(&c_ctx, root);
-        cbm_java_test_use_c_project_prefix(false);
         cbm_registry_test_qn_prefix_block_fail_after(blocks);
         java_lsp_process_file(&ctx, root);
         cbm_registry_test_qn_prefix_block_fail_after(-1);
@@ -5835,18 +5830,15 @@ TEST(jlsp_project_prefix_parity) {
         int want_calls = cases[i].empty ? 0 : 2;
         int want_probes = cases[i].empty || cases[i].no_base ? 0 : 1;
         bool external = cases[i].external;
-        bool matches = calls.count == want_calls && c_calls.count == want_calls &&
-                       ctx.ext_memo_next == want_probes && c_ctx.ext_memo_next == want_probes;
+        bool matches = calls.count == want_calls && ctx.ext_memo_next == want_probes;
         if (want_probes) {
             matches &= jlsp_equal_optional_text(ctx.ext_memo_pkg[0], "foreign.pkg.") &&
-                       jlsp_equal_optional_text(c_ctx.ext_memo_pkg[0], ctx.ext_memo_pkg[0]) &&
-                       ctx.ext_memo_val[0] == external && c_ctx.ext_memo_val[0] == external;
+                       ctx.ext_memo_val[0] == external;
         }
         for (int j = 0; matches && j < want_calls; j++) {
             const CBMResolvedCall *call = &calls.items[j];
             size_t site_len = strlen(sites[j]);
-            matches = jlsp_equal_file_call(&c_calls.items[j], call) &&
-                      jlsp_equal_optional_text(call->caller_qn, "fixture.Main.run") &&
+            matches = jlsp_equal_optional_text(call->caller_qn, "fixture.Main.run") &&
                       jlsp_equal_optional_text(call->callee_qn, callees[j]) &&
                       jlsp_equal_optional_text(call->strategy, external ? "lsp_external" :
                                                                          "lsp_unresolved") &&
@@ -5860,8 +5852,8 @@ TEST(jlsp_project_prefix_parity) {
                       (j == 0 || calls.items[j - 1].site_end_byte <= call->site_start_byte);
         }
         if (!matches) {
-            printf("\n  Java project-prefix case %zu got %d/%d call rows and %d/%d probes\n",
-                   i, calls.count, c_calls.count, ctx.ext_memo_next, c_ctx.ext_memo_next);
+            printf("\n  Java project-prefix case %zu got %d call rows and %d probes, expected %d and %d\n",
+                   i, calls.count, ctx.ext_memo_next, want_calls, want_probes);
             for (int j = 0; j < calls.count; j++) {
                 const CBMResolvedCall *call = &calls.items[j];
                 printf("    %s -> %s [%s %.2f]\n",
@@ -5876,7 +5868,7 @@ TEST(jlsp_project_prefix_parity) {
     }
     ts_parser_delete(parser);
     ASSERT_EQ(0, failed);
-    printf("\n  Compared %zu Java project-prefix cases in C and Rust.\n", count);
+    printf("\n  Verified %zu Java project-prefix cases.\n", count);
     PASS();
 }
 
@@ -5907,7 +5899,7 @@ void suite_java_lsp(void) {
     RUN_TEST(jlsp_cross_batch_regression);
     RUN_TEST(jlsp_import_table_regression);
     RUN_TEST(jlsp_enclosing_classes_regression);
-    RUN_TEST(jlsp_project_prefix_parity);
+    RUN_TEST(jlsp_project_prefix_regression);
     /* Strings / java.lang */
     RUN_TEST(jlsp_string_length);
     RUN_TEST(jlsp_string_concat_method);

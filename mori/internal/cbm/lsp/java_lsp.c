@@ -670,38 +670,7 @@ const CBMTypeRegistry *cbm_java_registry_fallback(const CBMTypeRegistry *registr
     return registry->fallback;
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-static _Thread_local bool java_use_c_project_prefix;
-
-void cbm_java_test_use_c_project_prefix(bool use_c) {
-    java_use_c_project_prefix = use_c;
-}
-
-static bool java_registry_project_prefix_exists_c(const CBMTypeRegistry *base, const char *prefix) {
-    CBMArena scratch;
-    cbm_arena_init(&scratch);
-    CBMQNPrefixIter it;
-    bool project = false;
-    /* The prefix search reads one layer, and the layer above the shared
-     * registry is a per-file overlay that is often empty: walk the chain. */
-    for (const CBMTypeRegistry *reg = base; reg && !project; reg = reg->fallback) {
-        if (!cbm_registry_types_with_qn_prefix(reg, prefix, true, &scratch, &it))
-            continue;
-        for (int ti = cbm_qn_prefix_iter_next(&it); ti >= 0 && !project;
-             ti = cbm_qn_prefix_iter_next(&it)) {
-            project = java_is_project_type(&reg->types[ti]);
-        }
-    }
-    cbm_arena_destroy(&scratch);
-    return project;
-}
-#endif
-
 bool cbm_java_registry_project_prefix_exists(const CBMTypeRegistry *base, const char *prefix) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (java_use_c_project_prefix)
-        return java_registry_project_prefix_exists_c(base, prefix);
-#endif
     CBMArena scratch;
     cbm_arena_init(&scratch);
     CBMQNPrefixIter iter;
