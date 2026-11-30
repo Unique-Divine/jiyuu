@@ -5,7 +5,7 @@ use std::ptr;
 
 use crate::native_tree::{BorrowedNode as Node, RawNode};
 use crate::native_type_registry::{RegisteredFunc, cbm_registry_lookup_func};
-use crate::php_batch::emit_call;
+use crate::php_call_rows::emit_call;
 use crate::php_names::{
     ScopeView, cbm_arena_sprintf, cbm_php_scope_view, php_resolve_class_name,
 };

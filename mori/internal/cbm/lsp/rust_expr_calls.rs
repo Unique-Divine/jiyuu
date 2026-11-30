@@ -36,15 +36,18 @@ const BUILTIN: u32 = 9;
 const TUPLE: u32 = 10;
 
 #[repr(C)]
-struct Function {
+pub(super) struct Function {
     signature: Type,
-    receiver: Name,
-    short_name: Name,
+    pub(super) receiver: Name,
+    pub(super) short_name: Name,
     type_params: *const Name,
+    pub(super) qualified: Name,
+    pub(super) flags: u32,
 }
 
 unsafe extern "C" {
-    fn cbm_rust_expr_function(row: *const RegisteredFunc) -> Function;
+    pub(super) fn cbm_rust_expr_function(row: *const RegisteredFunc)
+    -> Function;
     fn cbm_rust_expr_resolve_use(ctx: *mut c_void, name: Name) -> Name;
 }
 
@@ -64,7 +67,7 @@ unsafe fn returns(ty: Type) -> Option<Type> {
 
 /// # Safety
 /// The type is borrowed from the current context or registry.
-unsafe fn is_self(ty: Type) -> bool {
+pub(super) unsafe fn is_self(ty: Type) -> bool {
     // SAFETY: The type view lends the initialized name of a named type.
     unsafe {
         let view = cbm_rust_type_view(ty);
@@ -76,7 +79,10 @@ unsafe fn is_self(ty: Type) -> bool {
 
 /// # Safety
 /// Each reference link belongs to the current context.
-unsafe fn dereference(mut ty: Type, through_pointers: bool) -> (Type, TypeView) {
+pub(super) unsafe fn dereference(
+    mut ty: Type,
+    through_pointers: bool,
+) -> (Type, TypeView) {
     // SAFETY: Each inner type is borrowed from its arena or registry.
     unsafe {
         let mut view = cbm_rust_type_view(ty);

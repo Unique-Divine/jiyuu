@@ -2383,6 +2383,7 @@ TEST(doclinks_cs_outcomes) {
                   "    public class Widget { }\n"
                   "    public record Rec(int Width);\n"
                   "    public struct Point { public Point(int n) { } }\n"
+                  "    public struct Explicit { public Explicit() { } }\n"
                   "    public class Sample : Outside.Parent {\n"
                   "        static Sample() { }\n"
                   "        public int Value { get; set; }\n"
@@ -2398,6 +2399,7 @@ TEST(doclinks_cs_outcomes) {
                   "/// <see cref=\"Sample.set_Value\"/>\n"
                   "/// <see cref=\"Sample.Absent\"/> <see cref=\"Library.Absent\"/>\n"
                   "/// <see cref=\"N:Library\"/>\n"
+                  "/// <see cref=\"Explicit.Explicit\"/>\n"
                   "public class Docs { }\n");
 
     char db[512];
@@ -2415,6 +2417,8 @@ TEST(doclinks_cs_outcomes) {
     dm_edge(db, "Docs.Docs", "Types.Sample.Value", props, sizeof(props), &n);
     ASSERT_EQ(n, 1);
     ASSERT_NOT_NULL(strstr(props, "\"count\":2"));
+    dm_edge(db, "Docs.Docs", "Types.Explicit.Explicit", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
     const struct {
         const char *raw;
         const char *reason;
