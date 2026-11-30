@@ -33855,8 +33855,8 @@ static int check_semantic_graph_case(const char *root, const semantic_graph_case
     }
     if (n) {
         ASSERT_EQ(degrees[1], CBM_SEM_MAX_EDGES);
-        /* Exact ordered edge identities and property bytes from both native
-         * C-vs-Rust CI jobs for PR #562. */
+        /* Exact ordered edge identities and property bytes from both native C-vs-Rust jobs.
+         * https://github.com/Unique-Divine/jiyuu/actions/runs/46184398277 */
         ASSERT_EQ(digest, UINT64_C(0xe096bd5d83555912));
     }
     printf("  semantic regression %s passed: %d edges, ordered digest %016llx\n",
