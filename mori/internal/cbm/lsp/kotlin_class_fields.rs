@@ -8,7 +8,8 @@ use crate::kotlin_ast_signature::child_kind;
 use crate::kotlin_declarations::name_child;
 use crate::kotlin_inheritance::first_descendant;
 use crate::kotlin_type_node::{
-    KotlinContext, cbm_kotlin_parse_type_node, cbm_kotlin_type_node_text,
+    KotlinContext, cbm_kotlin_eval_expression_type, cbm_kotlin_parse_type_node,
+    cbm_kotlin_type_node_text,
 };
 use crate::native_tree::{BorrowedNode, RawNode};
 use crate::native_type_registry::{Arena, cbm_arena_alloc};
@@ -16,10 +17,6 @@ use crate::native_type_registry::{Arena, cbm_arena_alloc};
 unsafe extern "C" {
     fn cbm_ffi_mark_written(address: *const c_void, size: usize);
     fn cbm_type_is_unknown(ty: Type) -> bool;
-    fn cbm_kotlin_field_initializer_type(
-        ctx: *mut KotlinContext,
-        node: &RawNode,
-    ) -> Type;
 }
 
 struct Field {
@@ -94,7 +91,7 @@ unsafe fn body_field(
                     b"variable_declaration" | b"modifiers"
                 )
             }) {
-                ty = cbm_kotlin_field_initializer_type(ctx, child.as_raw());
+                ty = cbm_kotlin_eval_expression_type(ctx, child.as_raw());
                 if !cbm_type_is_unknown(ty) {
                     break;
                 }

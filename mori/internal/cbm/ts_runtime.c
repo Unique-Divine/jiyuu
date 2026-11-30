@@ -54,6 +54,11 @@ bool cbm_ffi_ts_node_eq(const TSNode *left, const TSNode *right) {
     return ts_node_eq(*left, *right);
 }
 
+const char *cbm_ffi_ts_node_field_name_for_child(const TSNode *node, uint32_t index) {
+    cbm_ffi_ts_node_written(node);
+    return ts_node_field_name_for_child(*node, index);
+}
+
 TSNode cbm_ffi_ts_node_child_by_field_name(const TSNode *node, const char *name, uint32_t length) {
     cbm_ffi_ts_node_written(node);
     return ts_node_child_by_field_name(*node, name, length);
