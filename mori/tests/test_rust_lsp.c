@@ -9736,6 +9736,14 @@ TEST(rustlsp_entry_points_regression) {
     cbm_arena_init(&shared_arena);
     CBMTypeRegistry *registry = cbm_rust_build_cross_registry(&shared_arena, shared_defs, 1);
     ASSERT_NOT_NULL(registry);
+    const char *null_import_names[] = {NULL};
+    CBMResolvedCallArray skipped_import = {0};
+    const char *direct = sources[4];
+    cbm_run_rust_lsp_cross_with_registry(&shared_arena, direct, (int)strlen(direct), "demo.main",
+                                        registry, null_import_names, NULL, 1, NULL, NULL,
+                                        &skipped_import, NULL);
+    ASSERT_TRUE(skipped_import.count > 0);
+    ASSERT_STR_EQ("external.fetch", skipped_import.items[0].callee_qn);
     size_t comparisons = 0;
     for (size_t i = 0; i < sizeof(sources) / sizeof(sources[0]); i++) {
         const char *source = sources[i];
