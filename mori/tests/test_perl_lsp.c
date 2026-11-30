@@ -931,21 +931,22 @@ TEST(perllsp_coderef_order_and_usage_by_site) {
         site = strstr(site + 1, "accept(\\&target)");
     }
 
-    const char *value = strstr(source, "= \\&target");
-    ASSERT_NOT_NULL(value);
-    unsigned start = (unsigned)(value - source) + 2;
-    int matching_usages = 0;
-    for (int i = 0; i < r->usages.count; i++) {
+    static const char reference[] = "\\&target";
+    ASSERT_EQ(r->usages.count, 3);
+    site = source;
+    for (int i = 0; i < 3; i++) {
+        site = strstr(site, reference);
+        ASSERT_NOT_NULL(site);
         const CBMUsage *usage = &r->usages.items[i];
-        if (usage->kind == CBM_USAGE_VALUE && usage->site_start_byte == start &&
-            usage->site_end_byte == start + strlen("\\&target") &&
-            perl_str_eq(usage->ref_name, "target") &&
-            perl_str_eq(usage->enclosing_func_qn, "test.main.run")) {
-            matching_usages++;
-        }
+        unsigned start = (unsigned)(site - source);
+        ASSERT_EQ(usage->kind, i == 1 ? CBM_USAGE_VALUE : CBM_USAGE_CALL_REFERENCE);
+        ASSERT_STR_EQ(usage->ref_name, "target");
+        ASSERT_STR_EQ(usage->enclosing_func_qn, "test.main.run");
+        ASSERT_EQ(usage->site_start_byte, start);
+        ASSERT_EQ(usage->site_end_byte, start + sizeof(reference) - 1);
+        site += sizeof(reference) - 1;
     }
     cbm_free_result(r);
-    ASSERT_EQ(matching_usages, 1);
     PASS();
 }
 
