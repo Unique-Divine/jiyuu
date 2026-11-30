@@ -9534,6 +9534,9 @@ TEST(phplsp_cross_run) {
         {.qualified_name = "lib.Thing", .short_name = "Thing", .label = "Class"},
         {.qualified_name = "lib.Thing.send", .short_name = "send", .label = "Method",
          .receiver_type = "lib.Thing"},
+        {.qualified_name = "wrong.Thing", .short_name = "Thing", .label = "Class"},
+        {.qualified_name = "wrong.Thing.send", .short_name = "send", .label = "Method",
+         .receiver_type = "wrong.Thing"},
     };
     CBMImport import = {.local_name = "Thing", .module_path = "Lib\\Thing",
                         .kind = CBM_IMPORT_KIND_DEFAULT};
@@ -9558,13 +9561,13 @@ TEST(phplsp_cross_run) {
     for (int mode = 0; mode < 3; mode++) {
         const char *input = mode == 2 ? NULL : source;
         int input_len = mode == 2 ? 0 : len;
-        const char *names[] = {"Thing"};
-        const char *qns[] = {mode == 1 ? "wrong.Thing" : "lib.Thing"};
+        const char *names[] = {NULL, "Thing", "Thing"};
+        const char *qns[] = {NULL, mode == 1 ? "wrong.Thing" : "lib.Thing", "wrong.Thing"};
         TSTree *tree = mode == 1 ? cached : NULL;
         const CBMPHPImportBindings *evidence = mode == 1 ? &bindings : NULL;
         CBMResolvedCallArray out = {0};
-        cbm_run_php_lsp_cross_with_bindings(&arena, input, input_len, "test.main", defs, 3,
-                                            names, qns, 1, tree, &out, evidence);
+        cbm_run_php_lsp_cross_with_bindings(&arena, input, input_len, "test.main", defs, 5,
+                                            names, qns, 3, tree, &out, evidence);
         if (out.count != (mode == 2 ? 0 : 1)) {
             printf("\n  PHP cross run %d returned %d call rows\n", mode, out.count);
             mismatches++;
