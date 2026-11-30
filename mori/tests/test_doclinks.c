@@ -1666,7 +1666,8 @@ TEST(doclinks_cs_lexical_lookup) {
     th_write_file(TH_PATH(tmp, "app/Globals.cs"),
                   "global using Library;\n"
                   "global using static Library.Tools;\n"
-                  "global using GlobalPick = Library.Target;\n");
+                  "global using GlobalPick = Library.Target;\n"
+                  "global using RootPick = Library.Target;\n");
     th_write_file(TH_PATH(tmp, "lib/Targets.cs"),
                   "namespace Library {\n"
                   "    public class Target { }\n"
@@ -1676,6 +1677,7 @@ TEST(doclinks_cs_lexical_lookup) {
     th_write_file(TH_PATH(tmp, "tests/Target.cs"),
                   "namespace Client.Scope { public class Target { } }\n");
     th_write_file(TH_PATH(tmp, "app/Docs.cs"),
+                  "using RootPick = Library.Other;\n"
                   "namespace Client.Scope {\n"
                   "    using LocalPick = Library.Other;\n"
                   "    using Collision = Library.Other;\n"
@@ -1683,6 +1685,7 @@ TEST(doclinks_cs_lexical_lookup) {
                   "    /// <summary><see cref=\"GlobalPick\"/> <see cref=\"LocalPick\"/>\n"
                   "    /// <see cref=\"Target\"/> <see cref=\"Value\"/>\n"
                   "    /// <see cref=\"Collision\"/> <see cref=\"Unavailable\"/></summary>\n"
+                  "    /// <see cref=\"RootPick\"/>\n"
                   "    public class Docs<T> {\n"
                   "        /// <summary><see cref=\"T\"/> <see cref=\"U\"/></summary>\n"
                   "        public void Read<U>() { }\n"
@@ -1707,6 +1710,8 @@ TEST(doclinks_cs_lexical_lookup) {
     ASSERT_STR_EQ(reason, "ambiguous");
     dm_row(db, "app/Docs.cs", "Unavailable", reason, sizeof(reason), NULL, 0);
     ASSERT_STR_EQ(reason, "missing");
+    dm_row(db, "app/Docs.cs", "RootPick", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "ambiguous");
     const char *ordered = "SELECT count(*) FROM doc_link_unresolved a "
                           "JOIN doc_link_unresolved b ON a.rowid < b.rowid "
                           "WHERE a.raw = 'Collision' AND b.raw = 'Unavailable'";
