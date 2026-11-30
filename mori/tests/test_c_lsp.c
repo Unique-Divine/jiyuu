@@ -1925,6 +1925,82 @@ TEST(clsp_dedup_failed_allocation) {
     PASS();
 }
 
+TEST(clsp_type_first_duplicate_and_growth) {
+    char duplicate[] = "A";
+    CBMRegisteredType types[] = {
+        {.qualified_name = "A"}, {.qualified_name = "I"},
+        {.qualified_name = duplicate}, {.qualified_name = "Q"},
+    };
+    CBMTypeRegistry reg = {.types = types, .type_count = 4};
+    CBMArena scratch;
+    cbm_arena_init(&scratch);
+    CTypeFirstIndex index = {0};
+    ASSERT_TRUE(cbm_c_lsp_test_type_first_alloc(&index, &scratch, 4));
+    ASSERT_EQ(cbm_c_lsp_test_type_first_find(&index, &reg, "A"), -1);
+
+    // A, I, Q, and Y share their low hash bits at both capacities.
+    (void)cbm_lsp_work_take();
+    cbm_c_lsp_test_type_first_note(&index, &scratch, &reg, 0);
+    cbm_c_lsp_test_type_first_note(&index, &scratch, &reg, 1);
+    ASSERT_EQ(cbm_lsp_work_take(), 1);
+    ASSERT_EQ(index.cap, 4);
+    ASSERT_EQ(index.count, 2);
+
+    cbm_c_lsp_test_type_first_note(&index, &scratch, &reg, 2);
+    ASSERT_EQ(cbm_lsp_work_take(), 1);
+    ASSERT_EQ(index.cap, 8);
+    ASSERT_EQ(index.count, 2);
+    ASSERT_EQ(cbm_c_lsp_test_type_first_find(&index, &reg, "A"), 0);
+    ASSERT_EQ(cbm_c_lsp_test_type_first_find(&index, &reg, "I"), 1);
+    ASSERT_EQ(cbm_lsp_work_take(), 1);
+
+    cbm_c_lsp_test_type_first_note(&index, &scratch, &reg, 3);
+    ASSERT_EQ(cbm_lsp_work_take(), 2);
+    ASSERT_EQ(index.count, 3);
+    ASSERT_EQ(cbm_c_lsp_test_type_first_find(&index, &reg, "Q"), 3);
+    ASSERT_EQ(cbm_lsp_work_take(), 2);
+    ASSERT_EQ(cbm_c_lsp_test_type_first_find(&index, &reg, "Y"), -1);
+    ASSERT_EQ(cbm_lsp_work_take(), 3);
+    cbm_arena_destroy(&scratch);
+    PASS();
+}
+
+TEST(clsp_type_first_allocation_fallback) {
+    CBMRegisteredType types[] = {
+        {.qualified_name = "A"}, {.qualified_name = "I"},
+        {.qualified_name = "A"}, {.qualified_name = "Q"},
+    };
+    CBMTypeRegistry reg = {.types = types, .type_count = 4};
+    CBMArena closed = {0};
+    CBMArena scratch;
+    cbm_arena_init(&scratch);
+    CTypeFirstIndex index = {0};
+
+    ASSERT_FALSE(cbm_c_lsp_test_type_first_alloc(&index, &closed, 4));
+    ASSERT_EQ(index.cap, 0);
+    (void)cbm_lsp_work_take();
+    ASSERT_EQ(cbm_c_lsp_test_type_first_find(&index, &reg, "A"), 0);
+    ASSERT_EQ(cbm_lsp_work_take(), 1);
+
+    ASSERT_TRUE(cbm_c_lsp_test_type_first_alloc(&index, &scratch, 4));
+    cbm_c_lsp_test_type_first_note(&index, &scratch, &reg, 0);
+    cbm_c_lsp_test_type_first_note(&index, &scratch, &reg, 1);
+    cbm_c_lsp_test_type_first_note(&index, &closed, &reg, 2);
+    ASSERT_EQ(index.cap, 0);
+    ASSERT_EQ(index.count, 2);
+    cbm_c_lsp_test_type_first_note(&index, &scratch, &reg, 3);
+    ASSERT_EQ(index.cap, 0);
+    (void)cbm_lsp_work_take();
+    ASSERT_EQ(cbm_c_lsp_test_type_first_find(&index, &reg, "A"), 0);
+    ASSERT_EQ(cbm_lsp_work_take(), 1);
+    ASSERT_EQ(cbm_c_lsp_test_type_first_find(&index, &reg, "Q"), 3);
+    ASSERT_EQ(cbm_lsp_work_take(), 4);
+    ASSERT_EQ(cbm_c_lsp_test_type_first_find(&index, &reg, "Y"), -1);
+    ASSERT_EQ(cbm_lsp_work_take(), 4);
+    cbm_arena_destroy(&scratch);
+    PASS();
+}
+
 static int check_clsp_return_type(CBMArena *arena, const char *text, const char *module,
                                   const CBMType *expected) {
     ASSERT(cbm_type_equal(cbm_c_lsp_test_parse_return_type_text(arena, text, module), expected));
@@ -17325,6 +17401,66 @@ TEST(clsp_issue1527_memo_allocation_failure_is_reported) {
 extern const TSLanguage *tree_sitter_cpp(void);
 
 typedef struct {
+    const char *operand;
+    bool truncated_source;
+} CChainOperandCase;
+
+static int check_clsp_chain_operands(const char *source, const CChainOperandCase *cases,
+                                      uint32_t count) {
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_cpp()));
+    TSTree *tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)strlen(source));
+    ASSERT_NOT_NULL(tree);
+    TSNode function = ts_node_named_child(ts_tree_root_node(tree), 0);
+    TSNode body = ts_node_child_by_field_name(function, "body", 4);
+    ASSERT(!ts_node_is_null(body));
+    ASSERT_EQ(ts_node_named_child_count(body), count);
+    for (uint32_t i = 0; i < count; i++) {
+        TSNode statement = ts_node_named_child(body, i);
+        ASSERT_STR_EQ(ts_node_type(statement), "expression_statement");
+        TSNode expression = ts_node_named_child(statement, 0);
+        ASSERT(!ts_node_is_null(expression));
+        int source_len = cases[i].truncated_source ? 0 : (int)strlen(source);
+        TSNode selected = cbm_c_lsp_test_chain_operand(expression, source, source_len);
+        if (cases[i].operand) {
+            ASSERT(!ts_node_is_null(selected));
+            uint32_t start = ts_node_start_byte(selected);
+            uint32_t length = ts_node_end_byte(selected) - start;
+            ASSERT_EQ(length, strlen(cases[i].operand));
+            ASSERT(memcmp(source + start, cases[i].operand, length) == 0);
+        } else {
+            ASSERT(ts_node_is_null(selected));
+        }
+    }
+    ts_tree_delete(tree);
+    ts_parser_delete(parser);
+    return 0;
+}
+
+TEST(clsp_chain_operand_expression_shapes) {
+    const char *source = "void f() { x.field; x.field(); direct(x); ns::direct(x);"
+                         "direct<int>(x); a[i]; p ? a : b; (a); a, b; -a; }";
+    const CChainOperandCase cases[] = {
+        {"x", false}, {"x.field", false}, {NULL, false}, {NULL, false}, {NULL, false},
+        {"a", false}, {"a", false},       {"a", false},  {"b", false},  {NULL, false},
+    };
+    return check_clsp_chain_operands(source, cases, sizeof(cases) / sizeof(cases[0]));
+}
+
+TEST(clsp_chain_operand_binary_operators) {
+    // A numeric left operand keeps expressions such as && unambiguous in C++.
+    const char *source = "void f() { 1 == b; 1 != b; 1 < b; 1 > b; 1 <= b; 1 >= b;"
+                         "1 && b; 1 || b; 1 << b; 1 /* comment */ + b; 1 + b; }";
+    const CChainOperandCase cases[] = {
+        {NULL, false}, {NULL, false}, {NULL, false}, {NULL, false}, {NULL, false},
+        {NULL, false}, {NULL, false}, {NULL, false}, {"1", false},  {"1", false},
+        {NULL, true},
+    };
+    return check_clsp_chain_operands(source, cases, sizeof(cases) / sizeof(cases[0]));
+}
+
+typedef struct {
     const char *name;
     bool has_cast;
 } CDynamicNameCase;
@@ -17755,6 +17891,8 @@ SUITE(c_lsp) {
     RUN_TEST(clsp_dynamic_resolver_name_literals);
     RUN_TEST(clsp_dynamic_resolver_name_casts);
     RUN_TEST(clsp_dynamic_resolver_name_null_expression);
+    RUN_TEST(clsp_chain_operand_expression_shapes);
+    RUN_TEST(clsp_chain_operand_binary_operators);
     RUN_TEST(clsp_issue1527_preprocessed_memo_failure_is_reported);
     RUN_TEST(clsp_issue1527_preprocessed_depth_failure_is_reported);
     RUN_TEST(registry_issue1527_index_preserves_registration_order);
@@ -17883,6 +18021,8 @@ SUITE(c_lsp) {
     RUN_TEST(clsp_dedup_hashes);
     RUN_TEST(clsp_dedup_collision_and_growth);
     RUN_TEST(clsp_dedup_failed_allocation);
+    RUN_TEST(clsp_type_first_duplicate_and_growth);
+    RUN_TEST(clsp_type_first_allocation_fallback);
     RUN_TEST(clsp_return_type_text_scalars_and_wrappers);
     RUN_TEST(clsp_return_type_text_templates);
     RUN_TEST(clsp_return_type_text_function_pointers);

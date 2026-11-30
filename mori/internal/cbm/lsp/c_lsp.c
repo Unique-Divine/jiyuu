@@ -1518,77 +1518,20 @@ bool cbm_c_lsp_test_eval_memo_insert(CLSPContext *ctx, const void *id, const CBM
  * Operands in any other position (call arguments, lambda bodies, std::move
  * operands, unary operands, ...) are genuine nesting and still count depth. */
 
-/* A binary operator whose result is bool: c_eval_expr_type_inner returns
- * bool for it WITHOUT evaluating the left operand. Mirrors its operator test
- * (the first anonymous child's source text). */
-static bool c_binary_yields_bool(const CLSPContext *ctx, TSNode node) {
-    static const char *const bool_ops[] = {"==", "!=", "<", ">", "<=", ">=", "&&", "||"};
-    uint32_t nc = ts_node_child_count(node);
-    for (uint32_t i = 0; i < nc; i++) {
-        TSNode child = ts_node_child(node, i);
-        if (ts_node_is_named(child)) {
-            continue;
-        }
-        uint32_t start = ts_node_start_byte(child);
-        uint32_t end = ts_node_end_byte(child);
-        if (end > (uint32_t)ctx->source_len) {
-            return true; /* unreadable operator: do not pre-evaluate */
-        }
-        size_t len = end > start ? (size_t)(end - start) : 0;
-        for (size_t k = 0; k < sizeof(bool_ops) / sizeof(bool_ops[0]); k++) {
-            if (strlen(bool_ops[k]) == len && memcmp(ctx->source + start, bool_ops[k], len) == 0) {
-                return true;
-            }
-        }
-        return false;
-    }
-    return false;
+extern void cbm_rust_c_chain_operand(TSNode, const char *, uint32_t, TSNode *);
+
+static TSNode c_chain_operand(const CLSPContext *ctx, TSNode node) {
+    TSNode selected;
+    cbm_rust_c_chain_operand(node, ctx->source, (uint32_t)ctx->source_len, &selected);
+    return selected;
 }
 
-/* The chain operand of a link: the operand c_eval_expr_type_inner evaluates
- * first and unconditionally, whose type the link's type is derived from. A
- * null node when `node` is not a chain link. */
-static TSNode c_chain_operand(const CLSPContext *ctx, TSNode node) {
-    const TSNode none = {0};
-    const char *kind = ts_node_type(node);
-    if (strcmp(kind, "field_expression") == 0) {
-        if (ts_node_is_null(ts_node_child_by_field_name(node, "field", 5))) {
-            return none;
-        }
-        return ts_node_child_by_field_name(node, "argument", 8);
-    }
-    if (strcmp(kind, "call_expression") == 0) {
-        TSNode fn = ts_node_child_by_field_name(node, "function", 8);
-        if (ts_node_is_null(fn)) {
-            return none;
-        }
-        /* A callee name is a leaf, and std::move/std::forward evaluate their
-         * argument instead of the callee: neither continues a chain. */
-        const char *fk = ts_node_type(fn);
-        if (strcmp(fk, "identifier") == 0 || strcmp(fk, "qualified_identifier") == 0 ||
-            strcmp(fk, "scoped_identifier") == 0 || strcmp(fk, "template_function") == 0) {
-            return none;
-        }
-        return fn;
-    }
-    if (strcmp(kind, "subscript_expression") == 0) {
-        return ts_node_child_by_field_name(node, "argument", 8);
-    }
-    if (strcmp(kind, "binary_expression") == 0) {
-        return c_binary_yields_bool(ctx, node) ? none
-                                               : ts_node_child_by_field_name(node, "left", 4);
-    }
-    if (strcmp(kind, "conditional_expression") == 0) {
-        return ts_node_child_by_field_name(node, "consequence", 11);
-    }
-    if (strcmp(kind, "parenthesized_expression") == 0) {
-        return ts_node_named_child_count(node) > 0 ? ts_node_named_child(node, 0) : none;
-    }
-    if (strcmp(kind, "comma_expression") == 0) {
-        return ts_node_child_by_field_name(node, "right", 5);
-    }
-    return none;
+#ifdef CBM_ENABLE_TEST_SEAMS
+TSNode cbm_c_lsp_test_chain_operand(TSNode node, const char *source, int source_len) {
+    CLSPContext ctx = {.source = source, .source_len = source_len};
+    return c_chain_operand(&ctx, node);
 }
+#endif
 
 /* Push a pending link. On allocation failure the caller stops collecting:
  * the rest of the chain is then evaluated recursively, under the depth
@@ -6264,93 +6207,28 @@ static bool c_test_owners_complete(const CLSPContext *ctx) {
     return expected == ctx->test_owner_seen_count;
 }
 
-/* QN -> index of its FIRST registration in reg->types, for the single-file
- * registration loop below (#1527). That loop asked "is this type registered
- * yet, and where?" by scanning every registered type per Field and per
- * Method -- O(defs x types) before the registry was indexed. Tracking the
- * first index as types are added answers the same question in O(1); the
- * types array may be reallocated as it grows, so indices, not pointers. */
-typedef struct {
-    const char **qn; /* NULL = empty slot */
-    int *first;
-    int cap; /* power of two, or 0 when unavailable */
-    int count;
-} CTypeFirstIndex;
+extern bool cbm_rust_c_type_first_alloc(CTypeFirstIndex *, CBMArena *, int);
+extern void cbm_rust_c_type_first_note(CTypeFirstIndex *, CBMArena *, const char *, int,
+                                        uint64_t *);
+extern int cbm_rust_c_type_first_find(const CTypeFirstIndex *, const char *, uint64_t *);
 
-static uint32_t c_type_first_hash(const char *s) {
-    uint32_t h = 2166136261u;
-    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
-        h ^= *p;
-        h *= 16777619u;
-    }
-    return h;
-}
+#ifdef CBM_ENABLE_TEST_SEAMS
+#define C_TYPE_FIRST_WORK (&cbm_lsp_work_steps)
+#else
+#define C_TYPE_FIRST_WORK NULL
+#endif
 
-/* Slot holding qn, or the empty slot where it belongs. */
-static int c_type_first_slot(const CTypeFirstIndex *ix, const char *qn) {
-    uint32_t mask = (uint32_t)ix->cap - 1;
-    uint32_t i = c_type_first_hash(qn) & mask;
-    while (ix->qn[i] && strcmp(ix->qn[i], qn) != 0) {
-        CBM_LSP_WORK(1);
-        i = (i + 1) & mask;
-    }
-    return (int)i;
-}
-
-static bool c_type_first_alloc(CTypeFirstIndex *ix, CBMArena *arena, int cap) {
-    const char **qn = (const char **)cbm_arena_alloc(arena, (size_t)cap * sizeof(*qn));
-    int *first = (int *)cbm_arena_alloc(arena, (size_t)cap * sizeof(*first));
-    if (!qn || !first) {
-        return false;
-    }
-    memset(qn, 0, (size_t)cap * sizeof(*qn));
-    ix->qn = qn;
-    ix->first = first;
-    ix->cap = cap;
-    ix->count = 0;
-    return true;
-}
-
-/* Record reg->types[idx]; an existing QN keeps its first index. On OOM the
- * index turns itself off (cap 0) and callers fall back to the scan. */
 static void c_type_first_note(CTypeFirstIndex *ix, CBMArena *arena, const CBMTypeRegistry *reg,
                               int idx) {
-    const char *qn = reg->types[idx].qualified_name;
-    if (ix->cap == 0 || !qn) {
-        return;
-    }
-    if ((ix->count + 1) * 2 > ix->cap) {
-        CTypeFirstIndex grown = {0};
-        if (!c_type_first_alloc(&grown, arena, ix->cap * 2)) {
-            ix->cap = 0;
-            return;
-        }
-        for (int i = 0; i < ix->cap; i++) {
-            if (ix->qn[i]) {
-                int s = c_type_first_slot(&grown, ix->qn[i]);
-                grown.qn[s] = ix->qn[i];
-                grown.first[s] = ix->first[i];
-                grown.count++;
-            }
-        }
-        *ix = grown;
-    }
-    int s = c_type_first_slot(ix, qn);
-    if (!ix->qn[s]) {
-        ix->qn[s] = qn;
-        ix->first[s] = idx;
-        ix->count++;
-    }
+    cbm_rust_c_type_first_note(ix, arena, reg->types[idx].qualified_name, idx, C_TYPE_FIRST_WORK);
 }
 
-/* Index of the first registered type named qn, or -1. Same answer as the
- * linear scan it replaces (which also serves as the OOM fallback). */
 static int c_type_first_find(const CTypeFirstIndex *ix, const CBMTypeRegistry *reg,
                              const char *qn) {
     if (ix->cap > 0) {
-        int s = c_type_first_slot(ix, qn);
-        return ix->qn[s] ? ix->first[s] : -1;
+        return cbm_rust_c_type_first_find(ix, qn, C_TYPE_FIRST_WORK);
     }
+    // Scan registry rows in order when the scratch index is unavailable.
     for (int ri = 0; ri < reg->type_count; ri++) {
         CBM_LSP_WORK(1);
         if (strcmp(reg->types[ri].qualified_name, qn) == 0) {
@@ -6359,6 +6237,24 @@ static int c_type_first_find(const CTypeFirstIndex *ix, const CBMTypeRegistry *r
     }
     return -1;
 }
+
+#undef C_TYPE_FIRST_WORK
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+bool cbm_c_lsp_test_type_first_alloc(CTypeFirstIndex *ix, CBMArena *arena, int cap) {
+    return cbm_rust_c_type_first_alloc(ix, arena, cap);
+}
+
+void cbm_c_lsp_test_type_first_note(CTypeFirstIndex *ix, CBMArena *arena,
+                                    const CBMTypeRegistry *reg, int index) {
+    c_type_first_note(ix, arena, reg, index);
+}
+
+int cbm_c_lsp_test_type_first_find(const CTypeFirstIndex *ix, const CBMTypeRegistry *reg,
+                                   const char *qn) {
+    return c_type_first_find(ix, reg, qn);
+}
+#endif
 
 /* cbm_registry_add_type plus the first-index bookkeeping. */
 static void c_add_type_indexed(CBMTypeRegistry *reg, CTypeFirstIndex *ix, CBMArena *arena,
@@ -6426,7 +6322,7 @@ bool cbm_run_c_lsp_with_test_owners(
     CBMArena idx_arena;
     cbm_arena_init(&idx_arena);
     CTypeFirstIndex first_ix = {0};
-    if (c_type_first_alloc(&first_ix, &idx_arena, 256)) {
+    if (cbm_rust_c_type_first_alloc(&first_ix, &idx_arena, 256)) {
         for (int ti = 0; ti < reg.type_count; ti++) {
             c_type_first_note(&first_ix, &idx_arena, &reg, ti);
         }
