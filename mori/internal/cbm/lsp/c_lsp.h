@@ -232,6 +232,7 @@ void cbm_c_lsp_test_update_fp_target(CLSPContext *ctx, const char *name, const c
 const char *cbm_c_lsp_test_resolve_name(CLSPContext *ctx, const char *name, bool check_scope);
 const char *cbm_c_lsp_test_adl_resolve(CLSPContext *ctx, const char *name, TSNode node);
 const char *cbm_c_lsp_test_adl_namespace(CBMArena *arena, const char *qn);
+const char *cbm_c_lsp_test_exact_function_target(CLSPContext *ctx, TSNode node, bool legacy);
 // Field lookup through c_lsp.c's Rust bridge. field_name NULL
 // resolves the receiver type; field_type non-NULL receives the field's type
 // and the call returns NULL; otherwise the call returns the declaring type.

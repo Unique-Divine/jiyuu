@@ -13,10 +13,10 @@ use crate::ts_symbols::cbm_scope_lookup;
 
 /// Matches `CLSPNameLookup`. All pointers are borrowed for one lookup.
 #[repr(C)]
-struct NameLookup {
-    arena: *mut Arena,
+pub(crate) struct NameLookup {
+    pub(crate) arena: *mut Arena,
     registry: *const TypeRegistry,
-    scope: *const c_void,
+    pub(crate) scope: *const c_void,
     using_decl_names: *const *const c_char,
     using_decl_qns: *const *const c_char,
     using_decl_count: c_int,
@@ -43,7 +43,7 @@ pub(crate) unsafe fn qualified_name(
 /// C lends live context fields, initialized array prefixes and NUL-terminated
 /// strings. Any returned name belongs to the existing using table or registry.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_c_resolve_name(
+pub(crate) unsafe extern "C" fn cbm_rust_c_resolve_name(
     ctx: &NameLookup,
     name: *const c_char,
     check_scope: bool,

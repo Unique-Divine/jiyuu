@@ -554,8 +554,8 @@ typedef struct {
 
 extern const char *cbm_rust_c_resolve_name(const CLSPNameLookup *, const char *, bool);
 
-static const char *c_lookup_function_name(CLSPContext *ctx, const char *name, bool check_scope) {
-    const CLSPNameLookup lookup = {
+static CLSPNameLookup c_name_lookup_view(const CLSPContext *ctx) {
+    return (CLSPNameLookup){
         .arena = ctx->arena,
         .registry = ctx->registry,
         .scope = ctx->current_scope,
@@ -568,6 +568,10 @@ static const char *c_lookup_function_name(CLSPContext *ctx, const char *name, bo
         .current_namespace = ctx->current_namespace,
         .module_qn = ctx->module_qn,
     };
+}
+
+static const char *c_lookup_function_name(CLSPContext *ctx, const char *name, bool check_scope) {
+    const CLSPNameLookup lookup = c_name_lookup_view(ctx);
     return cbm_rust_c_resolve_name(&lookup, name, check_scope);
 }
 
@@ -630,10 +634,22 @@ const char *cbm_c_lsp_test_resolve_name(CLSPContext *ctx, const char *name, bool
 }
 #endif
 
+extern const char *cbm_rust_c_exact_function_target(const CLSPNameLookup *,
+                                                     const CBMCLSPFunctionPointers *,
+                                                     const char *, TSNode);
+
+static const char *c_exact_function_target_from_expr(CLSPContext *ctx, TSNode expr) {
+    if (!ctx)
+        return NULL;
+    const CLSPNameLookup lookup = c_name_lookup_view(ctx);
+    return cbm_rust_c_exact_function_target(&lookup, &ctx->fp_bindings, ctx->source, expr);
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
 /* Resolve only the two C-family expression shapes that denote one named
  * function without evaluation: `handler` and `&handler`. Casts, conditionals,
  * comma expressions, dereferences, and calls are intentionally non-exact. */
-static const char *c_exact_function_target_from_expr(CLSPContext *ctx, TSNode expr) {
+static const char *c_exact_function_target_from_expr_c(CLSPContext *ctx, TSNode expr) {
     if (!ctx || ts_node_is_null(expr)) {
         return NULL;
     }
@@ -683,6 +699,12 @@ static const char *c_exact_function_target_from_expr(CLSPContext *ctx, TSNode ex
     }
     return c_resolve_name_to_func_qn(ctx, name);
 }
+
+const char *cbm_c_lsp_test_exact_function_target(CLSPContext *ctx, TSNode node, bool legacy) {
+    return legacy ? c_exact_function_target_from_expr_c(ctx, node)
+                  : c_exact_function_target_from_expr(ctx, node);
+}
+#endif
 
 // Resolve a name to a type (for identifiers used as types)
 static const CBMType *c_resolve_name_to_type(CLSPContext *ctx, const char *name) {

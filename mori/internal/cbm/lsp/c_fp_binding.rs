@@ -3,8 +3,12 @@
 use std::ffi::{CStr, c_char, c_int};
 use std::ptr;
 
+use crate::c_name_lookup::{NameLookup, cbm_rust_c_resolve_name};
 use crate::ffi_output::{write, written};
+use crate::kotlin_expression_nodes::cbm_scope_contains;
+use crate::native_tree::RawNode;
 use crate::native_type_registry::{Arena, cbm_arena_alloc, cbm_arena_strdup};
+use crate::node_helpers::cbm_node_text;
 use crate::ts_symbols::{Scope, cbm_scope_lookup_local};
 
 /// Matches `CBMCLSPFunctionPointers`. The arena owns the three arrays.
@@ -137,4 +141,73 @@ unsafe extern "C" fn cbm_rust_c_find_fp_binding_index(
         }
     }
     -1
+}
+
+/// C lends a live expression and its source, scope, and binding tables for
+/// the duration of the call.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_rust_c_exact_function_target(
+    names: &NameLookup,
+    bindings: &FunctionPointers,
+    source: *const c_char,
+    expr: RawNode,
+) -> *const c_char {
+    if expr.is_null() {
+        return ptr::null();
+    }
+    // SAFETY: The caller keeps the tree, string data, and resolver state
+    // live. Node text is copied into the existing native arena.
+    unsafe {
+        let kind = expr.kind();
+        let identifier = kind == c"identifier";
+        let operand = match kind {
+            _ if identifier => expr,
+            k if k == c"pointer_expression" || k == c"unary_expression" => {
+                let mut operand = RawNode::NULL;
+                let mut address_of = false;
+                for child in expr.indexed_children() {
+                    if child.is_named() {
+                        if !operand.is_null() {
+                            return ptr::null();
+                        }
+                        operand = child;
+                    } else {
+                        let token =
+                            cbm_node_text(names.arena.cast(), child, source);
+                        if !token.is_null() && CStr::from_ptr(token) == c"&" {
+                            address_of = true;
+                        }
+                    }
+                }
+                if !address_of
+                    || operand.is_null()
+                    || operand.kind() != c"identifier"
+                {
+                    return ptr::null();
+                }
+                operand
+            }
+            _ => return ptr::null(),
+        };
+        let name = cbm_node_text(names.arena.cast(), operand, source);
+        if name.is_null() {
+            return ptr::null();
+        }
+        if identifier {
+            let index = cbm_rust_c_find_fp_binding_index(
+                bindings.names,
+                bindings.scopes,
+                bindings.count,
+                names.scope.cast(),
+                name,
+            );
+            if index >= 0 {
+                return bindings.targets.add(index as usize).read();
+            }
+        }
+        if cbm_scope_contains(names.scope, name) {
+            return ptr::null();
+        }
+        cbm_rust_c_resolve_name(names, name, false)
+    }
 }
