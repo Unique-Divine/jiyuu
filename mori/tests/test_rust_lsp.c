@@ -8822,10 +8822,9 @@ TEST(rustlsp_expr_calls_regression) {
     const struct {
         const char *expression;
         const CBMType *type;
-        const CBMType *local_make;
     } cases[] = {
         {NULL, unknown}, {"unknown_name", unknown}, {"local", integer},
-        {"make", free_sig}, {"make", boolean, boolean},
+        {"make", free_sig}, {"make", boolean},
         {"make::<u64>", free_sig}, {"renamed", free_sig},
         {"make()", integer}, {"renamed()", integer}, {"local_callable()", integer},
         {"Widget", widget}, {"Widget()", widget}, {"value.payload", boolean},
@@ -8868,8 +8867,8 @@ TEST(rustlsp_expr_calls_regression) {
         ctx.use_module_paths = alias_paths;
         ctx.use_count = 2;
         cbm_scope_bind(ctx.current_scope, "local", integer);
-        if (cases[i].local_make) {
-            cbm_scope_bind(ctx.current_scope, "make", cases[i].local_make);
+        if (cases[i].type == boolean && strcmp(expression, "make") == 0) {
+            cbm_scope_bind(ctx.current_scope, "make", boolean);
         }
         cbm_scope_bind(ctx.current_scope, "local_callable", free_sig);
         cbm_scope_bind(ctx.current_scope, "value", widget);
