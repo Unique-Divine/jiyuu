@@ -7189,14 +7189,35 @@ TEST(tslsp_expression_parity_object_order) {
 }
 
 TEST(tslsp_expression_parity_object_field_limit) {
-    const char *sites[] = {"data.key30.ping()"};
+    const char *sites[] = {"data.key30.ping()", "data.key31.ping()"};
     char source[2048];
     size_t len = (size_t)snprintf(source, sizeof(source),
         "class Box { ping(): void {} }\nfunction go(box: Box) { const data = {");
     for (int i = 0; i < 32; i++)
         len += (size_t)snprintf(source + len, sizeof(source) - len, "%skey%d: box", i ? "," : "", i);
     snprintf(source + len, sizeof(source) - len, "}; data.key30.ping(); data.key31.ping(); }");
-    return check_expression_types(source, ".Box.ping", sites, 1);
+
+    CBMFileResult *result = extract_ts(source);
+    ASSERT_NOT_NULL(result);
+    ASSERT_FALSE(cbm_ts_lsp_test_budget_warned());
+    ASSERT_EQ(result->resolved_calls.count, 2);
+    const CBMResolvedCall *rows = result->resolved_calls.items;
+    ASSERT_STR_EQ(rows[0].callee_qn, "test.main.Box.ping");
+    ASSERT_STR_EQ(rows[0].strategy, "lsp_ts_method");
+    ASSERT_FLOAT_EQ(rows[0].confidence, 0.95f, 0.0);
+    ASSERT_STR_EQ(rows[1].callee_qn, "ping");
+    ASSERT_STR_EQ(rows[1].strategy, "lsp_unresolved");
+    ASSERT_STR_EQ(rows[1].reason, "method_not_in_registry");
+    ASSERT_FLOAT_EQ(rows[1].confidence, 0.0f, 0.0);
+    for (int i = 0; i < 2; i++) {
+        const char *site = strstr(source, sites[i]);
+        ASSERT_NOT_NULL(site);
+        ASSERT_EQ(rows[i].kind, CBM_RESOLVED_INVOCATION);
+        ASSERT_EQ(rows[i].site_start_byte, (uint32_t)(site - source));
+        ASSERT_EQ(rows[i].site_end_byte, rows[i].site_start_byte + (uint32_t)strlen(sites[i]));
+    }
+    cbm_free_result(result);
+    PASS();
 }
 
 typedef struct {
