@@ -119,7 +119,9 @@ char *php_lsp_clean_phpdoc(CBMArena *arena, const char *raw);
 char *php_lsp_fetch_phpdoc(PHPLSPContext *ctx, TSNode node);
 void php_lsp_bind_phpdoc(PHPLSPContext *ctx, const char *doc, bool parameters);
 
-/* Resolve a class name (bare or qualified) using current namespace + use map. */
+/* Resolve a class name using class-relative names and the class-use map.
+ * Prefix unmatched relative names with the file module when present. The
+ * extractor keys same-file classes by module, independent of the PHP namespace. */
 const char *php_resolve_class_name(PHPLSPContext *ctx, const char *name);
 char *cbm_php_ns_to_dot(CBMArena *arena, const char *name);
 const char *cbm_php_short_name(const char *name);
