@@ -1284,9 +1284,15 @@ static bool collect_cs_index_diagnostics(const cbm_doclink_build_in_t *in, int r
     return built;
 }
 
-TEST(doclinks_cs_index_diagnostics_parity) {
-    CBMFileResult *source = dm_extract("namespace Library { public class Hidden { } }\n",
-                                      CBM_LANG_CSHARP, "Bad.cs");
+typedef struct {
+    CBMFileResult *source;
+    char *marker;
+    char *empty;
+    cbm_gbuf_t *graph;
+} cs_index_diagnostics_fixture_t;
+
+static int check_cs_index_diagnostics(cs_index_diagnostics_fixture_t *fixture) {
+    CBMFileResult *source = fixture->source;
     ASSERT_NOT_NULL(source);
     ASSERT_NOT_NULL(source->doc_scope);
     char bad_scope[1024];
@@ -1297,8 +1303,8 @@ TEST(doclinks_cs_index_diagnostics_parity) {
     ASSERT_LT((size_t)scope_len, sizeof(bad_scope));
 
     const cbm_doclink_resolver_t *resolver = &cbm_doclink_cs_resolver;
-    char *marker = resolver->rejected_scope(bad_scope);
-    char *empty = resolver->rejected_scope("");
+    char *marker = fixture->marker = resolver->rejected_scope(bad_scope);
+    char *empty = fixture->empty = resolver->rejected_scope("");
     ASSERT_NOT_NULL(marker);
     ASSERT_NOT_NULL(empty);
     ASSERT_STR_EQ(marker, "cs1\n!\trejected\nQ\tHidden\nQ\tHidden\nQ\tGrüße\n");
@@ -1317,8 +1323,6 @@ TEST(doclinks_cs_index_diagnostics_parity) {
         int delta = resolver->scope_delta(changes[i].stored, changes[i].fresh, NULL, NULL);
         ASSERT_EQ(delta, changes[i].delta);
     }
-    cbm_free(CBM_MEM_CLASS_OTHER, empty);
-
     const char *prefix = "cs1\n!\trejected\nQ\t";
     for (size_t len = 512; len <= 513; len++) {
         char bound[550];
@@ -1329,7 +1333,7 @@ TEST(doclinks_cs_index_diagnostics_parity) {
         ASSERT_EQ(resolver->scope_accepted(bound), len == 512);
     }
 
-    cbm_gbuf_t *graph = cbm_gbuf_new("p", ".");
+    cbm_gbuf_t *graph = fixture->graph = cbm_gbuf_new("p", ".");
     ASSERT_NOT_NULL(graph);
     const cbm_pipeline_ctx_t ctx = {.project_name = "p"};
     cbm_doclink_file_t files[] = {{.rel_path = "Bad.cs", .scope = bad_scope, .run_file = 1},
@@ -1379,10 +1383,20 @@ TEST(doclinks_cs_index_diagnostics_parity) {
             ASSERT_NULL(c[n].target);
         }
     }
-    cbm_gbuf_free(graph);
-    cbm_free(CBM_MEM_CLASS_OTHER, marker);
-    cbm_free_result(source);
     PASS();
+}
+
+TEST(doclinks_cs_index_diagnostics_parity) {
+    cs_index_diagnostics_fixture_t fixture = {
+        .source = dm_extract("namespace Library { public class Hidden { } }\n", CBM_LANG_CSHARP,
+                             "Bad.cs"),
+    };
+    int result = check_cs_index_diagnostics(&fixture);
+    cbm_gbuf_free(fixture.graph);
+    cbm_free(CBM_MEM_CLASS_OTHER, fixture.empty);
+    cbm_free(CBM_MEM_CLASS_OTHER, fixture.marker);
+    cbm_free_result(fixture.source);
+    return result;
 }
 
 TEST(doclinks_cs_reference_binding) {
