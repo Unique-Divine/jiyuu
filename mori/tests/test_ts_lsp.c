@@ -7706,6 +7706,34 @@ TEST(tslsp_rewrite_import_type_nested) {
     return check_import_type_rewrite(3);
 }
 
+typedef struct {
+    const char *callee;
+    const char *site;
+    const char *strategy;
+} TSWalkCall;
+
+static int check_walk_calls(CBMFileResult *result, const char *source, const char *caller,
+                            const TSWalkCall *expected, int count) {
+    ASSERT_NOT_NULL(result);
+    ASSERT_EQ(result->resolved_calls.count, count);
+    const char *cursor = source;
+    for (int i = 0; i < count; i++) {
+        const CBMResolvedCall *row = &result->resolved_calls.items[i];
+        const char *site = strstr(cursor, expected[i].site);
+        ASSERT_NOT_NULL(site);
+        ASSERT_STR_EQ(row->caller_qn, caller);
+        ASSERT_STR_EQ(row->callee_qn, expected[i].callee);
+        ASSERT_STR_EQ(row->strategy, expected[i].strategy);
+        ASSERT_FLOAT_EQ(row->confidence, 0.95f, 0.0);
+        ASSERT_EQ(row->kind, CBM_RESOLVED_INVOCATION);
+        ASSERT_EQ(row->site_start_byte, (uint32_t)(site - source));
+        ASSERT_EQ(row->site_end_byte, row->site_start_byte + (uint32_t)strlen(expected[i].site));
+        cursor = site + 1;
+    }
+    cbm_free_result(result);
+    PASS();
+}
+
 static int check_call_signature(const char *source, const char *target, const char *site) {
     CBMFileResult *result = extract_ts(source);
     ASSERT_NOT_NULL(result);
@@ -7735,9 +7763,16 @@ TEST(tslsp_call_signature_empty) {
 }
 
 TEST(tslsp_call_signature_template_receiver) {
-    return check_call_signature("class Box { run(): void {} }\n"
-                                "function go(boxes: Box[]) { boxes.map(b => b.run()); }",
-                                ".Box.run", "b.run()");
+    const char *source = "class Box { run(): void {} }\n"
+                         "function go(boxes: Box[]) { boxes.map(b => b.run()); }";
+    const TSWalkCall expected[] = {
+        {"Array.map", "boxes.map(b => b.run())", "lsp_ts_method"},
+        {"test.main.Box.run", "b.run()", "lsp_ts_method"},
+    };
+    CBMFileResult *result = extract_ts(source);
+    /* Three expression evaluations cost 48 units. The type text costs eight. */
+    ASSERT_EQ(cbm_ts_lsp_test_budget_remaining(), 1000000L + (long)strlen(source) * 64L - 56);
+    return check_walk_calls(result, source, "test.main.go", expected, 2);
 }
 
 TEST(tslsp_call_signature_local_and_lexical) {
@@ -8058,34 +8093,6 @@ TEST(tslsp_bindings_for_of) {
     return check_bindings("class Box { run(): void {} }\n"
                           "function go(boxes: Box[]) { for (const b of boxes) { b.run(); } }",
                           ".Box.run", "b.run()");
-}
-
-typedef struct {
-    const char *callee;
-    const char *site;
-    const char *strategy;
-} TSWalkCall;
-
-static int check_walk_calls(CBMFileResult *result, const char *source, const char *caller,
-                            const TSWalkCall *expected, int count) {
-    ASSERT_NOT_NULL(result);
-    ASSERT_EQ(result->resolved_calls.count, count);
-    const char *cursor = source;
-    for (int i = 0; i < count; i++) {
-        const CBMResolvedCall *row = &result->resolved_calls.items[i];
-        const char *site = strstr(cursor, expected[i].site);
-        ASSERT_NOT_NULL(site);
-        ASSERT_STR_EQ(row->caller_qn, caller);
-        ASSERT_STR_EQ(row->callee_qn, expected[i].callee);
-        ASSERT_STR_EQ(row->strategy, expected[i].strategy);
-        ASSERT_FLOAT_EQ(row->confidence, 0.95f, 0.0);
-        ASSERT_EQ(row->kind, CBM_RESOLVED_INVOCATION);
-        ASSERT_EQ(row->site_start_byte, (uint32_t)(site - source));
-        ASSERT_EQ(row->site_end_byte, row->site_start_byte + (uint32_t)strlen(expected[i].site));
-        cursor = site + 1;
-    }
-    cbm_free_result(result);
-    PASS();
 }
 
 TEST(tslsp_narrowing_empty) {
