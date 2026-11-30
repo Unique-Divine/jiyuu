@@ -2360,7 +2360,61 @@ static const CBMType *kt_try_smart_cast(KotlinLSPContext *ctx, TSNode call_or_na
 extern const TSLanguage *tree_sitter_kotlin(void);
 extern char *cbm_kotlin_repair_source(CBMArena *arena, const char *src, int src_len, int *out_len);
 
+extern void cbm_kotlin_run_file(CBMArena *arena, CBMFileResult *result, const char *source,
+                                  int source_len, const char *module, bool debug, const TSNode *root);
+void cbm_run_kotlin_lsp_c(CBMArena *arena, CBMFileResult *result, const char *source,
+                          int source_len, TSNode root);
+void cbm_kotlin_log_repair(int source_len, const char *patched, int patched_len);
+void cbm_kotlin_log_reparse(const char *step, const void *address);
+void cbm_kotlin_resolve_local_file(CBMArena *arena, CBMFileResult *result, const char *source,
+                                   int source_len, const char *module, const char *project,
+                                   const TSNode *root);
+
+void cbm_kotlin_log_repair(int source_len, const char *patched, int patched_len) {
+    if (patched) {
+        fprintf(stderr, "[kotlin_lsp] preprocessed %d → %d bytes\n", source_len, patched_len);
+        fprintf(stderr, "[kotlin_lsp] patched source:\n%s\n[end patched]\n", patched);
+    } else {
+        fprintf(stderr, "[kotlin_lsp] no preprocessing applied (no interface or .() patterns)\n");
+    }
+}
+
+void cbm_kotlin_log_reparse(const char *step, const void *address) {
+    fprintf(stderr, "[kotlin_lsp] %s=%p\n", step, (void *)address);
+}
+
+void cbm_kotlin_resolve_local_file(CBMArena *arena, CBMFileResult *result, const char *source,
+                                   int source_len, const char *module, const char *project,
+                                   const TSNode *root) {
+    cbm_ffi_ts_node_written(root);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, arena);
+    registry.index_first_registered = true;
+    cbm_kotlin_stdlib_register(&registry, arena);
+
+    // The path-derived module is the initial package until a package header is read.
+    KotlinLSPContext ctx;
+    kotlin_lsp_init(&ctx, arena, source, source_len, &registry, module, module,
+                    project, NULL, &result->resolved_calls);
+    ctx.synthetic_calls = &result->calls;
+    CBMArena index_arena;
+    cbm_arena_init_lazy(&index_arena, KT_INDEX_ARENA_BLOCK);
+    ctx.overlay_index_arena = &index_arena;
+    registry.tail_arena = &index_arena;
+    kotlin_lsp_process_file(&ctx, *root);
+    cbm_arena_destroy(&index_arena);
+}
+
 void cbm_run_kotlin_lsp(CBMArena *arena, CBMFileResult *result, const char *source, int source_len,
+                        TSNode root) {
+    if (!arena || !result || !source || ts_node_is_null(root)) {
+        return;
+    }
+    cbm_kotlin_run_file(arena, result, source, source_len, result->module_qn,
+                        getenv("CBM_LSP_DEBUG") != NULL, &root);
+}
+
+void cbm_run_kotlin_lsp_c(CBMArena *arena, CBMFileResult *result, const char *source, int source_len,
                         TSNode root) {
     if (!arena || !result || !source || ts_node_is_null(root)) {
         return;
