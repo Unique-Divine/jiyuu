@@ -7897,16 +7897,16 @@ TEST(phplsp_body_walk) {
     static const char source[] =
         "<?php\n"
         "class Outer {\n"
-        "    public function run(Other $other, $items) {\n"
+        "    public function run(Other $other, $items, $conditional, $asserted) {\n"
         "        (function () { $this->ping(); })->bindTo($other);\n"
         "        \\Closure::bind(fn () => $this->ping(), $other);\n"
         "        $this->ping();\n"
         "        function inner(Other $arg) { $arg->ping(); }\n"
         "        $item = new Other(); $item->ping();\n"
         "        /** @var list<Other> $items */\n"
-        "        foreach ($items as $item) { $item->ping(); }\n"
-        "        if ($other instanceof Other) { $other->ping(); }\n"
-        "        assert($item instanceof Other); $item->ping();\n"
+        "        foreach ($items as $entry) { $entry->ping(); }\n"
+        "        if ($conditional instanceof Other) { $conditional->ping(); }\n"
+        "        assert($asserted instanceof Other); $asserted->ping();\n"
         "        try {} catch (WorkError $caught) { $caught->ping(); }\n"
         "        helper(...); helper();\n"
         "    }\n"
@@ -7960,9 +7960,9 @@ TEST(phplsp_body_walk) {
         {.site = "$this->ping()", .callee = "test.main.Outer.ping"},
         {.site = "$arg->ping()", .callee = "test.main.Other.ping", .caller = "test.main.inner"},
         {.site = "$item->ping()", .callee = "test.main.Other.ping"},
-        {.site = "$item->ping()", .callee = "test.main.Other.ping"},
-        {.site = "$other->ping()", .callee = "test.main.Other.ping"},
-        {.site = "$item->ping()", .callee = "test.main.Other.ping"},
+        {.site = "$entry->ping()", .callee = "test.main.Other.ping"},
+        {.site = "$conditional->ping()", .callee = "test.main.Other.ping"},
+        {.site = "$asserted->ping()", .callee = "test.main.Other.ping"},
         {.site = "$caught->ping()", .callee = "test.main.WorkError.ping"},
         {.site = "helper", .callee = "test.main.helper", .strategy = "php_function_global_fallback",
          .confidence = 0.70f, .kind = CBM_RESOLVED_CALL_REFERENCE},
