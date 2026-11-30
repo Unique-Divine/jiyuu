@@ -4493,15 +4493,13 @@ TEST(pylsp_expression_long_chains) {
 }
 
 static int check_python_statements(const char *source, const PyExpectedInvocation *expected,
-                                   size_t count) {
+                                   size_t count, uint64_t expected_work) {
     (void)cbm_lsp_work_take();
     CBMFileResult *result = extract_py(source);
     uint64_t work = cbm_lsp_work_take();
-    printf("    Python statement work at %s: %llu\n", expected[0].expression,
-           (unsigned long long)work);
-    ASSERT_GT(work, 0);
     ASSERT_EQ(check_ordered_invocations(result, source, expected, count), 0);
     cbm_free_result(result);
+    ASSERT_EQ(work, expected_work);
     PASS();
 }
 
@@ -4536,7 +4534,7 @@ TEST(pylsp_statements_assignment) {
         {"test.main.use", "test.main.Item.done", "first.done()"},
         {"test.main.use", "test.main.Item.done", "label.done()"},
     };
-    return check_python_statements(source, expected, sizeof(expected) / sizeof(*expected));
+    return check_python_statements(source, expected, sizeof(expected) / sizeof(*expected), 216);
 }
 
 TEST(pylsp_statements_context_and_iteration) {
@@ -4561,7 +4559,7 @@ TEST(pylsp_statements_context_and_iteration) {
         {"test.main.use", "test.main.Item.done", "target.done()"},
         {"test.main.use", "test.main.Failure.done", "err.done()"},
     };
-    return check_python_statements(source, expected, sizeof(expected) / sizeof(*expected));
+    return check_python_statements(source, expected, sizeof(expected) / sizeof(*expected), 198);
 }
 
 TEST(pylsp_statements_narrowing) {
@@ -4582,7 +4580,7 @@ TEST(pylsp_statements_narrowing) {
         {"test.main.use", "test.main.Item.done", "x.done()"},
         {"test.main.use", "test.main.Item.done", "y.done()"},
     };
-    return check_python_statements(source, expected, sizeof(expected) / sizeof(*expected));
+    return check_python_statements(source, expected, sizeof(expected) / sizeof(*expected), 107);
 }
 
 static int check_python_definitions(const char *source, const PyExpectedInvocation *expected,
