@@ -72,8 +72,8 @@ void cbm_ruby_lsp_add_method(CBMTypeRegistry *reg, const char *qn, const char *r
 void cbm_ruby_lsp_emit(const RubyLSPNative *native, const char *caller, const char *callee,
                        const char *strategy, float confidence, uint32_t start, uint32_t end) {
     CBMResolvedCall call = {
-        .caller_qn = cbm_arena_strdup(native->arena, caller),
-        .callee_qn = cbm_arena_strdup(native->arena, callee),
+        .caller_qn = caller,
+        .callee_qn = callee,
         .strategy = strategy,
         .confidence = confidence,
         .kind = CBM_RESOLVED_INVOCATION,

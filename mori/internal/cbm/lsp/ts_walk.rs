@@ -26,13 +26,15 @@ unsafe extern "C" {
 }
 
 pub(crate) type Overflow = unsafe extern "C" fn(c_int, c_uint, *const c_char);
-type Evaluate = unsafe extern "C" fn(*mut c_void, RawNode) -> Type;
+type Evaluate = unsafe extern "C" fn(*mut c_void, *const RawNode) -> Type;
 
 /// Copy direct children in source order, including anonymous nodes, in one
 /// cursor pass. Return a null pointer and zero count on allocation failure.
 ///
 /// # Safety
-/// The caller lends a live tree and an arena that outlives the returned array.
+/// The count must be non-null, aligned, and exclusively writable for the call.
+/// Use the returned array while its arena storage is live. Use the copied nodes
+/// while the syntax tree they borrow is live.
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn cbm_rust_ts_collect_children(
     arena: *mut Arena,
@@ -101,6 +103,8 @@ impl Stack {
             let need = cbm_rust_ts_walk_pending_count(
                 self.top, count, walker, overflow,
             );
+            mark_written(slice::from_ref(&self.items));
+            mark_written(slice::from_ref(&self.capacity));
             need >= 0
                 && cbm_walk_stack_reserve(
                     (&raw mut self.items).cast(),
@@ -254,8 +258,8 @@ unsafe extern "C" fn cbm_rust_ts_infer_return_from_body(
         }
         match unsafe { node.kind() }.to_bytes() {
             b"return_statement" => {
-                if let Some(expr) = unsafe { node.named_children().next() } {
-                    let ty = unsafe { evaluate(context, expr) };
+                if let Some(expr) = unsafe { node.named_child(0) } {
+                    let ty = unsafe { evaluate(context, &expr) };
                     if !ty.is_null() && !unsafe { cbm_type_is_unknown(ty) } {
                         found = ty;
                         break;

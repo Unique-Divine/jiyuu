@@ -1828,7 +1828,11 @@ TEST(golsp_bridge_cross_import_order) {
         }
         ASSERT_EQ(status, CBM_GO_RESOLVE_COMPLETE);
         ASSERT_EQ(out.count, 3);
+        static const char expression[] = "lib.Ping()";
+        const char *site = source;
         for (int i = 0; i < 2; i++) {
+            site = strstr(site, expression);
+            ASSERT_NOT_NULL(site);
             const CBMResolvedCall *row = &out.items[i];
             ASSERT_STR_EQ(row->caller_qn, "test.main.Run");
             ASSERT_STR_EQ(row->callee_qn, "test.first.Ping");
@@ -1836,9 +1840,11 @@ TEST(golsp_bridge_cross_import_order) {
             ASSERT_TRUE(row->confidence == 0.95f);
             ASSERT_EQ(row->kind, CBM_RESOLVED_INVOCATION);
             ASSERT_EQ(row->source_origin, CBM_SOURCE_ORIGIN_RAW);
-            ASSERT_TRUE(row->site_end_byte > row->site_start_byte);
+            uint32_t start = (uint32_t)(site - source);
+            ASSERT_EQ(row->site_start_byte, start);
+            ASSERT_EQ(row->site_end_byte, start + sizeof(expression) - 1);
+            site += sizeof(expression) - 1;
         }
-        ASSERT_TRUE(out.items[0].site_start_byte < out.items[1].site_start_byte);
         ASSERT_STR_EQ(out.items[2].strategy, "lsp_unresolved");
         ASSERT_STR_EQ(out.items[2].reason, "symbol_not_in_registry");
         cbm_arena_destroy(&arena);

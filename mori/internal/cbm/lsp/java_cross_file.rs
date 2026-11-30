@@ -1,15 +1,19 @@
 //! Resolve Java files with either a private registry or an overlay.
 
 use std::ffi::{c_char, c_int, c_void};
-use std::ptr::null;
+use std::ptr::{null, null_mut};
 
 use crate::java_call::CallArray;
 use crate::java_cross_defs::cbm_java_register_cross_defs;
 use crate::java_type_node::JavaContext;
 use crate::java_walk::{
     ImportKind, WalkView, cbm_java_walk_file, java_lsp_add_import,
+    process_file_root,
 };
-use crate::native_parser::{RawTree, ts_tree_delete};
+use crate::native_parser::{
+    ParseOptions, RawLanguage, RawTree, cbm_parse_source, ts_parser_delete,
+    ts_parser_new, ts_parser_set_language, ts_tree_delete,
+};
 use crate::native_tree::RawNode;
 use crate::native_type_registry::{
     Arena, TypeRegistry, cbm_registry_finalize_into,
@@ -68,10 +72,7 @@ unsafe extern "C" {
         result: *const c_void,
     );
     fn cbm_pxc_count_perfile_defs(defs: u64);
-    fn cbm_java_parse_cross_tree(
-        source: *const c_char,
-        len: u32,
-    ) -> *mut RawTree;
+    fn tree_sitter_java() -> *const RawLanguage;
     fn ts_tree_root_node(tree: *const RawTree) -> RawNode;
     fn cbm_arena_init(arena: *mut Arena);
     fn cbm_arena_destroy(arena: *mut Arena);
@@ -85,7 +86,6 @@ unsafe extern "C" {
         module: *const c_char,
         out: *mut c_void,
     );
-    fn cbm_java_process_file_root(ctx: *mut JavaContext, root: &RawNode);
     fn cbm_run_java_lsp_cross(
         arena: *mut Arena,
         source: *const c_char,
@@ -99,6 +99,29 @@ unsafe extern "C" {
         cached_tree: *mut RawTree,
         out: *mut CallArray,
     );
+}
+
+/// # Safety
+///
+/// The source lends `len` readable bytes. The caller owns any returned tree.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_java_parse_cross_tree(
+    source: *const c_char,
+    len: u32,
+) -> *mut RawTree {
+    // SAFETY: A new parser is private to this call. The source stays live
+    // for the parse, and the Java grammar lives for the process.
+    unsafe {
+        let parser = ts_parser_new();
+        if parser.is_null() {
+            return null_mut();
+        }
+        ts_parser_set_language(parser, tree_sitter_java());
+        let tree =
+            cbm_parse_source(parser, source, len, ParseOptions::default());
+        ts_parser_delete(parser);
+        tree
+    }
 }
 
 impl CrossFileInput {
@@ -203,7 +226,7 @@ unsafe extern "C" fn cbm_java_run_cross_fallback(
                 view.out,
             );
             view.input.apply_imports(ctx);
-            cbm_java_process_file_root(ctx, root);
+            process_file_root(ctx, root);
         });
     }
 }

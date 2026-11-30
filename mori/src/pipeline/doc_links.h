@@ -238,7 +238,7 @@ typedef struct {
 } cbm_doclink_resolver_t;
 
 extern const cbm_doclink_resolver_t cbm_doclink_cs_resolver;
-/* Markdown documents (doc_links_md.c): via "markdown". */
+/* Markdown documents use "markdown" for via. */
 extern const cbm_doclink_resolver_t cbm_doclink_md_resolver;
 /* PDF documents (doc_links_pdf.c): via "pdf". */
 extern const cbm_doclink_resolver_t cbm_doclink_pdf_resolver;
@@ -283,6 +283,7 @@ void cbm_doclinks_test_fail_edge_insert_after(int nth);
  * (The scope of one file is spoiled where it is written: doclink.h.) */
 bool cbm_doclink_cs_test_scope_parses(const char *scope);
 void cbm_doclink_cs_test_enable_inherited(bool on);
+void cbm_doclink_cs_test_use_c_index_diagnostics(bool on);
 /* Test seam (doc_links_cs.c): false builds the C# indexes from now on without
  * the run's memo of the units' using steps (every unit step walks its
  * directives), so a run can be held against one with it; true restores it. */
