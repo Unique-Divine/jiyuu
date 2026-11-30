@@ -6664,17 +6664,24 @@ TEST(phplsp_declared_types) {
             continue;
         }
         TSNode root = ts_tree_root_node(tree);
-        TSNode function = ts_node_named_child(root, ts_node_named_child_count(root) - 1);
-        TSNode typed_node;
-        if (cases[i].is_cast) {
+        uint32_t children = ts_node_named_child_count(root);
+        TSNode function = children > 0 ? ts_node_named_child(root, children - 1) : (TSNode){0};
+        TSNode typed_node = {0};
+        if (!ts_node_is_null(function) && cases[i].is_cast) {
             TSNode body = ts_node_child_by_field_name(function, "body", 4);
-            TSNode stmt = ts_node_named_child(body, 0);
-            typed_node = ts_node_named_child(stmt, 0);
-        } else {
+            if (!ts_node_is_null(body)) {
+                TSNode stmt = ts_node_named_child(body, 0);
+                if (!ts_node_is_null(stmt))
+                    typed_node = ts_node_named_child(stmt, 0);
+            }
+        } else if (!ts_node_is_null(function)) {
             TSNode parameters = ts_node_child_by_field_name(function, "parameters", 10);
-            typed_node = ts_node_named_child(parameters, 0);
+            if (!ts_node_is_null(parameters))
+                typed_node = ts_node_named_child(parameters, 0);
         }
-        TSNode type_node = ts_node_child_by_field_name(typed_node, "type", 4);
+        TSNode type_node = !ts_node_is_null(typed_node)
+                               ? ts_node_child_by_field_name(typed_node, "type", 4)
+                               : (TSNode){0};
         if (ts_node_has_error(root) || ts_node_is_null(typed_node) ||
             (ts_node_is_null(type_node) != (cases[i].spelling[0] == '\0'))) {
             printf("\n  Missing type syntax for declared type case %zu (%s)\n", i,
