@@ -2130,20 +2130,11 @@ static bool inherited_result(const cs_ctx_t *c, int ent, const cs_seg_t *seg, co
 
 /* ── Context ─────────────────────────────────────────────────────── */
 
-/* A scope of file `file`: the namespace declaration `region`, the type
- * `type` and the ones around it. */
+extern void mori_cs_doclink_context_at(cs_ctx_t *c, const cs_index_t *ix, const cs_file_t *file,
+                                      const cs_unit_t *units, int file_id, int region, int type);
+
 static void ctx_at(cs_ctx_t *c, const cs_index_t *ix, int file, int region, int type) {
-    memset(c, 0, sizeof(*c));
-    c->ix = ix;
-    c->file = file;
-    c->f = &ix->files[file];
-    c->unit = c->f->unit;
-    c->group = c->unit >= 0 ? ix->units[c->unit].group : CS_NONE;
-    c->prod = !c->f->is_test;
-    c->region = region;
-    c->type = type;
-    c->member = CS_NONE;
-    c->skip_region = CS_NONE;
+    mori_cs_doclink_context_at(c, ix, &ix->files[file], ix->units, file, region, type);
 }
 
 static cs_scope_tables_t reference_tables(const cs_file_t *f) {

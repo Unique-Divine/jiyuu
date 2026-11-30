@@ -16,7 +16,7 @@ use std::ptr;
 pub(in crate::csharp_doc_links) struct File {
     pub(in crate::csharp_doc_links) path: *const c_char,
     pub(in crate::csharp_doc_links) module: *const c_char,
-    test: bool,
+    pub(in crate::csharp_doc_links) test: bool,
     stub: bool,
     pub(in crate::csharp_doc_links) unit: c_int,
     unplaced: *mut Span,
