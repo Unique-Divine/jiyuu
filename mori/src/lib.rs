@@ -989,6 +989,10 @@ mod c_dedup_set;
 mod c_first_type_index;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/c_adl.rs"]
+mod c_adl;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/c_chain_operand.rs"]
 mod c_chain_operand;
 
@@ -999,6 +1003,14 @@ mod c_chain_stack;
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/c_chain_walk.rs"]
 mod c_chain_walk;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/c_fp_binding.rs"]
+mod c_fp_binding;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/c_name_lookup.rs"]
+mod c_name_lookup;
 
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/csharp_imports.rs"]
