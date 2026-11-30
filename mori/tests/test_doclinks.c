@@ -696,6 +696,7 @@ TEST(doclinks_rs_reference_repository) {
     ASSERT_EQ(n, 1);
     ASSERT_NOT_NULL(strstr(props, "\"line\":1"));
     ASSERT_NOT_NULL(strstr(props, "\"count\":2"));
+    ASSERT_NOT_NULL(strstr(props, "\"tier\":\"exact\""));
     th_cleanup(tmp);
     PASS();
 }
@@ -758,6 +759,7 @@ TEST(doclinks_rs_reference_notes_and_bounds) {
         cbm_doclink_outcome_t out = {0};
         resolver->resolve(index, NULL, 0, &link, graph, &out);
         ASSERT_EQ(out.kind, cases[i].kind);
+        ASSERT_FALSE(out.exact);
         if (out.kind == CBM_DOCLINK_EDGE) {
             ASSERT_NOT_NULL(out.target);
             ASSERT_STR_EQ(out.target->qualified_name, "p.src.lib.Root");
@@ -851,6 +853,7 @@ TEST(doclinks_rs_scope_bounds) {
         cbm_doclink_outcome_t out = {0};
         resolver->resolve(index, NULL, 0, &link, graph, &out);
         ASSERT_EQ(out.kind, cases[i].kind);
+        ASSERT_FALSE(out.exact);
         if (out.kind == CBM_DOCLINK_EDGE) {
             ASSERT_NOT_NULL(out.target);
             ASSERT_STR_EQ(out.target->qualified_name, "p.src.lib.Root");
@@ -893,6 +896,15 @@ TEST(doclinks_rs_binding_repository) {
     ASSERT_EQ(n, 1);
     ASSERT_NOT_NULL(strstr(props, "\"line\":7"));
     ASSERT_NOT_NULL(strstr(props, "\"count\":2"));
+    const char *methods[] = {"defs.Tool.second", "defs.Tool.first"};
+    for (size_t i = 0; i < sizeof(methods) / sizeof(methods[0]); i++) {
+        dm_edge(db, "Links", methods[i], props, sizeof(props), &n);
+        ASSERT_EQ(n, 1);
+        ASSERT_NOT_NULL(strstr(props, "\"line\":7"));
+    }
+    ASSERT_EQ(dm_count(db, "SELECT count(*) FROM doc_link_unresolved "
+                           "WHERE raw IN ('Tone::Dark', 'Dark') AND reason = 'graph_gap'"),
+              2);
     ASSERT_EQ(dm_count(db, "SELECT count(*) FROM doc_link_unresolved a "
                                 "JOIN doc_link_unresolved b ON a.rowid < b.rowid "
                                 "WHERE a.raw = 'MissingOne' AND b.raw = 'MissingTwo'"),
@@ -943,6 +955,9 @@ TEST(doclinks_rs_lookup_repository) {
     ASSERT_EQ(n, 1);
     ASSERT_NOT_NULL(strstr(props, "\"line\":9"));
     ASSERT_NOT_NULL(strstr(props, "\"count\":2"));
+    dm_edge(db, "Links", "src.lib.First", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    ASSERT_NOT_NULL(strstr(props, "\"line\":9"));
     ASSERT_EQ(dm_count(db, "SELECT count(*) FROM doc_link_unresolved "
                                 "WHERE raw IN ('Twin', 'Crowd') AND reason = 'ambiguous'"),
               2);
