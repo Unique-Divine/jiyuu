@@ -9247,25 +9247,28 @@ TEST(rustlsp_derive_registry_regression) {
         const char *source;
         const char *const *traits;
         const char *const *methods;
+        const int *method_traits;
     } cases[] = {
-        {"struct Record;", NULL, NULL},
-        {"#[derive(Unknown, ,)] struct Record;", NULL, NULL},
+        {"struct Record;", NULL, NULL, NULL},
+        {"#[derive(Unknown, ,)] struct Record;", NULL, NULL, NULL},
         {"#[derive(Clone, Clone, Debug)] struct Record;",
          (const char *[]){"core.clone.Clone", "core.clone.Clone", "core.fmt.Debug", NULL},
-         (const char *[]){"clone", "clone", "fmt", NULL}},
+         (const char *[]){"clone", "clone", "fmt", NULL}, (const int[]){0, 1, 2}},
         {"#[derive(serde::Serialize, serde::Deserialize)] struct Record;",
          (const char *[]){"serde.Serialize", "serde.Deserialize", NULL},
-         (const char *[]){"serialize", "deserialize", NULL}},
+         (const char *[]){"serialize", "deserialize", NULL}, (const int[]){0, 1}},
         {"#[derive(Parser)] struct Record;",
          (const char *[]){"clap.Parser", NULL},
-         (const char *[]){"parse", "try_parse", "parse_from", "try_parse_from", NULL}},
+         (const char *[]){"parse", "try_parse", "parse_from", "try_parse_from", NULL},
+         (const int[]){0, 0, 0, 0}},
         {"#[derive(Default, PartialEq, Eq, Hash)] struct Record;",
          (const char *[]){"core.default.Default", "core.cmp.PartialEq", "core.cmp.Eq",
                           "core.hash.Hash", NULL},
-         (const char *[]){"default", "eq", "ne", "hash", NULL}},
+         (const char *[]){"default", "eq", "ne", "hash", NULL}, (const int[]){0, 1, 1, 3}},
         /* The extractor visits preceding attributes from nearest to farthest. */
         {"#[derive(Copy)] #[derive(Send, Sync)] enum Record { Value }",
-         (const char *[]){"core.marker.Send", "core.marker.Sync", "core.marker.Copy", NULL}, NULL},
+         (const char *[]){"core.marker.Send", "core.marker.Sync", "core.marker.Copy", NULL}, NULL,
+         NULL},
     };
     size_t method_count = 0;
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
@@ -9290,6 +9293,7 @@ TEST(rustlsp_derive_registry_regression) {
         ASSERT_NOT_NULL(row);
         ASSERT_TRUE(rustlsp_registry_names_eq(cases[i].traits, row->embedded_types));
         const char *const *method = cases[i].methods;
+        const int *method_trait = cases[i].method_traits;
         for (int j = 0; j < rust.func_count; j++) {
             const CBMRegisteredFunc *actual = &rust.funcs[j];
             if (!actual->receiver_type || strcmp(actual->receiver_type, record) != 0) {
@@ -9298,7 +9302,12 @@ TEST(rustlsp_derive_registry_regression) {
             ASSERT_NOT_NULL(method);
             ASSERT_NOT_NULL(*method);
             ASSERT_STR_EQ(*method, actual->short_name);
+            const char *qualified = cbm_arena_sprintf(&rust_arena, "%s.%s", record, *method);
+            ASSERT_NOT_NULL(qualified);
+            ASSERT_STR_EQ(qualified, actual->qualified_name);
+            ASSERT_STR_EQ(cases[i].traits[*method_trait], actual->impl_trait_qn);
             method++;
+            method_trait++;
             ASSERT_EQ(CBM_FUNC_FLAG_RUST_TRAIT_IMPL, actual->flags);
             ASSERT_EQ(-1, actual->min_params);
             ASSERT_NOT_NULL(actual->signature);
