@@ -2269,7 +2269,7 @@ static int check_shape_sweep(const char *source, int fixture) {
         ASSERT_STR_EQ(shape->field_names[0], "p0");
         ASSERT_STR_EQ(shape->field_names[62], "p62");
         ASSERT_NULL(shape->field_names[63]);
-    } else {
+    } else if (fixture == 4) {
         ASSERT_EQ(reg.func_count, 1);
         const CBMRegisteredFunc *method = &reg.funcs[0];
         ASSERT_STR_EQ(method->qualified_name, "test.main.Probe.read");
@@ -2282,6 +2282,27 @@ static int check_shape_sweep(const char *source, int fixture) {
             ASSERT(cbm_type_equal(params[i], number));
         ASSERT(cbm_type_equal(params[30], string));
         ASSERT_NULL(params[31]);
+    } else {
+        ASSERT_EQ(reg.type_count, 2);
+        ASSERT_EQ(reg.func_count, 63);
+        ASSERT_NOT_NULL(shape->method_names);
+        ASSERT_NOT_NULL(shape->method_qns);
+        for (int i = 0; i < 63; i++) {
+            char name[16];
+            char qn[40];
+            snprintf(name, sizeof(name), "m%d", i);
+            snprintf(qn, sizeof(qn), "test.main.Probe.%s", name);
+            ASSERT_STR_EQ(shape->method_names[i], name);
+            ASSERT_STR_EQ(shape->method_qns[i], qn);
+            ASSERT_STR_EQ(reg.funcs[i].qualified_name, qn);
+        }
+        ASSERT_NULL(shape->method_names[63]);
+        ASSERT_NULL(shape->method_qns[63]);
+        ASSERT_NOT_NULL(shape->field_names);
+        ASSERT_NOT_NULL(shape->field_types);
+        ASSERT_STR_EQ(shape->field_names[0], "late");
+        ASSERT(cbm_type_equal(shape->field_types[0], number));
+        ASSERT_NULL(shape->field_names[1]);
     }
     cbm_arena_destroy(&arena);
     ts_tree_delete(tree);
@@ -2326,6 +2347,18 @@ TEST(tslsp_shape_sweep_method_parameter_limit) {
     }
     snprintf(source + offset, sizeof(source) - offset, "last: string, omitted: boolean): void; }");
     return check_shape_sweep(source, 4);
+}
+
+TEST(tslsp_shape_sweep_method_limit) {
+    char source[2048] = "interface Probe {";
+    size_t offset = strlen(source);
+    for (int i = 0; i < 64; i++) {
+        int written = snprintf(source + offset, sizeof(source) - offset, "m%d(): void;", i);
+        ASSERT(written > 0 && (size_t)written < sizeof(source) - offset);
+        offset += (size_t)written;
+    }
+    snprintf(source + offset, sizeof(source) - offset, "late: number; }");
+    return check_shape_sweep(source, 5);
 }
 
 TEST(tslsp_registry_population_file_members) {
@@ -8656,6 +8689,7 @@ SUITE(ts_lsp) {
     RUN_TEST(tslsp_shape_sweep_overloads);
     RUN_TEST(tslsp_shape_sweep_field_limit);
     RUN_TEST(tslsp_shape_sweep_method_parameter_limit);
+    RUN_TEST(tslsp_shape_sweep_method_limit);
     RUN_TEST(tslsp_registry_population_file_members);
     RUN_TEST(tslsp_registry_population_file_signatures);
     RUN_TEST(tslsp_registry_population_cross_shapes);
