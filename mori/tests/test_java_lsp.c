@@ -5590,6 +5590,177 @@ TEST(jlsp_import_table_regression) {
     PASS();
 }
 
+extern void cbm_java_push_enclosing_class(JavaLSPContext *ctx, const char *class_qn);
+extern void cbm_java_pop_enclosing_class(JavaLSPContext *ctx);
+extern void cbm_java_push_enclosing_class_c(JavaLSPContext *ctx, const char *class_qn);
+extern void cbm_java_pop_enclosing_class_c(JavaLSPContext *ctx);
+
+static int jlsp_check_enclosing_classes(const JavaLSPContext *ctx, const char *const *names,
+                                         int depth, int capacity) {
+    ASSERT_EQ(depth, ctx->enclosing_class_depth);
+    ASSERT_EQ(capacity, ctx->enclosing_class_cap);
+    if (depth > 0) {
+        ASSERT_NOT_NULL(ctx->enclosing_class_stack);
+        for (int i = 0; i < depth; i++)
+            ASSERT(ctx->enclosing_class_stack[i] == names[i]);
+    }
+    return 0;
+}
+
+static int jlsp_exercise_enclosing_classes(
+    JavaLSPContext *ctx, TSNode root, int nested, bool preseed,
+    void (*push)(JavaLSPContext *, const char *), void (*pop)(JavaLSPContext *)) {
+    const char *seed[8] = {"fixture.Saved", NULL, "fixture.Saved"};
+    const char *names[20] = {0};
+    int base = 0;
+    int capacity = 0;
+    if (preseed) {
+        base = 3;
+        capacity = 8;
+        memcpy(names, seed, (size_t)base * sizeof(*names));
+        ctx->enclosing_class_stack = seed;
+        ctx->enclosing_class_depth = base;
+        ctx->enclosing_class_cap = capacity;
+    } else {
+        pop(ctx);
+        ASSERT_EQ(0, jlsp_check_enclosing_classes(ctx, names, 0, 0));
+        ASSERT_NULL(ctx->enclosing_class_stack);
+    }
+
+    TSNode node = ts_node_named_child(root, 0);
+    const char *parent = ctx->module_qn;
+    for (int i = 0; i < nested; i++) {
+        ASSERT_FALSE(ts_node_is_null(node));
+        ASSERT_STR_EQ("class_declaration", ts_node_type(node));
+        TSNode name = ts_node_child_by_field_name(node, "name", 4);
+        ASSERT_FALSE(ts_node_is_null(name));
+        uint32_t start = ts_node_start_byte(name);
+        int length = (int)(ts_node_end_byte(name) - start);
+        parent = cbm_arena_sprintf(ctx->arena, "%s.%.*s", parent, length, ctx->source + start);
+        ASSERT_NOT_NULL(parent);
+        names[base + i] = parent;
+        push(ctx, parent);
+        int depth = base + i + 1;
+        capacity = depth <= 8 ? 8 : (depth <= 16 ? 16 : 32);
+        ASSERT_EQ(0, jlsp_check_enclosing_classes(ctx, names, depth, capacity));
+        TSNode body = ts_node_child_by_field_name(node, "body", 4);
+        node = ts_node_named_child(body, 0);
+    }
+    const char **storage = ctx->enclosing_class_stack;
+    for (int depth = base + nested - 1; depth >= base; depth--) {
+        pop(ctx);
+        ASSERT_EQ(0, jlsp_check_enclosing_classes(ctx, names, depth, capacity));
+        ASSERT(ctx->enclosing_class_stack == storage);
+    }
+    java_lsp_process_file(ctx, root);
+    ASSERT_EQ(0, jlsp_check_enclosing_classes(ctx, names, base, capacity));
+    ASSERT(ctx->enclosing_class_stack == storage);
+    int want_calls = nested > 0 ? 1 : 0;
+    ASSERT_EQ(want_calls, ctx->resolved_calls->count);
+    if (want_calls) {
+        const CBMResolvedCall *call = ctx->resolved_calls->items;
+        ASSERT_STR_EQ(cbm_arena_sprintf(ctx->arena, "%s.run", parent), call->caller_qn);
+        ASSERT_STR_EQ("fixture.C0.hit", call->callee_qn);
+        ASSERT_STR_EQ(nested == 1 ? "lsp_type_dispatch" : "lsp_outer_dispatch", call->strategy);
+        ASSERT(call->confidence == (nested == 1 ? 0.95f : 0.92f));
+        ASSERT_EQ(CBM_RESOLVED_INVOCATION, call->kind);
+        ASSERT_EQ(CBM_SOURCE_ORIGIN_RAW, call->source_origin);
+        ASSERT_NULL(call->reason);
+        ASSERT_NULL(call->callee_sig);
+        ASSERT_EQ(5, call->site_end_byte - call->site_start_byte);
+        ASSERT_LTE(call->site_end_byte, (uint32_t)ctx->source_len);
+        ASSERT_MEM_EQ("hit()", ctx->source + call->site_start_byte, 5);
+    }
+    for (int depth = base; depth >= 0; depth--) {
+        pop(ctx);
+        int remaining = depth > 0 ? depth - 1 : 0;
+        ASSERT_EQ(0, jlsp_check_enclosing_classes(ctx, names, remaining, capacity));
+        ASSERT(ctx->enclosing_class_stack == storage);
+    }
+    return 0;
+}
+
+TEST(jlsp_enclosing_classes_parity) {
+    const struct {
+        int depth;
+        bool preseed;
+    } cases[] = {{0, false}, {1, false}, {7, false}, {8, false}, {9, false},
+                 {16, false}, {17, false}, {0, true}, {6, true}};
+    CBMArena registry_arena;
+    CBMTypeRegistry registry;
+    cbm_arena_init(&registry_arena);
+    cbm_registry_init(&registry, &registry_arena);
+    CBMLSPDef defs[] = {
+        {.qualified_name = "fixture.C0", .short_name = "C0", .label = "Class",
+         .def_module_qn = "fixture"},
+        {.qualified_name = "fixture.C0.hit", .short_name = "hit", .label = "Method",
+         .receiver_type = "fixture.C0", .return_types = "void"},
+    };
+    cbm_java_register_lsp_defs(&registry_arena, &registry, defs, 2);
+    cbm_registry_finalize(&registry);
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT(ts_parser_set_language(parser, tree_sitter_java()));
+    int failed = 0;
+    size_t count = sizeof(cases) / sizeof(cases[0]);
+    for (size_t i = 0; i < count; i++) {
+        char source[512] = {0};
+        size_t len = 0;
+        int depth = cases[i].depth;
+        for (int j = 0; j < depth; j++) {
+            int written = snprintf(source + len, sizeof(source) - len, "class C%d { ", j);
+            ASSERT_GT(written, 0);
+            ASSERT_LT((size_t)written, sizeof(source) - len);
+            len += (size_t)written;
+        }
+        if (depth > 0) {
+            const char method[] = "void run() { hit(); } ";
+            ASSERT_LT(len + sizeof(method) + (size_t)depth, sizeof(source));
+            memcpy(source + len, method, sizeof(method) - 1);
+            len += sizeof(method) - 1;
+            memset(source + len, '}', (size_t)depth);
+            len += (size_t)depth;
+        }
+        TSTree *tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)len);
+        ASSERT_NOT_NULL(tree);
+        TSNode root = ts_tree_root_node(tree);
+        ASSERT_FALSE(ts_node_is_null(root));
+        ASSERT_FALSE(ts_node_has_error(root));
+
+        CBMArena arena, c_arena;
+        cbm_arena_init(&arena);
+        cbm_arena_init(&c_arena);
+        JavaLSPContext ctx, c_ctx;
+        CBMResolvedCallArray calls = {0}, c_calls = {0};
+        java_lsp_init(&ctx, &arena, source, (int)len, &registry, NULL, "fixture", &calls);
+        java_lsp_init(&c_ctx, &c_arena, source, (int)len, &registry, NULL, "fixture", &c_calls);
+        int c_status = jlsp_exercise_enclosing_classes(
+            &c_ctx, root, depth, cases[i].preseed,
+            cbm_java_push_enclosing_class_c, cbm_java_pop_enclosing_class_c);
+        int rust_status = jlsp_exercise_enclosing_classes(
+            &ctx, root, depth, cases[i].preseed,
+            cbm_java_push_enclosing_class, cbm_java_pop_enclosing_class);
+        bool matches = c_status == 0 && rust_status == 0 &&
+                       c_ctx.enclosing_class_depth == ctx.enclosing_class_depth &&
+                       c_ctx.enclosing_class_cap == ctx.enclosing_class_cap &&
+                       c_calls.count == calls.count;
+        for (int j = 0; matches && j < calls.count; j++)
+            matches = jlsp_equal_file_call(&c_calls.items[j], &calls.items[j]);
+        if (!matches) {
+            printf("\n  Java enclosing-class case %zu differed at depth %d\n", i, depth);
+            failed++;
+        }
+        cbm_arena_destroy(&c_arena);
+        cbm_arena_destroy(&arena);
+        ts_tree_delete(tree);
+    }
+    ts_parser_delete(parser);
+    cbm_arena_destroy(&registry_arena);
+    ASSERT_EQ(0, failed);
+    printf("\n  Compared %zu Java enclosing-class cases in C and Rust.\n", count);
+    PASS();
+}
+
 void suite_java_lsp(void) {
     RUN_TEST(jlsp_type_node_regression);
     RUN_TEST(jlsp_member_lookup_regression);
@@ -5616,6 +5787,7 @@ void suite_java_lsp(void) {
     RUN_TEST(jlsp_cross_fallback_regression);
     RUN_TEST(jlsp_cross_batch_regression);
     RUN_TEST(jlsp_import_table_regression);
+    RUN_TEST(jlsp_enclosing_classes_parity);
     /* Strings / java.lang */
     RUN_TEST(jlsp_string_length);
     RUN_TEST(jlsp_string_concat_method);
