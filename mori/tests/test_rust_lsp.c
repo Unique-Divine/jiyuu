@@ -8628,12 +8628,15 @@ TEST(rustlsp_operator_regression) {
             ASSERT_STR_EQ("demo.main.Widget.add", row->callee_qn);
             ASSERT_STR_EQ("lsp_operator_trait", row->strategy);
             ASSERT_TRUE(CBM_RUST_CONF_OPERATOR == row->confidence);
+            ASSERT_EQ(CBM_RESOLVED_INVOCATION, row->kind);
+            ASSERT_NULL(row->reason);
             ASSERT_EQ(mapped ? start + offset : 0, row->site_start_byte);
             ASSERT_EQ(mapped ? end + offset : 0, row->site_end_byte);
         }
         if (calls.count) {
             const CBMCall *call = &calls.items[0];
             ASSERT_STR_EQ("add", call->callee_name);
+            ASSERT_STR_EQ("demo.main.run", call->enclosing_func_qn);
             ASSERT_EQ(start + offset, call->site_start_byte);
             ASSERT_EQ(end + offset, call->site_end_byte);
             ASSERT_TRUE(call->requires_lsp_resolution);
