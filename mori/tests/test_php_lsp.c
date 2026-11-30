@@ -6744,8 +6744,9 @@ TEST(phplsp_namespace_and_use_declarations) {
         const char *namespace_qn;
         int use_count;
         const PHPDeclUse *uses;
+        bool recovered;
     } cases[] = {
-        {"empty", "<?php\n", "", 0, NULL},
+        {"empty", "<?php\n", "", 0, NULL, false},
         {"flat", "<?php namespace App\\Web;"
                  "use Vendor\\One as Local, Vendor\\Two, \\GlobalNs\\Three;"
                  "use function Lib\\get as Local; use const Lib\\VALUE as Local;",
@@ -6755,7 +6756,7 @@ TEST(phplsp_namespace_and_use_declarations) {
                               {"Three", "GlobalNs.Three", CBM_PHP_USE_CLASS},
                               /* The flat clauses use the declaration's default kind. */
                               {"Local", "Lib.get", CBM_PHP_USE_CLASS},
-                              {"Local", "Lib.VALUE", CBM_PHP_USE_CLASS}}},
+                              {"Local", "Lib.VALUE", CBM_PHP_USE_CLASS}}, false},
         {"group", "<?php use App\\Pkg\\{A as Local, function f, const C};"
                   "use function App\\Pkg\\{g as Helper, h};",
          "", 5,
@@ -6763,9 +6764,13 @@ TEST(phplsp_namespace_and_use_declarations) {
                               {"f", "App.Pkg.f", CBM_PHP_USE_FUNCTION},
                               {"C", "App.Pkg.C", CBM_PHP_USE_CONST},
                               {"Helper", "App.Pkg.g", CBM_PHP_USE_FUNCTION},
-                              {"h", "App.Pkg.h", CBM_PHP_USE_FUNCTION}}},
+                              {"h", "App.Pkg.h", CBM_PHP_USE_FUNCTION}}, false},
+        {"recovered group", "<?php namespace App\\Web; use Vendor\\Pkg\\{A as First, , B as Last};",
+         "App.Web", 2,
+         (const PHPDeclUse[]){{"First", "Vendor.Pkg.A", CBM_PHP_USE_CLASS},
+                              {"Last", "Vendor.Pkg.B", CBM_PHP_USE_CLASS}}, true},
         {"bracketed", "<?php namespace App\\Block { use Vendor\\One; } namespace {}",
-         "App.Block", 1, (const PHPDeclUse[]){{"One", "Vendor.One", CBM_PHP_USE_CLASS}}},
+         "App.Block", 1, (const PHPDeclUse[]){{"One", "Vendor.One", CBM_PHP_USE_CLASS}}, false},
         {"growth", "<?php use Vendor\\First as Last; "
                    "use Vendor\\C0, Vendor\\C1, Vendor\\C2, Vendor\\C3, Vendor\\C4, Vendor\\C5, "
                    "Vendor\\C6, Vendor\\C7, Vendor\\C8, Vendor\\C9, Vendor\\C10, Vendor\\C11, "
@@ -6791,7 +6796,7 @@ TEST(phplsp_namespace_and_use_declarations) {
              {"C14", "Vendor.C14", CBM_PHP_USE_CLASS},
              {"C15", "Vendor.C15", CBM_PHP_USE_CLASS},
              {"Last", "Vendor.Last", CBM_PHP_USE_CLASS},
-         }},
+         }, false},
     };
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
@@ -6805,8 +6810,8 @@ TEST(phplsp_namespace_and_use_declarations) {
     for (size_t i = 0; i < count; i++) {
         int len = (int)strlen(cases[i].source);
         TSTree *tree = ts_parser_parse_string(parser, NULL, cases[i].source, (uint32_t)len);
-        if (!tree || ts_node_has_error(ts_tree_root_node(tree))) {
-            printf("\n  Could not parse namespace and use fixture %s\n", cases[i].name);
+        if (!tree || ts_node_has_error(ts_tree_root_node(tree)) != cases[i].recovered) {
+            printf("\n  Unexpected parse result for namespace and use fixture %s\n", cases[i].name);
             if (tree)
                 ts_tree_delete(tree);
             mismatches++;
