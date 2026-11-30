@@ -236,6 +236,7 @@ static void c_add_fp_target(CLSPContext *ctx, const char *var_name, const char *
     ctx->fp_count++;
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 static bool c_scope_declares_name(const CBMScope *scope, const char *var_name) {
     if (!scope || !var_name) {
         return false;
@@ -246,7 +247,7 @@ static bool c_scope_declares_name(const CBMScope *scope, const char *var_name) {
 /* Return the exact fp-state entry for the nearest lexical declaration. An
  * ordinary declaration in an intervening scope blocks an outer fp target even
  * though it has no fp-state entry of its own. */
-static int c_find_fp_binding_index(CLSPContext *ctx, const char *var_name) {
+static int c_find_fp_binding_index_c(CLSPContext *ctx, const char *var_name) {
     if (!ctx || !var_name) {
         return -1;
     }
@@ -266,6 +267,23 @@ static int c_find_fp_binding_index(CLSPContext *ctx, const char *var_name) {
     }
     return -1;
 }
+#endif
+
+extern int cbm_rust_c_find_fp_binding_index(const char *const *, const CBMScope *const *, int,
+                                            const CBMScope *, const char *);
+
+static int c_find_fp_binding_index(CLSPContext *ctx, const char *var_name) {
+    if (!ctx)
+        return -1;
+    return cbm_rust_c_find_fp_binding_index(ctx->fp_var_names, ctx->fp_binding_scopes,
+                                             ctx->fp_count, ctx->current_scope, var_name);
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+int cbm_c_lsp_test_find_fp_binding_index(CLSPContext *ctx, const char *name, bool legacy) {
+    return legacy ? c_find_fp_binding_index_c(ctx, name) : c_find_fp_binding_index(ctx, name);
+}
+#endif
 
 // Look up an exact target; NULL also represents a present but ambiguous binding.
 static const char *c_lookup_fp_target(CLSPContext *ctx, const char *var_name) {
