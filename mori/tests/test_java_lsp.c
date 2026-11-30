@@ -5743,6 +5743,143 @@ TEST(jlsp_enclosing_classes_regression) {
     PASS();
 }
 
+TEST(jlsp_project_prefix_parity) {
+    const char *direct = "foreign.pkg.Present";
+    const struct {
+        const char *head_project;
+        const char *deep_project;
+        bool empty;
+        bool no_base;
+        bool library_row;
+        bool indexed;
+        bool late_row;
+        bool fail_prefix_block;
+        bool external;
+    } cases[] = {
+        {.empty = true},
+        {.no_base = true},
+        {.external = true},
+        {.library_row = true, .external = true},
+        {.head_project = direct},
+        {.head_project = "foreign.pkg.sub.Present", .indexed = true, .external = true},
+        {.head_project = "foreign.pkgNear.Present", .indexed = true, .external = true},
+        {.head_project = direct, .library_row = true, .indexed = true},
+        {.deep_project = direct, .library_row = true, .indexed = true},
+        {.head_project = direct, .library_row = true, .indexed = true, .late_row = true},
+        {.head_project = direct, .library_row = true, .indexed = true, .fail_prefix_block = true},
+    };
+    const char *callees[] = {"foreign.pkg.Missing.hit", "foreign.pkg.Missing.other"};
+    const char *sites[] = {"x.hit()", "x.other()"};
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT(ts_parser_set_language(parser, tree_sitter_java()));
+    size_t count = sizeof(cases) / sizeof(cases[0]);
+    int failed = 0;
+    for (size_t i = 0; i < count; i++) {
+        const char *source = cases[i].empty ? "" :
+            "class Main { void run(foreign.pkg.Missing x) { x.hit(); x.other(); } }";
+        uint32_t len = (uint32_t)strlen(source);
+        TSTree *tree = ts_parser_parse_string(parser, NULL, source, len);
+        ASSERT_NOT_NULL(tree);
+        TSNode root = ts_tree_root_node(tree);
+        ASSERT_FALSE(ts_node_is_null(root));
+        ASSERT_FALSE(ts_node_has_error(root));
+
+        CBMArena arena;
+        cbm_arena_init(&arena);
+        CBMTypeRegistry registry, head, middle, deep;
+        cbm_registry_init(&registry, &arena);
+        cbm_registry_init(&head, &arena);
+        cbm_registry_init(&middle, &arena);
+        cbm_registry_init(&deep, &arena);
+        registry.fallback = cases[i].no_base ? NULL : &head;
+        head.fallback = &middle;
+        middle.fallback = &deep;
+        if (cases[i].library_row)
+            cbm_registry_add_type(&head, (CBMRegisteredType){
+                .qualified_name = direct, .short_name = "Present",
+            });
+        CBMRegisteredType project_row = {
+            .qualified_name = cases[i].head_project, .short_name = "Present",
+            .namespace_qn = "foreign.pkg",
+        };
+        if (cases[i].head_project && !cases[i].late_row)
+            cbm_registry_add_type(&head, project_row);
+        if (cases[i].deep_project)
+            cbm_registry_add_type(&deep, (CBMRegisteredType){
+                .qualified_name = cases[i].deep_project, .short_name = "Present",
+                .namespace_qn = "foreign.pkg",
+            });
+        if (cases[i].indexed) {
+            cbm_registry_build_type_qn_order(&head, &arena);
+            cbm_registry_build_type_qn_order(&deep, &arena);
+        }
+        if (cases[i].late_row)
+            cbm_registry_add_type(&head, project_row);
+        cbm_registry_finalize(&head);
+        cbm_registry_finalize(&deep);
+
+        CBMResolvedCallArray calls = {0}, c_calls = {0};
+        JavaLSPContext ctx, c_ctx;
+        java_lsp_init(&ctx, &arena, source, (int)len, &registry, "fixture", "fixture", &calls);
+        java_lsp_init(&c_ctx, &arena, source, (int)len, &registry, "fixture", "fixture", &c_calls);
+        int blocks = cases[i].fail_prefix_block ? 0 : -1;
+        cbm_registry_test_qn_prefix_block_fail_after(blocks);
+        cbm_java_test_use_c_project_prefix(true);
+        java_lsp_process_file(&c_ctx, root);
+        cbm_java_test_use_c_project_prefix(false);
+        cbm_registry_test_qn_prefix_block_fail_after(blocks);
+        java_lsp_process_file(&ctx, root);
+        cbm_registry_test_qn_prefix_block_fail_after(-1);
+
+        int want_calls = cases[i].empty ? 0 : 2;
+        int want_probes = cases[i].empty || cases[i].no_base ? 0 : 1;
+        bool external = cases[i].external;
+        bool matches = calls.count == want_calls && c_calls.count == want_calls &&
+                       ctx.ext_memo_next == want_probes && c_ctx.ext_memo_next == want_probes;
+        if (want_probes) {
+            matches &= jlsp_equal_optional_text(ctx.ext_memo_pkg[0], "foreign.pkg.") &&
+                       jlsp_equal_optional_text(c_ctx.ext_memo_pkg[0], ctx.ext_memo_pkg[0]) &&
+                       ctx.ext_memo_val[0] == external && c_ctx.ext_memo_val[0] == external;
+        }
+        for (int j = 0; matches && j < want_calls; j++) {
+            const CBMResolvedCall *call = &calls.items[j];
+            size_t site_len = strlen(sites[j]);
+            matches = jlsp_equal_file_call(&c_calls.items[j], call) &&
+                      jlsp_equal_optional_text(call->caller_qn, "fixture.Main.run") &&
+                      jlsp_equal_optional_text(call->callee_qn, callees[j]) &&
+                      jlsp_equal_optional_text(call->strategy, external ? "lsp_external" :
+                                                                         "lsp_unresolved") &&
+                      jlsp_equal_optional_text(call->reason, external ? NULL : "no_method_match") &&
+                      call->confidence == (external ? 0.90f : 0.0f) &&
+                      call->kind == CBM_RESOLVED_INVOCATION && !call->callee_sig &&
+                      call->source_origin == CBM_SOURCE_ORIGIN_RAW &&
+                      call->site_start_byte <= call->site_end_byte && call->site_end_byte <= len &&
+                      call->site_end_byte - call->site_start_byte == site_len &&
+                      memcmp(source + call->site_start_byte, sites[j], site_len) == 0 &&
+                      (j == 0 || calls.items[j - 1].site_end_byte <= call->site_start_byte);
+        }
+        if (!matches) {
+            printf("\n  Java project-prefix case %zu got %d/%d call rows and %d/%d probes\n",
+                   i, calls.count, c_calls.count, ctx.ext_memo_next, c_ctx.ext_memo_next);
+            for (int j = 0; j < calls.count; j++) {
+                const CBMResolvedCall *call = &calls.items[j];
+                printf("    %s -> %s [%s %.2f]\n",
+                       call->caller_qn ? call->caller_qn : "(null)",
+                       call->callee_qn ? call->callee_qn : "(null)",
+                       call->strategy ? call->strategy : "(null)", call->confidence);
+            }
+            failed++;
+        }
+        cbm_arena_destroy(&arena);
+        ts_tree_delete(tree);
+    }
+    ts_parser_delete(parser);
+    ASSERT_EQ(0, failed);
+    printf("\n  Compared %zu Java project-prefix cases in C and Rust.\n", count);
+    PASS();
+}
+
 void suite_java_lsp(void) {
     RUN_TEST(jlsp_type_node_regression);
     RUN_TEST(jlsp_member_lookup_regression);
@@ -5770,6 +5907,7 @@ void suite_java_lsp(void) {
     RUN_TEST(jlsp_cross_batch_regression);
     RUN_TEST(jlsp_import_table_regression);
     RUN_TEST(jlsp_enclosing_classes_regression);
+    RUN_TEST(jlsp_project_prefix_parity);
     /* Strings / java.lang */
     RUN_TEST(jlsp_string_length);
     RUN_TEST(jlsp_string_concat_method);
