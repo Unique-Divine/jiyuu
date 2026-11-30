@@ -695,6 +695,7 @@ TEST(doclinks_rs_reference_repository) {
     ASSERT_EQ(n, 1);
     ASSERT_NOT_NULL(strstr(props, "\"line\":1"));
     ASSERT_NOT_NULL(strstr(props, "\"count\":2"));
+    ASSERT_NOT_NULL(strstr(props, "\"tier\":\"exact\""));
     th_cleanup(tmp);
     PASS();
 }
