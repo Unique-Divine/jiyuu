@@ -9279,6 +9279,20 @@ TEST(phplsp_local_registration) {
             const char *type_names[] = {"Contract", "Reusable", "Choice", "ParentType", "Service"};
             const char *func_names[] = {"flag", "run", "make"};
             const char *receivers[] = {rust.types[1].qualified_name, rust.types[4].qualified_name, NULL};
+            const char *service_parents[] = {"test.main.ParentType", "test.main.Contract", NULL};
+            const CBMType *choice = cbm_type_named(&arena, "test.main.Choice");
+            const CBMType *run_params[] = {cbm_type_builtin(&arena, "int"), cbm_type_unknown(),
+                                           choice, NULL};
+            const CBMType *run_returns[] = {choice, NULL};
+            const CBMType *run = cbm_type_func(&arena, NULL, run_params, run_returns);
+            if (!phplsp_same_name_list(rust.types[4].embedded_types, service_parents)) {
+                printf("\n  PHP local parsed Service parent rows differ\n");
+                mismatches++;
+            }
+            if (!phplsp_same_signature(rust.funcs[1].signature, run)) {
+                printf("\n  PHP local parsed Service.run signature differs\n");
+                mismatches++;
+            }
             for (int j = 0; j < 5; j++) {
                 const CBMRegisteredType *row = &rust.types[j];
                 if (!phplookup_same(type_names[j], row->short_name) || row->is_interface != (j == 0)) {
