@@ -5006,8 +5006,11 @@ TEST(route_canon_buffer_regression) {
         }
     }
     char rust[] = "/users/:id/pets/{pet}";
+    char expected[] = "/users/:id/pets/{pet}";
+    static const char normalized[] = "/users/{}/pets/{}";
+    memcpy(expected, normalized, sizeof(normalized));
     ASSERT_TRUE(cbm_route_canon_path(rust, rust, sizeof(rust)) == rust);
-    ASSERT_STR_EQ(rust, "/users/{}/pets/{}");
+    ASSERT_EQ(0, memcmp(rust, expected, sizeof(rust)));
     PASS();
 }
 
