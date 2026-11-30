@@ -8734,8 +8734,10 @@ TEST(rustlsp_registry_trait_regression) {
     }
 
     CBMRegisteredType rust = {0};
-    const char *input[] = {NULL, "", "workspace.left.Ping", "core.clone.Clone",
-                           "workspace.left.Ping", "", "workspace.right.Ping", NULL};
+    char first_ping[] = "workspace.left.Ping";
+    char duplicate_ping[] = "workspace.left.Ping";
+    const char *input[] = {NULL, "", first_ping, "core.clone.Clone",
+                           duplicate_ping, "", "workspace.right.Ping", NULL};
     const char *expected[] = {"workspace.left.Ping", "core.clone.Clone", "workspace.right.Ping"};
     size_t count = 0;
     for (size_t i = 0; i < sizeof(input) / sizeof(input[0]); i++) {
