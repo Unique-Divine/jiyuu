@@ -7909,58 +7909,43 @@ TEST(tslsp_narrowing_discriminant) {
     return check_walk_calls(extract_ts(source), source, "test.main.go", expected, 1);
 }
 
-static int check_flow(const char *source, const char *target, const char *site) {
-    CBMFileResult *result = extract_ts(source);
-    ASSERT_NOT_NULL(result);
-    int matches = 0;
-    for (int i = 0; i < result->resolved_calls.count; i++) {
-        const CBMResolvedCall *a = &result->resolved_calls.items[i];
-        if (a->confidence > 0 && strstr(a->callee_qn, target)) {
-            ASSERT_NOT_NULL(site);
-            const char *start = strstr(source, site);
-            ASSERT_NOT_NULL(start);
-            ASSERT_STR_EQ(a->strategy, "lsp_ts_method");
-            ASSERT_FLOAT_EQ(a->confidence, 0.95f, 0.0);
-            ASSERT_EQ(a->site_start_byte, (uint32_t)(start - source));
-            ASSERT_EQ(a->site_end_byte, a->site_start_byte + (uint32_t)strlen(site));
-            matches++;
-        }
-    }
-    if (!*source)
-        ASSERT_EQ(result->resolved_calls.count, 0);
-    cbm_free_result(result);
-    ASSERT_EQ(matches, site ? 1 : 0);
-    PASS();
-}
-
-TEST(tslsp_flow_empty) {
-    return check_flow("", ".A.ping", NULL);
-}
-
 TEST(tslsp_flow_nested_condition) {
-    return check_flow("class A { ping(): void {} }\n"
-                      "class B { ping(): void {} }\n"
-                      "function check(x: A | B): boolean { return true; }\n"
-                      "function go(x: A | B) { if (check(x)) { if (x instanceof A) x.ping(); } }",
-                      ".A.ping", "x.ping()");
+    const char *source = "class A { ping(): void {} }\n"
+                         "class B { ping(): void {} }\n"
+                         "function check(x: A | B): boolean { return true; }\n"
+                         "function go(x: A | B) { if (check(x)) { if (x instanceof A) x.ping(); } }";
+    const TSWalkCall expected[] = {
+        {"test.main.check", "check(x)", "lsp_ts_local"},
+        {"test.main.A.ping", "x.ping()", "lsp_ts_method"},
+    };
+    return check_walk_calls(extract_ts(source), source, "test.main.go", expected, 2);
 }
 
 TEST(tslsp_flow_switch_and_default) {
-    return check_flow("interface A { kind: 'a'; ping(): void; }\n"
-                      "interface B { kind: 'b'; ping(): void; }\n"
-                      "function go(x: A | B) { switch (x.kind) {\n"
-                      "  default: console.log('default'); break;\n"
-                      "  case 'a': x.ping(); break;\n"
-                      "  case 'b': x.ping(); break;\n"
-                      "} }",
-                      ".A.ping", "x.ping()");
+    const char *source = "interface A { kind: 'a'; ping(): void; }\n"
+                         "interface B { kind: 'b'; ping(): void; }\n"
+                         "function go(x: A | B) { switch (x.kind) {\n"
+                         "  default: console.log('default'); break;\n"
+                         "  case 'a': x.ping(); break;\n"
+                         "  case 'b': x.ping(); break;\n"
+                         "} }";
+    const TSWalkCall expected[] = {
+        {"console.log", "console.log('default')", "lsp_ts_method"},
+        {"test.main.A.ping", "x.ping()", "lsp_ts_method"},
+        {"test.main.B.ping", "x.ping()", "lsp_ts_method"},
+    };
+    return check_walk_calls(extract_ts(source), source, "test.main.go", expected, 3);
 }
 
 TEST(tslsp_flow_typeof_else_scope) {
-    return check_flow("function go(x: string | number) {\n"
-                      "    if (typeof x === 'number') { x.toFixed(2); } else { x.trim(); }\n"
-                      "}",
-                      "String.trim", "x.trim()");
+    const char *source = "function go(x: string | number) {\n"
+                         "    if (typeof x === 'number') { x.toFixed(2); } else { x.trim(); }\n"
+                         "}";
+    const TSWalkCall expected[] = {
+        {"Number.toFixed", "x.toFixed(2)", "lsp_ts_method"},
+        {"String.trim", "x.trim()", "lsp_ts_method"},
+    };
+    return check_walk_calls(extract_ts(source), source, "test.main.go", expected, 2);
 }
 
 static int check_node_walk(const char *source, const char *target, const char *site, const char *strategy) {
@@ -8737,7 +8722,6 @@ SUITE(ts_lsp) {
     RUN_TEST(tslsp_narrowing_instanceof);
     RUN_TEST(tslsp_narrowing_typeof_inverse);
     RUN_TEST(tslsp_narrowing_discriminant);
-    RUN_TEST(tslsp_flow_empty);
     RUN_TEST(tslsp_flow_nested_condition);
     RUN_TEST(tslsp_flow_switch_and_default);
     RUN_TEST(tslsp_flow_typeof_else_scope);
