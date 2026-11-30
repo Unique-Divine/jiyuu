@@ -220,10 +220,29 @@ static int java_import_next(const JavaLSPContext *ctx, const char *name, int row
                               row);
 }
 
-void cbm_java_push_enclosing_class(JavaLSPContext *ctx, const char *class_qn);
-void cbm_java_pop_enclosing_class(JavaLSPContext *ctx);
+typedef struct {
+    CBMArena *arena;
+    const char ***names;
+    int *depth;
+    int *capacity;
+} JavaEnclosingClasses;
 
-void cbm_java_push_enclosing_class(JavaLSPContext *ctx, const char *class_qn) {
+JavaEnclosingClasses cbm_java_enclosing_classes(JavaLSPContext *ctx);
+
+JavaEnclosingClasses cbm_java_enclosing_classes(JavaLSPContext *ctx) {
+    return (JavaEnclosingClasses){
+        .arena = ctx->arena,
+        .names = &ctx->enclosing_class_stack,
+        .depth = &ctx->enclosing_class_depth,
+        .capacity = &ctx->enclosing_class_cap,
+    };
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+void cbm_java_push_enclosing_class_c(JavaLSPContext *ctx, const char *class_qn);
+void cbm_java_pop_enclosing_class_c(JavaLSPContext *ctx);
+
+void cbm_java_push_enclosing_class_c(JavaLSPContext *ctx, const char *class_qn) {
     if (ctx->enclosing_class_depth >= ctx->enclosing_class_cap) {
         int new_cap = ctx->enclosing_class_cap == 0 ? 8 : ctx->enclosing_class_cap * 2;
         const char **arr =
@@ -240,10 +259,11 @@ void cbm_java_push_enclosing_class(JavaLSPContext *ctx, const char *class_qn) {
     ctx->enclosing_class_stack[ctx->enclosing_class_depth++] = class_qn;
 }
 
-void cbm_java_pop_enclosing_class(JavaLSPContext *ctx) {
+void cbm_java_pop_enclosing_class_c(JavaLSPContext *ctx) {
     if (ctx->enclosing_class_depth > 0)
         ctx->enclosing_class_depth--;
 }
+#endif
 
 /* ── Type-AST → CBMType ───────────────────────────────────────────── */
 
