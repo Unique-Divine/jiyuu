@@ -622,12 +622,27 @@ int test_rst_resolver_regression(void) {
     th_write_file(TH_PATH(repo, "docs/parity.rst"), page);
 
     dm_ship_held_families();
-    int rust_result = dm_index(repo, rust_db, NULL);
+    char *project = NULL;
+    int rust_result = dm_index(repo, rust_db, &project);
     cbm_doclink_test_reset_ships();
     ASSERT_EQ(rust_result, 0);
+    ASSERT_NOT_NULL(project);
 
     char *state = dm_doclink_state_in_order(rust_db, true);
     ASSERT_NOT_NULL(state);
+    const char *targets[] = {"pkg.sub.thing.helper", "pkg.base.Model", "pkg.views.View.dispatch"};
+    const char *next_edge = state;
+    for (size_t i = 0; i < sizeof(targets) / sizeof(targets[0]); i++) {
+        char line[512];
+        int len = snprintf(line, sizeof(line), "E %s.docs.parity.Parity -> %s.%s ",
+                           project, project, targets[i]);
+        ASSERT_GT(len, 0);
+        ASSERT_LT(len, (int)sizeof(line));
+        next_edge = strstr(next_edge, line);
+        ASSERT_NOT_NULL(next_edge);
+        next_edge += len;
+    }
+    free(project);
     const char *ambiguous = strstr(state, "R docs/parity.rst:6 role [:class:`Model`");
     const char *bounded = strstr(state, "R docs/parity.rst:11 role [:class:`pkg.x");
     const char *oversized = strstr(state, "R docs/parity.rst:13 role [:class:`pkg.x");
