@@ -38,6 +38,10 @@
 #include <string.h>
 
 extern const TSLanguage *tree_sitter_kotlin(void);
+extern void cbm_kotlin_visit_cross_def(CBMTypeRegistry *reg, CBMArena *arena, const CBMLSPDef *d,
+                                       const CBMHashTable *field_map);
+extern void cbm_kotlin_register_cross_def_c(CBMTypeRegistry *reg, CBMArena *arena,
+                                            const CBMLSPDef *d, const CBMHashTable *field_map);
 extern void cbm_kotlin_visit_top_level(KotlinLSPContext *ctx, const TSNode *root, const char *owner);
 extern void cbm_kotlin_visit_function_body(KotlinLSPContext *ctx, const TSNode *declaration,
                                              const char *function, const char *receiver);
@@ -4335,9 +4339,140 @@ TEST(ktlsp_run_file_regression) {
     PASS();
 }
 
+TEST(ktlsp_cross_definition_parity) {
+    const char *params[] = {"Wrapped<Int>", "?", "Wrapped<Int>"};
+    const CBMLSPDef defs[] = {
+        {.qualified_name = "demo.Box", .short_name = "Box", .label = "Class",
+         .embedded_types = "|demo.First||demo.Last|demo.First|"},
+        {.qualified_name = "demo.Api", .short_name = "Api", .label = "Interface"},
+        {.qualified_name = "demo.Flag", .short_name = "Flag", .label = "Enum", .is_interface = true},
+        {.qualified_name = "demo.Alias", .short_name = "Alias", .label = "Type", .embedded_types = ""},
+        {.qualified_name = "demo.make", .short_name = "make", .label = "Function",
+         .namespace_name = "pkg", .def_module_qn = "demo.Main", .return_types = "Wrapped|Ignored",
+         .signature_param_types = params, .signature_param_count = 3},
+        {.qualified_name = "demo.Box.read", .short_name = "read", .label = "Method",
+         .receiver_type = "demo.Box", .return_types = "String"},
+        {.qualified_name = "demo.Box.Box", .short_name = "Box", .label = "Constructor",
+         .receiver_type = "demo.Box"},
+        {.qualified_name = "demo.Box.value", .short_name = "value", .label = "Variable",
+         .receiver_type = "demo.Box", .return_types = "String"},
+        {.short_name = "invalid", .label = "Class"},
+        {.qualified_name = "demo.other", .short_name = "other", .label = "Unknown"},
+    };
+
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry expected, actual, fields_only;
+    cbm_registry_init(&expected, &arena);
+    cbm_registry_init(&actual, &arena);
+    cbm_registry_init(&fields_only, &arena);
+    CBMHashTable *fields = NULL;
+    cbm_kotlin_register_lsp_defs(&arena, &fields_only, &defs[7], 1, &fields);
+    ASSERT_NOT_NULL(fields);
+    for (size_t i = 0; i < sizeof(defs) / sizeof(defs[0]); i++) {
+        cbm_kotlin_register_cross_def_c(&expected, &arena, &defs[i], fields);
+        cbm_kotlin_visit_cross_def(&actual, &arena, &defs[i], fields);
+        ASSERT_EQ(expected.type_count, actual.type_count);
+        ASSERT_EQ(expected.func_count, actual.func_count);
+    }
+    ASSERT_EQ(4, actual.type_count);
+    ASSERT_EQ(3, actual.func_count);
+    for (int i = 0; i < actual.type_count; i++) {
+        const CBMRegisteredType *want = &expected.types[i], *got = &actual.types[i];
+        ASSERT_STR_EQ(want->qualified_name, got->qualified_name);
+        ASSERT_STR_EQ(want->short_name, got->short_name);
+        ASSERT_EQ(want->is_interface, got->is_interface);
+        ASSERT_EQ(want->embedded_types != NULL, got->embedded_types != NULL);
+        if (want->embedded_types) {
+            int j = 0;
+            for (; want->embedded_types[j]; j++) {
+                ASSERT_STR_EQ(want->embedded_types[j], got->embedded_types[j]);
+            }
+            ASSERT_TRUE(got->embedded_types[j] == NULL);
+        }
+        ASSERT_TRUE(want->field_names == got->field_names && want->field_types == got->field_types);
+    }
+    for (int i = 0; i < actual.func_count; i++) {
+        const CBMRegisteredFunc *want = &expected.funcs[i], *got = &actual.funcs[i];
+        ASSERT_STR_EQ(want->qualified_name, got->qualified_name);
+        ASSERT_STR_EQ(want->short_name, got->short_name);
+        ASSERT_STR_EQ(want->receiver_type, got->receiver_type);
+        ASSERT_EQ(want->min_params, got->min_params);
+        ASSERT_NOT_NULL(want->signature);
+        ASSERT_NOT_NULL(got->signature);
+        ASSERT_EQ(CBM_TYPE_FUNC, want->signature->kind);
+        ASSERT_EQ(CBM_TYPE_FUNC, got->signature->kind);
+        ASSERT_TRUE(want->signature->data.func.param_names == NULL);
+        ASSERT_TRUE(got->signature->data.func.param_names == NULL);
+        const CBMType **want_types[] = {want->signature->data.func.param_types,
+                                        want->signature->data.func.return_types};
+        const CBMType **got_types[] = {got->signature->data.func.param_types,
+                                       got->signature->data.func.return_types};
+        for (int j = 0; j < 2; j++) {
+            ASSERT_EQ(want_types[j] != NULL, got_types[j] != NULL);
+            if (want_types[j]) {
+                int k = 0;
+                for (; want_types[j][k]; k++) {
+                    ASSERT_TRUE(cbm_type_equal(want_types[j][k], got_types[j][k]));
+                }
+                ASSERT_TRUE(got_types[j][k] == NULL);
+            }
+        }
+    }
+
+    const CBMRegisteredType *box = cbm_registry_lookup_type(&actual, "demo.Box");
+    ASSERT_NOT_NULL(box);
+    ASSERT_NOT_NULL(box->embedded_types);
+    ASSERT_STR_EQ("demo.First", box->embedded_types[0]);
+    ASSERT_STR_EQ("demo.Last", box->embedded_types[1]);
+    ASSERT_STR_EQ("demo.First", box->embedded_types[2]);
+    ASSERT_TRUE(box->embedded_types[3] == NULL);
+    ASSERT_NOT_NULL(box->field_names);
+    ASSERT_STR_EQ("value", box->field_names[0]);
+    ASSERT_TRUE(cbm_type_equal(cbm_type_named(&arena, "kotlin.String"), box->field_types[0]));
+    ASSERT_TRUE(actual.types[1].is_interface && actual.types[2].is_interface);
+    const CBMRegisteredFunc *make = cbm_registry_lookup_func(&actual, "demo.make");
+    ASSERT_NOT_NULL(make);
+    ASSERT_EQ(-1, make->min_params);
+    ASSERT_TRUE(make->receiver_type == NULL);
+    ASSERT_NOT_NULL(make->signature);
+    ASSERT_EQ(CBM_TYPE_FUNC, make->signature->kind);
+    const CBMType **registered = make->signature->data.func.param_types;
+    ASSERT_NOT_NULL(registered);
+    const CBMType *wrapped = cbm_type_named(&arena, "pkg.Wrapped");
+    ASSERT_TRUE(cbm_type_equal(wrapped, registered[0]));
+    ASSERT_TRUE(cbm_type_is_unknown(registered[1]));
+    ASSERT_TRUE(cbm_type_equal(wrapped, registered[2]));
+    ASSERT_TRUE(registered[3] == NULL);
+    ASSERT_NOT_NULL(make->signature->data.func.return_types);
+    ASSERT_TRUE(cbm_type_equal(wrapped, make->signature->data.func.return_types[0]));
+    ASSERT_TRUE(make->signature->data.func.return_types[1] == NULL);
+    const CBMRegisteredFunc *read = cbm_registry_lookup_func(&actual, "demo.Box.read");
+    ASSERT_NOT_NULL(read);
+    ASSERT_STR_EQ("demo.Box", read->receiver_type);
+    ASSERT_NOT_NULL(read->signature);
+    ASSERT_EQ(CBM_TYPE_FUNC, read->signature->kind);
+    ASSERT_NOT_NULL(read->signature->data.func.return_types);
+    ASSERT_TRUE(cbm_type_equal(cbm_type_named(&arena, "kotlin.String"),
+                               read->signature->data.func.return_types[0]));
+    const CBMRegisteredFunc *constructor = cbm_registry_lookup_func(&actual, "demo.Box.Box");
+    ASSERT_NOT_NULL(constructor);
+    ASSERT_STR_EQ("demo.Box", constructor->receiver_type);
+    ASSERT_NOT_NULL(constructor->signature);
+    ASSERT_EQ(CBM_TYPE_FUNC, constructor->signature->kind);
+    ASSERT_TRUE(constructor->signature->data.func.param_types == NULL);
+    ASSERT_TRUE(constructor->signature->data.func.return_types == NULL);
+    cbm_ht_free(fields);
+    cbm_arena_destroy(&arena);
+    printf("\n  Verified %zu Kotlin cross-definition cases.\n", sizeof(defs) / sizeof(defs[0]));
+    PASS();
+}
+
+
 /* ── suite registration ────────────────────────────────────── */
 
 SUITE(kotlin_lsp) {
+    RUN_TEST(ktlsp_cross_definition_parity);
     RUN_TEST(ktlsp_run_file_regression);
     RUN_TEST(ktlsp_process_file_regression);
     RUN_TEST(ktlsp_top_level_walk_regression);
