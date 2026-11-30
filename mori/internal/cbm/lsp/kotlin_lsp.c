@@ -1822,7 +1822,33 @@ static const CBMType *kt_eval_constructor_or_func_call(KotlinLSPContext *ctx, TS
     return cbm_type_unknown();
 }
 
+extern const CBMType *cbm_kotlin_eval_call_expression(KotlinLSPContext *ctx, const TSNode *call);
+const CBMType *cbm_kotlin_eval_identifier_call(KotlinLSPContext *ctx, const TSNode *call,
+                                                const TSNode *callee);
+const CBMType *cbm_kotlin_eval_navigation_call(KotlinLSPContext *ctx, const TSNode *call,
+                                                const TSNode *callee);
+const CBMType *cbm_kotlin_eval_call_expression_c(KotlinLSPContext *ctx, const TSNode *call);
+
+const CBMType *cbm_kotlin_eval_identifier_call(KotlinLSPContext *ctx, const TSNode *call,
+                                                const TSNode *callee) {
+    cbm_ffi_ts_node_written(call);
+    cbm_ffi_ts_node_written(callee);
+    return kt_eval_constructor_or_func_call(ctx, *call, kt_node_text(ctx, *callee));
+}
+
+const CBMType *cbm_kotlin_eval_navigation_call(KotlinLSPContext *ctx, const TSNode *call,
+                                                const TSNode *callee) {
+    cbm_ffi_ts_node_written(call);
+    cbm_ffi_ts_node_written(callee);
+    return kt_eval_navigation_expression_type_at(ctx, *callee, *call);
+}
+
 static const CBMType *kt_eval_call_expression_type(KotlinLSPContext *ctx, TSNode node) {
+    return cbm_kotlin_eval_call_expression(ctx, &node);
+}
+
+const CBMType *cbm_kotlin_eval_call_expression_c(KotlinLSPContext *ctx, const TSNode *call) {
+    TSNode node = *call;
     /* call_expression: <expr> value_arguments (annotated_lambda)? */
     /* The first named child is the callee expression. */
     uint32_t nc = ts_node_named_child_count(node);
@@ -1849,7 +1875,17 @@ static const CBMType *kt_eval_call_expression_type(KotlinLSPContext *ctx, TSNode
  * tree-sitter-kotlin wraps the member in a `navigation_suffix` node
  * (`. simple_identifier`); older grammars placed the simple_identifier
  * directly as the trailing named child. */
+extern void cbm_kotlin_select_navigation_member(const TSNode *nav, TSNode *out);
+TSNode cbm_kotlin_select_navigation_member_c(const TSNode *node);
+
 static TSNode kt_nav_member_node(TSNode nav) {
+    TSNode selector;
+    cbm_kotlin_select_navigation_member(&nav, &selector);
+    return selector;
+}
+
+TSNode cbm_kotlin_select_navigation_member_c(const TSNode *node) {
+    TSNode nav = *node;
     uint32_t nc = ts_node_named_child_count(nav);
     if (nc == 0) {
         TSNode z;
