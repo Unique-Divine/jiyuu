@@ -1477,6 +1477,12 @@ TEST(doclinks_cs_signature) {
                   "            /// <summary><see cref=\"V\"/></summary>\n"
                   "            public void Match<V>(T first, U second, V[] third) { }\n"
                   "            public void Match<V>(T first, U second, int[] third) { }\n"
+                  "            public void Empty() { }\n"
+                  "            public void Empty(int value) { }\n"
+                  "            public void Limit(int a, int b, int c, int d, int e, int f,\n"
+                  "                              int g, int h, int i, int j, int k, int l,\n"
+                  "                              int m, int n, int o, int p, int q, int r,\n"
+                  "                              int s, int t, int u, int v, int w, int x) { }\n"
                   "        }\n"
                   "    }\n"
                   "}\n");
@@ -1486,6 +1492,10 @@ TEST(doclinks_cs_signature) {
                   "/// <see cref=\"M:Library.Box`1.Nested`1.Match``1(`0,`1,``0[])\"/>\n"
                   "/// <see cref=\"M:Library.Box`1.Nested`1.Match``1(`1,`0,``0[])\"/>\n"
                   "/// <see cref=\"Box{X}.Nested{Y}.Match{Z}(X,Y,Z)\"/>\n"
+                  "/// <see cref=\"Box{X}.Nested{Y}.Match{Z}(X,Y)\"/>\n"
+                  "/// <see cref=\"Box{X}.Nested{Y}.Empty()\"/>\n"
+                  "/// <see cref=\"Box{X}.Nested{Y}.Limit(int,int,int,int,int,int,int,int,"
+                  "int,int,int,int,int,int,int,int,int,int,int,int,int,int,int,int)\"/>\n"
                   "/// </summary>\n"
                   "public class Docs { }\n");
 
@@ -1499,6 +1509,13 @@ TEST(doclinks_cs_signature) {
     ASSERT_EQ(n, 1);
     ASSERT_NOT_NULL(strstr(props, "\"count\":2"));
     ASSERT_NOT_NULL(strstr(props, "\"line\":2"));
+    dm_edge(db, "Docs.Docs", "Target.Box.Nested.Empty", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    dm_edge(db, "Docs.Docs", "Target.Box.Nested.Limit", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    char reason[80];
+    dm_row(db, "Docs.cs", "Box{X}.Nested{Y}.Match{Z}(X,Y)", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "missing");
     const char *ordered = "SELECT count(*) FROM doc_link_unresolved a "
                           "JOIN doc_link_unresolved b ON a.rowid < b.rowid "
                           "WHERE a.raw = 'M:Library.Box`1.Nested`1.Match``1(`1,`0,``0[])' "
@@ -2591,6 +2608,60 @@ TEST(doclinks_cs_project_usings) {
     PASS();
 }
 
+TEST(doclinks_cs_scope_open) {
+    char tmp[] = "/tmp/cbm_dlcs_scope_open_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    const char project[] = "<Project Sdk=\"Microsoft.NET.Sdk\">\n</Project>\n";
+    th_write_file(TH_PATH(tmp, "Closed/Closed.csproj"), project);
+    th_write_file(TH_PATH(tmp, "Closed/Docs.cs"),
+                  "namespace ClosedScope {\n"
+                  "    /// <see cref=\"Absent\"/>\n"
+                  "    public class ClosedDoc { }\n"
+                  "}\n"
+                  "namespace LocalScope {\n"
+                  "    using External.LocalApi;\n"
+                  "    /// <see cref=\"LocalMissing\"/>\n"
+                  "    public class LocalDoc { }\n"
+                  "}\n");
+    th_write_file(TH_PATH(tmp, "Open/Open.csproj"), project);
+    th_write_file(TH_PATH(tmp, "Open/Imports.cs"), "global using External.ProjectApi;\n");
+    th_write_file(TH_PATH(tmp, "Open/Docs.cs"),
+                  "public class LocalTarget { }\n"
+                  "/// <see cref=\"ProjectMissing\"/> <see cref=\"LocalTarget\"/>\n"
+                  "/// <see cref=\"LocalTarget\"/>\n"
+                  "public class ProjectDoc { }\n");
+    th_write_file(TH_PATH(tmp, "Loose.cs"),
+                  "/// <see cref=\"LooseMissing\"/>\npublic class LooseDoc { }\n");
+    th_write_file(TH_PATH(tmp, "Empty.cs"), "");
+
+    char db[512];
+    snprintf(db, sizeof(db), "%s/graph.db", tmp);
+    ASSERT_EQ(dm_index(tmp, db, NULL), 0);
+
+    const struct {
+        const char *file;
+        const char *raw;
+        const char *reason;
+    } cases[] = {
+        {"Closed/Docs.cs", "Absent", "missing"},
+        {"Closed/Docs.cs", "LocalMissing", "external"},
+        {"Open/Docs.cs", "ProjectMissing", "external"},
+        {"Loose.cs", "LooseMissing", "missing"},
+    };
+    char reason[80];
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        dm_row(db, cases[i].file, cases[i].raw, reason, sizeof(reason), NULL, 0);
+        ASSERT_STR_EQ(reason, cases[i].reason);
+    }
+    char props[256];
+    int n;
+    dm_edge(db, "Open.Docs.ProjectDoc", "Open.Docs.LocalTarget", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    ASSERT_NOT_NULL(strstr(props, "\"count\":2"));
+    th_cleanup(tmp);
+    PASS();
+}
+
 TEST(doclinks_cs_index_build) {
     char tmp[] = "/tmp/cbm_dlcs_index_build_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
@@ -2705,5 +2776,6 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_cs_member_views);
     RUN_TEST(doclinks_cs_link_dispatch);
     RUN_TEST(doclinks_cs_project_usings);
+    RUN_TEST(doclinks_cs_scope_open);
     RUN_TEST(doclinks_cs_index_build);
 }

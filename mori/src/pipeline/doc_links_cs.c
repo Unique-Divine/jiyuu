@@ -1501,21 +1501,17 @@ typedef struct {
     bool exact_type; /* ... and of a type the whole path names */
 } cs_use_t;
 
-enum { CS_FIT_NO = 0, CS_FIT_UNKNOWN, CS_FIT_EXACT };
-
 extern int mori_cs_doclink_signature_fit(const cs_scope_tables_t *tables, const cs_ref_t *ref,
-                                         int type_segment, int member_segment, int member);
-
-_Static_assert(CS_NONE == -1 && CS_FIT_NO == 0 && CS_FIT_UNKNOWN == 1 && CS_FIT_EXACT == 2,
-               "C# parameter and signature ABI");
+                                         int type_segment, int member_segment, int member,
+                                         void (*work)(uint64_t));
 
 static int sig_fit(const cs_ctx_t *c, const cs_ref_t *r, cs_where_t w, const cs_mref_t *mr) {
     const cs_file_t *f = &c->ix->files[mr->file];
-    int params = f->members[mr->midx].nparams;
-    if (params != r->nparams) {
-        return CS_FIT_NO;
-    }
-    cs_work((uint64_t)params);
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    void (*work)(uint64_t) = cs_work;
+#else
+    void (*work)(uint64_t) = NULL;
+#endif
     const cs_scope_tables_t tables = {
         .types = f->types,
         .ntypes = f->ntypes,
@@ -1523,7 +1519,7 @@ static int sig_fit(const cs_ctx_t *c, const cs_ref_t *r, cs_where_t w, const cs_
         .tparams = f->tparams,
         .ntparams = f->ntparams,
     };
-    return mori_cs_doclink_signature_fit(&tables, r, w.type_seg, w.member_seg, mr->midx);
+    return mori_cs_doclink_signature_fit(&tables, r, w.type_seg, w.member_seg, mr->midx, work);
 }
 
 typedef enum {
@@ -1952,14 +1948,10 @@ static void lookup(const cs_ctx_t *c, const cs_query_t *q, cs_found_t *fd, bool 
     cs_work(out.visits);
 }
 
-/* An open scope: a using in view names a namespace or type the repository
- * does not declare, or the project's global usings could not be evaluated.
- * A name found nowhere may come from there. */
+extern bool mori_cs_doclink_scope_open(const cs_ctx_t *c, const cs_unit_t *units);
+
 static bool scope_open(const cs_ctx_t *c) {
-    if (c->unit >= 0 && c->ix->units[c->unit].open) {
-        return true;
-    }
-    return c->f->regions[c->region].open;
+    return mori_cs_doclink_scope_open(c, c->ix->units);
 }
 
 /* ── Members of a type ───────────────────────────────────────────── */
