@@ -8652,6 +8652,10 @@ TEST(rustlsp_substitution_regression) {
     for (size_t i = 0; i < sizeof(expected_items) / sizeof(expected_items[0]); i++) {
         expected_items[i] = integer;
     }
+    items[0] = boolean;
+    expected_items[0] = boolean;
+    items[16] = boolean;
+    items[17] = unbound;
     const CBMType *function = cbm_type_func(&arena, NULL, NULL, NULL);
     const struct {
         const CBMType *input;
