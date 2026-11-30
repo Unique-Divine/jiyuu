@@ -949,8 +949,6 @@ void java_lsp_populate_fields(JavaLSPContext *ctx, CBMTypeRegistry *reg, TSNode 
 
 /* ── Top-level entry: cbm_run_java_lsp ────────────────────────────── */
 
-extern const TSLanguage *tree_sitter_java(void);
-
 enum { JAVA_SCRATCH_ARENA_BLOCK = 4096 };
 
 typedef struct {
@@ -1159,9 +1157,12 @@ typedef struct {
 
 extern void cbm_java_run_file_overlay(JavaLSPContext *ctx, const JavaOverlayView *view);
 extern void cbm_java_run_cross_fallback(JavaLSPContext *ctx, const JavaFallbackView *view);
-TSTree *cbm_java_parse_cross_tree(const char *source, uint32_t len);
 
-TSTree *cbm_java_parse_cross_tree(const char *source, uint32_t len) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+extern const TSLanguage *tree_sitter_java(void);
+TSTree *cbm_java_parse_cross_tree_c(const char *source, uint32_t len);
+
+TSTree *cbm_java_parse_cross_tree_c(const char *source, uint32_t len) {
     TSParser *parser = ts_parser_new();
     if (!parser)
         return NULL;
@@ -1170,6 +1171,7 @@ TSTree *cbm_java_parse_cross_tree(const char *source, uint32_t len) {
     ts_parser_delete(parser);
     return tree;
 }
+#endif
 
 /* Per-file resolve against the shared base. The overlay holds exactly THIS
  * FILE's own definitions (from the extract result), because signature patching
