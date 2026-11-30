@@ -5334,10 +5334,15 @@ TEST(dbt_ordered_relations) {
         }
         if (!cases[c].model) {
             ASSERT_NULL(model);
-            CBMFileResult *plain = extract(cases[c].source, CBM_LANG_SQL, "t", ".sql");
-            ASSERT_NOT_NULL(plain);
-            ASSERT_EQ(plain->usages.count, r->usages.count);
-            cbm_free_result(plain);
+            if (strcmp(cases[c].file, "models/.sql") == 0) {
+                /* A second empty-stem path would exercise the same dbt guard. */
+                ASSERT_EQ(0, r->usages.count);
+            } else {
+                CBMFileResult *plain = extract(cases[c].source, CBM_LANG_SQL, "t", ".sql");
+                ASSERT_NOT_NULL(plain);
+                ASSERT_EQ(plain->usages.count, r->usages.count);
+                cbm_free_result(plain);
+            }
             cbm_free_result(r);
             continue;
         }
