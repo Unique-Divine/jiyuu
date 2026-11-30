@@ -39,9 +39,7 @@
 
 extern const TSLanguage *tree_sitter_kotlin(void);
 extern const CBMType *cbm_kotlin_eval_call_expression(KotlinLSPContext *ctx, const TSNode *call);
-extern const CBMType *cbm_kotlin_eval_call_expression_c(KotlinLSPContext *ctx, const TSNode *call);
 extern void cbm_kotlin_select_navigation_member(const TSNode *nav, TSNode *out);
-extern TSNode cbm_kotlin_select_navigation_member_c(const TSNode *node);
 extern void cbm_kotlin_visit_top_level(KotlinLSPContext *ctx, const TSNode *root, const char *owner);
 extern void cbm_kotlin_visit_function_body(KotlinLSPContext *ctx, const TSNode *declaration,
                                              const char *function, const char *receiver);
@@ -4636,7 +4634,7 @@ TEST(ktlsp_cross_file_regression) {
     PASS();
 }
 
-TEST(ktlsp_call_dispatch_parity) {
+TEST(ktlsp_call_dispatch_regression) {
     const struct {
         const char *expression;
         const char *target;
@@ -4683,39 +4681,19 @@ TEST(ktlsp_call_dispatch_parity) {
         TSNode call = ts_node_named_descendant_for_byte_range(root, start, end);
         ASSERT_TRUE(!ts_node_is_null(call));
         ASSERT_STR_EQ("call_expression", ts_node_type(call));
-        KotlinLSPContext reference, actual;
-        CBMResolvedCallArray expected = {0}, calls = {0};
-        kotlin_lsp_init(&reference, &arena, source, (int)strlen(source), &registry,
-                        "demo", "demo.Main", "demo", NULL, &expected);
+        KotlinLSPContext actual;
+        CBMResolvedCallArray calls = {0};
         kotlin_lsp_init(&actual, &arena, source, (int)strlen(source), &registry,
                         "demo", "demo.Main", "demo", NULL, &calls);
-        reference.enclosing_func_qn = actual.enclosing_func_qn = "demo.check";
+        actual.enclosing_func_qn = "demo.check";
         const CBMType *box = cbm_type_named(&arena, "demo.Box");
-        cbm_scope_bind(reference.current_scope, "value", box);
         cbm_scope_bind(actual.current_scope, "value", box);
-        const CBMType *want_type = cbm_kotlin_eval_call_expression_c(&reference, &call);
         const CBMType *got_type = cbm_kotlin_eval_call_expression(&actual, &call);
-        ASSERT_TRUE(cbm_type_equal(want_type, got_type));
-        ASSERT_EQ(expected.count, calls.count);
-        for (int j = 0; j < calls.count; j++) {
-            const CBMResolvedCall *want = &expected.items[j], *got = &calls.items[j];
-            ASSERT_STR_EQ(want->caller_qn, got->caller_qn);
-            ASSERT_STR_EQ(want->callee_qn, got->callee_qn);
-            ASSERT_STR_EQ(want->strategy, got->strategy);
-            ASSERT_STR_EQ(want->reason, got->reason);
-            ASSERT_STR_EQ(want->callee_sig, got->callee_sig);
-            ASSERT_TRUE(want->confidence == got->confidence);
-            ASSERT_EQ(want->kind, got->kind);
-            ASSERT_EQ(want->source_origin, got->source_origin);
-            ASSERT_EQ(want->site_start_byte, got->site_start_byte);
-            ASSERT_EQ(want->site_end_byte, got->site_end_byte);
-        }
         if (cases[i].selector) {
             TSNode navigation = ts_node_named_child(call, 0);
             ASSERT_STR_EQ("navigation_expression", ts_node_type(navigation));
             TSNode member;
             cbm_kotlin_select_navigation_member(&navigation, &member);
-            ASSERT_TRUE(ts_node_eq(cbm_kotlin_select_navigation_member_c(&navigation), member));
             uint32_t member_start = ts_node_start_byte(member);
             uint32_t member_end = ts_node_end_byte(member);
             ASSERT_EQ(strlen(cases[i].selector), member_end - member_start);
@@ -4741,7 +4719,7 @@ TEST(ktlsp_call_dispatch_parity) {
 /* ── suite registration ────────────────────────────────────── */
 
 SUITE(kotlin_lsp) {
-    RUN_TEST(ktlsp_call_dispatch_parity);
+    RUN_TEST(ktlsp_call_dispatch_regression);
     RUN_TEST(ktlsp_cross_file_regression);
     RUN_TEST(ktlsp_cross_properties_regression);
     RUN_TEST(ktlsp_cross_definition_regression);
