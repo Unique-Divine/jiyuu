@@ -7015,7 +7015,7 @@ static int check_eval_limits(int fixture) {
     TSLSPContext ctx;
     CBMResolvedCallArray out = {0};
     ts_lsp_init(&ctx, &arena, source, len, NULL, "test.main", false, false, false, &out);
-    cbm_ts_lsp_test_set_type_budget(fixture == 2 ? 16 : 32);
+    cbm_ts_lsp_test_set_type_budget(fixture == 2 || fixture == 4 ? 16 : 32);
     if (fixture == 1) {
         ctx.eval_depth = 65;
         ASSERT(ts_eval_expr_type(&ctx, node) == cbm_type_unknown());
@@ -7037,7 +7037,13 @@ static int check_eval_limits(int fixture) {
     const CBMType *result = ts_eval_expr_type(&ctx, node);
     ASSERT(cbm_type_equal(result, cbm_type_builtin(&arena, "number")));
     ASSERT_EQ(ctx.eval_depth, start_depth);
-    ASSERT_EQ(cbm_ts_lsp_test_budget_remaining(), fixture == 2 ? 32 : 16);
+    if (fixture == 4) {
+        ASSERT_EQ(cbm_ts_lsp_test_budget_remaining(), 0);
+        ASSERT_FALSE(cbm_ts_lsp_test_budget_warned());
+        ASSERT_EQ(check_work_budget_parse(&arena, -1, true, true), 0);
+    } else {
+        ASSERT_EQ(cbm_ts_lsp_test_budget_remaining(), fixture == 2 ? 32 : 16);
+    }
     ASSERT_NOT_NULL(ctx.eval_memo);
     cbm_ts_lsp_test_set_type_budget(0);
     ctx.eval_depth = 65;
@@ -7066,6 +7072,10 @@ TEST(tslsp_eval_limits_descendant_budget_can_retry) {
 
 TEST(tslsp_eval_limits_cold_at_depth_limit) {
     return check_eval_limits(3);
+}
+
+TEST(tslsp_eval_and_type_text_share_budget) {
+    return check_eval_limits(4);
 }
 
 static int check_eval_memo(const char *source, int expected_pings, const char *repeated_site) {
@@ -8976,6 +8986,7 @@ SUITE(ts_lsp) {
     RUN_TEST(tslsp_eval_limits_depth_can_retry);
     RUN_TEST(tslsp_eval_limits_descendant_budget_can_retry);
     RUN_TEST(tslsp_eval_limits_cold_at_depth_limit);
+    RUN_TEST(tslsp_eval_and_type_text_share_budget);
     RUN_TEST(tslsp_work_budget_defaults);
     RUN_TEST(tslsp_work_budget_overrides);
     RUN_TEST(tslsp_work_budget_exhaustion_and_reset);
