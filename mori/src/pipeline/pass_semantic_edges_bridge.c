@@ -1,5 +1,6 @@
 #include "pipeline/pipeline_internal.h"
 #include "pipeline/worker_pool.h"
+#include "foundation/compat.h"
 #include "foundation/mem.h"
 #include "foundation/mem_core.h"
 #include "foundation/platform.h"
@@ -15,7 +16,20 @@
 extern void mori_semantic_edges(cbm_gbuf_t *graph, cbm_pipeline_t *pipeline, bool doc_only,
                                 int workers);
 
+#ifdef CBM_ENABLE_TEST_SEAMS
+static CBM_TLS bool semantic_reference_for_test;
+
+void cbm_pipeline_semantic_reference_for_test(bool enabled) {
+    semantic_reference_for_test = enabled;
+}
+#endif
+
 int cbm_pipeline_pass_semantic_edges(cbm_pipeline_ctx_t *ctx) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (semantic_reference_for_test) {
+        return cbm_pipeline_pass_semantic_edges_c(ctx);
+    }
+#endif
     mori_semantic_edges(ctx->gbuf, ctx->pipeline, ctx->mode == CBM_MODE_FAST,
                          cbm_default_worker_count(false));
     return 0;

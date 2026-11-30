@@ -1590,8 +1590,13 @@ int cbm_pipeline_pass_doclinks(cbm_pipeline_ctx_t *ctx);
 /* Pre-dump pass: SIMILAR_TO edges via MinHash fingerprinting. */
 int cbm_pipeline_pass_similarity(cbm_pipeline_ctx_t *ctx);
 
-/* Pre-dump pass: semantic vectors, SEMANTICALLY_RELATED edges, and doc candidates. */
+/* Pre-dump pass: SEMANTICALLY_RELATED edges via algorithmic embeddings.
+ * Opt-in: only runs when CBM_SEMANTIC_ENABLED=1. */
 int cbm_pipeline_pass_semantic_edges(cbm_pipeline_ctx_t *ctx);
+#ifdef CBM_ENABLE_TEST_SEAMS
+int cbm_pipeline_pass_semantic_edges_c(cbm_pipeline_ctx_t *ctx);
+void cbm_pipeline_semantic_reference_for_test(bool enabled);
+#endif
 
 /* Pre-dump pass: interprocedural complexity propagation (Tier B).
  * Propagates per-function loop_depth along CALLS edges into a transitive
