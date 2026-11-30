@@ -9573,10 +9573,14 @@ TEST(phplsp_use_table) {
     }
     php_lsp_add_use(&ctx, NULL, "discarded", CBM_PHP_USE_CLASS);
     php_lsp_add_use(&ctx, "discarded", NULL, CBM_PHP_USE_CLASS);
-    php_lsp_add_use(&ctx, "Thing", "vendor.First", CBM_PHP_USE_CLASS);
-    php_lsp_add_use(&ctx, "Thing", "vendor.call", CBM_PHP_USE_FUNCTION);
-    php_lsp_add_use(&ctx, "Thing", "vendor.VALUE", CBM_PHP_USE_CONST);
-    php_lsp_add_use(&ctx, "Thing", "vendor.Second", CBM_PHP_USE_CLASS);
+    const PHPDeclUse prefix[] = {
+        {"Thing", "vendor.First", CBM_PHP_USE_CLASS},
+        {"Thing", "vendor.call", CBM_PHP_USE_FUNCTION},
+        {"Thing", "vendor.VALUE", CBM_PHP_USE_CONST},
+        {"Thing", "vendor.Second", CBM_PHP_USE_CLASS},
+    };
+    for (int row = 0; row < 4; row++)
+        php_lsp_add_use(&ctx, prefix[row].local, prefix[row].target, prefix[row].kind);
     int i = 0;
     for (uint32_t n = 0; n < ts_node_named_child_count(root); n++) {
         TSNode declaration = ts_node_named_child(root, n);
@@ -9603,13 +9607,23 @@ TEST(phplsp_use_table) {
                ctx.use_count, ctx.use_cap);
         mismatches++;
     }
-    if (ctx.use_count >= 4 &&
-        (ctx.use_kinds[0] != CBM_PHP_USE_CLASS || ctx.use_kinds[1] != CBM_PHP_USE_FUNCTION ||
-         ctx.use_kinds[2] != CBM_PHP_USE_CONST || ctx.use_kinds[3] != CBM_PHP_USE_CLASS ||
-         !phplookup_same(ctx.use_local_names[2], "Thing") ||
-         !phplookup_same(ctx.use_target_qns[2], "vendor.VALUE"))) {
-        printf("\n  PHP use table: duplicate rows changed order or kind\n");
-        mismatches++;
+    for (int row = 0; row < ctx.use_count && row < 42; row++) {
+        char name[24], target[32];
+        PHPDeclUse expected = {"tail", "lib.tail", CBM_PHP_USE_FUNCTION};
+        if (row < 4) {
+            expected = prefix[row];
+        } else if (row < 41) {
+            snprintf(name, sizeof(name), "Alias%02d", row - 4);
+            snprintf(target, sizeof(target), "lib.Type%02d", row - 4);
+            expected = (PHPDeclUse){name, target, CBM_PHP_USE_CLASS};
+        }
+        if (!phplookup_same(ctx.use_local_names[row], expected.local) ||
+            !phplookup_same(ctx.use_target_qns[row], expected.target) ||
+            (int)ctx.use_kinds[row] != expected.kind) {
+            printf("\n  PHP use table row %d: expected %d %s -> %s\n",
+                   row, expected.kind, expected.local, expected.target);
+            mismatches++;
+        }
     }
     cbm_arena_destroy(&arena);
     ts_tree_delete(tree);
