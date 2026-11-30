@@ -21,6 +21,16 @@ static CBMFileResult *extract_py(const char *source) {
                             "test", "main.py", 0, NULL, NULL);
 }
 
+static int check_invocation_row(const CBMResolvedCall *row, const char *caller, const char *callee,
+                                uint32_t start, uint32_t end) {
+    ASSERT_EQ(row->kind, CBM_RESOLVED_INVOCATION);
+    ASSERT_STR_EQ(row->caller_qn, caller);
+    ASSERT_STR_EQ(row->callee_qn, callee);
+    ASSERT_EQ(row->site_start_byte, start);
+    ASSERT_EQ(row->site_end_byte, end);
+    PASS();
+}
+
 static int check_builtin_defs(const char *source, int source_defs, bool duplicate_len) {
     static const struct {
         const char *qn;
@@ -3531,17 +3541,27 @@ TEST(pylsp_call_output_empty) {
 
 TEST(pylsp_call_output_distinct_sites) {
     static const char prefix[] = "def hit(): return 1\ndef use():\n";
+    static const char statement[] = "    hit()\n";
     char source[4096] = {0};
     memcpy(source, prefix, sizeof(prefix));
     size_t offset = sizeof(prefix) - 1;
     enum { CALLS = 260 };
     for (int i = 0; i < CALLS; i++) {
-        static const char statement[] = "    hit()\n";
         ASSERT(offset + sizeof(statement) <= sizeof(source));
         memcpy(source + offset, statement, sizeof(statement));
         offset += sizeof(statement) - 1;
     }
-    return check_call_output(source, "use", ".hit", CBM_RESOLVED_INVOCATION, CALLS);
+    CBMFileResult *result = extract_py(source);
+    ASSERT_NOT_NULL(result);
+    ASSERT(!result->has_error && !result->lsp_skipped);
+    ASSERT_EQ(result->resolved_calls.count, CALLS);
+    for (int i = 0; i < CALLS; i++) {
+        uint32_t start = (uint32_t)(sizeof(prefix) - 1 + i * (sizeof(statement) - 1) + 4);
+        ASSERT_EQ(check_invocation_row(&result->resolved_calls.items[i], "test.main.use",
+                                       "test.main.hit", start, start + strlen("hit()")), 0);
+    }
+    cbm_free_result(result);
+    PASS();
 }
 
 TEST(pylsp_call_output_reference_alias) {
