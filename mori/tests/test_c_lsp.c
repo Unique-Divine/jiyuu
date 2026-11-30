@@ -16484,6 +16484,116 @@ TEST(clsp_fp_binding_inactive_scope) {
     PASS();
 }
 
+static int assert_fp_target_tables_equal(const CBMCLSPFunctionPointers *c,
+                                         const CBMCLSPFunctionPointers *rust) {
+    ASSERT_EQ(c->count, rust->count);
+    ASSERT_EQ(c->capacity, rust->capacity);
+    for (int i = 0; i < c->count; i++) {
+        ASSERT_STR_EQ(rust->names[i], c->names[i]);
+        ASSERT_STR_EQ(rust->targets[i], c->targets[i]);
+        ASSERT_TRUE(c->scopes[i] == rust->scopes[i]);
+    }
+    return 0;
+}
+
+TEST(clsp_fp_targets_grow) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMScope *scope = cbm_scope_push(&arena, NULL);
+    ASSERT_NOT_NULL(scope);
+    CLSPContext contexts[] = {{.arena = &arena, .current_scope = scope},
+                              {.arena = &arena, .current_scope = scope}};
+    for (int mode = 0; mode < 2; mode++) {
+        CLSPContext *ctx = &contexts[mode];
+        for (int i = 0; i < 33; i++) {
+            char name[16];
+            snprintf(name, sizeof(name), "fp%d", i);
+            cbm_c_lsp_test_add_fp_target(ctx, name, i % 2 ? "callee" : NULL, mode == 0);
+        }
+    }
+    const CBMCLSPFunctionPointers *stored = &contexts[1].fp_bindings;
+    ASSERT_EQ(assert_fp_target_tables_equal(&contexts[0].fp_bindings, stored), 0);
+    ASSERT_EQ(stored->count, 33);
+    ASSERT_EQ(stored->capacity, 64);
+    for (int i = 0; i < stored->count; i++) {
+        char name[16];
+        snprintf(name, sizeof(name), "fp%d", i);
+        ASSERT_STR_EQ(stored->names[i], name);
+        if (i % 2)
+            ASSERT_STR_EQ(stored->targets[i], "callee");
+        else
+            ASSERT_NULL(stored->targets[i]);
+        ASSERT_TRUE(stored->scopes[i] == scope);
+    }
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+TEST(clsp_fp_targets_reassign_visible) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMScope *outer = cbm_scope_push(&arena, NULL);
+    CBMScope *inner = cbm_scope_push(&arena, outer);
+    ASSERT_NOT_NULL(inner);
+    CLSPContext contexts[] = {{.arena = &arena, .current_scope = outer},
+                              {.arena = &arena, .current_scope = outer}};
+    for (int mode = 0; mode < 2; mode++) {
+        CLSPContext *ctx = &contexts[mode];
+        bool legacy = mode == 0;
+        cbm_c_lsp_test_add_fp_target(ctx, "fp", "outer", legacy);
+        ctx->current_scope = inner;
+        cbm_c_lsp_test_add_fp_target(ctx, "fp", "inner", legacy);
+        cbm_c_lsp_test_update_fp_target(ctx, "fp", "reassigned", legacy);
+        ASSERT_EQ(ctx->fp_bindings.count, 2);
+        ASSERT_STR_EQ(ctx->fp_bindings.targets[1], "reassigned");
+        cbm_c_lsp_test_update_fp_target(ctx, "fp", NULL, legacy);
+        cbm_c_lsp_test_update_fp_target(ctx, "missing", "ignored", legacy);
+        cbm_c_lsp_test_update_fp_target(ctx, NULL, "ignored", legacy);
+        ASSERT_STR_EQ(ctx->fp_bindings.targets[0], "outer");
+        ASSERT_NULL(ctx->fp_bindings.targets[1]);
+        ASSERT_EQ(cbm_c_lsp_test_find_fp_binding_index(ctx, "fp"), 1);
+        ctx->current_scope = outer;
+        ASSERT_EQ(cbm_c_lsp_test_find_fp_binding_index(ctx, "fp"), 0);
+    }
+    ASSERT_EQ(assert_fp_target_tables_equal(&contexts[0].fp_bindings,
+                                            &contexts[1].fp_bindings), 0);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+TEST(clsp_fp_targets_failed_growth) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMScope *scope = cbm_scope_push(&arena, NULL);
+    ASSERT_NOT_NULL(scope);
+    CLSPContext contexts[] = {{.arena = &arena, .current_scope = scope},
+                              {.arena = &arena, .current_scope = scope}};
+    for (int mode = 0; mode < 2; mode++) {
+        CLSPContext *ctx = &contexts[mode];
+        bool legacy = mode == 0;
+        for (int i = 0; i < 16; i++)
+            cbm_c_lsp_test_add_fp_target(ctx, "fp", "first", legacy);
+        CBMCLSPFunctionPointers old = ctx->fp_bindings;
+        ctx->arena = NULL;
+        cbm_c_lsp_test_add_fp_target(ctx, "fp", "discarded", legacy);
+        ASSERT_EQ(ctx->fp_bindings.count, 16);
+        ASSERT_EQ(ctx->fp_bindings.capacity, 16);
+        ASSERT_TRUE(ctx->fp_bindings.names == old.names);
+        ASSERT_TRUE(ctx->fp_bindings.targets == old.targets);
+        ASSERT_TRUE(ctx->fp_bindings.scopes == old.scopes);
+        ASSERT_STR_EQ(ctx->fp_bindings.targets[15], "first");
+
+        ctx->arena = &arena;
+        cbm_c_lsp_test_add_fp_target(ctx, "fp", "retried", legacy);
+        ASSERT_EQ(ctx->fp_bindings.count, 17);
+        ASSERT_STR_EQ(ctx->fp_bindings.targets[16], "retried");
+    }
+    ASSERT_EQ(assert_fp_target_tables_equal(&contexts[0].fp_bindings,
+                                            &contexts[1].fp_bindings), 0);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
 TEST(clsp_c_reassigned_function_pointer_calls_join_exact_occurrences) {
     static const char source[] = "static int alpha_target(void) { return 1; }\n"
                                  "static int bravo_target(void) { return 2; }\n"
@@ -18111,6 +18221,9 @@ SUITE(c_lsp) {
     RUN_TEST(clsp_fp_binding_latest_visible_row);
     RUN_TEST(clsp_fp_binding_ordinary_shadow);
     RUN_TEST(clsp_fp_binding_inactive_scope);
+    RUN_TEST(clsp_fp_targets_grow);
+    RUN_TEST(clsp_fp_targets_reassign_visible);
+    RUN_TEST(clsp_fp_targets_failed_growth);
     RUN_TEST(clsp_c_nested_function_pointer_shadow_restores_outer_target);
     RUN_TEST(clsp_cpp_repeated_same_leaf_calls_join_exact_occurrences);
     RUN_TEST(clsp_cuda_repeated_same_leaf_calls_join_exact_occurrences);
