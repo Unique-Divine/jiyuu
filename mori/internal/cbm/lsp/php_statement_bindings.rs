@@ -16,12 +16,19 @@ unsafe extern "C" {
     fn cbm_php_is_receiver_type(ty: Type) -> bool;
 }
 
-struct Bindings {
+pub(crate) struct Bindings {
     ctx: *mut PhpContext,
     view: ScopeView,
 }
 
 impl Bindings {
+    /// # Safety
+    /// The resolver context and scope must stay live through the binding.
+    pub(crate) unsafe fn new(ctx: *mut PhpContext) -> Self {
+        let view = unsafe { cbm_php_scope_view(ctx) };
+        Self { ctx, view }
+    }
+
     fn name(&self, node: Node<'_>) -> *const c_char {
         unsafe { variable_name(self.ctx, node) }
     }
@@ -36,7 +43,7 @@ impl Bindings {
         unsafe { cbm_php_eval_expression(self.ctx, node.as_raw()) }
     }
 
-    fn assignment(&self, node: Node<'_>) {
+    pub(crate) fn assignment(&self, node: Node<'_>) {
         let (Some(left), Some(right)) =
             (node.field(c"left"), node.field(c"right"))
         else {
@@ -86,7 +93,7 @@ impl Bindings {
         unsafe { cbm_type_unknown() }
     }
 
-    fn foreach(&self, node: Node<'_>) {
+    pub(crate) fn foreach(&self, node: Node<'_>) {
         let mut children = node.named_children().take_while(|child| {
             !matches!(
                 child.kind().to_bytes(),
@@ -122,7 +129,7 @@ impl Bindings {
         }
     }
 
-    fn catch(&self, node: Node<'_>) {
+    pub(crate) fn catch(&self, node: Node<'_>) {
         let mut caught_type = None;
         let mut variable = None;
         for child in node.named_children() {
@@ -152,18 +159,5 @@ impl Bindings {
                 },
             );
         self.bind(name, ty);
-    }
-}
-
-/// # Safety
-/// The context and its parsed statement must stay live through this binding.
-pub(crate) unsafe fn bind_statement(ctx: *mut PhpContext, node: Node<'_>) {
-    let view = unsafe { cbm_php_scope_view(ctx) };
-    let pass = Bindings { ctx, view };
-    match node.kind().to_bytes() {
-        b"assignment_expression" => pass.assignment(node),
-        b"foreach_statement" => pass.foreach(node),
-        b"catch_clause" => pass.catch(node),
-        _ => {}
     }
 }

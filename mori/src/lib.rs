@@ -103,6 +103,9 @@ mod kubernetes;
 #[path = "../internal/cbm/lang_specs.rs"]
 mod lang_specs;
 #[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/markdown_doc_links.rs"]
+mod markdown_doc_links;
+#[cfg(feature = "native-engine-abi")]
 #[path = "mcp/impact_graph.rs"]
 mod mcp_impact_graph;
 #[cfg(feature = "native-engine-abi")]
@@ -749,8 +752,8 @@ mod php_field_storage;
 mod php_registry_seed;
 
 #[cfg(feature = "native-engine-abi")]
-#[path = "../internal/cbm/lsp/php_batch.rs"]
-mod php_batch;
+#[path = "../internal/cbm/lsp/php_call_rows.rs"]
+mod php_call_rows;
 
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/php_run.rs"]
