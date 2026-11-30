@@ -16499,10 +16499,7 @@ TEST(clsp_name_lookup_namespace_and_fallback) {
 }
 
 static int check_clsp_type_name(CLSPContext *ctx, const char *name, const CBMType *expected) {
-    const CBMType *legacy = cbm_c_lsp_test_resolve_type_name(ctx, name, true);
-    const CBMType *resolved = cbm_c_lsp_test_resolve_type_name(ctx, name, false);
-    ASSERT_TRUE(cbm_type_equal(resolved, legacy));
-    ASSERT_TRUE(cbm_type_equal(resolved, expected));
+    ASSERT_TRUE(cbm_type_equal(cbm_c_lsp_test_resolve_type_name(ctx, name), expected));
     return 0;
 }
 
