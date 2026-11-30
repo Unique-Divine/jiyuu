@@ -38,6 +38,10 @@
 #include <string.h>
 
 extern const TSLanguage *tree_sitter_kotlin(void);
+extern const CBMType *cbm_kotlin_evaluate_navigation_c(KotlinLSPContext *ctx, const TSNode *nav,
+                                                       const TSNode *site);
+extern const CBMType *cbm_kotlin_eval_navigation_call(KotlinLSPContext *ctx, const TSNode *site,
+                                                       const TSNode *nav);
 extern const CBMType *cbm_kotlin_eval_call_expression(KotlinLSPContext *ctx, const TSNode *call);
 extern void cbm_kotlin_select_navigation_member(const TSNode *nav, TSNode *out);
 extern void cbm_kotlin_visit_top_level(KotlinLSPContext *ctx, const TSNode *root, const char *owner);
@@ -4833,9 +4837,161 @@ TEST(ktlsp_bare_call_regression) {
     PASS();
 }
 
+TEST(ktlsp_navigation_parity) {
+    const struct {
+        const char *expression;
+        bool invocation;
+        const char *result;
+        const char *target;
+        const char *strategy;
+        float confidence;
+        bool delegated;
+    } cases[] = {
+        {"value.run()", true, "demo.Answer", "demo.Box.run", "lsp_kt_method", 0.90f},
+        {"value?.run()", true, "demo.Answer", "demo.Box.run", "lsp_kt_method", 0.90f},
+        {"value.ext()", true, "demo.Answer", "demo.ext", "lsp_kt_extension", 0.90f},
+        {"singleton.run()", true, "demo.Answer", "demo.Singleton.run", "lsp_kt_static", 0.90f},
+        {"value.make()", true, "demo.Answer", "demo.Box.Companion.make", "lsp_kt_static", 0.80f},
+        {"this.run()", true, "demo.Answer", "demo.Box.run", "lsp_kt_this", 0.70f},
+        {"super.run()", true, NULL, "demo.Parent.run", "lsp_kt_super", 0.75f},
+        {"this.label", false, "kotlin.String", NULL, NULL, 0},
+        {"value.label", false, "kotlin.String", "demo.Box.label", "lsp_kt_property_ref", 0.90f},
+        {"remote.label", false, "kotlin.String", "remote.Source.label", "lsp_kt_property_ref", 0.90f},
+        {"value.label()", true, "kotlin.String", NULL, NULL, 0},
+        {"value.delegated", false, "kotlin.String", "demo.Box.delegated", "lsp_kt_property_ref", 0.90f, true},
+        {"it.run()", true, "demo.Answer", "demo.Box.run", "lsp_kt_lambda_it", 0.90f},
+        {"value.length()", true, "kotlin.Int", "demo.Box.length", "lsp_kt_method", 0.90f},
+        {"missing.toString()", true, NULL, "kotlin.Any.toString", "lsp_kt_any", 0.65f},
+        {.expression = "missing.unresolved()", .invocation = true},
+    };
+
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    const CBMLSPDef defs[] = {
+        {.qualified_name = "demo.Remote", .short_name = "Remote", .label = "Class"},
+        {.qualified_name = "remote.Source.label", .short_name = "label", .label = "Variable",
+         .receiver_type = "demo.Remote", .return_types = "String"},
+    };
+    CBMHashTable *map = NULL;
+    cbm_kotlin_register_lsp_defs(&arena, &registry, defs, 2, &map);
+    ASSERT_NOT_NULL(map);
+    const CBMType *string = cbm_type_named(&arena, "kotlin.String");
+    const char *field_names[] = {"label", "delegated", NULL};
+    const CBMType *field_types[] = {string, string, NULL};
+    cbm_registry_add_type(&registry, (CBMRegisteredType){
+        .qualified_name = "demo.Box", .short_name = "Box", .field_names = field_names,
+        .field_types = field_types,
+    });
+    cbm_registry_add_type(&registry, (CBMRegisteredType){
+        .qualified_name = "demo.Singleton", .short_name = "Singleton", .is_object = true,
+    });
+    const CBMType *returns[] = {cbm_type_named(&arena, "demo.Answer"), NULL};
+    const CBMType *signature = cbm_type_func(&arena, NULL, NULL, returns);
+    const CBMRegisteredFunc methods[] = {
+        {.qualified_name = "demo.Box.run", .short_name = "run", .receiver_type = "demo.Box",
+         .signature = signature},
+        {.qualified_name = "demo.ext", .short_name = "ext", .receiver_type = "demo.Box",
+         .signature = signature},
+        {.qualified_name = "demo.Singleton.run", .short_name = "run", .receiver_type = "demo.Singleton",
+         .signature = signature},
+        {.qualified_name = "demo.Box.Companion.make", .short_name = "make",
+         .receiver_type = "demo.Box.Companion", .signature = signature},
+        {.qualified_name = "demo.Parent.run", .short_name = "run", .receiver_type = "demo.Parent",
+         .signature = signature},
+        {.qualified_name = "demo.Box.length", .short_name = "length", .receiver_type = "demo.Box"},
+    };
+    for (size_t i = 0; i < sizeof(methods) / sizeof(methods[0]); i++) {
+        cbm_registry_add_func(&registry, methods[i]);
+    }
+    const CBMType *box = cbm_type_named(&arena, "demo.Box");
+    const CBMType *remote = cbm_type_named(&arena, "demo.Remote");
+    const CBMType *singleton = cbm_type_named(&arena, "demo.Singleton");
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_kotlin()));
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const char *prefix = "fun check() {\n    ";
+        const char *source = cbm_arena_sprintf(&arena, "%s%s\n}\n", prefix, cases[i].expression);
+        uint32_t start = (uint32_t)strlen(prefix);
+        uint32_t end = start + (uint32_t)strlen(cases[i].expression);
+        TSTree *tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)strlen(source));
+        ASSERT_NOT_NULL(tree);
+        TSNode root = ts_tree_root_node(tree);
+        ASSERT_TRUE(!ts_node_has_error(root));
+        TSNode site = ts_node_named_descendant_for_byte_range(root, start, end);
+        ASSERT_TRUE(!ts_node_is_null(site));
+        TSNode nav = cases[i].invocation ? ts_node_named_child(site, 0) : site;
+        ASSERT_TRUE(!ts_node_is_null(nav));
+        ASSERT_STR_EQ("navigation_expression", ts_node_type(nav));
+        KotlinLSPContext reference, actual;
+        CBMResolvedCallArray expected = {0}, calls = {0};
+        kotlin_lsp_init(&reference, &arena, source, (int)strlen(source), &registry,
+                        "demo", "demo.Main", "demo", NULL, &expected);
+        kotlin_lsp_init(&actual, &arena, source, (int)strlen(source), &registry,
+                        "demo", "demo.Main", "demo", NULL, &calls);
+        KotlinLSPContext *contexts[] = {&reference, &actual};
+        for (size_t j = 0; j < sizeof(contexts) / sizeof(contexts[0]); j++) {
+            KotlinLSPContext *ctx = contexts[j];
+            ctx->enclosing_func_qn = "demo.check";
+            ctx->enclosing_class_qn = "demo.Box";
+            ctx->enclosing_super_qn = "demo.Parent";
+            ctx->cross_field_map = map;
+            ctx->it_type = box;
+            cbm_scope_bind(ctx->current_scope, "value", box);
+            cbm_scope_bind(ctx->current_scope, "remote", remote);
+            cbm_scope_bind(ctx->current_scope, "singleton", singleton);
+            cbm_kotlin_record_property_delegate(ctx, "demo.Box", "delegated",
+                                                "demo.Delegate.getValue", NULL);
+        }
+        const CBMType *c_type = cbm_kotlin_evaluate_navigation_c(&reference, &nav, &site);
+        const CBMType *result = cbm_kotlin_eval_navigation_call(&actual, &site, &nav);
+        ASSERT_TRUE(cbm_type_equal(c_type, result));
+        ASSERT_EQ(expected.count, calls.count);
+        for (int j = 0; j < calls.count; j++) {
+            const CBMResolvedCall *want = &expected.items[j], *got = &calls.items[j];
+            ASSERT_STR_EQ(want->caller_qn, got->caller_qn);
+            ASSERT_STR_EQ(want->callee_qn, got->callee_qn);
+            ASSERT_STR_EQ(want->strategy, got->strategy);
+            ASSERT_STR_EQ(want->reason, got->reason);
+            ASSERT_STR_EQ(want->callee_sig, got->callee_sig);
+            ASSERT_TRUE(want->confidence == got->confidence);
+            ASSERT_EQ(want->kind, got->kind);
+            ASSERT_EQ(want->source_origin, got->source_origin);
+            ASSERT_EQ(want->site_start_byte, got->site_start_byte);
+            ASSERT_EQ(want->site_end_byte, got->site_end_byte);
+        }
+        const CBMType *want = cases[i].result ? cbm_type_named(&arena, cases[i].result) : cbm_type_unknown();
+        ASSERT_TRUE(cbm_type_equal(want, result));
+        ASSERT_EQ((cases[i].target != NULL) + cases[i].delegated, calls.count);
+        if (cases[i].delegated) {
+            ASSERT_STR_EQ("demo.Delegate.getValue", calls.items[0].callee_qn);
+            ASSERT_STR_EQ("lsp_kt_delegate_access", calls.items[0].strategy);
+        }
+        if (cases[i].target) {
+            const CBMResolvedCall *row = &calls.items[calls.count - 1];
+            ASSERT_STR_EQ(cases[i].target, row->callee_qn);
+            ASSERT_STR_EQ(cases[i].strategy, row->strategy);
+            ASSERT_TRUE(cases[i].confidence == row->confidence);
+            ASSERT_EQ(cases[i].invocation ? CBM_RESOLVED_INVOCATION : CBM_RESOLVED_CALL_REFERENCE,
+                      row->kind);
+            ASSERT_EQ(end, row->site_end_byte);
+            ASSERT_TRUE(row->site_start_byte >= start && row->site_start_byte < end);
+        }
+        ts_tree_delete(tree);
+    }
+    ts_parser_delete(parser);
+    cbm_ht_free(map);
+    cbm_arena_destroy(&arena);
+    printf("\n  Verified %zu Kotlin navigation cases.\n", sizeof(cases) / sizeof(cases[0]));
+    PASS();
+}
+
 /* ── suite registration ────────────────────────────────────── */
 
 SUITE(kotlin_lsp) {
+    RUN_TEST(ktlsp_navigation_parity);
     RUN_TEST(ktlsp_bare_call_regression);
     RUN_TEST(ktlsp_call_dispatch_regression);
     RUN_TEST(ktlsp_cross_file_regression);
