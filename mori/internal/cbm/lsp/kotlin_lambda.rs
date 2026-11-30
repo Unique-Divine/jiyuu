@@ -16,7 +16,7 @@ unsafe extern "C" {
     fn cbm_scope_pop(scope: *mut c_void) -> *mut c_void;
     fn cbm_scope_bind(scope: *mut c_void, name: *const c_char, ty: Type);
     fn cbm_type_is_unknown(ty: Type) -> bool;
-    fn cbm_kotlin_visit_lambda_statement(
+    pub(crate) fn cbm_kotlin_visit_lambda_statement(
         ctx: *mut KotlinContext,
         statement: &RawNode,
     );
