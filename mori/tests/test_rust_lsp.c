@@ -7175,12 +7175,22 @@ TEST(rustlsp_scoped_path_resolution) {
                                        sizeof(root_cases) / sizeof(root_cases[0]));
     mismatches += rustpath_check_scene(&closed_scene, closed_cases,
                                        sizeof(closed_cases) / sizeof(closed_cases[0]));
-    if (cbm_rust_path_test_resolve(NULL, "a::b", false) == NULL ||
-        strcmp(cbm_rust_path_test_resolve(NULL, "a::b", false), "a::b") != 0 ||
-        cbm_rust_path_test_resolve(NULL, "a::b", true) != NULL) {
-        mismatches += rustpath_report("null context", "a::b", "a::b / (null)", "?");
+    const char *no_context[] = {NULL, "", "a::b"};
+    for (size_t i = 0; i < sizeof(no_context) / sizeof(no_context[0]); i++) {
+        const char *path = no_context[i];
+        for (int type = 0; type < 2; type++) {
+            const char *want = type ? NULL : path;
+            const char *rust = cbm_rust_path_test_resolve(NULL, path, type != 0);
+            ASSERT_STR_EQ(want, rust);
+        }
     }
     ASSERT_EQ(0, mismatches);
+    const size_t paths = sizeof(module_cases) / sizeof(module_cases[0]) +
+                         sizeof(bare_cases) / sizeof(bare_cases[0]) +
+                         sizeof(root_cases) / sizeof(root_cases[0]) +
+                         sizeof(closed_cases) / sizeof(closed_cases[0]) +
+                         sizeof(no_context) / sizeof(no_context[0]);
+    printf("\n  Verified %zu Rust path entry regression cases.\n", 2 * paths);
     PASS();
 }
 
@@ -8841,7 +8851,816 @@ TEST(rustlsp_expr_calls_regression) {
     PASS();
 }
 
+TEST(rustlsp_body_walk_regression) {
+    const struct {
+        const char *source;
+        int target_calls;
+        int starting_steps;
+    } cases[] = {
+        {"", 0, 0},
+        {"fn run() {}", 0, 0},
+        {"fn run() { first(); first(); }", 2, 0},
+        {"fn run() { let _name = { first(); first() }; { first(); } }", 3, 0},
+        {"fn run() { if ready { first(); } else { first(); } while ready { first(); } }", 3, 0},
+        {"fn run() { if let Some(name) = maybe { first(); } "
+         "while let Some(name) = maybe { first(); } }", 2, 0},
+        {"fn run() { for name in values { first(); } "
+         "let _ = |param| { first(); }; match maybe { Some(y) => first(), _ => first() }; }", 4, 0},
+        {"fn run() { let _ = (1 + first(), values[first()]); &(first()); }", 3, 0},
+        {"fn run() { println!(\"{}\", first()); }", 1, 0},
+        {"fn run() { first(); }", 0, 200000},
+        {"fn run() { first(); }", 0, 200001},
+    };
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_rust()));
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const char *source = cases[i].source;
+        int len = (int)strlen(source);
+        TSTree *tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)len);
+        ASSERT_NOT_NULL(tree);
+        TSNode root = ts_tree_root_node(tree);
+        ASSERT_FALSE(ts_node_has_error(root));
+        CBMArena arena;
+        cbm_arena_init(&arena);
+        CBMTypeRegistry registry;
+        cbm_registry_init(&registry, &arena);
+        const CBMType *returns[] = {cbm_type_builtin(&arena, "u64"), NULL};
+        cbm_registry_add_func(&registry, (CBMRegisteredFunc){
+            .qualified_name = "demo.main.first", .short_name = "first",
+            .signature = cbm_type_func(&arena, NULL, NULL, returns),
+        });
+        cbm_registry_finalize(&registry);
+        CBMResolvedCallArray rust_rows = {0};
+        CBMCallArray rust_carriers = {0};
+        RustLSPContext rust;
+        rust_lsp_init(&rust, &arena, source, len, &registry, "demo.main", &rust_rows);
+        rust.syn_calls = &rust_carriers;
+        rust.eval_step_count = cases[i].starting_steps;
+        CBMScope *rust_scope = rust.current_scope;
+        rust_lsp_process_file(&rust, root);
+        int target_calls = 0;
+        for (int j = 0; j < rust_rows.count; j++) {
+            const CBMResolvedCall *row = &rust_rows.items[j];
+            ASSERT_STR_EQ("demo.main.run", row->caller_qn);
+            target_calls += row->kind == CBM_RESOLVED_INVOCATION && row->callee_qn &&
+                            strcmp(row->callee_qn, "demo.main.first") == 0;
+        }
+        ASSERT_EQ(cases[i].target_calls, target_calls);
+        for (int j = 0; j < rust_carriers.count; j++) {
+            const CBMCall *call = &rust_carriers.items[j];
+            ASSERT_NOT_NULL(call->callee_name);
+            ASSERT_TRUE(call->site_end_byte > call->site_start_byte);
+        }
+        if (cases[i].starting_steps >= 200000) {
+            ASSERT_EQ(200001, rust.eval_step_count);
+        }
+        ASSERT_TRUE(rust.current_scope == rust_scope);
+        ASSERT_TRUE(rust.source == source);
+        ASSERT_EQ(0, rust.callable_control_flow_depth);
+        ASSERT_EQ(0, rust.inject_syn_calls);
+        ASSERT_FALSE(rust.macro_origin_valid);
+        ASSERT_NULL(rust.pending_closure_param_type);
+        cbm_arena_destroy(&arena);
+        ts_tree_delete(tree);
+    }
+    ts_parser_delete(parser);
+    printf("\n  Verified %zu Rust body walk regression cases.\n", sizeof(cases) / sizeof(cases[0]));
+    PASS();
+}
+
+TEST(rustlsp_file_walk_regression) {
+    const char *sources[] = {
+        "",
+        "mod sibling; mod sibling; mod other; mod inline {}",
+        "fn first() { target(); } fn second() { target(); }",
+        "fn before() { let a = CONFIG; target(); } const CONFIG: u64 = 1; "
+        "static ENABLED: bool = true; fn after() { target(); }",
+        "mod inner { fn inline() { target(); } mod deeper { fn skipped() { target(); } } }",
+        "impl Widget { fn with_self(&mut self, (a, b): (u64, bool)) { target(); } }",
+        "impl Writer for Widget { fn write(&self) { target(); } } "
+        "impl<T: Copy> Writer for T { fn generic(&self) { target(); } }",
+        "fn constrained<T: Writer + Copy>(arg: T) where T: Send { target(); } "
+        "fn following() { target(); }",
+        "fn run() { announce!(); } macro_rules! announce { () => { target() }; }",
+    };
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_rust()));
+    for (size_t i = 0; i < sizeof(sources) / sizeof(sources[0]); i++) {
+        const char *source = sources[i];
+        int len = (int)strlen(source);
+        TSTree *tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)len);
+        ASSERT_NOT_NULL(tree);
+        TSNode root = ts_tree_root_node(tree);
+        ASSERT_FALSE(ts_node_has_error(root));
+        CBMArena arena;
+        cbm_arena_init(&arena);
+        CBMTypeRegistry registry;
+        cbm_registry_init(&registry, &arena);
+        cbm_registry_add_type(&registry, (CBMRegisteredType){
+            .qualified_name = "demo.main.Widget", .short_name = "Widget",
+        });
+        cbm_registry_add_type(&registry, (CBMRegisteredType){
+            .qualified_name = "demo.main.Writer", .short_name = "Writer", .is_interface = true,
+        });
+        cbm_registry_add_func(&registry, (CBMRegisteredFunc){
+            .qualified_name = "demo.main.target", .short_name = "target",
+            .signature = cbm_type_func(&arena, NULL, NULL, NULL),
+        });
+        cbm_registry_finalize(&registry);
+        CBMResolvedCallArray rust_rows = {0};
+        CBMCallArray rust_carriers = {0};
+        RustLSPContext rust;
+        rust_lsp_init(&rust, &arena, source, len, &registry, "demo.main", &rust_rows);
+        rust.syn_calls = &rust_carriers;
+        CBMScope *file_scope = rust.current_scope;
+        rust_lsp_process_file(&rust, root);
+        for (int j = 0; j < rust_rows.count; j++) {
+            const CBMResolvedCall *row = &rust_rows.items[j];
+            ASSERT_NOT_NULL(row->caller_qn);
+        }
+        const char *modules[] = {"sibling", "other", "inline", "deeper"};
+        for (size_t j = 0; j < sizeof(modules) / sizeof(modules[0]); j++) {
+            int expected = (i == 1 && j < 2) ? 1 : -1;
+            ASSERT_EQ(expected, cbm_idxmemo_get(&rust.declared_modules, modules[j]));
+        }
+        if (i == 3) {
+            ASSERT_TRUE(cbm_type_equal(cbm_scope_lookup(rust.current_scope, "CONFIG"),
+                                       cbm_type_builtin(&arena, "u64")));
+            ASSERT_TRUE(cbm_type_equal(cbm_scope_lookup(rust.current_scope, "ENABLED"),
+                                       cbm_type_builtin(&arena, "bool")));
+        }
+        ASSERT_TRUE(rust.current_scope == file_scope);
+        ASSERT_EQ(0, rust.type_param_bound_count);
+        ASSERT_NULL(rust.enclosing_func_qn);
+        ASSERT_NULL(rust.self_type_qn);
+        ASSERT_NULL(rust.self_trait_qn);
+        cbm_arena_destroy(&arena);
+        ts_tree_delete(tree);
+    }
+    ts_parser_delete(parser);
+    printf("\n  Verified %zu Rust file walk regression cases.\n", sizeof(sources) / sizeof(sources[0]));
+    PASS();
+}
+
+extern void cbm_rust_resolve_call(RustLSPContext *ctx, const TSNode *node);
+
+TEST(rustlsp_resolve_calls_regression) {
+    const struct {
+        const char *expression;
+        const char *target;
+        int references;
+    } cases[] = {
+        {NULL, NULL, 0},
+        {"direct()", "demo.main.direct", 0},
+        {"direct::<u64>()", "demo.main.direct", 0},
+        {"direct(callback, callback)", "demo.main.direct", 2},
+        {"callback()", "demo.main.direct", 0},
+        {"shadowed()", NULL, 0},
+        {"widget.advance()", "demo.main.Widget.advance", 0},
+        {"widget.advance::<u64>()", "demo.main.Widget.advance", 0},
+        {"Widget::advance(widget)", "demo.main.Widget.advance", 0},
+        {"unknown.advance()", NULL, 0},
+        {"widget.missing()", NULL, 0},
+        {"direct(if ready { direct } else { direct })", "demo.main.direct", 0},
+        {"direct(demo::main::direct)", "demo.main.direct", 1},
+        {"imported::select()", "demo.helper.select", 0},
+        {"remote::pick()", "demo.remote.lib.pick", 0},
+        {"imported::ambiguous()", NULL, 0},
+        {"Widget::select()", NULL, 0},
+        {"(direct)()", NULL, 0},
+    };
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_rust()));
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    CBMCargoManifest manifest;
+    const char *toml = "[workspace]\nmembers = [\"members/remote\"]\n";
+    cbm_cargo_parse(&arena, toml, (int)strlen(toml), &manifest);
+    ASSERT_NOT_NULL(cbm_cargo_find_member(&manifest, "remote"));
+    const CBMType *signature = cbm_type_func(&arena, NULL, NULL, NULL);
+    const CBMType *widget = cbm_type_named(&arena, "demo.main.Widget");
+    const CBMType *widget_ref = cbm_type_reference(&arena, widget);
+    cbm_registry_add_type(&registry, (CBMRegisteredType){
+        .qualified_name = "demo.main.Widget", .short_name = "Widget",
+    });
+    const CBMRegisteredFunc functions[] = {
+        {.qualified_name = "demo.main.direct", .short_name = "direct", .signature = signature},
+        {.qualified_name = "demo.main.Widget.advance", .short_name = "advance",
+         .receiver_type = "demo.main.Widget", .signature = signature},
+        {.qualified_name = "demo.helper.select", .short_name = "select", .signature = signature},
+        {.qualified_name = "demo.main.pick", .short_name = "pick", .signature = signature},
+        {.qualified_name = "demo.remote.lib.pick", .short_name = "pick", .signature = signature},
+        {.qualified_name = "demo.one.ambiguous", .short_name = "ambiguous", .signature = signature},
+        {.qualified_name = "demo.two.ambiguous", .short_name = "ambiguous", .signature = signature},
+    };
+    for (size_t i = 0; i < sizeof(functions) / sizeof(functions[0]); i++) {
+        cbm_registry_add_func(&registry, functions[i]);
+    }
+    cbm_registry_finalize(&registry);
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const char *expression = cases[i].expression;
+        const char *source = expression
+            ? cbm_arena_sprintf(&arena, "fn run() { let _ = %s; }", expression)
+            : "";
+        int len = (int)strlen(source);
+        TSTree *tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)len);
+        ASSERT_NOT_NULL(tree);
+        TSNode root = ts_tree_root_node(tree);
+        ASSERT_FALSE(ts_node_has_error(root));
+        TSNode node = {0};
+        if (expression) {
+            TSNode function = ts_node_named_child(root, 0);
+            TSNode block = ts_node_child_by_field_name(function, "body", 4);
+            ASSERT_FALSE(ts_node_is_null(block));
+            TSNode statement = ts_node_named_child(block, 0);
+            ASSERT_FALSE(ts_node_is_null(statement));
+            node = ts_node_child_by_field_name(statement, "value", 5);
+            ASSERT_FALSE(ts_node_is_null(node));
+            ASSERT_STR_EQ("call_expression", ts_node_type(node));
+        }
+        CBMResolvedCallArray rows = {0};
+        RustLSPContext ctx;
+        rust_lsp_init(&ctx, &arena, source, len, &registry, "demo.main", &rows);
+        ctx.enclosing_func_qn = "demo.main.run";
+        ctx.cargo_manifest = &manifest;
+        ctx.emit_site_start_byte = 41;
+        ctx.emit_site_end_byte = 42;
+        cbm_scope_bind_callable(ctx.current_scope, "callback", signature, "demo.main.direct");
+        cbm_scope_bind(ctx.current_scope, "shadowed", signature);
+        cbm_scope_bind(ctx.current_scope, "widget", widget_ref);
+        if (expression) {
+            cbm_rust_resolve_call(&ctx, &node);
+        }
+        ASSERT_EQ(41, ctx.emit_site_start_byte);
+        ASSERT_EQ(42, ctx.emit_site_end_byte);
+        int target_calls = 0, references = 0;
+        for (int j = 0; j < rows.count; j++) {
+            const CBMResolvedCall *actual = &rows.items[j];
+            ASSERT_STR_EQ("demo.main.run", actual->caller_qn);
+            if (actual->kind == CBM_RESOLVED_CALL_REFERENCE) {
+                references++;
+                ASSERT_STR_EQ("demo.main.direct", actual->callee_qn);
+            } else {
+                ASSERT_EQ(ts_node_start_byte(node), actual->site_start_byte);
+                ASSERT_EQ(ts_node_end_byte(node), actual->site_end_byte);
+                if (cases[i].target) {
+                    ASSERT_STR_EQ(cases[i].target, actual->callee_qn);
+                    target_calls++;
+                } else {
+                    ASSERT_STR_EQ("lsp_unresolved", actual->strategy);
+                }
+            }
+        }
+        ASSERT_EQ(cases[i].references, references);
+        ASSERT_EQ(cases[i].target ? 1 : 0, target_calls);
+        ts_tree_delete(tree);
+    }
+    cbm_arena_destroy(&arena);
+    ts_parser_delete(parser);
+    printf("\n  Verified %zu Rust invocation regression cases.\n", sizeof(cases) / sizeof(cases[0]));
+    PASS();
+}
+
+extern void cbm_rust_build_local_registry(CBMArena *arena, CBMTypeRegistry *registry,
+                                         CBMFileResult *result, const char *module, TSNode root,
+                                         const char *source);
+static bool rustlsp_registry_name_eq(const char *a, const char *b) {
+    return a == b || (a && b && strcmp(a, b) == 0);
+}
+
+static bool rustlsp_registry_names_eq(const char *const *a, const char *const *b) {
+    if (!a || !b) {
+        return a == b;
+    }
+    while (*a && *b && rustlsp_registry_name_eq(*a, *b)) {
+        a++;
+        b++;
+    }
+    return !*a && !*b;
+}
+
+static bool rustlsp_registry_signature_eq(const CBMType *a, const CBMType *b);
+
+static bool rustlsp_registry_types_eq(const CBMType *const *a, const CBMType *const *b) {
+    if (!a || !b) {
+        return a == b;
+    }
+    while (*a && *b && rustlsp_registry_signature_eq(*a, *b)) {
+        a++;
+        b++;
+    }
+    return !*a && !*b;
+}
+
+static bool rustlsp_registry_signature_eq(const CBMType *a, const CBMType *b) {
+    if (!a || !b || a->kind != CBM_TYPE_FUNC || b->kind != CBM_TYPE_FUNC) {
+        return cbm_type_equal(a, b);
+    }
+    return rustlsp_registry_names_eq(a->data.func.param_names, b->data.func.param_names) &&
+           rustlsp_registry_types_eq(a->data.func.param_types, b->data.func.param_types) &&
+           rustlsp_registry_types_eq(a->data.func.return_types, b->data.func.return_types);
+}
+
+TEST(rustlsp_local_defs_regression) {
+    const char *sources[] = {
+        "",
+        "struct Pair(u64, bool); enum State { A, B } type Size = u64;",
+        "fn make(value: u64, flags: &mut Vec<bool>) -> (u64, bool) { (value, true) }",
+        "fn no_args() {} fn no_return(input: bool) {} const COUNT: u64 = 4;",
+        "struct Receiver; trait Runner { fn required(&self, x: u64) -> bool; "
+        "fn ready(&self) -> bool { true } } "
+        "impl Runner for Receiver { fn required(&self, x: u64) -> bool { true } } "
+        "impl Receiver { fn build() -> Self { Receiver } }",
+        "mod left { pub trait Reset { fn reset(&self); } } "
+        "mod right { pub trait Reset { fn reset(&self); } } "
+        "struct Receiver; impl left::Reset for Receiver { fn reset(&self) {} }",
+        "fn duplicate() -> bool { true } fn duplicate() -> u64 { 1 }",
+    };
+    size_t seen_types = 0, seen_functions = 0;
+    for (size_t i = 0; i < sizeof(sources) / sizeof(sources[0]); i++) {
+        const char *source = sources[i];
+        CBMFileResult *result = extract_rust(source);
+        ASSERT_NOT_NULL(result);
+        CBMArena rust_arena;
+        cbm_arena_init(&rust_arena);
+        CBMTypeRegistry rust;
+        cbm_rust_build_local_registry(
+            &rust_arena, &rust, result, "test.src.main", (TSNode){0}, source);
+        for (int j = 0; j < rust.type_count; j++) {
+            const CBMRegisteredType *row = &rust.types[j];
+            if (!row->qualified_name || strncmp(row->qualified_name, "test.", 5) != 0) {
+                continue;
+            }
+            ASSERT_NOT_NULL(row->short_name);
+            if (strcmp(row->short_name, "Runner") == 0 ||
+                strcmp(row->short_name, "Reset") == 0) {
+                ASSERT_TRUE(row->is_interface);
+            }
+            seen_types++;
+        }
+        for (int j = 0; j < rust.func_count; j++) {
+            const CBMRegisteredFunc *row = &rust.funcs[j];
+            if (!row->qualified_name || strncmp(row->qualified_name, "test.", 5) != 0) {
+                continue;
+            }
+            ASSERT_NOT_NULL(row->short_name);
+            ASSERT_NOT_NULL(row->signature);
+            ASSERT_EQ(CBM_TYPE_FUNC, row->signature->kind);
+            ASSERT_EQ(-1, row->min_params);
+            if (i == 2 && strcmp(row->short_name, "make") == 0) {
+                ASSERT_NOT_NULL(row->signature->data.func.param_types);
+                const CBMType *expected[] = {cbm_type_builtin(&rust_arena, "u64"), NULL};
+                const CBMType *actual[] = {row->signature->data.func.param_types[0], NULL};
+                ASSERT_TRUE(rustlsp_registry_types_eq(expected, actual));
+            }
+            seen_functions++;
+        }
+        cbm_arena_destroy(&rust_arena);
+        cbm_free_result(result);
+    }
+    ASSERT_EQ(8, seen_types);
+    ASSERT_EQ(12, seen_functions);
+    printf("\n  Verified %zu Rust local registration regression cases (%zu project types, %zu project functions).\n",
+           sizeof(sources) / sizeof(sources[0]), seen_types, seen_functions);
+    PASS();
+}
+
+TEST(rustlsp_derive_registry_regression) {
+    const struct {
+        const char *source;
+        const char *const *traits;
+        const char *const *methods;
+    } cases[] = {
+        {"struct Record;", NULL, NULL},
+        {"#[derive(Unknown, ,)] struct Record;", NULL, NULL},
+        {"#[derive(Clone, Clone, Debug)] struct Record;",
+         (const char *[]){"core.clone.Clone", "core.clone.Clone", "core.fmt.Debug", NULL},
+         (const char *[]){"clone", "clone", "fmt", NULL}},
+        {"#[derive(serde::Serialize, serde::Deserialize)] struct Record;",
+         (const char *[]){"serde.Serialize", "serde.Deserialize", NULL},
+         (const char *[]){"serialize", "deserialize", NULL}},
+        {"#[derive(Parser)] struct Record;",
+         (const char *[]){"clap.Parser", NULL},
+         (const char *[]){"parse", "try_parse", "parse_from", "try_parse_from", NULL}},
+        {"#[derive(Default, PartialEq, Eq, Hash)] struct Record;",
+         (const char *[]){"core.default.Default", "core.cmp.PartialEq", "core.cmp.Eq",
+                          "core.hash.Hash", NULL},
+         (const char *[]){"default", "eq", "ne", "hash", NULL}},
+        /* The extractor visits preceding attributes from nearest to farthest. */
+        {"#[derive(Copy)] #[derive(Send, Sync)] enum Record { Value }",
+         (const char *[]){"core.marker.Send", "core.marker.Sync", "core.marker.Copy", NULL}, NULL},
+    };
+    size_t method_count = 0;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const char *source = cases[i].source;
+        CBMFileResult *result = extract_rust(source);
+        ASSERT_NOT_NULL(result);
+        const char *record = NULL;
+        for (int j = 0; j < result->defs.count; j++) {
+            const CBMDefinition *row = &result->defs.items[j];
+            if (row->name && strcmp(row->name, "Record") == 0) {
+                record = row->qualified_name;
+                break;
+            }
+        }
+        ASSERT_NOT_NULL(record);
+        CBMArena rust_arena;
+        cbm_arena_init(&rust_arena);
+        CBMTypeRegistry rust;
+        cbm_rust_build_local_registry(
+            &rust_arena, &rust, result, "test.src.main", (TSNode){0}, source);
+        const CBMRegisteredType *row = cbm_registry_lookup_type(&rust, record);
+        ASSERT_NOT_NULL(row);
+        ASSERT_TRUE(rustlsp_registry_names_eq(cases[i].traits, row->embedded_types));
+        const char *const *method = cases[i].methods;
+        for (int j = 0; j < rust.func_count; j++) {
+            const CBMRegisteredFunc *actual = &rust.funcs[j];
+            if (!actual->receiver_type || strcmp(actual->receiver_type, record) != 0) {
+                continue;
+            }
+            ASSERT_NOT_NULL(method);
+            ASSERT_NOT_NULL(*method);
+            ASSERT_STR_EQ(*method, actual->short_name);
+            method++;
+            ASSERT_EQ(CBM_FUNC_FLAG_RUST_TRAIT_IMPL, actual->flags);
+            ASSERT_EQ(-1, actual->min_params);
+            ASSERT_NOT_NULL(actual->signature);
+            ASSERT_EQ(CBM_TYPE_FUNC, actual->signature->kind);
+            ASSERT_NOT_NULL(actual->signature->data.func.return_types);
+            const CBMType *return_type = actual->signature->data.func.return_types[0];
+            ASSERT_NOT_NULL(return_type);
+            ASSERT_NULL(actual->signature->data.func.return_types[1]);
+            const char *name = actual->short_name;
+            if (strcmp(name, "eq") == 0 || strcmp(name, "ne") == 0 || strcmp(name, "hash") == 0) {
+                ASSERT_EQ(CBM_TYPE_BUILTIN, return_type->kind);
+                ASSERT_STR_EQ(strcmp(name, "hash") == 0 ? "()" : "bool",
+                              return_type->data.builtin.name);
+            } else if (i == 4 || strcmp(name, "default") == 0 || strcmp(name, "deserialize") == 0) {
+                ASSERT_EQ(CBM_TYPE_NAMED, return_type->kind);
+                ASSERT_STR_EQ(record, return_type->data.named.qualified_name);
+            } else {
+                ASSERT_EQ(CBM_TYPE_UNKNOWN, return_type->kind);
+            }
+            method_count++;
+        }
+        ASSERT_TRUE(!method || !*method);
+        cbm_arena_destroy(&rust_arena);
+        cbm_free_result(result);
+    }
+    printf("\n  Verified %zu Rust derive regression cases (%zu generated methods).\n",
+           sizeof(cases) / sizeof(cases[0]), method_count);
+    PASS();
+}
+
+TEST(rustlsp_local_refinement_regression) {
+    CBMArena inputs;
+    cbm_arena_init(&inputs);
+    const char *wide = "struct Record {";
+    for (int i = 0; i < 66; i++) {
+        wide = cbm_arena_sprintf(&inputs, "%s field_%d: u64,", wide, i);
+    }
+    wide = cbm_arena_sprintf(&inputs, "%s }", wide);
+    const char *sources[] = {
+        "// no definitions",
+        "struct Record { count: u64, flag: bool, other: Option<Vec<u64>> } "
+        "struct Tuple(u64, bool); struct Unit;",
+        "trait Runner { fn first(&self) -> u64; fn second(&self) -> bool { true } }",
+        "fn make() -> (u64, bool) { (1, true) } fn bare() {}",
+        "struct Record<T> { value: T } "
+        "impl<T> Record<T> { fn same(self) -> Self { self } fn pick(&self) -> &T { &self.value } }",
+        "struct Record; trait Runner { fn tick(&self); } "
+        "impl Runner for Record { fn tick(&self) {} }",
+        "struct Record; impl Missing for Record {}",
+        "fn duplicate() -> u64 { 1 } fn duplicate() -> bool { true }",
+        wide,
+    };
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_rust()));
+    for (size_t i = 0; i < sizeof(sources) / sizeof(sources[0]); i++) {
+        const char *source = sources[i];
+        TSTree *tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)strlen(source));
+        ASSERT_NOT_NULL(tree);
+        TSNode root = ts_tree_root_node(tree);
+        ASSERT_FALSE(ts_node_has_error(root));
+        CBMFileResult *result = extract_rust(source);
+        ASSERT_NOT_NULL(result);
+        const char *module = result->module_qn;
+        ASSERT_NOT_NULL(module);
+        CBMArena a;
+        cbm_arena_init(&a);
+        CBMTypeRegistry rust;
+        cbm_rust_build_local_registry(&a, &rust, result, module, root, source);
+        if (i == 1) {
+            const char *qn = cbm_arena_sprintf(&a, "%s.Record", module);
+            const CBMRegisteredType *record = cbm_registry_lookup_type(&rust, qn);
+            ASSERT_NOT_NULL(record);
+            const char *fields[] = {"count", "flag", "other", NULL};
+            ASSERT_TRUE(rustlsp_registry_names_eq(fields, record->field_names));
+        } else if (i == 2) {
+            const char *qn = cbm_arena_sprintf(&a, "%s.Runner", module);
+            const CBMRegisteredType *runner = cbm_registry_lookup_type(&rust, qn);
+            ASSERT_NOT_NULL(runner);
+            ASSERT_TRUE(runner->is_interface);
+            const char *methods[] = {"first", "second", NULL};
+            ASSERT_TRUE(rustlsp_registry_names_eq(methods, runner->method_names));
+        } else if (i == 3 || i == 4 || i == 7) {
+            const char *short_name = i == 3 ? "make" : i == 4 ? "Record.same" : "duplicate";
+            const char *qn = cbm_arena_sprintf(&a, "%s.%s", module, short_name);
+            const CBMRegisteredFunc *routine = cbm_registry_lookup_func(&rust, qn);
+            ASSERT_NOT_NULL(routine);
+            ASSERT_NOT_NULL(routine->signature);
+            ASSERT_EQ(CBM_TYPE_FUNC, routine->signature->kind);
+            const CBMType *const *returns = routine->signature->data.func.return_types;
+            ASSERT_NOT_NULL(returns);
+            ASSERT_NOT_NULL(returns[0]);
+            ASSERT_NULL(returns[1]);
+            if (i == 3) {
+                ASSERT_EQ(CBM_TYPE_TUPLE, returns[0]->kind);
+                ASSERT_EQ(2, returns[0]->data.tuple.count);
+            } else if (i == 4) {
+                ASSERT_EQ(CBM_TYPE_NAMED, returns[0]->kind);
+                ASSERT_STR_EQ(cbm_arena_sprintf(&a, "%s.Record", module),
+                              returns[0]->data.named.qualified_name);
+            } else {
+                ASSERT_EQ(CBM_TYPE_BUILTIN, returns[0]->kind);
+                ASSERT_STR_EQ("bool", returns[0]->data.builtin.name);
+            }
+        } else if (i == 5 || i == 6) {
+            const char *qn = cbm_arena_sprintf(&a, "%s.Record", module);
+            const CBMRegisteredType *record = cbm_registry_lookup_type(&rust, qn);
+            ASSERT_NOT_NULL(record);
+            const char *traits[] = {cbm_arena_sprintf(&a, "%s.Runner", module), NULL};
+            ASSERT_TRUE(rustlsp_registry_names_eq(i == 5 ? traits : NULL, record->embedded_types));
+        }
+        if (source == wide) {
+            const char *name = cbm_arena_sprintf(&a, "%s.Record", module);
+            const CBMRegisteredType *record = cbm_registry_lookup_type(&rust, name);
+            ASSERT_NOT_NULL(record);
+            ASSERT_NOT_NULL(record->field_names);
+            int count = 0;
+            while (record->field_names[count]) {
+                count++;
+            }
+            ASSERT_EQ(63, count);
+            ASSERT_STR_EQ("field_0", record->field_names[0]);
+            ASSERT_STR_EQ("field_62", record->field_names[62]);
+        }
+        cbm_arena_destroy(&a);
+        cbm_free_result(result);
+        ts_tree_delete(tree);
+    }
+    ts_parser_delete(parser);
+    cbm_arena_destroy(&inputs);
+    printf("\n  Verified %zu Rust local refinement regression cases.\n", sizeof(sources) / sizeof(sources[0]));
+    PASS();
+}
+
+TEST(rustlsp_shared_registry_regression) {
+    const char *returns = "u64|bool";
+    const char *parameters[] = {"&Record", "Vec<u64>"};
+    CBMLSPDef defs[] = {
+        {.lang = CBM_LANG_GO, .qualified_name = "demo.go.Skipped", .short_name = "Skipped",
+         .label = "Struct"},
+        {.lang = CBM_LANG_RUST, .label = "Struct"},
+        {.lang = CBM_LANG_RUST, .qualified_name = "demo.left.Run", .short_name = "Run",
+         .label = "Trait", .is_interface = true, .method_names_str = "advance"},
+        {.lang = CBM_LANG_RUST, .qualified_name = "demo.right.Run", .short_name = "Run",
+         .label = "Trait", .is_interface = true, .method_names_str = "advance"},
+        {.lang = CBM_LANG_RUST, .qualified_name = "demo.left.Record", .short_name = "Record",
+         .label = "Struct", .field_defs = "count:u64"},
+        {.lang = CBM_LANG_RUST, .qualified_name = "demo.left.Record", .short_name = "Record",
+         .label = "Struct", .field_defs = "other:bool"},
+        {.lang = CBM_LANG_RUST, .qualified_name = "demo.left.Record.advance",
+         .short_name = "advance", .label = "Method", .receiver_type = "demo.left.Record",
+         .def_module_qn = "demo.left", .trait_qn = "Run", .return_types = returns,
+         .signature_param_types = parameters, .signature_param_count = 2},
+        {.lang = CBM_LANG_RUST, .qualified_name = "demo.left.Run.advance", .short_name = "advance",
+         .label = "Method", .receiver_type = "demo.left.Run", .is_abstract = true},
+        {.lang = CBM_LANG_RUST, .qualified_name = "demo.left.Record", .short_name = "Record",
+         .receiver_type = "demo.left.Record", .def_module_qn = "demo.left",
+         .trait_qn = "Run", .is_rust_impl_relation = true},
+        {.lang = CBM_LANG_RUST, .qualified_name = "demo.left.Record", .short_name = "Record",
+         .receiver_type = "demo.left.Record", .def_module_qn = "demo.left",
+         .trait_qn = "Run", .is_rust_impl_relation = true},
+        {.lang = CBM_LANG_RUST, .qualified_name = "demo.right.Only", .short_name = "Only",
+         .label = "Struct"},
+        {.lang = CBM_LANG_RUST, .qualified_name = "demo.right.Only", .short_name = "Only",
+         .receiver_type = "demo.right.Only", .def_module_qn = "demo.unknown",
+         .trait_qn = "Run", .is_rust_impl_relation = true},
+        {.lang = CBM_LANG_RUST, .qualified_name = "demo.left.make", .short_name = "make",
+         .label = "Function", .def_module_qn = "demo.left", .return_types = returns},
+    };
+    int cases[] = {0, 2, (int)(sizeof(defs) / sizeof(defs[0]))};
+    ASSERT_NULL(cbm_rust_build_cross_registry(NULL, NULL, 0));
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        CBMArena rust_arena;
+        cbm_arena_init(&rust_arena);
+        CBMLSPDef *input = cases[i] ? defs : NULL;
+        CBMTypeRegistry *rust = cbm_rust_build_cross_registry(&rust_arena, input, cases[i]);
+        ASSERT_NOT_NULL(rust);
+        ASSERT_TRUE(rust->read_only);
+        ASSERT_TRUE(rust->type_count > 0);
+        if (cases[i] > 2) {
+            const char *traits[] = {"demo.left.Run", NULL};
+            const CBMRegisteredType *last_record = NULL;
+            int records = 0;
+            for (int j = 0; j < rust->type_count; j++) {
+                const CBMRegisteredType *row = &rust->types[j];
+                if (!row->qualified_name || strcmp(row->qualified_name, "demo.left.Record") != 0) {
+                    continue;
+                }
+                if (records == 0) {
+                    ASSERT_TRUE(rustlsp_registry_names_eq(traits, row->embedded_types));
+                } else {
+                    ASSERT_NULL(row->embedded_types);
+                }
+                last_record = row;
+                records++;
+            }
+            ASSERT_EQ(2, records);
+            ASSERT_TRUE(last_record == cbm_registry_lookup_type(rust, "demo.left.Record"));
+            const CBMRegisteredFunc *method =
+                cbm_registry_lookup_func(rust, "demo.left.Record.advance");
+            ASSERT_NOT_NULL(method);
+            ASSERT_STR_EQ("demo.left.Run", method->impl_trait_qn);
+            ASSERT_TRUE(method->flags & CBM_FUNC_FLAG_RUST_TRAIT_IMPL);
+            const CBMRegisteredType *only = cbm_registry_lookup_type(rust, "demo.right.Only");
+            ASSERT_NOT_NULL(only);
+            ASSERT_NULL(only->embedded_types);
+        }
+        ASSERT_NULL(cbm_registry_lookup_type(rust, "demo.go.Skipped"));
+        cbm_arena_destroy(&rust_arena);
+    }
+    printf("\n  Verified %zu Rust shared registry regression cases.\n", sizeof(cases) / sizeof(cases[0]));
+    PASS();
+}
+
+TEST(rustlsp_entry_points_regression) {
+    const char *sources[] = {
+        "",
+        "fn local() {} fn run() { local(); local(); }",
+        "fn run() { imported(); println!(\"{}\", imported()); }",
+        "macro_rules! wrap { () => { imported() }; } fn run() { wrap!(); }",
+        "fn run() { external::fetch(); maybe_missing(); }",
+    };
+    const char *names[] = {"imported", "imported"};
+    const char *paths[] = {"external.fetch", "external.missing"};
+    CBMRustLSPDef definitions[] = {
+        {.qualified_name = "external.fetch", .short_name = "fetch",
+         .def_module_qn = "external", .label = "Function", .return_types = "u64"},
+    };
+    CBMLSPDef shared_defs[] = {
+        {.qualified_name = "external.fetch", .short_name = "fetch", .def_module_qn = "external",
+         .label = "Function", .return_types = "u64", .lang = CBM_LANG_RUST},
+    };
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_rust()));
+    CBMArena shared_arena;
+    cbm_arena_init(&shared_arena);
+    CBMTypeRegistry *registry = cbm_rust_build_cross_registry(&shared_arena, shared_defs, 1);
+    ASSERT_NOT_NULL(registry);
+    size_t comparisons = 0;
+    for (size_t i = 0; i < sizeof(sources) / sizeof(sources[0]); i++) {
+        const char *source = sources[i];
+        int length = (int)strlen(source);
+        TSTree *tree = cbm_parse_source(parser, source, (uint32_t)length, (TSParseOptions){0});
+        ASSERT_NOT_NULL(tree);
+        TSNode root = ts_tree_root_node(tree);
+        ASSERT_FALSE(ts_node_has_error(root));
+        CBMFileResult *extraction = extract_rust(source);
+        ASSERT_NOT_NULL(extraction);
+
+        for (size_t mode = 0; mode < 5; mode++) {
+            CBMArena a;
+            cbm_arena_init(&a);
+            CBMResolvedCallArray rust_rows = {0};
+            CBMCallArray rust_synthetic = {0};
+            if (mode == 0) {
+                CBMFileResult rust = {
+                    .defs = extraction->defs, .imports = extraction->imports,
+                    .impl_traits = extraction->impl_traits, .module_qn = extraction->module_qn,
+                };
+                cbm_run_rust_lsp_with_manifest(&a, &rust, source, length, root, NULL);
+                rust_rows = rust.resolved_calls;
+                rust_synthetic = rust.calls;
+            } else if (mode < 3) {
+                TSTree *cached = mode == 2 ? tree : NULL;
+                cbm_run_rust_lsp_cross_with_manifest(
+                    &a, source, length, "demo.main", definitions, 1, names, paths, 2, cached,
+                    NULL, &rust_rows, &rust_synthetic);
+            } else {
+                TSTree *cached = mode == 4 ? tree : NULL;
+                cbm_run_rust_lsp_cross_with_registry(
+                    &a, source, length, "demo.main", registry, names, paths, 2, cached,
+                    NULL, &rust_rows, &rust_synthetic);
+            }
+            int targets = 0;
+            for (int j = 0; j < rust_rows.count; j++) {
+                const CBMResolvedCall *row = &rust_rows.items[j];
+                ASSERT_NOT_NULL(row->caller_qn);
+                if (row->callee_qn && row->confidence > 0 &&
+                    strcmp(row->callee_qn, "external.fetch") == 0) {
+                    targets++;
+                }
+            }
+            if (i == 0) {
+                ASSERT_EQ(0, rust_rows.count);
+            } else if (mode > 0 && i == 2) {
+                ASSERT_EQ(2, targets);
+            }
+            for (int j = 0; j < rust_synthetic.count; j++) {
+                const CBMCall *call = &rust_synthetic.items[j];
+                ASSERT_TRUE(call->site_end_byte > call->site_start_byte);
+            }
+            cbm_arena_destroy(&a);
+            comparisons++;
+        }
+        ASSERT_FALSE(ts_node_is_null(ts_tree_root_node(tree)));
+        cbm_free_result(extraction);
+        ts_tree_delete(tree);
+    }
+    cbm_arena_destroy(&shared_arena);
+    ts_parser_delete(parser);
+    printf("\n  Verified %zu Rust resolver entry-point regression cases.\n", comparisons);
+    PASS();
+}
+
+TEST(rustlsp_batch_regression) {
+    const char *source = "fn run() { aliased(); aliased(); unknown(); }";
+    int length = (int)strlen(source);
+    CBMRustLSPDef defs[] = {
+        {.qualified_name = "other.target", .short_name = "target", .label = "Function",
+         .def_module_qn = "other", .return_types = "u64"},
+    };
+    const char *names[] = {"aliased", "aliased"};
+    const char *paths[] = {"other.target", "other.absent"};
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_rust()));
+    TSTree *tree = cbm_parse_source(parser, source, (uint32_t)length, (TSParseOptions){0});
+    ASSERT_NOT_NULL(tree);
+    ASSERT_FALSE(ts_node_has_error(ts_tree_root_node(tree)));
+    CBMBatchRustLSPFile files[] = {
+        {0},
+        {.source = "", .source_len = 0, .module_qn = "demo.empty"},
+        {.source = source, .source_len = -1, .module_qn = "demo.negative"},
+        {.source = source, .source_len = length, .module_qn = "demo.fallback",
+         .defs = defs, .def_count = 1, .import_names = names, .import_qns = paths, .import_count = 2},
+        {.source = source, .source_len = length, .module_qn = "demo.cached",
+         .cached_tree = tree, .defs = defs, .def_count = 1, .import_names = names,
+         .import_qns = paths, .import_count = 2},
+    };
+    int count = (int)(sizeof(files) / sizeof(files[0]));
+    CBMResolvedCallArray rust[sizeof(files) / sizeof(files[0])];
+    CBMArena a;
+    cbm_arena_init(&a);
+    CBMResolvedCallArray untouched = {.cap = 42};
+    cbm_batch_rust_lsp_cross(&a, files, 0, &untouched);
+    ASSERT_EQ(42, untouched.cap);
+    memset(rust, 0xa5, sizeof(rust));
+    cbm_batch_rust_lsp_cross(&a, files, count, rust);
+    for (int i = 0; i < count; i++) {
+        ASSERT_EQ(0, rust[i].cap);
+        if (i < 3) {
+            ASSERT_EQ(0, rust[i].count);
+            ASSERT_NULL(rust[i].items);
+            continue;
+        }
+        int calls = 0;
+        for (int j = 0; j < rust[i].count; j++) {
+            const CBMResolvedCall *actual = &rust[i].items[j];
+            ASSERT_NOT_NULL(actual->caller_qn);
+            ASSERT_TRUE(actual->site_end_byte > actual->site_start_byte);
+            ASSERT_NULL(actual->callee_sig);
+            calls += actual->callee_qn && strcmp(actual->callee_qn, "other.target") == 0;
+        }
+        ASSERT_EQ(2, calls);
+    }
+    ASSERT_FALSE(ts_node_is_null(ts_tree_root_node(tree)));
+    cbm_arena_destroy(&a);
+    ts_tree_delete(tree);
+    ts_parser_delete(parser);
+    printf("\n  Verified %d Rust batch regression cases.\n", count + 1);
+    PASS();
+}
+
 void suite_rust_lsp(void) {
+    RUN_TEST(rustlsp_batch_regression);
+    RUN_TEST(rustlsp_entry_points_regression);
+    RUN_TEST(rustlsp_shared_registry_regression);
+    RUN_TEST(rustlsp_local_refinement_regression);
+    RUN_TEST(rustlsp_derive_registry_regression);
+    RUN_TEST(rustlsp_local_defs_regression);
+    RUN_TEST(rustlsp_resolve_calls_regression);
+    RUN_TEST(rustlsp_file_walk_regression);
+    RUN_TEST(rustlsp_body_walk_regression);
     RUN_TEST(rustlsp_expr_calls_regression);
     RUN_TEST(rustlsp_registry_trait_regression);
     RUN_TEST(rustlsp_substitution_regression);

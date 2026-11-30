@@ -423,7 +423,7 @@ impl TextParser {
 /// The caller lends a live arena, nullable C strings, and a nullable,
 /// null-terminated array of type parameter names.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_parse_type_text(
+pub(super) unsafe extern "C" fn cbm_rust_parse_type_text(
     arena: *mut c_void,
     text: *const c_char,
     module: *const c_char,
