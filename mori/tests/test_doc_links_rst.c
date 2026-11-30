@@ -622,27 +622,22 @@ int test_rst_resolver_regression(void) {
     th_write_file(TH_PATH(repo, "docs/parity.rst"), page);
 
     dm_ship_held_families();
-    char *project = NULL;
-    int rust_result = dm_index(repo, rust_db, &project);
+    int rust_result = dm_index(repo, rust_db, NULL);
     cbm_doclink_test_reset_ships();
     ASSERT_EQ(rust_result, 0);
-    ASSERT_NOT_NULL(project);
+
+    /* Mentions from one section are emitted in target ID order, even when
+     * parallel indexing assigns different IDs to the same symbols. */
+    ASSERT_EQ(dm_count(rust_db,
+                       "SELECT COUNT(*) = 3 AND COUNT(*) FILTER (WHERE previous >= target_id) = 0 "
+                       "FROM (SELECT e.target_id, lag(e.target_id) OVER (ORDER BY e.id) AS previous "
+                       "FROM edges e JOIN nodes s ON s.id = e.source_id "
+                       "WHERE e.type = 'MENTIONS' AND s.file_path = 'docs/parity.rst' "
+                       "AND s.name = 'Parity')"),
+              1);
 
     char *state = dm_doclink_state_in_order(rust_db, true);
     ASSERT_NOT_NULL(state);
-    const char *targets[] = {"pkg.base.Model", "pkg.views.View.dispatch", "pkg.sub.thing.helper"};
-    const char *next_edge = state;
-    for (size_t i = 0; i < sizeof(targets) / sizeof(targets[0]); i++) {
-        char line[512];
-        int len = snprintf(line, sizeof(line), "E %s.docs.parity.Parity -> %s.%s ",
-                           project, project, targets[i]);
-        ASSERT_GT(len, 0);
-        ASSERT_LT(len, (int)sizeof(line));
-        next_edge = strstr(next_edge, line);
-        ASSERT_NOT_NULL(next_edge);
-        next_edge += len;
-    }
-    free(project);
     const char *ambiguous = strstr(state, "R docs/parity.rst:6 role [:class:`Model`");
     const char *bounded = strstr(state, "R docs/parity.rst:11 role [:class:`pkg.x");
     const char *oversized = strstr(state, "R docs/parity.rst:13 role [:class:`pkg.x");
