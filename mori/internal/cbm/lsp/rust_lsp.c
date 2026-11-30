@@ -570,28 +570,11 @@ const char *cbm_rust_macro_text_test(CBMArena *arena, const char *pattern, const
 
 
 typedef struct {
-    void (*bind)(CBMScope *, const char *, const CBMType *);
-    void (*bind_callable)(CBMScope *, const char *, const CBMType *, const char *);
-    bool (*contains)(const CBMScope *, const char *);
-    const char *(*lookup_callable)(const CBMScope *, const char *);
-    bool (*update_callable)(CBMScope *, const char *, const char *);
-} RustStatementScopeOps;
-
-static const RustStatementScopeOps RUST_STATEMENT_SCOPE = {
-    .bind = cbm_scope_bind,
-    .bind_callable = cbm_scope_bind_callable,
-    .contains = cbm_scope_contains,
-    .lookup_callable = cbm_scope_lookup_callable,
-    .update_callable = cbm_scope_update_callable,
-};
-
-typedef struct {
     CBMArena *arena;
     const char *source;
     const char *module;
     CBMScope *scope;
     const CBMTypeRegistry *registry;
-    const RustStatementScopeOps *ops;
     bool unconditional;
 } RustStatementView;
 
@@ -616,7 +599,6 @@ RustStatementView cbm_rust_statement_view(RustLSPContext *ctx) {
         .module = ctx->module_qn,
         .scope = ctx->current_scope,
         .registry = ctx->registry,
-        .ops = &RUST_STATEMENT_SCOPE,
         .unconditional = ctx->callable_control_flow_depth == 0,
     };
 }
