@@ -18,7 +18,6 @@
  */
 
 #include "php_lsp.h"
-#include "lsp_node_iter.h"
 #include "lsp_work.h"
 #include "../cbm.h"
 #include "../helpers.h"
