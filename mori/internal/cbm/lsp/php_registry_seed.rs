@@ -71,7 +71,7 @@ unsafe extern "C" {
         signature: Type,
     );
     fn cbm_ffi_mark_written(address: *const c_void, size: usize);
-    fn cbm_type_materialize_signature_params(
+    pub(super) fn cbm_type_materialize_signature_params(
         arena: *mut Arena,
         texts: Names,
         count: c_int,

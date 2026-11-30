@@ -1,8 +1,112 @@
 //! Find the first lexical scope that declares a C# documentation reference name.
 
 use super::{Candidate, Context, DeclaredType, Found, NONE, Query};
+use crate::csharp_doc_links::{
+    scope::{Using, UsingIndex, files::File},
+    units::Unit,
+};
 use crate::ffi_output;
 use std::ffi::{CStr, c_char, c_int};
+use std::ptr;
+
+type AddAliases = unsafe extern "C" fn(
+    *const Context,
+    *const Using,
+    c_int,
+    *const UsingIndex,
+    *const Query,
+    *mut Found,
+);
+
+type UsingStep = unsafe extern "C" fn(
+    *const Context,
+    c_int,
+    *const Using,
+    c_int,
+    *const UsingIndex,
+    *const Unit,
+    *const Query,
+    *mut Found,
+);
+
+unsafe fn local_directives(
+    context: &Context,
+    region: c_int,
+) -> (*const Using, c_int, *const UsingIndex) {
+    if region < 0 {
+        return (ptr::null(), 0, ptr::null());
+    }
+    // SAFETY: The caller's file and requested region belong to the live index.
+    let file = unsafe { &*context.file.cast::<File>() };
+    let region = unsafe { &*file.regions.add(region as usize) };
+    let count = region.using_end - region.using_start;
+    let directives = if count > 0 {
+        unsafe { file.usings.add(region.using_start as usize) }.cast_const()
+    } else {
+        ptr::null()
+    };
+    (directives, count, &raw const region.index)
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_cs_doclink_lexical_aliases(
+    context: *const Context,
+    units: *const Unit,
+    region: c_int,
+    globals: bool,
+    query: *const Query,
+    found: *mut Found,
+    add: AddAliases,
+) {
+    // SAFETY: The callback borrows the live lookup and directive records for this call.
+    let (directives, count, index) =
+        unsafe { local_directives(&*context, region) };
+    if count > 0 {
+        unsafe { add(context, directives, count, index, query, found) };
+    }
+    if globals {
+        let unit = unsafe { &*units.add((*context).unit as usize) };
+        unsafe {
+            add(
+                context,
+                unit.usings,
+                unit.using_count,
+                &raw const unit.using_index,
+                query,
+                found,
+            )
+        };
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_cs_doclink_lexical_usings(
+    context: *const Context,
+    units: *const Unit,
+    region: c_int,
+    globals: bool,
+    query: *const Query,
+    found: *mut Found,
+    step: UsingStep,
+) -> bool {
+    // SAFETY: The lookup supplies the current region and unit when requested.
+    let (directives, count, index) =
+        unsafe { local_directives(&*context, region) };
+    let unit = if globals {
+        unsafe { units.add((*context).unit as usize) }
+    } else {
+        ptr::null()
+    };
+    if count == 0 && unit.is_null() {
+        return false;
+    }
+    unsafe {
+        step(
+            context, region, directives, count, index, unit, query, found,
+        )
+    };
+    true
+}
 
 #[repr(C)]
 struct Region {
