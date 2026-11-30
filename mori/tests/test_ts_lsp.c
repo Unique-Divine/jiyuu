@@ -568,6 +568,28 @@ static int check_stdlib_seed(int batches, bool prefill) {
     for (int i = 0; i < batches; i++) {
         ASSERT_STR_EQ(reg.types[i * 28].qualified_name, "Array");
         ASSERT_STR_EQ(reg.types[i * 28 + 27].qualified_name, "Window");
+        const CBMRegisteredFunc *rows = reg.funcs + i * 231 + (prefill ? 1 : 0);
+        ASSERT_STR_EQ(rows[0].qualified_name, "Array.push");
+        ASSERT_STR_EQ(rows[11].qualified_name, "Array.map");
+        ASSERT_STR_EQ(rows[103].qualified_name, "Date.getTime");
+        ASSERT_STR_EQ(rows[104].qualified_name, "Date.valueOf");
+        if (prefill) {
+            const CBMType *signature = rows[11].signature;
+            ASSERT_NOT_NULL(signature);
+            ASSERT_EQ(signature->kind, CBM_TYPE_FUNC);
+            ASSERT_NULL(signature->data.func.param_names);
+            ASSERT_NULL(signature->data.func.param_types);
+            ASSERT_NOT_NULL(signature->data.func.return_types);
+            const CBMType *returns = signature->data.func.return_types[0];
+            ASSERT_NOT_NULL(returns);
+            ASSERT_EQ(returns->kind, CBM_TYPE_TEMPLATE);
+            ASSERT_STR_EQ(returns->data.template_type.template_name, "Array");
+            ASSERT_EQ(returns->data.template_type.arg_count, 1);
+            const CBMType *arg = returns->data.template_type.template_args[0];
+            ASSERT_EQ(arg->kind, CBM_TYPE_TYPE_PARAM);
+            ASSERT_STR_EQ(arg->data.type_param.name, "U");
+            ASSERT_NULL(signature->data.func.return_types[1]);
+        }
     }
     const CBMRegisteredFunc *map = cbm_registry_first_own_func(&reg, "Array.map");
     ASSERT_NOT_NULL(map);
