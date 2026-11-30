@@ -38,6 +38,11 @@
 #include <string.h>
 
 extern const TSLanguage *tree_sitter_kotlin(void);
+extern void cbm_kotlin_walk_calls(
+    KotlinLSPContext *ctx, CBMArena *arena, const CBMTypeRegistry *registry, CBMScope **scope,
+    const CBMType **it_type, const CBMType **this_type, int *depth, int limit,
+    const CBMResolvedCallArray *calls, const TSNode *node);
+extern void cbm_kotlin_walk_calls_c(KotlinLSPContext *ctx, TSNode node, int limit);
 extern void cbm_kotlin_visit_lambda_statement(KotlinLSPContext *ctx, const TSNode *statement);
 extern void cbm_kotlin_process_local_function(
     KotlinLSPContext *ctx, CBMArena *arena, CBMScope **scope, const char **enclosing_func,
@@ -3901,9 +3906,119 @@ TEST(ktlsp_statement_dispatch_regression) {
     PASS();
 }
 
+TEST(ktlsp_call_walk_parity) {
+    const struct {
+        const char *statement;
+        int depth;
+        int limit;
+        const char *alias;
+        int count;
+        const char *targets[3];
+    } cases[] = {
+        {"first()\nsecond()\nfirst()", 0, 32, NULL, 3, {"demo.first", "demo.second", "demo.first"}},
+        {"val ref = ::target", 0, 32, "demo.target", 1, {"demo.target"}},
+        {"consume(::target)", 0, 32, NULL, 2, {"demo.consume", "demo.target"}},
+        {"x.work()", 0, 32, NULL, 1, {"demo.Item.work"}},
+        {"fun local() { first() }", 0, 32, NULL, 0, {NULL}},
+        {"((((first()))))", 1, 4, NULL, 0, {NULL}},
+        {"((((first()))))", 1, 32, NULL, 1, {"demo.first"}},
+        {"first()", 4, 4, NULL, 0, {NULL}},
+    };
+    const CBMRegisteredFunc funcs[] = {
+        {.qualified_name = "demo.first", .short_name = "first"},
+        {.qualified_name = "demo.second", .short_name = "second"},
+        {.qualified_name = "demo.target", .short_name = "target"},
+        {.qualified_name = "demo.consume", .short_name = "consume"},
+        {.qualified_name = "demo.Item.work", .short_name = "work", .receiver_type = "demo.Item"},
+    };
+
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_kotlin()));
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    for (size_t i = 0; i < sizeof(funcs) / sizeof(funcs[0]); i++) {
+        cbm_registry_add_func(&registry, funcs[i]);
+    }
+    const CBMType *item = cbm_type_named(&arena, "demo.Item");
+    const char *prefix = "fun check() {\n";
+    uint32_t start = (uint32_t)strlen(prefix);
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const char *statement = cases[i].statement;
+        const char *source = cbm_arena_sprintf(&arena, "%s%s\n}\n", prefix, statement);
+        uint32_t len = (uint32_t)strlen(source);
+        TSTree *tree = ts_parser_parse_string(parser, NULL, source, len);
+        ASSERT_NOT_NULL(tree);
+        TSNode root = ts_tree_root_node(tree);
+        ASSERT_TRUE(!ts_node_has_error(root));
+        uint32_t end = start + (uint32_t)strlen(statement);
+        TSNode node = ts_node_named_descendant_for_byte_range(root, start, end);
+        ASSERT_TRUE(!ts_node_is_null(node));
+
+        CBMResolvedCallArray calls[2] = {0};
+        for (size_t impl = 0; impl < sizeof(calls) / sizeof(calls[0]); impl++) {
+            KotlinLSPContext ctx;
+            kotlin_lsp_init(&ctx, &arena, source, (int)len, &registry, "demo", "demo.Main",
+                            "demo", NULL, &calls[impl]);
+            ctx.enclosing_func_qn = "demo.check";
+            ctx.walk_depth = cases[i].depth;
+            CBMScope *scope = ctx.current_scope;
+            cbm_scope_bind(scope, "x", item);
+            if (impl == 0) {
+                cbm_kotlin_walk_calls_c(&ctx, node, cases[i].limit);
+            } else {
+                cbm_kotlin_walk_calls(&ctx, &arena, &registry, &ctx.current_scope, &ctx.it_type,
+                                       &ctx.this_type, &ctx.walk_depth, cases[i].limit,
+                                       &calls[impl], &node);
+            }
+            ASSERT_EQ(cases[i].depth, ctx.walk_depth);
+            ASSERT_TRUE(scope == ctx.current_scope);
+            ASSERT_STR_EQ(cases[i].alias, cbm_scope_lookup_callable(scope, "ref"));
+        }
+
+        const CBMResolvedCallArray *c_calls = &calls[0], *actual_calls = &calls[1];
+        ASSERT_EQ(c_calls->count, actual_calls->count);
+        ASSERT_EQ(cases[i].count, actual_calls->count);
+        for (int j = 0; j < actual_calls->count; j++) {
+            const CBMResolvedCall *expected = &c_calls->items[j];
+            const CBMResolvedCall *actual = &actual_calls->items[j];
+            ASSERT_STR_EQ(expected->caller_qn, actual->caller_qn);
+            ASSERT_STR_EQ(expected->callee_qn, actual->callee_qn);
+            ASSERT_STR_EQ(expected->strategy, actual->strategy);
+            ASSERT_STR_EQ(expected->reason, actual->reason);
+            ASSERT_STR_EQ(expected->callee_sig, actual->callee_sig);
+            ASSERT_EQ(expected->kind, actual->kind);
+            ASSERT_EQ(expected->site_start_byte, actual->site_start_byte);
+            ASSERT_EQ(expected->site_end_byte, actual->site_end_byte);
+            ASSERT_EQ(expected->source_origin, actual->source_origin);
+            ASSERT_TRUE(expected->confidence == actual->confidence);
+
+            const char *target = cases[i].targets[j];
+            bool reference = strcmp(target, "demo.target") == 0;
+            bool method = strcmp(target, "demo.Item.work") == 0;
+            ASSERT_STR_EQ("demo.check", actual->caller_qn);
+            ASSERT_STR_EQ(target, actual->callee_qn);
+            ASSERT_STR_EQ(reference ? "lsp_kt_callable_ref" :
+                          method ? "lsp_kt_method" : "lsp_kt_top_level", actual->strategy);
+            ASSERT_EQ(reference ? CBM_RESOLVED_CALL_REFERENCE : CBM_RESOLVED_INVOCATION,
+                      actual->kind);
+            ASSERT_TRUE(actual->confidence == (method ? 0.90f : 0.95f));
+            ASSERT_TRUE(actual->site_end_byte > actual->site_start_byte);
+        }
+        ts_tree_delete(tree);
+    }
+    cbm_arena_destroy(&arena);
+    ts_parser_delete(parser);
+    printf("\n  Verified %zu Kotlin call-walk cases.\n", sizeof(cases) / sizeof(cases[0]));
+    PASS();
+}
+
 /* ── suite registration ────────────────────────────────────── */
 
 SUITE(kotlin_lsp) {
+    RUN_TEST(ktlsp_call_walk_parity);
     RUN_TEST(ktlsp_statement_dispatch_regression);
     RUN_TEST(ktlsp_local_function_regression);
     RUN_TEST(ktlsp_when_expression_regression);
