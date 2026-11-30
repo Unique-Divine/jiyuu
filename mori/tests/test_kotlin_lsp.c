@@ -38,8 +38,6 @@
 #include <string.h>
 
 extern const TSLanguage *tree_sitter_kotlin(void);
-extern const CBMType *cbm_kotlin_evaluate_navigation_c(KotlinLSPContext *ctx, const TSNode *nav,
-                                                       const TSNode *site);
 extern const CBMType *cbm_kotlin_eval_navigation_call(KotlinLSPContext *ctx, const TSNode *site,
                                                        const TSNode *nav);
 extern const CBMType *cbm_kotlin_eval_call_expression(KotlinLSPContext *ctx, const TSNode *call);
@@ -4837,7 +4835,7 @@ TEST(ktlsp_bare_call_regression) {
     PASS();
 }
 
-TEST(ktlsp_navigation_parity) {
+TEST(ktlsp_navigation_regression) {
     const struct {
         const char *expression;
         bool invocation;
@@ -4925,43 +4923,21 @@ TEST(ktlsp_navigation_parity) {
         TSNode nav = cases[i].invocation ? ts_node_named_child(site, 0) : site;
         ASSERT_TRUE(!ts_node_is_null(nav));
         ASSERT_STR_EQ("navigation_expression", ts_node_type(nav));
-        KotlinLSPContext reference, actual;
-        CBMResolvedCallArray expected = {0}, calls = {0};
-        kotlin_lsp_init(&reference, &arena, source, (int)strlen(source), &registry,
-                        "demo", "demo.Main", "demo", NULL, &expected);
+        KotlinLSPContext actual;
+        CBMResolvedCallArray calls = {0};
         kotlin_lsp_init(&actual, &arena, source, (int)strlen(source), &registry,
                         "demo", "demo.Main", "demo", NULL, &calls);
-        KotlinLSPContext *contexts[] = {&reference, &actual};
-        for (size_t j = 0; j < sizeof(contexts) / sizeof(contexts[0]); j++) {
-            KotlinLSPContext *ctx = contexts[j];
-            ctx->enclosing_func_qn = "demo.check";
-            ctx->enclosing_class_qn = "demo.Box";
-            ctx->enclosing_super_qn = "demo.Parent";
-            ctx->cross_field_map = map;
-            ctx->it_type = box;
-            cbm_scope_bind(ctx->current_scope, "value", box);
-            cbm_scope_bind(ctx->current_scope, "remote", remote);
-            cbm_scope_bind(ctx->current_scope, "singleton", singleton);
-            cbm_kotlin_record_property_delegate(ctx, "demo.Box", "delegated",
-                                                "demo.Delegate.getValue", NULL);
-        }
-        const CBMType *c_type = cbm_kotlin_evaluate_navigation_c(&reference, &nav, &site);
+        actual.enclosing_func_qn = "demo.check";
+        actual.enclosing_class_qn = "demo.Box";
+        actual.enclosing_super_qn = "demo.Parent";
+        actual.cross_field_map = map;
+        actual.it_type = box;
+        cbm_scope_bind(actual.current_scope, "value", box);
+        cbm_scope_bind(actual.current_scope, "remote", remote);
+        cbm_scope_bind(actual.current_scope, "singleton", singleton);
+        cbm_kotlin_record_property_delegate(&actual, "demo.Box", "delegated",
+                                            "demo.Delegate.getValue", NULL);
         const CBMType *result = cbm_kotlin_eval_navigation_call(&actual, &site, &nav);
-        ASSERT_TRUE(cbm_type_equal(c_type, result));
-        ASSERT_EQ(expected.count, calls.count);
-        for (int j = 0; j < calls.count; j++) {
-            const CBMResolvedCall *want = &expected.items[j], *got = &calls.items[j];
-            ASSERT_STR_EQ(want->caller_qn, got->caller_qn);
-            ASSERT_STR_EQ(want->callee_qn, got->callee_qn);
-            ASSERT_STR_EQ(want->strategy, got->strategy);
-            ASSERT_STR_EQ(want->reason, got->reason);
-            ASSERT_STR_EQ(want->callee_sig, got->callee_sig);
-            ASSERT_TRUE(want->confidence == got->confidence);
-            ASSERT_EQ(want->kind, got->kind);
-            ASSERT_EQ(want->source_origin, got->source_origin);
-            ASSERT_EQ(want->site_start_byte, got->site_start_byte);
-            ASSERT_EQ(want->site_end_byte, got->site_end_byte);
-        }
         const CBMType *want = cases[i].result ? cbm_type_named(&arena, cases[i].result) : cbm_type_unknown();
         ASSERT_TRUE(cbm_type_equal(want, result));
         ASSERT_EQ((cases[i].target != NULL) + cases[i].delegated, calls.count);
@@ -4991,7 +4967,7 @@ TEST(ktlsp_navigation_parity) {
 /* ── suite registration ────────────────────────────────────── */
 
 SUITE(kotlin_lsp) {
-    RUN_TEST(ktlsp_navigation_parity);
+    RUN_TEST(ktlsp_navigation_regression);
     RUN_TEST(ktlsp_bare_call_regression);
     RUN_TEST(ktlsp_call_dispatch_regression);
     RUN_TEST(ktlsp_cross_file_regression);

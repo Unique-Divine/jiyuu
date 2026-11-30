@@ -279,15 +279,6 @@ const char *kt_type_qn_of(const CBMType *t) {
     }
 }
 
-/* Strip a single trailing '?' (nullable type). The tree-sitter grammar
- * exposes `nullable_type`; this utility flattens it. */
-static const CBMType *kt_unwrap_nullable(const CBMType *t) {
-    /* For our purposes, T? and T are the same — we don't track nullability
-     * at the type level. Smart-cast handlers below treat them as the same.
-     */
-    return t;
-}
-
 /* A kotlin.Any member (toString / equals / hashCode) resolved on a stdlib or
  * JDK type -- `count.toString()` on `val count: Int` binds kotlin.Int.toString
  * from the stdlib seed. That target has no graph node, so the call join fell
@@ -850,8 +841,6 @@ extern const CBMRegisteredFunc *cbm_kotlin_lookup_method(const CBMTypeRegistry *
                                                          const char *method_name);
 extern const CBMType *cbm_kotlin_lookup_property_type(const CBMTypeRegistry *registry,
                                                       const char *class_qn, const char *prop_name);
-extern const CBMType *cbm_kotlin_stdlib_method_return_type(CBMArena *arena, const char *class_qn,
-                                                          const char *method);
 
 CBMKotlinTypeMembers cbm_kotlin_type_members(const CBMRegisteredType *type) {
     return (CBMKotlinTypeMembers){
@@ -1721,8 +1710,6 @@ void cbm_kotlin_navigation_delegate(KotlinLSPContext *ctx, const char *member, c
                                      const TSNode *node, const TSNode *selector);
 void cbm_kotlin_emit_navigation_property(KotlinLSPContext *ctx, const char *owner,
                                           const char *target, const TSNode *selector);
-const CBMType *cbm_kotlin_evaluate_navigation_c(KotlinLSPContext *ctx, const TSNode *node,
-                                                const TSNode *site);
 
 bool cbm_kotlin_navigation_is_object(const CBMTypeRegistry *registry, const char *owner) {
     const CBMRegisteredType *type = cbm_registry_lookup_type(registry, owner);
@@ -1753,216 +1740,6 @@ static const CBMType *kt_eval_navigation_expression_type_at(KotlinLSPContext *ct
         ctx->enclosing_super_qn, &ctx->it_type,
     };
     return cbm_kotlin_evaluate_navigation(ctx, &view, &node, &site);
-}
-
-const CBMType *cbm_kotlin_evaluate_navigation_c(KotlinLSPContext *ctx, const TSNode *navigation,
-                                                const TSNode *occurrence) {
-    TSNode node = *navigation;
-    TSNode site = *occurrence;
-    /* navigation_expression: <expr> ('.'|'?.'|'!!.') (simple_identifier | navigation_suffix) */
-    uint32_t nc = ts_node_named_child_count(node);
-    if (nc < 2) {
-        return cbm_type_unknown();
-    }
-    TSNode receiver_node = ts_node_named_child(node, 0);
-    TSNode selector = kt_nav_member_node(node);
-    char *member_text = kt_node_text(ctx, selector);
-    if (!member_text) {
-        return cbm_type_unknown();
-    }
-
-    /* Special: super.foo */
-    if (kt_node_is(receiver_node, "super_expression")) {
-        if (ctx->enclosing_super_qn) {
-            const CBMRegisteredFunc *rf =
-                kotlin_lookup_method(ctx, ctx->enclosing_super_qn, member_text);
-            if (rf && rf->qualified_name) {
-                kt_emit_resolved_at(ctx, rf->qualified_name, "lsp_kt_super", KT_CONF_SUPER, site);
-                return cbm_type_unknown();
-            }
-        }
-        return cbm_type_unknown();
-    }
-
-    /* Special: this.foo */
-    if (kt_node_is(receiver_node, "this_expression")) {
-        if (ctx->enclosing_class_qn) {
-            const CBMRegisteredFunc *rf =
-                kotlin_lookup_method(ctx, ctx->enclosing_class_qn, member_text);
-            if (rf && rf->qualified_name) {
-                kt_emit_resolved_at(ctx, rf->qualified_name, "lsp_kt_this", KT_CONF_THIS, site);
-                if (rf->signature && rf->signature->kind == CBM_TYPE_FUNC &&
-                    rf->signature->data.func.return_types &&
-                    rf->signature->data.func.return_types[0]) {
-                    return rf->signature->data.func.return_types[0];
-                }
-                return cbm_type_unknown();
-            }
-            /* Property access? */
-            kt_emit_delegate_access(ctx, member_text, ctx->enclosing_class_qn, node, selector);
-            const CBMType *pt =
-                kotlin_lookup_property_type(ctx, ctx->enclosing_class_qn, member_text);
-            if (!cbm_type_is_unknown(pt)) {
-                return pt;
-            }
-        }
-        return cbm_type_unknown();
-    }
-
-    const CBMType *recv_type = kotlin_eval_expr_type(ctx, receiver_node);
-    recv_type = kt_unwrap_nullable(recv_type);
-    const char *recv_qn = kt_type_qn_of(recv_type);
-
-    /* Receiver might be a class reference itself — `Foo.bar()` where Foo is
-     * a singleton object or an enum class with a companion. */
-    if (recv_qn && ctx->registry) {
-        /* Check object-singleton or companion lookup */
-        const CBMRegisteredFunc *rf = kotlin_lookup_method(ctx, recv_qn, member_text);
-        if (rf && rf->qualified_name) {
-            /* Distinguish an extension function from a member method: a member's
-             * QN nests under the receiver (`<recv_qn>.<member>`), while an
-             * extension `fun Recv.ext()` is a TOP-LEVEL fun whose QN does NOT
-             * nest under recv_qn (only its receiver_type points back).
-             * kotlin_lookup_method matches both, so pick the strategy by QN shape. */
-            size_t recv_len = strlen(recv_qn);
-            bool is_member = (strncmp(rf->qualified_name, recv_qn, recv_len) == 0 &&
-                              rf->qualified_name[recv_len] == '.');
-            const char *strat = "lsp_kt_extension";
-            if (is_member) {
-                /* A member call on an `object`/`companion object` singleton is a
-                 * static dispatch; on a regular class instance it is a method. */
-                const CBMRegisteredType *recv_rt =
-                    cbm_registry_lookup_type(ctx->registry, recv_qn);
-                strat = (recv_rt && recv_rt->is_object) ? "lsp_kt_static" : "lsp_kt_method";
-            }
-            /* A call through the lambda implicit parameter `it` (e.g. inside
-             * `x.let { it.m() }`) is lambda-scoped dispatch, not a plain method. */
-            if (kt_node_is(receiver_node, "identifier") ||
-                kt_node_is(receiver_node, "simple_identifier")) {
-                char *rtext = kt_node_text(ctx, receiver_node);
-                if (rtext && strcmp(rtext, "it") == 0) {
-                    strat = "lsp_kt_lambda_it";
-                }
-            }
-            kt_emit_resolved_at(ctx, rf->qualified_name, strat, KT_CONF_METHOD, site);
-            if (rf->signature && rf->signature->kind == CBM_TYPE_FUNC &&
-                rf->signature->data.func.return_types && rf->signature->data.func.return_types[0]) {
-                return rf->signature->data.func.return_types[0];
-            }
-            /* Heuristic: stdlib self-returning / known-result methods. */
-            const CBMType *guess =
-                cbm_kotlin_stdlib_method_return_type(ctx->arena, recv_qn, member_text);
-            if (!cbm_type_is_unknown(guess)) {
-                return guess;
-            }
-            return cbm_type_unknown();
-        }
-
-        /* Companion fallback: receiver is class Foo, lookup Foo.Companion.<member> */
-        char *companion_qn = kt_join_dot(ctx->arena, recv_qn, "Companion");
-        rf = kotlin_lookup_method(ctx, companion_qn, member_text);
-        if (rf && rf->qualified_name) {
-            kt_emit_resolved_at(ctx, rf->qualified_name, "lsp_kt_static", KT_CONF_STATIC, site);
-            if (rf->signature && rf->signature->kind == CBM_TYPE_FUNC &&
-                rf->signature->data.func.return_types && rf->signature->data.func.return_types[0]) {
-                return rf->signature->data.func.return_types[0];
-            }
-            return cbm_type_unknown();
-        }
-
-        /* Property */
-        kt_emit_delegate_access(ctx, member_text, recv_qn, node, selector);
-        const CBMType *pt = kotlin_lookup_property_type(ctx, recv_qn, member_text);
-        if (!cbm_type_is_unknown(pt)) {
-            /* A property READ with a proven receiver claims its member
-             * occurrence with an exact row (maintainer decision, option B):
-             * without it the occurrence falls to the name-only registry
-             * fallback, whose winner among same-named symbols is registration
-             * order -- readdir order -- so `holder::handler` (parsed as
-             * navigation by the vendored grammar) borrowed a same-named
-             * FUNCTION from another file on Windows. The property is not a
-             * callable target, so the join can only produce USAGE, never a
-             * fabricated CALL_REFERENCE. Value reads only: when this
-             * navigation is the callee of a call, site is the call node and
-             * the invocation machinery owns the occurrence. */
-            if (ts_node_eq(site, node)) {
-                /* Prefer the field's REAL def QN from the cross field map --
-                 * kotlin class properties are minted with module-level QNs, so
-                 * the composed <class>.<member> form would name a node that
-                 * does not exist and the join would drop the edge. */
-                const char *prop_qn = NULL;
-                if (ctx->cross_field_map) {
-                    const KtCrossFieldList *fl = (const KtCrossFieldList *)cbm_ht_get(
-                        (const CBMHashTable *)ctx->cross_field_map, recv_qn);
-                    for (int fi = 0; fl && fi < fl->count; fi++) {
-                        if (fl->names[fi] && strcmp(fl->names[fi], member_text) == 0) {
-                            prop_qn = fl->qns[fi];
-                            break;
-                        }
-                    }
-                }
-                if (!prop_qn) {
-                    prop_qn = kt_join_dot(ctx->arena, recv_qn, member_text);
-                }
-                if (ctx->debug) {
-                    fprintf(stderr, "[kotlin_lsp] KTPROP recv_qn=%s prop_qn=%s\n", recv_qn,
-                            prop_qn);
-                }
-                kt_emit_resolved_kind_at(ctx, prop_qn, "lsp_kt_property_ref", KT_CONF_METHOD,
-                                         CBM_RESOLVED_CALL_REFERENCE, selector);
-            }
-            return pt;
-        }
-
-        /* Extension function: search for any registered func with
-         * receiver_type == recv_qn and short_name == member_text. */
-        rf = cbm_registry_lookup_method(ctx->registry, recv_qn, member_text);
-        if (rf && rf->qualified_name) {
-            kt_emit_resolved_at(ctx, rf->qualified_name, "lsp_kt_extension", KT_CONF_EXTENSION,
-                                site);
-            return cbm_type_unknown();
-        }
-    }
-
-    /* Bare receiver via `it.member` when inside scope-function lambda. */
-    if (ctx->it_type && kt_node_is(receiver_node, "identifier")) {
-        char *recv_text = kt_node_text(ctx, receiver_node);
-        if (recv_text && strcmp(recv_text, "it") == 0) {
-            const char *it_qn = kt_type_qn_of(ctx->it_type);
-            if (it_qn) {
-                const CBMRegisteredFunc *rf = kotlin_lookup_method(ctx, it_qn, member_text);
-                if (rf && rf->qualified_name) {
-                    kt_emit_resolved_at(ctx, rf->qualified_name, "lsp_kt_lambda_it",
-                                        KT_CONF_LAMBDA_IT, site);
-                    return cbm_type_unknown();
-                }
-            }
-        }
-    }
-
-    /* Universal-method fallback: if the receiver type is unknown but the
-     * member is a method that EVERY Kotlin reference has via kotlin.Any
-     * (toString, equals, hashCode), emit on kotlin.Any. This is what
-     * the fwcd LSP also resolves to when no narrower receiver is known —
-     * Any is the supertype of every Kotlin reference. We emit at slightly
-     * lower confidence (KT_CONF_PARTIAL) since we couldn't pin the exact
-     * override target. */
-    {
-        static const char *kt_any_methods[] = {"toString", "equals", "hashCode", NULL};
-        bool is_any = false;
-        for (int i = 0; kt_any_methods[i]; i++) {
-            if (strcmp(member_text, kt_any_methods[i]) == 0) {
-                is_any = true;
-                break;
-            }
-        }
-        if (is_any) {
-            char *q = kt_join_dot(ctx->arena, "kotlin.Any", member_text);
-            kt_emit_resolved_at(ctx, q, "lsp_kt_any", KT_CONF_PARTIAL, site);
-        }
-    }
-
-    return cbm_type_unknown();
 }
 
 /* ── statement processing ─────────────────────────────────────────── */
