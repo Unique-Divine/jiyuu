@@ -6901,15 +6901,25 @@ TEST(tslsp_eval_limits_descendant_budget_can_retry) {
     return check_eval_limits(2);
 }
 
-static int check_eval_memo(const char *source, int expected_pings) {
+static int check_eval_memo(const char *source, int expected_pings, const char *repeated_site) {
     CBMFileResult *r = extract_ts(source);
     ASSERT_NOT_NULL(r);
+    if (!*source)
+        ASSERT_EQ(r->resolved_calls.count, 0);
+    const char *next_site = source;
     int pings = 0;
     for (int i = 0; i < r->resolved_calls.count; i++) {
         const CBMResolvedCall *call = &r->resolved_calls.items[i];
         if (call->confidence > 0 && call->callee_qn && strstr(call->callee_qn, ".Box.ping")) {
             ASSERT_STR_EQ(call->strategy, "lsp_ts_method");
             ASSERT_FLOAT_EQ(call->confidence, 0.95f, 0.0);
+            if (repeated_site) {
+                next_site = strstr(next_site, repeated_site);
+                ASSERT_NOT_NULL(next_site);
+                ASSERT_EQ(call->site_start_byte, (uint32_t)(next_site - source));
+                next_site += strlen(repeated_site);
+                ASSERT_EQ(call->site_end_byte, (uint32_t)(next_site - source));
+            }
             pings++;
         }
     }
@@ -6919,14 +6929,14 @@ static int check_eval_memo(const char *source, int expected_pings) {
 }
 
 TEST(tslsp_eval_memo_empty) {
-    return check_eval_memo("", 0);
+    return check_eval_memo("", 0, NULL);
 }
 
 TEST(tslsp_eval_memo_repeated_calls) {
     return check_eval_memo("class Box { ping(): void {} }\n"
                            "function echo(b: Box): Box { return b; }\n"
                            "function go(b: Box) { echo(echo(b)).ping(); echo(b).ping(); }",
-                           2);
+                           2, NULL);
 }
 
 TEST(tslsp_eval_memo_grows) {
@@ -6942,7 +6952,7 @@ TEST(tslsp_eval_memo_grows) {
         len += sizeof(call) - 1;
     }
     memcpy(source + len, suffix, sizeof(suffix));
-    return check_eval_memo(source, CALLS);
+    return check_eval_memo(source, CALLS, "b.ping()");
 }
 
 static int check_emitted_calls(const char *source, int expected_calls, int expected_references,
