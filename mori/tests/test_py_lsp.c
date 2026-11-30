@@ -4492,17 +4492,75 @@ TEST(pylsp_expression_typed_calls) {
     PASS();
 }
 
+static int check_invocation_metadata(const CBMResolvedCall *row, const char *strategy,
+                                     const char *reason, float confidence) {
+    ASSERT_STR_EQ(row->strategy, strategy);
+    ASSERT_STR_EQ(row->reason, reason);
+    ASSERT_NULL(row->callee_sig);
+    ASSERT_EQ(row->source_origin, CBM_SOURCE_ORIGIN_RAW);
+    ASSERT_FLOAT_EQ(row->confidence, confidence, 0.0f);
+    PASS();
+}
+
+static int check_expression_chain_rows(const CBMFileResult *result, const char *source,
+                                        bool receiver, int links) {
+    ASSERT_NOT_NULL(result);
+    ASSERT(!result->has_error && !result->lsp_skipped && !result->parse_incomplete);
+    const CBMResolvedCallArray *calls = &result->resolved_calls;
+    const CBMResolvedCall *row = calls->items;
+    ASSERT_EQ(calls->count, links + (receiver ? 3 : 2));
+    const char *chain = strstr(source, receiver ? "b.a()" : "a + a");
+    ASSERT_NOT_NULL(chain);
+    uint32_t start = (uint32_t)(chain - source);
+    if (receiver) {
+        uint32_t end = start + 1 + (uint32_t)links * (sizeof(".a()") - 1);
+        ASSERT_EQ(check_invocation_row(row, "test.main.chain", "test.main.B.done", start,
+                                      end + sizeof(".done()") - 1), 0);
+        ASSERT_EQ(check_invocation_metadata(row++, "lsp_method", NULL, 0.90f), 0);
+        for (int i = 0; i < links; i++, end -= sizeof(".a()") - 1) {
+            ASSERT_EQ(check_invocation_row(row, "test.main.chain", "test.main.B.a", start, end), 0);
+            ASSERT_EQ(check_invocation_metadata(row++, "lsp_method", NULL, 0.90f), 0);
+        }
+    } else {
+        for (int i = links - 1; i > 0; i--) {
+            uint32_t end = start + 1 + (uint32_t)i * (sizeof(" + a") - 1);
+            ASSERT_EQ(check_invocation_row(row, "test.main.deep", "test.main.V.__add__", start, end), 0);
+            ASSERT_EQ(check_invocation_metadata(row++, "lsp_unresolved",
+                                               "operator_method_not_in_registry", 0.0f), 0);
+        }
+        const char *terminal = strstr(source, "x.done()");
+        ASSERT_NOT_NULL(terminal);
+        start = (uint32_t)(terminal - source);
+        ASSERT_EQ(check_invocation_row(row, "test.main.deep", "test.main.V.done", start,
+                                      start + sizeof("x.done()") - 1), 0);
+        ASSERT_EQ(check_invocation_metadata(row++, "lsp_method", NULL, 0.90f), 0);
+    }
+    const char *constructor = strstr(source, "S()");
+    ASSERT_NOT_NULL(constructor);
+    start = (uint32_t)(constructor - source);
+    ASSERT_EQ(check_invocation_row(row, "test.main.run", "test.main.S", start,
+                                  start + sizeof("S()") - 1), 0);
+    ASSERT_EQ(check_invocation_metadata(row++, "lsp_constructor", NULL, 0.85f), 0);
+    const char *method = strstr(source, "s.m()");
+    ASSERT_NOT_NULL(method);
+    start = (uint32_t)(method - source);
+    ASSERT_EQ(check_invocation_row(row, "test.main.run", "test.main.S.m", start,
+                                  start + sizeof("s.m()") - 1), 0);
+    ASSERT_EQ(check_invocation_metadata(row, "lsp_method", NULL, 0.90f), 0);
+    PASS();
+}
+
 TEST(pylsp_expression_long_chains) {
+    const int links = pylsp_long_chain_sizes[0];
     for (int receiver = 0; receiver < 2; ++receiver) {
-        char *source = pylsp_long_chain_source(receiver != 0, pylsp_long_chain_sizes[0]);
+        char *source = pylsp_long_chain_source(receiver != 0, links);
         ASSERT_NOT_NULL(source);
         CBMFileResult *result = extract_py(source);
+        int status = check_expression_chain_rows(result, source, receiver != 0, links);
         free(source);
-        ASSERT_NOT_NULL(result);
-        ASSERT(!result->has_error && !result->lsp_skipped && !result->parse_incomplete);
-        ASSERT_GTE(find_resolved(result, receiver ? "chain" : "deep",
-                                 receiver ? "B.done" : "V.done"), 0);
-        cbm_free_result(result);
+        if (result)
+            cbm_free_result(result);
+        ASSERT_EQ(status, 0);
     }
     PASS();
 }
