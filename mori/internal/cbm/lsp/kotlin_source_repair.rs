@@ -241,7 +241,7 @@ fn collect_delegation_insertions(
 /// The caller lends a live arena and a source buffer of at least `len`
 /// bytes with a terminating NUL. A non-null `out_len` is writable.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_kotlin_repair_source(
+pub(crate) unsafe extern "C" fn cbm_kotlin_repair_source(
     arena: *mut Arena,
     source_ptr: *const c_char,
     len: c_int,

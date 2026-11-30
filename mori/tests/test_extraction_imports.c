@@ -337,6 +337,7 @@ TEST(r_import_call_rows) {
         {.module_path = "require(nested)", .local_name = "require(nested)"},
         {.module_path = "nested", .local_name = "nested"},
         {.module_path = "dplyr", .local_name = "dplyr"},
+        {.module_path = "stats", .local_name = "stats"},
     };
     ASSERT_TRUE(r_import_rows("box::use(shiny [NS], app/logic/validation[validate_input],\n"
                               "  alias = \"modules/日本語\")\n"
@@ -347,8 +348,10 @@ TEST(r_import_call_rows) {
                               "if (ready) library(require(nested))\n"
                               "require(dplyr)\n"
                               "library('')\n"
+                              "library('', stats)\n"
+                              "box::use('', stats)\n"
                               "other::use(ignored)\n",
-                              expected, 10));
+                              expected, (int)(sizeof(expected) / sizeof(*expected))));
     PASS();
 }
 

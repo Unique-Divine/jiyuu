@@ -82,7 +82,7 @@ pub(super) struct Type {
     pub(super) outer: c_int,
     depth: c_int,
     pub(super) name: *const c_char,
-    bases: *const c_char,
+    pub(super) bases: *const c_char,
     pub(super) arity: c_int,
     pub(super) entity: c_int,
     gid: c_int,

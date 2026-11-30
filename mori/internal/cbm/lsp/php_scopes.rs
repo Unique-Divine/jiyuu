@@ -223,16 +223,8 @@ pub(crate) unsafe extern "C" fn cbm_php_process_function_scope(
 }
 
 /// # Safety
-/// C lends a live PHP LSP context and a node parsed from its source.
-#[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn cbm_php_process_class_scope(
-    ctx: *mut PhpContext,
-    node: &RawNode,
-) {
-    if node.is_null() {
-        return;
-    }
-    let node = unsafe { Node::from_root(node) };
+/// The PHP resolver context must stay live for the walk of its class node.
+pub(crate) unsafe fn process_class_scope(ctx: *mut PhpContext, node: Node<'_>) {
     let Some(name) = node.field(c"name") else {
         return;
     };
