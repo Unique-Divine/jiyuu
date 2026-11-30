@@ -16412,10 +16412,7 @@ TEST(clsp_cuda_repeated_same_leaf_calls_join_exact_occurrences) {
 }
 
 static int check_clsp_fp_binding(CLSPContext *ctx, const char *name, int expected) {
-    int rust = cbm_c_lsp_test_find_fp_binding_index(ctx, name, false);
-    int c = cbm_c_lsp_test_find_fp_binding_index(ctx, name, true);
-    ASSERT_EQ(rust, c);
-    ASSERT_EQ(rust, expected);
+    ASSERT_EQ(cbm_c_lsp_test_find_fp_binding_index(ctx, name), expected);
     return 0;
 }
 
