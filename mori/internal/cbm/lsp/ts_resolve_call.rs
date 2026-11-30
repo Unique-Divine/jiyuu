@@ -188,7 +188,9 @@ impl Context<'_> {
             let Some(args) = call.field(c"arguments") else {
                 return;
             };
-            for arg in (0..args.named_child_count()).filter_map(|i| args.named_child(i)) {
+            for arg in
+                (0..args.named_child_count()).filter_map(|i| args.named_child(i))
+            {
                 if arg.is(c"member_expression") {
                     self.bound_method_reference(arg);
                 } else if arg.is(c"identifier") {
