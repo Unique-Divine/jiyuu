@@ -2262,13 +2262,26 @@ static int check_shape_sweep(const char *source, int fixture) {
         }
         ASSERT_NULL(shape->method_names[2]);
         ASSERT_NULL(shape->method_qns[2]);
-    } else {
+    } else if (fixture == 3) {
         ASSERT_EQ(reg.type_count, 2);
         ASSERT_EQ(reg.func_count, 0);
         ASSERT_NOT_NULL(shape->field_names);
         ASSERT_STR_EQ(shape->field_names[0], "p0");
         ASSERT_STR_EQ(shape->field_names[62], "p62");
         ASSERT_NULL(shape->field_names[63]);
+    } else {
+        ASSERT_EQ(reg.func_count, 1);
+        const CBMRegisteredFunc *method = &reg.funcs[0];
+        ASSERT_STR_EQ(method->qualified_name, "test.main.Probe.read");
+        ASSERT_EQ(method->min_params, 31);
+        ASSERT_NOT_NULL(method->signature);
+        ASSERT_EQ(method->signature->kind, CBM_TYPE_FUNC);
+        const CBMType **params = method->signature->data.func.param_types;
+        ASSERT_NOT_NULL(params);
+        for (int i = 0; i < 30; i++)
+            ASSERT(cbm_type_equal(params[i], number));
+        ASSERT(cbm_type_equal(params[30], string));
+        ASSERT_NULL(params[31]);
     }
     cbm_arena_destroy(&arena);
     ts_tree_delete(tree);
@@ -2301,6 +2314,18 @@ TEST(tslsp_shape_sweep_field_limit) {
     }
     snprintf(source + offset, sizeof(source) - offset, "late(): void; }");
     return check_shape_sweep(source, 3);
+}
+
+TEST(tslsp_shape_sweep_method_parameter_limit) {
+    char source[1024] = "interface Probe { read(";
+    size_t offset = strlen(source);
+    for (int i = 0; i < 30; i++) {
+        int written = snprintf(source + offset, sizeof(source) - offset, "p%d: number, ", i);
+        ASSERT(written > 0 && (size_t)written < sizeof(source) - offset);
+        offset += (size_t)written;
+    }
+    snprintf(source + offset, sizeof(source) - offset, "last: string, omitted: boolean): void; }");
+    return check_shape_sweep(source, 4);
 }
 
 TEST(tslsp_registry_population_file_members) {
@@ -8630,6 +8655,7 @@ SUITE(ts_lsp) {
     RUN_TEST(tslsp_shape_sweep_class);
     RUN_TEST(tslsp_shape_sweep_overloads);
     RUN_TEST(tslsp_shape_sweep_field_limit);
+    RUN_TEST(tslsp_shape_sweep_method_parameter_limit);
     RUN_TEST(tslsp_registry_population_file_members);
     RUN_TEST(tslsp_registry_population_file_signatures);
     RUN_TEST(tslsp_registry_population_cross_shapes);
