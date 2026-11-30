@@ -2453,7 +2453,79 @@ void cbm_kotlin_add_cross_func(CBMTypeRegistry *reg, const char *name, const cha
     cbm_registry_add_func(reg, func);
 }
 
+typedef struct {
+    CBMArena *arena;
+    CBMArena *index_arena;
+    CBMTypeRegistry *registry;
+    CBMTypeRegistry *overlay;
+    KotlinLSPContext *context;
+    const char *source;
+    const char *module;
+    const CBMLSPDef *defs;
+    const char *const *import_names;
+    const char *const *import_qns;
+    TSTree *cached;
+    CBMResolvedCallArray *out;
+    int source_len;
+    int def_count;
+    int import_count;
+} KotlinCrossRun;
+
+extern void cbm_kotlin_run_cross(const KotlinCrossRun *run);
+TSTree *cbm_kotlin_parse_cross_tree(TSParser *parser, const char *source, uint32_t len);
+void cbm_kotlin_init_cross_context(const KotlinCrossRun *run, const char *module,
+                                   const char *project, const CBMHashTable *fields);
+void cbm_kotlin_walk_cross_context(KotlinLSPContext *ctx, const TSNode *root,
+                                    const CBMHashTable *short_names);
+
+TSTree *cbm_kotlin_parse_cross_tree(TSParser *parser, const char *source, uint32_t len) {
+    return cbm_parse_source(parser, source, len, (TSParseOptions){0});
+}
+
+void cbm_kotlin_init_cross_context(const KotlinCrossRun *run, const char *module,
+                                   const char *project, const CBMHashTable *fields) {
+    // AST fields from this file take precedence over the project registry.
+    cbm_registry_init(run->overlay, run->arena);
+    run->overlay->fallback = run->registry;
+    kotlin_lsp_init(run->context, run->arena, run->source, run->source_len, run->overlay,
+                    module, module, project, NULL, run->out);
+    run->context->overlay_index_arena = run->index_arena;
+    run->overlay->tail_arena = run->index_arena;
+    run->context->cross_field_map = fields;
+}
+
+void cbm_kotlin_walk_cross_context(KotlinLSPContext *ctx, const TSNode *root,
+                                    const CBMHashTable *short_names) {
+    cbm_ffi_ts_node_written(root);
+    ctx->cross_type_short = short_names;
+    kotlin_lsp_process_file(ctx, *root);
+}
+
 void cbm_run_kotlin_lsp_cross(CBMArena *arena, const char *source, int source_len,
+                              const char *module_qn, CBMLSPDef *defs, int def_count,
+                              const char **import_names, const char **import_qns, int import_count,
+                              TSTree *cached_tree, CBMResolvedCallArray *out) {
+    if (!arena || !source) {
+        return;
+    }
+    CBMArena index_arena;
+    CBMTypeRegistry registry, overlay;
+    KotlinLSPContext context;
+    const KotlinCrossRun run = {
+        .arena = arena, .index_arena = &index_arena, .registry = &registry,
+        .overlay = &overlay, .context = &context, .source = source, .module = module_qn,
+        .defs = defs, .import_names = import_names, .import_qns = import_qns, .cached = cached_tree,
+        .out = out, .source_len = source_len, .def_count = def_count, .import_count = import_count,
+    };
+    cbm_kotlin_run_cross(&run);
+}
+
+void cbm_run_kotlin_lsp_cross_c(CBMArena *arena, const char *source, int source_len,
+                                const char *module_qn, CBMLSPDef *defs, int def_count,
+                                const char **import_names, const char **import_qns, int import_count,
+                                TSTree *cached_tree, CBMResolvedCallArray *out);
+
+void cbm_run_kotlin_lsp_cross_c(CBMArena *arena, const char *source, int source_len,
                               const char *module_qn, CBMLSPDef *defs, int def_count,
                               const char **import_names, const char **import_qns, int import_count,
                               TSTree *cached_tree, CBMResolvedCallArray *out) {

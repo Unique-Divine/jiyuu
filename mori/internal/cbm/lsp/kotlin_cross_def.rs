@@ -19,10 +19,10 @@ use crate::native_type_registry::{
 type Name = *const c_char;
 
 #[repr(C)]
-struct Definition {
-    qualified: Name,
-    name: Name,
-    label: Name,
+pub(crate) struct Definition {
+    pub(crate) qualified: Name,
+    pub(crate) name: Name,
+    pub(crate) label: Name,
     receiver: Name,
     namespace: Name,
     module: Name,
@@ -34,7 +34,10 @@ struct Definition {
 }
 
 unsafe extern "C" {
-    fn cbm_kotlin_cross_def_at(defs: *const c_void, index: c_int) -> Definition;
+    pub(crate) fn cbm_kotlin_cross_def_at(
+        defs: *const c_void,
+        index: c_int,
+    ) -> Definition;
     fn cbm_type_is_unknown(ty: Type) -> bool;
     fn cbm_kotlin_add_cross_type(
         reg: *mut TypeRegistry,

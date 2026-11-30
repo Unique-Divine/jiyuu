@@ -502,6 +502,10 @@ mod kotlin_process_file;
 mod kotlin_run_file;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_run_cross.rs"]
+mod kotlin_run_cross;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/kotlin_cross_def.rs"]
 mod kotlin_cross_def;
 
