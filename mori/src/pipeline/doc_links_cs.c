@@ -2111,26 +2111,10 @@ static bool inherited_result(const cs_ctx_t *c, int ent, const cs_seg_t *seg, co
 /* ── Usings and base lists ───────────────────────────────────────── */
 
 typedef struct {
-    int group;
-    cs_using_t *usings;
-    int count;
-    bool *open;
-    cs_using_index_t *index;
-} cs_using_unit_scope_t;
-
-typedef struct {
-    cs_region_t *regions;
-    int count;
-    cs_using_t *usings;
-} cs_using_file_scope_t;
-
-typedef struct {
     cs_memo_t memo;
 } cs_using_work_t;
 
 typedef struct {
-    cs_using_unit_scope_t (*unit)(cs_index_t *, int);
-    cs_using_file_scope_t (*file)(cs_index_t *, int);
     bool (*open_namespace)(const cs_index_t *, int);
     bool (*index_scope)(cs_index_t *, const cs_using_t *, int, cs_using_index_t *);
     void (*memo_start)(cs_using_work_t *);
@@ -2146,24 +2130,6 @@ typedef struct {
     cs_unit_t *unit_rows;
     cs_memo_t *memo;
 } cs_using_resolution_in_t;
-
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static atomic_bool cs_test_use_c_using_scopes;
-
-void cbm_doclink_cs_test_use_c_using_scopes(bool on) {
-    atomic_store(&cs_test_use_c_using_scopes, on);
-}
-
-static cs_using_unit_scope_t using_unit_scope(cs_index_t *ix, int id) {
-    cs_unit_t *u = &ix->units[id];
-    return (cs_using_unit_scope_t){u->group, u->usings, u->nusings, &u->open, &u->using_index};
-}
-
-static cs_using_file_scope_t using_file_scope(cs_index_t *ix, int id) {
-    cs_file_t *f = &ix->files[id];
-    return (cs_using_file_scope_t){f->regions, f->nregions, f->usings};
-}
-#endif
 
 static void using_memo_start(cs_using_work_t *work) {
     memo_init(&work->memo);
@@ -2188,14 +2154,7 @@ static bool resolve_usings(cs_index_t *ix) {
     const cs_using_resolution_in_t input = {
         ix, &work, ix->nfiles, ix->nunits, ix->files, ix->units, &work.memo,
     };
-    cs_using_resolution_api_t api = using_resolution_api;
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&cs_test_use_c_using_scopes)) {
-        api.unit = using_unit_scope;
-        api.file = using_file_scope;
-    }
-#endif
-    return mori_cs_doclink_resolve_usings(&api, &lookup_api, &input);
+    return mori_cs_doclink_resolve_usings(&using_resolution_api, &lookup_api, &input);
 }
 
 typedef struct {
