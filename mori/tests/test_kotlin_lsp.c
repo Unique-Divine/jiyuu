@@ -38,6 +38,8 @@
 #include <string.h>
 
 extern const TSLanguage *tree_sitter_kotlin(void);
+extern void cbm_run_kotlin_lsp_c(CBMArena *arena, CBMFileResult *result, const char *source,
+                                 int source_len, TSNode root);
 extern void cbm_kotlin_visit_top_level(KotlinLSPContext *ctx, const TSNode *root, const char *owner);
 extern void cbm_kotlin_visit_function_body(KotlinLSPContext *ctx, const TSNode *declaration,
                                              const char *function, const char *receiver);
@@ -4271,9 +4273,102 @@ TEST(ktlsp_process_file_regression) {
     PASS();
 }
 
+TEST(ktlsp_run_file_parity) {
+    const struct {
+        const char *source;
+        const char *module;
+        const char *caller;
+        const char *callee_leaf;
+        bool repaired;
+    } cases[] = {
+        {"", "demo.Empty", NULL, NULL, false},
+        {"fun run() { println(\"hello\") }\n", "Main", "Main.run", "println", false},
+        {"fun run() { println(\"hello\") }\n", NULL, "run", "println", false},
+        {"package demo\ninterface Closer { fun close() }\nfun run() { println(\"repaired\") }\n",
+         "project.path.Main", "demo.run", "println", true},
+        {"class Slot {\n operator fun getValue(thisRef: Any?, property: KProperty<*>): Int = 1\n}\n"
+         "class Holder {\n var value: Int by Slot()\n fun read(): Int = value\n}\n",
+         "demo.Main", "demo.Main.Holder.read", "getValue", false},
+    };
+    const char *const qns[] = {"kotlin.Any", "kotlin.Any.toString", "kotlin.Any.equals", "kotlin.Any.hashCode"};
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_kotlin()));
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const char *source = cases[i].source;
+        int len = (int)strlen(source);
+        TSTree *tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)len);
+        ASSERT_NOT_NULL(tree);
+        TSNode root = ts_tree_root_node(tree);
+        ASSERT_TRUE(!ts_node_is_null(root));
+        CBMArena arena;
+        cbm_arena_init(&arena);
+        CBMFileResult reference = {.module_qn = cases[i].module};
+        CBMFileResult actual = {.module_qn = cases[i].module};
+        cbm_run_kotlin_lsp_c(&arena, &reference, source, len, root);
+        cbm_run_kotlin_lsp(&arena, &actual, source, len, root);
+
+        ASSERT_EQ(reference.defs.count, actual.defs.count);
+        ASSERT_EQ(sizeof(qns) / sizeof(qns[0]), actual.defs.count);
+        for (int j = 0; j < actual.defs.count; j++) {
+            ASSERT_STR_EQ(reference.defs.items[j].qualified_name, actual.defs.items[j].qualified_name);
+            ASSERT_STR_EQ(qns[j], actual.defs.items[j].qualified_name);
+            ASSERT_STR_EQ(reference.defs.items[j].label, actual.defs.items[j].label);
+        }
+        ASSERT_EQ(reference.calls.count, actual.calls.count);
+        for (int j = 0; j < actual.calls.count; j++) {
+            const CBMCall *expected = &reference.calls.items[j];
+            const CBMCall *got = &actual.calls.items[j];
+            ASSERT_STR_EQ(expected->callee_name, got->callee_name);
+            ASSERT_STR_EQ(expected->enclosing_func_qn, got->enclosing_func_qn);
+            ASSERT_EQ(expected->site_start_byte, got->site_start_byte);
+            ASSERT_EQ(expected->site_end_byte, got->site_end_byte);
+            ASSERT_EQ(expected->requires_lsp_resolution, got->requires_lsp_resolution);
+        }
+        ASSERT_EQ(reference.resolved_calls.count, actual.resolved_calls.count);
+        bool found = false;
+        for (int j = 0; j < actual.resolved_calls.count; j++) {
+            const CBMResolvedCall *expected = &reference.resolved_calls.items[j];
+            const CBMResolvedCall *got = &actual.resolved_calls.items[j];
+            ASSERT_STR_EQ(expected->caller_qn, got->caller_qn);
+            ASSERT_STR_EQ(expected->callee_qn, got->callee_qn);
+            ASSERT_STR_EQ(expected->strategy, got->strategy);
+            ASSERT_STR_EQ(expected->reason, got->reason);
+            ASSERT_STR_EQ(expected->callee_sig, got->callee_sig);
+            ASSERT_EQ(expected->kind, got->kind);
+            ASSERT_EQ(expected->site_start_byte, got->site_start_byte);
+            ASSERT_EQ(expected->site_end_byte, got->site_end_byte);
+            ASSERT_EQ(expected->source_origin, got->source_origin);
+            ASSERT_TRUE(expected->confidence == got->confidence);
+
+            const char *leaf = strrchr(got->callee_qn, '.');
+            leaf = leaf ? leaf + 1 : got->callee_qn;
+            if (cases[i].caller && strcmp(cases[i].caller, got->caller_qn) == 0 &&
+                strcmp(cases[i].callee_leaf, leaf) == 0) {
+                if (cases[i].repaired) {
+                    ASSERT_TRUE(got->site_start_byte > (uint32_t)(strstr(source, "println") - source));
+                }
+                found = true;
+            }
+        }
+        if (cases[i].caller) {
+            ASSERT_TRUE(found);
+        } else {
+            ASSERT_EQ(0, actual.resolved_calls.count);
+        }
+        cbm_arena_destroy(&arena);
+        ts_tree_delete(tree);
+    }
+    ts_parser_delete(parser);
+    printf("\n  Verified %zu Kotlin per-file resolver cases.\n", sizeof(cases) / sizeof(cases[0]));
+    PASS();
+}
+
 /* ── suite registration ────────────────────────────────────── */
 
 SUITE(kotlin_lsp) {
+    RUN_TEST(ktlsp_run_file_parity);
     RUN_TEST(ktlsp_process_file_regression);
     RUN_TEST(ktlsp_top_level_walk_regression);
     RUN_TEST(ktlsp_function_body_regression);
