@@ -8467,6 +8467,9 @@ TEST(rustlsp_macro_expansion_regression) {
         {"macro_rules! first_rule { ($x:expr) => { target() }; "
          "() => { other() }; } fn run() { first_rule!(); }", 1},
         {"fn run() { println!(); vec![target(); 2]; }", 0},
+        {"fn run() { dbg!(dbg!(dbg!(dbg!(dbg!(dbg!(dbg!(dbg!(target())))))))); }", 1},
+        {"fn run() { dbg!(dbg!(dbg!(dbg!(dbg!(dbg!(dbg!(dbg!(dbg!(target()))))))))); }", 0},
+        {"fn run() { println!(target(); 2); }", 0},
     };
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
@@ -8501,6 +8504,7 @@ TEST(rustlsp_macro_expansion_regression) {
             const CBMResolvedCall *row = &rows.items[j];
             ASSERT_STR_EQ("demo.main.run", row->caller_qn);
             ASSERT_EQ(CBM_RESOLVED_INVOCATION, row->kind);
+            ASSERT_FALSE(row->callee_qn && strcmp(row->callee_qn, "demo.main.other") == 0);
             target_calls += row->callee_qn && strcmp(row->callee_qn, "demo.main.target") == 0;
         }
         ASSERT_EQ(cases[i].target_calls, target_calls);
