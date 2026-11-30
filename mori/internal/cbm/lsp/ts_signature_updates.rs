@@ -818,14 +818,11 @@ impl IndexedSignaturePass<'_> {
             let mut names = [null(); 16];
             let mut args = [null(); 16];
             let mut count = 0;
-            for param in params.named_children() {
+            for param in (0..params.named_child_count()).filter_map(|i| params.named_child(i)) {
                 if count == names.len() - 1 {
                     break;
                 }
-                let Some(name) = param
-                    .field(c"name")
-                    .or_else(|| param.named_children().next())
-                else {
+                let Some(name) = param.field(c"name").or_else(|| param.named_child(0)) else {
                     continue;
                 };
                 let name = cbm_node_text(arena.cast(), name, self.input.source);
