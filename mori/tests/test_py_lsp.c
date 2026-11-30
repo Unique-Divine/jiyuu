@@ -1214,8 +1214,11 @@ TEST(pylsp_fields_sealed_overlay_growth) {
         &arena, source, (int)strlen(source), "test.main", reg, NULL, NULL, 0, NULL, &result, NULL));
     const char *expressions[] = {"self.field0.work()", "self.field16.work()"};
     int calls = 0;
+    int target_count = 0;
     for (int i = 0; i < result.count; i++) {
         const CBMResolvedCall *row = &result.items[i];
+        if (row->callee_qn && strcmp(row->callee_qn, "test.main.Item.work") == 0)
+            target_count++;
         if (!row->caller_qn || strcmp(row->caller_qn, "test.main.Owner.use") != 0)
             continue;
         ASSERT_LT(calls, 2);
@@ -1227,6 +1230,7 @@ TEST(pylsp_fields_sealed_overlay_growth) {
         calls++;
     }
     ASSERT_EQ(calls, 2);
+    ASSERT_EQ(target_count, 2);
     ASSERT_NULL(owner->field_names);
     ASSERT_NULL(owner->field_types);
     cbm_arena_destroy(&arena);
