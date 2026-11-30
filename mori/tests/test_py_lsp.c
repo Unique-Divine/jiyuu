@@ -1444,6 +1444,21 @@ TEST(pylsp_registry_registration_cross_order) {
     ASSERT_NOT_NULL(make->signature);
     ASSERT_EQ(make->signature->kind, CBM_TYPE_FUNC);
     ASSERT(registry_named_types_match(make->signature->data.func.return_types, returns));
+    const CBMType **parameters = make->signature->data.func.param_types;
+    ASSERT_NOT_NULL(parameters);
+    ASSERT_NOT_NULL(parameters[0]);
+    ASSERT_EQ(parameters[0]->kind, CBM_TYPE_NAMED);
+    ASSERT_STR_EQ(parameters[0]->data.named.qualified_name, "pkg.Value");
+    ASSERT_NOT_NULL(parameters[1]);
+    ASSERT_EQ(parameters[1]->kind, CBM_TYPE_TEMPLATE);
+    ASSERT_STR_EQ(parameters[1]->data.template_type.template_name, "list");
+    ASSERT_EQ(parameters[1]->data.template_type.arg_count, 1);
+    ASSERT_NOT_NULL(parameters[1]->data.template_type.template_args);
+    const CBMType *member = parameters[1]->data.template_type.template_args[0];
+    ASSERT_NOT_NULL(member);
+    ASSERT_EQ(member->kind, CBM_TYPE_NAMED);
+    ASSERT_STR_EQ(member->data.named.qualified_name, "pkg.Value");
+    ASSERT_NULL(parameters[2]);
 
     CBMTypeRegistry fallback;
     cbm_registry_init(&fallback, &arena);
