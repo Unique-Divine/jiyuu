@@ -2209,63 +2209,15 @@ typedef struct {
     void *(*allocate)(void *, size_t);
 } cs_hierarchy_work_t;
 
-typedef struct cs_base_api cs_base_api_t;
-
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-typedef struct {
-    const cs_decl_t *rows;
-    int count;
-} cs_hierarchy_declarations_t;
-
-struct cs_base_api {
-    cs_hierarchy_declarations_t (*declarations)(const cs_hierarchy_work_t *, int);
-    const char *(*written)(const cs_hierarchy_work_t *, const cs_decl_t *);
-    int *(*allocate)(const cs_hierarchy_work_t *, int, size_t);
-};
-
-static atomic_bool cs_test_use_c_base_lists;
-
-void cbm_doclink_cs_test_use_c_base_lists(bool on) {
-    atomic_store(&cs_test_use_c_base_lists, on);
-}
-
-static cs_hierarchy_declarations_t base_declarations(const cs_hierarchy_work_t *work, int ent) {
-    const cs_entity_t *e = &work->ix->ents[ent];
-    return (cs_hierarchy_declarations_t){e->decls, e->ndecls};
-}
-
-static const char *base_written(const cs_hierarchy_work_t *work, const cs_decl_t *decl) {
-    return work->ix->files[decl->file].types[decl->type].bases;
-}
-
-static int *base_allocate(const cs_hierarchy_work_t *work, int ent, size_t count) {
-    cs_entity_t *e = &work->ix->ents[ent];
-    e->bases = (int *)ix_alloc(work->ix, count * sizeof(int));
-    return e->bases;
-}
-
-static const cs_base_api_t base_api = {
-    .declarations = base_declarations,
-    .written = base_written,
-    .allocate = base_allocate,
-};
-#endif
-
-extern bool mori_cs_doclink_resolve_bases(const cs_base_api_t *legacy, const cs_hierarchy_work_t *work,
+extern bool mori_cs_doclink_resolve_bases(const cs_hierarchy_work_t *work,
                                           cs_entity_t *rows, int entities);
 extern bool mori_cs_doclink_spread_open(cs_entity_t *rows, int entities);
 
 static bool resolve_bases(cs_index_t *ix) {
     cs_memo_t memo;
     const cs_hierarchy_work_t work = {ix, ix->files, ix->units, &lookup_api, &memo, import_allocate};
-    const cs_base_api_t *legacy = NULL;
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&cs_test_use_c_base_lists)) {
-        legacy = &base_api;
-    }
-#endif
     memo_init(&memo);
-    bool ok = mori_cs_doclink_resolve_bases(legacy, &work, ix->ents, ix->nents);
+    bool ok = mori_cs_doclink_resolve_bases(&work, ix->ents, ix->nents);
     memo_destroy(&memo);
     ix->oom = ix->oom || !ok;
     return ok;

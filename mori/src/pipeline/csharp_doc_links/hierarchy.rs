@@ -7,19 +7,13 @@ use super::{
     units::Unit,
 };
 use crate::ffi_output;
-use std::ffi::{CStr, c_char, c_int, c_void};
+use std::ffi::{CStr, c_int, c_void};
 use std::slice;
 
 #[repr(C)]
 struct Declaration {
     file: c_int,
     local: c_int,
-}
-
-#[repr(C)]
-struct Declarations {
-    rows: *const Declaration,
-    count: c_int,
 }
 
 #[repr(C)]
@@ -30,16 +24,6 @@ struct BaseWork {
     lookup: *const Lookup,
     memo: *mut c_void,
     allocate: unsafe extern "C" fn(*mut c_void, usize) -> *mut c_void,
-}
-
-#[repr(C)]
-struct BaseApi {
-    declarations: unsafe extern "C" fn(*const BaseWork, c_int) -> Declarations,
-    written: unsafe extern "C" fn(
-        *const BaseWork,
-        *const Declaration,
-    ) -> *const c_char,
-    allocate: unsafe extern "C" fn(*const BaseWork, c_int, usize) -> *mut c_int,
 }
 
 struct Parents {
@@ -103,33 +87,24 @@ fn zeroes(count: usize) -> Option<Vec<c_int>> {
 }
 
 struct BaseLists<'a> {
-    legacy: Option<&'a BaseApi>,
     work: &'a BaseWork,
     rows: *mut Entity,
 }
 
 impl BaseLists<'_> {
     fn declarations(&self, entity: c_int) -> &[Declaration] {
-        let (rows, count) = if let Some(api) = self.legacy {
-            let declarations = unsafe { (api.declarations)(self.work, entity) };
-            (declarations.rows, declarations.count)
-        } else {
-            // SAFETY: The completed entity index owns the declaration rows.
-            let row = unsafe { &*self.rows.add(entity as usize) };
-            (row.declarations.cast_const().cast(), row.declaration_count)
-        };
-        unsafe { initialized_rows(rows, count) }
+        // SAFETY: The completed entity index owns the declaration rows.
+        unsafe {
+            let row = &*self.rows.add(entity as usize);
+            initialized_rows(row.declarations.cast(), row.declaration_count)
+        }
     }
 
     fn written(&self, declaration: &Declaration) -> &[u8] {
-        let source = if let Some(api) = self.legacy {
-            unsafe { (api.written)(self.work, declaration) }
-        } else {
-            // SAFETY: Each declaration names a live type in the file table.
-            unsafe {
-                let file = self.work.files.add(declaration.file as usize);
-                (*(*file).types.add(declaration.local as usize)).bases
-            }
+        // SAFETY: Each declaration names a live type in the file table.
+        let source = unsafe {
+            let file = self.work.files.add(declaration.file as usize);
+            (*(*file).types.add(declaration.local as usize)).bases
         };
         if source.is_null() {
             &[]
@@ -140,19 +115,14 @@ impl BaseLists<'_> {
     }
 
     fn allocate(&self, entity: c_int, count: usize) -> Option<*mut c_int> {
-        let output = if let Some(api) = self.legacy {
-            unsafe { (api.allocate)(self.work, entity, count) }
-        } else {
-            let bytes = count.checked_mul(size_of::<c_int>())?;
-            let output =
-                unsafe { (self.work.allocate)(self.work.index, bytes) }.cast();
-            // SAFETY: The build owns the entity row and publishes its base storage.
-            unsafe {
-                let row = self.rows.add(entity as usize);
-                ffi_output::write(&raw mut (*row).bases, output);
-            }
-            output
-        };
+        let bytes = count.checked_mul(size_of::<c_int>())?;
+        let output =
+            unsafe { (self.work.allocate)(self.work.index, bytes) }.cast();
+        // SAFETY: The build owns the entity row and publishes its base storage.
+        unsafe {
+            let row = self.rows.add(entity as usize);
+            ffi_output::write(&raw mut (*row).bases, output);
+        }
         (!output.is_null()).then_some(output)
     }
 
@@ -275,16 +245,13 @@ fn mark_derived_open(openness: &Openness, entities: c_int) -> Option<()> {
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn mori_cs_doclink_resolve_bases(
-    legacy: *const BaseApi,
     work: *const BaseWork,
     rows: *mut Entity,
     entities: c_int,
 ) -> bool {
-    // SAFETY: The callbacks access the live index and using memo for this build.
-    let (legacy, work) = unsafe { (legacy.as_ref(), &*work) };
-    BaseLists { legacy, work, rows }
-        .resolve_all(entities)
-        .is_some()
+    // SAFETY: The caller supplies the live index tables and memo for this build.
+    let work = unsafe { &*work };
+    BaseLists { work, rows }.resolve_all(entities).is_some()
 }
 
 #[unsafe(no_mangle)]
