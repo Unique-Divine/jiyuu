@@ -13,6 +13,10 @@ pub(crate) struct KotlinContext {
 }
 
 unsafe extern "C" {
+    pub(crate) fn cbm_kotlin_eval_expression_type(
+        ctx: *mut KotlinContext,
+        node: &RawNode,
+    ) -> Type;
     pub(crate) fn cbm_kotlin_type_node_text(
         ctx: *mut KotlinContext,
         node: &RawNode,
