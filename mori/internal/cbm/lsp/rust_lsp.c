@@ -51,7 +51,6 @@ extern const char *cbm_rust_path_prelude(const char *name);
 extern void cbm_rust_path_strip_turbofish(char *path);
 extern void cbm_rust_path_strip_impl_args(char *path);
 extern bool cbm_rust_derefs_to_first_arg(const char *type_qn);
-static void rust_collect_bounds_from_text(RustLSPContext *ctx, const char *text);
 
 void rust_lsp_init(RustLSPContext *ctx, CBMArena *arena, const char *source, int source_len,
                    const CBMTypeRegistry *registry, const char *module_qn,
