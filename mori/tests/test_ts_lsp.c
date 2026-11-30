@@ -2528,7 +2528,7 @@ TEST(tslsp_registry_population_cross_signatures) {
 }
 
 static int check_cross_selection(bool project, const char *module, const char **types,
-                                 const char **functions) {
+                                 const char **functions, long remaining_budget) {
     CBMLSPDef defs[] = {
         {.label = "Class", .qualified_name = "file.First", .short_name = "First",
          .def_module_qn = "file", .lang = CBM_LANG_TYPESCRIPT, .field_defs = "id:number"},
@@ -2555,6 +2555,7 @@ static int check_cross_selection(bool project, const char *module, const char **
         cbm_ts_lsp_test_register_project_defs(&arena, &reg, defs, count);
     else
         cbm_ts_lsp_test_register_overlay_defs(&arena, &reg, defs, count, module);
+    ASSERT_EQ(cbm_ts_lsp_test_budget_remaining(), remaining_budget);
     int i = 0;
     for (; types[i]; i++) {
         ASSERT(i < reg.type_count);
@@ -2574,20 +2575,20 @@ static int check_cross_selection(bool project, const char *module, const char **
 TEST(tslsp_cross_selection_project) {
     const char *types[] = {"file.First", "file.Second", "EmptyModule", NULL};
     const char *funcs[] = {"lib.run", "file2.run", NULL};
-    return check_cross_selection(true, NULL, types, funcs);
+    return check_cross_selection(true, NULL, types, funcs, 9997);
 }
 
 TEST(tslsp_cross_selection_overlay) {
     const char *types[] = {"file.First", "file.Foreign", "file.Second", NULL};
     const char *funcs[] = {NULL};
-    return check_cross_selection(false, "file", types, funcs);
+    return check_cross_selection(false, "file", types, funcs, 9998);
 }
 
 TEST(tslsp_cross_selection_overlay_module_edges) {
     const char *empty_module_types[] = {"MissingModule", "EmptyModule", NULL};
     const char *no_rows[] = {NULL};
-    ASSERT_EQ(check_cross_selection(false, "", empty_module_types, no_rows), 0);
-    return check_cross_selection(false, NULL, no_rows, no_rows);
+    ASSERT_EQ(check_cross_selection(false, "", empty_module_types, no_rows, 10000), 0);
+    return check_cross_selection(false, NULL, no_rows, no_rows, 10000);
 }
 
 TEST(tslsp_project_build_filtered_and_sealed) {
