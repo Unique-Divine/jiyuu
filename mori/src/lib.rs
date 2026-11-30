@@ -845,6 +845,10 @@ mod c_dedup_set;
 mod c_first_type_index;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/c_adl.rs"]
+mod c_adl;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/c_chain_operand.rs"]
 mod c_chain_operand;
 

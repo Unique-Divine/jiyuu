@@ -580,9 +580,44 @@ static const char *c_resolve_name_to_func_qn(CLSPContext *ctx, const char *name)
     return c_lookup_function_name(ctx, name, false);
 }
 
+// Argument-dependent lookup uses the C expression evaluator for argument types.
+typedef struct {
+    CLSPContext *context;
+    CBMArena *arena;
+    const CBMTypeRegistry *registry;
+    const char *module_qn;
+    const char *(*argument_qn)(CLSPContext *, const TSNode *);
+} CLSPAdlLookup;
+
+extern const char *cbm_rust_c_adl_namespace(CBMArena *, const char *);
+extern const char *cbm_rust_c_adl_resolve(const CLSPAdlLookup *, const char *, TSNode);
+
+static const char *extract_namespace_from_qn(CBMArena *arena, const char *qn) {
+    return cbm_rust_c_adl_namespace(arena, qn);
+}
+
+static const char *c_adl_argument_qn(CLSPContext *ctx, const TSNode *argument) {
+    const CBMType *type = c_eval_expr_type(ctx, *argument);
+    return type_to_qn(c_simplify_type(ctx, type, false));
+}
+
+static const char *c_adl_resolve(CLSPContext *ctx, const char *name, TSNode call_node) {
+    if (!ctx->cpp_mode)
+        return NULL;
+    const CLSPAdlLookup lookup = {
+        .context = ctx,
+        .arena = ctx->arena,
+        .registry = ctx->registry,
+        .module_qn = ctx->module_qn,
+        .argument_qn = c_adl_argument_qn,
+    };
+    return cbm_rust_c_adl_resolve(&lookup, name, call_node);
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
 // --- ADL (Argument-Dependent Lookup) ---
 // Extract the namespace from a qualified name: "std.vector" → "std", "boost.asio.ip" → "boost.asio"
-static const char *extract_namespace_from_qn(CBMArena *arena, const char *qn) {
+static const char *extract_namespace_from_qn_c(CBMArena *arena, const char *qn) {
     if (!qn)
         return NULL;
     const char *dot = strrchr(qn, '.');
@@ -599,7 +634,7 @@ static const char *extract_namespace_from_qn(CBMArena *arena, const char *qn) {
 
 // ADL: resolve unqualified function call by searching namespaces of argument types.
 // E.g., swap(a, b) where a is std::string → look up std::swap.
-static const char *c_adl_resolve(CLSPContext *ctx, const char *name, TSNode call_node) {
+static const char *c_adl_resolve_c(CLSPContext *ctx, const char *name, TSNode call_node) {
     if (!ctx->cpp_mode || !name)
         return NULL;
 
@@ -625,7 +660,7 @@ static const char *c_adl_resolve(CLSPContext *ctx, const char *name, TSNode call
         if (!qn)
             continue;
 
-        const char *ns = extract_namespace_from_qn(ctx->arena, qn);
+        const char *ns = extract_namespace_from_qn_c(ctx->arena, qn);
         if (!ns)
             continue;
 
@@ -658,6 +693,16 @@ static const char *c_adl_resolve(CLSPContext *ctx, const char *name, TSNode call
 
     return NULL;
 }
+
+const char *cbm_c_lsp_test_adl_resolve(CLSPContext *ctx, const char *name, TSNode node,
+                                        bool legacy) {
+    return legacy ? c_adl_resolve_c(ctx, name, node) : c_adl_resolve(ctx, name, node);
+}
+
+const char *cbm_c_lsp_test_adl_namespace(CBMArena *arena, const char *qn, bool legacy) {
+    return legacy ? extract_namespace_from_qn_c(arena, qn) : extract_namespace_from_qn(arena, qn);
+}
+#endif
 
 #ifdef CBM_ENABLE_TEST_SEAMS
 const char *cbm_c_lsp_test_resolve_name(CLSPContext *ctx, const char *name, bool check_scope) {

@@ -28,7 +28,9 @@ struct NameLookup {
 }
 
 /// The row must be null or a live native registry row.
-unsafe fn qualified_name(row: *const RegisteredFunc) -> *const c_char {
+pub(crate) unsafe fn qualified_name(
+    row: *const RegisteredFunc,
+) -> *const c_char {
     // SAFETY: CBMRegisteredFunc starts with its qualified-name pointer.
     unsafe {
         row.cast::<*const c_char>()
