@@ -515,9 +515,9 @@ void cbm_php_add_doc_method(CBMTypeRegistry *reg, CBMArena *arena, const char *c
 
 /* Trait index layout shared with Rust. */
 struct php_trait_index {
-    CBMHashTable *by_receiver; /* receiver_type (borrowed) -> php_func_ids_t* */
+    CBMHashTable *by_receiver; /* Borrowed receiver name to Rust MethodIndices. */
     int indexed_upto;          /* reg->funcs[0, indexed_upto) are indexed */
-    bool failed;               /* allocation failed: callers use the full scan */
+    bool failed;               /* Allocation failure selects the Rust full scan. */
 };
 
 static void php_trait_index_free(struct php_trait_index *ix) {
@@ -527,9 +527,7 @@ static void php_trait_index_free(struct php_trait_index *ix) {
     }
 }
 
-/* Copy one method `src` of the trait into class_qn (see
- * flatten_trait_into_class). Reads src before registering, because
- * cbm_registry_add_func may move reg->funcs. */
+/* Copy row metadata before Rust appends methods that can move reg->funcs. */
 typedef struct {
     const char *receiver;
     const char *name;
