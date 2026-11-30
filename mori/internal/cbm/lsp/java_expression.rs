@@ -1,4 +1,4 @@
-//! Evaluate Java expression types while the native context owns evaluation depth.
+//! Evaluate Java expression types with the context's recursion limit.
 
 use std::ffi::{CStr, c_char, c_int, c_void};
 
@@ -9,6 +9,8 @@ use crate::go_eval::native::{
 use crate::java_access::cbm_type_is_unknown;
 use crate::java_type_node::{JavaContext, cbm_java_type_node_text};
 use crate::native_tree::{BorrowedNode, RawNode};
+
+const MAX_EVAL_DEPTH: c_int = 32;
 
 // Keep these values aligned with JavaExpressionAction in java_lsp.c.
 #[repr(i32)]
@@ -52,6 +54,37 @@ unsafe fn operator<'a>(
 
 /// # Safety
 ///
+/// C lends a live context, its depth slot and arena, and a non-null node
+/// belonging to the current tree. Non-null class names are arena strings.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_java_eval_expression_guarded(
+    ctx: *mut JavaContext,
+    arena: *mut c_void,
+    node: &RawNode,
+    class_qn: *const c_char,
+    super_qn: *const c_char,
+    depth: *mut c_int,
+) -> Type {
+    // SAFETY: The depth slot is raw because evaluating a child reenters
+    // this guard through the same native context.
+    unsafe {
+        if *depth >= MAX_EVAL_DEPTH {
+            return cbm_type_unknown();
+        }
+        *depth += 1;
+        let result =
+            cbm_java_eval_expression(ctx, arena, node, class_qn, super_qn);
+        *depth -= 1;
+        if result.is_null() {
+            cbm_type_unknown()
+        } else {
+            result
+        }
+    }
+}
+
+/// # Safety
+///
 /// C lends the context, arena, and a non-null node belonging to its tree.
 /// Non-null class name pointers are arena C strings.
 #[unsafe(no_mangle)]
@@ -62,7 +95,7 @@ unsafe extern "C" fn cbm_java_eval_expression(
     class_qn: *const c_char,
     super_qn: *const c_char,
 ) -> Type {
-    // SAFETY: The C entry point checks the node and depth. All child nodes
+    // SAFETY: The entry point checks the node and depth. All child nodes
     // borrow the same live tree and the native constructors copy their names.
     unsafe {
         let node = BorrowedNode::from_root(node);

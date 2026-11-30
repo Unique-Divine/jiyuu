@@ -41,7 +41,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define JAVA_LSP_MAX_EVAL_DEPTH 32
 #define JAVA_LSP_MAX_STMT_DEPTH 256
 #define JAVA_LSP_MAX_WALK_DEPTH 512
 #define JAVA_LSP_MAX_INHERIT_HOPS 32
@@ -348,9 +347,9 @@ enum JavaExpressionAction {
     JAVA_EXPR_METHOD,
 };
 
-extern const CBMType *cbm_java_eval_expression(JavaLSPContext *ctx, CBMArena *arena,
-                                               const TSNode *node, const char *class_qn,
-                                               const char *super_qn);
+extern const CBMType *cbm_java_eval_expression_guarded(
+    JavaLSPContext *ctx, CBMArena *arena, const TSNode *node, const char *class_qn,
+    const char *super_qn, int *depth);
 const CBMType *cbm_java_eval_expression_action(JavaLSPContext *ctx, const TSNode *node, int action);
 
 const CBMType *cbm_java_eval_expression_action(JavaLSPContext *ctx, const TSNode *node, int action) {
@@ -371,7 +370,19 @@ const CBMType *cbm_java_eval_expression_action(JavaLSPContext *ctx, const TSNode
     }
 }
 
-const CBMType *java_eval_expr_type(JavaLSPContext *ctx, TSNode node) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+#define JAVA_LSP_MAX_EVAL_DEPTH 32
+
+extern const CBMType *cbm_java_eval_expression(JavaLSPContext *ctx, CBMArena *arena,
+                                               const TSNode *node, const char *class_qn,
+                                               const char *super_qn);
+static _Thread_local bool java_use_c_eval_depth;
+
+void cbm_java_test_use_c_eval_depth(bool use_c) {
+    java_use_c_eval_depth = use_c;
+}
+
+static const CBMType *java_eval_expr_type_c(JavaLSPContext *ctx, TSNode node) {
     if (ts_node_is_null(node) || ctx->eval_depth >= JAVA_LSP_MAX_EVAL_DEPTH)
         return cbm_type_unknown();
     ctx->eval_depth++;
@@ -379,6 +390,18 @@ const CBMType *java_eval_expr_type(JavaLSPContext *ctx, TSNode node) {
                                                      ctx->enclosing_class_qn, ctx->enclosing_super_qn);
     ctx->eval_depth--;
     return result ? result : cbm_type_unknown();
+}
+#endif
+
+const CBMType *java_eval_expr_type(JavaLSPContext *ctx, TSNode node) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (java_use_c_eval_depth)
+        return java_eval_expr_type_c(ctx, node);
+#endif
+    if (ts_node_is_null(node))
+        return cbm_type_unknown();
+    return cbm_java_eval_expression_guarded(ctx, ctx->arena, &node, ctx->enclosing_class_qn,
+                                             ctx->enclosing_super_qn, &ctx->eval_depth);
 }
 
 typedef struct {

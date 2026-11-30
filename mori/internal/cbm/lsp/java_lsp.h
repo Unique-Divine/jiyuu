@@ -135,6 +135,9 @@ void java_lsp_populate_fields(JavaLSPContext *ctx, CBMTypeRegistry *reg, TSNode 
 /* Evaluate the type of an arbitrary Java expression node. May return
  * cbm_type_unknown(); never returns NULL. */
 const CBMType *java_eval_expr_type(JavaLSPContext *ctx, TSNode node);
+#ifdef CBM_ENABLE_TEST_SEAMS
+void cbm_java_test_use_c_eval_depth(bool use_c);
+#endif
 
 /* Convert a Java type AST node (type_identifier, generic_type, array_type,
  * scoped_type_identifier, void_type, integral_type, ...) into a CBMType. */
