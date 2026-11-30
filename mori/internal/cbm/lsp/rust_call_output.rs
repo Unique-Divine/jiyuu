@@ -102,6 +102,40 @@ impl Output {
     }
 
     /// # Safety
+    /// The caller lends the context and all names in the row.
+    unsafe fn emit_resolved(
+        &self,
+        ctx: *mut c_void,
+        callee: &CStr,
+        strategy: Name,
+        confidence: f32,
+        reason: Name,
+    ) {
+        if !self.has_resolved_calls || self.caller.is_null() {
+            return;
+        }
+        // SAFETY: The output context and strings are live through both writes.
+        unsafe {
+            self.push_resolution(
+                ctx,
+                Resolution {
+                    caller: self.caller,
+                    callee: callee.as_ptr(),
+                    strategy,
+                    reason,
+                    confidence,
+                    kind: 0,
+                    site_start: self.site_start,
+                    site_end: self.site_end,
+                },
+            );
+            if self.inject_synthetic && self.has_site() {
+                self.inject_carrier(ctx, callee);
+            }
+        }
+    }
+
+    /// # Safety
     /// The context and all non-null row strings stay live as long as the output.
     unsafe fn push_resolution(&self, ctx: *mut c_void, row: Resolution) {
         if self.has_resolved_calls && !self.caller.is_null() {
@@ -177,7 +211,7 @@ unsafe extern "C" fn cbm_rust_inject_synthetic_call(
 /// The caller lends a live context and non-null C strings for the duration
 /// of the lookup, plus exclusive access to its synthetic call array.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_ensure_macro_carrier(
+pub(super) unsafe extern "C" fn cbm_rust_ensure_macro_carrier(
     ctx: *mut c_void,
     name: Name,
     callee: Name,
@@ -222,7 +256,7 @@ unsafe extern "C" fn cbm_rust_ensure_macro_carrier(
 /// # Safety
 /// The context and any non-null strings stay live as long as the output list.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_emit_resolved(
+pub(super) unsafe extern "C" fn cbm_rust_emit_resolved(
     ctx: *mut c_void,
     callee: Name,
     strategy: Name,
@@ -234,25 +268,37 @@ unsafe extern "C" fn cbm_rust_emit_resolved(
     }
     // SAFETY: The context lends writable output lists and live strings.
     unsafe {
-        let output = cbm_rust_output_view(ctx);
-        if !output.has_resolved_calls || output.caller.is_null() {
-            return;
-        }
-        output.push_resolution(
+        cbm_rust_output_view(ctx).emit_resolved(
             ctx,
-            Resolution {
-                caller: output.caller,
-                callee,
-                strategy,
-                reason,
-                confidence,
-                kind: 0,
-                site_start: output.site_start,
-                site_end: output.site_end,
-            },
+            CStr::from_ptr(callee),
+            strategy,
+            confidence,
+            reason,
         );
-        if output.inject_synthetic && output.has_site() {
-            output.inject_carrier(ctx, CStr::from_ptr(callee));
+    }
+}
+
+/// # Safety
+/// The caller lends a live context and the resolved operator's arena-owned name.
+pub(super) unsafe fn emit_operator(
+    ctx: *mut c_void,
+    callee: &CStr,
+    range: Option<(u32, u32)>,
+    inject_calls: c_int,
+) {
+    // SAFETY: The context owns both outputs and the callee stays live.
+    unsafe {
+        let mut output = cbm_rust_output_view(ctx);
+        (output.site_start, output.site_end) = range.unwrap_or_default();
+        output.emit_resolved(
+            ctx,
+            callee,
+            ffi_output::c_str(c"lsp_operator_trait"),
+            0.88,
+            std::ptr::null(),
+        );
+        if range.is_some() && inject_calls == 0 {
+            output.inject_carrier(ctx, callee);
         }
     }
 }
@@ -260,7 +306,7 @@ unsafe extern "C" fn cbm_rust_emit_resolved(
 /// # Safety
 /// The context and any non-null strings stay live as long as the output list.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_emit_unresolved(
+pub(super) unsafe extern "C" fn cbm_rust_emit_unresolved(
     ctx: *mut c_void,
     expression: Name,
     reason: Name,
@@ -294,7 +340,7 @@ unsafe extern "C" fn cbm_rust_emit_unresolved(
 /// # Safety
 /// The context and any non-null strings stay live as long as the output list.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_emit_reference(
+pub(super) unsafe extern "C" fn cbm_rust_emit_reference(
     ctx: *mut c_void,
     callee: Name,
     reason: Name,

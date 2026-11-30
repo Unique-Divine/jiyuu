@@ -29,7 +29,7 @@ unsafe extern "C" {
         registry: *const TypeRegistry,
         name: *const c_char,
     ) -> *const RegisteredType;
-    fn cbm_registry_lookup_method_aliased(
+    pub(super) fn cbm_registry_lookup_method_aliased(
         registry: *const TypeRegistry,
         owner: *const c_char,
         name: *const c_char,
