@@ -2811,7 +2811,39 @@ TEST(pylsp_receivers_iterable) {
         "        key.check()\n"
         "        value.work()\n"
         "    for item in gen(): item.work()\n";
-    return check_receiver_types(source, "use", "Value.work");
+    static const struct {
+        const char *expression;
+        const char *callee;
+    } expected[] = {
+        {"key.check()", "test.main.Key.check"},
+        {"key.check()", "test.main.Key.check"},
+        {"value.work()", "test.main.Value.work"},
+        {"item.work()", "test.main.Value.work"},
+    };
+    CBMFileResult *result = extract_py(source);
+    ASSERT_NOT_NULL(result);
+    ASSERT(!result->has_error && !result->lsp_skipped);
+    int seen = 0;
+    const char *remaining = source;
+    int count = (int)(sizeof(expected) / sizeof(*expected));
+    for (int i = 0; i < result->resolved_calls.count; i++) {
+        const CBMResolvedCall *row = &result->resolved_calls.items[i];
+        if (!row->callee_qn || (strcmp(row->callee_qn, "test.main.Key.check") != 0 &&
+                               strcmp(row->callee_qn, "test.main.Value.work") != 0))
+            continue;
+        ASSERT_LT(seen, count);
+        const char *site = strstr(remaining, expected[seen].expression);
+        ASSERT_NOT_NULL(site);
+        size_t length = strlen(expected[seen].expression);
+        uint32_t start = (uint32_t)(site - source);
+        ASSERT_EQ(check_invocation_row(row, "test.main.use", expected[seen].callee, start,
+                                       start + length), 0);
+        remaining = site + length;
+        seen++;
+    }
+    ASSERT_EQ(seen, count);
+    cbm_free_result(result);
+    PASS();
 }
 
 TEST(pylsp_receivers_mro_growth) {
