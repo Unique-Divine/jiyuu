@@ -4502,6 +4502,19 @@ static int check_invocation_metadata(const CBMResolvedCall *row, const char *str
     PASS();
 }
 
+static int check_syntactic_call(const CBMCall *row, const char *caller, const char *source,
+                                uint32_t start, uint32_t end) {
+    size_t name_length = end - start - (sizeof("()") - 1);
+    ASSERT_STR_EQ(row->enclosing_func_qn, caller);
+    ASSERT_NOT_NULL(row->callee_name);
+    ASSERT_EQ(strlen(row->callee_name), name_length);
+    ASSERT_EQ(strncmp(row->callee_name, source + start, name_length), 0);
+    ASSERT_EQ(row->site_start_byte, start);
+    ASSERT_EQ(row->site_end_byte, end);
+    ASSERT_FALSE(row->requires_lsp_resolution);
+    PASS();
+}
+
 static int check_expression_chain_rows(const CBMFileResult *result, const char *source,
                                         bool receiver, int links) {
     ASSERT_NOT_NULL(result);
@@ -4511,15 +4524,22 @@ static int check_expression_chain_rows(const CBMFileResult *result, const char *
     // The C parity fixture at d6704d42 emitted 254 B.a rows for the 300-link receiver.
     const int receiver_methods = 254;
     ASSERT_EQ(calls->count, receiver ? receiver_methods + 3 : links + 2);
+    ASSERT_EQ(result->calls.count, receiver ? links + 3 : 3);
+    const CBMCall *syntactic = result->calls.items;
     const char *chain = strstr(source, receiver ? "b.a()" : "a + a");
     ASSERT_NOT_NULL(chain);
     uint32_t start = (uint32_t)(chain - source);
     if (receiver) {
         uint32_t end = start + 1 + (uint32_t)links * (sizeof(".a()") - 1);
-        ASSERT_EQ(check_invocation_row(row, "test.main.chain", "test.main.B.done", start,
-                                      end + sizeof(".done()") - 1), 0);
+        uint32_t terminal_end = end + sizeof(".done()") - 1;
+        ASSERT_EQ(check_syntactic_call(syntactic++, "test.main.chain", source, start, terminal_end), 0);
+        ASSERT_EQ(check_invocation_row(row, "test.main.chain", "test.main.B.done", start, terminal_end),
+                  0);
         ASSERT_EQ(check_invocation_metadata(row++, "lsp_method", NULL, 0.90f), 0);
-        for (int i = 0; i < receiver_methods; i++, end -= sizeof(".a()") - 1) {
+        for (int i = 0; i < links; i++, end -= sizeof(".a()") - 1) {
+            ASSERT_EQ(check_syntactic_call(syntactic++, "test.main.chain", source, start, end), 0);
+            if (i >= receiver_methods)
+                continue;
             ASSERT_EQ(check_invocation_row(row, "test.main.chain", "test.main.B.a", start, end), 0);
             ASSERT_EQ(check_invocation_metadata(row++, "lsp_method", NULL, 0.90f), 0);
         }
@@ -4533,6 +4553,8 @@ static int check_expression_chain_rows(const CBMFileResult *result, const char *
         const char *terminal = strstr(source, "x.done()");
         ASSERT_NOT_NULL(terminal);
         start = (uint32_t)(terminal - source);
+        ASSERT_EQ(check_syntactic_call(syntactic++, "test.main.deep", source, start,
+                                      start + sizeof("x.done()") - 1), 0);
         ASSERT_EQ(check_invocation_row(row, "test.main.deep", "test.main.V.done", start,
                                       start + sizeof("x.done()") - 1), 0);
         ASSERT_EQ(check_invocation_metadata(row++, "lsp_method", NULL, 0.90f), 0);
@@ -4540,12 +4562,16 @@ static int check_expression_chain_rows(const CBMFileResult *result, const char *
     const char *constructor = strstr(source, "S()");
     ASSERT_NOT_NULL(constructor);
     start = (uint32_t)(constructor - source);
+    ASSERT_EQ(check_syntactic_call(syntactic++, "test.main.run", source, start,
+                                  start + sizeof("S()") - 1), 0);
     ASSERT_EQ(check_invocation_row(row, "test.main.run", "test.main.S", start,
                                   start + sizeof("S()") - 1), 0);
     ASSERT_EQ(check_invocation_metadata(row++, "lsp_constructor", NULL, 0.85f), 0);
     const char *method = strstr(source, "s.m()");
     ASSERT_NOT_NULL(method);
     start = (uint32_t)(method - source);
+    ASSERT_EQ(check_syntactic_call(syntactic, "test.main.run", source, start,
+                                  start + sizeof("s.m()") - 1), 0);
     ASSERT_EQ(check_invocation_row(row, "test.main.run", "test.main.S.m", start,
                                   start + sizeof("s.m()") - 1), 0);
     ASSERT_EQ(check_invocation_metadata(row, "lsp_method", NULL, 0.90f), 0);
