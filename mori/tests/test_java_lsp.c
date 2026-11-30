@@ -4494,6 +4494,134 @@ static bool jlsp_equal_file_call(const CBMResolvedCall *a, const CBMResolvedCall
            a->source_origin == b->source_origin;
 }
 
+extern void cbm_java_resolve_calls_in_node(JavaLSPContext *ctx, const TSNode *node);
+extern void cbm_java_resolve_calls_in_node_c(JavaLSPContext *ctx, const TSNode *node);
+
+typedef struct {
+    const char *body;
+    const char *kind;
+    int depth;
+    int call_count;
+    const char *sites[2];
+    const char *callees[2];
+} JavaCallWalkEntryCase;
+
+static int jlsp_check_call_walk_entry(JavaLSPContext *ctx, const TSNode *node,
+                                       const JavaCallWalkEntryCase *fixture,
+                                       void (*resolve)(JavaLSPContext *, const TSNode *)) {
+    CBMScope *scope = ctx->current_scope;
+    ctx->enclosing_class_qn = "fixture.Main";
+    ctx->enclosing_method_qn = "fixture.Main.run";
+    ctx->walk_depth = fixture->depth;
+    cbm_scope_bind(scope, "t", cbm_type_named(ctx->arena, "fixture.Target"));
+    resolve(ctx, node);
+    ASSERT(ctx->current_scope == scope);
+    ASSERT_EQ(fixture->depth, ctx->walk_depth);
+    ASSERT_EQ(0, ctx->statement_depth);
+    ASSERT_EQ(0, ctx->eval_depth);
+    ASSERT_EQ(1, scope->binding_count);
+    ASSERT_EQ(fixture->call_count, ctx->resolved_calls->count);
+    for (int i = 0; i < fixture->call_count; i++) {
+        const CBMResolvedCall *call = &ctx->resolved_calls->items[i];
+        const char *site = fixture->sites[i];
+        ASSERT_STR_EQ(ctx->enclosing_method_qn, call->caller_qn);
+        ASSERT_STR_EQ(fixture->callees[i], call->callee_qn);
+        ASSERT_STR_EQ("lsp_type_dispatch", call->strategy);
+        ASSERT(call->confidence == 0.95f);
+        ASSERT_NULL(call->reason);
+        ASSERT_NULL(call->callee_sig);
+        ASSERT_EQ(CBM_RESOLVED_INVOCATION, call->kind);
+        ASSERT_EQ(CBM_SOURCE_ORIGIN_RAW, call->source_origin);
+        ASSERT_LTE(call->site_end_byte, (uint32_t)ctx->source_len);
+        ASSERT_EQ(strlen(site), call->site_end_byte - call->site_start_byte);
+        ASSERT_MEM_EQ(site, ctx->source + call->site_start_byte, strlen(site));
+    }
+    return 0;
+}
+
+TEST(jlsp_call_walk_entry_parity) {
+    const char *target = "fixture.Target";
+    const char *hit = "fixture.Target.hit";
+    const char *other = "fixture.Target.other";
+    const char *accept = "fixture.Main.accept";
+    const JavaCallWalkEntryCase cases[] = {
+        {"", "block", 0, 0, {NULL}, {NULL}},
+        {"t.hit();", "method_invocation", 0, 1, {"t.hit()"}, {hit}},
+        {"t.hit();", "expression_statement", 510, 1, {"t.hit()"}, {hit}},
+        {"t.hit();", "expression_statement", 511, 0, {NULL}, {NULL}},
+        {"t.hit();", "method_invocation", 511, 1, {"t.hit()"}, {hit}},
+        {"t.hit();", "method_invocation", 512, 0, {NULL}, {NULL}},
+        {"t.hit();", "method_invocation", 513, 0, {NULL}, {NULL}},
+        {"Target local = t; local.hit(); t.other();", "block", 0, 2,
+         {"local.hit()", "t.other()"}, {hit, other}},
+        {"try {} catch (Target err) { err.hit(); }", "catch_clause", 0, 1, {"err.hit()"}, {hit}},
+        {"accept(x -> x.hit());", "method_invocation", 0, 2,
+         {"accept(x -> x.hit())", "x.hit()"}, {accept, hit}},
+    };
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT(ts_parser_set_language(parser, tree_sitter_java()));
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry reg;
+    cbm_registry_init(&reg, &arena);
+    cbm_registry_add_type(&reg, (CBMRegisteredType){
+        .qualified_name = target, .short_name = "Target", .namespace_qn = "fixture",
+    });
+    const CBMType *value = cbm_type_named(&arena, target);
+    const CBMType *consumer = cbm_type_template(&arena, "java.util.function.Consumer", &value, 1);
+    const CBMType *params[] = {consumer, NULL};
+    const CBMType *no_params = cbm_type_func(&arena, NULL, NULL, NULL);
+    cbm_registry_add_func(&reg, (CBMRegisteredFunc){
+        .qualified_name = hit, .receiver_type = target, .short_name = "hit", .signature = no_params,
+    });
+    cbm_registry_add_func(&reg, (CBMRegisteredFunc){
+        .qualified_name = other, .receiver_type = target, .short_name = "other",
+        .signature = no_params,
+    });
+    cbm_registry_add_func(&reg, (CBMRegisteredFunc){
+        .qualified_name = accept, .receiver_type = "fixture.Main", .short_name = "accept",
+        .signature = cbm_type_func(&arena, NULL, params, NULL),
+    });
+    cbm_registry_finalize(&reg);
+    size_t count = sizeof(cases) / sizeof(cases[0]);
+    int failed = 0;
+    for (size_t i = 0; i < count; i++) {
+        char source[160];
+        int len = snprintf(source, sizeof(source), "class Main { void run(Target t) { %s } }",
+                           cases[i].body);
+        ASSERT_GTE(len, 0);
+        ASSERT_LT((size_t)len, sizeof(source));
+        TSTree *tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)len);
+        ASSERT_NOT_NULL(tree);
+        TSNode root = ts_tree_root_node(tree);
+        ASSERT_FALSE(ts_node_has_error(root));
+        TSNode node = jlsp_find_statement(root, cases[i].kind);
+        ASSERT_FALSE(ts_node_is_null(node));
+        CBMResolvedCallArray calls = {0}, c_calls = {0};
+        JavaLSPContext ctx, c_ctx;
+        java_lsp_init(&ctx, &arena, source, len, &reg, "fixture", "fixture", &calls);
+        java_lsp_init(&c_ctx, &arena, source, len, &reg, "fixture", "fixture", &c_calls);
+        int c_result = jlsp_check_call_walk_entry(&c_ctx, &node, &cases[i],
+                                                   cbm_java_resolve_calls_in_node_c);
+        int result = jlsp_check_call_walk_entry(&ctx, &node, &cases[i],
+                                                 cbm_java_resolve_calls_in_node);
+        bool matches = !c_result && !result && calls.count == c_calls.count;
+        for (int j = 0; matches && j < calls.count; j++)
+            matches = jlsp_equal_file_call(&calls.items[j], &c_calls.items[j]);
+        if (!matches) {
+            printf("\n  Java call walk entry case %zu differed\n", i);
+            failed++;
+        }
+        ts_tree_delete(tree);
+    }
+    cbm_arena_destroy(&arena);
+    ts_parser_delete(parser);
+    ASSERT_EQ(0, failed);
+    printf("\n  Compared %zu Java call walk entry cases in C and Rust.\n", count);
+    PASS();
+}
+
 extern const CBMType **cbm_java_file_signature_params(CBMArena *arena, const char **texts,
                                                       int count, const char *parent,
                                                       const char *module,
@@ -6285,6 +6413,7 @@ void suite_java_lsp(void) {
     RUN_TEST(jlsp_lambda_carrier_regression);
     RUN_TEST(jlsp_method_reference_regression);
     RUN_TEST(jlsp_call_walk_regression);
+    RUN_TEST(jlsp_call_walk_entry_parity);
     RUN_TEST(jlsp_file_defs_regression);
     RUN_TEST(jlsp_signature_params_regression);
     RUN_TEST(jlsp_signature_patch_regression);
