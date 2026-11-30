@@ -1310,15 +1310,6 @@ pub(crate) unsafe extern "C" fn mori_rust_doc_collapse(
     index.collapse(out);
 }
 
-/// The item ID belongs to the supplied index.
-#[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn mori_rust_doc_alias_end(
-    index: &LookupIndex,
-    item: c_int,
-) -> Entity {
-    index.alias_end(item)
-}
-
 /// The input is a NUL-terminated path segment.
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn mori_rust_doc_is_primitive(name: Name) -> bool {
