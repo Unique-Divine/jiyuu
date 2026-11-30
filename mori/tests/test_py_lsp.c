@@ -4533,7 +4533,7 @@ static int check_invocation_metadata(const CBMResolvedCall *row, const char *str
     ASSERT_STR_EQ(row->reason, reason);
     ASSERT_NULL(row->callee_sig);
     ASSERT_EQ(row->source_origin, CBM_SOURCE_ORIGIN_RAW);
-    ASSERT_FLOAT_EQ(row->confidence, confidence, 0.0f);
+    ASSERT(row->confidence == confidence);
     PASS();
 }
 
