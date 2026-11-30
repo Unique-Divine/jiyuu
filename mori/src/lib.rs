@@ -809,6 +809,14 @@ mod rust_local_refine;
 mod rust_cross_defs;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/rust_run.rs"]
+mod rust_run;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/rust_batch.rs"]
+mod rust_batch;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/rust_call_output.rs"]
 mod rust_call_output;
 

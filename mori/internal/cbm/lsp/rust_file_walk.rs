@@ -299,7 +299,10 @@ impl File {
 /// # Safety
 /// The native context and root must borrow the same live source.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_process_file(ctx: *mut c_void, root: &RawNode) {
+pub(super) unsafe extern "C" fn cbm_rust_process_file(
+    ctx: *mut c_void,
+    root: &RawNode,
+) {
     if ctx.is_null() || root.is_null() {
         return;
     }
