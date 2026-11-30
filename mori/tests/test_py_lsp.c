@@ -1219,8 +1219,11 @@ TEST(pylsp_fields_sealed_overlay_growth) {
         &arena, source, (int)strlen(source), "test.main", reg, NULL, NULL, 0, NULL, &result, NULL));
     const char *expressions[] = {"self.field0.work()", "self.field16.work()"};
     int calls = 0;
+    int target_count = 0;
     for (int i = 0; i < result.count; i++) {
         const CBMResolvedCall *row = &result.items[i];
+        if (row->callee_qn && strcmp(row->callee_qn, "test.main.Item.work") == 0)
+            target_count++;
         if (!row->caller_qn || strcmp(row->caller_qn, "test.main.Owner.use") != 0)
             continue;
         ASSERT_LT(calls, 2);
@@ -1232,6 +1235,7 @@ TEST(pylsp_fields_sealed_overlay_growth) {
         calls++;
     }
     ASSERT_EQ(calls, 2);
+    ASSERT_EQ(target_count, 2);
     ASSERT_NULL(owner->field_names);
     ASSERT_NULL(owner->field_types);
     cbm_arena_destroy(&arena);
@@ -2137,6 +2141,9 @@ typedef struct {
     const char *anchor;
     size_t span;
     CBMResolvedKind kind;
+    const char *strategy;
+    const char *reason;
+    float confidence;
 } PyImportCall;
 
 static int check_import_lookup(const char *source, const char **names, const char **qns,
@@ -2164,6 +2171,11 @@ static int check_import_lookup(const char *source, const char **names, const cha
         ASSERT_STR_EQ(row->caller_qn, "project.use.use");
         ASSERT_STR_EQ(row->callee_qn, expected[i].callee);
         ASSERT_EQ(row->kind, expected[i].kind);
+        ASSERT_STR_EQ(row->strategy, expected[i].strategy);
+        ASSERT_STR_EQ(row->reason, expected[i].reason);
+        ASSERT_NULL(row->callee_sig);
+        ASSERT_EQ(row->source_origin, CBM_SOURCE_ORIGIN_RAW);
+        ASSERT_FLOAT_EQ(row->confidence, expected[i].confidence, 0.0f);
         ASSERT_EQ(row->site_start_byte, (uint32_t)(site - source));
         ASSERT_EQ(row->site_end_byte, row->site_start_byte + (uint32_t)expected[i].span);
     }
@@ -2180,7 +2192,7 @@ TEST(pylsp_import_lookup_dotted_root) {
     const char *qns[] = {"os.path"};
     const PyImportCall expected[] = {
         {"os.path.join", "os.path.join('a', 'b')", sizeof("os.path.join('a', 'b')") - 1,
-         CBM_RESOLVED_INVOCATION},
+         CBM_RESOLVED_INVOCATION, "lsp_module_attr", NULL, 0.92f},
     };
     return check_import_lookup("import os.path\ndef use(): return os.path.join('a', 'b')\n",
                                names, qns, 1, expected, 1);
@@ -2190,8 +2202,10 @@ TEST(pylsp_import_lookup_named_alias) {
     const char *names[] = {"target"};
     const char *qns[] = {"project.target"};
     const PyImportCall expected[] = {
-        {"project.target.handler", "target)", sizeof("target") - 1, CBM_RESOLVED_CALL_REFERENCE},
-        {"project.use.accept", "accept(target)", sizeof("accept(target)") - 1, CBM_RESOLVED_INVOCATION},
+        {"project.target.handler", "target)", sizeof("target") - 1,
+         CBM_RESOLVED_CALL_REFERENCE, "lsp_callable_alias", "target", 0.97f},
+        {"project.use.accept", "accept(target)", sizeof("accept(target)") - 1,
+         CBM_RESOLVED_INVOCATION, "lsp_direct", NULL, 0.95f},
     };
     return check_import_lookup("from target import handler as target\n"
                                "def accept(fn): pass\n"
@@ -2203,7 +2217,8 @@ TEST(pylsp_import_lookup_conflicting_forms) {
     const char *names[] = {"callback", "callback"};
     const char *qns[] = {"project.target", "project.target.handler"};
     const PyImportCall expected[] = {
-        {"project.use.accept", "accept(callback)", sizeof("accept(callback)") - 1, CBM_RESOLVED_INVOCATION},
+        {"project.use.accept", "accept(callback)", sizeof("accept(callback)") - 1,
+         CBM_RESOLVED_INVOCATION, "lsp_direct", NULL, 0.95f},
     };
     return check_import_lookup("from target import handler as callback\n"
                                "import target.handler as callback\n"
@@ -6234,6 +6249,18 @@ static int check_output_transaction(const char *source, int seeded, int fail_aft
         ASSERT_EQ(syntactic.count, 2);
         const CBMResolvedCall *upgraded = &resolved.items[seeded - 1];
         uint32_t start = (uint32_t)(occurrence - source);
+        const CBMCall *prior_carrier = &syntactic.items[0];
+        ASSERT_STR_EQ(prior_carrier->callee_name, "prior.carrier");
+        ASSERT_NULL(prior_carrier->enclosing_func_qn);
+        ASSERT_EQ(prior_carrier->site_start_byte, 0);
+        ASSERT_EQ(prior_carrier->site_end_byte, 0);
+        ASSERT_FALSE(prior_carrier->requires_lsp_resolution);
+        const CBMCall *operator_carrier = &syntactic.items[1];
+        ASSERT_STR_EQ(operator_carrier->callee_name, "__add__");
+        ASSERT_STR_EQ(operator_carrier->enclosing_func_qn, "test.main");
+        ASSERT_EQ(operator_carrier->site_start_byte, start);
+        ASSERT_EQ(operator_carrier->site_end_byte, start + strlen(site));
+        ASSERT_TRUE(operator_carrier->requires_lsp_resolution);
         ASSERT_EQ(check_invocation_row(upgraded, "test.main", "test.main.S.__add__",
                                        start, start + strlen(site)), 0);
         ASSERT(upgraded->confidence > 0.1f);
