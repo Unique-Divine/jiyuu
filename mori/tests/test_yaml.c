@@ -1127,7 +1127,7 @@ static bool k8s_regression_fixture(const char *fixture, const char *source, CBML
         size_t used = 0;
         for (int i = 0; i < result->k8s_facts.count; i++) {
             const CBMK8sFact *fact = &result->k8s_facts.items[i];
-            if (fact->kind != CBM_K8S_FACT_ROUTE) {
+            if (fact->fact != CBM_K8S_FACT_ROUTE) {
                 continue;
             }
             int n = snprintf(routes + used, sizeof(routes) - used, "%s\n",
