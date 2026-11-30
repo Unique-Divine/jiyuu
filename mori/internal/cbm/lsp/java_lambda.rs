@@ -6,6 +6,7 @@ use std::ptr::null;
 use crate::go_eval::native::{
     Type, TypeView, cbm_type_builtin, cbm_type_unknown, view_type,
 };
+use crate::java_call_walk::cbm_java_resolve_calls_in_node;
 use crate::java_expression::{Action, cbm_java_eval_expression_action};
 use crate::java_method::{
     MethodReceiver, cbm_java_method_receiver, cbm_java_method_signature,
@@ -18,10 +19,6 @@ use crate::java_type_node::{
 };
 use crate::native_tree::{BorrowedNode, RawNode};
 use crate::native_type_registry::{Arena, RegisteredFunc, cbm_arena_alloc};
-
-unsafe extern "C" {
-    fn cbm_java_resolve_lambda_body(ctx: *mut JavaContext, node: &RawNode);
-}
 
 pub(crate) fn sam_arity(name: &[u8]) -> Option<c_int> {
     match name {
@@ -317,7 +314,7 @@ pub(crate) unsafe extern "C" fn cbm_java_bind_lambda_args(
                     _ => {}
                 }
             }
-            cbm_java_resolve_lambda_body(ctx, body.as_raw());
+            cbm_java_resolve_calls_in_node(ctx, body.as_raw());
             *scope = saved;
             handled |= 1 << index;
         }
