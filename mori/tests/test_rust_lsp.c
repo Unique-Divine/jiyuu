@@ -8881,21 +8881,22 @@ TEST(rustlsp_body_walk_regression) {
     const struct {
         const char *source;
         int target_calls;
+        int carriers;
         int starting_steps;
     } cases[] = {
-        {"", 0, 0},
-        {"fn run() {}", 0, 0},
-        {"fn run() { first(); first(); }", 2, 0},
-        {"fn run() { let _name = { first(); first() }; { first(); } }", 3, 0},
-        {"fn run() { if ready { first(); } else { first(); } while ready { first(); } }", 3, 0},
+        {"", 0, 0, 0},
+        {"fn run() {}", 0, 0, 0},
+        {"fn run() { first(); first(); }", 2, 0, 0},
+        {"fn run() { let _name = { first(); first() }; { first(); } }", 3, 0, 0},
+        {"fn run() { if ready { first(); } else { first(); } while ready { first(); } }", 3, 0, 0},
         {"fn run() { if let Some(name) = maybe { first(); } "
-         "while let Some(name) = maybe { first(); } }", 2, 0},
+         "while let Some(name) = maybe { first(); } }", 2, 0, 0},
         {"fn run() { for name in values { first(); } "
-         "let _ = |param| { first(); }; match maybe { Some(y) => first(), _ => first() }; }", 4, 0},
-        {"fn run() { let _ = (1 + first(), values[first()]); &(first()); }", 3, 0},
-        {"fn run() { println!(\"{}\", first()); }", 1, 0},
-        {"fn run() { first(); }", 0, 200000},
-        {"fn run() { first(); }", 0, 200001},
+         "let _ = |param| { first(); }; match maybe { Some(y) => first(), _ => first() }; }", 4, 0, 0},
+        {"fn run() { let _ = (1 + first(), values[first()]); &(first()); }", 3, 0, 0},
+        {"fn run() { println!(\"{}\", first()); }", 1, 2, 0},
+        {"fn run() { first(); }", 0, 0, 200000},
+        {"fn run() { first(); }", 0, 0, 200001},
     };
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
@@ -8926,13 +8927,22 @@ TEST(rustlsp_body_walk_regression) {
         CBMScope *rust_scope = rust.current_scope;
         rust_lsp_process_file(&rust, root);
         int target_calls = 0;
+        const char *next_call = source;
         for (int j = 0; j < rust_rows.count; j++) {
             const CBMResolvedCall *row = &rust_rows.items[j];
             ASSERT_STR_EQ("demo.main.run", row->caller_qn);
-            target_calls += row->kind == CBM_RESOLVED_INVOCATION && row->callee_qn &&
-                            strcmp(row->callee_qn, "demo.main.first") == 0;
+            if (row->kind == CBM_RESOLVED_INVOCATION && row->callee_qn &&
+                strcmp(row->callee_qn, "demo.main.first") == 0) {
+                const char *call = strstr(next_call, "first()");
+                ASSERT_NOT_NULL(call);
+                next_call = call + sizeof("first()") - 1;
+                ASSERT_EQ((uint32_t)(call - source), row->site_start_byte);
+                ASSERT_EQ((uint32_t)(next_call - source), row->site_end_byte);
+                target_calls++;
+            }
         }
         ASSERT_EQ(cases[i].target_calls, target_calls);
+        ASSERT_EQ(cases[i].carriers, rust_carriers.count);
         for (int j = 0; j < rust_carriers.count; j++) {
             const CBMCall *call = &rust_carriers.items[j];
             ASSERT_NOT_NULL(call->callee_name);
