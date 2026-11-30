@@ -6361,13 +6361,20 @@ static int check_conditional(const char *source, const char *expected_text) {
     ASSERT_EQ(input->kind, CBM_TYPE_CONDITIONAL);
     const CBMType *result = cbm_ts_lsp_test_eval_conditional(&ctx, input, 0);
     ASSERT_TRUE(cbm_type_equal(result, expected));
+    if (expected->kind == CBM_TYPE_UNION) {
+        ASSERT_EQ(result->kind, CBM_TYPE_UNION);
+        ASSERT_EQ(result->data.union_type.count, expected->data.union_type.count);
+        for (int i = 0; i < expected->data.union_type.count; i++)
+            ASSERT_TRUE(cbm_type_equal(result->data.union_type.members[i],
+                                       expected->data.union_type.members[i]));
+    }
     cbm_arena_destroy(&arena);
     PASS();
 }
 
 TEST(tslsp_conditional_eval_distribution) {
     ASSERT_EQ(check_conditional("string | number extends number ? boolean : string",
-                                "boolean | string"), 0);
+                                "string | boolean"), 0);
     ASSERT_EQ(check_conditional("number | boolean extends number ? string : string", "string"),
               0);
     PASS();
