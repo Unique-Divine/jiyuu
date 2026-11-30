@@ -6,7 +6,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <ctype.h>
-#include <limits.h>
 
 /* Safe kind accessor — returns CBM_TYPE_UNKNOWN for NULL types.
  * Prevents SEGV in c_eval_expr_type_inner on unusual C++ AST shapes. */
@@ -291,102 +290,18 @@ static void c_update_fp_target(CLSPContext *ctx, const char *var_name, const cha
 // dynamically (GetProcAddress, dlsym, or custom resolver).
 // Returns the function name string (without quotes), or NULL.
 // Sets *out_has_cast to true if the expression was wrapped in a cast.
+extern const char *cbm_rust_c_extract_dll_resolve_name(CBMArena *, const char *, TSNode, bool *);
+
 static const char *c_extract_dll_resolve_name(CLSPContext *ctx, TSNode expr, bool *out_has_cast) {
-    if (ts_node_is_null(expr))
-        return NULL;
-    *out_has_cast = false;
-
-    // Unwrap cast expressions to find inner call
-    TSNode inner = expr;
-    const char *ik = ts_node_type(inner);
-    for (int unwrap_depth = 0; unwrap_depth < 8; unwrap_depth++) {
-        // Standard cast nodes: (Type)expr, static_cast<T>(expr) etc.
-        if (strcmp(ik, "cast_expression") == 0 || strcmp(ik, "static_cast_expression") == 0 ||
-            strcmp(ik, "reinterpret_cast_expression") == 0 ||
-            strcmp(ik, "dynamic_cast_expression") == 0 ||
-            strcmp(ik, "const_cast_expression") == 0) {
-            *out_has_cast = true;
-            uint32_t nc = ts_node_named_child_count(inner);
-            if (nc == 0)
-                return NULL;
-            inner = ts_node_named_child(inner, nc - 1);
-            if (ts_node_is_null(inner))
-                return NULL;
-            ik = ts_node_type(inner);
-            continue;
-        }
-        // C++ named casts may parse as call_expression with template_function:
-        // static_cast<T>(expr) → call_expression(template_function("static_cast",<T>), (expr))
-        if (strcmp(ik, "call_expression") == 0) {
-            TSNode fn = ts_node_child_by_field_name(inner, "function", 8);
-            if (!ts_node_is_null(fn)) {
-                char *fname = NULL;
-                const char *fk = ts_node_type(fn);
-                if (strcmp(fk, "template_function") == 0) {
-                    TSNode nn = ts_node_child_by_field_name(fn, "name", 4);
-                    if (!ts_node_is_null(nn))
-                        fname = c_node_text(ctx, nn);
-                } else if (strcmp(fk, "identifier") == 0) {
-                    fname = c_node_text(ctx, fn);
-                }
-                if (fname &&
-                    (strcmp(fname, "static_cast") == 0 || strcmp(fname, "reinterpret_cast") == 0 ||
-                     strcmp(fname, "dynamic_cast") == 0 || strcmp(fname, "const_cast") == 0)) {
-                    *out_has_cast = true;
-                    TSNode cargs = ts_node_child_by_field_name(inner, "arguments", 9);
-                    if (!ts_node_is_null(cargs) && ts_node_named_child_count(cargs) > 0) {
-                        inner = ts_node_named_child(cargs, 0);
-                        if (ts_node_is_null(inner))
-                            return NULL;
-                        ik = ts_node_type(inner);
-                        continue;
-                    }
-                    return NULL;
-                }
-            }
-        }
-        break;
-    }
-
-    // Must be a call_expression
-    if (strcmp(ik, "call_expression") != 0)
-        return NULL;
-
-    // Scan call arguments for a string literal
-    TSNode args = ts_node_child_by_field_name(inner, "arguments", 9);
-    if (ts_node_is_null(args))
-        return NULL;
-
-    uint32_t anc = ts_node_named_child_count(args);
-    for (uint32_t i = 0; i < anc; i++) {
-        TSNode arg = ts_node_named_child(args, i);
-        if (ts_node_is_null(arg))
-            continue;
-        const char *ak = ts_node_type(arg);
-        if (strcmp(ak, "string_literal") != 0 && strcmp(ak, "raw_string_literal") != 0)
-            continue;
-        char *text = c_node_text(ctx, arg);
-        if (!text)
-            continue;
-        size_t len = strlen(text);
-        if (len < 2 || text[0] != '"' || text[len - 1] != '"')
-            continue;
-        char *name = cbm_arena_strndup(ctx->arena, text + 1, len - 2);
-        if (!name || !name[0])
-            continue;
-        // Validate: function names are identifiers (no spaces, path separators, dots)
-        bool valid = true;
-        for (const char *p = name; *p; p++) {
-            if (*p == ' ' || *p == '/' || *p == '\\' || *p == '.') {
-                valid = false;
-                break;
-            }
-        }
-        if (valid)
-            return name;
-    }
-    return NULL;
+    return cbm_rust_c_extract_dll_resolve_name(ctx->arena, ctx->source, expr, out_has_cast);
 }
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+const char *cbm_c_lsp_test_dll_resolve_name(CBMArena *arena, const char *source, TSNode expr,
+                                           bool *out_has_cast) {
+    return cbm_rust_c_extract_dll_resolve_name(arena, source, expr, out_has_cast);
+}
+#endif
 
 // --- Helper: pending template calls (member calls on TYPE_PARAM inside templates) ---
 static void c_add_pending_template_call(CLSPContext *ctx, const char *func_qn,
@@ -1521,7 +1436,6 @@ static const CBMType *c_eval_expr_type_inner(CLSPContext *ctx, TSNode node);
  * evaluations (the Bitcoin versionbits hang) -- is removed at the root by the
  * per-evaluation memo below. */
 #define C_EVAL_DEPTH_LIMIT 256
-enum { C_EVAL_CHAIN_INITIAL_CAP = 64 };
 
 static void *c_eval_memo_alloc(CLSPContext *ctx, size_t size) {
 #ifdef CBM_ENABLE_TEST_SEAMS
@@ -1602,103 +1516,36 @@ bool cbm_c_lsp_test_eval_memo_insert(CLSPContext *ctx, const void *id, const CBM
  * Operands in any other position (call arguments, lambda bodies, std::move
  * operands, unary operands, ...) are genuine nesting and still count depth. */
 
-/* A binary operator whose result is bool: c_eval_expr_type_inner returns
- * bool for it WITHOUT evaluating the left operand. Mirrors its operator test
- * (the first anonymous child's source text). */
-static bool c_binary_yields_bool(const CLSPContext *ctx, TSNode node) {
-    static const char *const bool_ops[] = {"==", "!=", "<", ">", "<=", ">=", "&&", "||"};
-    uint32_t nc = ts_node_child_count(node);
-    for (uint32_t i = 0; i < nc; i++) {
-        TSNode child = ts_node_child(node, i);
-        if (ts_node_is_named(child)) {
-            continue;
-        }
-        uint32_t start = ts_node_start_byte(child);
-        uint32_t end = ts_node_end_byte(child);
-        if (end > (uint32_t)ctx->source_len) {
-            return true; /* unreadable operator: do not pre-evaluate */
-        }
-        size_t len = end > start ? (size_t)(end - start) : 0;
-        for (size_t k = 0; k < sizeof(bool_ops) / sizeof(bool_ops[0]); k++) {
-            if (strlen(bool_ops[k]) == len && memcmp(ctx->source + start, bool_ops[k], len) == 0) {
-                return true;
-            }
-        }
-        return false;
-    }
-    return false;
+extern void cbm_rust_c_chain_operand(TSNode, const char *, uint32_t, TSNode *);
+
+static TSNode c_chain_operand(const CLSPContext *ctx, TSNode node) {
+    TSNode selected;
+    cbm_rust_c_chain_operand(node, ctx->source, (uint32_t)ctx->source_len, &selected);
+    return selected;
 }
 
-/* The chain operand of a link: the operand c_eval_expr_type_inner evaluates
- * first and unconditionally, whose type the link's type is derived from. A
- * null node when `node` is not a chain link. */
-static TSNode c_chain_operand(const CLSPContext *ctx, TSNode node) {
-    const TSNode none = {0};
-    const char *kind = ts_node_type(node);
-    if (strcmp(kind, "field_expression") == 0) {
-        if (ts_node_is_null(ts_node_child_by_field_name(node, "field", 5))) {
-            return none;
-        }
-        return ts_node_child_by_field_name(node, "argument", 8);
-    }
-    if (strcmp(kind, "call_expression") == 0) {
-        TSNode fn = ts_node_child_by_field_name(node, "function", 8);
-        if (ts_node_is_null(fn)) {
-            return none;
-        }
-        /* A callee name is a leaf, and std::move/std::forward evaluate their
-         * argument instead of the callee: neither continues a chain. */
-        const char *fk = ts_node_type(fn);
-        if (strcmp(fk, "identifier") == 0 || strcmp(fk, "qualified_identifier") == 0 ||
-            strcmp(fk, "scoped_identifier") == 0 || strcmp(fk, "template_function") == 0) {
-            return none;
-        }
-        return fn;
-    }
-    if (strcmp(kind, "subscript_expression") == 0) {
-        return ts_node_child_by_field_name(node, "argument", 8);
-    }
-    if (strcmp(kind, "binary_expression") == 0) {
-        return c_binary_yields_bool(ctx, node) ? none
-                                               : ts_node_child_by_field_name(node, "left", 4);
-    }
-    if (strcmp(kind, "conditional_expression") == 0) {
-        return ts_node_child_by_field_name(node, "consequence", 11);
-    }
-    if (strcmp(kind, "parenthesized_expression") == 0) {
-        return ts_node_named_child_count(node) > 0 ? ts_node_named_child(node, 0) : none;
-    }
-    if (strcmp(kind, "comma_expression") == 0) {
-        return ts_node_child_by_field_name(node, "right", 5);
-    }
-    return none;
+#ifdef CBM_ENABLE_TEST_SEAMS
+TSNode cbm_c_lsp_test_chain_operand(TSNode node, const char *source, int source_len) {
+    CLSPContext ctx = {.source = source, .source_len = source_len};
+    return c_chain_operand(&ctx, node);
 }
+#endif
+
+extern bool cbm_rust_c_eval_chain_push(CBMArena *, TSNode **, int *, int *, TSNode);
 
 /* Push a pending link. On allocation failure the caller stops collecting:
  * the rest of the chain is then evaluated recursively, under the depth
  * guard, exactly as before -- slower to fail, never a wrong type. */
 static bool c_eval_chain_push(CLSPContext *ctx, TSNode link) {
-    if (ctx->eval_chain_len == ctx->eval_chain_cap) {
-        if (ctx->eval_chain_cap > INT_MAX / 2) {
-            return false;
-        }
-        int new_cap = ctx->eval_chain_cap ? ctx->eval_chain_cap * 2 : C_EVAL_CHAIN_INITIAL_CAP;
-        if ((size_t)new_cap > SIZE_MAX / sizeof(TSNode)) {
-            return false;
-        }
-        TSNode *grown = cbm_arena_alloc(ctx->arena, (size_t)new_cap * sizeof(TSNode));
-        if (!grown) {
-            return false;
-        }
-        if (ctx->eval_chain_len > 0) {
-            memcpy(grown, ctx->eval_chain, (size_t)ctx->eval_chain_len * sizeof(TSNode));
-        }
-        ctx->eval_chain = grown;
-        ctx->eval_chain_cap = new_cap;
-    }
-    ctx->eval_chain[ctx->eval_chain_len++] = link;
-    return true;
+    return cbm_rust_c_eval_chain_push(ctx->arena, &ctx->eval_chain, &ctx->eval_chain_len,
+                                      &ctx->eval_chain_cap, link);
 }
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+bool cbm_c_lsp_test_chain_push(CLSPContext *ctx, TSNode link) {
+    return c_eval_chain_push(ctx, link);
+}
+#endif
 
 /* One real evaluation of a node that has no memo entry. */
 static const CBMType *c_eval_expr_type_node(CLSPContext *ctx, TSNode node) {
@@ -2910,101 +2757,27 @@ static const char *c_build_module_prefixed(const CLSPContext *ctx, const char *t
     return buf;
 }
 
-// FNV-1a over (type_qn, 0xff separator, member_name) for the negative-lookup memo.
-// 0 is remapped to 1 so it can serve as the empty-slot sentinel.
-static uint64_t c_neg_memo_hash(const char *type_qn, const char *member_name) {
-    uint64_t h = 1469598103934665603ULL; // FNV-1a offset basis
-    for (const unsigned char *p = (const unsigned char *)type_qn; *p; p++) {
-        h ^= (uint64_t)*p;
-        h *= 1099511628211ULL;
-    }
-    h ^= (uint64_t)0xffu;
-    h *= 1099511628211ULL;
-    for (const unsigned char *p = (const unsigned char *)member_name; *p; p++) {
-        h ^= (uint64_t)*p;
-        h *= 1099511628211ULL;
-    }
-    return h ? h : 1ULL;
-}
+typedef void *(*CSetAllocate)(size_t, size_t);
 
-// Open-addressing uint64 hash set, 0 = empty slot. Shared by the negative-lookup
-// memo and the emitted-field-reference set; both are malloc-owned by the context.
-static bool c_u64_set_contains(const uint64_t *table, int cap, uint64_t h) {
-    if (!table || cap == 0)
-        return false;
-    uint64_t mask = (uint64_t)cap - 1;
-    for (uint64_t i = h & mask;; i = (i + 1) & mask) {
-        uint64_t slot = table[i];
-        if (slot == 0)
-            return false; // empty slot → not present
-        if (slot == h)
-            return true;
-    }
-}
-
-// Returns true when h was not in the set before this call. Lazy alloc /
-// grow-by-rehash at 70% load. On OOM the set stays as it is and h counts as new:
-// every caller is correct without the set, it only saves repeated work.
-static bool c_u64_set_insert(uint64_t **table, int *cap, int *count, uint64_t h) {
-    if (*table == NULL) {
-        uint64_t *nm = (uint64_t *)calloc(1024, sizeof(uint64_t));
-        if (!nm)
-            return true;
-        *table = nm;
-        *cap = 1024;
-        *count = 0;
-    } else if ((*count + 1) * 10 >= *cap * 7) {
-        int new_cap = *cap * 2;
-        uint64_t *nm = (uint64_t *)calloc((size_t)new_cap, sizeof(uint64_t));
-        if (nm) {
-            uint64_t nmask = (uint64_t)new_cap - 1;
-            for (int j = 0; j < *cap; j++) {
-                uint64_t v = (*table)[j];
-                if (v == 0)
-                    continue;
-                uint64_t k = v & nmask;
-                while (nm[k] != 0)
-                    k = (k + 1) & nmask;
-                nm[k] = v;
-            }
-            free(*table);
-            *table = nm;
-            *cap = new_cap;
-        }
-        // if calloc failed: keep the existing table (load may exceed 70%, still correct)
-    }
-    uint64_t mask = (uint64_t)*cap - 1;
-    for (uint64_t i = h & mask;; i = (i + 1) & mask) {
-        if ((*table)[i] == 0) {
-            (*table)[i] = h;
-            (*count)++;
-            return true;
-        }
-        if ((*table)[i] == h)
-            return false; // already recorded
-    }
-}
+extern uint64_t cbm_rust_c_neg_memo_hash(const char *, const char *);
+extern uint64_t cbm_rust_c_field_ref_hash(const char *, const char *, const char *);
+extern bool cbm_rust_c_u64_set_contains(const uint64_t *, int, uint64_t);
+extern bool cbm_rust_c_u64_set_insert(uint64_t **, int *, int *, uint64_t, CSetAllocate);
+extern void cbm_rust_c_u64_set_free(uint64_t **, int *, int *);
 
 static bool c_neg_memo_contains(const CLSPContext *ctx, uint64_t h) {
-    return c_u64_set_contains(ctx->neg_memo, ctx->neg_memo_cap, h);
+    return cbm_rust_c_u64_set_contains(ctx->neg_memo, ctx->neg_memo_cap, h);
 }
 
 static void c_neg_memo_insert(CLSPContext *ctx, uint64_t h) {
-    // On OOM the memo is silently disabled (correctness is unaffected — the full
-    // cascade still runs).
-    (void)c_u64_set_insert(&ctx->neg_memo, &ctx->neg_memo_cap, &ctx->neg_memo_count, h);
-}
-
-static void c_u64_set_free(uint64_t **table, int *cap, int *count) {
-    free(*table);
-    *table = NULL;
-    *cap = 0;
-    *count = 0;
+    // A failed initial allocation leaves the memo empty. Failed growth keeps the table.
+    (void)cbm_rust_c_u64_set_insert(&ctx->neg_memo, &ctx->neg_memo_cap,
+                                    &ctx->neg_memo_count, h, calloc);
 }
 
 static void c_neg_memo_free(CLSPContext *ctx) {
-    c_u64_set_free(&ctx->neg_memo, &ctx->neg_memo_cap, &ctx->neg_memo_count);
-    c_u64_set_free(&ctx->field_ref_seen, &ctx->field_ref_seen_cap, &ctx->field_ref_seen_count);
+    cbm_rust_c_u64_set_free(&ctx->neg_memo, &ctx->neg_memo_cap, &ctx->neg_memo_count);
+    cbm_rust_c_u64_set_free(&ctx->field_ref_seen, &ctx->field_ref_seen_cap, &ctx->field_ref_seen_count);
 }
 
 static const CBMRegisteredFunc *c_lookup_member_depth(CLSPContext *ctx, const char *type_qn,
@@ -3031,7 +2804,7 @@ static const CBMRegisteredFunc *c_lookup_member_depth(CLSPContext *ctx, const ch
     bool neg_memo_hit = false;
     uint64_t neg_h = 0;
     if (depth == 0 && ctx->registry_shared) {
-        neg_h = c_neg_memo_hash(type_qn, member_name);
+        neg_h = cbm_rust_c_neg_memo_hash(type_qn, member_name);
         neg_memo_hit = c_neg_memo_contains(ctx, neg_h);
     }
 
@@ -4285,22 +4058,31 @@ static void c_emit_resolved_reference_at(CLSPContext *ctx, const char *callee_qn
     c_publish_resolved_call(ctx, resolved);
 }
 
-// FNV-1a over (caller, type, field) with 0xff separators; 0 is remapped to 1
-// because it is the set's empty-slot sentinel.
-static uint64_t c_field_ref_hash(const char *caller_qn, const char *type_qn,
-                                 const char *field_name) {
-    const char *parts[] = {caller_qn, type_qn, field_name};
-    uint64_t h = 1469598103934665603ULL;
-    for (int part = 0; part < 3; part++) {
-        for (const unsigned char *p = (const unsigned char *)parts[part]; *p; p++) {
-            h ^= (uint64_t)*p;
-            h *= 1099511628211ULL;
-        }
-        h ^= (uint64_t)0xffu;
-        h *= 1099511628211ULL;
-    }
-    return h ? h : 1ULL;
+#ifdef CBM_ENABLE_TEST_SEAMS
+uint64_t cbm_c_lsp_test_dedup_hash(const char *caller, const char *type, const char *member) {
+    return caller ? cbm_rust_c_field_ref_hash(caller, type, member)
+                  : cbm_rust_c_neg_memo_hash(type, member);
 }
+
+static void *c_test_reject_set_allocation(size_t count, size_t size) {
+    (void)count;
+    (void)size;
+    return NULL;
+}
+
+bool cbm_c_lsp_test_dedup_insert(CBMCLSPTestSet *set, uint64_t hash, bool reject_allocation) {
+    CSetAllocate allocate = reject_allocation ? c_test_reject_set_allocation : calloc;
+    return cbm_rust_c_u64_set_insert(&set->slots, &set->capacity, &set->count, hash, allocate);
+}
+
+bool cbm_c_lsp_test_dedup_contains(const CBMCLSPTestSet *set, uint64_t hash) {
+    return cbm_rust_c_u64_set_contains(set->slots, set->capacity, hash);
+}
+
+void cbm_c_lsp_test_dedup_free(CBMCLSPTestSet *set) {
+    cbm_rust_c_u64_set_free(&set->slots, &set->capacity, &set->count);
+}
+#endif
 
 /* `a.b` / `a->b`: only the type of `a` says WHICH struct's `b` is meant. The
  * usage and read/write resolvers see the member name alone, and a bare-name
@@ -4346,9 +4128,9 @@ static void c_publish_field_owner(CLSPContext *ctx, const char *type_qn, const c
 
     /* Decided once per (function, type, field), hit or miss: the owner lookup
      * below formats a module-qualified name on its way. */
-    if (!c_u64_set_insert(&ctx->field_ref_seen, &ctx->field_ref_seen_cap,
-                          &ctx->field_ref_seen_count,
-                          c_field_ref_hash(ctx->enclosing_func_qn, type_qn, field_name)))
+    if (!cbm_rust_c_u64_set_insert(
+            &ctx->field_ref_seen, &ctx->field_ref_seen_cap, &ctx->field_ref_seen_count,
+            cbm_rust_c_field_ref_hash(ctx->enclosing_func_qn, type_qn, field_name), calloc))
         return;
 
     const CBMRegisteredType *owner = c_lookup_field_owner(ctx, type_qn, field_name);
@@ -6413,93 +6195,28 @@ static bool c_test_owners_complete(const CLSPContext *ctx) {
     return expected == ctx->test_owner_seen_count;
 }
 
-/* QN -> index of its FIRST registration in reg->types, for the single-file
- * registration loop below (#1527). That loop asked "is this type registered
- * yet, and where?" by scanning every registered type per Field and per
- * Method -- O(defs x types) before the registry was indexed. Tracking the
- * first index as types are added answers the same question in O(1); the
- * types array may be reallocated as it grows, so indices, not pointers. */
-typedef struct {
-    const char **qn; /* NULL = empty slot */
-    int *first;
-    int cap; /* power of two, or 0 when unavailable */
-    int count;
-} CTypeFirstIndex;
+extern bool cbm_rust_c_type_first_alloc(CTypeFirstIndex *, CBMArena *, int);
+extern void cbm_rust_c_type_first_note(CTypeFirstIndex *, CBMArena *, const char *, int,
+                                        uint64_t *);
+extern int cbm_rust_c_type_first_find(const CTypeFirstIndex *, const char *, uint64_t *);
 
-static uint32_t c_type_first_hash(const char *s) {
-    uint32_t h = 2166136261u;
-    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
-        h ^= *p;
-        h *= 16777619u;
-    }
-    return h;
-}
+#ifdef CBM_ENABLE_TEST_SEAMS
+#define C_TYPE_FIRST_WORK (&cbm_lsp_work_steps)
+#else
+#define C_TYPE_FIRST_WORK NULL
+#endif
 
-/* Slot holding qn, or the empty slot where it belongs. */
-static int c_type_first_slot(const CTypeFirstIndex *ix, const char *qn) {
-    uint32_t mask = (uint32_t)ix->cap - 1;
-    uint32_t i = c_type_first_hash(qn) & mask;
-    while (ix->qn[i] && strcmp(ix->qn[i], qn) != 0) {
-        CBM_LSP_WORK(1);
-        i = (i + 1) & mask;
-    }
-    return (int)i;
-}
-
-static bool c_type_first_alloc(CTypeFirstIndex *ix, CBMArena *arena, int cap) {
-    const char **qn = (const char **)cbm_arena_alloc(arena, (size_t)cap * sizeof(*qn));
-    int *first = (int *)cbm_arena_alloc(arena, (size_t)cap * sizeof(*first));
-    if (!qn || !first) {
-        return false;
-    }
-    memset(qn, 0, (size_t)cap * sizeof(*qn));
-    ix->qn = qn;
-    ix->first = first;
-    ix->cap = cap;
-    ix->count = 0;
-    return true;
-}
-
-/* Record reg->types[idx]; an existing QN keeps its first index. On OOM the
- * index turns itself off (cap 0) and callers fall back to the scan. */
 static void c_type_first_note(CTypeFirstIndex *ix, CBMArena *arena, const CBMTypeRegistry *reg,
                               int idx) {
-    const char *qn = reg->types[idx].qualified_name;
-    if (ix->cap == 0 || !qn) {
-        return;
-    }
-    if ((ix->count + 1) * 2 > ix->cap) {
-        CTypeFirstIndex grown = {0};
-        if (!c_type_first_alloc(&grown, arena, ix->cap * 2)) {
-            ix->cap = 0;
-            return;
-        }
-        for (int i = 0; i < ix->cap; i++) {
-            if (ix->qn[i]) {
-                int s = c_type_first_slot(&grown, ix->qn[i]);
-                grown.qn[s] = ix->qn[i];
-                grown.first[s] = ix->first[i];
-                grown.count++;
-            }
-        }
-        *ix = grown;
-    }
-    int s = c_type_first_slot(ix, qn);
-    if (!ix->qn[s]) {
-        ix->qn[s] = qn;
-        ix->first[s] = idx;
-        ix->count++;
-    }
+    cbm_rust_c_type_first_note(ix, arena, reg->types[idx].qualified_name, idx, C_TYPE_FIRST_WORK);
 }
 
-/* Index of the first registered type named qn, or -1. Same answer as the
- * linear scan it replaces (which also serves as the OOM fallback). */
 static int c_type_first_find(const CTypeFirstIndex *ix, const CBMTypeRegistry *reg,
                              const char *qn) {
     if (ix->cap > 0) {
-        int s = c_type_first_slot(ix, qn);
-        return ix->qn[s] ? ix->first[s] : -1;
+        return cbm_rust_c_type_first_find(ix, qn, C_TYPE_FIRST_WORK);
     }
+    // Scan registry rows in order when the scratch index is unavailable.
     for (int ri = 0; ri < reg->type_count; ri++) {
         CBM_LSP_WORK(1);
         if (strcmp(reg->types[ri].qualified_name, qn) == 0) {
@@ -6508,6 +6225,24 @@ static int c_type_first_find(const CTypeFirstIndex *ix, const CBMTypeRegistry *r
     }
     return -1;
 }
+
+#undef C_TYPE_FIRST_WORK
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+bool cbm_c_lsp_test_type_first_alloc(CTypeFirstIndex *ix, CBMArena *arena, int cap) {
+    return cbm_rust_c_type_first_alloc(ix, arena, cap);
+}
+
+void cbm_c_lsp_test_type_first_note(CTypeFirstIndex *ix, CBMArena *arena,
+                                    const CBMTypeRegistry *reg, int index) {
+    c_type_first_note(ix, arena, reg, index);
+}
+
+int cbm_c_lsp_test_type_first_find(const CTypeFirstIndex *ix, const CBMTypeRegistry *reg,
+                                   const char *qn) {
+    return c_type_first_find(ix, reg, qn);
+}
+#endif
 
 /* cbm_registry_add_type plus the first-index bookkeeping. */
 static void c_add_type_indexed(CBMTypeRegistry *reg, CTypeFirstIndex *ix, CBMArena *arena,
@@ -6575,7 +6310,7 @@ bool cbm_run_c_lsp_with_test_owners(
     CBMArena idx_arena;
     cbm_arena_init(&idx_arena);
     CTypeFirstIndex first_ix = {0};
-    if (c_type_first_alloc(&first_ix, &idx_arena, 256)) {
+    if (cbm_rust_c_type_first_alloc(&first_ix, &idx_arena, 256)) {
         for (int ti = 0; ti < reg.type_count; ti++) {
             c_type_first_note(&first_ix, &idx_arena, &reg, ti);
         }
