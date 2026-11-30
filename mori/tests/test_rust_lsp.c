@@ -8411,6 +8411,9 @@ TEST(rustlsp_macro_expansion_parity) {
         {"macro_rules! first_rule { ($x:expr) => { target() }; "
          "() => { other() }; } fn run() { first_rule!(); }", 1},
         {"fn run() { println!(); vec![target(); 2]; }", 0},
+        {"fn run() { dbg!(dbg!(dbg!(dbg!(dbg!(dbg!(dbg!(dbg!(target())))))))); }", 1},
+        {"fn run() { dbg!(dbg!(dbg!(dbg!(dbg!(dbg!(dbg!(dbg!(dbg!(target()))))))))); }", 0},
+        {"fn run() { println!(target(); 2); }", 0},
     };
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
