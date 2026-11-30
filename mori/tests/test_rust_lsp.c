@@ -7181,7 +7181,7 @@ TEST(rustlsp_scoped_path_resolution) {
         for (int type = 0; type < 2; type++) {
             const char *want = type ? NULL : path;
             const char *rust = cbm_rust_path_test_resolve(NULL, path, type != 0);
-            ASSERT_STR_EQ(want, rust);
+            ASSERT_TRUE(want == rust);
         }
     }
     ASSERT_EQ(0, mismatches);
