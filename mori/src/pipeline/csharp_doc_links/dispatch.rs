@@ -82,43 +82,41 @@ pub(super) struct Context {
     global: bool,
     skip_region: c_int,
     pub(super) passed_over: *mut bool,
-    memo: *mut c_void,
+    pub(super) memo: *mut c_void,
 }
 
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_cs_doclink_context_at(
-    out: *mut Context,
-    index: *const c_void,
-    file: *const File,
-    units: *const Unit,
-    file_index: c_int,
-    region: c_int,
-    enclosing_type: c_int,
-) {
-    // SAFETY: The file and any unit it names belong to the live lookup index.
-    let (unit, product) = unsafe { ((*file).unit, !(*file).test) };
-    let group = if unit >= 0 {
-        unsafe { (*units.add(unit as usize)).group }
-    } else {
-        NONE
-    };
-    let context = Context {
-        index,
-        file_index,
-        file: file.cast(),
-        enclosing_type,
-        member: NONE,
-        region,
-        unit,
-        group,
-        product,
-        global: false,
-        skip_region: NONE,
-        passed_over: ptr::null_mut(),
-        memo: ptr::null_mut(),
-    };
-    // SAFETY: The caller provides writable storage for this context.
-    unsafe { ffi_output::write(out, context) };
+impl Context {
+    pub(super) unsafe fn at(
+        index: *const c_void,
+        file: *const File,
+        units: *const Unit,
+        file_index: c_int,
+        region: c_int,
+        enclosing_type: c_int,
+    ) -> Self {
+        // SAFETY: The file and any unit it names belong to the live lookup index.
+        let (unit, product) = unsafe { ((*file).unit, !(*file).test) };
+        let group = if unit >= 0 {
+            unsafe { (*units.add(unit as usize)).group }
+        } else {
+            NONE
+        };
+        Self {
+            index,
+            file_index,
+            file: file.cast(),
+            enclosing_type,
+            member: NONE,
+            region,
+            unit,
+            group,
+            product,
+            global: false,
+            skip_region: NONE,
+            passed_over: ptr::null_mut(),
+            memo: ptr::null_mut(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -205,7 +203,7 @@ struct EntityName {
 }
 
 #[repr(C)]
-struct Lookup {
+pub(super) struct Lookup {
     add_types: unsafe extern "C" fn(
         *const Context,
         bool,

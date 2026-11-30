@@ -1,7 +1,13 @@
 //! Build the resolved C# base lists and propagate open hierarchies.
 
+use super::{
+    dispatch::{Context, Lookup},
+    entities::Entity,
+    scope::files::File,
+    units::Unit,
+};
 use crate::ffi_output;
-use std::ffi::{CStr, c_char, c_int, c_void};
+use std::ffi::{CStr, c_int, c_void};
 use std::slice;
 
 #[repr(C)]
@@ -11,27 +17,15 @@ struct Declaration {
 }
 
 #[repr(C)]
-struct Declarations {
-    rows: *const Declaration,
-    count: c_int,
+struct BaseWork {
+    index: *mut c_void,
+    files: *const File,
+    units: *const Unit,
+    lookup: *const Lookup,
+    memo: *mut c_void,
+    allocate: unsafe extern "C" fn(*mut c_void, usize) -> *mut c_void,
 }
 
-#[repr(C)]
-struct BaseApi {
-    declarations: unsafe extern "C" fn(*const c_void, c_int) -> Declarations,
-    written:
-        unsafe extern "C" fn(*const c_void, *const Declaration) -> *const c_char,
-    allocate: unsafe extern "C" fn(*mut c_void, c_int, usize) -> *mut c_int,
-    resolve: unsafe extern "C" fn(
-        *mut c_void,
-        *const Declaration,
-        *const c_char,
-        usize,
-    ) -> c_int,
-    finish: unsafe extern "C" fn(*mut c_void, c_int, c_int, bool),
-}
-
-#[repr(C)]
 struct Parents {
     bases: *const c_int,
     count: c_int,
@@ -51,10 +45,29 @@ impl Parents {
     }
 }
 
-#[repr(C)]
-struct OpennessApi {
-    parents: unsafe extern "C" fn(*const c_void, c_int) -> Parents,
-    mark: unsafe extern "C" fn(*mut c_void, c_int) -> bool,
+struct Openness {
+    rows: *mut Entity,
+}
+
+impl Openness {
+    fn parents(&self, id: c_int) -> Parents {
+        // SAFETY: The build supplies the initialized entity table.
+        let row = unsafe { &*self.rows.add(id as usize) };
+        Parents {
+            bases: row.bases,
+            count: row.base_count,
+            twin: row.twin,
+            open: row.open,
+        }
+    }
+
+    fn mark(&self, id: c_int) -> bool {
+        // SAFETY: The build has exclusive access to the entity being marked.
+        let row = unsafe { &mut *self.rows.add(id as usize) };
+        let changed = !row.open_any;
+        unsafe { ffi_output::write(&raw mut row.open_any, true) };
+        changed
+    }
 }
 
 unsafe fn initialized_rows<'a, T>(data: *const T, count: c_int) -> &'a [T] {
@@ -74,13 +87,25 @@ fn zeroes(count: usize) -> Option<Vec<c_int>> {
 }
 
 struct BaseLists<'a> {
-    api: &'a BaseApi,
-    work: *mut c_void,
+    work: &'a BaseWork,
+    rows: *mut Entity,
 }
 
 impl BaseLists<'_> {
+    fn declarations(&self, entity: c_int) -> &[Declaration] {
+        // SAFETY: The completed entity index owns the declaration rows.
+        unsafe {
+            let row = &*self.rows.add(entity as usize);
+            initialized_rows(row.declarations.cast(), row.declaration_count)
+        }
+    }
+
     fn written(&self, declaration: &Declaration) -> &[u8] {
-        let source = unsafe { (self.api.written)(self.work, declaration) };
+        // SAFETY: Each declaration names a live type in the file table.
+        let source = unsafe {
+            let file = self.work.files.add(declaration.file as usize);
+            (*(*file).types.add(declaration.local as usize)).bases
+        };
         if source.is_null() {
             &[]
         } else {
@@ -89,12 +114,42 @@ impl BaseLists<'_> {
         }
     }
 
+    fn allocate(&self, entity: c_int, count: usize) -> Option<*mut c_int> {
+        let bytes = count.checked_mul(size_of::<c_int>())?;
+        let output =
+            unsafe { (self.work.allocate)(self.work.index, bytes) }.cast();
+        // SAFETY: The build owns the entity row and publishes its base storage.
+        unsafe {
+            let row = self.rows.add(entity as usize);
+            ffi_output::write(&raw mut (*row).bases, output);
+        }
+        (!output.is_null()).then_some(output)
+    }
+
+    fn resolve(&self, declaration: &Declaration, name: &[u8]) -> c_int {
+        let work = self.work;
+        // SAFETY: The declaration points to a live type in its own file.
+        let mut context = unsafe {
+            let file = work.files.add(declaration.file as usize);
+            let ty = &*(*file).types.add(declaration.local as usize);
+            Context::at(
+                work.index,
+                file,
+                work.units,
+                declaration.file,
+                ty.region,
+                ty.outer,
+            )
+        };
+        context.product = false;
+        context.memo = work.memo;
+        unsafe { &*work.lookup }.resolve_base(&context, name)
+    }
+
     fn resolve_all(&self, entities: c_int) -> Option<()> {
         let mut listed = zeroes(entities as usize + 1)?;
         for entity in 0..entities {
-            let rows = unsafe { (self.api.declarations)(self.work, entity) };
-            let declarations =
-                unsafe { initialized_rows(rows.rows, rows.count) };
+            let declarations = self.declarations(entity);
             let written: usize = declarations
                 .iter()
                 .map(|decl| {
@@ -106,11 +161,7 @@ impl BaseLists<'_> {
             if written == 0 {
                 continue;
             }
-            let output =
-                unsafe { (self.api.allocate)(self.work, entity, written) };
-            if output.is_null() {
-                return None;
-            }
+            let output = self.allocate(entity, written)?;
             let mut count = 0;
             let mut open = false;
             for declaration in declarations {
@@ -118,14 +169,7 @@ impl BaseLists<'_> {
                 while !list.is_empty() {
                     let delimiter = list.iter().position(|&byte| byte == b'|');
                     let len = delimiter.unwrap_or(list.len());
-                    let base = unsafe {
-                        (self.api.resolve)(
-                            self.work,
-                            declaration,
-                            list.as_ptr().cast(),
-                            len,
-                        )
-                    };
+                    let base = self.resolve(declaration, &list[..len]);
                     if base < 0 {
                         open = true;
                     } else if base != entity
@@ -139,27 +183,27 @@ impl BaseLists<'_> {
                     list = delimiter.map_or(&[], |at| &list[at + 1..]);
                 }
             }
+            unsafe { ffi_output::written(output, count) };
+            // SAFETY: The base list is complete and this build owns the row.
+            let row = unsafe { &mut *self.rows.add(entity as usize) };
+            let open = row.open || open;
             unsafe {
-                ffi_output::written(output, count);
-                (self.api.finish)(self.work, entity, count as c_int, open)
-            };
+                ffi_output::write(&raw mut row.base_count, count as c_int);
+                ffi_output::write(&raw mut row.open, open);
+            }
         }
         Some(())
     }
 }
 
-fn mark_derived_open(
-    api: &OpennessApi,
-    index: *mut c_void,
-    entities: c_int,
-) -> Option<()> {
+fn mark_derived_open(openness: &Openness, entities: c_int) -> Option<()> {
     let count = entities as usize;
     let mut first = zeroes(count + 2)?;
     let mut queue = Vec::new();
     queue.try_reserve_exact(count + 1).ok()?;
     let mut edges = 0usize;
     for entity in 0..entities {
-        let parents = unsafe { (api.parents)(index, entity) };
+        let parents = openness.parents(entity);
         for parent in parents.ids() {
             first[parent + 2] += 1;
             edges += 1;
@@ -172,14 +216,14 @@ fn mark_derived_open(
         first[i] += first[i - 1];
     }
     for entity in 0..entities {
-        let parents = unsafe { (api.parents)(index, entity) };
+        let parents = openness.parents(entity);
         for parent in parents.ids() {
             let after = &mut first[parent + 1];
             derived[*after as usize] = entity;
             *after += 1;
         }
         if parents.open {
-            unsafe { (api.mark)(index, entity) };
+            openness.mark(entity);
             queue.push(entity);
         }
     }
@@ -191,7 +235,7 @@ fn mark_derived_open(
         for &child in
             &derived[first[entity] as usize..first[entity + 1] as usize]
         {
-            if unsafe { (api.mark)(index, child) } {
+            if openness.mark(child) {
                 queue.push(child);
             }
         }
@@ -201,21 +245,20 @@ fn mark_derived_open(
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn mori_cs_doclink_resolve_bases(
-    api: *const BaseApi,
-    work: *mut c_void,
+    work: *const BaseWork,
+    rows: *mut Entity,
     entities: c_int,
 ) -> bool {
-    // SAFETY: The callbacks access the live index and using memo for this build.
-    let api = unsafe { &*api };
-    BaseLists { api, work }.resolve_all(entities).is_some()
+    // SAFETY: The caller supplies the live index tables and memo for this build.
+    let work = unsafe { &*work };
+    BaseLists { work, rows }.resolve_all(entities).is_some()
 }
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn mori_cs_doclink_spread_open(
-    api: *const OpennessApi,
-    index: *mut c_void,
+    rows: *mut Entity,
     entities: c_int,
 ) -> bool {
     // SAFETY: The caller provides all base lists and mutable openness flags.
-    mark_derived_open(unsafe { &*api }, index, entities).is_some()
+    mark_derived_open(&Openness { rows }, entities).is_some()
 }
