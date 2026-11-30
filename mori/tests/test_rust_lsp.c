@@ -7553,6 +7553,13 @@ TEST(rustlsp_type_text_regression) {
         }
         if (actual->kind == CBM_TYPE_TEMPLATE) {
             ASSERT_EQ(cases[i].arity, actual->data.template_type.arg_count);
+            if (cases[i].arity == 15) {
+                ASSERT_NOT_NULL(actual->data.template_type.template_args);
+                const CBMType *last = actual->data.template_type.template_args[cases[i].arity - 1];
+                ASSERT_NOT_NULL(last);
+                ASSERT_EQ(CBM_TYPE_BUILTIN, last->kind);
+                ASSERT_STR_EQ("u8", last->data.builtin.name);
+            }
         } else if (actual->kind == CBM_TYPE_TUPLE) {
             ASSERT_EQ(cases[i].arity, actual->data.tuple.count);
             const CBMType **parts = actual->data.tuple.elems;
