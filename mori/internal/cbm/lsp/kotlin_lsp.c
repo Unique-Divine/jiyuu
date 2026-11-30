@@ -58,7 +58,6 @@ typedef struct {
 #include <stdlib.h>
 #include <string.h>
 
-extern void cbm_kotlin_inject_builtins(CBMFileResult *result, CBMArena *arena);
 void cbm_kotlin_push_builtin_def(CBMFileResult *result, CBMArena *arena, const char *qn,
                                  const char *name, const char *label, const char *file_path,
                                  int line);
@@ -2358,12 +2357,9 @@ static const CBMType *kt_try_smart_cast(KotlinLSPContext *ctx, TSNode call_or_na
 
 /* Tree-sitter handle for re-parsing repaired sources. */
 extern const TSLanguage *tree_sitter_kotlin(void);
-extern char *cbm_kotlin_repair_source(CBMArena *arena, const char *src, int src_len, int *out_len);
 
 extern void cbm_kotlin_run_file(CBMArena *arena, CBMFileResult *result, const char *source,
                                   int source_len, const char *module, bool debug, const TSNode *root);
-void cbm_run_kotlin_lsp_c(CBMArena *arena, CBMFileResult *result, const char *source,
-                          int source_len, TSNode root);
 void cbm_kotlin_log_repair(int source_len, const char *patched, int patched_len);
 void cbm_kotlin_log_reparse(const char *step, const void *address);
 void cbm_kotlin_resolve_local_file(CBMArena *arena, CBMFileResult *result, const char *source,
@@ -2412,113 +2408,6 @@ void cbm_run_kotlin_lsp(CBMArena *arena, CBMFileResult *result, const char *sour
     }
     cbm_kotlin_run_file(arena, result, source, source_len, result->module_qn,
                         getenv("CBM_LSP_DEBUG") != NULL, &root);
-}
-
-void cbm_run_kotlin_lsp_c(CBMArena *arena, CBMFileResult *result, const char *source, int source_len,
-                        TSNode root) {
-    if (!arena || !result || !source || ts_node_is_null(root)) {
-        return;
-    }
-
-    /* Repair pass: if the source uses interface declarations with
-     * bodyless `fun X()` methods or function-types with receivers
-     * (`Foo.() -> X`), our vendored tree-sitter grammar produces
-     * ERROR nodes and loses parts of the file. Patch the source and
-     * re-parse. */
-    int patched_len = 0;
-    char *patched_src = cbm_kotlin_repair_source(arena, source, source_len, &patched_len);
-    TSTree *patched_tree = NULL;
-    TSNode use_root = root;
-    const char *use_source = source;
-    int use_source_len = source_len;
-    bool debug = (getenv("CBM_LSP_DEBUG") != NULL);
-    if (debug && patched_src) {
-        fprintf(stderr, "[kotlin_lsp] preprocessed %d → %d bytes\n", source_len, patched_len);
-        fprintf(stderr, "[kotlin_lsp] patched source:\n%s\n[end patched]\n", patched_src);
-    } else if (debug) {
-        fprintf(stderr, "[kotlin_lsp] no preprocessing applied (no interface or .() patterns)\n");
-    }
-    if (patched_src) {
-        TSParser *parser = ts_parser_new();
-        if (parser) {
-            const TSLanguage *lang = tree_sitter_kotlin();
-            if (debug) {
-                fprintf(stderr, "[kotlin_lsp] tree_sitter_kotlin lang=%p\n", (void *)lang);
-            }
-            ts_parser_set_language(parser, lang);
-            patched_tree = ts_parser_parse_string(parser, NULL, patched_src, (uint32_t)patched_len);
-            ts_parser_delete(parser);
-            if (debug) {
-                fprintf(stderr, "[kotlin_lsp] re-parse result tree=%p\n", (void *)patched_tree);
-            }
-            if (patched_tree) {
-                use_root = ts_tree_root_node(patched_tree);
-                use_source = patched_src;
-                use_source_len = patched_len;
-            }
-        }
-    }
-
-    /* Build per-file registry. Indexed once the file's declarations are in, as the
-     * cross-file pass does: a scan finds the first registration, so the index
-     * answers with that one too. */
-    CBMTypeRegistry registry;
-    cbm_registry_init(&registry, arena);
-    registry.index_first_registered = true;
-
-    /* Curated stdlib */
-    cbm_kotlin_stdlib_register(&registry, arena);
-
-    /* Compute project name + package_qn from result->module_qn (which is
-     * "<project>.<rel.path.parts>"). The Kotlin convention places the
-     * file class as "<project>.<package>" — or "<project>.<rel-path>" for
-     * the module_qn. We honour module_qn as-is and strip the trailing
-     * filename to derive the package_qn at the FS-path level — but for
-     * cross-file resolution we additionally need the dotted package
-     * declared in the source. The kotlin_lsp_process_file pass updates
-     * package_qn from the actual `package_header` node when present.
-     */
-    const char *project_name = "";
-    const char *module_qn = result->module_qn ? result->module_qn : "";
-    const char *first_dot = strchr(module_qn, '.');
-    if (first_dot) {
-        size_t pl = (size_t)(first_dot - module_qn);
-        char *pn = (char *)cbm_arena_alloc(arena, pl + 1);
-        if (pn) {
-            memcpy(pn, module_qn, pl);
-            pn[pl] = '\0';
-            project_name = pn;
-        }
-    } else {
-        project_name = module_qn;
-    }
-
-    /* Initial package_qn is the FS-path module_qn ("<project>.<rel.path>"),
-     * matching the textual extractor's QN prefix so the LSP's caller_qn equals
-     * the call site's enclosing_func_qn (the join keys on an exact caller_qn
-     * match). A source `package_header`, when present, overrides this in
-     * kotlin_lsp_process_file for cross-file import resolution. */
-    KotlinLSPContext ctx;
-    kotlin_lsp_init(&ctx, arena, use_source, use_source_len, &registry, module_qn, module_qn,
-                    project_name, /*rel_path=*/NULL, &result->resolved_calls);
-    ctx.synthetic_calls = &result->calls;
-    /* The registry's lookups run while it fills and after: its types are found by
-     * name as they come (tail_arena), and all of it once it is indexed. */
-    CBMArena index_arena;
-    cbm_arena_init_lazy(&index_arena, KT_INDEX_ARENA_BLOCK);
-    ctx.overlay_index_arena = &index_arena;
-    registry.tail_arena = &index_arena;
-
-    kotlin_lsp_process_file(&ctx, use_root);
-    cbm_arena_destroy(&index_arena);
-
-    /* Inject kotlin.Any universal-method nodes (toString/equals/hashCode) so the
-     * lsp_kt_any fallback emitted above has a target node to form a CALLS edge. */
-    cbm_kotlin_inject_builtins(result, arena);
-
-    if (patched_tree) {
-        ts_tree_delete(patched_tree);
-    }
 }
 
 /* ── Cross-file LSP ───────────────────────────────────────────────── */
