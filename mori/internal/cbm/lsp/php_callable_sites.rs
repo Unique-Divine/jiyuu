@@ -10,8 +10,8 @@ pub(crate) fn is_first_class_callable(call: Node<'_>) -> bool {
         return false;
     };
     let mut semantic = arguments
-        .named_children()
-        .filter(|argument| argument.kind() != c"comment");
+        .indexed_children()
+        .filter(|argument| argument.is_named() && argument.kind() != c"comment");
     semantic
         .next()
         .is_some_and(|child| child.kind() == c"variadic_placeholder")
