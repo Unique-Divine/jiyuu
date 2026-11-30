@@ -861,6 +861,10 @@ mod c_chain_walk;
 mod c_fp_binding;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/c_name_lookup.rs"]
+mod c_name_lookup;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/csharp_imports.rs"]
 mod csharp_imports;
 #[cfg(feature = "native-engine-abi")]

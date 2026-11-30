@@ -538,6 +538,49 @@ const char *cbm_c_lsp_test_build_qn(CBMArena *arena, const char *text) {
 }
 #endif
 
+typedef struct {
+    CBMArena *arena;
+    const CBMTypeRegistry *registry;
+    const CBMScope *scope;
+    const char **using_decl_names;
+    const char **using_decl_qns;
+    int using_decl_count;
+    const char *enclosing_class_qn;
+    const char **using_namespaces;
+    int using_ns_count;
+    const char *current_namespace;
+    const char *module_qn;
+} CLSPNameLookup;
+
+extern const char *cbm_rust_c_resolve_name(const CLSPNameLookup *, const char *, bool);
+
+static const char *c_lookup_function_name(CLSPContext *ctx, const char *name, bool check_scope) {
+    const CLSPNameLookup lookup = {
+        .arena = ctx->arena,
+        .registry = ctx->registry,
+        .scope = ctx->current_scope,
+        .using_decl_names = ctx->using_decl_names,
+        .using_decl_qns = ctx->using_decl_qns,
+        .using_decl_count = ctx->using_decl_count,
+        .enclosing_class_qn = ctx->enclosing_class_qn,
+        .using_namespaces = ctx->using_namespaces,
+        .using_ns_count = ctx->using_ns_count,
+        .current_namespace = ctx->current_namespace,
+        .module_qn = ctx->module_qn,
+    };
+    return cbm_rust_c_resolve_name(&lookup, name, check_scope);
+}
+
+static const char *c_resolve_name(CLSPContext *ctx, const char *name) {
+    return c_lookup_function_name(ctx, name, true);
+}
+
+// Function-pointer target lookup needs the registry QN even for a name bound in scope.
+static const char *c_resolve_name_to_func_qn(CLSPContext *ctx, const char *name) {
+    return c_lookup_function_name(ctx, name, false);
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
 // --- Name lookup (C++ multi-scope resolution) ---
 
 // Look up a name following C++ name resolution order:
@@ -547,7 +590,7 @@ const char *cbm_c_lsp_test_build_qn(CBMArena *arena, const char *text) {
 // 4. Using namespaces
 // 5. Current namespace
 // 6. Module scope
-static const char *c_resolve_name(CLSPContext *ctx, const char *name) {
+static const char *c_resolve_name_c(CLSPContext *ctx, const char *name) {
     if (!name)
         return NULL;
 
@@ -613,6 +656,7 @@ static const char *c_resolve_name(CLSPContext *ctx, const char *name) {
 
     return NULL;
 }
+#endif
 
 // --- ADL (Argument-Dependent Lookup) ---
 // Extract the namespace from a qualified name: "std.vector" → "std", "boost.asio.ip" → "boost.asio"
@@ -693,10 +737,11 @@ static const char *c_adl_resolve(CLSPContext *ctx, const char *name, TSNode call
     return NULL;
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 // Resolve a name to a function QN via registry only (skips scope check).
 // Used for function pointer target resolution where the name IS in scope
 // as a function definition but we need the registry QN, not NULL.
-static const char *c_resolve_name_to_func_qn(CLSPContext *ctx, const char *name) {
+static const char *c_resolve_name_to_func_qn_c(CLSPContext *ctx, const char *name) {
     if (!name)
         return NULL;
 
@@ -756,6 +801,14 @@ static const char *c_resolve_name_to_func_qn(CLSPContext *ctx, const char *name)
 
     return NULL;
 }
+
+const char *cbm_c_lsp_test_resolve_name(CLSPContext *ctx, const char *name, bool check_scope,
+                                         bool legacy) {
+    if (legacy)
+        return check_scope ? c_resolve_name_c(ctx, name) : c_resolve_name_to_func_qn_c(ctx, name);
+    return check_scope ? c_resolve_name(ctx, name) : c_resolve_name_to_func_qn(ctx, name);
+}
+#endif
 
 /* Resolve only the two C-family expression shapes that denote one named
  * function without evaluation: `handler` and `&handler`. Casts, conditionals,
