@@ -40,7 +40,7 @@ impl Aliases {
         else {
             return false;
         };
-        let span = capacity as usize + 1;
+        let span = capacity as usize;
         let names = unsafe {
             cbm_arena_alloc(self.arena, span * size_of::<*const c_char>())
         }
