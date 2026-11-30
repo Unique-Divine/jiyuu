@@ -832,8 +832,8 @@ typedef struct {
     const char *kind;
     const char *ns;
     const char *name;
-    const char *via;
-    const char *edge;
+    const char *via;     /* static storage, retained past result destruction */
+    const char *edge;    /* static storage, retained past result destruction */
     const char *route;
     const char *container;
     const char *key;      /* CONNECTS_TO: the environment variable addressing it */
