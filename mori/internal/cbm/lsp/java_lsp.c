@@ -1000,23 +1000,6 @@ JavaFileFunctionIndex cbm_java_file_function_index(JavaLSPContext *ctx, const CB
     };
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-void cbm_java_index_file_functions_c(JavaLSPContext *ctx, const CBMTypeRegistry *reg,
-                                      CBMArena *scratch);
-
-void cbm_java_index_file_functions_c(JavaLSPContext *ctx, const CBMTypeRegistry *reg,
-                                      CBMArena *scratch) {
-    ctx->func_rows_arena = scratch;
-    ctx->func_names =
-        reg->func_count > 0
-            ? (const char **)cbm_arena_alloc(scratch, (size_t)reg->func_count * sizeof(char *))
-            : NULL;
-    ctx->func_name_count = ctx->func_names ? reg->func_count : 0;
-    for (int i = 0; i < ctx->func_name_count; i++)
-        ctx->func_names[i] = reg->funcs[i].qualified_name;
-}
-#endif
-
 void cbm_run_java_lsp(CBMArena *arena, CBMFileResult *result, const char *source, int source_len,
                       TSNode root) {
     if (!arena || !result || !source)
