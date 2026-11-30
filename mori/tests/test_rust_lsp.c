@@ -9571,6 +9571,17 @@ TEST(rustlsp_shared_registry_regression) {
             ASSERT_NOT_NULL(method);
             ASSERT_STR_EQ("demo.left.Run", method->impl_trait_qn);
             ASSERT_TRUE(method->flags & CBM_FUNC_FLAG_RUST_TRAIT_IMPL);
+            ASSERT_NOT_NULL(method->signature);
+            ASSERT_EQ(CBM_TYPE_FUNC, method->signature->kind);
+            const CBMType **method_returns = method->signature->data.func.return_types;
+            ASSERT_NOT_NULL(method_returns);
+            ASSERT_NOT_NULL(method_returns[0]);
+            ASSERT_EQ(CBM_TYPE_BUILTIN, method_returns[0]->kind);
+            ASSERT_STR_EQ("u64", method_returns[0]->data.builtin.name);
+            ASSERT_NOT_NULL(method_returns[1]);
+            ASSERT_EQ(CBM_TYPE_BUILTIN, method_returns[1]->kind);
+            ASSERT_STR_EQ("bool", method_returns[1]->data.builtin.name);
+            ASSERT_NULL(method_returns[2]);
             const CBMRegisteredType *only = cbm_registry_lookup_type(rust, "demo.right.Only");
             ASSERT_NOT_NULL(only);
             ASSERT_NULL(only->embedded_types);
