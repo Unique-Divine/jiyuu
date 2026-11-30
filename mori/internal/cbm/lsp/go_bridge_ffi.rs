@@ -1,5 +1,7 @@
 //! C storage operations used by the Go resolver bridge.
 
+pub(super) use crate::native_type_registry::cbm_registry_finalize;
+
 use std::ffi::{c_char, c_int, c_void};
 
 use crate::go_cross::rows::NativeCall;
@@ -51,7 +53,6 @@ unsafe extern "C" {
     ) -> *mut c_char;
     pub(super) fn cbm_ffi_mark_written(address: *const c_void, size: usize);
     pub(super) fn cbm_registry_init(reg: *mut TypeRegistry, arena: *mut Arena);
-    pub(super) fn cbm_registry_finalize(reg: *mut TypeRegistry);
     pub(super) fn cbm_go_stdlib_register(
         reg: *mut TypeRegistry,
         arena: *mut Arena,
