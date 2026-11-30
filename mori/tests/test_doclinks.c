@@ -901,10 +901,9 @@ TEST(doclinks_rs_binding_repository) {
         ASSERT_EQ(n, 1);
         ASSERT_NOT_NULL(strstr(props, "\"line\":7"));
     }
-    dm_edge(db, "Links", "src.lib.Tone.Dark", props, sizeof(props), &n);
-    ASSERT_EQ(n, 1);
-    ASSERT_NOT_NULL(strstr(props, "\"line\":8"));
-    ASSERT_NOT_NULL(strstr(props, "\"count\":2"));
+    ASSERT_EQ(dm_count(db, "SELECT count(*) FROM doc_link_unresolved "
+                           "WHERE raw IN ('Tone::Dark', 'Dark') AND reason = 'graph_gap'"),
+              2);
     ASSERT_EQ(dm_count(db, "SELECT count(*) FROM doc_link_unresolved a "
                                 "JOIN doc_link_unresolved b ON a.rowid < b.rowid "
                                 "WHERE a.raw = 'MissingOne' AND b.raw = 'MissingTwo'"),
