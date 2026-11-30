@@ -929,23 +929,6 @@ const CBMType *kotlin_lookup_property_type(KotlinLSPContext *ctx, const char *cl
     return cbm_kotlin_lookup_property_type(ctx ? ctx->registry : NULL, class_qn, prop_name);
 }
 
-/* ── package and import parsing ───────────────────────────────────── */
-
-extern const char *cbm_kotlin_parse_package_header(CBMArena *arena, const char *source,
-                                                   size_t len, const TSNode *node);
-extern void cbm_kotlin_parse_import_directive(KotlinLSPContext *ctx, const char *source,
-                                             size_t len, const TSNode *node);
-
-static const char *kt_parse_package_header(KotlinLSPContext *ctx, TSNode header) {
-    size_t len = ctx->source_len > 0 ? (size_t)ctx->source_len : 0;
-    return cbm_kotlin_parse_package_header(ctx->arena, ctx->source, len, &header);
-}
-
-static void kt_parse_import_directive(KotlinLSPContext *ctx, TSNode imp) {
-    size_t len = ctx->source_len > 0 ? (size_t)ctx->source_len : 0;
-    cbm_kotlin_parse_import_directive(ctx, ctx->source, len, &imp);
-}
-
 /* ── definition collection ────────────────────────────────────────── */
 
 typedef enum {
@@ -955,8 +938,6 @@ typedef enum {
     KT_TOP_LEVEL_PROPERTY,
 } KtTopLevelDeclaration;
 
-extern void cbm_kotlin_collect_top_level_decls(KotlinLSPContext *ctx, CBMArena *arena,
-                                                const char *package, const TSNode *root);
 void cbm_kotlin_register_top_level_declaration(KotlinLSPContext *ctx, const TSNode *node,
                                                KtTopLevelDeclaration kind);
 void cbm_kotlin_register_top_level_alias(KotlinLSPContext *ctx, const char *qualified_name,
@@ -2351,7 +2332,6 @@ static void kt_debug_dump_ast(TSNode node, const char *src, int depth) {
 extern void cbm_kotlin_process_file(
     KotlinLSPContext *ctx, CBMArena *arena, const char **package, const char *source,
     int source_len, CBMTypeRegistry *registry, CBMArena *overlay_arena, const TSNode *root);
-void cbm_kotlin_process_file_c(KotlinLSPContext *ctx, TSNode root);
 
 void kotlin_lsp_process_file(KotlinLSPContext *ctx, TSNode root) {
     if (ts_node_is_null(root)) {
@@ -2365,41 +2345,6 @@ void kotlin_lsp_process_file(KotlinLSPContext *ctx, TSNode root) {
 
     cbm_kotlin_process_file(ctx, ctx->arena, &ctx->package_qn, ctx->source, ctx->source_len,
                             (CBMTypeRegistry *)ctx->registry, ctx->overlay_index_arena, &root);
-}
-
-void cbm_kotlin_process_file_c(KotlinLSPContext *ctx, TSNode root) {
-    /* 1. Package + imports */
-    uint32_t nc = ts_node_named_child_count(root);
-    for (uint32_t i = 0; i < nc; i++) {
-        TSNode c = ts_node_named_child(root, i);
-        const char *kind = ts_node_type(c);
-        if (strcmp(kind, "package_header") == 0) {
-            const char *pkg = kt_parse_package_header(ctx, c);
-            if (pkg && *pkg) {
-                ctx->package_qn = pkg;
-            }
-        } else if (strcmp(kind, "import_list") == 0) {
-            /* Newer tree-sitter-kotlin wraps imports in an import_list node. */
-            uint32_t inc = ts_node_named_child_count(c);
-            for (uint32_t j = 0; j < inc; j++) {
-                kt_parse_import_directive(ctx, ts_node_named_child(c, j));
-            }
-        } else if (strcmp(kind, "import") == 0 || strcmp(kind, "import_directive") == 0 ||
-                   strcmp(kind, "import_header") == 0) {
-            kt_parse_import_directive(ctx, c);
-        }
-    }
-
-    /* 2. Collect top-level definitions for intra-file resolution. */
-    cbm_kotlin_collect_top_level_decls(ctx, ctx->arena, ctx->package_qn, &root);
-    /* Cross-file: index the own-file overlay now that its declarations are
-     * in; later additions stay visible through the post-finalize tail. */
-    if (ctx->overlay_index_arena && ctx->registry) {
-        cbm_registry_finalize_into((CBMTypeRegistry *)ctx->registry, ctx->overlay_index_arena);
-    }
-
-    /* 3. Walk for call resolution. */
-    cbm_kotlin_visit_top_level(ctx, &root, NULL);
 }
 
 static const CBMType *kt_try_smart_cast(KotlinLSPContext *ctx, TSNode call_or_nav) {
