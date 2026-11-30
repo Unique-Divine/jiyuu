@@ -6267,6 +6267,10 @@ TEST(tslsp_relater_type_text) {
         {"Box<string>", "List<unknown>", false},
         {"(x: unknown) => string", "(x: string) => unknown", true},
         {"(x: string) => unknown", "(x: unknown) => string", false},
+        {"(x: unknown) => string", "(x: string) => string", true},
+        {"(x: string) => string", "(x: unknown) => string", false},
+        {"(x: string) => string", "(x: string, y: number) => string", true},
+        {"(x: string, y: number) => string", "(x: string) => string", false},
     };
     CBMArena arena;
     cbm_arena_init(&arena);
