@@ -64,12 +64,17 @@ touched by that fix.
      finished checks, elapsed time. Do not dump full check tables every turn
      unless something changed meaningfully.
 
-4. On failure:
-   - Identify failed workflow runs and jobs.
-   - Use `gh run view` and `gh run view --log` or job-specific logs when useful.
-   - Save logs into the temp directory.
-   - Extract the most relevant error snippets.
-   - Report failed check name, workflow, job, conclusion, and likely cause.
+4. Classify a failed check:
+   - Identify the failed run, attempt, job, and head SHA. Read the GitHub
+     Actions annotations and job steps as well as any available logs.
+   - If a billing, spending-limit, or runner annotation explains why the job
+     never started, record it as an infrastructure failure. Leave code and
+     tests alone. A missing log alone does not establish the cause.
+   - If a build or test ran and failed, save the relevant log excerpt and
+     report the exact check, job, and failure. Investigate that failure before
+     deciding whether to change code.
+   - For a stack with an infrastructure failure, follow
+     [CI After a Stack Infrastructure Failure](#ci-after-a-stack-infrastructure-failure).
 
 5. Apply trivial local fixes when safe:
    - First run `git status --short` and keep track of pre-existing dirty files.
@@ -94,6 +99,22 @@ touched by that fix.
 6. On success:
    - Report that all PR checks are green.
    - Include PR number, elapsed time, and final check summary.
+
+## CI After a Stack Infrastructure Failure
+
+After the infrastructure recovers, align the PRs into a forward stack. Keep
+reviewed changes in history and put fixes above them. Record focused local
+checks at the exact head of each member using the repository's `just` recipes
+or the tests for the changed files. Each member also needs an exact-head
+`gh-rev` review with no unresolved P0 or P1 findings.
+
+Run CI once on the tail. Use the repository's stack CI procedure or dispatch
+the full workflow on the tail so the run covers changes against the
+destination branch. A path-filtered run covering only the tail's parent diff
+does not cover the stack. Save the run URL and confirm its head SHA matches
+the tail that will land. Skip per-PR reruns when the members have the local
+checks and reviews above. Land the reviewed stack together after tail CI
+passes and any required repository approvals are in place.
 
 ## Constraints
 
