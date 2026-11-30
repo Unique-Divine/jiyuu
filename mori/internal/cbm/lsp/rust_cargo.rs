@@ -15,13 +15,13 @@ struct CargoDep {
 }
 
 #[repr(C)]
-struct CargoMember {
+pub(super) struct CargoMember {
     member_name: *const c_char,
     member_path: *const c_char,
 }
 
 #[repr(C)]
-struct CargoManifest {
+pub(super) struct CargoManifest {
     package_name: *const c_char,
     package_version: *const c_char,
     is_workspace_root: bool,
@@ -323,7 +323,7 @@ unsafe extern "C" fn cbm_cargo_parse(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_cargo_find_member(
+pub(super) unsafe extern "C" fn cbm_cargo_find_member(
     manifest: *const CargoManifest,
     name: *const c_char,
 ) -> *const CargoMember {
