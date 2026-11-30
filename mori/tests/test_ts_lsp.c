@@ -6951,7 +6951,7 @@ TEST(tslsp_eval_memo_grows) {
 }
 
 static int check_emitted_calls(const char *source, int expected_calls, int expected_references,
-                               int expected_diagnostics) {
+                               int expected_diagnostics, const char *const *sites) {
     CBMLSPDef defs[] = {
         {.qualified_name = "test.main.target", .short_name = "target", .label = "Function",
          .lang = CBM_LANG_TYPESCRIPT, .def_module_qn = "test.main"},
@@ -6966,12 +6966,21 @@ static int check_emitted_calls(const char *source, int expected_calls, int expec
     int len = (int)strlen(source);
     cbm_run_ts_lsp_cross(&arena, source, len, "test.main", false, false, false, defs, 3,
                          NULL, NULL, 0, NULL, &resolved);
+    ASSERT_EQ(resolved.count, expected_calls + expected_references + expected_diagnostics);
+    const char *next_site = source;
     int calls = 0, references = 0, diagnostics = 0;
     for (int i = 0; i < resolved.count; i++) {
         const CBMResolvedCall *row = &resolved.items[i];
         ASSERT_STR_EQ(row->caller_qn, "test.main.go");
         ASSERT_GT(row->site_end_byte, row->site_start_byte);
         ASSERT_LTE(row->site_end_byte, (uint32_t)len);
+        if (sites) {
+            next_site = strstr(next_site, sites[i]);
+            ASSERT_NOT_NULL(next_site);
+            ASSERT_EQ(row->site_start_byte, (uint32_t)(next_site - source));
+            ASSERT_EQ(row->site_end_byte, row->site_start_byte + (uint32_t)strlen(sites[i]));
+            next_site++;
+        }
         ASSERT_EQ(row->source_origin, CBM_SOURCE_ORIGIN_RAW);
         ASSERT(row->callee_sig == NULL);
         if (row->kind == CBM_RESOLVED_CALL_REFERENCE) {
@@ -7001,20 +7010,22 @@ static int check_emitted_calls(const char *source, int expected_calls, int expec
 }
 
 TEST(tslsp_emit_empty_and_module_scope) {
-    ASSERT_EQ(check_emitted_calls("", 0, 0, 0), 0);
-    ASSERT_EQ(check_emitted_calls("missing();", 0, 0, 0), 0);
+    ASSERT_EQ(check_emitted_calls("", 0, 0, 0, NULL), 0);
+    ASSERT_EQ(check_emitted_calls("missing();", 0, 0, 0, NULL), 0);
     PASS();
 }
 
 TEST(tslsp_emit_invocations_and_references) {
+    const char *sites[] = {"apply(target)", "target", "target()", "apply(target)", "target"};
     return check_emitted_calls("function target() {}\n"
                                 "function apply(cb: () => void) {}\n"
                                 "function go() { apply(target); target(); apply(target); }",
-                                3, 2, 0);
+                                3, 2, 0, sites);
 }
 
 TEST(tslsp_emit_unresolved_sites) {
-    return check_emitted_calls("function go(box: unknown) { box.missing(); missing(); }", 0, 0, 2);
+    return check_emitted_calls("function go(box: unknown) { box.missing(); missing(); }",
+                               0, 0, 2, NULL);
 }
 
 static int check_return_walk(const char *source, int expected_late_calls) {
