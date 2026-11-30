@@ -4832,16 +4832,11 @@ TEST(tslsp_stress_many_classes) {
 }
 
 static int check_signature_index(CBMTypeRegistry *reg, const char *qn, bool force_scan,
-                                 int expected) {
+                                 int expected, unsigned long expected_work) {
     unsigned long work;
     int row = cbm_ts_lsp_test_signature_index_work(reg, qn, force_scan, &work);
     ASSERT_EQ(row, expected);
-    if (reg->func_count == 0)
-        ASSERT_EQ(work, 0);
-    else if (force_scan)
-        ASSERT_EQ(work, (unsigned long)(expected < 0 ? reg->func_count : expected + 1));
-    else
-        ASSERT_GT(work, (unsigned long)reg->func_count);
+    ASSERT_EQ(work, expected_work);
     PASS();
 }
 
@@ -4850,8 +4845,8 @@ TEST(tslsp_signature_index_empty) {
     cbm_arena_init(&arena);
     CBMTypeRegistry reg;
     cbm_registry_init(&reg, &arena);
-    ASSERT_EQ(check_signature_index(&reg, "test.module.f", false, -1), 0);
-    ASSERT_EQ(check_signature_index(&reg, NULL, false, -1), 0);
+    ASSERT_EQ(check_signature_index(&reg, "test.module.f", false, -1, 0), 0);
+    ASSERT_EQ(check_signature_index(&reg, NULL, false, -1, 0), 0);
     cbm_arena_destroy(&arena);
     PASS();
 }
@@ -4868,11 +4863,11 @@ TEST(tslsp_signature_index_duplicates_and_fallback) {
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++)
         cbm_registry_add_func(&reg, (CBMRegisteredFunc){.qualified_name = names[i]});
     cbm_registry_add_func(&fallback, (CBMRegisteredFunc){.qualified_name = "test.base.f"});
-    ASSERT_EQ(check_signature_index(&reg, "test.module.same", false, 1), 0);
-    ASSERT_EQ(check_signature_index(&reg, "test.module.Same", false, 4), 0);
-    ASSERT_EQ(check_signature_index(&reg, "test.base.f", false, -1), 0);
-    ASSERT_EQ(check_signature_index(&reg, "test.module.same", true, 1), 0);
-    ASSERT_EQ(check_signature_index(&reg, "test.base.f", true, -1), 0);
+    ASSERT_EQ(check_signature_index(&reg, "test.module.same", false, 1, 11), 0);
+    ASSERT_EQ(check_signature_index(&reg, "test.module.Same", false, 4, 12), 0);
+    ASSERT_EQ(check_signature_index(&reg, "test.base.f", false, -1, 11), 0);
+    ASSERT_EQ(check_signature_index(&reg, "test.module.same", true, 1, 2), 0);
+    ASSERT_EQ(check_signature_index(&reg, "test.base.f", true, -1, 5), 0);
     cbm_arena_destroy(&arena);
     PASS();
 }
@@ -4887,9 +4882,9 @@ TEST(tslsp_signature_index_capacity_and_collision) {
                            "test.module.fn4", "test.module.fn5",  "test.module.fn6"};
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++)
         cbm_registry_add_func(&reg, (CBMRegisteredFunc){.qualified_name = names[i]});
-    ASSERT_EQ(check_signature_index(&reg, names[0], false, 0), 0);
-    ASSERT_EQ(check_signature_index(&reg, names[1], false, 1), 0);
-    ASSERT_EQ(check_signature_index(&reg, names[8], false, 8), 0);
+    ASSERT_EQ(check_signature_index(&reg, names[0], false, 0, 20), 0);
+    ASSERT_EQ(check_signature_index(&reg, names[1], false, 1, 21), 0);
+    ASSERT_EQ(check_signature_index(&reg, names[8], false, 8, 20), 0);
     cbm_arena_destroy(&arena);
     PASS();
 }
