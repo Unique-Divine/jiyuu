@@ -42,17 +42,6 @@
  * amalgamation compiles with -Iinternal/cbm only, not -Isrc. */
 #include "../../../src/foundation/hash_table.h"
 
-/* Growable field list for one receiver type, bucketed per cross-registry call
- * (see cbm_kotlin_register_lsp_defs). qns carries each field's REAL def QN --
- * kotlin class properties are minted with module-level QNs, so composing
- * <class>.<member> would name a node that does not exist. */
-typedef struct {
-    const char **names;
-    const CBMType **types;
-    const char **qns;
-    int count;
-    int cap;
-} KtCrossFieldList;
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -2433,6 +2422,18 @@ typedef struct {
     bool interface;
 } KotlinCrossDefinition;
 
+KotlinCrossDefinition cbm_kotlin_cross_def_at(const CBMLSPDef *defs, int index);
+
+KotlinCrossDefinition cbm_kotlin_cross_def_at(const CBMLSPDef *defs, int index) {
+    const CBMLSPDef *d = &defs[index];
+    return (KotlinCrossDefinition){
+        .qualified = d->qualified_name, .name = d->short_name, .label = d->label,
+        .receiver = d->receiver_type, .namespace_qn = d->namespace_name, .module = d->def_module_qn,
+        .returns = d->return_types, .bases = d->embedded_types, .params = d->signature_param_types,
+        .param_count = d->signature_param_count, .interface = d->is_interface,
+    };
+}
+
 extern void cbm_kotlin_register_cross_def(CBMTypeRegistry *reg, CBMArena *arena,
                                           const KotlinCrossDefinition *def,
                                           const CBMHashTable *field_map);
@@ -2464,17 +2465,14 @@ void cbm_kotlin_add_cross_func(CBMTypeRegistry *reg, const char *name, const cha
 
 static void kt_register_cross_def(CBMTypeRegistry *reg, CBMArena *arena, const CBMLSPDef *d,
                                   const CBMHashTable *field_map) {
-    const KotlinCrossDefinition def = {
-        .qualified = d->qualified_name, .name = d->short_name, .label = d->label,
-        .receiver = d->receiver_type, .namespace_qn = d->namespace_name, .module = d->def_module_qn,
-        .returns = d->return_types, .bases = d->embedded_types, .params = d->signature_param_types,
-        .param_count = d->signature_param_count, .interface = d->is_interface,
-    };
+    const KotlinCrossDefinition def = cbm_kotlin_cross_def_at(d, 0);
     cbm_kotlin_register_cross_def(reg, arena, &def, field_map);
 }
 
-void cbm_kotlin_register_lsp_defs(CBMArena *arena, CBMTypeRegistry *reg, const CBMLSPDef *defs,
-                                  int def_count, CBMHashTable **out_field_map) {
+void cbm_kotlin_register_lsp_defs_c(CBMArena *arena, CBMTypeRegistry *reg, const CBMLSPDef *defs,
+                                    int def_count, CBMHashTable **out_field_map);
+void cbm_kotlin_register_lsp_defs_c(CBMArena *arena, CBMTypeRegistry *reg, const CBMLSPDef *defs,
+                                    int def_count, CBMHashTable **out_field_map) {
     /* Pass 1: bucket property (Variable) defs by receiver type, so a class
      * registers WITH its fields. Cross registration previously dropped
      * properties entirely (pxc_map_label filtered the label), which left

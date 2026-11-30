@@ -1,12 +1,15 @@
-//! Register Kotlin cross-file types and callable signatures.
+//! Register Kotlin cross-file types, properties, and callable signatures.
 
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr;
 
 use crate::ffi_output;
-use crate::go_eval::native::{Type, cbm_type_func};
+use crate::go_eval::native::{Type, cbm_type_func, cbm_type_named};
 use crate::kotlin_signature_types::{
     cbm_kotlin_cross_return_type, cbm_kotlin_signature_parse_type,
+};
+use crate::native_hash_table::{
+    HashTable, cbm_ht_create, cbm_ht_free, cbm_ht_get, cbm_ht_set,
 };
 use crate::native_type_registry::{
     Arena, TypeRegistry, cbm_arena_alloc, cbm_arena_strndup,
@@ -31,6 +34,7 @@ struct Definition {
 }
 
 unsafe extern "C" {
+    fn cbm_kotlin_cross_def_at(defs: *const c_void, index: c_int) -> Definition;
     fn cbm_type_is_unknown(ty: Type) -> bool;
     fn cbm_kotlin_add_cross_type(
         reg: *mut TypeRegistry,
@@ -171,6 +175,154 @@ unsafe extern "C" fn cbm_kotlin_register_cross_def(
                 );
             }
             _ => {}
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+struct FieldList {
+    names: *mut Name,
+    types: *mut Type,
+    qns: *mut Name,
+    count: c_int,
+    cap: c_int,
+}
+
+impl FieldList {
+    // The arena owns all three arrays. Publish them together after allocation.
+    unsafe fn grow(&mut self, arena: *mut Arena) -> bool {
+        let cap = if self.cap == 0 { 4 } else { self.cap * 2 };
+        // SAFETY: The arena is live and the previous arrays hold count entries.
+        unsafe {
+            let names = cbm_arena_alloc(arena, cap as usize * size_of::<Name>())
+                .cast::<Name>();
+            let types = cbm_arena_alloc(arena, cap as usize * size_of::<Type>())
+                .cast::<Type>();
+            let qns = cbm_arena_alloc(arena, cap as usize * size_of::<Name>())
+                .cast::<Name>();
+            if names.is_null() || types.is_null() || qns.is_null() {
+                return false;
+            }
+            let count = self.count as usize;
+            if count > 0 {
+                ptr::copy_nonoverlapping(self.names, names, count);
+                ptr::copy_nonoverlapping(self.types, types, count);
+                ptr::copy_nonoverlapping(self.qns, qns, count);
+                ffi_output::written(names, count);
+                ffi_output::written(types, count);
+                ffi_output::written(qns, count);
+            }
+            self.names = names;
+            self.types = types;
+            self.qns = qns;
+            self.cap = cap;
+            true
+        }
+    }
+
+    // The field QN comes from the definition row, since a property can have
+    // a module-level QN even when its receiver is a class.
+    unsafe fn append(&mut self, arena: *mut Arena, def: &Definition) {
+        // SAFETY: The arena and definition strings are live. The lists have
+        // room for the entry and its terminator after any required growth.
+        unsafe {
+            if self.count + 1 >= self.cap && !self.grow(arena) {
+                return;
+            }
+            let ty = cbm_kotlin_cross_return_type(
+                arena.cast(),
+                def.returns,
+                def.namespace,
+            );
+            let ty = if ty.is_null() {
+                cbm_type_named(arena.cast(), ffi_output::c_str(c"kotlin.Any"))
+            } else {
+                ty
+            };
+            let i = self.count as usize;
+            ffi_output::write(self.names.add(i), def.name);
+            ffi_output::write(self.types.add(i), ty);
+            ffi_output::write(self.qns.add(i), def.qualified);
+            self.count += 1;
+            ffi_output::write(self.names.add(i + 1), ptr::null());
+            ffi_output::write(self.types.add(i + 1), ptr::null());
+            ffi_output::write(self.qns.add(i + 1), ptr::null());
+        }
+    }
+}
+
+unsafe fn bucket_fields(
+    arena: *mut Arena,
+    defs: *const c_void,
+    count: c_int,
+) -> *mut HashTable {
+    // SAFETY: The caller lends count definition rows and a live arena. The
+    // map and arena storage stay live for registration and the resolver walk.
+    unsafe {
+        let map = cbm_ht_create(64);
+        if map.is_null() {
+            return map;
+        }
+        for index in 0..count {
+            let def = cbm_kotlin_cross_def_at(defs, index);
+            if def.qualified.is_null()
+                || def.name.is_null()
+                || def.label.is_null()
+                || CStr::from_ptr(def.label) != c"Variable"
+                || def.receiver.is_null()
+                || *def.receiver == 0
+            {
+                continue;
+            }
+            let mut fields = cbm_ht_get(map, def.receiver).cast::<FieldList>();
+            if fields.is_null() {
+                fields = cbm_arena_alloc(arena, size_of::<FieldList>()).cast();
+                if fields.is_null() {
+                    continue;
+                }
+                ffi_output::write(
+                    fields,
+                    FieldList {
+                        names: ptr::null_mut(),
+                        types: ptr::null_mut(),
+                        qns: ptr::null_mut(),
+                        count: 0,
+                        cap: 0,
+                    },
+                );
+                cbm_ht_set(map, def.receiver, fields.cast());
+            }
+            (*fields).append(arena, &def);
+        }
+        map
+    }
+}
+
+/// # Safety
+///
+/// The arena, registry, and each of the first `count` definition rows are live.
+/// Their strings stay live for the registry and returned map. A non-null
+/// `out_field_map` is writable and receives a map the caller frees.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn cbm_kotlin_register_lsp_defs(
+    arena: *mut Arena,
+    reg: *mut TypeRegistry,
+    defs: *const c_void,
+    count: c_int,
+    out_field_map: *mut *mut HashTable,
+) {
+    // SAFETY: All rows and the optional output slot satisfy the contract above.
+    unsafe {
+        let fields = bucket_fields(arena, defs, count);
+        for index in 0..count {
+            let def = cbm_kotlin_cross_def_at(defs, index);
+            cbm_kotlin_register_cross_def(reg, arena, &def, fields.cast());
+        }
+        if out_field_map.is_null() {
+            cbm_ht_free(fields);
+        } else {
+            ffi_output::write(out_field_map, fields);
         }
     }
 }
