@@ -3,11 +3,12 @@
 use super::{Context, Found, NONE, Query};
 use crate::ffi_output;
 use crate::native_hash_table::{
-    HashTable, cbm_ht_create, cbm_ht_get, cbm_ht_set,
+    HashTable, cbm_ht_create, cbm_ht_free, cbm_ht_get, cbm_ht_set,
 };
 use crate::native_type_registry::{Arena, cbm_arena_alloc};
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::io::Write;
+use std::ptr;
 
 pub(super) const KEY_CAPACITY: usize = 513 + 128;
 
@@ -48,6 +49,34 @@ struct StepApi {
 
 unsafe extern "C" {
     fn cbm_arena_strdup(arena: *mut Arena, key: *const c_char) -> *mut c_char;
+    fn cbm_arena_init_lazy(arena: *mut Arena, block_size: usize);
+    fn cbm_arena_destroy(arena: *mut Arena);
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_cs_doclink_memo_init(
+    memo: *const Memo,
+    block_size: usize,
+) {
+    // SAFETY: The view addresses writable memo storage owned by this pass.
+    let memo = unsafe { &*memo };
+    unsafe {
+        ffi_output::write(memo.steps, ptr::null_mut());
+        ffi_output::write(memo.off, false);
+        cbm_arena_init_lazy(memo.arena, block_size);
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_cs_doclink_memo_destroy(memo: *const Memo) {
+    // SAFETY: The pass has finished using the initialized memo.
+    let memo = unsafe { &*memo };
+    unsafe {
+        cbm_ht_free(*memo.steps);
+        cbm_arena_destroy(memo.arena);
+        ffi_output::write(memo.steps, ptr::null_mut());
+        ffi_output::write(memo.off, false);
+    }
 }
 
 fn key_at(

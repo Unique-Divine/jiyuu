@@ -2400,6 +2400,10 @@ TEST(doclinks_cs_local_memo) {
     th_write_file(TH_PATH(tmp, "Inner.cs"),
                   "namespace Inner { public class Choice { } }\n");
     th_write_file(TH_PATH(tmp, "Imports.cs"), "global using static Outer.Tools;\n");
+    th_write_file(TH_PATH(tmp, "Other.cs"),
+                  "using Inner;\n"
+                  "/// <see cref=\"Choice\"/> <see cref=\"Value\"/> <see cref=\"Unknown\"/>\n"
+                  "public class Other : Choice { }\n");
     th_write_file(TH_PATH(tmp, "Docs.cs"),
                   "using Outer;\n"
                   "/// <see cref=\"Choice\"/> <see cref=\"Value\"/> <see cref=\"Unknown\"/>\n"
@@ -2420,7 +2424,7 @@ TEST(doclinks_cs_local_memo) {
 
     char props[256];
     int n;
-    const char *classes[] = {"Docs.First", "Docs.Second", "Docs.Third", "Docs.Fourth"};
+    const char *classes[] = {"Docs.First", "Docs.Second", "Docs.Third", "Docs.Fourth", "Other.Other"};
     for (size_t i = 0; i < sizeof(classes) / sizeof(classes[0]); i++) {
         const char *choice = i < 2 ? "Outer.Choice" : "Inner.Choice";
         dm_edge(db, classes[i], choice, props, sizeof(props), &n);
@@ -2430,7 +2434,7 @@ TEST(doclinks_cs_local_memo) {
     }
     const char *missing = "SELECT COUNT(*) FROM doc_link_unresolved WHERE raw = 'Unknown' "
                           "AND reason = 'missing'";
-    ASSERT_EQ(dm_count(db, missing), 2);
+    ASSERT_EQ(dm_count(db, missing), 3);
     th_cleanup(tmp);
     PASS();
 }
@@ -2721,6 +2725,10 @@ TEST(doclinks_cs_scope_open) {
                   "    using External.LocalApi;\n"
                   "    /// <see cref=\"LocalMissing\"/>\n"
                   "    public class LocalDoc { }\n"
+                  "    namespace Nested {\n"
+                  "        /// <see cref=\"NestedMissing\"/>\n"
+                  "        public class NestedDoc { }\n"
+                  "    }\n"
                   "}\n");
     th_write_file(TH_PATH(tmp, "Open/Open.csproj"), project);
     th_write_file(TH_PATH(tmp, "Open/Imports.cs"), "global using External.ProjectApi;\n");
@@ -2744,6 +2752,7 @@ TEST(doclinks_cs_scope_open) {
     } cases[] = {
         {"Closed/Docs.cs", "Absent", "missing"},
         {"Closed/Docs.cs", "LocalMissing", "external"},
+        {"Closed/Docs.cs", "NestedMissing", "external"},
         {"Open/Docs.cs", "ProjectMissing", "external"},
         {"Loose.cs", "LooseMissing", "missing"},
     };
