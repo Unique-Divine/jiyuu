@@ -1980,22 +1980,63 @@ TEST(pylsp_import_rows_dotted_prefixes) {
         "    Elem.fromstring('<root/>')\n"
         "    return P('.')\n"
         "def check(path: CheckedPath): return path.exists()\n";
-    return check_import_row_source(source, 0);
+    CBMLSPDef defs[] = {
+        {.qualified_name = "xml.etree.ElementTree.fromstring", .short_name = "fromstring",
+         .label = "Function", .def_module_qn = "xml.etree.ElementTree", .lang = CBM_LANG_PYTHON},
+        {.qualified_name = "pathlib.Path", .short_name = "Path", .label = "Class",
+         .def_module_qn = "pathlib", .lang = CBM_LANG_PYTHON},
+        {.qualified_name = "pathlib.Path.exists", .short_name = "exists", .label = "Method",
+         .receiver_type = "pathlib.Path", .def_module_qn = "pathlib", .lang = CBM_LANG_PYTHON},
+    };
+    const char *names[] = {"xml", "Elem", "P", "TYPE_CHECKING", "CheckedPath"};
+    const char *qns[] = {"xml.etree.ElementTree", "xml.etree.ElementTree", "pathlib.Path",
+                         "typing.TYPE_CHECKING", "pathlib.Path"};
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMResolvedCallArray out = {0};
+    ASSERT_EQ(cbm_run_py_lsp_cross_status(&arena, source, (int)(sizeof(source) - 1),
+                                         "project.use", defs, 3, names, qns, 5,
+                                         NULL, &out, NULL), CBM_LSP_COMPLETE);
+    ASSERT_EQ(out.count, 4);
+    const char *targets[] = {"xml.etree.ElementTree.fromstring", "xml.etree.ElementTree.fromstring",
+                             "pathlib.Path", "pathlib.Path.exists"};
+    const char *sites[] = {"xml.etree.ElementTree.fromstring('<root/>')", "Elem.fromstring('<root/>')",
+                           "P('.')", "path.exists()"};
+    for (int i = 0; i < 4; i++) {
+        const char *site = strstr(source, sites[i]);
+        ASSERT_NOT_NULL(site);
+        ASSERT_STR_EQ(out.items[i].callee_qn, targets[i]);
+        ASSERT_EQ(out.items[i].kind, CBM_RESOLVED_INVOCATION);
+        ASSERT_EQ(out.items[i].site_start_byte, (uint32_t)(site - source));
+        ASSERT_EQ(out.items[i].site_end_byte, out.items[i].site_start_byte + (uint32_t)strlen(sites[i]));
+    }
+    cbm_arena_destroy(&arena);
+    PASS();
 }
 
 TEST(pylsp_import_rows_capacity) {
     char source[4096] = {0};
+    char aliases[64][16], modules[64][32];
+    const char *names[64], *qns[64];
     size_t offset = 0;
     for (int i = 0; i < 64; i++) {
+        snprintf(aliases[i], sizeof(aliases[i]), "alias%d", i);
+        snprintf(modules[i], sizeof(modules[i]), "source%d.part.module", i);
+        names[i] = aliases[i];
+        qns[i] = modules[i];
         int n = snprintf(source + offset, sizeof(source) - offset,
-                         "import source%d.part.module as alias%d\n", i, i);
+                         "import %s as %s\n", modules[i], aliases[i]);
         ASSERT(n > 0 && (size_t)n < sizeof(source) - offset);
         offset += (size_t)n;
     }
-    static const char suffix[] = "def target(): return 1\nvalue = target()\n";
+    static const char suffix[] = "def use(): return alias63.target()\n";
     ASSERT(offset + sizeof(suffix) <= sizeof(source));
     memcpy(source + offset, suffix, sizeof(suffix));
-    return check_import_row_source(source, 1);
+    CBMLSPDef def = {.qualified_name = "source63.part.module.target", .short_name = "target",
+                     .label = "Function", .def_module_qn = "source63.part.module",
+                     .lang = CBM_LANG_PYTHON};
+    return check_module_lookup(source, "project.use", &def, 1, names, qns, 64,
+                               "source63.part.module.target", NULL, 1);
 }
 
 TEST(pylsp_import_rows_rebinding) {
