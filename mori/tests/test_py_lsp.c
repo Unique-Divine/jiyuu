@@ -2032,8 +2032,15 @@ TEST(pylsp_import_rows_rebinding) {
     PASS();
 }
 
+typedef struct {
+    const char *callee;
+    const char *anchor;
+    size_t span;
+    CBMResolvedKind kind;
+} PyImportCall;
+
 static int check_import_lookup(const char *source, const char **names, const char **qns,
-                               int count, const char *target, CBMResolvedKind kind, int matches) {
+                               int count, const PyImportCall *expected, int rows) {
     CBMLSPDef defs[] = {
         {.qualified_name = "project.target.handler", .short_name = "handler",
          .label = "Function", .def_module_qn = "project.target", .lang = CBM_LANG_PYTHON},
@@ -2049,49 +2056,61 @@ static int check_import_lookup(const char *source, const char **names, const cha
         &arena, source, (int)strlen(source), "project.use", defs, 3,
         names, qns, count, NULL, &output, NULL);
     ASSERT_EQ(status, CBM_LSP_COMPLETE);
-    int found = 0;
-    for (int i = 0; i < output.count; i++) {
-        const CBMResolvedCall *actual = &output.items[i];
-        if (actual->kind == kind && actual->callee_qn &&
-            (!target || strcmp(actual->callee_qn, target) == 0))
-            found++;
+    ASSERT_EQ(output.count, rows);
+    for (int i = 0; i < rows; i++) {
+        const CBMResolvedCall *row = &output.items[i];
+        const char *site = strstr(source, expected[i].anchor);
+        ASSERT_NOT_NULL(site);
+        ASSERT_STR_EQ(row->caller_qn, "project.use.use");
+        ASSERT_STR_EQ(row->callee_qn, expected[i].callee);
+        ASSERT_EQ(row->kind, expected[i].kind);
+        ASSERT_EQ(row->site_start_byte, (uint32_t)(site - source));
+        ASSERT_EQ(row->site_end_byte, row->site_start_byte + (uint32_t)expected[i].span);
     }
-    ASSERT_EQ(found, matches);
     cbm_arena_destroy(&arena);
     PASS();
 }
 
 TEST(pylsp_import_lookup_empty) {
-    return check_import_lookup("\n", NULL, NULL, 0, NULL, CBM_RESOLVED_INVOCATION, 0);
+    return check_import_lookup("\n", NULL, NULL, 0, NULL, 0);
 }
 
 TEST(pylsp_import_lookup_dotted_root) {
     const char *names[] = {"os"};
     const char *qns[] = {"os.path"};
+    const PyImportCall expected[] = {
+        {"os.path.join", "os.path.join('a', 'b')", sizeof("os.path.join('a', 'b')") - 1,
+         CBM_RESOLVED_INVOCATION},
+    };
     return check_import_lookup("import os.path\ndef use(): return os.path.join('a', 'b')\n",
-                               names, qns, 1, "os.path.join", CBM_RESOLVED_INVOCATION, 1);
+                               names, qns, 1, expected, 1);
 }
 
 TEST(pylsp_import_lookup_named_alias) {
     const char *names[] = {"target"};
     const char *qns[] = {"project.target"};
+    const PyImportCall expected[] = {
+        {"project.target.handler", "target)", sizeof("target") - 1, CBM_RESOLVED_CALL_REFERENCE},
+        {"project.use.accept", "accept(target)", sizeof("accept(target)") - 1, CBM_RESOLVED_INVOCATION},
+    };
     return check_import_lookup("from target import handler as target\n"
                                "def accept(fn): pass\n"
                                "def use(): accept(target)\n",
-                               names, qns, 1, "project.target.handler",
-                               CBM_RESOLVED_CALL_REFERENCE, 1);
+                               names, qns, 1, expected, 2);
 }
 
 TEST(pylsp_import_lookup_conflicting_forms) {
     const char *names[] = {"callback", "callback"};
     const char *qns[] = {"project.target", "project.target.handler"};
+    const PyImportCall expected[] = {
+        {"project.use.accept", "accept(callback)", sizeof("accept(callback)") - 1, CBM_RESOLVED_INVOCATION},
+    };
     return check_import_lookup("from target import handler as callback\n"
                                "import target.handler as callback\n"
                                "def accept(fn): pass\n"
                                "def use(): accept(callback)\n",
-                               names, qns, 2, NULL, CBM_RESOLVED_CALL_REFERENCE, 0);
+                               names, qns, 2, expected, 1);
 }
-
 
 TEST(pylsp_import_binding_aliases) {
     static const char from_source[] =
