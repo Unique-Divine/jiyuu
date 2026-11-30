@@ -61,6 +61,11 @@ static int check_builtin_defs(const char *source, int source_defs, bool duplicat
 
     for (int i = 0; i < source_defs; i++) {
         ASSERT_STR_EQ(result->defs.items[i].file_path, "__init__.py");
+        if (i > 0 && !duplicate_len) {
+            char qn[64];
+            snprintf(qn, sizeof(qn), "builtins.f%d", i - 1);
+            ASSERT_STR_EQ(result->defs.items[i].qualified_name, qn);
+        }
     }
     for (int i = 0; i < builtin_count; i++) {
         const CBMDefinition *def = &result->defs.items[source_defs + i];
