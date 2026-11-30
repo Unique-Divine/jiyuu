@@ -2535,7 +2535,7 @@ TEST(doclinks_cs_member_views) {
     PASS();
 }
 
-TEST(doclinks_cs_link_dispatch) {
+TEST(doclinks_cs_run_link_parity) {
     const char *path = "Scope.cs";
     CBMFileResult *source = dm_extract(
         "namespace Library {\n"
@@ -2556,34 +2556,50 @@ TEST(doclinks_cs_link_dispatch) {
         {.rel_path = "Empty.cs", .run_file = 1},
     };
     const cbm_doclink_build_in_t in = {
-        .ctx = &ctx, .graph = graph, .files = files, .file_count = 2, .run_file_count = 2,
+        .ctx = &ctx, .graph = graph, .files = files, .file_count = 2, .run_file_count = 3,
     };
     const cbm_doclink_resolver_t *resolver = &cbm_doclink_cs_resolver;
     void *index = resolver->build(&in);
     ASSERT_NOT_NULL(index);
     const struct {
+        const void *index;
         const char *raw;
         int file;
         bool file_doc;
         cbm_doclink_kind_t kind;
         cbm_doclink_reason_t reason;
     } cases[] = {
-        {"global::Library.Target", 0, true, CBM_DOCLINK_EDGE, CBM_DOCLINK_REASON_MISSING},
-        {"T", 0, false, CBM_DOCLINK_LOCAL, CBM_DOCLINK_REASON_MISSING},
-        {"U", 0, false, CBM_DOCLINK_LOCAL, CBM_DOCLINK_REASON_MISSING},
-        {"U", 0, true, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_MISSING},
-        {"Unavailable", 1, false, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_MISSING},
-        {"int[]", 1, false, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_EXTERNAL},
-        {NULL, 1, false, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_UNPARSEABLE},
-        {NULL, -1, false, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_MISSING},
-        {NULL, 2, false, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_MISSING},
+        {index, "global::Library.Target", 0, true, CBM_DOCLINK_EDGE, CBM_DOCLINK_REASON_MISSING},
+        {index, "T", 0, false, CBM_DOCLINK_LOCAL, CBM_DOCLINK_REASON_MISSING},
+        {index, "U", 0, false, CBM_DOCLINK_LOCAL, CBM_DOCLINK_REASON_MISSING},
+        {index, "U", 0, true, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_MISSING},
+        {index, "Unavailable", 1, false, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_MISSING},
+        {index, "int[]", 1, false, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_EXTERNAL},
+        {index, NULL, 1, false, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_UNPARSEABLE},
+        {index, NULL, -1, false, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_MISSING},
+        {index, NULL, 2, false, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_MISSING},
+        {index, NULL, 3, false, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_MISSING},
+        {NULL, NULL, 0, false, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_MISSING},
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         const CBMDocLink link = {.raw = cases[i].raw,
+                                 .line = 99,
                                  .def_line = 4,
                                  .flags = cases[i].file_doc ? CBM_DOCLINK_FLAG_FILE : 0};
+        bool mapped = cases[i].index && cases[i].file >= 0 && cases[i].file < 2;
+        const CBMDocLink *request = mapped ? &link : NULL;
         cbm_doclink_outcome_t out = {.target_first = 5, .target_last = 9};
-        resolver->resolve(index, NULL, cases[i].file, &link, graph, &out);
+        cbm_doclink_outcome_t c_out = out;
+        resolver->resolve(cases[i].index, NULL, cases[i].file, request, graph, &out);
+        cbm_doclink_cs_test_use_c_link_source(true);
+        resolver->resolve(cases[i].index, NULL, cases[i].file, request, graph, &c_out);
+        cbm_doclink_cs_test_use_c_link_source(false);
+        ASSERT_EQ(out.kind, c_out.kind);
+        ASSERT_TRUE(out.target == c_out.target);
+        ASSERT_EQ(out.exact, c_out.exact);
+        ASSERT_EQ(out.reason, c_out.reason);
+        ASSERT_EQ(out.target_first, c_out.target_first);
+        ASSERT_EQ(out.target_last, c_out.target_last);
         ASSERT_EQ(out.kind, cases[i].kind);
         ASSERT_EQ(out.reason, cases[i].reason);
         ASSERT_EQ(out.target_first, 5);
@@ -2803,7 +2819,7 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_cs_unit_memo);
     RUN_TEST(doclinks_cs_inherited);
     RUN_TEST(doclinks_cs_member_views);
-    RUN_TEST(doclinks_cs_link_dispatch);
+    RUN_TEST(doclinks_cs_run_link_parity);
     RUN_TEST(doclinks_cs_project_usings);
     RUN_TEST(doclinks_cs_scope_open);
     RUN_TEST(doclinks_cs_index_build);
