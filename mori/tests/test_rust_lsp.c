@@ -9432,7 +9432,13 @@ TEST(rustlsp_local_refinement_regression) {
         cbm_arena_init(&a);
         CBMTypeRegistry rust;
         cbm_rust_build_local_registry(&a, &rust, result, module, root, source);
-        if (i == 1) {
+        if (i == 0) {
+            CBMTypeRegistry prelude;
+            cbm_registry_init(&prelude, &a);
+            cbm_rust_stdlib_register(&prelude, &a);
+            ASSERT_EQ(prelude.type_count, rust.type_count);
+            ASSERT_EQ(prelude.func_count, rust.func_count);
+        } else if (i == 1) {
             const char *qn = cbm_arena_sprintf(&a, "%s.Record", module);
             const CBMRegisteredType *record = cbm_registry_lookup_type(&rust, qn);
             ASSERT_NOT_NULL(record);
