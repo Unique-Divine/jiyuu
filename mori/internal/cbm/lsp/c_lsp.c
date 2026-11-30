@@ -680,6 +680,9 @@ const CBMType *cbm_c_lsp_test_resolve_type_name(CLSPContext *ctx, const char *na
 }
 #endif
 
+static const char *c_resolve_scope_class_qn(CLSPContext *ctx, const char *scope_qn);
+
+#ifdef CBM_ENABLE_TEST_SEAMS
 /* Resolve the class of a qualified member `Scope::member` -- scope_qn is the
  * dotted scope ("SecdManager", "ns.Widget") -- to the QN of ONE registered
  * class, or NULL. The bare and caller-module spellings come first. A class
@@ -689,7 +692,7 @@ const CBMType *cbm_c_lsp_test_resolve_type_name(CLSPContext *ctx, const char *na
  * boundary is a candidate. More than one distinct candidate (two libraries
  * each declaring `Twin`) names no single class: the call stays unresolved
  * rather than bind one of them by guess. */
-static const char *c_resolve_scope_class_qn(CLSPContext *ctx, const char *scope_qn) {
+static const char *c_resolve_scope_class_qn_c(CLSPContext *ctx, const char *scope_qn) {
     if (!ctx->registry || !scope_qn || !scope_qn[0]) {
         return NULL;
     }
@@ -723,6 +726,11 @@ static const char *c_resolve_scope_class_qn(CLSPContext *ctx, const char *scope_
     }
     return found;
 }
+
+const char *cbm_c_lsp_test_resolve_scope_class(CLSPContext *ctx, const char *name, bool legacy) {
+    return legacy ? c_resolve_scope_class_qn_c(ctx, name) : c_resolve_scope_class_qn(ctx, name);
+}
+#endif
 
 static const CBMRegisteredFunc *c_lookup_scope_member(CLSPContext *ctx, const char *class_qn,
                                                       const char *member_name);
@@ -2739,12 +2747,14 @@ typedef struct {
 } CFieldRecord;
 
 typedef bool (*CFieldVisit)(void *state, CFieldRecord row);
+typedef void (*CFieldVisitShort)(const void *data, const char *name, CFieldVisit visit,
+                                  void *state);
 
 typedef struct {
     const void *data;
     CFieldRecord (*exact)(const void *data, const char *name);
     CFieldRecord (*exact_long_in_module)(const void *data, const char *name);
-    void (*visit_short)(const void *data, const char *name, CFieldVisit visit, void *state);
+    CFieldVisitShort visit_short;
     const char *module;
     const char *const *includes;
     size_t include_count;
@@ -2786,6 +2796,15 @@ static void c_field_visit_short(const void *data, const char *name, CFieldVisit 
         if (!visit(state, c_field_record(&it.reg->types[index])))
             return;
     }
+}
+
+extern const char *cbm_rust_c_resolve_scope_class(CBMArena *, const CBMTypeRegistry *,
+                                                    const char *, const char *, const void *,
+                                                    CFieldVisitShort);
+
+static const char *c_resolve_scope_class_qn(CLSPContext *ctx, const char *scope_qn) {
+    return cbm_rust_c_resolve_scope_class(ctx->arena, ctx->registry, ctx->module_qn, scope_qn,
+                                         ctx, c_field_visit_short);
 }
 
 /* The registered type a member access is made on (field_name NULL), the type

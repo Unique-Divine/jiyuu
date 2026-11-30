@@ -4,6 +4,7 @@ use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr::null;
 
 use crate::c_builtin_names::is_builtin_type;
+use crate::c_field_lookup::{RecordRow, VisitShort};
 use crate::ffi_output::c_str;
 use crate::go_eval::native::{
     Type, cbm_type_builtin, cbm_type_named, cbm_type_unknown,
@@ -143,6 +144,89 @@ unsafe extern "C" fn cbm_rust_c_resolve_type_name(
             cbm_arena_sprintf(arena, format, names.module_qn, name)
         };
         cbm_type_named(arena, fallback)
+    }
+}
+
+struct ScopeClassMatch<'a> {
+    suffix: &'a [u8],
+    qualified: *const c_char,
+}
+
+/// The registry visits rows synchronously. Returning false means the
+/// suffix matched two distinct names and no single class can be selected.
+unsafe extern "C" fn match_scope_class(
+    state: *mut c_void,
+    row: RecordRow,
+) -> bool {
+    if row.qualified_name.is_null() {
+        return true;
+    }
+    // SAFETY: State belongs to the calling search and the registry owns the row name.
+    unsafe {
+        let state = &mut *state.cast::<ScopeClassMatch<'_>>();
+        let candidate = CStr::from_ptr(row.qualified_name).to_bytes();
+        if candidate
+            .strip_suffix(state.suffix)
+            .is_some_and(|prefix| prefix.ends_with(b"."))
+        {
+            if !state.qualified.is_null()
+                && CStr::from_ptr(state.qualified).to_bytes() != candidate
+            {
+                state.qualified = null();
+                return false;
+            }
+            state.qualified = row.qualified_name;
+        }
+    }
+    true
+}
+
+/// C lends a live registry, an arena, optional strings, and its short-name
+/// visitor. The visitor retains neither the callback nor its stack state.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_rust_c_resolve_scope_class(
+    arena: *mut Arena,
+    registry: *const TypeRegistry,
+    module: *const c_char,
+    scope: *const c_char,
+    native: *const c_void,
+    visit_short: VisitShort,
+) -> *const c_char {
+    if registry.is_null() || scope.is_null() {
+        return null();
+    }
+    // SAFETY: The caller keeps the scope, module, registry and arena live.
+    unsafe {
+        let suffix = CStr::from_ptr(scope).to_bytes();
+        if suffix.is_empty() {
+            return null();
+        }
+        if !cbm_registry_lookup_type(registry, scope).is_null() {
+            return scope;
+        }
+        if !module.is_null() {
+            let prefixed =
+                cbm_arena_sprintf(arena.cast(), c_str(c"%s.%s"), module, scope);
+            if !cbm_registry_lookup_type(registry, prefixed).is_null() {
+                return prefixed;
+            }
+        }
+
+        let short = suffix
+            .iter()
+            .rposition(|&byte| byte == b'.')
+            .map_or(0, |dot| dot + 1);
+        let mut found = ScopeClassMatch {
+            suffix,
+            qualified: null(),
+        };
+        visit_short(
+            native,
+            scope.add(short),
+            match_scope_class,
+            (&raw mut found).cast(),
+        );
+        found.qualified
     }
 }
 
