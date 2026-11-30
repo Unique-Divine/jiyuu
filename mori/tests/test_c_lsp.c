@@ -17844,6 +17844,79 @@ static TSNode clsp_declared_type_at(TSTree *tree, uint32_t index) {
     return ts_node_child_by_field_name(decl, "type", 4);
 }
 
+static TSNode clsp_declarator_at(TSTree *tree, uint32_t index) {
+    TSNode declaration = ts_node_named_child(ts_tree_root_node(tree), index);
+    return ts_node_child_by_field_name(declaration, "declarator", 10);
+}
+
+static int check_clsp_declarator_type(CLSPContext *ctx, TSNode node, const char *kind,
+                                      const CBMType *expected) {
+    ASSERT_FALSE(ts_node_is_null(node));
+    ASSERT_STR_EQ(ts_node_type(node), kind);
+    const CBMType *legacy = cbm_c_lsp_test_parse_declarator_type(ctx, node, true);
+    const CBMType *resolved = cbm_c_lsp_test_parse_declarator_type(ctx, node, false);
+    ASSERT_TRUE(cbm_type_equal(resolved, legacy));
+    ASSERT_TRUE(cbm_type_equal(resolved, expected));
+    return 0;
+}
+
+TEST(clsp_declarator_type_pointer_and_reference) {
+    const char *source = "int *ptr; int **nested; int &ref = value;";
+    TSTree *tree = parse_clsp_type_declarations(source);
+    ASSERT_NOT_NULL(tree);
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CLSPContext ctx;
+    c_lsp_init(&ctx, &arena, source, (int)strlen(source), NULL, NULL, true, NULL);
+    const CBMType *unknown = cbm_type_unknown();
+    const CBMType *pointer = cbm_type_pointer(&arena, unknown);
+    ASSERT_EQ(check_clsp_declarator_type(&ctx, clsp_declarator_at(tree, 0),
+                                         "pointer_declarator", pointer), 0);
+    ASSERT_EQ(check_clsp_declarator_type(&ctx, clsp_declarator_at(tree, 1),
+                                         "pointer_declarator",
+                                         cbm_type_pointer(&arena, pointer)), 0);
+    TSNode ref = ts_node_child_by_field_name(clsp_declarator_at(tree, 2), "declarator", 10);
+    ASSERT_EQ(check_clsp_declarator_type(&ctx, ref, "reference_declarator",
+                                         cbm_type_reference(&arena, unknown)), 0);
+    ctx.arena = NULL;
+    ASSERT_EQ(check_clsp_declarator_type(&ctx, clsp_declarator_at(tree, 0),
+                                         "pointer_declarator", unknown), 0);
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+    PASS();
+}
+
+TEST(clsp_declarator_type_array_and_function) {
+    const char *source = "int items[4]; int call(double);";
+    TSTree *tree = parse_clsp_type_declarations(source);
+    ASSERT_NOT_NULL(tree);
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CLSPContext ctx;
+    c_lsp_init(&ctx, &arena, source, (int)strlen(source), NULL, NULL, true, NULL);
+    ASSERT_EQ(check_clsp_declarator_type(&ctx, clsp_declarator_at(tree, 0), "array_declarator",
+                                         cbm_type_slice(&arena, cbm_type_unknown())), 0);
+    TSNode function = clsp_declarator_at(tree, 1);
+    ASSERT_FALSE(ts_node_is_null(function));
+    ASSERT_STR_EQ(ts_node_type(function), "function_declarator");
+    // Function types compare by identity, so inspect the signature fields.
+    const CBMType *legacy = cbm_c_lsp_test_parse_declarator_type(&ctx, function, true);
+    const CBMType *resolved = cbm_c_lsp_test_parse_declarator_type(&ctx, function, false);
+    ASSERT_NOT_NULL(legacy);
+    ASSERT_NOT_NULL(resolved);
+    ASSERT_EQ(legacy->kind, CBM_TYPE_FUNC);
+    ASSERT_EQ(resolved->kind, legacy->kind);
+    ASSERT_NULL(legacy->data.func.param_names);
+    ASSERT_NULL(legacy->data.func.param_types);
+    ASSERT_NULL(legacy->data.func.return_types);
+    ASSERT_NULL(resolved->data.func.param_names);
+    ASSERT_NULL(resolved->data.func.param_types);
+    ASSERT_NULL(resolved->data.func.return_types);
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+    PASS();
+}
+
 static int check_clsp_qualified_type(CLSPContext *ctx, TSNode node,
                                      const CBMType *expected, uint64_t work) {
     ASSERT_FALSE(ts_node_is_null(node));
@@ -18868,6 +18941,8 @@ SUITE(c_lsp) {
     RUN_TEST(clsp_fp_binding_latest_visible_row);
     RUN_TEST(clsp_fp_binding_ordinary_shadow);
     RUN_TEST(clsp_fp_binding_inactive_scope);
+    RUN_TEST(clsp_declarator_type_pointer_and_reference);
+    RUN_TEST(clsp_declarator_type_array_and_function);
     RUN_TEST(clsp_qualified_type_registry_probe);
     RUN_TEST(clsp_qualified_type_alias_and_inline_namespace);
     RUN_TEST(clsp_template_type_bare_registry_order);
