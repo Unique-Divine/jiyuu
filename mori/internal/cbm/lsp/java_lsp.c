@@ -41,14 +41,13 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define JAVA_LSP_MAX_WALK_DEPTH 512
 #define JAVA_LSP_MAX_INHERIT_HOPS 32
 #define JAVA_LSP_MAX_OVERLOADS 64
 #define JAVA_LSP_BUF 1024
 
 /* Forward declarations ─────────────────────────────────────────────── */
 
-static void java_resolve_calls_in_node(JavaLSPContext *ctx, TSNode node);
+extern void cbm_java_resolve_calls_in_node(JavaLSPContext *ctx, const TSNode *node);
 static const CBMType *eval_method_invocation(JavaLSPContext *ctx, TSNode node);
 static const CBMType *eval_field_access(JavaLSPContext *ctx, TSNode node);
 static const CBMType *resolve_identifier_type(JavaLSPContext *ctx, const char *name);
@@ -529,7 +528,7 @@ void cbm_java_process_block_child(JavaLSPContext *ctx, const TSNode *node);
 void cbm_java_process_block_child(JavaLSPContext *ctx, const TSNode *node) {
     cbm_ffi_ts_node_written(node);
     java_process_statement(ctx, *node);
-    java_resolve_calls_in_node(ctx, *node);
+    cbm_java_resolve_calls_in_node(ctx, node);
 }
 
 void java_process_statement(JavaLSPContext *ctx, TSNode node) {
@@ -715,13 +714,23 @@ void cbm_java_resolve_lambda_body(JavaLSPContext *ctx, const TSNode *node);
 
 void cbm_java_resolve_lambda_body(JavaLSPContext *ctx, const TSNode *node) {
     cbm_ffi_ts_node_written(node);
-    java_resolve_calls_in_node(ctx, *node);
+    cbm_java_resolve_calls_in_node(ctx, node);
 }
 
 /* ── Call walker ──────────────────────────────────────────────────── */
 
-extern void cbm_java_walk_calls(JavaLSPContext *ctx, CBMArena *arena, CBMScope **scope,
-                                 int *depth, int limit, const TSNode *node);
+typedef struct {
+    CBMArena *arena;
+    CBMScope **scope;
+    int *depth;
+} JavaCallWalkState;
+
+JavaCallWalkState cbm_java_call_walk_state(JavaLSPContext *ctx);
+
+JavaCallWalkState cbm_java_call_walk_state(JavaLSPContext *ctx) {
+    return (JavaCallWalkState){ctx->arena, &ctx->current_scope, &ctx->walk_depth};
+}
+
 void cbm_java_process_walk_statement(JavaLSPContext *ctx, const TSNode *node);
 
 void cbm_java_process_walk_statement(JavaLSPContext *ctx, const TSNode *node) {
@@ -729,12 +738,19 @@ void cbm_java_process_walk_statement(JavaLSPContext *ctx, const TSNode *node) {
     java_process_statement(ctx, *node);
 }
 
-static void java_resolve_calls_in_node(JavaLSPContext *ctx, TSNode node) {
-    if (!ts_node_is_null(node)) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+#define JAVA_LSP_MAX_WALK_DEPTH 512
+extern void cbm_java_walk_calls(JavaLSPContext *ctx, CBMArena *arena, CBMScope **scope,
+                                 int *depth, int limit, const TSNode *node);
+void cbm_java_resolve_calls_in_node_c(JavaLSPContext *ctx, const TSNode *node);
+
+void cbm_java_resolve_calls_in_node_c(JavaLSPContext *ctx, const TSNode *node) {
+    if (!ts_node_is_null(*node)) {
         cbm_java_walk_calls(ctx, ctx->arena, &ctx->current_scope, &ctx->walk_depth,
-                            JAVA_LSP_MAX_WALK_DEPTH, &node);
+                            JAVA_LSP_MAX_WALK_DEPTH, node);
     }
 }
+#endif
 
 /* ── File-defs registration ───────────────────────────────────────── */
 
