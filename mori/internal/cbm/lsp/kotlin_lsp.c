@@ -93,20 +93,24 @@ void cbm_kotlin_push_builtin_def(CBMFileResult *result, CBMArena *arena, const c
 
 /* ── forward declarations ─────────────────────────────────────────── */
 
-static void kt_resolve_calls_in_node_inner(KotlinLSPContext *ctx, TSNode node);
+extern void cbm_kotlin_walk_calls(
+    KotlinLSPContext *ctx, CBMArena *arena, const CBMTypeRegistry *registry, CBMScope **scope,
+    const CBMType **it_type, const CBMType **this_type, int *depth, int limit,
+    const CBMResolvedCallArray *calls, const TSNode *node);
+static void kt_resolve_calls_in_node_inner_c(KotlinLSPContext *ctx, TSNode node, int limit);
+void cbm_kotlin_walk_calls_c(KotlinLSPContext *ctx, TSNode node, int limit);
 
-/* Depth-guarded entry for the AST call-resolution walk. The walk recurses once
- * per nesting level; a deeply-nested or cyclic file can overflow the native
- * stack (SIGSEGV) and take down the whole index. Past the cap the subtree is
- * skipped — its calls stay unresolved, which is graceful degradation, not a
- * crash. The cap is CBM_LSP_MAX_WALK_DEPTH, env-overridable via the same name.
- * The walk_depth-- runs after the inner returns, so early returns in the body
- * never leak the counter. */
 static void kt_resolve_calls_in_node(KotlinLSPContext *ctx, TSNode node) {
-    if (ctx->walk_depth >= cbm_lsp_max_walk_depth())
+    cbm_kotlin_walk_calls(ctx, ctx->arena, ctx->registry, &ctx->current_scope,
+                           &ctx->it_type, &ctx->this_type, &ctx->walk_depth,
+                           cbm_lsp_max_walk_depth(), ctx->resolved_calls, &node);
+}
+
+void cbm_kotlin_walk_calls_c(KotlinLSPContext *ctx, TSNode node, int limit) {
+    if (ctx->walk_depth >= limit)
         return;
     ctx->walk_depth++;
-    kt_resolve_calls_in_node_inner(ctx, node);
+    kt_resolve_calls_in_node_inner_c(ctx, node, limit);
     ctx->walk_depth--;
 }
 static void kt_process_class_decl(KotlinLSPContext *ctx, TSNode node);
@@ -2190,6 +2194,13 @@ static void kt_bind_property_to_scope(KotlinLSPContext *ctx, TSNode prop) {
                                       &ctx->enclosing_class_qn, &prop);
 }
 
+void cbm_kotlin_walk_bind_property(KotlinLSPContext *ctx, const TSNode *property);
+
+void cbm_kotlin_walk_bind_property(KotlinLSPContext *ctx, const TSNode *property) {
+    cbm_ffi_ts_node_written(property);
+    kt_bind_property_to_scope(ctx, *property);
+}
+
 extern void cbm_kotlin_process_if_expression(KotlinLSPContext *ctx, CBMArena *arena,
                                                CBMScope **scope, const TSNode *node);
 
@@ -2291,7 +2302,7 @@ static void kt_process_statement(KotlinLSPContext *ctx, TSNode stmt) {
 /* Generic walker that fires call resolution on every call_expression in
  * a subtree, *without* descending into nested function/class bodies (those
  * are processed separately with their own scope). */
-static void kt_resolve_calls_in_node_inner(KotlinLSPContext *ctx, TSNode node) {
+static void kt_resolve_calls_in_node_inner_c(KotlinLSPContext *ctx, TSNode node, int limit) {
     if (ts_node_is_null(node)) {
         return;
     }
@@ -2355,7 +2366,7 @@ static void kt_resolve_calls_in_node_inner(KotlinLSPContext *ctx, TSNode node) {
     }
     uint32_t nc = ts_node_child_count(node);
     for (uint32_t i = 0; i < nc; i++) {
-        kt_resolve_calls_in_node(ctx, ts_node_child(node, i));
+        cbm_kotlin_walk_calls_c(ctx, ts_node_child(node, i), limit);
     }
 }
 

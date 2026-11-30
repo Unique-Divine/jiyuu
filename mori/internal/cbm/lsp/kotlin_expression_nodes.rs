@@ -224,7 +224,7 @@ unsafe extern "C" fn cbm_kotlin_callable_reference_has_ambiguous_parent(
 ///
 /// The caller lends a non-null node from a live Kotlin tree.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_kotlin_identifier_is_value_occurrence(
+pub(crate) unsafe extern "C" fn cbm_kotlin_identifier_is_value_occurrence(
     node: &RawNode,
 ) -> bool {
     // SAFETY: The caller keeps the node and its ancestors live.
