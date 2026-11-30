@@ -8140,11 +8140,11 @@ TEST(tslsp_narrowing_typeof_inverse) {
     ASSERT_EQ(check_walk_calls(extract_ts(source), source, "test.main.go", mixed, 2), 0);
 
     source = "function go(x: number | boolean) {\n"
-             "    if (typeof x !== 'number') { x.toString(); } else { x.toString(); }\n"
+             "    if (typeof x !== 'boolean') { x.toString(); } else { x.toString(); }\n"
              "}";
     const TSWalkCall shared[] = {
-        {"Boolean.toString", "x.toString()", "lsp_ts_method"},
         {"Number.toString", "x.toString()", "lsp_ts_method"},
+        {"Boolean.toString", "x.toString()", "lsp_ts_method"},
     };
     return check_walk_calls(extract_ts(source), source, "test.main.go", shared, 2);
 }
