@@ -178,8 +178,13 @@ fn chain_operand(node: BorrowedNode<'_>) -> Option<BorrowedNode<'_>> {
         }
         b"subscript" => node.field(c"value"),
         b"binary_operator" => node.field(c"left"),
-        b"conditional_expression" => node.named_children().nth(2),
-        b"parenthesized_expression" => node.named_children().next(),
+        b"conditional_expression" => node
+            .indexed_children()
+            .filter(|child| child.is_named())
+            .nth(2),
+        b"parenthesized_expression" => {
+            node.indexed_children().find(|child| child.is_named())
+        }
         _ => None,
     }
 }
