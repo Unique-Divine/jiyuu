@@ -6047,32 +6047,43 @@ TEST(tslsp_nocrash_named_tuple) {
 
 /* ── keyof / T[K] / typeof in type position ─────────────────────────────────── */
 
-static int check_member_lookup(const char *source, const char *target, int expected) {
+static int check_member_lookup(const char *source, const char *target, const char *site,
+                               bool cycle) {
     CBMFileResult *result = extract_ts(source);
     ASSERT_NOT_NULL(result);
     ASSERT_LTE(cbm_ts_lsp_test_max_member_lookup_steps(), 64);
     ASSERT_LTE(cbm_ts_lsp_test_max_method_lookup_steps(), 64);
-    int matches = 0;
-    for (int i = 0; i < result->resolved_calls.count; i++) {
-        const CBMResolvedCall *row = &result->resolved_calls.items[i];
-        if (row->confidence > 0 && row->callee_qn && strstr(row->callee_qn, target)) {
-            ASSERT_EQ(row->kind, CBM_RESOLVED_INVOCATION);
-            ASSERT_STR_EQ(row->strategy, "lsp_ts_method");
-            ASSERT_FLOAT_EQ(row->confidence, 0.95f, 0.0);
-            ASSERT_GT(row->site_end_byte, row->site_start_byte);
-            matches++;
-        }
+    ASSERT_EQ(result->resolved_calls.count, cycle ? 2 : (site ? 1 : 0));
+    const CBMResolvedCall *rows = result->resolved_calls.items;
+    if (site) {
+        const char *start = strstr(source, site);
+        ASSERT_NOT_NULL(start);
+        ASSERT_EQ(rows[0].kind, CBM_RESOLVED_INVOCATION);
+        ASSERT_STR_EQ(rows[0].callee_qn, target);
+        ASSERT_STR_EQ(rows[0].strategy, "lsp_ts_method");
+        ASSERT_FLOAT_EQ(rows[0].confidence, 0.95f, 0.0);
+        ASSERT_EQ(rows[0].site_start_byte, (uint32_t)(start - source));
+        ASSERT_EQ(rows[0].site_end_byte, rows[0].site_start_byte + (uint32_t)strlen(site));
     }
-    if (!source[0])
-        ASSERT_EQ(result->resolved_calls.count, 0);
+    if (cycle) {
+        const char *start = strstr(source, "cycle.missing()");
+        ASSERT_NOT_NULL(start);
+        ASSERT_EQ(rows[1].kind, CBM_RESOLVED_INVOCATION);
+        ASSERT_STR_EQ(rows[1].callee_qn, "missing");
+        ASSERT_STR_EQ(rows[1].strategy, "lsp_unresolved");
+        ASSERT_STR_EQ(rows[1].reason, "method_not_in_registry");
+        ASSERT_FLOAT_EQ(rows[1].confidence, 0.0f, 0.0);
+        ASSERT_EQ(rows[1].site_start_byte, (uint32_t)(start - source));
+        ASSERT_EQ(rows[1].site_end_byte, rows[1].site_start_byte + (uint32_t)strlen("cycle.missing()"));
+    }
     cbm_free_result(result);
-    ASSERT_EQ(matches, expected);
     PASS();
 }
 
 TEST(tslsp_member_lookup_empty_and_builtin) {
-    ASSERT_EQ(check_member_lookup("", "String.trim", 0), 0);
-    return check_member_lookup("function go(value: string) { value.trim(); }", "String.trim", 1);
+    ASSERT_EQ(check_member_lookup("", NULL, NULL, false), 0);
+    return check_member_lookup("function go(value: string) { value.trim(); }",
+                               "String.trim", "value.trim()", false);
 }
 
 TEST(tslsp_member_lookup_inherited_field) {
@@ -6080,7 +6091,7 @@ TEST(tslsp_member_lookup_inherited_field) {
                                "class Parent { client: Device; }\n"
                                "class Child extends Parent {}\n"
                                "function go(child: Child) { child.client.ping(); }",
-                               ".Device.ping", 1);
+                               "test.main.Device.ping", "child.client.ping()", false);
 }
 
 TEST(tslsp_member_lookup_union_and_cycle) {
@@ -6089,7 +6100,7 @@ TEST(tslsp_member_lookup_union_and_cycle) {
                                "class X extends Y {}\n"
                                "class Y extends X {}\n"
                                "function go(x: A | B, cycle: X) { x.ping(); cycle.missing(); }",
-                               ".A.ping", 1);
+                               "test.main.A.ping", "x.ping()", true);
 }
 
 TEST(tslsp_member_lookup_key_bounds_and_indexed_access) {
