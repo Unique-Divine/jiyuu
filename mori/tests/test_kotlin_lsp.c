@@ -38,6 +38,8 @@
 #include <string.h>
 
 extern const TSLanguage *tree_sitter_kotlin(void);
+extern void cbm_kotlin_register_lsp_defs_c(CBMArena *arena, CBMTypeRegistry *reg,
+                                           const CBMLSPDef *defs, int def_count, CBMHashTable **out);
 extern void cbm_kotlin_visit_top_level(KotlinLSPContext *ctx, const TSNode *root, const char *owner);
 extern void cbm_kotlin_visit_function_body(KotlinLSPContext *ctx, const TSNode *declaration,
                                              const char *function, const char *receiver);
@@ -4415,9 +4417,165 @@ TEST(ktlsp_cross_definition_regression) {
 }
 
 
+TEST(ktlsp_cross_properties_parity) {
+    const CBMLSPDef defs[] = {
+        {.qualified_name = "demo.Box", .short_name = "Box", .label = "Class"},
+        {.qualified_name = "demo.Other", .short_name = "Other", .label = "Class"},
+        {.qualified_name = "demo.text", .short_name = "text", .label = "Variable",
+         .receiver_type = "demo.Box", .return_types = "String"},
+        {.qualified_name = "demo.flag", .short_name = "flag", .label = "Variable",
+         .receiver_type = "demo.Other", .return_types = "Bool"},
+        {.qualified_name = "demo.value", .short_name = "value", .label = "Variable",
+         .receiver_type = "demo.Box"},
+        {.qualified_name = "alt.value", .short_name = "value", .label = "Variable",
+         .receiver_type = "demo.Box", .namespace_name = "api", .return_types = "Wrapped|Ignored"},
+        {.qualified_name = "demo.number", .short_name = "number", .label = "Variable",
+         .receiver_type = "demo.Box", .return_types = "Int"},
+        {.qualified_name = "demo.blank", .short_name = "blank", .label = "Variable",
+         .receiver_type = "demo.Box", .return_types = "|String"},
+        {.qualified_name = "demo.extra", .short_name = "extra", .label = "Variable",
+         .receiver_type = "demo.Orphan", .return_types = "custom.Extra"},
+        {.qualified_name = "demo.time", .short_name = "time", .label = "Variable",
+         .receiver_type = "demo.Box", .return_types = "Long"},
+        {.qualified_name = "demo.size", .short_name = "size", .label = "Variable",
+         .receiver_type = "demo.Box", .return_types = "Short"},
+        {.qualified_name = "demo.rate", .short_name = "rate", .label = "Variable",
+         .receiver_type = "demo.Box", .return_types = "Float"},
+        {.qualified_name = "demo.byte", .short_name = "byte", .label = "Variable",
+         .receiver_type = "demo.Box", .return_types = "Byte"},
+        {.qualified_name = "demo.noOwner", .short_name = "noOwner", .label = "Variable"},
+        {.qualified_name = "demo.emptyOwner", .short_name = "emptyOwner", .label = "Variable",
+         .receiver_type = ""},
+        {.short_name = "noQn", .label = "Variable", .receiver_type = "demo.Box"},
+        {.qualified_name = "demo.noName", .label = "Variable", .receiver_type = "demo.Box"},
+        {.qualified_name = "demo.noLabel", .short_name = "noLabel", .receiver_type = "demo.Box"},
+        {.qualified_name = "demo.ignored", .short_name = "ignored", .label = "Ignored",
+         .receiver_type = "demo.Box"},
+    };
+    const struct {
+        const CBMLSPDef *defs;
+        int count;
+        int type_count;
+        bool has_fields;
+        bool keep_map;
+    } cases[] = {
+        {NULL, 0, 0, false, true},
+        {defs, 2, 2, false, true},
+        {defs, (int)(sizeof(defs) / sizeof(defs[0])), 2, true, true},
+        {defs, (int)(sizeof(defs) / sizeof(defs[0])), 2, true, false},
+    };
+    const char *owners[] = {"demo.Box", "demo.Other", "demo.Orphan"};
+    const char *names[] = {"text", "value", "value", "number", "blank", "time", "size", "rate", "byte"};
+    const char *qns[] = {"demo.text", "demo.value", "alt.value", "demo.number", "demo.blank",
+                         "demo.time", "demo.size", "demo.rate", "demo.byte"};
+    const char *types[] = {"kotlin.String", "kotlin.Any", "api.Wrapped", "kotlin.Int", "kotlin.Any",
+                           "kotlin.Long", "kotlin.Short", "kotlin.Float", "kotlin.Byte"};
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        CBMArena arena;
+        cbm_arena_init(&arena);
+        CBMTypeRegistry expected, actual;
+        cbm_registry_init(&expected, &arena);
+        cbm_registry_init(&actual, &arena);
+        CBMHashTable *c_map = NULL, *map = NULL;
+        cbm_kotlin_register_lsp_defs_c(&arena, &expected, cases[i].defs, cases[i].count,
+                                        cases[i].keep_map ? &c_map : NULL);
+        cbm_kotlin_register_lsp_defs(&arena, &actual, cases[i].defs, cases[i].count,
+                                      cases[i].keep_map ? &map : NULL);
+        ASSERT_EQ(expected.type_count, actual.type_count);
+        ASSERT_EQ(expected.func_count, actual.func_count);
+        ASSERT_EQ(cases[i].type_count, actual.type_count);
+        ASSERT_EQ(0, actual.func_count);
+        for (int j = 0; j < actual.type_count; j++) {
+            const CBMRegisteredType *want = &expected.types[j], *got = &actual.types[j];
+            ASSERT_STR_EQ(want->qualified_name, got->qualified_name);
+            ASSERT_EQ(want->field_names != NULL, got->field_names != NULL);
+            ASSERT_EQ(want->field_types != NULL, got->field_types != NULL);
+            if (want->field_names) {
+                int k = 0;
+                for (; want->field_names[k]; k++) {
+                    ASSERT_STR_EQ(want->field_names[k], got->field_names[k]);
+                    ASSERT_TRUE(cbm_type_equal(want->field_types[k], got->field_types[k]));
+                }
+                ASSERT_TRUE(got->field_names[k] == NULL);
+                ASSERT_TRUE(got->field_types[k] == NULL);
+            }
+        }
+
+        if (cases[i].type_count > 0) {
+            const CBMRegisteredType *box = cbm_registry_lookup_type(&actual, owners[0]);
+            const CBMRegisteredType *other = cbm_registry_lookup_type(&actual, owners[1]);
+            ASSERT_NOT_NULL(box);
+            ASSERT_NOT_NULL(other);
+            if (cases[i].has_fields) {
+                ASSERT_NOT_NULL(box->field_names);
+                ASSERT_NOT_NULL(box->field_types);
+                for (size_t j = 0; j < sizeof(names) / sizeof(names[0]); j++) {
+                    ASSERT_STR_EQ(names[j], box->field_names[j]);
+                    ASSERT_TRUE(cbm_type_equal(cbm_type_named(&arena, types[j]), box->field_types[j]));
+                }
+                ASSERT_TRUE(box->field_names[9] == NULL && box->field_types[9] == NULL);
+                ASSERT_NOT_NULL(other->field_names);
+                ASSERT_NOT_NULL(other->field_types);
+                ASSERT_STR_EQ("flag", other->field_names[0]);
+                ASSERT_TRUE(cbm_type_equal(cbm_type_named(&arena, "kotlin.Boolean"), other->field_types[0]));
+                ASSERT_TRUE(other->field_names[1] == NULL && other->field_types[1] == NULL);
+            } else {
+                ASSERT_TRUE(box->field_names == NULL && box->field_types == NULL);
+                ASSERT_TRUE(other->field_names == NULL && other->field_types == NULL);
+            }
+        }
+
+        if (cases[i].keep_map) {
+            ASSERT_NOT_NULL(c_map);
+            ASSERT_NOT_NULL(map);
+            ASSERT_EQ(cbm_ht_count(c_map), cbm_ht_count(map));
+            ASSERT_EQ(cases[i].has_fields ? 3 : 0, cbm_ht_count(map));
+            if (cases[i].has_fields) {
+                for (size_t j = 0; j < sizeof(owners) / sizeof(owners[0]); j++) {
+                    const KtCrossFieldList *want = cbm_ht_get(c_map, owners[j]);
+                    const KtCrossFieldList *got = cbm_ht_get(map, owners[j]);
+                    ASSERT_NOT_NULL(want);
+                    ASSERT_NOT_NULL(got);
+                    ASSERT_EQ(want->count, got->count);
+                    ASSERT_EQ(want->cap, got->cap);
+                    for (int k = 0; k < want->count; k++) {
+                        ASSERT_STR_EQ(want->qns[k], got->qns[k]);
+                        ASSERT_STR_EQ(want->names[k], got->names[k]);
+                        ASSERT_TRUE(cbm_type_equal(want->types[k], got->types[k]));
+                    }
+                    ASSERT_TRUE(got->qns[got->count] == NULL);
+                    ASSERT_TRUE(got->names[got->count] == NULL);
+                    ASSERT_TRUE(got->types[got->count] == NULL);
+                }
+
+                const KtCrossFieldList *box = cbm_ht_get(map, owners[0]);
+                ASSERT_EQ(9, box->count);
+                for (size_t j = 0; j < sizeof(qns) / sizeof(qns[0]); j++) {
+                    ASSERT_STR_EQ(qns[j], box->qns[j]);
+                }
+                const KtCrossFieldList *other = cbm_ht_get(map, owners[1]);
+                ASSERT_EQ(1, other->count);
+                ASSERT_STR_EQ("demo.flag", other->qns[0]);
+                const KtCrossFieldList *orphan = cbm_ht_get(map, owners[2]);
+                ASSERT_EQ(1, orphan->count);
+                ASSERT_STR_EQ("demo.extra", orphan->qns[0]);
+                ASSERT_STR_EQ("extra", orphan->names[0]);
+                ASSERT_TRUE(cbm_type_equal(cbm_type_named(&arena, "custom.Extra"), orphan->types[0]));
+            }
+        }
+        cbm_ht_free(c_map);
+        cbm_ht_free(map);
+        cbm_arena_destroy(&arena);
+    }
+    printf("\n  Verified %zu Kotlin cross-property cases.\n", sizeof(cases) / sizeof(cases[0]));
+    PASS();
+}
+
 /* ── suite registration ────────────────────────────────────── */
 
 SUITE(kotlin_lsp) {
+    RUN_TEST(ktlsp_cross_properties_parity);
     RUN_TEST(ktlsp_cross_definition_regression);
     RUN_TEST(ktlsp_run_file_regression);
     RUN_TEST(ktlsp_process_file_regression);
