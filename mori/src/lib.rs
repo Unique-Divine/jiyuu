@@ -357,6 +357,10 @@ pub use graphql_extract::register as mori_register_graphql_extractor;
 mod env_accesses;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/nextjs.rs"]
+mod nextjs;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/type_assigns.rs"]
 mod type_assigns;
 
