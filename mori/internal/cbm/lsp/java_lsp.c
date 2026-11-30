@@ -521,21 +521,24 @@ static const CBMType *eval_method_invocation(JavaLSPContext *ctx, TSNode node) {
 
 /* ── Statement processing — bind into scope ───────────────────────── */
 
-extern void cbm_java_process_statement_guarded(JavaLSPContext *ctx, CBMArena *arena,
-                                                CBMScope **scope, const TSNode *node, int *depth);
+typedef struct {
+    CBMArena *arena;
+    CBMScope **scope;
+    int *depth;
+} JavaStatementState;
+
+JavaStatementState cbm_java_statement_state(JavaLSPContext *ctx);
+
+JavaStatementState cbm_java_statement_state(JavaLSPContext *ctx) {
+    return (JavaStatementState){ctx->arena, &ctx->current_scope, &ctx->statement_depth};
+}
+
 void cbm_java_process_block_child(JavaLSPContext *ctx, const TSNode *node);
 
 void cbm_java_process_block_child(JavaLSPContext *ctx, const TSNode *node) {
     cbm_ffi_ts_node_written(node);
     java_process_statement(ctx, *node);
     cbm_java_resolve_calls_in_node(ctx, node);
-}
-
-void java_process_statement(JavaLSPContext *ctx, TSNode node) {
-    if (ts_node_is_null(node))
-        return;
-    cbm_java_process_statement_guarded(ctx, ctx->arena, &ctx->current_scope, &node,
-                                       &ctx->statement_depth);
 }
 
 /* ── Top-level walk ───────────────────────────────────────────────── */
