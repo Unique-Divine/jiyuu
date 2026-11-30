@@ -12,11 +12,12 @@ use super::{
     profile_end, profile_start,
 };
 use crate::{
+    ffi_output,
     native_graph_buffer::cbm_gbuf_insert_edge,
     semantic_admission::{Pair, mori_semantic_admit_best_first},
     semantic_candidates::{
-        BAND_BITS, BAND_COUNT, BAND_VALUES, Bands, Bucket, MAX_CANDIDATES,
-        SEEN_CAPACITY, Seen, mori_semantic_collect_candidates,
+        BAND_BITS, BAND_COUNT, BAND_VALUES, Bands, MAX_CANDIDATES,
+        SEEN_CAPACITY, Seen, collect_candidates,
     },
 };
 use std::{
@@ -43,6 +44,7 @@ fn signatures(
             (seed as u32 as f32 / u32::MAX as f32) - 0.5
         })
     })?;
+    ffi_output::rows(&planes);
     let mut signatures = Buffer::filled(functions.len(), 0)?;
     run_chunks(
         workers,
@@ -68,50 +70,6 @@ fn signatures(
         },
     );
     Some(signatures)
-}
-
-struct BandView<'a> {
-    bands: Bands,
-    _items: &'a [[Vec<c_int>; BAND_VALUES]; BAND_COUNT],
-}
-
-// Each bucket points into the borrowed, immutable arrays.
-unsafe impl Sync for BandView<'_> {}
-
-impl<'a> BandView<'a> {
-    fn new(
-        items: &'a [[Vec<c_int>; BAND_VALUES]; BAND_COUNT],
-        slots: &[[usize; BAND_VALUES]; BAND_COUNT],
-    ) -> Self {
-        let bands = std::array::from_fn(|band| {
-            std::array::from_fn(|value| {
-                let items = &items[band][slots[band][value]];
-                Bucket {
-                    items: items.as_ptr(),
-                    count: items.len() as c_int,
-                    _capacity: items.capacity() as c_int,
-                }
-            })
-        });
-        Self {
-            bands,
-            _items: items,
-        }
-    }
-
-    fn candidates(
-        &self,
-        sig: u64,
-        source: c_int,
-        seen: &mut Seen,
-        out: &mut [MaybeUninit<c_int>; MAX_CANDIDATES],
-    ) -> usize {
-        // SAFETY: the bucket storage outlives the view, and the caller owns scratch.
-        unsafe {
-            mori_semantic_collect_candidates(&self.bands, sig, source, seen, out)
-                as usize
-        }
-    }
 }
 
 type BandItems = [[Vec<c_int>; BAND_VALUES]; BAND_COUNT];
@@ -150,7 +108,9 @@ fn collect_pairs(
     floor: f32,
     workers: c_int,
 ) -> Vec<Pair> {
-    let bands = BandView::new(items, slots);
+    let bands: Bands<'_> = std::array::from_fn(|band| {
+        std::array::from_fn(|value| items[band][slots[band][value]].as_slice())
+    });
     let pending = AtomicUsize::new(0);
     let outputs: Vec<_> = (0..workers).map(|_| OnceLock::new()).collect();
     run_workers(workers, |worker| {
@@ -168,7 +128,8 @@ fn collect_pairs(
                 break;
             };
             let left = &functions[source];
-            let count = bands.candidates(
+            let count = collect_candidates(
+                &bands,
                 signature,
                 source as c_int,
                 &mut seen[0],
@@ -280,6 +241,7 @@ pub(super) fn score(
     config: &Config,
     workers: c_int,
 ) -> usize {
+    ffi_output::rows(functions);
     let start = profile_start();
     let Some(signatures) = signatures(functions, workers) else {
         return 0;

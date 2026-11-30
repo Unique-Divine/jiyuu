@@ -8061,6 +8061,97 @@ TEST(extract_env_accesses_regression) {
     PASS();
 }
 
+TEST(unified_type_refs_order) {
+    const struct {
+        CBMLanguage lang;
+        const char *file;
+        const char *source;
+        CBMTypeRef expected[CBM_SZ_8];
+    } cases[] = {
+        {CBM_LANG_GO, "types.go",
+         "package p\nfunc Use(a *Item, b []Item, c string, d T) *Result {\n"
+         " var local Item\n _ = Item{}\n _ = local\n return nil\n}\n",
+         {{"Item", "typerefs.types.Use"},
+          {"Item", "typerefs.types.Use"},
+          {"Result", "typerefs.types.Use"},
+          {"Item", "typerefs.Use"},
+          {"Item", "typerefs.Use"}}},
+        {CBM_LANG_GO, "unwrap.go",
+         "package p\nfunc Bounds(a [1][1][1][1][1][1][1][1]Item, "
+         "b [1][1][1][1][1][1][1][1][1]Item) {}\n",
+         {{"Item", "typerefs.unwrap.Bounds"},
+          {"1]Item", "typerefs.unwrap.Bounds"}}},
+        {CBM_LANG_TYPESCRIPT, "types.ts",
+         "function load(value: Item, count: number): Result {\n"
+         " let local: Box<Item>; const found = call<Item, Item>();\n"
+         " return value as Result;\n}\n",
+         {{": Item", "typerefs.types.load"},
+          {": number", "typerefs.types.load"},
+          {": Result", "typerefs.types.load"},
+          {"Box", "typerefs.types.load"},
+          {"Item", "typerefs.types.load"},
+          {"Item", "typerefs.types.load"},
+          {"Item", "typerefs.types.load"}}},
+        {CBM_LANG_TSX, "types.tsx",
+         "function View(value: Props) { let item: Widget; call<Widget>(); return <div />; }",
+         {{": Props", "typerefs.types.View"},
+          {"Widget", "typerefs.types.View"},
+          {"Widget", "typerefs.types.View"}}},
+        {CBM_LANG_ARKTS, "types.ets",
+         "function load(value: Input): Output { const result: Output = convert<Input>(value); return result; }",
+         {{": Input", "typerefs.types.load"},
+          {": Output", "typerefs.types.load"},
+          {"Output", "typerefs.types.load"},
+          {"Input", "typerefs.types.load"}}},
+        {CBM_LANG_JAVA, "Types.java",
+         "class Types { Output convert(Input input) { Box<Item> box = null; "
+         "return (Output) input; } }",
+         {{"Input", "typerefs.Types.convert"},
+          {"Output", "typerefs.Types.convert"},
+          {"Box", "typerefs.Types.convert"},
+          {"Item", "typerefs.Types.convert"},
+          {"Output", "typerefs.Types.convert"}}},
+        {CBM_LANG_PYTHON, "types.py",
+         "outside: Outer\nclass Types:\n def convert(self, value: Item) -> Result:\n"
+         "  local: list[Item] = []\n  def nested(inner: Item):\n   value: Another = inner\n"
+         "  return value\n",
+         {{"Outer", "typerefs.types"},
+          {"Item", "typerefs.types.Types.convert"},
+          {"Result", "typerefs.types.Types.convert"},
+          {"Item", "typerefs.types.Types.nested"},
+          {"Another", "typerefs.types.Types.convert.nested"}}},
+        {CBM_LANG_RUST, "types.rs",
+         "fn convert(input: &Item) -> Box<Result> { let local: Item = input as Item; todo!() }",
+         {{"Item", "typerefs.types.convert"},
+          {"Box", "typerefs.types.convert"},
+          {"Item", "typerefs.types.convert"},
+          {"Item", "typerefs.types.convert"}}},
+        {CBM_LANG_JAVASCRIPT, "types.js", "function noTypes(value) { const local = value; }", {{0}}},
+        {CBM_LANG_GO, "empty.go", "", {{0}}},
+    };
+    int references = 0;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const char *file = cases[i].file;
+        CBMFileResult *rust = extract(cases[i].source, cases[i].lang, "typerefs", file);
+        ASSERT_NOT_NULL(rust);
+        int count = 0;
+        while (cases[i].expected[count].type_name) {
+            count++;
+        }
+        ASSERT_EQ(rust->type_refs.count, count);
+        for (int n = 0; n < count; n++) {
+            const CBMTypeRef *ref = &rust->type_refs.items[n];
+            ASSERT_STR_EQ(ref->type_name, cases[i].expected[n].type_name);
+            ASSERT_STR_EQ(ref->enclosing_func_qn, cases[i].expected[n].enclosing_func_qn);
+        }
+        references += rust->type_refs.count;
+        cbm_free_result(rust);
+    }
+    printf("    type references checked %zu fixtures and %d ordered records\n",
+           sizeof(cases) / sizeof(cases[0]), references);
+    PASS();
+}
+
 TEST(js_index_module_qn_not_collide_with_folder) {
     /* Same bug for JS/TS index.ts files */
     CBMFileResult *r = extract("export function App() { return null; }\n", CBM_LANG_TYPESCRIPT,
@@ -17455,6 +17546,7 @@ SUITE(extraction) {
     RUN_TEST(extract_python_lambda_and_comprehension_stay_in_enclosing_def_issue1548);
     RUN_TEST(extract_python_nested_def_env_access_attributed_to_it_issue1548);
     RUN_TEST(extract_env_accesses_regression);
+    RUN_TEST(unified_type_refs_order);
     RUN_TEST(js_index_module_qn_not_collide_with_folder);
     RUN_TEST(python_regular_module_qn_unchanged);
     RUN_TEST(extract_java_method_annotations_issue382);

@@ -776,6 +776,10 @@ mod ruby_lsp;
 mod node_helpers;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/type_refs.rs"]
+mod type_refs;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/rust_path.rs"]
 mod rust_path;
 
@@ -954,10 +958,6 @@ mod ts_process_node;
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/ts_process_file.rs"]
 mod ts_process_file;
-
-#[cfg(feature = "native-engine-abi")]
-#[path = "../internal/cbm/lsp/ts_batch.rs"]
-mod ts_batch;
 
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/ts_symbols.rs"]
