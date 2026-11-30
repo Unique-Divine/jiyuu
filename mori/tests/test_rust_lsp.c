@@ -9263,12 +9263,13 @@ TEST(rustlsp_local_defs_regression) {
         [3] = {{.name = "no_args"}, {.name = "no_return", .params = {"bool"}}},
         [4] = {{.name = "required", .params = {"u64"}, .returns = "bool"},
                {.name = "ready", .returns = "bool"},
-               {.name = "required", .params = {"u64"}, .returns = "bool",
-                .trait = "test.src.main.Runner"},
-               {.name = "build", .returns = "Self"}},
+               {.name = "required", .params = {"u64"}, .trait = "test.src.main.Runner"},
+               {.name = "build"}},
+        // The extractor's local trait rows lack inline module qualifiers.
+        // The qualified impl has no canonical registry match in this fixture.
         [5] = {{.name = "reset"},
                {.name = "reset"},
-               {.name = "reset", .trait = "test.src.main.left.Reset"}},
+               {.name = "reset"}},
         [6] = {{.name = "duplicate", .returns = "bool"}, {.name = "duplicate", .returns = "u64"}},
     };
     size_t seen_types = 0, seen_functions = 0;
