@@ -3484,44 +3484,54 @@ static int find_resolved_arr(const CBMResolvedCallArray *arr, const char *caller
     return -1;
 }
 
-TEST(tslsp_batch_cross_output_order) {
+TEST(tslsp_crossfile_overlay_imports_per_file) {
     const char *source = "import { Conn } from './conn';\n"
                          "function go(c: Conn) { c.ping(); }\n";
     CBMLSPDef defs[] = {
-        {.qualified_name = "batch.first.go", .short_name = "go", .label = "Function",
-         .def_module_qn = "batch.first"},
-        {.qualified_name = "batch.last.go", .short_name = "go", .label = "Function",
-         .def_module_qn = "batch.last"},
-        {.qualified_name = "batch.conn.Conn", .short_name = "Conn", .label = "Class",
-         .def_module_qn = "batch.conn"},
-        {.qualified_name = "batch.conn.Conn.ping", .short_name = "ping", .label = "Method",
-         .def_module_qn = "batch.conn", .receiver_type = "batch.conn.Conn"},
+        {.qualified_name = "batch.first.Conn", .short_name = "Conn", .label = "Class",
+         .def_module_qn = "batch.first", .lang = CBM_LANG_TYPESCRIPT},
+        {.qualified_name = "batch.first.Conn.ping", .short_name = "ping", .label = "Method",
+         .def_module_qn = "batch.first", .receiver_type = "batch.first.Conn",
+         .lang = CBM_LANG_TYPESCRIPT},
+        {.qualified_name = "batch.last.Conn", .short_name = "Conn", .label = "Class",
+         .def_module_qn = "batch.last", .lang = CBM_LANG_TYPESCRIPT},
+        {.qualified_name = "batch.last.Conn.ping", .short_name = "ping", .label = "Method",
+         .def_module_qn = "batch.last", .receiver_type = "batch.last.Conn",
+         .lang = CBM_LANG_TYPESCRIPT},
     };
     const char *names[] = {"Conn"};
-    const char *modules[] = {"batch.conn"};
+    const char *modules[] = {"batch.first", "batch.last"};
+    const char *callers[] = {"batch.file_one.go", "batch.file_two.go"};
+    const char *files[] = {"batch.file_one", "batch.file_two"};
+    const char *targets[] = {"batch.first.Conn.ping", "batch.last.Conn.ping"};
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
     ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_typescript()));
     int len = (int)strlen(source);
     TSTree *tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)len);
     ASSERT_NOT_NULL(tree);
-    CBMBatchTSLSPFile files[] = {
-        {.source = source, .source_len = len, .module_qn = "batch.first",
-         .defs = defs, .def_count = 4, .import_names = names, .import_qns = modules,
-         .import_count = 1},
-        {0},
-        {.source = source, .source_len = len, .module_qn = "batch.last", .cached_tree = tree,
-         .defs = defs, .def_count = 4, .import_names = names, .import_qns = modules,
-         .import_count = 1},
-    };
+    TSTree *cached_trees[] = {NULL, tree};
     CBMArena arena;
     cbm_arena_init(&arena);
-    CBMResolvedCallArray out[3] = {{0}};
-    cbm_batch_ts_lsp_cross(&arena, files, 3, out);
-    ASSERT_GTE(find_resolved_arr(&out[0], "batch.first.go", "batch.conn.Conn.ping"), 0);
-    ASSERT_EQ(out[1].count, 0);
-    ASSERT_GTE(find_resolved_arr(&out[2], "batch.last.go", "batch.conn.Conn.ping"), 0);
-
+    CBMTypeRegistry *shared = cbm_ts_build_cross_registry(&arena, defs, 4);
+    ASSERT_NOT_NULL(shared);
+    const char *site = strstr(source, "c.ping()");
+    ASSERT_NOT_NULL(site);
+    for (int i = 0; i < 2; i++) {
+        CBMResolvedCallArray out = {0};
+        cbm_run_ts_lsp_cross_with_registry(&arena, source, len, files[i], false, false, false,
+                                           shared, defs, 4, names, &modules[i], 1,
+                                           cached_trees[i], &out);
+        ASSERT_EQ(out.count, 1);
+        const CBMResolvedCall *row = &out.items[0];
+        ASSERT_STR_EQ(row->caller_qn, callers[i]);
+        ASSERT_STR_EQ(row->callee_qn, targets[i]);
+        ASSERT_STR_EQ(row->strategy, "lsp_ts_method");
+        ASSERT_EQ(row->kind, CBM_RESOLVED_INVOCATION);
+        ASSERT_FLOAT_EQ(row->confidence, 0.95f, 0.0);
+        ASSERT_EQ(row->site_start_byte, (uint32_t)(site - source));
+        ASSERT_EQ(row->site_end_byte, row->site_start_byte + (uint32_t)strlen("c.ping()"));
+    }
     cbm_arena_destroy(&arena);
     ts_tree_delete(tree);
     ts_parser_delete(parser);
@@ -8652,7 +8662,7 @@ SUITE(ts_lsp) {
 
     /* Cross-file resolution */
     RUN_TEST(tslsp_crossfile_method_dispatch);
-    RUN_TEST(tslsp_batch_cross_output_order);
+    RUN_TEST(tslsp_crossfile_overlay_imports_per_file);
     RUN_TEST(tslsp_batch_cross_empty_guard);
     RUN_TEST(tslsp_crossfile_new_expression_receiver_issue1354);
     RUN_TEST(tslsp_crossfile_same_name_file_receiver_issue1354);
