@@ -6,7 +6,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <ctype.h>
-#include <limits.h>
 
 /* Safe kind accessor — returns CBM_TYPE_UNKNOWN for NULL types.
  * Prevents SEGV in c_eval_expr_type_inner on unusual C++ AST shapes. */
@@ -1437,7 +1436,6 @@ static const CBMType *c_eval_expr_type_inner(CLSPContext *ctx, TSNode node);
  * evaluations (the Bitcoin versionbits hang) -- is removed at the root by the
  * per-evaluation memo below. */
 #define C_EVAL_DEPTH_LIMIT 256
-enum { C_EVAL_CHAIN_INITIAL_CAP = 64 };
 
 static void *c_eval_memo_alloc(CLSPContext *ctx, size_t size) {
 #ifdef CBM_ENABLE_TEST_SEAMS
@@ -1533,31 +1531,21 @@ TSNode cbm_c_lsp_test_chain_operand(TSNode node, const char *source, int source_
 }
 #endif
 
+extern bool cbm_rust_c_eval_chain_push(CBMArena *, TSNode **, int *, int *, TSNode);
+
 /* Push a pending link. On allocation failure the caller stops collecting:
  * the rest of the chain is then evaluated recursively, under the depth
  * guard, exactly as before -- slower to fail, never a wrong type. */
 static bool c_eval_chain_push(CLSPContext *ctx, TSNode link) {
-    if (ctx->eval_chain_len == ctx->eval_chain_cap) {
-        if (ctx->eval_chain_cap > INT_MAX / 2) {
-            return false;
-        }
-        int new_cap = ctx->eval_chain_cap ? ctx->eval_chain_cap * 2 : C_EVAL_CHAIN_INITIAL_CAP;
-        if ((size_t)new_cap > SIZE_MAX / sizeof(TSNode)) {
-            return false;
-        }
-        TSNode *grown = cbm_arena_alloc(ctx->arena, (size_t)new_cap * sizeof(TSNode));
-        if (!grown) {
-            return false;
-        }
-        if (ctx->eval_chain_len > 0) {
-            memcpy(grown, ctx->eval_chain, (size_t)ctx->eval_chain_len * sizeof(TSNode));
-        }
-        ctx->eval_chain = grown;
-        ctx->eval_chain_cap = new_cap;
-    }
-    ctx->eval_chain[ctx->eval_chain_len++] = link;
-    return true;
+    return cbm_rust_c_eval_chain_push(ctx->arena, &ctx->eval_chain, &ctx->eval_chain_len,
+                                      &ctx->eval_chain_cap, link);
 }
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+bool cbm_c_lsp_test_chain_push(CLSPContext *ctx, TSNode link) {
+    return c_eval_chain_push(ctx, link);
+}
+#endif
 
 /* One real evaluation of a node that has no memo entry. */
 static const CBMType *c_eval_expr_type_node(CLSPContext *ctx, TSNode node) {

@@ -985,6 +985,10 @@ mod c_first_type_index;
 mod c_chain_operand;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/c_chain_stack.rs"]
+mod c_chain_stack;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/csharp_imports.rs"]
 mod csharp_imports;
 #[cfg(feature = "native-engine-abi")]
