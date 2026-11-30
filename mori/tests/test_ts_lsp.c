@@ -7724,8 +7724,8 @@ typedef struct {
     const char *strategy;
 } TSWalkCall;
 
-static int check_walk_calls(CBMFileResult *result, const char *source, const char *caller,
-                            const TSWalkCall *expected, int count) {
+static int assert_walk_calls(const CBMFileResult *result, const char *source, const char *caller,
+                             const TSWalkCall *expected, int count) {
     ASSERT_NOT_NULL(result);
     ASSERT_EQ(result->resolved_calls.count, count);
     const char *cursor = source;
@@ -7742,8 +7742,15 @@ static int check_walk_calls(CBMFileResult *result, const char *source, const cha
         ASSERT_EQ(row->site_end_byte, row->site_start_byte + (uint32_t)strlen(expected[i].site));
         cursor = site + 1;
     }
-    cbm_free_result(result);
     PASS();
+}
+
+static int check_walk_calls(CBMFileResult *result, const char *source, const char *caller,
+                            const TSWalkCall *expected, int count) {
+    int status = assert_walk_calls(result, source, caller, expected, count);
+    if (result)
+        cbm_free_result(result);
+    return status;
 }
 
 static int check_call_signature(const char *source, const char *target, const char *site) {
