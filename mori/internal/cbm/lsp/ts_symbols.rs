@@ -289,8 +289,7 @@ unsafe fn import_export_name(
 /// # Safety
 /// Context and names are borrowed from the live resolver for the call.
 // Only an exact current-module QN proves a same-file function value.
-#[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn cbm_rust_ts_exact_same_module_function(
+pub(crate) unsafe fn exact_same_module_function(
     ctx: &Context,
     name: *const c_char,
 ) -> *const RegisteredFunc {
@@ -311,8 +310,7 @@ pub(crate) unsafe extern "C" fn cbm_rust_ts_exact_same_module_function(
 
 /// # Safety
 /// Context and names are borrowed from the live resolver for the call.
-#[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn cbm_rust_ts_exact_imported_function(
+pub(crate) unsafe fn exact_imported_function(
     ctx: &Context,
     name: *const c_char,
 ) -> *const RegisteredFunc {

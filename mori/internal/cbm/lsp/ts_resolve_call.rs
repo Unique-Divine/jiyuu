@@ -13,8 +13,7 @@ use crate::node_helpers::cbm_node_text;
 use crate::ts_member_lookup::cbm_type_substitute;
 use crate::ts_relater::{NAMED, TEMPLATE, ViewType};
 use crate::ts_symbols::{
-    Context as Symbols, cbm_rust_ts_exact_imported_function,
-    cbm_rust_ts_exact_same_module_function,
+    Context as Symbols, exact_imported_function, exact_same_module_function,
 };
 
 type Native = *mut c_void;
@@ -201,10 +200,7 @@ impl Context<'_> {
                     if !self.input.cross_file {
                         continue;
                     }
-                    let local = cbm_rust_ts_exact_same_module_function(
-                        self.symbols,
-                        name,
-                    );
+                    let local = exact_same_module_function(self.symbols, name);
                     if !local.is_null() {
                         self.resolved(
                             local,
@@ -215,8 +211,7 @@ impl Context<'_> {
                         );
                         continue;
                     }
-                    let imported =
-                        cbm_rust_ts_exact_imported_function(self.symbols, name);
+                    let imported = exact_imported_function(self.symbols, name);
                     if !imported.is_null() {
                         if self.symbols.alias(name) != name {
                             self.resolved(
