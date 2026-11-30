@@ -8031,10 +8031,11 @@ static int check_file_walk(CBMFileResult *(*extract)(const char *), const char *
 }
 
 TEST(tslsp_file_walk_empty_and_dts) {
+    const char *source = "class Box { run(): void {} }\n"
+                         "function go(box: Box) { box.run(); }";
     ASSERT_EQ(check_file_walk(extract_ts, "", ".Box.run", NULL), 0);
-    return check_file_walk(extract_dts,
-                           "export declare class Box { run(): void; }",
-                           ".Box.run", NULL);
+    ASSERT_EQ(check_file_walk(extract_ts, source, ".Box.run", "box.run()"), 0);
+    return check_file_walk(extract_dts, source, ".Box.run", NULL);
 }
 
 TEST(tslsp_file_walk_module_bindings) {
