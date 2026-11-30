@@ -646,63 +646,8 @@ static const char *c_exact_function_target_from_expr(CLSPContext *ctx, TSNode ex
 }
 
 #ifdef CBM_ENABLE_TEST_SEAMS
-/* Resolve only the two C-family expression shapes that denote one named
- * function without evaluation: `handler` and `&handler`. Casts, conditionals,
- * comma expressions, dereferences, and calls are intentionally non-exact. */
-static const char *c_exact_function_target_from_expr_c(CLSPContext *ctx, TSNode expr) {
-    if (!ctx || ts_node_is_null(expr)) {
-        return NULL;
-    }
-    const char *kind = ts_node_type(expr);
-    if (strcmp(kind, "identifier") == 0) {
-        char *name = c_node_text(ctx, expr);
-        if (!name) {
-            return NULL;
-        }
-        int fp_index = c_find_fp_binding_index(ctx, name);
-        if (fp_index >= 0) {
-            return ctx->fp_bindings.targets[fp_index];
-        }
-        if (cbm_scope_contains(ctx->current_scope, name)) {
-            return NULL;
-        }
-        return c_resolve_name_to_func_qn(ctx, name);
-    }
-    if (strcmp(kind, "pointer_expression") != 0 && strcmp(kind, "unary_expression") != 0) {
-        return NULL;
-    }
-
-    bool address_of = false;
-    TSNode operand = (TSNode){0};
-    uint32_t child_count = ts_node_child_count(expr);
-    for (uint32_t i = 0; i < child_count; i++) {
-        TSNode child = ts_node_child(expr, i);
-        if (ts_node_is_named(child)) {
-            if (!ts_node_is_null(operand)) {
-                return NULL;
-            }
-            operand = child;
-            continue;
-        }
-        char *token = c_node_text(ctx, child);
-        if (token && strcmp(token, "&") == 0) {
-            address_of = true;
-        }
-    }
-    if (!address_of || ts_node_is_null(operand) ||
-        strcmp(ts_node_type(operand), "identifier") != 0) {
-        return NULL;
-    }
-    char *name = c_node_text(ctx, operand);
-    if (!name || cbm_scope_contains(ctx->current_scope, name)) {
-        return NULL;
-    }
-    return c_resolve_name_to_func_qn(ctx, name);
-}
-
-const char *cbm_c_lsp_test_exact_function_target(CLSPContext *ctx, TSNode node, bool legacy) {
-    return legacy ? c_exact_function_target_from_expr_c(ctx, node)
-                  : c_exact_function_target_from_expr(ctx, node);
+const char *cbm_c_lsp_test_exact_function_target(CLSPContext *ctx, TSNode node) {
+    return c_exact_function_target_from_expr(ctx, node);
 }
 #endif
 

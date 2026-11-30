@@ -17640,10 +17640,7 @@ TEST(clsp_issue1527_memo_allocation_failure_is_reported) {
 extern const TSLanguage *tree_sitter_cpp(void);
 
 static int check_clsp_exact_target(CLSPContext *ctx, TSNode expr, const char *expected) {
-    const char *legacy = cbm_c_lsp_test_exact_function_target(ctx, expr, true);
-    const char *resolved = cbm_c_lsp_test_exact_function_target(ctx, expr, false);
-    ASSERT_STR_EQ(resolved, legacy);
-    ASSERT_STR_EQ(resolved, expected);
+    ASSERT_STR_EQ(cbm_c_lsp_test_exact_function_target(ctx, expr), expected);
     return 0;
 }
 
