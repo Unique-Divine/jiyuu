@@ -9104,27 +9104,44 @@ extern void cbm_rust_resolve_call(RustLSPContext *ctx, const TSNode *node);
 TEST(rustlsp_resolve_calls_regression) {
     const struct {
         const char *expression;
-        const char *target;
+        const char *callee;
+        const char *strategy;
+        const char *reason;
+        float confidence;
+        const char *reference;
         int references;
     } cases[] = {
-        {NULL, NULL, 0},
-        {"direct()", "demo.main.direct", 0},
-        {"direct::<u64>()", "demo.main.direct", 0},
-        {"direct(callback, callback)", "demo.main.direct", 2},
-        {"callback()", "demo.main.direct", 0},
-        {"shadowed()", NULL, 0},
-        {"widget.advance()", "demo.main.Widget.advance", 0},
-        {"widget.advance::<u64>()", "demo.main.Widget.advance", 0},
-        {"Widget::advance(widget)", "demo.main.Widget.advance", 0},
-        {"unknown.advance()", NULL, 0},
-        {"widget.missing()", NULL, 0},
-        {"direct(if ready { direct } else { direct })", "demo.main.direct", 0},
-        {"direct(demo::main::direct)", "demo.main.direct", 1},
-        {"imported::select()", "demo.helper.select", 0},
-        {"remote::pick()", "demo.remote.lib.pick", 0},
-        {"imported::ambiguous()", NULL, 0},
-        {"Widget::select()", NULL, 0},
-        {"(direct)()", NULL, 0},
+        {0},
+        {"direct()", "demo.main.direct", "lsp_direct", NULL, CBM_RUST_CONF_DIRECT, NULL, 0},
+        {"direct::<u64>()", "demo.main.direct", "lsp_direct", NULL, CBM_RUST_CONF_DIRECT, NULL, 0},
+        {"direct(callback, callback)", "demo.main.direct", "lsp_direct", NULL,
+         CBM_RUST_CONF_DIRECT, "callback", 2},
+        {"callback()", "demo.main.direct", "lsp_callable_alias", "callback",
+         CBM_RUST_CONF_DIRECT, NULL, 0},
+        {.expression = "shadowed()"},
+        {"widget.advance()", "demo.main.Widget.advance", "lsp_method_dispatch", NULL,
+         CBM_RUST_CONF_METHOD, NULL, 0},
+        {"widget.advance::<u64>()", "demo.main.Widget.advance", "lsp_method_dispatch", NULL,
+         CBM_RUST_CONF_METHOD, NULL, 0},
+        {"Widget::advance(widget)", "demo.main.Widget.advance", "lsp_ufcs", NULL,
+         CBM_RUST_CONF_UFCS, NULL, 0},
+        {"unknown.advance()", "unknown.advance", "lsp_unresolved", "unknown_receiver_type",
+         0.0f, NULL, 0},
+        {"widget.missing()", "demo.main.Widget.missing", "lsp_unresolved", "method_not_found",
+         0.0f, NULL, 0},
+        {"direct(if ready { direct } else { direct })", "demo.main.direct", "lsp_direct", NULL,
+         CBM_RUST_CONF_DIRECT, NULL, 0},
+        {"direct(demo::main::direct)", "demo.main.direct", "lsp_direct", NULL,
+         CBM_RUST_CONF_DIRECT, "demo::main::direct", 1},
+        {"imported::select()", "demo.helper.select", "lsp_short_name_unique", NULL,
+         CBM_RUST_CONF_PROMOTED, NULL, 0},
+        {"remote::pick()", "demo.remote.lib.pick", "lsp_cross_crate", NULL,
+         CBM_RUST_CONF_DIRECT, NULL, 0},
+        {"imported::ambiguous()", "imported.ambiguous", "lsp_unresolved",
+         "function_not_in_registry", 0.0f, NULL, 0},
+        {"Widget::select()", "Widget.select", "lsp_unresolved", "function_not_in_registry",
+         0.0f, NULL, 0},
+        {.expression = "(direct)()"},
     };
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
@@ -9188,31 +9205,37 @@ TEST(rustlsp_resolve_calls_regression) {
         cbm_scope_bind_callable(ctx.current_scope, "callback", signature, "demo.main.direct");
         cbm_scope_bind(ctx.current_scope, "shadowed", signature);
         cbm_scope_bind(ctx.current_scope, "widget", widget_ref);
-        if (expression) {
-            cbm_rust_resolve_call(&ctx, &node);
-        }
+        cbm_rust_resolve_call(&ctx, &node);
         ASSERT_EQ(41, ctx.emit_site_start_byte);
         ASSERT_EQ(42, ctx.emit_site_end_byte);
-        int target_calls = 0, references = 0;
-        for (int j = 0; j < rows.count; j++) {
+        const int references = cases[i].references;
+        ASSERT_EQ(references + (cases[i].callee ? 1 : 0), rows.count);
+        const char *next_reference = source;
+        for (int j = 0; j < references; j++) {
             const CBMResolvedCall *actual = &rows.items[j];
+            const char *reference = strstr(next_reference, cases[i].reference);
+            ASSERT_NOT_NULL(reference);
+            next_reference = reference + strlen(cases[i].reference);
             ASSERT_STR_EQ("demo.main.run", actual->caller_qn);
-            if (actual->kind == CBM_RESOLVED_CALL_REFERENCE) {
-                references++;
-                ASSERT_STR_EQ("demo.main.direct", actual->callee_qn);
-            } else {
-                ASSERT_EQ(ts_node_start_byte(node), actual->site_start_byte);
-                ASSERT_EQ(ts_node_end_byte(node), actual->site_end_byte);
-                if (cases[i].target) {
-                    ASSERT_STR_EQ(cases[i].target, actual->callee_qn);
-                    target_calls++;
-                } else {
-                    ASSERT_STR_EQ("lsp_unresolved", actual->strategy);
-                }
-            }
+            ASSERT_EQ(CBM_RESOLVED_CALL_REFERENCE, actual->kind);
+            ASSERT_STR_EQ("demo.main.direct", actual->callee_qn);
+            ASSERT_STR_EQ("lsp_callable_value_reference", actual->strategy);
+            ASSERT_STR_EQ(cases[i].reference, actual->reason);
+            ASSERT_TRUE(actual->confidence == CBM_RUST_CONF_DIRECT);
+            ASSERT_EQ((uint32_t)(reference - source), actual->site_start_byte);
+            ASSERT_EQ((uint32_t)(next_reference - source), actual->site_end_byte);
         }
-        ASSERT_EQ(cases[i].references, references);
-        ASSERT_EQ(cases[i].target ? 1 : 0, target_calls);
+        if (cases[i].callee) {
+            const CBMResolvedCall *actual = &rows.items[references];
+            ASSERT_STR_EQ("demo.main.run", actual->caller_qn);
+            ASSERT_EQ(CBM_RESOLVED_INVOCATION, actual->kind);
+            ASSERT_STR_EQ(cases[i].callee, actual->callee_qn);
+            ASSERT_STR_EQ(cases[i].strategy, actual->strategy);
+            ASSERT_STR_EQ(cases[i].reason, actual->reason);
+            ASSERT_TRUE(actual->confidence == cases[i].confidence);
+            ASSERT_EQ(ts_node_start_byte(node), actual->site_start_byte);
+            ASSERT_EQ(ts_node_end_byte(node), actual->site_end_byte);
+        }
         ts_tree_delete(tree);
     }
     cbm_arena_destroy(&arena);
