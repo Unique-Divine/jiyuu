@@ -4696,6 +4696,41 @@ TEST(pylsp_definitions_parameters_and_locals) {
     return check_python_definitions(source, expected, sizeof(expected) / sizeof(*expected));
 }
 
+static int check_class_schedule_rows(const CBMFileResult *result, const char *source) {
+    static const struct {
+        const char *caller;
+        const char *callee;
+        const char *anchor;
+        const char *expression;
+        const char *strategy;
+        float confidence;
+    } expected[] = {
+        {"test.main", "test.main.decorate", "@decorate()", "decorate()", "lsp_direct", 0.95f},
+        {"test.main", "test.main.make", "initial = make()", "make()", "lsp_direct", 0.95f},
+        {"test.main", "test.main.decorate", "    @decorate()", "decorate()", "lsp_direct", 0.95f},
+        {"test.main.make", "test.main.Item", "Item()", "Item()", "lsp_constructor", 0.85f},
+        {"test.main.Outer.__init__", "test.main.make", "self.value = make()", "make()", "lsp_direct", 0.95f},
+        {"test.main.Outer.use", "test.main.Item.done", "self.value.done()", "self.value.done()", "lsp_method", 0.90f},
+        {"test.main.Outer.use", "test.main.Item.done", "self.explicit.done()", "self.explicit.done()", "lsp_method", 0.90f},
+        {"test.main.Outer.Inner.use", "test.main.Item.done", "item.done()", "item.done()", "lsp_method", 0.90f},
+    };
+    ASSERT_NOT_NULL(result);
+    ASSERT(!result->has_error && !result->lsp_skipped && !result->parse_incomplete);
+    ASSERT_EQ(result->resolved_calls.count, sizeof(expected) / sizeof(*expected));
+    for (size_t i = 0; i < sizeof(expected) / sizeof(*expected); i++) {
+        const char *anchor = strstr(source, expected[i].anchor);
+        ASSERT_NOT_NULL(anchor);
+        const char *site = strstr(anchor, expected[i].expression);
+        ASSERT_NOT_NULL(site);
+        uint32_t start = (uint32_t)(site - source);
+        const CBMResolvedCall *row = &result->resolved_calls.items[i];
+        ASSERT_EQ(check_invocation_row(row, expected[i].caller, expected[i].callee, start,
+                                       start + strlen(expected[i].expression)), 0);
+        ASSERT_EQ(check_invocation_metadata(row, expected[i].strategy, NULL, expected[i].confidence), 0);
+    }
+    PASS();
+}
+
 TEST(pylsp_definitions_class_schedule) {
     static const char source[] =
         "class Item:\n"
@@ -4714,12 +4749,11 @@ TEST(pylsp_definitions_class_schedule) {
         "        self.value = make()\n"
         "    class Inner:\n"
         "        def use(self, item: Item): item.done()\n";
-    static const PyExpectedInvocation expected[] = {
-        {"test.main.Outer.use", "test.main.Item.done", "self.value.done()"},
-        {"test.main.Outer.use", "test.main.Item.done", "self.explicit.done()"},
-        {"test.main.Outer.Inner.use", "test.main.Item.done", "item.done()"},
-    };
-    return check_python_definitions(source, expected, sizeof(expected) / sizeof(*expected));
+    CBMFileResult *result = extract_py(source);
+    int status = check_class_schedule_rows(result, source);
+    if (result)
+        cbm_free_result(result);
+    return status;
 }
 
 TEST(pylsp_definitions_class_scope_failure) {
