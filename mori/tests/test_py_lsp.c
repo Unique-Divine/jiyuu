@@ -4307,6 +4307,47 @@ TEST(pylsp_eval_cache_long_chain) {
     PASS();
 }
 
+TEST(pylsp_eval_cache_nested_chain_growth) {
+    static const char prefix[] =
+        "class Item:\n"
+        "    def __add__(self, other) -> Item: return self\n"
+        "    def done(self): return 1\n"
+        "def use(a: Item):\n"
+        "    value = a + [a";
+    static const char link[] = " + a";
+    static const char index[] = "][0]";
+    static const char suffix[] = "\n    value.done()\n";
+    enum { INNER = 192, OUTER = 96 };
+    char source[sizeof(prefix) + (INNER + OUTER) * (sizeof(link) - 1) +
+                sizeof(index) + sizeof(suffix)];
+    memcpy(source, prefix, sizeof(prefix) - 1);
+    size_t used = sizeof(prefix) - 1;
+    for (int i = 0; i < INNER; i++) {
+        memcpy(source + used, link, sizeof(link) - 1);
+        used += sizeof(link) - 1;
+    }
+    memcpy(source + used, index, sizeof(index) - 1);
+    used += sizeof(index) - 1;
+    for (int i = 0; i < OUTER; i++) {
+        memcpy(source + used, link, sizeof(link) - 1);
+        used += sizeof(link) - 1;
+    }
+    memcpy(source + used, suffix, sizeof(suffix));
+    CBMFileResult *result = extract_py(source);
+    ASSERT_NOT_NULL(result);
+    ASSERT(!result->has_error && !result->lsp_skipped && !result->parse_incomplete);
+    const char *site = strstr(source, "value.done()");
+    ASSERT_NOT_NULL(site);
+    uint32_t start = (uint32_t)(site - source);
+    int resolved = find_resolved(result, "test.main.use", "test.main.Item.done");
+    ASSERT_GTE(resolved, 0);
+    ASSERT_EQ(check_invocation_row(&result->resolved_calls.items[resolved], "test.main.use",
+                                   "test.main.Item.done", start, start + strlen("value.done()")),
+              0);
+    cbm_free_result(result);
+    PASS();
+}
+
 TEST(pylsp_eval_cache_failures) {
     int length = 0;
     char *source = pylsp_work_fixture(200, &length);
@@ -7868,6 +7909,7 @@ SUITE(py_lsp) {
     RUN_TEST(pylsp_eval_cache_empty);
     RUN_TEST(pylsp_eval_cache_scope_replay);
     RUN_TEST(pylsp_eval_cache_long_chain);
+    RUN_TEST(pylsp_eval_cache_nested_chain_growth);
     RUN_TEST(pylsp_eval_cache_failures);
     RUN_TEST(pylsp_expression_empty_and_partial);
     RUN_TEST(pylsp_expression_containers_and_operators);
