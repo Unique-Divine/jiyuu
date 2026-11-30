@@ -12,6 +12,7 @@
 #include "pipeline/pipeline.h"
 #include "pipeline/pipeline_internal.h"
 #include "graph_buffer/graph_buffer.h"
+#include "foundation/log.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -2279,6 +2280,31 @@ TEST(doclinks_cs_scope_transaction) {
     PASS();
 }
 
+static char cs_ambiguity_record[256];
+static int cs_ambiguity_records;
+
+static void capture_cs_ambiguity(const char *line) {
+    if (strstr(line, "msg=doc_links.cs.ambiguous ")) {
+        snprintf(cs_ambiguity_record, sizeof(cs_ambiguity_record), "%s", line);
+        cs_ambiguity_records++;
+    }
+}
+
+static int index_cs_ambiguity(const char *repo, const char *db) {
+    CBMLogLevel level = cbm_log_get_level();
+    CBMLogFormat format = cbm_log_get_format();
+    cs_ambiguity_record[0] = '\0';
+    cs_ambiguity_records = 0;
+    cbm_log_set_level(CBM_LOG_INFO);
+    cbm_log_set_format(CBM_LOG_FORMAT_TEXT);
+    cbm_log_set_sink(capture_cs_ambiguity);
+    int rc = dm_index(repo, db, NULL);
+    cbm_log_set_sink(NULL);
+    cbm_log_set_format(format);
+    cbm_log_set_level(level);
+    return rc;
+}
+
 TEST(doclinks_cs_outcomes) {
     char tmp[] = "/tmp/cbm_dlcs_outcomes_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
@@ -2309,7 +2335,11 @@ TEST(doclinks_cs_outcomes) {
 
     char db[512];
     snprintf(db, sizeof(db), "%s/outcomes.db", tmp);
-    ASSERT_EQ(dm_index(tmp, db, NULL), 0);
+    ASSERT_EQ(index_cs_ambiguity(tmp, db), 0);
+    ASSERT_EQ(cs_ambiguity_records, 1);
+    const char *expected = "level=info msg=doc_links.cs.ambiguous scope_rules=1 shared_trees=0 "
+                           "assemblies=0 flavours=0 unseen_parts=0 limits=0";
+    ASSERT_STR_EQ(cs_ambiguity_record, expected);
 
     char props[256];
     int n;
@@ -2338,6 +2368,16 @@ TEST(doclinks_cs_outcomes) {
         dm_row(db, "Docs.cs", cases[i].raw, reason, sizeof(reason), NULL, 0);
         ASSERT_STR_EQ(reason, cases[i].reason);
     }
+    char quiet[512];
+    snprintf(quiet, sizeof(quiet), "%s/quiet", tmp);
+    th_write_file(TH_PATH(tmp, "quiet/Empty.cs"), "");
+    th_write_file(TH_PATH(tmp, "quiet/Docs.cs"),
+                  "/// <see cref=\"Missing\"/>\npublic class Docs { }\n");
+    snprintf(db, sizeof(db), "%s/quiet.db", tmp);
+    ASSERT_EQ(index_cs_ambiguity(quiet, db), 0);
+    ASSERT_EQ(cs_ambiguity_records, 0);
+    dm_row(db, "Docs.cs", "Missing", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "missing");
     th_cleanup(tmp);
     PASS();
 }
@@ -2404,6 +2444,10 @@ TEST(doclinks_cs_local_memo) {
     th_write_file(TH_PATH(tmp, "Inner.cs"),
                   "namespace Inner { public class Choice { } }\n");
     th_write_file(TH_PATH(tmp, "Imports.cs"), "global using static Outer.Tools;\n");
+    th_write_file(TH_PATH(tmp, "Other.cs"),
+                  "using Inner;\n"
+                  "/// <see cref=\"Choice\"/> <see cref=\"Value\"/> <see cref=\"Unknown\"/>\n"
+                  "public class Other : Choice { }\n");
     th_write_file(TH_PATH(tmp, "Docs.cs"),
                   "using Outer;\n"
                   "/// <see cref=\"Choice\"/> <see cref=\"Value\"/> <see cref=\"Unknown\"/>\n"
@@ -2424,7 +2468,7 @@ TEST(doclinks_cs_local_memo) {
 
     char props[256];
     int n;
-    const char *classes[] = {"Docs.First", "Docs.Second", "Docs.Third", "Docs.Fourth"};
+    const char *classes[] = {"Docs.First", "Docs.Second", "Docs.Third", "Docs.Fourth", "Other.Other"};
     for (size_t i = 0; i < sizeof(classes) / sizeof(classes[0]); i++) {
         const char *choice = i < 2 ? "Outer.Choice" : "Inner.Choice";
         dm_edge(db, classes[i], choice, props, sizeof(props), &n);
@@ -2434,7 +2478,7 @@ TEST(doclinks_cs_local_memo) {
     }
     const char *missing = "SELECT COUNT(*) FROM doc_link_unresolved WHERE raw = 'Unknown' "
                           "AND reason = 'missing'";
-    ASSERT_EQ(dm_count(db, missing), 2);
+    ASSERT_EQ(dm_count(db, missing), 3);
     th_cleanup(tmp);
     PASS();
 }
@@ -2725,6 +2769,10 @@ TEST(doclinks_cs_scope_open) {
                   "    using External.LocalApi;\n"
                   "    /// <see cref=\"LocalMissing\"/>\n"
                   "    public class LocalDoc { }\n"
+                  "    namespace Nested {\n"
+                  "        /// <see cref=\"NestedMissing\"/>\n"
+                  "        public class NestedDoc { }\n"
+                  "    }\n"
                   "}\n");
     th_write_file(TH_PATH(tmp, "Open/Open.csproj"), project);
     th_write_file(TH_PATH(tmp, "Open/Imports.cs"), "global using External.ProjectApi;\n");
@@ -2748,6 +2796,7 @@ TEST(doclinks_cs_scope_open) {
     } cases[] = {
         {"Closed/Docs.cs", "Absent", "missing"},
         {"Closed/Docs.cs", "LocalMissing", "external"},
+        {"Closed/Docs.cs", "NestedMissing", "external"},
         {"Open/Docs.cs", "ProjectMissing", "external"},
         {"Loose.cs", "LooseMissing", "missing"},
     };
