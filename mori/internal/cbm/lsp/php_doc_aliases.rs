@@ -1,6 +1,6 @@
 //! Store and look up aliases declared by PHPDoc in one file.
 
-use std::ffi::{CStr, c_char, c_int, c_void};
+use std::ffi::{c_char, c_int, c_void};
 use std::ptr;
 
 use crate::go_eval::native::Type;
@@ -24,10 +24,10 @@ unsafe extern "C" {
 }
 
 impl Aliases {
-    fn index_of(&self, wanted: &CStr) -> Option<usize> {
+    fn index_of(&self, wanted: *const c_char) -> Option<usize> {
         for i in 0..self.count as usize {
             let name = unsafe { *self.names.add(i) };
-            if !name.is_null() && unsafe { CStr::from_ptr(name) } == wanted {
+            if !name.is_null() && unsafe { libc::strcmp(name, wanted) } == 0 {
                 return Some(i);
             }
         }
@@ -64,7 +64,7 @@ impl Aliases {
         true
     }
 
-    fn append(&mut self, name: &CStr, ty: Type) -> bool {
+    fn append(&mut self, name: *const c_char, ty: Type) -> bool {
         if self.index_of(name).is_some() {
             return false;
         }
@@ -74,9 +74,7 @@ impl Aliases {
         }
         let i = self.count as usize;
         unsafe {
-            self.names
-                .add(i)
-                .write(cbm_arena_strdup(self.arena, name.as_ptr()));
+            self.names.add(i).write(cbm_arena_strdup(self.arena, name));
             self.types.add(i).write(ty);
         }
         self.count += 1;
@@ -108,7 +106,7 @@ pub(crate) unsafe extern "C" fn cbm_php_add_phpstan_alias(
         return;
     }
     let mut aliases = unsafe { cbm_php_doc_alias_table(ctx) };
-    if aliases.append(unsafe { CStr::from_ptr(name) }, ty) {
+    if aliases.append(name, ty) {
         unsafe {
             cbm_ffi_mark_written(
                 ptr::from_ref(&aliases).cast(),
@@ -131,6 +129,6 @@ pub(crate) unsafe extern "C" fn cbm_php_lookup_phpstan_alias(
     }
     let aliases = unsafe { cbm_php_doc_alias_table(ctx) };
     aliases
-        .index_of(unsafe { CStr::from_ptr(name) })
+        .index_of(name)
         .map_or(ptr::null(), |i| unsafe { *aliases.types.add(i) })
 }
