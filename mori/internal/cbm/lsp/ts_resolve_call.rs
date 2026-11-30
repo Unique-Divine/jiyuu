@@ -597,7 +597,7 @@ impl Context<'_> {
         // SAFETY: C lends the live syntax tree, registry, and resolver arena.
         unsafe {
             let tag = if element.is(c"jsx_element") {
-                element.named_children().next().unwrap_or(element)
+                element.named_child(0).unwrap_or(element)
             } else {
                 element
             };
