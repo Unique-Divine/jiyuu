@@ -17485,38 +17485,35 @@ static int check_clsp_chain_walk(bool cached, bool fail, uint64_t expected_work,
     TSNode leaf = ts_node_child_by_field_name(short_sum, "left", 4);
     ASSERT(!ts_node_is_null(leaf));
 
-    for (int implementation = 0; implementation < 2; implementation++) {
-        bool legacy = implementation == 0;
-        CBMArena arena;
-        cbm_arena_init(&arena);
-        CBMTypeRegistry registry;
-        cbm_registry_init(&registry, &arena);
-        CLSPContext ctx;
-        c_lsp_init(&ctx, &arena, source, (int)strlen(source), &registry, "test", true, NULL);
-        ctx.test_memo_allocations_left = fail ? 0 : -1;
-        if (cached) {
-            const CBMType *type = cbm_type_builtin(&arena, "int");
-            ASSERT_TRUE(cbm_c_lsp_test_eval_memo_insert(&ctx, short_sum.id, type));
-        }
-
-        // Start at the capacity boundary so collecting a link moves the buffer.
-        for (int i = 0; i < 64; i++)
-            ASSERT_TRUE(cbm_c_lsp_test_chain_push(&ctx, root));
-        (void)cbm_lsp_work_take();
-        cbm_c_lsp_test_chain_operands(&ctx, root, legacy);
-        ASSERT_EQ(cbm_lsp_work_take(), expected_work);
-        ASSERT_EQ(ctx.eval_failure, fail ? CBM_LSP_MEMO_FAILED : CBM_LSP_COMPLETE);
-        ASSERT_EQ(ctx.eval_chain_len, 64);
-        ASSERT_EQ(ctx.eval_chain_cap, 128);
-        for (int i = 0; i < 64; i++)
-            ASSERT(ts_node_eq(ctx.eval_chain[i], root));
-        ASSERT_EQ(ctx.eval_memo_count, expected_memo_count);
-        ASSERT_NULL(cbm_c_lsp_test_eval_memo_lookup(&ctx, root.id));
-        ASSERT_EQ(cbm_c_lsp_test_eval_memo_lookup(&ctx, long_sum.id) != NULL, !fail);
-        ASSERT_EQ(cbm_c_lsp_test_eval_memo_lookup(&ctx, short_sum.id) != NULL, !fail);
-        ASSERT_EQ(cbm_c_lsp_test_eval_memo_lookup(&ctx, leaf.id) != NULL, !fail && !cached);
-        cbm_arena_destroy(&arena);
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    CLSPContext ctx;
+    c_lsp_init(&ctx, &arena, source, (int)strlen(source), &registry, "test", true, NULL);
+    ctx.test_memo_allocations_left = fail ? 0 : -1;
+    if (cached) {
+        const CBMType *type = cbm_type_builtin(&arena, "int");
+        ASSERT_TRUE(cbm_c_lsp_test_eval_memo_insert(&ctx, short_sum.id, type));
     }
+
+    // Start at the capacity boundary so collecting a link moves the buffer.
+    for (int i = 0; i < 64; i++)
+        ASSERT_TRUE(cbm_c_lsp_test_chain_push(&ctx, root));
+    (void)cbm_lsp_work_take();
+    cbm_c_lsp_test_chain_operands(&ctx, root);
+    ASSERT_EQ(cbm_lsp_work_take(), expected_work);
+    ASSERT_EQ(ctx.eval_failure, fail ? CBM_LSP_MEMO_FAILED : CBM_LSP_COMPLETE);
+    ASSERT_EQ(ctx.eval_chain_len, 64);
+    ASSERT_EQ(ctx.eval_chain_cap, 128);
+    for (int i = 0; i < 64; i++)
+        ASSERT(ts_node_eq(ctx.eval_chain[i], root));
+    ASSERT_EQ(ctx.eval_memo_count, expected_memo_count);
+    ASSERT_NULL(cbm_c_lsp_test_eval_memo_lookup(&ctx, root.id));
+    ASSERT_EQ(cbm_c_lsp_test_eval_memo_lookup(&ctx, long_sum.id) != NULL, !fail);
+    ASSERT_EQ(cbm_c_lsp_test_eval_memo_lookup(&ctx, short_sum.id) != NULL, !fail);
+    ASSERT_EQ(cbm_c_lsp_test_eval_memo_lookup(&ctx, leaf.id) != NULL, !fail && !cached);
+    cbm_arena_destroy(&arena);
     ts_tree_delete(tree);
     return 0;
 }
