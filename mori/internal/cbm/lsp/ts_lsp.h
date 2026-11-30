@@ -89,10 +89,16 @@ static inline int ts_import_next(const TSLSPContext *ctx, const char *name, int 
 }
 
 #ifdef CBM_ENABLE_TEST_SEAMS
+void cbm_ts_lsp_test_reset_work_budget(size_t len, const char *override);
+TSNode *cbm_ts_lsp_test_collect_children(CBMArena *arena, TSNode node, uint32_t *count);
 void cbm_ts_lsp_test_register_file_defs(CBMArena *arena, CBMTypeRegistry *reg,
                                         CBMFileResult *result, const char *module_qn);
 void cbm_ts_lsp_test_register_cross_defs(CBMArena *arena, CBMTypeRegistry *reg, CBMLSPDef *defs,
                                          int count);
+void cbm_ts_lsp_test_register_project_defs(CBMArena *arena, CBMTypeRegistry *reg, CBMLSPDef *defs,
+                                           int count);
+void cbm_ts_lsp_test_register_overlay_defs(CBMArena *arena, CBMTypeRegistry *reg, CBMLSPDef *defs,
+                                           int count, const char *module);
 void cbm_ts_lsp_test_sweep_shapes(TSLSPContext *ctx, TSNode root, CBMTypeRegistry *reg);
 const CBMType *cbm_ts_lsp_test_field_type(TSLSPContext *ctx, TSNode node);
 int cbm_ts_lsp_test_collect_param_properties(TSLSPContext *ctx, TSNode node, const char **names,
@@ -219,7 +225,7 @@ typedef struct {
 
 // Process multiple TS/JS files' cross-file LSP in one CGo call.
 // out must point to file_count pre-zeroed CBMResolvedCallArray structs.
-// Project-scope declaration merging happens here (per plan §17 finding #4).
+// Each file carries the combined definitions prepared by the caller.
 void cbm_batch_ts_lsp_cross(CBMArena *arena, CBMBatchTSLSPFile *files, int file_count,
                             CBMResolvedCallArray *out);
 

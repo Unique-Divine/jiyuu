@@ -161,7 +161,7 @@ fn bind(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn mori_cs_doclink_bind_nodes(
+pub(in crate::csharp_doc_links) unsafe extern "C" fn mori_cs_doclink_bind_nodes(
     graph: *const c_void,
     module: *const c_char,
     types: *mut Type,
@@ -181,5 +181,8 @@ unsafe extern "C" fn mori_cs_doclink_bind_nodes(
     } else {
         unsafe { slice::from_raw_parts_mut(members, member_count as usize) }
     };
-    bind(graph, unsafe { name(module) }, types, members).is_some()
+    let bound = bind(graph, unsafe { name(module) }, types, members).is_some();
+    ffi_output::rows(types);
+    ffi_output::rows(members);
+    bound
 }
