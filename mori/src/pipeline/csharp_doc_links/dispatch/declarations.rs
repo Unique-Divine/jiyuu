@@ -15,17 +15,17 @@ const FLAVOURS_AMBIGUITY: c_int = 3;
 const LIMIT_AMBIGUITY: c_int = 5;
 
 #[repr(C)]
-struct Bind {
-    file: c_int,
-    declaration: c_int,
-    class: u8,
+pub(in crate::csharp_doc_links) struct Bind {
+    pub(in crate::csharp_doc_links) file: c_int,
+    pub(in crate::csharp_doc_links) declaration: c_int,
+    pub(in crate::csharp_doc_links) class: u8,
 }
 
 #[repr(C)]
-struct Full {
-    unit: c_int,
-    file: c_int,
-    declaration: c_int,
+pub(in crate::csharp_doc_links) struct Full {
+    pub(in crate::csharp_doc_links) unit: c_int,
+    pub(in crate::csharp_doc_links) file: c_int,
+    pub(in crate::csharp_doc_links) declaration: c_int,
 }
 
 #[repr(C)]

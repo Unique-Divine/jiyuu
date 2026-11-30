@@ -4,9 +4,9 @@ use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr;
 
 use crate::go_eval::native::{Type, cbm_type_func};
+pub(super) use crate::native_type_registry::cbm_type_materialize_signature_params;
 use crate::native_type_registry::{
     Arena, TypeRegistry, cbm_arena_alloc, cbm_registry_lookup_type,
-    cbm_type_materialize_signature_params,
 };
 use crate::php_names::{cbm_arena_sprintf, dotted};
 use crate::php_signature::{cbm_php_parse_return_type_text, cbm_php_split_pipe};
