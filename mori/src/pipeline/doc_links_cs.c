@@ -2108,17 +2108,6 @@ static bool inherited_result(const cs_ctx_t *c, int ent, const cs_seg_t *seg, co
     return mori_cs_doclink_inherited_lookup(&lookup_api, c, &index, &input, cs_work, res);
 }
 
-/* ── Context ─────────────────────────────────────────────────────── */
-
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-extern void mori_cs_doclink_context_at(cs_ctx_t *c, const cs_index_t *ix, const cs_file_t *file,
-                                      const cs_unit_t *units, int file_id, int region, int type);
-
-static void ctx_at(cs_ctx_t *c, const cs_index_t *ix, int file, int region, int type) {
-    mori_cs_doclink_context_at(c, ix, &ix->files[file], ix->units, file, region, type);
-}
-#endif
-
 /* ── Usings and base lists ───────────────────────────────────────── */
 
 typedef struct {
@@ -2136,14 +2125,12 @@ typedef struct {
 } cs_using_file_scope_t;
 
 typedef struct {
-    cs_index_t *ix;
     cs_memo_t memo;
 } cs_using_work_t;
 
 typedef struct {
     cs_using_unit_scope_t (*unit)(cs_index_t *, int);
     cs_using_file_scope_t (*file)(cs_index_t *, int);
-    void (*context)(cs_using_work_t *, int, int, cs_ctx_t *);
     bool (*open_namespace)(const cs_index_t *, int);
     bool (*index_scope)(cs_index_t *, const cs_using_t *, int, cs_using_index_t *);
     void (*memo_start)(cs_using_work_t *);
@@ -2170,22 +2157,6 @@ static cs_using_file_scope_t using_file_scope(cs_index_t *ix, int id) {
     return (cs_using_file_scope_t){f->regions, f->nregions, f->usings};
 }
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static atomic_bool cs_test_use_c_using_context;
-
-void cbm_doclink_cs_test_use_c_using_context(bool on) {
-    atomic_store(&cs_test_use_c_using_context, on);
-}
-
-static void using_lookup_context(cs_using_work_t *work, int file, int region, cs_ctx_t *c) {
-    ctx_at(c, work->ix, file, region, CS_NONE);
-    c->prod = false;
-    c->glob = region == 0;
-    c->skip_region = region;
-    c->memo = &work->memo;
-}
-#endif
-
 static void using_memo_start(cs_using_work_t *work) {
     memo_init(&work->memo);
 }
@@ -2207,17 +2178,11 @@ extern bool mori_cs_doclink_resolve_usings(const cs_using_resolution_api_t *api,
                                             const cs_dispatch_t *lookup,
                                             const cs_using_resolution_in_t *input);
 static bool resolve_usings(cs_index_t *ix) {
-    cs_using_work_t work = {.ix = ix};
+    cs_using_work_t work = {0};
     const cs_using_resolution_in_t input = {
         ix, &work, ix->nfiles, ix->nunits, ix->files, ix->units, &work.memo,
     };
-    cs_using_resolution_api_t api = using_resolution_api;
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&cs_test_use_c_using_context)) {
-        api.context = using_lookup_context;
-    }
-#endif
-    return mori_cs_doclink_resolve_usings(&api, &lookup_api, &input);
+    return mori_cs_doclink_resolve_usings(&using_resolution_api, &lookup_api, &input);
 }
 
 typedef struct {

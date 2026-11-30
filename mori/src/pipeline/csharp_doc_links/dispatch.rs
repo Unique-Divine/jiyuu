@@ -85,25 +85,6 @@ pub(super) struct Context {
     pub(super) memo: *mut c_void,
 }
 
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_cs_doclink_context_at(
-    out: *mut Context,
-    index: *const c_void,
-    file: *const File,
-    units: *const Unit,
-    file_index: c_int,
-    region: c_int,
-    enclosing_type: c_int,
-) {
-    // SAFETY: The caller provides the live index rows and writable context storage.
-    unsafe {
-        ffi_output::write(
-            out,
-            Context::at(index, file, units, file_index, region, enclosing_type),
-        )
-    };
-}
-
 impl Context {
     pub(super) unsafe fn at(
         index: *const c_void,

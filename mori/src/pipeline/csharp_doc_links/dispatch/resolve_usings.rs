@@ -33,8 +33,6 @@ struct FileScope {
 struct UsingApi {
     unit: unsafe extern "C" fn(*mut c_void, c_int) -> UnitScope,
     file: unsafe extern "C" fn(*mut c_void, c_int) -> FileScope,
-    context:
-        Option<unsafe extern "C" fn(*mut c_void, c_int, c_int, *mut Context)>,
     open_namespace: unsafe extern "C" fn(*const c_void, c_int) -> bool,
     index_scope: unsafe extern "C" fn(
         *mut c_void,
@@ -164,14 +162,6 @@ impl Resolver<'_> {
     }
 
     fn file_context(&self, id: c_int, region: c_int) -> Context {
-        if let Some(build) = self.api.context {
-            let mut context = MaybeUninit::uninit();
-            // SAFETY: The C callback initializes the context for this file and region.
-            unsafe {
-                build(self.input.work, id, region, context.as_mut_ptr());
-                return context.assume_init();
-            }
-        }
         let input = self.input;
         // SAFETY: The file and its unit belong to the live using index build.
         let mut context = unsafe {
