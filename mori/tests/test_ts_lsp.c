@@ -2594,6 +2594,19 @@ TEST(tslsp_cross_selection_overlay_module_edges) {
     return check_cross_selection(false, NULL, no_rows, no_rows, 10000);
 }
 
+static CBMTypeRegistry *build_project_with_default_budget(CBMArena *arena, CBMLSPDef *defs,
+                                                          int count) {
+    const char *key = "CBM_TS_TYPE_BUDGET";
+    const char *override = getenv(key);
+    const char *saved = override ? cbm_arena_strdup(arena, override) : NULL;
+    if ((override && !saved) || cbm_unsetenv(key) != 0)
+        return NULL;
+    CBMTypeRegistry *reg = cbm_ts_build_cross_registry(arena, defs, count);
+    if (saved && cbm_setenv(key, saved, 1) != 0)
+        return NULL;
+    return reg;
+}
+
 TEST(tslsp_project_build_filtered_and_sealed) {
     CBMLSPDef defs[] = {
         {.label = "Class", .qualified_name = "pkg.Box", .short_name = "Box",
@@ -2605,8 +2618,9 @@ TEST(tslsp_project_build_filtered_and_sealed) {
     };
     CBMArena arena;
     cbm_arena_init(&arena);
-    CBMTypeRegistry *reg = cbm_ts_build_cross_registry(&arena, defs, 3);
+    CBMTypeRegistry *reg = build_project_with_default_budget(&arena, defs, 3);
     ASSERT_NOT_NULL(reg);
+    ASSERT_EQ(cbm_ts_lsp_test_budget_remaining(), 1000000 + 3 * 1024 * 64 - 2);
     ASSERT_TRUE(reg->read_only);
     ASSERT_EQ(reg->type_count, 29);
     ASSERT_EQ(reg->func_count, 232);
@@ -2629,8 +2643,9 @@ TEST(tslsp_project_build_filtered_and_sealed) {
 TEST(tslsp_project_build_empty_defs) {
     CBMArena arena;
     cbm_arena_init(&arena);
-    CBMTypeRegistry *reg = cbm_ts_build_cross_registry(&arena, NULL, -1);
+    CBMTypeRegistry *reg = build_project_with_default_budget(&arena, NULL, -1);
     ASSERT_NOT_NULL(reg);
+    ASSERT_EQ(cbm_ts_lsp_test_budget_remaining(), 1000000 + 1024 * 64);
     ASSERT_TRUE(reg->read_only);
     ASSERT_EQ(reg->type_count, 28);
     ASSERT_EQ(reg->func_count, 231);
