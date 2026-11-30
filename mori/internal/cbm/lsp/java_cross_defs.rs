@@ -80,7 +80,7 @@ unsafe fn first_return(arena: *mut Arena, def: &Definition) -> Type {
 /// The native caller lends an arena, registry and an array of `count`
 /// definitions. The rows' strings outlive the registry that borrows them.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_java_register_cross_defs(
+pub(crate) unsafe extern "C" fn cbm_java_register_cross_defs(
     arena: *mut Arena,
     registry: *mut TypeRegistry,
     defs: *const c_void,

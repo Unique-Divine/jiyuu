@@ -31,7 +31,7 @@ const TYPE_PARAM: u32 = 11;
 /// The fields of the native type union read by Go expression evaluation.
 #[repr(C)]
 pub(crate) struct RawType {
-    kind: u32,
+    pub(crate) kind: u32,
     data: Data,
 }
 
