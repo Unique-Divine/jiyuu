@@ -1937,8 +1937,9 @@ TEST(tslsp_implicit_return_signature_skip_nested) {
                                            NULL, NULL, false);
 }
 
-static int check_rebuilt_signature(const char *source, const char *qn, const char *param_name,
-                                   const char *param_type, const char *return_type) {
+static int check_rebuilt_signature(const char *source, const char *qn,
+                                   const char *const *param_names,
+                                   const char *const *param_types, const char *return_type) {
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
     ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_typescript()));
@@ -1951,7 +1952,6 @@ static int check_rebuilt_signature(const char *source, const char *qn, const cha
     const CBMType *old_types[] = {cbm_type_builtin(&arena, "boolean"), NULL};
     const CBMType *old_returns[] = {cbm_type_builtin(&arena, "string"), NULL};
     const CBMType *old = cbm_type_func(&arena, old_names, old_types, old_returns);
-    const CBMType *param = cbm_type_builtin(&arena, param_type);
     const CBMType *ret = cbm_type_builtin(&arena, return_type);
     CBMTypeRegistry reg;
     cbm_registry_init(&reg, &arena);
@@ -1969,10 +1969,14 @@ static int check_rebuilt_signature(const char *source, const char *qn, const cha
     ASSERT(reg.funcs[1].signature == old);
     ASSERT(signature != old);
     ASSERT_EQ(signature->kind, CBM_TYPE_FUNC);
-    ASSERT_STR_EQ(signature->data.func.param_names[0], param_name);
-    ASSERT_NULL(signature->data.func.param_names[1]);
-    ASSERT(cbm_type_equal(signature->data.func.param_types[0], param));
-    ASSERT_NULL(signature->data.func.param_types[1]);
+    int count = 0;
+    for (; param_names[count]; count++) {
+        const CBMType *param = cbm_type_builtin(&arena, param_types[count]);
+        ASSERT_STR_EQ(signature->data.func.param_names[count], param_names[count]);
+        ASSERT(cbm_type_equal(signature->data.func.param_types[count], param));
+    }
+    ASSERT_NULL(signature->data.func.param_names[count]);
+    ASSERT_NULL(signature->data.func.param_types[count]);
     ASSERT(cbm_type_equal(signature->data.func.return_types[0], ret));
     ASSERT_NULL(signature->data.func.return_types[1]);
     cbm_arena_destroy(&arena);
@@ -1983,22 +1987,47 @@ static int check_rebuilt_signature(const char *source, const char *qn, const cha
 
 TEST(tslsp_rebuild_signature_optional_parameter) {
     return check_rebuilt_signature("function go(x?: string): number { return 42; }",
-                                   "test.main.go", "x", "string", "number");
+                                   "test.main.go", (const char *[]){"x", NULL},
+                                   (const char *[]){"string"}, "number");
 }
 
 TEST(tslsp_rebuild_signature_export) {
     return check_rebuilt_signature("export function go(x: number): boolean { return true; }",
-                                   "test.main.go", "x", "number", "boolean");
+                                   "test.main.go", (const char *[]){"x", NULL},
+                                   (const char *[]){"number"}, "boolean");
 }
 
 TEST(tslsp_rebuild_signature_method) {
     return check_rebuilt_signature("export class Box { run(x: number): boolean { return true; } }",
-                                   "test.main.Box.run", "x", "number", "boolean");
+                                   "test.main.Box.run", (const char *[]){"x", NULL},
+                                   (const char *[]){"number"}, "boolean");
 }
 
 TEST(tslsp_rebuild_signature_retains_return) {
     return check_rebuilt_signature("function go(x: number) { return x; }",
-                                   "test.main.go", "x", "number", "string");
+                                   "test.main.go", (const char *[]){"x", NULL},
+                                   (const char *[]){"number"}, "string");
+}
+
+TEST(tslsp_rebuild_signature_parameter_limit) {
+    char source[1024] = "function go(";
+    size_t offset = strlen(source);
+    char names[30][8];
+    const char *expected_names[32] = {0};
+    const char *expected_types[31];
+    for (int i = 0; i < 30; i++) {
+        snprintf(names[i], sizeof(names[i]), "p%d", i);
+        int written = snprintf(source + offset, sizeof(source) - offset, "%s: number, ", names[i]);
+        ASSERT(written > 0 && (size_t)written < sizeof(source) - offset);
+        offset += (size_t)written;
+        expected_names[i] = names[i];
+        expected_types[i] = "number";
+    }
+    expected_names[30] = "last";
+    expected_types[30] = "string";
+    snprintf(source + offset, sizeof(source) - offset,
+             "last: string, omitted: boolean): number { return 42; }");
+    return check_rebuilt_signature(source, "test.main.go", expected_names, expected_types, "number");
 }
 
 static int check_signature_type_parameters(const char *source, const char *qn, const char *original,
@@ -8583,6 +8612,7 @@ SUITE(ts_lsp) {
     RUN_TEST(tslsp_rebuild_signature_export);
     RUN_TEST(tslsp_rebuild_signature_method);
     RUN_TEST(tslsp_rebuild_signature_retains_return);
+    RUN_TEST(tslsp_rebuild_signature_parameter_limit);
     RUN_TEST(tslsp_signature_type_parameters_plain);
     RUN_TEST(tslsp_signature_type_parameters_export);
     RUN_TEST(tslsp_signature_type_parameters_method);
