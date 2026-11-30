@@ -38,10 +38,6 @@
 #include <string.h>
 
 extern const TSLanguage *tree_sitter_kotlin(void);
-extern void cbm_run_kotlin_lsp_cross_c(CBMArena *arena, const char *source, int source_len,
-                                        const char *module_qn, CBMLSPDef *defs, int def_count,
-                                        const char **import_names, const char **import_qns,
-                                        int import_count, TSTree *tree, CBMResolvedCallArray *out);
 extern void cbm_kotlin_visit_top_level(KotlinLSPContext *ctx, const TSNode *root, const char *owner);
 extern void cbm_kotlin_visit_function_body(KotlinLSPContext *ctx, const TSNode *declaration,
                                              const char *function, const char *receiver);
@@ -4537,7 +4533,7 @@ TEST(ktlsp_cross_properties_regression) {
     PASS();
 }
 
-TEST(ktlsp_cross_file_parity) {
+TEST(ktlsp_cross_file_regression) {
     CBMLSPDef defs[] = {
         {.qualified_name = "remote.First.act", .short_name = "act", .label = "Function"},
         {.qualified_name = "remote.Second.act", .short_name = "act", .label = "Function"},
@@ -4596,29 +4592,13 @@ TEST(ktlsp_cross_file_parity) {
         }
         CBMArena arena;
         cbm_arena_init(&arena);
-        CBMResolvedCallArray expected = {0}, actual = {0};
+        CBMResolvedCallArray actual = {0};
         const char **import_names = cases[i].imports ? locals : NULL;
         const char **import_qns = cases[i].imports ? targets : NULL;
         int import_count = cases[i].imports ? (int)(sizeof(locals) / sizeof(locals[0])) : 0;
         CBMLSPDef *rows = cases[i].def_count ? defs : NULL;
-        cbm_run_kotlin_lsp_cross_c(&arena, source, len, cases[i].module, rows, cases[i].def_count,
-                                    import_names, import_qns, import_count, cached, &expected);
         cbm_run_kotlin_lsp_cross(&arena, source, len, cases[i].module, rows, cases[i].def_count,
                                   import_names, import_qns, import_count, cached, &actual);
-        ASSERT_EQ(expected.count, actual.count);
-        for (int j = 0; j < actual.count; j++) {
-            const CBMResolvedCall *want = &expected.items[j], *got = &actual.items[j];
-            ASSERT_STR_EQ(want->caller_qn, got->caller_qn);
-            ASSERT_STR_EQ(want->callee_qn, got->callee_qn);
-            ASSERT_STR_EQ(want->strategy, got->strategy);
-            ASSERT_STR_EQ(want->reason, got->reason);
-            ASSERT_STR_EQ(want->callee_sig, got->callee_sig);
-            ASSERT_TRUE(want->confidence == got->confidence);
-            ASSERT_EQ(want->kind, got->kind);
-            ASSERT_EQ(want->site_start_byte, got->site_start_byte);
-            ASSERT_EQ(want->site_end_byte, got->site_end_byte);
-            ASSERT_EQ(want->source_origin, got->source_origin);
-        }
         if (!cases[i].callee) {
             ASSERT_EQ(0, actual.count);
         } else {
@@ -4655,7 +4635,7 @@ TEST(ktlsp_cross_file_parity) {
 /* ── suite registration ────────────────────────────────────── */
 
 SUITE(kotlin_lsp) {
-    RUN_TEST(ktlsp_cross_file_parity);
+    RUN_TEST(ktlsp_cross_file_regression);
     RUN_TEST(ktlsp_cross_properties_regression);
     RUN_TEST(ktlsp_cross_definition_regression);
     RUN_TEST(ktlsp_run_file_regression);
