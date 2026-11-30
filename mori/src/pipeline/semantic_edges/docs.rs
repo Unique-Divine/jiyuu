@@ -13,6 +13,7 @@ use super::{
         cbm_store_doc_candidates_free, json_string, run_chunks, tokenize,
     },
 };
+use crate::ffi_output;
 use std::{
     cmp::Ordering,
     collections::{HashMap, HashSet},
@@ -171,6 +172,7 @@ fn gated_body<'a>(
 }
 
 fn norm(weights: &[f32]) -> f32 {
+    ffi_output::rows(weights);
     // SAFETY: both pointers have weights.len() readable floats.
     unsafe {
         cbm_semantic_dense_dot(weights.as_ptr(), weights.as_ptr(), weights.len())
@@ -548,6 +550,8 @@ struct SectionVector {
 
 impl SectionVector {
     fn dot(&self, terms: Terms<'_>) -> (f32, c_int) {
+        ffi_output::rows(terms.indices);
+        ffi_output::rows(terms.weights);
         let mut shared = 0;
         // SAFETY: each corpus term index is in the dense section arrays.
         let dot = unsafe {
@@ -575,12 +579,16 @@ struct SectionScratch {
 
 impl SectionScratch {
     fn new(functions: usize, files: usize, terms: usize) -> Option<Self> {
+        let weights = Buffer::filled(terms, 0.0)?;
+        let marks = Buffer::filled(terms, -1)?;
+        ffi_output::rows(&weights);
+        ffi_output::rows(&marks);
         Some(Self {
             functions: CandidateScratch::new(functions)?,
             files: CandidateScratch::new(files)?,
             vector: SectionVector {
-                weights: Buffer::filled(terms, 0.0)?,
-                marks: Buffer::filled(terms, -1)?,
+                weights,
+                marks,
                 stamp: -1,
                 norm: 0.0,
             },
@@ -833,13 +841,17 @@ impl Rows {
                 rank: hit.rank,
                 score: f64::from(hit.score),
                 p: cbm_sem_p_2dp(p),
-                evidence: cbm_semantic_doc_strdup(evidence.as_ptr()),
+                evidence: cbm_semantic_doc_strdup(ffi_output::c_str(&evidence)),
             }
         };
         let complete = !(row.section.is_null()
             || row.target.is_null()
             || row.evidence.is_null());
-        unsafe { self.pointer.add(self.len as usize).write(row) };
+        unsafe {
+            let destination = self.pointer.add(self.len as usize);
+            destination.write(row);
+            ffi_output::written(destination, 1);
+        }
         self.initialized += 1;
         self.len += c_int::from(complete);
         complete

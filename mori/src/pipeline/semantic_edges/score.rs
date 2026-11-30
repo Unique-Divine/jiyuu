@@ -12,6 +12,7 @@ use super::{
     profile_end, profile_start,
 };
 use crate::{
+    ffi_output,
     native_graph_buffer::cbm_gbuf_insert_edge,
     semantic_admission::{Pair, mori_semantic_admit_best_first},
     semantic_candidates::{
@@ -43,6 +44,7 @@ fn signatures(
             (seed as u32 as f32 / u32::MAX as f32) - 0.5
         })
     })?;
+    ffi_output::rows(&planes);
     let mut signatures = Buffer::filled(functions.len(), 0)?;
     run_chunks(
         workers,
@@ -239,6 +241,7 @@ pub(super) fn score(
     config: &Config,
     workers: c_int,
 ) -> usize {
+    ffi_output::rows(functions);
     let start = profile_start();
     let Some(signatures) = signatures(functions, workers) else {
         return 0;

@@ -1,5 +1,6 @@
 //! The linked C semantic engine and the pass's native graph access.
 
+use crate::ffi_output;
 use crate::native_graph_buffer::{
     Edge, Node, cbm_gbuf_find_by_id, cbm_gbuf_find_by_label,
     cbm_gbuf_find_edges_by_source_type, cbm_gbuf_find_edges_by_target_type,
@@ -118,6 +119,7 @@ impl<'graph> Function<'graph> {
         let Some(mut terms) = TermsBuffer::new(tokens.len()) else {
             return;
         };
+        ffi_output::rows(indices);
         let len = corpus.fill_terms(tokens, indices.as_ptr(), &mut terms);
         self.indices = terms.indices.into_raw();
         self.weights = terms.weights.into_raw();
@@ -378,7 +380,7 @@ unsafe extern "C" {
 }
 
 pub(super) fn c_pointer(value: Option<&CStr>) -> *const c_char {
-    value.map_or(ptr::null(), CStr::as_ptr)
+    value.map_or(ptr::null(), ffi_output::c_str)
 }
 
 unsafe fn c_string<'a>(value: *const c_char) -> Option<&'a CStr> {
@@ -696,7 +698,10 @@ pub(super) fn duplicate_token(text: &CStr) -> Option<OwnedToken> {
     if ptr.is_null() {
         return None;
     }
-    unsafe { ptr::copy_nonoverlapping(text.as_ptr(), ptr, bytes.len()) };
+    unsafe {
+        ptr::copy_nonoverlapping(text.as_ptr(), ptr, bytes.len());
+        ffi_output::written(ptr, bytes.len());
+    }
     Some(OwnedToken(TokenPtr(ptr)))
 }
 
@@ -716,6 +721,9 @@ impl Corpus {
         offsets: &[usize],
         counts: &[c_int],
     ) {
+        ffi_output::rows(tokens);
+        ffi_output::rows(offsets);
+        ffi_output::rows(counts);
         unsafe {
             cbm_sem_corpus_add_docs_batch(
                 self.0,
@@ -763,6 +771,7 @@ impl Corpus {
         out: &mut TermsBuffer,
     ) -> usize {
         debug_assert!(out.indices.len() >= tokens.len());
+        ffi_output::rows(tokens);
         unsafe {
             cbm_sem_tfidf_terms(
                 self.0,

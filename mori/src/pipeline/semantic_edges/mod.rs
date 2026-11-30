@@ -21,6 +21,7 @@ use self::{
         quantize,
     },
 };
+use crate::ffi_output;
 use std::{
     ffi::{CStr, CString, c_int, c_long, c_void},
     sync::Mutex,
@@ -175,6 +176,7 @@ fn finalize_corpus(graph: &Graph, corpus: &mut Corpus) {
             && idf > 0.01
         {
             let bytes = quantize(vector);
+            ffi_output::rows(&bytes);
             // SAFETY: C copies the string and the fixed-size row.
             unsafe {
                 cbm_gbuf_store_token_vector(
