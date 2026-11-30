@@ -31,6 +31,20 @@ static int check_invocation_row(const CBMResolvedCall *row, const char *caller, 
     PASS();
 }
 
+static int check_resolved_row(const CBMResolvedCall *actual, const CBMResolvedCall *expected) {
+    ASSERT_STR_EQ(actual->caller_qn, expected->caller_qn);
+    ASSERT_STR_EQ(actual->callee_qn, expected->callee_qn);
+    ASSERT_STR_EQ(actual->strategy, expected->strategy);
+    ASSERT_STR_EQ(actual->reason, expected->reason);
+    ASSERT_STR_EQ(actual->callee_sig, expected->callee_sig);
+    ASSERT_EQ(actual->kind, expected->kind);
+    ASSERT_EQ(actual->source_origin, expected->source_origin);
+    ASSERT_EQ(actual->site_start_byte, expected->site_start_byte);
+    ASSERT_EQ(actual->site_end_byte, expected->site_end_byte);
+    ASSERT(actual->confidence == expected->confidence);
+    PASS();
+}
+
 static int check_builtin_defs(const char *source, int source_defs, bool duplicate_len) {
     static const struct {
         const char *qn;
@@ -1122,6 +1136,44 @@ TEST(pylsp_fields_empty) {
     return check_mutable_fields("", NULL);
 }
 
+typedef struct {
+    const char *caller;
+    const char *callee;
+    const char *expression;
+    const char *strategy;
+    float confidence;
+    int count;
+} PyExpectedFieldRows;
+
+static int check_field_rows(const CBMResolvedCallArray *calls, const char *source,
+                            const PyExpectedFieldRows *groups, size_t group_count) {
+    const char *position = source;
+    int index = 0;
+    for (size_t group = 0; group < group_count; group++) {
+        const PyExpectedFieldRows *entry = &groups[group];
+        size_t length = strlen(entry->expression);
+        CBMResolvedCall expected = {
+            .caller_qn = entry->caller,
+            .callee_qn = entry->callee,
+            .kind = CBM_RESOLVED_INVOCATION,
+            .strategy = entry->strategy,
+            .confidence = entry->confidence,
+            .source_origin = CBM_SOURCE_ORIGIN_RAW,
+        };
+        for (int i = 0; i < entry->count; i++) {
+            const char *site = strstr(position, entry->expression);
+            ASSERT_NOT_NULL(site);
+            ASSERT_LT(index, calls->count);
+            expected.site_start_byte = (uint32_t)(site - source);
+            expected.site_end_byte = expected.site_start_byte + (uint32_t)length;
+            ASSERT_EQ(check_resolved_row(&calls->items[index++], &expected), 0);
+            position = site + length;
+        }
+    }
+    ASSERT_EQ(calls->count, index);
+    PASS();
+}
+
 TEST(pylsp_fields_mutable_overwrite) {
     static const char source[] =
         "class First:\n"
@@ -1135,24 +1187,18 @@ TEST(pylsp_fields_mutable_overwrite) {
         "        self.part = First()\n"
         "        self.part = Second()\n"
         "    def use(self): return self.part.done()\n";
+    static const PyExpectedFieldRows expected[] = {
+        {"test.main.Receiver.__init__", "test.main.First", "First()", "lsp_constructor", 0.85f, 1},
+        {"test.main.Receiver.__init__", "test.main.Second", "Second()", "lsp_constructor", 0.85f, 1},
+        {"test.main.Receiver.use", "test.main.Second.done", "self.part.done()", "lsp_method", 0.90f, 1},
+    };
     CBMFileResult *result = extract_py(source);
     ASSERT_NOT_NULL(result);
     ASSERT(!result->has_error && !result->lsp_skipped);
-    static const char expression[] = "self.part.done()";
-    const char *site = strstr(source, expression);
-    ASSERT_NOT_NULL(site);
-    uint32_t start = (uint32_t)(site - source);
-    int count = 0;
-    for (int i = 0; i < result->resolved_calls.count; i++) {
-        const CBMResolvedCall *row = &result->resolved_calls.items[i];
-        if (!row->caller_qn || strcmp(row->caller_qn, "test.main.Receiver.use") != 0)
-            continue;
-        ASSERT_EQ(check_invocation_row(row, "test.main.Receiver.use", "test.main.Second.done",
-                                       start, start + sizeof(expression) - 1), 0);
-        count++;
-    }
-    ASSERT_EQ(count, 1);
+    int status = check_field_rows(&result->resolved_calls, source, expected,
+                                  sizeof(expected) / sizeof(*expected));
     cbm_free_result(result);
+    ASSERT_EQ(status, 0);
     PASS();
 }
 
@@ -1212,29 +1258,18 @@ TEST(pylsp_fields_sealed_overlay_growth) {
     CBMResolvedCallArray result = {0};
     ASSERT(cbm_run_py_lsp_cross_with_registry(
         &arena, source, (int)strlen(source), "test.main", reg, NULL, NULL, 0, NULL, &result, NULL));
-    const char *expressions[] = {"self.field0.work()", "self.field16.work()"};
-    int calls = 0;
-    int target_count = 0;
-    for (int i = 0; i < result.count; i++) {
-        const CBMResolvedCall *row = &result.items[i];
-        if (row->callee_qn && strcmp(row->callee_qn, "test.main.Item.work") == 0)
-            target_count++;
-        if (!row->caller_qn || strcmp(row->caller_qn, "test.main.Owner.use") != 0)
-            continue;
-        ASSERT_LT(calls, 2);
-        const char *site = strstr(source, expressions[calls]);
-        ASSERT_NOT_NULL(site);
-        uint32_t start = (uint32_t)(site - source);
-        ASSERT_EQ(check_invocation_row(row, "test.main.Owner.use", "test.main.Item.work", start,
-                                       start + strlen(expressions[calls])), 0);
-        calls++;
-    }
-    ASSERT_EQ(calls, 2);
-    ASSERT_EQ(target_count, 2);
+    static const PyExpectedFieldRows expected[] = {
+        {"test.main.Owner.__init__", "test.main.Other", "Other()", "lsp_constructor", 0.85f, 17},
+        {"test.main.Owner.__init__", "test.main.Item", "Item()", "lsp_constructor", 0.85f, 2},
+        {"test.main.Owner.use", "test.main.Item.work", "self.field0.work()", "lsp_method", 0.90f, 1},
+        {"test.main.Owner.use", "test.main.Item.work", "self.field16.work()", "lsp_method", 0.90f, 1},
+    };
+    int status = check_field_rows(&result, source, expected, sizeof(expected) / sizeof(*expected));
     ASSERT_NULL(owner->field_names);
     ASSERT_NULL(owner->field_types);
     cbm_arena_destroy(&arena);
     cbm_arena_destroy(&registry_arena);
+    ASSERT_EQ(status, 0);
     PASS();
 }
 
