@@ -4614,10 +4614,10 @@ TEST(pylsp_definitions_parameters_and_locals) {
         "    kwargs[\"key\"].done()\n"
         "    fallback.done()\n";
     static const PyExpectedInvocation expected[] = {
-        {"test.main.run.inner", "test.main.Item.done", "item.done()"},
         {"test.main.run", "test.main.Item.done", "args[0].done()"},
         {"test.main.run", "test.main.Item.done", "kwargs[\"key\"].done()"},
         {"test.main.run", "test.main.Item.done", "fallback.done()"},
+        {"test.main.run.inner", "test.main.Item.done", "item.done()"},
     };
     return check_python_definitions(source, expected, sizeof(expected) / sizeof(*expected));
 }
