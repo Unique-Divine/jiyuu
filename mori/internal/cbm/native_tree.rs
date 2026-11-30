@@ -150,7 +150,9 @@ impl RawNode {
     ///
     /// # Safety
     /// Keep the borrowed tree alive through the last use of the iterator and its nodes.
-    pub(crate) unsafe fn indexed_children(self) -> impl Iterator<Item = Self> {
+    pub(crate) unsafe fn indexed_children(
+        self,
+    ) -> impl DoubleEndedIterator<Item = Self> {
         // SAFETY: The caller provides the live tree for the count and each lookup.
         let count = unsafe { self.child_count() };
         (0..count)
@@ -323,7 +325,9 @@ impl<'tree> BorrowedNode<'tree> {
         })
     }
 
-    pub(crate) fn indexed_children(self) -> impl Iterator<Item = Self> {
+    pub(crate) fn indexed_children(
+        self,
+    ) -> impl DoubleEndedIterator<Item = Self> {
         // SAFETY: The iterator owns a copy of this borrow.
         unsafe { self.raw.indexed_children() }
             .map(move |child| self.with_raw(child))

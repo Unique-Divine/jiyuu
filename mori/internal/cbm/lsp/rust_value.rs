@@ -315,10 +315,9 @@ impl Evaluator {
                     eval(value)
                 }
                 b"block" => {
-                    let tail = node
-                        .named_children()
-                        .filter(|child| {
-                            !matches!(
+                    let tail = node.indexed_children().rev().find(|child| {
+                        child.is_named()
+                            && !matches!(
                                 child.kind().to_bytes(),
                                 b"expression_statement"
                                     | b"let_declaration"
@@ -326,8 +325,7 @@ impl Evaluator {
                                     | b"line_comment"
                                     | b"block_comment"
                             )
-                        })
-                        .last();
+                    });
                     tail.map_or_else(|| builtin(c"()"), |node| eval(Some(node)))
                 }
                 b"loop_expression" | b"unit_expression" => builtin(c"()"),
