@@ -530,7 +530,7 @@ PIPELINE_SRCS = \
     src/pipeline/pass_doclinks_abi.c \
     src/pipeline/doc_links.c \
     src/pipeline/doc_links_cs.c \
-    src/pipeline/doc_links_md.c \
+    src/pipeline/doc_links_md_abi.c \
     src/pipeline/doc_links_pdf_abi.c \
     src/pipeline/doc_links_rst_abi.c \
     src/pipeline/doc_links_adoc_abi.c \

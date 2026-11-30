@@ -103,6 +103,9 @@ mod kubernetes;
 #[path = "../internal/cbm/lang_specs.rs"]
 mod lang_specs;
 #[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/markdown_doc_links.rs"]
+mod markdown_doc_links;
+#[cfg(feature = "native-engine-abi")]
 #[path = "mcp/impact_graph.rs"]
 mod mcp_impact_graph;
 #[cfg(feature = "native-engine-abi")]
