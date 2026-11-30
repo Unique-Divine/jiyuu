@@ -17909,6 +17909,101 @@ TEST(clsp_declarator_type_array_and_function) {
     PASS();
 }
 
+static int check_clsp_type_ast(CLSPContext *ctx, TSNode node, const CBMType *expected) {
+    ASSERT_FALSE(ts_node_is_null(node));
+    const CBMType *native = cbm_c_lsp_test_parse_type_ast(ctx, node, true);
+    const CBMType *rust = cbm_c_lsp_test_parse_type_ast(ctx, node, false);
+    ASSERT_TRUE(cbm_type_equal(native, rust));
+    ASSERT_TRUE(cbm_type_equal(rust, expected));
+    return 0;
+}
+
+TEST(clsp_type_ast_spelling_and_wrappers) {
+    const char *source = "int number; unsigned long sized; Widget object;"
+                         "decltype(1.5) inferred; using Alias = const volatile int;";
+    TSTree *tree = parse_clsp_type_declarations(source);
+    ASSERT_NOT_NULL(tree);
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CLSPContext ctx;
+    c_lsp_init(&ctx, &arena, source, (int)strlen(source), NULL, "mod", true, NULL);
+    const CBMType *integer = cbm_type_builtin(&arena, "int");
+    ASSERT_EQ(check_clsp_type_ast(&ctx, clsp_declared_type_at(tree, 0), integer), 0);
+    ASSERT_EQ(check_clsp_type_ast(&ctx, clsp_declared_type_at(tree, 1),
+                                 cbm_type_builtin(&arena, "unsigned long")), 0);
+    ASSERT_EQ(check_clsp_type_ast(&ctx, clsp_declared_type_at(tree, 2),
+                                 cbm_type_named(&arena, "mod.Widget")), 0);
+    ASSERT_EQ(check_clsp_type_ast(&ctx, clsp_declared_type_at(tree, 3),
+                                 cbm_type_builtin(&arena, "double")), 0);
+    TSNode wrapped = clsp_declared_type_at(tree, 4);
+    ASSERT_FALSE(ts_node_is_null(wrapped));
+    ASSERT_STR_EQ(ts_node_type(wrapped), "type_descriptor");
+    ASSERT_EQ(check_clsp_type_ast(&ctx, wrapped, integer), 0);
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+    PASS();
+}
+
+TEST(clsp_type_ast_record_and_enum) {
+    const char *source = "struct Record { int field; } record;"
+                         "struct { int field; } anonymous;"
+                         "enum Color { red } color; enum { blue } unnamed;";
+    TSTree *tree = parse_clsp_type_declarations(source);
+    ASSERT_NOT_NULL(tree);
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CLSPContext ctx;
+    c_lsp_init(&ctx, &arena, source, (int)strlen(source), NULL, "mod", true, NULL);
+    ASSERT_EQ(check_clsp_type_ast(&ctx, clsp_declared_type_at(tree, 0),
+                                 cbm_type_named(&arena, "mod.Record")), 0);
+    TSNode anonymous = clsp_declared_type_at(tree, 1);
+    ASSERT_FALSE(ts_node_is_null(anonymous));
+    ASSERT_STR_EQ(ts_node_type(anonymous), "struct_specifier");
+    const CBMType *native = cbm_c_lsp_test_parse_type_ast(&ctx, anonymous, true);
+    const CBMType *rust = cbm_c_lsp_test_parse_type_ast(&ctx, anonymous, false);
+    ASSERT_NOT_NULL(native);
+    ASSERT_NOT_NULL(rust);
+    // Struct types compare by identity, so check the layout fields.
+    ASSERT_EQ(native->kind, CBM_TYPE_STRUCT);
+    ASSERT_EQ(rust->kind, native->kind);
+    ASSERT_NULL(native->data.struct_type.field_names);
+    ASSERT_NULL(native->data.struct_type.field_types);
+    ASSERT_NULL(rust->data.struct_type.field_names);
+    ASSERT_NULL(rust->data.struct_type.field_types);
+    ASSERT_EQ(check_clsp_type_ast(&ctx, clsp_declared_type_at(tree, 2),
+                                 cbm_type_named(&arena, "mod.Color")), 0);
+    ASSERT_EQ(check_clsp_type_ast(&ctx, clsp_declared_type_at(tree, 3),
+                                 cbm_type_builtin(&arena, "int")), 0);
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+    PASS();
+}
+
+TEST(clsp_declaration_type_selection) {
+    const char *source = "static /* comment */ const unsigned long mask = 0;"
+                         "auto inferred = 1;";
+    TSTree *tree = parse_clsp_type_declarations(source);
+    ASSERT_NOT_NULL(tree);
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CLSPContext ctx;
+    c_lsp_init(&ctx, &arena, source, (int)strlen(source), NULL, NULL, true, NULL);
+    const CBMType *expected[] = {cbm_type_builtin(&arena, "unsigned long"), cbm_type_unknown()};
+    TSNode root = ts_tree_root_node(tree);
+    for (uint32_t i = 0; i < sizeof(expected) / sizeof(expected[0]); i++) {
+        TSNode declaration = ts_node_named_child(root, i);
+        ASSERT_FALSE(ts_node_is_null(declaration));
+        ASSERT_STR_EQ(ts_node_type(declaration), "declaration");
+        const CBMType *native = cbm_c_lsp_test_parse_declaration_type(&ctx, declaration, true);
+        const CBMType *rust = cbm_c_lsp_test_parse_declaration_type(&ctx, declaration, false);
+        ASSERT_TRUE(cbm_type_equal(native, rust));
+        ASSERT_TRUE(cbm_type_equal(rust, expected[i]));
+    }
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+    PASS();
+}
+
 static int check_clsp_qualified_type(CLSPContext *ctx, TSNode node,
                                      const CBMType *expected, uint64_t work) {
     ASSERT_FALSE(ts_node_is_null(node));
@@ -18935,6 +19030,9 @@ SUITE(c_lsp) {
     RUN_TEST(clsp_fp_binding_inactive_scope);
     RUN_TEST(clsp_declarator_type_pointer_and_reference);
     RUN_TEST(clsp_declarator_type_array_and_function);
+    RUN_TEST(clsp_type_ast_spelling_and_wrappers);
+    RUN_TEST(clsp_type_ast_record_and_enum);
+    RUN_TEST(clsp_declaration_type_selection);
     RUN_TEST(clsp_qualified_type_registry_probe);
     RUN_TEST(clsp_qualified_type_alias_and_inline_namespace);
     RUN_TEST(clsp_template_type_bare_registry_order);
