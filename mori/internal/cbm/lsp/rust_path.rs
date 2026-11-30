@@ -4,6 +4,8 @@ use std::ffi::{CStr, c_char, c_void};
 use std::ptr::null;
 use std::slice;
 
+use crate::rust_builtins::is_primitive;
+
 type Arena = c_void;
 type Context = c_void;
 
@@ -76,6 +78,13 @@ fn prelude(name: &[u8]) -> Option<&'static CStr> {
 
 fn separator(path: &[u8]) -> Option<usize> {
     path.windows(2).position(|part| part == b"::")
+}
+
+pub(super) fn leaf(mut path: &[u8]) -> &[u8] {
+    while let Some(split) = separator(path) {
+        path = &path[split + 2..];
+    }
+    path
 }
 
 fn normalized(path: &[u8]) -> impl Iterator<Item = u8> + '_ {
@@ -278,14 +287,21 @@ unsafe extern "C" fn cbm_rust_path_resolve(
     self_type: *const c_char,
     type_path: bool,
 ) -> *const c_char {
+    if context.is_null() {
+        return if type_path { null() } else { path };
+    }
     if path.is_null() {
+        return null();
+    }
+    // SAFETY: The caller lends a live NUL-terminated spelling.
+    let path = unsafe { CStr::from_ptr(path) };
+    if type_path && (path.is_empty() || is_primitive(path.to_bytes())) {
         return null();
     }
     // SAFETY: C lends the context, callback table, and each non-null
     // NUL-terminated spelling for the duration of this call.
-    let (path, module, self_type, lookups) = unsafe {
+    let (module, self_type, lookups) = unsafe {
         (
-            CStr::from_ptr(path),
             (!module.is_null()).then(|| CStr::from_ptr(module).to_bytes()),
             (!self_type.is_null()).then(|| CStr::from_ptr(self_type)),
             &*lookups,
@@ -311,7 +327,7 @@ unsafe extern "C" fn cbm_rust_path_resolve(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_path_normalize(
+pub(super) unsafe extern "C" fn cbm_rust_path_normalize(
     arena: *mut Arena,
     path: *const c_char,
 ) -> *const c_char {
@@ -323,7 +339,7 @@ unsafe extern "C" fn cbm_rust_path_normalize(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_path_prelude(
+pub(super) unsafe extern "C" fn cbm_rust_path_prelude(
     name: *const c_char,
 ) -> *const c_char {
     if name.is_null() {
@@ -340,15 +356,9 @@ unsafe extern "C" fn cbm_rust_path_leaf(path: *const c_char) -> *const c_char {
         return null();
     }
     // SAFETY: C supplies a terminated path and the result borrows that path.
-    let mut remain = unsafe { CStr::from_ptr(path) }.to_bytes();
-    let mut offset = 0;
-    while let Some(split) = separator(remain) {
-        let end = split + 2;
-        remain = &remain[end..];
-        offset += end;
-    }
-    // SAFETY: offset never advances past the terminator.
-    unsafe { path.add(offset) }
+    leaf(unsafe { CStr::from_ptr(path) }.to_bytes())
+        .as_ptr()
+        .cast()
 }
 
 fn skip_type_arguments(bytes: &[u8]) -> usize {
@@ -369,7 +379,9 @@ fn skip_type_arguments(bytes: &[u8]) -> usize {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_path_strip_turbofish(path: *mut c_char) {
+pub(super) unsafe extern "C" fn cbm_rust_path_strip_turbofish(
+    path: *mut c_char,
+) {
     if path.is_null() {
         return;
     }
@@ -395,7 +407,9 @@ unsafe extern "C" fn cbm_rust_path_strip_turbofish(path: *mut c_char) {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_path_strip_impl_args(path: *mut c_char) {
+pub(super) unsafe extern "C" fn cbm_rust_path_strip_impl_args(
+    path: *mut c_char,
+) {
     if path.is_null() {
         return;
     }
