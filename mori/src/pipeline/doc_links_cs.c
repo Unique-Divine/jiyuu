@@ -1601,13 +1601,20 @@ typedef struct {
     bool types_only;
 } cs_part_query_t;
 
+_Static_assert(CS_MAX_FOREIGN == 64 && CS_WHY_PARTS == 4 && CS_WHY_LIMIT == 5,
+               "C# extra member view ABI");
+
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 typedef struct {
     int why;
     uint64_t visits;
 } cs_part_result_t;
 
-_Static_assert(CS_MAX_FOREIGN == 64 && CS_WHY_PARTS == 4 && CS_WHY_LIMIT == 5,
-               "C# extra member view ABI");
+static atomic_bool cs_test_use_c_unseen_parts;
+
+void cbm_doclink_cs_test_use_c_unseen_parts(bool on) {
+    atomic_store(&cs_test_use_c_unseen_parts, on);
+}
 
 extern cs_part_result_t mori_cs_doclink_unseen_part(const cs_part_index_t *index, const cs_ctx_t *c,
                                                     const cs_part_query_t *query);
@@ -1623,6 +1630,31 @@ static bool unseen_part_declares(const cs_ctx_t *c, int ent, const char *name, i
         *why = CS_WHY_LIMIT;
     }
     return result.why >= 0;
+}
+#endif
+
+extern int mori_cs_doclink_unseen_part_reason(const cs_part_index_t *index, const cs_ctx_t *c,
+                                             const cs_part_query_t *query, bool require_used,
+                                             void (*work)(uint64_t));
+
+static int unseen_part_reason(const cs_ctx_t *c, int ent, const char *name, int arity,
+                              bool types_only, bool require_used) {
+    const cs_index_t *ix = c->ix;
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&cs_test_use_c_unseen_parts)) {
+        if (require_used && !ix->ents[ent].used) {
+            return CS_NONE;
+        }
+        cs_why_t why = CS_WHY_PARTS;
+        return unseen_part_declares(c, ent, name, arity, types_only, &why) ? (int)why : CS_NONE;
+    }
+    void (*work)(uint64_t) = cs_work;
+#else
+    void (*work)(uint64_t) = NULL;
+#endif
+    const cs_part_index_t index = {ix->ents, ix->nents, ix->extras, ix->nextras};
+    const cs_part_query_t query = {ent, name, arity, types_only};
+    return mori_cs_doclink_unseen_part_reason(&index, c, &query, require_used, work);
 }
 
 /* True when `ent` declares an instance constructor without parameters. */
@@ -1981,8 +2013,7 @@ static cs_outcome_entity_t outcome_entity(const cs_ctx_t *c, int id) {
 }
 
 static int outcome_missing_part(const cs_ctx_t *c, int ent, const char *name, int arity) {
-    cs_why_t why = CS_WHY_PARTS;
-    return unseen_part_declares(c, ent, name, arity, false, &why) ? (int)why : CS_NONE;
+    return unseen_part_reason(c, ent, name, arity, false, false);
 }
 
 static bool outcome_namespace_open(const cs_ctx_t *c, int id) {
@@ -2057,12 +2088,7 @@ extern void mori_cs_doclink_add_using(const cs_dispatch_t *lookup, const cs_ctx_
                                      bool known_type, cs_found_t *found);
 
 static int candidate_unseen_reason(const cs_ctx_t *c, int ent, const cs_query_t *q) {
-    cs_why_t why = CS_WHY_PARTS;
-    if (c->ix->ents[ent].used &&
-        unseen_part_declares(c, ent, q->name, q->arity, q->types_only, &why)) {
-        return (int)why;
-    }
-    return CS_NONE;
+    return unseen_part_reason(c, ent, q->name, q->arity, q->types_only, true);
 }
 
 static int candidate_named_members(const cs_ctx_t *c, int ent, const cs_query_t *q) {

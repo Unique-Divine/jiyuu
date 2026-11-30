@@ -132,6 +132,28 @@ struct ExtraResult {
 }
 
 #[unsafe(no_mangle)]
+unsafe extern "C" fn mori_cs_doclink_unseen_part_reason(
+    index: *const ExtraIndex,
+    context: *const Context,
+    query: *const PartQuery,
+    require_used: bool,
+    work: Option<unsafe extern "C" fn(u64)>,
+) -> c_int {
+    // SAFETY: The caller identifies a live entity in the published extra-member index.
+    let (index, query) = unsafe { (&*index, &*query) };
+    if require_used
+        && !unsafe { (*index.entities.add(query.entity as usize)).used }
+    {
+        return NONE;
+    }
+    let result = unsafe { mori_cs_doclink_unseen_part(index, context, query) };
+    if let Some(work) = work {
+        unsafe { work(result.visits) };
+    }
+    result.why
+}
+
+#[unsafe(no_mangle)]
 unsafe extern "C" fn mori_cs_doclink_unseen_part(
     index: *const ExtraIndex,
     context: *const Context,
