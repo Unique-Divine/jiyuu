@@ -32,7 +32,9 @@ type Evaluate = unsafe extern "C" fn(*mut c_void, *const RawNode) -> Type;
 /// cursor pass. Return a null pointer and zero count on allocation failure.
 ///
 /// # Safety
-/// The caller lends a live tree and an arena that outlives the returned array.
+/// The count must be non-null, aligned, and exclusively writable for the call.
+/// Use the returned array while its arena storage is live. Use the copied nodes
+/// while the syntax tree they borrow is live.
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn cbm_rust_ts_collect_children(
     arena: *mut Arena,

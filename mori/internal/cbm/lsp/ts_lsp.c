@@ -100,6 +100,8 @@ static const CBMRegisteredFunc *lookup_method(TSLSPContext *ctx, const CBMType *
 static char *node_text(TSLSPContext *ctx, TSNode node);
 
 #ifdef CBM_ENABLE_TEST_SEAMS
+/* out_n must be non-null, aligned, and exclusively writable. The returned
+ * array borrows the arena and its nodes still borrow the syntax tree. */
 extern TSNode *cbm_rust_ts_collect_children(CBMArena *arena, TSNode node, uint32_t *out_n);
 
 TSNode *cbm_ts_lsp_test_collect_children(CBMArena *arena, TSNode node, uint32_t *count) {
