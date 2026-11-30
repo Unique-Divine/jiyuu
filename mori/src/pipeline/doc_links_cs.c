@@ -2195,7 +2195,14 @@ static bool spread_open(cs_index_t *ix) {
 /* What made the run's ambiguous references ambiguous, by kind: the rows all
  * say `ambiguous`, and only the scope's rules and the limits are the same in
  * every repository. Nothing is logged for a run without one. */
-static void log_ambiguous(const cs_stats_t *st) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+static atomic_bool cs_test_use_c_ambiguity_log;
+
+void cbm_doclink_cs_test_use_c_ambiguity_log(bool on) {
+    atomic_store(&cs_test_use_c_ambiguity_log, on);
+}
+
+static void log_ambiguous_c(const cs_stats_t *st) {
     char b[CS_WHY_COUNT][CBM_SZ_32];
     uint64_t total = 0;
     for (int i = 0; i < CS_WHY_COUNT; i++) {
@@ -2209,6 +2216,27 @@ static void log_ambiguous(const cs_stats_t *st) {
                      b[CS_WHY_FLAVOURS], "unseen_parts", b[CS_WHY_PARTS], "limits",
                      b[CS_WHY_LIMIT]);
     }
+}
+#endif
+
+_Static_assert(CS_WHY_SCOPE == 0 && CS_WHY_SHARED == 1 && CS_WHY_ASSEMBLIES == 2 &&
+                   CS_WHY_FLAVOURS == 3 && CS_WHY_PARTS == 4 && CS_WHY_LIMIT == 5 &&
+                   CS_WHY_COUNT == 6,
+               "C# ambiguity log count order");
+extern void mori_cs_doclink_log_ambiguous(const uint64_t counts[CS_WHY_COUNT]);
+
+static void log_ambiguous(const cs_stats_t *st) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&cs_test_use_c_ambiguity_log)) {
+        log_ambiguous_c(st);
+        return;
+    }
+#endif
+    uint64_t counts[CS_WHY_COUNT];
+    for (int i = 0; i < CS_WHY_COUNT; i++) {
+        counts[i] = atomic_load(&st->ambiguous[i]);
+    }
+    mori_cs_doclink_log_ambiguous(counts);
 }
 
 static void cs_destroy(void *index) {
