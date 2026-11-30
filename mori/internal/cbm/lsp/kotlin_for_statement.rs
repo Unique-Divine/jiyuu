@@ -33,7 +33,7 @@ unsafe extern "C" {
 /// context's current scope, and a loop node from its tree. The scope slot
 /// can be read or changed by resolver callbacks.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_kotlin_process_for_statement(
+pub(crate) unsafe extern "C" fn cbm_kotlin_process_for_statement(
     ctx: *mut KotlinContext,
     arena: *mut Arena,
     scope: *mut *mut c_void,

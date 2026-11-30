@@ -2190,20 +2190,6 @@ static void kt_bind_property_to_scope(KotlinLSPContext *ctx, TSNode prop) {
                                       &ctx->enclosing_class_qn, &prop);
 }
 
-extern bool cbm_kotlin_bare_assignable_identifier(const TSNode *node, TSNode *identifier);
-extern void cbm_kotlin_bind_assignment(KotlinLSPContext *ctx, CBMScope **scope,
-                                        const CBMTypeRegistry *registry, const TSNode *assignment);
-extern void cbm_kotlin_invalidate_branch_aliases(KotlinLSPContext *ctx, CBMScope *scope,
-                                                  const TSNode *node);
-
-static void kt_bind_assignment_to_scope(KotlinLSPContext *ctx, TSNode assignment) {
-    cbm_kotlin_bind_assignment(ctx, &ctx->current_scope, ctx->registry, &assignment);
-}
-
-static void kt_invalidate_conditionally_assigned_aliases(KotlinLSPContext *ctx, TSNode node) {
-    cbm_kotlin_invalidate_branch_aliases(ctx, ctx ? ctx->current_scope : NULL, &node);
-}
-
 extern void cbm_kotlin_process_if_expression(KotlinLSPContext *ctx, CBMArena *arena,
                                                CBMScope **scope, const TSNode *node);
 
@@ -2285,90 +2271,21 @@ extern void cbm_kotlin_process_local_function(
     KotlinLSPContext *ctx, CBMArena *arena, CBMScope **scope, const char **enclosing_func,
     const char *module, const char *package, const CBMType *this_type, const TSNode *declaration);
 
+extern void cbm_kotlin_process_statement(
+    KotlinLSPContext *ctx, CBMArena *arena, const CBMTypeRegistry *registry, CBMScope **scope,
+    const char **enclosing_func, const char *module, const char *package, const CBMType **it_type,
+    const CBMType **this_type, const TSNode *statement);
+void cbm_kotlin_visit_navigation(KotlinLSPContext *ctx, const TSNode *navigation);
+
+void cbm_kotlin_visit_navigation(KotlinLSPContext *ctx, const TSNode *navigation) {
+    cbm_ffi_ts_node_written(navigation);
+    (void)kt_eval_navigation_expression_type(ctx, *navigation);
+}
+
 static void kt_process_statement(KotlinLSPContext *ctx, TSNode stmt) {
-    if (ts_node_is_null(stmt)) {
-        return;
-    }
-    const char *kind = ts_node_type(stmt);
-    /* Newer tree-sitter-kotlin wraps a body's statements in a `statements`
-     * node (where older grammars used `block`/bare children). Unwrap either so
-     * each real statement is bound + resolved in order. */
-    if (strcmp(kind, "statements") == 0 || strcmp(kind, "block") == 0) {
-        kt_process_block_stmts(ctx, stmt);
-        return;
-    }
-    if (strcmp(kind, "property_declaration") == 0) {
-        /* The generic walker binds the property before descending into its
-         * initializer. Calling the binder here as well evaluates callable
-         * reference initializers twice and emits duplicate resolutions. */
-        kt_resolve_calls_in_node(ctx, stmt);
-        return;
-    }
-    if (strcmp(kind, "function_declaration") == 0) {
-        cbm_kotlin_process_local_function(ctx, ctx->arena, &ctx->current_scope,
-                                          &ctx->enclosing_func_qn, ctx->module_qn, ctx->package_qn,
-                                          ctx->this_type, &stmt);
-        return;
-    }
-    if (strcmp(kind, "class_declaration") == 0 || strcmp(kind, "object_declaration") == 0) {
-        /* Already registered by top-level declaration collection. Recurse for nested declarations. */
-        return;
-    }
-    if (strcmp(kind, "if_expression") == 0) {
-        kt_process_if_expression(ctx, stmt);
-        return;
-    }
-    if (strcmp(kind, "when_expression") == 0) {
-        kt_process_when_expression(ctx, stmt);
-        return;
-    }
-    if (strcmp(kind, "for_statement") == 0) {
-        kt_process_for_statement(ctx, stmt);
-        return;
-    }
-    if (strcmp(kind, "while_statement") == 0 || strcmp(kind, "do_while_statement") == 0) {
-        kt_resolve_calls_in_node(ctx, stmt);
-        kt_invalidate_conditionally_assigned_aliases(ctx, stmt);
-        return;
-    }
-    if (strcmp(kind, "try_expression") == 0) {
-        kt_resolve_calls_in_node(ctx, stmt);
-        kt_invalidate_conditionally_assigned_aliases(ctx, stmt);
-        return;
-    }
-    if (strcmp(kind, "call_expression") == 0) {
-        kt_process_call_with_lambda(ctx, stmt);
-        return;
-    }
-    if (strcmp(kind, "navigation_expression") == 0) {
-        kt_eval_navigation_expression_type(ctx, stmt);
-        return;
-    }
-    if (strcmp(kind, "block") == 0) {
-        ctx->current_scope = cbm_scope_push(ctx->arena, ctx->current_scope);
-        kt_process_block_stmts(ctx, stmt);
-        ctx->current_scope = cbm_scope_pop(ctx->current_scope);
-        return;
-    }
-    if (strcmp(kind, "assignment") == 0) {
-        TSNode lhs = kt_field_named(stmt, "left");
-        if (ts_node_is_null(lhs) && ts_node_named_child_count(stmt) > 0) {
-            lhs = ts_node_named_child(stmt, 0);
-        }
-        TSNode bare_lhs;
-        if (cbm_kotlin_bare_assignable_identifier(&lhs, &bare_lhs)) {
-            cbm_ffi_ts_node_written(&bare_lhs);
-            (void)kotlin_eval_expr_type(ctx, bare_lhs);
-        } else if (kt_node_is(lhs, "navigation_expression")) {
-            (void)kt_eval_navigation_expression_type(ctx, lhs);
-        }
-        kt_bind_assignment_to_scope(ctx, stmt);
-        kt_resolve_calls_in_node(ctx, stmt);
-        return;
-    }
-    /* Fallthrough: treat as expression — eval to populate scope, recurse for calls */
-    kotlin_eval_expr_type(ctx, stmt);
-    kt_resolve_calls_in_node(ctx, stmt);
+    cbm_kotlin_process_statement(ctx, ctx->arena, ctx->registry, &ctx->current_scope,
+                                      &ctx->enclosing_func_qn, ctx->module_qn, ctx->package_qn,
+                                      &ctx->it_type, &ctx->this_type, &stmt);
 }
 
 /* Generic walker that fires call resolution on every call_expression in

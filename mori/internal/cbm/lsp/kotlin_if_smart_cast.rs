@@ -84,7 +84,7 @@ unsafe extern "C" fn cbm_kotlin_apply_if_smart_cast(
 /// The caller lends a live context and arena, its writable current-scope
 /// slot, and a non-null `if` node from the same tree.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_kotlin_process_if_expression(
+pub(crate) unsafe extern "C" fn cbm_kotlin_process_if_expression(
     ctx: *mut KotlinContext,
     arena: *mut Arena,
     scope: *mut *mut c_void,

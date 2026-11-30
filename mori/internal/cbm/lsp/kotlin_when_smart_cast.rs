@@ -71,7 +71,7 @@ unsafe extern "C" fn cbm_kotlin_bind_when_entry(
 /// The caller lends a live context and arena, its writable current-scope
 /// slot, and a non-null `when` node from the same tree.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_kotlin_process_when_expression(
+pub(crate) unsafe extern "C" fn cbm_kotlin_process_when_expression(
     ctx: *mut KotlinContext,
     arena: *mut Arena,
     scope: *mut *mut c_void,
