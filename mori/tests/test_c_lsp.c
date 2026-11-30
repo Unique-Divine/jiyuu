@@ -17848,11 +17848,8 @@ static int check_clsp_qualified_type(CLSPContext *ctx, TSNode node,
                                      const CBMType *expected, uint64_t work) {
     ASSERT_FALSE(ts_node_is_null(node));
     (void)cbm_lsp_work_take();
-    const CBMType *legacy = cbm_c_lsp_test_parse_qualified_type(ctx, node, true);
+    const CBMType *resolved = c_parse_type_node(ctx, node);
     ASSERT_EQ(cbm_lsp_work_take(), work);
-    const CBMType *resolved = cbm_c_lsp_test_parse_qualified_type(ctx, node, false);
-    ASSERT_EQ(cbm_lsp_work_take(), work);
-    ASSERT_TRUE(cbm_type_equal(resolved, legacy));
     ASSERT_TRUE(cbm_type_equal(resolved, expected));
     return 0;
 }

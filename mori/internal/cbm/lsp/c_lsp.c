@@ -728,40 +728,6 @@ extern const CBMType *cbm_rust_c_parse_qualified_type(
     CBMArena *, const CBMTypeRegistry *, const char *, TSNode, CLSPContext *,
     const char *(*)(CLSPContext *, const char *));
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-const CBMType *cbm_c_lsp_test_parse_qualified_type(CLSPContext *ctx, TSNode node, bool legacy) {
-    if (!legacy)
-        return c_parse_type_node(ctx, node);
-    TSNode name_child = ts_node_child_by_field_name(node, "name", 4);
-    char *text = c_node_text(ctx, node);
-    if (!text)
-        return cbm_type_unknown();
-
-    // Check for namespace alias at start
-    TSNode scope_node = ts_node_child_by_field_name(node, "scope", 5);
-    if (!ts_node_is_null(scope_node)) {
-        char *scope_text = c_node_text(ctx, scope_node);
-        if (scope_text) {
-            const char *alias_qn = c_resolve_ns_alias(ctx, scope_text);
-            if (alias_qn) {
-                if (!ts_node_is_null(name_child)) {
-                    char *name = c_node_text(ctx, name_child);
-                    if (name)
-                        text = (char *)cbm_arena_sprintf(ctx->arena, "%s::%s", alias_qn, name);
-                }
-            }
-        }
-    }
-
-    const char *qn = c_build_qn(ctx, text);
-    // Check registry
-    const CBMRegisteredType *rt = cbm_registry_lookup_type(ctx->registry, qn);
-    if (rt)
-        return cbm_type_named(ctx->arena, qn);
-    return cbm_type_named(ctx->arena, qn);
-}
-#endif
-
 // ============================================================================
 // c_parse_type_node: AST type node -> CBMType
 // ============================================================================
