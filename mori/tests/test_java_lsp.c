@@ -2808,7 +2808,10 @@ static bool jlsp_equal_optional_text(const char *lhs, const char *rhs) {
     return lhs && rhs ? strcmp(lhs, rhs) == 0 : lhs == rhs;
 }
 
-TEST(jlsp_statement_scope_regression) {
+extern void java_process_statement_c(JavaLSPContext *ctx, TSNode node);
+static bool jlsp_equal_file_call(const CBMResolvedCall *a, const CBMResolvedCall *b);
+
+TEST(jlsp_statement_entry_parity) {
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
     if (!ts_parser_set_language(parser, tree_sitter_java())) {
@@ -2899,6 +2902,7 @@ TEST(jlsp_statement_scope_regression) {
     };
 
     int mismatches = 0;
+    size_t compared = 0;
     size_t count = sizeof(cases) / sizeof(cases[0]);
     for (size_t i = 0; i < count; i++) {
         char source[192];
@@ -2977,11 +2981,44 @@ TEST(jlsp_statement_scope_regression) {
                 mismatches++;
             }
         }
+        if (!ts_node_is_null(statement)) {
+            CBMResolvedCallArray c_output = {0};
+            JavaLSPContext c_ctx;
+            java_lsp_init(&c_ctx, &arena, source, len, &registry, "fixture", "fixture.Main",
+                           &c_output);
+            c_ctx.enclosing_method_qn = caller;
+            c_ctx.enclosing_class_qn = "fixture.Main.Subject";
+            c_ctx.statement_depth = cases[i].depth;
+            CBMScope *c_scope = c_ctx.current_scope;
+            cbm_scope_bind(c_scope, "s", string);
+            cbm_scope_bind(c_scope, "arr", array);
+            cbm_scope_bind(c_scope, "list", list);
+            cbm_scope_bind(c_scope, "missingElement", missing_element);
+            java_process_statement_c(&c_ctx, statement);
+            bool matches = c_ctx.current_scope == c_scope &&
+                           c_ctx.statement_depth == ctx.statement_depth &&
+                           c_ctx.eval_depth == ctx.eval_depth && c_ctx.walk_depth == ctx.walk_depth &&
+                           c_scope->binding_count == scope->binding_count &&
+                           c_output.count == output.count;
+            for (size_t j = 0; matches && j < sizeof(bound_names) / sizeof(bound_names[0]); j++) {
+                const CBMVarBinding *a = cbm_scope_lookup_local(scope, bound_names[j]);
+                const CBMVarBinding *b = cbm_scope_lookup_local(c_scope, bound_names[j]);
+                matches = a && b ? cbm_type_equal(a->type, b->type) : a == b;
+            }
+            for (int j = 0; matches && j < output.count; j++)
+                matches = jlsp_equal_file_call(&output.items[j], &c_output.items[j]);
+            if (!matches) {
+                printf("\n  Java statement entry case %zu differed\n", i);
+                mismatches++;
+            }
+            compared++;
+        }
         ts_tree_delete(tree);
     }
     cbm_arena_destroy(&arena);
     ts_parser_delete(parser);
     ASSERT_EQ(0, mismatches);
+    printf("\n  Compared %zu Java statement entry cases in C and Rust.\n", compared);
     printf("\n  Verified %zu Java statement depth cases.\n", count);
     PASS();
 }
@@ -6396,7 +6433,7 @@ void suite_java_lsp(void) {
     RUN_TEST(jlsp_access_regression);
     RUN_TEST(jlsp_method_invocation_regression);
     RUN_TEST(jlsp_compound_expression_regression);
-    RUN_TEST(jlsp_statement_scope_regression);
+    RUN_TEST(jlsp_statement_entry_parity);
     RUN_TEST(jlsp_top_level_walk_regression);
     RUN_TEST(jlsp_call_edge_regression);
     RUN_TEST(jlsp_lambda_inference_regression);
