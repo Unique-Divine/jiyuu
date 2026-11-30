@@ -1246,7 +1246,45 @@ TEST(doclinks_cs_node_binding_qn_limit) {
     PASS();
 }
 
-TEST(doclinks_cs_rejected_scope) {
+static char cs_index_records[2048];
+
+static void capture_cs_index_diagnostics(const char *line) {
+    if (strstr(line, "msg=doc_links.cs.")) {
+        size_t used = strlen(cs_index_records);
+        snprintf(cs_index_records + used, sizeof(cs_index_records) - used, "%s\n", line);
+    }
+}
+
+static bool collect_cs_index_diagnostics(const cbm_doclink_build_in_t *in, int rejected_file,
+                                         cbm_doclink_outcome_t outcomes[4]) {
+    const cbm_doclink_resolver_t *resolver = &cbm_doclink_cs_resolver;
+    CBMLogLevel level = cbm_log_get_level();
+    CBMLogFormat format = cbm_log_get_format();
+    cs_index_records[0] = '\0';
+    cbm_log_set_level(CBM_LOG_INFO);
+    cbm_log_set_format(CBM_LOG_FORMAT_TEXT);
+    cbm_log_set_sink(capture_cs_index_diagnostics);
+    void *index = resolver->build(in);
+    bool built = index != NULL;
+    if (built) {
+        const char *names[] = {"Hidden", "Grüße", "Unseen", "Other"};
+        for (size_t n = 0; n < sizeof(names) / sizeof(names[0]); n++) {
+            if (n == 3 && rejected_file < 0) {
+                break;
+            }
+            const CBMDocLink link = {.raw = names[n], .def_line = 1};
+            resolver->resolve(index, NULL, n == 3 ? rejected_file : 0, &link, in->graph,
+                              &outcomes[n]);
+        }
+        resolver->destroy(index);
+    }
+    cbm_log_set_sink(NULL);
+    cbm_log_set_format(format);
+    cbm_log_set_level(level);
+    return built;
+}
+
+TEST(doclinks_cs_index_diagnostics_parity) {
     CBMFileResult *source = dm_extract("namespace Library { public class Hidden { } }\n",
                                       CBM_LANG_CSHARP, "Bad.cs");
     ASSERT_NOT_NULL(source);
@@ -1307,21 +1345,39 @@ TEST(doclinks_cs_rejected_scope) {
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         files[0].scope = cases[i].scope;
         files[0].run_file = cases[i].run_file;
-        void *index = resolver->build(&in);
-        ASSERT_EQ(index != NULL, cases[i].valid);
-        if (!index) {
+        cbm_doclink_outcome_t rust[4] = {0};
+        cbm_doclink_outcome_t c[4] = {0};
+        int rejected_file = i == 0 ? cases[i].run_file : -1;
+        bool built = collect_cs_index_diagnostics(&in, rejected_file, rust);
+        char records[sizeof(cs_index_records)];
+        memcpy(records, cs_index_records, sizeof(records));
+        cbm_doclink_cs_test_use_c_index_diagnostics(true);
+        bool c_built = collect_cs_index_diagnostics(&in, rejected_file, c);
+        cbm_doclink_cs_test_use_c_index_diagnostics(false);
+        ASSERT_EQ(built, cases[i].valid);
+        ASSERT_EQ(c_built, built);
+        ASSERT_STR_EQ(records, cs_index_records);
+        if (!built) {
+            ASSERT_NOT_NULL(strstr(records, "msg=doc_links.cs.error step=scopes "
+                                           "reason=bad_scope file=Bad.cs"));
             continue;
         }
-        const char *names[] = {"Hidden", "Grüße", "Unseen"};
-        for (size_t n = 0; n < sizeof(names) / sizeof(names[0]); n++) {
-            const CBMDocLink link = {.raw = names[n], .def_line = 1};
-            cbm_doclink_outcome_t out = {0};
-            resolver->resolve(index, NULL, 0, &link, graph, &out);
-            ASSERT_EQ(out.kind, CBM_DOCLINK_UNRESOLVED);
-            ASSERT_EQ(out.reason, n < 2 ? CBM_DOCLINK_REASON_GRAPH_GAP : CBM_DOCLINK_REASON_MISSING);
-            ASSERT_NULL(out.target);
+        ASSERT_NOT_NULL(strstr(records, "msg=doc_links.cs.index files=2 "));
+        ASSERT_NOT_NULL(strstr(records, "msg=doc_links.cs.msbuild "));
+        if (rejected_file >= 0) {
+            ASSERT_NOT_NULL(strstr(records, "msg=doc_links.cs.rejected_scopes files=1 references=1"));
+        } else {
+            ASSERT_NULL(strstr(records, "msg=doc_links.cs.rejected_scopes "));
         }
-        resolver->destroy(index);
+        for (size_t n = 0; n < (rejected_file >= 0 ? 4u : 3u); n++) {
+            ASSERT_EQ(rust[n].kind, CBM_DOCLINK_UNRESOLVED);
+            ASSERT_EQ(rust[n].reason,
+                      n == 2 ? CBM_DOCLINK_REASON_MISSING : CBM_DOCLINK_REASON_GRAPH_GAP);
+            ASSERT_NULL(rust[n].target);
+            ASSERT_EQ(rust[n].kind, c[n].kind);
+            ASSERT_EQ(rust[n].reason, c[n].reason);
+            ASSERT_NULL(c[n].target);
+        }
     }
     cbm_gbuf_free(graph);
     cbm_free(CBM_MEM_CLASS_OTHER, marker);
@@ -2900,7 +2956,7 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_cs_source_location);
     RUN_TEST(doclinks_cs_node_binding_repository);
     RUN_TEST(doclinks_cs_node_binding_qn_limit);
-    RUN_TEST(doclinks_cs_rejected_scope);
+    RUN_TEST(doclinks_cs_index_diagnostics_parity);
     RUN_TEST(doclinks_cs_reference_binding);
     RUN_TEST(doclinks_cs_reference_path);
     RUN_TEST(doclinks_cs_signature);
