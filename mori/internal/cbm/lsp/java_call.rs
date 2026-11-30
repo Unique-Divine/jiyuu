@@ -30,7 +30,7 @@ const IMPORT_TYPE: c_int = 0;
 const IMPORT_ON_DEMAND: c_int = 2;
 
 #[repr(C)]
-struct CallArray {
+pub(crate) struct CallArray {
     items: *mut NativeCall,
     count: c_int,
     _capacity: c_int,
@@ -83,6 +83,11 @@ pub(crate) struct DispatchFunc {
     receiver: *const c_char,
 }
 
+#[repr(C)]
+struct PrefixIter {
+    _opaque: [u8; 0],
+}
+
 unsafe extern "C" {
     fn cbm_java_dispatch_type(row: *const RegisteredType) -> DispatchType;
     fn cbm_java_dispatch_type_at(
@@ -96,11 +101,53 @@ unsafe extern "C" {
         base: *const TypeRegistry,
         prefix: *const c_char,
     ) -> bool;
+    fn cbm_java_registry_fallback(
+        registry: *const TypeRegistry,
+    ) -> *const TypeRegistry;
+    fn cbm_registry_types_with_qn_prefix(
+        registry: *const TypeRegistry,
+        prefix: *const c_char,
+        direct_only: bool,
+        scratch: *mut Arena,
+        iter: *mut PrefixIter,
+    ) -> bool;
+    fn cbm_qn_prefix_iter_next(iter: *mut PrefixIter) -> c_int;
     fn cbm_java_push_call(
         out: *mut CallArray,
         arena: *mut Arena,
         call: &NativeCall,
     );
+}
+
+/// # Safety
+/// C lends a live registry chain, an optional terminated prefix, and native
+/// storage for the scratch arena and iterator.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_java_registry_project_prefix_exists_rust(
+    mut registry: *const TypeRegistry,
+    prefix: *const c_char,
+    scratch: *mut Arena,
+    iter: *mut PrefixIter,
+) -> bool {
+    // SAFETY: The iterator yields in-range rows of the current registry.
+    let mut project = false;
+    unsafe {
+        while !registry.is_null() && !project {
+            if cbm_registry_types_with_qn_prefix(
+                registry, prefix, true, scratch, iter,
+            ) {
+                let mut row = cbm_qn_prefix_iter_next(iter);
+                while row >= 0 && !project {
+                    project =
+                        cbm_java_dispatch_type_at(registry, row).is_project;
+                    row = cbm_qn_prefix_iter_next(iter);
+                }
+            }
+            // Each iterator sees only one layer.
+            registry = cbm_java_registry_fallback(registry);
+        }
+    }
+    project
 }
 
 fn short_name(name: &[u8]) -> &[u8] {
