@@ -4364,25 +4364,51 @@ TEST(pylsp_eval_cache_failures) {
     PASS();
 }
 
-static int check_python_expressions(const char *source, int min_resolved, const char *caller,
-                                    const char *callee) {
+typedef struct {
+    const char *caller;
+    const char *callee;
+    const char *expression;
+} PyExpectedInvocation;
+
+static int check_ordered_invocations(const CBMFileResult *result, const char *source,
+                                     const PyExpectedInvocation *expected, size_t count) {
+    ASSERT_NOT_NULL(result);
+    ASSERT(!result->has_error && !result->lsp_skipped && !result->parse_incomplete);
+    size_t next = 0;
+    for (int i = 0; i < result->resolved_calls.count; i++) {
+        const CBMResolvedCall *row = &result->resolved_calls.items[i];
+        if (row->kind != CBM_RESOLVED_INVOCATION || !row->callee_qn)
+            continue;
+        bool selected = false;
+        for (size_t j = 0; j < count; j++)
+            selected |= strcmp(row->callee_qn, expected[j].callee) == 0;
+        if (!selected)
+            continue;
+        ASSERT_LT(next, count);
+        const char *site = strstr(source, expected[next].expression);
+        ASSERT_NOT_NULL(site);
+        uint32_t start = (uint32_t)(site - source);
+        ASSERT_EQ(check_invocation_row(row, expected[next].caller, expected[next].callee, start,
+                                       start + strlen(expected[next].expression)), 0);
+        next++;
+    }
+    ASSERT_EQ(next, count);
+    PASS();
+}
+
+static int check_python_empty_or_partial(const char *source, bool incomplete) {
     CBMFileResult *result = extract_py(source);
     ASSERT_NOT_NULL(result);
-    ASSERT_GTE(result->resolved_calls.count, min_resolved);
-    if (!source[0])
-        ASSERT_EQ(result->resolved_calls.count, 0);
-    if (callee) {
-        ASSERT(!result->has_error);
-        ASSERT(!result->lsp_skipped);
-        ASSERT_GTE(find_resolved(result, caller, callee), 0);
-    }
+    ASSERT(!result->has_error && !result->lsp_skipped);
+    ASSERT_EQ(result->parse_incomplete, incomplete);
+    ASSERT_EQ(result->resolved_calls.count, 0);
     cbm_free_result(result);
     PASS();
 }
 
 TEST(pylsp_expression_empty_and_partial) {
-    ASSERT_EQ(check_python_expressions("", 0, NULL, NULL), 0);
-    return check_python_expressions("def broken():\n    return (foo()[\n", 0, NULL, NULL);
+    ASSERT_EQ(check_python_empty_or_partial("", false), 0);
+    return check_python_empty_or_partial("def broken():\n    return (foo()[\n", true);
 }
 
 TEST(pylsp_expression_containers_and_operators) {
@@ -4401,7 +4427,19 @@ TEST(pylsp_expression_containers_and_operators) {
         "    (a if flag else a).done()\n"
         "    Holder(a).item.done()\n"
         "    a.done()\n";
-    return check_python_expressions(source, 3, "use", "Item.done");
+    static const PyExpectedInvocation expected[] = {
+        {"test.main.use", "test.main.Item.done", "((a + Item())).done()"},
+        {"test.main.use", "test.main.Item.done", "([a][0]).done()"},
+        {"test.main.use", "test.main.Item.done", "{\"key\": a}[\"key\"].done()"},
+        {"test.main.use", "test.main.Item.done", "value.pop(\"key\").done()"},
+        {"test.main.use", "test.main.Item.done", "(a if flag else a).done()"},
+        {"test.main.use", "test.main.Item.done", "Holder(a).item.done()"},
+        {"test.main.use", "test.main.Item.done", "a.done()"},
+    };
+    CBMFileResult *result = extract_py(source);
+    ASSERT_EQ(check_ordered_invocations(result, source, expected, sizeof(expected) / sizeof(*expected)), 0);
+    cbm_free_result(result);
+    PASS();
 }
 
 TEST(pylsp_expression_typed_calls) {
@@ -4420,17 +4458,32 @@ TEST(pylsp_expression_typed_calls) {
         "    factory()().done()\n"
         "    (await load()).done()\n"
         "    os.getcwd()\n";
-    return check_python_expressions(source, 3, "use", "os.getcwd");
+    static const PyExpectedInvocation expected[] = {
+        {"test.main.use", "test.main.Item.done", "cast(Item, value).done()"},
+        {"test.main.use", "test.main.Item.done", "assert_type(cast(Item, value), Item).done()"},
+        {"test.main.use", "test.main.Item.done", "next(iter(xs)).done()"},
+        {"test.main.use", "test.main.Item.done", "make().done()"},
+        {"test.main.use", "test.main.Item.done", "factory()().done()"},
+        {"test.main.use", "test.main.Item.done", "(await load()).done()"},
+        {"test.main.use", "os.getcwd", "os.getcwd()"},
+    };
+    CBMFileResult *result = extract_py(source);
+    ASSERT_EQ(check_ordered_invocations(result, source, expected, sizeof(expected) / sizeof(*expected)), 0);
+    cbm_free_result(result);
+    PASS();
 }
 
 TEST(pylsp_expression_long_chains) {
     for (int receiver = 0; receiver < 2; ++receiver) {
         char *source = pylsp_long_chain_source(receiver != 0, pylsp_long_chain_sizes[0]);
         ASSERT_NOT_NULL(source);
-        int result = check_python_expressions(
-            source, 3, receiver ? "chain" : "deep", receiver ? "B.done" : "V.done");
+        CBMFileResult *result = extract_py(source);
         free(source);
-        ASSERT_EQ(result, 0);
+        ASSERT_NOT_NULL(result);
+        ASSERT(!result->has_error && !result->lsp_skipped && !result->parse_incomplete);
+        ASSERT_GTE(find_resolved(result, receiver ? "chain" : "deep",
+                                 receiver ? "B.done" : "V.done"), 0);
+        cbm_free_result(result);
     }
     PASS();
 }
