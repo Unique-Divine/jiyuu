@@ -1734,15 +1734,41 @@ TEST(doclinks_cs_hierarchy) {
                   "    public class OpenLeaf : OpenMid { }\n"
                   "    public class ClosedRoot { }\n"
                   "    public class ClosedLeaf : ClosedRoot { }\n"
+                  "    public partial class Split : ClosedRoot { }\n"
+                  "    public partial class Quiet : ClosedRoot { }\n"
                   "    public class LoopA : LoopB { }\n"
                   "    public class LoopB : LoopA, ThirdParty.Marker { }\n"
                   "    public class SelfRoot : SelfRoot { }\n"
+                  "    public interface OpenContract : ThirdParty.IMissing { }\n"
+                  "    public interface ViaFirst : OpenContract { }\n"
+                  "    public interface ViaSecond : OpenContract { }\n"
+                  "    public interface Diamond : ViaFirst, ViaSecond { }\n"
+                  "    public class Container {\n"
+                  "        public class OpenRoot { }\n"
+                  "        public class NestedLeaf : OpenRoot { }\n"
+                  "        public class GlobalLeaf : global::Library.OpenRoot { }\n"
+                  "    }\n"
+                  "}\n"
+                  "namespace Consumers {\n"
+                  "    using Parent = global::Library.ClosedRoot;\n"
+                  "    public class AliasLeaf : Parent { }\n"
+                  "}\n");
+    th_write_file(TH_PATH(tmp, "ZParts.cs"),
+                  "namespace Library {\n"
+                  "    using Contract = global::Library.OpenContract;\n"
+                  "    public partial class Split : Contract { }\n"
+                  "    public partial class Quiet { }\n"
                   "}\n");
     th_write_file(TH_PATH(tmp, "Docs.cs"),
                   "using Library;\n"
                   "/// <summary><see cref=\"OpenLeaf\"/> <see cref=\"ClosedLeaf\"/>\n"
                   "/// <see cref=\"OpenLeaf.Absent\"/> <see cref=\"ClosedLeaf.Absent\"/>\n"
-                  "/// <see cref=\"LoopA.Absent\"/> <see cref=\"SelfRoot.Absent\"/></summary>\n"
+                  "/// <see cref=\"LoopA.Absent\"/> <see cref=\"SelfRoot.Absent\"/>\n"
+                  "/// <see cref=\"Diamond\"/> <see cref=\"Diamond.Absent\"/>\n"
+                  "/// <see cref=\"Container.NestedLeaf.Absent\"/>\n"
+                  "/// <see cref=\"Container.GlobalLeaf.Absent\"/>\n"
+                  "/// <see cref=\"Consumers.AliasLeaf.Absent\"/>\n"
+                  "/// <see cref=\"Split.Absent\"/> <see cref=\"Quiet.Absent\"/></summary>\n"
                   "public class Docs { }\n");
 
     char db[512];
@@ -1755,6 +1781,8 @@ TEST(doclinks_cs_hierarchy) {
     ASSERT_EQ(n, 1);
     dm_edge(db, "Docs.Docs", "Types.ClosedLeaf", props, sizeof(props), &n);
     ASSERT_EQ(n, 1);
+    dm_edge(db, "Docs.Docs", "Types.Diamond", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
     const struct {
         const char *raw;
         const char *reason;
@@ -1763,12 +1791,22 @@ TEST(doclinks_cs_hierarchy) {
         {"ClosedLeaf.Absent", "missing"},
         {"LoopA.Absent", "external"},
         {"SelfRoot.Absent", "missing"},
+        {"Diamond.Absent", "external"},
+        {"Container.NestedLeaf.Absent", "missing"},
+        {"Container.GlobalLeaf.Absent", "external"},
+        {"Consumers.AliasLeaf.Absent", "missing"},
+        {"Split.Absent", "external"},
+        {"Quiet.Absent", "missing"},
     };
     char reason[80];
     for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
         dm_row(db, "Docs.cs", rows[i].raw, reason, sizeof(reason), NULL, 0);
         ASSERT_STR_EQ(reason, rows[i].reason);
     }
+    const char *ordered = "SELECT count(*) FROM doc_link_unresolved a "
+                          "JOIN doc_link_unresolved b ON a.rowid < b.rowid "
+                          "WHERE a.raw = 'OpenLeaf.Absent' AND b.raw = 'Diamond.Absent'";
+    ASSERT_EQ(dm_count(db, ordered), 1);
     th_cleanup(tmp);
     PASS();
 }
@@ -2111,6 +2149,9 @@ TEST(doclinks_cs_using_resolution) {
                   "/// <see cref=\"global::TestLibrary.Helper\"/>\n"
                   "public class TestDoc { }\n");
     th_write_file(TH_PATH(tmp, "Use.cs"),
+                  "using FilePick = Lib.Target;\n"
+                  "/// <see cref=\"FilePick\"/>\n"
+                  "public class FileDoc { }\n"
                   "namespace App {\n"
                   "    using Parent = Lib;\n"
                   "    namespace Child {\n"
@@ -2135,6 +2176,8 @@ TEST(doclinks_cs_using_resolution) {
 
     char props[256];
     int n;
+    dm_edge(db, "Use.FileDoc", "Defs.Target", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
     dm_edge(db, "Use.Use", "Defs.Target", props, sizeof(props), &n);
     ASSERT_EQ(n, 1);
     ASSERT_NOT_NULL(strstr(props, "\"count\":2"));
@@ -2357,6 +2400,10 @@ TEST(doclinks_cs_local_memo) {
     th_write_file(TH_PATH(tmp, "Inner.cs"),
                   "namespace Inner { public class Choice { } }\n");
     th_write_file(TH_PATH(tmp, "Imports.cs"), "global using static Outer.Tools;\n");
+    th_write_file(TH_PATH(tmp, "Other.cs"),
+                  "using Inner;\n"
+                  "/// <see cref=\"Choice\"/> <see cref=\"Value\"/> <see cref=\"Unknown\"/>\n"
+                  "public class Other : Choice { }\n");
     th_write_file(TH_PATH(tmp, "Docs.cs"),
                   "using Outer;\n"
                   "/// <see cref=\"Choice\"/> <see cref=\"Value\"/> <see cref=\"Unknown\"/>\n"
@@ -2377,7 +2424,7 @@ TEST(doclinks_cs_local_memo) {
 
     char props[256];
     int n;
-    const char *classes[] = {"Docs.First", "Docs.Second", "Docs.Third", "Docs.Fourth"};
+    const char *classes[] = {"Docs.First", "Docs.Second", "Docs.Third", "Docs.Fourth", "Other.Other"};
     for (size_t i = 0; i < sizeof(classes) / sizeof(classes[0]); i++) {
         const char *choice = i < 2 ? "Outer.Choice" : "Inner.Choice";
         dm_edge(db, classes[i], choice, props, sizeof(props), &n);
@@ -2387,7 +2434,7 @@ TEST(doclinks_cs_local_memo) {
     }
     const char *missing = "SELECT COUNT(*) FROM doc_link_unresolved WHERE raw = 'Unknown' "
                           "AND reason = 'missing'";
-    ASSERT_EQ(dm_count(db, missing), 2);
+    ASSERT_EQ(dm_count(db, missing), 3);
     th_cleanup(tmp);
     PASS();
 }
@@ -2459,22 +2506,31 @@ TEST(doclinks_cs_inherited) {
                   "/// <see cref=\"Node66.Far()\"/>\n"
                   "public class Docs { }\n");
 
-    char db[512];
-    snprintf(db, sizeof(db), "%s/inherited.db", tmp);
-    cbm_doclink_cs_test_enable_inherited(true);
-    int rc = dm_index(tmp, db, NULL);
-    cbm_doclink_cs_test_enable_inherited(false);
-    ASSERT_EQ(rc, 0);
+    for (int enabled = 0; enabled <= 1; enabled++) {
+        char db[512];
+        snprintf(db, sizeof(db), "%s/inherited-%d.db", tmp, enabled);
+        cbm_doclink_cs_test_enable_inherited(enabled != 0);
+        int rc = dm_index(tmp, db, NULL);
+        cbm_doclink_cs_test_enable_inherited(false);
+        ASSERT_EQ(rc, 0);
 
-    char props[256];
-    int n;
-    dm_edge(db, "Docs.Docs", "Types.Mid.Run", props, sizeof(props), &n);
-    ASSERT_EQ(n, 1);
-    dm_edge(db, "Docs.Docs", "Types.Object.Root", props, sizeof(props), &n);
-    ASSERT_EQ(n, 1);
-    char reason[80];
-    dm_row(db, "Docs.cs", "Node66.Far()", reason, sizeof(reason), NULL, 0);
-    ASSERT_STR_EQ(reason, "graph_gap");
+        char reason[80];
+        if (!enabled) {
+            dm_row(db, "Docs.cs", "Child.Run()", reason, sizeof(reason), NULL, 0);
+            ASSERT_STR_EQ(reason, "missing");
+            dm_row(db, "Docs.cs", "Child.Root()", reason, sizeof(reason), NULL, 0);
+            ASSERT_STR_EQ(reason, "missing");
+            continue;
+        }
+        char props[256];
+        int n;
+        dm_edge(db, "Docs.Docs", "Types.Mid.Run", props, sizeof(props), &n);
+        ASSERT_EQ(n, 1);
+        dm_edge(db, "Docs.Docs", "Types.Object.Root", props, sizeof(props), &n);
+        ASSERT_EQ(n, 1);
+        dm_row(db, "Docs.cs", "Node66.Far()", reason, sizeof(reason), NULL, 0);
+        ASSERT_STR_EQ(reason, "graph_gap");
+    }
     th_cleanup(tmp);
     PASS();
 }
@@ -2491,18 +2547,25 @@ TEST(doclinks_cs_member_views) {
                   "    public partial class Tool {\n"
                   "        public void Shared() { }\n"
                   "        public int this[int index] { get { return index; } }\n"
+                  "        /// <see cref=\"Only()\"/> <see cref=\"ForeignType.Inner\"/>\n"
+                  "        public void Refer() { }\n"
                   "    }\n"
                   "}\n");
     th_write_file(TH_PATH(tmp, "one/Part.cs"),
-                  "namespace Library { public partial class Tool { public void Only() { } } }");
+                  "namespace Library { public partial class Tool {\n"
+                  "    public void Only() { }\n"
+                  "    public class ForeignType { public class Inner { } }\n"
+                  "} }\n");
     th_write_file(TH_PATH(tmp, "one/Docs.cs"),
                   "using Library;\n"
                   "/// <see cref=\"Tool.Shared()\"/> <see cref=\"Tool.Only()\"/>\n"
                   "/// <see cref=\"Tool.get_Item\"/>\n"
+                  "/// <see cref=\"Tool.ForeignType\"/>\n"
                   "public class Docs { }\n");
     th_write_file(TH_PATH(tmp, "two/Docs.cs"),
                   "using Library;\n"
                   "/// <see cref=\"Tool.Shared()\"/> <see cref=\"Tool.Only()\"/>\n"
+                  "/// <see cref=\"Tool.ForeignType\"/> <see cref=\"Tool.NotThere()\"/>\n"
                   "public class Docs { }\n");
 
     char db[512];
@@ -2515,6 +2578,8 @@ TEST(doclinks_cs_member_views) {
     ASSERT_EQ(n, 1);
     dm_edge(db, "one.Docs.Docs", "Part.Tool.Only", props, sizeof(props), &n);
     ASSERT_EQ(n, 1);
+    dm_edge(db, "one.Docs.Docs", "Part.Tool.ForeignType", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
     dm_edge(db, "two.Docs.Docs", "Core.Tool.Shared", props, sizeof(props), &n);
     ASSERT_EQ(n, 1);
     char reason[80];
@@ -2522,6 +2587,18 @@ TEST(doclinks_cs_member_views) {
     ASSERT_STR_EQ(reason, "graph_gap");
     dm_row(db, "two/Docs.cs", "Tool.Only()", reason, sizeof(reason), NULL, 0);
     ASSERT_STR_EQ(reason, "ambiguous");
+    dm_row(db, "two/Docs.cs", "Tool.ForeignType", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "ambiguous");
+    dm_row(db, "two/Docs.cs", "Tool.NotThere()", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "missing");
+    dm_row(db, "shared/Core.cs", "Only()", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "ambiguous");
+    dm_row(db, "shared/Core.cs", "ForeignType.Inner", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "ambiguous");
+    const char *ordered = "SELECT count(*) FROM doc_link_unresolved a "
+                          "JOIN doc_link_unresolved b ON a.rowid < b.rowid "
+                          "WHERE a.raw = 'Tool.Only()' AND b.raw = 'Tool.ForeignType'";
+    ASSERT_EQ(dm_count(db, ordered), 1);
     th_cleanup(tmp);
     PASS();
 }
@@ -2547,34 +2624,40 @@ TEST(doclinks_cs_link_dispatch) {
         {.rel_path = "Empty.cs", .run_file = 1},
     };
     const cbm_doclink_build_in_t in = {
-        .ctx = &ctx, .graph = graph, .files = files, .file_count = 2, .run_file_count = 2,
+        .ctx = &ctx, .graph = graph, .files = files, .file_count = 2, .run_file_count = 3,
     };
     const cbm_doclink_resolver_t *resolver = &cbm_doclink_cs_resolver;
     void *index = resolver->build(&in);
     ASSERT_NOT_NULL(index);
     const struct {
+        const void *index;
         const char *raw;
         int file;
         bool file_doc;
         cbm_doclink_kind_t kind;
         cbm_doclink_reason_t reason;
     } cases[] = {
-        {"global::Library.Target", 0, true, CBM_DOCLINK_EDGE, CBM_DOCLINK_REASON_MISSING},
-        {"T", 0, false, CBM_DOCLINK_LOCAL, CBM_DOCLINK_REASON_MISSING},
-        {"U", 0, false, CBM_DOCLINK_LOCAL, CBM_DOCLINK_REASON_MISSING},
-        {"U", 0, true, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_MISSING},
-        {"Unavailable", 1, false, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_MISSING},
-        {"int[]", 1, false, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_EXTERNAL},
-        {NULL, 1, false, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_UNPARSEABLE},
-        {NULL, -1, false, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_MISSING},
-        {NULL, 2, false, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_MISSING},
+        {index, "global::Library.Target", 0, true, CBM_DOCLINK_EDGE, CBM_DOCLINK_REASON_MISSING},
+        {index, "T", 0, false, CBM_DOCLINK_LOCAL, CBM_DOCLINK_REASON_MISSING},
+        {index, "U", 0, false, CBM_DOCLINK_LOCAL, CBM_DOCLINK_REASON_MISSING},
+        {index, "U", 0, true, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_MISSING},
+        {index, "Unavailable", 1, false, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_MISSING},
+        {index, "int[]", 1, false, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_EXTERNAL},
+        {index, NULL, 1, false, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_UNPARSEABLE},
+        {index, NULL, -1, false, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_MISSING},
+        {index, NULL, 2, false, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_MISSING},
+        {index, NULL, 3, false, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_MISSING},
+        {NULL, NULL, 0, false, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_MISSING},
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         const CBMDocLink link = {.raw = cases[i].raw,
+                                 .line = 99,
                                  .def_line = 4,
                                  .flags = cases[i].file_doc ? CBM_DOCLINK_FLAG_FILE : 0};
+        bool mapped = cases[i].index && cases[i].file >= 0 && cases[i].file < 2;
+        const CBMDocLink *request = mapped ? &link : NULL;
         cbm_doclink_outcome_t out = {.target_first = 5, .target_last = 9};
-        resolver->resolve(index, NULL, cases[i].file, &link, graph, &out);
+        resolver->resolve(cases[i].index, NULL, cases[i].file, request, graph, &out);
         ASSERT_EQ(out.kind, cases[i].kind);
         ASSERT_EQ(out.reason, cases[i].reason);
         ASSERT_EQ(out.target_first, 5);
@@ -2642,6 +2725,10 @@ TEST(doclinks_cs_scope_open) {
                   "    using External.LocalApi;\n"
                   "    /// <see cref=\"LocalMissing\"/>\n"
                   "    public class LocalDoc { }\n"
+                  "    namespace Nested {\n"
+                  "        /// <see cref=\"NestedMissing\"/>\n"
+                  "        public class NestedDoc { }\n"
+                  "    }\n"
                   "}\n");
     th_write_file(TH_PATH(tmp, "Open/Open.csproj"), project);
     th_write_file(TH_PATH(tmp, "Open/Imports.cs"), "global using External.ProjectApi;\n");
@@ -2665,6 +2752,7 @@ TEST(doclinks_cs_scope_open) {
     } cases[] = {
         {"Closed/Docs.cs", "Absent", "missing"},
         {"Closed/Docs.cs", "LocalMissing", "external"},
+        {"Closed/Docs.cs", "NestedMissing", "external"},
         {"Open/Docs.cs", "ProjectMissing", "external"},
         {"Loose.cs", "LooseMissing", "missing"},
     };

@@ -12,6 +12,7 @@ use crate::native_tree::{BorrowedNode, RawNode};
 use crate::native_type_registry::Arena;
 
 pub(crate) type Scope = *mut c_void;
+const MAX_STATEMENT_DEPTH: c_int = 256;
 
 unsafe extern "C" {
     pub(crate) fn cbm_scope_push(arena: *mut Arena, current: Scope) -> Scope;
@@ -42,10 +43,32 @@ pub(crate) unsafe fn process_block(
 
 /// # Safety
 ///
-/// C lends a live context, arena, and scope slot. The node belongs to its
-/// live tree, and C has already applied the statement depth guard.
+/// C lends a live context, arena, scope and depth slots, and a non-null
+/// node from the current tree.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_java_process_statement(
+unsafe extern "C" fn cbm_java_process_statement_guarded(
+    ctx: *mut JavaContext,
+    arena: *mut Arena,
+    scope: *mut Scope,
+    node: &RawNode,
+    depth: *mut c_int,
+) {
+    // SAFETY: A nested block can reenter through C and change these slots.
+    unsafe {
+        if *depth >= MAX_STATEMENT_DEPTH {
+            return;
+        }
+        *depth += 1;
+        process_statement(ctx, arena, scope, node);
+        *depth -= 1;
+    }
+}
+
+/// # Safety
+///
+/// The caller lends a live context, arena, and scope slot. The node belongs to its
+/// live tree, and the caller has already applied the statement depth guard.
+unsafe fn process_statement(
     ctx: *mut JavaContext,
     arena: *mut Arena,
     scope: *mut Scope,
