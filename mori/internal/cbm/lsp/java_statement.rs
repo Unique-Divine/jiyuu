@@ -12,11 +12,45 @@ use crate::native_tree::{BorrowedNode, RawNode};
 use crate::native_type_registry::Arena;
 
 pub(crate) type Scope = *mut c_void;
+const MAX_STATEMENT_DEPTH: c_int = 256;
+
+#[repr(C)]
+struct StatementState {
+    arena: *mut Arena,
+    scope: *mut Scope,
+    depth: *mut c_int,
+}
 
 unsafe extern "C" {
     pub(crate) fn cbm_scope_push(arena: *mut Arena, current: Scope) -> Scope;
     pub(crate) fn cbm_scope_bind(scope: Scope, name: *const c_char, ty: Type);
     fn cbm_java_process_block_child(ctx: *mut JavaContext, node: &RawNode);
+    fn cbm_java_statement_state(ctx: *mut JavaContext) -> StatementState;
+}
+
+/// # Safety
+///
+/// C lends a live context and a node from its current tree, or a null
+/// Tree-sitter node.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn java_process_statement(
+    ctx: *mut JavaContext,
+    node: RawNode,
+) {
+    if node.is_null() {
+        return;
+    }
+    // SAFETY: The context's arena and slots stay live through nested calls.
+    unsafe {
+        let state = cbm_java_statement_state(ctx);
+        process_statement_guarded(
+            ctx,
+            state.arena,
+            state.scope,
+            &node,
+            state.depth,
+        );
+    }
 }
 
 /// # Safety
@@ -42,10 +76,31 @@ pub(crate) unsafe fn process_block(
 
 /// # Safety
 ///
-/// C lends a live context, arena, and scope slot. The node belongs to its
-/// live tree, and C has already applied the statement depth guard.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_java_process_statement(
+/// The caller lends a live context, arena, scope and depth slots, and a non-null
+/// node from the current tree.
+unsafe fn process_statement_guarded(
+    ctx: *mut JavaContext,
+    arena: *mut Arena,
+    scope: *mut Scope,
+    node: &RawNode,
+    depth: *mut c_int,
+) {
+    // SAFETY: A nested block can reenter through C and change these slots.
+    unsafe {
+        if *depth >= MAX_STATEMENT_DEPTH {
+            return;
+        }
+        *depth += 1;
+        process_statement(ctx, arena, scope, node);
+        *depth -= 1;
+    }
+}
+
+/// # Safety
+///
+/// The caller lends a live context, arena, and scope slot. The node belongs to its
+/// live tree, and the caller has already applied the statement depth guard.
+unsafe fn process_statement(
     ctx: *mut JavaContext,
     arena: *mut Arena,
     scope: *mut Scope,
