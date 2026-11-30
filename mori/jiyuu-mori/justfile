@@ -42,6 +42,8 @@ with-c-reference +COMMAND:
 # Install the candidate's grammars first. MORI_MAKE_JOBS defaults to 4.
 # Check the Rust-linked binary against the pinned C reference.
 check-linked:
+  rustup toolchain install nightly --profile minimal --component miri --component rust-src
+  cargo +nightly miri test --locked --lib --features native-engine-abi scope_strings_keep_their_terminators
   cargo clippy --locked --all-targets --features c-backend -- -D warnings
   just with-c-reference cargo test --locked --all-targets --features c-backend
 
