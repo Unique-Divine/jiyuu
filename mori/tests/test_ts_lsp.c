@@ -7932,9 +7932,13 @@ static int check_shadow_usage(int fixture) {
                 NULL);
     CBMScope *root = ctx.current_scope;
     ASSERT_NOT_NULL(root);
-    if (fixture == 3)
+    if (fixture == 2)
+        cbm_scope_bind(root, "run", cbm_type_unknown());
+    if (fixture >= 2) {
         ctx.current_scope = cbm_scope_push(&arena, root);
-    if (fixture != 1)
+        ASSERT_NOT_NULL(ctx.current_scope);
+    }
+    if (fixture == 0 || fixture == 3)
         cbm_scope_bind(ctx.current_scope, "run", cbm_type_unknown());
     const char *caller = "test.main.go";
     ctx.enclosing_func_qn = caller;
