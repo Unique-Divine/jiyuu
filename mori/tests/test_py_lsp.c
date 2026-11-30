@@ -2112,7 +2112,7 @@ static int check_import_lookup(const char *source, const char **names, const cha
         ASSERT_STR_EQ(row->reason, expected[i].reason);
         ASSERT_NULL(row->callee_sig);
         ASSERT_EQ(row->source_origin, CBM_SOURCE_ORIGIN_RAW);
-        ASSERT_FLOAT_EQ(row->confidence, expected[i].confidence, 0.0f);
+        ASSERT(row->confidence == expected[i].confidence);
         ASSERT_EQ(row->site_start_byte, (uint32_t)(site - source));
         ASSERT_EQ(row->site_end_byte, row->site_start_byte + (uint32_t)expected[i].span);
     }
