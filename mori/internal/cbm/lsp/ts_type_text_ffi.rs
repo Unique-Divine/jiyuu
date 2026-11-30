@@ -6,6 +6,7 @@ use std::ptr::null;
 use crate::go_eval::native::{
     Type, cbm_type_builtin, cbm_type_named, cbm_type_unknown,
 };
+use crate::native_type_registry::cbm_arena_strndup;
 
 use super::{MAX_MEMBERS, Name, Param, Shape, charge_budget, parse};
 
@@ -13,37 +14,41 @@ type Arena = *mut c_void;
 
 unsafe extern "C" {
     fn cbm_ffi_mark_written(address: *const c_void, size: usize);
-    fn cbm_arena_strndup(
-        arena: Arena,
-        text: *const c_char,
-        len: usize,
-    ) -> *mut c_char;
 
-    fn cbm_type_type_param(arena: Arena, name: *const c_char) -> Type;
+    pub(crate) fn cbm_type_type_param(arena: Arena, name: *const c_char)
+    -> Type;
     fn cbm_type_infer(arena: Arena, name: *const c_char) -> Type;
     fn cbm_type_typeof_query(arena: Arena, expr: *const c_char) -> Type;
     fn cbm_type_keyof(arena: Arena, operand: Type) -> Type;
-    fn cbm_type_conditional(
+    pub(crate) fn cbm_type_conditional(
         arena: Arena,
         check: Type,
         extends: Type,
         yes: Type,
         no: Type,
     ) -> Type;
-    fn cbm_type_func(
+    pub(crate) fn cbm_type_func(
         arena: Arena,
         names: *const *const c_char,
         types: *const Type,
         returns: *const Type,
     ) -> Type;
-    fn cbm_type_tuple(arena: Arena, elems: *const Type, count: c_int) -> Type;
-    fn cbm_type_union(arena: Arena, members: *const Type, count: c_int) -> Type;
-    fn cbm_type_intersection(
+    pub(crate) fn cbm_type_tuple(
+        arena: Arena,
+        elems: *const Type,
+        count: c_int,
+    ) -> Type;
+    pub(crate) fn cbm_type_union(
         arena: Arena,
         members: *const Type,
         count: c_int,
     ) -> Type;
-    fn cbm_type_template(
+    pub(crate) fn cbm_type_intersection(
+        arena: Arena,
+        members: *const Type,
+        count: c_int,
+    ) -> Type;
+    pub(crate) fn cbm_type_template(
         arena: Arena,
         name: *const c_char,
         args: *const Type,
@@ -63,7 +68,7 @@ impl Name<'_> {
     }
 }
 
-fn mark_written<T>(values: &[T]) {
+pub(crate) fn mark_written<T>(values: &[T]) {
     if !values.is_empty() {
         // SAFETY: Only initialized bytes in this live slice are marked for MSan.
         unsafe {
@@ -115,7 +120,7 @@ unsafe fn emit(arena: Arena, shape: Shape<'_>, children: &[Type]) -> Type {
                     };
                     mark_written(name);
                     names[i] = cbm_arena_strndup(
-                        arena,
+                        arena.cast(),
                         name.as_ptr().cast(),
                         name.len(),
                     );
@@ -153,10 +158,9 @@ unsafe fn emit(arena: Arena, shape: Shape<'_>, children: &[Type]) -> Type {
     }
 }
 
-/// The caller supplies a live CBM arena and a writable, thread-local budget.
+/// The caller supplies a live CBM arena and a writable budget.
 /// Each string is either null or a readable NUL-terminated C string.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_ts_parse_type_text(
+pub(crate) unsafe fn parse_native_type_text(
     arena: Arena,
     text: *const c_char,
     module: *const c_char,
