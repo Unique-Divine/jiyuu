@@ -2807,7 +2807,9 @@ static bool jlsp_equal_optional_text(const char *lhs, const char *rhs) {
     return lhs && rhs ? strcmp(lhs, rhs) == 0 : lhs == rhs;
 }
 
-TEST(jlsp_statement_scope_regression) {
+static bool jlsp_equal_file_call(const CBMResolvedCall *a, const CBMResolvedCall *b);
+
+TEST(jlsp_statement_depth_parity) {
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
     if (!ts_parser_set_language(parser, tree_sitter_java())) {
@@ -2863,6 +2865,7 @@ TEST(jlsp_statement_scope_regression) {
         int depth;
         int call_count;
         const char *callees[5];
+        const char *reason;
     } cases[] = {
         {0},
         {.source = "", .kind = "block"},
@@ -2886,52 +2889,77 @@ TEST(jlsp_statement_scope_regression) {
         {.source = "var a = s;", .kind = "local_variable_declaration", .bindings = {string}, .depth = 255},
         {.source = "var a = s;", .kind = "local_variable_declaration", .depth = 256},
         {.source = "var a = s;", .kind = "block", .depth = 255},
+        {.depth = 256},
+        {.source = "var a = s;", .kind = "local_variable_declaration", .depth = 257},
+        {.source = "Alpha a = null; a.ping();", .kind = "block", .depth = 254,
+         .call_count = 1, .callees = {alpha_ping}},
+        {.source = "Alpha a = null; a.ping();", .kind = "block", .depth = 255,
+         .call_count = 1, .callees = {"ping"}, .reason = "no_receiver_type"},
+        {.source = "Alpha a = null; a.ping();", .kind = "block", .depth = 256},
         {.source = "return;", .kind = "return_statement"},
     };
 
     int mismatches = 0;
     size_t count = sizeof(cases) / sizeof(cases[0]);
     for (size_t i = 0; i < count; i++) {
-        char source[192] = "";
-        int len = 0;
-        TSTree *tree = NULL;
+        char source[192];
+        const char *body = cases[i].source ? cases[i].source : "";
+        int len = snprintf(source, sizeof(source), "class Subject { void run() { %s } }", body);
+        TSTree *tree = len >= 0 && (size_t)len < sizeof(source)
+                           ? ts_parser_parse_string(parser, NULL, source, (uint32_t)len)
+                           : NULL;
         TSNode statement = {0};
-        if (cases[i].source) {
-            len = snprintf(source, sizeof(source), "class Subject { void run() { %s } }",
-                           cases[i].source);
-            if (len >= 0 && (size_t)len < sizeof(source)) {
-                tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)len);
-            }
-            if (tree && !ts_node_has_error(ts_tree_root_node(tree)))
-                statement = jlsp_find_statement(ts_tree_root_node(tree), cases[i].kind);
+        if (!tree || ts_node_has_error(ts_tree_root_node(tree))) {
+            printf("\n  Java statement depth case %zu has an invalid fixture tree\n", i);
+            mismatches++;
+            if (tree)
+                ts_tree_delete(tree);
+            continue;
+        }
+        TSNode root = ts_tree_root_node(tree);
+        if (cases[i].kind) {
+            statement = jlsp_find_statement(root, cases[i].kind);
             if (ts_node_is_null(statement)) {
-                printf("\n  Missing Java statement case %zu (%s)\n", i, cases[i].source);
+                printf("\n  Java statement depth case %zu has no %s node\n", i, cases[i].kind);
                 mismatches++;
-                if (tree)
-                    ts_tree_delete(tree);
+                ts_tree_delete(tree);
                 continue;
             }
+        } else {
+            statement = ts_node_child_by_field_name(root, "statement", 9);
         }
 
-        CBMResolvedCallArray output = {0};
+        CBMResolvedCallArray output = {0}, c_output = {0};
         JavaLSPContext ctx;
         java_lsp_init(&ctx, &arena, source, len, &registry, "fixture", "fixture.Main", &output);
         ctx.enclosing_method_qn = caller;
         ctx.enclosing_class_qn = "fixture.Main.Subject";
         ctx.statement_depth = cases[i].depth;
         CBMScope *scope = ctx.current_scope;
-        cbm_scope_bind(scope, "s", string);
-        cbm_scope_bind(scope, "arr", array);
-        cbm_scope_bind(scope, "list", list);
-        cbm_scope_bind(scope, "missingElement", missing_element);
+        JavaLSPContext c_ctx = ctx;
+        CBMScope *c_scope = cbm_scope_push(&arena, NULL);
+        c_ctx.current_scope = c_scope;
+        c_ctx.resolved_calls = &c_output;
+        const char *seed_names[] = {"s", "arr", "list", "missingElement"};
+        const CBMType *seed_types[] = {string, array, list, missing_element};
+        for (size_t j = 0; j < sizeof(seed_names) / sizeof(seed_names[0]); j++) {
+            cbm_scope_bind(scope, seed_names[j], seed_types[j]);
+            cbm_scope_bind(c_scope, seed_names[j], seed_types[j]);
+        }
         int expected_bindings = scope->binding_count;
+        cbm_java_test_use_c_statement_depth(true);
+        java_process_statement(&c_ctx, statement);
+        cbm_java_test_use_c_statement_depth(false);
         java_process_statement(&ctx, statement);
         for (size_t j = 0; j < sizeof(bound_names) / sizeof(bound_names[0]); j++) {
             const CBMType *expected = cases[i].bindings[j];
             const CBMVarBinding *actual = cbm_scope_lookup_local(scope, bound_names[j]);
+            const CBMVarBinding *reference = cbm_scope_lookup_local(c_scope, bound_names[j]);
+            bool same_binding = (actual == NULL) == (reference == NULL) &&
+                                (!actual || cbm_type_equal(actual->type, reference->type));
             if (expected)
                 expected_bindings++;
-            if ((expected && (!actual || !cbm_type_equal(actual->type, expected))) ||
+            if (!same_binding || (expected && (!actual || !cbm_type_equal(actual->type, expected))) ||
                 (!expected && actual)) {
                 printf("\n  Java statement case %zu, binding %s differed\n",
                        i, bound_names[j]);
@@ -2939,8 +2967,11 @@ TEST(jlsp_statement_scope_regression) {
             }
         }
         if (ctx.current_scope != scope || ctx.statement_depth != cases[i].depth ||
-            ctx.walk_depth != 0 || scope->binding_count != expected_bindings ||
-            output.count != cases[i].call_count) {
+            ctx.eval_depth != 0 || ctx.walk_depth != 0 || scope->binding_count != expected_bindings ||
+            output.count != cases[i].call_count || c_ctx.current_scope != c_scope ||
+            c_ctx.statement_depth != ctx.statement_depth || c_ctx.eval_depth != ctx.eval_depth ||
+            c_ctx.walk_depth != ctx.walk_depth || c_scope->binding_count != scope->binding_count ||
+            c_output.count != output.count) {
             printf("\n  Java statement case %zu, scope or call count differed "
                    "(bindings %d/%d, calls %d/%d)\n", i, scope->binding_count, expected_bindings,
                    output.count, cases[i].call_count);
@@ -2948,24 +2979,27 @@ TEST(jlsp_statement_scope_regression) {
         }
         for (int j = 0; j < output.count && j < cases[i].call_count; j++) {
             const CBMResolvedCall *call = &output.items[j];
-            if (!jlsp_equal_optional_text(call->caller_qn, caller) ||
+            const char *reason = cases[i].reason;
+            if (j >= c_output.count || !jlsp_equal_file_call(call, &c_output.items[j]) ||
+                !jlsp_equal_optional_text(call->caller_qn, caller) ||
                 !jlsp_equal_optional_text(call->callee_qn, cases[i].callees[j]) ||
-                !jlsp_equal_optional_text(call->strategy, "lsp_type_dispatch") ||
-                call->confidence != 0.95f || call->kind != CBM_RESOLVED_INVOCATION ||
+                !jlsp_equal_optional_text(call->strategy, reason ? "lsp_unresolved" : "lsp_type_dispatch") ||
+                !jlsp_equal_optional_text(call->reason, reason) ||
+                call->confidence != (reason ? 0.0f : 0.95f) || call->kind != CBM_RESOLVED_INVOCATION ||
                 call->source_origin != CBM_SOURCE_ORIGIN_RAW ||
-                call->site_end_byte <= call->site_start_byte || call->reason || call->callee_sig) {
+                call->site_end_byte <= call->site_start_byte || (uint32_t)len < call->site_end_byte ||
+                call->callee_sig) {
                 printf("\n  Java statement case %zu, call %d differed (%s)\n",
                        i, j, call->callee_qn ? call->callee_qn : "(null)");
                 mismatches++;
             }
         }
-        if (tree)
-            ts_tree_delete(tree);
+        ts_tree_delete(tree);
     }
     cbm_arena_destroy(&arena);
     ts_parser_delete(parser);
     ASSERT_EQ(0, mismatches);
-    printf("\n  Verified %zu Java statement scope cases.\n", count);
+    printf("\n  Compared %zu Java statement depth cases in C and Rust.\n", count);
     PASS();
 }
 
@@ -5888,7 +5922,7 @@ void suite_java_lsp(void) {
     RUN_TEST(jlsp_access_regression);
     RUN_TEST(jlsp_method_invocation_regression);
     RUN_TEST(jlsp_compound_expression_regression);
-    RUN_TEST(jlsp_statement_scope_regression);
+    RUN_TEST(jlsp_statement_depth_parity);
     RUN_TEST(jlsp_top_level_walk_regression);
     RUN_TEST(jlsp_call_edge_regression);
     RUN_TEST(jlsp_lambda_inference_regression);
