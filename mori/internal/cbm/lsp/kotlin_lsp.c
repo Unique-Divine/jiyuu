@@ -2401,13 +2401,6 @@ void cbm_run_kotlin_lsp(CBMArena *arena, CBMFileResult *result, const char *sour
 
 /* ── Cross-file LSP ───────────────────────────────────────────────── */
 
-extern const CBMType *cbm_kotlin_cross_return_type(CBMArena *arena, const char *text,
-                                                   const char *namespace_qn);
-
-static const CBMType *kt_cross_return_type(CBMArena *arena, const CBMLSPDef *d) {
-    return d ? cbm_kotlin_cross_return_type(arena, d->return_types, d->namespace_name) : NULL;
-}
-
 typedef struct {
     const char *qualified;
     const char *name;
@@ -2434,9 +2427,6 @@ KotlinCrossDefinition cbm_kotlin_cross_def_at(const CBMLSPDef *defs, int index) 
     };
 }
 
-extern void cbm_kotlin_register_cross_def(CBMTypeRegistry *reg, CBMArena *arena,
-                                          const KotlinCrossDefinition *def,
-                                          const CBMHashTable *field_map);
 void cbm_kotlin_add_cross_type(CBMTypeRegistry *reg, const char *name, const char *qualified,
                                bool interface, const char **bases, const CBMHashTable *field_map);
 void cbm_kotlin_add_cross_func(CBMTypeRegistry *reg, const char *name, const char *qualified,
@@ -2461,87 +2451,6 @@ void cbm_kotlin_add_cross_func(CBMTypeRegistry *reg, const char *name, const cha
     CBMRegisteredFunc func = {.qualified_name = qualified, .short_name = name,
                               .receiver_type = receiver, .signature = signature, .min_params = -1};
     cbm_registry_add_func(reg, func);
-}
-
-static void kt_register_cross_def(CBMTypeRegistry *reg, CBMArena *arena, const CBMLSPDef *d,
-                                  const CBMHashTable *field_map) {
-    const KotlinCrossDefinition def = cbm_kotlin_cross_def_at(d, 0);
-    cbm_kotlin_register_cross_def(reg, arena, &def, field_map);
-}
-
-void cbm_kotlin_register_lsp_defs_c(CBMArena *arena, CBMTypeRegistry *reg, const CBMLSPDef *defs,
-                                    int def_count, CBMHashTable **out_field_map);
-void cbm_kotlin_register_lsp_defs_c(CBMArena *arena, CBMTypeRegistry *reg, const CBMLSPDef *defs,
-                                    int def_count, CBMHashTable **out_field_map) {
-    /* Pass 1: bucket property (Variable) defs by receiver type, so a class
-     * registers WITH its fields. Cross registration previously dropped
-     * properties entirely (pxc_map_label filtered the label), which left
-     * kotlin_lookup_property_type blind across files -- so `holder::handler`
-     * could not be claimed by the receiver-typed resolution and fell to the
-     * name-only fallback (maintainer decision, option B). Hash-bucketed: the
-     * per-type field scan over all defs would be the registry-tail-scan
-     * quadratic pattern. */
-    CBMHashTable *field_map = cbm_ht_create(64);
-    if (field_map) {
-        for (int i = 0; i < def_count; i++) {
-            const CBMLSPDef *d = &defs[i];
-            if (!d->qualified_name || !d->short_name || !d->label ||
-                strcmp(d->label, "Variable") != 0 || !d->receiver_type || !d->receiver_type[0]) {
-                continue;
-            }
-            KtCrossFieldList *fl = (KtCrossFieldList *)cbm_ht_get(field_map, d->receiver_type);
-            if (!fl) {
-                fl = (KtCrossFieldList *)cbm_arena_alloc(arena, sizeof(*fl));
-                if (!fl) {
-                    continue;
-                }
-                memset(fl, 0, sizeof(*fl));
-                cbm_ht_set(field_map, d->receiver_type, fl);
-            }
-            if (fl->count + 1 >= fl->cap) {
-                int new_cap = fl->cap ? fl->cap * 2 : 4;
-                const char **nn =
-                    (const char **)cbm_arena_alloc(arena, (size_t)new_cap * sizeof(*nn));
-                const CBMType **nt =
-                    (const CBMType **)cbm_arena_alloc(arena, (size_t)new_cap * sizeof(*nt));
-                const char **nq =
-                    (const char **)cbm_arena_alloc(arena, (size_t)new_cap * sizeof(*nq));
-                if (!nn || !nt || !nq) {
-                    continue;
-                }
-                if (fl->count > 0) {
-                    memcpy(nn, fl->names, (size_t)fl->count * sizeof(*nn));
-                    memcpy(nt, fl->types, (size_t)fl->count * sizeof(*nt));
-                    memcpy(nq, fl->qns, (size_t)fl->count * sizeof(*nq));
-                }
-                fl->names = nn;
-                fl->types = nt;
-                fl->qns = nq;
-                fl->cap = new_cap;
-            }
-            const CBMType *ft = kt_cross_return_type(arena, d);
-            fl->names[fl->count] = d->short_name;
-            /* The declared type when the def carries one; a generic named type
-             * otherwise, so the field's EXISTENCE is still visible to
-             * kotlin_lookup_property_type's presence gate. */
-            fl->types[fl->count] = ft ? ft : cbm_type_named(arena, "kotlin.Any");
-            fl->qns[fl->count] = d->qualified_name;
-            fl->count++;
-            fl->names[fl->count] = NULL;
-            fl->types[fl->count] = NULL;
-            fl->qns[fl->count] = NULL;
-        }
-    }
-    for (int i = 0; i < def_count; i++) {
-        kt_register_cross_def(reg, arena, &defs[i], field_map);
-    }
-    if (out_field_map) {
-        /* Ownership transfers: the caller keeps the map alive for the resolve
-         * walk (property references need each field's real def QN). */
-        *out_field_map = field_map;
-    } else {
-        cbm_ht_free(field_map);
-    }
 }
 
 void cbm_run_kotlin_lsp_cross(CBMArena *arena, const char *source, int source_len,

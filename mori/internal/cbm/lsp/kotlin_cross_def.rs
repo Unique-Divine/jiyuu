@@ -139,8 +139,7 @@ unsafe fn parents(arena: *mut Arena, bases: Name) -> *const Name {
 /// The registry and arena are live. The definition and non-null field map
 /// borrow caller-owned data. Definition names retained by the registry stay
 /// live for its lifetime.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_kotlin_register_cross_def(
+unsafe fn register_cross_def(
     reg: *mut TypeRegistry,
     arena: *mut Arena,
     def: &Definition,
@@ -317,7 +316,7 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_register_lsp_defs(
         let fields = bucket_fields(arena, defs, count);
         for index in 0..count {
             let def = cbm_kotlin_cross_def_at(defs, index);
-            cbm_kotlin_register_cross_def(reg, arena, &def, fields.cast());
+            register_cross_def(reg, arena, &def, fields.cast());
         }
         if out_field_map.is_null() {
             cbm_ht_free(fields);

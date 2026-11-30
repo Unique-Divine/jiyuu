@@ -38,8 +38,6 @@
 #include <string.h>
 
 extern const TSLanguage *tree_sitter_kotlin(void);
-extern void cbm_kotlin_register_lsp_defs_c(CBMArena *arena, CBMTypeRegistry *reg,
-                                           const CBMLSPDef *defs, int def_count, CBMHashTable **out);
 extern void cbm_kotlin_visit_top_level(KotlinLSPContext *ctx, const TSNode *root, const char *owner);
 extern void cbm_kotlin_visit_function_body(KotlinLSPContext *ctx, const TSNode *declaration,
                                              const char *function, const char *receiver);
@@ -4417,7 +4415,7 @@ TEST(ktlsp_cross_definition_regression) {
 }
 
 
-TEST(ktlsp_cross_properties_parity) {
+TEST(ktlsp_cross_properties_regression) {
     const CBMLSPDef defs[] = {
         {.qualified_name = "demo.Box", .short_name = "Box", .label = "Class"},
         {.qualified_name = "demo.Other", .short_name = "Other", .label = "Class"},
@@ -4474,34 +4472,13 @@ TEST(ktlsp_cross_properties_parity) {
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         CBMArena arena;
         cbm_arena_init(&arena);
-        CBMTypeRegistry expected, actual;
-        cbm_registry_init(&expected, &arena);
+        CBMTypeRegistry actual;
         cbm_registry_init(&actual, &arena);
-        CBMHashTable *c_map = NULL, *map = NULL;
-        cbm_kotlin_register_lsp_defs_c(&arena, &expected, cases[i].defs, cases[i].count,
-                                        cases[i].keep_map ? &c_map : NULL);
+        CBMHashTable *map = NULL;
         cbm_kotlin_register_lsp_defs(&arena, &actual, cases[i].defs, cases[i].count,
                                       cases[i].keep_map ? &map : NULL);
-        ASSERT_EQ(expected.type_count, actual.type_count);
-        ASSERT_EQ(expected.func_count, actual.func_count);
         ASSERT_EQ(cases[i].type_count, actual.type_count);
         ASSERT_EQ(0, actual.func_count);
-        for (int j = 0; j < actual.type_count; j++) {
-            const CBMRegisteredType *want = &expected.types[j], *got = &actual.types[j];
-            ASSERT_STR_EQ(want->qualified_name, got->qualified_name);
-            ASSERT_EQ(want->field_names != NULL, got->field_names != NULL);
-            ASSERT_EQ(want->field_types != NULL, got->field_types != NULL);
-            if (want->field_names) {
-                int k = 0;
-                for (; want->field_names[k]; k++) {
-                    ASSERT_STR_EQ(want->field_names[k], got->field_names[k]);
-                    ASSERT_TRUE(cbm_type_equal(want->field_types[k], got->field_types[k]));
-                }
-                ASSERT_TRUE(got->field_names[k] == NULL);
-                ASSERT_TRUE(got->field_types[k] == NULL);
-            }
-        }
-
         if (cases[i].type_count > 0) {
             const CBMRegisteredType *box = cbm_registry_lookup_type(&actual, owners[0]);
             const CBMRegisteredType *other = cbm_registry_lookup_type(&actual, owners[1]);
@@ -4527,44 +4504,28 @@ TEST(ktlsp_cross_properties_parity) {
         }
 
         if (cases[i].keep_map) {
-            ASSERT_NOT_NULL(c_map);
             ASSERT_NOT_NULL(map);
-            ASSERT_EQ(cbm_ht_count(c_map), cbm_ht_count(map));
             ASSERT_EQ(cases[i].has_fields ? 3 : 0, cbm_ht_count(map));
             if (cases[i].has_fields) {
-                for (size_t j = 0; j < sizeof(owners) / sizeof(owners[0]); j++) {
-                    const KtCrossFieldList *want = cbm_ht_get(c_map, owners[j]);
-                    const KtCrossFieldList *got = cbm_ht_get(map, owners[j]);
-                    ASSERT_NOT_NULL(want);
-                    ASSERT_NOT_NULL(got);
-                    ASSERT_EQ(want->count, got->count);
-                    ASSERT_EQ(want->cap, got->cap);
-                    for (int k = 0; k < want->count; k++) {
-                        ASSERT_STR_EQ(want->qns[k], got->qns[k]);
-                        ASSERT_STR_EQ(want->names[k], got->names[k]);
-                        ASSERT_TRUE(cbm_type_equal(want->types[k], got->types[k]));
-                    }
-                    ASSERT_TRUE(got->qns[got->count] == NULL);
-                    ASSERT_TRUE(got->names[got->count] == NULL);
-                    ASSERT_TRUE(got->types[got->count] == NULL);
-                }
-
                 const KtCrossFieldList *box = cbm_ht_get(map, owners[0]);
+                ASSERT_NOT_NULL(box);
                 ASSERT_EQ(9, box->count);
                 for (size_t j = 0; j < sizeof(qns) / sizeof(qns[0]); j++) {
                     ASSERT_STR_EQ(qns[j], box->qns[j]);
                 }
+                ASSERT_TRUE(box->qns[box->count] == NULL);
                 const KtCrossFieldList *other = cbm_ht_get(map, owners[1]);
+                ASSERT_NOT_NULL(other);
                 ASSERT_EQ(1, other->count);
                 ASSERT_STR_EQ("demo.flag", other->qns[0]);
                 const KtCrossFieldList *orphan = cbm_ht_get(map, owners[2]);
+                ASSERT_NOT_NULL(orphan);
                 ASSERT_EQ(1, orphan->count);
                 ASSERT_STR_EQ("demo.extra", orphan->qns[0]);
                 ASSERT_STR_EQ("extra", orphan->names[0]);
                 ASSERT_TRUE(cbm_type_equal(cbm_type_named(&arena, "custom.Extra"), orphan->types[0]));
             }
         }
-        cbm_ht_free(c_map);
         cbm_ht_free(map);
         cbm_arena_destroy(&arena);
     }
@@ -4575,7 +4536,7 @@ TEST(ktlsp_cross_properties_parity) {
 /* ── suite registration ────────────────────────────────────── */
 
 SUITE(kotlin_lsp) {
-    RUN_TEST(ktlsp_cross_properties_parity);
+    RUN_TEST(ktlsp_cross_properties_regression);
     RUN_TEST(ktlsp_cross_definition_regression);
     RUN_TEST(ktlsp_run_file_regression);
     RUN_TEST(ktlsp_process_file_regression);
