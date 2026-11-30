@@ -119,7 +119,7 @@ unsafe fn collect(
 /// The caller lends a live Kotlin context and its arena. A non-null package
 /// is a C string, and a non-null root belongs to the context's source tree.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_kotlin_collect_top_level_decls(
+pub(crate) unsafe extern "C" fn cbm_kotlin_collect_top_level_decls(
     ctx: *mut KotlinContext,
     arena: *mut Arena,
     package: *const c_char,

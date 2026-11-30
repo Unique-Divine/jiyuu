@@ -125,7 +125,7 @@ unsafe fn substitute(
         return ty;
     }
     let count = template.count as usize;
-    let Some(bytes) = (count + 1).checked_mul(size_of::<Type>()) else {
+    let Some(bytes) = count.checked_mul(size_of::<Type>()) else {
         return ty;
     };
     let values = unsafe { cbm_arena_alloc(arena, bytes) }.cast::<Type>();
@@ -142,7 +142,6 @@ unsafe fn substitute(
         };
     }
     unsafe {
-        values.add(count).write(ptr::null());
         cbm_ffi_mark_written(values.cast(), bytes);
         cbm_type_template(arena.cast(), template.name, values, template.count)
     }
