@@ -19,7 +19,7 @@ use crate::ts_type_text::ffi::{
 
 #[repr(C)]
 pub(crate) struct Scope {
-    parent: *const Scope,
+    pub(crate) parent: *const Scope,
 }
 
 // The PHP resolver modules declare cbm_scope_lookup with an untyped
@@ -31,7 +31,7 @@ unsafe extern "C" {
         scope: *const c_void,
         name: *const c_char,
     ) -> Type;
-    fn cbm_scope_lookup_local(
+    pub(crate) fn cbm_scope_lookup_local(
         scope: *const Scope,
         name: *const c_char,
     ) -> *const c_void;

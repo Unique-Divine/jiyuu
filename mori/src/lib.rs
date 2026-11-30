@@ -103,6 +103,9 @@ mod kubernetes;
 #[path = "../internal/cbm/lang_specs.rs"]
 mod lang_specs;
 #[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/markdown_doc_links.rs"]
+mod markdown_doc_links;
+#[cfg(feature = "native-engine-abi")]
 #[path = "mcp/impact_graph.rs"]
 mod mcp_impact_graph;
 #[cfg(feature = "native-engine-abi")]
@@ -353,6 +356,22 @@ pub use graphql_extract::register as mori_register_graphql_extractor;
 #[path = "../internal/cbm/env_accesses.rs"]
 mod env_accesses;
 
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/nextjs.rs"]
+mod nextjs;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/type_assigns.rs"]
+mod type_assigns;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/url_fold.rs"]
+mod url_fold;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/route_path.rs"]
+mod route_path;
+
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "../internal/cbm/lsp/go_cross.rs"]
 mod go_cross;
@@ -480,6 +499,26 @@ mod kotlin_when_smart_cast;
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/kotlin_statement.rs"]
 mod kotlin_statement;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_call_walk.rs"]
+mod kotlin_call_walk;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_function_body.rs"]
+mod kotlin_function_body;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_top_level_walk.rs"]
+mod kotlin_top_level_walk;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_process_file.rs"]
+mod kotlin_process_file;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_run_file.rs"]
+mod kotlin_run_file;
 
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/kotlin_for_statement.rs"]
@@ -713,8 +752,8 @@ mod php_field_storage;
 mod php_registry_seed;
 
 #[cfg(feature = "native-engine-abi")]
-#[path = "../internal/cbm/lsp/php_batch.rs"]
-mod php_batch;
+#[path = "../internal/cbm/lsp/php_call_rows.rs"]
+mod php_call_rows;
 
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/php_run.rs"]
@@ -735,6 +774,10 @@ mod ruby_lsp;
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/node_helpers.rs"]
 mod node_helpers;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/type_refs.rs"]
+mod type_refs;
 
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/rust_path.rs"]
@@ -985,6 +1028,10 @@ mod c_dedup_set;
 mod c_first_type_index;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/c_adl.rs"]
+mod c_adl;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/c_chain_operand.rs"]
 mod c_chain_operand;
 
@@ -995,6 +1042,14 @@ mod c_chain_stack;
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/c_chain_walk.rs"]
 mod c_chain_walk;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/c_fp_binding.rs"]
+mod c_fp_binding;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/c_name_lookup.rs"]
+mod c_name_lookup;
 
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/csharp_imports.rs"]
