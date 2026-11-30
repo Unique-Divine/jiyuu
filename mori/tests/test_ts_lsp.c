@@ -7061,28 +7061,35 @@ TEST(tslsp_emit_unresolved_sites) {
                                0, 0, 2, NULL);
 }
 
-static int check_return_walk(const char *source, int expected_late_calls) {
+static int check_return_walk(const char *source) {
     CBMFileResult *result = extract_ts(source);
     ASSERT_NOT_NULL(result);
-    int late_calls = 0;
-    for (int i = 0; i < result->resolved_calls.count; i++) {
-        const CBMResolvedCall *row = &result->resolved_calls.items[i];
-        if (row->confidence > 0 && row->callee_qn && strstr(row->callee_qn, ".Late.ping")) {
-            ASSERT_EQ(row->kind, CBM_RESOLVED_INVOCATION);
-            ASSERT_STR_EQ(row->strategy, "lsp_ts_method");
-            ASSERT_GT(row->site_end_byte, row->site_start_byte);
-            late_calls++;
+    if (!source[0]) {
+        ASSERT_EQ(result->resolved_calls.count, 0);
+    } else {
+        const char *site = strstr(source, "select().ping()");
+        ASSERT_NOT_NULL(site);
+        ASSERT_EQ(result->resolved_calls.count, 2);
+        const CBMResolvedCall *rows = result->resolved_calls.items;
+        ASSERT_STR_EQ(rows[0].callee_qn, "test.main.Late.ping");
+        ASSERT_STR_EQ(rows[0].strategy, "lsp_ts_method");
+        ASSERT_EQ(rows[0].site_end_byte, (uint32_t)(site - source + strlen("select().ping()")));
+        ASSERT_STR_EQ(rows[1].callee_qn, "test.main.select");
+        ASSERT_STR_EQ(rows[1].strategy, "lsp_ts_local");
+        ASSERT_EQ(rows[1].site_end_byte, (uint32_t)(site - source + strlen("select()")));
+        for (int i = 0; i < 2; i++) {
+            ASSERT_STR_EQ(rows[i].caller_qn, "test.main.go");
+            ASSERT_EQ(rows[i].kind, CBM_RESOLVED_INVOCATION);
+            ASSERT_FLOAT_EQ(rows[i].confidence, 0.95f, 0.0);
+            ASSERT_EQ(rows[i].site_start_byte, (uint32_t)(site - source));
         }
     }
-    if (!source[0])
-        ASSERT_EQ(result->resolved_calls.count, 0);
     cbm_free_result(result);
-    ASSERT_EQ(late_calls, expected_late_calls);
     PASS();
 }
 
 TEST(tslsp_return_walk_parity_empty) {
-    return check_return_walk("", 0);
+    return check_return_walk("");
 }
 
 TEST(tslsp_return_walk_parity_order_and_nested) {
@@ -7094,8 +7101,7 @@ TEST(tslsp_return_walk_parity_order_and_nested) {
         "  return new Late();\n"
         "  function nested() { return new Early(); }\n"
         "}\n"
-        "function go() { select().ping(); }",
-        1);
+        "function go() { select().ping(); }");
 }
 
 TEST(tslsp_return_walk_parity_wide_body) {
@@ -7111,7 +7117,7 @@ TEST(tslsp_return_walk_parity_wide_body) {
         len += sizeof(statement) - 1;
     }
     memcpy(source + len, suffix, sizeof(suffix));
-    return check_return_walk(source, 1);
+    return check_return_walk(source);
 }
 
 TEST(tslsp_return_walk_parity_pending_bounds) {
