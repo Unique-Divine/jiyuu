@@ -486,6 +486,10 @@ mod kotlin_statement;
 mod kotlin_call_walk;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_function_body.rs"]
+mod kotlin_function_body;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/kotlin_for_statement.rs"]
 mod kotlin_for_statement;
 

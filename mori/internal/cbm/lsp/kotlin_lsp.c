@@ -2272,8 +2272,54 @@ static void kt_bind_function_params(KotlinLSPContext *ctx, TSNode func_node) {
 
 /* ── top-level walking ────────────────────────────────────────────── */
 
-static void kt_process_function_body(KotlinLSPContext *ctx, TSNode func_node, const char *func_qn,
-                                     const char *receiver_class_qn) {
+typedef struct {
+    CBMArena *arena;
+    const CBMTypeRegistry *registry;
+    CBMScope **scope;
+    const char **function;
+    const char **class_name;
+    const CBMType **this_type;
+    const CBMType **super_type;
+    const char **super_name;
+} KotlinFunctionBodyView;
+
+extern void cbm_kotlin_process_function_body(
+    KotlinLSPContext *ctx, const KotlinFunctionBodyView *view, const TSNode *declaration,
+    const char *function, const char *receiver);
+void cbm_kotlin_visit_function_body(KotlinLSPContext *ctx, const TSNode *declaration,
+                                    const char *function, const char *receiver);
+void cbm_kotlin_copy_method_field_delegate(KotlinLSPContext *ctx, const char *owner,
+                                           const char *name);
+void cbm_kotlin_visit_function_body_c(KotlinLSPContext *ctx, TSNode func_node, const char *func_qn,
+                                      const char *receiver_class_qn);
+
+void cbm_kotlin_visit_function_body(KotlinLSPContext *ctx, const TSNode *declaration,
+                                    const char *function, const char *receiver) {
+    cbm_ffi_ts_node_written(declaration);
+    const KotlinFunctionBodyView view = {
+        .arena = ctx->arena,
+        .registry = ctx->registry,
+        .scope = &ctx->current_scope,
+        .function = &ctx->enclosing_func_qn,
+        .class_name = &ctx->enclosing_class_qn,
+        .this_type = &ctx->this_type,
+        .super_type = &ctx->super_type,
+        .super_name = &ctx->enclosing_super_qn,
+    };
+    cbm_kotlin_process_function_body(ctx, &view, declaration, function, receiver);
+}
+
+void cbm_kotlin_copy_method_field_delegate(KotlinLSPContext *ctx, const char *owner,
+                                           const char *name) {
+    const CBMKotlinDelegateBinding *binding = kt_find_delegate_binding(ctx, NULL, owner, name);
+    if (binding) {
+        kt_record_delegate_binding(ctx, ctx->current_scope, NULL, name,
+                                   binding->getter_qn, binding->setter_qn);
+    }
+}
+
+void cbm_kotlin_visit_function_body_c(KotlinLSPContext *ctx, TSNode func_node, const char *func_qn,
+                                      const char *receiver_class_qn) {
     const char *prev_func = ctx->enclosing_func_qn;
     const char *prev_class = ctx->enclosing_class_qn;
     const CBMType *prev_this = ctx->this_type;
@@ -2467,7 +2513,7 @@ static void kt_walk_top_level_for_resolution(KotlinLSPContext *ctx, TSNode root,
                 func_qn = kt_join_dot(ctx->arena, ctx->package_qn, fname);
             }
             const char *recv_qn = enclosing_class_qn ? enclosing_class_qn : ext_recv_qn;
-            kt_process_function_body(ctx, c, func_qn, recv_qn);
+            cbm_kotlin_visit_function_body(ctx, &c, func_qn, recv_qn);
         } else if (strcmp(kind, "class_declaration") == 0 ||
                    strcmp(kind, "object_declaration") == 0) {
             const char *cls_qn = kt_qn_for_class_decl(ctx, c);
