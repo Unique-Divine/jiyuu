@@ -2454,8 +2454,66 @@ static const CBMType *kt_cross_func_sig_with_return(CBMArena *arena, const CBMLS
     return cbm_type_func(arena, NULL, param_types, rets);
 }
 
-static void kt_register_cross_def(CBMTypeRegistry *reg, CBMArena *arena, const CBMLSPDef *d,
-                                  const CBMHashTable *field_map) {
+typedef struct {
+    const char *qualified;
+    const char *name;
+    const char *label;
+    const char *receiver;
+    const char *namespace_qn;
+    const char *module;
+    const char *returns;
+    const char *bases;
+    const char *const *params;
+    int param_count;
+    bool interface;
+} KotlinCrossDefinition;
+
+extern void cbm_kotlin_register_cross_def(CBMTypeRegistry *reg, CBMArena *arena,
+                                          const KotlinCrossDefinition *def,
+                                          const CBMHashTable *field_map);
+void cbm_kotlin_add_cross_type(CBMTypeRegistry *reg, const char *name, const char *qualified,
+                               bool interface, const char **bases, const CBMHashTable *field_map);
+void cbm_kotlin_add_cross_func(CBMTypeRegistry *reg, const char *name, const char *qualified,
+                               const char *receiver, const CBMType *signature);
+void cbm_kotlin_visit_cross_def(CBMTypeRegistry *reg, CBMArena *arena, const CBMLSPDef *d,
+                                const CBMHashTable *field_map);
+void cbm_kotlin_register_cross_def_c(CBMTypeRegistry *reg, CBMArena *arena, const CBMLSPDef *d,
+                                     const CBMHashTable *field_map);
+
+void cbm_kotlin_add_cross_type(CBMTypeRegistry *reg, const char *name, const char *qualified,
+                               bool interface, const char **bases, const CBMHashTable *field_map) {
+    CBMRegisteredType type = {.qualified_name = qualified, .short_name = name,
+                              .is_interface = interface, .embedded_types = bases};
+    if (field_map) {
+        const KtCrossFieldList *fields = cbm_ht_get((CBMHashTable *)field_map, qualified);
+        if (fields && fields->count > 0) {
+            type.field_names = fields->names;
+            type.field_types = fields->types;
+        }
+    }
+    cbm_registry_add_type(reg, type);
+}
+
+void cbm_kotlin_add_cross_func(CBMTypeRegistry *reg, const char *name, const char *qualified,
+                               const char *receiver, const CBMType *signature) {
+    CBMRegisteredFunc func = {.qualified_name = qualified, .short_name = name,
+                              .receiver_type = receiver, .signature = signature, .min_params = -1};
+    cbm_registry_add_func(reg, func);
+}
+
+void cbm_kotlin_visit_cross_def(CBMTypeRegistry *reg, CBMArena *arena, const CBMLSPDef *d,
+                                const CBMHashTable *field_map) {
+    const KotlinCrossDefinition def = {
+        .qualified = d->qualified_name, .name = d->short_name, .label = d->label,
+        .receiver = d->receiver_type, .namespace_qn = d->namespace_name, .module = d->def_module_qn,
+        .returns = d->return_types, .bases = d->embedded_types, .params = d->signature_param_types,
+        .param_count = d->signature_param_count, .interface = d->is_interface,
+    };
+    cbm_kotlin_register_cross_def(reg, arena, &def, field_map);
+}
+
+void cbm_kotlin_register_cross_def_c(CBMTypeRegistry *reg, CBMArena *arena, const CBMLSPDef *d,
+                                     const CBMHashTable *field_map) {
     if (!d->qualified_name || !d->short_name || !d->label) {
         return;
     }
@@ -2580,7 +2638,7 @@ void cbm_kotlin_register_lsp_defs(CBMArena *arena, CBMTypeRegistry *reg, const C
         }
     }
     for (int i = 0; i < def_count; i++) {
-        kt_register_cross_def(reg, arena, &defs[i], field_map);
+        cbm_kotlin_visit_cross_def(reg, arena, &defs[i], field_map);
     }
     if (out_field_map) {
         /* Ownership transfers: the caller keeps the map alive for the resolve
