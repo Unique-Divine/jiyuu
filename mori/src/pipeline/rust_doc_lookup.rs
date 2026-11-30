@@ -353,10 +353,6 @@ struct GlobQuery<'a> {
 }
 
 impl Lookup<'_> {
-    fn import_ready(&self, import: &ImportRow) -> bool {
-        import.state == 1 && (self.pass == 0 || import.done_pass < self.pass)
-    }
-
     fn binding(&self, binding: &Binding, ns: c_int, glob: bool) -> Entity {
         if binding.kind == BIND_ITEM {
             let item = unsafe { row(self.index.items, binding.index) };
@@ -377,7 +373,7 @@ impl Lookup<'_> {
             };
         }
         let import = unsafe { row(self.index.imports, binding.index) };
-        if !self.import_ready(import) {
+        if !import.is_ready(self.pass) {
             self.blocked.set(true);
             return Entity::default();
         }
@@ -386,7 +382,7 @@ impl Lookup<'_> {
             return Entity::default();
         }
         let mut entity =
-            import.resolved[if type_only { 0 } else { namespace_index(ns) }];
+            import.entity(if type_only { 0 } else { namespace_index(ns) });
         entity.via_import = entity.kind != NONE;
         entity
     }
@@ -426,7 +422,8 @@ impl Lookup<'_> {
                 continue;
             }
             let spread = binding.kind == BIND_IMPORT
-                && unsafe { row(index.imports, binding.index) }.spread;
+                && unsafe { row(index.imports, binding.index) }
+                    .spreads_weak_result();
             let candidates = if spread { &mut vague } else { &mut *out };
             candidates.add(if visible > 0 {
                 entity
@@ -469,11 +466,11 @@ impl Lookup<'_> {
             flags.gap |= visibility < 0;
             return None;
         }
-        if !self.import_ready(import) {
+        if !import.is_ready(self.pass) {
             flags.pending = true;
             return None;
         }
-        let target = import.resolved[0];
+        let target = import.entity(0);
         if target.kind == MODULE {
             let mut found = Candidates::default();
             self.own(target.id, name, ns, opt, &mut found);
@@ -875,7 +872,7 @@ impl At<'_> {
         };
         for related in imports {
             let import = unsafe { row(index.imports, related.index) };
-            let entity = import.resolved[0];
+            let entity = import.entity(0);
             if import.kind != b'b'
                 || entity.kind != target.kind
                 || import.count == 0
