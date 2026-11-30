@@ -7573,6 +7573,9 @@ static int check_ctor_namespace(const char *source, const char **import_names,
                          import_names, import_qns, import_count, NULL, &resolved);
     ASSERT_EQ(resolved.count, expected);
     const char *spelling = strcmp(strategy, "lsp_ts_method") == 0 ? "value.ping()" : "ns.work()";
+    /* A constructor fixture evaluates the new expression and its bound receiver. */
+    long consumed = strcmp(strategy, "lsp_ts_method") == 0 ? 32 : 0;
+    ASSERT_EQ(cbm_ts_lsp_test_budget_remaining(), 1000000L + len * 64L - consumed);
     const char *site = strstr(source, spelling);
     for (int i = 0; i < resolved.count; i++) {
         const CBMResolvedCall *row = &resolved.items[i];
