@@ -4279,7 +4279,21 @@ TEST(pylsp_eval_cache_scope_replay) {
         "    combine(a)\n"
         "    combine(b)\n"
         "    return (([a][0] if flag else b if flag else a))\n";
-    return check_py_eval_cache(source, -1, false, NULL, 1);
+    CBMFileResult *result = extract_py(source);
+    ASSERT_NOT_NULL(result);
+    ASSERT(!result->has_error && !result->lsp_skipped && !result->parse_incomplete);
+    ASSERT_EQ(result->resolved_calls.count, 2);
+    static const char expression[] = "x + x";
+    const char *site = strstr(source, expression);
+    ASSERT_NOT_NULL(site);
+    const uint32_t start = (uint32_t)(site - source);
+    const uint32_t end = start + sizeof(expression) - 1;
+    ASSERT_EQ(check_invocation_row(&result->resolved_calls.items[0], "test.main.run.<lambda>",
+                                   "test.main.A.__add__", start, end), 0);
+    ASSERT_EQ(check_invocation_row(&result->resolved_calls.items[1], "test.main.run.<lambda>",
+                                   "test.main.B.__add__", start, end), 0);
+    cbm_free_result(result);
+    PASS();
 }
 
 TEST(pylsp_eval_cache_long_chain) {
