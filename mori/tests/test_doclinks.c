@@ -12,6 +12,7 @@
 #include "pipeline/pipeline.h"
 #include "pipeline/pipeline_internal.h"
 #include "graph_buffer/graph_buffer.h"
+#include "foundation/log.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -2279,7 +2280,32 @@ TEST(doclinks_cs_scope_transaction) {
     PASS();
 }
 
-TEST(doclinks_cs_outcomes) {
+static char cs_ambiguity_record[256];
+static int cs_ambiguity_records;
+
+static void capture_cs_ambiguity(const char *line) {
+    if (strstr(line, "msg=doc_links.cs.ambiguous ")) {
+        snprintf(cs_ambiguity_record, sizeof(cs_ambiguity_record), "%s", line);
+        cs_ambiguity_records++;
+    }
+}
+
+static int index_cs_ambiguity(const char *repo, const char *db) {
+    CBMLogLevel level = cbm_log_get_level();
+    CBMLogFormat format = cbm_log_get_format();
+    cs_ambiguity_record[0] = '\0';
+    cs_ambiguity_records = 0;
+    cbm_log_set_level(CBM_LOG_INFO);
+    cbm_log_set_format(CBM_LOG_FORMAT_TEXT);
+    cbm_log_set_sink(capture_cs_ambiguity);
+    int rc = dm_index(repo, db, NULL);
+    cbm_log_set_sink(NULL);
+    cbm_log_set_format(format);
+    cbm_log_set_level(level);
+    return rc;
+}
+
+TEST(doclinks_cs_ambiguity_log_parity) {
     char tmp[] = "/tmp/cbm_dlcs_outcomes_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
     th_write_file(TH_PATH(tmp, "Empty.cs"), "");
@@ -2306,8 +2332,27 @@ TEST(doclinks_cs_outcomes) {
                   "public class Docs { }\n");
 
     char db[512];
+    char c_db[512];
     snprintf(db, sizeof(db), "%s/outcomes.db", tmp);
-    ASSERT_EQ(dm_index(tmp, db, NULL), 0);
+    snprintf(c_db, sizeof(c_db), "%s/outcomes-c.db", tmp);
+    ASSERT_EQ(index_cs_ambiguity(tmp, db), 0);
+    ASSERT_EQ(cs_ambiguity_records, 1);
+    const char *expected = "level=info msg=doc_links.cs.ambiguous scope_rules=1 shared_trees=0 "
+                           "assemblies=0 flavours=0 unseen_parts=0 limits=0";
+    ASSERT_STR_EQ(cs_ambiguity_record, expected);
+    cbm_doclink_cs_test_use_c_ambiguity_log(true);
+    int rc = index_cs_ambiguity(tmp, c_db);
+    cbm_doclink_cs_test_use_c_ambiguity_log(false);
+    ASSERT_EQ(rc, 0);
+    ASSERT_EQ(cs_ambiguity_records, 1);
+    ASSERT_STR_EQ(cs_ambiguity_record, expected);
+    char *rust = dm_doclink_state_in_order(db, true);
+    char *c = dm_doclink_state_in_order(c_db, true);
+    ASSERT_NOT_NULL(rust);
+    ASSERT_NOT_NULL(c);
+    ASSERT_STR_EQ(rust, c);
+    free(rust);
+    free(c);
 
     char props[256];
     int n;
@@ -2334,6 +2379,22 @@ TEST(doclinks_cs_outcomes) {
         dm_row(db, "Docs.cs", cases[i].raw, reason, sizeof(reason), NULL, 0);
         ASSERT_STR_EQ(reason, cases[i].reason);
     }
+    char quiet[512];
+    snprintf(quiet, sizeof(quiet), "%s/quiet", tmp);
+    th_write_file(TH_PATH(tmp, "quiet/Empty.cs"), "");
+    th_write_file(TH_PATH(tmp, "quiet/Docs.cs"),
+                  "/// <see cref=\"Missing\"/>\npublic class Docs { }\n");
+    snprintf(db, sizeof(db), "%s/quiet.db", tmp);
+    ASSERT_EQ(index_cs_ambiguity(quiet, db), 0);
+    ASSERT_EQ(cs_ambiguity_records, 0);
+    cbm_doclink_cs_test_use_c_ambiguity_log(true);
+    snprintf(c_db, sizeof(c_db), "%s/quiet-c.db", tmp);
+    rc = index_cs_ambiguity(quiet, c_db);
+    cbm_doclink_cs_test_use_c_ambiguity_log(false);
+    ASSERT_EQ(rc, 0);
+    ASSERT_EQ(cs_ambiguity_records, 0);
+    dm_row(db, "Docs.cs", "Missing", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "missing");
     th_cleanup(tmp);
     PASS();
 }
@@ -2876,7 +2937,7 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_cs_entity_build);
     RUN_TEST(doclinks_cs_using_resolution);
     RUN_TEST(doclinks_cs_scope_transaction);
-    RUN_TEST(doclinks_cs_outcomes);
+    RUN_TEST(doclinks_cs_ambiguity_log_parity);
     RUN_TEST(doclinks_cs_scope_candidates);
     RUN_TEST(doclinks_cs_local_memo);
     RUN_TEST(doclinks_cs_unit_memo);
