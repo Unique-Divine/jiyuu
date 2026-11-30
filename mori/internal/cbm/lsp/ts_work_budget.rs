@@ -98,16 +98,19 @@ unsafe extern "C" fn cbm_rust_ts_parse_budgeted_type_text(
     ty
 }
 
+#[cfg(feature = "native-engine-test-seams")]
 #[unsafe(no_mangle)]
 extern "C" fn cbm_ts_lsp_test_budget_remaining() -> c_long {
     WORK.get().remaining
 }
 
+#[cfg(feature = "native-engine-test-seams")]
 #[unsafe(no_mangle)]
 extern "C" fn cbm_ts_lsp_test_budget_warned() -> bool {
     WORK.get().warned
 }
 
+#[cfg(feature = "native-engine-test-seams")]
 #[unsafe(no_mangle)]
 extern "C" fn cbm_ts_lsp_test_set_type_budget(remaining: c_long) {
     reset(remaining);

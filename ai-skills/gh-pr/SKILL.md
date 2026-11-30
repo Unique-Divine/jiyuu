@@ -115,6 +115,10 @@ do not describe implementation or runtime sequence.>
 
 ````
 
+## Stark Jobs
+
+When a PR implements a Stark job, end its body with exactly one line, `Stark job: j-example`, naming that job. Stark uses this line to find open and merged PRs for the job.
+
 ## Why write "- Closes ..."
 
  - This syntax above is for magic GitHub keywords that [link the pull 

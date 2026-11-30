@@ -18,7 +18,6 @@
  */
 
 #include "php_lsp.h"
-#include "lsp_node_iter.h"
 #include "lsp_work.h"
 #include "../cbm.h"
 #include "../helpers.h"
@@ -377,7 +376,7 @@ bool cbm_php_dynamic_member_reference(PHPLSPContext *ctx, const TSNode *node) {
 }
 
 bool cbm_php_is_receiver_type(const CBMType *type);
-CBMScope *cbm_php_swap_scope(PHPLSPContext *ctx, CBMScope *scope);
+void cbm_php_set_scope(PHPLSPContext *ctx, CBMScope *scope);
 bool cbm_php_body_named_receiver(PHPLSPContext *ctx, const TSNode *node, const char **name);
 const char *cbm_php_body_swap_class(PHPLSPContext *ctx, const char *name);
 
@@ -385,10 +384,8 @@ bool cbm_php_is_receiver_type(const CBMType *type) {
     return type && (type->kind == CBM_TYPE_NAMED || type->kind == CBM_TYPE_TEMPLATE);
 }
 
-CBMScope *cbm_php_swap_scope(PHPLSPContext *ctx, CBMScope *scope) {
-    CBMScope *previous = ctx->current_scope;
+void cbm_php_set_scope(PHPLSPContext *ctx, CBMScope *scope) {
     ctx->current_scope = scope;
-    return previous;
 }
 
 typedef struct {
@@ -517,9 +514,9 @@ void cbm_php_add_doc_method(CBMTypeRegistry *reg, CBMArena *arena, const char *c
 
 /* Trait index layout shared with Rust. */
 struct php_trait_index {
-    CBMHashTable *by_receiver; /* receiver_type (borrowed) -> php_func_ids_t* */
+    CBMHashTable *by_receiver; /* Borrowed receiver name to Rust MethodIndices. */
     int indexed_upto;          /* reg->funcs[0, indexed_upto) are indexed */
-    bool failed;               /* allocation failed: callers use the full scan */
+    bool failed;               /* Allocation failure selects the Rust full scan. */
 };
 
 static void php_trait_index_free(struct php_trait_index *ix) {
@@ -529,9 +526,7 @@ static void php_trait_index_free(struct php_trait_index *ix) {
     }
 }
 
-/* Copy one method `src` of the trait into class_qn (see
- * flatten_trait_into_class). Reads src before registering, because
- * cbm_registry_add_func may move reg->funcs. */
+/* Copy row metadata before Rust appends methods that can move reg->funcs. */
 typedef struct {
     const char *receiver;
     const char *name;
@@ -913,14 +908,4 @@ void cbm_run_php_lsp_cross_with_bindings(CBMArena *arena, const char *source, in
         defs, def_count, import_names, import_qns, import_count, cached_tree, out, bindings,
     };
     cbm_php_run_cross_rust(&run);
-}
-
-extern void cbm_php_run_batch_rust(CBMArena *arena, CBMArena *scratch,
-                                    const CBMBatchPHPLSPFile *files, int file_count,
-                                    CBMResolvedCallArray *out);
-
-void cbm_batch_php_lsp_cross(CBMArena *arena, CBMBatchPHPLSPFile *files, int file_count,
-                             CBMResolvedCallArray *out) {
-    CBMArena scratch;
-    cbm_php_run_batch_rust(arena, &scratch, files, file_count, out);
 }
