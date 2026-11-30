@@ -8638,6 +8638,10 @@ TEST(rustlsp_substitution_regression) {
     const CBMType *t = cbm_type_type_param(&arena, "T");
     const CBMType *u = cbm_type_type_param(&arena, "U");
     const CBMType *unbound = cbm_type_type_param(&arena, "V");
+    const CBMType *unnamed = cbm_type_type_param(&arena, NULL);
+    const char *empty_params[] = {NULL};
+    ASSERT_NOT_NULL(unnamed);
+    ASSERT_TRUE(unnamed == cbm_rust_substitute_type(&arena, unnamed, empty_params, args));
     const CBMType *nested = cbm_type_reference(&arena, cbm_type_pointer(&arena, cbm_type_slice(&arena, t)));
     const CBMType *expected_nested =
         cbm_type_reference(&arena, cbm_type_pointer(&arena, cbm_type_slice(&arena, integer)));
