@@ -651,8 +651,32 @@ const char *cbm_c_lsp_test_exact_function_target(CLSPContext *ctx, TSNode node) 
 }
 #endif
 
-// Resolve a name to a type (for identifiers used as types)
+typedef struct {
+    CLSPNameLookup names;
+    const char **template_param_names;
+    const CBMType **template_param_defaults;
+    int template_param_count;
+    bool in_template;
+    bool cpp_mode;
+} CLSPTypeNameLookup;
+
+extern const CBMType *cbm_rust_c_resolve_type_name(const CLSPTypeNameLookup *, const char *);
+
 static const CBMType *c_resolve_name_to_type(CLSPContext *ctx, const char *name) {
+    const CLSPTypeNameLookup lookup = {
+        .names = c_name_lookup_view(ctx),
+        .template_param_names = ctx->template_param_names,
+        .template_param_defaults = ctx->template_param_defaults,
+        .template_param_count = ctx->template_param_count,
+        .in_template = ctx->in_template,
+        .cpp_mode = ctx->cpp_mode,
+    };
+    return cbm_rust_c_resolve_type_name(&lookup, name);
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+// Resolve a name to a type (for identifiers used as types)
+static const CBMType *c_resolve_name_to_type_c(CLSPContext *ctx, const char *name) {
     if (!name)
         return cbm_type_unknown();
 
@@ -740,6 +764,11 @@ static const CBMType *c_resolve_name_to_type(CLSPContext *ctx, const char *name)
     }
     return cbm_type_named(ctx->arena, name);
 }
+
+const CBMType *cbm_c_lsp_test_resolve_type_name(CLSPContext *ctx, const char *name, bool legacy) {
+    return legacy ? c_resolve_name_to_type_c(ctx, name) : c_resolve_name_to_type(ctx, name);
+}
+#endif
 
 /* Resolve the class of a qualified member `Scope::member` -- scope_qn is the
  * dotted scope ("SecdManager", "ns.Widget") -- to the QN of ONE registered
