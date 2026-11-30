@@ -657,7 +657,7 @@ cbm_fuzzy_result_t cbm_registry_fuzzy_resolve(const cbm_registry_t *r, const cha
 
 const char *cbm_confidence_band(double score);
 
-/* ── Git diff hunks (pass_gitdiff.c) ──────────────────────────────
+/* ── Git diff hunks (git_diff.rs) ─────────────────────────────────
  * Public (unlike the rest of pipeline_internal.h) because detect_changes
  * (src/mcp/mcp.c) scopes seed detection to changed line ranges, not just
  * changed files. */
