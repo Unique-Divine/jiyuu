@@ -1135,7 +1135,25 @@ TEST(pylsp_fields_mutable_overwrite) {
         "        self.part = First()\n"
         "        self.part = Second()\n"
         "    def use(self): return self.part.done()\n";
-    return check_mutable_fields(source, "Second.done");
+    CBMFileResult *result = extract_py(source);
+    ASSERT_NOT_NULL(result);
+    ASSERT(!result->has_error && !result->lsp_skipped);
+    static const char expression[] = "self.part.done()";
+    const char *site = strstr(source, expression);
+    ASSERT_NOT_NULL(site);
+    uint32_t start = (uint32_t)(site - source);
+    int count = 0;
+    for (int i = 0; i < result->resolved_calls.count; i++) {
+        const CBMResolvedCall *row = &result->resolved_calls.items[i];
+        if (!row->caller_qn || strcmp(row->caller_qn, "test.main.Receiver.use") != 0)
+            continue;
+        ASSERT_EQ(check_invocation_row(row, "test.main.Receiver.use", "test.main.Second.done",
+                                       start, start + sizeof(expression) - 1), 0);
+        count++;
+    }
+    ASSERT_EQ(count, 1);
+    cbm_free_result(result);
+    PASS();
 }
 
 TEST(pylsp_fields_sealed_overlay_growth) {
@@ -1194,9 +1212,20 @@ TEST(pylsp_fields_sealed_overlay_growth) {
     CBMResolvedCallArray result = {0};
     ASSERT(cbm_run_py_lsp_cross_with_registry(
         &arena, source, (int)strlen(source), "test.main", reg, NULL, NULL, 0, NULL, &result, NULL));
+    const char *expressions[] = {"self.field0.work()", "self.field16.work()"};
     int calls = 0;
-    for (int i = 0; i < result.count; i++)
-        calls += strcmp(result.items[i].callee_qn, "test.main.Item.work") == 0;
+    for (int i = 0; i < result.count; i++) {
+        const CBMResolvedCall *row = &result.items[i];
+        if (!row->caller_qn || strcmp(row->caller_qn, "test.main.Owner.use") != 0)
+            continue;
+        ASSERT_LT(calls, 2);
+        const char *site = strstr(source, expressions[calls]);
+        ASSERT_NOT_NULL(site);
+        uint32_t start = (uint32_t)(site - source);
+        ASSERT_EQ(check_invocation_row(row, "test.main.Owner.use", "test.main.Item.work", start,
+                                       start + strlen(expressions[calls])), 0);
+        calls++;
+    }
     ASSERT_EQ(calls, 2);
     ASSERT_NULL(owner->field_names);
     ASSERT_NULL(owner->field_types);
