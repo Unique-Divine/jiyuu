@@ -8117,11 +8117,16 @@ TEST(tslsp_callback_walk_function_expression) {
 }
 
 TEST(tslsp_callback_walk_scope_restore) {
-    return check_callback_walk("class Box { run(): void {} }\n"
-                               "class Outer { finish(): void {} }\n"
-                               "function go(boxes: Box[], box: Outer) { "
-                               "    boxes.forEach(box => { box.run(); }); box.finish(); }",
-                               ".Outer.finish", "box.finish()");
+    const char *source = "class Box { run(): void {} }\n"
+                         "class Outer { finish(): void {} }\n"
+                         "function go(boxes: Box[], box: Outer) { "
+                         "    boxes.forEach(box => { box.run(); }); box.finish(); }";
+    const TSWalkCall expected[] = {
+        {"Array.forEach", "boxes.forEach(box => { box.run(); })", "lsp_ts_method"},
+        {"test.main.Box.run", "box.run()", "lsp_ts_method"},
+        {"test.main.Outer.finish", "box.finish()", "lsp_ts_method"},
+    };
+    return check_walk_calls(extract_ts(source), source, "test.main.go", expected, 3);
 }
 
 /* ── Suite registration ────────────────────────────────────────────────────── */
