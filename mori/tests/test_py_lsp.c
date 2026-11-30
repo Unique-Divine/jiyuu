@@ -6079,6 +6079,18 @@ static int check_output_transaction(const char *source, int seeded, int fail_aft
         ASSERT_EQ(syntactic.count, 2);
         const CBMResolvedCall *upgraded = &resolved.items[seeded - 1];
         uint32_t start = (uint32_t)(occurrence - source);
+        const CBMCall *prior_carrier = &syntactic.items[0];
+        ASSERT_STR_EQ(prior_carrier->callee_name, "prior.carrier");
+        ASSERT_NULL(prior_carrier->enclosing_func_qn);
+        ASSERT_EQ(prior_carrier->site_start_byte, 0);
+        ASSERT_EQ(prior_carrier->site_end_byte, 0);
+        ASSERT_FALSE(prior_carrier->requires_lsp_resolution);
+        const CBMCall *operator_carrier = &syntactic.items[1];
+        ASSERT_STR_EQ(operator_carrier->callee_name, "__add__");
+        ASSERT_STR_EQ(operator_carrier->enclosing_func_qn, "test.main");
+        ASSERT_EQ(operator_carrier->site_start_byte, start);
+        ASSERT_EQ(operator_carrier->site_end_byte, start + strlen(site));
+        ASSERT_TRUE(operator_carrier->requires_lsp_resolution);
         ASSERT_EQ(check_invocation_row(upgraded, "test.main", "test.main.S.__add__",
                                        start, start + strlen(site)), 0);
         ASSERT(upgraded->confidence > 0.1f);
