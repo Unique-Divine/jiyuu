@@ -25,6 +25,7 @@
 #include "test_framework.h"
 #include "cbm.h"
 #include "lsp/java_lsp.h"
+#include "lsp/lsp_work.h"
 
 #include <string.h>
 #include <stdio.h>
@@ -5980,6 +5981,10 @@ extern void cbm_java_index_file_functions(JavaLSPContext *ctx, const CBMTypeRegi
                                           CBMArena *scratch);
 extern int cbm_java_signature_row_next(JavaLSPContext *ctx, const CBMTypeRegistry *reg,
                                        const char *qn, int row);
+extern int cbm_java_signature_row_next_c(JavaLSPContext *ctx, const CBMTypeRegistry *reg,
+                                         const char *qn, int row);
+extern void java_lsp_patch_signatures_c_rows(JavaLSPContext *ctx, CBMTypeRegistry *reg,
+                                             TSNode class_node);
 
 typedef struct {
     int count;
@@ -5987,11 +5992,14 @@ typedef struct {
     bool append;
     bool no_scratch;
     bool closed_scratch;
+    bool no_chain;
 } JavaFunctionIndexCase;
 
 static int jlsp_index_and_patch_functions(
     JavaLSPContext *ctx, CBMTypeRegistry *reg, CBMArena *scratch, TSNode root,
-    const JavaFunctionIndexCase *fixture) {
+    const JavaFunctionIndexCase *fixture,
+    int (*find_row)(JavaLSPContext *, const CBMTypeRegistry *, const char *, int),
+    void (*patch)(JavaLSPContext *, CBMTypeRegistry *, TSNode)) {
     const char *method = "fixture.Subject.m";
     const CBMType *zero = cbm_type_func(ctx->arena, NULL, NULL, NULL);
     const CBMType *one_param[] = {cbm_type_unknown(), NULL};
@@ -6031,25 +6039,36 @@ static int jlsp_index_and_patch_functions(
             ASSERT(ctx->func_names[i] == reg->funcs[i].qualified_name);
     }
 
+    if (fixture->no_chain)
+        ctx->func_rows_arena = NULL;
+    int miss_work = ctx->func_names && ctx->func_rows_arena && reg->func_count >= CBM_NAME_ROWS_MIN
+                        ? 1 : reg->func_count;
+    (void)cbm_lsp_work_take();
+    ASSERT_EQ(-1, find_row(ctx, reg, "fixture.Subject.missing", -1));
+    ASSERT_EQ(miss_work, cbm_lsp_work_take());
+
     if (fixture->append)
         cbm_registry_add_func(reg, overload);
-    int previous = -1;
-    for (int i = 0; i < reg->func_count; i++) {
-        const char *qn = reg->funcs[i].qualified_name;
-        if (qn && strcmp(qn, method) == 0) {
-            previous = cbm_java_signature_row_next(ctx, reg, method, previous);
-            ASSERT_EQ(i, previous);
+    const char *queries[] = {method, "fixture.Subject.other"};
+    for (size_t j = 0; j < sizeof(queries) / sizeof(queries[0]); j++) {
+        int previous = -1;
+        for (int i = 0; i < reg->func_count; i++) {
+            const char *qn = reg->funcs[i].qualified_name;
+            if (qn && strcmp(qn, queries[j]) == 0) {
+                previous = find_row(ctx, reg, queries[j], previous);
+                ASSERT_EQ(i, previous);
+            }
         }
+        ASSERT_EQ(-1, find_row(ctx, reg, queries[j], previous));
     }
-    ASSERT_EQ(-1, cbm_java_signature_row_next(ctx, reg, method, previous));
 
     TSNode class_node = ts_node_named_child(root, 0);
     ASSERT_FALSE(ts_node_is_null(class_node));
     CBMScope *scope = ctx->current_scope;
-    java_lsp_patch_signatures(ctx, reg, class_node);
+    patch(ctx, reg, class_node);
     ASSERT(ctx->current_scope == scope);
     ASSERT_EQ(0, ctx->enclosing_class_depth);
-    int patched = fixture->count >= 3 ? 2 : fixture->count == 1 ? 0 : -1;
+    int patched = fixture->count >= 3 ? 2 : fixture->count > 0 ? 0 : -1;
     const CBMType *string_types[] = {cbm_type_named(ctx->arena, "java.lang.String"), NULL};
     for (int i = 0; i < reg->func_count; i++) {
         const CBMType *actual = reg->funcs[i].signature;
@@ -6084,11 +6103,13 @@ static int jlsp_index_and_patch_functions(
     return 0;
 }
 
-TEST(jlsp_file_function_index_regression) {
+TEST(jlsp_signature_row_parity) {
     const JavaFunctionIndexCase cases[] = {
-        {0}, {.count = 1}, {.count = 3}, {.count = 16}, {.count = 17},
+        {0}, {.count = 1}, {.count = 2}, {.count = 3}, {.count = 15}, {.count = 16},
+        {.count = 17},
         {.count = 17, .unnamed = true}, {.count = 17, .append = true},
         {.count = 17, .no_scratch = true}, {.count = 17, .closed_scratch = true},
+        {.count = 17, .no_chain = true},
     };
     const char *source = "class Subject { String m(String arg) { return arg; }"
                          " void run() { m(\"x\"); } }";
@@ -6104,27 +6125,37 @@ TEST(jlsp_file_function_index_regression) {
     size_t count = sizeof(cases) / sizeof(cases[0]);
     int failed = 0;
     for (size_t i = 0; i < count; i++) {
-        CBMArena arena, scratch = {0};
+        CBMArena arena, scratch = {0}, c_scratch = {0};
         cbm_arena_init(&arena);
-        if (!cases[i].closed_scratch)
+        if (!cases[i].closed_scratch) {
             cbm_arena_init_lazy(&scratch, 4096);
-        CBMTypeRegistry reg;
+            cbm_arena_init_lazy(&c_scratch, 4096);
+        }
+        CBMTypeRegistry reg, c_reg;
         cbm_registry_init(&reg, &arena);
-        CBMResolvedCallArray output = {0};
-        JavaLSPContext ctx;
+        cbm_registry_init(&c_reg, &arena);
+        CBMResolvedCallArray output = {0}, c_output = {0};
+        JavaLSPContext ctx, c_ctx;
         java_lsp_init(&ctx, &arena, source, (int)len, &reg, NULL, "fixture", &output);
-        if (jlsp_index_and_patch_functions(&ctx, &reg, cases[i].no_scratch ? NULL : &scratch,
-                                           root, &cases[i])) {
-            printf("\n  Java file function index case %zu differed\n", i);
+        java_lsp_init(&c_ctx, &arena, source, (int)len, &c_reg, NULL, "fixture", &c_output);
+        int c_result = jlsp_index_and_patch_functions(
+            &c_ctx, &c_reg, cases[i].no_scratch ? NULL : &c_scratch, root, &cases[i],
+            cbm_java_signature_row_next_c, java_lsp_patch_signatures_c_rows);
+        int result = jlsp_index_and_patch_functions(
+            &ctx, &reg, cases[i].no_scratch ? NULL : &scratch, root, &cases[i],
+            cbm_java_signature_row_next, java_lsp_patch_signatures);
+        if (c_result || result || !jlsp_equal_file_call(&output.items[0], &c_output.items[0])) {
+            printf("\n  Java signature row case %zu differed\n", i);
             failed++;
         }
+        cbm_arena_destroy(&c_scratch);
         cbm_arena_destroy(&scratch);
         cbm_arena_destroy(&arena);
     }
     ts_tree_delete(tree);
     ts_parser_delete(parser);
     ASSERT_EQ(0, failed);
-    printf("\n  Verified %zu Java file function index cases.\n", count);
+    printf("\n  Compared %zu Java signature row cases in C and Rust.\n", count);
     PASS();
 }
 
@@ -6157,7 +6188,7 @@ void suite_java_lsp(void) {
     RUN_TEST(jlsp_import_table_regression);
     RUN_TEST(jlsp_enclosing_classes_regression);
     RUN_TEST(jlsp_project_prefix_regression);
-    RUN_TEST(jlsp_file_function_index_regression);
+    RUN_TEST(jlsp_signature_row_parity);
     /* Strings / java.lang */
     RUN_TEST(jlsp_string_length);
     RUN_TEST(jlsp_string_concat_method);
