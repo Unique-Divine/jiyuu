@@ -19,7 +19,7 @@ use crate::ts_type_text::ffi::{
 
 #[repr(C)]
 pub(crate) struct Scope {
-    parent: *const Scope,
+    pub(crate) parent: *const Scope,
 }
 
 // The PHP resolver modules declare cbm_scope_lookup with an untyped
