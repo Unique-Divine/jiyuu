@@ -462,8 +462,10 @@ impl Body {
                 b"closure_expression" => self.closure(node),
                 _ => {}
             }
-            for child in node.children() {
-                self.walk(child);
+            if node.child_count() != 0 {
+                for child in node.children() {
+                    self.walk(child);
+                }
             }
             if push_scope {
                 ffi_output::write(self.view.scope, previous_scope);
