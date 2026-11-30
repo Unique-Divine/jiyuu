@@ -2221,7 +2221,13 @@ static TSNode jlsp_initializer_node(const TSTree *tree) {
                : ts_node_child_by_field_name(declarator, "value", 5);
 }
 
-TEST(jlsp_expression_dispatch_regression) {
+extern const CBMType *cbm_java_eval_expression_action(JavaLSPContext *ctx, const TSNode *node,
+                                                      int action);
+extern const CBMType *cbm_java_eval_expression_action_c(JavaLSPContext *ctx, const TSNode *node,
+                                                        int action);
+
+TEST(jlsp_expression_dispatch_parity) {
+    enum { EVALUATE, PARSE_TYPE, IDENTIFIER, FIELD, METHOD, UNKNOWN_ACTION };
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
     if (!ts_parser_set_language(parser, tree_sitter_java())) {
@@ -2310,6 +2316,7 @@ TEST(jlsp_expression_dispatch_regression) {
     };
 
     int mismatches = 0;
+    size_t compared = 0;
     size_t count = sizeof(cases) / sizeof(cases[0]);
     for (size_t i = 0; i < count; i++) {
         const char *expression = cases[i].expression;
@@ -2346,6 +2353,25 @@ TEST(jlsp_expression_dispatch_regression) {
                        actual->kind, ctx.eval_depth, cases[i].expected->kind, cases[i].depth);
                 mismatches++;
             }
+            if (has_initializer) {
+                const char *kind = ts_node_type(node);
+                TSNode type = ts_node_child_by_field_name(node, "type", 4);
+                const int action = strcmp(kind, "identifier") == 0        ? IDENTIFIER
+                                   : strcmp(kind, "field_access") == 0   ? FIELD
+                                   : strcmp(kind, "method_invocation") == 0 ? METHOD
+                                   : !ts_node_is_null(type)                 ? PARSE_TYPE
+                                                                            : UNKNOWN_ACTION;
+                const TSNode *operand = action == PARSE_TYPE ? &type : &node;
+                const CBMType *c_value = cbm_java_eval_expression_action_c(&ctx, &node, EVALUATE);
+                const CBMType *selected = cbm_java_eval_expression_action(&ctx, operand, action);
+                const CBMType *c_selected = cbm_java_eval_expression_action_c(&ctx, operand, action);
+                if (!cbm_type_equal(actual, c_value) || !cbm_type_equal(selected, c_selected) ||
+                    ctx.eval_depth != cases[i].depth) {
+                    printf("\n  Java expression dispatch case %zu differed\n", i);
+                    mismatches++;
+                }
+                compared++;
+            }
         }
         if (tree) {
             ts_tree_delete(tree);
@@ -2354,6 +2380,7 @@ TEST(jlsp_expression_dispatch_regression) {
     cbm_arena_destroy(&arena);
     ts_parser_delete(parser);
     ASSERT_EQ(0, mismatches);
+    printf("\n  Compared %zu Java expression dispatch cases in C and Rust.\n", compared);
     printf("\n  Verified %zu Java expression depth cases.\n", count);
     PASS();
 }
@@ -6472,7 +6499,7 @@ void suite_java_lsp(void) {
     RUN_TEST(jlsp_member_lookup_regression);
     RUN_TEST(jlsp_type_name_regression);
     RUN_TEST(jlsp_signature_text_regression);
-    RUN_TEST(jlsp_expression_dispatch_regression);
+    RUN_TEST(jlsp_expression_dispatch_parity);
     RUN_TEST(jlsp_access_regression);
     RUN_TEST(jlsp_method_invocation_regression);
     RUN_TEST(jlsp_compound_expression_regression);
