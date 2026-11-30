@@ -8363,6 +8363,16 @@ TEST(phplsp_property_types) {
     int wrote = snprintf(bounds + len, room, ") { $this->fits = $p31; $this->outside = $p32; } }");
     ASSERT(wrote > 0 && (size_t)wrote < room);
 
+    char wide[2048] = "<?php class Wide { function __construct(First $p) { ";
+    size_t offset = strlen(wide);
+    for (int i = 0; i < 62; i++) {
+        int added = snprintf(wide + offset, sizeof(wide) - offset, "$this->ignored = 0; ");
+        ASSERT(added > 0 && (size_t)added < sizeof(wide) - offset);
+        offset += (size_t)added;
+    }
+    /* The opening brace and the first 63 statements fill the pending stack. */
+    snprintf(wide + offset, sizeof(wide) - offset, "$this->inside = $p; $this->outside = $p; } }");
+
     struct Field {
         const char *name;
         const char *type;
@@ -8373,6 +8383,7 @@ TEST(phplsp_property_types) {
         {"inferred", "test.main.Second"},
     };
     static const struct Field bounds_fields[] = {{"fits", "test.main.First"}};
+    static const struct Field wide_fields[] = {{"inside", "test.main.First"}};
     const struct {
         const char *source;
         const char *class_qn;
@@ -8382,6 +8393,7 @@ TEST(phplsp_property_types) {
     } cases[] = {
         {holder, "test.main.Holder", "Holder", holder_fields, 5},
         {bounds, "test.main.Bounds", "Bounds", bounds_fields, 1},
+        {wide, "test.main.Wide", "Wide", wide_fields, 1},
         {empty, "test.main.EmptyFields", "EmptyFields", NULL, 0},
     };
     TSParser *parser = ts_parser_new();
