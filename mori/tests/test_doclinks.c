@@ -2386,7 +2386,7 @@ TEST(doclinks_cs_scope_candidates) {
     PASS();
 }
 
-TEST(doclinks_cs_memo_lifecycle_parity) {
+TEST(doclinks_cs_local_memo) {
     char tmp[] = "/tmp/cbm_dlcs_local_memo_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
     th_write_file(TH_PATH(tmp, "App.csproj"),
@@ -2419,25 +2419,8 @@ TEST(doclinks_cs_memo_lifecycle_parity) {
                   "}\n");
 
     char db[512];
-    char c_db[512];
     snprintf(db, sizeof(db), "%s/local-memo.db", tmp);
-    snprintf(c_db, sizeof(c_db), "%s/local-memo-c.db", tmp);
-    cbm_doclink_cs_test_work_reset();
     ASSERT_EQ(dm_index(tmp, db, NULL), 0);
-    uint64_t rust_work = cbm_doclink_cs_test_work();
-    cbm_doclink_cs_test_work_reset();
-    cbm_doclink_cs_test_use_c_memo_lifecycle(true);
-    int rc = dm_index(tmp, c_db, NULL);
-    cbm_doclink_cs_test_use_c_memo_lifecycle(false);
-    ASSERT_EQ(rc, 0);
-    ASSERT_EQ(rust_work, cbm_doclink_cs_test_work());
-    char *rust = dm_doclink_state_in_order(db, true);
-    char *c = dm_doclink_state_in_order(c_db, true);
-    ASSERT_NOT_NULL(rust);
-    ASSERT_NOT_NULL(c);
-    ASSERT_STR_EQ(rust, c);
-    free(rust);
-    free(c);
 
     char props[256];
     int n;
@@ -2895,7 +2878,7 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_cs_scope_transaction);
     RUN_TEST(doclinks_cs_outcomes);
     RUN_TEST(doclinks_cs_scope_candidates);
-    RUN_TEST(doclinks_cs_memo_lifecycle_parity);
+    RUN_TEST(doclinks_cs_local_memo);
     RUN_TEST(doclinks_cs_unit_memo);
     RUN_TEST(doclinks_cs_inherited);
     RUN_TEST(doclinks_cs_member_views);

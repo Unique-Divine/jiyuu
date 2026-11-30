@@ -1748,48 +1748,15 @@ static cs_memo_view_t memo_view(cs_memo_t *m) {
     return (cs_memo_view_t){&m->steps, &m->arena, &m->off};
 }
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static atomic_bool cs_test_use_c_memo_lifecycle;
-
-void cbm_doclink_cs_test_use_c_memo_lifecycle(bool on) {
-    atomic_store(&cs_test_use_c_memo_lifecycle, on);
-}
-
-/* Holds no memory until the first step is remembered: most files ask few
- * using steps, and a memo is made for every file that has references. */
-static void memo_init_c(cs_memo_t *m) {
-    memset(m, 0, sizeof(*m));
-    cbm_arena_init_lazy(&m->arena, CBM_ARENA_APPEND_BLOCK);
-}
-
-static void memo_destroy_c(cs_memo_t *m) {
-    cbm_ht_free(m->steps);
-    cbm_arena_destroy(&m->arena);
-    memset(m, 0, sizeof(*m));
-}
-#endif
-
 extern void mori_cs_doclink_memo_init(const cs_memo_view_t *memo, size_t block_size);
 extern void mori_cs_doclink_memo_destroy(const cs_memo_view_t *memo);
 
 static void memo_init(cs_memo_t *m) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&cs_test_use_c_memo_lifecycle)) {
-        memo_init_c(m);
-        return;
-    }
-#endif
     const cs_memo_view_t view = memo_view(m);
     mori_cs_doclink_memo_init(&view, CBM_ARENA_APPEND_BLOCK);
 }
 
 static void memo_destroy(cs_memo_t *m) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&cs_test_use_c_memo_lifecycle)) {
-        memo_destroy_c(m);
-        return;
-    }
-#endif
     const cs_memo_view_t view = memo_view(m);
     mori_cs_doclink_memo_destroy(&view);
 }
