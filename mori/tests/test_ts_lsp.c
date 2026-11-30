@@ -7662,6 +7662,38 @@ TEST(tslsp_jsx_port_unresolved_imports) {
                           expected, 3);
 }
 
+TEST(tslsp_jsx_port_renamed_import) {
+    const char *source = "import { Widget as Card } from './lib';\n"
+                         "function App() { return <Card/>; }";
+    CBMLSPDef defs[] = {
+        {.qualified_name = "test.lib.Widget", .short_name = "Widget", .label = "Function",
+         .lang = CBM_LANG_TYPESCRIPT, .def_module_qn = "test.lib"},
+        {.qualified_name = "test.main.App", .short_name = "App", .label = "Function",
+         .lang = CBM_LANG_TSX, .def_module_qn = "test.main"},
+    };
+    const char *names[] = {"Card"};
+    const char *modules[] = {"test.lib"};
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMResolvedCallArray resolved = {0};
+    cbm_run_ts_lsp_cross(&arena, source, (int)strlen(source), "test.main", false, true, false,
+                         defs, 2, names, modules, 1, NULL, &resolved);
+    ASSERT_EQ(resolved.count, 1);
+    const CBMResolvedCall *row = &resolved.items[0];
+    const char *site = strstr(source, "<Card/>");
+    ASSERT_NOT_NULL(site);
+    ASSERT_STR_EQ(row->caller_qn, "test.main.App");
+    ASSERT_STR_EQ(row->callee_qn, "test.lib.Widget");
+    ASSERT_STR_EQ(row->strategy, "lsp_import_alias");
+    ASSERT_STR_EQ(row->reason, "Card");
+    ASSERT_EQ(row->kind, CBM_RESOLVED_INVOCATION);
+    ASSERT_FLOAT_EQ(row->confidence, 0.95f, 0.0);
+    ASSERT_EQ(row->site_start_byte, (uint32_t)(site - source));
+    ASSERT_EQ(row->site_end_byte, row->site_start_byte + (uint32_t)strlen("<Card/>"));
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
 static int check_shadow_usage(int fixture) {
     const char *source = "function go() { accept(run); accept(run); }";
     TSParser *parser = ts_parser_new();
@@ -8750,6 +8782,7 @@ SUITE(ts_lsp) {
     RUN_TEST(tslsp_jsx_port_tag_forms_and_order);
     RUN_TEST(tslsp_jsx_port_lexical_shadow);
     RUN_TEST(tslsp_jsx_port_unresolved_imports);
+    RUN_TEST(tslsp_jsx_port_renamed_import);
     RUN_TEST(tslsp_shadow_usage_empty);
     RUN_TEST(tslsp_shadow_usage_unbound);
     RUN_TEST(tslsp_shadow_usage_first_exact_module);
