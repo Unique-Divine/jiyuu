@@ -1079,6 +1079,7 @@ typedef struct {
     const RustTraitIndexView *traits;
     RustFirstRows *first_rows;
     int relation_count;
+    int source_len;
 } RustRefine;
 
 typedef struct {
@@ -1090,7 +1091,7 @@ typedef struct {
 const CBMType *cbm_rust_refine_parse(const RustRefine *file, const TSNode *node,
                                      const char *self_type) {
     RustLSPContext ctx = {
-        .arena = file->arena, .source = file->source, .source_len = (int)strlen(file->source),
+        .arena = file->arena, .source = file->source, .source_len = file->source_len,
         .registry = file->registry, .module_qn = file->module, .self_type_qn = self_type,
     };
     return rust_parse_type_node(&ctx, *node);
@@ -1142,7 +1143,7 @@ void cbm_rust_build_local_registry(CBMArena *arena, CBMTypeRegistry *reg, CBMFil
     RustFirstRows first_rows;
     RustRefine refine = {
         arena, reg, result, module_qn, source, &type_idx, &traits, &first_rows,
-        result->impl_traits.count,
+        result->impl_traits.count, source ? (int)strlen(source) : 0,
     };
     cbm_rust_refine_local_registry(&file, &refine, &root);
 }
