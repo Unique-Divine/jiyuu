@@ -683,52 +683,8 @@ const CBMType *cbm_c_lsp_test_resolve_type_name(CLSPContext *ctx, const char *na
 static const char *c_resolve_scope_class_qn(CLSPContext *ctx, const char *scope_qn);
 
 #ifdef CBM_ENABLE_TEST_SEAMS
-/* Resolve the class of a qualified member `Scope::member` -- scope_qn is the
- * dotted scope ("SecdManager", "ns.Widget") -- to the QN of ONE registered
- * class, or NULL. The bare and caller-module spellings come first. A class
- * declared in another file is registered under that file's module
- * ("<proj>.app.src.SecdManager.SecdManager"), which neither spelling reaches,
- * so then every registered type whose QN ends in ".<scope_qn>" at a segment
- * boundary is a candidate. More than one distinct candidate (two libraries
- * each declaring `Twin`) names no single class: the call stays unresolved
- * rather than bind one of them by guess. */
-static const char *c_resolve_scope_class_qn_c(CLSPContext *ctx, const char *scope_qn) {
-    if (!ctx->registry || !scope_qn || !scope_qn[0]) {
-        return NULL;
-    }
-    if (cbm_registry_lookup_type(ctx->registry, scope_qn)) {
-        return scope_qn;
-    }
-    if (ctx->module_qn) {
-        const char *mod_qn = cbm_arena_sprintf(ctx->arena, "%s.%s", ctx->module_qn, scope_qn);
-        if (cbm_registry_lookup_type(ctx->registry, mod_qn)) {
-            return mod_qn;
-        }
-    }
-    const char *last_dot = strrchr(scope_qn, '.');
-    const char *short_name = last_dot ? last_dot + 1 : scope_qn;
-    size_t scope_len = strlen(scope_qn);
-    const char *found = NULL;
-    CBMTypeShortIter it;
-    cbm_registry_types_by_short_name_chain(ctx->registry, short_name, &it);
-    int i;
-    while ((i = cbm_type_short_iter_next(&it)) >= 0) {
-        const char *q = it.reg->types[i].qualified_name;
-        size_t qlen = q ? strlen(q) : 0;
-        if (qlen <= scope_len || q[qlen - scope_len - 1] != '.' ||
-            strcmp(q + qlen - scope_len, scope_qn) != 0) {
-            continue;
-        }
-        if (found && strcmp(found, q) != 0) {
-            return NULL;
-        }
-        found = q;
-    }
-    return found;
-}
-
-const char *cbm_c_lsp_test_resolve_scope_class(CLSPContext *ctx, const char *name, bool legacy) {
-    return legacy ? c_resolve_scope_class_qn_c(ctx, name) : c_resolve_scope_class_qn(ctx, name);
+const char *cbm_c_lsp_test_resolve_scope_class(CLSPContext *ctx, const char *name) {
+    return c_resolve_scope_class_qn(ctx, name);
 }
 #endif
 

@@ -16609,10 +16609,7 @@ static void add_clsp_scope_class(CBMTypeRegistry *registry, const char *qualifie
 }
 
 static int check_clsp_scope_class(CLSPContext *ctx, const char *scope, const char *expected) {
-    const char *legacy = cbm_c_lsp_test_resolve_scope_class(ctx, scope, true);
-    const char *resolved = cbm_c_lsp_test_resolve_scope_class(ctx, scope, false);
-    ASSERT_STR_EQ(resolved, legacy);
-    ASSERT_STR_EQ(resolved, expected);
+    ASSERT_STR_EQ(cbm_c_lsp_test_resolve_scope_class(ctx, scope), expected);
     return 0;
 }
 
