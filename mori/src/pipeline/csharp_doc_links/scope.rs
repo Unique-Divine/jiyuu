@@ -1,9 +1,13 @@
 //! Read the cs1 scope records into the resolver's arena-owned tables.
 
+pub(in crate::csharp_doc_links) mod files;
 mod location;
-mod node_binding;
+pub(in crate::csharp_doc_links) mod namespaces;
+pub(in crate::csharp_doc_links) mod node_binding;
 mod rejected;
 mod signature;
+mod transactions;
+mod validation;
 
 use super::NAME_CAPACITY;
 use crate::{ffi_output, native_graph_buffer::Node};
@@ -15,27 +19,27 @@ const MAX_NEST: c_int = 64;
 
 // These layouts match the scope rows in doc_links_cs.c.
 #[repr(C)]
-struct UsingIndex {
-    aliases: *mut c_void,
-    alias_count: usize,
+pub(super) struct UsingIndex {
+    pub(super) aliases: *mut c_void,
+    pub(super) alias_count: usize,
     namespaces: *mut c_void,
     namespace_count: usize,
     entities: *mut c_void,
     entity_count: usize,
-    ready: bool,
+    pub(super) ready: bool,
 }
 
 #[repr(C)]
 #[derive(Default)]
-struct Region {
-    parent: c_int,
-    namespace: c_int,
+pub(super) struct Region {
+    pub(super) parent: c_int,
+    pub(super) namespace: c_int,
     start: u32,
     end: u32,
-    using_start: c_int,
-    using_end: c_int,
-    index: UsingIndex,
-    open: bool,
+    pub(super) using_start: c_int,
+    pub(super) using_end: c_int,
+    pub(super) index: UsingIndex,
+    pub(super) open: bool,
 }
 
 impl Default for UsingIndex {
@@ -53,51 +57,51 @@ impl Default for UsingIndex {
 }
 
 #[repr(C)]
-#[derive(Default)]
-struct Using {
-    region: c_int,
-    kind: u8,
-    global: bool,
-    alias: *const c_char,
-    target: *const c_char,
-    namespace: c_int,
-    entity: c_int,
-    joined: bool,
+#[derive(Clone, Copy, Default)]
+pub(super) struct Using {
+    pub(super) region: c_int,
+    pub(super) kind: u8,
+    pub(super) global: bool,
+    pub(super) alias: *const c_char,
+    pub(super) target: *const c_char,
+    pub(super) namespace: c_int,
+    pub(super) entity: c_int,
+    pub(super) joined: bool,
 }
 
 #[repr(C)]
 #[derive(Default)]
-struct Type {
-    region: c_int,
+pub(super) struct Type {
+    pub(super) region: c_int,
     start: u32,
     end: u32,
-    kind: u8,
-    partial: bool,
-    incomplete: bool,
+    pub(super) kind: u8,
+    pub(super) partial: bool,
+    pub(super) incomplete: bool,
     owns_node: bool,
-    outer: c_int,
+    pub(super) outer: c_int,
     depth: c_int,
-    name: *const c_char,
-    bases: *const c_char,
-    arity: c_int,
-    entity: c_int,
+    pub(super) name: *const c_char,
+    pub(super) bases: *const c_char,
+    pub(super) arity: c_int,
+    pub(super) entity: c_int,
     gid: c_int,
-    node: *const Node,
+    pub(super) node: *const Node,
 }
 
 #[repr(C)]
 #[derive(Default)]
-struct Member {
+pub(super) struct Member {
     start: u32,
-    owner: c_int,
+    pub(super) owner: c_int,
     arity: c_int,
-    kind: u8,
-    explicit: bool,
-    is_static: bool,
-    name: *const c_char,
-    signature: *const c_char,
+    pub(super) kind: u8,
+    pub(super) explicit: bool,
+    pub(super) is_static: bool,
+    pub(super) name: *const c_char,
+    pub(super) signature: *const c_char,
     params: c_int,
-    node: *const Node,
+    pub(super) node: *const Node,
 }
 
 #[repr(C)]
@@ -125,7 +129,7 @@ struct Reader {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct Tables {
+pub(super) struct Tables {
     regions: *mut Region,
     region_count: c_int,
     usings: *mut Using,
@@ -530,20 +534,4 @@ fn read_scope(reader: &Reader, blob: &CStr) -> Option<Tables> {
             members_by_start.publish()
         },
     })
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_cs_doclink_read_scope(
-    blob: *const c_char,
-    reader: *const Reader,
-    out: *mut Tables,
-) -> bool {
-    // SAFETY: C supplies a live reader, a NUL-terminated scope and writable
-    // output. The reader's allocations live until the index is destroyed.
-    let (reader, blob) = unsafe { (&*reader, CStr::from_ptr(blob)) };
-    let Some(tables) = read_scope(reader, blob) else {
-        return false;
-    };
-    unsafe { ffi_output::write(out, tables) };
-    true
 }

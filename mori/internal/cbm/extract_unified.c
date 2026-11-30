@@ -4,11 +4,11 @@
 #include "callable_sig.h"
 #include "helpers.h"
 #include "service_patterns.h"
-#include "extract_url_fold.h" // cbm_url_fold_record_constant (#706, #1147)
 #include "lang_specs.h"       // CBMLangSpec, cbm_lang_spec, CBM_LANG_*
 #include "tree_sitter/api.h"  // TSNode, TSTreeCursor, ts_tree_cursor_*, ts_node_*
 #include "foundation/constants.h"
 #include "foundation/compat.h" // cbm_thread_cpu_time_ns
+#include "foundation/sanitized.h"
 #include <stdlib.h>
 
 enum { MAX_INFRA_BINDINGS = 8 };
@@ -3068,6 +3068,76 @@ static void handle_env_accesses(CBMExtractCtx *ctx, TSNode node, const CBMLangSp
                                (CBMEnvAccess){.env_key = name,
                                               .enclosing_func_qn = state->enclosing_func_qn});
         }
+    }
+}
+
+typedef struct {
+    const char *bytes;
+    size_t len;
+} TypeAssignText;
+
+typedef struct {
+    TypeAssignText name;
+    TypeAssignText type_name;
+    uint32_t value_start_byte;
+    uint32_t value_end_byte;
+    uint32_t decl_end_byte;
+    uint32_t scope_end_byte;
+    bool constructed;
+    bool swift_binding;
+} RustTypeAssign;
+
+extern void mori_extract_type_assigns(const TSNode *node, const char *source, size_t source_len,
+                                      bool assignment, bool rust, bool swift, RustTypeAssign out[2]);
+
+static void handle_type_assigns(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec *spec,
+                                WalkState *state) {
+    const bool assignment = cbm_kind_in_set(node, spec->assignment_node_types);
+    const bool rust = ctx->language == CBM_LANG_RUST;
+    const bool swift = ctx->language == CBM_LANG_SWIFT;
+    if (!assignment) {
+        const char *kind = ts_node_type(node);
+        if (strcmp(kind, "short_var_declaration") != 0 && strcmp(kind, "var_spec") != 0 &&
+            strcmp(kind, "variable_declarator") != 0 &&
+            !(rust && strcmp(kind, "let_declaration") == 0) &&
+            !(swift && (strcmp(kind, "parameter") == 0 ||
+                        strcmp(kind, "property_declaration") == 0))) {
+            return;
+        }
+    }
+    RustTypeAssign rows[2];
+    mori_extract_type_assigns(&node, ctx->source, (size_t)ctx->source_len, assignment, rust, swift,
+                              rows);
+    CBM_MSAN_WRITTEN(rows, sizeof(rows));
+    for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
+        const RustTypeAssign *row = &rows[i];
+        if (!row->name.bytes) {
+            continue;
+        }
+        const char *name = cbm_arena_strndup(ctx->arena, row->name.bytes, row->name.len);
+        const char *type = cbm_arena_strndup(ctx->arena, row->type_name.bytes, row->type_name.len);
+        const char *scope = state->enclosing_func_qn;
+        if (row->swift_binding) {
+            if (!type && !row->value_end_byte) {
+                continue;
+            }
+            if (scope == ctx->module_qn && state->enclosing_class_qn) {
+                scope = state->enclosing_class_qn;
+            }
+        } else if (!name || !type) {
+            continue;
+        }
+        cbm_typeassign_push(&ctx->result->type_assigns, ctx->arena,
+                           (CBMTypeAssign){
+                               .var_name = name,
+                               .type_name = type,
+                               .enclosing_func_qn = scope,
+                               .value_start_byte = row->value_start_byte,
+                               .value_end_byte = row->value_end_byte,
+                               .decl_end_byte = row->decl_end_byte,
+                               .scope_end_byte = row->scope_end_byte,
+                               .constructed = type && row->constructed,
+                           });
     }
 }
 

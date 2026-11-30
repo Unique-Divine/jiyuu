@@ -2393,6 +2393,124 @@ TEST(tslsp_registry_population_cross_signatures) {
     PASS();
 }
 
+static int check_cross_selection(bool project, const char *module, const char **types,
+                                 const char **functions) {
+    CBMLSPDef defs[] = {
+        {.label = "Class", .qualified_name = "file.First", .short_name = "First",
+         .def_module_qn = "file", .lang = CBM_LANG_TYPESCRIPT, .field_defs = "id:number"},
+        {.label = "Function", .qualified_name = "lib.run", .short_name = "run",
+         .def_module_qn = "lib", .lang = CBM_LANG_JAVASCRIPT, .return_types = "string"},
+        {.label = "Class", .qualified_name = "file.Foreign", .short_name = "Foreign",
+         .def_module_qn = "file", .lang = CBM_LANG_GO, .field_defs = "name:string"},
+        {.label = "Interface", .qualified_name = "file.Second", .short_name = "Second",
+         .def_module_qn = "file", .lang = CBM_LANG_TSX},
+        {.label = "Class", .qualified_name = "MissingModule", .short_name = "MissingModule",
+         .lang = CBM_LANG_GO},
+        {.label = "Class", .qualified_name = "EmptyModule", .short_name = "EmptyModule",
+         .def_module_qn = "", .lang = CBM_LANG_TSX},
+        {.label = "Function", .qualified_name = "file2.run", .short_name = "run",
+         .def_module_qn = "file2", .lang = CBM_LANG_TYPESCRIPT, .return_types = "number"},
+    };
+    int count = sizeof(defs) / sizeof(defs[0]);
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry reg;
+    cbm_registry_init(&reg, &arena);
+    cbm_ts_lsp_test_set_type_budget(10000);
+    if (project)
+        cbm_ts_lsp_test_register_project_defs(&arena, &reg, defs, count);
+    else
+        cbm_ts_lsp_test_register_overlay_defs(&arena, &reg, defs, count, module);
+    int i = 0;
+    for (; types[i]; i++) {
+        ASSERT(i < reg.type_count);
+        ASSERT_STR_EQ(reg.types[i].qualified_name, types[i]);
+    }
+    ASSERT_EQ(reg.type_count, i);
+    i = 0;
+    for (; functions[i]; i++) {
+        ASSERT(i < reg.func_count);
+        ASSERT_STR_EQ(reg.funcs[i].qualified_name, functions[i]);
+    }
+    ASSERT_EQ(reg.func_count, i);
+    cbm_arena_destroy(&arena);
+    return 0;
+}
+
+TEST(tslsp_cross_selection_project) {
+    const char *types[] = {"file.First", "file.Second", "EmptyModule", NULL};
+    const char *funcs[] = {"lib.run", "file2.run", NULL};
+    return check_cross_selection(true, NULL, types, funcs);
+}
+
+TEST(tslsp_cross_selection_overlay) {
+    const char *types[] = {"file.First", "file.Foreign", "file.Second", NULL};
+    const char *funcs[] = {NULL};
+    return check_cross_selection(false, "file", types, funcs);
+}
+
+TEST(tslsp_cross_selection_overlay_module_edges) {
+    const char *empty_module_types[] = {"MissingModule", "EmptyModule", NULL};
+    const char *no_rows[] = {NULL};
+    ASSERT_EQ(check_cross_selection(false, "", empty_module_types, no_rows), 0);
+    return check_cross_selection(false, NULL, no_rows, no_rows);
+}
+
+TEST(tslsp_project_build_filtered_and_sealed) {
+    CBMLSPDef defs[] = {
+        {.label = "Class", .qualified_name = "pkg.Box", .short_name = "Box",
+         .def_module_qn = "pkg", .lang = CBM_LANG_TYPESCRIPT, .field_defs = "id:number"},
+        {.label = "Class", .qualified_name = "pkg.Foreign", .short_name = "Foreign",
+         .def_module_qn = "pkg", .lang = CBM_LANG_GO, .field_defs = "name:string"},
+        {.label = "Function", .qualified_name = "pkg.run", .short_name = "run",
+         .def_module_qn = "pkg", .lang = CBM_LANG_JAVASCRIPT, .return_types = "string"},
+    };
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry *reg = cbm_ts_build_cross_registry(&arena, defs, 3);
+    ASSERT_NOT_NULL(reg);
+    ASSERT_TRUE(reg->read_only);
+    ASSERT_EQ(reg->type_count, 29);
+    ASSERT_EQ(reg->func_count, 232);
+    const CBMRegisteredType *box = cbm_registry_lookup_type(reg, "pkg.Box");
+    ASSERT_NOT_NULL(box);
+    ASSERT_STR_EQ(box->field_names[0], "id");
+    ASSERT(cbm_type_equal(box->field_types[0], cbm_type_builtin(&arena, "number")));
+    ASSERT_NULL(cbm_registry_lookup_type(reg, "pkg.Foreign"));
+    const CBMRegisteredFunc *run = cbm_registry_lookup_func(reg, "pkg.run");
+    ASSERT_NOT_NULL(run);
+    ASSERT(cbm_type_equal(run->signature->data.func.return_types[0],
+                          cbm_type_builtin(&arena, "string")));
+    CBMRegisteredType late = {.qualified_name = "pkg.Late", .short_name = "Late"};
+    cbm_registry_add_type(reg, late);
+    ASSERT_NULL(cbm_registry_lookup_type(reg, "pkg.Late"));
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+TEST(tslsp_project_build_empty_defs) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry *reg = cbm_ts_build_cross_registry(&arena, NULL, -1);
+    ASSERT_NOT_NULL(reg);
+    ASSERT_TRUE(reg->read_only);
+    ASSERT_EQ(reg->type_count, 28);
+    ASSERT_EQ(reg->func_count, 231);
+    ASSERT_NOT_NULL(cbm_registry_lookup_type(reg, "Array"));
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+TEST(tslsp_project_build_unavailable_arena) {
+    CBMArena closed = {0};
+    cbm_ts_lsp_test_set_type_budget(31);
+    ASSERT_NULL(cbm_ts_build_cross_registry(NULL, NULL, 0));
+    ASSERT_NULL(cbm_ts_build_cross_registry(&closed, NULL, 0));
+    ASSERT_EQ(cbm_ts_lsp_test_budget_remaining(), 31);
+    cbm_ts_lsp_test_set_type_budget(-1);
+    PASS();
+}
+
 static int check_interface_signature(const char *source, const char *const *params,
                                      const char *return_type, int minimum) {
     TSParser *parser = ts_parser_new();
@@ -3204,6 +3322,67 @@ static int find_resolved_arr(const CBMResolvedCallArray *arr, const char *caller
             return i;
     }
     return -1;
+}
+
+TEST(tslsp_batch_cross_output_order) {
+    const char *source = "import { Conn } from './conn';\n"
+                         "function go(c: Conn) { c.ping(); }\n";
+    CBMLSPDef defs[] = {
+        {.qualified_name = "batch.first.go", .short_name = "go", .label = "Function",
+         .def_module_qn = "batch.first"},
+        {.qualified_name = "batch.last.go", .short_name = "go", .label = "Function",
+         .def_module_qn = "batch.last"},
+        {.qualified_name = "batch.conn.Conn", .short_name = "Conn", .label = "Class",
+         .def_module_qn = "batch.conn"},
+        {.qualified_name = "batch.conn.Conn.ping", .short_name = "ping", .label = "Method",
+         .def_module_qn = "batch.conn", .receiver_type = "batch.conn.Conn"},
+    };
+    const char *names[] = {"Conn"};
+    const char *modules[] = {"batch.conn"};
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_typescript()));
+    int len = (int)strlen(source);
+    TSTree *tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)len);
+    ASSERT_NOT_NULL(tree);
+    CBMBatchTSLSPFile files[] = {
+        {.source = source, .source_len = len, .module_qn = "batch.first",
+         .defs = defs, .def_count = 4, .import_names = names, .import_qns = modules,
+         .import_count = 1},
+        {0},
+        {.source = source, .source_len = len, .module_qn = "batch.last", .cached_tree = tree,
+         .defs = defs, .def_count = 4, .import_names = names, .import_qns = modules,
+         .import_count = 1},
+    };
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMResolvedCallArray out[3] = {{0}};
+    cbm_batch_ts_lsp_cross(&arena, files, 3, out);
+    ASSERT_GTE(find_resolved_arr(&out[0], "batch.first.go", "batch.conn.Conn.ping"), 0);
+    ASSERT_EQ(out[1].count, 0);
+    ASSERT_GTE(find_resolved_arr(&out[2], "batch.last.go", "batch.conn.Conn.ping"), 0);
+
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+    ts_parser_delete(parser);
+    PASS();
+}
+
+TEST(tslsp_batch_cross_empty_guard) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMBatchTSLSPFile file = {0};
+    CBMResolvedCallArray out = {0};
+    cbm_ts_full_registry_builds_reset();
+    cbm_batch_ts_lsp_cross(NULL, &file, 1, &out);
+    cbm_batch_ts_lsp_cross(&arena, NULL, 1, &out);
+    cbm_batch_ts_lsp_cross(&arena, &file, 1, NULL);
+    cbm_batch_ts_lsp_cross(&arena, &file, 0, &out);
+    cbm_batch_ts_lsp_cross(&arena, &file, -1, &out);
+    ASSERT_EQ(cbm_ts_full_registry_builds(), 0);
+    ASSERT_EQ(out.count, 0);
+    cbm_arena_destroy(&arena);
+    PASS();
 }
 
 TEST(tslsp_crossfile_method_dispatch) {
@@ -4731,6 +4910,69 @@ TEST(tslsp_signature_walk_keeps_first_local_registration) {
     ASSERT_EQ(cbm_ts_lsp_test_signature_func_index(&overlay, "test.missing"), -1);
     ASSERT_EQ(overlay.func_count, 4);
     ASSERT_EQ(base.func_count, 1);
+    PASS();
+}
+
+static int check_child_collection(TSNode node, uint32_t expected) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    uint32_t count = UINT32_MAX;
+    TSNode *children = cbm_ts_lsp_test_collect_children(&arena, node, &count);
+    ASSERT_EQ(count, expected);
+    ASSERT_EQ(children == NULL, expected == 0);
+    for (uint32_t j = 0; j < count; j++)
+        ASSERT(ts_node_eq(children[j], ts_node_child(node, j)));
+    cbm_arena_destroy(&arena);
+    return 0;
+}
+
+TEST(tslsp_child_collection_mixed_and_empty) {
+    const char *source = "if (ready) run(); else stop();";
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_typescript()));
+    TSTree *tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)strlen(source));
+    ASSERT_NOT_NULL(tree);
+    TSNode statement = ts_node_named_child(ts_tree_root_node(tree), 0);
+    ASSERT_STR_EQ(ts_node_type(statement), "if_statement");
+    TSNode keyword = ts_node_child(statement, 0);
+    ASSERT_FALSE(ts_node_is_named(keyword));
+    ASSERT_EQ(check_child_collection(statement, ts_node_child_count(statement)), 0);
+    ASSERT_EQ(check_child_collection(keyword, 0), 0);
+    ts_tree_delete(tree);
+    ts_parser_delete(parser);
+    PASS();
+}
+
+TEST(tslsp_child_collection_wide) {
+    enum { statements = 384 };
+    char source[statements * 3];
+    for (int i = 0; i < statements; i++)
+        memcpy(source + i * 3, "x;\n", 3);
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_typescript()));
+    TSTree *tree = ts_parser_parse_string(parser, NULL, source, sizeof(source));
+    ASSERT_NOT_NULL(tree);
+    ASSERT_EQ(check_child_collection(ts_tree_root_node(tree), statements), 0);
+    ts_tree_delete(tree);
+    ts_parser_delete(parser);
+    PASS();
+}
+
+TEST(tslsp_child_collection_no_arena) {
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_typescript()));
+    TSTree *tree = ts_parser_parse_string(parser, NULL, "run();", 6);
+    ASSERT_NOT_NULL(tree);
+    TSNode root = ts_tree_root_node(tree);
+    ASSERT(ts_node_child_count(root) > 0);
+    uint32_t count = UINT32_MAX;
+    ASSERT_NULL(cbm_ts_lsp_test_collect_children(NULL, root, &count));
+    ASSERT_EQ(count, 0);
+    ts_tree_delete(tree);
+    ts_parser_delete(parser);
     PASS();
 }
 
@@ -6538,6 +6780,116 @@ TEST(tslsp_type_text_budget_warning) {
     PASS();
 }
 
+static int check_work_budget_parse(CBMArena *arena, long expected,
+                                   bool exhausted, bool expected_warning) {
+    const CBMType *type = cbm_ts_lsp_test_parse_type_text(arena, "Client", "pkg.api");
+    ASSERT_NOT_NULL(type);
+    ASSERT_EQ(type->kind, exhausted ? CBM_TYPE_UNKNOWN : CBM_TYPE_NAMED);
+    ASSERT_EQ(cbm_ts_lsp_test_budget_remaining(), expected);
+    ASSERT_EQ(cbm_ts_lsp_test_budget_warned(), expected_warning);
+    return 0;
+}
+
+TEST(tslsp_work_budget_defaults) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    cbm_ts_lsp_test_reset_work_budget(5, NULL);
+    ASSERT_EQ(check_work_budget_parse(&arena, 1000319, false, false), 0);
+    cbm_ts_lsp_test_reset_work_budget(2, "");
+    ASSERT_EQ(check_work_budget_parse(&arena, 1000127, false, false), 0);
+    cbm_ts_lsp_test_set_type_budget(-1);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+TEST(tslsp_work_budget_overrides) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    cbm_ts_lsp_test_reset_work_budget(5, " +4 units");
+    ASSERT_EQ(check_work_budget_parse(&arena, 3, false, false), 0);
+    cbm_ts_lsp_test_reset_work_budget(5, "-2");
+    ASSERT_EQ(check_work_budget_parse(&arena, -1, false, false), 0);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+TEST(tslsp_work_budget_exhaustion_and_reset) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    cbm_ts_lsp_test_reset_work_budget(5, "1");
+    ASSERT_EQ(check_work_budget_parse(&arena, 0, false, false), 0);
+    ASSERT_EQ(check_work_budget_parse(&arena, -1, true, true), 0);
+    ASSERT_EQ(check_work_budget_parse(&arena, -1, false, true), 0);
+    cbm_ts_lsp_test_reset_work_budget(5, "0");
+    ASSERT_EQ(check_work_budget_parse(&arena, -1, false, false), 0);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+static int check_eval_limits(int fixture) {
+    const char *source = fixture == 2 ? "(42);" : "42;";
+    int len = (int)strlen(source);
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_typescript()));
+    TSTree *tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)len);
+    ASSERT_NOT_NULL(tree);
+    TSNode statement = ts_node_named_child(ts_tree_root_node(tree), 0);
+    TSNode node = ts_node_named_child(statement, 0);
+    ASSERT_STR_EQ(ts_node_type(node), fixture == 2 ? "parenthesized_expression" : "number");
+
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    TSLSPContext ctx;
+    CBMResolvedCallArray out = {0};
+    ts_lsp_init(&ctx, &arena, source, len, NULL, "test.main", false, false, false, &out);
+    cbm_ts_lsp_test_set_type_budget(fixture == 2 ? 16 : 32);
+    if (fixture == 1) {
+        ctx.eval_depth = 65;
+        ASSERT(ts_eval_expr_type(&ctx, node) == cbm_type_unknown());
+        ASSERT_EQ(ctx.eval_depth, 65);
+        ASSERT_EQ(cbm_ts_lsp_test_budget_remaining(), 32);
+        ASSERT_FALSE(cbm_ts_lsp_test_budget_warned());
+        ASSERT_NULL(ctx.eval_memo);
+        ctx.eval_depth = 0;
+    } else if (fixture == 2) {
+        ASSERT(ts_eval_expr_type(&ctx, node) == cbm_type_unknown());
+        ASSERT_EQ(cbm_ts_lsp_test_budget_remaining(), -16);
+        ASSERT_TRUE(cbm_ts_lsp_test_budget_warned());
+        ASSERT_EQ(ctx.eval_depth, 0);
+        ASSERT_NULL(ctx.eval_memo);
+        cbm_ts_lsp_test_set_type_budget(64);
+    }
+    const CBMType *result = ts_eval_expr_type(&ctx, node);
+    ASSERT(cbm_type_equal(result, cbm_type_builtin(&arena, "number")));
+    ASSERT_EQ(ctx.eval_depth, 0);
+    ASSERT_EQ(cbm_ts_lsp_test_budget_remaining(), fixture == 2 ? 32 : 16);
+    ASSERT_NOT_NULL(ctx.eval_memo);
+    cbm_ts_lsp_test_set_type_budget(0);
+    ctx.eval_depth = 65;
+    ASSERT(ts_eval_expr_type(&ctx, node) == result);
+    ASSERT_EQ(ctx.eval_depth, 65);
+    ASSERT_EQ(cbm_ts_lsp_test_budget_remaining(), 0);
+    ASSERT_FALSE(cbm_ts_lsp_test_budget_warned());
+    cbm_ts_lsp_test_set_type_budget(-1);
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+    ts_parser_delete(parser);
+    return 0;
+}
+
+TEST(tslsp_eval_limits_memo_hit_first) {
+    return check_eval_limits(0);
+}
+
+TEST(tslsp_eval_limits_depth_can_retry) {
+    return check_eval_limits(1);
+}
+
+TEST(tslsp_eval_limits_descendant_budget_can_retry) {
+    return check_eval_limits(2);
+}
+
 static int check_eval_memo(const char *source, int expected_pings) {
     CBMFileResult *r = extract_ts(source);
     ASSERT_NOT_NULL(r);
@@ -7983,6 +8335,8 @@ SUITE(ts_lsp) {
 
     /* Cross-file resolution */
     RUN_TEST(tslsp_crossfile_method_dispatch);
+    RUN_TEST(tslsp_batch_cross_output_order);
+    RUN_TEST(tslsp_batch_cross_empty_guard);
     RUN_TEST(tslsp_crossfile_new_expression_receiver_issue1354);
     RUN_TEST(tslsp_crossfile_same_name_file_receiver_issue1354);
     RUN_TEST(tslsp_param_property_this_dispatch_issue514);
@@ -8105,7 +8459,16 @@ SUITE(ts_lsp) {
     RUN_TEST(tslsp_registry_population_file_signatures);
     RUN_TEST(tslsp_registry_population_cross_shapes);
     RUN_TEST(tslsp_registry_population_cross_signatures);
+    RUN_TEST(tslsp_cross_selection_project);
+    RUN_TEST(tslsp_cross_selection_overlay);
+    RUN_TEST(tslsp_cross_selection_overlay_module_edges);
+    RUN_TEST(tslsp_project_build_filtered_and_sealed);
+    RUN_TEST(tslsp_project_build_empty_defs);
+    RUN_TEST(tslsp_project_build_unavailable_arena);
     RUN_TEST(tslsp_walk_pending_count_rejects_overflow);
+    RUN_TEST(tslsp_child_collection_mixed_and_empty);
+    RUN_TEST(tslsp_child_collection_wide);
+    RUN_TEST(tslsp_child_collection_no_arena);
     RUN_TEST(tslsp_signature_walk_lookup_scales_linearly);
     RUN_TEST(tslsp_stress_declarations_past_stack_cap);
     RUN_TEST(tslsp_stress_return_past_stack_cap);
@@ -8319,6 +8682,12 @@ SUITE(ts_lsp) {
     RUN_TEST(tslsp_emit_invocations_and_references);
     RUN_TEST(tslsp_emit_unresolved_sites);
     RUN_TEST(tslsp_eval_memo_empty);
+    RUN_TEST(tslsp_eval_limits_memo_hit_first);
+    RUN_TEST(tslsp_eval_limits_depth_can_retry);
+    RUN_TEST(tslsp_eval_limits_descendant_budget_can_retry);
+    RUN_TEST(tslsp_work_budget_defaults);
+    RUN_TEST(tslsp_work_budget_overrides);
+    RUN_TEST(tslsp_work_budget_exhaustion_and_reset);
     RUN_TEST(tslsp_eval_memo_repeated_calls);
     RUN_TEST(tslsp_eval_memo_grows);
 }

@@ -780,7 +780,7 @@ TEST(lsp_ts_inherited_method_lookup) {
  * env-overridable) that skips the too-deep subtree — graceful degradation.
  * These mirror lsp_java_deep_nesting_no_crash: same fixture shape, one per
  * previously-unguarded walker (py_resolve_calls_in, resolve_calls_in_node[go],
- * php_resolve_calls_in_node, kt_resolve_calls_in_node). RED proof: run the
+ * the PHP body walk, kt_resolve_calls_in_node). RED proof: run the
  * suite with CBM_LSP_MAX_WALK_DEPTH set huge (disabling only these caps) and
  * each of these four SIGSEGVs — proving the guard, not the fixture, is what
  * keeps them green. ─── */
@@ -828,7 +828,7 @@ TEST(lsp_go_deep_nesting_no_crash) {
 }
 
 TEST(lsp_php_deep_nesting_no_crash) {
-    /* php_resolve_calls_in_node recurses per nesting level; Java analog. */
+    /* The PHP body walk visits nested statements through cbm_php_visit_file_statement. */
     const int DEPTH = 30000;
     size_t sz = (size_t)DEPTH * 3 + 256;
     char *src = malloc(sz);
