@@ -39,7 +39,6 @@
 
 extern const TSLanguage *tree_sitter_kotlin(void);
 extern void cbm_kotlin_visit_lambda_statement(KotlinLSPContext *ctx, const TSNode *statement);
-extern void cbm_kotlin_process_statement_c(KotlinLSPContext *ctx, TSNode statement);
 extern void cbm_kotlin_process_local_function(
     KotlinLSPContext *ctx, CBMArena *arena, CBMScope **scope, const char **enclosing_func,
     const char *module, const char *package, const CBMType *this_type, const TSNode *declaration);
@@ -3803,7 +3802,7 @@ TEST(ktlsp_local_function_regression) {
     PASS();
 }
 
-TEST(ktlsp_statement_dispatch_parity) {
+TEST(ktlsp_statement_dispatch_regression) {
     const struct {
         const char *statement;
         const char *kind;
@@ -3859,49 +3858,30 @@ TEST(ktlsp_statement_dispatch_parity) {
         bool local = strcmp(kind, "function_declaration") == 0;
         bool property = strcmp(kind, "property_declaration") == 0;
 
-        CBMResolvedCallArray calls[2] = {0};
-        for (size_t impl = 0; impl < sizeof(calls) / sizeof(calls[0]); impl++) {
-            CBMTypeRegistry registry;
-            cbm_registry_init(&registry, &arena);
-            for (size_t j = 0; j < sizeof(funcs) / sizeof(funcs[0]); j++) {
-                cbm_registry_add_func(&registry, funcs[j]);
-            }
-            KotlinLSPContext ctx;
-            kotlin_lsp_init(&ctx, &arena, source, (int)len, &registry, "demo",
-                            "demo.Main", "demo", NULL, &calls[impl]);
-            ctx.enclosing_func_qn = "demo.check";
-            CBMScope *scope = ctx.current_scope;
-            cbm_scope_bind(scope, "x", item_type);
-            cbm_scope_bind_callable(scope, "ref", cbm_type_unknown(), "demo.original");
-            if (impl == 0) {
-                cbm_kotlin_process_statement_c(&ctx, node);
-            } else {
-                cbm_kotlin_visit_lambda_statement(&ctx, &node);
-            }
-            ASSERT_TRUE(ctx.current_scope == scope);
-            ASSERT_STR_EQ("demo.check", ctx.enclosing_func_qn);
-            ASSERT_EQ(2 + (local || property), scope->binding_count);
-            ASSERT_STR_EQ(cases[i].alias, cbm_scope_lookup_callable(scope, "ref"));
-            ASSERT_TRUE(cbm_type_equal(property ? string_type : cbm_type_unknown(),
-                                       cbm_scope_lookup(scope, "item")));
+        CBMResolvedCallArray calls = {0};
+        CBMTypeRegistry registry;
+        cbm_registry_init(&registry, &arena);
+        for (size_t j = 0; j < sizeof(funcs) / sizeof(funcs[0]); j++) {
+            cbm_registry_add_func(&registry, funcs[j]);
         }
-        const CBMResolvedCallArray *c_calls = &calls[0], *actual_calls = &calls[1];
-        ASSERT_EQ(c_calls->count, actual_calls->count);
-        ASSERT_EQ(cases[i].count, actual_calls->count);
-        for (int j = 0; j < actual_calls->count; j++) {
-            const CBMResolvedCall *expected = &c_calls->items[j];
-            const CBMResolvedCall *actual = &actual_calls->items[j];
-            ASSERT_STR_EQ(expected->caller_qn, actual->caller_qn);
-            ASSERT_STR_EQ(expected->callee_qn, actual->callee_qn);
-            ASSERT_STR_EQ(expected->strategy, actual->strategy);
-            ASSERT_STR_EQ(expected->reason, actual->reason);
-            ASSERT_STR_EQ(expected->callee_sig, actual->callee_sig);
-            ASSERT_EQ(expected->kind, actual->kind);
-            ASSERT_EQ(expected->site_start_byte, actual->site_start_byte);
-            ASSERT_EQ(expected->site_end_byte, actual->site_end_byte);
-            ASSERT_EQ(expected->source_origin, actual->source_origin);
-            ASSERT_TRUE(expected->confidence == actual->confidence);
+        KotlinLSPContext ctx;
+        kotlin_lsp_init(&ctx, &arena, source, (int)len, &registry, "demo",
+                        "demo.Main", "demo", NULL, &calls);
+        ctx.enclosing_func_qn = "demo.check";
+        CBMScope *scope = ctx.current_scope;
+        cbm_scope_bind(scope, "x", item_type);
+        cbm_scope_bind_callable(scope, "ref", cbm_type_unknown(), "demo.original");
+        cbm_kotlin_visit_lambda_statement(&ctx, &node);
+        ASSERT_TRUE(ctx.current_scope == scope);
+        ASSERT_STR_EQ("demo.check", ctx.enclosing_func_qn);
+        ASSERT_EQ(2 + (local || property), scope->binding_count);
+        ASSERT_STR_EQ(cases[i].alias, cbm_scope_lookup_callable(scope, "ref"));
+        ASSERT_TRUE(cbm_type_equal(property ? string_type : cbm_type_unknown(),
+                                   cbm_scope_lookup(scope, "item")));
 
+        ASSERT_EQ(cases[i].count, calls.count);
+        for (int j = 0; j < calls.count; j++) {
+            const CBMResolvedCall *actual = &calls.items[j];
             bool method = strcmp(cases[i].targets[j], "demo.Item.work") == 0;
             bool reference = strcmp(cases[i].targets[j], "demo.target") == 0;
             ASSERT_STR_EQ(local ? "demo.check.local" : "demo.check", actual->caller_qn);
@@ -3924,7 +3904,7 @@ TEST(ktlsp_statement_dispatch_parity) {
 /* ── suite registration ────────────────────────────────────── */
 
 SUITE(kotlin_lsp) {
-    RUN_TEST(ktlsp_statement_dispatch_parity);
+    RUN_TEST(ktlsp_statement_dispatch_regression);
     RUN_TEST(ktlsp_local_function_regression);
     RUN_TEST(ktlsp_when_expression_regression);
     RUN_TEST(ktlsp_if_expression_regression);
