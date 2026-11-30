@@ -4831,10 +4831,10 @@ TEST(pylsp_issue1527_long_receiver_chain_is_not_nesting) {
 
 
 static void check_global_invocation(const CBMResolvedCallArray *calls, const char *source,
-                                    const char *site, const char *caller, const char *callee,
+                                    const char *site, size_t length, const char *caller, const char *callee,
                                     int *seen, int *matching) {
     const uint32_t start = (uint32_t)(site - source);
-    const uint32_t end = start + (uint32_t)strcspn(site, "\n");
+    const uint32_t end = start + (uint32_t)length;
     for (int i = 0; i < calls->count; i++) {
         const CBMResolvedCall *row = &calls->items[i];
         if (row->kind != CBM_RESOLVED_INVOCATION || row->site_start_byte != start ||
@@ -4859,17 +4859,32 @@ TEST(pylsp_globals_rebinding) {
         "    def work(self): return 2\n"
         "def Alias(): return Callable()\n"
         "def use(): return Alias().work()\n";
+    const char *construct = strstr(source, "return Callable()");
+    const char *invoke = strstr(source, "return Alias().work()");
+    ASSERT_NOT_NULL(construct);
+    ASSERT_NOT_NULL(invoke);
+    construct += strlen("return ");
+    invoke += strlen("return ");
     CBMFileResult *result = extract_py(source);
     ASSERT_NOT_NULL(result);
-    ASSERT(!result->has_error && !result->lsp_skipped);
-    const char *site = strstr(source, "Alias().work()");
-    ASSERT_NOT_NULL(site);
-    int seen = 0, matching = 0;
-    check_global_invocation(&result->resolved_calls, source, site, "test.main.use",
-                            "test.main.Callable.work", &seen, &matching);
+    bool complete = !result->has_error && !result->lsp_skipped;
+    int constructors = 0, matching_constructors = 0;
+    check_global_invocation(&result->resolved_calls, source, construct, strlen("Callable()"),
+                            "test.main.Alias", "test.main.Callable",
+                            &constructors, &matching_constructors);
+    int calls = 0, matching_calls = 0;
+    check_global_invocation(&result->resolved_calls, source, invoke, strlen("Alias()"),
+                            "test.main.use", "test.main.Alias", &calls, &matching_calls);
+    int methods = 0, matching_methods = 0;
+    check_global_invocation(&result->resolved_calls, source, invoke, strlen("Alias().work()"),
+                            "test.main.use", "test.main.Callable.work", &methods, &matching_methods);
     cbm_free_result(result);
-    ASSERT_EQ(seen, 1);
-    ASSERT_EQ(matching, 1);
+    ASSERT(complete);
+    ASSERT_EQ(constructors, 1);
+    ASSERT_EQ(matching_constructors, 1);
+    ASSERT_EQ(calls, 1);
+    ASSERT_EQ(matching_calls, 1);
+    ASSERT_EQ(methods, 0);
     PASS();
 }
 
@@ -4881,20 +4896,28 @@ TEST(pylsp_globals_wildcard) {
         "shadowed = target()\n"
         "def target(): return 2\n"
         "last = target()\n";
+    const char *assignments[] = {"before = ", "shadowed = ", "last = "};
+    enum { SITES = sizeof(assignments) / sizeof(*assignments) };
+    const char *sites[SITES];
+    for (size_t i = 0; i < SITES; i++) {
+        sites[i] = strstr(source, assignments[i]);
+        ASSERT_NOT_NULL(sites[i]);
+        sites[i] += strlen(assignments[i]);
+    }
     CBMFileResult *result = extract_py(source);
     ASSERT_NOT_NULL(result);
-    ASSERT(!result->has_error && !result->lsp_skipped);
-    const char *assignments[] = {"before = ", "shadowed = ", "last = "};
-    for (size_t i = 0; i < sizeof(assignments) / sizeof(*assignments); i++) {
-        const char *site = strstr(source, assignments[i]);
-        ASSERT_NOT_NULL(site);
-        int seen = 0, matching = 0;
-        check_global_invocation(&result->resolved_calls, source, site + strlen(assignments[i]),
-                                "test.main", "test.main.target", &seen, &matching);
-        ASSERT_EQ(seen, i == 1 ? 0 : 1);
-        ASSERT_EQ(matching, seen);
-    }
+    bool complete = !result->has_error && !result->lsp_skipped;
+    int seen[SITES] = {0};
+    int matching[SITES] = {0};
+    for (size_t i = 0; i < SITES; i++)
+        check_global_invocation(&result->resolved_calls, source, sites[i], strlen("target()"),
+                                "test.main", "test.main.target", &seen[i], &matching[i]);
     cbm_free_result(result);
+    ASSERT(complete);
+    for (size_t i = 0; i < SITES; i++) {
+        ASSERT_EQ(seen[i], i == 0 ? 1 : 0);
+        ASSERT_EQ(matching[i], seen[i]);
+    }
     PASS();
 }
 
