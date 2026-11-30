@@ -9253,6 +9253,24 @@ TEST(rustlsp_local_defs_regression) {
     };
     const int expected_types[] = {0, 3, 0, 0, 2, 3, 0};
     const int expected_functions[] = {0, 0, 1, 2, 4, 3, 2};
+    const struct {
+        const char *name;
+        const char *params[2];
+        const char *returns;
+        const char *trait;
+    } signatures[][4] = {
+        [2] = {{.name = "make", .params = {"u64", "&mut Vec<bool>"}, .returns = "(u64,bool)"}},
+        [3] = {{.name = "no_args"}, {.name = "no_return", .params = {"bool"}}},
+        [4] = {{.name = "required", .params = {"u64"}, .returns = "bool"},
+               {.name = "ready", .returns = "bool"},
+               {.name = "required", .params = {"u64"}, .returns = "bool",
+                .trait = "test.src.main.Runner"},
+               {.name = "build", .returns = "Self"}},
+        [5] = {{.name = "reset"},
+               {.name = "reset"},
+               {.name = "reset", .trait = "test.src.main.left.Reset"}},
+        [6] = {{.name = "duplicate", .returns = "bool"}, {.name = "duplicate", .returns = "u64"}},
+    };
     size_t seen_types = 0, seen_functions = 0;
     for (size_t i = 0; i < sizeof(sources) / sizeof(sources[0]); i++) {
         const char *source = sources[i];
@@ -9289,6 +9307,9 @@ TEST(rustlsp_local_defs_regression) {
             ASSERT_NOT_NULL(row->signature);
             ASSERT_EQ(CBM_TYPE_FUNC, row->signature->kind);
             ASSERT_EQ(-1, row->min_params);
+            ASSERT_LT(functions, expected_functions[i]);
+            ASSERT_STR_EQ(signatures[i][functions].name, row->short_name);
+            ASSERT_STR_EQ(signatures[i][functions].trait, row->impl_trait_qn);
             const CBMDefinition *expected_def = NULL;
             while (next_def < result->defs.count) {
                 const CBMDefinition *def = &result->defs.items[next_def++];
@@ -9300,24 +9321,33 @@ TEST(rustlsp_local_defs_regression) {
             ASSERT_NOT_NULL(expected_def);
             ASSERT_STR_EQ(expected_def->qualified_name, row->qualified_name);
             ASSERT_STR_EQ(expected_def->name, row->short_name);
-            ASSERT_EQ(expected_def->is_abstract, (row->flags & CBM_FUNC_FLAG_RUST_ABSTRACT) != 0);
-            ASSERT_EQ(expected_def->impl_trait != NULL, (row->flags & CBM_FUNC_FLAG_RUST_TRAIT_IMPL) != 0);
+            unsigned int flags = expected_def->is_abstract ? CBM_FUNC_FLAG_RUST_ABSTRACT : 0;
+            if (expected_def->impl_trait) {
+                flags |= CBM_FUNC_FLAG_RUST_TRAIT_IMPL;
+            }
+            ASSERT_EQ(flags, row->flags);
             ASSERT_STR_EQ(strcmp(expected_def->label, "Method") == 0 ? expected_def->parent_class : NULL,
                           row->receiver_type);
-            if (i == 2 && strcmp(row->short_name, "make") == 0) {
-                ASSERT_NOT_NULL(row->signature->data.func.param_types);
-                const CBMType *u64 = cbm_type_builtin(&rust_arena, "u64");
-                const CBMType *boolean = cbm_type_builtin(&rust_arena, "bool");
-                const CBMType *items[] = {u64, boolean};
-                const CBMType *returns[] = {cbm_type_tuple(&rust_arena, items, 2), NULL};
-                ASSERT_TRUE(cbm_type_equal(u64, row->signature->data.func.param_types[0]));
-                ASSERT_TRUE(rustlsp_registry_types_eq(returns, row->signature->data.func.return_types));
-            } else if (i == 6) {
-                ASSERT_STR_EQ("duplicate", row->short_name);
-                const char *type = functions == 0 ? "bool" : "u64";
-                const CBMType *returns[] = {cbm_type_builtin(&rust_arena, type), NULL};
-                ASSERT_TRUE(rustlsp_registry_types_eq(returns, row->signature->data.func.return_types));
+            const CBMType *params[3] = {0};
+            for (size_t p = 0; p < sizeof(signatures[i][functions].params) /
+                                       sizeof(signatures[i][functions].params[0]); p++) {
+                const char *type = signatures[i][functions].params[p];
+                if (type) {
+                    params[p] = cbm_rust_parse_type_text(&rust_arena, type, "test.src.main", NULL);
+                    ASSERT_NOT_NULL(params[p]);
+                }
             }
+            const char *return_text = signatures[i][functions].returns;
+            const CBMType *returns[] = {
+                return_text ? cbm_rust_parse_type_text(&rust_arena, return_text, "test.src.main", NULL)
+                            : NULL,
+                NULL,
+            };
+            ASSERT_NULL(row->signature->data.func.param_names);
+            ASSERT_TRUE(rustlsp_registry_types_eq(params[0] ? params : NULL,
+                                                   row->signature->data.func.param_types));
+            ASSERT_TRUE(rustlsp_registry_types_eq(return_text ? returns : NULL,
+                                                   row->signature->data.func.return_types));
             functions++;
             seen_functions++;
         }
