@@ -7994,10 +7994,14 @@ TEST(tslsp_node_walk_namespace) {
 }
 
 TEST(tslsp_node_walk_nested_block) {
-    return check_node_walk("class A { run(): void {} }\n"
-                           "class B { run(): void {} }\n"
-                           "function go(x: A) { { let x = new B(); x.run(); } x.run(); }",
-                           ".B.run", "x.run()", "lsp_ts_method");
+    const char *source = "class A { run(): void {} }\n"
+                         "class B { run(): void {} }\n"
+                         "function go(x: A) { { let x = new B(); x.run(); } x.run(); }";
+    const TSWalkCall expected[] = {
+        {"test.main.B.run", "x.run()", "lsp_ts_method"},
+        {"test.main.A.run", "x.run()", "lsp_ts_method"},
+    };
+    return check_walk_calls(extract_ts(source), source, "test.main.go", expected, 2);
 }
 
 static int check_file_walk(CBMFileResult *(*extract)(const char *), const char *source,
