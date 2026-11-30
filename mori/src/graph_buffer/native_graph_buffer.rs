@@ -26,6 +26,12 @@ pub(super) struct Edge {
 }
 
 unsafe extern "C" {
+    pub(super) fn cbm_pipeline_file_node(
+        graph: *const c_void,
+        project: *const c_char,
+        path: *const c_char,
+    ) -> *const Node;
+
     pub(super) fn cbm_gbuf_find_by_qn(
         graph: *const c_void,
         qn: *const c_char,
@@ -83,6 +89,17 @@ unsafe extern "C" {
         source: i64,
         target: i64,
         kind: *const c_char,
+        props: *const c_char,
+    ) -> i64;
+
+    pub(super) fn cbm_gbuf_upsert_node(
+        graph: *mut c_void,
+        label: *const c_char,
+        name: *const c_char,
+        qualified_name: *const c_char,
+        file_path: *const c_char,
+        start_line: c_int,
+        end_line: c_int,
         props: *const c_char,
     ) -> i64;
 }
