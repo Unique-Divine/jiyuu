@@ -8046,6 +8046,18 @@ TEST(tslsp_file_walk_module_bindings) {
                            ".Box.run", "box.run()");
 }
 
+TEST(tslsp_file_walk_class_method) {
+    const char *source = "class Box {\n"
+                         "    run(): void {}\n"
+                         "    go(): void { this.run(); this.run(); }\n"
+                         "}";
+    const TSWalkCall expected[] = {
+        {"test.main.Box.run", "this.run()", "lsp_ts_method"},
+        {"test.main.Box.run", "this.run()", "lsp_ts_method"},
+    };
+    return check_walk_calls(extract_ts(source), source, "test.main.Box.go", expected, 2);
+}
+
 TEST(tslsp_file_walk_exported_arrow) {
     return check_file_walk(extract_ts,
                            "class Box { run(): void {} }\n"
@@ -8736,6 +8748,7 @@ SUITE(ts_lsp) {
     RUN_TEST(tslsp_node_walk_nested_block);
     RUN_TEST(tslsp_file_walk_empty_and_dts);
     RUN_TEST(tslsp_file_walk_module_bindings);
+    RUN_TEST(tslsp_file_walk_class_method);
     RUN_TEST(tslsp_file_walk_exported_arrow);
     RUN_TEST(tslsp_file_walk_jsdoc_parameter);
     RUN_TEST(tslsp_callback_walk_bare_parameter);
