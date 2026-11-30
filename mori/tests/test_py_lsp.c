@@ -5942,9 +5942,20 @@ static int check_output_transaction(const char *source, int seeded, int fail_aft
             ASSERT_STR_EQ(syntactic.items[0].callee_name, "prior.carrier");
         }
     } else {
-        ASSERT_GT(resolved.count, seeded);
+        ASSERT_EQ(resolved.count, seeded + 1);
         ASSERT_EQ(syntactic.count, 2);
-        ASSERT(resolved.items[seeded - 1].confidence > 0.1f);
+        const CBMResolvedCall *upgraded = &resolved.items[seeded - 1];
+        uint32_t start = (uint32_t)(occurrence - source);
+        ASSERT_EQ(check_invocation_row(upgraded, "test.main", "test.main.S.__add__",
+                                       start, start + strlen(site)), 0);
+        ASSERT(upgraded->confidence > 0.1f);
+        ASSERT_STR_EQ(upgraded->strategy, "lsp_operator_dunder");
+        const char *constructor = strstr(source, "S()");
+        ASSERT_NOT_NULL(constructor);
+        start = (uint32_t)(constructor - source);
+        ASSERT_EQ(check_invocation_row(&resolved.items[seeded], "test.main", "test.main.S",
+                                       start, start + strlen("S()")), 0);
+        ASSERT_STR_EQ(resolved.items[seeded].strategy, "lsp_constructor");
     }
     if (seeded > 256 && occurrence)
         ASSERT(resolved.items[0].confidence == 0.1f);
