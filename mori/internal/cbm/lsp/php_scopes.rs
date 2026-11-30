@@ -17,9 +17,16 @@ use crate::php_resolver::native::{PhpContext, cbm_php_node_text};
 use crate::php_type_node::cbm_php_parse_type_node;
 
 unsafe extern "C" {
-    fn cbm_scope_push(arena: *mut Arena, parent: *mut c_void) -> *mut c_void;
+    pub(super) fn cbm_scope_push(
+        arena: *mut Arena,
+        parent: *mut c_void,
+    ) -> *mut c_void;
     fn cbm_scope_lookup(scope: *const c_void, name: *const c_char) -> Type;
-    fn cbm_scope_bind(scope: *mut c_void, name: *const c_char, ty: Type);
+    pub(super) fn cbm_scope_bind(
+        scope: *mut c_void,
+        name: *const c_char,
+        ty: Type,
+    );
     fn cbm_arena_strndup(
         arena: *mut c_void,
         text: *const c_char,

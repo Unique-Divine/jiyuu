@@ -20,7 +20,9 @@ const POINTER: u32 = 2;
 /// # Safety
 /// The non-null operator must be a NUL-terminated name.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_binop_trait_method(operator: Name) -> Name {
+pub(super) unsafe extern "C" fn cbm_rust_binop_trait_method(
+    operator: Name,
+) -> Name {
     if operator.is_null() {
         return null();
     }
@@ -44,7 +46,7 @@ unsafe extern "C" fn cbm_rust_binop_trait_method(operator: Name) -> Name {
 /// # Safety
 /// The context, registry, receiver, method, and source node stay live.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_emit_operator(
+pub(super) unsafe extern "C" fn cbm_rust_emit_operator(
     ctx: *mut c_void,
     registry: *const TypeRegistry,
     receiver: Type,
