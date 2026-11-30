@@ -8147,6 +8147,7 @@ TEST(phplsp_statement_bindings) {
         "    $next = new Item(); $next->run();\n"
         "    /** @var Item $annotated */ $annotated = null; $annotated->run();\n"
         "    $next = $unknown; $next->run();\n"
+        "    $key = new Item();\n"
         "    /** @var array<int, Item> $entries */\n"
         "    foreach ($entries as $key => $value) { $key->run(); $value->run(); }\n"
         "    $value->run();\n"
