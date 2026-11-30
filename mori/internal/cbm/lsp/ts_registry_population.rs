@@ -493,7 +493,11 @@ unsafe extern "C" fn cbm_rust_ts_register_cross_defs(
             if (!selection.ts_only || (selection.in_ts_family)(defs, i))
                 && (selection.module.is_null() || {
                     let candidate = (selection.module_of)(defs, i);
-                    let candidate = if candidate.is_null() { c"".as_ptr() } else { candidate };
+                    let candidate = if candidate.is_null() {
+                        c"".as_ptr()
+                    } else {
+                        candidate
+                    };
                     libc::strcmp(candidate, selection.module) == 0
                 })
             {

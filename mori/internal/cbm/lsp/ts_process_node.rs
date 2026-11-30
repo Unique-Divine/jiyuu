@@ -284,7 +284,8 @@ impl Context<'_> {
                 return;
             }
             if self.input.jsx
-                && (kind == c"jsx_element" || kind == c"jsx_self_closing_element")
+                && (kind == c"jsx_element"
+                    || kind == c"jsx_self_closing_element")
             {
                 (self.ops.resolve_jsx)(native, node);
             }
