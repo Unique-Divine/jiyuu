@@ -8070,51 +8070,33 @@ TEST(tslsp_import_storage_closed) {
     return check_import_storage(1, true);
 }
 
-static int check_bindings(const char *source, const char *target, const char *site) {
-    CBMFileResult *result = extract_ts(source);
-    ASSERT_NOT_NULL(result);
-    int matches = 0;
-    for (int i = 0; i < result->resolved_calls.count; i++) {
-        const CBMResolvedCall *a = &result->resolved_calls.items[i];
-        if (a->confidence > 0 && strstr(a->callee_qn, target)) {
-            ASSERT_NOT_NULL(site);
-            const char *start = strstr(source, site);
-            ASSERT_NOT_NULL(start);
-            ASSERT_STR_EQ(a->strategy, "lsp_ts_method");
-            ASSERT_FLOAT_EQ(a->confidence, 0.95f, 0.0);
-            ASSERT_EQ(a->site_start_byte, (uint32_t)(start - source));
-            ASSERT_EQ(a->site_end_byte, a->site_start_byte + (uint32_t)strlen(site));
-            matches++;
-        }
-    }
-    if (!*source)
-        ASSERT_EQ(result->resolved_calls.count, 0);
-    cbm_free_result(result);
-    ASSERT_EQ(matches, site ? 1 : 0);
-    PASS();
-}
-
 TEST(tslsp_bindings_empty) {
-    return check_bindings("", ".Box.run", NULL);
+    return check_walk_calls(extract_ts(""), "", NULL, NULL, 0);
 }
 
 TEST(tslsp_bindings_tuple_declaration) {
-    return check_bindings("class Box { run(): void {} }\n"
-                          "function pair(): [Box, number] { return [new Box(), 42]; }\n"
-                          "function go() { const [b, n] = pair(); b.run(); }",
-                          ".Box.run", "b.run()");
+    const char *source = "class Box { run(): void {} }\n"
+                         "function pair( ): [Box, number] { return [new Box(), 42]; }\n"
+                         "function go() { const [b, n] = pair(); b.run(); }";
+    const TSWalkCall expected[] = {
+        {"test.main.pair", "pair()", "lsp_ts_local"},
+        {"test.main.Box.run", "b.run()", "lsp_ts_method"},
+    };
+    return check_walk_calls(extract_ts(source), source, "test.main.go", expected, 2);
 }
 
 TEST(tslsp_bindings_renamed_inline_parameter) {
-    return check_bindings("class Box { run(): void {} }\n"
-                          "function go({item: b}: {item: Box}) { b.run(); }",
-                          ".Box.run", "b.run()");
+    const char *source = "class Box { run(): void {} }\n"
+                         "function go({item: b}: {item: Box}) { b.run(); }";
+    const TSWalkCall expected[] = {{"test.main.Box.run", "b.run()", "lsp_ts_method"}};
+    return check_walk_calls(extract_ts(source), source, "test.main.go", expected, 1);
 }
 
 TEST(tslsp_bindings_for_of) {
-    return check_bindings("class Box { run(): void {} }\n"
-                          "function go(boxes: Box[]) { for (const b of boxes) { b.run(); } }",
-                          ".Box.run", "b.run()");
+    const char *source = "class Box { run(): void {} }\n"
+                         "function go(boxes: Box[]) { for (const b of boxes) { b.run(); } }";
+    const TSWalkCall expected[] = {{"test.main.Box.run", "b.run()", "lsp_ts_method"}};
+    return check_walk_calls(extract_ts(source), source, "test.main.go", expected, 1);
 }
 
 TEST(tslsp_narrowing_empty) {
