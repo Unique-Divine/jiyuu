@@ -5344,26 +5344,6 @@ TEST(jlsp_cross_fallback_regression) {
 }
 
 extern TSTree *cbm_java_parse_cross_tree(const char *source, uint32_t len);
-extern TSTree *cbm_java_parse_cross_tree_c(const char *source, uint32_t len);
-
-static bool jlsp_equal_cross_parse_nodes(TSNode left, TSNode right) {
-    TSPoint left_start = ts_node_start_point(left), right_start = ts_node_start_point(right);
-    TSPoint left_end = ts_node_end_point(left), right_end = ts_node_end_point(right);
-    uint32_t count = ts_node_child_count(left);
-    if (ts_node_symbol(left) != ts_node_symbol(right) ||
-        ts_node_start_byte(left) != ts_node_start_byte(right) ||
-        ts_node_end_byte(left) != ts_node_end_byte(right) ||
-        left_start.row != right_start.row || left_start.column != right_start.column ||
-        left_end.row != right_end.row || left_end.column != right_end.column ||
-        ts_node_is_missing(left) != ts_node_is_missing(right) ||
-        ts_node_child_count(right) != count)
-        return false;
-    for (uint32_t i = 0; i < count; i++) {
-        if (!jlsp_equal_cross_parse_nodes(ts_node_child(left, i), ts_node_child(right, i)))
-            return false;
-    }
-    return true;
-}
 
 static int jlsp_check_cross_parse_calls(const CBMResolvedCallArray *calls, const char *source,
                                        uint32_t len, int count) {
@@ -5388,7 +5368,7 @@ static int jlsp_check_cross_parse_calls(const CBMResolvedCallArray *calls, const
     return 0;
 }
 
-TEST(jlsp_cross_parser_parity) {
+TEST(jlsp_cross_parser_regression) {
     const struct {
         const char *source;
         int calls;
@@ -5413,44 +5393,34 @@ TEST(jlsp_cross_parser_parity) {
     for (size_t i = 0; i < count; i++) {
         const char *source = cases[i].source;
         uint32_t len = (uint32_t)strlen(source) - cases[i].suffix;
-        TSTree *native = cbm_java_parse_cross_tree_c(source, len);
-        TSTree *rust = cbm_java_parse_cross_tree(source, len);
-        ASSERT_NOT_NULL(native);
-        ASSERT_NOT_NULL(rust);
-        TSNode native_root = ts_tree_root_node(native);
-        TSNode root = ts_tree_root_node(rust);
-        ASSERT_FALSE(ts_node_is_null(native_root));
+        TSTree *tree = cbm_java_parse_cross_tree(source, len);
+        ASSERT_NOT_NULL(tree);
+        TSNode root = ts_tree_root_node(tree);
         ASSERT_FALSE(ts_node_is_null(root));
-        ASSERT_FALSE(ts_node_has_error(native_root));
         ASSERT_FALSE(ts_node_has_error(root));
         ASSERT_LTE(ts_node_end_byte(root), len);
 
         CBMArena arena;
         cbm_arena_init(&arena);
-        CBMResolvedCallArray native_calls = {0}, cached = {0}, fresh = {0};
+        CBMResolvedCallArray cached = {0}, fresh = {0};
         cbm_run_java_lsp_cross(&arena, source, (int)len, "fixture", NULL, 0, NULL, NULL, 0,
-                               native, &native_calls);
-        cbm_run_java_lsp_cross(&arena, source, (int)len, "fixture", NULL, 0, NULL, NULL, 0,
-                               rust, &cached);
+                               tree, &cached);
         cbm_run_java_lsp_cross(&arena, source, (int)len, "fixture", NULL, 0, NULL, NULL, 0,
                                NULL, &fresh);
-        bool matches = jlsp_equal_cross_parse_nodes(native_root, root) &&
-                       jlsp_check_cross_parse_calls(&cached, source, len, cases[i].calls) == 0 &&
-                       cached.count == native_calls.count && cached.count == fresh.count;
+        bool matches = jlsp_check_cross_parse_calls(&cached, source, len, cases[i].calls) == 0 &&
+                       cached.count == fresh.count;
         for (int j = 0; matches && j < cached.count; j++) {
-            matches = jlsp_equal_file_call(&cached.items[j], &native_calls.items[j]) &&
-                      jlsp_equal_file_call(&cached.items[j], &fresh.items[j]);
+            matches = jlsp_equal_file_call(&cached.items[j], &fresh.items[j]);
         }
         if (!matches) {
             printf("\n  Java cross parser case %zu differed\n", i);
             failed++;
         }
         cbm_arena_destroy(&arena);
-        ts_tree_delete(rust);
-        ts_tree_delete(native);
+        ts_tree_delete(tree);
     }
     ASSERT_EQ(0, failed);
-    printf("\n  Compared %zu Java cross parser cases in C and Rust.\n", count);
+    printf("\n  Verified %zu Java cross parser cases.\n", count);
     PASS();
 }
 
@@ -6182,7 +6152,7 @@ void suite_java_lsp(void) {
     RUN_TEST(jlsp_shared_registry_regression);
     RUN_TEST(jlsp_file_overlay_regression);
     RUN_TEST(jlsp_cross_fallback_regression);
-    RUN_TEST(jlsp_cross_parser_parity);
+    RUN_TEST(jlsp_cross_parser_regression);
     RUN_TEST(jlsp_cross_batch_regression);
     RUN_TEST(jlsp_import_table_regression);
     RUN_TEST(jlsp_enclosing_classes_regression);

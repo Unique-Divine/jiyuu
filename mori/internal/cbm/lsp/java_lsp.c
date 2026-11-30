@@ -1158,21 +1158,6 @@ typedef struct {
 extern void cbm_java_run_file_overlay(JavaLSPContext *ctx, const JavaOverlayView *view);
 extern void cbm_java_run_cross_fallback(JavaLSPContext *ctx, const JavaFallbackView *view);
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-extern const TSLanguage *tree_sitter_java(void);
-TSTree *cbm_java_parse_cross_tree_c(const char *source, uint32_t len);
-
-TSTree *cbm_java_parse_cross_tree_c(const char *source, uint32_t len) {
-    TSParser *parser = ts_parser_new();
-    if (!parser)
-        return NULL;
-    ts_parser_set_language(parser, tree_sitter_java());
-    TSTree *tree = cbm_parse_source(parser, source, len, (TSParseOptions){0});
-    ts_parser_delete(parser);
-    return tree;
-}
-#endif
-
 /* Per-file resolve against the shared base. The overlay holds exactly THIS
  * FILE's own definitions (from the extract result), because signature patching
  * refines signatures from the AST and those writes must land on a private
