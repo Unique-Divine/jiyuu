@@ -181,34 +181,31 @@ void java_lsp_init(JavaLSPContext *ctx, CBMArena *arena, const char *source, int
     ctx->debug = (dbg && dbg[0]);
 }
 
+typedef struct {
+    CBMArena *arena;
+    const char ***names;
+    const char ***targets;
+    int **kinds;
+    int *count;
+    int *capacity;
+} JavaImportTable;
+
+extern void cbm_java_append_import(const JavaImportTable *table, const char *name,
+                                   const char *target, int kind);
+
 void java_lsp_add_import(JavaLSPContext *ctx, const char *local_name, const char *target_qn,
                          int kind) {
     if (!ctx || !local_name || !target_qn)
         return;
-    if (ctx->import_count >= ctx->import_cap) {
-        int new_cap = ctx->import_cap == 0 ? 16 : ctx->import_cap * 2;
-        const char **new_names =
-            (const char **)cbm_arena_alloc(ctx->arena, (size_t)new_cap * sizeof(*new_names));
-        const char **new_qns =
-            (const char **)cbm_arena_alloc(ctx->arena, (size_t)new_cap * sizeof(*new_qns));
-        int *new_kinds = (int *)cbm_arena_alloc(ctx->arena, (size_t)new_cap * sizeof(*new_kinds));
-        if (!new_names || !new_qns || !new_kinds)
-            return;
-        if (ctx->import_count > 0) {
-            memcpy(new_names, ctx->import_local_names,
-                   (size_t)ctx->import_count * sizeof(*new_names));
-            memcpy(new_qns, ctx->import_target_qns, (size_t)ctx->import_count * sizeof(*new_qns));
-            memcpy(new_kinds, ctx->import_kinds, (size_t)ctx->import_count * sizeof(*new_kinds));
-        }
-        ctx->import_local_names = new_names;
-        ctx->import_target_qns = new_qns;
-        ctx->import_kinds = new_kinds;
-        ctx->import_cap = new_cap;
-    }
-    ctx->import_local_names[ctx->import_count] = cbm_arena_strdup(ctx->arena, local_name);
-    ctx->import_target_qns[ctx->import_count] = cbm_arena_strdup(ctx->arena, target_qn);
-    ctx->import_kinds[ctx->import_count] = kind;
-    ctx->import_count++;
+    const JavaImportTable table = {
+        .arena = ctx->arena,
+        .names = &ctx->import_local_names,
+        .targets = &ctx->import_target_qns,
+        .kinds = &ctx->import_kinds,
+        .count = &ctx->import_count,
+        .capacity = &ctx->import_cap,
+    };
+    cbm_java_append_import(&table, local_name, target_qn, kind);
 }
 
 /* The imports with this local name, in table order (lsp_name_rows.h): a scan per

@@ -5446,6 +5446,150 @@ TEST(jlsp_cross_batch_regression) {
     PASS();
 }
 
+TEST(jlsp_import_table_regression) {
+    enum { NORMAL, NO_CONTEXT, NO_NAME, NO_TARGET, EMPTY_STRINGS };
+    const char *simple = "class Main { void run(Alias p) { p.hit(); } }";
+    const char *with_static = "class Main { void run(Alias p) { p.hit(); tap(); } }";
+    const char *with_late = "class Main { void run(Alias p, Late l) { p.hit(); l.hit(); tap(); } }";
+    const struct {
+        const char *source;
+        int mode;
+        int appends;
+        int count;
+        int capacity;
+        const char *callees[3];
+        int calls;
+    } cases[] = {
+        {0},
+        {.mode = NO_CONTEXT, .appends = 1},
+        {.mode = NO_NAME, .appends = 1},
+        {.mode = NO_TARGET, .appends = 1},
+        {.mode = EMPTY_STRINGS, .appends = 1, .count = 1, .capacity = 16},
+        {.source = simple, .appends = 1, .count = 1, .capacity = 16,
+         .callees = {"fixture.Peer.hit"}, .calls = 1},
+        {.source = with_static, .appends = 5, .count = 5, .capacity = 16,
+         .callees = {"fixture.Peer.hit", "fixture.Peer.tap"}, .calls = 2},
+        {.source = with_static, .appends = 16, .count = 16, .capacity = 16,
+         .callees = {"fixture.Peer.hit", "fixture.Peer.tap"}, .calls = 2},
+        {.source = with_late, .appends = 17, .count = 17, .capacity = 32,
+         .callees = {"fixture.Peer.hit", "fixture.Other.hit", "fixture.Peer.tap"}, .calls = 3},
+        {.source = with_late, .appends = 33, .count = 33, .capacity = 64,
+         .callees = {"fixture.Peer.hit", "fixture.Other.hit", "fixture.Peer.tap"}, .calls = 3},
+    };
+    typedef struct {
+        const char *name;
+        const char *qn;
+        int kind;
+    } ImportRow;
+    const ImportRow leading[] = {
+        {"Alias", "fixture.Peer", CBM_JAVA_IMPORT_TYPE},
+        {"Alias", "fixture.Other", CBM_JAVA_IMPORT_TYPE},
+        {"tap", "fixture.Peer.tap", CBM_JAVA_IMPORT_STATIC},
+        {"*", "fixture", CBM_JAVA_IMPORT_ON_DEMAND},
+        {"*", "fixture.Peer", CBM_JAVA_IMPORT_STATIC_OD},
+    };
+    CBMLSPDef defs[] = {
+        {.qualified_name = "fixture.Peer", .short_name = "Peer", .label = "Class",
+         .namespace_name = "fixture"},
+        {.qualified_name = "fixture.Other", .short_name = "Other", .label = "Class",
+         .namespace_name = "fixture"},
+        {.qualified_name = "fixture.Peer.hit", .short_name = "hit", .label = "Method",
+         .receiver_type = "fixture.Peer", .return_types = "void"},
+        {.qualified_name = "fixture.Other.hit", .short_name = "hit", .label = "Method",
+         .receiver_type = "fixture.Other", .return_types = "void"},
+        {.qualified_name = "fixture.Peer.tap", .short_name = "tap", .label = "Method",
+         .receiver_type = "fixture.Peer", .return_types = "void"},
+    };
+    CBMArena registry_arena;
+    CBMTypeRegistry registry;
+    cbm_arena_init(&registry_arena);
+    cbm_registry_init(&registry, &registry_arena);
+    cbm_java_register_lsp_defs(&registry_arena, &registry, defs, 5);
+    cbm_registry_finalize(&registry);
+
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT(ts_parser_set_language(parser, tree_sitter_java()));
+    size_t count = sizeof(cases) / sizeof(cases[0]);
+    int failed = 0;
+    for (size_t i = 0; i < count; i++) {
+        const char *source = cases[i].source ? cases[i].source : "class Empty {}";
+        uint32_t len = (uint32_t)strlen(source);
+        TSTree *tree = ts_parser_parse_string(parser, NULL, source, len);
+        ASSERT_NOT_NULL(tree);
+        TSNode root = ts_tree_root_node(tree);
+        ASSERT_FALSE(ts_node_is_null(root));
+        ASSERT_FALSE(ts_node_has_error(root));
+
+        CBMArena arena;
+        cbm_arena_init(&arena);
+        CBMResolvedCallArray calls = {0};
+        JavaLSPContext ctx;
+        java_lsp_init(&ctx, &arena, source, (int)len, &registry, NULL, "fixture", &calls);
+        ImportRow rows[33];
+        int mode = cases[i].mode;
+        int appends = cases[i].appends;
+        bool matches = true;
+        for (int j = 0; j < appends; j++) {
+            if (j == 16 || j == 32) {
+                /* Populate the row index before growing the arrays. */
+                matches &= jlsp_equal_optional_text(java_resolve_type_name(&ctx, "Alias"),
+                                                    "fixture.Peer");
+            }
+            ImportRow row = {"Filler", "fixture.Unused", CBM_JAVA_IMPORT_TYPE};
+            if (j < (int)(sizeof(leading) / sizeof(leading[0])))
+                row = leading[j];
+            if (appends > 16 && j == appends - 1)
+                row = (ImportRow){"Late", "fixture.Other", CBM_JAVA_IMPORT_TYPE};
+            if (mode == NO_NAME)
+                row.name = NULL;
+            if (mode == NO_TARGET)
+                row.qn = NULL;
+            if (mode == EMPTY_STRINGS)
+                row = (ImportRow){"", "", CBM_JAVA_IMPORT_TYPE};
+
+            rows[j] = row;
+            java_lsp_add_import(mode == NO_CONTEXT ? NULL : &ctx, row.name, row.qn, row.kind);
+        }
+        matches &= ctx.import_count == cases[i].count && ctx.import_cap == cases[i].capacity;
+        for (int j = 0; matches && j < ctx.import_count; j++) {
+            matches = jlsp_equal_optional_text(ctx.import_local_names[j], rows[j].name) &&
+                      jlsp_equal_optional_text(ctx.import_target_qns[j], rows[j].qn) &&
+                      ctx.import_kinds[j] == rows[j].kind &&
+                      ctx.import_local_names[j] != rows[j].name &&
+                      ctx.import_target_qns[j] != rows[j].qn;
+        }
+
+        java_lsp_process_file(&ctx, root);
+        matches &= calls.count == cases[i].calls;
+        for (int j = 0; matches && j < calls.count; j++) {
+            const CBMResolvedCall *call = &calls.items[j];
+            bool is_static = strcmp(cases[i].callees[j], "fixture.Peer.tap") == 0;
+            matches = jlsp_equal_optional_text(call->caller_qn, "fixture.Main.run") &&
+                      jlsp_equal_optional_text(call->callee_qn, cases[i].callees[j]) &&
+                      jlsp_equal_optional_text(call->strategy, is_static ? "lsp_static_import" :
+                                                                         "lsp_type_dispatch") &&
+                      call->confidence == (is_static ? 0.92f : 0.95f) &&
+                      call->kind == CBM_RESOLVED_INVOCATION && !call->reason && !call->callee_sig &&
+                      call->source_origin == CBM_SOURCE_ORIGIN_RAW &&
+                      call->site_start_byte < call->site_end_byte && call->site_end_byte <= len &&
+                      (j == 0 || calls.items[j - 1].site_end_byte <= call->site_start_byte);
+        }
+        if (!matches) {
+            printf("\n  Java import table case %zu got %d rows and %d calls, expected %d and %d\n",
+                   i, ctx.import_count, calls.count, cases[i].count, cases[i].calls);
+            failed++;
+        }
+        cbm_arena_destroy(&arena);
+        ts_tree_delete(tree);
+    }
+    ts_parser_delete(parser);
+    cbm_arena_destroy(&registry_arena);
+    ASSERT_EQ(0, failed);
+    printf("\n  Verified %zu Java import table cases.\n", count);
+    PASS();
+}
+
 void suite_java_lsp(void) {
     RUN_TEST(jlsp_type_node_regression);
     RUN_TEST(jlsp_member_lookup_regression);
@@ -5471,6 +5615,7 @@ void suite_java_lsp(void) {
     RUN_TEST(jlsp_file_overlay_regression);
     RUN_TEST(jlsp_cross_fallback_regression);
     RUN_TEST(jlsp_cross_batch_regression);
+    RUN_TEST(jlsp_import_table_regression);
     /* Strings / java.lang */
     RUN_TEST(jlsp_string_length);
     RUN_TEST(jlsp_string_concat_method);
