@@ -16600,6 +16600,96 @@ TEST(clsp_type_name_fallback) {
     PASS();
 }
 
+static void add_clsp_scope_class(CBMTypeRegistry *registry, const char *qualified_name) {
+    const char *dot = strrchr(qualified_name, '.');
+    cbm_registry_add_type(registry, (CBMRegisteredType){
+                                      .qualified_name = qualified_name,
+                                      .short_name = dot ? dot + 1 : qualified_name,
+                                  });
+}
+
+static int check_clsp_scope_class(CLSPContext *ctx, const char *scope, const char *expected) {
+    const char *legacy = cbm_c_lsp_test_resolve_scope_class(ctx, scope, true);
+    const char *resolved = cbm_c_lsp_test_resolve_scope_class(ctx, scope, false);
+    ASSERT_STR_EQ(resolved, legacy);
+    ASSERT_STR_EQ(resolved, expected);
+    return 0;
+}
+
+TEST(clsp_scope_class_exact_and_module_order) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    add_clsp_scope_class(&registry, "Exact");
+    add_clsp_scope_class(&registry, "mod.Exact");
+    add_clsp_scope_class(&registry, "lib.Exact");
+    add_clsp_scope_class(&registry, "mod.ns.Widget");
+    add_clsp_scope_class(&registry, "lib.ns.Widget");
+    add_clsp_scope_class(&registry, "lib.Fallback");
+    cbm_registry_finalize(&registry);
+    CLSPContext ctx = {.arena = &arena, .registry = &registry, .module_qn = "mod"};
+
+    ASSERT_EQ(check_clsp_scope_class(&ctx, "Exact", "Exact"), 0);
+    ASSERT_EQ(check_clsp_scope_class(&ctx, "ns.Widget", "mod.ns.Widget"), 0);
+    ctx.arena = NULL;
+    ASSERT_EQ(check_clsp_scope_class(&ctx, "Fallback", "lib.Fallback"), 0);
+    ASSERT_EQ(check_clsp_scope_class(&ctx, NULL, NULL), 0);
+    ASSERT_EQ(check_clsp_scope_class(&ctx, "", NULL), 0);
+    ctx.registry = NULL;
+    ASSERT_EQ(check_clsp_scope_class(&ctx, "Exact", NULL), 0);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+TEST(clsp_scope_class_segment_suffix) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    add_clsp_scope_class(&registry, "wrong.notns.Widget");
+    add_clsp_scope_class(&registry, "other.Widget");
+    add_clsp_scope_class(&registry, "lib.ns.Widget");
+    add_clsp_scope_class(&registry, "lib.ns.Widget");
+    add_clsp_scope_class(&registry, ".Edge");
+    cbm_registry_finalize(&registry);
+    CLSPContext ctx = {.arena = &arena, .registry = &registry};
+
+    ASSERT_EQ(check_clsp_scope_class(&ctx, "ns.Widget", "lib.ns.Widget"), 0);
+    ASSERT_EQ(check_clsp_scope_class(&ctx, "wrong.ns.Widget", NULL), 0);
+    ASSERT_EQ(check_clsp_scope_class(&ctx, "Edge", ".Edge"), 0);
+    ASSERT_EQ(check_clsp_scope_class(&ctx, "Widget", NULL), 0);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+TEST(clsp_scope_class_overlay_ambiguity) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry base;
+    cbm_registry_init(&base, &arena);
+    add_clsp_scope_class(&base, "lib.ns.Widget");
+    add_clsp_scope_class(&base, "lib.Other");
+    cbm_registry_finalize(&base);
+    base.read_only = true;
+
+    CBMTypeRegistry overlay;
+    cbm_registry_init(&overlay, &arena);
+    overlay.fallback = &base;
+    ASSERT_NOT_NULL(cbm_registry_type_for_update(&overlay, "lib.ns.Widget"));
+    CLSPContext ctx = {.arena = &arena, .registry = &overlay};
+
+    ASSERT_EQ(check_clsp_scope_class(&ctx, "ns.Widget", "lib.ns.Widget"), 0);
+    ASSERT_EQ(check_clsp_scope_class(&ctx, "Other", "lib.Other"), 0);
+    cbm_registry_finalize(&overlay);
+    add_clsp_scope_class(&overlay, "new.ns.Widget");
+    ASSERT_EQ(check_clsp_scope_class(&ctx, "ns.Widget", NULL), 0);
+    ctx.module_qn = "lib";
+    ASSERT_EQ(check_clsp_scope_class(&ctx, "ns.Widget", "lib.ns.Widget"), 0);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
 static int check_clsp_fp_binding(CLSPContext *ctx, const char *name, int expected) {
     ASSERT_EQ(cbm_c_lsp_test_find_fp_binding_index(ctx, name), expected);
     return 0;
@@ -18589,6 +18679,9 @@ SUITE(c_lsp) {
     RUN_TEST(clsp_type_name_local_precedence);
     RUN_TEST(clsp_type_name_registry_order);
     RUN_TEST(clsp_type_name_fallback);
+    RUN_TEST(clsp_scope_class_exact_and_module_order);
+    RUN_TEST(clsp_scope_class_segment_suffix);
+    RUN_TEST(clsp_scope_class_overlay_ambiguity);
     RUN_TEST(clsp_fp_binding_latest_visible_row);
     RUN_TEST(clsp_fp_binding_ordinary_shadow);
     RUN_TEST(clsp_fp_binding_inactive_scope);
