@@ -7995,6 +7995,7 @@ TEST(phplsp_body_walk) {
             !phplookup_same(call->callee_qn, expected[i].callee) ||
             !phplookup_same(call->strategy, strategy) || call->reason || call->callee_sig ||
             call->confidence != confidence || call->kind != kind ||
+            call->source_origin != CBM_SOURCE_ORIGIN_RAW ||
             call->site_start_byte != start || call->site_end_byte != end) {
             printf("\n  PHP body walk row %d: got %s -> %s [%s %.2f %d %u-%u], "
                    "expected %s -> %s [%s %.2f %d %u-%u]\n",
