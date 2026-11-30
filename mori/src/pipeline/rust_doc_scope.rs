@@ -147,7 +147,6 @@ pub(super) struct ImplRow {
 
 #[repr(C)]
 pub(super) struct ImportRow {
-    pub(super) file: c_int,
     pub(super) module: c_int,
     pub(super) vis: u8,
     pub(super) kind: u8,
@@ -493,7 +492,6 @@ impl Reader<'_> {
             return;
         };
         let mut row = ImportRow {
-            file: self.file_id,
             module,
             vis: first_byte(fields.get(2)),
             kind: first_byte(fields.get(3)),
