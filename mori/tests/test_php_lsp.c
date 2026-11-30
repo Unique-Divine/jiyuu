@@ -7875,6 +7875,14 @@ TEST(phplsp_callable_sites) {
                    call->callee_qn ? call->callee_qn : "(null)", call->kind,
                    call->site_start_byte, call->site_end_byte, expected[i].callee,
                    expected[i].kind, start, end);
+            printf("    caller=%s strategy=%s confidence=%.9g reason=%s origin=%d signature=%s\n"
+                   "    expected caller=test.main.walk strategy=%s confidence=%.9g "
+                   "reason=(null) origin=%d signature=(null)\n",
+                   call->caller_qn ? call->caller_qn : "(null)",
+                   call->strategy ? call->strategy : "(null)", call->confidence,
+                   call->reason ? call->reason : "(null)", call->source_origin,
+                   call->callee_sig ? "present" : "(null)", expected[i].strategy,
+                   expected[i].confidence, CBM_SOURCE_ORIGIN_RAW);
             mismatches++;
         }
     }
