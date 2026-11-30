@@ -1588,8 +1588,26 @@ TEST(pylsp_namespace_lookup_reexport) {
     };
     const char *names[] = {"p", "alias"};
     const char *qns[] = {"project.pkg", "project.pkg.alias"};
-    return check_module_lookup(source, "project.use", defs, 2, names, qns, 2,
-                               "project.pkg.child.run", NULL, 2);
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMResolvedCallArray output = {0};
+    ASSERT_EQ(cbm_run_py_lsp_cross_status(&arena, source, (int)(sizeof(source) - 1),
+                                         "project.use", defs, 2, names, qns, 2,
+                                         NULL, &output, NULL), CBM_LSP_COMPLETE);
+    const char *qualified = strstr(source, "p.alias()");
+    const char *bare = strstr(source, "\nalias()");
+    ASSERT_NOT_NULL(qualified);
+    ASSERT_NOT_NULL(bare);
+    uint32_t first = (uint32_t)(qualified - source);
+    uint32_t second = (uint32_t)(bare + 1 - source);
+    const PyResolvedSiteCounts counts = count_invocation_sites(
+        &output, "project.use", "project.pkg.child.run", first, first + (uint32_t)strlen("p.alias()"),
+        second, second + (uint32_t)strlen("alias()"));
+    ASSERT_EQ(counts.target_count, 2);
+    ASSERT_EQ(counts.first_site_count, 1);
+    ASSERT_EQ(counts.second_site_count, 1);
+    cbm_arena_destroy(&arena);
+    PASS();
 }
 
 
