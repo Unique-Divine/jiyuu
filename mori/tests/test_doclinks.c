@@ -1722,7 +1722,7 @@ TEST(doclinks_cs_lexical_lookup) {
     PASS();
 }
 
-TEST(doclinks_cs_hierarchy_rows_parity) {
+TEST(doclinks_cs_hierarchy) {
     char tmp[] = "/tmp/cbm_dlcs_hierarchy_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
     th_write_file(TH_PATH(tmp, "Empty.cs"), "");
@@ -1751,21 +1751,8 @@ TEST(doclinks_cs_hierarchy_rows_parity) {
                   "public class Docs { }\n");
 
     char db[512];
-    char c_db[512];
     snprintf(db, sizeof(db), "%s/hierarchy.db", tmp);
-    snprintf(c_db, sizeof(c_db), "%s/hierarchy-c.db", tmp);
     ASSERT_EQ(dm_index(tmp, db, NULL), 0);
-    cbm_doclink_cs_test_use_c_hierarchy_rows(true);
-    int rc = dm_index(tmp, c_db, NULL);
-    cbm_doclink_cs_test_use_c_hierarchy_rows(false);
-    ASSERT_EQ(rc, 0);
-    char *rust = dm_doclink_state(db);
-    char *c = dm_doclink_state(c_db);
-    ASSERT_NOT_NULL(rust);
-    ASSERT_NOT_NULL(c);
-    ASSERT_STR_EQ(rust, c);
-    free(rust);
-    free(c);
 
     char props[256];
     int n;
@@ -1794,7 +1781,6 @@ TEST(doclinks_cs_hierarchy_rows_parity) {
                           "JOIN doc_link_unresolved b ON a.rowid < b.rowid "
                           "WHERE a.raw = 'OpenLeaf.Absent' AND b.raw = 'Diamond.Absent'";
     ASSERT_EQ(dm_count(db, ordered), 1);
-    ASSERT_EQ(dm_count(c_db, ordered), 1);
     th_cleanup(tmp);
     PASS();
 }
@@ -2820,7 +2806,7 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_cs_member_candidates);
     RUN_TEST(doclinks_cs_declaration_targets);
     RUN_TEST(doclinks_cs_lexical_lookup);
-    RUN_TEST(doclinks_cs_hierarchy_rows_parity);
+    RUN_TEST(doclinks_cs_hierarchy);
     RUN_TEST(doclinks_cs_entity_names);
     RUN_TEST(doclinks_cs_import_indexes);
     RUN_TEST(doclinks_cs_namespaces);

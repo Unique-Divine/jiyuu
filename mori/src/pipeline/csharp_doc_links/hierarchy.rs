@@ -29,10 +29,8 @@ struct BaseApi {
         *const c_char,
         usize,
     ) -> c_int,
-    finish: Option<unsafe extern "C" fn(*mut c_void, c_int, c_int, bool)>,
 }
 
-#[repr(C)]
 struct Parents {
     bases: *const c_int,
     count: c_int,
@@ -52,23 +50,12 @@ impl Parents {
     }
 }
 
-#[repr(C)]
-struct OpennessApi {
-    parents: unsafe extern "C" fn(*const c_void, c_int) -> Parents,
-    mark: unsafe extern "C" fn(*mut c_void, c_int) -> bool,
-}
-
-struct Openness<'a> {
+struct Openness {
     rows: *mut Entity,
-    native: Option<&'a OpennessApi>,
-    index: *mut c_void,
 }
 
-impl Openness<'_> {
+impl Openness {
     fn parents(&self, id: c_int) -> Parents {
-        if let Some(api) = self.native {
-            return unsafe { (api.parents)(self.index, id) };
-        }
         // SAFETY: The build supplies the initialized entity table.
         let row = unsafe { &*self.rows.add(id as usize) };
         Parents {
@@ -80,9 +67,6 @@ impl Openness<'_> {
     }
 
     fn mark(&self, id: c_int) -> bool {
-        if let Some(api) = self.native {
-            return unsafe { (api.mark)(self.index, id) };
-        }
         // SAFETY: The build has exclusive access to the entity being marked.
         let row = unsafe { &mut *self.rows.add(id as usize) };
         let changed = !row.open_any;
@@ -175,23 +159,19 @@ impl BaseLists<'_> {
                 }
             }
             unsafe { ffi_output::written(output, count) };
-            if let Some(finish) = self.api.finish {
-                unsafe { finish(self.work, entity, count as c_int, open) };
-            } else {
-                // SAFETY: The base list is complete and this build owns the row.
-                let row = unsafe { &mut *self.rows.add(entity as usize) };
-                let open = row.open || open;
-                unsafe {
-                    ffi_output::write(&raw mut row.base_count, count as c_int);
-                    ffi_output::write(&raw mut row.open, open);
-                }
+            // SAFETY: The base list is complete and this build owns the row.
+            let row = unsafe { &mut *self.rows.add(entity as usize) };
+            let open = row.open || open;
+            unsafe {
+                ffi_output::write(&raw mut row.base_count, count as c_int);
+                ffi_output::write(&raw mut row.open, open);
             }
         }
         Some(())
     }
 }
 
-fn mark_derived_open(openness: &Openness<'_>, entities: c_int) -> Option<()> {
+fn mark_derived_open(openness: &Openness, entities: c_int) -> Option<()> {
     let count = entities as usize;
     let mut first = zeroes(count + 2)?;
     let mut queue = Vec::new();
@@ -254,16 +234,9 @@ unsafe extern "C" fn mori_cs_doclink_resolve_bases(
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn mori_cs_doclink_spread_open(
-    api: *const OpennessApi,
-    index: *mut c_void,
     rows: *mut Entity,
     entities: c_int,
 ) -> bool {
     // SAFETY: The caller provides all base lists and mutable openness flags.
-    let openness = Openness {
-        rows,
-        native: unsafe { api.as_ref() },
-        index,
-    };
-    mark_derived_open(&openness, entities).is_some()
+    mark_derived_open(&Openness { rows }, entities).is_some()
 }
