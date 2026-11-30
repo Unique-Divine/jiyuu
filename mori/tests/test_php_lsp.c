@@ -9004,6 +9004,53 @@ TEST(phplsp_method_returns) {
     PASS();
 }
 
+TEST(phplsp_class_refinement_walk_limit) {
+    char source[12288] = "<?php\n";
+    size_t len = strlen(source);
+    for (int i = 0; i < 257; i++) {
+        int written = snprintf(source + len, sizeof(source) - len,
+                               "interface I%d extends Root {}\n", i);
+        ASSERT(written > 0 && (size_t)written < sizeof(source) - len);
+        len += (size_t)written;
+    }
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_php_only()));
+    TSTree *tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)len);
+    ASSERT_NOT_NULL(tree);
+    TSNode root = ts_tree_root_node(tree);
+    ASSERT_FALSE(ts_node_has_error(root));
+    ASSERT_GTE(ts_node_named_child_count(root), 257);
+    TSNode first = ts_node_named_child(root, 0);
+    int start = strcmp(ts_node_type(first), "php_tag") == 0 ? 1 : 0;
+
+    char included[32], excluded[32];
+    snprintf(included, sizeof(included), "test.main.I%d", 255 - start);
+    snprintf(excluded, sizeof(excluded), "test.main.I%d", 256 - start);
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry reg;
+    cbm_registry_init(&reg, &arena);
+    phplookup_type(&reg, included, included + strlen("test.main."), NULL, NULL, NULL);
+    phplookup_type(&reg, excluded, excluded + strlen("test.main."), NULL, NULL, NULL);
+    cbm_registry_finalize(&reg);
+    PHPLSPContext ctx;
+    php_lsp_init(&ctx, &arena, source, (int)len, &reg, "test.main", NULL);
+    cbm_php_refine_lsp_registry(&ctx, &reg, root);
+    const CBMRegisteredType *before = cbm_registry_lookup_type(&reg, included);
+    const CBMRegisteredType *after = cbm_registry_lookup_type(&reg, excluded);
+    ASSERT_NOT_NULL(before);
+    ASSERT_NOT_NULL(before->embedded_types);
+    ASSERT_STR_EQ(before->embedded_types[0], "test.main.Root");
+    ASSERT_NULL(before->embedded_types[1]);
+    ASSERT_NOT_NULL(after);
+    ASSERT_NULL(after->embedded_types);
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+    ts_parser_delete(parser);
+    PASS();
+}
+
 TEST(phplsp_class_refinement) {
     static const char source[] =
         "<?php\n"
@@ -9928,6 +9975,7 @@ SUITE(php_lsp) {
     RUN_TEST(phplsp_cross_registration);
     RUN_TEST(phplsp_local_registration);
     RUN_TEST(phplsp_class_refinement);
+    RUN_TEST(phplsp_class_refinement_walk_limit);
     RUN_TEST(phplsp_method_returns);
     RUN_TEST(phplsp_trait_flattening);
     RUN_TEST(phplsp_trait_use_syntax);
