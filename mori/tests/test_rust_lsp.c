@@ -9012,10 +9012,25 @@ TEST(rustlsp_file_walk_regression) {
         rust.syn_calls = &rust_carriers;
         CBMScope *file_scope = rust.current_scope;
         rust_lsp_process_file(&rust, root);
+        const char *declarations[] = {"demo.main.sibling", "demo.main.sibling", "demo.main.other"};
+        size_t declaration_count = i == 1 ? sizeof(declarations) / sizeof(declarations[0]) : 0;
+        size_t seen_declarations = 0;
         for (int j = 0; j < rust_rows.count; j++) {
             const CBMResolvedCall *row = &rust_rows.items[j];
             ASSERT_NOT_NULL(row->caller_qn);
+            if (row->strategy && strcmp(row->strategy, "lsp_mod_decl") == 0) {
+                ASSERT_TRUE(seen_declarations < declaration_count);
+                ASSERT_STR_EQ(declarations[seen_declarations], row->callee_qn);
+                ASSERT_STR_EQ("demo.main", row->caller_qn);
+                ASSERT_EQ(CBM_RESOLVED_INVOCATION, row->kind);
+                ASSERT_TRUE(row->confidence == 0.70f);
+                ASSERT_NULL(row->reason);
+                ASSERT_EQ(0, row->site_start_byte);
+                ASSERT_EQ(0, row->site_end_byte);
+                seen_declarations++;
+            }
         }
+        ASSERT_EQ(declaration_count, seen_declarations);
         const char *modules[] = {"sibling", "other", "inline", "deeper"};
         for (size_t j = 0; j < sizeof(modules) / sizeof(modules[0]); j++) {
             int expected = (i == 1 && j < 2) ? 1 : -1;
