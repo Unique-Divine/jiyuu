@@ -17,7 +17,6 @@ use crate::rust_call_output::{
 use crate::rust_expr_calls::dereference;
 use crate::rust_macro_expand::{
     cbm_rust_expand_user_macro, cbm_rust_resolve_macro_args,
-    cbm_rust_walk_macro_tokens,
 };
 use crate::rust_macro_rules::cbm_rust_visible_macro_definition;
 use crate::rust_operator::{
@@ -229,9 +228,6 @@ impl Body {
                         self.known_macro(node, name);
                     }
                 }
-            }
-            if let Some(args) = node.field(c"arguments") {
-                cbm_rust_walk_macro_tokens(self.ctx, ffi_node(&args));
             }
             ffi_output::write(self.view.macro_origin, previous_origin.0);
             ffi_output::write(self.view.macro_origin_valid, previous_origin.1);
