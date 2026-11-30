@@ -4970,6 +4970,8 @@ TEST(service_pattern_graphql_signature_abi) {
     ASSERT_STR_EQ(kind, "query");
     ASSERT_STR_EQ(name, "Q");
     ASSERT_STR_EQ(cbm_service_pattern_graphql_sig_next(signature), "mutation|M|add,add.id");
+    ASSERT_NULL(cbm_service_pattern_graphql_sig_parts("query|Q\nmutation|M|add", &kind,
+                                                     name, sizeof(name)));
     ASSERT_TRUE(cbm_service_pattern_graphql_sig_has_paths(signature));
 
     char *selected = cbm_service_pattern_graphql_sig_select(signature, "M");
