@@ -1,6 +1,8 @@
 //! Order C# entities by scope and link declarations shared across projects.
 
+mod build;
 mod lookup;
+mod members;
 
 use crate::ffi_output;
 use std::cmp::Ordering;
@@ -13,33 +15,34 @@ const AMBIGUOUS: c_int = -2;
 
 // These layouts match cs_entity_t and cs_named_t in the native index.
 #[repr(C)]
-struct Entity {
+#[derive(Default)]
+pub(super) struct Entity {
     namespace: c_int,
     parent: c_int,
     owner: c_int,
-    twin: c_int,
+    pub(super) twin: c_int,
     used: bool,
     stub: c_int,
     rival_known: bool,
     rival: bool,
     name: *const c_char,
     arity: c_int,
-    kind: u8,
-    declarations: *mut c_void,
-    declaration_count: c_int,
+    pub(super) kind: u8,
+    pub(super) declarations: *mut c_void,
+    pub(super) declaration_count: c_int,
     declaration_capacity: c_int,
     units: *mut c_int,
     unit_count: c_int,
-    bases: *mut c_int,
-    base_count: c_int,
+    pub(super) bases: *mut c_int,
+    pub(super) base_count: c_int,
     binds: *mut c_void,
     full: *mut c_void,
     full_count: c_int,
     full_units: c_int,
     product_full_units: c_int,
-    open: bool,
-    open_any: bool,
-    incomplete: bool,
+    pub(super) open: bool,
+    pub(super) open_any: bool,
+    pub(super) incomplete: bool,
     any_product: bool,
     all_test: bool,
     has_implementation: bool,
@@ -260,7 +263,11 @@ unsafe extern "C" fn mori_cs_doclink_build_named(
         nested,
         nested_count: nested_count as c_int,
     };
-    unsafe { ffi_output::write(out, tables) };
+    unsafe {
+        ffi_output::written(top, top_count);
+        ffi_output::written(nested, nested_count);
+        ffi_output::write(out, tables);
+    }
     true
 }
 
@@ -280,4 +287,5 @@ unsafe extern "C" fn mori_cs_doclink_entity_twins(
     let top = unsafe { initialized(tables.top, tables.top_count) };
     let nested = unsafe { initialized(tables.nested, tables.nested_count) };
     join_twins(entities, top, nested);
+    ffi_output::rows(entities);
 }

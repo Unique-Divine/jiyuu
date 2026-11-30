@@ -12,6 +12,7 @@
 #include "pipeline/pipeline.h"
 #include "pipeline/pipeline_internal.h"
 #include "graph_buffer/graph_buffer.h"
+#include "foundation/log.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -1245,9 +1246,53 @@ TEST(doclinks_cs_node_binding_qn_limit) {
     PASS();
 }
 
-TEST(doclinks_cs_rejected_scope) {
-    CBMFileResult *source = dm_extract("namespace Library { public class Hidden { } }\n",
-                                      CBM_LANG_CSHARP, "Bad.cs");
+static char cs_index_records[2048];
+
+static void capture_cs_index_diagnostics(const char *line) {
+    if (strstr(line, "msg=doc_links.cs.")) {
+        size_t used = strlen(cs_index_records);
+        snprintf(cs_index_records + used, sizeof(cs_index_records) - used, "%s\n", line);
+    }
+}
+
+static bool collect_cs_index_diagnostics(const cbm_doclink_build_in_t *in, int rejected_file,
+                                         cbm_doclink_outcome_t outcomes[4]) {
+    const cbm_doclink_resolver_t *resolver = &cbm_doclink_cs_resolver;
+    CBMLogLevel level = cbm_log_get_level();
+    CBMLogFormat format = cbm_log_get_format();
+    cs_index_records[0] = '\0';
+    cbm_log_set_level(CBM_LOG_INFO);
+    cbm_log_set_format(CBM_LOG_FORMAT_TEXT);
+    cbm_log_set_sink(capture_cs_index_diagnostics);
+    void *index = resolver->build(in);
+    bool built = index != NULL;
+    if (built) {
+        const char *names[] = {"Hidden", "Grüße", "Unseen", "Other"};
+        for (size_t n = 0; n < sizeof(names) / sizeof(names[0]); n++) {
+            if (n == 3 && rejected_file < 0) {
+                break;
+            }
+            const CBMDocLink link = {.raw = names[n], .def_line = 1};
+            resolver->resolve(index, NULL, n == 3 ? rejected_file : 0, &link, in->graph,
+                              &outcomes[n]);
+        }
+        resolver->destroy(index);
+    }
+    cbm_log_set_sink(NULL);
+    cbm_log_set_format(format);
+    cbm_log_set_level(level);
+    return built;
+}
+
+typedef struct {
+    CBMFileResult *source;
+    char *marker;
+    char *empty;
+    cbm_gbuf_t *graph;
+} cs_index_diagnostics_fixture_t;
+
+static int check_cs_index_diagnostics(cs_index_diagnostics_fixture_t *fixture) {
+    CBMFileResult *source = fixture->source;
     ASSERT_NOT_NULL(source);
     ASSERT_NOT_NULL(source->doc_scope);
     char bad_scope[1024];
@@ -1258,14 +1303,26 @@ TEST(doclinks_cs_rejected_scope) {
     ASSERT_LT((size_t)scope_len, sizeof(bad_scope));
 
     const cbm_doclink_resolver_t *resolver = &cbm_doclink_cs_resolver;
-    char *marker = resolver->rejected_scope(bad_scope);
-    char *empty = resolver->rejected_scope("");
+    char *marker = fixture->marker = resolver->rejected_scope(bad_scope);
+    char *empty = fixture->empty = resolver->rejected_scope("");
     ASSERT_NOT_NULL(marker);
     ASSERT_NOT_NULL(empty);
     ASSERT_STR_EQ(marker, "cs1\n!\trejected\nQ\tHidden\nQ\tHidden\nQ\tGrüße\n");
     ASSERT_STR_EQ(empty, "cs1\n!\trejected\n");
-    cbm_free(CBM_MEM_CLASS_OTHER, empty);
-
+    const struct {
+        const char *stored;
+        const char *fresh;
+        int delta;
+    } changes[] = {
+        {marker, marker, CBM_DOCLINK_DELTA_LOCAL},
+        {marker, empty, CBM_DOCLINK_DELTA_GLOBAL},
+        {source->doc_scope, marker, CBM_DOCLINK_DELTA_GLOBAL},
+        {source->doc_scope, source->doc_scope, CBM_DOCLINK_DELTA_LOCAL},
+    };
+    for (size_t i = 0; i < sizeof(changes) / sizeof(changes[0]); i++) {
+        int delta = resolver->scope_delta(changes[i].stored, changes[i].fresh, NULL, NULL);
+        ASSERT_EQ(delta, changes[i].delta);
+    }
     const char *prefix = "cs1\n!\trejected\nQ\t";
     for (size_t len = 512; len <= 513; len++) {
         char bound[550];
@@ -1276,7 +1333,7 @@ TEST(doclinks_cs_rejected_scope) {
         ASSERT_EQ(resolver->scope_accepted(bound), len == 512);
     }
 
-    cbm_gbuf_t *graph = cbm_gbuf_new("p", ".");
+    cbm_gbuf_t *graph = fixture->graph = cbm_gbuf_new("p", ".");
     ASSERT_NOT_NULL(graph);
     const cbm_pipeline_ctx_t ctx = {.project_name = "p"};
     cbm_doclink_file_t files[] = {{.rel_path = "Bad.cs", .scope = bad_scope, .run_file = 1},
@@ -1292,26 +1349,53 @@ TEST(doclinks_cs_rejected_scope) {
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         files[0].scope = cases[i].scope;
         files[0].run_file = cases[i].run_file;
-        void *index = resolver->build(&in);
-        ASSERT_EQ(index != NULL, cases[i].valid);
-        if (!index) {
+        cbm_doclink_outcome_t rust[4] = {0};
+        cbm_doclink_outcome_t c[4] = {0};
+        int rejected_file = i == 0 ? cases[i].run_file : -1;
+        bool built = collect_cs_index_diagnostics(&in, rejected_file, rust);
+        char records[sizeof(cs_index_records)];
+        memcpy(records, cs_index_records, sizeof(records));
+        cbm_doclink_cs_test_use_c_index_diagnostics(true);
+        bool c_built = collect_cs_index_diagnostics(&in, rejected_file, c);
+        cbm_doclink_cs_test_use_c_index_diagnostics(false);
+        ASSERT_EQ(built, cases[i].valid);
+        ASSERT_EQ(c_built, built);
+        ASSERT_STR_EQ(records, cs_index_records);
+        if (!built) {
+            ASSERT_NOT_NULL(strstr(records, "msg=doc_links.cs.error step=scopes "
+                                           "reason=bad_scope file=Bad.cs"));
             continue;
         }
-        const char *names[] = {"Hidden", "Grüße", "Unseen"};
-        for (size_t n = 0; n < sizeof(names) / sizeof(names[0]); n++) {
-            const CBMDocLink link = {.raw = names[n], .def_line = 1};
-            cbm_doclink_outcome_t out = {0};
-            resolver->resolve(index, NULL, 0, &link, graph, &out);
-            ASSERT_EQ(out.kind, CBM_DOCLINK_UNRESOLVED);
-            ASSERT_EQ(out.reason, n < 2 ? CBM_DOCLINK_REASON_GRAPH_GAP : CBM_DOCLINK_REASON_MISSING);
-            ASSERT_NULL(out.target);
+        ASSERT_NOT_NULL(strstr(records, "msg=doc_links.cs.index files=2 "));
+        ASSERT_NOT_NULL(strstr(records, "msg=doc_links.cs.msbuild "));
+        const char *warning =
+            rejected_file >= 0 ? "\nlevel=warn msg=doc_links.cs.rejected_scopes files=1 references=1\n"
+                               : "\nlevel=warn msg=doc_links.cs.rejected_scopes files=1 references=0\n";
+        ASSERT_NOT_NULL(strstr(records, warning));
+        for (size_t n = 0; n < (rejected_file >= 0 ? 4u : 3u); n++) {
+            ASSERT_EQ(rust[n].kind, CBM_DOCLINK_UNRESOLVED);
+            ASSERT_EQ(rust[n].reason,
+                      n == 2 ? CBM_DOCLINK_REASON_MISSING : CBM_DOCLINK_REASON_GRAPH_GAP);
+            ASSERT_NULL(rust[n].target);
+            ASSERT_EQ(rust[n].kind, c[n].kind);
+            ASSERT_EQ(rust[n].reason, c[n].reason);
+            ASSERT_NULL(c[n].target);
         }
-        resolver->destroy(index);
     }
-    cbm_gbuf_free(graph);
-    cbm_free(CBM_MEM_CLASS_OTHER, marker);
-    cbm_free_result(source);
     PASS();
+}
+
+TEST(doclinks_cs_index_diagnostics_parity) {
+    cs_index_diagnostics_fixture_t fixture = {
+        .source = dm_extract("namespace Library { public class Hidden { } }\n", CBM_LANG_CSHARP,
+                             "Bad.cs"),
+    };
+    int result = check_cs_index_diagnostics(&fixture);
+    cbm_gbuf_free(fixture.graph);
+    cbm_free(CBM_MEM_CLASS_OTHER, fixture.empty);
+    cbm_free(CBM_MEM_CLASS_OTHER, fixture.marker);
+    cbm_free_result(fixture.source);
+    return result;
 }
 
 TEST(doclinks_cs_reference_binding) {
@@ -1463,6 +1547,12 @@ TEST(doclinks_cs_signature) {
                   "            /// <summary><see cref=\"V\"/></summary>\n"
                   "            public void Match<V>(T first, U second, V[] third) { }\n"
                   "            public void Match<V>(T first, U second, int[] third) { }\n"
+                  "            public void Empty() { }\n"
+                  "            public void Empty(int value) { }\n"
+                  "            public void Limit(int a, int b, int c, int d, int e, int f,\n"
+                  "                              int g, int h, int i, int j, int k, int l,\n"
+                  "                              int m, int n, int o, int p, int q, int r,\n"
+                  "                              int s, int t, int u, int v, int w, int x) { }\n"
                   "        }\n"
                   "    }\n"
                   "}\n");
@@ -1472,6 +1562,10 @@ TEST(doclinks_cs_signature) {
                   "/// <see cref=\"M:Library.Box`1.Nested`1.Match``1(`0,`1,``0[])\"/>\n"
                   "/// <see cref=\"M:Library.Box`1.Nested`1.Match``1(`1,`0,``0[])\"/>\n"
                   "/// <see cref=\"Box{X}.Nested{Y}.Match{Z}(X,Y,Z)\"/>\n"
+                  "/// <see cref=\"Box{X}.Nested{Y}.Match{Z}(X,Y)\"/>\n"
+                  "/// <see cref=\"Box{X}.Nested{Y}.Empty()\"/>\n"
+                  "/// <see cref=\"Box{X}.Nested{Y}.Limit(int,int,int,int,int,int,int,int,"
+                  "int,int,int,int,int,int,int,int,int,int,int,int,int,int,int,int)\"/>\n"
                   "/// </summary>\n"
                   "public class Docs { }\n");
 
@@ -1485,6 +1579,13 @@ TEST(doclinks_cs_signature) {
     ASSERT_EQ(n, 1);
     ASSERT_NOT_NULL(strstr(props, "\"count\":2"));
     ASSERT_NOT_NULL(strstr(props, "\"line\":2"));
+    dm_edge(db, "Docs.Docs", "Target.Box.Nested.Empty", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    dm_edge(db, "Docs.Docs", "Target.Box.Nested.Limit", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    char reason[80];
+    dm_row(db, "Docs.cs", "Box{X}.Nested{Y}.Match{Z}(X,Y)", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "missing");
     const char *ordered = "SELECT count(*) FROM doc_link_unresolved a "
                           "JOIN doc_link_unresolved b ON a.rowid < b.rowid "
                           "WHERE a.raw = 'M:Library.Box`1.Nested`1.Match``1(`1,`0,``0[])' "
@@ -1635,7 +1736,8 @@ TEST(doclinks_cs_lexical_lookup) {
     th_write_file(TH_PATH(tmp, "app/Globals.cs"),
                   "global using Library;\n"
                   "global using static Library.Tools;\n"
-                  "global using GlobalPick = Library.Target;\n");
+                  "global using GlobalPick = Library.Target;\n"
+                  "global using RootPick = Library.Target;\n");
     th_write_file(TH_PATH(tmp, "lib/Targets.cs"),
                   "namespace Library {\n"
                   "    public class Target { }\n"
@@ -1645,6 +1747,7 @@ TEST(doclinks_cs_lexical_lookup) {
     th_write_file(TH_PATH(tmp, "tests/Target.cs"),
                   "namespace Client.Scope { public class Target { } }\n");
     th_write_file(TH_PATH(tmp, "app/Docs.cs"),
+                  "using RootPick = Library.Other;\n"
                   "namespace Client.Scope {\n"
                   "    using LocalPick = Library.Other;\n"
                   "    using Collision = Library.Other;\n"
@@ -1652,6 +1755,7 @@ TEST(doclinks_cs_lexical_lookup) {
                   "    /// <summary><see cref=\"GlobalPick\"/> <see cref=\"LocalPick\"/>\n"
                   "    /// <see cref=\"Target\"/> <see cref=\"Value\"/>\n"
                   "    /// <see cref=\"Collision\"/> <see cref=\"Unavailable\"/></summary>\n"
+                  "    /// <see cref=\"RootPick\"/>\n"
                   "    public class Docs<T> {\n"
                   "        /// <summary><see cref=\"T\"/> <see cref=\"U\"/></summary>\n"
                   "        public void Read<U>() { }\n"
@@ -1676,6 +1780,8 @@ TEST(doclinks_cs_lexical_lookup) {
     ASSERT_STR_EQ(reason, "ambiguous");
     dm_row(db, "app/Docs.cs", "Unavailable", reason, sizeof(reason), NULL, 0);
     ASSERT_STR_EQ(reason, "missing");
+    dm_row(db, "app/Docs.cs", "RootPick", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "ambiguous");
     const char *ordered = "SELECT count(*) FROM doc_link_unresolved a "
                           "JOIN doc_link_unresolved b ON a.rowid < b.rowid "
                           "WHERE a.raw = 'Collision' AND b.raw = 'Unavailable'";
@@ -1698,15 +1804,41 @@ TEST(doclinks_cs_hierarchy) {
                   "    public class OpenLeaf : OpenMid { }\n"
                   "    public class ClosedRoot { }\n"
                   "    public class ClosedLeaf : ClosedRoot { }\n"
+                  "    public partial class Split : ClosedRoot { }\n"
+                  "    public partial class Quiet : ClosedRoot { }\n"
                   "    public class LoopA : LoopB { }\n"
                   "    public class LoopB : LoopA, ThirdParty.Marker { }\n"
                   "    public class SelfRoot : SelfRoot { }\n"
+                  "    public interface OpenContract : ThirdParty.IMissing { }\n"
+                  "    public interface ViaFirst : OpenContract { }\n"
+                  "    public interface ViaSecond : OpenContract { }\n"
+                  "    public interface Diamond : ViaFirst, ViaSecond { }\n"
+                  "    public class Container {\n"
+                  "        public class OpenRoot { }\n"
+                  "        public class NestedLeaf : OpenRoot { }\n"
+                  "        public class GlobalLeaf : global::Library.OpenRoot { }\n"
+                  "    }\n"
+                  "}\n"
+                  "namespace Consumers {\n"
+                  "    using Parent = global::Library.ClosedRoot;\n"
+                  "    public class AliasLeaf : Parent { }\n"
+                  "}\n");
+    th_write_file(TH_PATH(tmp, "ZParts.cs"),
+                  "namespace Library {\n"
+                  "    using Contract = global::Library.OpenContract;\n"
+                  "    public partial class Split : Contract { }\n"
+                  "    public partial class Quiet { }\n"
                   "}\n");
     th_write_file(TH_PATH(tmp, "Docs.cs"),
                   "using Library;\n"
                   "/// <summary><see cref=\"OpenLeaf\"/> <see cref=\"ClosedLeaf\"/>\n"
                   "/// <see cref=\"OpenLeaf.Absent\"/> <see cref=\"ClosedLeaf.Absent\"/>\n"
-                  "/// <see cref=\"LoopA.Absent\"/> <see cref=\"SelfRoot.Absent\"/></summary>\n"
+                  "/// <see cref=\"LoopA.Absent\"/> <see cref=\"SelfRoot.Absent\"/>\n"
+                  "/// <see cref=\"Diamond\"/> <see cref=\"Diamond.Absent\"/>\n"
+                  "/// <see cref=\"Container.NestedLeaf.Absent\"/>\n"
+                  "/// <see cref=\"Container.GlobalLeaf.Absent\"/>\n"
+                  "/// <see cref=\"Consumers.AliasLeaf.Absent\"/>\n"
+                  "/// <see cref=\"Split.Absent\"/> <see cref=\"Quiet.Absent\"/></summary>\n"
                   "public class Docs { }\n");
 
     char db[512];
@@ -1719,6 +1851,8 @@ TEST(doclinks_cs_hierarchy) {
     ASSERT_EQ(n, 1);
     dm_edge(db, "Docs.Docs", "Types.ClosedLeaf", props, sizeof(props), &n);
     ASSERT_EQ(n, 1);
+    dm_edge(db, "Docs.Docs", "Types.Diamond", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
     const struct {
         const char *raw;
         const char *reason;
@@ -1727,12 +1861,22 @@ TEST(doclinks_cs_hierarchy) {
         {"ClosedLeaf.Absent", "missing"},
         {"LoopA.Absent", "external"},
         {"SelfRoot.Absent", "missing"},
+        {"Diamond.Absent", "external"},
+        {"Container.NestedLeaf.Absent", "missing"},
+        {"Container.GlobalLeaf.Absent", "external"},
+        {"Consumers.AliasLeaf.Absent", "missing"},
+        {"Split.Absent", "external"},
+        {"Quiet.Absent", "missing"},
     };
     char reason[80];
     for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
         dm_row(db, "Docs.cs", rows[i].raw, reason, sizeof(reason), NULL, 0);
         ASSERT_STR_EQ(reason, rows[i].reason);
     }
+    const char *ordered = "SELECT count(*) FROM doc_link_unresolved a "
+                          "JOIN doc_link_unresolved b ON a.rowid < b.rowid "
+                          "WHERE a.raw = 'OpenLeaf.Absent' AND b.raw = 'Diamond.Absent'";
+    ASSERT_EQ(dm_count(db, ordered), 1);
     th_cleanup(tmp);
     PASS();
 }
@@ -1836,6 +1980,950 @@ TEST(doclinks_cs_import_indexes) {
     PASS();
 }
 
+TEST(doclinks_cs_namespaces) {
+    char tmp[] = "/tmp/cbm_dlcs_namespaces_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    th_write_file(TH_PATH(tmp, "Empty.cs"), "");
+    FILE *rows = fopen(TH_PATH(tmp, "Rows.cs"), "w");
+    ASSERT_NOT_NULL(rows);
+    for (int i = 0; i < 260; i++) {
+        fprintf(rows, "namespace Catalog.Row%d { public class Item%d { } }\n", i, i);
+    }
+    ASSERT_EQ(fclose(rows), 0);
+    th_write_file(TH_PATH(tmp, "One.cs"),
+                  "namespace Catalog.Shared { public class Thing { } }\n");
+    th_write_file(TH_PATH(tmp, "Two.cs"),
+                  "namespace Catalog.Shared { public class Other { } }\n"
+                  "namespace Catalog.Grüße { public class NonAscii { } }\n");
+    th_write_file(TH_PATH(tmp, "tests/Hidden.cs"),
+                  "namespace Catalog.Tests { public class Hidden { } }\n");
+    th_write_file(TH_PATH(tmp, "System.cs"),
+                  "namespace System { public class FrameworkMarker { } }\n");
+    th_write_file(TH_PATH(tmp, "Docs.cs"),
+                  "using Alias = Catalog.Shared;\n"
+                  "using System;\n"
+                  "/// <summary><see cref=\"Catalog.Row0.Item0\"/>\n"
+                  "/// <see cref=\"Catalog.Row259.Item259\"/> <see cref=\"Alias.Thing\"/>\n"
+                  "/// <see cref=\"global::Catalog.Shared.Other\"/>\n"
+                  "/// <see cref=\"Catalog.Grüße.NonAscii\"/> <see cref=\"Catalog.Tests.Hidden\"/>\n"
+                  "/// <see cref=\"Catalog.Absent\"/> <see cref=\"System.Absent\"/>\n"
+                  "/// <see cref=\"FrameworkMarker\"/> <see cref=\"UnqualifiedMissing\"/>\n"
+                  "/// <see cref=\"Catalog.Row1.Absent\"/></summary>\n"
+                  "public class Docs { }\n");
+
+    char db[512];
+    snprintf(db, sizeof(db), "%s/namespaces.db", tmp);
+    ASSERT_EQ(dm_index(tmp, db, NULL), 0);
+
+    char props[256];
+    int n;
+    const char *targets[] = {
+        "Rows.Item0", "Rows.Item259", "One.Thing", "Two.Other", "Two.NonAscii",
+        "System.FrameworkMarker",
+    };
+    for (size_t i = 0; i < sizeof(targets) / sizeof(targets[0]); i++) {
+        dm_edge(db, "Docs.Docs", targets[i], props, sizeof(props), &n);
+        ASSERT_EQ(n, 1);
+    }
+    char reason[80];
+    dm_row(db, "Docs.cs", "Catalog.Tests.Hidden", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "test_only_target");
+    dm_row(db, "Docs.cs", "Catalog.Row1.Absent", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "missing");
+    const char *open_names[] = {"Catalog.Absent", "System.Absent", "UnqualifiedMissing"};
+    for (size_t i = 0; i < sizeof(open_names) / sizeof(open_names[0]); i++) {
+        dm_row(db, "Docs.cs", open_names[i], reason, sizeof(reason), NULL, 0);
+        ASSERT_STR_EQ(reason, "external");
+    }
+    th_cleanup(tmp);
+    PASS();
+}
+
+TEST(doclinks_cs_member_index) {
+    char tmp[] = "/tmp/cbm_dlcs_member_index_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    th_write_file(TH_PATH(tmp, "Empty.cs"), "");
+    th_write_file(TH_PATH(tmp, "library/Lib.csproj"),
+                  "<Project Sdk=\"Microsoft.NET.Sdk\">\n</Project>\n");
+    th_write_file(TH_PATH(tmp, "shared/Core.cs"),
+                  "namespace Library {\n"
+                  "    public partial class Wrap { public void Shared() { } }\n"
+                  "    /// <summary><see cref=\"Wrap.Shared()\"/> <see cref=\"Wrap.Extra()\"/>\n"
+                  "    /// <see cref=\"Wrap.Nested\"/></summary>\n"
+                  "    public class UsesShared { }\n"
+                  "}\n");
+    th_write_file(TH_PATH(tmp, "library/Own.cs"),
+                  "namespace Library {\n"
+                  "    public interface IHidden { void Hidden(); }\n"
+                  "    public partial class Wrap : IHidden {\n"
+                  "        public void Extra(int value) { }\n"
+                  "        public void Extra() { }\n"
+                  "        public class Nested { }\n"
+                  "        void IHidden.Hidden() { }\n"
+                  "        public static Wrap operator +(Wrap a, Wrap b) { return a; }\n"
+                  "    }\n"
+                  "    /// <summary><see cref=\"Wrap.Shared()\"/> <see cref=\"Wrap.Extra()\"/>\n"
+                  "    /// <see cref=\"Wrap.Nested\"/> <see cref=\"Wrap.Hidden\"/>\n"
+                  "    /// <see cref=\"Wrap.operator +\"/></summary>\n"
+                  "    public class UsesOwn { }\n"
+                  "}\n");
+
+    char db[512];
+    snprintf(db, sizeof(db), "%s/member-index.db", tmp);
+    ASSERT_EQ(dm_index(tmp, db, NULL), 0);
+
+    char props[256];
+    int n;
+    dm_edge(db, "Core.UsesShared", "Core.Wrap.Shared", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    dm_edge(db, "Own.UsesOwn", "Core.Wrap.Shared", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    dm_edge(db, "Own.UsesOwn", "Own.Wrap.Extra", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    dm_edge(db, "Own.UsesOwn", "Own.Wrap.Nested", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    char reason[80];
+    dm_row(db, "shared/Core.cs", "Wrap.Extra()", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "ambiguous");
+    dm_row(db, "shared/Core.cs", "Wrap.Nested", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "ambiguous");
+    dm_row(db, "library/Own.cs", "Wrap.Hidden", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "missing");
+    dm_row(db, "library/Own.cs", "Wrap.operator +", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "graph_gap");
+    th_cleanup(tmp);
+    PASS();
+}
+
+TEST(doclinks_cs_units) {
+    char tmp[] = "/tmp/cbm_dlcs_units_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    const char project[] = "<Project Sdk=\"Microsoft.NET.Sdk\">\n</Project>\n";
+    th_write_file(TH_PATH(tmp, "kit/a/Kit.csproj"), project);
+    th_write_file(TH_PATH(tmp, "kit/b/Kit.csproj"), project);
+    th_write_file(TH_PATH(tmp, "kit/ref/Kit.csproj"), project);
+    th_write_file(TH_PATH(tmp, "app/App.csproj"), project);
+    th_write_file(TH_PATH(tmp, "app/Empty.cs"), "");
+    th_write_file(TH_PATH(tmp, "kit/a/Impl.cs"),
+                  "namespace Library { public class Widget { public void Work() { } } }\n");
+    th_write_file(TH_PATH(tmp, "kit/b/Impl.cs"),
+                  "namespace Library { public class Widget { public void Work() { } } }\n");
+    th_write_file(TH_PATH(tmp, "kit/ref/Stubs.cs"),
+                  "namespace Library {\n"
+                  "    public class Widget { public void StubOnly() { } }\n"
+                  "}\n");
+    th_write_file(TH_PATH(tmp, "kit/a/sub/Docs.cs"),
+                  "/// <summary><see cref=\"Library.Widget\"/>\n"
+                  "/// <see cref=\"Library.Widget.Work()\"/>\n"
+                  "/// <see cref=\"Library.Widget.StubOnly()\"/></summary>\n"
+                  "public class Docs { }\n");
+    th_write_file(TH_PATH(tmp, "app/Outside.cs"),
+                  "/// <summary><see cref=\"Library.Widget\"/>\n"
+                  "/// <see cref=\"Library.Widget.Work()\"/></summary>\n"
+                  "public class Outside { }\n");
+    th_write_file(TH_PATH(tmp, "shared/a/Defs.cs"),
+                  "namespace Library { public class Shared { } }\n");
+    th_write_file(TH_PATH(tmp, "shared/b/sub/Use.cs"),
+                  "/// <summary><see cref=\"Library.Shared\"/></summary>\n"
+                  "public class Use { }\n");
+
+    char db[512];
+    snprintf(db, sizeof(db), "%s/units.db", tmp);
+    ASSERT_EQ(dm_index(tmp, db, NULL), 0);
+
+    char props[256];
+    int n;
+    dm_edge(db, "sub.Docs.Docs", "a.Impl.Widget", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    dm_edge(db, "sub.Docs.Docs", "a.Impl.Widget.Work", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    dm_edge(db, "sub.Docs.Docs", "ref.Stubs.Widget.StubOnly", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    dm_edge(db, "sub.Use.Use", "a.Defs.Shared", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    char reason[80];
+    dm_row(db, "app/Outside.cs", "Library.Widget", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "ambiguous");
+    dm_row(db, "app/Outside.cs", "Library.Widget.Work()", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "ambiguous");
+    th_cleanup(tmp);
+    PASS();
+}
+
+TEST(doclinks_cs_entity_build) {
+    char tmp[] = "/tmp/cbm_dlcs_entity_build_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    const char project[] = "<Project Sdk=\"Microsoft.NET.Sdk\">\n</Project>\n";
+    th_write_file(TH_PATH(tmp, "kit/Kit.csproj"), project);
+    th_write_file(TH_PATH(tmp, "other/Kit.csproj"), project);
+    th_write_file(TH_PATH(tmp, "Empty.cs"), "");
+    th_write_file(TH_PATH(tmp, "shared/First.cs"),
+                  "namespace Company {\n"
+                  "    public partial class Tool {\n"
+                  "        public class Nested<T> { }\n"
+                  "        public void Shared() { }\n"
+                  "    }\n"
+                  "}\n");
+    th_write_file(TH_PATH(tmp, "shared/Second.cs"),
+                  "namespace Company { public class Tool { public void Extra() { } } }\n");
+    th_write_file(TH_PATH(tmp, "kit/Defs.cs"),
+                  "namespace Company { public partial class Tool { } public class Variant { } }\n");
+    th_write_file(TH_PATH(tmp, "other/Defs.cs"),
+                  "namespace Company { public class Variant { } }\n");
+    th_write_file(TH_PATH(tmp, "kit/Docs.cs"),
+                  "/// <summary><see cref=\"Company.Tool.Shared()\"/>\n"
+                  "/// <see cref=\"Company.Tool.Extra()\"/> <see cref=\"Company.Tool.Nested{T}\"/>\n"
+                  "/// <see cref=\"Company.Variant\"/></summary>\n"
+                  "public class Docs { }\n");
+    th_write_file(TH_PATH(tmp, "outside/Uses.cs"),
+                  "/// <summary><see cref=\"Company.Variant\"/></summary>\n"
+                  "public class Uses { }\n");
+
+    char db[512];
+    snprintf(db, sizeof(db), "%s/entities.db", tmp);
+    ASSERT_EQ(dm_index(tmp, db, NULL), 0);
+
+    char props[256];
+    int n;
+    const char *targets[] = {
+        "First.Tool.Shared", "Second.Tool.Extra", "First.Tool.Nested", "kit.Defs.Variant",
+    };
+    for (size_t i = 0; i < sizeof(targets) / sizeof(targets[0]); i++) {
+        dm_edge(db, "kit.Docs.Docs", targets[i], props, sizeof(props), &n);
+        ASSERT_EQ(n, 1);
+    }
+    char reason[80];
+    dm_row(db, "outside/Uses.cs", "Company.Variant", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "ambiguous");
+    th_cleanup(tmp);
+    PASS();
+}
+
+TEST(doclinks_cs_using_resolution) {
+    char tmp[] = "/tmp/cbm_dlcs_using_resolution_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    th_write_file(TH_PATH(tmp, "App.csproj"),
+                  "<Project Sdk=\"Microsoft.NET.Sdk\">\n</Project>\n");
+    th_write_file(TH_PATH(tmp, "Empty.cs"), "");
+    th_write_file(TH_PATH(tmp, "Defs.cs"),
+                  "namespace Lib {\n"
+                  "    public class Target : External.Ancestor { }\n"
+                  "    public static class Statics { public static int Value; }\n"
+                  "}\n");
+    th_write_file(TH_PATH(tmp, "Globals.cs"),
+                  "global using Base = global::Lib;\n"
+                  "global using static Lib.Statics;\n");
+    th_write_file(TH_PATH(tmp, "tests/Only.cs"),
+                  "namespace TestLibrary { public class Helper { } }\n");
+    th_write_file(TH_PATH(tmp, "tests/Docs.cs"),
+                  "/// <see cref=\"global::TestLibrary.Helper\"/>\n"
+                  "public class TestDoc { }\n");
+    th_write_file(TH_PATH(tmp, "Use.cs"),
+                  "using FilePick = Lib.Target;\n"
+                  "/// <see cref=\"FilePick\"/>\n"
+                  "public class FileDoc { }\n"
+                  "namespace App {\n"
+                  "    using Parent = Lib;\n"
+                  "    namespace Child {\n"
+                  "        using Pick = Parent.Target;\n"
+                  "        using Again = Base.Target;\n"
+                  "        /// <see cref=\"Pick\"/> <see cref=\"Again\"/> <see cref=\"Value\"/>\n"
+                  "        /// <see cref=\"Use.Absent\"/>\n"
+                  "        /// <see cref=\"global::TestLibrary.Helper\"/>\n"
+                  "        public class Use : Pick { }\n"
+                  "    }\n"
+                  "    namespace Sibling {\n"
+                  "        using Parent = Unavailable;\n"
+                  "        using Decoy = Parent.Target;\n"
+                  "        /// <see cref=\"Decoy\"/> <see cref=\"Parent\"/>\n"
+                  "        public class Mask { }\n"
+                  "    }\n"
+                  "}\n");
+
+    char db[512];
+    snprintf(db, sizeof(db), "%s/usings.db", tmp);
+    ASSERT_EQ(dm_index(tmp, db, NULL), 0);
+
+    char props[256];
+    int n;
+    dm_edge(db, "Use.FileDoc", "Defs.Target", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    dm_edge(db, "Use.Use", "Defs.Target", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    ASSERT_NOT_NULL(strstr(props, "\"count\":2"));
+    dm_edge(db, "Use.Use", "Defs.Statics.Value", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    dm_edge(db, "Use.Mask", "Defs.Target", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    dm_edge(db, "Docs.TestDoc", "Only.Helper", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    char reason[80];
+    dm_row(db, "Use.cs", "Parent", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "external");
+    dm_row(db, "Use.cs", "Use.Absent", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "external");
+    dm_row(db, "Use.cs", "global::TestLibrary.Helper", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "test_only_target");
+    const char *ordered = "SELECT count(*) FROM doc_link_unresolved a "
+                          "JOIN doc_link_unresolved b ON a.rowid < b.rowid "
+                          "WHERE a.raw = 'Use.Absent' AND b.raw = 'global::TestLibrary.Helper'";
+    ASSERT_EQ(dm_count(db, ordered), 1);
+    th_cleanup(tmp);
+    PASS();
+}
+
+TEST(doclinks_cs_scope_transaction) {
+    const char *paths[] = {"a/tests/Hidden.cs", "b/Bad.cs", "c/Repair.cs"};
+    const char *texts[] = {
+        "namespace Hidden { public class Target { } }\n",
+        "namespace Hidden { public class Rejected { } }\n"
+        "namespace Ghost { public class Lost { } }\n",
+        "namespace Other { public class Helper { } }\n"
+        "namespace Ghost { public class Restored { } }\n",
+    };
+    CBMFileResult *results[3];
+    for (size_t i = 0; i < sizeof(results) / sizeof(results[0]); i++) {
+        results[i] = dm_extract(texts[i], CBM_LANG_CSHARP, paths[i]);
+        ASSERT_NOT_NULL(results[i]);
+        ASSERT_NOT_NULL(results[i]->doc_scope);
+    }
+    // The bad outer index is decoded after the preceding namespaces and types.
+    char bad_scope[1024];
+    int len = snprintf(bad_scope, sizeof(bad_scope), "%sT\t0\t1\t1\tc\t99\tBroken\t\t\n",
+                       results[1]->doc_scope);
+    ASSERT_GT(len, 0);
+    ASSERT_LT((size_t)len, sizeof(bad_scope));
+
+    cbm_gbuf_t *graph = cbm_gbuf_new("p", ".");
+    ASSERT_NOT_NULL(graph);
+    ASSERT_GT(cbm_gbuf_upsert_node(graph, "Class", "Target", "p.a.tests.Hidden.Target",
+                                  paths[0], 1, 1, NULL), 0);
+    ASSERT_GT(cbm_gbuf_upsert_node(graph, "Class", "Restored", "p.c.Repair.Restored",
+                                  paths[2], 2, 2, NULL), 0);
+    const cbm_pipeline_ctx_t ctx = {.project_name = "p"};
+    cbm_doclink_file_t files[] = {
+        {.rel_path = paths[0], .scope = results[0]->doc_scope, .run_file = 0},
+        {.rel_path = paths[1], .scope = bad_scope, .run_file = 1},
+        {.rel_path = paths[2], .scope = results[2]->doc_scope, .run_file = 2},
+        {.rel_path = "Docs.cs", .run_file = 3},
+    };
+    const cbm_doclink_build_in_t in = {
+        .ctx = &ctx, .graph = graph, .files = files, .file_count = 4, .run_file_count = 4,
+    };
+    const cbm_doclink_resolver_t *resolver = &cbm_doclink_cs_resolver;
+    void *index = resolver->build(&in);
+    ASSERT_NOT_NULL(index);
+
+    const struct {
+        const char *raw;
+        int run_file;
+        const char *target;
+        cbm_doclink_reason_t reason;
+    } cases[] = {
+        {"Ghost.Restored", 3, "p.c.Repair.Restored", CBM_DOCLINK_REASON_MISSING},
+        {"Hidden.Target", 3, NULL, CBM_DOCLINK_REASON_TEST_ONLY},
+        {"Rejected", 3, NULL, CBM_DOCLINK_REASON_GRAPH_GAP},
+        {"Ghost.Restored", 1, NULL, CBM_DOCLINK_REASON_GRAPH_GAP},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const CBMDocLink link = {.raw = cases[i].raw, .def_line = 1};
+        cbm_doclink_outcome_t out = {0};
+        resolver->resolve(index, NULL, cases[i].run_file, &link, graph, &out);
+        if (cases[i].target) {
+            ASSERT_EQ(out.kind, CBM_DOCLINK_EDGE);
+            ASSERT_NOT_NULL(out.target);
+            ASSERT_STR_EQ(out.target->qualified_name, cases[i].target);
+        } else {
+            ASSERT_EQ(out.kind, CBM_DOCLINK_UNRESOLVED);
+            ASSERT_EQ(out.reason, cases[i].reason);
+            ASSERT_NULL(out.target);
+        }
+    }
+    resolver->destroy(index);
+    files[1].run_file = -1;
+    ASSERT_NULL(resolver->build(&in));
+    cbm_gbuf_free(graph);
+    for (size_t i = 0; i < sizeof(results) / sizeof(results[0]); i++) {
+        cbm_free_result(results[i]);
+    }
+    PASS();
+}
+
+static char cs_ambiguity_record[256];
+static int cs_ambiguity_records;
+
+static void capture_cs_ambiguity(const char *line) {
+    if (strstr(line, "msg=doc_links.cs.ambiguous ")) {
+        snprintf(cs_ambiguity_record, sizeof(cs_ambiguity_record), "%s", line);
+        cs_ambiguity_records++;
+    }
+}
+
+static int index_cs_ambiguity(const char *repo, const char *db) {
+    CBMLogLevel level = cbm_log_get_level();
+    CBMLogFormat format = cbm_log_get_format();
+    cs_ambiguity_record[0] = '\0';
+    cs_ambiguity_records = 0;
+    cbm_log_set_level(CBM_LOG_INFO);
+    cbm_log_set_format(CBM_LOG_FORMAT_TEXT);
+    cbm_log_set_sink(capture_cs_ambiguity);
+    int rc = dm_index(repo, db, NULL);
+    cbm_log_set_sink(NULL);
+    cbm_log_set_format(format);
+    cbm_log_set_level(level);
+    return rc;
+}
+
+TEST(doclinks_cs_outcomes) {
+    char tmp[] = "/tmp/cbm_dlcs_outcomes_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    th_write_file(TH_PATH(tmp, "Empty.cs"), "");
+    th_write_file(TH_PATH(tmp, "Types.cs"),
+                  "namespace Library {\n"
+                  "    public class Widget { }\n"
+                  "    public record Rec(int Width);\n"
+                  "    public struct Point { public Point(int n) { } }\n"
+                  "    public struct Explicit { public Explicit() { } }\n"
+                  "    public class Sample : Outside.Parent {\n"
+                  "        static Sample() { }\n"
+                  "        public int Value { get; set; }\n"
+                  "        public int this[int index] { get { return index; } }\n"
+                  "    }\n"
+                  "}\n");
+    th_write_file(TH_PATH(tmp, "Docs.cs"),
+                  "using Library;\n"
+                  "/// <see cref=\"Widget()\"/> <see cref=\"Widget(int)\"/>\n"
+                  "/// <see cref=\"Rec(Rec)\"/> <see cref=\"Point.Point\"/>\n"
+                  "/// <see cref=\"M:Library.Sample.#cctor\"/>\n"
+                  "/// <see cref=\"Sample.get_Value\"/> <see cref=\"Sample.get_Item\"/>\n"
+                  "/// <see cref=\"Sample.set_Value\"/>\n"
+                  "/// <see cref=\"Sample.Absent\"/> <see cref=\"Library.Absent\"/>\n"
+                  "/// <see cref=\"N:Library\"/>\n"
+                  "/// <see cref=\"Explicit.Explicit\"/>\n"
+                  "public class Docs { }\n");
+
+    char db[512];
+    snprintf(db, sizeof(db), "%s/outcomes.db", tmp);
+    ASSERT_EQ(index_cs_ambiguity(tmp, db), 0);
+    ASSERT_EQ(cs_ambiguity_records, 1);
+    const char *expected = "level=info msg=doc_links.cs.ambiguous scope_rules=1 shared_trees=0 "
+                           "assemblies=0 flavours=0 unseen_parts=0 limits=0";
+    ASSERT_STR_EQ(cs_ambiguity_record, expected);
+
+    char props[256];
+    int n;
+    dm_edge(db, "Docs.Docs", "Types.Sample.Sample", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    dm_edge(db, "Docs.Docs", "Types.Sample.Value", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    ASSERT_NOT_NULL(strstr(props, "\"count\":2"));
+    dm_edge(db, "Docs.Docs", "Types.Explicit.Explicit", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    const struct {
+        const char *raw;
+        const char *reason;
+    } cases[] = {
+        {"Widget()", "graph_gap"},
+        {"Widget(int)", "missing"},
+        {"Rec(Rec)", "graph_gap"},
+        {"Point.Point", "ambiguous"},
+        {"Sample.get_Item", "graph_gap"},
+        {"Sample.Absent", "external"},
+        {"Library.Absent", "missing"},
+        {"N:Library", "graph_gap"},
+    };
+    char reason[80];
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        dm_row(db, "Docs.cs", cases[i].raw, reason, sizeof(reason), NULL, 0);
+        ASSERT_STR_EQ(reason, cases[i].reason);
+    }
+    char quiet[512];
+    snprintf(quiet, sizeof(quiet), "%s/quiet", tmp);
+    th_write_file(TH_PATH(tmp, "quiet/Empty.cs"), "");
+    th_write_file(TH_PATH(tmp, "quiet/Docs.cs"),
+                  "/// <see cref=\"Missing\"/>\npublic class Docs { }\n");
+    snprintf(db, sizeof(db), "%s/quiet.db", tmp);
+    ASSERT_EQ(index_cs_ambiguity(quiet, db), 0);
+    ASSERT_EQ(cs_ambiguity_records, 0);
+    dm_row(db, "Docs.cs", "Missing", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "missing");
+    th_cleanup(tmp);
+    PASS();
+}
+
+TEST(doclinks_cs_scope_candidates) {
+    char tmp[] = "/tmp/cbm_dlcs_scope_candidates_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    th_write_file(TH_PATH(tmp, "Empty.cs"), "");
+    th_write_file(TH_PATH(tmp, "Outer.cs"),
+                  "namespace Outer {\n"
+                  "    public class Choice { }\n"
+                  "    public static class Tools {\n"
+                  "        public static int Value;\n"
+                  "        public class Nested { }\n"
+                  "    }\n"
+                  "}\n");
+    th_write_file(TH_PATH(tmp, "Inner.cs"),
+                  "namespace Inner { public class Choice { } }\n");
+    th_write_file(TH_PATH(tmp, "Docs.cs"),
+                  "using Outer;\n"
+                  "using static Outer.Tools;\n"
+                  "using Same = Outer.Choice;\n"
+                  "using Same = Outer.Choice;\n"
+                  "using Alone = Inner.Choice;\n"
+                  "using Both = Inner.Choice;\n"
+                  "using Both = Outer.Choice;\n"
+                  "/// <see cref=\"Same\"/> <see cref=\"Choice\"/> <see cref=\"Alone\"/>\n"
+                  "/// <see cref=\"Both\"/> <see cref=\"Value\"/> <see cref=\"Tools.Nested\"/>\n"
+                  "public class Docs { }\n");
+
+    char db[512];
+    snprintf(db, sizeof(db), "%s/candidates.db", tmp);
+    ASSERT_EQ(dm_index(tmp, db, NULL), 0);
+
+    char props[256];
+    int n;
+    dm_edge(db, "Docs.Docs", "Outer.Choice", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    ASSERT_NOT_NULL(strstr(props, "\"count\":2"));
+    dm_edge(db, "Docs.Docs", "Inner.Choice", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    dm_edge(db, "Docs.Docs", "Outer.Tools.Value", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    dm_edge(db, "Docs.Docs", "Outer.Tools.Nested", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    char reason[80];
+    dm_row(db, "Docs.cs", "Both", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "ambiguous");
+    th_cleanup(tmp);
+    PASS();
+}
+
+TEST(doclinks_cs_local_memo) {
+    char tmp[] = "/tmp/cbm_dlcs_local_memo_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    th_write_file(TH_PATH(tmp, "App.csproj"),
+                  "<Project Sdk=\"Microsoft.NET.Sdk\">\n</Project>\n");
+    th_write_file(TH_PATH(tmp, "Empty.cs"), "");
+    th_write_file(TH_PATH(tmp, "Outer.cs"),
+                  "namespace Outer {\n"
+                  "    public class Choice { }\n"
+                  "    public static class Tools { public static int Value; }\n"
+                  "}\n");
+    th_write_file(TH_PATH(tmp, "Inner.cs"),
+                  "namespace Inner { public class Choice { } }\n");
+    th_write_file(TH_PATH(tmp, "Imports.cs"), "global using static Outer.Tools;\n");
+    th_write_file(TH_PATH(tmp, "Other.cs"),
+                  "using Inner;\n"
+                  "/// <see cref=\"Choice\"/> <see cref=\"Value\"/> <see cref=\"Unknown\"/>\n"
+                  "public class Other : Choice { }\n");
+    th_write_file(TH_PATH(tmp, "Docs.cs"),
+                  "using Outer;\n"
+                  "/// <see cref=\"Choice\"/> <see cref=\"Value\"/> <see cref=\"Unknown\"/>\n"
+                  "public class First { }\n"
+                  "/// <see cref=\"Choice\"/> <see cref=\"Value\"/> <see cref=\"Unknown\"/>\n"
+                  "public class Second { }\n"
+                  "namespace Feature {\n"
+                  "    using Inner;\n"
+                  "    /// <see cref=\"Choice\"/> <see cref=\"Value\"/>\n"
+                  "    public class Third { }\n"
+                  "    /// <see cref=\"Choice\"/> <see cref=\"Value\"/>\n"
+                  "    public class Fourth { }\n"
+                  "}\n");
+
+    char db[512];
+    snprintf(db, sizeof(db), "%s/local-memo.db", tmp);
+    ASSERT_EQ(dm_index(tmp, db, NULL), 0);
+
+    char props[256];
+    int n;
+    const char *classes[] = {"Docs.First", "Docs.Second", "Docs.Third", "Docs.Fourth", "Other.Other"};
+    for (size_t i = 0; i < sizeof(classes) / sizeof(classes[0]); i++) {
+        const char *choice = i < 2 ? "Outer.Choice" : "Inner.Choice";
+        dm_edge(db, classes[i], choice, props, sizeof(props), &n);
+        ASSERT_EQ(n, 1);
+        dm_edge(db, classes[i], "Outer.Tools.Value", props, sizeof(props), &n);
+        ASSERT_EQ(n, 1);
+    }
+    const char *missing = "SELECT COUNT(*) FROM doc_link_unresolved WHERE raw = 'Unknown' "
+                          "AND reason = 'missing'";
+    ASSERT_EQ(dm_count(db, missing), 3);
+    th_cleanup(tmp);
+    PASS();
+}
+
+TEST(doclinks_cs_unit_memo) {
+    char tmp[] = "/tmp/cbm_dlcs_unit_memo_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    th_write_file(TH_PATH(tmp, "App.csproj"),
+                  "<Project Sdk=\"Microsoft.NET.Sdk\">\n</Project>\n");
+    th_write_file(TH_PATH(tmp, "Outer.cs"),
+                  "namespace Outer { public class Both { } public class Only { } }");
+    th_write_file(TH_PATH(tmp, "Inner.cs"),
+                  "namespace Inner { public class Both { } }");
+    th_write_file(TH_PATH(tmp, "Usings.cs"), "global using Outer;\nglobal using Inner;\n");
+    th_write_file(TH_PATH(tmp, "Empty.cs"), "");
+    enum { DOCS = 64 }; /* Above the parallel pipeline's 50-file cutoff. */
+    for (int i = 0; i < DOCS; i++) {
+        char path[40];
+        char source[200];
+        snprintf(path, sizeof(path), "Docs%d.cs", i);
+        snprintf(source, sizeof(source),
+                 "%s/// <see cref=\"Both\"/> <see cref=\"Only\"/>\npublic class Docs%d { }\n",
+                 i % 2 == 0 ? "using Outer;\n" : "", i);
+        th_write_file(TH_PATH(tmp, path), source);
+    }
+
+    char db[512];
+    snprintf(db, sizeof(db), "%s/unit-memo.db", tmp);
+    ASSERT_EQ(dm_index(tmp, db, NULL), 0);
+
+    char props[256];
+    for (int i = 0; i < DOCS; i++) {
+        char qn[40];
+        int n;
+        snprintf(qn, sizeof(qn), "Docs%d.Docs%d", i, i);
+        dm_edge(db, qn, "Outer.Only", props, sizeof(props), &n);
+        ASSERT_EQ(n, 1);
+    }
+    const char *ambiguous = "SELECT COUNT(*) FROM doc_link_unresolved WHERE raw = 'Both' "
+                            "AND reason = 'ambiguous'";
+    ASSERT_EQ(dm_count(db, ambiguous), DOCS);
+    th_cleanup(tmp);
+    PASS();
+}
+
+TEST(doclinks_cs_inherited) {
+    char tmp[] = "/tmp/cbm_dlcs_inherited_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    th_write_file(TH_PATH(tmp, "Empty.cs"), "");
+    th_write_file(TH_PATH(tmp, "Types.cs"),
+                  "namespace System { public class Object { public void Root() { } } }\n"
+                  "namespace Library {\n"
+                  "    public class Base { public void Run() { } }\n"
+                  "    public class Mid : Base { public new void Run() { } }\n"
+                  "    public class Child : Mid { }\n"
+                  "}\n");
+    char chain[8192];
+    int len = snprintf(chain, sizeof(chain), "public class Node0 { public void Far() { } }\n");
+    for (int i = 1; i <= 66; i++) {
+        ASSERT_GT(len, 0);
+        ASSERT_LT((size_t)len, sizeof(chain));
+        len += snprintf(chain + len, sizeof(chain) - (size_t)len,
+                        "public class Node%d : Node%d { }\n", i, i - 1);
+    }
+    th_write_file(TH_PATH(tmp, "Chain.cs"), chain);
+    th_write_file(TH_PATH(tmp, "Docs.cs"),
+                  "using Library;\n"
+                  "/// <see cref=\"Child.Run()\"/> <see cref=\"Child.Root()\"/>\n"
+                  "/// <see cref=\"Node66.Far()\"/>\n"
+                  "public class Docs { }\n");
+
+    for (int enabled = 0; enabled <= 1; enabled++) {
+        char db[512];
+        snprintf(db, sizeof(db), "%s/inherited-%d.db", tmp, enabled);
+        cbm_doclink_cs_test_enable_inherited(enabled != 0);
+        int rc = dm_index(tmp, db, NULL);
+        cbm_doclink_cs_test_enable_inherited(false);
+        ASSERT_EQ(rc, 0);
+
+        char reason[80];
+        if (!enabled) {
+            dm_row(db, "Docs.cs", "Child.Run()", reason, sizeof(reason), NULL, 0);
+            ASSERT_STR_EQ(reason, "missing");
+            dm_row(db, "Docs.cs", "Child.Root()", reason, sizeof(reason), NULL, 0);
+            ASSERT_STR_EQ(reason, "missing");
+            continue;
+        }
+        char props[256];
+        int n;
+        dm_edge(db, "Docs.Docs", "Types.Mid.Run", props, sizeof(props), &n);
+        ASSERT_EQ(n, 1);
+        dm_edge(db, "Docs.Docs", "Types.Object.Root", props, sizeof(props), &n);
+        ASSERT_EQ(n, 1);
+        dm_row(db, "Docs.cs", "Node66.Far()", reason, sizeof(reason), NULL, 0);
+        ASSERT_STR_EQ(reason, "graph_gap");
+    }
+    th_cleanup(tmp);
+    PASS();
+}
+
+TEST(doclinks_cs_member_views) {
+    char tmp[] = "/tmp/cbm_dlcs_member_views_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    const char project[] = "<Project Sdk=\"Microsoft.NET.Sdk\">\n</Project>\n";
+    th_write_file(TH_PATH(tmp, "one/One.csproj"), project);
+    th_write_file(TH_PATH(tmp, "two/Two.csproj"), project);
+    th_write_file(TH_PATH(tmp, "Empty.cs"), "");
+    th_write_file(TH_PATH(tmp, "shared/Core.cs"),
+                  "namespace Library {\n"
+                  "    public partial class Tool {\n"
+                  "        public void Shared() { }\n"
+                  "        public int this[int index] { get { return index; } }\n"
+                  "        /// <see cref=\"Only()\"/> <see cref=\"ForeignType.Inner\"/>\n"
+                  "        public void Refer() { }\n"
+                  "    }\n"
+                  "}\n");
+    th_write_file(TH_PATH(tmp, "one/Part.cs"),
+                  "namespace Library { public partial class Tool {\n"
+                  "    public void Only() { }\n"
+                  "    public class ForeignType { public class Inner { } }\n"
+                  "} }\n");
+    th_write_file(TH_PATH(tmp, "one/Docs.cs"),
+                  "using Library;\n"
+                  "/// <see cref=\"Tool.Shared()\"/> <see cref=\"Tool.Only()\"/>\n"
+                  "/// <see cref=\"Tool.get_Item\"/>\n"
+                  "/// <see cref=\"Tool.ForeignType\"/>\n"
+                  "public class Docs { }\n");
+    th_write_file(TH_PATH(tmp, "two/Docs.cs"),
+                  "using Library;\n"
+                  "/// <see cref=\"Tool.Shared()\"/> <see cref=\"Tool.Only()\"/>\n"
+                  "/// <see cref=\"Tool.ForeignType\"/> <see cref=\"Tool.NotThere()\"/>\n"
+                  "public class Docs { }\n");
+
+    char db[512];
+    snprintf(db, sizeof(db), "%s/graph.db", tmp);
+    ASSERT_EQ(dm_index(tmp, db, NULL), 0);
+
+    char props[256];
+    int n;
+    dm_edge(db, "one.Docs.Docs", "Core.Tool.Shared", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    dm_edge(db, "one.Docs.Docs", "Part.Tool.Only", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    dm_edge(db, "one.Docs.Docs", "Part.Tool.ForeignType", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    dm_edge(db, "two.Docs.Docs", "Core.Tool.Shared", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    char reason[80];
+    dm_row(db, "one/Docs.cs", "Tool.get_Item", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "graph_gap");
+    dm_row(db, "two/Docs.cs", "Tool.Only()", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "ambiguous");
+    dm_row(db, "two/Docs.cs", "Tool.ForeignType", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "ambiguous");
+    dm_row(db, "two/Docs.cs", "Tool.NotThere()", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "missing");
+    dm_row(db, "shared/Core.cs", "Only()", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "ambiguous");
+    dm_row(db, "shared/Core.cs", "ForeignType.Inner", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "ambiguous");
+    const char *ordered = "SELECT count(*) FROM doc_link_unresolved a "
+                          "JOIN doc_link_unresolved b ON a.rowid < b.rowid "
+                          "WHERE a.raw = 'Tool.Only()' AND b.raw = 'Tool.ForeignType'";
+    ASSERT_EQ(dm_count(db, ordered), 1);
+    th_cleanup(tmp);
+    PASS();
+}
+
+TEST(doclinks_cs_link_dispatch) {
+    const char *path = "Scope.cs";
+    CBMFileResult *source = dm_extract(
+        "namespace Library {\n"
+        "    public class Target { }\n"
+        "    public class Scope<T> {\n"
+        "        public void Method<U>() { }\n"
+        "    }\n"
+        "}\n",
+        CBM_LANG_CSHARP, path);
+    ASSERT_NOT_NULL(source);
+    ASSERT_NOT_NULL(source->doc_scope);
+    cbm_gbuf_t *graph = cbm_gbuf_new("p", ".");
+    ASSERT_NOT_NULL(graph);
+    ASSERT_GT(cbm_gbuf_upsert_node(graph, "Class", "Target", "p.Scope.Target", path, 2, 2, NULL), 0);
+    const cbm_pipeline_ctx_t ctx = {.project_name = "p"};
+    const cbm_doclink_file_t files[] = {
+        {.rel_path = path, .scope = source->doc_scope, .run_file = 0},
+        {.rel_path = "Empty.cs", .run_file = 1},
+    };
+    const cbm_doclink_build_in_t in = {
+        .ctx = &ctx, .graph = graph, .files = files, .file_count = 2, .run_file_count = 3,
+    };
+    const cbm_doclink_resolver_t *resolver = &cbm_doclink_cs_resolver;
+    void *index = resolver->build(&in);
+    ASSERT_NOT_NULL(index);
+    const struct {
+        const void *index;
+        const char *raw;
+        int file;
+        bool file_doc;
+        cbm_doclink_kind_t kind;
+        cbm_doclink_reason_t reason;
+    } cases[] = {
+        {index, "global::Library.Target", 0, true, CBM_DOCLINK_EDGE, CBM_DOCLINK_REASON_MISSING},
+        {index, "T", 0, false, CBM_DOCLINK_LOCAL, CBM_DOCLINK_REASON_MISSING},
+        {index, "U", 0, false, CBM_DOCLINK_LOCAL, CBM_DOCLINK_REASON_MISSING},
+        {index, "U", 0, true, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_MISSING},
+        {index, "Unavailable", 1, false, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_MISSING},
+        {index, "int[]", 1, false, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_EXTERNAL},
+        {index, NULL, 1, false, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_UNPARSEABLE},
+        {index, NULL, -1, false, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_MISSING},
+        {index, NULL, 2, false, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_MISSING},
+        {index, NULL, 3, false, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_MISSING},
+        {NULL, NULL, 0, false, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_MISSING},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const CBMDocLink link = {.raw = cases[i].raw,
+                                 .line = 99,
+                                 .def_line = 4,
+                                 .flags = cases[i].file_doc ? CBM_DOCLINK_FLAG_FILE : 0};
+        bool mapped = cases[i].index && cases[i].file >= 0 && cases[i].file < 2;
+        const CBMDocLink *request = mapped ? &link : NULL;
+        cbm_doclink_outcome_t out = {.target_first = 5, .target_last = 9};
+        resolver->resolve(cases[i].index, NULL, cases[i].file, request, graph, &out);
+        ASSERT_EQ(out.kind, cases[i].kind);
+        ASSERT_EQ(out.reason, cases[i].reason);
+        ASSERT_EQ(out.target_first, 5);
+        ASSERT_EQ(out.target_last, 9);
+        if (out.kind == CBM_DOCLINK_EDGE) {
+            ASSERT_NOT_NULL(out.target);
+            ASSERT_TRUE(out.exact);
+            ASSERT_STR_EQ(out.target->qualified_name, "p.Scope.Target");
+        }
+    }
+    resolver->destroy(index);
+    cbm_gbuf_free(graph);
+    cbm_free_result(source);
+    PASS();
+}
+
+TEST(doclinks_cs_project_usings) {
+    char tmp[] = "/tmp/cbm_dlcs_project_usings_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    th_write_file(TH_PATH(tmp, "App/App.csproj"),
+                  "<Project Sdk=\"Microsoft.NET.Sdk\">\n"
+                  "  <ItemGroup><Using Include=\"Library.Tool\" Alias=\"ProjectTool\"/></ItemGroup>\n"
+                  "</Project>\n");
+    th_write_file(TH_PATH(tmp, "App/Directory.Build.props"),
+                  "<Project><ItemGroup><Using Include=\"Library\"/></ItemGroup></Project>\n");
+    th_write_file(TH_PATH(tmp, "App/Imports.cs"), "global using Library;\nglobal using Library;\n");
+    th_write_file(TH_PATH(tmp, "App/Empty.cs"), "");
+    th_write_file(TH_PATH(tmp, "Library.cs"),
+                  "namespace Library { public class Tool { } public class Helper { } }\n");
+    th_write_file(TH_PATH(tmp, "App/Docs.cs"),
+                  "/// <see cref=\"ProjectTool\"/> <see cref=\"Helper\"/> <see cref=\"Tool\"/>\n"
+                  "public class Docs { }\n");
+    th_write_file(TH_PATH(tmp, "Outside/Docs.cs"),
+                  "/// <see cref=\"ProjectTool\"/>\npublic class Docs { }\n");
+
+    char db[512];
+    snprintf(db, sizeof(db), "%s/graph.db", tmp);
+    ASSERT_EQ(dm_index(tmp, db, NULL), 0);
+
+    char props[256];
+    int n;
+    dm_edge(db, "App.Docs.Docs", "Library.Tool", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    ASSERT_NOT_NULL(strstr(props, "\"count\":2"));
+    dm_edge(db, "App.Docs.Docs", "Library.Helper", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    char reason[80];
+    dm_row(db, "Outside/Docs.cs", "ProjectTool", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "missing");
+    th_cleanup(tmp);
+    PASS();
+}
+
+TEST(doclinks_cs_scope_open) {
+    char tmp[] = "/tmp/cbm_dlcs_scope_open_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    const char project[] = "<Project Sdk=\"Microsoft.NET.Sdk\">\n</Project>\n";
+    th_write_file(TH_PATH(tmp, "Closed/Closed.csproj"), project);
+    th_write_file(TH_PATH(tmp, "Closed/Docs.cs"),
+                  "namespace ClosedScope {\n"
+                  "    /// <see cref=\"Absent\"/>\n"
+                  "    public class ClosedDoc { }\n"
+                  "}\n"
+                  "namespace LocalScope {\n"
+                  "    using External.LocalApi;\n"
+                  "    /// <see cref=\"LocalMissing\"/>\n"
+                  "    public class LocalDoc { }\n"
+                  "    namespace Nested {\n"
+                  "        /// <see cref=\"NestedMissing\"/>\n"
+                  "        public class NestedDoc { }\n"
+                  "    }\n"
+                  "}\n");
+    th_write_file(TH_PATH(tmp, "Open/Open.csproj"), project);
+    th_write_file(TH_PATH(tmp, "Open/Imports.cs"), "global using External.ProjectApi;\n");
+    th_write_file(TH_PATH(tmp, "Open/Docs.cs"),
+                  "public class LocalTarget { }\n"
+                  "/// <see cref=\"ProjectMissing\"/> <see cref=\"LocalTarget\"/>\n"
+                  "/// <see cref=\"LocalTarget\"/>\n"
+                  "public class ProjectDoc { }\n");
+    th_write_file(TH_PATH(tmp, "Loose.cs"),
+                  "/// <see cref=\"LooseMissing\"/>\npublic class LooseDoc { }\n");
+    th_write_file(TH_PATH(tmp, "Empty.cs"), "");
+
+    char db[512];
+    snprintf(db, sizeof(db), "%s/graph.db", tmp);
+    ASSERT_EQ(dm_index(tmp, db, NULL), 0);
+
+    const struct {
+        const char *file;
+        const char *raw;
+        const char *reason;
+    } cases[] = {
+        {"Closed/Docs.cs", "Absent", "missing"},
+        {"Closed/Docs.cs", "LocalMissing", "external"},
+        {"Closed/Docs.cs", "NestedMissing", "external"},
+        {"Open/Docs.cs", "ProjectMissing", "external"},
+        {"Loose.cs", "LooseMissing", "missing"},
+    };
+    char reason[80];
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        dm_row(db, cases[i].file, cases[i].raw, reason, sizeof(reason), NULL, 0);
+        ASSERT_STR_EQ(reason, cases[i].reason);
+    }
+    char props[256];
+    int n;
+    dm_edge(db, "Open.Docs.ProjectDoc", "Open.Docs.LocalTarget", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    ASSERT_NOT_NULL(strstr(props, "\"count\":2"));
+    th_cleanup(tmp);
+    PASS();
+}
+
+TEST(doclinks_cs_index_build) {
+    char tmp[] = "/tmp/cbm_dlcs_index_build_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    th_write_file(TH_PATH(tmp, "App/App.csproj"),
+                  "<Project Sdk=\"Microsoft.NET.Sdk\">\n"
+                  "  <ItemGroup><Using Include=\"Lib\" /></ItemGroup>\n"
+                  "</Project>\n");
+    th_write_file(TH_PATH(tmp, "Shared/Base.cs"),
+                  "namespace Lib { public class Base { public int Value; } }\n");
+    th_write_file(TH_PATH(tmp, "App/Tools.cs"),
+                  "namespace Lib { public partial class Tools : Base { public int Number; } }\n");
+    th_write_file(TH_PATH(tmp, "App/More.cs"),
+                  "namespace Lib { public partial class Tools { public void Run() { } } }\n");
+    th_write_file(TH_PATH(tmp, "App/Empty.cs"), "");
+    th_write_file(TH_PATH(tmp, "App/Docs.cs"),
+                  "/// <see cref=\"Tools\"/> <see cref=\"Tools.Run()\"/>\n"
+                  "/// <see cref=\"Tools.Number\"/> <see cref=\"Tools.Missing\"/>\n"
+                  "public class Docs { }\n");
+    char db[512];
+    snprintf(db, sizeof(db), "%s/graph.db", tmp);
+    ASSERT_EQ(dm_index(tmp, db, NULL), 0);
+    char props[256];
+    int n;
+    dm_edge(db, "Docs.Docs", "More.Tools.Run", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    dm_edge(db, "Docs.Docs", "Tools.Tools.Number", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+
+    const cbm_pipeline_ctx_t ctx = {.project_name = "p"};
+    cbm_gbuf_t *graph = cbm_gbuf_new("p", ".");
+    ASSERT_NOT_NULL(graph);
+    const cbm_doclink_build_in_t empty = {.ctx = &ctx, .graph = graph};
+    const cbm_doclink_resolver_t *resolver = &cbm_doclink_cs_resolver;
+    void *empty_rust = resolver->build(&empty);
+    ASSERT_NOT_NULL(empty_rust);
+    resolver->destroy(empty_rust);
+    cbm_gbuf_free(graph);
+    th_cleanup(tmp);
+    PASS();
+}
+
 /* ── Suite ───────────────────────────────────────────────────────── */
 
 int test_rst_resolver_regression(void);
@@ -1885,7 +2973,7 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_cs_source_location);
     RUN_TEST(doclinks_cs_node_binding_repository);
     RUN_TEST(doclinks_cs_node_binding_qn_limit);
-    RUN_TEST(doclinks_cs_rejected_scope);
+    RUN_TEST(doclinks_cs_index_diagnostics_parity);
     RUN_TEST(doclinks_cs_reference_binding);
     RUN_TEST(doclinks_cs_reference_path);
     RUN_TEST(doclinks_cs_signature);
@@ -1895,4 +2983,20 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_cs_hierarchy);
     RUN_TEST(doclinks_cs_entity_names);
     RUN_TEST(doclinks_cs_import_indexes);
+    RUN_TEST(doclinks_cs_namespaces);
+    RUN_TEST(doclinks_cs_member_index);
+    RUN_TEST(doclinks_cs_units);
+    RUN_TEST(doclinks_cs_entity_build);
+    RUN_TEST(doclinks_cs_using_resolution);
+    RUN_TEST(doclinks_cs_scope_transaction);
+    RUN_TEST(doclinks_cs_outcomes);
+    RUN_TEST(doclinks_cs_scope_candidates);
+    RUN_TEST(doclinks_cs_local_memo);
+    RUN_TEST(doclinks_cs_unit_memo);
+    RUN_TEST(doclinks_cs_inherited);
+    RUN_TEST(doclinks_cs_member_views);
+    RUN_TEST(doclinks_cs_link_dispatch);
+    RUN_TEST(doclinks_cs_project_usings);
+    RUN_TEST(doclinks_cs_scope_open);
+    RUN_TEST(doclinks_cs_index_build);
 }
