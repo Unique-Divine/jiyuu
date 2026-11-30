@@ -861,6 +861,10 @@ mod c_chain_stack;
 mod c_chain_walk;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/c_declarator_type.rs"]
+mod c_declarator_type;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/c_fp_binding.rs"]
 mod c_fp_binding;
 

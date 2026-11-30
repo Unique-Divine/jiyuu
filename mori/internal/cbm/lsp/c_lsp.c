@@ -705,7 +705,7 @@ typedef struct {
 extern const CBMType *cbm_rust_c_parse_template_type(const CLSPTemplateTypeParser *, TSNode,
                                                       TSNode, bool);
 
-static const CBMType *c_parse_template_argument(CLSPContext *ctx, const TSNode *node) {
+static const CBMType *c_parse_type_child(CLSPContext *ctx, const TSNode *node) {
     return c_parse_type_node(ctx, *node);
 }
 
@@ -719,7 +719,7 @@ static const CBMType *c_parse_template_type(CLSPContext *ctx, TSNode node, TSNod
         .module = ctx->module_qn,
         .namespace_qn = ctx->current_namespace,
         .namespace_alias = c_resolve_ns_alias,
-        .parse_argument = c_parse_template_argument,
+        .parse_argument = c_parse_type_child,
     };
     return cbm_rust_c_parse_template_type(&parser, node, scope, qualified);
 }
@@ -727,6 +727,52 @@ static const CBMType *c_parse_template_type(CLSPContext *ctx, TSNode node, TSNod
 extern const CBMType *cbm_rust_c_parse_qualified_type(
     CBMArena *, const CBMTypeRegistry *, const char *, TSNode, CLSPContext *,
     const char *(*)(CLSPContext *, const char *));
+
+extern const CBMType *cbm_rust_c_parse_declarator_type(
+    CBMArena *, TSNode, CLSPContext *, const CBMType *(*)(CLSPContext *, const TSNode *));
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+const CBMType *cbm_c_lsp_test_parse_declarator_type(CLSPContext *ctx, TSNode node, bool legacy) {
+    if (!legacy)
+        return c_parse_type_node(ctx, node);
+
+    const char *kind = ts_node_type(node);
+    // pointer_declarator / pointer (*) in type context
+    if (strcmp(kind, "pointer_declarator") == 0 || strcmp(kind, "pointer_type") == 0) {
+        if (ts_node_named_child_count(node) > 0) {
+            return cbm_type_pointer(ctx->arena,
+                                    c_parse_type_node(ctx, ts_node_named_child(node, 0)));
+        }
+        return cbm_type_pointer(ctx->arena, cbm_type_unknown());
+    }
+
+    // reference_declarator / reference_type (&)
+    if (strcmp(kind, "reference_declarator") == 0 ||
+        strcmp(kind, "abstract_reference_declarator") == 0) {
+        if (ts_node_named_child_count(node) > 0) {
+            return cbm_type_reference(ctx->arena,
+                                      c_parse_type_node(ctx, ts_node_named_child(node, 0)));
+        }
+        return cbm_type_reference(ctx->arena, cbm_type_unknown());
+    }
+
+    // array_declarator: int[10]
+    if (strcmp(kind, "array_declarator") == 0 || strcmp(kind, "array_type") == 0) {
+        if (ts_node_named_child_count(node) > 0) {
+            return cbm_type_slice(ctx->arena, c_parse_type_node(ctx, ts_node_named_child(node, 0)));
+        }
+        return cbm_type_unknown();
+    }
+
+    // function_declarator: int (*)(int)
+    if (strcmp(kind, "function_declarator") == 0 ||
+        strcmp(kind, "abstract_function_declarator") == 0) {
+        return cbm_type_func(ctx->arena, NULL, NULL, NULL);
+    }
+
+    return NULL;
+}
+#endif
 
 // ============================================================================
 // c_parse_type_node: AST type node -> CBMType
@@ -775,24 +821,10 @@ const CBMType *c_parse_type_node(CLSPContext *ctx, TSNode node) {
     if (strcmp(kind, "template_type") == 0)
         return c_parse_template_type(ctx, node, (TSNode){0}, false);
 
-    // pointer_declarator / pointer (*) in type context
-    if (strcmp(kind, "pointer_declarator") == 0 || strcmp(kind, "pointer_type") == 0) {
-        if (ts_node_named_child_count(node) > 0) {
-            return cbm_type_pointer(ctx->arena,
-                                    c_parse_type_node(ctx, ts_node_named_child(node, 0)));
-        }
-        return cbm_type_pointer(ctx->arena, cbm_type_unknown());
-    }
-
-    // reference_declarator / reference_type (&)
-    if (strcmp(kind, "reference_declarator") == 0 ||
-        strcmp(kind, "abstract_reference_declarator") == 0) {
-        if (ts_node_named_child_count(node) > 0) {
-            return cbm_type_reference(ctx->arena,
-                                      c_parse_type_node(ctx, ts_node_named_child(node, 0)));
-        }
-        return cbm_type_reference(ctx->arena, cbm_type_unknown());
-    }
+    const CBMType *declarator =
+        cbm_rust_c_parse_declarator_type(ctx->arena, node, ctx, c_parse_type_child);
+    if (declarator)
+        return declarator;
 
     // auto keyword
     if (strcmp(kind, "auto") == 0 || strcmp(kind, "placeholder_type_specifier") == 0) {
@@ -810,20 +842,6 @@ const CBMType *c_parse_type_node(CLSPContext *ctx, TSNode node) {
     // const/volatile qualifier — strip and recurse
     if (strcmp(kind, "type_qualifier") == 0) {
         return cbm_type_unknown(); // qualifier itself has no type
-    }
-
-    // array_declarator: int[10]
-    if (strcmp(kind, "array_declarator") == 0 || strcmp(kind, "array_type") == 0) {
-        if (ts_node_named_child_count(node) > 0) {
-            return cbm_type_slice(ctx->arena, c_parse_type_node(ctx, ts_node_named_child(node, 0)));
-        }
-        return cbm_type_unknown();
-    }
-
-    // function_declarator: int (*)(int)
-    if (strcmp(kind, "function_declarator") == 0 ||
-        strcmp(kind, "abstract_function_declarator") == 0) {
-        return cbm_type_func(ctx->arena, NULL, NULL, NULL);
     }
 
     // struct_specifier / class_specifier (inline struct/class type)
