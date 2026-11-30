@@ -970,8 +970,6 @@ typedef struct {
 } JavaFileImport;
 
 JavaFileImport cbm_java_file_import(const CBMFileResult *result, int index);
-void cbm_java_index_file_functions(JavaLSPContext *ctx, const CBMTypeRegistry *reg,
-                                    CBMArena *scratch);
 extern void cbm_java_run_single_file(JavaLSPContext *ctx, const JavaSingleFileView *view,
                                      const TSNode *root);
 
@@ -980,9 +978,34 @@ JavaFileImport cbm_java_file_import(const CBMFileResult *result, int index) {
     return (JavaFileImport){.local = import->local_name, .target = import->module_path};
 }
 
-/* Lend an index over the native array in registration order. Overloads share a QN. */
-void cbm_java_index_file_functions(JavaLSPContext *ctx, const CBMTypeRegistry *reg,
-                                    CBMArena *scratch) {
+typedef struct {
+    CBMArena **rows_arena;
+    const char ***names;
+    int *name_count;
+    const char *const *first_name;
+    size_t stride;
+    int count;
+} JavaFileFunctionIndex;
+
+JavaFileFunctionIndex cbm_java_file_function_index(JavaLSPContext *ctx, const CBMTypeRegistry *reg);
+
+JavaFileFunctionIndex cbm_java_file_function_index(JavaLSPContext *ctx, const CBMTypeRegistry *reg) {
+    return (JavaFileFunctionIndex){
+        .rows_arena = &ctx->func_rows_arena,
+        .names = &ctx->func_names,
+        .name_count = &ctx->func_name_count,
+        .first_name = reg->funcs ? &reg->funcs[0].qualified_name : NULL,
+        .stride = sizeof(*reg->funcs),
+        .count = reg->func_count,
+    };
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+void cbm_java_index_file_functions_c(JavaLSPContext *ctx, const CBMTypeRegistry *reg,
+                                      CBMArena *scratch);
+
+void cbm_java_index_file_functions_c(JavaLSPContext *ctx, const CBMTypeRegistry *reg,
+                                      CBMArena *scratch) {
     ctx->func_rows_arena = scratch;
     ctx->func_names =
         reg->func_count > 0
@@ -992,6 +1015,7 @@ void cbm_java_index_file_functions(JavaLSPContext *ctx, const CBMTypeRegistry *r
     for (int i = 0; i < ctx->func_name_count; i++)
         ctx->func_names[i] = reg->funcs[i].qualified_name;
 }
+#endif
 
 void cbm_run_java_lsp(CBMArena *arena, CBMFileResult *result, const char *source, int source_len,
                       TSNode root) {

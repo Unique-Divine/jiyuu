@@ -5,13 +5,13 @@ use std::ptr::null;
 
 use crate::java_fields::cbm_java_populate_fields;
 use crate::java_signature_patch::cbm_java_patch_signatures;
-use crate::java_type_node::JavaContext;
+use crate::java_type_node::{JavaContext, cbm_ffi_mark_written};
 use crate::java_walk::{
     ImportKind, WalkView, cbm_java_walk_file, is_local_class,
     java_lsp_add_import,
 };
 use crate::native_tree::{BorrowedNode, RawNode};
-use crate::native_type_registry::{Arena, TypeRegistry};
+use crate::native_type_registry::{Arena, TypeRegistry, cbm_arena_alloc};
 
 #[repr(C)]
 struct FileView<'a> {
@@ -31,6 +31,16 @@ struct Import {
     target: *const c_char,
 }
 
+#[repr(C)]
+struct FunctionIndex {
+    rows_arena: *mut *mut Arena,
+    names: *mut *const *const c_char,
+    name_count: *mut c_int,
+    first_name: *const *const c_char,
+    stride: usize,
+    count: c_int,
+}
+
 unsafe extern "C" {
     fn cbm_java_file_import(result: *const c_void, index: c_int) -> Import;
     fn java_lsp_register_file_defs(
@@ -38,11 +48,48 @@ unsafe extern "C" {
         registry: *mut TypeRegistry,
         result: *const c_void,
     );
-    fn cbm_java_index_file_functions(
+    fn cbm_java_file_function_index(
         ctx: *mut JavaContext,
         registry: *const TypeRegistry,
-        scratch: *mut Arena,
-    );
+    ) -> FunctionIndex;
+}
+
+/// # Safety
+///
+/// C lends the context and registry. Their function names outlive the index,
+/// which uses the caller's scratch arena.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_java_index_file_functions(
+    ctx: *mut JavaContext,
+    registry: *const TypeRegistry,
+    scratch: *mut Arena,
+) {
+    // SAFETY: C lends the context's index slots and the address and stride of
+    // its native function-name fields. Every copied name is in range.
+    unsafe {
+        let view = cbm_java_file_function_index(ctx, registry);
+        *view.rows_arena = scratch;
+        *view.names = null();
+        *view.name_count = 0;
+        if view.count <= 0 {
+            return;
+        }
+
+        let count = view.count as usize;
+        let bytes = count * size_of::<*const c_char>();
+        let names = cbm_arena_alloc(scratch, bytes).cast::<*const c_char>();
+        if names.is_null() {
+            return;
+        }
+        // Keep registration order and every overload's slot.
+        for i in 0..count {
+            let name = view.first_name.cast::<u8>().add(i * view.stride);
+            *names.add(i) = *name.cast::<*const c_char>();
+        }
+        cbm_ffi_mark_written(names.cast(), bytes);
+        *view.names = names;
+        *view.name_count = view.count;
+    }
 }
 
 /// # Safety
