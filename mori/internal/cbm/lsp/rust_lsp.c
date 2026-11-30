@@ -47,7 +47,6 @@ static char *rust_node_text(RustLSPContext *ctx, TSNode node);
 extern bool cbm_rust_is_void_macro(const char *name);
 extern bool cbm_rust_is_string_macro(const char *name);
 extern const char *cbm_rust_path_normalize(CBMArena *arena, const char *path);
-extern const char *cbm_rust_path_leaf(const char *path);
 extern const char *cbm_rust_path_prelude(const char *name);
 extern void cbm_rust_path_strip_turbofish(char *path);
 extern void cbm_rust_path_strip_impl_args(char *path);
