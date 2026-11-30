@@ -8244,7 +8244,7 @@ TEST(phplsp_narrowing) {
     static const char source[] =
         "<?php\n"
         "function walk(Model $named, $left, $right, $quoted, $classref, $negative, $first, $second,\n"
-        "              $v0, $v1, $v2, $v3, $v4, $v5, $v6, $v7, $v8) {\n"
+        "              $v0, $v2, $v3, $v4, $v5, $v6, $v7, $v8) {\n"
         "    if ($left instanceof Model && $right instanceof Model) { $left->run(); $right->run(); }\n"
         "    if ($left instanceof Model || $right instanceof Model) { $left->ignored(); $right->ignored(); }\n"
         "    if (is_a($quoted, 'Model')) { $quoted->run(); }\n"
@@ -8256,17 +8256,17 @@ TEST(phplsp_narrowing) {
         "    if (is_int($named)) { $named->ignored(); }\n"
         "    $named->run();\n"
         "    if ($named->ready()) {}\n"
-        "    if ($v0 instanceof Model && $v1 instanceof Model && $v2 instanceof Model &&\n"
+        "    if ($v0 instanceof Model && $v0 instanceof Child && $v2 instanceof Model &&\n"
         "        $v3 instanceof Model && $v4 instanceof Model && $v5 instanceof Model &&\n"
         "        $v6 instanceof Model && $v7 instanceof Model && $v8 instanceof Model) {\n"
-        "        $v0->run(); $v1->run(); $v2->run(); $v3->run(); $v4->run();\n"
-        "        $v5->run(); $v6->run(); $v7->run(); $v8->ignored();\n"
+        "        $v0->run(); $v2->run(); $v3->run(); $v4->run();\n"
+        "        $v5->run(); $v6->run(); $v7->run(); $v8->run();\n"
         "    }\n"
         "}\n";
     static const char *const sites[] = {
         "$left->run()", "$right->run()", "$quoted->run()", "$classref->run()",
         "$negative->run()", "$first->run()", "$named->run()", "$named->ready()",
-        "$v0->run()", "$v1->run()", "$v2->run()", "$v3->run()",
+        "$v0->run()", "$v2->run()", "$v3->run()",
         "$v4->run()", "$v5->run()", "$v6->run()", "$v7->run()",
     };
     TSParser *parser = ts_parser_new();
@@ -8288,6 +8288,8 @@ TEST(phplsp_narrowing) {
     phplookup_type(&reg, "test.main.Model", "Model", NULL, NULL, NULL);
     phplookup_method(&reg, "test.main.Model", "run");
     phplookup_method(&reg, "test.main.Model", "ready");
+    phplookup_type(&reg, "test.main.Child", "Child", NULL, NULL, NULL);
+    phplookup_method(&reg, "test.main.Child", "run");
     cbm_registry_finalize(&reg);
     int mismatches = 0;
     const int count = (int)(sizeof(sites) / sizeof(sites[0]));
@@ -8309,6 +8311,8 @@ TEST(phplsp_narrowing) {
         uint32_t end = start + (uint32_t)strlen(sites[i]);
         const char *callee = strstr(sites[i], "ready") ? "test.main.Model.ready"
                                                         : "test.main.Model.run";
+        if (strcmp(sites[i], "$v0->run()") == 0)
+            callee = "test.main.Child.run";
         if (!site || !phplookup_same(call->caller_qn, "test.main.walk") ||
             !phplookup_same(call->callee_qn, callee) ||
             !phplookup_same(call->strategy, "php_method_typed") || call->reason ||
