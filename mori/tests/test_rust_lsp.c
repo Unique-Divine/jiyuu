@@ -8169,9 +8169,6 @@ TEST(rustlsp_statement_binding_regression) {
     PASS();
 }
 
-extern void cbm_rust_collect_bounds_from_text(RustLSPContext *ctx, const char *text);
-extern const char *cbm_rust_lookup_type_param_bound(RustLSPContext *ctx, const char *name);
-
 TEST(rustlsp_bounds_regression) {
     static const CBMRustTypeParamBound generics[] = {
         {"T", "core.clone.Clone"}, {"T", "core.fmt.Debug"}, {"U", "core.fmt.Display"},
