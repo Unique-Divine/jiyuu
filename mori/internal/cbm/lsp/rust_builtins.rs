@@ -81,7 +81,7 @@ pub(super) unsafe extern "C" fn cbm_rust_is_string_macro(
 /// # Safety
 /// A non-null name must point to a live NUL-terminated string.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_is_prelude_trait_method(
+pub(super) unsafe extern "C" fn cbm_rust_is_prelude_trait_method(
     name: *const c_char,
 ) -> bool {
     // SAFETY: The caller supplies a C string, and the null check guards the read.
