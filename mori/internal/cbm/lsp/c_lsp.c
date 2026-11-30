@@ -615,92 +615,12 @@ static const char *c_adl_resolve(CLSPContext *ctx, const char *name, TSNode call
 }
 
 #ifdef CBM_ENABLE_TEST_SEAMS
-// --- ADL (Argument-Dependent Lookup) ---
-// Extract the namespace from a qualified name: "std.vector" → "std", "boost.asio.ip" → "boost.asio"
-static const char *extract_namespace_from_qn_c(CBMArena *arena, const char *qn) {
-    if (!qn)
-        return NULL;
-    const char *dot = strrchr(qn, '.');
-    if (!dot || dot == qn)
-        return NULL;
-    size_t len = (size_t)(dot - qn);
-    char *ns = (char *)cbm_arena_alloc(arena, len + 1);
-    if (!ns)
-        return NULL;
-    memcpy(ns, qn, len);
-    ns[len] = '\0';
-    return ns;
+const char *cbm_c_lsp_test_adl_resolve(CLSPContext *ctx, const char *name, TSNode node) {
+    return c_adl_resolve(ctx, name, node);
 }
 
-// ADL: resolve unqualified function call by searching namespaces of argument types.
-// E.g., swap(a, b) where a is std::string → look up std::swap.
-static const char *c_adl_resolve_c(CLSPContext *ctx, const char *name, TSNode call_node) {
-    if (!ctx->cpp_mode || !name)
-        return NULL;
-
-    TSNode args = ts_node_child_by_field_name(call_node, "arguments", 9);
-    if (ts_node_is_null(args))
-        return NULL;
-
-    uint32_t nc = ts_node_named_child_count(args);
-    if (nc == 0)
-        return NULL;
-
-    // Collect unique namespace QNs from argument types (max 8 to bound work)
-    const char *namespaces[8];
-    int ns_count = 0;
-
-    for (uint32_t i = 0; i < nc && ns_count < 8; i++) {
-        TSNode arg = ts_node_named_child(args, i);
-        if (ts_node_is_null(arg))
-            continue;
-
-        const CBMType *arg_type = c_eval_expr_type(ctx, arg);
-        const char *qn = type_to_qn(c_simplify_type(ctx, arg_type, false));
-        if (!qn)
-            continue;
-
-        const char *ns = extract_namespace_from_qn_c(ctx->arena, qn);
-        if (!ns)
-            continue;
-
-        // Deduplicate
-        bool dup = false;
-        for (int j = 0; j < ns_count; j++) {
-            if (strcmp(namespaces[j], ns) == 0) {
-                dup = true;
-                break;
-            }
-        }
-        if (!dup)
-            namespaces[ns_count++] = ns;
-    }
-
-    // Try each namespace, then the module-prefixed form of it. An argument type
-    // written as `ns::Data` evaluates to the namespace QN `ns`, but the function
-    // is registered under the module-qualified `<module>.ns.serialize`; without
-    // the module-prefixed retry the namespace-scoped overload is never found.
-    for (int i = 0; i < ns_count; i++) {
-        const CBMRegisteredFunc *f = cbm_registry_lookup_symbol(ctx->registry, namespaces[i], name);
-        if (!f && ctx->module_qn) {
-            const char *prefixed =
-                cbm_arena_sprintf(ctx->arena, "%s.%s", ctx->module_qn, namespaces[i]);
-            f = cbm_registry_lookup_symbol(ctx->registry, prefixed, name);
-        }
-        if (f)
-            return f->qualified_name;
-    }
-
-    return NULL;
-}
-
-const char *cbm_c_lsp_test_adl_resolve(CLSPContext *ctx, const char *name, TSNode node,
-                                        bool legacy) {
-    return legacy ? c_adl_resolve_c(ctx, name, node) : c_adl_resolve(ctx, name, node);
-}
-
-const char *cbm_c_lsp_test_adl_namespace(CBMArena *arena, const char *qn, bool legacy) {
-    return legacy ? extract_namespace_from_qn_c(arena, qn) : extract_namespace_from_qn(arena, qn);
+const char *cbm_c_lsp_test_adl_namespace(CBMArena *arena, const char *qn) {
+    return extract_namespace_from_qn(arena, qn);
 }
 #endif
 

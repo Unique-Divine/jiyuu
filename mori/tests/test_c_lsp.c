@@ -17654,23 +17654,17 @@ TEST(clsp_adl_namespace_extraction) {
     CBMArena arena;
     cbm_arena_init(&arena);
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
-        const char *c = cbm_c_lsp_test_adl_namespace(&arena, cases[i].qualified, true);
-        const char *rust = cbm_c_lsp_test_adl_namespace(&arena, cases[i].qualified, false);
-        ASSERT_STR_EQ(rust, c);
-        ASSERT_STR_EQ(rust, cases[i].expected);
+        const char *namespace_qn = cbm_c_lsp_test_adl_namespace(&arena, cases[i].qualified);
+        ASSERT_STR_EQ(namespace_qn, cases[i].expected);
     }
-    ASSERT_NULL(cbm_c_lsp_test_adl_namespace(NULL, "lib.Widget", true));
-    ASSERT_NULL(cbm_c_lsp_test_adl_namespace(NULL, "lib.Widget", false));
+    ASSERT_NULL(cbm_c_lsp_test_adl_namespace(NULL, "lib.Widget"));
     cbm_arena_destroy(&arena);
     PASS();
 }
 
-static int check_clsp_adl_pair(CLSPContext *ctx, TSNode call, const char *name,
+static int check_clsp_adl_lookup(CLSPContext *ctx, TSNode call, const char *name,
                                const char *expected) {
-    const char *c = cbm_c_lsp_test_adl_resolve(ctx, name, call, true);
-    const char *rust = cbm_c_lsp_test_adl_resolve(ctx, name, call, false);
-    ASSERT_STR_EQ(rust, c);
-    ASSERT_STR_EQ(rust, expected);
+    ASSERT_STR_EQ(cbm_c_lsp_test_adl_resolve(ctx, name, call), expected);
     return 0;
 }
 
@@ -17710,13 +17704,13 @@ TEST(clsp_adl_namespace_order) {
     const CBMType *first = cbm_type_named(&arena, "one.First");
     cbm_scope_bind(ctx.current_scope, "first", cbm_type_reference(&arena, first));
     cbm_scope_bind(ctx.current_scope, "second", cbm_type_named(&arena, "two.Second"));
-    ASSERT_EQ(check_clsp_adl_pair(&ctx, call, "run", "one.run"), 0);
-    ASSERT_EQ(check_clsp_adl_pair(&ctx, call, "retry", "mod.one.retry"), 0);
-    ASSERT_EQ(check_clsp_adl_pair(&ctx, call, "later", "two.later"), 0);
-    ASSERT_EQ(check_clsp_adl_pair(&ctx, call, NULL, NULL), 0);
-    ASSERT_EQ(check_clsp_adl_pair(&ctx, empty_call, "run", NULL), 0);
+    ASSERT_EQ(check_clsp_adl_lookup(&ctx, call, "run", "one.run"), 0);
+    ASSERT_EQ(check_clsp_adl_lookup(&ctx, call, "retry", "mod.one.retry"), 0);
+    ASSERT_EQ(check_clsp_adl_lookup(&ctx, call, "later", "two.later"), 0);
+    ASSERT_EQ(check_clsp_adl_lookup(&ctx, call, NULL, NULL), 0);
+    ASSERT_EQ(check_clsp_adl_lookup(&ctx, empty_call, "run", NULL), 0);
     ctx.cpp_mode = false;
-    ASSERT_EQ(check_clsp_adl_pair(&ctx, call, "run", NULL), 0);
+    ASSERT_EQ(check_clsp_adl_lookup(&ctx, call, "run", NULL), 0);
     cbm_arena_destroy(&arena);
     ts_tree_delete(tree);
     PASS();
@@ -17752,8 +17746,8 @@ TEST(clsp_adl_unique_namespace_limit) {
         const char *qn = cbm_arena_sprintf(&arena, "n%d.Type", i);
         cbm_scope_bind(ctx.current_scope, names[i], cbm_type_named(&arena, qn));
     }
-    ASSERT_EQ(check_clsp_adl_pair(&ctx, call, "run", "n7.run"), 0);
-    ASSERT_EQ(check_clsp_adl_pair(&ctx, call, "extra", NULL), 0);
+    ASSERT_EQ(check_clsp_adl_lookup(&ctx, call, "run", "n7.run"), 0);
+    ASSERT_EQ(check_clsp_adl_lookup(&ctx, call, "extra", NULL), 0);
     cbm_arena_destroy(&arena);
     ts_tree_delete(tree);
     PASS();
