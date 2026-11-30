@@ -3140,7 +3140,7 @@ static bool channel_records_match(const char *source, CBMLanguage lang, const ch
         const CBMChannel *channel = &result->channels.items[i];
         int added = snprintf(records + used, sizeof(records) - used, "%s|%s|%s|%d\n",
                              channel->channel_name, channel->transport,
-                             channel->enclosing_func_qn ? channel->enclosing_func_qn : "",
+                             channel->enclosing_func_qn ? channel->enclosing_func_qn : "<none>",
                              (int)channel->direction);
         if (added < 0 || (size_t)added >= sizeof(records) - used) {
             fprintf(stderr, "channel records exceed the test buffer for language %d\n", (int)lang);
@@ -3178,19 +3178,19 @@ TEST(extract_channels_ordered_records) {
          "socket.on('', f); socket.emit(TOPIC);",
          "first|socketio|send|0\n"
          "ready|event_emitter|send|1\n"
-         "kafka|kafka||0\n"
-         "rabbit|rabbitmq||1\n"
-         "|socketio||1\n"
-         "first|socketio||0\n"},
+         "kafka|kafka|<none>|0\n"
+         "rabbit|rabbitmq|<none>|1\n"
+         "|socketio|<none>|1\n"
+         "first|socketio|<none>|0\n"},
         {CBM_LANG_TYPESCRIPT,
          "const TOPIC = 'room'; const f = () => socket.on(TOPIC, receive);",
-         "room|socketio||1\n"},
+         "room|socketio|<none>|1\n"},
         {CBM_LANG_PYTHON,
          "TOPIC = 'first'\nTOPIC = 'second'\n"
          "@sio.on(TOPIC)\ndef watch():\n"
          "    websocket.send_text('reply')\n    producer.on('fallback')\n",
-         "first|socketio||1\n"
-         "first|socketio||1\n"
+         "first|socketio|<none>|1\n"
+         "first|socketio|<none>|1\n"
          "reply|websocket|watch|0\n"
          "fallback|kafka|watch|1\n"},
         {CBM_LANG_GO,
@@ -3211,17 +3211,17 @@ TEST(extract_channels_ordered_records) {
          "news|signalr|Relay|1\n"},
         {CBM_LANG_RUBY,
          "def relay\nActionCable.server.broadcast('news', payload)\nstream_from 'news'\nend",
-         "news|actioncable||0\n"
-         "news|actioncable||1\n"},
+         "news|actioncable|<none>|0\n"
+         "news|actioncable|<none>|1\n"},
         {CBM_LANG_ELIXIR,
          "defmodule Hub do\n"
          "  def handle_in(\"news\", payload, socket) when is_map(socket) do\n"
          "    Phoenix.PubSub.broadcast(Hub.PubSub, \"news\", payload)\n"
          "    push(socket, \"reply\", payload)\n"
          "  end\nend",
-         "news|phoenix_channel||1\n"
-         "news|phoenix_pubsub||0\n"
-         "reply|phoenix_channel||0\n"},
+         "news|phoenix_channel|<none>|1\n"
+         "news|phoenix_pubsub|<none>|0\n"
+         "reply|phoenix_channel|<none>|0\n"},
         {CBM_LANG_RUST,
          "fn relay() { sink.send(payload); stream.next(); other.next(); }",
          "relay|websocket|relay|0\n"
