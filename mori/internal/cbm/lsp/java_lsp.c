@@ -762,33 +762,6 @@ const CBMType *java_parse_signature_text(CBMArena *a, const char *text, const ch
     return cbm_java_parse_signature_text(a, text, parent_class, module_qn, reg, &names);
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-typedef struct {
-    const char *parent_class;
-    const char *module_qn;
-    const CBMTypeRegistry *registry;
-} JavaSignatureParseContext;
-
-static const CBMType *java_signature_parse_type(CBMArena *arena, const char *text,
-                                                void *parser_ctx) {
-    const JavaSignatureParseContext *ctx = (const JavaSignatureParseContext *)parser_ctx;
-    return java_parse_signature_text(arena, text, ctx ? ctx->parent_class : NULL,
-                                 ctx ? ctx->module_qn : NULL, ctx ? ctx->registry : NULL);
-}
-
-const CBMType **cbm_java_file_signature_params_c(CBMArena *arena, const char **texts, int count,
-                                                 const char *parent, const char *module,
-                                                 const CBMTypeRegistry *reg);
-
-const CBMType **cbm_java_file_signature_params_c(CBMArena *arena, const char **texts, int count,
-                                                 const char *parent, const char *module,
-                                                 const CBMTypeRegistry *reg) {
-    JavaSignatureParseContext ctx = {.parent_class = parent, .module_qn = module, .registry = reg};
-    return cbm_type_materialize_signature_params(arena, texts, count, java_signature_parse_type,
-                                                 &ctx);
-}
-#endif
-
 typedef struct {
     const char *qualified;
     const char *name;

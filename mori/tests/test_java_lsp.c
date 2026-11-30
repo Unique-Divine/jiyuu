@@ -4498,13 +4498,6 @@ extern const CBMType **cbm_java_file_signature_params(CBMArena *arena, const cha
                                                       int count, const char *parent,
                                                       const char *module,
                                                       const CBMTypeRegistry *reg);
-extern const CBMType **cbm_java_file_signature_params_c(CBMArena *arena, const char **texts,
-                                                        int count, const char *parent,
-                                                        const char *module,
-                                                        const CBMTypeRegistry *reg);
-
-typedef const CBMType **(*JavaMaterializeParams)(CBMArena *, const char **, int, const char *,
-                                                 const char *, const CBMTypeRegistry *);
 
 typedef struct {
     const char **texts;
@@ -4515,8 +4508,7 @@ typedef struct {
 } JavaSignatureParamsCase;
 
 static int jlsp_check_signature_params(JavaLSPContext *ctx, CBMTypeRegistry *reg, TSNode root,
-                                        const JavaSignatureParamsCase *fixture,
-                                        JavaMaterializeParams materialize) {
+                                        const JavaSignatureParamsCase *fixture) {
     const char *receiver = "fixture.Target";
     CBMArena closed = {0};
     CBMArena *arena = fixture->null_arena ? NULL : fixture->closed_arena ? &closed : ctx->arena;
@@ -4527,8 +4519,8 @@ static int jlsp_check_signature_params(JavaLSPContext *ctx, CBMTypeRegistry *reg
         .qualified_name = "fixture.Target.Nested", .short_name = "Nested", .namespace_qn = "fixture",
     });
 
-    const CBMType **params = materialize(arena, fixture->texts, fixture->count, receiver,
-                                         "fixture", reg);
+    const CBMType **params = cbm_java_file_signature_params(arena, fixture->texts, fixture->count,
+                                                           receiver, "fixture", reg);
     if (fixture->count <= 0 || fixture->null_arena || fixture->closed_arena) {
         ASSERT_NULL(params);
     } else {
@@ -4575,7 +4567,7 @@ static int jlsp_check_signature_params(JavaLSPContext *ctx, CBMTypeRegistry *reg
     return 0;
 }
 
-TEST(jlsp_signature_params_parity) {
+TEST(jlsp_signature_params_regression) {
     const char *integer[] = {"int"};
     const char *holes[] = {"int", "?", NULL, "", "String"};
     const char *expected_holes[] = {"int", NULL, NULL, NULL, "java.lang.String"};
@@ -4610,21 +4602,12 @@ TEST(jlsp_signature_params_parity) {
     for (size_t i = 0; i < count; i++) {
         CBMArena arena;
         cbm_arena_init(&arena);
-        CBMTypeRegistry reg, c_reg;
+        CBMTypeRegistry reg;
         cbm_registry_init(&reg, &arena);
-        cbm_registry_init(&c_reg, &arena);
-        CBMResolvedCallArray calls = {0}, c_calls = {0};
-        JavaLSPContext ctx, c_ctx;
+        CBMResolvedCallArray calls = {0};
+        JavaLSPContext ctx;
         java_lsp_init(&ctx, &arena, source, (int)len, &reg, NULL, "fixture", &calls);
-        java_lsp_init(&c_ctx, &arena, source, (int)len, &c_reg, NULL, "fixture", &c_calls);
-        int c_result = jlsp_check_signature_params(&c_ctx, &c_reg, root, &cases[i],
-                                                    cbm_java_file_signature_params_c);
-        int result = jlsp_check_signature_params(&ctx, &reg, root, &cases[i],
-                                                  cbm_java_file_signature_params);
-        bool matches = !c_result && !result && calls.count == c_calls.count;
-        for (int j = 0; matches && j < calls.count; j++)
-            matches = jlsp_equal_file_call(&calls.items[j], &c_calls.items[j]);
-        if (!matches) {
+        if (jlsp_check_signature_params(&ctx, &reg, root, &cases[i])) {
             printf("\n  Java signature parameter case %zu differed\n", i);
             failed++;
         }
@@ -4633,7 +4616,7 @@ TEST(jlsp_signature_params_parity) {
     ts_tree_delete(tree);
     ts_parser_delete(parser);
     ASSERT_EQ(0, failed);
-    printf("\n  Compared %zu Java signature parameter cases in C and Rust.\n", count);
+    printf("\n  Verified %zu Java signature parameter cases.\n", count);
     PASS();
 }
 
@@ -6303,7 +6286,7 @@ void suite_java_lsp(void) {
     RUN_TEST(jlsp_method_reference_regression);
     RUN_TEST(jlsp_call_walk_regression);
     RUN_TEST(jlsp_file_defs_regression);
-    RUN_TEST(jlsp_signature_params_parity);
+    RUN_TEST(jlsp_signature_params_regression);
     RUN_TEST(jlsp_signature_patch_regression);
     RUN_TEST(jlsp_field_metadata_regression);
     RUN_TEST(jlsp_single_file_regression);
