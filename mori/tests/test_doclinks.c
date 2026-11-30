@@ -1368,11 +1368,10 @@ static int check_cs_index_diagnostics(cs_index_diagnostics_fixture_t *fixture) {
         }
         ASSERT_NOT_NULL(strstr(records, "msg=doc_links.cs.index files=2 "));
         ASSERT_NOT_NULL(strstr(records, "msg=doc_links.cs.msbuild "));
-        if (rejected_file >= 0) {
-            ASSERT_NOT_NULL(strstr(records, "msg=doc_links.cs.rejected_scopes files=1 references=1"));
-        } else {
-            ASSERT_NULL(strstr(records, "msg=doc_links.cs.rejected_scopes "));
-        }
+        const char *warning =
+            rejected_file >= 0 ? "\nlevel=warn msg=doc_links.cs.rejected_scopes files=1 references=1\n"
+                               : "\nlevel=warn msg=doc_links.cs.rejected_scopes files=1 references=0\n";
+        ASSERT_NOT_NULL(strstr(records, warning));
         for (size_t n = 0; n < (rejected_file >= 0 ? 4u : 3u); n++) {
             ASSERT_EQ(rust[n].kind, CBM_DOCLINK_UNRESOLVED);
             ASSERT_EQ(rust[n].reason,
