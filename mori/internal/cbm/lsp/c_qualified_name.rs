@@ -10,7 +10,7 @@ use crate::ts_type_text::ffi::mark_written;
 /// The caller lends a NUL-terminated name and a live arena, or null for either.
 /// The returned name borrows the arena or the original input on allocation failure.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_c_build_qn(
+pub(crate) unsafe extern "C" fn cbm_rust_c_build_qn(
     arena: *mut Arena,
     text: *const c_char,
 ) -> *const c_char {

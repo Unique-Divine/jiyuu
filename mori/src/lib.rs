@@ -869,6 +869,10 @@ mod c_fp_binding;
 mod c_name_lookup;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/c_template_type.rs"]
+mod c_template_type;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/csharp_imports.rs"]
 mod csharp_imports;
 #[cfg(feature = "native-engine-abi")]

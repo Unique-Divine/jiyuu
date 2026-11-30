@@ -691,6 +691,197 @@ const char *cbm_c_lsp_test_resolve_scope_class(CLSPContext *ctx, const char *nam
 static const CBMRegisteredFunc *c_lookup_scope_member(CLSPContext *ctx, const char *class_qn,
                                                       const char *member_name);
 
+typedef struct {
+    CLSPContext *native;
+    CBMArena *arena;
+    const CBMTypeRegistry *registry;
+    const char *source;
+    const char *module;
+    const char *namespace_qn;
+    const char *(*namespace_alias)(CLSPContext *, const char *);
+    const CBMType *(*parse_argument)(CLSPContext *, const TSNode *);
+} CLSPTemplateTypeParser;
+
+extern const CBMType *cbm_rust_c_parse_template_type(const CLSPTemplateTypeParser *, TSNode,
+                                                      TSNode, bool);
+
+static const CBMType *c_parse_template_argument(CLSPContext *ctx, const TSNode *node) {
+    return c_parse_type_node(ctx, *node);
+}
+
+static const CBMType *c_parse_template_type(CLSPContext *ctx, TSNode node, TSNode scope,
+                                           bool qualified) {
+    const CLSPTemplateTypeParser parser = {
+        .native = ctx,
+        .arena = ctx->arena,
+        .registry = ctx->registry,
+        .source = ctx->source,
+        .module = ctx->module_qn,
+        .namespace_qn = ctx->current_namespace,
+        .namespace_alias = c_resolve_ns_alias,
+        .parse_argument = c_parse_template_argument,
+    };
+    return cbm_rust_c_parse_template_type(&parser, node, scope, qualified);
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+static const CBMType *c_parse_scoped_template_type_c(CLSPContext *ctx, TSNode node,
+                                                      TSNode name_child) {
+    // Build scope prefix from scope chain
+    TSNode scope_node = ts_node_child_by_field_name(node, "scope", 5);
+    char *scope_text = NULL;
+    if (!ts_node_is_null(scope_node)) {
+        scope_text = c_node_text(ctx, scope_node);
+        if (scope_text) {
+            const char *alias_qn = c_resolve_ns_alias(ctx, scope_text);
+            if (alias_qn)
+                scope_text = (char *)alias_qn;
+        }
+    }
+    // Parse the template_type's own name
+    TSNode tmpl_name = ts_node_child_by_field_name(name_child, "name", 4);
+    TSNode tmpl_args = ts_node_child_by_field_name(name_child, "arguments", 9);
+    char *tmpl_name_text = NULL;
+    if (!ts_node_is_null(tmpl_name))
+        tmpl_name_text = c_node_text(ctx, tmpl_name);
+    if (!tmpl_name_text)
+        return cbm_type_unknown();
+
+    // Build full QN: scope.template_name
+    const char *template_qn;
+    if (scope_text) {
+        const char *scoped =
+            cbm_arena_sprintf(ctx->arena, "%s::%s", scope_text, tmpl_name_text);
+        template_qn = c_build_qn(ctx, scoped);
+    } else {
+        template_qn = c_build_qn(ctx, tmpl_name_text);
+    }
+
+    // Resolve against registry
+    const CBMRegisteredType *trt = cbm_registry_lookup_type(ctx->registry, template_qn);
+    if (!trt && ctx->module_qn) {
+        const char *mod_qn =
+            cbm_arena_sprintf(ctx->arena, "%s.%s", ctx->module_qn, template_qn);
+        trt = cbm_registry_lookup_type(ctx->registry, mod_qn);
+        if (trt)
+            template_qn = mod_qn;
+    }
+
+    // Parse template arguments
+    const CBMType *targs[16] = {
+        NULL}; /* zero-fill: cbm_type_substitute requires NULL-terminated args
+                  (uninitialized tail bound T to stack garbage -> corrupt type graph,
+                  bitcoin serialize.h) */
+    int targ_count = 0;
+    if (!ts_node_is_null(tmpl_args)) {
+        uint32_t nc = ts_node_named_child_count(tmpl_args);
+        for (uint32_t i = 0; i < nc && targ_count < 15; i++) {
+            TSNode arg = ts_node_named_child(tmpl_args, i);
+            if (ts_node_is_null(arg))
+                continue;
+            const char *ak = ts_node_type(arg);
+            if (strcmp(ak, "type_descriptor") == 0) {
+                if (ts_node_named_child_count(arg) > 0)
+                    targs[targ_count++] =
+                        c_parse_type_node(ctx, ts_node_named_child(arg, 0));
+            } else {
+                targs[targ_count++] = c_parse_type_node(ctx, arg);
+            }
+        }
+    }
+
+    if (targ_count > 0)
+        return cbm_type_template(ctx->arena, template_qn, targs, targ_count);
+    return cbm_type_named(ctx->arena, template_qn);
+}
+
+static const CBMType *c_parse_bare_template_type_c(CLSPContext *ctx, TSNode node) {
+    TSNode name_node = ts_node_child_by_field_name(node, "name", 4);
+    TSNode args_node = ts_node_child_by_field_name(node, "arguments", 9);
+
+    char *name_text = NULL;
+    if (!ts_node_is_null(name_node)) {
+        name_text = c_node_text(ctx, name_node);
+    }
+    if (!name_text)
+        return cbm_type_unknown();
+
+    const char *template_qn = c_build_qn(ctx, name_text);
+
+    // Try resolving short name to full QN
+    const CBMRegisteredType *trt = cbm_registry_lookup_type(ctx->registry, template_qn);
+    if (!trt && ctx->module_qn) {
+        // Try with module prefix
+        const char *mod_qn =
+            cbm_arena_sprintf(ctx->arena, "%s.%s", ctx->module_qn, template_qn);
+        trt = cbm_registry_lookup_type(ctx->registry, mod_qn);
+        if (trt)
+            template_qn = mod_qn;
+    }
+    if (!trt && ctx->current_namespace) {
+        // Try with current namespace prefix (e.g., inside namespace std, "shared_ptr" →
+        // "std.shared_ptr")
+        const char *ns_qn =
+            cbm_arena_sprintf(ctx->arena, "%s.%s", ctx->current_namespace, template_qn);
+        trt = cbm_registry_lookup_type(ctx->registry, ns_qn);
+        if (trt)
+            template_qn = ns_qn;
+        // Also try module + namespace
+        if (!trt && ctx->module_qn) {
+            const char *full_qn = cbm_arena_sprintf(ctx->arena, "%s.%s.%s", ctx->module_qn,
+                                                    ctx->current_namespace, template_qn);
+            trt = cbm_registry_lookup_type(ctx->registry, full_qn);
+            if (trt)
+                template_qn = full_qn;
+        }
+    }
+    if (!trt) {
+        // Try with std:: prefix
+        const char *std_qn = cbm_arena_sprintf(ctx->arena, "std.%s", template_qn);
+        trt = cbm_registry_lookup_type(ctx->registry, std_qn);
+        if (trt)
+            template_qn = std_qn;
+    }
+
+    // Parse template arguments
+    const CBMType *targs[16] = {
+        NULL}; /* zero-fill: cbm_type_substitute requires NULL-terminated args (uninitialized
+                  tail bound T to stack garbage -> corrupt type graph, bitcoin serialize.h) */
+    int targ_count = 0;
+    if (!ts_node_is_null(args_node)) {
+        uint32_t nc = ts_node_named_child_count(args_node);
+        for (uint32_t i = 0; i < nc && targ_count < 15; i++) {
+            TSNode arg = ts_node_named_child(args_node, i);
+            if (ts_node_is_null(arg))
+                continue;
+            const char *ak = ts_node_type(arg);
+            if (strcmp(ak, "type_descriptor") == 0) {
+                // type_descriptor wraps a type node
+                if (ts_node_named_child_count(arg) > 0) {
+                    targs[targ_count++] = c_parse_type_node(ctx, ts_node_named_child(arg, 0));
+                }
+            } else {
+                targs[targ_count++] = c_parse_type_node(ctx, arg);
+            }
+        }
+    }
+
+    if (targ_count > 0) {
+        return cbm_type_template(ctx->arena, template_qn, targs, targ_count);
+    }
+    return cbm_type_named(ctx->arena, template_qn);
+}
+
+const CBMType *cbm_c_lsp_test_parse_template_type(CLSPContext *ctx, TSNode node, bool legacy) {
+    if (!legacy)
+        return c_parse_type_node(ctx, node);
+    if (strcmp(ts_node_type(node), "template_type") == 0)
+        return c_parse_bare_template_type_c(ctx, node);
+    TSNode name_child = ts_node_child_by_field_name(node, "name", 4);
+    return c_parse_scoped_template_type_c(ctx, node, name_child);
+}
+#endif
+
 // ============================================================================
 // c_parse_type_node: AST type node -> CBMType
 // ============================================================================
@@ -727,72 +918,8 @@ const CBMType *c_parse_type_node(CLSPContext *ctx, TSNode node) {
         TSNode name_child = ts_node_child_by_field_name(node, "name", 4);
         if (!ts_node_is_null(name_child) &&
             strcmp(ts_node_type(name_child), "template_type") == 0) {
-            // Build scope prefix from scope chain
             TSNode scope_node = ts_node_child_by_field_name(node, "scope", 5);
-            char *scope_text = NULL;
-            if (!ts_node_is_null(scope_node)) {
-                scope_text = c_node_text(ctx, scope_node);
-                if (scope_text) {
-                    const char *alias_qn = c_resolve_ns_alias(ctx, scope_text);
-                    if (alias_qn)
-                        scope_text = (char *)alias_qn;
-                }
-            }
-            // Parse the template_type's own name
-            TSNode tmpl_name = ts_node_child_by_field_name(name_child, "name", 4);
-            TSNode tmpl_args = ts_node_child_by_field_name(name_child, "arguments", 9);
-            char *tmpl_name_text = NULL;
-            if (!ts_node_is_null(tmpl_name))
-                tmpl_name_text = c_node_text(ctx, tmpl_name);
-            if (!tmpl_name_text)
-                return cbm_type_unknown();
-
-            // Build full QN: scope.template_name
-            const char *template_qn;
-            if (scope_text) {
-                const char *scoped =
-                    cbm_arena_sprintf(ctx->arena, "%s::%s", scope_text, tmpl_name_text);
-                template_qn = c_build_qn(ctx, scoped);
-            } else {
-                template_qn = c_build_qn(ctx, tmpl_name_text);
-            }
-
-            // Resolve against registry
-            const CBMRegisteredType *trt = cbm_registry_lookup_type(ctx->registry, template_qn);
-            if (!trt && ctx->module_qn) {
-                const char *mod_qn =
-                    cbm_arena_sprintf(ctx->arena, "%s.%s", ctx->module_qn, template_qn);
-                trt = cbm_registry_lookup_type(ctx->registry, mod_qn);
-                if (trt)
-                    template_qn = mod_qn;
-            }
-
-            // Parse template arguments
-            const CBMType *targs[16] = {
-                NULL}; /* zero-fill: cbm_type_substitute requires NULL-terminated args
-                          (uninitialized tail bound T to stack garbage -> corrupt type graph,
-                          bitcoin serialize.h) */
-            int targ_count = 0;
-            if (!ts_node_is_null(tmpl_args)) {
-                uint32_t nc = ts_node_named_child_count(tmpl_args);
-                for (uint32_t i = 0; i < nc && targ_count < 15; i++) {
-                    TSNode arg = ts_node_named_child(tmpl_args, i);
-                    if (ts_node_is_null(arg))
-                        continue;
-                    const char *ak = ts_node_type(arg);
-                    if (strcmp(ak, "type_descriptor") == 0) {
-                        if (ts_node_named_child_count(arg) > 0)
-                            targs[targ_count++] =
-                                c_parse_type_node(ctx, ts_node_named_child(arg, 0));
-                    } else {
-                        targs[targ_count++] = c_parse_type_node(ctx, arg);
-                    }
-                }
-            }
-
-            if (targ_count > 0)
-                return cbm_type_template(ctx->arena, template_qn, targs, targ_count);
-            return cbm_type_named(ctx->arena, template_qn);
+            return c_parse_template_type(ctx, name_child, scope_node, true);
         }
 
         char *text = c_node_text(ctx, node);
@@ -823,83 +950,8 @@ const CBMType *c_parse_type_node(CLSPContext *ctx, TSNode node) {
         return cbm_type_named(ctx->arena, qn);
     }
 
-    // template_type: vector<int>, map<K,V>
-    if (strcmp(kind, "template_type") == 0) {
-        TSNode name_node = ts_node_child_by_field_name(node, "name", 4);
-        TSNode args_node = ts_node_child_by_field_name(node, "arguments", 9);
-
-        char *name_text = NULL;
-        if (!ts_node_is_null(name_node)) {
-            name_text = c_node_text(ctx, name_node);
-        }
-        if (!name_text)
-            return cbm_type_unknown();
-
-        const char *template_qn = c_build_qn(ctx, name_text);
-
-        // Try resolving short name to full QN
-        const CBMRegisteredType *trt = cbm_registry_lookup_type(ctx->registry, template_qn);
-        if (!trt && ctx->module_qn) {
-            // Try with module prefix
-            const char *mod_qn =
-                cbm_arena_sprintf(ctx->arena, "%s.%s", ctx->module_qn, template_qn);
-            trt = cbm_registry_lookup_type(ctx->registry, mod_qn);
-            if (trt)
-                template_qn = mod_qn;
-        }
-        if (!trt && ctx->current_namespace) {
-            // Try with current namespace prefix (e.g., inside namespace std, "shared_ptr" →
-            // "std.shared_ptr")
-            const char *ns_qn =
-                cbm_arena_sprintf(ctx->arena, "%s.%s", ctx->current_namespace, template_qn);
-            trt = cbm_registry_lookup_type(ctx->registry, ns_qn);
-            if (trt)
-                template_qn = ns_qn;
-            // Also try module + namespace
-            if (!trt && ctx->module_qn) {
-                const char *full_qn = cbm_arena_sprintf(ctx->arena, "%s.%s.%s", ctx->module_qn,
-                                                        ctx->current_namespace, template_qn);
-                trt = cbm_registry_lookup_type(ctx->registry, full_qn);
-                if (trt)
-                    template_qn = full_qn;
-            }
-        }
-        if (!trt) {
-            // Try with std:: prefix
-            const char *std_qn = cbm_arena_sprintf(ctx->arena, "std.%s", template_qn);
-            trt = cbm_registry_lookup_type(ctx->registry, std_qn);
-            if (trt)
-                template_qn = std_qn;
-        }
-
-        // Parse template arguments
-        const CBMType *targs[16] = {
-            NULL}; /* zero-fill: cbm_type_substitute requires NULL-terminated args (uninitialized
-                      tail bound T to stack garbage -> corrupt type graph, bitcoin serialize.h) */
-        int targ_count = 0;
-        if (!ts_node_is_null(args_node)) {
-            uint32_t nc = ts_node_named_child_count(args_node);
-            for (uint32_t i = 0; i < nc && targ_count < 15; i++) {
-                TSNode arg = ts_node_named_child(args_node, i);
-                if (ts_node_is_null(arg))
-                    continue;
-                const char *ak = ts_node_type(arg);
-                if (strcmp(ak, "type_descriptor") == 0) {
-                    // type_descriptor wraps a type node
-                    if (ts_node_named_child_count(arg) > 0) {
-                        targs[targ_count++] = c_parse_type_node(ctx, ts_node_named_child(arg, 0));
-                    }
-                } else {
-                    targs[targ_count++] = c_parse_type_node(ctx, arg);
-                }
-            }
-        }
-
-        if (targ_count > 0) {
-            return cbm_type_template(ctx->arena, template_qn, targs, targ_count);
-        }
-        return cbm_type_named(ctx->arena, template_qn);
-    }
+    if (strcmp(kind, "template_type") == 0)
+        return c_parse_template_type(ctx, node, (TSNode){0}, false);
 
     // pointer_declarator / pointer (*) in type context
     if (strcmp(kind, "pointer_declarator") == 0 || strcmp(kind, "pointer_type") == 0) {
