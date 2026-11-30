@@ -245,8 +245,9 @@ impl Output<'_> {
 
     fn workspace_entry(&mut self, text: &mut ManifestText<'_>) {
         self.manifest.is_workspace_root = true;
-        if text.assignment().map(c_prefix) != Some(b"members") || !text.eat(b'[')
-        {
+        let key = text.assignment().map(c_prefix);
+        let value = text.0;
+        if key != Some(b"members") || !text.eat(b'[') {
             text.skip_value();
             return;
         }
@@ -254,6 +255,10 @@ impl Output<'_> {
             text.skip_space_and_comments();
             if let Some(path) = text.string() {
                 self.add_member(path);
+            } else if !text.at(b',') && !text.at(b']') && !text.0.is_empty() {
+                text.0 = value;
+                text.skip_value();
+                return;
             }
             text.skip_space_and_comments();
             text.eat(b',');

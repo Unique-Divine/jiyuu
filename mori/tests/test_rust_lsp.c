@@ -6437,6 +6437,19 @@ TEST(rustlsp_cargo_empty_and_header_only) {
     PASS();
 }
 
+TEST(rustlsp_cargo_unsupported_workspace_member) {
+    const char *source = "[workspace]\nmembers = [1, 'ignored']\n[package]\nname = 'root'\n";
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMCargoManifest manifest;
+    cbm_cargo_parse(&arena, source, (int)strlen(source), &manifest);
+    ASSERT_TRUE(manifest.is_workspace_root);
+    ASSERT_EQ(0, manifest.member_count);
+    ASSERT_STR_EQ("root", manifest.package_name);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
 TEST(rustlsp_cargo_explicit_length_and_raw_strings) {
     const char src[] = "name = \"café\\\"\0tail\"\nversion = 'cut";
     const int len = (int)sizeof(src) - 1;
@@ -10384,6 +10397,7 @@ void suite_rust_lsp(void) {
     RUN_TEST(rustlsp_partial_cargo_handles_comments_and_quirks);
     RUN_TEST(rustlsp_cargo_workspace_order_and_duplicates);
     RUN_TEST(rustlsp_cargo_empty_and_header_only);
+    RUN_TEST(rustlsp_cargo_unsupported_workspace_member);
     RUN_TEST(rustlsp_cargo_explicit_length_and_raw_strings);
     RUN_TEST(rustlsp_cargo_dependency_and_member_bounds);
     RUN_TEST(rustlsp_partial_chalk_lite_clone_bound);
