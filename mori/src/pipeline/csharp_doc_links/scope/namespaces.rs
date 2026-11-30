@@ -171,7 +171,7 @@ impl NamespaceTable {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn mori_cs_doclink_find_namespace(
+pub(in crate::csharp_doc_links) unsafe extern "C" fn mori_cs_doclink_find_namespace(
     keys: *const HashTable,
     parent: c_int,
     name: *const c_char,

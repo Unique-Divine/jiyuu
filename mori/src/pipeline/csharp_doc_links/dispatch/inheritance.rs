@@ -1,11 +1,13 @@
 //! Look through the nearest supertypes when the resolver's inherited lookup is enabled.
 
 use super::super::entities::Entity;
+use super::super::scope::namespaces::mori_cs_doclink_find_namespace;
 use super::{
     Context, Found, GRAPH_GAP, Lookup, MEMBER_INVISIBLE, MEMBER_RESOLVED,
     MISSING, Query, Resolution, Segment, TEST_ONLY, Use, borrowed,
 };
 use crate::ffi_output;
+use crate::native_hash_table::HashTable;
 use std::ffi::{CStr, c_int};
 use std::slice;
 
@@ -17,6 +19,14 @@ struct BaseIndex {
     entities: *const Entity,
     count: c_int,
     system_namespace: c_int,
+}
+
+#[repr(C)]
+struct BindingIndex {
+    entities: *const Entity,
+    count: c_int,
+    namespace_keys: *const HashTable,
+    enabled: bool,
 }
 
 fn written_bases(entity: &Entity) -> &[c_int] {
@@ -107,6 +117,41 @@ struct InheritedQuery {
     segment: *const Segment,
     usage: *const Use,
     kind: u8,
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_cs_doclink_inherited_lookup(
+    lookup: *const Lookup,
+    context: *const Context,
+    index: *const BindingIndex,
+    input: *const InheritedQuery,
+    work: unsafe extern "C" fn(u64),
+    out: *mut Resolution,
+) -> bool {
+    // SAFETY: The caller supplies the live index even when inherited lookup is disabled.
+    let index = unsafe { &*index };
+    if !index.enabled {
+        return false;
+    }
+    let name = c"System";
+    let system_namespace = unsafe {
+        mori_cs_doclink_find_namespace(
+            index.namespace_keys,
+            0,
+            name.as_ptr(),
+            name.count_bytes(),
+        )
+    };
+    let bases = BaseIndex {
+        entities: index.entities,
+        count: index.count,
+        system_namespace,
+    };
+    unsafe {
+        mori_cs_doclink_inherited_member(
+            lookup, context, &bases, input, work, out,
+        )
+    }
 }
 
 #[unsafe(no_mangle)]
