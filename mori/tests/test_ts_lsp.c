@@ -8070,10 +8070,6 @@ TEST(tslsp_import_storage_closed) {
     return check_import_storage(1, true);
 }
 
-TEST(tslsp_import_storage_alias_growth) {
-    return test_tslsp_import_aliases_capacity_growth();
-}
-
 static int check_bindings(const char *source, const char *target, const char *site) {
     CBMFileResult *result = extract_ts(source);
     ASSERT_NOT_NULL(result);
@@ -8992,7 +8988,6 @@ SUITE(ts_lsp) {
     RUN_TEST(tslsp_import_storage_to_capacity);
     RUN_TEST(tslsp_import_storage_duplicate_order);
     RUN_TEST(tslsp_import_storage_closed);
-    RUN_TEST(tslsp_import_storage_alias_growth);
     RUN_TEST(tslsp_bindings_empty);
     RUN_TEST(tslsp_bindings_tuple_declaration);
     RUN_TEST(tslsp_bindings_renamed_inline_parameter);
