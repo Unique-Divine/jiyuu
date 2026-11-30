@@ -4546,17 +4546,21 @@ TEST(pylsp_issue1527_long_receiver_chain_is_not_nesting) {
 }
 
 
-static int check_module_bindings(const char *source, int min_resolved) {
-    CBMFileResult *result = extract_py(source);
-    ASSERT_NOT_NULL(result);
-    ASSERT(!result->has_error && !result->lsp_skipped);
-    ASSERT_GTE(result->resolved_calls.count, min_resolved);
-    cbm_free_result(result);
-    PASS();
-}
-
-TEST(pylsp_globals_empty) {
-    return check_module_bindings("", 0);
+static void check_global_invocation(const CBMResolvedCallArray *calls, const char *source,
+                                    const char *site, const char *caller, const char *callee,
+                                    int *seen, int *matching) {
+    const uint32_t start = (uint32_t)(site - source);
+    const uint32_t end = start + (uint32_t)strcspn(site, "\n");
+    for (int i = 0; i < calls->count; i++) {
+        const CBMResolvedCall *row = &calls->items[i];
+        if (row->kind != CBM_RESOLVED_INVOCATION || row->site_start_byte != start ||
+            row->site_end_byte != end)
+            continue;
+        (*seen)++;
+        if (row->caller_qn && row->callee_qn &&
+            strcmp(row->caller_qn, caller) == 0 && strcmp(row->callee_qn, callee) == 0)
+            (*matching)++;
+    }
 }
 
 TEST(pylsp_globals_rebinding) {
@@ -4571,7 +4575,18 @@ TEST(pylsp_globals_rebinding) {
         "    def work(self): return 2\n"
         "def Alias(): return Callable()\n"
         "def use(): return Alias().work()\n";
-    return check_module_bindings(source, 2);
+    CBMFileResult *result = extract_py(source);
+    ASSERT_NOT_NULL(result);
+    ASSERT(!result->has_error && !result->lsp_skipped);
+    const char *site = strstr(source, "Alias().work()");
+    ASSERT_NOT_NULL(site);
+    int seen = 0, matching = 0;
+    check_global_invocation(&result->resolved_calls, source, site, "test.main.use",
+                            "test.main.Callable.work", &seen, &matching);
+    cbm_free_result(result);
+    ASSERT_EQ(seen, 1);
+    ASSERT_EQ(matching, 1);
+    PASS();
 }
 
 TEST(pylsp_globals_wildcard) {
@@ -4582,7 +4597,21 @@ TEST(pylsp_globals_wildcard) {
         "shadowed = target()\n"
         "def target(): return 2\n"
         "last = target()\n";
-    return check_module_bindings(source, 1);
+    CBMFileResult *result = extract_py(source);
+    ASSERT_NOT_NULL(result);
+    ASSERT(!result->has_error && !result->lsp_skipped);
+    const char *assignments[] = {"before = ", "shadowed = ", "last = "};
+    for (size_t i = 0; i < sizeof(assignments) / sizeof(*assignments); i++) {
+        const char *site = strstr(source, assignments[i]);
+        ASSERT_NOT_NULL(site);
+        int seen = 0, matching = 0;
+        check_global_invocation(&result->resolved_calls, source, site + strlen(assignments[i]),
+                                "test.main", "test.main.target", &seen, &matching);
+        ASSERT_EQ(seen, i == 1 ? 0 : 1);
+        ASSERT_EQ(matching, seen);
+    }
+    cbm_free_result(result);
+    PASS();
 }
 
 TEST(pylsp_globals_external_classes) {
@@ -4614,6 +4643,7 @@ TEST(pylsp_globals_external_classes) {
 
     const char *modules[] = {"test.mod", "test.mod.__init__"};
     const char *names[] = {"Local", "External", "Inner", "Hidden", "PrefixCollision"};
+    const char *qualified[] = {NULL, "test.mod.External", "test.mod.sub.Inner", NULL, NULL};
     for (int package = 0; package <= 1; package++) {
         for (int failure = 0; failure <= 2; failure++) {
             PyLSPContext ctx;
@@ -4625,8 +4655,10 @@ TEST(pylsp_globals_external_classes) {
             for (size_t i = 0; i < sizeof(names) / sizeof(*names); i++) {
                 const CBMVarBinding *binding = cbm_scope_lookup_local(ctx.current_scope, names[i]);
                 ASSERT_EQ(binding != NULL, expected[i]);
-                if (binding)
+                if (binding) {
                     ASSERT_EQ(binding->type->kind, CBM_TYPE_NAMED);
+                    ASSERT_STR_EQ(binding->type->data.named.qualified_name, qualified[i]);
+                }
             }
         }
     }
@@ -7740,7 +7772,6 @@ SUITE(py_lsp) {
     RUN_TEST(pylsp_issue1527_depth_failure_reports_all_entry_points);
     RUN_TEST(pylsp_issue1527_cross_memo_failure_fallback_reports_error);
     RUN_TEST(pylsp_issue1527_cross_memo_failure_preserves_completed_rows);
-    RUN_TEST(pylsp_globals_empty);
     RUN_TEST(pylsp_globals_rebinding);
     RUN_TEST(pylsp_globals_wildcard);
     RUN_TEST(pylsp_globals_external_classes);
