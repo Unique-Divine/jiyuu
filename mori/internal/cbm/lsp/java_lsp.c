@@ -915,41 +915,6 @@ void cbm_java_count_signature_scan(int steps) {
     CBM_LSP_WORK(steps);
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-typedef int (*JavaFindSignatureRow)(JavaLSPContext *, const CBMTypeRegistry *, const char *, int);
-extern void cbm_java_patch_signatures_with_rows(JavaLSPContext *ctx, CBMTypeRegistry *reg,
-                                                CBMArena *arena, const char **enclosing_class,
-                                                const char *module, const TSNode *class_node,
-                                                JavaFindSignatureRow find_row);
-int cbm_java_signature_row_next_c(JavaLSPContext *ctx, const CBMTypeRegistry *reg, const char *qn,
-                                  int row);
-void java_lsp_patch_signatures_c_rows(JavaLSPContext *ctx, CBMTypeRegistry *reg, TSNode class_node);
-
-int cbm_java_signature_row_next_c(JavaLSPContext *ctx, const CBMTypeRegistry *reg, const char *qn,
-                                  int row) {
-    if (ctx->func_names && ctx->func_name_count == reg->func_count) {
-        return row < 0 ? cbm_name_rows_first(&ctx->func_rows, ctx->func_rows_arena, ctx->func_names,
-                                             ctx->func_name_count, qn)
-                       : cbm_name_rows_next(&ctx->func_rows, ctx->func_names, ctx->func_name_count,
-                                            qn, row);
-    }
-    for (int fi = row + 1; fi < reg->func_count; fi++) {
-        CBM_LSP_WORK(1);
-        if (reg->funcs[fi].qualified_name && strcmp(reg->funcs[fi].qualified_name, qn) == 0)
-            return fi;
-    }
-    return -1;
-}
-
-void java_lsp_patch_signatures_c_rows(JavaLSPContext *ctx, CBMTypeRegistry *reg, TSNode class_node) {
-    if (!ts_node_is_null(class_node)) {
-        cbm_java_patch_signatures_with_rows(ctx, reg, ctx->arena, &ctx->enclosing_class_qn,
-                                           ctx->module_qn, &class_node,
-                                           cbm_java_signature_row_next_c);
-    }
-}
-#endif
-
 /* ── AST-driven field metadata population ─────────────────────────── */
 
 typedef struct {
