@@ -3,7 +3,7 @@
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr::null;
 
-use crate::go_eval::native::Type;
+use crate::go_eval::native::{Type, cbm_type_unknown};
 use crate::java_type_name::cbm_arena_strdup;
 use crate::java_type_node::{
     cbm_arena_sprintf, cbm_arena_strndup, cbm_ffi_mark_written,
@@ -50,14 +50,6 @@ unsafe extern "C" {
         registry: *mut TypeRegistry,
         qualified: *const c_char,
     ) -> OwnType;
-    pub(crate) fn cbm_java_file_signature_params(
-        arena: *mut Arena,
-        texts: Names,
-        count: c_int,
-        parent: *const c_char,
-        module: *const c_char,
-        registry: *const TypeRegistry,
-    ) -> Types;
     pub(crate) fn cbm_java_add_file_func(
         registry: *mut TypeRegistry,
         arena: *mut Arena,
@@ -151,6 +143,51 @@ pub(crate) unsafe fn arena_list<T>(
         }
         cbm_ffi_mark_written(list.cast(), bytes);
         list
+    }
+}
+
+/// # Safety
+///
+/// The arena and optional registry stay live. A non-null `texts` lends
+/// `count` entries when the count is positive. All non-null strings are
+/// NUL-terminated and stay live through parsing.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn cbm_java_file_signature_params(
+    arena: *mut Arena,
+    texts: Names,
+    count: c_int,
+    parent: *const c_char,
+    module: *const c_char,
+    registry: *const TypeRegistry,
+) -> Types {
+    if count <= 0 {
+        return null();
+    }
+    // SAFETY: The native list has this many readable entries, or is absent.
+    // The arena owns the resulting list, including its terminator.
+    unsafe {
+        arena_list(
+            arena,
+            count as usize,
+            (0..count as usize).map(|i| {
+                let text = if texts.is_null() {
+                    null()
+                } else {
+                    *texts.add(i)
+                };
+                if !nonempty(text) || CStr::from_ptr(text) == c"?" {
+                    return cbm_type_unknown();
+                }
+                let parsed = java_parse_signature_text(
+                    arena, text, parent, module, registry,
+                );
+                if parsed.is_null() {
+                    cbm_type_unknown()
+                } else {
+                    parsed
+                }
+            }),
+        )
     }
 }
 

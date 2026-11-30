@@ -25,9 +25,19 @@ use crate::native_type_registry::{
     Arena, RegisteredFunc, cbm_registry_lookup_method,
 };
 
+const MAX_WALK_DEPTH: c_int = 512;
+
+#[repr(C)]
+struct CallWalkState {
+    arena: *mut Arena,
+    scope: *mut Scope,
+    depth: *mut c_int,
+}
+
 unsafe extern "C" {
     fn cbm_java_call_sink(ctx: *const JavaContext) -> CallSink;
     fn cbm_java_dispatch_view(ctx: *mut JavaContext) -> DispatchView;
+    fn cbm_java_call_walk_state(ctx: *mut JavaContext) -> CallWalkState;
     fn cbm_java_process_walk_statement(ctx: *mut JavaContext, node: &RawNode);
 }
 
@@ -249,26 +259,26 @@ unsafe fn walk_node(
 
 /// # Safety
 ///
-/// C lends a live context, its arena and mutable slots, and a non-null node
-/// from its source tree. Recursive callbacks use the same depth counter.
+/// The caller lends a live context and a node from its current tree,
+/// or a null Tree-sitter node.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_java_walk_calls(
+unsafe extern "C" fn cbm_java_resolve_calls_in_node(
     ctx: *mut JavaContext,
-    arena: *mut Arena,
-    scope: *mut Scope,
-    depth: *mut c_int,
-    limit: c_int,
     node: &RawNode,
 ) {
-    // SAFETY: The slots and tree stay live across nested calls.
+    if node.is_null() {
+        return;
+    }
+    // SAFETY: The context owns the arena and slots used by recursive calls.
     unsafe {
+        let state = cbm_java_call_walk_state(ctx);
         walk(
             ctx,
-            arena,
-            scope,
-            depth,
-            limit,
+            state.arena,
+            state.scope,
+            state.depth,
+            MAX_WALK_DEPTH,
             BorrowedNode::from_root(node),
-        )
-    };
+        );
+    }
 }
