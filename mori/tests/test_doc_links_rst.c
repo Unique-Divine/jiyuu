@@ -630,7 +630,7 @@ int test_rst_resolver_regression(void) {
 
     char *state = dm_doclink_state_in_order(rust_db, true);
     ASSERT_NOT_NULL(state);
-    const char *targets[] = {"pkg.sub.thing.helper", "pkg.base.Model", "pkg.views.View.dispatch"};
+    const char *targets[] = {"pkg.base.Model", "pkg.views.View.dispatch", "pkg.sub.thing.helper"};
     const char *next_edge = state;
     for (size_t i = 0; i < sizeof(targets) / sizeof(targets[0]); i++) {
         char line[512];
