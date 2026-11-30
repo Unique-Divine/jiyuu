@@ -301,10 +301,10 @@ const char *cbm_rust_expr_resolve_use(RustLSPContext *ctx, const char *name) {
 }
 
 extern const CBMType *cbm_rust_eval_expr_type(RustLSPContext *ctx, const TSNode *node,
-                                              RustValueEval evaluate, RustValueEval fallback);
+                                              RustValueEval fallback);
 
 const CBMType *rust_eval_expr_type(RustLSPContext *ctx, TSNode node) {
-    return cbm_rust_eval_expr_type(ctx, &node, rust_eval_value_visit, rust_eval_value);
+    return cbm_rust_eval_expr_type(ctx, &node, rust_eval_value);
 }
 
 /* Bidirectional wrapper. Evaluate `node` with an `expected` hint. The
