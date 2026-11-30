@@ -1,6 +1,6 @@
 //! Run the Java resolver's passes over one extracted file.
 
-use std::ffi::{c_char, c_int, c_void};
+use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr::null;
 
 use crate::java_fields::cbm_java_populate_fields;
@@ -41,6 +41,20 @@ struct FunctionIndex {
     count: c_int,
 }
 
+impl FunctionIndex {
+    /// The native registry must remain live and the index must be in range.
+    unsafe fn name(&self, index: usize) -> *const c_char {
+        // SAFETY: Each row has a qualified-name slot at this stride.
+        unsafe {
+            *self
+                .first_name
+                .cast::<u8>()
+                .add(index * self.stride)
+                .cast::<*const c_char>()
+        }
+    }
+}
+
 unsafe extern "C" {
     fn cbm_java_file_import(result: *const c_void, index: c_int) -> Import;
     fn java_lsp_register_file_defs(
@@ -52,6 +66,12 @@ unsafe extern "C" {
         ctx: *mut JavaContext,
         registry: *const TypeRegistry,
     ) -> FunctionIndex;
+    fn cbm_java_indexed_signature_row(
+        ctx: *mut JavaContext,
+        qualified: *const c_char,
+        previous: c_int,
+    ) -> c_int;
+    fn cbm_java_count_signature_scan(steps: c_int);
 }
 
 /// # Safety
@@ -83,12 +103,49 @@ unsafe extern "C" fn cbm_java_index_file_functions(
         }
         // Keep registration order and every overload's slot.
         for i in 0..count {
-            let name = view.first_name.cast::<u8>().add(i * view.stride);
-            *names.add(i) = *name.cast::<*const c_char>();
+            *names.add(i) = view.name(i);
         }
         cbm_ffi_mark_written(names.cast(), bytes);
         *view.names = names;
         *view.name_count = view.count;
+    }
+}
+
+/// Find the next own registry row for this name in registration order.
+///
+/// # Safety
+///
+/// The caller lends a live context, registry, and NUL-terminated name.
+/// `previous` is -1 or the previous matching row for this name.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn cbm_java_signature_row_next(
+    ctx: *mut JavaContext,
+    registry: *const TypeRegistry,
+    qualified: *const c_char,
+    previous: c_int,
+) -> c_int {
+    // SAFETY: All slots and strings are borrowed from the live registry,
+    // context, or caller. The native index owns the chain traversal.
+    unsafe {
+        let view = cbm_java_file_function_index(ctx, registry);
+        if !(*view.names).is_null() && *view.name_count == view.count {
+            return cbm_java_indexed_signature_row(ctx, qualified, previous);
+        }
+
+        let first = previous + 1;
+        if first >= view.count {
+            return -1;
+        }
+        let qualified = CStr::from_ptr(qualified);
+        for row in first..view.count {
+            let name = view.name(row as usize);
+            if !name.is_null() && CStr::from_ptr(name) == qualified {
+                cbm_java_count_signature_scan(row - first + 1);
+                return row;
+            }
+        }
+        cbm_java_count_signature_scan(view.count - first);
+        -1
     }
 }
 

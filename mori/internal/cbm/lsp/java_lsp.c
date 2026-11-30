@@ -885,8 +885,8 @@ typedef struct {
 } JavaSignatureRow;
 
 JavaSignatureRow cbm_java_signature_row(CBMTypeRegistry *reg, int index);
-int cbm_java_signature_row_next(JavaLSPContext *ctx, const CBMTypeRegistry *reg, const char *qn,
-                                int row);
+int cbm_java_indexed_signature_row(JavaLSPContext *ctx, const char *qn, int row);
+void cbm_java_count_signature_scan(int steps);
 extern void cbm_java_patch_signatures(JavaLSPContext *ctx, CBMTypeRegistry *reg, CBMArena *arena,
                                       const char **enclosing_class, const char *module,
                                       const TSNode *class_node);
@@ -903,11 +903,30 @@ void java_lsp_patch_signatures(JavaLSPContext *ctx, CBMTypeRegistry *reg, TSNode
     }
 }
 
-/* The next registered function of this QN after `row` (-1: the first), in
- * registration order. By name when the caller listed the functions in
- * ctx->func_names and none was added since; otherwise by a scan. */
-int cbm_java_signature_row_next(JavaLSPContext *ctx, const CBMTypeRegistry *reg, const char *qn,
-                                int row) {
+int cbm_java_indexed_signature_row(JavaLSPContext *ctx, const char *qn, int row) {
+    return row < 0 ? cbm_name_rows_first(&ctx->func_rows, ctx->func_rows_arena, ctx->func_names,
+                                         ctx->func_name_count, qn)
+                   : cbm_name_rows_next(&ctx->func_rows, ctx->func_names, ctx->func_name_count,
+                                        qn, row);
+}
+
+void cbm_java_count_signature_scan(int steps) {
+    (void)steps;
+    CBM_LSP_WORK(steps);
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+typedef int (*JavaFindSignatureRow)(JavaLSPContext *, const CBMTypeRegistry *, const char *, int);
+extern void cbm_java_patch_signatures_with_rows(JavaLSPContext *ctx, CBMTypeRegistry *reg,
+                                                CBMArena *arena, const char **enclosing_class,
+                                                const char *module, const TSNode *class_node,
+                                                JavaFindSignatureRow find_row);
+int cbm_java_signature_row_next_c(JavaLSPContext *ctx, const CBMTypeRegistry *reg, const char *qn,
+                                  int row);
+void java_lsp_patch_signatures_c_rows(JavaLSPContext *ctx, CBMTypeRegistry *reg, TSNode class_node);
+
+int cbm_java_signature_row_next_c(JavaLSPContext *ctx, const CBMTypeRegistry *reg, const char *qn,
+                                  int row) {
     if (ctx->func_names && ctx->func_name_count == reg->func_count) {
         return row < 0 ? cbm_name_rows_first(&ctx->func_rows, ctx->func_rows_arena, ctx->func_names,
                                              ctx->func_name_count, qn)
@@ -921,6 +940,15 @@ int cbm_java_signature_row_next(JavaLSPContext *ctx, const CBMTypeRegistry *reg,
     }
     return -1;
 }
+
+void java_lsp_patch_signatures_c_rows(JavaLSPContext *ctx, CBMTypeRegistry *reg, TSNode class_node) {
+    if (!ts_node_is_null(class_node)) {
+        cbm_java_patch_signatures_with_rows(ctx, reg, ctx->arena, &ctx->enclosing_class_qn,
+                                           ctx->module_qn, &class_node,
+                                           cbm_java_signature_row_next_c);
+    }
+}
+#endif
 
 /* ── AST-driven field metadata population ─────────────────────────── */
 
