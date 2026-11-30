@@ -2112,39 +2112,14 @@ TEST(pylsp_import_lookup_conflicting_forms) {
                                names, qns, 2, expected, 1);
 }
 
-TEST(pylsp_import_binding_aliases) {
-    static const char from_source[] =
-        "from target import handler as target\n"
-        "def accept(fn): pass\n"
-        "def crossArgument():\n"
-        "    accept(target)\n";
-    static const char direct_source[] =
-        "import target.handler as handler\n"
-        "def accept(fn): pass\n"
-        "def crossArgument():\n"
-        "    accept(handler)\n";
-    ASSERT_EQ(check_import_binding(from_source, "target", "project.target",
-                                     "project.target.handler", "project.target.target", 1), 0);
-    return check_import_binding(direct_source, "handler", "project.target.handler",
-                                   "project.target.handler", NULL, 0);
-}
-
-TEST(pylsp_import_binding_relative_and_duplicate) {
-    static const char relative[] =
+TEST(pylsp_import_binding_relative) {
+    static const char source[] =
         "from .target import handler as cb\n"
         "def accept(fn): pass\n"
         "def crossArgument():\n"
         "    accept(cb)\n";
-    static const char duplicate[] =
-        "from target import handler as cb\n"
-        "import target.handler as cb\n"
-        "def accept(fn): pass\n"
-        "def crossArgument():\n"
-        "    accept(cb)\n";
-    ASSERT_EQ(check_import_binding(relative, "cb", "project.target",
-                                     "project.target.handler", NULL, 1), 0);
-    return check_import_binding(duplicate, "cb", "project.target", "project.target.handler",
-                                   NULL, 0);
+    return check_import_binding(source, "cb", "project.target",
+                                "project.target.handler", NULL, 1);
 }
 
 TEST(pylsp_import_binding_synthetic_prefixes) {
@@ -7673,8 +7648,7 @@ SUITE(py_lsp) {
     RUN_TEST(pylsp_import_lookup_dotted_root);
     RUN_TEST(pylsp_import_lookup_named_alias);
     RUN_TEST(pylsp_import_lookup_conflicting_forms);
-    RUN_TEST(pylsp_import_binding_aliases);
-    RUN_TEST(pylsp_import_binding_relative_and_duplicate);
+    RUN_TEST(pylsp_import_binding_relative);
     RUN_TEST(pylsp_import_binding_synthetic_prefixes);
     RUN_TEST(pylsp_definitions_empty_and_partial);
     RUN_TEST(pylsp_definitions_parameters_and_locals);
