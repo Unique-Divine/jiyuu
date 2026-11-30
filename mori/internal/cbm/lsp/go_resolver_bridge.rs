@@ -4,6 +4,7 @@ use std::ffi::{c_char, c_int, c_void};
 use std::mem::MaybeUninit;
 use std::ptr::{self, null, null_mut};
 
+use crate::ffi_output;
 use crate::go_cross::rows::{self, NativeCall};
 use crate::go_eval::native::{
     self as eval, Type, cbm_go_eval_copy_name, cbm_type_builtin, cbm_type_named,
@@ -101,12 +102,16 @@ impl Imports {
                 }
                 if count != 0 {
                     ptr::copy_nonoverlapping(self.names, names, count);
+                    ffi_output::written(names, count);
                     ptr::copy_nonoverlapping(self.qns, qns, count);
                 }
                 self.names = names;
                 self.qns = qns;
             }
-            self.names.add(count).write(cbm_arena_strdup(arena, name));
+            ffi_output::write(
+                self.names.add(count),
+                cbm_arena_strdup(arena, name),
+            );
             self.qns.add(count).write(cbm_arena_strdup(arena, qn));
             self.count += 1;
         }
@@ -123,12 +128,6 @@ impl Imports {
         // SAFETY: Both tables have count live slots. C indexes only the
         // initialized slots, in order, and stores the first index per name.
         unsafe {
-            if self.count > 0 {
-                cbm_ffi_mark_written(
-                    self.names.cast(),
-                    self.count as usize * size_of::<*const c_char>(),
-                );
-            }
             cbm_ffi_mark_written(
                 self.index.as_ptr().cast(),
                 size_of_val(&self.index),
