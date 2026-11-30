@@ -29,6 +29,7 @@
 #include "lsp_work.h"
 #include "../../../src/foundation/platform.h"
 #include "../helpers.h"
+#include "../native_tree_ffi.h"
 #include "../../../src/foundation/log.h"
 #include "../../../src/foundation/mem_core.h"
 #include <limits.h>
@@ -1279,11 +1280,16 @@ int cbm_ts_lsp_test_walk_pending_count(int top, uint32_t count) {
 #endif
 
 extern const CBMType *cbm_rust_ts_infer_return_from_body(
-    TSLSPContext *ctx, TSNode body, const CBMType *(*evaluate)(TSLSPContext *, TSNode),
+    TSLSPContext *ctx, TSNode body, const CBMType *(*evaluate)(TSLSPContext *, const TSNode *),
     TSWalkOverflow overflow);
 
+static const CBMType *ts_eval_return_operand(TSLSPContext *ctx, const TSNode *node) {
+    cbm_ffi_ts_node_written(node);
+    return ts_eval_expr_type(ctx, *node);
+}
+
 static const CBMType *infer_return_type_from_body(TSLSPContext *ctx, TSNode body) {
-    return cbm_rust_ts_infer_return_from_body(ctx, body, ts_eval_expr_type, ts_walk_overflow);
+    return cbm_rust_ts_infer_return_from_body(ctx, body, ts_eval_return_operand, ts_walk_overflow);
 }
 
 // These two AST passes patch the FIRST matching local registration, even when
