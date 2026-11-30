@@ -40,8 +40,6 @@
 extern const TSLanguage *tree_sitter_kotlin(void);
 extern void cbm_kotlin_visit_function_body(KotlinLSPContext *ctx, const TSNode *declaration,
                                              const char *function, const char *receiver);
-extern void cbm_kotlin_visit_function_body_c(KotlinLSPContext *ctx, TSNode declaration,
-                                               const char *function, const char *receiver);
 extern void cbm_kotlin_walk_calls(
     KotlinLSPContext *ctx, CBMArena *arena, const CBMTypeRegistry *registry, CBMScope **scope,
     const CBMType **it_type, const CBMType **this_type, int *depth, int limit,
@@ -3998,7 +3996,7 @@ TEST(ktlsp_call_walk_regression) {
     PASS();
 }
 
-TEST(ktlsp_function_body_parity) {
+TEST(ktlsp_function_body_regression) {
     const struct {
         const char *source;
         const char *receiver;
@@ -4054,61 +4052,41 @@ TEST(ktlsp_function_body_parity) {
         ASSERT_TRUE(!ts_node_is_null(node));
         ASSERT_STR_EQ("function_declaration", ts_node_type(node));
 
-        CBMResolvedCallArray calls[2] = {0};
-        for (size_t impl = 0; impl < sizeof(calls) / sizeof(calls[0]); impl++) {
-            KotlinLSPContext ctx;
-            kotlin_lsp_init(&ctx, &arena, source, (int)len, &registry, "demo", "demo.Main",
-                            "demo", NULL, &calls[impl]);
-            ctx.enclosing_func_qn = "demo.before";
-            ctx.enclosing_class_qn = cases[i].receiver;
-            ctx.this_type = old_this;
-            ctx.super_type = old_super;
-            ctx.enclosing_super_qn = "demo.BeforeParent";
-            if (cases[i].delegate) {
-                cbm_kotlin_record_property_delegate(&ctx, "demo.Holder", "item",
-                                                    "demo.Delegate.getValue", NULL);
-            }
-            CBMScope *scope = ctx.current_scope;
-            if (impl == 0) {
-                cbm_kotlin_visit_function_body_c(&ctx, node, "demo.run", cases[i].receiver);
-            } else {
-                cbm_kotlin_visit_function_body(&ctx, &node, "demo.run", cases[i].receiver);
-            }
+        CBMResolvedCallArray calls = {0};
+        KotlinLSPContext ctx;
+        kotlin_lsp_init(&ctx, &arena, source, (int)len, &registry, "demo", "demo.Main",
+                        "demo", NULL, &calls);
+        ctx.enclosing_func_qn = "demo.before";
+        ctx.enclosing_class_qn = cases[i].receiver;
+        ctx.this_type = old_this;
+        ctx.super_type = old_super;
+        ctx.enclosing_super_qn = "demo.BeforeParent";
+        if (cases[i].delegate) {
+            cbm_kotlin_record_property_delegate(&ctx, "demo.Holder", "item",
+                                                "demo.Delegate.getValue", NULL);
+        }
+        CBMScope *scope = ctx.current_scope;
+        cbm_kotlin_visit_function_body(&ctx, &node, "demo.run", cases[i].receiver);
 
-            ASSERT_TRUE(scope == ctx.current_scope);
-            ASSERT_EQ(0, scope->binding_count);
-            ASSERT_STR_EQ("demo.before", ctx.enclosing_func_qn);
-            ASSERT_STR_EQ(cases[i].receiver, ctx.enclosing_class_qn);
-            ASSERT_TRUE(old_this == ctx.this_type);
-            ASSERT_TRUE(old_super == ctx.super_type);
-            ASSERT_STR_EQ("demo.BeforeParent", ctx.enclosing_super_qn);
-            ASSERT_EQ(cases[i].delegate + cases[i].copies_delegate, ctx.delegate_count);
-            if (cases[i].copies_delegate) {
-                const CBMKotlinDelegateBinding *copy = &ctx.delegate_bindings[1];
-                ASSERT_TRUE(copy->scope && copy->scope->parent == scope);
-                ASSERT_TRUE(copy->owner_qn == NULL);
-                ASSERT_STR_EQ("item", copy->name);
-                ASSERT_STR_EQ("demo.Delegate.getValue", copy->getter_qn);
-            }
+        ASSERT_TRUE(scope == ctx.current_scope);
+        ASSERT_EQ(0, scope->binding_count);
+        ASSERT_STR_EQ("demo.before", ctx.enclosing_func_qn);
+        ASSERT_STR_EQ(cases[i].receiver, ctx.enclosing_class_qn);
+        ASSERT_TRUE(old_this == ctx.this_type);
+        ASSERT_TRUE(old_super == ctx.super_type);
+        ASSERT_STR_EQ("demo.BeforeParent", ctx.enclosing_super_qn);
+        ASSERT_EQ(cases[i].delegate + cases[i].copies_delegate, ctx.delegate_count);
+        if (cases[i].copies_delegate) {
+            const CBMKotlinDelegateBinding *copy = &ctx.delegate_bindings[1];
+            ASSERT_TRUE(copy->scope && copy->scope->parent == scope);
+            ASSERT_TRUE(copy->owner_qn == NULL);
+            ASSERT_STR_EQ("item", copy->name);
+            ASSERT_STR_EQ("demo.Delegate.getValue", copy->getter_qn);
         }
 
-        const CBMResolvedCallArray *c_calls = &calls[0], *actual_calls = &calls[1];
-        ASSERT_EQ(c_calls->count, actual_calls->count);
-        ASSERT_EQ(cases[i].count, actual_calls->count);
-        for (int j = 0; j < actual_calls->count; j++) {
-            const CBMResolvedCall *expected = &c_calls->items[j];
-            const CBMResolvedCall *actual = &actual_calls->items[j];
-            ASSERT_STR_EQ(expected->caller_qn, actual->caller_qn);
-            ASSERT_STR_EQ(expected->callee_qn, actual->callee_qn);
-            ASSERT_STR_EQ(expected->strategy, actual->strategy);
-            ASSERT_STR_EQ(expected->reason, actual->reason);
-            ASSERT_STR_EQ(expected->callee_sig, actual->callee_sig);
-            ASSERT_EQ(expected->kind, actual->kind);
-            ASSERT_EQ(expected->site_start_byte, actual->site_start_byte);
-            ASSERT_EQ(expected->site_end_byte, actual->site_end_byte);
-            ASSERT_EQ(expected->source_origin, actual->source_origin);
-            ASSERT_TRUE(expected->confidence == actual->confidence);
-
+        ASSERT_EQ(cases[i].count, calls.count);
+        for (int j = 0; j < calls.count; j++) {
+            const CBMResolvedCall *actual = &calls.items[j];
             const char *target = cases[i].targets[j];
             const char *strategy = "lsp_kt_top_level";
             float confidence = 0.95f;
@@ -4137,7 +4115,7 @@ TEST(ktlsp_function_body_parity) {
 /* ── suite registration ────────────────────────────────────── */
 
 SUITE(kotlin_lsp) {
-    RUN_TEST(ktlsp_function_body_parity);
+    RUN_TEST(ktlsp_function_body_regression);
     RUN_TEST(ktlsp_call_walk_regression);
     RUN_TEST(ktlsp_statement_dispatch_regression);
     RUN_TEST(ktlsp_local_function_regression);

@@ -2290,8 +2290,6 @@ void cbm_kotlin_visit_function_body(KotlinLSPContext *ctx, const TSNode *declara
                                     const char *function, const char *receiver);
 void cbm_kotlin_copy_method_field_delegate(KotlinLSPContext *ctx, const char *owner,
                                            const char *name);
-void cbm_kotlin_visit_function_body_c(KotlinLSPContext *ctx, TSNode func_node, const char *func_qn,
-                                      const char *receiver_class_qn);
 
 void cbm_kotlin_visit_function_body(KotlinLSPContext *ctx, const TSNode *declaration,
                                     const char *function, const char *receiver) {
@@ -2316,130 +2314,6 @@ void cbm_kotlin_copy_method_field_delegate(KotlinLSPContext *ctx, const char *ow
         kt_record_delegate_binding(ctx, ctx->current_scope, NULL, name,
                                    binding->getter_qn, binding->setter_qn);
     }
-}
-
-void cbm_kotlin_visit_function_body_c(KotlinLSPContext *ctx, TSNode func_node, const char *func_qn,
-                                      const char *receiver_class_qn) {
-    const char *prev_func = ctx->enclosing_func_qn;
-    const char *prev_class = ctx->enclosing_class_qn;
-    const CBMType *prev_this = ctx->this_type;
-    const CBMType *prev_super = ctx->super_type;
-    const char *prev_super_qn = ctx->enclosing_super_qn;
-
-    ctx->enclosing_func_qn = func_qn;
-    const CBMRegisteredType *receiver_rt = NULL;
-    if (receiver_class_qn) {
-        ctx->this_type = cbm_type_named(ctx->arena, receiver_class_qn);
-        receiver_rt = cbm_registry_lookup_type(ctx->registry, receiver_class_qn);
-        if (receiver_rt && receiver_rt->embedded_types && receiver_rt->embedded_types[0]) {
-            ctx->enclosing_super_qn = receiver_rt->embedded_types[0];
-            ctx->super_type = cbm_type_named(ctx->arena, receiver_rt->embedded_types[0]);
-        }
-    }
-
-    ctx->current_scope = cbm_scope_push(ctx->arena, ctx->current_scope);
-    kt_bind_function_params(ctx, func_node);
-
-    /* Bind class fields (primary-constructor val/var properties) into the
-     * method scope so bare references like `name.uppercase()` inside a
-     * method body resolve to the field's type. */
-    if (receiver_rt && receiver_rt->field_names && receiver_rt->field_types) {
-        for (int i = 0; receiver_rt->field_names[i]; i++) {
-            if (kt_scope_declaring_name(ctx->current_scope, receiver_rt->field_names[i]) ==
-                ctx->current_scope) {
-                continue; /* parameter/local binding shadows the member */
-            }
-            cbm_scope_bind(ctx->current_scope,
-                           cbm_arena_strdup(ctx->arena, receiver_rt->field_names[i]),
-                           receiver_rt->field_types[i]);
-            const CBMKotlinDelegateBinding *member_delegate =
-                kt_find_delegate_binding(ctx, NULL, receiver_class_qn, receiver_rt->field_names[i]);
-            if (member_delegate) {
-                kt_record_delegate_binding(ctx, ctx->current_scope, NULL,
-                                           receiver_rt->field_names[i], member_delegate->getter_qn,
-                                           member_delegate->setter_qn);
-            }
-        }
-    }
-
-    TSNode body = kt_field_named(func_node, "body");
-    if (ts_node_is_null(body)) {
-        body = kt_child_kind(func_node, "function_body");
-    }
-    if (ts_node_is_null(body)) {
-        body = kt_child_kind(func_node, "block");
-    }
-    /* Fallback: some grammar variants emit the single-expression body
-     * directly as a child of function_declaration without wrapping it in
-     * `function_body`. Scan the named children for the last node that
-     * looks like an expression or statement (i.e. not modifiers, name,
-     * type parameters, or value parameters). */
-    if (ts_node_is_null(body)) {
-        uint32_t nc = ts_node_named_child_count(func_node);
-        for (uint32_t i = nc; i > 0; i--) {
-            TSNode c = ts_node_named_child(func_node, i - 1);
-            if (ts_node_is_null(c)) {
-                continue;
-            }
-            const char *k = ts_node_type(c);
-            if (strcmp(k, "modifiers") == 0 || strcmp(k, "identifier") == 0 ||
-                strcmp(k, "simple_identifier") == 0 ||
-                strcmp(k, "function_value_parameters") == 0 || strcmp(k, "type_parameters") == 0 ||
-                strcmp(k, "type_constraints") == 0 || strcmp(k, "annotation") == 0) {
-                continue;
-            }
-            /* Skip the return-type node — the return type appears AFTER
-             * the parameters but is itself not the body. We identify it
-             * heuristically: type-shaped nodes appearing immediately
-             * after parameters when there's also a later body candidate.
-             * Since we want the LAST candidate, we accept any non-skip
-             * kind here — this is the body. */
-            body = c;
-            break;
-        }
-    }
-    if (!ts_node_is_null(body)) {
-        /* Three body shapes:
-         *   1. `block` — { ... }, walk via kt_process_block_stmts so local
-         *      function declarations are registered before being called.
-         *   2. `function_body` — wrapper around either a block or an expr.
-         *   3. Bare expression — single-expression body.
-         *
-         * For (2) and (3) we walk every named child via
-         * kt_resolve_calls_in_node, which already handles call_expression /
-         * navigation_expression / nested constructs. We deliberately walk
-         * ALL children of function_body (not just the first) because the
-         * grammar may emit additional siblings under it (e.g. annotation
-         * decorations) and we want to be conservative. We also evaluate
-         * the body expression to populate any chained types. */
-        if (kt_node_is(body, "block")) {
-            kt_process_block_stmts(ctx, body);
-        } else if (kt_node_is(body, "function_body")) {
-            uint32_t nc = ts_node_named_child_count(body);
-            for (uint32_t i = 0; i < nc; i++) {
-                TSNode c = ts_node_named_child(body, i);
-                if (ts_node_is_null(c)) {
-                    continue;
-                }
-                if (kt_node_is(c, "block") || kt_node_is(c, "statements")) {
-                    kt_process_block_stmts(ctx, c);
-                } else {
-                    kt_resolve_calls_in_node(ctx, c);
-                    kotlin_eval_expr_type(ctx, c);
-                }
-            }
-        } else {
-            kt_resolve_calls_in_node(ctx, body);
-            kotlin_eval_expr_type(ctx, body);
-        }
-    }
-
-    ctx->current_scope = cbm_scope_pop(ctx->current_scope);
-    ctx->enclosing_func_qn = prev_func;
-    ctx->enclosing_class_qn = prev_class;
-    ctx->this_type = prev_this;
-    ctx->super_type = prev_super;
-    ctx->enclosing_super_qn = prev_super_qn;
 }
 
 static void kt_walk_top_level_for_resolution(KotlinLSPContext *ctx, TSNode root,
