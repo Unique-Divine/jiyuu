@@ -9402,11 +9402,14 @@ TEST(phplsp_cross_registration) {
                 cbm_type_func(&arena, NULL, NULL, NULL),
             };
             const char *type_names[] = {"lib.Service", "lib.Interface", "vendor.External"};
+            const char *type_short_names[] = {"Service", "Interface", "External"};
             const char *func_names[] = {"lib.Service.make", "vendor.External.load", "free", "lib.unknown"};
+            const char *func_short_names[] = {"make", "load", "free", "unknown"};
             const char *receivers[] = {"lib.Service", "vendor.External", NULL, NULL};
             for (int i = 0; i < 3; i++) {
                 const CBMRegisteredType *row = &rust.types[i];
                 if (!phplookup_same(type_names[i], row->qualified_name) || row->is_interface != (i == 1) ||
+                    !phplookup_same(type_short_names[i], row->short_name) ||
                     !phplsp_same_name_list(row->embedded_types, i == 0 ? parents : NULL) ||
                     !phplsp_same_name_list(row->method_names, i == 0 ? methods : NULL)) {
                     printf("\n  PHP cross fixture %d: unexpected registered type row %d\n", mode, i);
@@ -9416,6 +9419,7 @@ TEST(phplsp_cross_registration) {
             for (int i = 0; i < 4; i++) {
                 const CBMRegisteredFunc *row = &rust.funcs[i];
                 if (!phplookup_same(func_names[i], row->qualified_name) ||
+                    !phplookup_same(func_short_names[i], row->short_name) ||
                     !phplookup_same(receivers[i], row->receiver_type) || row->min_params != 0 ||
                     !phplsp_same_signature(row->signature, signatures[i])) {
                     printf("\n  PHP cross fixture %d: unexpected registered function row %d\n", mode, i);
