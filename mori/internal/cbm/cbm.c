@@ -4368,7 +4368,7 @@ static CBMFileResult *extract_file_ex_body(const char *source, int source_len, C
     // OpenAPI operations as Routes (self-gated: API description documents).
     cbm_extract_openapi(&ctx);
 
-    // Next.js App Router handlers' routes (self-gated: app/**/route.ts and route.js).
+    // Next.js App Router routes use definitions emitted before the unified walk.
     cbm_extract_nextjs_routes(&ctx);
 
     // K8s / Kustomize semantic pass (additional structured extraction for YAML-based infra files).
