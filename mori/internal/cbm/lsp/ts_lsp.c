@@ -718,9 +718,8 @@ const CBMType *ts_eval_expr_type(TSLSPContext *ctx, TSNode node) {
 // Walk a parsed type and replace NAMED references whose bare name matches a known
 // import binding. Recurses through TEMPLATE / UNION / INTERSECTION compound kinds.
 //
-// Naming convention: ctx->import_module_qns[i] is the imported module's QN (e.g.
-// "test.conn"); to get the full type QN, we append the local-binding name. Falls back
-// to the original type if no match.
+// Join the import's qualified name with the exported name. If the import
+// already ends in the exported name, keep it unless the registry has the joined name.
 extern const CBMType *cbm_rust_ts_rewrite_import_types(
     const TSSymbolContext *ctx, const CBMType *type,
     TSRelaterTypeView (*view_type)(const CBMType *));
