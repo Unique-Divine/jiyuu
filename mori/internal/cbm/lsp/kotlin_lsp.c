@@ -1614,6 +1614,58 @@ out:
     return result ? result : cbm_type_unknown();
 }
 
+typedef struct {
+    CBMArena *arena;
+    const CBMTypeRegistry *registry;
+    const CBMScope *scope;
+    const CBMType *this_type;
+    const char *enclosing_class;
+} KotlinBareCallView;
+
+typedef struct {
+    const CBMType *returns;
+    bool callable;
+    bool function;
+} KotlinBoundCall;
+
+extern const CBMType *cbm_kotlin_eval_bare_call(KotlinLSPContext *ctx, const KotlinBareCallView *view,
+                                               const TSNode *call, const char *name);
+const CBMType *cbm_kotlin_bare_signature_return(const CBMRegisteredFunc *function);
+KotlinBoundCall cbm_kotlin_bare_bound_call(const CBMType *type);
+void cbm_kotlin_emit_bare_call(KotlinLSPContext *ctx, const TSNode *call, const char *target,
+                                const char *strategy, const char *alias, float confidence);
+const CBMType *cbm_kotlin_eval_bare_call_c(KotlinLSPContext *ctx, const TSNode *call, const char *name);
+
+const CBMType *cbm_kotlin_bare_signature_return(const CBMRegisteredFunc *function) {
+    const CBMType *signature = function ? function->signature : NULL;
+    return signature && signature->kind == CBM_TYPE_FUNC && signature->data.func.return_types
+        ? signature->data.func.return_types[0] : NULL;
+}
+
+KotlinBoundCall cbm_kotlin_bare_bound_call(const CBMType *type) {
+    if (type && type->kind == CBM_TYPE_CALLABLE) {
+        return (KotlinBoundCall){.returns = type->data.callable.return_type, .callable = true};
+    }
+    if (type && type->kind == CBM_TYPE_FUNC) {
+        return (KotlinBoundCall){
+            .returns = type->data.func.return_types ? type->data.func.return_types[0] : NULL,
+            .function = true,
+        };
+    }
+    return (KotlinBoundCall){0};
+}
+
+void cbm_kotlin_emit_bare_call(KotlinLSPContext *ctx, const TSNode *call, const char *target,
+                                const char *strategy, const char *alias, float confidence) {
+    cbm_ffi_ts_node_written(call);
+    if (alias) {
+        kt_emit_resolved_invocation_reason_at(ctx, target, strategy, alias, confidence, *call);
+        kt_retarget_callable_carrier(ctx, *call, alias, target);
+    } else {
+        kt_emit_resolved_at(ctx, target, strategy, confidence, *call);
+    }
+}
+
 /* `handshake()` inside a class whose constructor declares `private val
  * handshake: Handshake?` next to `override fun handshake()` (okhttp
  * RealConnection): the property is in the method scope (class fields are bound
@@ -1645,8 +1697,9 @@ static bool kt_value_binding_yields_to_member(KotlinLSPContext *ctx, const CBMTy
     return strncmp(rf->qualified_name, this_qn, len) == 0 && rf->qualified_name[len] == '.';
 }
 
-static const CBMType *kt_eval_constructor_or_func_call(KotlinLSPContext *ctx, TSNode call_node,
-                                                       const char *callee_text) {
+const CBMType *cbm_kotlin_eval_bare_call_c(KotlinLSPContext *ctx, const TSNode *call,
+                                            const char *callee_text) {
+    TSNode call_node = *call;
     /* callee_text is a bare identifier — it may be:
      *   1) A class constructor: `Foo(...)` → returns Foo
      *   2) A top-level function: `foo(...)` → returns its declared return
@@ -1832,7 +1885,9 @@ const CBMType *cbm_kotlin_eval_identifier_call(KotlinLSPContext *ctx, const TSNo
                                                 const TSNode *callee) {
     cbm_ffi_ts_node_written(call);
     cbm_ffi_ts_node_written(callee);
-    return kt_eval_constructor_or_func_call(ctx, *call, kt_node_text(ctx, *callee));
+    const KotlinBareCallView view = {ctx->arena, ctx->registry, ctx->current_scope,
+                                    ctx->this_type, ctx->enclosing_class_qn};
+    return cbm_kotlin_eval_bare_call(ctx, &view, call, kt_node_text(ctx, *callee));
 }
 
 const CBMType *cbm_kotlin_eval_navigation_call(KotlinLSPContext *ctx, const TSNode *call,

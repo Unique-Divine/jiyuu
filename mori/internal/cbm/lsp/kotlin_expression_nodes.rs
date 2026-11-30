@@ -17,8 +17,11 @@ unsafe extern "C" {
         scope: *const c_void,
         name: *const c_char,
     ) -> bool;
-    fn cbm_scope_lookup(scope: *const c_void, name: *const c_char) -> Type;
-    fn cbm_scope_lookup_callable(
+    pub(crate) fn cbm_scope_lookup(
+        scope: *const c_void,
+        name: *const c_char,
+    ) -> Type;
+    pub(crate) fn cbm_scope_lookup_callable(
         scope: *const c_void,
         name: *const c_char,
     ) -> *const c_char;
