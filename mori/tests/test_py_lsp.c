@@ -31,6 +31,20 @@ static int check_invocation_row(const CBMResolvedCall *row, const char *caller, 
     PASS();
 }
 
+static int check_resolved_row(const CBMResolvedCall *actual, const CBMResolvedCall *expected) {
+    ASSERT_STR_EQ(actual->caller_qn, expected->caller_qn);
+    ASSERT_STR_EQ(actual->callee_qn, expected->callee_qn);
+    ASSERT_STR_EQ(actual->strategy, expected->strategy);
+    ASSERT_STR_EQ(actual->reason, expected->reason);
+    ASSERT_STR_EQ(actual->callee_sig, expected->callee_sig);
+    ASSERT_EQ(actual->kind, expected->kind);
+    ASSERT_EQ(actual->source_origin, expected->source_origin);
+    ASSERT_EQ(actual->site_start_byte, expected->site_start_byte);
+    ASSERT_EQ(actual->site_end_byte, expected->site_end_byte);
+    ASSERT(actual->confidence == expected->confidence);
+    PASS();
+}
+
 static int check_builtin_defs(const char *source, int source_defs, bool duplicate_len) {
     static const struct {
         const char *qn;
@@ -1127,6 +1141,44 @@ TEST(pylsp_fields_empty) {
     return check_mutable_fields("", NULL);
 }
 
+typedef struct {
+    const char *caller;
+    const char *callee;
+    const char *expression;
+    const char *strategy;
+    float confidence;
+    int count;
+} PyExpectedFieldRows;
+
+static int check_field_rows(const CBMResolvedCallArray *calls, const char *source,
+                            const PyExpectedFieldRows *groups, size_t group_count) {
+    const char *position = source;
+    int index = 0;
+    for (size_t group = 0; group < group_count; group++) {
+        const PyExpectedFieldRows *entry = &groups[group];
+        size_t length = strlen(entry->expression);
+        CBMResolvedCall expected = {
+            .caller_qn = entry->caller,
+            .callee_qn = entry->callee,
+            .kind = CBM_RESOLVED_INVOCATION,
+            .strategy = entry->strategy,
+            .confidence = entry->confidence,
+            .source_origin = CBM_SOURCE_ORIGIN_RAW,
+        };
+        for (int i = 0; i < entry->count; i++) {
+            const char *site = strstr(position, entry->expression);
+            ASSERT_NOT_NULL(site);
+            ASSERT_LT(index, calls->count);
+            expected.site_start_byte = (uint32_t)(site - source);
+            expected.site_end_byte = expected.site_start_byte + (uint32_t)length;
+            ASSERT_EQ(check_resolved_row(&calls->items[index++], &expected), 0);
+            position = site + length;
+        }
+    }
+    ASSERT_EQ(calls->count, index);
+    PASS();
+}
+
 TEST(pylsp_fields_mutable_overwrite) {
     static const char source[] =
         "class First:\n"
@@ -1140,24 +1192,18 @@ TEST(pylsp_fields_mutable_overwrite) {
         "        self.part = First()\n"
         "        self.part = Second()\n"
         "    def use(self): return self.part.done()\n";
+    static const PyExpectedFieldRows expected[] = {
+        {"test.main.Receiver.__init__", "test.main.First", "First()", "lsp_constructor", 0.85f, 1},
+        {"test.main.Receiver.__init__", "test.main.Second", "Second()", "lsp_constructor", 0.85f, 1},
+        {"test.main.Receiver.use", "test.main.Second.done", "self.part.done()", "lsp_method", 0.90f, 1},
+    };
     CBMFileResult *result = extract_py(source);
     ASSERT_NOT_NULL(result);
     ASSERT(!result->has_error && !result->lsp_skipped);
-    static const char expression[] = "self.part.done()";
-    const char *site = strstr(source, expression);
-    ASSERT_NOT_NULL(site);
-    uint32_t start = (uint32_t)(site - source);
-    int count = 0;
-    for (int i = 0; i < result->resolved_calls.count; i++) {
-        const CBMResolvedCall *row = &result->resolved_calls.items[i];
-        if (!row->caller_qn || strcmp(row->caller_qn, "test.main.Receiver.use") != 0)
-            continue;
-        ASSERT_EQ(check_invocation_row(row, "test.main.Receiver.use", "test.main.Second.done",
-                                       start, start + sizeof(expression) - 1), 0);
-        count++;
-    }
-    ASSERT_EQ(count, 1);
+    int status = check_field_rows(&result->resolved_calls, source, expected,
+                                  sizeof(expected) / sizeof(*expected));
     cbm_free_result(result);
+    ASSERT_EQ(status, 0);
     PASS();
 }
 
@@ -1217,29 +1263,18 @@ TEST(pylsp_fields_sealed_overlay_growth) {
     CBMResolvedCallArray result = {0};
     ASSERT(cbm_run_py_lsp_cross_with_registry(
         &arena, source, (int)strlen(source), "test.main", reg, NULL, NULL, 0, NULL, &result, NULL));
-    const char *expressions[] = {"self.field0.work()", "self.field16.work()"};
-    int calls = 0;
-    int target_count = 0;
-    for (int i = 0; i < result.count; i++) {
-        const CBMResolvedCall *row = &result.items[i];
-        if (row->callee_qn && strcmp(row->callee_qn, "test.main.Item.work") == 0)
-            target_count++;
-        if (!row->caller_qn || strcmp(row->caller_qn, "test.main.Owner.use") != 0)
-            continue;
-        ASSERT_LT(calls, 2);
-        const char *site = strstr(source, expressions[calls]);
-        ASSERT_NOT_NULL(site);
-        uint32_t start = (uint32_t)(site - source);
-        ASSERT_EQ(check_invocation_row(row, "test.main.Owner.use", "test.main.Item.work", start,
-                                       start + strlen(expressions[calls])), 0);
-        calls++;
-    }
-    ASSERT_EQ(calls, 2);
-    ASSERT_EQ(target_count, 2);
+    static const PyExpectedFieldRows expected[] = {
+        {"test.main.Owner.__init__", "test.main.Other", "Other()", "lsp_constructor", 0.85f, 17},
+        {"test.main.Owner.__init__", "test.main.Item", "Item()", "lsp_constructor", 0.85f, 2},
+        {"test.main.Owner.use", "test.main.Item.work", "self.field0.work()", "lsp_method", 0.90f, 1},
+        {"test.main.Owner.use", "test.main.Item.work", "self.field16.work()", "lsp_method", 0.90f, 1},
+    };
+    int status = check_field_rows(&result, source, expected, sizeof(expected) / sizeof(*expected));
     ASSERT_NULL(owner->field_names);
     ASSERT_NULL(owner->field_types);
     cbm_arena_destroy(&arena);
     cbm_arena_destroy(&registry_arena);
+    ASSERT_EQ(status, 0);
     PASS();
 }
 
@@ -2175,7 +2210,7 @@ static int check_import_lookup(const char *source, const char **names, const cha
         ASSERT_STR_EQ(row->reason, expected[i].reason);
         ASSERT_NULL(row->callee_sig);
         ASSERT_EQ(row->source_origin, CBM_SOURCE_ORIGIN_RAW);
-        ASSERT_FLOAT_EQ(row->confidence, expected[i].confidence, 0.0f);
+        ASSERT(row->confidence == expected[i].confidence);
         ASSERT_EQ(row->site_start_byte, (uint32_t)(site - source));
         ASSERT_EQ(row->site_end_byte, row->site_start_byte + (uint32_t)expected[i].span);
     }
@@ -4502,6 +4537,19 @@ static int check_invocation_metadata(const CBMResolvedCall *row, const char *str
     PASS();
 }
 
+static int check_syntactic_call(const CBMCall *row, const char *caller, const char *source,
+                                uint32_t start, uint32_t end) {
+    size_t name_length = end - start - (sizeof("()") - 1);
+    ASSERT_STR_EQ(row->enclosing_func_qn, caller);
+    ASSERT_NOT_NULL(row->callee_name);
+    ASSERT_EQ(strlen(row->callee_name), name_length);
+    ASSERT_EQ(strncmp(row->callee_name, source + start, name_length), 0);
+    ASSERT_EQ(row->site_start_byte, start);
+    ASSERT_EQ(row->site_end_byte, end);
+    ASSERT_FALSE(row->requires_lsp_resolution);
+    PASS();
+}
+
 static int check_expression_chain_rows(const CBMFileResult *result, const char *source,
                                         bool receiver, int links) {
     ASSERT_NOT_NULL(result);
@@ -4511,15 +4559,22 @@ static int check_expression_chain_rows(const CBMFileResult *result, const char *
     // The C parity fixture at d6704d42 emitted 254 B.a rows for the 300-link receiver.
     const int receiver_methods = 254;
     ASSERT_EQ(calls->count, receiver ? receiver_methods + 3 : links + 2);
+    ASSERT_EQ(result->calls.count, receiver ? links + 3 : 3);
+    const CBMCall *syntactic = result->calls.items;
     const char *chain = strstr(source, receiver ? "b.a()" : "a + a");
     ASSERT_NOT_NULL(chain);
     uint32_t start = (uint32_t)(chain - source);
     if (receiver) {
         uint32_t end = start + 1 + (uint32_t)links * (sizeof(".a()") - 1);
-        ASSERT_EQ(check_invocation_row(row, "test.main.chain", "test.main.B.done", start,
-                                      end + sizeof(".done()") - 1), 0);
+        uint32_t terminal_end = end + sizeof(".done()") - 1;
+        ASSERT_EQ(check_syntactic_call(syntactic++, "test.main.chain", source, start, terminal_end), 0);
+        ASSERT_EQ(check_invocation_row(row, "test.main.chain", "test.main.B.done", start, terminal_end),
+                  0);
         ASSERT_EQ(check_invocation_metadata(row++, "lsp_method", NULL, 0.90f), 0);
-        for (int i = 0; i < receiver_methods; i++, end -= sizeof(".a()") - 1) {
+        for (int i = 0; i < links; i++, end -= sizeof(".a()") - 1) {
+            ASSERT_EQ(check_syntactic_call(syntactic++, "test.main.chain", source, start, end), 0);
+            if (i >= receiver_methods)
+                continue;
             ASSERT_EQ(check_invocation_row(row, "test.main.chain", "test.main.B.a", start, end), 0);
             ASSERT_EQ(check_invocation_metadata(row++, "lsp_method", NULL, 0.90f), 0);
         }
@@ -4533,6 +4588,8 @@ static int check_expression_chain_rows(const CBMFileResult *result, const char *
         const char *terminal = strstr(source, "x.done()");
         ASSERT_NOT_NULL(terminal);
         start = (uint32_t)(terminal - source);
+        ASSERT_EQ(check_syntactic_call(syntactic++, "test.main.deep", source, start,
+                                      start + sizeof("x.done()") - 1), 0);
         ASSERT_EQ(check_invocation_row(row, "test.main.deep", "test.main.V.done", start,
                                       start + sizeof("x.done()") - 1), 0);
         ASSERT_EQ(check_invocation_metadata(row++, "lsp_method", NULL, 0.90f), 0);
@@ -4540,12 +4597,16 @@ static int check_expression_chain_rows(const CBMFileResult *result, const char *
     const char *constructor = strstr(source, "S()");
     ASSERT_NOT_NULL(constructor);
     start = (uint32_t)(constructor - source);
+    ASSERT_EQ(check_syntactic_call(syntactic++, "test.main.run", source, start,
+                                  start + sizeof("S()") - 1), 0);
     ASSERT_EQ(check_invocation_row(row, "test.main.run", "test.main.S", start,
                                   start + sizeof("S()") - 1), 0);
     ASSERT_EQ(check_invocation_metadata(row++, "lsp_constructor", NULL, 0.85f), 0);
     const char *method = strstr(source, "s.m()");
     ASSERT_NOT_NULL(method);
     start = (uint32_t)(method - source);
+    ASSERT_EQ(check_syntactic_call(syntactic, "test.main.run", source, start,
+                                  start + sizeof("s.m()") - 1), 0);
     ASSERT_EQ(check_invocation_row(row, "test.main.run", "test.main.S.m", start,
                                   start + sizeof("s.m()") - 1), 0);
     ASSERT_EQ(check_invocation_metadata(row, "lsp_method", NULL, 0.90f), 0);
@@ -4714,9 +4775,12 @@ static int check_class_schedule_rows(const CBMFileResult *result, const char *so
         {"test.main.Outer.use", "test.main.Item.done", "self.explicit.done()", "self.explicit.done()", "lsp_method", 0.90f},
         {"test.main.Outer.Inner.use", "test.main.Item.done", "item.done()", "item.done()", "lsp_method", 0.90f},
     };
+    // The C reference visits Item() before the decorators and __init__ after use.
+    static const size_t syntactic_index[] = {1, 2, 3, 0, 6, 4, 5, 7};
     ASSERT_NOT_NULL(result);
     ASSERT(!result->has_error && !result->lsp_skipped && !result->parse_incomplete);
     ASSERT_EQ(result->resolved_calls.count, sizeof(expected) / sizeof(*expected));
+    ASSERT_EQ(result->calls.count, sizeof(syntactic_index) / sizeof(*syntactic_index));
     for (size_t i = 0; i < sizeof(expected) / sizeof(*expected); i++) {
         const char *anchor = strstr(source, expected[i].anchor);
         ASSERT_NOT_NULL(anchor);
@@ -4727,6 +4791,8 @@ static int check_class_schedule_rows(const CBMFileResult *result, const char *so
         ASSERT_EQ(check_invocation_row(row, expected[i].caller, expected[i].callee, start,
                                        start + strlen(expected[i].expression)), 0);
         ASSERT_EQ(check_invocation_metadata(row, expected[i].strategy, NULL, expected[i].confidence), 0);
+        ASSERT_EQ(check_syntactic_call(&result->calls.items[syntactic_index[i]], expected[i].caller,
+                                      source, start, start + strlen(expected[i].expression)), 0);
     }
     PASS();
 }
@@ -6293,16 +6359,16 @@ static int check_output_transaction(const char *source, int seeded, int fail_aft
     CBMArena arena;
     cbm_arena_init(&arena);
     CBMResolvedCall initial[MAX_SEEDED] = {0};
+    const CBMResolvedCall placeholder = {.caller_qn = "test.main", .callee_qn = "test.main.prior"};
+    CBMResolvedCall prior = {0};
     CBMResolvedCallArray resolved = {0};
     CBMCall carrier = {.callee_name = "prior.carrier"};
     CBMCallArray syntactic = {0};
     if (seeded > 0) {
-        for (int i = 0; i < seeded; i++) {
-            initial[i].caller_qn = "test.main";
-            initial[i].callee_qn = "test.main.prior";
-        }
+        for (int i = 0; i < seeded; i++)
+            initial[i] = placeholder;
         if (occurrence) {
-            CBMResolvedCall prior = {
+            prior = (CBMResolvedCall){
                 .caller_qn = "test.main",
                 .callee_qn = "test.main.S.__add__",
                 .site_start_byte = (uint32_t)(occurrence - source),
@@ -6325,47 +6391,51 @@ static int check_output_transaction(const char *source, int seeded, int fail_aft
     cbm_py_lsp_test_class_frame_fail_after(-1);
 
     ASSERT_EQ(status, fail_after >= 0 ? CBM_LSP_SCOPE_FAILED : CBM_LSP_COMPLETE);
-    if (fail_after >= 0 || !occurrence) {
-        ASSERT_EQ(resolved.count, seeded);
-        ASSERT_EQ(syntactic.count, seeded > 0 ? 1 : 0);
-        if (seeded > 0 && occurrence) {
-            const CBMResolvedCall *tail = &resolved.items[seeded - 1];
-            ASSERT(tail->confidence == 0.1f);
-            ASSERT(initial[seeded - 1].confidence == 0.1f);
-            ASSERT_STR_EQ(tail->strategy, "prior.strategy");
-            ASSERT_STR_EQ(tail->reason, "prior.reason");
-            ASSERT_STR_EQ(syntactic.items[0].callee_name, "prior.carrier");
-        }
-    } else {
-        ASSERT_EQ(resolved.count, seeded + 1);
-        ASSERT_EQ(syntactic.count, 2);
-        const CBMResolvedCall *upgraded = &resolved.items[seeded - 1];
-        uint32_t start = (uint32_t)(occurrence - source);
+    bool committed = fail_after < 0 && occurrence;
+    ASSERT_EQ(resolved.count, seeded + (committed ? 1 : 0));
+    int unchanged = committed ? seeded - 1 : seeded;
+    for (int i = 0; i < unchanged; i++) {
+        bool is_operator = occurrence && (i == 0 || i == seeded - 1);
+        ASSERT_EQ(check_resolved_row(&resolved.items[i], is_operator ? &prior : &placeholder), 0);
+    }
+    ASSERT_EQ(syntactic.count, committed ? 2 : (seeded > 0 ? 1 : 0));
+    if (seeded > 0) {
         const CBMCall *prior_carrier = &syntactic.items[0];
         ASSERT_STR_EQ(prior_carrier->callee_name, "prior.carrier");
         ASSERT_NULL(prior_carrier->enclosing_func_qn);
         ASSERT_EQ(prior_carrier->site_start_byte, 0);
         ASSERT_EQ(prior_carrier->site_end_byte, 0);
         ASSERT_FALSE(prior_carrier->requires_lsp_resolution);
+    }
+    if (committed) {
+        CBMResolvedCall upgraded = prior;
+        upgraded.strategy = "lsp_operator_dunder";
+        upgraded.reason = NULL;
+        upgraded.confidence = 0.85f;
+        ASSERT_EQ(check_resolved_row(&resolved.items[seeded - 1], &upgraded), 0);
         const CBMCall *operator_carrier = &syntactic.items[1];
         ASSERT_STR_EQ(operator_carrier->callee_name, "__add__");
         ASSERT_STR_EQ(operator_carrier->enclosing_func_qn, "test.main");
-        ASSERT_EQ(operator_carrier->site_start_byte, start);
-        ASSERT_EQ(operator_carrier->site_end_byte, start + strlen(site));
+        ASSERT_EQ(operator_carrier->site_start_byte, prior.site_start_byte);
+        ASSERT_EQ(operator_carrier->site_end_byte, prior.site_end_byte);
         ASSERT_TRUE(operator_carrier->requires_lsp_resolution);
-        ASSERT_EQ(check_invocation_row(upgraded, "test.main", "test.main.S.__add__",
-                                       start, start + strlen(site)), 0);
-        ASSERT(upgraded->confidence > 0.1f);
-        ASSERT_STR_EQ(upgraded->strategy, "lsp_operator_dunder");
         const char *constructor = strstr(source, "S()");
         ASSERT_NOT_NULL(constructor);
-        start = (uint32_t)(constructor - source);
-        ASSERT_EQ(check_invocation_row(&resolved.items[seeded], "test.main", "test.main.S",
-                                       start, start + strlen("S()")), 0);
-        ASSERT_STR_EQ(resolved.items[seeded].strategy, "lsp_constructor");
+        uint32_t start = (uint32_t)(constructor - source);
+        const CBMResolvedCall appended = {
+            .caller_qn = "test.main",
+            .callee_qn = "test.main.S",
+            .kind = CBM_RESOLVED_INVOCATION,
+            .strategy = "lsp_constructor",
+            .confidence = 0.85f,
+            .source_origin = CBM_SOURCE_ORIGIN_RAW,
+            .site_start_byte = start,
+            .site_end_byte = start + sizeof("S()") - 1,
+        };
+        ASSERT_EQ(check_resolved_row(&resolved.items[seeded], &appended), 0);
+    } else if (seeded > 0 && occurrence) {
+        ASSERT(initial[seeded - 1].confidence == 0.1f);
     }
-    if (seeded > 256 && occurrence)
-        ASSERT(resolved.items[0].confidence == 0.1f);
     cbm_arena_destroy(&arena);
     PASS();
 }
