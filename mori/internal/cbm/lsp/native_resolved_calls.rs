@@ -22,6 +22,7 @@ pub(crate) struct Call {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub(crate) struct Calls {
     items: *mut Call,
     pub(crate) count: c_int,
