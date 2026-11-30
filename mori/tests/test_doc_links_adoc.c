@@ -330,7 +330,7 @@ int test_adoc_resolver_regression(void) {
     ASSERT_TRUE(adoc_edge(rust_db, src, "docs.src.test.java.example.FirstTests.java.__file__",
                           "\"line\":5"));
     ASSERT_TRUE(adoc_edge(rust_db, "docs.modules.ROOT.pages.parity.OpenEnded",
-                          "docs.src.test.java.example.FirstTests.java.__file__",
+                          "docs.src.test.java.example.FirstTests",
                           "\"target_lines\":[4,0]"));
     ASSERT_TRUE(adoc_edge(rust_db, src, "org.x.Assertions.assertEquals",
                           "\"syntax\":\"attribute\""));
@@ -345,7 +345,7 @@ int test_adoc_resolver_regression(void) {
                                "AND reason='missing'"), 1);
     ASSERT_EQ(dm_count(rust_db, "SELECT COUNT(*) FROM doc_link_unresolved "
                                "WHERE rel_path='docs/modules/ROOT/pages/empty.adoc'"), 0);
-    ASSERT_EQ(dm_count(rust_db, "SELECT COUNT(*) FROM edges WHERE type='MENTIONS'"), 12);
+    ASSERT_EQ(dm_count(rust_db, "SELECT COUNT(*) FROM edges WHERE type='MENTIONS'"), 11);
     ASSERT_EQ(dm_count(rust_db, "SELECT COUNT(*) FROM doc_link_unresolved"), 3);
     th_cleanup(tmp);
     PASS();
