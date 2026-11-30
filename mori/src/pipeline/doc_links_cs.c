@@ -2133,37 +2133,7 @@ static bool inherited_result(const cs_ctx_t *c, int ent, const cs_seg_t *seg, co
 extern void mori_cs_doclink_context_at(cs_ctx_t *c, const cs_index_t *ix, const cs_file_t *file,
                                       const cs_unit_t *units, int file_id, int region, int type);
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static atomic_bool cs_test_use_c_lookup_context;
-
-void cbm_doclink_cs_test_use_c_lookup_context(bool on) {
-    atomic_store(&cs_test_use_c_lookup_context, on);
-}
-
-/* A scope of file `file`: the namespace declaration `region`, the type
- * `type` and the ones around it. */
-static void ctx_at_c(cs_ctx_t *c, const cs_index_t *ix, int file, int region, int type) {
-    memset(c, 0, sizeof(*c));
-    c->ix = ix;
-    c->file = file;
-    c->f = &ix->files[file];
-    c->unit = c->f->unit;
-    c->group = c->unit >= 0 ? ix->units[c->unit].group : CS_NONE;
-    c->prod = !c->f->is_test;
-    c->region = region;
-    c->type = type;
-    c->member = CS_NONE;
-    c->skip_region = CS_NONE;
-}
-#endif
-
 static void ctx_at(cs_ctx_t *c, const cs_index_t *ix, int file, int region, int type) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (atomic_load(&cs_test_use_c_lookup_context)) {
-        ctx_at_c(c, ix, file, region, type);
-        return;
-    }
-#endif
     mori_cs_doclink_context_at(c, ix, &ix->files[file], ix->units, file, region, type);
 }
 
