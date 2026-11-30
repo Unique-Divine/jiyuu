@@ -1270,8 +1270,6 @@ CBMTypeRegistry *cbm_rust_build_cross_registry(CBMArena *arena, CBMLSPDef *defs,
     return cbm_rust_build_shared_registry(arena, defs, count);
 }
 
-/* Cross-file Rust resolve using a pre-built shared registry (Tier-2). Skips the
- * per-file registry build; just parse + resolve. Mirrors cbm_run_c_lsp_cross_with_registry. */
 void cbm_rust_run_cross_registry(const RustCrossRun *run) {
     cbm_rust_cross_populate(run->scratch, run->run.arena, run->definitions,
                                run->definition_count, run->run.module);
