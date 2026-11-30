@@ -16,9 +16,9 @@ struct FieldType {
 
 #[derive(Clone, Copy)]
 #[repr(C)]
-struct RecordRow {
+pub(crate) struct RecordRow {
     identity: *const RegisteredType,
-    qualified_name: *const c_char,
+    pub(crate) qualified_name: *const c_char,
     alias_of: *const c_char,
     bases: *const *const c_char,
     field_names: *const *const c_char,
@@ -26,6 +26,8 @@ struct RecordRow {
 }
 
 type VisitRecord = unsafe extern "C" fn(*mut c_void, RecordRow) -> bool;
+pub(crate) type VisitShort =
+    unsafe extern "C" fn(*const c_void, *const c_char, VisitRecord, *mut c_void);
 
 #[repr(C)]
 struct Registry {
@@ -33,12 +35,7 @@ struct Registry {
     exact: unsafe extern "C" fn(*const c_void, *const c_char) -> RecordRow,
     exact_long_in_module:
         unsafe extern "C" fn(*const c_void, *const c_char) -> RecordRow,
-    visit_short: unsafe extern "C" fn(
-        *const c_void,
-        *const c_char,
-        VisitRecord,
-        *mut c_void,
-    ),
+    visit_short: VisitShort,
     module: *const c_char,
     includes: *const *const c_char,
     include_count: usize,
