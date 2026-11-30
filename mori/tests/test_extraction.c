@@ -6,6 +6,7 @@
  * verifying definitions, calls, and imports are correctly extracted.
  */
 #include "test_framework.h"
+#include "spawn_patterns.h"
 #include "cbm.h"
 #include "doclink.h"
 #include "foundation/mem_core.h"
@@ -4351,6 +4352,137 @@ TEST(swift_wrapped_trailing_closure_keeps_one_complete_call) {
     PASS();
 }
 
+static int check_type_assigns(const CBMFileResult *result, const CBMTypeAssign *rows,
+                              int count, bool walk_limited) {
+    ASSERT_NOT_NULL(result);
+    ASSERT_FALSE(result->has_error);
+    ASSERT_EQ(result->walk_truncated, walk_limited);
+    ASSERT_EQ(result->type_assigns.count, count);
+    for (int i = 0; i < count; i++) {
+        const CBMTypeAssign *actual = &result->type_assigns.items[i];
+        const CBMTypeAssign *expected = &rows[i];
+        ASSERT_STR_EQ(actual->var_name, expected->var_name);
+        ASSERT_STR_EQ(actual->type_name, expected->type_name);
+        ASSERT_STR_EQ(actual->enclosing_func_qn, expected->enclosing_func_qn);
+        ASSERT_EQ(actual->value_start_byte, expected->value_start_byte);
+        ASSERT_EQ(actual->value_end_byte, expected->value_end_byte);
+        ASSERT_EQ(actual->decl_end_byte, expected->decl_end_byte);
+        ASSERT_EQ(actual->scope_end_byte, expected->scope_end_byte);
+        ASSERT_EQ(actual->constructed, expected->constructed);
+    }
+    return 0;
+}
+
+TEST(extract_type_assigns_regression) {
+    static const CBMTypeAssign expected[] = {
+#define SWIFT_SCOPE "assigns.Bindings.Owner.run(external:Widget,_:Int)async"
+        {"root", "Qualified.Widget", "assigns.bindings", 0, 0, 0, 0, false},
+        {"item", "Widget", "assigns.bindings.outer", 0, 0, 0, 0, false},
+        {"item", "Widget", "assigns.bindings.outer", 0, 0, 0, 0, false},
+        {"stub", "greeter.newBlockingStub", "assigns.bindings.outer.inner", 0, 0, 0, 0, false},
+        {"item", "Widget", "assigns.bindings.local", 0, 0, 0, 0, false},
+        {"item", "Widget", "assigns.bindings.local", 0, 0, 0, 0, false},
+        {"exact", "_pb.NewClient", "assigns.bindings.local", 0, 0, 0, 0, false},
+        {"item", "Widget", "assigns.Bindings.f", 0, 0, 0, 0, false},
+        {"item", "model::Widget", "assigns.bindings.f", 0, 0, 0, 0, false},
+        {"created", "Widget", "assigns.bindings.f", 0, 0, 0, 0, false},
+        {"root", "Widget", "assigns.Bindings", 11, 19, 19, 363, true},
+        {"field", "Widget", "assigns.Bindings.Owner", 58, 65, 65, 362, false},
+        {"list", "[?]", "assigns.Bindings.Owner", 0, 0, 87, 362, false},
+        {"input", "Widget", SWIFT_SCOPE, 0, 0, 123, 360, false},
+        {"count", "Int", SWIFT_SCOPE, 0, 0, 137, 360, false},
+        {"created", "Widget", SWIFT_SCOPE, 176, 194, 194, 359, true},
+        {"inferred", NULL, SWIFT_SCOPE, 218, 241, 241, 359, false},
+        {"receiver", NULL, SWIFT_SCOPE, 265, 282, 282, 359, false},
+        {"created", "Widget", SWIFT_SCOPE, 344, 352, 352, 352, true},
+        {"first", "Widget", "assigns.budget", 0, 0, 0, 0, false},
+#undef SWIFT_SCOPE
+    };
+    static const struct {
+        CBMLanguage lang;
+        const char *path;
+        const char *source;
+        bool walk_limited;
+        int count;
+    } fixtures[] = {
+        {CBM_LANG_PYTHON, "bindings.py",
+         "root = Qualified.Widget()\n"
+         "def outer():\n"
+         "    item = Widget()\n"
+         "    item = Widget()\n"
+         "    def inner():\n"
+         "        stub = greeter.newBlockingStub(channel)\n"
+         "        rejected = greeter.newBlockingStubs(channel)\n"
+         "        member.field = Widget()\n"
+         "        left, right = Widget()\n"
+         "    unrelated = lower()\n", false, 4},
+        {CBM_LANG_TYPESCRIPT, "bindings.ts",
+         "const root = new models.Widget();\n"
+         "function local() {\n"
+         "  let item = new Widget<number>();\n"
+         "  item = new Widget<number>();\n"
+         "  const { ignored } = Factory();\n"
+         "  const exact = _pb.NewClient();\n"
+         "  const suffix = _pb.NewClientImpl();\n"
+         "  const unicode = Éclair();\n"
+         "}\n", false, 3},
+        {CBM_LANG_JAVA, "Bindings.java",
+         "class Bindings { void f() { Widget item; item = new Widget<String>(); } }\n", false, 1},
+        {CBM_LANG_GO, "bindings.go",
+         "package example\n"
+         "var root = Widget{}\n"
+         "func f() {\n"
+         "    item := pb.NewWidgetClient(conn)\n"
+         "    other, err := pb.NewWidgetClient(conn)\n"
+         "    var local = Widget{}\n"
+         "    _ = item\n"
+         "}\n", false, 0},
+        {CBM_LANG_RUST, "bindings.rs",
+         "fn f() {\n"
+         "    let item = model::Widget { id: 1 };\n"
+         "    let (ignored, _) = (Widget { id: 2 }, 0);\n"
+         "    let created = Widget();\n"
+         "}\n", false, 2},
+        {CBM_LANG_SWIFT, "Bindings.swift",
+         "let root = Widget()\n"
+         "class Owner {\n"
+         "    let field: Widget = other()\n"
+         "    var list = [1, 2]\n"
+         "    func run(external input: Widget, _ count: Int) async throws {\n"
+         "        let created = try await Widget()\n"
+         "        let inferred = try await Widget.make()\n"
+         "        let receiver = try await lower()\n"
+         "        let missing = 0\n"
+         "        if count > 0 { let created = Widget() }\n"
+         "    }\n"
+         "}\n", false, 9},
+        {CBM_LANG_PYTHON, "budget.py", "first = Widget()\nlate = Widget()\n", true, 1},
+        {CBM_LANG_PYTHON, "empty.py", "", false, 0},
+    };
+    const size_t count = sizeof(fixtures) / sizeof(fixtures[0]);
+    size_t row = 0;
+    for (size_t i = 0; i < count; i++) {
+        if (fixtures[i].walk_limited) {
+            ASSERT_EQ(cbm_setenv("CBM_TEST_WALK_BUDGET_NODES", "8", 1), 0);
+        }
+        CBMFileResult *extracted = extract(fixtures[i].source, fixtures[i].lang, "assigns",
+                                          fixtures[i].path);
+        if (fixtures[i].walk_limited) {
+            cbm_unsetenv("CBM_TEST_WALK_BUDGET_NODES");
+        }
+        const int status = check_type_assigns(extracted, &expected[row], fixtures[i].count,
+                                              fixtures[i].walk_limited);
+        cbm_free_result(extracted);
+        if (status != 0) {
+            printf("    type assignments differ in %s\n", fixtures[i].path);
+            return status;
+        }
+        row += (size_t)fixtures[i].count;
+    }
+    ASSERT_EQ(row, sizeof(expected) / sizeof(expected[0]));
+    PASS();
+}
+
 TEST(swift_selector_expands_only_lexical_function_aliases) {
     CBMFileResult *r =
         extract("typealias Plain = () -> Void\nstruct Payload {}\n"
@@ -5267,6 +5399,85 @@ TEST(dbt_plain_sql_untouched) {
     ASSERT(has_def(r, "View", "active_users"));
     ASSERT_FALSE(has_def(r, "Model", "schema"));
     cbm_free_result(r);
+    PASS();
+}
+
+TEST(dbt_ordered_relations) {
+    char long_literal[CBM_SZ_512 + 2], long_source[CBM_SZ_512 + CBM_SZ_64];
+    long_literal[0] = '\'';
+    memset(long_literal + 1, 'x', sizeof(long_literal) - 3);
+    long_literal[sizeof(long_literal) - 2] = '\'';
+    long_literal[sizeof(long_literal) - 1] = '\0';
+    snprintf(long_source, sizeof(long_source), "SELECT * FROM {{ ref(%s) }}", long_literal);
+    const struct {
+        const char *file;
+        const char *source;
+        const char *model;
+        const char *literals[4];
+    } cases[] = {
+        {"models/marts/orders.sql",
+         "SELECT * FROM {{ ref('base') }}\nJOIN {{ source(\"raw\", \"orders\") }} o ON true\n"
+         "UNION ALL SELECT * FROM {{ ref('package', 'base') }}\n",
+         "orders", {"'base'", "\"orders\"", "'base'"}},
+        {"models\\marts\\stg.users.sql", "SELECT * FROM {{ ref('users') }}",
+         "stg.users", {"'users'"}},
+        {"models/long.sql", long_source, "long", {long_literal}},
+        {"schema.sql", "CREATE VIEW active_users AS SELECT * FROM users;", NULL, {NULL}},
+        {"airflow.sql", "SELECT '{{ ds }}'", NULL, {NULL}},
+        {"no_target.sql", "SELECT {{ ref() }}, {{ source(table) }}, {{ ref('') }}", NULL, {NULL}},
+        {"models/.sql", "SELECT * FROM {{ ref('users') }}", NULL, {NULL}},
+        {"models/empty.sql", "", NULL, {NULL}},
+    };
+    size_t models = 0, relations = 0;
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        CBMFileResult *r = extract(cases[c].source, CBM_LANG_SQL, "t", cases[c].file);
+        ASSERT_NOT_NULL(r);
+        const CBMDefinition *model = NULL;
+        for (int i = 0; i < r->defs.count; i++) {
+            if (strcmp(r->defs.items[i].label, "Model") == 0) {
+                ASSERT_NULL(model);
+                model = &r->defs.items[i];
+            }
+        }
+        if (!cases[c].model) {
+            ASSERT_NULL(model);
+            cbm_free_result(r);
+            continue;
+        }
+        ASSERT_NOT_NULL(model);
+        ASSERT_STR_EQ(model->name, cases[c].model);
+        ASSERT_STR_EQ(model->qualified_name,
+                      cbm_fqn_compute(&r->arena, "t", cases[c].file, cases[c].model));
+        ASSERT_STR_EQ(model->file_path, cases[c].file);
+        ASSERT_EQ(model->start_line, 1);
+        ASSERT(model->is_exported);
+        const char *next = cases[c].source;
+        size_t found = 0;
+        for (int i = 0; i < r->usages.count; i++) {
+            const CBMUsage *usage = &r->usages.items[i];
+            if (!usage->enclosing_func_qn || strcmp(usage->enclosing_func_qn, model->qualified_name) != 0) {
+                continue;
+            }
+            ASSERT_LT(found, sizeof(cases[c].literals) / sizeof(cases[c].literals[0]) - 1);
+            const char *literal = cases[c].literals[found++];
+            ASSERT_NOT_NULL(literal);
+            const char *start = strstr(next, literal);
+            ASSERT_NOT_NULL(start);
+            const char *end = strchr(start + 1, *start);
+            ASSERT_NOT_NULL(end);
+            ASSERT_EQ(usage->site_start_byte, (uint32_t)(start - cases[c].source));
+            ASSERT_EQ(usage->site_end_byte, (uint32_t)(end + 1 - cases[c].source));
+            ASSERT_EQ(strlen(usage->ref_name), (size_t)(end - start - 1));
+            ASSERT_EQ(strncmp(usage->ref_name, start + 1, strlen(usage->ref_name)), 0);
+            next = end + 1;
+        }
+        ASSERT_NULL(cases[c].literals[found]);
+        models++;
+        relations += found;
+        cbm_free_result(r);
+    }
+    printf("    dbt checked %zu fixtures, %zu models, and %zu ordered relations\n",
+           sizeof(cases) / sizeof(cases[0]), models, relations);
     PASS();
 }
 
@@ -9493,6 +9704,157 @@ TEST(extract_ts_url_fold_no_fabrication_issue1147) {
 }
 
 /* Shared folding must preserve topic/string identity before service resolution. */
+typedef struct {
+    const char *callee;
+    const char *path;
+    int arg_count;
+    struct {
+        const char *raw;
+        const char *url;
+    } args[2];
+} ExpectedUrlFold;
+
+static int check_url_fold_calls(const CBMFileResult *result, const ExpectedUrlFold *rows, int count) {
+    ASSERT_NOT_NULL(result);
+    ASSERT_FALSE(result->has_error);
+    ASSERT_EQ(result->calls.count, count);
+    for (int i = 0; i < count; i++) {
+        const CBMCall *actual = &result->calls.items[i];
+        const ExpectedUrlFold *expected = &rows[i];
+        ASSERT_STR_EQ(actual->callee_name, expected->callee);
+        ASSERT_STR_EQ(actual->first_string_arg, expected->path);
+        ASSERT_EQ(actual->arg_count, expected->arg_count);
+        for (int j = 0; j < expected->arg_count; j++) {
+            ASSERT_STR_EQ(actual->args[j].value, expected->args[j].raw);
+            ASSERT_STR_EQ(actual->args[j].url_value, expected->args[j].url);
+        }
+    }
+    return 0;
+}
+
+TEST(extract_url_fold_regression) {
+    char long_path[512];
+    ASSERT_EQ(snprintf(long_path, sizeof(long_path), "/%0510d", 1), 511);
+    const ExpectedUrlFold expected[] = {
+#define SAME(callee, path) {callee, path, 1, {{path, NULL}}}
+        SAME("Object.freeze", NULL),
+        {"fetch", "/api/item", 1, {{"api//item", "/api/item"}}},
+        {"fetch", "/api/more", 1, {{"api//more", "/api/more"}}},
+        SAME("fetch", "/four"),
+        SAME("fetch", NULL),
+        SAME("fetch", "https://example.test/x"),
+        SAME("fetch", "/first"),
+        SAME("fetch", "/first"),
+        {"fetch", "/items/{}", 1, {{"{}/items/{}", "/items/{}"}}},
+        SAME("fetch", "{}/{}"),
+        {"fetch", "/some/path", 1, {{"{}some/path", "/some/path"}}},
+        SAME("fetch", "{}bare"),
+        {"mqtt.publish", "/one//events", 2, {{"/one//events", "/one/events"}, {"payload", NULL}}},
+        {"api.post", "api//items", 2, {{"api//items", "/api/items"}, {NULL, NULL}}},
+        {"mqtt.publish", "{}/events", 2, {{"{}/events", "/events"}, {"payload", NULL}}},
+        {"requests.get", "/v1/users", 1, {{"/v1//users", "/v1/users"}}},
+        SAME("requests.get", "https://svc.test/items/{{literal}}/{}"),
+        SAME("requests.get", "/v1/prefix"),
+        {"requests.post", "/v1/adjacent", 2, {{"/v1/adjacent", NULL}, {NULL, NULL}}},
+        {"requests.get", "/items", 1, {{NULL, "/items"}}},
+        SAME("requests.get", NULL),
+        SAME("requests.get", NULL),
+        SAME("fetch", "/v1/js"),
+        SAME("fetch", "/v1/js"),
+        SAME("fetch", "/v1/tsx"),
+        SAME("fetch", long_path),
+        SAME("fetch", NULL),
+        SAME("fetch", long_path),
+        SAME("fetch", NULL),
+        SAME("fetch", "/bounded"),
+        SAME("fetch", NULL),
+        SAME("fetch", "/name-ok"),
+        SAME("fetch", NULL),
+        SAME("fetch", "/path/255"),
+        SAME("fetch", NULL),
+#undef SAME
+    };
+    char bounds[4096];
+    const int size = snprintf(
+        bounds, sizeof(bounds),
+        "const A = '/%0510d'; const B = '/%0511d';\n"
+        "fetch(A); fetch(B); fetch(`/%0510d`); fetch(`/%0511d`);\n"
+        "fetch(((((((((((((((((`/bounded`)))))))))))))))));\n"
+        "fetch((((((((((((((((((`/overflow`))))))))))))))))));\n"
+        "const C%0254d = '/name-ok'; const C%0255d = '/name-too-long';\n"
+        "fetch(C%0254d); fetch(C%0255d);\n",
+        1, 2, 1, 2, 1, 2, 1, 2);
+    ASSERT_TRUE(size > 0 && (size_t)size < sizeof(bounds));
+    char map_bounds[8192];
+    size_t used = 0;
+    for (int i = 0; i <= CBM_MAX_STRING_CONSTANTS; i++) {
+        const int n = snprintf(map_bounds + used, sizeof(map_bounds) - used,
+                               "const K%d = '/path/%d';\n", i, i);
+        ASSERT_TRUE(n > 0 && (size_t)n < sizeof(map_bounds) - used);
+        used += (size_t)n;
+    }
+    const int tail = snprintf(map_bounds + used, sizeof(map_bounds) - used,
+                              "fetch(K%d); fetch(K%d);\n",
+                              CBM_MAX_STRING_CONSTANTS - 1, CBM_MAX_STRING_CONSTANTS);
+    ASSERT_TRUE(tail > 0 && (size_t)tail < sizeof(map_bounds) - used);
+
+    const struct {
+        CBMLanguage lang;
+        const char *path;
+        const char *source;
+        int count;
+    } fixtures[] = {
+        {CBM_LANG_TYPESCRIPT, "routes.ts",
+         "const BASE = 'api/'; const SCHEME = 'https:/';\n"
+         "const ROOT = '/one/'; var DUP = '/first'; var DUP = '/second';\n"
+         "const PATH = Object.freeze(({ BASE, nested: { 'key': BASE + '/item' } }) as const);\n"
+         "const DEEP = { one: { two: { three: { four: '/four', deep: { five: '/five' } } } } };\n"
+         "function route(id: string) {\n"
+         "  fetch(PATH.nested.key!); fetch(PATH.BASE + '/more');\n"
+         "  fetch(DEEP.one.two.three.four); fetch(DEEP.one.two.three.deep.five);\n"
+         "  fetch(`${SCHEME}/example.test/x`); fetch(DUP); fetch(DUP);\n"
+         "  fetch(`${missing}/items/${id}`); fetch(`${missing}/${id}`);\n"
+         "  fetch(`${missing}some/path`); fetch(`${missing}bare`);\n"
+         "  mqtt.publish(ROOT + '/events', 'payload');\n"
+         "  api.post(BASE + '/items', id); mqtt.publish(`${id}/events`, 'payload');\n"
+         "}\n", 15},
+        {CBM_LANG_PYTHON, "routes.py",
+         "import requests\n"
+         "BASE = '/v1/'\n"
+         "ROOT = 'https://svc.test'\n"
+         "PATH = BASE + '/users'\n"
+         "def route(id):\n"
+         "    requests.get(url=PATH)\n"
+         "    requests.get(rf'{ROOT}/items/{{literal}}/{id}')\n"
+         "    requests.get(r'/v1/prefix')\n"
+         "    requests.post('/v1/' 'adjacent', json={})\n"
+         "    requests.get(unknown + '/items')\n"
+         "    requests.get(unknown + '/')\n"
+         "    requests.get(BASE * 2)\n", 7},
+        {CBM_LANG_JAVASCRIPT, "routes.js",
+         "const BASE = '/v1'; fetch(`${BASE}/js`); fetch(`${BASE}/js`);\n", 2},
+        {CBM_LANG_TSX, "routes.tsx",
+         "const BASE = '/v1'; function View() { fetch(`${BASE}/tsx`); return <div/>; }\n", 1},
+        {CBM_LANG_TYPESCRIPT, "bounds.ts", bounds, 8},
+        {CBM_LANG_TYPESCRIPT, "map_bounds.ts", map_bounds, 2},
+        {CBM_LANG_TYPESCRIPT, "empty.ts", "", 0},
+    };
+    const size_t count = sizeof(fixtures) / sizeof(fixtures[0]);
+    size_t row = 0;
+    for (size_t i = 0; i < count; i++) {
+        CBMFileResult *result = extract(fixtures[i].source, fixtures[i].lang, "fold", fixtures[i].path);
+        const int status = check_url_fold_calls(result, &expected[row], fixtures[i].count);
+        cbm_free_result(result);
+        if (status != 0) {
+            printf("    URL folds differ in %s\n", fixtures[i].path);
+            return status;
+        }
+        row += (size_t)fixtures[i].count;
+    }
+    ASSERT_EQ(row, sizeof(expected) / sizeof(expected[0]));
+    PASS();
+}
+
 TEST(extract_ts_folded_topics_keep_raw_identity) {
     CBMFileResult *r = extract(
         "const TENANT = 'tenant';\n"
@@ -15658,6 +16020,162 @@ static const char PY_FACTS_ORDERED[] = "def item():\n    return 1\n"
                                        "from two.shared import *\n"
                                        "class Local:\n    pass\n";
 
+static bool check_python_namespace_case(TSParser *parser, const char *source,
+                                        const char *path, int count, int allocation_limit,
+                                        const char *const *local_names) {
+    uint32_t len = (uint32_t)strlen(source);
+    TSTree *tree = ts_parser_parse_string(parser, NULL, source, len);
+    if (!tree)
+        return false;
+
+    CBMFileResult result = {0};
+    cbm_arena_init(&result.arena);
+    CBMExtractCtx ctx = {.source = source,
+                         .source_len = (int)len,
+                         .rel_path = path,
+                         .language = CBM_LANG_PYTHON,
+                         .root = ts_tree_root_node(tree),
+                         .arena = &result.arena,
+                         .result = &result};
+    cbm_py_namespace_test_capture_fail_after(allocation_limit);
+    CBMPyNamespaceStatus status = cbm_extract_python_namespace_facts(&ctx);
+    cbm_py_namespace_test_capture_fail_after(-1);
+    ts_tree_delete(tree);
+
+    const CBMPyNamespaceFacts *facts = &result.py_namespace;
+    bool ok = cbm_py_namespace_facts_valid(facts) && py_facts_owned(&result.arena, facts) &&
+              (count >= 0 ? status == CBM_PY_NS_COMPLETE && facts->count == count
+                          : status == CBM_PY_NS_INCOMPLETE &&
+                                facts->failure == CBM_PY_NS_FAILURE_ALLOCATION);
+    for (int i = 0; ok && local_names && i < count; i++)
+        ok = cmp_str_eq(facts->items[i].local_name, local_names[i]);
+    if (!ok)
+        printf("  Namespace status %d, count %d, failure %d\n", (int)status, facts->count,
+               (int)facts->failure);
+    cbm_arena_destroy(&result.arena);
+    return ok;
+}
+
+TEST(python_namespace_facts_capture_regressions) {
+    static const char boot[] = "def boot(unused):\n"
+                               "    import outer.pkg.first as first_alias\n"
+                               "    from .second.deep import item\n"
+                               "    from ..pkg import third as third_alias\n"
+                               "    from outer.pkg import third\n"
+                               "    from . import fourth, fourth as other\n"
+                               "boot(locals())\n"
+                               "boot(globals())\n";
+    static const char *const package_bindings[] = {
+        "boot", "first", "second", "third", "third", "fourth", "fourth",
+        "first", "second", "third", "third", "fourth", "fourth",
+    };
+    static const char *const type_checking_bindings[] = {
+        "X", "Y", "X", "X", "Y", "Y", NULL, "final",
+    };
+    static const struct {
+        const char *name;
+        const char *path;
+        const char *source;
+        int count;
+        const char *const *local_names;
+    } cases[] = {
+        {"empty source", "empty.py", "", 0, NULL},
+        {"ordered imports and repeated bindings", "pkg/__init__.py", PY_FACTS_ORDERED, 12, NULL},
+        {"all operations and duplicate names", "pkg/__init__.py",
+         "__all__ = ['x', # duplicate\n   'x', '']\n"
+         "__all__ += ('y',)\n"
+         "__all__ = [r'x']\n"
+         "del __all__\n",
+         4, NULL},
+        {"nested type checking and runtime alternatives", "pkg/__init__.py",
+         "if typing.TYPE_CHECKING:\n"
+         "    from .one import X, Y\n"
+         "    if TYPE_CHECKING:\n"
+         "        from .two import X\n"
+         "    else:\n"
+         "        import runtime.X as X\n"
+         "elif different:\n"
+         "    try:\n"
+         "        from runtime import Y\n"
+         "    except ImportError:\n"
+         "        from alternate import Y\n"
+         "else:\n"
+         "    from runtime import *\n"
+         "from . import final\n",
+         8, type_checking_bindings},
+        {"rollback after a partial statement", "mod.py",
+         "import valid, caf\xc3\xa9\ndel keep, holder.field\nfrom . import after\n", 3, NULL},
+        {"future imports and evaluated strings", "pkg/__init__.py",
+         "\"\"\"module docstring\"\"\"\n"
+         "from __future__ import (annotations as ann, generator_stop)\n"
+         "\"alpha\" 'beta'\nf'{value}'\n",
+         3, NULL},
+        {"class and definition effects", "mod.py",
+         "class Documented:\n"
+         "    'class docstring'\n"
+         "    def run(self):\n"
+         "        pass\n"
+         "class Derived(Base):\n    pass\n"
+         "@tag\ndef registered():\n    pass\n"
+         "def setup(arg=make()):\n    pass\n"
+         "setup()\n",
+         7, NULL},
+        {"known function repeatedly installs package attributes", "pkg/__init__.py", boot, 13,
+         package_bindings},
+        {"known function called from a plain module", "pkg/mod.py", boot, 1, NULL},
+        {"known function called without a package path", "__init__.py", boot, 3, NULL},
+        {"unplaceable relative import in known function", "pkg/__init__.py",
+         "def boot():\n    from . import early\n    from ...pkg import late\nboot()\n", 2, NULL},
+        {"known function refers to a prior definition", "pkg/__init__.py",
+         "def helper():\n    pass\ndef boot(unused):\n    helper()\nboot(locals())\n", 3, NULL},
+        {"star import obscures the latest binding", "pkg/__init__.py",
+         "def boot():\n    pass\nfrom . import *\nboot()\n", 3, NULL},
+        {"parse error after a valid import", "mod.py", "from pkg import Before\ndef broken(:\n",
+         1, NULL},
+    };
+
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    bool ok = ts_parser_set_language(parser, cbm_ts_language(CBM_LANG_PYTHON));
+    size_t case_count = sizeof(cases) / sizeof(cases[0]);
+    for (size_t i = 0; ok && i < case_count; i++) {
+        ok = check_python_namespace_case(parser, cases[i].source, cases[i].path, cases[i].count,
+                                         -1, cases[i].local_names);
+        if (!ok)
+            printf("  Python namespace case: %s\n", cases[i].name);
+    }
+
+    /* The innermost identifier is safe at depth 63 and an effect at depth 64. */
+    for (int depth = 63; ok && depth <= 64; depth++) {
+        char source[160] = "value = ";
+        size_t pos = strlen(source);
+        memset(source + pos, '[', (size_t)depth);
+        pos += (size_t)depth;
+        source[pos++] = 'x';
+        memset(source + pos, ']', (size_t)depth);
+        pos += (size_t)depth;
+        source[pos++] = '\n';
+        source[pos] = '\0';
+        ok = check_python_namespace_case(parser, source, "mod.py", depth == 63 ? 1 : 2, -1, NULL);
+        if (!ok)
+            printf("  Python namespace case: safe expression at depth %d\n", depth);
+    }
+
+    static const char allocation_source[] =
+        "from .pkg import Item as Local\n__all__ = ['Local', '']\n";
+    for (int limit = 0; ok && limit <= 8; limit++) {
+        ok = check_python_namespace_case(parser, allocation_source, "pkg/__init__.py",
+                                         limit == 8 ? 2 : -1, limit, NULL);
+        if (!ok)
+            printf("  Python namespace case: capture allocation limit %d\n", limit);
+    }
+    ts_parser_delete(parser);
+    ASSERT_TRUE(ok);
+    printf("  Python namespace regression cases passed: %zu sources and 9 allocation limits\n",
+           case_count + 2);
+    PASS();
+}
+
 TEST(python_namespace_facts_preserve_order_and_import_provenance) {
     CBMFileResult *r = extract(PY_FACTS_ORDERED, CBM_LANG_PYTHON, "t", "pkg/__init__.py");
     bool ok = r && !r->has_error && !r->parse_incomplete &&
@@ -15930,7 +16448,7 @@ TEST(python_namespace_facts_init_call_allowlist) {
 TEST(python_namespace_facts_distinguish_all_operations_and_unknowns) {
     static const char source[] = "__all__ = ['old']; __all__ = []\n"
                                  "__all__ = dynamic\n"
-                                 "__all__ = ('new', '_private', 'a,b', '')\n"
+                                 "__all__ = ('new', '_private', 'a,b', '', 'new')\n"
                                  "__all__ += ('new',)\n"
                                  "__all__ -= []\n"
                                  "del __all__\n";
@@ -15947,9 +16465,10 @@ TEST(python_namespace_facts_distinguish_all_operations_and_unknowns) {
              f[1].name_count == 0 && f[1].names == NULL &&
              f[1].sequence_kind == CBM_PY_NS_SEQUENCE_LIST && f[2].kind == CBM_PY_NS_ALL_UNKNOWN &&
              f[3].kind == CBM_PY_NS_ALL_SET && f[3].sequence_kind == CBM_PY_NS_SEQUENCE_TUPLE &&
-             f[3].name_count == 4 && strcmp(f[3].names[0], "new") == 0 &&
+             f[3].name_count == 5 && strcmp(f[3].names[0], "new") == 0 &&
              strcmp(f[3].names[1], "_private") == 0 && strcmp(f[3].names[2], "a,b") == 0 &&
-             strcmp(f[3].names[3], "") == 0 && f[4].kind == CBM_PY_NS_ALL_APPEND &&
+             strcmp(f[3].names[3], "") == 0 && strcmp(f[3].names[4], "new") == 0 &&
+             f[4].kind == CBM_PY_NS_ALL_APPEND &&
              f[4].name_count == 1 && strcmp(f[4].names[0], "new") == 0 &&
              f[5].kind == CBM_PY_NS_ALL_UNKNOWN && f[6].kind == CBM_PY_NS_ALL_DELETE;
     }
@@ -16355,7 +16874,138 @@ TEST(extraction_tree_sitter_slab_malloc_aborts_on_failure) {
 }
 #endif
 
+TEST(spawn_patterns_extracted_calls) {
+    static const struct {
+        CBMLanguage lang;
+        const char *name;
+        const char *content;
+    } fixtures[] = {
+        {CBM_LANG_PYTHON, "tools.py",
+         "import subprocess as sp\n"
+         "def build(tool):\n"
+         "    sp.run(tool)\n"
+         "    sp.check_output([\"make\", \"all\"])\n"},
+        {CBM_LANG_C, "clean.c", "int clean(void) { return system(\"rm -rf build\"); }\n"},
+        {CBM_LANG_GO, "deploy.go", "package main\nimport \"os/exec\"\n"
+         "func deploy() { exec.Command(\"kubectl\", \"apply\").Run() }\n"},
+        {CBM_LANG_JAVASCRIPT, "launch.js", "const { spawn } = require(\"child_process\");\n"
+         "function start() { spawn(\"node\", [\"server.js\"]); }\n"},
+        {CBM_LANG_PYTHON, "empty.py", ""},
+    };
+    static const struct {
+        const char *name;
+        const char *program;
+    } expected[] = {
+        {"subprocess.run", CBM_SPAWN_DYNAMIC},
+        {"subprocess.check_output", "make"},
+        {"system", "rm"},
+        {"os/exec.Command", "kubectl"},
+        {"spawn", "node"},
+    };
+    const size_t file_count = sizeof(fixtures) / sizeof(fixtures[0]);
+    const size_t expected_count = sizeof(expected) / sizeof(expected[0]);
+    size_t spawn_count = 0;
+    int call_count = 0;
+    for (size_t i = 0; i < file_count; i++) {
+        CBMLanguage lang = fixtures[i].lang;
+        CBMFileResult *result = cbm_extract_file(fixtures[i].content, (int)strlen(fixtures[i].content),
+                                                lang, "spawn_parity", fixtures[i].name, 0, NULL, NULL);
+        ASSERT_NOT_NULL(result);
+        const CBMImportArray *imports = &result->imports;
+        cbm_spawn_file_begin(imports->items, imports->count);
+        for (int j = 0; j < result->calls.count; j++) {
+            const CBMCall *call = &result->calls.items[j];
+            const cbm_spawn_api_t *api =
+                cbm_spawn_match(lang, call->callee_name, imports->items, imports->count);
+            call_count++;
+            if (api) {
+                char actual[CBM_SPAWN_PROGRAM_MAX];
+                cbm_spawn_program(api, lang, call, actual, sizeof(actual));
+                ASSERT_TRUE(spawn_count < expected_count);
+                ASSERT_STR_EQ(api->api, expected[spawn_count].name);
+                ASSERT_STR_EQ(actual, expected[spawn_count].program);
+                spawn_count++;
+            }
+        }
+        cbm_spawn_file_end();
+        cbm_free_result(result);
+    }
+    ASSERT_EQ(spawn_count, expected_count);
+    ASSERT_EQ(call_count, 6);
+    PASS();
+}
+
+TEST(spawn_patterns_boundaries) {
+    const CBMImport imports[] = {
+        {.local_name = "sp"},
+        {.local_name = "sp", .module_path = "subprocess"},
+        {.local_name = "sp", .module_path = "not_subprocess"},
+        {.local_name = "typed", .module_path = "System.Process.Typed"},
+    };
+    struct {
+        CBMLanguage lang;
+        const char *callee;
+        const char *api;
+        const char *module;
+    } matches[] = {
+        {CBM_LANG_PYTHON, NULL, NULL, NULL},
+        {CBM_LANG_PYTHON, "", NULL, NULL},
+        {CBM_LANG_PYTHON, "sp.run", "subprocess.run", NULL},
+        {CBM_LANG_PYTHON, ".sp.run", NULL, NULL},
+        {CBM_LANG_HASKELL, "runProcess", "runProcess", "System.Process"},
+        {CBM_LANG_HTML, "system", NULL, NULL},
+    };
+    const int import_count = (int)(sizeof(imports) / sizeof(imports[0]));
+    const size_t match_count = sizeof(matches) / sizeof(matches[0]);
+    cbm_spawn_file_begin(imports, import_count);
+    for (size_t i = 0; i < match_count; i++) {
+        const cbm_spawn_api_t *rust =
+            cbm_spawn_match(matches[i].lang, matches[i].callee, imports, import_count);
+
+        if (matches[i].api) {
+            ASSERT_NOT_NULL(rust);
+            ASSERT_STR_EQ(rust->api, matches[i].api);
+            if (matches[i].module) {
+                ASSERT_STR_EQ(rust->module, matches[i].module);
+            }
+        } else {
+            ASSERT_NULL(rust);
+        }
+    }
+    cbm_spawn_file_end();
+
+    const cbm_spawn_api_t *rust = cbm_spawn_match(CBM_LANG_C, "CreateProcessW", NULL, 0);
+
+    ASSERT_NOT_NULL(rust);
+
+    char command[CBM_SPAWN_PROGRAM_MAX + 3] = {0};
+    char name[CBM_SPAWN_PROGRAM_MAX] = {0};
+    memset(name, 'x', sizeof(name) - 1);
+    snprintf(command, sizeof(command), "\"%s\"", name);
+    CBMCallArg args[] = {{.expr = "NULL", .index = 0}, {.expr = command, .index = 1}};
+    const CBMCall call = {.callee_name = "CreateProcessW", .args = args, .arg_count = 2};
+    char actual[CBM_SPAWN_PROGRAM_MAX];
+    cbm_spawn_program(rust, CBM_LANG_C, &call, actual, sizeof(actual));
+
+
+    ASSERT_STR_EQ(actual, name);
+    command[CBM_SPAWN_PROGRAM_MAX] = 'x';
+    command[CBM_SPAWN_PROGRAM_MAX + 1] = '"';
+    cbm_spawn_program(rust, CBM_LANG_C, &call, actual, sizeof(actual));
+
+
+    ASSERT_STR_EQ(actual, CBM_SPAWN_DYNAMIC);
+    cbm_spawn_program(rust, CBM_LANG_C, &call, actual, 4);
+
+
+    ASSERT_STR_EQ(actual, "<dy");
+
+    PASS();
+}
+
 SUITE(extraction) {
+    RUN_TEST(spawn_patterns_extracted_calls);
+    RUN_TEST(spawn_patterns_boundaries);
 #ifdef _WIN32
     RUN_TEST(extraction_marker_round_trips_non_ascii_environment_path);
 #endif
@@ -16371,6 +17021,7 @@ SUITE(extraction) {
     /* Initialize extraction library */
     cbm_init();
 
+    RUN_TEST(python_namespace_facts_capture_regressions);
     RUN_TEST(python_namespace_facts_preserve_order_and_import_provenance);
     RUN_TEST(python_namespace_facts_distinguish_all_operations_and_unknowns);
     RUN_TEST(python_namespace_facts_unknown_effects_and_body_stability);
@@ -16619,6 +17270,7 @@ SUITE(extraction) {
     RUN_TEST(swift_conditional_retry_keeps_the_better_parse_issue2061);
     RUN_TEST(swift_uncapped_selectors_keep_nested_return_types);
     RUN_TEST(swift_wrapped_trailing_closure_keeps_one_complete_call);
+    RUN_TEST(extract_type_assigns_regression);
     RUN_TEST(swift_selector_expands_only_lexical_function_aliases);
     RUN_TEST(swift_multiple_trailing_closure_extraction);
     RUN_TEST(swift_trailing_closure_boundaries_survive_compact_and_spill);
@@ -16673,6 +17325,7 @@ SUITE(extraction) {
     RUN_TEST(dbt_source_and_two_arg_ref);
     RUN_TEST(dbt_ignores_non_dbt_jinja);
     RUN_TEST(dbt_plain_sql_untouched);
+    RUN_TEST(dbt_ordered_relations);
     RUN_TEST(meson_project);
     RUN_TEST(css_rules);
     RUN_TEST(scss_rules);
@@ -16839,6 +17492,7 @@ SUITE(extraction) {
     RUN_TEST(extract_py_prefixed_string_url_controls_issue523);
     RUN_TEST(extract_ts_const_template_url_issue1147);
     RUN_TEST(extract_ts_url_fold_no_fabrication_issue1147);
+    RUN_TEST(extract_url_fold_regression);
     RUN_TEST(extract_ts_folded_topics_keep_raw_identity);
     RUN_TEST(extract_py_folded_topic_keywords_keep_raw_identity);
     RUN_TEST(extract_ts_folded_config_url_and_exclusions);

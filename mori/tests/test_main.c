@@ -1780,6 +1780,7 @@ extern int tf_coverage_parent_failure_args(int *argc, char **argv);
 extern void tf_coverage_parent_failure_finish(void);
 #endif
 extern void suite_git_context(void);
+extern void suite_git_passes(void);
 extern void suite_discover(void);
 extern void suite_graph_buffer(void);
 extern void suite_registry(void);
@@ -2489,6 +2490,7 @@ int main(int argc, char **argv) {
     RUN_SELECTED_SUITE(coverage_parent_failure);
 #endif
     RUN_SELECTED_SUITE(git_context);
+    RUN_SELECTED_SUITE(git_passes);
     RUN_SELECTED_SUITE(discover);
 
     /* Graph Buffer (M7) */

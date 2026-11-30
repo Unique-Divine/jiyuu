@@ -389,11 +389,8 @@ EXTRACTION_SRCS = \
     $(CBM_DIR)/extract_imports.c \
     $(CBM_DIR)/extract_usages.c \
     $(CBM_DIR)/extract_unified.c \
-    $(CBM_DIR)/extract_url_fold.c \
     $(CBM_DIR)/extract_semantic.c \
     $(CBM_DIR)/extract_type_refs.c \
-    $(CBM_DIR)/extract_type_assigns.c \
-    $(CBM_DIR)/extract_dbt.c \
     $(CBM_DIR)/doclink.c \
     $(CBM_DIR)/doclink_cs.c \
     $(CBM_DIR)/doclink_md.c \
@@ -415,7 +412,6 @@ EXTRACTION_SRCS = \
     $(CBM_DIR)/doclink_php.c \
     $(CBM_DIR)/doclink_c.c \
     $(CBM_DIR)/diagram.c \
-    $(CBM_DIR)/route_path.c \
     $(CBM_DIR)/openapi.c \
     $(CBM_DIR)/sql_values.c \
     $(CBM_DIR)/php_inline_html.c \
@@ -425,8 +421,6 @@ EXTRACTION_SRCS = \
     $(CBM_DIR)/result_spill.c \
     $(CBM_DIR)/macro_table.c \
     $(CBM_DIR)/iris_export_xml.c \
-    $(CBM_DIR)/service_patterns.c \
-    $(CBM_DIR)/spawn_patterns.c \
     $(CBM_DIR)/resolve_stats.c
 
 # LSP resolvers (compiled as one unit via lsp_all.c)
@@ -532,25 +526,22 @@ PIPELINE_SRCS = \
     src/pipeline/pass_lsp_cross.c \
     src/pipeline/pass_usages.c \
     src/pipeline/pass_semantic.c \
-    src/pipeline/pass_githistory.c \
-    src/pipeline/pass_gitdiff.c \
     src/pipeline/pass_doclinks_abi.c \
     src/pipeline/doc_links.c \
     src/pipeline/doc_links_cs.c \
     src/pipeline/doc_links_md.c \
     src/pipeline/doc_links_pdf_abi.c \
-    src/pipeline/doc_links_rst.c \
-    src/pipeline/doc_links_adoc.c \
+    src/pipeline/doc_links_rst_abi.c \
+    src/pipeline/doc_links_adoc_abi.c \
     src/pipeline/doc_links_go.c \
     src/pipeline/doc_links_jvm_host.c \
-    src/pipeline/doc_links_rs.c \
+    src/pipeline/doc_links_rs_abi.c \
     src/pipeline/doc_links_perl.c \
     src/pipeline/doc_links_ts.c \
     src/pipeline/doc_links_php.c \
     src/pipeline/doc_links_c.c \
     src/pipeline/doc_links_msbuild.c \
     src/pipeline/pass_route_nodes.c \
-    src/pipeline/pass_compile_commands.c \
     src/pipeline/pass_infrascan.c \
     src/pipeline/pass_k8s.c \
     src/pipeline/helm_template.c \
@@ -561,7 +552,7 @@ PIPELINE_SRCS = \
     src/pipeline/pass_docker.c \
     src/pipeline/pass_ci.c \
     src/pipeline/pass_similarity_bridge.c \
-    src/pipeline/pass_semantic_edges.c \
+    src/pipeline/pass_semantic_edges_bridge.c \
     src/pipeline/pass_complexity_bridge.c \
     src/pipeline/pass_cross_repo.c \
     src/pipeline/artifact.c \
@@ -855,6 +846,7 @@ TEST_DISCOVER_SRCS = \
     tests/test_inventory_filter_structure_extra.c \
     tests/test_inventory_filter_support.c \
     tests/test_git_context.c \
+    tests/test_git_passes.c \
     tests/test_discover.c
 
 TEST_GRAPH_BUFFER_SRCS = tests/test_graph_buffer.c

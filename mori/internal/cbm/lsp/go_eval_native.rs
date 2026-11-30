@@ -31,7 +31,7 @@ const TYPE_PARAM: u32 = 11;
 /// The fields of the native type union read by Go expression evaluation.
 #[repr(C)]
 pub(crate) struct RawType {
-    kind: u32,
+    pub(crate) kind: u32,
     data: Data,
 }
 
@@ -61,9 +61,9 @@ struct Tuple {
 #[derive(Clone, Copy)]
 #[repr(C)]
 pub(crate) struct Signature {
-    _param_names: *const *const c_char,
-    params: TypeList,
-    returns: TypeList,
+    pub(crate) param_names: *const *const c_char,
+    pub(crate) params: TypeList,
+    pub(crate) returns: TypeList,
 }
 
 pub(crate) type Type = *const RawType;
@@ -143,13 +143,13 @@ unsafe fn optional_name<'file>(ptr: *const c_char) -> Option<&'file CStr> {
 }
 
 #[repr(C)]
-struct Output {
-    target: *const c_char,
-    strategy: *const c_char,
-    reason: *const c_char,
-    confidence: f32,
-    kind: u32,
-    site: SourceSite,
+pub(crate) struct Output {
+    pub(crate) target: *const c_char,
+    pub(crate) strategy: *const c_char,
+    pub(crate) reason: *const c_char,
+    pub(crate) confidence: f32,
+    pub(crate) kind: u32,
+    pub(crate) site: SourceSite,
 }
 
 pub(crate) enum TypeView<'file> {
@@ -233,43 +233,48 @@ fn terminated<T>(items: *const *const T) -> impl Iterator<Item = *const T> {
 
 /// The host owns arena storage, scope state, and result publication.
 #[repr(C)]
-struct Operations {
-    scope_lookup:
+pub(crate) struct Operations {
+    pub(crate) scope_lookup:
         unsafe extern "C" fn(*mut GoContext, *const c_char, *mut Type) -> bool,
-    import: unsafe extern "C" fn(*mut GoContext, *const c_char) -> *const c_char,
-    parse_type: unsafe extern "C" fn(*mut GoContext, *const RawNode) -> Type,
-    push_scope: unsafe extern "C" fn(*mut GoContext, *mut *mut Scope) -> bool,
-    pop_scope: unsafe extern "C" fn(*mut GoContext, *mut Scope),
-    bind: unsafe extern "C" fn(*mut GoContext, *const c_char, Type) -> bool,
-    bind_value: unsafe extern "C" fn(
+    pub(crate) import:
+        unsafe extern "C" fn(*mut GoContext, *const c_char) -> *const c_char,
+    pub(crate) parse_type:
+        unsafe extern "C" fn(*mut GoContext, *const RawNode) -> Type,
+    pub(crate) push_scope:
+        unsafe extern "C" fn(*mut GoContext, *mut *mut Scope) -> bool,
+    pub(crate) pop_scope: unsafe extern "C" fn(*mut GoContext, *mut Scope),
+    pub(crate) bind:
+        unsafe extern "C" fn(*mut GoContext, *const c_char, Type) -> bool,
+    pub(crate) bind_value: unsafe extern "C" fn(
         *mut GoContext,
         *const c_char,
         Type,
         *const c_char,
     ) -> bool,
-    set_caller: unsafe extern "C" fn(*mut GoContext, *const c_char),
-    scope_callable:
+    pub(crate) set_caller: unsafe extern "C" fn(*mut GoContext, *const c_char),
+    pub(crate) scope_callable:
         unsafe extern "C" fn(*mut GoContext, *const c_char) -> *const c_char,
-    clear_callable: unsafe extern "C" fn(*mut GoContext, *const c_char),
-    emit: unsafe extern "C" fn(*mut GoContext, *const Output) -> bool,
-    cancelled: unsafe extern "C" fn(*mut GoContext) -> bool,
+    pub(crate) clear_callable:
+        unsafe extern "C" fn(*mut GoContext, *const c_char),
+    pub(crate) emit: unsafe extern "C" fn(*mut GoContext, *const Output) -> bool,
+    pub(crate) cancelled: unsafe extern "C" fn(*mut GoContext) -> bool,
 }
 
 #[repr(C)]
-struct Input {
-    root: RawNode,
-    source: *const u8,
-    source_len: usize,
-    package: *const c_char,
-    path: *const c_char,
-    arena: *mut Arena,
-    registry: *const Registry,
-    context: *mut GoContext,
-    operations: *const Operations,
-    depth_limit: usize,
-    import_names: NameList,
-    import_values: NameList,
-    import_count: usize,
+pub(crate) struct Input {
+    pub(crate) root: RawNode,
+    pub(crate) source: *const u8,
+    pub(crate) source_len: usize,
+    pub(crate) package: *const c_char,
+    pub(crate) path: *const c_char,
+    pub(crate) arena: *mut Arena,
+    pub(crate) registry: *const Registry,
+    pub(crate) context: *mut GoContext,
+    pub(crate) operations: *const Operations,
+    pub(crate) depth_limit: usize,
+    pub(crate) import_names: NameList,
+    pub(crate) import_values: NameList,
+    pub(crate) import_count: usize,
 }
 
 unsafe extern "C" {
@@ -279,6 +284,12 @@ unsafe extern "C" {
     pub(crate) fn cbm_type_builtin(
         arena: *mut Arena,
         name: *const c_char,
+    ) -> Type;
+    pub(crate) fn cbm_type_func(
+        arena: *mut Arena,
+        names: *const *const c_char,
+        types: *const Type,
+        returns: *const Type,
     ) -> Type;
     pub(crate) fn cbm_type_pointer(arena: *mut Arena, element: Type) -> Type;
     pub(crate) fn cbm_type_slice(arena: *mut Arena, element: Type) -> Type;
@@ -298,14 +309,14 @@ unsafe extern "C" {
         data: *const u8,
         len: usize,
     ) -> *const c_char;
-    fn cbm_go_eval_func(
+    pub(crate) fn cbm_go_eval_func(
         arena: *mut Arena,
         params: TypeList,
         param_count: usize,
         returns: TypeList,
         return_count: usize,
     ) -> Type;
-    fn cbm_go_eval_tuple(
+    pub(crate) fn cbm_go_eval_tuple(
         arena: *mut Arena,
         values: TypeList,
         count: c_int,
@@ -731,8 +742,7 @@ unsafe fn with_input<T>(
     operation(&file, root)
 }
 
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_go_walk_file(input: *const Input) -> ResolveStatus {
+pub(crate) unsafe fn mori_go_walk_file(input: *const Input) -> ResolveStatus {
     unsafe {
         with_input(input, |file, root| {
             if file.keep_working() {
