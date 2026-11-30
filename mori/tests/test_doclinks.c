@@ -2386,7 +2386,7 @@ TEST(doclinks_cs_scope_candidates) {
     PASS();
 }
 
-TEST(doclinks_cs_local_memo) {
+TEST(doclinks_cs_memo_lifecycle_parity) {
     char tmp[] = "/tmp/cbm_dlcs_local_memo_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
     th_write_file(TH_PATH(tmp, "App.csproj"),
@@ -2400,6 +2400,10 @@ TEST(doclinks_cs_local_memo) {
     th_write_file(TH_PATH(tmp, "Inner.cs"),
                   "namespace Inner { public class Choice { } }\n");
     th_write_file(TH_PATH(tmp, "Imports.cs"), "global using static Outer.Tools;\n");
+    th_write_file(TH_PATH(tmp, "Other.cs"),
+                  "using Inner;\n"
+                  "/// <see cref=\"Choice\"/> <see cref=\"Value\"/> <see cref=\"Unknown\"/>\n"
+                  "public class Other : Choice { }\n");
     th_write_file(TH_PATH(tmp, "Docs.cs"),
                   "using Outer;\n"
                   "/// <see cref=\"Choice\"/> <see cref=\"Value\"/> <see cref=\"Unknown\"/>\n"
@@ -2415,12 +2419,29 @@ TEST(doclinks_cs_local_memo) {
                   "}\n");
 
     char db[512];
+    char c_db[512];
     snprintf(db, sizeof(db), "%s/local-memo.db", tmp);
+    snprintf(c_db, sizeof(c_db), "%s/local-memo-c.db", tmp);
+    cbm_doclink_cs_test_work_reset();
     ASSERT_EQ(dm_index(tmp, db, NULL), 0);
+    uint64_t rust_work = cbm_doclink_cs_test_work();
+    cbm_doclink_cs_test_work_reset();
+    cbm_doclink_cs_test_use_c_memo_lifecycle(true);
+    int rc = dm_index(tmp, c_db, NULL);
+    cbm_doclink_cs_test_use_c_memo_lifecycle(false);
+    ASSERT_EQ(rc, 0);
+    ASSERT_EQ(rust_work, cbm_doclink_cs_test_work());
+    char *rust = dm_doclink_state_in_order(db, true);
+    char *c = dm_doclink_state_in_order(c_db, true);
+    ASSERT_NOT_NULL(rust);
+    ASSERT_NOT_NULL(c);
+    ASSERT_STR_EQ(rust, c);
+    free(rust);
+    free(c);
 
     char props[256];
     int n;
-    const char *classes[] = {"Docs.First", "Docs.Second", "Docs.Third", "Docs.Fourth"};
+    const char *classes[] = {"Docs.First", "Docs.Second", "Docs.Third", "Docs.Fourth", "Other.Other"};
     for (size_t i = 0; i < sizeof(classes) / sizeof(classes[0]); i++) {
         const char *choice = i < 2 ? "Outer.Choice" : "Inner.Choice";
         dm_edge(db, classes[i], choice, props, sizeof(props), &n);
@@ -2430,7 +2451,7 @@ TEST(doclinks_cs_local_memo) {
     }
     const char *missing = "SELECT COUNT(*) FROM doc_link_unresolved WHERE raw = 'Unknown' "
                           "AND reason = 'missing'";
-    ASSERT_EQ(dm_count(db, missing), 2);
+    ASSERT_EQ(dm_count(db, missing), 3);
     th_cleanup(tmp);
     PASS();
 }
@@ -2874,7 +2895,7 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_cs_scope_transaction);
     RUN_TEST(doclinks_cs_outcomes);
     RUN_TEST(doclinks_cs_scope_candidates);
-    RUN_TEST(doclinks_cs_local_memo);
+    RUN_TEST(doclinks_cs_memo_lifecycle_parity);
     RUN_TEST(doclinks_cs_unit_memo);
     RUN_TEST(doclinks_cs_inherited);
     RUN_TEST(doclinks_cs_member_views);
