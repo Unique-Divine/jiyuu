@@ -908,6 +908,7 @@ TEST(perllsp_coderef_order_and_usage_by_site) {
     ASSERT_NOT_NULL(r);
     ASSERT_EQ(r->resolved_calls.count, 4);
 
+    unsigned direct_starts[2];
     const char *site = strstr(source, "accept(\\&target)");
     for (int i = 0; i < 4; i += 2) {
         ASSERT_NOT_NULL(site);
@@ -921,6 +922,7 @@ TEST(perllsp_coderef_order_and_usage_by_site) {
         ASSERT_EQ(ref->kind, CBM_RESOLVED_CALL_REFERENCE);
         ASSERT_EQ(ref->site_start_byte, offset + strlen("accept("));
         ASSERT_EQ(ref->site_end_byte, offset + strlen("accept(\\&target"));
+        direct_starts[i / 2] = ref->site_start_byte;
         ASSERT_STR_EQ(call->caller_qn, "test.main.run");
         ASSERT_STR_EQ(call->callee_qn, "test.main.accept");
         ASSERT_STR_EQ(call->strategy, "perl_function_local");
@@ -931,20 +933,19 @@ TEST(perllsp_coderef_order_and_usage_by_site) {
         site = strstr(site + 1, "accept(\\&target)");
     }
 
-    static const char reference[] = "\\&target";
+    /* Extraction emits direct arguments first. LSP appends the assignment. */
+    const char *assignment = strstr(source, "= \\&target");
+    ASSERT_NOT_NULL(assignment);
+    const unsigned starts[] = {direct_starts[0], direct_starts[1],
+                               (unsigned)(assignment - source) + 2};
     ASSERT_EQ(r->usages.count, 3);
-    site = source;
     for (int i = 0; i < 3; i++) {
-        site = strstr(site, reference);
-        ASSERT_NOT_NULL(site);
         const CBMUsage *usage = &r->usages.items[i];
-        unsigned start = (unsigned)(site - source);
-        ASSERT_EQ(usage->kind, i == 1 ? CBM_USAGE_VALUE : CBM_USAGE_CALL_REFERENCE);
+        ASSERT_EQ(usage->kind, i == 2 ? CBM_USAGE_VALUE : CBM_USAGE_CALL_REFERENCE);
         ASSERT_STR_EQ(usage->ref_name, "target");
         ASSERT_STR_EQ(usage->enclosing_func_qn, "test.main.run");
-        ASSERT_EQ(usage->site_start_byte, start);
-        ASSERT_EQ(usage->site_end_byte, start + sizeof(reference) - 1);
-        site += sizeof(reference) - 1;
+        ASSERT_EQ(usage->site_start_byte, starts[i]);
+        ASSERT_EQ(usage->site_end_byte, starts[i] + strlen("\\&target"));
     }
     cbm_free_result(r);
     PASS();
