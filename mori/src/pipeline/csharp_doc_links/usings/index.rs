@@ -142,6 +142,7 @@ fn name_scopes(input: &NamesInput) -> Option<Names> {
             distinct += 1;
         }
     }
+    unsafe { ffi_output::written(rows, distinct) };
     Some(Names {
         rows,
         count: distinct,
@@ -223,7 +224,12 @@ fn using_index(input: &UsingsInput) -> Option<Usings> {
         (a.scope, a.id).cmp(&(b.scope, b.id))
     };
     unsafe { sort_rows(table.namespaces, n, &mut compare) };
-    unsafe { sort_rows(table.entities, e, &mut compare) };
+    unsafe {
+        sort_rows(table.entities, e, &mut compare);
+        ffi_output::written(table.aliases, a);
+        ffi_output::written(table.namespaces, n);
+        ffi_output::written(table.entities, e);
+    }
     Some(Usings {
         index: table,
         comparisons,
