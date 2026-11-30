@@ -4,7 +4,6 @@
 #include "lang_specs.h"
 #include "macro_table.h"
 #include "extract_unified.h"
-#include "extract_url_fold.h" // URL constant folding (#706, #1147)
 #include "foundation/constants.h"
 #include "extract_node_stack.h"
 #include "service_patterns.h" // cbm_service_pattern_route_method (#952)
@@ -29,6 +28,40 @@ enum { MAX_STRING_ARG_LEN = CBM_SZ_512 };
 enum { MIN_PRINTABLE = 0x20 };
 /* Handler arg scan start index (skip first positional). */
 enum { HANDLER_START_IDX = 1 };
+
+/* Keep the Rust map layout in sync with CBMStringConstantMap. */
+_Static_assert(CBM_MAX_STRING_CONSTANTS == 256, "Rust string constant capacity");
+extern void mori_url_fold_record_constant(const TSNode *node, const char *source, size_t len,
+                                          CBMArena *arena, CBMStringConstantMap *constants,
+                                          const char *name);
+extern const char *mori_url_fold_argument(const TSNode *node, const char *source, size_t len,
+                                         CBMArena *arena, const CBMStringConstantMap *constants,
+                                         bool url, bool exact);
+
+void cbm_url_fold_record_constant(CBMExtractCtx *ctx, const char *name, TSNode value) {
+    mori_url_fold_record_constant(&value, ctx->source, (size_t)ctx->source_len, ctx->arena,
+                                  &ctx->string_constants, name);
+}
+
+static const char *fold_url_argument(CBMExtractCtx *ctx, TSNode arg, bool url, bool exact) {
+    if (!cbm_url_fold_lang(ctx->language)) {
+        return NULL;
+    }
+    return mori_url_fold_argument(&arg, ctx->source, (size_t)ctx->source_len, ctx->arena,
+                                  &ctx->string_constants, url, exact);
+}
+
+const char *cbm_url_fold_call_url(CBMExtractCtx *ctx, TSNode arg) {
+    return fold_url_argument(ctx, arg, true, false);
+}
+
+const char *cbm_url_fold_call_raw(CBMExtractCtx *ctx, TSNode arg) {
+    return fold_url_argument(ctx, arg, false, false);
+}
+
+const char *cbm_url_fold_exact(CBMExtractCtx *ctx, TSNode arg) {
+    return fold_url_argument(ctx, arg, false, true);
+}
 
 /* Look up a module-level string constant by name. URL-builder entries share the
  * map but are not constants: a bare `thingPath` reference is the function, not

@@ -353,6 +353,18 @@ pub use graphql_extract::register as mori_register_graphql_extractor;
 #[path = "../internal/cbm/env_accesses.rs"]
 mod env_accesses;
 
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/type_assigns.rs"]
+mod type_assigns;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/url_fold.rs"]
+mod url_fold;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/route_path.rs"]
+mod route_path;
+
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "../internal/cbm/lsp/go_cross.rs"]
 mod go_cross;
@@ -462,6 +474,70 @@ mod kotlin_function_declaration;
 mod kotlin_top_level_property;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_function_parameters.rs"]
+mod kotlin_function_parameters;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_assignments.rs"]
+mod kotlin_assignments;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_if_smart_cast.rs"]
+mod kotlin_if_smart_cast;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_when_smart_cast.rs"]
+mod kotlin_when_smart_cast;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_statement.rs"]
+mod kotlin_statement;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_call_walk.rs"]
+mod kotlin_call_walk;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_function_body.rs"]
+mod kotlin_function_body;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_top_level_walk.rs"]
+mod kotlin_top_level_walk;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_process_file.rs"]
+mod kotlin_process_file;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_run_file.rs"]
+mod kotlin_run_file;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_for_statement.rs"]
+mod kotlin_for_statement;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_lambda.rs"]
+mod kotlin_lambda;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_trailing_lambda.rs"]
+mod kotlin_trailing_lambda;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_property_delegate.rs"]
+mod kotlin_property_delegate;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_destructuring.rs"]
+mod kotlin_destructuring;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_single_property.rs"]
+mod kotlin_single_property;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/kotlin_signature_types.rs"]
 mod kotlin_signature_types;
 
@@ -493,8 +569,36 @@ mod java_access;
 mod java_call;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_call_walk.rs"]
+mod java_call_walk;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_cross_defs.rs"]
+mod java_cross_defs;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_cross_file.rs"]
+mod java_cross_file;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_cross_registry.rs"]
+mod java_cross_registry;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/java_expression.rs"]
 mod java_expression;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_fields.rs"]
+mod java_fields;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_file_defs.rs"]
+mod java_file_defs;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_lsp_imports.rs"]
+mod java_lsp_imports;
 
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/java_lambda.rs"]
@@ -509,8 +613,20 @@ mod java_member_lookup;
 mod java_method;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_reference.rs"]
+mod java_reference;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_signature_patch.rs"]
+mod java_signature_patch;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/java_signature_text.rs"]
 mod java_signature_text;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/java_single_file.rs"]
+mod java_single_file;
 
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/java_statement.rs"]
@@ -685,6 +801,62 @@ mod rust_macro_rules;
 mod rust_macro_expand;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/rust_operator.rs"]
+mod rust_operator;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/rust_substitute.rs"]
+mod rust_substitute;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/rust_registry_traits.rs"]
+mod rust_registry_traits;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/rust_expr_calls.rs"]
+mod rust_expr_calls;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/rust_template_methods.rs"]
+mod rust_template_methods;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/rust_body_walk.rs"]
+mod rust_body_walk;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/rust_file_walk.rs"]
+mod rust_file_walk;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/rust_resolve_calls.rs"]
+mod rust_resolve_calls;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/rust_local_defs.rs"]
+mod rust_local_defs;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/rust_derive_methods.rs"]
+mod rust_derive_methods;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/rust_local_refine.rs"]
+mod rust_local_refine;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/rust_cross_defs.rs"]
+mod rust_cross_defs;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/rust_run.rs"]
+mod rust_run;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/rust_batch.rs"]
+mod rust_batch;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/rust_call_output.rs"]
 mod rust_call_output;
 
@@ -735,6 +907,10 @@ mod ts_relater;
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/ts_eval_memo.rs"]
 mod ts_eval_memo;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/ts_work_budget.rs"]
+mod ts_work_budget;
 
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/ts_conditional.rs"]

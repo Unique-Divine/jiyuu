@@ -10,11 +10,11 @@ use crate::native_type_registry::{
 };
 
 #[repr(C)]
-struct TypeMembers {
-    field_names: *const *const c_char,
-    field_types: *const Type,
+pub(crate) struct TypeMembers {
+    pub(crate) field_names: *const *const c_char,
+    pub(crate) field_types: *const Type,
     method_names: *const *const c_char,
-    embedded_types: *const *const c_char,
+    pub(crate) embedded_types: *const *const c_char,
     alias_of: *const c_char,
 }
 
@@ -24,7 +24,9 @@ unsafe extern "C" {
         receiver: *const c_char,
         name: *const c_char,
     ) -> *const RegisteredFunc;
-    fn cbm_kotlin_type_members(ty: *const RegisteredType) -> TypeMembers;
+    pub(crate) fn cbm_kotlin_type_members(
+        ty: *const RegisteredType,
+    ) -> TypeMembers;
     fn cbm_kotlin_registered_func_qn(
         func: *const RegisteredFunc,
     ) -> *const c_char;
