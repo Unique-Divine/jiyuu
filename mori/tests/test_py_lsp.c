@@ -4682,8 +4682,15 @@ TEST(pylsp_module_scope_empty_and_order) {
         "resolver: object\n"
         "resolver = second\n"
         "def use(): resolver().done()\n";
-    ASSERT_EQ(check_python_module_scope("", 0), 0);
-    return check_python_module_scope(source, 3);
+    ASSERT_EQ(check_python_empty_or_partial("", false), 0);
+    static const PyExpectedInvocation expected[] = {
+        {"test.main", "test.main.first", "resolver()"},
+        {"test.main.use", "test.main.second", "resolver()"},
+    };
+    CBMFileResult *result = extract_py(source);
+    ASSERT_EQ(check_ordered_invocations(result, source, expected, sizeof(expected) / sizeof(*expected)), 0);
+    cbm_free_result(result);
+    PASS();
 }
 
 TEST(pylsp_module_scope_annotation_imports) {
@@ -4729,7 +4736,12 @@ TEST(pylsp_module_scope_effect_depth) {
     memset(source + pos, ')', NESTING);
     pos += NESTING;
     memcpy(source + pos, suffix, sizeof(suffix));
-    return check_python_module_scope(source, 0);
+    CBMFileResult *result = extract_py(source);
+    ASSERT_NOT_NULL(result);
+    ASSERT(!result->has_error && !result->lsp_skipped && !result->parse_incomplete);
+    ASSERT_EQ(find_resolved(result, "test.main.use", "test.main.target"), -1);
+    cbm_free_result(result);
+    PASS();
 }
 
 /* The full per-file extraction runs at the smallest size only: its Python
