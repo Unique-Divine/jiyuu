@@ -31,8 +31,8 @@ struct FileScope {
 
 #[repr(C)]
 struct UsingApi {
-    unit: unsafe extern "C" fn(*mut c_void, c_int) -> UnitScope,
-    file: unsafe extern "C" fn(*mut c_void, c_int) -> FileScope,
+    unit: Option<unsafe extern "C" fn(*mut c_void, c_int) -> UnitScope>,
+    file: Option<unsafe extern "C" fn(*mut c_void, c_int) -> FileScope>,
     open_namespace: unsafe extern "C" fn(*const c_void, c_int) -> bool,
     index_scope: unsafe extern "C" fn(
         *mut c_void,
@@ -51,7 +51,7 @@ struct Inputs {
     files: c_int,
     units: c_int,
     file_rows: *const File,
-    unit_rows: *const Unit,
+    unit_rows: *mut Unit,
     memo: *mut c_void,
 }
 
@@ -124,8 +124,25 @@ impl Resolver<'_> {
         directive.kind == b's' && directive.entity == NONE
     }
 
+    fn unit_scope(&self, id: c_int) -> UnitScope {
+        if let Some(unit) = self.api.unit {
+            return unsafe { unit(self.input.index, id) };
+        }
+        // SAFETY: The build owns each live unit row and its directive index.
+        unsafe {
+            let row = self.input.unit_rows.add(id as usize);
+            UnitScope {
+                group: (*row).group,
+                usings: (*row).usings,
+                count: (*row).using_count,
+                open: &raw mut (*row).open,
+                index: &raw mut (*row).using_index,
+            }
+        }
+    }
+
     fn unit(&self, id: c_int) -> bool {
-        let unit = unsafe { (self.api.unit)(self.input.index, id) };
+        let unit = self.unit_scope(id);
         let context = Context {
             index: self.input.index,
             file_index: 0,
@@ -181,8 +198,21 @@ impl Resolver<'_> {
         context
     }
 
+    fn file_scope(&self, id: c_int) -> FileScope {
+        if let Some(file) = self.api.file {
+            return unsafe { file(self.input.index, id) };
+        }
+        // SAFETY: The build provides the live file row for this ID.
+        let row = unsafe { &*self.input.file_rows.add(id as usize) };
+        FileScope {
+            regions: row.regions,
+            count: row.region_count,
+            usings: row.usings,
+        }
+    }
+
     fn file(&self, id: c_int) -> bool {
-        let file = unsafe { (self.api.file)(self.input.index, id) };
+        let file = self.file_scope(id);
         for i in 0..file.count as usize {
             // SAFETY: The file stores initialized regions in ancestor order.
             let region = unsafe { file.regions.add(i) };

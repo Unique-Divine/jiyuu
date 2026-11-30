@@ -2143,9 +2143,16 @@ typedef struct {
     int files;
     int units;
     const cs_file_t *file_rows;
-    const cs_unit_t *unit_rows;
+    cs_unit_t *unit_rows;
     cs_memo_t *memo;
 } cs_using_resolution_in_t;
+
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+static atomic_bool cs_test_use_c_using_scopes;
+
+void cbm_doclink_cs_test_use_c_using_scopes(bool on) {
+    atomic_store(&cs_test_use_c_using_scopes, on);
+}
 
 static cs_using_unit_scope_t using_unit_scope(cs_index_t *ix, int id) {
     cs_unit_t *u = &ix->units[id];
@@ -2156,6 +2163,7 @@ static cs_using_file_scope_t using_file_scope(cs_index_t *ix, int id) {
     cs_file_t *f = &ix->files[id];
     return (cs_using_file_scope_t){f->regions, f->nregions, f->usings};
 }
+#endif
 
 static void using_memo_start(cs_using_work_t *work) {
     memo_init(&work->memo);
@@ -2166,8 +2174,6 @@ static void using_memo_finish(cs_using_work_t *work) {
 }
 
 static const cs_using_resolution_api_t using_resolution_api = {
-    .unit = using_unit_scope,
-    .file = using_file_scope,
     .open_namespace = namespace_open,
     .index_scope = build_using_index,
     .memo_start = using_memo_start,
@@ -2182,7 +2188,14 @@ static bool resolve_usings(cs_index_t *ix) {
     const cs_using_resolution_in_t input = {
         ix, &work, ix->nfiles, ix->nunits, ix->files, ix->units, &work.memo,
     };
-    return mori_cs_doclink_resolve_usings(&using_resolution_api, &lookup_api, &input);
+    cs_using_resolution_api_t api = using_resolution_api;
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&cs_test_use_c_using_scopes)) {
+        api.unit = using_unit_scope;
+        api.file = using_file_scope;
+    }
+#endif
+    return mori_cs_doclink_resolve_usings(&api, &lookup_api, &input);
 }
 
 typedef struct {
