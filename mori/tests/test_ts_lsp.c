@@ -796,7 +796,8 @@ TEST(tslsp_import_aliases_capacity_growth) {
 
 static int check_symbol_resolution(const char *source, const char **import_names,
                                    const char **import_qns, int import_count,
-                                   const char *target, CBMResolvedKind kind, int expected) {
+                                   const char *target, CBMResolvedKind kind, int expected,
+                                   const char *site) {
     CBMLSPDef defs[] = {
         {.qualified_name = "test.Box.Box", .short_name = "Box", .label = "Class",
          .lang = CBM_LANG_TYPESCRIPT, .def_module_qn = "test.Box", .method_names_str = "ping"},
@@ -827,8 +828,15 @@ static int check_symbol_resolution(const char *source, const char **import_names
         ASSERT_EQ(row->source_origin, CBM_SOURCE_ORIGIN_RAW);
         if (row->kind == CBM_RESOLVED_CALL_REFERENCE)
             references++;
-        if (row->confidence > 0 && row->kind == kind && strcmp(row->callee_qn, target) == 0)
+        if (row->confidence > 0 && row->kind == kind && strcmp(row->callee_qn, target) == 0) {
+            if (site) {
+                const char *start = strstr(source, site);
+                ASSERT_NOT_NULL(start);
+                ASSERT_EQ(row->site_start_byte, (uint32_t)(start - source));
+                ASSERT_EQ(row->site_end_byte, row->site_start_byte + (uint32_t)strlen(site));
+            }
             matches++;
+        }
     }
     if (kind == CBM_RESOLVED_CALL_REFERENCE)
         ASSERT_EQ(references, expected);
@@ -840,10 +848,11 @@ static int check_symbol_resolution(const char *source, const char **import_names
 }
 
 TEST(tslsp_symbol_resolution_empty_and_builtin) {
-    ASSERT_EQ(check_symbol_resolution("", NULL, NULL, 0, "String.trim", CBM_RESOLVED_INVOCATION, 0),
+    ASSERT_EQ(check_symbol_resolution("", NULL, NULL, 0, "String.trim", CBM_RESOLVED_INVOCATION, 0,
+                                      NULL),
               0);
     return check_symbol_resolution("function go(value: string) { value.trim(); }", NULL, NULL, 0,
-                                   "String.trim", CBM_RESOLVED_INVOCATION, 1);
+                                   "String.trim", CBM_RESOLVED_INVOCATION, 1, "value.trim()");
 }
 
 TEST(tslsp_symbol_resolution_same_name_module) {
@@ -851,7 +860,8 @@ TEST(tslsp_symbol_resolution_same_name_module) {
     const char *qns[] = {"test.Box"};
     return check_symbol_resolution("import { Box } from './Box';\n"
                                    "function go(value: Box) { value.ping(); }",
-                                   names, qns, 1, "test.Box.Box.ping", CBM_RESOLVED_INVOCATION, 1);
+                                   names, qns, 1, "test.Box.Box.ping", CBM_RESOLVED_INVOCATION, 1,
+                                   "value.ping()");
 }
 
 TEST(tslsp_symbol_resolution_unknown_shadow) {
@@ -860,7 +870,8 @@ TEST(tslsp_symbol_resolution_unknown_shadow) {
     return check_symbol_resolution("import { action as target } from './lib';\n"
                                    "function apply(cb: () => void) {}\n"
                                    "function go(target: unknown) { apply(target); }",
-                                   names, qns, 1, "test.lib.action", CBM_RESOLVED_CALL_REFERENCE, 0);
+                                   names, qns, 1, "test.lib.action", CBM_RESOLVED_CALL_REFERENCE, 0,
+                                   NULL);
 }
 
 TEST(tslsp_symbol_resolution_duplicate_modules) {
@@ -870,10 +881,10 @@ TEST(tslsp_symbol_resolution_duplicate_modules) {
     const char *names[] = {"target", "target"};
     const char *qns[] = {"test.lib", "test.lib"};
     ASSERT_EQ(check_symbol_resolution(source, names, qns, 2, "test.lib.action",
-                                      CBM_RESOLVED_CALL_REFERENCE, 1), 0);
+                                      CBM_RESOLVED_CALL_REFERENCE, 1, NULL), 0);
     qns[1] = "test.other";
     return check_symbol_resolution(source, names, qns, 2, "test.lib.action",
-                                   CBM_RESOLVED_CALL_REFERENCE, 0);
+                                   CBM_RESOLVED_CALL_REFERENCE, 0, NULL);
 }
 
 /* ── Category 25: diagnostics (unresolved-call markers) ───────────────────── */
