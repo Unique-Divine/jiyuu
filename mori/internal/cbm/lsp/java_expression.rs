@@ -6,13 +6,19 @@ use crate::go_eval::native::{
     Type, TypeView, cbm_type_builtin, cbm_type_named, cbm_type_slice,
     cbm_type_unknown, view_type,
 };
-use crate::java_access::cbm_type_is_unknown;
-use crate::java_type_node::{JavaContext, cbm_java_type_node_text};
+use crate::java_access::{
+    LookupView, cbm_java_eval_field_access, cbm_java_resolve_identifier,
+    cbm_type_is_unknown,
+};
+use crate::java_method::cbm_java_eval_method_invocation;
+use crate::java_type_node::{
+    JavaContext, cbm_java_parse_type_node, cbm_java_type_node_text,
+};
 use crate::native_tree::{BorrowedNode, RawNode};
 
 const MAX_EVAL_DEPTH: c_int = 32;
 
-// Keep these values aligned with JavaExpressionAction in java_lsp.c.
+// Values also used by the native test seam.
 #[repr(i32)]
 pub(crate) enum Action {
     Evaluate,
@@ -22,12 +28,107 @@ pub(crate) enum Action {
     Method,
 }
 
+#[repr(C)]
+struct ExpressionState {
+    lookup: LookupView,
+    super_qn: *const c_char,
+    depth: *mut c_int,
+}
+
 unsafe extern "C" {
-    pub(crate) fn cbm_java_eval_expression_action(
-        ctx: *mut JavaContext,
-        node: &RawNode,
-        action: c_int,
-    ) -> Type;
+    fn cbm_java_expression_state(ctx: *mut JavaContext) -> ExpressionState;
+}
+
+/// # Safety
+///
+/// The context and tree live through evaluation, including recursive calls.
+/// A null Tree-sitter node is valid for evaluation and type parsing.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn cbm_java_eval_expression_action(
+    ctx: *mut JavaContext,
+    node: &RawNode,
+    action: c_int,
+) -> Type {
+    // SAFETY: The view borrows slots, registry rows, and strings from the live
+    // context. All callbacks use nodes from the same source tree.
+    unsafe {
+        match action {
+            a if a == Action::Evaluate as c_int => {
+                if node.is_null() {
+                    return cbm_type_unknown();
+                }
+                let state = cbm_java_expression_state(ctx);
+                cbm_java_eval_expression_guarded(
+                    ctx,
+                    state.lookup.arena,
+                    node,
+                    state.lookup.class_qn,
+                    state.super_qn,
+                    state.depth,
+                )
+            }
+            a if a == Action::ParseType as c_int => {
+                if node.is_null() {
+                    return cbm_type_unknown();
+                }
+                let state = cbm_java_expression_state(ctx);
+                cbm_java_parse_type_node(ctx, state.lookup.arena, node)
+            }
+            a if a == Action::Identifier as c_int => {
+                let name = cbm_java_type_node_text(ctx, node);
+                if name.is_null() {
+                    return cbm_type_unknown();
+                }
+                cbm_java_resolve_identifier(
+                    ctx,
+                    name,
+                    &cbm_java_expression_state(ctx).lookup,
+                )
+            }
+            a if a == Action::Field as c_int => {
+                let view = cbm_java_expression_state(ctx).lookup;
+                cbm_java_eval_field_access(ctx, view.arena, view.scope, node)
+            }
+            a if a == Action::Method as c_int => {
+                let state = cbm_java_expression_state(ctx);
+                cbm_java_eval_method_invocation(
+                    ctx,
+                    node,
+                    &state.lookup,
+                    state.super_qn,
+                )
+            }
+            _ => cbm_type_unknown(),
+        }
+    }
+}
+
+/// # Safety
+///
+/// The context and any non-null node stay live through expression evaluation.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn java_eval_expr_type(
+    ctx: *mut JavaContext,
+    node: RawNode,
+) -> Type {
+    // SAFETY: The node belongs to the caller's tree.
+    unsafe {
+        cbm_java_eval_expression_action(ctx, &node, Action::Evaluate as c_int)
+    }
+}
+
+/// # Safety
+///
+/// The context and any non-null node stay live through type parsing.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn java_parse_type_node(
+    ctx: *mut JavaContext,
+    node: RawNode,
+) -> Type {
+    // SAFETY: The node belongs to the caller's tree.
+    unsafe {
+        cbm_java_eval_expression_action(ctx, &node, Action::ParseType as c_int)
+    }
 }
 
 fn literal_suffix(ctx: *mut JavaContext, node: BorrowedNode<'_>) -> Option<u8> {

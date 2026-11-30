@@ -192,7 +192,7 @@ impl TypeParser {
 /// C supplies a live context and arena. The node belongs to the tree parsed
 /// from that context's source. The result is owned by the arena or is static.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_java_parse_type_node(
+pub(crate) unsafe extern "C" fn cbm_java_parse_type_node(
     ctx: *mut JavaContext,
     arena: Arena,
     node: &RawNode,
