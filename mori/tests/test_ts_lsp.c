@@ -1719,7 +1719,7 @@ TEST(tslsp_jsdoc_scan_unclosed_type) {
 }
 
 TEST(tslsp_jsdoc_scan_param_limit) {
-    return check_jsdoc_scan(
+    char source[] =
         "class Box { ping() {} }\n"
         "/** @param {Box} a0 @param {Box} a1 @param {Box} a2 @param {Box} a3 "
         "@param {Box} a4 @param {Box} a5 @param {Box} a6 @param {Box} a7 "
@@ -1727,8 +1727,15 @@ TEST(tslsp_jsdoc_scan_param_limit) {
         "@param {Box} a12 @param {Box} a13 @param {Box} a14 @param {Box} a15 "
         "@param {Box} a16 */\n"
         "function go(a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16) "
-        "{ a15.ping(); a16.ping(); }",
-        1);
+        "{ a15.ping(); a16.ping(); }";
+    ASSERT_EQ(check_jsdoc_scan(source, 1), 0);
+    const long with_overflow_tag = cbm_ts_lsp_test_budget_remaining();
+    char *overflow_tag = strstr(source, "@param {Box} a16");
+    ASSERT_NOT_NULL(overflow_tag);
+    memset(overflow_tag, ' ', strlen("@param {Box} a16"));
+    ASSERT_EQ(check_jsdoc_scan(source, 1), 0);
+    ASSERT_EQ(cbm_ts_lsp_test_budget_remaining(), with_overflow_tag + 1);
+    PASS();
 }
 
 TEST(tslsp_jsdoc_param_method_call) {
