@@ -254,8 +254,6 @@ void cbm_finalize_lexical_usages(CBMExtractCtx *ctx, WalkState *state);
 void handle_throws(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec *spec, WalkState *state);
 void handle_readwrites(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec *spec, WalkState *state);
 void handle_type_refs(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec *spec, WalkState *state);
-void handle_type_assigns(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec *spec,
-                         WalkState *state);
 
 // Single-pass extraction using TSTreeCursor. Visits every node once,
 // dispatching to all handlers per node. Replaces the 7 separate walk_*

@@ -31,7 +31,7 @@ const TYPE_PARAM: u32 = 11;
 /// The fields of the native type union read by Go expression evaluation.
 #[repr(C)]
 pub(crate) struct RawType {
-    kind: u32,
+    pub(crate) kind: u32,
     data: Data,
 }
 
@@ -284,6 +284,12 @@ unsafe extern "C" {
     pub(crate) fn cbm_type_builtin(
         arena: *mut Arena,
         name: *const c_char,
+    ) -> Type;
+    pub(crate) fn cbm_type_func(
+        arena: *mut Arena,
+        names: *const *const c_char,
+        types: *const Type,
+        returns: *const Type,
     ) -> Type;
     pub(crate) fn cbm_type_pointer(arena: *mut Arena, element: Type) -> Type;
     pub(crate) fn cbm_type_slice(arena: *mut Arena, element: Type) -> Type;
