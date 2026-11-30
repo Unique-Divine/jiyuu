@@ -389,10 +389,8 @@ EXTRACTION_SRCS = \
     $(CBM_DIR)/extract_imports.c \
     $(CBM_DIR)/extract_usages.c \
     $(CBM_DIR)/extract_unified.c \
-    $(CBM_DIR)/extract_url_fold.c \
     $(CBM_DIR)/extract_semantic.c \
     $(CBM_DIR)/extract_type_refs.c \
-    $(CBM_DIR)/extract_type_assigns.c \
     $(CBM_DIR)/doclink.c \
     $(CBM_DIR)/doclink_cs.c \
     $(CBM_DIR)/doclink_md.c \
@@ -414,7 +412,6 @@ EXTRACTION_SRCS = \
     $(CBM_DIR)/doclink_php.c \
     $(CBM_DIR)/doclink_c.c \
     $(CBM_DIR)/diagram.c \
-    $(CBM_DIR)/route_path.c \
     $(CBM_DIR)/openapi.c \
     $(CBM_DIR)/extract_nextjs.c \
     $(CBM_DIR)/sql_values.c \
@@ -535,11 +532,11 @@ PIPELINE_SRCS = \
     src/pipeline/doc_links_cs.c \
     src/pipeline/doc_links_md.c \
     src/pipeline/doc_links_pdf_abi.c \
-    src/pipeline/doc_links_rst.c \
-    src/pipeline/doc_links_adoc.c \
+    src/pipeline/doc_links_rst_abi.c \
+    src/pipeline/doc_links_adoc_abi.c \
     src/pipeline/doc_links_go.c \
     src/pipeline/doc_links_jvm_host.c \
-    src/pipeline/doc_links_rs.c \
+    src/pipeline/doc_links_rs_abi.c \
     src/pipeline/doc_links_perl.c \
     src/pipeline/doc_links_ts.c \
     src/pipeline/doc_links_php.c \
