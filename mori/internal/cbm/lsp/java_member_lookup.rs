@@ -18,7 +18,7 @@ struct TypeMembers {
 
 unsafe extern "C" {
     fn cbm_java_type_members(row: *const RegisteredType) -> TypeMembers;
-    fn cbm_registry_lookup_method_by_args(
+    pub(crate) fn cbm_registry_lookup_method_by_args(
         registry: *const TypeRegistry,
         qn: *const c_char,
         method: *const c_char,
