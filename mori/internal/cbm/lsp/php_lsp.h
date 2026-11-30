@@ -55,10 +55,9 @@ typedef struct {
     /* Output: resolved calls accumulate here. */
     CBMResolvedCallArray *resolved_calls;
 
-    /* @phpstan-type alias map (per-file, populated from class docblocks).
-     * Used by resolve_phpdoc_type before generic name resolution so user
-     * type aliases like `@phpstan-type UserId int|string` and references
-     * to `UserId` in @var/@param/@return all resolve to the aliased type.
+    /* @phpstan-type aliases collected from class docblocks in this file.
+     * PHPDoc resolves these aliases before class names and imports. A tag
+     * such as @var, @param, or @return can refer to an alias by name.
      */
     const char **phpstan_alias_names;  /* arena-allocated, indexed by count */
     const CBMType **phpstan_alias_types;
@@ -120,7 +119,9 @@ char *php_lsp_clean_phpdoc(CBMArena *arena, const char *raw);
 char *php_lsp_fetch_phpdoc(PHPLSPContext *ctx, TSNode node);
 void php_lsp_bind_phpdoc(PHPLSPContext *ctx, const char *doc, bool parameters);
 
-/* Resolve a class name (bare or qualified) using current namespace + use map. */
+/* Resolve a class name using class-relative names and the class-use map.
+ * Prefix unmatched relative names with the file module when present. The
+ * extractor keys same-file classes by module, independent of the PHP namespace. */
 const char *php_resolve_class_name(PHPLSPContext *ctx, const char *name);
 char *cbm_php_ns_to_dot(CBMArena *arena, const char *name);
 const char *cbm_php_short_name(const char *name);
@@ -183,27 +184,5 @@ void cbm_run_php_lsp_cross_with_bindings(CBMArena *arena, const char *source, in
                                          TSTree *cached_tree, /* NULL = parse internally */
                                          CBMResolvedCallArray *out,
                                          const CBMPHPImportBindings *bindings);
-
-/* --- Batch cross-file LSP --- */
-
-/* Per-file input for batch PHP LSP processing. */
-typedef struct {
-    const char *source;
-    int source_len;
-    const char *module_qn;
-    TSTree *cached_tree;            /* NULL = parse internally */
-    CBMLSPDef *defs;                /* combined file-local + cross-file defs */
-    int def_count;
-    const char **import_names;      /* parallel arrays, import_count long */
-    const char **import_qns;
-    int import_count;
-} CBMBatchPHPLSPFile;
-
-/* Process multiple PHP files' cross-file LSP in one call. out must point to
- * file_count pre-zeroed CBMResolvedCallArray structs. */
-void cbm_batch_php_lsp_cross(
-    CBMArena *arena,
-    CBMBatchPHPLSPFile *files, int file_count,
-    CBMResolvedCallArray *out);
 
 #endif /* CBM_LSP_PHP_LSP_H */

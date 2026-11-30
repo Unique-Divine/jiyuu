@@ -17,10 +17,10 @@ use crate::rust_dispatch::cbm_rust_lookup_field;
 type Name = *const c_char;
 type Scope = *mut c_void;
 
-const NAMED: c_uint = 1;
+pub(super) const NAMED: c_uint = 1;
 const TUPLE: c_uint = 10;
-const REFERENCE: c_uint = 12;
-const TEMPLATE: c_uint = 14;
+pub(super) const REFERENCE: c_uint = 12;
+pub(super) const TEMPLATE: c_uint = 14;
 
 #[repr(C)]
 struct ScopeOps {
@@ -32,40 +32,48 @@ struct ScopeOps {
 }
 
 #[repr(C)]
-struct StatementView {
-    arena: *mut Arena,
-    source: Name,
-    module: Name,
-    scope: Scope,
-    registry: *const TypeRegistry,
+pub(super) struct StatementView {
+    pub(super) arena: *mut Arena,
+    pub(super) source: Name,
+    pub(super) module: Name,
+    pub(super) scope: Scope,
+    pub(super) registry: *const TypeRegistry,
     ops: *const ScopeOps,
     unconditional: bool,
 }
 
 #[repr(C)]
-struct PatternType {
-    name: Name,
-    inner: Type,
-    children: *const Type,
-    count: c_int,
-    kind: c_uint,
+pub(super) struct TypeView {
+    pub(super) name: Name,
+    pub(super) inner: Type,
+    pub(super) children: *const Type,
+    pub(super) count: c_int,
+    pub(super) kind: c_uint,
 }
 
 unsafe extern "C" {
-    fn cbm_rust_statement_view(ctx: *mut c_void) -> StatementView;
-    fn cbm_rust_pattern_type(ty: Type) -> PatternType;
-    fn cbm_rust_statement_parse_type(ctx: *mut c_void, node: &RawNode) -> Type;
+    pub(super) fn cbm_rust_statement_view(ctx: *mut c_void) -> StatementView;
+    pub(super) fn cbm_rust_type_view(ty: Type) -> TypeView;
+    pub(super) fn cbm_rust_statement_parse_type(
+        ctx: *mut c_void,
+        node: &RawNode,
+    ) -> Type;
     fn cbm_rust_statement_eval(
         ctx: *mut c_void,
         node: &RawNode,
         expected: Type,
     ) -> Type;
-    fn cbm_rust_statement_resolve_path(ctx: *mut c_void, path: Name) -> Name;
+    pub(super) fn cbm_rust_statement_resolve_path(
+        ctx: *mut c_void,
+        path: Name,
+    ) -> Name;
     fn cbm_rust_statement_resolve_callable(
         ctx: *mut c_void,
         node: &RawNode,
     ) -> Name;
-    fn cbm_rust_statement_function_qn(row: *const RegisteredFunc) -> Name;
+    pub(super) fn cbm_rust_statement_function_qn(
+        row: *const RegisteredFunc,
+    ) -> Name;
 }
 
 struct Walker<'a> {
@@ -92,12 +100,12 @@ impl Walker<'_> {
 
     /// # Safety
     /// The native type and elements belong to the live arena or registry.
-    unsafe fn base(ty: Type) -> PatternType {
+    unsafe fn base(ty: Type) -> TypeView {
         // SAFETY: A native reference row lends its inner type to the walker.
         unsafe {
-            let mut view = cbm_rust_pattern_type(ty);
+            let mut view = cbm_rust_type_view(ty);
             while view.kind == REFERENCE {
-                view = cbm_rust_pattern_type(view.inner);
+                view = cbm_rust_type_view(view.inner);
             }
             view
         }
@@ -356,7 +364,7 @@ impl Walker<'_> {
 /// # Safety
 /// The context, source tree, and type stay live through binding.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_bind_pattern(
+pub(super) unsafe extern "C" fn cbm_rust_bind_pattern(
     ctx: *mut c_void,
     pattern: &RawNode,
     ty: Type,
@@ -375,7 +383,7 @@ unsafe extern "C" fn cbm_rust_bind_pattern(
 /// # Safety
 /// The context and source tree must remain live through the statement.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_process_statement(
+pub(super) unsafe extern "C" fn cbm_rust_process_statement(
     ctx: *mut c_void,
     node: &RawNode,
 ) {
