@@ -20,7 +20,9 @@ unsafe extern "C" {
     ) -> bool;
 }
 
-fn bare_identifier(mut node: BorrowedNode<'_>) -> Option<BorrowedNode<'_>> {
+pub(crate) fn bare_identifier(
+    mut node: BorrowedNode<'_>,
+) -> Option<BorrowedNode<'_>> {
     for _ in 0..5 {
         match node.kind().to_bytes() {
             b"identifier" | b"simple_identifier" => return Some(node),
@@ -48,31 +50,11 @@ fn assignment_target(node: BorrowedNode<'_>) -> Option<BorrowedNode<'_>> {
 }
 
 /// # Safety
-/// The caller lends a node from a live tree and a writable output slot.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_kotlin_bare_assignable_identifier(
-    node: &RawNode,
-    identifier: *mut RawNode,
-) -> bool {
-    if node.is_null() {
-        return false;
-    }
-    // SAFETY: A non-null node borrows the caller's live tree.
-    let Some(node) = bare_identifier(unsafe { BorrowedNode::from_root(node) })
-    else {
-        return false;
-    };
-    // SAFETY: The caller lends a writable output slot.
-    unsafe { identifier.write(*node.as_raw()) };
-    true
-}
-
-/// # Safety
 /// The context and registry stay live, and the assignment belongs to the
 /// context's source tree. The scope slot belongs to the context and can
 /// change during RHS evaluation.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_kotlin_bind_assignment(
+pub(crate) unsafe extern "C" fn cbm_kotlin_bind_assignment(
     ctx: *mut KotlinContext,
     scope: *mut *mut c_void,
     registry: *const TypeRegistry,
