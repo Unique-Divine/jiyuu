@@ -742,7 +742,6 @@ impl Lookup<'_> {
     }
 
     fn walk(&self, req: &FindInput, out: &mut Found) {
-        *out = Found::default();
         for at in self.contexts(req.module, req.import) {
             let mut found = Found::default();
             unsafe {
