@@ -15,10 +15,7 @@ unsafe extern "C" {
     fn cbm_arena_strdup(arena: *mut Arena, value: *const c_char) -> *mut c_char;
     fn cbm_scope_bind(scope: *mut c_void, name: *const c_char, ty: Type);
     fn cbm_scope_push(arena: *mut Arena, parent: *mut c_void) -> *mut c_void;
-    fn cbm_php_swap_scope(
-        ctx: *mut PhpContext,
-        scope: *mut c_void,
-    ) -> *mut c_void;
+    fn cbm_php_set_scope(ctx: *mut PhpContext, scope: *mut c_void);
 }
 
 #[derive(Clone, Copy)]
@@ -229,12 +226,12 @@ impl Narrowing {
         }
         let previous = unsafe { cbm_php_scope_view(self.ctx) }.scope;
         let scope = unsafe { cbm_scope_push(self.arena, previous) };
-        unsafe { cbm_php_swap_scope(self.ctx, scope) };
+        unsafe { cbm_php_set_scope(self.ctx, scope) };
         for &binding in bindings.iter().flatten() {
             binding.apply(scope);
         }
         self.visit(body);
-        unsafe { cbm_php_swap_scope(self.ctx, previous) };
+        unsafe { cbm_php_set_scope(self.ctx, previous) };
     }
 
     fn conditional(&self, statement: Node<'_>) {
