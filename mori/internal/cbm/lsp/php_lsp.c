@@ -909,13 +909,3 @@ void cbm_run_php_lsp_cross_with_bindings(CBMArena *arena, const char *source, in
     };
     cbm_php_run_cross_rust(&run);
 }
-
-extern void cbm_php_run_batch_rust(CBMArena *arena, CBMArena *scratch,
-                                    const CBMBatchPHPLSPFile *files, int file_count,
-                                    CBMResolvedCallArray *out);
-
-void cbm_batch_php_lsp_cross(CBMArena *arena, CBMBatchPHPLSPFile *files, int file_count,
-                             CBMResolvedCallArray *out) {
-    CBMArena scratch;
-    cbm_php_run_batch_rust(arena, &scratch, files, file_count, out);
-}

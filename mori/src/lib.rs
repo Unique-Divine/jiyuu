@@ -713,8 +713,8 @@ mod php_field_storage;
 mod php_registry_seed;
 
 #[cfg(feature = "native-engine-abi")]
-#[path = "../internal/cbm/lsp/php_batch.rs"]
-mod php_batch;
+#[path = "../internal/cbm/lsp/php_call_rows.rs"]
+mod php_call_rows;
 
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/php_run.rs"]

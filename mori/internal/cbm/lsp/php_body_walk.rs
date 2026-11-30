@@ -4,7 +4,7 @@ use std::ffi::{CStr, c_char, c_int};
 use std::ptr;
 
 use crate::native_tree::{BorrowedNode as Node, RawNode};
-use crate::php_batch::cbm_php_call_site_view;
+use crate::php_call_rows::cbm_php_call_site_view;
 use crate::php_callable_sites::{
     is_first_class_callable, reference_leaf, source_bytes,
 };
