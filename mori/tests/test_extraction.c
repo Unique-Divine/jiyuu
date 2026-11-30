@@ -3250,7 +3250,7 @@ TEST(extract_channels_constant_and_stack_bounds) {
     snprintf(source + offset, sizeof(source) - offset,
              "socket.emit(KEY255); socket.emit(KEY256); socket.on('after', receive);\n");
     ASSERT_TRUE(channel_records_match(source, CBM_LANG_TYPESCRIPT,
-                                      "event255|socketio||0\nafter|socketio||1\n"));
+                                      "event255|socketio|<none>|0\nafter|socketio|<none>|1\n"));
     PASS();
 }
 
