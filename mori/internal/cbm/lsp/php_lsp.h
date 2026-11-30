@@ -55,10 +55,9 @@ typedef struct {
     /* Output: resolved calls accumulate here. */
     CBMResolvedCallArray *resolved_calls;
 
-    /* @phpstan-type alias map (per-file, populated from class docblocks).
-     * Used by resolve_phpdoc_type before generic name resolution so user
-     * type aliases like `@phpstan-type UserId int|string` and references
-     * to `UserId` in @var/@param/@return all resolve to the aliased type.
+    /* @phpstan-type aliases collected from class docblocks in this file.
+     * PHPDoc resolves these aliases before class names and imports. A tag
+     * such as @var, @param, or @return can refer to an alias by name.
      */
     const char **phpstan_alias_names;  /* arena-allocated, indexed by count */
     const CBMType **phpstan_alias_types;
