@@ -9375,6 +9375,12 @@ TEST(phplsp_cross_registration) {
         int count = mode == 2 ? 0 : (int)(sizeof(defs) / sizeof(defs[0]));
         const CBMLSPDef *rows = count ? defs : NULL;
         cbm_php_register_lsp_defs(&arena, mode == 1 ? NULL : &index_arena, &rust, rows, count);
+        if ((rust.type_qn_buckets != NULL) != (mode == 0) ||
+            rust.type_qn_entry_count != (mode == 0 ? 2 : 0)) {
+            printf("\n  PHP cross fixture %d: indexed %d types, expected %d\n",
+                   mode, rust.type_qn_entry_count, mode == 0 ? 2 : 0);
+            mismatches++;
+        }
         if (rust.type_count != (count ? 3 : 0) || rust.func_count != (count ? 4 : 0)) {
             printf("\n  PHP cross fixture %d: got %d types and %d functions, expected %d and %d\n",
                    mode, rust.type_count, rust.func_count, count ? 3 : 0, count ? 4 : 0);
