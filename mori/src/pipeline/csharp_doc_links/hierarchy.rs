@@ -39,14 +39,6 @@ struct BaseApi {
         *const Declaration,
     ) -> *const c_char,
     allocate: unsafe extern "C" fn(*const BaseWork, c_int, usize) -> *mut c_int,
-    resolve: Option<
-        unsafe extern "C" fn(
-            *const BaseWork,
-            *const Declaration,
-            *const c_char,
-            usize,
-        ) -> c_int,
-    >,
 }
 
 struct Parents {
@@ -127,12 +119,6 @@ impl BaseLists<'_> {
     }
 
     fn resolve(&self, declaration: &Declaration, name: &[u8]) -> c_int {
-        if let Some(resolve) = self.api.resolve {
-            return unsafe {
-                resolve(self.work, declaration, name.as_ptr().cast(), name.len())
-            };
-        }
-
         let work = self.work;
         // SAFETY: The declaration points to a live type in its own file.
         let mut context = unsafe {

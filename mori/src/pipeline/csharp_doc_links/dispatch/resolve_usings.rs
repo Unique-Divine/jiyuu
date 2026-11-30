@@ -236,19 +236,6 @@ unsafe extern "C" fn mori_cs_doclink_resolve_usings(
     ok
 }
 
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_cs_doclink_resolve_base(
-    lookup: *const Lookup,
-    context: *const Context,
-    written: *const u8,
-    length: usize,
-) -> c_int {
-    // SAFETY: The caller keeps the lookup context and base-name span live for the call.
-    let (lookup, context, name) =
-        unsafe { (&*lookup, &*context, slice::from_raw_parts(written, length)) };
-    lookup.resolve_base(context, name)
-}
-
 impl Lookup {
     pub(in crate::csharp_doc_links) fn resolve_base(
         &self,

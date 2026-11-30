@@ -2217,7 +2217,6 @@ typedef struct {
     cs_hierarchy_declarations_t (*declarations)(const cs_hierarchy_work_t *, int);
     const char *(*written)(const cs_hierarchy_work_t *, const cs_decl_t *);
     int *(*allocate)(const cs_hierarchy_work_t *, int, size_t);
-    int (*resolve)(const cs_hierarchy_work_t *, const cs_decl_t *, const char *, size_t);
 } cs_base_api_t;
 
 static cs_hierarchy_declarations_t base_declarations(const cs_hierarchy_work_t *work, int ent) {
@@ -2235,26 +2234,11 @@ static int *base_allocate(const cs_hierarchy_work_t *work, int ent, size_t count
     return e->bases;
 }
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static atomic_bool cs_test_use_c_base_context;
-
-void cbm_doclink_cs_test_use_c_base_context(bool on) {
-    atomic_store(&cs_test_use_c_base_context, on);
-}
-
-extern int mori_cs_doclink_resolve_base(const cs_dispatch_t *lookup, const cs_ctx_t *c,
-                                        const char *name, size_t length);
-
-static int base_resolve(const cs_hierarchy_work_t *work, const cs_decl_t *decl, const char *name,
-                        size_t length) {
-    const cs_type_t *t = &work->ix->files[decl->file].types[decl->type];
-    cs_ctx_t c;
-    ctx_at(&c, work->ix, decl->file, t->region, t->outer);
-    c.prod = false;
-    c.memo = work->memo;
-    return mori_cs_doclink_resolve_base(&lookup_api, &c, name, length);
-}
-#endif
+static const cs_base_api_t base_api = {
+    .declarations = base_declarations,
+    .written = base_written,
+    .allocate = base_allocate,
+};
 
 extern bool mori_cs_doclink_resolve_bases(const cs_base_api_t *api, const cs_hierarchy_work_t *work,
                                           cs_entity_t *rows, int entities);
@@ -2263,14 +2247,6 @@ extern bool mori_cs_doclink_spread_open(cs_entity_t *rows, int entities);
 static bool resolve_bases(cs_index_t *ix) {
     cs_memo_t memo;
     const cs_hierarchy_work_t work = {ix, ix->files, ix->units, &lookup_api, &memo};
-    const cs_base_api_t base_api = {
-        .declarations = base_declarations,
-        .written = base_written,
-        .allocate = base_allocate,
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-        .resolve = atomic_load(&cs_test_use_c_base_context) ? base_resolve : NULL,
-#endif
-    };
     memo_init(&memo);
     bool ok = mori_cs_doclink_resolve_bases(&base_api, &work, ix->ents, ix->nents);
     memo_destroy(&memo);
