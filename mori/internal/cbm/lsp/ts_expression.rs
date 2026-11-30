@@ -289,7 +289,7 @@ impl Context<'_> {
                     }
                 }
                 b"parenthesized_expression" | b"non_null_expression" => self
-                    .eval(node.named_children().next().unwrap_or(RawNode::NULL)),
+                    .eval(node.named_child(0).unwrap_or(RawNode::NULL)),
                 b"as_expression"
                 | b"satisfies_expression"
                 | b"type_assertion" => {
@@ -365,7 +365,7 @@ impl Context<'_> {
                 }
                 b"await_expression" => {
                     let ty = self.eval(
-                        node.named_children().next().unwrap_or(RawNode::NULL),
+                        node.named_child(0).unwrap_or(RawNode::NULL),
                     );
                     let shape = self.view(ty);
                     if shape.kind == TEMPLATE
