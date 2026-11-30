@@ -9193,9 +9193,6 @@ TEST(rustlsp_resolve_calls_regression) {
     PASS();
 }
 
-extern void cbm_rust_build_local_registry(CBMArena *arena, CBMTypeRegistry *registry,
-                                         CBMFileResult *result, const char *module, TSNode root,
-                                         const char *source);
 static bool rustlsp_registry_name_eq(const char *a, const char *b) {
     return a == b || (a && b && strcmp(a, b) == 0);
 }
