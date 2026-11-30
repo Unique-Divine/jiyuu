@@ -2281,6 +2281,10 @@ static void kt_process_call_with_lambda(KotlinLSPContext *ctx, TSNode call_node)
                                          &ctx->it_type, &ctx->this_type, &call_node);
 }
 
+extern void cbm_kotlin_process_local_function(
+    KotlinLSPContext *ctx, CBMArena *arena, CBMScope **scope, const char **enclosing_func,
+    const char *module, const char *package, const CBMType *this_type, const TSNode *declaration);
+
 static void kt_process_statement(KotlinLSPContext *ctx, TSNode stmt) {
     if (ts_node_is_null(stmt)) {
         return;
@@ -2301,65 +2305,9 @@ static void kt_process_statement(KotlinLSPContext *ctx, TSNode stmt) {
         return;
     }
     if (strcmp(kind, "function_declaration") == 0) {
-        /* Local function — register and recurse */
-        TSNode name = kt_field_named(stmt, "name");
-        if (ts_node_is_null(name)) {
-            name = kt_child_kind_named(stmt, "simple_identifier");
-        }
-        if (ts_node_is_null(name)) {
-            name = kt_name_child(stmt);
-        }
-        char *fname = kt_node_text(ctx, name);
-        if (!fname) {
-            return;
-        }
-        /* Register the local fn so call sites in the enclosing scope
-         * can resolve it via kotlin_resolve_function_name. The QN is
-         * "<enclosing_func_qn>.<fname>" so it's distinct from a top-level
-         * function with the same short name. */
-        const char *prev_func = ctx->enclosing_func_qn;
-        const char *new_qn = kt_join_dot(ctx->arena, prev_func ? prev_func : ctx->module_qn, fname);
-        {
-            CBMRegisteredFunc lrf = {0};
-            lrf.qualified_name = new_qn;
-            lrf.short_name = fname;
-            lrf.min_params = 0;
-            cbm_registry_add_func((CBMTypeRegistry *)ctx->registry, lrf);
-            /* Preserve lexical shadowing independently of the registry aliases
-             * below. A local function is a callable value, but until local
-             * function definitions are materialized in the graph it cannot be
-             * an exact CALL_REFERENCE target. */
-            cbm_scope_bind(ctx->current_scope, cbm_arena_strdup(ctx->arena, fname),
-                           cbm_type_callable(ctx->arena, NULL, 0, cbm_type_unknown()));
-            /* Also register a same-package alias so bare `inner()` calls
-             * succeed via the same-package fallback in
-             * kotlin_resolve_function_name. */
-            if (ctx->package_qn && *ctx->package_qn) {
-                CBMRegisteredFunc alias = lrf;
-                alias.qualified_name = kt_join_dot(ctx->arena, ctx->package_qn, fname);
-                cbm_registry_add_func((CBMTypeRegistry *)ctx->registry, alias);
-            } else {
-                /* No package — register at root. */
-                CBMRegisteredFunc alias = lrf;
-                alias.qualified_name = cbm_arena_strdup(ctx->arena, fname);
-                cbm_registry_add_func((CBMTypeRegistry *)ctx->registry, alias);
-            }
-        }
-        ctx->enclosing_func_qn = new_qn;
-        TSNode body = kt_field_named(stmt, "body");
-        if (ts_node_is_null(body)) {
-            body = kt_child_kind(stmt, "function_body");
-        }
-        if (ts_node_is_null(body)) {
-            body = kt_child_kind(stmt, "block");
-        }
-        ctx->current_scope = cbm_scope_push(ctx->arena, ctx->current_scope);
-        kt_bind_function_params(ctx, stmt);
-        if (!ts_node_is_null(body)) {
-            kt_resolve_calls_in_node(ctx, body);
-        }
-        ctx->current_scope = cbm_scope_pop(ctx->current_scope);
-        ctx->enclosing_func_qn = prev_func;
+        cbm_kotlin_process_local_function(ctx, ctx->arena, &ctx->current_scope,
+                                          &ctx->enclosing_func_qn, ctx->module_qn, ctx->package_qn,
+                                          ctx->this_type, &stmt);
         return;
     }
     if (strcmp(kind, "class_declaration") == 0 || strcmp(kind, "object_declaration") == 0) {
