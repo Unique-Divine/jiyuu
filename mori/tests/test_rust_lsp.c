@@ -7590,7 +7590,8 @@ TEST(rustlsp_import_storage_regression) {
             char target[24], glob[24];
             snprintf(target, sizeof(target), "pkg::Type%d", j);
             snprintf(glob, sizeof(glob), "pkg.mod%d", j);
-            rust_lsp_add_use(&ctx, j == 1 ? "" : "Alias", j == 1 ? "" : target);
+            const char *name = j == 1 ? "" : j == 32 ? "LateAlias" : "Alias";
+            rust_lsp_add_use(&ctx, name, j == 1 ? "" : target);
             rust_lsp_add_glob(&ctx, glob);
             if (j == 15) {
                 ASSERT_STR_EQ("pkg.Type0", cbm_rust_path_test_resolve(&ctx, "Alias", false));
@@ -7601,11 +7602,15 @@ TEST(rustlsp_import_storage_regression) {
         if (sizes[i] > 0) {
             ASSERT_STR_EQ("pkg.Type0", cbm_rust_path_test_resolve(&ctx, "Alias", false));
         }
+        if (sizes[i] > 32) {
+            ASSERT_STR_EQ("pkg.Type32", cbm_rust_path_test_resolve(&ctx, "LateAlias", false));
+        }
         for (int j = 0; j < sizes[i]; j++) {
             char target[24], glob[24];
             snprintf(target, sizeof(target), "pkg::Type%d", j);
             snprintf(glob, sizeof(glob), "pkg.mod%d", j);
-            ASSERT_STR_EQ(j == 1 ? "" : "Alias", ctx.use_local_names[j]);
+            const char *name = j == 1 ? "" : j == 32 ? "LateAlias" : "Alias";
+            ASSERT_STR_EQ(name, ctx.use_local_names[j]);
             ASSERT_STR_EQ(j == 1 ? "" : target, ctx.use_module_paths[j]);
             ASSERT_STR_EQ(glob, ctx.glob_module_qns[j]);
         }
