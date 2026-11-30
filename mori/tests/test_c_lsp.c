@@ -16413,10 +16413,7 @@ TEST(clsp_cuda_repeated_same_leaf_calls_join_exact_occurrences) {
 
 static int check_clsp_name_lookup(CLSPContext *ctx, const char *name, bool check_scope,
                                   const char *expected) {
-    const char *legacy = cbm_c_lsp_test_resolve_name(ctx, name, check_scope, true);
-    const char *resolved = cbm_c_lsp_test_resolve_name(ctx, name, check_scope, false);
-    ASSERT_STR_EQ(resolved, legacy);
-    ASSERT_STR_EQ(resolved, expected);
+    ASSERT_STR_EQ(cbm_c_lsp_test_resolve_name(ctx, name, check_scope), expected);
     return 0;
 }
 
