@@ -2707,7 +2707,7 @@ TEST(doclinks_cs_project_usings) {
     PASS();
 }
 
-TEST(doclinks_cs_scope_open) {
+TEST(doclinks_cs_using_scopes_parity) {
     char tmp[] = "/tmp/cbm_dlcs_scope_open_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
     const char project[] = "<Project Sdk=\"Microsoft.NET.Sdk\">\n</Project>\n";
@@ -2721,6 +2721,10 @@ TEST(doclinks_cs_scope_open) {
                   "    using External.LocalApi;\n"
                   "    /// <see cref=\"LocalMissing\"/>\n"
                   "    public class LocalDoc { }\n"
+                  "    namespace Nested {\n"
+                  "        /// <see cref=\"NestedMissing\"/>\n"
+                  "        public class NestedDoc { }\n"
+                  "    }\n"
                   "}\n");
     th_write_file(TH_PATH(tmp, "Open/Open.csproj"), project);
     th_write_file(TH_PATH(tmp, "Open/Imports.cs"), "global using External.ProjectApi;\n");
@@ -2734,8 +2738,25 @@ TEST(doclinks_cs_scope_open) {
     th_write_file(TH_PATH(tmp, "Empty.cs"), "");
 
     char db[512];
+    char c_db[512];
     snprintf(db, sizeof(db), "%s/graph.db", tmp);
+    snprintf(c_db, sizeof(c_db), "%s/graph-c.db", tmp);
+    cbm_doclink_cs_test_work_reset();
     ASSERT_EQ(dm_index(tmp, db, NULL), 0);
+    uint64_t rust_work = cbm_doclink_cs_test_work();
+    cbm_doclink_cs_test_work_reset();
+    cbm_doclink_cs_test_use_c_using_scopes(true);
+    int rc = dm_index(tmp, c_db, NULL);
+    cbm_doclink_cs_test_use_c_using_scopes(false);
+    ASSERT_EQ(rc, 0);
+    ASSERT_EQ(rust_work, cbm_doclink_cs_test_work());
+    char *rust = dm_doclink_state_in_order(db, true);
+    char *c = dm_doclink_state_in_order(c_db, true);
+    ASSERT_NOT_NULL(rust);
+    ASSERT_NOT_NULL(c);
+    ASSERT_STR_EQ(rust, c);
+    free(rust);
+    free(c);
 
     const struct {
         const char *file;
@@ -2744,6 +2765,7 @@ TEST(doclinks_cs_scope_open) {
     } cases[] = {
         {"Closed/Docs.cs", "Absent", "missing"},
         {"Closed/Docs.cs", "LocalMissing", "external"},
+        {"Closed/Docs.cs", "NestedMissing", "external"},
         {"Open/Docs.cs", "ProjectMissing", "external"},
         {"Loose.cs", "LooseMissing", "missing"},
     };
@@ -2875,6 +2897,6 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_cs_member_views);
     RUN_TEST(doclinks_cs_link_dispatch);
     RUN_TEST(doclinks_cs_project_usings);
-    RUN_TEST(doclinks_cs_scope_open);
+    RUN_TEST(doclinks_cs_using_scopes_parity);
     RUN_TEST(doclinks_cs_index_build);
 }
