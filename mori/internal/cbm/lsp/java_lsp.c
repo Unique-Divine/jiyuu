@@ -181,34 +181,31 @@ void java_lsp_init(JavaLSPContext *ctx, CBMArena *arena, const char *source, int
     ctx->debug = (dbg && dbg[0]);
 }
 
+typedef struct {
+    CBMArena *arena;
+    const char ***names;
+    const char ***targets;
+    int **kinds;
+    int *count;
+    int *capacity;
+} JavaImportTable;
+
+extern void cbm_java_append_import(const JavaImportTable *table, const char *name,
+                                   const char *target, int kind);
+
 void java_lsp_add_import(JavaLSPContext *ctx, const char *local_name, const char *target_qn,
                          int kind) {
     if (!ctx || !local_name || !target_qn)
         return;
-    if (ctx->import_count >= ctx->import_cap) {
-        int new_cap = ctx->import_cap == 0 ? 16 : ctx->import_cap * 2;
-        const char **new_names =
-            (const char **)cbm_arena_alloc(ctx->arena, (size_t)new_cap * sizeof(*new_names));
-        const char **new_qns =
-            (const char **)cbm_arena_alloc(ctx->arena, (size_t)new_cap * sizeof(*new_qns));
-        int *new_kinds = (int *)cbm_arena_alloc(ctx->arena, (size_t)new_cap * sizeof(*new_kinds));
-        if (!new_names || !new_qns || !new_kinds)
-            return;
-        if (ctx->import_count > 0) {
-            memcpy(new_names, ctx->import_local_names,
-                   (size_t)ctx->import_count * sizeof(*new_names));
-            memcpy(new_qns, ctx->import_target_qns, (size_t)ctx->import_count * sizeof(*new_qns));
-            memcpy(new_kinds, ctx->import_kinds, (size_t)ctx->import_count * sizeof(*new_kinds));
-        }
-        ctx->import_local_names = new_names;
-        ctx->import_target_qns = new_qns;
-        ctx->import_kinds = new_kinds;
-        ctx->import_cap = new_cap;
-    }
-    ctx->import_local_names[ctx->import_count] = cbm_arena_strdup(ctx->arena, local_name);
-    ctx->import_target_qns[ctx->import_count] = cbm_arena_strdup(ctx->arena, target_qn);
-    ctx->import_kinds[ctx->import_count] = kind;
-    ctx->import_count++;
+    const JavaImportTable table = {
+        .arena = ctx->arena,
+        .names = &ctx->import_local_names,
+        .targets = &ctx->import_target_qns,
+        .kinds = &ctx->import_kinds,
+        .count = &ctx->import_count,
+        .capacity = &ctx->import_cap,
+    };
+    cbm_java_append_import(&table, local_name, target_qn, kind);
 }
 
 /* The imports with this local name, in table order (lsp_name_rows.h): a scan per
@@ -583,11 +580,18 @@ static JavaWalkView java_lsp_walk_view(JavaLSPContext *ctx) {
     };
 }
 
-void java_lsp_process_file(JavaLSPContext *ctx, TSNode root) {
-    if (ts_node_is_null(root))
+void cbm_java_process_file_root(JavaLSPContext *ctx, const TSNode *root);
+
+void cbm_java_process_file_root(JavaLSPContext *ctx, const TSNode *root) {
+    CBM_MSAN_WRITTEN(root, sizeof(*root));
+    if (ts_node_is_null(*root))
         return;
     const JavaWalkView view = java_lsp_walk_view(ctx);
-    cbm_java_walk_file(ctx, &view, &root);
+    cbm_java_walk_file(ctx, &view, root);
+}
+
+void java_lsp_process_file(JavaLSPContext *ctx, TSNode root) {
+    cbm_java_process_file_root(ctx, &root);
 }
 
 /* ── Call-edge resolution ─────────────────────────────────────────── */
@@ -1091,7 +1095,18 @@ void cbm_java_register_lsp_defs(CBMArena *arena, CBMTypeRegistry *reg, const CBM
  * internal/cbm layer free of src/pipeline includes. */
 extern void cbm_pxc_count_perfile_defs(uint64_t defs);
 
-CBMTypeRegistry *cbm_java_build_cross_registry(CBMArena *arena, CBMLSPDef *defs, int def_count) {
+typedef struct {
+    const char *label;
+    bool jvm;
+} JavaCrossDefKind;
+
+CBMTypeRegistry *cbm_java_new_cross_registry(CBMArena *arena);
+JavaCrossDefKind cbm_java_cross_def_kind(const CBMLSPDef *defs, int index);
+void cbm_java_seal_cross_registry(CBMArena *arena, CBMTypeRegistry *reg);
+extern CBMTypeRegistry *cbm_java_build_cross_registry_rust(CBMArena *arena, const CBMLSPDef *defs,
+                                                           int count, size_t stride);
+
+CBMTypeRegistry *cbm_java_new_cross_registry(CBMArena *arena) {
     if (!arena) {
         return NULL;
     }
@@ -1101,63 +1116,67 @@ CBMTypeRegistry *cbm_java_build_cross_registry(CBMArena *arena, CBMLSPDef *defs,
     }
     cbm_registry_init(reg, arena);
     cbm_java_stdlib_register(reg, arena);
-    /* Two-phase registration, same idiom as the per-file Pass 1a/1b split.
-     *
-     * Func registration parses signatures, and java_parse_signature_text qualifies
-     * bare type names via cbm_registry_lookup_type. Before finalize that lookup
-     * is a LINEAR scan over every type registered so far, so one mixed pass is
-     * O(defs x types) — measured 0.44 ms/def at 689k defs, i.e. a ~300 s
-     * sequential build that erased the win of sharing the registry at all.
-     *
-     * Register all TYPES first (their registration does no lookups), finalize
-     * once so the type-QN buckets exist, then register FUNCS with O(1) type
-     * lookups, and finalize again to index the funcs. java_parse_signature_text
-     * takes the registry const — no stub types appear post-finalize, so the
-     * post-finalize tail stays empty. Bonus over the old one-pass order: a
-     * signature can now resolve a type that appears LATER in defs[], the same
-     * source-order independence the per-file path already guarantees. */
-    /* def_count == 0 is a valid corpus (no Java files): arena_alloc(0) returns
-     * NULL, which must not be mistaken for OOM — the empty registry is still
-     * built, finalized, and shared. */
-    CBMLSPDef *jvm = NULL;
-    if (def_count > 0) {
-        jvm = (CBMLSPDef *)cbm_arena_alloc(arena, (size_t)def_count * sizeof(*jvm));
-        if (!jvm) {
-            return NULL;
-        }
-    }
-    /* Stable two-pass partition: types in defs[] order, then funcs in defs[]
-     * order. Func registration order is load-bearing — overload ties resolve
-     * to the FIRST registered QN match — so no swap-based partition. */
-    int total = 0;
-    for (int i = 0; i < def_count; i++) {
-        const char *lb = defs[i].label;
-        if ((defs[i].lang == CBM_LANG_JAVA || defs[i].lang == CBM_LANG_KOTLIN) && lb &&
-            (strcmp(lb, "Class") == 0 || strcmp(lb, "Interface") == 0 || strcmp(lb, "Enum") == 0 ||
-             strcmp(lb, "Type") == 0)) {
-            jvm[total++] = defs[i];
-        }
-    }
-    int type_count = total;
-    for (int i = 0; i < def_count; i++) {
-        const char *lb = defs[i].label;
-        if ((defs[i].lang == CBM_LANG_JAVA || defs[i].lang == CBM_LANG_KOTLIN) &&
-            !(lb && (strcmp(lb, "Class") == 0 || strcmp(lb, "Interface") == 0 ||
-                     strcmp(lb, "Enum") == 0 || strcmp(lb, "Type") == 0))) {
-            jvm[total++] = defs[i];
-        }
-    }
-    cbm_java_register_lsp_defs(arena, reg, jvm, type_count);
-    cbm_registry_finalize(reg);
-    if (total > type_count) { /* jvm is NULL for an empty corpus: no offset */
-        cbm_java_register_lsp_defs(arena, reg, jvm + type_count, total - type_count);
-    }
-    cbm_registry_finalize(reg);
-    /* External receiver classification asks "does the project declare a type in
-     * this package?" per unresolved receiver: a binary search on this order. */
-    cbm_registry_build_type_qn_order(reg, arena);
-    reg->read_only = true; /* seal: shared Tier-2 registry is read-only during resolve */
     return reg;
+}
+
+JavaCrossDefKind cbm_java_cross_def_kind(const CBMLSPDef *defs, int index) {
+    const CBMLSPDef *def = &defs[index];
+    return (JavaCrossDefKind){
+        .label = def->label,
+        .jvm = def->lang == CBM_LANG_JAVA || def->lang == CBM_LANG_KOTLIN,
+    };
+}
+
+void cbm_java_seal_cross_registry(CBMArena *arena, CBMTypeRegistry *reg) {
+    cbm_registry_build_type_qn_order(reg, arena);
+    reg->read_only = true;
+}
+
+CBMTypeRegistry *cbm_java_build_cross_registry(CBMArena *arena, CBMLSPDef *defs, int def_count) {
+    return cbm_java_build_cross_registry_rust(arena, defs, def_count, sizeof(*defs));
+}
+
+typedef struct {
+    const char *source;
+    TSTree *cached_tree;
+    const char **import_names;
+    const char **import_qns;
+    int source_len;
+    int import_count;
+} JavaCrossFileInput;
+
+typedef struct {
+    CBMTypeRegistry *registry;
+    const CBMFileResult *result;
+    CBMArena *scratch;
+    const JavaWalkView *walk;
+    JavaCrossFileInput input;
+    int def_count;
+} JavaOverlayView;
+
+typedef struct {
+    CBMArena *arena;
+    CBMTypeRegistry *registry;
+    CBMArena *scratch;
+    const CBMLSPDef *defs;
+    const char *module;
+    CBMResolvedCallArray *out;
+    JavaCrossFileInput input;
+    int def_count;
+} JavaFallbackView;
+
+extern void cbm_java_run_file_overlay(JavaLSPContext *ctx, const JavaOverlayView *view);
+extern void cbm_java_run_cross_fallback(JavaLSPContext *ctx, const JavaFallbackView *view);
+TSTree *cbm_java_parse_cross_tree(const char *source, uint32_t len);
+
+TSTree *cbm_java_parse_cross_tree(const char *source, uint32_t len) {
+    TSParser *parser = ts_parser_new();
+    if (!parser)
+        return NULL;
+    ts_parser_set_language(parser, tree_sitter_java());
+    TSTree *tree = cbm_parse_source(parser, source, len, (TSParseOptions){0});
+    ts_parser_delete(parser);
+    return tree;
 }
 
 /* Per-file resolve against the shared base. The overlay holds exactly THIS
@@ -1176,9 +1195,8 @@ void cbm_run_java_lsp_cross_with_registry(CBMArena *arena, CBMFileResult *result
                                           CBMTypeRegistry *reg, const char **import_names,
                                           const char **import_qns, int import_count,
                                           TSTree *cached_tree, CBMResolvedCallArray *out) {
-    if (!arena || !result || !source || !reg || !out) {
+    if (!arena || !result || !source || !reg || !out)
         return;
-    }
 
     CBMTypeRegistry overlay;
     cbm_registry_init(&overlay, arena);
@@ -1187,48 +1205,27 @@ void cbm_run_java_lsp_cross_with_registry(CBMArena *arena, CBMFileResult *result
     JavaLSPContext ctx;
     java_lsp_init(&ctx, arena, source, source_len, &overlay, NULL, module_qn, out);
 
-    /* Index the overlay only — the base is already finalized. Scratch arena so
-     * per-file bucket allocations do not accumulate in the pipeline-lifetime
-     * arena across a large repo. Registration already finds its own types there. */
+    /* Keep per-file index buckets out of the pipeline-lifetime arena. */
     CBMArena idx_arena;
     cbm_arena_init(&idx_arena);
     overlay.tail_arena = &idx_arena;
-    java_lsp_register_file_defs(&ctx, &overlay, result);
-    cbm_pxc_count_perfile_defs((uint64_t)result->defs.count);
-    cbm_registry_finalize_into(&overlay, &idx_arena);
-
-    TSTree *tree = cached_tree;
-    bool owns_tree = false;
-    if (!tree) {
-        TSParser *parser = ts_parser_new();
-        if (!parser) {
-            cbm_arena_destroy(&idx_arena);
-            return;
-        }
-        ts_parser_set_language(parser, tree_sitter_java());
-        tree = cbm_parse_source(parser, source, (uint32_t)source_len, (TSParseOptions){0});
-        ts_parser_delete(parser);
-        owns_tree = true;
-    }
-    if (!tree) {
-        cbm_arena_destroy(&idx_arena);
-        return;
-    }
-    TSNode root = ts_tree_root_node(tree);
-
-    for (int i = 0; i < import_count; i++) {
-        if (!import_names[i] || !import_qns[i]) {
-            continue;
-        }
-        java_lsp_add_import(&ctx, import_names[i], import_qns[i], CBM_JAVA_IMPORT_TYPE);
-    }
-
-    java_lsp_process_file(&ctx, root);
-    cbm_arena_destroy(&idx_arena);
-
-    if (owns_tree) {
-        ts_tree_delete(tree);
-    }
+    const JavaWalkView walk = java_lsp_walk_view(&ctx);
+    const JavaOverlayView view = {
+        .registry = &overlay,
+        .result = result,
+        .scratch = &idx_arena,
+        .walk = &walk,
+        .input = {
+            .source = source,
+            .cached_tree = cached_tree,
+            .import_names = import_names,
+            .import_qns = import_qns,
+            .source_len = source_len,
+            .import_count = import_count,
+        },
+        .def_count = result->defs.count,
+    };
+    cbm_java_run_file_overlay(&ctx, &view);
 }
 
 /* The per-file fallback when no shared cross registry was built. Its
@@ -1245,59 +1242,24 @@ void cbm_run_java_lsp_cross(CBMArena *arena, const char *source, int source_len,
     cbm_registry_init(&reg, arena);
     cbm_java_stdlib_register(&reg, arena);
 
-    /* Register cross-file defs. */
-    cbm_java_register_lsp_defs(arena, &reg, defs, def_count);
-
-    /* Build the hash indexes: without this every lookup_type/func/method in
-     * the walk below is a LINEAR scan over the whole cross registry —
-     * O(lookups x defs) per file. Index allocations go to a per-call scratch
-     * arena: reg's arena is the pipeline-lifetime result arena, and per-file
-     * bucket allocations there accumulate GBs across a large repo. */
     CBMArena idx_arena;
-    cbm_arena_init(&idx_arena);
-    cbm_registry_finalize_into(&reg, &idx_arena);
-
-    /* Parse if needed. */
-    TSTree *tree = cached_tree;
-    bool owns_tree = false;
-    if (!tree) {
-        TSParser *parser = ts_parser_new();
-        ts_parser_set_language(parser, tree_sitter_java());
-        tree = cbm_parse_source(parser, source, (uint32_t)source_len, (TSParseOptions){0});
-        ts_parser_delete(parser);
-        owns_tree = true;
-    }
-    if (!tree) {
-        cbm_arena_destroy(&idx_arena);
-        return;
-    }
-    TSNode root = ts_tree_root_node(tree);
-
     JavaLSPContext ctx;
-    java_lsp_init(&ctx, arena, source, source_len, &reg, NULL, module_qn, out);
-
-    /* Apply caller-supplied imports. */
-    for (int i = 0; i < import_count; i++) {
-        if (!import_names[i] || !import_qns[i])
-            continue;
-        java_lsp_add_import(&ctx, import_names[i], import_qns[i], CBM_JAVA_IMPORT_TYPE);
-    }
-
-    java_lsp_process_file(&ctx, root);
-    cbm_arena_destroy(&idx_arena);
-
-    if (owns_tree)
-        ts_tree_delete(tree);
-}
-
-void cbm_batch_java_lsp_cross(CBMArena *arena, CBMBatchJavaLSPFile *files, int file_count,
-                              CBMResolvedCallArray *out) {
-    if (!files || file_count <= 0)
-        return;
-    for (int i = 0; i < file_count; i++) {
-        cbm_run_java_lsp_cross(arena, files[i].source, files[i].source_len, files[i].module_qn,
-                               files[i].defs, files[i].def_count, files[i].import_names,
-                               files[i].import_qns, files[i].import_count, files[i].cached_tree,
-                               &out[i]);
-    }
+    const JavaFallbackView view = {
+        .arena = arena,
+        .registry = &reg,
+        .scratch = &idx_arena,
+        .defs = defs,
+        .module = module_qn,
+        .out = out,
+        .input = {
+            .source = source,
+            .cached_tree = cached_tree,
+            .import_names = import_names,
+            .import_qns = import_qns,
+            .source_len = source_len,
+            .import_count = import_count,
+        },
+        .def_count = def_count,
+    };
+    cbm_java_run_cross_fallback(&ctx, &view);
 }

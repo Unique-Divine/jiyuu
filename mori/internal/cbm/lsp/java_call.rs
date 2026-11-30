@@ -30,7 +30,7 @@ const IMPORT_TYPE: c_int = 0;
 const IMPORT_ON_DEMAND: c_int = 2;
 
 #[repr(C)]
-struct CallArray {
+pub(crate) struct CallArray {
     items: *mut NativeCall,
     count: c_int,
     _capacity: c_int,
