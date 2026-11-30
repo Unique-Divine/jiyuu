@@ -3712,15 +3712,19 @@ TEST(ktlsp_local_function_regression) {
         const char *alias;
         int count;
         const char *targets[2];
+        const char *sites[2];
     } cases[] = {
         {"fun task(item: demo.Item) {\n item.work()\n first()\n }",
          "demo.outer", "demo", "demo.outer.task", "demo.task", 2,
-         {"demo.Item.work", "demo.first"}},
-        {"fun task() {}", "demo.outer", "demo", "demo.outer.task", "demo.task", 0, {NULL}},
-        {"fun task() = first()", NULL, "demo", "demo.Main.task", "demo.task", 1, {"demo.first"}},
-        {"fun task() { rootCall() }", "outer", "", "outer.task", "task", 1, {"rootCall"}},
+         {"demo.Item.work", "demo.first"}, {"item.work()", "first()"}},
+        {"fun task() {}", "demo.outer", "demo", "demo.outer.task", "demo.task", 0, {NULL}, {NULL}},
+        {"fun task() = first()", NULL, "demo", "demo.Main.task", "demo.task", 1,
+         {"demo.first"}, {"first()"}},
+        {"fun task() { rootCall() }", "outer", "", "outer.task", "task", 1,
+         {"rootCall"}, {"rootCall()"}},
         {"fun task() {\n first()\n first()\n }",
-         "demo.outer", "demo", "demo.outer.task", "demo.task", 2, {"demo.first", "demo.first"}},
+         "demo.outer", "demo", "demo.outer.task", "demo.task", 2,
+         {"demo.first", "demo.first"}, {"first()", "first()"}},
     };
     const CBMRegisteredFunc funcs[] = {
         {.qualified_name = "demo.first", .short_name = "first"},
@@ -3784,15 +3788,20 @@ TEST(ktlsp_local_function_regression) {
         }
 
         ASSERT_EQ(cases[i].count, calls.count);
+        const char *next = source + start;
         for (int j = 0; j < calls.count; j++) {
             const CBMResolvedCall *actual = &calls.items[j];
             bool method = strcmp(cases[i].targets[j], "demo.Item.work") == 0;
+            const char *site = strstr(next, cases[i].sites[j]);
+            ASSERT_NOT_NULL(site);
+            next = site + strlen(cases[i].sites[j]);
             ASSERT_STR_EQ(cases[i].registered, actual->caller_qn);
             ASSERT_STR_EQ(cases[i].targets[j], actual->callee_qn);
             ASSERT_STR_EQ(method ? "lsp_kt_method" : "lsp_kt_top_level", actual->strategy);
             ASSERT_EQ(CBM_RESOLVED_INVOCATION, actual->kind);
             ASSERT_TRUE(actual->confidence == (method ? 0.90f : 0.95f));
-            ASSERT_TRUE(actual->site_end_byte > actual->site_start_byte);
+            ASSERT_EQ((uint32_t)(site - source), actual->site_start_byte);
+            ASSERT_EQ((uint32_t)(next - source), actual->site_end_byte);
         }
         ts_tree_delete(tree);
     }
