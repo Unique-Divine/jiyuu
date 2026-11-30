@@ -1043,6 +1043,7 @@ typedef struct {
     const char *labels;
     const char *import_order;
     const char *fact_names;
+    const char *fact_routes;
 } K8sExpected;
 
 static bool k8s_regression_fixture(const char *fixture, const char *source, CBMLanguage lang,
@@ -1121,6 +1122,26 @@ static bool k8s_regression_fixture(const char *fixture, const char *source, CBML
             goto done;
         }
     }
+    if (expected.fact_routes) {
+        char routes[512] = "";
+        size_t used = 0;
+        for (int i = 0; i < result->k8s_facts.count; i++) {
+            const CBMK8sFact *fact = &result->k8s_facts.items[i];
+            if (fact->kind != CBM_K8S_FACT_ROUTE) {
+                continue;
+            }
+            int n = snprintf(routes + used, sizeof(routes) - used, "%s\n",
+                             fact->route ? fact->route : "-");
+            if (n < 0 || (size_t)n >= sizeof(routes) - used) {
+                goto done;
+            }
+            used += (size_t)n;
+        }
+        if (strcmp(routes, expected.fact_routes) != 0) {
+            fprintf(stderr, "%s route order:\n%s", fixture, routes);
+            goto done;
+        }
+    }
     ok = true;
 done:
     cbm_free_result(result);
@@ -1163,6 +1184,10 @@ TEST(extract_k8s_ordered_records) {
     ASSERT_TRUE(k8s_regression_fixture("ingress and gateway routes", routes, CBM_LANG_K8S, (K8sExpected){
         .definitions = 2, .facts = 12,
         .fact_names = "api\nold\napi\nweb\nweb\nweb\nweb\n-\n-\nedge\nweb\nunused\n",
+        .fact_routes = "api.example.net/one\napi.example.net/two\n"
+                       "web.example.net/health\nweb.example.net/ready\n"
+                       "www.example.net/health\nwww.example.net/ready\n"
+                       "web.example.net/\nwww.example.net/\n",
     }));
 
     const char *deployments = "apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\n"
