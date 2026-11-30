@@ -89,6 +89,7 @@ static inline int ts_import_next(const TSLSPContext *ctx, const char *name, int 
 }
 
 #ifdef CBM_ENABLE_TEST_SEAMS
+void cbm_ts_lsp_test_reset_work_budget(size_t len, const char *override);
 TSNode *cbm_ts_lsp_test_collect_children(CBMArena *arena, TSNode node, uint32_t *count);
 void cbm_ts_lsp_test_register_file_defs(CBMArena *arena, CBMTypeRegistry *reg,
                                         CBMFileResult *result, const char *module_qn);
