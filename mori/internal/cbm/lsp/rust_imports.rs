@@ -54,7 +54,7 @@ unsafe fn grow_names(
 /// A non-null context is live and extends its table exclusively. Non-null
 /// names are NUL-terminated and stay live through the call.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn rust_lsp_add_use(
+pub(super) unsafe extern "C" fn rust_lsp_add_use(
     ctx: *mut c_void,
     local: *const c_char,
     path: *const c_char,
@@ -217,7 +217,7 @@ unsafe fn collect_declaration(
 /// The caller lends a live resolver context, its arena and source buffer,
 /// and a root node borrowed from the matching live tree.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_collect_uses(
+pub(super) unsafe extern "C" fn cbm_rust_collect_uses(
     ctx: *mut c_void,
     arena: *mut c_void,
     source: *const u8,

@@ -185,7 +185,7 @@ unsafe fn scan_bounds(table: &Bounds, ctx: *mut c_void, text: &[u8]) {
 /// # Safety
 /// The caller lends a live context and a NUL-terminated name if non-null.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_lookup_type_param_bound(
+pub(super) unsafe extern "C" fn cbm_rust_lookup_type_param_bound(
     ctx: *mut c_void,
     parameter: Name,
 ) -> Name {
@@ -210,7 +210,7 @@ unsafe extern "C" fn cbm_rust_lookup_type_param_bound(
 /// # Safety
 /// The caller lends a live context and NUL-terminated generic clause text.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_collect_bounds_from_text(
+pub(super) unsafe extern "C" fn cbm_rust_collect_bounds_from_text(
     ctx: *mut c_void,
     clause: Name,
 ) {
