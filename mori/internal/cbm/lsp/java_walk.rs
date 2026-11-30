@@ -53,6 +53,7 @@ unsafe extern "C" {
         target: *const c_char,
         kind: c_int,
     );
+    fn cbm_java_walk_view(ctx: *mut JavaContext) -> WalkView;
     fn cbm_java_enclosing_classes(ctx: *mut JavaContext) -> EnclosingClasses;
 }
 
@@ -502,4 +503,26 @@ pub(crate) unsafe extern "C" fn cbm_java_walk_file(
             walk.class(node);
         }
     }
+}
+
+/// # Safety
+///
+/// The context and source tree remain live for the entire walk.
+pub(crate) unsafe fn process_file_root(ctx: *mut JavaContext, root: &RawNode) {
+    if !root.is_null() {
+        // SAFETY: The native context owns every slot in the view.
+        unsafe { cbm_java_walk_file(ctx, &cbm_java_walk_view(ctx), root) };
+    }
+}
+
+/// # Safety
+///
+/// The context and source tree remain live for the entire walk.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn java_lsp_process_file(
+    ctx: *mut JavaContext,
+    root: RawNode,
+) {
+    // SAFETY: The tree remains live while the node is borrowed.
+    unsafe { process_file_root(ctx, &root) };
 }
