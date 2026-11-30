@@ -8390,6 +8390,22 @@ TEST(rustlsp_macro_rules_regression) {
     ASSERT_EQ(17, actual.macro_rules_count);
     const char *patterns[] = {"", "$x:expr", "", ""};
     const char *bodies[] = {"outer()", "outer_with($x)", "inner()", "{latest()}"};
+    const char *definitions[] = {
+        "macro_rules! mark { () => {outer()}; ($x:expr) => (outer_with($x)); }",
+        "macro_rules! mark { () => {outer()}; ($x:expr) => (outer_with($x)); }",
+        "macro_rules! mark { [] => [inner()]; }",
+        "macro_rules! mark { () => {{latest()}}; }",
+    };
+    const char *inner = strstr(source, "mod inner {");
+    ASSERT_NOT_NULL(inner);
+    const char *inner_start = strchr(inner, '{');
+    const char *inner_end = strstr(inner, "\n}\n");
+    ASSERT_NOT_NULL(inner_start);
+    ASSERT_NOT_NULL(inner_end);
+    const char *spare = strstr(source, "macro_rules! spare");
+    ASSERT_NOT_NULL(spare);
+    const char *spare_end = strstr(spare, "}\n");
+    ASSERT_NOT_NULL(spare_end);
     for (int i = 0; i < actual.macro_rules_count; i++) {
         const RustMacroRule *row = actual.macro_rules_arr[i];
         ASSERT_EQ((int)strlen(row->pattern_text), row->pattern_len);
@@ -8397,9 +8413,15 @@ TEST(rustlsp_macro_rules_regression) {
         ASSERT_STR_EQ(i < 4 ? "mark" : "spare", row->macro_name);
         ASSERT_STR_EQ(i < 4 ? patterns[i] : "", row->pattern_text);
         ASSERT_STR_EQ(i < 4 ? bodies[i] : "", row->transcriber_text);
-        ASSERT_TRUE(row->definition_end_byte >= row->definition_start_byte);
-        ASSERT_TRUE(row->scope_end_byte >= row->definition_end_byte);
-        ASSERT_TRUE(row->definition_start_byte >= row->scope_start_byte);
+        const char *definition = i < 4 ? strstr(source, definitions[i]) : spare;
+        ASSERT_NOT_NULL(definition);
+        const char *end = i < 4 ? definition + strlen(definitions[i]) : spare_end + 1;
+        ASSERT_EQ((uint32_t)(definition - source), row->definition_start_byte);
+        ASSERT_EQ((uint32_t)(end - source), row->definition_end_byte);
+        ASSERT_EQ(i == 2 ? (uint32_t)(inner_start - source) : ts_node_start_byte(root),
+                  row->scope_start_byte);
+        ASSERT_EQ(i == 2 ? (uint32_t)(inner_end + 2 - source) : ts_node_end_byte(root),
+                  row->scope_end_byte);
     }
     const struct {
         const char *at;
