@@ -4495,7 +4495,6 @@ static bool jlsp_equal_file_call(const CBMResolvedCall *a, const CBMResolvedCall
 }
 
 extern void cbm_java_resolve_calls_in_node(JavaLSPContext *ctx, const TSNode *node);
-extern void cbm_java_resolve_calls_in_node_c(JavaLSPContext *ctx, const TSNode *node);
 
 typedef struct {
     const char *body;
@@ -4507,14 +4506,13 @@ typedef struct {
 } JavaCallWalkEntryCase;
 
 static int jlsp_check_call_walk_entry(JavaLSPContext *ctx, const TSNode *node,
-                                       const JavaCallWalkEntryCase *fixture,
-                                       void (*resolve)(JavaLSPContext *, const TSNode *)) {
+                                       const JavaCallWalkEntryCase *fixture) {
     CBMScope *scope = ctx->current_scope;
     ctx->enclosing_class_qn = "fixture.Main";
     ctx->enclosing_method_qn = "fixture.Main.run";
     ctx->walk_depth = fixture->depth;
     cbm_scope_bind(scope, "t", cbm_type_named(ctx->arena, "fixture.Target"));
-    resolve(ctx, node);
+    cbm_java_resolve_calls_in_node(ctx, node);
     ASSERT(ctx->current_scope == scope);
     ASSERT_EQ(fixture->depth, ctx->walk_depth);
     ASSERT_EQ(0, ctx->statement_depth);
@@ -4539,7 +4537,7 @@ static int jlsp_check_call_walk_entry(JavaLSPContext *ctx, const TSNode *node,
     return 0;
 }
 
-TEST(jlsp_call_walk_entry_parity) {
+TEST(jlsp_call_walk_entry_regression) {
     const char *target = "fixture.Target";
     const char *hit = "fixture.Target.hit";
     const char *other = "fixture.Target.other";
@@ -4598,18 +4596,10 @@ TEST(jlsp_call_walk_entry_parity) {
         ASSERT_FALSE(ts_node_has_error(root));
         TSNode node = jlsp_find_statement(root, cases[i].kind);
         ASSERT_FALSE(ts_node_is_null(node));
-        CBMResolvedCallArray calls = {0}, c_calls = {0};
-        JavaLSPContext ctx, c_ctx;
+        CBMResolvedCallArray calls = {0};
+        JavaLSPContext ctx;
         java_lsp_init(&ctx, &arena, source, len, &reg, "fixture", "fixture", &calls);
-        java_lsp_init(&c_ctx, &arena, source, len, &reg, "fixture", "fixture", &c_calls);
-        int c_result = jlsp_check_call_walk_entry(&c_ctx, &node, &cases[i],
-                                                   cbm_java_resolve_calls_in_node_c);
-        int result = jlsp_check_call_walk_entry(&ctx, &node, &cases[i],
-                                                 cbm_java_resolve_calls_in_node);
-        bool matches = !c_result && !result && calls.count == c_calls.count;
-        for (int j = 0; matches && j < calls.count; j++)
-            matches = jlsp_equal_file_call(&calls.items[j], &c_calls.items[j]);
-        if (!matches) {
+        if (jlsp_check_call_walk_entry(&ctx, &node, &cases[i])) {
             printf("\n  Java call walk entry case %zu differed\n", i);
             failed++;
         }
@@ -4618,7 +4608,7 @@ TEST(jlsp_call_walk_entry_parity) {
     cbm_arena_destroy(&arena);
     ts_parser_delete(parser);
     ASSERT_EQ(0, failed);
-    printf("\n  Compared %zu Java call walk entry cases in C and Rust.\n", count);
+    printf("\n  Verified %zu Java call walk entry cases.\n", count);
     PASS();
 }
 
@@ -6413,7 +6403,7 @@ void suite_java_lsp(void) {
     RUN_TEST(jlsp_lambda_carrier_regression);
     RUN_TEST(jlsp_method_reference_regression);
     RUN_TEST(jlsp_call_walk_regression);
-    RUN_TEST(jlsp_call_walk_entry_parity);
+    RUN_TEST(jlsp_call_walk_entry_regression);
     RUN_TEST(jlsp_file_defs_regression);
     RUN_TEST(jlsp_signature_params_regression);
     RUN_TEST(jlsp_signature_patch_regression);

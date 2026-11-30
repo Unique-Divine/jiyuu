@@ -282,29 +282,3 @@ unsafe extern "C" fn cbm_java_resolve_calls_in_node(
         );
     }
 }
-
-/// # Safety
-///
-/// C lends a live context, its arena and mutable slots, and a non-null node
-/// from its source tree. Recursive callbacks use the same depth counter.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_java_walk_calls(
-    ctx: *mut JavaContext,
-    arena: *mut Arena,
-    scope: *mut Scope,
-    depth: *mut c_int,
-    limit: c_int,
-    node: &RawNode,
-) {
-    // SAFETY: The slots and tree stay live across nested calls.
-    unsafe {
-        walk(
-            ctx,
-            arena,
-            scope,
-            depth,
-            limit,
-            BorrowedNode::from_root(node),
-        )
-    };
-}

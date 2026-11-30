@@ -738,20 +738,6 @@ void cbm_java_process_walk_statement(JavaLSPContext *ctx, const TSNode *node) {
     java_process_statement(ctx, *node);
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-#define JAVA_LSP_MAX_WALK_DEPTH 512
-extern void cbm_java_walk_calls(JavaLSPContext *ctx, CBMArena *arena, CBMScope **scope,
-                                 int *depth, int limit, const TSNode *node);
-void cbm_java_resolve_calls_in_node_c(JavaLSPContext *ctx, const TSNode *node);
-
-void cbm_java_resolve_calls_in_node_c(JavaLSPContext *ctx, const TSNode *node) {
-    if (!ts_node_is_null(*node)) {
-        cbm_java_walk_calls(ctx, ctx->arena, &ctx->current_scope, &ctx->walk_depth,
-                            JAVA_LSP_MAX_WALK_DEPTH, node);
-    }
-}
-#endif
-
 /* ── File-defs registration ───────────────────────────────────────── */
 
 typedef struct {
