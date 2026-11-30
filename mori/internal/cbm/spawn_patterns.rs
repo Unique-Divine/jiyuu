@@ -9,6 +9,7 @@ use crate::lang_specs::lang;
 use crate::native_hash_table::{
     HashTable, cbm_ht_create, cbm_ht_free, cbm_ht_get, cbm_ht_set,
 };
+use crate::native_import::Import;
 
 const EXPANSION_SIZE: usize = 512;
 const LITERAL_SIZE: usize = 256;
@@ -419,30 +420,6 @@ fn spawn_table(language: c_int) -> &'static [SpawnApi] {
     }
 }
 
-/// Matches CBMImport in cbm.h, including the unused fields that set its stride.
-#[repr(C)]
-pub(crate) struct Import {
-    local_name_synthesized: bool,
-    local_name: *const c_char,
-    module_path: *const c_char,
-    member: *const c_char,
-    is_default: bool,
-    type_checking_only: bool,
-    kind: c_int,
-}
-
-impl Import {
-    fn path(&self) -> Option<&[u8]> {
-        // SAFETY: C supplies an import with a live path, or NULL.
-        unsafe { c_bytes(self.module_path) }
-    }
-
-    fn name(&self) -> Option<&[u8]> {
-        // SAFETY: C supplies an import with a live local name, or NULL.
-        unsafe { c_bytes(self.local_name) }
-    }
-}
-
 /// The portion of CBMCall read by cbm_spawn_program. Only passed by pointer.
 #[repr(C)]
 pub(crate) struct Call {
@@ -580,7 +557,7 @@ impl ImportCache {
         }
         imports.iter().find(|row| {
             lookup_probe();
-            !row.module_path.is_null() && row.name() == Some(name)
+            !row.module_path.is_null() && row.local() == Some(name)
         })
     }
 
