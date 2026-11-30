@@ -9889,15 +9889,29 @@ TEST(rustlsp_batch_regression) {
             ASSERT_NULL(rust[i].items);
             continue;
         }
-        int calls = 0;
+        ASSERT_EQ(3, rust[i].count);
+        const char *caller = cbm_arena_sprintf(&a, "%s.run", files[i].module_qn);
+        ASSERT_NOT_NULL(caller);
+        const char *next = source;
         for (int j = 0; j < rust[i].count; j++) {
             const CBMResolvedCall *actual = &rust[i].items[j];
-            ASSERT_NOT_NULL(actual->caller_qn);
-            ASSERT_TRUE(actual->site_end_byte > actual->site_start_byte);
+            const bool alias = j < 2;
+            const char *expression = alias ? "aliased()" : "unknown()";
+            const char *site = strstr(next, expression);
+            ASSERT_NOT_NULL(site);
+            next = site + strlen(expression);
+            ASSERT_STR_EQ(caller, actual->caller_qn);
+            const char *callee = alias ? "other.target" : cbm_arena_sprintf(&a, "%s.unknown", files[i].module_qn);
+            ASSERT_STR_EQ(callee, actual->callee_qn);
+            ASSERT_STR_EQ(alias ? "lsp_direct" : "lsp_unresolved", actual->strategy);
+            ASSERT_STR_EQ(alias ? NULL : "function_not_in_registry", actual->reason);
+            ASSERT_TRUE(actual->confidence == (alias ? CBM_RUST_CONF_DIRECT : 0.0f));
+            ASSERT_EQ(CBM_RESOLVED_INVOCATION, actual->kind);
+            ASSERT_EQ((uint32_t)(site - source), actual->site_start_byte);
+            ASSERT_EQ((uint32_t)(next - source), actual->site_end_byte);
+            ASSERT_EQ(0, actual->source_origin);
             ASSERT_NULL(actual->callee_sig);
-            calls += actual->callee_qn && strcmp(actual->callee_qn, "other.target") == 0;
         }
-        ASSERT_EQ(2, calls);
     }
     ASSERT_FALSE(ts_node_is_null(ts_tree_root_node(tree)));
     cbm_arena_destroy(&a);
