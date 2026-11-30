@@ -6116,6 +6116,8 @@ TEST(tslsp_member_lookup_key_bounds_and_indexed_access) {
         names[i] = cbm_arena_sprintf(&arena, "key%02d", i);
         types[i] = number;
     }
+    const CBMType *last = cbm_type_builtin(&arena, "string");
+    types[FIELDS - 1] = last;
     cbm_registry_add_type(
         &reg, (CBMRegisteredType){.qualified_name = "test.Bag", .short_name = "Bag",
                                   .field_names = names, .field_types = types});
@@ -6133,7 +6135,7 @@ TEST(tslsp_member_lookup_key_bounds_and_indexed_access) {
         ASSERT_STR_EQ(member->data.literal_ts.tag, "string");
         ASSERT_STR_EQ(member->data.literal_ts.value, names[i]);
     }
-    ASSERT(field == number);
+    ASSERT(field == last);
     cbm_arena_destroy(&arena);
     PASS();
 }
