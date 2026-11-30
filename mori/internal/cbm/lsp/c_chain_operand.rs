@@ -34,7 +34,7 @@ unsafe fn binary_yields_bool(
 }
 
 /// The source covers its declared byte span and belongs to this node's tree.
-unsafe fn operand(
+pub(super) unsafe fn operand(
     node: BorrowedNode<'_>,
     source: *const c_char,
     source_len: u32,

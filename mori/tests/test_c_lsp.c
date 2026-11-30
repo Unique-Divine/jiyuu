@@ -17468,6 +17468,68 @@ TEST(clsp_chain_stack_allocation_failure) {
     PASS();
 }
 
+static int check_clsp_chain_walk(bool cached, bool fail, uint64_t expected_work,
+                                  int expected_memo_count) {
+    const char *source = "void f() { 1 + 2 + 3 + 4; }";
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_cpp()));
+    TSTree *tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)strlen(source));
+    ts_parser_delete(parser);
+    ASSERT_NOT_NULL(tree);
+    TSNode fn = ts_node_named_child(ts_tree_root_node(tree), 0);
+    TSNode body = ts_node_child_by_field_name(fn, "body", 4);
+    TSNode root = ts_node_named_child(ts_node_named_child(body, 0), 0);
+    TSNode long_sum = ts_node_child_by_field_name(root, "left", 4);
+    TSNode short_sum = ts_node_child_by_field_name(long_sum, "left", 4);
+    TSNode leaf = ts_node_child_by_field_name(short_sum, "left", 4);
+    ASSERT(!ts_node_is_null(leaf));
+
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    CLSPContext ctx;
+    c_lsp_init(&ctx, &arena, source, (int)strlen(source), &registry, "test", true, NULL);
+    ctx.test_memo_allocations_left = fail ? 0 : -1;
+    if (cached) {
+        const CBMType *type = cbm_type_builtin(&arena, "int");
+        ASSERT_TRUE(cbm_c_lsp_test_eval_memo_insert(&ctx, short_sum.id, type));
+    }
+
+    // Start at the capacity boundary so collecting a link moves the buffer.
+    for (int i = 0; i < 64; i++)
+        ASSERT_TRUE(cbm_c_lsp_test_chain_push(&ctx, root));
+    (void)cbm_lsp_work_take();
+    cbm_c_lsp_test_chain_operands(&ctx, root);
+    ASSERT_EQ(cbm_lsp_work_take(), expected_work);
+    ASSERT_EQ(ctx.eval_failure, fail ? CBM_LSP_MEMO_FAILED : CBM_LSP_COMPLETE);
+    ASSERT_EQ(ctx.eval_chain_len, 64);
+    ASSERT_EQ(ctx.eval_chain_cap, 128);
+    for (int i = 0; i < 64; i++)
+        ASSERT(ts_node_eq(ctx.eval_chain[i], root));
+    ASSERT_EQ(ctx.eval_memo_count, expected_memo_count);
+    ASSERT_NULL(cbm_c_lsp_test_eval_memo_lookup(&ctx, root.id));
+    ASSERT_EQ(cbm_c_lsp_test_eval_memo_lookup(&ctx, long_sum.id) != NULL, !fail);
+    ASSERT_EQ(cbm_c_lsp_test_eval_memo_lookup(&ctx, short_sum.id) != NULL, !fail);
+    ASSERT_EQ(cbm_c_lsp_test_eval_memo_lookup(&ctx, leaf.id) != NULL, !fail && !cached);
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+    return 0;
+}
+
+TEST(clsp_chain_walk_innermost_first) {
+    return check_clsp_chain_walk(false, false, 3, 3);
+}
+
+TEST(clsp_chain_walk_cached_operand) {
+    return check_clsp_chain_walk(true, false, 1, 2);
+}
+
+TEST(clsp_chain_walk_memo_failure) {
+    return check_clsp_chain_walk(false, true, 1, 0);
+}
+
 typedef struct {
     const char *operand;
     bool truncated_source;
@@ -17963,6 +18025,9 @@ SUITE(c_lsp) {
     RUN_TEST(clsp_chain_operand_binary_operators);
     RUN_TEST(clsp_chain_stack_growth);
     RUN_TEST(clsp_chain_stack_allocation_failure);
+    RUN_TEST(clsp_chain_walk_innermost_first);
+    RUN_TEST(clsp_chain_walk_cached_operand);
+    RUN_TEST(clsp_chain_walk_memo_failure);
     RUN_TEST(clsp_issue1527_preprocessed_memo_failure_is_reported);
     RUN_TEST(clsp_issue1527_preprocessed_depth_failure_is_reported);
     RUN_TEST(registry_issue1527_index_preserves_registration_order);
