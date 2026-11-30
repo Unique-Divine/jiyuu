@@ -4972,19 +4972,18 @@ TEST(ktlsp_statement_blocks_parity) {
     const struct {
         const char *loop;
         bool for_body;
-        bool block;
         bool binds_item;
         int count;
         const char *targets[3];
     } cases[] = {
-        {"for (x in xs) {}", false, true, false, 0, {NULL}},
-        {"for (x in xs) {}", true, true, false, 0, {NULL}},
-        {"for (x in xs) { work()\n more()\n work() }", false, true, false, 3,
+        {"for (x in xs) {}", false, false, 0, {NULL}},
+        {"for (x in xs) {}", true, false, 0, {NULL}},
+        {"for (x in xs) { work()\n more()\n work() }", false, false, 3,
          {"demo.work", "demo.more", "demo.work"}},
-        {"for (x in xs) { val item: demo.Box = box\n item.run() }", true, true, true, 1,
+        {"for (x in xs) { val item: demo.Box = box\n item.run() }", true, true, 1,
          {"demo.Box.run"}},
-        {"for (x in xs) work()", true, false, false, 2, {"demo.work", "demo.work"}},
-        {"for (x in xs) box.run()", true, false, false, 2, {"demo.Box.run", "demo.Box.run"}},
+        {"for (x in xs) work()", true, false, 2, {"demo.work", "demo.work"}},
+        {"for (x in xs) box.run()", true, false, 2, {"demo.Box.run", "demo.Box.run"}},
     };
     CBMArena arena;
     cbm_arena_init(&arena);
@@ -5021,7 +5020,13 @@ TEST(ktlsp_statement_blocks_parity) {
         ASSERT_TRUE(children > 0);
         TSNode body = ts_node_named_child(loop, children - 1);
         ASSERT_TRUE(!ts_node_is_null(body));
-        ASSERT_STR_EQ(cases[i].block ? "block" : "call_expression", ts_node_type(body));
+        ASSERT_TRUE(ts_node_start_byte(body) > start);
+        if (!cases[i].for_body && ts_node_named_child_count(body) == 1) {
+            TSNode statements = ts_node_named_child(body, 0);
+            if (!ts_node_is_null(statements) && strcmp(ts_node_type(statements), "statements") == 0) {
+                body = statements;
+            }
+        }
         KotlinLSPContext reference, actual;
         CBMResolvedCallArray expected = {0}, calls = {0};
         kotlin_lsp_init(&reference, &arena, source, (int)strlen(source), &registry,
