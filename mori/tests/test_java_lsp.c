@@ -2220,7 +2220,7 @@ static TSNode jlsp_initializer_node(const TSTree *tree) {
                : ts_node_child_by_field_name(declarator, "value", 5);
 }
 
-TEST(jlsp_expression_depth_parity) {
+TEST(jlsp_expression_dispatch_regression) {
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
     if (!ts_parser_set_language(parser, tree_sitter_java())) {
@@ -2338,17 +2338,11 @@ TEST(jlsp_expression_depth_parity) {
             cbm_scope_bind(ctx.current_scope, "n", integer);
             cbm_scope_bind(ctx.current_scope, "arr", array);
             ctx.eval_depth = cases[i].depth;
-            JavaLSPContext c_ctx = ctx;
-            cbm_java_test_use_c_eval_depth(true);
-            const CBMType *c_actual = java_eval_expr_type(&c_ctx, node);
-            cbm_java_test_use_c_eval_depth(false);
             const CBMType *actual = java_eval_expr_type(&ctx, node);
-            if (!cbm_type_equal(cases[i].expected, actual) || !cbm_type_equal(c_actual, actual) ||
-                ctx.eval_depth != cases[i].depth || c_ctx.eval_depth != cases[i].depth) {
-                printf("\n  Java expression depth case %zu (%s) kinds C/Rust/expected %d/%d/%d, "
-                       "depths %d/%d/%d\n", i, expression ? expression : "(none)",
-                       c_actual->kind, actual->kind, cases[i].expected->kind,
-                       c_ctx.eval_depth, ctx.eval_depth, cases[i].depth);
+            if (!cbm_type_equal(cases[i].expected, actual) || ctx.eval_depth != cases[i].depth) {
+                printf("\n  Java expression depth case %zu (%s) got kind %d and depth %d, "
+                       "expected %d and %d\n", i, expression ? expression : "(none)",
+                       actual->kind, ctx.eval_depth, cases[i].expected->kind, cases[i].depth);
                 mismatches++;
             }
         }
@@ -2359,7 +2353,7 @@ TEST(jlsp_expression_depth_parity) {
     cbm_arena_destroy(&arena);
     ts_parser_delete(parser);
     ASSERT_EQ(0, mismatches);
-    printf("\n  Compared %zu Java expression depth cases in C and Rust.\n", count);
+    printf("\n  Verified %zu Java expression depth cases.\n", count);
     PASS();
 }
 
@@ -5890,7 +5884,7 @@ void suite_java_lsp(void) {
     RUN_TEST(jlsp_member_lookup_regression);
     RUN_TEST(jlsp_type_name_regression);
     RUN_TEST(jlsp_signature_text_regression);
-    RUN_TEST(jlsp_expression_depth_parity);
+    RUN_TEST(jlsp_expression_dispatch_regression);
     RUN_TEST(jlsp_access_regression);
     RUN_TEST(jlsp_method_invocation_regression);
     RUN_TEST(jlsp_compound_expression_regression);

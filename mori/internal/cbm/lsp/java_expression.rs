@@ -72,8 +72,7 @@ unsafe extern "C" fn cbm_java_eval_expression_guarded(
             return cbm_type_unknown();
         }
         *depth += 1;
-        let result =
-            cbm_java_eval_expression(ctx, arena, node, class_qn, super_qn);
+        let result = eval_expression(ctx, arena, node, class_qn, super_qn);
         *depth -= 1;
         if result.is_null() {
             cbm_type_unknown()
@@ -87,8 +86,7 @@ unsafe extern "C" fn cbm_java_eval_expression_guarded(
 ///
 /// C lends the context, arena, and a non-null node belonging to its tree.
 /// Non-null class name pointers are arena C strings.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_java_eval_expression(
+unsafe fn eval_expression(
     ctx: *mut JavaContext,
     arena: *mut c_void,
     node: &RawNode,
