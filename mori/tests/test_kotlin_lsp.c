@@ -4716,7 +4716,11 @@ TEST(ktlsp_call_dispatch_parity) {
             TSNode member;
             cbm_kotlin_select_navigation_member(&navigation, &member);
             ASSERT_TRUE(ts_node_eq(cbm_kotlin_select_navigation_member_c(&navigation), member));
-            ASSERT_STR_EQ(cases[i].selector, cbm_node_text(&arena, member, source));
+            uint32_t member_start = ts_node_start_byte(member);
+            uint32_t member_end = ts_node_end_byte(member);
+            ASSERT_EQ(strlen(cases[i].selector), member_end - member_start);
+            ASSERT_TRUE(strncmp(cases[i].selector, source + member_start,
+                                member_end - member_start) == 0);
         }
         if (cases[i].target) {
             ASSERT_TRUE(calls.count > 0);
