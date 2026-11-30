@@ -4585,34 +4585,17 @@ TEST(pylsp_statements_narrowing) {
     return check_python_statements(source, expected, sizeof(expected) / sizeof(*expected));
 }
 
-static int check_python_definitions(const char *source, int fail_after, int min_resolved,
-                                    const char *caller) {
-    cbm_py_lsp_test_class_frame_fail_after(fail_after);
+static int check_python_definitions(const char *source, const PyExpectedInvocation *expected,
+                                    size_t count) {
     CBMFileResult *result = extract_py(source);
-    cbm_py_lsp_test_class_frame_fail_after(-1);
-
-    ASSERT_NOT_NULL(result);
-    ASSERT_GTE(result->resolved_calls.count, min_resolved);
-    if (fail_after == 0) {
-        ASSERT(result->has_error);
-        ASSERT(result->lsp_skipped);
-        ASSERT_STR_EQ(result->error_msg, CBM_PY_LSP_SCOPE_ERROR);
-        ASSERT_EQ(result->resolved_calls.count, 0);
-    }
-    if (!source[0])
-        ASSERT_EQ(result->resolved_calls.count, 0);
-    if (caller) {
-        ASSERT(!result->has_error);
-        ASSERT(!result->lsp_skipped);
-        ASSERT_GTE(find_resolved(result, caller, "Item.done"), 0);
-    }
+    ASSERT_EQ(check_ordered_invocations(result, source, expected, count), 0);
     cbm_free_result(result);
     PASS();
 }
 
 TEST(pylsp_definitions_empty_and_partial) {
-    ASSERT_EQ(check_python_definitions("", -1, 0, NULL), 0);
-    return check_python_definitions("class Partial:\n    @wrap(\n", -1, 0, NULL);
+    ASSERT_EQ(check_python_empty_or_partial("", false), 0);
+    return check_python_empty_or_partial("class Partial:\n    @wrap(\n", true);
 }
 
 TEST(pylsp_definitions_parameters_and_locals) {
@@ -4630,7 +4613,13 @@ TEST(pylsp_definitions_parameters_and_locals) {
         "    args[0].done()\n"
         "    kwargs[\"key\"].done()\n"
         "    fallback.done()\n";
-    return check_python_definitions(source, -1, 3, "run");
+    static const PyExpectedInvocation expected[] = {
+        {"test.main.run.inner", "test.main.Item.done", "item.done()"},
+        {"test.main.run", "test.main.Item.done", "args[0].done()"},
+        {"test.main.run", "test.main.Item.done", "kwargs[\"key\"].done()"},
+        {"test.main.run", "test.main.Item.done", "fallback.done()"},
+    };
+    return check_python_definitions(source, expected, sizeof(expected) / sizeof(*expected));
 }
 
 TEST(pylsp_definitions_class_schedule) {
@@ -4651,11 +4640,24 @@ TEST(pylsp_definitions_class_schedule) {
         "        self.value = make()\n"
         "    class Inner:\n"
         "        def use(self, item: Item): item.done()\n";
-    return check_python_definitions(source, -1, 4, "use");
+    static const PyExpectedInvocation expected[] = {
+        {"test.main.Outer.use", "test.main.Item.done", "self.value.done()"},
+        {"test.main.Outer.use", "test.main.Item.done", "self.explicit.done()"},
+        {"test.main.Outer.Inner.use", "test.main.Item.done", "item.done()"},
+    };
+    return check_python_definitions(source, expected, sizeof(expected) / sizeof(*expected));
 }
 
 TEST(pylsp_definitions_class_scope_failure) {
-    return check_python_definitions("class Outer:\n    value = foo()\n", 0, 0, NULL);
+    cbm_py_lsp_test_class_frame_fail_after(0);
+    CBMFileResult *result = extract_py("class Outer:\n    value = foo()\n");
+    cbm_py_lsp_test_class_frame_fail_after(-1);
+    ASSERT_NOT_NULL(result);
+    ASSERT(result->has_error && result->lsp_skipped && !result->parse_incomplete);
+    ASSERT_STR_EQ(result->error_msg, CBM_PY_LSP_SCOPE_ERROR);
+    ASSERT_EQ(result->resolved_calls.count, 0);
+    cbm_free_result(result);
+    PASS();
 }
 
 static int check_python_module_scope(const char *source, int min_resolved) {
