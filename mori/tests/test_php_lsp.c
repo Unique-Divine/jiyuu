@@ -8043,6 +8043,11 @@ TEST(phplsp_expression_types) {
                                                   .type_param_names = (const char *[]){"T", NULL}});
     cbm_registry_add_func(&reg, (CBMRegisteredFunc){.qualified_name = "App.helper",
                                                     .short_name = "helper", .signature = sig});
+    cbm_registry_add_func(&reg, (CBMRegisteredFunc){.qualified_name = "First.fallback",
+                                                    .short_name = "fallback", .signature = sig});
+    cbm_registry_add_func(&reg, (CBMRegisteredFunc){
+        .qualified_name = "Second.fallback", .short_name = "fallback",
+        .signature = cbm_type_func(&arena, NULL, NULL, (const CBMType *[]){factory, NULL})});
     cbm_registry_add_func(&reg, (CBMRegisteredFunc){
         .qualified_name = "test.main.Factory.make", .short_name = "make",
         .receiver_type = "test.main.Factory", .signature = sig});
@@ -8081,6 +8086,7 @@ TEST(phplsp_expression_types) {
         {"$factory[0]", item, 0},
         {"$box->get()", item, 0},
         {"helper()", item, 0},
+        {"fallback()", item, 0},
         {"helper(...)", cbm_type_named(&arena, "Closure"), 0},
         {"$missing->unindexed()", unknown, 0},
         {"$item ? $missing : new Item()", item, 0},
