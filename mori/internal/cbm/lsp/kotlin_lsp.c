@@ -2316,7 +2316,38 @@ void cbm_kotlin_copy_method_field_delegate(KotlinLSPContext *ctx, const char *ow
     }
 }
 
-static void kt_walk_top_level_for_resolution(KotlinLSPContext *ctx, TSNode root,
+extern void cbm_kotlin_walk_top_level(
+    KotlinLSPContext *ctx, CBMArena *arena, const char *package, const char **class_name,
+    const char **function, CBMScope **scope, const CBMType *const *this_type, bool debug,
+    const TSNode *root, const char *owner);
+void cbm_kotlin_visit_top_level(KotlinLSPContext *ctx, const TSNode *root, const char *owner);
+void cbm_kotlin_walk_top_level_c(KotlinLSPContext *ctx, TSNode root, const char *owner);
+void cbm_kotlin_log_top_level(KotlinLSPContext *ctx, const TSNode *root, const char *owner);
+void cbm_kotlin_log_top_level_child(KotlinLSPContext *ctx, const TSNode *child, uint32_t index);
+
+void cbm_kotlin_visit_top_level(KotlinLSPContext *ctx, const TSNode *root, const char *owner) {
+    cbm_ffi_ts_node_written(root);
+    cbm_kotlin_walk_top_level(ctx, ctx->arena, ctx->package_qn, &ctx->enclosing_class_qn,
+                             &ctx->enclosing_func_qn, &ctx->current_scope, &ctx->this_type,
+                             ctx->debug, root, owner);
+}
+
+void cbm_kotlin_log_top_level(KotlinLSPContext *ctx, const TSNode *root, const char *owner) {
+    cbm_ffi_ts_node_written(root);
+    fprintf(stderr, "[kotlin_lsp] walk_top_level enclosing=%s root_kind=%s nc=%u\n",
+            owner ? owner : "(top)", ts_node_type(*root), ts_node_named_child_count(*root));
+    (void)ctx;
+}
+
+void cbm_kotlin_log_top_level_child(KotlinLSPContext *ctx, const TSNode *child, uint32_t index) {
+    cbm_ffi_ts_node_written(child);
+    uint32_t start = ts_node_start_byte(*child);
+    int len = (int)(ts_node_end_byte(*child) - start);
+    fprintf(stderr, "[kotlin_lsp]   child[%u]: %s '%.*s'\n", index, ts_node_type(*child),
+            len > 50 ? 50 : len, ctx->source + start);
+}
+
+void cbm_kotlin_walk_top_level_c(KotlinLSPContext *ctx, TSNode root,
                                              const char *enclosing_class_qn) {
     if (ts_node_is_null(root)) {
         return;
@@ -2351,7 +2382,7 @@ static void kt_walk_top_level_for_resolution(KotlinLSPContext *ctx, TSNode root,
          * grammar can't parse `interface` at file scope) still get their
          * recoverable function/class bodies resolved. */
         if (strcmp(kind, "ERROR") == 0) {
-            kt_walk_top_level_for_resolution(ctx, c, enclosing_class_qn);
+            cbm_kotlin_walk_top_level_c(ctx, c, enclosing_class_qn);
             continue;
         }
         if (strcmp(kind, "function_declaration") == 0) {
@@ -2400,13 +2431,13 @@ static void kt_walk_top_level_for_resolution(KotlinLSPContext *ctx, TSNode root,
             }
             const char *prev_class = ctx->enclosing_class_qn;
             ctx->enclosing_class_qn = cls_qn;
-            kt_walk_top_level_for_resolution(ctx, body, cls_qn);
+            cbm_kotlin_walk_top_level_c(ctx, body, cls_qn);
             ctx->enclosing_class_qn = prev_class;
         } else if (strcmp(kind, "companion_object") == 0) {
             const char *companion_qn = kt_join_dot(
                 ctx->arena, enclosing_class_qn ? enclosing_class_qn : ctx->package_qn, "Companion");
             TSNode body = kt_child_kind(c, "class_body");
-            kt_walk_top_level_for_resolution(ctx, body, companion_qn);
+            cbm_kotlin_walk_top_level_c(ctx, body, companion_qn);
         } else if (strcmp(kind, "property_declaration") == 0) {
             /* Top-level property — bind into file scope and resolve calls
              * in initializer (with caller QN = property's getter QN). */
@@ -2513,7 +2544,7 @@ void kotlin_lsp_process_file(KotlinLSPContext *ctx, TSNode root) {
     }
 
     /* 3. Walk for call resolution. */
-    kt_walk_top_level_for_resolution(ctx, root, NULL);
+    cbm_kotlin_visit_top_level(ctx, &root, NULL);
 }
 
 static const CBMType *kt_try_smart_cast(KotlinLSPContext *ctx, TSNode call_or_nav) {
