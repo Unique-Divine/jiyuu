@@ -852,6 +852,7 @@ TEST(doclinks_rs_scope_bounds) {
         cbm_doclink_outcome_t out = {0};
         resolver->resolve(index, NULL, 0, &link, graph, &out);
         ASSERT_EQ(out.kind, cases[i].kind);
+        ASSERT_FALSE(out.exact);
         if (out.kind == CBM_DOCLINK_EDGE) {
             ASSERT_NOT_NULL(out.target);
             ASSERT_STR_EQ(out.target->qualified_name, "p.src.lib.Root");
