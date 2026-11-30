@@ -39,7 +39,6 @@
 
 extern const TSLanguage *tree_sitter_kotlin(void);
 extern void cbm_kotlin_visit_top_level(KotlinLSPContext *ctx, const TSNode *root, const char *owner);
-extern void cbm_kotlin_walk_top_level_c(KotlinLSPContext *ctx, TSNode root, const char *owner);
 extern void cbm_kotlin_visit_function_body(KotlinLSPContext *ctx, const TSNode *declaration,
                                              const char *function, const char *receiver);
 extern void cbm_kotlin_walk_calls(
@@ -4114,7 +4113,7 @@ TEST(ktlsp_function_body_regression) {
     PASS();
 }
 
-TEST(ktlsp_top_level_walk_parity) {
+TEST(ktlsp_top_level_walk_regression) {
     const struct {
         const char *source;
         const char *caller;
@@ -4162,40 +4161,20 @@ TEST(ktlsp_top_level_walk_parity) {
         ASSERT_TRUE(!ts_node_is_null(root));
         ASSERT_TRUE(!ts_node_has_error(root));
 
-        CBMResolvedCallArray calls[2] = {0};
-        for (size_t impl = 0; impl < sizeof(calls) / sizeof(calls[0]); impl++) {
-            KotlinLSPContext ctx;
-            kotlin_lsp_init(&ctx, &arena, source, (int)len, &registry, "demo", "demo.Main",
-                            "demo", NULL, &calls[impl]);
-            CBMScope *scope = ctx.current_scope;
-            cbm_scope_bind(scope, "delegate", delegate);
-            if (impl == 0) {
-                cbm_kotlin_walk_top_level_c(&ctx, root, NULL);
-            } else {
-                cbm_kotlin_visit_top_level(&ctx, &root, NULL);
-            }
-            ASSERT_TRUE(scope == ctx.current_scope);
-            ASSERT_TRUE(ctx.enclosing_func_qn == NULL);
-            ASSERT_TRUE(ctx.enclosing_class_qn == NULL);
-        }
+        CBMResolvedCallArray calls = {0};
+        KotlinLSPContext ctx;
+        kotlin_lsp_init(&ctx, &arena, source, (int)len, &registry, "demo", "demo.Main",
+                        "demo", NULL, &calls);
+        CBMScope *scope = ctx.current_scope;
+        cbm_scope_bind(scope, "delegate", delegate);
+        cbm_kotlin_visit_top_level(&ctx, &root, NULL);
+        ASSERT_TRUE(scope == ctx.current_scope);
+        ASSERT_TRUE(ctx.enclosing_func_qn == NULL);
+        ASSERT_TRUE(ctx.enclosing_class_qn == NULL);
 
-        const CBMResolvedCallArray *c_calls = &calls[0], *actual_calls = &calls[1];
-        ASSERT_EQ(c_calls->count, actual_calls->count);
         bool found = false;
-        for (int j = 0; j < actual_calls->count; j++) {
-            const CBMResolvedCall *expected = &c_calls->items[j];
-            const CBMResolvedCall *actual = &actual_calls->items[j];
-            ASSERT_STR_EQ(expected->caller_qn, actual->caller_qn);
-            ASSERT_STR_EQ(expected->callee_qn, actual->callee_qn);
-            ASSERT_STR_EQ(expected->strategy, actual->strategy);
-            ASSERT_STR_EQ(expected->reason, actual->reason);
-            ASSERT_STR_EQ(expected->callee_sig, actual->callee_sig);
-            ASSERT_EQ(expected->kind, actual->kind);
-            ASSERT_EQ(expected->site_start_byte, actual->site_start_byte);
-            ASSERT_EQ(expected->site_end_byte, actual->site_end_byte);
-            ASSERT_EQ(expected->source_origin, actual->source_origin);
-            ASSERT_TRUE(expected->confidence == actual->confidence);
-
+        for (int j = 0; j < calls.count; j++) {
+            const CBMResolvedCall *actual = &calls.items[j];
             if (cases[i].caller && strcmp(cases[i].caller, actual->caller_qn) == 0 &&
                 strcmp(cases[i].callee, actual->callee_qn) == 0) {
                 found = true;
@@ -4204,7 +4183,7 @@ TEST(ktlsp_top_level_walk_parity) {
         if (cases[i].caller) {
             ASSERT_TRUE(found);
         } else {
-            ASSERT_EQ(0, actual_calls->count);
+            ASSERT_EQ(0, calls.count);
         }
         ts_tree_delete(tree);
     }
@@ -4217,7 +4196,7 @@ TEST(ktlsp_top_level_walk_parity) {
 /* ── suite registration ────────────────────────────────────── */
 
 SUITE(kotlin_lsp) {
-    RUN_TEST(ktlsp_top_level_walk_parity);
+    RUN_TEST(ktlsp_top_level_walk_regression);
     RUN_TEST(ktlsp_function_body_regression);
     RUN_TEST(ktlsp_call_walk_regression);
     RUN_TEST(ktlsp_statement_dispatch_regression);
