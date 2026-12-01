@@ -1896,6 +1896,60 @@ TEST(cslsp_callable_bindings_after_assignment) {
     PASS();
 }
 
+TEST(cslsp_file_body_order) {
+    static const char source[] =
+        "namespace Outer;\n"
+        "using static System.Math;\n"
+        "class Caller {\n"
+        "    double Value { get => Sqrt(4.0); }\n"
+        "    double Run() => Sqrt(9.0);\n"
+        "    class Nested { double NestedCall() => Sqrt(16.0); }\n"
+        "    double Last() { return Sqrt(25.0); }\n"
+        "}\n";
+    static const char *const callers[] = {
+        "test.main.Caller.Value", "test.main.Caller.Run", "test.main.Nested.NestedCall",
+        "test.main.Caller.Last",
+    };
+    static const char *const sites[] = {
+        "Sqrt(4.0)", "Sqrt(9.0)", "Sqrt(16.0)", "Sqrt(25.0)",
+    };
+    CBMFileResult *local = extract_cs(source);
+    ASSERT_NOT_NULL(local);
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry *shared = cbm_cs_build_cross_registry(&arena, NULL, 0);
+    ASSERT_NOT_NULL(shared);
+    CBMResolvedCallArray shared_calls = {0}, per_file_calls = {0};
+    cbm_run_cs_lsp_cross_with_registry(&arena, source, sizeof(source) - 1, "test.main", shared,
+                                      NULL, 0, NULL, &shared_calls);
+    cbm_run_cs_lsp_cross(&arena, source, sizeof(source) - 1, "test.main", NULL, 0, NULL, 0,
+                        NULL, &per_file_calls);
+    const CBMResolvedCallArray *outputs[] = {&local->resolved_calls, &shared_calls, &per_file_calls};
+    for (size_t i = 0; i < sizeof(outputs) / sizeof(outputs[0]); i++) {
+        const CBMResolvedCallArray *out = outputs[i];
+        ASSERT_EQ(sizeof(callers) / sizeof(callers[0]), out->count);
+        for (int row = 0; row < out->count; row++) {
+            const CBMResolvedCall *call = &out->items[row];
+            ASSERT_STR_EQ(callers[row], call->caller_qn);
+            ASSERT_STR_EQ("System.Math.Sqrt", call->callee_qn);
+            ASSERT_STR_EQ("cs_using_static", call->strategy);
+            ASSERT_EQ(CBM_RESOLVED_INVOCATION, call->kind);
+            ASSERT_TRUE(call->confidence == 0.90f);
+            ASSERT_STR_EQ(NULL, call->reason);
+            ASSERT_STR_EQ(NULL, call->callee_sig);
+            ASSERT_EQ(CBM_SOURCE_ORIGIN_RAW, call->source_origin);
+            const char *site = strstr(source, sites[row]);
+            ASSERT_NOT_NULL(site);
+            const uint32_t start = (uint32_t)(site - source);
+            ASSERT_EQ(start, call->site_start_byte);
+            ASSERT_EQ(start + (uint32_t)strlen(sites[row]), call->site_end_byte);
+        }
+    }
+    cbm_free_result(local);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
 /* ── Suite ─────────────────────────────────────────────────── */
 
 SUITE(cs_lsp) {
@@ -1971,4 +2025,5 @@ SUITE(cs_lsp) {
     RUN_TEST(cslsp_generic_receiver_substitution);
     RUN_TEST(cslsp_callable_dispatch_occurrences);
     RUN_TEST(cslsp_callable_bindings_after_assignment);
+    RUN_TEST(cslsp_file_body_order);
 }
