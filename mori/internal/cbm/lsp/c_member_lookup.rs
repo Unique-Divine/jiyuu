@@ -44,11 +44,11 @@ struct MemberOwner {
 
 /// Prefix of CBMRegisteredFunc through its signature.
 #[repr(C)]
-struct Member {
-    _qualified_name: Name,
-    _receiver_type: Name,
-    _short_name: Name,
-    signature: Type,
+pub(crate) struct FunctionRow {
+    pub(crate) qualified: Name,
+    pub(crate) receiver: Name,
+    pub(crate) short: Name,
+    pub(crate) signature: Type,
 }
 
 /// CBMType with the alias member of its union active.
@@ -83,7 +83,7 @@ unsafe extern "C" {
     fn cbm_rust_c_neg_memo_hash(receiver: Name, name: Name) -> u64;
 }
 
-unsafe fn type_name(ty: Type) -> Name {
+pub(crate) unsafe fn type_name(ty: Type) -> Name {
     // SAFETY: The tag identifies the active type union member.
     unsafe {
         ty.as_ref().map_or(null(), |ty| match ty.kind {
@@ -308,7 +308,8 @@ unsafe extern "C" fn cbm_rust_c_is_smart_ptr(name: Name) -> bool {
 unsafe fn first_return(method: Method) -> Option<Type> {
     // SAFETY: A function signature borrows a null-terminated return vector.
     unsafe {
-        let signature = method.cast::<Member>().as_ref()?.signature.as_ref()?;
+        let signature =
+            method.cast::<FunctionRow>().as_ref()?.signature.as_ref()?;
         if signature.kind != TYPE_FUNC {
             return None;
         }

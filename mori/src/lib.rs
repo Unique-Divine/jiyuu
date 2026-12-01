@@ -1132,6 +1132,10 @@ mod c_chain_walk;
 mod c_member_lookup;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/c_operator_lookup.rs"]
+mod c_operator_lookup;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/c_declarator_type.rs"]
 mod c_declarator_type;
 

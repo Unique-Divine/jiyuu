@@ -3023,6 +3023,27 @@ void c_process_statement(CLSPContext *ctx, TSNode node) {
 // Emit helpers
 // ============================================================================
 
+static void c_log_free_operator_candidate(CLSPContext *ctx, const CBMRegisteredFunc *candidate,
+                                          const char *left_qn, const char *right_qn,
+                                          bool associated, bool signature_matches) {
+    const CBMType *const *params =
+        candidate->signature && candidate->signature->kind == CBM_TYPE_FUNC
+            ? candidate->signature->data.func.param_types
+            : NULL;
+    int param_count = 0;
+    while (params && params[param_count]) {
+        param_count++;
+    }
+    const char *p0 = param_count > 0 ? type_to_qn(c_simplify_type(ctx, params[0], false)) : NULL;
+    const char *p1 = param_count > 1 ? type_to_qn(c_simplify_type(ctx, params[1], false)) : NULL;
+    fprintf(stderr,
+            "  [clsp] free operator candidate=%s lhs=%s rhs=%s associated=%d "
+            "signature=%d p0=%s p1=%s extra=%d\n",
+            candidate->qualified_name, left_qn ? left_qn : "?", right_qn ? right_qn : "?",
+            associated, signature_matches, p0 ? p0 : "?", p1 ? p1 : "?", param_count > 2);
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
 static bool c_qn_has_exact_scope(const char *qualified_name, const char *scope) {
     if (!qualified_name || !scope || !scope[0])
         return false;
@@ -3066,7 +3087,8 @@ static bool c_operator_signature_matches(CLSPContext *ctx, const CBMRegisteredFu
 /* Resolve a non-member C++ operator only when both operand types exactly match
  * a unique free overload in the current/associated namespace. Ambiguous,
  * templated, or otherwise unprovable cases deliberately stay unresolved. */
-static const CBMRegisteredFunc *c_lookup_free_operator(CLSPContext *ctx, const char *operator_name,
+static const CBMRegisteredFunc *c_lookup_free_operator_legacy(CLSPContext *ctx,
+                                                              const char *operator_name,
                                                        const CBMType *left_type,
                                                        const CBMType *right_type) {
     if (!ctx || !ctx->registry || !operator_name || !left_type || !right_type)
@@ -3094,25 +3116,9 @@ static const CBMRegisteredFunc *c_lookup_free_operator(CLSPContext *ctx, const c
                           c_qn_has_exact_scope(candidate->qualified_name, right_ns);
         const CBMType *actuals[2] = {left_type, right_type};
         bool signature_matches = c_operator_signature_matches(ctx, candidate, actuals, 2);
-        if (ctx->debug) {
-            const CBMType *const *params =
-                candidate->signature && candidate->signature->kind == CBM_TYPE_FUNC
-                    ? candidate->signature->data.func.param_types
-                    : NULL;
-            int param_count = 0;
-            while (params && params[param_count]) {
-                param_count++;
-            }
-            const char *p0 =
-                param_count > 0 ? type_to_qn(c_simplify_type(ctx, params[0], false)) : NULL;
-            const char *p1 =
-                param_count > 1 ? type_to_qn(c_simplify_type(ctx, params[1], false)) : NULL;
-            fprintf(stderr,
-                    "  [clsp] free operator candidate=%s lhs=%s rhs=%s associated=%d "
-                    "signature=%d p0=%s p1=%s extra=%d\n",
-                    candidate->qualified_name, left_qn ? left_qn : "?", right_qn ? right_qn : "?",
-                    associated, signature_matches, p0 ? p0 : "?", p1 ? p1 : "?", param_count > 2);
-        }
+        if (ctx->debug)
+            c_log_free_operator_candidate(ctx, candidate, left_qn, right_qn, associated,
+                                          signature_matches);
         if (!associated || !signature_matches) {
             continue;
         }
@@ -3127,7 +3133,7 @@ static const CBMRegisteredFunc *c_lookup_free_operator(CLSPContext *ctx, const c
 /* Unary ADL is intentionally narrower than ordinary free-function lookup: the
  * operand type must exactly match a single one-parameter overload in the
  * current or associated namespace. Unknown/ambiguous cases stay unresolved. */
-static const CBMRegisteredFunc *c_lookup_free_unary_operator(CLSPContext *ctx,
+static const CBMRegisteredFunc *c_lookup_free_unary_operator_legacy(CLSPContext *ctx,
                                                              const char *operator_name,
                                                              const CBMType *operand_type) {
     if (!ctx || !ctx->registry || !operator_name || !operand_type) {
@@ -3165,7 +3171,7 @@ static const CBMRegisteredFunc *c_lookup_free_unary_operator(CLSPContext *ctx,
 
 /* Operator syntax has a fixed explicit arity. Refuse the registry API's
  * permissive "any overload" fallback when no exact-arity method exists. */
-static const CBMRegisteredFunc *c_lookup_member_operator_by_arity(CLSPContext *ctx,
+static const CBMRegisteredFunc *c_lookup_member_operator_legacy(CLSPContext *ctx,
                                                                   const char *type_qn,
                                                                   const char *operator_name,
                                                                   int explicit_arg_count) {
@@ -3187,6 +3193,77 @@ static const CBMRegisteredFunc *c_lookup_member_operator_by_arity(CLSPContext *c
     }
     candidate = c_lookup_member(ctx, type_qn, operator_name);
     return candidate && c_operator_param_count(candidate) == explicit_arg_count ? candidate : NULL;
+}
+
+const CBMRegisteredFunc *cbm_c_lsp_test_lookup_operator_legacy(
+    CLSPContext *ctx, const char *receiver, const char *name, const CBMType *left,
+    const CBMType *right, int arity) {
+    if (receiver)
+        return c_lookup_member_operator_legacy(ctx, receiver, name, arity);
+    if (right)
+        return c_lookup_free_operator_legacy(ctx, name, left, right);
+    return c_lookup_free_unary_operator_legacy(ctx, name, left);
+}
+#endif
+
+typedef bool (*CLSPVisitOperator)(void *, const CBMRegisteredFunc *);
+
+static void c_visit_free_operator_candidates(const CBMTypeRegistry *registry, const char *name,
+                                              CLSPVisitOperator visit, void *state) {
+    CBMFreeFuncIter it;
+    cbm_registry_free_funcs_by_short_name_chain(registry, name, &it);
+    for (int index = cbm_free_func_iter_next(&it); index >= 0;
+         index = cbm_free_func_iter_next(&it)) {
+        if (index < it.reg->func_count && !visit(state, &it.reg->funcs[index]))
+            return;
+    }
+}
+
+typedef struct {
+    CLSPContext *native;
+    CBMArena *arena;
+    const CBMTypeRegistry *registry;
+    const char *module;
+    const char *namespace_qn;
+    void (*visit_free)(const CBMTypeRegistry *, const char *, CLSPVisitOperator, void *);
+    void (*debug_candidate)(CLSPContext *, const CBMRegisteredFunc *, const char *,
+                            const char *, bool, bool);
+} CLSPOperatorLookup;
+
+extern const CBMRegisteredFunc *cbm_rust_c_lookup_free_operator(
+    const CLSPOperatorLookup *, const char *, const CBMType *, const CBMType *, bool);
+extern const CBMRegisteredFunc *cbm_rust_c_lookup_member_operator(
+    const CLSPOperatorLookup *, const char *, const char *, int);
+
+static CLSPOperatorLookup c_operator_lookup_view(CLSPContext *ctx) {
+    return (CLSPOperatorLookup){ctx, ctx->arena, ctx->registry, ctx->module_qn,
+                                ctx->current_namespace, c_visit_free_operator_candidates,
+                                ctx->debug ? c_log_free_operator_candidate : NULL};
+}
+
+static const CBMRegisteredFunc *c_lookup_free_operator(CLSPContext *ctx, const char *name,
+                                                       const CBMType *left, const CBMType *right) {
+    if (!ctx)
+        return NULL;
+    const CLSPOperatorLookup view = c_operator_lookup_view(ctx);
+    return cbm_rust_c_lookup_free_operator(&view, name, left, right, false);
+}
+
+static const CBMRegisteredFunc *c_lookup_free_unary_operator(CLSPContext *ctx, const char *name,
+                                                             const CBMType *operand) {
+    if (!ctx)
+        return NULL;
+    const CLSPOperatorLookup view = c_operator_lookup_view(ctx);
+    return cbm_rust_c_lookup_free_operator(&view, name, operand, NULL, true);
+}
+
+static const CBMRegisteredFunc *c_lookup_member_operator_by_arity(CLSPContext *ctx,
+                                                                  const char *receiver,
+                                                                  const char *name, int arity) {
+    if (!ctx)
+        return NULL;
+    const CLSPOperatorLookup view = c_operator_lookup_view(ctx);
+    return cbm_rust_c_lookup_member_operator(&view, receiver, name, arity);
 }
 
 #ifdef CBM_ENABLE_TEST_SEAMS

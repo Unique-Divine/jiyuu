@@ -18031,6 +18031,8 @@ static int check_clsp_type_ast(CLSPContext *ctx, TSNode node, const CBMType *exp
 
 extern const CBMRegisteredFunc *cbm_c_lsp_test_lookup_operator(
     CLSPContext *, const char *, const char *, const CBMType *, const CBMType *, int);
+extern const CBMRegisteredFunc *cbm_c_lsp_test_lookup_operator_legacy(
+    CLSPContext *, const char *, const char *, const CBMType *, const CBMType *, int);
 
 TEST(clsp_operator_candidates_and_occurrences) {
     const char source[] = "void exercise(Token a, Other b) { a + b; b + a; -a; a[0]; }";
@@ -18080,18 +18082,22 @@ TEST(clsp_operator_candidates_and_occurrences) {
 
     CLSPContext ctx;
     c_lsp_init(&ctx, &arena, source, (int)strlen(source), &registry, "mod", true, NULL);
-    const CBMRegisteredFunc *fn =
-        cbm_c_lsp_test_lookup_operator(&ctx, NULL, "operator+", token, other, 2);
-    ASSERT_NOT_NULL(fn);
-    ASSERT_STR_EQ(fn->sig, "(Token&,Other)");
-    ASSERT_NULL(cbm_c_lsp_test_lookup_operator(&ctx, NULL, "operator+", other, token, 2));
-    fn = cbm_c_lsp_test_lookup_operator(&ctx, NULL, "operator-", token, NULL, 1);
-    ASSERT_NOT_NULL(fn);
-    ASSERT_STR_EQ(fn->sig, "(Token&)");
-    fn = cbm_c_lsp_test_lookup_operator(&ctx, "Token", "operator[]", NULL, NULL, 1);
-    ASSERT_NOT_NULL(fn);
-    ASSERT_STR_EQ(fn->sig, "(int)");
-    ASSERT_NULL(cbm_c_lsp_test_lookup_operator(&ctx, "Token", "operator[]", NULL, NULL, 0));
+    const CBMRegisteredFunc *(*lookups[])(CLSPContext *, const char *, const char *,
+                                         const CBMType *, const CBMType *, int) = {
+        cbm_c_lsp_test_lookup_operator_legacy, cbm_c_lsp_test_lookup_operator};
+    for (size_t i = 0; i < sizeof(lookups) / sizeof(lookups[0]); i++) {
+        const CBMRegisteredFunc *fn = lookups[i](&ctx, NULL, "operator+", token, other, 2);
+        ASSERT_NOT_NULL(fn);
+        ASSERT_STR_EQ(fn->sig, "(Token&,Other)");
+        ASSERT_NULL(lookups[i](&ctx, NULL, "operator+", other, token, 2));
+        fn = lookups[i](&ctx, NULL, "operator-", token, NULL, 1);
+        ASSERT_NOT_NULL(fn);
+        ASSERT_STR_EQ(fn->sig, "(Token&)");
+        fn = lookups[i](&ctx, "Token", "operator[]", NULL, NULL, 1);
+        ASSERT_NOT_NULL(fn);
+        ASSERT_STR_EQ(fn->sig, "(int)");
+        ASSERT_NULL(lookups[i](&ctx, "Token", "operator[]", NULL, NULL, 0));
+    }
 
     CBMResolvedCallArray out = {0};
     ASSERT_TRUE(cbm_run_c_lsp_cross_with_registry(&arena, source, (int)strlen(source), "mod", true,
