@@ -5530,6 +5530,104 @@ TEST(jlsp_shared_registry_regression) {
     PASS();
 }
 
+TEST(jlsp_cross_driver_c_rows) {
+    const char *source =
+        "package fixture;\n"
+        "import static fixture.Helpers.use;\n"
+        "class Main {\n"
+        "  void run(Child child) {\n"
+        "    child.hit();\n"
+        "    child.hit(1);\n"
+        "    use();\n"
+        "    Runnable ref = child::hit;\n"
+        "    missing.hit();\n"
+        "  }\n"
+        "}\n";
+    const char *int_params[] = {"int", NULL};
+    CBMLSPDef defs[] = {
+        {.qualified_name = "fixture.Child", .short_name = "Child", .label = "Class",
+         .def_module_qn = "fixture", .embedded_types = "fixture.Base", .lang = CBM_LANG_JAVA},
+        {.qualified_name = "fixture.Base", .short_name = "Base", .label = "Class",
+         .def_module_qn = "fixture", .lang = CBM_LANG_JAVA},
+        {.qualified_name = "fixture.Helpers", .short_name = "Helpers", .label = "Class",
+         .def_module_qn = "fixture", .lang = CBM_LANG_JAVA},
+        {.qualified_name = "fixture.Base.hit", .short_name = "hit", .label = "Method",
+         .def_module_qn = "fixture", .receiver_type = "fixture.Base", .return_types = "void",
+         .lang = CBM_LANG_JAVA},
+        {.qualified_name = "fixture.Base.hit", .short_name = "hit", .label = "Method",
+         .def_module_qn = "fixture", .receiver_type = "fixture.Base", .return_types = "int",
+         .signature_param_types = int_params, .signature_param_count = 1, .lang = CBM_LANG_JAVA},
+        {.qualified_name = "fixture.Helpers.use", .short_name = "use", .label = "Method",
+         .def_module_qn = "fixture", .receiver_type = "fixture.Helpers", .return_types = "void",
+         .lang = CBM_LANG_JAVA},
+    };
+    const struct {
+        const char *site;
+        const char *callee;
+        const char *strategy;
+        const char *reason;
+        float confidence;
+        CBMResolvedKind kind;
+    } expected[] = {
+        {"child.hit()", "fixture.Base.hit", "lsp_type_dispatch", NULL, 0.95f, CBM_RESOLVED_INVOCATION},
+        {"child.hit(1)", "fixture.Base.hit", "lsp_type_dispatch", NULL, 0.95f, CBM_RESOLVED_INVOCATION},
+        {"use()", "fixture.Helpers.use", "lsp_static_import", NULL, 0.92f, CBM_RESOLVED_INVOCATION},
+        {"hit", "fixture.Base.hit", "lsp_method_ref", NULL, 0.90f, CBM_RESOLVED_CALL_REFERENCE},
+        {"missing.hit()", "hit", "lsp_unresolved", "no_receiver_type", 0.0f, CBM_RESOLVED_INVOCATION},
+    };
+    const int def_count = (int)(sizeof(defs) / sizeof(defs[0]));
+    const int row_count = (int)(sizeof(expected) / sizeof(expected[0]));
+    const int len = (int)strlen(source);
+    CBMFileResult file = {0};
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry *shared = cbm_java_build_cross_registry(&arena, defs, def_count);
+    ASSERT_NOT_NULL(shared);
+    const CBMRegisteredFunc *zero = cbm_registry_lookup_method_by_args(
+        shared, "fixture.Base", "hit", 0);
+    const CBMRegisteredFunc *one = cbm_registry_lookup_method_by_args(
+        shared, "fixture.Base", "hit", 1);
+    ASSERT_NOT_NULL(zero);
+    ASSERT_NOT_NULL(one);
+    ASSERT_NOT_NULL(zero->signature);
+    ASSERT_NOT_NULL(one->signature);
+    ASSERT(cbm_type_equal(zero->signature->data.func.return_types[0],
+                          cbm_type_builtin(&arena, "void")));
+    ASSERT(cbm_type_equal(one->signature->data.func.return_types[0],
+                          cbm_type_builtin(&arena, "int")));
+    ASSERT(cbm_type_equal(one->signature->data.func.param_types[0],
+                          cbm_type_builtin(&arena, "int")));
+
+    CBMResolvedCallArray overlay = {0}, fallback = {0};
+    cbm_run_java_lsp_cross_with_registry(&arena, &file, source, len, "fixture", shared,
+                                         NULL, NULL, 0, NULL, &overlay);
+    cbm_run_java_lsp_cross(&arena, source, len, "fixture", defs, def_count,
+                           NULL, NULL, 0, NULL, &fallback);
+    ASSERT_EQ(overlay.count, row_count);
+    ASSERT_EQ(fallback.count, row_count);
+    const char *cursor = source;
+    for (int i = 0; i < row_count; i++) {
+        const char *site = strstr(cursor, expected[i].site);
+        ASSERT_NOT_NULL(site);
+        cursor = site + strlen(expected[i].site);
+        const CBMResolvedCall row = {
+            .caller_qn = "fixture.Main.run",
+            .callee_qn = expected[i].callee,
+            .strategy = expected[i].strategy,
+            .confidence = expected[i].confidence,
+            .reason = expected[i].reason,
+            .kind = expected[i].kind,
+            .site_start_byte = (uint32_t)(site - source),
+            .site_end_byte = (uint32_t)(cursor - source),
+            .source_origin = CBM_SOURCE_ORIGIN_RAW,
+        };
+        ASSERT(jlsp_equal_file_call(&row, &overlay.items[i]));
+        ASSERT(jlsp_equal_file_call(&row, &fallback.items[i]));
+    }
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
 TEST(jlsp_file_overlay_regression) {
     enum { NORMAL, NO_ARENA, NO_FILE, NO_SOURCE, NO_BASE, NO_OUTPUT };
     const char *local = "class Main { void helper() {} void run() { helper(); } }";
@@ -6635,6 +6733,7 @@ void suite_java_lsp(void) {
     RUN_TEST(jlsp_single_file_regression);
     RUN_TEST(jlsp_cross_defs_regression);
     RUN_TEST(jlsp_shared_registry_regression);
+    RUN_TEST(jlsp_cross_driver_c_rows);
     RUN_TEST(jlsp_file_overlay_regression);
     RUN_TEST(jlsp_cross_fallback_regression);
     RUN_TEST(jlsp_cross_parser_regression);
