@@ -18117,6 +18117,87 @@ TEST(clsp_operator_candidates_and_occurrences) {
     PASS();
 }
 
+extern void cbm_c_lsp_test_add_pending_template_call(CLSPContext *, const char *, const char *,
+                                                     const char *);
+extern const CBMType **cbm_c_lsp_test_call_argument_types(CLSPContext *, TSNode, int *);
+extern void cbm_c_lsp_test_resolve_pending_template_calls(CLSPContext *, const CBMRegisteredFunc *,
+                                                          const CBMType **, int);
+
+TEST(clsp_template_call_order_and_argument_types) {
+    const char source[] = "int probe = instantiate(first, second, first); int empty = instantiate();";
+    TSTree *tree = parse_clsp_type_declarations(source);
+    ASSERT_NOT_NULL(tree);
+    TSNode call = ts_node_child_by_field_name(clsp_declarator_at(tree, 0), "value", 5);
+    TSNode empty_call = ts_node_child_by_field_name(clsp_declarator_at(tree, 1), "value", 5);
+    ASSERT_FALSE(ts_node_is_null(call));
+    ASSERT_FALSE(ts_node_is_null(empty_call));
+    ASSERT_STR_EQ(ts_node_type(call), "call_expression");
+    ASSERT_STR_EQ(ts_node_type(empty_call), "call_expression");
+
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    const char *methods[] = {"mod.First.draw", "mod.Second.draw", "mod.Second.finish"};
+    const char *owners[] = {"mod.First", "mod.Second", "mod.Second"};
+    const char *names[] = {"draw", "draw", "finish"};
+    for (size_t i = 0; i < sizeof(methods) / sizeof(methods[0]); i++) {
+        cbm_registry_add_func(&registry, (CBMRegisteredFunc){
+            .qualified_name = methods[i], .receiver_type = owners[i], .short_name = names[i]});
+    }
+    CBMResolvedCallArray out = {0};
+    CLSPContext ctx;
+    c_lsp_init(&ctx, &arena, source, (int)strlen(source), &registry, "mod", true, &out);
+    ctx.enclosing_func_qn = "mod.caller";
+    const CBMType *first =
+        cbm_type_alias(&arena, "mod.Alias", cbm_type_named(&arena, "mod.First"));
+    const CBMType *second = cbm_type_reference(&arena, cbm_type_named(&arena, "mod.Second"));
+    cbm_scope_bind(ctx.current_scope, "first", first);
+    cbm_scope_bind(ctx.current_scope, "second", second);
+    int count = -1;
+    ASSERT_NULL(cbm_c_lsp_test_call_argument_types(&ctx, empty_call, &count));
+    ASSERT_EQ(count, 0);
+    const CBMType **args = cbm_c_lsp_test_call_argument_types(&ctx, call, &count);
+    ASSERT_NOT_NULL(args);
+    ASSERT_EQ(count, 3);
+    ASSERT_TRUE(args[0] == first);
+    ASSERT_TRUE(args[1] == second);
+    ASSERT_TRUE(args[2] == first);
+    ASSERT_NULL(args[3]);
+
+    const char *type_params[] = {"T", NULL};
+    const CBMType *param = cbm_type_type_param(&arena, "T");
+    const CBMType *formals[] = {cbm_type_pointer(&arena, param),
+                                cbm_type_rvalue_ref(&arena, param), NULL};
+    const CBMRegisteredFunc callee = {
+        .qualified_name = "mod.instantiate",
+        .signature = cbm_type_func(&arena, NULL, formals, NULL),
+        .type_param_names = type_params,
+    };
+    cbm_c_lsp_test_add_pending_template_call(&ctx, "mod.unrelated", "T", "draw");
+    cbm_c_lsp_test_add_pending_template_call(&ctx, "mod.instantiate", "T", "draw");
+    cbm_c_lsp_test_add_pending_template_call(&ctx, "mod.instantiate", "T", "missing");
+    cbm_c_lsp_test_add_pending_template_call(&ctx, "mod.instantiate", "T", "finish");
+    cbm_c_lsp_test_resolve_pending_template_calls(&ctx, &callee, args, count);
+    ASSERT_STR_EQ(ctx.enclosing_func_qn, "mod.caller");
+    ASSERT_EQ(out.count, 2);
+    for (int i = 0; i < out.count; i++) {
+        const CBMResolvedCall *row = &out.items[i];
+        ASSERT_STR_EQ(row->caller_qn, "mod.instantiate");
+        ASSERT_STR_EQ(row->callee_qn, methods[i + 1]);
+        ASSERT_STR_EQ(row->strategy, "lsp_template_instantiation");
+        ASSERT_EQ(row->kind, CBM_RESOLVED_INVOCATION);
+        ASSERT_EQ(row->site_start_byte, 0);
+        ASSERT_EQ(row->site_end_byte, 0);
+        ASSERT_EQ(row->source_origin, CBM_SOURCE_ORIGIN_RAW);
+        ASSERT_NULL(row->reason);
+        ASSERT_NULL(row->callee_sig);
+    }
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+    PASS();
+}
+
 TEST(clsp_type_ast_spelling_and_wrappers) {
     const char *source = "int number; unsigned long sized; Widget object;"
                          "decltype(1.5) inferred; using Alias = const volatile int;";
@@ -19225,6 +19306,7 @@ SUITE(c_lsp) {
     RUN_TEST(clsp_member_lookup_order_and_memo);
     RUN_TEST(clsp_receiver_simplification_order);
     RUN_TEST(clsp_operator_candidates_and_occurrences);
+    RUN_TEST(clsp_template_call_order_and_argument_types);
     RUN_TEST(clsp_type_ast_spelling_and_wrappers);
     RUN_TEST(clsp_type_ast_record_and_enum);
     RUN_TEST(clsp_declaration_type_selection);

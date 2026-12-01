@@ -393,6 +393,22 @@ static const CBMType **c_extract_call_arg_types(CLSPContext *ctx, TSNode call_no
     return types;
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
+void cbm_c_lsp_test_add_pending_template_call(CLSPContext *ctx, const char *caller,
+                                               const char *param, const char *method) {
+    c_add_pending_template_call(ctx, caller, param, method, 0);
+}
+
+const CBMType **cbm_c_lsp_test_call_argument_types(CLSPContext *ctx, TSNode call, int *count) {
+    return c_extract_call_arg_types(ctx, call, count);
+}
+
+void cbm_c_lsp_test_resolve_pending_template_calls(CLSPContext *ctx, const CBMRegisteredFunc *func,
+                                                    const CBMType **args, int count) {
+    c_resolve_pending_template_calls(ctx, func, args, count);
+}
+#endif
+
 // --- Helper: parse template parameter defaults ---
 static void c_parse_template_params(CLSPContext *ctx, TSNode template_decl) {
     TSNode params = ts_node_child_by_field_name(template_decl, "parameters", 10);
