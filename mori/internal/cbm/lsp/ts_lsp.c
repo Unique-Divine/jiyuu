@@ -1262,18 +1262,6 @@ static int ts_receiver_row_next(const CBMTypeRegistry *reg, CBMNameRows *rows, C
     return -1;
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-int cbm_ts_lsp_test_receiver_row_next(const CBMTypeRegistry *reg, CBMNameRows *rows,
-                                      CBMArena *arena, const char **receivers,
-                                      const char *owner, int row);
-
-int cbm_ts_lsp_test_receiver_row_next(const CBMTypeRegistry *reg, CBMNameRows *rows,
-                                      CBMArena *arena, const char **receivers,
-                                      const char *owner, int row) {
-    return ts_receiver_row_next(reg, rows, arena, receivers, owner, row);
-}
-#endif
-
 static void ts_walk_overflow(int top, uint32_t count, const char *walker) {
     char pending[24];
     snprintf(pending, sizeof(pending), "%llu", (unsigned long long)count + (unsigned)top);
@@ -1706,6 +1694,7 @@ typedef struct {
     int (*next)(const CBMTypeRegistry *, CBMNameRows *, CBMArena *, const char **, const char *,
                 int);
     void (*set_methods)(CBMRegisteredType *, const char **, const char **);
+    void (*count_probe)(void);
 } TSMethodRowsOps;
 
 static TSFileDefinition ts_file_definition(const void *defs, int index) {
@@ -1769,12 +1758,40 @@ static const TSPopulationOps ts_population_ops = {
     .set_methods = ts_shape_set_methods,
 };
 
+static void ts_receiver_count_probe(void) {
+    CBM_LSP_WORK(1);
+}
+
 static const TSMethodRowsOps ts_method_rows_ops = {
     .function = ts_population_function,
     .type_name = ts_population_type_name,
     .next = ts_receiver_row_next,
     .set_methods = ts_shape_set_methods,
+    .count_probe = ts_receiver_count_probe,
 };
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+typedef struct {
+    const CBMTypeRegistry *registry;
+    CBMNameRows *rows;
+    CBMArena *scratch;
+    const char **receivers;
+    int func_count;
+    const TSMethodRowsOps *ops;
+} TSReceiverRows;
+
+extern int cbm_rust_ts_next_receiver(const TSReceiverRows *, const char *, int);
+int cbm_ts_lsp_test_receiver_row_next(const CBMTypeRegistry *reg, CBMNameRows *rows,
+                                      CBMArena *arena, const char **receivers,
+                                      const char *owner, int row);
+
+int cbm_ts_lsp_test_receiver_row_next(const CBMTypeRegistry *reg, CBMNameRows *rows,
+                                      CBMArena *arena, const char **receivers,
+                                      const char *owner, int row) {
+    const TSReceiverRows view = {reg, rows, arena, receivers, reg->func_count, &ts_method_rows_ops};
+    return cbm_rust_ts_next_receiver(&view, owner, row);
+}
+#endif
 
 extern void cbm_rust_ts_register_file_defs(CBMArena *, CBMTypeRegistry *, const void *, int,
                                            const char *, const TSPopulationOps *,
@@ -1805,20 +1822,24 @@ static void ts_register_lsp_defs(CBMArena *arena, CBMTypeRegistry *reg, CBMLSPDe
                                     ts_cross_definition);
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 static void ts_register_overlay_defs(CBMArena *arena, CBMTypeRegistry *reg, CBMLSPDef *defs,
                                      int count, const char *module) {
     if (module)
         ts_register_lsp_defs(arena, reg, defs, count, module, false);
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
 void cbm_ts_lsp_test_register_file_defs(CBMArena *arena, CBMTypeRegistry *reg,
                                         CBMFileResult *result, const char *module_qn) {
     register_file_defs(arena, reg, result, module_qn);
 }
 #endif
 
-void cbm_run_ts_lsp(CBMArena *arena, CBMFileResult *result, const char *source, int source_len,
+#ifdef CBM_ENABLE_TEST_SEAMS
+void cbm_ts_run_local_c(CBMArena *arena, CBMFileResult *result, const char *source, int source_len,
+                    TSNode root, bool js_mode, bool jsx_mode, bool dts_mode);
+
+void cbm_ts_run_local_c(CBMArena *arena, CBMFileResult *result, const char *source, int source_len,
                     TSNode root, bool js_mode, bool jsx_mode, bool dts_mode) {
     if (!arena || !result || !source || ts_node_is_null(root))
         return;
@@ -1869,6 +1890,7 @@ void cbm_run_ts_lsp(CBMArena *arena, CBMFileResult *result, const char *source, 
     ts_lsp_process_file(&ctx, root);
     cbm_arena_destroy(&idx_arena);
 }
+#endif
 
 // ── Cross-file entry point (Phase 3) ──────────────────────────────────────────
 
@@ -1912,6 +1934,19 @@ const TSProjectRegistryOps cbm_ts_project_registry_ops = {
     ts_project_populate, cbm_registry_finalize, ts_project_seal,
 };
 
+#ifdef CBM_ENABLE_TEST_SEAMS
+void cbm_ts_run_overlay_c(CBMArena *arena, const char *source, int source_len,
+                                        const char *module_qn, bool js_mode, bool jsx_mode,
+                                        bool dts_mode, CBMTypeRegistry *reg, CBMLSPDef *defs,
+                                        int def_count, const char **import_names,
+                                        const char **import_qns, int import_count,
+                                        TSTree *cached_tree, CBMResolvedCallArray *out);
+void cbm_ts_run_fallback_c(CBMArena *arena, const char *source, int source_len,
+                          const char *module_qn, bool js_mode, bool jsx_mode, bool dts_mode,
+                          CBMLSPDef *defs, int def_count, const char **import_names,
+                          const char **import_qns, int import_count, TSTree *cached_tree,
+                          CBMResolvedCallArray *out);
+
 /* Tier 2 per-file resolve. Builds a SMALL per-file overlay registry P
  * containing only this file's own-module defs (so the AST refinement
  * passes — which mutate type shapes/aliases of locally-declared types
@@ -1919,7 +1954,7 @@ const TSProjectRegistryOps cbm_ts_project_registry_ops = {
  * `reg` for cross-file + stdlib lookups. This preserves the per-file
  * AST refinement quality while avoiding re-registering imported
  * modules' defs in every file. */
-void cbm_run_ts_lsp_cross_with_registry(CBMArena *arena, const char *source, int source_len,
+void cbm_ts_run_overlay_c(CBMArena *arena, const char *source, int source_len,
                                         const char *module_qn, bool js_mode, bool jsx_mode,
                                         bool dts_mode, CBMTypeRegistry *reg, CBMLSPDef *defs,
                                         int def_count, const char **import_names,
@@ -1986,7 +2021,7 @@ void cbm_run_ts_lsp_cross_with_registry(CBMArena *arena, const char *source, int
         ts_tree_delete(tree);
 }
 
-void cbm_run_ts_lsp_cross(CBMArena *arena, const char *source, int source_len,
+void cbm_ts_run_fallback_c(CBMArena *arena, const char *source, int source_len,
                           const char *module_qn, bool js_mode, bool jsx_mode, bool dts_mode,
                           CBMLSPDef *defs, int def_count, const char **import_names,
                           const char **import_qns, int import_count, TSTree *cached_tree,
@@ -2055,4 +2090,172 @@ void cbm_run_ts_lsp_cross(CBMArena *arena, const char *source, int source_len,
 
     if (owns_tree)
         ts_tree_delete(tree);
+}
+#endif
+
+typedef struct {
+    CBMArena *arena;
+    CBMTypeRegistry *registry;
+    CBMArena *scratch;
+    const CBMTypeRegistry *base;
+    TSLSPContext *context;
+    CBMFileResult *result;
+    CBMLSPDef *defs;
+    CBMResolvedCallArray *out;
+    const char *source;
+    const char *module;
+    const char **import_names;
+    const char **import_qns;
+    TSTree *cached_tree;
+    int source_len;
+    int def_count;
+    int import_count;
+    bool js;
+    bool jsx;
+    bool dts;
+} TSDriverRun;
+
+typedef struct {
+    const char *name;
+    const char *target;
+} TSDriverImport;
+
+typedef struct {
+    void (*reset_budget)(size_t);
+    void (*prepare_registry)(const TSDriverRun *);
+    void (*prepare_local_index)(const TSDriverRun *);
+    void (*register_local)(CBMArena *, CBMTypeRegistry *, CBMFileResult *, const char *);
+    void (*register_cross)(CBMArena *, CBMTypeRegistry *, CBMLSPDef *, int, const char *, bool);
+    TSDriverImport (*local_import)(const CBMFileResult *, int);
+    void (*init_context)(const TSDriverRun *, bool);
+    void (*collect_aliases)(TSLSPContext *, TSNode);
+    void (*sweep_shapes)(TSLSPContext *, TSNode, CBMTypeRegistry *);
+    void (*refine_signatures)(TSLSPContext *, TSNode, CBMTypeRegistry *);
+    void (*apply_jsdoc)(TSLSPContext *, TSNode, CBMTypeRegistry *);
+    void (*infer_returns)(TSLSPContext *, TSNode, CBMTypeRegistry *);
+    void (*count_full_registry)(void);
+} TSDriverOps;
+
+extern void cbm_rust_ts_run_local(const TSDriverRun *, const TSDriverOps *, TSNode);
+extern void cbm_rust_ts_run_cross(const TSDriverRun *, const TSDriverOps *);
+
+static void ts_driver_prepare_registry(const TSDriverRun *run) {
+    cbm_registry_init(run->registry, run->arena);
+    run->registry->fallback = run->base;
+}
+
+static void ts_driver_prepare_local_index(const TSDriverRun *run) {
+    run->registry->index_first_registered = true;
+    cbm_arena_init_lazy(run->scratch, TS_SCRATCH_ARENA_BLOCK);
+    run->registry->tail_arena = run->scratch;
+}
+
+static TSDriverImport ts_driver_local_import(const CBMFileResult *result, int index) {
+    const CBMImport *import = &result->imports.items[index];
+    return (TSDriverImport){import->local_name, import->module_path};
+}
+
+static void ts_driver_init_context(const TSDriverRun *run, bool cross) {
+    ts_lsp_init(run->context, run->arena, run->source, run->source_len, run->registry,
+                run->module, run->js, run->jsx, run->dts, run->out);
+    run->context->cross_file_mode = cross;
+    if (run->result)
+        run->context->usages = &run->result->usages;
+}
+
+static void ts_driver_count_full_registry(void) {
+    atomic_fetch_add(&g_ts_full_reg_builds, 1);
+}
+
+static const TSDriverOps ts_driver_ops = {
+    .reset_budget = ts_type_budget_reset,
+    .prepare_registry = ts_driver_prepare_registry,
+    .prepare_local_index = ts_driver_prepare_local_index,
+    .register_local = register_file_defs,
+    .register_cross = ts_register_lsp_defs,
+    .local_import = ts_driver_local_import,
+    .init_context = ts_driver_init_context,
+    .collect_aliases = ts_lsp_collect_import_aliases,
+    .sweep_shapes = ast_sweep_shapes,
+    .refine_signatures = refine_ast_signatures,
+    .apply_jsdoc = apply_jsdoc_signatures,
+    .infer_returns = infer_implicit_returns,
+    .count_full_registry = ts_driver_count_full_registry,
+};
+
+void cbm_run_ts_lsp(CBMArena *arena, CBMFileResult *result, const char *source, int source_len,
+                    TSNode root, bool js_mode, bool jsx_mode, bool dts_mode) {
+    if (!arena || !result || !source || ts_node_is_null(root))
+        return;
+    CBMArena scratch;
+    CBMTypeRegistry registry;
+    TSLSPContext context;
+    const TSDriverRun run = {
+        .arena = arena,
+        .registry = &registry,
+        .scratch = &scratch,
+        .context = &context,
+        .result = result,
+        .out = &result->resolved_calls,
+        .source = source,
+        .module = result->module_qn,
+        .source_len = source_len,
+        .import_count = result->imports.count,
+        .js = js_mode,
+        .jsx = jsx_mode,
+        .dts = dts_mode,
+    };
+    cbm_rust_ts_run_local(&run, &ts_driver_ops, root);
+}
+
+static void ts_run_cross_driver(CBMArena *arena, const char *source, int source_len,
+                                 const char *module_qn, bool js_mode, bool jsx_mode, bool dts_mode,
+                                 const CBMTypeRegistry *base, CBMLSPDef *defs, int def_count,
+                                 const char **import_names, const char **import_qns,
+                                 int import_count, TSTree *cached_tree, CBMResolvedCallArray *out) {
+    CBMTypeRegistry registry;
+    TSLSPContext context;
+    const TSDriverRun run = {
+        .arena = arena,
+        .registry = &registry,
+        .base = base,
+        .context = &context,
+        .defs = defs,
+        .out = out,
+        .source = source,
+        .module = module_qn,
+        .import_names = import_names,
+        .import_qns = import_qns,
+        .cached_tree = cached_tree,
+        .source_len = source_len,
+        .def_count = def_count,
+        .import_count = import_count,
+        .js = js_mode,
+        .jsx = jsx_mode,
+        .dts = dts_mode,
+    };
+    cbm_rust_ts_run_cross(&run, &ts_driver_ops);
+}
+
+void cbm_run_ts_lsp_cross_with_registry(CBMArena *arena, const char *source, int source_len,
+                                        const char *module_qn, bool js_mode, bool jsx_mode,
+                                        bool dts_mode, CBMTypeRegistry *reg, CBMLSPDef *defs,
+                                        int def_count, const char **import_names,
+                                        const char **import_qns, int import_count,
+                                        TSTree *cached_tree, CBMResolvedCallArray *out) {
+    if (!arena || !out || !reg)
+        return;
+    ts_run_cross_driver(arena, source, source_len, module_qn, js_mode, jsx_mode, dts_mode, reg,
+                        defs, def_count, import_names, import_qns, import_count, cached_tree, out);
+}
+
+void cbm_run_ts_lsp_cross(CBMArena *arena, const char *source, int source_len,
+                          const char *module_qn, bool js_mode, bool jsx_mode, bool dts_mode,
+                          CBMLSPDef *defs, int def_count, const char **import_names,
+                          const char **import_qns, int import_count, TSTree *cached_tree,
+                          CBMResolvedCallArray *out) {
+    if (!arena || !out)
+        return;
+    ts_run_cross_driver(arena, source, source_len, module_qn, js_mode, jsx_mode, dts_mode, NULL,
+                        defs, def_count, import_names, import_qns, import_count, cached_tree, out);
 }
