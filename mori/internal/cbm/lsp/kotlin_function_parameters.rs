@@ -37,7 +37,10 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_bind_function_parameters(
     else {
         return;
     };
-    for parameter in parameters.named_children() {
+    for parameter in parameters
+        .indexed_children()
+        .filter(|child| child.is_named())
+    {
         if !matches!(
             parameter.kind().to_bytes(),
             b"parameter" | b"_lambda_parameter"

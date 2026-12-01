@@ -116,7 +116,7 @@ impl Walk {
             }
             // Register delegates before any earlier method reads their properties.
             for child in root
-                .named_children()
+                .indexed_children()
                 .filter(|node| node.kind() == c"property_declaration")
             {
                 cbm_kotlin_register_property_delegate(

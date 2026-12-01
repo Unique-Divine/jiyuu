@@ -76,7 +76,9 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_register_property_delegate(
     else {
         return;
     };
-    let Some(expression) = delegate.named_children().next() else {
+    let Some(expression) =
+        delegate.indexed_children().find(|child| child.is_named())
+    else {
         return;
     };
     // SAFETY: All callbacks use the borrowed context, registry, and tree.
