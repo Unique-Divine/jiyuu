@@ -18029,6 +18029,95 @@ static int check_clsp_type_ast(CLSPContext *ctx, TSNode node, const CBMType *exp
     return 0;
 }
 
+extern const CBMRegisteredFunc *cbm_c_lsp_test_lookup_operator(
+    CLSPContext *, const char *, const char *, const CBMType *, const CBMType *, int);
+
+TEST(clsp_operator_candidates_and_occurrences) {
+    const char source[] = "void exercise(Token a, Other b) { a + b; b + a; -a; a[0]; }";
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    cbm_registry_add_type(&registry, (CBMRegisteredType){
+        .qualified_name = "mod.Token", .short_name = "Token"});
+    cbm_registry_add_type(&registry, (CBMRegisteredType){
+        .qualified_name = "mod.Other", .short_name = "Other"});
+    const CBMType *token = cbm_type_named(&arena, "mod.Token");
+    const CBMType *other = cbm_type_named(&arena, "mod.Other");
+    const CBMType *integer = cbm_type_builtin(&arena, "int");
+    const CBMType *token_ref = cbm_type_reference(&arena, token);
+    const CBMType *returns[] = {token, NULL};
+    const CBMType *subscript[] = {integer, NULL};
+    const CBMType *subscript_wrong[] = {integer, integer, NULL};
+    const CBMType *binary[] = {token_ref, other, NULL};
+    const CBMType *binary_wrong[] = {other, other, NULL};
+    const CBMType *unary[] = {token_ref, NULL};
+    const struct {
+        const char *owner;
+        const char *name;
+        const char *signature;
+        const CBMType **params;
+    } candidates[] = {
+        {NULL, "operator+", "(Other,Other)", binary_wrong},
+        {NULL, "operator+", "(Token&,Other)", binary},
+        {NULL, "operator-", "(Token&)", unary},
+        {"mod.Token", "operator[]", "(int,int)", subscript_wrong},
+        {"mod.Token", "operator[]", "(int)", subscript},
+    };
+    for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i++) {
+        cbm_registry_add_func(&registry, (CBMRegisteredFunc){
+            .qualified_name = cbm_arena_sprintf(&arena, "%s.%s",
+                                                candidates[i].owner ? candidates[i].owner : "mod",
+                                                candidates[i].name),
+            .receiver_type = candidates[i].owner,
+            .short_name = candidates[i].name,
+            .signature = cbm_type_func(&arena, NULL, candidates[i].params, returns),
+            .min_params = -1,
+            .sig = candidates[i].signature});
+    }
+    cbm_registry_finalize(&registry);
+    registry.read_only = true;
+
+    CLSPContext ctx;
+    c_lsp_init(&ctx, &arena, source, (int)strlen(source), &registry, "mod", true, NULL);
+    const CBMRegisteredFunc *fn =
+        cbm_c_lsp_test_lookup_operator(&ctx, NULL, "operator+", token, other, 2);
+    ASSERT_NOT_NULL(fn);
+    ASSERT_STR_EQ(fn->sig, "(Token&,Other)");
+    ASSERT_NULL(cbm_c_lsp_test_lookup_operator(&ctx, NULL, "operator+", other, token, 2));
+    fn = cbm_c_lsp_test_lookup_operator(&ctx, NULL, "operator-", token, NULL, 1);
+    ASSERT_NOT_NULL(fn);
+    ASSERT_STR_EQ(fn->sig, "(Token&)");
+    fn = cbm_c_lsp_test_lookup_operator(&ctx, "Token", "operator[]", NULL, NULL, 1);
+    ASSERT_NOT_NULL(fn);
+    ASSERT_STR_EQ(fn->sig, "(int)");
+    ASSERT_NULL(cbm_c_lsp_test_lookup_operator(&ctx, "Token", "operator[]", NULL, NULL, 0));
+
+    CBMResolvedCallArray out = {0};
+    ASSERT_TRUE(cbm_run_c_lsp_cross_with_registry(&arena, source, (int)strlen(source), "mod", true,
+                                                  &registry, NULL, NULL, 0, NULL, &out));
+    const char *targets[] = {"mod.operator+", "mod.operator-", "mod.Token.operator[]"};
+    const char *sites[] = {"a + b", "-a", "a[0]"};
+    const char *strategies[] = {"lsp_operator_adl", "lsp_operator_adl", "lsp_operator"};
+    ASSERT_EQ(out.count, 3);
+    for (int i = 0; i < out.count; i++) {
+        const CBMResolvedCall *call = &out.items[i];
+        const char *site = strstr(source, sites[i]);
+        ASSERT_NOT_NULL(site);
+        ASSERT_STR_EQ(call->caller_qn, "mod.exercise");
+        ASSERT_STR_EQ(call->callee_qn, targets[i]);
+        ASSERT_STR_EQ(call->strategy, strategies[i]);
+        ASSERT_NULL(call->reason);
+        ASSERT_NULL(call->callee_sig);
+        ASSERT_EQ(call->kind, CBM_RESOLVED_INVOCATION);
+        ASSERT_EQ(call->source_origin, CBM_SOURCE_ORIGIN_RAW);
+        ASSERT_EQ(call->site_start_byte, (uint32_t)(site - source));
+        ASSERT_EQ(call->site_end_byte, (uint32_t)(site - source) + (uint32_t)strlen(sites[i]));
+    }
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
 TEST(clsp_type_ast_spelling_and_wrappers) {
     const char *source = "int number; unsigned long sized; Widget object;"
                          "decltype(1.5) inferred; using Alias = const volatile int;";
@@ -19136,6 +19225,7 @@ SUITE(c_lsp) {
     RUN_TEST(clsp_declarator_type_array_and_function);
     RUN_TEST(clsp_member_lookup_order_and_memo);
     RUN_TEST(clsp_receiver_simplification_order);
+    RUN_TEST(clsp_operator_candidates_and_occurrences);
     RUN_TEST(clsp_type_ast_spelling_and_wrappers);
     RUN_TEST(clsp_type_ast_record_and_enum);
     RUN_TEST(clsp_declaration_type_selection);

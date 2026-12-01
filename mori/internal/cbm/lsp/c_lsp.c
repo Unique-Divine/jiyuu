@@ -3189,6 +3189,18 @@ static const CBMRegisteredFunc *c_lookup_member_operator_by_arity(CLSPContext *c
     return candidate && c_operator_param_count(candidate) == explicit_arg_count ? candidate : NULL;
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
+const CBMRegisteredFunc *cbm_c_lsp_test_lookup_operator(CLSPContext *ctx, const char *receiver,
+                                                       const char *name, const CBMType *left,
+                                                       const CBMType *right, int arity) {
+    if (receiver)
+        return c_lookup_member_operator_by_arity(ctx, receiver, name, arity);
+    if (right)
+        return c_lookup_free_operator(ctx, name, left, right);
+    return c_lookup_free_unary_operator(ctx, name, left);
+}
+#endif
+
 static bool c_is_compound_assignment_operator(const char *operator_token) {
     return operator_token &&
            (strcmp(operator_token, "+=") == 0 || strcmp(operator_token, "-=") == 0 ||
