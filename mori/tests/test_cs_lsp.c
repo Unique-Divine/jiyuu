@@ -1509,6 +1509,43 @@ TEST(cslsp_name_lookup_occurrences) {
     PASS();
 }
 
+TEST(cslsp_alias_suffix_exact_match) {
+    static const char source[] =
+        "using Alias = Lib.Outer;\n"
+        "class Caller {\n"
+        "    void Run(Alias.Inner exact, Unmapped.Inner fallback) {\n"
+        "        exact.Hit();\n"
+        "        fallback.Hit();\n"
+        "    }\n"
+        "}\n";
+    static const CSExpectedCall expected[] = {
+        {"Lib.Outer.Inner.Hit", "cs_method_typed", 0.95f, "exact.Hit()"},
+        {"other.Fallback.Inner.Hit", "cs_method_typed", 0.95f, "fallback.Hit()"},
+    };
+    /* The alias alone binds to project.Outer, which has no registered Inner.
+     * A short-name lookup for Inner picks the first registered match. */
+    CBMLSPDef defs[] = {
+        {.qualified_name = "other.Fallback.Inner", .short_name = "Inner", .label = "Class",
+         .lang = CBM_LANG_CSHARP},
+        {.qualified_name = "Lib.Outer.Inner", .short_name = "Inner", .label = "Class",
+         .lang = CBM_LANG_CSHARP},
+        {.qualified_name = "project.Outer", .short_name = "Outer", .label = "Class",
+         .def_module_qn = "project", .namespace_name = "Lib", .lang = CBM_LANG_CSHARP},
+        {.qualified_name = "other.Fallback.Inner.Hit", .short_name = "Hit", .label = "Method",
+         .receiver_type = "other.Fallback.Inner", .lang = CBM_LANG_CSHARP},
+        {.qualified_name = "Lib.Outer.Inner.Hit", .short_name = "Hit", .label = "Method",
+         .receiver_type = "Lib.Outer.Inner", .lang = CBM_LANG_CSHARP},
+    };
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMResolvedCallArray calls = {0};
+    cbm_run_cs_lsp_cross(&arena, source, sizeof(source) - 1, "test.main", defs,
+                        sizeof(defs) / sizeof(defs[0]), NULL, 0, NULL, &calls);
+    ASSERT_EQ(0, cs_assert_calls(&calls, source, expected, 2));
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
 TEST(cslsp_normalized_type_names) {
     CBMArena arena;
     cbm_arena_init(&arena);
@@ -2019,6 +2056,7 @@ SUITE(cs_lsp) {
     RUN_TEST(cslsp_decl_namespace_global_needs_clean_parse);
     RUN_TEST(cslsp_using_after_many_namespace_blocks);
     RUN_TEST(cslsp_name_lookup_occurrences);
+    RUN_TEST(cslsp_alias_suffix_exact_match);
     RUN_TEST(cslsp_normalized_type_names);
     RUN_TEST(cslsp_member_candidate_order);
     RUN_TEST(cslsp_generic_and_nullable_occurrences);
