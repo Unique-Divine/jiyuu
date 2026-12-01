@@ -736,7 +736,16 @@ const CBMRegisteredFunc *kotlin_lookup_method(KotlinLSPContext *ctx, const char 
  * kotlin_lookup_method's alias/super walk. The same-file registrar records a
  * secondary constructor as `<init>`; the definition extractor materializes it
  * under the class name so reference-site and graph target share the same leaf. */
+extern const char *cbm_kotlin_find_materialized_constructor(CBMArena *arena,
+    const CBMTypeRegistry *registry, const char *class_qn);
+
 const char *kt_materialized_constructor_qn(KotlinLSPContext *ctx, const char *class_qn) {
+    return ctx ? cbm_kotlin_find_materialized_constructor(ctx->arena, ctx->registry, class_qn)
+               : NULL;
+}
+
+static __attribute__((unused)) const char *kt_materialized_constructor_qn_c(
+    KotlinLSPContext *ctx, const char *class_qn) {
     if (!ctx || !ctx->registry || !class_qn) {
         return NULL;
     }
@@ -770,10 +779,66 @@ typedef enum {
 void cbm_kotlin_register_top_level_declaration(KotlinLSPContext *ctx, const TSNode *node,
                                                KtTopLevelDeclaration kind);
 void cbm_kotlin_register_top_level_alias(KotlinLSPContext *ctx, const char *qualified_name,
-                                        const char *short_name, const CBMType *underlying);
+                                        const char *short_name, const char *alias_of);
+
+typedef struct {
+    CBMArena *arena;
+    const char *package;
+    const char **class_qn;
+    const char **companion_qn;
+} KotlinDeclarationView;
+
+typedef struct {
+    const char *qualified;
+    const char *short_name;
+    const char **bases;
+    const char **fields;
+    const CBMType **field_types;
+    bool interface;
+    bool object;
+} KotlinClassRow;
+
+extern void cbm_kotlin_register_ast_declaration(KotlinLSPContext *ctx,
+    const KotlinDeclarationView *view, const TSNode *node, KtTopLevelDeclaration kind);
+void cbm_kotlin_add_ast_type(KotlinLSPContext *ctx, const KotlinClassRow *row);
+void cbm_kotlin_add_ast_member(KotlinLSPContext *ctx, const char *name, const char *qualified,
+    const char *owner, const CBMType *signature, const char **decorators);
 
 void cbm_kotlin_register_top_level_declaration(KotlinLSPContext *ctx, const TSNode *node,
                                                KtTopLevelDeclaration kind) {
+    cbm_ffi_ts_node_written(node);
+    const KotlinDeclarationView view = {ctx->arena, ctx->package_qn, &ctx->enclosing_class_qn,
+                                        &ctx->enclosing_companion_qn};
+    cbm_kotlin_register_ast_declaration(ctx, &view, node, kind);
+}
+
+void cbm_kotlin_add_ast_type(KotlinLSPContext *ctx, const KotlinClassRow *row) {
+    CBMRegisteredType type = {
+        .qualified_name = row->qualified,
+        .short_name = row->short_name,
+        .embedded_types = row->bases,
+        .field_names = row->fields,
+        .field_types = row->field_types,
+        .is_interface = row->interface,
+        .is_object = row->object,
+    };
+    cbm_registry_add_type((CBMTypeRegistry *)ctx->registry, type);
+}
+
+void cbm_kotlin_add_ast_member(KotlinLSPContext *ctx, const char *name, const char *qualified,
+    const char *owner, const CBMType *signature, const char **decorators) {
+    CBMRegisteredFunc func = {
+        .qualified_name = qualified,
+        .short_name = name,
+        .receiver_type = owner,
+        .signature = signature,
+        .decorator_qns = decorators,
+    };
+    cbm_registry_add_func((CBMTypeRegistry *)ctx->registry, func);
+}
+
+static __attribute__((unused)) void kt_register_top_level_declaration_c(
+    KotlinLSPContext *ctx, const TSNode *node, KtTopLevelDeclaration kind) {
     cbm_ffi_ts_node_written(node);
     switch (kind) {
     case KT_TOP_LEVEL_CLASS:
@@ -792,12 +857,17 @@ void cbm_kotlin_register_top_level_declaration(KotlinLSPContext *ctx, const TSNo
 }
 
 void cbm_kotlin_register_top_level_alias(KotlinLSPContext *ctx, const char *qualified_name,
-                                        const char *short_name, const CBMType *underlying) {
-    CBMRegisteredType type = {.qualified_name = qualified_name, .short_name = short_name};
-    if (underlying && underlying->kind == CBM_TYPE_NAMED) {
-        type.alias_of = underlying->data.named.qualified_name;
-    }
+                                        const char *short_name, const char *alias_of) {
+    CBMRegisteredType type = {.qualified_name = qualified_name, .short_name = short_name,
+                              .alias_of = alias_of};
     cbm_registry_add_type((CBMTypeRegistry *)ctx->registry, type);
+}
+
+static __attribute__((unused)) void kt_register_top_level_alias_c(KotlinLSPContext *ctx,
+    const char *qualified_name, const char *short_name, const CBMType *underlying) {
+    const char *alias_of = underlying && underlying->kind == CBM_TYPE_NAMED
+        ? underlying->data.named.qualified_name : NULL;
+    cbm_kotlin_register_top_level_alias(ctx, qualified_name, short_name, alias_of);
 }
 
 extern const char **cbm_kotlin_inheritance(KotlinLSPContext *ctx, CBMArena *arena,
@@ -1224,7 +1294,11 @@ extern void cbm_kotlin_bind_single_property(
     KotlinLSPContext *ctx, CBMArena *arena, const CBMTypeRegistry *registry, CBMScope **scope,
     const char *const *enclosing_class, const TSNode *property);
 
-static void kt_bind_property_to_scope(KotlinLSPContext *ctx, TSNode prop) {
+extern void cbm_kotlin_bind_local_property(KotlinLSPContext *ctx, CBMArena *arena,
+    const CBMTypeRegistry *registry, CBMScope **scope, const char *const *enclosing,
+    const TSNode *property);
+
+static __attribute__((unused)) void kt_bind_property_to_scope_c(KotlinLSPContext *ctx, TSNode prop) {
     /* property_declaration: ('val'|'var') (variable_declaration | multi_variable_declaration)
      *                       ('=' expr | property_delegate)?
      *
@@ -1250,7 +1324,8 @@ void cbm_kotlin_walk_bind_property(KotlinLSPContext *ctx, const TSNode *property
 
 void cbm_kotlin_walk_bind_property(KotlinLSPContext *ctx, const TSNode *property) {
     cbm_ffi_ts_node_written(property);
-    kt_bind_property_to_scope(ctx, *property);
+    cbm_kotlin_bind_local_property(ctx, ctx->arena, ctx->registry, &ctx->current_scope,
+                                   &ctx->enclosing_class_qn, property);
 }
 
 void cbm_kotlin_emit_iterator_call(KotlinLSPContext *ctx, const char *qn, const TSNode *site);

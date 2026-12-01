@@ -29,7 +29,7 @@ unsafe extern "C" {
 /// Both nodes borrow the live context's tree. The arena and current-scope
 /// slot remain live across callbacks that can change the scope.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_kotlin_bind_destructuring(
+pub(crate) unsafe extern "C" fn cbm_kotlin_bind_destructuring(
     ctx: *mut KotlinContext,
     arena: *mut Arena,
     scope: *mut *mut c_void,

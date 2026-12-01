@@ -41,7 +41,7 @@ unsafe extern "C" {
 /// A non-null declaration borrows the live context's tree. Non-null
 /// package and enclosing names are C strings in the live context.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_kotlin_register_function_declaration(
+pub(crate) unsafe extern "C" fn cbm_kotlin_register_function_declaration(
     ctx: *mut KotlinContext,
     arena: *mut Arena,
     declaration: &RawNode,

@@ -34,7 +34,7 @@ pub(crate) fn first_descendant<'tree>(
 /// The caller lends a live context and its arena. A non-null declaration
 /// belongs to the context's source tree. The result is owned by the arena.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_kotlin_inheritance(
+pub(crate) unsafe extern "C" fn cbm_kotlin_inheritance(
     ctx: *mut KotlinContext,
     arena: *mut Arena,
     declaration: &RawNode,
