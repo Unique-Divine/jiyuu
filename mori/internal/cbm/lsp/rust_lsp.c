@@ -340,6 +340,7 @@ typedef struct {
     int index;
     bool is_trait_impl;
     bool is_abstract;
+    unsigned int flags;
 } RustDispatchMethod;
 
 typedef struct {
@@ -396,6 +397,7 @@ void cbm_rust_dispatch_methods(const CBMTypeRegistry *registry, const char *rece
             .index = index,
             .is_trait_impl = (row->flags & CBM_FUNC_FLAG_RUST_TRAIT_IMPL) != 0,
             .is_abstract = (row->flags & CBM_FUNC_FLAG_RUST_ABSTRACT) != 0,
+            .flags = row->flags,
         };
         if (!visit(data, &method)) {
             break;
