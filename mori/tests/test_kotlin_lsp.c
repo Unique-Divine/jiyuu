@@ -3293,6 +3293,13 @@ TEST(ktlsp_trailing_lambda_calls_regression) {
             ASSERT_STR_EQ(cases[i].targets[j], actual->callee_qn);
             ASSERT_EQ(CBM_RESOLVED_INVOCATION, actual->kind);
             ASSERT_TRUE(actual->site_end_byte > actual->site_start_byte);
+            if (strcmp(cases[i].call, "accept(make())") == 0) {
+                const char *site = j == 0 ? source + start : strstr(source, "make()");
+                ASSERT_NOT_NULL(site);
+                ASSERT_EQ((uint32_t)(site - source), actual->site_start_byte);
+                ASSERT_EQ(actual->site_start_byte + strlen(j == 0 ? "accept(make())" : "make()"),
+                          actual->site_end_byte);
+            }
         }
         ts_tree_delete(tree);
     }
