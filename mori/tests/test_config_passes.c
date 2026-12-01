@@ -12,13 +12,15 @@ typedef struct {
     const char *props;
 } config_edge_t;
 
-static int expect_edges(cbm_gbuf_t *gb, int offset, const config_edge_t *expected, int count) {
+static int expect_edges(cbm_gbuf_t *gb, int offset, const config_edge_t *expected, int count,
+                        int64_t first_id) {
     const cbm_gbuf_edge_t **edges = NULL;
     int size = 0;
     ASSERT_EQ(cbm_gbuf_find_edges_by_type(gb, "CONFIGURES", &edges, &size), 0);
     ASSERT_EQ(size, count + offset);
     for (int i = 0; i < count; i++) {
         const cbm_gbuf_edge_t *edge = edges[offset + i];
+        ASSERT_EQ(edge->id, first_id + i);
         const cbm_gbuf_node_t *source = cbm_gbuf_find_by_id(gb, edge->source_id);
         const cbm_gbuf_node_t *target = cbm_gbuf_find_by_id(gb, edge->target_id);
         ASSERT_NOT_NULL(source);
@@ -27,6 +29,7 @@ static int expect_edges(cbm_gbuf_t *gb, int offset, const config_edge_t *expecte
         ASSERT_STR_EQ(target->qualified_name, expected[i].target);
         ASSERT_STR_EQ(edge->properties_json, expected[i].props);
     }
+    ASSERT_EQ(cbm_gbuf_next_id(gb), first_id + count);
     PASS();
 }
 
@@ -107,8 +110,10 @@ TEST(configures_extensions) {
 
 TEST(configlink_empty) {
     cbm_gbuf_t *gb = cbm_gbuf_new("test", "/tmp/test");
+    const int64_t next_id = cbm_gbuf_next_id(gb);
     ASSERT_EQ(mori_pipeline_pass_configlink(gb), 0);
     ASSERT_EQ(cbm_gbuf_edge_count(gb), 0);
+    ASSERT_EQ(cbm_gbuf_next_id(gb), next_id);
     cbm_gbuf_free(gb);
     PASS();
 }
@@ -175,10 +180,11 @@ TEST(configlink_formats_order_and_duplicates) {
         {"js.app", "manifest.devDependencies.sdk", DEP_PROPS("0.80", "@sai/sdk")},
     };
     cbm_gbuf_t *gb = mixed_config();
+    const int64_t first_id = cbm_gbuf_next_id(gb);
     int count = (int)(sizeof(expected) / sizeof(*expected));
     for (int iteration = 0; iteration < 2; iteration++) {
         ASSERT_EQ(mori_pipeline_pass_configlink(gb), count + 1);
-        ASSERT_EQ(expect_edges(gb, 0, expected, count), 0);
+        ASSERT_EQ(expect_edges(gb, 0, expected, count, first_id), 0);
     }
     cbm_gbuf_free(gb);
     PASS();
@@ -215,11 +221,16 @@ static cbm_gbuf_t *bounded_config(void) {
 
 TEST(configlink_bounds) {
     cbm_gbuf_t *gb = bounded_config();
+    const int64_t first_id = cbm_gbuf_next_id(gb);
     ASSERT_EQ(mori_pipeline_pass_configlink(gb), DEP_CAP + 1);
     const cbm_gbuf_edge_t **edges = NULL;
     int count = 0;
     ASSERT_EQ(cbm_gbuf_find_edges_by_type(gb, "CONFIGURES", &edges, &count), 0);
     ASSERT_EQ(count, DEP_CAP + 1);
+    for (int i = 0; i < count; i++) {
+        ASSERT_EQ(edges[i]->id, first_id + i);
+    }
+    ASSERT_EQ(cbm_gbuf_next_id(gb), first_id + count);
     ASSERT_EQ(strlen(edges[0]->properties_json), 511);
     ASSERT_STR_EQ(cbm_gbuf_find_by_id(gb, edges[1]->target_id)->qualified_name,
                   "manifest.dependencies.dep2048");
@@ -380,10 +391,11 @@ static const config_edge_t expected_join[] = {
 
 static int check_env_join(bool incremental) {
     env_fixture_t fixture = image_graph();
+    const int64_t first_id = cbm_gbuf_next_id(fixture.gb);
     int count = (int)(sizeof(expected_join) / sizeof(*expected_join)) - !incremental;
     for (int iteration = 0; iteration < 2; iteration++) {
         ASSERT_EQ(run_env_join(&fixture, incremental), count);
-        ASSERT_EQ(expect_edges(fixture.gb, 8, expected_join, count), 0);
+        ASSERT_EQ(expect_edges(fixture.gb, 8, expected_join, count, first_id), 0);
     }
     cbm_gbuf_free(fixture.gb);
     PASS();
@@ -399,8 +411,10 @@ TEST(envjoin_incremental) {
 
 TEST(envjoin_empty) {
     env_fixture_t fixture = {.gb = cbm_gbuf_new("test", "/tmp/test")};
+    const int64_t next_id = cbm_gbuf_next_id(fixture.gb);
     ASSERT_EQ(run_env_join(&fixture, false), 0);
     ASSERT_EQ(cbm_gbuf_edge_count(fixture.gb), 0);
+    ASSERT_EQ(cbm_gbuf_next_id(fixture.gb), next_id);
     cbm_gbuf_free(fixture.gb);
     PASS();
 }
