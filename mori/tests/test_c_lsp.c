@@ -17916,6 +17916,112 @@ TEST(clsp_declarator_type_array_and_function) {
     PASS();
 }
 
+TEST(clsp_member_lookup_order_and_memo) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    const char *bases[] = {"lib.First", "lib.Second", NULL};
+    cbm_registry_add_type(&registry, (CBMRegisteredType){
+        .qualified_name = "mod.Derived", .short_name = "Derived", .embedded_types = bases});
+    cbm_registry_add_type(&registry, (CBMRegisteredType){
+        .qualified_name = "mod.WithAlias", .short_name = "WithAlias",
+        .alias_of = "lib.Second", .embedded_types = bases});
+    cbm_registry_add_type(&registry, (CBMRegisteredType){
+        .qualified_name = "other.ns.Widget", .short_name = "Widget"});
+    cbm_registry_add_type(&registry, (CBMRegisteredType){
+        .qualified_name = "mod.ns.Widget", .short_name = "Widget"});
+    const char *owners[] = {"lib.First", "lib.Second", "other.ns.Widget", "mod.ns.Widget",
+                            "mod.Local", "Local", "mod.Alias"};
+    const char *signatures[] = {"(int)", "(float)", "(char)", "(bool)", "(long)", "(short)",
+                                "(double)"};
+    for (size_t i = 0; i < sizeof(owners) / sizeof(owners[0]); i++) {
+        cbm_registry_add_func(&registry, (CBMRegisteredFunc){
+            .qualified_name = cbm_arena_sprintf(&arena, "%s.run", owners[i]),
+            .receiver_type = owners[i], .short_name = "run", .sig = signatures[i]});
+    }
+    CLSPContext ctx;
+    c_lsp_init(&ctx, &arena, "", 0, &registry, "mod", true, NULL);
+    cbm_scope_bind(ctx.current_scope, "Local",
+                   cbm_type_alias(&arena, "Local", cbm_type_named(&arena, "lib.First")));
+    cbm_scope_bind(ctx.current_scope, "Alias",
+                   cbm_type_alias(&arena, "Alias", cbm_type_named(&arena, "lib.First")));
+    const char *receivers[] = {"Derived", "WithAlias", "Widget", "Local", "Alias"};
+    const size_t selected[] = {0, 1, 3, 5, 6};
+    for (size_t i = 0; i < sizeof(selected) / sizeof(selected[0]); i++) {
+        const CBMRegisteredFunc *fn = c_lookup_member(&ctx, receivers[i], "run");
+        ASSERT_NOT_NULL(fn);
+        ASSERT_STR_EQ(fn->receiver_type, owners[selected[i]]);
+        ASSERT_STR_EQ(fn->sig, signatures[selected[i]]);
+    }
+
+    cbm_registry_finalize(&registry);
+    registry.read_only = true;
+    ctx.registry_shared = true;
+    ASSERT_NULL(c_lookup_member(&ctx, "Scoped", "run"));
+    ASSERT_EQ(ctx.neg_memo_count, 1);
+    cbm_scope_bind(ctx.current_scope, "Scoped",
+                   cbm_type_alias(&arena, "Scoped", cbm_type_named(&arena, "lib.Second")));
+    const CBMRegisteredFunc *fn = c_lookup_member(&ctx, "Scoped", "run");
+    ASSERT_NOT_NULL(fn);
+    ASSERT_STR_EQ(fn->qualified_name, "lib.Second.run");
+    ASSERT_STR_EQ(fn->sig, "(float)");
+    free(ctx.neg_memo);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+TEST(clsp_receiver_simplification_order) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    CLSPContext ctx;
+    c_lsp_init(&ctx, &arena, "", 0, &registry, "mod", true, NULL);
+    const CBMType *item = cbm_type_named(&arena, "mod.Item");
+    const CBMType *ptr = cbm_type_pointer(&arena, item);
+    const CBMType *nested_ptr = cbm_type_pointer(&arena, ptr);
+    const CBMType *alias = cbm_type_alias(&arena, "mod.Alias", nested_ptr);
+    const CBMType *ref = cbm_type_rvalue_ref(&arena, alias);
+    ASSERT_TRUE(c_simplify_type(&ctx, ref, false) == nested_ptr);
+    ASSERT_TRUE(c_simplify_type(&ctx, ref, true) == ptr);
+
+    const char *params[] = {"ItemType", "Missing", NULL};
+    const CBMType *defaults[] = {ref, NULL, NULL};
+    ctx.in_template = true;
+    ctx.template_param_names = params;
+    ctx.template_param_defaults = defaults;
+    ctx.template_param_count = 2;
+    const CBMType *param = cbm_type_type_param(&arena, "ItemType");
+    const CBMType *missing = cbm_type_type_param(&arena, "Missing");
+    ASSERT_TRUE(c_simplify_type(&ctx, param, true) == ptr);
+    ASSERT_TRUE(c_simplify_type(&ctx, missing, true) == missing);
+
+    const CBMType *returns[] = {cbm_type_pointer(&arena, param), NULL};
+    const CBMType *signature = cbm_type_func(&arena, NULL, NULL, returns);
+    cbm_registry_add_type(&registry, (CBMRegisteredType){
+        .qualified_name = "mod.Handle", .short_name = "Handle", .type_param_names = params});
+    cbm_registry_add_func(&registry, (CBMRegisteredFunc){
+        .qualified_name = "mod.Handle.operator->", .receiver_type = "mod.Handle",
+        .short_name = "operator->", .signature = signature});
+    const CBMType *args[] = {item, missing};
+    const CBMType *handle = cbm_type_template(&arena, "Handle", args, 2);
+    ASSERT_TRUE(c_simplify_type(&ctx, handle, false) == handle);
+    ASSERT_TRUE(cbm_type_equal(c_simplify_type(&ctx, handle, true), item));
+    const CBMType *unregistered = cbm_type_template(&arena, "unknown.Handle", args, 2);
+    ASSERT_TRUE(c_simplify_type(&ctx, unregistered, true) == param);
+    const CBMType *no_arrow = cbm_type_named(&arena, "Handle");
+    ASSERT_TRUE(c_simplify_type(&ctx, no_arrow, true) == no_arrow);
+
+    cbm_registry_add_func(&registry, (CBMRegisteredFunc){
+        .qualified_name = "std.unique_ptr.operator->", .receiver_type = "std.unique_ptr",
+        .short_name = "operator->", .signature = signature});
+    const CBMType *smart_ptr = cbm_type_template(&arena, "std.unique_ptr", args, 2);
+    ASSERT_TRUE(c_simplify_type(&ctx, smart_ptr, true) == item);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
 static int check_clsp_type_ast(CLSPContext *ctx, TSNode node, const CBMType *expected) {
     ASSERT_FALSE(ts_node_is_null(node));
     const CBMType *resolved = c_parse_type_node(ctx, node);
@@ -19028,6 +19134,8 @@ SUITE(c_lsp) {
     RUN_TEST(clsp_fp_binding_inactive_scope);
     RUN_TEST(clsp_declarator_type_pointer_and_reference);
     RUN_TEST(clsp_declarator_type_array_and_function);
+    RUN_TEST(clsp_member_lookup_order_and_memo);
+    RUN_TEST(clsp_receiver_simplification_order);
     RUN_TEST(clsp_type_ast_spelling_and_wrappers);
     RUN_TEST(clsp_type_ast_record_and_enum);
     RUN_TEST(clsp_declaration_type_selection);
