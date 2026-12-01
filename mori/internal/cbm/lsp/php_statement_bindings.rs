@@ -2,7 +2,9 @@
 
 use std::ffi::{CStr, c_char, c_void};
 
-use crate::go_eval::native::{Type, TypeView, cbm_type_unknown, view_type};
+use crate::go_eval::native::{
+    TYPE_NAMED, TYPE_TEMPLATE, Type, TypeView, cbm_type_unknown, view_type,
+};
 use crate::native_scope::cbm_scope_lookup;
 use crate::native_tree::BorrowedNode as Node;
 use crate::php_expr::{cbm_php_eval_expression, first_return, template_value};
@@ -13,7 +15,6 @@ use crate::php_type_node::cbm_php_parse_type_node;
 
 unsafe extern "C" {
     fn cbm_scope_bind(scope: *mut c_void, name: *const c_char, ty: Type);
-    fn cbm_php_is_receiver_type(ty: Type) -> bool;
 }
 
 pub(crate) struct Bindings {
@@ -63,7 +64,12 @@ impl Bindings {
                 let previous =
                     unsafe { cbm_scope_lookup(self.view.scope.cast(), name) };
                 // Preserve the existing PHPDoc type when the variable is initialized to null.
-                if unsafe { cbm_php_is_receiver_type(previous) } {
+                if !previous.is_null()
+                    && matches!(
+                        unsafe { (*previous).kind },
+                        TYPE_NAMED | TYPE_TEMPLATE
+                    )
+                {
                     return;
                 }
             }

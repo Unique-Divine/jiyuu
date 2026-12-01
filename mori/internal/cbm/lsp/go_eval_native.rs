@@ -27,7 +27,7 @@ const TYPE_INTERFACE: u32 = 7;
 pub(crate) const TYPE_BUILTIN: u32 = 9;
 const TYPE_TUPLE: u32 = 10;
 pub(crate) const TYPE_PARAM: u32 = 11;
-const TYPE_TEMPLATE: u32 = 14;
+pub(crate) const TYPE_TEMPLATE: u32 = 14;
 
 /// The fields of the native type union read by Go expression evaluation.
 #[repr(C)]
