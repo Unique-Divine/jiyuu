@@ -1537,6 +1537,8 @@ TEST(cslsp_normalized_type_names) {
 
 TEST(cslsp_member_candidate_order) {
     static const char source[] =
+        "using static App.ToolsA;\n"
+        "using static App.ToolsB;\n"
         "namespace App {\n"
         "    class Caller {\n"
         "        void Run(Worker value, Missing missing) {\n"
@@ -1546,6 +1548,8 @@ TEST(cslsp_member_candidate_order) {
         "            value.Extend();\n"
         "            value.ToString();\n"
         "            missing.ToString();\n"
+        "            Solo();\n"
+        "            Ambiguous();\n"
         "        }\n"
         "    }\n"
         "}\n";
@@ -1557,6 +1561,7 @@ TEST(cslsp_member_candidate_order) {
         {"unimported.Early.Extend", "cs_extension_method", 0.90f, "value.Extend()"},
         {"System.Object.ToString", "cs_method_inherited", 0.95f, "value.ToString()"},
         {"Missing.ToString", "cs_method_typed_unindexed", 0.55f, "missing.ToString()"},
+        {"App.ToolsA.Solo", "cs_using_static", 0.90f, "Solo()"},
     };
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
@@ -1579,6 +1584,8 @@ TEST(cslsp_member_candidate_order) {
         {.qualified_name = "other.parents.OwnBase", .short_name = "OwnBase"},
         {.qualified_name = "other.parents.Contract", .short_name = "Contract", .is_interface = true},
         {.qualified_name = "other.parents.TwinBase", .short_name = "TwinBase"},
+        {.qualified_name = "App.ToolsA", .short_name = "ToolsA"},
+        {.qualified_name = "App.ToolsB", .short_name = "ToolsB"},
     };
     for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); i++)
         cbm_registry_add_type(&registry, types[i]);
@@ -1607,6 +1614,11 @@ TEST(cslsp_member_candidate_order) {
          .signature = cbm_type_func(&arena, extension_params, broad, NULL)},
         {.qualified_name = "App.Later.Extend", .short_name = "Extend",
          .signature = cbm_type_func(&arena, extension_params, specific, NULL)},
+        {.qualified_name = "App.ToolsA.Solo", .short_name = "Solo", .receiver_type = "App.ToolsA"},
+        {.qualified_name = "App.ToolsA.Ambiguous", .short_name = "Ambiguous",
+         .receiver_type = "App.ToolsA"},
+        {.qualified_name = "App.ToolsB.Ambiguous", .short_name = "Ambiguous",
+         .receiver_type = "App.ToolsB"},
     };
     for (size_t i = 0; i < sizeof(funcs) / sizeof(funcs[0]); i++)
         cbm_registry_add_func(&registry, funcs[i]);
