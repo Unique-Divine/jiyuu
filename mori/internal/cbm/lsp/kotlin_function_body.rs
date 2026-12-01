@@ -6,11 +6,11 @@ use crate::go_eval::native::{Type, cbm_type_named};
 use crate::kotlin_function_parameters::cbm_kotlin_bind_function_parameters;
 use crate::kotlin_member_lookup::cbm_kotlin_type_members;
 use crate::kotlin_type_node::{KotlinContext, cbm_kotlin_eval_expression_type};
+use crate::native_scope::cbm_scope_lookup_local;
 use crate::native_tree::{BorrowedNode, RawNode};
 use crate::native_type_registry::{
     Arena, TypeRegistry, cbm_arena_strdup, cbm_registry_lookup_type,
 };
-use crate::ts_symbols::cbm_scope_lookup_local;
 
 #[repr(C)]
 struct FunctionBodyView {

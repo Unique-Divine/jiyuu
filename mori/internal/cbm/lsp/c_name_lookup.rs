@@ -11,13 +11,13 @@ use crate::go_eval::native::{
 };
 use crate::java_access::cbm_type_is_unknown;
 use crate::java_type_node::cbm_arena_sprintf;
+use crate::native_scope::cbm_scope_lookup;
 use crate::native_type_registry::{
     Arena, RegisteredFunc, TypeRegistry, cbm_arena_strndup,
     cbm_registry_lookup_func, cbm_registry_lookup_method,
     cbm_registry_lookup_symbol, cbm_registry_lookup_type,
 };
 use crate::ts_conditional::{ALIAS, cbm_type_resolve_alias};
-use crate::ts_symbols::cbm_scope_lookup;
 use crate::ts_type_text::ffi::cbm_type_type_param;
 
 /// Matches `CLSPNameLookup`. All pointers are borrowed for one lookup.
@@ -67,7 +67,7 @@ pub(crate) unsafe extern "C" fn cbm_rust_c_resolve_type_name(
             return cbm_type_builtin(arena, name);
         }
 
-        let scoped = cbm_scope_lookup(names.scope, name);
+        let scoped = cbm_scope_lookup(names.scope.cast(), name);
         if !scoped.is_null() && (*scoped).kind == ALIAS {
             let resolved = cbm_type_resolve_alias(scoped);
             if !resolved.is_null() && !cbm_type_is_unknown(resolved) {
@@ -257,7 +257,8 @@ pub(crate) unsafe extern "C" fn cbm_rust_c_resolve_name(
     // SAFETY: The caller lends the scope, registry, arrays and names. The
     // arena owns each parent namespace copied for a native registry lookup.
     unsafe {
-        if check_scope && !cbm_type_is_unknown(cbm_scope_lookup(ctx.scope, name))
+        if check_scope
+            && !cbm_type_is_unknown(cbm_scope_lookup(ctx.scope.cast(), name))
         {
             return null();
         }

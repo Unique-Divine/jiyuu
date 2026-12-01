@@ -4,9 +4,7 @@ use std::ffi::{CStr, c_char, c_void};
 use std::ptr::{null, null_mut};
 
 use crate::ffi_output;
-use crate::kotlin_expression_nodes::{
-    cbm_scope_contains, cbm_scope_lookup_callable,
-};
+use crate::native_scope::{cbm_scope_contains, cbm_scope_lookup_callable};
 use crate::native_tree::{BorrowedNode as Node, RawNode};
 use crate::native_type_registry::{
     Arena, RegisteredFunc, TypeRegistry, cbm_registry_lookup_func,
@@ -236,10 +234,10 @@ impl Resolver {
                 return (null(), null());
             }
             if kind == b"identifier"
-                && cbm_scope_contains(self.view.scope, source)
+                && cbm_scope_contains(self.view.scope.cast(), source)
             {
                 return (
-                    cbm_scope_lookup_callable(self.view.scope, source),
+                    cbm_scope_lookup_callable(self.view.scope.cast(), source),
                     source,
                 );
             }
@@ -618,12 +616,13 @@ impl Resolver {
             }
             cbm_rust_path_strip_turbofish(path);
             if callee.kind() == c"identifier" {
-                let target = cbm_scope_lookup_callable(self.view.scope, path);
+                let target =
+                    cbm_scope_lookup_callable(self.view.scope.cast(), path);
                 if !target.is_null() {
                     self.emit(target, c"lsp_callable_alias", DIRECT, path);
                     return;
                 }
-                if cbm_scope_contains(self.view.scope, path) {
+                if cbm_scope_contains(self.view.scope.cast(), path) {
                     return;
                 }
             }

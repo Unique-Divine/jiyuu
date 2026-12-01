@@ -4,6 +4,7 @@ use std::ffi::{CStr, c_char, c_void};
 use std::ptr;
 
 use crate::go_eval::native::{Type, cbm_type_builtin, cbm_type_unknown};
+use crate::native_scope::cbm_scope_lookup;
 use crate::native_tree::{BorrowedNode as Node, RawNode};
 use crate::native_type_registry::Arena;
 use crate::php_body_walk::cbm_php_visit_file_statement;
@@ -21,7 +22,6 @@ unsafe extern "C" {
         arena: *mut Arena,
         parent: *mut c_void,
     ) -> *mut c_void;
-    fn cbm_scope_lookup(scope: *const c_void, name: *const c_char) -> Type;
     pub(super) fn cbm_scope_bind(
         scope: *mut c_void,
         name: *const c_char,
@@ -136,7 +136,7 @@ fn bind_captures(
             if name.is_null() {
                 continue;
             }
-            let ty = unsafe { cbm_scope_lookup(outer, name) };
+            let ty = unsafe { cbm_scope_lookup(outer.cast(), name) };
             if !ty.is_null() {
                 unsafe { cbm_scope_bind(scope, name, ty) };
             }

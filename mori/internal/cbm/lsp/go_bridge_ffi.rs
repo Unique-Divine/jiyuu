@@ -94,10 +94,6 @@ unsafe extern "C" {
         ty: Type,
         callable: *const c_char,
     ) -> bool;
-    pub(super) fn cbm_scope_lookup_callable(
-        scope: *const Scope,
-        name: *const c_char,
-    ) -> *const c_char;
     pub(super) fn cbm_scope_update_callable(
         scope: *mut Scope,
         name: *const c_char,

@@ -7,9 +7,7 @@ use crate::ffi_output;
 use crate::go_eval::native::{Type, cbm_type_unknown};
 use crate::java_access::cbm_type_is_unknown;
 use crate::java_statement::{Scope, cbm_scope_bind};
-use crate::kotlin_expression_nodes::{
-    cbm_scope_contains, cbm_scope_lookup_callable,
-};
+use crate::native_scope::{cbm_scope_contains, cbm_scope_lookup_callable};
 use crate::native_tree::{BorrowedNode as Node, RawNode};
 use crate::native_type_registry::{
     Arena, RegisteredFunc, TypeRegistry, cbm_registry_lookup_func,
@@ -238,9 +236,10 @@ impl Walker {
             if path.is_null() {
                 return null();
             }
-            if kind == b"identifier" && cbm_scope_contains(self.view.scope, path)
+            if kind == b"identifier"
+                && cbm_scope_contains(self.view.scope.cast(), path)
             {
-                return cbm_scope_lookup_callable(self.view.scope, path);
+                return cbm_scope_lookup_callable(self.view.scope.cast(), path);
             }
             let resolved = cbm_rust_statement_resolve_path(self.ctx, path);
             if resolved.is_null() {
@@ -319,7 +318,7 @@ impl Walker {
                     {
                         let name = self.text(Some(left));
                         if !name.is_null()
-                            && cbm_scope_contains(self.view.scope, name)
+                            && cbm_scope_contains(self.view.scope.cast(), name)
                         {
                             let target = if kind == b"assignment_expression"
                                 && self.view.unconditional

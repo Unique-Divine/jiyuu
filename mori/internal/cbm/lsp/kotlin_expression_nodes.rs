@@ -7,24 +7,15 @@ use crate::go_eval::native::{Type, cbm_type_named, cbm_type_unknown};
 use crate::kotlin_type_node::{
     KotlinContext, cbm_kotlin_type_node_text, kotlin_resolve_class_name,
 };
+use crate::native_scope::{
+    cbm_scope_contains, cbm_scope_lookup, cbm_scope_lookup_callable,
+};
 use crate::native_tree::{BorrowedNode, RawNode};
 use crate::native_type_registry::{
     RegisteredFunc, TypeRegistry, cbm_registry_lookup_type,
 };
 
 unsafe extern "C" {
-    pub(crate) fn cbm_scope_contains(
-        scope: *const c_void,
-        name: *const c_char,
-    ) -> bool;
-    pub(crate) fn cbm_scope_lookup(
-        scope: *const c_void,
-        name: *const c_char,
-    ) -> Type;
-    pub(crate) fn cbm_scope_lookup_callable(
-        scope: *const c_void,
-        name: *const c_char,
-    ) -> *const c_char;
     pub(crate) fn kt_type_qn_of(ty: Type) -> *const c_char;
     pub(crate) fn cbm_kotlin_registered_func_qn(
         func: *const RegisteredFunc,
@@ -355,8 +346,8 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_exact_callable_reference_target(
             if receiver.is_null() || *receiver == 0 {
                 return ptr::null();
             }
-            let class = if cbm_scope_contains(scope, receiver) {
-                kt_type_qn_of(cbm_scope_lookup(scope, receiver))
+            let class = if cbm_scope_contains(scope.cast(), receiver) {
+                kt_type_qn_of(cbm_scope_lookup(scope.cast(), receiver))
             } else {
                 let candidate = kotlin_resolve_class_name(ctx, receiver);
                 if cbm_registry_lookup_type(registry, candidate).is_null() {
@@ -373,8 +364,8 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_exact_callable_reference_target(
             }
             return cbm_kotlin_registered_func_qn(target);
         }
-        if cbm_scope_contains(scope, member) {
-            return cbm_scope_lookup_callable(scope, member);
+        if cbm_scope_contains(scope.cast(), member) {
+            return cbm_scope_lookup_callable(scope.cast(), member);
         }
         let class = kotlin_resolve_class_name(ctx, member);
         if !cbm_registry_lookup_type(registry, class).is_null() {

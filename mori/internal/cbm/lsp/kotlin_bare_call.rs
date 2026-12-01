@@ -6,11 +6,13 @@ use std::ptr;
 use crate::ffi_output;
 use crate::go_eval::native::{Type, cbm_type_named, cbm_type_unknown};
 use crate::kotlin_expression_nodes::{
-    cbm_kotlin_registered_func_qn, cbm_scope_contains, cbm_scope_lookup,
-    cbm_scope_lookup_callable, kotlin_lookup_method,
+    cbm_kotlin_registered_func_qn, kotlin_lookup_method,
     kotlin_resolve_function_name, kt_type_qn_of,
 };
 use crate::kotlin_type_node::{KotlinContext, kotlin_resolve_class_name};
+use crate::native_scope::{
+    cbm_scope_contains, cbm_scope_lookup, cbm_scope_lookup_callable,
+};
 use crate::native_tree::RawNode;
 use crate::native_type_registry::{
     Arena, RegisteredFunc, TypeRegistry, cbm_registry_lookup_func,
@@ -205,9 +207,9 @@ unsafe extern "C" fn cbm_kotlin_eval_bare_call(
             return cbm_type_unknown();
         }
 
-        if cbm_scope_contains(view.scope, name) {
-            let target = cbm_scope_lookup_callable(view.scope, name);
-            let bound = cbm_scope_lookup(view.scope, name);
+        if cbm_scope_contains(view.scope.cast(), name) {
+            let target = cbm_scope_lookup_callable(view.scope.cast(), name);
+            let bound = cbm_scope_lookup(view.scope.cast(), name);
             if !target.is_null() {
                 cbm_kotlin_emit_bare_call(
                     ctx,

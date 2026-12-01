@@ -4,7 +4,8 @@ use std::ffi::{CStr, c_char, c_int, c_void};
 
 use crate::ffi_output;
 use crate::go_eval::native::{Type, cbm_type_named, cbm_type_unknown};
-use crate::java_access::{cbm_scope_lookup, cbm_type_is_unknown};
+use crate::java_access::cbm_type_is_unknown;
+use crate::native_scope::cbm_scope_lookup;
 use crate::native_tree::{BorrowedNode as Node, RawNode};
 use crate::native_type_registry::{
     RegisteredFunc, cbm_registry_lookup_func, cbm_registry_lookup_symbol,
@@ -152,7 +153,7 @@ impl Evaluator {
             if name.is_null() {
                 return cbm_type_unknown();
             }
-            let ty = cbm_scope_lookup(self.view.scope, name);
+            let ty = cbm_scope_lookup(self.view.scope.cast(), name);
             if !cbm_type_is_unknown(ty) {
                 return ty;
             }
@@ -472,9 +473,10 @@ impl Evaluator {
         unsafe {
             match node.kind().to_bytes() {
                 b"identifier" => self.identifier(self.text(node)),
-                b"self" | b"self_parameter" => {
-                    cbm_scope_lookup(self.view.scope, ffi_output::c_str(c"self"))
-                }
+                b"self" | b"self_parameter" => cbm_scope_lookup(
+                    self.view.scope.cast(),
+                    ffi_output::c_str(c"self"),
+                ),
                 b"scoped_identifier" => {
                     let path = self.text(node);
                     if path.is_null() {

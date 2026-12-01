@@ -8,6 +8,7 @@ use crate::go_eval::native::{
     Type, TypeView, cbm_type_builtin, cbm_type_named, cbm_type_unknown,
     view_type,
 };
+use crate::native_scope::cbm_scope_lookup;
 use crate::native_tree::{BorrowedNode as Node, RawNode};
 use crate::native_type_registry::{
     Arena, RegisteredFunc, cbm_arena_alloc, cbm_registry_lookup_func,
@@ -54,7 +55,6 @@ pub(crate) unsafe fn template_value(ty: Type) -> Option<Type> {
 
 unsafe extern "C" {
     fn cbm_php_eval_depth(ctx: *mut PhpContext) -> *mut c_int;
-    fn cbm_scope_lookup(scope: *const c_void, name: *const c_char) -> Type;
     fn cbm_arena_strdup(arena: *mut Arena, text: *const c_char) -> *mut c_char;
     fn cbm_php_first_short_function(
         ctx: *const PhpContext,
@@ -197,7 +197,10 @@ impl Eval {
             }
         } else {
             unsafe {
-                cbm_scope_lookup(self.view.scope, name.as_ptr().add(strip))
+                cbm_scope_lookup(
+                    self.view.scope.cast(),
+                    name.as_ptr().add(strip),
+                )
             }
         }
     }

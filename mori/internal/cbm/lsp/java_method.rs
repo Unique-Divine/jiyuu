@@ -3,9 +3,7 @@
 use std::ffi::{CStr, c_char, c_int};
 
 use crate::go_eval::native::{Type, TypeView, cbm_type_unknown, view_type};
-use crate::java_access::{
-    LookupView, STATIC_IMPORT, cbm_scope_lookup, cbm_type_is_unknown,
-};
+use crate::java_access::{LookupView, STATIC_IMPORT, cbm_type_is_unknown};
 use crate::java_expression::{Action, cbm_java_eval_expression_action};
 use crate::java_lambda::cbm_java_propagate_template;
 use crate::java_type_name::cbm_java_type_import_row;
@@ -13,6 +11,7 @@ use crate::java_type_node::{
     JavaContext, cbm_arena_strndup, cbm_java_named_type_name,
     cbm_java_type_node_text, java_resolve_type_name,
 };
+use crate::native_scope::cbm_scope_lookup;
 use crate::native_tree::{BorrowedNode, RawNode};
 use crate::native_type_registry::RegisteredFunc;
 
@@ -248,7 +247,7 @@ pub(crate) unsafe extern "C" fn cbm_java_eval_method_invocation(
                 let owner = java_resolve_type_name(ctx, object_name);
                 if !owner.is_null()
                     && cbm_type_is_unknown(cbm_scope_lookup(
-                        view.scope,
+                        view.scope.cast(),
                         object_name,
                     ))
                 {

@@ -16,6 +16,7 @@ use crate::native_parser::{
     RawParser, RawTree, ts_parser_delete, ts_parser_new, ts_parser_set_language,
     ts_tree_delete,
 };
+use crate::native_scope::cbm_scope_lookup_callable;
 use crate::native_tree::RawNode;
 use crate::native_type_registry::{
     Arena, TypeRegistry, cbm_arena_alloc, cbm_registry_lookup_func,
@@ -446,7 +447,9 @@ unsafe extern "C" fn scope_callable(
     name: *const c_char,
 ) -> *const c_char {
     // SAFETY: The walker lends a live name and scope.
-    unsafe { cbm_scope_lookup_callable((*context.cast::<File>()).scope, name) }
+    unsafe {
+        cbm_scope_lookup_callable((*context.cast::<File>()).scope.cast(), name)
+    }
 }
 
 unsafe extern "C" fn clear_callable(context: *mut c_void, name: *const c_char) {

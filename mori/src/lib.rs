@@ -588,6 +588,10 @@ mod rust_cargo;
 mod rust_rustdoc;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/native_scope.rs"]
+mod native_scope;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/native_type_registry.rs"]
 mod native_type_registry;
 

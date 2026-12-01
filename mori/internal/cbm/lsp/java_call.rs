@@ -4,7 +4,7 @@ use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr::null;
 
 use crate::go_cross::rows::NativeCall;
-use crate::java_access::{STATIC_IMPORT, cbm_scope_lookup, cbm_type_is_unknown};
+use crate::java_access::{STATIC_IMPORT, cbm_type_is_unknown};
 use crate::java_expression::{Action, cbm_java_eval_expression_action};
 use crate::java_method::{cbm_java_method_receiver, java_lookup_method};
 use crate::java_type_name::cbm_java_type_import_row;
@@ -12,6 +12,7 @@ use crate::java_type_node::{
     JavaContext, cbm_arena_sprintf, cbm_arena_strndup, cbm_ffi_mark_written,
     cbm_java_type_node_text, java_resolve_type_name,
 };
+use crate::native_scope::cbm_scope_lookup;
 use crate::native_tree::{BorrowedNode, RawNode};
 use crate::native_type_registry::{
     Arena, RegisteredFunc, RegisteredType, TypeRegistry,
@@ -826,7 +827,8 @@ pub(crate) unsafe extern "C" fn cbm_java_resolve_invocation(
                 let spelling = dispatch.text(object);
                 if !spelling.is_null()
                     && cbm_type_is_unknown(cbm_scope_lookup(
-                        view.scope, spelling,
+                        view.scope.cast(),
+                        spelling,
                     ))
                 {
                     let owner = java_resolve_type_name(ctx, spelling);
