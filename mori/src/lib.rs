@@ -996,6 +996,10 @@ mod ts_process_node;
 mod ts_process_file;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/ts_run.rs"]
+mod ts_run;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/ts_symbols.rs"]
 mod ts_symbols;
 

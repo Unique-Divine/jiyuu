@@ -146,7 +146,7 @@ impl Parser {
 /// C supplies a live context and its arena. A non-null text pointer borrows a
 /// NUL-terminated spelling for this call.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_php_resolve_phpdoc_type(
+pub(super) unsafe extern "C" fn cbm_php_resolve_phpdoc_type(
     ctx: *mut PhpContext,
     arena: *mut c_void,
     text: *const c_char,

@@ -5,11 +5,13 @@ use std::ptr::null_mut;
 
 use crate::ffi_output;
 use crate::native_parser::{
-    RawParser, RawTree, ts_parser_delete, ts_tree_delete,
+    ParseOptions, RawLanguage, RawParser, RawTree, cbm_parse_source,
+    ts_parser_delete, ts_parser_new, ts_parser_set_language, ts_tree_delete,
 };
 use crate::native_tree::RawNode;
-use crate::native_type_registry::{Arena, TypeRegistry};
+use crate::native_type_registry::{Arena, TypeRegistry, cbm_registry_finalize};
 use crate::rust_cargo::CargoManifest;
+use crate::rust_cross_defs::cbm_rust_cross_populate;
 use crate::rust_file_walk::cbm_rust_process_file;
 use crate::rust_imports::{cbm_rust_collect_uses, rust_lsp_add_use};
 
@@ -77,18 +79,55 @@ unsafe extern "C" {
         manifest: *const CargoManifest,
         synthetic: *mut c_void,
     );
-    fn cbm_rust_run_local_registry(run: &LocalRun, node: &RawNode);
+    fn cbm_rust_build_local_registry(
+        arena: *mut Arena,
+        registry: *mut TypeRegistry,
+        result: *mut c_void,
+        module: Name,
+        root: RawNode,
+        source: Name,
+    );
     fn cbm_rust_run_local_import(
         extraction: *const c_void,
         index: c_int,
     ) -> Import;
-    fn cbm_rust_run_cross_registry(run: &CrossRun);
-    fn cbm_rust_run_parse(
+    fn tree_sitter_rust() -> *const RawLanguage;
+    fn ts_tree_root_node(tree: *const RawTree) -> RawNode;
+}
+
+impl Parsed {
+    unsafe fn open(
         source: Name,
         length: c_int,
         cached: *mut RawTree,
-        parsed: &mut Parsed,
-    ) -> bool;
+    ) -> Option<Self> {
+        let mut parsed = Self {
+            parser: null_mut(),
+            tree: cached,
+            root: RawNode::NULL,
+        };
+        // SAFETY: The source covers length bytes and the grammar is static.
+        unsafe {
+            if parsed.tree.is_null() {
+                parsed.parser = ts_parser_new();
+                if parsed.parser.is_null() {
+                    return None;
+                }
+                ts_parser_set_language(parsed.parser, tree_sitter_rust());
+                parsed.tree = cbm_parse_source(
+                    parsed.parser,
+                    source,
+                    length as u32,
+                    ParseOptions::default(),
+                );
+                if parsed.tree.is_null() {
+                    return None;
+                }
+            }
+            parsed.root = ts_tree_root_node(parsed.tree);
+            Some(parsed)
+        }
+    }
 }
 
 impl Drop for Parsed {
@@ -109,7 +148,12 @@ impl Drop for Parsed {
 impl Run {
     /// # Safety
     /// The raw source, tree, storage, arena and registry belong to this run.
-    unsafe fn start(&self, registry: *const TypeRegistry, root: &RawNode) {
+    unsafe fn start(
+        &self,
+        registry: *const TypeRegistry,
+        root: &RawNode,
+        module: Name,
+    ) {
         // SAFETY: The native context is initialized in caller-owned storage.
         unsafe {
             rust_lsp_init(
@@ -118,7 +162,7 @@ impl Run {
                 self.source,
                 self.length,
                 registry,
-                self.module,
+                module,
                 self.resolved,
             );
             cbm_rust_run_wiring(self.context, self.manifest, self.synthetic);
@@ -139,8 +183,21 @@ impl Run {
 unsafe extern "C" fn cbm_rust_run_local(run: &LocalRun, root: &RawNode) {
     // SAFETY: All local rows, buffers, and the parsed source live through this walk.
     unsafe {
-        cbm_rust_run_local_registry(run, root);
-        run.run.start(run.registry, root);
+        let module = if run.run.module.is_null() {
+            ffi_output::c_str(c"rust")
+        } else {
+            run.run.module
+        };
+        cbm_rust_build_local_registry(
+            run.run.arena,
+            run.registry,
+            run.extraction,
+            module,
+            *root,
+            run.run.source,
+        );
+        cbm_registry_finalize(run.registry);
+        run.run.start(run.registry, root, module);
         for index in 0..run.import_count {
             let import = cbm_rust_run_local_import(run.extraction, index);
             if !import.name.is_null() && !import.path.is_null() {
@@ -164,27 +221,25 @@ unsafe extern "C" fn cbm_rust_run_cross(run: &CrossRun) {
     }
     // SAFETY: A parsed tree lends its root until this run's parse handle drops.
     unsafe {
-        let mut parsed = Parsed {
-            parser: null_mut(),
-            tree: null_mut(),
-            root: RawNode::NULL,
+        let Some(parsed) =
+            Parsed::open(run.run.source, run.run.length, run.cached_tree)
+        else {
+            return;
         };
         ffi_output::written(&parsed, 1);
-        if !cbm_rust_run_parse(
-            run.run.source,
-            run.run.length,
-            run.cached_tree,
-            &mut parsed,
-        ) {
-            return;
-        }
         let registry = if run.scratch.is_null() {
             run.registry
         } else {
-            cbm_rust_run_cross_registry(run);
+            cbm_rust_cross_populate(
+                run.scratch,
+                run.run.arena,
+                run.definitions.cast(),
+                run.definition_count,
+                run.run.module,
+            );
             run.scratch
         };
-        run.run.start(registry, &parsed.root);
+        run.run.start(registry, &parsed.root, run.run.module);
         for index in 0..run.import_count.max(0) as usize {
             let name = *run.import_names.add(index);
             if name.is_null() {

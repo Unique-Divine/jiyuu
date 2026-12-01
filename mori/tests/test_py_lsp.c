@@ -1664,6 +1664,90 @@ TEST(pylsp_namespace_lookup_root_fallback) {
                                "project.helper.run", NULL, 1);
 }
 
+TEST(pylsp_import_rebinding_and_wildcard_rows_across_registries) {
+    static const char source[] =
+        "from pkg import alias as callback\n"
+        "first = callback()\n"
+        "from pkg import replacement as callback\n"
+        "second = callback()\n"
+        "from vendor import *\n"
+        "lost = callback()\n"
+        "import pkg as p\n"
+        "last = p.alias()\n";
+    CBMLSPDef defs[] = {
+        {.qualified_name = "project.pkg.child.run", .short_name = "run", .label = "Function",
+         .def_module_qn = "project.pkg.child", .lang = CBM_LANG_PYTHON},
+        {.qualified_name = "project.pkg.alias", .short_name = "alias", .label = "PyReexport",
+         .receiver_type = "project.pkg.child", .def_module_qn = "project.pkg.__init__",
+         .method_names_str = "run", .lang = CBM_LANG_PYTHON},
+        {.qualified_name = "project.pkg.replacement", .short_name = "replacement",
+         .label = "Function", .def_module_qn = "project.pkg.__init__", .lang = CBM_LANG_PYTHON},
+    };
+    const char *names[] = {"callback", "callback", "p"};
+    const char *qns[] = {"project.pkg.alias", "project.pkg.replacement", "project.pkg"};
+    const char *first = strstr(source, "first = ") + strlen("first = ");
+    const char *second = strstr(source, "second = ") + strlen("second = ");
+    const char *last = strstr(source, "p.alias()");
+    uint32_t starts[] = {(uint32_t)(first - source), (uint32_t)(second - source),
+                         (uint32_t)(last - source)};
+    const CBMResolvedCall expected[] = {
+        {.caller_qn = "project.use", .callee_qn = "project.pkg.child.run",
+         .strategy = "lsp_callable_alias", .confidence = 0.97f, .reason = "callback",
+         .site_start_byte = starts[0], .site_end_byte = starts[0] + sizeof("callback()") - 1,
+         .kind = CBM_RESOLVED_INVOCATION, .source_origin = CBM_SOURCE_ORIGIN_RAW},
+        {.caller_qn = "project.use", .callee_qn = "project.pkg.replacement",
+         .strategy = "lsp_callable_alias", .confidence = 0.97f, .reason = "callback",
+         .site_start_byte = starts[1], .site_end_byte = starts[1] + sizeof("callback()") - 1,
+         .kind = CBM_RESOLVED_INVOCATION, .source_origin = CBM_SOURCE_ORIGIN_RAW},
+        {.caller_qn = "project.use", .callee_qn = "project.pkg.child.run",
+         .strategy = "lsp_import_alias", .confidence = 0.92f, .reason = "alias",
+         .site_start_byte = starts[2], .site_end_byte = starts[2] + sizeof("p.alias()") - 1,
+         .kind = CBM_RESOLVED_INVOCATION, .source_origin = CBM_SOURCE_ORIGIN_RAW},
+    };
+    bool matches = true;
+    for (int shared_mode = 0; shared_mode < 2; shared_mode++) {
+        for (int fail = 0; fail < 2; fail++) {
+            CBMArena owner, arena;
+            cbm_arena_init(&owner);
+            cbm_arena_init(&arena);
+            CBMTypeRegistry *registry = shared_mode ? cbm_py_build_cross_registry(&owner, defs, 3)
+                                                    : NULL;
+            CBMResolvedCallArray out = {0};
+            CBMLSPStatus status = CBM_LSP_SCOPE_FAILED;
+            cbm_py_test_module_scratch_fail_after(fail ? 0 : -1);
+            if (shared_mode && registry) {
+                status = cbm_run_py_lsp_cross_with_registry_status(
+                    &arena, source, (int)strlen(source), "project.use", registry, names, qns, 3,
+                    NULL, &out, NULL);
+            } else if (!shared_mode) {
+                status = cbm_run_py_lsp_cross_status(&arena, source, (int)strlen(source),
+                    "project.use", defs, 3, names, qns, 3, NULL, &out, NULL);
+            }
+            cbm_py_test_module_scratch_fail_after(-1);
+            if (status != CBM_LSP_COMPLETE || out.count != 3) {
+                printf("\n  Python shared=%d allocation_failure=%d: status %d, %d rows\n",
+                       shared_mode, fail, status, out.count);
+                for (int i = 0; i < out.count; i++) {
+                    const CBMResolvedCall *row = &out.items[i];
+                    printf("  %s -> %s [%s] at %u:%u\n",
+                           row->caller_qn ? row->caller_qn : "(null)",
+                           row->callee_qn ? row->callee_qn : "(null)",
+                           row->strategy ? row->strategy : "(null)",
+                           row->site_start_byte, row->site_end_byte);
+                }
+                matches = false;
+            } else {
+                for (int i = 0; i < out.count; i++)
+                    matches = check_resolved_row(&out.items[i], &expected[i]) == 0 && matches;
+            }
+            cbm_arena_destroy(&arena);
+            cbm_arena_destroy(&owner);
+        }
+    }
+    ASSERT_TRUE(matches);
+    PASS();
+}
+
 TEST(pylsp_namespace_lookup_reexport) {
     static const char source[] =
         "import pkg as p\n"
@@ -8350,6 +8434,7 @@ SUITE(py_lsp) {
     RUN_TEST(pylsp_namespace_lookup_empty);
     RUN_TEST(pylsp_namespace_lookup_package_before_root);
     RUN_TEST(pylsp_namespace_lookup_root_fallback);
+    RUN_TEST(pylsp_import_rebinding_and_wildcard_rows_across_registries);
     RUN_TEST(pylsp_namespace_lookup_reexport);
     RUN_TEST(pylsp_crossfile_classmethod_on_class_issue228);
     RUN_TEST(pylsp_crossfile_inheritance);
