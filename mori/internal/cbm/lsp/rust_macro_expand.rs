@@ -2,7 +2,6 @@
 
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr::null;
-use std::slice;
 
 use crate::ffi_output;
 use crate::lang_specs::{cbm_ts_language, lang};
@@ -15,12 +14,9 @@ use crate::node_helpers::cbm_arena_strndup;
 use crate::php_names::cbm_arena_sprintf;
 use crate::rust_call_output::cbm_rust_map_source_range;
 use crate::rust_macro_rules::{
-    Rule, Rules, cbm_rust_macro_rules_view, cbm_rust_visible_macro_definition,
-    strip_outer,
+    cbm_rust_macro_rules_view, cbm_rust_visible_macro_definition, strip_outer,
 };
-use crate::rust_macro_text::{
-    Bindings, cbm_rust_macro_match, cbm_rust_macro_substitute,
-};
+use crate::rust_macro_text::{Bindings, cbm_rust_macro_substitute};
 
 type Name = *const c_char;
 
@@ -210,62 +206,9 @@ impl State {
 }
 
 /// # Safety
-/// The rule table and definition must be borrowed from the same context.
-unsafe fn transcriber(
-    rules: &Rules,
-    definition: &Rule,
-    name: &CStr,
-    args: Option<&[u8]>,
-) -> Name {
-    // SAFETY: The context owns the rule table, captured text, and output arena.
-    unsafe {
-        let mut bindings = Bindings::empty();
-        let mut selected = None;
-        for &row in slice::from_raw_parts(*rules.rows, *rules.count as usize) {
-            let Some(row) = row.as_ref() else { continue };
-            if row.name.is_null()
-                || CStr::from_ptr(row.name) != name
-                || row.definition_start != definition.definition_start
-                || row.scope_start != definition.scope_start
-                || row.scope_end != definition.scope_end
-            {
-                continue;
-            }
-            bindings = Bindings::empty();
-            if !row.pattern.is_null()
-                && args.is_some_and(|input| {
-                    cbm_rust_macro_match(
-                        row.pattern.cast(),
-                        row.pattern_len,
-                        input.as_ptr(),
-                        input.len() as c_int,
-                        &mut bindings,
-                    )
-                })
-            {
-                selected = Some(row);
-                break;
-            }
-            selected.get_or_insert(row);
-        }
-        let Some(row) = selected
-            .filter(|row| !row.transcriber.is_null() && row.transcriber_len > 0)
-        else {
-            return null();
-        };
-        cbm_rust_macro_substitute(
-            rules.arena,
-            row.transcriber.cast(),
-            row.transcriber_len,
-            &bindings,
-        )
-    }
-}
-
-/// # Safety
 /// The resolver context and the invocation's source must stay live.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_expand_user_macro(
+pub(super) unsafe extern "C" fn cbm_rust_expand_user_macro(
     ctx: *mut c_void,
     name: Name,
     invocation: &RawNode,
@@ -285,14 +228,18 @@ unsafe extern "C" fn cbm_rust_expand_user_macro(
         else {
             return;
         };
+        if definition.transcriber.is_null() || definition.transcriber_len <= 0 {
+            return;
+        }
         let rules = cbm_rust_macro_rules_view(ctx);
-        let args = (!invocation.is_null())
-            .then(|| Node::from_root(invocation))
-            .and_then(|node| node.field(c"arguments"))
-            .map(|node| rules.text(node))
-            .filter(|text| !text.is_null())
-            .map(|text| strip_outer(CStr::from_ptr(text).to_bytes()));
-        let text = transcriber(&rules, definition, CStr::from_ptr(name), args);
+        // The pinned grammar has an unlabeled token tree. Keep the first
+        // visible rule and the empty bindings used by the old fallback.
+        let text = cbm_rust_macro_substitute(
+            rules.arena,
+            definition.transcriber.cast(),
+            definition.transcriber_len,
+            &Bindings::empty(),
+        );
         if text.is_null()
             || cbm_rust_macro_memo_seen(ctx, 3, name, text, depth == 0)
         {
@@ -310,7 +257,7 @@ unsafe extern "C" fn cbm_rust_expand_user_macro(
 /// # Safety
 /// The resolver context and the invocation's source must stay live.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_resolve_macro_args(
+pub(super) unsafe extern "C" fn cbm_rust_resolve_macro_args(
     ctx: *mut c_void,
     invocation: &RawNode,
 ) {
@@ -366,34 +313,5 @@ unsafe extern "C" fn cbm_rust_resolve_macro_args(
                 length: inner.len() as u32,
             },
         );
-    }
-}
-
-/// # Safety
-/// All token nodes and the resolver context must belong to the same live file.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_walk_macro_tokens(
-    ctx: *mut c_void,
-    root: &RawNode,
-) {
-    /// # Safety
-    /// The context and borrowed token tree must stay live.
-    unsafe fn walk(ctx: *mut c_void, node: Node<'_>) {
-        // SAFETY: Every child lives in the original macro's token tree.
-        unsafe {
-            match node.kind().to_bytes() {
-                b"call_expression" | b"macro_invocation"
-                | b"field_expression" => resolve(ctx, node),
-                _ => {
-                    for child in node.children() {
-                        walk(ctx, child);
-                    }
-                }
-            }
-        }
-    }
-    if !root.is_null() {
-        // SAFETY: The caller lends a node from the live native tree.
-        unsafe { walk(ctx, Node::from_root(root)) };
     }
 }

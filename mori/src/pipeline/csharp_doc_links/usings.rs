@@ -2,7 +2,7 @@
 
 mod index;
 
-use std::ffi::{CStr, c_char, c_int, c_void};
+use std::ffi::{CStr, c_char, c_int};
 use std::ptr::NonNull;
 use std::slice;
 
@@ -21,18 +21,17 @@ struct UsingId {
 }
 
 #[repr(C)]
-struct Postings {
+pub(super) struct Postings {
     names: *const NameScope,
     name_count: usize,
     namespaces: *const UsingId,
-    namespace_count: usize,
+    pub(super) namespace_count: usize,
     entities: *const UsingId,
-    entity_count: usize,
+    pub(super) entity_count: usize,
 }
 
 #[repr(C)]
-struct Operations {
-    visit: unsafe extern "C" fn(*mut c_void, c_int) -> bool,
+pub(super) struct Operations {
     allocate: unsafe extern "C" fn(usize) -> *mut c_int,
     release: unsafe extern "C" fn(*mut c_int),
     work: Option<unsafe extern "C" fn(u64)>,
@@ -214,20 +213,14 @@ fn visit_indexed(
     true
 }
 
-// The optional postings are supplied only when both C indexes are ready.
-// Each ID belongs to the caller's directive array. Returning false from
-// visit stops traversal once resolution has a decisive result.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_cs_doclink_visit_usings(
-    postings: *const Postings,
+pub(super) fn visit_usings(
+    postings: Option<&Postings>,
     name: *const c_char,
     count: c_int,
-    ops: *const Operations,
-    data: *mut c_void,
+    ops: &Operations,
+    mut visit: impl FnMut(c_int) -> bool,
 ) {
-    let ops = unsafe { &*ops };
-    let mut visit = |id| unsafe { (ops.visit)(data, id) };
-    if let Some(postings) = unsafe { postings.as_ref() } {
+    if let Some(postings) = postings {
         let name = unsafe { CStr::from_ptr(name) }.to_bytes();
         if visit_indexed(postings, name, count, ops, &mut visit) {
             return;

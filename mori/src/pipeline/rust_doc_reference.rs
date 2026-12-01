@@ -8,7 +8,7 @@ use super::rust_doc_path::{Entity, ITEM};
 
 const MAX_SEGMENTS: usize = 16;
 const SEGMENT_CAPACITY: usize = 96;
-const FILE_LINK: u16 = 1;
+pub(crate) const FILE_LINK: u16 = 1;
 const IMPL: u8 = 4;
 const GRAPH_GAP: c_int = 5;
 const UNPARSEABLE: c_int = 6;
@@ -18,11 +18,11 @@ type Name = *const c_char;
 #[repr(C)]
 pub(crate) struct DocLink {
     pub(super) source_qn: Name,
-    pub(super) raw: Name,
+    pub(crate) raw: Name,
     pub(super) line: u32,
-    pub(super) def_line: u32,
+    pub(crate) def_line: u32,
     pub(super) syntax: u16,
-    pub(super) flags: u16,
+    pub(crate) flags: u16,
 }
 
 #[repr(C)]

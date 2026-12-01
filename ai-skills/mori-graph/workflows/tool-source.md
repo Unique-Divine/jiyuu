@@ -26,7 +26,7 @@ Then ask the graph: "who calls `find_route_handler`", "trace
 | `src/discover/language.c` | File extensions per language (`.graphqls`) |
 | `internal/cbm/extract_defs.c` | Schema types, fields, return types, `@deprecated` |
 | `internal/cbm/extract_calls.c` | Operation text from call arguments and constants |
-| `internal/cbm/service_patterns.c` | Client library names; operation parser and field paths |
+| `internal/cbm/service_patterns.rs` | Client library names, operation parser, and field paths |
 | `src/pipeline/pass_route_nodes.c` | Server Route discovery and C graph adapter |
 | `src/pipeline/graphql_ffi.rs`, `gqlgen.rs`, `route_writer.rs` | GraphQL Route planning, resolver selection, and metadata |
 | `src/pipeline/pass_parallel.c`, `pass_calls.c` | Client `GRAPHQL_CALLS` edges (large and small repos) |

@@ -9,16 +9,21 @@ use crate::go_eval::native::{
 use crate::native_tree::RawNode;
 use crate::native_type_registry::Arena as NativeArena;
 use crate::node_helpers::cbm_node_text;
+use crate::ts_eval_memo::{EvalMemo, memo_get, memo_put};
 use crate::ts_relater::{
     FUNC, NAMED, Shape, TEMPLATE, TYPE_PARAM, ViewType, terminated,
 };
 use crate::ts_type_text::ffi::{
     cbm_type_template, cbm_type_tuple, cbm_type_union, mark_written,
 };
+use crate::ts_work_budget::{
+    charge_expression, degraded_evaluations, record_degraded_evaluation,
+};
 
 const BUILTIN: u32 = 9;
 const MAX_OBJECT_FIELDS: usize = 31;
 const MAX_INFER_ARGS: usize = 7;
+const MAX_EVAL_DEPTH: c_int = 64;
 
 type Arena = *mut c_void;
 type Native = *mut c_void;
@@ -66,6 +71,12 @@ struct Input {
     class: *const c_char,
     registry: *const c_void,
     debug: bool,
+}
+
+#[repr(C)]
+struct EvalState {
+    memo: *mut *mut EvalMemo,
+    depth: *mut c_int,
 }
 
 struct Context<'a> {
@@ -277,8 +288,9 @@ impl Context<'_> {
                         unknown()
                     }
                 }
-                b"parenthesized_expression" | b"non_null_expression" => self
-                    .eval(node.named_children().next().unwrap_or(RawNode::NULL)),
+                b"parenthesized_expression" | b"non_null_expression" => {
+                    self.eval(node.named_child(0).unwrap_or(RawNode::NULL))
+                }
                 b"as_expression"
                 | b"satisfies_expression"
                 | b"type_assertion" => {
@@ -353,9 +365,8 @@ impl Context<'_> {
                     returns
                 }
                 b"await_expression" => {
-                    let ty = self.eval(
-                        node.named_children().next().unwrap_or(RawNode::NULL),
-                    );
+                    let ty =
+                        self.eval(node.named_child(0).unwrap_or(RawNode::NULL));
                     let shape = self.view(ty);
                     if shape.kind == TEMPLATE
                         && shape.name().is_some_and(|name| name == c"Promise")
@@ -432,14 +443,40 @@ impl Context<'_> {
     }
 }
 
-/// # Safety
-/// C lends a live resolver, expression tree, source buffer, and callbacks for
-/// the entire evaluation. The result borrows the file arena or shared registry.
+/// The resolver lends the input, callbacks, live node, and initialized state
+/// slots. Recursive evaluation may update those same slots.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_ts_eval_expression(
+unsafe extern "C" fn cbm_rust_ts_eval_expression_guarded(
     input: &Input,
     ops: &Operations,
     node: RawNode,
+    state: &EvalState,
+    warn: unsafe extern "C" fn(),
 ) -> Type {
-    Context { input, ops }.expression(node)
+    if node.is_null() {
+        return unknown();
+    }
+    // SAFETY: The resolver lends live slots. Read each value separately so
+    // no mutable reference to a slot spans a recursive callback.
+    unsafe {
+        let id = node.identity();
+        let cached = memo_get(state.memo.read(), id);
+        if !cached.is_null() {
+            return cached;
+        }
+        let depth = state.depth.read();
+        if depth > MAX_EVAL_DEPTH || !charge_expression(warn) {
+            record_degraded_evaluation();
+            return unknown();
+        }
+        state.depth.write(depth + 1);
+        let degraded = degraded_evaluations();
+        let result = Context { input, ops }.expression(node);
+        state.depth.write(state.depth.read() - 1);
+        // A descendant that hit a limit may have produced an incomplete type.
+        if !result.is_null() && degraded_evaluations() == degraded {
+            memo_put(input.arena.cast(), state.memo, id, result);
+        }
+        result
+    }
 }

@@ -19,31 +19,37 @@ use crate::native_type_registry::{
 };
 use crate::resolver::SourceSite;
 
-const INVOCATION: u32 = 0;
+pub(crate) const INVOCATION: u32 = 0;
+const CALL_REFERENCE: u32 = 1;
+const UNKNOWN_SITE: SourceSite = SourceSite {
+    start: 0,
+    end: 0,
+    origin: 0,
+};
 const IMPORT_TYPE: c_int = 0;
 const IMPORT_ON_DEMAND: c_int = 2;
 
 #[repr(C)]
-struct CallArray {
+pub(crate) struct CallArray {
     items: *mut NativeCall,
     count: c_int,
     _capacity: c_int,
 }
 
 #[repr(C)]
-struct CallSink {
-    arena: *mut Arena,
-    registry: *const TypeRegistry,
+pub(crate) struct CallSink {
+    pub(crate) arena: *mut Arena,
+    pub(crate) registry: *const TypeRegistry,
     output: *mut CallArray,
     caller: *const c_char,
 }
 
 #[repr(C)]
-struct DispatchView {
-    sink: CallSink,
-    scope: *const c_void,
-    class: *const c_char,
-    superclass: *const c_char,
+pub(crate) struct DispatchView {
+    pub(crate) sink: CallSink,
+    pub(crate) scope: *const c_void,
+    pub(crate) class: *const c_char,
+    pub(crate) superclass: *const c_char,
     enclosing: *const *const c_char,
     enclosing_depth: c_int,
     import_names: *const *const c_char,
@@ -72,9 +78,14 @@ struct DispatchType {
 }
 
 #[repr(C)]
-struct DispatchFunc {
-    name: *const c_char,
+pub(crate) struct DispatchFunc {
+    pub(crate) name: *const c_char,
     receiver: *const c_char,
+}
+
+#[repr(C)]
+struct PrefixIter {
+    _opaque: [u8; 0],
 }
 
 unsafe extern "C" {
@@ -83,16 +94,60 @@ unsafe extern "C" {
         registry: *const TypeRegistry,
         i: c_int,
     ) -> DispatchType;
-    fn cbm_java_dispatch_func(row: *const RegisteredFunc) -> DispatchFunc;
+    pub(crate) fn cbm_java_dispatch_func(
+        row: *const RegisteredFunc,
+    ) -> DispatchFunc;
     fn cbm_java_registry_project_prefix_exists(
         base: *const TypeRegistry,
         prefix: *const c_char,
     ) -> bool;
+    fn cbm_java_registry_fallback(
+        registry: *const TypeRegistry,
+    ) -> *const TypeRegistry;
+    fn cbm_registry_types_with_qn_prefix(
+        registry: *const TypeRegistry,
+        prefix: *const c_char,
+        direct_only: bool,
+        scratch: *mut Arena,
+        iter: *mut PrefixIter,
+    ) -> bool;
+    fn cbm_qn_prefix_iter_next(iter: *mut PrefixIter) -> c_int;
     fn cbm_java_push_call(
         out: *mut CallArray,
         arena: *mut Arena,
         call: &NativeCall,
     );
+}
+
+/// # Safety
+/// C lends a live registry chain, an optional terminated prefix, and native
+/// storage for the scratch arena and iterator.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_java_registry_project_prefix_exists_rust(
+    mut registry: *const TypeRegistry,
+    prefix: *const c_char,
+    scratch: *mut Arena,
+    iter: *mut PrefixIter,
+) -> bool {
+    // SAFETY: The iterator yields in-range rows of the current registry.
+    let mut project = false;
+    unsafe {
+        while !registry.is_null() && !project {
+            if cbm_registry_types_with_qn_prefix(
+                registry, prefix, true, scratch, iter,
+            ) {
+                let mut row = cbm_qn_prefix_iter_next(iter);
+                while row >= 0 && !project {
+                    project =
+                        cbm_java_dispatch_type_at(registry, row).is_project;
+                    row = cbm_qn_prefix_iter_next(iter);
+                }
+            }
+            // Each iterator sees only one layer.
+            registry = cbm_java_registry_fallback(registry);
+        }
+    }
+    project
 }
 
 fn short_name(name: &[u8]) -> &[u8] {
@@ -117,6 +172,32 @@ unsafe fn names<'a>(
 }
 
 impl CallSink {
+    pub(crate) fn count(&self) -> c_int {
+        if self.output.is_null() {
+            -1
+        } else {
+            // SAFETY: The sink borrows the native array through the walk.
+            unsafe { (*self.output).count }
+        }
+    }
+
+    pub(crate) fn stamp_since(&self, first: c_int, node: BorrowedNode<'_>) {
+        let out = self.output;
+        if out.is_null() || first < 0 {
+            return;
+        }
+        let range = node.range();
+        // SAFETY: The native array lends its initialized rows, and the node
+        // and their byte offsets refer to the same source buffer.
+        unsafe {
+            for i in first..(*out).count {
+                let row = (*out).items.add(i as usize);
+                (*row).site.start = range.start as u32;
+                (*row).site.end = range.end as u32;
+            }
+        }
+    }
+
     fn callee_is_external(&self, callee: &CStr) -> bool {
         if self.registry.is_null() {
             return false;
@@ -152,6 +233,7 @@ impl CallSink {
         confidence: f32,
         reason: *const c_char,
         kind: u32,
+        site: SourceSite,
     ) {
         let row = NativeCall {
             caller: self.caller,
@@ -160,11 +242,7 @@ impl CallSink {
             confidence,
             reason,
             kind,
-            site: SourceSite {
-                start: 0,
-                end: 0,
-                origin: 0,
-            },
+            site,
             signature: null(),
         };
         // SAFETY: The native arena and output array outlive this push.
@@ -172,7 +250,7 @@ impl CallSink {
         unsafe { cbm_java_push_call(self.output, self.arena, &row) };
     }
 
-    fn resolved(
+    pub(crate) fn resolved(
         &self,
         callee: *const c_char,
         strategy: &CStr,
@@ -190,7 +268,14 @@ impl CallSink {
         } else {
             strategy
         };
-        self.push(callee, strategy.as_ptr(), confidence, null(), kind);
+        self.push(
+            callee,
+            strategy.as_ptr(),
+            confidence,
+            null(),
+            kind,
+            UNKNOWN_SITE,
+        );
     }
 
     fn unresolved(&self, spelling: *const c_char, reason: &CStr, kind: u32) {
@@ -208,10 +293,50 @@ impl CallSink {
             0.0,
             reason.as_ptr(),
             kind,
+            UNKNOWN_SITE,
         );
     }
 
-    fn qualified(
+    pub(crate) fn reference(
+        &self,
+        callee: *const c_char,
+        outcome: Result<&'static CStr, &'static CStr>,
+        node: BorrowedNode<'_>,
+    ) {
+        if self.output.is_null() || self.caller.is_null() {
+            return;
+        }
+        let (callee, strategy, confidence, reason) = match outcome {
+            Ok(strategy) if !callee.is_null() => {
+                (callee, strategy, 0.90, null())
+            }
+            Ok(_) => return,
+            Err(reason) => {
+                let spelling = if callee.is_null() {
+                    c"?".as_ptr()
+                } else {
+                    callee
+                };
+                (spelling, c"lsp_unresolved", 0.0, reason.as_ptr())
+            }
+        };
+        let range = node.range();
+        let site = SourceSite {
+            start: range.start as u32,
+            end: range.end as u32,
+            origin: 0,
+        };
+        self.push(
+            callee,
+            strategy.as_ptr(),
+            confidence,
+            reason,
+            CALL_REFERENCE,
+            site,
+        );
+    }
+
+    pub(crate) fn qualified(
         &self,
         owner: *const c_char,
         name: *const c_char,
@@ -219,67 +344,6 @@ impl CallSink {
         // SAFETY: Both names are live C strings and the result is arena-owned.
         unsafe {
             cbm_arena_sprintf(self.arena.cast(), c"%s.%s".as_ptr(), owner, name)
-        }
-    }
-}
-
-/// # Safety
-///
-/// The native context lends its output and registry, and all strings stay
-/// live for that output. A null callee suppresses emission.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_java_emit_resolved(
-    sink: &CallSink,
-    callee: *const c_char,
-    strategy: *const c_char,
-    confidence: f32,
-    kind: u32,
-) {
-    // SAFETY: The native caller supplies a static strategy string.
-    sink.resolved(
-        callee,
-        unsafe { CStr::from_ptr(strategy) },
-        confidence,
-        kind,
-    );
-}
-
-/// # Safety
-///
-/// The native context lends its output, and any non-null strings remain
-/// live for that output. The reason must be non-null.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_java_emit_unresolved(
-    sink: &CallSink,
-    spelling: *const c_char,
-    reason: *const c_char,
-    kind: u32,
-) {
-    // SAFETY: The native caller supplies a static reason string.
-    sink.unresolved(spelling, unsafe { CStr::from_ptr(reason) }, kind);
-}
-
-/// # Safety
-///
-/// A non-null output points to the native call array, and the node is from
-/// the live source tree.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_java_stamp_calls(
-    out: *mut CallArray,
-    first: c_int,
-    site: &RawNode,
-) {
-    if out.is_null() || first < 0 {
-        return;
-    }
-    // SAFETY: The native array lends its initialized rows, and the node
-    // and their byte offsets refer to the same source buffer.
-    unsafe {
-        let range = BorrowedNode::from_root(site).range();
-        for i in first..(*out).count {
-            let row = (*out).items.add(i as usize);
-            (*row).site.start = range.start as u32;
-            (*row).site.end = range.end as u32;
         }
     }
 }
@@ -692,7 +756,7 @@ impl Dispatch<'_> {
 /// C lends the live context and its dispatch view. The call node belongs
 /// to the live source tree.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_java_resolve_invocation(
+pub(crate) unsafe extern "C" fn cbm_java_resolve_invocation(
     ctx: *mut JavaContext,
     view: &DispatchView,
     call: &RawNode,
