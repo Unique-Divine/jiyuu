@@ -1,5 +1,6 @@
 //! Validate a closure repair and hand its closed stage to the shared publisher.
 
+use crate::index_manifest::{FileHash, cbm_pipeline_free_semantic_manifest};
 use std::ffi::{c_char, c_int, c_void};
 use std::ptr;
 
@@ -10,11 +11,6 @@ struct ClosurePublish {
 
 #[repr(C)]
 struct Pipeline {
-    _opaque: [u8; 0],
-}
-
-#[repr(C)]
-struct FileHash {
     _opaque: [u8; 0],
 }
 
@@ -56,10 +52,6 @@ unsafe extern "C" {
         fresh: *const FileHash,
         fresh_count: c_int,
     ) -> bool;
-    fn cbm_pipeline_free_semantic_manifest(
-        manifest: *mut FileHash,
-        count: c_int,
-    );
     fn cbm_store_close(store: *mut c_void);
     fn cbm_log(level: c_int, message: *const c_char, ...);
 }

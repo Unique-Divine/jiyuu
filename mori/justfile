@@ -54,7 +54,7 @@ test-closure-driver:
     scratch="$(mktemp -d)"
     trap 'rm -rf "$scratch"' EXIT
     rustc --edition=2024 --crate-type=staticlib -D warnings \
-        -o "$scratch/libclosure_publish.a" src/pipeline/closure_publish.rs
+        -o "$scratch/libclosure_publish.a" tests/closure_publish_driver.rs
     "${CC:-cc}" -std=c11 -Wall -Wextra -Werror tests/closure_publish_driver.c \
         "$scratch/libclosure_publish.a" -ldl -lpthread -lm -o "$scratch/closure-handoff"
     "$scratch/closure-handoff"
