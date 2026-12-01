@@ -2875,8 +2875,20 @@ extend type Query {
         rust.iter().map(|row| row.0.as_str()).collect::<Vec<_>>(),
         ["cafe", "later", "old", "schema.graphqls"]
     );
-    assert!(rust[0].1.contains("café"), "{rust:?}");
-    assert!(rust[2].1.contains("[String!]!"), "{rust:?}");
+    let field_props = |row: usize| -> Value {
+        serde_json::from_str(&rust[row].1).expect("field properties")
+    };
+    let cafe = field_props(0);
+    assert_eq!(cafe["return_type"], "String");
+    assert_eq!(cafe["deprecated"], "true");
+    assert_eq!(cafe["deprecation_reason"], "café");
+    let later = field_props(1);
+    assert_eq!(later["return_type"], "Int");
+    assert!(later.get("deprecated").is_none(), "{later}");
+    let old = field_props(2);
+    assert_eq!(old["return_type"], "[String!]!");
+    assert_eq!(old["deprecated"], "true");
+    assert_eq!(old["deprecation_reason"], "Use \"new\"");
     let module: Value =
         serde_json::from_str(&rust[3].1).expect("module properties");
     assert_eq!(module["graphql_schema_defined"], "true");

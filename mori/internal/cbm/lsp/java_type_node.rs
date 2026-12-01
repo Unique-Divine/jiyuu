@@ -145,7 +145,8 @@ impl TypeParser {
     }
 
     fn generic(&self, node: BorrowedNode<'_>) -> Type {
-        let mut children = node.named_children();
+        let mut children =
+            node.indexed_children().filter(|child| child.is_named());
         let base = self.parse(children.next());
         // SAFETY: The base and its name live for the arena borrow. The template
         // constructor copies exactly the initialized arguments before returning.
@@ -160,7 +161,11 @@ impl TypeParser {
                 .next()
                 .filter(|node| node.kind() == c"type_arguments")
             {
-                for arg in arguments.named_children().take(MAX_TYPE_ARGUMENTS) {
+                for arg in arguments
+                    .indexed_children()
+                    .filter(|child| child.is_named())
+                    .take(MAX_TYPE_ARGUMENTS)
+                {
                     args[count] = self.parse(Some(arg));
                     count += 1;
                 }

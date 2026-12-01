@@ -44,14 +44,18 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_parse_type_node(
         let kind = node.kind().to_bytes();
         match kind {
             b"type" => {
-                if let Some(child) = node.named_children().next() {
+                if let Some(child) =
+                    node.indexed_children().find(|child| child.is_named())
+                {
                     node = child;
                 } else {
                     break false;
                 }
             }
             b"nullable_type" | b"non_nullable_type" | b"parenthesized_type" => {
-                let Some(child) = node.named_children().next() else {
+                let Some(child) =
+                    node.indexed_children().find(|child| child.is_named())
+                else {
                     return unsafe { cbm_type_unknown() };
                 };
                 node = child;

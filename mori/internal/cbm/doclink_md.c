@@ -1338,6 +1338,11 @@ static bool md_line_lists(md_scan_t *s) {
         char c = s->buf[i];
         bool ok = true;
         switch (c) {
+        case '\\':
+            if (i + SKIP_ONE < s->len && strchr("\\[]", s->buf[i + SKIP_ONE])) {
+                i++;
+            }
+            break;
         case '[':
             ok = md_push_int(&s->stack, i);
             break;

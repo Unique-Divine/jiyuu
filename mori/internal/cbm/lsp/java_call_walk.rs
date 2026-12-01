@@ -154,16 +154,15 @@ unsafe fn walk(
     arena: *mut Arena,
     scope: *mut Scope,
     depth: *mut c_int,
-    limit: c_int,
     node: BorrowedNode<'_>,
 ) {
     // SAFETY: All frames share the same live depth slot.
     unsafe {
-        if *depth >= limit {
+        if *depth >= MAX_WALK_DEPTH {
             return;
         }
         *depth += 1;
-        walk_node(ctx, arena, scope, depth, limit, node);
+        walk_node(ctx, arena, scope, depth, node);
         *depth -= 1;
     }
 }
@@ -174,13 +173,12 @@ unsafe fn walk_node(
     arena: *mut Arena,
     scope: *mut Scope,
     depth: *mut c_int,
-    limit: c_int,
     node: BorrowedNode<'_>,
 ) {
     // SAFETY: The context and tree outlive resolution, and the scope slot
     // stays raw while nested callbacks may mutate it.
     unsafe {
-        let child = move |node| walk(ctx, arena, scope, depth, limit, node);
+        let child = move |node| walk(ctx, arena, scope, depth, node);
         let kind = node.kind();
         match kind.to_bytes() {
             b"method_reference" => {
@@ -278,7 +276,6 @@ pub(crate) unsafe extern "C" fn cbm_java_resolve_calls_in_node(
             state.arena,
             state.scope,
             state.depth,
-            MAX_WALK_DEPTH,
             BorrowedNode::from_root(node),
         );
     }
