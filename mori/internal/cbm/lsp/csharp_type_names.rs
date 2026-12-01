@@ -475,13 +475,14 @@ impl TypeNames<'_> {
                 };
             }
             let target_base = target_bare.map_or(using.target, CStr::as_ptr);
-            // SAFETY: `suffix` is a tail of `bare`, followed by the same NUL.
+            // SAFETY: The matched prefix puts the offset at the dot in the
+            // full NUL-terminated `bare` string.
             let candidate = unsafe {
                 cbm_arena_sprintf(
                     self.view.arena,
                     c"%s%s".as_ptr(),
                     target_base,
-                    suffix.as_ptr().cast::<c_char>(),
+                    bare.as_ptr().add(alias.count_bytes()),
                 )
             };
             if self.registered(candidate) {
