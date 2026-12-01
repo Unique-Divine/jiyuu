@@ -6,7 +6,7 @@ use std::ptr;
 use crate::go_eval::native::Type;
 use crate::native_tree::RawNode;
 use crate::native_type_registry::{
-    Arena, RegisteredType, TypeRegistry, cbm_arena_alloc,
+    Arena, RegisteredType, TypeRegistry, cbm_arena_alloc, cbm_arena_strdup,
 };
 use crate::php_class_refinement::collect_class_fields;
 use crate::php_doc_class::cbm_php_own_type;
@@ -36,7 +36,6 @@ struct FieldView {
 
 unsafe extern "C" {
     fn cbm_php_field_view(row: *const RegisteredType) -> FieldView;
-    fn cbm_arena_strdup(arena: *mut Arena, text: *const c_char) -> *mut c_char;
     fn cbm_ffi_mark_written(address: *const c_void, size: usize);
     fn cbm_php_set_registered_fields(
         row: *mut RegisteredType,

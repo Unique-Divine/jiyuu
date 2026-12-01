@@ -8,8 +8,7 @@ use crate::java_file_defs::{
     arena_list, cbm_java_add_file_func, cbm_java_add_file_type,
     cbm_java_file_signature_params, java_parse_signature_text, nonempty,
 };
-use crate::java_type_node::cbm_arena_strndup;
-use crate::native_type_registry::{Arena, TypeRegistry};
+use crate::native_type_registry::{Arena, TypeRegistry, cbm_arena_strndup};
 
 type Names = *const *const c_char;
 

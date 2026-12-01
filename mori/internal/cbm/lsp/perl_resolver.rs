@@ -6,8 +6,9 @@ use std::ptr::null;
 
 use crate::native_tree::{BorrowedNode, RawNode};
 use crate::native_type_registry::{
-    Arena, RegisteredFunc, TypeRegistry, cbm_registry_lookup_func,
-    cbm_registry_lookup_method, cbm_registry_lookup_symbol,
+    Arena, RegisteredFunc, TypeRegistry, cbm_arena_strndup,
+    cbm_registry_lookup_func, cbm_registry_lookup_method,
+    cbm_registry_lookup_symbol,
 };
 use crate::perl_packages::Packages;
 
@@ -32,11 +33,6 @@ struct FuncInfo {
 
 unsafe extern "C" {
     fn cbm_ffi_mark_written(address: *const c_void, size: usize);
-    fn cbm_arena_strndup(
-        arena: *mut c_void,
-        text: *const c_char,
-        len: usize,
-    ) -> *mut c_char;
     fn cbm_perl_lsp_func_info(func: *const RegisteredFunc) -> FuncInfo;
     fn cbm_perl_lsp_push_call(
         arena: *mut Arena,

@@ -5,7 +5,7 @@ use crate::ffi_output;
 use crate::native_hash_table::{
     HashTable, cbm_ht_create, cbm_ht_free, cbm_ht_get, cbm_ht_set,
 };
-use crate::native_type_registry::{Arena, cbm_arena_alloc};
+use crate::native_type_registry::{Arena, cbm_arena_alloc, cbm_arena_strdup};
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::io::Write;
 use std::ptr;
@@ -48,7 +48,6 @@ struct StepApi {
 }
 
 unsafe extern "C" {
-    fn cbm_arena_strdup(arena: *mut Arena, key: *const c_char) -> *mut c_char;
     fn cbm_arena_init_lazy(arena: *mut Arena, block_size: usize);
     fn cbm_arena_destroy(arena: *mut Arena);
 }

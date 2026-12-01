@@ -11,6 +11,7 @@ mod validation;
 
 use super::NAME_CAPACITY;
 use crate::{ffi_output, native_graph_buffer::Node};
+use files::ScopeRead;
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::{ptr, slice};
 
@@ -119,15 +120,6 @@ struct TypeParameter {
 }
 
 #[repr(C)]
-struct Reader {
-    work: *mut c_void,
-    alloc: unsafe extern "C" fn(*mut c_void, usize) -> *mut c_void,
-    declare_namespace:
-        unsafe extern "C" fn(*mut c_void, c_int, *const c_char) -> c_int,
-    quarantine: unsafe extern "C" fn(*mut c_void, *const c_char) -> bool,
-}
-
-#[repr(C)]
 #[derive(Clone, Copy)]
 pub(super) struct Tables {
     regions: *mut Region,
@@ -152,10 +144,9 @@ struct Rows<T> {
 }
 
 impl<T> Rows<T> {
-    fn new(reader: &Reader, capacity: usize) -> Option<Self> {
+    fn new(reader: &ScopeRead<'_>, capacity: usize) -> Option<Self> {
         let size = capacity.checked_mul(size_of::<T>())?;
-        // SAFETY: The reader allocates aligned storage in the index arena.
-        let data = unsafe { (reader.alloc)(reader.work, size) }.cast::<T>();
+        let data = reader.allocate(size).cast::<T>();
         if data.is_null() {
             return None;
         }
@@ -192,11 +183,10 @@ struct ScopeText<'a> {
 }
 
 impl<'a> ScopeText<'a> {
-    fn new(reader: &Reader, blob: &'a CStr) -> Option<Self> {
+    fn new(reader: &ScopeRead<'_>, blob: &'a CStr) -> Option<Self> {
         let input = blob.to_bytes();
         let size = input.len() + 1;
-        // SAFETY: The allocation is independent of the caller's input string.
-        let strings = unsafe { (reader.alloc)(reader.work, size) }.cast::<u8>();
+        let strings = reader.allocate(size).cast::<u8>();
         if strings.is_null() {
             return None;
         }
@@ -285,7 +275,7 @@ fn lines(input: &[u8]) -> impl Iterator<Item = &[u8]> + Clone {
         .split(|&b| b == b'\n')
 }
 
-fn read_scope(reader: &Reader, blob: &CStr) -> Option<Tables> {
+fn read_scope(reader: &ScopeRead<'_>, blob: &CStr) -> Option<Tables> {
     let text = ScopeText::new(reader, blob)?;
     let mut records = lines(text.input);
     if records.next()? != b"cs1" {
@@ -328,18 +318,13 @@ fn read_scope(reader: &Reader, blob: &CStr) -> Option<Tables> {
                     return None;
                 }
                 let parent_namespace = regions.as_slice()[parent].namespace;
-                // SAFETY: The parent exists in the C namespace table. The
-                // callback borrows the NUL-terminated path for this call.
-                let namespace = unsafe {
-                    (reader.declare_namespace)(
-                        reader.work,
-                        parent_namespace,
-                        text.string(path),
-                    )
-                };
-                if namespace < 0 {
-                    return None;
-                }
+                // SAFETY: ScopeText stores each field as a NUL-terminated string.
+                let path = unsafe { CStr::from_ptr(text.string(path)) };
+                let namespace = reader.transaction.publish_namespace(
+                    parent_namespace,
+                    path,
+                    reader.test,
+                )?;
                 regions.push(Region {
                     parent: parent as c_int,
                     namespace,
@@ -457,15 +442,12 @@ fn read_scope(reader: &Reader, blob: &CStr) -> Option<Tables> {
             }
             b'Q' => {
                 let [name] = fields(line)?;
-                // SAFETY: The callback borrows the NUL-terminated name, which
-                // the C index copies if it needs to record it.
-                if name.is_empty()
-                    || !unsafe {
-                        (reader.quarantine)(reader.work, text.string(name))
-                    }
-                {
+                if name.is_empty() {
                     return None;
                 }
+                reader
+                    .transaction
+                    .quarantine(text.string(name), reader.test)?;
             }
             _ => return None,
         }

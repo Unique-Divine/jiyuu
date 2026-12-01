@@ -234,14 +234,19 @@ fn assert_calls(
                 callee: row.get(5).unwrap(),
                 edge: row.get(7).unwrap(),
             };
-            // CALL_REFERENCE edges carry no line.
             let line = row.get::<_, Option<i64>>(6).unwrap();
-            let line = line.map(|line| usize::try_from(line).unwrap());
-            if let (Some(line), Some(lines)) = (line, expected.get(&call)) {
-                assert!(
-                    lines.contains(&line),
-                    "{call:?}: line {line}, expected {lines:?}"
-                );
+            if call.edge == "CALLS" {
+                let line =
+                    line.unwrap_or_else(|| panic!("{call:?}: missing line"));
+                let line = usize::try_from(line).unwrap();
+                if let Some(lines) = expected.get(&call) {
+                    assert!(
+                        lines.contains(&line),
+                        "{call:?}: line {line}, expected {lines:?}"
+                    );
+                }
+            } else {
+                assert_eq!(line, None, "{call:?}: reference has a line");
             }
             actual.push(call);
         }

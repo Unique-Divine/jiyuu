@@ -4,7 +4,7 @@ use std::ffi::{c_char, c_int, c_void};
 use std::ptr;
 
 use crate::go_eval::native::Type;
-use crate::native_type_registry::{Arena, cbm_arena_alloc};
+use crate::native_type_registry::{Arena, cbm_arena_alloc, cbm_arena_strdup};
 use crate::php_resolver::native::PhpContext;
 
 #[repr(C)]
@@ -17,7 +17,6 @@ struct Aliases {
 }
 
 unsafe extern "C" {
-    fn cbm_arena_strdup(arena: *mut Arena, text: *const c_char) -> *mut c_char;
     fn cbm_ffi_mark_written(address: *const c_void, size: usize);
     fn cbm_php_doc_alias_table(ctx: *const PhpContext) -> Aliases;
     fn cbm_php_write_doc_alias_table(ctx: *mut PhpContext, aliases: &Aliases);

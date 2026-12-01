@@ -92,6 +92,32 @@ TEST(sem_tokenize_abbrev_expansion) {
     PASS();
 }
 
+#if defined(CBM_MEM_TEST_API) && CBM_MEM_TEST_API
+extern size_t mori_sem_test_tokenize_ctx(void *data, void (*push)(void *, const char *));
+
+typedef struct {
+    size_t count;
+    bool all_ctx;
+} sem_token_capture_t;
+
+static void sem_capture_ctx(void *data, const char *token) {
+    sem_token_capture_t *capture = data;
+    capture->count++;
+    capture->all_ctx = capture->all_ctx && strcmp(token, "ctx") == 0;
+}
+
+TEST(sem_rust_tokenize_skips_failed_expansion) {
+    sem_token_capture_t capture = {.all_ctx = true};
+    cbm_mem_test_fail_alloc_size(CBM_MEM_CLASS_SEMANTIC, sizeof("context"));
+    size_t count = mori_sem_test_tokenize_ctx(&capture, sem_capture_ctx);
+    ASSERT_TRUE(cbm_mem_test_reset_alloc_failure());
+    ASSERT_EQ(count, 1);
+    ASSERT_EQ(capture.count, 1);
+    ASSERT_TRUE(capture.all_ctx);
+    PASS();
+}
+#endif
+
 /* ── Cosine similarity ───────────────────────────────────────────── */
 
 static void fill_vec(cbm_sem_vec_t *v, float val) {
@@ -941,6 +967,9 @@ SUITE(semantic) {
     RUN_TEST(sem_tokenize_null);
     RUN_TEST(sem_tokenize_max_out);
     RUN_TEST(sem_tokenize_abbrev_expansion);
+#if defined(CBM_MEM_TEST_API) && CBM_MEM_TEST_API
+    RUN_TEST(sem_rust_tokenize_skips_failed_expansion);
+#endif
     RUN_TEST(sem_cosine_identical);
     RUN_TEST(sem_cosine_orthogonal);
     RUN_TEST(sem_cosine_zero_vector);

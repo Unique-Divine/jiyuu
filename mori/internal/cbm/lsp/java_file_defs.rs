@@ -4,12 +4,10 @@ use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr::null;
 
 use crate::go_eval::native::{Type, cbm_type_unknown};
-use crate::java_type_name::cbm_arena_strdup;
-use crate::java_type_node::{
-    cbm_arena_sprintf, cbm_arena_strndup, cbm_ffi_mark_written,
-};
+use crate::java_type_node::cbm_ffi_mark_written;
 use crate::native_type_registry::{
-    Arena, TypeRegistry, cbm_arena_alloc, cbm_registry_lookup_type,
+    Arena, TypeRegistry, cbm_arena_alloc, cbm_arena_sprintf, cbm_arena_strdup,
+    cbm_arena_strndup, cbm_registry_lookup_type,
 };
 
 type Names = *const *const c_char;
@@ -234,7 +232,7 @@ impl Registrar {
                     .any(|name| CStr::from_ptr(name).to_bytes() == spelling)
                 {
                     let qualified = cbm_arena_sprintf(
-                        self.arena.cast(),
+                        self.arena,
                         c"java.lang.%s".as_ptr(),
                         base,
                     );
@@ -251,7 +249,7 @@ impl Registrar {
                 };
                 while !parent.is_null() {
                     let candidate = cbm_arena_sprintf(
-                        self.arena.cast(),
+                        self.arena,
                         c"%s.%s".as_ptr(),
                         parent,
                         base,
@@ -265,7 +263,7 @@ impl Registrar {
                 }
                 if nonempty(self.module) {
                     let candidate = cbm_arena_sprintf(
-                        self.arena.cast(),
+                        self.arena,
                         c"%s.%s".as_ptr(),
                         self.module,
                         base,

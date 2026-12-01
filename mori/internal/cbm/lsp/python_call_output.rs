@@ -1,5 +1,7 @@
 //! Publish Python invocations and callable references into the native result array.
 
+use crate::native_calls::{CallArray, NativeCall};
+use crate::resolver::SourceSite;
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr;
 
@@ -10,33 +12,11 @@ use crate::node_helpers::cbm_arena_strndup;
 
 type Name = *const c_char;
 
-const INVOCATION: c_int = 0;
-const CALL_REFERENCE: c_int = 1;
+const INVOCATION: u32 = 0;
+const CALL_REFERENCE: u32 = 1;
 const DEDUP_WINDOW: c_int = 256;
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct ResolvedCall {
-    caller: Name,
-    callee: Name,
-    strategy: Name,
-    confidence: f32,
-    reason: Name,
-    kind: c_int,
-    start: u32,
-    end: u32,
-    source_origin: c_int,
-    signature: Name,
-}
-
-#[repr(C)]
-struct Calls {
-    items: *mut ResolvedCall,
-    count: c_int,
-    capacity: c_int,
-}
-
-type Push = unsafe extern "C" fn(*mut Calls, *mut Arena, ResolvedCall);
+type Push = unsafe extern "C" fn(*mut CallArray, *mut Arena, NativeCall);
 
 unsafe fn copy(arena: *mut Arena, text: Name) -> Name {
     if text.is_null() {
@@ -60,12 +40,12 @@ struct Site {
 }
 
 impl Site {
-    unsafe fn matches(&self, row: &ResolvedCall, kind: c_int) -> bool {
+    unsafe fn matches(&self, row: &NativeCall, kind: u32) -> bool {
         // SAFETY: The current site and initialized rows lend C strings for the comparison.
         unsafe {
             row.kind == kind
-                && row.start == self.start
-                && row.end == self.end
+                && row.site.start == self.start
+                && row.site.end == self.end
                 && !row.caller.is_null()
                 && !row.callee.is_null()
                 && CStr::from_ptr(row.caller) == CStr::from_ptr(self.caller)
@@ -76,12 +56,12 @@ impl Site {
     unsafe fn row(
         &self,
         arena: *mut Arena,
-        kind: c_int,
+        kind: u32,
         strategy: Name,
         confidence: f32,
         reason: Name,
-    ) -> ResolvedCall {
-        ResolvedCall {
+    ) -> NativeCall {
+        NativeCall {
             caller: self.caller,
             // SAFETY: The site and arena remain live.
             callee: unsafe { copy(arena, self.callee) },
@@ -89,9 +69,11 @@ impl Site {
             confidence,
             reason,
             kind,
-            start: self.start,
-            end: self.end,
-            source_origin: 0,
+            site: SourceSite {
+                start: self.start,
+                end: self.end,
+                origin: 0,
+            },
             signature: ptr::null(),
         }
     }
@@ -99,7 +81,7 @@ impl Site {
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn mori_py_emit_invocation(
-    calls: *mut Calls,
+    calls: *mut CallArray,
     arena: *mut Arena,
     caller: Name,
     callee: Name,
@@ -142,7 +124,7 @@ unsafe extern "C" fn mori_py_emit_invocation(
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn mori_py_emit_reference(
-    calls: *mut Calls,
+    calls: *mut CallArray,
     arena: *mut Arena,
     caller: Name,
     callee: Name,
@@ -425,16 +407,15 @@ type Walk = unsafe extern "C" fn(*mut c_void, *const RawNode) -> c_int;
 #[unsafe(no_mangle)]
 unsafe extern "C" fn mori_py_walk_output_transaction(
     context: *mut c_void,
-    resolved: *mut Calls,
+    resolved: *mut CallArray,
     synthetic: *mut Carriers,
     root: *const RawNode,
     walk: Walk,
 ) {
     use std::mem::MaybeUninit;
 
-    let mut saved =
-        [MaybeUninit::<ResolvedCall>::uninit(); DEDUP_WINDOW as usize];
-    let snapshot = saved.as_mut_ptr().cast::<ResolvedCall>();
+    let mut saved = [MaybeUninit::<NativeCall>::uninit(); DEDUP_WINDOW as usize];
+    let snapshot = saved.as_mut_ptr().cast::<NativeCall>();
     // SAFETY: The host keeps both output arrays and any former arena-backed
     // storage alive until the walk returns, even if a push grows an array.
     unsafe {

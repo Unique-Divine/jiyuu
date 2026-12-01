@@ -9,13 +9,13 @@ use crate::java_method::cbm_java_method_receiver;
 use crate::java_statement::{
     Scope, cbm_scope_bind, cbm_scope_push, process_block,
 };
-use crate::java_type_name::cbm_arena_strdup;
 use crate::java_type_node::{
-    JavaContext, cbm_arena_sprintf, cbm_ffi_mark_written,
-    cbm_java_type_node_text,
+    JavaContext, cbm_ffi_mark_written, cbm_java_type_node_text,
 };
 use crate::native_tree::{BorrowedNode, RawNode};
-use crate::native_type_registry::{Arena, cbm_arena_alloc};
+use crate::native_type_registry::{
+    Arena, cbm_arena_alloc, cbm_arena_sprintf, cbm_arena_strdup,
+};
 
 #[repr(C)]
 pub(crate) struct WalkView {
@@ -188,12 +188,7 @@ impl LocalClassWalk {
             let class = if prefix.is_null() {
                 cbm_arena_strdup(self.arena, name)
             } else {
-                cbm_arena_sprintf(
-                    self.arena.cast(),
-                    c"%s.%s".as_ptr(),
-                    prefix,
-                    name,
-                )
+                cbm_arena_sprintf(self.arena, c"%s.%s".as_ptr(), prefix, name)
             };
             let Some(body) = type_body(node) else {
                 return;
@@ -344,7 +339,7 @@ impl Walk<'_> {
         // raw because block callbacks may read or write the native context.
         unsafe {
             let method = cbm_arena_sprintf(
-                view.arena.cast(),
+                view.arena,
                 c"%s.%s".as_ptr(),
                 *view.class,
                 name,
@@ -413,12 +408,7 @@ impl Walk<'_> {
             {
                 cbm_arena_strdup(view.arena, name).cast_const()
             } else {
-                cbm_arena_sprintf(
-                    view.arena.cast(),
-                    c"%s.%s".as_ptr(),
-                    prefix,
-                    name,
-                )
+                cbm_arena_sprintf(view.arena, c"%s.%s".as_ptr(), prefix, name)
             };
             let superclass =
                 node.field(c"superclass").map_or(null(), |clause| {
