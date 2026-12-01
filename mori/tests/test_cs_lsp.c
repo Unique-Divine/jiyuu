@@ -1843,6 +1843,59 @@ TEST(cslsp_callable_dispatch_occurrences) {
     PASS();
 }
 
+TEST(cslsp_callable_bindings_after_assignment) {
+    static const char source[] =
+        "class Tool { public void First() {} public void Second() {} }\n"
+        "class Caller {\n"
+        "    void First() {}\n"
+        "    void Run(Tool tool, bool flag) {\n"
+        "        System.Action alias = tool.First;\n"
+        "        alias();\n"
+        "        alias = tool.Second;\n"
+        "        alias();\n"
+        "        if (flag) { alias = tool.First; alias(); }\n"
+        "        alias();\n"
+        "        { System.Action nested = tool.Second; nested(); }\n"
+        "        alias();\n"
+        "        System.Action First = null;\n"
+        "        First();\n"
+        "    }\n"
+        "}\n";
+    static const char *const targets[] = {
+        "test.main.Tool.First", "test.main.Tool.Second", "test.main.Tool.First",
+        "test.main.Tool.Second",
+    };
+    const char *sites[4];
+    const char *cursor = source;
+    for (int i = 0; i < 3; i++) {
+        sites[i] = strstr(cursor, "alias()");
+        ASSERT_NOT_NULL(sites[i]);
+        cursor = sites[i] + sizeof("alias()") - 1;
+    }
+    sites[3] = strstr(cursor, "nested()");
+    ASSERT_NOT_NULL(sites[3]);
+    CBMFileResult *local = extract_cs(source);
+    ASSERT_NOT_NULL(local);
+    const CBMResolvedCallArray *out = &local->resolved_calls;
+    ASSERT_EQ(4, out->count);
+    for (int i = 0; i < out->count; i++) {
+        const CBMResolvedCall *row = &out->items[i];
+        ASSERT_STR_EQ("test.main.Caller.Run", row->caller_qn);
+        ASSERT_STR_EQ(targets[i], row->callee_qn);
+        ASSERT_STR_EQ("lsp_callable_alias", row->strategy);
+        ASSERT_STR_EQ(i == 3 ? "nested" : "alias", row->reason);
+        ASSERT_TRUE(row->confidence == 0.98f);
+        ASSERT_EQ(CBM_RESOLVED_INVOCATION, row->kind);
+        ASSERT_EQ(CBM_SOURCE_ORIGIN_RAW, row->source_origin);
+        ASSERT_STR_EQ(NULL, row->callee_sig);
+        const uint32_t start = (uint32_t)(sites[i] - source);
+        ASSERT_EQ(start, row->site_start_byte);
+        ASSERT_EQ(start + (uint32_t)(strchr(sites[i], ')') - sites[i]) + 1, row->site_end_byte);
+    }
+    cbm_free_result(local);
+    PASS();
+}
+
 /* ── Suite ─────────────────────────────────────────────────── */
 
 SUITE(cs_lsp) {
@@ -1917,4 +1970,5 @@ SUITE(cs_lsp) {
     RUN_TEST(cslsp_generic_and_nullable_occurrences);
     RUN_TEST(cslsp_generic_receiver_substitution);
     RUN_TEST(cslsp_callable_dispatch_occurrences);
+    RUN_TEST(cslsp_callable_bindings_after_assignment);
 }
