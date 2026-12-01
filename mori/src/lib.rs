@@ -445,6 +445,10 @@ mod csharp_expression_types;
 mod csharp_call_dispatch;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/csharp_body_bindings.rs"]
+mod csharp_body_bindings;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/kotlin_builtins.rs"]
 mod kotlin_builtins;
 

@@ -1,9 +1,9 @@
 //! Select C# invocation, constructor, and method-group targets.
 
 use std::ffi::{CStr, c_void};
-use std::mem::MaybeUninit;
 use std::ptr;
 
+use crate::csharp_body_bindings::callable_value;
 use crate::csharp_expression_types::{
     ExpressionView, cbm_cs_eval_expr_type, cbm_cs_expression_view,
     cbm_cs_node_text, cbm_cs_parse_type_node, cbm_cs_unwrap_nullable,
@@ -24,11 +24,12 @@ use crate::native_type_registry::{
     cbm_registry_lookup_type,
 };
 
-type FreeFunctionVisitor = unsafe extern "C" fn(*mut c_void, Name, Name, Name);
+pub(crate) type FreeFunctionVisitor =
+    unsafe extern "C" fn(*mut c_void, Name, Name, Name) -> bool;
 
 unsafe extern "C" {
     fn cbm_cs_method_receiver(method: *const RegisteredFunc) -> Name;
-    fn cbm_cs_visit_free_functions(
+    pub(crate) fn cbm_cs_visit_free_functions(
         registry: *const TypeRegistry,
         visit: FreeFunctionVisitor,
         data: *mut c_void,
@@ -48,11 +49,6 @@ unsafe extern "C" {
         source: Name,
         target: Name,
     );
-    fn cbm_cs_callable_target(
-        ctx: *mut CSharpContext,
-        node: &RawNode,
-        leaf: *mut RawNode,
-    ) -> Name;
 }
 
 struct FreeFunctions<'a> {
@@ -66,12 +62,12 @@ unsafe extern "C" fn visit_free_function(
     qualified: Name,
     short: Name,
     receiver: Name,
-) {
+) -> bool {
     // SAFETY: The synchronous C iterator lends its names and the search context.
     unsafe {
         let search = &mut *data.cast::<FreeFunctions<'_>>();
         if !receiver.is_null() || name(short) != Some(search.method) {
-            return;
+            return true;
         }
         let score = name(qualified).map_or(0, |qualified| {
             search
@@ -85,6 +81,7 @@ unsafe extern "C" fn visit_free_function(
         if search.best.is_none_or(|(best, _)| score > best) {
             search.best = Some((score, qualified));
         }
+        true
     }
 }
 
@@ -315,23 +312,13 @@ impl Calls {
             else {
                 continue;
             };
-            // SAFETY: The C resolver initializes the leaf out parameter.
+            // SAFETY: The context and argument borrow the same source tree.
             unsafe {
-                let mut leaf = MaybeUninit::<RawNode>::uninit();
-                let target = cbm_cs_callable_target(
-                    self.ctx,
-                    value.as_raw(),
-                    leaf.as_mut_ptr(),
-                );
-                if target.is_null() {
-                    continue;
-                }
-                let leaf = leaf.assume_init();
-                if !leaf.is_null() {
-                    let reason = cbm_cs_node_text(self.ctx, &leaf);
+                if let Some((target, leaf)) = callable_value(self.ctx, value) {
+                    let reason = cbm_cs_node_text(self.ctx, leaf.as_raw());
                     cbm_cs_emit_call_site(
                         self.ctx,
-                        &leaf,
+                        leaf.as_raw(),
                         target,
                         c"lsp_callable_value_reference".as_ptr(),
                         0.95,
@@ -346,7 +333,7 @@ impl Calls {
 
 /// C lends the file context and the invocation node from its tree.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_cs_resolve_invocation(
+pub(crate) unsafe extern "C" fn cbm_cs_resolve_invocation(
     ctx: *mut CSharpContext,
     call: &RawNode,
 ) {
@@ -375,7 +362,7 @@ unsafe extern "C" fn cbm_cs_resolve_invocation(
 
 /// C lends the file context and the object creation node from its tree.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_cs_resolve_object_creation(
+pub(crate) unsafe extern "C" fn cbm_cs_resolve_object_creation(
     ctx: *mut CSharpContext,
     call: &RawNode,
 ) {

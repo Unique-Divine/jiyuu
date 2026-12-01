@@ -65,7 +65,6 @@ static void cs_collect_namespace(CSLSPContext *ctx, TSNode ns_node, bool file_sc
 const char *cs_namespace_qn(CSLSPContext *ctx);
 static void cs_register_type_decls(CSLSPContext *ctx, CBMTypeRegistry *reg, TSNode root);
 static char *cs_node_text_cached(CSLSPContext *ctx, TSNode node);
-static const char *cs_resolve_callable_value(CSLSPContext *ctx, TSNode node, TSNode *callable_leaf);
 static const char *cs_top_level_namespace(const char *type_qn, const char *short_name,
                                           const char *module_qn, const char *namespace_name);
 
@@ -432,6 +431,20 @@ const CBMType *cs_eval_expr_type(CSLSPContext *ctx, TSNode node) {
     return cbm_cs_eval_expr_type(ctx, &node);
 }
 
+extern void cbm_cs_bind_parameters(CSLSPContext *ctx, const TSNode *node);
+extern void cbm_cs_walk_calls(CSLSPContext *ctx, const TSNode *node);
+void cbm_cs_set_scope(CSLSPContext *ctx, CBMScope *scope);
+
+void cbm_cs_set_scope(CSLSPContext *ctx, CBMScope *scope) {
+    ctx->current_scope = scope;
+}
+
+static void cs_bind_parameters(CSLSPContext *ctx, TSNode node, bool is_extension) {
+    (void)is_extension;
+    cbm_cs_bind_parameters(ctx, &node);
+}
+
+#if 0 /* Kept until Rust body binding passes the native fixtures. */
 /* ── parameter binding ──────────────────────────────────────────── */
 
 static void cs_bind_parameters(CSLSPContext *ctx, TSNode params_node, bool is_extension) {
@@ -869,6 +882,7 @@ static void cs_invalidate_conditionally_assigned_callables(CSLSPContext *ctx, TS
         }
     }
 }
+#endif
 
 static void cs_emit_resolved_kind_reason(CSLSPContext *ctx, const char *callee_qn,
                                          const char *strategy, float confidence,
@@ -924,7 +938,7 @@ static void cs_retarget_callable_carrier(CSLSPContext *ctx, TSNode site, const c
     }
 }
 
-typedef void (*CBMCSFreeFunctionVisitor)(void *data, const char *qn, const char *short_name,
+typedef bool (*CBMCSFreeFunctionVisitor)(void *data, const char *qn, const char *short_name,
                                          const char *receiver);
 
 const char *cbm_cs_method_receiver(const CBMRegisteredFunc *method);
@@ -935,7 +949,6 @@ void cbm_cs_emit_call_site(CSLSPContext *ctx, const TSNode *node, const char *ca
                            bool reference);
 void cbm_cs_retarget_call(CSLSPContext *ctx, const TSNode *node, const char *source,
                           const char *target);
-const char *cbm_cs_callable_target(CSLSPContext *ctx, const TSNode *node, TSNode *leaf);
 extern void cbm_cs_resolve_invocation(CSLSPContext *ctx, const TSNode *call);
 extern void cbm_cs_resolve_object_creation(CSLSPContext *ctx, const TSNode *call);
 
@@ -950,7 +963,8 @@ void cbm_cs_visit_free_functions(const CBMTypeRegistry *reg, CBMCSFreeFunctionVi
     int i;
     while ((i = cbm_free_func_iter_next(&it)) >= 0) {
         const CBMRegisteredFunc *row = &it.reg->funcs[i];
-        visit(data, row->qualified_name, row->short_name, row->receiver_type);
+        if (!visit(data, row->qualified_name, row->short_name, row->receiver_type))
+            break;
     }
 }
 
@@ -968,11 +982,11 @@ void cbm_cs_retarget_call(CSLSPContext *ctx, const TSNode *node, const char *sou
     cs_retarget_callable_carrier(ctx, *node, source, target);
 }
 
-const char *cbm_cs_callable_target(CSLSPContext *ctx, const TSNode *node, TSNode *leaf) {
-    cbm_ffi_ts_node_written(node);
-    return cs_resolve_callable_value(ctx, *node, leaf);
+static void cs_resolve_calls_in_node(CSLSPContext *ctx, TSNode node) {
+    cbm_cs_walk_calls(ctx, &node);
 }
 
+#if 0 /* Kept until the Rust body walk passes the native fixtures. */
 static void cs_resolve_calls_in_node(CSLSPContext *ctx, TSNode node) {
     if (ts_node_is_null(node))
         return;
@@ -1045,6 +1059,7 @@ static void cs_resolve_calls_in_node(CSLSPContext *ctx, TSNode node) {
         cs_invalidate_conditionally_assigned_callables(ctx, node);
     }
 }
+#endif
 
 /* ── method/constructor processing ──────────────────────────────── */
 
