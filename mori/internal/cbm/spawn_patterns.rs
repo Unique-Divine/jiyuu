@@ -9,6 +9,7 @@ use crate::lang_specs::lang;
 use crate::native_hash_table::{
     HashTable, cbm_ht_create, cbm_ht_free, cbm_ht_get, cbm_ht_set,
 };
+use crate::native_import::Import;
 
 const EXPANSION_SIZE: usize = 512;
 const LITERAL_SIZE: usize = 256;
@@ -419,30 +420,6 @@ fn spawn_table(language: c_int) -> &'static [SpawnApi] {
     }
 }
 
-/// Matches CBMImport in cbm.h, including the unused fields that set its stride.
-#[repr(C)]
-pub(crate) struct Import {
-    local_name_synthesized: bool,
-    local_name: *const c_char,
-    module_path: *const c_char,
-    member: *const c_char,
-    is_default: bool,
-    type_checking_only: bool,
-    kind: c_int,
-}
-
-impl Import {
-    fn path(&self) -> Option<&[u8]> {
-        // SAFETY: C supplies an import with a live path, or NULL.
-        unsafe { c_bytes(self.module_path) }
-    }
-
-    fn name(&self) -> Option<&[u8]> {
-        // SAFETY: C supplies an import with a live local name, or NULL.
-        unsafe { c_bytes(self.local_name) }
-    }
-}
-
 /// The portion of CBMCall read by cbm_spawn_program. Only passed by pointer.
 #[repr(C)]
 pub(crate) struct Call {
@@ -580,7 +557,7 @@ impl ImportCache {
         }
         imports.iter().find(|row| {
             lookup_probe();
-            !row.module_path.is_null() && row.name() == Some(name)
+            !row.module_path.is_null() && row.local() == Some(name)
         })
     }
 
@@ -977,8 +954,12 @@ unsafe extern "C" fn cbm_spawn_program(
         } else {
             &[]
         };
-        // SAFETY: the caller supplies a live string or NULL.
-        let first = unsafe { c_bytes(call.first_string_arg) };
+        // SAFETY: the caller supplies a live string or NULL for valid counts.
+        let first = if call.arg_count >= 0 {
+            unsafe { c_bytes(call.first_string_arg) }
+        } else {
+            None
+        };
         arg_literal(args, first, language, api.arg, api.alt == ANY_LITERAL)
             .or_else(|| {
                 (api.alt >= 0)
@@ -989,10 +970,11 @@ unsafe extern "C" fn cbm_spawn_program(
     let name =
         literal.map_or(DYNAMIC, |literal| program_word(literal, capacity));
     let len = name.len().min(capacity - 1);
-    // SAFETY: out has capacity writable bytes and does not overlap the input.
+    let mut staged = [0; PROGRAM_MAX];
+    staged[..len].copy_from_slice(&name[..len]);
+    // SAFETY: The output may alias the input, but it cannot alias the local copy.
     unsafe {
-        ptr::copy_nonoverlapping(name.as_ptr(), out.cast(), len);
-        out.add(len).write(0);
+        ptr::copy_nonoverlapping(staged.as_ptr(), out.cast(), len + 1);
         ffi_output::written(out, len + 1);
     }
 }

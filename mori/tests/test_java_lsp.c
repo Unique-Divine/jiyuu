@@ -2221,7 +2221,12 @@ static TSNode jlsp_initializer_node(const TSTree *tree) {
                : ts_node_child_by_field_name(declarator, "value", 5);
 }
 
+extern const CBMType *cbm_java_eval_expression_action(JavaLSPContext *ctx, const TSNode *node,
+                                                      int action);
+
 TEST(jlsp_expression_dispatch_regression) {
+    enum { PARSE_TYPE = 1, IDENTIFIER, FIELD, METHOD, UNKNOWN_ACTION };
+    enum { INITIALIZER, RECEIVER, CONSEQUENCE };
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
     if (!ts_parser_set_language(parser, tree_sitter_java())) {
@@ -2253,63 +2258,71 @@ TEST(jlsp_expression_dispatch_regression) {
         const char *expression;
         const CBMType *expected;
         int depth;
-        bool receiver;
+        int selection;
         const char *super_qn;
     } cases[] = {
-        {NULL, unknown, 0, false, NULL},
-        {"42", integer, 0, false, NULL},
-        {"42l", long_integer, 0, false, NULL},
-        {"0xF1", integer, 0, false, NULL},
-        {"0b101L", long_integer, 0, false, NULL},
-        {"077", integer, 0, false, NULL},
-        {"1.5", cbm_type_builtin(&arena, "double"), 0, false, NULL},
-        {".5F", floating, 0, false, NULL},
-        {"0x1.0p2f", floating, 0, false, NULL},
-        {"true", boolean, 0, false, NULL},
-        {"false", boolean, 0, false, NULL},
-        {"'a'", cbm_type_builtin(&arena, "char"), 0, false, NULL},
-        {"\"value\"", string, 0, false, NULL},
-        {"null", unknown, 0, false, NULL},
-        {"this", cbm_type_named(&arena, "fixture.Main.Subject"), 0, false, NULL},
-        {"super.toString()", cbm_type_named(&arena, "fixture.Base"), 0, true, "fixture.Base"},
-        {"super.toString()", cbm_type_named(&arena, "java.lang.Object"), 0, true, NULL},
-        {"s", string, 0, false, NULL},
-        {"unknownName", unknown, 0, false, NULL},
-        {"String.class", cbm_type_named(&arena, "java.lang.Class"), 0, false, NULL},
-        {"this.field", string, 0, false, NULL},
-        {"s.length()", integer, 0, false, NULL},
-        {"new String()", string, 0, false, NULL},
-        {"new int[5]", array, 0, false, NULL},
-        {"(String) s", string, 0, false, NULL},
-        {"true ? 1 : 2L", integer, 0, false, NULL},
-        {"true ? null : s", string, 0, false, NULL},
-        {"1 < 2", boolean, 0, false, NULL},
-        {"1 + 2L", integer, 0, false, NULL},
-        {"1 + s", string, 0, false, NULL},
-        {"s instanceof String", boolean, 0, false, NULL},
-        {"!true", boolean, 0, false, NULL},
-        {"++n", integer, 0, false, NULL},
-        {"arr[0]", integer, 0, false, NULL},
-        {"s = \"other\"", string, 0, false, NULL},
-        {"x -> x", unknown, 0, false, NULL},
-        {"String::length", unknown, 0, false, NULL},
-        {"switch (1) { default -> { yield 1; } }", unknown, 0, false, NULL},
-        {"(1)", integer, 30, false, NULL},
-        {"(1)", unknown, 31, false, NULL},
-        {"-1L", unknown, 31, false, NULL},
-        {"1", unknown, 32, false, NULL},
-        {NULL, unknown, 32, false, NULL},
-        {"1", integer, 31, false, NULL},
-        {"1", unknown, 33, false, NULL},
-        {"(((1)))", integer, 28, false, NULL},
-        {"(((1)))", unknown, 29, false, NULL},
-        {"(((((((((((((((((((((((((((((((1)))))))))))))))))))))))))))))))", integer, 0, false, NULL},
-        {"((((((((((((((((((((((((((((((((1))))))))))))))))))))))))))))))))", unknown, 0, false, NULL},
-        {"true ? null : 2L", long_integer, 30, false, NULL},
-        {"true ? null : 2L", unknown, 31, false, NULL},
+        {NULL, unknown, 0, INITIALIZER, NULL},
+        {"42", integer, 0, INITIALIZER, NULL},
+        {"42l", long_integer, 0, INITIALIZER, NULL},
+        {"0xF1", integer, 0, INITIALIZER, NULL},
+        {"0b101L", long_integer, 0, INITIALIZER, NULL},
+        {"077", integer, 0, INITIALIZER, NULL},
+        {"1.5", cbm_type_builtin(&arena, "double"), 0, INITIALIZER, NULL},
+        {".5F", floating, 0, INITIALIZER, NULL},
+        {"0x1.0p2f", floating, 0, INITIALIZER, NULL},
+        {"true", boolean, 0, INITIALIZER, NULL},
+        {"false", boolean, 0, INITIALIZER, NULL},
+        {"'a'", cbm_type_builtin(&arena, "char"), 0, INITIALIZER, NULL},
+        {"\"value\"", string, 0, INITIALIZER, NULL},
+        {"null", unknown, 0, INITIALIZER, NULL},
+        {"this", cbm_type_named(&arena, "fixture.Main.Subject"), 0, INITIALIZER, NULL},
+        {"super.toString()", cbm_type_named(&arena, "fixture.Base"), 0, RECEIVER, "fixture.Base"},
+        {"super.toString()", cbm_type_named(&arena, "java.lang.Object"), 0, RECEIVER, NULL},
+        {"s", string, 0, INITIALIZER, NULL},
+        {"unknownName", unknown, 0, INITIALIZER, NULL},
+        {"String.class", cbm_type_named(&arena, "java.lang.Class"), 0, INITIALIZER, NULL},
+        {"this.field", string, 0, INITIALIZER, NULL},
+        {"s.length()", integer, 0, INITIALIZER, NULL},
+        {"new String()", string, 0, INITIALIZER, NULL},
+        {"new int[5]", array, 0, INITIALIZER, NULL},
+        {"(String) s", string, 0, INITIALIZER, NULL},
+        {"true ? 1 : 2L", integer, 0, INITIALIZER, NULL},
+        {"true ? null : s", string, 0, INITIALIZER, NULL},
+        {"true ? (String) s : null", string, 0, CONSEQUENCE, NULL},
+        {"true ? s : null", string, 0, CONSEQUENCE, NULL},
+        {"true ? this.field : null", string, 0, CONSEQUENCE, NULL},
+        {"true ? s.length() : 0", integer, 0, CONSEQUENCE, NULL},
+        {"1 < 2", boolean, 0, INITIALIZER, NULL},
+        {"1 + 2L", integer, 0, INITIALIZER, NULL},
+        {"1 + s", string, 0, INITIALIZER, NULL},
+        {"s instanceof String", boolean, 0, INITIALIZER, NULL},
+        {"!true", boolean, 0, INITIALIZER, NULL},
+        {"++n", integer, 0, INITIALIZER, NULL},
+        {"arr[0]", integer, 0, INITIALIZER, NULL},
+        {"s = \"other\"", string, 0, INITIALIZER, NULL},
+        {"x -> x", unknown, 0, INITIALIZER, NULL},
+        {"String::length", unknown, 0, INITIALIZER, NULL},
+        {"switch (1) { default -> { yield 1; } }", unknown, 0, INITIALIZER, NULL},
+        {"(1)", integer, 30, INITIALIZER, NULL},
+        {"(1)", unknown, 31, INITIALIZER, NULL},
+        {"-1L", unknown, 31, INITIALIZER, NULL},
+        {"1", unknown, 32, INITIALIZER, NULL},
+        {NULL, unknown, 32, INITIALIZER, NULL},
+        {"1", integer, 31, INITIALIZER, NULL},
+        {"1", unknown, 33, INITIALIZER, NULL},
+        {"(((1)))", integer, 28, INITIALIZER, NULL},
+        {"(((1)))", unknown, 29, INITIALIZER, NULL},
+        {"(((((((((((((((((((((((((((((((1)))))))))))))))))))))))))))))))",
+         integer, 0, INITIALIZER, NULL},
+        {"((((((((((((((((((((((((((((((((1))))))))))))))))))))))))))))))))",
+         unknown, 0, INITIALIZER, NULL},
+        {"true ? null : 2L", long_integer, 30, INITIALIZER, NULL},
+        {"true ? null : 2L", unknown, 31, INITIALIZER, NULL},
     };
 
     int mismatches = 0;
+    size_t nested = 0;
+    unsigned nested_actions = 0;
     size_t count = sizeof(cases) / sizeof(cases[0]);
     for (size_t i = 0; i < count; i++) {
         const char *expression = cases[i].expression;
@@ -2322,7 +2335,7 @@ TEST(jlsp_expression_dispatch_regression) {
                            ? ts_parser_parse_string(parser, NULL, source, (uint32_t)len)
                            : NULL;
         TSNode node = jlsp_initializer_node(tree);
-        if (cases[i].receiver && !ts_node_is_null(node)) {
+        if (cases[i].selection == RECEIVER && !ts_node_is_null(node)) {
             node = ts_node_child_by_field_name(node, "object", 6);
         }
         bool has_initializer = !ts_node_is_null(node);
@@ -2338,12 +2351,51 @@ TEST(jlsp_expression_dispatch_regression) {
             cbm_scope_bind(ctx.current_scope, "s", string);
             cbm_scope_bind(ctx.current_scope, "n", integer);
             cbm_scope_bind(ctx.current_scope, "arr", array);
-            ctx.eval_depth = cases[i].depth;
+            const int depth = cases[i].depth;
+            ctx.eval_depth = depth;
             const CBMType *actual = java_eval_expr_type(&ctx, node);
-            if (!cbm_type_equal(cases[i].expected, actual) || ctx.eval_depth != cases[i].depth) {
-                printf("\n  Java expression depth case %zu (%s) got kind %d and depth %d, "
+            if (!cbm_type_equal(actual, cases[i].expected) || ctx.eval_depth != depth) {
+                printf("\n  Java expression case %zu (%s) got kind %d and depth %d, "
                        "expected %d and %d\n", i, expression ? expression : "(none)",
-                       actual->kind, ctx.eval_depth, cases[i].expected->kind, cases[i].depth);
+                       actual->kind, ctx.eval_depth, cases[i].expected->kind, depth);
+                mismatches++;
+            }
+
+            // Exercise dispatch on the ternary consequence directly.
+            TSNode operand = node;
+            if (cases[i].selection == CONSEQUENCE) {
+                operand = ts_node_child_by_field_name(node, "consequence", 11);
+                nested++;
+            }
+            int action = PARSE_TYPE;
+            const CBMType *expected = unknown;
+            if (!ts_node_is_null(operand)) {
+                const char *kind = ts_node_type(operand);
+                TSNode type = ts_node_child_by_field_name(operand, "type", 4);
+                if (strcmp(kind, "identifier") == 0) {
+                    action = IDENTIFIER;
+                } else if (strcmp(kind, "field_access") == 0) {
+                    action = FIELD;
+                } else if (strcmp(kind, "method_invocation") == 0) {
+                    action = METHOD;
+                } else if (!ts_node_is_null(type)) {
+                    operand = type;
+                } else {
+                    action = UNKNOWN_ACTION;
+                }
+                if (action != UNKNOWN_ACTION) {
+                    expected = cases[i].expected == array ? integer : cases[i].expected;
+                }
+            }
+            if (cases[i].selection == CONSEQUENCE && !ts_node_is_null(operand)) {
+                nested_actions |= 1U << action;
+            }
+            ctx.eval_depth = depth;
+            const CBMType *selected = cbm_java_eval_expression_action(&ctx, &operand, action);
+            if (!cbm_type_equal(selected, expected) || ctx.eval_depth != depth) {
+                printf("\n  Java expression case %zu action %d got kind %d and depth %d, "
+                       "expected %d and %d\n", i, action, selected->kind, ctx.eval_depth,
+                       expected->kind, depth);
                 mismatches++;
             }
         }
@@ -2354,7 +2406,10 @@ TEST(jlsp_expression_dispatch_regression) {
     cbm_arena_destroy(&arena);
     ts_parser_delete(parser);
     ASSERT_EQ(0, mismatches);
-    printf("\n  Verified %zu Java expression depth cases.\n", count);
+    ASSERT_EQ((1U << PARSE_TYPE) | (1U << IDENTIFIER) | (1U << FIELD) | (1U << METHOD),
+              nested_actions);
+    printf("\n  Verified %zu Java expression dispatch and depth cases, including "
+           "%zu direct nested actions.\n", count, nested);
     PASS();
 }
 

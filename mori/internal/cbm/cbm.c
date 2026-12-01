@@ -3956,8 +3956,9 @@ typedef struct {
 typedef struct {
     CBMK8sFactKind fact;
     int def_index;
-    K8sText kind, ns, name, via, edge, route, container, key;
+    K8sText kind, ns, name, route, container, key;
     K8sText group, version, path, selector, url, release;
+    const char *via, *edge; /* static C strings supplied by the Rust extractor */
     int line, start_line, end_line;
 } K8sFactView;
 
@@ -4033,8 +4034,8 @@ static void store_k8s_fact(void *userdata, const K8sFactView *row) {
         .kind = store_k8s_text(arena, row->kind),
         .ns = store_k8s_text(arena, row->ns),
         .name = store_k8s_text(arena, row->name),
-        .via = store_k8s_text(arena, row->via),
-        .edge = store_k8s_text(arena, row->edge),
+        .via = row->via,
+        .edge = row->edge,
         .route = store_k8s_text(arena, row->route),
         .container = store_k8s_text(arena, row->container),
         .key = store_k8s_text(arena, row->key),
@@ -4406,7 +4407,7 @@ static CBMFileResult *extract_file_ex_body(const char *source, int source_len, C
     // OpenAPI operations as Routes (self-gated: API description documents).
     cbm_extract_openapi(&ctx);
 
-    // Next.js App Router handlers' routes (self-gated: app/**/route.ts and route.js).
+    // Next.js App Router routes use definitions emitted before the unified walk.
     extract_nextjs_routes(&ctx);
 
     // K8s / Kustomize semantic pass (additional structured extraction for YAML-based infra files).

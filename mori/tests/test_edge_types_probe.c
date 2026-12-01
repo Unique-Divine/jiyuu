@@ -5029,6 +5029,8 @@ TEST(service_pattern_graphql_signature_abi) {
     ASSERT_STR_EQ(kind, "query");
     ASSERT_STR_EQ(name, "Q");
     ASSERT_STR_EQ(cbm_service_pattern_graphql_sig_next(signature), "mutation|M|add,add.id");
+    ASSERT_NULL(cbm_service_pattern_graphql_sig_parts("query|Q\nmutation|M|add", &kind,
+                                                     name, sizeof(name)));
     ASSERT_TRUE(cbm_service_pattern_graphql_sig_has_paths(signature));
 
     char *selected = cbm_service_pattern_graphql_sig_select(signature, "M");
@@ -5037,12 +5039,78 @@ TEST(service_pattern_graphql_signature_abi) {
     free(signature);
 
     static const char nested[] = "${foo({pattern: /[}]/, a: `${bar}`})}tail";
-    ASSERT_STR_EQ(cbm_service_pattern_js_interpolation_end(nested), "tail");
+    ASSERT_STR_EQ(cbm_service_pattern_js_interpolation_end(nested, strlen(nested)), "tail");
+    const char *bounded = "${abc}tail";
+    ASSERT_TRUE(cbm_service_pattern_js_interpolation_end(bounded, 4) == bounded + 4);
     PASS();
 }
 
 
+/* Reduced Kubernetes complexity fixture, with a second HelmRelease for the
+ * inline chart form. Compare persisted rows after the extractor arenas are gone. */
+TEST(k8s_resource_edges_match_release_1251) {
+    static const EtFile files[] = {
+        {"app.yaml",
+         "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n"
+         "spec:\n  template:\n    spec:\n      volumes:\n        - name: config\n"
+         "          configMap:\n            name: web-config\n"
+         "---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: web-config\n"
+         "---\napiVersion: v1\nkind: Service\nmetadata:\n  name: web\n"
+         "---\napiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata:\n  name: web\n"
+         "spec:\n  rules:\n    - host: web.example.com\n      http:\n        paths:\n"
+         "          - path: /api\n            pathType: Prefix\n            backend:\n"
+         "              service:\n                name: web\n                port:\n"
+         "                  number: 80\n"},
+        {"ocirepository.yaml",
+         "apiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata:\n"
+         "  name: web-chart\nspec:\n  url: oci://ghcr.io/acme/charts/web-app\n"},
+        {"helmrelease.yaml",
+         "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: web\n"
+         "spec:\n  chartRef:\n    kind: OCIRepository\n    name: web-chart\n"
+         "---\napiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n"
+         "  name: web-template\nspec:\n  chart:\n    spec:\n      chart: web-template\n"
+         "      sourceRef:\n        kind: HelmRepository\n        name: web-repo\n"},
+        {"helmrepository.yaml",
+         "apiVersion: source.toolkit.fluxcd.io/v1\nkind: HelmRepository\nmetadata:\n"
+         "  name: web-repo\nspec:\n  url: https://charts.example.com\n"},
+    };
+    static const char expected[] =
+        "USAGE|Deployment/web|Resource|ConfigMap/web-config|volume\n"
+        "USAGE|HelmRelease/web|Resource|OCIRepository/web-chart|chartRef\n"
+        "DEPLOYS|HelmRelease/web|Chart|web-app|helmrelease\n"
+        "USAGE|HelmRelease/web-template|Resource|HelmRepository/web-repo|sourceRef\n"
+        "DEPLOYS|HelmRelease/web-template|Chart|web-template|helmrelease\n"
+        "INFRA_MAPS|Ingress/web|Resource|Service/web|ingress";
+    static const char sql[] =
+        "SELECT coalesce(group_concat(row, char(10)), '') FROM ("
+        "SELECT coalesce(e.type, '<null>') || '|' || s.name || '|' || t.label || '|' || t.name ||"
+        " '|' || coalesce(json_extract(e.properties, '$.ref'), json_extract(e.properties, '$.kind'),"
+        " json_extract(e.properties, '$.via'), '') AS row"
+        " FROM edges e JOIN nodes s ON s.id=e.source_id JOIN nodes t ON t.id=e.target_id"
+        " WHERE e.project=?1 AND s.label='Resource' AND t.label IN ('Resource','Chart')"
+        " ORDER BY s.name, t.name, e.type)";
+    EtProj lp;
+    cbm_store_t *store = et_index_files(&lp, files, ET_NWANT(files));
+    sqlite3_stmt *stmt = NULL;
+    const char *actual = NULL;
+    if (store && sqlite3_prepare_v2(cbm_store_get_db(store), sql, -1, &stmt, NULL) == SQLITE_OK &&
+        sqlite3_bind_text(stmt, 1, lp.project, -1, SQLITE_STATIC) == SQLITE_OK &&
+        sqlite3_step(stmt) == SQLITE_ROW) {
+        actual = (const char *)sqlite3_column_text(stmt, 0);
+    }
+    bool matches = actual && strcmp(actual, expected) == 0;
+    if (!matches) {
+        fprintf(stderr, "Kubernetes edges:\n%s\nexpected:\n%s\n", actual ? actual : "(no rows)",
+                expected);
+    }
+    sqlite3_finalize(stmt);
+    et_cleanup(&lp, store);
+    ASSERT_TRUE(matches);
+    PASS();
+}
+
 SUITE(edge_types_probe) {
+    RUN_TEST(k8s_resource_edges_match_release_1251);
     RUN_TEST(service_pattern_classification);
     RUN_TEST(service_pattern_route_and_mux);
     RUN_TEST(route_canon_buffer_regression);

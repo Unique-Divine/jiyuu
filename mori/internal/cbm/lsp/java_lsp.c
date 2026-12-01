@@ -47,9 +47,6 @@
 
 /* Forward declarations ─────────────────────────────────────────────── */
 
-static const CBMType *eval_method_invocation(JavaLSPContext *ctx, TSNode node);
-static const CBMType *eval_field_access(JavaLSPContext *ctx, TSNode node);
-static const CBMType *resolve_identifier_type(JavaLSPContext *ctx, const char *name);
 static char *java_node_text(JavaLSPContext *ctx, TSNode node);
 static const CBMType *box_primitive(CBMArena *a, const char *prim);
 
@@ -238,8 +235,6 @@ JavaEnclosingClasses cbm_java_enclosing_classes(JavaLSPContext *ctx) {
 
 static const CBMType *parse_type_arguments(JavaLSPContext *ctx, TSNode targs_node);
 
-extern const CBMType *cbm_java_parse_type_node(JavaLSPContext *ctx, CBMArena *arena,
-                                              const TSNode *node);
 const char *cbm_java_type_node_text(JavaLSPContext *ctx, const TSNode *node);
 bool cbm_java_type_is_registered(const JavaLSPContext *ctx, const char *name);
 const char *cbm_java_named_type_name(const CBMType *type);
@@ -255,12 +250,6 @@ bool cbm_java_type_is_registered(const JavaLSPContext *ctx, const char *name) {
 
 const char *cbm_java_named_type_name(const CBMType *type) {
     return type && type->kind == CBM_TYPE_NAMED ? type->data.named.qualified_name : NULL;
-}
-
-const CBMType *java_parse_type_node(JavaLSPContext *ctx, TSNode node) {
-    if (ts_node_is_null(node))
-        return cbm_type_unknown();
-    return cbm_java_parse_type_node(ctx, ctx->arena, &node);
 }
 
 static const CBMType *parse_type_arguments(JavaLSPContext *ctx, TSNode targs_node) {
@@ -336,44 +325,6 @@ const char *java_resolve_type_name(JavaLSPContext *ctx, const char *name) {
 
 /* ── Expression-type evaluation ───────────────────────────────────── */
 
-enum JavaExpressionAction {
-    JAVA_EXPR_EVALUATE,
-    JAVA_EXPR_PARSE_TYPE,
-    JAVA_EXPR_IDENTIFIER,
-    JAVA_EXPR_FIELD,
-    JAVA_EXPR_METHOD,
-};
-
-extern const CBMType *cbm_java_eval_expression_guarded(
-    JavaLSPContext *ctx, CBMArena *arena, const TSNode *node, const char *class_qn,
-    const char *super_qn, int *depth);
-const CBMType *cbm_java_eval_expression_action(JavaLSPContext *ctx, const TSNode *node, int action);
-
-const CBMType *cbm_java_eval_expression_action(JavaLSPContext *ctx, const TSNode *node, int action) {
-    cbm_ffi_ts_node_written(node);
-    switch (action) {
-    case JAVA_EXPR_EVALUATE:
-        return java_eval_expr_type(ctx, *node);
-    case JAVA_EXPR_PARSE_TYPE:
-        return java_parse_type_node(ctx, *node);
-    case JAVA_EXPR_IDENTIFIER:
-        return resolve_identifier_type(ctx, java_node_text(ctx, *node));
-    case JAVA_EXPR_FIELD:
-        return eval_field_access(ctx, *node);
-    case JAVA_EXPR_METHOD:
-        return eval_method_invocation(ctx, *node);
-    default:
-        return cbm_type_unknown();
-    }
-}
-
-const CBMType *java_eval_expr_type(JavaLSPContext *ctx, TSNode node) {
-    if (ts_node_is_null(node))
-        return cbm_type_unknown();
-    return cbm_java_eval_expression_guarded(ctx, ctx->arena, &node, ctx->enclosing_class_qn,
-                                             ctx->enclosing_super_qn, &ctx->eval_depth);
-}
-
 typedef struct {
     CBMArena *arena;
     const CBMScope *scope;
@@ -390,10 +341,6 @@ typedef struct {
     bool is_array;
 } JavaFieldReceiver;
 
-extern const CBMType *cbm_java_resolve_identifier(JavaLSPContext *ctx, const char *name,
-                                                 const JavaLookupView *view);
-extern const CBMType *cbm_java_eval_field_access(JavaLSPContext *ctx, CBMArena *arena,
-                                                const CBMScope *scope, const TSNode *node);
 JavaFieldReceiver cbm_java_field_receiver(const CBMType *type);
 
 JavaFieldReceiver cbm_java_field_receiver(const CBMType *type) {
@@ -421,15 +368,16 @@ static JavaLookupView java_lookup_view(const JavaLSPContext *ctx) {
     };
 }
 
-static const CBMType *resolve_identifier_type(JavaLSPContext *ctx, const char *name) {
-    if (!name)
-        return cbm_type_unknown();
-    const JavaLookupView view = java_lookup_view(ctx);
-    return cbm_java_resolve_identifier(ctx, name, &view);
-}
+typedef struct {
+    JavaLookupView lookup;
+    const char *super_qn;
+    int *depth;
+} JavaExpressionState;
 
-static const CBMType *eval_field_access(JavaLSPContext *ctx, TSNode node) {
-    return cbm_java_eval_field_access(ctx, ctx->arena, ctx->current_scope, &node);
+JavaExpressionState cbm_java_expression_state(JavaLSPContext *ctx);
+
+JavaExpressionState cbm_java_expression_state(JavaLSPContext *ctx) {
+    return (JavaExpressionState){java_lookup_view(ctx), ctx->enclosing_super_qn, &ctx->eval_depth};
 }
 
 typedef struct {
@@ -488,9 +436,6 @@ typedef struct {
     bool is_template;
 } JavaMethodReceiver;
 
-extern const CBMType *cbm_java_eval_method_invocation(JavaLSPContext *ctx, const TSNode *node,
-                                                     const JavaLookupView *view,
-                                                     const char *super_qn);
 const CBMType *cbm_java_method_signature(const CBMRegisteredFunc *function);
 JavaMethodReceiver cbm_java_method_receiver(const CBMType *type);
 
@@ -511,11 +456,6 @@ JavaMethodReceiver cbm_java_method_receiver(const CBMType *type) {
         return (JavaMethodReceiver){.qn = type->data.named.qualified_name};
     }
     return (JavaMethodReceiver){0};
-}
-
-static const CBMType *eval_method_invocation(JavaLSPContext *ctx, TSNode node) {
-    const JavaLookupView view = java_lookup_view(ctx);
-    return cbm_java_eval_method_invocation(ctx, &node, &view, ctx->enclosing_super_qn);
 }
 
 /* ── Statement processing — bind into scope ───────────────────────── */

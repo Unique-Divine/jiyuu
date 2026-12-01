@@ -308,7 +308,7 @@ impl<'a> Expression<'a> {
     }
 
     fn tuple(&self, node: Node<'_>) -> Type {
-        let count = node.named_children().count();
+        let count = node.named_child_count() as usize;
         if count == 0 {
             return self.builtin(c"tuple");
         }
