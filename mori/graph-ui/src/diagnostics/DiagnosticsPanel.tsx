@@ -18,6 +18,24 @@ export interface DiagnosticsPanelProps {
     onCoverage?: (reading: CoverageReading) => void;
 }
 
+function CoverageDetail({ label, detail, partial }: { label: ReactNode; detail: string; partial: boolean }) {
+    if (partial) {
+        const ranges = detail.replace(/^Source lines: /, '').split(',').map((range) => range.trim());
+        // index_status can append a +N marker for ranges it omitted.
+        if (/^\+\d+$/.test(ranges.at(-1) ?? '')) ranges.pop();
+        if (ranges.length > 4 && ranges.every((range) => /^[1-9]\d*(?:-[1-9]\d*)?$/.test(range))) {
+            return <div className="diagnostics-ranges">
+                <p>{label}{ranges.slice(0, 3).join(', ')}, …</p>
+                <details>
+                    <summary>Show all {ranges.length} returned line ranges</summary>
+                    <p>{detail}</p>
+                </details>
+            </div>;
+        }
+    }
+    return <p>{label}{detail}</p>;
+}
+
 export default function DiagnosticsPanel({ project, client, coverage, coverageError, active, path, indexDetails, onNavigate, onCoverage }: DiagnosticsPanelProps) {
     const [diagnosis, setDiagnosis] = useState<LocalDiagnosis | null>(null);
     const [report, setReport] = useState('');
@@ -71,20 +89,33 @@ export default function DiagnosticsPanel({ project, client, coverage, coverageEr
             <div className="diagnostics-counts">{(['partial', 'excluded', 'unsupported', 'skipped', 'unknown'] as const).map((category) => <span key={category}>{DIAGNOSTIC_LABELS[category]}: <strong>{records.filter((record) => diagnosticCategory(record) === category).length}</strong></span>)}</div>
             <p className="diagnostics-caveat">Counts describe returned path records, including directories. They do not measure all repository files. Unsupported inputs and files never discovered may be absent from these records.</p>
             <p className="diagnostics-caveat">Partial parses mark source ranges the index parser could not interpret reliably. Grammar or preprocessor limitations and malformed source can cause this; a partial parse alone does not establish a build or runtime failure. Exclusions follow indexing rules.</p>
-            {index.listingComplete && <p className="diagnostics-caveat">All recorded coverage entries have been loaded. The parser limitations and exclusions listed below still apply.</p>}
-            {index.truncations.map((note) => <p key={note} className="diagnostics-caveat">Incomplete list: {note}</p>)}
+            {index.listingComplete && index.truncations.length > 0 ? <>
+                <p className="diagnostics-caveat">{index.inventoryCapped
+                    ? "All returned coverage records for the project are loaded, with some paths missing from the server's capped inventory."
+                    : 'All returned project-wide coverage records are loaded, with an incomplete path inventory.'}</p>
+                <details className="diagnostics-caveat">
+                    <summary>Inventory details</summary>
+                    <ul>{index.truncations.map((note) => <li key={note}>{note}</li>)}</ul>
+                </details>
+            </> : <>
+                {index.listingComplete && <p className="diagnostics-caveat">All recorded coverage entries have been loaded. The parser limitations and exclusions listed below still apply.</p>}
+                {index.truncations.map((note) => <p key={note} className="diagnostics-caveat">Incomplete list: {note}</p>)}
+            </>}
         </>}
         {indexDetails && <details className="diagnostics-inventory"><summary>Index inventory and legend</summary>{indexDetails}</details>}
         {diagnosis && <div className="diagnostics-reading"><p>Checked {diagnosis.checkedAt} · Index generation <code>{diagnosis.reading.answer.metadata.generation || 'unavailable'}</code> · Recording {diagnosis.reading.answer.metadata.recordingStatus || 'unavailable'}</p>
             {!diagnosis.reading.answer.metadata.generationMatches && <p className="diagnostics-error">Coverage generation does not confirm the current index. Treat the map as potentially stale.</p>}
             {path && <p>{diagnosis.pathAnswer ? freshnessText(diagnosis.pathAnswer.freshness) : 'No path-specific evidence returned. Freshness is unknown.'}</p>}
-            {diagnosis.pathAnswer?.coverage.map((row, i) => <p key={`${row.path}:${i}`}><code>{row.path}</code> · {row.kind} · {row.detail || 'No detail recorded'}</p>)}
+            {diagnosis.pathAnswer?.coverage.map((row, i) => <CoverageDetail key={`${row.path}:${i}`}
+                label={<><code>{row.path}</code> · {row.kind} · </>}
+                detail={row.detail || 'No detail recorded'} partial={row.kind === 'parse_partial'} />)}
             {diagnosis.reading.answer.caveat && <p className="diagnostics-caveat">{diagnosis.reading.answer.caveat}</p>}
         </div>}
         {records.length > 0 && <details><summary>Recorded paths · {records.length}</summary>
             <ol className="diagnostics-records">{records.slice(0, recordLimit).map((record) => <li key={record.path} className={`diagnostics-record-${diagnosticCategory(record)}`}>
                 <div><strong>{DIAGNOSTIC_LABELS[diagnosticCategory(record)]}</strong> · {record.kind} <button type="button" onClick={() => onNavigate(record.path)}><code>{record.path}</code></button></div>
-                <p><strong>Recorded reason:</strong> {record.reason || 'No reason recorded'}</p>
+                <CoverageDetail label={<><strong>Recorded reason:</strong> </>}
+                    detail={record.reason || 'No reason recorded'} partial={record.state === 'partial'} />
                 <p><strong>Evidence:</strong> {record.sources.join(', ') || 'Source not reported'}</p>
                 <p>{diagnosticAction(record)}</p>
             </li>)}</ol><p className="diagnostics-caveat">Showing {Math.min(recordLimit, records.length)} of {records.length} records.</p>
