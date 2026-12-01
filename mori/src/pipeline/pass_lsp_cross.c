@@ -40,6 +40,7 @@
 #include "foundation/compat_fs.h"
 #include "foundation/compat.h" /* CBM_TLS */
 
+#include <limits.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -1733,14 +1734,52 @@ static void pxc_drop_superseded_kt_any(CBMArena *keys, CBMResolvedCallArray *dst
     cbm_ht_free(resolved);
 }
 
-static void pxc_append_results(CBMArena *dst_arena, CBMResolvedCallArray *dst_calls,
-                               const CBMResolvedCallArray *src_out) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+static CBM_TLS int pxc_go_copies_before_fail = -1;
+
+int cbm_pxc_test_go_copy_fail_after(int rows) {
+    int previous = pxc_go_copies_before_fail;
+    pxc_go_copies_before_fail = rows;
+    return previous;
+}
+#endif
+
+static bool pxc_copy_resolved_call(CBMArena *arena, CBMResolvedCall *dst,
+                                   const CBMResolvedCall *src, bool go) {
+    CBMResolvedCall copy = *src;
+    copy.caller_qn = cbm_arena_strdup(arena, src->caller_qn);
+    copy.callee_qn = cbm_arena_strdup(arena, src->callee_qn);
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (go && pxc_go_copies_before_fail == 0)
+        copy.callee_qn = NULL;
+#endif
+    copy.strategy = src->strategy ? cbm_arena_strdup(arena, src->strategy) : NULL;
+    copy.reason = src->reason ? cbm_arena_strdup(arena, src->reason) : NULL;
+    copy.callee_sig = go && src->callee_sig ? cbm_arena_strdup(arena, src->callee_sig)
+                                          : dst->callee_sig;
+    if (go && (!copy.caller_qn || !copy.callee_qn || (src->strategy && !copy.strategy) ||
+               (src->reason && !copy.reason) || (src->callee_sig && !copy.callee_sig)))
+        return false;
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (go && pxc_go_copies_before_fail > 0)
+        pxc_go_copies_before_fail--;
+#endif
+    *dst = copy;
+    return true;
+}
+
+static bool pxc_merge_results(CBMArena *dst_arena, CBMResolvedCallArray *dst_calls,
+                              const CBMResolvedCallArray *src_out, bool go) {
     if (!dst_calls || !src_out)
-        return;
+        return false;
 
     CBMArena keys;
     pxc_scratch_take(PXC_SCRATCH_KEYS, &keys);
-    CBMHashTable *seen = cbm_ht_create((uint32_t)(dst_calls->count + src_out->count + 1));
+    CBMHashTable *seen = cbm_ht_create((uint32_t)dst_calls->count + (uint32_t)src_out->count + 1);
+
+    bool complete = false;
+    if (go && !seen)
+        goto done;
 
     /* Per-file Rust resolution may already have confidently matched the tail
      * of `member::call()` to a same-named local function. Once the cross pass
@@ -1750,7 +1789,7 @@ static void pxc_append_results(CBMArena *dst_arena, CBMResolvedCallArray *dst_ca
      * preventing the stale local result from out-ranking manifest evidence.
      * PHP external-receiver evidence likewise supersedes a speculative local
      * row at that exact occurrence after complete typed import classification. */
-    for (int j = 0; j < src_out->count; j++) {
+    for (int j = 0; !go && j < src_out->count; j++) {
         const CBMResolvedCall *src = &src_out->items[j];
         if (!src->strategy ||
             (strcmp(src->strategy, "lsp_cross_crate") != 0 &&
@@ -1760,7 +1799,8 @@ static void pxc_append_results(CBMArena *dst_arena, CBMResolvedCallArray *dst_ca
         }
         pxc_supersede_occurrence(dst_arena, dst_calls, src);
     }
-    pxc_drop_superseded_kt_any(&keys, dst_calls, src_out);
+    if (!go)
+        pxc_drop_superseded_kt_any(&keys, dst_calls, src_out);
 
     for (int i = 0; i < dst_calls->count; i++) {
         const CBMResolvedCall *rc = &dst_calls->items[i];
@@ -1768,12 +1808,17 @@ static void pxc_append_results(CBMArena *dst_arena, CBMResolvedCallArray *dst_ca
             char *k = cbm_arena_sprintf(&keys, "%u\x1f%s\x1f%s\x1f%u:%u\x1f%u", (unsigned)rc->kind,
                                         rc->caller_qn, rc->callee_qn, rc->site_start_byte,
                                         rc->site_end_byte, (unsigned)rc->source_origin);
+            if (go && !k)
+                goto done;
             if (k) {
                 void *prior = cbm_ht_get(seen, k);
                 if (!prior ||
                     rc->confidence > dst_calls->items[(int)(uintptr_t)prior - 1].confidence) {
                     const char *stored = cbm_ht_get_key(seen, k);
-                    cbm_ht_set(seen, stored ? stored : k, (void *)(uintptr_t)(i + 1));
+                    void *index = (void *)(uintptr_t)(i + 1);
+                    cbm_ht_set(seen, stored ? stored : k, index);
+                    if (go && cbm_ht_get(seen, k) != index)
+                        goto done;
                 }
             }
         }
@@ -1786,40 +1831,83 @@ static void pxc_append_results(CBMArena *dst_arena, CBMResolvedCallArray *dst_ca
         char *k = cbm_arena_sprintf(&keys, "%u\x1f%s\x1f%s\x1f%u:%u\x1f%u", (unsigned)src->kind,
                                     src->caller_qn, src->callee_qn, src->site_start_byte,
                                     src->site_end_byte, (unsigned)src->source_origin);
+        if (go && !k)
+            goto done;
         void *prior = k ? cbm_ht_get(seen, k) : NULL;
         if (prior) {
             CBMResolvedCall *dst = &dst_calls->items[(int)(uintptr_t)prior - 1];
-            if (src->confidence > dst->confidence) {
-                dst->caller_qn = cbm_arena_strdup(dst_arena, src->caller_qn);
-                dst->callee_qn = cbm_arena_strdup(dst_arena, src->callee_qn);
-                dst->strategy = src->strategy ? cbm_arena_strdup(dst_arena, src->strategy) : NULL;
-                dst->confidence = src->confidence;
-                dst->reason = src->reason ? cbm_arena_strdup(dst_arena, src->reason) : NULL;
-                dst->kind = src->kind;
-                dst->site_start_byte = src->site_start_byte;
-                dst->site_end_byte = src->site_end_byte;
-                dst->source_origin = src->source_origin;
-            }
+            if (src->confidence > dst->confidence &&
+                !pxc_copy_resolved_call(dst_arena, dst, src, go))
+                goto done;
             continue;
         }
         CBMResolvedCall dst = {0};
-        dst.caller_qn = cbm_arena_strdup(dst_arena, src->caller_qn);
-        dst.callee_qn = cbm_arena_strdup(dst_arena, src->callee_qn);
-        dst.strategy = src->strategy ? cbm_arena_strdup(dst_arena, src->strategy) : NULL;
-        dst.confidence = src->confidence;
-        dst.reason = src->reason ? cbm_arena_strdup(dst_arena, src->reason) : NULL;
-        dst.kind = src->kind;
-        dst.site_start_byte = src->site_start_byte;
-        dst.site_end_byte = src->site_end_byte;
-        dst.source_origin = src->source_origin;
+        if (!pxc_copy_resolved_call(dst_arena, &dst, src, go))
+            goto done;
+        int prior_count = dst_calls->count;
         cbm_resolvedcall_push(dst_calls, dst_arena, dst);
+        if (go && dst_calls->count == prior_count)
+            goto done;
         if (k) {
-            cbm_ht_set(seen, k, (void *)(uintptr_t)dst_calls->count);
+            void *index = (void *)(uintptr_t)dst_calls->count;
+            cbm_ht_set(seen, k, index);
+            if (go && cbm_ht_get(seen, k) != index)
+                goto done;
         }
     }
+    complete = true;
 
+done:
     cbm_ht_free(seen);
     pxc_scratch_give(PXC_SCRATCH_KEYS, &keys);
+    return complete;
+}
+
+static void pxc_append_results(CBMArena *dst_arena, CBMResolvedCallArray *dst_calls,
+                               const CBMResolvedCallArray *src_out) {
+    (void)pxc_merge_results(dst_arena, dst_calls, src_out, false);
+}
+
+/* Metadata may already own a private array. Otherwise detach before dedup,
+ * which can overwrite existing rows as well as append new ones. */
+static CBMGoResolveStatus pxc_stage_go_results(CBMFileResult *result,
+                                               CBMResolvedCallArray *staged,
+                                               const CBMResolvedCallArray *out,
+                                               const _Atomic int *cancelled) {
+    if (cancelled && atomic_load_explicit(cancelled, memory_order_relaxed))
+        return CBM_GO_RESOLVE_CANCELLED;
+    if (out->count) {
+        if (staged->count < 0 || out->count < 0 || out->count > INT_MAX - staged->count)
+            return CBM_GO_RESOLVE_FAILED;
+        int capacity = staged->count + out->count;
+        if (staged->items == result->resolved_calls.items || staged->cap < capacity) {
+            if ((size_t)capacity > SIZE_MAX / sizeof(*staged->items))
+                return CBM_GO_RESOLVE_FAILED;
+            CBMResolvedCall *rows =
+                cbm_arena_alloc(&result->arena, (size_t)capacity * sizeof(*rows));
+            if (!rows)
+                return CBM_GO_RESOLVE_FAILED;
+            if (staged->count)
+                memcpy(rows, staged->items, (size_t)staged->count * sizeof(*rows));
+            staged->items = rows;
+            staged->cap = capacity;
+        }
+        if (!pxc_merge_results(&result->arena, staged, out, true))
+            return CBM_GO_RESOLVE_FAILED;
+    }
+    if (cancelled && atomic_load_explicit(cancelled, memory_order_relaxed))
+        return CBM_GO_RESOLVE_CANCELLED;
+    return CBM_GO_RESOLVE_COMPLETE;
+}
+
+static void pxc_finish_go_results(CBMFileResult *result, CBMGoResolveStatus status,
+                                  CBMResolvedCallArray staged) {
+    if (status == CBM_GO_RESOLVE_COMPLETE) {
+        result->resolved_calls = staged;
+    } else if (status == CBM_GO_RESOLVE_FAILED) {
+        result->has_error = true;
+        result->error_msg = CBM_GO_RESOLVE_ERROR;
+    }
 }
 
 /* Merge exact synthetic call carriers produced by a cross-LSP resolver. The
@@ -1993,11 +2081,12 @@ void cbm_pxc_run_one_with_php_bindings(CBMLanguage lang, CBMFileResult *r, const
         CBMGoResolveStatus status = cbm_run_go_lsp_cross_status(
             &scratch, source, source_len, module_qn, rel_path, defs, def_count, imp_names,
             imp_qns, imp_count, tree, &out, cancelled);
-        if (status == CBM_GO_RESOLVE_FAILED) {
-            r->has_error = true;
-            r->error_msg = CBM_GO_RESOLVE_ERROR;
-        }
-        break;
+        CBMResolvedCallArray staged = r->resolved_calls;
+        if (status == CBM_GO_RESOLVE_COMPLETE)
+            status = pxc_stage_go_results(r, &staged, &out, cancelled);
+        pxc_finish_go_results(r, status, staged);
+        pxc_scratch_give(PXC_SCRATCH_DISPATCH, &scratch);
+        return;
     }
     case CBM_LANG_C:
     case CBM_LANG_CPP:
@@ -2187,25 +2276,19 @@ void cbm_pxc_dispatch_file_with_php_bindings(
         CBMCallArray synthetic_calls = {0};
         switch (lang) {
         case CBM_LANG_GO: {
-            CBMResolvedCallArray prior = result->resolved_calls;
-            CBMGoResolveStatus status = cbm_go_resolve_cross_metadata(
-                result, prebuilt, imp_keys, imp_vals, imp_count, cancelled);
+            CBMResolvedCallArray staged = {0};
+            CBMGoResolveStatus status = cbm_go_stage_cross_metadata(
+                result, prebuilt, imp_keys, imp_vals, imp_count, cancelled, &staged);
             if (status == CBM_GO_RESOLVE_COMPLETE) {
                 status = cbm_run_go_lsp_cross_with_registry_status(
                     &scratch, source, source_len, def_module, rel, &overlay, imp_keys, imp_vals,
                     imp_count, result->cached_tree, &out, cancelled);
             }
-            if (status == CBM_GO_RESOLVE_FAILED || status == CBM_GO_RESOLVE_CANCELLED) {
-                result->resolved_calls = prior;
-                if (status == CBM_GO_RESOLVE_FAILED) {
-                    result->has_error = true;
-                    result->error_msg = CBM_GO_RESOLVE_ERROR;
-                }
-                pxc_scratch_give(PXC_SCRATCH_DISPATCH, &scratch);
-                return;
-            }
-            used_prebuilt = true;
-            break;
+            if (status == CBM_GO_RESOLVE_COMPLETE)
+                status = pxc_stage_go_results(result, &staged, &out, cancelled);
+            pxc_finish_go_results(result, status, staged);
+            pxc_scratch_give(PXC_SCRATCH_DISPATCH, &scratch);
+            return;
         }
         case CBM_LANG_PYTHON: {
             CBMLSPStatus status = cbm_run_py_lsp_cross_with_registry_status(
