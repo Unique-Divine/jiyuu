@@ -274,13 +274,14 @@ selective findings.
 
 ### Step 5: Final Recommendation
 
-Recommend one of:
-- **Approve** - No unresolved P0 or P1 finding. Record P2 and P3 findings
-  in the review and name them as follow-up tickets.
+Use the first recommendation that applies.
+
 - **Request Changes** - At least one unresolved finding is P0 or P1 under
-  [Severity](#severity).
-- **Needs Discussion** - The core issue is design, product intent, migration
-  strategy, or ownership and needs agreement before implementation changes.
+  [Severity](#severity). Include any open design questions in the review.
+- **Needs Discussion** - An unresolved decision about design, product intent,
+  migration strategy, or ownership needs agreement before the change proceeds.
+- **Approve** - The change can proceed. Record P2 and P3 findings in the review
+  and name them as follow-up tickets.
 
 ## Review Checklist
 
