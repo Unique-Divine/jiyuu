@@ -260,6 +260,36 @@ fn wide_edge_projection_preserves_property_values() {
 }
 
 #[test]
+fn native_to_string_preserves_edge_properties_and_long_fields() {
+    let fixture = Fixture::new();
+    let suffixes = std::iter::repeat_n("r.suffix", 8)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let query = format!(
+        "MATCH (a)-[r:CALLS]->(b) RETURN toString(r.absent), \
+         toString(r.prefix), {suffixes}"
+    );
+    let mut expected: Vec<&[u8]> = vec![b"", b"fore"];
+    expected.extend(std::iter::repeat_n(&b"air"[..], 8));
+    let row = fixture.native(&query);
+    assert_eq!(row.error(), None);
+    assert_eq!(row.rows(), [expected]);
+
+    let long = "abcdef".repeat(200);
+    fixture
+        .connection
+        .execute(
+            "UPDATE nodes SET name = ?1 WHERE qualified_name = 'first'",
+            [&long],
+        )
+        .unwrap();
+    let field =
+        fixture.native("MATCH (n:Probe {qn: 'first'}) RETURN toString(n.name)");
+    assert_eq!(field.error(), None);
+    assert_eq!(field.rows(), [vec![long.as_bytes()]]);
+}
+
+#[test]
 fn scalar_engine_ceiling_and_cancellation() {
     let fixture = Fixture::new();
     fixture.connection.execute(

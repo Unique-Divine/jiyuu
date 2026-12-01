@@ -4316,7 +4316,7 @@ static const char *project_item(binding_t *b, cbm_return_item_t *item, char *fun
     const char *raw = item->args ? eval_multiarg_func(b, item, func_buf, buf_sz)
                                 : binding_get_virtual(b, item->variable, item->property);
     if (!item->args && is_scalar_value_func(item->func)) {
-        return apply_string_func(item->func, raw, func_buf, buf_sz);
+        raw = apply_string_func(item->func, raw, func_buf, buf_sz);
     }
     /* An empty value can still point into a rotating property slot. */
     if (!raw || !raw[0]) {
