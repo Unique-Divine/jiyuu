@@ -1587,6 +1587,38 @@ static bool cbm_is_eof_terminator_miss(TSNode n, const char *source, int source_
     return true;
 }
 
+/* Look for the outer close of the inline destination on the same line.
+ * Escaped punctuation, nested parentheses and quoted text can contain ')'. */
+static bool cbm_markdown_inline_has_close(const char *start, const char *end) {
+    uint32_t depth = 0;
+    char delimiter = '\0';
+    while (start < end && (*start == ' ' || *start == '\t')) {
+        start++;
+    }
+    for (const char *p = start; p < end; p++) {
+        char c = *p;
+        if (c == '\\' && p + 1 < end && ispunct((unsigned char)p[1])) {
+            p++;
+        } else if (delimiter) {
+            if (c == delimiter) {
+                delimiter = '\0';
+            }
+        } else if (c == ')' && depth == 0) {
+            return true;
+        } else if (c == '(') {
+            depth++;
+        } else if (c == ')') {
+            depth--;
+        } else if (p == start && c == '<') {
+            delimiter = '>';
+        } else if (depth == 0 && (c == '"' || c == '\'') &&
+                   (p == start || p[-1] == ' ' || p[-1] == '\t')) {
+            delimiter = c;
+        }
+    }
+    return false;
+}
+
 /* The Markdown block grammar can mistake an inline label at the start of a
  * paragraph for a reference definition. An ERROR wrapping just that label
  * leaves the inline destination to the doc-link scanner. */
@@ -1603,7 +1635,7 @@ static bool cbm_is_markdown_inline_label_miss(TSNode n, const char *source, int 
     const char *tail = source + end + 1;
     size_t remaining = (size_t)source_len - end - 1;
     const char *newline = memchr(tail, '\n', remaining);
-    if (!memchr(tail, ')', newline ? (size_t)(newline - tail) : remaining)) {
+    if (!cbm_markdown_inline_has_close(tail, newline ? newline : tail + remaining)) {
         return false;
     }
     uint32_t children = ts_node_named_child_count(label);

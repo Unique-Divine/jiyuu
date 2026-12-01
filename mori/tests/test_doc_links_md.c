@@ -188,10 +188,18 @@ TEST(doc_links_md_escaped_brackets_keep_coverage) {
     ASSERT_NULL(md_token(r, "https://example.com"));
     cbm_free_result(r);
 
-    r = dm_extract("# Guide\n\n[\\[Sample link\\]](example.py\n", CBM_LANG_MARKDOWN, "guide.md");
-    ASSERT_NOT_NULL(r);
-    ASSERT_TRUE(r->parse_incomplete);
-    cbm_free_result(r);
+    const char *incomplete_links[] = {
+        "# Guide\n\n[\\[Sample link\\]](example.py\n",
+        "# Guide\n\n[\\[Sample link\\]](example.py\\)\n",
+        "# Guide\n\n[\\[Sample link\\]](outer(example.py)\n",
+        "# Guide\n\n[\\[Sample link\\]](example.py \"text with )\"\n",
+    };
+    for (size_t i = 0; i < sizeof(incomplete_links) / sizeof(incomplete_links[0]); i++) {
+        r = dm_extract(incomplete_links[i], CBM_LANG_MARKDOWN, "guide.md");
+        ASSERT_NOT_NULL(r);
+        ASSERT_TRUE(r->parse_incomplete);
+        cbm_free_result(r);
+    }
     PASS();
 }
 
