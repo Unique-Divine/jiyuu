@@ -44,6 +44,7 @@
 #include "lsp_work.h"
 #include "lsp_node_iter.h"
 #include "../helpers.h"
+#include "../../../src/foundation/sanitized.h"
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -292,14 +293,16 @@ typedef struct {
     const char *qualified;
     const char *short_name;
     const char *namespace_qn;
+    const char *const *parents;
     int index;
 } CBMCSTypeCandidate;
 
-typedef void (*CBMCSTypeVisitor)(void *data, CBMCSTypeCandidate row);
+typedef bool (*CBMCSTypeVisitor)(void *data, CBMCSTypeCandidate row);
 
 _Static_assert(sizeof(CBMCSUsingKind) == sizeof(int), "C# using kind must match Rust c_int");
 
 CBMCSNameView cbm_cs_name_view(const CSLSPContext *ctx);
+CBMCSTypeCandidate cbm_cs_type_candidate(const CBMRegisteredType *row, int index);
 void cbm_cs_visit_short_types(const CBMTypeRegistry *reg, const char *short_name,
                               CBMCSTypeVisitor visit, void *data);
 extern const char *cbm_cs_resolve_type_name(CSLSPContext *ctx, const char *name);
@@ -319,14 +322,74 @@ void cbm_cs_visit_short_types(const CBMTypeRegistry *reg, const char *short_name
     int i;
     while ((i = cbm_type_short_iter_next(&it)) >= 0) {
         const CBMRegisteredType *row = &it.reg->types[i];
-        visit(data, (CBMCSTypeCandidate){row->qualified_name, row->short_name, row->namespace_qn, i});
+        if (!visit(data, cbm_cs_type_candidate(row, i)))
+            break;
     }
+}
+
+CBMCSTypeCandidate cbm_cs_type_candidate(const CBMRegisteredType *row, int index) {
+    return (CBMCSTypeCandidate){
+        row->qualified_name, row->short_name, row->namespace_qn, row->embedded_types, index,
+    };
 }
 
 const char *cs_resolve_type_name(CSLSPContext *ctx, const char *name) {
     return cbm_cs_resolve_type_name(ctx, name);
 }
 
+typedef struct {
+    const CBMRegisteredFunc *row;
+    const char *short_name;
+    const char *receiver;
+    const CBMType *signature;
+    int index;
+} CBMCSExtensionCandidate;
+
+typedef void (*CBMCSExtensionVisitor)(void *data, CBMCSExtensionCandidate row);
+
+const char *cbm_cs_method_qn(const CBMRegisteredFunc *row);
+void cbm_cs_visit_extension_candidates(const CBMTypeRegistry *reg, const char *name,
+                                        CBMCSExtensionVisitor visit, void *data);
+extern const CBMRegisteredFunc *cbm_cs_lookup_method(const CSLSPContext *ctx, const char *type_qn,
+                                                     const char *method_name);
+extern const CBMRegisteredFunc *cbm_cs_lookup_using_static_method(CSLSPContext *ctx,
+                                                                const char *method_name,
+                                                                bool *ambiguous);
+extern const CBMRegisteredFunc *cbm_cs_lookup_extension(const CSLSPContext *ctx,
+                                                       const char *receiver_qn,
+                                                       const char *method_name);
+
+const char *cbm_cs_method_qn(const CBMRegisteredFunc *row) {
+    return row->qualified_name;
+}
+
+void cbm_cs_visit_extension_candidates(const CBMTypeRegistry *reg, const char *name,
+                                        CBMCSExtensionVisitor visit, void *data) {
+    CBMFreeFuncIter it;
+    cbm_registry_free_funcs_by_short_name_chain(reg, name, &it);
+    int i;
+    while ((i = cbm_free_func_iter_next(&it)) >= 0) {
+        const CBMRegisteredFunc *row = &it.reg->funcs[i];
+        visit(data, (CBMCSExtensionCandidate){row, row->short_name, row->receiver_type,
+                                               row->signature, i});
+    }
+}
+
+const CBMRegisteredFunc *cs_lookup_method(CSLSPContext *ctx, const char *type_qn,
+                                          const char *method_name) {
+    return cbm_cs_lookup_method(ctx, type_qn, method_name);
+}
+
+static const CBMRegisteredFunc *cs_lookup_using_static_method(CSLSPContext *ctx,
+                                                              const char *method_name,
+                                                              bool *ambiguous) {
+    const CBMRegisteredFunc *result = cbm_cs_lookup_using_static_method(ctx, method_name, ambiguous);
+    if (ambiguous)
+        CBM_MSAN_WRITTEN(ambiguous, sizeof(*ambiguous));
+    return result;
+}
+
+#if 0 /* Kept until the Rust member lookup passes the native fixtures. */
 /* Other top-level declarations of the type `t` names: same simple name, same
  * declared namespace, different entry. Registration order; at most `cap`.
  * A type in the global namespace ("") has no twins: without a namespace the
@@ -558,6 +621,7 @@ static const CBMRegisteredFunc *cs_lookup_extension(CSLSPContext *ctx, const cha
     }
     return best;
 }
+#endif
 
 /* ── type AST parsing ───────────────────────────────────────────── */
 
@@ -1032,7 +1096,7 @@ static const CBMType *cs_eval_invocation_type(CSLSPContext *ctx, TSNode call) {
 
         const CBMRegisteredFunc *f = cs_lookup_method(ctx, type_qn, bare_name);
         if (!f)
-            f = cs_lookup_extension(ctx, type_qn, bare_name);
+            f = cbm_cs_lookup_extension(ctx, type_qn, bare_name);
         if (!f || !f->signature)
             return cbm_type_unknown();
         if (f->signature->kind == CBM_TYPE_FUNC && f->signature->data.func.return_types &&
@@ -1478,7 +1542,7 @@ static const char *cs_resolve_callable_value(CSLSPContext *ctx, TSNode node,
         return NULL;
     const CBMRegisteredFunc *f = cs_lookup_method(ctx, type_qn, member_name);
     if (!f)
-        f = cs_lookup_extension(ctx, type_qn, member_name);
+        f = cbm_cs_lookup_extension(ctx, type_qn, member_name);
     if (f && callable_leaf)
         *callable_leaf = cs_callable_name_leaf(member);
     return f ? f->qualified_name : NULL;
@@ -1904,7 +1968,7 @@ static void cs_resolve_invocation(CSLSPContext *ctx, TSNode call) {
             return;
         }
         /* Try extension method. */
-        f = cs_lookup_extension(ctx, type_qn, bare);
+        f = cbm_cs_lookup_extension(ctx, type_qn, bare);
         if (f) {
             cs_emit_resolved(ctx, f->qualified_name, "cs_extension_method", 0.90f);
             return;

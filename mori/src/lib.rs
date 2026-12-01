@@ -433,6 +433,10 @@ mod native_tree;
 mod csharp_type_names;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/csharp_member_lookup.rs"]
+mod csharp_member_lookup;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/kotlin_builtins.rs"]
 mod kotlin_builtins;
 

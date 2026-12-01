@@ -14,26 +14,26 @@ const USING_ALIAS: c_int = 2;
 const VISIBLE_NAMESPACE_LIMIT: usize = 128;
 const QUALIFIER_DEPTH_LIMIT: c_int = 8;
 
-type Name = *const c_char;
+pub(crate) type Name = *const c_char;
 
 #[repr(C)]
-struct CSharpContext {
+pub(crate) struct CSharpContext {
     _opaque: [u8; 0],
 }
 
 #[repr(C)]
-struct Using {
-    kind: c_int,
+pub(crate) struct Using {
+    pub(crate) kind: c_int,
     local: Name,
-    target: Name,
+    pub(crate) target: Name,
     _is_global: bool,
     in_namespace: bool,
 }
 
 #[repr(C)]
-struct NameView {
+pub(crate) struct NameView {
     arena: *mut Arena,
-    registry: *const TypeRegistry,
+    pub(crate) registry: *const TypeRegistry,
     usings: *const Using,
     using_count: c_int,
     namespace_count: c_int,
@@ -47,27 +47,28 @@ struct NameView {
 
 #[derive(Clone, Copy)]
 #[repr(C)]
-struct TypeCandidate {
-    qualified: Name,
-    short: Name,
-    namespace: Name,
+pub(crate) struct TypeCandidate {
+    pub(crate) qualified: Name,
+    pub(crate) short: Name,
+    pub(crate) namespace: Name,
+    pub(crate) parents: *const Name,
     index: c_int,
 }
 
 unsafe extern "C" {
-    fn cbm_cs_name_view(ctx: *const CSharpContext) -> NameView;
+    pub(crate) fn cbm_cs_name_view(ctx: *const CSharpContext) -> NameView;
     fn cs_namespace_qn(ctx: *mut CSharpContext) -> Name;
     fn cbm_cs_visit_short_types(
         registry: *const TypeRegistry,
         name: Name,
-        visit: unsafe extern "C" fn(*mut c_void, TypeCandidate),
+        visit: unsafe extern "C" fn(*mut c_void, TypeCandidate) -> bool,
         data: *mut c_void,
     );
     fn cbm_ffi_mark_written(address: *const c_void, size: usize);
 }
 
 /// The caller keeps any non-null C string live for the returned borrow.
-unsafe fn name<'a>(value: Name) -> Option<&'a CStr> {
+pub(crate) unsafe fn name<'a>(value: Name) -> Option<&'a CStr> {
     (!value.is_null()).then(|| unsafe { CStr::from_ptr(value) })
 }
 
@@ -151,9 +152,48 @@ fn name_parts(name: &CStr) -> (Option<usize>, &CStr) {
 }
 
 struct TypeNames<'a> {
-    view: NameView,
+    view: &'a NameView,
     ctx: *mut CSharpContext,
     usings: &'a [Using],
+}
+
+impl NameView {
+    /// The file context that supplied this view remains live for the borrow.
+    pub(crate) unsafe fn usings(&self) -> &[Using] {
+        if self.using_count > 0 {
+            unsafe {
+                slice::from_raw_parts(self.usings, self.using_count as usize)
+            }
+        } else {
+            &[]
+        }
+    }
+}
+
+/// The registry and its candidate rows live until the visitor returns.
+pub(crate) unsafe fn visit_short_types<F: FnMut(TypeCandidate) -> bool>(
+    registry: *const TypeRegistry,
+    short: &CStr,
+    mut visit: F,
+) {
+    unsafe extern "C" fn visit_row<F: FnMut(TypeCandidate) -> bool>(
+        opaque: *mut c_void,
+        row: TypeCandidate,
+    ) -> bool {
+        // SAFETY: The synchronous iterator borrows the closure below.
+        unsafe { (&mut *opaque.cast::<F>())(row) }
+    }
+    if !registry.is_null() {
+        // SAFETY: The native iterator borrows the registry, key and closure.
+        unsafe {
+            cbm_cs_visit_short_types(
+                registry,
+                short.as_ptr(),
+                visit_row::<F>,
+                (&raw mut visit).cast(),
+            )
+        };
+    }
 }
 
 impl TypeNames<'_> {
@@ -220,24 +260,12 @@ impl TypeNames<'_> {
     }
 
     fn short_types<F: FnMut(TypeCandidate)>(&self, short: &CStr, mut visit: F) {
-        unsafe extern "C" fn visit_row<F: FnMut(TypeCandidate)>(
-            opaque: *mut c_void,
-            row: TypeCandidate,
-        ) {
-            // SAFETY: The synchronous iterator borrows the closure below.
-            unsafe { (&mut *opaque.cast::<F>())(row) };
-        }
-        if !self.view.registry.is_null() {
-            // SAFETY: The native iterator borrows the registry, key and
-            // closure until it has visited all matching rows.
-            unsafe {
-                cbm_cs_visit_short_types(
-                    self.view.registry,
-                    short.as_ptr(),
-                    visit_row::<F>,
-                    (&raw mut visit).cast(),
-                )
-            };
+        // SAFETY: The file context lends its registry to the resolver.
+        unsafe {
+            visit_short_types(self.view.registry, short, |row| {
+                visit(row);
+                true
+            })
         }
     }
 
@@ -471,7 +499,7 @@ impl TypeNames<'_> {
 
 /// C lends the file context, its arena, and any non-null raw name.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_cs_resolve_type_name(
+pub(crate) unsafe extern "C" fn cbm_cs_resolve_type_name(
     ctx: *mut CSharpContext,
     raw: Name,
 ) -> Name {
@@ -481,13 +509,14 @@ unsafe extern "C" fn cbm_cs_resolve_type_name(
             return ptr::null();
         };
         let view = cbm_cs_name_view(ctx);
-        let usings = if view.using_count > 0 {
-            slice::from_raw_parts(view.usings, view.using_count as usize)
-        } else {
-            &[]
-        };
+        let usings = view.usings();
         let depth = view.qualifier_depth;
-        TypeNames { view, ctx, usings }.resolve(raw, depth)
+        TypeNames {
+            view: &view,
+            ctx,
+            usings,
+        }
+        .resolve(raw, depth)
     }
 }
 
