@@ -199,6 +199,7 @@ unsafe extern "C" fn cbm_kotlin_evaluate_navigation(
                     view.arena.cast(),
                     owner,
                     member,
+                    target,
                 );
                 return if cbm_type_is_unknown(guess) {
                     cbm_type_unknown()

@@ -128,7 +128,8 @@ extern const char *cbm_kotlin_exact_callable_reference_target(
 extern void cbm_kotlin_inject_builtins(CBMFileResult *result, CBMArena *arena);
 extern const CBMType *cbm_kotlin_stdlib_method_return_type(CBMArena *arena,
                                                           const char *class_qn,
-                                                          const char *method);
+                                                          const char *method,
+                                                          const char *qualified);
 extern char *cbm_kotlin_repair_source(CBMArena *arena, const char *source, int len, int *out_len);
 extern const char *cbm_kotlin_parse_package_header(CBMArena *arena, const char *source,
                                                    size_t len, const TSNode *node);
@@ -1760,7 +1761,7 @@ TEST(ktlsp_member_lookup_regression) {
         {"kotlin.String", NULL, unknown},
         {"kotlin.String", "trim", string},
         {"demo.String", "trim", unknown},
-        {"kotlin.String", "toRegex", cbm_type_named(&arena, "kotlin.text.Regex")},
+        {"demo.Other", "toRegex", string},
         {"demo.Other", "size", integer},
         {"demo.Other", "sum", integer},
         {"demo.Other", "equals", boolean},
@@ -1777,7 +1778,7 @@ TEST(ktlsp_member_lookup_regression) {
     for (size_t i = 0; i < sizeof(return_cases) / sizeof(return_cases[0]); i++) {
         const char *receiver = return_cases[i].receiver;
         const char *name = return_cases[i].name;
-        const CBMType *got = cbm_kotlin_stdlib_method_return_type(&arena, receiver, name);
+        const CBMType *got = cbm_kotlin_stdlib_method_return_type(&arena, receiver, name, NULL);
         ASSERT_TRUE(cbm_type_equal(return_cases[i].expected, got));
     }
 
@@ -4950,22 +4951,27 @@ TEST(ktlsp_navigation_regression) {
         const char *strategy;
         float confidence;
         bool delegated;
+        const char *inner_target;
     } cases[] = {
-        {"value.run()", true, "demo.Answer", "demo.Box.run", "lsp_kt_method", 0.90f, false},
-        {"value?.run()", true, "demo.Answer", "demo.Box.run", "lsp_kt_method", 0.90f, false},
-        {"value.ext()", true, "demo.Answer", "demo.ext", "lsp_kt_extension", 0.90f, false},
-        {"singleton.run()", true, "demo.Answer", "demo.Singleton.run", "lsp_kt_static", 0.90f, false},
-        {"value.make()", true, "demo.Answer", "demo.Box.Companion.make", "lsp_kt_static", 0.80f, false},
-        {"this.run()", true, "demo.Answer", "demo.Box.run", "lsp_kt_this", 0.70f, false},
-        {"super.run()", true, NULL, "demo.Parent.run", "lsp_kt_super", 0.75f, false},
-        {"this.label", false, "kotlin.String", NULL, NULL, 0, false},
-        {"value.label", false, "kotlin.String", "demo.Box.label", "lsp_kt_property_ref", 0.90f, false},
-        {"remote.label", false, "kotlin.String", "remote.Source.label", "lsp_kt_property_ref", 0.90f, false},
-        {"value.label()", true, "kotlin.String", NULL, NULL, 0, false},
-        {"value.delegated", false, "kotlin.String", "demo.Box.delegated", "lsp_kt_property_ref", 0.90f, true},
-        {"it.run()", true, "demo.Answer", "demo.Box.run", "lsp_kt_lambda_it", 0.90f, false},
-        {"value.length()", true, "kotlin.Int", "demo.Box.length", "lsp_kt_method", 0.90f, false},
-        {"missing.toString()", true, NULL, "kotlin.Any.toString", "lsp_kt_any", 0.65f, false},
+        {"value.run()", true, "demo.Answer", "demo.Box.run", "lsp_kt_method", 0.90f, false, NULL},
+        {"value?.run()", true, "demo.Answer", "demo.Box.run", "lsp_kt_method", 0.90f, false, NULL},
+        {"value.ext()", true, "demo.Answer", "demo.ext", "lsp_kt_extension", 0.90f, false, NULL},
+        {"singleton.run()", true, "demo.Answer", "demo.Singleton.run", "lsp_kt_static", 0.90f, false, NULL},
+        {"value.make()", true, "demo.Answer", "demo.Box.Companion.make", "lsp_kt_static", 0.80f, false, NULL},
+        {"this.run()", true, "demo.Answer", "demo.Box.run", "lsp_kt_this", 0.70f, false, NULL},
+        {"super.run()", true, NULL, "demo.Parent.run", "lsp_kt_super", 0.75f, false, NULL},
+        {"this.label", false, "kotlin.String", NULL, NULL, 0, false, NULL},
+        {"value.label", false, "kotlin.String", "demo.Box.label", "lsp_kt_property_ref", 0.90f, false, NULL},
+        {"remote.label", false, "kotlin.String", "remote.Source.label", "lsp_kt_property_ref", 0.90f, false, NULL},
+        {"value.label()", true, "kotlin.String", NULL, NULL, 0, false, NULL},
+        {"value.delegated", false, "kotlin.String", "demo.Box.delegated", "lsp_kt_property_ref", 0.90f, true, NULL},
+        {"it.run()", true, "demo.Answer", "demo.Box.run", "lsp_kt_lambda_it", 0.90f, false, NULL},
+        {"value.length()", true, "kotlin.Int", "demo.Box.length", "lsp_kt_method", 0.90f, false, NULL},
+        {"missing.toString()", true, NULL, "kotlin.Any.toString", "lsp_kt_any", 0.65f, false, NULL},
+        {"other.toRegex().trim()", true, "kotlin.String", "kotlin.String.trim",
+         "lsp_kt_method", 0.90f, false, "demo.Other.toRegex"},
+        {"text.toRegex().matches(\"x\")", true, "kotlin.Boolean", "kotlin.text.Regex.matches",
+         "lsp_kt_method", 0.90f, false, "kotlin.text.toRegex"},
         {.expression = "missing.unresolved()", .invocation = true},
     };
 
@@ -4994,6 +5000,14 @@ TEST(ktlsp_navigation_regression) {
     const CBMType *returns[] = {cbm_type_named(&arena, "demo.Answer"), NULL};
     const CBMType *signature = cbm_type_func(&arena, NULL, NULL, returns);
     const CBMRegisteredFunc methods[] = {
+        {.qualified_name = "demo.Other.toRegex", .short_name = "toRegex",
+         .receiver_type = "demo.Other"},
+        {.qualified_name = "kotlin.text.toRegex", .short_name = "toRegex",
+         .receiver_type = "kotlin.String"},
+        {.qualified_name = "kotlin.String.trim", .short_name = "trim",
+         .receiver_type = "kotlin.String"},
+        {.qualified_name = "kotlin.text.Regex.matches", .short_name = "matches",
+         .receiver_type = "kotlin.text.Regex"},
         {.qualified_name = "demo.Box.run", .short_name = "run", .receiver_type = "demo.Box",
          .signature = signature},
         {.qualified_name = "demo.ext", .short_name = "ext", .receiver_type = "demo.Box",
@@ -5009,6 +5023,7 @@ TEST(ktlsp_navigation_regression) {
     for (size_t i = 0; i < sizeof(methods) / sizeof(methods[0]); i++) {
         cbm_registry_add_func(&registry, methods[i]);
     }
+    const CBMType *other = cbm_type_named(&arena, "demo.Other");
     const CBMType *box = cbm_type_named(&arena, "demo.Box");
     const CBMType *remote = cbm_type_named(&arena, "demo.Remote");
     const CBMType *singleton = cbm_type_named(&arena, "demo.Singleton");
@@ -5039,6 +5054,8 @@ TEST(ktlsp_navigation_regression) {
         actual.cross_field_map = map;
         actual.it_type = box;
         cbm_scope_bind(actual.current_scope, "value", box);
+        cbm_scope_bind(actual.current_scope, "other", other);
+        cbm_scope_bind(actual.current_scope, "text", string);
         cbm_scope_bind(actual.current_scope, "remote", remote);
         cbm_scope_bind(actual.current_scope, "singleton", singleton);
         cbm_kotlin_record_property_delegate(&actual, "demo.Box", "delegated",
@@ -5046,7 +5063,11 @@ TEST(ktlsp_navigation_regression) {
         const CBMType *result = cbm_kotlin_eval_navigation_call(&actual, &site, &nav);
         const CBMType *want = cases[i].result ? cbm_type_named(&arena, cases[i].result) : cbm_type_unknown();
         ASSERT_TRUE(cbm_type_equal(want, result));
-        ASSERT_EQ((cases[i].target != NULL) + cases[i].delegated, calls.count);
+        ASSERT_EQ((cases[i].target != NULL) + cases[i].delegated +
+                      (cases[i].inner_target != NULL), calls.count);
+        if (cases[i].inner_target) {
+            ASSERT_STR_EQ(cases[i].inner_target, calls.items[0].callee_qn);
+        }
         if (cases[i].delegated) {
             ASSERT_STR_EQ("demo.Delegate.getValue", calls.items[0].callee_qn);
             ASSERT_STR_EQ("lsp_kt_delegate_access", calls.items[0].strategy);
