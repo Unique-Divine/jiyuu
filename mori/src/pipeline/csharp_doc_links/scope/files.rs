@@ -210,9 +210,8 @@ impl FileBuild {
                 ffi_output::written(file, 1);
                 *self.rejected += 1;
             }
-            if !unsafe {
-                quarantine_refused(scope, (&raw mut work).cast(), quarantine)
-            } {
+            // SAFETY: A rejected scope is a non-null input C string.
+            if !quarantine_refused(unsafe { CStr::from_ptr(scope) }, &work) {
                 return ffi_output::c_str(c"");
             }
             scope = ptr::null();
