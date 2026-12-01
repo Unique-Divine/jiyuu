@@ -692,6 +692,18 @@ pub(super) fn tokenize(
     pushed
 }
 
+#[cfg(feature = "native-engine-test-seams")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_sem_test_tokenize_ctx(
+    data: *mut c_void,
+    push: unsafe extern "C" fn(*mut c_void, *const c_char),
+) -> usize {
+    tokenize(Some(c"ctx"), 2, |token| {
+        // SAFETY: The test owns data, and the token lives through the callback.
+        unsafe { push(data, token.ptr().0) }
+    })
+}
+
 pub(super) fn duplicate_token(text: &CStr) -> Option<OwnedToken> {
     let bytes = text.to_bytes_with_nul();
     let ptr = unsafe { cbm_semantic_alloc(bytes.len()) }.cast::<c_char>();
