@@ -200,7 +200,16 @@ fn foreground_child_preserves_agent_command() {
         "test",
         &format!("exec {} child", path_text(&agent)),
     ]);
-    thread::sleep(Duration::from_millis(100));
+    for attempt in 0..=80 {
+        let output = client
+            .capture_pane(&pane_id)
+            .expect("agent child pane should be readable");
+        if String::from_utf8_lossy(&output).trim() == "child ready" {
+            break;
+        }
+        assert!(attempt < 80, "agent child did not report readiness");
+        thread::sleep(Duration::from_millis(50));
+    }
 
     let pane = client
         .list_panes()

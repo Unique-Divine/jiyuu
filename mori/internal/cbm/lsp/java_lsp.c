@@ -999,10 +999,6 @@ void cbm_java_register_lsp_defs(CBMArena *arena, CBMTypeRegistry *reg, const CBM
  * Build the JVM def universe ONCE, seal it read-only, and share it across
  * workers. Kotlin defs are included deliberately: a mixed source root resolves
  * Java->Kotlin calls, and dropping them here would silently lose those edges. */
-/* Declared in src/pipeline/pass_lsp_cross.h; extern'd here to keep the
- * internal/cbm layer free of src/pipeline includes. */
-extern void cbm_pxc_count_perfile_defs(uint64_t defs);
-
 typedef struct {
     const char *label;
     bool jvm;

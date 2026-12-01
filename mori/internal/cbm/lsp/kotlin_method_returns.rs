@@ -90,6 +90,7 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_stdlib_method_return_type(
     arena: *mut c_void,
     class: *const c_char,
     method: *const c_char,
+    qualified: *const c_char,
 ) -> Type {
     if class.is_null() || method.is_null() {
         return unsafe { cbm_type_unknown() };
@@ -102,8 +103,20 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_stdlib_method_return_type(
         class
     } else {
         match method {
-            b"toString" | b"toRegex" | b"joinToString" | b"toLowerCase"
-            | b"toUpperCase" => c"kotlin.String",
+            b"toRegex" => {
+                // SAFETY: A non-null target is the caller's live C string.
+                if !qualified.is_null()
+                    && unsafe { CStr::from_ptr(qualified) }
+                        == c"kotlin.text.toRegex"
+                {
+                    c"kotlin.text.Regex"
+                } else {
+                    c"kotlin.String"
+                }
+            }
+            b"toString" | b"joinToString" | b"toLowerCase" | b"toUpperCase" => {
+                c"kotlin.String"
+            }
             b"size" | b"length" | b"count" | b"indexOf" | b"lastIndexOf"
             | b"compareTo" | b"hashCode" | b"code" | b"sum" | b"sumOf"
             | b"sumBy" => c"kotlin.Int",

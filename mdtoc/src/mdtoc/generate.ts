@@ -12,8 +12,14 @@
 import * as querystring from "querystring" // NOTE querystring API is deprecated
 import markdownLink from "markdown-link"
 import listitem from "list-item"
+import type { Remarkable } from "remarkable"
 import { RemarkablePlus } from "./remarkable"
-import { slugify, type SlugifyOptions, getTitle } from "./options"
+import {
+  slugify,
+  type SlugifyOptions,
+  type InlineToken,
+  getLinkedTitle,
+} from "./options"
 import { insert } from "./insert"
 
 export { insert }
@@ -84,9 +90,15 @@ export function generate(options?: GenerateOptions): any {
   if (opts.linkify === undefined) opts.linkify = true
 
   return function (md: RemarkablePlus) {
-    md.renderer.render = function (tokens: Token[]) {
+    md.renderer.render = function (
+      tokens: Token[],
+      _options: unknown,
+      env: Remarkable.Env,
+    ) {
       const copiedTokens = [...tokens]
-      const seen: { [key: string]: number } = {}
+      const seen = new Map<string, number>()
+      const slugOptions = { ...opts, num: 0 }
+      let htmlParser: RemarkablePlus | undefined
       let tocstart = -1
       const arr: Token[] = []
       const res: {
@@ -113,35 +125,47 @@ export function generate(options?: GenerateOptions): any {
       res.json = []
 
       for (const tok of arr) {
-        if (tok.lines && tok.lines[0] > tocstart) {
-          let val = tok.content
-          if (seen[val] === undefined) seen[val] = 0
-          if (tok.children && tok.children[0].type === "link_open") {
-            if (tok.children[1].type === "text") {
-              val = tok.children[1].content
-            }
-          }
-
-          tok.seen = seen[val]
-          tok.slug = slugify(val, opts)
-          const jsonToken: JsonToken = {
-            content: tok.content,
-            slug: seen[val] === 0 ? tok.slug : `${tok.slug}-${seen[val]}`,
-            lvl: tok.lvl,
-            i: tok.i,
-            seen: tok.seen,
-          }
-          res.json.push(jsonToken)
-
-          if (opts.linkify) {
-            const tokLinkified = linkify(tok, opts)
-            result.push(tokLinkified)
-          } else {
-            result.push(tok)
-          }
-
-          seen[val] += 1
+        if (!tok.content) continue
+        let inline: InlineToken[] | undefined = tok.children
+        if (
+          !md.options.html &&
+          tok.content.includes("<") &&
+          inline?.some((token) => token.type === "link_open")
+        ) {
+          // Only real HTML tags should be discarded from a linked title.
+          htmlParser ??= new RemarkablePlus({ options: { html: true } })
+          inline =
+            htmlParser.parseInline(tok.content, env)[0]?.children ?? inline
         }
+        const base = slugify(tok.content, slugOptions, inline)
+        let suffix = seen.get(base) ?? 0
+        let slug = base
+        while (seen.has(slug)) {
+          suffix += 1
+          slug = `${base}-${suffix}`
+          if (typeof opts.slugify === "function") {
+            const custom = slugify(
+              tok.content,
+              { ...slugOptions, num: suffix },
+              inline,
+            )
+            if (!seen.has(custom)) slug = custom
+          }
+        }
+        seen.set(base, suffix)
+        seen.set(slug, 0)
+
+        if (!tok.lines || tok.lines[0] <= tocstart) continue
+        tok.seen = suffix
+        tok.slug = slug
+        res.json.push({
+          content: tok.content,
+          slug,
+          lvl: tok.lvl,
+          i: tok.i,
+          seen: suffix,
+        })
+        result.push(opts.linkify ? linkify(tok, opts, inline) : tok)
       }
 
       if (stripFirst && result.length > 0 && result[0].lvl === 1) {
@@ -358,12 +382,17 @@ export function highest(arr: Token[]): number {
 /**
  * Turn headings into anchors
  */
-export function linkify(tok: Token, options?: GenerateOptions): Token {
+export function linkify(
+  tok: Token,
+  options?: GenerateOptions,
+  tokens?: InlineToken[],
+): Token {
   const opts = { ...options }
   if (tok && tok.content) {
     opts.num = tok.seen
-    const text = titleize(tok.content, opts)
-    const slug = slugify(tok.content, opts)
+    const inline = tokens ?? tok.children
+    const text = titleize(tok.content, opts, inline)
+    const slug = tok.slug ?? slugify(tok.content, opts, inline)
     const escapedSlug = querystring.escape(slug)
 
     // console.debug("DEBUG linkfiy: %o", { escapedSlug, opts, tok, text, slug, })
@@ -379,7 +408,11 @@ export function linkify(tok: Token, options?: GenerateOptions): Token {
 /**
  * Titleize the title part of a markdown link.
  */
-export function titleize(str: string, opts?: GenerateOptions): string {
+export function titleize(
+  str: string,
+  opts?: GenerateOptions,
+  tokens?: InlineToken[],
+): string {
   if (opts && opts.strip) {
     return strip(str, opts)
   }
@@ -390,13 +423,17 @@ export function titleize(str: string, opts?: GenerateOptions): string {
     return opts.titleize(str, opts)
   }
 
-  str = getTitle(str)
-
-  str = str.split(/<\/?[^>]+>/).join("")
-
-  str = str.split(/[ \t]+/).join(" ")
-
-  return str.trim()
+  const linkedTitle = getLinkedTitle(str, tokens)
+  const text = (linkedTitle ?? str.replace(/<\/?[^>]+>/g, ""))
+    .replace(/[ \t]+/g, " ")
+    .trim()
+  return linkedTitle === undefined
+    ? text
+    : text
+        .replace(/[\\[\]*_~\x60]/g, "\\$&")
+        .replaceAll("&", "&amp;")
+        .replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;")
 }
 
 /**

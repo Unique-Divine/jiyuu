@@ -197,6 +197,7 @@ export function direct(): number { return 2; }
     };
     assert!(import_exists("src/app.ts", "src/toolkit.ts", "toolkit"));
     assert!(import_exists("src/app.ts", "src/setup.ts", "setup"));
+    assert!(import_exists("src/app.ts", "src/empty.ts", "empty"));
     assert!(import_exists("src/app.ts", "src/input.ts", "Input"));
     assert!(import_exists("src/app.ts", "src/legacy.ts", "legacy"));
     assert!(import_exists(

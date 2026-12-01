@@ -126,6 +126,9 @@ Outputs use camelCase and inputs use snake_case:
 Sending `previewDigest` or `referencePrice` as an input fails argument
 validation. Other inputs are snake_case too, such as `market_id`,
 `order_type`, `take_profit`, `cancel_order`, and `allow_concurrent_open`.
+For `preview_open` and `trade_open`, pass a numeric `market_id` from
+`market_list` or an unambiguous market symbol such as `"BTC"`. If a symbol
+matches multiple markets, use the numeric ID.
 
 Before submitting, the server rebuilds the trade and compares its digest with
 the one the person confirmed. The digest covers:
@@ -138,11 +141,10 @@ the one the person confirmed. The digest covers:
   guard fees can change the amount.
 - `trade_partial_close` also binds the close percentage, starting collateral
   and leverage, and the contract inputs used to quote the requested slice,
-  including the applicable after-hours cap and collateral/USD oracle price.
-  Show the quoted notional and say whether `quote.closedNotionalIsEstimate`
-  is true. If the collateral oracle price is unavailable, the partial-close
-  estimate cannot be submitted. Preview again when Sai can verify the price
-  and ask the person to confirm the updated quote.
+  including the applicable after-hours cap. The preview values USDC at $1.
+  Show `collateral.beforeUsd`, `collateral.afterUsd`, and the quoted
+  notional. If `quote.closedNotionalIsEstimate` is true, identify the
+  notional as an estimate.
 
 The `estimates` object is informational. The price sources, time fields,
 and fee exclusions are in [Reading the Estimates](trading-safety.md#reading-the-estimates).
@@ -176,16 +178,11 @@ the stored trigger after checking that the order can fill. The worst fill is
 A stop can miss its fill when a gap takes the price outside that bound.
 [trading-safety.md](trading-safety.md) rule 3 has the full rule.
 
-On `PREVIEW_MISMATCH` or `PRICE_MOVED`, nothing was submitted. Use the
-replacement `preview` only if Sai can verify the quote. For a partial
-close, check that `quote.collateralPriceUsd` has a value. A USDC estimate
-can still have a digest when that field is `null`.
-
-If the replacement is missing or lacks a verifiable quote, wait until Sai
-can verify the quote and call the matching `preview_*` tool again. Ask for
-confirmation only when the preview shows a verifiable quote, including the
-collateral price for a partial close. Discard the old digest and submit with
-the new `preview_digest` and, for a market open, the new `reference_price`.
+On `PREVIEW_MISMATCH` or `PRICE_MOVED`, nothing was submitted. Discard the
+old digest. If the response omits the replacement `preview` or its
+`previewDigest`, address the reported cause and request a fresh preview.
+Ask for confirmation of the replacement quote, then submit with its
+`preview_digest` and, for a market open, its `reference_price`.
 
 To cancel a pending order, pass `cancel_order=true` to `preview_close` and
 `trade_close`. Both check that the order is pending. If it fills after the
@@ -194,10 +191,10 @@ submit-time check, Perp can close the filled position at market.
 Call `auth_use` only when the person asks to switch accounts.
 
 After a trade returns its key, call `intent_wait` with that `key` and the
-trade's `addr`. The `timeout` argument is in seconds and caps at 10.
-On `OUTCOME_UNKNOWN`,
-call it again with the same key and address. A receipt gives the request
-transaction hash and the execution block when Keeper has that evidence.
+trade's `addr`. The `timeout` argument defaults to 10 seconds and caps at
+55 seconds. On `OUTCOME_UNKNOWN`, call it again with the same key and
+address. A receipt gives the request transaction hash and the execution
+block when Keeper has that evidence.
 
 [trading-safety.md](trading-safety.md) covers what to do after a trade is
 accepted, times out, or returns `OUTCOME_UNKNOWN` or `RECENT_OPEN_PENDING`.
