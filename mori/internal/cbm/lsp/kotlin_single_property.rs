@@ -34,7 +34,7 @@ unsafe extern "C" {
 /// The declaration borrows the context's live tree. The arena, registry,
 /// current-scope slot, and enclosing-class slot stay live across callbacks.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_kotlin_bind_single_property(
+pub(crate) unsafe extern "C" fn cbm_kotlin_bind_single_property(
     ctx: *mut KotlinContext,
     arena: *mut Arena,
     registry: *const TypeRegistry,

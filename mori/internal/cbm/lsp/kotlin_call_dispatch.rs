@@ -21,7 +21,7 @@ unsafe extern "C" {
 /// # Safety
 /// The call node comes from a live Kotlin tree and the context is initialized.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_kotlin_eval_call_expression(
+pub(crate) unsafe extern "C" fn cbm_kotlin_eval_call_expression(
     ctx: *mut KotlinContext,
     call: &RawNode,
 ) -> Type {

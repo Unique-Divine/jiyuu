@@ -406,6 +406,11 @@ impl<'tree> BorrowedNode<'tree> {
         unsafe { cbm_ffi_ts_node_named_child_count(self.as_raw()) }
     }
 
+    pub(crate) fn named_child(self, index: u32) -> Option<Self> {
+        // SAFETY: The child belongs to the same live tree borrow.
+        unsafe { self.raw.named_child(index) }.map(|child| self.with_raw(child))
+    }
+
     pub(crate) fn named_children(self) -> impl Iterator<Item = Self> {
         // SAFETY: The iterator owns a copy of this borrow.
         unsafe { self.raw.named_children() }

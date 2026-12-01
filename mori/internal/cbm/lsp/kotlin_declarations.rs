@@ -3,7 +3,7 @@
 use std::ffi::c_char;
 use std::ptr;
 
-use crate::go_eval::native::Type;
+use crate::go_eval::native::TYPE_NAMED;
 use crate::kotlin_ast_signature::type_kind;
 use crate::kotlin_member_lookup::kt_join_dot;
 use crate::kotlin_type_node::{
@@ -13,7 +13,7 @@ use crate::native_tree::{BorrowedNode, RawNode};
 use crate::native_type_registry::Arena;
 
 #[repr(C)]
-enum Declaration {
+pub(crate) enum Declaration {
     Class,
     Object,
     Function,
@@ -30,7 +30,7 @@ unsafe extern "C" {
         ctx: *mut KotlinContext,
         qualified_name: *const c_char,
         short_name: *const c_char,
-        underlying: Type,
+        alias_of: *const c_char,
     );
 }
 
@@ -72,11 +72,17 @@ unsafe fn register_alias(
         let underlying = rhs.map_or(ptr::null(), |node| {
             cbm_kotlin_parse_type_node(ctx, arena, node.as_raw())
         });
+        let alias_of =
+            if !underlying.is_null() && (*underlying).kind == TYPE_NAMED {
+                (*underlying).data.name
+            } else {
+                ptr::null()
+            };
         cbm_kotlin_register_top_level_alias(
             ctx,
             qualified_name,
             short_name,
-            underlying,
+            alias_of,
         );
     }
 }

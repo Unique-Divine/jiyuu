@@ -65,7 +65,7 @@ fn contains_interface_keyword(text: &[u8]) -> bool {
 ///
 /// A non-null declaration borrows the live context's tree and source.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_kotlin_type_declaration_is_interface(
+pub(crate) unsafe extern "C" fn cbm_kotlin_type_declaration_is_interface(
     ctx: *mut KotlinContext,
     declaration: &RawNode,
 ) -> bool {
