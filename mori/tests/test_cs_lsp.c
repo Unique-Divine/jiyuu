@@ -1742,6 +1742,107 @@ TEST(cslsp_generic_receiver_substitution) {
     PASS();
 }
 
+TEST(cslsp_callable_dispatch_occurrences) {
+    static const char source[] =
+        "using System;\n"
+        "using System.Collections.Generic;\n"
+        "using System.Linq;\n"
+        "using static System.Math;\n"
+        "class Tool { public Tool() {} public void Hit() {} }\n"
+        "class Caller {\n"
+        "    void Accept(Action callback) {}\n"
+        "    void Run(List<int> items) {\n"
+        "        var tool = new Tool();\n"
+        "        Action alias = tool.Hit;\n"
+        "        alias();\n"
+        "        Accept(tool.Hit);\n"
+        "        Sqrt(4.0);\n"
+        "        items.Any();\n"
+        "    }\n"
+        "}\n";
+    static const struct {
+        CSExpectedCall call;
+        const char *reason;
+        CBMResolvedKind kind;
+        uint32_t start_offset;
+        uint32_t site_size;
+    } expected[] = {
+        {{"test.main.Tool.Tool", "cs_ctor", 0.95f, "new Tool()"}, NULL,
+         CBM_RESOLVED_INVOCATION, 0, sizeof("new Tool()") - 1},
+        {{"test.main.Tool.Hit", "lsp_callable_alias", 0.98f, "alias()"}, "alias",
+         CBM_RESOLVED_INVOCATION, 0, sizeof("alias()") - 1},
+        {{"test.main.Caller.Accept", "cs_self_method", 0.95f, "Accept(tool.Hit)"}, NULL,
+         CBM_RESOLVED_INVOCATION, 0, sizeof("Accept(tool.Hit)") - 1},
+        {{"test.main.Tool.Hit", "lsp_callable_value_reference", 0.95f, "Accept(tool.Hit)"}, "Hit",
+         CBM_RESOLVED_CALL_REFERENCE, sizeof("Accept(tool.") - 1, sizeof("Hit") - 1},
+        {{"System.Math.Sqrt", "cs_using_static", 0.90f, "Sqrt(4.0)"}, NULL,
+         CBM_RESOLVED_INVOCATION, 0, sizeof("Sqrt(4.0)") - 1},
+        {{"System.Linq.Enumerable.Any", "cs_extension_method", 0.90f, "items.Any()"}, NULL,
+         CBM_RESOLVED_INVOCATION, 0, sizeof("items.Any()") - 1},
+    };
+    CBMFileResult *local = extract_cs(source);
+    ASSERT_NOT_NULL(local);
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMLSPDef defs[] = {
+        {.qualified_name = "test.main.Tool", .short_name = "Tool", .label = "Class",
+         .def_module_qn = "test.main", .namespace_name = "", .lang = CBM_LANG_CSHARP},
+        {.qualified_name = "test.main.Caller", .short_name = "Caller", .label = "Class",
+         .def_module_qn = "test.main", .namespace_name = "", .lang = CBM_LANG_CSHARP},
+        {.qualified_name = "test.main.Tool.Tool", .short_name = "Tool", .label = "Method",
+         .receiver_type = "test.main.Tool", .lang = CBM_LANG_CSHARP},
+        {.qualified_name = "test.main.Tool.Hit", .short_name = "Hit", .label = "Method",
+         .receiver_type = "test.main.Tool", .lang = CBM_LANG_CSHARP},
+        {.qualified_name = "test.main.Caller.Accept", .short_name = "Accept", .label = "Method",
+         .receiver_type = "test.main.Caller", .lang = CBM_LANG_CSHARP},
+    };
+    const int def_count = sizeof(defs) / sizeof(defs[0]);
+    CBMTypeRegistry *shared = cbm_cs_build_cross_registry(&arena, defs, def_count);
+    ASSERT_NOT_NULL(shared);
+    CBMResolvedCallArray shared_calls = {0}, per_file_calls = {0};
+    cbm_run_cs_lsp_cross_with_registry(&arena, source, sizeof(source) - 1, "test.main", shared,
+                                      NULL, 0, NULL, &shared_calls);
+    cbm_run_cs_lsp_cross(&arena, source, sizeof(source) - 1, "test.main", defs, def_count, NULL, 0,
+                        NULL, &per_file_calls);
+    const CBMResolvedCallArray *outputs[] = {&local->resolved_calls, &shared_calls, &per_file_calls};
+    for (size_t i = 0; i < sizeof(outputs) / sizeof(outputs[0]); i++) {
+        const CBMResolvedCallArray *out = outputs[i];
+        ASSERT_EQ(sizeof(expected) / sizeof(expected[0]), out->count);
+        for (int row = 0; row < out->count; row++) {
+            const CBMResolvedCall *call = &out->items[row];
+            const char *site = strstr(source, expected[row].call.site);
+            ASSERT_NOT_NULL(site);
+            const uint32_t start = (uint32_t)(site - source) + expected[row].start_offset;
+            ASSERT_STR_EQ("test.main.Caller.Run", call->caller_qn);
+            ASSERT_STR_EQ(expected[row].call.callee, call->callee_qn);
+            ASSERT_STR_EQ(expected[row].call.strategy, call->strategy);
+            ASSERT_TRUE(expected[row].call.confidence == call->confidence);
+            ASSERT_EQ(expected[row].kind, call->kind);
+            ASSERT_STR_EQ(expected[row].reason, call->reason);
+            ASSERT_STR_EQ(NULL, call->callee_sig);
+            ASSERT_EQ(CBM_SOURCE_ORIGIN_RAW, call->source_origin);
+            ASSERT_EQ(start, call->site_start_byte);
+            ASSERT_EQ(start + expected[row].site_size, call->site_end_byte);
+        }
+    }
+
+    const CBMResolvedCall *alias = &local->resolved_calls.items[1];
+    int retargeted = 0;
+    for (int i = 0; i < local->calls.count; i++) {
+        const CBMCall *call = &local->calls.items[i];
+        if (call->site_start_byte == alias->site_start_byte &&
+            call->site_end_byte == alias->site_end_byte) {
+            ASSERT_STR_EQ("Hit", call->callee_name);
+            ASSERT_TRUE(call->requires_lsp_resolution);
+            retargeted++;
+        }
+    }
+    ASSERT_EQ(1, retargeted);
+    cbm_free_result(local);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
 /* ── Suite ─────────────────────────────────────────────────── */
 
 SUITE(cs_lsp) {
@@ -1815,4 +1916,5 @@ SUITE(cs_lsp) {
     RUN_TEST(cslsp_member_candidate_order);
     RUN_TEST(cslsp_generic_and_nullable_occurrences);
     RUN_TEST(cslsp_generic_receiver_substitution);
+    RUN_TEST(cslsp_callable_dispatch_occurrences);
 }
