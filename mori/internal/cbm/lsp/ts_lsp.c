@@ -1262,6 +1262,18 @@ static int ts_receiver_row_next(const CBMTypeRegistry *reg, CBMNameRows *rows, C
     return -1;
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
+int cbm_ts_lsp_test_receiver_row_next(const CBMTypeRegistry *reg, CBMNameRows *rows,
+                                      CBMArena *arena, const char **receivers,
+                                      const char *owner, int row);
+
+int cbm_ts_lsp_test_receiver_row_next(const CBMTypeRegistry *reg, CBMNameRows *rows,
+                                      CBMArena *arena, const char **receivers,
+                                      const char *owner, int row) {
+    return ts_receiver_row_next(reg, rows, arena, receivers, owner, row);
+}
+#endif
+
 static void ts_walk_overflow(int top, uint32_t count, const char *walker) {
     char pending[24];
     snprintf(pending, sizeof(pending), "%llu", (unsigned long long)count + (unsigned)top);
