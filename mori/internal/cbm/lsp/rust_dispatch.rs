@@ -31,8 +31,6 @@ struct Method {
     row: *const RegisteredFunc,
     trait_name: *const c_char,
     index: c_int,
-    _is_trait_impl: bool,
-    _is_abstract: bool,
     flags: c_uint,
 }
 
