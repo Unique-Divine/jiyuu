@@ -247,6 +247,8 @@ impl File {
                 return Status::Failed;
             }
             let mut staged = *out;
+            // Force the first append to detach from the published array.
+            staged.cap = staged.count;
             self.staged = &mut staged;
             let input = eval::Input {
                 root,
@@ -265,7 +267,8 @@ impl File {
             };
             let status = eval::mori_go_walk_file(&input);
             self.staged = null_mut();
-            if status == ResolveStatus::Complete {
+            if status == ResolveStatus::Complete && staged.count != (*out).count
+            {
                 out.write(staged);
                 cbm_ffi_mark_written(out.cast(), size_of::<Calls>());
             }
@@ -908,23 +911,25 @@ unsafe extern "C" fn metadata_stage(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_go_resolve_cross_metadata(
+unsafe extern "C" fn cbm_go_stage_cross_metadata(
     result: *mut FileResult,
     reg: *const TypeRegistry,
     names: Names,
     qns: Names,
     import_count: c_int,
     cancelled: Cancel,
+    output: *mut Calls,
 ) -> Status {
     if result.is_null()
         || reg.is_null()
+        || output.is_null()
         || import_count < 0
         || (import_count != 0 && (names.is_null() || qns.is_null()))
     {
         return Status::Failed;
     }
     // SAFETY: The result owns the original array and new arena allocations.
-    // Keep its public count and storage pointer until the pass completes.
+    // Cap the staging view at its count so the first append detaches it.
     unsafe {
         let parts = file_parts(result);
         let original = *parts.out;
@@ -937,7 +942,10 @@ unsafe extern "C" fn cbm_go_resolve_cross_metadata(
             arena: parts.arena,
             registry: reg,
             cancelled,
-            staged: original,
+            staged: Calls {
+                cap: original.count,
+                ..original
+            },
         };
         let status = rows::mori_go_resolve_metadata(
             original.items,
@@ -952,8 +960,13 @@ unsafe extern "C" fn cbm_go_resolve_cross_metadata(
             metadata_stage,
         );
         if status == ResolveStatus::Complete {
-            parts.out.write(context.staged);
-            cbm_ffi_mark_written(parts.out.cast(), size_of::<Calls>());
+            let staged = if context.staged.count == original.count {
+                original
+            } else {
+                context.staged
+            };
+            output.write(staged);
+            cbm_ffi_mark_written(output.cast(), size_of::<Calls>());
         }
         status.into()
     }
