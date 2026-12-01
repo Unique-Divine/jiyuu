@@ -3,7 +3,7 @@
 use super::rejected::{is_rejected_scope, quarantine_refused};
 use super::transactions::Transaction;
 use super::{
-    Member, Region, Span, Tables, Type, TypeParameter, Using, read_scope,
+    Member, NONE, Region, Span, Tables, Type, TypeParameter, Using, read_scope,
 };
 use crate::ffi_output;
 use crate::native_hash_table::{HashTable, cbm_ht_create, cbm_ht_free};
