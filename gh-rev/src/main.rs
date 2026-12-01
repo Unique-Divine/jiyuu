@@ -154,6 +154,8 @@ struct TargetRequest<'a> {
     base: &'a str,
     head_policy: Option<HeadPolicy>,
     prefetched_pr: Option<&'a PrMetadata>,
+    worktree_evidence: Option<(String, WorktreeEvidence)>,
+    require_pending_match: bool,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -784,7 +786,7 @@ where
     } else {
         None
     };
-    let (target_name, branch_name, head_sha, cleanup_pr, target) =
+    let (target_name, branch_name, snapshot, cleanup_pr, target) =
         resolve_or_create_target(
             home,
             &slug,
@@ -798,18 +800,11 @@ where
                 prefetched_pr: prefetched_pr
                     .as_ref()
                     .map(|(_, metadata)| metadata),
+                worktree_evidence,
+                require_pending_match: false,
             },
         )?;
     report_reconciled_target(home, &slug, &target_name, target)?;
-    let snapshot = select_snapshot(
-        &repo_path,
-        &target_name,
-        &branch_name,
-        head_sha,
-        &target.base_sha,
-        head_policy,
-        worktree_evidence,
-    )?;
     let output = target_output(
         home,
         &slug,
@@ -946,7 +941,7 @@ where
     } else {
         None
     };
-    let (target_name, branch_name, head_sha, cleanup_pr, target) =
+    let (target_name, branch_name, snapshot, cleanup_pr, target) =
         resolve_or_create_target(
             home,
             &slug,
@@ -960,19 +955,11 @@ where
                 prefetched_pr: prefetched_pr
                     .as_ref()
                     .map(|(_, metadata)| metadata),
+                worktree_evidence,
+                require_pending_match: true,
             },
         )?;
     report_reconciled_target(home, &slug, &target_name, target)?;
-    let snapshot = select_snapshot(
-        &repo_path,
-        &target_name,
-        &branch_name,
-        head_sha,
-        &target.base_sha,
-        head_policy,
-        worktree_evidence,
-    )?;
-    validate_pending_snapshot(target, &snapshot)?;
     let number = target.next_review_number;
     target.next_review_number = target
         .next_review_number
@@ -1116,8 +1103,9 @@ where
         .as_ref()
         .and_then(|name| repo.branches.get(name))
         .map_or_else(|| "main".to_owned(), |target| target.base_ref.clone());
-    let head_policy = branch.as_ref().map(|_| HeadPolicy::Local);
-    let (target_name, branch_name, head_sha, cleanup_pr, target) =
+    let head_policy =
+        (pr.is_none() && branch.is_some()).then_some(HeadPolicy::Local);
+    let (target_name, branch_name, snapshot, cleanup_pr, target) =
         resolve_or_create_target(
             home,
             &slug,
@@ -1131,18 +1119,11 @@ where
                 prefetched_pr: prefetched_pr
                     .as_ref()
                     .map(|(_, metadata)| metadata),
+                worktree_evidence: None,
+                require_pending_match: false,
             },
         )?;
     report_reconciled_target(home, &slug, &target_name, target)?;
-    let snapshot = select_snapshot(
-        &repo_path,
-        &target_name,
-        &branch_name,
-        head_sha,
-        &target.base_sha,
-        None,
-        None,
-    )?;
     let output = target_output(
         home,
         &slug,
@@ -1446,18 +1427,27 @@ fn resolve_or_create_target<'a>(
     repo: &'a mut Repo,
     repo_path: &Path,
     request: TargetRequest<'_>,
-) -> Result<(String, String, String, Option<u64>, &'a mut Target)> {
+) -> Result<(String, String, ReviewSnapshot, Option<u64>, &'a mut Target)> {
     let TargetRequest {
         branch,
         pr,
         base,
         head_policy,
         prefetched_pr,
+        worktree_evidence,
+        require_pending_match,
     } = request;
     match (branch, pr) {
         (Some(branch), None) => {
             let head_sha = exact_branch_sha(repo_path, &branch)?;
             let base_sha = exact_branch_sha(repo_path, base)?;
+            let snapshot = select_snapshot(
+                head_sha.clone(),
+                &base_sha,
+                false,
+                head_policy,
+                worktree_evidence,
+            )?;
             let directory = branch_directory(home, slug, repo, &branch)?;
             let has_pr = repo
                 .pull_requests
@@ -1479,10 +1469,13 @@ fn resolve_or_create_target<'a>(
                      pass --head local to review the local head"
                 );
             }
+            if require_pending_match {
+                validate_pending_snapshot(target, &snapshot)?;
+            }
             target.base_ref = base.to_owned();
             target.base_sha = base_sha;
             target.local_branch_head_sha = Some(head_sha.clone());
-            Ok((format!("branch:{branch}"), branch, head_sha, None, target))
+            Ok((format!("branch:{branch}"), branch, snapshot, None, target))
         }
         (None, Some(number)) => {
             let metadata = prefetched_pr.with_context(|| {
@@ -1494,11 +1487,38 @@ fn resolve_or_create_target<'a>(
                     metadata.number
                 );
             }
-            let (branch, head_sha, adoption) =
+            let head_sha = if head_policy.is_some() {
+                exact_branch_sha(repo_path, &metadata.head_ref_name)?
+            } else {
+                metadata.head_ref_oid.clone()
+            };
+            let snapshot = select_snapshot(
+                head_sha,
+                &metadata.base_ref_oid,
+                true,
+                head_policy,
+                worktree_evidence,
+            )?;
+            // Check the existing history before adoption can move its files.
+            if require_pending_match {
+                let target =
+                    repo.branches.get(&metadata.head_ref_name).or_else(|| {
+                        match repo.pull_requests.get(&number) {
+                            Some(PrAlias::Legacy(target)) => {
+                                Some(target.as_ref())
+                            }
+                            _ => None,
+                        }
+                    });
+                if let Some(target) = target {
+                    validate_pending_snapshot(target, &snapshot)?;
+                }
+            }
+            let (branch, _, adoption) =
                 apply_targeted_pr_metadata(home, slug, repo, metadata)?;
             let target = repo.branches.get_mut(&branch).unwrap();
             let cleanup = adoption.backup_created.then_some(metadata.number);
-            Ok((format!("pr:{number}"), branch, head_sha, cleanup, target))
+            Ok((format!("pr:{number}"), branch, snapshot, cleanup, target))
         }
         _ => bail!("supply exactly one of --branch or --pr"),
     }
@@ -1538,24 +1558,16 @@ fn capture_review_worktree(
 }
 
 fn select_snapshot(
-    repo_path: &Path,
-    target_name: &str,
-    branch_name: &str,
-    selected_head: String,
+    head_sha: String,
     base_sha: &str,
+    published_target: bool,
     policy: Option<HeadPolicy>,
     captured: Option<(String, WorktreeEvidence)>,
 ) -> Result<ReviewSnapshot> {
-    let published_target = target_name.starts_with("pr:");
     let authority = match policy {
         Some(HeadPolicy::Worktree) => SnapshotAuthority::Worktree,
         None if published_target => SnapshotAuthority::Published,
         _ => SnapshotAuthority::Committed,
-    };
-    let head_sha = if policy.is_some() && published_target {
-        exact_branch_sha(repo_path, branch_name)?
-    } else {
-        selected_head
     };
     let worktree_evidence = if let Some((captured_head, evidence)) = captured {
         if captured_head != head_sha {
@@ -4823,6 +4835,79 @@ mod tests {
         assert_eq!(evidence["untracked"][1]["path"], "z-note");
         assert_eq!(evidence["untracked"].as_array().unwrap().len(), 2);
         assert!(!review.contains("private untracked contents"));
+        fixture.remove();
+    }
+
+    #[test]
+    fn stale_worktree_snapshot_leaves_branch_history_in_place_when_pr_opens() {
+        let fixture = test_fixture("dirty-branch-then-pr");
+        let checkout = &fixture.worktree;
+        run_git(
+            checkout,
+            [
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/example/reviews.git",
+            ],
+        );
+        run_git(checkout, ["checkout", &fixture.branch]);
+        write_review_yaml(&fixture.target_path, 1, "branch:feature/reconcile");
+        insert_branch_target(&fixture, 2);
+        let sha = exact_branch_sha(checkout, &fixture.branch).unwrap();
+        let metadata = pr_metadata(&fixture, 1153, &sha);
+        let pr =
+            || Some(("github.com/example/reviews".to_owned(), metadata.clone()));
+        let open = |prefetched_pr| {
+            open_with_head_with_discovered_pr_fetch(
+                &fixture.home,
+                None,
+                Some(checkout),
+                None,
+                None,
+                None,
+                "main",
+                Some(HeadPolicy::Worktree),
+                |_, _| Ok(prefetched_pr),
+            )
+        };
+        let allocate = || {
+            next_with_head_with_discovered_pr_fetch(
+                &fixture.home,
+                None,
+                Some(checkout),
+                None,
+                None,
+                None,
+                None,
+                Some(HeadPolicy::Worktree),
+                |_, _| Ok(pr()),
+            )
+        };
+
+        open(None).unwrap();
+        let state_path = fixture.home.join(STATE_FILE);
+        let state_before = fs::read(&state_path).unwrap();
+        let review_before =
+            fs::read(fixture.target_path.join("rev-1.md")).unwrap();
+        fs::write(checkout.join("README.md"), "changed since open\n").unwrap();
+
+        let error = allocate().unwrap_err();
+        assert!(error.to_string().contains("snapshot changed"));
+        assert_eq!(fs::read(state_path).unwrap(), state_before);
+        assert_eq!(
+            fs::read(fixture.target_path.join("rev-1.md")).unwrap(),
+            review_before
+        );
+        let repo_home = fixture.home.join(&fixture.slug);
+        let pr_path = repo_home.join("pr-1153");
+        assert!(!pr_path.exists());
+        assert!(!repo_home.join(".adopt-pr-1153-branch-backup").exists());
+
+        open(pr()).unwrap();
+        allocate().unwrap();
+        assert_eq!(fs::read(pr_path.join("rev-1.md")).unwrap(), review_before);
+        assert!(pr_path.join("rev-2.md").exists());
         fixture.remove();
     }
 
