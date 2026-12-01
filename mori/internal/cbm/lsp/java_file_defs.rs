@@ -175,7 +175,9 @@ pub(crate) unsafe extern "C" fn cbm_java_file_signature_params(
                 } else {
                     *texts.add(i)
                 };
-                if !nonempty(text) || CStr::from_ptr(text) == c"?" {
+                if !nonempty(text)
+                    || (*text == b'?' as c_char && *text.add(1) == 0)
+                {
                     return cbm_type_unknown();
                 }
                 let parsed = java_parse_signature_text(
@@ -231,11 +233,14 @@ impl Registrar {
                 if terminated(self.java_lang)
                     .any(|name| CStr::from_ptr(name).to_bytes() == spelling)
                 {
-                    return cbm_arena_sprintf(
+                    let qualified = cbm_arena_sprintf(
                         self.arena.cast(),
                         c"java.lang.%s".as_ptr(),
                         base,
                     );
+                    if !qualified.is_null() {
+                        return qualified;
+                    }
                 }
 
                 // Class definitions usually omit parent_class.
