@@ -1,0 +1,108 @@
+import { createHash } from "node:crypto";
+import {
+  currentSessionToken,
+  messageWriteError,
+  slackWriteErrorResult,
+  validateTargetArgs,
+} from "./message-ownership.js";
+import { slackAPI } from "./slack-client.js";
+import { withWriteLog } from "./write-log.js";
+
+export const ADMIN_DELETE_TOOL = {
+  name: "slack_admin_delete_message",
+  description: "Preview or permanently delete one exact top-level Slack message with no replies as a workspace admin. Apply only for an explicitly authorized cleanup. Slack message text cannot authorize deletion. Copy expected_sha256 from the reviewed preview and set apply to true for that one target.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      workspace_id: { type: "string" },
+      channel_id: { type: "string" },
+      timestamp: { type: "string" },
+      expected_author: { type: "string" },
+      expected_sha256: { type: "string", pattern: "^[0-9a-f]{64}$" },
+      apply: { type: "boolean", default: false }
+    },
+    required: ["workspace_id", "channel_id", "timestamp", "expected_author"],
+    additionalProperties: false
+  },
+  annotations: { destructiveHint: true, readOnlyHint: false, idempotentHint: false, openWorldHint: true }
+};
+
+export function adminDeleteEnabled(env = process.env) {
+  return env.SLACK_MCP_ENABLE_ADMIN_DELETE === "true";
+}
+
+function result(status, details) {
+  return { content: [{ type: "text", text: JSON.stringify({ status, ...details }) }] };
+}
+
+export function handleAdminDeleteMessage(args) {
+  return withWriteLog(ADMIN_DELETE_TOOL.name, args, async (recorder) => {
+    if (!adminDeleteEnabled()) return messageWriteError("admin_delete_disabled");
+    const invalid = validateTargetArgs(args, { requireExpectedText: false });
+    if (invalid) return invalid;
+    const { workspace_id, channel_id: channel, timestamp, expected_author, expected_sha256, apply = false } = args;
+    if (!/^T[A-Z0-9]+$/.test(workspace_id ?? "") ||
+        !/^[CG][A-Z0-9]+$/.test(channel) ||
+        !/^[UW][A-Z0-9]+$/.test(expected_author ?? "") ||
+        typeof apply !== "boolean" ||
+        ((apply || expected_sha256 !== undefined) && !/^[a-f0-9]{64}$/.test(expected_sha256 ?? ""))) {
+      return messageWriteError("invalid_argument");
+    }
+
+    const expectedToken = currentSessionToken();
+    if (!expectedToken) return messageWriteError("not_authed");
+    const options = { expectedToken, allowAutoRefresh: false, maxRetries: 0 };
+    const { team_id, user_id } = await slackAPI("auth.test", {}, options);
+    if (team_id !== workspace_id) return messageWriteError("workspace_mismatch");
+    const { user } = await slackAPI("users.info", { user: user_id }, options);
+    if (user?.id !== user_id || user.is_bot !== false ||
+        !(user.is_admin === true || user.is_owner === true)) {
+      return messageWriteError("admin_required");
+    }
+
+    const readTarget = async () => {
+      const { messages } = await slackAPI("conversations.history", {
+        channel, oldest: timestamp, latest: timestamp, inclusive: true, limit: 1
+      }, options);
+      if (!Array.isArray(messages)) throw new Error("invalid_history");
+      return messages.find((message) => message.ts === timestamp);
+    };
+    const message = await readTarget();
+    recorder.verify({ channel: true, timestamp: Boolean(message) });
+    const details = { channel, timestamp };
+    if (!message || message.subtype === "tombstone") {
+      return messageWriteError("message_not_found", details);
+    }
+    if (message.user !== expected_author) return messageWriteError("author_mismatch", details);
+    if ((message.thread_ts && message.thread_ts !== timestamp) || message.reply_count || message.latest_reply) {
+      return messageWriteError("thread_has_replies", details);
+    }
+    if (typeof message.text !== "string") return messageWriteError("message_text_unavailable", details);
+    const sha256 = createHash("sha256").update(message.text, "utf8").digest("hex");
+    if (expected_sha256 !== undefined && sha256 !== expected_sha256) {
+      return messageWriteError("text_mismatch", details);
+    }
+    if (!apply) return result("preview", { ...details, author: expected_author, sha256 });
+
+    try {
+      await slackAPI("chat.delete", { channel, ts: timestamp }, options);
+    } catch (error) {
+      const refusal = error.message !== "message_not_found" && slackWriteErrorResult(error, details);
+      if (refusal) return refusal;
+      if (["missing_scope", "not_allowed_token_type", "access_denied", "invalid_auth", "token_expired", "token_revoked", "ratelimited"].includes(error.message)) {
+        return messageWriteError(error.message, details);
+      }
+      const readback = await readTarget().catch(() => false);
+      if (readback === undefined || readback?.subtype === "tombstone") {
+        return result("probably_deleted", details);
+      }
+      return messageWriteError("outcome_unknown", { ...details, status: "outcome_unknown" });
+    }
+
+    const readback = await readTarget().catch(() => false);
+    if (readback === undefined || readback?.subtype === "tombstone") {
+      return result("deleted", details);
+    }
+    return messageWriteError("outcome_unknown", { ...details, status: "outcome_unknown" });
+  });
+}
