@@ -4269,9 +4269,6 @@ static const char *project_item(binding_t *b, cbm_return_item_t *item, char *fun
     if (item->kase) {
         return eval_case_expr(item->kase, b);
     }
-    if (item->args) {
-        return eval_multiarg_func(b, item, func_buf, buf_sz);
-    }
     /* Entity-introspection functions operate on the bound node/edge itself,
      * not on a scalar property value. */
     if (item->func) {
@@ -4316,43 +4313,46 @@ static const char *project_item(binding_t *b, cbm_return_item_t *item, char *fun
             return "{}";
         }
     }
-    const char *raw = binding_get_virtual(b, item->variable, item->property);
-    if (is_scalar_value_func(item->func)) {
+    const char *raw = item->args ? eval_multiarg_func(b, item, func_buf, buf_sz)
+                                : binding_get_virtual(b, item->variable, item->property);
+    if (!item->args && is_scalar_value_func(item->func)) {
         return apply_string_func(item->func, raw, func_buf, buf_sz);
     }
-    /* Direct node/edge fields live in the binding until this row has been
-     * copied by rb_add_row. Keep those allocation-backed values intact: the
-     * fixed per-column scratch buffer exists only to stabilize computed and
-     * JSON-derived rotating-buffer values. Copying every value through it
-     * silently clipped long qualified names and paths to 511 bytes before the
-     * MCP response budget or prefix directory ever saw them. */
-    for (int i = 0; raw && raw[0] && i < b->var_count; i++) {
+    /* An empty value can still point into a rotating property slot. */
+    if (!raw || !raw[0]) {
+        return "";
+    }
+    if (raw == func_buf) {
+        return raw;
+    }
+    /* Direct fields and scalar literals outlive the row and can exceed the
+     * per-column buffer. */
+    for (int i = 0; i < item->arg_count; i++) {
+        if (raw == item->args[i].literal) {
+            return raw;
+        }
+    }
+    for (int i = 0; i < b->var_count; i++) {
         const cbm_node_t *node = &b->var_nodes[i];
         if (raw == node->project || raw == node->label || raw == node->name ||
             raw == node->qualified_name || raw == node->file_path || raw == node->properties_json) {
             return raw;
         }
     }
-    for (int i = 0; raw && raw[0] && i < b->edge_var_count; i++) {
+    for (int i = 0; i < b->edge_var_count; i++) {
         const cbm_edge_t *edge = &b->edge_vars[i];
         if (raw == edge->project || raw == edge->type || raw == edge->properties_json) {
             return raw;
         }
     }
-    /* Copy into the caller's per-column buffer. `raw` may point to node_prop's
-     * rotating scratch buffer, which the next column's projection would overwrite
-     * before rb_add_row copies the assembled row — aliasing every such column to
-     * the last value read. The per-column func_buf gives each column stable storage. */
-    if (raw && raw != func_buf && raw[0]) {
-        size_t len = strlen(raw);
-        if (len >= buf_sz) {
-            len = buf_sz - SKIP_ONE;
-        }
-        memcpy(func_buf, raw, len);
-        func_buf[len] = '\0';
-        return func_buf;
+    /* Stabilize rotating property slots before later columns can reuse them. */
+    size_t len = strlen(raw);
+    if (len >= buf_sz) {
+        len = buf_sz - SKIP_ONE;
     }
-    return raw ? raw : "";
+    memcpy(func_buf, raw, len);
+    func_buf[len] = '\0';
+    return func_buf;
 }
 
 /* Check if a function name is an aggregate */

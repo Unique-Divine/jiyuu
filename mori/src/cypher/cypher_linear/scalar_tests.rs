@@ -130,7 +130,8 @@ impl Fixture {
                 ('p', 'Probe', 'école', 'third', '{}'),
                 ('p', 'Binary', CAST(X'FF6120620063' AS TEXT), 'binary', '{}');
              INSERT INTO edges(project, source_id, target_id, type, properties)
-                VALUES ('p', 1, 2, 'CALLS', '{\"suffix\":\"air\"}');",
+                VALUES ('p', 1, 2, 'CALLS',
+                        '{\"suffix\":\"air\",\"blank\":\"\",\"json_null\":null,\"prefix\":\"fore\"}');",
         ).unwrap();
         fixture
     }
@@ -228,20 +229,6 @@ fn scalar_native_fallback_and_parser_offset() {
     assert!(classify(fallback).is_err());
     assert_eq!(fixture.native(fallback).rows(), [vec![&b"yes"[..]]]);
 
-    let wide = format!(
-        "MATCH (a)-[r:CALLS]->(b) RETURN r.absent, {}",
-        (0..8)
-            .map(|i| format!("left(r.suffix, 1) AS col{i}"))
-            .collect::<Vec<_>>()
-            .join(", "),
-    );
-    assert!(classify(&wide).is_err());
-    let expected: Vec<&[u8]> = [&b"air"[..]]
-        .into_iter()
-        .chain(std::iter::repeat_n(&b"a"[..], 8))
-        .collect();
-    assert_eq!(fixture.native(&wide).rows(), [expected]);
-
     let malformed = "MATCH (n:Probe {name: 'éclair'}) RETURN left(n.name,)";
     assert!(classify(malformed).unwrap_err().diagnostic().is_none());
     let native = fixture.native(malformed);
@@ -250,6 +237,26 @@ fn scalar_native_fallback_and_parser_offset() {
         malformed.len() - 1
     );
     assert_eq!(native.error(), Some(error.as_bytes()));
+}
+
+#[test]
+fn wide_edge_projection_preserves_property_values() {
+    let fixture = Fixture::new();
+    for (expression, value) in
+        [("r.suffix", &b"air"[..]), ("left(r.suffix, 1)", &b"a"[..])]
+    {
+        let suffixes = (0..8)
+            .map(|index| format!("{expression} AS col{index}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let query = format!(
+            "MATCH (a)-[r:CALLS]->(b) RETURN r.absent, r.blank, r.json_null, \
+             coalesce(r.prefix) AS prefix, {suffixes}"
+        );
+        let mut expected: Vec<&[u8]> = vec![b"", b"", b"null", b"fore"];
+        expected.extend(std::iter::repeat_n(value, 8));
+        fixture.compare(&query, &[&expected]);
+    }
 }
 
 #[test]
