@@ -6,7 +6,7 @@ use std::ptr;
 use crate::go_eval::native::cbm_type_named;
 use crate::native_tree::{BorrowedNode as Node, RawNode};
 use crate::native_type_registry::{
-    Arena, TypeRegistry, cbm_arena_alloc, cbm_arena_sprintf, cbm_arena_strdup,
+    TypeRegistry, cbm_arena_alloc, cbm_arena_sprintf, cbm_arena_strdup,
 };
 use crate::php_doc_class::{
     cbm_php_apply_class_doc, cbm_php_ast_parents, cbm_php_own_type,

@@ -5,13 +5,14 @@ use std::ptr::{copy_nonoverlapping, null};
 
 use crate::go_eval::native::{Type, cbm_type_unknown};
 use crate::java_expression::{Action, cbm_java_eval_expression_action};
-use crate::java_type_name::cbm_arena_strdup;
 use crate::java_type_node::{
     JavaContext, cbm_ffi_mark_written, cbm_java_type_node_text,
 };
 use crate::java_walk::LocalClassWalk;
 use crate::native_tree::{BorrowedNode, RawNode};
-use crate::native_type_registry::{Arena, TypeRegistry, cbm_arena_alloc};
+use crate::native_type_registry::{
+    Arena, TypeRegistry, cbm_arena_alloc, cbm_arena_strdup,
+};
 
 #[repr(C)]
 struct FieldSlot {
