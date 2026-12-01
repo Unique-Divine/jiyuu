@@ -2714,7 +2714,7 @@ static void k8s_prep_worker(int worker_id, void *arg) {
         }
         k8s_prep_file(job, i, &job->prep[i - job->begin]);
     }
-    /* Per-thread extraction state, torn down like extract_worker's. */
+    /* Per-thread extraction state, torn down like pp_finish_extract_worker. */
     cbm_destroy_thread_parser();
     cbm_work_arena_release();
     cbm_slab_destroy_thread();

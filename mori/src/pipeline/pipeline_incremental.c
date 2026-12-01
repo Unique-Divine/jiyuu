@@ -1863,6 +1863,24 @@ typedef enum {
     INCR_IMPORTANCE,
 } incremental_file_phase_t;
 
+_Static_assert(INCR_EXTRACT == 0, "Rust incremental phase ABI");
+_Static_assert(INCR_REGISTRY == 1, "Rust incremental phase ABI");
+_Static_assert(INCR_RESOLVE == 2, "Rust incremental phase ABI");
+_Static_assert(INCR_DEFINITIONS == 3, "Rust incremental phase ABI");
+_Static_assert(INCR_CROSS_FILE == 4, "Rust incremental phase ABI");
+_Static_assert(INCR_CALLS == 5, "Rust incremental phase ABI");
+_Static_assert(INCR_USAGES == 6, "Rust incremental phase ABI");
+_Static_assert(INCR_SEMANTIC == 7, "Rust incremental phase ABI");
+_Static_assert(INCR_DOC_LINKS == 8, "Rust incremental phase ABI");
+_Static_assert(INCR_TESTS == 9, "Rust incremental phase ABI");
+_Static_assert(INCR_DECORATOR_TAGS == 10, "Rust incremental phase ABI");
+_Static_assert(INCR_CONFIGLINK == 11, "Rust incremental phase ABI");
+_Static_assert(INCR_OPERATOR == 12, "Rust incremental phase ABI");
+_Static_assert(INCR_PROJECT_DOC_LINKS == 13, "Rust incremental phase ABI");
+_Static_assert(INCR_SIMILARITY == 14, "Rust incremental phase ABI");
+_Static_assert(INCR_SEMANTIC_EDGES == 15, "Rust incremental phase ABI");
+_Static_assert(INCR_IMPORTANCE == 16, "Rust incremental phase ABI");
+
 typedef struct {
     int (*begin)(incremental_file_run_t *, int, bool);
     int (*step)(incremental_file_run_t *, incremental_file_phase_t);
