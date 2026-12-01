@@ -1468,11 +1468,14 @@ TEST(ktlsp_expression_occurrences) {
     static const char declarations[] =
         "package demo\n"
         "import kotlin.reflect.KProperty\n"
+        "class Reading {\n"
+        "    operator fun unaryMinus(): Reading = this\n"
+        "    operator fun plus(other: Meter): Meter = other\n"
+        "}\n"
         "class Meter {\n"
         "    operator fun plus(other: Meter): Meter = this\n"
-        "    operator fun unaryMinus(): Meter = this\n"
         "    operator fun contains(other: Meter): Boolean = true\n"
-        "    operator fun get(index: Int): Meter = this\n"
+        "    operator fun get(index: Int): Reading = Reading()\n"
         "}\n"
         "class Slot {\n"
         "    operator fun getValue(owner: Any?, property: KProperty<*>): Meter = Meter()\n"
@@ -1500,8 +1503,10 @@ TEST(ktlsp_expression_occurrences) {
         {"demo.Holder.measure", "demo.Meter.contains", "lsp_kt_operator", 0.90f, 129, 143, CBM_RESOLVED_INVOCATION, NULL, NULL},
         {"demo.Holder.measure", "demo.Slot.getValue", "lsp_kt_delegate_access", 0.90f, 160, 165, CBM_RESOLVED_INVOCATION, NULL, NULL},
         {"demo.Holder.measure", "demo.Meter.get", "lsp_kt_operator", 0.90f, 160, 168, CBM_RESOLVED_INVOCATION, NULL, NULL},
-        {"demo.Holder.measure", "demo.Meter.unaryMinus", "lsp_kt_operator", 0.90f, 159, 168, CBM_RESOLVED_INVOCATION, NULL, NULL},
-        {"demo.Holder.measure", "demo.Meter.plus", "lsp_kt_operator", 0.90f, 159, 176, CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.Holder.measure", "demo.Reading.unaryMinus", "lsp_kt_operator", 0.90f, 159, 168,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.Holder.measure", "demo.Reading.plus", "lsp_kt_operator", 0.90f, 159, 176,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
         {"demo.Holder.shadow", "demo.Meter.plus", "lsp_kt_operator", 0.90f, 221, 234, CBM_RESOLVED_INVOCATION, NULL, NULL},
     };
     static const struct {
@@ -1542,6 +1547,8 @@ TEST(ktlsp_expression_occurrences) {
                         &calls);
         ctx.synthetic_calls = &carriers;
         if (overlay_mode) {
+            cbm_registry_finalize_into(&registry, &index);
+            ASSERT_NOT_NULL(registry.method_buckets);
             ctx.overlay_index_arena = &index;
             overlay.tail_arena = &index;
         }
