@@ -3095,6 +3095,7 @@ TEST(jlsp_file_walk_entry_parity) {
         const char *source;
         const char *package_name;
         bool no_module;
+        bool recovered;
         int import_count;
         struct {
             const char *local;
@@ -3146,6 +3147,9 @@ TEST(jlsp_file_walk_entry_parity) {
          .call_count = 1, .calls = {{saved_method, hit}}},
         {.source = "class Subject { void run(Target x) { x.hit(); } }", .no_module = true,
          .call_count = 1, .calls = {{"Subject.run", hit}}},
+        {.source = "class Subject { void run(Target x) { x.hit(); int broken = ; } }",
+         .recovered = true, .call_count = 1,
+         .calls = {{"fixture.Main.Subject.run", hit}}},
         {.source = "import static fixture.Target.hit; class Subject { void run() { hit(); } }",
          .import_count = 1, .imports = {{"hit", "fixture.Target.hit", CBM_JAVA_IMPORT_STATIC}},
          .call_count = 1, .calls = {{"fixture.Main.Subject.run", hit}}},
@@ -3161,7 +3165,7 @@ TEST(jlsp_file_walk_entry_parity) {
                            ? ts_parser_parse_string(parser, NULL, source, (uint32_t)len)
                            : NULL;
         TSNode root = tree ? ts_tree_root_node(tree) : (TSNode){0};
-        if (cases[i].source && (!tree || ts_node_has_error(root))) {
+        if (cases[i].source && (!tree || ts_node_has_error(root) != cases[i].recovered)) {
             printf("\n  Java walk case %zu could not parse\n", i);
             mismatches++;
             if (tree)
@@ -3217,7 +3221,7 @@ TEST(jlsp_file_walk_entry_parity) {
                 mismatches++;
             }
         }
-        if (tree) {
+        {
             CBMResolvedCallArray native_calls = {0};
             JavaLSPContext native;
             java_lsp_init(&native, &arena, source, len, &registry, "fixture",
@@ -3247,8 +3251,9 @@ TEST(jlsp_file_walk_entry_parity) {
                 mismatches++;
             }
             compared++;
-            ts_tree_delete(tree);
         }
+        if (tree)
+            ts_tree_delete(tree);
     }
     cbm_arena_destroy(&arena);
     ts_parser_delete(parser);
@@ -4466,6 +4471,7 @@ TEST(jlsp_field_metadata_regression) {
     const struct {
         const char *source;
         bool bare_module;
+        bool recovered;
         bool indexed;
         JavaFieldFixture rows[2];
     } cases[] = {
@@ -4475,6 +4481,9 @@ TEST(jlsp_field_metadata_regression) {
                    " void run() { int local = 0; } }",
          .rows = {{.owner = "fixture.Main.Subject",
                    .fields = {{"a", "int"}, {"b", "int"}, {"label", "java.lang.String"}}}}},
+        {.source = "class Subject { int first; int broken = ; String last; }", .recovered = true,
+         .rows = {{.owner = "fixture.Main.Subject",
+                   .fields = {{"first", "int"}, {"broken", "int"}, {"last", "java.lang.String"}}}}},
         {.source = "class Subject { int start; String tail; }",
          .rows = {{.owner = "fixture.Main.Subject", .seeded = true,
                    .fields = {{"start", "long"}, {"start", "int"}, {"tail", "java.lang.String"}}}}},
@@ -4519,7 +4528,7 @@ TEST(jlsp_field_metadata_regression) {
         uint32_t len = (uint32_t)strlen(source);
         TSTree *tree = cases[i].source ? ts_parser_parse_string(parser, NULL, source, len) : NULL;
         TSNode root = tree ? ts_tree_root_node(tree) : (TSNode){0};
-        if (cases[i].source && (!tree || ts_node_has_error(root))) {
+        if (cases[i].source && (!tree || ts_node_has_error(root) != cases[i].recovered)) {
             printf("\n  Java field metadata case %zu failed to parse\n", i);
             failed++;
             if (tree)
@@ -5810,6 +5819,14 @@ TEST(jlsp_cross_parser_regression) {
         ASSERT_FALSE(ts_node_is_null(root));
         ASSERT_FALSE(ts_node_has_error(root));
         ASSERT_LTE(ts_node_end_byte(root), len);
+        if (strcmp(source, "// end of file") == 0) {
+            TSNode comment = ts_node_named_child(root, 0);
+            ASSERT_STR_EQ("line_comment", ts_node_type(comment));
+            ASSERT_EQ(14, ts_node_end_byte(comment));
+            TSPoint point = ts_node_end_point(comment);
+            ASSERT_EQ(0, point.row);
+            ASSERT_EQ(14, point.column);
+        }
 
         CBMArena arena;
         cbm_arena_init(&arena);
