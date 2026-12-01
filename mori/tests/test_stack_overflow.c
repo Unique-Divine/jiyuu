@@ -11,6 +11,7 @@
  */
 #include "test_framework.h"
 #include "cbm.h"
+#include "foundation/slab_alloc.h"
 #include "lang_specs.h" /* cbm_ts_language — direct-parse GLR cap regression (#913) */
 #include "lsp/ts_lsp.h"
 
@@ -19,16 +20,11 @@
 #include <string.h>
 #include <signal.h>
 
-/* tree-sitter runtime allocator hooks (ts_runtime/src/alloc.h, TS_PUBLIC) and
- * mimalloc (vendored) — for the #424 allocator-binding regression test. */
+/* Tree-sitter runtime hooks exported by ts_runtime/src/alloc.h. */
 extern void *(*ts_current_malloc)(size_t);
 extern void *(*ts_current_calloc)(size_t, size_t);
 extern void *(*ts_current_realloc)(void *, size_t);
 extern void (*ts_current_free)(void *);
-extern void *mi_malloc(size_t);
-extern void *mi_calloc(size_t, size_t);
-extern void *mi_realloc(void *, size_t);
-extern void mi_free(void *);
 
 /* ── Helpers ───────────────────────────────────────────────────── */
 
@@ -316,42 +312,25 @@ TEST(yaml_vars_exceed_256) {
     PASS();
 }
 
-/* ═══════════════════════════════════════════════════════════════════
- * Test: tree-sitter runtime allocator is bound to cbm's allocator (#424)
- *
- * cbm_init() must bind the vendored tree-sitter runtime to mimalloc via
- * ts_set_allocator(). Otherwise the runtime allocates through its overridable
- * ts_current_malloc/free defaults (plain malloc/free); under the production
- * MI_OVERRIDE=1 build (esp. Windows static-MinGW + --allow-multiple-definition)
- * ts_malloc and ts_free can resolve to different allocators, corrupting the
- * heap and crashing mid-parse on large templated C++ headers. Asserting the
- * binding reproduces the mismatch CONDITION deterministically on every
- * platform: RED before the fix (ts_current_free == plain free), GREEN after.
- * ═══════════════════════════════════════════════════════════════════ */
+/* The slab installer must replace every hook together. Restore the hooks
+ * from the active build before asserting or running another parser. */
+TEST(ts_allocator_installs_slab_hooks) {
+    void *(*saved_malloc)(size_t) = ts_current_malloc;
+    void *(*saved_calloc)(size_t, size_t) = ts_current_calloc;
+    void *(*saved_realloc)(void *, size_t) = ts_current_realloc;
+    void (*saved_free)(void *) = ts_current_free;
 
-TEST(ts_allocator_bound_to_mimalloc_issue424) {
-    cbm_init();
-#if defined(CBM_BIND_TS_ALLOCATOR) && CBM_BIND_TS_ALLOCATOR
-    /* Production build: cbm_init must have bound the ts runtime to mimalloc so
-     * ts_malloc and ts_free can never resolve to different allocators (#424). */
-    ASSERT_TRUE(ts_current_malloc == mi_malloc);
-    ASSERT_TRUE(ts_current_free == mi_free);
-#else
-    /* Test build (MI_OVERRIDE=0, CRT + ASan): binding is intentionally OFF (it
-     * would mismatch ASan/CRT frees). The crash only affects the prod binary;
-     * its reproduction runs in the prod smoke job. Independently verify the fix
-     * MECHANISM — ts_set_allocator wires the runtime hooks — then restore the
-     * CRT defaults so the rest of this build stays allocator-consistent. */
-    void *(*save_m)(size_t) = ts_current_malloc;
-    void *(*save_c)(size_t, size_t) = ts_current_calloc;
-    void *(*save_r)(void *, size_t) = ts_current_realloc;
-    void (*save_f)(void *) = ts_current_free;
-    ts_set_allocator(mi_malloc, mi_calloc, mi_realloc, mi_free);
-    int wired = (ts_current_malloc == mi_malloc) && (ts_current_free == mi_free);
-    ts_set_allocator(save_m, save_c, save_r, save_f); /* restore BEFORE asserting */
-    ASSERT_TRUE(wired);
-    ASSERT_TRUE(ts_current_free == save_f);
-#endif
+    ts_set_allocator(malloc, calloc, realloc, free);
+    cbm_slab_install();
+    bool installed = ts_current_malloc != malloc && ts_current_calloc != calloc &&
+                     ts_current_realloc != realloc && ts_current_free != free;
+    ts_set_allocator(saved_malloc, saved_calloc, saved_realloc, saved_free);
+
+    ASSERT_TRUE(installed);
+    ASSERT_TRUE(ts_current_malloc == saved_malloc);
+    ASSERT_TRUE(ts_current_calloc == saved_calloc);
+    ASSERT_TRUE(ts_current_realloc == saved_realloc);
+    ASSERT_TRUE(ts_current_free == saved_free);
     PASS();
 }
 
@@ -880,7 +859,7 @@ TEST(lsp_kotlin_deep_nesting_no_crash) {
 SUITE(stack_overflow_a) {
     cbm_init();
 
-    RUN_TEST(ts_allocator_bound_to_mimalloc_issue424);
+    RUN_TEST(ts_allocator_installs_slab_hooks);
     RUN_TEST(cpp_large_templated_header_no_crash_issue424);
     RUN_TEST(lsp_java_deep_nesting_no_crash);
     RUN_TEST(lsp_java_lambda_args_exceed_params_no_crash);

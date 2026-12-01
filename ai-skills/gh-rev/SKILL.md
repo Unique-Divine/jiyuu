@@ -45,8 +45,9 @@ If a local branch is associated with a PR, select the authority that matches
 the user's intent:
 
 - Review what is published on GitHub with `--pr`.
-- Review unpublished local commits with `--branch ... --head local` when that
-  option is supported.
+- Review unpublished local commits with `--branch ... --head local`.
+- Review staged, unstaged, and non-ignored untracked changes with
+  `--head worktree` from the intended checkout when supported.
 
 Do not silently substitute one for the other when their heads diverge.
 

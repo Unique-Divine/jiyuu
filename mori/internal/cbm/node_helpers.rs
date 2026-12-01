@@ -43,9 +43,10 @@ pub unsafe extern "C" fn cbm_rust_find_child_by_kind(
 ) {
     // SAFETY: The caller supplies the live node, the kind, and output storage.
     unsafe {
+        let kind = CStr::from_ptr(kind);
         let child = (*parent)
             .indexed_children()
-            .find(|child| child.is(CStr::from_ptr(kind)))
+            .find(|child| child.is(kind))
             .unwrap_or(RawNode::NULL);
         out.write(child);
     }
@@ -61,13 +62,17 @@ pub unsafe extern "C" fn cbm_find_children_by_kind(
     out: *mut RawNode,
     max: c_int,
 ) -> c_int {
+    if max <= 0 {
+        return 0;
+    }
     let mut count = 0;
     // SAFETY: The caller supplies the live node, kind, and output capacity.
     unsafe {
+        let kind = CStr::from_ptr(kind);
         for child in parent
             .indexed_children()
-            .filter(|child| child.is(CStr::from_ptr(kind)))
-            .take(max.max(0) as usize)
+            .filter(|child| child.is(kind))
+            .take(max as usize)
         {
             out.add(count).write(child);
             count += 1;

@@ -25,15 +25,39 @@ macro_rules! node_filters {
     };
 }
 
+// The tests keep these in sync with foundation/constants.h.
+macro_rules! callable_labels {
+    () => {
+        "'Function','Method'"
+    };
+}
+
+macro_rules! type_like_labels {
+    () => {
+        "'Class','Struct','Interface','Enum','Type','Trait'"
+    };
+}
+
+macro_rules! relation_labels {
+    () => {
+        "'Table','View','Model'"
+    };
+}
+
 pub(super) const PAGE: &str = concat!(
     "SELECT n.id, n.label, n.name, n.qualified_name, n.file_path, n.start_line, n.end_line,
             (fts.base_rank
              - CASE WHEN n.name = ?8 THEN 30.0
                     WHEN lower(n.name) = lower(?8) THEN 20.0 ELSE 0.0 END
-             - CASE WHEN n.label IN ('Function','Method') THEN 10.0
+             - CASE WHEN n.label IN (",
+    callable_labels!(),
+    ") THEN 10.0
                     WHEN n.label = 'Route' THEN 8.0
-                    WHEN n.label IN ('Class','Struct','Interface','Enum','Type','Trait',
-                                     'Table','View','Model') THEN 5.0
+                    WHEN n.label IN (",
+    type_like_labels!(),
+    ",",
+    relation_labels!(),
+    ") THEN 5.0
                     ELSE 0.0 END) AS rank
      FROM (SELECT rowid, ",
     weights!(),
@@ -59,3 +83,23 @@ pub(super) const COUNT: &str = concat!(
 pub(super) const PROBE: &str =
     "SELECT rowid FROM nodes_fts WHERE nodes_fts MATCH ?1
     ORDER BY bm25(nodes_fts), rowid LIMIT 1 OFFSET ?2";
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn ranked_label_groups_match_the_native_constants() {
+        let header = include_str!("../../foundation/constants.h");
+        for (name, labels) in [
+            ("CBM_SQL_CALLABLE_LABELS", callable_labels!()),
+            ("CBM_SQL_TYPE_LIKE_LABELS", type_like_labels!()),
+            ("CBM_SQL_RELATION_LABELS", relation_labels!()),
+        ] {
+            let value = header.lines().find_map(|line| {
+                let mut parts = line.splitn(3, ' ');
+                (parts.next() == Some("#define") && parts.next() == Some(name))
+                    .then(|| parts.next().unwrap().trim().trim_matches('"'))
+            });
+            assert_eq!(value, Some(labels), "{name}");
+        }
+    }
+}
