@@ -701,9 +701,25 @@ jobs:
       - name: Install just
         if: needs.changes.outputs.jiyuu_mori == 'true'
         uses: extractions/setup-just@f8a3cce218d9f83db3a2ecd90e41ac3de6cdfd9b # v3
+      - name: Check formatting
+        if: needs.changes.outputs.jiyuu_mori == 'true'
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/jiyuu-mori-rustfmt.log"
+          if just --justfile mori/jiyuu-mori/justfile fmt-check 2>&1 | tee "$log"; then
+            exit 0
+          fi
+          {
+            printf '### Rust Formatting Failed\n\n'
+            printf 'Run cargo fmt from the repository root and check the step log for the diff.\n\n'
+            printf '```text\n'
+            sed -nE 's/^Diff in (.*):[0-9]+:$/\1/p' "$log" | sort -u
+            printf '```\n'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit 1
       - name: Check
         if: needs.changes.outputs.jiyuu_mori == 'true'
-        run: just --justfile mori/jiyuu-mori/justfile check
+        run: just --justfile mori/jiyuu-mori/justfile lint test
     needs: changes
   # The linked candidate is tested against the pinned C executable. This job
   # shares the grammar archive cache with mori-c and falls back to its compiler
