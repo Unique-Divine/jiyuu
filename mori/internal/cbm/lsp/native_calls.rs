@@ -1,6 +1,8 @@
 //! Resolved call records and arrays shared with C through cbm.h.
 
-use std::ffi::{c_char, c_int};
+use std::ffi::c_char;
+#[cfg(feature = "native-engine-abi")]
+use std::ffi::c_int;
 
 use crate::resolver::SourceSite;
 
@@ -17,6 +19,7 @@ pub(crate) struct NativeCall {
     pub(crate) signature: *const c_char,
 }
 
+#[cfg(feature = "native-engine-abi")]
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub(crate) struct CallArray {
