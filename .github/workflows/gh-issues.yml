@@ -21,8 +21,22 @@ jobs:
             echo "::error::Configure the BOKU_PM repository secret."
             exit 1
           fi
-      # v2.0.1 handles issues already present in the project.
-      - uses: actions/add-to-project@f2c1f1fa649a891be84948ea89b5dfba1526ef05
+      # v2.0.1 handles issues already present in the project. Retry only
+      # here, where the action adds the issue by ID instead of creating a draft.
+      - name: Add Issue to Project
+        id: project-add
+        continue-on-error: ${{ github.repository == 'Unique-Divine/jiyuu' }}
+        uses: actions/add-to-project@f2c1f1fa649a891be84948ea89b5dfba1526ef05
+        with:
+          project-url: https://github.com/users/Unique-Divine/projects/5
+          github-token: ${{ secrets.BOKU_PM }}
+      - name: Wait Before Retrying Project Intake
+        if: github.repository == 'Unique-Divine/jiyuu' && steps.project-add.outcome == 'failure'
+        run: sleep 5
+      # Leave the last failure visible with the action's original API message.
+      - name: Retry Adding Issue to Project
+        if: github.repository == 'Unique-Divine/jiyuu' && steps.project-add.outcome == 'failure'
+        uses: actions/add-to-project@f2c1f1fa649a891be84948ea89b5dfba1526ef05
         with:
           project-url: https://github.com/users/Unique-Divine/projects/5
           github-token: ${{ secrets.BOKU_PM }}
