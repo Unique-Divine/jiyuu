@@ -5,7 +5,7 @@ use std::ptr;
 
 use crate::go_eval::native::Type;
 use crate::native_tree::{BorrowedNode as Node, RawNode};
-use crate::native_type_registry::Arena;
+use crate::native_type_registry::{Arena, cbm_arena_alloc, cbm_arena_sprintf};
 use crate::python_expression::{
     Context, Expression, Name, Native as ExpressionNative, unknown,
 };
@@ -496,6 +496,47 @@ unsafe extern "C" fn mori_py_replay_module(
             native: &*native,
         }
         .replay(Node::from_root(&*root), consumed);
+    }
+}
+
+#[repr(C)]
+struct Setup {
+    classify: Visit,
+    external: Visit,
+    swap_caller: unsafe extern "C" fn(Context, Name) -> Name,
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_py_run_module(
+    context: Context,
+    arena: *mut Arena,
+    file_module: Name,
+    imports: c_int,
+    expression: *const ExpressionNative,
+    native: *const Native,
+    root: *const RawNode,
+    setup: &Setup,
+) {
+    // SAFETY: The file lends its live tree, context, arena, and callback tables.
+    unsafe {
+        (setup.classify)(context, root);
+        (setup.external)(context, root);
+        let consumed = if imports > 0 {
+            let consumed = cbm_arena_alloc(arena, imports as usize).cast::<u8>();
+            if !consumed.is_null() {
+                consumed.write_bytes(0, imports as usize);
+            }
+            consumed
+        } else {
+            ptr::null_mut()
+        };
+        // Cross-file APIs may lend a temporary module name. Published calls need an arena copy.
+        let caller = cbm_arena_sprintf(arena, c"%s".as_ptr(), file_module);
+        let previous = (setup.swap_caller)(context, caller);
+        mori_py_replay_module(
+            context, arena, expression, native, root, consumed,
+        );
+        (setup.swap_caller)(context, previous);
     }
 }
 

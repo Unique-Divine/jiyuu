@@ -300,17 +300,23 @@ impl<'a> Namespaces<'a> {
 #[cfg(feature = "native-engine-abi")]
 mod abi {
     use super::*;
-    use std::ffi::{c_char, c_void};
+    use std::ffi::{c_char, c_int, c_void};
+
+    use crate::ffi_output;
+    use crate::native_type_registry::{
+        TypeRegistry, cbm_registry_lookup_func, cbm_registry_lookup_type,
+    };
+    use crate::python_module_lookup::cbm_fqn_symbol_scope_len;
 
     #[repr(C)]
     struct Row {
         module: *const c_char,
-        scope_len: usize,
         qualified: *const c_char,
         name: *const c_char,
         source: *const c_char,
         member: *const c_char,
         label: *const c_char,
+        language: c_int,
     }
 
     #[repr(C)]
@@ -337,11 +343,6 @@ mod abi {
     #[repr(C)]
     struct Native {
         row: unsafe extern "C" fn(*mut c_void, usize) -> Row,
-        lookup: unsafe extern "C" fn(
-            *mut c_void,
-            *const c_char,
-            usize,
-        ) -> *const c_char,
         publish: unsafe extern "C" fn(
             *mut c_void,
             *const Bytes,
@@ -354,29 +355,38 @@ mod abi {
     struct Registry<'a> {
         context: *mut c_void,
         native: &'a Native,
+        registry: *const TypeRegistry,
+        python: Option<c_int>,
     }
 
     impl Registry<'_> {
         fn row(&self, index: usize) -> Option<Definition<'_>> {
             // SAFETY: The callback borrows rows from the current registry build.
             let row = unsafe { (self.native.row)(self.context, index) };
+            if self.python.is_some_and(|language| row.language != language) {
+                return None;
+            }
             let name = |p: *const c_char| {
                 (!p.is_null()).then(|| {
                     // SAFETY: All non-null fields are live, terminated build inputs.
                     unsafe { CStr::from_ptr(p) }
                 })
             };
-            let module = name(row.module)?.to_bytes();
+            let module = name(row.module)?;
             let kind = match name(row.label)?.to_bytes() {
                 b"PyReexport" => Kind::Reexport,
                 b"PyStarImport" => Kind::Star,
                 b"PyAll" => Kind::All,
                 _ => Kind::Definition,
             };
+            let qualified = name(row.qualified)?;
+            // SAFETY: The module is a live C string owned by the definition input.
+            let scope_len = unsafe { cbm_fqn_symbol_scope_len(module.as_ptr()) };
+            let module = module.to_bytes();
             Some(Definition {
                 module,
-                scope: module.get(..row.scope_len)?,
-                qualified: name(row.qualified)?,
+                scope: module.get(..scope_len)?,
+                qualified,
                 name: name(row.name).map(CStr::to_bytes),
                 source: name(row.source).map(CStr::to_bytes),
                 member: name(row.member).map(CStr::to_bytes),
@@ -385,16 +395,21 @@ mod abi {
         }
 
         fn lookup(&self, qn: &CStr) -> Option<Target<'_>> {
-            // SAFETY: The registry retains the returned definition QN until
-            // after the namespace rows are published.
-            let result = unsafe {
-                (self.native.lookup)(
-                    self.context,
-                    qn.as_ptr(),
-                    qn.to_bytes_with_nul().len(),
-                )
-            };
-            (!result.is_null()).then(|| unsafe { CStr::from_ptr(result) })
+            // SAFETY: Both native row kinds begin with the qualified-name pointer.
+            // The registry retains those names until after publication.
+            unsafe {
+                ffi_output::written(qn.as_ptr(), qn.to_bytes_with_nul().len());
+                let function =
+                    cbm_registry_lookup_func(self.registry, qn.as_ptr());
+                let name = if function.is_null() {
+                    let ty =
+                        cbm_registry_lookup_type(self.registry, qn.as_ptr());
+                    *ty.cast::<*const c_char>().as_ref()?
+                } else {
+                    *function.cast::<*const c_char>()
+                };
+                (!name.is_null()).then(|| CStr::from_ptr(name))
+            }
         }
 
         fn publish(
@@ -430,12 +445,17 @@ mod abi {
         context: *mut c_void,
         native: *const Native,
         count: usize,
+        registry: *const TypeRegistry,
+        check_language: bool,
+        python_language: c_int,
     ) -> bool {
         // SAFETY: The caller holds the input, registry, and callback table live
         // for the duration of this build.
         let registry = Registry {
             context,
             native: unsafe { &*native },
+            registry,
+            python: check_language.then_some(python_language),
         };
         let defs: Vec<_> = (0..count).filter_map(|i| registry.row(i)).collect();
         if defs.is_empty() {

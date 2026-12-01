@@ -526,7 +526,7 @@ static void py_import_join_match(PyLSPContext *ctx, const void *scope, const cha
 
 extern PyDirectImportKind mori_py_classify_import_match(const PyImportSyntaxMatch *, const char **);
 
-static PyDirectImportKind py_import_kind_from_statement(PyLSPContext *ctx, TSNode stmt,
+static __attribute__((unused)) PyDirectImportKind py_import_kind_from_statement(PyLSPContext *ctx, TSNode stmt,
                                                         const char *local, const char **qn_io) {
     const char *qn = qn_io ? *qn_io : NULL;
     if (!ctx || !local || !qn || !qn_io || ts_node_is_null(stmt))
@@ -547,8 +547,11 @@ typedef struct {
 } PyImportRows;
 
 typedef struct {
-    bool (*join_statement)(PyLSPContext *, const TSNode *, bool);
-    void (*join_match)(PyLSPContext *, const void *, const char *, const char *, PyImportSyntaxMatch *);
+    int (*join_state)(PyLSPContext *, const void *);
+    bool (*join_file)(PyLSPContext *, const TSNode *, bool, bool);
+    int (*join_first)(PyLSPContext *, const void *, const char *);
+    int (*join_next)(PyLSPContext *, int);
+    const PyImportItem *(*join_item)(PyLSPContext *, int);
     void (*work)(void);
     PyImportQualify qualify;
 } PyImportClassifyNative;
@@ -556,10 +559,45 @@ typedef struct {
 extern void mori_py_classify_imports(PyLSPContext *, const PyImportSource *, const TSNode *,
                                     const PyImportRows *, bool, const PyImportClassifyNative *);
 
-static bool py_import_cache_statement(PyLSPContext *ctx, const TSNode *statement, bool module_list) {
-    CBM_MSAN_WRITTEN(statement, sizeof(*statement));
-    return py_import_join_statement(ctx, *statement, module_list);
+static int py_import_join_state(PyLSPContext *ctx, const void *scope) {
+    const struct PyImportJoin *join = ctx->import_join;
+    if (!join || join->failed)
+        return -1;
+    return cbm_name_rows_lookup(&join->by_name, scope, NULL) >= 0;
 }
+
+static bool py_import_join_file_statement(PyLSPContext *ctx, const TSNode *statement,
+                                          bool from, bool module_list) {
+    CBM_MSAN_WRITTEN(statement, sizeof(*statement));
+    struct PyImportJoin *join = ctx->import_join;
+    if (!py_import_join_items(ctx, join, *statement, from, module_list)) {
+        join->failed = true;
+        return false;
+    }
+    return true;
+}
+
+static int py_import_join_first(PyLSPContext *ctx, const void *scope, const char *local) {
+    return cbm_name_rows_lookup(&ctx->import_join->by_name, scope, local);
+}
+
+static int py_import_join_next(PyLSPContext *ctx, int row) {
+    return ctx->import_join->by_name.next[row];
+}
+
+static const PyImportItem *py_import_join_item(PyLSPContext *ctx, int row) {
+    return &ctx->import_join->items[row];
+}
+
+static const PyImportClassifyNative py_import_classify_native = {
+    .join_state = py_import_join_state,
+    .join_file = py_import_join_file_statement,
+    .join_first = py_import_join_first,
+    .join_next = py_import_join_next,
+    .join_item = py_import_join_item,
+    .work = py_import_count_visit,
+    .qualify = py_import_qualified_name,
+};
 
 static PyImportRows py_import_rows_view(PyLSPContext *ctx) {
     return (PyImportRows){ctx->import_local_names, ctx->import_module_qns, ctx->import_kinds,
@@ -569,16 +607,10 @@ static PyImportRows py_import_rows_view(PyLSPContext *ctx) {
 static void py_classify_imports_for_root(PyLSPContext *ctx, TSNode root) {
     if (!ctx)
         return;
-    static const PyImportClassifyNative native = {
-        .join_statement = py_import_cache_statement,
-        .join_match = py_import_join_match,
-        .work = py_import_count_visit,
-        .qualify = py_import_qualified_name,
-    };
     const PyImportSource source = {ctx->arena, ctx->source, ctx->source_len};
     const PyImportRows rows = py_import_rows_view(ctx);
     bool joined = ctx->import_join && !ctx->import_join->failed;
-    mori_py_classify_imports(ctx, &source, &root, &rows, joined, &native);
+    mori_py_classify_imports(ctx, &source, &root, &rows, joined, &py_import_classify_native);
 }
 
 typedef struct {
@@ -601,21 +633,19 @@ static const CBMType *py_canonical_named_import(PyLSPContext *ctx, int index, co
 }
 
 typedef struct {
-    const CBMType *(*make_type)(PyLSPContext *, const char *, bool);
-    const CBMType *(*canonical)(PyLSPContext *, int, const char **, const CBMType *);
     const char *(*exact_callable)(PyLSPContext *, const char *);
     void (*bind)(PyLSPContext *, const char *, const CBMType *, const char *);
-    void (*prefix)(PyLSPContext *, const char *, const char *);
+    const CBMType *(*scope_type)(PyLSPContext *, const char *);
 } PyImportBindNative;
 
-extern void mori_py_bind_import(PyLSPContext *, CBMArena *, int, const char *, const char *,
-                                 PyDirectImportKind, bool, const PyImportBindNative *);
+extern void mori_py_bind_import(PyLSPContext *, CBMArena *, const CBMTypeRegistry *, const char *,
+                                 const char **, PyDirectImportKind, bool, const PyImportBindNative *);
 
-static const CBMType *py_import_make_type(PyLSPContext *ctx, const char *qn, bool named) {
+static __attribute__((unused)) const CBMType *py_import_make_type(PyLSPContext *ctx, const char *qn, bool named) {
     return named ? cbm_type_named(ctx->arena, qn) : cbm_type_module(ctx->arena, qn);
 }
 
-static const CBMType *py_import_canonical_type(PyLSPContext *ctx, int index, const char **qn,
+static __attribute__((unused)) const CBMType *py_import_canonical_type(PyLSPContext *ctx, int index, const char **qn,
                                                const CBMType *type) {
     return type->kind == CBM_TYPE_NAMED ? py_canonical_named_import(ctx, index, qn, type) : type;
 }
@@ -634,35 +664,42 @@ static void py_import_bind_value(PyLSPContext *ctx, const char *local, const CBM
         py_scope_bind(ctx, local, type);
 }
 
-static void py_import_bind_prefix(PyLSPContext *ctx, const char *local, const char *qn) {
+static __attribute__((unused)) void py_import_bind_prefix(PyLSPContext *ctx, const char *local, const char *qn) {
     if (cbm_type_is_unknown(cbm_scope_lookup(ctx->current_scope, local))) {
         py_scope_bind(ctx, local, cbm_type_module(ctx->arena, qn));
     }
+}
+
+static const CBMType *py_import_scope_type(PyLSPContext *ctx, const char *name) {
+    return cbm_scope_lookup(ctx->current_scope, name);
 }
 
 static void py_bind_import_index(PyLSPContext *ctx, int index, bool synthetic_fallback) {
     if (!ctx || !ctx->current_scope || index < 0 || index >= ctx->import_count)
         return;
     static const PyImportBindNative native = {
-        .make_type = py_import_make_type,
-        .canonical = py_import_canonical_type,
         .exact_callable = py_import_exact_callable,
         .bind = py_import_bind_value,
-        .prefix = py_import_bind_prefix,
+        .scope_type = py_import_scope_type,
     };
     PyDirectImportKind kind =
         ctx->import_kinds ? (PyDirectImportKind)ctx->import_kinds[index] : PY_DIRECT_IMPORT_UNKNOWN;
-    mori_py_bind_import(ctx, ctx->arena, index, ctx->import_local_names[index],
-                        ctx->import_module_qns[index], kind, synthetic_fallback, &native);
+    mori_py_bind_import(ctx, ctx->arena, ctx->registry, ctx->import_local_names[index],
+                        &ctx->import_module_qns[index], kind, synthetic_fallback, &native);
 }
+
+extern void mori_py_bind_imports_for_root(PyLSPContext *, const PyImportSource *, const TSNode *,
+                                           const PyImportRows *, bool, const PyImportClassifyNative *,
+                                           void (*)(PyLSPContext *, int, bool));
 
 static void py_lsp_bind_imports_for_root(PyLSPContext *ctx, TSNode root) {
     if (!ctx || !ctx->current_scope)
         return;
-    py_classify_imports_for_root(ctx, root);
-    for (int i = 0; i < ctx->import_count; i++) {
-        py_bind_import_index(ctx, i, ts_node_is_null(root));
-    }
+    const PyImportSource source = {ctx->arena, ctx->source, ctx->source_len};
+    const PyImportRows rows = py_import_rows_view(ctx);
+    bool joined = ctx->import_join && !ctx->import_join->failed;
+    mori_py_bind_imports_for_root(ctx, &source, &root, &rows, joined, &py_import_classify_native,
+                                 py_bind_import_index);
 }
 
 void py_lsp_bind_imports(PyLSPContext *ctx) {
@@ -926,10 +963,7 @@ static void py_register_instance_field(PyLSPContext *ctx, const char *class_qn,
  * the memoizing, depth-guarded py_eval_expr_type wrapper below
  * (every recursive call inside this body already does). */
 /* Existing function-only submodule predicate, after exact symbol/type misses. */
-static bool py_names_submodule(PyLSPContext *ctx, const char *qn) {
-    const char *prefix = qn ? cbm_arena_sprintf(ctx->arena, "%s.", qn) : NULL;
-    if (!prefix)
-        return false;
+static bool py_has_function_prefix(PyLSPContext *ctx, const char *prefix) {
 #ifdef CBM_ENABLE_TEST_SEAMS
     uint64_t visits = 0;
     bool found = cbm_registry_has_func_qn_prefix(ctx->registry, prefix, &visits);
@@ -1073,8 +1107,11 @@ static const char *py_expression_qualify(PyLSPContext *ctx, const char *module, 
     return cbm_arena_sprintf(ctx->arena, "%s.%s", module, name);
 }
 
+extern bool mori_py_is_submodule(PyLSPContext *, CBMArena *, const CBMTypeRegistry *, const char *,
+                                bool (*)(PyLSPContext *, const char *));
+
 static bool py_expression_is_submodule(PyLSPContext *ctx, const char *qn) {
-    return (qn && cbm_registry_is_module(ctx->registry, qn)) || py_names_submodule(ctx, qn);
+    return mori_py_is_submodule(ctx, ctx->arena, ctx->registry, qn, py_has_function_prefix);
 }
 
 static const CBMType *py_expression_make(PyLSPContext *ctx, PyExpressionKind kind, const char *name,
@@ -2256,7 +2293,7 @@ static bool py_defined_class(const CBMScope *defined, const char *name) {
  * Python module. Keep those cross-file globals available, but do not prebind
  * classes declared by this source: their binding epoch belongs in the ordered
  * replay below. */
-static void py_bind_external_module_classes(PyLSPContext *ctx, TSNode root) {
+static __attribute__((unused)) void py_bind_external_module_classes_c(PyLSPContext *ctx, TSNode root) {
     if (!ctx || !ctx->registry || !ctx->module_qn)
         return;
     CBMScope *defined = py_root_class_names(ctx, root);
@@ -2309,6 +2346,97 @@ static void py_bind_external_module_classes(PyLSPContext *ctx, TSNode root) {
 #else
     (void)visits;
 #endif
+}
+
+typedef void (*PyVisitModuleRow)(void *, const CBMTypeRegistry *, int, const char *, const char *,
+                                 const char *);
+
+/* The temporary prefix and native range cursor live only during this visit. */
+static uint64_t py_visit_module_rows(PyLSPContext *ctx, bool functions, bool direct,
+                                     void *data, PyVisitModuleRow visit) {
+    CBMArena scratch = {0};
+    char *prefix = py_module_scratch_open(&scratch)
+                       ? py_module_prefix(&scratch, ctx->module_qn, strlen(ctx->module_qn))
+                       : NULL;
+    uint64_t visits = 0;
+    for (const CBMTypeRegistry *link = ctx->registry; link; link = link->fallback) {
+        CBMQNPrefixIter it;
+        int count = functions ? link->func_count : link->type_count;
+        if (prefix) {
+            if (functions)
+                cbm_registry_funcs_with_qn_prefix(link, prefix, direct, &scratch, &it);
+            else
+                cbm_registry_types_with_qn_prefix(link, prefix, direct, &scratch, &it);
+        }
+        int linear = 0;
+        for (;;) {
+            int row = prefix ? cbm_qn_prefix_iter_next(&it) : (linear < count ? linear++ : -1);
+            if (row < 0)
+                break;
+            if (!prefix)
+                visits++;
+            if (functions) {
+                const CBMRegisteredFunc *func = &link->funcs[row];
+                visit(data, link, row, func->qualified_name, func->short_name, func->receiver_type);
+            } else {
+                const CBMRegisteredType *type = &link->types[row];
+                visit(data, link, row, type->qualified_name, type->short_name, NULL);
+            }
+        }
+        if (prefix)
+            visits += it.visits;
+    }
+    cbm_arena_destroy(&scratch);
+    return visits;
+}
+
+static void py_module_row_visits(bool functions, uint64_t visits) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (functions) {
+        atomic_fetch_add_explicit(&cbm_py_wildcard_invalidations, 1, memory_order_relaxed);
+        atomic_fetch_add_explicit(&cbm_py_wildcard_invalidation_visits, visits, memory_order_relaxed);
+    } else {
+        atomic_fetch_add_explicit(&cbm_py_module_class_binds, 1, memory_order_relaxed);
+        atomic_fetch_add_explicit(&cbm_py_module_class_bind_visits, visits, memory_order_relaxed);
+    }
+#else
+    (void)functions;
+    (void)visits;
+#endif
+}
+
+static CBMScope *py_module_defined_classes(PyLSPContext *ctx, const TSNode *root) {
+    CBM_MSAN_WRITTEN(root, sizeof(*root));
+    return py_root_class_names(ctx, *root);
+}
+
+typedef struct {
+    CBMScope *(*defined_classes)(PyLSPContext *, const TSNode *);
+    PyClassSetContains contains;
+    uint64_t (*visit)(PyLSPContext *, bool, bool, void *, PyVisitModuleRow);
+    void (*record)(bool, uint64_t);
+    void (*bind)(PyLSPContext *, const char *, const CBMType *);
+    void (*disable_proof)(PyLSPContext *);
+} PyModuleRowsNative;
+
+static const PyModuleRowsNative py_module_rows_native = {
+    .defined_classes = py_module_defined_classes,
+    .contains = py_defined_class,
+    .visit = py_visit_module_rows,
+    .record = py_module_row_visits,
+    .bind = py_scope_bind,
+    .disable_proof = py_disable_callable_value_proof,
+};
+
+extern void mori_py_bind_external_module_classes(PyLSPContext *, CBMArena *, const CBMTypeRegistry *,
+                                                 const char *, const char *, const TSNode *,
+                                                 const PyModuleRowsNative *);
+
+static void py_bind_external_module_classes(PyLSPContext *ctx, TSNode root) {
+    if (!ctx)
+        return;
+    mori_py_bind_external_module_classes(ctx, ctx->arena, ctx->registry, ctx->module_qn,
+                                         ctx->file_module_qn, &root, &py_module_rows_native);
 }
 
 #ifdef CBM_ENABLE_TEST_SEAMS
@@ -2406,7 +2534,7 @@ static void py_invalidate_registry_module_functions(PyLSPContext *ctx,
  * Without the imported module's export set, retaining any callable identity is
  * unsound. Clear current bindings and install UNKNOWN shadows for registry-only
  * local functions so exact lookup cannot fall through around the wildcard. */
-static void py_invalidate_module_bindings_for_wildcard(PyLSPContext *ctx) {
+static __attribute__((unused)) void py_invalidate_module_bindings_for_wildcard_c(PyLSPContext *ctx) {
     if (!ctx || !ctx->current_scope)
         return;
     for (CBMScopeChunk *chunk = ctx->current_scope->chunks; chunk; chunk = chunk->next) {
@@ -2419,6 +2547,25 @@ static void py_invalidate_module_bindings_for_wildcard(PyLSPContext *ctx) {
     py_invalidate_registry_module_functions(ctx, ctx->registry);
 }
 
+typedef void (*PyVisitScopeName)(void *, const char *);
+
+static void py_visit_scope_names(PyLSPContext *ctx, void *data, PyVisitScopeName visit) {
+    for (CBMScopeChunk *chunk = ctx->current_scope->chunks; chunk; chunk = chunk->next)
+        for (int i = 0; i < chunk->used; i++)
+            visit(data, chunk->bindings[i].name);
+}
+
+extern void mori_py_invalidate_module_bindings(
+    PyLSPContext *, const CBMTypeRegistry *, const char *, const PyModuleRowsNative *,
+    void (*)(PyLSPContext *, void *, PyVisitScopeName));
+
+static void py_invalidate_module_bindings_for_wildcard(PyLSPContext *ctx) {
+    if (!ctx || !ctx->current_scope)
+        return;
+    mori_py_invalidate_module_bindings(ctx, ctx->registry, ctx->module_qn, &py_module_rows_native,
+                                       py_visit_scope_names);
+}
+
 extern const char *mori_py_import_local_name(const PyImportSource *, const TSNode *, bool);
 
 static const char *py_import_item_local_name(PyLSPContext *ctx, TSNode item, bool from_import) {
@@ -2429,16 +2576,16 @@ static const char *py_import_item_local_name(PyLSPContext *ctx, TSNode item, boo
 typedef struct {
     int (*first)(PyLSPContext *, const char *);
     int (*next)(const PyLSPContext *, const char *, int);
-    PyDirectImportKind (*kind)(PyLSPContext *, const TSNode *, const char *, const char **);
+
     void (*bind_unknown)(PyLSPContext *, const char *);
     void (*bind_index)(PyLSPContext *, int, bool);
 } PyImportReplayNative;
 
-extern void mori_py_replay_import_local(PyLSPContext *, const TSNode *, const char *,
-                                       unsigned char *, const PyImportRows *,
-                                       const PyImportReplayNative *);
+extern void mori_py_replay_import_local(PyLSPContext *, const PyImportSource *, const TSNode *,
+                                       const char *, unsigned char *, const PyImportRows *,
+                                       const PyImportClassifyNative *, const PyImportReplayNative *);
 
-static PyDirectImportKind py_replay_import_kind(PyLSPContext *ctx, const TSNode *stmt,
+static __attribute__((unused)) PyDirectImportKind py_replay_import_kind(PyLSPContext *ctx, const TSNode *stmt,
                                                 const char *local, const char **qn) {
     CBM_MSAN_WRITTEN(stmt, sizeof(*stmt));
     return py_import_kind_from_statement(ctx, *stmt, local, qn);
@@ -2455,12 +2602,13 @@ static void py_replay_import_local(PyLSPContext *ctx, TSNode stmt, const char *l
     static const PyImportReplayNative native = {
         .first = py_import_row_first,
         .next = py_import_row_next,
-        .kind = py_replay_import_kind,
         .bind_unknown = py_replay_import_unknown,
         .bind_index = py_bind_import_index,
     };
     const PyImportRows rows = py_import_rows_view(ctx);
-    mori_py_replay_import_local(ctx, &stmt, local, consumed, &rows, &native);
+    const PyImportSource source = {ctx->arena, ctx->source, ctx->source_len};
+    mori_py_replay_import_local(ctx, &source, &stmt, local, consumed, &rows,
+                                &py_import_classify_native, &native);
 }
 
 typedef struct {
@@ -2583,7 +2731,7 @@ void py_lsp_process_file(PyLSPContext *ctx, TSNode root) {
     cbm_arena_destroy(&join_arena);
 }
 
-static CBMLSPStatus py_lsp_walk_tree(PyLSPContext *ctx, const TSNode *root) {
+static __attribute__((unused)) CBMLSPStatus py_lsp_walk_tree_c(PyLSPContext *ctx, const TSNode *root) {
     cbm_ffi_ts_node_written(root);
     py_classify_imports_for_root(ctx, *root);
     py_bind_external_module_classes(ctx, *root);
@@ -2601,6 +2749,43 @@ static CBMLSPStatus py_lsp_walk_tree(PyLSPContext *ctx, const TSNode *root) {
     mori_py_replay_module(ctx, ctx->arena, &py_expression_native, &py_module_native, root,
                           consumed_imports);
     ctx->enclosing_func_qn = prev_func;
+    return ctx->eval_failure;
+}
+
+typedef struct {
+    void (*classify)(PyLSPContext *, const TSNode *);
+    void (*external)(PyLSPContext *, const TSNode *);
+    const char *(*swap_caller)(PyLSPContext *, const char *);
+} PyModuleSetup;
+
+extern void mori_py_run_module(PyLSPContext *, CBMArena *, const char *, int,
+                               const PyExpressionNative *, const PyModuleNative *, const TSNode *,
+                               const PyModuleSetup *);
+
+static void py_module_classify_root(PyLSPContext *ctx, const TSNode *root) {
+    cbm_ffi_ts_node_written(root);
+    py_classify_imports_for_root(ctx, *root);
+}
+
+static void py_module_bind_external_root(PyLSPContext *ctx, const TSNode *root) {
+    cbm_ffi_ts_node_written(root);
+    py_bind_external_module_classes(ctx, *root);
+}
+
+static const char *py_module_swap_caller(PyLSPContext *ctx, const char *caller) {
+    const char *previous = ctx->enclosing_func_qn;
+    ctx->enclosing_func_qn = caller;
+    return previous;
+}
+
+static CBMLSPStatus py_lsp_walk_tree(PyLSPContext *ctx, const TSNode *root) {
+    static const PyModuleSetup setup = {
+        .classify = py_module_classify_root,
+        .external = py_module_bind_external_root,
+        .swap_caller = py_module_swap_caller,
+    };
+    mori_py_run_module(ctx, ctx->arena, ctx->file_module_qn, ctx->import_count,
+                       &py_expression_native, &py_module_native, root, &setup);
     return ctx->eval_failure;
 }
 
@@ -2876,17 +3061,16 @@ bool cbm_py_lsp_test_register_defs(CBMArena *arena, CBMTypeRegistry *reg, CBMLSP
 typedef struct {
     CBMTypeRegistry *registry;
     const CBMLSPDef *defs;
-    bool check_lang;
 } PyNamespaceBuild;
 
 typedef struct {
     const char *module;
-    size_t scope_len;
     const char *qualified;
     const char *name;
     const char *source;
     const char *member;
     const char *label;
+    CBMLanguage language;
 } PyNamespaceRow;
 
 typedef struct {
@@ -2901,30 +3085,27 @@ typedef struct {
 
 typedef struct {
     PyNamespaceRow (*row)(PyNamespaceBuild *, size_t);
-    const char *(*lookup)(PyNamespaceBuild *, const char *, size_t);
     bool (*publish)(PyNamespaceBuild *, const PyNamespaceBytes *, size_t,
                     const PyNamespaceExport *, size_t);
 } PyNamespaceNative;
 
-extern bool mori_py_build_namespaces(PyNamespaceBuild *, const PyNamespaceNative *, size_t);
+extern bool mori_py_build_namespaces(PyNamespaceBuild *, const PyNamespaceNative *, size_t,
+                                     const CBMTypeRegistry *, bool, CBMLanguage);
 
 static PyNamespaceRow py_namespace_row(PyNamespaceBuild *build, size_t index) {
     const CBMLSPDef *def = &build->defs[index];
-    if ((build->check_lang && def->lang != CBM_LANG_PYTHON) || !def->label ||
-        !def->qualified_name || !def->def_module_qn)
-        return (PyNamespaceRow){0};
     return (PyNamespaceRow){
         .module = def->def_module_qn,
-        .scope_len = cbm_fqn_symbol_scope_len(def->def_module_qn),
         .qualified = def->qualified_name,
         .name = def->short_name,
         .source = def->receiver_type,
         .member = def->method_names_str,
         .label = def->label,
+        .language = def->lang,
     };
 }
 
-static const char *py_namespace_lookup(PyNamespaceBuild *build, const char *qn, size_t bytes) {
+static __attribute__((unused)) const char *py_namespace_lookup(PyNamespaceBuild *build, const char *qn, size_t bytes) {
     CBM_MSAN_WRITTEN(qn, bytes);
     (void)bytes;
     const CBMRegisteredFunc *f = cbm_registry_lookup_func(build->registry, qn);
@@ -2981,11 +3162,11 @@ static bool py_build_module_namespaces(CBMTypeRegistry *reg, const CBMLSPDef *de
         return true;
     static const PyNamespaceNative native = {
         .row = py_namespace_row,
-        .lookup = py_namespace_lookup,
         .publish = py_namespace_publish,
     };
-    PyNamespaceBuild build = {.registry = reg, .defs = defs, .check_lang = check_lang};
-    return mori_py_build_namespaces(&build, &native, (size_t)def_count);
+    PyNamespaceBuild build = {.registry = reg, .defs = defs};
+    return mori_py_build_namespaces(&build, &native, (size_t)def_count, reg, check_lang,
+                                     CBM_LANG_PYTHON);
 }
 
 bool cbm_run_py_lsp_cross(CBMArena *arena, const char *source, int source_len,
