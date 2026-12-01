@@ -1428,15 +1428,54 @@ static int ktlsp_assert_call_rows(const CBMResolvedCallArray *calls,
     PASS();
 }
 
+TEST(ktlsp_property_reference_without_method) {
+    static const char source[] =
+        "package demo\n"
+        "class Box {\n"
+        "    val item: Int = 1\n"
+        "}\n"
+        "fun propertyProbe() {\n"
+        "    val ref = Box::item\n"
+        "}\n";
+    static const KotlinExpectedCall expected[] = {
+        {"demo.propertyProbe", "demo.Box.item", "lsp_kt_property_ref", 0.90f, 90, 94,
+         CBM_RESOLVED_CALL_REFERENCE, NULL, NULL},
+    };
+    CBMFileResult *r = extract_kotlin(source);
+    ASSERT_NOT_NULL(r);
+    ASSERT_EQ(0, ktlsp_assert_call_rows(&r->resolved_calls, expected,
+                                        sizeof(expected) / sizeof(expected[0])));
+    cbm_free_result(r);
+    PASS();
+}
+
+TEST(ktlsp_membership_without_contains_method) {
+    static const char source[] =
+        "package demo\n"
+        "fun membershipProbe(n: Int): Boolean {\n"
+        "    val member = n in 1..10\n"
+        "    return member\n"
+        "}\n";
+    CBMFileResult *r = extract_kotlin(source);
+    ASSERT_NOT_NULL(r);
+    /* The C evaluator emits no resolution when the inferred receiver has no contains. */
+    ASSERT_EQ(0, r->resolved_calls.count);
+    cbm_free_result(r);
+    PASS();
+}
+
 TEST(ktlsp_expression_occurrences) {
     static const char declarations[] =
         "package demo\n"
         "import kotlin.reflect.KProperty\n"
+        "class Reading {\n"
+        "    operator fun unaryMinus(): Reading = this\n"
+        "    operator fun plus(other: Meter): Meter = other\n"
+        "}\n"
         "class Meter {\n"
         "    operator fun plus(other: Meter): Meter = this\n"
-        "    operator fun unaryMinus(): Meter = this\n"
         "    operator fun contains(other: Meter): Boolean = true\n"
-        "    operator fun get(index: Int): Meter = this\n"
+        "    operator fun get(index: Int): Reading = Reading()\n"
         "}\n"
         "class Slot {\n"
         "    operator fun getValue(owner: Any?, property: KProperty<*>): Meter = Meter()\n"
@@ -1464,8 +1503,10 @@ TEST(ktlsp_expression_occurrences) {
         {"demo.Holder.measure", "demo.Meter.contains", "lsp_kt_operator", 0.90f, 129, 143, CBM_RESOLVED_INVOCATION, NULL, NULL},
         {"demo.Holder.measure", "demo.Slot.getValue", "lsp_kt_delegate_access", 0.90f, 160, 165, CBM_RESOLVED_INVOCATION, NULL, NULL},
         {"demo.Holder.measure", "demo.Meter.get", "lsp_kt_operator", 0.90f, 160, 168, CBM_RESOLVED_INVOCATION, NULL, NULL},
-        {"demo.Holder.measure", "demo.Meter.unaryMinus", "lsp_kt_operator", 0.90f, 159, 168, CBM_RESOLVED_INVOCATION, NULL, NULL},
-        {"demo.Holder.measure", "demo.Meter.plus", "lsp_kt_operator", 0.90f, 159, 176, CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.Holder.measure", "demo.Reading.unaryMinus", "lsp_kt_operator", 0.90f, 159, 168,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.Holder.measure", "demo.Reading.plus", "lsp_kt_operator", 0.90f, 159, 176,
+         CBM_RESOLVED_INVOCATION, NULL, NULL},
         {"demo.Holder.shadow", "demo.Meter.plus", "lsp_kt_operator", 0.90f, 221, 234, CBM_RESOLVED_INVOCATION, NULL, NULL},
     };
     static const struct {
@@ -1506,6 +1547,8 @@ TEST(ktlsp_expression_occurrences) {
                         &calls);
         ctx.synthetic_calls = &carriers;
         if (overlay_mode) {
+            cbm_registry_finalize_into(&registry, &index);
+            ASSERT_NOT_NULL(registry.method_buckets);
             ctx.overlay_index_arena = &index;
             overlay.tail_arena = &index;
         }
@@ -5563,6 +5606,8 @@ SUITE(kotlin_lsp) {
     RUN_TEST(ktlsp_names_and_imports_regression);
     RUN_TEST(ktlsp_cross_signature_type_regression);
     RUN_TEST(ktlsp_expression_classification_regression);
+    RUN_TEST(ktlsp_property_reference_without_method);
+    RUN_TEST(ktlsp_membership_without_contains_method);
     RUN_TEST(ktlsp_expression_occurrences);
     RUN_TEST(ktlsp_class_registration_occurrences);
     RUN_TEST(ktlsp_ast_signature_regression);
