@@ -147,7 +147,7 @@ unsafe fn operator<'a>(
     ctx: *mut JavaContext,
     node: BorrowedNode<'a>,
 ) -> Option<&'a CStr> {
-    let token = node.unnamed_children().next()?;
+    let token = node.indexed_children().find(|child| !child.is_named())?;
     // SAFETY: The token borrows the tree and the text is stored in the arena.
     let text = unsafe { cbm_java_type_node_text(ctx, token.as_raw()) };
     (!text.is_null()).then(|| unsafe { CStr::from_ptr(text) })
@@ -214,7 +214,7 @@ unsafe fn eval_expression(
         };
         match node.kind().to_bytes() {
             b"parenthesized_expression" => {
-                evaluate(node.named_children().next())
+                evaluate(node.indexed_children().find(|child| child.is_named()))
             }
             b"decimal_integer_literal"
             | b"hex_integer_literal"
@@ -322,11 +322,13 @@ unsafe fn eval_expression(
             b"assignment_expression" => evaluate(node.field(c"right")),
             b"switch_expression" => {
                 let first_arm = node
-                    .named_children()
+                    .indexed_children()
                     .filter(|child| child.kind() == c"switch_block")
-                    .flat_map(|block| block.named_children())
+                    .flat_map(|block| block.indexed_children())
                     .filter(|arm| arm.kind() == c"switch_rule")
-                    .find_map(|arm| arm.named_children().last());
+                    .find_map(|arm| {
+                        arm.indexed_children().rfind(|child| child.is_named())
+                    });
                 evaluate(first_arm)
             }
             _ => cbm_type_unknown(),

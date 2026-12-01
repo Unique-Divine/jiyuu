@@ -1856,6 +1856,7 @@ TEST(jlsp_type_node_regression) {
         {"Map<String, Box<? super Number>, String> value;",
          cbm_type_template(&arena, "Map", map_args, 3), false},
         {"Box<?> value;", cbm_type_template(&arena, "Box", &unknown, 1), false},
+        {"Box<String> value", cbm_type_template(&arena, "Box", &string, 1), false},
         {"Box value = new Box<>();", cbm_type_template(&arena, "Box", &unknown, 1), true},
         {"Wide<String, String, String, String, String, String, String, String, "
          "String, String, String, String, String, String, String, Long, Double> value;",
@@ -1887,7 +1888,9 @@ TEST(jlsp_type_node_regression) {
         }
         TSNode type_node = ts_node_is_null(member) ? (TSNode){0}
                                                   : ts_node_child_by_field_name(member, "type", 4);
-        if (ts_node_has_error(root) || (ts_node_is_null(type_node) != !cases[i].member[0])) {
+        bool recovered = strcmp(cases[i].member, "Box<String> value") == 0;
+        if (ts_node_has_error(root) != recovered ||
+            (ts_node_is_null(type_node) != !cases[i].member[0])) {
             printf("\n  Missing type syntax for Java case %zu (%s)\n", i, cases[i].member);
             mismatches++;
         } else {
@@ -2919,6 +2922,7 @@ TEST(jlsp_statement_scope_regression) {
         int depth;
         int call_count;
         const char *callees[5];
+        uint32_t call_starts[5];
         const char *reason;
     } cases[] = {
         {0},
@@ -2939,16 +2943,18 @@ TEST(jlsp_statement_scope_regression) {
         {.source = "try {} catch (IllegalArgumentException | Exception a) {}", .kind = "catch_clause", .bindings = {illegal_argument}},
         {.source = "Alpha a = null; a.ping(); { Beta a = null; a.ping(); } a.pong(); a.ping();",
          .kind = "block", .call_count = 5,
-         .callees = {alpha_ping, beta_ping, beta_ping, alpha_pong, alpha_ping}},
+         .callees = {alpha_ping, beta_ping, beta_ping, alpha_pong, alpha_ping},
+         .call_starts = {45, 72, 72, 84, 94}},
         {.source = "var a = s;", .kind = "local_variable_declaration", .bindings = {string}, .depth = 255},
         {.source = "var a = s;", .kind = "local_variable_declaration", .depth = 256},
         {.source = "var a = s;", .kind = "block", .depth = 255},
         {.depth = 256},
         {.source = "var a = s;", .kind = "local_variable_declaration", .depth = 257},
         {.source = "Alpha a = null; a.ping();", .kind = "block", .depth = 254,
-         .call_count = 1, .callees = {alpha_ping}},
+         .call_count = 1, .callees = {alpha_ping}, .call_starts = {45}},
         {.source = "Alpha a = null; a.ping();", .kind = "block", .depth = 255,
-         .call_count = 1, .callees = {"ping"}, .reason = "no_receiver_type"},
+         .call_count = 1, .callees = {"ping"}, .call_starts = {45},
+         .reason = "no_receiver_type"},
         {.source = "Alpha a = null; a.ping();", .kind = "block", .depth = 256},
         {.source = "return;", .kind = "return_statement"},
     };
@@ -3025,7 +3031,8 @@ TEST(jlsp_statement_scope_regression) {
                 !jlsp_equal_optional_text(call->reason, reason) ||
                 call->confidence != (reason ? 0.0f : 0.95f) || call->kind != CBM_RESOLVED_INVOCATION ||
                 call->source_origin != CBM_SOURCE_ORIGIN_RAW ||
-                call->site_end_byte <= call->site_start_byte || (uint32_t)len < call->site_end_byte ||
+                call->site_start_byte != cases[i].call_starts[j] ||
+                call->site_end_byte != cases[i].call_starts[j] + sizeof("a.ping()") - 1 ||
                 call->callee_sig) {
                 printf("\n  Java statement case %zu, call %d differed (%s)\n",
                        i, j, call->callee_qn ? call->callee_qn : "(null)");
