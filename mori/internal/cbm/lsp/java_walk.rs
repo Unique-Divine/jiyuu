@@ -9,12 +9,13 @@ use crate::java_method::cbm_java_method_receiver;
 use crate::java_statement::{
     Scope, cbm_scope_bind, cbm_scope_push, process_block,
 };
-use crate::java_type_name::cbm_arena_strdup;
 use crate::java_type_node::{
     JavaContext, cbm_ffi_mark_written, cbm_java_type_node_text,
 };
 use crate::native_tree::{BorrowedNode, RawNode};
-use crate::native_type_registry::{Arena, cbm_arena_alloc, cbm_arena_sprintf};
+use crate::native_type_registry::{
+    Arena, cbm_arena_alloc, cbm_arena_sprintf, cbm_arena_strdup,
+};
 
 #[repr(C)]
 pub(crate) struct WalkView {
