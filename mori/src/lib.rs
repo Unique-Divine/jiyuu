@@ -421,6 +421,10 @@ mod go_types;
 mod go_types_native;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/native_import.rs"]
+mod native_import;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/native_tree.rs"]
 mod native_tree;
 
@@ -770,6 +774,10 @@ mod php_field_storage;
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/php_registry_seed.rs"]
 mod php_registry_seed;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/native_resolved_calls.rs"]
+mod native_resolved_calls;
 
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/php_call_rows.rs"]

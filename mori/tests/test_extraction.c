@@ -3140,7 +3140,7 @@ static bool channel_records_match(const char *source, CBMLanguage lang, const ch
         const CBMChannel *channel = &result->channels.items[i];
         int added = snprintf(records + used, sizeof(records) - used, "%s|%s|%s|%d\n",
                              channel->channel_name, channel->transport,
-                             channel->enclosing_func_qn ? channel->enclosing_func_qn : "",
+                             channel->enclosing_func_qn ? channel->enclosing_func_qn : "<none>",
                              (int)channel->direction);
         if (added < 0 || (size_t)added >= sizeof(records) - used) {
             fprintf(stderr, "channel records exceed the test buffer for language %d\n", (int)lang);
@@ -3178,19 +3178,19 @@ TEST(extract_channels_ordered_records) {
          "socket.on('', f); socket.emit(TOPIC);",
          "first|socketio|send|0\n"
          "ready|event_emitter|send|1\n"
-         "kafka|kafka||0\n"
-         "rabbit|rabbitmq||1\n"
-         "|socketio||1\n"
-         "first|socketio||0\n"},
+         "kafka|kafka|<none>|0\n"
+         "rabbit|rabbitmq|<none>|1\n"
+         "|socketio|<none>|1\n"
+         "first|socketio|<none>|0\n"},
         {CBM_LANG_TYPESCRIPT,
          "const TOPIC = 'room'; const f = () => socket.on(TOPIC, receive);",
-         "room|socketio||1\n"},
+         "room|socketio|<none>|1\n"},
         {CBM_LANG_PYTHON,
          "TOPIC = 'first'\nTOPIC = 'second'\n"
          "@sio.on(TOPIC)\ndef watch():\n"
          "    websocket.send_text('reply')\n    producer.on('fallback')\n",
-         "first|socketio||1\n"
-         "first|socketio||1\n"
+         "first|socketio|<none>|1\n"
+         "first|socketio|<none>|1\n"
          "reply|websocket|watch|0\n"
          "fallback|kafka|watch|1\n"},
         {CBM_LANG_GO,
@@ -3211,17 +3211,17 @@ TEST(extract_channels_ordered_records) {
          "news|signalr|Relay|1\n"},
         {CBM_LANG_RUBY,
          "def relay\nActionCable.server.broadcast('news', payload)\nstream_from 'news'\nend",
-         "news|actioncable||0\n"
-         "news|actioncable||1\n"},
+         "news|actioncable|<none>|0\n"
+         "news|actioncable|<none>|1\n"},
         {CBM_LANG_ELIXIR,
          "defmodule Hub do\n"
          "  def handle_in(\"news\", payload, socket) when is_map(socket) do\n"
          "    Phoenix.PubSub.broadcast(Hub.PubSub, \"news\", payload)\n"
          "    push(socket, \"reply\", payload)\n"
          "  end\nend",
-         "news|phoenix_channel||1\n"
-         "news|phoenix_pubsub||0\n"
-         "reply|phoenix_channel||0\n"},
+         "news|phoenix_channel|<none>|1\n"
+         "news|phoenix_pubsub|<none>|0\n"
+         "reply|phoenix_channel|<none>|0\n"},
         {CBM_LANG_RUST,
          "fn relay() { sink.send(payload); stream.next(); other.next(); }",
          "relay|websocket|relay|0\n"
@@ -3250,7 +3250,7 @@ TEST(extract_channels_constant_and_stack_bounds) {
     snprintf(source + offset, sizeof(source) - offset,
              "socket.emit(KEY255); socket.emit(KEY256); socket.on('after', receive);\n");
     ASSERT_TRUE(channel_records_match(source, CBM_LANG_TYPESCRIPT,
-                                      "event255|socketio||0\nafter|socketio||1\n"));
+                                      "event255|socketio|<none>|0\nafter|socketio|<none>|1\n"));
     PASS();
 }
 
@@ -4352,6 +4352,30 @@ TEST(swift_wrapped_trailing_closure_keeps_one_complete_call) {
     PASS();
 }
 
+TEST(swift_constructor_assignment_with_recovered_declaration) {
+    const char *source = "let ready = Widget()\nlet incomplete =\n";
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, cbm_ts_language(CBM_LANG_SWIFT)));
+    TSTree *tree = cbm_parse_source(parser, source, (uint32_t)strlen(source), (TSParseOptions){0});
+    ASSERT_NOT_NULL(tree);
+    ASSERT_TRUE(ts_node_has_error(ts_tree_root_node(tree)));
+    ts_tree_delete(tree);
+    ts_parser_delete(parser);
+
+    CBMFileResult *r = extract(source, CBM_LANG_SWIFT, "t", "Recovery.swift");
+    ASSERT_NOT_NULL(r);
+    ASSERT_EQ(1, r->type_assigns.count);
+    const CBMTypeAssign *binding = &r->type_assigns.items[0];
+    ASSERT_STR_EQ("ready", binding->var_name);
+    ASSERT_STR_EQ("Widget", binding->type_name);
+    ASSERT_TRUE(binding->constructed);
+    ASSERT_EQ(sizeof("let ready = ") - 1, binding->value_start_byte);
+    ASSERT_EQ(sizeof("let ready = Widget()") - 1, binding->value_end_byte);
+    cbm_free_result(r);
+    PASS();
+}
+
 static int check_type_assigns(const CBMFileResult *result, const CBMTypeAssign *rows,
                               int count, bool walk_limited) {
     ASSERT_NOT_NULL(result);
@@ -5441,6 +5465,15 @@ TEST(dbt_ordered_relations) {
         }
         if (!cases[c].model) {
             ASSERT_NULL(model);
+            if (strcmp(cases[c].file, "models/.sql") == 0) {
+                /* A second empty-stem path would exercise the same dbt guard. */
+                ASSERT_EQ(0, r->usages.count);
+            } else {
+                CBMFileResult *plain = extract(cases[c].source, CBM_LANG_SQL, "t", ".sql");
+                ASSERT_NOT_NULL(plain);
+                ASSERT_EQ(plain->usages.count, r->usages.count);
+                cbm_free_result(plain);
+            }
             cbm_free_result(r);
             continue;
         }
@@ -5450,6 +5483,9 @@ TEST(dbt_ordered_relations) {
                       cbm_fqn_compute(&r->arena, "t", cases[c].file, cases[c].model));
         ASSERT_STR_EQ(model->file_path, cases[c].file);
         ASSERT_EQ(model->start_line, 1);
+        if (c == 0) {
+            ASSERT_EQ(4, model->end_line);
+        }
         ASSERT(model->is_exported);
         const char *next = cases[c].source;
         size_t found = 0;
@@ -17384,6 +17420,7 @@ SUITE(extraction) {
     RUN_TEST(swift_conditional_retry_keeps_the_better_parse_issue2061);
     RUN_TEST(swift_uncapped_selectors_keep_nested_return_types);
     RUN_TEST(swift_wrapped_trailing_closure_keeps_one_complete_call);
+    RUN_TEST(swift_constructor_assignment_with_recovered_declaration);
     RUN_TEST(extract_type_assigns_regression);
     RUN_TEST(swift_selector_expands_only_lexical_function_aliases);
     RUN_TEST(swift_multiple_trailing_closure_extraction);

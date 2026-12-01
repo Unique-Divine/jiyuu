@@ -315,19 +315,26 @@ impl Evaluator {
                     eval(value)
                 }
                 b"block" => {
+                    let is_tail = |child: &Node<'_>| {
+                        !matches!(
+                            child.kind().to_bytes(),
+                            b"expression_statement"
+                                | b"let_declaration"
+                                | b"empty_statement"
+                                | b"line_comment"
+                                | b"block_comment"
+                        )
+                    };
+                    // A bare tail is adjacent to the closing brace. Use a linear
+                    // cursor scan when trivia hides it to avoid repeated child lookups.
                     let tail = node
-                        .named_children()
-                        .filter(|child| {
-                            !matches!(
-                                child.kind().to_bytes(),
-                                b"expression_statement"
-                                    | b"let_declaration"
-                                    | b"empty_statement"
-                                    | b"line_comment"
-                                    | b"block_comment"
-                            )
-                        })
-                        .last();
+                        .indexed_children()
+                        .rev()
+                        .take(2)
+                        .find(|child| child.is_named() && is_tail(child))
+                        .or_else(|| {
+                            node.named_children().filter(is_tail).last()
+                        });
                     tail.map_or_else(|| builtin(c"()"), |node| eval(Some(node)))
                 }
                 b"loop_expression" | b"unit_expression" => builtin(c"()"),

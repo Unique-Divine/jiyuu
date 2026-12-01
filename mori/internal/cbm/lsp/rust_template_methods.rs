@@ -194,7 +194,7 @@ pub(super) unsafe fn infer(
         if view.kind != TEMPLATE || view.name.is_null() || method.is_null() {
             return None;
         }
-        let args = if view.count > 0 {
+        let args = if view.count > 0 && !view.children.is_null() {
             slice::from_raw_parts(view.children, view.count as usize)
         } else {
             &[]
