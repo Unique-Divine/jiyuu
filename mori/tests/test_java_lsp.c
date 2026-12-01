@@ -3501,6 +3501,16 @@ TEST(jlsp_lambda_inference_regression) {
             .signature = cbm_type_func(&arena, NULL, params, NULL),
         });
     }
+    const CBMType *edge_params[34] = {0};
+    for (size_t index = 0; index < 31; index++)
+        edge_params[index] = integer;
+    edge_params[31] = consumer;
+    edge_params[32] = consumer;
+    cbm_registry_add_func(&registry, (CBMRegisteredFunc){
+        .qualified_name = "fixture.Main.Subject.edge", .receiver_type = subject_qn,
+        .short_name = "edge", .min_params = -1,
+        .signature = cbm_type_func(&arena, NULL, edge_params, NULL),
+    });
     cbm_registry_finalize(&registry);
 
     const struct {
@@ -3547,7 +3557,11 @@ TEST(jlsp_lambda_inference_regression) {
          {{"fixture.Target.hitOne", NULL, 1}}},
         {"class Subject { void run() { accept(1, x -> x.hit()); } }",
          {{"hit", "no_receiver_type", 1}}},
-        {"class Subject { void run() { accept("
+        {"class Subject { void run() { edge("
+         "0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,"
+         "x -> x.hit()); } }",
+         {{"fixture.Target.hit", NULL, 1}}},
+        {"class Subject { void run() { edge("
          "0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,"
          "x -> x.hit()); } }",
          {{"hit", "no_receiver_type", 1}}},
@@ -3572,6 +3586,14 @@ TEST(jlsp_lambda_inference_regression) {
         java_lsp_init(&ctx, &arena, source, len, &registry, "fixture", "fixture.Main", &output);
         CBMScope *scope = ctx.current_scope;
         java_lsp_process_file(&ctx, root);
+        if (!source[0]) {
+            ASSERT_EQ(0, output.count);
+        } else if (strstr(source, "pair((a, b)")) {
+            ASSERT_EQ(3, output.count);
+            ASSERT_STR_EQ("fixture.Main.Subject.pair", output.items[0].callee_qn);
+            ASSERT_STR_EQ("fixture.Target.hit", output.items[1].callee_qn);
+            ASSERT_STR_EQ("fixture.Other.other", output.items[2].callee_qn);
+        }
         if (ctx.current_scope != scope || scope->binding_count || ctx.walk_depth) {
             printf("\n  Java lambda case %zu, scope was not restored\n", i);
             mismatches++;
