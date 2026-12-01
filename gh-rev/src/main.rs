@@ -14,6 +14,9 @@ use clap::{Parser, Subcommand};
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 
+mod worktree;
+use worktree::WorktreeEvidence;
+
 /// Stores the fast, tool-owned registry that points commands at durable review
 /// artifacts. Markdown remains the source of review truth and can repair this
 /// index after state loss.
@@ -84,7 +87,7 @@ enum CommandName {
         pr: Option<u64>,
         #[arg(long, default_value = "main")]
         base: String,
-        /// Use the local branch head when an adopted PR has diverged.
+        /// Review local commits (local) or include the selected checkout (worktree).
         #[arg(long, value_enum)]
         head: Option<HeadPolicy>,
     },
@@ -99,7 +102,7 @@ enum CommandName {
         pr: Option<u64>,
         #[arg(long)]
         label: Option<String>,
-        /// Use the local branch head when an adopted PR has diverged.
+        /// Review local commits (local) or include the selected checkout (worktree).
         #[arg(long, value_enum)]
         head: Option<HeadPolicy>,
     },
@@ -130,6 +133,11 @@ enum CommandName {
         #[arg(long)]
         pr: Option<u64>,
     },
+    /// List Git worktrees and their known review targets.
+    List {
+        #[arg(long)]
+        remote: Option<String>,
+    },
     /// Display the persistent workspace root and state-file path.
     Paths,
 }
@@ -137,6 +145,7 @@ enum CommandName {
 #[derive(Clone, Copy, Debug, clap::ValueEnum, PartialEq, Eq)]
 enum HeadPolicy {
     Local,
+    Worktree,
 }
 
 struct TargetRequest<'a> {
@@ -206,7 +215,29 @@ struct Target {
 struct ReviewSnapshot {
     head_sha: String,
     base_sha: String,
-    authority: String,
+    authority: SnapshotAuthority,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    worktree_evidence: Option<WorktreeEvidence>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum SnapshotAuthority {
+    #[serde(alias = "pr")]
+    Published,
+    #[serde(alias = "branch")]
+    Committed,
+    Worktree,
+}
+
+impl SnapshotAuthority {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Published => "published",
+            Self::Committed => "committed",
+            Self::Worktree => "worktree",
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -263,7 +294,10 @@ struct TargetOutput {
     base_ref: String,
     base_sha: String,
     head_sha: String,
-    head_authority: String,
+    head_authority: &'static str,
+    snapshot_authority: SnapshotAuthority,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    worktree_evidence: Option<WorktreeEvidence>,
     local_branch_sha: Option<String>,
     origin_branch_sha: Option<String>,
     pr_head_sha: Option<String>,
@@ -429,6 +463,9 @@ fn run() -> Result<()> {
             branch,
             pr,
         } => status(&home, filter, repo, remote, branch, pr, path),
+        CommandName::List { remote } => {
+            list_worktrees(&home, path, remote.as_deref())
+        }
         CommandName::Paths => print_json(&PathsOutput {
             state_path: home.join(STATE_FILE),
             home,
@@ -526,13 +563,7 @@ fn discover_repository(
         None => env::current_dir()
             .context("failed to determine current directory")?,
     };
-    let listed_worktrees = parse_worktree_list(&requested)?;
-    let detected_root =
-        PathBuf::from(git(&requested, ["rev-parse", "--show-toplevel"])?);
-    let worktree_root = listed_worktrees
-        .into_iter()
-        .find(|path| requested.starts_with(path))
-        .unwrap_or(detected_root);
+    let worktree_root = worktree::root(&requested)?;
     let common_dir =
         PathBuf::from(git(&worktree_root, ["rev-parse", "--git-common-dir"])?);
     let git_common_dir = if common_dir.is_absolute() {
@@ -607,25 +638,6 @@ fn discover_repository(
             "configured".to_owned()
         },
     })
-}
-
-fn parse_worktree_list(requested: &Path) -> Result<Vec<PathBuf>> {
-    let output = git(requested, ["worktree", "list", "--porcelain"]).ok();
-    let Some(raw) = output else {
-        return Ok(Vec::new());
-    };
-    let mut worktrees = Vec::new();
-    for line in raw.lines() {
-        if let Some(path) = line.strip_prefix("worktree ") {
-            let candidate = PathBuf::from(path);
-            if let Ok(canonical) = fs::canonicalize(&candidate) {
-                worktrees.push(canonical);
-            } else {
-                worktrees.push(candidate);
-            }
-        }
-    }
-    Ok(worktrees)
 }
 
 fn ensure_repo_from_discovery<'a>(
@@ -729,6 +741,7 @@ where
             .slug
             .to_owned(),
     };
+    validate_head_policy(branch.as_deref(), pr, head_policy)?;
     let prefetched_pr = if let Some(number) = pr {
         if let Some(discovery) = &discovery {
             Some((
@@ -748,7 +761,6 @@ where
         .as_ref()
         .map(|(_, metadata)| metadata.number)
         .or(pr);
-    validate_head_policy(branch.as_deref(), pr, head_policy)?;
     let _lock = if prefetched_pr.is_some() {
         try_lock(home)?
     } else {
@@ -762,6 +774,16 @@ where
         .as_ref()
         .map(|value| value.worktree_root.clone())
         .unwrap_or_else(|| repo.path.clone());
+    let worktree_evidence = if head_policy == Some(HeadPolicy::Worktree) {
+        Some(capture_review_worktree(
+            &repo_path,
+            branch
+                .as_deref()
+                .context("--head worktree requires a branch")?,
+        )?)
+    } else {
+        None
+    };
     let (target_name, branch_name, head_sha, cleanup_pr, target) =
         resolve_or_create_target(
             home,
@@ -779,11 +801,15 @@ where
             },
         )?;
     report_reconciled_target(home, &slug, &target_name, target)?;
-    target.pending = Some(ReviewSnapshot {
-        head_sha: head_sha.clone(),
-        base_sha: target.base_sha.clone(),
-        authority: target_authority(&target_name),
-    });
+    let snapshot = select_snapshot(
+        &repo_path,
+        &target_name,
+        &branch_name,
+        head_sha,
+        &target.base_sha,
+        head_policy,
+        worktree_evidence,
+    )?;
     let output = target_output(
         home,
         &slug,
@@ -792,8 +818,9 @@ where
         &target_name,
         &branch_name,
         target,
-        &head_sha,
+        &snapshot,
     )?;
+    target.pending = Some(snapshot);
     write_state(home, &state)?;
     cleanup_adoption_backups(home, &slug, cleanup_pr)?;
     print_json(&output)
@@ -872,6 +899,7 @@ where
             .slug
             .to_owned(),
     };
+    validate_head_policy(branch.as_deref(), pr, head_policy)?;
     let prefetched_pr = if let Some(number) = pr {
         if let Some(discovery) = &discovery {
             Some((
@@ -891,7 +919,6 @@ where
         .as_ref()
         .map(|(_, metadata)| metadata.number)
         .or(pr);
-    validate_head_policy(branch.as_deref(), pr, head_policy)?;
     let _lock = if prefetched_pr.is_some() {
         try_lock(home)?
     } else {
@@ -909,6 +936,16 @@ where
         .as_ref()
         .and_then(|name| repo.branches.get(name))
         .map_or_else(|| "main".to_owned(), |target| target.base_ref.clone());
+    let worktree_evidence = if head_policy == Some(HeadPolicy::Worktree) {
+        Some(capture_review_worktree(
+            &repo_path,
+            branch
+                .as_deref()
+                .context("--head worktree requires a branch")?,
+        )?)
+    } else {
+        None
+    };
     let (target_name, branch_name, head_sha, cleanup_pr, target) =
         resolve_or_create_target(
             home,
@@ -926,8 +963,16 @@ where
             },
         )?;
     report_reconciled_target(home, &slug, &target_name, target)?;
-    let authority = target_authority(&target_name);
-    validate_pending_snapshot(target, &authority, &head_sha)?;
+    let snapshot = select_snapshot(
+        &repo_path,
+        &target_name,
+        &branch_name,
+        head_sha,
+        &target.base_sha,
+        head_policy,
+        worktree_evidence,
+    )?;
+    validate_pending_snapshot(target, &snapshot)?;
     let number = target.next_review_number;
     target.next_review_number = target
         .next_review_number
@@ -945,18 +990,12 @@ where
         })?;
     review_file
         .write_all(
-            review_template(
-                &target_name,
-                target,
-                &head_sha,
-                number,
-                label.as_deref(),
-            )
-            .as_bytes(),
+            review_template(&target_name, &snapshot, number, label.as_deref())?
+                .as_bytes(),
         )
         .with_context(|| format!("failed to write {}", review_path.display()))?;
     review_file.sync_all()?;
-    target.last_reviewed_head_sha = head_sha.clone();
+    target.last_reviewed_head_sha = snapshot.head_sha.clone();
     target.pending = None;
     let output = NextOutput {
         target: target_output(
@@ -967,7 +1006,7 @@ where
             &target_name,
             &branch_name,
             target,
-            &head_sha,
+            &snapshot,
         )?,
         review_path,
     };
@@ -1095,6 +1134,15 @@ where
             },
         )?;
     report_reconciled_target(home, &slug, &target_name, target)?;
+    let snapshot = select_snapshot(
+        &repo_path,
+        &target_name,
+        &branch_name,
+        head_sha,
+        &target.base_sha,
+        None,
+        None,
+    )?;
     let output = target_output(
         home,
         &slug,
@@ -1103,7 +1151,7 @@ where
         &target_name,
         &branch_name,
         target,
-        &head_sha,
+        &snapshot,
     )?;
     write_state(home, &state)?;
     cleanup_adoption_backups(home, &slug, cleanup_pr)?;
@@ -1205,6 +1253,77 @@ fn status(
         resolved,
         todo,
     })
+}
+
+#[derive(Serialize)]
+struct WorktreeStatus {
+    #[serde(flatten)]
+    worktree: worktree::Worktree,
+    target: Option<String>,
+    target_path: Option<PathBuf>,
+    pull_request: Option<u64>,
+    todo: usize,
+}
+
+fn list_worktrees(
+    home: &Path,
+    path_override: Option<&Path>,
+    remote_override: Option<&str>,
+) -> Result<()> {
+    let discovery = discover_repository(path_override, remote_override)?;
+    let _lock = lock(home)?;
+    let state = read_state(home)?;
+    let repo = state.repos.get(&discovery.slug);
+    if let Some(repo) = repo
+        && !repo.remote.eq_ignore_ascii_case(&discovery.remote)
+    {
+        bail!(
+            "repository slug {} is already registered for {}, not {}",
+            discovery.slug,
+            repo.remote,
+            discovery.remote
+        );
+    }
+    let worktrees = worktree_statuses(home, &discovery, repo)?;
+    print_json(&serde_json::json!({
+        "repo": discovery.slug,
+        "discovery": discovery_metadata(&Some(discovery)),
+        "worktrees": worktrees
+    }))
+}
+
+fn worktree_statuses(
+    home: &Path,
+    discovery: &RepoDiscovery,
+    repo: Option<&Repo>,
+) -> Result<Vec<WorktreeStatus>> {
+    let mut statuses = Vec::new();
+    for worktree in worktree::list(&discovery.worktree_root)? {
+        let known = repo.zip(worktree.branch.as_deref());
+        let branch_target =
+            known.and_then(|(repo, branch)| repo.branches.get(branch));
+        let pull_request = branch_target
+            .and_then(|target| target.directory.strip_prefix("pr-"))
+            .and_then(|number| number.parse().ok());
+        let status = branch_target
+            .zip(worktree.branch.as_deref())
+            .map(|(state, branch)| {
+                let name = pull_request.map_or_else(
+                    || format!("branch:{branch}"),
+                    |number| format!("pr:{number}"),
+                );
+                target_status(home, &discovery.slug, name, state, None)
+            })
+            .transpose()?;
+        statuses.push(WorktreeStatus {
+            target: status.as_ref().map(|value| value.target.clone()),
+            target_path: status.as_ref().map(|value| value.target_path.clone()),
+            pull_request,
+            todo: status.map_or(0, |value| value.todo),
+            worktree,
+        });
+    }
+    Ok(statuses)
 }
 
 fn collect_status_targets(
@@ -1353,7 +1472,7 @@ fn resolve_or_create_target<'a>(
                     .pull_request_head_sha
                     .as_deref()
                     .is_some_and(|github| github != head_sha)
-                && head_policy != Some(HeadPolicy::Local)
+                && head_policy.is_none()
             {
                 bail!(
                     "local branch {branch} diverges from its adopted PR head; \
@@ -1387,41 +1506,90 @@ fn resolve_or_create_target<'a>(
 
 fn validate_head_policy(
     branch: Option<&str>,
-    pr: Option<u64>,
+    explicit_pr: Option<u64>,
     policy: Option<HeadPolicy>,
 ) -> Result<()> {
-    if policy.is_some() && (branch.is_none() || pr.is_some()) {
-        bail!("--head local is only valid with --branch");
+    if policy.is_some() && (branch.is_none() || explicit_pr.is_some()) {
+        bail!("--head requires a branch and cannot be combined with --pr");
     }
     Ok(())
 }
 
-fn target_authority(target_name: &str) -> String {
-    target_name
-        .split_once(':')
-        .map_or("branch", |(kind, _)| kind)
-        .to_owned()
+fn capture_review_worktree(
+    checkout: &Path,
+    branch: &str,
+) -> Result<(String, WorktreeEvidence)> {
+    let head_sha = exact_branch_sha(checkout, branch)?;
+    let verify_checkout = || -> Result<()> {
+        if git(checkout, ["branch", "--show-current"])? != branch
+            || git(checkout, ["rev-parse", "--verify", "HEAD^{commit}"])?
+                != head_sha
+        {
+            bail!(
+                "--head worktree requires the selected branch to be checked out at the recorded head"
+            );
+        }
+        Ok(())
+    };
+    verify_checkout()?;
+    let evidence = WorktreeEvidence::capture(checkout, &head_sha)?;
+    verify_checkout()?;
+    Ok((head_sha, evidence))
+}
+
+fn select_snapshot(
+    repo_path: &Path,
+    target_name: &str,
+    branch_name: &str,
+    selected_head: String,
+    base_sha: &str,
+    policy: Option<HeadPolicy>,
+    captured: Option<(String, WorktreeEvidence)>,
+) -> Result<ReviewSnapshot> {
+    let published_target = target_name.starts_with("pr:");
+    let authority = match policy {
+        Some(HeadPolicy::Worktree) => SnapshotAuthority::Worktree,
+        None if published_target => SnapshotAuthority::Published,
+        _ => SnapshotAuthority::Committed,
+    };
+    let head_sha = if policy.is_some() && published_target {
+        exact_branch_sha(repo_path, branch_name)?
+    } else {
+        selected_head
+    };
+    let worktree_evidence = if let Some((captured_head, evidence)) = captured {
+        if captured_head != head_sha {
+            bail!(
+                "the selected branch moved while capturing worktree evidence; retry the command"
+            );
+        }
+        Some(evidence)
+    } else {
+        None
+    };
+    Ok(ReviewSnapshot {
+        authority,
+        head_sha,
+        base_sha: base_sha.to_owned(),
+        worktree_evidence,
+    })
 }
 
 fn validate_pending_snapshot(
     target: &Target,
-    authority: &str,
-    head_sha: &str,
+    selected: &ReviewSnapshot,
 ) -> Result<()> {
     if let Some(pending) = &target.pending
-        && (pending.head_sha != head_sha
-            || pending.base_sha != target.base_sha
-            || pending.authority != authority)
+        && pending != selected
     {
         bail!(
-            "selected review snapshot changed after open: authority {} range \
-             {}..{} is now authority {} range {}..{}; reopen to re-resolve",
-            pending.authority,
+            "selected review snapshot changed after open: authority {} range              {}..{} is now authority {} range {}..{}; reopen to re-resolve",
+            pending.authority.as_str(),
             pending.base_sha,
             pending.head_sha,
-            authority,
-            target.base_sha,
-            head_sha
+            selected.authority.as_str(),
+            selected.base_sha,
+            selected.head_sha
         );
     }
     Ok(())
@@ -2408,7 +2576,7 @@ fn target_output(
     target_name: &str,
     branch_name: &str,
     target: &Target,
-    head_sha: &str,
+    snapshot: &ReviewSnapshot,
 ) -> Result<TargetOutput> {
     let target_path = home.join(slug).join(&target.directory);
     fs::create_dir_all(&target_path)?;
@@ -2442,9 +2610,15 @@ fn target_output(
         target_path,
         context_path,
         base_ref: target.base_ref.clone(),
-        base_sha: target.base_sha.clone(),
-        head_sha: head_sha.to_owned(),
-        head_authority: target_authority(target_name),
+        base_sha: snapshot.base_sha.clone(),
+        head_sha: snapshot.head_sha.clone(),
+        head_authority: match snapshot.authority {
+            SnapshotAuthority::Published => "pr",
+            SnapshotAuthority::Committed => "branch",
+            SnapshotAuthority::Worktree => "worktree",
+        },
+        snapshot_authority: snapshot.authority,
+        worktree_evidence: snapshot.worktree_evidence.clone(),
         local_branch_sha,
         origin_branch_sha,
         pr_head_sha,
@@ -2470,18 +2644,26 @@ fn optional_exact_ref(worktree: &Path, reference: &str) -> Option<String> {
 
 fn review_template(
     target: &str,
-    target_state: &Target,
-    head_sha: &str,
+    snapshot: &ReviewSnapshot,
     number: u64,
     label: Option<&str>,
-) -> String {
+) -> Result<String> {
     let label = label
         .map(|value| format!("label: {value}\n"))
         .unwrap_or_default();
-    format!(
-        "---\nreview: {number}\n{label}target: {target}\nbase_sha: {}\nhead_sha: {}\n---\n\n# Review: {target}\n\n## Scope\n\n## Summary\n\n## Findings\n\n- [ ] rev: P1 — Describe an actionable finding.\n\n## Recommendation\n",
-        target_state.base_sha, head_sha
-    )
+    let (head_key, evidence) = match &snapshot.worktree_evidence {
+        Some(value) => (
+            "committed_head_sha",
+            format!("worktree_evidence: {}\n", serde_json::to_string(value)?),
+        ),
+        None => ("head_sha", String::new()),
+    };
+    Ok(format!(
+        "---\nreview: {number}\n{label}target: {target}\nbase_sha: {}\n{head_key}: {}\nsnapshot_authority: {}\n{evidence}---\n\n# Review: {target}\n\n## Scope\n\n## Summary\n\n## Findings\n\n- [ ] rev: P1 — Describe an actionable finding.\n\n## Recommendation\n",
+        snapshot.base_sha,
+        snapshot.head_sha,
+        snapshot.authority.as_str()
+    ))
 }
 
 fn review_paths(target_path: &Path) -> Result<Vec<PathBuf>> {
@@ -4545,6 +4727,222 @@ mod tests {
     }
 
     #[test]
+    fn worktree_snapshot_allocates_into_pr_history_only_if_all_evidence_matches()
+    {
+        let fixture = test_fixture("dirty-pr");
+        let checkout = &fixture.worktree;
+        run_git(
+            checkout,
+            [
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/example/reviews.git",
+            ],
+        );
+        run_git(checkout, ["checkout", &fixture.branch]);
+        fs::write(checkout.join(".git/info/exclude"), "ignored\n").unwrap();
+        fs::write(checkout.join("README.md"), "staged\n").unwrap();
+        run_git(checkout, ["add", "README.md"]);
+        fs::write(checkout.join("README.md"), "unstaged\n").unwrap();
+        fs::write(checkout.join("z-note"), "private untracked contents\n")
+            .unwrap();
+        fs::write(checkout.join("a-note"), "another note\n").unwrap();
+        let sha = exact_branch_sha(checkout, &fixture.branch).unwrap();
+        let metadata = pr_metadata(&fixture, 1153, "diverged-published-head");
+        let pr = || {
+            Ok(Some((
+                "github.com/example/reviews".to_owned(),
+                metadata.clone(),
+            )))
+        };
+        let allocate = |policy| {
+            next_with_head_with_discovered_pr_fetch(
+                &fixture.home,
+                None,
+                Some(checkout),
+                None,
+                None,
+                None,
+                None,
+                policy,
+                |_, _| pr(),
+            )
+        };
+
+        open_with_head_with_discovered_pr_fetch(
+            &fixture.home,
+            None,
+            Some(checkout),
+            None,
+            None,
+            None,
+            "main",
+            Some(HeadPolicy::Worktree),
+            |_, _| pr(),
+        )
+        .unwrap();
+
+        let directory = fixture.home.join(&fixture.slug).join("pr-1153");
+        for (name, original) in [
+            ("README.md", "unstaged\n"),
+            ("z-note", "private untracked contents\n"),
+        ] {
+            fs::write(checkout.join(name), "changed\n").unwrap();
+            let error = allocate(Some(HeadPolicy::Worktree)).unwrap_err();
+            assert!(error.to_string().contains("snapshot changed"));
+            assert!(!directory.join("rev-1.md").exists());
+            fs::write(checkout.join(name), original).unwrap();
+        }
+        run_git(checkout, ["add", "README.md"]);
+        assert!(allocate(Some(HeadPolicy::Worktree)).is_err());
+        assert!(!directory.join("rev-1.md").exists());
+        fs::write(checkout.join("README.md"), "staged\n").unwrap();
+        run_git(checkout, ["add", "README.md"]);
+        fs::write(checkout.join("README.md"), "unstaged\n").unwrap();
+        assert!(allocate(None).is_err());
+
+        fs::write(checkout.join("ignored"), "not part of the snapshot\n")
+            .unwrap();
+        allocate(Some(HeadPolicy::Worktree)).unwrap();
+        let review = fs::read_to_string(directory.join("rev-1.md")).unwrap();
+        assert!(review.contains("target: pr:1153\n"));
+        assert!(review.contains("snapshot_authority: worktree\n"));
+        assert!(review.contains(&format!("committed_head_sha: {sha}\n")));
+        assert!(!review.lines().any(|line| line.starts_with("head_sha:")));
+        let evidence: serde_json::Value = serde_json::from_str(
+            review
+                .lines()
+                .find_map(|line| line.strip_prefix("worktree_evidence: "))
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(evidence["version"], 1);
+        assert_ne!(evidence["staged_patch"], evidence["unstaged_patch"]);
+        assert_eq!(evidence["untracked"][0]["path"], "a-note");
+        assert_eq!(evidence["untracked"][1]["path"], "z-note");
+        assert_eq!(evidence["untracked"].as_array().unwrap().len(), 2);
+        assert!(!review.contains("private untracked contents"));
+        fixture.remove();
+    }
+
+    #[test]
+    fn list_and_open_keep_pr_history_across_moved_pruned_and_separate_worktrees()
+    {
+        let fixture = test_fixture("worktree-status");
+        let checkout = &fixture.worktree;
+        run_git(
+            checkout,
+            [
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/example/reviews.git",
+            ],
+        );
+        write_review_yaml(&fixture.target_path, 1, "branch:feature/reconcile");
+        insert_branch_target(&fixture, 2);
+        let linked = checkout.join("linked checkout");
+        let moved = checkout.join("moved checkout");
+        let clone = checkout.join("separate clone");
+        run_git(
+            checkout,
+            ["worktree", "add", linked.to_str().unwrap(), &fixture.branch],
+        );
+        let sha = exact_branch_sha(checkout, &fixture.branch).unwrap();
+        let metadata = pr_metadata(&fixture, 1153, &sha);
+        let open_at = |path: &Path| {
+            open_with_head_with_discovered_pr_fetch(
+                &fixture.home,
+                None,
+                Some(path),
+                None,
+                None,
+                None,
+                "main",
+                None,
+                |_, _| {
+                    Ok(Some((
+                        "github.com/example/reviews".to_owned(),
+                        metadata.clone(),
+                    )))
+                },
+            )
+        };
+        open_at(&linked).unwrap();
+        run_git(
+            checkout,
+            [
+                "worktree",
+                "move",
+                linked.to_str().unwrap(),
+                moved.to_str().unwrap(),
+            ],
+        );
+
+        let rows = || {
+            let state = read_state(&fixture.home).unwrap();
+            let discovery = discover_repository(Some(checkout), None).unwrap();
+            worktree_statuses(
+                &fixture.home,
+                &discovery,
+                state.repos.get(&fixture.slug),
+            )
+            .unwrap()
+        };
+        let list = rows();
+        let selected = list
+            .iter()
+            .find(|row| row.worktree.branch.as_deref() == Some(&fixture.branch))
+            .unwrap();
+        assert_eq!(selected.worktree.path, moved);
+        assert_eq!(selected.pull_request, Some(1153));
+        assert_eq!(selected.target.as_deref(), Some("pr:1153"));
+        let canonical = selected.target_path.clone().unwrap();
+        let before = fs::read_to_string(canonical.join("rev-1.md")).unwrap();
+        assert_eq!(selected.todo, 0);
+
+        fs::remove_dir_all(&moved).unwrap();
+        run_git(checkout, ["worktree", "prune", "--expire", "now"]);
+        assert_eq!(rows().len(), 1);
+        run_git(
+            checkout,
+            [
+                "clone",
+                "--branch",
+                &fixture.branch,
+                ".",
+                clone.to_str().unwrap(),
+            ],
+        );
+        run_git(
+            &clone,
+            [
+                "remote",
+                "set-url",
+                "origin",
+                "https://github.com/example/reviews.git",
+            ],
+        );
+        open_at(&clone).unwrap();
+        let state = read_state(&fixture.home).unwrap();
+        let repo = state.repos.get(&fixture.slug).unwrap();
+        assert_eq!(repo.path, clone);
+        assert_eq!(
+            repo.branches
+                .get(&fixture.branch)
+                .unwrap()
+                .next_review_number,
+            2
+        );
+        assert_eq!(
+            fs::read_to_string(canonical.join("rev-1.md")).unwrap(),
+            before
+        );
+        fixture.remove();
+    }
+
+    #[test]
     fn pending_snapshot_rejects_authority_change_with_same_shas() {
         let fixture = test_fixture("authority-change");
         let sha = exact_branch_sha(&fixture.worktree, &fixture.branch).unwrap();
@@ -4552,11 +4950,18 @@ mod tests {
         let mut target = new_target("unused".to_owned(), "main", &base, &sha);
         target.pending = Some(ReviewSnapshot {
             head_sha: sha.clone(),
-            base_sha: base,
-            authority: "branch".to_owned(),
+            base_sha: base.clone(),
+            authority: SnapshotAuthority::Committed,
+            worktree_evidence: None,
         });
 
-        let error = validate_pending_snapshot(&target, "pr", &sha).unwrap_err();
+        let published = ReviewSnapshot {
+            head_sha: sha,
+            base_sha: base,
+            authority: SnapshotAuthority::Published,
+            worktree_evidence: None,
+        };
+        let error = validate_pending_snapshot(&target, &published).unwrap_err();
 
         assert!(error.to_string().contains("reopen to re-resolve"));
         fixture.remove();
@@ -4591,6 +4996,12 @@ mod tests {
         .unwrap();
         let target = repo.branches.get(&fixture.branch).unwrap();
 
+        let snapshot = ReviewSnapshot {
+            authority: SnapshotAuthority::Published,
+            head_sha: "github-head".to_owned(),
+            base_sha: target.base_sha.clone(),
+            worktree_evidence: None,
+        };
         let output = target_output(
             &fixture.home,
             &fixture.slug,
@@ -4599,7 +5010,7 @@ mod tests {
             "pr:1153",
             &fixture.branch,
             target,
-            "github-head",
+            &snapshot,
         )
         .unwrap();
 
