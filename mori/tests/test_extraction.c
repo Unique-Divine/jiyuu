@@ -8070,8 +8070,6 @@ TEST(extract_env_accesses_regression) {
 #undef ENV_ROWS
     };
     const size_t count = sizeof(fixtures) / sizeof(fixtures[0]);
-    int total_records = 0;
-    puts("");
     for (size_t i = 0; i < count; i++) {
         if (fixtures[i].walk_limited) {
             ASSERT_EQ(cbm_setenv("CBM_TEST_WALK_BUDGET_NODES", "8", 1), 0);
@@ -8081,19 +8079,14 @@ TEST(extract_env_accesses_regression) {
         if (fixtures[i].walk_limited) {
             cbm_unsetenv("CBM_TEST_WALK_BUDGET_NODES");
         }
-        const int status = check_env_accesses(result, fixtures[i].expected, fixtures[i].walk_limited);
-        if (status != 0) {
-            printf("    env-access regression in %s\n", fixtures[i].path);
-        } else {
-            total_records += result->env_accesses.count;
-        }
+        const int status =
+            check_env_accesses(result, fixtures[i].expected, fixtures[i].walk_limited);
         cbm_free_result(result);
         if (status != 0) {
+            printf("    env-access regression in %s\n", fixtures[i].path);
             return status;
         }
     }
-    printf("    env-access regression checked %zu fixtures and %d ordered records\n", count,
-           total_records);
     PASS();
 }
 
