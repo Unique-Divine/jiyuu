@@ -1755,10 +1755,9 @@ static bool pxc_copy_resolved_call(CBMArena *arena, CBMResolvedCall *dst,
 #endif
     copy.strategy = src->strategy ? cbm_arena_strdup(arena, src->strategy) : NULL;
     copy.reason = src->reason ? cbm_arena_strdup(arena, src->reason) : NULL;
-    copy.callee_sig = go && src->callee_sig ? cbm_arena_strdup(arena, src->callee_sig)
-                                          : dst->callee_sig;
+    copy.callee_sig = dst->callee_sig;
     if (go && (!copy.caller_qn || !copy.callee_qn || (src->strategy && !copy.strategy) ||
-               (src->reason && !copy.reason) || (src->callee_sig && !copy.callee_sig)))
+               (src->reason && !copy.reason)))
         return false;
 #ifdef CBM_ENABLE_TEST_SEAMS
     if (go && pxc_go_copies_before_fail > 0)

@@ -2053,8 +2053,10 @@ TEST(golsp_cross_publication_copy_failure_keeps_original_rows) {
     for (size_t i = 0; i < sizeof(routes) / sizeof(routes[0]); i++) {
         const bool prebuilt = routes[i] != NULL;
         // Make the first fallback copy replace an existing key.
-        if (!prebuilt)
+        if (!prebuilt) {
             original.items[0] = metadata.items[original.count];
+            original.items[0].callee_sig = "()";
+        }
         CBMResolvedCall original_rows[2];
         memcpy(original_rows, original.items, sizeof(original_rows));
 
@@ -2093,6 +2095,8 @@ TEST(golsp_cross_publication_copy_failure_keeps_original_rows) {
             ASSERT_EQ(row->site_end_byte, start + sizeof(call) - 1);
             site += sizeof(call) - 1;
         }
+        if (!prebuilt)
+            ASSERT_STR_EQ(result->resolved_calls.items[0].callee_sig, "()");
         original.items[0] = first_unresolved;
         result->resolved_calls = original;
     }
