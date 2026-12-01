@@ -126,6 +126,14 @@ export function generate(options?: GenerateOptions): any {
         while (seen.has(slug)) {
           suffix += 1
           slug = `${base}-${suffix}`
+          if (typeof opts.slugify === "function") {
+            const custom = slugify(
+              tok.content,
+              { ...slugOptions, num: suffix },
+              tok.children,
+            )
+            if (!seen.has(custom)) slug = custom
+          }
         }
         seen.set(base, suffix)
         seen.set(slug, 0)

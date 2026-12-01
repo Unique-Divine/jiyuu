@@ -96,6 +96,32 @@ describe("options: custom functions:", () => {
     expect(actual.content).toEqual("- [Some Article](#!Some-Article!)")
   })
 
+  test("custom slugify receives the duplicate suffix and keeps anchors unique", () => {
+    const result = toc("## Same\n## Same.copy2\n## Same\n## Same", {
+      slugify(text, { num }) {
+        return num ? text + ".copy" + num : text
+      },
+    })
+    expect(result.json.map(({ slug }) => slug)).toEqual([
+      "Same",
+      "Same.copy2",
+      "Same.copy1",
+      "Same-2",
+    ])
+    expect(result.content).toBe(
+      [
+        "- [Same](#Same)",
+        "- [Same.copy2](#Same.copy2)",
+        "- [Same](#Same.copy1)",
+        "- [Same](#Same-2)",
+      ].join("\n"),
+    )
+
+    const ignoresNum = toc("## Same\n## Same", { slugify: (text) => text })
+    expect(ignoresNum.json.map(({ slug }) => slug)).toEqual(["Same", "Same-1"])
+    expect(ignoresNum.content).toContain("- [Same](#Same-1)")
+  })
+
   test("should strip forward slashes in slugs", () => {
     const actual = toc("# Some/Article")
     expect(actual.content).toEqual("- [Some/Article](#somearticle)")
