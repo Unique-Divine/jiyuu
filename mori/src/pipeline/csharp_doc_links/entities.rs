@@ -42,7 +42,7 @@ pub(super) struct Entity {
     product_full_units: c_int,
     pub(super) open: bool,
     pub(super) open_any: bool,
-    incomplete: bool,
+    pub(super) incomplete: bool,
     any_product: bool,
     all_test: bool,
     has_implementation: bool,

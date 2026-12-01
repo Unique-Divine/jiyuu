@@ -7,6 +7,7 @@ use crate::go_eval::native::{
     Type, TypeView, cbm_type_named, cbm_type_slice, cbm_type_unknown, view_type,
 };
 use crate::java_expression::{Action, cbm_java_eval_expression_action};
+use crate::java_single_file::cbm_java_signature_row_next;
 use crate::java_type_node::{
     JavaContext, cbm_arena_sprintf, cbm_ffi_mark_written,
     cbm_java_type_node_text,
@@ -22,12 +23,6 @@ struct SignatureRow {
 }
 
 unsafe extern "C" {
-    fn cbm_java_signature_row_next(
-        ctx: *mut JavaContext,
-        registry: *const TypeRegistry,
-        qualified: *const c_char,
-        previous: c_int,
-    ) -> c_int;
     fn cbm_java_signature_row(
         registry: *mut TypeRegistry,
         index: c_int,

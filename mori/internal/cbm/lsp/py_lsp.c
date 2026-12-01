@@ -1478,12 +1478,6 @@ extern bool mori_py_expand_lambda(PyLSPContext *, CBMArena *, PyLambdaRows *, co
                                    const TSNode *, const PyExpressionNative *,
                                    const PyLambdaNative *);
 
-static CBMScope *py_lambda_enter_scope(PyLSPContext *ctx) {
-    CBMScope *saved = ctx->current_scope;
-    ctx->current_scope = py_scope_push_checked(ctx);
-    return saved;
-}
-
 static const char *py_lambda_enter_caller(PyLSPContext *ctx) {
     const char *saved = ctx->enclosing_func_qn;
     ctx->enclosing_func_qn = cbm_arena_sprintf(ctx->arena, "%s.<lambda>",
@@ -1500,7 +1494,7 @@ static bool py_call_lambda(PyLSPContext *ctx, PyCallName name, const TSNode *nod
     if (!ctx)
         return false;
     static const PyLambdaNative native = {
-        .enter_scope = py_lambda_enter_scope,
+        .enter_scope = py_statement_push_scope,
         .enter_caller = py_lambda_enter_caller,
         .leave = py_lambda_leave,
         .bind = py_scope_bind,
