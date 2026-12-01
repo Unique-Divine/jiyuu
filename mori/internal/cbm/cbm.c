@@ -1587,36 +1587,85 @@ static bool cbm_is_eof_terminator_miss(TSNode n, const char *source, int source_
     return true;
 }
 
-/* Look for the outer close of the inline destination on the same line.
- * Escaped punctuation, nested parentheses and quoted text can contain ')'. */
-static bool cbm_markdown_inline_has_close(const char *start, const char *end) {
-    uint32_t depth = 0;
-    char delimiter = '\0';
-    while (start < end && (*start == ' ' || *start == '\t')) {
-        start++;
-    }
-    for (const char *p = start; p < end; p++) {
-        char c = *p;
-        if (c == '\\' && p + 1 < end && ispunct((unsigned char)p[1])) {
+static bool cbm_markdown_inline_blank(char c) {
+    return c == ' ' || c == '\t';
+}
+
+static bool cbm_markdown_inline_escape(const char *p, const char *end) {
+    return *p == '\\' && p + 1 < end && ispunct((unsigned char)p[1]);
+}
+
+static const char *cbm_markdown_inline_delimited(const char *p, const char *end, char close,
+                                                 char invalid) {
+    for (; p < end; p++) {
+        if (cbm_markdown_inline_escape(p, end)) {
             p++;
-        } else if (delimiter) {
-            if (c == delimiter) {
-                delimiter = '\0';
-            }
-        } else if (c == ')' && depth == 0) {
-            return true;
-        } else if (c == '(') {
-            depth++;
-        } else if (c == ')') {
-            depth--;
-        } else if (p == start && c == '<') {
-            delimiter = '>';
-        } else if (depth == 0 && (c == '"' || c == '\'') &&
-                   (p == start || p[-1] == ' ' || p[-1] == '\t')) {
-            delimiter = c;
+        } else if (*p == close) {
+            return p + 1;
+        } else if (*p == invalid || *p == '\r') {
+            break;
         }
     }
-    return false;
+    return NULL;
+}
+
+/* Validate the single-line destination and optional title before discarding
+ * a block-grammar error. The doc-link scanner handles reference extraction. */
+static bool cbm_markdown_inline_has_close(const char *p, const char *end) {
+    while (p < end && cbm_markdown_inline_blank(*p)) {
+        p++;
+    }
+    if (p < end && *p == '<') {
+        p = cbm_markdown_inline_delimited(p + 1, end, '>', '<');
+        if (!p) {
+            return false;
+        }
+    } else {
+        uint32_t depth = 0;
+        for (; p < end && !cbm_markdown_inline_blank(*p); p++) {
+            unsigned char c = (unsigned char)*p;
+            if (cbm_markdown_inline_escape(p, end)) {
+                p++;
+            } else if (c == ')' && depth == 0) {
+                return true;
+            } else if (c == '(') {
+                depth++;
+            } else if (c == ')') {
+                depth--;
+            } else if (c < ' ' || c == 127) {
+                return false;
+            }
+        }
+        if (depth != 0) {
+            return false;
+        }
+    }
+    if (p == end || *p == ')') {
+        return p < end;
+    }
+    if (!cbm_markdown_inline_blank(*p)) {
+        return false;
+    }
+    do {
+        p++;
+    } while (p < end && cbm_markdown_inline_blank(*p));
+    if (p == end || *p == ')') {
+        return p < end;
+    }
+    if (*p == '(') {
+        p = cbm_markdown_inline_delimited(p + 1, end, ')', '(');
+    } else if (*p == '"' || *p == '\'') {
+        p = cbm_markdown_inline_delimited(p + 1, end, *p, '\0');
+    } else {
+        return false;
+    }
+    if (!p) {
+        return false;
+    }
+    while (p < end && cbm_markdown_inline_blank(*p)) {
+        p++;
+    }
+    return p < end && *p == ')';
 }
 
 /* The Markdown block grammar can mistake an inline label at the start of a

@@ -166,6 +166,7 @@ TEST(doc_links_md_escaped_brackets_keep_coverage) {
         "# Guide\n\n[\\[Sample link\\]](example.py)\n",
         "# Guide\n\n[Sample link\\]](example.py)\n",
         "# Guide\n\n[\\[Sample link](example.py)\n",
+        "# Guide\n\n[\\[Sample link\\]](example.py \"quoted title\")\n",
     };
     for (size_t i = 0; i < sizeof(local_links) / sizeof(local_links[0]); i++) {
         CBMFileResult *r = dm_extract(local_links[i], CBM_LANG_MARKDOWN, "guide.md");
@@ -188,14 +189,16 @@ TEST(doc_links_md_escaped_brackets_keep_coverage) {
     ASSERT_NULL(md_token(r, "https://example.com"));
     cbm_free_result(r);
 
-    const char *incomplete_links[] = {
+    const char *invalid_links[] = {
         "# Guide\n\n[\\[Sample link\\]](example.py\n",
         "# Guide\n\n[\\[Sample link\\]](example.py\\)\n",
         "# Guide\n\n[\\[Sample link\\]](outer(example.py)\n",
         "# Guide\n\n[\\[Sample link\\]](example.py \"text with )\"\n",
+        "# Guide\n\n[\\[Sample link\\]](example.py invalid title)\n",
+        "# Guide\n\n[\\[Sample link\\]](example.py \"title\" trailing)\n",
     };
-    for (size_t i = 0; i < sizeof(incomplete_links) / sizeof(incomplete_links[0]); i++) {
-        r = dm_extract(incomplete_links[i], CBM_LANG_MARKDOWN, "guide.md");
+    for (size_t i = 0; i < sizeof(invalid_links) / sizeof(invalid_links[0]); i++) {
+        r = dm_extract(invalid_links[i], CBM_LANG_MARKDOWN, "guide.md");
         ASSERT_NOT_NULL(r);
         ASSERT_TRUE(r->parse_incomplete);
         cbm_free_result(r);
