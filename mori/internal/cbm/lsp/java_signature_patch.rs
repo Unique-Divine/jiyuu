@@ -9,12 +9,13 @@ use crate::go_eval::native::{
 use crate::java_expression::{Action, cbm_java_eval_expression_action};
 use crate::java_single_file::cbm_java_signature_row_next;
 use crate::java_type_node::{
-    JavaContext, cbm_arena_sprintf, cbm_ffi_mark_written,
-    cbm_java_type_node_text,
+    JavaContext, cbm_ffi_mark_written, cbm_java_type_node_text,
 };
 use crate::java_walk::LocalClassWalk;
 use crate::native_tree::{BorrowedNode, RawNode};
-use crate::native_type_registry::{Arena, TypeRegistry, cbm_arena_alloc};
+use crate::native_type_registry::{
+    Arena, TypeRegistry, cbm_arena_alloc, cbm_arena_sprintf,
+};
 
 #[repr(C)]
 struct SignatureRow {
@@ -107,12 +108,8 @@ impl Patch {
         // SAFETY: Names, the native registry, and the tree stay live for this
         // patch. The function constructor copies both lists into its arena.
         unsafe {
-            let qualified = cbm_arena_sprintf(
-                self.arena.cast(),
-                c"%s.%s".as_ptr(),
-                class,
-                name,
-            );
+            let qualified =
+                cbm_arena_sprintf(self.arena, c"%s.%s".as_ptr(), class, name);
             let Some(params) = node.field(c"parameters") else {
                 return;
             };

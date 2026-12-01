@@ -7,11 +7,10 @@ use crate::ffi_output;
 use crate::native_scope::{cbm_scope_contains, cbm_scope_lookup_callable};
 use crate::native_tree::{BorrowedNode as Node, RawNode};
 use crate::native_type_registry::{
-    Arena, RegisteredFunc, TypeRegistry, cbm_registry_lookup_func,
-    cbm_registry_lookup_type,
+    Arena, RegisteredFunc, TypeRegistry, cbm_arena_sprintf,
+    cbm_registry_lookup_func, cbm_registry_lookup_type,
 };
 use crate::node_helpers::{cbm_arena_strndup, cbm_node_text};
-use crate::php_names::cbm_arena_sprintf;
 use crate::rust_body_walk::{cbm_rust_body_eval, ffi_node};
 use crate::rust_bounds::cbm_rust_lookup_type_param_bound;
 use crate::rust_builtins::{cbm_rust_is_prelude_trait_method, is_primitive};

@@ -8,10 +8,10 @@ use crate::native_hash_table::{
     HashTable, cbm_ht_create, cbm_ht_get, cbm_ht_set,
 };
 use crate::native_type_registry::{
-    Arena, RegisteredFunc, TypeRegistry, cbm_arena_alloc, cbm_arena_strdup,
-    cbm_registry_lookup_type,
+    Arena, RegisteredFunc, TypeRegistry, cbm_arena_alloc, cbm_arena_sprintf,
+    cbm_arena_strdup, cbm_registry_lookup_type,
 };
-use crate::php_names::{cbm_arena_sprintf, cbm_php_scope_view};
+use crate::php_names::cbm_php_scope_view;
 use crate::php_resolver::native::{
     PhpContext, cbm_php_lookup_type, cbm_php_type_view,
 };

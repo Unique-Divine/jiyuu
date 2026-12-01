@@ -5,10 +5,10 @@ use std::ptr::null;
 
 use crate::c_name_lookup::qualified_name;
 use crate::ffi_output::{c_str, written};
-use crate::java_type_node::cbm_arena_sprintf;
 use crate::native_tree::{BorrowedNode, RawNode};
 use crate::native_type_registry::{
-    Arena, TypeRegistry, cbm_arena_strndup, cbm_registry_lookup_symbol,
+    Arena, TypeRegistry, cbm_arena_sprintf, cbm_arena_strndup,
+    cbm_registry_lookup_symbol,
 };
 
 const MAX_NAMESPACES: usize = 8;
@@ -88,7 +88,7 @@ unsafe extern "C" fn cbm_rust_c_adl_resolve(
                 cbm_registry_lookup_symbol(lookup.registry, namespace, name);
             if row.is_null() && !lookup.module_qn.is_null() {
                 let prefixed = cbm_arena_sprintf(
-                    lookup.arena.cast(),
+                    lookup.arena,
                     c_str(c"%s.%s"),
                     lookup.module_qn,
                     namespace,

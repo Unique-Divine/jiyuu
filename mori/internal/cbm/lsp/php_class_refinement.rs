@@ -6,7 +6,7 @@ use std::ptr;
 use crate::go_eval::native::cbm_type_named;
 use crate::native_tree::{BorrowedNode as Node, RawNode};
 use crate::native_type_registry::{
-    Arena, TypeRegistry, cbm_arena_alloc, cbm_arena_strdup,
+    Arena, TypeRegistry, cbm_arena_alloc, cbm_arena_sprintf, cbm_arena_strdup,
 };
 use crate::php_doc_class::{
     cbm_php_apply_class_doc, cbm_php_ast_parents, cbm_php_own_type,
@@ -15,9 +15,7 @@ use crate::php_doc_class::{
 use crate::php_doc_comments::cbm_php_fetch_leading_doc;
 use crate::php_field_storage::{FieldTable, Fields, add_field, fields_for};
 use crate::php_method_returns::cbm_php_refine_method_return;
-use crate::php_names::{
-    ScopeView, cbm_arena_sprintf, cbm_php_scope_view, php_resolve_class_name,
-};
+use crate::php_names::{ScopeView, cbm_php_scope_view, php_resolve_class_name};
 use crate::php_property_types::cbm_php_collect_property_types;
 use crate::php_resolver::native::{PhpContext, cbm_php_node_text};
 use crate::php_trait_uses::cbm_php_process_trait_use;

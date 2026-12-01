@@ -4,15 +4,10 @@ use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr;
 
 use crate::native_tree::{BorrowedNode as Node, RawNode};
-use crate::native_type_registry::{Arena, cbm_arena_alloc};
+use crate::native_type_registry::{Arena, cbm_arena_alloc, cbm_arena_strndup};
 use crate::php_resolver::native::{PhpContext, cbm_php_node_text};
 
 unsafe extern "C" {
-    fn cbm_arena_strndup(
-        arena: *mut c_void,
-        text: *const c_char,
-        len: usize,
-    ) -> *mut c_char;
     fn cbm_ffi_mark_written(address: *const c_void, size: usize);
     fn cbm_php_doc_bind_type(
         ctx: *mut PhpContext,

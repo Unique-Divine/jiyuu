@@ -6,9 +6,10 @@ use std::ptr;
 use crate::go_eval::native::{Type, cbm_type_func};
 pub(super) use crate::native_type_registry::cbm_type_materialize_signature_params;
 use crate::native_type_registry::{
-    Arena, TypeRegistry, cbm_arena_alloc, cbm_registry_lookup_type,
+    Arena, TypeRegistry, cbm_arena_alloc, cbm_arena_sprintf,
+    cbm_registry_lookup_type,
 };
-use crate::php_names::{cbm_arena_sprintf, dotted};
+use crate::php_names::dotted;
 use crate::php_signature::{cbm_php_parse_return_type_text, cbm_php_split_pipe};
 
 type Names = *const *const c_char;

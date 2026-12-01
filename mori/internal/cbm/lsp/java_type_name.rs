@@ -106,7 +106,7 @@ impl TypeNameView {
             {
                 return None;
             }
-            Some(cbm_arena_strdup(self.arena.cast(), result))
+            Some(cbm_arena_strdup(self.arena, result))
         }
     }
 }
@@ -182,7 +182,7 @@ unsafe extern "C" fn cbm_java_resolve_type_name(
             }
         }
         if !cbm_registry_lookup_type(view.registry, name.as_ptr()).is_null() {
-            return cbm_arena_strdup(view.arena.cast(), name.as_ptr());
+            return cbm_arena_strdup(view.arena, name.as_ptr());
         }
 
         let mut found = ShortNameMatch { name, qn: null() };
@@ -195,6 +195,6 @@ unsafe extern "C" fn cbm_java_resolve_type_name(
         if found.qn.is_null() {
             return null();
         }
-        cbm_arena_strdup(view.arena.cast(), found.qn)
+        cbm_arena_strdup(view.arena, found.qn)
     }
 }

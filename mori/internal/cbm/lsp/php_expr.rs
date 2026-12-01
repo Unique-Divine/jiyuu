@@ -11,15 +11,13 @@ use crate::go_eval::native::{
 use crate::native_scope::cbm_scope_lookup;
 use crate::native_tree::{BorrowedNode as Node, RawNode};
 use crate::native_type_registry::{
-    Arena, RegisteredFunc, cbm_arena_alloc, cbm_arena_strdup,
+    Arena, RegisteredFunc, cbm_arena_alloc, cbm_arena_sprintf, cbm_arena_strdup,
     cbm_registry_lookup_func,
 };
 use crate::php_callable_sites::is_first_class_callable;
 use crate::php_doc_type::cbm_type_template;
 use crate::php_field_storage::cbm_php_field_type;
-use crate::php_names::{
-    ScopeView, cbm_arena_sprintf, cbm_php_scope_view, php_resolve_class_name,
-};
+use crate::php_names::{ScopeView, cbm_php_scope_view, php_resolve_class_name};
 use crate::php_resolver::native::{
     PhpContext, cbm_php_node_text, php_lookup_method,
 };

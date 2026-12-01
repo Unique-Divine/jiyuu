@@ -8,11 +8,10 @@ use crate::java_access::cbm_type_is_unknown;
 use crate::native_scope::cbm_scope_lookup;
 use crate::native_tree::{BorrowedNode as Node, RawNode};
 use crate::native_type_registry::{
-    RegisteredFunc, cbm_registry_lookup_func, cbm_registry_lookup_symbol,
-    cbm_registry_lookup_type,
+    RegisteredFunc, cbm_arena_sprintf, cbm_registry_lookup_func,
+    cbm_registry_lookup_symbol, cbm_registry_lookup_type,
 };
 use crate::node_helpers::{cbm_arena_strndup, cbm_node_text};
-use crate::php_names::cbm_arena_sprintf;
 use crate::rust_dispatch::{
     cbm_rust_derefs_to_first_arg, cbm_rust_lookup_field, cbm_rust_lookup_method,
 };

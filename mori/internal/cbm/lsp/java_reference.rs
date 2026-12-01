@@ -11,11 +11,12 @@ use crate::java_method::{
     cbm_java_method_receiver, cbm_java_method_signature, java_lookup_method,
 };
 use crate::java_type_node::{
-    JavaContext, cbm_arena_strndup, cbm_java_type_node_text,
-    java_resolve_type_name,
+    JavaContext, cbm_java_type_node_text, java_resolve_type_name,
 };
 use crate::native_tree::{BorrowedNode, RawNode};
-use crate::native_type_registry::{RegisteredFunc, cbm_registry_lookup_method};
+use crate::native_type_registry::{
+    RegisteredFunc, cbm_arena_strndup, cbm_registry_lookup_method,
+};
 
 // The caller lends the native function and its arena-owned signature.
 unsafe fn expected_arity(

@@ -6,10 +6,9 @@ use std::ptr::null;
 use crate::c_qualified_name::cbm_rust_c_build_qn;
 use crate::ffi_output::{c_str, written};
 use crate::go_eval::native::{Type, cbm_type_named, cbm_type_unknown};
-use crate::java_type_node::cbm_arena_sprintf;
 use crate::native_tree::{BorrowedNode, RawNode};
 use crate::native_type_registry::{
-    Arena, TypeRegistry, cbm_registry_lookup_type,
+    Arena, TypeRegistry, cbm_arena_sprintf, cbm_registry_lookup_type,
 };
 use crate::node_helpers::cbm_node_text;
 use crate::ts_type_text::ffi::cbm_type_template;
@@ -40,7 +39,7 @@ impl TemplateTypeParser {
             if !cbm_registry_lookup_type(self.registry, name).is_null() {
                 return name;
             }
-            let arena = self.arena.cast();
+            let arena = self.arena;
             let format = c_str(c"%s.%s");
             if !self.module.is_null() {
                 let candidate =
@@ -120,7 +119,7 @@ pub(crate) unsafe extern "C" fn cbm_rust_c_parse_template_type(
         let text = if prefix.is_null() {
             leaf.cast_const()
         } else {
-            cbm_arena_sprintf(arena, c_str(c"%s::%s"), prefix, leaf)
+            cbm_arena_sprintf(parser.arena, c_str(c"%s::%s"), prefix, leaf)
         };
         let name = parser
             .resolve_name(cbm_rust_c_build_qn(parser.arena, text), qualified);

@@ -8,15 +8,15 @@ use crate::java_expression::{Action, cbm_java_eval_expression_action};
 use crate::java_method::{cbm_java_method_receiver, java_lookup_method};
 use crate::java_type_name::cbm_java_type_import_row;
 use crate::java_type_node::{
-    JavaContext, cbm_arena_sprintf, cbm_arena_strndup, cbm_ffi_mark_written,
-    cbm_java_type_node_text, java_resolve_type_name,
+    JavaContext, cbm_ffi_mark_written, cbm_java_type_node_text,
+    java_resolve_type_name,
 };
 use crate::native_calls::{CallArray, NativeCall};
 use crate::native_scope::cbm_scope_lookup;
 use crate::native_tree::{BorrowedNode, RawNode};
 use crate::native_type_registry::{
-    Arena, RegisteredFunc, RegisteredType, TypeRegistry,
-    cbm_registry_lookup_method, cbm_registry_lookup_type,
+    Arena, RegisteredFunc, RegisteredType, TypeRegistry, cbm_arena_sprintf,
+    cbm_arena_strndup, cbm_registry_lookup_method, cbm_registry_lookup_type,
 };
 use crate::resolver::SourceSite;
 
@@ -336,9 +336,7 @@ impl CallSink {
         name: *const c_char,
     ) -> *const c_char {
         // SAFETY: Both names are live C strings and the result is arena-owned.
-        unsafe {
-            cbm_arena_sprintf(self.arena.cast(), c"%s.%s".as_ptr(), owner, name)
-        }
+        unsafe { cbm_arena_sprintf(self.arena, c"%s.%s".as_ptr(), owner, name) }
     }
 }
 

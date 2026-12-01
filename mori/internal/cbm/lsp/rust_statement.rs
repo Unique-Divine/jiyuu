@@ -10,10 +10,10 @@ use crate::java_statement::{Scope, cbm_scope_bind};
 use crate::native_scope::{cbm_scope_contains, cbm_scope_lookup_callable};
 use crate::native_tree::{BorrowedNode as Node, RawNode};
 use crate::native_type_registry::{
-    Arena, RegisteredFunc, TypeRegistry, cbm_registry_lookup_func,
+    Arena, RegisteredFunc, TypeRegistry, cbm_arena_sprintf,
+    cbm_registry_lookup_func,
 };
 use crate::node_helpers::cbm_node_text;
-use crate::php_names::cbm_arena_sprintf;
 use crate::rust_dispatch::cbm_rust_lookup_field;
 
 type Name = *const c_char;

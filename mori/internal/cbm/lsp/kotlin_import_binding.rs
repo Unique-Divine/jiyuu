@@ -4,14 +4,10 @@ use std::ffi::{CStr, c_char, c_int, c_void};
 use std::{ptr, slice};
 
 use crate::native_tree::{BorrowedNode, RawNode};
+use crate::native_type_registry::cbm_arena_strndup;
 
 unsafe extern "C" {
     fn cbm_ffi_mark_written(address: *const c_void, size: usize);
-    fn cbm_arena_strndup(
-        arena: *mut c_void,
-        text: *const c_char,
-        len: usize,
-    ) -> *mut c_char;
     pub(crate) fn kotlin_lsp_add_import(
         ctx: *mut c_void,
         local: *const c_char,
@@ -85,8 +81,11 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_parse_package_header(
             return c"".as_ptr();
         };
         cbm_ffi_mark_written(name.as_ptr().cast(), name.len());
-        let copied =
-            cbm_arena_strndup(arena, name.as_ptr().cast(), name.len() - 1);
+        let copied = cbm_arena_strndup(
+            arena.cast(),
+            name.as_ptr().cast(),
+            name.len() - 1,
+        );
         if copied.is_null() {
             c"".as_ptr()
         } else {

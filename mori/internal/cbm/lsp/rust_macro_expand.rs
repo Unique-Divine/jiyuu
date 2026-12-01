@@ -10,8 +10,8 @@ use crate::native_parser::{
     ts_parser_set_language, ts_tree_delete,
 };
 use crate::native_tree::{BorrowedNode as Node, RawNode};
+use crate::native_type_registry::cbm_arena_sprintf;
 use crate::node_helpers::cbm_arena_strndup;
-use crate::php_names::cbm_arena_sprintf;
 use crate::rust_call_output::cbm_rust_map_source_range;
 use crate::rust_macro_rules::{
     cbm_rust_macro_rules_view, cbm_rust_visible_macro_definition, strip_outer,
