@@ -1674,6 +1674,8 @@ TEST(ktlsp_member_lookup_regression) {
     const CBMType *shadow_types[] = {unknown, NULL};
     const char *deep[] = {"demo.Deep", NULL};
     const char *branches[] = {"demo.Left", "demo.Right", NULL};
+    const char *cycle_a_parents[] = {"demo.CycleB", "demo.Right", NULL};
+    const char *cycle_b_parents[] = {"demo.CycleA", NULL};
     const char *names[] = {"synth", NULL};
     const char *wide[33];
     for (size_t i = 0; i < 30; i++) {
@@ -1694,6 +1696,8 @@ TEST(ktlsp_member_lookup_regression) {
         {.qualified_name = "demo.Shadow", .field_names = branch_fields,
          .field_types = shadow_types, .embedded_types = deep},
         {.qualified_name = "demo.Wide", .embedded_types = wide},
+        {.qualified_name = "demo.CycleA", .embedded_types = cycle_a_parents},
+        {.qualified_name = "demo.CycleB", .embedded_types = cycle_b_parents},
     };
     for (size_t i = 0; i < sizeof(classes) / sizeof(classes[0]); i++) {
         cbm_registry_add_type(&registry, classes[i]);
@@ -1749,6 +1753,8 @@ TEST(ktlsp_member_lookup_regression) {
         {"demo.Root", "title", string},
         {"demo.Shadow", "title", unknown},
         {"demo.Root", "missing", unknown},
+        {"demo.CycleA", "title", integer},
+        {"demo.CycleA", "missing", unknown},
     }, return_cases[] = {
         {NULL, "toString", unknown},
         {"kotlin.String", NULL, unknown},
