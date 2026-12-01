@@ -120,6 +120,12 @@ tg-sai events floods                    # waits Telegram returned
 tg-sai events logs --since 24h --level warn
 ```
 
+Successful custody reports appear as `custody status sent` rows in
+`tg-sai events logs --subsystem worker --json`. Attribute `observedAtMs`
+is the report's observation time. Attribute `heartbeat` marks an unchanged
+report, and attribute `changed` names the sections that differ from the
+previous successful report.
+
 Stored rows keep ids, counts, and error codes, never passwords, sessions,
 phone numbers, usernames, or message text. `TG_SAI_TELEMETRY=off` turns off
 `telemetry.db` only; saved waits still apply. `TG_SAI_DIR` moves both files
