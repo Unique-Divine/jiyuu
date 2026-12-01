@@ -15,7 +15,8 @@ struct Fixture(PathBuf);
 impl Fixture {
     fn new() -> Self {
         let output = Command::new("mktemp")
-            .args(["-d", "/tmp/mori-manifest-XXXXXXXX"])
+            .arg("-d")
+            .arg(std::env::temp_dir().join("mori-manifest-XXXXXXXX"))
             .output()
             .unwrap();
         assert!(output.status.success(), "{output:?}");
@@ -620,4 +621,136 @@ function total(xs: number[]): number { return sum(xs) }
         fs::read(&db_path).unwrap() == previous_db,
         "serving DB bytes changed"
     );
+}
+
+#[test]
+fn semantic_edges_match_across_checkout_roots() {
+    let fixture = Fixture::new();
+    let left = fixture.0.join("encode.packet-payload-prefix");
+    let right = fixture.0.join("random.zebras-hunting-meadows");
+    fs::create_dir(&left).unwrap();
+    fs::write(
+        left.join("codec.py"),
+        r#"def encode_packet(payload, prefix):
+    return prefix + payload.strip().encode()
+
+def decode_packet(payload, prefix):
+    return payload.decode().removeprefix(prefix).strip()
+
+def encode_frame(payload, prefix):
+    return prefix + payload.strip().encode()
+
+def decode_frame(payload, prefix):
+    return payload.decode().removeprefix(prefix).strip()
+
+def compile_query(table, clause):
+    return table.lower() + clause.strip()
+
+def parse_query(table, clause):
+    return table.lower() + clause.strip()
+
+def load_marker(path, label):
+    return path.read_text().split(label)
+
+def read_marker(path, label):
+    return path.read_text().split(label)
+"#,
+    )
+    .unwrap();
+    let git = |repo: &Path, args: &[&str]| {
+        let output = Command::new("git")
+            .current_dir(repo)
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HOME", &fixture.0)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        output.stdout
+    };
+    git(&left, &["init", "-q"]);
+    git(&left, &["add", "codec.py"]);
+    git(
+        &left,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.test",
+            "commit",
+            "-qm",
+            "Semantic fixture",
+        ],
+    );
+    git(
+        &left,
+        &["clone", "-q", ".", "../random.zebras-hunting-meadows"],
+    );
+    assert_eq!(
+        git(&left, &["rev-parse", "HEAD"]),
+        git(&right, &["rev-parse", "HEAD"])
+    );
+
+    let session = IndexSession::new(fixture.0.join("index"), None);
+    let index = |repo: &Path| {
+        let result = session
+            .command()
+            .env("HOME", &fixture.0)
+            .env("CBM_SEMANTIC_THRESHOLD", "0.23")
+            .args([
+                "cli",
+                "--quiet",
+                "index_repository",
+                "--mode",
+                "moderate",
+                "--repo_path",
+            ])
+            .arg(repo)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+        let reply: serde_json::Value =
+            serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(reply["status"], "indexed", "{reply}");
+        let project = reply["project"].as_str().unwrap();
+        let db = Connection::open_with_flags(
+            session.db_path(project),
+            OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        let prefix = format!("{project}.");
+        let local = |name: String| {
+            name.strip_prefix(&prefix).unwrap_or(&name).to_owned()
+        };
+        let mut rows = db
+            .prepare(
+                "SELECT src.qualified_name, dst.qualified_name, edge.properties
+                 FROM edges edge
+                 JOIN nodes src ON src.id = edge.source_id
+                 JOIN nodes dst ON dst.id = edge.target_id
+                 WHERE edge.type = 'SEMANTICALLY_RELATED'",
+            )
+            .unwrap()
+            .query_map([], |row| {
+                Ok((
+                    local(row.get(0)?),
+                    local(row.get(1)?),
+                    row.get::<_, String>(2)?,
+                ))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert!(rows.iter().any(|(src, dst, _)| {
+            src.starts_with("codec.") && dst.starts_with("codec.")
+        }));
+        rows.sort_unstable();
+        (project.to_owned(), rows)
+    };
+    let (left_project, left_edges) = index(&left);
+    let (right_project, right_edges) = index(&right);
+    assert_ne!(left_project, right_project);
+    assert_eq!(left_edges, right_edges);
 }
