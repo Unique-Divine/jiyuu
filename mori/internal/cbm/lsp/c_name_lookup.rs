@@ -38,7 +38,7 @@ pub(crate) struct NameLookup {
 
 /// Matches `CLSPTypeNameLookup`, including the optional defaults array.
 #[repr(C)]
-struct TypeNameLookup {
+pub(crate) struct TypeNameLookup {
     names: NameLookup,
     template_param_names: *const *const c_char,
     template_param_defaults: *const Type,
@@ -50,7 +50,7 @@ struct TypeNameLookup {
 /// C lends live context fields, initialized array prefixes, and NUL-terminated
 /// strings. The result is an existing type or a type allocated in the arena.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_c_resolve_type_name(
+pub(crate) unsafe extern "C" fn cbm_rust_c_resolve_type_name(
     ctx: &TypeNameLookup,
     name: *const c_char,
 ) -> Type {

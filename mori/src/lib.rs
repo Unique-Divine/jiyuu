@@ -1072,12 +1072,24 @@ mod c_chain_stack;
 mod c_chain_walk;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/c_declarator_type.rs"]
+mod c_declarator_type;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/c_fp_binding.rs"]
 mod c_fp_binding;
 
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/c_name_lookup.rs"]
 mod c_name_lookup;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/c_template_type.rs"]
+mod c_template_type;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/c_type_ast.rs"]
+mod c_type_ast;
 
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/csharp_imports.rs"]
