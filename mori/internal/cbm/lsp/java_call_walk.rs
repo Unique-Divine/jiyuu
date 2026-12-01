@@ -11,7 +11,6 @@ use crate::java_call::{
 };
 use crate::java_expression::{Action, cbm_java_eval_expression_action};
 use crate::java_lambda::cbm_java_bind_lambda_args;
-use crate::java_member_lookup::cbm_registry_lookup_method_by_args;
 use crate::java_method::{cbm_java_method_receiver, java_lookup_method};
 use crate::java_reference::{
     cbm_java_bind_method_ref_args, cbm_java_resolve_method_reference,
@@ -24,6 +23,7 @@ use crate::native_scope::cbm_scope_lookup;
 use crate::native_tree::{BorrowedNode, RawNode};
 use crate::native_type_registry::{
     Arena, RegisteredFunc, cbm_registry_lookup_method,
+    cbm_registry_lookup_method_by_args,
 };
 
 const MAX_WALK_DEPTH: c_int = 512;

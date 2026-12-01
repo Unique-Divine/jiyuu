@@ -85,6 +85,12 @@ unsafe extern "C" {
         receiver: *const c_char,
         name: *const c_char,
     ) -> *const RegisteredFunc;
+    pub(crate) fn cbm_registry_lookup_method_by_args(
+        registry: *const TypeRegistry,
+        receiver: *const c_char,
+        name: *const c_char,
+        count: c_int,
+    ) -> *const RegisteredFunc;
     pub(crate) fn cbm_registry_lookup_func(
         registry: *const TypeRegistry,
         qn: *const c_char,
