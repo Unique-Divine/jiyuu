@@ -11658,7 +11658,7 @@ static unsigned char cross_repo_project_lock_fold(unsigned char ch) {
     return ch >= 'A' && ch <= 'Z' ? (unsigned char)(ch + ('a' - 'A')) : ch;
 }
 
-/* Match daemon/project_lock.c's OS-key identity exactly: only ASCII A-Z folds.
+/* Match daemon/project_lock.rs: project lock keys fold only ASCII A-Z.
  * The raw strcmp tie-break gives qsort a total, input-order-independent order
  * while keeping the caller's original project spelling as the lease value. */
 static int cross_repo_project_lock_key_compare_values(const char *left, const char *right) {
