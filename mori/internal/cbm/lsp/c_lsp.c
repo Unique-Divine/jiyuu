@@ -7,12 +7,6 @@
 #include <stdlib.h>
 #include <ctype.h>
 
-/* Safe kind accessor — returns CBM_TYPE_UNKNOWN for NULL types.
- * Prevents SEGV in c_eval_expr_type_inner on unusual C++ AST shapes. */
-static inline CBMTypeKind safe_kind(const CBMType *t) {
-    return t ? t->kind : CBM_TYPE_UNKNOWN;
-}
-
 #ifdef CBM_ENABLE_TEST_SEAMS
 static _Thread_local int c_test_memo_allocations_left = -1;
 static _Thread_local bool c_test_depth_failure;
@@ -706,9 +700,6 @@ typedef struct {
     const CBMType *(*parse_argument)(CLSPContext *, const TSNode *);
 } CLSPTemplateTypeParser;
 
-extern const CBMType *cbm_rust_c_parse_template_type(const CLSPTemplateTypeParser *, TSNode,
-                                                      TSNode, bool);
-
 static const CBMType *c_parse_type_child(CLSPContext *ctx, const TSNode *node) {
     return c_parse_type_node(ctx, *node);
 }
@@ -762,148 +753,6 @@ const CBMType *c_parse_type_node(CLSPContext *ctx, TSNode node) {
     const CLSPTypeAstParser parser = c_type_ast_parser(ctx);
     return cbm_rust_c_parse_type_node(&parser, node);
 }
-
-#ifdef CBM_ENABLE_TEST_SEAMS
-static const CBMType *c_parse_template_type(CLSPContext *ctx, TSNode node, TSNode scope,
-                                           bool qualified) {
-    const CLSPTemplateTypeParser parser = c_template_type_parser(ctx);
-    return cbm_rust_c_parse_template_type(&parser, node, scope, qualified);
-}
-
-extern const CBMType *cbm_rust_c_parse_qualified_type(
-    CBMArena *, const CBMTypeRegistry *, const char *, TSNode, CLSPContext *,
-    const char *(*)(CLSPContext *, const char *));
-
-extern const CBMType *cbm_rust_c_parse_declarator_type(
-    CBMArena *, TSNode, CLSPContext *, const CBMType *(*)(CLSPContext *, const TSNode *));
-
-// ============================================================================
-// c_parse_type_node: AST type node -> CBMType
-// ============================================================================
-
-static const CBMType *c_parse_type_node_c(CLSPContext *ctx, TSNode node) {
-    if (ts_node_is_null(node))
-        return cbm_type_unknown();
-    const char *kind = ts_node_type(node);
-
-    // primitive_type: int, double, char, void, bool
-    if (strcmp(kind, "primitive_type") == 0) {
-        char *name = c_node_text(ctx, node);
-        return name ? cbm_type_builtin(ctx->arena, name) : cbm_type_unknown();
-    }
-
-    // sized_type_specifier: unsigned int, long long, etc.
-    if (strcmp(kind, "sized_type_specifier") == 0) {
-        char *name = c_node_text(ctx, node);
-        return name ? cbm_type_builtin(ctx->arena, name) : cbm_type_unknown();
-    }
-
-    // type_identifier: Foo, MyClass
-    if (strcmp(kind, "type_identifier") == 0) {
-        char *name = c_node_text(ctx, node);
-        if (!name)
-            return cbm_type_unknown();
-        return c_resolve_name_to_type(ctx, name);
-    }
-
-    // qualified_identifier: std::vector, ns::Foo
-    if (strcmp(kind, "qualified_identifier") == 0 || strcmp(kind, "scoped_type_identifier") == 0) {
-        // Check if name field is a template_type (e.g., std::vector<Widget>)
-        // If so, build scoped QN prefix and delegate to template_type handler
-        TSNode name_child = ts_node_child_by_field_name(node, "name", 4);
-        if (!ts_node_is_null(name_child) &&
-            strcmp(ts_node_type(name_child), "template_type") == 0) {
-            TSNode scope_node = ts_node_child_by_field_name(node, "scope", 5);
-            return c_parse_template_type(ctx, name_child, scope_node, true);
-        }
-
-        return cbm_rust_c_parse_qualified_type(ctx->arena, ctx->registry, ctx->source, node,
-                                               ctx, c_resolve_ns_alias);
-    }
-
-    if (strcmp(kind, "template_type") == 0)
-        return c_parse_template_type(ctx, node, (TSNode){0}, false);
-
-    const CBMType *declarator =
-        cbm_rust_c_parse_declarator_type(ctx->arena, node, ctx, c_parse_type_child);
-    if (declarator)
-        return declarator;
-
-    // auto keyword
-    if (strcmp(kind, "auto") == 0 || strcmp(kind, "placeholder_type_specifier") == 0) {
-        return cbm_type_unknown(); // will be resolved from initializer
-    }
-
-    // decltype
-    if (strcmp(kind, "decltype") == 0) {
-        if (ts_node_named_child_count(node) > 0) {
-            return c_eval_expr_type(ctx, ts_node_named_child(node, 0));
-        }
-        return cbm_type_unknown();
-    }
-
-    // const/volatile qualifier — strip and recurse
-    if (strcmp(kind, "type_qualifier") == 0) {
-        return cbm_type_unknown(); // qualifier itself has no type
-    }
-
-    // struct_specifier / class_specifier (inline struct/class type)
-    if (strcmp(kind, "struct_specifier") == 0 || strcmp(kind, "class_specifier") == 0) {
-        TSNode name_node = ts_node_child_by_field_name(node, "name", 4);
-        if (!ts_node_is_null(name_node)) {
-            char *name = c_node_text(ctx, name_node);
-            if (name)
-                return c_resolve_name_to_type(ctx, name);
-        }
-        // Anonymous struct
-        return c_anonymous_struct_type(ctx->arena);
-    }
-
-    // enum_specifier
-    if (strcmp(kind, "enum_specifier") == 0) {
-        TSNode name_node = ts_node_child_by_field_name(node, "name", 4);
-        if (!ts_node_is_null(name_node)) {
-            char *name = c_node_text(ctx, name_node);
-            if (name)
-                return c_resolve_name_to_type(ctx, name);
-        }
-        return cbm_type_builtin(ctx->arena, "int");
-    }
-
-    // type_descriptor: wraps a type with optional qualifiers
-    if (strcmp(kind, "type_descriptor") == 0) {
-        uint32_t nc = ts_node_named_child_count(node);
-        // Find the actual type node (skip qualifiers)
-        for (uint32_t i = 0; i < nc; i++) {
-            TSNode child = ts_node_named_child(node, i);
-            const char *ck = ts_node_type(child);
-            if (strcmp(ck, "type_qualifier") != 0) {
-                return c_parse_type_node_c(ctx, child);
-            }
-        }
-        return cbm_type_unknown();
-    }
-
-    // parenthesized_type: (T)
-    if (strcmp(kind, "parenthesized_type") == 0 && ts_node_named_child_count(node) > 0) {
-        return c_parse_type_node_c(ctx, ts_node_named_child(node, 0));
-    }
-
-    // dependent_type: in template scope
-    if (strcmp(kind, "dependent_type") == 0 || strcmp(kind, "dependent_name") == 0) {
-        char *text = c_node_text(ctx, node);
-        if (text)
-            return cbm_type_named(ctx->arena, c_build_qn(ctx, text));
-        return cbm_type_unknown();
-    }
-
-    return cbm_type_unknown();
-}
-
-const CBMType *cbm_c_lsp_test_parse_type_ast(CLSPContext *ctx, TSNode node, bool legacy) {
-    return legacy ? c_parse_type_node_c(ctx, node) : c_parse_type_node(ctx, node);
-}
-#endif
 
 // ============================================================================
 // c_simplify_type: multi-step type unwrapping (clangd simplifyType)
@@ -2731,31 +2580,8 @@ static const CBMType *c_parse_declaration_type(CLSPContext *ctx, TSNode node) {
 }
 
 #ifdef CBM_ENABLE_TEST_SEAMS
-static const CBMType *c_parse_declaration_type_c(CLSPContext *ctx, TSNode decl_node) {
-    // Look for type node in declaration children
-    uint32_t nc = ts_node_named_child_count(decl_node);
-    for (uint32_t i = 0; i < nc; i++) {
-        TSNode child = ts_node_named_child(decl_node, i);
-        const char *ck = ts_node_type(child);
-
-        // Skip declarators and non-type specifiers
-        if (strcmp(ck, "init_declarator") == 0 || strcmp(ck, "identifier") == 0 ||
-            strcmp(ck, "pointer_declarator") == 0 || strcmp(ck, "reference_declarator") == 0 ||
-            strcmp(ck, "array_declarator") == 0 || strcmp(ck, "function_declarator") == 0 ||
-            strcmp(ck, "storage_class_specifier") == 0 || strcmp(ck, "type_qualifier") == 0 ||
-            strcmp(ck, "virtual") == 0 || strcmp(ck, "explicit") == 0 ||
-            strcmp(ck, "virtual_function_specifier") == 0 || strcmp(ck, "access_specifier") == 0 ||
-            strcmp(ck, "friend") == 0 || strcmp(ck, "comment") == 0)
-            continue;
-
-        // Found a type node
-        return c_parse_type_node_c(ctx, child);
-    }
-    return cbm_type_unknown();
-}
-
-const CBMType *cbm_c_lsp_test_parse_declaration_type(CLSPContext *ctx, TSNode node, bool legacy) {
-    return legacy ? c_parse_declaration_type_c(ctx, node) : c_parse_declaration_type(ctx, node);
+const CBMType *cbm_c_lsp_test_parse_declaration_type(CLSPContext *ctx, TSNode node) {
+    return c_parse_declaration_type(ctx, node);
 }
 #endif
 

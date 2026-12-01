@@ -6,7 +6,7 @@ use std::ptr::{null, null_mut};
 use crate::java_cross_defs::cbm_java_register_cross_defs;
 use crate::java_type_node::JavaContext;
 use crate::java_walk::{
-    ImportKind, WalkView, cbm_java_walk_file, java_lsp_add_import,
+    ImportKind, cbm_java_walk_file, cbm_java_walk_view, java_lsp_add_import,
     process_file_root,
 };
 use crate::native_calls::CallArray;
@@ -30,11 +30,14 @@ struct CrossFileInput {
 }
 
 #[repr(C)]
-struct OverlayView<'a> {
+struct OverlayView {
+    arena: *mut Arena,
     registry: *mut TypeRegistry,
     result: *const c_void,
     scratch: *mut Arena,
-    walk: &'a WalkView,
+    tail_arena: *mut *mut Arena,
+    module: *const c_char,
+    out: *mut CallArray,
     input: CrossFileInput,
     def_count: c_int,
 }
@@ -76,7 +79,11 @@ unsafe extern "C" {
     fn ts_tree_root_node(tree: *const RawTree) -> RawNode;
     fn cbm_arena_init(arena: *mut Arena);
     fn cbm_arena_destroy(arena: *mut Arena);
-    fn java_lsp_init(
+    pub(crate) fn cbm_java_stdlib_register(
+        registry: *mut TypeRegistry,
+        arena: *mut Arena,
+    );
+    pub(crate) fn java_lsp_init(
         ctx: *mut JavaContext,
         arena: *mut Arena,
         source: *const c_char,
@@ -175,11 +182,24 @@ impl CrossFileInput {
 #[unsafe(no_mangle)]
 unsafe extern "C" fn cbm_java_run_file_overlay(
     ctx: *mut JavaContext,
-    view: &OverlayView<'_>,
+    view: &OverlayView,
 ) {
     // SAFETY: Registry writes target this file's overlay. The cached tree
     // and import strings stay live through the walk.
     unsafe {
+        java_lsp_init(
+            ctx,
+            view.arena,
+            view.input.source,
+            view.input.source_len,
+            view.registry,
+            null(),
+            view.module,
+            view.out.cast(),
+        );
+        cbm_arena_init(view.scratch);
+        *view.tail_arena = view.scratch;
+        let walk = cbm_java_walk_view(ctx);
         java_lsp_register_file_defs(ctx, view.registry, view.result);
         cbm_pxc_count_perfile_defs(view.def_count as u64);
         cbm_registry_finalize_into(view.registry, view.scratch);
@@ -187,7 +207,7 @@ unsafe extern "C" fn cbm_java_run_file_overlay(
         view.input.resolve(view.scratch, |root| {
             view.input.apply_imports(ctx);
             if !root.is_null() {
-                cbm_java_walk_file(ctx, view.walk, root);
+                cbm_java_walk_file(ctx, &walk, root);
             }
         });
     }
@@ -195,7 +215,7 @@ unsafe extern "C" fn cbm_java_run_file_overlay(
 
 /// # Safety
 /// C lends storage for the context and scratch arena, an initialized registry
-/// with stdlib entries, and the source, definitions, imports, and optional
+/// and the source, definitions, imports, and optional
 /// cached tree for this file. The output may be null.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn cbm_java_run_cross_fallback(
@@ -205,6 +225,7 @@ unsafe extern "C" fn cbm_java_run_cross_fallback(
     // SAFETY: The registry and context are private to this call. The source
     // and borrowed rows stay live through the walk.
     unsafe {
+        cbm_java_stdlib_register(view.registry, view.arena);
         cbm_java_register_cross_defs(
             view.arena,
             view.registry,

@@ -4,7 +4,9 @@ use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr::{copy_nonoverlapping, null_mut};
 
 use crate::java_cross_defs::cbm_java_register_cross_defs;
+use crate::java_cross_file::cbm_java_stdlib_register;
 use crate::java_type_node::cbm_ffi_mark_written;
+use crate::lang_specs::lang;
 use crate::native_type_registry::{
     Arena, TypeRegistry, cbm_arena_alloc, cbm_registry_finalize_into,
 };
@@ -12,7 +14,7 @@ use crate::native_type_registry::{
 #[repr(C)]
 struct DefinitionKind {
     label: *const c_char,
-    jvm: bool,
+    language: c_int,
 }
 
 unsafe extern "C" {
@@ -45,6 +47,7 @@ unsafe extern "C" fn cbm_java_build_cross_registry_rust(
         if registry.is_null() {
             return null_mut();
         }
+        cbm_java_stdlib_register(registry, arena);
 
         let capacity = count.max(0) as usize;
         let Some(bytes) = capacity.checked_mul(stride) else {
@@ -66,7 +69,7 @@ unsafe extern "C" fn cbm_java_build_cross_registry_rust(
         for types in [true, false] {
             for index in 0..count {
                 let kind = cbm_java_cross_def_kind(defs, index);
-                if !kind.jvm {
+                if !matches!(kind.language, lang::JAVA | lang::KOTLIN) {
                     continue;
                 }
                 let is_type = !kind.label.is_null()

@@ -5,7 +5,7 @@ use std::ptr::{copy_nonoverlapping, null};
 
 use crate::go_eval::native::{Type, cbm_type_slice, cbm_type_unknown};
 use crate::java_expression::{Action, cbm_java_eval_expression_action};
-use crate::java_method::cbm_java_method_receiver;
+use crate::java_method::method_receiver;
 use crate::java_statement::{
     Scope, cbm_scope_bind, cbm_scope_push, process_block,
 };
@@ -53,7 +53,7 @@ unsafe extern "C" {
         target: *const c_char,
         kind: c_int,
     );
-    fn cbm_java_walk_view(ctx: *mut JavaContext) -> WalkView;
+    pub(crate) fn cbm_java_walk_view(ctx: *mut JavaContext) -> WalkView;
     fn cbm_java_enclosing_classes(ctx: *mut JavaContext) -> EnclosingClasses;
 }
 
@@ -415,7 +415,7 @@ impl Walk<'_> {
                     let ty = self.parse_type(Some(
                         clause.named_children().next().unwrap_or(clause),
                     ));
-                    cbm_java_method_receiver(ty).qn
+                    method_receiver(ty).qn
                 });
             let superclass = if superclass.is_null() {
                 c"java.lang.Object".as_ptr()

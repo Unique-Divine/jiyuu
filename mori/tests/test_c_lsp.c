@@ -17918,10 +17918,8 @@ TEST(clsp_declarator_type_array_and_function) {
 
 static int check_clsp_type_ast(CLSPContext *ctx, TSNode node, const CBMType *expected) {
     ASSERT_FALSE(ts_node_is_null(node));
-    const CBMType *native = cbm_c_lsp_test_parse_type_ast(ctx, node, true);
-    const CBMType *rust = cbm_c_lsp_test_parse_type_ast(ctx, node, false);
-    ASSERT_TRUE(cbm_type_equal(native, rust));
-    ASSERT_TRUE(cbm_type_equal(rust, expected));
+    const CBMType *resolved = c_parse_type_node(ctx, node);
+    ASSERT_TRUE(cbm_type_equal(resolved, expected));
     return 0;
 }
 
@@ -17966,17 +17964,12 @@ TEST(clsp_type_ast_record_and_enum) {
     TSNode anonymous = clsp_declared_type_at(tree, 1);
     ASSERT_FALSE(ts_node_is_null(anonymous));
     ASSERT_STR_EQ(ts_node_type(anonymous), "struct_specifier");
-    const CBMType *native = cbm_c_lsp_test_parse_type_ast(&ctx, anonymous, true);
-    const CBMType *rust = cbm_c_lsp_test_parse_type_ast(&ctx, anonymous, false);
-    ASSERT_NOT_NULL(native);
-    ASSERT_NOT_NULL(rust);
+    const CBMType *resolved = c_parse_type_node(&ctx, anonymous);
+    ASSERT_NOT_NULL(resolved);
     // Struct types compare by identity, so check the layout fields.
-    ASSERT_EQ(native->kind, CBM_TYPE_STRUCT);
-    ASSERT_EQ(rust->kind, native->kind);
-    ASSERT_NULL(native->data.struct_type.field_names);
-    ASSERT_NULL(native->data.struct_type.field_types);
-    ASSERT_NULL(rust->data.struct_type.field_names);
-    ASSERT_NULL(rust->data.struct_type.field_types);
+    ASSERT_EQ(resolved->kind, CBM_TYPE_STRUCT);
+    ASSERT_NULL(resolved->data.struct_type.field_names);
+    ASSERT_NULL(resolved->data.struct_type.field_types);
     ASSERT_EQ(check_clsp_type_ast(&ctx, clsp_declared_type_at(tree, 2),
                                  cbm_type_named(&arena, "mod.Color")), 0);
     ASSERT_EQ(check_clsp_type_ast(&ctx, clsp_declared_type_at(tree, 3),
@@ -18001,10 +17994,8 @@ TEST(clsp_declaration_type_selection) {
         TSNode declaration = ts_node_named_child(root, i);
         ASSERT_FALSE(ts_node_is_null(declaration));
         ASSERT_STR_EQ(ts_node_type(declaration), "declaration");
-        const CBMType *native = cbm_c_lsp_test_parse_declaration_type(&ctx, declaration, true);
-        const CBMType *rust = cbm_c_lsp_test_parse_declaration_type(&ctx, declaration, false);
-        ASSERT_TRUE(cbm_type_equal(native, rust));
-        ASSERT_TRUE(cbm_type_equal(rust, expected[i]));
+        const CBMType *resolved = cbm_c_lsp_test_parse_declaration_type(&ctx, declaration);
+        ASSERT_TRUE(cbm_type_equal(resolved, expected[i]));
     }
     cbm_arena_destroy(&arena);
     ts_tree_delete(tree);

@@ -3,9 +3,11 @@
 use std::ffi::{CStr, c_char, c_int, c_void};
 
 use crate::go_eval::native::{
-    Type, cbm_type_builtin, cbm_type_named, cbm_type_unknown,
+    Type, TypeView, cbm_type_builtin, cbm_type_named, cbm_type_unknown,
+    view_type,
 };
 use crate::java_expression::{Action, cbm_java_eval_expression_action};
+use crate::java_method::method_receiver;
 use crate::java_type_name::cbm_java_type_import_row;
 use crate::java_type_node::{
     JavaContext, cbm_java_type_node_text, java_resolve_type_name,
@@ -28,12 +30,6 @@ pub(crate) struct LookupView {
     pub(crate) import_kinds: *const c_int,
 }
 
-#[repr(C)]
-struct FieldReceiver {
-    owner: *const c_char,
-    is_array: bool,
-}
-
 unsafe extern "C" {
     pub(crate) fn cbm_type_is_unknown(ty: Type) -> bool;
     fn java_lookup_field_type(
@@ -41,7 +37,6 @@ unsafe extern "C" {
         class_qn: *const c_char,
         name: *const c_char,
     ) -> Type;
-    fn cbm_java_field_receiver(ty: Type) -> FieldReceiver;
 }
 
 unsafe fn known(ty: Type) -> Option<Type> {
@@ -167,8 +162,7 @@ pub(crate) unsafe extern "C" fn cbm_java_eval_field_access(
                 )
             },
         );
-        let receiver = cbm_java_field_receiver(ty);
-        if receiver.is_array && spelling == c"length" {
+        if spelling == c"length" && matches!(view_type(ty), TypeView::Slice(_)) {
             return cbm_type_builtin(arena, c"int".as_ptr());
         }
         if object.is_some_and(|node| node.kind() == c"this")
@@ -177,7 +171,7 @@ pub(crate) unsafe extern "C" fn cbm_java_eval_field_access(
             return ty;
         }
         if let Some(ty) =
-            known(java_lookup_field_type(ctx, receiver.owner, name))
+            known(java_lookup_field_type(ctx, method_receiver(ty).qn, name))
         {
             return ty;
         }

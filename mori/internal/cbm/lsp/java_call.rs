@@ -5,7 +5,7 @@ use std::ptr::null;
 
 use crate::java_access::{STATIC_IMPORT, cbm_type_is_unknown};
 use crate::java_expression::{Action, cbm_java_eval_expression_action};
-use crate::java_method::{cbm_java_method_receiver, java_lookup_method};
+use crate::java_method::{java_lookup_method, method_receiver};
 use crate::java_type_name::cbm_java_type_import_row;
 use crate::java_type_node::{
     JavaContext, cbm_ffi_mark_written, cbm_java_type_node_text,
@@ -68,7 +68,15 @@ struct DispatchType {
     embedded: *const *const c_char,
     is_interface: bool,
     is_alias: bool,
-    is_project: bool,
+    namespace: *const c_char,
+}
+
+impl DispatchType {
+    // File and cross registrations stamp a namespace. JDK rows omit it.
+    unsafe fn is_project(&self) -> bool {
+        // SAFETY: A present namespace points to a live C string.
+        unsafe { !self.namespace.is_null() && *self.namespace != 0 }
+    }
 }
 
 #[repr(C)]
@@ -133,7 +141,7 @@ unsafe extern "C" fn cbm_java_registry_project_prefix_exists_rust(
                 let mut row = cbm_qn_prefix_iter_next(iter);
                 while row >= 0 && !project {
                     project =
-                        cbm_java_dispatch_type_at(registry, row).is_project;
+                        cbm_java_dispatch_type_at(registry, row).is_project();
                     row = cbm_qn_prefix_iter_next(iter);
                 }
             }
@@ -200,7 +208,7 @@ impl CallSink {
         unsafe {
             let row = cbm_registry_lookup_type(self.registry, callee.as_ptr());
             if !row.is_null() {
-                return !cbm_java_dispatch_type(row).is_project;
+                return !cbm_java_dispatch_type(row).is_project();
             }
             let Some(dot) =
                 callee.to_bytes().iter().rposition(|&byte| byte == b'.')
@@ -216,7 +224,7 @@ impl CallSink {
             cbm_ffi_mark_written(owner.as_ptr().cast(), dot + 1);
             let row =
                 cbm_registry_lookup_type(self.registry, owner.as_ptr().cast());
-            !row.is_null() && !cbm_java_dispatch_type(row).is_project
+            !row.is_null() && !cbm_java_dispatch_type(row).is_project()
         }
     }
 
@@ -702,7 +710,7 @@ impl Dispatch<'_> {
                 object.as_raw(),
                 Action::Evaluate as c_int,
             );
-            let owner = cbm_java_method_receiver(ty).qn;
+            let owner = method_receiver(ty).qn;
             if owner.is_null() {
                 sink.unresolved(name.as_ptr(), c"no_receiver_type", INVOCATION);
                 return;
