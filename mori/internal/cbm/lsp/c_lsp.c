@@ -69,9 +69,10 @@ const CBMType *c_eval_expr_type(CLSPContext *ctx, TSNode node);
 extern const TSLanguage *tree_sitter_c(void);
 extern const TSLanguage *tree_sitter_cpp(void);
 
-// --- Smart pointer names for deref ---
-// Checks suffix: "std.shared_ptr", "test.main.std.shared_ptr" both match
-static bool is_smart_ptr(const char *name) {
+extern bool cbm_rust_c_is_smart_ptr(const char *name);
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+static bool c_legacy_is_smart_ptr(const char *name) {
     if (!name)
         return false;
     // Extract short name after last dot (or use full name)
@@ -85,6 +86,7 @@ static bool is_smart_ptr(const char *name) {
     }
     return false;
 }
+#endif
 
 // --- Helper: get node text ---
 static char *c_node_text(CLSPContext *ctx, TSNode node) {
@@ -758,7 +760,12 @@ const CBMType *c_parse_type_node(CLSPContext *ctx, TSNode node) {
 // c_simplify_type: multi-step type unwrapping (clangd simplifyType)
 // ============================================================================
 
-const CBMType *c_simplify_type(CLSPContext *ctx, const CBMType *t, bool unwrap_pointer) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+static const CBMRegisteredFunc *c_lookup_member_depth(CLSPContext *, const char *, const char *,
+                                                      int);
+
+const CBMType *cbm_c_lsp_test_simplify_type_legacy(CLSPContext *ctx, const CBMType *t,
+                                                  bool unwrap_pointer) {
     for (int i = 0; i < 64 && t; i++) {
         // Resolve aliases
         if (t->kind == CBM_TYPE_ALIAS) {
@@ -795,7 +802,8 @@ const CBMType *c_simplify_type(CLSPContext *ctx, const CBMType *t, bool unwrap_p
         }
 
         // Smart pointer: extract first template arg
-        if (t->kind == CBM_TYPE_TEMPLATE && is_smart_ptr(t->data.template_type.template_name)) {
+        if (t->kind == CBM_TYPE_TEMPLATE &&
+            c_legacy_is_smart_ptr(t->data.template_type.template_name)) {
             if (t->data.template_type.arg_count > 0 && t->data.template_type.template_args) {
                 t = t->data.template_type.template_args[0];
                 break;
@@ -819,7 +827,7 @@ const CBMType *c_simplify_type(CLSPContext *ctx, const CBMType *t, bool unwrap_p
         // Template type with operator-> (e.g., optional<Widget>::operator->)
         if (t->kind == CBM_TYPE_TEMPLATE) {
             const char *tqn = t->data.template_type.template_name;
-            const CBMRegisteredFunc *op = c_lookup_member(ctx, tqn, "operator->");
+            const CBMRegisteredFunc *op = c_lookup_member_depth(ctx, tqn, "operator->", 0);
             if (op && op->signature && op->signature->kind == CBM_TYPE_FUNC &&
                 op->signature->data.func.return_types && op->signature->data.func.return_types[0]) {
                 const CBMType *ret = op->signature->data.func.return_types[0];
@@ -854,7 +862,7 @@ const CBMType *c_simplify_type(CLSPContext *ctx, const CBMType *t, bool unwrap_p
                 break;
             }
             // Fallback: known smart pointer types — use first template arg
-            if (is_smart_ptr(tqn) && t->data.template_type.arg_count > 0 &&
+            if (c_legacy_is_smart_ptr(tqn) && t->data.template_type.arg_count > 0 &&
                 t->data.template_type.template_args[0]) {
                 t = t->data.template_type.template_args[0];
                 break;
@@ -865,6 +873,7 @@ const CBMType *c_simplify_type(CLSPContext *ctx, const CBMType *t, bool unwrap_p
     }
     return t ? t : cbm_type_unknown();
 }
+#endif
 
 // Get the QN string from a type (for member lookup)
 static const char *type_to_qn(const CBMType *t) {
@@ -2209,6 +2218,7 @@ static const CBMType *c_eval_expr_type_inner(CLSPContext *ctx, TSNode node) {
 // Returns buf on success, or NULL if the result would not fit (caller falls back to
 // cbm_arena_sprintf). The buffer is only read by the immediate registry lookup — a
 // stack lifetime is sufficient (the QN is never retained).
+#ifdef CBM_ENABLE_TEST_SEAMS
 static const char *c_build_module_prefixed(const CLSPContext *ctx, const char *type_qn, char *buf,
                                            size_t bufsz) {
     size_t mlen = ctx->module_qn_len;
@@ -2221,6 +2231,7 @@ static const char *c_build_module_prefixed(const CLSPContext *ctx, const char *t
     buf[mlen + 1 + tlen] = '\0';
     return buf;
 }
+#endif
 
 typedef void *(*CSetAllocate)(size_t, size_t);
 
@@ -2230,11 +2241,13 @@ extern bool cbm_rust_c_u64_set_contains(const uint64_t *, int, uint64_t);
 extern bool cbm_rust_c_u64_set_insert(uint64_t **, int *, int *, uint64_t, CSetAllocate);
 extern void cbm_rust_c_u64_set_free(uint64_t **, int *, int *);
 
-static bool c_neg_memo_contains(const CLSPContext *ctx, uint64_t h) {
+static bool c_neg_memo_contains(const void *native, uint64_t h) {
+    const CLSPContext *ctx = native;
     return cbm_rust_c_u64_set_contains(ctx->neg_memo, ctx->neg_memo_cap, h);
 }
 
-static void c_neg_memo_insert(CLSPContext *ctx, uint64_t h) {
+static void c_neg_memo_insert(void *native, uint64_t h) {
+    CLSPContext *ctx = native;
     // A failed initial allocation leaves the memo empty. Failed growth keeps the table.
     (void)cbm_rust_c_u64_set_insert(&ctx->neg_memo, &ctx->neg_memo_cap,
                                     &ctx->neg_memo_count, h, calloc);
@@ -2245,6 +2258,7 @@ static void c_neg_memo_free(CLSPContext *ctx) {
     cbm_rust_c_u64_set_free(&ctx->field_ref_seen, &ctx->field_ref_seen_cap, &ctx->field_ref_seen_count);
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 static const CBMRegisteredFunc *c_lookup_member_depth(CLSPContext *ctx, const char *type_qn,
                                                       const char *member_name, int depth) {
     if (!type_qn || !member_name)
@@ -2386,19 +2400,11 @@ static const CBMRegisteredFunc *c_lookup_member_depth(CLSPContext *ctx, const ch
     return NULL;
 }
 
-const CBMRegisteredFunc *c_lookup_member(CLSPContext *ctx, const char *type_qn,
-                                         const char *member_name) {
+const CBMRegisteredFunc *cbm_c_lsp_test_lookup_member_legacy(CLSPContext *ctx, const char *type_qn,
+                                                            const char *member_name) {
     return c_lookup_member_depth(ctx, type_qn, member_name, 0);
 }
-
-/* A member of a class c_resolve_scope_class_qn already pinned down: direct,
- * then through its aliases and base classes. Entering below depth 0 skips the
- * short-name fallback, which would re-anchor the lookup onto a same-named
- * class elsewhere -- the scope names exactly this class. */
-static const CBMRegisteredFunc *c_lookup_scope_member(CLSPContext *ctx, const char *class_qn,
-                                                      const char *member_name) {
-    return c_lookup_member_depth(ctx, class_qn, member_name, 1);
-}
+#endif
 
 // True if any BASE class of type_qn (not type_qn itself) declares member_name —
 // i.e. a method found directly on type_qn is an OVERRIDE of an inherited method.
@@ -2498,6 +2504,60 @@ static void c_field_visit_short(const void *data, const char *name, CFieldVisit 
         if (!visit(state, c_field_record(&it.reg->types[index])))
             return;
     }
+}
+
+typedef struct {
+    CLSPContext *native;
+    CBMArena *arena;
+    const CBMTypeRegistry *registry;
+    const CBMScope *scope;
+    const char *module;
+    size_t module_len;
+    bool registry_shared;
+    CFieldVisitShort visit_short;
+    bool (*memo_contains)(const void *, uint64_t);
+    void (*memo_insert)(void *, uint64_t);
+} CLSPMemberLookup;
+
+extern const CBMRegisteredFunc *cbm_rust_c_lookup_member(const CLSPMemberLookup *, const char *,
+                                                         const char *, int);
+extern const CBMType *cbm_rust_c_simplify_type(const CLSPMemberLookup *, const CBMType *, bool,
+                                              bool, const char *const *, const CBMType *const *,
+                                              int);
+
+static CLSPMemberLookup c_member_lookup_view(CLSPContext *ctx) {
+    return (CLSPMemberLookup){
+        .native = ctx,
+        .arena = ctx->arena,
+        .registry = ctx->registry,
+        .scope = ctx->current_scope,
+        .module = ctx->module_qn,
+        .module_len = ctx->module_qn_len,
+        .registry_shared = ctx->registry_shared,
+        .visit_short = c_field_visit_short,
+        .memo_contains = c_neg_memo_contains,
+        .memo_insert = c_neg_memo_insert,
+    };
+}
+
+const CBMRegisteredFunc *c_lookup_member(CLSPContext *ctx, const char *type_qn,
+                                          const char *member_name) {
+    const CLSPMemberLookup view = c_member_lookup_view(ctx);
+    return cbm_rust_c_lookup_member(&view, type_qn, member_name, 0);
+}
+
+/* A pinned class scope starts below depth zero to omit the short-name fallback. */
+static const CBMRegisteredFunc *c_lookup_scope_member(CLSPContext *ctx, const char *class_qn,
+                                                      const char *member_name) {
+    const CLSPMemberLookup view = c_member_lookup_view(ctx);
+    return cbm_rust_c_lookup_member(&view, class_qn, member_name, 1);
+}
+
+const CBMType *c_simplify_type(CLSPContext *ctx, const CBMType *type, bool unwrap_pointer) {
+    const CLSPMemberLookup view = c_member_lookup_view(ctx);
+    return cbm_rust_c_simplify_type(&view, type, unwrap_pointer, ctx->in_template,
+                                     ctx->template_param_names, ctx->template_param_defaults,
+                                     ctx->template_param_count);
 }
 
 extern const char *cbm_rust_c_resolve_scope_class(CBMArena *, const CBMTypeRegistry *,
@@ -3928,7 +3988,8 @@ static void c_resolve_calls_in_node_inner(CLSPContext *ctx, TSNode node) {
                                 }
                                 // Check if through smart pointer
                                 if (is_arrow && obj_type->kind == CBM_TYPE_TEMPLATE &&
-                                    is_smart_ptr(obj_type->data.template_type.template_name))
+                                    cbm_rust_c_is_smart_ptr(
+                                        obj_type->data.template_type.template_name))
                                     strategy = "lsp_smart_ptr_dispatch";
                                 c_emit_resolved_call_at(ctx, method->qualified_name, strategy,
                                                         0.95f, node);

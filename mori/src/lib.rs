@@ -1128,6 +1128,10 @@ mod c_chain_stack;
 mod c_chain_walk;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/c_member_lookup.rs"]
+mod c_member_lookup;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/c_declarator_type.rs"]
 mod c_declarator_type;
 
