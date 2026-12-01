@@ -205,7 +205,7 @@ unsafe extern "C" fn bind_external_class(
                 state.native.contains,
             )
         {
-            let ty = cbm_type_named(state.arena, qualified);
+            let ty = cbm_type_named(state.arena.cast(), qualified);
             (state.native.bind)(state.context, name, ty);
         }
     }

@@ -304,7 +304,7 @@ unsafe extern "C" fn mori_py_bind_import(
             _ => (qn, from_style || qn.to_bytes().contains(&b'.')),
         };
         let mut ty = if named {
-            cbm_type_named(arena, name.as_ptr())
+            cbm_type_named(arena.cast(), name.as_ptr())
         } else {
             cbm_type_module(arena, name.as_ptr())
         };
@@ -315,7 +315,7 @@ unsafe extern "C" fn mori_py_bind_import(
             if !binding.target.is_null() {
                 target = binding.target;
                 ffi_output::write(canonical, target);
-                ty = cbm_type_named(arena, target);
+                ty = cbm_type_named(arena.cast(), target);
             } else if binding.module {
                 ty = cbm_type_module(arena, target);
             }
