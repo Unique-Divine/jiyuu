@@ -44,7 +44,7 @@
 #include "lsp_work.h"
 #include "lsp_node_iter.h"
 #include "../helpers.h"
-#include "../../../src/foundation/sanitized.h"
+#include "../native_tree_ffi.h"
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -61,20 +61,11 @@ extern const TSLanguage *tree_sitter_c_sharp(void);
 static void cs_resolve_calls_in_node(CSLSPContext *ctx, TSNode node);
 static void cs_process_function_like(CSLSPContext *ctx, TSNode node);
 static void cs_process_type_decl(CSLSPContext *ctx, TSNode node);
-static const CBMType *cs_eval_invocation_type(CSLSPContext *ctx, TSNode call);
-static const CBMType *cs_eval_member_access_type(CSLSPContext *ctx, TSNode node);
-static const CBMType *cs_eval_object_creation_type(CSLSPContext *ctx, TSNode node);
-static const CBMType *cs_eval_identifier_type(CSLSPContext *ctx, TSNode node);
-static const CBMType *cs_substitute_type_params(CBMArena *arena, const CBMType *t,
-                                                const char **param_names,
-                                                const CBMType **param_args);
 static void cs_collect_imports(CSLSPContext *ctx, TSNode root);
 static void cs_collect_namespace(CSLSPContext *ctx, TSNode ns_node, bool file_scoped);
 const char *cs_namespace_qn(CSLSPContext *ctx);
 static void cs_register_type_decls(CSLSPContext *ctx, CBMTypeRegistry *reg, TSNode root);
 static char *cs_node_text_cached(CSLSPContext *ctx, TSNode node);
-static const CBMType *cs_unwrap_task(CSLSPContext *ctx, const CBMType *t);
-static const CBMType *cs_unwrap_nullable(const CBMType *t);
 static const char *cs_resolve_callable_value(CSLSPContext *ctx, TSNode node, TSNode *callable_leaf);
 static const char *cs_top_level_namespace(const char *type_qn, const char *short_name,
                                           const char *module_qn, const char *namespace_name);
@@ -388,6 +379,60 @@ static const CBMRegisteredFunc *cs_lookup_using_static_method(CSLSPContext *ctx,
     return result;
 }
 
+typedef struct {
+    CBMArena *arena;
+    const CBMTypeRegistry *registry;
+    const CBMScope *scope;
+    const char *enclosing_class;
+    const char *enclosing_base;
+    int depth;
+} CBMCSExpressionView;
+
+typedef struct {
+    const char *qualified;
+    const char *const *fields;
+    const CBMType *const *field_types;
+    const char *const *params;
+} CBMCSTypeMembers;
+
+CBMCSExpressionView cbm_cs_expression_view(const CSLSPContext *ctx);
+const char *cbm_cs_node_text(CSLSPContext *ctx, const TSNode *node);
+CBMCSTypeMembers cbm_cs_type_members(const CBMRegisteredType *row);
+const CBMType *cbm_cs_function_signature(const CBMRegisteredFunc *row);
+extern const CBMType *cbm_cs_parse_type_node(CSLSPContext *ctx, const TSNode *node);
+extern const CBMType *cbm_cs_eval_expr_type(CSLSPContext *ctx, const TSNode *node);
+extern const CBMType *cbm_cs_unwrap_nullable(const CBMType *type);
+
+CBMCSExpressionView cbm_cs_expression_view(const CSLSPContext *ctx) {
+    return (CBMCSExpressionView){
+        ctx->arena, ctx->registry, ctx->current_scope, ctx->enclosing_class_qn,
+        ctx->enclosing_base_qn, ctx->eval_depth,
+    };
+}
+
+const char *cbm_cs_node_text(CSLSPContext *ctx, const TSNode *node) {
+    cbm_ffi_ts_node_written(node);
+    return cs_node_text(ctx, *node);
+}
+
+CBMCSTypeMembers cbm_cs_type_members(const CBMRegisteredType *row) {
+    return (CBMCSTypeMembers){row->qualified_name, row->field_names, row->field_types,
+                              row->type_param_names};
+}
+
+const CBMType *cbm_cs_function_signature(const CBMRegisteredFunc *row) {
+    return row->signature;
+}
+
+const CBMType *cs_parse_type_node(CSLSPContext *ctx, TSNode node) {
+    return cbm_cs_parse_type_node(ctx, &node);
+}
+
+const CBMType *cs_eval_expr_type(CSLSPContext *ctx, TSNode node) {
+    return cbm_cs_eval_expr_type(ctx, &node);
+}
+
+#if 0 /* Kept until the Rust expression typing passes the native fixtures. */
 /* ── type AST parsing ───────────────────────────────────────────── */
 
 const CBMType *cs_parse_type_node(CSLSPContext *ctx, TSNode node) {
@@ -1096,6 +1141,7 @@ static const CBMType *cs_substitute_type_params(CBMArena *arena, const CBMType *
     }
     return t;
 }
+#endif
 
 /* ── parameter binding ──────────────────────────────────────────── */
 
@@ -1296,7 +1342,7 @@ static const char *cs_resolve_callable_value(CSLSPContext *ctx, TSNode node,
         }
     }
 
-    const CBMType *receiver_type = cs_unwrap_nullable(cs_eval_expr_type(ctx, receiver));
+    const CBMType *receiver_type = cbm_cs_unwrap_nullable(cs_eval_expr_type(ctx, receiver));
     const char *type_qn = NULL;
     if (receiver_type && receiver_type->kind == CBM_TYPE_NAMED) {
         type_qn = receiver_type->data.named.qualified_name;
@@ -1715,7 +1761,7 @@ static void cs_resolve_invocation(CSLSPContext *ctx, TSNode call) {
         const CBMType *recv_type = cbm_type_unknown();
         if (!ts_node_is_null(recv))
             recv_type = cs_eval_expr_type(ctx, recv);
-        recv_type = cs_unwrap_nullable(recv_type);
+        recv_type = cbm_cs_unwrap_nullable(recv_type);
         const char *type_qn = NULL;
         if (recv_type && recv_type->kind == CBM_TYPE_NAMED) {
             type_qn = recv_type->data.named.qualified_name;

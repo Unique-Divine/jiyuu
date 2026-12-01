@@ -57,7 +57,7 @@ pub(crate) struct TypeCandidate {
 
 unsafe extern "C" {
     pub(crate) fn cbm_cs_name_view(ctx: *const CSharpContext) -> NameView;
-    fn cs_namespace_qn(ctx: *mut CSharpContext) -> Name;
+    pub(crate) fn cs_namespace_qn(ctx: *mut CSharpContext) -> Name;
     fn cbm_cs_visit_short_types(
         registry: *const TypeRegistry,
         name: Name,
@@ -531,7 +531,7 @@ unsafe extern "C" fn cbm_cs_normalize_name(
 
 /// C lends the arena and any non-null name.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_cs_strip_generic_args(
+pub(crate) unsafe extern "C" fn cbm_cs_strip_generic_args(
     arena: *mut Arena,
     raw: Name,
 ) -> *mut c_char {
@@ -541,6 +541,6 @@ unsafe extern "C" fn cbm_cs_strip_generic_args(
 
 /// C lends any non-null name. Predefined aliases have static storage.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_cs_predefined_alias(raw: Name) -> Name {
+pub(crate) unsafe extern "C" fn cbm_cs_predefined_alias(raw: Name) -> Name {
     unsafe { name(raw) }.map_or(ptr::null(), predefined)
 }
