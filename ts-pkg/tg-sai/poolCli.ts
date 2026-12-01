@@ -1,13 +1,18 @@
 import { join } from "node:path"
 import type { Command } from "commander"
 import { CUSTODY_USER_ID } from "./custodyWorker"
-import { REGISTER_ALERT_MS } from "./poolFiller"
+import { POOL_HOLD_GROUPS, REGISTER_ALERT_MS } from "./poolFiller"
 import type { PoolCloud } from "./poolFiller"
 import { configDir } from "./profiles"
 import { CliProvisionCloud } from "./provisioningCloud"
 import { withAccountLock } from "./provisioningRuntime"
 import { openStateDb, stateDbPath } from "./state/db"
-import { BackgroundQueue } from "./state/background"
+import {
+  backgroundPacing,
+  BackgroundQueue,
+  spacedAfterMs,
+} from "./state/background"
+import { HoldStore } from "./state/holds"
 import { PoolJournal } from "./state/pool"
 import type { PoolFill } from "./state/pool"
 
@@ -91,6 +96,40 @@ export function poolAlerts(
     : []
 }
 
+/** Local timing gates for a new fill. An open fill has its own retry state. */
+export function poolFillTiming(input: {
+  accountId: number
+  open: PoolFill | null
+  journal: Pick<PoolJournal, "nextFillMs">
+  queue: Pick<BackgroundQueue, "lastAddMs">
+  holds: Pick<HoldStore, "activeHolds">
+  pacing: Parameters<typeof spacedAfterMs>[1]
+  nowMs: number
+}): {
+  nextFillAt: string | null
+  nextFillReason?: "open_fill_retry" | "open_fill" | "blocked_fill"
+} {
+  const { accountId, open, journal, queue, holds, pacing, nowMs } = input
+  if (open) {
+    const nextFillReason =
+      open.status === "failed"
+        ? "blocked_fill"
+        : open.nextAttemptMs > nowMs
+          ? "open_fill_retry"
+          : "open_fill"
+    return { nextFillAt: null, nextFillReason }
+  }
+  const holdEnd = holds
+    .activeHolds(accountId, nowMs)
+    .find((hold) => POOL_HOLD_GROUPS.includes(hold.grp))?.untilMs
+  const next = Math.max(
+    journal.nextFillMs(accountId),
+    spacedAfterMs(queue.lastAddMs(), pacing) ?? 0,
+    holdEnd ?? 0,
+  )
+  return { nextFillAt: next > nowMs ? new Date(next).toJSON() : null }
+}
+
 /** `tg-sai pool status` and `tg-sai pool retire`. */
 export function addPoolCommands(program: Command): void {
   const pool = program
@@ -106,20 +145,30 @@ export function addPoolCommands(program: Command): void {
       const journal = new PoolJournal(db)
       try {
         const accountId = Number(options.accountId)
-        console.log(
-          JSON.stringify(
-            {
-              accountId: String(accountId),
-              open: journal.open(accountId),
-              alerts: poolAlerts(journal.open(accountId), Date.now()),
-              background: backgroundView(new BackgroundQueue(db), Date.now()),
-              nextFillAt: new Date(journal.nextFillMs(accountId)).toISOString(),
-              fills: journal.list(accountId, Number(options.limit)),
-            },
-            null,
-            2,
-          ),
-        )
+        const nowMs = Date.now()
+        const queue = new BackgroundQueue(db)
+        const holds = HoldStore.fromDb(db)
+        const pacing = backgroundPacing()
+        const status = db.transaction(() => {
+          const open = journal.open(accountId)
+          return {
+            accountId: String(accountId),
+            open,
+            alerts: poolAlerts(open, nowMs),
+            background: backgroundView(queue, nowMs),
+            ...poolFillTiming({
+              accountId,
+              open,
+              journal,
+              queue,
+              holds,
+              pacing,
+              nowMs,
+            }),
+            fills: journal.list(accountId, Number(options.limit)),
+          }
+        })()
+        console.log(JSON.stringify(status, null, 2))
       } finally {
         journal.close()
       }
