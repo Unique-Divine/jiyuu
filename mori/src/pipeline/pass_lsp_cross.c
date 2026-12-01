@@ -1755,10 +1755,9 @@ static bool pxc_copy_resolved_call(CBMArena *arena, CBMResolvedCall *dst,
 #endif
     copy.strategy = src->strategy ? cbm_arena_strdup(arena, src->strategy) : NULL;
     copy.reason = src->reason ? cbm_arena_strdup(arena, src->reason) : NULL;
-    copy.callee_sig = go && src->callee_sig ? cbm_arena_strdup(arena, src->callee_sig)
-                                          : dst->callee_sig;
+    copy.callee_sig = dst->callee_sig;
     if (go && (!copy.caller_qn || !copy.callee_qn || (src->strategy && !copy.strategy) ||
-               (src->reason && !copy.reason) || (src->callee_sig && !copy.callee_sig)))
+               (src->reason && !copy.reason)))
         return false;
 #ifdef CBM_ENABLE_TEST_SEAMS
     if (go && pxc_go_copies_before_fail > 0)
@@ -2283,9 +2282,9 @@ void cbm_pxc_dispatch_file_with_php_bindings(
                 status = cbm_run_go_lsp_cross_with_registry_status(
                     &scratch, source, source_len, def_module, rel, &overlay, imp_keys, imp_vals,
                     imp_count, result->cached_tree, &out, cancelled);
+                if (status == CBM_GO_RESOLVE_COMPLETE || status == CBM_GO_RESOLVE_UNAVAILABLE)
+                    status = pxc_stage_go_results(result, &staged, &out, cancelled);
             }
-            if (status == CBM_GO_RESOLVE_COMPLETE)
-                status = pxc_stage_go_results(result, &staged, &out, cancelled);
             pxc_finish_go_results(result, status, staged);
             pxc_scratch_give(PXC_SCRATCH_DISPATCH, &scratch);
             return;
