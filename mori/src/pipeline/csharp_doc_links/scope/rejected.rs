@@ -42,9 +42,11 @@ pub(super) unsafe fn is_rejected_scope(scope: *const c_char) -> bool {
     }
     // SAFETY: The scope is NUL-terminated. Every marker byte is nonzero,
     // so a mismatch stops the walk at or before the terminator.
-    if !MARKER.iter().enumerate().all(|(i, &byte)| unsafe {
-        scope.add(i).cast::<u8>().read() == byte
-    }) {
+    if !MARKER
+        .iter()
+        .enumerate()
+        .all(|(i, &byte)| unsafe { scope.add(i).cast::<u8>().read() == byte })
+    {
         return false;
     }
     let records = unsafe { CStr::from_ptr(scope.add(MARKER.len())) };

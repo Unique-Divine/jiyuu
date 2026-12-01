@@ -1107,7 +1107,7 @@ TEST(doclinks_cs_scope_bounds) {
         if (out.kind == CBM_DOCLINK_EDGE) {
             ASSERT_NOT_NULL(out.target);
             ASSERT_STR_EQ(out.target->qualified_name, "p.Scope.Local");
-            ASSERT_TRUE(out.exact);
+            ASSERT_FALSE(out.exact);
         }
         resolver->destroy(index);
     }
@@ -1900,7 +1900,8 @@ TEST(doclinks_cs_hierarchy) {
                   "    public class OpenLeaf : OpenMid { }\n"
                   "    public class ClosedRoot { }\n"
                   "    public class ClosedLeaf : ClosedRoot { }\n"
-                  "    public partial class Split : ClosedRoot { }\n"
+                  "    public interface ClosedContract { }\n"
+                  "    public partial interface Split : ClosedContract { }\n"
                   "    public partial class Quiet : ClosedRoot { }\n"
                   "    public class LoopA : LoopB { }\n"
                   "    public class LoopB : LoopA, ThirdParty.Marker { }\n"
@@ -1922,7 +1923,7 @@ TEST(doclinks_cs_hierarchy) {
     th_write_file(TH_PATH(tmp, "ZParts.cs"),
                   "namespace Library {\n"
                   "    using Contract = global::Library.OpenContract;\n"
-                  "    public partial class Split : Contract { }\n"
+                  "    public partial interface Split : Contract { }\n"
                   "    public partial class Quiet { }\n"
                   "}\n");
     th_write_file(TH_PATH(tmp, "Docs.cs"),

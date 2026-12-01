@@ -1,8 +1,6 @@
 //! Bind C# declarations to graph nodes in source-path order.
 
-use super::super::scope::{
-    files::File, node_binding::bind_nodes,
-};
+use super::super::scope::{files::File, node_binding::bind_nodes};
 use std::ffi::{CStr, c_int, c_void};
 use std::slice;
 

@@ -3,7 +3,10 @@
 mod nodes;
 mod tables;
 
-use super::{entities::Entity, units::{MsbuildTotals, Unit}};
+use super::{
+    entities::Entity,
+    units::{MsbuildTotals, Unit},
+};
 use crate::ffi_output;
 use std::ffi::{CStr, c_char, c_int, c_uint, c_void};
 use std::fmt::Display;

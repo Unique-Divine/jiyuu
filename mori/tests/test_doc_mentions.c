@@ -3200,7 +3200,7 @@ TEST(doc_mentions_msbuild_expansion_value_limit) {
     ASSERT_TRUE(dm_has_using(&result, 'n', value));
     ASSERT_EQ(result.unevaluable, 1);
     ASSERT_GT(cbm_msb_test_work(), VALUE_BYTES);
-    ASSERT_GE(peak, VALUE_BYTES + 1);
+    ASSERT_GTE(peak, VALUE_BYTES + 1);
     cbm_msb_result_free(&result);
     PASS();
 }
