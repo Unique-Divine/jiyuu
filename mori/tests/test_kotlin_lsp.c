@@ -4090,16 +4090,21 @@ TEST(ktlsp_function_body_regression) {
         bool copies_delegate;
         int count;
         const char *targets[2];
+        const char *sites[2];
     } cases[] = {
         {"fun run() {\n first()\n second()\n}\n", NULL, false, false, 2,
-         {"demo.first", "demo.second"}},
-        {"fun run() = first()\n", NULL, false, false, 2, {"demo.first", "demo.first"}},
-        {"external fun run()\n", NULL, false, false, 0, {NULL}},
-        {"fun run() { item.work() }\n", "demo.Holder", false, false, 1, {"demo.Item.work"}},
+         {"demo.first", "demo.second"}, {"first()", "second()"}},
+        {"fun run() = first()\n", NULL, false, false, 2, {"demo.first", "demo.first"},
+         {"first()", "first()"}},
+        {"external fun run()\n", NULL, false, false, 0, {NULL}, {NULL}},
+        {"fun run() { item.work() }\n", "demo.Holder", false, false, 1, {"demo.Item.work"},
+         {"item.work()"}},
         {"fun run(item: demo.Other) { item.work() }\n", "demo.Holder", true, false, 1,
-         {"demo.Other.work"}},
-        {"fun run() { super.work() }\n", "demo.Holder", false, false, 1, {"demo.Parent.work"}},
-        {"fun run() { val read = item }\n", "demo.Holder", true, true, 1, {"demo.Delegate.getValue"}},
+         {"demo.Other.work"}, {"item.work()"}},
+        {"fun run() { super.work() }\n", "demo.Holder", false, false, 1, {"demo.Parent.work"},
+         {"super.work()"}},
+        {"fun run() { val read = item }\n", "demo.Holder", true, true, 1, {"demo.Delegate.getValue"},
+         {"item"}},
     };
     const CBMRegisteredFunc funcs[] = {
         {.qualified_name = "demo.first", .short_name = "first"},
@@ -4188,15 +4193,12 @@ TEST(ktlsp_function_body_regression) {
             ASSERT_STR_EQ(strategy, actual->strategy);
             ASSERT_EQ(CBM_RESOLVED_INVOCATION, actual->kind);
             ASSERT_TRUE(actual->confidence == confidence);
-            ASSERT_TRUE(actual->site_end_byte > actual->site_start_byte);
-            const char *site = strcmp(target, "demo.first") == 0 ? "first()" :
-                               strcmp(target, "demo.second") == 0 ? "second()" : NULL;
-            if (site) {
-                const char *expected = strstr(source, site);
-                ASSERT_NOT_NULL(expected);
-                ASSERT_EQ((uint32_t)(expected - source), actual->site_start_byte);
-                ASSERT_EQ(actual->site_start_byte + strlen(site), actual->site_end_byte);
-            }
+            const char *site = cases[i].sites[j];
+            const char *expected = strstr(source, site);
+            ASSERT_NOT_NULL(expected);
+            uint32_t expected_start = (uint32_t)(expected - source);
+            ASSERT_EQ(expected_start, actual->site_start_byte);
+            ASSERT_EQ(expected_start + strlen(site), actual->site_end_byte);
         }
         ts_tree_delete(tree);
     }
