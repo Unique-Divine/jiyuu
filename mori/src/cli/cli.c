@@ -8775,6 +8775,14 @@ static bool prepare_config_parent(const char *path) {
 
 /* Keep this ABI in sync with tiered_profiles/native.rs. The installer owns the
  * plan and error counters used by these callbacks. */
+_Static_assert(CBM_GRAPH_TIER_SCOUT == 0 && CBM_GRAPH_TIER_VERIFY == 1 &&
+                   CBM_GRAPH_TIER_AUDIT == 2 && CBM_GRAPH_TIER_COUNT == 3,
+               "Rust tiered profile tier values");
+_Static_assert(CBM_GRAPH_ACCESS_DIRECT == 0 && CBM_GRAPH_ACCESS_HANDOFF == 1,
+               "Rust tiered profile access values");
+_Static_assert(CBM_GRAPH_DIALECT_CODEX == 1 && CBM_GRAPH_DIALECT_OPENCODE == 5,
+               "Rust tiered profile dialect values");
+
 typedef struct {
     const char *label;
     const char *verify_path;
