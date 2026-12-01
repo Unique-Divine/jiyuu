@@ -286,118 +286,6 @@ static void c_add_pending_template_call(CLSPContext *ctx, const char *func_qn,
     ctx->pending_template_calls[i].arg_count = arg_count;
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-// Resolve pending template calls for a function being called with known arg types.
-// Deduces type params from call-site args and resolves stored method calls.
-static void c_resolve_pending_template_calls_legacy(CLSPContext *ctx,
-                                                   const CBMRegisteredFunc *callee,
-                                                   const CBMType **call_arg_types,
-                                                   int call_arg_count) {
-    if (!callee || !callee->type_param_names || !call_arg_types)
-        return;
-
-    // Build type param → concrete type mapping from call-site arguments
-    const char **tpn = callee->type_param_names;
-    const CBMType *param_map[8] = {0};
-    int tpn_count = 0;
-    while (tpn[tpn_count] && tpn_count < 8)
-        tpn_count++;
-
-    // Match call arg types against function param types to deduce type params.
-    // The call site may contain more arguments than the parsed function signature
-    // knows about (invalid code, macros, variadic calls, or parser recovery).  The
-    // signature arrays are NULL-terminated, so never index past the sentinel.
-    if (callee->signature && callee->signature->kind == CBM_TYPE_FUNC &&
-        callee->signature->data.func.param_types) {
-        int formal_count = 0;
-        while (callee->signature->data.func.param_types[formal_count])
-            formal_count++;
-        int limit = call_arg_count < formal_count ? call_arg_count : formal_count;
-        for (int i = 0; i < limit; i++) {
-            const CBMType *formal = callee->signature->data.func.param_types[i];
-            if (!formal || !call_arg_types[i])
-                continue;
-            // Unwrap references/pointers
-            while (formal &&
-                   (formal->kind == CBM_TYPE_REFERENCE || formal->kind == CBM_TYPE_RVALUE_REF ||
-                    formal->kind == CBM_TYPE_POINTER)) {
-                formal = (formal->kind == CBM_TYPE_POINTER) ? formal->data.pointer.elem
-                                                            : formal->data.reference.elem;
-            }
-            if (formal && formal->kind == CBM_TYPE_TYPE_PARAM) {
-                for (int j = 0; j < tpn_count; j++) {
-                    if (strcmp(tpn[j], formal->data.type_param.name) == 0) {
-                        const CBMType *arg = call_arg_types[i];
-                        arg = c_simplify_type(ctx, arg, false);
-                        param_map[j] = arg;
-                    }
-                }
-            }
-        }
-    }
-
-    // Resolve pending calls for this function — emit with template func as caller
-    const char *saved_func_qn = ctx->enclosing_func_qn;
-    ctx->enclosing_func_qn = callee->qualified_name;
-    for (int i = 0; i < ctx->pending_tc_count; i++) {
-        if (!ctx->pending_template_calls[i].func_qn || !ctx->pending_template_calls[i].type_param ||
-            !ctx->pending_template_calls[i].method_name)
-            continue;
-        if (strcmp(ctx->pending_template_calls[i].func_qn, callee->qualified_name) != 0)
-            continue;
-        const char *tp = ctx->pending_template_calls[i].type_param;
-        const char *method = ctx->pending_template_calls[i].method_name;
-
-        // Find which type param this is
-        for (int j = 0; j < tpn_count; j++) {
-            if (strcmp(tpn[j], tp) != 0 || !param_map[j])
-                continue;
-            const char *concrete_qn = type_to_qn(param_map[j]);
-            if (!concrete_qn)
-                continue;
-            // Look up the method on the concrete type
-            const CBMRegisteredFunc *m = c_lookup_member(ctx, concrete_qn, method);
-            if (m) {
-                c_emit_resolved_call(ctx, m->qualified_name, "lsp_template_instantiation", 0.90f);
-            }
-            break;
-        }
-    }
-    ctx->enclosing_func_qn = saved_func_qn;
-}
-
-// --- Helper: extract call argument types for overload scoring ---
-static const CBMType **c_extract_call_arg_types_legacy(CLSPContext *ctx, TSNode call_node,
-                                                       int *out_count) {
-    TSNode args = ts_node_child_by_field_name(call_node, "arguments", 9);
-    if (ts_node_is_null(args)) {
-        *out_count = 0;
-        return NULL;
-    }
-    uint32_t nc = ts_node_named_child_count(args);
-    if (nc == 0) {
-        *out_count = 0;
-        return NULL;
-    }
-    const CBMType **types =
-        (const CBMType **)cbm_arena_alloc(ctx->arena, (nc + 1) * sizeof(const CBMType *));
-    if (!types) {
-        *out_count = 0;
-        return NULL;
-    }
-    int count = 0;
-    for (uint32_t i = 0; i < nc; i++) {
-        TSNode child = ts_node_named_child(args, i);
-        if (!ts_node_is_null(child)) {
-            types[count++] = c_eval_expr_type(ctx, child);
-        }
-    }
-    types[count] = NULL;
-    *out_count = count;
-    return types;
-}
-#endif
-
 typedef struct {
     CLSPContext *native;
     const void *pending;
@@ -436,16 +324,6 @@ const CBMType **cbm_c_lsp_test_call_argument_types(CLSPContext *ctx, TSNode call
 void cbm_c_lsp_test_resolve_pending_template_calls(CLSPContext *ctx, const CBMRegisteredFunc *func,
                                                     const CBMType **args, int count) {
     c_resolve_pending_template_calls(ctx, func, args, count);
-}
-
-const CBMType **cbm_c_lsp_test_call_argument_types_legacy(CLSPContext *ctx, TSNode call,
-                                                          int *count) {
-    return c_extract_call_arg_types_legacy(ctx, call, count);
-}
-
-void cbm_c_lsp_test_resolve_pending_template_calls_legacy(
-    CLSPContext *ctx, const CBMRegisteredFunc *func, const CBMType **args, int count) {
-    c_resolve_pending_template_calls_legacy(ctx, func, args, count);
 }
 #endif
 

@@ -18120,11 +18120,8 @@ TEST(clsp_operator_candidates_and_occurrences) {
 extern void cbm_c_lsp_test_add_pending_template_call(CLSPContext *, const char *, const char *,
                                                      const char *);
 extern const CBMType **cbm_c_lsp_test_call_argument_types(CLSPContext *, TSNode, int *);
-extern const CBMType **cbm_c_lsp_test_call_argument_types_legacy(CLSPContext *, TSNode, int *);
 extern void cbm_c_lsp_test_resolve_pending_template_calls(CLSPContext *, const CBMRegisteredFunc *,
                                                           const CBMType **, int);
-extern void cbm_c_lsp_test_resolve_pending_template_calls_legacy(
-    CLSPContext *, const CBMRegisteredFunc *, const CBMType **, int);
 
 static int check_clsp_template_call(
     const CBMType **(*extract)(CLSPContext *, TSNode, int *),
@@ -18204,8 +18201,6 @@ static int check_clsp_template_call(
 }
 
 TEST(clsp_template_call_order_and_argument_types) {
-    ASSERT_EQ(check_clsp_template_call(cbm_c_lsp_test_call_argument_types_legacy,
-                                       cbm_c_lsp_test_resolve_pending_template_calls_legacy), 0);
     ASSERT_EQ(check_clsp_template_call(cbm_c_lsp_test_call_argument_types,
                                        cbm_c_lsp_test_resolve_pending_template_calls), 0);
     PASS();
