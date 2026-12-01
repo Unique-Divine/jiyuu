@@ -89,38 +89,29 @@ impl MethodReturn {
         if matches!(unsafe { view_type(ty) }, TypeView::Unknown) {
             return;
         }
-        let first =
+        let index =
             unsafe { cbm_php_method_start(self.reg, self.class, self.name) };
         let end = unsafe { cbm_php_registry_func_count(self.reg) };
-        let class = unsafe { CStr::from_ptr(self.class) };
-        let name = unsafe { CStr::from_ptr(self.name) };
-        for i in first..end {
-            let row = unsafe { cbm_php_registry_func_row(self.reg, i) };
-            let method = unsafe { cbm_php_method_view(row) };
-            if method.receiver.is_null()
-                || method.name.is_null()
-                || unsafe { CStr::from_ptr(method.receiver) } != class
-                || unsafe { CStr::from_ptr(method.name) } != name
-            {
-                continue;
+        if index >= end {
+            return;
+        }
+        let row = unsafe { cbm_php_registry_func_row(self.reg, index) };
+        let method = unsafe { cbm_php_method_view(row) };
+        let bytes = 2 * size_of::<Type>();
+        let returns =
+            unsafe { cbm_arena_alloc(self.view.arena, bytes) }.cast::<Type>();
+        if !returns.is_null() {
+            unsafe {
+                returns.write(ty);
+                returns.add(1).write(ptr::null());
+                cbm_ffi_mark_written(returns.cast(), bytes);
+                let signature = cbm_type_func_replace_returns(
+                    self.view.arena.cast(),
+                    method.signature,
+                    returns,
+                );
+                cbm_php_set_method_signature(self.reg, index, signature);
             }
-            let bytes = 2 * size_of::<Type>();
-            let returns = unsafe { cbm_arena_alloc(self.view.arena, bytes) }
-                .cast::<Type>();
-            if !returns.is_null() {
-                unsafe {
-                    returns.write(ty);
-                    returns.add(1).write(ptr::null());
-                    cbm_ffi_mark_written(returns.cast(), bytes);
-                    let signature = cbm_type_func_replace_returns(
-                        self.view.arena.cast(),
-                        method.signature,
-                        returns,
-                    );
-                    cbm_php_set_method_signature(self.reg, i, signature);
-                }
-            }
-            break;
         }
     }
 

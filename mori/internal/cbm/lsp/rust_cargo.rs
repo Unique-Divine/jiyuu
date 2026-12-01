@@ -15,13 +15,13 @@ struct CargoDep {
 }
 
 #[repr(C)]
-struct CargoMember {
+pub(super) struct CargoMember {
     member_name: *const c_char,
     member_path: *const c_char,
 }
 
 #[repr(C)]
-struct CargoManifest {
+pub(super) struct CargoManifest {
     package_name: *const c_char,
     package_version: *const c_char,
     is_workspace_root: bool,
@@ -129,6 +129,10 @@ impl<'a> ManifestText<'a> {
                 self.eat(open);
                 let mut depth = 1;
                 while let Some(&byte) = self.0.first() {
+                    if byte == b'#' {
+                        self.skip_space_and_comments();
+                        continue;
+                    }
                     if self.string().is_some() {
                         continue;
                     }
@@ -245,8 +249,9 @@ impl Output<'_> {
 
     fn workspace_entry(&mut self, text: &mut ManifestText<'_>) {
         self.manifest.is_workspace_root = true;
-        if text.assignment().map(c_prefix) != Some(b"members") || !text.eat(b'[')
-        {
+        let key = text.assignment().map(c_prefix);
+        let value = text.0;
+        if key != Some(b"members") || !text.eat(b'[') {
             text.skip_value();
             return;
         }
@@ -254,6 +259,10 @@ impl Output<'_> {
             text.skip_space_and_comments();
             if let Some(path) = text.string() {
                 self.add_member(path);
+            } else if !text.at(b',') && !text.at(b']') && !text.0.is_empty() {
+                text.0 = value;
+                text.skip_value();
+                return;
             }
             text.skip_space_and_comments();
             text.eat(b',');
@@ -323,7 +332,7 @@ unsafe extern "C" fn cbm_cargo_parse(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_cargo_find_member(
+pub(super) unsafe extern "C" fn cbm_cargo_find_member(
     manifest: *const CargoManifest,
     name: *const c_char,
 ) -> *const CargoMember {

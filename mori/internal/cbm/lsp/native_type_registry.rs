@@ -54,6 +54,8 @@ unsafe extern "C" {
         name: *const c_char,
     ) -> *mut c_char;
 
+    pub(crate) fn cbm_registry_finalize(reg: *mut TypeRegistry);
+
     pub(crate) fn cbm_registry_finalize_into(
         registry: *mut TypeRegistry,
         arena: *mut Arena,

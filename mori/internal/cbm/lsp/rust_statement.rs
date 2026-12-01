@@ -6,6 +6,10 @@ use std::ptr::null;
 use crate::ffi_output;
 use crate::go_eval::native::{Type, cbm_type_unknown};
 use crate::java_access::cbm_type_is_unknown;
+use crate::java_statement::{Scope, cbm_scope_bind};
+use crate::kotlin_expression_nodes::{
+    cbm_scope_contains, cbm_scope_lookup_callable,
+};
 use crate::native_tree::{BorrowedNode as Node, RawNode};
 use crate::native_type_registry::{
     Arena, RegisteredFunc, TypeRegistry, cbm_registry_lookup_func,
@@ -15,63 +19,70 @@ use crate::php_names::cbm_arena_sprintf;
 use crate::rust_dispatch::cbm_rust_lookup_field;
 
 type Name = *const c_char;
-type Scope = *mut c_void;
 
-const NAMED: c_uint = 1;
+pub(super) const NAMED: c_uint = 1;
 const TUPLE: c_uint = 10;
-const REFERENCE: c_uint = 12;
-const TEMPLATE: c_uint = 14;
+pub(super) const REFERENCE: c_uint = 12;
+pub(super) const TEMPLATE: c_uint = 14;
 
 #[repr(C)]
-struct ScopeOps {
-    bind: unsafe extern "C" fn(Scope, Name, Type),
-    bind_callable: unsafe extern "C" fn(Scope, Name, Type, Name),
-    contains: unsafe extern "C" fn(*const c_void, Name) -> bool,
-    lookup_callable: unsafe extern "C" fn(*const c_void, Name) -> Name,
-    update_callable: unsafe extern "C" fn(Scope, Name, Name) -> bool,
-}
-
-#[repr(C)]
-struct StatementView {
-    arena: *mut Arena,
-    source: Name,
-    module: Name,
-    scope: Scope,
-    registry: *const TypeRegistry,
-    ops: *const ScopeOps,
+pub(super) struct StatementView {
+    pub(super) arena: *mut Arena,
+    pub(super) source: Name,
+    pub(super) module: Name,
+    pub(super) scope: Scope,
+    pub(super) registry: *const TypeRegistry,
     unconditional: bool,
 }
 
 #[repr(C)]
-struct PatternType {
-    name: Name,
-    inner: Type,
-    children: *const Type,
-    count: c_int,
-    kind: c_uint,
+pub(super) struct TypeView {
+    pub(super) name: Name,
+    pub(super) inner: Type,
+    pub(super) children: *const Type,
+    pub(super) count: c_int,
+    pub(super) kind: c_uint,
 }
 
 unsafe extern "C" {
-    fn cbm_rust_statement_view(ctx: *mut c_void) -> StatementView;
-    fn cbm_rust_pattern_type(ty: Type) -> PatternType;
-    fn cbm_rust_statement_parse_type(ctx: *mut c_void, node: &RawNode) -> Type;
+    fn cbm_scope_bind_callable(
+        scope: Scope,
+        name: Name,
+        ty: Type,
+        callable: Name,
+    );
+    fn cbm_scope_update_callable(
+        scope: Scope,
+        name: Name,
+        callable: Name,
+    ) -> bool;
+    pub(super) fn cbm_rust_statement_view(ctx: *mut c_void) -> StatementView;
+    pub(super) fn cbm_rust_type_view(ty: Type) -> TypeView;
+    pub(super) fn cbm_rust_statement_parse_type(
+        ctx: *mut c_void,
+        node: &RawNode,
+    ) -> Type;
     fn cbm_rust_statement_eval(
         ctx: *mut c_void,
         node: &RawNode,
         expected: Type,
     ) -> Type;
-    fn cbm_rust_statement_resolve_path(ctx: *mut c_void, path: Name) -> Name;
+    pub(super) fn cbm_rust_statement_resolve_path(
+        ctx: *mut c_void,
+        path: Name,
+    ) -> Name;
     fn cbm_rust_statement_resolve_callable(
         ctx: *mut c_void,
         node: &RawNode,
     ) -> Name;
-    fn cbm_rust_statement_function_qn(row: *const RegisteredFunc) -> Name;
+    pub(super) fn cbm_rust_statement_function_qn(
+        row: *const RegisteredFunc,
+    ) -> Name;
 }
 
-struct Walker<'a> {
+struct Walker {
     ctx: *mut c_void,
     view: StatementView,
-    ops: &'a ScopeOps,
 }
 
 fn ffi_node<'a>(node: &'a Node<'_>) -> &'a RawNode {
@@ -81,7 +92,7 @@ fn ffi_node<'a>(node: &'a Node<'_>) -> &'a RawNode {
     raw
 }
 
-impl Walker<'_> {
+impl Walker {
     /// # Safety
     /// The context's tree, source and arena must remain live.
     unsafe fn text(&self, node: Option<Node<'_>>) -> Name {
@@ -92,12 +103,12 @@ impl Walker<'_> {
 
     /// # Safety
     /// The native type and elements belong to the live arena or registry.
-    unsafe fn base(ty: Type) -> PatternType {
+    unsafe fn base(ty: Type) -> TypeView {
         // SAFETY: A native reference row lends its inner type to the walker.
         unsafe {
-            let mut view = cbm_rust_pattern_type(ty);
+            let mut view = cbm_rust_type_view(ty);
             while view.kind == REFERENCE {
-                view = cbm_rust_pattern_type(view.inner);
+                view = cbm_rust_type_view(view.inner);
             }
             view
         }
@@ -112,14 +123,14 @@ impl Walker<'_> {
                 b"identifier" => {
                     let name = self.text(Some(pattern));
                     if !name.is_null() && CStr::from_ptr(name) != c"_" {
-                        (self.ops.bind)(self.view.scope, name, ty);
+                        cbm_scope_bind(self.view.scope, name, ty);
                     }
                 }
                 b"captured_pattern" => {
                     if let Some(name_node) = pattern.field(c"name") {
                         let name = self.text(Some(name_node));
                         if !name.is_null() && CStr::from_ptr(name) != c"_" {
-                            (self.ops.bind)(self.view.scope, name, ty);
+                            cbm_scope_bind(self.view.scope, name, ty);
                         }
                     }
                     if let Some(inner) = pattern.field(c"pattern") {
@@ -205,7 +216,7 @@ impl Walker<'_> {
                         if let Some(subpattern) = subpattern {
                             self.bind_pattern(subpattern, ty);
                         } else {
-                            (self.ops.bind)(self.view.scope, name, ty);
+                            cbm_scope_bind(self.view.scope, name, ty);
                         }
                     }
                 }
@@ -227,10 +238,9 @@ impl Walker<'_> {
             if path.is_null() {
                 return null();
             }
-            if kind == b"identifier"
-                && (self.ops.contains)(self.view.scope, path)
+            if kind == b"identifier" && cbm_scope_contains(self.view.scope, path)
             {
-                return (self.ops.lookup_callable)(self.view.scope, path);
+                return cbm_scope_lookup_callable(self.view.scope, path);
             }
             let resolved = cbm_rust_statement_resolve_path(self.ctx, path);
             if resolved.is_null() {
@@ -292,7 +302,7 @@ impl Walker<'_> {
                             let name = self.text(Some(pattern));
                             let target = self.initializer_callable(value);
                             if !name.is_null() && !target.is_null() {
-                                (self.ops.bind_callable)(
+                                cbm_scope_bind_callable(
                                     self.view.scope,
                                     name,
                                     ty,
@@ -309,7 +319,7 @@ impl Walker<'_> {
                     {
                         let name = self.text(Some(left));
                         if !name.is_null()
-                            && (self.ops.contains)(self.view.scope, name)
+                            && cbm_scope_contains(self.view.scope, name)
                         {
                             let target = if kind == b"assignment_expression"
                                 && self.view.unconditional
@@ -322,7 +332,7 @@ impl Walker<'_> {
                             } else {
                                 null()
                             };
-                            (self.ops.update_callable)(
+                            cbm_scope_update_callable(
                                 self.view.scope,
                                 name,
                                 target,
@@ -343,7 +353,7 @@ impl Walker<'_> {
                     if let Some(name_node) = node.field(c"name") {
                         let name = self.text(Some(name_node));
                         if !name.is_null() {
-                            (self.ops.bind)(self.view.scope, name, ty);
+                            cbm_scope_bind(self.view.scope, name, ty);
                         }
                     }
                 }
@@ -356,7 +366,7 @@ impl Walker<'_> {
 /// # Safety
 /// The context, source tree, and type stay live through binding.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_bind_pattern(
+pub(super) unsafe extern "C" fn cbm_rust_bind_pattern(
     ctx: *mut c_void,
     pattern: &RawNode,
     ty: Type,
@@ -367,15 +377,14 @@ unsafe extern "C" fn cbm_rust_bind_pattern(
     // SAFETY: The caller lends the live context and tree for the binding walk.
     unsafe {
         let view = cbm_rust_statement_view(ctx);
-        let ops = &*view.ops;
-        Walker { ctx, view, ops }.bind_pattern(Node::from_root(pattern), ty);
+        Walker { ctx, view }.bind_pattern(Node::from_root(pattern), ty);
     }
 }
 
 /// # Safety
 /// The context and source tree must remain live through the statement.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_process_statement(
+pub(super) unsafe extern "C" fn cbm_rust_process_statement(
     ctx: *mut c_void,
     node: &RawNode,
 ) {
@@ -385,7 +394,6 @@ unsafe extern "C" fn cbm_rust_process_statement(
     // SAFETY: The caller lends the live context and tree for the statement walk.
     unsafe {
         let view = cbm_rust_statement_view(ctx);
-        let ops = &*view.ops;
-        Walker { ctx, view, ops }.statement(Node::from_root(node));
+        Walker { ctx, view }.statement(Node::from_root(node));
     }
 }

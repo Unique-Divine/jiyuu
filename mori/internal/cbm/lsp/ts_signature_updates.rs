@@ -1,6 +1,6 @@
 //! JSDoc and implicit return updates to registered routines.
 
-use std::ffi::{CStr, c_char, c_int, c_uint, c_void};
+use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr::{copy_nonoverlapping, null};
 use std::slice;
 
@@ -16,7 +16,9 @@ use crate::ts_member_lookup::cbm_type_substitute;
 use crate::ts_type_text::ffi::{
     cbm_type_func, cbm_type_type_param, mark_written,
 };
-use crate::ts_walk::{Overflow, walk_signature_declarations};
+use crate::ts_walk::{
+    Overflow, cbm_rust_ts_collect_children, walk_signature_declarations,
+};
 
 const MAX_PARAMS: usize = 16;
 
@@ -99,8 +101,6 @@ struct Input {
 
 #[repr(C)]
 struct Operations {
-    collect_children:
-        unsafe extern "C" fn(*mut Arena, RawNode, *mut c_uint) -> *mut RawNode,
     qualify: unsafe extern "C" fn(
         *mut Arena,
         *const c_char,
@@ -176,18 +176,16 @@ unsafe fn apply_signature(
             return;
         }
         let mut signature = (ops.read_signature)(row);
+        let return_types = [returns, null()];
         if !returns.is_null() && !cbm_type_is_unknown(returns) {
-            signature.returns = copy_to_arena(arena, &[returns, null()]);
+            mark_written(&return_types);
+            signature.returns = return_types.as_ptr();
         }
         if count > 0 {
-            let names = copy_to_arena(arena, &names[..=count]);
-            let types = copy_to_arena(arena, &types[..=count]);
-            (signature.names, signature.types) =
-                if names.is_null() || types.is_null() {
-                    (null(), null())
-                } else {
-                    (names, types)
-                };
+            mark_written(&names);
+            mark_written(&types);
+            signature.names = names.as_ptr();
+            signature.types = types.as_ptr();
         }
         let ty = cbm_type_func(
             arena.cast(),
@@ -211,7 +209,7 @@ unsafe extern "C" fn cbm_rust_ts_apply_jsdoc_signatures(
     // SAFETY: The caller keeps native state and the collected children alive through the pass.
     unsafe {
         let mut count = 0;
-        let nodes = (ops.collect_children)(input.arena, root, &mut count);
+        let nodes = cbm_rust_ts_collect_children(input.arena, root, &mut count);
         if count == 0 {
             return;
         }
@@ -243,7 +241,7 @@ unsafe extern "C" fn cbm_rust_ts_infer_implicit_returns(
     // SAFETY: Native entry points keep the input, registry rows, and trees live.
     unsafe {
         let mut count = 0;
-        let nodes = (ops.collect_children)(input.arena, root, &mut count);
+        let nodes = cbm_rust_ts_collect_children(input.arena, root, &mut count);
         if count == 0 {
             return;
         }
@@ -302,7 +300,6 @@ type ParseNodeType = unsafe extern "C" fn(*mut c_void, RawNode) -> Type;
 struct ShapeOperations {
     parse: ParseNodeType,
     new_type: ParseNodeType,
-    duplicate: unsafe extern "C" fn(*mut Arena, *const c_char) -> *mut c_char,
     add_alias: unsafe extern "C" fn(
         *mut TypeRegistry,
         *const c_char,
@@ -362,7 +359,7 @@ impl ShapeSweep<'_> {
                     {
                         (self.ops.qualify)(arena, self.input.module, value)
                     } else {
-                        (self.shapes.duplicate)(arena, value)
+                        cbm_arena_strndup(arena, value, bytes.len())
                     };
                 }
             }
@@ -489,7 +486,7 @@ unsafe extern "C" fn cbm_rust_ts_sweep_shapes(
     // SAFETY: The caller lends the root and native context for this pass.
     unsafe {
         let mut count = 0;
-        let nodes = (ops.collect_children)(input.arena, root, &mut count);
+        let nodes = cbm_rust_ts_collect_children(input.arena, root, &mut count);
         if count == 0 || input.module.is_null() {
             return;
         }
@@ -818,13 +815,14 @@ impl IndexedSignaturePass<'_> {
             let mut names = [null(); 16];
             let mut args = [null(); 16];
             let mut count = 0;
-            for param in params.named_children() {
+            for param in (0..params.named_child_count())
+                .filter_map(|i| params.named_child(i))
+            {
                 if count == names.len() - 1 {
                     break;
                 }
-                let Some(name) = param
-                    .field(c"name")
-                    .or_else(|| param.named_children().next())
+                let Some(name) =
+                    param.field(c"name").or_else(|| param.named_child(0))
                 else {
                     continue;
                 };

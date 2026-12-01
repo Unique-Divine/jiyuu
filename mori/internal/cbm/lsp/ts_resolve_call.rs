@@ -13,8 +13,7 @@ use crate::node_helpers::cbm_node_text;
 use crate::ts_member_lookup::cbm_type_substitute;
 use crate::ts_relater::{NAMED, TEMPLATE, ViewType};
 use crate::ts_symbols::{
-    Context as Symbols, cbm_rust_ts_exact_imported_function,
-    cbm_rust_ts_exact_same_module_function,
+    Context as Symbols, exact_imported_function, exact_same_module_function,
 };
 
 type Native = *mut c_void;
@@ -189,7 +188,9 @@ impl Context<'_> {
             let Some(args) = call.field(c"arguments") else {
                 return;
             };
-            for arg in args.named_children() {
+            for arg in
+                (0..args.named_child_count()).filter_map(|i| args.named_child(i))
+            {
                 if arg.is(c"member_expression") {
                     self.bound_method_reference(arg);
                 } else if arg.is(c"identifier") {
@@ -201,10 +202,7 @@ impl Context<'_> {
                     if !self.input.cross_file {
                         continue;
                     }
-                    let local = cbm_rust_ts_exact_same_module_function(
-                        self.symbols,
-                        name,
-                    );
+                    let local = exact_same_module_function(self.symbols, name);
                     if !local.is_null() {
                         self.resolved(
                             local,
@@ -215,8 +213,7 @@ impl Context<'_> {
                         );
                         continue;
                     }
-                    let imported =
-                        cbm_rust_ts_exact_imported_function(self.symbols, name);
+                    let imported = exact_imported_function(self.symbols, name);
                     if !imported.is_null() {
                         if self.symbols.alias(name) != name {
                             self.resolved(
@@ -353,7 +350,7 @@ impl Context<'_> {
                 return;
             };
             if function.is(c"await_expression") {
-                function = function.named_children().next().unwrap_or(function);
+                function = function.named_child(0).unwrap_or(function);
             }
             let args = call.field(c"arguments").unwrap_or(RawNode::NULL);
             if function.is(c"member_expression") {
@@ -602,7 +599,7 @@ impl Context<'_> {
         // SAFETY: C lends the live syntax tree, registry, and resolver arena.
         unsafe {
             let tag = if element.is(c"jsx_element") {
-                element.named_children().next().unwrap_or(element)
+                element.named_child(0).unwrap_or(element)
             } else {
                 element
             };

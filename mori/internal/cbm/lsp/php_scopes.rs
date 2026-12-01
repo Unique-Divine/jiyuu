@@ -17,9 +17,16 @@ use crate::php_resolver::native::{PhpContext, cbm_php_node_text};
 use crate::php_type_node::cbm_php_parse_type_node;
 
 unsafe extern "C" {
-    fn cbm_scope_push(arena: *mut Arena, parent: *mut c_void) -> *mut c_void;
+    pub(super) fn cbm_scope_push(
+        arena: *mut Arena,
+        parent: *mut c_void,
+    ) -> *mut c_void;
     fn cbm_scope_lookup(scope: *const c_void, name: *const c_char) -> Type;
-    fn cbm_scope_bind(scope: *mut c_void, name: *const c_char, ty: Type);
+    pub(super) fn cbm_scope_bind(
+        scope: *mut c_void,
+        name: *const c_char,
+        ty: Type,
+    );
     fn cbm_arena_strndup(
         arena: *mut c_void,
         text: *const c_char,
@@ -216,16 +223,8 @@ pub(crate) unsafe extern "C" fn cbm_php_process_function_scope(
 }
 
 /// # Safety
-/// C lends a live PHP LSP context and a node parsed from its source.
-#[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn cbm_php_process_class_scope(
-    ctx: *mut PhpContext,
-    node: &RawNode,
-) {
-    if node.is_null() {
-        return;
-    }
-    let node = unsafe { Node::from_root(node) };
+/// The PHP resolver context must stay live for the walk of its class node.
+pub(crate) unsafe fn process_class_scope(ctx: *mut PhpContext, node: Node<'_>) {
     let Some(name) = node.field(c"name") else {
         return;
     };
