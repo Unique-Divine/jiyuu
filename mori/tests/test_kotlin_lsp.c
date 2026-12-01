@@ -4388,6 +4388,9 @@ TEST(ktlsp_cross_definition_regression) {
     ASSERT_NOT_NULL(fields);
     ASSERT_EQ(4, actual.type_count);
     ASSERT_EQ(3, actual.func_count);
+    ASSERT_STR_EQ("demo.make", actual.funcs[0].qualified_name);
+    ASSERT_STR_EQ("demo.Box.read", actual.funcs[1].qualified_name);
+    ASSERT_STR_EQ("demo.Box.Box", actual.funcs[2].qualified_name);
     const CBMRegisteredType *box = cbm_registry_lookup_type(&actual, "demo.Box");
     ASSERT_NOT_NULL(box);
     ASSERT_NOT_NULL(box->embedded_types);
@@ -4722,6 +4725,10 @@ TEST(ktlsp_call_dispatch_regression) {
         }
         if (cases[i].target) {
             ASSERT_TRUE(calls.count > 0);
+            if (strcmp(cases[i].expression, "Box().read()") == 0) {
+                ASSERT_EQ(2, calls.count);
+                ASSERT_STR_EQ("demo.Box", calls.items[0].callee_qn);
+            }
             ASSERT_STR_EQ(cases[i].target, calls.items[calls.count - 1].callee_qn);
             ASSERT_TRUE(cbm_type_equal(i == 1 ? box : answer, got_type));
         } else {
@@ -4834,9 +4841,13 @@ TEST(ktlsp_bare_call_regression) {
         ASSERT_EQ(cases[i].target != NULL, calls.count);
         if (calls.count) {
             const CBMResolvedCall *row = &calls.items[0];
+            ASSERT_STR_EQ("demo.check", row->caller_qn);
             ASSERT_STR_EQ(cases[i].target, row->callee_qn);
+            ASSERT_NULL(row->callee_sig);
             ASSERT_STR_EQ(cases[i].strategy, row->strategy);
             ASSERT_STR_EQ(cases[i].alias ? name : NULL, row->reason);
+            ASSERT_EQ(CBM_RESOLVED_INVOCATION, row->kind);
+            ASSERT_EQ(CBM_SOURCE_ORIGIN_RAW, row->source_origin);
             ASSERT_TRUE(cases[i].confidence == row->confidence);
             ASSERT_EQ(start, row->site_start_byte);
             ASSERT_EQ(end, row->site_end_byte);
