@@ -393,6 +393,7 @@ void cbm_kotlin_append_delegate_binding(KotlinLSPContext *ctx,
 
 void cbm_kotlin_append_delegate_binding(KotlinLSPContext *ctx,
                                         const CBMKotlinDelegateBinding *input) {
+    CBM_MSAN_WRITTEN(input, sizeof(*input));
     if (ctx->delegate_count >= ctx->delegate_cap) {
         int new_cap = ctx->delegate_cap == 0 ? 8 : ctx->delegate_cap * 2;
         CBMKotlinDelegateBinding *grown = (CBMKotlinDelegateBinding *)cbm_arena_alloc(
