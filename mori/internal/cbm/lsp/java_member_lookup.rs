@@ -13,7 +13,6 @@ use crate::native_type_registry::{
 struct TypeMembers {
     field_names: *const *const c_char,
     field_types: *const Type,
-    _super_qn: *const c_char,
     embedded: *const *const c_char,
 }
 

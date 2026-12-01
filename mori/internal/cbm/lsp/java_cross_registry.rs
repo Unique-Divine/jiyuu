@@ -14,7 +14,6 @@ use crate::native_type_registry::{
 #[repr(C)]
 struct DefinitionKind {
     label: *const c_char,
-    _jvm: bool,
     language: c_int,
 }
 

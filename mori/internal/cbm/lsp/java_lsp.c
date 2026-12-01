@@ -48,7 +48,6 @@
 /* Forward declarations ─────────────────────────────────────────────── */
 
 static char *java_node_text(JavaLSPContext *ctx, TSNode node);
-static const CBMType *box_primitive(CBMArena *a, const char *prim);
 
 /* ── Built-in primitive table ─────────────────────────────────────── */
 
@@ -72,12 +71,6 @@ static const char *JAVA_FALLBACK_PACKAGES[] = {
 
 static const char *JAVA_PRIMITIVES[] = {"boolean", "byte",  "char",   "short", "int",
                                         "long",    "float", "double", "void",  NULL};
-
-static const char *JAVA_BOXED[] = {"java.lang.Boolean",   "java.lang.Byte",
-                                   "java.lang.Character", "java.lang.Short",
-                                   "java.lang.Integer",   "java.lang.Long",
-                                   "java.lang.Float",     "java.lang.Double",
-                                   "java.lang.Void",      NULL};
 
 /* Auto-imported java.lang single-type names. The JLS §7.5.5 says all classes
  * in java.lang are imported on demand into every compilation unit. */
@@ -135,24 +128,6 @@ static const char *JAVA_LANG_TYPES[] = {"Object",
 
 static char *java_node_text(JavaLSPContext *ctx, TSNode node) {
     return cbm_node_text(ctx->arena, node, ctx->source);
-}
-
-/* Map primitive name → boxed wrapper QN. */
-static const CBMType *box_primitive(CBMArena *a, const char *prim) {
-    if (!prim)
-        return cbm_type_unknown();
-    static const char *map[][2] = {
-        {"boolean", "java.lang.Boolean"}, {"byte", "java.lang.Byte"},
-        {"char", "java.lang.Character"},  {"short", "java.lang.Short"},
-        {"int", "java.lang.Integer"},     {"long", "java.lang.Long"},
-        {"float", "java.lang.Float"},     {"double", "java.lang.Double"},
-        {"void", "java.lang.Void"},
-    };
-    for (size_t i = 0; i < sizeof(map) / sizeof(map[0]); i++) {
-        if (strcmp(prim, map[i][0]) == 0)
-            return cbm_type_named(a, map[i][1]);
-    }
-    return cbm_type_unknown();
 }
 
 /* ── Initialization ───────────────────────────────────────────────── */
@@ -233,7 +208,6 @@ JavaEnclosingClasses cbm_java_enclosing_classes(JavaLSPContext *ctx) {
 
 /* ── Type-AST → CBMType ───────────────────────────────────────────── */
 
-static const CBMType *parse_type_arguments(JavaLSPContext *ctx, TSNode targs_node);
 
 const char *cbm_java_type_node_text(JavaLSPContext *ctx, const TSNode *node);
 bool cbm_java_type_is_registered(const JavaLSPContext *ctx, const char *name);
@@ -250,16 +224,6 @@ bool cbm_java_type_is_registered(const JavaLSPContext *ctx, const char *name) {
 
 const char *cbm_java_named_type_name(const CBMType *type) {
     return type && type->kind == CBM_TYPE_NAMED ? type->data.named.qualified_name : NULL;
-}
-
-static const CBMType *parse_type_arguments(JavaLSPContext *ctx, TSNode targs_node) {
-    if (ts_node_is_null(targs_node))
-        return NULL;
-    if (strcmp(ts_node_type(targs_node), "type_arguments") != 0)
-        return NULL;
-    if (ts_node_named_child_count(targs_node) == 0)
-        return NULL;
-    return java_parse_type_node(ctx, ts_node_named_child(targs_node, 0));
 }
 
 /* ── Type-name resolution (JLS §6.5) ──────────────────────────────── */
@@ -336,25 +300,6 @@ typedef struct {
     const int *import_kinds;
 } JavaLookupView;
 
-typedef struct {
-    const char *owner;
-    bool is_array;
-} JavaFieldReceiver;
-
-JavaFieldReceiver cbm_java_field_receiver(const CBMType *type);
-
-JavaFieldReceiver cbm_java_field_receiver(const CBMType *type) {
-    JavaFieldReceiver receiver = {0};
-    if (type) {
-        receiver.is_array = type->kind == CBM_TYPE_SLICE;
-        if (type->kind == CBM_TYPE_NAMED)
-            receiver.owner = type->data.named.qualified_name;
-        else if (type->kind == CBM_TYPE_TEMPLATE)
-            receiver.owner = type->data.template_type.template_name;
-    }
-    return receiver;
-}
-
 static JavaLookupView java_lookup_view(const JavaLSPContext *ctx) {
     return (JavaLookupView){
         .arena = ctx->arena,
@@ -383,7 +328,6 @@ JavaExpressionState cbm_java_expression_state(JavaLSPContext *ctx) {
 typedef struct {
     const char **field_names;
     const CBMType **field_types;
-    const char *super_qn;
     const char **embedded;
 } JavaTypeMembers;
 
@@ -399,7 +343,6 @@ JavaTypeMembers cbm_java_type_members(const CBMRegisteredType *row) {
     return (JavaTypeMembers){
         .field_names = row->field_names,
         .field_types = row->field_types,
-        .super_qn = row->embedded_types ? row->embedded_types[0] : NULL,
         .embedded = row->embedded_types,
     };
 }
@@ -423,41 +366,12 @@ const CBMRegisteredFunc *java_lookup_method(JavaLSPContext *ctx, const char *cla
                                   JAVA_LSP_MAX_INHERIT_HOPS);
 }
 
-/* A type declared in the project: the cross registrar and the own-file pass
- * stamp namespace_qn on every project type; the JDK seed leaves it NULL. */
-static bool java_is_project_type(const CBMRegisteredType *rt) {
-    return rt && rt->namespace_qn && rt->namespace_qn[0];
-}
-
 /* ── Method-invocation evaluation ─────────────────────────────────── */
 
-typedef struct {
-    const char *qn;
-    const CBMType *const *args;
-    int arg_count;
-    bool is_template;
-} JavaMethodReceiver;
-
 const CBMType *cbm_java_method_signature(const CBMRegisteredFunc *function);
-JavaMethodReceiver cbm_java_method_receiver(const CBMType *type);
 
 const CBMType *cbm_java_method_signature(const CBMRegisteredFunc *function) {
     return function ? function->signature : NULL;
-}
-
-JavaMethodReceiver cbm_java_method_receiver(const CBMType *type) {
-    if (type && type->kind == CBM_TYPE_TEMPLATE) {
-        return (JavaMethodReceiver){
-            .qn = type->data.template_type.template_name,
-            .args = type->data.template_type.template_args,
-            .arg_count = type->data.template_type.arg_count,
-            .is_template = true,
-        };
-    }
-    if (type && type->kind == CBM_TYPE_NAMED) {
-        return (JavaMethodReceiver){.qn = type->data.named.qualified_name};
-    }
-    return (JavaMethodReceiver){0};
 }
 
 /* ── Statement processing — bind into scope ───────────────────────── */
@@ -473,17 +387,6 @@ JavaStatementState cbm_java_statement_state(JavaLSPContext *ctx);
 JavaStatementState cbm_java_statement_state(JavaLSPContext *ctx) {
     return (JavaStatementState){ctx->arena, &ctx->current_scope, &ctx->statement_depth};
 }
-
-#ifdef CBM_ENABLE_TEST_SEAMS
-extern void cbm_java_resolve_calls_in_node(JavaLSPContext *ctx, const TSNode *node);
-void cbm_java_process_block_child_c(JavaLSPContext *ctx, const TSNode *node);
-
-void cbm_java_process_block_child_c(JavaLSPContext *ctx, const TSNode *node) {
-    cbm_ffi_ts_node_written(node);
-    java_process_statement(ctx, *node);
-    cbm_java_resolve_calls_in_node(ctx, node);
-}
-#endif
 
 /* ── Top-level walk ───────────────────────────────────────────────── */
 
@@ -512,18 +415,6 @@ JavaWalkView cbm_java_walk_view(JavaLSPContext *ctx) {
         .class_short = &ctx->enclosing_class_short,
     };
 }
-
-#ifdef CBM_ENABLE_TEST_SEAMS
-extern void cbm_java_walk_file(JavaLSPContext *ctx, const JavaWalkView *view, const TSNode *root);
-void java_lsp_process_file_c(JavaLSPContext *ctx, TSNode root);
-
-void java_lsp_process_file_c(JavaLSPContext *ctx, TSNode root) {
-    if (ts_node_is_null(root))
-        return;
-    const JavaWalkView view = cbm_java_walk_view(ctx);
-    cbm_java_walk_file(ctx, &view, &root);
-}
-#endif
 
 /* ── Call-edge resolution ─────────────────────────────────────────── */
 
@@ -562,7 +453,6 @@ typedef struct {
     const char **embedded;
     bool is_interface;
     bool is_alias;
-    bool is_project;
     const char *namespace_qn;
 } JavaDispatchType;
 
@@ -588,7 +478,6 @@ JavaDispatchType cbm_java_dispatch_type(const CBMRegisteredType *row) {
         .embedded = row->embedded_types,
         .is_interface = row->is_interface,
         .is_alias = row->alias_of != NULL,
-        .is_project = java_is_project_type(row),
         .namespace_qn = row->namespace_qn,
     };
 }
@@ -655,17 +544,6 @@ JavaDispatchView cbm_java_dispatch_view(JavaLSPContext *ctx) {
     };
 }
 
-/* ── Lambda body callback ─────────────────────────────────────────── */
-
-#ifdef CBM_ENABLE_TEST_SEAMS
-void cbm_java_resolve_lambda_body_c(JavaLSPContext *ctx, const TSNode *node);
-
-void cbm_java_resolve_lambda_body_c(JavaLSPContext *ctx, const TSNode *node) {
-    cbm_ffi_ts_node_written(node);
-    cbm_java_resolve_calls_in_node(ctx, node);
-}
-#endif
-
 /* ── Call walker ──────────────────────────────────────────────────── */
 
 typedef struct {
@@ -679,15 +557,6 @@ JavaCallWalkState cbm_java_call_walk_state(JavaLSPContext *ctx);
 JavaCallWalkState cbm_java_call_walk_state(JavaLSPContext *ctx) {
     return (JavaCallWalkState){ctx->arena, &ctx->current_scope, &ctx->walk_depth};
 }
-
-#ifdef CBM_ENABLE_TEST_SEAMS
-void cbm_java_process_walk_statement_c(JavaLSPContext *ctx, const TSNode *node);
-
-void cbm_java_process_walk_statement_c(JavaLSPContext *ctx, const TSNode *node) {
-    cbm_ffi_ts_node_written(node);
-    java_process_statement(ctx, *node);
-}
-#endif
 
 /* ── File-defs registration ───────────────────────────────────────── */
 
@@ -1008,7 +877,6 @@ void cbm_java_register_lsp_defs(CBMArena *arena, CBMTypeRegistry *reg, const CBM
  * Java->Kotlin calls, and dropping them here would silently lose those edges. */
 typedef struct {
     const char *label;
-    bool jvm;
     int language;
 } JavaCrossDefKind;
 
@@ -1034,7 +902,6 @@ JavaCrossDefKind cbm_java_cross_def_kind(const CBMLSPDef *defs, int index) {
     const CBMLSPDef *def = &defs[index];
     return (JavaCrossDefKind){
         .label = def->label,
-        .jvm = def->lang == CBM_LANG_JAVA || def->lang == CBM_LANG_KOTLIN,
         .language = def->lang,
     };
 }

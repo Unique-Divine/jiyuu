@@ -68,7 +68,6 @@ struct DispatchType {
     embedded: *const *const c_char,
     is_interface: bool,
     is_alias: bool,
-    _is_project: bool,
     namespace: *const c_char,
 }
 
