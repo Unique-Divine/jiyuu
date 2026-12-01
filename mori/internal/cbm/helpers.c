@@ -2416,10 +2416,15 @@ static char *gql_decode_literal(CBMArena *a, const char *text, size_t len, bool 
         return buf;
     }
     size_t n = 0;
+    size_t segment_end = 0;
     for (size_t i = 0; i < len; i++) {
         char c = buf[i];
         if (is_template && c == '$' && buf[i + SKIP_ONE] == '{') {
-            size_t end = (size_t)(cbm_service_pattern_js_interpolation_end(buf + i) - buf);
+            if (i >= segment_end) {
+                segment_end = i + strnlen(buf + i, len - i);
+            }
+            size_t end = (size_t)(cbm_service_pattern_js_interpolation_end(
+                                      buf + i, segment_end - i) - buf);
             memmove(buf + n, buf + i, end - i);
             n += end - i;
             i = end - SKIP_ONE;

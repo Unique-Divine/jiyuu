@@ -438,7 +438,7 @@ fn websocket_direction(
 fn java_channel<'source>(
     node: Node<'_>,
     source: &'source [u8],
-    owner: Option<&'source [u8]>,
+    owner: impl FnOnce() -> Option<&'source [u8]>,
 ) -> Option<Channel<'source>> {
     let name = field_text(node, c"name", source)?;
     match (node.kind().to_bytes(), name) {
@@ -450,12 +450,12 @@ fn java_channel<'source>(
             })
         }
         (b"method_invocation", b"sendText" | b"sendObject" | b"sendBinary") => {
-            Some(websocket(owner, Emit))
+            Some(websocket(owner(), Emit))
         }
         (
             b"marker_annotation" | b"annotation",
             b"OnMessage" | b"OnOpen" | b"OnClose",
-        ) => Some(websocket(owner, Listen)),
+        ) => Some(websocket(owner(), Listen)),
         (b"marker_annotation" | b"annotation", b"MessageMapping") => {
             Some(Channel {
                 name: channel_argument(node, source, &[])
@@ -644,8 +644,10 @@ unsafe extern "C" fn mori_extract_channels(
                     b"method_invocation" | b"annotation" | b"marker_annotation"
                 ) =>
             {
-                owner = enclosing_function(node, source);
-                java_channel(node, source, owner)
+                java_channel(node, source, || {
+                    owner = enclosing_function(node, source);
+                    owner
+                })
             }
             lang::CSHARP if kind == c"invocation_expression" => {
                 csharp_channel(node, source)
