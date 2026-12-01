@@ -1421,6 +1421,118 @@ TEST(cslsp_using_after_many_namespace_blocks) {
     PASS();
 }
 
+typedef struct {
+    const char *callee;
+    const char *strategy;
+    float confidence;
+    const char *site;
+} CSExpectedNameCall;
+
+static int cs_assert_name_calls(const CBMResolvedCallArray *out, const char *source,
+                                const CSExpectedNameCall *expected, int count) {
+    ASSERT_EQ(count, out->count);
+    for (int i = 0; i < count; i++) {
+        const CBMResolvedCall *row = &out->items[i];
+        const char *site = strstr(source, expected[i].site);
+        ASSERT_NOT_NULL(site);
+        ASSERT_STR_EQ("test.main.Caller.Run", row->caller_qn);
+        ASSERT_STR_EQ(expected[i].callee, row->callee_qn);
+        ASSERT_STR_EQ(expected[i].strategy, row->strategy);
+        ASSERT_TRUE(row->confidence == expected[i].confidence);
+        ASSERT_EQ(CBM_RESOLVED_INVOCATION, row->kind);
+        ASSERT_EQ(CBM_SOURCE_ORIGIN_RAW, row->source_origin);
+        const uint32_t start = (uint32_t)(site - source);
+        ASSERT_EQ(start, row->site_start_byte);
+        ASSERT_EQ(start + (uint32_t)strlen(expected[i].site), row->site_end_byte);
+        ASSERT_STR_EQ(NULL, row->reason);
+        ASSERT_STR_EQ(NULL, row->callee_sig);
+    }
+    PASS();
+}
+
+TEST(cslsp_name_lookup_occurrences) {
+    static const char source[] =
+        "using Default;\n"
+        "using Numeric = global::System.Int32;\n"
+        "namespace Client {\n"
+        "    using Preferred;\n"
+        "    class Caller {\n"
+        "        void Run(Choice choice, Missing missing) {\n"
+        "            choice.Hit();\n"
+        "            Numeric.Parse(\"7\");\n"
+        "            missing.Hit();\n"
+        "        }\n"
+        "    }\n"
+        "}\n";
+    /* The local registry has no Choice, and the namespace-body using wins
+     * over both the global type and the compilation-unit using in cross lookup. */
+    static const CSExpectedNameCall expected_local[] = {
+        {"Choice.Hit", "cs_method_typed_unindexed", 0.55f, "choice.Hit()"},
+        {"System.Int32.Parse", "cs_static_typed", 0.95f, "Numeric.Parse(\"7\")"},
+        {"Missing.Hit", "cs_method_typed_unindexed", 0.55f, "missing.Hit()"},
+    };
+    static const CSExpectedNameCall expected_cross[] = {
+        {"other.preferred.Choice.Hit", "cs_method_typed", 0.95f, "choice.Hit()"},
+        {"System.Int32.Parse", "cs_static_typed", 0.95f, "Numeric.Parse(\"7\")"},
+        {"Missing.Hit", "cs_method_typed_unindexed", 0.55f, "missing.Hit()"},
+    };
+    CBMFileResult *local = extract_cs(source);
+    ASSERT_NOT_NULL(local);
+    ASSERT_EQ(0, cs_assert_name_calls(&local->resolved_calls, source, expected_local, 3));
+    cbm_free_result(local);
+
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMLSPDef defs[] = {
+        {.qualified_name = "other.default.Choice", .short_name = "Choice", .label = "Class",
+         .def_module_qn = "other.default", .namespace_name = "Default", .lang = CBM_LANG_CSHARP},
+        {.qualified_name = "other.global.Choice", .short_name = "Choice", .label = "Class",
+         .def_module_qn = "other.global", .namespace_name = "", .lang = CBM_LANG_CSHARP},
+        {.qualified_name = "other.preferred.Choice", .short_name = "Choice", .label = "Class",
+         .def_module_qn = "other.preferred", .namespace_name = "Preferred", .lang = CBM_LANG_CSHARP},
+        {.qualified_name = "other.preferred.Choice.Hit", .short_name = "Hit", .label = "Method",
+         .receiver_type = "other.preferred.Choice", .lang = CBM_LANG_CSHARP},
+    };
+    const int def_count = sizeof(defs) / sizeof(defs[0]);
+    CBMTypeRegistry *shared = cbm_cs_build_cross_registry(&arena, defs, def_count);
+    ASSERT_NOT_NULL(shared);
+    CBMResolvedCallArray shared_calls = {0}, per_file_calls = {0};
+    cbm_run_cs_lsp_cross_with_registry(&arena, source, sizeof(source) - 1, "test.main", shared,
+                                      NULL, 0, NULL, &shared_calls);
+    cbm_run_cs_lsp_cross(&arena, source, sizeof(source) - 1, "test.main", defs, def_count, NULL, 0,
+                        NULL, &per_file_calls);
+    ASSERT_EQ(0, cs_assert_name_calls(&shared_calls, source, expected_cross, 3));
+    ASSERT_EQ(0, cs_assert_name_calls(&per_file_calls, source, expected_cross, 3));
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+TEST(cslsp_normalized_type_names) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    cbm_registry_add_type(&registry, (CBMRegisteredType){
+        .qualified_name = "project.Outer", .short_name = "Outer", .namespace_qn = "Lib",
+    });
+    cbm_registry_add_type(&registry, (CBMRegisteredType){
+        .qualified_name = "project.Outer.Inner", .short_name = "Inner",
+    });
+    CSLSPContext ctx;
+    cs_lsp_init(&ctx, &arena, "", 0, &registry, "reader", NULL);
+    cs_lsp_add_using(&ctx, CBM_CS_USING_ALIAS, "Alias", "Lib.Outer", false);
+    for (int indexed = 0; indexed < 2; indexed++) {
+        ASSERT_STR_EQ("System.Int32", cs_resolve_type_name(&ctx, "int"));
+        ASSERT_STR_EQ("project.Outer", cs_resolve_type_name(&ctx, "global::Lib.Outer<int>"));
+        ASSERT_STR_EQ("project.Outer.Inner", cs_resolve_type_name(&ctx, "Alias::Inner"));
+        ASSERT_STR_EQ("Missing.Leaf", cs_resolve_type_name(&ctx, "::Missing::Leaf<int>"));
+        ASSERT_STR_EQ(NULL, cs_resolve_type_name(&ctx, ""));
+        cbm_registry_finalize(&registry);
+    }
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
 /* ── Suite ─────────────────────────────────────────────────── */
 
 SUITE(cs_lsp) {
@@ -1489,4 +1601,6 @@ SUITE(cs_lsp) {
     RUN_TEST(cslsp_global_namespace_types_are_not_partial_twins);
     RUN_TEST(cslsp_decl_namespace_global_needs_clean_parse);
     RUN_TEST(cslsp_using_after_many_namespace_blocks);
+    RUN_TEST(cslsp_name_lookup_occurrences);
+    RUN_TEST(cslsp_normalized_type_names);
 }
