@@ -3951,6 +3951,7 @@ TEST(jlsp_call_walk_regression) {
         const char *source;
         int depth;
         int call_count;
+        uint32_t repeated_call_starts[5];
         struct {
             const char *callee;
             const char *strategy;
@@ -4001,6 +4002,7 @@ TEST(jlsp_call_walk_regression) {
          .calls = {{"fixture.Box.observe", "lsp_method_ref", "observe", 0.90f, NULL, CBM_RESOLVED_CALL_REFERENCE}}},
         {.source = "class Subject { void run(Target e) { try { e.hit(); } catch (Fault e) { e.failed(); } e.hit(); } }",
          .call_count = 3,
+         .repeated_call_starts = {43, 72, 86},
          .calls = {{"fixture.Target.hit", "lsp_type_dispatch", "e.hit()", 0.95f, NULL, 0},
                    {"fixture.Fault.failed", "lsp_type_dispatch", "e.failed()", 0.95f, NULL, 0},
                    {"fixture.Target.hit", "lsp_type_dispatch", "e.hit()", 0.95f, NULL, 0}}},
@@ -4059,6 +4061,8 @@ TEST(jlsp_call_walk_regression) {
                 call->confidence != cases[i].calls[j].confidence ||
                 call->kind != cases[i].calls[j].kind || call->callee_sig ||
                 call->source_origin != CBM_SOURCE_ORIGIN_RAW ||
+                (cases[i].repeated_call_starts[j] &&
+                 call->site_start_byte != cases[i].repeated_call_starts[j]) ||
                 call->site_end_byte > len || call->site_end_byte < call->site_start_byte ||
                 call->site_end_byte - call->site_start_byte != site_len ||
                 memcmp(source + call->site_start_byte, site, site_len) != 0) {
@@ -5218,6 +5222,7 @@ TEST(jlsp_cross_defs_regression) {
     };
     const char *callees[] = {"fixture.Widget.ping", "fixture.Widget.pong", "fixture.Widget.ping"};
     const char *sites[] = {"w.ping()", "w.pong(1)", "w.ping()"};
+    const uint32_t site_starts[] = {34, 44, 55};
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
     ASSERT(ts_parser_set_language(parser, tree_sitter_java()));
@@ -5285,9 +5290,8 @@ TEST(jlsp_cross_defs_regression) {
                 call->confidence != 0.95f || call->reason || call->callee_sig ||
                 call->kind != CBM_RESOLVED_INVOCATION ||
                 call->source_origin != CBM_SOURCE_ORIGIN_RAW ||
-                call->site_end_byte > len || call->site_end_byte < call->site_start_byte ||
-                call->site_end_byte - call->site_start_byte != strlen(sites[j]) ||
-                memcmp(source + call->site_start_byte, sites[j], strlen(sites[j])) != 0) {
+                call->site_start_byte != site_starts[j] ||
+                call->site_end_byte != site_starts[j] + strlen(sites[j])) {
                 printf("\n  Java cross-defs case %zu call %d differed\n", i, j);
                 failed++;
             }
