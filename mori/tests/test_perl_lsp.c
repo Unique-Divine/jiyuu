@@ -34,10 +34,6 @@
 
 /* ── Helpers (mirror test_php_lsp.c) ───────────────────────────── */
 
-static bool perl_str_eq(const char *a, const char *b) {
-    return a == b || (a && b && strcmp(a, b) == 0);
-}
-
 static CBMFileResult *extract_perl_at(const char *source, const char *path) {
     return cbm_extract_file(source, (int)strlen(source), CBM_LANG_PERL, "test", path, 0, NULL,
                             NULL);
@@ -575,15 +571,6 @@ TEST(perllsp_repeated_inherited_method_calls_join_by_exact_site) {
 }
 
 /* ── Package lookup (Rust package index) ───────────────────────── */
-
-static void perl_print_resolved(const char *side, const CBMFileResult *r) {
-    for (int i = 0; i < r->resolved_calls.count; i++) {
-        const CBMResolvedCall *rc = &r->resolved_calls.items[i];
-        printf("    %s %s -> %s [%s %.2f] %u:%u\n", side, rc->caller_qn ? rc->caller_qn : "(null)",
-               rc->callee_qn ? rc->callee_qn : "(null)", rc->strategy ? rc->strategy : "(null)",
-               rc->confidence, rc->site_start_byte, rc->site_end_byte);
-    }
-}
 
 /* Drop the fixture module prefix so expectations stay short. */
 static const char *perl_short_qn(const char *qn) {
