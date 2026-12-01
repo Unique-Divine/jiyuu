@@ -34016,10 +34016,9 @@ static int check_semantic_fixture(sqlite3 *full, sqlite3 *db, const char *name, 
                               "printf('%!.26g',p), evidence FROM doc_link_candidates ORDER BY 1, 2, 3, 6",
                               &docs, &digest));
     ASSERT_EQ(docs, 6);
-    /* Sorted C rows matched Rust on x64 and arm64. Doc-only keeps the same
-     * vectors and candidates without the edges.
-     * https://github.com/Unique-Divine/jiyuu/actions/runs/46364374971 */
-    ASSERT_EQ(digest, doc_only ? UINT64_C(0x9afb5ea833dd1e62) : UINT64_C(0xbd6c127ff4999992));
+    /* The project prefix is excluded from the semantic tokens. Doc-only
+     * keeps the same vectors and candidates without the edges. */
+    ASSERT_EQ(digest, doc_only ? UINT64_C(0xe9e9a747d249f1fa) : UINT64_C(0xc86761e3fd386a38));
     printf("  semantic regression %s passed: %d edges, %d function vectors, %d token vectors, %d doc candidates\n",
            name, edges, vectors, tokens, docs);
     return 0;
@@ -34041,23 +34040,32 @@ TEST(pipeline_semantic_real_inputs) {
         {"Go corpus doc only", CBM_MODE_FAST, NULL},
     };
     cbm_store_t *full = NULL;
-    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    int rc = 0;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]) && rc == 0; i++) {
         char path[512];
         snprintf(path, sizeof(path), "%s/semantic%zu.db", tmp, i);
-        ASSERT_EQ(index_semantic_fixture(tmp, path, cases[i].mode, cases[i].batch), 0);
+        rc = index_semantic_fixture(tmp, path, cases[i].mode, cases[i].batch);
+        if (rc != 0) {
+            break;
+        }
         cbm_store_t *store = cbm_store_open_path(path);
-        ASSERT_NOT_NULL(store);
+        if (!store) {
+            printf("  could not open semantic fixture store %s\n", path);
+            rc = -1;
+            break;
+        }
         if (!full) {
             full = store;
         }
-        ASSERT_EQ(check_semantic_fixture(cbm_store_get_db(full), cbm_store_get_db(store),
-                                          cases[i].name, cases[i].mode == CBM_MODE_FAST), 0);
+        rc = check_semantic_fixture(cbm_store_get_db(full), cbm_store_get_db(store),
+                                    cases[i].name, cases[i].mode == CBM_MODE_FAST);
         if (store != full) {
             cbm_store_close(store);
         }
     }
     cbm_store_close(full);
     th_rmtree(tmp);
+    ASSERT_EQ(rc, 0);
     PASS();
 }
 

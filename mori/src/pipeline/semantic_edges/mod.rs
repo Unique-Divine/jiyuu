@@ -9,12 +9,13 @@ mod tokens;
 use self::{
     diagnostics::{dump_corpus, hash_tokens},
     native::{
-        Buffer, Corpus, DIM, Function, Graph, c_pointer,
+        Buffer, Corpus, DIM, Function, Graph, c_pointer, c_string,
         cbm_gbuf_store_token_vector, cbm_log, cbm_log_int, cbm_mem_budget,
         cbm_mem_charged, cbm_mem_phases_enabled, cbm_mem_release_to_os,
-        cbm_pipeline_doc_candidates_enabled, cbm_sem_ensure_ready,
-        cbm_sem_get_config, cbm_semantic_mem_mb, cbm_semantic_profile_end,
-        cbm_semantic_profile_start, env_value, run_chunks,
+        cbm_pipeline_doc_candidates_enabled, cbm_pipeline_project_name,
+        cbm_sem_ensure_ready, cbm_sem_get_config, cbm_semantic_mem_mb,
+        cbm_semantic_profile_end, cbm_semantic_profile_start, env_value,
+        run_chunks,
     },
     tokens::{
         PackedTokens, TokenPool, build_function_vectors, collect_signals,
@@ -223,6 +224,8 @@ unsafe extern "C" fn mori_semantic_edges(
         );
     }
     let graph = Graph(graph);
+    // SAFETY: the live pipeline owns its project name for the duration of this pass.
+    let project = unsafe { c_string(cbm_pipeline_project_name(pipeline)) };
     let workers = workers.max(1);
     let config = unsafe { cbm_sem_get_config() };
     let start = profile_start();
@@ -231,10 +234,11 @@ unsafe extern "C" fn mori_semantic_edges(
         .chain(graph.nodes(c"Method"))
         .collect();
     nodes.sort_unstable_by(|a, b| {
-        a.qn()
+        a.relative_qn(project)
             .unwrap_or(c"")
-            .cmp(b.qn().unwrap_or(c""))
-            .then(a.id().cmp(&b.id()))
+            .cmp(b.relative_qn(project).unwrap_or(c""))
+            .then_with(|| a.path().cmp(&b.path()))
+            .then_with(|| a.id().cmp(&b.id()))
     });
     let count = nodes.len();
     let Some(mut functions) =
@@ -274,7 +278,8 @@ unsafe extern "C" fn mori_semantic_edges(
     if batch < count {
         let start = profile_start();
         for batch in nodes.chunks(batch) {
-            let tokens = PackedTokens::new(&graph, batch, &mut pools, workers);
+            let tokens =
+                PackedTokens::new(&graph, project, batch, &mut pools, workers);
             hash_tokens(tokens.documents());
             tokens.add_to(&mut corpus);
             drop(tokens);
@@ -288,7 +293,8 @@ unsafe extern "C" fn mori_semantic_edges(
         for (nodes, functions) in
             nodes.chunks(batch).zip(functions.chunks_mut(batch))
         {
-            let tokens = PackedTokens::new(&graph, nodes, &mut pools, workers);
+            let tokens =
+                PackedTokens::new(&graph, project, nodes, &mut pools, workers);
             build_function_vectors(&graph, &corpus, functions, &tokens, workers);
             drop(tokens);
             unsafe { cbm_mem_release_to_os() };
@@ -296,7 +302,8 @@ unsafe extern "C" fn mori_semantic_edges(
         profile_end(c"2+4_tokenize_vectorize_batched", start, count);
     } else {
         let start = profile_start();
-        let tokens = PackedTokens::new(&graph, &nodes, &mut pools, workers);
+        let tokens =
+            PackedTokens::new(&graph, project, &nodes, &mut pools, workers);
         profile_end(c"2_tokenize_parallel", start, count);
         mem_mark(c"2_tokenize");
         let start = profile_start();

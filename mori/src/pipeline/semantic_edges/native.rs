@@ -276,6 +276,7 @@ unsafe extern "C" {
         len: c_int,
         idf: f32,
     ) -> c_int;
+    pub fn cbm_pipeline_project_name(pipeline: *const c_void) -> *const c_char;
     pub fn cbm_pipeline_doc_candidates_enabled(pipeline: *const c_void) -> bool;
     pub fn cbm_pipeline_set_doc_candidates(
         pipeline: *mut c_void,
@@ -383,7 +384,7 @@ pub(super) fn c_pointer(value: Option<&CStr>) -> *const c_char {
     value.map_or(ptr::null(), ffi_output::c_str)
 }
 
-unsafe fn c_string<'a>(value: *const c_char) -> Option<&'a CStr> {
+pub(super) unsafe fn c_string<'a>(value: *const c_char) -> Option<&'a CStr> {
     // SAFETY: callers supply a null pointer or a string valid for the returned borrow.
     (!value.is_null()).then(|| unsafe { CStr::from_ptr(value) })
 }
@@ -444,6 +445,19 @@ impl<'a> NodeRef<'a> {
     }
     pub fn qn(self) -> Option<&'a CStr> {
         unsafe { c_string(self.0.qualified_name) }
+    }
+    pub fn relative_qn(self, project: Option<&CStr>) -> Option<&'a CStr> {
+        let qn = self.qn()?;
+        let Some(relative) = project
+            .and_then(|project| {
+                qn.to_bytes_with_nul().strip_prefix(project.to_bytes())
+            })
+            .and_then(|suffix| suffix.strip_prefix(b"."))
+        else {
+            return Some(qn);
+        };
+        // SAFETY: the suffix retains the qualified name's original NUL terminator.
+        Some(unsafe { CStr::from_bytes_with_nul_unchecked(relative) })
     }
     pub fn label(self) -> Option<&'a CStr> {
         unsafe { c_string(self.0.label) }

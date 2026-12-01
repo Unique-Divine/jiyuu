@@ -35,6 +35,7 @@ jobs:
       python_tg: ${{ github.event_name == 'workflow_dispatch' || steps.paths.outputs.python_tg == 'true' }}
       mcp_manifest: ${{ github.event_name == 'workflow_dispatch' || steps.paths.outputs.mcp_manifest == 'true' }}
       mori: ${{ github.event_name == 'workflow_dispatch' || steps.paths.outputs.mori == 'true' }}
+      mori_makefile: ${{ steps.paths.outputs.mori_makefile }}
       jiyuu_mori: ${{ github.event_name == 'workflow_dispatch' || steps.paths.outputs.jiyuu_mori == 'true' }}
       mori_linked: ${{ github.event_name == 'workflow_dispatch' || steps.paths.outputs.mori_linked == 'true' }}
     steps:
@@ -151,6 +152,8 @@ jobs:
             - mori/**
             - .github/workflows/ci-test.yaml
             - justfile
+            mori_makefile:
+            - mori/Makefile.cbm
             jiyuu_mori:
             - mori/jiyuu-mori/**
             - mori/src/**/*.rs
@@ -607,6 +610,38 @@ jobs:
       - name: Reset compiler cache statistics
         if: needs.changes.outputs.mori == 'true'
         run: ccache --zero-stats
+      - name: Verify warm standalone C object reuse
+        if: github.event_name == 'pull_request' && matrix.arch == 'x64' && needs.changes.outputs.mori_makefile == 'true'
+        working-directory: mori
+        run: |
+          set -euo pipefail
+          scratch=$(mktemp -d "$RUNNER_TEMP/mori-standalone-cache.XXXXXX")
+          export CCACHE_DIR="$scratch/cache"
+          build_dir=build/c-standalone-cache
+          args=(-f Makefile.cbm -j "$(nproc)" "BUILD_DIR=$build_dir" 'CC=ccache gcc' 'CXX=ccache g++' cbm)
+          echo "Cold standalone build"
+          time make "${args[@]}"
+
+          # Keep vendored objects and rerun first-party compiles with a warm cache.
+          mv "$build_dir/standalone" "$scratch/cold-objects"
+          original="$scratch/main.c"
+          cp -p src/main.c "$original"
+          trap 'cp -p "$original" src/main.c' EXIT
+          printf '\nenum { MORI_STANDALONE_CACHE_PROBE = 1 };\n' >> src/main.c
+          ccache --zero-stats
+          echo "Warm standalone build with one changed source"
+          time make "${args[@]}"
+
+          read -r hits misses < <(ccache --print-stats | awk '
+            $1 == "direct_cache_hit" || $1 == "preprocessed_cache_hit" { hits += $2 }
+            $1 == "cache_miss" { misses = $2 }
+            END { print hits + 0, misses + 0 }
+          ')
+          objects=$(find "$build_dir/standalone" -type f -name '*.o' | wc -l)
+          printf 'First-party objects: %s. Cache hits: %s. Misses: %s.\n' "$objects" "$hits" "$misses"
+          test "$hits" -gt 0
+          test "$misses" -eq 1
+          test "$((hits + misses))" -eq "$objects"
       - name: Check native contracts and the parity harness
         if: needs.changes.outputs.mori == 'true'
         working-directory: mori
@@ -876,6 +911,7 @@ jobs:
           just mori-parity-ci \
             --bin-a "$scratch/codebase-memory-mcp" --bin-b "$PWD/target/debug/mori" \
             --profile --export-b rust --verify-export \
+            --allowlist "$PWD/mori/parity/allowlist-v0.13.1.jsonl" \
             --work "$scratch/w" --rt-prefix "$scratch/r"
           grep -E 'msg=pass\.route_nodes\.graphql routes=[1-9][0-9]* .*planner=rust writer=rust' \
             "$scratch"/w/b/cache/logs/.worker-log-*

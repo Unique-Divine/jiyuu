@@ -206,14 +206,19 @@ impl TokenPool {
         }
     }
 
-    fn node(&mut self, graph: &Graph, node: NodeRef<'_>) -> (usize, c_int) {
+    fn node(
+        &mut self,
+        graph: &Graph,
+        node: NodeRef<'_>,
+        project: Option<&CStr>,
+    ) -> (usize, c_int) {
         let base = self.packed.len();
         let props = node.props();
         let mut value = [0; 512];
         let calls = call_names(graph, node, true);
 
         self.text(node.name(), base);
-        self.text(node.qn(), base);
+        self.text(node.relative_qn(project), base);
         self.text(node.path(), base);
         for key in [c"signature", c"return_type", c"docstring"] {
             self.text(json_string(props, key, &mut value), base);
@@ -308,6 +313,7 @@ pub(super) struct PackedTokens {
 impl PackedTokens {
     pub fn new(
         graph: &Graph,
+        project: Option<&CStr>,
         nodes: &[NodeRef<'_>],
         pools: &mut [Mutex<TokenPool>],
         workers: c_int,
@@ -319,7 +325,7 @@ impl PackedTokens {
             16,
             |worker| pools[worker].lock().expect("semantic token pool"),
             |worker, pool, i, entry| {
-                let (offset, count) = pool.node(graph, nodes[i]);
+                let (offset, count) = pool.node(graph, nodes[i], project);
                 *entry = (worker, offset, count);
             },
         );
