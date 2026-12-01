@@ -3,7 +3,7 @@
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr;
 
-use crate::native_type_registry::{Arena, cbm_arena_alloc};
+use crate::native_type_registry::{Arena, cbm_arena_alloc, cbm_arena_strdup};
 use crate::php_resolver::native::PhpContext;
 
 pub(crate) const CLASS: c_int = 0;
@@ -23,7 +23,6 @@ struct UseTable {
 }
 
 unsafe extern "C" {
-    fn cbm_arena_strdup(arena: *mut Arena, text: *const c_char) -> *mut c_char;
     fn cbm_ffi_mark_written(address: *const c_void, size: usize);
     fn cbm_php_use_table(ctx: *const PhpContext) -> UseTable;
     fn cbm_php_write_use_table(ctx: *mut PhpContext, table: &UseTable);

@@ -5,7 +5,7 @@ use std::ptr::null;
 
 use crate::java_type_node::JavaContext;
 use crate::native_type_registry::{
-    Arena, TypeRegistry, cbm_registry_lookup_type,
+    Arena, TypeRegistry, cbm_arena_strdup, cbm_registry_lookup_type,
 };
 
 const NAME_CAPACITY: usize = 1024;
@@ -46,10 +46,6 @@ unsafe extern "C" {
         visitor: ShortTypeVisitor,
         data: *mut c_void,
     );
-    pub(crate) fn cbm_arena_strdup(
-        arena: *mut Arena,
-        name: *const c_char,
-    ) -> *mut c_char;
     fn cbm_ffi_mark_written(address: *const c_void, size: usize);
 }
 
@@ -110,7 +106,7 @@ impl TypeNameView {
             {
                 return None;
             }
-            Some(cbm_arena_strdup(self.arena, result))
+            Some(cbm_arena_strdup(self.arena.cast(), result))
         }
     }
 }
@@ -186,7 +182,7 @@ unsafe extern "C" fn cbm_java_resolve_type_name(
             }
         }
         if !cbm_registry_lookup_type(view.registry, name.as_ptr()).is_null() {
-            return cbm_arena_strdup(view.arena, name.as_ptr());
+            return cbm_arena_strdup(view.arena.cast(), name.as_ptr());
         }
 
         let mut found = ShortNameMatch { name, qn: null() };
@@ -199,6 +195,6 @@ unsafe extern "C" fn cbm_java_resolve_type_name(
         if found.qn.is_null() {
             return null();
         }
-        cbm_arena_strdup(view.arena, found.qn)
+        cbm_arena_strdup(view.arena.cast(), found.qn)
     }
 }

@@ -4,16 +4,12 @@ use std::ffi::{CStr, c_char};
 
 use crate::go_eval::native::{Type, TypeView, view_type};
 use crate::native_tree::{BorrowedNode as Node, RawNode, TreeCursor};
-use crate::native_type_registry::Arena;
+use crate::native_type_registry::{Arena, cbm_arena_strdup};
 use crate::php_field_storage::{Fields, add_field};
 use crate::php_names::cbm_php_scope_view;
 use crate::php_resolver::native::{PhpContext, cbm_php_node_text};
 use crate::php_scopes::variable_name;
 use crate::php_type_node::cbm_php_parse_type_node;
-
-unsafe extern "C" {
-    fn cbm_arena_strdup(arena: *mut Arena, name: *const c_char) -> *mut c_char;
-}
 
 #[derive(Clone, Copy)]
 struct Parameter {

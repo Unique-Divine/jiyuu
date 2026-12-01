@@ -11,7 +11,8 @@ use crate::go_eval::native::{
 use crate::native_scope::cbm_scope_lookup;
 use crate::native_tree::{BorrowedNode as Node, RawNode};
 use crate::native_type_registry::{
-    Arena, RegisteredFunc, cbm_arena_alloc, cbm_registry_lookup_func,
+    Arena, RegisteredFunc, cbm_arena_alloc, cbm_arena_strdup,
+    cbm_registry_lookup_func,
 };
 use crate::php_callable_sites::is_first_class_callable;
 use crate::php_doc_type::cbm_type_template;
@@ -55,7 +56,6 @@ pub(crate) unsafe fn template_value(ty: Type) -> Option<Type> {
 
 unsafe extern "C" {
     fn cbm_php_eval_depth(ctx: *mut PhpContext) -> *mut c_int;
-    fn cbm_arena_strdup(arena: *mut Arena, text: *const c_char) -> *mut c_char;
     fn cbm_php_first_short_function(
         ctx: *const PhpContext,
         name: *const c_char,

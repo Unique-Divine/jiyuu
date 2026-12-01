@@ -4,7 +4,7 @@ use std::ffi::{CStr, c_char, c_void};
 
 use crate::go_eval::native::{Type, cbm_type_builtin, cbm_type_named};
 use crate::native_tree::BorrowedNode as Node;
-use crate::native_type_registry::Arena;
+use crate::native_type_registry::{Arena, cbm_arena_strdup};
 use crate::php_body_walk::arguments;
 use crate::php_body_walk::cbm_php_visit_file_statement;
 use crate::php_names::{cbm_php_scope_view, php_resolve_class_name};
@@ -12,7 +12,6 @@ use crate::php_resolver::native::{PhpContext, cbm_php_node_text};
 use crate::php_scopes::variable_name;
 
 unsafe extern "C" {
-    fn cbm_arena_strdup(arena: *mut Arena, value: *const c_char) -> *mut c_char;
     fn cbm_scope_bind(scope: *mut c_void, name: *const c_char, ty: Type);
     fn cbm_scope_push(arena: *mut Arena, parent: *mut c_void) -> *mut c_void;
     fn cbm_php_set_scope(ctx: *mut PhpContext, scope: *mut c_void);

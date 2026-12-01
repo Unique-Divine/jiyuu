@@ -8,7 +8,7 @@ use crate::native_hash_table::{
     HashTable, cbm_ht_create, cbm_ht_get, cbm_ht_set,
 };
 use crate::native_type_registry::{
-    Arena, RegisteredFunc, TypeRegistry, cbm_arena_alloc,
+    Arena, RegisteredFunc, TypeRegistry, cbm_arena_alloc, cbm_arena_strdup,
     cbm_registry_lookup_type,
 };
 use crate::php_names::{cbm_arena_sprintf, cbm_php_scope_view};
@@ -39,7 +39,6 @@ pub(crate) struct Method {
 }
 
 unsafe extern "C" {
-    fn cbm_arena_strdup(arena: *mut Arena, text: *const c_char) -> *mut c_char;
     fn cbm_ffi_mark_written(address: *const c_void, size: usize);
     fn cbm_php_trait_index(ctx: *mut PhpContext) -> *mut TraitIndex;
     pub(crate) fn cbm_php_registry_func_count(reg: *const TypeRegistry)

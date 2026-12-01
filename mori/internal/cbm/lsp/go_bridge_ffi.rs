@@ -39,10 +39,6 @@ pub(super) struct ParseState {
 }
 
 unsafe extern "C" {
-    pub(super) fn cbm_arena_strdup(
-        arena: *mut Arena,
-        name: *const c_char,
-    ) -> *mut c_char;
     pub(super) fn cbm_ffi_mark_written(address: *const c_void, size: usize);
     pub(super) fn cbm_registry_init(reg: *mut TypeRegistry, arena: *mut Arena);
     pub(super) fn cbm_go_stdlib_register(

@@ -20,7 +20,8 @@ use crate::native_parser::{
 use crate::native_scope::cbm_scope_lookup_callable;
 use crate::native_tree::RawNode;
 use crate::native_type_registry::{
-    Arena, TypeRegistry, cbm_arena_alloc, cbm_registry_lookup_func,
+    Arena, TypeRegistry, cbm_arena_alloc, cbm_arena_strdup,
+    cbm_registry_lookup_func,
 };
 use crate::resolver::ResolveStatus;
 

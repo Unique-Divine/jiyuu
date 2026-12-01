@@ -5,7 +5,9 @@ use std::ptr;
 
 use crate::go_eval::native::cbm_type_named;
 use crate::native_tree::{BorrowedNode as Node, RawNode};
-use crate::native_type_registry::{Arena, TypeRegistry, cbm_arena_alloc};
+use crate::native_type_registry::{
+    Arena, TypeRegistry, cbm_arena_alloc, cbm_arena_strdup,
+};
 use crate::php_doc_class::{
     cbm_php_apply_class_doc, cbm_php_ast_parents, cbm_php_own_type,
     cbm_php_set_ast_parents,
@@ -21,7 +23,6 @@ use crate::php_resolver::native::{PhpContext, cbm_php_node_text};
 use crate::php_trait_uses::cbm_php_process_trait_use;
 
 unsafe extern "C" {
-    fn cbm_arena_strdup(arena: *mut Arena, text: *const c_char) -> *mut c_char;
     fn cbm_ffi_mark_written(address: *const c_void, size: usize);
     fn cbm_php_begin_trait_index(ctx: *mut PhpContext) -> *mut c_void;
     fn cbm_php_finish_trait_index(ctx: *mut PhpContext, previous: *mut c_void);
