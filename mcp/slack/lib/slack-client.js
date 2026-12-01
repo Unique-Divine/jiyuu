@@ -236,9 +236,9 @@ export async function checkTokenHealth(logger = console, options = {}) {
  * the loaded token differs.
  */
 export async function slackAPI(method, params = {}, options = {}) {
-  const { retryOnAuthFail = true, retryCount = 0, maxRetries = 3, logger = console, expectedToken } = options;
+  const { retryOnAuthFail = true, retryCount = 0, maxRetries = 3, logger = console, expectedToken, allowAutoRefresh = true } = options;
 
-  const creds = loadTokens(false, logger);
+  const creds = loadTokens(false, logger, { autoExtract: allowAutoRefresh });
   if (!creds) {
     throw new Error("No credentials available. Run bunx @uniquedivine/mcp-slack --setup or open Slack in Chrome.");
   }
@@ -249,7 +249,7 @@ export async function slackAPI(method, params = {}, options = {}) {
   }
 
   // Proactive token health check (non-blocking, only on first attempt)
-  if (retryCount === 0) {
+  if (allowAutoRefresh && retryCount === 0) {
     checkTokenHealth({ error: () => {} }).catch(() => {});
   }
 
@@ -323,7 +323,7 @@ export async function slackAPI(method, params = {}, options = {}) {
     }
 
     // Handle auth errors with auto-retry
-    if ((data.error === "invalid_auth" || data.error === "token_expired") && retryOnAuthFail && !isAutoRefreshAvailable()) {
+    if ((data.error === "invalid_auth" || data.error === "token_expired") && allowAutoRefresh && retryOnAuthFail && !isAutoRefreshAvailable()) {
       // Chrome auto-heal can't run here, so don't try it or record it as a
       // failure; point to the manual refresh instead.
       const err = new Error(`Slack auth failed (${data.error}). ${manualRefreshAdvice()}`);
@@ -337,7 +337,7 @@ export async function slackAPI(method, params = {}, options = {}) {
       err.next_action = manualRefreshAdvice();
       throw err;
     }
-    if ((data.error === "invalid_auth" || data.error === "token_expired") && retryOnAuthFail) {
+    if ((data.error === "invalid_auth" || data.error === "token_expired") && allowAutoRefresh && retryOnAuthFail) {
       logger.error?.("Token expired, attempting Chrome auto-extraction...");
       const attemptAt = new Date().toISOString();
       const chromeTokens = extractFromChrome();
