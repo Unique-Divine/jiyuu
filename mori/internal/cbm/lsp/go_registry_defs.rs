@@ -76,7 +76,7 @@ pub(crate) struct Operations {
 }
 
 unsafe extern "C" {
-    fn cbm_label_is_type_like(label: *const c_char) -> bool;
+    pub(super) fn cbm_label_is_type_like(label: *const c_char) -> bool;
 
 }
 
