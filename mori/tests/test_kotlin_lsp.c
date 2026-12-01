@@ -2862,6 +2862,7 @@ TEST(ktlsp_assignment_alias_regression) {
         CBMResolvedKind kind;
     } cases[] = {
         {.statement = "", .branch = true, .target = "demo.original"},
+        {.statement = "", .target = "demo.original"},
         {"ref = ::replacement", false, "demo.replacement", "lsp_kt_callable_ref",
          CBM_RESOLVED_CALL_REFERENCE},
         {"ref = replacement()", false, NULL, "lsp_kt_top_level", CBM_RESOLVED_INVOCATION},
@@ -2921,7 +2922,15 @@ TEST(ktlsp_assignment_alias_regression) {
             ASSERT_STR_EQ(cases[i].strategy, actual->strategy);
             ASSERT_EQ(cases[i].kind, actual->kind);
             ASSERT_TRUE(actual->confidence == 0.95f);
-            ASSERT_TRUE(actual->site_end_byte > actual->site_start_byte);
+            bool reference = actual->kind == CBM_RESOLVED_CALL_REFERENCE;
+            const char *site = reference ? "::replacement" : "replacement()";
+            const char *first = strstr(source, site);
+            ASSERT_NOT_NULL(first);
+            uint32_t offset = (uint32_t)(first - source);
+            ASSERT_EQ(offset + (reference ? 2u : 0u), actual->site_start_byte);
+            ASSERT_EQ(offset + strlen(site), actual->site_end_byte);
+            ASSERT_NULL(actual->callee_sig);
+            ASSERT_EQ(CBM_SOURCE_ORIGIN_RAW, actual->source_origin);
         }
         ts_tree_delete(tree);
     }
@@ -3213,6 +3222,18 @@ TEST(ktlsp_lambda_walk_regression) {
             ASSERT_STR_EQ(cases[i].targets[j], actual->callee_qn);
             ASSERT_EQ(CBM_RESOLVED_INVOCATION, actual->kind);
             ASSERT_TRUE(actual->site_end_byte > actual->site_start_byte);
+            const char *site = strstr(cases[i].lambda, "it.touch()");
+            if (site && strstr(site + sizeof("it.touch()") - 1, "it.touch()")) {
+                const char *expected_sites[] = {
+                    strstr(source, "it.touch()"), NULL,
+                };
+                expected_sites[1] = strstr(expected_sites[0] + sizeof("it.touch()") - 1,
+                                           "it.touch()");
+                ASSERT_LT(j, 2);
+                ASSERT_EQ((uint32_t)(expected_sites[j] - source), actual->site_start_byte);
+                ASSERT_EQ(actual->site_start_byte + sizeof("it.touch()") - 1,
+                          actual->site_end_byte);
+            }
         }
         ts_tree_delete(tree);
     }
@@ -3551,7 +3572,11 @@ TEST(ktlsp_single_property_regression) {
             ASSERT_STR_EQ("lsp_kt_callable_ref", actual->strategy);
             ASSERT_EQ(CBM_RESOLVED_CALL_REFERENCE, actual->kind);
             ASSERT_TRUE(actual->confidence == 0.95f);
-            ASSERT_TRUE(actual->site_end_byte > actual->site_start_byte);
+            const char *site = strstr(source, "::target");
+            ASSERT_NOT_NULL(site);
+            uint32_t offset = (uint32_t)(site - source);
+            ASSERT_EQ(offset + 2u, actual->site_start_byte);
+            ASSERT_EQ(offset + sizeof("::target") - 1, actual->site_end_byte);
         }
         ts_tree_delete(tree);
     }
@@ -3638,6 +3663,18 @@ TEST(ktlsp_if_expression_regression) {
             ASSERT_TRUE(actual->confidence == (method ? 0.90f : 0.95f));
             ASSERT_EQ(CBM_RESOLVED_INVOCATION, actual->kind);
             ASSERT_TRUE(actual->site_end_byte > actual->site_start_byte);
+            const char *site = strstr(statement, "first()");
+            if (site && strstr(site + sizeof("first()") - 1, "first()")) {
+                const char *expected_sites[] = {
+                    strstr(source, "first()"), NULL,
+                };
+                expected_sites[1] = strstr(expected_sites[0] + sizeof("first()") - 1,
+                                           "first()");
+                ASSERT_LT(j, 2);
+                ASSERT_EQ((uint32_t)(expected_sites[j] - source), actual->site_start_byte);
+                ASSERT_EQ(actual->site_start_byte + sizeof("first()") - 1,
+                          actual->site_end_byte);
+            }
         }
         ts_tree_delete(tree);
     }
@@ -4020,6 +4057,21 @@ TEST(ktlsp_call_walk_regression) {
                       actual->kind);
             ASSERT_TRUE(actual->confidence == (method ? 0.90f : 0.95f));
             ASSERT_TRUE(actual->site_end_byte > actual->site_start_byte);
+            const char *site = strstr(statement, "first()");
+            if (site && strstr(site + sizeof("first()") - 1, "first()")) {
+                const char *expected_sites[] = {
+                    strstr(source, "first()"), NULL,
+                };
+                expected_sites[1] = strstr(expected_sites[0] + sizeof("first()") - 1,
+                                           "first()");
+                const char *expected = j == 0 ? expected_sites[0]
+                                                   : j == 1 ? strstr(source, "second()")
+                                                            : expected_sites[1];
+                ASSERT_NOT_NULL(expected);
+                ASSERT_EQ((uint32_t)(expected - source), actual->site_start_byte);
+                ASSERT_EQ(actual->site_start_byte + strlen(j == 1 ? "second()" : "first()"),
+                          actual->site_end_byte);
+            }
         }
         ts_tree_delete(tree);
     }
@@ -4136,6 +4188,14 @@ TEST(ktlsp_function_body_regression) {
             ASSERT_EQ(CBM_RESOLVED_INVOCATION, actual->kind);
             ASSERT_TRUE(actual->confidence == confidence);
             ASSERT_TRUE(actual->site_end_byte > actual->site_start_byte);
+            const char *site = strcmp(target, "demo.first") == 0 ? "first()" :
+                               strcmp(target, "demo.second") == 0 ? "second()" : NULL;
+            if (site) {
+                const char *expected = strstr(source, site);
+                ASSERT_NOT_NULL(expected);
+                ASSERT_EQ((uint32_t)(expected - source), actual->site_start_byte);
+                ASSERT_EQ(actual->site_start_byte + strlen(site), actual->site_end_byte);
+            }
         }
         ts_tree_delete(tree);
     }
@@ -4293,6 +4353,13 @@ TEST(ktlsp_process_file_regression) {
             const CBMResolvedCall *actual = &calls.items[j];
             ASSERT_STR_EQ(cases[i].caller, actual->caller_qn);
             ASSERT_STR_EQ(cases[i].callee, actual->callee_qn);
+            const char *body = strstr(source, "fun run() { ");
+            ASSERT_NOT_NULL(body);
+            const char *site = body + sizeof("fun run() { ") - 1;
+            const char *end = strchr(site, ')');
+            ASSERT_NOT_NULL(end);
+            ASSERT_EQ((uint32_t)(site - source), actual->site_start_byte);
+            ASSERT_EQ((uint32_t)(end + 1 - source), actual->site_end_byte);
         }
         cbm_arena_destroy(&overlay);
         ts_tree_delete(tree);
