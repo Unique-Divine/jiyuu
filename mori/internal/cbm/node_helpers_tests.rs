@@ -3,13 +3,14 @@ use crate::native_parser::{
     RawTree, ts_parser_delete, ts_parser_new, ts_parser_parse_string,
     ts_parser_set_language, ts_tree_delete,
 };
-use crate::native_type_registry::Arena;
+use crate::native_type_registry::{Arena, cbm_arena_alloc};
 use std::ptr::{NonNull, null, null_mut};
 
 unsafe extern "C" {
     fn cbm_result_alloc() -> *mut ExtractResult;
     fn cbm_free_result(result: *mut ExtractResult);
     fn cbm_arena_init(arena: *mut Arena);
+    fn cbm_arena_rewind(arena: *mut Arena);
     fn ts_tree_root_node(tree: *const RawTree) -> RawNode;
 }
 
@@ -192,16 +193,28 @@ fn node_text_copies_multibyte_span_and_terminator_to_live_arena() {
         );
         let result = cbm_result_alloc();
         assert!(!result.is_null());
-        cbm_arena_init(result.cast());
+        let arena = result.cast();
+        cbm_arena_init(arena);
+        // Leave nonzero bytes in the next allocation so a missing
+        // terminator fails regardless of the allocator's prior contents.
+        let initial = cbm_arena_alloc(arena, 3).cast::<u8>();
+        assert!(!initial.is_null());
+        initial.write_bytes(b'x', 3);
+        cbm_arena_rewind(arena);
+
         let copied =
-            cbm_node_text(result.cast(), identifiers[1], source.as_ptr());
+            cbm_node_text(arena.cast(), identifiers[1], source.as_ptr());
         let text = NonNull::new(copied).map(|copied| {
-            CStr::from_ptr(copied.as_ptr()).to_bytes_with_nul().to_vec()
+            assert_eq!(copied.as_ptr().cast::<u8>(), initial);
+            copied.as_ptr().cast::<[u8; 3]>().read()
         });
         cbm_free_result(result);
         text
     };
-    assert_eq!(text.as_deref(), Some("β\0".as_bytes()));
+    assert_eq!(
+        text.as_ref().map(<[u8; 3]>::as_slice),
+        Some("β\0".as_bytes())
+    );
 }
 
 #[test]
