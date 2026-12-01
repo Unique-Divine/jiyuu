@@ -86,7 +86,7 @@ fn returns_receiver(class: &[u8], method: &[u8]) -> bool {
 ///
 /// The caller lends the arena and any non-null arguments are live C strings.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_kotlin_stdlib_method_return_type(
+pub(crate) unsafe extern "C" fn cbm_kotlin_stdlib_method_return_type(
     arena: *mut c_void,
     class: *const c_char,
     method: *const c_char,

@@ -10,6 +10,7 @@ use crate::kotlin_assignments::{
 use crate::kotlin_for_statement::cbm_kotlin_process_for_statement;
 use crate::kotlin_function_declaration::cbm_kotlin_process_local_function;
 use crate::kotlin_if_smart_cast::cbm_kotlin_process_if_expression;
+use crate::kotlin_lambda::cbm_kotlin_visit_lambda_statement;
 use crate::kotlin_trailing_lambda::cbm_kotlin_process_call_with_lambda;
 use crate::kotlin_type_node::{KotlinContext, cbm_kotlin_eval_expression_type};
 use crate::kotlin_when_smart_cast::cbm_kotlin_process_when_expression;
@@ -17,10 +18,6 @@ use crate::native_tree::{BorrowedNode, RawNode};
 use crate::native_type_registry::{Arena, TypeRegistry};
 
 unsafe extern "C" {
-    fn cbm_kotlin_visit_block_statements(
-        ctx: *mut KotlinContext,
-        block: &RawNode,
-    );
     fn cbm_kotlin_resolve_call_child(ctx: *mut KotlinContext, child: &RawNode);
     fn cbm_kotlin_visit_navigation(
         ctx: *mut KotlinContext,
@@ -110,6 +107,43 @@ unsafe extern "C" fn cbm_kotlin_process_statement(
                 cbm_kotlin_eval_expression_type(ctx, statement);
                 cbm_kotlin_resolve_call_child(ctx, statement);
             }
+        }
+    }
+}
+
+/// # Safety
+/// The context and block belong to the live resolver and tree.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_kotlin_visit_block_statements(
+    ctx: *mut KotlinContext,
+    block: &RawNode,
+) {
+    if block.is_null() {
+        return;
+    }
+    // SAFETY: Each immediate child borrows the live block. The same
+    // statement callback handles lambda bodies and regular blocks.
+    unsafe {
+        for statement in BorrowedNode::from_root(block).named_children() {
+            cbm_kotlin_visit_lambda_statement(ctx, statement.as_raw());
+        }
+    }
+}
+
+/// # Safety
+/// The context and body node belong to the live resolver and tree.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_kotlin_visit_for_body(
+    ctx: *mut KotlinContext,
+    body: &RawNode,
+) {
+    // SAFETY: The call walk and type evaluation borrow the same live body.
+    unsafe {
+        if BorrowedNode::from_root(body).kind() == c"block" {
+            cbm_kotlin_visit_block_statements(ctx, body);
+        } else {
+            cbm_kotlin_resolve_call_child(ctx, body);
+            cbm_kotlin_eval_expression_type(ctx, body);
         }
     }
 }

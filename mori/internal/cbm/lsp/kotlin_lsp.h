@@ -206,6 +206,18 @@ void cbm_run_kotlin_lsp(CBMArena *arena, CBMFileResult *result, const char *sour
  * Mirrors cbm_run_java_lsp_cross. `defs` carries the graph QNs of every
  * project definition so a bare top-level call in file B resolves to the
  * definition node living in file A. Output is appended to `out`. */
+/* Growable field list for one receiver type, bucketed per cross-registry call
+ * (see cbm_kotlin_register_lsp_defs). qns carries each field's REAL def QN --
+ * kotlin class properties are minted with module-level QNs, so composing
+ * <class>.<member> would name a node that does not exist. */
+typedef struct {
+    const char **names;
+    const CBMType **types;
+    const char **qns;
+    int count;
+    int cap;
+} KtCrossFieldList;
+
 /* out_field_map (optional): receives ownership of the receiver-QN -> field
  * list map built during registration (opaque CBMHashTable; the caller frees
  * with cbm_ht_free). Pass NULL to discard it. The forward declaration lives at

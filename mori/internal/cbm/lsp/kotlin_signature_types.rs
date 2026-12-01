@@ -64,7 +64,7 @@ unsafe fn named(
 /// The arena is live. Non-null text, namespace, and module are C strings
 /// and stay live during the call.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_kotlin_signature_parse_type(
+pub(crate) unsafe extern "C" fn cbm_kotlin_signature_parse_type(
     arena: *mut c_void,
     text: *const c_char,
     namespace: *const c_char,
@@ -109,7 +109,7 @@ unsafe extern "C" fn cbm_kotlin_signature_parse_type(
 /// Non-null arguments must lend a live arena and C strings. The result is
 /// owned by the arena when the row has a return type.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_kotlin_cross_return_type(
+pub(crate) unsafe extern "C" fn cbm_kotlin_cross_return_type(
     arena: *mut c_void,
     text: *const c_char,
     namespace: *const c_char,
