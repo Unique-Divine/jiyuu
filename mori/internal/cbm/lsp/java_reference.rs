@@ -8,7 +8,7 @@ use crate::java_call::{CallSink, cbm_java_dispatch_func};
 use crate::java_expression::{Action, cbm_java_eval_expression_action};
 use crate::java_lambda::sam_arity;
 use crate::java_method::{
-    cbm_java_method_receiver, cbm_java_method_signature, java_lookup_method,
+    cbm_java_method_signature, java_lookup_method, method_receiver,
 };
 use crate::java_type_node::{
     JavaContext, cbm_java_type_node_text, java_resolve_type_name,
@@ -32,7 +32,7 @@ unsafe fn expected_arity(
             return None;
         };
         let parameter = signature.params().nth(index)?;
-        let name = cbm_java_method_receiver(parameter).qn;
+        let name = method_receiver(parameter).qn;
         if name.is_null() {
             return None;
         }
@@ -101,7 +101,7 @@ unsafe fn resolve(
                 lhs.as_raw(),
                 Action::Evaluate as c_int,
             );
-            cbm_java_method_receiver(ty).qn
+            method_receiver(ty).qn
         };
         if owner.is_null() {
             sink.reference(name, Err(c"method_reference_unknown_lhs"), site);

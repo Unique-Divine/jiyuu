@@ -27,6 +27,7 @@ const TYPE_INTERFACE: u32 = 7;
 const TYPE_BUILTIN: u32 = 9;
 const TYPE_TUPLE: u32 = 10;
 const TYPE_PARAM: u32 = 11;
+const TYPE_TEMPLATE: u32 = 14;
 
 /// The fields of the native type union read by Go expression evaluation.
 #[repr(C)]
@@ -42,6 +43,7 @@ union Data {
     map: Map,
     signature: Signature,
     tuple: Tuple,
+    template: Template,
 }
 
 #[derive(Clone, Copy)]
@@ -64,6 +66,23 @@ pub(crate) struct Signature {
     pub(crate) param_names: *const *const c_char,
     pub(crate) params: TypeList,
     pub(crate) returns: TypeList,
+}
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub(crate) struct Template {
+    pub(crate) name: *const c_char,
+    pub(crate) args: *const Type,
+    pub(crate) count: c_int,
+}
+
+/// The caller keeps the native type and its template arguments live.
+pub(crate) unsafe fn view_template(ty: Type) -> Option<Template> {
+    // SAFETY: Only the template tag permits reading the template union field.
+    unsafe {
+        (!ty.is_null() && (*ty).kind == TYPE_TEMPLATE)
+            .then(|| (*ty).data.template)
+    }
 }
 
 pub(crate) type Type = *const RawType;

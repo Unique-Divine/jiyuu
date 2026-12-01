@@ -7,7 +7,7 @@ use crate::go_eval::native::{Type, TypeView, cbm_type_unknown, view_type};
 use crate::java_access::cbm_type_is_unknown;
 use crate::java_call_walk::cbm_java_resolve_calls_in_node;
 use crate::java_expression::{Action, cbm_java_eval_expression_action};
-use crate::java_method::cbm_java_method_receiver;
+use crate::java_method::method_receiver;
 use crate::java_type_node::{JavaContext, cbm_java_type_node_text};
 use crate::native_tree::{BorrowedNode, RawNode};
 use crate::native_type_registry::Arena;
@@ -191,7 +191,7 @@ unsafe fn process_statement(
                     if let TypeView::Slice(item) = view_type(iterable) {
                         element = item;
                     } else {
-                        let receiver = cbm_java_method_receiver(iterable);
+                        let receiver = method_receiver(iterable);
                         if receiver.arg_count > 0
                             && !receiver.args.is_null()
                             && !(*receiver.args).is_null()

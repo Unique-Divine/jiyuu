@@ -384,6 +384,7 @@ typedef struct {
     const char **field_names;
     const CBMType **field_types;
     const char *super_qn;
+    const char **embedded;
 } JavaTypeMembers;
 
 extern const CBMType *cbm_java_lookup_field_type(const CBMTypeRegistry *registry,
@@ -399,6 +400,7 @@ JavaTypeMembers cbm_java_type_members(const CBMRegisteredType *row) {
         .field_names = row->field_names,
         .field_types = row->field_types,
         .super_qn = row->embedded_types ? row->embedded_types[0] : NULL,
+        .embedded = row->embedded_types,
     };
 }
 
@@ -561,6 +563,7 @@ typedef struct {
     bool is_interface;
     bool is_alias;
     bool is_project;
+    const char *namespace_qn;
 } JavaDispatchType;
 
 typedef struct {
@@ -586,6 +589,7 @@ JavaDispatchType cbm_java_dispatch_type(const CBMRegisteredType *row) {
         .is_interface = row->is_interface,
         .is_alias = row->alias_of != NULL,
         .is_project = java_is_project_type(row),
+        .namespace_qn = row->namespace_qn,
     };
 }
 
@@ -870,13 +874,17 @@ void java_lsp_populate_fields(JavaLSPContext *ctx, CBMTypeRegistry *reg, TSNode 
 enum { JAVA_SCRATCH_ARENA_BLOCK = 4096 };
 
 typedef struct {
+    CBMArena *arena;
     CBMTypeRegistry *registry;
     const CBMFileResult *result;
     CBMArena *scratch;
     CBMArena **tail_arena;
     const char ***func_names;
     int *func_name_count;
-    const JavaWalkView *walk;
+    const char *module;
+    const char *source;
+    CBMResolvedCallArray *out;
+    int source_len;
     int import_count;
 } JavaSingleFileView;
 
@@ -923,23 +931,22 @@ void cbm_run_java_lsp(CBMArena *arena, CBMFileResult *result, const char *source
 
     CBMTypeRegistry reg;
     cbm_registry_init(&reg, arena);
-    cbm_java_stdlib_register(&reg, arena);
-
     JavaLSPContext ctx;
-    java_lsp_init(&ctx, arena, source, source_len, &reg, NULL, result->module_qn,
-                  &result->resolved_calls);
     CBMArena scratch;
     cbm_arena_init_lazy(&scratch, JAVA_SCRATCH_ARENA_BLOCK);
 
-    const JavaWalkView walk = cbm_java_walk_view(&ctx);
     const JavaSingleFileView view = {
+        .arena = arena,
         .registry = &reg,
         .result = result,
         .scratch = &scratch,
         .tail_arena = &reg.tail_arena,
         .func_names = &ctx.func_names,
         .func_name_count = &ctx.func_name_count,
-        .walk = &walk,
+        .module = result->module_qn,
+        .source = source,
+        .out = &result->resolved_calls,
+        .source_len = source_len,
         .import_count = result->imports.count,
     };
     cbm_java_run_single_file(&ctx, &view, &root);
@@ -1002,6 +1009,7 @@ void cbm_java_register_lsp_defs(CBMArena *arena, CBMTypeRegistry *reg, const CBM
 typedef struct {
     const char *label;
     bool jvm;
+    int language;
 } JavaCrossDefKind;
 
 CBMTypeRegistry *cbm_java_new_cross_registry(CBMArena *arena);
@@ -1019,7 +1027,6 @@ CBMTypeRegistry *cbm_java_new_cross_registry(CBMArena *arena) {
         return NULL;
     }
     cbm_registry_init(reg, arena);
-    cbm_java_stdlib_register(reg, arena);
     return reg;
 }
 
@@ -1028,6 +1035,7 @@ JavaCrossDefKind cbm_java_cross_def_kind(const CBMLSPDef *defs, int index) {
     return (JavaCrossDefKind){
         .label = def->label,
         .jvm = def->lang == CBM_LANG_JAVA || def->lang == CBM_LANG_KOTLIN,
+        .language = def->lang,
     };
 }
 
@@ -1050,10 +1058,13 @@ typedef struct {
 } JavaCrossFileInput;
 
 typedef struct {
+    CBMArena *arena;
     CBMTypeRegistry *registry;
     const CBMFileResult *result;
     CBMArena *scratch;
-    const JavaWalkView *walk;
+    CBMArena **tail_arena;
+    const char *module;
+    CBMResolvedCallArray *out;
     JavaCrossFileInput input;
     int def_count;
 } JavaOverlayView;
@@ -1096,18 +1107,16 @@ void cbm_run_java_lsp_cross_with_registry(CBMArena *arena, CBMFileResult *result
     overlay.fallback = reg;
 
     JavaLSPContext ctx;
-    java_lsp_init(&ctx, arena, source, source_len, &overlay, NULL, module_qn, out);
-
     /* Keep per-file index buckets out of the pipeline-lifetime arena. */
     CBMArena idx_arena;
-    cbm_arena_init(&idx_arena);
-    overlay.tail_arena = &idx_arena;
-    const JavaWalkView walk = cbm_java_walk_view(&ctx);
     const JavaOverlayView view = {
+        .arena = arena,
         .registry = &overlay,
         .result = result,
         .scratch = &idx_arena,
-        .walk = &walk,
+        .tail_arena = &overlay.tail_arena,
+        .module = module_qn,
+        .out = out,
         .input = {
             .source = source,
             .cached_tree = cached_tree,
@@ -1133,8 +1142,6 @@ void cbm_run_java_lsp_cross(CBMArena *arena, const char *source, int source_len,
 
     CBMTypeRegistry reg;
     cbm_registry_init(&reg, arena);
-    cbm_java_stdlib_register(&reg, arena);
-
     CBMArena idx_arena;
     JavaLSPContext ctx;
     const JavaFallbackView view = {

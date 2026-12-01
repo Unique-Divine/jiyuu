@@ -3,25 +3,31 @@
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr::null;
 
+use crate::java_cross_file::{cbm_java_stdlib_register, java_lsp_init};
 use crate::java_fields::cbm_java_populate_fields;
 use crate::java_signature_patch::cbm_java_patch_signatures;
 use crate::java_type_node::{JavaContext, cbm_ffi_mark_written};
 use crate::java_walk::{
-    ImportKind, WalkView, cbm_java_walk_file, is_local_class,
+    ImportKind, cbm_java_walk_file, cbm_java_walk_view, is_local_class,
     java_lsp_add_import,
 };
+use crate::native_calls::CallArray;
 use crate::native_tree::{BorrowedNode, RawNode};
 use crate::native_type_registry::{Arena, TypeRegistry, cbm_arena_alloc};
 
 #[repr(C)]
-struct FileView<'a> {
+struct FileView {
+    arena: *mut Arena,
     registry: *mut TypeRegistry,
     result: *const c_void,
     scratch: *mut Arena,
     tail_arena: *mut *mut Arena,
     func_names: *mut *const *const c_char,
     func_name_count: *mut c_int,
-    walk: &'a WalkView,
+    module: *const c_char,
+    source: *const c_char,
+    out: *mut CallArray,
+    source_len: c_int,
     import_count: c_int,
 }
 
@@ -156,12 +162,24 @@ pub(crate) unsafe extern "C" fn cbm_java_signature_row_next(
 #[unsafe(no_mangle)]
 unsafe extern "C" fn cbm_java_run_single_file(
     ctx: *mut JavaContext,
-    view: &FileView<'_>,
+    view: &FileView,
     root: &RawNode,
 ) {
     // SAFETY: Every import index is in range. All strings, context slots,
     // and tree nodes stay live until the native caller destroys scratch.
     unsafe {
+        cbm_java_stdlib_register(view.registry, view.arena);
+        java_lsp_init(
+            ctx,
+            view.arena,
+            view.source,
+            view.source_len,
+            view.registry,
+            null(),
+            view.module,
+            view.out.cast(),
+        );
+        let walk = cbm_java_walk_view(ctx);
         // Import extraction can supply type aliases before the AST walk
         // classifies static and on-demand imports.
         for i in 0..view.import_count {
@@ -180,7 +198,6 @@ unsafe extern "C" fn cbm_java_run_single_file(
         java_lsp_register_file_defs(ctx, view.registry, view.result);
         cbm_java_index_file_functions(ctx, view.registry, view.scratch);
 
-        let walk = view.walk;
         let root = (!root.is_null()).then_some(root);
         if let Some(root) = root {
             for class in BorrowedNode::from_root(root).named_children() {
@@ -208,7 +225,7 @@ unsafe extern "C" fn cbm_java_run_single_file(
         *view.func_name_count = 0;
 
         if let Some(root) = root {
-            cbm_java_walk_file(ctx, walk, root);
+            cbm_java_walk_file(ctx, &walk, root);
         }
     }
 }

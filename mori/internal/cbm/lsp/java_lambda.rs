@@ -9,8 +9,7 @@ use crate::go_eval::native::{
 use crate::java_call_walk::cbm_java_resolve_calls_in_node;
 use crate::java_expression::{Action, cbm_java_eval_expression_action};
 use crate::java_method::{
-    MethodReceiver, cbm_java_method_receiver, cbm_java_method_signature,
-    map_like,
+    MethodReceiver, cbm_java_method_signature, map_like, method_receiver,
 };
 use crate::java_statement::{Scope, cbm_scope_bind, cbm_scope_push};
 use crate::java_type_node::{
@@ -201,7 +200,7 @@ pub(crate) unsafe extern "C" fn cbm_java_bind_lambda_args(
         let mut expected_types = signature
             .into_iter()
             .flat_map(|signature| signature.params());
-        let receiver = cbm_java_method_receiver(receiver);
+        let receiver = method_receiver(receiver);
         let recv_args = first_two(&receiver);
         let text =
             |node: BorrowedNode<'_>| cbm_java_type_node_text(ctx, node.as_raw());
@@ -214,7 +213,7 @@ pub(crate) unsafe extern "C" fn cbm_java_bind_lambda_args(
                 continue;
             }
             let parameters = if let Some(expected) = expected {
-                let functional = cbm_java_method_receiver(expected);
+                let functional = method_receiver(expected);
                 if functional.qn.is_null() {
                     continue;
                 }
