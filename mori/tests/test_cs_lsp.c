@@ -2040,6 +2040,84 @@ TEST(cslsp_cross_registry_definition_order) {
     PASS();
 }
 
+TEST(cslsp_ast_field_and_return_refinement) {
+    static const char source[] =
+        "class Leaf { public void Touch() {} }\n"
+        "class Device {\n"
+        "    public Leaf Child { get; }\n"
+        "    public Leaf other;\n"
+        "    public Leaf Make(int n) => Child;\n"
+        "    public string Make(string label) => label;\n"
+        "}\n"
+        "class Caller {\n"
+        "    void Run(Device d) {\n"
+        "        d.Child.Touch();\n"
+        "        d.other.Touch();\n"
+        "        d.Make(\"x\").Trim();\n"
+        "    }\n"
+        "}\n";
+    static const CSExpectedCall expected[] = {
+        {"test.main.Leaf.Touch", "cs_method_typed", 0.95f, "d.Child.Touch()"},
+        {"test.main.Leaf.Touch", "cs_method_typed", 0.95f, "d.other.Touch()"},
+        {"System.String.Trim", "cs_method_typed", 0.95f, "d.Make(\"x\").Trim()"},
+        {"test.main.Device.Make", "cs_method_typed", 0.95f, "d.Make(\"x\")"},
+    };
+    CBMFileResult *local = extract_cs(source);
+    ASSERT_NOT_NULL(local);
+    ASSERT_EQ(0, cs_assert_calls(&local->resolved_calls, source, expected,
+                                 sizeof(expected) / sizeof(expected[0])));
+    cbm_free_result(local);
+
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_c_sharp()));
+    TSTree *tree = ts_parser_parse_string(parser, NULL, source, sizeof(source) - 1);
+    ASSERT_NOT_NULL(tree);
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    const CBMType *first_params[] = {cbm_type_named(&arena, "System.Int32"), NULL};
+    const CBMType *second_params[] = {cbm_type_named(&arena, "System.String"), NULL};
+    const CBMType *original_return[] = {cbm_type_named(&arena, "System.Boolean"), NULL};
+    CBMRegisteredFunc method = {
+        .qualified_name = "test.main.Device.Make", .short_name = "Make",
+        .receiver_type = "test.main.Device", .min_params = 1,
+        .signature = cbm_type_func(&arena, NULL, first_params, original_return),
+    };
+    cbm_registry_add_func(&registry, method);
+    method.signature = cbm_type_func(&arena, NULL, second_params, original_return);
+    cbm_registry_add_func(&registry, method);
+    CSLSPContext ctx;
+    cs_lsp_init(&ctx, &arena, source, sizeof(source) - 1, &registry, "test.main", NULL);
+    cbm_cs_refine_ast_return_types(&ctx, &registry, ts_tree_root_node(tree));
+    ASSERT_EQ(2, registry.func_count);
+    const char *const expected_params[] = {"System.Int32", "System.String"};
+    const char *const expected_returns[] = {"System.String", "System.Boolean"};
+    for (int i = 0; i < registry.func_count; i++) {
+        const CBMRegisteredFunc *func = &registry.funcs[i];
+        ASSERT_EQ(1, func->min_params);
+        ASSERT_NOT_NULL(func->signature);
+        ASSERT_EQ(CBM_TYPE_FUNC, func->signature->kind);
+        const CBMType **params = func->signature->data.func.param_types;
+        const CBMType **returns = func->signature->data.func.return_types;
+        ASSERT_NOT_NULL(params);
+        ASSERT_NOT_NULL(returns);
+        ASSERT_NOT_NULL(params[0]);
+        ASSERT_NOT_NULL(returns[0]);
+        ASSERT_EQ(CBM_TYPE_NAMED, params[0]->kind);
+        ASSERT_EQ(CBM_TYPE_NAMED, returns[0]->kind);
+        ASSERT_STR_EQ(expected_params[i], params[0]->data.named.qualified_name);
+        ASSERT_STR_EQ(expected_returns[i], returns[0]->data.named.qualified_name);
+        ASSERT_NULL(params[1]);
+        ASSERT_NULL(returns[1]);
+    }
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+    ts_parser_delete(parser);
+    PASS();
+}
+
 /* ── Suite ─────────────────────────────────────────────────── */
 
 SUITE(cs_lsp) {
@@ -2117,4 +2195,5 @@ SUITE(cs_lsp) {
     RUN_TEST(cslsp_callable_bindings_after_assignment);
     RUN_TEST(cslsp_file_body_order);
     RUN_TEST(cslsp_cross_registry_definition_order);
+    RUN_TEST(cslsp_ast_field_and_return_refinement);
 }
