@@ -17,7 +17,7 @@ type GoContext = c_void;
 type Scope = c_void;
 
 const TYPE_UNKNOWN: u32 = 0;
-const TYPE_NAMED: u32 = 1;
+pub(crate) const TYPE_NAMED: u32 = 1;
 pub(crate) const TYPE_POINTER: u32 = 2;
 pub(crate) const TYPE_SLICE: u32 = 3;
 const TYPE_MAP: u32 = 4;

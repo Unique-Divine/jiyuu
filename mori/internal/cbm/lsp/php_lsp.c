@@ -337,7 +337,7 @@ typedef struct {
     const char *name;
 } CBMPHPCallFunctionView;
 
-typedef void (*CBMPHPFunctionVisitor)(void *, const CBMRegisteredFunc *);
+typedef bool (*CBMPHPFunctionVisitor)(void *, const CBMRegisteredFunc *);
 CBMPHPCallFunctionView cbm_php_call_function_view(const CBMRegisteredFunc *row);
 void cbm_php_visit_short_functions(const PHPLSPContext *ctx, const char *name,
                                    CBMPHPFunctionVisitor visit, void *data);
@@ -356,7 +356,8 @@ void cbm_php_visit_short_functions(const PHPLSPContext *ctx, const char *name,
     php_free_funcs_by_name(ctx->registry, name, &named);
     for (int i; (i = cbm_free_func_iter_next(&named)) >= 0;) {
         CBM_LSP_WORK(1);
-        visit(data, &ctx->registry->funcs[i]);
+        if (!visit(data, &ctx->registry->funcs[i]))
+            break;
     }
 }
 
