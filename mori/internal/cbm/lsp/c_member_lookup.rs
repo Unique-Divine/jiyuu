@@ -186,7 +186,8 @@ impl Context {
                 return null();
             }
 
-            let mut owner = cbm_registry_lookup_type(self.registry, receiver);
+            let mut owner: *const RegisteredType =
+                cbm_registry_lookup_type(self.registry, receiver);
             if owner.is_null() && !self.module.is_null() {
                 let mut buffer = MaybeUninit::uninit();
                 let prefixed = self.stack_prefixed(receiver, &mut buffer);
