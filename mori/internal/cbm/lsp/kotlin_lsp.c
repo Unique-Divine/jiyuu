@@ -64,18 +64,15 @@ void cbm_kotlin_push_builtin_def(CBMFileResult *result, CBMArena *arena, const c
     cbm_defs_push(&result->defs, arena, def);
 }
 
-#define KT_EVAL_MAX_DEPTH 32
 #define KT_IMPORT_INITIAL_CAP 16
 #define KT_INDEX_ARENA_BLOCK 4096
 
-#define KT_CONF_CONSTRUCTOR 0.95f
 #define KT_CONF_METHOD 0.90f
 #define KT_CONF_EXTENSION 0.85f
 #define KT_CONF_STATIC 0.80f
 #define KT_CONF_SUPER 0.75f
 #define KT_CONF_THIS 0.70f
 #define KT_CONF_PARTIAL 0.65f
-#define KT_CONF_TOP_LEVEL 0.95f
 #define KT_CONF_LAMBDA_IT 0.78f
 #define KT_CONF_IMPORT 0.92f
 
@@ -111,19 +108,9 @@ static char *kt_node_text(KotlinLSPContext *ctx, TSNode node);
 static TSNode kt_child_kind(TSNode parent, const char *kind);
 static TSNode kt_child_kind_named(TSNode parent, const char *kind);
 static TSNode kt_field_named(TSNode parent, const char *field);
-static bool kt_node_is(TSNode n, const char *kind);
 static const CBMType *kt_try_smart_cast(KotlinLSPContext *ctx, TSNode call_or_nav);
 
 /* ── helpers ──────────────────────────────────────────────────────── */
-
-extern bool cbm_kotlin_direct_unnamed_token(const TSNode *node, const char *token);
-extern const char *cbm_kotlin_binary_operator_method(const TSNode *node);
-extern const char *cbm_kotlin_unary_operator_method(const TSNode *node);
-extern bool cbm_kotlin_index_is_write_lhs(const TSNode *node);
-extern const CBMType *cbm_kotlin_eval_literal_type(CBMArena *arena, const char *source,
-                                                  int len, const TSNode *node);
-extern bool cbm_kotlin_callable_reference_has_ambiguous_parent(const TSNode *node);
-extern bool cbm_kotlin_identifier_is_direct_argument(const TSNode *node);
 
 static char *kt_node_text(KotlinLSPContext *ctx, TSNode node) {
     if (ts_node_is_null(node)) {
@@ -149,13 +136,6 @@ static TSNode kt_name_child(TSNode node) {
     TSNode null_node;
     memset(&null_node, 0, sizeof(null_node));
     return null_node;
-}
-
-static bool kt_node_is(TSNode n, const char *kind) {
-    if (ts_node_is_null(n)) {
-        return false;
-    }
-    return strcmp(ts_node_type(n), kind) == 0;
 }
 
 static TSNode kt_child_kind(TSNode parent, const char *kind) {
@@ -195,28 +175,6 @@ static TSNode kt_field_named(TSNode parent, const char *field) {
         return parent;
     }
     return ts_node_child_by_field_name(parent, field, (uint32_t)strlen(field));
-}
-
-/* Find the first descendant matching kind, depth-first, capped at max_depth. */
-static TSNode kt_find_descendant_kind(TSNode node, const char *kind, int max_depth) {
-    if (ts_node_is_null(node) || max_depth <= 0) {
-        TSNode null_node;
-        memset(&null_node, 0, sizeof(null_node));
-        return null_node;
-    }
-    if (strcmp(ts_node_type(node), kind) == 0) {
-        return node;
-    }
-    uint32_t nc = ts_node_child_count(node);
-    for (uint32_t i = 0; i < nc; i++) {
-        TSNode found = kt_find_descendant_kind(ts_node_child(node, i), kind, max_depth - 1);
-        if (!ts_node_is_null(found)) {
-            return found;
-        }
-    }
-    TSNode null_node;
-    memset(&null_node, 0, sizeof(null_node));
-    return null_node;
 }
 
 /* Return last segment after final '.'. */
@@ -406,36 +364,6 @@ static void kt_emit_resolved_at(KotlinLSPContext *ctx, const char *callee_qn, co
     kt_emit_resolved_kind_at(ctx, callee_qn, strategy, confidence, CBM_RESOLVED_INVOCATION, site);
 }
 
-static const CBMScope *kt_scope_declaring_name(const CBMScope *scope, const char *name) {
-    if (!name)
-        return NULL;
-    for (const CBMScope *current = scope; current; current = current->parent) {
-        if (cbm_scope_lookup_local(current, name))
-            return current;
-    }
-    return NULL;
-}
-
-static const CBMKotlinDelegateBinding *kt_find_delegate_binding(const KotlinLSPContext *ctx,
-                                                                const CBMScope *scope,
-                                                                const char *owner_qn,
-                                                                const char *name) {
-    if (!ctx || !name)
-        return NULL;
-    for (int i = ctx->delegate_count - 1; i >= 0; i--) {
-        const CBMKotlinDelegateBinding *binding = &ctx->delegate_bindings[i];
-        if (!binding->name || strcmp(binding->name, name) != 0)
-            continue;
-        if (scope) {
-            if (binding->scope == scope)
-                return binding;
-        } else if (owner_qn && binding->owner_qn && strcmp(binding->owner_qn, owner_qn) == 0) {
-            return binding;
-        }
-    }
-    return NULL;
-}
-
 typedef struct {
     CBMKotlinDelegateBinding *rows;
     int count;
@@ -462,26 +390,6 @@ extern void cbm_kotlin_resolve_delegate_access(KotlinLSPContext *ctx, const Kotl
 
 void cbm_kotlin_append_delegate_binding(KotlinLSPContext *ctx,
     const CBMKotlinDelegateBinding *input);
-
-static __attribute__((unused)) void kt_record_delegate_binding(KotlinLSPContext *ctx, const CBMScope *scope,
-                                       const char *owner_qn, const char *name,
-                                       const char *getter_qn, const char *setter_qn) {
-    if (!ctx || !name || (!getter_qn && !setter_qn))
-        return;
-    for (int i = 0; i < ctx->delegate_count; i++) {
-        CBMKotlinDelegateBinding *existing = &ctx->delegate_bindings[i];
-        if (existing->scope == scope &&
-            ((!existing->owner_qn && !owner_qn) ||
-             (existing->owner_qn && owner_qn && strcmp(existing->owner_qn, owner_qn) == 0)) &&
-            existing->name && strcmp(existing->name, name) == 0) {
-            existing->getter_qn = getter_qn;
-            existing->setter_qn = setter_qn;
-            return;
-        }
-    }
-    const CBMKotlinDelegateBinding row = {scope, owner_qn, name, getter_qn, setter_qn};
-    cbm_kotlin_append_delegate_binding(ctx, &row);
-}
 
 void cbm_kotlin_append_delegate_binding(KotlinLSPContext *ctx,
                                         const CBMKotlinDelegateBinding *input) {
@@ -517,25 +425,13 @@ void cbm_kotlin_clear_lexical_delegate_binding(KotlinLSPContext *ctx, const CBMS
     }
 }
 
-static __attribute__((unused)) void kt_clear_lexical_delegate_binding_c(
-    KotlinLSPContext *ctx, const CBMScope *scope, const char *name) {
-    if (!ctx || !scope || !name)
-        return;
-    for (int i = ctx->delegate_count - 1; i >= 0; i--) {
-        CBMKotlinDelegateBinding *binding = &ctx->delegate_bindings[i];
-        if (binding->scope == scope && !binding->owner_qn && binding->name &&
-            strcmp(binding->name, name) == 0) {
-            /* Keep the frame/name tombstone so lookup cannot fall through to
-             * copied member metadata. A later delegated declaration in this
-             * exact frame may replace it through kt_record_delegate_binding. */
-            binding->getter_qn = NULL;
-            binding->setter_qn = NULL;
-            return;
-        }
-    }
-}
+void cbm_kotlin_inject_delegate_call(KotlinLSPContext *ctx, const char *callee_qn,
+                                    const TSNode *site);
 
-static void kt_inject_delegate_call(KotlinLSPContext *ctx, const char *callee_qn, TSNode site) {
+void cbm_kotlin_inject_delegate_call(KotlinLSPContext *ctx, const char *callee_qn,
+                                    const TSNode *node) {
+    cbm_ffi_ts_node_written(node);
+    TSNode site = *node;
     if (!ctx || !ctx->synthetic_calls || !ctx->enclosing_func_qn || !callee_qn ||
         ts_node_is_null(site)) {
         return;
@@ -598,8 +494,6 @@ static void kt_retarget_callable_carrier(KotlinLSPContext *ctx, TSNode site,
 
 bool cbm_kotlin_has_delegate_resolution(const KotlinLSPContext *ctx, const char *callee_qn,
                                         const TSNode *site);
-void cbm_kotlin_inject_delegate_call(KotlinLSPContext *ctx, const char *callee_qn,
-                                     const TSNode *site);
 
 bool cbm_kotlin_has_delegate_resolution(const KotlinLSPContext *ctx, const char *callee_qn,
                                         const TSNode *site) {
@@ -617,104 +511,6 @@ bool cbm_kotlin_has_delegate_resolution(const KotlinLSPContext *ctx, const char 
         }
     }
     return false;
-}
-
-void cbm_kotlin_inject_delegate_call(KotlinLSPContext *ctx, const char *callee_qn,
-                                     const TSNode *site) {
-    cbm_ffi_ts_node_written(site);
-    kt_inject_delegate_call(ctx, callee_qn, *site);
-}
-
-static void kt_emit_delegate_target(KotlinLSPContext *ctx, const char *callee_qn, TSNode site) {
-    if (!ctx || !callee_qn || ts_node_is_null(site))
-        return;
-    if (!cbm_kotlin_has_delegate_resolution(ctx, callee_qn, &site)) {
-        kt_emit_resolved_at(ctx, callee_qn, "lsp_kt_delegate_access", KT_CONF_METHOD, site);
-    }
-    kt_inject_delegate_call(ctx, callee_qn, site);
-}
-
-enum {
-    KT_DELEGATE_READ = 1,
-    KT_DELEGATE_WRITE = 2,
-};
-
-static int kt_delegate_access_mode(KotlinLSPContext *ctx, TSNode expression) {
-    TSNode child = expression;
-    for (int depth = 0; depth < 4; depth++) {
-        TSNode parent = ts_node_parent(child);
-        if (ts_node_is_null(parent))
-            break;
-        const char *kind = ts_node_type(parent);
-        if (strcmp(kind, "assignment") == 0) {
-            uint32_t nc = ts_node_named_child_count(parent);
-            if (nc < 2)
-                return KT_DELEGATE_WRITE;
-            TSNode lhs = ts_node_named_child(parent, 0);
-            TSNode rhs = ts_node_named_child(parent, nc - 1);
-            uint32_t start = ts_node_start_byte(expression);
-            if (start < ts_node_start_byte(lhs) || start >= ts_node_end_byte(lhs)) {
-                return KT_DELEGATE_READ;
-            }
-            uint32_t lhs_end = ts_node_end_byte(lhs);
-            uint32_t rhs_start = ts_node_start_byte(rhs);
-            if (ctx && rhs_start > lhs_end && rhs_start <= (uint32_t)ctx->source_len) {
-                const char *between = ctx->source + lhs_end;
-                size_t length = (size_t)(rhs_start - lhs_end);
-                if (cbm_memmem(between, length, "+=", 2) || cbm_memmem(between, length, "-=", 2) ||
-                    cbm_memmem(between, length, "*=", 2) || cbm_memmem(between, length, "/=", 2) ||
-                    cbm_memmem(between, length, "%=", 2)) {
-                    return KT_DELEGATE_READ | KT_DELEGATE_WRITE;
-                }
-            }
-            return KT_DELEGATE_WRITE;
-        }
-        if (strcmp(kind, "postfix_expression") == 0 || strcmp(kind, "prefix_expression") == 0) {
-            if (cbm_kotlin_direct_unnamed_token(&parent, "++") ||
-                cbm_kotlin_direct_unnamed_token(&parent, "--")) {
-                return KT_DELEGATE_READ | KT_DELEGATE_WRITE;
-            }
-        }
-        if (strcmp(kind, "navigation_expression") != 0 &&
-            strcmp(kind, "parenthesized_expression") != 0 &&
-            strcmp(kind, "directly_assignable_expression") != 0 &&
-            strcmp(kind, "assignable_expression") != 0 &&
-            strcmp(kind, "parenthesized_directly_assignable_expression") != 0 &&
-            strcmp(kind, "expression") != 0) {
-            break;
-        }
-        child = parent;
-    }
-    return KT_DELEGATE_READ;
-}
-
-static void kt_emit_delegate_access(KotlinLSPContext *ctx, const char *name, const char *owner_qn,
-                                    TSNode expression, TSNode site) {
-    if (!ctx || !name)
-        return;
-    const CBMKotlinDelegateBinding *binding = NULL;
-    if (owner_qn) {
-        binding = kt_find_delegate_binding(ctx, NULL, owner_qn, name);
-    } else {
-        const CBMScope *scope = kt_scope_declaring_name(ctx->current_scope, name);
-        if (scope) {
-            binding = kt_find_delegate_binding(ctx, scope, NULL, name);
-            /* An ordinary nearer binding shadows any class/top-level delegate. */
-            if (!binding)
-                return;
-        } else if (ctx->enclosing_class_qn) {
-            binding = kt_find_delegate_binding(ctx, NULL, ctx->enclosing_class_qn, name);
-        }
-    }
-    if (!binding)
-        return;
-    int mode = kt_delegate_access_mode(ctx, expression);
-    if ((mode & KT_DELEGATE_READ) && binding->getter_qn) {
-        kt_emit_delegate_target(ctx, binding->getter_qn, site);
-    }
-    if ((mode & KT_DELEGATE_WRITE) && binding->setter_qn) {
-        kt_emit_delegate_target(ctx, binding->setter_qn, site);
-    }
 }
 
 extern const CBMType *cbm_kotlin_ast_signature(KotlinLSPContext *ctx, CBMArena *arena,
@@ -1255,443 +1051,6 @@ const CBMType *kotlin_eval_expr_type(KotlinLSPContext *ctx, TSNode node) {
         ctx->this_type, ctx->super_type, ctx->it_type, &ctx->eval_depth, ctx->debug,
     };
     return cbm_kotlin_infer_expression(ctx, &view, &node);
-}
-
-static __attribute__((unused)) const CBMType *kt_eval_expr_type_c(KotlinLSPContext *ctx, TSNode node) {
-    if (ts_node_is_null(node) || !ctx) {
-        return cbm_type_unknown();
-    }
-    if (ctx->eval_depth >= KT_EVAL_MAX_DEPTH) {
-        return cbm_type_unknown();
-    }
-    ctx->eval_depth++;
-    const CBMType *result = cbm_type_unknown();
-    const char *kind = ts_node_type(node);
-
-    if (strcmp(kind, "expression") == 0 || strcmp(kind, "primary_expression") == 0 ||
-        strcmp(kind, "parenthesized_expression") == 0 ||
-        strcmp(kind, "annotated_expression") == 0 || strcmp(kind, "labeled_expression") == 0) {
-        uint32_t nc = ts_node_named_child_count(node);
-        if (nc > 0) {
-            result = kotlin_eval_expr_type(ctx, ts_node_named_child(node, 0));
-        }
-        goto out;
-    }
-    if (strcmp(kind, "string_literal") == 0 || strcmp(kind, "multiline_string_literal") == 0 ||
-        strcmp(kind, "character_literal") == 0 || strcmp(kind, "number_literal") == 0 ||
-        strcmp(kind, "float_literal") == 0 || strcmp(kind, "boolean_literal") == 0) {
-        result = cbm_kotlin_eval_literal_type(ctx->arena, ctx->source, ctx->source_len, &node);
-        goto out;
-    }
-    if (strcmp(kind, "identifier") == 0 || strcmp(kind, "simple_identifier") == 0) {
-        char *name = kt_node_text(ctx, node);
-        if (!name) {
-            goto out;
-        }
-        if (strcmp(name, "true") == 0 || strcmp(name, "false") == 0) {
-            result = cbm_type_named(ctx->arena, "kotlin.Boolean");
-            goto out;
-        }
-        if (strcmp(name, "null") == 0) {
-            result = cbm_type_named(ctx->arena, "kotlin.Nothing");
-            goto out;
-        }
-        if (strcmp(name, "it") == 0 && ctx->it_type) {
-            result = ctx->it_type;
-            goto out;
-        }
-        /* Scope lookup */
-        const CBMType *t = cbm_scope_lookup(ctx->current_scope, name);
-        if (cbm_scope_contains(ctx->current_scope, name)) {
-            const char *callable_qn = cbm_scope_lookup_callable(ctx->current_scope, name);
-            if (callable_qn && cbm_kotlin_identifier_is_direct_argument(&node)) {
-                kt_emit_resolved_reference_at(ctx, callable_qn, "lsp_callable_value_reference",
-                                              name, KT_CONF_TOP_LEVEL, node);
-            }
-            kt_emit_delegate_access(ctx, name, NULL, node, node);
-            result = t;
-            goto out;
-        }
-        /* Maybe a class name (object reference) */
-        const char *cls_qn = kotlin_resolve_class_name(ctx, name);
-        if (cls_qn) {
-            const CBMRegisteredType *rt = cbm_registry_lookup_type(ctx->registry, cls_qn);
-            if (rt) {
-                result = cbm_type_named(ctx->arena, cls_qn);
-                goto out;
-            }
-        }
-        /* Maybe top-level property */
-        goto out;
-    }
-    if (strcmp(kind, "this_expression") == 0) {
-        result = ctx->this_type ? ctx->this_type : cbm_type_unknown();
-        goto out;
-    }
-    if (strcmp(kind, "super_expression") == 0) {
-        result = ctx->super_type ? ctx->super_type : cbm_type_unknown();
-        goto out;
-    }
-    if (strcmp(kind, "call_expression") == 0) {
-        result = kt_eval_call_expression_type(ctx, node);
-        goto out;
-    }
-    if (strcmp(kind, "navigation_expression") == 0) {
-        result = kt_eval_navigation_expression_type(ctx, node);
-        goto out;
-    }
-    if (strcmp(kind, "as_expression") == 0) {
-        /* obj as Foo / obj as? Foo — result is Foo */
-        TSNode rhs = ts_node_named_child(node, ts_node_named_child_count(node) - 1);
-        result = kotlin_parse_type_node(ctx, rhs);
-        goto out;
-    }
-    if (strcmp(kind, "is_expression") == 0) {
-        result = cbm_type_named(ctx->arena, "kotlin.Boolean");
-        goto out;
-    }
-    if (strcmp(kind, "binary_expression") == 0 || strcmp(kind, "additive_expression") == 0 ||
-        strcmp(kind, "multiplicative_expression") == 0 ||
-        strcmp(kind, "comparison_expression") == 0 || strcmp(kind, "equality_expression") == 0 ||
-        strcmp(kind, "range_expression") == 0) {
-        /* Operator-convention dispatch: Kotlin desugars `a OP b` to
-         * `a.<method>(b)` for a fixed set of operators. We detect the
-         * operator token, evaluate `a`'s type, and emit a method-call
-         * edge — matching what the official Kotlin compiler frontend
-         * does in BindingContext.RESOLVED_CALL. Newer tree-sitter-kotlin
-         * splits the old `binary_expression` into precedence-specific nodes. */
-        TSNode lhs = kt_field_named(node, "left");
-        TSNode rhs = kt_field_named(node, "right");
-        if (ts_node_is_null(lhs) && ts_node_named_child_count(node) >= 1) {
-            lhs = ts_node_named_child(node, 0);
-        }
-        if (ts_node_is_null(rhs) && ts_node_named_child_count(node) >= 2) {
-            rhs = ts_node_named_child(node, ts_node_named_child_count(node) - 1);
-        }
-        const CBMType *lhs_t = kotlin_eval_expr_type(ctx, lhs);
-        /* Read only the direct unnamed operator token. Source slices between
-         * operands also contain comments and can accidentally name a different
-         * convention. Assignment operators intentionally remain fail-closed. */
-        const char *op_method = cbm_kotlin_binary_operator_method(&node);
-        if (op_method && lhs_t && !cbm_type_is_unknown(lhs_t)) {
-            const char *lhs_qn = kt_type_qn_of(lhs_t);
-            if (lhs_qn) {
-                const CBMRegisteredFunc *rf = kotlin_lookup_method(ctx, lhs_qn, op_method);
-                if (rf && rf->qualified_name) {
-                    kt_emit_resolved_at(ctx, rf->qualified_name, "lsp_kt_operator", KT_CONF_METHOD,
-                                        node);
-                    if (rf->signature && rf->signature->kind == CBM_TYPE_FUNC &&
-                        rf->signature->data.func.return_types &&
-                        rf->signature->data.func.return_types[0]) {
-                        result = rf->signature->data.func.return_types[0];
-                        goto out;
-                    }
-                }
-            }
-        }
-        /* Default: type is LHS type (numeric ops, etc.) */
-        result = lhs_t;
-        goto out;
-    }
-    if (strcmp(kind, "unary_expression") == 0 || strcmp(kind, "prefix_expression") == 0 ||
-        strcmp(kind, "postfix_expression") == 0) {
-        /* Unary operator desugars to method call:
-         *   +x → x.unaryPlus(), -x → x.unaryMinus(),
-         *   !x → x.not(), ++x → x.inc(), --x → x.dec()
-         * Newer tree-sitter-kotlin uses prefix_expression/postfix_expression. */
-        uint32_t nc = ts_node_named_child_count(node);
-        if (nc > 0) {
-            TSNode operand = ts_node_named_child(node, 0);
-            const CBMType *t = kotlin_eval_expr_type(ctx, operand);
-            const char *op_method = cbm_kotlin_unary_operator_method(&node);
-            if (op_method && t && !cbm_type_is_unknown(t)) {
-                const char *qn = kt_type_qn_of(t);
-                if (qn) {
-                    const CBMRegisteredFunc *rf = kotlin_lookup_method(ctx, qn, op_method);
-                    if (rf && rf->qualified_name) {
-                        kt_emit_resolved_at(ctx, rf->qualified_name, "lsp_kt_operator",
-                                            KT_CONF_METHOD, node);
-                    }
-                }
-            }
-            result = t;
-        }
-        goto out;
-    }
-    if (strcmp(kind, "in_expression") == 0 || strcmp(kind, "check_expression") == 0) {
-        /* `a in b` desugars to `b.contains(a)`; `a is T` is a Boolean type
-         * check (no method). Newer tree-sitter-kotlin emits both as
-         * `check_expression`; disambiguate via the operator token. */
-        bool is_membership =
-            (cbm_kotlin_direct_unnamed_token(&node, "in") ||
-             cbm_kotlin_direct_unnamed_token(&node, "!in")) &&
-            !cbm_kotlin_direct_unnamed_token(&node, "is");
-        uint32_t nc = ts_node_named_child_count(node);
-        if (is_membership && nc >= 2) {
-            TSNode container = ts_node_named_child(node, nc - 1);
-            const CBMType *ct = kotlin_eval_expr_type(ctx, container);
-            const char *cqn = kt_type_qn_of(ct);
-            if (cqn) {
-                const CBMRegisteredFunc *rf = kotlin_lookup_method(ctx, cqn, "contains");
-                if (rf && rf->qualified_name) {
-                    kt_emit_resolved_at(ctx, rf->qualified_name, "lsp_kt_operator", KT_CONF_METHOD,
-                                        node);
-                }
-            }
-        }
-        result = cbm_type_named(ctx->arena, "kotlin.Boolean");
-        goto out;
-    }
-    if (strcmp(kind, "index_expression") == 0 || strcmp(kind, "indexing_expression") == 0) {
-        /* `a[i]` desugars to `a.get(i)`. */
-        if (cbm_kotlin_index_is_write_lhs(&node)) {
-            /* A write/update requires set or compound-set semantics. Do not
-             * emit a misleading read-side get row while those are unproved. */
-            result = cbm_type_unknown();
-            goto out;
-        }
-        uint32_t nc = ts_node_named_child_count(node);
-        if (nc >= 1) {
-            TSNode recv = ts_node_named_child(node, 0);
-            const CBMType *rt = kotlin_eval_expr_type(ctx, recv);
-            const char *rqn = kt_type_qn_of(rt);
-            if (rqn) {
-                const CBMRegisteredFunc *rf = kotlin_lookup_method(ctx, rqn, "get");
-                if (rf && rf->qualified_name) {
-                    kt_emit_resolved_at(ctx, rf->qualified_name, "lsp_kt_operator", KT_CONF_METHOD,
-                                        node);
-                    if (rf->signature && rf->signature->kind == CBM_TYPE_FUNC &&
-                        rf->signature->data.func.return_types &&
-                        rf->signature->data.func.return_types[0]) {
-                        result = rf->signature->data.func.return_types[0];
-                        goto out;
-                    }
-                }
-            }
-        }
-        result = cbm_type_unknown();
-        goto out;
-    }
-    if (strcmp(kind, "callable_reference") == 0) {
-        if (cbm_kotlin_callable_reference_has_ambiguous_parent(&node)) {
-            /* Each branch mention remains an ordinary parser USAGE. Promoting
-             * one branch would falsely claim the expression selects one target. */
-            result = cbm_type_unknown();
-            goto out;
-        }
-        /* Callable references take three shapes:
-         *   `::topLevelFn`    — bound to receiverless top-level function
-         *   `Foo::method`     — bound class method or property
-         *   `instance::method`— bound to instance method
-         *   `Foo::class`      — class literal (KClass<Foo>)
-         *   `T::class` (reified) — class literal of reified type param
-         *
-         * We emit an edge with strategy `lsp_kt_callable_ref` so the call
-         * graph captures the reference even when it's not invoked here.
-         * The grammar exposes the LHS (optional) and RHS via named
-         * children — typically two identifiers separated by `::`. */
-        uint32_t nc = ts_node_named_child_count(node);
-        if (ctx->debug) {
-            char *reference_text = kt_node_text(ctx, node);
-            fprintf(stderr, "[kotlin_lsp] callable_ref text=%s named_children=%u\n",
-                    reference_text ? reference_text : "?", nc);
-        }
-        if (nc >= 1) {
-            TSNode last = ts_node_named_child(node, nc - 1);
-            char *member = kt_node_text(ctx, last);
-            if (member) {
-                if (nc >= 2) {
-                    TSNode lhs = ts_node_named_child(node, 0);
-                    /* lhs may be a type or expression. A textual class-name
-                     * resolution has permissive fallbacks, so accept it as a
-                     * type only when that type is actually registered. An
-                     * unconfirmed lhs must be evaluated as an expression;
-                     * otherwise `service::handler` can be misread as a class
-                     * named `service`. */
-                    char *lhs_text = kt_node_text(ctx, lhs);
-                    const char *recv_qn = NULL;
-                    if (lhs_text) {
-                        const char *candidate = kotlin_resolve_class_name(ctx, lhs_text);
-                        if (candidate && ctx->registry &&
-                            cbm_registry_lookup_type(ctx->registry, candidate)) {
-                            recv_qn = candidate;
-                        }
-                    }
-                    if (!recv_qn) {
-                        /* The grammar uses a type-shaped node for the LHS of
-                         * both `Type::member` and `value::member`. For a bound
-                         * value, consult the lexical scope by source name
-                         * before evaluating the node as a type expression. */
-                        const CBMType *t =
-                            lhs_text ? cbm_scope_lookup(ctx->current_scope, lhs_text) : NULL;
-                        if (!t || cbm_type_is_unknown(t)) {
-                            t = kotlin_eval_expr_type(ctx, lhs);
-                        }
-                        recv_qn = kt_type_qn_of(t);
-                    }
-                    if (ctx->debug) {
-                        fprintf(stderr,
-                                "[kotlin_lsp] callable_ref member=%s receiver=%s source=%s\n",
-                                member, recv_qn ? recv_qn : "?", lhs_text ? lhs_text : "?");
-                    }
-                    if (recv_qn) {
-                        if (strcmp(member, "class") == 0) {
-                            /* `Foo::class` produces KClass<Foo>. We track
-                             * the reference but don't emit an edge — it's
-                             * a literal, not a call. */
-                            result = cbm_type_named(ctx->arena, "kotlin.reflect.KClass");
-                            goto out;
-                        }
-                        const CBMRegisteredFunc *rf = kotlin_lookup_method(ctx, recv_qn, member);
-                        if (rf && rf->qualified_name) {
-                            kt_emit_resolved_kind_at(ctx, rf->qualified_name, "lsp_kt_callable_ref",
-                                                     KT_CONF_METHOD, CBM_RESOLVED_CALL_REFERENCE,
-                                                     last);
-                        } else if (!cbm_type_is_unknown(
-                                       kotlin_lookup_property_type(ctx, recv_qn, member))) {
-                            /* The receiver type HAS this member, as a property.
-                             * Emit the row against the property's QN so the
-                             * occurrence is claimed by an exact target: without
-                             * it the occurrence fell to the name-only registry
-                             * fallback, whose winner among same-named symbols
-                             * is registration order -- i.e. readdir order, and
-                             * Windows (lexicographic NTFS) picked a same-named
-                             * FUNCTION from another file where macOS happened
-                             * to pick the property. The property is not a
-                             * callable target, so the join emits USAGE, never
-                             * a fabricated CALL_REFERENCE. */
-                            const char *prop_qn =
-                                cbm_arena_sprintf(ctx->arena, "%s.%s", recv_qn, member);
-                            kt_emit_resolved_kind_at(ctx, prop_qn, "lsp_kt_property_ref",
-                                                     KT_CONF_METHOD, CBM_RESOLVED_CALL_REFERENCE,
-                                                     last);
-                        }
-                    }
-                } else {
-                    /* `::name` — bound to top-level fn or local. */
-                    if (cbm_scope_contains(ctx->current_scope, member)) {
-                        const CBMType *lexical = cbm_scope_lookup(ctx->current_scope, member);
-                        const char *lexical_qn =
-                            cbm_scope_lookup_callable(ctx->current_scope, member);
-                        if (lexical_qn) {
-                            kt_emit_resolved_kind_at(ctx, lexical_qn, "lsp_kt_callable_alias_ref",
-                                                     KT_CONF_TOP_LEVEL, CBM_RESOLVED_CALL_REFERENCE,
-                                                     last);
-                        }
-                        /* An ordinary nearer binding still shadows a top-level
-                         * function, but cannot earn a precise reference edge. */
-                        result = lexical;
-                        goto out;
-                    }
-
-                    /* `::ClassName` is a constructor reference only when the
-                     * source contains a concrete constructor declaration that
-                     * the graph materializes. An implicit constructor remains
-                     * an ordinary type usage. */
-                    const char *class_qn = kotlin_resolve_class_name(ctx, member);
-                    const CBMRegisteredType *class_type =
-                        class_qn && ctx->registry
-                            ? cbm_registry_lookup_type(ctx->registry, class_qn)
-                            : NULL;
-                    if (class_type) {
-                        const char *constructor_qn = kt_materialized_constructor_qn(ctx, class_qn);
-                        if (constructor_qn) {
-                            kt_emit_resolved_kind_at(ctx, constructor_qn, "lsp_kt_constructor_ref",
-                                                     KT_CONF_CONSTRUCTOR,
-                                                     CBM_RESOLVED_CALL_REFERENCE, last);
-                        }
-                        result = cbm_type_unknown();
-                        goto out;
-                    }
-
-                    const char *fn_qn = kotlin_resolve_function_name(ctx, member);
-                    if (ctx->debug) {
-                        fprintf(stderr, "[kotlin_lsp] callable_ref member=%s top_level=%s\n",
-                                member, fn_qn ? fn_qn : "?");
-                    }
-                    if (fn_qn) {
-                        kt_emit_resolved_kind_at(ctx, fn_qn, "lsp_kt_callable_ref",
-                                                 KT_CONF_TOP_LEVEL, CBM_RESOLVED_CALL_REFERENCE,
-                                                 last);
-                    }
-                }
-            }
-        }
-        result = cbm_type_unknown();
-        goto out;
-    }
-    if (strcmp(kind, "if_expression") == 0) {
-        /* Pick first branch type */
-        TSNode then_b = kt_field_named(node, "then");
-        if (!ts_node_is_null(then_b)) {
-            result = kotlin_eval_expr_type(ctx, then_b);
-            goto out;
-        }
-    }
-    if (strcmp(kind, "when_expression") == 0) {
-        /* Find first when_entry's body */
-        uint32_t nc = ts_node_named_child_count(node);
-        for (uint32_t i = 0; i < nc; i++) {
-            TSNode c = ts_node_named_child(node, i);
-            if (kt_node_is(c, "when_entry")) {
-                /* Last named child is the body expression */
-                uint32_t en = ts_node_named_child_count(c);
-                if (en > 0) {
-                    TSNode body = ts_node_named_child(c, en - 1);
-                    result = kotlin_eval_expr_type(ctx, body);
-                    if (!cbm_type_is_unknown(result)) {
-                        goto out;
-                    }
-                }
-            }
-        }
-    }
-    if (strcmp(kind, "lambda_literal") == 0 || strcmp(kind, "annotated_lambda") == 0 ||
-        strcmp(kind, "anonymous_function") == 0) {
-        /* Lambda — result type is unknown without context. */
-        result = cbm_type_unknown();
-        goto out;
-    }
-    if (strcmp(kind, "object_literal") == 0) {
-        /* Anonymous object — closest thing is the inferred parent type */
-        TSNode delegation = kt_child_kind(node, "delegation_specifiers");
-        if (!ts_node_is_null(delegation)) {
-            TSNode ut = kt_find_descendant_kind(delegation, "user_type", 5);
-            if (!ts_node_is_null(ut)) {
-                result = kotlin_parse_type_node(ctx, ut);
-                goto out;
-            }
-        }
-        result = cbm_type_named(ctx->arena, "kotlin.Any");
-        goto out;
-    }
-    if (strcmp(kind, "collection_literal") == 0) {
-        /* [a, b, c] — typically a List */
-        result = cbm_type_named(ctx->arena, "kotlin.collections.List");
-        goto out;
-    }
-    if (strcmp(kind, "range_expression") == 0) {
-        result = cbm_type_named(ctx->arena, "kotlin.ranges.IntRange");
-        goto out;
-    }
-    if (strcmp(kind, "throw_expression") == 0) {
-        result = cbm_type_named(ctx->arena, "kotlin.Nothing");
-        goto out;
-    }
-    if (strcmp(kind, "return_expression") == 0) {
-        result = cbm_type_named(ctx->arena, "kotlin.Nothing");
-        goto out;
-    }
-    /* Fallthrough: unwrap single-named-child wrappers */
-    {
-        uint32_t nc = ts_node_named_child_count(node);
-        if (nc == 1) {
-            result = kotlin_eval_expr_type(ctx, ts_node_named_child(node, 0));
-        }
-    }
-out:
-    ctx->eval_depth--;
-    return result ? result : cbm_type_unknown();
 }
 
 typedef struct {
