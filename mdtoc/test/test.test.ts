@@ -180,7 +180,7 @@ describe("options: custom functions:", () => {
         "- [BBB](#bbb)",
         "- [CCC](#ccc)",
         "- [CCC](#ccc-1)",
-        "    + [bbb](#bbb)",
+        "    + [bbb](#bbb-1)",
         "- [DDD](#ddd)",
         "- [EEE](#eee)",
         "  * [FFF](#fff)",
@@ -211,6 +211,64 @@ describe("toc", () => {
     expect(toc("### AAA\n### AAA\n### AAA").json[0].slug).toEqual("aaa")
     expect(toc("### AAA\n### AAA\n### AAA").json[1].slug).toEqual("aaa-1")
     expect(toc("### AAA\n### AAA\n### AAA").json[2].slug).toEqual("aaa-2")
+  })
+
+  test("keeps visible text from linked headings in Markdown and JSON anchors", () => {
+    const result = toc(
+      [
+        "## [Docs](https://x.y) link",
+        "## [Docs](https://x.y)",
+        "## [Docs](https://x.y)",
+        "## See [Docs][docs] and [examples](https://x.y/(a))",
+        "",
+        "[docs]: https://x.y",
+      ].join("\n"),
+    )
+    expect(result.content).toBe(
+      [
+        "- [Docs link](#docs-link)",
+        "- [Docs](#docs)",
+        "- [Docs](#docs-1)",
+        "- [See Docs and examples](#see-docs-and-examples)",
+      ].join("\n"),
+    )
+    expect(result.json.map(({ slug }) => slug)).toEqual([
+      "docs-link",
+      "docs",
+      "docs-1",
+      "see-docs-and-examples",
+    ])
+  })
+
+  test("reserves anchors across headings with normalized or numbered titles", () => {
+    const result = toc("## foo-1\n## foo\n## Foo!\n## foo-2")
+    expect(result.json.map(({ slug }) => slug)).toEqual([
+      "foo-1",
+      "foo",
+      "foo-2",
+      "foo-2-1",
+    ])
+    expect(result.content).toContain("- [Foo!](#foo-2)")
+  })
+
+  test("keeps brackets in link labels as literal text", () => {
+    const result = toc("## [A \\[B\\]](https://x.y)")
+    expect(result.content).toBe("- [A \\[B\\]](#a-b)")
+    expect(result.json.map(({ slug }) => slug)).toEqual(["a-b"])
+  })
+
+  test("reserves anchors for headings above the TOC marker", () => {
+    const result = toc("## Same\n\n<!-- toc -->\n\n## Same")
+    expect(result.content).toBe("- [Same](#same-1)")
+    expect(result.json.map(({ slug }) => slug)).toEqual(["same-1"])
+  })
+
+  test("strips hash and percent signs from anchors", () => {
+    const result = toc("## C# and F#\n## 100% done")
+    expect(result.content).toBe(
+      "- [C# and F#](#c-and-f)\n- [100% done](#100-done)",
+    )
+    expect(result.json.map(({ slug }) => slug)).toEqual(["c-and-f", "100-done"])
   })
 
   test("should allow and ignore empty headings:", () => {
@@ -354,14 +412,14 @@ describe("toc", () => {
     expect(actual.content).toEqual(
       [
         "* [AAA](#aaa)",
-        "  - [aaa](#aaa)",
-        "    * [bbb](#bbb)",
-        "* [BBB](#bbb)",
         "  - [aaa](#aaa-1)",
-        "    * [bbb](#bbb-1)",
-        "* [CCC](#ccc)",
+        "    * [bbb](#bbb)",
+        "* [BBB](#bbb-1)",
         "  - [aaa](#aaa-2)",
         "    * [bbb](#bbb-2)",
+        "* [CCC](#ccc)",
+        "  - [aaa](#aaa-3)",
+        "    * [bbb](#bbb-3)",
       ].join("\n"),
     )
   })
@@ -374,14 +432,14 @@ describe("toc", () => {
     expect(actual.content).toEqual(
       [
         "* [AAA](#aaa)",
-        "  1. [aaa](#aaa)",
-        "    - [bbb](#bbb)",
-        "* [BBB](#bbb)",
         "  1. [aaa](#aaa-1)",
-        "    - [bbb](#bbb-1)",
-        "* [CCC](#ccc)",
+        "    - [bbb](#bbb)",
+        "* [BBB](#bbb-1)",
         "  1. [aaa](#aaa-2)",
         "    - [bbb](#bbb-2)",
+        "* [CCC](#ccc)",
+        "  1. [aaa](#aaa-3)",
+        "    - [bbb](#bbb-3)",
       ].join("\n"),
     )
   })

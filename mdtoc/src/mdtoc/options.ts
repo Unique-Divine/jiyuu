@@ -3,6 +3,7 @@
  */
 import stripColor from "strip-color"
 import diacritics from "diacritics-map"
+import { RemarkablePlus } from "./remarkable"
 
 export { getTitle, replaceDiacritics, slugify, defaultOptions }
 export interface SlugifyOptions {
@@ -13,15 +14,29 @@ export interface SlugifyOptions {
 
 export type SlugifyFn = (str: string, options: SlugifyOptions) => string
 
+export interface InlineToken {
+  type?: string
+  content?: string
+  alt?: string
+}
+
 /**
- * Get the "title" from a markdown link
+ * Use the visible inline text when a heading contains links.
  */
-function getTitle(str: string): string {
-  if (/^\[[^\]]+\]\(/.test(str)) {
-    const m = /^\[([^\]]+)\]/.exec(str)
-    if (m) return m[1]
-  }
-  return str
+function getTitle(str: string, tokens?: InlineToken[]): string {
+  const inline: InlineToken[] | undefined =
+    tokens ??
+    (str.includes("[") || str.includes("<")
+      ? new RemarkablePlus({}).parseInline(str)[0]?.children
+      : undefined)
+  if (!inline?.some((token) => token.type === "link_open")) return str
+  return inline
+    .map((token) =>
+      token.type === "softbreak" || token.type === "hardbreak"
+        ? " "
+        : (token.content ?? token.alt ?? ""),
+    )
+    .join("")
 }
 
 const defaultOptions: SlugifyOptions = {
@@ -39,7 +54,11 @@ const defaultOptions: SlugifyOptions = {
  * @return {String}
  * @api public
  */
-function slugify(str: string, options?: SlugifyOptions): string {
+function slugify(
+  str: string,
+  options?: SlugifyOptions,
+  tokens?: InlineToken[],
+): string {
   if (!options) options = defaultOptions
 
   if (options.slugify === false) return str
@@ -47,7 +66,7 @@ function slugify(str: string, options?: SlugifyOptions): string {
     return options.slugify(str, options)
   }
 
-  str = getTitle(str)
+  str = getTitle(str, tokens)
   str = stripColor(str)
   str = str.toLowerCase()
 
@@ -57,7 +76,7 @@ function slugify(str: string, options?: SlugifyOptions): string {
   if (options.stripHeadingTags !== false) {
     str = str.split(/<\/?[^>]+>/).join("")
   }
-  str = str.split(/[|$&`~=\\\/@+*!?({[\]})<>=.,;:'"^]/).join("")
+  str = str.split(/[|$&`~=\\\/@+*!?({[\]})<>=.,;:'"^#%]/).join("")
   str = str
     .split(/[。？！，、；：“”【】（）〔〕［］﹃﹄“ ”‘’﹁﹂—…－～《》〈〉「」]/)
     .join("")
