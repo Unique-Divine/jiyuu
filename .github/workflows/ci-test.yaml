@@ -22,6 +22,8 @@ jobs:
       ts_jiyuu: ${{ github.event_name == 'workflow_dispatch' || steps.paths.outputs.ts_jiyuu == 'true' }}
       ts_bash: ${{ github.event_name == 'workflow_dispatch' || steps.paths.outputs.ts_bash == 'true' }}
       mdtoc: ${{ github.event_name == 'workflow_dispatch' || steps.paths.outputs.mdtoc == 'true' }}
+      ctxcat: ${{ github.event_name == 'workflow_dispatch' || steps.paths.outputs.ctxcat == 'true' }}
+      gocovmerge: ${{ github.event_name == 'workflow_dispatch' || steps.paths.outputs.gocovmerge == 'true' }}
       tmux_watch: ${{ github.event_name == 'workflow_dispatch' || steps.paths.outputs.tmux_watch == 'true' }}
       gh_rev: ${{ github.event_name == 'workflow_dispatch' || steps.paths.outputs.gh_rev == 'true' }}
       jiyuu_abi: ${{ github.event_name == 'workflow_dispatch' || steps.paths.outputs.jiyuu_abi == 'true' }}
@@ -83,6 +85,14 @@ jobs:
             - bun.lockb
             - tsconfig.json
             - bunfig.toml
+            - .github/workflows/ci-test.yaml
+            - justfile
+            ctxcat:
+            - ctxcat/**
+            - .github/workflows/ci-test.yaml
+            - justfile
+            gocovmerge:
+            - gocovmerge/**
             - .github/workflows/ci-test.yaml
             - justfile
             tmux_watch:
@@ -216,6 +226,32 @@ jobs:
           bun test
         working-directory: mdtoc
     needs: changes
+  go-tools:
+    runs-on: ubuntu-latest
+    needs: changes
+    steps:
+      - name: Unaffected tools
+        if: needs.changes.outputs.ctxcat != 'true' && needs.changes.outputs.gocovmerge != 'true'
+        run: echo "No relevant changes; check completed successfully."
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        if: needs.changes.outputs.ctxcat == 'true' || needs.changes.outputs.gocovmerge == 'true'
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        if: needs.changes.outputs.ctxcat == 'true' || needs.changes.outputs.gocovmerge == 'true'
+        with:
+          go-version-file: gocovmerge/go.mod
+          cache-dependency-path: |
+            ctxcat/go.sum
+            gocovmerge/go.sum
+      - name: Test ctxcat
+        if: needs.changes.outputs.ctxcat == 'true'
+        working-directory: ctxcat
+        run: go test ./...
+      - name: Test gocovmerge
+        if: needs.changes.outputs.gocovmerge == 'true'
+        working-directory: gocovmerge
+        run: go test ./...
   tmux-agent-watch:
     runs-on: ubuntu-latest
     steps:
