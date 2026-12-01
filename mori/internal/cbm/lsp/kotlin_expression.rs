@@ -473,7 +473,11 @@ impl ExpressionContext {
                 );
             }
             let method = kotlin_lookup_method(ctx, owner, member);
-            let target = cbm_kotlin_registered_func_qn(method);
+            let target = if method.is_null() {
+                null()
+            } else {
+                cbm_kotlin_registered_func_qn(method)
+            };
             if !target.is_null() {
                 reference(
                     ctx,
@@ -521,6 +525,9 @@ unsafe fn operator(
             return null();
         }
         let row = kotlin_lookup_method(ctx, owner, method);
+        if row.is_null() {
+            return null();
+        }
         let target = cbm_kotlin_registered_func_qn(row);
         if target.is_null() {
             return null();
