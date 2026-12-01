@@ -9596,6 +9596,69 @@ TEST(phplsp_cross_run) {
     PASS();
 }
 
+TEST(phplsp_named_and_template_phpdoc_receiver_rows) {
+    const char *source =
+        "<?php\n"
+        "class Item { function touch() {} }\n"
+        "class Box { function touch() {} }\n"
+        "/** @param Item $item\n"
+        " * @param Box<Item> $box */\n"
+        "function run($item, $box) { $item->touch(); $box->touch(); }\n";
+    CBMFileResult *local = extract_php(source);
+    ASSERT_NOT_NULL(local);
+    CBMLSPDef defs[] = {
+        {.qualified_name = "test.main.Item", .short_name = "Item", .label = "Class",
+         .def_module_qn = "test.main", .lang = CBM_LANG_PHP},
+        {.qualified_name = "test.main.Box", .short_name = "Box", .label = "Class",
+         .def_module_qn = "test.main", .lang = CBM_LANG_PHP},
+        {.qualified_name = "test.main.Item.touch", .short_name = "touch", .label = "Method",
+         .def_module_qn = "test.main", .receiver_type = "test.main.Item", .lang = CBM_LANG_PHP},
+        {.qualified_name = "test.main.Box.touch", .short_name = "touch", .label = "Method",
+         .def_module_qn = "test.main", .receiver_type = "test.main.Box", .lang = CBM_LANG_PHP},
+    };
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMResolvedCallArray cross = {0};
+    cbm_run_php_lsp_cross(&arena, source, (int)strlen(source), "test.main", defs, 4,
+                          NULL, NULL, 0, NULL, &cross);
+    const CBMResolvedCallArray arrays[] = {local->resolved_calls, cross};
+    const char *tokens[] = {"$item->touch()", "$box->touch()"};
+    const char *targets[] = {"test.main.Item.touch", "test.main.Box.touch"};
+    bool matches = true;
+    for (int mode = 0; mode < 2; mode++) {
+        if (arrays[mode].count != 2) {
+            printf("\n  PHP %s driver emitted %d rows, expected 2\n",
+                   mode == 0 ? "local" : "cross", arrays[mode].count);
+            matches = false;
+            continue;
+        }
+        for (int i = 0; i < 2; i++) {
+            const CBMResolvedCall *row = &arrays[mode].items[i];
+            uint32_t start = (uint32_t)(strstr(source, tokens[i]) - source);
+            if (!phplookup_same(row->caller_qn, "test.main.run") ||
+                !phplookup_same(row->callee_qn, targets[i]) ||
+                !phplookup_same(row->strategy, "php_method_typed") ||
+                row->confidence != 0.95f || row->reason || row->callee_sig ||
+                row->kind != CBM_RESOLVED_INVOCATION ||
+                row->source_origin != CBM_SOURCE_ORIGIN_RAW ||
+                row->site_start_byte != start || row->site_end_byte != start + strlen(tokens[i])) {
+                printf("\n  PHP %s row %d: %s -> %s [%s] at %u:%u\n",
+                       mode == 0 ? "local" : "cross", i,
+                       row->caller_qn ? row->caller_qn : "(null)",
+                       row->callee_qn ? row->callee_qn : "(null)",
+                       row->strategy ? row->strategy : "(null)",
+                       row->site_start_byte, row->site_end_byte);
+                matches = false;
+            }
+        }
+    }
+    cbm_arena_destroy(&arena);
+    cbm_free_result(local);
+    ASSERT_TRUE(matches);
+    PASS();
+}
+
+
 TEST(phplsp_cross_run_repeated_call_sites) {
     const char *source = "<?php class Client { public function run(Thing $item) {"
                          "$item->send(...); $item->send(); $item->send(); } }";
@@ -9999,6 +10062,7 @@ SUITE(php_lsp) {
     RUN_TEST(phplsp_field_storage);
     RUN_TEST(phplsp_doc_aliases);
     RUN_TEST(phplsp_use_table);
+    RUN_TEST(phplsp_named_and_template_phpdoc_receiver_rows);
     RUN_TEST(phplsp_cross_run_repeated_call_sites);
     RUN_TEST(phplsp_cross_run);
     RUN_TEST(phplsp_cross_run_prescan_property_import);
