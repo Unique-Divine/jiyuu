@@ -1245,21 +1245,12 @@ const TSStdlibOps cbm_ts_stdlib_ops = {
 
 // ── Single-file entry point ───────────────────────────────────────────────────
 
-/* The next function after `row` (-1: the first) whose receiver is `owner`, in
- * registration order: by name over `receivers` when it could be listed, else by
- * a scan. */
-static int ts_receiver_row_next(const CBMTypeRegistry *reg, CBMNameRows *rows, CBMArena *arena,
-                                const char **receivers, const char *owner, int row) {
-    if (receivers) {
-        return row < 0 ? cbm_name_rows_first(rows, arena, receivers, reg->func_count, owner)
-                       : cbm_name_rows_next(rows, receivers, reg->func_count, owner, row);
-    }
-    for (int fi = row + 1; fi < reg->func_count; fi++) {
-        CBM_LSP_WORK(1);
-        if (reg->funcs[fi].receiver_type && strcmp(reg->funcs[fi].receiver_type, owner) == 0)
-            return fi;
-    }
-    return -1;
+/* Registry-name iteration for the receiver list when its allocation succeeds. */
+static int ts_indexed_receiver_row_next(const CBMTypeRegistry *reg, CBMNameRows *rows,
+                                        CBMArena *arena, const char **receivers,
+                                        const char *owner, int row) {
+    return row < 0 ? cbm_name_rows_first(rows, arena, receivers, reg->func_count, owner)
+                   : cbm_name_rows_next(rows, receivers, reg->func_count, owner, row);
 }
 
 static void ts_walk_overflow(int top, uint32_t count, const char *walker) {
@@ -1765,7 +1756,7 @@ static void ts_receiver_count_probe(void) {
 static const TSMethodRowsOps ts_method_rows_ops = {
     .function = ts_population_function,
     .type_name = ts_population_type_name,
-    .next = ts_receiver_row_next,
+    .next = ts_indexed_receiver_row_next,
     .set_methods = ts_shape_set_methods,
     .count_probe = ts_receiver_count_probe,
 };
@@ -1835,63 +1826,6 @@ void cbm_ts_lsp_test_register_file_defs(CBMArena *arena, CBMTypeRegistry *reg,
 }
 #endif
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-void cbm_ts_run_local_c(CBMArena *arena, CBMFileResult *result, const char *source, int source_len,
-                    TSNode root, bool js_mode, bool jsx_mode, bool dts_mode);
-
-void cbm_ts_run_local_c(CBMArena *arena, CBMFileResult *result, const char *source, int source_len,
-                    TSNode root, bool js_mode, bool jsx_mode, bool dts_mode) {
-    if (!arena || !result || !source || ts_node_is_null(root))
-        return;
-    ts_type_budget_reset((size_t)source_len);
-
-    // Diagnostic / benchmarking knob: setting `CBM_LSP_DISABLED=1` skips the resolver.
-    // This is used by the baseline-vs-LSP comparison tests to measure how many calls
-    // the LSP-augmented path adds over plain tree-sitter extraction.
-    const char *disabled = getenv("CBM_LSP_DISABLED");
-    if (disabled && disabled[0] && disabled[0] != '0')
-        return;
-
-    CBMTypeRegistry reg;
-    cbm_registry_init(&reg, arena);
-    cbm_ts_stdlib_register(&reg, arena);
-    /* The passes below ask about every definition of the file, while it fills and
-     * after. It is indexed once its defs are in, with the first registration
-     * answering as a scan does, and what the passes add after that is found by
-     * name behind the index. The index memory is scratch: nothing reads it later. */
-    reg.index_first_registered = true;
-    CBMArena idx_arena;
-    cbm_arena_init_lazy(&idx_arena, TS_SCRATCH_ARENA_BLOCK);
-    reg.tail_arena = &idx_arena;
-    register_file_defs(arena, &reg, result, result->module_qn);
-    cbm_registry_finalize_into(&reg, &idx_arena);
-
-    TSLSPContext ctx;
-    ts_lsp_init(&ctx, arena, source, source_len, &reg, result->module_qn, js_mode, jsx_mode,
-                dts_mode, &result->resolved_calls);
-    ctx.usages = &result->usages;
-
-    // Add imports early so type-resolution passes can rewrite NAMED references that
-    // refer to imported symbols. ts_parse_type_node consults these via
-    // resolve_type_with_imports.
-    for (int i = 0; i < result->imports.count; i++) {
-        const CBMImport *imp = &result->imports.items[i];
-        if (imp->local_name && imp->module_path) {
-            ts_lsp_add_import(&ctx, imp->local_name, imp->module_path);
-        }
-    }
-    ts_lsp_collect_import_aliases(&ctx, root);
-
-    ast_sweep_shapes(&ctx, root, &reg);
-    refine_ast_signatures(&ctx, root, &reg);
-    apply_jsdoc_signatures(&ctx, root, &reg);
-    infer_implicit_returns(&ctx, root, &reg);
-
-    ts_lsp_process_file(&ctx, root);
-    cbm_arena_destroy(&idx_arena);
-}
-#endif
-
 // ── Cross-file entry point (Phase 3) ──────────────────────────────────────────
 
 #ifdef CBM_ENABLE_TEST_SEAMS
@@ -1933,165 +1867,6 @@ const TSProjectRegistryOps cbm_ts_project_registry_ops = {
     sizeof(CBMTypeRegistry), cbm_registry_init, cbm_ts_stdlib_register, ts_type_budget_reset,
     ts_project_populate, cbm_registry_finalize, ts_project_seal,
 };
-
-#ifdef CBM_ENABLE_TEST_SEAMS
-void cbm_ts_run_overlay_c(CBMArena *arena, const char *source, int source_len,
-                                        const char *module_qn, bool js_mode, bool jsx_mode,
-                                        bool dts_mode, CBMTypeRegistry *reg, CBMLSPDef *defs,
-                                        int def_count, const char **import_names,
-                                        const char **import_qns, int import_count,
-                                        TSTree *cached_tree, CBMResolvedCallArray *out);
-void cbm_ts_run_fallback_c(CBMArena *arena, const char *source, int source_len,
-                          const char *module_qn, bool js_mode, bool jsx_mode, bool dts_mode,
-                          CBMLSPDef *defs, int def_count, const char **import_names,
-                          const char **import_qns, int import_count, TSTree *cached_tree,
-                          CBMResolvedCallArray *out);
-
-/* Tier 2 per-file resolve. Builds a SMALL per-file overlay registry P
- * containing only this file's own-module defs (so the AST refinement
- * passes — which mutate type shapes/aliases of locally-declared types
- * — operate on P, not the shared base). P chains to the shared base
- * `reg` for cross-file + stdlib lookups. This preserves the per-file
- * AST refinement quality while avoiding re-registering imported
- * modules' defs in every file. */
-void cbm_ts_run_overlay_c(CBMArena *arena, const char *source, int source_len,
-                                        const char *module_qn, bool js_mode, bool jsx_mode,
-                                        bool dts_mode, CBMTypeRegistry *reg, CBMLSPDef *defs,
-                                        int def_count, const char **import_names,
-                                        const char **import_qns, int import_count,
-                                        TSTree *cached_tree, CBMResolvedCallArray *out) {
-    if (!arena || !out || !reg)
-        return;
-
-    ts_type_budget_reset((size_t)source_len);
-
-    /* Per-file overlay: register only the file's own-module defs so the
-     * AST passes can refine them. Imports/stdlib resolve via fallback. */
-    CBMTypeRegistry overlay;
-    cbm_registry_init(&overlay, arena);
-    overlay.fallback = reg;
-    ts_register_overlay_defs(arena, &overlay, defs, def_count, module_qn);
-
-    TSTree *tree = cached_tree;
-    bool owns_tree = false;
-    if (!tree) {
-        if (!source || source_len <= 0)
-            return;
-        TSParser *parser = ts_parser_new();
-        if (!parser)
-            return;
-        const TSLanguage *lang =
-            jsx_mode ? (js_mode ? tree_sitter_javascript() : tree_sitter_tsx())
-                     : (js_mode ? tree_sitter_javascript() : tree_sitter_typescript());
-        ts_parser_set_language(parser, lang);
-        tree = cbm_parse_source(parser, source, (uint32_t)source_len, (TSParseOptions){0});
-        ts_parser_delete(parser);
-        if (!tree)
-            return;
-        owns_tree = true;
-    }
-    TSNode root = ts_tree_root_node(tree);
-    if (ts_node_is_null(root)) {
-        if (owns_tree)
-            ts_tree_delete(tree);
-        return;
-    }
-
-    cbm_registry_finalize(&overlay);
-
-    TSLSPContext ctx;
-    ts_lsp_init(&ctx, arena, source, source_len, &overlay, module_qn, js_mode, jsx_mode, dts_mode,
-                out);
-    ctx.cross_file_mode = true;
-    for (int i = 0; i < import_count; i++) {
-        if (import_names && import_qns && import_names[i] && import_qns[i]) {
-            ts_lsp_add_import(&ctx, import_names[i], import_qns[i]);
-        }
-    }
-    ts_lsp_collect_import_aliases(&ctx, root);
-
-    ast_sweep_shapes(&ctx, root, &overlay);
-    refine_ast_signatures(&ctx, root, &overlay);
-    apply_jsdoc_signatures(&ctx, root, &overlay);
-    infer_implicit_returns(&ctx, root, &overlay);
-
-    ts_lsp_process_file(&ctx, root);
-
-    if (owns_tree)
-        ts_tree_delete(tree);
-}
-
-void cbm_ts_run_fallback_c(CBMArena *arena, const char *source, int source_len,
-                          const char *module_qn, bool js_mode, bool jsx_mode, bool dts_mode,
-                          CBMLSPDef *defs, int def_count, const char **import_names,
-                          const char **import_qns, int import_count, TSTree *cached_tree,
-                          CBMResolvedCallArray *out) {
-    if (!arena || !out)
-        return;
-
-    atomic_fetch_add(&g_ts_full_reg_builds, 1);
-    ts_type_budget_reset((size_t)source_len);
-    CBMTypeRegistry reg;
-    cbm_registry_init(&reg, arena);
-    cbm_ts_stdlib_register(&reg, arena);
-
-    ts_register_lsp_defs(arena, &reg, defs, def_count, NULL, false);
-
-    // Use cached tree if available; otherwise parse internally and own it.
-    TSTree *tree = cached_tree;
-    bool owns_tree = false;
-    if (!tree) {
-        if (!source || source_len <= 0)
-            return;
-        TSParser *parser = ts_parser_new();
-        if (!parser)
-            return;
-        const TSLanguage *lang =
-            jsx_mode ? (js_mode ? tree_sitter_javascript() : tree_sitter_tsx())
-                     : (js_mode ? tree_sitter_javascript() : tree_sitter_typescript());
-        ts_parser_set_language(parser, lang);
-        tree = cbm_parse_source(parser, source, (uint32_t)source_len, (TSParseOptions){0});
-        ts_parser_delete(parser);
-        if (!tree)
-            return;
-        owns_tree = true;
-    }
-    TSNode root = ts_tree_root_node(tree);
-    if (ts_node_is_null(root)) {
-        if (owns_tree)
-            ts_tree_delete(tree);
-        return;
-    }
-
-    // Build a faux CBMFileResult so register_file_defs's downstream paths work; we don't
-    // need it here because cross-file defs already came in as CBMLSPDef.
-    // Finalize registry — O(1) lookups. See go_lsp.c "3c. Finalize"
-    // comment for the rationale.
-    cbm_registry_finalize(&reg);
-
-    TSLSPContext ctx;
-    ts_lsp_init(&ctx, arena, source, source_len, &reg, module_qn, js_mode, jsx_mode, dts_mode, out);
-    ctx.cross_file_mode = true;
-
-    // Add imports early so type passes can resolve imported types.
-    for (int i = 0; i < import_count; i++) {
-        if (import_names && import_qns && import_names[i] && import_qns[i]) {
-            ts_lsp_add_import(&ctx, import_names[i], import_qns[i]);
-        }
-    }
-    ts_lsp_collect_import_aliases(&ctx, root);
-
-    ast_sweep_shapes(&ctx, root, &reg);
-    refine_ast_signatures(&ctx, root, &reg);
-    apply_jsdoc_signatures(&ctx, root, &reg);
-    infer_implicit_returns(&ctx, root, &reg);
-
-    ts_lsp_process_file(&ctx, root);
-
-    if (owns_tree)
-        ts_tree_delete(tree);
-}
-#endif
 
 typedef struct {
     CBMArena *arena;
