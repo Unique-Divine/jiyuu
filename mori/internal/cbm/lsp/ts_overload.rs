@@ -59,9 +59,9 @@ impl Arguments {
         };
         if Self::uses_types(count) {
             // SAFETY: The argument node and context stay live through expression evaluation.
-            for (slot, child) in
-                types.iter_mut().zip(unsafe { args.named_children() })
-            {
+            let children = (0..count as u32)
+                .filter_map(|index| unsafe { args.named_child(index) });
+            for (slot, child) in types.iter_mut().zip(children) {
                 *slot = unsafe { ts_eval_expr_type(ctx, child) };
             }
         }

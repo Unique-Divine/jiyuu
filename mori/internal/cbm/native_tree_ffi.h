@@ -25,6 +25,7 @@ typedef struct {
 cbm_ts_node_rows cbm_ffi_ts_node_rows(const TSNode *node);
 uint32_t cbm_ffi_ts_node_child_count(const TSNode *node);
 TSNode cbm_ffi_ts_node_child(const TSNode *node, uint32_t index);
+TSNode cbm_ffi_ts_node_named_child(const TSNode *node, uint32_t index);
 bool cbm_ffi_ts_node_is_named(const TSNode *node);
 uint32_t cbm_ffi_ts_node_named_child_count(const TSNode *node);
 TSNode cbm_ffi_ts_node_parent(const TSNode *node);

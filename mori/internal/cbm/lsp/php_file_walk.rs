@@ -4,9 +4,7 @@ use crate::native_tree::{BorrowedNode as Node, RawNode};
 use crate::php_body_walk::cbm_php_visit_file_statement;
 use crate::php_declarations::cbm_php_collect_declaration;
 use crate::php_resolver::native::PhpContext;
-use crate::php_scopes::{
-    cbm_php_process_class_scope, cbm_php_process_function_scope,
-};
+use crate::php_scopes::{cbm_php_process_function_scope, process_class_scope};
 
 fn collect_declarations(ctx: *mut PhpContext, root: Node<'_>) {
     for node in root.children() {
@@ -25,7 +23,7 @@ fn visit_declaration(ctx: *mut PhpContext, node: Node<'_>) {
         | b"trait_declaration"
         | b"interface_declaration"
         | b"enum_declaration" => {
-            unsafe { cbm_php_process_class_scope(ctx, node.as_raw()) };
+            unsafe { process_class_scope(ctx, node) };
         }
         b"function_definition" => {
             unsafe { cbm_php_process_function_scope(ctx, node.as_raw()) };
