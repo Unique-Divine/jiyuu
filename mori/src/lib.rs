@@ -437,6 +437,14 @@ mod kotlin_builtins;
 mod kotlin_expression_nodes;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_expression.rs"]
+mod kotlin_expression;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_delegate_access.rs"]
+mod kotlin_delegate_access;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/kotlin_import_binding.rs"]
 mod kotlin_import_binding;
 

@@ -436,7 +436,34 @@ static const CBMKotlinDelegateBinding *kt_find_delegate_binding(const KotlinLSPC
     return NULL;
 }
 
-static void kt_record_delegate_binding(KotlinLSPContext *ctx, const CBMScope *scope,
+typedef struct {
+    CBMKotlinDelegateBinding *rows;
+    int count;
+    const CBMScope *scope;
+    const char *class_qn;
+    const char *source;
+    int source_len;
+} KotlinDelegateView;
+
+static KotlinDelegateView kt_delegate_view(const KotlinLSPContext *ctx) {
+    return (KotlinDelegateView){ctx->delegate_bindings, ctx->delegate_count, ctx->current_scope,
+                               ctx->enclosing_class_qn, ctx->source, ctx->source_len};
+}
+
+extern void cbm_kotlin_register_delegate_binding(KotlinLSPContext *ctx,
+    const KotlinDelegateView *view, const char *owner, const char *name, const char *getter,
+    const char *setter);
+extern void cbm_kotlin_clear_delegate_binding(const KotlinDelegateView *view,
+    const CBMScope *scope, const char *name);
+extern void cbm_kotlin_copy_field_delegate(KotlinLSPContext *ctx, const KotlinDelegateView *view,
+    const char *owner, const char *name);
+extern void cbm_kotlin_resolve_delegate_access(KotlinLSPContext *ctx, const KotlinDelegateView *view,
+    const char *name, const char *owner, const TSNode *expression, const TSNode *site);
+
+void cbm_kotlin_append_delegate_binding(KotlinLSPContext *ctx,
+    const CBMKotlinDelegateBinding *input);
+
+static __attribute__((unused)) void kt_record_delegate_binding(KotlinLSPContext *ctx, const CBMScope *scope,
                                        const char *owner_qn, const char *name,
                                        const char *getter_qn, const char *setter_qn) {
     if (!ctx || !name || (!getter_qn && !setter_qn))
@@ -452,6 +479,12 @@ static void kt_record_delegate_binding(KotlinLSPContext *ctx, const CBMScope *sc
             return;
         }
     }
+    const CBMKotlinDelegateBinding row = {scope, owner_qn, name, getter_qn, setter_qn};
+    cbm_kotlin_append_delegate_binding(ctx, &row);
+}
+
+void cbm_kotlin_append_delegate_binding(KotlinLSPContext *ctx,
+                                        const CBMKotlinDelegateBinding *input) {
     if (ctx->delegate_count >= ctx->delegate_cap) {
         int new_cap = ctx->delegate_cap == 0 ? 8 : ctx->delegate_cap * 2;
         CBMKotlinDelegateBinding *grown = (CBMKotlinDelegateBinding *)cbm_arena_alloc(
@@ -466,11 +499,11 @@ static void kt_record_delegate_binding(KotlinLSPContext *ctx, const CBMScope *sc
     }
     CBMKotlinDelegateBinding *binding = &ctx->delegate_bindings[ctx->delegate_count++];
     memset(binding, 0, sizeof(*binding));
-    binding->scope = scope;
-    binding->owner_qn = owner_qn ? cbm_arena_strdup(ctx->arena, owner_qn) : NULL;
-    binding->name = cbm_arena_strdup(ctx->arena, name);
-    binding->getter_qn = getter_qn ? cbm_arena_strdup(ctx->arena, getter_qn) : NULL;
-    binding->setter_qn = setter_qn ? cbm_arena_strdup(ctx->arena, setter_qn) : NULL;
+    binding->scope = input->scope;
+    binding->owner_qn = input->owner_qn ? cbm_arena_strdup(ctx->arena, input->owner_qn) : NULL;
+    binding->name = cbm_arena_strdup(ctx->arena, input->name);
+    binding->getter_qn = input->getter_qn ? cbm_arena_strdup(ctx->arena, input->getter_qn) : NULL;
+    binding->setter_qn = input->setter_qn ? cbm_arena_strdup(ctx->arena, input->setter_qn) : NULL;
 }
 
 void cbm_kotlin_clear_lexical_delegate_binding(KotlinLSPContext *ctx, const CBMScope *scope,
@@ -478,6 +511,14 @@ void cbm_kotlin_clear_lexical_delegate_binding(KotlinLSPContext *ctx, const CBMS
 
 void cbm_kotlin_clear_lexical_delegate_binding(KotlinLSPContext *ctx, const CBMScope *scope,
                                                 const char *name) {
+    if (ctx) {
+        const KotlinDelegateView view = kt_delegate_view(ctx);
+        cbm_kotlin_clear_delegate_binding(&view, scope, name);
+    }
+}
+
+static __attribute__((unused)) void kt_clear_lexical_delegate_binding_c(
+    KotlinLSPContext *ctx, const CBMScope *scope, const char *name) {
     if (!ctx || !scope || !name)
         return;
     for (int i = ctx->delegate_count - 1; i >= 0; i--) {
@@ -555,11 +596,16 @@ static void kt_retarget_callable_carrier(KotlinLSPContext *ctx, TSNode site,
     }
 }
 
-static void kt_emit_delegate_target(KotlinLSPContext *ctx, const char *callee_qn, TSNode site) {
-    if (!ctx || !callee_qn || ts_node_is_null(site))
-        return;
-    uint32_t start = ts_node_start_byte(site);
-    uint32_t end = ts_node_end_byte(site);
+bool cbm_kotlin_has_delegate_resolution(const KotlinLSPContext *ctx, const char *callee_qn,
+                                        const TSNode *site);
+void cbm_kotlin_inject_delegate_call(KotlinLSPContext *ctx, const char *callee_qn,
+                                     const TSNode *site);
+
+bool cbm_kotlin_has_delegate_resolution(const KotlinLSPContext *ctx, const char *callee_qn,
+                                        const TSNode *site) {
+    cbm_ffi_ts_node_written(site);
+    uint32_t start = ts_node_start_byte(*site);
+    uint32_t end = ts_node_end_byte(*site);
     for (int i = 0; ctx->resolved_calls && i < ctx->resolved_calls->count; i++) {
         const CBMResolvedCall *existing = &ctx->resolved_calls->items[i];
         if (existing->kind == CBM_RESOLVED_INVOCATION && existing->caller_qn &&
@@ -567,11 +613,24 @@ static void kt_emit_delegate_target(KotlinLSPContext *ctx, const char *callee_qn
             strcmp(existing->caller_qn, ctx->enclosing_func_qn) == 0 &&
             strcmp(existing->callee_qn, callee_qn) == 0 && existing->site_start_byte == start &&
             existing->site_end_byte == end) {
-            kt_inject_delegate_call(ctx, callee_qn, site);
-            return;
+            return true;
         }
     }
-    kt_emit_resolved_at(ctx, callee_qn, "lsp_kt_delegate_access", KT_CONF_METHOD, site);
+    return false;
+}
+
+void cbm_kotlin_inject_delegate_call(KotlinLSPContext *ctx, const char *callee_qn,
+                                     const TSNode *site) {
+    cbm_ffi_ts_node_written(site);
+    kt_inject_delegate_call(ctx, callee_qn, *site);
+}
+
+static void kt_emit_delegate_target(KotlinLSPContext *ctx, const char *callee_qn, TSNode site) {
+    if (!ctx || !callee_qn || ts_node_is_null(site))
+        return;
+    if (!cbm_kotlin_has_delegate_resolution(ctx, callee_qn, &site)) {
+        kt_emit_resolved_at(ctx, callee_qn, "lsp_kt_delegate_access", KT_CONF_METHOD, site);
+    }
     kt_inject_delegate_call(ctx, callee_qn, site);
 }
 
@@ -1163,7 +1222,42 @@ char *cbm_kotlin_type_node_text(KotlinLSPContext *ctx, const TSNode *node) {
 
 /* ── expression type inference ────────────────────────────────────── */
 
+typedef struct {
+    CBMArena *arena;
+    const char *source;
+    int source_len;
+    const CBMTypeRegistry *registry;
+    const CBMScope *scope;
+    const CBMType *this_type;
+    const CBMType *super_type;
+    const CBMType *it_type;
+    int *depth;
+    bool debug;
+} KotlinExpressionContext;
+
+extern const CBMType *cbm_kotlin_infer_expression(KotlinLSPContext *ctx,
+    const KotlinExpressionContext *view, const TSNode *node);
+void cbm_kotlin_emit_expression_reference(KotlinLSPContext *ctx, const char *target,
+    const char *strategy, const char *reason, float confidence, const TSNode *site);
+
+void cbm_kotlin_emit_expression_reference(KotlinLSPContext *ctx, const char *target,
+    const char *strategy, const char *reason, float confidence, const TSNode *site) {
+    cbm_ffi_ts_node_written(site);
+    kt_emit_resolved_reference_at(ctx, target, strategy, reason, confidence, *site);
+}
+
 const CBMType *kotlin_eval_expr_type(KotlinLSPContext *ctx, TSNode node) {
+    if (!ctx || ts_node_is_null(node)) {
+        return cbm_type_unknown();
+    }
+    const KotlinExpressionContext view = {
+        ctx->arena, ctx->source, ctx->source_len, ctx->registry, ctx->current_scope,
+        ctx->this_type, ctx->super_type, ctx->it_type, &ctx->eval_depth, ctx->debug,
+    };
+    return cbm_kotlin_infer_expression(ctx, &view, &node);
+}
+
+static __attribute__((unused)) const CBMType *kt_eval_expr_type_c(KotlinLSPContext *ctx, TSNode node) {
     if (ts_node_is_null(node) || !ctx) {
         return cbm_type_unknown();
     }
@@ -1717,7 +1811,10 @@ void cbm_kotlin_navigation_delegate(KotlinLSPContext *ctx, const char *member, c
                                      const TSNode *node, const TSNode *selector) {
     cbm_ffi_ts_node_written(node);
     cbm_ffi_ts_node_written(selector);
-    kt_emit_delegate_access(ctx, member, owner, *node, *selector);
+    if (ctx) {
+        const KotlinDelegateView view = kt_delegate_view(ctx);
+        cbm_kotlin_resolve_delegate_access(ctx, &view, member, owner, node, selector);
+    }
 }
 
 void cbm_kotlin_emit_navigation_property(KotlinLSPContext *ctx, const char *owner,
@@ -1748,7 +1845,10 @@ void cbm_kotlin_record_property_delegate(KotlinLSPContext *ctx, const char *owne
 
 void cbm_kotlin_record_property_delegate(KotlinLSPContext *ctx, const char *owner, const char *name,
                                          const char *getter, const char *setter) {
-    kt_record_delegate_binding(ctx, owner ? NULL : ctx->current_scope, owner, name, getter, setter);
+    if (ctx) {
+        const KotlinDelegateView view = kt_delegate_view(ctx);
+        cbm_kotlin_register_delegate_binding(ctx, &view, owner, name, getter, setter);
+    }
 }
 
 extern void cbm_kotlin_bind_destructuring(KotlinLSPContext *ctx, CBMArena *arena,
@@ -1888,11 +1988,8 @@ void cbm_kotlin_visit_function_body(KotlinLSPContext *ctx, const TSNode *declara
 
 void cbm_kotlin_copy_method_field_delegate(KotlinLSPContext *ctx, const char *owner,
                                            const char *name) {
-    const CBMKotlinDelegateBinding *binding = kt_find_delegate_binding(ctx, NULL, owner, name);
-    if (binding) {
-        kt_record_delegate_binding(ctx, ctx->current_scope, NULL, name,
-                                   binding->getter_qn, binding->setter_qn);
-    }
+    const KotlinDelegateView view = kt_delegate_view(ctx);
+    cbm_kotlin_copy_field_delegate(ctx, &view, owner, name);
 }
 
 extern void cbm_kotlin_walk_top_level(
