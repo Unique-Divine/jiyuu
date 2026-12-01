@@ -2296,7 +2296,7 @@ fn cypher_projects_blobs_in_text_affinity_columns_like_c() {
 }
 
 #[test]
-fn unordered_aliases_fall_back_for_rotating_edge_property_buffers() {
+fn unordered_aliases_preserve_empty_properties_in_wide_projections() {
     const WIDE: &str = "MATCH (a:AliasSource)-[r:CALLS]->(b) RETURN r.one AS first, r.two, r.three, r.four, r.five, r.six, r.seven, r.eight, r.nine AS last";
     const NARROW: &str = "MATCH (a:AliasSource)-[r:CALLS]->(b) RETURN r.one AS first, r.nine AS last";
     let fixture = Fixture::new();
@@ -2314,15 +2314,29 @@ fn unordered_aliases_fall_back_for_rotating_edge_property_buffers() {
     );
     drop(db);
 
-    let pages =
-        fixture.compare_query_pages(&[(WIDE, 0, false), (NARROW, 0, true)]);
-    // In C the ninth lookup reuses the first empty property's buffer.
-    assert_eq!(
-        pages[0]["rows"],
-        json!([["ninth", "", "", "", "", "", "", "", "ninth"]])
-    );
-    assert_eq!(pages[1]["columns"], json!(["first", "last"]));
-    assert_eq!(pages[1]["rows"], json!([["", "ninth"]]));
+    // Compare the current evaluators. The pinned C reference predates the
+    // fix for the ninth lookup overwriting the first empty property.
+    let bin = Path::new(MORI);
+    for backend in ["c", "rust"] {
+        fixture.start_query_daemon(bin, Some(backend));
+        let before = fixture.rust_query_count();
+        let output = fixture.query_output(bin, CLIENT, WIDE);
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(
+            fixture.rust_query_count() - before,
+            usize::from(backend == "rust")
+        );
+        let page: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(page["columns"][0], "first");
+        assert_eq!(page["columns"][8], "last");
+        assert_eq!(
+            page["rows"],
+            json!([["", "", "", "", "", "", "", "", "ninth"]])
+        );
+    }
+    let pages = fixture.compare_query_pages(&[(NARROW, 0, true)]);
+    assert_eq!(pages[0]["columns"], json!(["first", "last"]));
+    assert_eq!(pages[0]["rows"], json!([["", "ninth"]]));
 }
 
 #[test]
@@ -2776,7 +2790,6 @@ fn optional_and_bounded_paths_match_native_query_pages() {
 #[test]
 fn unsupported_syntax_and_supported_storage_errors_are_distinct() {
     for query in [
-        "MATCH (a)-[r:CALLS]->(b) RETURN r.one, r.two, r.three, r.four, r.five, r.six, r.seven, r.eight, r.nine ORDER BY r.one",
         "MATCH (count)-[:CALLS]->(b) RETURN b.name",
         "MATCH (a)-[:CALLS]->(b) RETURN typo.name",
         "MATCH (a)-[:CALLS]->(b) RETURN a.name MATCH (n)",
@@ -2786,6 +2799,7 @@ fn unsupported_syntax_and_supported_storage_errors_are_distinct() {
 
     // These queries exercise combinations of separately migrated grammar.
     for query in [
+        "MATCH (a)-[r:CALLS]->(b) RETURN r.one, r.two, r.three, r.four, r.five, r.six, r.seven, r.eight, r.nine ORDER BY r.one",
         "MATCH (a {name: '.*'})-[:CALLS*1..2]->(b) RETURN b.name",
         "MATCH (a) WHERE a.name =~ '.*' RETURN collect(a.name)",
     ] {
