@@ -1125,6 +1125,9 @@ mod full_build_driver;
 #[path = "pipeline/incremental_execute.rs"]
 mod incremental_execute;
 #[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/closure_publish.rs"]
+mod closure_publish;
+#[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/source_publish.rs"]
 mod source_publish;
 #[cfg(any(feature = "native-engine-abi", test))]

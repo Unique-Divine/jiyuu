@@ -47,6 +47,18 @@ test-graphql-rust BUILD_DIR="build/c-graphql-rust": grammars
     MORI_GRAPHQL_FIXTURE_WITNESS=1 CBM_TEST_ONLY_FILE="$selection" \
         scripts/test.sh --suites "${suites[*]}" BUILD_DIR="{{BUILD_DIR}}"
 
+# Test the closure publication driver with native callbacks and no grammar build.
+test-closure-driver:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    scratch="$(mktemp -d)"
+    trap 'rm -rf "$scratch"' EXIT
+    rustc --edition=2024 --crate-type=staticlib -D warnings \
+        -o "$scratch/libclosure_publish.a" src/pipeline/closure_publish.rs
+    "${CC:-cc}" -std=c11 -Wall -Wextra -Werror tests/closure_publish_driver.c \
+        "$scratch/libclosure_publish.a" -ldl -lpthread -lm -o "$scratch/closure-handoff"
+    "$scratch/closure-handoff"
+
 # Run the full leg: contract checks, clean build, every C suite and the
 # production-binary checks (over an hour).
 test-all: grammars
