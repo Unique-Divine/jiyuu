@@ -81,7 +81,7 @@ fn body_declaration(kind: &[u8]) -> bool {
     )
 }
 
-fn copy_into_arena<T: Copy>(
+pub(crate) fn copy_into_arena<T: Copy>(
     arena: *mut Arena,
     values: &[T],
 ) -> Option<*const T> {

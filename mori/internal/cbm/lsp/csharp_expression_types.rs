@@ -54,7 +54,7 @@ unsafe extern "C" {
         node: &RawNode,
     ) -> Name;
     fn cbm_cs_type_members(row: *const RegisteredType) -> TypeMembers;
-    fn cbm_cs_function_signature(row: *const RegisteredFunc) -> Type;
+    pub(crate) fn cbm_cs_function_signature(row: *const RegisteredFunc) -> Type;
     fn cbm_ffi_mark_written(address: *const c_void, size: usize);
 }
 

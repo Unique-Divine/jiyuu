@@ -1177,6 +1177,137 @@ void cbm_cs_refine_ast_return_types(CSLSPContext *ctx, CBMTypeRegistry *reg, TSN
 
 /* ── parse return type from CBMDefinition.return_type ──────────── */
 
+typedef struct {
+    const char *qualified;
+    const char *short_name;
+    const char *label;
+    const char *module;
+    const char *namespace_qn;
+    const char *receiver;
+    const char *const *bases;
+    const char *embedded;
+    const char *returns;
+    const char *const *params;
+    int param_count;
+    bool csharp;
+    bool is_interface;
+} CBMCSDefinition;
+
+typedef struct {
+    const char *qualified;
+    const char *short_name;
+    const char *namespace_qn;
+    const char **parents;
+    bool is_interface;
+} CBMCSTypeSeed;
+
+typedef struct {
+    CBMTypeRegistry *registry;
+    CBMNameRows *rows;
+    CBMArena *scratch;
+    const char **qns;
+} CBMCSLocalFunctions;
+
+CBMCSDefinition cbm_cs_local_def(const CBMFileResult *file, int index);
+CBMCSDefinition cbm_cs_cross_def(const CBMLSPDef *defs, int index);
+void cbm_cs_add_type_row(CBMTypeRegistry *registry, const CBMCSTypeSeed *seed);
+void cbm_cs_add_function_row(CBMTypeRegistry *registry, const char *qualified,
+                             const char *short_name, const char *receiver,
+                             const CBMType *signature);
+CBMTypeRegistry *cbm_cs_new_cross_registry(CBMArena *arena);
+void cbm_cs_seal_registry(CBMTypeRegistry *registry);
+CBMRegisteredFunc *cbm_cs_first_local_function(CBMCSLocalFunctions *functions, const char *qn);
+void cbm_cs_set_signature(CBMRegisteredFunc *row, const CBMType *signature);
+const CBMType *cbm_cs_cross_signature(CBMArena *arena, const CBMTypeRegistry *registry,
+                                      const char *module, const char *returns,
+                                      const char *const *params, int count);
+extern const CBMType *cbm_cs_make_definition_signature(CSLSPContext *ctx, const char *returns,
+                                                      const char *const *params, int count);
+extern void cbm_cs_seed_local_definitions(CBMArena *arena, CBMTypeRegistry *registry,
+                                         const CBMFileResult *file, int count);
+extern void cbm_cs_refine_definition_signatures(CSLSPContext *ctx, const CBMFileResult *file,
+                                               int count, CBMCSLocalFunctions *functions);
+extern void cbm_cs_register_cross_definitions(CBMArena *arena, CBMTypeRegistry *registry,
+                                             const CBMLSPDef *defs, int count);
+
+CBMCSDefinition cbm_cs_local_def(const CBMFileResult *file, int index) {
+    const CBMDefinition *def = &file->defs.items[index];
+    return (CBMCSDefinition){
+        .qualified = def->qualified_name, .short_name = def->name, .label = def->label,
+        .module = file->module_qn, .namespace_qn = def->decl_namespace,
+        .receiver = def->parent_class, .bases = def->base_classes,
+        .returns = def->return_type, .params = def->signature_param_types,
+        .param_count = def->signature_param_count, .csharp = true,
+    };
+}
+
+CBMCSDefinition cbm_cs_cross_def(const CBMLSPDef *defs, int index) {
+    const CBMLSPDef *def = &defs[index];
+    return (CBMCSDefinition){
+        .qualified = def->qualified_name, .short_name = def->short_name, .label = def->label,
+        .module = def->def_module_qn, .namespace_qn = def->namespace_name,
+        .receiver = def->receiver_type, .embedded = def->embedded_types,
+        .returns = def->return_types, .params = def->signature_param_types,
+        .param_count = def->signature_param_count, .csharp = def->lang == CBM_LANG_CSHARP,
+        .is_interface = def->is_interface,
+    };
+}
+
+void cbm_cs_add_type_row(CBMTypeRegistry *registry, const CBMCSTypeSeed *seed) {
+    CBM_MSAN_WRITTEN(seed, sizeof(*seed));
+    CBMRegisteredType row = {
+        .qualified_name = seed->qualified, .short_name = seed->short_name,
+        .namespace_qn = seed->namespace_qn, .embedded_types = seed->parents,
+        .is_interface = seed->is_interface,
+    };
+    cbm_registry_add_type(registry, row);
+}
+
+void cbm_cs_add_function_row(CBMTypeRegistry *registry, const char *qualified,
+                             const char *short_name, const char *receiver,
+                             const CBMType *signature) {
+    CBMRegisteredFunc row = {
+        .qualified_name = qualified, .short_name = short_name, .receiver_type = receiver,
+        .signature = signature, .min_params = -1,
+    };
+    cbm_registry_add_func(registry, row);
+}
+
+CBMTypeRegistry *cbm_cs_new_cross_registry(CBMArena *arena) {
+    if (!arena)
+        return NULL;
+    CBMTypeRegistry *registry = cbm_arena_alloc(arena, sizeof(*registry));
+    if (registry)
+        cbm_registry_init(registry, arena);
+    return registry;
+}
+
+void cbm_cs_seal_registry(CBMTypeRegistry *registry) {
+    registry->read_only = true;
+}
+
+CBMRegisteredFunc *cbm_cs_first_local_function(CBMCSLocalFunctions *functions, const char *qn) {
+    CBMTypeRegistry *registry = functions->registry;
+    int first = cs_first_func_row(registry, functions->rows, functions->scratch, functions->qns, qn);
+    for (int i = first >= 0 ? first : registry->func_count; i < registry->func_count; i++) {
+        if (strcmp(registry->funcs[i].qualified_name, qn) == 0)
+            return &registry->funcs[i];
+    }
+    return NULL;
+}
+
+void cbm_cs_set_signature(CBMRegisteredFunc *row, const CBMType *signature) {
+    row->signature = signature;
+}
+
+const CBMType *cbm_cs_cross_signature(CBMArena *arena, const CBMTypeRegistry *registry,
+                                      const char *module, const char *returns,
+                                      const char *const *params, int count) {
+    CSLSPContext parser = {.arena = arena, .registry = registry, .module_qn = module};
+    return cbm_cs_make_definition_signature(&parser, returns, params, count);
+}
+
+#if 0 /* Kept until Rust definition registration passes the native fixtures. */
 static const CBMType *cs_parse_return_type_text(CSLSPContext *ctx, const char *text) {
     if (!text || !*text)
         return cbm_type_unknown();
@@ -1207,6 +1338,7 @@ static const CBMType *cs_signature_param_type_adapter(CBMArena *arena, const cha
     CSLSPContext *ctx = (CSLSPContext *)parser_ctx;
     return ctx ? cs_parse_return_type_text(ctx, text) : cbm_type_unknown();
 }
+#endif
 
 /* ── single-file entry: cbm_run_cs_lsp ──────────────────────────── */
 
@@ -1223,6 +1355,8 @@ void cbm_run_cs_lsp(CBMArena *arena, CBMFileResult *result, const char *source, 
 
     const char *module_qn = result->module_qn;
 
+    cbm_cs_seed_local_definitions(arena, &reg, result, result->defs.count);
+#if 0 /* Kept until Rust definition registration passes the native fixtures. */
     /* Phase B: register types + functions from this file's defs. */
     for (int i = 0; i < result->defs.count; i++) {
         CBMDefinition *d = &result->defs.items[i];
@@ -1285,6 +1419,7 @@ void cbm_run_cs_lsp(CBMArena *arena, CBMFileResult *result, const char *source, 
         }
     }
 
+#endif
     /* The registrations are complete: each patch below finds the first registration
      * of its QN by name instead of scanning them all per definition. */
     CBMArena scratch;
@@ -1302,6 +1437,9 @@ void cbm_run_cs_lsp(CBMArena *arena, CBMFileResult *result, const char *source, 
     /* Pass 1: collect imports + namespaces (for type-resolution context). */
     cs_collect_imports(&ctx, root);
 
+    CBMCSLocalFunctions functions = {&reg, &func_rows, &scratch, func_qns};
+    cbm_cs_refine_definition_signatures(&ctx, result, result->defs.count, &functions);
+#if 0 /* Kept until Rust definition registration passes the native fixtures. */
     /* The counted carrier is authoritative even when count is zero. Install it
      * only after imports are available so textual types use the same local
      * resolution context as declared returns. A truly absent carrier keeps the
@@ -1355,6 +1493,7 @@ void cbm_run_cs_lsp(CBMArena *arena, CBMFileResult *result, const char *source, 
         }
     }
 
+#endif
     /* Phase B.1.5: AST-driven return-type patch. The unified extractor
      * leaves CBMDefinition.return_type NULL for C# methods, so we walk the
      * AST ourselves to recover declared return types. */
@@ -1402,6 +1541,7 @@ void cbm_run_cs_lsp(CBMArena *arena, CBMFileResult *result, const char *source, 
 
 /* ── cross-file entry ───────────────────────────────────────────── */
 
+#if 0 /* Kept until Rust definition registration passes the native fixtures. */
 /* The type's declared `namespace_name` when `type_qn` is a TOP-LEVEL type of
  * the file whose module QN is `module_qn` (top-level C# type QNs are exactly
  * module.Name; nested ones are module.Outer.Name and stay NULL, since a nested
@@ -1553,6 +1693,7 @@ CBMTypeRegistry *cbm_cs_build_cross_registry(CBMArena *arena, CBMLSPDef *defs, i
     reg->read_only = true; /* seal: shared Tier-2 registry is read-only during resolve */
     return reg;
 }
+#endif
 
 void cbm_run_cs_lsp_cross_with_registry(CBMArena *arena, const char *source, int source_len,
                                         const char *module_qn, CBMTypeRegistry *reg,
@@ -1601,7 +1742,7 @@ void cbm_run_cs_lsp_cross(CBMArena *arena, const char *source, int source_len,
     CBMTypeRegistry reg;
     cbm_registry_init(&reg, arena);
     cbm_csharp_stdlib_register(&reg, arena);
-    cs_register_lsp_defs(arena, &reg, defs, def_count);
+    cbm_cs_register_cross_definitions(arena, &reg, defs, def_count);
 
     /* Parse if needed. */
     TSTree *tree = cached_tree;

@@ -453,6 +453,10 @@ mod csharp_body_bindings;
 mod csharp_file_bodies;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/csharp_registry_definitions.rs"]
+mod csharp_registry_definitions;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/kotlin_builtins.rs"]
 mod kotlin_builtins;
 
