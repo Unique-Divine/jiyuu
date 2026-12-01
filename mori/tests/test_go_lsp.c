@@ -1866,27 +1866,39 @@ TEST(golsp_bridge_metadata_site_order) {
     ASSERT_NOT_NULL(target);
     CBMLSPDef def = {.qualified_name = target, .short_name = "Ping", .label = "Function",
                      .def_module_qn = r->module_qn, .lang = CBM_LANG_GO};
-    ASSERT_EQ(r->resolved_calls.count, 2);
+    const CBMResolvedCallArray original = r->resolved_calls;
+    ASSERT_EQ(original.count, 2);
     CBMTypeRegistry *reg = cbm_go_build_cross_registry(&r->arena, &def, 1);
     ASSERT_NOT_NULL(reg);
     CBMResolvedCallArray staged = {0};
     ASSERT_EQ(cbm_go_stage_cross_metadata(r, reg, NULL, NULL, 0, NULL, &staged),
               CBM_GO_RESOLVE_COMPLETE);
-    ASSERT_EQ(r->resolved_calls.count, 2);
-    ASSERT_EQ(staged.count, 4);
-    ASSERT_TRUE(staged.items != r->resolved_calls.items);
-    for (int i = 0; i < 2; i++) {
-        const CBMResolvedCall *prior = &r->resolved_calls.items[i];
-        const CBMResolvedCall *row = &staged.items[i + 2];
-        ASSERT_STR_EQ(prior->strategy, "lsp_unresolved");
-        ASSERT_STR_EQ(row->caller_qn, prior->caller_qn);
-        ASSERT_STR_EQ(row->callee_qn, target);
-        ASSERT_STR_EQ(row->strategy, "lsp_strategy_cross_file");
-        ASSERT_TRUE(row->confidence == 0.92f);
-        ASSERT_EQ(row->kind, prior->kind);
-        ASSERT_EQ(row->source_origin, prior->source_origin);
-        ASSERT_EQ(row->site_start_byte, prior->site_start_byte);
-        ASSERT_EQ(row->site_end_byte, prior->site_end_byte);
+    ASSERT_EQ(r->resolved_calls.count, original.count);
+    ASSERT_TRUE(r->resolved_calls.items == original.items);
+
+    const CBMCrossLspRegistries registries = {.go = reg};
+    cbm_pxc_dispatch_file(CBM_LANG_GO, r, NULL, 0, "main.go", r->module_qn, &registries, NULL,
+                          &def, 1, NULL, NULL, 0, NULL, NULL);
+    ASSERT_FALSE(r->has_error);
+
+    const CBMResolvedCallArray *outputs[] = {&staged, &r->resolved_calls};
+    for (size_t j = 0; j < sizeof(outputs) / sizeof(outputs[0]); j++) {
+        const CBMResolvedCallArray *out = outputs[j];
+        ASSERT_EQ(out->count, 4);
+        ASSERT_TRUE(out->items != original.items);
+        for (int i = 0; i < original.count; i++) {
+            const CBMResolvedCall *prior = &original.items[i];
+            const CBMResolvedCall *row = &out->items[i + original.count];
+            ASSERT_STR_EQ(out->items[i].strategy, "lsp_unresolved");
+            ASSERT_STR_EQ(row->caller_qn, prior->caller_qn);
+            ASSERT_STR_EQ(row->callee_qn, target);
+            ASSERT_STR_EQ(row->strategy, "lsp_strategy_cross_file");
+            ASSERT_TRUE(row->confidence == 0.92f);
+            ASSERT_EQ(row->kind, prior->kind);
+            ASSERT_EQ(row->source_origin, prior->source_origin);
+            ASSERT_EQ(row->site_start_byte, prior->site_start_byte);
+            ASSERT_EQ(row->site_end_byte, prior->site_end_byte);
+        }
     }
     cbm_free_result(r);
     PASS();
