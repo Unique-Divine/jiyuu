@@ -288,8 +288,9 @@ impl Context<'_> {
                         unknown()
                     }
                 }
-                b"parenthesized_expression" | b"non_null_expression" => self
-                    .eval(node.named_children().next().unwrap_or(RawNode::NULL)),
+                b"parenthesized_expression" | b"non_null_expression" => {
+                    self.eval(node.named_child(0).unwrap_or(RawNode::NULL))
+                }
                 b"as_expression"
                 | b"satisfies_expression"
                 | b"type_assertion" => {
@@ -364,9 +365,8 @@ impl Context<'_> {
                     returns
                 }
                 b"await_expression" => {
-                    let ty = self.eval(
-                        node.named_children().next().unwrap_or(RawNode::NULL),
-                    );
+                    let ty =
+                        self.eval(node.named_child(0).unwrap_or(RawNode::NULL));
                     let shape = self.view(ty);
                     if shape.kind == TEMPLATE
                         && shape.name().is_some_and(|name| name == c"Promise")

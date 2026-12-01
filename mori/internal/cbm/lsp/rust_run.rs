@@ -187,8 +187,11 @@ unsafe extern "C" fn cbm_rust_run_cross(run: &CrossRun) {
         run.run.start(registry, &parsed.root);
         for index in 0..run.import_count.max(0) as usize {
             let name = *run.import_names.add(index);
+            if name.is_null() {
+                continue;
+            }
             let path = *run.import_paths.add(index);
-            if !name.is_null() && !path.is_null() {
+            if !path.is_null() {
                 rust_lsp_add_use(run.run.context, name, path);
             }
         }

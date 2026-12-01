@@ -1,11 +1,11 @@
 //! Resolve Rust files as a batch and copy their result rows into the caller's arena.
 
 use std::ffi::{c_char, c_int, c_void};
-use std::ptr::{null, null_mut};
 
 use crate::ffi_output;
 use crate::native_parser::RawTree;
-use crate::native_type_registry::{Arena, cbm_arena_alloc, cbm_arena_strdup};
+use crate::native_resolved_calls::Calls;
+use crate::native_type_registry::Arena;
 use crate::php_run::{cbm_arena_destroy, cbm_arena_init};
 
 type Name = *const c_char;
@@ -23,29 +23,6 @@ struct BatchFile {
     import_count: c_int,
 }
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct Call {
-    caller: Name,
-    callee: Name,
-    strategy: Name,
-    confidence: f32,
-    reason: Name,
-    kind: c_int,
-    start: u32,
-    end: u32,
-    source_origin: c_int,
-    callee_signature: Name,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct Calls {
-    items: *mut Call,
-    count: c_int,
-    capacity: c_int,
-}
-
 unsafe extern "C" {
     fn cbm_run_rust_lsp_cross(
         arena: *mut Arena,
@@ -60,53 +37,6 @@ unsafe extern "C" {
         tree: *mut RawTree,
         out: &mut Calls,
     );
-}
-
-impl Calls {
-    const EMPTY: Self = Self {
-        items: null_mut(),
-        count: 0,
-        capacity: 0,
-    };
-
-    /// # Safety
-    /// The rows and both arenas must remain live through the copy.
-    unsafe fn copy_to(&self, arena: *mut Arena) -> Self {
-        if self.count <= 0 {
-            return Self::EMPTY;
-        }
-        let count = self.count as usize;
-        let Some(bytes) = count.checked_mul(size_of::<Call>()) else {
-            return Self::EMPTY;
-        };
-        // SAFETY: The old rows remain valid until the scratch arena is destroyed.
-        unsafe {
-            let items = cbm_arena_alloc(arena, bytes).cast::<Call>();
-            if items.is_null() {
-                return Self::EMPTY;
-            }
-            for index in 0..count {
-                let src = *self.items.add(index);
-                ffi_output::write(
-                    items.add(index),
-                    Call {
-                        caller: cbm_arena_strdup(arena, src.caller),
-                        callee: cbm_arena_strdup(arena, src.callee),
-                        strategy: cbm_arena_strdup(arena, src.strategy),
-                        reason: cbm_arena_strdup(arena, src.reason),
-                        source_origin: 0,
-                        callee_signature: null(),
-                        ..src
-                    },
-                );
-            }
-            Self {
-                items,
-                count: self.count,
-                capacity: 0,
-            }
-        }
-    }
 }
 
 /// # Safety

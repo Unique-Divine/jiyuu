@@ -103,6 +103,9 @@ mod kubernetes;
 #[path = "../internal/cbm/lang_specs.rs"]
 mod lang_specs;
 #[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/markdown_doc_links.rs"]
+mod markdown_doc_links;
+#[cfg(feature = "native-engine-abi")]
 #[path = "mcp/impact_graph.rs"]
 mod mcp_impact_graph;
 #[cfg(feature = "native-engine-abi")]
@@ -354,6 +357,10 @@ pub use graphql_extract::register as mori_register_graphql_extractor;
 mod env_accesses;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/nextjs.rs"]
+mod nextjs;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/type_assigns.rs"]
 mod type_assigns;
 
@@ -412,6 +419,10 @@ mod go_types;
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/go_types_native.rs"]
 mod go_types_native;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/native_import.rs"]
+mod native_import;
 
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/native_tree.rs"]
@@ -749,6 +760,10 @@ mod php_field_storage;
 mod php_registry_seed;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/native_resolved_calls.rs"]
+mod native_resolved_calls;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/php_call_rows.rs"]
 mod php_call_rows;
 
@@ -771,6 +786,10 @@ mod ruby_lsp;
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/node_helpers.rs"]
 mod node_helpers;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/type_refs.rs"]
+mod type_refs;
 
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/rust_path.rs"]
@@ -951,10 +970,6 @@ mod ts_process_node;
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/ts_process_file.rs"]
 mod ts_process_file;
-
-#[cfg(feature = "native-engine-abi")]
-#[path = "../internal/cbm/lsp/ts_batch.rs"]
-mod ts_batch;
 
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/ts_symbols.rs"]
