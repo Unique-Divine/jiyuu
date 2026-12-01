@@ -724,6 +724,7 @@ void cbm_kotlin_register_top_level_declaration(KotlinLSPContext *ctx, const TSNo
 }
 
 void cbm_kotlin_add_ast_type(KotlinLSPContext *ctx, const KotlinClassRow *row) {
+    CBM_MSAN_WRITTEN(row, sizeof(*row));
     CBMRegisteredType type = {
         .qualified_name = row->qualified,
         .short_name = row->short_name,
