@@ -1739,10 +1739,7 @@ TEST(golsp_rust_walk_stages_results_until_complete) {
     PASS();
 }
 
-/* Past the walk depth limit, only the deep subtree goes unresolved, as in the
- * C walker. A 2000-term `+` chain nests both the walk and the expression
- * evaluator past the default limit of 512; the call beside it must resolve
- * and the file must not report a Go resolution error. */
+/* The left-associative chain puts Deep() past the default depth limit of 512. */
 TEST(golsp_depth_limit_skips_only_deep_subtree) {
     const int terms = 2000;
     size_t size = (size_t)terms * 4 + 512;
@@ -1753,7 +1750,7 @@ TEST(golsp_depth_limit_skips_only_deep_subtree) {
                   "package main\n\n"
                   "type Database struct{}\n\n"
                   "func (d *Database) Query() int { return 1 }\n\n"
-                  "func doWork(db *Database, a int) int {\n\tx := a");
+                  "func doWork(db *Database, a int) int {\n\tdb.Query()\n\tx := Deep()");
     for (int i = 1; i < terms; i++) {
         memcpy(p, " + a", 4);
         p += 4;
@@ -1761,12 +1758,59 @@ TEST(golsp_depth_limit_skips_only_deep_subtree) {
     snprintf(p, size - (size_t)(p - source), "\n\tdb.Query()\n\treturn x\n}\n");
 
     CBMFileResult *r = extract_go(source);
-    free(source);
     ASSERT_NOT_NULL(r);
     ASSERT_FALSE(r->has_error);
     ASSERT_FALSE(r->lsp_skipped);
-    ASSERT_GTE(require_resolved(r, "doWork", "Query"), 0);
+    ASSERT_EQ(count_resolved(r, "doWork", "Query"), 2);
+    ASSERT_EQ(find_resolved(r, "doWork", "Deep"), -1);
+
+    CBMLSPDef defs[] = {
+        {.qualified_name = "test.main.Database",
+         .short_name = "Database",
+         .label = "Struct",
+         .def_module_qn = "test.main",
+         .lang = CBM_LANG_GO},
+        {.qualified_name = "test.main.Database.Query",
+         .short_name = "Query",
+         .label = "Method",
+         .def_module_qn = "test.main",
+         .receiver_type = "test.main.Database",
+         .return_types = "int",
+         .lang = CBM_LANG_GO},
+    };
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry *registry = cbm_go_build_cross_registry(&arena, defs, 2);
+    ASSERT_NOT_NULL(registry);
+    int source_len = (int)strlen(source);
+    for (int shared = 0; shared <= 1; shared++) {
+        CBMResolvedCallArray out = {0};
+        CBMGoResolveStatus status =
+            shared ? cbm_run_go_lsp_cross_with_registry_status(
+                         &arena, source, source_len, "test.main", "main.go", registry, NULL, NULL,
+                         0, r->cached_tree, &out, NULL)
+                   : cbm_run_go_lsp_cross_status(&arena, source, source_len, "test.main", "main.go",
+                                                defs, 2, NULL, NULL, 0, NULL, &out, NULL);
+        ASSERT_EQ(status, CBM_GO_RESOLVE_COMPLETE);
+        ASSERT_EQ(out.count, 2);
+        static const char call[] = "db.Query()";
+        const char *site = source;
+        for (int i = 0; i < out.count; i++) {
+            site = strstr(site, call);
+            ASSERT_NOT_NULL(site);
+            const CBMResolvedCall *row = &out.items[i];
+            ASSERT_STR_EQ(row->caller_qn, "test.main.doWork");
+            ASSERT_STR_EQ(row->callee_qn, "test.main.Database.Query");
+            ASSERT_STR_EQ(row->strategy, "lsp_type_dispatch");
+            uint32_t start = (uint32_t)(site - source);
+            ASSERT_EQ(row->site_start_byte, start);
+            ASSERT_EQ(row->site_end_byte, start + sizeof(call) - 1);
+            site += sizeof(call) - 1;
+        }
+    }
+    cbm_arena_destroy(&arena);
     cbm_free_result(r);
+    free(source);
     PASS();
 }
 
