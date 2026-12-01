@@ -8285,6 +8285,95 @@ static void mutate_semantic_input_before_final_manifest(void *userdata) {
     mutation->write_rc = th_write_file(mutation->path, mutation->replacement);
 }
 
+static void cancel_before_final_manifest(void *userdata) {
+    cbm_pipeline_cancel(userdata);
+}
+
+TEST(pipeline_closure_publication_abort_preserves_previous_generation) {
+    char tmp[256], db_path[512], source_path[512], late_path[512], baseline[128], observed[128];
+    snprintf(tmp, sizeof(tmp), "/tmp/cbm_closure_publish_abort_XXXXXX");
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    snprintf(db_path, sizeof(db_path), "%s/closure.db", tmp);
+    snprintf(source_path, sizeof(source_path), "%s/lib.ts", tmp);
+    snprintf(late_path, sizeof(late_path), "%s/late.ts", tmp);
+    closure_probe_repo(tmp);
+
+    cbm_pipeline_incremental_test_reset_faults();
+    cbm_pipeline_t *p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    ASSERT_EQ(cbm_pipeline_run(p), 0);
+    cbm_pipeline_free(p);
+    ASSERT_EQ(read_published_generation(db_path, baseline, sizeof(baseline)), CBM_STORE_OK);
+
+    /* Both edits preserve the exported surface and select closure repair. */
+    ASSERT_EQ(th_write_file(source_path, "export function closureProbeHelper(x: number): string {\n"
+                                         "  return String(x + 1);\n"
+                                         "}\n"),
+              0);
+    manifest_race_mutation_t mutation = {
+        .path = source_path,
+        .replacement = "export function closureProbeHelper(x: number): string {\n"
+                       "  return String(x + 2);\n"
+                       "}\n",
+        .write_rc = -1,
+    };
+    manifest_race_mutation_t addition = {
+        .path = late_path,
+        .replacement = "export const late = 1;\n",
+        .write_rc = -1,
+    };
+    enum { SOURCE_CHANGED, DISCOVERY_LIMIT, CANCEL_BEFORE_MANIFEST, CANCEL_AFTER_PREPARE, END };
+    for (int fault = SOURCE_CHANGED; fault < END; fault++) {
+        p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        if (fault == SOURCE_CHANGED) {
+            cbm_pipeline_incremental_test_before_final_manifest_once(
+                mutate_semantic_input_before_final_manifest, &mutation);
+        } else if (fault == DISCOVERY_LIMIT) {
+            cbm_index_resource_policy_t policy;
+            cbm_index_policy_init(&policy);
+            policy.max_files = (cbm_index_limit_u64_t){.enabled = true, .value = 3};
+            cbm_pipeline_set_resource_policy(p, &policy);
+            cbm_pipeline_incremental_test_before_final_manifest_once(
+                mutate_semantic_input_before_final_manifest, &addition);
+        } else if (fault == CANCEL_BEFORE_MANIFEST) {
+            cbm_pipeline_incremental_test_before_final_manifest_once(cancel_before_final_manifest,
+                                                                     p);
+        } else {
+            cbm_pipeline_incremental_test_cancel_after_destination_prepare_once();
+        }
+        int rc = cbm_pipeline_run(p);
+        cbm_incremental_route_t route = cbm_pipeline_incremental_test_last_route();
+        cbm_pipeline_free(p);
+        cbm_pipeline_incremental_test_reset_faults();
+
+        if (fault == DISCOVERY_LIMIT) {
+            ASSERT_EQ(addition.write_rc, 0);
+            ASSERT_EQ(rc, CBM_PIPELINE_RESOURCE_LIMIT);
+            ASSERT_EQ(cbm_unlink(late_path), 0);
+        } else {
+            ASSERT_EQ(rc, CBM_PIPELINE_ABORT_PRESERVE_DB);
+        }
+        ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+        ASSERT_EQ(read_published_generation(db_path, observed, sizeof(observed)), CBM_STORE_OK);
+        ASSERT_STR_EQ(observed, baseline);
+        ASSERT_EQ(count_generation_stage_artifacts(tmp, "closure.db"), 0);
+    }
+    ASSERT_EQ(mutation.write_rc, 0);
+
+    p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    ASSERT_EQ(cbm_pipeline_run(p), 0);
+    ASSERT_EQ(cbm_pipeline_incremental_test_last_route(), CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+    cbm_pipeline_free(p);
+    ASSERT_EQ(read_published_generation(db_path, observed, sizeof(observed)), CBM_STORE_OK);
+    ASSERT_TRUE(strcmp(baseline, observed) != 0);
+    ASSERT_EQ(count_generation_stage_artifacts(tmp, "closure.db"), 0);
+    cbm_pipeline_incremental_test_reset_faults();
+    th_rmtree(tmp);
+    PASS();
+}
+
 TEST(pipeline_late_source_limit_preserves_previous_generation) {
     char *repo = th_mktempdir("cbm_pipeline_late_limit");
     ASSERT_NOT_NULL(repo);
@@ -36236,6 +36325,7 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_unchanged_reindex_leaves_live_generation_untouched);
     RUN_TEST(pipeline_live_noop_proof_never_hides_a_change);
     RUN_TEST(pipeline_fresh_index_never_reports_invalid_existing_db);
+    RUN_TEST(pipeline_closure_publication_abort_preserves_previous_generation);
     RUN_TEST(pipeline_source_mutation_before_publication_preserves_previous_generation);
     RUN_TEST(pipeline_source_addition_before_publication_preserves_previous_generation);
     RUN_TEST(pipeline_tsconfig_mutation_before_publication_preserves_previous_generation);

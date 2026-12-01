@@ -160,8 +160,7 @@ fn bind(
     Some(())
 }
 
-#[unsafe(no_mangle)]
-pub(in crate::csharp_doc_links) unsafe extern "C" fn mori_cs_doclink_bind_nodes(
+pub(in crate::csharp_doc_links) unsafe fn bind_nodes(
     graph: *const c_void,
     module: *const c_char,
     types: *mut Type,

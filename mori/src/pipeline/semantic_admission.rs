@@ -21,6 +21,23 @@ pub(super) struct Pair {
     pub(super) c: c_int,
 }
 
+const _: () = {
+    use std::mem::{offset_of, size_of};
+    assert!(size_of::<Pair>() == 40);
+    assert!(offset_of!(Pair, source_id) == 0);
+    assert!(offset_of!(Pair, target_id) == 8);
+    assert!(offset_of!(Pair, score) == 16);
+    assert!(offset_of!(Pair, same_file) == 20);
+    assert!(offset_of!(Pair, below) == 21);
+    assert!(offset_of!(Pair, i) == 24);
+    assert!(offset_of!(Pair, j) == 28);
+    assert!(offset_of!(Pair, c) == 32);
+};
+
+pub(super) fn score_is_recordable(score: f32, floor: f32) -> bool {
+    score.is_finite() && score >= floor
+}
+
 /// The caller supplies `n` pairs in canonical order and two writable arrays
 /// of length `n`. Each endpoint indexes `counts`, which has `func_count`
 /// initialized slots. The arrays do not overlap.
@@ -128,6 +145,15 @@ mod tests {
             // SAFETY: the admission writes every slot when n is positive.
             .map(|slot| unsafe { slot.assume_init() })
             .collect()
+    }
+
+    #[test]
+    fn non_finite_scores_cannot_reach_pair_signals() {
+        for score in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert!(!score_is_recordable(score, 0.5));
+        }
+        assert!(!score_is_recordable(0.49, 0.5));
+        assert!(score_is_recordable(0.5, 0.5));
     }
 
     #[test]

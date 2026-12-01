@@ -1150,6 +1150,9 @@ mod leiden;
 #[path = "store/store_digest/mod.rs"]
 mod store_digest;
 
+#[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/closure_publish.rs"]
+mod closure_publish;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/full_build_driver.rs"]
 mod full_build_driver;

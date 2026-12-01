@@ -145,7 +145,8 @@ fn collect_pairs(
                 // SAFETY: the C scorer only borrows the C-compatible function records.
                 let score =
                     unsafe { cbm_sem_combined_score(left, right, config) };
-                if score < floor {
+                if !crate::semantic_admission::score_is_recordable(score, floor)
+                {
                     continue;
                 }
                 pairs.push(Pair {

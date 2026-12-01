@@ -505,15 +505,20 @@ fn read_scope(reader: &Reader, blob: &CStr) -> Option<Tables> {
             p.position,
         )
     });
-    let mut members_by_start = Rows::new(reader, members.len)?;
-    for i in 0..members.len {
-        members_by_start.push(i as c_int);
-    }
-    let member_rows = members.as_slice();
-    members_by_start.as_slice().sort_unstable_by_key(|&i| {
-        let m = &member_rows[i as usize];
-        (m.start, !(m.kind == b'c' && m.arity > 0), i)
-    });
+    let members_by_start = if members.len == 0 {
+        ptr::null_mut()
+    } else {
+        let mut by_start = Rows::new(reader, members.len)?;
+        for i in 0..members.len {
+            by_start.push(i as c_int);
+        }
+        let member_rows = members.as_slice();
+        by_start.as_slice().sort_unstable_by_key(|&i| {
+            let m = &member_rows[i as usize];
+            (m.start, !(m.kind == b'c' && m.arity > 0), i)
+        });
+        by_start.publish()
+    };
 
     Some(Tables {
         regions: regions.publish(),
@@ -528,10 +533,6 @@ fn read_scope(reader: &Reader, blob: &CStr) -> Option<Tables> {
         unplaced_count: spans.len as c_int,
         type_parameters: parameters.publish(),
         type_parameter_count: parameters.len as c_int,
-        members_by_start: if members.len == 0 {
-            ptr::null_mut()
-        } else {
-            members_by_start.publish()
-        },
+        members_by_start,
     })
 }

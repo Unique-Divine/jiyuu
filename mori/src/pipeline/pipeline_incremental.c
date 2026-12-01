@@ -1863,6 +1863,24 @@ typedef enum {
     INCR_IMPORTANCE,
 } incremental_file_phase_t;
 
+_Static_assert(INCR_EXTRACT == 0, "Rust incremental phase ABI");
+_Static_assert(INCR_REGISTRY == 1, "Rust incremental phase ABI");
+_Static_assert(INCR_RESOLVE == 2, "Rust incremental phase ABI");
+_Static_assert(INCR_DEFINITIONS == 3, "Rust incremental phase ABI");
+_Static_assert(INCR_CROSS_FILE == 4, "Rust incremental phase ABI");
+_Static_assert(INCR_CALLS == 5, "Rust incremental phase ABI");
+_Static_assert(INCR_USAGES == 6, "Rust incremental phase ABI");
+_Static_assert(INCR_SEMANTIC == 7, "Rust incremental phase ABI");
+_Static_assert(INCR_DOC_LINKS == 8, "Rust incremental phase ABI");
+_Static_assert(INCR_TESTS == 9, "Rust incremental phase ABI");
+_Static_assert(INCR_DECORATOR_TAGS == 10, "Rust incremental phase ABI");
+_Static_assert(INCR_CONFIGLINK == 11, "Rust incremental phase ABI");
+_Static_assert(INCR_OPERATOR == 12, "Rust incremental phase ABI");
+_Static_assert(INCR_PROJECT_DOC_LINKS == 13, "Rust incremental phase ABI");
+_Static_assert(INCR_SIMILARITY == 14, "Rust incremental phase ABI");
+_Static_assert(INCR_SEMANTIC_EDGES == 15, "Rust incremental phase ABI");
+_Static_assert(INCR_IMPORTANCE == 16, "Rust incremental phase ABI");
+
 typedef struct {
     int (*begin)(incremental_file_run_t *, int, bool);
     int (*step)(incremental_file_run_t *, incremental_file_phase_t);
@@ -3652,14 +3670,103 @@ static bool incremental_capture_complete(bool rows_available, bool run_complete,
     return rows_available && run_complete && retained_complete;
 }
 
+typedef struct {
+    const char *const *purge_paths;
+    int purge_count;
+    const cbm_lsp_surface_row_t *fresh_rows;
+    int fresh_count;
+    const cbm_pipeline_generation_t *generation;
+} closure_publish_t;
+
+/* Keep the SQLite statement and native row layout on the storage side. The
+ * clone already has the retained files' surfaces, so only replace purged rows. */
+static bool closure_replace_surfaces(const closure_publish_t *run, cbm_store_t *staging) {
+    const char *project = run->generation->project;
+    sqlite3 *db = cbm_store_get_db(staging);
+    sqlite3_stmt *del = NULL;
+    if (!db ||
+        sqlite3_prepare_v2(db, "DELETE FROM lsp_surface WHERE project = ?1 AND rel_path = ?2",
+                           CBM_NOT_FOUND, &del, NULL) != SQLITE_OK) {
+        return false;
+    }
+    bool ok = true;
+    for (int i = 0; ok && i < run->purge_count; i++) {
+        sqlite3_reset(del);
+        sqlite3_bind_text(del, 1, project, CBM_NOT_FOUND, SQLITE_TRANSIENT);
+        sqlite3_bind_text(del, 2, run->purge_paths[i], CBM_NOT_FOUND, SQLITE_TRANSIENT);
+        ok = sqlite3_step(del) == SQLITE_DONE;
+    }
+    sqlite3_finalize(del);
+    return ok && cbm_store_upsert_lsp_surface_batch(staging, run->fresh_rows, run->fresh_count) ==
+                     CBM_STORE_OK;
+}
+
+static bool closure_refresh_project(cbm_pipeline_t *p, cbm_store_t *staging, const char *project) {
+    struct timespec t;
+    cbm_clock_gettime(CLOCK_MONOTONIC, &t);
+    cbm_pipeline_set_committed_counts(p, cbm_store_count_nodes(staging, project),
+                                      cbm_store_count_edges(staging, project));
+    cbm_log_info("delta.committed_counts", "elapsed_ms", itoa_buf((int)elapsed_ms(t)));
+    /* The cloned project row still points to the last full build's root. */
+    return cbm_store_upsert_project(staging, project, cbm_pipeline_repo_path(p)) == CBM_STORE_OK;
+}
+
+static bool closure_publish_cancelled(cbm_pipeline_t *p) {
+    return atomic_load(cbm_pipeline_cancelled_ptr(p)) != 0;
+}
+
+static int closure_install_stage(const closure_publish_t *run, char *stage,
+                                 const cbm_file_hash_t *manifest, int count) {
+    struct timespec t;
+    cbm_clock_gettime(CLOCK_MONOTONIC, &t);
+    cbm_pipeline_generation_t generation = *run->generation;
+    generation.manifest = manifest;
+    generation.manifest_count = count;
+    int rc = cbm_pipeline_publish_staged(stage, &generation, false, true);
+    cbm_log_info("delta.publish_total", "elapsed_ms", itoa_buf((int)elapsed_ms(t)));
+    return rc;
+}
+
+typedef struct {
+    int force_full;
+    int abort_preserve_db;
+    int discover_limit;
+    int resource_limit;
+    void (*before_manifest)(void);
+    bool (*cancelled)(cbm_pipeline_t *);
+    bool (*replace_surfaces)(const closure_publish_t *, cbm_store_t *);
+    bool (*refresh_project)(cbm_pipeline_t *, cbm_store_t *, const char *);
+    int (*install)(const closure_publish_t *, char *, const cbm_file_hash_t *, int);
+} closure_publish_ops_t;
+
+/* Before install, stage/store still belong to the C caller. Rust clears
+ * both slots when handing the closed stage to the shared publisher. */
+extern int mori_closure_publish(const closure_publish_t *run, const closure_publish_ops_t *ops,
+                                cbm_pipeline_t *p, const char *project,
+                                const cbm_file_hash_t *baseline, int baseline_count,
+                                cbm_store_t **staging, char **stage);
+
+static const closure_publish_ops_t closure_publish_ops = {
+    .force_full = CBM_PIPELINE_FORCE_FULL_REINDEX,
+    .abort_preserve_db = CBM_PIPELINE_ABORT_PRESERVE_DB,
+    .discover_limit = CBM_DISCOVER_LIMIT_EXCEEDED,
+    .resource_limit = CBM_PIPELINE_RESOURCE_LIMIT,
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    .before_manifest = cbm_pipeline_persist_test_run_before_final_manifest,
+#endif
+    .cancelled = closure_publish_cancelled,
+    .replace_surfaces = closure_replace_surfaces,
+    .refresh_project = closure_refresh_project,
+    .install = closure_install_stage,
+};
+
 /* ── Delta-repair orchestration (closure route) ──────────────────
  *
  * The closure route's executor: clone the live generation, repair the
  * closure against proxy nodes carrying real database ids, patch the clone
  * transactionally, publish through the shared staged tail. No full graph
- * load, no full dump. EVERY failure discards the stage and returns
- * CBM_PIPELINE_FORCE_FULL_REINDEX: the live database is never touched, so
- * a full rebuild always self-heals whatever the delta could not do.
+ * load, no full dump. Repair failures discard the stage and request a full
+ * rebuild. Publication returns its own abort, resource or persist status.
  *
  * Takes ownership of changed_files/deleted/mode_skipped/old_cov/plan and
  * closes `store` (the routing read connection). */
@@ -3685,8 +3792,6 @@ static int run_closure_delta(cbm_pipeline_t *p, const char *db_path, const char 
     closure_resolve_t cr = {0};
     bool cr_arena_live = false;
     const char **purge_paths = NULL;
-    cbm_file_hash_t *manifest = NULL;
-    int manifest_count = 0;
     cbm_coverage_row_t *cov = NULL;
     int cov_n = 0;
     /* The repair re-extracts files: their Module QNs follow the stem
@@ -4087,109 +4192,51 @@ static int run_closure_delta(cbm_pipeline_t *p, const char *db_path, const char 
         }
     }
 
-    /* Publication race gate: identical to every other route. */
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-    cbm_pipeline_persist_test_run_before_final_manifest();
-#endif
-    int manifest_rc =
-        cbm_pipeline_build_fresh_semantic_manifest(p, project, &manifest, &manifest_count);
-    if (manifest_rc != 0 || !cbm_pipeline_semantic_manifests_equal(
-                                baseline_manifest, baseline_count, manifest, manifest_count)) {
-        cbm_log_warn("delta.abort", "reason", "semantic_inputs_changed");
-        result = manifest_rc == CBM_DISCOVER_LIMIT_EXCEEDED ? CBM_PIPELINE_RESOURCE_LIMIT
-                                                            : CBM_PIPELINE_ABORT_PRESERVE_DB;
-        goto out;
+    cbm_pipeline_generation_t generation = {
+        .gbuf = NULL,
+        .final_db_path = db_path,
+        .project = project,
+        .cancelled = cbm_pipeline_cancelled_ptr(p),
+        .coverage = cov,
+        .coverage_count = cov_n,
+        .coverage_meta =
+            {
+                .index_mode = incr_mode_name(cbm_pipeline_get_mode(p)),
+                .recording_status =
+                    !coverage_rows_available
+                        ? "unavailable"
+                        : (run_ignored_total > run_ignored_count ? "truncated" : "complete"),
+                .ignored_files_stored = run_ignored_count,
+                .ignored_files_total = run_ignored_total,
+                .coverage_version = CBM_SEMANTIC_INDEX_VERSION,
+                .hash_records_complete = true,
+                .unresolved_calls_complete = incremental_capture_complete(
+                    coverage_rows_available, unresolved_complete, retained_unresolved_complete),
+                .indexed_checkout_sha = cbm_pipeline_indexed_checkout_sha(p),
+            },
+        .surface_rows = NULL,
+        .surface_row_count = 0,
+        .surfaces_in_place = true,
+        .doc_link_rows = doc_rows,
+        .doc_link_row_count = doc_row_count,
+        .doc_links_failed = doc_failed,
+        /* The clone keeps the previous rows; with doc_candidates off they
+         * are replaced by none, so turning it off leaves no stale rows. */
+        .doc_candidates_in_place = cbm_pipeline_doc_candidates_enabled(p),
+    };
+    const closure_publish_t publish = {
+        .purge_paths = purge_paths,
+        .purge_count = purge_count,
+        .fresh_rows = cr.fresh_rows,
+        .fresh_count = cr.fresh_count,
+        .generation = &generation,
+    };
+    cbm_log_info("incremental.closure_publish", "implementation", "rust");
+    result = mori_closure_publish(&publish, &closure_publish_ops, p, project, baseline_manifest,
+                                  baseline_count, &staging, &stage);
+    if (!stage) {
+        cbm_log_info("incremental.done_delta", "elapsed_ms", itoa_buf((int)elapsed_ms(t0)));
     }
-
-    /* Surfaces in place: delete the purged files' rows and upsert only
-     * the repaired files' fresh ones inside the staging store. The other
-     * ~all rows are already correct in the clone; rewriting them was the
-     * largest single block of a kernel-scale delta publish. */
-    {
-        sqlite3 *sdb = cbm_store_get_db(staging);
-        sqlite3_stmt *del = NULL;
-        bool surf_ok = sdb != NULL;
-        if (surf_ok && sqlite3_prepare_v2(sdb,
-                                          "DELETE FROM lsp_surface WHERE project = ?1"
-                                          " AND rel_path = ?2",
-                                          CBM_NOT_FOUND, &del, NULL) == SQLITE_OK) {
-            for (int i = 0; surf_ok && i < ci + deleted_count; i++) {
-                sqlite3_reset(del);
-                sqlite3_bind_text(del, 1, project, CBM_NOT_FOUND, SQLITE_TRANSIENT);
-                sqlite3_bind_text(del, 2, purge_paths[i], CBM_NOT_FOUND, SQLITE_TRANSIENT);
-                surf_ok = sqlite3_step(del) == SQLITE_DONE;
-            }
-            sqlite3_finalize(del);
-        } else {
-            surf_ok = false;
-        }
-        if (!surf_ok || cbm_store_upsert_lsp_surface_batch(staging, cr.fresh_rows,
-                                                           cr.fresh_count) != CBM_STORE_OK) {
-            goto out;
-        }
-    }
-
-    /* Committed counts for the #334 plausibility gate. */
-    cbm_clock_gettime(CLOCK_MONOTONIC, &t);
-    cbm_pipeline_set_committed_counts(p, cbm_store_count_nodes(staging, project),
-                                      cbm_store_count_edges(staging, project));
-    cbm_log_info("delta.committed_counts", "elapsed_ms", itoa_buf((int)elapsed_ms(t)));
-
-    /* The staging file started as a byte-for-byte clone of the previous
-     * generation (cbm_delta_stage_clone above), so its `projects` row still
-     * carries whichever root_path/indexed_at the LAST full rebuild wrote.
-     * Every other write in this function patches nodes/edges/hashes/surfaces
-     * for the CURRENT run's repo_path, so the project row must be refreshed
-     * to match, or a later root_path-keyed read (get_code_snippet and
-     * friends) resolves files against a directory this run never touched. */
-    if (cbm_store_upsert_project(staging, project, cbm_pipeline_repo_path(p)) != CBM_STORE_OK) {
-        goto out;
-    }
-
-    {
-        int index_mode = cbm_pipeline_get_mode(p);
-        cbm_pipeline_generation_t generation = {
-            .gbuf = NULL,
-            .final_db_path = db_path,
-            .project = project,
-            .cancelled = cbm_pipeline_cancelled_ptr(p),
-            .manifest = manifest,
-            .manifest_count = manifest_count,
-            .coverage = cov,
-            .coverage_count = cov_n,
-            .coverage_meta =
-                {
-                    .index_mode = incr_mode_name(index_mode),
-                    .recording_status =
-                        !coverage_rows_available
-                            ? "unavailable"
-                            : (run_ignored_total > run_ignored_count ? "truncated" : "complete"),
-                    .ignored_files_stored = run_ignored_count,
-                    .ignored_files_total = run_ignored_total,
-                    .coverage_version = CBM_SEMANTIC_INDEX_VERSION,
-                    .hash_records_complete = true,
-                    .unresolved_calls_complete = incremental_capture_complete(
-                        coverage_rows_available, unresolved_complete, retained_unresolved_complete),
-                    .indexed_checkout_sha = cbm_pipeline_indexed_checkout_sha(p),
-                },
-            .surface_rows = NULL,
-            .surface_row_count = 0,
-            .surfaces_in_place = true,
-            .doc_link_rows = doc_rows,
-            .doc_link_row_count = doc_row_count,
-            .doc_links_failed = doc_failed,
-            /* The clone keeps the previous rows; with doc_candidates off they
-             * are replaced by none, so turning it off leaves no stale rows. */
-            .doc_candidates_in_place = cbm_pipeline_doc_candidates_enabled(p),
-        };
-        cbm_store_close(staging);
-        staging = NULL;
-        cbm_clock_gettime(CLOCK_MONOTONIC, &t);
-        result = cbm_pipeline_publish_staged(stage, &generation, false, true);
-        cbm_log_info("delta.publish_total", "elapsed_ms", itoa_buf((int)elapsed_ms(t)));
-        stage = NULL; /* publish_staged owns and frees it on every path */
-    }
-    cbm_log_info("incremental.done_delta", "elapsed_ms", itoa_buf((int)elapsed_ms(t0)));
 
 out:
     if (staging) {
@@ -4227,7 +4274,6 @@ out:
         free(cr.rehydrate_arenas);
         cbm_arena_destroy(&cr.arena);
     }
-    cbm_pipeline_free_semantic_manifest(manifest, manifest_count);
     free(cov);
     free(purge_paths);
     if (registry) {
@@ -4589,8 +4635,8 @@ int cbm_pipeline_run_incremental(cbm_pipeline_t *p, const char *db_path, cbm_fil
     cbm_log_info("incremental.reparse", "files", itoa_buf(ci));
 
     if (closure_active) {
-        /* The delta executor owns everything passed and never touches the
-         * live database; its every failure falls back to a full rebuild. */
+        /* The delta executor owns the route data and only writes to the clone
+         * before the shared publisher installs it. */
         return run_closure_delta(p, db_path, project, baseline_manifest, baseline_count,
                                  &closure_plan, changed_files, ci, deleted, deleted_count,
                                  mode_skipped, mode_skipped_count, old_cov, old_cov_count,

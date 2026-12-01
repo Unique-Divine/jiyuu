@@ -7,18 +7,12 @@ use std::ffi::{CStr, c_char, c_int, c_void};
 use std::hash::{Hash, Hasher};
 use std::ptr;
 
+#[path = "index_manifest_abi.rs"]
+mod abi;
+pub(crate) use abi::{FileHash, cbm_pipeline_free_semantic_manifest};
+
 const ERROR: c_int = -1;
 const SHA256_HEX_LEN: usize = 64;
-
-/// Layout of `cbm_file_hash_t` in `store.h`.
-#[repr(C)]
-struct FileHash {
-    project: *const c_char,
-    relative_path: *const c_char,
-    sha256: *const c_char,
-    mtime_ns: i64,
-    size: i64,
-}
 
 impl FileHash {
     /// The row's C strings remain live for the duration of this borrow.
@@ -113,7 +107,6 @@ struct Manifest {
 type Collect = unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int;
 
 unsafe extern "C" {
-    fn cbm_pipeline_free_semantic_manifest(rows: *mut FileHash, count: c_int);
     fn cbm_pipeline_mark_semantic_manifest_written(
         rows: *const FileHash,
         count: usize,

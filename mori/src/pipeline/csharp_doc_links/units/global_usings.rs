@@ -1,7 +1,7 @@
 //! Collect source and MSBuild using directives for each C# project.
 
 use super::super::scope::{Using, files::File};
-use super::{NONE, Unit, parent};
+use super::{MsbuildTotals, NONE, Unit, parent};
 use crate::ffi_output;
 use crate::native_hash_table::{HashTable, cbm_ht_get};
 use std::cmp::Ordering;
@@ -24,12 +24,6 @@ struct MsbuildResult {
     unevaluable: c_int,
     outside: c_int,
     memory: *mut c_void,
-}
-
-#[repr(C)]
-struct Totals {
-    unevaluable: c_int,
-    outside: c_int,
 }
 
 unsafe extern "C" {
@@ -163,7 +157,7 @@ impl Inputs {
         &self,
         context: *mut c_void,
         project: *const c_char,
-        totals: &mut Totals,
+        totals: &mut MsbuildTotals,
     ) -> bool {
         let path = unsafe { CStr::from_ptr(project) };
         let directory = unsafe {
@@ -231,7 +225,7 @@ impl Inputs {
 #[unsafe(no_mangle)]
 unsafe extern "C" fn mori_cs_doclink_collect_using_directives(
     input: *const Inputs,
-    totals: *mut Totals,
+    totals: *mut MsbuildTotals,
 ) -> bool {
     // SAFETY: The C builder owns the file, unit, and project rows in this call.
     let (input, totals) = unsafe { (&*input, &mut *totals) };

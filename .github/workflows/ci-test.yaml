@@ -513,15 +513,6 @@ jobs:
             runner: ubuntu-24.04-arm
     env:
       CCACHE_MAXSIZE: 1G
-      MORI_CANDIDATE_SUITES: >-
-        extraction_imports edge_imports grammar_imports
-        edge_types_probe lang_contract cross_repo extraction graph_buffer pipeline yaml language
-        config_text_edit doclinks doc_links_pdf watcher daemon_ipc
-        store_graph_digest pipeline_frozen httpd ts_lsp c_lsp diagrams enrichment
-        edge_structural importance
-        configlink config_passes
-        git_passes
-        doc_links_md
     steps:
       - name: Unaffected project
         if: needs.changes.outputs.mori != 'true'
@@ -562,16 +553,17 @@ jobs:
         with:
           path: ~/.cache/jiyuu-mori/grammars
           key: mori-grammars-${{ steps.keys.outputs.grammars }}
-      # Job jiyuu-mori-linked falls back to this key format
-      # (mori-ccache-<cc>-<grammars>-<Makefile hash>); change both together.
+      # Both jobs share a compiler, grammar, and Makefile prefix.
       - name: Restore compiler cache
+        id: compiler-cache
         if: needs.changes.outputs.mori == 'true'
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/ccache
-          key: mori-ccache-${{ steps.keys.outputs.cc }}-${{ steps.keys.outputs.grammars }}-${{ hashFiles('mori/Makefile.cbm') }}
+          key: mori-ccache-${{ steps.keys.outputs.cc }}-${{ steps.keys.outputs.grammars }}-${{ hashFiles('mori/Makefile.cbm') }}-c-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            mori-ccache-${{ steps.keys.outputs.cc }}-${{ steps.keys.outputs.grammars }}-
+            mori-ccache-${{ steps.keys.outputs.cc }}-${{ steps.keys.outputs.grammars }}-${{ hashFiles('mori/Makefile.cbm') }}-c-
+            mori-ccache-${{ steps.keys.outputs.cc }}-${{ steps.keys.outputs.grammars }}-${{ hashFiles('mori/Makefile.cbm') }}-
             mori-ccache-${{ steps.keys.outputs.cc }}-
       - name: Fetch grammars
         if: needs.changes.outputs.mori == 'true'
@@ -584,6 +576,7 @@ jobs:
         working-directory: mori
         run: |
           bash tests/test_language_count_contract.sh
+          bash tests/test_smoke_runtime_isolation_contract.sh
           scripts/security-vendored.sh
           just parity-test
       - name: Run candidate grammar and extraction suites
@@ -592,7 +585,7 @@ jobs:
         working-directory: mori
         run: |
           set -o pipefail
-          scripts/test.sh --suites "$MORI_CANDIDATE_SUITES" 2>&1 | tee "$RUNNER_TEMP/mori-native-baseline.log"
+          just test-native 2>&1 | tee "$RUNNER_TEMP/mori-native-baseline.log"
       - name: Report shadow native suite selection
         if: >-
           always() && (steps.mori-native-baseline.outcome == 'success' ||
@@ -607,7 +600,7 @@ jobs:
           python3 mori/scripts/ci/mori_ci_shadow.py
           --base "$PR_BASE" --head "$PR_HEAD" --tested "$GITHUB_SHA"
           --arch "$MORI_ARCH" --outcome "$BASELINE_OUTCOME"
-          --baseline-suites "$MORI_CANDIDATE_SUITES"
+          --baseline-suites "$(just --justfile mori/justfile --evaluate default_suites)"
           --log "$RUNNER_TEMP/mori-native-baseline.log"
       - name: Run Rust, JVM, and C# documentation-link suites
         if: needs.changes.outputs.mori == 'true'
@@ -645,6 +638,12 @@ jobs:
       - name: Compiler cache statistics
         if: always() && needs.changes.outputs.mori == 'true'
         run: ccache --show-stats || true
+      - name: Save updated compiler cache on main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changes.outputs.mori == 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/ccache
+          key: ${{ steps.compiler-cache.outputs.cache-primary-key }}
     needs: changes
   # Pure-Rust checks for crate jiyuu-mori: no C toolchain, no grammars.
   jiyuu-mori:
@@ -736,17 +735,17 @@ jobs:
         with:
           path: ~/.cache/jiyuu-mori/grammars
           key: mori-grammars-${{ steps.keys.outputs.grammars }}
-      # Same key family as mori-c plus a -rs suffix: each job saves its own
-      # entry, and either one's restore-keys prefix can pick up the other's.
+      # Prefer a linked cache, then fall back to the common native prefix.
       - name: Restore compiler cache
+        id: compiler-cache
         if: needs.changes.outputs.mori_linked == 'true'
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/ccache
-          key: mori-ccache-${{ steps.keys.outputs.cc }}-${{ steps.keys.outputs.grammars }}-${{ hashFiles('mori/Makefile.cbm') }}-rs
+          key: mori-ccache-${{ steps.keys.outputs.cc }}-${{ steps.keys.outputs.grammars }}-${{ hashFiles('mori/Makefile.cbm') }}-rs-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            mori-ccache-${{ steps.keys.outputs.cc }}-${{ steps.keys.outputs.grammars }}-${{ hashFiles('mori/Makefile.cbm') }}
-            mori-ccache-${{ steps.keys.outputs.cc }}-${{ steps.keys.outputs.grammars }}-
+            mori-ccache-${{ steps.keys.outputs.cc }}-${{ steps.keys.outputs.grammars }}-${{ hashFiles('mori/Makefile.cbm') }}-rs-
+            mori-ccache-${{ steps.keys.outputs.cc }}-${{ steps.keys.outputs.grammars }}-${{ hashFiles('mori/Makefile.cbm') }}-
             mori-ccache-${{ steps.keys.outputs.cc }}-
       - name: Fetch grammars
         if: needs.changes.outputs.mori_linked == 'true'
@@ -831,6 +830,12 @@ jobs:
       - name: Compiler cache statistics
         if: always() && needs.changes.outputs.mori_linked == 'true'
         run: ccache --show-stats || true
+      - name: Save updated compiler cache on main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changes.outputs.mori_linked == 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/ccache
+          key: ${{ steps.compiler-cache.outputs.cache-primary-key }}
     needs: changes
   # Publish jobs, one per distributable package. Each runs only on a push to
   # main after the tests pass, and only when its package changed and npm

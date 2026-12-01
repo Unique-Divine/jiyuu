@@ -4,7 +4,15 @@
 #include "cbm.h"
 #include "foundation/mem_core.h"
 #include "graph_buffer/graph_buffer.h"
+#include "semantic/ast_profile.h"
 #include "simhash/minhash.h"
+
+_Static_assert(CBM_MINHASH_K == 64 && CBM_MINHASH_HEX_LEN == 512 &&
+                   CBM_MINHASH_HEX_BUF == 513 && CBM_MINHASH_JSON_OVERHEAD == 10,
+               "Rust definition fingerprint format");
+_Static_assert(CBM_AST_PROFILE_BUF == 200, "Rust definition profile buffer");
+_Static_assert(CBM_TEST_ROLE_NONE == 0 && CBM_TEST_ROLE_CASE == 1 && CBM_TEST_ROLE_SUITE == 2,
+               "Rust definition test roles");
 
 /* File-result strings and arrays remain borrowed during serialization. */
 typedef struct {
