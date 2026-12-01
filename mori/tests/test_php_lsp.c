@@ -6048,7 +6048,7 @@ static const PHPLookupCase PHPLOOKUP_CASES[] = {
     {"module", "Child", "tag", true, "p.app.Labeled.tag"},
     {"module", "Child", "label", true, "p.app.Main.Child.label"},
     {"module", "Child", "wave", true, "lib.Provenance.wave"},
-    {"module", "Greets", "tap", true, "lib.Provenance.tap"},
+    {"module", "Child", "tap", true, "lib.Provenance.tap"},
     {"module", "Child", "orphan", true, NULL},
     {"module", "Child", "absent", true, NULL},
     {"module", "Middle", "greet", true, "p.app.Main.Base.greet"},

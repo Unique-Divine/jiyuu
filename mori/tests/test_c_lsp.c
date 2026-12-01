@@ -17284,8 +17284,10 @@ TEST(clsp_field_lookup_through_rust_bridge) {
     ASSERT_NULL(ty); /* the overlay adds inc.Ops: two included candidates */
     const char *inc_hdr_only[] = {"hdr"};
     owner = cbm_c_lsp_test_field_lookup(&scratch, &overlay, repo_use, inc_hdr_only, 1,
-                                        "Ops", "shut", &ty);
+                                        "Ops", "shut", NULL);
     ASSERT(owner == shadow);
+    cbm_c_lsp_test_field_lookup(&scratch, &overlay, repo_use, inc_hdr_only, 1,
+                                "Ops", "shut", &ty);
     ASSERT(ty == t_long); /* short-name lookup must also prefer the overlay row */
     cbm_c_lsp_test_field_lookup(&scratch, &overlay, repo_use, NULL, 0, "hdr.Ops", "shut", &ty);
     ASSERT(ty == t_long); /* the exact overlay row shadows the base row */
