@@ -1949,6 +1949,41 @@ TEST(golsp_bridge_metadata_site_order) {
 }
 
 #ifdef CBM_ENABLE_TEST_SEAMS
+TEST(golsp_late_cancel_keeps_original_metadata_rows) {
+    static const char source[] = "package main\nfunc Run() { Ping(); Ping() }\n";
+    CBMFileResult *r = extract_go(source);
+    ASSERT_NOT_NULL(r);
+    const CBMResolvedCallArray original = r->resolved_calls;
+    ASSERT_EQ(original.count, 2);
+    CBMResolvedCall original_rows[2];
+    memcpy(original_rows, original.items, sizeof(original_rows));
+
+    char *target = cbm_arena_sprintf(&r->arena, "%s.Ping", r->module_qn);
+    ASSERT_NOT_NULL(target);
+    CBMLSPDef def = {.qualified_name = target, .short_name = "Ping", .label = "Function",
+                     .def_module_qn = r->module_qn, .lang = CBM_LANG_GO};
+    const CBMCrossLspRegistries registries = {
+        .go = cbm_go_build_cross_registry(&r->arena, &def, 1),
+    };
+    ASSERT_NOT_NULL(registries.go);
+
+    _Atomic int cancelled = 0;
+    cbm_pxc_test_go_cancel_before_metadata_publish(&cancelled);
+    cbm_pxc_dispatch_file_with_php_bindings(CBM_LANG_GO, r, NULL, 0, "main.go", r->module_qn,
+                                            &registries, NULL, &def, 1, NULL, NULL, 0, NULL, NULL,
+                                            NULL, &cancelled);
+    cbm_pxc_test_go_cancel_before_metadata_publish(NULL);
+
+    ASSERT_EQ(atomic_load(&cancelled), 1);
+    ASSERT_FALSE(r->has_error);
+    ASSERT_EQ(r->resolved_calls.count, original.count);
+    ASSERT_EQ(r->resolved_calls.cap, original.cap);
+    ASSERT_TRUE(r->resolved_calls.items == original.items);
+    ASSERT_TRUE(memcmp(original.items, original_rows, sizeof(original_rows)) == 0);
+    cbm_free_result(r);
+    PASS();
+}
+
 TEST(golsp_bridge_cancel_and_input_bounds) {
     static const char source[] = "package main\nfunc Run() { Ping(); Ping() }\n";
     const struct {
@@ -2141,6 +2176,7 @@ SUITE(go_lsp) {
     RUN_TEST(golsp_bridge_cross_import_order);
     RUN_TEST(golsp_bridge_metadata_site_order);
 #ifdef CBM_ENABLE_TEST_SEAMS
+    RUN_TEST(golsp_late_cancel_keeps_original_metadata_rows);
     RUN_TEST(golsp_bridge_cancel_and_input_bounds);
     RUN_TEST(golsp_cancelled_cross_walk_discards_metadata_and_ast_rows);
     RUN_TEST(golsp_cross_publication_copy_failure_keeps_original_rows);

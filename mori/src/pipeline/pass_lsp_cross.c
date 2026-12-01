@@ -1736,11 +1736,16 @@ static void pxc_drop_superseded_kt_any(CBMArena *keys, CBMResolvedCallArray *dst
 
 #ifdef CBM_ENABLE_TEST_SEAMS
 static CBM_TLS int pxc_go_copies_before_fail = -1;
+static CBM_TLS _Atomic int *pxc_go_metadata_cancel_token;
 
 int cbm_pxc_test_go_copy_fail_after(int rows) {
     int previous = pxc_go_copies_before_fail;
     pxc_go_copies_before_fail = rows;
     return previous;
+}
+
+void cbm_pxc_test_go_cancel_before_metadata_publish(_Atomic int *cancelled) {
+    pxc_go_metadata_cancel_token = cancelled;
 }
 #endif
 
@@ -2282,6 +2287,11 @@ void cbm_pxc_dispatch_file_with_php_bindings(
                 status = cbm_run_go_lsp_cross_with_registry_status(
                     &scratch, source, source_len, def_module, rel, &overlay, imp_keys, imp_vals,
                     imp_count, result->cached_tree, &out, cancelled);
+#ifdef CBM_ENABLE_TEST_SEAMS
+                if (status == CBM_GO_RESOLVE_UNAVAILABLE && pxc_go_metadata_cancel_token) {
+                    atomic_store_explicit(pxc_go_metadata_cancel_token, 1, memory_order_relaxed);
+                }
+#endif
                 if (status == CBM_GO_RESOLVE_COMPLETE || status == CBM_GO_RESOLVE_UNAVAILABLE)
                     status = pxc_stage_go_results(result, &staged, &out, cancelled);
             }
