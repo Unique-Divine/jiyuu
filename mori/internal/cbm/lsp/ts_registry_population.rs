@@ -489,12 +489,16 @@ unsafe extern "C" fn cbm_rust_ts_register_cross_defs(
     };
     // SAFETY: The native caller lends the module string and count definition rows.
     unsafe {
-        let module =
-            (!selection.module.is_null()).then(|| bytes(selection.module));
         for i in 0..count {
             if (!selection.ts_only || (selection.in_ts_family)(defs, i))
-                && module.is_none_or(|module| {
-                    bytes((selection.module_of)(defs, i)) == module
+                && (selection.module.is_null() || {
+                    let candidate = (selection.module_of)(defs, i);
+                    let candidate = if candidate.is_null() {
+                        c"".as_ptr()
+                    } else {
+                        candidate
+                    };
+                    libc::strcmp(candidate, selection.module) == 0
                 })
             {
                 population.cross(definition(defs, i));

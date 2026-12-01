@@ -270,7 +270,8 @@ impl Context<'_> {
         // SAFETY: The recursive walk borrows live tree nodes and reentrant C operations.
         unsafe {
             let native = self.input.native;
-            if node.is(c"statement_block") {
+            let kind = node.kind();
+            if kind == c"statement_block" {
                 let saved = (self.ops.push_scope)(native);
                 for child in node.children() {
                     self.process(child);
@@ -279,29 +280,29 @@ impl Context<'_> {
                 return;
             }
             (self.ops.process_statement)(native, node);
-            if node.is(c"call_expression") && self.call(node) {
+            if kind == c"call_expression" && self.call(node) {
                 return;
             }
             if self.input.jsx
-                && (node.is(c"jsx_element")
-                    || node.is(c"jsx_self_closing_element"))
+                && (kind == c"jsx_element"
+                    || kind == c"jsx_self_closing_element")
             {
                 (self.ops.resolve_jsx)(native, node);
             }
-            if node.is(c"switch_statement") {
+            if kind == c"switch_statement" {
                 (self.ops.process_flow)(native, node, true);
-            } else if node.is(c"if_statement") {
+            } else if kind == c"if_statement" {
                 (self.ops.process_flow)(native, node, false);
-            } else if node.is(c"function_declaration")
-                || node.is(c"method_definition")
-                || node.is(c"function_expression")
-                || node.is(c"arrow_function")
-                || node.is(c"method_signature")
+            } else if kind == c"function_declaration"
+                || kind == c"method_definition"
+                || kind == c"function_expression"
+                || kind == c"arrow_function"
+                || kind == c"method_signature"
             {
                 self.nested_function(node);
-            } else if node.is(c"internal_module") {
+            } else if kind == c"internal_module" {
                 self.namespace(node);
-            } else if node.is(c"class_declaration") {
+            } else if kind == c"class_declaration" {
                 self.class(node);
             } else {
                 for child in node.children() {

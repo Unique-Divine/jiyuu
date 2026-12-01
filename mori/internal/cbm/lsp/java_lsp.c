@@ -41,19 +41,12 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define JAVA_LSP_MAX_EVAL_DEPTH 32
-#define JAVA_LSP_MAX_STMT_DEPTH 256
-#define JAVA_LSP_MAX_WALK_DEPTH 512
 #define JAVA_LSP_MAX_INHERIT_HOPS 32
 #define JAVA_LSP_MAX_OVERLOADS 64
 #define JAVA_LSP_BUF 1024
 
 /* Forward declarations ─────────────────────────────────────────────── */
 
-static void java_resolve_calls_in_node(JavaLSPContext *ctx, TSNode node);
-static const CBMType *eval_method_invocation(JavaLSPContext *ctx, TSNode node);
-static const CBMType *eval_field_access(JavaLSPContext *ctx, TSNode node);
-static const CBMType *resolve_identifier_type(JavaLSPContext *ctx, const char *name);
 static char *java_node_text(JavaLSPContext *ctx, TSNode node);
 static const CBMType *box_primitive(CBMArena *a, const char *prim);
 
@@ -220,37 +213,28 @@ static int java_import_next(const JavaLSPContext *ctx, const char *name, int row
                               row);
 }
 
-void cbm_java_push_enclosing_class(JavaLSPContext *ctx, const char *class_qn);
-void cbm_java_pop_enclosing_class(JavaLSPContext *ctx);
+typedef struct {
+    CBMArena *arena;
+    const char ***names;
+    int *depth;
+    int *capacity;
+} JavaEnclosingClasses;
 
-void cbm_java_push_enclosing_class(JavaLSPContext *ctx, const char *class_qn) {
-    if (ctx->enclosing_class_depth >= ctx->enclosing_class_cap) {
-        int new_cap = ctx->enclosing_class_cap == 0 ? 8 : ctx->enclosing_class_cap * 2;
-        const char **arr =
-            (const char **)cbm_arena_alloc(ctx->arena, (size_t)new_cap * sizeof(*arr));
-        if (!arr)
-            return;
-        if (ctx->enclosing_class_depth > 0) {
-            memcpy(arr, ctx->enclosing_class_stack,
-                   (size_t)ctx->enclosing_class_depth * sizeof(*arr));
-        }
-        ctx->enclosing_class_stack = arr;
-        ctx->enclosing_class_cap = new_cap;
-    }
-    ctx->enclosing_class_stack[ctx->enclosing_class_depth++] = class_qn;
-}
+JavaEnclosingClasses cbm_java_enclosing_classes(JavaLSPContext *ctx);
 
-void cbm_java_pop_enclosing_class(JavaLSPContext *ctx) {
-    if (ctx->enclosing_class_depth > 0)
-        ctx->enclosing_class_depth--;
+JavaEnclosingClasses cbm_java_enclosing_classes(JavaLSPContext *ctx) {
+    return (JavaEnclosingClasses){
+        .arena = ctx->arena,
+        .names = &ctx->enclosing_class_stack,
+        .depth = &ctx->enclosing_class_depth,
+        .capacity = &ctx->enclosing_class_cap,
+    };
 }
 
 /* ── Type-AST → CBMType ───────────────────────────────────────────── */
 
 static const CBMType *parse_type_arguments(JavaLSPContext *ctx, TSNode targs_node);
 
-extern const CBMType *cbm_java_parse_type_node(JavaLSPContext *ctx, CBMArena *arena,
-                                              const TSNode *node);
 const char *cbm_java_type_node_text(JavaLSPContext *ctx, const TSNode *node);
 bool cbm_java_type_is_registered(const JavaLSPContext *ctx, const char *name);
 const char *cbm_java_named_type_name(const CBMType *type);
@@ -266,12 +250,6 @@ bool cbm_java_type_is_registered(const JavaLSPContext *ctx, const char *name) {
 
 const char *cbm_java_named_type_name(const CBMType *type) {
     return type && type->kind == CBM_TYPE_NAMED ? type->data.named.qualified_name : NULL;
-}
-
-const CBMType *java_parse_type_node(JavaLSPContext *ctx, TSNode node) {
-    if (ts_node_is_null(node))
-        return cbm_type_unknown();
-    return cbm_java_parse_type_node(ctx, ctx->arena, &node);
 }
 
 static const CBMType *parse_type_arguments(JavaLSPContext *ctx, TSNode targs_node) {
@@ -347,47 +325,6 @@ const char *java_resolve_type_name(JavaLSPContext *ctx, const char *name) {
 
 /* ── Expression-type evaluation ───────────────────────────────────── */
 
-enum JavaExpressionAction {
-    JAVA_EXPR_EVALUATE,
-    JAVA_EXPR_PARSE_TYPE,
-    JAVA_EXPR_IDENTIFIER,
-    JAVA_EXPR_FIELD,
-    JAVA_EXPR_METHOD,
-};
-
-extern const CBMType *cbm_java_eval_expression(JavaLSPContext *ctx, CBMArena *arena,
-                                               const TSNode *node, const char *class_qn,
-                                               const char *super_qn);
-const CBMType *cbm_java_eval_expression_action(JavaLSPContext *ctx, const TSNode *node, int action);
-
-const CBMType *cbm_java_eval_expression_action(JavaLSPContext *ctx, const TSNode *node, int action) {
-    cbm_ffi_ts_node_written(node);
-    switch (action) {
-    case JAVA_EXPR_EVALUATE:
-        return java_eval_expr_type(ctx, *node);
-    case JAVA_EXPR_PARSE_TYPE:
-        return java_parse_type_node(ctx, *node);
-    case JAVA_EXPR_IDENTIFIER:
-        return resolve_identifier_type(ctx, java_node_text(ctx, *node));
-    case JAVA_EXPR_FIELD:
-        return eval_field_access(ctx, *node);
-    case JAVA_EXPR_METHOD:
-        return eval_method_invocation(ctx, *node);
-    default:
-        return cbm_type_unknown();
-    }
-}
-
-const CBMType *java_eval_expr_type(JavaLSPContext *ctx, TSNode node) {
-    if (ts_node_is_null(node) || ctx->eval_depth >= JAVA_LSP_MAX_EVAL_DEPTH)
-        return cbm_type_unknown();
-    ctx->eval_depth++;
-    const CBMType *result = cbm_java_eval_expression(ctx, ctx->arena, &node,
-                                                     ctx->enclosing_class_qn, ctx->enclosing_super_qn);
-    ctx->eval_depth--;
-    return result ? result : cbm_type_unknown();
-}
-
 typedef struct {
     CBMArena *arena;
     const CBMScope *scope;
@@ -404,10 +341,6 @@ typedef struct {
     bool is_array;
 } JavaFieldReceiver;
 
-extern const CBMType *cbm_java_resolve_identifier(JavaLSPContext *ctx, const char *name,
-                                                 const JavaLookupView *view);
-extern const CBMType *cbm_java_eval_field_access(JavaLSPContext *ctx, CBMArena *arena,
-                                                const CBMScope *scope, const TSNode *node);
 JavaFieldReceiver cbm_java_field_receiver(const CBMType *type);
 
 JavaFieldReceiver cbm_java_field_receiver(const CBMType *type) {
@@ -435,15 +368,16 @@ static JavaLookupView java_lookup_view(const JavaLSPContext *ctx) {
     };
 }
 
-static const CBMType *resolve_identifier_type(JavaLSPContext *ctx, const char *name) {
-    if (!name)
-        return cbm_type_unknown();
-    const JavaLookupView view = java_lookup_view(ctx);
-    return cbm_java_resolve_identifier(ctx, name, &view);
-}
+typedef struct {
+    JavaLookupView lookup;
+    const char *super_qn;
+    int *depth;
+} JavaExpressionState;
 
-static const CBMType *eval_field_access(JavaLSPContext *ctx, TSNode node) {
-    return cbm_java_eval_field_access(ctx, ctx->arena, ctx->current_scope, &node);
+JavaExpressionState cbm_java_expression_state(JavaLSPContext *ctx);
+
+JavaExpressionState cbm_java_expression_state(JavaLSPContext *ctx) {
+    return (JavaExpressionState){java_lookup_view(ctx), ctx->enclosing_super_qn, &ctx->eval_depth};
 }
 
 typedef struct {
@@ -502,9 +436,6 @@ typedef struct {
     bool is_template;
 } JavaMethodReceiver;
 
-extern const CBMType *cbm_java_eval_method_invocation(JavaLSPContext *ctx, const TSNode *node,
-                                                     const JavaLookupView *view,
-                                                     const char *super_qn);
 const CBMType *cbm_java_method_signature(const CBMRegisteredFunc *function);
 JavaMethodReceiver cbm_java_method_receiver(const CBMType *type);
 
@@ -527,30 +458,30 @@ JavaMethodReceiver cbm_java_method_receiver(const CBMType *type) {
     return (JavaMethodReceiver){0};
 }
 
-static const CBMType *eval_method_invocation(JavaLSPContext *ctx, TSNode node) {
-    const JavaLookupView view = java_lookup_view(ctx);
-    return cbm_java_eval_method_invocation(ctx, &node, &view, ctx->enclosing_super_qn);
-}
-
 /* ── Statement processing — bind into scope ───────────────────────── */
 
-extern void cbm_java_process_statement(JavaLSPContext *ctx, CBMArena *arena,
-                                        CBMScope **scope, const TSNode *node);
-void cbm_java_process_block_child(JavaLSPContext *ctx, const TSNode *node);
+typedef struct {
+    CBMArena *arena;
+    CBMScope **scope;
+    int *depth;
+} JavaStatementState;
 
-void cbm_java_process_block_child(JavaLSPContext *ctx, const TSNode *node) {
+JavaStatementState cbm_java_statement_state(JavaLSPContext *ctx);
+
+JavaStatementState cbm_java_statement_state(JavaLSPContext *ctx) {
+    return (JavaStatementState){ctx->arena, &ctx->current_scope, &ctx->statement_depth};
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+extern void cbm_java_resolve_calls_in_node(JavaLSPContext *ctx, const TSNode *node);
+void cbm_java_process_block_child_c(JavaLSPContext *ctx, const TSNode *node);
+
+void cbm_java_process_block_child_c(JavaLSPContext *ctx, const TSNode *node) {
     cbm_ffi_ts_node_written(node);
     java_process_statement(ctx, *node);
-    java_resolve_calls_in_node(ctx, *node);
+    cbm_java_resolve_calls_in_node(ctx, node);
 }
-
-void java_process_statement(JavaLSPContext *ctx, TSNode node) {
-    if (ts_node_is_null(node) || ctx->statement_depth >= JAVA_LSP_MAX_STMT_DEPTH)
-        return;
-    ctx->statement_depth++;
-    cbm_java_process_statement(ctx, ctx->arena, &ctx->current_scope, &node);
-    ctx->statement_depth--;
-}
+#endif
 
 /* ── Top-level walk ───────────────────────────────────────────────── */
 
@@ -565,9 +496,9 @@ typedef struct {
     const char **class_short;
 } JavaWalkView;
 
-extern void cbm_java_walk_file(JavaLSPContext *ctx, const JavaWalkView *view, const TSNode *root);
+JavaWalkView cbm_java_walk_view(JavaLSPContext *ctx);
 
-static JavaWalkView java_lsp_walk_view(JavaLSPContext *ctx) {
+JavaWalkView cbm_java_walk_view(JavaLSPContext *ctx) {
     return (JavaWalkView){
         .arena = ctx->arena,
         .module_qn = ctx->module_qn,
@@ -580,19 +511,17 @@ static JavaWalkView java_lsp_walk_view(JavaLSPContext *ctx) {
     };
 }
 
-void cbm_java_process_file_root(JavaLSPContext *ctx, const TSNode *root);
+#ifdef CBM_ENABLE_TEST_SEAMS
+extern void cbm_java_walk_file(JavaLSPContext *ctx, const JavaWalkView *view, const TSNode *root);
+void java_lsp_process_file_c(JavaLSPContext *ctx, TSNode root);
 
-void cbm_java_process_file_root(JavaLSPContext *ctx, const TSNode *root) {
-    CBM_MSAN_WRITTEN(root, sizeof(*root));
-    if (ts_node_is_null(*root))
+void java_lsp_process_file_c(JavaLSPContext *ctx, TSNode root) {
+    if (ts_node_is_null(root))
         return;
-    const JavaWalkView view = java_lsp_walk_view(ctx);
-    cbm_java_walk_file(ctx, &view, root);
+    const JavaWalkView view = cbm_java_walk_view(ctx);
+    cbm_java_walk_file(ctx, &view, &root);
 }
-
-void java_lsp_process_file(JavaLSPContext *ctx, TSNode root) {
-    cbm_java_process_file_root(ctx, &root);
-}
+#endif
 
 /* ── Call-edge resolution ─────────────────────────────────────────── */
 
@@ -643,6 +572,10 @@ JavaDispatchType cbm_java_dispatch_type(const CBMRegisteredType *row);
 JavaDispatchType cbm_java_dispatch_type_at(const CBMTypeRegistry *registry, int i);
 JavaDispatchFunc cbm_java_dispatch_func(const CBMRegisteredFunc *row);
 bool cbm_java_registry_project_prefix_exists(const CBMTypeRegistry *base, const char *prefix);
+const CBMTypeRegistry *cbm_java_registry_fallback(const CBMTypeRegistry *registry);
+extern bool cbm_java_registry_project_prefix_exists_rust(const CBMTypeRegistry *base,
+                                                         const char *prefix, CBMArena *scratch,
+                                                         CBMQNPrefixIter *iter);
 void cbm_java_push_call(CBMResolvedCallArray *out, CBMArena *arena, const CBMResolvedCall *row);
 
 JavaDispatchType cbm_java_dispatch_type(const CBMRegisteredType *row) {
@@ -669,21 +602,15 @@ void cbm_java_push_call(CBMResolvedCallArray *out, CBMArena *arena, const CBMRes
     cbm_resolvedcall_push(out, arena, *row);
 }
 
+const CBMTypeRegistry *cbm_java_registry_fallback(const CBMTypeRegistry *registry) {
+    return registry->fallback;
+}
+
 bool cbm_java_registry_project_prefix_exists(const CBMTypeRegistry *base, const char *prefix) {
     CBMArena scratch;
     cbm_arena_init(&scratch);
-    CBMQNPrefixIter it;
-    bool project = false;
-    /* The prefix search reads one layer, and the layer above the shared
-     * registry is a per-file overlay that is often empty: walk the chain. */
-    for (const CBMTypeRegistry *reg = base; reg && !project; reg = reg->fallback) {
-        if (!cbm_registry_types_with_qn_prefix(reg, prefix, true, &scratch, &it))
-            continue;
-        for (int ti = cbm_qn_prefix_iter_next(&it); ti >= 0 && !project;
-             ti = cbm_qn_prefix_iter_next(&it)) {
-            project = java_is_project_type(&reg->types[ti]);
-        }
-    }
+    CBMQNPrefixIter iter;
+    bool project = cbm_java_registry_project_prefix_exists_rust(base, prefix, &scratch, &iter);
     cbm_arena_destroy(&scratch);
     return project;
 }
@@ -726,30 +653,37 @@ JavaDispatchView cbm_java_dispatch_view(JavaLSPContext *ctx) {
 
 /* ── Lambda body callback ─────────────────────────────────────────── */
 
-void cbm_java_resolve_lambda_body(JavaLSPContext *ctx, const TSNode *node);
+#ifdef CBM_ENABLE_TEST_SEAMS
+void cbm_java_resolve_lambda_body_c(JavaLSPContext *ctx, const TSNode *node);
 
-void cbm_java_resolve_lambda_body(JavaLSPContext *ctx, const TSNode *node) {
+void cbm_java_resolve_lambda_body_c(JavaLSPContext *ctx, const TSNode *node) {
     cbm_ffi_ts_node_written(node);
-    java_resolve_calls_in_node(ctx, *node);
+    cbm_java_resolve_calls_in_node(ctx, node);
 }
+#endif
 
 /* ── Call walker ──────────────────────────────────────────────────── */
 
-extern void cbm_java_walk_calls(JavaLSPContext *ctx, CBMArena *arena, CBMScope **scope,
-                                 int *depth, int limit, const TSNode *node);
-void cbm_java_process_walk_statement(JavaLSPContext *ctx, const TSNode *node);
+typedef struct {
+    CBMArena *arena;
+    CBMScope **scope;
+    int *depth;
+} JavaCallWalkState;
 
-void cbm_java_process_walk_statement(JavaLSPContext *ctx, const TSNode *node) {
+JavaCallWalkState cbm_java_call_walk_state(JavaLSPContext *ctx);
+
+JavaCallWalkState cbm_java_call_walk_state(JavaLSPContext *ctx) {
+    return (JavaCallWalkState){ctx->arena, &ctx->current_scope, &ctx->walk_depth};
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+void cbm_java_process_walk_statement_c(JavaLSPContext *ctx, const TSNode *node);
+
+void cbm_java_process_walk_statement_c(JavaLSPContext *ctx, const TSNode *node) {
     cbm_ffi_ts_node_written(node);
     java_process_statement(ctx, *node);
 }
-
-static void java_resolve_calls_in_node(JavaLSPContext *ctx, TSNode node) {
-    if (!ts_node_is_null(node)) {
-        cbm_java_walk_calls(ctx, ctx->arena, &ctx->current_scope, &ctx->walk_depth,
-                            JAVA_LSP_MAX_WALK_DEPTH, &node);
-    }
-}
+#endif
 
 /* ── File-defs registration ───────────────────────────────────────── */
 
@@ -778,19 +712,6 @@ const CBMType *java_parse_signature_text(CBMArena *a, const char *text, const ch
 }
 
 typedef struct {
-    const char *parent_class;
-    const char *module_qn;
-    const CBMTypeRegistry *registry;
-} JavaSignatureParseContext;
-
-static const CBMType *java_signature_parse_type(CBMArena *arena, const char *text,
-                                                void *parser_ctx) {
-    const JavaSignatureParseContext *ctx = (const JavaSignatureParseContext *)parser_ctx;
-    return java_parse_signature_text(arena, text, ctx ? ctx->parent_class : NULL,
-                                 ctx ? ctx->module_qn : NULL, ctx ? ctx->registry : NULL);
-}
-
-typedef struct {
     const char *qualified;
     const char *name;
     const char *label;
@@ -813,9 +734,6 @@ JavaFileDef cbm_java_file_def(const CBMDefinition *defs, int index);
 void cbm_java_add_file_type(CBMTypeRegistry *reg, const char *qualified, const char *name,
                             const char *namespace_qn, bool interface, const char **embedded);
 JavaFileOwnType cbm_java_file_own_type(CBMTypeRegistry *reg, const char *qualified);
-const CBMType **cbm_java_file_signature_params(CBMArena *arena, const char **texts, int count,
-                                               const char *parent, const char *module,
-                                               const CBMTypeRegistry *reg);
 void cbm_java_add_file_func(CBMTypeRegistry *reg, CBMArena *arena, const char *qualified,
                             const char *name, const char *receiver, const char **param_names,
                             const CBMType **params, const CBMType **returns);
@@ -857,14 +775,6 @@ JavaFileOwnType cbm_java_file_own_type(CBMTypeRegistry *reg, const char *qualifi
                 : (JavaFileOwnType){0};
 }
 
-const CBMType **cbm_java_file_signature_params(CBMArena *arena, const char **texts, int count,
-                                               const char *parent, const char *module,
-                                               const CBMTypeRegistry *reg) {
-    JavaSignatureParseContext ctx = {.parent_class = parent, .module_qn = module, .registry = reg};
-    return cbm_type_materialize_signature_params(arena, texts, count, java_signature_parse_type,
-                                                 &ctx);
-}
-
 void cbm_java_add_file_func(CBMTypeRegistry *reg, CBMArena *arena, const char *qualified,
                             const char *name, const char *receiver, const char **param_names,
                             const CBMType **params, const CBMType **returns) {
@@ -900,8 +810,8 @@ typedef struct {
 } JavaSignatureRow;
 
 JavaSignatureRow cbm_java_signature_row(CBMTypeRegistry *reg, int index);
-int cbm_java_signature_row_next(JavaLSPContext *ctx, const CBMTypeRegistry *reg, const char *qn,
-                                int row);
+int cbm_java_indexed_signature_row(JavaLSPContext *ctx, const char *qn, int row);
+void cbm_java_count_signature_scan(int steps);
 extern void cbm_java_patch_signatures(JavaLSPContext *ctx, CBMTypeRegistry *reg, CBMArena *arena,
                                       const char **enclosing_class, const char *module,
                                       const TSNode *class_node);
@@ -918,23 +828,16 @@ void java_lsp_patch_signatures(JavaLSPContext *ctx, CBMTypeRegistry *reg, TSNode
     }
 }
 
-/* The next registered function of this QN after `row` (-1: the first), in
- * registration order. By name when the caller listed the functions in
- * ctx->func_names and none was added since; otherwise by a scan. */
-int cbm_java_signature_row_next(JavaLSPContext *ctx, const CBMTypeRegistry *reg, const char *qn,
-                                int row) {
-    if (ctx->func_names && ctx->func_name_count == reg->func_count) {
-        return row < 0 ? cbm_name_rows_first(&ctx->func_rows, ctx->func_rows_arena, ctx->func_names,
-                                             ctx->func_name_count, qn)
-                       : cbm_name_rows_next(&ctx->func_rows, ctx->func_names, ctx->func_name_count,
-                                            qn, row);
-    }
-    for (int fi = row + 1; fi < reg->func_count; fi++) {
-        CBM_LSP_WORK(1);
-        if (reg->funcs[fi].qualified_name && strcmp(reg->funcs[fi].qualified_name, qn) == 0)
-            return fi;
-    }
-    return -1;
+int cbm_java_indexed_signature_row(JavaLSPContext *ctx, const char *qn, int row) {
+    return row < 0 ? cbm_name_rows_first(&ctx->func_rows, ctx->func_rows_arena, ctx->func_names,
+                                         ctx->func_name_count, qn)
+                   : cbm_name_rows_next(&ctx->func_rows, ctx->func_names, ctx->func_name_count,
+                                        qn, row);
+}
+
+void cbm_java_count_signature_scan(int steps) {
+    (void)steps;
+    CBM_LSP_WORK(steps);
 }
 
 /* ── AST-driven field metadata population ─────────────────────────── */
@@ -964,8 +867,6 @@ void java_lsp_populate_fields(JavaLSPContext *ctx, CBMTypeRegistry *reg, TSNode 
 
 /* ── Top-level entry: cbm_run_java_lsp ────────────────────────────── */
 
-extern const TSLanguage *tree_sitter_java(void);
-
 enum { JAVA_SCRATCH_ARENA_BLOCK = 4096 };
 
 typedef struct {
@@ -985,8 +886,6 @@ typedef struct {
 } JavaFileImport;
 
 JavaFileImport cbm_java_file_import(const CBMFileResult *result, int index);
-void cbm_java_index_file_functions(JavaLSPContext *ctx, const CBMTypeRegistry *reg,
-                                    CBMArena *scratch);
 extern void cbm_java_run_single_file(JavaLSPContext *ctx, const JavaSingleFileView *view,
                                      const TSNode *root);
 
@@ -995,17 +894,26 @@ JavaFileImport cbm_java_file_import(const CBMFileResult *result, int index) {
     return (JavaFileImport){.local = import->local_name, .target = import->module_path};
 }
 
-/* Lend an index over the native array in registration order. Overloads share a QN. */
-void cbm_java_index_file_functions(JavaLSPContext *ctx, const CBMTypeRegistry *reg,
-                                    CBMArena *scratch) {
-    ctx->func_rows_arena = scratch;
-    ctx->func_names =
-        reg->func_count > 0
-            ? (const char **)cbm_arena_alloc(scratch, (size_t)reg->func_count * sizeof(char *))
-            : NULL;
-    ctx->func_name_count = ctx->func_names ? reg->func_count : 0;
-    for (int i = 0; i < ctx->func_name_count; i++)
-        ctx->func_names[i] = reg->funcs[i].qualified_name;
+typedef struct {
+    CBMArena **rows_arena;
+    const char ***names;
+    int *name_count;
+    const char *const *first_name;
+    size_t stride;
+    int count;
+} JavaFileFunctionIndex;
+
+JavaFileFunctionIndex cbm_java_file_function_index(JavaLSPContext *ctx, const CBMTypeRegistry *reg);
+
+JavaFileFunctionIndex cbm_java_file_function_index(JavaLSPContext *ctx, const CBMTypeRegistry *reg) {
+    return (JavaFileFunctionIndex){
+        .rows_arena = &ctx->func_rows_arena,
+        .names = &ctx->func_names,
+        .name_count = &ctx->func_name_count,
+        .first_name = reg->funcs ? &reg->funcs[0].qualified_name : NULL,
+        .stride = sizeof(*reg->funcs),
+        .count = reg->func_count,
+    };
 }
 
 void cbm_run_java_lsp(CBMArena *arena, CBMFileResult *result, const char *source, int source_len,
@@ -1023,7 +931,7 @@ void cbm_run_java_lsp(CBMArena *arena, CBMFileResult *result, const char *source
     CBMArena scratch;
     cbm_arena_init_lazy(&scratch, JAVA_SCRATCH_ARENA_BLOCK);
 
-    const JavaWalkView walk = java_lsp_walk_view(&ctx);
+    const JavaWalkView walk = cbm_java_walk_view(&ctx);
     const JavaSingleFileView view = {
         .registry = &reg,
         .result = result,
@@ -1167,17 +1075,6 @@ typedef struct {
 
 extern void cbm_java_run_file_overlay(JavaLSPContext *ctx, const JavaOverlayView *view);
 extern void cbm_java_run_cross_fallback(JavaLSPContext *ctx, const JavaFallbackView *view);
-TSTree *cbm_java_parse_cross_tree(const char *source, uint32_t len);
-
-TSTree *cbm_java_parse_cross_tree(const char *source, uint32_t len) {
-    TSParser *parser = ts_parser_new();
-    if (!parser)
-        return NULL;
-    ts_parser_set_language(parser, tree_sitter_java());
-    TSTree *tree = cbm_parse_source(parser, source, len, (TSParseOptions){0});
-    ts_parser_delete(parser);
-    return tree;
-}
 
 /* Per-file resolve against the shared base. The overlay holds exactly THIS
  * FILE's own definitions (from the extract result), because signature patching
@@ -1209,7 +1106,7 @@ void cbm_run_java_lsp_cross_with_registry(CBMArena *arena, CBMFileResult *result
     CBMArena idx_arena;
     cbm_arena_init(&idx_arena);
     overlay.tail_arena = &idx_arena;
-    const JavaWalkView walk = java_lsp_walk_view(&ctx);
+    const JavaWalkView walk = cbm_java_walk_view(&ctx);
     const JavaOverlayView view = {
         .registry = &overlay,
         .result = result,

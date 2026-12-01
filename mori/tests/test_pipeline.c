@@ -33426,8 +33426,16 @@ static void write_sem_family(const char *base, const char *file, const char *sub
     th_write_file(path, body);
 }
 
+static uint64_t semantic_digest_text(uint64_t hash, const char *value) {
+    const unsigned char *bytes = (const unsigned char *)value;
+    do {
+        hash = (hash ^ *bytes) * UINT64_C(1099511628211);
+    } while (*bytes++);
+    return hash;
+}
+
 /* Step both statements in lockstep; every column of every row must match. */
-static bool sem_same_rows(sqlite3 *a, sqlite3 *b, const char *sql, int *rows) {
+static bool sem_same_rows(sqlite3 *a, sqlite3 *b, const char *sql, int *rows, uint64_t *digest) {
     sqlite3_stmt *sa = NULL;
     sqlite3_stmt *sb = NULL;
     bool same = sqlite3_prepare_v2(a, sql, -1, &sa, NULL) == SQLITE_OK &&
@@ -33451,6 +33459,9 @@ static bool sem_same_rows(sqlite3 *a, sqlite3 *b, const char *sql, int *rows) {
             const unsigned char *vb = sqlite3_column_text(sb, c);
             same = (va == NULL) == (vb == NULL) &&
                    (!va || strcmp((const char *)va, (const char *)vb) == 0);
+            if (same && digest) {
+                *digest = semantic_digest_text(*digest, va ? (const char *)va : "\xff");
+            }
             if (!same) {
                 printf("  result row %d column %d: first=%s, second=%s\n", *rows, c,
                        va ? (const char *)va : "(null)", vb ? (const char *)vb : "(null)");
@@ -33519,17 +33530,17 @@ TEST(pipeline_semantic_batched_matches_unbatched) {
     ASSERT_TRUE(sem_same_rows(a, b,
                               "SELECT n.qualified_name, hex(v.vector) FROM node_vectors v "
                               "JOIN nodes n ON n.id = v.node_id ORDER BY n.qualified_name",
-                              &rows));
+                              &rows, NULL));
     ASSERT_EQ(rows, functions);
     ASSERT_TRUE(sem_same_rows(
-        a, b, "SELECT token, hex(vector), idf FROM token_vectors ORDER BY token", &rows));
+        a, b, "SELECT token, hex(vector), idf FROM token_vectors ORDER BY token", &rows, NULL));
     ASSERT_GT(rows, 0);
     ASSERT_TRUE(
         sem_same_rows(a, b,
                       "SELECT s.qualified_name, t.qualified_name, e.properties FROM edges e "
                       "JOIN nodes s ON s.id = e.source_id JOIN nodes t ON t.id = e.target_id "
                       "WHERE e.type = 'SEMANTICALLY_RELATED' ORDER BY 1, 2",
-                      &rows));
+                      &rows, NULL));
     ASSERT_GT(rows, 0);
 
     cbm_store_close(sp);
@@ -33587,7 +33598,7 @@ TEST(pipeline_semantic_pair_signals_never_change_the_graph) {
                       "SELECT s.qualified_name, t.qualified_name, e.properties FROM edges e "
                       "JOIN nodes s ON s.id = e.source_id JOIN nodes t ON t.id = e.target_id "
                       "WHERE e.type = 'SEMANTICALLY_RELATED' ORDER BY 1, 2",
-                      &edges));
+                      &edges, NULL));
     ASSERT_GT(edges, 0);
     cbm_store_close(sp);
     cbm_store_close(ss);
@@ -33819,14 +33830,6 @@ static cbm_gbuf_t *semantic_bound_graph(const char *root, const semantic_graph_c
     return graph;
 }
 
-static uint64_t semantic_edge_digest(uint64_t hash, const char *value) {
-    const unsigned char *bytes = (const unsigned char *)value;
-    do {
-        hash = (hash ^ *bytes) * UINT64_C(1099511628211);
-    } while (*bytes++);
-    return hash;
-}
-
 static int check_semantic_graph_case(const char *root, const semantic_graph_case_t *test) {
     cbm_gbuf_t *graph = semantic_bound_graph(root, test);
     ASSERT_NOT_NULL(graph);
@@ -33845,9 +33848,9 @@ static int check_semantic_graph_case(const char *root, const semantic_graph_case
     for (int i = 0; i < n; i++) {
         const cbm_gbuf_node_t *src = cbm_gbuf_find_by_id(graph, edges[i]->source_id);
         const cbm_gbuf_node_t *tgt = cbm_gbuf_find_by_id(graph, edges[i]->target_id);
-        digest = semantic_edge_digest(digest, src->qualified_name);
-        digest = semantic_edge_digest(digest, tgt->qualified_name);
-        digest = semantic_edge_digest(digest, edges[i]->properties_json);
+        digest = semantic_digest_text(digest, src->qualified_name);
+        digest = semantic_digest_text(digest, tgt->qualified_name);
+        digest = semantic_digest_text(digest, edges[i]->properties_json);
         degrees[src->start_line]++;
         degrees[tgt->start_line]++;
         ASSERT_LTE(degrees[src->start_line], CBM_SEM_MAX_EDGES);
@@ -33855,8 +33858,8 @@ static int check_semantic_graph_case(const char *root, const semantic_graph_case
     }
     if (n) {
         ASSERT_EQ(degrees[1], CBM_SEM_MAX_EDGES);
-        /* Exact ordered edge identities and property bytes from both native
-         * C-vs-Rust CI jobs for PR #562. */
+        /* Exact ordered edge identities and property bytes from both native C-vs-Rust jobs.
+         * https://github.com/Unique-Divine/jiyuu/actions/runs/46184398277 */
         ASSERT_EQ(digest, UINT64_C(0xe096bd5d83555912));
     }
     printf("  semantic regression %s passed: %d edges, ordered digest %016llx\n",
@@ -33903,26 +33906,31 @@ static int index_semantic_fixture(const char *root, const char *database, cbm_in
 }
 
 static int check_semantic_fixture(sqlite3 *full, sqlite3 *db, const char *name, bool doc_only) {
+    uint64_t digest = UINT64_C(1469598103934665603);
     int edges = 0, vectors = 0, tokens = 0, docs = 0;
     static const char edge_sql[] =
         "SELECT s.qualified_name, t.qualified_name, e.properties FROM edges e "
         "JOIN nodes s ON s.id = e.source_id JOIN nodes t ON t.id = e.target_id "
         "WHERE e.type = 'SEMANTICALLY_RELATED' ORDER BY 1, 2";
-    ASSERT_TRUE(sem_same_rows(doc_only ? db : full, db, edge_sql, &edges));
+    ASSERT_TRUE(sem_same_rows(doc_only ? db : full, db, edge_sql, &edges, &digest));
     ASSERT_EQ(edges, doc_only ? 0 : 66);
     ASSERT_TRUE(sem_same_rows(full, db,
                               "SELECT n.qualified_name, hex(v.vector) FROM node_vectors v "
-                              "JOIN nodes n ON n.id = v.node_id ORDER BY 1", &vectors));
+                              "JOIN nodes n ON n.id = v.node_id ORDER BY 1", &vectors, &digest));
     ASSERT_EQ(vectors, 31);
     ASSERT_TRUE(sem_same_rows(full, db,
                               "SELECT token, hex(vector), printf('%!.26g',idf) "
-                              "FROM token_vectors ORDER BY 1", &tokens));
+                              "FROM token_vectors ORDER BY 1", &tokens, &digest));
     ASSERT_EQ(tokens, 48);
     ASSERT_TRUE(sem_same_rows(full, db,
                               "SELECT section_qn, target_qn, rank, printf('%!.26g',score), "
                               "printf('%!.26g',p), evidence FROM doc_link_candidates ORDER BY 1, 2, 3, 6",
-                              &docs));
+                              &docs, &digest));
     ASSERT_EQ(docs, 6);
+    /* Sorted C rows matched Rust on x64 and arm64. Doc-only keeps the same
+     * vectors and candidates without the edges.
+     * https://github.com/Unique-Divine/jiyuu/actions/runs/46364374971 */
+    ASSERT_EQ(digest, doc_only ? UINT64_C(0x9afb5ea833dd1e62) : UINT64_C(0xbd6c127ff4999992));
     printf("  semantic regression %s passed: %d edges, %d function vectors, %d token vectors, %d doc candidates\n",
            name, edges, vectors, tokens, docs);
     return 0;

@@ -164,7 +164,7 @@ A GraphQL operation kind (`Query`, `Mutation`, or `Subscription`) followed by
 field names, such as `Query.perp.trades`. A client and a server share it as
 the key of a link.
 
-_See_ function `internal/cbm/service_patterns.c::cbm_service_pattern_graphql_sig_parts`, which reads the operation kind and paths from a signature.
+_See_ function `internal/cbm/service_patterns.rs::cbm_service_pattern_graphql_sig_parts`, which reads the operation kind and paths from a signature.
 
 ### Ambiguous Route
 
