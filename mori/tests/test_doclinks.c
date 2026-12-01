@@ -1040,6 +1040,13 @@ TEST(doclinks_cs_scope_repository) {
     ASSERT_NOT_NULL(strstr(props, "\"line\":3"));
     dm_edge(db, "Docs.Docs", "Target.Target.Work", props, sizeof(props), &n);
     ASSERT_EQ(n, 1);
+    const char *edges_ordered =
+        "SELECT count(*) FROM edges a JOIN edges b ON a.source_id = b.source_id AND a.id < b.id "
+        "JOIN nodes s ON s.id = a.source_id JOIN nodes x ON x.id = a.target_id "
+        "JOIN nodes y ON y.id = b.target_id WHERE a.type = 'MENTIONS' AND b.type = 'MENTIONS' "
+        "AND s.qualified_name LIKE '%.Docs.Docs' AND x.qualified_name LIKE '%.Target.Target' "
+        "AND y.qualified_name LIKE '%.Target.Target.Work'";
+    ASSERT_EQ(dm_count(db, edges_ordered), 1);
     const char *ordered = "SELECT count(*) FROM doc_link_unresolved a "
                           "JOIN doc_link_unresolved b ON a.rowid < b.rowid "
                           "WHERE a.raw = 'MissingFirst' AND b.raw = 'MissingSecond' "
@@ -1185,6 +1192,31 @@ TEST(doclinks_cs_source_location) {
     resolver->destroy(index);
     cbm_gbuf_free(graph);
     cbm_free_result(source);
+    PASS();
+}
+
+TEST(doclinks_cs_unordered_type_location) {
+    const char *scope = "cs1\n"
+                        "T\t0\t10\t40\tc\t-\tFirst\tT\t\n"
+                        "T\t0\t30\t40\tc\t-\tSecond\tU\t\n"
+                        "T\t0\t20\t40\tc\t-\tThird\tV\t\n";
+    cbm_gbuf_t *graph = cbm_gbuf_new("p", ".");
+    ASSERT_NOT_NULL(graph);
+    const cbm_pipeline_ctx_t ctx = {.project_name = "p"};
+    const cbm_doclink_file_t files[] = {{.rel_path = "Types.cs", .scope = scope, .run_file = 0}};
+    const cbm_doclink_build_in_t in = {
+        .ctx = &ctx, .graph = graph, .files = files, .file_count = 1, .run_file_count = 1,
+    };
+    const cbm_doclink_resolver_t *resolver = &cbm_doclink_cs_resolver;
+    ASSERT_TRUE(resolver->scope_accepted(scope));
+    void *index = resolver->build(&in);
+    ASSERT_NOT_NULL(index);
+    const CBMDocLink link = {.raw = "T", .def_line = 25};
+    cbm_doclink_outcome_t out = {0};
+    resolver->resolve(index, NULL, 0, &link, graph, &out);
+    resolver->destroy(index);
+    cbm_gbuf_free(graph);
+    ASSERT_EQ(out.kind, CBM_DOCLINK_LOCAL);
     PASS();
 }
 
@@ -1782,6 +1814,7 @@ TEST(doclinks_cs_declaration_targets) {
     for (size_t i = 0; i < sizeof(edges) / sizeof(edges[0]); i++) {
         dm_edge(db, edges[i].source, edges[i].target, props, sizeof(props), &n);
         ASSERT_EQ(n, 1);
+        ASSERT_NOT_NULL(strstr(props, "\"count\":1"));
     }
     char reason[80];
     dm_row(db, "app/Docs.cs", "Library.Flavor", reason, sizeof(reason), NULL, 0);
@@ -1861,7 +1894,7 @@ TEST(doclinks_cs_hierarchy) {
     th_write_file(TH_PATH(tmp, "Empty.cs"), "");
     th_write_file(TH_PATH(tmp, "Types.cs"),
                   "namespace Library {\n"
-                  "    public class OpenRoot : ThirdParty.Parent { }\n"
+                  "    public class OpenRoot : ThirdParty.Parent { public void FromRoot() { } }\n"
                   "    public partial class OpenMid : OpenRoot { }\n"
                   "    public partial class OpenMid : OpenRoot { }\n"
                   "    public class OpenLeaf : OpenMid { }\n"
@@ -1872,7 +1905,7 @@ TEST(doclinks_cs_hierarchy) {
                   "    public class LoopA : LoopB { }\n"
                   "    public class LoopB : LoopA, ThirdParty.Marker { }\n"
                   "    public class SelfRoot : SelfRoot { }\n"
-                  "    public interface OpenContract : ThirdParty.IMissing { }\n"
+                  "    public interface OpenContract : ThirdParty.IMissing { void FromContract(); }\n"
                   "    public interface ViaFirst : OpenContract { }\n"
                   "    public interface ViaSecond : OpenContract { }\n"
                   "    public interface Diamond : ViaFirst, ViaSecond { }\n"
@@ -1900,13 +1933,18 @@ TEST(doclinks_cs_hierarchy) {
                   "/// <see cref=\"Diamond\"/> <see cref=\"Diamond.Absent\"/>\n"
                   "/// <see cref=\"Container.NestedLeaf.Absent\"/>\n"
                   "/// <see cref=\"Container.GlobalLeaf.Absent\"/>\n"
+                  "/// <see cref=\"Container.GlobalLeaf.FromRoot()\"/>\n"
                   "/// <see cref=\"Consumers.AliasLeaf.Absent\"/>\n"
-                  "/// <see cref=\"Split.Absent\"/> <see cref=\"Quiet.Absent\"/></summary>\n"
+                  "/// <see cref=\"Split.Absent\"/> <see cref=\"Quiet.Absent\"/>\n"
+                  "/// <see cref=\"Split.FromContract()\"/></summary>\n"
                   "public class Docs { }\n");
 
     char db[512];
     snprintf(db, sizeof(db), "%s/hierarchy.db", tmp);
-    ASSERT_EQ(dm_index(tmp, db, NULL), 0);
+    cbm_doclink_cs_test_enable_inherited(true);
+    int rc = dm_index(tmp, db, NULL);
+    cbm_doclink_cs_test_enable_inherited(false);
+    ASSERT_EQ(rc, 0);
 
     char props[256];
     int n;
@@ -1915,6 +1953,10 @@ TEST(doclinks_cs_hierarchy) {
     dm_edge(db, "Docs.Docs", "Types.ClosedLeaf", props, sizeof(props), &n);
     ASSERT_EQ(n, 1);
     dm_edge(db, "Docs.Docs", "Types.Diamond", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    dm_edge(db, "Docs.Docs", "Types.OpenRoot.FromRoot", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    dm_edge(db, "Docs.Docs", "Types.OpenContract.FromContract", props, sizeof(props), &n);
     ASSERT_EQ(n, 1);
     const struct {
         const char *raw;
@@ -2270,7 +2312,7 @@ TEST(doclinks_cs_using_resolution) {
     th_write_file(TH_PATH(tmp, "Empty.cs"), "");
     th_write_file(TH_PATH(tmp, "Defs.cs"),
                   "namespace Lib {\n"
-                  "    public class Target : External.Ancestor { }\n"
+                  "    public class Target { }\n"
                   "    public static class Statics { public static int Value; }\n"
                   "}\n");
     th_write_file(TH_PATH(tmp, "Globals.cs"),
@@ -2324,12 +2366,15 @@ TEST(doclinks_cs_using_resolution) {
     dm_row(db, "Use.cs", "Parent", reason, sizeof(reason), NULL, 0);
     ASSERT_STR_EQ(reason, "external");
     dm_row(db, "Use.cs", "Use.Absent", reason, sizeof(reason), NULL, 0);
-    ASSERT_STR_EQ(reason, "external");
+    ASSERT_STR_EQ(reason, "missing");
     dm_row(db, "Use.cs", "global::TestLibrary.Helper", reason, sizeof(reason), NULL, 0);
     ASSERT_STR_EQ(reason, "test_only_target");
-    const char *ordered = "SELECT count(*) FROM doc_link_unresolved a "
-                          "JOIN doc_link_unresolved b ON a.rowid < b.rowid "
-                          "WHERE a.raw = 'Use.Absent' AND b.raw = 'global::TestLibrary.Helper'";
+    const char *ordered =
+        "SELECT count(*) FROM doc_link_unresolved a "
+        "JOIN doc_link_unresolved b ON a.rowid < b.rowid AND a.rel_path = b.rel_path "
+        "JOIN doc_link_unresolved c ON b.rowid < c.rowid AND b.rel_path = c.rel_path "
+        "WHERE a.rel_path = 'Use.cs' AND a.raw = 'Use.Absent' "
+        "AND b.raw = 'global::TestLibrary.Helper' AND c.raw = 'Parent'";
     ASSERT_EQ(dm_count(db, ordered), 1);
     th_cleanup(tmp);
     PASS();
@@ -2477,6 +2522,7 @@ TEST(doclinks_cs_outcomes) {
     int n;
     dm_edge(db, "Docs.Docs", "Types.Sample.Sample", props, sizeof(props), &n);
     ASSERT_EQ(n, 1);
+    ASSERT_NOT_NULL(strstr(props, "\"tier\":\"exact\""));
     dm_edge(db, "Docs.Docs", "Types.Sample.Value", props, sizeof(props), &n);
     ASSERT_EQ(n, 1);
     ASSERT_NOT_NULL(strstr(props, "\"count\":2"));
@@ -2605,6 +2651,7 @@ TEST(doclinks_cs_local_memo) {
         const char *choice = i < 2 ? "Outer.Choice" : "Inner.Choice";
         dm_edge(db, classes[i], choice, props, sizeof(props), &n);
         ASSERT_EQ(n, 1);
+        ASSERT_NOT_NULL(strstr(props, "\"count\":1"));
         dm_edge(db, classes[i], "Outer.Tools.Value", props, sizeof(props), &n);
         ASSERT_EQ(n, 1);
     }
@@ -2648,6 +2695,7 @@ TEST(doclinks_cs_unit_memo) {
         snprintf(qn, sizeof(qn), "Docs%d.Docs%d", i, i);
         dm_edge(db, qn, "Outer.Only", props, sizeof(props), &n);
         ASSERT_EQ(n, 1);
+        ASSERT_NOT_NULL(strstr(props, "\"count\":1"));
     }
     const char *ambiguous = "SELECT COUNT(*) FROM doc_link_unresolved WHERE raw = 'Both' "
                             "AND reason = 'ambiguous'";
@@ -2679,6 +2727,7 @@ TEST(doclinks_cs_inherited) {
     th_write_file(TH_PATH(tmp, "Docs.cs"),
                   "using Library;\n"
                   "/// <see cref=\"Child.Run()\"/> <see cref=\"Child.Root()\"/>\n"
+                  "/// <see cref=\"Node64.Far()\"/> <see cref=\"Node65.Far()\"/>\n"
                   "/// <see cref=\"Node66.Far()\"/>\n"
                   "public class Docs { }\n");
 
@@ -2704,6 +2753,11 @@ TEST(doclinks_cs_inherited) {
         ASSERT_EQ(n, 1);
         dm_edge(db, "Docs.Docs", "Types.Object.Root", props, sizeof(props), &n);
         ASSERT_EQ(n, 1);
+        dm_edge(db, "Docs.Docs", "Chain.Node0.Far", props, sizeof(props), &n);
+        ASSERT_EQ(n, 1);
+        ASSERT_NOT_NULL(strstr(props, "\"count\":1"));
+        dm_row(db, "Docs.cs", "Node65.Far()", reason, sizeof(reason), NULL, 0);
+        ASSERT_STR_EQ(reason, "graph_gap");
         dm_row(db, "Docs.cs", "Node66.Far()", reason, sizeof(reason), NULL, 0);
         ASSERT_STR_EQ(reason, "graph_gap");
     }
@@ -3045,6 +3099,7 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_cs_scope_repository);
     RUN_TEST(doclinks_cs_scope_bounds);
     RUN_TEST(doclinks_cs_source_location);
+    RUN_TEST(doclinks_cs_unordered_type_location);
     RUN_TEST(doclinks_cs_node_binding_repository);
     RUN_TEST(doclinks_cs_node_binding_qn_limit);
     RUN_TEST(doclinks_cs_index_diagnostics_parity);

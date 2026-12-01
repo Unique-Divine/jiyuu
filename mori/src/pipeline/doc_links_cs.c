@@ -333,7 +333,7 @@ typedef struct {
 /* Where a declaration stands for choosing the one a reference binds: with a
  * node before without, an implementation before a reference assembly's stub,
  * product code and test code apart. Entries of one class are in path order. */
-enum { CS_CLS_TEST = 1, CS_CLS_REF = 2, CS_CLS_NO_NODE = 4, CS_CLS_COUNT = 8 };
+enum { CS_CLS_TEST = 1, CS_CLS_REF = 2, CS_CLS_NO_NODE = 4 };
 
 typedef struct {
     int file;
@@ -360,7 +360,7 @@ typedef struct {
                        * implementation; CS_NONE: none does, CS_AMBIGUOUS: several do */
     bool rival_known; /* `rival` was asked for */
     bool rival;       /* an assembly holds an implementation of the name that is no part
-                       * of it (see rival_implementation) */
+                       * of it (see has_rival in csharp_doc_links/entities.rs) */
     const char *name;
     int arity;
     char kind;

@@ -125,7 +125,6 @@ impl Resolver<'_> {
             passed_over: ptr::null_mut(),
             memo: ptr::null_mut(),
         };
-        borrowed(&context);
         for i in 0..count as usize {
             // SAFETY: Unit directives and their open flag live in the index.
             unsafe {
