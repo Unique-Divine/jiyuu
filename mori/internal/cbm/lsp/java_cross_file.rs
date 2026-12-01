@@ -8,6 +8,7 @@ use crate::java_cross_defs::cbm_java_register_cross_defs;
 use crate::java_type_node::JavaContext;
 use crate::java_walk::{
     ImportKind, WalkView, cbm_java_walk_file, java_lsp_add_import,
+    process_file_root,
 };
 use crate::native_parser::{
     ParseOptions, RawLanguage, RawTree, cbm_parse_source, ts_parser_delete,
@@ -85,7 +86,6 @@ unsafe extern "C" {
         module: *const c_char,
         out: *mut c_void,
     );
-    fn cbm_java_process_file_root(ctx: *mut JavaContext, root: &RawNode);
     fn cbm_run_java_lsp_cross(
         arena: *mut Arena,
         source: *const c_char,
@@ -226,7 +226,7 @@ unsafe extern "C" fn cbm_java_run_cross_fallback(
                 view.out,
             );
             view.input.apply_imports(ctx);
-            cbm_java_process_file_root(ctx, root);
+            process_file_root(ctx, root);
         });
     }
 }

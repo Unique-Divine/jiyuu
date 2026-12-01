@@ -5,6 +5,7 @@ use std::ptr::null;
 
 use crate::go_eval::native::{Type, TypeView, cbm_type_unknown, view_type};
 use crate::java_access::cbm_type_is_unknown;
+use crate::java_call_walk::cbm_java_resolve_calls_in_node;
 use crate::java_expression::{Action, cbm_java_eval_expression_action};
 use crate::java_method::cbm_java_method_receiver;
 use crate::java_type_node::{JavaContext, cbm_java_type_node_text};
@@ -24,7 +25,6 @@ struct StatementState {
 unsafe extern "C" {
     pub(crate) fn cbm_scope_push(arena: *mut Arena, current: Scope) -> Scope;
     pub(crate) fn cbm_scope_bind(scope: Scope, name: *const c_char, ty: Type);
-    fn cbm_java_process_block_child(ctx: *mut JavaContext, node: &RawNode);
     fn cbm_java_statement_state(ctx: *mut JavaContext) -> StatementState;
 }
 
@@ -33,7 +33,7 @@ unsafe extern "C" {
 /// C lends a live context and a node from its current tree, or a null
 /// Tree-sitter node.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn java_process_statement(
+pub(crate) unsafe extern "C" fn java_process_statement(
     ctx: *mut JavaContext,
     node: RawNode,
 ) {
@@ -50,6 +50,21 @@ unsafe extern "C" fn java_process_statement(
             &node,
             state.depth,
         );
+    }
+}
+
+/// # Safety
+///
+/// The context and child's source tree stay live during statement and call processing.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_java_process_block_child(
+    ctx: *mut JavaContext,
+    node: &RawNode,
+) {
+    // SAFETY: Both operations borrow the same live context and tree.
+    unsafe {
+        java_process_statement(ctx, *node);
+        cbm_java_resolve_calls_in_node(ctx, node);
     }
 }
 

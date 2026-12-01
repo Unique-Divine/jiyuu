@@ -21,6 +21,7 @@ use self::{
         quantize,
     },
 };
+use crate::ffi_output;
 use std::{
     ffi::{CStr, CString, c_int, c_long, c_void},
     sync::Mutex,
@@ -49,20 +50,20 @@ fn log_count(
                 INFO,
                 message.as_ptr(),
                 key.as_ptr(),
-                decimal(value).as_ptr(),
+                ffi_output::c_str(&decimal(value)),
                 key2.as_ptr(),
-                decimal(*value2).as_ptr(),
+                ffi_output::c_str(&decimal(*value2)),
                 c_pointer(None),
             ),
             [(key2, value2), (key3, value3)] => cbm_log(
                 INFO,
                 message.as_ptr(),
                 key.as_ptr(),
-                decimal(value).as_ptr(),
+                ffi_output::c_str(&decimal(value)),
                 key2.as_ptr(),
-                decimal(*value2).as_ptr(),
+                ffi_output::c_str(&decimal(*value2)),
                 key3.as_ptr(),
-                decimal(*value3).as_ptr(),
+                ffi_output::c_str(&decimal(*value3)),
                 c_pointer(None),
             ),
             _ => unreachable!("semantic logs have at most three fields"),
@@ -78,7 +79,7 @@ fn log_done(count: usize) {
             c"pass".as_ptr(),
             c"semantic_edges".as_ptr(),
             c"edges".as_ptr(),
-            decimal(count).as_ptr(),
+            ffi_output::c_str(&decimal(count)),
             c_pointer(None),
         );
     }
@@ -101,11 +102,11 @@ fn mem_mark(step: &CStr) {
                 c"step".as_ptr(),
                 step.as_ptr(),
                 c"sem_live_mb".as_ptr(),
-                decimal(cbm_semantic_mem_mb(false)).as_ptr(),
+                ffi_output::c_str(&decimal(cbm_semantic_mem_mb(false))),
                 c"sem_peak_mb".as_ptr(),
-                decimal(cbm_semantic_mem_mb(true)).as_ptr(),
+                ffi_output::c_str(&decimal(cbm_semantic_mem_mb(true))),
                 c"charged_mb".as_ptr(),
-                decimal(cbm_mem_charged() / MIB).as_ptr(),
+                ffi_output::c_str(&decimal(cbm_mem_charged() / MIB)),
                 c_pointer(None),
             );
         }
@@ -123,9 +124,9 @@ fn batch_size(count: usize) -> usize {
                     INFO,
                     c"mem.semantic.batches".as_ptr(),
                     c"functions".as_ptr(),
-                    decimal(count).as_ptr(),
+                    ffi_output::c_str(&decimal(count)),
                     c"batch".as_ptr(),
-                    decimal(forced as usize).as_ptr(),
+                    ffi_output::c_str(&decimal(forced as usize)),
                     c"reason".as_ptr(),
                     c"env".as_ptr(),
                     c_pointer(None),
@@ -150,13 +151,13 @@ fn batch_size(count: usize) -> usize {
             INFO,
             c"mem.semantic.batches".as_ptr(),
             c"functions".as_ptr(),
-            decimal(count).as_ptr(),
+            ffi_output::c_str(&decimal(count)),
             c"batch".as_ptr(),
-            decimal(batch).as_ptr(),
+            ffi_output::c_str(&decimal(batch)),
             c"headroom_mb".as_ptr(),
-            decimal(headroom / MIB).as_ptr(),
+            ffi_output::c_str(&decimal(headroom / MIB)),
             c"transient_mb".as_ptr(),
-            decimal(transient / MIB).as_ptr(),
+            ffi_output::c_str(&decimal(transient / MIB)),
             c_pointer(None),
         );
     }
@@ -175,6 +176,7 @@ fn finalize_corpus(graph: &Graph, corpus: &mut Corpus) {
             && idf > 0.01
         {
             let bytes = quantize(vector);
+            ffi_output::rows(&bytes);
             // SAFETY: C copies the string and the fixed-size row.
             unsafe {
                 cbm_gbuf_store_token_vector(

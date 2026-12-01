@@ -182,7 +182,7 @@ unsafe fn substitute(
 /// C lends a live context, its lookup view, and a non-null node in its tree.
 /// A non-null superclass name is borrowed from the context.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_java_eval_method_invocation(
+pub(crate) unsafe extern "C" fn cbm_java_eval_method_invocation(
     ctx: *mut JavaContext,
     node: &RawNode,
     view: &LookupView,

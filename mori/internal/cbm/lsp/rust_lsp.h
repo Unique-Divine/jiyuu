@@ -395,6 +395,9 @@ void cbm_batch_rust_lsp_cross(CBMArena *arena, CBMBatchRustLSPFile *files, int f
                               CBMResolvedCallArray *out);
 
 #ifdef CBM_ENABLE_TEST_SEAMS
+void cbm_rust_collect_bounds_from_text(RustLSPContext *ctx, const char *text);
+const char *cbm_rust_lookup_type_param_bound(RustLSPContext *ctx, const char *name);
+
 /* Scoped-path resolution through rust_path.rs: type-position resolution when
  * `type_path` is set, expression resolution otherwise. */
 const char *cbm_rust_path_test_resolve(RustLSPContext *ctx, const char *path, bool type_path);

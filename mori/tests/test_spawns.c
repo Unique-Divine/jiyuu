@@ -102,6 +102,13 @@ static const char *sp_program(CBMLanguage lang, const char *callee, const char *
 
 TEST(spawn_program_rules) {
     char b[CBM_SPAWN_PROGRAM_MAX];
+    char aliased[CBM_SPAWN_PROGRAM_MAX] = "\"make all\"";
+    ASSERT_STR_EQ("make", sp_program(CBM_LANG_C, "system", aliased, NULL, NULL, 0, aliased));
+    const cbm_spawn_api_t *system_api = cbm_spawn_match(CBM_LANG_C, "system", NULL, 0);
+    ASSERT_NOT_NULL(system_api);
+    CBMCall negative = {.callee_name = "system", .first_string_arg = "git", .arg_count = -1};
+    cbm_spawn_program(system_api, CBM_LANG_C, &negative, b, sizeof(b));
+    ASSERT_STR_EQ(CBM_SPAWN_DYNAMIC, b);
     const CBMLanguage py = CBM_LANG_PYTHON;
     ASSERT_STR_EQ(sp_program(py, "subprocess.run", "[\"git\", \"status\"]", NULL, NULL, 0, b),
                   "git");
