@@ -701,6 +701,21 @@ TEST(ktlsp_stdlib_string_chain) {
     PASS();
 }
 
+TEST(ktlsp_stdlib_regex_chain) {
+    CBMFileResult *r = extract_kotlin("fun checkPattern(text: String): Boolean {\n"
+                                      "    return text.toRegex().matches(\"x\")\n"
+                                      "}\n");
+    ASSERT_NOT_NULL(r);
+    int conversion = require_resolved(r, "checkPattern", "kotlin.text.toRegex");
+    int match = require_resolved(r, "checkPattern", "kotlin.text.Regex.matches");
+    ASSERT_GTE(conversion, 0);
+    ASSERT_GTE(match, 0);
+    ASSERT_STR_EQ("kotlin.text.toRegex", r->resolved_calls.items[conversion].callee_qn);
+    ASSERT_STR_EQ("kotlin.text.Regex.matches", r->resolved_calls.items[match].callee_qn);
+    cbm_free_result(r);
+    PASS();
+}
+
 TEST(ktlsp_stdlib_collection_pipe) {
     CBMFileResult *r =
         extract_kotlin("fun pipe(xs: List<Int>): Int = xs.filter { it > 0 }.map { it * 2 }.sum()\n");
@@ -5269,6 +5284,7 @@ SUITE(kotlin_lsp) {
     RUN_TEST(ktlsp_stdlib_collection_builders);
     RUN_TEST(ktlsp_stdlib_require_check);
     RUN_TEST(ktlsp_stdlib_string_chain);
+    RUN_TEST(ktlsp_stdlib_regex_chain);
     RUN_TEST(ktlsp_stdlib_collection_pipe);
     RUN_TEST(ktlsp_constructor_param_property);
     RUN_TEST(ktlsp_local_function);
