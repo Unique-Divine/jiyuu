@@ -249,12 +249,12 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_identifier_is_value_occurrence(
         | b"callable_reference"
         | b"function_body" => false,
         b"navigation_expression" => parent
-            .named_children()
-            .next()
+            .indexed_children()
+            .find(|child| child.is_named())
             .is_some_and(|child| child.same_as(node)),
         b"call_expression" => parent
-            .named_children()
-            .next()
+            .indexed_children()
+            .find(|child| child.is_named())
             .is_none_or(|child| !child.same_as(node)),
         _ => true,
     }

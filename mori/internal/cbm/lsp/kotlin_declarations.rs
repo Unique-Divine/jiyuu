@@ -38,7 +38,7 @@ pub(crate) fn name_child(node: BorrowedNode<'_>) -> Option<BorrowedNode<'_>> {
     [c"simple_identifier", c"type_identifier", c"identifier"]
         .into_iter()
         .find_map(|kind| {
-            node.named_children().find(|child| child.kind() == kind)
+            node.indexed_children().find(|child| child.kind() == kind)
         })
 }
 

@@ -30,7 +30,7 @@ unsafe extern "C" {
 }
 
 fn trailing_lambda(call: BorrowedNode<'_>) -> Option<BorrowedNode<'_>> {
-    call.named_children().find_map(|mut node| {
+    call.indexed_children().find_map(|mut node| {
         if node.kind() == c"call_suffix" {
             node = child_kind(node, c"annotated_lambda")
                 .or_else(|| child_kind(node, c"lambda_literal"))?;
@@ -142,11 +142,16 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_process_call_with_lambda(
     // SAFETY: The callbacks borrow the live tree and context.
     unsafe {
         cbm_kotlin_resolve_outer_call(ctx, call.as_raw());
-        for child in call.named_children().skip(1) {
+        for child in call
+            .indexed_children()
+            .filter(|child| child.is_named())
+            .skip(1)
+        {
             cbm_kotlin_resolve_call_child(ctx, child.as_raw());
         }
         if let Some(lambda) = trailing_lambda(call)
-            && let Some(callee) = call.named_children().next()
+            && let Some(callee) =
+                call.indexed_children().find(|child| child.is_named())
         {
             let receiver = receiver_type(ctx, arena, registry, callee);
             cbm_kotlin_process_lambda(

@@ -50,7 +50,7 @@ unsafe extern "C" fn cbm_kotlin_inheritance(
     let mut parents = [ptr::null(); 16];
     let mut count = 0;
     for specifier in delegations
-        .named_children()
+        .indexed_children()
         .filter(|child| child.kind() == c"delegation_specifier")
     {
         let user_type =

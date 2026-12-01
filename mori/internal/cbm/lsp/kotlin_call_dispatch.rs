@@ -27,7 +27,9 @@ unsafe extern "C" fn cbm_kotlin_eval_call_expression(
 ) -> Type {
     // SAFETY: The tree and context remain live across the callbacks.
     unsafe {
-        let Some(callee) = BorrowedNode::from_root(call).named_children().next()
+        let Some(callee) = BorrowedNode::from_root(call)
+            .indexed_children()
+            .find(|child| child.is_named())
         else {
             return cbm_type_unknown();
         };
@@ -63,10 +65,10 @@ unsafe extern "C" fn cbm_kotlin_select_navigation_member(
 pub(crate) fn navigation_member(
     nav: BorrowedNode<'_>,
 ) -> Option<BorrowedNode<'_>> {
-    let last = nav.named_children().last()?;
+    let last = nav.indexed_children().rfind(|child| child.is_named())?;
     if last.kind() == c"navigation_suffix" {
         Some(
-            last.named_children()
+            last.indexed_children()
                 .find(|child| child.kind() == c"simple_identifier")
                 .unwrap_or(last),
         )

@@ -1856,6 +1856,7 @@ TEST(jlsp_type_node_regression) {
         {"Map<String, Box<? super Number>, String> value;",
          cbm_type_template(&arena, "Map", map_args, 3), false},
         {"Box<?> value;", cbm_type_template(&arena, "Box", &unknown, 1), false},
+        {"Box<String> value", cbm_type_template(&arena, "Box", &string, 1), false},
         {"Box value = new Box<>();", cbm_type_template(&arena, "Box", &unknown, 1), true},
         {"Wide<String, String, String, String, String, String, String, String, "
          "String, String, String, String, String, String, String, Long, Double> value;",
@@ -1887,7 +1888,9 @@ TEST(jlsp_type_node_regression) {
         }
         TSNode type_node = ts_node_is_null(member) ? (TSNode){0}
                                                   : ts_node_child_by_field_name(member, "type", 4);
-        if (ts_node_has_error(root) || (ts_node_is_null(type_node) != !cases[i].member[0])) {
+        bool recovered = strcmp(cases[i].member, "Box<String> value") == 0;
+        if (ts_node_has_error(root) != recovered ||
+            (ts_node_is_null(type_node) != !cases[i].member[0])) {
             printf("\n  Missing type syntax for Java case %zu (%s)\n", i, cases[i].member);
             mismatches++;
         } else {
@@ -2919,6 +2922,7 @@ TEST(jlsp_statement_scope_regression) {
         int depth;
         int call_count;
         const char *callees[5];
+        uint32_t call_starts[5];
         const char *reason;
     } cases[] = {
         {0},
@@ -2939,16 +2943,18 @@ TEST(jlsp_statement_scope_regression) {
         {.source = "try {} catch (IllegalArgumentException | Exception a) {}", .kind = "catch_clause", .bindings = {illegal_argument}},
         {.source = "Alpha a = null; a.ping(); { Beta a = null; a.ping(); } a.pong(); a.ping();",
          .kind = "block", .call_count = 5,
-         .callees = {alpha_ping, beta_ping, beta_ping, alpha_pong, alpha_ping}},
+         .callees = {alpha_ping, beta_ping, beta_ping, alpha_pong, alpha_ping},
+         .call_starts = {45, 72, 72, 84, 94}},
         {.source = "var a = s;", .kind = "local_variable_declaration", .bindings = {string}, .depth = 255},
         {.source = "var a = s;", .kind = "local_variable_declaration", .depth = 256},
         {.source = "var a = s;", .kind = "block", .depth = 255},
         {.depth = 256},
         {.source = "var a = s;", .kind = "local_variable_declaration", .depth = 257},
         {.source = "Alpha a = null; a.ping();", .kind = "block", .depth = 254,
-         .call_count = 1, .callees = {alpha_ping}},
+         .call_count = 1, .callees = {alpha_ping}, .call_starts = {45}},
         {.source = "Alpha a = null; a.ping();", .kind = "block", .depth = 255,
-         .call_count = 1, .callees = {"ping"}, .reason = "no_receiver_type"},
+         .call_count = 1, .callees = {"ping"}, .call_starts = {45},
+         .reason = "no_receiver_type"},
         {.source = "Alpha a = null; a.ping();", .kind = "block", .depth = 256},
         {.source = "return;", .kind = "return_statement"},
     };
@@ -3025,7 +3031,8 @@ TEST(jlsp_statement_scope_regression) {
                 !jlsp_equal_optional_text(call->reason, reason) ||
                 call->confidence != (reason ? 0.0f : 0.95f) || call->kind != CBM_RESOLVED_INVOCATION ||
                 call->source_origin != CBM_SOURCE_ORIGIN_RAW ||
-                call->site_end_byte <= call->site_start_byte || (uint32_t)len < call->site_end_byte ||
+                call->site_start_byte != cases[i].call_starts[j] ||
+                call->site_end_byte != cases[i].call_starts[j] + sizeof("a.ping()") - 1 ||
                 call->callee_sig) {
                 printf("\n  Java statement case %zu, call %d differed (%s)\n",
                        i, j, call->callee_qn ? call->callee_qn : "(null)");
@@ -3088,6 +3095,7 @@ TEST(jlsp_file_walk_entry_parity) {
         const char *source;
         const char *package_name;
         bool no_module;
+        bool recovered;
         int import_count;
         struct {
             const char *local;
@@ -3139,6 +3147,9 @@ TEST(jlsp_file_walk_entry_parity) {
          .call_count = 1, .calls = {{saved_method, hit}}},
         {.source = "class Subject { void run(Target x) { x.hit(); } }", .no_module = true,
          .call_count = 1, .calls = {{"Subject.run", hit}}},
+        {.source = "class Subject { void run(Target x) { x.hit(); int broken = ; } }",
+         .recovered = true, .call_count = 1,
+         .calls = {{"fixture.Main.Subject.run", hit}}},
         {.source = "import static fixture.Target.hit; class Subject { void run() { hit(); } }",
          .import_count = 1, .imports = {{"hit", "fixture.Target.hit", CBM_JAVA_IMPORT_STATIC}},
          .call_count = 1, .calls = {{"fixture.Main.Subject.run", hit}}},
@@ -3154,7 +3165,7 @@ TEST(jlsp_file_walk_entry_parity) {
                            ? ts_parser_parse_string(parser, NULL, source, (uint32_t)len)
                            : NULL;
         TSNode root = tree ? ts_tree_root_node(tree) : (TSNode){0};
-        if (cases[i].source && (!tree || ts_node_has_error(root))) {
+        if (cases[i].source && (!tree || ts_node_has_error(root) != cases[i].recovered)) {
             printf("\n  Java walk case %zu could not parse\n", i);
             mismatches++;
             if (tree)
@@ -3210,7 +3221,7 @@ TEST(jlsp_file_walk_entry_parity) {
                 mismatches++;
             }
         }
-        if (tree) {
+        {
             CBMResolvedCallArray native_calls = {0};
             JavaLSPContext native;
             java_lsp_init(&native, &arena, source, len, &registry, "fixture",
@@ -3240,8 +3251,9 @@ TEST(jlsp_file_walk_entry_parity) {
                 mismatches++;
             }
             compared++;
-            ts_tree_delete(tree);
         }
+        if (tree)
+            ts_tree_delete(tree);
     }
     cbm_arena_destroy(&arena);
     ts_parser_delete(parser);
@@ -3325,6 +3337,7 @@ TEST(jlsp_call_edge_regression) {
             float confidence;
             const char *reason;
             CBMResolvedKind kind;
+            const char *site;
         } calls[2];
     } cases[] = {
         {.source = ""},
@@ -3379,8 +3392,10 @@ TEST(jlsp_call_edge_regression) {
          .calls = {{.callee = "absent", .strategy = "lsp_unresolved", .reason = "this_no_match"},
                    {.callee = "absent", .strategy = "lsp_unresolved", .reason = "super_no_match"}}},
         {.source = "class Subject { void run() { new Target().hit(); } }", .call_count = 2,
-         .calls = {{.callee = "fixture.Target.hit", .strategy = "lsp_type_dispatch", .confidence = 0.95f},
-                   {.callee = "fixture.Target.Target", .strategy = "lsp_constructor", .confidence = 0.95f}}},
+         .calls = {{.callee = "fixture.Target.hit", .strategy = "lsp_type_dispatch",
+                    .confidence = 0.95f, .site = "new Target().hit()"},
+                   {.callee = "fixture.Target.Target", .strategy = "lsp_constructor",
+                    .confidence = 0.95f, .site = "new Target()"}}},
         {.source = "class Subject { void run() { new Bare(); } }", .call_count = 1,
          .calls = {{.callee = "fixture.Bare", .strategy = "lsp_constructor_synth", .confidence = 0.85f}}},
         {.source = "class Subject { void run() { Runnable r = KnownLib::hit; } }", .call_count = 1,
@@ -3413,6 +3428,14 @@ TEST(jlsp_call_edge_regression) {
         }
         for (int j = 0; j < output.count && j < cases[i].call_count; j++) {
             const CBMResolvedCall *call = &output.items[j];
+            if (cases[i].calls[j].site) {
+                const char *site = strstr(source, cases[i].calls[j].site);
+                ASSERT_NOT_NULL(site);
+                ASSERT_STR_EQ("fixture.Main.Subject.run", call->caller_qn);
+                ASSERT_EQ((uint32_t)(site - source), call->site_start_byte);
+                ASSERT_EQ(call->site_start_byte + strlen(cases[i].calls[j].site),
+                          call->site_end_byte);
+            }
             if (!jlsp_equal_optional_text(call->callee_qn, cases[i].calls[j].callee) ||
                 !jlsp_equal_optional_text(call->strategy, cases[i].calls[j].strategy) ||
                 !jlsp_equal_optional_text(call->reason, cases[i].calls[j].reason) ||
@@ -3494,6 +3517,16 @@ TEST(jlsp_lambda_inference_regression) {
             .signature = cbm_type_func(&arena, NULL, params, NULL),
         });
     }
+    const CBMType *edge_params[34] = {0};
+    for (size_t index = 0; index < 31; index++)
+        edge_params[index] = integer;
+    edge_params[31] = consumer;
+    edge_params[32] = consumer;
+    cbm_registry_add_func(&registry, (CBMRegisteredFunc){
+        .qualified_name = "fixture.Main.Subject.edge", .receiver_type = subject_qn,
+        .short_name = "edge", .min_params = -1,
+        .signature = cbm_type_func(&arena, NULL, edge_params, NULL),
+    });
     cbm_registry_finalize(&registry);
 
     const struct {
@@ -3540,7 +3573,11 @@ TEST(jlsp_lambda_inference_regression) {
          {{"fixture.Target.hitOne", NULL, 1}}},
         {"class Subject { void run() { accept(1, x -> x.hit()); } }",
          {{"hit", "no_receiver_type", 1}}},
-        {"class Subject { void run() { accept("
+        {"class Subject { void run() { edge("
+         "0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,"
+         "x -> x.hit()); } }",
+         {{"fixture.Target.hit", NULL, 1}}},
+        {"class Subject { void run() { edge("
          "0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,"
          "x -> x.hit()); } }",
          {{"hit", "no_receiver_type", 1}}},
@@ -3565,6 +3602,14 @@ TEST(jlsp_lambda_inference_regression) {
         java_lsp_init(&ctx, &arena, source, len, &registry, "fixture", "fixture.Main", &output);
         CBMScope *scope = ctx.current_scope;
         java_lsp_process_file(&ctx, root);
+        if (!source[0]) {
+            ASSERT_EQ(0, output.count);
+        } else if (strstr(source, "pair((a, b)")) {
+            ASSERT_EQ(3, output.count);
+            ASSERT_STR_EQ("fixture.Main.Subject.pair", output.items[0].callee_qn);
+            ASSERT_STR_EQ("fixture.Target.hit", output.items[1].callee_qn);
+            ASSERT_STR_EQ("fixture.Other.other", output.items[2].callee_qn);
+        }
         if (ctx.current_scope != scope || scope->binding_count || ctx.walk_depth) {
             printf("\n  Java lambda case %zu, scope was not restored\n", i);
             mismatches++;
@@ -3786,6 +3831,7 @@ TEST(jlsp_method_reference_regression) {
         java_lsp_init(&ctx, &arena, source, (int)len, &registry, "fixture", "fixture.Main", &output);
         java_lsp_process_file(&ctx, root);
         int found = 0;
+        const char *site_cursor = source;
         for (int j = 0; j < output.count; j++) {
             const CBMResolvedCall *call = &output.items[j];
             if (call->kind != CBM_RESOLVED_CALL_REFERENCE)
@@ -3795,6 +3841,12 @@ TEST(jlsp_method_reference_regression) {
                 continue;
             const char *site = cases[i].references[k].site;
             size_t site_len = strlen(site);
+            const char *expected_site = NULL;
+            if (cases[i].reference_count > 1) {
+                expected_site = strstr(site_cursor, site);
+                ASSERT_NOT_NULL(expected_site);
+                site_cursor = expected_site + site_len;
+            }
             float confidence = cases[i].references[k].reason ? 0.0f : 0.90f;
             if (!jlsp_equal_optional_text(call->caller_qn, "fixture.Main.Subject.run") ||
                 !jlsp_equal_optional_text(call->callee_qn, cases[i].references[k].callee) ||
@@ -3803,6 +3855,7 @@ TEST(jlsp_method_reference_regression) {
                 call->confidence != confidence || call->callee_sig ||
                 call->source_origin != CBM_SOURCE_ORIGIN_RAW || call->site_end_byte > len ||
                 call->site_end_byte < call->site_start_byte ||
+                (expected_site && call->site_start_byte != (uint32_t)(expected_site - source)) ||
                 call->site_end_byte - call->site_start_byte != site_len ||
                 memcmp(source + call->site_start_byte, site, site_len) != 0) {
                 printf("\n  Java method reference case %zu, row %d differed "
@@ -3898,6 +3951,7 @@ TEST(jlsp_call_walk_regression) {
         const char *source;
         int depth;
         int call_count;
+        uint32_t repeated_call_starts[5];
         struct {
             const char *callee;
             const char *strategy;
@@ -3948,6 +4002,7 @@ TEST(jlsp_call_walk_regression) {
          .calls = {{"fixture.Box.observe", "lsp_method_ref", "observe", 0.90f, NULL, CBM_RESOLVED_CALL_REFERENCE}}},
         {.source = "class Subject { void run(Target e) { try { e.hit(); } catch (Fault e) { e.failed(); } e.hit(); } }",
          .call_count = 3,
+         .repeated_call_starts = {43, 72, 86},
          .calls = {{"fixture.Target.hit", "lsp_type_dispatch", "e.hit()", 0.95f, NULL, 0},
                    {"fixture.Fault.failed", "lsp_type_dispatch", "e.failed()", 0.95f, NULL, 0},
                    {"fixture.Target.hit", "lsp_type_dispatch", "e.hit()", 0.95f, NULL, 0}}},
@@ -4006,6 +4061,8 @@ TEST(jlsp_call_walk_regression) {
                 call->confidence != cases[i].calls[j].confidence ||
                 call->kind != cases[i].calls[j].kind || call->callee_sig ||
                 call->source_origin != CBM_SOURCE_ORIGIN_RAW ||
+                (cases[i].repeated_call_starts[j] &&
+                 call->site_start_byte != cases[i].repeated_call_starts[j]) ||
                 call->site_end_byte > len || call->site_end_byte < call->site_start_byte ||
                 call->site_end_byte - call->site_start_byte != site_len ||
                 memcmp(source + call->site_start_byte, site, site_len) != 0) {
@@ -4304,7 +4361,7 @@ TEST(jlsp_signature_patch_regression) {
         cbm_registry_add_type(&reg, (CBMRegisteredType){
             .qualified_name = "java.util.List", .short_name = "List", .is_interface = true,
         });
-        const char *names[3] = {0};
+        const char *names[CBM_NAME_ROWS_MIN] = {0};
         const CBMType *original[3] = {0};
         const char *short_name = strrchr(cases[i].qn, '.') + 1;
         for (int j = 0; j < cases[i].count; j++) {
@@ -4325,6 +4382,16 @@ TEST(jlsp_signature_patch_regression) {
                 .signature = original[j],
             });
             names[j] = cases[i].qn;
+        }
+        if (cases[i].index_mode == INDEXED) {
+            for (int j = cases[i].count; j < CBM_NAME_ROWS_MIN; j++) {
+                const char *padding_name = cbm_arena_sprintf(&arena, "padding%d", j);
+                names[j] = cbm_arena_sprintf(&arena, "fixture.Main.Subject.%s", padding_name);
+                cbm_registry_add_func(&reg, (CBMRegisteredFunc){
+                    .qualified_name = names[j],
+                    .short_name = padding_name,
+                });
+            }
         }
         JavaLSPContext ctx;
         java_lsp_init(&ctx, &arena, source, (int)len, &reg, NULL, module, NULL);
@@ -4348,6 +4415,11 @@ TEST(jlsp_signature_patch_regression) {
         if (ctx.enclosing_class_qn != saved || ctx.enclosing_class_depth != 1 ||
             ctx.enclosing_class_stack[0] != saved || ctx.current_scope != scope) {
             printf("\n  Java signature patch case %zu changed context\n", i);
+            failed++;
+        }
+        if (cases[i].index_mode == INDEXED &&
+            !cbm_name_rows_chained(&ctx.func_rows, CBM_NAME_ROWS_MIN)) {
+            printf("\n  Java signature patch case %zu did not build a row index\n", i);
             failed++;
         }
 
@@ -4437,6 +4509,7 @@ TEST(jlsp_field_metadata_regression) {
     const struct {
         const char *source;
         bool bare_module;
+        bool recovered;
         bool indexed;
         JavaFieldFixture rows[2];
     } cases[] = {
@@ -4446,6 +4519,9 @@ TEST(jlsp_field_metadata_regression) {
                    " void run() { int local = 0; } }",
          .rows = {{.owner = "fixture.Main.Subject",
                    .fields = {{"a", "int"}, {"b", "int"}, {"label", "java.lang.String"}}}}},
+        {.source = "class Subject { int first; int broken = ; String last; }", .recovered = true,
+         .rows = {{.owner = "fixture.Main.Subject",
+                   .fields = {{"first", "int"}, {"broken", "int"}, {"last", "java.lang.String"}}}}},
         {.source = "class Subject { int start; String tail; }",
          .rows = {{.owner = "fixture.Main.Subject", .seeded = true,
                    .fields = {{"start", "long"}, {"start", "int"}, {"tail", "java.lang.String"}}}}},
@@ -4490,7 +4566,7 @@ TEST(jlsp_field_metadata_regression) {
         uint32_t len = (uint32_t)strlen(source);
         TSTree *tree = cases[i].source ? ts_parser_parse_string(parser, NULL, source, len) : NULL;
         TSNode root = tree ? ts_tree_root_node(tree) : (TSNode){0};
-        if (cases[i].source && (!tree || ts_node_has_error(root))) {
+        if (cases[i].source && (!tree || ts_node_has_error(root) != cases[i].recovered)) {
             printf("\n  Java field metadata case %zu failed to parse\n", i);
             failed++;
             if (tree)
@@ -5161,6 +5237,7 @@ TEST(jlsp_cross_defs_regression) {
     };
     const char *callees[] = {"fixture.Widget.ping", "fixture.Widget.pong", "fixture.Widget.ping"};
     const char *sites[] = {"w.ping()", "w.pong(1)", "w.ping()"};
+    const uint32_t site_starts[] = {34, 44, 55};
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
     ASSERT(ts_parser_set_language(parser, tree_sitter_java()));
@@ -5228,9 +5305,8 @@ TEST(jlsp_cross_defs_regression) {
                 call->confidence != 0.95f || call->reason || call->callee_sig ||
                 call->kind != CBM_RESOLVED_INVOCATION ||
                 call->source_origin != CBM_SOURCE_ORIGIN_RAW ||
-                call->site_end_byte > len || call->site_end_byte < call->site_start_byte ||
-                call->site_end_byte - call->site_start_byte != strlen(sites[j]) ||
-                memcmp(source + call->site_start_byte, sites[j], strlen(sites[j])) != 0) {
+                call->site_start_byte != site_starts[j] ||
+                call->site_end_byte != site_starts[j] + strlen(sites[j])) {
                 printf("\n  Java cross-defs case %zu call %d differed\n", i, j);
                 failed++;
             }
@@ -5425,17 +5501,20 @@ TEST(jlsp_shared_registry_regression) {
                        i, output.count, want);
                 failed++;
             }
+            const char *site_cursor = source;
             for (int j = 0; j < want && j < output.count; j++) {
                 const CBMResolvedCall *call = &output.items[j];
+                const char *expected_site = strstr(site_cursor, sites[j]);
+                ASSERT_NOT_NULL(expected_site);
+                site_cursor = expected_site + strlen(sites[j]);
                 if (!jlsp_equal_optional_text(call->caller_qn, "fixture.Main.run") ||
                     !jlsp_equal_optional_text(call->callee_qn, callees[j]) ||
                     !jlsp_equal_optional_text(call->strategy, "lsp_type_dispatch") ||
                     call->confidence != 0.95f || call->reason || call->callee_sig ||
                     call->kind != CBM_RESOLVED_INVOCATION ||
                     call->source_origin != CBM_SOURCE_ORIGIN_RAW ||
-                    call->site_end_byte > len || call->site_end_byte < call->site_start_byte ||
-                    call->site_end_byte - call->site_start_byte != strlen(sites[j]) ||
-                    memcmp(source + call->site_start_byte, sites[j], strlen(sites[j])) != 0) {
+                    call->site_start_byte != (uint32_t)(expected_site - source) ||
+                    call->site_end_byte != (uint32_t)(site_cursor - source)) {
                     printf("\n  Java shared-registry case %zu call %d differed (%s)\n",
                            i, j, call->callee_qn ? call->callee_qn : "(null)");
                     failed++;
@@ -5781,6 +5860,14 @@ TEST(jlsp_cross_parser_regression) {
         ASSERT_FALSE(ts_node_is_null(root));
         ASSERT_FALSE(ts_node_has_error(root));
         ASSERT_LTE(ts_node_end_byte(root), len);
+        if (strcmp(source, "// end of file") == 0) {
+            TSNode comment = ts_node_named_child(root, 0);
+            ASSERT_STR_EQ("line_comment", ts_node_type(comment));
+            ASSERT_EQ(14, ts_node_end_byte(comment));
+            TSPoint point = ts_node_end_point(comment);
+            ASSERT_EQ(0, point.row);
+            ASSERT_EQ(14, point.column);
+        }
 
         CBMArena arena;
         cbm_arena_init(&arena);
