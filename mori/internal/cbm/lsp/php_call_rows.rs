@@ -1,31 +1,11 @@
 //! Store PHP call rows and write their source spans.
 
-use std::ffi::{c_char, c_int, c_void};
+use std::ffi::{c_char, c_int};
 use std::ptr;
 
+use crate::native_resolved_calls::{Call, Calls};
 use crate::native_type_registry::Arena;
 use crate::php_resolver::native::PhpContext;
-
-#[repr(C)]
-struct Call {
-    caller: *const c_char,
-    callee: *const c_char,
-    strategy: *const c_char,
-    confidence: f32,
-    reason: *const c_char,
-    kind: c_int,
-    start: u32,
-    end: u32,
-    source_origin: c_int,
-    callee_sig: *const c_char,
-}
-
-#[repr(C)]
-pub(crate) struct Calls {
-    items: *mut Call,
-    pub(crate) count: c_int,
-    capacity: c_int,
-}
 
 #[repr(C)]
 pub(crate) struct CallSiteView {
@@ -40,31 +20,6 @@ unsafe extern "C" {
     pub(crate) fn cbm_php_call_site_view(ctx: *const PhpContext)
     -> CallSiteView;
     fn cbm_php_push_call(calls: *mut Calls, arena: *mut Arena, row: &Call);
-    fn cbm_ffi_mark_written(address: *const c_void, size: usize);
-}
-
-impl Calls {
-    /// # Safety
-    /// The buffer still borrows initialized rows in its arena, and first is nonnegative.
-    pub(crate) unsafe fn span_from(
-        &mut self,
-        first: c_int,
-        start: u32,
-        end: u32,
-    ) {
-        for i in first..self.count {
-            // The native resolver appended these rows to the file arena.
-            let row = unsafe { &mut *self.items.add(i as usize) };
-            row.start = start;
-            row.end = end;
-            unsafe {
-                cbm_ffi_mark_written(
-                    ptr::addr_of!(row.start).cast(),
-                    2 * size_of::<u32>(),
-                )
-            };
-        }
-    }
 }
 
 /// # Safety

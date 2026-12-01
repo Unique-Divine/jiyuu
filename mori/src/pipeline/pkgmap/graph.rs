@@ -7,7 +7,8 @@ use crate::native_graph_buffer::{
     Edge, cbm_gbuf_find_by_id, cbm_gbuf_find_by_name, cbm_gbuf_find_by_qn,
     cbm_gbuf_find_edges_by_source_type, cbm_pipeline_file_node,
 };
-use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_void};
+pub(super) use crate::native_import::Import;
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::ptr::{null, null_mut};
 use std::slice;
 
@@ -110,26 +111,6 @@ pub(crate) struct Context {
 #[repr(C)]
 pub(crate) struct FileResult {
     _opaque: [u8; 0],
-}
-
-#[repr(C)]
-pub(crate) struct Import {
-    local_name_synthesized: bool,
-    pub local_name: *const c_char,
-    pub module_path: *const c_char,
-    member: *const c_char,
-    pub is_default: bool,
-    type_checking_only: bool,
-    pub kind: c_uint,
-}
-
-impl Import {
-    pub fn path(&self) -> Option<&[u8]> {
-        unsafe { c_bytes(self.module_path) }
-    }
-    pub fn local(&self) -> Option<&[u8]> {
-        unsafe { c_bytes(self.local_name) }
-    }
 }
 
 #[repr(C)]

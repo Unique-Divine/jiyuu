@@ -99,7 +99,6 @@ pub(super) unsafe fn dereference(
 struct Evaluator {
     ctx: *mut c_void,
     view: StatementView,
-    evaluate: Eval,
     fallback: Eval,
 }
 
@@ -209,7 +208,7 @@ impl Evaluator {
                 && let Some(arg) =
                     args.and_then(|list| list.named_children().next())
             {
-                let element = self.visit(self.evaluate, arg);
+                let element = self.expr(arg);
                 if !element.is_null() && !cbm_type_is_unknown(element) {
                     ffi_output::written(&element, 1);
                     return cbm_type_template(
@@ -385,7 +384,7 @@ impl Evaluator {
             else {
                 return cbm_type_unknown();
             };
-            let recv = self.visit(self.evaluate, value);
+            let recv = self.expr(value);
             if field.kind() != c"integer_literal" {
                 return self.member(recv, self.text(field));
             }
@@ -428,7 +427,7 @@ impl Evaluator {
                     if let (Some(value), Some(field)) =
                         (function.field(c"value"), function.field(c"field"))
                     {
-                        let recv = self.visit(self.evaluate, value);
+                        let recv = self.expr(value);
                         let method = self.text(field);
                         if !recv.is_null() && !method.is_null() {
                             let (base, view) = dereference(recv, false);
@@ -455,7 +454,7 @@ impl Evaluator {
                 }
                 _ => {}
             }
-            let ty = self.visit(self.evaluate, function);
+            let ty = self.expr(function);
             returns(ty).unwrap_or_else(|| {
                 if cbm_rust_type_view(ty).kind == NAMED {
                     ty
@@ -486,7 +485,7 @@ impl Evaluator {
                 }
                 b"generic_function" => {
                     if let Some(function) = node.field(c"function") {
-                        self.visit(self.evaluate, function)
+                        self.expr(function)
                     } else {
                         self.visit(self.fallback, node)
                     }
@@ -500,12 +499,11 @@ impl Evaluator {
 }
 
 /// # Safety
-/// The C context, callbacks, and optional node must share live source data.
+/// The C context, fallback, and optional node must share live source data.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn cbm_rust_eval_expr_type(
     ctx: *mut c_void,
     node: &RawNode,
-    evaluate: Eval,
     fallback: Eval,
 ) -> Type {
     // SAFETY: The native call lends a live context and source tree.
@@ -516,7 +514,6 @@ unsafe extern "C" fn cbm_rust_eval_expr_type(
         Evaluator {
             ctx,
             view: cbm_rust_statement_view(ctx),
-            evaluate,
             fallback,
         }
         .expr(Node::from_root(node))

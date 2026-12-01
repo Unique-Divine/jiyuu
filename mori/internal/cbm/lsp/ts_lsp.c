@@ -16,8 +16,7 @@
  *   - Category 20: imports surface `module.symbol` resolution against the registry.
  *   - Category 25: emits unresolved-call diagnostics (confidence 0).
  *
- * Cross-file (Phase 3) merges defs project-wide before per-file resolution; see
- * cbm_batch_ts_lsp_cross.
+ * Cross-file resolution uses a shared project registry with a per-file overlay.
  *
  * Conventions (mirrors c_lsp / go_lsp):
  *   - Persistent results use ctx->arena; temporary walk/index buffers use tracked allocations.
@@ -29,6 +28,7 @@
 #include "lsp_work.h"
 #include "../../../src/foundation/platform.h"
 #include "../helpers.h"
+#include "../native_tree_ffi.h"
 #include "../../../src/foundation/log.h"
 #include "../../../src/foundation/mem_core.h"
 #include <limits.h>
@@ -99,6 +99,8 @@ static const CBMRegisteredFunc *lookup_method(TSLSPContext *ctx, const CBMType *
 static char *node_text(TSLSPContext *ctx, TSNode node);
 
 #ifdef CBM_ENABLE_TEST_SEAMS
+/* out_n must be non-null, aligned, and exclusively writable. The returned
+ * array borrows the arena and its nodes still borrow the syntax tree. */
 extern TSNode *cbm_rust_ts_collect_children(CBMArena *arena, TSNode node, uint32_t *out_n);
 
 TSNode *cbm_ts_lsp_test_collect_children(CBMArena *arena, TSNode node, uint32_t *count) {
@@ -715,9 +717,8 @@ const CBMType *ts_eval_expr_type(TSLSPContext *ctx, TSNode node) {
 // Walk a parsed type and replace NAMED references whose bare name matches a known
 // import binding. Recurses through TEMPLATE / UNION / INTERSECTION compound kinds.
 //
-// Naming convention: ctx->import_module_qns[i] is the imported module's QN (e.g.
-// "test.conn"); to get the full type QN, we append the local-binding name. Falls back
-// to the original type if no match.
+// Join the import's qualified name with the exported name. If the import
+// already ends in the exported name, keep it unless the registry has the joined name.
 extern const CBMType *cbm_rust_ts_rewrite_import_types(
     const TSSymbolContext *ctx, const CBMType *type,
     TSRelaterTypeView (*view_type)(const CBMType *));
@@ -1279,11 +1280,16 @@ int cbm_ts_lsp_test_walk_pending_count(int top, uint32_t count) {
 #endif
 
 extern const CBMType *cbm_rust_ts_infer_return_from_body(
-    TSLSPContext *ctx, TSNode body, const CBMType *(*evaluate)(TSLSPContext *, TSNode),
+    TSLSPContext *ctx, TSNode body, const CBMType *(*evaluate)(TSLSPContext *, const TSNode *),
     TSWalkOverflow overflow);
 
+static const CBMType *ts_eval_return_operand(TSLSPContext *ctx, const TSNode *node) {
+    cbm_ffi_ts_node_written(node);
+    return ts_eval_expr_type(ctx, *node);
+}
+
 static const CBMType *infer_return_type_from_body(TSLSPContext *ctx, TSNode body) {
-    return cbm_rust_ts_infer_return_from_body(ctx, body, ts_eval_expr_type, ts_walk_overflow);
+    return cbm_rust_ts_infer_return_from_body(ctx, body, ts_eval_return_operand, ts_walk_overflow);
 }
 
 // These two AST passes patch the FIRST matching local registration, even when
@@ -1554,7 +1560,6 @@ int cbm_ts_lsp_test_collect_param_properties(TSLSPContext *ctx, TSNode node, con
 typedef struct {
     const CBMType *(*parse)(TSLSPContext *, TSNode);
     const CBMType *(*new_type)(TSLSPContext *, TSNode);
-    char *(*duplicate)(CBMArena *, const char *);
     void (*add_alias)(CBMTypeRegistry *, const char *, const char *, const char *);
     void (*set_alias)(CBMRegisteredType *, const char *);
     void (*add_method)(CBMTypeRegistry *, const char *, const char *, const char *,
@@ -1593,7 +1598,6 @@ static void ts_shape_set_methods(CBMRegisteredType *row, const char **names, con
 static const TSShapeOps ts_shape_ops = {
     .parse = ts_parse_type_node,
     .new_type = ts_new_expression_type,
-    .duplicate = cbm_arena_strdup,
     .add_alias = ts_shape_add_alias,
     .set_alias = ts_shape_set_alias,
     .add_method = ts_shape_add_method,
