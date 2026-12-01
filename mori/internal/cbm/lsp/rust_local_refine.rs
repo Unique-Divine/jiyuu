@@ -38,6 +38,7 @@ struct Refine {
     traits: *const TraitIndex,
     first_rows: *mut c_void,
     relation_count: c_int,
+    source_len: c_int,
 }
 
 #[repr(C)]

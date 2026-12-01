@@ -24,7 +24,7 @@ struct Output {
     site_start: u32,
     site_end: u32,
     synthetic_count: c_int,
-    inject_synthetic: bool,
+    injection_depth: c_int,
     has_resolved_calls: bool,
 }
 
@@ -129,7 +129,7 @@ impl Output {
                     site_end: self.site_end,
                 },
             );
-            if self.inject_synthetic && self.has_site() {
+            if self.injection_depth > 0 && self.has_site() {
                 self.inject_carrier(ctx, callee);
             }
         }
@@ -284,7 +284,6 @@ pub(super) unsafe fn emit_operator(
     ctx: *mut c_void,
     callee: &CStr,
     range: Option<(u32, u32)>,
-    inject_calls: c_int,
 ) {
     // SAFETY: The context owns both outputs and the callee stays live.
     unsafe {
@@ -297,7 +296,7 @@ pub(super) unsafe fn emit_operator(
             0.88,
             std::ptr::null(),
         );
-        if range.is_some() && inject_calls == 0 {
+        if range.is_some() && output.injection_depth == 0 {
             output.inject_carrier(ctx, callee);
         }
     }
