@@ -4361,7 +4361,7 @@ TEST(jlsp_signature_patch_regression) {
         cbm_registry_add_type(&reg, (CBMRegisteredType){
             .qualified_name = "java.util.List", .short_name = "List", .is_interface = true,
         });
-        const char *names[3] = {0};
+        const char *names[CBM_NAME_ROWS_MIN] = {0};
         const CBMType *original[3] = {0};
         const char *short_name = strrchr(cases[i].qn, '.') + 1;
         for (int j = 0; j < cases[i].count; j++) {
@@ -4382,6 +4382,16 @@ TEST(jlsp_signature_patch_regression) {
                 .signature = original[j],
             });
             names[j] = cases[i].qn;
+        }
+        if (cases[i].index_mode == INDEXED) {
+            for (int j = cases[i].count; j < CBM_NAME_ROWS_MIN; j++) {
+                const char *padding_name = cbm_arena_sprintf(&arena, "padding%d", j);
+                names[j] = cbm_arena_sprintf(&arena, "fixture.Main.Subject.%s", padding_name);
+                cbm_registry_add_func(&reg, (CBMRegisteredFunc){
+                    .qualified_name = names[j],
+                    .short_name = padding_name,
+                });
+            }
         }
         JavaLSPContext ctx;
         java_lsp_init(&ctx, &arena, source, (int)len, &reg, NULL, module, NULL);
@@ -4405,6 +4415,11 @@ TEST(jlsp_signature_patch_regression) {
         if (ctx.enclosing_class_qn != saved || ctx.enclosing_class_depth != 1 ||
             ctx.enclosing_class_stack[0] != saved || ctx.current_scope != scope) {
             printf("\n  Java signature patch case %zu changed context\n", i);
+            failed++;
+        }
+        if (cases[i].index_mode == INDEXED &&
+            !cbm_name_rows_chained(&ctx.func_rows, CBM_NAME_ROWS_MIN)) {
+            printf("\n  Java signature patch case %zu did not build a row index\n", i);
             failed++;
         }
 
