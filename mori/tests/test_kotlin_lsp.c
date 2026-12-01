@@ -3450,6 +3450,9 @@ TEST(ktlsp_destructuring_scope_regression) {
             ASSERT_STR_EQ(cases[i].targets[j], actual->callee_qn);
             ASSERT_STR_EQ("lsp_kt_destructure", actual->strategy);
             ASSERT_EQ(CBM_RESOLVED_INVOCATION, actual->kind);
+            ASSERT_EQ(CBM_SOURCE_ORIGIN_RAW, actual->source_origin);
+            ASSERT_NULL(actual->callee_sig);
+            ASSERT_NULL(actual->reason);
             ASSERT_TRUE(actual->confidence == 0.90f);
             ASSERT_EQ(0, actual->site_start_byte);
             ASSERT_EQ(len - 1, actual->site_end_byte);
