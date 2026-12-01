@@ -258,6 +258,8 @@ void cbm_pxc_dispatch_file_with_php_bindings(
 /* Fail the next Go result copy after this many successful copies on this thread.
  * Returns the previous countdown. A negative count disables the failure. */
 int cbm_pxc_test_go_copy_fail_after(int rows);
+/* Set the token after the Go AST walk reports unavailable on this thread. NULL disarms it. */
+void cbm_pxc_test_go_cancel_before_metadata_publish(_Atomic int *cancelled);
 #endif
 
 #endif /* CBM_PIPELINE_PASS_LSP_CROSS_H */
