@@ -1118,15 +1118,15 @@ mod leiden;
 #[path = "store/store_digest/mod.rs"]
 mod store_digest;
 
+#[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/closure_publish.rs"]
+mod closure_publish;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/full_build_driver.rs"]
 mod full_build_driver;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/incremental_execute.rs"]
 mod incremental_execute;
-#[cfg(feature = "native-engine-abi")]
-#[path = "pipeline/closure_publish.rs"]
-mod closure_publish;
 #[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/source_publish.rs"]
 mod source_publish;
