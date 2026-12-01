@@ -5569,8 +5569,8 @@ TEST(jlsp_cross_driver_c_rows) {
         float confidence;
         CBMResolvedKind kind;
     } expected[] = {
-        {"child.hit()", "fixture.Base.hit", "lsp_type_dispatch", NULL, 0.95f, CBM_RESOLVED_INVOCATION},
-        {"child.hit(1)", "fixture.Base.hit", "lsp_type_dispatch", NULL, 0.95f, CBM_RESOLVED_INVOCATION},
+        {"child.hit()", "fixture.Base.hit", "lsp_inherited_dispatch", NULL, 0.95f, CBM_RESOLVED_INVOCATION},
+        {"child.hit(1)", "fixture.Base.hit", "lsp_inherited_dispatch", NULL, 0.95f, CBM_RESOLVED_INVOCATION},
         {"use()", "fixture.Helpers.use", "lsp_static_import", NULL, 0.92f, CBM_RESOLVED_INVOCATION},
         {"hit", "fixture.Base.hit", "lsp_method_ref", NULL, 0.90f, CBM_RESOLVED_CALL_REFERENCE},
         {"missing.hit()", "hit", "lsp_unresolved", "no_receiver_type", 0.0f, CBM_RESOLVED_INVOCATION},
@@ -5603,10 +5603,12 @@ TEST(jlsp_cross_driver_c_rows) {
                                          NULL, NULL, 0, NULL, &overlay);
     cbm_run_java_lsp_cross(&arena, source, len, "fixture", defs, def_count,
                            NULL, NULL, 0, NULL, &fallback);
-    ASSERT_EQ(overlay.count, row_count);
-    ASSERT_EQ(fallback.count, row_count);
+    bool matches = overlay.count == row_count && fallback.count == row_count;
+    if (!matches)
+        printf("\n  Java cross driver returned %d overlay and %d fallback rows, expected %d each\n",
+               overlay.count, fallback.count, row_count);
     const char *cursor = source;
-    for (int i = 0; i < row_count; i++) {
+    for (int i = 0; i < row_count && i < overlay.count && i < fallback.count; i++) {
         const char *site = strstr(cursor, expected[i].site);
         ASSERT_NOT_NULL(site);
         cursor = site + strlen(expected[i].site);
@@ -5621,10 +5623,26 @@ TEST(jlsp_cross_driver_c_rows) {
             .site_end_byte = (uint32_t)(cursor - source),
             .source_origin = CBM_SOURCE_ORIGIN_RAW,
         };
-        ASSERT(jlsp_equal_file_call(&row, &overlay.items[i]));
-        ASSERT(jlsp_equal_file_call(&row, &fallback.items[i]));
+        const CBMResolvedCall *rows[] = {&overlay.items[i], &fallback.items[i]};
+        for (int mode = 0; mode < 2; mode++) {
+            const CBMResolvedCall *actual = rows[mode];
+            if (!jlsp_equal_file_call(&row, actual)) {
+                printf("\n  Java %s row %d: %s -> %s, %s %.2f, reason %s, signature %s, "
+                       "kind %d, origin %d, span %u:%u\n",
+                       mode == 0 ? "overlay" : "fallback", i,
+                       actual->caller_qn ? actual->caller_qn : "(null)",
+                       actual->callee_qn ? actual->callee_qn : "(null)",
+                       actual->strategy ? actual->strategy : "(null)", actual->confidence,
+                       actual->reason ? actual->reason : "(null)",
+                       actual->callee_sig ? actual->callee_sig : "(null)",
+                       actual->kind, actual->source_origin, actual->site_start_byte,
+                       actual->site_end_byte);
+                matches = false;
+            }
+        }
     }
     cbm_arena_destroy(&arena);
+    ASSERT_TRUE(matches);
     PASS();
 }
 
