@@ -1950,6 +1950,96 @@ TEST(cslsp_file_body_order) {
     PASS();
 }
 
+TEST(cslsp_cross_registry_definition_order) {
+    static const char source[] =
+        "class Caller { void Run(Reader reader) { reader.Make().Peek(); } }\n";
+    static const CSExpectedCall expected_shared[] = {
+        {"lib.Provider.Target.Peek", "cs_method_typed", 0.95f, "reader.Make().Peek()"},
+        {"lib.Provider.Reader.Make", "cs_method_typed", 0.95f, "reader.Make()"},
+    };
+    static const CSExpectedCall expected_per_file[] = {
+        {"Target.Peek", "cs_method_typed_unindexed", 0.55f, "reader.Make().Peek()"},
+        {"lib.Provider.Reader.Make", "cs_method_typed", 0.95f, "reader.Make()"},
+    };
+    const char *signature[] = {" : int? ", NULL, "Target"};
+    CBMLSPDef defs[] = {
+        {.qualified_name = "lib.Provider.Reader", .short_name = "Reader", .label = "Class",
+         .def_module_qn = "lib.Provider", .namespace_name = "Lib",
+         .embedded_types = "|lib.Provider.Base||lib.Provider.Contract|", .lang = CBM_LANG_CSHARP},
+        {.qualified_name = "lib.Provider.Reader.Make", .short_name = "Make", .label = "Method",
+         .receiver_type = "lib.Provider.Reader", .def_module_qn = "lib.Provider",
+         .return_types = " : Target? ", .signature_param_types = signature,
+         .signature_param_count = 3, .lang = CBM_LANG_CSHARP},
+        {.qualified_name = "lib.Provider.Target", .short_name = "Target", .label = "Class",
+         .def_module_qn = "lib.Provider", .namespace_name = "Lib", .lang = CBM_LANG_CSHARP},
+        {.qualified_name = "lib.Provider.Target.Peek", .short_name = "Peek", .label = "Method",
+         .receiver_type = "lib.Provider.Target", .def_module_qn = "lib.Provider",
+         .return_types = "int", .lang = CBM_LANG_CSHARP},
+        {.qualified_name = "lib.Provider.Reader.Inner", .short_name = "Inner", .label = "Class",
+         .def_module_qn = "lib.Provider", .namespace_name = "Lib", .lang = CBM_LANG_CSHARP},
+        {.qualified_name = "lib.Provider.Foreign", .short_name = "Foreign", .label = "Class",
+         .def_module_qn = "lib.Provider", .namespace_name = "Lib", .lang = CBM_LANG_GO},
+    };
+
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    const int def_count = sizeof(defs) / sizeof(defs[0]);
+    CBMTypeRegistry *shared = cbm_cs_build_cross_registry(&arena, defs, def_count);
+    ASSERT_NOT_NULL(shared);
+    ASSERT_TRUE(shared->read_only);
+    ASSERT_TRUE(shared->type_count >= 3);
+    ASSERT_TRUE(shared->func_count >= 2);
+    const CBMRegisteredType *reader = &shared->types[shared->type_count - 3];
+    const CBMRegisteredType *target = &shared->types[shared->type_count - 2];
+    const CBMRegisteredType *nested = &shared->types[shared->type_count - 1];
+    ASSERT_STR_EQ("lib.Provider.Reader", reader->qualified_name);
+    ASSERT_STR_EQ("lib.Provider.Target", target->qualified_name);
+    ASSERT_STR_EQ("lib.Provider.Reader.Inner", nested->qualified_name);
+    ASSERT_STR_EQ("Lib", reader->namespace_qn);
+    ASSERT_STR_EQ("Lib", target->namespace_qn);
+    ASSERT_STR_EQ(NULL, nested->namespace_qn);
+    ASSERT_NOT_NULL(reader->embedded_types);
+    ASSERT_STR_EQ("lib.Provider.Base", reader->embedded_types[0]);
+    ASSERT_STR_EQ("lib.Provider.Contract", reader->embedded_types[1]);
+    ASSERT_STR_EQ(NULL, reader->embedded_types[2]);
+    ASSERT_NULL(cbm_registry_lookup_type(shared, "lib.Provider.Foreign"));
+
+    const CBMRegisteredFunc *make = &shared->funcs[shared->func_count - 2];
+    const CBMRegisteredFunc *peek = &shared->funcs[shared->func_count - 1];
+    ASSERT_STR_EQ("lib.Provider.Reader.Make", make->qualified_name);
+    ASSERT_STR_EQ("lib.Provider.Target.Peek", peek->qualified_name);
+    ASSERT_EQ(-1, make->min_params);
+    ASSERT_NOT_NULL(make->signature);
+    ASSERT_EQ(CBM_TYPE_FUNC, make->signature->kind);
+    const CBMType **params = make->signature->data.func.param_types;
+    const CBMType **returns = make->signature->data.func.return_types;
+    ASSERT_NOT_NULL(params);
+    ASSERT_NOT_NULL(params[0]);
+    ASSERT_NOT_NULL(params[1]);
+    ASSERT_NOT_NULL(params[2]);
+    ASSERT_NULL(params[3]);
+    ASSERT_EQ(CBM_TYPE_NAMED, params[0]->kind);
+    ASSERT_STR_EQ("System.Int32", params[0]->data.named.qualified_name);
+    ASSERT_EQ(CBM_TYPE_UNKNOWN, params[1]->kind);
+    ASSERT_EQ(CBM_TYPE_NAMED, params[2]->kind);
+    ASSERT_STR_EQ("lib.Provider.Target", params[2]->data.named.qualified_name);
+    ASSERT_NOT_NULL(returns);
+    ASSERT_NOT_NULL(returns[0]);
+    ASSERT_EQ(CBM_TYPE_NAMED, returns[0]->kind);
+    ASSERT_STR_EQ("lib.Provider.Target", returns[0]->data.named.qualified_name);
+    ASSERT_NULL(returns[1]);
+
+    CBMResolvedCallArray shared_calls = {0}, per_file_calls = {0};
+    cbm_run_cs_lsp_cross_with_registry(&arena, source, sizeof(source) - 1, "test.main", shared,
+                                      NULL, 0, NULL, &shared_calls);
+    cbm_run_cs_lsp_cross(&arena, source, sizeof(source) - 1, "test.main", defs, def_count, NULL, 0,
+                        NULL, &per_file_calls);
+    ASSERT_EQ(0, cs_assert_calls(&shared_calls, source, expected_shared, 2));
+    ASSERT_EQ(0, cs_assert_calls(&per_file_calls, source, expected_per_file, 2));
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
 /* ── Suite ─────────────────────────────────────────────────── */
 
 SUITE(cs_lsp) {
@@ -2026,4 +2116,5 @@ SUITE(cs_lsp) {
     RUN_TEST(cslsp_callable_dispatch_occurrences);
     RUN_TEST(cslsp_callable_bindings_after_assignment);
     RUN_TEST(cslsp_file_body_order);
+    RUN_TEST(cslsp_cross_registry_definition_order);
 }
