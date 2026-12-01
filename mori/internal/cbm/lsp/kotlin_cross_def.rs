@@ -304,8 +304,9 @@ unsafe fn bucket_fields(
 /// # Safety
 ///
 /// The arena, registry, and each of the first `count` definition rows are live.
-/// Their strings stay live for the registry and returned map. A non-null
-/// `out_field_map` is writable and receives a map the caller frees.
+/// Non-null string pointers are NUL-terminated and outlive their use by the
+/// registry and returned map. The arena must also outlive those uses.
+/// A non-null `out_field_map` is writable and receives a map the caller frees.
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn cbm_kotlin_register_lsp_defs(
     arena: *mut Arena,

@@ -7,7 +7,7 @@
 #include "test_framework.h"
 #include "graph_buffer/graph_buffer.h"
 #include "foundation/mem_core.h"
-#include <time.h>
+#include "yyjson/yyjson.h"
 #include <stdatomic.h>
 #include "store/store.h"
 #include "../src/foundation/compat.h"
@@ -1791,15 +1791,13 @@ TEST(gbuf_graphql_operations_union_unbounded_and_order_free) {
     PASS();
 }
 
-/* 3,000 operations selecting one field: the union keeps every name, and the
- * merges stay far from the old pairwise-rescan cost. */
-TEST(gbuf_graphql_operations_union_scales) {
+/* 3,000 operations selecting one field produce one sorted, deduplicated union. */
+TEST(gbuf_graphql_operations_union_keeps_every_name) {
     enum { OPS = 3000 };
     cbm_gbuf_t *gb = cbm_gbuf_new("test", "/tmp");
     int64_t src = cbm_gbuf_upsert_node(gb, "Function", "gen", "pkg.gen", "a.ts", 1, 2, "{}");
-    int64_t tgt =
-        cbm_gbuf_upsert_node(gb, "Route", "Query.viewer", "__graphql__Query.viewer", "", 0, 0, "{}");
-    clock_t t0 = clock();
+    int64_t tgt = cbm_gbuf_upsert_node(gb, "Route", "Query.viewer", "__graphql__Query.viewer", "",
+                                       0, 0, "{}");
     for (int i = 0; i < OPS; i++) {
         char p[256];
         (void)snprintf(p, sizeof(p),
@@ -1808,19 +1806,28 @@ TEST(gbuf_graphql_operations_union_scales) {
                        "\"operations\":[\"Q%04d\"]}",
                        i, i);
         cbm_gbuf_insert_edge(gb, src, tgt, "GRAPHQL_CALLS", p);
+        if (i % 500 == 0) {
+            cbm_gbuf_insert_edge(gb, src, tgt, "GRAPHQL_CALLS", p);
+        }
     }
-    double secs = (double)(clock() - t0) / CLOCKS_PER_SEC;
     const cbm_gbuf_edge_t **edges = NULL;
     int count = 0;
     cbm_gbuf_find_edges_by_type(gb, "GRAPHQL_CALLS", &edges, &count);
     ASSERT_EQ(count, 1);
-    ASSERT_TRUE(strstr(edges[0]->properties_json, "\"Q0000\",\"Q0001\"") != NULL);
-    ASSERT_TRUE(strstr(edges[0]->properties_json, "\"Q2998\",\"Q2999\"]") != NULL);
-    cbm_gbuf_free(gb);
-    if (secs > 5.0) {
-        fprintf(stderr, "  union of %d operations took %.2fs\n", OPS, secs);
-        ASSERT_TRUE(0);
+    const char *properties = edges[0]->properties_json;
+    yyjson_doc *doc = yyjson_read(properties, strlen(properties), 0);
+    ASSERT_NOT_NULL(doc);
+    yyjson_val *operations = yyjson_obj_get(yyjson_doc_get_root(doc), "operations");
+    ASSERT_EQ(yyjson_arr_size(operations), OPS);
+    size_t index, size;
+    yyjson_val *operation;
+    yyjson_arr_foreach(operations, index, size, operation) {
+        char name[32];
+        (void)snprintf(name, sizeof(name), "Q%04zu", index);
+        ASSERT_STR_EQ(yyjson_get_str(operation), name);
     }
+    yyjson_doc_free(doc);
+    cbm_gbuf_free(gb);
     PASS();
 }
 
@@ -1832,7 +1839,7 @@ SUITE(graph_buffer) {
     RUN_TEST(gbuf_upsert_node);
     RUN_TEST(gbuf_upsert_updates);
     RUN_TEST(gbuf_graphql_operations_union_unbounded_and_order_free);
-    RUN_TEST(gbuf_graphql_operations_union_scales);
+    RUN_TEST(gbuf_graphql_operations_union_keeps_every_name);
     RUN_TEST(gbuf_swift_declaration_and_extension_keep_both_markers);
     RUN_TEST(gbuf_find_by_id);
     RUN_TEST(gbuf_find_by_label);

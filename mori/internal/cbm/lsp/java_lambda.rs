@@ -18,7 +18,7 @@ use crate::java_type_node::{
     cbm_type_template,
 };
 use crate::native_tree::{BorrowedNode, RawNode};
-use crate::native_type_registry::{Arena, RegisteredFunc, cbm_arena_alloc};
+use crate::native_type_registry::{Arena, RegisteredFunc};
 
 pub(crate) fn sam_arity(name: &[u8]) -> Option<c_int> {
     match name {
@@ -365,11 +365,6 @@ pub(crate) unsafe extern "C" fn cbm_java_propagate_template(
         {
             return result;
         }
-        let arguments =
-            cbm_arena_alloc(arena, 2 * size_of::<Type>()).cast::<Type>();
-        if arguments.is_null() {
-            return result;
-        }
         let (target, index) = if preserve_first {
             (name, 0)
         } else {
@@ -382,9 +377,8 @@ pub(crate) unsafe extern "C" fn cbm_java_propagate_template(
                 _ => return result,
             }
         };
-        arguments.write(*args.add(index));
-        arguments.add(1).write(null());
-        cbm_ffi_mark_written(arguments.cast(), 2 * size_of::<Type>());
-        cbm_type_template(arena.cast(), target.as_ptr(), arguments, 1)
+        let arguments = [*args.add(index)];
+        cbm_ffi_mark_written(arguments.as_ptr().cast(), size_of_val(&arguments));
+        cbm_type_template(arena.cast(), target.as_ptr(), arguments.as_ptr(), 1)
     }
 }

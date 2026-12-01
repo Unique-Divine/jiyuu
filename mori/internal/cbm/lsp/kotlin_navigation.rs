@@ -110,7 +110,9 @@ unsafe extern "C" fn cbm_kotlin_evaluate_navigation(
         if navigation.named_child_count() < 2 {
             return cbm_type_unknown();
         }
-        let Some(receiver) = navigation.named_children().next() else {
+        let Some(receiver) =
+            navigation.indexed_children().find(|child| child.is_named())
+        else {
             return cbm_type_unknown();
         };
         let Some(selector) = navigation_member(navigation) else {
@@ -197,6 +199,7 @@ unsafe extern "C" fn cbm_kotlin_evaluate_navigation(
                     view.arena.cast(),
                     owner,
                     member,
+                    target,
                 );
                 return if cbm_type_is_unknown(guess) {
                     cbm_type_unknown()

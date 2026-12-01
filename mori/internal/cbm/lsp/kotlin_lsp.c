@@ -658,8 +658,6 @@ static void kt_emit_delegate_access(KotlinLSPContext *ctx, const char *name, con
     }
 }
 
-extern char *cbm_kotlin_extension_receiver_text(KotlinLSPContext *ctx, const TSNode *function,
-                                                 const TSNode *name);
 extern const CBMType *cbm_kotlin_ast_signature(KotlinLSPContext *ctx, CBMArena *arena,
                                                const TSNode *declaration);
 /* ── public API ───────────────────────────────────────────────────── */
@@ -1833,10 +1831,6 @@ char *cbm_kotlin_navigation_member_text(KotlinLSPContext *ctx, const TSNode *nav
 const char *const *cbm_kotlin_registered_func_decorators(const CBMRegisteredFunc *fn) {
     return fn->decorator_qns;
 }
-
-extern void cbm_kotlin_process_local_function(
-    KotlinLSPContext *ctx, CBMArena *arena, CBMScope **scope, const char **enclosing_func,
-    const char *module, const char *package, const CBMType *this_type, const TSNode *declaration);
 
 extern void cbm_kotlin_process_statement(
     KotlinLSPContext *ctx, CBMArena *arena, const CBMTypeRegistry *registry, CBMScope **scope,

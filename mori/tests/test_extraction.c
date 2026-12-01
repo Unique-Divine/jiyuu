@@ -6595,15 +6595,6 @@ TEST(python_imports) {
     PASS();
 }
 
-/* The module_path recorded for a local name, or NULL. */
-static const char *import_path_of(CBMFileResult *r, const char *local) {
-    for (int i = 0; i < r->imports.count; i++) {
-        if (r->imports.items[i].local_name && strcmp(r->imports.items[i].local_name, local) == 0)
-            return r->imports.items[i].module_path;
-    }
-    return NULL;
-}
-
 /* `from . import x` names the importing file's OWN package: the path is ".x",
  * as `from .m import f` is ".m.f". Joining the all-dots module with another '.'
  * recorded "..x" (the parent package), so the import resolved one package too
@@ -6612,27 +6603,30 @@ static const char *import_path_of(CBMFileResult *r, const char *local) {
 TEST(python_package_relative_import_paths) {
     CBMFileResult *r = extract("from . import async_register\n"
                                "from .. import shared\n"
+                               "from ..shared import *\n"
                                "from . import local_fn as lf\n"
                                "from .helpers import helper_fn\n"
                                "from pkg.db import get_row\n",
                                CBM_LANG_PYTHON, "t", "comp/web/sub/mod.py");
     ASSERT_NOT_NULL(r);
     ASSERT_FALSE(r->has_error);
-    const char *own = import_path_of(r, "async_register");
-    const char *parent = import_path_of(r, "shared");
-    const char *aliased = import_path_of(r, "lf");
-    const char *member = import_path_of(r, "helper_fn");
-    const char *absolute = import_path_of(r, "get_row");
-    ASSERT_NOT_NULL(own);
-    ASSERT_NOT_NULL(parent);
-    ASSERT_NOT_NULL(aliased);
-    ASSERT_NOT_NULL(member);
-    ASSERT_NOT_NULL(absolute);
-    ASSERT_STR_EQ(own, ".async_register");
-    ASSERT_STR_EQ(parent, "..shared");
-    ASSERT_STR_EQ(aliased, ".local_fn");
-    ASSERT_STR_EQ(member, ".helpers.helper_fn"); /* control: unchanged */
-    ASSERT_STR_EQ(absolute, "pkg.db.get_row");   /* control: unchanged */
+    static const struct {
+        const char *local;
+        const char *path;
+    } expected[] = {
+        {"async_register", ".async_register"},
+        {"shared", "..shared"},
+        {"shared", "..shared"}, /* The wildcard has its own row before graph deduplication. */
+        {"lf", ".local_fn"},
+        {"helper_fn", ".helpers.helper_fn"},
+        {"get_row", "pkg.db.get_row"},
+    };
+    const int count = (int)(sizeof(expected) / sizeof(*expected));
+    ASSERT_EQ(r->imports.count, count);
+    for (int i = 0; i < count; i++) {
+        ASSERT_STR_EQ(r->imports.items[i].local_name, expected[i].local);
+        ASSERT_STR_EQ(r->imports.items[i].module_path, expected[i].path);
+    }
     cbm_free_result(r);
     PASS();
 }
@@ -8070,8 +8064,6 @@ TEST(extract_env_accesses_regression) {
 #undef ENV_ROWS
     };
     const size_t count = sizeof(fixtures) / sizeof(fixtures[0]);
-    int total_records = 0;
-    puts("");
     for (size_t i = 0; i < count; i++) {
         if (fixtures[i].walk_limited) {
             ASSERT_EQ(cbm_setenv("CBM_TEST_WALK_BUDGET_NODES", "8", 1), 0);
@@ -8081,19 +8073,14 @@ TEST(extract_env_accesses_regression) {
         if (fixtures[i].walk_limited) {
             cbm_unsetenv("CBM_TEST_WALK_BUDGET_NODES");
         }
-        const int status = check_env_accesses(result, fixtures[i].expected, fixtures[i].walk_limited);
-        if (status != 0) {
-            printf("    env-access regression in %s\n", fixtures[i].path);
-        } else {
-            total_records += result->env_accesses.count;
-        }
+        const int status =
+            check_env_accesses(result, fixtures[i].expected, fixtures[i].walk_limited);
         cbm_free_result(result);
         if (status != 0) {
+            printf("    env-access regression in %s\n", fixtures[i].path);
             return status;
         }
     }
-    printf("    env-access regression checked %zu fixtures and %d ordered records\n", count,
-           total_records);
     PASS();
 }
 
