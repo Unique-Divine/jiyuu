@@ -2115,48 +2115,35 @@ static bool inherited_result(const cs_ctx_t *c, int ent, const cs_seg_t *seg, co
 /* ── Usings and base lists ───────────────────────────────────────── */
 
 typedef struct {
-    cs_memo_t memo;
-} cs_using_work_t;
-
-typedef struct {
     bool (*open_namespace)(const cs_index_t *, int);
     bool (*index_scope)(cs_index_t *, const cs_using_t *, int, cs_using_index_t *);
-    void (*memo_start)(cs_using_work_t *);
-    void (*memo_finish)(cs_using_work_t *);
+    void (*memo_start)(cs_memo_t *);
+    void (*memo_finish)(cs_memo_t *);
 } cs_using_resolution_api_t;
 
 typedef struct {
     cs_index_t *ix;
-    cs_using_work_t *work;
+    cs_memo_t *memo;
     int files;
     int units;
     const cs_file_t *file_rows;
     cs_unit_t *unit_rows;
-    cs_memo_t *memo;
 } cs_using_resolution_in_t;
-
-static void using_memo_start(cs_using_work_t *work) {
-    memo_init(&work->memo);
-}
-
-static void using_memo_finish(cs_using_work_t *work) {
-    memo_destroy(&work->memo);
-}
 
 static const cs_using_resolution_api_t using_resolution_api = {
     .open_namespace = namespace_open,
     .index_scope = build_using_index,
-    .memo_start = using_memo_start,
-    .memo_finish = using_memo_finish,
+    .memo_start = memo_init,
+    .memo_finish = memo_destroy,
 };
 
 extern bool mori_cs_doclink_resolve_usings(const cs_using_resolution_api_t *api,
                                             const cs_dispatch_t *lookup,
                                             const cs_using_resolution_in_t *input);
 static bool resolve_usings(cs_index_t *ix) {
-    cs_using_work_t work = {0};
+    cs_memo_t memo = {0};
     const cs_using_resolution_in_t input = {
-        ix, &work, ix->nfiles, ix->nunits, ix->files, ix->units, &work.memo,
+        ix, &memo, ix->nfiles, ix->nunits, ix->files, ix->units,
     };
     return mori_cs_doclink_resolve_usings(&using_resolution_api, &lookup_api, &input);
 }

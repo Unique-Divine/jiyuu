@@ -29,12 +29,11 @@ struct UsingApi {
 #[repr(C)]
 struct Inputs {
     index: *mut c_void,
-    work: *mut c_void,
+    memo: *mut c_void,
     files: c_int,
     units: c_int,
     file_rows: *const File,
     unit_rows: *mut Unit,
-    memo: *mut c_void,
 }
 
 struct Resolver<'a> {
@@ -231,9 +230,9 @@ unsafe extern "C" fn mori_cs_doclink_resolve_usings(
     if !(0..input.units).all(|id| resolver.unit(id)) {
         return false;
     }
-    unsafe { (api.memo_start)(input.work) };
+    unsafe { (api.memo_start)(input.memo) };
     let ok = (0..input.files).all(|id| resolver.file(id));
-    unsafe { (api.memo_finish)(input.work) };
+    unsafe { (api.memo_finish)(input.memo) };
     ok
 }
 

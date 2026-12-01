@@ -1070,6 +1070,11 @@ TEST(doclinks_cs_scope_bounds) {
         {NULL, true, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_MISSING},
         {"", false, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_GRAPH_GAP},
         {"cs1\n", true, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_MISSING},
+        {"cs1\n!\trejected", false, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_GRAPH_GAP},
+        {"cs1\n!\trejected\nQ\tLocal\n", true, CBM_DOCLINK_UNRESOLVED,
+         CBM_DOCLINK_REASON_GRAPH_GAP},
+        {"cs1\n!\trejected\nQ\tLocal", false, CBM_DOCLINK_UNRESOLVED,
+         CBM_DOCLINK_REASON_GRAPH_GAP},
         {"cs1\n\n", false, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_GRAPH_GAP},
         {"cs1\nT\t0\t1\t8\tc\t-\tLocal\t\t", true, CBM_DOCLINK_EDGE, 0},
         {"cs1\nT\t000000000\t1\t8\tc\t-\tLocal\t\t", false, CBM_DOCLINK_UNRESOLVED,
@@ -1095,6 +1100,7 @@ TEST(doclinks_cs_scope_bounds) {
         if (out.kind == CBM_DOCLINK_EDGE) {
             ASSERT_NOT_NULL(out.target);
             ASSERT_STR_EQ(out.target->qualified_name, "p.Scope.Local");
+            ASSERT_TRUE(out.exact);
         }
         resolver->destroy(index);
     }
@@ -1411,6 +1417,48 @@ TEST(doclinks_cs_index_diagnostics_parity) {
     cbm_free(CBM_MEM_CLASS_OTHER, fixture.marker);
     cbm_free_result(fixture.source);
     return result;
+}
+
+TEST(doclinks_cs_msbuild_diagnostic_totals) {
+    const char *project_path = "App.csproj";
+    const char *source_path = "Docs.cs";
+    CBMFileResult *project = dm_extract(
+        "<Project><Import Project=\"Missing.props\"/></Project>",
+        CBM_LANG_XML, project_path);
+    CBMFileResult *source =
+        dm_extract("public class Docs {}\n", CBM_LANG_CSHARP, source_path);
+    ASSERT_NOT_NULL(project);
+    ASSERT_NOT_NULL(source);
+    ASSERT_NOT_NULL(project->doc_scope);
+    ASSERT_NOT_NULL(source->doc_scope);
+
+    cbm_gbuf_t *graph = cbm_gbuf_new("p", ".");
+    ASSERT_NOT_NULL(graph);
+    const cbm_pipeline_ctx_t ctx = {.project_name = "p"};
+    const cbm_doclink_file_t files[] = {
+        {.rel_path = project_path, .scope = project->doc_scope, .run_file = -1},
+        {.rel_path = source_path, .scope = source->doc_scope, .run_file = 0},
+    };
+    const cbm_doclink_build_in_t in = {
+        .ctx = &ctx, .graph = graph, .files = files, .file_count = 2, .run_file_count = 1,
+    };
+    cbm_doclink_outcome_t rust[4] = {0}, c[4] = {0};
+    bool rust_built = collect_cs_index_diagnostics(&in, -1, rust);
+    char records[sizeof(cs_index_records)];
+    memcpy(records, cs_index_records, sizeof(records));
+    cbm_doclink_cs_test_use_c_index_diagnostics(true);
+    bool c_built = collect_cs_index_diagnostics(&in, -1, c);
+    cbm_doclink_cs_test_use_c_index_diagnostics(false);
+
+    cbm_gbuf_free(graph);
+    cbm_free_result(project);
+    cbm_free_result(source);
+    ASSERT_TRUE(rust_built);
+    ASSERT_TRUE(c_built);
+    ASSERT_STR_EQ(records, cs_index_records);
+    ASSERT_NOT_NULL(strstr(records, "doc_links.cs.msbuild project_files=1 "
+                                    "unevaluable=0 imports_outside=1 "));
+    PASS();
 }
 
 TEST(doclinks_cs_reference_binding) {
@@ -2746,6 +2794,8 @@ TEST(doclinks_cs_link_dispatch) {
     cbm_gbuf_t *graph = cbm_gbuf_new("p", ".");
     ASSERT_NOT_NULL(graph);
     ASSERT_GT(cbm_gbuf_upsert_node(graph, "Class", "Target", "p.Scope.Target", path, 2, 2, NULL), 0);
+    const cbm_gbuf_node_t *target = cbm_gbuf_find_by_qn(graph, "p.Scope.Target");
+    ASSERT_NOT_NULL(target);
     const cbm_pipeline_ctx_t ctx = {.project_name = "p"};
     const cbm_doclink_file_t files[] = {
         {.rel_path = path, .scope = source->doc_scope, .run_file = 0},
@@ -2784,7 +2834,9 @@ TEST(doclinks_cs_link_dispatch) {
                                  .flags = cases[i].file_doc ? CBM_DOCLINK_FLAG_FILE : 0};
         bool mapped = cases[i].index && cases[i].file >= 0 && cases[i].file < 2;
         const CBMDocLink *request = mapped ? &link : NULL;
-        cbm_doclink_outcome_t out = {.target_first = 5, .target_last = 9};
+        cbm_doclink_outcome_t out = {
+            .target = target, .exact = true, .target_first = 5, .target_last = 9,
+        };
         resolver->resolve(cases[i].index, NULL, cases[i].file, request, graph, &out);
         ASSERT_EQ(out.kind, cases[i].kind);
         ASSERT_EQ(out.reason, cases[i].reason);
@@ -2794,6 +2846,9 @@ TEST(doclinks_cs_link_dispatch) {
             ASSERT_NOT_NULL(out.target);
             ASSERT_TRUE(out.exact);
             ASSERT_STR_EQ(out.target->qualified_name, "p.Scope.Target");
+        } else {
+            ASSERT_NULL(out.target);
+            ASSERT_FALSE(out.exact);
         }
     }
     resolver->destroy(index);
@@ -2926,6 +2981,10 @@ TEST(doclinks_cs_index_build) {
     dm_edge(db, "Docs.Docs", "Tools.Tools.Number", props, sizeof(props), &n);
     ASSERT_EQ(n, 1);
 
+    char reason[80];
+    dm_row(db, "App/Docs.cs", "Tools.Missing", reason, sizeof(reason), NULL, 0);
+    ASSERT_TRUE(reason[0] != '\0');
+
     const cbm_pipeline_ctx_t ctx = {.project_name = "p"};
     cbm_gbuf_t *graph = cbm_gbuf_new("p", ".");
     ASSERT_NOT_NULL(graph);
@@ -2989,6 +3048,7 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_cs_node_binding_repository);
     RUN_TEST(doclinks_cs_node_binding_qn_limit);
     RUN_TEST(doclinks_cs_index_diagnostics_parity);
+    RUN_TEST(doclinks_cs_msbuild_diagnostic_totals);
     RUN_TEST(doclinks_cs_reference_binding);
     RUN_TEST(doclinks_cs_reference_path);
     RUN_TEST(doclinks_cs_signature);

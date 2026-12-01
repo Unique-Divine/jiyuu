@@ -633,6 +633,12 @@ TEST(csharp_import_using_rows) {
     PASS();
 }
 
+TEST(csharp_import_global_qualified_rows) {
+    const CBMImport expected = {.module_path = "global::System", .local_name = "System"};
+    ASSERT_TRUE(csharp_import_rows("using global::System;\n", &expected, 1));
+    PASS();
+}
+
 TEST(csharp_import_empty_rows) {
     ASSERT_TRUE(csharp_import_rows("", NULL, 0));
     PASS();
@@ -2071,6 +2077,7 @@ SUITE(extraction_imports) {
     RUN_TEST(kotlin_import_long_path_rows);
     RUN_TEST(csharp_import_table);       /* extraction likely GREEN; graph edges RED downstream */
     RUN_TEST(csharp_import_using_rows);
+    RUN_TEST(csharp_import_global_qualified_rows);
     RUN_TEST(csharp_import_empty_rows);
     RUN_TEST(csharp_import_long_path_rows);
     RUN_TEST(php_import_table);          /* use-forms likely RED at extraction; require forms TBD */

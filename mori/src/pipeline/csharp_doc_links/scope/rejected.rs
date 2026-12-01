@@ -28,10 +28,7 @@ fn rejected_names(scope: &[u8]) -> impl Iterator<Item = &[u8]> {
         .filter(|name| scope_name(name))
 }
 
-fn marked_rejected(scope: &[u8]) -> bool {
-    let Some(records) = scope.strip_prefix(MARKER) else {
-        return false;
-    };
+fn valid_records(records: &[u8]) -> bool {
     records.split_inclusive(|&byte| byte == b'\n').all(|line| {
         line.strip_prefix(b"Q\t")
             .and_then(|name| name.strip_suffix(b"\n"))
@@ -40,9 +37,18 @@ fn marked_rejected(scope: &[u8]) -> bool {
 }
 
 pub(super) unsafe fn is_rejected_scope(scope: *const c_char) -> bool {
-    // SAFETY: A non-null scope is a C string supplied by the index.
-    !scope.is_null()
-        && marked_rejected(unsafe { CStr::from_ptr(scope) }.to_bytes())
+    if scope.is_null() {
+        return false;
+    }
+    // SAFETY: The scope is NUL-terminated. Every marker byte is nonzero,
+    // so a mismatch stops the walk at or before the terminator.
+    if !MARKER.iter().enumerate().all(|(i, &byte)| unsafe {
+        scope.add(i).cast::<u8>().read() == byte
+    }) {
+        return false;
+    }
+    let records = unsafe { CStr::from_ptr(scope.add(MARKER.len())) };
+    valid_records(records.to_bytes())
 }
 
 #[unsafe(no_mangle)]

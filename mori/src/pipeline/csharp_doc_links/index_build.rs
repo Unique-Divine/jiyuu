@@ -3,7 +3,7 @@
 mod nodes;
 mod tables;
 
-use super::{entities::Entity, units::Unit};
+use super::{entities::Entity, units::{MsbuildTotals, Unit}};
 use crate::ffi_output;
 use std::ffi::{CStr, c_char, c_int, c_uint, c_void};
 use std::fmt::Display;
@@ -177,13 +177,6 @@ unsafe extern "C" fn mori_cs_doclink_log_build_failure(
             ptr::null::<c_char>(),
         );
     }
-}
-
-#[repr(C)]
-#[derive(Default)]
-struct MsbuildTotals {
-    unevaluable: c_int,
-    outside: c_int,
 }
 
 type Step = unsafe extern "C" fn(*mut c_void) -> bool;
