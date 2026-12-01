@@ -3337,6 +3337,7 @@ TEST(jlsp_call_edge_regression) {
             float confidence;
             const char *reason;
             CBMResolvedKind kind;
+            const char *site;
         } calls[2];
     } cases[] = {
         {.source = ""},
@@ -3391,8 +3392,10 @@ TEST(jlsp_call_edge_regression) {
          .calls = {{.callee = "absent", .strategy = "lsp_unresolved", .reason = "this_no_match"},
                    {.callee = "absent", .strategy = "lsp_unresolved", .reason = "super_no_match"}}},
         {.source = "class Subject { void run() { new Target().hit(); } }", .call_count = 2,
-         .calls = {{.callee = "fixture.Target.hit", .strategy = "lsp_type_dispatch", .confidence = 0.95f},
-                   {.callee = "fixture.Target.Target", .strategy = "lsp_constructor", .confidence = 0.95f}}},
+         .calls = {{.callee = "fixture.Target.hit", .strategy = "lsp_type_dispatch",
+                    .confidence = 0.95f, .site = "new Target().hit()"},
+                   {.callee = "fixture.Target.Target", .strategy = "lsp_constructor",
+                    .confidence = 0.95f, .site = "new Target()"}}},
         {.source = "class Subject { void run() { new Bare(); } }", .call_count = 1,
          .calls = {{.callee = "fixture.Bare", .strategy = "lsp_constructor_synth", .confidence = 0.85f}}},
         {.source = "class Subject { void run() { Runnable r = KnownLib::hit; } }", .call_count = 1,
@@ -3425,6 +3428,14 @@ TEST(jlsp_call_edge_regression) {
         }
         for (int j = 0; j < output.count && j < cases[i].call_count; j++) {
             const CBMResolvedCall *call = &output.items[j];
+            if (cases[i].calls[j].site) {
+                const char *site = strstr(source, cases[i].calls[j].site);
+                ASSERT_NOT_NULL(site);
+                ASSERT_STR_EQ("fixture.Main.Subject.run", call->caller_qn);
+                ASSERT_EQ((uint32_t)(site - source), call->site_start_byte);
+                ASSERT_EQ(call->site_start_byte + strlen(cases[i].calls[j].site),
+                          call->site_end_byte);
+            }
             if (!jlsp_equal_optional_text(call->callee_qn, cases[i].calls[j].callee) ||
                 !jlsp_equal_optional_text(call->strategy, cases[i].calls[j].strategy) ||
                 !jlsp_equal_optional_text(call->reason, cases[i].calls[j].reason) ||
@@ -3820,6 +3831,7 @@ TEST(jlsp_method_reference_regression) {
         java_lsp_init(&ctx, &arena, source, (int)len, &registry, "fixture", "fixture.Main", &output);
         java_lsp_process_file(&ctx, root);
         int found = 0;
+        const char *site_cursor = source;
         for (int j = 0; j < output.count; j++) {
             const CBMResolvedCall *call = &output.items[j];
             if (call->kind != CBM_RESOLVED_CALL_REFERENCE)
@@ -3829,6 +3841,12 @@ TEST(jlsp_method_reference_regression) {
                 continue;
             const char *site = cases[i].references[k].site;
             size_t site_len = strlen(site);
+            const char *expected_site = NULL;
+            if (cases[i].reference_count > 1) {
+                expected_site = strstr(site_cursor, site);
+                ASSERT_NOT_NULL(expected_site);
+                site_cursor = expected_site + site_len;
+            }
             float confidence = cases[i].references[k].reason ? 0.0f : 0.90f;
             if (!jlsp_equal_optional_text(call->caller_qn, "fixture.Main.Subject.run") ||
                 !jlsp_equal_optional_text(call->callee_qn, cases[i].references[k].callee) ||
@@ -3837,6 +3855,7 @@ TEST(jlsp_method_reference_regression) {
                 call->confidence != confidence || call->callee_sig ||
                 call->source_origin != CBM_SOURCE_ORIGIN_RAW || call->site_end_byte > len ||
                 call->site_end_byte < call->site_start_byte ||
+                (expected_site && call->site_start_byte != (uint32_t)(expected_site - source)) ||
                 call->site_end_byte - call->site_start_byte != site_len ||
                 memcmp(source + call->site_start_byte, site, site_len) != 0) {
                 printf("\n  Java method reference case %zu, row %d differed "
@@ -5463,17 +5482,20 @@ TEST(jlsp_shared_registry_regression) {
                        i, output.count, want);
                 failed++;
             }
+            const char *site_cursor = source;
             for (int j = 0; j < want && j < output.count; j++) {
                 const CBMResolvedCall *call = &output.items[j];
+                const char *expected_site = strstr(site_cursor, sites[j]);
+                ASSERT_NOT_NULL(expected_site);
+                site_cursor = expected_site + strlen(sites[j]);
                 if (!jlsp_equal_optional_text(call->caller_qn, "fixture.Main.run") ||
                     !jlsp_equal_optional_text(call->callee_qn, callees[j]) ||
                     !jlsp_equal_optional_text(call->strategy, "lsp_type_dispatch") ||
                     call->confidence != 0.95f || call->reason || call->callee_sig ||
                     call->kind != CBM_RESOLVED_INVOCATION ||
                     call->source_origin != CBM_SOURCE_ORIGIN_RAW ||
-                    call->site_end_byte > len || call->site_end_byte < call->site_start_byte ||
-                    call->site_end_byte - call->site_start_byte != strlen(sites[j]) ||
-                    memcmp(source + call->site_start_byte, sites[j], strlen(sites[j])) != 0) {
+                    call->site_start_byte != (uint32_t)(expected_site - source) ||
+                    call->site_end_byte != (uint32_t)(site_cursor - source)) {
                     printf("\n  Java shared-registry case %zu call %d differed (%s)\n",
                            i, j, call->callee_qn ? call->callee_qn : "(null)");
                     failed++;
