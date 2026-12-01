@@ -552,6 +552,25 @@ cbm_sem_corpus_t *cbm_sem_corpus_new(void) {
     return c;
 }
 
+static bool corpus_reserve_docs(cbm_sem_corpus_t *corpus, int capacity) {
+    int **ids = cbm_realloc(CBM_MEM_CLASS_SEMANTIC, corpus->doc_token_ids,
+                             (size_t)capacity * sizeof(*ids));
+    if (!ids) {
+        return false;
+    }
+    /* The first realloc can move its array even when the second fails.
+     * The count and shared capacity still describe the old usable range. */
+    corpus->doc_token_ids = ids;
+    int *counts = cbm_realloc(CBM_MEM_CLASS_SEMANTIC, corpus->doc_token_counts,
+                               (size_t)capacity * sizeof(*counts));
+    if (!counts) {
+        return false;
+    }
+    corpus->doc_token_counts = counts;
+    corpus->doc_cap = capacity;
+    return true;
+}
+
 void cbm_sem_corpus_add_doc(cbm_sem_corpus_t *corpus, const char **tokens, int count) {
     if (!corpus || !tokens || count <= 0) {
         return;
@@ -560,18 +579,9 @@ void cbm_sem_corpus_add_doc(cbm_sem_corpus_t *corpus, const char **tokens, int c
     if (corpus->doc_count >= corpus->doc_cap) {
         int new_cap =
             corpus->doc_cap < DOC_TOKENS_INIT ? DOC_TOKENS_INIT : corpus->doc_cap * PAIR_LEN;
-        int **grown_ids = cbm_realloc(CBM_MEM_CLASS_SEMANTIC, corpus->doc_token_ids,
-                                      (size_t)new_cap * sizeof(int *));
-        int *grown_counts = cbm_realloc(CBM_MEM_CLASS_SEMANTIC, corpus->doc_token_counts,
-                                        (size_t)new_cap * sizeof(int));
-        if (!grown_ids || !grown_counts) {
-            cbm_free(CBM_MEM_CLASS_SEMANTIC, grown_ids);
-            cbm_free(CBM_MEM_CLASS_SEMANTIC, grown_counts);
+        if (!corpus_reserve_docs(corpus, new_cap)) {
             return;
         }
-        corpus->doc_token_ids = grown_ids;
-        corpus->doc_token_counts = grown_counts;
-        corpus->doc_cap = new_cap;
     }
     int doc_idx = corpus->doc_count++;
     corpus->doc_token_ids[doc_idx] = cbm_alloc(CBM_MEM_CLASS_SEMANTIC, (size_t)count * sizeof(int));
@@ -718,20 +728,9 @@ void cbm_sem_corpus_add_docs_batch(cbm_sem_corpus_t *corpus, char **all_tokens,
 
     /* Phase A (SEQUENTIAL): Build token_map and allocate doc arrays.
      * Hash table mutation can't be parallelized; strdup+insert is the cost. */
-    if (corpus->doc_cap < corpus->doc_count + doc_count) {
-        int new_cap = corpus->doc_count + doc_count;
-        int **grown_ids = cbm_realloc(CBM_MEM_CLASS_SEMANTIC, corpus->doc_token_ids,
-                                      (size_t)new_cap * sizeof(int *));
-        int *grown_counts = cbm_realloc(CBM_MEM_CLASS_SEMANTIC, corpus->doc_token_counts,
-                                        (size_t)new_cap * sizeof(int));
-        if (!grown_ids || !grown_counts) {
-            cbm_free(CBM_MEM_CLASS_SEMANTIC, grown_ids);
-            cbm_free(CBM_MEM_CLASS_SEMANTIC, grown_counts);
-            return;
-        }
-        corpus->doc_token_ids = grown_ids;
-        corpus->doc_token_counts = grown_counts;
-        corpus->doc_cap = new_cap;
+    int needed = corpus->doc_count + doc_count;
+    if (corpus->doc_cap < needed && !corpus_reserve_docs(corpus, needed)) {
+        return;
     }
     int base_doc = corpus->doc_count;
     corpus->doc_count += doc_count;

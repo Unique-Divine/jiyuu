@@ -7,7 +7,7 @@ default_suites := (
     " edge_structural importance" +
     " configlink config_passes" +
     " git_passes" +
-    " doc_links_md"
+    " doc_links_md doc_mentions_msbuild doc_mentions_perl semantic"
 )
 
 # Install the pinned grammars (--from <archive> for a local file, --force).
