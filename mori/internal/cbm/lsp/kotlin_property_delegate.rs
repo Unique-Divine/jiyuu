@@ -93,13 +93,15 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_register_property_delegate(
             return;
         }
         let getter = method_qn(ctx, class, c"getValue");
-        let text = cbm_kotlin_type_node_text(ctx, property.as_raw());
-        let setter = if !text.is_null()
-            && CStr::from_ptr(text)
-                .to_bytes()
-                .windows(4)
-                .any(|s| s == b"var ")
-        {
+        let mutable = property
+            .indexed_children()
+            .find(|child| child.kind() == c"binding_pattern_kind")
+            .is_some_and(|binding| {
+                binding
+                    .indexed_children()
+                    .any(|child| child.kind() == c"var")
+            });
+        let setter = if mutable {
             method_qn(ctx, class, c"setValue")
         } else {
             ptr::null()

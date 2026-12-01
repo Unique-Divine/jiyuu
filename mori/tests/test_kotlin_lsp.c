@@ -3320,7 +3320,8 @@ TEST(ktlsp_property_delegate_regression) {
          "demo.Explicit", "demo.Explicit", true, true},
         {"val item = seed\n", "val item = seed", NULL, NULL, false, false},
         {"var item by unknown\n", "var item by unknown", NULL, NULL, false, false},
-        {"val /* var */ item by seed\n", "val /* var */ item by seed", NULL, NULL, true, true},
+        {"val /* var */ item by seed\n", "val /* var */ item by seed", NULL, NULL, true, false},
+        {"var /* val */ item by seed\n", "var /* val */ item by seed", NULL, NULL, true, true},
     };
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
