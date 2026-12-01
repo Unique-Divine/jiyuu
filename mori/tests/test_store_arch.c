@@ -1879,6 +1879,48 @@ TEST(leiden_tied_partition) {
     return check_leiden_generated_partition(nodes, 4, reversed, 4, backward);
 }
 
+TEST(leiden_store_sized_partition) {
+    enum {
+        CLIQUE_COUNT = 80,
+        CLIQUE_SIZE = 4,
+        NODE_COUNT = CLIQUE_COUNT * CLIQUE_SIZE,
+        EDGES_PER_CLIQUE = CLIQUE_SIZE * (CLIQUE_SIZE - 1) / 2 + 2,
+    };
+    int64_t nodes[NODE_COUNT];
+    cbm_louvain_edge_t edges[CLIQUE_COUNT * EDGES_PER_CLIQUE];
+    for (int i = 0; i < NODE_COUNT; i++) {
+        nodes[i] = 1001 + (i * 137) % NODE_COUNT;
+    }
+
+    int edge_count = 0;
+    for (int clique = 0; clique < CLIQUE_COUNT; clique++) {
+        int start = clique * CLIQUE_SIZE;
+        for (int i = 0; i < CLIQUE_SIZE; i++) {
+            for (int j = i + 1; j < CLIQUE_SIZE; j++) {
+                edges[edge_count++] = (cbm_louvain_edge_t){nodes[start + i], nodes[start + j]};
+            }
+        }
+        /* Repeat an internal edge in reverse and link the cliques in a ring. */
+        edges[edge_count++] = (cbm_louvain_edge_t){nodes[start + 1], nodes[start]};
+        int next = ((clique + 1) % CLIQUE_COUNT) * CLIQUE_SIZE;
+        edges[edge_count++] = (cbm_louvain_edge_t){nodes[start], nodes[next]};
+    }
+
+    /* C at 2be4e72d coarsened 320 nodes to 80, 40, then 20.
+     * Each clique stayed intact. The first two and last two cliques share a community. */
+    const int expected_cliques[] = {
+        0,  0,  1,  1,  1,  1,  2,  2,  2,  2,  3,  3,  3,  3,  4,  4,  4,  4,  5,  5,
+        5,  5,  6,  6,  6,  6,  7,  7,  7,  7,  8,  8,  8,  8,  9,  9,  9,  9,  10, 10,
+        10, 10, 11, 11, 11, 11, 12, 12, 12, 12, 13, 13, 13, 13, 14, 14, 14, 14, 15, 15,
+        15, 15, 16, 16, 16, 16, 17, 17, 17, 17, 18, 18, 18, 18, 19, 19, 19, 19, 0,  0,
+    };
+    int expected[NODE_COUNT];
+    for (int i = 0; i < NODE_COUNT; i++) {
+        expected[i] = expected_cliques[i / CLIQUE_SIZE];
+    }
+    return check_leiden_generated_partition(nodes, NODE_COUNT, edges, edge_count, expected);
+}
+
 /* get_architecture "clusters" aspect: Leiden communities surfaced compactly. */
 TEST(arch_clusters_basic) {
     cbm_store_t *s = cbm_store_open_memory();
@@ -2159,6 +2201,7 @@ SUITE(store_arch) {
     RUN_TEST(leiden_disconnected_partition);
     RUN_TEST(leiden_singleton_partition);
     RUN_TEST(leiden_tied_partition);
+    RUN_TEST(leiden_store_sized_partition);
     RUN_TEST(arch_clusters_basic);
 
     /* Helpers */

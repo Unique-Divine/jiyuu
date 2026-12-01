@@ -16,6 +16,10 @@ order and paths.
 For requests to flatten tabs or put one agent per tab, use the tested local
 command described in [local-machine.md](local-machine.md#flatten-agent-tabs).
 
+For requests to prepare existing chats for a phone, follow
+[Prepare Tabs for Mobile](mobile-layout.md) to choose a chat limit and
+preserve the user's focus.
+
 Start configuration questions with the commented managed file
 `$DOTFILES/herdr-cfg/config.toml`. It backs
 `~/.config/herdr/config.toml` and documents the user's intentional overrides.

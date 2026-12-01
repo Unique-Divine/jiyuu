@@ -3,10 +3,21 @@ use crate::native_parser::{
     RawTree, ts_parser_delete, ts_parser_new, ts_parser_parse_string,
     ts_parser_set_language, ts_tree_delete,
 };
+use crate::native_type_registry::{Arena, cbm_arena_alloc};
 use std::ptr::{NonNull, null, null_mut};
 
 unsafe extern "C" {
+    fn cbm_result_alloc() -> *mut ExtractResult;
+    fn cbm_free_result(result: *mut ExtractResult);
+    fn cbm_arena_init(arena: *mut Arena);
+    fn cbm_arena_rewind(arena: *mut Arena);
     fn ts_tree_root_node(tree: *const RawTree) -> RawNode;
+}
+
+// The result starts with its arena (CBMFileResult in cbm.h).
+#[repr(C)]
+struct ExtractResult {
+    _opaque: [u8; 0],
 }
 
 struct Tree(NonNull<RawTree>);
@@ -158,6 +169,52 @@ fn node_text_handles_empty_spans_and_closed_arenas() {
                 .is_null()
         );
     }
+}
+
+#[test]
+fn node_text_copies_multibyte_span_and_terminator_to_live_arena() {
+    let source = c"[a, β, c]";
+    let tree = Tree::python(source.to_bytes());
+    // SAFETY: The tree and source stay live. The C allocator owns the
+    // result whose first field is the arena and frees both at the end.
+    let text = unsafe {
+        let expression =
+            tree.root().child_of_kind(c"expression_statement").unwrap();
+        let list = expression.child_of_kind(c"list").unwrap();
+        let mut identifiers = [RawNode::NULL; 2];
+        assert_eq!(
+            cbm_find_children_by_kind(
+                list,
+                c"identifier".as_ptr(),
+                identifiers.as_mut_ptr(),
+                2,
+            ),
+            2,
+        );
+        let result = cbm_result_alloc();
+        assert!(!result.is_null());
+        let arena = result.cast();
+        cbm_arena_init(arena);
+        // Leave nonzero bytes in the next allocation so a missing
+        // terminator fails regardless of the allocator's prior contents.
+        let initial = cbm_arena_alloc(arena, 3).cast::<u8>();
+        assert!(!initial.is_null());
+        initial.write_bytes(b'x', 3);
+        cbm_arena_rewind(arena);
+
+        let copied =
+            cbm_node_text(arena.cast(), identifiers[1], source.as_ptr());
+        let text = NonNull::new(copied).map(|copied| {
+            assert_eq!(copied.as_ptr().cast::<u8>(), initial);
+            copied.as_ptr().cast::<[u8; 3]>().read()
+        });
+        cbm_free_result(result);
+        text
+    };
+    assert_eq!(
+        text.as_ref().map(<[u8; 3]>::as_slice),
+        Some("β\0".as_bytes())
+    );
 }
 
 #[test]

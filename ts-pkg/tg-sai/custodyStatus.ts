@@ -100,6 +100,7 @@ export type StatusLog = (
  */
 export class CustodyStatusReporter {
   private lastKey: string | null = null
+  private lastDeliveredKey: string | null = null
   private lastSentMs = -Infinity
   private lastUnknownLogMs = -Infinity
   private readonly intervalMs: number
@@ -150,6 +151,26 @@ export class CustodyStatusReporter {
     }
     this.lastKey = key
     this.lastSentMs = nowMs
+    const previous = JSON.parse(this.lastDeliveredKey ?? "{}") as Record<
+      string,
+      unknown
+    >
+    const current = JSON.parse(key) as Record<string, unknown>
+    const changed = Object.fromEntries(
+      Object.keys({ ...previous, ...current })
+        .filter(
+          (field) =>
+            JSON.stringify(previous[field]) !== JSON.stringify(current[field]),
+        )
+        .map((field) => [field, true]),
+    )
+    const heartbeat = key === this.lastDeliveredKey
+    this.lastDeliveredKey = key
+    this.log("info", "custody status sent", {
+      observedAtMs: nowMs,
+      heartbeat,
+      changed,
+    })
     return true
   }
 

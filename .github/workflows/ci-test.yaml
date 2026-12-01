@@ -38,7 +38,7 @@ jobs:
       jiyuu_mori: ${{ github.event_name == 'workflow_dispatch' || steps.paths.outputs.jiyuu_mori == 'true' }}
       mori_linked: ${{ github.event_name == 'workflow_dispatch' || steps.paths.outputs.mori_linked == 'true' }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Detect changed projects
@@ -173,7 +173,7 @@ jobs:
       - name: Unaffected project
         if: needs.changes.outputs.typescript != 'true'
         run: echo "No relevant changes; check completed successfully."
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: needs.changes.outputs.typescript == 'true'
         with:
           persist-credentials: false
@@ -208,7 +208,7 @@ jobs:
       - name: Unaffected project
         if: needs.changes.outputs.mdtoc != 'true'
         run: echo "No relevant changes; check completed successfully."
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: needs.changes.outputs.mdtoc == 'true'
         with:
           persist-credentials: false
@@ -233,7 +233,7 @@ jobs:
       - name: Unaffected tools
         if: needs.changes.outputs.ctxcat != 'true' && needs.changes.outputs.gocovmerge != 'true'
         run: echo "No relevant changes; check completed successfully."
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: needs.changes.outputs.ctxcat == 'true' || needs.changes.outputs.gocovmerge == 'true'
         with:
           persist-credentials: false
@@ -258,7 +258,7 @@ jobs:
       - name: Unaffected project
         if: needs.changes.outputs.tmux_watch != 'true'
         run: echo "No relevant changes; check completed successfully."
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: needs.changes.outputs.tmux_watch == 'true'
         with:
           persist-credentials: false
@@ -285,7 +285,7 @@ jobs:
     steps:
       - if: needs.changes.outputs.evolve_sqlite != 'true'
         run: echo "No relevant changes; check completed successfully."
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: needs.changes.outputs.evolve_sqlite == 'true'
         with:
           persist-credentials: false
@@ -304,7 +304,7 @@ jobs:
     steps:
       - if: needs.changes.outputs.jiyuu_abi != 'true'
         run: echo "No relevant changes; check completed successfully."
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: needs.changes.outputs.jiyuu_abi == 'true'
         with:
           persist-credentials: false
@@ -324,7 +324,7 @@ jobs:
       - name: Unaffected project
         if: needs.changes.outputs.gh_rev != 'true'
         run: echo "No relevant changes; check completed successfully."
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: needs.changes.outputs.gh_rev == 'true'
         with:
           persist-credentials: false
@@ -350,7 +350,7 @@ jobs:
         if: needs.changes.outputs.discord != 'true'
         run: echo "No relevant changes; check completed successfully."
         working-directory: ${{ runner.temp }}
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: needs.changes.outputs.discord == 'true'
         with:
           persist-credentials: false
@@ -383,7 +383,7 @@ jobs:
         if: needs.changes.outputs.slack != 'true'
         run: echo "No relevant changes; check completed successfully."
         working-directory: ${{ runner.temp }}
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: needs.changes.outputs.slack == 'true'
         with:
           persist-credentials: false
@@ -413,7 +413,7 @@ jobs:
         if: needs.changes.outputs.telegram != 'true'
         run: echo "No relevant changes; check completed successfully."
         working-directory: ${{ runner.temp }}
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: needs.changes.outputs.telegram == 'true'
         with:
           persist-credentials: false
@@ -452,7 +452,7 @@ jobs:
       - name: Unaffected project
         if: needs.changes.outputs.mcp_manifest != 'true'
         run: echo "No relevant changes; check completed successfully."
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: needs.changes.outputs.mcp_manifest == 'true'
         with:
           persist-credentials: false
@@ -492,7 +492,7 @@ jobs:
             report_recipe: py-typecheck-report
             filter: python_tg
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
         if: needs.changes.outputs[matrix.filter] == 'true'
@@ -553,7 +553,7 @@ jobs:
       - name: Unaffected project
         if: needs.changes.outputs.mori != 'true'
         run: echo "No relevant changes; check completed successfully."
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: needs.changes.outputs.mori == 'true'
         with:
           persist-credentials: false
@@ -688,7 +688,7 @@ jobs:
       - name: Unaffected project
         if: needs.changes.outputs.jiyuu_mori != 'true'
         run: echo "No relevant changes; check completed successfully."
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: needs.changes.outputs.jiyuu_mori == 'true'
         with:
           persist-credentials: false
@@ -746,7 +746,7 @@ jobs:
       - name: Unaffected project
         if: needs.changes.outputs.mori_linked != 'true'
         run: echo "No relevant changes; check completed successfully."
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: needs.changes.outputs.mori_linked == 'true'
         with:
           persist-credentials: false
@@ -913,7 +913,7 @@ jobs:
       run:
         working-directory: ts-pkg/tg-sai
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install bun
@@ -975,7 +975,7 @@ jobs:
       run:
         working-directory: mcp/discord
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install bun
@@ -1037,7 +1037,7 @@ jobs:
       run:
         working-directory: mcp/slack
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install bun
@@ -1100,7 +1100,7 @@ jobs:
       run:
         working-directory: mcp/telegram
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Set up uv
@@ -1153,7 +1153,7 @@ jobs:
       run:
         working-directory: ts-pkg/jiyuu
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install bun
@@ -1215,7 +1215,7 @@ jobs:
       run:
         working-directory: ts-pkg/bash
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install bun

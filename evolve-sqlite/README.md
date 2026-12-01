@@ -279,6 +279,36 @@ Derived SQL does not repair unreported drift automatically. Verify the complete
 expected schema and source rows before committing. Original legacy history
 still requires its own preservation check.
 
+## Test Every Upgrade Path
+
+Use struct `testing::UpgradePaths` in an adopter's integration tests. Save
+a fixture database for each earlier migration and pass them in migration
+order. The helper builds a fresh temporary database, copies each saved
+fixture with the backup API, and upgrades each copy through the ordinary
+migration engine. Every path must reach the schema from the checked-in
+`schema.sql` file and pass the migration checksum checks.
+
+```rust,ignore
+let expected = Schema::from_sql(include_str!("schema.sql"))?;
+UpgradePaths {
+    spec,
+    schema: &expected,
+    snapshots: &[Path::new("fixtures/01.sqlite"), Path::new("fixtures/02.sqlite")],
+    rebuilds: &rebuilds,
+    derived: &derived,
+}
+.check(capture_rows, |conn, before| match before {
+    Some(rows) => verify_preserved_rows(conn, rows),
+    None => verify_initial_rows(conn),
+})?;
+```
+
+This example assumes the current spec has three migrations. The capture
+callback reads adopter data from each copy before upgrading. The verifier
+compares it with the final data and checks initial data on the fresh path.
+Errors identify the affected fixture and retain the underlying migration
+error. The helper removes its temporary destinations after the test.
+
 ## Check the Crate
 
 From the crate directory, run command `just check` for formatting, Clippy, and
