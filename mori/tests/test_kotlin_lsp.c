@@ -2931,6 +2931,7 @@ TEST(ktlsp_assignment_alias_regression) {
             ASSERT_EQ(offset + (reference ? 2u : 0u), actual->site_start_byte);
             ASSERT_EQ(offset + strlen(site), actual->site_end_byte);
             ASSERT_NULL(actual->callee_sig);
+            ASSERT_NULL(actual->reason);
             ASSERT_EQ(CBM_SOURCE_ORIGIN_RAW, actual->source_origin);
         }
         ts_tree_delete(tree);
