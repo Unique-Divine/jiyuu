@@ -1986,8 +1986,7 @@ TEST(golsp_cross_publication_copy_failure_keeps_original_rows) {
     ASSERT_NOT_NULL(result);
     CBMResolvedCallArray original = result->resolved_calls;
     ASSERT_EQ(original.count, 2);
-    CBMResolvedCall original_rows[2];
-    memcpy(original_rows, original.items, sizeof(original_rows));
+    const CBMResolvedCall first_unresolved = original.items[0];
     char *target = cbm_arena_sprintf(&result->arena, "%s.Other", result->module_qn);
     ASSERT_NOT_NULL(target);
     CBMLSPDef definition = {.qualified_name = target,
@@ -2004,10 +2003,17 @@ TEST(golsp_cross_publication_copy_failure_keeps_original_rows) {
     CBMResolvedCallArray metadata = {0};
     ASSERT_EQ(cbm_go_stage_cross_metadata(result, registries.go, NULL, NULL, 0, NULL, &metadata),
               CBM_GO_RESOLVE_COMPLETE);
-    ASSERT_GT(metadata.count, original.count);
+    ASSERT_EQ(metadata.count, 4);
 
     const CBMCrossLspRegistries *routes[] = {NULL, &registries};
     for (size_t i = 0; i < sizeof(routes) / sizeof(routes[0]); i++) {
+        const bool prebuilt = routes[i] != NULL;
+        // Make the first fallback copy replace an existing key.
+        if (!prebuilt)
+            original.items[0] = metadata.items[original.count];
+        CBMResolvedCall original_rows[2];
+        memcpy(original_rows, original.items, sizeof(original_rows));
+
         cbm_pxc_test_go_copy_fail_after(1);
         cbm_pxc_dispatch_file(CBM_LANG_GO, result, source, (int)sizeof(source) - 1, "app.go",
                               result->module_qn, routes[i], NULL, &definition, 1, NULL, NULL, 0,
@@ -2026,8 +2032,24 @@ TEST(golsp_cross_publication_copy_failure_keeps_original_rows) {
                               result->module_qn, routes[i], NULL, &definition, 1, NULL, NULL, 0,
                               NULL, NULL);
         ASSERT_FALSE(result->has_error);
-        ASSERT_GT(result->resolved_calls.count, original.count);
-        ASSERT_GTE(find_resolved_arr_confident(&result->resolved_calls, "Run", "Other"), 0);
+        const int resolved_rows[] = {prebuilt ? 2 : 0, prebuilt ? 3 : 2};
+        ASSERT_EQ(result->resolved_calls.count, resolved_rows[1] + 1);
+        static const char call[] = "Other()";
+        const char *site = source;
+        for (int j = 0; j < original.count; j++) {
+            site = strstr(site, call);
+            ASSERT_NOT_NULL(site);
+            const CBMResolvedCall *row = &result->resolved_calls.items[resolved_rows[j]];
+            ASSERT_STR_EQ(row->caller_qn, original_rows[j].caller_qn);
+            ASSERT_STR_EQ(row->callee_qn, target);
+            ASSERT_STR_EQ(row->strategy, "lsp_direct");
+            ASSERT_TRUE(row->confidence == 0.95f);
+            uint32_t start = (uint32_t)(site - source);
+            ASSERT_EQ(row->site_start_byte, start);
+            ASSERT_EQ(row->site_end_byte, start + sizeof(call) - 1);
+            site += sizeof(call) - 1;
+        }
+        original.items[0] = first_unresolved;
         result->resolved_calls = original;
     }
     cbm_arena_destroy(&project);
