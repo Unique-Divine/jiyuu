@@ -18120,10 +18120,15 @@ TEST(clsp_operator_candidates_and_occurrences) {
 extern void cbm_c_lsp_test_add_pending_template_call(CLSPContext *, const char *, const char *,
                                                      const char *);
 extern const CBMType **cbm_c_lsp_test_call_argument_types(CLSPContext *, TSNode, int *);
+extern const CBMType **cbm_c_lsp_test_call_argument_types_legacy(CLSPContext *, TSNode, int *);
 extern void cbm_c_lsp_test_resolve_pending_template_calls(CLSPContext *, const CBMRegisteredFunc *,
                                                           const CBMType **, int);
+extern void cbm_c_lsp_test_resolve_pending_template_calls_legacy(
+    CLSPContext *, const CBMRegisteredFunc *, const CBMType **, int);
 
-TEST(clsp_template_call_order_and_argument_types) {
+static int check_clsp_template_call(
+    const CBMType **(*extract)(CLSPContext *, TSNode, int *),
+    void (*replay)(CLSPContext *, const CBMRegisteredFunc *, const CBMType **, int)) {
     const char source[] = "int probe = instantiate(first, second, first); int empty = instantiate();";
     TSTree *tree = parse_clsp_type_declarations(source);
     ASSERT_NOT_NULL(tree);
@@ -18155,9 +18160,9 @@ TEST(clsp_template_call_order_and_argument_types) {
     cbm_scope_bind(ctx.current_scope, "first", first);
     cbm_scope_bind(ctx.current_scope, "second", second);
     int count = -1;
-    ASSERT_NULL(cbm_c_lsp_test_call_argument_types(&ctx, empty_call, &count));
+    ASSERT_NULL(extract(&ctx, empty_call, &count));
     ASSERT_EQ(count, 0);
-    const CBMType **args = cbm_c_lsp_test_call_argument_types(&ctx, call, &count);
+    const CBMType **args = extract(&ctx, call, &count);
     ASSERT_NOT_NULL(args);
     ASSERT_EQ(count, 3);
     ASSERT_TRUE(args[0] == first);
@@ -18178,7 +18183,7 @@ TEST(clsp_template_call_order_and_argument_types) {
     cbm_c_lsp_test_add_pending_template_call(&ctx, "mod.instantiate", "T", "draw");
     cbm_c_lsp_test_add_pending_template_call(&ctx, "mod.instantiate", "T", "missing");
     cbm_c_lsp_test_add_pending_template_call(&ctx, "mod.instantiate", "T", "finish");
-    cbm_c_lsp_test_resolve_pending_template_calls(&ctx, &callee, args, count);
+    replay(&ctx, &callee, args, count);
     ASSERT_STR_EQ(ctx.enclosing_func_qn, "mod.caller");
     ASSERT_EQ(out.count, 2);
     for (int i = 0; i < out.count; i++) {
@@ -18195,6 +18200,14 @@ TEST(clsp_template_call_order_and_argument_types) {
     }
     cbm_arena_destroy(&arena);
     ts_tree_delete(tree);
+    PASS();
+}
+
+TEST(clsp_template_call_order_and_argument_types) {
+    ASSERT_EQ(check_clsp_template_call(cbm_c_lsp_test_call_argument_types_legacy,
+                                       cbm_c_lsp_test_resolve_pending_template_calls_legacy), 0);
+    ASSERT_EQ(check_clsp_template_call(cbm_c_lsp_test_call_argument_types,
+                                       cbm_c_lsp_test_resolve_pending_template_calls), 0);
     PASS();
 }
 

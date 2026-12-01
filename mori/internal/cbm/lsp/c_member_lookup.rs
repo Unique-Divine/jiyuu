@@ -21,8 +21,8 @@ use crate::ts_member_lookup::cbm_type_substitute;
 use crate::ts_relater::terminated;
 
 const MAX_LOOKUP_DEPTH: c_int = 16;
-const REFERENCE: u32 = 12;
-const RVALUE_REF: u32 = 13;
+pub(crate) const REFERENCE: u32 = 12;
+pub(crate) const RVALUE_REF: u32 = 13;
 
 type Name = *const c_char;
 type Names = *const Name;
@@ -42,13 +42,14 @@ struct MemberOwner {
     type_params: Names,
 }
 
-/// Prefix of CBMRegisteredFunc through its signature.
+/// Prefix of CBMRegisteredFunc through its template parameters.
 #[repr(C)]
 pub(crate) struct FunctionRow {
     pub(crate) qualified: Name,
     pub(crate) receiver: Name,
     pub(crate) short: Name,
     pub(crate) signature: Type,
+    pub(crate) type_params: Names,
 }
 
 /// CBMType with the alias member of its union active.

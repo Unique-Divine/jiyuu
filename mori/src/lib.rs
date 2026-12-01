@@ -1136,6 +1136,10 @@ mod c_member_lookup;
 mod c_operator_lookup;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/c_template_calls.rs"]
+mod c_template_calls;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/c_declarator_type.rs"]
 mod c_declarator_type;
 

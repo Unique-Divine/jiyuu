@@ -61,6 +61,7 @@ static bool c_process_configured_test_body(CLSPContext *ctx, TSNode scope);
 static void c_process_namespace(CLSPContext *ctx, TSNode ns_node);
 static void c_process_class(CLSPContext *ctx, TSNode class_node);
 static void c_process_body_child(CLSPContext *ctx, TSNode child);
+static const CBMType *c_eval_type_expression(CLSPContext *ctx, const TSNode *node);
 static const char *type_to_qn(const CBMType *t);
 const CBMType *c_simplify_type(CLSPContext *ctx, const CBMType *t, bool unwrap_pointer);
 const CBMType *c_eval_expr_type(CLSPContext *ctx, TSNode node);
@@ -285,10 +286,13 @@ static void c_add_pending_template_call(CLSPContext *ctx, const char *func_qn,
     ctx->pending_template_calls[i].arg_count = arg_count;
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 // Resolve pending template calls for a function being called with known arg types.
 // Deduces type params from call-site args and resolves stored method calls.
-static void c_resolve_pending_template_calls(CLSPContext *ctx, const CBMRegisteredFunc *callee,
-                                             const CBMType **call_arg_types, int call_arg_count) {
+static void c_resolve_pending_template_calls_legacy(CLSPContext *ctx,
+                                                   const CBMRegisteredFunc *callee,
+                                                   const CBMType **call_arg_types,
+                                                   int call_arg_count) {
     if (!callee || !callee->type_param_names || !call_arg_types)
         return;
 
@@ -363,8 +367,8 @@ static void c_resolve_pending_template_calls(CLSPContext *ctx, const CBMRegister
 }
 
 // --- Helper: extract call argument types for overload scoring ---
-static const CBMType **c_extract_call_arg_types(CLSPContext *ctx, TSNode call_node,
-                                                int *out_count) {
+static const CBMType **c_extract_call_arg_types_legacy(CLSPContext *ctx, TSNode call_node,
+                                                       int *out_count) {
     TSNode args = ts_node_child_by_field_name(call_node, "arguments", 9);
     if (ts_node_is_null(args)) {
         *out_count = 0;
@@ -392,6 +396,32 @@ static const CBMType **c_extract_call_arg_types(CLSPContext *ctx, TSNode call_no
     *out_count = count;
     return types;
 }
+#endif
+
+typedef struct {
+    CLSPContext *native;
+    const void *pending;
+    int pending_count;
+    const char **enclosing_func;
+    void (*emit)(CLSPContext *, const char *, const char *, float);
+} CLSPTemplateReplay;
+
+extern void cbm_rust_c_resolve_pending_template_calls(const CLSPTemplateReplay *,
+                                                        const CBMRegisteredFunc *,
+                                                        const CBMType *const *, int);
+extern const CBMType **cbm_rust_c_extract_call_arg_types(
+    CLSPContext *, CBMArena *, const CBMType *(*)(CLSPContext *, const TSNode *), TSNode, int *);
+
+static void c_resolve_pending_template_calls(CLSPContext *ctx, const CBMRegisteredFunc *callee,
+                                              const CBMType **args, int arg_count) {
+    const CLSPTemplateReplay view = {ctx, ctx->pending_template_calls, ctx->pending_tc_count,
+                                      &ctx->enclosing_func_qn, c_emit_resolved_call};
+    cbm_rust_c_resolve_pending_template_calls(&view, callee, args, arg_count);
+}
+
+static const CBMType **c_extract_call_arg_types(CLSPContext *ctx, TSNode call, int *count) {
+    return cbm_rust_c_extract_call_arg_types(ctx, ctx->arena, c_eval_type_expression, call, count);
+}
 
 #ifdef CBM_ENABLE_TEST_SEAMS
 void cbm_c_lsp_test_add_pending_template_call(CLSPContext *ctx, const char *caller,
@@ -406,6 +436,16 @@ const CBMType **cbm_c_lsp_test_call_argument_types(CLSPContext *ctx, TSNode call
 void cbm_c_lsp_test_resolve_pending_template_calls(CLSPContext *ctx, const CBMRegisteredFunc *func,
                                                     const CBMType **args, int count) {
     c_resolve_pending_template_calls(ctx, func, args, count);
+}
+
+const CBMType **cbm_c_lsp_test_call_argument_types_legacy(CLSPContext *ctx, TSNode call,
+                                                          int *count) {
+    return c_extract_call_arg_types_legacy(ctx, call, count);
+}
+
+void cbm_c_lsp_test_resolve_pending_template_calls_legacy(
+    CLSPContext *ctx, const CBMRegisteredFunc *func, const CBMType **args, int count) {
+    c_resolve_pending_template_calls_legacy(ctx, func, args, count);
 }
 #endif
 
