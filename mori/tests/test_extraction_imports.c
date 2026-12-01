@@ -457,6 +457,30 @@ TEST(es_import_commonjs_rows) {
     PASS();
 }
 
+TEST(es_import_ts_and_tsx_ordered_rows) {
+    static const CBMImport ts[] = {
+        {.module_path = "./config", .local_name = "config", .member = "config"},
+        {.module_path = "./public", .local_name = "public", .local_name_synthesized = true},
+    };
+    ASSERT_TRUE(es_import_rows("import { config } from './config';\n"
+                               "export { setup } from './public';\n",
+                               CBM_LANG_TYPESCRIPT, "entry.ts", ts,
+                               (int)(sizeof(ts) / sizeof(ts[0]))));
+
+    static const CBMImport tsx[] = {
+        {.module_path = "react", .local_name = "React", .is_default = true},
+        {.module_path = "./Button", .local_name = "Button", .is_default = true},
+        {.module_path = "./theme", .local_name = "theme", .local_name_synthesized = true},
+    };
+    ASSERT_TRUE(es_import_rows("import React from 'react';\n"
+                               "import Button from './Button';\n"
+                               "export const App = () => <Button />;\n"
+                               "export { theme } from './theme';\n",
+                               CBM_LANG_TSX, "App.tsx", tsx,
+                               (int)(sizeof(tsx) / sizeof(tsx[0]))));
+    PASS();
+}
+
 TEST(es_import_arkts_rows) {
     static const CBMImport expected[] = {
         {.module_path = "./事例", .local_name = "Thing", .is_default = true},
@@ -2060,6 +2084,7 @@ SUITE(extraction_imports) {
     RUN_TEST(es_import_static_rows);
     RUN_TEST(es_import_reexport_and_dynamic_rows);
     RUN_TEST(es_import_commonjs_rows);
+    RUN_TEST(es_import_ts_and_tsx_ordered_rows);
     RUN_TEST(es_import_arkts_rows);
     RUN_TEST(es_import_embedded_rows);
     RUN_TEST(es_import_empty_rows);
