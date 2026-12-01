@@ -5484,8 +5484,8 @@ TEST(jlsp_cross_driver_c_rows) {
         "import static fixture.Helpers.use;\n"
         "class Main {\n"
         "  void run(Child child) {\n"
-        "    child.hit();\n"
-        "    child.hit(1);\n"
+        "    child.hit().touch();\n"
+        "    child.hit(1).touch();\n"
         "    use();\n"
         "    Runnable ref = child::hit;\n"
         "    missing.hit();\n"
@@ -5499,12 +5499,21 @@ TEST(jlsp_cross_driver_c_rows) {
          .def_module_qn = "fixture", .lang = CBM_LANG_JAVA},
         {.qualified_name = "fixture.Helpers", .short_name = "Helpers", .label = "Class",
          .def_module_qn = "fixture", .lang = CBM_LANG_JAVA},
+        {.qualified_name = "fixture.NoArgResult", .short_name = "NoArgResult", .label = "Class",
+         .def_module_qn = "fixture", .lang = CBM_LANG_JAVA},
+        {.qualified_name = "fixture.IntArgResult", .short_name = "IntArgResult", .label = "Class",
+         .def_module_qn = "fixture", .lang = CBM_LANG_JAVA},
         {.qualified_name = "fixture.Base.hit", .short_name = "hit", .label = "Method",
-         .def_module_qn = "fixture", .receiver_type = "fixture.Base", .return_types = "void",
-         .lang = CBM_LANG_JAVA},
+         .def_module_qn = "fixture", .receiver_type = "fixture.Base",
+         .return_types = "fixture.NoArgResult", .lang = CBM_LANG_JAVA},
         {.qualified_name = "fixture.Base.hit", .short_name = "hit", .label = "Method",
-         .def_module_qn = "fixture", .receiver_type = "fixture.Base", .return_types = "int",
+         .def_module_qn = "fixture", .receiver_type = "fixture.Base",
+         .return_types = "fixture.IntArgResult",
          .signature_param_types = int_params, .signature_param_count = 1, .lang = CBM_LANG_JAVA},
+        {.qualified_name = "fixture.NoArgResult.touch", .short_name = "touch", .label = "Method",
+         .def_module_qn = "fixture", .receiver_type = "fixture.NoArgResult", .lang = CBM_LANG_JAVA},
+        {.qualified_name = "fixture.IntArgResult.touch", .short_name = "touch", .label = "Method",
+         .def_module_qn = "fixture", .receiver_type = "fixture.IntArgResult", .lang = CBM_LANG_JAVA},
         {.qualified_name = "fixture.Helpers.use", .short_name = "use", .label = "Method",
          .def_module_qn = "fixture", .receiver_type = "fixture.Helpers", .return_types = "void",
          .lang = CBM_LANG_JAVA},
@@ -5516,12 +5525,22 @@ TEST(jlsp_cross_driver_c_rows) {
         const char *reason;
         float confidence;
         CBMResolvedKind kind;
+        size_t prefix_len;
     } expected[] = {
-        {"child.hit()", "fixture.Base.hit", "lsp_inherited_dispatch", NULL, 0.95f, CBM_RESOLVED_INVOCATION},
-        {"child.hit(1)", "fixture.Base.hit", "lsp_inherited_dispatch", NULL, 0.95f, CBM_RESOLVED_INVOCATION},
-        {"use()", "fixture.Helpers.use", "lsp_static_import", NULL, 0.92f, CBM_RESOLVED_INVOCATION},
-        {"hit", "fixture.Base.hit", "lsp_method_ref", NULL, 0.90f, CBM_RESOLVED_CALL_REFERENCE},
-        {"missing.hit()", "hit", "lsp_unresolved", "no_receiver_type", 0.0f, CBM_RESOLVED_INVOCATION},
+        {"child.hit().touch()", "fixture.NoArgResult.touch", "lsp_type_dispatch",
+         NULL, 0.95f, CBM_RESOLVED_INVOCATION, 0},
+        {"child.hit()", "fixture.Base.hit", "lsp_inherited_dispatch",
+         NULL, 0.95f, CBM_RESOLVED_INVOCATION, 0},
+        {"child.hit(1).touch()", "fixture.IntArgResult.touch", "lsp_type_dispatch",
+         NULL, 0.95f, CBM_RESOLVED_INVOCATION, 0},
+        {"child.hit(1)", "fixture.Base.hit", "lsp_inherited_dispatch",
+         NULL, 0.95f, CBM_RESOLVED_INVOCATION, 0},
+        {"use()", "fixture.Helpers.use", "lsp_static_import",
+         NULL, 0.92f, CBM_RESOLVED_INVOCATION, 0},
+        {"child::hit", "fixture.Base.hit", "lsp_method_ref",
+         NULL, 0.90f, CBM_RESOLVED_CALL_REFERENCE, sizeof("child::") - 1},
+        {"missing.hit()", "hit", "lsp_unresolved",
+         "no_receiver_type", 0.0f, CBM_RESOLVED_INVOCATION, 0},
     };
     const int def_count = (int)(sizeof(defs) / sizeof(defs[0]));
     const int row_count = (int)(sizeof(expected) / sizeof(expected[0]));
@@ -5540,9 +5559,9 @@ TEST(jlsp_cross_driver_c_rows) {
     ASSERT_NOT_NULL(zero->signature);
     ASSERT_NOT_NULL(one->signature);
     ASSERT(cbm_type_equal(zero->signature->data.func.return_types[0],
-                          cbm_type_builtin(&arena, "void")));
+                          cbm_type_named(&arena, "fixture.NoArgResult")));
     ASSERT(cbm_type_equal(one->signature->data.func.return_types[0],
-                          cbm_type_builtin(&arena, "int")));
+                          cbm_type_named(&arena, "fixture.IntArgResult")));
     ASSERT(cbm_type_equal(one->signature->data.func.param_types[0],
                           cbm_type_builtin(&arena, "int")));
 
@@ -5555,11 +5574,9 @@ TEST(jlsp_cross_driver_c_rows) {
     if (!matches)
         printf("\n  Java cross driver returned %d overlay and %d fallback rows, expected %d each\n",
                overlay.count, fallback.count, row_count);
-    const char *cursor = source;
     for (int i = 0; i < row_count && i < overlay.count && i < fallback.count; i++) {
-        const char *site = strstr(cursor, expected[i].site);
+        const char *site = strstr(source, expected[i].site);
         ASSERT_NOT_NULL(site);
-        cursor = site + strlen(expected[i].site);
         const CBMResolvedCall row = {
             .caller_qn = "fixture.Main.run",
             .callee_qn = expected[i].callee,
@@ -5567,8 +5584,8 @@ TEST(jlsp_cross_driver_c_rows) {
             .confidence = expected[i].confidence,
             .reason = expected[i].reason,
             .kind = expected[i].kind,
-            .site_start_byte = (uint32_t)(site - source),
-            .site_end_byte = (uint32_t)(cursor - source),
+            .site_start_byte = (uint32_t)(site - source + expected[i].prefix_len),
+            .site_end_byte = (uint32_t)(site - source + strlen(expected[i].site)),
             .source_origin = CBM_SOURCE_ORIGIN_RAW,
         };
         const CBMResolvedCall *rows[] = {&overlay.items[i], &fallback.items[i]};
