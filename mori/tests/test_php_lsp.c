@@ -6048,6 +6048,7 @@ static const PHPLookupCase PHPLOOKUP_CASES[] = {
     {"module", "Child", "tag", true, "p.app.Labeled.tag"},
     {"module", "Child", "label", true, "p.app.Main.Child.label"},
     {"module", "Child", "wave", true, "lib.Provenance.wave"},
+    {"module", "Greets", "tap", true, "lib.Provenance.tap"},
     {"module", "Child", "orphan", true, NULL},
     {"module", "Child", "absent", true, NULL},
     {"module", "Middle", "greet", true, "p.app.Main.Base.greet"},
@@ -6499,8 +6500,10 @@ static int phplookup_compare_scene(const PHPLookupScene *scene) {
     static const char *middle_parents[] = {"Base", NULL};
     static const char *child_parents[] = {"Greets", "Named", "Middle", NULL};
     static const char *named_parents[] = {"Labeled", NULL};
-    static const char *greets_names[] = {"wave", "orphan", "gone", NULL};
-    static const char *greets_qns[] = {"lib.Provenance.wave", "lib.Missing.orphan", NULL, NULL};
+    static const char *greets_names[] = {"wave", "orphan", "tap", "tap", "gone", NULL};
+    static const char *greets_qns[] = {
+        "lib.Provenance.wave", "lib.Missing.orphan", NULL, "lib.Provenance.tap", NULL, NULL,
+    };
     static const char *cyc_a[] = {"CycB", NULL};
     static const char *cyc_b[] = {"p.app.Main.CycA", "CycA", NULL};
 
@@ -6525,6 +6528,7 @@ static int phplookup_compare_scene(const PHPLookupScene *scene) {
     phplookup_method(&reg, "p.app.Main.Child", "label");
     phplookup_method(outer, "p.app.Labeled", "tag");
     phplookup_method(&reg, "lib.Provenance", "wave");
+    phplookup_method(&reg, "lib.Provenance", "tap");
     phplookup_method(&reg, "p.lib.Request.Request", "validated");
     phplookup_method(&reg, "p.app.Main.CycB", "cyc");
 
