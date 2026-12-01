@@ -92,7 +92,17 @@ RustImportTable cbm_rust_import_table(RustLSPContext *ctx) {
 
 /* Look up a `use` alias and return its fully-qualified module path,
  * or NULL if absent. The returned pointer aliases into the use map. */
-static const char *rust_resolve_use(RustLSPContext *ctx, const char *local_name) {
+extern const char *cbm_rust_resolve_use(RustLSPContext *ctx, const char *local_name);
+
+int cbm_rust_use_first_row(RustLSPContext *ctx, const char *local_name);
+int cbm_rust_use_first_row(RustLSPContext *ctx, const char *local_name) {
+    return cbm_name_rows_first(&ctx->use_rows, ctx->arena, ctx->use_local_names, ctx->use_count,
+                               local_name);
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+const char *cbm_rust_resolve_use_c(RustLSPContext *ctx, const char *local_name);
+const char *cbm_rust_resolve_use_c(RustLSPContext *ctx, const char *local_name) {
     if (!ctx || !local_name) {
         return NULL;
     }
@@ -102,6 +112,7 @@ static const char *rust_resolve_use(RustLSPContext *ctx, const char *local_name)
                                 local_name);
     return i >= 0 ? ctx->use_module_paths[i] : NULL;
 }
+#endif
 
 /* Canonical trait-name index used while registries are still under
  * construction.  Every suffix of an interface QN is indexed, but a suffix is
@@ -199,7 +210,7 @@ static bool rust_path_registered_type(RustLSPContext *ctx, const char *qn) {
 }
 
 static const RustPathLookups RUST_PATH_LOOKUPS = {
-    .use_alias = rust_resolve_use,
+    .use_alias = cbm_rust_resolve_use,
     .declared_module = rust_path_declared_module,
     .registered_type = rust_path_registered_type,
 };
@@ -290,7 +301,7 @@ RustExprFunction cbm_rust_expr_function(const CBMRegisteredFunc *row) {
 }
 
 const char *cbm_rust_expr_resolve_use(RustLSPContext *ctx, const char *name) {
-    return rust_resolve_use(ctx, name);
+    return cbm_rust_resolve_use(ctx, name);
 }
 
 extern const CBMType *cbm_rust_eval_expr_type(RustLSPContext *ctx, const TSNode *node,
@@ -1182,9 +1193,9 @@ void cbm_run_rust_lsp_with_manifest(CBMArena *arena, CBMFileResult *result, cons
     }
     CBMTypeRegistry registry;
     RustLSPContext ctx;
-    const char *module = result->module_qn ? result->module_qn : "rust";
     RustLocalRun run = {
-        .run = {arena, &ctx, source, length, module, manifest, &result->resolved_calls, &result->calls},
+        .run = {arena, &ctx, source, length, result->module_qn, manifest,
+                &result->resolved_calls, &result->calls},
         .registry = &registry,
         .extraction = result,
         .import_count = result->imports.count,
@@ -1230,11 +1241,12 @@ void cbm_rust_cross_seal(CBMTypeRegistry *registry) {
     registry->read_only = true;
 }
 
-bool cbm_rust_cross_project_def(const CBMLSPDef *definitions, int index, CBMRustLSPDef *out) {
+int cbm_rust_cross_definition_language(const CBMLSPDef *definitions, int index) {
+    return definitions[index].lang;
+}
+
+void cbm_rust_cross_project_def(const CBMLSPDef *definitions, int index, CBMRustLSPDef *out) {
     const CBMLSPDef *def = &definitions[index];
-    if (def->lang != CBM_LANG_RUST) {
-        return false;
-    }
     *out = (CBMRustLSPDef){
         .qualified_name = def->qualified_name,
         .short_name = def->short_name,
@@ -1252,7 +1264,6 @@ bool cbm_rust_cross_project_def(const CBMLSPDef *definitions, int index, CBMRust
         .is_rust_impl_relation = def->is_rust_impl_relation,
         .is_abstract = def->is_abstract,
     };
-    return true;
 }
 
 void cbm_rust_cross_populate(CBMTypeRegistry *registry, CBMArena *arena,
