@@ -35,6 +35,9 @@ impl Substitution {
             let view = cbm_rust_type_view(ty);
             match view.kind {
                 TYPE_PARAM => {
+                    if view.name.is_null() {
+                        return ty;
+                    }
                     let name = CStr::from_ptr(view.name);
                     for index in 0.. {
                         let param = *self.params.add(index);

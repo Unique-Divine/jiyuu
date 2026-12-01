@@ -71,6 +71,9 @@ macro_rules! fact_fields {
             fact: FactKind,
             def_index: c_int,
             $($field: Scalar<'source>,)+
+            // The pipeline retains these tags after freeing the file arena.
+            via: Option<&'static CStr>,
+            edge: Option<&'static CStr>,
             line: c_int,
             start_line: c_int,
             end_line: c_int,
@@ -81,6 +84,8 @@ macro_rules! fact_fields {
             fact: FactKind,
             def_index: c_int,
             $($field: Text,)+
+            via: *const c_char,
+            edge: *const c_char,
             line: c_int,
             start_line: c_int,
             end_line: c_int,
@@ -92,6 +97,8 @@ macro_rules! fact_fields {
                     fact: row.fact,
                     def_index: row.def_index,
                     $($field: Text::from_optional(row.$field),)+
+                    via: row.via.map_or(ptr::null(), ffi_output::c_str),
+                    edge: row.edge.map_or(ptr::null(), ffi_output::c_str),
                     line: row.line,
                     start_line: row.start_line,
                     end_line: row.end_line,
@@ -101,8 +108,8 @@ macro_rules! fact_fields {
     };
 }
 fact_fields!(
-    kind, ns, name, via, edge, route, container, key, group, version, path,
-    selector, url, release
+    kind, ns, name, route, container, key, group, version, path, selector, url,
+    release
 );
 
 #[repr(C)]
@@ -514,8 +521,8 @@ fn kust_patches(yaml: Yaml<'_>, sequence: Node<'_>, output: &Output<'_>) {
         let base = Fact {
             fact: FactKind::Patch,
             def_index: -1,
-            via: Some(b"patch"),
-            edge: Some(b"OVERRIDE"),
+            via: Some(c"patch"),
+            edge: Some(c"OVERRIDE"),
             path,
             line: line(item),
             ..Fact::default()
@@ -549,8 +556,8 @@ fn kust_charts(yaml: Yaml<'_>, sequence: Node<'_>, output: &Output<'_>) {
         let mut row = Fact {
             fact: FactKind::Deploy,
             def_index: -1,
-            via: Some(b"kustomize"),
-            edge: Some(b"DEPLOYS"),
+            via: Some(c"kustomize"),
+            edge: Some(c"DEPLOYS"),
             line: line(item),
             ..Fact::default()
         };
@@ -899,8 +906,8 @@ impl<'source, 'output, 'context> Walker<'source, 'output, 'context> {
         kind: &[u8],
         ns: Scalar<'_>,
         name: Scalar<'_>,
-        via: &[u8],
-        edge: &[u8],
+        via: &'static CStr,
+        edge: &'static CStr,
     ) {
         let Some(name) =
             name.filter(|name| !name.is_empty() && not_template(name))
@@ -955,7 +962,7 @@ impl<'source, 'output, 'context> Walker<'source, 'output, 'context> {
                 self.fact(Fact {
                     fact: FactKind::Source,
                     name: Some(value),
-                    via: Some(b"ocirepository"),
+                    via: Some(c"ocirepository"),
                     ..Fact::default()
                 });
             }
@@ -969,7 +976,7 @@ impl<'source, 'output, 'context> Walker<'source, 'output, 'context> {
             self.fact(Fact {
                 fact: FactKind::Deploy,
                 name: Some(value),
-                via: Some(if flux { b"flux" } else { b"argo" }),
+                via: Some(if flux { c"flux" } else { c"argo" }),
                 ..Fact::default()
             });
         }
@@ -984,7 +991,7 @@ impl<'source, 'output, 'context> Walker<'source, 'output, 'context> {
         {
             for &LeafRef(pattern, kind, via) in POD_REFS {
                 if pattern == rel {
-                    self.reference(kind, None, Some(value), via, b"USAGE");
+                    self.reference(kind, None, Some(value), via, c"USAGE");
                 }
             }
             let holders: &[&[u8]] = &[
@@ -1001,7 +1008,7 @@ impl<'source, 'output, 'context> Walker<'source, 'output, 'context> {
                                 None,
                                 Some(value),
                                 via,
-                                b"USAGE",
+                                c"USAGE",
                             );
                         }
                     }
@@ -1053,7 +1060,7 @@ impl<'source, 'output, 'context> Walker<'source, 'output, 'context> {
         path: Scalar<'_>,
         namespace: Scalar<'_>,
         name: Scalar<'_>,
-        via: &[u8],
+        via: &'static CStr,
     ) {
         let host = host.filter(|host| !host.is_empty()).unwrap_or(b"*");
         let path = path.filter(|path| !path.is_empty()).unwrap_or(b"/");
@@ -1072,7 +1079,7 @@ impl<'source, 'output, 'context> Walker<'source, 'output, 'context> {
             ns: reference_namespace(namespace),
             name: name.filter(|name| not_template(name)),
             via: Some(via),
-            edge: Some(b"INFRA_MAPS"),
+            edge: Some(c"INFRA_MAPS"),
             route: Some(&route),
             ..Fact::default()
         });
@@ -1093,7 +1100,7 @@ impl<'source, 'output, 'context> Walker<'source, 'output, 'context> {
                 self.yaml.field_text(path, b"path"),
                 None,
                 name,
-                b"ingress",
+                c"ingress",
             );
         }
     }
@@ -1118,12 +1125,12 @@ impl<'source, 'output, 'context> Walker<'source, 'output, 'context> {
                 path,
                 self.yaml.field_text(backend, b"namespace"),
                 self.yaml.field_text(backend, b"name"),
-                b"httproute",
+                c"httproute",
             );
             any = true;
         }
         if !any {
-            self.route(host, path, None, None, b"httproute");
+            self.route(host, path, None, None, c"httproute");
         }
     }
 
@@ -1159,9 +1166,9 @@ impl<'source, 'output, 'context> Walker<'source, 'output, 'context> {
         }
     }
 
-    fn env_source(&self, item: Node<'_>) -> &'static [u8] {
+    fn env_source(&self, item: Node<'_>) -> &'static CStr {
         let Some(from) = self.yaml.field_pair(item, b"valueFrom") else {
-            return b"value";
+            return c"value";
         };
         let first_kind = pair_value(from).and_then(unwrap).and_then(|mapping| {
             mapping
@@ -1169,18 +1176,18 @@ impl<'source, 'output, 'context> Walker<'source, 'output, 'context> {
                 .filter(|&pair| is_pair(pair))
                 .find_map(|pair| self.yaml.key(pair))
         });
-        let kinds: &[&[u8]] = &[
-            b"configMapKeyRef",
-            b"secretKeyRef",
-            b"fieldRef",
-            b"resourceFieldRef",
-            b"fileKeyRef",
+        let kinds: &[&CStr] = &[
+            c"configMapKeyRef",
+            c"secretKeyRef",
+            c"fieldRef",
+            c"resourceFieldRef",
+            c"fileKeyRef",
         ];
         kinds
             .iter()
             .copied()
-            .find(|&kind| Some(kind) == first_kind)
-            .unwrap_or(b"valueFrom")
+            .find(|kind| Some(kind.to_bytes()) == first_kind)
+            .unwrap_or(c"valueFrom")
     }
 
     fn env_address(&self, item: Node<'_>, key: &[u8], container: Scalar<'_>) {
@@ -1219,8 +1226,8 @@ impl<'source, 'output, 'context> Walker<'source, 'output, 'context> {
                 kind: Some(b"Service"),
                 ns: (!namespace.is_empty()).then_some(namespace),
                 name: Some(service),
-                via: Some(b"env"),
-                edge: Some(b"CONNECTS_TO"),
+                via: Some(c"env"),
+                edge: Some(c"CONNECTS_TO"),
                 key: Some(key),
                 container,
                 line: line(item),
@@ -1254,7 +1261,7 @@ impl<'source, 'output, 'context> Walker<'source, 'output, 'context> {
                 fact: FactKind::Image,
                 name: Some(image),
                 container,
-                via: Some(b"container"),
+                via: Some(c"container"),
                 line: image_node.map_or(0, line),
                 start_line: start.wrapping_add(1) as c_int,
                 end_line: end.wrapping_add(1) as c_int,
@@ -1355,7 +1362,7 @@ impl<'source, 'output, 'context> Walker<'source, 'output, 'context> {
                 fact: FactKind::Deploy,
                 kind: self.helm_source,
                 name: Some(chart),
-                via: Some(b"helmrelease"),
+                via: Some(c"helmrelease"),
                 ..Fact::default()
             });
         }

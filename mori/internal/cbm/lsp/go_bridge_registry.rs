@@ -1,6 +1,5 @@
 //! Build and refine the native registry before walking a Go file.
 
-use std::collections::HashMap;
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr::{self, null, null_mut};
 use std::sync::atomic::{AtomicPtr, Ordering};
@@ -11,6 +10,9 @@ use crate::go_eval::native::{
 use crate::go_registry_ast as ast;
 use crate::go_registry_defs as defs;
 use crate::go_registry_generics as generics;
+use crate::native_hash_table::{
+    HashTable, cbm_ht_create, cbm_ht_free, cbm_ht_get, cbm_ht_set,
+};
 use crate::native_tree::RawNode;
 use crate::native_type_registry::{
     Arena, TypeRegistry, cbm_arena_alloc, cbm_registry_lookup_type,
@@ -68,18 +70,18 @@ pub(super) unsafe fn init_file_registry(
 }
 
 // Keys borrow arena-owned QNs, which stay put when native row arrays grow.
-struct FirstRows<'a> {
+struct FirstRows {
     reg: *mut TypeRegistry,
     functions: bool,
-    rows: Option<HashMap<&'a CStr, c_int>>,
+    rows: Option<*mut HashTable>,
 }
 
-impl FirstRows<'_> {
+impl FirstRows {
     fn new(reg: *mut TypeRegistry, functions: bool) -> Self {
         Self {
             reg,
             functions,
-            rows: Some(HashMap::new()),
+            rows: Some(null_mut()),
         }
     }
 
@@ -101,14 +103,22 @@ impl FirstRows<'_> {
         if name.is_null() {
             return;
         }
-        unsafe { mori_go_bridge_work() };
-        let name = unsafe { CStr::from_ptr(name) };
-        if !rows.contains_key(name) {
-            if rows.try_reserve(1).is_err() {
-                self.rows = None;
-                return;
+        // SAFETY: The table borrows stable C strings from the registry.
+        // Values encode row + 1 so a null value still means a missing key.
+        unsafe {
+            mori_go_bridge_work();
+            if rows.is_null() {
+                *rows = cbm_ht_create(0);
             }
-            rows.insert(name, row);
+            if cbm_ht_get(*rows, name).is_null() {
+                let value =
+                    ptr::without_provenance_mut::<c_void>(row as usize + 1);
+                cbm_ht_set(*rows, name, value);
+                if cbm_ht_get(*rows, name).is_null() {
+                    cbm_ht_free(*rows);
+                    self.rows = None;
+                }
+            }
         }
     }
 
@@ -119,10 +129,11 @@ impl FirstRows<'_> {
             if name.is_null() {
                 return -1;
             }
-            let name = CStr::from_ptr(name);
-            if let Some(rows) = &self.rows {
-                return rows.get(name).copied().unwrap_or(-1);
+            if let Some(rows) = self.rows {
+                let value = cbm_ht_get(rows, name).addr();
+                return (value as c_int).wrapping_sub(1);
             }
+            let name = CStr::from_ptr(name);
             for row in 0..mori_go_bridge_registry_count(self.reg, self.functions)
             {
                 mori_go_bridge_work();
@@ -137,10 +148,19 @@ impl FirstRows<'_> {
     }
 }
 
+impl Drop for FirstRows {
+    fn drop(&mut self) {
+        if let Some(rows) = self.rows {
+            // SAFETY: The table, if allocated, is owned by this builder.
+            unsafe { cbm_ht_free(rows) };
+        }
+    }
+}
+
 struct Registry<'a> {
     file: &'a mut File,
     reg: *mut TypeRegistry,
-    types: FirstRows<'a>,
+    types: FirstRows,
     definitions: *const c_void,
     mode: Mode,
 }
@@ -467,7 +487,7 @@ pub(super) unsafe fn build(
 struct GenericRegistry<'a> {
     file: &'a mut File,
     reg: *mut TypeRegistry,
-    functions: Option<FirstRows<'a>>,
+    functions: Option<FirstRows>,
 }
 
 unsafe extern "C" fn generic_find(

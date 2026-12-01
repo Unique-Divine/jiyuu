@@ -57,7 +57,7 @@ unsafe fn known(ty: Type) -> Option<Type> {
 /// C lends a live context, a non-null name, and the view into the context.
 /// Registry and scope types survive until the caller finishes evaluation.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_java_resolve_identifier(
+pub(crate) unsafe extern "C" fn cbm_java_resolve_identifier(
     ctx: *mut JavaContext,
     name: *const c_char,
     view: &LookupView,
@@ -118,7 +118,7 @@ unsafe extern "C" fn cbm_java_resolve_identifier(
 ///
 /// C lends the context, its arena and scope, and a node in its live tree.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_java_eval_field_access(
+pub(crate) unsafe extern "C" fn cbm_java_eval_field_access(
     ctx: *mut JavaContext,
     arena: *mut c_void,
     scope: *const c_void,

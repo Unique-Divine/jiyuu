@@ -1,6 +1,6 @@
 //! Resolve Rust operator calls through the receiver's method registry.
 
-use std::ffi::{CStr, c_char, c_int, c_void};
+use std::ffi::{CStr, c_char, c_void};
 use std::ptr::{null, null_mut};
 
 use crate::ffi_output;
@@ -52,7 +52,6 @@ pub(super) unsafe extern "C" fn cbm_rust_emit_operator(
     receiver: Type,
     method: Name,
     site: &RawNode,
-    inject_calls: c_int,
 ) {
     if ctx.is_null() || receiver.is_null() || method.is_null() {
         return;
@@ -99,6 +98,6 @@ pub(super) unsafe extern "C" fn cbm_rust_emit_operator(
             )
         };
         let range = mapped.then_some((start, end));
-        emit_operator(ctx, CStr::from_ptr(callee), range, inject_calls);
+        emit_operator(ctx, CStr::from_ptr(callee), range);
     }
 }

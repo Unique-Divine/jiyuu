@@ -62,11 +62,7 @@ unsafe fn split_pipe(
 /// # Safety
 /// The arena stays live while C reads the returned list. A non-null input
 /// points to a NUL-terminated string for this call.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_py_split_pipe(
-    arena: *mut Arena,
-    text: *const c_char,
-) -> Names {
+unsafe fn split_names(arena: *mut Arena, text: *const c_char) -> Names {
     // SAFETY: The input and arena follow the split helper's requirements.
     unsafe { split_pipe(arena, text) }
         .map_or(ptr::null_mut(), |(rows, _)| rows.cast())
@@ -74,25 +70,20 @@ unsafe extern "C" fn mori_py_split_pipe(
 
 /// # Safety
 /// The arena stays live while C reads the returned lists. A non-null input
-/// points to a NUL-terminated string. Both output slots are writable.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_py_split_field_defs(
+/// points to a NUL-terminated string.
+unsafe fn split_field_defs(
     arena: *mut Arena,
     text: *const c_char,
-    names_out: *mut Names,
-    types_out: *mut Types,
-) {
-    // SAFETY: The caller supplies writable slots and the live arena and text.
+) -> (Names, Types) {
+    // SAFETY: The caller supplies the live arena and text.
     unsafe {
-        ffi_output::write(names_out, ptr::null_mut());
-        ffi_output::write(types_out, ptr::null_mut());
         let Some((rows, count)) = split_pipe(arena, text) else {
-            return;
+            return (ptr::null_mut(), ptr::null_mut());
         };
         let names = arena_array::<*const c_char>(arena, count + 1);
         let types = arena_array::<Type>(arena, count + 1);
         if names.is_null() || types.is_null() {
-            return;
+            return (ptr::null_mut(), ptr::null_mut());
         }
         let mut kept = 0;
         for i in 0..count {
@@ -118,10 +109,10 @@ unsafe extern "C" fn mori_py_split_field_defs(
             types.add(kept).write(ptr::null());
             ffi_output::written(names, kept + 1);
             ffi_output::written(types, kept + 1);
-            ffi_output::write(names_out, names);
-            ffi_output::write(types_out, types);
+            return (names, types);
         }
     }
+    (ptr::null_mut(), ptr::null_mut())
 }
 
 type Name = *const c_char;
@@ -401,16 +392,10 @@ unsafe extern "C" fn mori_py_register_cross_defs(
                 b"Type" | b"Class" => definition.interface,
                 _ => continue,
             };
-            let bases = mori_py_split_pipe(arena, definition.bases);
-            let methods = mori_py_split_pipe(arena, definition.methods);
-            let mut fields = ptr::null_mut();
-            let mut field_types = ptr::null_mut();
-            mori_py_split_field_defs(
-                arena,
-                definition.fields,
-                &mut fields,
-                &mut field_types,
-            );
+            let bases = split_names(arena, definition.bases);
+            let methods = split_names(arena, definition.methods);
+            let (fields, field_types) =
+                split_field_defs(arena, definition.fields);
             (native.add_type)(
                 registry,
                 known,

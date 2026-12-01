@@ -460,13 +460,12 @@ impl Index {
 
     fn resolve_import(&mut self, id: c_int, pass: c_int, last: bool) -> bool {
         let import = unsafe { self.tables.imports.rows.add(id as usize) };
-        if unsafe { (*import).state } == 1 {
+        if unsafe { (*import).is_resolved() } {
             return true;
         }
         let mut found = Found::default();
         let view = self.lookup_index();
         let row = unsafe { &*import };
-        let kind = row.kind;
         if row.count > 0 && row.kind == b'x' {
             unsafe {
                 mori_rust_doc_find_extern(
@@ -520,12 +519,7 @@ impl Index {
         if spread {
             resolved.fill(Entity::new(weak, 0));
         }
-        unsafe {
-            (*import).resolved = resolved;
-            (*import).state = 1;
-            (*import).done_pass = pass;
-            (*import).spread = kind == b'b' && spread;
-        }
+        unsafe { (*import).finish(resolved, pass, spread) };
         true
     }
 }
