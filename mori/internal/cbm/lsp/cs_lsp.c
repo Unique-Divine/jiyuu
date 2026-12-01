@@ -712,6 +712,9 @@ static void cs_register_type_decls(CSLSPContext *ctx, CBMTypeRegistry *reg, TSNo
     (void)root;
 }
 
+enum { CS_SCRATCH_ARENA_BLOCK = 4096 };
+
+#if 0 /* Kept until Rust AST refinement passes the native fixtures. */
 /* ── field/property collection from AST ─────────────────────────── */
 
 typedef struct {
@@ -941,8 +944,6 @@ typedef struct {
     const CBMType *rt;
 } cs_method_rt_entry_t;
 
-enum { CS_SCRATCH_ARENA_BLOCK = 4096 };
-
 typedef struct {
     cs_method_rt_entry_t *items;
     int count;
@@ -992,6 +993,8 @@ static void cs_method_rt_add(CBMArena *arena, cs_method_rt_table_t *tab, const c
     tab->count++;
 }
 
+#endif
+
 /* The first registration of `qn` among reg's functions or types. `qns` is a
  * snapshot of their QNs, chained by name (lsp_name_rows.h); nothing registers
  * while a caller uses it. Without a snapshot this is the scan it replaces. */
@@ -1031,6 +1034,7 @@ static const char **cs_qn_snapshot(CBMArena *arena, const CBMTypeRegistry *reg, 
 
 /* Walk the tree, finding method_declaration / property_declaration nodes
  * and recording (parent_class_qn + "." + method_name → return type). */
+#if 0 /* Kept until Rust AST refinement passes the native fixtures. */
 static void cs_collect_method_return_types(CSLSPContext *ctx, TSNode root,
                                            cs_method_rt_table_t *tab) {
     TSNode stack[512];
@@ -1172,6 +1176,7 @@ void cbm_cs_refine_ast_return_types(CSLSPContext *ctx, CBMTypeRegistry *reg, TSN
     }
     cbm_arena_destroy(&scratch);
 }
+#endif
 
 /* ── parse return type from CBMDefinition.return_type ──────────── */
 
@@ -1227,6 +1232,12 @@ extern void cbm_cs_refine_definition_signatures(CSLSPContext *ctx, const CBMFile
                                                int count, CBMCSLocalFunctions *functions);
 extern void cbm_cs_register_cross_definitions(CBMArena *arena, CBMTypeRegistry *registry,
                                              const CBMLSPDef *defs, int count);
+extern void cbm_cs_patch_ast_returns(CSLSPContext *ctx, const TSNode *root,
+                                     CBMCSLocalFunctions *functions);
+extern void cbm_cs_patch_ast_fields(CSLSPContext *ctx, const TSNode *root,
+                                    CBMCSLocalFunctions *types);
+void cbm_cs_set_ast_fields(CBMCSLocalFunctions *types, const char *qn, const char **fields,
+                           const CBMType **field_types);
 
 CBMCSDefinition cbm_cs_local_def(const CBMFileResult *file, int index) {
     const CBMDefinition *def = &file->defs.items[index];
@@ -1298,6 +1309,30 @@ void cbm_cs_set_signature(CBMRegisteredFunc *row, const CBMType *signature) {
     row->signature = signature;
 }
 
+void cbm_cs_set_ast_fields(CBMCSLocalFunctions *types, const char *qn, const char **fields,
+                           const CBMType **field_types) {
+    CBMTypeRegistry *registry = types->registry;
+    int first = cs_first_type_row(registry, types->rows, types->scratch, types->qns, qn);
+    for (int i = first >= 0 ? first : registry->type_count; i < registry->type_count; i++) {
+        if (strcmp(registry->types[i].qualified_name, qn) == 0) {
+            registry->types[i].field_names = fields;
+            registry->types[i].field_types = field_types;
+            return;
+        }
+    }
+}
+
+void cbm_cs_refine_ast_return_types(CSLSPContext *ctx, CBMTypeRegistry *reg, TSNode root) {
+    if (!ctx || !reg || ts_node_is_null(root))
+        return;
+    CBMArena scratch;
+    cbm_arena_init_lazy(&scratch, CS_SCRATCH_ARENA_BLOCK);
+    CBMNameRows rows = {0};
+    CBMCSLocalFunctions functions = {reg, &rows, &scratch, cs_qn_snapshot(&scratch, reg, false)};
+    cbm_cs_patch_ast_returns(ctx, &root, &functions);
+    cbm_arena_destroy(&scratch);
+}
+
 const CBMType *cbm_cs_cross_signature(CBMArena *arena, const CBMTypeRegistry *registry,
                                       const char *module, const char *returns,
                                       const char *const *params, int count) {
@@ -1340,6 +1375,10 @@ void cbm_run_cs_lsp(CBMArena *arena, CBMFileResult *result, const char *source, 
 
     CBMCSLocalFunctions functions = {&reg, &func_rows, &scratch, func_qns};
     cbm_cs_refine_definition_signatures(&ctx, result, result->defs.count, &functions);
+    cbm_cs_patch_ast_returns(&ctx, &root, &functions);
+    CBMCSLocalFunctions types = {&reg, &type_rows, &scratch, type_qns};
+    cbm_cs_patch_ast_fields(&ctx, &root, &types);
+#if 0 /* Kept until Rust AST refinement passes the native fixtures. */
     /* Phase B.1.5: AST-driven return-type patch. The unified extractor
      * leaves CBMDefinition.return_type NULL for C# methods, so we walk the
      * AST ourselves to recover declared return types. */
@@ -1363,6 +1402,7 @@ void cbm_run_cs_lsp(CBMArena *arena, CBMFileResult *result, const char *source, 
             }
         }
     }
+#endif
     cbm_arena_destroy(&scratch);
 
     /* Re-bind ctx state since collect_class_fields may have temporarily

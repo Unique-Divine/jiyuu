@@ -47,7 +47,7 @@ struct CrossDefinition {
 }
 
 #[repr(C)]
-struct LocalFunctions {
+pub(crate) struct LocalFunctions {
     _opaque: [u8; 0],
 }
 
@@ -88,11 +88,14 @@ unsafe extern "C" {
         registry: *mut TypeRegistry,
         arena: *mut Arena,
     );
-    fn cbm_cs_first_local_function(
+    pub(crate) fn cbm_cs_first_local_function(
         rows: *mut LocalFunctions,
         qualified: Name,
     ) -> *mut RegisteredFunc;
-    fn cbm_cs_set_signature(row: *mut RegisteredFunc, signature: Type);
+    pub(crate) fn cbm_cs_set_signature(
+        row: *mut RegisteredFunc,
+        signature: Type,
+    );
 }
 
 fn is_type(label: &CStr) -> bool {
