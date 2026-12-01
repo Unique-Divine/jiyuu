@@ -152,14 +152,14 @@ re-read the relevant code or ask a sub-agent to verify it as **valid**,
 
 ## Severity
 
-Give every finding a level. The level measures how hard the harm is to undo,
-not how sure you are of the finding.
+For a demonstrated defect, rate the consequences and how hard they are to
+undo. Apply the highest severity whose criteria the defect meets.
 
 | Level | Meaning | Merge effect |
 |---|---|---|
 | **P0** | One-way harm or exposure: lost or wrong funds or balances, deleted data, an upgrade that breaks with no migration path, credentials that left the machine | Blocks. Notify the owner at once. |
 | **P1** | Breaks the project's core behavior in a change that reaches users before it can be reverted, or a one-way change with no rollout or recovery plan | Blocks. |
-| **P2** | A real defect or gap in a reversible change that tests and real use didn't cover | Doesn't block. Fix it in a follow-up. |
+| **P2** | A defect or meaningful coverage gap in a reversible change with limited impact | Doesn't block. Fix it in a follow-up. |
 | **P3** | Nice to have: a regression test for behavior already proven in use, naming, docs, refactors | Doesn't block. Batch it later. |
 
 These inputs move a finding's level:
@@ -167,10 +167,18 @@ These inputs move a finding's level:
 | Input | Effect on the level |
 |---|---|
 | One-way (can't be reverted) | Raises it |
-| Validated by tests and real use | Lowers it |
 | Larger blast radius (users, funds, shared state) | Raises it |
 
-Four rules cover common cases:
+Tests and real use can establish that a defect exists, show its scope, or
+cover behavior that lacks a test. Rate the demonstrated harm the same way
+whether a test, live use, or code inspection revealed it.
+
+Rate missing coverage by the risk of the behavior that remains unverified.
+Missing coverage for an unverified one-way or funds-moving path is P1.
+A missing regression test is P3 when representative use has already
+demonstrated the behavior, including the failure or recovery path at issue.
+
+Rules for common cases:
 
 - A failing required CI check is not a finding severity. Required checks
   already block the merge.
@@ -185,14 +193,21 @@ Four rules cover common cases:
 
 Examples:
 
-- **P0:** a payout uses the wrong terms; a migration drops a column with no
-  backup.
+- **P0:** a payout uses the wrong terms. A migration with no recovery plan
+  permanently strands existing data, which meets P0 even though the missing
+  plan also meets P1.
 - **P1:** a valid order is refused; a shipped command fails on ordinary
   input; a report prints a password to the terminal.
 - **P2:** a diagnostic command misses one install layout; an error path
   returns a generic message.
 - **P3:** help text and usage line disagree; a test has no lower bound; a
   recoverable abort that happens only when an allocation fails.
+
+For example, a one-way migration with a verified rollout and recovery plan
+already exercised on representative data may still need a regression test
+for its proven behavior. That coverage gap is P3. A successful migration
+alone leaves interrupted runs unverified. Missing coverage for interruption
+is P1 when it can leave the data in a one-way state.
 
 A project may add its own examples per level. Its repository instructions
 override the examples here, not the merge effect.
@@ -266,10 +281,6 @@ Recommend one of:
   [Severity](#severity).
 - **Needs Discussion** - The core issue is design, product intent, migration
   strategy, or ownership and needs agreement before implementation changes.
-
-Rate a missing test like any other finding. A missing test for behavior
-already proven in real use is P3. A missing test on a one-way path, or one
-that moves funds, is P1.
 
 ## Review Checklist
 
