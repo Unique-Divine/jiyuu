@@ -1,5 +1,6 @@
 //! Walk Kotlin call sites in source order through the resolver's handlers.
 
+use crate::native_calls::CallArray;
 use std::ffi::{c_char, c_int, c_void};
 use std::slice;
 
@@ -13,29 +14,7 @@ use crate::kotlin_when_smart_cast::cbm_kotlin_process_when_expression;
 use crate::native_tree::{BorrowedNode, RawNode};
 use crate::native_type_registry::{Arena, TypeRegistry};
 
-const CALL_REFERENCE: c_int = 1;
-
-// CBMResolvedCall and CBMResolvedCallArray from cbm.h.
-#[repr(C)]
-struct ResolvedCall {
-    caller: *const c_char,
-    callee: *const c_char,
-    strategy: *const c_char,
-    confidence: f32,
-    reason: *const c_char,
-    kind: c_int,
-    start: u32,
-    end: u32,
-    source_origin: c_int,
-    signature: *const c_char,
-}
-
-#[repr(C)]
-struct Calls {
-    items: *const ResolvedCall,
-    count: c_int,
-    capacity: c_int,
-}
+const CALL_REFERENCE: u32 = 1;
 
 unsafe extern "C" {
     fn cbm_kotlin_visit_navigation(ctx: *mut KotlinContext, node: &RawNode);
@@ -51,7 +30,7 @@ struct Walk {
     this_type: *mut Type,
     depth: *mut c_int,
     limit: c_int,
-    calls: *const Calls,
+    calls: *const CallArray,
 }
 
 impl Walk {
@@ -70,8 +49,8 @@ impl Walk {
             .iter()
             .any(|call| {
                 call.kind == CALL_REFERENCE
-                    && call.start as usize == site.start
-                    && call.end as usize == site.end
+                    && call.site.start as usize == site.start
+                    && call.site.end as usize == site.end
             })
     }
 
@@ -181,7 +160,7 @@ unsafe extern "C" fn cbm_kotlin_walk_calls(
     this_type: *mut Type,
     depth: *mut c_int,
     limit: c_int,
-    calls: *const Calls,
+    calls: *const CallArray,
     node: &RawNode,
 ) {
     let walk = Walk {

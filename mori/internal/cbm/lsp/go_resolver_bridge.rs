@@ -5,13 +5,14 @@ use std::mem::MaybeUninit;
 use std::ptr::{self, null, null_mut};
 
 use crate::ffi_output;
-use crate::go_cross::rows::{self, NativeCall};
+use crate::go_cross::rows;
 use crate::go_eval::native::{
     self as eval, Type, cbm_go_eval_copy_name, cbm_type_builtin, cbm_type_named,
     cbm_type_pointer, cbm_type_slice, cbm_type_unknown,
 };
 use crate::go_identity::{mori_go_init_qn, mori_go_receiver_type_name};
 use crate::go_types_native::{self, Bytes, Kind};
+use crate::native_calls::{CallArray, NativeCall};
 use crate::native_parser::{
     RawParser, RawTree, ts_parser_delete, ts_parser_new, ts_parser_set_language,
     ts_tree_delete,
@@ -157,7 +158,7 @@ struct File {
     imports: Imports,
     scope: *mut Scope,
     caller: *const c_char,
-    staged: *mut Calls,
+    staged: *mut CallArray,
     cancelled: Cancel,
 }
 
@@ -219,7 +220,7 @@ impl File {
         root: RawNode,
         path: *const c_char,
         reg: *const TypeRegistry,
-        out: *mut Calls,
+        out: *mut CallArray,
     ) -> Status {
         static OPS: eval::Operations = eval::Operations {
             scope_lookup,
@@ -271,7 +272,7 @@ impl File {
             if status == ResolveStatus::Complete && staged.count != (*out).count
             {
                 out.write(staged);
-                cbm_ffi_mark_written(out.cast(), size_of::<Calls>());
+                cbm_ffi_mark_written(out.cast(), size_of::<CallArray>());
             }
             status.into()
         }
@@ -700,7 +701,7 @@ unsafe fn walk_cross(
     path: *const c_char,
     reg: *const TypeRegistry,
     imports: Imports,
-    out: *mut Calls,
+    out: *mut CallArray,
     cancelled: Cancel,
 ) -> Status {
     // SAFETY: The importer lends two parallel lists of count live slots.
@@ -732,7 +733,7 @@ unsafe extern "C" fn cbm_run_go_lsp_cross_status(
     qns: Names,
     import_count: c_int,
     cached: *mut RawTree,
-    out: *mut Calls,
+    out: *mut CallArray,
     cancelled: Cancel,
 ) -> Status {
     // SAFETY: The cross-file caller lends source, input rows, and output storage.
@@ -807,7 +808,7 @@ unsafe extern "C" fn cbm_run_go_lsp_cross_with_registry_status(
     qns: Names,
     import_count: c_int,
     cached: *mut RawTree,
-    out: *mut Calls,
+    out: *mut CallArray,
     cancelled: Cancel,
 ) -> Status {
     // SAFETY: The caller lends a sealed registry. Only per-file state mutates.
@@ -838,7 +839,7 @@ struct Metadata {
     arena: *mut Arena,
     registry: *const TypeRegistry,
     cancelled: Cancel,
-    staged: Calls,
+    staged: CallArray,
 }
 
 unsafe extern "C" fn metadata_lookup(
@@ -921,7 +922,7 @@ unsafe extern "C" fn cbm_go_stage_cross_metadata(
     qns: Names,
     import_count: c_int,
     cancelled: Cancel,
-    output: *mut Calls,
+    output: *mut CallArray,
 ) -> Status {
     if result.is_null()
         || reg.is_null()
@@ -945,7 +946,7 @@ unsafe extern "C" fn cbm_go_stage_cross_metadata(
             arena: parts.arena,
             registry: reg,
             cancelled,
-            staged: Calls {
+            staged: CallArray {
                 cap: original.count,
                 ..original
             },
@@ -969,7 +970,7 @@ unsafe extern "C" fn cbm_go_stage_cross_metadata(
                 context.staged
             };
             output.write(staged);
-            cbm_ffi_mark_written(output.cast(), size_of::<Calls>());
+            cbm_ffi_mark_written(output.cast(), size_of::<CallArray>());
         }
         status.into()
     }

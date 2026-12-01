@@ -3,7 +3,6 @@
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr::null;
 
-use crate::go_cross::rows::NativeCall;
 use crate::java_access::{STATIC_IMPORT, cbm_type_is_unknown};
 use crate::java_expression::{Action, cbm_java_eval_expression_action};
 use crate::java_method::{cbm_java_method_receiver, java_lookup_method};
@@ -12,6 +11,7 @@ use crate::java_type_node::{
     JavaContext, cbm_arena_sprintf, cbm_arena_strndup, cbm_ffi_mark_written,
     cbm_java_type_node_text, java_resolve_type_name,
 };
+use crate::native_calls::{CallArray, NativeCall};
 use crate::native_scope::cbm_scope_lookup;
 use crate::native_tree::{BorrowedNode, RawNode};
 use crate::native_type_registry::{
@@ -29,13 +29,6 @@ const UNKNOWN_SITE: SourceSite = SourceSite {
 };
 const IMPORT_TYPE: c_int = 0;
 const IMPORT_ON_DEMAND: c_int = 2;
-
-#[repr(C)]
-pub(crate) struct CallArray {
-    items: *mut NativeCall,
-    count: c_int,
-    _capacity: c_int,
-}
 
 #[repr(C)]
 pub(crate) struct CallSink {

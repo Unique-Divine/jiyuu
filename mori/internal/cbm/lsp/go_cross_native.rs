@@ -1,5 +1,6 @@
 //! Scoped adapter for Go's cross-file registry and staged result sink.
 
+use crate::native_calls::NativeCall;
 use std::ffi::{CStr, c_char, c_void};
 use std::ptr;
 use std::slice;
@@ -8,19 +9,6 @@ use crate::resolver::{
     CallFact, CallableIdentity, Resolution, ResolveFailure,
     ResolveStatus as Status, ResolvedCall, SourceSite, copy_name,
 };
-
-// CBMResolvedCall from cbm.h.
-#[repr(C)]
-pub(crate) struct NativeCall {
-    pub(crate) caller: *const c_char,
-    pub(crate) callee: *const c_char,
-    pub(crate) strategy: *const c_char,
-    pub(crate) confidence: f32,
-    pub(crate) reason: *const c_char,
-    pub(crate) kind: u32,
-    pub(crate) site: SourceSite,
-    pub(crate) signature: *const c_char,
-}
 
 #[derive(Clone, Copy)]
 #[repr(C)]

@@ -4,9 +4,9 @@ pub(super) use crate::native_type_registry::cbm_registry_finalize;
 
 use std::ffi::{c_char, c_int, c_void};
 
-use crate::go_cross::rows::NativeCall;
 use crate::go_eval::native::Type;
 use crate::go_registry_defs::Definition;
+use crate::native_calls::{CallArray, NativeCall};
 use crate::native_parser::{RawLanguage, RawParser, RawTree};
 use crate::native_tree::RawNode;
 use crate::native_type_registry::{Arena, RegisteredFunc, TypeRegistry};
@@ -22,21 +22,13 @@ pub(super) struct FileResult {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy)]
-pub(super) struct Calls {
-    pub items: *const NativeCall,
-    pub count: c_int,
-    pub cap: c_int,
-}
-
-#[repr(C)]
 pub(super) struct FileParts {
     pub arena: *mut Arena,
     pub module: *const c_char,
     pub defs: *const c_void,
     pub def_count: c_int,
     pub import_count: c_int,
-    pub out: *mut Calls,
+    pub out: *mut CallArray,
 }
 
 #[repr(C)]
@@ -219,7 +211,7 @@ unsafe extern "C" {
     pub(super) fn mori_go_bridge_depth() -> c_int;
     pub(super) fn mori_go_bridge_cancelled(cancelled: Cancel) -> bool;
     pub(super) fn mori_go_bridge_push_call(
-        out: *mut Calls,
+        out: *mut CallArray,
         arena: *mut Arena,
         row: *const NativeCall,
     ) -> bool;
