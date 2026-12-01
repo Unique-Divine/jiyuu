@@ -1,8 +1,10 @@
 //! Read-only cross-repo views for Repo Galaxy.
 
 use std::collections::{HashMap, HashSet};
-use std::ffi::{CStr, CString, OsStr, c_char, c_int, c_void};
+use std::ffi::{CStr, CString, OsStr, OsString, c_char, c_int, c_void};
 use std::fs;
+use std::io;
+use std::panic;
 use std::path::Path;
 use std::ptr::NonNull;
 
@@ -126,15 +128,21 @@ fn repo<'a>(
     &mut repos[index]
 }
 
-fn project_files(cache: &Path) -> std::io::Result<(Vec<String>, bool)> {
+fn project_files(
+    filenames: impl Iterator<Item = io::Result<OsString>>,
+) -> (Vec<String>, bool) {
     let mut projects = Vec::new();
     let mut truncated = false;
-    for (index, entry) in fs::read_dir(cache)?.enumerate() {
+    for (index, filename) in filenames.enumerate() {
+        // The native listing stopped at a failed read and kept prior entries.
+        let Ok(filename) = filename else {
+            break;
+        };
         if index == MAX_ENTRIES {
             truncated = true;
             break;
         }
-        let Ok(filename) = entry?.file_name().into_string() else {
+        let Ok(filename) = filename.into_string() else {
             continue;
         };
         let Some(name) = filename.strip_suffix(".db") else {
@@ -153,11 +161,13 @@ fn project_files(cache: &Path) -> std::io::Result<(Vec<String>, bool)> {
     projects.sort_unstable();
     truncated |= projects.len() > MAX_PROJECTS;
     projects.truncate(MAX_PROJECTS);
-    Ok((projects, truncated))
+    (projects, truncated)
 }
 
 fn summary(cache: &Path) -> Result<Summary, HttpError> {
-    let (projects, truncated) = project_files(cache).map_err(|_| CACHE_ERROR)?;
+    let entries = fs::read_dir(cache).map_err(|_| CACHE_ERROR)?;
+    let (projects, truncated) =
+        project_files(entries.map(|entry| entry.map(|entry| entry.file_name())));
     let mut repos = Vec::new();
     let mut indices = HashMap::new();
     let mut links: Vec<Arc> = Vec::new();
@@ -510,22 +520,26 @@ unsafe extern "C" fn mori_ui_xrepo_reply(
     headers: *const c_char,
     deadline_ms: c_int,
 ) {
-    // SAFETY: the dispatcher supplies the cache and, for the links route,
-    // the query as live NUL-terminated strings through this call.
-    let cache = cache_path(unsafe { CStr::from_ptr(cache) });
-    let result = if query.is_null() {
-        cache
-            .ok_or(CACHE_ERROR)
-            .and_then(summary)
-            .and_then(|summary| {
-                serde_json::to_vec(&summary).map_err(|_| CACHE_ERROR)
-            })
-    } else {
-        let query = unsafe { CStr::from_ptr(query) };
-        cache
-            .ok_or(LINKS_ERROR)
-            .and_then(|cache| links_json(cache, query.to_bytes()))
-    };
+    let is_summary = query.is_null();
+    let result = panic::catch_unwind(|| {
+        // SAFETY: the dispatcher supplies the cache and, for the links route,
+        // the query as live NUL-terminated strings through this call.
+        let cache = cache_path(unsafe { CStr::from_ptr(cache) });
+        if is_summary {
+            cache
+                .ok_or(CACHE_ERROR)
+                .and_then(summary)
+                .and_then(|summary| {
+                    serde_json::to_vec(&summary).map_err(|_| CACHE_ERROR)
+                })
+        } else {
+            let query = unsafe { CStr::from_ptr(query) };
+            cache
+                .ok_or(LINKS_ERROR)
+                .and_then(|cache| links_json(cache, query.to_bytes()))
+        }
+    })
+    .unwrap_or(Err(if is_summary { CACHE_ERROR } else { LINKS_ERROR }));
     let (status, body) = match result {
         Ok(json) => (200, json),
         Err(HttpError(status, message)) => {
@@ -544,4 +558,22 @@ unsafe extern "C" fn mori_ui_xrepo_reply(
             deadline_ms,
         )
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn project_files_keep_entries_before_read_error() {
+        let filenames = [
+            Ok("zulu.db".into()),
+            Ok("alpha.db".into()),
+            Err(io::Error::other("directory read failed")),
+            Ok("unread.db".into()),
+        ];
+        let (projects, truncated) = project_files(filenames.into_iter());
+        assert_eq!(projects, ["alpha", "zulu"]);
+        assert!(!truncated);
+    }
 }
