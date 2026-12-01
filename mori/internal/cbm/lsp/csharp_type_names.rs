@@ -326,11 +326,15 @@ impl TypeNames<'_> {
         self.short_types(short, |candidate| {
             // SAFETY: The registry keeps the candidate names live.
             unsafe {
-                if let Some(namespace) = name(candidate.namespace)
-                    && name(candidate.short) == Some(short)
-                    && let Some(rank) = visible[..best_rank]
-                        .iter()
-                        .position(|&visible| name(visible) == Some(namespace))
+                if candidate.namespace.is_null()
+                    || name(candidate.short) != Some(short)
+                {
+                    return;
+                }
+                let namespace = CStr::from_ptr(candidate.namespace);
+                if let Some(rank) = visible[..best_rank]
+                    .iter()
+                    .position(|&visible| name(visible) == Some(namespace))
                 {
                     best = Some(candidate.qualified);
                     best_rank = rank;
