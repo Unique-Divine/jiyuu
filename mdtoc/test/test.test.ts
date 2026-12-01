@@ -283,6 +283,30 @@ describe("toc", () => {
     expect(result.json.map(({ slug }) => slug)).toEqual(["a-b"])
   })
 
+  test("keeps visible angle brackets while stripping HTML tags in linked headings", () => {
+    const result = toc(
+      [
+        "## Read [Docs](https://example.com) &lt;now&gt;",
+        "## Read [`Vec<T>`](https://example.com)",
+        "## See [Docs][ref] <strong>Now</strong>",
+        "",
+        "[ref]: https://example.com",
+      ].join("\n"),
+    )
+    expect(result.content).toBe(
+      [
+        "- [Read Docs &lt;now&gt;](#read-docs-now)",
+        "- [Read Vec&lt;T&gt;](#read-vect)",
+        "- [See Docs Now](#see-docs-now)",
+      ].join("\n"),
+    )
+    expect(result.json.map(({ slug }) => slug)).toEqual([
+      "read-docs-now",
+      "read-vect",
+      "see-docs-now",
+    ])
+  })
+
   test("reserves anchors for headings above the TOC marker", () => {
     const result = toc("## Same\n\n<!-- toc -->\n\n## Same")
     expect(result.content).toBe("- [Same](#same-1)")

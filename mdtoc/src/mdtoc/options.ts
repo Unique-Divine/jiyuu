@@ -5,7 +5,7 @@ import stripColor from "strip-color"
 import diacritics from "diacritics-map"
 import { RemarkablePlus } from "./remarkable"
 
-export { getTitle, replaceDiacritics, slugify, defaultOptions }
+export { getLinkedTitle, getTitle, replaceDiacritics, slugify, defaultOptions }
 export interface SlugifyOptions {
   slugify?: SlugifyFn | boolean
   stripHeadingTags?: boolean
@@ -24,13 +24,23 @@ export interface InlineToken {
  * Use the visible inline text when a heading contains links.
  */
 function getTitle(str: string, tokens?: InlineToken[]): string {
+  return getLinkedTitle(str, tokens) ?? str
+}
+
+function getLinkedTitle(
+  str: string,
+  tokens?: InlineToken[],
+  stripTags = true,
+): string | undefined {
   const inline: InlineToken[] | undefined =
     tokens ??
     (str.includes("[") || str.includes("<")
-      ? new RemarkablePlus({}).parseInline(str)[0]?.children
+      ? new RemarkablePlus({ options: { html: true } }).parseInline(str)[0]
+          ?.children
       : undefined)
-  if (!inline?.some((token) => token.type === "link_open")) return str
+  if (!inline?.some((token) => token.type === "link_open")) return undefined
   return inline
+    .filter((token) => !stripTags || token.type !== "htmltag")
     .map((token) =>
       token.type === "softbreak" || token.type === "hardbreak"
         ? " "
@@ -66,14 +76,15 @@ function slugify(
     return options.slugify(str, options)
   }
 
-  str = getTitle(str, tokens)
-  str = stripColor(str)
+  const stripTags = options.stripHeadingTags !== false
+  const linkedTitle = getLinkedTitle(str, tokens, stripTags)
+  str = stripColor(linkedTitle ?? str)
   str = str.toLowerCase()
 
   // `.split()` is often (but not always) faster than `.replace()`
   str = str.split(" ").join("-")
   str = str.split(/\t/).join("--")
-  if (options.stripHeadingTags !== false) {
+  if (linkedTitle === undefined && stripTags) {
     str = str.split(/<\/?[^>]+>/).join("")
   }
   str = str.split(/[|$&`~=\\\/@+*!?({[\]})<>=.,;:'"^#%]/).join("")
