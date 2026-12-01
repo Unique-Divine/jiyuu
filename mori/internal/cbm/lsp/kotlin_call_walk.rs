@@ -1,7 +1,7 @@
 //! Walk Kotlin call sites in source order through the resolver's handlers.
 
 use crate::native_calls::CallArray;
-use std::ffi::{c_char, c_int, c_void};
+use std::ffi::{c_int, c_void};
 use std::slice;
 
 use crate::go_eval::native::Type;

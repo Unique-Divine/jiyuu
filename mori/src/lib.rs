@@ -591,7 +591,7 @@ mod rust_rustdoc;
 #[path = "../internal/cbm/lsp/native_scope.rs"]
 mod native_scope;
 
-#[cfg(feature = "native-engine-abi")]
+#[cfg(any(feature = "native-engine-abi", test))]
 #[path = "../internal/cbm/lsp/native_calls.rs"]
 mod native_calls;
 
