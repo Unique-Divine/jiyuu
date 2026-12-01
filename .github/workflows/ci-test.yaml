@@ -911,6 +911,7 @@ jobs:
           just mori-parity-ci \
             --bin-a "$scratch/codebase-memory-mcp" --bin-b "$PWD/target/debug/mori" \
             --profile --export-b rust --verify-export \
+            --allowlist "$PWD/mori/parity/allowlist-v0.13.1.jsonl" \
             --work "$scratch/w" --rt-prefix "$scratch/r"
           grep -E 'msg=pass\.route_nodes\.graphql routes=[1-9][0-9]* .*planner=rust writer=rust' \
             "$scratch"/w/b/cache/logs/.worker-log-*
