@@ -61,8 +61,6 @@ static void cs_collect_imports(CSLSPContext *ctx, TSNode root);
 const char *cs_namespace_qn(CSLSPContext *ctx);
 static void cs_register_type_decls(CSLSPContext *ctx, CBMTypeRegistry *reg, TSNode root);
 static char *cs_node_text_cached(CSLSPContext *ctx, TSNode node);
-static const char *cs_top_level_namespace(const char *type_qn, const char *short_name,
-                                          const char *module_qn, const char *namespace_name);
 
 /* ── small helpers ──────────────────────────────────────────────── */
 
@@ -1307,39 +1305,6 @@ const CBMType *cbm_cs_cross_signature(CBMArena *arena, const CBMTypeRegistry *re
     return cbm_cs_make_definition_signature(&parser, returns, params, count);
 }
 
-#if 0 /* Kept until Rust definition registration passes the native fixtures. */
-static const CBMType *cs_parse_return_type_text(CSLSPContext *ctx, const char *text) {
-    if (!text || !*text)
-        return cbm_type_unknown();
-    const char *p = text;
-    while (*p == ' ' || *p == ':')
-        p++;
-    if (!*p)
-        return cbm_type_unknown();
-    /* Strip trailing whitespace + '?' nullability. */
-    size_t n = strlen(p);
-    while (n > 0 && (p[n - 1] == ' ' || p[n - 1] == '?'))
-        n--;
-    if (n == 0)
-        return cbm_type_unknown();
-    char *trimmed = cbm_arena_strndup(ctx->arena, p, n);
-    const char *resolved = cs_resolve_type_name(ctx, trimmed);
-    if (!resolved)
-        return cbm_type_unknown();
-    const char *pre = cbm_cs_predefined_alias(resolved);
-    if (pre)
-        return cbm_type_named(ctx->arena, pre);
-    return cbm_type_named(ctx->arena, resolved);
-}
-
-static const CBMType *cs_signature_param_type_adapter(CBMArena *arena, const char *text,
-                                                      void *parser_ctx) {
-    (void)arena;
-    CSLSPContext *ctx = (CSLSPContext *)parser_ctx;
-    return ctx ? cs_parse_return_type_text(ctx, text) : cbm_type_unknown();
-}
-#endif
-
 /* ── single-file entry: cbm_run_cs_lsp ──────────────────────────── */
 
 void cbm_run_cs_lsp(CBMArena *arena, CBMFileResult *result, const char *source, int source_len,
@@ -1356,70 +1321,6 @@ void cbm_run_cs_lsp(CBMArena *arena, CBMFileResult *result, const char *source, 
     const char *module_qn = result->module_qn;
 
     cbm_cs_seed_local_definitions(arena, &reg, result, result->defs.count);
-#if 0 /* Kept until Rust definition registration passes the native fixtures. */
-    /* Phase B: register types + functions from this file's defs. */
-    for (int i = 0; i < result->defs.count; i++) {
-        CBMDefinition *d = &result->defs.items[i];
-        if (!d->qualified_name || !d->name || !d->label)
-            continue;
-
-        if (strcmp(d->label, "Class") == 0 || strcmp(d->label, "Interface") == 0 ||
-            strcmp(d->label, "Struct") == 0 || strcmp(d->label, "Record") == 0 ||
-            strcmp(d->label, "Enum") == 0 || strcmp(d->label, "Type") == 0) {
-            CBMRegisteredType rt;
-            memset(&rt, 0, sizeof(rt));
-            rt.qualified_name = d->qualified_name;
-            rt.short_name = d->name;
-            rt.namespace_qn =
-                cs_top_level_namespace(d->qualified_name, d->name, module_qn, d->decl_namespace);
-            rt.is_interface = (strcmp(d->label, "Interface") == 0);
-            if (d->base_classes) {
-                int bc = 0;
-                while (d->base_classes[bc])
-                    bc++;
-                if (bc > 0) {
-                    const char **emb = (const char **)cbm_arena_alloc(
-                        arena, (size_t)(bc + 1) * sizeof(const char *));
-                    if (emb) {
-                        for (int j = 0; j < bc; j++) {
-                            const char *base = d->base_classes[j];
-                            const char *q = base;
-                            if (base[0] != '.' && !strchr(base, '.') && module_qn) {
-                                q = cbm_arena_sprintf(arena, "%s.%s", module_qn, base);
-                            }
-                            emb[j] = q;
-                        }
-                        emb[bc] = NULL;
-                        rt.embedded_types = emb;
-                    }
-                }
-            }
-            cbm_registry_add_type(&reg, rt);
-        }
-
-        if (strcmp(d->label, "Function") == 0 || strcmp(d->label, "Method") == 0) {
-            CBMRegisteredFunc rf;
-            memset(&rf, 0, sizeof(rf));
-            rf.qualified_name = d->qualified_name;
-            rf.short_name = d->name;
-            rf.min_params = -1;
-            if (strcmp(d->label, "Method") == 0 && d->parent_class) {
-                rf.receiver_type = d->parent_class;
-            }
-            const CBMType *rt = d->return_type ? cbm_type_unknown() /* will refine below with ctx */
-                                               : cbm_type_unknown();
-            const CBMType **rets =
-                (const CBMType **)cbm_arena_alloc(arena, 2 * sizeof(const CBMType *));
-            if (rets) {
-                rets[0] = rt;
-                rets[1] = NULL;
-            }
-            rf.signature = cbm_type_func(arena, NULL, NULL, rets);
-            cbm_registry_add_func(&reg, rf);
-        }
-    }
-
-#endif
     /* The registrations are complete: each patch below finds the first registration
      * of its QN by name instead of scanning them all per definition. */
     CBMArena scratch;
@@ -1439,61 +1340,6 @@ void cbm_run_cs_lsp(CBMArena *arena, CBMFileResult *result, const char *source, 
 
     CBMCSLocalFunctions functions = {&reg, &func_rows, &scratch, func_qns};
     cbm_cs_refine_definition_signatures(&ctx, result, result->defs.count, &functions);
-#if 0 /* Kept until Rust definition registration passes the native fixtures. */
-    /* The counted carrier is authoritative even when count is zero. Install it
-     * only after imports are available so textual types use the same local
-     * resolution context as declared returns. A truly absent carrier keeps the
-     * legacy zero-parameter behavior. */
-    for (int i = 0; i < result->defs.count; i++) {
-        CBMDefinition *d = &result->defs.items[i];
-        if (!d->qualified_name || !d->label ||
-            (strcmp(d->label, "Function") != 0 && strcmp(d->label, "Method") != 0) ||
-            (!d->signature_param_types && d->signature_param_count <= 0)) {
-            continue;
-        }
-        const CBMType **param_types = cbm_type_materialize_signature_params(
-            arena, d->signature_param_types, d->signature_param_count,
-            cs_signature_param_type_adapter, &ctx);
-        int first = cs_first_func_row(&reg, &func_rows, &scratch, func_qns, d->qualified_name);
-        for (int j = first >= 0 ? first : reg.func_count; j < reg.func_count; j++) {
-            if (strcmp(reg.funcs[j].qualified_name, d->qualified_name) != 0)
-                continue;
-            const CBMType **return_types = NULL;
-            if (reg.funcs[j].signature && reg.funcs[j].signature->kind == CBM_TYPE_FUNC) {
-                return_types = reg.funcs[j].signature->data.func.return_types;
-            }
-            reg.funcs[j].signature = cbm_type_func(arena, NULL, param_types, return_types);
-            break;
-        }
-    }
-
-    /* Now refine return types of registered funcs using ctx (which has using
-     * directives). Also refine field types via collect_class_fields. */
-    for (int i = 0; i < result->defs.count; i++) {
-        CBMDefinition *d = &result->defs.items[i];
-        if (!d->qualified_name || !d->return_type)
-            continue;
-        if (strcmp(d->label, "Function") != 0 && strcmp(d->label, "Method") != 0)
-            continue;
-        const CBMType *rt = cs_parse_return_type_text(&ctx, d->return_type);
-        /* Find the registered func and patch its signature. */
-        int first = cs_first_func_row(&reg, &func_rows, &scratch, func_qns, d->qualified_name);
-        for (int j = first >= 0 ? first : reg.func_count; j < reg.func_count; j++) {
-            if (strcmp(reg.funcs[j].qualified_name, d->qualified_name) == 0) {
-                const CBMType **rets =
-                    (const CBMType **)cbm_arena_alloc(arena, 2 * sizeof(const CBMType *));
-                if (rets) {
-                    rets[0] = rt;
-                    rets[1] = NULL;
-                    reg.funcs[j].signature =
-                        cbm_type_func_replace_returns(arena, reg.funcs[j].signature, rets);
-                }
-                break;
-            }
-        }
-    }
-
-#endif
     /* Phase B.1.5: AST-driven return-type patch. The unified extractor
      * leaves CBMDefinition.return_type NULL for C# methods, so we walk the
      * AST ourselves to recover declared return types. */
@@ -1540,160 +1386,6 @@ void cbm_run_cs_lsp(CBMArena *arena, CBMFileResult *result, const char *source, 
 }
 
 /* ── cross-file entry ───────────────────────────────────────────── */
-
-#if 0 /* Kept until Rust definition registration passes the native fixtures. */
-/* The type's declared `namespace_name` when `type_qn` is a TOP-LEVEL type of
- * the file whose module QN is `module_qn` (top-level C# type QNs are exactly
- * module.Name; nested ones are module.Outer.Name and stay NULL, since a nested
- * type is not reachable by its simple name through a namespace). */
-static const char *cs_top_level_namespace(const char *type_qn, const char *short_name,
-                                          const char *module_qn, const char *namespace_name) {
-    if (!type_qn || !short_name || !module_qn)
-        return NULL;
-    size_t mlen = strlen(module_qn);
-    if (strncmp(type_qn, module_qn, mlen) != 0 || type_qn[mlen] != '.' ||
-        strcmp(type_qn + mlen + 1, short_name) != 0)
-        return NULL;
-    /* Top-level C# type: its declared namespace, "" for the global namespace
-     * so step 8b can bind it, NULL when extraction could not tell (a parse
-     * error dissolved the namespace; see cs_type_decl_namespace). NULL stays
-     * invisible to step 8b, as do nested types. */
-    return namespace_name;
-}
-
-/* Register one batch of CBMLSPDef[] into a registry. Shared by the
- * per-file cross-LSP path and the Tier 2 pre-built registry builder.
- * Def-driven (no per-file AST mutation) so deterministic per def set. */
-static void cs_register_lsp_defs(CBMArena *arena, CBMTypeRegistry *reg, CBMLSPDef *defs,
-                                 int def_count) {
-    for (int i = 0; i < def_count; i++) {
-        CBMLSPDef *d = &defs[i];
-        if (!d->qualified_name || !d->short_name || !d->label)
-            continue;
-        if (strcmp(d->label, "Class") == 0 || strcmp(d->label, "Interface") == 0 ||
-            strcmp(d->label, "Struct") == 0 || strcmp(d->label, "Record") == 0 ||
-            strcmp(d->label, "Enum") == 0 || strcmp(d->label, "Type") == 0) {
-            CBMRegisteredType rt;
-            memset(&rt, 0, sizeof(rt));
-            rt.qualified_name = d->qualified_name;
-            rt.short_name = d->short_name;
-            rt.namespace_qn = cs_top_level_namespace(d->qualified_name, d->short_name,
-                                                     d->def_module_qn, d->namespace_name);
-            rt.is_interface = d->is_interface || (strcmp(d->label, "Interface") == 0);
-            if (d->embedded_types && *d->embedded_types) {
-                /* Parse "|"-separated list. */
-                int n = 1;
-                for (const char *p = d->embedded_types; *p; p++)
-                    if (*p == '|')
-                        n++;
-                const char **arr =
-                    (const char **)cbm_arena_alloc(arena, (size_t)(n + 1) * sizeof(*arr));
-                if (arr) {
-                    int idx = 0;
-                    const char *start = d->embedded_types;
-                    for (const char *p = d->embedded_types;; p++) {
-                        if (*p == '|' || *p == '\0') {
-                            size_t len = (size_t)(p - start);
-                            if (len > 0) {
-                                arr[idx++] = cbm_arena_strndup(arena, start, len);
-                            }
-                            if (*p == '\0')
-                                break;
-                            start = p + 1;
-                        }
-                    }
-                    arr[idx] = NULL;
-                    rt.embedded_types = arr;
-                }
-            }
-            cbm_registry_add_type(reg, rt);
-        }
-        if (strcmp(d->label, "Function") == 0 || strcmp(d->label, "Method") == 0) {
-            CBMRegisteredFunc rf;
-            memset(&rf, 0, sizeof(rf));
-            rf.qualified_name = d->qualified_name;
-            rf.short_name = d->short_name;
-            rf.min_params = -1;
-            if (strcmp(d->label, "Method") == 0 && d->receiver_type) {
-                rf.receiver_type = d->receiver_type;
-            }
-            CSLSPContext parser_ctx = {0};
-            parser_ctx.arena = arena;
-            parser_ctx.registry = reg;
-            parser_ctx.module_qn = d->def_module_qn;
-            const CBMType **rets =
-                (const CBMType **)cbm_arena_alloc(arena, 2 * sizeof(const CBMType *));
-            if (rets) {
-                rets[0] = d->return_types && d->return_types[0]
-                              ? cs_parse_return_type_text(&parser_ctx, d->return_types)
-                              : cbm_type_unknown();
-                rets[1] = NULL;
-            }
-            const CBMType **param_types = cbm_type_materialize_signature_params(
-                arena, d->signature_param_types, d->signature_param_count,
-                cs_signature_param_type_adapter, &parser_ctx);
-            rf.signature = cbm_type_func(arena, NULL, param_types, rets);
-            cbm_registry_add_func(reg, rf);
-        }
-    }
-}
-
-/* Tier 2: build a project-wide C# registry ONCE from all defs (filters
- * by lang). Shared READ-ONLY across resolve workers. Def-driven →
- * identical entries to the per-file build, zero quality loss. */
-/* True iff a CS def registers as a TYPE — must mirror cs_register_lsp_defs'
- * own label branch exactly, or the two-phase split below silently mis-buckets. */
-static bool cs_def_is_type(const CBMLSPDef *d) {
-    return d->label && (strcmp(d->label, "Class") == 0 || strcmp(d->label, "Interface") == 0 ||
-                        strcmp(d->label, "Struct") == 0 || strcmp(d->label, "Record") == 0 ||
-                        strcmp(d->label, "Enum") == 0 || strcmp(d->label, "Type") == 0);
-}
-
-CBMTypeRegistry *cbm_cs_build_cross_registry(CBMArena *arena, CBMLSPDef *defs, int def_count) {
-    if (!arena)
-        return NULL;
-    CBMTypeRegistry *reg = (CBMTypeRegistry *)cbm_arena_alloc(arena, sizeof(*reg));
-    if (!reg)
-        return NULL;
-    cbm_registry_init(reg, arena);
-    cbm_csharp_stdlib_register(reg, arena);
-    /* Two-phase registration, same fix as the Java builder: func registration
-     * parses signatures, and type-name qualification does registry lookups
-     * that are LINEAR scans until finalize builds the hash buckets — one
-     * mixed pass over a 963k-def corpus measured ~280 s of lsp_cross_prepare.
-     * Register all TYPES (no lookups in their registration), finalize once so
-     * the type buckets exist, then register FUNCS with O(1) lookups, and
-     * finalize again to index them. Stable order per phase: overload ties
-     * resolve to the first registered QN match. */
-    /* def_count == 0 is a valid corpus (no C# files): arena_alloc(0) returns
-     * NULL, which must not be mistaken for OOM — the empty registry is still
-     * built, finalized, and shared. */
-    CBMLSPDef *cs = NULL;
-    if (def_count > 0) {
-        cs = (CBMLSPDef *)cbm_arena_alloc(arena, (size_t)def_count * sizeof(*cs));
-        if (!cs)
-            return NULL;
-    }
-    int total = 0;
-    for (int i = 0; i < def_count; i++) {
-        if (defs[i].lang == CBM_LANG_CSHARP && cs_def_is_type(&defs[i]))
-            cs[total++] = defs[i];
-    }
-    int type_count = total;
-    for (int i = 0; i < def_count; i++) {
-        if (defs[i].lang == CBM_LANG_CSHARP && !cs_def_is_type(&defs[i]))
-            cs[total++] = defs[i];
-    }
-    cs_register_lsp_defs(arena, reg, cs, type_count);
-    cbm_registry_finalize(reg);
-    if (total > type_count) { /* cs is NULL for an empty corpus: no offset */
-        cs_register_lsp_defs(arena, reg, cs + type_count, total - type_count);
-    }
-    cbm_registry_finalize(reg);
-    reg->read_only = true; /* seal: shared Tier-2 registry is read-only during resolve */
-    return reg;
-}
-#endif
 
 void cbm_run_cs_lsp_cross_with_registry(CBMArena *arena, const char *source, int source_len,
                                         const char *module_qn, CBMTypeRegistry *reg,
