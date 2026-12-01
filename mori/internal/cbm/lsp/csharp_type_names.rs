@@ -522,7 +522,7 @@ pub(crate) unsafe extern "C" fn cbm_cs_resolve_type_name(
 
 /// C lends the arena and any non-null raw name.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_cs_normalize_name(
+pub(crate) unsafe extern "C" fn cbm_cs_normalize_name(
     arena: *mut Arena,
     raw: Name,
 ) -> *mut c_char {

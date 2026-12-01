@@ -85,7 +85,7 @@ fn callable_leaf(node: BorrowedNode<'_>) -> BorrowedNode<'_> {
     }
 }
 
-fn child_kind<'tree>(
+pub(crate) fn child_kind<'tree>(
     node: BorrowedNode<'tree>,
     kind: &CStr,
 ) -> Option<BorrowedNode<'tree>> {
@@ -564,7 +564,7 @@ pub(crate) unsafe fn callable_value(
 
 /// C lends the live file context and a node from its source tree.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_cs_bind_parameters(
+pub(crate) unsafe extern "C" fn cbm_cs_bind_parameters(
     ctx: *mut CSharpContext,
     node: &RawNode,
 ) {
@@ -581,7 +581,10 @@ unsafe extern "C" fn cbm_cs_bind_parameters(
 
 /// C lends the live file context and a node from its source tree.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_cs_walk_calls(ctx: *mut CSharpContext, node: &RawNode) {
+pub(crate) unsafe extern "C" fn cbm_cs_walk_calls(
+    ctx: *mut CSharpContext,
+    node: &RawNode,
+) {
     if !node.is_null() {
         unsafe {
             Bindings {

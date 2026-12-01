@@ -205,9 +205,20 @@ void cs_lsp_add_using(CSLSPContext *ctx, CBMCSUsingKind kind, const char *local_
     cs_add_using_scoped(ctx, kind, local_name, target_qn, is_global, false);
 }
 
+void cbm_cs_add_using_scoped(CSLSPContext *ctx, int kind, const char *local_name,
+                              const char *target_qn, bool is_global, bool in_namespace);
+
+void cbm_cs_add_using_scoped(CSLSPContext *ctx, int kind, const char *local_name,
+                              const char *target_qn, bool is_global, bool in_namespace) {
+    cs_add_using_scoped(ctx, (CBMCSUsingKind)kind, local_name, target_qn, is_global, in_namespace);
+}
+
 /* ── namespace stack ────────────────────────────────────────────── */
 
-static void cs_namespace_push(CSLSPContext *ctx, const char *ns_name) {
+void cs_namespace_push(CSLSPContext *ctx, const char *ns_name);
+void cs_namespace_pop(CSLSPContext *ctx);
+
+void cs_namespace_push(CSLSPContext *ctx, const char *ns_name) {
     if (!ns_name || !*ns_name)
         return;
     if (ctx->namespace_count >= ctx->namespace_cap) {
@@ -224,7 +235,7 @@ static void cs_namespace_push(CSLSPContext *ctx, const char *ns_name) {
     ctx->namespace_stack[ctx->namespace_count++] = cbm_arena_strdup(ctx->arena, ns_name);
 }
 
-static void cs_namespace_pop(CSLSPContext *ctx) {
+void cs_namespace_pop(CSLSPContext *ctx) {
     if (ctx->namespace_count > 0)
         ctx->namespace_count--;
 }
@@ -546,6 +557,57 @@ static void cs_resolve_calls_in_node(CSLSPContext *ctx, TSNode node) {
     cbm_cs_walk_calls(ctx, &node);
 }
 
+typedef struct {
+    CBMScope *scope;
+    const char *class_qn;
+    const char *base_qn;
+    const char **interfaces;
+    const char *function_qn;
+    const char **params;
+    const CBMType **args;
+    int param_count;
+    bool debug;
+} CBMCSBodyState;
+
+CBMCSBodyState cbm_cs_body_state(const CSLSPContext *ctx);
+void cbm_cs_apply_body_state(CSLSPContext *ctx, const CBMCSBodyState *state);
+bool cbm_cs_type_is_interface(const CBMRegisteredType *row);
+extern void cbm_cs_process_file(CSLSPContext *ctx, const TSNode *root);
+extern void cbm_cs_collect_imports(CSLSPContext *ctx, const TSNode *root);
+
+CBMCSBodyState cbm_cs_body_state(const CSLSPContext *ctx) {
+    return (CBMCSBodyState){
+        ctx->current_scope, ctx->enclosing_class_qn, ctx->enclosing_base_qn,
+        ctx->enclosing_iface_qns, ctx->enclosing_func_qn, ctx->type_param_names,
+        ctx->type_param_args, ctx->type_param_count, ctx->debug,
+    };
+}
+
+void cbm_cs_apply_body_state(CSLSPContext *ctx, const CBMCSBodyState *state) {
+    CBM_MSAN_WRITTEN(state, sizeof(*state));
+    ctx->current_scope = state->scope;
+    ctx->enclosing_class_qn = state->class_qn;
+    ctx->enclosing_base_qn = state->base_qn;
+    ctx->enclosing_iface_qns = state->interfaces;
+    ctx->enclosing_func_qn = state->function_qn;
+    ctx->type_param_names = state->params;
+    ctx->type_param_args = state->args;
+    ctx->type_param_count = state->param_count;
+}
+
+bool cbm_cs_type_is_interface(const CBMRegisteredType *row) {
+    return row->is_interface;
+}
+
+static void cs_collect_imports(CSLSPContext *ctx, TSNode root) {
+    cbm_cs_collect_imports(ctx, &root);
+}
+
+void cs_lsp_process_file(CSLSPContext *ctx, TSNode root) {
+    cbm_cs_process_file(ctx, &root);
+}
+
+#if 0 /* Kept until Rust file body traversal passes the native fixtures. */
 /* ── method/constructor processing ──────────────────────────────── */
 
 static void cs_collect_type_params(CSLSPContext *ctx, TSNode node, const char ***out_names,
@@ -1168,6 +1230,7 @@ void cs_lsp_process_file(CSLSPContext *ctx, TSNode root) {
     if (file_scoped_active && ctx->namespace_count > 0)
         cs_namespace_pop(ctx);
 }
+#endif
 
 /* ── registry building from defs ─────────────────────────────────── */
 
