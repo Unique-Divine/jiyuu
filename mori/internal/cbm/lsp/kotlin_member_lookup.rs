@@ -145,7 +145,7 @@ unsafe extern "C" fn cbm_kotlin_lookup_method(
 /// The caller lends the live registry. Non-null names are live C strings.
 /// The returned type is static or borrowed from the registry.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_kotlin_lookup_property_type(
+pub(crate) unsafe extern "C" fn cbm_kotlin_lookup_property_type(
     registry: *const TypeRegistry,
     class_qn: *const c_char,
     prop_name: *const c_char,

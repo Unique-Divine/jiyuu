@@ -509,6 +509,18 @@ mod kotlin_statement;
 mod kotlin_call_walk;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_call_dispatch.rs"]
+mod kotlin_call_dispatch;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_navigation.rs"]
+mod kotlin_navigation;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_bare_call.rs"]
+mod kotlin_bare_call;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/kotlin_function_body.rs"]
 mod kotlin_function_body;
 
@@ -523,6 +535,14 @@ mod kotlin_process_file;
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/kotlin_run_file.rs"]
 mod kotlin_run_file;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_run_cross.rs"]
+mod kotlin_run_cross;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_cross_def.rs"]
+mod kotlin_cross_def;
 
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/kotlin_for_statement.rs"]

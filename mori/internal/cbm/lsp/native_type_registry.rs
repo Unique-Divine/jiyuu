@@ -6,7 +6,9 @@
 //! and avoids `clashing_extern_declarations`. Callers that read fields of a
 //! registry row cast the returned pointer to their own `#[repr(C)]` view.
 
-use std::ffi::{c_char, c_void};
+use std::ffi::{c_char, c_int, c_void};
+
+use crate::go_eval::native::Type;
 
 /// A native `CBMArena`.
 #[repr(C)]
@@ -58,6 +60,18 @@ unsafe extern "C" {
         registry: *mut TypeRegistry,
         arena: *mut Arena,
     );
+
+    pub(crate) fn cbm_type_materialize_signature_params(
+        arena: *mut Arena,
+        texts: *const *const c_char,
+        count: c_int,
+        parse: unsafe extern "C" fn(
+            *mut Arena,
+            *const c_char,
+            *mut c_void,
+        ) -> Type,
+        ctx: *mut c_void,
+    ) -> *const Type;
 
     // The registry owns the returned rows; callers keep it alive while they
     // borrow them.

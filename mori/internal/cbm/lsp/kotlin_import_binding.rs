@@ -12,7 +12,7 @@ unsafe extern "C" {
         text: *const c_char,
         len: usize,
     ) -> *mut c_char;
-    fn kotlin_lsp_add_import(
+    pub(crate) fn kotlin_lsp_add_import(
         ctx: *mut c_void,
         local: *const c_char,
         target: *const c_char,
@@ -20,7 +20,7 @@ unsafe extern "C" {
     );
 }
 
-const UNKNOWN: c_int = 0;
+pub(crate) const UNKNOWN: c_int = 0;
 const WILDCARD: c_int = 4;
 
 fn source_text<'a>(
