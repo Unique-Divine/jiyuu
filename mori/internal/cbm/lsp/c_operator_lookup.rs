@@ -22,8 +22,11 @@ impl FunctionRow {
         // identifies the active member of the type union.
         unsafe {
             let signature = self.signature.as_ref()?;
-            (signature.kind == TYPE_FUNC)
-                .then(|| signature.data.signature.params)
+            if signature.kind == TYPE_FUNC {
+                Some(signature.data.signature.params)
+            } else {
+                None
+            }
         }
     }
 
