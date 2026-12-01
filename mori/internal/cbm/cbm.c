@@ -1587,6 +1587,38 @@ static bool cbm_is_eof_terminator_miss(TSNode n, const char *source, int source_
     return true;
 }
 
+/* The Markdown block grammar can mistake an inline label at the start of a
+ * paragraph for a reference definition. An ERROR wrapping just that label
+ * leaves the inline destination to the doc-link scanner. */
+static bool cbm_is_markdown_inline_label_miss(TSNode n, const char *source, int source_len) {
+    if (ts_node_is_missing(n) || ts_node_child_count(n) != 1) {
+        return false;
+    }
+    TSNode label = ts_node_child(n, 0);
+    uint32_t end = ts_node_end_byte(n);
+    if (end >= (uint32_t)source_len || source[end] != '(' ||
+        strcmp(ts_node_type(label), "link_label") != 0 || ts_node_has_error(label)) {
+        return false;
+    }
+    const char *tail = source + end + 1;
+    size_t remaining = (size_t)source_len - end - 1;
+    const char *newline = memchr(tail, '\n', remaining);
+    if (!memchr(tail, ')', newline ? (size_t)(newline - tail) : remaining)) {
+        return false;
+    }
+    uint32_t children = ts_node_named_child_count(label);
+    for (uint32_t i = 0; i < children; i++) {
+        TSNode child = ts_node_named_child(label, i);
+        uint32_t start = ts_node_start_byte(child);
+        if (start + 1 < end && ts_node_end_byte(child) == start + 2 &&
+            strcmp(ts_node_type(child), "backslash_escape") == 0 &&
+            (source[start + 1] == '[' || source[start + 1] == ']')) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /* The two walks below visit, in source order, every ERROR or MISSING node that
  * is top-most in its chain: they step into a child that merely contains an
  * error and never into an ERROR subtree. That descent follows the nesting of
@@ -1598,7 +1630,7 @@ static bool cbm_is_eof_terminator_miss(TSNode n, const char *source, int source_
  * stops on exactly the visible children ts_node_child enumerates. */
 typedef void (*cbm_error_node_fn)(TSNode node, void *arg);
 
-static void cbm_walk_error_nodes(TSNode root, const char *source, int source_len,
+static void cbm_walk_error_nodes(TSNode root, const char *source, int source_len, bool markdown,
                                  cbm_error_node_fn fn, void *arg) {
     /* The thread's reusable cursor: the walk completes before anything else on
      * this thread can ask for it, and the callbacks never do. */
@@ -1613,7 +1645,8 @@ static void cbm_walk_error_nodes(TSNode root, const char *source, int source_len
         if (ts_node_is_missing(c) || strcmp(ts_node_type(c), "ERROR") == 0) {
             /* An absent final newline only means nothing was dropped. Anything
              * else is the top-most region; do not descend. */
-            if (!cbm_is_eof_terminator_miss(c, source, source_len)) {
+            if (!cbm_is_eof_terminator_miss(c, source, source_len) &&
+                !(markdown && cbm_is_markdown_inline_label_miss(c, source, source_len))) {
                 fn(c, arg);
             }
         } else if (ts_node_has_error(c)) {
@@ -1642,8 +1675,8 @@ static void cbm_collect_error_region(TSNode c, void *arg) {
 }
 
 static void cbm_collect_error_regions(TSNode n, cbm_error_regions_t *acc, const char *source,
-                                      int source_len) {
-    cbm_walk_error_nodes(n, source, source_len, cbm_collect_error_region, acc);
+                                      int source_len, bool markdown) {
+    cbm_walk_error_nodes(n, source, source_len, markdown, cbm_collect_error_region, acc);
 }
 
 /* ── Phase 2 line map: what the preprocessed parse already explained ───────
@@ -1767,7 +1800,7 @@ static void cbm_mark_pp_error_row(TSNode c, void *arg) {
 static void cbm_mark_pp_error_rows(TSNode n, uint8_t *rows, uint32_t row_count, const char *src,
                                    int src_len) {
     cbm_pp_error_rows_t marks = {rows, row_count};
-    cbm_walk_error_nodes(n, src, src_len, cbm_mark_pp_error_row, &marks);
+    cbm_walk_error_nodes(n, src, src_len, false, cbm_mark_pp_error_row, &marks);
 }
 
 /* The ONE line counter for a source buffer (#1967). Every caller that asks
@@ -3239,7 +3272,8 @@ static void cbm_rescue_defs_from_projection(CBMExtractCtx *raw_ctx, const TSLang
         regs.ends[0] = ts_node_end_point(raw_ctx->root).row + 1;
         regs.count = 1;
     } else {
-        cbm_collect_error_regions(raw_ctx->root, &regs, raw_ctx->source, raw_ctx->source_len);
+        cbm_collect_error_regions(raw_ctx->root, &regs, raw_ctx->source, raw_ctx->source_len,
+                                  false);
         for (int r = 0; r < regs.count && !broken; r++) {
             broken = regs.ends[r] >= regs.starts[r] + CBM_PROJ_MIN_ERROR_LINES;
         }
@@ -3389,7 +3423,7 @@ static const char *swift_mask_conditional_directives(CBMArena *a, TSNode root, c
 /* Lines the error regions of this tree cover; a region past the cap counts one. */
 static uint64_t swift_error_lines(TSTree *tree, const char *source, int source_len) {
     cbm_error_regions_t regions = {{0}, {0}, 0, 0};
-    cbm_collect_error_regions(ts_tree_root_node(tree), &regions, source, source_len);
+    cbm_collect_error_regions(ts_tree_root_node(tree), &regions, source, source_len, false);
     uint64_t lines = (uint64_t)regions.dropped;
     for (int i = 0; i < regions.count; i++) {
         lines += regions.ends[i] - regions.starts[i] + SKIP_ONE;
@@ -4625,7 +4659,7 @@ static CBMFileResult *extract_file_ex_body(const char *source, int source_len, C
                      * reduces to the original #961 behavior. */
                     if (ts_node_has_error(root) || export_cand_count > 0) {
                         cbm_error_regions_t raw_regs = {{0}, {0}, 0, 0};
-                        cbm_collect_error_regions(root, &raw_regs, source, source_len);
+                        cbm_collect_error_regions(root, &raw_regs, source, source_len, false);
                         if (raw_regs.count > 0 || export_cand_count > 0) {
                             int defs_before = result->defs.count;
                             cbm_extract_definitions(&pp_ctx);
@@ -5040,7 +5074,8 @@ static CBMFileResult *extract_file_ex_body(const char *source, int source_len, C
         if (strcmp(ts_node_type(root), "ERROR") == 0) {
             cbm_error_regions_push(&regs, root); /* whole file unparseable */
         } else {
-            cbm_collect_error_regions(root, &regs, source, source_len);
+            cbm_collect_error_regions(root, &regs, source, source_len,
+                                      language == CBM_LANG_MARKDOWN);
         }
         /* Recovery subtraction runs on the RAW ranges, before the Phase 2
          * refinement below. Its evidence is a whole definition that starts
