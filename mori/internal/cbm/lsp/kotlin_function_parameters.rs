@@ -16,8 +16,9 @@ unsafe extern "C" {
 }
 
 /// # Safety
-/// The caller keeps the context, arena, scope, receiver type (if present), and
-/// the tree parsed from the context's source live for the call.
+/// The caller keeps the context, scope, and tree parsed from the context's
+/// source live for the call. The arena and any bound receiver type must live
+/// as long as the scope uses the resulting bindings.
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn cbm_kotlin_bind_function_parameters(
     ctx: *mut KotlinContext,
