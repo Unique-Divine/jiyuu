@@ -58,7 +58,7 @@ pub(crate) unsafe extern "C" fn cbm_java_eval_expression_action(
                     return cbm_type_unknown();
                 }
                 let state = cbm_java_expression_state(ctx);
-                cbm_java_eval_expression_guarded(
+                eval_expression_guarded(
                     ctx,
                     state.lookup.arena,
                     node,
@@ -157,8 +157,7 @@ unsafe fn operator<'a>(
 ///
 /// C lends a live context, its depth slot and arena, and a non-null node
 /// belonging to the current tree. Non-null class names are arena strings.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_java_eval_expression_guarded(
+unsafe fn eval_expression_guarded(
     ctx: *mut JavaContext,
     arena: *mut c_void,
     node: &RawNode,
