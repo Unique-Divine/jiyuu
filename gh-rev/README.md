@@ -120,6 +120,10 @@ so consumers that require a published `head_sha` can distinguish it. The
 `head_sha` field in command output identifies the underlying commit for all
 three authorities.
 
+Submodule evidence comes from the parent checkout's Git patch. It captures
+gitlink changes and a dirty marker. Review the submodule checkout separately
+for evidence of changes inside it.
+
 Command `next` captures the same evidence again and refuses to allocate
 if the range, authority, or included paths and contents changed. Run
 `open` again and review the new evidence before allocating. Review staged
