@@ -1760,7 +1760,7 @@ TEST(ktlsp_member_lookup_regression) {
         {"kotlin.String", NULL, unknown},
         {"kotlin.String", "trim", string},
         {"demo.String", "trim", unknown},
-        {"demo.Other", "toRegex", string},
+        {"kotlin.String", "toRegex", cbm_type_named(&arena, "kotlin.text.Regex")},
         {"demo.Other", "size", integer},
         {"demo.Other", "sum", integer},
         {"demo.Other", "equals", boolean},
