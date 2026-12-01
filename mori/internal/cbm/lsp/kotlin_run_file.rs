@@ -13,8 +13,8 @@ use crate::native_tree::RawNode;
 use crate::native_type_registry::{Arena, cbm_arena_strndup};
 
 unsafe extern "C" {
-    fn tree_sitter_kotlin() -> *const RawLanguage;
-    fn ts_tree_root_node(tree: *const RawTree) -> RawNode;
+    pub(crate) fn tree_sitter_kotlin() -> *const RawLanguage;
+    pub(crate) fn ts_tree_root_node(tree: *const RawTree) -> RawNode;
     fn cbm_kotlin_log_repair(
         source_len: c_int,
         patched: *const c_char,
@@ -97,7 +97,26 @@ unsafe extern "C" fn cbm_kotlin_run_file(
         } else {
             module
         };
-        let project = match CStr::from_ptr(module)
+        let project = project_prefix(arena, module);
+        cbm_kotlin_resolve_local_file(
+            arena, result, use_source, use_len, module, project, &use_root,
+        );
+        cbm_kotlin_inject_builtins(result, arena.cast());
+        if !tree.is_null() {
+            ts_tree_delete(tree);
+        }
+    }
+}
+
+/// # Safety
+/// The arena is live and the module is a non-null C string.
+pub(crate) unsafe fn project_prefix(
+    arena: *mut Arena,
+    module: *const c_char,
+) -> *const c_char {
+    // SAFETY: The caller supplies the live string and arena above.
+    unsafe {
+        match CStr::from_ptr(module)
             .to_bytes()
             .iter()
             .position(|&byte| byte == b'.')
@@ -111,13 +130,6 @@ unsafe extern "C" fn cbm_kotlin_run_file(
                 }
             }
             None => module,
-        };
-        cbm_kotlin_resolve_local_file(
-            arena, result, use_source, use_len, module, project, &use_root,
-        );
-        cbm_kotlin_inject_builtins(result, arena.cast());
-        if !tree.is_null() {
-            ts_tree_delete(tree);
         }
     }
 }
