@@ -6952,6 +6952,24 @@ TEST(tslsp_type_text_budget_warning) {
     PASS();
 }
 
+TEST(tslsp_type_text_materializes_union_after_budget_exhaustion) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    cbm_ts_lsp_test_set_type_budget(1);
+    const CBMType *type = cbm_ts_lsp_test_parse_type_text(&arena, "A | B", "pkg.api");
+    bool is_b = type && type->kind == CBM_TYPE_NAMED && type->data.named.qualified_name &&
+                strcmp(type->data.named.qualified_name, "pkg.api.B") == 0;
+    long budget = cbm_ts_lsp_test_budget_remaining();
+    bool warned = cbm_ts_lsp_test_budget_warned();
+    cbm_ts_lsp_test_set_type_budget(-1);
+    cbm_arena_destroy(&arena);
+
+    ASSERT_TRUE(is_b);
+    ASSERT_EQ(budget, -1);
+    ASSERT_TRUE(warned);
+    PASS();
+}
+
 static int check_work_budget_parse(CBMArena *arena, long expected,
                                    bool exhausted, bool expected_warning) {
     const CBMType *type = cbm_ts_lsp_test_parse_type_text(arena, "Client", "pkg.api");
@@ -8945,6 +8963,7 @@ SUITE(ts_lsp) {
 
     RUN_TEST(tslsp_type_text_closed_arena_returns_unknown);
     RUN_TEST(tslsp_type_text_budget_warning);
+    RUN_TEST(tslsp_type_text_materializes_union_after_budget_exhaustion);
     RUN_TEST(tslsp_call_dispatch_empty);
     RUN_TEST(tslsp_call_dispatch_namespace_and_method);
     RUN_TEST(tslsp_call_dispatch_alias_and_reference);
