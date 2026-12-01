@@ -1428,6 +1428,42 @@ static int ktlsp_assert_call_rows(const CBMResolvedCallArray *calls,
     PASS();
 }
 
+TEST(ktlsp_property_reference_without_method) {
+    static const char source[] =
+        "package demo\n"
+        "class Box {\n"
+        "    val item: Int = 1\n"
+        "}\n"
+        "fun propertyProbe() {\n"
+        "    val ref = Box::item\n"
+        "}\n";
+    static const KotlinExpectedCall expected[] = {
+        {"demo.propertyProbe", "demo.Box.item", "lsp_kt_property_ref", 0.90f, 90, 94,
+         CBM_RESOLVED_CALL_REFERENCE, NULL, NULL},
+    };
+    CBMFileResult *r = extract_kotlin(source);
+    ASSERT_NOT_NULL(r);
+    ASSERT_EQ(0, ktlsp_assert_call_rows(&r->resolved_calls, expected,
+                                        sizeof(expected) / sizeof(expected[0])));
+    cbm_free_result(r);
+    PASS();
+}
+
+TEST(ktlsp_membership_without_contains_method) {
+    static const char source[] =
+        "package demo\n"
+        "fun membershipProbe(n: Int): Boolean {\n"
+        "    val member = n in 1..10\n"
+        "    return member\n"
+        "}\n";
+    CBMFileResult *r = extract_kotlin(source);
+    ASSERT_NOT_NULL(r);
+    /* The C evaluator emits no resolution when the inferred receiver has no contains. */
+    ASSERT_EQ(0, r->resolved_calls.count);
+    cbm_free_result(r);
+    PASS();
+}
+
 TEST(ktlsp_expression_occurrences) {
     static const char declarations[] =
         "package demo\n"
@@ -5369,6 +5405,8 @@ SUITE(kotlin_lsp) {
     RUN_TEST(ktlsp_names_and_imports_regression);
     RUN_TEST(ktlsp_cross_signature_type_regression);
     RUN_TEST(ktlsp_expression_classification_regression);
+    RUN_TEST(ktlsp_property_reference_without_method);
+    RUN_TEST(ktlsp_membership_without_contains_method);
     RUN_TEST(ktlsp_expression_occurrences);
     RUN_TEST(ktlsp_ast_signature_regression);
     RUN_TEST(ktlsp_top_level_declaration_regression);
