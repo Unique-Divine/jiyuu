@@ -1638,6 +1638,55 @@ TEST(cslsp_member_candidate_order) {
     PASS();
 }
 
+TEST(cslsp_generic_and_nullable_occurrences) {
+    static const char source[] =
+        "using System.Collections.Generic;\n"
+        "using System.Threading.Tasks;\n"
+        "class Item { public string Tag() { return \"x\"; } }\n"
+        "class Caller {\n"
+        "    async Task Run(List<Item?> items, Task<Item> pending, Item? maybe) {\n"
+        "        foreach (var entry in items) { entry.Tag(); }\n"
+        "        var item = await pending;\n"
+        "        item.Tag();\n"
+        "        maybe.Tag();\n"
+        "        items[0].Tag();\n"
+        "    }\n"
+        "}\n";
+    static const CSExpectedCall expected[] = {
+        {"test.main.Item.Tag", "cs_method_typed", 0.95f, "entry.Tag()"},
+        {"test.main.Item.Tag", "cs_method_typed", 0.95f, "item.Tag()"},
+        {"test.main.Item.Tag", "cs_method_typed", 0.95f, "maybe.Tag()"},
+        {"test.main.Item.Tag", "cs_method_typed", 0.95f, "items[0].Tag()"},
+    };
+    const int count = sizeof(expected) / sizeof(expected[0]);
+    CBMFileResult *local = extract_cs(source);
+    ASSERT_NOT_NULL(local);
+    ASSERT_EQ(0, cs_assert_calls(&local->resolved_calls, source, expected, count));
+    cbm_free_result(local);
+
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMLSPDef defs[] = {
+        {.qualified_name = "test.main.Item", .short_name = "Item", .label = "Class",
+         .def_module_qn = "test.main", .namespace_name = "", .lang = CBM_LANG_CSHARP},
+        {.qualified_name = "test.main.Item.Tag", .short_name = "Tag", .label = "Method",
+         .receiver_type = "test.main.Item", .def_module_qn = "test.main",
+         .return_types = "string", .lang = CBM_LANG_CSHARP},
+    };
+    const int def_count = sizeof(defs) / sizeof(defs[0]);
+    CBMTypeRegistry *shared = cbm_cs_build_cross_registry(&arena, defs, def_count);
+    ASSERT_NOT_NULL(shared);
+    CBMResolvedCallArray shared_calls = {0}, per_file_calls = {0};
+    cbm_run_cs_lsp_cross_with_registry(&arena, source, sizeof(source) - 1, "test.main", shared,
+                                      NULL, 0, NULL, &shared_calls);
+    cbm_run_cs_lsp_cross(&arena, source, sizeof(source) - 1, "test.main", defs, def_count, NULL, 0,
+                        NULL, &per_file_calls);
+    ASSERT_EQ(0, cs_assert_calls(&shared_calls, source, expected, count));
+    ASSERT_EQ(0, cs_assert_calls(&per_file_calls, source, expected, count));
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
 /* ── Suite ─────────────────────────────────────────────────── */
 
 SUITE(cs_lsp) {
@@ -1709,4 +1758,5 @@ SUITE(cs_lsp) {
     RUN_TEST(cslsp_name_lookup_occurrences);
     RUN_TEST(cslsp_normalized_type_names);
     RUN_TEST(cslsp_member_candidate_order);
+    RUN_TEST(cslsp_generic_and_nullable_occurrences);
 }
