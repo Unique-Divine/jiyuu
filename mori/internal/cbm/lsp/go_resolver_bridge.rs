@@ -247,6 +247,8 @@ impl File {
                 return Status::Failed;
             }
             let mut staged = *out;
+            // Force the first append to detach from the published array.
+            staged.cap = staged.count;
             self.staged = &mut staged;
             let input = eval::Input {
                 root,
@@ -265,7 +267,8 @@ impl File {
             };
             let status = eval::mori_go_walk_file(&input);
             self.staged = null_mut();
-            if status == ResolveStatus::Complete {
+            if status == ResolveStatus::Complete && staged.count != (*out).count
+            {
                 out.write(staged);
                 cbm_ffi_mark_written(out.cast(), size_of::<Calls>());
             }

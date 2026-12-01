@@ -1899,18 +1899,19 @@ TEST(golsp_bridge_cancel_and_input_bounds) {
     };
     CBMArena arena;
     cbm_arena_init(&arena);
-    CBMResolvedCall existing = {.callee_qn = "prior.Callee"};
+    CBMResolvedCall existing[] = {{.callee_qn = "prior.Callee"}, {.callee_qn = "unused"}};
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
-        CBMResolvedCallArray output = {.items = &existing, .count = 1, .cap = 1};
+        CBMResolvedCallArray output = {.items = existing, .count = 1, .cap = 2};
         _Atomic int cancelled = cases[i].cancelled;
         cbm_go_test_cancel_walk_after(cases[i].cancel_after);
         CBMGoResolveStatus status = cbm_run_go_lsp_cross_status(
             &arena, source, cases[i].len, "test.main", "main.go", NULL, 0, NULL, NULL,
             0, NULL, &output, &cancelled);
         cbm_go_test_cancel_walk_after(-1);
-        ASSERT_TRUE(output.items == &existing);
+        ASSERT_TRUE(output.items == existing);
         ASSERT_EQ(output.count, 1);
-        ASSERT_EQ(output.cap, 1);
+        ASSERT_EQ(output.cap, 2);
+        ASSERT_STR_EQ(existing[1].callee_qn, "unused");
         ASSERT_EQ(status, cases[i].expected);
     }
     cbm_arena_destroy(&arena);
