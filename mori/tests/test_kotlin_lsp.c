@@ -1397,6 +1397,139 @@ TEST(ktlsp_local_shadow_does_not_inherit_member_delegate) {
     PASS();
 }
 
+typedef struct {
+    const char *caller;
+    const char *callee;
+    const char *strategy;
+    float confidence;
+    uint32_t start;
+    uint32_t end;
+    CBMResolvedKind kind;
+    const char *reason;
+    const char *signature;
+} KotlinExpectedCall;
+
+static int ktlsp_assert_call_rows(const CBMResolvedCallArray *calls,
+                                  const KotlinExpectedCall *expected, int count) {
+    ASSERT_EQ(count, calls->count);
+    for (int i = 0; i < count; i++) {
+        const CBMResolvedCall *row = &calls->items[i];
+        ASSERT_STR_EQ(expected[i].caller, row->caller_qn);
+        ASSERT_STR_EQ(expected[i].callee, row->callee_qn);
+        ASSERT_STR_EQ(expected[i].strategy, row->strategy);
+        ASSERT_TRUE(expected[i].confidence == row->confidence);
+        ASSERT_EQ(expected[i].start, row->site_start_byte);
+        ASSERT_EQ(expected[i].end, row->site_end_byte);
+        ASSERT_EQ(expected[i].kind, row->kind);
+        ASSERT_EQ(CBM_SOURCE_ORIGIN_RAW, row->source_origin);
+        ASSERT_STR_EQ(expected[i].reason, row->reason);
+        ASSERT_STR_EQ(expected[i].signature, row->callee_sig);
+    }
+    PASS();
+}
+
+TEST(ktlsp_expression_occurrences) {
+    static const char declarations[] =
+        "package demo\n"
+        "import kotlin.reflect.KProperty\n"
+        "class Meter {\n"
+        "    operator fun plus(other: Meter): Meter = this\n"
+        "    operator fun unaryMinus(): Meter = this\n"
+        "    operator fun contains(other: Meter): Boolean = true\n"
+        "    operator fun get(index: Int): Meter = this\n"
+        "}\n"
+        "class Slot {\n"
+        "    operator fun getValue(owner: Any?, property: KProperty<*>): Meter = Meter()\n"
+        "    operator fun setValue(owner: Any?, property: KProperty<*>, next: Meter) {}\n"
+        "}\n";
+    static const char source[] =
+        "package demo\n"
+        "class Holder {\n"
+        "    var value: Meter by Slot()\n"
+        "    fun measure(other: Meter): Meter {\n"
+        "        value += other\n"
+        "        other in value\n"
+        "        return -value[0] + other\n"
+        "    }\n"
+        "    fun shadow(value: Meter): Meter = value + value\n"
+        "}\n";
+    /* Raw rows captured from the C evaluator before switching either registry mode. */
+    static const KotlinExpectedCall expected[] = {
+        {"demo.Holder.value", "demo.Slot", "lsp_kt_constructor", 0.95f, 52, 58, CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.Holder.value", "demo.Slot", "lsp_kt_constructor", 0.95f, 52, 58, CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.Holder.value", "demo.Slot", "lsp_kt_constructor", 0.95f, 52, 58, CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.Holder.measure", "demo.Slot.getValue", "lsp_kt_delegate_access", 0.90f, 106, 111, CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.Holder.measure", "demo.Slot.setValue", "lsp_kt_delegate_access", 0.90f, 106, 111, CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.Holder.measure", "demo.Slot.getValue", "lsp_kt_delegate_access", 0.90f, 138, 143, CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.Holder.measure", "demo.Meter.contains", "lsp_kt_operator", 0.90f, 129, 143, CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.Holder.measure", "demo.Slot.getValue", "lsp_kt_delegate_access", 0.90f, 160, 165, CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.Holder.measure", "demo.Meter.get", "lsp_kt_operator", 0.90f, 160, 168, CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.Holder.measure", "demo.Meter.unaryMinus", "lsp_kt_operator", 0.90f, 159, 168, CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.Holder.measure", "demo.Meter.plus", "lsp_kt_operator", 0.90f, 159, 176, CBM_RESOLVED_INVOCATION, NULL, NULL},
+        {"demo.Holder.shadow", "demo.Meter.plus", "lsp_kt_operator", 0.90f, 221, 234, CBM_RESOLVED_INVOCATION, NULL, NULL},
+    };
+    static const struct {
+        const char *name;
+        uint32_t start;
+        uint32_t end;
+        int line;
+    } expected_carriers[] = {
+        {"getValue", 106, 111, 5},
+        {"setValue", 106, 111, 5},
+        {"getValue", 138, 143, 6},
+        {"getValue", 160, 165, 7},
+    };
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_kotlin()));
+    TSTree *decl_tree = ts_parser_parse_string(parser, NULL, declarations, sizeof(declarations) - 1);
+    TSTree *tree = ts_parser_parse_string(parser, NULL, source, sizeof(source) - 1);
+    ASSERT_NOT_NULL(decl_tree);
+    ASSERT_NOT_NULL(tree);
+
+    for (int overlay_mode = 0; overlay_mode < 2; overlay_mode++) {
+        CBMArena arena, index;
+        cbm_arena_init(&arena);
+        cbm_arena_init(&index);
+        CBMTypeRegistry registry, overlay;
+        cbm_registry_init(&registry, &arena);
+        cbm_registry_init(&overlay, &arena);
+        overlay.fallback = &registry;
+        CBMResolvedCallArray calls = {0};
+        CBMCallArray carriers = {0};
+        KotlinLSPContext ctx;
+        kotlin_lsp_init(&ctx, &arena, declarations, sizeof(declarations) - 1, &registry, "demo",
+                        "demo.Meter", "test", NULL, NULL);
+        kotlin_lsp_process_file(&ctx, ts_tree_root_node(decl_tree));
+        kotlin_lsp_init(&ctx, &arena, source, sizeof(source) - 1,
+                        overlay_mode ? &overlay : &registry, "demo", "demo.Holder", "test", NULL,
+                        &calls);
+        ctx.synthetic_calls = &carriers;
+        if (overlay_mode) {
+            ctx.overlay_index_arena = &index;
+            overlay.tail_arena = &index;
+        }
+        kotlin_lsp_process_file(&ctx, ts_tree_root_node(tree));
+        ASSERT_EQ(0, ktlsp_assert_call_rows(&calls, expected, sizeof(expected) / sizeof(expected[0])));
+        ASSERT_EQ(sizeof(expected_carriers) / sizeof(expected_carriers[0]), carriers.count);
+        for (int i = 0; i < carriers.count; i++) {
+            const CBMCall *row = &carriers.items[i];
+            ASSERT_STR_EQ("demo.Holder.measure", row->enclosing_func_qn);
+            ASSERT_STR_EQ(expected_carriers[i].name, row->callee_name);
+            ASSERT_EQ(expected_carriers[i].start, row->site_start_byte);
+            ASSERT_EQ(expected_carriers[i].end, row->site_end_byte);
+            ASSERT_EQ(expected_carriers[i].line, row->start_line);
+            ASSERT_TRUE(row->requires_lsp_resolution);
+        }
+        cbm_arena_destroy(&index);
+        cbm_arena_destroy(&arena);
+    }
+    ts_tree_delete(tree);
+    ts_tree_delete(decl_tree);
+    ts_parser_delete(parser);
+    PASS();
+}
+
 /* ── 30. String template / interpolation ───────────────────── */
 
 TEST(ktlsp_string_interpolation) {
@@ -5236,6 +5369,7 @@ SUITE(kotlin_lsp) {
     RUN_TEST(ktlsp_names_and_imports_regression);
     RUN_TEST(ktlsp_cross_signature_type_regression);
     RUN_TEST(ktlsp_expression_classification_regression);
+    RUN_TEST(ktlsp_expression_occurrences);
     RUN_TEST(ktlsp_ast_signature_regression);
     RUN_TEST(ktlsp_top_level_declaration_regression);
     RUN_TEST(ktlsp_inheritance_regression);
