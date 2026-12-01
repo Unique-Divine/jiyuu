@@ -74,7 +74,7 @@ static const CBMType *cs_substitute_type_params(CBMArena *arena, const CBMType *
                                                 const CBMType **param_args);
 static void cs_collect_imports(CSLSPContext *ctx, TSNode root);
 static void cs_collect_namespace(CSLSPContext *ctx, TSNode ns_node, bool file_scoped);
-static const char *cs_namespace_qn(CSLSPContext *ctx);
+const char *cs_namespace_qn(CSLSPContext *ctx);
 static void cs_register_type_decls(CSLSPContext *ctx, CBMTypeRegistry *reg, TSNode root);
 static char *cs_node_text_cached(CSLSPContext *ctx, TSNode node);
 static const CBMType *cs_unwrap_task(CSLSPContext *ctx, const CBMType *t);
@@ -139,6 +139,7 @@ static const char *cs_short_name(const char *qn) {
     return last;
 }
 
+#if 0 /* Kept until the Rust name lookup passes the native fixtures. */
 /* C# uses '.' separators natively; no conversion needed for identifiers.
  * Strip leading "global::" / "::" if present. */
 static const char *cs_strip_global(const char *name) {
@@ -230,6 +231,11 @@ static const char *cs_predefined_alias(const char *name) {
         return "System.Object"; /* dynamic ≈ object */
     return NULL;
 }
+#endif
+
+extern char *cbm_cs_normalize_name(CBMArena *arena, const char *name);
+extern char *cbm_cs_strip_generic_args(CBMArena *arena, const char *name);
+extern const char *cbm_cs_predefined_alias(const char *name);
 
 static bool cs_is_keyword_self(const char *name) {
     if (!name)
@@ -333,7 +339,7 @@ static void cs_namespace_pop(CSLSPContext *ctx) {
 }
 
 /* Concatenate the namespace stack into a dotted QN (outer to inner). */
-static const char *cs_namespace_qn(CSLSPContext *ctx) {
+const char *cs_namespace_qn(CSLSPContext *ctx) {
     if (ctx->namespace_count == 0)
         return "";
     /* Compute total length first. */
@@ -366,6 +372,60 @@ static const CBMRegisteredType *cs_lookup_type_qn(CSLSPContext *ctx, const char 
     return cbm_registry_lookup_type(ctx->registry, qn);
 }
 
+typedef struct {
+    CBMArena *arena;
+    const CBMTypeRegistry *registry;
+    const CBMCSUsing *usings;
+    int using_count;
+    int namespace_count;
+    const char *enclosing_class;
+    const char *module;
+    const char *const *type_param_names;
+    const CBMType *const *type_param_args;
+    int type_param_count;
+    int qualifier_depth;
+} CBMCSNameView;
+
+typedef struct {
+    const char *qualified;
+    const char *short_name;
+    const char *namespace_qn;
+    int index;
+} CBMCSTypeCandidate;
+
+typedef void (*CBMCSTypeVisitor)(void *data, CBMCSTypeCandidate row);
+
+_Static_assert(sizeof(CBMCSUsingKind) == sizeof(int), "C# using kind must match Rust c_int");
+
+CBMCSNameView cbm_cs_name_view(const CSLSPContext *ctx);
+void cbm_cs_visit_short_types(const CBMTypeRegistry *reg, const char *short_name,
+                              CBMCSTypeVisitor visit, void *data);
+extern const char *cbm_cs_resolve_type_name(CSLSPContext *ctx, const char *name);
+
+CBMCSNameView cbm_cs_name_view(const CSLSPContext *ctx) {
+    return (CBMCSNameView){
+        ctx->arena, ctx->registry, ctx->usings, ctx->using_count, ctx->namespace_count,
+        ctx->enclosing_class_qn, ctx->module_qn, ctx->type_param_names, ctx->type_param_args,
+        ctx->type_param_count, ctx->qualifier_depth,
+    };
+}
+
+void cbm_cs_visit_short_types(const CBMTypeRegistry *reg, const char *short_name,
+                              CBMCSTypeVisitor visit, void *data) {
+    CBMTypeShortIter it;
+    cbm_registry_types_by_short_name_chain(reg, short_name, &it);
+    int i;
+    while ((i = cbm_type_short_iter_next(&it)) >= 0) {
+        const CBMRegisteredType *row = &it.reg->types[i];
+        visit(data, (CBMCSTypeCandidate){row->qualified_name, row->short_name, row->namespace_qn, i});
+    }
+}
+
+const char *cs_resolve_type_name(CSLSPContext *ctx, const char *name) {
+    return cbm_cs_resolve_type_name(ctx, name);
+}
+
+#if 0 /* Kept until the Rust name lookup passes the native fixtures. */
 /* Try a candidate QN; if found, return it (interned in arena). */
 static const char *cs_try_type_qn(CSLSPContext *ctx, const char *qn) {
     if (!qn)
@@ -661,6 +721,7 @@ const char *cs_resolve_type_name(CSLSPContext *ctx, const char *raw) {
      * if not registered. The registry-miss path simply drops the edge. */
     return bare;
 }
+#endif
 
 /* Other top-level declarations of the type `t` names: same simple name, same
  * declared namespace, different entry. Registration order; at most `cap`.
@@ -905,7 +966,7 @@ const CBMType *cs_parse_type_node(CSLSPContext *ctx, TSNode node) {
         char *t = cs_node_text(ctx, node);
         if (!t)
             return cbm_type_unknown();
-        const char *aliased = cs_predefined_alias(t);
+        const char *aliased = cbm_cs_predefined_alias(t);
         if (aliased)
             return cbm_type_named(ctx->arena, aliased);
         return cbm_type_builtin(ctx->arena, t);
@@ -997,7 +1058,7 @@ const CBMType *cs_parse_type_node(CSLSPContext *ctx, TSNode node) {
         const char *resolved = cs_resolve_type_name(ctx, t);
         if (!resolved)
             return cbm_type_unknown();
-        const char *pre = cs_predefined_alias(resolved);
+        const char *pre = cbm_cs_predefined_alias(resolved);
         if (pre)
             return cbm_type_named(ctx->arena, pre);
         return cbm_type_named(ctx->arena, resolved);
@@ -1019,7 +1080,7 @@ const CBMType *cs_parse_type_node(CSLSPContext *ctx, TSNode node) {
     const char *resolved = cs_resolve_type_name(ctx, t);
     if (!resolved)
         return cbm_type_unknown();
-    const char *pre = cs_predefined_alias(resolved);
+    const char *pre = cbm_cs_predefined_alias(resolved);
     if (pre)
         return cbm_type_named(ctx->arena, pre);
     return cbm_type_named(ctx->arena, resolved);
@@ -1349,7 +1410,7 @@ static const CBMType *cs_eval_invocation_type(CSLSPContext *ctx, TSNode call) {
         char *mname = cs_node_text(ctx, name);
         if (!mname)
             return cbm_type_unknown();
-        char *bare_name = cs_strip_generic_args(ctx->arena, mname);
+        char *bare_name = cbm_cs_strip_generic_args(ctx->arena, mname);
 
         const CBMType *recv_type = cbm_type_unknown();
         if (!ts_node_is_null(recv))
@@ -1392,7 +1453,7 @@ static const CBMType *cs_eval_invocation_type(CSLSPContext *ctx, TSNode call) {
         char *fname = cs_node_text(ctx, fn);
         if (!fname)
             return cbm_type_unknown();
-        char *bare = cs_strip_generic_args(ctx->arena, fname);
+        char *bare = cbm_cs_strip_generic_args(ctx->arena, fname);
 
         /* Contextual keywords that tree-sitter parses as invocation
          * expressions but the C# language treats specially. */
@@ -1457,7 +1518,7 @@ static const CBMType *cs_eval_member_access_type(CSLSPContext *ctx, TSNode node)
     char *fname = cs_node_text(ctx, name);
     if (!fname)
         return cbm_type_unknown();
-    fname = cs_strip_generic_args(ctx->arena, fname);
+    fname = cbm_cs_strip_generic_args(ctx->arena, fname);
 
     /* If obj is a type identifier → static member access */
     char *obj_text = cs_node_text(ctx, obj);
@@ -1757,7 +1818,7 @@ static const char *cs_resolve_callable_value(CSLSPContext *ctx, TSNode node,
 
     if (strcmp(kind, "identifier") == 0 || strcmp(kind, "generic_name") == 0) {
         char *raw = cs_node_text(ctx, node);
-        char *bare = raw ? cs_strip_generic_args(ctx->arena, raw) : NULL;
+        char *bare = raw ? cbm_cs_strip_generic_args(ctx->arena, raw) : NULL;
         const char *target = bare ? cs_resolve_callable_name(ctx, bare) : NULL;
         if (target && callable_leaf)
             *callable_leaf = cs_callable_name_leaf(node);
@@ -1787,7 +1848,7 @@ static const char *cs_resolve_callable_value(CSLSPContext *ctx, TSNode node,
         return NULL;
 
     char *member_raw = cs_node_text(ctx, member);
-    char *member_name = member_raw ? cs_strip_generic_args(ctx->arena, member_raw) : NULL;
+    char *member_name = member_raw ? cbm_cs_strip_generic_args(ctx->arena, member_raw) : NULL;
     if (!member_name)
         return NULL;
 
@@ -2198,7 +2259,7 @@ static void cs_resolve_invocation(CSLSPContext *ctx, TSNode call) {
         char *mname = cs_node_text(ctx, name);
         if (!mname)
             return;
-        char *bare = cs_strip_generic_args(ctx->arena, mname);
+        char *bare = cbm_cs_strip_generic_args(ctx->arena, mname);
 
         /* Static member call: receiver is a type identifier. */
         char *recv_text = ts_node_is_null(recv) ? NULL : cs_node_text(ctx, recv);
@@ -2256,7 +2317,7 @@ static void cs_resolve_invocation(CSLSPContext *ctx, TSNode call) {
         char *fname = cs_node_text(ctx, fn);
         if (!fname)
             return;
-        char *bare = cs_strip_generic_args(ctx->arena, fname);
+        char *bare = cbm_cs_strip_generic_args(ctx->arena, fname);
 
         /* Callable-valued locals and parameters shadow class/static methods.
          * An exact alias carries its real target; an ordinary lexical value
@@ -2751,7 +2812,7 @@ static void cs_process_type_decl(CSLSPContext *ctx, TSNode node) {
                 if (!t)
                     continue;
                 /* Strip generic args for QN resolution. */
-                char *bare = cs_strip_generic_args(ctx->arena, t);
+                char *bare = cbm_cs_strip_generic_args(ctx->arena, t);
                 const char *qn = cs_resolve_type_name(ctx, bare ? bare : t);
                 if (!qn)
                     continue;
@@ -2944,12 +3005,12 @@ static void cs_collect_imports(CSLSPContext *ctx, TSNode root) {
                 }
                 char *t = cs_node_text(ctx, post_eq);
                 if (t)
-                    target = cs_normalize_name(ctx->arena, t);
+                    target = cbm_cs_normalize_name(ctx->arena, t);
             } else if (!ts_node_is_null(pre_eq) && !target) {
                 /* Non-aliased: `using X;` — pre_eq is the target. */
                 char *t = cs_node_text(ctx, pre_eq);
                 if (t)
-                    target = cs_normalize_name(ctx->arena, t);
+                    target = cbm_cs_normalize_name(ctx->arena, t);
             }
             if (target) {
                 if (is_alias) {
@@ -3004,7 +3065,7 @@ static void cs_collect_namespace(CSLSPContext *ctx, TSNode ns_node, bool file_sc
     char *raw = cs_node_text(ctx, nm);
     if (!raw)
         return;
-    const char *normalized = cs_normalize_name(ctx->arena, raw);
+    const char *normalized = cbm_cs_normalize_name(ctx->arena, raw);
     cs_namespace_push(ctx, normalized);
     /* Walk body — file-scoped namespaces have body items as siblings of nm.
      * Block-style have a body node. */
@@ -3697,7 +3758,7 @@ static const CBMType *cs_parse_return_type_text(CSLSPContext *ctx, const char *t
     const char *resolved = cs_resolve_type_name(ctx, trimmed);
     if (!resolved)
         return cbm_type_unknown();
-    const char *pre = cs_predefined_alias(resolved);
+    const char *pre = cbm_cs_predefined_alias(resolved);
     if (pre)
         return cbm_type_named(ctx->arena, pre);
     return cbm_type_named(ctx->arena, resolved);
