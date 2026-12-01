@@ -32,7 +32,7 @@ unsafe extern "C" {
         row: *const RegisteredType,
         index: c_int,
     ) -> TypeCandidate;
-    fn cbm_cs_method_qn(row: Method) -> Name;
+    pub(crate) fn cbm_cs_method_qn(row: Method) -> Name;
     fn cbm_cs_visit_extension_candidates(
         registry: *const TypeRegistry,
         method: Name,

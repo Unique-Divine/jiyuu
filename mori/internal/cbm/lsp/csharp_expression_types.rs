@@ -27,12 +27,13 @@ use crate::ts_type_text::ffi::{cbm_type_template, cbm_type_tuple};
 const EVAL_LIMIT: c_int = 64;
 
 #[repr(C)]
-struct ExpressionView {
-    arena: *mut Arena,
-    registry: *const TypeRegistry,
-    scope: *const Scope,
-    enclosing_class: Name,
-    enclosing_base: Name,
+pub(crate) struct ExpressionView {
+    pub(crate) arena: *mut Arena,
+    pub(crate) registry: *const TypeRegistry,
+    pub(crate) scope: *const Scope,
+    pub(crate) enclosing_class: Name,
+    pub(crate) enclosing_base: Name,
+    pub(crate) module: Name,
     depth: c_int,
 }
 
@@ -45,8 +46,13 @@ struct TypeMembers {
 }
 
 unsafe extern "C" {
-    fn cbm_cs_expression_view(ctx: *const CSharpContext) -> ExpressionView;
-    fn cbm_cs_node_text(ctx: *mut CSharpContext, node: &RawNode) -> Name;
+    pub(crate) fn cbm_cs_expression_view(
+        ctx: *const CSharpContext,
+    ) -> ExpressionView;
+    pub(crate) fn cbm_cs_node_text(
+        ctx: *mut CSharpContext,
+        node: &RawNode,
+    ) -> Name;
     fn cbm_cs_type_members(row: *const RegisteredType) -> TypeMembers;
     fn cbm_cs_function_signature(row: *const RegisteredFunc) -> Type;
     fn cbm_ffi_mark_written(address: *const c_void, size: usize);
@@ -98,7 +104,7 @@ unsafe fn type_args(mut cursor: *const Type) -> impl Iterator<Item = Type> {
 }
 
 /// The type remains live through the lookup of its qualified name.
-unsafe fn type_name(ty: Type) -> Name {
+pub(crate) unsafe fn type_name(ty: Type) -> Name {
     unsafe {
         if let Some(ty) = ty.as_ref()
             && ty.kind == TYPE_NAMED
@@ -203,7 +209,7 @@ unsafe fn task_result(ty: Type) -> Type {
 
 /// The native caller lends any non-null type and its argument array.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_cs_unwrap_nullable(ty: Type) -> Type {
+pub(crate) unsafe extern "C" fn cbm_cs_unwrap_nullable(ty: Type) -> Type {
     unsafe {
         view_template(ty)
             .filter(|template| name(template.name) == Some(c"System.Nullable"))
@@ -216,7 +222,7 @@ fn primary_type(node: BorrowedNode<'_>) -> Option<BorrowedNode<'_>> {
     node.field(c"type").or_else(|| node.named_children().next())
 }
 
-fn member_parts(
+pub(crate) fn member_parts(
     node: BorrowedNode<'_>,
 ) -> (Option<BorrowedNode<'_>>, Option<BorrowedNode<'_>>) {
     let receiver = node
@@ -714,7 +720,7 @@ impl Evaluator {
 
 /// C lends the file context and a node from its tree.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_cs_parse_type_node(
+pub(crate) unsafe extern "C" fn cbm_cs_parse_type_node(
     ctx: *mut CSharpContext,
     node: &RawNode,
 ) -> Type {
@@ -729,7 +735,7 @@ unsafe extern "C" fn cbm_cs_parse_type_node(
 
 /// C lends the file context and a node from its tree.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_cs_eval_expr_type(
+pub(crate) unsafe extern "C" fn cbm_cs_eval_expr_type(
     ctx: *mut CSharpContext,
     node: &RawNode,
 ) -> Type {

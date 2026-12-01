@@ -384,6 +384,7 @@ typedef struct {
     const CBMScope *scope;
     const char *enclosing_class;
     const char *enclosing_base;
+    const char *module;
     int depth;
 } CBMCSExpressionView;
 
@@ -405,7 +406,7 @@ extern const CBMType *cbm_cs_unwrap_nullable(const CBMType *type);
 CBMCSExpressionView cbm_cs_expression_view(const CSLSPContext *ctx) {
     return (CBMCSExpressionView){
         ctx->arena, ctx->registry, ctx->current_scope, ctx->enclosing_class_qn,
-        ctx->enclosing_base_qn, ctx->eval_depth,
+        ctx->enclosing_base_qn, ctx->module_qn, ctx->eval_depth,
     };
 }
 
@@ -939,6 +940,56 @@ static void cs_retarget_callable_carrier(CSLSPContext *ctx, TSNode site, const c
     }
 }
 
+typedef void (*CBMCSFreeFunctionVisitor)(void *data, const char *qn, const char *short_name,
+                                         const char *receiver);
+
+const char *cbm_cs_method_receiver(const CBMRegisteredFunc *method);
+void cbm_cs_visit_free_functions(const CBMTypeRegistry *reg, CBMCSFreeFunctionVisitor visit,
+                                 void *data);
+void cbm_cs_emit_call_site(CSLSPContext *ctx, const TSNode *node, const char *callee,
+                           const char *strategy, float confidence, const char *reason,
+                           bool reference);
+void cbm_cs_retarget_call(CSLSPContext *ctx, const TSNode *node, const char *source,
+                          const char *target);
+const char *cbm_cs_callable_target(CSLSPContext *ctx, const TSNode *node, TSNode *leaf);
+extern void cbm_cs_resolve_invocation(CSLSPContext *ctx, const TSNode *call);
+extern void cbm_cs_resolve_object_creation(CSLSPContext *ctx, const TSNode *call);
+
+const char *cbm_cs_method_receiver(const CBMRegisteredFunc *method) {
+    return method->receiver_type;
+}
+
+void cbm_cs_visit_free_functions(const CBMTypeRegistry *reg, CBMCSFreeFunctionVisitor visit,
+                                 void *data) {
+    CBMFreeFuncIter it;
+    cbm_registry_all_funcs_chain(reg, &it);
+    int i;
+    while ((i = cbm_free_func_iter_next(&it)) >= 0) {
+        const CBMRegisteredFunc *row = &it.reg->funcs[i];
+        visit(data, row->qualified_name, row->short_name, row->receiver_type);
+    }
+}
+
+void cbm_cs_emit_call_site(CSLSPContext *ctx, const TSNode *node, const char *callee,
+                           const char *strategy, float confidence, const char *reason,
+                           bool reference) {
+    cbm_ffi_ts_node_written(node);
+    CBMResolvedKind kind = reference ? CBM_RESOLVED_CALL_REFERENCE : CBM_RESOLVED_INVOCATION;
+    cs_emit_resolved_kind_reason_at(ctx, callee, strategy, confidence, kind, reason, *node);
+}
+
+void cbm_cs_retarget_call(CSLSPContext *ctx, const TSNode *node, const char *source,
+                          const char *target) {
+    cbm_ffi_ts_node_written(node);
+    cs_retarget_callable_carrier(ctx, *node, source, target);
+}
+
+const char *cbm_cs_callable_target(CSLSPContext *ctx, const TSNode *node, TSNode *leaf) {
+    cbm_ffi_ts_node_written(node);
+    return cs_resolve_callable_value(ctx, *node, leaf);
+}
+
+#if 0 /* Kept until Rust dispatch passes the native fixtures. */
 /* Promote only direct argument expressions whose value resolves to one exact
  * method group. Wrappers are peeled, but conditionals/switches/lambdas are not
  * traversed, so complex values retain parser-produced USAGE edges. */
@@ -1218,6 +1269,7 @@ static void cs_resolve_object_creation(CSLSPContext *ctx, TSNode call) {
      * to no node. */
     cs_emit_resolved(ctx, tqn, "cs_ctor_synthetic", 0.85f);
 }
+#endif
 
 static void cs_resolve_calls_in_node(CSLSPContext *ctx, TSNode node) {
     if (ts_node_is_null(node))
@@ -1249,14 +1301,9 @@ static void cs_resolve_calls_in_node(CSLSPContext *ctx, TSNode node) {
     } else if (strcmp(kind, "assignment_expression") == 0) {
         cs_process_assignment(ctx, node);
     } else if (strcmp(kind, "invocation_expression") == 0) {
-        int first = ctx->resolved_calls ? ctx->resolved_calls->count : -1;
-        cs_resolve_invocation(ctx, node);
-        cs_stamp_resolved_site(ctx, first, node);
-        cs_resolve_callable_arguments(ctx, node);
+        cbm_cs_resolve_invocation(ctx, &node);
     } else if (strcmp(kind, "object_creation_expression") == 0) {
-        int first = ctx->resolved_calls ? ctx->resolved_calls->count : -1;
-        cs_resolve_object_creation(ctx, node);
-        cs_stamp_resolved_site(ctx, first, node);
+        cbm_cs_resolve_object_creation(ctx, &node);
     }
 
     /* Recurse into children. We do NOT pre-bind anything that would only be

@@ -441,6 +441,10 @@ mod csharp_member_lookup;
 mod csharp_expression_types;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/csharp_call_dispatch.rs"]
+mod csharp_call_dispatch;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/kotlin_builtins.rs"]
 mod kotlin_builtins;
 

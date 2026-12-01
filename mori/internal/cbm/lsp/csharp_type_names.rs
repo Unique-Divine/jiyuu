@@ -141,7 +141,7 @@ fn strip_generics(arena: *mut Arena, name: &CStr) -> *mut c_char {
 }
 
 /// The short name is a suffix of the same NUL-terminated string.
-fn name_parts(name: &CStr) -> (Option<usize>, &CStr) {
+pub(crate) fn name_parts(name: &CStr) -> (Option<usize>, &CStr) {
     let dot = name.to_bytes().iter().rposition(|&byte| byte == b'.');
     let start = dot.map_or(0, |dot| dot + 1);
     // SAFETY: The tail ends in the source string's only NUL.
