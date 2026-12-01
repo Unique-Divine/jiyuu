@@ -272,9 +272,11 @@ unsafe extern "C" fn cbm_kotlin_find_materialized_constructor(
             return ptr::null();
         }
         let named = cbm_registry_lookup_method(registry, class, name);
-        let target = cbm_kotlin_registered_func_qn(named);
-        if !target.is_null() {
-            return target;
+        if !named.is_null() {
+            let target = cbm_kotlin_registered_func_qn(named);
+            if !target.is_null() {
+                return target;
+            }
         }
         let secondary =
             cbm_registry_lookup_method(registry, class, c"<init>".as_ptr());
