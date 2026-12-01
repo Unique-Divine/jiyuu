@@ -90,8 +90,7 @@ fn function_local(
     false
 }
 
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_py_external_class_visible(
+unsafe fn external_class_visible(
     registry: *const TypeRegistry,
     module: Name,
     qualified: Name,
@@ -118,8 +117,7 @@ unsafe extern "C" fn mori_py_external_class_visible(
     !function_local(registry, qualified.to_bytes(), module.to_bytes().len())
 }
 
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_py_wildcard_binding(
+unsafe fn wildcard_binding(
     module: Name,
     qualified: Name,
     short_name: Name,
@@ -195,7 +193,7 @@ unsafe extern "C" fn bind_external_class(
     unsafe {
         let state = &*state.cast::<ExternalClasses<'_>>();
         if !cbm_registry_type_shadowed(state.registry, link, ordinal)
-            && mori_py_external_class_visible(
+            && external_class_visible(
                 state.registry,
                 state.module,
                 qualified,
@@ -281,8 +279,7 @@ unsafe extern "C" fn invalidate_function(
     // SAFETY: The cursor lends the live registry names and binding state.
     unsafe {
         let bindings = &*state.cast::<WildcardBindings<'_>>();
-        let name =
-            mori_py_wildcard_binding(bindings.module, qualified, name, receiver);
+        let name = wildcard_binding(bindings.module, qualified, name, receiver);
         invalidate_name(state, name);
     }
 }

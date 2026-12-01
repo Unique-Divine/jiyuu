@@ -189,8 +189,7 @@ impl CanonicalImport {
     };
 }
 
-#[unsafe(no_mangle)]
-pub(super) unsafe extern "C" fn mori_py_canonical_import(
+pub(super) unsafe fn canonical_import(
     arena: *mut Arena,
     registry: *const TypeRegistry,
     qn: Name,

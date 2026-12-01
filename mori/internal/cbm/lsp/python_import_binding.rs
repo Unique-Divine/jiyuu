@@ -8,7 +8,7 @@ use crate::go_eval::native::{TYPE_NAMED, Type, cbm_type_named};
 use crate::native_tree::{BorrowedNode as Node, RawNode};
 use crate::native_type_registry::{Arena, TypeRegistry, cbm_arena_alloc};
 use crate::node_helpers::cbm_arena_strndup;
-use crate::python_module_lookup::mori_py_canonical_import;
+use crate::python_module_lookup::canonical_import;
 
 type Name = *const c_char;
 type Context = *mut c_void;
@@ -197,40 +197,6 @@ impl File<'_> {
     }
 }
 
-/// # Safety
-/// C supplies the source for both nodes, their live tree, and an initialized
-/// match record. The local name and qualified path are live C strings.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_py_import_match_item(
-    source: *const Source,
-    statement: *const RawNode,
-    item: *const RawNode,
-    from_import: bool,
-    local: Name,
-    qn: Name,
-    result: *mut Match,
-    qualify: Qualify,
-) {
-    // SAFETY: The host owns the nodes, the result slot, the source and arena.
-    unsafe {
-        let source = &*source;
-        let bytes = source_bytes(source);
-        File {
-            arena: source.arena,
-            source: bytes,
-            qualify,
-        }
-        .match_item(
-            Node::from_root(&*statement),
-            Node::from_root(&*item),
-            from_import,
-            CStr::from_ptr(local),
-            CStr::from_ptr(qn),
-            &mut *result,
-        );
-    }
-}
-
 unsafe extern "C" {
     fn cbm_type_is_unknown(ty: Type) -> bool;
     fn cbm_type_module(arena: *mut Arena, name: Name) -> Type;
@@ -311,7 +277,7 @@ unsafe extern "C" fn mori_py_bind_import(
         let mut target = qn.as_ptr();
         if (*ty).kind == TYPE_NAMED {
             ffi_output::written(target, qn.to_bytes_with_nul().len());
-            let binding = mori_py_canonical_import(arena, registry, target);
+            let binding = canonical_import(arena, registry, target);
             if !binding.target.is_null() {
                 target = binding.target;
                 ffi_output::write(canonical, target);
@@ -394,36 +360,6 @@ impl File<'_> {
             }
             self.match_item(statement, item, from, local, qn, result);
         }
-    }
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_py_import_scan_statement(
-    source: &Source,
-    statement: &RawNode,
-    local: Name,
-    qn: Name,
-    result: &mut Match,
-    qualify: Qualify,
-    work: Work,
-) {
-    if statement.is_null() || local.is_null() || qn.is_null() {
-        return;
-    }
-    // SAFETY: The native resolver lends its source, tree, and strings.
-    unsafe {
-        let file = File {
-            arena: source.arena,
-            source: source_bytes(source),
-            qualify,
-        };
-        file.visit_statement(
-            Node::from_root(statement),
-            CStr::from_ptr(local),
-            CStr::from_ptr(qn),
-            result,
-            work,
-        );
     }
 }
 
@@ -880,17 +816,6 @@ unsafe extern "C" fn mori_py_import_local_name(
         }
         name
     }
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_py_classify_import_match(
-    result: &Match,
-    qn: &mut Name,
-) -> c_int {
-    let kind = result.classification(qn);
-    // SAFETY: The canonical-name slot is initialized on return.
-    unsafe { ffi_output::written(qn, 1) };
-    kind
 }
 
 #[repr(C)]

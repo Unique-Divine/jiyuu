@@ -479,8 +479,7 @@ impl Module<'_> {
 /// # Safety
 /// C lends the live file, root and tree, callback tables, and optional import
 /// consumption array for the duration of the replay.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn mori_py_replay_module(
+unsafe fn replay_module(
     context: Context,
     arena: *mut Arena,
     expression: *const ExpressionNative,
@@ -533,9 +532,7 @@ unsafe extern "C" fn mori_py_run_module(
         // Cross-file APIs may lend a temporary module name. Published calls need an arena copy.
         let caller = cbm_arena_sprintf(arena, c"%s".as_ptr(), file_module);
         let previous = (setup.swap_caller)(context, caller);
-        mori_py_replay_module(
-            context, arena, expression, native, root, consumed,
-        );
+        replay_module(context, arena, expression, native, root, consumed);
         (setup.swap_caller)(context, previous);
     }
 }
