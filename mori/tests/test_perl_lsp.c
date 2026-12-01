@@ -25,6 +25,7 @@
  * the emitted QN string.
  */
 #include "test_framework.h"
+#include "test_resolver_occurrences.h"
 #include "cbm.h"
 #include "../src/pipeline/lsp_resolve.h"
 #include <stdio.h>
@@ -798,101 +799,8 @@ TEST(perllsp_package_lookup_super_before_first_package) {
     return perl_assert_resolved_lines("SUPER before the first package", source, "");
 }
 
-/* Read a resolver fixture relative to the mori/ directory the runner uses. */
-static char *perl_read_fixture(const char *path) {
-    FILE *f = fopen(path, "rb");
-    if (!f)
-        return NULL;
-    char *buf = NULL;
-    long len = -1;
-    if (fseek(f, 0, SEEK_END) == 0)
-        len = ftell(f);
-    if (len >= 0 && fseek(f, 0, SEEK_SET) == 0)
-        buf = malloc((size_t)len + 1);
-    if (buf && fread(buf, 1, (size_t)len, f) == (size_t)len) {
-        buf[len] = '\0';
-    } else {
-        free(buf);
-        buf = NULL;
-    }
-    fclose(f);
-    return buf;
-}
-
-/* resolver_acceptance.rs checks the Perl rows of expected.tsv in the graph,
- * which merges repeated calls into one CALLS edge. Check each listed span
- * here: every occurrence needs its own resolved call. */
-static int perl_assert_fixture_occurrences(void) {
-    char *table = perl_read_fixture("tests/fixtures/resolver/expected.tsv");
-    ASSERT_NOT_NULL(table);
-    int rows = 0;
-    char *save_row = NULL;
-    for (char *row = strtok_r(table, "\n", &save_row); row; row = strtok_r(NULL, "\n", &save_row)) {
-        char *col[7] = {0};
-        int n = 0;
-        for (char *p = row; n < 7;) {
-            col[n++] = p;
-            char *tab = strchr(p, '\t');
-            if (!tab)
-                break;
-            *tab = '\0';
-            p = tab + 1;
-        }
-        size_t path_len = strlen(col[0]);
-        if (row[0] == '#' || path_len < 3 || strcmp(col[0] + path_len - 3, ".pl") != 0)
-            continue;
-        ASSERT_EQ(n, 7);
-        rows++;
-
-        char path[256];
-        snprintf(path, sizeof(path), "tests/fixtures/resolver/%s", col[0]);
-        char *source = perl_read_fixture(path);
-        ASSERT_NOT_NULL(source);
-        char module[128];
-        snprintf(module, sizeof(module), "test.%.*s.main", (int)strcspn(col[0], "/"), col[0]);
-        char caller[256];
-        char callee[256];
-        snprintf(caller, sizeof(caller), "%s.%s", module, col[1]);
-        snprintf(callee, sizeof(callee), "%s.%s", module, col[2]);
-
-        CBMFileResult *r = extract_perl_at(source, col[0]);
-        ASSERT_NOT_NULL(r);
-        int spans = 0;
-        int matched = 0;
-        char *save_span = NULL;
-        for (char *span = strtok_r(col[4], ",", &save_span); span;
-             span = strtok_r(NULL, ",", &save_span)) {
-            unsigned start = 0;
-            unsigned end = 0;
-            ASSERT_EQ(sscanf(span, "%u:%u", &start, &end), 2);
-            spans++;
-            for (int i = 0; i < r->resolved_calls.count; i++) {
-                const CBMResolvedCall *rc = &r->resolved_calls.items[i];
-                if (rc->kind == CBM_RESOLVED_INVOCATION && rc->site_start_byte == start &&
-                    rc->site_end_byte == end && perl_str_eq(rc->caller_qn, caller) &&
-                    perl_str_eq(rc->callee_qn, callee)) {
-                    matched++;
-                    break;
-                }
-            }
-        }
-        if (matched != spans) {
-            printf("  %s: %d of %d spans resolve %s -> %s\n", col[0], matched, spans, caller,
-                   callee);
-            perl_print_resolved("got ", r);
-        }
-        cbm_free_result(r);
-        free(source);
-        ASSERT_GT(spans, 1);
-        ASSERT_EQ(matched, spans);
-    }
-    free(table);
-    ASSERT_GT(rows, 0);
-    return 0;
-}
-
 TEST(perllsp_fixture_occurrences_resolve_by_site) {
-    return perl_assert_fixture_occurrences();
+    return assert_resolver_fixture_occurrences(CBM_LANG_PERL, ".pl");
 }
 
 TEST(perllsp_coderef_order_and_usage_by_site) {

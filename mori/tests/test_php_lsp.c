@@ -16,6 +16,7 @@
  * global helpers.value function — see docs/PHP_LSP_PRE_FLIGHT.md §4.2.
  */
 #include "test_framework.h"
+#include "test_resolver_occurrences.h"
 #include "cbm.h"
 #include "../src/pipeline/lsp_resolve.h"
 #include "lsp/php_lsp.h"
@@ -9988,7 +9989,12 @@ TEST(phplsp_body_depth) {
     PASS();
 }
 
+TEST(phplsp_fixture_occurrences_resolve_by_site) {
+    return assert_resolver_fixture_occurrences(CBM_LANG_PHP, ".php");
+}
+
 SUITE(php_lsp) {
+    RUN_TEST(phplsp_fixture_occurrences_resolve_by_site);
     RUN_TEST(phplsp_body_depth);
     RUN_TEST(phplsp_field_storage);
     RUN_TEST(phplsp_doc_aliases);
