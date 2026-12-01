@@ -1687,6 +1687,61 @@ TEST(cslsp_generic_and_nullable_occurrences) {
     PASS();
 }
 
+TEST(cslsp_generic_receiver_substitution) {
+    static const char source[] =
+        "class Caller {\n"
+        "    void Run(Box<Item> box, Box<Missing> missing) {\n"
+        "        box.Content.Tag();\n"
+        "        box.Get().Tag();\n"
+        "        missing.Get().Tag();\n"
+        "    }\n"
+        "}\n";
+    static const CSExpectedCall expected[] = {
+        {"test.main.Item.Tag", "cs_method_typed", 0.95f, "box.Content.Tag()"},
+        {"test.main.Item.Tag", "cs_method_typed", 0.95f, "box.Get().Tag()"},
+        {"test.main.Box.Get", "cs_method_typed", 0.95f, "box.Get()"},
+        {"Missing.Tag", "cs_method_typed_unindexed", 0.55f, "missing.Get().Tag()"},
+        {"test.main.Box.Get", "cs_method_typed", 0.95f, "missing.Get()"},
+    };
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_c_sharp()));
+    TSTree *tree = ts_parser_parse_string(parser, NULL, source, sizeof(source) - 1);
+    ASSERT_NOT_NULL(tree);
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry registry;
+    cbm_registry_init(&registry, &arena);
+    const char *params[] = {"T", NULL};
+    const char *fields[] = {"Content", NULL};
+    const CBMType *field_types[] = {cbm_type_type_param(&arena, "T"), NULL};
+    const CBMType *returns[] = {cbm_type_named(&arena, "T"), NULL};
+    cbm_registry_add_type(&registry, (CBMRegisteredType){
+        .qualified_name = "test.main.Box", .short_name = "Box", .type_param_names = params,
+        .field_names = fields, .field_types = field_types,
+    });
+    cbm_registry_add_type(&registry, (CBMRegisteredType){
+        .qualified_name = "test.main.Item", .short_name = "Item",
+    });
+    cbm_registry_add_func(&registry, (CBMRegisteredFunc){
+        .qualified_name = "test.main.Box.Get", .short_name = "Get", .receiver_type = "test.main.Box",
+        .signature = cbm_type_func(&arena, NULL, NULL, returns),
+    });
+    cbm_registry_add_func(&registry, (CBMRegisteredFunc){
+        .qualified_name = "test.main.Item.Tag", .short_name = "Tag", .receiver_type = "test.main.Item",
+    });
+    cbm_registry_finalize(&registry);
+    CBMResolvedCallArray out = {0};
+    CSLSPContext ctx;
+    cs_lsp_init(&ctx, &arena, source, sizeof(source) - 1, &registry, "test.main", &out);
+    cs_lsp_process_file(&ctx, ts_tree_root_node(tree));
+    ASSERT_EQ(0, cs_assert_calls(&out, source, expected, sizeof(expected) / sizeof(expected[0])));
+    cbm_arena_destroy(&arena);
+    ts_tree_delete(tree);
+    ts_parser_delete(parser);
+    PASS();
+}
+
 /* ── Suite ─────────────────────────────────────────────────── */
 
 SUITE(cs_lsp) {
@@ -1759,4 +1814,5 @@ SUITE(cs_lsp) {
     RUN_TEST(cslsp_normalized_type_names);
     RUN_TEST(cslsp_member_candidate_order);
     RUN_TEST(cslsp_generic_and_nullable_occurrences);
+    RUN_TEST(cslsp_generic_receiver_substitution);
 }
