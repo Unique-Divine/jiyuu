@@ -17916,12 +17916,7 @@ TEST(clsp_declarator_type_array_and_function) {
     PASS();
 }
 
-extern const CBMRegisteredFunc *cbm_c_lsp_test_lookup_member_legacy(CLSPContext *, const char *,
-                                                                    const char *);
-extern const CBMType *cbm_c_lsp_test_simplify_type_legacy(CLSPContext *, const CBMType *, bool);
-
-static int check_clsp_member_lookup_order(
-    const CBMRegisteredFunc *(*lookup)(CLSPContext *, const char *, const char *)) {
+TEST(clsp_member_lookup_order_and_memo) {
     CBMArena arena;
     cbm_arena_init(&arena);
     CBMTypeRegistry registry;
@@ -17954,7 +17949,7 @@ static int check_clsp_member_lookup_order(
     const char *receivers[] = {"Derived", "WithAlias", "Widget", "Local", "Alias"};
     const size_t selected[] = {0, 1, 3, 5, 6};
     for (size_t i = 0; i < sizeof(selected) / sizeof(selected[0]); i++) {
-        const CBMRegisteredFunc *fn = lookup(&ctx, receivers[i], "run");
+        const CBMRegisteredFunc *fn = c_lookup_member(&ctx, receivers[i], "run");
         ASSERT_NOT_NULL(fn);
         ASSERT_STR_EQ(fn->receiver_type, owners[selected[i]]);
         ASSERT_STR_EQ(fn->sig, signatures[selected[i]]);
@@ -17963,11 +17958,11 @@ static int check_clsp_member_lookup_order(
     cbm_registry_finalize(&registry);
     registry.read_only = true;
     ctx.registry_shared = true;
-    ASSERT_NULL(lookup(&ctx, "Scoped", "run"));
+    ASSERT_NULL(c_lookup_member(&ctx, "Scoped", "run"));
     ASSERT_EQ(ctx.neg_memo_count, 1);
     cbm_scope_bind(ctx.current_scope, "Scoped",
                    cbm_type_alias(&arena, "Scoped", cbm_type_named(&arena, "lib.Second")));
-    const CBMRegisteredFunc *fn = lookup(&ctx, "Scoped", "run");
+    const CBMRegisteredFunc *fn = c_lookup_member(&ctx, "Scoped", "run");
     ASSERT_NOT_NULL(fn);
     ASSERT_STR_EQ(fn->qualified_name, "lib.Second.run");
     ASSERT_STR_EQ(fn->sig, "(float)");
@@ -17976,14 +17971,7 @@ static int check_clsp_member_lookup_order(
     PASS();
 }
 
-TEST(clsp_member_lookup_order_and_memo) {
-    ASSERT_EQ(check_clsp_member_lookup_order(cbm_c_lsp_test_lookup_member_legacy), 0);
-    ASSERT_EQ(check_clsp_member_lookup_order(c_lookup_member), 0);
-    PASS();
-}
-
-static int check_clsp_receiver_simplification(
-    const CBMType *(*simplify)(CLSPContext *, const CBMType *, bool)) {
+TEST(clsp_receiver_simplification_order) {
     CBMArena arena;
     cbm_arena_init(&arena);
     CBMTypeRegistry registry;
@@ -17995,8 +17983,8 @@ static int check_clsp_receiver_simplification(
     const CBMType *nested_ptr = cbm_type_pointer(&arena, ptr);
     const CBMType *alias = cbm_type_alias(&arena, "mod.Alias", nested_ptr);
     const CBMType *ref = cbm_type_rvalue_ref(&arena, alias);
-    ASSERT_TRUE(simplify(&ctx, ref, false) == nested_ptr);
-    ASSERT_TRUE(simplify(&ctx, ref, true) == ptr);
+    ASSERT_TRUE(c_simplify_type(&ctx, ref, false) == nested_ptr);
+    ASSERT_TRUE(c_simplify_type(&ctx, ref, true) == ptr);
 
     const char *params[] = {"ItemType", "Missing", NULL};
     const CBMType *defaults[] = {ref, NULL, NULL};
@@ -18006,8 +17994,8 @@ static int check_clsp_receiver_simplification(
     ctx.template_param_count = 2;
     const CBMType *param = cbm_type_type_param(&arena, "ItemType");
     const CBMType *missing = cbm_type_type_param(&arena, "Missing");
-    ASSERT_TRUE(simplify(&ctx, param, true) == ptr);
-    ASSERT_TRUE(simplify(&ctx, missing, true) == missing);
+    ASSERT_TRUE(c_simplify_type(&ctx, param, true) == ptr);
+    ASSERT_TRUE(c_simplify_type(&ctx, missing, true) == missing);
 
     const CBMType *returns[] = {cbm_type_pointer(&arena, param), NULL};
     const CBMType *signature = cbm_type_func(&arena, NULL, NULL, returns);
@@ -18018,25 +18006,19 @@ static int check_clsp_receiver_simplification(
         .short_name = "operator->", .signature = signature});
     const CBMType *args[] = {item, missing};
     const CBMType *handle = cbm_type_template(&arena, "Handle", args, 2);
-    ASSERT_TRUE(simplify(&ctx, handle, false) == handle);
-    ASSERT_TRUE(cbm_type_equal(simplify(&ctx, handle, true), item));
+    ASSERT_TRUE(c_simplify_type(&ctx, handle, false) == handle);
+    ASSERT_TRUE(cbm_type_equal(c_simplify_type(&ctx, handle, true), item));
     const CBMType *unregistered = cbm_type_template(&arena, "unknown.Handle", args, 2);
-    ASSERT_TRUE(simplify(&ctx, unregistered, true) == param);
+    ASSERT_TRUE(c_simplify_type(&ctx, unregistered, true) == param);
     const CBMType *no_arrow = cbm_type_named(&arena, "Handle");
-    ASSERT_TRUE(simplify(&ctx, no_arrow, true) == no_arrow);
+    ASSERT_TRUE(c_simplify_type(&ctx, no_arrow, true) == no_arrow);
 
     cbm_registry_add_func(&registry, (CBMRegisteredFunc){
         .qualified_name = "std.unique_ptr.operator->", .receiver_type = "std.unique_ptr",
         .short_name = "operator->", .signature = signature});
     const CBMType *smart_ptr = cbm_type_template(&arena, "std.unique_ptr", args, 2);
-    ASSERT_TRUE(simplify(&ctx, smart_ptr, true) == item);
+    ASSERT_TRUE(c_simplify_type(&ctx, smart_ptr, true) == item);
     cbm_arena_destroy(&arena);
-    PASS();
-}
-
-TEST(clsp_receiver_simplification_order) {
-    ASSERT_EQ(check_clsp_receiver_simplification(cbm_c_lsp_test_simplify_type_legacy), 0);
-    ASSERT_EQ(check_clsp_receiver_simplification(c_simplify_type), 0);
     PASS();
 }
 
