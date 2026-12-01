@@ -5029,6 +5029,8 @@ TEST(service_pattern_graphql_signature_abi) {
     ASSERT_STR_EQ(kind, "query");
     ASSERT_STR_EQ(name, "Q");
     ASSERT_STR_EQ(cbm_service_pattern_graphql_sig_next(signature), "mutation|M|add,add.id");
+    ASSERT_NULL(cbm_service_pattern_graphql_sig_parts("query|Q\nmutation|M|add", &kind,
+                                                     name, sizeof(name)));
     ASSERT_TRUE(cbm_service_pattern_graphql_sig_has_paths(signature));
 
     char *selected = cbm_service_pattern_graphql_sig_select(signature, "M");
@@ -5037,7 +5039,9 @@ TEST(service_pattern_graphql_signature_abi) {
     free(signature);
 
     static const char nested[] = "${foo({pattern: /[}]/, a: `${bar}`})}tail";
-    ASSERT_STR_EQ(cbm_service_pattern_js_interpolation_end(nested), "tail");
+    ASSERT_STR_EQ(cbm_service_pattern_js_interpolation_end(nested, strlen(nested)), "tail");
+    const char *bounded = "${abc}tail";
+    ASSERT_TRUE(cbm_service_pattern_js_interpolation_end(bounded, 4) == bounded + 4);
     PASS();
 }
 

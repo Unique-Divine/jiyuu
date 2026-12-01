@@ -421,6 +421,10 @@ mod go_types;
 mod go_types_native;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/native_import.rs"]
+mod native_import;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/native_tree.rs"]
 mod native_tree;
 
