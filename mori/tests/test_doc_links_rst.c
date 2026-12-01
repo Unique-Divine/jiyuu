@@ -626,6 +626,16 @@ int test_rst_resolver_regression(void) {
     cbm_doclink_test_reset_ships();
     ASSERT_EQ(rust_result, 0);
 
+    /* Mentions from one section are emitted in target ID order, even when
+     * parallel indexing assigns different IDs to the same symbols. */
+    ASSERT_EQ(dm_count(rust_db,
+                       "SELECT COUNT(*) = 3 AND COUNT(*) FILTER (WHERE previous >= target_id) = 0 "
+                       "FROM (SELECT e.target_id, lag(e.target_id) OVER (ORDER BY e.id) AS previous "
+                       "FROM edges e JOIN nodes s ON s.id = e.source_id "
+                       "WHERE e.type = 'MENTIONS' AND s.file_path = 'docs/parity.rst' "
+                       "AND s.name = 'Parity')"),
+              1);
+
     char *state = dm_doclink_state_in_order(rust_db, true);
     ASSERT_NOT_NULL(state);
     const char *ambiguous = strstr(state, "R docs/parity.rst:6 role [:class:`Model`");

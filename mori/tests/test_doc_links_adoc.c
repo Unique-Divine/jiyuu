@@ -297,12 +297,14 @@ int test_adoc_resolver_regression(void) {
              "include::example$java/example/FirstTests.java[tag=user_guide]\n"
              "include::example$java/example/FirstTests.java[tags=!skip;user_guide;*]\n"
              "include::example$java/example/FirstTests.java[tag=missing]\n"
-             "include::example$java/example/FirstTests.java[lines=4..-1]\n"
+             "\n"
              "include::example$java/example/FirstTests.java[lines=5..3]\n"
              "include::example$java/example/FirstTests.java[role=%s]\n"
              "include::example$java/example/Missing.java[]\n"
              "include::../../../../../../outside.java[]\n"
-             "Include {Assertions} and {assertEquals}.\n",
+             "Include {Assertions} and {assertEquals}.\n\n"
+             "== OpenEnded\n\n"
+             "include::example$java/example/FirstTests.java[lines=4..-1]\n",
              attribute);
     th_write_file(TH_PATH(repo, "docs/modules/ROOT/pages/parity.adoc"), page);
 
@@ -327,6 +329,9 @@ int test_adoc_resolver_regression(void) {
                           "\"line\":3,\"count\":2,\"target_lines\":[7,9]"));
     ASSERT_TRUE(adoc_edge(rust_db, src, "docs.src.test.java.example.FirstTests.java.__file__",
                           "\"line\":5"));
+    ASSERT_TRUE(adoc_edge(rust_db, "docs.modules.ROOT.pages.parity.OpenEnded",
+                          "docs.src.test.java.example.FirstTests",
+                          "\"target_lines\":[4,0]"));
     ASSERT_TRUE(adoc_edge(rust_db, src, "org.x.Assertions.assertEquals",
                           "\"syntax\":\"attribute\""));
     ASSERT_EQ(dm_count(rust_db, "SELECT COUNT(*) FROM doc_link_unresolved "

@@ -3,7 +3,7 @@
 use std::ffi::{CStr, c_char};
 
 use crate::go_eval::native::{Type, TypeView, view_type};
-use crate::native_tree::{BorrowedNode as Node, RawNode};
+use crate::native_tree::{BorrowedNode as Node, RawNode, TreeCursor};
 use crate::native_type_registry::Arena;
 use crate::php_field_storage::{Fields, add_field};
 use crate::php_names::cbm_php_scope_view;
@@ -171,6 +171,8 @@ impl Properties {
         let mut stack = [None; 64];
         stack[0] = Some(body);
         let mut top = 1;
+        // The stack and cursor borrow the same live constructor tree.
+        let mut cursor = unsafe { TreeCursor::new(*body.as_raw()) };
         while top != 0 {
             top -= 1;
             let Some(node) = stack[top].take() else {
@@ -179,7 +181,9 @@ impl Properties {
             if node.kind() == c"assignment_expression" {
                 self.assignment(node, &params[..count]);
             }
-            for child in node.children().take(stack.len() - top) {
+            for child in unsafe { node.children_with(&mut cursor) }
+                .take(stack.len() - top)
+            {
                 stack[top] = Some(child);
                 top += 1;
             }
