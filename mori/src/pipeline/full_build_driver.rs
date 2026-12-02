@@ -1,5 +1,7 @@
 //! Schedule the full build while C owns the graph, passes, and stage.
 
+#[cfg(feature = "native-engine-abi")]
+use std::ffi::c_char;
 use std::ffi::c_int;
 
 #[repr(C)]
@@ -52,6 +54,89 @@ unsafe extern "C" fn cbm_rust_full_build(
         })()
     };
     result.err().unwrap_or(0)
+}
+
+#[cfg(feature = "native-engine-abi")]
+#[repr(C)]
+struct PredumpPipeline {
+    _opaque: [u8; 0],
+}
+
+#[cfg(feature = "native-engine-abi")]
+#[repr(C)]
+struct PredumpContext {
+    _opaque: [u8; 0],
+}
+
+#[cfg(feature = "native-engine-abi")]
+type PredumpPass = unsafe extern "C" fn(*mut PredumpContext);
+
+#[cfg(feature = "native-engine-abi")]
+#[repr(C)]
+struct PredumpOps {
+    cancelled: unsafe extern "C" fn(*const PredumpPipeline) -> c_int,
+    doc_candidates_enabled: unsafe extern "C" fn(*const PredumpPipeline) -> bool,
+    timed_pass:
+        unsafe extern "C" fn(*mut PredumpContext, PredumpPass, *const c_char),
+    decorator_tags: PredumpPass,
+    configlink: PredumpPass,
+    operator_pass: PredumpPass,
+    doclinks: PredumpPass,
+    route_match: PredumpPass,
+    ensemble_routing: PredumpPass,
+    similarity: PredumpPass,
+    semantic_edges: PredumpPass,
+    complexity: PredumpPass,
+    importance: PredumpPass,
+}
+
+#[cfg(feature = "native-engine-abi")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_rust_run_predump(
+    pipeline: *const PredumpPipeline,
+    ctx: *mut PredumpContext,
+    fast: bool,
+    ops: *const PredumpOps,
+) {
+    enum Gate {
+        EveryMode,
+        SkipFast,
+        FastDocCandidates,
+    }
+    use Gate::*;
+
+    // SAFETY: C lends the live pipeline, pass context, and matching callbacks
+    // for this synchronous call. Pass names are static C strings.
+    unsafe {
+        let ops = &*ops;
+        let passes = [
+            (ops.decorator_tags, c"decorator_tags", EveryMode),
+            (ops.configlink, c"configlink", EveryMode),
+            (ops.operator_pass, c"operator", EveryMode),
+            (ops.doclinks, c"doclinks", EveryMode),
+            (ops.route_match, c"route_match", EveryMode),
+            (ops.ensemble_routing, c"ensemble_routing", EveryMode),
+            (ops.similarity, c"similarity", SkipFast),
+            (ops.semantic_edges, c"semantic_edges", FastDocCandidates),
+            (ops.complexity, c"complexity", EveryMode),
+            // Importance needs the CALLS, USAGE, and TESTS edges already emitted.
+            (ops.importance, c"importance", EveryMode),
+        ];
+        for (pass, name, gate) in passes {
+            if (ops.cancelled)(pipeline) != 0 {
+                break;
+            }
+            if !fast
+                || match gate {
+                    EveryMode => true,
+                    SkipFast => false,
+                    FastDocCandidates => (ops.doc_candidates_enabled)(pipeline),
+                }
+            {
+                (ops.timed_pass)(ctx, pass, name.as_ptr());
+            }
+        }
+    }
 }
 
 #[cfg(test)]
