@@ -3373,7 +3373,6 @@ typedef struct {
     const cbm_file_hash_t *baseline;
     int baseline_count;
     bool force_full_on_mismatch;
-    cbm_index_staged_route_fn choose_staged;
 } existing_generation_route_t;
 
 /* The live generation is provably current: read-only, it passes the shallow
@@ -3408,10 +3407,8 @@ static bool live_generation_current(void *data) {
 static int finish_live_route(void *data) {
     const existing_generation_route_t *route = data;
     cbm_pipeline_t *p = route->pipeline;
-    if (route->choose_staged) {
-        cbm_log_info("pipeline.index_route", "implementation", "rust", "generation", "live",
-                     "outcome", "noop");
-    }
+    cbm_log_info("pipeline.index_route", "implementation", "rust", "generation", "live",
+                 "outcome", "noop");
     p->stage_backup_pending = false;
     p->live_noop = true;
     cbm_log_info("pipeline.route", "path", "incremental_manifest", "generation", "live");
@@ -3486,7 +3483,7 @@ static int staged_generation_run_incremental(staged_generation_t *stage) {
     cbm_log_info("pipeline.route", "path", "incremental_manifest");
     return cbm_pipeline_run_incremental(route->pipeline, stage->db_path, route->files,
                                         route->file_count, route->baseline, route->baseline_count,
-                                        route->force_full_on_mismatch, route->choose_staged);
+                                        route->force_full_on_mismatch);
 }
 
 /* Publication still owns replacement of the live DB. Migrate the ADR before
@@ -3521,8 +3518,6 @@ static int route_existing_stage(void *data) {
 static int try_incremental_or_delete_db(cbm_pipeline_t *p, cbm_file_info_t *files, int file_count,
                                         const cbm_file_hash_t *baseline_manifest,
                                         int baseline_count, bool force_full_on_mismatch) {
-    const char *selector = getenv("MORI_IMPL_INDEX_ROUTE");
-    bool c_reference = selector && strcmp(selector, "rust") != 0;
     existing_generation_route_t route = {
         .pipeline = p,
         .files = files,
@@ -3530,16 +3525,9 @@ static int try_incremental_or_delete_db(cbm_pipeline_t *p, cbm_file_info_t *file
         .baseline = baseline_manifest,
         .baseline_count = baseline_count,
         .force_full_on_mismatch = force_full_on_mismatch,
-        .choose_staged = c_reference ? NULL : cbm_rust_index_staged_route,
     };
-    if (!c_reference) {
-        return cbm_rust_index_live_route(&route, p->stage_backup_pending, live_generation_current,
-                                         finish_live_route, route_existing_stage);
-    }
-    if (p->stage_backup_pending && live_generation_current(&route)) {
-        return finish_live_route(&route);
-    }
-    return route_existing_stage(&route);
+    return cbm_rust_index_live_route(&route, p->stage_backup_pending, live_generation_current,
+                                     finish_live_route, route_existing_stage);
 }
 
 static const char *pipeline_mode_name(cbm_index_mode_t mode) {
