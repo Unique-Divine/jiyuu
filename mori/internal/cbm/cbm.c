@@ -621,28 +621,6 @@ void cbm_release_thread_parser(void);
 TSTree *cbm_parse_preprocessed_source(const TSLanguage *ts_lang, CBMLanguage language,
                                       const char *expanded, uint32_t length);
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-static TSTree *parse_preprocessed_tree_c(const TSLanguage *ts_lang, CBMLanguage language,
-                                        const char *expanded, uint32_t length) {
-    TSParser *parser = cbm_get_thread_parser(ts_lang, language);
-    if (!parser) {
-        return NULL;
-    }
-    ts_parser_reset(parser);
-    return ts_parser_parse_string(parser, NULL, expanded, length);
-}
-
-TSTree *cbm_parse_preprocessed_for_tests(const TSLanguage *ts_lang, CBMLanguage language,
-                                        const char *expanded, uint32_t length) {
-    return cbm_parse_preprocessed_source(ts_lang, language, expanded, length);
-}
-
-TSTree *cbm_parse_preprocessed_reference_for_tests(const TSLanguage *ts_lang, CBMLanguage language,
-                                                  const char *expanded, uint32_t length) {
-    return parse_preprocessed_tree_c(ts_lang, language, expanded, length);
-}
-#endif
-
 // --- Allocator binding (defense-in-depth, #424) ---
 
 /* Bind tree-sitter and sqlite3 to mimalloc explicitly so a correct
