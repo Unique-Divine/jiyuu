@@ -9870,22 +9870,28 @@ TEST(rustlsp_entry_points_regression) {
     };
     const int row_counts[] = {0, 2, 3, 1, 2};
     const char *names[] = {"imported", "imported"};
-    const char *paths[] = {"external.fetch", "external.missing"};
+    const char *paths[] = {"external.fetch", "external.alternate"};
     CBMRustLSPDef definitions[] = {
         {.qualified_name = "external.fetch", .short_name = "fetch",
          .def_module_qn = "external", .label = "Function", .return_types = "u64"},
+        {.qualified_name = "external.alternate", .short_name = "alternate",
+         .def_module_qn = "external", .label = "Function", .return_types = "bool"},
     };
     CBMLSPDef shared_defs[] = {
         {.qualified_name = "external.fetch", .short_name = "fetch", .def_module_qn = "external",
          .label = "Function", .return_types = "u64", .lang = CBM_LANG_RUST},
+        {.qualified_name = "external.alternate", .short_name = "alternate",
+         .def_module_qn = "external", .label = "Function", .return_types = "bool",
+         .lang = CBM_LANG_RUST},
     };
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
     ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_rust()));
     CBMArena shared_arena;
     cbm_arena_init(&shared_arena);
-    CBMTypeRegistry *registry = cbm_rust_build_cross_registry(&shared_arena, shared_defs, 1);
+    CBMTypeRegistry *registry = cbm_rust_build_cross_registry(&shared_arena, shared_defs, 2);
     ASSERT_NOT_NULL(registry);
+    ASSERT_NOT_NULL(cbm_registry_lookup_func(registry, paths[1]));
     const char *null_import_names[] = {NULL};
     CBMResolvedCallArray skipped_import = {0};
     const char *direct = sources[4];
@@ -9921,7 +9927,7 @@ TEST(rustlsp_entry_points_regression) {
             } else if (mode < 3) {
                 TSTree *cached = mode == 2 ? tree : NULL;
                 cbm_run_rust_lsp_cross_with_manifest(
-                    &a, source, length, "demo.main", definitions, 1, names, paths, 2, cached,
+                    &a, source, length, "demo.main", definitions, 2, names, paths, 2, cached,
                     NULL, &rust_rows, &rust_synthetic);
             } else {
                 TSTree *cached = mode == 4 ? tree : NULL;
