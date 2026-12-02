@@ -113,10 +113,11 @@ before a call.
 For a deliberate workspace-admin cleanup, opt in on a local stdio launch with
 `SLACK_MCP_ENABLE_ADMIN_DELETE=true`. Tool `slack_admin_delete_message`
 previews one top-level message identified by workspace, channel, timestamp,
-and expected author. Review its SHA-256 against the intended target, then
-pass it as `expected_sha256` with `apply: true`. The tool checks workspace
-admin authority and the target again before deleting, and reads back the
-result. It refuses threads with replies. HTTP does not expose this tool.
+and expected author. Review the text, blocks, attachments, and files in
+the preview. Pass its SHA-256 fingerprint as `expected_sha256` with
+`apply: true`. The tool checks workspace admin authority and the target
+again before deleting, and reads back the result. It refuses threads with
+replies. HTTP does not expose this tool.
 
 Each edit or delete attempt writes one `slack-mcp write` JSON line to stderr
 with the tool, channel, timestamp, status, error code, and message age. The
