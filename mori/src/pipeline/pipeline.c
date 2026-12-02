@@ -3376,14 +3376,6 @@ typedef struct {
     cbm_index_staged_route_fn choose_staged;
 } existing_generation_route_t;
 
-static cbm_index_live_route_fn index_live_route;
-static cbm_index_staged_route_fn index_staged_route;
-
-void cbm_pipeline_set_index_route(cbm_index_live_route_fn live, cbm_index_staged_route_fn staged) {
-    index_live_route = live;
-    index_staged_route = staged;
-}
-
 /* The live generation is provably current: read-only, it passes the shallow
  * integrity and format checks the staged route applies to its copy, and the
  * exact semantic-manifest test the staged route would answer no-op with. A
@@ -3529,8 +3521,8 @@ static int route_existing_stage(void *data) {
 static int try_incremental_or_delete_db(cbm_pipeline_t *p, cbm_file_info_t *files, int file_count,
                                         const cbm_file_hash_t *baseline_manifest,
                                         int baseline_count, bool force_full_on_mismatch) {
-    bool rust_route =
-        !p->frozen && p->existing_generation && index_live_route && index_staged_route;
+    const char *selector = getenv("MORI_IMPL_INDEX_ROUTE");
+    bool c_reference = selector && strcmp(selector, "rust") != 0;
     existing_generation_route_t route = {
         .pipeline = p,
         .files = files,
@@ -3538,11 +3530,11 @@ static int try_incremental_or_delete_db(cbm_pipeline_t *p, cbm_file_info_t *file
         .baseline = baseline_manifest,
         .baseline_count = baseline_count,
         .force_full_on_mismatch = force_full_on_mismatch,
-        .choose_staged = rust_route ? index_staged_route : NULL,
+        .choose_staged = c_reference ? NULL : cbm_rust_index_staged_route,
     };
-    if (rust_route) {
-        return index_live_route(&route, p->stage_backup_pending, live_generation_current,
-                                finish_live_route, route_existing_stage);
+    if (!c_reference) {
+        return cbm_rust_index_live_route(&route, p->stage_backup_pending, live_generation_current,
+                                         finish_live_route, route_existing_stage);
     }
     if (p->stage_backup_pending && live_generation_current(&route)) {
         return finish_live_route(&route);
