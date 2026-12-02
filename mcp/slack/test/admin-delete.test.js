@@ -1,12 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { adminDeleteEnabled, handleAdminDeleteMessage } from "../lib/admin-delete.js";
+import { handleAdminDeleteMessage } from "../lib/admin-delete.js";
 import { createHttpToolHandlers } from "../lib/http-tools.js";
 import { callTool } from "../src/server.js";
 import { stubSlackApi } from "./helpers/slack-api-stub.js";
 
-const envKey = "SLACK_MCP_ENABLE_ADMIN_DELETE";
-const savedOptIn = process.env[envKey];
 const self = "U0SELF0001";
 const workspace = "T0123456789";
 const text = "Covered source text";
@@ -25,12 +23,9 @@ let stub;
 afterEach(() => {
   stub?.restore();
   stub = undefined;
-  if (savedOptIn === undefined) delete process.env[envKey];
-  else process.env[envKey] = savedOptIn;
 });
 
 function mock(overrides = {}, message = {}) {
-  process.env[envKey] = "true";
   let deleted = false;
   stub = stubSlackApi({
     "auth.test": { ok: true, team_id: workspace, user_id: self },
@@ -55,14 +50,8 @@ async function payload(args) {
   return JSON.parse((await handleAdminDeleteMessage(args)).content[0].text);
 }
 
-test("admin deletion is off by default and never exposed over HTTP", async () => {
-  delete process.env[envKey];
-  expect(adminDeleteEnabled()).toBe(false);
-  expect((await payload(apply)).code).toBe("admin_delete_disabled");
+test("HTTP does not expose admin deletion", async () => {
   const request = { params: { name: "slack_admin_delete_message", arguments: apply } };
-  const notifier = { getCurrentNotice: () => null };
-  expect(JSON.parse((await callTool(request, { notifier })).content[0].text).code).toBe("unknown_tool");
-  process.env[envKey] = "true";
   const http = createHttpToolHandlers({ ...process.env, SLACK_MCP_ENABLE_UNSAFE_TOOLS: "true" });
   expect((await http.listTools()).tools.some((tool) => tool.name === request.params.name)).toBe(false);
   expect(JSON.parse((await http.callTool(request)).content[0].text).code).toBe("unknown_tool");

@@ -27,17 +27,12 @@ export const ADMIN_DELETE_TOOL = {
   annotations: { destructiveHint: true, readOnlyHint: false, idempotentHint: false, openWorldHint: true }
 };
 
-export function adminDeleteEnabled(env = process.env) {
-  return env.SLACK_MCP_ENABLE_ADMIN_DELETE === "true";
-}
-
 function result(status, details) {
   return { content: [{ type: "text", text: JSON.stringify({ status, ...details }) }] };
 }
 
 export function handleAdminDeleteMessage(args) {
   return withWriteLog(ADMIN_DELETE_TOOL.name, args, async (recorder) => {
-    if (!adminDeleteEnabled()) return messageWriteError("admin_delete_disabled");
     const invalid = validateTargetArgs(args, { requireExpectedText: false });
     if (invalid) return invalid;
     const { workspace_id, channel_id: channel, timestamp, expected_author, expected_sha256, apply = false } = args;
