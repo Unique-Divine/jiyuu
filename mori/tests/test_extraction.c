@@ -3508,6 +3508,36 @@ TEST(haskell_cpp_branch_views_keep_coordinates) {
     PASS();
 }
 
+TEST(raw_parse_timeout_allows_next_file) {
+    const char *source = "def healthy(x):\n"
+                         "    a = x + 1\n    b = a + 2\n    c = b + 3\n"
+                         "    d = c + 4\n    e = d + 5\n    f = e + 6\n"
+                         "    g = f + 7\n    h = g + 8\n    return h";
+    int len = (int)strlen(source);
+    ASSERT_EQ(cbm_setenv("CBM_TEST_PARSE_TIMEOUT_ON", "timed.py", 1), 0);
+    CBMFileResult *timed =
+        cbm_extract_file(source, len, CBM_LANG_PYTHON, "t", "timed.py", 1000000, NULL, NULL);
+    cbm_unsetenv("CBM_TEST_PARSE_TIMEOUT_ON");
+    ASSERT_NOT_NULL(timed);
+    ASSERT_TRUE(timed->has_error);
+    ASSERT_STR_EQ(timed->error_msg, "parse timeout");
+    cbm_free_result(timed);
+
+    const char *next = "def replacement(x):\n    return x * 2";
+    CBMFileResult *healthy = cbm_extract_file(next, (int)strlen(next), CBM_LANG_PYTHON, "t",
+                                              "healthy.py", 1000000, NULL, NULL);
+    ASSERT_NOT_NULL(healthy);
+    ASSERT_FALSE(healthy->has_error);
+    ASSERT_FALSE(healthy->parse_incomplete);
+    const CBMDefinition *def = find_def_in_module(healthy, "replacement");
+    ASSERT_NOT_NULL(def);
+    ASSERT_EQ(def->start_line, 1);
+    ASSERT_EQ(def->end_line, 2);
+    ASSERT_FALSE(has_def(healthy, "Function", "healthy"));
+    cbm_free_result(healthy);
+    PASS();
+}
+
 TEST(haskell_cpp_branch_timeout_keeps_raw_status) {
     CBMFileResult *r = extract_haskell_cpp(haskell_cpp_source, 1000000);
     ASSERT_NOT_NULL(r);
@@ -17514,6 +17544,7 @@ SUITE(extraction) {
 #ifdef CBM_ENABLE_TEST_SEAMS
     RUN_TEST(haskell_cpp_branch_views_keep_coordinates);
     RUN_TEST(haskell_cpp_branch_timeout_keeps_raw_status);
+    RUN_TEST(raw_parse_timeout_allows_next_file);
 #endif
     RUN_TEST(haskell_infix_definition_name);
     RUN_TEST(ocaml_function);

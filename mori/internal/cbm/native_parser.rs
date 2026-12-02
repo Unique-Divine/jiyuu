@@ -21,7 +21,7 @@ pub(crate) struct RawTree {
 }
 
 #[repr(C)]
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub(crate) struct ParseOptions {
     payload: *mut c_void,
     progress_callback: Option<unsafe extern "C" fn(*mut ParseState) -> bool>,
@@ -33,6 +33,29 @@ pub(crate) struct ParseBudget {
     cpu_deadline_ns: u64,
     wall_ceiling_ns: u64,
     tripped: bool,
+}
+
+#[repr(C)]
+pub(crate) struct RawFileRequest {
+    arena: *mut c_void,
+    grammar: *const RawLanguage,
+    source: *const c_char,
+    path: *const c_char,
+    language: c_int,
+    len: c_int,
+    timeout_micros: i64,
+    graphql: bool,
+    sql: bool,
+    swift: bool,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct RawFileParse {
+    tree: *mut RawTree,
+    started_ns: u64,
+    finished_ns: u64,
+    error: *const c_char,
 }
 
 #[repr(C)]
@@ -110,6 +133,17 @@ unsafe extern "C" {
     ) -> *mut RawTree;
     fn ts_tree_edit(tree: *mut RawTree, edit: *const InputEdit);
     fn cbm_thread_cpu_time_ns() -> u64;
+    fn cbm_configure_raw_parse_test_budget(
+        path: *const c_char,
+        duration_ns: u64,
+    ) -> bool;
+    fn cbm_raw_parse_finish_ns() -> u64;
+    fn cbm_sql_values_exclusion_on(path: *const c_char) -> bool;
+    fn cbm_prepare_graphql_parse_source(
+        arena: *mut c_void,
+        source: *const c_char,
+        len: c_int,
+    ) -> *const c_char;
     fn cbm_parse_wall_start_ns() -> u64;
     fn cbm_parse_cpu_time_ns() -> u64;
     fn cbm_parse_wall_time_ns() -> u64;
@@ -327,6 +361,102 @@ pub(crate) unsafe extern "C" fn cbm_get_thread_parser(
         }
         parser
     })
+}
+
+/// Parse a raw file using the thread-local parser and report its clocks and failure cause.
+///
+/// # Safety
+/// The request and its arena, grammar, and bytes must stay live through the call.
+/// The grammar must match the language. The caller owns the returned tree and
+/// provides initialized or writable storage for the result.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn cbm_parse_raw_file(
+    request: *const RawFileRequest,
+    out: *mut RawFileParse,
+) {
+    // SAFETY: The request lives through parsing and the caller owns this thread's parser.
+    let request = unsafe { &*request };
+    let parser =
+        unsafe { cbm_get_thread_parser(request.grammar, request.language) };
+    if parser.is_null() {
+        // SAFETY: The caller supplies writable result storage.
+        unsafe {
+            ffi_output::write(
+                out,
+                RawFileParse {
+                    tree: ptr::null_mut(),
+                    started_ns: 0,
+                    finished_ns: 0,
+                    error: c"parser alloc failed".as_ptr(),
+                },
+            );
+        }
+        return;
+    }
+    // SAFETY: This thread owns the parser. The budget, input and arena remain live.
+    unsafe {
+        ts_parser_reset(parser);
+        let started_ns = cbm_parse_wall_start_ns();
+        let mut options = ParseOptions::default();
+        let mut budget = ParseBudget::default();
+        if request.timeout_micros > 0 {
+            let duration_ns =
+                (request.timeout_micros as u64).wrapping_mul(1_000);
+            cbm_parse_budget_start(
+                &raw mut budget,
+                duration_ns,
+                cbm_thread_cpu_time_ns(),
+                started_ns,
+            );
+            if cbm_configure_raw_parse_test_budget(request.path, duration_ns) {
+                budget.wall_ceiling_ns = 0;
+            }
+            options.payload = (&raw mut budget).cast();
+            options.progress_callback = Some(cbm_parse_timeout_callback);
+        }
+        let source = if request.graphql {
+            cbm_prepare_graphql_parse_source(
+                request.arena,
+                request.source,
+                request.len,
+            )
+        } else {
+            request.source
+        };
+        let mut tree =
+            if request.sql && cbm_sql_values_exclusion_on(request.path) {
+                cbm_parse_sql_source(parser, source, request.len as u32, options)
+            } else {
+                cbm_parse_source(parser, source, request.len as u32, options)
+            };
+        if request.swift {
+            tree = cbm_swift_retry_conditional_parse(
+                request.arena,
+                parser,
+                tree,
+                request.source,
+                request.len,
+                options,
+            );
+        }
+        let finished_ns = cbm_raw_parse_finish_ns();
+        let error = if !tree.is_null() {
+            ptr::null()
+        } else if budget.tripped {
+            c"parse timeout".as_ptr()
+        } else {
+            c"parse failed".as_ptr()
+        };
+        ffi_output::write(
+            out,
+            RawFileParse {
+                tree,
+                started_ns,
+                finished_ns,
+                error,
+            },
+        );
+    }
 }
 
 /// Parse expanded C-family bytes with a fresh tree on the existing thread parser.
