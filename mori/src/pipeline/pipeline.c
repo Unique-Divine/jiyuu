@@ -2717,65 +2717,6 @@ static void log_result_arenas(const char *tag, CBMFileResult **cache, int file_c
     log_result_census(tag, cache, file_count);
 }
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-/* Which modes run a predump pass. */
-typedef enum {
-    PREDUMP_EVERY_MODE,
-    PREDUMP_SKIP_FAST,
-    /* Fast mode runs it only for doc -> code candidates (doc_candidates
-     * explicitly on); the semantic pass then emits no edges (doc-only). */
-    PREDUMP_FAST_DOC_CANDIDATES,
-} predump_gate_t;
-
-static bool predump_pass_runs(const cbm_pipeline_t *p, predump_gate_t gate) {
-    /* Compare explicitly against FAST rather than `> MODERATE` so a heavier
-     * mode with a larger value is never mistaken for a lighter one. */
-    if (p->mode != CBM_MODE_FAST || gate == PREDUMP_EVERY_MODE) {
-        return true;
-    }
-    return gate == PREDUMP_FAST_DOC_CANDIDATES && cbm_pipeline_doc_candidates_enabled(p);
-}
-
-/* Results are gone after resolve; so is the store. Logs what spill did. */
-static void run_predump_passes_c(cbm_pipeline_t *p, cbm_pipeline_ctx_t *ctx) {
-    static const struct {
-        predump_pass_fn fn;
-        const char *name;
-        predump_gate_t gate;
-    } passes[] = {
-        {predump_deco, "decorator_tags", PREDUMP_EVERY_MODE},
-        {predump_cfg, "configlink", PREDUMP_EVERY_MODE},
-        {predump_operator, "operator", PREDUMP_EVERY_MODE},
-        {predump_doclinks, "doclinks", PREDUMP_EVERY_MODE},
-        {predump_route, "route_match", PREDUMP_EVERY_MODE},
-        {predump_ensemble, "ensemble_routing", PREDUMP_EVERY_MODE},
-        {predump_sim, "similarity", PREDUMP_SKIP_FAST},
-        {predump_sem, "semantic_edges", PREDUMP_FAST_DOC_CANDIDATES},
-        {predump_complexity, "complexity", PREDUMP_EVERY_MODE},
-        /* Importance runs LAST: it reads CALLS/USAGE (extraction) and TESTS
-         * (pass_tests, which the full-build driver runs before this loop), so
-         * every edge type its score depends on already exists here. */
-        {predump_importance, "importance", PREDUMP_EVERY_MODE},
-    };
-    /* Derived from the table, never hand-written. A hand-written count that
-     * lags a newly appended entry silently skips the LAST pass while every
-     * test stays green — exactly the failure this expression makes
-     * impossible. */
-    enum { PREDUMP_PASS_COUNT = (int)(sizeof(passes) / sizeof(passes[0])) };
-    struct timespec t;
-    for (int i = 0; i < PREDUMP_PASS_COUNT && !check_cancel(p); i++) {
-        if (!predump_pass_runs(p, passes[i].gate)) {
-            continue;
-        }
-        cbm_clock_gettime(CLOCK_MONOTONIC, &t);
-        passes[i].fn(ctx);
-        cbm_log_info("pass.timing", "pass", passes[i].name, "elapsed_ms",
-                     itoa_buf((int)elapsed_ms(t)));
-        pipeline_phase_mark(passes[i].name);
-    }
-}
-#endif
-
 typedef struct {
     int (*cancelled)(const cbm_pipeline_t *);
     bool (*doc_candidates_enabled)(const cbm_pipeline_t *);
@@ -2804,12 +2745,6 @@ static void timed_predump_pass(cbm_pipeline_ctx_t *ctx, predump_pass_fn pass, co
 }
 
 static void run_predump_passes(cbm_pipeline_t *p, cbm_pipeline_ctx_t *ctx) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (getenv("CBM_TEST_PREDUMP_C")) {
-        run_predump_passes_c(p, ctx);
-        return;
-    }
-#endif
     static const cbm_predump_ops_t ops = {
         .cancelled = check_cancel,
         .doc_candidates_enabled = cbm_pipeline_doc_candidates_enabled,
