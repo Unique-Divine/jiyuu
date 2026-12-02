@@ -7803,7 +7803,7 @@ TEST(phplsp_callable_sites) {
     static const char source[] =
         "<?php\n"
         "function walk(Factory $factory, $args, $method) {\n"
-        "    helper(/* comment */ ...);\n"
+        "    helper(/* a */ /* b */ /* c */ /* d */ ...);\n"
         "    helper(...$args);\n"
         "    helper();\n"
         "    Factory::build(...);\n"
@@ -7828,7 +7828,7 @@ TEST(phplsp_callable_sites) {
         const char *strategy;
         float confidence;
     } expected[] = {
-        {"helper(/* comment */ ...)", "test.main.helper", 0, sizeof("helper") - 1,
+        {"helper(/* a */ /* b */ /* c */ /* d */ ...)", "test.main.helper", 0, sizeof("helper") - 1,
          CBM_RESOLVED_CALL_REFERENCE, "php_function_global_fallback", 0.70f},
         {"helper(...$args)", "test.main.helper", 0, sizeof("helper(...$args)") - 1,
          CBM_RESOLVED_INVOCATION, "php_function_global_fallback", 0.70f},
