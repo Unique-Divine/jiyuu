@@ -350,11 +350,7 @@ impl Refine {
 
 /// # Safety
 /// The AST, build storage, arena and registry must belong to the same file.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_refine_local_fields(
-    file: &Refine,
-    root: &RawNode,
-) {
+unsafe fn cbm_rust_refine_local_fields(file: &Refine, root: &RawNode) {
     if root.is_null() {
         return;
     }
@@ -405,11 +401,7 @@ unsafe extern "C" fn cbm_rust_refine_local_fields(
 
 /// # Safety
 /// The AST, build storage, arena and registry must belong to the same file.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_refine_local_methods(
-    file: &Refine,
-    root: &RawNode,
-) {
+unsafe fn cbm_rust_refine_local_methods(file: &Refine, root: &RawNode) {
     if root.is_null() {
         return;
     }
@@ -455,8 +447,7 @@ unsafe extern "C" fn cbm_rust_refine_local_methods(
 
 /// # Safety
 /// The native extraction rows and registry must stay live through registration.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_refine_local_relations(file: &Refine) {
+unsafe fn cbm_rust_refine_local_relations(file: &Refine) {
     // SAFETY: Relations borrow the current file's arena, registry and trait names.
     unsafe {
         for index in 0..file.relation_count {
