@@ -43,5 +43,7 @@ closure stacks. [Closure execution #1410](https://github.com/Unique-Divine/jiyuu
   short-name registration, the real narrowing parent, and the cross-file
   section heading. The remaining driver comparison exercises both registration
   orders and checks the winning call rows and source spans.
+  Homebox job `43a82df5-a893-4155-aa05-0ad4f8608481` passed these assertions
+  against the pinned C source at `8bdd8fc20327fcfea4d920138fef77a3b00ca1ef`.
   Standalone issue #502 is already closed.
   [PR #1408](https://github.com/Unique-Divine/jiyuu/pull/1408) · [Driver review #1320](https://github.com/Unique-Divine/jiyuu/pull/1320)

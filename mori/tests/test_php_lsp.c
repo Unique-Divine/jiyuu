@@ -9597,6 +9597,98 @@ TEST(phplsp_cross_run) {
     PASS();
 }
 
+TEST(phplsp_competing_fallback_returns_in_both_drivers) {
+    const char *declarations[] = {
+        "namespace Zed {\n"
+        "class Item { function touch(): void {} }\n"
+        "function fallback(): Item { return new Item(); }\n"
+        "}\n",
+        "namespace Alpha {\n"
+        "class Factory { function touch(): void {} }\n"
+        "function fallback(): Factory { return new Factory(); }\n"
+        "}\n",
+    };
+    CBMLSPDef defs[] = {
+        {.qualified_name = "test.main.Zed.Item", .short_name = "Item", .label = "Class"},
+        {.qualified_name = "test.main.Alpha.Factory", .short_name = "Factory", .label = "Class"},
+        {.qualified_name = "test.main.Zed.Item.touch", .short_name = "touch", .label = "Method",
+         .receiver_type = "test.main.Zed.Item"},
+        {.qualified_name = "test.main.Alpha.Factory.touch", .short_name = "touch", .label = "Method",
+         .receiver_type = "test.main.Alpha.Factory"},
+        {.qualified_name = "test.main.Zed.fallback", .short_name = "fallback", .label = "Function",
+         .return_types = "test.main.Zed.Item"},
+        {.qualified_name = "test.main.Alpha.fallback", .short_name = "fallback", .label = "Function",
+         .return_types = "test.main.Alpha.Factory"},
+    };
+    const int count = sizeof(defs) / sizeof(defs[0]);
+    for (int i = 0; i < count; i++) {
+        defs[i].lang = CBM_LANG_PHP;
+        defs[i].def_module_qn = "test.main";
+    }
+
+    const char *local_methods[] = {"test.main.Item.touch", "test.main.Factory.touch"};
+    bool matches = true;
+    for (int first = 0; first < 2; first++) {
+        char source[512];
+        int length = snprintf(source, sizeof(source),
+                              "<?php\n%s%snamespace UseSite { "
+                              "function run() { fallback()->touch(); } }\n",
+                              declarations[first], declarations[1 - first]);
+        ASSERT(length > 0 && (size_t)length < sizeof(source));
+        CBMFileResult *local = extract_php(source);
+        ASSERT_NOT_NULL(local);
+        CBMArena arena;
+        cbm_arena_init(&arena);
+        CBMResolvedCallArray cross = {0};
+        cbm_run_php_lsp_cross(&arena, source, length, "test.main", defs, count,
+                              NULL, NULL, 0, NULL, &cross);
+
+        const CBMResolvedCallArray arrays[] = {local->resolved_calls, cross};
+        const char *targets[][2] = {
+            {local_methods[first], "test.main.fallback"},
+            {defs[2 + first].qualified_name, defs[4].qualified_name},
+        };
+        const char *strategies[][2] = {
+            {"php_method_typed", "php_function_global_fallback"},
+            {"php_method_inherited", "php_function_global_fallback"},
+        };
+        const uint32_t start = (uint32_t)(strstr(source, "fallback()->touch()") - source);
+        const uint32_t ends[] = {
+            start + sizeof("fallback()->touch()") - 1, start + sizeof("fallback()") - 1,
+        };
+        for (int driver = 0; driver < 2; driver++) {
+            if (arrays[driver].count != 2) {
+                printf("\n  Order %d driver %d emitted %d rows, expected 2\n",
+                        first, driver, arrays[driver].count);
+                matches = false;
+                continue;
+            }
+            for (int i = 0; i < 2; i++) {
+                const CBMResolvedCall *row = &arrays[driver].items[i];
+                if (!phplookup_same(row->caller_qn, "test.main.run") ||
+                    !phplookup_same(row->callee_qn, targets[driver][i]) ||
+                    !phplookup_same(row->strategy, strategies[driver][i]) ||
+                    row->kind != CBM_RESOLVED_INVOCATION ||
+                    row->source_origin != CBM_SOURCE_ORIGIN_RAW ||
+                    row->site_start_byte != start || row->site_end_byte != ends[i]) {
+                    printf("\n  Order %d driver %d row %d: %s [%s] at %u:%u\n",
+                           first, driver, i, row->callee_qn ? row->callee_qn : "(null)",
+                           row->strategy ? row->strategy : "(null)",
+                           row->site_start_byte, row->site_end_byte);
+                    matches = false;
+                }
+            }
+        }
+        cbm_arena_destroy(&arena);
+        cbm_free_result(local);
+        CBMLSPDef earlier = defs[4];
+        defs[4] = defs[5];
+        defs[5] = earlier;
+    }
+    ASSERT(matches);
+    PASS();
+}
+
 TEST(phplsp_named_and_template_phpdoc_receiver_rows) {
     const char *source =
         "<?php\n"
@@ -10063,6 +10155,7 @@ SUITE(php_lsp) {
     RUN_TEST(phplsp_field_storage);
     RUN_TEST(phplsp_doc_aliases);
     RUN_TEST(phplsp_use_table);
+    RUN_TEST(phplsp_competing_fallback_returns_in_both_drivers);
     RUN_TEST(phplsp_named_and_template_phpdoc_receiver_rows);
     RUN_TEST(phplsp_cross_run_repeated_call_sites);
     RUN_TEST(phplsp_cross_run);
