@@ -26,7 +26,6 @@
 #include "lsp/rust_lsp.h"
 #include "lsp/lsp_work.h"
 #include "preprocessor.h"
-#include "sql_values.h" // #1735: literal INSERT rows kept out of the SQL parse
 #include "cpp_branch_views.h"
 #include "foundation/compat.h"
 #include "foundation/compat_fs.h"  // cbm_fopen — crash-supervisor per-file marker write
@@ -3581,6 +3580,9 @@ static bool cbm_sql_values_exclusion_on(const char *rel_path) {
     return true;
 }
 
+TSTree *cbm_parse_sql_source(TSParser *parser, const char *source, uint32_t length,
+                             TSParseOptions opts);
+
 /* Drop the entries a branch view re-extracted from code outside the
  * conditionals: a definition with a QN the file already has at the same line,
  * an import with the same name and path. */
@@ -4317,17 +4319,11 @@ static CBMFileResult *extract_file_ex_body(const char *source, int source_len, C
      * thread-local and reused, so the ranges are cleared right after. The last
      * range ends at the real EOF, so the virtual final newline cbm_parse_source
      * supplies (#2078) stays outside a ranged parse. */
-    CBMSqlKeptRanges sql_kept = {NULL, 0};
-    bool sql_ranged = language == CBM_LANG_SQL && cbm_sql_values_exclusion_on(rel_path) &&
-                      cbm_sql_values_kept_ranges(source, (uint32_t)source_len, &sql_kept) &&
-                      ts_parser_set_included_ranges(parser, sql_kept.items, sql_kept.count);
     const char *parse_source = graphql_mask_string_escapes(a, language, source, source_len);
-    TSTree *tree = cbm_parse_source(parser, parse_source, (uint32_t)source_len, opts);
+    TSTree *tree = language == CBM_LANG_SQL && cbm_sql_values_exclusion_on(rel_path)
+                      ? cbm_parse_sql_source(parser, parse_source, (uint32_t)source_len, opts)
+                      : cbm_parse_source(parser, parse_source, (uint32_t)source_len, opts);
     tree = swift_retry_conditional_parse(a, parser, tree, language, source, source_len, opts);
-    if (sql_ranged) {
-        (void)ts_parser_set_included_ranges(parser, NULL, 0);
-    }
-    cbm_sql_kept_ranges_free(&sql_kept);
     uint64_t t1 = now_ns();
 #ifdef CBM_ENABLE_TEST_SEAMS
     t1 += tl_parse_wall_seam_offset_ns; /* the stall seam inflates every wall reading */
