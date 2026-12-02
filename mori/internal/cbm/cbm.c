@@ -576,6 +576,24 @@ typedef struct {
 static CBM_TLS uint64_t tl_parse_wall_seam_offset_ns = 0;
 #endif
 
+static bool cbm_parse_timeout_at(CBMParseBudget *budget, uint64_t cpu, uint64_t wall) {
+    bool over = cpu > budget->cpu_deadline_ns || wall > budget->wall_ceiling_ns;
+    if (over) {
+        budget->tripped = true;
+    }
+    return over;
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+bool cbm_parse_timeout_at_for_tests(uint64_t cpu_deadline, uint64_t wall_ceiling, uint64_t cpu,
+                                    uint64_t wall, bool *tripped) {
+    CBMParseBudget budget = {cpu_deadline, wall_ceiling, *tripped};
+    bool over = cbm_parse_timeout_at(&budget, cpu, wall);
+    *tripped = budget.tripped;
+    return over;
+}
+#endif
+
 /* tree-sitter's TSProgressCallback mandates a non-const TSParseState*; a const
  * parameter here would not match the opts.progress_callback assignment below. */
 // cppcheck-suppress constParameterCallback
@@ -585,12 +603,7 @@ static bool cbm_timeout_cb(TSParseState *state) {
 #ifdef CBM_ENABLE_TEST_SEAMS
     wall += tl_parse_wall_seam_offset_ns;
 #endif
-    bool over =
-        cbm_thread_cpu_time_ns() > budget->cpu_deadline_ns || wall > budget->wall_ceiling_ns;
-    if (over) {
-        budget->tripped = true; /* so a NULL tree can name its real cause */
-    }
-    return over;
+    return cbm_parse_timeout_at(budget, cbm_thread_cpu_time_ns(), wall);
 }
 
 // Preserve the parser and scrub its slab-owned state before worker teardown.

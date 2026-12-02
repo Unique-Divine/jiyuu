@@ -1927,6 +1927,35 @@ TEST(parser_preserves_progress_cancellation) {
     PASS();
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
+bool cbm_parse_timeout_at_for_tests(uint64_t cpu_deadline, uint64_t wall_ceiling, uint64_t cpu,
+                                    uint64_t wall, bool *tripped);
+
+TEST(parser_timeout_keeps_independent_strict_deadlines) {
+    static const struct {
+        uint64_t cpu;
+        uint64_t wall;
+        bool over;
+    } cases[] = {
+        {9, 99, false},
+        {10, 100, false},
+        {11, 99, true},
+        {9, 101, true},
+        {11, 101, true},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        bool tripped = false;
+        bool over = cbm_parse_timeout_at_for_tests(10, 100, cases[i].cpu, cases[i].wall, &tripped);
+        ASSERT_TRUE(over == cases[i].over);
+        ASSERT_TRUE(tripped == cases[i].over);
+    }
+    bool tripped = true;
+    ASSERT_FALSE(cbm_parse_timeout_at_for_tests(10, 100, 9, 99, &tripped));
+    ASSERT_TRUE(tripped);
+    PASS();
+}
+#endif
+
 TSParser *cbm_get_thread_parser(const TSLanguage *ts_lang, CBMLanguage lang);
 
 TEST(thread_parser_reuses_and_switches_language) {
@@ -2829,6 +2858,9 @@ SUITE(parse_coverage) {
     RUN_TEST(virtual_newline_adds_no_phantom_line_or_text_issue2078);
     RUN_TEST(parser_reports_real_eof_byte_and_point);
     RUN_TEST(parser_preserves_progress_cancellation);
+#ifdef CBM_ENABLE_TEST_SEAMS
+    RUN_TEST(parser_timeout_keeps_independent_strict_deadlines);
+#endif
     RUN_TEST(thread_parser_reuses_and_switches_language);
     RUN_TEST(empty_and_newline_only_files_unchanged_issue2078);
 
