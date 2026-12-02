@@ -130,7 +130,7 @@ pub(crate) unsafe extern "C" fn cbm_rust_c_parse_template_type(
         if let Some(arguments) = node.field(c"arguments") {
             for argument in arguments.named_children() {
                 let argument = if argument.kind() == c"type_descriptor" {
-                    let Some(first) = argument.named_children().next() else {
+                    let Some(first) = argument.named_child(0) else {
                         continue;
                     };
                     first
