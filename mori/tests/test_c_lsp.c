@@ -18097,6 +18097,7 @@ TEST(clsp_issue1527_memo_allocation_failure_is_reported) {
     PASS();
 }
 
+extern const TSLanguage *tree_sitter_c(void);
 extern const TSLanguage *tree_sitter_cpp(void);
 
 static TSTree *parse_clsp_type_declarations(const char *source) {
@@ -18777,12 +18778,19 @@ static int check_clsp_configured_owner_occurrences(void) {
 
     const int per_file_count = per_file.count;
     const int shared_count = shared.count;
+    char changed_source[sizeof(source)];
+    memcpy(changed_source, source, sizeof(source));
+    char *changed_declaration = strstr(changed_source, "int token;");
+    ASSERT_NOT_NULL(changed_declaration);
+    changed_declaration[4] = 'x';
+    (void)cbm_c_lsp_test_walks_take();
     ASSERT_FALSE(cbm_run_c_lsp_cross_with_test_owners(
-        &arena, unrelated_source, (int)strlen(source), "test.main", false,
+        &arena, changed_source, (int)strlen(source), "test.main", false,
         defs, count, NULL, NULL, 0, unrelated_tree, &per_file, CBM_SOURCE_ORIGIN_RAW, local));
     ASSERT_FALSE(cbm_run_c_lsp_cross_with_registry_with_test_owners(
         &arena, source, (int)strlen(source), "test.main", false, registry, NULL, NULL, 0,
         unrelated_tree, &shared, CBM_SOURCE_ORIGIN_PREPROCESSED, local));
+    ASSERT_EQ(cbm_c_lsp_test_walks_take(), 0);
     ASSERT_EQ(per_file.count, per_file_count);
     ASSERT_EQ(shared.count, shared_count);
     ASSERT_EQ(check_clsp_configured_owner_rows(&per_file, source), 0);
