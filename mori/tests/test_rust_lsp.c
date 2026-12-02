@@ -8881,8 +8881,10 @@ TEST(rustlsp_expr_calls_regression) {
     const CBMType *widget = cbm_type_named(&arena, "demo.main.Widget");
     const CBMType *self_ty = cbm_type_named(&arena, "Self");
     const CBMType *returns_integer[] = {integer, NULL};
+    const CBMType *returns_boolean[] = {boolean, NULL};
     const CBMType *returns_self[] = {self_ty, NULL};
     const CBMType *free_sig = cbm_type_func(&arena, NULL, NULL, returns_integer);
+    const CBMType *alternate_sig = cbm_type_func(&arena, NULL, NULL, returns_boolean);
     const CBMType *self_sig = cbm_type_func(&arena, NULL, NULL, returns_self);
     CBMTypeRegistry registry;
     cbm_registry_init(&registry, &arena);
@@ -8897,6 +8899,10 @@ TEST(rustlsp_expr_calls_regression) {
     });
     cbm_registry_add_func(&registry, (CBMRegisteredFunc){
         .qualified_name = "demo.lib.lookup", .short_name = "lookup", .signature = free_sig,
+    });
+    cbm_registry_add_func(&registry, (CBMRegisteredFunc){
+        .qualified_name = "demo.lib.alternate", .short_name = "alternate",
+        .signature = alternate_sig,
     });
     cbm_registry_add_func(&registry, (CBMRegisteredFunc){
         .qualified_name = "demo.main.Widget.rebuild", .short_name = "rebuild",
@@ -8915,16 +8921,18 @@ TEST(rustlsp_expr_calls_regression) {
     const CBMType *iterator = cbm_type_template(&arena, "core.iter.Iterator", &integer, 1);
     const CBMType *bool_option = cbm_type_template(&arena, "core.option.Option", &boolean, 1);
     const CBMType *slice_ref = cbm_type_reference(&arena, cbm_type_slice(&arena, integer));
-    const char *alias_names[] = {"renamed", "renamed"};
-    const char *alias_paths[] = {"demo::lib::lookup", "demo::lib::absent"};
+    const char *alias_names[] = {"renamed", "renamed", "alternate_only"};
+    const char *alias_paths[] = {"demo::lib::lookup", "demo::lib::alternate",
+                                 "demo::lib::alternate"};
     const struct {
         const char *expression;
         const CBMType *type;
     } cases[] = {
         {NULL, unknown}, {"unknown_name", unknown}, {"local", integer},
         {"make", free_sig}, {"make", boolean},
-        {"make::<u64>", free_sig}, {"renamed", free_sig},
+        {"make::<u64>", free_sig}, {"renamed", free_sig}, {"alternate_only", alternate_sig},
         {"make()", integer}, {"renamed()", integer}, {"local_callable()", integer},
+        {"alternate_only()", boolean},
         {"Widget", widget}, {"Widget()", widget}, {"value.payload", boolean},
         {"value.rebuild()", widget}, {"Widget::rebuild(value)", widget},
         {"tuple.0", integer}, {"tuple.1", boolean}, {"tuple.2", unknown},
@@ -8963,7 +8971,7 @@ TEST(rustlsp_expr_calls_regression) {
         rust_lsp_init(&ctx, &arena, source, len, &registry, "demo.main", NULL);
         ctx.use_local_names = alias_names;
         ctx.use_module_paths = alias_paths;
-        ctx.use_count = 2;
+        ctx.use_count = sizeof(alias_names) / sizeof(alias_names[0]);
         cbm_scope_bind(ctx.current_scope, "local", integer);
         if (cases[i].type == boolean && strcmp(expression, "make") == 0) {
             cbm_scope_bind(ctx.current_scope, "make", boolean);
