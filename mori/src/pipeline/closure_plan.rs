@@ -144,3 +144,80 @@ unsafe fn manifest_rows<'a>(
         unsafe { slice::from_raw_parts(rows, count as usize) }
     }
 }
+
+#[repr(C)]
+struct PlanRun {
+    _opaque: [u8; 0],
+}
+
+type PlanCheck = unsafe extern "C" fn(*mut PlanRun) -> *const c_char;
+
+#[repr(C)]
+struct PlanOps {
+    budget_floor_files: c_int,
+    budget_percent: c_int,
+    classify_manifest: PlanCheck,
+    check_doc_scope: PlanCheck,
+    check_k8s: PlanCheck,
+    check_terraform: PlanCheck,
+    check_graphql: PlanCheck,
+    check_ansible: PlanCheck,
+    check_stem_marks: PlanCheck,
+    check_env_join: PlanCheck,
+    probe_surfaces_and_dependents: PlanCheck,
+    check_ansible_dependents: PlanCheck,
+    expand_members: PlanCheck,
+    member_count: unsafe extern "C" fn(*const PlanRun) -> c_int,
+    materialize: unsafe extern "C" fn(*mut PlanRun, c_int) -> *const c_char,
+    check_graphql_plan: PlanCheck,
+    finish: unsafe extern "C" fn(*mut PlanRun, *const c_char) -> c_int,
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_closure_plan(
+    run: *mut PlanRun,
+    ops: &PlanOps,
+    file_count: c_int,
+) -> c_int {
+    // SAFETY: C lends the state and callback table for synchronous use. Each
+    // callback returns NULL or a decline reason valid through finish.
+    unsafe {
+        let decline = (|| {
+            for check in [
+                ops.classify_manifest,
+                ops.check_doc_scope,
+                ops.check_k8s,
+                ops.check_terraform,
+                ops.check_graphql,
+                ops.check_ansible,
+                ops.check_stem_marks,
+                ops.check_env_join,
+                ops.probe_surfaces_and_dependents,
+                ops.check_ansible_dependents,
+                ops.expand_members,
+            ] {
+                let reason = check(run);
+                if !reason.is_null() {
+                    return reason;
+                }
+            }
+
+            // A deletion can require a purge even with no files to reparse.
+            let members = (ops.member_count)(run);
+            if members > ops.budget_floor_files
+                && i64::from(members) * 100
+                    > i64::from(file_count) * i64::from(ops.budget_percent)
+            {
+                return c"budget_exceeded".as_ptr();
+            }
+
+            let reason = (ops.materialize)(run, members);
+            if !reason.is_null() {
+                return reason;
+            }
+            (ops.check_graphql_plan)(run)
+        })();
+
+        (ops.finish)(run, decline)
+    }
+}
