@@ -1293,6 +1293,9 @@ mod store_digest;
 #[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/closure_publish.rs"]
 mod closure_publish;
+#[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/frozen_driver.rs"]
+mod frozen_driver;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/full_build_driver.rs"]
 mod full_build_driver;
