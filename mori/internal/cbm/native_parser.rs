@@ -49,6 +49,14 @@ struct Point {
 }
 
 #[repr(C)]
+pub(crate) struct IncludedRange {
+    start_point: Point,
+    end_point: Point,
+    start_byte: u32,
+    end_byte: u32,
+}
+
+#[repr(C)]
 struct Input {
     payload: *mut c_void,
     read:
@@ -75,6 +83,11 @@ unsafe extern "C" {
         parser: *mut RawParser,
         language: *const RawLanguage,
     ) -> bool;
+    fn ts_parser_set_included_ranges(
+        parser: *mut RawParser,
+        ranges: *const IncludedRange,
+        count: u32,
+    ) -> bool;
     pub(crate) fn ts_parser_parse_string(
         parser: *mut RawParser,
         old_tree: *const RawTree,
@@ -91,6 +104,46 @@ unsafe extern "C" {
     fn ts_tree_edit(tree: *mut RawTree, edit: *const InputEdit);
     fn cbm_parse_cpu_time_ns() -> u64;
     fn cbm_parse_wall_time_ns() -> u64;
+}
+
+/// Parse an absolute range using a fresh parser and the original host bytes.
+///
+/// # Safety
+///
+/// The grammar, source and range must satisfy Tree-sitter's parse contract.
+/// `owner` must be writable. On success the caller owns both tree and parser.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn cbm_parse_embedded_range(
+    language: *const RawLanguage,
+    source: *const c_char,
+    len: u32,
+    range: *const IncludedRange,
+    owner: *mut *mut RawParser,
+) -> *mut RawTree {
+    // SAFETY: The caller supplies the native range and keeps the inputs live.
+    unsafe {
+        let bounds = &*range;
+        if bounds.end_byte <= bounds.start_byte || bounds.end_byte > len {
+            return ptr::null_mut();
+        }
+        let parser = ts_parser_new();
+        if parser.is_null() {
+            return ptr::null_mut();
+        }
+        if !ts_parser_set_language(parser, language)
+            || !ts_parser_set_included_ranges(parser, range, 1)
+        {
+            ts_parser_delete(parser);
+            return ptr::null_mut();
+        }
+        let tree = ts_parser_parse_string(parser, ptr::null(), source, len);
+        if tree.is_null() {
+            ts_parser_delete(parser);
+        } else {
+            ffi_output::write(owner, parser);
+        }
+        tree
+    }
 }
 
 /// Initialize the thread-CPU budget and its wall-clock backstop.

@@ -1140,6 +1140,10 @@ static bool markup_script_host(CBMLanguage language) {
            language == CBM_LANG_ASTRO;
 }
 
+TSTree *cbm_parse_embedded_range(const TSLanguage *language, const char *source, uint32_t length,
+                                 const TSRange *range, TSParser **owner);
+
+#ifdef CBM_ENABLE_TEST_SEAMS
 static TSTree *parse_embedded_range_c(const TSLanguage *language, const char *source,
                                       uint32_t length, const TSRange *range, TSParser **owner) {
     if (range->end_byte <= range->start_byte || range->end_byte > length) {
@@ -1169,9 +1173,18 @@ static TSTree *parse_embedded_range_c(const TSLanguage *language, const char *so
     return tree;
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
 TSTree *cbm_parse_embedded_range_for_tests(const TSLanguage *language, const char *source,
                                            uint32_t length, const TSRange *range) {
+    TSParser *owner = NULL;
+    TSTree *tree = cbm_parse_embedded_range(language, source, length, range, &owner);
+    if (owner) {
+        ts_parser_delete(owner);
+    }
+    return tree;
+}
+
+TSTree *cbm_parse_embedded_reference_for_tests(const TSLanguage *language, const char *source,
+                                              uint32_t length, const TSRange *range) {
     TSParser *owner = NULL;
     TSTree *tree = parse_embedded_range_c(language, source, length, range, &owner);
     if (owner) {
@@ -1195,7 +1208,7 @@ static void parse_one_embedded_block(CBMExtractCtx *ctx, const CBMEmbeddedBlock 
     };
     TSParser *parser = NULL;
     TSTree *tree =
-        parse_embedded_range_c(language, ctx->source, (uint32_t)ctx->source_len, &range, &parser);
+        cbm_parse_embedded_range(language, ctx->source, (uint32_t)ctx->source_len, &range, &parser);
     if (!tree) {
         return;
     }
