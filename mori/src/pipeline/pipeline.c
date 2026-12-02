@@ -4386,56 +4386,6 @@ int cbm_pipeline_pass_githistory(cbm_pipeline_ctx_t *ctx) {
     return 0;
 }
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-/* Run githistory pass. */
-static int run_githistory_c(cbm_pipeline_t *p, cbm_pipeline_ctx_t *ctx) {
-    if (p->frozen) {
-        if (check_cancel(p))
-            return CBM_NOT_FOUND;
-        frozen_observe(p, 2, 0);
-        return 0;
-    }
-    struct timespec t_gh;
-    cbm_clock_gettime(CLOCK_MONOTONIC, &t_gh);
-
-    cbm_githistory_result_t gh_result = {0};
-    cbm_thread_t gh_thread;
-    bool gh_threaded = false;
-    gh_compute_arg_t gh_arg = {.repo_path = ctx->repo_path, .result = &gh_result};
-
-    if (p->mode != CBM_MODE_FAST) {
-        if (cbm_pipeline_worker_count(p) > SKIP_ONE) {
-            if (cbm_thread_create(&gh_thread, 0, gh_compute_thread_fn, &gh_arg) == 0) {
-                gh_threaded = true;
-            }
-        }
-        if (!gh_threaded) {
-            cbm_pipeline_githistory_compute(ctx->repo_path, &gh_result);
-            cbm_log_info("pass.timing", "pass", "githistory_compute", "elapsed_ms",
-                         itoa_buf((int)elapsed_ms(t_gh)));
-        }
-    } else {
-        cbm_log_info("pass.skip", "pass", "githistory", "reason", "fast_mode");
-    }
-
-    if (gh_threaded) {
-        cbm_thread_join(&gh_thread);
-        cbm_log_info("pass.timing", "pass", "githistory_compute", "elapsed_ms",
-                     itoa_buf((int)elapsed_ms(t_gh)));
-    }
-
-    int gh_edges = 0;
-    if (gh_result.count > 0 || gh_result.file_temporal_count > 0) {
-        gh_edges = cbm_pipeline_githistory_apply(ctx, &gh_result);
-    }
-    cbm_log_info("pass.done", "pass", "githistory", "commits", itoa_buf(gh_result.commit_count),
-                 "edges", itoa_buf(gh_edges));
-    free(gh_result.couplings);
-    free(gh_result.file_temporal);
-    return 0;
-}
-#endif
-
 typedef struct {
     cbm_pipeline_t *pipeline;
     cbm_pipeline_ctx_t *ctx;
@@ -4513,11 +4463,6 @@ static void githistory_run_finish(cbm_githistory_run_t *run) {
 }
 
 static int run_githistory(cbm_pipeline_t *p, cbm_pipeline_ctx_t *ctx) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (getenv("CBM_TEST_GITHISTORY_C")) {
-        return run_githistory_c(p, ctx);
-    }
-#endif
     static const cbm_githistory_ops_t ops = {
         .not_found = CBM_NOT_FOUND,
         .cancelled = githistory_run_cancelled,
