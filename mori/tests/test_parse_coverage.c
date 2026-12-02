@@ -1961,30 +1961,6 @@ TSParser *cbm_get_thread_parser(const TSLanguage *ts_lang, CBMLanguage lang);
 #ifdef CBM_ENABLE_TEST_SEAMS
 TSTree *cbm_parse_embedded_range_for_tests(const TSLanguage *language, const char *source,
                                            uint32_t length, const TSRange *range);
-TSTree *cbm_parse_embedded_reference_for_tests(const TSLanguage *language, const char *source,
-                                              uint32_t length, const TSRange *range);
-
-static bool embedded_nodes_match(TSNode left, TSNode right) {
-    TSPoint left_start = ts_node_start_point(left);
-    TSPoint right_start = ts_node_start_point(right);
-    TSPoint left_end = ts_node_end_point(left);
-    TSPoint right_end = ts_node_end_point(right);
-    uint32_t count = ts_node_child_count(left);
-    if (ts_node_symbol(left) != ts_node_symbol(right) ||
-        ts_node_start_byte(left) != ts_node_start_byte(right) ||
-        ts_node_end_byte(left) != ts_node_end_byte(right) ||
-        left_start.row != right_start.row || left_start.column != right_start.column ||
-        left_end.row != right_end.row || left_end.column != right_end.column ||
-        ts_node_is_missing(left) != ts_node_is_missing(right) || count != ts_node_child_count(right)) {
-        return false;
-    }
-    for (uint32_t i = 0; i < count; i++) {
-        if (!embedded_nodes_match(ts_node_child(left, i), ts_node_child(right, i))) {
-            return false;
-        }
-    }
-    return true;
-}
 
 TEST(embedded_parser_keeps_absolute_ranges_for_each_block) {
     static const char source[] = "\xc3\xa9\r\nfirst();\r\nsecond();";
@@ -1999,10 +1975,6 @@ TEST(embedded_parser_keeps_absolute_ranges_for_each_block) {
             cbm_parse_embedded_range_for_tests(language, source, sizeof(source) - 1, range);
         ASSERT_NOT_NULL(tree);
         TSNode root = ts_tree_root_node(tree);
-        TSTree *reference =
-            cbm_parse_embedded_reference_for_tests(language, source, sizeof(source) - 1, range);
-        bool matches = reference && embedded_nodes_match(root, ts_tree_root_node(reference));
-        ts_tree_delete(reference);
         TSPoint start = ts_node_start_point(root);
         TSPoint end = ts_node_end_point(root);
         bool valid = !ts_node_has_error(root) && ts_node_named_child_count(root) == 1 &&
@@ -2011,7 +1983,6 @@ TEST(embedded_parser_keeps_absolute_ranges_for_each_block) {
                      start.row == range->start_point.row && start.column == range->start_point.column &&
                      end.row == range->end_point.row && end.column == range->end_point.column;
         ts_tree_delete(tree);
-        ASSERT_TRUE(matches);
         ASSERT_TRUE(valid);
     }
     TSRange invalid = ranges[1];

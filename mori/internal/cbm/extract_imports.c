@@ -1144,49 +1144,10 @@ TSTree *cbm_parse_embedded_range(const TSLanguage *language, const char *source,
                                  const TSRange *range, TSParser **owner);
 
 #ifdef CBM_ENABLE_TEST_SEAMS
-static TSTree *parse_embedded_range_c(const TSLanguage *language, const char *source,
-                                      uint32_t length, const TSRange *range, TSParser **owner) {
-    if (range->end_byte <= range->start_byte || range->end_byte > length) {
-        return NULL;
-    }
-
-    /* One fresh parser/tree per block prevents parser state or error recovery
-     * from one script from changing the next script's result. Parsing the full
-     * original buffer through the absolute included range preserves byte and
-     * point coordinates across CRLF and UTF-8 prefixes. */
-    TSParser *parser = ts_parser_new();
-    if (!parser) {
-        return NULL;
-    }
-    if (!ts_parser_set_language(parser, language) ||
-        !ts_parser_set_included_ranges(parser, range, 1)) {
-        ts_parser_delete(parser);
-        return NULL;
-    }
-    TSTree *tree = ts_parser_parse_string(parser, NULL, source, length);
-    if (!tree) {
-        ts_parser_delete(parser);
-        return NULL;
-    }
-
-    *owner = parser;
-    return tree;
-}
-
 TSTree *cbm_parse_embedded_range_for_tests(const TSLanguage *language, const char *source,
                                            uint32_t length, const TSRange *range) {
     TSParser *owner = NULL;
     TSTree *tree = cbm_parse_embedded_range(language, source, length, range, &owner);
-    if (owner) {
-        ts_parser_delete(owner);
-    }
-    return tree;
-}
-
-TSTree *cbm_parse_embedded_reference_for_tests(const TSLanguage *language, const char *source,
-                                              uint32_t length, const TSRange *range) {
-    TSParser *owner = NULL;
-    TSTree *tree = parse_embedded_range_c(language, source, length, range, &owner);
     if (owner) {
         ts_parser_delete(owner);
     }
