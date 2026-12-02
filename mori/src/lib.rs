@@ -1312,6 +1312,9 @@ mod index_route;
 #[path = "pipeline/parallel_driver.rs"]
 mod parallel_driver;
 #[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/resolver_driver.rs"]
+mod resolver_driver;
+#[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/sequential_driver.rs"]
 mod sequential_driver;
 #[cfg(feature = "native-engine-abi")]
