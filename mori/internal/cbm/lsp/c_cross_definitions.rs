@@ -141,7 +141,7 @@ impl Registry {
             let mut capacity = 1;
             let mut cursor = text;
             while *cursor != 0 {
-                if *cursor as u8 == b'|' {
+                if (*cursor).to_ne_bytes()[0] == b'|' {
                     capacity += 1;
                 }
                 cursor = cursor.add(1);
