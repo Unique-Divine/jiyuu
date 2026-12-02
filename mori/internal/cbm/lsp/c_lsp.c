@@ -2552,10 +2552,118 @@ CBMTypeRegistry *cbm_c_build_cross_registry(CBMArena *arena, CBMLSPDef *defs, in
     return reg;
 }
 
+typedef struct {
+    CBMArena *arena;
+    const char *source;
+    int source_len;
+    const char *module_qn;
+    bool cpp_mode;
+    bool shared;
+    CBMTypeRegistry *registry;
+    CBMLSPDef *defs;
+    int def_count;
+    const char **include_paths;
+    const char **include_ns_qns;
+    int include_count;
+    CBMResolvedCallArray *out;
+    CBMSourceOrigin source_origin;
+    const CBMFileResult *owners;
+    CLSPContext *context;
+} CLSPCrossRun;
+
+typedef struct {
+    void *native;
+    TSTree *cached;
+    CBMLSPStatus *status;
+    bool has_owners;
+    bool raw_source;
+    bool valid_input;
+    bool private_registry;
+    bool (*owners_match)(const void *);
+    void (*prepare_private)(void *);
+    TSTree *(*parse)(const void *);
+    void (*walk)(void *, const TSTree *);
+    bool (*status_and_completion)(const void *, CBMLSPStatus *);
+} CLSPCrossDriver;
+
+extern bool cbm_rust_c_run_cross_driver(const CLSPCrossDriver *);
+
+static bool c_cross_owners_match(const void *native) {
+    const CLSPCrossRun *run = native;
+    return cbm_test_definition_owners_match(run->owners, run->source, run->source_len,
+                                            run->cpp_mode, run->module_qn);
+}
+
+static void c_cross_prepare_private(void *native) {
+    CLSPCrossRun *run = native;
+    CBMTypeRegistry *reg = run->registry;
+    cbm_registry_init(reg, run->arena);
+    cbm_c_stdlib_register(reg, run->arena);
+    if (run->cpp_mode)
+        cbm_cpp_stdlib_register(reg, run->arena);
+    c_register_lsp_defs(run->arena, reg, run->module_qn, run->defs, run->def_count);
+}
+
+static TSTree *c_cross_parse(const void *native) {
+    const CLSPCrossRun *run = native;
+    TSParser *parser = ts_parser_new();
+    if (!parser)
+        return NULL;
+    ts_parser_set_language(parser, run->cpp_mode ? tree_sitter_cpp() : tree_sitter_c());
+    TSTree *tree = cbm_parse_source(parser, run->source, (uint32_t)run->source_len,
+                                    (TSParseOptions){0});
+    ts_parser_delete(parser);
+    return tree;
+}
+
+static void c_cross_walk(void *native, const TSTree *tree) {
+    CLSPCrossRun *run = native;
+    if (!run->shared) {
+        cbm_registry_finalize(run->registry);
+        cbm_registry_build_type_short_index(run->registry);
+    }
+    CLSPContext *ctx = run->context;
+    c_lsp_init(ctx, run->arena, run->source, run->source_len, run->registry,
+               run->module_qn, run->cpp_mode, run->out);
+    ctx->source_origin = run->source_origin;
+    ctx->test_definition_owners = run->owners;
+    ctx->registry_shared = run->shared;
+    for (int i = 0; i < run->include_count; i++)
+        c_lsp_add_include(ctx, run->include_paths[i], run->include_ns_qns[i]);
+    c_memo_test_stage(ctx, "cross");
+    c_lsp_process_file(ctx, ts_tree_root_node(tree));
+}
+
+static bool c_cross_status_and_completion(const void *native, CBMLSPStatus *status) {
+    const CLSPCrossRun *run = native;
+    *status = run->context->eval_failure;
+    return c_test_owners_complete(run->context);
+}
+
+static bool c_cross_driver(CLSPCrossRun *run, TSTree *cached, CBMLSPStatus *status) {
+    const CLSPCrossDriver driver = {
+        .native = run,
+        .cached = cached,
+        .status = status,
+        .has_owners = run->owners && run->owners->has_test_definition_owners,
+        .raw_source = run->source_origin == CBM_SOURCE_ORIGIN_RAW,
+        .valid_input = run->source && run->source_len != 0 && run->out &&
+                       (!run->shared || run->registry),
+        .private_registry = !run->shared,
+        .owners_match = c_cross_owners_match,
+        .prepare_private = c_cross_prepare_private,
+        .parse = c_cross_parse,
+        .walk = c_cross_walk,
+        .status_and_completion = c_cross_status_and_completion,
+    };
+    return cbm_rust_c_run_cross_driver(&driver);
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
 /* Shared body of the Tier-2 cross entry points. Returns false when the
  * configured owner proof cannot be applied (see c_lsp.h); *status reports a
  * memo or depth failure of the walk (#1527), which dropped the walk's output. */
-static bool c_lsp_cross_with_registry_run(CBMArena *arena, const char *source, int source_len,
+static bool c_lsp_cross_with_registry_run_c(CBMArena *arena, const char *source, int source_len,
                                           const char *module_qn, bool cpp_mode,
                                           CBMTypeRegistry *reg, const char **include_paths,
                                           const char **include_ns_qns, int include_count,
@@ -2608,6 +2716,31 @@ static bool c_lsp_cross_with_registry_run(CBMArena *arena, const char *source, i
     *status = ctx.eval_failure;
     return c_test_owners_complete(&ctx);
 }
+#endif
+
+static bool c_lsp_cross_with_registry_run(CBMArena *arena, const char *source, int source_len,
+                                          const char *module_qn, bool cpp_mode,
+                                          CBMTypeRegistry *reg, const char **include_paths,
+                                          const char **include_ns_qns, int include_count,
+                                          TSTree *cached_tree, CBMResolvedCallArray *out,
+                                          CBMSourceOrigin source_origin,
+                                          const CBMFileResult *test_owners,
+                                          CBMLSPStatus *status) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (getenv("CBM_TEST_C_LSP_CROSS_DRIVER_C"))
+        return c_lsp_cross_with_registry_run_c(arena, source, source_len, module_qn, cpp_mode,
+                                                reg, include_paths, include_ns_qns, include_count,
+                                                cached_tree, out, source_origin, test_owners, status);
+#endif
+    CLSPContext context;
+    CLSPCrossRun run = {
+        .arena = arena, .source = source, .source_len = source_len, .module_qn = module_qn,
+        .cpp_mode = cpp_mode, .shared = true, .registry = reg, .include_paths = include_paths,
+        .include_ns_qns = include_ns_qns, .include_count = include_count, .out = out,
+        .source_origin = source_origin, .owners = test_owners, .context = &context,
+    };
+    return c_cross_driver(&run, cached_tree, status);
+}
 
 bool cbm_run_c_lsp_cross_with_registry(CBMArena *arena, const char *source, int source_len,
                                        const char *module_qn, bool cpp_mode, CBMTypeRegistry *reg,
@@ -2646,9 +2779,10 @@ bool cbm_run_c_lsp_cross_with_registry_with_test_owners(
     return owners_ok && status == CBM_LSP_COMPLETE;
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
 /* Shared body of the per-file-registry cross entry points; same contract as
  * c_lsp_cross_with_registry_run. */
-static bool c_lsp_cross_run(CBMArena *arena, const char *source, int source_len,
+static bool c_lsp_cross_run_c(CBMArena *arena, const char *source, int source_len,
                             const char *module_qn, bool cpp_mode, CBMLSPDef *defs, int def_count,
                             const char **include_paths, const char **include_ns_qns,
                             int include_count, TSTree *cached_tree, CBMResolvedCallArray *out,
@@ -2719,6 +2853,30 @@ static bool c_lsp_cross_run(CBMArena *arena, const char *source, int source_len,
     }
     *status = ctx.eval_failure;
     return c_test_owners_complete(&ctx);
+}
+#endif
+
+static bool c_lsp_cross_run(CBMArena *arena, const char *source, int source_len,
+                            const char *module_qn, bool cpp_mode, CBMLSPDef *defs, int def_count,
+                            const char **include_paths, const char **include_ns_qns, int include_count,
+                            TSTree *cached_tree, CBMResolvedCallArray *out,
+                            CBMSourceOrigin source_origin, const CBMFileResult *test_owners,
+                            CBMLSPStatus *status) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (getenv("CBM_TEST_C_LSP_CROSS_DRIVER_C"))
+        return c_lsp_cross_run_c(arena, source, source_len, module_qn, cpp_mode, defs, def_count,
+                                 include_paths, include_ns_qns, include_count, cached_tree, out,
+                                 source_origin, test_owners, status);
+#endif
+    CLSPContext context;
+    CBMTypeRegistry registry;
+    CLSPCrossRun run = {
+        .arena = arena, .source = source, .source_len = source_len, .module_qn = module_qn,
+        .cpp_mode = cpp_mode, .registry = &registry, .defs = defs, .def_count = def_count, .include_paths = include_paths,
+        .include_ns_qns = include_ns_qns, .include_count = include_count, .out = out,
+        .source_origin = source_origin, .owners = test_owners, .context = &context,
+    };
+    return c_cross_driver(&run, cached_tree, status);
 }
 
 bool cbm_run_c_lsp_cross(CBMArena *arena, const char *source, int source_len, const char *module_qn,
