@@ -4411,24 +4411,6 @@ static cbm_index_plan_result_t staged_generation_plan(void *data) {
     return proof->closure->fatal_rc ? CBM_INDEX_PLAN_FATAL : CBM_INDEX_PLAN_DECLINED;
 }
 
-static cbm_index_route_t choose_staged_route_c(void *proof, bool force_full_on_mismatch) {
-    if (staged_generation_current(proof)) {
-        return CBM_INDEX_ROUTE_NOOP;
-    }
-    if (force_full_on_mismatch) {
-        return CBM_INDEX_ROUTE_FULL_MODE;
-    }
-    switch (staged_generation_plan(proof)) {
-    case CBM_INDEX_PLAN_READY:
-        return CBM_INDEX_ROUTE_CLOSURE;
-    case CBM_INDEX_PLAN_FATAL:
-        return CBM_INDEX_ROUTE_FATAL;
-    case CBM_INDEX_PLAN_DECLINED:
-        return CBM_INDEX_ROUTE_FULL_DECLINED;
-    }
-    return CBM_INDEX_ROUTE_FATAL;
-}
-
 static const char *staged_route_name(cbm_index_route_t route) {
     switch (route) {
     case CBM_INDEX_ROUTE_NOOP:
@@ -4446,8 +4428,7 @@ static const char *staged_route_name(cbm_index_route_t route) {
 
 int cbm_pipeline_run_incremental(cbm_pipeline_t *p, const char *db_path, cbm_file_info_t *files,
                                  int file_count, const cbm_file_hash_t *baseline_manifest,
-                                 int baseline_count, bool force_full_on_mismatch,
-                                 cbm_index_staged_route_fn choose_route) {
+                                 int baseline_count, bool force_full_on_mismatch) {
     struct timespec t0;
     cbm_clock_gettime(CLOCK_MONOTONIC, &t0);
     closure_plan_t closure_plan = {0};
@@ -4500,14 +4481,10 @@ int cbm_pipeline_run_incremental(cbm_pipeline_t *p, const char *db_path, cbm_fil
             .baseline_count = baseline_count,
             .closure = &closure_plan,
         };
-        cbm_index_route_t route =
-            choose_route ? choose_route(&proof, force_full_on_mismatch, staged_generation_current,
-                                        staged_generation_plan)
-                         : choose_staged_route_c(&proof, force_full_on_mismatch);
-        if (choose_route) {
-            cbm_log_info("pipeline.index_route", "implementation", "rust", "generation", "staged",
-                         "outcome", staged_route_name(route));
-        }
+        cbm_index_route_t route = cbm_rust_index_staged_route(
+            &proof, force_full_on_mismatch, staged_generation_current, staged_generation_plan);
+        cbm_log_info("pipeline.index_route", "implementation", "rust", "generation", "staged",
+                     "outcome", staged_route_name(route));
 
         if (route == CBM_INDEX_ROUTE_CLOSURE) {
             closure_active = true;
