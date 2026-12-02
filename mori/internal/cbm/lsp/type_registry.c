@@ -1084,7 +1084,6 @@ bool cbm_registry_local_export(const CBMTypeRegistry *reg, const char *module_qn
     return true;
 }
 
-/* A stable total order, independent of qsort's treatment of equal keys. */
 const CBMRegisteredType *cbm_registry_lookup_type(const CBMTypeRegistry *reg,
                                                   const char *qualified_name) {
     return cbm_registry_rust_lookup_type(reg, qualified_name);
@@ -1247,6 +1246,7 @@ const char *cbm_registry_test_native_lookup_export(const CBMTypeRegistry *reg, c
 }
 #endif
 
+/* A stable total order, independent of qsort's treatment of equal keys. */
 static int registry_qn_entry_cmp(const void *left, const void *right) {
     const CBMRegistryQNEntry *a = left;
     const CBMRegistryQNEntry *b = right;
