@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.6.0] - 2026-12-02
+
 ### Added
 - Local stdio tool `slack_admin_delete_message` previews and deletes a single explicitly identified top-level message with no replies. The tool requires opt-in, workspace admin authority, and the reviewed message SHA-256 to apply.
 
