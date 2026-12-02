@@ -28,6 +28,20 @@ pub(crate) struct ParseOptions {
 }
 
 #[repr(C)]
+pub(crate) struct ParseBudget {
+    cpu_deadline_ns: u64,
+    wall_ceiling_ns: u64,
+    tripped: bool,
+}
+
+#[repr(C)]
+pub(crate) struct ParseState {
+    payload: *mut c_void,
+    current_byte_offset: u32,
+    has_error: bool,
+}
+
+#[repr(C)]
 #[derive(Clone, Copy, Default)]
 struct Point {
     row: u32,
@@ -75,6 +89,59 @@ unsafe extern "C" {
         options: ParseOptions,
     ) -> *mut RawTree;
     fn ts_tree_edit(tree: *mut RawTree, edit: *const InputEdit);
+    fn cbm_parse_cpu_time_ns() -> u64;
+    fn cbm_parse_wall_time_ns() -> u64;
+}
+
+/// Initialize the thread-CPU budget and its wall-clock backstop.
+///
+/// # Safety
+///
+/// `budget` must be valid for writes for the duration of the call.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn cbm_parse_budget_start(
+    budget: *mut ParseBudget,
+    duration_ns: u64,
+    cpu_start: u64,
+    wall_start: u64,
+) {
+    const WALL_CEILING_FACTOR: u64 = 12;
+    // SAFETY: The caller supplies writable storage with the C layout.
+    unsafe {
+        ffi_output::write(
+            &raw mut (*budget).cpu_deadline_ns,
+            cpu_start.wrapping_add(duration_ns),
+        );
+        ffi_output::write(
+            &raw mut (*budget).wall_ceiling_ns,
+            wall_start
+                .wrapping_add(duration_ns.wrapping_mul(WALL_CEILING_FACTOR)),
+        );
+        ffi_output::write(&raw mut (*budget).tripped, false);
+    }
+}
+
+/// Check both clocks and keep the timeout cause sticky for null-tree diagnostics.
+///
+/// # Safety
+///
+/// `state` and its `ParseBudget` payload must remain live during the callback.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn cbm_parse_timeout_callback(
+    state: *mut ParseState,
+) -> bool {
+    // SAFETY: Tree-sitter provides the state holding our budget and runs this
+    // callback synchronously on the parsing thread.
+    unsafe {
+        let budget = &mut *(*state).payload.cast::<ParseBudget>();
+        let wall = cbm_parse_wall_time_ns();
+        let cpu = cbm_parse_cpu_time_ns();
+        let over = cpu > budget.cpu_deadline_ns || wall > budget.wall_ceiling_ns;
+        if over {
+            ffi_output::write(&raw mut budget.tripped, true);
+        }
+        over
+    }
 }
 
 thread_local! {

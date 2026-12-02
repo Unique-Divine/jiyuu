@@ -512,7 +512,6 @@ void cbm_diagram_arrows_push(CBMDiagramArrowArray *arr, CBMArena *a, CBMDiagramA
  * those defs anchored (e.g. a Celery.send_task definition backing an ASYNC_CALLS
  * edge). A generous WALL ceiling stays as a backstop so a genuinely
  * stuck/spinning parse still terminates in bounded time. */
-#define CBM_PARSE_WALL_CEILING_FACTOR 12ULL /* ~60 s ceiling for the 5 s CPU budget */
 /* The unified walk has NO budget: it walks every node of every file.
  *
  * It used to stop on a thread-CPU deadline, which made the GRAPH a function of
@@ -565,6 +564,10 @@ typedef struct {
     bool tripped;
 } CBMParseBudget;
 
+void cbm_parse_budget_start(CBMParseBudget *budget, uint64_t duration_ns, uint64_t cpu_start,
+                            uint64_t wall_start);
+bool cbm_parse_timeout_callback(TSParseState *state);
+
 #ifdef CBM_ENABLE_TEST_SEAMS
 /* Deterministic RED-repro seam (armed by CBM_TEST_WALL_STALL_ON in
  * cbm_extract_file_ex): when set, the timeout callback reads the WALL clock this
@@ -574,8 +577,30 @@ typedef struct {
  * / tight-ceiling budget drops the file. Thread-local so it cannot leak across
  * worker threads. Compiled only into seam-enabled test artifacts. */
 static CBM_TLS uint64_t tl_parse_wall_seam_offset_ns = 0;
+static CBM_TLS const uint64_t *tl_parse_test_clocks = NULL;
 #endif
 
+uint64_t cbm_parse_cpu_time_ns(void) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (tl_parse_test_clocks) {
+        return tl_parse_test_clocks[0];
+    }
+#endif
+    return cbm_thread_cpu_time_ns();
+}
+
+uint64_t cbm_parse_wall_time_ns(void) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (tl_parse_test_clocks) {
+        return tl_parse_test_clocks[1];
+    }
+    return now_ns() + tl_parse_wall_seam_offset_ns;
+#else
+    return now_ns();
+#endif
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
 static bool cbm_parse_timeout_at(CBMParseBudget *budget, uint64_t cpu, uint64_t wall) {
     bool over = cpu > budget->cpu_deadline_ns || wall > budget->wall_ceiling_ns;
     if (over) {
@@ -584,7 +609,6 @@ static bool cbm_parse_timeout_at(CBMParseBudget *budget, uint64_t cpu, uint64_t 
     return over;
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
 bool cbm_parse_timeout_at_for_tests(uint64_t cpu_deadline, uint64_t wall_ceiling, uint64_t cpu,
                                     uint64_t wall, bool *tripped) {
     CBMParseBudget budget = {cpu_deadline, wall_ceiling, *tripped};
@@ -592,19 +616,29 @@ bool cbm_parse_timeout_at_for_tests(uint64_t cpu_deadline, uint64_t wall_ceiling
     *tripped = budget.tripped;
     return over;
 }
-#endif
 
 /* tree-sitter's TSProgressCallback mandates a non-const TSParseState*; a const
  * parameter here would not match the opts.progress_callback assignment below. */
 // cppcheck-suppress constParameterCallback
 static bool cbm_timeout_cb(TSParseState *state) {
     CBMParseBudget *budget = (CBMParseBudget *)state->payload;
-    uint64_t wall = now_ns();
-#ifdef CBM_ENABLE_TEST_SEAMS
-    wall += tl_parse_wall_seam_offset_ns;
-#endif
-    return cbm_parse_timeout_at(budget, cbm_thread_cpu_time_ns(), wall);
+    uint64_t wall = cbm_parse_wall_time_ns();
+    return cbm_parse_timeout_at(budget, cbm_parse_cpu_time_ns(), wall);
 }
+
+bool cbm_parse_timeout_matches_for_tests(uint64_t cpu, uint64_t wall, bool initial_tripped) {
+    const uint64_t clocks[] = {cpu, wall};
+    CBMParseBudget c = {10, 100, initial_tripped};
+    CBMParseBudget rust = c;
+    TSParseState state = {.payload = &c};
+    tl_parse_test_clocks = clocks;
+    bool c_over = cbm_timeout_cb(&state);
+    state.payload = &rust;
+    bool rust_over = cbm_parse_timeout_callback(&state);
+    tl_parse_test_clocks = NULL;
+    return c_over == rust_over && c.tripped == rust.tripped;
+}
+#endif
 
 // Preserve the parser and scrub its slab-owned state before worker teardown.
 TSParser *cbm_get_thread_parser(const TSLanguage *ts_lang, CBMLanguage lang);
@@ -3630,10 +3664,10 @@ static void extract_cpp_branch_views(const CBMExtractCtx *raw, const TSLanguage 
         CBMParseBudget budget = {0}; // cppcheck-suppress unreadVariable
         if (timeout_micros > 0) {
             uint64_t budget_ns = (uint64_t)timeout_micros * USEC_TO_NSEC;
-            budget.cpu_deadline_ns = cbm_thread_cpu_time_ns() + budget_ns;
-            budget.wall_ceiling_ns = now_ns() + budget_ns * CBM_PARSE_WALL_CEILING_FACTOR;
+            uint64_t cpu_start = cbm_thread_cpu_time_ns();
+            cbm_parse_budget_start(&budget, budget_ns, cpu_start, now_ns());
             opts.payload = &budget;
-            opts.progress_callback = cbm_timeout_cb;
+            opts.progress_callback = cbm_parse_timeout_callback;
         }
         /* A view keeps the raw source's length and line structure, so it is
          * parsed under the same terminated-last-line rule (#2078). */
@@ -4281,10 +4315,9 @@ static CBMFileResult *extract_file_ex_body(const char *source, int source_len, C
         // Descheduling burns wall time but not CPU: gate on this thread's CPU
         // time so a starved-but-parseable file is not abandoned, with a generous
         // wall ceiling as a backstop against a genuinely spinning/stuck parse.
-        budget.cpu_deadline_ns = cbm_thread_cpu_time_ns() + budget_ns;
-        budget.wall_ceiling_ns = t0 + budget_ns * CBM_PARSE_WALL_CEILING_FACTOR;
+        cbm_parse_budget_start(&budget, budget_ns, cbm_thread_cpu_time_ns(), t0);
         opts.payload = &budget;
-        opts.progress_callback = cbm_timeout_cb;
+        opts.progress_callback = cbm_parse_timeout_callback;
 #ifdef CBM_ENABLE_TEST_SEAMS
         tl_parse_wall_seam_offset_ns = 0;
         const char *stall_on = getenv("CBM_TEST_WALL_STALL_ON");
