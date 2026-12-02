@@ -18752,6 +18752,12 @@ static int check_clsp_configured_owner_occurrences(void) {
     ASSERT_NOT_NULL(unrelated_tree);
     TSNode unrelated_root = ts_tree_root_node(unrelated_tree);
 
+    char changed_source[sizeof(source)];
+    memcpy(changed_source, source, sizeof(source));
+    char *changed_declaration = strstr(changed_source, "int token;");
+    ASSERT_NOT_NULL(changed_declaration);
+    changed_declaration[4] = 'x';
+
     CBMFileResult local_replay = {.module_qn = local->module_qn, .defs = local->defs};
     ASSERT_TRUE(cbm_run_c_lsp_with_test_owners(
         &arena, &local_replay, source, (int)strlen(source), unrelated_root, false,
@@ -18766,6 +18772,9 @@ static int check_clsp_configured_owner_occurrences(void) {
     ASSERT_FALSE(cbm_run_c_lsp_with_test_owners(
         &arena, &local_replay, source, (int)strlen(source), unrelated_root, false,
         CBM_SOURCE_ORIGIN_PREPROCESSED, local));
+    ASSERT_FALSE(cbm_run_c_lsp_with_test_owners(
+        &arena, &local_replay, changed_source, (int)strlen(source), unrelated_root, false,
+        CBM_SOURCE_ORIGIN_RAW, local));
     ASSERT_EQ(cbm_c_lsp_test_walks_take(), 0);
     ASSERT_EQ(local_replay.resolved_calls.count, local_count);
     ASSERT_EQ(check_clsp_configured_owner_rows(&local_replay.resolved_calls, source), 0);
@@ -18786,11 +18795,6 @@ static int check_clsp_configured_owner_occurrences(void) {
 
     const int per_file_count = per_file.count;
     const int shared_count = shared.count;
-    char changed_source[sizeof(source)];
-    memcpy(changed_source, source, sizeof(source));
-    char *changed_declaration = strstr(changed_source, "int token;");
-    ASSERT_NOT_NULL(changed_declaration);
-    changed_declaration[4] = 'x';
     (void)cbm_c_lsp_test_walks_take();
     ASSERT_FALSE(cbm_run_c_lsp_cross_with_test_owners(
         &arena, changed_source, (int)strlen(source), "test.main", false,
