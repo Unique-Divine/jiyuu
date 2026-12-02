@@ -2,7 +2,7 @@
 
 #[cfg(feature = "c-backend")]
 use std::ffi::c_void;
-use std::ffi::{CStr, c_char};
+use std::ffi::{CStr, c_char, c_int};
 
 use crate::native_tree::RawNode;
 use crate::native_type_registry::{Arena, cbm_arena_strndup};
@@ -26,7 +26,6 @@ struct FieldSpans {
 
 #[cfg(feature = "c-backend")]
 unsafe extern "C" {
-    fn cbm_graphql_set_parse_masker(mask: unsafe extern "C" fn(*mut u8, usize));
     fn cbm_graphql_set_schema_extractor(
         extract: unsafe extern "C" fn(RawNode, SchemaEmit, *mut c_void),
     );
@@ -187,7 +186,7 @@ fn mask_string_escapes(source: &mut [u8]) {
 pub(crate) unsafe extern "C" fn mori_graphql_mask_string_escapes(
     arena: *mut Arena,
     source: *const c_char,
-    len: i32,
+    len: c_int,
 ) -> *const c_char {
     if source.is_null() || len <= 0 {
         return source;
@@ -210,25 +209,15 @@ pub(crate) unsafe extern "C" fn mori_graphql_mask_string_escapes(
     masked
 }
 
-#[cfg(feature = "c-backend")]
-unsafe extern "C" fn mask_parse_input(source: *mut u8, len: usize) {
-    // SAFETY: C lends the writable arena copy of exactly len bytes.
-    mask_string_escapes(unsafe { std::slice::from_raw_parts_mut(source, len) });
-}
-
-/// Install the GraphQL input masker and operation-root extractor.
-///
+/// Install the GraphQL operation-root extractor.
 /// # Safety
 ///
 /// Call during process startup, before other threads can extract files or
 /// install callbacks.
 #[cfg(feature = "c-backend")]
 pub unsafe fn register() {
-    // SAFETY: The executable registers the callbacks before extractor threads start.
-    unsafe {
-        cbm_graphql_set_parse_masker(mask_parse_input);
-        cbm_graphql_set_schema_extractor(schema_roots);
-    }
+    // SAFETY: The executable registers the callback before extractor threads start.
+    unsafe { cbm_graphql_set_schema_extractor(schema_roots) };
 }
 
 #[cfg(test)]

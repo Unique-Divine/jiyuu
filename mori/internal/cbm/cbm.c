@@ -3429,112 +3429,6 @@ const char *cbm_swift_retry_source(CBMArena *a, TSTree *tree, const char *source
                                    : source;
 }
 
-/* The vendored GraphQL grammar has no string escapes: in `"Use \"}\""` the
- * `\"` ends the string, the `}` after it closes the enclosing type, and
- * error recovery drops the fields that follow. Parse a copy whose escape
- * sequences inside string values are blanked: same length and lines, so
- * every node's offsets hold for the real source, which extraction reads
- * (string values, such as a deprecation reason, are decoded from it).
- * Returns `source` when it holds no escape to blank. */
-enum { GQL_MASK_BLOCK_QUOTE = 3 };
-
-typedef enum { GQL_MASK_CODE, GQL_MASK_COMMENT, GQL_MASK_STRING, GQL_MASK_BLOCK } gql_mask_state_t;
-
-static bool gql_mask_block_quote(const char *s, int i, int len) {
-    return i + GQL_MASK_BLOCK_QUOTE <= len && strncmp(s + i, "\"\"\"", GQL_MASK_BLOCK_QUOTE) == 0;
-}
-
-/* One step outside strings; returns the next state, advancing *i past an
- * opening """. */
-static gql_mask_state_t gql_mask_code(const char *s, int *i, int len) {
-    if (s[*i] == '#') {
-        return GQL_MASK_COMMENT;
-    }
-    if (gql_mask_block_quote(s, *i, len)) {
-        *i += GQL_MASK_BLOCK_QUOTE - SKIP_ONE;
-        return GQL_MASK_BLOCK;
-    }
-    return s[*i] == '"' ? GQL_MASK_STRING : GQL_MASK_CODE;
-}
-
-/* One step inside "...": an escape and its character are blanked. */
-static gql_mask_state_t gql_mask_string(char *s, int *i, int len) {
-    if (s[*i] == '\\' && *i + SKIP_ONE < len && s[*i + SKIP_ONE] != '\n') {
-        s[*i] = ' ';
-        s[++(*i)] = ' ';
-        return GQL_MASK_STRING;
-    }
-    return s[*i] == '"' || s[*i] == '\n' ? GQL_MASK_CODE : GQL_MASK_STRING;
-}
-
-/* One step inside """...""": only \""" escapes, and every backslash is
- * blanked so the grammar never sees one. */
-static gql_mask_state_t gql_mask_block(char *s, int *i, int len) {
-    if (s[*i] == '\\') {
-        s[*i] = ' ';
-        if (gql_mask_block_quote(s, *i + SKIP_ONE, len)) {
-            memset(s + *i + SKIP_ONE, ' ', GQL_MASK_BLOCK_QUOTE);
-            *i += GQL_MASK_BLOCK_QUOTE;
-        }
-        return GQL_MASK_BLOCK;
-    }
-    if (gql_mask_block_quote(s, *i, len)) {
-        *i += GQL_MASK_BLOCK_QUOTE - SKIP_ONE;
-        return GQL_MASK_CODE;
-    }
-    return GQL_MASK_BLOCK;
-}
-
-static void (*graphql_parse_masker)(char *, size_t);
-
-void cbm_graphql_set_parse_masker(void (*mask)(char *, size_t)) {
-    graphql_parse_masker = mask;
-}
-
-static const char *graphql_mask_string_escapes(CBMArena *a, CBMLanguage language,
-                                               const char *source, int source_len,
-                                               bool use_c_reference) {
-    if (language != CBM_LANG_GRAPHQL || !source || source_len <= 0 ||
-        !memchr(source, '\\', (size_t)source_len)) {
-        return source;
-    }
-    char *masked = cbm_arena_alloc(a, (size_t)source_len + SKIP_ONE);
-    if (!masked) {
-        return source;
-    }
-    memcpy(masked, source, (size_t)source_len);
-    masked[source_len] = '\0';
-    if (graphql_parse_masker && !use_c_reference) {
-        graphql_parse_masker(masked, (size_t)source_len);
-        cbm_log_debug("extract.graphql_parse_input", "implementation", "rust");
-        return masked;
-    }
-    gql_mask_state_t state = GQL_MASK_CODE;
-    for (int i = 0; i < source_len; i++) {
-        switch (state) {
-        case GQL_MASK_CODE:
-            state = gql_mask_code(masked, &i, source_len);
-            break;
-        case GQL_MASK_COMMENT:
-            state = masked[i] == '\n' ? GQL_MASK_CODE : GQL_MASK_COMMENT;
-            break;
-        case GQL_MASK_STRING:
-            state = gql_mask_string(masked, &i, source_len);
-            break;
-        case GQL_MASK_BLOCK:
-            state = gql_mask_block(masked, &i, source_len);
-            break;
-        }
-    }
-    return masked;
-}
-
-#ifdef CBM_ENABLE_TEST_SEAMS
-const char *cbm_graphql_mask_reference_for_tests(CBMArena *a, const char *source, int source_len) {
-    return graphql_mask_string_escapes(a, CBM_LANG_GRAPHQL, source, source_len, true);
-}
-#endif
-
 TSTree *cbm_swift_retry_conditional_parse(CBMArena *a, TSParser *parser, TSTree *tree,
                                            const char *source, int source_len, TSParseOptions opts);
 
@@ -4307,7 +4201,13 @@ static CBMFileResult *extract_file_ex_body(const char *source, int source_len, C
      * thread-local and reused, so the ranges are cleared right after. The last
      * range ends at the real EOF, so the virtual final newline cbm_parse_source
      * supplies (#2078) stays outside a ranged parse. */
-    const char *parse_source = graphql_mask_string_escapes(a, language, source, source_len, false);
+    const char *parse_source = source;
+    if (language == CBM_LANG_GRAPHQL) {
+        parse_source = mori_graphql_mask_string_escapes(a, source, source_len);
+        if (parse_source != source) {
+            cbm_log_debug("extract.graphql_parse_input", "implementation", "rust");
+        }
+    }
     TSTree *tree = language == CBM_LANG_SQL && cbm_sql_values_exclusion_on(rel_path)
                       ? cbm_parse_sql_source(parser, parse_source, (uint32_t)source_len, opts)
                       : cbm_parse_source(parser, parse_source, (uint32_t)source_len, opts);

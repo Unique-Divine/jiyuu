@@ -526,9 +526,9 @@ The log event `cross_repo.recovery_driver` identifies the backend.
 
 ### GraphQL SDL Extraction
 
-Rust reads GraphQL field spans. Set `MORI_IMPL_GRAPHQL_EXTRACT=rust` when
-starting the linked daemon to also use Rust for operation roots and parser
-input escape masking. The worker logs record which extractors ran.
+Rust masks string escapes before parsing and reads GraphQL field spans.
+Set `MORI_IMPL_GRAPHQL_EXTRACT=rust` when starting the linked daemon to also
+use Rust for operation roots. The worker logs record which extractors ran.
 
 ### Markdown Section Extraction
 
