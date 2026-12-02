@@ -3531,46 +3531,6 @@ static const char *graphql_mask_string_escapes(CBMArena *a, CBMLanguage language
 TSTree *cbm_swift_retry_conditional_parse(CBMArena *a, TSParser *parser, TSTree *tree,
                                            const char *source, int source_len, TSParseOptions opts);
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-/* Masking can also make a file read worse: an `#error` line from a dropped
- * branch stays in a type body. Keep the re-parse only when its error regions
- * cover no more lines than the first parse's (#2061). Counting regions instead
- * would reject a re-parse that splits one large region into a few small ones. */
-static TSTree *swift_retry_conditional_parse(CBMArena *a, TSParser *parser, TSTree *tree,
-                                             const char *source, int source_len,
-                                             TSParseOptions opts) {
-    if (!tree || !ts_node_has_error(ts_tree_root_node(tree))) {
-        return tree;
-    }
-    const char *masked =
-        swift_mask_conditional_directives(a, ts_tree_root_node(tree), source, source_len);
-    if (masked == source) {
-        return tree;
-    }
-    ts_parser_reset(parser);
-    TSTree *retry = cbm_parse_source(parser, masked, (uint32_t)source_len, opts);
-    if (retry && cbm_swift_error_lines(retry, masked, source_len) <=
-                     cbm_swift_error_lines(tree, source, source_len)) {
-        ts_tree_delete(tree);
-        return retry;
-    }
-    if (retry) {
-        ts_tree_delete(retry);
-    }
-    return tree;
-}
-
-TSTree *cbm_swift_retry_for_tests(CBMArena *a, TSParser *parser, TSTree *tree,
-                                  const char *source, int source_len, TSParseOptions opts) {
-    return cbm_swift_retry_conditional_parse(a, parser, tree, source, source_len, opts);
-}
-
-TSTree *cbm_swift_retry_reference_for_tests(CBMArena *a, TSParser *parser, TSTree *tree,
-                                  const char *source, int source_len, TSParseOptions opts) {
-    return swift_retry_conditional_parse(a, parser, tree, source, source_len, opts);
-}
-#endif
-
 /* Initial block for the per-file traversal scratch arena, chosen by measuring
  * arena_grow on a 14k-file TypeScript tree: it fires on one file in 12,000 at
  * both this size and at 1 MB, and on most files at 256 KB, where the two

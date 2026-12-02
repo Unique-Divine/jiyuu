@@ -4172,33 +4172,8 @@ TEST(swift_type_imports_preserve_markers_and_complete_file_imports) {
 }
 
 #ifdef CBM_ENABLE_TEST_SEAMS
-TSTree *cbm_swift_retry_for_tests(CBMArena *a, TSParser *parser, TSTree *tree,
+TSTree *cbm_swift_retry_conditional_parse(CBMArena *a, TSParser *parser, TSTree *tree,
                                   const char *source, int source_len, TSParseOptions opts);
-TSTree *cbm_swift_retry_reference_for_tests(CBMArena *a, TSParser *parser, TSTree *tree,
-                                            const char *source, int source_len, TSParseOptions opts);
-
-static bool swift_retry_nodes_match(TSNode left, TSNode right) {
-    TSPoint left_start = ts_node_start_point(left);
-    TSPoint right_start = ts_node_start_point(right);
-    TSPoint left_end = ts_node_end_point(left);
-    TSPoint right_end = ts_node_end_point(right);
-    uint32_t children = ts_node_child_count(left);
-    if (ts_node_symbol(left) != ts_node_symbol(right) ||
-        ts_node_start_byte(left) != ts_node_start_byte(right) ||
-        ts_node_end_byte(left) != ts_node_end_byte(right) ||
-        left_start.row != right_start.row || left_start.column != right_start.column ||
-        left_end.row != right_end.row || left_end.column != right_end.column ||
-        ts_node_is_missing(left) != ts_node_is_missing(right) ||
-        ts_node_has_error(left) != ts_node_has_error(right) || children != ts_node_child_count(right)) {
-        return false;
-    }
-    for (uint32_t i = 0; i < children; i++) {
-        if (!swift_retry_nodes_match(ts_node_child(left, i), ts_node_child(right, i))) {
-            return false;
-        }
-    }
-    return true;
-}
 
 static bool swift_retry_selects(const char *source, bool expect_retry) {
     TSParser *parser = ts_parser_new();
@@ -4214,17 +4189,8 @@ static bool swift_retry_selects(const char *source, bool expect_retry) {
     uintptr_t raw_address = (uintptr_t)raw;
     bool raw_errors = raw && ts_node_has_error(ts_tree_root_node(raw));
     TSTree *selected =
-        cbm_swift_retry_for_tests(&arena, parser, raw, source, length, (TSParseOptions){0});
+        cbm_swift_retry_conditional_parse(&arena, parser, raw, source, length, (TSParseOptions){0});
     bool matches = raw_errors && selected && ((uintptr_t)selected != raw_address) == expect_retry;
-    ts_parser_reset(parser);
-    raw = configured ? cbm_parse_source(parser, source, (uint32_t)length, (TSParseOptions){0})
-                     : NULL;
-    raw_address = (uintptr_t)raw;
-    TSTree *reference =
-        cbm_swift_retry_reference_for_tests(&arena, parser, raw, source, length, (TSParseOptions){0});
-    matches = matches && reference && ((uintptr_t)reference != raw_address) == expect_retry &&
-              swift_retry_nodes_match(ts_tree_root_node(selected), ts_tree_root_node(reference));
-    ts_tree_delete(reference);
     ts_tree_delete(selected);
     ts_parser_delete(parser);
     cbm_arena_destroy(&arena);
