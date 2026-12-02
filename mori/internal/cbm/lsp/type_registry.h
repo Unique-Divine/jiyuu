@@ -267,6 +267,31 @@ bool cbm_registry_is_module(const CBMTypeRegistry *reg, const char *module_qn);
 const char *cbm_registry_lookup_export(const CBMTypeRegistry *reg, const char *module_qn,
                                        const char *name);
 
+/* Native storage access for one registry link. Keys and rows must be non-null.
+ * Export lookup reports presence separately from the stored target. */
+const CBMRegisteredType *cbm_registry_local_type(const CBMTypeRegistry *reg, const char *qn);
+const CBMRegisteredFunc *cbm_registry_local_func(const CBMTypeRegistry *reg, const char *qn);
+const CBMRegisteredFunc *cbm_registry_local_method(const CBMTypeRegistry *reg,
+                                                   const char *receiver, const char *name);
+const char *cbm_registry_type_alias(const CBMRegisteredType *row);
+bool cbm_registry_local_module(const CBMTypeRegistry *reg, const char *qn);
+bool cbm_registry_local_export(const CBMTypeRegistry *reg, const char *module_qn,
+                               const char *name, const char **target);
+
+const CBMRegisteredType *cbm_registry_rust_lookup_type(const CBMTypeRegistry *reg, const char *qn);
+const CBMRegisteredFunc *cbm_registry_rust_lookup_func(const CBMTypeRegistry *reg, const char *qn);
+const CBMRegisteredFunc *cbm_registry_rust_lookup_method(const CBMTypeRegistry *reg,
+                                                         const char *receiver, const char *name);
+const CBMRegisteredFunc *cbm_registry_rust_lookup_symbol(const CBMTypeRegistry *reg,
+                                                         const char *package_qn, const char *name);
+const CBMRegisteredType *cbm_registry_rust_resolve_alias(const CBMTypeRegistry *reg, const char *qn);
+const CBMRegisteredFunc *cbm_registry_rust_lookup_method_aliased(const CBMTypeRegistry *reg,
+                                                                 const char *receiver,
+                                                                 const char *name);
+bool cbm_registry_rust_is_module(const CBMTypeRegistry *reg, const char *qn);
+const char *cbm_registry_rust_lookup_export(const CBMTypeRegistry *reg, const char *module_qn,
+                                            const char *name);
+
 /* Build in an arena that outlives every use (owner arena for shared registries,
  * walk scratch for per-file registries). QN strings and registered identities
  * must remain immutable while a snapshot is used; end its use before changing
@@ -335,6 +360,21 @@ const CBMRegisteredFunc *cbm_registry_lookup_method_aliased(const CBMTypeRegistr
                                                             const char *receiver_qn,
                                                             const char *method_name);
 
+/* Storage ABI for Rust overload selection. A NULL receiver selects by QN.
+ * Only visit rows in this registry link. A true callback result may stop a
+ * linear scan, which already visits candidates in ascending row order. */
+typedef bool (*CBMRegistryOverloadVisitor)(void *ctx, int index, const CBMRegisteredFunc *row,
+                                           const CBMType *signature, int min_params);
+void cbm_registry_visit_overloads(const CBMTypeRegistry *reg, const char *receiver,
+                                  const char *key, CBMRegistryOverloadVisitor visit, void *ctx);
+const CBMTypeRegistry *cbm_registry_fallback(const CBMTypeRegistry *reg);
+
+const CBMRegisteredFunc *cbm_registry_rust_method_overload(const CBMTypeRegistry *reg,
+                                                           const char *receiver, const char *name,
+                                                           const CBMType **types, int count);
+const CBMRegisteredFunc *cbm_registry_rust_symbol_overload(const CBMTypeRegistry *reg,
+                                                           const char *package_qn, const char *name,
+                                                           const CBMType **types, int count);
 // Look up a method by receiver type + name, preferring the overload with matching arg count.
 // Falls back to any match if no exact arg count match found.
 const CBMRegisteredFunc *cbm_registry_lookup_method_by_args(const CBMTypeRegistry *reg,

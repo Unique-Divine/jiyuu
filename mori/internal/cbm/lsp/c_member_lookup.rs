@@ -5,10 +5,11 @@ use std::mem::MaybeUninit;
 use std::ptr::{self, null};
 
 use crate::c_field_lookup::{RecordRow, VisitShort};
+use crate::c_template_calls::cbm_rust_c_template_default;
 use crate::ffi_output::{c_str, written};
 use crate::go_eval::native::{
-    TYPE_FUNC, TYPE_NAMED, TYPE_PARAM, TYPE_POINTER, TYPE_TEMPLATE, Type,
-    cbm_type_unknown,
+    TYPE_FUNC, TYPE_NAMED, TYPE_PARAM, TYPE_POINTER, TYPE_TEMPLATE, Template,
+    Type, cbm_type_unknown,
 };
 use crate::java_access::cbm_type_is_unknown;
 use crate::native_scope::{Scope, cbm_scope_lookup};
@@ -40,6 +41,16 @@ struct MemberOwner {
     bases: Names,
     alias: Name,
     type_params: Names,
+}
+
+pub(crate) unsafe fn owner_alias(record: *const RegisteredType) -> Name {
+    // SAFETY: The caller lends a live registry row or NULL.
+    unsafe {
+        record
+            .cast::<MemberOwner>()
+            .as_ref()
+            .map_or(null(), |row| row.alias)
+    }
 }
 
 /// Prefix of CBMRegisteredFunc through its template parameters.
@@ -125,20 +136,6 @@ impl Context {
             );
             written(out, len);
             out
-        }
-    }
-
-    unsafe fn owner(&self, name: Name) -> Option<&MemberOwner> {
-        // SAFETY: The registry owns the returned row and its fields.
-        unsafe {
-            let mut owner = cbm_registry_lookup_type(self.registry, name);
-            if owner.is_null() && !self.module.is_null() {
-                owner = cbm_registry_lookup_type(
-                    self.registry,
-                    self.arena_prefixed(name),
-                );
-            }
-            owner.cast::<MemberOwner>().as_ref()
         }
     }
 
@@ -286,6 +283,28 @@ unsafe extern "C" fn cbm_rust_c_lookup_member(
     unsafe { ctx.lookup(receiver, name, depth) }
 }
 
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_rust_c_base_declares_member(
+    ctx: &Context,
+    receiver: Name,
+    name: Name,
+) -> bool {
+    // SAFETY: C lends the resolver and the registry owns its terminated base lists.
+    unsafe {
+        let mut owner = cbm_registry_lookup_type(ctx.registry, receiver);
+        if owner.is_null() && !ctx.module.is_null() {
+            owner = cbm_registry_lookup_type(
+                ctx.registry,
+                ctx.arena_prefixed(receiver),
+            );
+        }
+        owner.cast::<MemberOwner>().as_ref().is_some_and(|owner| {
+            terminated(owner.bases)
+                .any(|base| !ctx.lookup(base, name, 0).is_null())
+        })
+    }
+}
+
 fn smart_pointer(name: &CStr) -> bool {
     let name = name.to_bytes();
     let short = name.rsplit(|&byte| byte == b'.').next().unwrap_or_default();
@@ -306,7 +325,7 @@ unsafe extern "C" fn cbm_rust_c_is_smart_ptr(name: Name) -> bool {
     !name.is_null() && smart_pointer(unsafe { CStr::from_ptr(name) })
 }
 
-unsafe fn first_return(method: Method) -> Option<Type> {
+pub(crate) unsafe fn first_return(method: Method) -> Option<Type> {
     // SAFETY: A function signature borrows a null-terminated return vector.
     unsafe {
         let signature =
@@ -316,6 +335,72 @@ unsafe fn first_return(method: Method) -> Option<Type> {
         }
         let ret = *signature.data.signature.returns.as_ref()?;
         (!ret.is_null()).then_some(ret)
+    }
+}
+
+pub(crate) unsafe fn template_arg(template: Template, i: usize) -> Type {
+    // SAFETY: A non-null counted argument list contains its full prefix.
+    if i < template.count.max(0) as usize && !template.args.is_null() {
+        unsafe { *template.args.add(i) }
+    } else {
+        null()
+    }
+}
+
+pub(crate) unsafe fn substitute_implicit(
+    arena: *mut Arena,
+    ret: Type,
+    args: [Type; 3],
+) -> Type {
+    let names = [c_str(c"T"), c_str(c"K"), c_str(c"V"), null()];
+    // SAFETY: C borrows the initialized arrays only during substitution.
+    unsafe {
+        written(names.as_ptr(), names.len());
+        written(args.as_ptr(), args.len());
+        cbm_type_substitute(arena, ret, names.as_ptr(), args.as_ptr())
+    }
+}
+
+pub(crate) unsafe fn substitute_receiver(
+    arena: *mut Arena,
+    registry: *const TypeRegistry,
+    module: Name,
+    template: Template,
+    ret: Type,
+) -> Type {
+    // SAFETY: C lends the registry, arena, receiver, and return type.
+    unsafe {
+        let params = owner_type_params(arena, registry, module, template.name);
+        if params.is_null() {
+            substitute_implicit(
+                arena,
+                ret,
+                [0, 1, 2].map(|i| template_arg(template, i)),
+            )
+        } else {
+            cbm_type_substitute(arena, ret, params, template.args)
+        }
+    }
+}
+
+pub(crate) unsafe fn owner_type_params(
+    arena: *mut Arena,
+    registry: *const TypeRegistry,
+    module: Name,
+    receiver: Name,
+) -> Names {
+    // SAFETY: C lends the registry, arena, and terminated name keys.
+    unsafe {
+        let mut owner = cbm_registry_lookup_type(registry, receiver);
+        if owner.is_null() && !module.is_null() {
+            let qualified =
+                cbm_arena_sprintf(arena, c_str(c"%s.%s"), module, receiver);
+            owner = cbm_registry_lookup_type(registry, qualified);
+        }
+        owner
+            .cast::<MemberOwner>()
+            .as_ref()
+            .map_or(null(), |row| row.type_params)
     }
 }
 
@@ -355,15 +440,12 @@ unsafe extern "C" fn cbm_rust_c_simplify_type(
                 }
                 TYPE_PARAM if in_template => {
                     let name = value.data.name;
-                    if name.is_null() || param_names.is_null() {
-                        break;
-                    }
-                    let default = (0..param_count as isize)
-                        .find(|&i| {
-                            let param = *param_names.offset(i);
-                            !param.is_null() && libc::strcmp(param, name) == 0
-                        })
-                        .map_or(null(), |i| *param_defaults.offset(i));
+                    let default = cbm_rust_c_template_default(
+                        param_names,
+                        param_defaults,
+                        param_count,
+                        name,
+                    );
                     if default.is_null() {
                         break;
                     }
@@ -402,40 +484,13 @@ unsafe extern "C" fn cbm_rust_c_simplify_type(
                             (*ret).kind,
                             TYPE_PARAM | TYPE_POINTER | REFERENCE
                         ) {
-                            let params = ctx
-                                .owner(template.name)
-                                .map_or(null(), |row| row.type_params);
-                            ret = if params.is_null() {
-                                let names = [
-                                    c_str(c"T"),
-                                    c_str(c"K"),
-                                    c_str(c"V"),
-                                    null(),
-                                ];
-                                let mut args = [null(); 3];
-                                for (i, arg) in args
-                                    .iter_mut()
-                                    .take(template.count.max(0) as usize)
-                                    .enumerate()
-                                {
-                                    *arg = *template.args.add(i);
-                                }
-                                written(names.as_ptr(), names.len());
-                                written(args.as_ptr(), args.len());
-                                cbm_type_substitute(
-                                    ctx.arena,
-                                    ret,
-                                    names.as_ptr(),
-                                    args.as_ptr(),
-                                )
-                            } else {
-                                cbm_type_substitute(
-                                    ctx.arena,
-                                    ret,
-                                    params,
-                                    template.args,
-                                )
-                            };
+                            ret = substitute_receiver(
+                                ctx.arena,
+                                ctx.registry,
+                                ctx.module,
+                                template,
+                                ret,
+                            );
                         }
                         ty = unwrap_pointer(ret);
                     }

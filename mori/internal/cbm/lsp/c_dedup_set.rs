@@ -46,13 +46,19 @@ unsafe extern "C" fn cbm_rust_c_field_ref_hash(
     hash.max(1)
 }
 
-fn slot(table: &[u64], hash: u64) -> usize {
+fn slot(table: &[u64], hash: u64) -> Option<usize> {
     let mask = table.len() - 1;
-    let mut index = hash as usize & mask;
-    while table[index] != 0 && table[index] != hash {
+    let start = hash as usize & mask;
+    let mut index = start;
+    loop {
+        if table[index] == 0 || table[index] == hash {
+            return Some(index);
+        }
         index = (index + 1) & mask;
+        if index == start {
+            return None;
+        }
     }
-    index
 }
 
 /// The table is null or lends an initialized power-of-two span of slots.
@@ -67,7 +73,7 @@ unsafe extern "C" fn cbm_rust_c_u64_set_contains(
     }
     // SAFETY: The caller lends the initialized table and its live extent.
     let table = unsafe { slice::from_raw_parts(table, capacity as usize) };
-    hash != 0 && table[slot(table, hash)] == hash
+    hash != 0 && slot(table, hash).is_some_and(|index| table[index] == hash)
 }
 
 /// The caller lends unique state and a calloc-compatible allocator.
@@ -101,7 +107,8 @@ unsafe extern "C" fn cbm_rust_c_u64_set_insert(
                     slice::from_raw_parts_mut(slots, new_capacity as usize);
                 let old = slice::from_raw_parts(*table, *capacity as usize);
                 for &entry in old.iter().filter(|&&entry| entry != 0) {
-                    let index = slot(grown, entry);
+                    let index = slot(grown, entry)
+                        .expect("doubled table has space for every old entry");
                     grown[index] = entry;
                 }
                 libc::free((*table).cast());
@@ -110,9 +117,12 @@ unsafe extern "C" fn cbm_rust_c_u64_set_insert(
             }
         }
 
-        // As in C, a failed growth keeps probing the original table.
         let entries = slice::from_raw_parts_mut(*table, *capacity as usize);
-        let index = slot(entries, hash);
+        let Some(index) = slot(entries, hash) else {
+            // As with a failed initial allocation, treat an untracked hash
+            // as new so deduplication cannot suppress a resolver result.
+            return true;
+        };
         if entries[index] != 0 {
             return false;
         }

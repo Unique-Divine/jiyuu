@@ -66,7 +66,7 @@ pub(super) unsafe fn operand(
             node.field(c"left")
         }
         b"conditional_expression" => node.field(c"consequence"),
-        b"parenthesized_expression" => node.named_children().next(),
+        b"parenthesized_expression" => node.named_child(0),
         b"comma_expression" => node.field(c"right"),
         _ => None,
     }

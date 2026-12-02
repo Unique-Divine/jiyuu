@@ -5,15 +5,119 @@ use std::mem::size_of;
 use std::ptr::null;
 
 use crate::c_member_lookup::{FunctionRow, REFERENCE, RVALUE_REF, type_name};
+use crate::c_value_expr::{Context as Ast, named};
 use crate::ffi_output::{c_str, write, written};
 use crate::go_eval::native::{TYPE_FUNC, TYPE_PARAM, TYPE_POINTER, Type};
 use crate::native_tree::{BorrowedNode, RawNode};
-use crate::native_type_registry::{Arena, RegisteredFunc, cbm_arena_alloc};
+use crate::native_type_registry::{
+    Arena, RegisteredFunc, cbm_arena_alloc, cbm_arena_sprintf,
+};
 use crate::ts_relater::terminated;
 
 type Name = *const c_char;
 type Eval = unsafe extern "C" fn(*mut c_void, *const RawNode) -> Type;
 type Emit = unsafe extern "C" fn(*mut c_void, Name, Name, f32);
+
+#[repr(C)]
+struct Parameters {
+    ast: Ast,
+    names: *mut *const Name,
+    defaults: *mut *const Type,
+    count: *mut c_int,
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_rust_c_parse_template_parameters(
+    ctx: &Parameters,
+    node: RawNode,
+) {
+    // SAFETY: C lends a live declaration node and mutable slots for its template state.
+    unsafe {
+        let node = BorrowedNode::from_root(&node);
+        let Some(parameters) = node.field(c"parameters") else {
+            return;
+        };
+        write(ctx.count, 0);
+        let count = parameters.named_child_count() as usize;
+        if count == 0 {
+            return;
+        }
+        let names =
+            cbm_arena_alloc(ctx.ast.arena, (count + 1) * size_of::<Name>())
+                .cast::<Name>();
+        let defaults =
+            cbm_arena_alloc(ctx.ast.arena, (count + 1) * size_of::<Type>())
+                .cast::<Type>();
+        if names.is_null() || defaults.is_null() {
+            return;
+        }
+        let mut index = 0;
+        for parameter in named(parameters)
+            .filter(|parameter| {
+                matches!(
+                    parameter.kind().to_bytes(),
+                    b"type_parameter_declaration"
+                        | b"optional_type_parameter_declaration"
+                )
+            })
+            .take(16)
+        {
+            let name = parameter.field(c"name").or_else(|| {
+                named(parameter).find(|child| {
+                    matches!(
+                        child.kind().to_bytes(),
+                        b"type_identifier" | b"identifier"
+                    )
+                })
+            });
+            let mut name = name.map_or(null(), |name| ctx.ast.text(name));
+            if name.is_null() {
+                name = cbm_arena_sprintf(
+                    ctx.ast.arena,
+                    c_str(c"T%d"),
+                    index as c_int,
+                );
+            }
+            names.add(index).write(name);
+            let default = parameter
+                .field(c"default_type")
+                .or_else(|| parameter.field(c"default"));
+            defaults
+                .add(index)
+                .write(default.map_or(null(), |node| ctx.ast.parse(Some(node))));
+            index += 1;
+        }
+        names.add(index).write(null());
+        defaults.add(index).write(null());
+        written(names, index + 1);
+        written(defaults, index + 1);
+        write(ctx.names, names.cast_const());
+        write(ctx.defaults, defaults.cast_const());
+        write(ctx.count, index as c_int);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn cbm_rust_c_template_default(
+    names: *const Name,
+    defaults: *const Type,
+    count: c_int,
+    name: Name,
+) -> Type {
+    if name.is_null() || names.is_null() || defaults.is_null() {
+        return null();
+    }
+    // SAFETY: C lends parallel arrays with at least count live entries.
+    unsafe {
+        for i in 0..count as isize {
+            let parameter = *names.offset(i);
+            if !parameter.is_null() && libc::strcmp(parameter, name) == 0 {
+                return *defaults.offset(i);
+            }
+        }
+    }
+    null()
+}
 
 unsafe extern "C" {
     fn c_simplify_type(ctx: *mut c_void, ty: Type, unwrap: bool) -> Type;
