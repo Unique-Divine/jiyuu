@@ -3453,6 +3453,89 @@ TEST(haskell_infix_definition_name) {
     PASS();
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
+static const char haskell_cpp_source[] =
+    "{-# LANGUAGE CPP #-}\n"
+    "module Pick where\n"
+    "base x = x\n"
+    "#if PLATFORM\n"
+    "first x = firstCall x\n"
+    "#elif OTHER\n"
+    "later x = laterCall x\n"
+    "#else\n"
+    "last x = lastCall x\n"
+    "#endif\n"
+    "eof x = x";
+
+static CBMFileResult *extract_haskell_cpp(const char *source, int64_t timeout_micros) {
+    return cbm_extract_file(source, (int)strlen(source), CBM_LANG_HASKELL, "t", "Pick.hs",
+                            timeout_micros, NULL, NULL);
+}
+
+TEST(haskell_cpp_branch_views_keep_coordinates) {
+    /* Keep the clocks past their deadlines. With no budget the callback must
+     * stay disabled, so every view still contributes definitions and calls. */
+    ASSERT_EQ(cbm_setenv("CBM_TEST_CPP_BRANCH_TIMEOUT", "wall", 1), 0);
+    CBMFileResult *r = extract_haskell_cpp(haskell_cpp_source, 0);
+    cbm_unsetenv("CBM_TEST_CPP_BRANCH_TIMEOUT");
+    ASSERT_NOT_NULL(r);
+    ASSERT_FALSE(r->has_error);
+    ASSERT_FALSE(r->parse_incomplete);
+    ASSERT_EQ(count_defs_named(r, "Function", "base"), 1);
+    ASSERT_EQ(count_defs_named(r, "Function", "eof"), 1);
+    const char *names[] = {"first", "later", "last"};
+    const char *callees[] = {"firstCall", "laterCall", "lastCall"};
+    const int lines[] = {5, 7, 9};
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        const CBMDefinition *d = find_def_in_module(r, names[i]);
+        ASSERT_NOT_NULL(d);
+        ASSERT_EQ(d->start_line, (uint32_t)lines[i]);
+        ASSERT_EQ(d->end_line, (uint32_t)lines[i]);
+        const CBMCall *call = NULL;
+        for (int j = 0; j < r->calls.count && !call; j++) {
+            const CBMCall *candidate = &r->calls.items[j];
+            if (candidate->callee_name && strcmp(candidate->callee_name, callees[i]) == 0) {
+                call = candidate;
+            }
+        }
+        ASSERT_NOT_NULL(call);
+        ASSERT_EQ(call->start_line, lines[i]);
+        ASSERT_EQ(call->site_start_byte,
+                  (uint32_t)(strstr(haskell_cpp_source, callees[i]) - haskell_cpp_source));
+        ASSERT_TRUE(call->site_end_byte > call->site_start_byte);
+    }
+    cbm_free_result(r);
+    PASS();
+}
+
+TEST(haskell_cpp_branch_timeout_keeps_raw_status) {
+    CBMFileResult *r = extract_haskell_cpp(haskell_cpp_source, 1000000);
+    ASSERT_NOT_NULL(r);
+    ASSERT_FALSE(r->has_error);
+    ASSERT_FALSE(r->parse_incomplete);
+    ASSERT_TRUE(has_def(r, "Function", "later"));
+    uint32_t tree_nodes = r->tree_nodes;
+    cbm_free_result(r);
+
+    const char *clock[] = {"cpu", "wall"};
+    for (size_t i = 0; i < sizeof(clock) / sizeof(clock[0]); i++) {
+        ASSERT_EQ(cbm_setenv("CBM_TEST_CPP_BRANCH_TIMEOUT", clock[i], 1), 0);
+        r = extract_haskell_cpp(haskell_cpp_source, 1000000);
+        cbm_unsetenv("CBM_TEST_CPP_BRANCH_TIMEOUT");
+        ASSERT_NOT_NULL(r);
+        ASSERT_FALSE(r->has_error);
+        ASSERT_FALSE(r->parse_incomplete);
+        ASSERT_NULL(r->error_msg);
+        ASSERT_EQ(r->tree_nodes, tree_nodes);
+        ASSERT_TRUE(has_def(r, "Function", "first"));
+        ASSERT_FALSE(has_def(r, "Function", "later"));
+        ASSERT_FALSE(has_def(r, "Function", "last"));
+        cbm_free_result(r);
+    }
+    PASS();
+}
+#endif
+
 /* --- OCaml --- */
 TEST(ocaml_function) {
     CBMFileResult *r =
@@ -17404,6 +17487,10 @@ SUITE(extraction) {
     RUN_TEST(elixir_folded_clause_metrics_cover_every_clause);
     RUN_TEST(elixir_complexity_wide_body_exceeds_old_stack_cap);
     RUN_TEST(haskell_function);
+#ifdef CBM_ENABLE_TEST_SEAMS
+    RUN_TEST(haskell_cpp_branch_views_keep_coordinates);
+    RUN_TEST(haskell_cpp_branch_timeout_keeps_raw_status);
+#endif
     RUN_TEST(haskell_infix_definition_name);
     RUN_TEST(ocaml_function);
     RUN_TEST(erlang_function);

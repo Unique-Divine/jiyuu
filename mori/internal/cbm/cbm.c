@@ -3500,6 +3500,39 @@ static void cpp_view_drop_seen(CBMFileResult *r, int defs_before, int imports_be
     r->imports.count = w;
 }
 
+static TSTree *parse_cpp_branch_view(const TSLanguage *ts_lang, CBMLanguage language,
+                                     const char *view, uint32_t length, int64_t timeout_micros) {
+    TSParser *parser = cbm_get_thread_parser(ts_lang, language);
+    if (!parser) {
+        return NULL;
+    }
+    ts_parser_reset(parser);
+    TSParseOptions opts = {0};
+    CBMParseBudget budget = {0}; // cppcheck-suppress unreadVariable
+    if (timeout_micros > 0) {
+        uint64_t budget_ns = (uint64_t)timeout_micros * USEC_TO_NSEC;
+        uint64_t cpu_start = cbm_thread_cpu_time_ns();
+        cbm_parse_budget_start(&budget, budget_ns, cpu_start, now_ns());
+        opts.payload = &budget;
+        opts.progress_callback = cbm_parse_timeout_callback;
+    }
+    /* The branch view keeps source coordinates and the raw parse's EOF rule. */
+    return cbm_parse_source(parser, view, length, opts);
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+static void cpp_branch_test_clocks(uint64_t clocks[2]) {
+    const char *mode = getenv("CBM_TEST_CPP_BRANCH_TIMEOUT");
+    if (mode && strcmp(mode, "cpu") == 0) {
+        clocks[0] = UINT64_MAX;
+        tl_parse_test_clocks = clocks;
+    } else if (mode && strcmp(mode, "wall") == 0) {
+        clocks[1] = UINT64_MAX;
+        tl_parse_test_clocks = clocks;
+    }
+}
+#endif
+
 /* Haskell: the scanner parses the first branch of an #if group and swallows
  * the rest up to #endif as one token, so what is written once per
  * configuration (a definition, an import, a call in the other branch) was
@@ -3516,23 +3549,19 @@ static void extract_cpp_branch_views(const CBMExtractCtx *raw, const TSLanguage 
     int views = cbm_cpp_branch_view_count(raw->arena, raw->source, raw->source_len);
     for (int v = 1; v <= views; v++) {
         char *view = cbm_cpp_branch_view(raw->arena, raw->source, raw->source_len, v);
-        TSParser *parser = view ? cbm_get_thread_parser(ts_lang, raw->language) : NULL;
-        if (!parser) {
+        if (!view) {
             return;
         }
-        ts_parser_reset(parser);
-        TSParseOptions opts = {0};
-        CBMParseBudget budget = {0}; // cppcheck-suppress unreadVariable
-        if (timeout_micros > 0) {
-            uint64_t budget_ns = (uint64_t)timeout_micros * USEC_TO_NSEC;
-            uint64_t cpu_start = cbm_thread_cpu_time_ns();
-            cbm_parse_budget_start(&budget, budget_ns, cpu_start, now_ns());
-            opts.payload = &budget;
-            opts.progress_callback = cbm_parse_timeout_callback;
-        }
-        /* A view keeps the raw source's length and line structure, so it is
-         * parsed under the same terminated-last-line rule (#2078). */
-        TSTree *tree = cbm_parse_source(parser, view, (uint32_t)raw->source_len, opts);
+#ifdef CBM_ENABLE_TEST_SEAMS
+        uint64_t clocks[2] = {0};
+        const uint64_t *saved_clocks = tl_parse_test_clocks;
+        cpp_branch_test_clocks(clocks);
+#endif
+        TSTree *tree = parse_cpp_branch_view(ts_lang, raw->language, view,
+                                            (uint32_t)raw->source_len, timeout_micros);
+#ifdef CBM_ENABLE_TEST_SEAMS
+        tl_parse_test_clocks = saved_clocks;
+#endif
         if (!tree) {
             return;
         }
