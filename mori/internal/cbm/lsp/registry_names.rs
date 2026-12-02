@@ -19,6 +19,14 @@ unsafe extern "C" {
         registry: *const TypeRegistry,
         qn: *const c_char,
     ) -> *const RegisteredFunc;
+    fn cbm_registry_overlay_copy_func(
+        head: *mut TypeRegistry,
+        source: *const RegisteredFunc,
+    ) -> *mut RegisteredFunc;
+    fn cbm_registry_overlay_copy_type(
+        head: *mut TypeRegistry,
+        source: *const RegisteredType,
+    ) -> *mut RegisteredType;
     fn cbm_registry_local_method(
         registry: *const TypeRegistry,
         receiver: *const c_char,
@@ -53,6 +61,61 @@ unsafe fn first_layer<T>(
         registry = unsafe { cbm_registry_fallback(registry) };
     }
     None
+}
+
+unsafe fn for_update<Row>(
+    head: *mut TypeRegistry,
+    qn: *const c_char,
+    lookup: unsafe extern "C" fn(
+        *const TypeRegistry,
+        *const c_char,
+    ) -> *const Row,
+    copy: unsafe extern "C" fn(*mut TypeRegistry, *const Row) -> *mut Row,
+) -> *mut Row {
+    // SAFETY: C lends the writable head, its fallback chain and the lookup key.
+    let selected = unsafe {
+        first_layer(head, |layer| {
+            non_null(lookup(layer, qn)).map(|row| (layer, row))
+        })
+    };
+    match selected {
+        Some((layer, row)) if ptr::eq(layer, head) => row.cast_mut(),
+        // SAFETY: The selected row belongs to a live fallback, separate from head.
+        Some((_, row)) => unsafe { copy(head, row) },
+        None => ptr::null_mut(),
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_registry_rust_func_for_update(
+    head: *mut TypeRegistry,
+    qn: *const c_char,
+) -> *mut RegisteredFunc {
+    // SAFETY: The C entry point checked that the head is writable and the key is present.
+    unsafe {
+        for_update(
+            head,
+            qn,
+            cbm_registry_local_func,
+            cbm_registry_overlay_copy_func,
+        )
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_registry_rust_type_for_update(
+    head: *mut TypeRegistry,
+    qn: *const c_char,
+) -> *mut RegisteredType {
+    // SAFETY: The C entry point checked that the head is writable and the key is present.
+    unsafe {
+        for_update(
+            head,
+            qn,
+            cbm_registry_local_type,
+            cbm_registry_overlay_copy_type,
+        )
+    }
 }
 
 #[unsafe(no_mangle)]

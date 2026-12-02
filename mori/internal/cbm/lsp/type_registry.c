@@ -720,68 +720,49 @@ void cbm_registry_methods_chain(const CBMTypeRegistry *head, const char *receive
     out->shadow = head;
 }
 
-CBMRegisteredFunc *cbm_registry_func_for_update(CBMTypeRegistry *head, const char *qualified_name) {
-    if (!head || !qualified_name || head->read_only) {
-        return NULL;
-    }
-    const CBMRegisteredFunc *own = lookup_func_self(head, qualified_name);
-    if (own) {
-        return (CBMRegisteredFunc *)own;
-    }
-    for (const CBMTypeRegistry *r = head->fallback; r; r = r->fallback) {
-        const CBMRegisteredFunc *base = lookup_func_self(r, qualified_name);
-        if (base) {
-            int before = head->func_count;
-            cbm_registry_add_func(head, *base);
-            if (head->func_count == before + 1) {
-                return &head->funcs[before];
-            }
-            return NULL;
+extern CBMRegisteredFunc *cbm_registry_rust_func_for_update(CBMTypeRegistry *, const char *);
+extern CBMRegisteredType *cbm_registry_rust_type_for_update(CBMTypeRegistry *, const char *);
+
+CBMRegisteredFunc *cbm_registry_overlay_copy_func(CBMTypeRegistry *head,
+                                                 const CBMRegisteredFunc *source) {
+    int before = head->func_count;
+    cbm_registry_add_func(head, *source);
+    return head->func_count == before + 1 ? &head->funcs[before] : NULL;
+}
+
+CBMRegisteredType *cbm_registry_overlay_copy_type(CBMTypeRegistry *head,
+                                                 const CBMRegisteredType *source) {
+    CBMRegisteredType copy = *source;
+    /* The writable overlay owns the pointer array. Type objects remain immutable. */
+    if (source->field_types) {
+        size_t count = 0;
+        /* A named field can be untyped. Count names when they are present. */
+        while (source->field_names ? source->field_names[count] != NULL
+                                   : source->field_types[count] != NULL) {
+            count++;
         }
+        const CBMType **field_types =
+            (const CBMType **)cbm_arena_alloc(head->arena, (count + 1) * sizeof(*field_types));
+        if (!field_types)
+            return NULL;
+        memcpy(field_types, source->field_types, (count + 1) * sizeof(*field_types));
+        copy.field_types = field_types;
     }
-    return NULL;
+    int before = head->type_count;
+    cbm_registry_add_type(head, copy);
+    return head->type_count == before + 1 ? &head->types[before] : NULL;
+}
+
+CBMRegisteredFunc *cbm_registry_func_for_update(CBMTypeRegistry *head, const char *qualified_name) {
+    if (!head || !qualified_name || head->read_only)
+        return NULL;
+    return cbm_registry_rust_func_for_update(head, qualified_name);
 }
 
 CBMRegisteredType *cbm_registry_type_for_update(CBMTypeRegistry *head, const char *qualified_name) {
-    if (!head || !qualified_name || head->read_only) {
+    if (!head || !qualified_name || head->read_only)
         return NULL;
-    }
-    const CBMRegisteredType *own = lookup_type_self(head, qualified_name);
-    if (own) {
-        return (CBMRegisteredType *)own;
-    }
-    for (const CBMTypeRegistry *r = head->fallback; r; r = r->fallback) {
-        const CBMRegisteredType *base = lookup_type_self(r, qualified_name);
-        if (base) {
-            CBMRegisteredType copy = *base;
-            /* Field refinements overwrite entries in this array. The type
-             * objects remain immutable, but the writable overlay must own
-             * the pointer array rather than mutate its shared fallback. */
-            if (base->field_types) {
-                size_t count = 0;
-                /* Types are parallel to names; a named field may have no
-                 * type, so an interior NULL does not terminate that array. */
-                while (base->field_names ? base->field_names[count] != NULL
-                                         : base->field_types[count] != NULL) {
-                    count++;
-                }
-                const CBMType **field_types = (const CBMType **)cbm_arena_alloc(
-                    head->arena, (count + 1) * sizeof(*field_types));
-                if (!field_types) {
-                    return NULL;
-                }
-                memcpy(field_types, base->field_types, (count + 1) * sizeof(*field_types));
-                copy.field_types = field_types;
-            }
-            int before = head->type_count;
-            cbm_registry_add_type(head, copy);
-            if (head->type_count == before + 1) {
-                return &head->types[before];
-            }
-            return NULL;
-        }
-    }
-    return NULL;
+    return cbm_registry_rust_type_for_update(head, qualified_name);
 }
 
 void cbm_registry_finalize_into(CBMTypeRegistry *reg, CBMArena *idx_arena) {
