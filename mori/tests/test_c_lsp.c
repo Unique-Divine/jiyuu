@@ -15807,6 +15807,112 @@ TEST(registry_overlay_chain_iterates_and_copies_on_write) {
     PASS();
 }
 
+static void registry_overload_row(CBMTypeRegistry *reg, const char *qn, const char *name,
+                                  const char *sig, const CBMType **params, int min_params) {
+    CBMRegisteredFunc row = {
+        .qualified_name = qn,
+        .receiver_type = "pkg.Owner",
+        .short_name = name,
+        .signature = params ? cbm_type_func(reg->arena, NULL, params, NULL) : NULL,
+        .min_params = min_params,
+        .sig = sig,
+    };
+    cbm_registry_add_func(reg, row);
+}
+
+static int registry_expect_overload(const CBMTypeRegistry *reg, const char *name,
+                                    const CBMType **types, int count,
+                                    const CBMRegisteredFunc *expected) {
+    /* A symbol lookup matches the whole QN, even when that row has a receiver. */
+    ASSERT(cbm_registry_lookup_method_by_types(reg, "pkg.Owner", name, types, count) == expected);
+    ASSERT(cbm_registry_lookup_symbol_by_types(reg, "pkg.Owner", name, types, count) == expected);
+    if (!types) {
+        ASSERT(cbm_registry_lookup_method_by_args(reg, "pkg.Owner", name, count) == expected);
+        ASSERT(cbm_registry_lookup_symbol_by_args(reg, "pkg.Owner", name, count) == expected);
+    }
+    PASS();
+}
+
+TEST(registry_overload_selection_order) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    const CBMType *integer = cbm_type_builtin(&arena, "int");
+    const CBMType *number = cbm_type_builtin(&arena, "long");
+    const CBMType *boolean = cbm_type_builtin(&arena, "bool");
+    const CBMType *character = cbm_type_builtin(&arena, "char");
+    const CBMType *view = cbm_type_template(&arena, "std.string_view", NULL, 0);
+    const CBMType *wrapped_char =
+        cbm_type_reference(&arena, cbm_type_pointer(&arena, character));
+    const CBMType *wrapped_int = cbm_type_rvalue_ref(&arena, integer);
+    const CBMType *three[] = {boolean, boolean, boolean, NULL};
+    const CBMType *range[] = {number, number, NULL};
+    const CBMType *bool_param[] = {boolean, NULL};
+    const CBMType *view_param[] = {view, NULL};
+    const CBMType *int_param[] = {integer, NULL};
+    const CBMType *int_arg[] = {wrapped_int};
+    const CBMType *char_arg[] = {wrapped_char};
+    const CBMType *bool_arg[] = {boolean};
+    const CBMType *unknown_arg[] = {cbm_type_unknown()};
+    const CBMType *missing_arg[] = {NULL};
+    const CBMType *empty[] = {NULL};
+
+    CBMTypeRegistry base;
+    cbm_registry_init(&base, &arena);
+    registry_overload_row(&base, "pkg.Owner.pick", "pick", "(first)", three, -1);
+    registry_overload_row(&base, "pkg.Owner.pick", "pick", "(range)", range, 0);
+    registry_overload_row(&base, "pkg.Owner.pick", "pick", "(bool)", bool_param, -1);
+    registry_overload_row(&base, "pkg.Owner.pick", "pick", "(duplicate)", bool_param, -1);
+    registry_overload_row(&base, "pkg.Owner.pick", "pick", "(view)", view_param, -1);
+    registry_overload_row(&base, "pkg.Owner.other", "other", "(other)", int_param, -1);
+    registry_overload_row(&base, "pkg.Owner.unknown", "unknown", "(no-signature)", NULL, -1);
+
+    for (int mode = 0; mode < 3; mode++) {
+        if (mode != 0) {
+            base.index_first_registered = mode == 2;
+            cbm_registry_finalize(&base);
+            ASSERT_NOT_NULL(base.func_qn_buckets);
+            ASSERT_NOT_NULL(base.method_buckets);
+        }
+        ASSERT_EQ(registry_expect_overload(&base, "pick", NULL, 0, &base.funcs[1]), 0);
+        ASSERT_EQ(registry_expect_overload(&base, "pick", NULL, 1, &base.funcs[2]), 0);
+        ASSERT_EQ(registry_expect_overload(&base, "pick", NULL, 4, &base.funcs[0]), 0);
+        ASSERT_EQ(registry_expect_overload(&base, "pick", bool_arg, 1, &base.funcs[2]), 0);
+        ASSERT_EQ(registry_expect_overload(&base, "pick", int_arg, 1, &base.funcs[1]), 0);
+        ASSERT_EQ(registry_expect_overload(&base, "pick", char_arg, 1, &base.funcs[4]), 0);
+        ASSERT_EQ(registry_expect_overload(&base, "pick", unknown_arg, 1, &base.funcs[1]), 0);
+        ASSERT_EQ(registry_expect_overload(&base, "pick", missing_arg, 1, &base.funcs[1]), 0);
+        ASSERT_EQ(registry_expect_overload(&base, "pick", missing_arg, 4, &base.funcs[0]), 0);
+        ASSERT_EQ(registry_expect_overload(&base, "unknown", NULL, 0, &base.funcs[6]), 0);
+        ASSERT_EQ(registry_expect_overload(&base, "absent", int_arg, 1, NULL), 0);
+    }
+
+    registry_overload_row(&base, "pkg.Owner.pick", "pick", "()", empty, -1);
+    registry_overload_row(&base, "pkg.Owner.pick", "pick", "(int)", int_param, -1);
+    ASSERT_EQ(registry_expect_overload(&base, "pick", NULL, 0, &base.funcs[7]), 0);
+    ASSERT_EQ(registry_expect_overload(&base, "pick", empty, 0, &base.funcs[1]), 0);
+    ASSERT_EQ(registry_expect_overload(&base, "pick", int_arg, 1, &base.funcs[8]), 0);
+    ASSERT_EQ(registry_expect_overload(&base, "pick", NULL, 1, &base.funcs[2]), 0);
+
+    CBMTypeRegistry middle, head;
+    cbm_registry_init(&middle, &arena);
+    cbm_registry_init(&head, &arena);
+    middle.fallback = &base;
+    head.fallback = &middle;
+    registry_overload_row(&head, "pkg.Owner.head", "head", "(head)", int_param, -1);
+    cbm_registry_finalize(&head);
+    registry_overload_row(&head, "pkg.Owner.pick", "pick", "(overlay)", three, -1);
+    /* A local match stops fallback even when an earlier base row scores higher. */
+    ASSERT_EQ(registry_expect_overload(&head, "pick", int_arg, 1, &head.funcs[1]), 0);
+    ASSERT_EQ(registry_expect_overload(&head, "pick", NULL, 1, &head.funcs[1]), 0);
+    registry_overload_row(&middle, "pkg.Owner.other", "other", "(middle)", int_param, -1);
+    ASSERT_EQ(registry_expect_overload(&head, "other", int_arg, 1, &middle.funcs[0]), 0);
+    ASSERT_EQ(registry_expect_overload(&head, "unknown", NULL, 0, &base.funcs[6]), 0);
+    ASSERT_EQ(registry_expect_overload(&head, "absent", NULL, 0, NULL), 0);
+
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
 /* Direct guard for the type-name / embedded-type / free-function registry
  * indexes and their iterators (type_registry.c). Verifies that every iterator
  * preserves ascending registry order, which is part of resolver tie-breaking. */
@@ -19344,6 +19450,7 @@ SUITE(c_lsp) {
     RUN_TEST(clsp_tier2_shared_registry_readonly_cpp);
     RUN_TEST(seal_py_shared_registry_readonly);
     RUN_TEST(registry_overlay_chain_iterates_and_copies_on_write);
+    RUN_TEST(registry_overload_selection_order);
     RUN_TEST(clsp_method_return_refinement_is_copy_on_write);
     RUN_TEST(seal_py_shared_registry_readonly_fields);
     RUN_TEST(seal_py_overlay_existing_field_keeps_shared_type);
