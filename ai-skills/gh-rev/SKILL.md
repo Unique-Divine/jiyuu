@@ -45,8 +45,9 @@ If a local branch is associated with a PR, select the authority that matches
 the user's intent:
 
 - Review what is published on GitHub with `--pr`.
-- Review unpublished local commits with `--branch ... --head local` when that
-  option is supported.
+- Review unpublished local commits with `--branch ... --head local`.
+- Review staged, unstaged, and non-ignored untracked changes with
+  `--head worktree` from the intended checkout when supported.
 
 Do not silently substitute one for the other when their heads diverge.
 
@@ -88,10 +89,9 @@ Resolve that same line in its originating revision after verification:
   - Resolved: Describe the fix or why no change was appropriate, with evidence.
 ```
 
-Each finding's level (P0 to P3) follows the Severity section of the
-`gh-pr-review` skill. Only an unresolved P0 or P1 finding supports a Request
-Changes recommendation. Record P2 and P3 findings, approve, and list them as
-follow-up tickets.
+Use the `gh-pr-review` skill to rate findings and choose a recommendation.
+On an approval with actionable P2 or P3 findings, use the same checkbox
+format so `gh-rev status todo` includes them. List them as follow-up tickets.
 
 A finding about how the project should behave (policy), not what this diff
 breaks, links one shared policy issue. Do not raise it again on every PR.
@@ -101,10 +101,9 @@ Findings have two states: unresolved or resolved. Do not invent stale,
 awaiting-review, rejected, or similar intermediate states. A well-supported
 disagreement may be resolved with a note explaining the decision.
 
-Keep `## Scope`, `## Summary`, `## Findings`, and `## Recommendation`. An
-approval still gets a complete revision, but has no placeholder finding and no
-`rev:` checkbox. Use the recommendation vocabulary from the `gh-pr-review`
-skill.
+Keep `## Scope`, `## Summary`, `## Findings`, and `## Recommendation`. Remove
+the template's placeholder finding from every completed revision. Leave
+`## Findings` empty when there are no findings.
 
 ## Publishing boundary
 

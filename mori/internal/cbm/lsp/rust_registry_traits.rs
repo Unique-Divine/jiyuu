@@ -5,9 +5,8 @@ use std::ptr::{self, null};
 
 use crate::ffi_output;
 use crate::native_type_registry::{
-    Arena, RegisteredType, TypeRegistry, cbm_arena_alloc,
+    Arena, RegisteredType, TypeRegistry, cbm_arena_alloc, cbm_arena_sprintf,
 };
-use crate::php_names::cbm_arena_sprintf;
 use crate::rust_path::{cbm_rust_path_normalize, cbm_rust_path_prelude};
 
 type Name = *const c_char;

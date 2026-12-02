@@ -193,12 +193,6 @@ void cbm_php_visit_short_types(const CBMTypeRegistry *reg, const char *name,
 
 extern const CBMType *cbm_php_parse_type_node(PHPLSPContext *ctx, CBMArena *arena,
                                              const TSNode *node);
-bool cbm_php_type_is_concrete(const CBMType *type);
-
-bool cbm_php_type_is_concrete(const CBMType *type) {
-    return type && type->kind != CBM_TYPE_UNKNOWN &&
-           (type->kind != CBM_TYPE_BUILTIN || strcmp(type->data.builtin.name, "null") != 0);
-}
 
 const CBMType *php_parse_type_node(PHPLSPContext *ctx, TSNode node) {
     return cbm_php_parse_type_node(ctx, ctx->arena, &node);
@@ -211,7 +205,6 @@ extern char *cbm_php_fetch_leading_doc(PHPLSPContext *ctx, CBMArena *arena,
                                        const TSNode *node);
 extern void cbm_php_bind_doc_tags(PHPLSPContext *ctx, CBMArena *arena, const char *doc,
                                   bool parameters);
-void cbm_php_doc_bind_type(PHPLSPContext *ctx, const char *name, const char *text);
 
 char *php_lsp_clean_phpdoc(CBMArena *arena, const char *raw) {
     return cbm_php_clean_doc(arena, raw);
@@ -224,12 +217,6 @@ char *php_lsp_fetch_phpdoc(PHPLSPContext *ctx, TSNode node) {
 void php_lsp_bind_phpdoc(PHPLSPContext *ctx, const char *doc, bool parameters) {
     if (doc && ctx->current_scope)
         cbm_php_bind_doc_tags(ctx, ctx->arena, doc, parameters);
-}
-
-void cbm_php_doc_bind_type(PHPLSPContext *ctx, const char *name, const char *text) {
-    const CBMType *type = php_resolve_phpdoc_type(ctx, text);
-    if (name && type && type->kind != CBM_TYPE_UNKNOWN)
-        cbm_scope_bind(ctx->current_scope, name, type);
 }
 
 extern const CBMType *cbm_php_resolve_phpdoc_type(PHPLSPContext *ctx, CBMArena *arena,
@@ -266,35 +253,14 @@ extern bool cbm_php_call_has_dynamic_member(const TSNode *node, const char *sour
 
 /* ── expression evaluation ──────────────────────────────────────── */
 
-typedef struct {
-    const char *name;
-    const CBMType *const *args;
-    bool present;
-    int count;
-} CBMPHPTemplateView;
-
 extern const CBMType *cbm_php_eval_expression(PHPLSPContext *ctx, const TSNode *node);
-const CBMRegisteredFunc *cbm_php_first_short_function(const PHPLSPContext *ctx, const char *name);
 const CBMType *cbm_php_function_signature(const CBMRegisteredFunc *row);
-CBMPHPTemplateView cbm_php_template_view(const CBMType *type);
 const char *const *cbm_php_template_parameters(PHPLSPContext *ctx, const char *class_qn);
 
 int *cbm_php_eval_depth(PHPLSPContext *ctx);
 
 int *cbm_php_eval_depth(PHPLSPContext *ctx) {
     return &ctx->eval_depth;
-}
-
-const CBMRegisteredFunc *cbm_php_first_short_function(const PHPLSPContext *ctx, const char *name) {
-    CBMFreeFuncIter named;
-    php_free_funcs_by_name(ctx->registry, name, &named);
-    for (int i; (i = cbm_free_func_iter_next(&named)) >= 0;) {
-        CBM_LSP_WORK(1);
-        const CBMRegisteredFunc *row = &ctx->registry->funcs[i];
-        if (!row->receiver_type && row->short_name && strcmp(row->short_name, name) == 0)
-            return row;
-    }
-    return NULL;
 }
 
 const CBMType *cbm_php_function_signature(const CBMRegisteredFunc *row) {
@@ -310,14 +276,6 @@ CBMPHPFieldView cbm_php_field_view(const CBMRegisteredType *row);
 
 CBMPHPFieldView cbm_php_field_view(const CBMRegisteredType *row) {
     return row ? (CBMPHPFieldView){row->field_names, row->field_types} : (CBMPHPFieldView){0};
-}
-
-CBMPHPTemplateView cbm_php_template_view(const CBMType *type) {
-    if (!type || type->kind != CBM_TYPE_TEMPLATE)
-        return (CBMPHPTemplateView){0};
-    return (CBMPHPTemplateView){type->data.template_type.template_name,
-                                type->data.template_type.template_args, true,
-                                type->data.template_type.arg_count};
 }
 
 const char *const *cbm_php_template_parameters(PHPLSPContext *ctx, const char *class_qn) {
@@ -337,11 +295,10 @@ typedef struct {
     const char *name;
 } CBMPHPCallFunctionView;
 
-typedef void (*CBMPHPFunctionVisitor)(void *, const CBMRegisteredFunc *);
+typedef bool (*CBMPHPFunctionVisitor)(void *, const CBMRegisteredFunc *);
 CBMPHPCallFunctionView cbm_php_call_function_view(const CBMRegisteredFunc *row);
 void cbm_php_visit_short_functions(const PHPLSPContext *ctx, const char *name,
                                    CBMPHPFunctionVisitor visit, void *data);
-const char *cbm_php_eval_receiver(PHPLSPContext *ctx, const TSNode *node);
 bool cbm_php_dynamic_member_reference(PHPLSPContext *ctx, const TSNode *node);
 
 CBMPHPCallFunctionView cbm_php_call_function_view(const CBMRegisteredFunc *row) {
@@ -356,18 +313,9 @@ void cbm_php_visit_short_functions(const PHPLSPContext *ctx, const char *name,
     php_free_funcs_by_name(ctx->registry, name, &named);
     for (int i; (i = cbm_free_func_iter_next(&named)) >= 0;) {
         CBM_LSP_WORK(1);
-        visit(data, &ctx->registry->funcs[i]);
+        if (!visit(data, &ctx->registry->funcs[i]))
+            break;
     }
-}
-
-const char *cbm_php_eval_receiver(PHPLSPContext *ctx, const TSNode *node) {
-    cbm_ffi_ts_node_written(node);
-    const CBMType *type = php_eval_expr_type(ctx, *node);
-    if (type && type->kind == CBM_TYPE_NAMED)
-        return type->data.named.qualified_name;
-    if (type && type->kind == CBM_TYPE_TEMPLATE)
-        return type->data.template_type.template_name;
-    return NULL;
 }
 
 bool cbm_php_dynamic_member_reference(PHPLSPContext *ctx, const TSNode *node) {
@@ -375,14 +323,8 @@ bool cbm_php_dynamic_member_reference(PHPLSPContext *ctx, const TSNode *node) {
     return cbm_php_call_has_dynamic_member(node, ctx->source, ctx->source_len);
 }
 
-bool cbm_php_is_receiver_type(const CBMType *type);
 void cbm_php_set_scope(PHPLSPContext *ctx, CBMScope *scope);
-bool cbm_php_body_named_receiver(PHPLSPContext *ctx, const TSNode *node, const char **name);
 const char *cbm_php_body_swap_class(PHPLSPContext *ctx, const char *name);
-
-bool cbm_php_is_receiver_type(const CBMType *type) {
-    return type && (type->kind == CBM_TYPE_NAMED || type->kind == CBM_TYPE_TEMPLATE);
-}
 
 void cbm_php_set_scope(PHPLSPContext *ctx, CBMScope *scope) {
     ctx->current_scope = scope;
@@ -408,15 +350,6 @@ void cbm_php_push_call(CBMResolvedCallArray *calls, CBMArena *arena, const CBMRe
 void cbm_php_push_call(CBMResolvedCallArray *calls, CBMArena *arena, const CBMResolvedCall *row) {
     CBM_MSAN_WRITTEN(row, sizeof(*row));
     cbm_resolvedcall_push(calls, arena, *row);
-}
-
-bool cbm_php_body_named_receiver(PHPLSPContext *ctx, const TSNode *node, const char **name) {
-    cbm_ffi_ts_node_written(node);
-    const CBMType *type = php_eval_expr_type(ctx, *node);
-    if (!type || type->kind != CBM_TYPE_NAMED)
-        return false;
-    *name = type->data.named.qualified_name;
-    return true;
 }
 
 const char *cbm_php_body_swap_class(PHPLSPContext *ctx, const char *name) {

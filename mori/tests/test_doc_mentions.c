@@ -3176,6 +3176,35 @@ TEST(doc_mentions_msbuild_value_lifetimes) {
     PASS();
 }
 
+TEST(doc_mentions_msbuild_expansion_value_limit) {
+    enum { VALUE_BYTES = 4095 };
+    char value[VALUE_BYTES + 1];
+    memset(value, 'a', VALUE_BYTES);
+    value[VALUE_BYTES] = '\0';
+    const char fmt[] =
+        "<Project><PropertyGroup><Long>%s</Long></PropertyGroup><ItemGroup>"
+        "<Using Include=\"$(Long)\"/><Using Include=\"$(Long)x\"/>"
+        "</ItemGroup></Project>";
+    char xml[VALUE_BYTES + sizeof(fmt)];
+    int n = snprintf(xml, sizeof(xml), fmt, value);
+    ASSERT_GT(n, 0);
+    ASSERT_LT((size_t)n, sizeof(xml));
+
+    const dm_project_file_t files[] = {{"App.csproj", xml}};
+    cbm_msb_result_t result = {0};
+    cbm_msb_test_cost_reset();
+    ASSERT_TRUE(dm_msb_eval(files, 1, "App.csproj", &result));
+    uint64_t records = 0, peak = 0;
+    cbm_msb_test_cost(&records, &peak);
+    ASSERT_EQ(result.count, 1);
+    ASSERT_TRUE(dm_has_using(&result, 'n', value));
+    ASSERT_EQ(result.unevaluable, 1);
+    ASSERT_GT(cbm_msb_test_work(), VALUE_BYTES);
+    ASSERT_GTE(peak, VALUE_BYTES + 1);
+    cbm_msb_result_free(&result);
+    PASS();
+}
+
 TEST(doc_mentions_msbuild_usings) {
     const dm_project_file_t files[] = {
         {"Directory.Build.props", "<Project>\n"
@@ -10612,6 +10641,7 @@ SUITE(doc_mentions_cost) {
 }
 
 SUITE(doc_mentions_msbuild) {
+    RUN_TEST(doc_mentions_msbuild_expansion_value_limit);
     RUN_TEST(doc_mentions_msbuild_usings);
     RUN_TEST(doc_mentions_msbuild_targets_isolation);
     RUN_TEST(doc_mentions_msbuild_targets_failure);

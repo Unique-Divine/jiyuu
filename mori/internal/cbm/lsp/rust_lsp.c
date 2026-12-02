@@ -41,18 +41,13 @@
 
 /* Forward declarations for early callers in the file. */
 static void rust_resolve_calls_in_node(RustLSPContext *ctx, TSNode node);
-static void rust_emit_unresolved_call(RustLSPContext *ctx, const char *expr_text,
-                                      const char *reason);
-static char *rust_node_text(RustLSPContext *ctx, TSNode node);
 extern bool cbm_rust_is_void_macro(const char *name);
 extern bool cbm_rust_is_string_macro(const char *name);
 extern const char *cbm_rust_path_normalize(CBMArena *arena, const char *path);
-extern const char *cbm_rust_path_leaf(const char *path);
 extern const char *cbm_rust_path_prelude(const char *name);
 extern void cbm_rust_path_strip_turbofish(char *path);
 extern void cbm_rust_path_strip_impl_args(char *path);
 extern bool cbm_rust_derefs_to_first_arg(const char *type_qn);
-static void rust_collect_bounds_from_text(RustLSPContext *ctx, const char *text);
 
 void rust_lsp_init(RustLSPContext *ctx, CBMArena *arena, const char *source, int source_len,
                    const CBMTypeRegistry *registry, const char *module_qn,
@@ -91,26 +86,20 @@ RustImportTable cbm_rust_import_table(RustLSPContext *ctx) {
     };
 }
 
-static char *rust_node_text(RustLSPContext *ctx, TSNode node) {
-    return cbm_node_text(ctx->arena, node, ctx->source);
-}
-
 /* ════════════════════════════════════════════════════════════════════
  * 3. Path & use resolution
  * ════════════════════════════════════════════════════════════════════ */
 
 /* Look up a `use` alias and return its fully-qualified module path,
  * or NULL if absent. The returned pointer aliases into the use map. */
-static const char *rust_resolve_use(RustLSPContext *ctx, const char *local_name) {
-    if (!ctx || !local_name) {
-        return NULL;
-    }
-    /* The first use of this local name (lsp_name_rows.h): a scan per use made a
-     * file of thousands of `use` items quadratic. */
-    int i = cbm_name_rows_first(&ctx->use_rows, ctx->arena, ctx->use_local_names, ctx->use_count,
-                                local_name);
-    return i >= 0 ? ctx->use_module_paths[i] : NULL;
+extern const char *cbm_rust_resolve_use(RustLSPContext *ctx, const char *local_name);
+
+int cbm_rust_use_first_row(RustLSPContext *ctx, const char *local_name);
+int cbm_rust_use_first_row(RustLSPContext *ctx, const char *local_name) {
+    return cbm_name_rows_first(&ctx->use_rows, ctx->arena, ctx->use_local_names, ctx->use_count,
+                               local_name);
 }
+
 
 /* Canonical trait-name index used while registries are still under
  * construction.  Every suffix of an interface QN is indexed, but a suffix is
@@ -208,7 +197,7 @@ static bool rust_path_registered_type(RustLSPContext *ctx, const char *qn) {
 }
 
 static const RustPathLookups RUST_PATH_LOOKUPS = {
-    .use_alias = rust_resolve_use,
+    .use_alias = cbm_rust_resolve_use,
     .declared_module = rust_path_declared_module,
     .registered_type = rust_path_registered_type,
 };
@@ -298,15 +287,11 @@ RustExprFunction cbm_rust_expr_function(const CBMRegisteredFunc *row) {
     } : (RustExprFunction){0};
 }
 
-const char *cbm_rust_expr_resolve_use(RustLSPContext *ctx, const char *name) {
-    return rust_resolve_use(ctx, name);
-}
-
 extern const CBMType *cbm_rust_eval_expr_type(RustLSPContext *ctx, const TSNode *node,
-                                              RustValueEval evaluate, RustValueEval fallback);
+                                              RustValueEval fallback);
 
 const CBMType *rust_eval_expr_type(RustLSPContext *ctx, TSNode node) {
-    return cbm_rust_eval_expr_type(ctx, &node, rust_eval_value_visit, rust_eval_value);
+    return cbm_rust_eval_expr_type(ctx, &node, rust_eval_value);
 }
 
 /* Bidirectional wrapper. Evaluate `node` with an `expected` hint. The
@@ -336,15 +321,8 @@ typedef struct {
     const CBMRegisteredFunc *row;
     const char *trait_name;
     int index;
-    bool is_trait_impl;
-    bool is_abstract;
+    unsigned int flags;
 } RustDispatchMethod;
-
-typedef struct {
-    const char *name;
-    const CBMType *first_argument;
-    bool is_template;
-} RustDispatchDeref;
 
 typedef bool (*RustMethodVisitor)(void *, const RustDispatchMethod *);
 typedef bool (*RustImplementerVisitor)(void *, const CBMRegisteredType *);
@@ -362,22 +340,6 @@ RustDispatchType cbm_rust_dispatch_type(const CBMRegisteredType *row) {
     };
 }
 
-RustDispatchDeref cbm_rust_dispatch_deref(const CBMType *ty) {
-    if (ty && ty->kind == CBM_TYPE_TEMPLATE) {
-        return (RustDispatchDeref){
-            .name = ty->data.template_type.template_name,
-            .first_argument = ty->data.template_type.arg_count > 0 &&
-                                      ty->data.template_type.template_args
-                                  ? ty->data.template_type.template_args[0]
-                                  : NULL,
-            .is_template = true,
-        };
-    }
-    return (RustDispatchDeref){
-        .name = ty && ty->kind == CBM_TYPE_NAMED ? ty->data.named.qualified_name : NULL,
-    };
-}
-
 const CBMTypeRegistry *cbm_rust_dispatch_fallback(const CBMTypeRegistry *registry) {
     return registry->fallback;
 }
@@ -392,8 +354,7 @@ void cbm_rust_dispatch_methods(const CBMTypeRegistry *registry, const char *rece
             .row = row,
             .trait_name = row->impl_trait_qn,
             .index = index,
-            .is_trait_impl = (row->flags & CBM_FUNC_FLAG_RUST_TRAIT_IMPL) != 0,
-            .is_abstract = (row->flags & CBM_FUNC_FLAG_RUST_ABSTRACT) != 0,
+            .flags = row->flags,
         };
         if (!visit(data, &method)) {
             break;
@@ -572,38 +533,13 @@ const char *cbm_rust_macro_text_test(CBMArena *arena, const char *pattern, const
 
 
 typedef struct {
-    void (*bind)(CBMScope *, const char *, const CBMType *);
-    void (*bind_callable)(CBMScope *, const char *, const CBMType *, const char *);
-    bool (*contains)(const CBMScope *, const char *);
-    const char *(*lookup_callable)(const CBMScope *, const char *);
-    bool (*update_callable)(CBMScope *, const char *, const char *);
-} RustStatementScopeOps;
-
-static const RustStatementScopeOps RUST_STATEMENT_SCOPE = {
-    .bind = cbm_scope_bind,
-    .bind_callable = cbm_scope_bind_callable,
-    .contains = cbm_scope_contains,
-    .lookup_callable = cbm_scope_lookup_callable,
-    .update_callable = cbm_scope_update_callable,
-};
-
-typedef struct {
     CBMArena *arena;
     const char *source;
     const char *module;
     CBMScope *scope;
     const CBMTypeRegistry *registry;
-    const RustStatementScopeOps *ops;
     bool unconditional;
 } RustStatementView;
-
-typedef struct {
-    const char *name;
-    const CBMType *inner;
-    const CBMType *const *children;
-    int count;
-    unsigned int kind;
-} RustTypeView;
 
 _Static_assert(CBM_TYPE_NAMED == 1 && CBM_TYPE_POINTER == 2 && CBM_TYPE_SLICE == 3 &&
                    CBM_TYPE_FUNC == 6 && CBM_TYPE_BUILTIN == 9 &&
@@ -618,51 +554,8 @@ RustStatementView cbm_rust_statement_view(RustLSPContext *ctx) {
         .module = ctx->module_qn,
         .scope = ctx->current_scope,
         .registry = ctx->registry,
-        .ops = &RUST_STATEMENT_SCOPE,
         .unconditional = ctx->callable_control_flow_depth == 0,
     };
-}
-
-RustTypeView cbm_rust_type_view(const CBMType *type) {
-    if (!type) {
-        return (RustTypeView){0};
-    }
-    RustTypeView view = {.kind = type->kind};
-    switch (type->kind) {
-    case CBM_TYPE_TYPE_PARAM:
-        view.name = type->data.type_param.name;
-        break;
-    case CBM_TYPE_NAMED:
-        view.name = type->data.named.qualified_name;
-        break;
-    case CBM_TYPE_POINTER:
-        view.inner = type->data.pointer.elem;
-        break;
-    case CBM_TYPE_SLICE:
-        view.inner = type->data.slice.elem;
-        break;
-    case CBM_TYPE_REFERENCE:
-        view.inner = type->data.reference.elem;
-        break;
-    case CBM_TYPE_FUNC:
-        view.children = type->data.func.return_types;
-        break;
-    case CBM_TYPE_BUILTIN:
-        view.name = type->data.builtin.name;
-        break;
-    case CBM_TYPE_TUPLE:
-        view.children = type->data.tuple.elems;
-        view.count = type->data.tuple.count;
-        break;
-    case CBM_TYPE_TEMPLATE:
-        view.name = type->data.template_type.template_name;
-        view.children = type->data.template_type.template_args;
-        view.count = type->data.template_type.arg_count;
-        break;
-    default:
-        break;
-    }
-    return view;
 }
 
 const CBMType *cbm_rust_statement_parse_type(RustLSPContext *ctx, const TSNode *node) {
@@ -713,7 +606,7 @@ typedef struct {
     uint32_t site_start;
     uint32_t site_end;
     int synthetic_count;
-    bool inject_synthetic;
+    int injection_depth;
     bool has_resolved_calls;
 } RustOutputView;
 
@@ -757,7 +650,7 @@ RustOutputView cbm_rust_output_view(RustLSPContext *ctx) {
         .site_start = ctx->emit_site_start_byte,
         .site_end = ctx->emit_site_end_byte,
         .synthetic_count = ctx->syn_calls ? ctx->syn_calls->count : -1,
-        .inject_synthetic = ctx->inject_syn_calls > 0,
+        .injection_depth = ctx->inject_syn_calls,
         .has_resolved_calls = ctx->resolved_calls != NULL,
     };
 }
@@ -838,10 +731,6 @@ void cbm_rust_call_visit_free(const CBMTypeRegistry *registry, const char *name,
 
 extern void cbm_rust_resolve_call(RustLSPContext *ctx, const TSNode *node);
 
-static void rust_resolve_call_expression(RustLSPContext *ctx, TSNode node) {
-    cbm_rust_resolve_call(ctx, &node);
-}
-
 typedef struct {
     CBMArena *arena;
     const char *source;
@@ -854,7 +743,6 @@ typedef struct {
     uint32_t *emit_end;
     uint32_t *macro_origin;
     bool *macro_origin_valid;
-    const int *inject_calls;
 } RustBodyView;
 
 RustBodyView cbm_rust_body_view(RustLSPContext *ctx) {
@@ -870,12 +758,11 @@ RustBodyView cbm_rust_body_view(RustLSPContext *ctx) {
         .emit_end = &ctx->emit_site_end_byte,
         .macro_origin = &ctx->macro_origin_byte,
         .macro_origin_valid = &ctx->macro_origin_valid,
-        .inject_calls = &ctx->inject_syn_calls,
     };
 }
 
 void cbm_rust_body_call(RustLSPContext *ctx, const TSNode *node) {
-    rust_resolve_call_expression(ctx, *node);
+    cbm_rust_resolve_call(ctx, node);
 }
 
 const CBMType *cbm_rust_body_eval(RustLSPContext *ctx, const TSNode *node) {
@@ -1079,6 +966,7 @@ typedef struct {
     const RustTraitIndexView *traits;
     RustFirstRows *first_rows;
     int relation_count;
+    int source_len;
 } RustRefine;
 
 typedef struct {
@@ -1090,7 +978,7 @@ typedef struct {
 const CBMType *cbm_rust_refine_parse(const RustRefine *file, const TSNode *node,
                                      const char *self_type) {
     RustLSPContext ctx = {
-        .arena = file->arena, .source = file->source, .source_len = (int)strlen(file->source),
+        .arena = file->arena, .source = file->source, .source_len = file->source_len,
         .registry = file->registry, .module_qn = file->module, .self_type_qn = self_type,
     };
     return rust_parse_type_node(&ctx, *node);
@@ -1142,7 +1030,7 @@ void cbm_rust_build_local_registry(CBMArena *arena, CBMTypeRegistry *reg, CBMFil
     RustFirstRows first_rows;
     RustRefine refine = {
         arena, reg, result, module_qn, source, &type_idx, &traits, &first_rows,
-        result->impl_traits.count,
+        result->impl_traits.count, source ? (int)strlen(source) : 0,
     };
     cbm_rust_refine_local_registry(&file, &refine, &root);
 }
@@ -1182,22 +1070,10 @@ typedef struct {
     const char *path;
 } RustRunImport;
 
-typedef struct {
-    TSParser *parser;
-    TSTree *tree;
-    TSNode root;
-} RustRunTree;
-
 void cbm_rust_run_wiring(RustLSPContext *ctx, const CBMCargoManifest *manifest,
                           CBMCallArray *synthetic) {
     ctx->cargo_manifest = manifest;
     ctx->syn_calls = synthetic;
-}
-
-void cbm_rust_run_local_registry(const RustLocalRun *run, const TSNode *root) {
-    cbm_rust_build_local_registry(run->run.arena, run->registry, run->extraction,
-                                   run->run.module, *root, run->run.source);
-    cbm_registry_finalize(run->registry);
 }
 
 RustRunImport cbm_rust_run_local_import(const CBMFileResult *result, int index) {
@@ -1214,9 +1090,9 @@ void cbm_run_rust_lsp_with_manifest(CBMArena *arena, CBMFileResult *result, cons
     }
     CBMTypeRegistry registry;
     RustLSPContext ctx;
-    const char *module = result->module_qn ? result->module_qn : "rust";
     RustLocalRun run = {
-        .run = {arena, &ctx, source, length, module, manifest, &result->resolved_calls, &result->calls},
+        .run = {arena, &ctx, source, length, result->module_qn, manifest,
+                &result->resolved_calls, &result->calls},
         .registry = &registry,
         .extraction = result,
         .import_count = result->imports.count,
@@ -1262,11 +1138,12 @@ void cbm_rust_cross_seal(CBMTypeRegistry *registry) {
     registry->read_only = true;
 }
 
-bool cbm_rust_cross_project_def(const CBMLSPDef *definitions, int index, CBMRustLSPDef *out) {
+int cbm_rust_cross_definition_language(const CBMLSPDef *definitions, int index) {
+    return definitions[index].lang;
+}
+
+void cbm_rust_cross_project_def(const CBMLSPDef *definitions, int index, CBMRustLSPDef *out) {
     const CBMLSPDef *def = &definitions[index];
-    if (def->lang != CBM_LANG_RUST) {
-        return false;
-    }
     *out = (CBMRustLSPDef){
         .qualified_name = def->qualified_name,
         .short_name = def->short_name,
@@ -1284,7 +1161,6 @@ bool cbm_rust_cross_project_def(const CBMLSPDef *definitions, int index, CBMRust
         .is_rust_impl_relation = def->is_rust_impl_relation,
         .is_abstract = def->is_abstract,
     };
-    return true;
 }
 
 void cbm_rust_cross_populate(CBMTypeRegistry *registry, CBMArena *arena,
@@ -1300,30 +1176,6 @@ void cbm_rust_cross_populate(CBMTypeRegistry *registry, CBMArena *arena,
 
 CBMTypeRegistry *cbm_rust_build_cross_registry(CBMArena *arena, CBMLSPDef *defs, int count) {
     return cbm_rust_build_shared_registry(arena, defs, count);
-}
-
-/* Cross-file Rust resolve using a pre-built shared registry (Tier-2). Skips the
- * per-file registry build; just parse + resolve. Mirrors cbm_run_c_lsp_cross_with_registry. */
-void cbm_rust_run_cross_registry(const RustCrossRun *run) {
-    cbm_rust_cross_populate(run->scratch, run->run.arena, run->definitions,
-                               run->definition_count, run->run.module);
-}
-
-bool cbm_rust_run_parse(const char *source, int length, TSTree *cached, RustRunTree *out) {
-    out->tree = cached;
-    if (!out->tree) {
-        out->parser = ts_parser_new();
-        if (!out->parser) {
-            return false;
-        }
-        ts_parser_set_language(out->parser, tree_sitter_rust());
-        out->tree = cbm_parse_source(out->parser, source, (uint32_t)length, (TSParseOptions){0});
-        if (!out->tree) {
-            return false;
-        }
-    }
-    out->root = ts_tree_root_node(out->tree);
-    return true;
 }
 
 extern void cbm_rust_run_cross(const RustCrossRun *run);

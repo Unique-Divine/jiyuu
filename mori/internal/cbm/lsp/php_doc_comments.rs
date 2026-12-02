@@ -3,22 +3,16 @@
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr;
 
+use crate::go_eval::native::{TypeView, view_type};
 use crate::native_tree::{BorrowedNode as Node, RawNode};
-use crate::native_type_registry::{Arena, cbm_arena_alloc};
+use crate::native_type_registry::{Arena, cbm_arena_alloc, cbm_arena_strndup};
+use crate::php_doc_type::cbm_php_resolve_phpdoc_type;
+use crate::php_names::cbm_php_scope_view;
 use crate::php_resolver::native::{PhpContext, cbm_php_node_text};
+use crate::php_scopes::cbm_scope_bind;
 
 unsafe extern "C" {
-    fn cbm_arena_strndup(
-        arena: *mut c_void,
-        text: *const c_char,
-        len: usize,
-    ) -> *mut c_char;
     fn cbm_ffi_mark_written(address: *const c_void, size: usize);
-    fn cbm_php_doc_bind_type(
-        ctx: *mut PhpContext,
-        name: *const c_char,
-        text: *const c_char,
-    );
     fn isalnum(c: c_int) -> c_int;
 }
 
@@ -180,7 +174,15 @@ pub(crate) unsafe extern "C" fn cbm_php_bind_doc_tags(
             let name = unsafe {
                 cbm_arena_strndup(arena.cast(), name.as_ptr().cast(), end)
             };
-            unsafe { cbm_php_doc_bind_type(ctx, name, type_text) };
+            // SAFETY: The parsed tag and current scope borrow the live PHP context.
+            unsafe {
+                let ty =
+                    cbm_php_resolve_phpdoc_type(ctx, arena.cast(), type_text);
+                if !name.is_null() && !matches!(view_type(ty), TypeView::Unknown)
+                {
+                    cbm_scope_bind(cbm_php_scope_view(ctx).scope, name, ty);
+                }
+            }
         }
     }
 }

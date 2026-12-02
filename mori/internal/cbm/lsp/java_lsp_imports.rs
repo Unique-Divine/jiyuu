@@ -3,9 +3,8 @@
 use std::ffi::{c_char, c_int};
 use std::ptr::copy_nonoverlapping;
 
-use crate::java_type_name::cbm_arena_strdup;
 use crate::java_type_node::cbm_ffi_mark_written;
-use crate::native_type_registry::{Arena, cbm_arena_alloc};
+use crate::native_type_registry::{Arena, cbm_arena_alloc, cbm_arena_strdup};
 
 #[repr(C)]
 struct ImportTable {

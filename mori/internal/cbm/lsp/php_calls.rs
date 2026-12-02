@@ -4,11 +4,12 @@ use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr;
 
 use crate::native_tree::{BorrowedNode as Node, RawNode};
-use crate::native_type_registry::{RegisteredFunc, cbm_registry_lookup_func};
-use crate::php_call_rows::emit_call;
-use crate::php_names::{
-    ScopeView, cbm_arena_sprintf, cbm_php_scope_view, php_resolve_class_name,
+use crate::native_type_registry::{
+    RegisteredFunc, cbm_arena_sprintf, cbm_registry_lookup_func,
 };
+use crate::php_call_rows::emit_call;
+use crate::php_expr::eval_receiver;
+use crate::php_names::{ScopeView, cbm_php_scope_view, php_resolve_class_name};
 use crate::php_resolver::native::{
     PhpContext, cbm_php_external_qn, cbm_php_node_text, php_lookup_method,
 };
@@ -29,13 +30,9 @@ unsafe extern "C" {
     fn cbm_php_visit_short_functions(
         ctx: *const PhpContext,
         name: *const c_char,
-        visit: extern "C" fn(*mut c_void, *const RegisteredFunc),
+        visit: extern "C" fn(*mut c_void, *const RegisteredFunc) -> bool,
         data: *mut c_void,
     );
-    fn cbm_php_eval_receiver(
-        ctx: *mut PhpContext,
-        node: &RawNode,
-    ) -> *const c_char;
     fn cbm_php_dynamic_member_reference(
         ctx: *mut PhpContext,
         node: &RawNode,
@@ -55,14 +52,17 @@ struct BestFunction<'a> {
     score: Option<usize>,
 }
 
-extern "C" fn choose_function(data: *mut c_void, row: *const RegisteredFunc) {
+extern "C" fn choose_function(
+    data: *mut c_void,
+    row: *const RegisteredFunc,
+) -> bool {
     // SAFETY: The native iterator calls this synchronously with a live row and search.
     let search = unsafe { &mut *data.cast::<BestFunction<'_>>() };
     let function = unsafe { cbm_php_call_function_view(row) };
     if !function.receiver.is_null()
         || unsafe { text(function.name) } != Some(search.name)
     {
-        return;
+        return true;
     }
     let qn = unsafe { text(function.qn) }.unwrap_or(c"").to_bytes();
     let score = search
@@ -76,6 +76,50 @@ extern "C" fn choose_function(data: *mut c_void, row: *const RegisteredFunc) {
         search.score = Some(score);
         search.row = row;
     }
+    true
+}
+
+/// # Safety
+/// The PHP context, registry, and query name remain live during the native iteration.
+pub(super) unsafe fn first_short_function(
+    ctx: *const PhpContext,
+    name: *const c_char,
+) -> *const RegisteredFunc {
+    struct Search {
+        name: *const c_char,
+        row: *const RegisteredFunc,
+    }
+
+    extern "C" fn first(data: *mut c_void, row: *const RegisteredFunc) -> bool {
+        // SAFETY: C borrows the search and row only for this synchronous callback.
+        unsafe {
+            let search = &mut *data.cast::<Search>();
+            let function = cbm_php_call_function_view(row);
+            if function.receiver.is_null()
+                && !function.name.is_null()
+                && text(function.name) == text(search.name)
+            {
+                search.row = row;
+                return false;
+            }
+        }
+        true
+    }
+
+    let mut search = Search {
+        name,
+        row: ptr::null(),
+    };
+    // SAFETY: C borrows a live search record for the duration of the iterator.
+    unsafe {
+        cbm_php_visit_short_functions(
+            ctx,
+            name,
+            first,
+            std::ptr::from_mut(&mut search).cast(),
+        )
+    };
+    search.row
 }
 
 struct Pass {
@@ -144,8 +188,7 @@ impl Pass {
             return;
         };
         if self.kind == REFERENCE && function.kind() == c"variable_name" {
-            let receiver =
-                unsafe { cbm_php_eval_receiver(self.ctx, function.as_raw()) };
+            let receiver = unsafe { eval_receiver(self.ctx, function.as_raw()) };
             if !receiver.is_null() {
                 let method = self.method(receiver, c"__invoke".as_ptr());
                 if !method.is_null() {
@@ -225,7 +268,7 @@ impl Pass {
         let Some(obj) = call.field(c"object") else {
             return;
         };
-        let class = unsafe { cbm_php_eval_receiver(self.ctx, obj.as_raw()) };
+        let class = unsafe { eval_receiver(self.ctx, obj.as_raw()) };
         let Some(class_text) = (unsafe { text(class) }) else {
             return;
         };

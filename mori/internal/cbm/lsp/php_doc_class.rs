@@ -3,22 +3,16 @@
 use std::ffi::{CStr, c_char, c_void};
 use std::ptr;
 
-use crate::go_eval::native::{Type, TypeView, view_type};
+use crate::go_eval::native::{Type, TypeView, view_template, view_type};
 use crate::native_type_registry::{
-    Arena, RegisteredType, TypeRegistry, cbm_arena_alloc,
+    Arena, RegisteredType, TypeRegistry, cbm_arena_alloc, cbm_arena_strndup,
 };
 use crate::php_doc_aliases::cbm_php_add_phpstan_alias;
-use crate::php_expr::cbm_php_template_view;
 use crate::php_field_storage::{Fields, add_field};
 use crate::php_names::cbm_php_scope_view;
 use crate::php_resolver::native::PhpContext;
 
 unsafe extern "C" {
-    fn cbm_arena_strndup(
-        arena: *mut c_void,
-        text: *const c_char,
-        len: usize,
-    ) -> *mut c_char;
     fn php_resolve_phpdoc_type(
         ctx: *mut PhpContext,
         text: *const c_char,
@@ -220,7 +214,8 @@ impl ClassDoc {
     fn append_parent(&self, parent: Type) {
         let name = match unsafe { view_type(parent) } {
             TypeView::Named(name) => name.as_ptr(),
-            _ => unsafe { cbm_php_template_view(parent) }.name,
+            _ => unsafe { view_template(parent) }
+                .map_or(ptr::null(), |row| row.name),
         };
         if name.is_null() {
             return;

@@ -1,8 +1,6 @@
 //! Bind C# declarations to graph nodes in source-path order.
 
-use super::super::scope::{
-    files::File, node_binding::mori_cs_doclink_bind_nodes,
-};
+use super::super::scope::{files::File, node_binding::bind_nodes};
 use std::ffi::{CStr, c_int, c_void};
 use std::slice;
 
@@ -60,7 +58,7 @@ unsafe extern "C" fn mori_cs_doclink_bind_file_nodes(
     let ok = sorted.iter().all(|row| unsafe {
         let file = &mut *files.add(row.index as usize);
         work(2 * (file.type_count as u64 + file.member_count as u64));
-        mori_cs_doclink_bind_nodes(
+        bind_nodes(
             graph,
             file.module,
             file.types,

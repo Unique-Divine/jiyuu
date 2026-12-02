@@ -258,8 +258,12 @@ TEST(git_coupling_duplicates_order_and_bound) {
     cbm_change_coupling_t rows[8], capped[2];
     int count = cbm_compute_change_coupling(commits, 3, rows, 8);
     ASSERT_EQ(count, 7);
+    /* Ordered survivors from the C implementation at e60e1c7c. */
+    const char *const expected[][2] = {{"a.go", "b.c"}, {"b.c", "c.rs"}};
     ASSERT_EQ(cbm_compute_change_coupling(commits, 3, capped, 2), 2);
     for (int i = 0; i < 2; i++) {
+        ASSERT_STR_EQ(capped[i].file_a, expected[i][0]);
+        ASSERT_STR_EQ(capped[i].file_b, expected[i][1]);
         ASSERT_STR_EQ(capped[i].file_a, rows[i].file_a);
         ASSERT_STR_EQ(capped[i].file_b, rows[i].file_b);
         ASSERT_EQ(capped[i].co_change_count, rows[i].co_change_count);

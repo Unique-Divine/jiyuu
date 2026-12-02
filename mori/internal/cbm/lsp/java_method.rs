@@ -1,22 +1,23 @@
 //! Evaluate Java method-call types through the native registry.
 
 use std::ffi::{CStr, c_char, c_int};
+use std::ptr::null;
 
-use crate::go_eval::native::{Type, TypeView, cbm_type_unknown, view_type};
-use crate::java_access::{
-    LookupView, STATIC_IMPORT, cbm_scope_lookup, cbm_type_is_unknown,
+use crate::go_eval::native::{
+    Type, TypeView, cbm_type_unknown, view_template, view_type,
 };
+use crate::java_access::{LookupView, STATIC_IMPORT, cbm_type_is_unknown};
 use crate::java_expression::{Action, cbm_java_eval_expression_action};
 use crate::java_lambda::cbm_java_propagate_template;
 use crate::java_type_name::cbm_java_type_import_row;
 use crate::java_type_node::{
-    JavaContext, cbm_arena_strndup, cbm_java_named_type_name,
-    cbm_java_type_node_text, java_resolve_type_name,
+    JavaContext, cbm_java_named_type_name, cbm_java_type_node_text,
+    java_resolve_type_name,
 };
+use crate::native_scope::cbm_scope_lookup;
 use crate::native_tree::{BorrowedNode, RawNode};
-use crate::native_type_registry::RegisteredFunc;
+use crate::native_type_registry::{RegisteredFunc, cbm_arena_strndup};
 
-#[repr(C)]
 pub(crate) struct MethodReceiver {
     pub(crate) qn: *const c_char,
     pub(crate) args: *const Type,
@@ -34,7 +35,30 @@ unsafe extern "C" {
     pub(crate) fn cbm_java_method_signature(
         function: *const RegisteredFunc,
     ) -> Type;
-    pub(crate) fn cbm_java_method_receiver(ty: Type) -> MethodReceiver;
+}
+
+/// The caller keeps the receiver type and its children live.
+pub(crate) unsafe fn method_receiver(ty: Type) -> MethodReceiver {
+    // SAFETY: The receiver is a native type borrowed during method lookup.
+    unsafe {
+        if let Some(template) = view_template(ty) {
+            return MethodReceiver {
+                qn: template.name,
+                args: template.args,
+                arg_count: template.count,
+                is_template: true,
+            };
+        }
+        MethodReceiver {
+            qn: match view_type(ty) {
+                TypeView::Named(name) => name.as_ptr(),
+                _ => null(),
+            },
+            args: null(),
+            arg_count: 0,
+            is_template: false,
+        }
+    }
 }
 
 pub(crate) fn map_like(qn: &[u8]) -> bool {
@@ -182,7 +206,7 @@ unsafe fn substitute(
 /// C lends a live context, its lookup view, and a non-null node in its tree.
 /// A non-null superclass name is borrowed from the context.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_java_eval_method_invocation(
+pub(crate) unsafe extern "C" fn cbm_java_eval_method_invocation(
     ctx: *mut JavaContext,
     node: &RawNode,
     view: &LookupView,
@@ -222,7 +246,8 @@ unsafe extern "C" fn cbm_java_eval_method_invocation(
                             .iter()
                             .rposition(|&b| b == b'.')
                     {
-                        let owner = cbm_arena_strndup(view.arena, target, dot);
+                        let owner =
+                            cbm_arena_strndup(view.arena.cast(), target, dot);
                         let function = lookup(owner);
                         if !function.is_null() {
                             return return_type(function);
@@ -248,7 +273,7 @@ unsafe extern "C" fn cbm_java_eval_method_invocation(
                 let owner = java_resolve_type_name(ctx, object_name);
                 if !owner.is_null()
                     && cbm_type_is_unknown(cbm_scope_lookup(
-                        view.scope,
+                        view.scope.cast(),
                         object_name,
                     ))
                 {
@@ -265,7 +290,7 @@ unsafe extern "C" fn cbm_java_eval_method_invocation(
             object.as_raw(),
             Action::Evaluate as c_int,
         );
-        let receiver = cbm_java_method_receiver(ty);
+        let receiver = method_receiver(ty);
         let function = lookup(receiver.qn);
         let result = return_type(function);
         if function.is_null() || !receiver.is_template {

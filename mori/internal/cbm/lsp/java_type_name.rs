@@ -5,7 +5,7 @@ use std::ptr::null;
 
 use crate::java_type_node::JavaContext;
 use crate::native_type_registry::{
-    Arena, TypeRegistry, cbm_registry_lookup_type,
+    Arena, TypeRegistry, cbm_arena_strdup, cbm_registry_lookup_type,
 };
 
 const NAME_CAPACITY: usize = 1024;
@@ -46,10 +46,6 @@ unsafe extern "C" {
         visitor: ShortTypeVisitor,
         data: *mut c_void,
     );
-    pub(crate) fn cbm_arena_strdup(
-        arena: *mut Arena,
-        name: *const c_char,
-    ) -> *mut c_char;
     fn cbm_ffi_mark_written(address: *const c_void, size: usize);
 }
 

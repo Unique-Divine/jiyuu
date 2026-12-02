@@ -80,6 +80,22 @@ TEST(doc_mentions_perl_tokens) {
     PASS();
 }
 
+TEST(doc_mentions_perl_scope_without_packages_or_subs) {
+    char tmp[] = "/tmp/cbm_perl_bare_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    th_write_file(TH_PATH(tmp, "Bare.pl"),
+                  "=head1 NAME\n\nBare - L<External::Module>\n\n=cut\nmy $value = 1;\n");
+    char db[512];
+    snprintf(db, sizeof(db), "%s/perl.db", tmp);
+    int rc = dm_index(tmp, db, NULL);
+    char reason[80];
+    dm_row(db, "Bare.pl", "External::Module", reason, sizeof(reason), NULL, 0);
+    th_cleanup(tmp);
+    ASSERT_EQ(rc, 0);
+    ASSERT_STR_EQ(reason, "external");
+    PASS();
+}
+
 /* ── resolution ──────────────────────────────────────────────────── */
 
 static void pl_write_repo(const char *repo) {
@@ -291,6 +307,7 @@ TEST(doc_mentions_perl_workers_agree) {
 SUITE(doc_mentions_perl) {
     dm_ship_held_families();
     RUN_TEST(doc_mentions_perl_tokens);
+    RUN_TEST(doc_mentions_perl_scope_without_packages_or_subs);
     RUN_TEST(doc_mentions_perl_resolution);
     RUN_TEST(doc_mentions_perl_incremental_equals_full);
     RUN_TEST(doc_mentions_perl_workers_agree);

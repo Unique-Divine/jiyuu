@@ -15,6 +15,7 @@ use crate::native_tree::{BorrowedNode, RawNode};
 use crate::native_type_registry::{Arena, cbm_arena_strdup};
 
 unsafe extern "C" {
+    fn cbm_ffi_mark_written(address: *const c_void, size: usize);
     fn cbm_type_is_unknown(ty: Type) -> bool;
     fn cbm_scope_bind(scope: *mut c_void, name: *const c_char, ty: Type);
     fn cbm_kotlin_emit_destructure_call(
@@ -28,7 +29,7 @@ unsafe extern "C" {
 /// Both nodes borrow the live context's tree. The arena and current-scope
 /// slot remain live across callbacks that can change the scope.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_kotlin_bind_destructuring(
+pub(crate) unsafe extern "C" fn cbm_kotlin_bind_destructuring(
     ctx: *mut KotlinContext,
     arena: *mut Arena,
     scope: *mut *mut c_void,
@@ -64,6 +65,7 @@ unsafe extern "C" fn cbm_kotlin_bind_destructuring(
                 // The C resolver's 16-byte buffer truncates long component names.
                 let mut method = [0; 16];
                 let _ = write!(&mut &mut method[..15], "component{}", index + 1);
+                cbm_ffi_mark_written(method.as_ptr().cast(), method.len());
                 let found =
                     kotlin_lookup_method(ctx, receiver, method.as_ptr().cast());
                 if !found.is_null() {

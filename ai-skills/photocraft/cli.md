@@ -32,6 +32,6 @@ photocraft-cli convert input.png output.jpg --quality 85
 photocraft-cli batch --help
 ```
 
-The output extension normally selects the format. JPEG and PNG are flat; PSD and `.pcraft` retain layers. TIFF is flat by default in the installed release; `--tiff-layers` requests layered TIFF. JPEG quality controls encoding, not a guaranteed byte limit. Check the resulting file size and adjust quality or dimensions if required.
+The output extension normally selects the format. JPEG and PNG are flat; PSD and `.pcraft` retain layers. In v0.23.1, TIFF is flat by default; `--tiff-layers` requests layered TIFF. JPEG quality controls encoding, not a guaranteed byte limit. Check the resulting file size and adjust quality or dimensions if required.
 
 The `run` and `convert` subcommands reject replacing their input unless `--in-place` is supplied. Batch accepts an action list and separate input and output directories; see its help for the installed version. For action-file formats and detailed export behavior, consult the upstream [development guide](https://github.com/storytold/photocraft/blob/main/docs/development.md#headless-cli) and compare it with installed help.

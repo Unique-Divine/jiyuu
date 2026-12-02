@@ -4,17 +4,18 @@ use std::ffi::{CStr, c_char, c_int, c_void};
 
 use crate::ffi_output;
 use crate::go_eval::native::{Type, cbm_type_named, cbm_type_unknown};
-use crate::java_access::{cbm_scope_lookup, cbm_type_is_unknown};
+use crate::java_access::cbm_type_is_unknown;
+use crate::native_scope::cbm_scope_lookup;
 use crate::native_tree::{BorrowedNode as Node, RawNode};
 use crate::native_type_registry::{
-    RegisteredFunc, cbm_registry_lookup_func, cbm_registry_lookup_symbol,
-    cbm_registry_lookup_type,
+    RegisteredFunc, cbm_arena_sprintf, cbm_registry_lookup_func,
+    cbm_registry_lookup_symbol, cbm_registry_lookup_type,
 };
 use crate::node_helpers::{cbm_arena_strndup, cbm_node_text};
-use crate::php_names::cbm_arena_sprintf;
 use crate::rust_dispatch::{
     cbm_rust_derefs_to_first_arg, cbm_rust_lookup_field, cbm_rust_lookup_method,
 };
+use crate::rust_imports::cbm_rust_resolve_use;
 use crate::rust_path::{cbm_rust_path_normalize, cbm_rust_path_strip_turbofish};
 use crate::rust_statement::{
     NAMED, REFERENCE, StatementView, TEMPLATE, TypeView,
@@ -48,7 +49,6 @@ pub(super) struct Function {
 unsafe extern "C" {
     pub(super) fn cbm_rust_expr_function(row: *const RegisteredFunc)
     -> Function;
-    fn cbm_rust_expr_resolve_use(ctx: *mut c_void, name: Name) -> Name;
 }
 
 /// # Safety
@@ -99,7 +99,6 @@ pub(super) unsafe fn dereference(
 struct Evaluator {
     ctx: *mut c_void,
     view: StatementView,
-    evaluate: Eval,
     fallback: Eval,
 }
 
@@ -153,7 +152,7 @@ impl Evaluator {
             if name.is_null() {
                 return cbm_type_unknown();
             }
-            let ty = cbm_scope_lookup(self.view.scope, name);
+            let ty = cbm_scope_lookup(self.view.scope.cast(), name);
             if !cbm_type_is_unknown(ty) {
                 return ty;
             }
@@ -165,7 +164,7 @@ impl Evaluator {
             if !function.signature.is_null() {
                 return function.signature;
             }
-            let alias = cbm_rust_expr_resolve_use(self.ctx, name);
+            let alias = cbm_rust_resolve_use(self.ctx, name);
             if !alias.is_null() {
                 let qn = cbm_rust_path_normalize(self.view.arena.cast(), alias);
                 if let Some(ty) = self.registered(qn) {
@@ -209,7 +208,7 @@ impl Evaluator {
                 && let Some(arg) =
                     args.and_then(|list| list.named_children().next())
             {
-                let element = self.visit(self.evaluate, arg);
+                let element = self.expr(arg);
                 if !element.is_null() && !cbm_type_is_unknown(element) {
                     ffi_output::written(&element, 1);
                     return cbm_type_template(
@@ -385,7 +384,7 @@ impl Evaluator {
             else {
                 return cbm_type_unknown();
             };
-            let recv = self.visit(self.evaluate, value);
+            let recv = self.expr(value);
             if field.kind() != c"integer_literal" {
                 return self.member(recv, self.text(field));
             }
@@ -428,7 +427,7 @@ impl Evaluator {
                     if let (Some(value), Some(field)) =
                         (function.field(c"value"), function.field(c"field"))
                     {
-                        let recv = self.visit(self.evaluate, value);
+                        let recv = self.expr(value);
                         let method = self.text(field);
                         if !recv.is_null() && !method.is_null() {
                             let (base, view) = dereference(recv, false);
@@ -455,7 +454,7 @@ impl Evaluator {
                 }
                 _ => {}
             }
-            let ty = self.visit(self.evaluate, function);
+            let ty = self.expr(function);
             returns(ty).unwrap_or_else(|| {
                 if cbm_rust_type_view(ty).kind == NAMED {
                     ty
@@ -473,9 +472,10 @@ impl Evaluator {
         unsafe {
             match node.kind().to_bytes() {
                 b"identifier" => self.identifier(self.text(node)),
-                b"self" | b"self_parameter" => {
-                    cbm_scope_lookup(self.view.scope, ffi_output::c_str(c"self"))
-                }
+                b"self" | b"self_parameter" => cbm_scope_lookup(
+                    self.view.scope.cast(),
+                    ffi_output::c_str(c"self"),
+                ),
                 b"scoped_identifier" => {
                     let path = self.text(node);
                     if path.is_null() {
@@ -486,7 +486,7 @@ impl Evaluator {
                 }
                 b"generic_function" => {
                     if let Some(function) = node.field(c"function") {
-                        self.visit(self.evaluate, function)
+                        self.expr(function)
                     } else {
                         self.visit(self.fallback, node)
                     }
@@ -500,12 +500,11 @@ impl Evaluator {
 }
 
 /// # Safety
-/// The C context, callbacks, and optional node must share live source data.
+/// The C context, fallback, and optional node must share live source data.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn cbm_rust_eval_expr_type(
     ctx: *mut c_void,
     node: &RawNode,
-    evaluate: Eval,
     fallback: Eval,
 ) -> Type {
     // SAFETY: The native call lends a live context and source tree.
@@ -516,7 +515,6 @@ unsafe extern "C" fn cbm_rust_eval_expr_type(
         Evaluator {
             ctx,
             view: cbm_rust_statement_view(ctx),
-            evaluate,
             fallback,
         }
         .expr(Node::from_root(node))

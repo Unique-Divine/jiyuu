@@ -40,6 +40,7 @@ unsafe extern "C" {
     fn cbm_ffi_ts_node_rows(node: *const RawNode) -> RowRange;
     fn cbm_ffi_ts_node_child_count(node: *const RawNode) -> u32;
     fn cbm_ffi_ts_node_child(node: *const RawNode, index: u32) -> RawNode;
+    fn cbm_ffi_ts_node_named_child(node: *const RawNode, index: u32) -> RawNode;
     fn cbm_ffi_ts_node_is_named(node: *const RawNode) -> bool;
     fn cbm_ffi_ts_node_named_child_count(node: *const RawNode) -> u32;
     fn cbm_ffi_ts_node_parent(node: *const RawNode) -> RawNode;
@@ -154,7 +155,9 @@ impl RawNode {
     ///
     /// # Safety
     /// Keep the borrowed tree alive through the last use of the iterator and its nodes.
-    pub(crate) unsafe fn indexed_children(self) -> impl Iterator<Item = Self> {
+    pub(crate) unsafe fn indexed_children(
+        self,
+    ) -> impl DoubleEndedIterator<Item = Self> {
         // SAFETY: The caller provides the live tree for the count and each lookup.
         let count = unsafe { self.child_count() };
         (0..count)
@@ -199,6 +202,14 @@ impl RawNode {
             has_child = cursor.next_sibling();
             Some(child)
         })
+    }
+
+    /// # Safety
+    /// The node must borrow a live tree.
+    pub(crate) unsafe fn named_child(self, index: u32) -> Option<Self> {
+        // SAFETY: The caller lends a node in a live tree.
+        let child = unsafe { cbm_ffi_ts_node_named_child(&self, index) };
+        (!child.is_null()).then_some(child)
     }
 
     pub(crate) unsafe fn named_child_count(self) -> u32 {
@@ -338,7 +349,9 @@ impl<'tree> BorrowedNode<'tree> {
         })
     }
 
-    pub(crate) fn indexed_children(self) -> impl Iterator<Item = Self> {
+    pub(crate) fn indexed_children(
+        self,
+    ) -> impl DoubleEndedIterator<Item = Self> {
         // SAFETY: The iterator owns a copy of this borrow.
         unsafe { self.raw.indexed_children() }
             .map(move |child| self.with_raw(child))
@@ -391,6 +404,11 @@ impl<'tree> BorrowedNode<'tree> {
     pub(crate) fn named_child_count(self) -> u32 {
         // SAFETY: The node belongs to the live tree borrow.
         unsafe { cbm_ffi_ts_node_named_child_count(self.as_raw()) }
+    }
+
+    pub(crate) fn named_child(self, index: u32) -> Option<Self> {
+        // SAFETY: The child belongs to the same live tree borrow.
+        unsafe { self.raw.named_child(index) }.map(|child| self.with_raw(child))
     }
 
     pub(crate) fn named_children(self) -> impl Iterator<Item = Self> {

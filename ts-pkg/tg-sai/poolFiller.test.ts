@@ -22,7 +22,7 @@ import type {
   PoolStatusReply,
 } from "./poolFiller"
 import { drainBackgroundOnce } from "./backgroundWorker"
-import { backgroundView, poolAlerts, retirePoolFill } from "./poolCli"
+import { backgroundView, poolAlerts, poolFillTiming, retirePoolFill } from "./poolCli"
 import { descriptionRef, PROVISIONING_BOT_ID } from "./provisioning"
 import type { ChatInfo, Member, TelegramProvisioner } from "./provisioning"
 import {
@@ -868,6 +868,74 @@ describe("pool fills share the account's add budget", () => {
       oldestPendingAt: null,
       stalled: false,
     })
+  })
+
+  test("pool status displays the latest active local timing gate", () => {
+    const f = setup()
+    const timing = () =>
+      poolFillTiming({
+        ...f,
+        accountId: CUSTODY,
+        open: f.journal.open(CUSTODY),
+        nowMs: f.now(),
+      })
+    const at = (nextMs: number) => ({
+      nextFillAt: new Date(nextMs).toISOString(),
+    })
+    expect(timing()).toEqual({ nextFillAt: null })
+    f.queue.recordAdds({
+      source: "setup",
+      outcome: "added",
+      chatId: CHAT,
+      userIds: [UNIQUE],
+      nowMs: T0,
+    })
+    expect(timing()).toEqual(at(spacedAfterMs(T0, f.pacing)!))
+    f.journal.paceFill(CUSTODY, T0 + GAP * 2)
+    expect(timing()).toEqual(at(T0 + GAP * 2))
+    for (const [grp, multiple] of [["invite", 3], ["create", 4]] as const)
+      f.holds.recordHold({
+        accountId: CUSTODY,
+        grp,
+        method: "test",
+        source: "flood_wait",
+        nowMs: T0,
+        untilMs: T0 + GAP * multiple,
+      })
+    f.holds.recordHold({
+      accountId: CUSTODY + 1,
+      grp: "create",
+      method: "test",
+      source: "flood_wait",
+      nowMs: T0,
+      untilMs: T0 + GAP * 5,
+    })
+    expect(timing()).toEqual(at(T0 + GAP * 4))
+    f.advance(GAP * 4)
+    expect(timing()).toEqual({ nextFillAt: null })
+    f.journal.close()
+  })
+
+  test("pool status leaves open-fill retry timing on the fill record", () => {
+    const f = setup()
+    const fill = f.journal.start({ ref: "3fa9c2e1", accountId: CUSTODY, nowMs: T0 })
+    f.journal.paceFill(CUSTODY, T0 + GAP * 2)
+    const timing = () =>
+      poolFillTiming({
+        ...f,
+        accountId: CUSTODY,
+        open: f.journal.open(CUSTODY),
+        nowMs: T0,
+      })
+    expect(timing()).toEqual({ nextFillAt: null, nextFillReason: "open_fill" })
+    f.journal.update(fill.ref, { nextAttemptMs: T0 + GAP }, T0)
+    expect(timing()).toEqual({
+      nextFillAt: null,
+      nextFillReason: "open_fill_retry",
+    })
+    f.journal.update(fill.ref, { status: "failed" }, T0)
+    expect(timing()).toEqual({ nextFillAt: null, nextFillReason: "blocked_fill" })
+    f.journal.close()
   })
 
   test("a resumed fill waits for queued deal members before its add", async () => {

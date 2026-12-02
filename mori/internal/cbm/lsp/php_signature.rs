@@ -6,15 +6,12 @@ use std::ptr;
 use crate::go_eval::native::{
     Type, cbm_type_builtin, cbm_type_named, cbm_type_unknown,
 };
-use crate::native_type_registry::{Arena, cbm_arena_alloc};
-use crate::php_names::{cbm_arena_sprintf, dotted, is_builtin};
+use crate::native_type_registry::{
+    Arena, cbm_arena_alloc, cbm_arena_sprintf, cbm_arena_strndup,
+};
+use crate::php_names::{dotted, is_builtin};
 
 unsafe extern "C" {
-    fn cbm_arena_strndup(
-        arena: *mut c_void,
-        text: *const c_char,
-        len: usize,
-    ) -> *mut c_char;
     fn cbm_ffi_mark_written(address: *const c_void, size: usize);
 }
 

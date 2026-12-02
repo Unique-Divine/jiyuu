@@ -11,26 +11,26 @@ struct FileRun {
 
 #[derive(Clone, Copy)]
 #[cfg_attr(test, derive(Debug, PartialEq, Eq))]
-#[repr(C)]
+#[repr(i32)]
 // Keep the discriminants aligned with incremental_file_phase_t.
 enum Phase {
-    Extract,
-    Registry,
-    Resolve,
-    Definitions,
-    CrossFile,
-    Calls,
-    Usages,
-    Semantic,
-    DocLinks,
-    Tests,
-    DecoratorTags,
-    ConfigLink,
-    Operator,
-    ProjectDocLinks,
-    Similarity,
-    SemanticEdges,
-    Importance,
+    Extract = 0,
+    Registry = 1,
+    Resolve = 2,
+    Definitions = 3,
+    CrossFile = 4,
+    Calls = 5,
+    Usages = 6,
+    Semantic = 7,
+    DocLinks = 8,
+    Tests = 9,
+    DecoratorTags = 10,
+    ConfigLink = 11,
+    Operator = 12,
+    ProjectDocLinks = 13,
+    Similarity = 14,
+    SemanticEdges = 15,
+    Importance = 16,
 }
 
 #[repr(C)]

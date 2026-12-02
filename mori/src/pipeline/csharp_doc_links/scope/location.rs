@@ -3,7 +3,6 @@
 use super::{NONE, Tables};
 use std::{ffi::c_int, slice};
 
-#[repr(C)]
 #[derive(Clone, Copy)]
 pub(in crate::csharp_doc_links) struct Location {
     pub(in crate::csharp_doc_links) region: c_int,

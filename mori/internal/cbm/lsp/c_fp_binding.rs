@@ -5,11 +5,10 @@ use std::ptr;
 
 use crate::c_name_lookup::{NameLookup, cbm_rust_c_resolve_name};
 use crate::ffi_output::{write, written};
-use crate::kotlin_expression_nodes::cbm_scope_contains;
+use crate::native_scope::{Scope, cbm_scope_contains, cbm_scope_lookup_local};
 use crate::native_tree::RawNode;
 use crate::native_type_registry::{Arena, cbm_arena_alloc, cbm_arena_strdup};
 use crate::node_helpers::cbm_node_text;
-use crate::ts_symbols::{Scope, cbm_scope_lookup_local};
 
 /// Matches `CBMCLSPFunctionPointers`. The arena owns the three arrays.
 #[repr(C)]
@@ -205,7 +204,7 @@ unsafe extern "C" fn cbm_rust_c_exact_function_target(
                 return bindings.targets.add(index as usize).read();
             }
         }
-        if cbm_scope_contains(names.scope, name) {
+        if cbm_scope_contains(names.scope.cast(), name) {
             return ptr::null();
         }
         cbm_rust_c_resolve_name(names, name, false)

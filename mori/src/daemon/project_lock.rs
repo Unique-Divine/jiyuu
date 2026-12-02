@@ -334,3 +334,106 @@ unsafe extern "C" fn cbm_project_lock_manager_free(
     }
     status
 }
+
+#[cfg(all(test, feature = "c-backend", unix))]
+mod tests {
+    use super::*;
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+
+    unsafe extern "C" {
+        fn cbm_daemon_ipc_endpoint_new(
+            instance_key: *const c_char,
+            runtime_parent: *const c_char,
+        ) -> *mut Endpoint;
+        fn cbm_daemon_ipc_endpoint_free(endpoint: *mut Endpoint);
+        fn cbm_lock_registry_fail_next_native_release_step_for_test(
+            registry: *mut Registry,
+            handle: c_int,
+            step: c_int,
+        ) -> bool;
+    }
+
+    #[test]
+    fn project_lease_checks_key_limits_and_retains_failed_cleanup() {
+        const BUSY: c_int = 1;
+        const RELEASE_RW: c_int = 1;
+        const RELEASE_UNLOCK: c_int = 1;
+        let path = std::env::temp_dir().join("mori-lease.XXXXXX");
+        let mut template = CString::new(path.as_os_str().as_bytes())
+            .unwrap()
+            .into_bytes_with_nul();
+        // SAFETY: The writable template ends in six Xs and a NUL.
+        let path = unsafe { libc::mkdtemp(template.as_mut_ptr().cast()) };
+        assert!(!path.is_null());
+        // SAFETY: The template remains live, and all endpoint, manager, and
+        // lease handles are acquired and released within this fixture.
+        unsafe {
+            let endpoint =
+                cbm_daemon_ipc_endpoint_new(c"0123456789abcdef".as_ptr(), path);
+            assert!(!endpoint.is_null());
+            let mut owner = cbm_project_lock_manager_new(endpoint);
+            let mut contender = cbm_project_lock_manager_new(endpoint);
+            assert!(!owner.is_null());
+            assert!(!contender.is_null());
+
+            let max = CString::new(vec![b'A'; 4080]).unwrap();
+            let too_long = CString::new(vec![b'A'; 4081]).unwrap();
+            let mut lease = ptr::null_mut();
+            assert_eq!(
+                cbm_project_lock_try_acquire(owner, max.as_ptr(), &mut lease),
+                OK
+            );
+            assert!(!lease.is_null());
+            assert_eq!(cbm_project_lock_lease_release(&mut lease), OK);
+            assert!(lease.is_null());
+            assert_eq!(
+                cbm_project_lock_try_acquire(
+                    owner,
+                    too_long.as_ptr(),
+                    &mut lease
+                ),
+                UNSAFE
+            );
+            assert!(lease.is_null());
+
+            let project = c"sample".as_ptr();
+            assert_eq!(
+                cbm_project_lock_try_acquire(owner, project, ptr::null_mut()),
+                UNSAFE
+            );
+            assert_eq!(
+                cbm_project_lock_try_acquire(owner, project, &mut lease),
+                OK
+            );
+
+            let mut cleanup = ptr::null_mut();
+            assert_eq!(
+                cbm_project_lock_try_acquire(contender, project, &mut cleanup),
+                BUSY
+            );
+            assert!(cleanup.is_null());
+            // The second acquire loses the same project lock, then faults
+            // while releasing its shared project-set lease.
+            assert!(cbm_lock_registry_fail_next_native_release_step_for_test(
+                (*contender).registry,
+                RELEASE_RW,
+                RELEASE_UNLOCK,
+            ));
+            assert_eq!(
+                cbm_project_lock_try_acquire(contender, project, &mut cleanup),
+                IO
+            );
+            assert!(!cleanup.is_null());
+            assert_eq!(cbm_project_lock_lease_release(&mut cleanup), IO);
+            assert!(cleanup.is_null());
+            assert_eq!(cbm_project_lock_lease_release(&mut lease), OK);
+            assert_eq!(cbm_project_lock_manager_free(&mut contender), OK);
+            assert_eq!(cbm_project_lock_manager_free(&mut owner), OK);
+            cbm_daemon_ipc_endpoint_free(endpoint);
+
+            let path =
+                std::ffi::OsStr::from_bytes(CStr::from_ptr(path).to_bytes());
+            std::fs::remove_dir_all(path).unwrap();
+        }
+    }
+}

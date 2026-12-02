@@ -5,14 +5,7 @@ use std::ptr;
 
 use crate::go_eval::native::{Type, cbm_type_named, cbm_type_unknown};
 use crate::kotlin_member_lookup::kt_join_dot;
-
-unsafe extern "C" {
-    fn cbm_arena_strndup(
-        arena: *mut c_void,
-        source: *const c_char,
-        len: usize,
-    ) -> *mut c_char;
-}
+use crate::native_type_registry::cbm_arena_strndup;
 
 fn builtin(name: &[u8]) -> Option<&'static CStr> {
     Some(match name {
@@ -64,7 +57,7 @@ unsafe fn named(
 /// The arena is live. Non-null text, namespace, and module are C strings
 /// and stay live during the call.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_kotlin_signature_parse_type(
+pub(crate) unsafe extern "C" fn cbm_kotlin_signature_parse_type(
     arena: *mut c_void,
     text: *const c_char,
     namespace: *const c_char,
@@ -96,7 +89,8 @@ unsafe extern "C" fn cbm_kotlin_signature_parse_type(
         if start == end {
             return cbm_type_unknown();
         }
-        let clean = cbm_arena_strndup(arena, text.add(start), end - start);
+        let clean =
+            cbm_arena_strndup(arena.cast(), text.add(start), end - start);
         if clean.is_null() {
             return cbm_type_unknown();
         }
@@ -109,7 +103,7 @@ unsafe extern "C" fn cbm_kotlin_signature_parse_type(
 /// Non-null arguments must lend a live arena and C strings. The result is
 /// owned by the arena when the row has a return type.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_kotlin_cross_return_type(
+pub(crate) unsafe extern "C" fn cbm_kotlin_cross_return_type(
     arena: *mut c_void,
     text: *const c_char,
     namespace: *const c_char,
@@ -127,7 +121,7 @@ unsafe extern "C" fn cbm_kotlin_cross_return_type(
         let first = bytes
             .iter()
             .position(|&byte| byte == b'|')
-            .map_or(text, |end| cbm_arena_strndup(arena, text, end));
+            .map_or(text, |end| cbm_arena_strndup(arena.cast(), text, end));
         if first.is_null() {
             return ptr::null();
         }

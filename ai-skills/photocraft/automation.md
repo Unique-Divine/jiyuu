@@ -4,12 +4,20 @@
 
 Use `photocraft-cli mcp` for an MCP client, `photocraft-cli serve` for a persistent JSON-lines session, and the desktop control channel when the task needs the running window. Check `photocraft-cli mcp --help` first: flags and default connection behavior change between releases.
 
-The installed v0.23.1 release starts a headless MCP session with plain `mcp` and does **not** accept `--headless`. Newer source documentation describes `mcp --headless` and a plain `mcp` that can connect to or start the desktop app. Do not assume the source checkout and binary are the same version. For a headless session, follow the installed version's help and documentation.
+PhotoCraft v0.23.1 starts a headless session with plain `mcp` when
+`PHOTOCRAFT_CONTROL_PORT` is unset or empty. A populated port selects
+the desktop bridge. v0.23.1 rejects `mcp --headless`. Current source documents
+that flag and can connect to or start the desktop app with plain `mcp`.
+Check the installed version's help and the matching MCP guide before
+starting a session.
+[v0.23.1 MCP guide](https://github.com/storytold/photocraft/blob/v0.23.1/docs/mcp.md)
+and [current MCP guide](https://github.com/storytold/photocraft/blob/main/docs/mcp.md).
 
-For v0.23.1, this gives an MCP session access to one input directory and one output directory:
+For v0.23.1, this removes the desktop port for the child process and
+grants the headless session access to one input and one output directory:
 
 ```sh
-photocraft-cli mcp \
+env -u PHOTOCRAFT_CONTROL_PORT photocraft-cli mcp \
   --automation-read-root /absolute/path/to/input \
   --automation-write-root /absolute/path/to/output
 ```

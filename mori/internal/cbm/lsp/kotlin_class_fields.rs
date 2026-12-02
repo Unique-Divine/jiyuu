@@ -107,7 +107,7 @@ unsafe fn body_field(
 /// The caller lends a live context and arena. A non-null declaration belongs
 /// to the context's tree. Both lists are null-terminated and arena-owned.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_kotlin_class_fields(
+pub(crate) unsafe extern "C" fn cbm_kotlin_class_fields(
     ctx: *mut KotlinContext,
     arena: *mut Arena,
     declaration: &RawNode,

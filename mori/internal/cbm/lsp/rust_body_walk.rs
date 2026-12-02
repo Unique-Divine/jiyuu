@@ -6,9 +6,8 @@ use std::ptr::null;
 use crate::ffi_output;
 use crate::go_eval::native::{Type, cbm_type_unknown};
 use crate::native_tree::{BorrowedNode as Node, RawNode};
-use crate::native_type_registry::{Arena, TypeRegistry};
+use crate::native_type_registry::{Arena, TypeRegistry, cbm_arena_sprintf};
 use crate::node_helpers::cbm_node_text;
-use crate::php_names::cbm_arena_sprintf;
 use crate::php_scopes::cbm_scope_push;
 use crate::rust_call_output::{
     cbm_rust_emit_resolved, cbm_rust_ensure_macro_carrier,
@@ -17,7 +16,6 @@ use crate::rust_call_output::{
 use crate::rust_expr_calls::dereference;
 use crate::rust_macro_expand::{
     cbm_rust_expand_user_macro, cbm_rust_resolve_macro_args,
-    cbm_rust_walk_macro_tokens,
 };
 use crate::rust_macro_rules::cbm_rust_visible_macro_definition;
 use crate::rust_operator::{
@@ -47,7 +45,6 @@ struct BodyView {
     emit_end: *mut u32,
     macro_origin: *mut u32,
     macro_origin_valid: *mut bool,
-    inject_calls: *const c_int,
 }
 
 unsafe extern "C" {
@@ -185,7 +182,6 @@ impl Body {
                     ty,
                     method,
                     ffi_node(&node),
-                    *self.view.inject_calls,
                 );
             }
         }
@@ -229,9 +225,6 @@ impl Body {
                         self.known_macro(node, name);
                     }
                 }
-            }
-            if let Some(args) = node.field(c"arguments") {
-                cbm_rust_walk_macro_tokens(self.ctx, ffi_node(&args));
             }
             ffi_output::write(self.view.macro_origin, previous_origin.0);
             ffi_output::write(self.view.macro_origin_valid, previous_origin.1);
@@ -462,8 +455,10 @@ impl Body {
                 b"closure_expression" => self.closure(node),
                 _ => {}
             }
-            for child in node.children() {
-                self.walk(child);
+            if node.child_count() != 0 {
+                for child in node.children() {
+                    self.walk(child);
+                }
             }
             if push_scope {
                 ffi_output::write(self.view.scope, previous_scope);

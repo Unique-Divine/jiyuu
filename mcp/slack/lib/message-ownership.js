@@ -124,7 +124,7 @@ export function invalidArgument(field, message) {
  * and expected_text. Returns null when they are valid, otherwise an MCP
  * error result. Runs before any Slack call.
  */
-export function validateTargetArgs(args) {
+export function validateTargetArgs(args, { requireExpectedText = true } = {}) {
   const input = args && typeof args === "object" ? args : {};
   const { channel_id: channelId, timestamp, expected_text: expectedText } = input;
   if (typeof channelId !== "string" || !SLACK_CONVERSATION_ID_PATTERN.test(channelId)) {
@@ -133,7 +133,7 @@ export function validateTargetArgs(args) {
   if (typeof timestamp !== "string" || !SLACK_TS_PATTERN.test(timestamp)) {
     return invalidArgument("timestamp", "timestamp must be a Slack message timestamp such as \"1767368030.607599\".");
   }
-  if (typeof expectedText !== "string") {
+  if (requireExpectedText && typeof expectedText !== "string") {
     return invalidArgument("expected_text", "expected_text must be the message's current text, as read from Slack.");
   }
   return null;

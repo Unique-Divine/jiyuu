@@ -262,8 +262,13 @@ unsafe extern "C" fn cbm_rust_tiered_profiles(
         };
 
         for tier in TIERS {
+            let slug = cbm_graph_tier_slug(tier);
+            if slug.is_null() {
+                error(path_op, profiles.verify_path);
+                continue;
+            }
             let mut path_buffer = [0; PATH_CAPACITY];
-            let slug = CStr::from_ptr(cbm_graph_tier_slug(tier));
+            let slug = CStr::from_ptr(slug);
             let Some(path) =
                 sibling_path(verify, slug.to_bytes(), &mut path_buffer)
             else {

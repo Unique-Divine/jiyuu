@@ -8,9 +8,9 @@ use crate::go_eval::native::{Type, cbm_type_named};
 use crate::native_tree::{BorrowedNode as Node, RawNode};
 use crate::native_type_registry::{
     Arena, RegisteredFunc, RegisteredType, TypeRegistry, cbm_arena_alloc,
+    cbm_arena_sprintf,
 };
 use crate::node_helpers::cbm_node_text;
-use crate::php_names::cbm_arena_sprintf;
 use crate::rust_derive_methods::cbm_rust_register_derive_methods;
 use crate::rust_expr_calls::{cbm_rust_expr_function, is_self};
 use crate::rust_local_defs::{
@@ -38,6 +38,7 @@ struct Refine {
     traits: *const TraitIndex,
     first_rows: *mut c_void,
     relation_count: c_int,
+    source_len: c_int,
 }
 
 #[repr(C)]
@@ -349,11 +350,7 @@ impl Refine {
 
 /// # Safety
 /// The AST, build storage, arena and registry must belong to the same file.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_refine_local_fields(
-    file: &Refine,
-    root: &RawNode,
-) {
+unsafe fn cbm_rust_refine_local_fields(file: &Refine, root: &RawNode) {
     if root.is_null() {
         return;
     }
@@ -404,11 +401,7 @@ unsafe extern "C" fn cbm_rust_refine_local_fields(
 
 /// # Safety
 /// The AST, build storage, arena and registry must belong to the same file.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_refine_local_methods(
-    file: &Refine,
-    root: &RawNode,
-) {
+unsafe fn cbm_rust_refine_local_methods(file: &Refine, root: &RawNode) {
     if root.is_null() {
         return;
     }
@@ -454,8 +447,7 @@ unsafe extern "C" fn cbm_rust_refine_local_methods(
 
 /// # Safety
 /// The native extraction rows and registry must stay live through registration.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_refine_local_relations(file: &Refine) {
+unsafe fn cbm_rust_refine_local_relations(file: &Refine) {
     // SAFETY: Relations borrow the current file's arena, registry and trait names.
     unsafe {
         for index in 0..file.relation_count {

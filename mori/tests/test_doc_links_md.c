@@ -2,7 +2,7 @@
  * test_doc_links_md.c — Markdown documents -> MENTIONS edges.
  *
  * Extraction (doclink_md.c: which text is a reference, its family, line and
- * section), the span classifier, the resolver (doc_links_md.c: paths, ranges,
+ * section), the span classifier, the resolver (paths, ranges,
  * members, qualified names, the unresolved reasons, what is no reference at
  * all), back navigation, and incremental == full. Pipeline tests index a real
  * fixture through cbm_pipeline_run (helpers: test_doc_mentions_helpers.h).
@@ -25,16 +25,16 @@
 
 /* docs/guide.md, line by line (the line numbers are asserted below). */
 static const char MD_GUIDE[] =
-    "Intro names `pkg/config.go` before any heading.\n"      /* 1 */
-    "\n"                                                     /* 2 */
-    "# Guide\n"                                              /* 3 */
-    "\n"                                                     /* 4 */
-    "See [the config](../pkg/config.go) and [routing][r].\n" /* 5 */
-    "\n"                                                     /* 6 */
-    "[r]: ../app/routing.py\n"                               /* 7 */
-    "\n"                                                     /* 8 */
-    "## Paths\n"                                             /* 9 */
-    "\n"                                                     /* 10 */
+    "Intro names `pkg/config.go` before any heading.\n"        /* 1 */
+    "\n"                                                       /* 2 */
+    "# Guide\n"                                                /* 3 */
+    "\n"                                                       /* 4 */
+    "[\\[The config\\]](../pkg/config.go) and [routing][r].\n" /* 5 */
+    "\n"                                                       /* 6 */
+    "[r]: ../app/routing.py\n"                                 /* 7 */
+    "\n"                                                       /* 8 */
+    "## Paths\n"                                               /* 9 */
+    "\n"                                                       /* 10 */
     "Range `app/routing.py#L4-L5`, span `app/routing.py:1-9`, bare "
     "app/applications.py.\n" /* 11 */
     "Dir `app/middleware/`, route `/docs`, ![x](img/a.png) and "
@@ -158,6 +158,51 @@ TEST(doc_links_md_extract_tokens) {
     ASSERT_NOT_NULL(t);
     ASSERT_EQ(t->line, 23);
     cbm_free_result(r);
+    PASS();
+}
+
+TEST(doc_links_md_escaped_brackets_keep_coverage) {
+    const char *local_links[] = {
+        "# Guide\n\n[\\[Sample link\\]](example.py)\n",
+        "# Guide\n\n[Sample link\\]](example.py)\n",
+        "# Guide\n\n[\\[Sample link](example.py)\n",
+        "# Guide\n\n[\\[Sample link\\]](example.py \"quoted title\")\n",
+    };
+    for (size_t i = 0; i < sizeof(local_links) / sizeof(local_links[0]); i++) {
+        CBMFileResult *r = dm_extract(local_links[i], CBM_LANG_MARKDOWN, "guide.md");
+        ASSERT_NOT_NULL(r);
+        ASSERT_FALSE(r->parse_incomplete);
+        ASSERT_FALSE(r->parse_unusable);
+        ASSERT_FALSE(r->doc_links.failed);
+        const CBMDocLink *link = md_token(r, "example.py");
+        ASSERT_NOT_NULL(link);
+        ASSERT_EQ(link->syntax, CBM_DOCLINK_MD_LINK);
+        ASSERT_EQ(link->line, 3);
+        ASSERT_TRUE(md_ends_with(link->source_qn, "Guide"));
+        cbm_free_result(r);
+    }
+
+    CBMFileResult *r = dm_extract("# Guide\n\n[\\[Sample link\\]](https://example.com)\n",
+                                  CBM_LANG_MARKDOWN, "guide.md");
+    ASSERT_NOT_NULL(r);
+    ASSERT_FALSE(r->parse_incomplete);
+    ASSERT_NULL(md_token(r, "https://example.com"));
+    cbm_free_result(r);
+
+    const char *invalid_links[] = {
+        "# Guide\n\n[\\[Sample link\\]](example.py\n",
+        "# Guide\n\n[\\[Sample link\\]](example.py\\)\n",
+        "# Guide\n\n[\\[Sample link\\]](outer(example.py)\n",
+        "# Guide\n\n[\\[Sample link\\]](example.py \"text with )\"\n",
+        "# Guide\n\n[\\[Sample link\\]](example.py invalid title)\n",
+        "# Guide\n\n[\\[Sample link\\]](example.py \"title\" trailing)\n",
+    };
+    for (size_t i = 0; i < sizeof(invalid_links) / sizeof(invalid_links[0]); i++) {
+        r = dm_extract(invalid_links[i], CBM_LANG_MARKDOWN, "guide.md");
+        ASSERT_NOT_NULL(r);
+        ASSERT_TRUE(r->parse_incomplete);
+        cbm_free_result(r);
+    }
     PASS();
 }
 
@@ -1567,9 +1612,147 @@ TEST(doc_links_md_name_scope_rules) {
     PASS();
 }
 
+/* The repeated target checks which line and fragment win when mentions merge. */
+TEST(doc_links_md_resolver_repository) {
+    char tmp[] = "/tmp/cbm_dlmd_parity_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    md_write_fixture(tmp);
+    th_write_file(TH_PATH(tmp, "docs/empty.md"), "");
+    th_write_file(TH_PATH(tmp, "docs/parity.md"),
+                  "# Parity\n"
+                  "[config]: ../pkg/config.go#L1\n"
+                  "[one][config]\n"
+                  "[two](/pkg/config.go)\n"
+                  "[three](<../pkg/./conf%69g.go?raw=1>)\n"
+                  "\n"
+                  "[missing](../pkg/first.go)\n"
+                  "[missing](../pkg/second.go)\n"
+                  "[anchor](#parity) and [self](parity.md#parity)\n"
+                  "\n"
+                  "```md\n"
+                  "[fenced](../pkg/fenced.go)\n"
+                  "```\n");
+
+    char db[512];
+    snprintf(db, sizeof(db), "%s/md.db", tmp);
+    ASSERT_EQ(dm_index(tmp, db, NULL), 0);
+
+    char props[256];
+    ASSERT_EQ(md_edge(db, "Parity", "config.go.__file__", props, sizeof(props)), 1);
+    ASSERT_NOT_NULL(strstr(props, "\"line\":2"));
+    ASSERT_NOT_NULL(strstr(props, "\"count\":3"));
+    ASSERT_NOT_NULL(strstr(props, "\"target_lines\":[1,1]"));
+    ASSERT_EQ(dm_count(db, "SELECT COUNT(*) FROM doc_link_unresolved "
+                                "WHERE rel_path = 'docs/parity.md'"),
+              2);
+    ASSERT_EQ(dm_count(db, "SELECT COUNT(*) FROM doc_link_unresolved a "
+                                "JOIN doc_link_unresolved b ON a.rowid < b.rowid "
+                                "WHERE a.rel_path = 'docs/parity.md' AND b.rel_path = a.rel_path "
+                                "AND a.raw = '../pkg/first.go' AND b.raw = '../pkg/second.go' "
+                                "AND a.reason = 'missing' AND b.reason = 'missing'"),
+              1);
+    th_cleanup(tmp);
+    PASS();
+}
+
+TEST(doc_links_md_resolver_bounds) {
+    cbm_gbuf_t *graph = cbm_gbuf_new("p", ".");
+    ASSERT_NOT_NULL(graph);
+    ASSERT_GT(cbm_gbuf_upsert_node(graph, "Folder", "src", "p.src", "src", 0, 0, NULL), 0);
+    const cbm_pipeline_ctx_t ctx = {.project_name = "p"};
+    const cbm_doclink_file_t files[] = {{"docs/guide.md", NULL, 0}, {"base.md", NULL, -1}};
+    const cbm_doclink_build_in_t in = {
+        .ctx = &ctx, .graph = graph, .files = files, .file_count = 2, .run_file_count = 2,
+    };
+    void *index = cbm_doclink_md_resolver.build(&in);
+    ASSERT_NOT_NULL(index);
+
+    /* The first component + slash + three-byte basename must fit in the
+     * normalized buffer. The raw path form has its own earlier limit. */
+    char at_limit[1024];
+    char excess[1025];
+    memset(at_limit, 'a', sizeof(at_limit));
+    memset(excess, 'a', sizeof(excess));
+    memcpy(at_limit + sizeof(at_limit) - 5, "/x.c", 5);
+    memcpy(excess + sizeof(excess) - 5, "/x.c", 5);
+    char span_limit[152];
+    memset(span_limit, 'a', sizeof(span_limit));
+    memcpy(span_limit + 147, "/x.c", 5);
+
+    const struct {
+        const char *raw;
+        int syntax;
+        int file;
+        cbm_doclink_kind_t kind;
+        int reason;
+    } cases[] = {
+        {NULL, CBM_DOCLINK_MD_LINK, 0, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_UNPARSEABLE},
+        {"", CBM_DOCLINK_MD_LINK, 0, CBM_DOCLINK_LOCAL, 0},
+        {"", CBM_DOCLINK_MD_PATH, 0, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_UNPARSEABLE},
+        {"../src/x.c", CBM_DOCLINK_MD_LINK, -1, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_UNPARSEABLE},
+        {"../src/x.c", CBM_DOCLINK_MD_LINK, 1, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_UNPARSEABLE},
+        {"../src/x.c", CBM_DOCLINK_MD_LINK, 2, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_UNPARSEABLE},
+        {"../src/x.c", CBM_DOCLINK_MD_LINK, 0, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_MISSING},
+        {"../../src/x.c", CBM_DOCLINK_MD_LINK, 0, CBM_DOCLINK_LOCAL, 0},
+        {"#L2", CBM_DOCLINK_MD_LINK, 0, CBM_DOCLINK_LOCAL, 0},
+        {"/src", CBM_DOCLINK_MD_CODE_PATH, 0, CBM_DOCLINK_LOCAL, 0},
+        {at_limit, CBM_DOCLINK_MD_PATH, 0, CBM_DOCLINK_LOCAL, 0},
+        {excess, CBM_DOCLINK_MD_PATH, 0, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_UNPARSEABLE},
+        {excess, CBM_DOCLINK_MD_LINK, 0, CBM_DOCLINK_LOCAL, 0},
+        {span_limit, CBM_DOCLINK_MD_CODE_PATH, 0, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_UNPARSEABLE},
+        {span_limit + 1, CBM_DOCLINK_MD_CODE_PATH, 0, CBM_DOCLINK_LOCAL, 0},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        CBMDocLink link = {.raw = cases[i].raw, .syntax = cases[i].syntax};
+        cbm_doclink_outcome_t actual = {.kind = CBM_DOCLINK_UNRESOLVED};
+        cbm_doclink_md_resolver.resolve(index, NULL, cases[i].file, &link, graph, &actual);
+        ASSERT_EQ(actual.kind, cases[i].kind);
+        ASSERT_EQ(actual.reason, cases[i].reason);
+        ASSERT_NULL(actual.target);
+    }
+    cbm_doclink_md_resolver.destroy(index);
+    cbm_gbuf_free(graph);
+    PASS();
+}
+
+TEST(doc_links_md_resolver_shared_helpers) {
+    static const char source[] = "# header\nclass Widget:\n    @cached\n    def inner(self):\n"
+                                 "        return 1\n";
+    const char *path = "src/widget.py";
+    cbm_gbuf_t *graph = cbm_gbuf_new("p", ".");
+    ASSERT_NOT_NULL(graph);
+    int64_t id = cbm_gbuf_upsert_node(graph, "Class", "Widget", "p.widget.Widget", path, 2, 5, NULL);
+    int64_t inner = cbm_gbuf_upsert_node(graph, "Method", "inner", "p.widget.Widget.inner",
+                                         path, 4, 5, NULL);
+    int64_t folder = cbm_gbuf_upsert_node(graph, "Folder", "src", "p.src", "src", 0, 0, NULL);
+    ASSERT_GT(id, 0);
+    ASSERT_GT(inner, 0);
+    ASSERT_GT(folder, 0);
+    const cbm_pipeline_ctx_t ctx = {.project_name = "p"};
+    const cbm_doclink_build_in_t in = {.ctx = &ctx, .graph = graph};
+    void *index = cbm_doclink_md_resolver.build(&in);
+    ASSERT_NOT_NULL(index);
+
+    const cbm_gbuf_node_t *node = cbm_doclink_md_region(index, path, source, sizeof(source) - 1, 3, 5);
+    ASSERT(node == cbm_gbuf_find_by_id(graph, inner));
+    node = cbm_doclink_md_region(index, path, source, sizeof(source) - 1, 1, UINT32_MAX);
+    ASSERT(node == cbm_gbuf_find_by_id(graph, id));
+    node = cbm_doclink_md_segment(index, path, 0, 0, "Widget::inner()");
+    ASSERT(node == cbm_gbuf_find_by_id(graph, inner));
+    node = cbm_doclink_md_folder(index, "src");
+    ASSERT(node == cbm_gbuf_find_by_id(graph, folder));
+    ASSERT_TRUE(cbm_doclink_md_test_path("src/integration-tests/Test.kt"));
+    ASSERT_FALSE(cbm_doclink_md_test_path(path));
+
+    cbm_doclink_md_resolver.destroy(index);
+    cbm_gbuf_free(graph);
+    PASS();
+}
+
 SUITE(doc_links_md) {
     dm_ship_held_families();
     RUN_TEST(doc_links_md_extract_tokens);
+    RUN_TEST(doc_links_md_escaped_brackets_keep_coverage);
     RUN_TEST(doc_links_md_repeated_headings);
     RUN_TEST(doc_links_md_repeated_bare_name_priority);
     RUN_TEST(doc_links_md_heading_suffix_reservations);
@@ -1586,6 +1769,9 @@ SUITE(doc_links_md) {
     RUN_TEST(doc_links_md_repeated_heading_name_collision_issue2586);
     RUN_TEST(doc_links_md_classify_span);
     RUN_TEST(doc_links_md_resolve);
+    RUN_TEST(doc_links_md_resolver_repository);
+    RUN_TEST(doc_links_md_resolver_bounds);
+    RUN_TEST(doc_links_md_resolver_shared_helpers);
     RUN_TEST(doc_links_md_member_not_defined_issue2587);
     RUN_TEST(doc_links_md_member_written_issue2587);
     RUN_TEST(doc_links_md_incremental);

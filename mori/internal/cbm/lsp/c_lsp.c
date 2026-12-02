@@ -7,12 +7,6 @@
 #include <stdlib.h>
 #include <ctype.h>
 
-/* Safe kind accessor — returns CBM_TYPE_UNKNOWN for NULL types.
- * Prevents SEGV in c_eval_expr_type_inner on unusual C++ AST shapes. */
-static inline CBMTypeKind safe_kind(const CBMType *t) {
-    return t ? t->kind : CBM_TYPE_UNKNOWN;
-}
-
 #ifdef CBM_ENABLE_TEST_SEAMS
 static _Thread_local int c_test_memo_allocations_left = -1;
 static _Thread_local bool c_test_depth_failure;
@@ -67,6 +61,7 @@ static bool c_process_configured_test_body(CLSPContext *ctx, TSNode scope);
 static void c_process_namespace(CLSPContext *ctx, TSNode ns_node);
 static void c_process_class(CLSPContext *ctx, TSNode class_node);
 static void c_process_body_child(CLSPContext *ctx, TSNode child);
+static const CBMType *c_eval_type_expression(CLSPContext *ctx, const TSNode *node);
 static const char *type_to_qn(const CBMType *t);
 const CBMType *c_simplify_type(CLSPContext *ctx, const CBMType *t, bool unwrap_pointer);
 const CBMType *c_eval_expr_type(CLSPContext *ctx, TSNode node);
@@ -75,22 +70,7 @@ const CBMType *c_eval_expr_type(CLSPContext *ctx, TSNode node);
 extern const TSLanguage *tree_sitter_c(void);
 extern const TSLanguage *tree_sitter_cpp(void);
 
-// --- Smart pointer names for deref ---
-// Checks suffix: "std.shared_ptr", "test.main.std.shared_ptr" both match
-static bool is_smart_ptr(const char *name) {
-    if (!name)
-        return false;
-    // Extract short name after last dot (or use full name)
-    const char *short_name = strrchr(name, '.');
-    short_name = short_name ? short_name + 1 : name;
-    // Check if the short name is a smart pointer type AND the QN contains "std"
-    if (strcmp(short_name, "unique_ptr") == 0 || strcmp(short_name, "shared_ptr") == 0 ||
-        strcmp(short_name, "weak_ptr") == 0 || strcmp(short_name, "auto_ptr") == 0 ||
-        strcmp(short_name, "scoped_ptr") == 0) {
-        return strstr(name, "std") != NULL || strstr(name, "boost") != NULL;
-    }
-    return false;
-}
+extern bool cbm_rust_c_is_smart_ptr(const char *name);
 
 // --- Helper: get node text ---
 static char *c_node_text(CLSPContext *ctx, TSNode node) {
@@ -306,113 +286,46 @@ static void c_add_pending_template_call(CLSPContext *ctx, const char *func_qn,
     ctx->pending_template_calls[i].arg_count = arg_count;
 }
 
-// Resolve pending template calls for a function being called with known arg types.
-// Deduces type params from call-site args and resolves stored method calls.
+typedef struct {
+    CLSPContext *native;
+    const void *pending;
+    int pending_count;
+    const char **enclosing_func;
+    void (*emit)(CLSPContext *, const char *, const char *, float);
+} CLSPTemplateReplay;
+
+extern void cbm_rust_c_resolve_pending_template_calls(const CLSPTemplateReplay *,
+                                                        const CBMRegisteredFunc *,
+                                                        const CBMType *const *, int);
+extern const CBMType **cbm_rust_c_extract_call_arg_types(
+    CLSPContext *, CBMArena *, const CBMType *(*)(CLSPContext *, const TSNode *), TSNode, int *);
+
 static void c_resolve_pending_template_calls(CLSPContext *ctx, const CBMRegisteredFunc *callee,
-                                             const CBMType **call_arg_types, int call_arg_count) {
-    if (!callee || !callee->type_param_names || !call_arg_types)
-        return;
-
-    // Build type param → concrete type mapping from call-site arguments
-    const char **tpn = callee->type_param_names;
-    const CBMType *param_map[8] = {0};
-    int tpn_count = 0;
-    while (tpn[tpn_count] && tpn_count < 8)
-        tpn_count++;
-
-    // Match call arg types against function param types to deduce type params.
-    // The call site may contain more arguments than the parsed function signature
-    // knows about (invalid code, macros, variadic calls, or parser recovery).  The
-    // signature arrays are NULL-terminated, so never index past the sentinel.
-    if (callee->signature && callee->signature->kind == CBM_TYPE_FUNC &&
-        callee->signature->data.func.param_types) {
-        int formal_count = 0;
-        while (callee->signature->data.func.param_types[formal_count])
-            formal_count++;
-        int limit = call_arg_count < formal_count ? call_arg_count : formal_count;
-        for (int i = 0; i < limit; i++) {
-            const CBMType *formal = callee->signature->data.func.param_types[i];
-            if (!formal || !call_arg_types[i])
-                continue;
-            // Unwrap references/pointers
-            while (formal &&
-                   (formal->kind == CBM_TYPE_REFERENCE || formal->kind == CBM_TYPE_RVALUE_REF ||
-                    formal->kind == CBM_TYPE_POINTER)) {
-                formal = (formal->kind == CBM_TYPE_POINTER) ? formal->data.pointer.elem
-                                                            : formal->data.reference.elem;
-            }
-            if (formal && formal->kind == CBM_TYPE_TYPE_PARAM) {
-                for (int j = 0; j < tpn_count; j++) {
-                    if (strcmp(tpn[j], formal->data.type_param.name) == 0) {
-                        const CBMType *arg = call_arg_types[i];
-                        arg = c_simplify_type(ctx, arg, false);
-                        param_map[j] = arg;
-                    }
-                }
-            }
-        }
-    }
-
-    // Resolve pending calls for this function — emit with template func as caller
-    const char *saved_func_qn = ctx->enclosing_func_qn;
-    ctx->enclosing_func_qn = callee->qualified_name;
-    for (int i = 0; i < ctx->pending_tc_count; i++) {
-        if (!ctx->pending_template_calls[i].func_qn || !ctx->pending_template_calls[i].type_param ||
-            !ctx->pending_template_calls[i].method_name)
-            continue;
-        if (strcmp(ctx->pending_template_calls[i].func_qn, callee->qualified_name) != 0)
-            continue;
-        const char *tp = ctx->pending_template_calls[i].type_param;
-        const char *method = ctx->pending_template_calls[i].method_name;
-
-        // Find which type param this is
-        for (int j = 0; j < tpn_count; j++) {
-            if (strcmp(tpn[j], tp) != 0 || !param_map[j])
-                continue;
-            const char *concrete_qn = type_to_qn(param_map[j]);
-            if (!concrete_qn)
-                continue;
-            // Look up the method on the concrete type
-            const CBMRegisteredFunc *m = c_lookup_member(ctx, concrete_qn, method);
-            if (m) {
-                c_emit_resolved_call(ctx, m->qualified_name, "lsp_template_instantiation", 0.90f);
-            }
-            break;
-        }
-    }
-    ctx->enclosing_func_qn = saved_func_qn;
+                                              const CBMType **args, int arg_count) {
+    const CLSPTemplateReplay view = {ctx, ctx->pending_template_calls, ctx->pending_tc_count,
+                                      &ctx->enclosing_func_qn, c_emit_resolved_call};
+    cbm_rust_c_resolve_pending_template_calls(&view, callee, args, arg_count);
 }
 
-// --- Helper: extract call argument types for overload scoring ---
-static const CBMType **c_extract_call_arg_types(CLSPContext *ctx, TSNode call_node,
-                                                int *out_count) {
-    TSNode args = ts_node_child_by_field_name(call_node, "arguments", 9);
-    if (ts_node_is_null(args)) {
-        *out_count = 0;
-        return NULL;
-    }
-    uint32_t nc = ts_node_named_child_count(args);
-    if (nc == 0) {
-        *out_count = 0;
-        return NULL;
-    }
-    const CBMType **types =
-        (const CBMType **)cbm_arena_alloc(ctx->arena, (nc + 1) * sizeof(const CBMType *));
-    if (!types) {
-        *out_count = 0;
-        return NULL;
-    }
-    int count = 0;
-    for (uint32_t i = 0; i < nc; i++) {
-        TSNode child = ts_node_named_child(args, i);
-        if (!ts_node_is_null(child)) {
-            types[count++] = c_eval_expr_type(ctx, child);
-        }
-    }
-    types[count] = NULL;
-    *out_count = count;
-    return types;
+static const CBMType **c_extract_call_arg_types(CLSPContext *ctx, TSNode call, int *count) {
+    return cbm_rust_c_extract_call_arg_types(ctx, ctx->arena, c_eval_type_expression, call, count);
 }
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+void cbm_c_lsp_test_add_pending_template_call(CLSPContext *ctx, const char *caller,
+                                               const char *param, const char *method) {
+    c_add_pending_template_call(ctx, caller, param, method, 0);
+}
+
+const CBMType **cbm_c_lsp_test_call_argument_types(CLSPContext *ctx, TSNode call, int *count) {
+    return c_extract_call_arg_types(ctx, call, count);
+}
+
+void cbm_c_lsp_test_resolve_pending_template_calls(CLSPContext *ctx, const CBMRegisteredFunc *func,
+                                                    const CBMType **args, int count) {
+    c_resolve_pending_template_calls(ctx, func, args, count);
+}
+#endif
 
 // --- Helper: parse template parameter defaults ---
 static void c_parse_template_params(CLSPContext *ctx, TSNode template_decl) {
@@ -662,8 +575,8 @@ typedef struct {
 
 extern const CBMType *cbm_rust_c_resolve_type_name(const CLSPTypeNameLookup *, const char *);
 
-static const CBMType *c_resolve_name_to_type(CLSPContext *ctx, const char *name) {
-    const CLSPTypeNameLookup lookup = {
+static CLSPTypeNameLookup c_type_name_lookup_view(const CLSPContext *ctx) {
+    return (CLSPTypeNameLookup){
         .names = c_name_lookup_view(ctx),
         .template_param_names = ctx->template_param_names,
         .template_param_defaults = ctx->template_param_defaults,
@@ -671,6 +584,10 @@ static const CBMType *c_resolve_name_to_type(CLSPContext *ctx, const char *name)
         .in_template = ctx->in_template,
         .cpp_mode = ctx->cpp_mode,
     };
+}
+
+static const CBMType *c_resolve_name_to_type(CLSPContext *ctx, const char *name) {
+    const CLSPTypeNameLookup lookup = c_type_name_lookup_view(ctx);
     return cbm_rust_c_resolve_type_name(&lookup, name);
 }
 
@@ -691,433 +608,69 @@ const char *cbm_c_lsp_test_resolve_scope_class(CLSPContext *ctx, const char *nam
 static const CBMRegisteredFunc *c_lookup_scope_member(CLSPContext *ctx, const char *class_qn,
                                                       const char *member_name);
 
-// ============================================================================
-// c_parse_type_node: AST type node -> CBMType
-// ============================================================================
+typedef struct {
+    CLSPContext *native;
+    CBMArena *arena;
+    const CBMTypeRegistry *registry;
+    const char *source;
+    const char *module;
+    const char *namespace_qn;
+    const char *(*namespace_alias)(CLSPContext *, const char *);
+    const CBMType *(*parse_argument)(CLSPContext *, const TSNode *);
+} CLSPTemplateTypeParser;
+
+static const CBMType *c_parse_type_child(CLSPContext *ctx, const TSNode *node) {
+    return c_parse_type_node(ctx, *node);
+}
+
+static CLSPTemplateTypeParser c_template_type_parser(CLSPContext *ctx) {
+    return (CLSPTemplateTypeParser){
+        .native = ctx,
+        .arena = ctx->arena,
+        .registry = ctx->registry,
+        .source = ctx->source,
+        .module = ctx->module_qn,
+        .namespace_qn = ctx->current_namespace,
+        .namespace_alias = c_resolve_ns_alias,
+        .parse_argument = c_parse_type_child,
+    };
+}
+
+typedef struct {
+    CLSPTemplateTypeParser template_parser;
+    CLSPTypeNameLookup names;
+    const CBMType *(*evaluate)(CLSPContext *, const TSNode *);
+    const CBMType *(*anonymous_struct)(CBMArena *);
+} CLSPTypeAstParser;
+
+extern const CBMType *cbm_rust_c_parse_type_node(const CLSPTypeAstParser *, TSNode);
+extern const CBMType *cbm_rust_c_parse_declaration_type(const CLSPTypeAstParser *, TSNode);
+
+static const CBMType *c_eval_type_expression(CLSPContext *ctx, const TSNode *node) {
+    return c_eval_expr_type(ctx, *node);
+}
+
+static const CBMType *c_anonymous_struct_type(CBMArena *arena) {
+    CBMType *type = cbm_arena_alloc(arena, sizeof(CBMType));
+    memset(type, 0, sizeof(*type));
+    type->kind = CBM_TYPE_STRUCT;
+    return type;
+}
+
+static CLSPTypeAstParser c_type_ast_parser(CLSPContext *ctx) {
+    return (CLSPTypeAstParser){
+        .template_parser = c_template_type_parser(ctx),
+        .names = c_type_name_lookup_view(ctx),
+        .evaluate = c_eval_type_expression,
+        .anonymous_struct = c_anonymous_struct_type,
+    };
+}
 
 const CBMType *c_parse_type_node(CLSPContext *ctx, TSNode node) {
     if (ts_node_is_null(node))
         return cbm_type_unknown();
-    const char *kind = ts_node_type(node);
-
-    // primitive_type: int, double, char, void, bool
-    if (strcmp(kind, "primitive_type") == 0) {
-        char *name = c_node_text(ctx, node);
-        return name ? cbm_type_builtin(ctx->arena, name) : cbm_type_unknown();
-    }
-
-    // sized_type_specifier: unsigned int, long long, etc.
-    if (strcmp(kind, "sized_type_specifier") == 0) {
-        char *name = c_node_text(ctx, node);
-        return name ? cbm_type_builtin(ctx->arena, name) : cbm_type_unknown();
-    }
-
-    // type_identifier: Foo, MyClass
-    if (strcmp(kind, "type_identifier") == 0) {
-        char *name = c_node_text(ctx, node);
-        if (!name)
-            return cbm_type_unknown();
-        return c_resolve_name_to_type(ctx, name);
-    }
-
-    // qualified_identifier: std::vector, ns::Foo
-    if (strcmp(kind, "qualified_identifier") == 0 || strcmp(kind, "scoped_type_identifier") == 0) {
-        // Check if name field is a template_type (e.g., std::vector<Widget>)
-        // If so, build scoped QN prefix and delegate to template_type handler
-        TSNode name_child = ts_node_child_by_field_name(node, "name", 4);
-        if (!ts_node_is_null(name_child) &&
-            strcmp(ts_node_type(name_child), "template_type") == 0) {
-            // Build scope prefix from scope chain
-            TSNode scope_node = ts_node_child_by_field_name(node, "scope", 5);
-            char *scope_text = NULL;
-            if (!ts_node_is_null(scope_node)) {
-                scope_text = c_node_text(ctx, scope_node);
-                if (scope_text) {
-                    const char *alias_qn = c_resolve_ns_alias(ctx, scope_text);
-                    if (alias_qn)
-                        scope_text = (char *)alias_qn;
-                }
-            }
-            // Parse the template_type's own name
-            TSNode tmpl_name = ts_node_child_by_field_name(name_child, "name", 4);
-            TSNode tmpl_args = ts_node_child_by_field_name(name_child, "arguments", 9);
-            char *tmpl_name_text = NULL;
-            if (!ts_node_is_null(tmpl_name))
-                tmpl_name_text = c_node_text(ctx, tmpl_name);
-            if (!tmpl_name_text)
-                return cbm_type_unknown();
-
-            // Build full QN: scope.template_name
-            const char *template_qn;
-            if (scope_text) {
-                const char *scoped =
-                    cbm_arena_sprintf(ctx->arena, "%s::%s", scope_text, tmpl_name_text);
-                template_qn = c_build_qn(ctx, scoped);
-            } else {
-                template_qn = c_build_qn(ctx, tmpl_name_text);
-            }
-
-            // Resolve against registry
-            const CBMRegisteredType *trt = cbm_registry_lookup_type(ctx->registry, template_qn);
-            if (!trt && ctx->module_qn) {
-                const char *mod_qn =
-                    cbm_arena_sprintf(ctx->arena, "%s.%s", ctx->module_qn, template_qn);
-                trt = cbm_registry_lookup_type(ctx->registry, mod_qn);
-                if (trt)
-                    template_qn = mod_qn;
-            }
-
-            // Parse template arguments
-            const CBMType *targs[16] = {
-                NULL}; /* zero-fill: cbm_type_substitute requires NULL-terminated args
-                          (uninitialized tail bound T to stack garbage -> corrupt type graph,
-                          bitcoin serialize.h) */
-            int targ_count = 0;
-            if (!ts_node_is_null(tmpl_args)) {
-                uint32_t nc = ts_node_named_child_count(tmpl_args);
-                for (uint32_t i = 0; i < nc && targ_count < 15; i++) {
-                    TSNode arg = ts_node_named_child(tmpl_args, i);
-                    if (ts_node_is_null(arg))
-                        continue;
-                    const char *ak = ts_node_type(arg);
-                    if (strcmp(ak, "type_descriptor") == 0) {
-                        if (ts_node_named_child_count(arg) > 0)
-                            targs[targ_count++] =
-                                c_parse_type_node(ctx, ts_node_named_child(arg, 0));
-                    } else {
-                        targs[targ_count++] = c_parse_type_node(ctx, arg);
-                    }
-                }
-            }
-
-            if (targ_count > 0)
-                return cbm_type_template(ctx->arena, template_qn, targs, targ_count);
-            return cbm_type_named(ctx->arena, template_qn);
-        }
-
-        char *text = c_node_text(ctx, node);
-        if (!text)
-            return cbm_type_unknown();
-
-        // Check for namespace alias at start
-        TSNode scope_node = ts_node_child_by_field_name(node, "scope", 5);
-        if (!ts_node_is_null(scope_node)) {
-            char *scope_text = c_node_text(ctx, scope_node);
-            if (scope_text) {
-                const char *alias_qn = c_resolve_ns_alias(ctx, scope_text);
-                if (alias_qn) {
-                    if (!ts_node_is_null(name_child)) {
-                        char *name = c_node_text(ctx, name_child);
-                        if (name)
-                            text = (char *)cbm_arena_sprintf(ctx->arena, "%s::%s", alias_qn, name);
-                    }
-                }
-            }
-        }
-
-        const char *qn = c_build_qn(ctx, text);
-        // Check registry
-        const CBMRegisteredType *rt = cbm_registry_lookup_type(ctx->registry, qn);
-        if (rt)
-            return cbm_type_named(ctx->arena, qn);
-        return cbm_type_named(ctx->arena, qn);
-    }
-
-    // template_type: vector<int>, map<K,V>
-    if (strcmp(kind, "template_type") == 0) {
-        TSNode name_node = ts_node_child_by_field_name(node, "name", 4);
-        TSNode args_node = ts_node_child_by_field_name(node, "arguments", 9);
-
-        char *name_text = NULL;
-        if (!ts_node_is_null(name_node)) {
-            name_text = c_node_text(ctx, name_node);
-        }
-        if (!name_text)
-            return cbm_type_unknown();
-
-        const char *template_qn = c_build_qn(ctx, name_text);
-
-        // Try resolving short name to full QN
-        const CBMRegisteredType *trt = cbm_registry_lookup_type(ctx->registry, template_qn);
-        if (!trt && ctx->module_qn) {
-            // Try with module prefix
-            const char *mod_qn =
-                cbm_arena_sprintf(ctx->arena, "%s.%s", ctx->module_qn, template_qn);
-            trt = cbm_registry_lookup_type(ctx->registry, mod_qn);
-            if (trt)
-                template_qn = mod_qn;
-        }
-        if (!trt && ctx->current_namespace) {
-            // Try with current namespace prefix (e.g., inside namespace std, "shared_ptr" →
-            // "std.shared_ptr")
-            const char *ns_qn =
-                cbm_arena_sprintf(ctx->arena, "%s.%s", ctx->current_namespace, template_qn);
-            trt = cbm_registry_lookup_type(ctx->registry, ns_qn);
-            if (trt)
-                template_qn = ns_qn;
-            // Also try module + namespace
-            if (!trt && ctx->module_qn) {
-                const char *full_qn = cbm_arena_sprintf(ctx->arena, "%s.%s.%s", ctx->module_qn,
-                                                        ctx->current_namespace, template_qn);
-                trt = cbm_registry_lookup_type(ctx->registry, full_qn);
-                if (trt)
-                    template_qn = full_qn;
-            }
-        }
-        if (!trt) {
-            // Try with std:: prefix
-            const char *std_qn = cbm_arena_sprintf(ctx->arena, "std.%s", template_qn);
-            trt = cbm_registry_lookup_type(ctx->registry, std_qn);
-            if (trt)
-                template_qn = std_qn;
-        }
-
-        // Parse template arguments
-        const CBMType *targs[16] = {
-            NULL}; /* zero-fill: cbm_type_substitute requires NULL-terminated args (uninitialized
-                      tail bound T to stack garbage -> corrupt type graph, bitcoin serialize.h) */
-        int targ_count = 0;
-        if (!ts_node_is_null(args_node)) {
-            uint32_t nc = ts_node_named_child_count(args_node);
-            for (uint32_t i = 0; i < nc && targ_count < 15; i++) {
-                TSNode arg = ts_node_named_child(args_node, i);
-                if (ts_node_is_null(arg))
-                    continue;
-                const char *ak = ts_node_type(arg);
-                if (strcmp(ak, "type_descriptor") == 0) {
-                    // type_descriptor wraps a type node
-                    if (ts_node_named_child_count(arg) > 0) {
-                        targs[targ_count++] = c_parse_type_node(ctx, ts_node_named_child(arg, 0));
-                    }
-                } else {
-                    targs[targ_count++] = c_parse_type_node(ctx, arg);
-                }
-            }
-        }
-
-        if (targ_count > 0) {
-            return cbm_type_template(ctx->arena, template_qn, targs, targ_count);
-        }
-        return cbm_type_named(ctx->arena, template_qn);
-    }
-
-    // pointer_declarator / pointer (*) in type context
-    if (strcmp(kind, "pointer_declarator") == 0 || strcmp(kind, "pointer_type") == 0) {
-        if (ts_node_named_child_count(node) > 0) {
-            return cbm_type_pointer(ctx->arena,
-                                    c_parse_type_node(ctx, ts_node_named_child(node, 0)));
-        }
-        return cbm_type_pointer(ctx->arena, cbm_type_unknown());
-    }
-
-    // reference_declarator / reference_type (&)
-    if (strcmp(kind, "reference_declarator") == 0 ||
-        strcmp(kind, "abstract_reference_declarator") == 0) {
-        if (ts_node_named_child_count(node) > 0) {
-            return cbm_type_reference(ctx->arena,
-                                      c_parse_type_node(ctx, ts_node_named_child(node, 0)));
-        }
-        return cbm_type_reference(ctx->arena, cbm_type_unknown());
-    }
-
-    // auto keyword
-    if (strcmp(kind, "auto") == 0 || strcmp(kind, "placeholder_type_specifier") == 0) {
-        return cbm_type_unknown(); // will be resolved from initializer
-    }
-
-    // decltype
-    if (strcmp(kind, "decltype") == 0) {
-        if (ts_node_named_child_count(node) > 0) {
-            return c_eval_expr_type(ctx, ts_node_named_child(node, 0));
-        }
-        return cbm_type_unknown();
-    }
-
-    // const/volatile qualifier — strip and recurse
-    if (strcmp(kind, "type_qualifier") == 0) {
-        return cbm_type_unknown(); // qualifier itself has no type
-    }
-
-    // array_declarator: int[10]
-    if (strcmp(kind, "array_declarator") == 0 || strcmp(kind, "array_type") == 0) {
-        if (ts_node_named_child_count(node) > 0) {
-            return cbm_type_slice(ctx->arena, c_parse_type_node(ctx, ts_node_named_child(node, 0)));
-        }
-        return cbm_type_unknown();
-    }
-
-    // function_declarator: int (*)(int)
-    if (strcmp(kind, "function_declarator") == 0 ||
-        strcmp(kind, "abstract_function_declarator") == 0) {
-        return cbm_type_func(ctx->arena, NULL, NULL, NULL);
-    }
-
-    // struct_specifier / class_specifier (inline struct/class type)
-    if (strcmp(kind, "struct_specifier") == 0 || strcmp(kind, "class_specifier") == 0) {
-        TSNode name_node = ts_node_child_by_field_name(node, "name", 4);
-        if (!ts_node_is_null(name_node)) {
-            char *name = c_node_text(ctx, name_node);
-            if (name)
-                return c_resolve_name_to_type(ctx, name);
-        }
-        // Anonymous struct
-        CBMType *t = (CBMType *)cbm_arena_alloc(ctx->arena, sizeof(CBMType));
-        memset(t, 0, sizeof(CBMType));
-        t->kind = CBM_TYPE_STRUCT;
-        return t;
-    }
-
-    // enum_specifier
-    if (strcmp(kind, "enum_specifier") == 0) {
-        TSNode name_node = ts_node_child_by_field_name(node, "name", 4);
-        if (!ts_node_is_null(name_node)) {
-            char *name = c_node_text(ctx, name_node);
-            if (name)
-                return c_resolve_name_to_type(ctx, name);
-        }
-        return cbm_type_builtin(ctx->arena, "int");
-    }
-
-    // type_descriptor: wraps a type with optional qualifiers
-    if (strcmp(kind, "type_descriptor") == 0) {
-        uint32_t nc = ts_node_named_child_count(node);
-        // Find the actual type node (skip qualifiers)
-        for (uint32_t i = 0; i < nc; i++) {
-            TSNode child = ts_node_named_child(node, i);
-            const char *ck = ts_node_type(child);
-            if (strcmp(ck, "type_qualifier") != 0) {
-                return c_parse_type_node(ctx, child);
-            }
-        }
-        return cbm_type_unknown();
-    }
-
-    // parenthesized_type: (T)
-    if (strcmp(kind, "parenthesized_type") == 0 && ts_node_named_child_count(node) > 0) {
-        return c_parse_type_node(ctx, ts_node_named_child(node, 0));
-    }
-
-    // dependent_type: in template scope
-    if (strcmp(kind, "dependent_type") == 0 || strcmp(kind, "dependent_name") == 0) {
-        char *text = c_node_text(ctx, node);
-        if (text)
-            return cbm_type_named(ctx->arena, c_build_qn(ctx, text));
-        return cbm_type_unknown();
-    }
-
-    return cbm_type_unknown();
-}
-
-// ============================================================================
-// c_simplify_type: multi-step type unwrapping (clangd simplifyType)
-// ============================================================================
-
-const CBMType *c_simplify_type(CLSPContext *ctx, const CBMType *t, bool unwrap_pointer) {
-    for (int i = 0; i < 64 && t; i++) {
-        // Resolve aliases
-        if (t->kind == CBM_TYPE_ALIAS) {
-            if (t->data.alias.underlying) {
-                t = t->data.alias.underlying;
-                continue;
-            }
-            break;
-        }
-
-        // Resolve template type parameters using defaults
-        if (t->kind == CBM_TYPE_TYPE_PARAM && ctx->in_template) {
-            const CBMType *resolved = c_resolve_template_param(ctx, t->data.type_param.name);
-            if (resolved) {
-                t = resolved;
-                continue;
-            }
-            break; // no default available
-        }
-
-        // Unwrap references
-        if (t->kind == CBM_TYPE_REFERENCE || t->kind == CBM_TYPE_RVALUE_REF) {
-            t = t->data.reference.elem;
-            continue;
-        }
-
-        if (!unwrap_pointer)
-            break;
-
-        // Unwrap pointer
-        if (t->kind == CBM_TYPE_POINTER) {
-            t = t->data.pointer.elem;
-            break;
-        }
-
-        // Smart pointer: extract first template arg
-        if (t->kind == CBM_TYPE_TEMPLATE && is_smart_ptr(t->data.template_type.template_name)) {
-            if (t->data.template_type.arg_count > 0 && t->data.template_type.template_args) {
-                t = t->data.template_type.template_args[0];
-                break;
-            }
-        }
-
-        // Named type with operator->
-        if (t->kind == CBM_TYPE_NAMED) {
-            const CBMRegisteredFunc *op = cbm_registry_lookup_method(
-                ctx->registry, t->data.named.qualified_name, "operator->");
-            if (op && op->signature && op->signature->kind == CBM_TYPE_FUNC &&
-                op->signature->data.func.return_types && op->signature->data.func.return_types[0]) {
-                t = op->signature->data.func.return_types[0];
-                // deref the pointer return
-                if (t->kind == CBM_TYPE_POINTER)
-                    t = t->data.pointer.elem;
-                break;
-            }
-        }
-
-        // Template type with operator-> (e.g., optional<Widget>::operator->)
-        if (t->kind == CBM_TYPE_TEMPLATE) {
-            const char *tqn = t->data.template_type.template_name;
-            const CBMRegisteredFunc *op = c_lookup_member(ctx, tqn, "operator->");
-            if (op && op->signature && op->signature->kind == CBM_TYPE_FUNC &&
-                op->signature->data.func.return_types && op->signature->data.func.return_types[0]) {
-                const CBMType *ret = op->signature->data.func.return_types[0];
-                // Substitute template params using receiver's template args
-                if (ret->kind == CBM_TYPE_TYPE_PARAM || ret->kind == CBM_TYPE_POINTER ||
-                    ret->kind == CBM_TYPE_REFERENCE) {
-                    const CBMRegisteredType *rt = cbm_registry_lookup_type(ctx->registry, tqn);
-                    if (!rt && ctx->module_qn) {
-                        rt = cbm_registry_lookup_type(
-                            ctx->registry,
-                            cbm_arena_sprintf(ctx->arena, "%s.%s", ctx->module_qn, tqn));
-                    }
-                    if (rt && rt->type_param_names) {
-                        ret = cbm_type_substitute(ctx->arena, ret, rt->type_param_names,
-                                                  t->data.template_type.template_args);
-                    } else {
-                        const char *fb[] = {"T", "K", "V", NULL};
-                        const CBMType *fa[3] = {NULL};
-                        int na = t->data.template_type.arg_count;
-                        if (na > 0)
-                            fa[0] = t->data.template_type.template_args[0];
-                        if (na > 1)
-                            fa[1] = t->data.template_type.template_args[1];
-                        if (na > 2)
-                            fa[2] = t->data.template_type.template_args[2];
-                        ret = cbm_type_substitute(ctx->arena, ret, fb, fa);
-                    }
-                }
-                t = ret;
-                if (t->kind == CBM_TYPE_POINTER)
-                    t = t->data.pointer.elem;
-                break;
-            }
-            // Fallback: known smart pointer types — use first template arg
-            if (is_smart_ptr(tqn) && t->data.template_type.arg_count > 0 &&
-                t->data.template_type.template_args[0]) {
-                t = t->data.template_type.template_args[0];
-                break;
-            }
-        }
-
-        break;
-    }
-    return t ? t : cbm_type_unknown();
+    const CLSPTypeAstParser parser = c_type_ast_parser(ctx);
+    return cbm_rust_c_parse_type_node(&parser, node);
 }
 
 // Get the QN string from a type (for member lookup)
@@ -2457,25 +2010,6 @@ static const CBMType *c_eval_expr_type_inner(CLSPContext *ctx, TSNode node) {
 // c_lookup_member: method/field lookup with base class traversal
 // ============================================================================
 
-// Build "<module_qn>.<type_qn>" into a caller-provided stack buffer, replacing the
-// vsnprintf("%s.%s") path (whose %s does a strlen of both args) that otherwise
-// dominates the kernel cross-file resolve miss cascade. Uses the cached module_qn_len.
-// Returns buf on success, or NULL if the result would not fit (caller falls back to
-// cbm_arena_sprintf). The buffer is only read by the immediate registry lookup — a
-// stack lifetime is sufficient (the QN is never retained).
-static const char *c_build_module_prefixed(const CLSPContext *ctx, const char *type_qn, char *buf,
-                                           size_t bufsz) {
-    size_t mlen = ctx->module_qn_len;
-    size_t tlen = strlen(type_qn);
-    if (mlen + 1 + tlen + 1 > bufsz)
-        return NULL; // would truncate → fall back to arena sprintf
-    memcpy(buf, ctx->module_qn, mlen);
-    buf[mlen] = '.';
-    memcpy(buf + mlen + 1, type_qn, tlen);
-    buf[mlen + 1 + tlen] = '\0';
-    return buf;
-}
-
 typedef void *(*CSetAllocate)(size_t, size_t);
 
 extern uint64_t cbm_rust_c_neg_memo_hash(const char *, const char *);
@@ -2484,11 +2018,13 @@ extern bool cbm_rust_c_u64_set_contains(const uint64_t *, int, uint64_t);
 extern bool cbm_rust_c_u64_set_insert(uint64_t **, int *, int *, uint64_t, CSetAllocate);
 extern void cbm_rust_c_u64_set_free(uint64_t **, int *, int *);
 
-static bool c_neg_memo_contains(const CLSPContext *ctx, uint64_t h) {
+static bool c_neg_memo_contains(const void *native, uint64_t h) {
+    const CLSPContext *ctx = native;
     return cbm_rust_c_u64_set_contains(ctx->neg_memo, ctx->neg_memo_cap, h);
 }
 
-static void c_neg_memo_insert(CLSPContext *ctx, uint64_t h) {
+static void c_neg_memo_insert(void *native, uint64_t h) {
+    CLSPContext *ctx = native;
     // A failed initial allocation leaves the memo empty. Failed growth keeps the table.
     (void)cbm_rust_c_u64_set_insert(&ctx->neg_memo, &ctx->neg_memo_cap,
                                     &ctx->neg_memo_count, h, calloc);
@@ -2499,160 +2035,6 @@ static void c_neg_memo_free(CLSPContext *ctx) {
     cbm_rust_c_u64_set_free(&ctx->field_ref_seen, &ctx->field_ref_seen_cap, &ctx->field_ref_seen_count);
 }
 
-static const CBMRegisteredFunc *c_lookup_member_depth(CLSPContext *ctx, const char *type_qn,
-                                                      const char *member_name, int depth) {
-    if (!type_qn || !member_name)
-        return NULL;
-    if (depth > CBM_LSP_MAX_LOOKUP_DEPTH)
-        return NULL;
-
-    // Direct method lookup. Runs FIRST, before consulting the memo, so a real
-    // direct-resolvable member (incl. a hash-collision victim, or one registered
-    // mid-file) can never be skipped: it is returned here regardless of the memo.
-    const CBMRegisteredFunc *f = cbm_registry_lookup_method(ctx->registry, type_qn, member_name);
-    if (f)
-        return f;
-
-    // Negative-lookup memo (depth==0, shared read-only registry only). A recorded
-    // hit means this exact (type_qn, member) already failed the whole cascade. Under
-    // the sealed Tier-2 registry the module-prefix (below), base-class and short-name
-    // cascades are pure, immutable functions of (type_qn, registry), so they are
-    // provably still NULL and can be skipped. Only the SCOPE-ALIAS path is
-    // context-dependent, so it is still evaluated below before we trust the memo.
-    // The direct lookup above already served as the collision/staleness verification.
-    bool neg_memo_hit = false;
-    uint64_t neg_h = 0;
-    if (depth == 0 && ctx->registry_shared) {
-        neg_h = cbm_rust_c_neg_memo_hash(type_qn, member_name);
-        neg_memo_hit = c_neg_memo_contains(ctx, neg_h);
-    }
-
-    // Try module-prefixed QN (e.g., "Container" -> "test.main.Container").
-    // Skipped on a memo hit: provably NULL under the read-only shared registry.
-    if (!neg_memo_hit && ctx->module_qn) {
-        char sbuf[1024];
-        const char *prefixed = c_build_module_prefixed(ctx, type_qn, sbuf, sizeof(sbuf));
-        if (!prefixed)
-            prefixed = cbm_arena_sprintf(ctx->arena, "%s.%s", ctx->module_qn, type_qn);
-        f = cbm_registry_lookup_method(ctx->registry, prefixed, member_name);
-        if (f)
-            return f;
-    }
-
-    // Scope-based alias: using Vec = std::vector<T>;
-    // Vec is in scope as ALIAS → follow to underlying type's QN.
-    // ALWAYS evaluated (scope is context-dependent — not covered by the memo).
-    {
-        const CBMType *scoped = cbm_scope_lookup(ctx->current_scope, type_qn);
-        if (scoped && scoped->kind == CBM_TYPE_ALIAS) {
-            const CBMType *underlying = cbm_type_resolve_alias(scoped);
-            if (underlying && !cbm_type_is_unknown(underlying)) {
-                const char *alias_target_qn = type_to_qn(underlying);
-                if (alias_target_qn) {
-                    f = c_lookup_member_depth(ctx, alias_target_qn, member_name, depth + 1);
-                    if (f)
-                        return f;
-                }
-            }
-        }
-    }
-
-    // Memo hit and the scope-alias path also missed: the remaining base-class and
-    // short-name cascades are registry-only and provably NULL → skip them (this is
-    // where the O(type_count) short-name scan is avoided). Idempotent re-insert is
-    // unnecessary since neg_h is already present.
-    if (neg_memo_hit)
-        return NULL;
-
-    // Check registered type for alias and base classes
-    const CBMRegisteredType *rt = cbm_registry_lookup_type(ctx->registry, type_qn);
-    if (!rt && ctx->module_qn) {
-        char sbuf[1024];
-        const char *prefixed = c_build_module_prefixed(ctx, type_qn, sbuf, sizeof(sbuf));
-        if (!prefixed)
-            prefixed = cbm_arena_sprintf(ctx->arena, "%s.%s", ctx->module_qn, type_qn);
-        rt = cbm_registry_lookup_type(ctx->registry, prefixed);
-    }
-    if (rt) {
-        // Alias chain
-        if (rt->alias_of) {
-            f = c_lookup_member_depth(ctx, rt->alias_of, member_name, depth + 1);
-            if (f)
-                return f;
-        }
-
-        // Base classes (embedded_types stores base class QNs)
-        if (rt->embedded_types) {
-            for (int i = 0; rt->embedded_types[i]; i++) {
-                f = c_lookup_member_depth(ctx, rt->embedded_types[i], member_name, depth + 1);
-                if (f)
-                    return f;
-            }
-        }
-    }
-
-    /* Namespaced-type short-name fallback: a type name that resolves nowhere may
-     * be a type declared inside a namespace whose registered QN carries the
-     * namespace ("<module>.<ns>.Logger"), while the use site only knew the
-     * file-scoped "<module>.Logger" or the bare "Logger" (e.g. the return type of
-     * a namespace-scoped factory used outside that namespace). Resolve by the
-     * SHORT name (last segment) against the registry and retry with the full QN.
-     * Reached only after the direct/module/alias/base lookups all miss; prefers
-     * an in-module match. Mirrors the C# short-name type fallback. */
-    if (depth == 0 && ctx->registry) {
-        const char *dot = strrchr(type_qn, '.');
-        const char *shortn = dot ? dot + 1 : type_qn;
-        size_t slen = strlen(shortn);
-        const char *best_qn = NULL;
-        CBMTypeShortIter it;
-        cbm_registry_types_by_short_name_chain(ctx->registry, shortn, &it);
-        int i;
-        while ((i = cbm_type_short_iter_next(&it)) >= 0) {
-            const char *q = it.reg->types[i].qualified_name;
-            if (!q) {
-                continue;
-            }
-            size_t qlen = strlen(q);
-            if (qlen <= slen + 1 || q[qlen - slen - 1] != '.' ||
-                strcmp(q + qlen - slen, shortn) != 0) {
-                continue;
-            }
-            if (strcmp(q, type_qn) == 0) {
-                continue; // already tried as-is above
-            }
-            best_qn = q;
-            if (ctx->module_qn && strncmp(q, ctx->module_qn, strlen(ctx->module_qn)) == 0) {
-                break; // prefer a match in the current module
-            }
-        }
-        if (best_qn) {
-            f = c_lookup_member_depth(ctx, best_qn, member_name, depth + 1);
-            if (f) {
-                return f;
-            }
-        }
-    }
-
-    // Whole cascade missed: record the negative result so a repeat of this exact
-    // (type_qn, member) can skip the module-prefix/base-class/short-name work.
-    if (depth == 0 && ctx->registry_shared)
-        c_neg_memo_insert(ctx, neg_h);
-    return NULL;
-}
-
-const CBMRegisteredFunc *c_lookup_member(CLSPContext *ctx, const char *type_qn,
-                                         const char *member_name) {
-    return c_lookup_member_depth(ctx, type_qn, member_name, 0);
-}
-
-/* A member of a class c_resolve_scope_class_qn already pinned down: direct,
- * then through its aliases and base classes. Entering below depth 0 skips the
- * short-name fallback, which would re-anchor the lookup onto a same-named
- * class elsewhere -- the scope names exactly this class. */
-static const CBMRegisteredFunc *c_lookup_scope_member(CLSPContext *ctx, const char *class_qn,
-                                                      const char *member_name) {
-    return c_lookup_member_depth(ctx, class_qn, member_name, 1);
-}
 
 // True if any BASE class of type_qn (not type_qn itself) declares member_name —
 // i.e. a method found directly on type_qn is an OVERRIDE of an inherited method.
@@ -2754,6 +2136,60 @@ static void c_field_visit_short(const void *data, const char *name, CFieldVisit 
     }
 }
 
+typedef struct {
+    CLSPContext *native;
+    CBMArena *arena;
+    const CBMTypeRegistry *registry;
+    const CBMScope *scope;
+    const char *module;
+    size_t module_len;
+    bool registry_shared;
+    CFieldVisitShort visit_short;
+    bool (*memo_contains)(const void *, uint64_t);
+    void (*memo_insert)(void *, uint64_t);
+} CLSPMemberLookup;
+
+extern const CBMRegisteredFunc *cbm_rust_c_lookup_member(const CLSPMemberLookup *, const char *,
+                                                         const char *, int);
+extern const CBMType *cbm_rust_c_simplify_type(const CLSPMemberLookup *, const CBMType *, bool,
+                                              bool, const char *const *, const CBMType *const *,
+                                              int);
+
+static CLSPMemberLookup c_member_lookup_view(CLSPContext *ctx) {
+    return (CLSPMemberLookup){
+        .native = ctx,
+        .arena = ctx->arena,
+        .registry = ctx->registry,
+        .scope = ctx->current_scope,
+        .module = ctx->module_qn,
+        .module_len = ctx->module_qn_len,
+        .registry_shared = ctx->registry_shared,
+        .visit_short = c_field_visit_short,
+        .memo_contains = c_neg_memo_contains,
+        .memo_insert = c_neg_memo_insert,
+    };
+}
+
+const CBMRegisteredFunc *c_lookup_member(CLSPContext *ctx, const char *type_qn,
+                                          const char *member_name) {
+    const CLSPMemberLookup view = c_member_lookup_view(ctx);
+    return cbm_rust_c_lookup_member(&view, type_qn, member_name, 0);
+}
+
+/* A pinned class scope starts below depth zero to omit the short-name fallback. */
+static const CBMRegisteredFunc *c_lookup_scope_member(CLSPContext *ctx, const char *class_qn,
+                                                      const char *member_name) {
+    const CLSPMemberLookup view = c_member_lookup_view(ctx);
+    return cbm_rust_c_lookup_member(&view, class_qn, member_name, 1);
+}
+
+const CBMType *c_simplify_type(CLSPContext *ctx, const CBMType *type, bool unwrap_pointer) {
+    const CLSPMemberLookup view = c_member_lookup_view(ctx);
+    return cbm_rust_c_simplify_type(&view, type, unwrap_pointer, ctx->in_template,
+                                     ctx->template_param_names, ctx->template_param_defaults,
+                                     ctx->template_param_count);
+}
+
 extern const char *cbm_rust_c_resolve_scope_class(CBMArena *, const CBMTypeRegistry *,
                                                     const char *, const char *, const void *,
                                                     CFieldVisitShort);
@@ -2828,28 +2264,16 @@ const CBMRegisteredType *cbm_c_lsp_test_field_lookup(CBMArena *arena,
 // ============================================================================
 
 // Parse a declaration to extract type and declarators
-static const CBMType *c_parse_declaration_type(CLSPContext *ctx, TSNode decl_node) {
-    // Look for type node in declaration children
-    uint32_t nc = ts_node_named_child_count(decl_node);
-    for (uint32_t i = 0; i < nc; i++) {
-        TSNode child = ts_node_named_child(decl_node, i);
-        const char *ck = ts_node_type(child);
-
-        // Skip declarators and non-type specifiers
-        if (strcmp(ck, "init_declarator") == 0 || strcmp(ck, "identifier") == 0 ||
-            strcmp(ck, "pointer_declarator") == 0 || strcmp(ck, "reference_declarator") == 0 ||
-            strcmp(ck, "array_declarator") == 0 || strcmp(ck, "function_declarator") == 0 ||
-            strcmp(ck, "storage_class_specifier") == 0 || strcmp(ck, "type_qualifier") == 0 ||
-            strcmp(ck, "virtual") == 0 || strcmp(ck, "explicit") == 0 ||
-            strcmp(ck, "virtual_function_specifier") == 0 || strcmp(ck, "access_specifier") == 0 ||
-            strcmp(ck, "friend") == 0 || strcmp(ck, "comment") == 0)
-            continue;
-
-        // Found a type node
-        return c_parse_type_node(ctx, child);
-    }
-    return cbm_type_unknown();
+static const CBMType *c_parse_declaration_type(CLSPContext *ctx, TSNode node) {
+    const CLSPTypeAstParser parser = c_type_ast_parser(ctx);
+    return cbm_rust_c_parse_declaration_type(&parser, node);
 }
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+const CBMType *cbm_c_lsp_test_parse_declaration_type(CLSPContext *ctx, TSNode node) {
+    return c_parse_declaration_type(ctx, node);
+}
+#endif
 
 void c_process_statement(CLSPContext *ctx, TSNode node) {
     if (ctx->eval_failure)
@@ -3533,171 +2957,97 @@ void c_process_statement(CLSPContext *ctx, TSNode node) {
 // Emit helpers
 // ============================================================================
 
-static bool c_qn_has_exact_scope(const char *qualified_name, const char *scope) {
-    if (!qualified_name || !scope || !scope[0])
-        return false;
-    const char *dot = strrchr(qualified_name, '.');
-    size_t qn_scope_len = dot ? (size_t)(dot - qualified_name) : 0;
-    return qn_scope_len == strlen(scope) && strncmp(qualified_name, scope, qn_scope_len) == 0;
+static void c_log_free_operator_candidate(CLSPContext *ctx, const CBMRegisteredFunc *candidate,
+                                          const char *left_qn, const char *right_qn,
+                                          bool associated, bool signature_matches) {
+    const CBMType *const *params =
+        candidate->signature && candidate->signature->kind == CBM_TYPE_FUNC
+            ? candidate->signature->data.func.param_types
+            : NULL;
+    int param_count = 0;
+    while (params && params[param_count]) {
+        param_count++;
+    }
+    const char *p0 = param_count > 0 ? type_to_qn(c_simplify_type(ctx, params[0], false)) : NULL;
+    const char *p1 = param_count > 1 ? type_to_qn(c_simplify_type(ctx, params[1], false)) : NULL;
+    fprintf(stderr,
+            "  [clsp] free operator candidate=%s lhs=%s rhs=%s associated=%d "
+            "signature=%d p0=%s p1=%s extra=%d\n",
+            candidate->qualified_name, left_qn ? left_qn : "?", right_qn ? right_qn : "?",
+            associated, signature_matches, p0 ? p0 : "?", p1 ? p1 : "?", param_count > 2);
 }
 
-static int c_operator_param_count(const CBMRegisteredFunc *candidate) {
-    if (!candidate || !candidate->signature || candidate->signature->kind != CBM_TYPE_FUNC) {
-        return -1;
-    }
-    int count = 0;
-    const CBMType *const *params = candidate->signature->data.func.param_types;
-    while (params && params[count]) {
-        count++;
-    }
-    return count;
-}
+typedef bool (*CLSPVisitOperator)(void *, const CBMRegisteredFunc *);
 
-static bool c_operator_signature_matches(CLSPContext *ctx, const CBMRegisteredFunc *candidate,
-                                         const CBMType *const *actuals, int actual_count) {
-    if (!candidate || candidate->receiver_type || !candidate->signature ||
-        candidate->signature->kind != CBM_TYPE_FUNC || actual_count < 0 ||
-        c_operator_param_count(candidate) != actual_count) {
-        return false;
-    }
-    const CBMType *const *params = candidate->signature->data.func.param_types;
-    for (int i = 0; i < actual_count; i++) {
-        const CBMType *expected = c_simplify_type(ctx, params[i], false);
-        const CBMType *actual = c_simplify_type(ctx, actuals[i], false);
-        const char *expected_qn = type_to_qn(expected);
-        const char *actual_qn = type_to_qn(actual);
-        if (!expected_qn || !actual_qn || strcmp(expected_qn, actual_qn) != 0) {
-            return false;
-        }
-    }
-    return true;
-}
-
-/* Resolve a non-member C++ operator only when both operand types exactly match
- * a unique free overload in the current/associated namespace. Ambiguous,
- * templated, or otherwise unprovable cases deliberately stay unresolved. */
-static const CBMRegisteredFunc *c_lookup_free_operator(CLSPContext *ctx, const char *operator_name,
-                                                       const CBMType *left_type,
-                                                       const CBMType *right_type) {
-    if (!ctx || !ctx->registry || !operator_name || !left_type || !right_type)
-        return NULL;
-
-    const char *left_qn = type_to_qn(c_simplify_type(ctx, left_type, false));
-    const char *right_qn = type_to_qn(c_simplify_type(ctx, right_type, false));
-    const char *left_ns = extract_namespace_from_qn(ctx->arena, left_qn);
-    const char *right_ns = extract_namespace_from_qn(ctx->arena, right_qn);
-    const CBMRegisteredFunc *match = NULL;
+static void c_visit_free_operator_candidates(const CBMTypeRegistry *registry, const char *name,
+                                              CLSPVisitOperator visit, void *state) {
     CBMFreeFuncIter it;
-    cbm_registry_free_funcs_by_short_name_chain(ctx->registry, operator_name, &it);
+    cbm_registry_free_funcs_by_short_name_chain(registry, name, &it);
     for (int index = cbm_free_func_iter_next(&it); index >= 0;
          index = cbm_free_func_iter_next(&it)) {
-        if (index >= it.reg->func_count)
-            continue;
-        const CBMRegisteredFunc *candidate = &it.reg->funcs[index];
-        if (candidate->receiver_type || !candidate->short_name ||
-            strcmp(candidate->short_name, operator_name) != 0 || !candidate->qualified_name) {
-            continue;
-        }
-        bool associated = c_qn_has_exact_scope(candidate->qualified_name, ctx->current_namespace) ||
-                          c_qn_has_exact_scope(candidate->qualified_name, ctx->module_qn) ||
-                          c_qn_has_exact_scope(candidate->qualified_name, left_ns) ||
-                          c_qn_has_exact_scope(candidate->qualified_name, right_ns);
-        const CBMType *actuals[2] = {left_type, right_type};
-        bool signature_matches = c_operator_signature_matches(ctx, candidate, actuals, 2);
-        if (ctx->debug) {
-            const CBMType *const *params =
-                candidate->signature && candidate->signature->kind == CBM_TYPE_FUNC
-                    ? candidate->signature->data.func.param_types
-                    : NULL;
-            int param_count = 0;
-            while (params && params[param_count]) {
-                param_count++;
-            }
-            const char *p0 =
-                param_count > 0 ? type_to_qn(c_simplify_type(ctx, params[0], false)) : NULL;
-            const char *p1 =
-                param_count > 1 ? type_to_qn(c_simplify_type(ctx, params[1], false)) : NULL;
-            fprintf(stderr,
-                    "  [clsp] free operator candidate=%s lhs=%s rhs=%s associated=%d "
-                    "signature=%d p0=%s p1=%s extra=%d\n",
-                    candidate->qualified_name, left_qn ? left_qn : "?", right_qn ? right_qn : "?",
-                    associated, signature_matches, p0 ? p0 : "?", p1 ? p1 : "?", param_count > 2);
-        }
-        if (!associated || !signature_matches) {
-            continue;
-        }
-        if (match && strcmp(match->qualified_name, candidate->qualified_name) != 0) {
-            return NULL;
-        }
-        match = candidate;
+        if (index < it.reg->func_count && !visit(state, &it.reg->funcs[index]))
+            return;
     }
-    return match;
 }
 
-/* Unary ADL is intentionally narrower than ordinary free-function lookup: the
- * operand type must exactly match a single one-parameter overload in the
- * current or associated namespace. Unknown/ambiguous cases stay unresolved. */
-static const CBMRegisteredFunc *c_lookup_free_unary_operator(CLSPContext *ctx,
-                                                             const char *operator_name,
-                                                             const CBMType *operand_type) {
-    if (!ctx || !ctx->registry || !operator_name || !operand_type) {
+typedef struct {
+    CLSPContext *native;
+    CBMArena *arena;
+    const CBMTypeRegistry *registry;
+    const char *module;
+    const char *namespace_qn;
+    void (*visit_free)(const CBMTypeRegistry *, const char *, CLSPVisitOperator, void *);
+    void (*debug_candidate)(CLSPContext *, const CBMRegisteredFunc *, const char *,
+                            const char *, bool, bool);
+} CLSPOperatorLookup;
+
+extern const CBMRegisteredFunc *cbm_rust_c_lookup_free_operator(
+    const CLSPOperatorLookup *, const char *, const CBMType *, const CBMType *, bool);
+extern const CBMRegisteredFunc *cbm_rust_c_lookup_member_operator(
+    const CLSPOperatorLookup *, const char *, const char *, int);
+
+static CLSPOperatorLookup c_operator_lookup_view(CLSPContext *ctx) {
+    return (CLSPOperatorLookup){ctx, ctx->arena, ctx->registry, ctx->module_qn,
+                                ctx->current_namespace, c_visit_free_operator_candidates,
+                                ctx->debug ? c_log_free_operator_candidate : NULL};
+}
+
+static const CBMRegisteredFunc *c_lookup_free_operator(CLSPContext *ctx, const char *name,
+                                                       const CBMType *left, const CBMType *right) {
+    if (!ctx)
         return NULL;
-    }
-    const char *operand_qn = type_to_qn(c_simplify_type(ctx, operand_type, false));
-    const char *operand_ns = extract_namespace_from_qn(ctx->arena, operand_qn);
-    const CBMRegisteredFunc *match = NULL;
-    const CBMType *actuals[1] = {operand_type};
-    CBMFreeFuncIter it;
-    cbm_registry_free_funcs_by_short_name_chain(ctx->registry, operator_name, &it);
-    for (int index = cbm_free_func_iter_next(&it); index >= 0;
-         index = cbm_free_func_iter_next(&it)) {
-        if (index >= it.reg->func_count) {
-            continue;
-        }
-        const CBMRegisteredFunc *candidate = &it.reg->funcs[index];
-        if (candidate->receiver_type || !candidate->short_name ||
-            strcmp(candidate->short_name, operator_name) != 0 || !candidate->qualified_name) {
-            continue;
-        }
-        bool associated = c_qn_has_exact_scope(candidate->qualified_name, ctx->current_namespace) ||
-                          c_qn_has_exact_scope(candidate->qualified_name, ctx->module_qn) ||
-                          c_qn_has_exact_scope(candidate->qualified_name, operand_ns);
-        if (!associated || !c_operator_signature_matches(ctx, candidate, actuals, 1)) {
-            continue;
-        }
-        if (match && strcmp(match->qualified_name, candidate->qualified_name) != 0) {
-            return NULL;
-        }
-        match = candidate;
-    }
-    return match;
+    const CLSPOperatorLookup view = c_operator_lookup_view(ctx);
+    return cbm_rust_c_lookup_free_operator(&view, name, left, right, false);
 }
 
-/* Operator syntax has a fixed explicit arity. Refuse the registry API's
- * permissive "any overload" fallback when no exact-arity method exists. */
+static const CBMRegisteredFunc *c_lookup_free_unary_operator(CLSPContext *ctx, const char *name,
+                                                             const CBMType *operand) {
+    if (!ctx)
+        return NULL;
+    const CLSPOperatorLookup view = c_operator_lookup_view(ctx);
+    return cbm_rust_c_lookup_free_operator(&view, name, operand, NULL, true);
+}
+
 static const CBMRegisteredFunc *c_lookup_member_operator_by_arity(CLSPContext *ctx,
-                                                                  const char *type_qn,
-                                                                  const char *operator_name,
-                                                                  int explicit_arg_count) {
-    if (!ctx || !ctx->registry || !type_qn || !operator_name) {
+                                                                  const char *receiver,
+                                                                  const char *name, int arity) {
+    if (!ctx)
         return NULL;
-    }
-    const CBMRegisteredFunc *candidate = cbm_registry_lookup_method_by_args(
-        ctx->registry, type_qn, operator_name, explicit_arg_count);
-    if (candidate && c_operator_param_count(candidate) == explicit_arg_count) {
-        return candidate;
-    }
-    if (ctx->module_qn) {
-        const char *prefixed = cbm_arena_sprintf(ctx->arena, "%s.%s", ctx->module_qn, type_qn);
-        candidate = cbm_registry_lookup_method_by_args(ctx->registry, prefixed, operator_name,
-                                                       explicit_arg_count);
-        if (candidate && c_operator_param_count(candidate) == explicit_arg_count) {
-            return candidate;
-        }
-    }
-    candidate = c_lookup_member(ctx, type_qn, operator_name);
-    return candidate && c_operator_param_count(candidate) == explicit_arg_count ? candidate : NULL;
+    const CLSPOperatorLookup view = c_operator_lookup_view(ctx);
+    return cbm_rust_c_lookup_member_operator(&view, receiver, name, arity);
 }
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+const CBMRegisteredFunc *cbm_c_lsp_test_lookup_operator(CLSPContext *ctx, const char *receiver,
+                                                       const char *name, const CBMType *left,
+                                                       const CBMType *right, int arity) {
+    if (receiver)
+        return c_lookup_member_operator_by_arity(ctx, receiver, name, arity);
+    if (right)
+        return c_lookup_free_operator(ctx, name, left, right);
+    return c_lookup_free_unary_operator(ctx, name, left);
+}
+#endif
 
 static bool c_is_compound_assignment_operator(const char *operator_token) {
     return operator_token &&
@@ -4194,7 +3544,8 @@ static void c_resolve_calls_in_node_inner(CLSPContext *ctx, TSNode node) {
                                 }
                                 // Check if through smart pointer
                                 if (is_arrow && obj_type->kind == CBM_TYPE_TEMPLATE &&
-                                    is_smart_ptr(obj_type->data.template_type.template_name))
+                                    cbm_rust_c_is_smart_ptr(
+                                        obj_type->data.template_type.template_name))
                                     strategy = "lsp_smart_ptr_dispatch";
                                 c_emit_resolved_call_at(ctx, method->qualified_name, strategy,
                                                         0.95f, node);

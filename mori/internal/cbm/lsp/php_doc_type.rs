@@ -5,16 +5,12 @@ use std::ffi::{CStr, c_char, c_int, c_void};
 use crate::go_eval::native::{
     Type, cbm_type_builtin, cbm_type_named, cbm_type_unknown,
 };
+use crate::native_type_registry::cbm_arena_strndup;
 use crate::php_doc_aliases::cbm_php_lookup_phpstan_alias;
 use crate::php_names::{cbm_php_is_builtin_type_name, php_resolve_class_name};
 use crate::php_resolver::native::PhpContext;
 
 unsafe extern "C" {
-    fn cbm_arena_strndup(
-        arena: *mut c_void,
-        text: *const c_char,
-        len: usize,
-    ) -> *mut c_char;
     fn cbm_ffi_mark_written(address: *const c_void, size: usize);
     pub(crate) fn cbm_type_template(
         arena: *mut c_void,
@@ -50,7 +46,11 @@ impl Parser {
             let (token, suffix) = text.split_at(end);
             // SAFETY: The file arena is live and C copies this borrowed token.
             let first = unsafe {
-                cbm_arena_strndup(self.arena, token.as_ptr().cast(), token.len())
+                cbm_arena_strndup(
+                    self.arena.cast(),
+                    token.as_ptr().cast(),
+                    token.len(),
+                )
             };
             if first.is_null() {
                 break;
@@ -146,7 +146,7 @@ impl Parser {
 /// C supplies a live context and its arena. A non-null text pointer borrows a
 /// NUL-terminated spelling for this call.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_php_resolve_phpdoc_type(
+pub(super) unsafe extern "C" fn cbm_php_resolve_phpdoc_type(
     ctx: *mut PhpContext,
     arena: *mut c_void,
     text: *const c_char,

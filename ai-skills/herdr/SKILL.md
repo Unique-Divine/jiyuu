@@ -18,6 +18,10 @@ command described in [local-machine.md](local-machine.md#flatten-agent-tabs).
 For requests to get tabs ready for a phone, read
 [mobile-layout.md](mobile-layout.md) before choosing a chat limit or moving panes.
 
+For requests to prepare existing chats for a phone, follow
+[Prepare Tabs for Mobile](mobile-layout.md) to choose a chat limit and
+preserve the user's focus.
+
 Start configuration questions with the commented managed file
 `$DOTFILES/herdr-cfg/config.toml`. It backs
 `~/.config/herdr/config.toml` and documents the user's intentional overrides.

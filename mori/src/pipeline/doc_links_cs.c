@@ -333,7 +333,7 @@ typedef struct {
 /* Where a declaration stands for choosing the one a reference binds: with a
  * node before without, an implementation before a reference assembly's stub,
  * product code and test code apart. Entries of one class are in path order. */
-enum { CS_CLS_TEST = 1, CS_CLS_REF = 2, CS_CLS_NO_NODE = 4, CS_CLS_COUNT = 8 };
+enum { CS_CLS_TEST = 1, CS_CLS_REF = 2, CS_CLS_NO_NODE = 4 };
 
 typedef struct {
     int file;
@@ -360,7 +360,7 @@ typedef struct {
                        * implementation; CS_NONE: none does, CS_AMBIGUOUS: several do */
     bool rival_known; /* `rival` was asked for */
     bool rival;       /* an assembly holds an implementation of the name that is no part
-                       * of it (see rival_implementation) */
+                       * of it (see has_rival in csharp_doc_links/entities.rs) */
     const char *name;
     int arity;
     char kind;
@@ -2115,48 +2115,35 @@ static bool inherited_result(const cs_ctx_t *c, int ent, const cs_seg_t *seg, co
 /* ── Usings and base lists ───────────────────────────────────────── */
 
 typedef struct {
-    cs_memo_t memo;
-} cs_using_work_t;
-
-typedef struct {
     bool (*open_namespace)(const cs_index_t *, int);
     bool (*index_scope)(cs_index_t *, const cs_using_t *, int, cs_using_index_t *);
-    void (*memo_start)(cs_using_work_t *);
-    void (*memo_finish)(cs_using_work_t *);
+    void (*memo_start)(cs_memo_t *);
+    void (*memo_finish)(cs_memo_t *);
 } cs_using_resolution_api_t;
 
 typedef struct {
     cs_index_t *ix;
-    cs_using_work_t *work;
+    cs_memo_t *memo;
     int files;
     int units;
     const cs_file_t *file_rows;
     cs_unit_t *unit_rows;
-    cs_memo_t *memo;
 } cs_using_resolution_in_t;
-
-static void using_memo_start(cs_using_work_t *work) {
-    memo_init(&work->memo);
-}
-
-static void using_memo_finish(cs_using_work_t *work) {
-    memo_destroy(&work->memo);
-}
 
 static const cs_using_resolution_api_t using_resolution_api = {
     .open_namespace = namespace_open,
     .index_scope = build_using_index,
-    .memo_start = using_memo_start,
-    .memo_finish = using_memo_finish,
+    .memo_start = memo_init,
+    .memo_finish = memo_destroy,
 };
 
 extern bool mori_cs_doclink_resolve_usings(const cs_using_resolution_api_t *api,
                                             const cs_dispatch_t *lookup,
                                             const cs_using_resolution_in_t *input);
 static bool resolve_usings(cs_index_t *ix) {
-    cs_using_work_t work = {0};
+    cs_memo_t memo = {0};
     const cs_using_resolution_in_t input = {
-        ix, &work, ix->nfiles, ix->nunits, ix->files, ix->units, &work.memo,
+        ix, &memo, ix->nfiles, ix->nunits, ix->files, ix->units,
     };
     return mori_cs_doclink_resolve_usings(&using_resolution_api, &lookup_api, &input);
 }
@@ -2195,21 +2182,38 @@ static bool spread_open(cs_index_t *ix) {
 /* What made the run's ambiguous references ambiguous, by kind: the rows all
  * say `ambiguous`, and only the scope's rules and the limits are the same in
  * every repository. Nothing is logged for a run without one. */
+_Static_assert(CS_WHY_SCOPE == 0 && CS_WHY_SHARED == 1 && CS_WHY_ASSEMBLIES == 2 &&
+                   CS_WHY_FLAVOURS == 3 && CS_WHY_PARTS == 4 && CS_WHY_LIMIT == 5 &&
+                   CS_WHY_COUNT == 6,
+               "C# ambiguity log count order");
+extern void mori_cs_doclink_log_ambiguous(const uint64_t counts[CS_WHY_COUNT]);
+
 static void log_ambiguous(const cs_stats_t *st) {
-    char b[CS_WHY_COUNT][CBM_SZ_32];
-    uint64_t total = 0;
+    uint64_t counts[CS_WHY_COUNT];
     for (int i = 0; i < CS_WHY_COUNT; i++) {
-        uint64_t n = atomic_load(&st->ambiguous[i]);
-        total += n;
-        snprintf(b[i], sizeof(b[i]), "%llu", (unsigned long long)n);
+        counts[i] = atomic_load(&st->ambiguous[i]);
     }
-    if (total > 0) {
-        cbm_log_info("doc_links.cs.ambiguous", "scope_rules", b[CS_WHY_SCOPE], "shared_trees",
-                     b[CS_WHY_SHARED], "assemblies", b[CS_WHY_ASSEMBLIES], "flavours",
-                     b[CS_WHY_FLAVOURS], "unseen_parts", b[CS_WHY_PARTS], "limits",
-                     b[CS_WHY_LIMIT]);
-    }
+    mori_cs_doclink_log_ambiguous(counts);
 }
+
+extern void mori_cs_doclink_log_rejected(int files, uint64_t references);
+extern void mori_cs_doclink_log_build_failure(const char *step, const char *reason, const char *path);
+
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+static atomic_bool cs_test_use_c_index_diagnostics;
+
+void cbm_doclink_cs_test_use_c_index_diagnostics(bool on) {
+    atomic_store(&cs_test_use_c_index_diagnostics, on);
+}
+
+static void log_rejected_c(int files, uint64_t references) {
+    char file_count[CBM_SZ_32];
+    char ref_count[CBM_SZ_32];
+    snprintf(file_count, sizeof(file_count), "%d", files);
+    snprintf(ref_count, sizeof(ref_count), "%llu", (unsigned long long)references);
+    cbm_log_warn("doc_links.cs.rejected_scopes", "files", file_count, "references", ref_count);
+}
+#endif
 
 static void cs_destroy(void *index) {
     cs_index_t *ix = (cs_index_t *)index;
@@ -2222,12 +2226,15 @@ static void cs_destroy(void *index) {
     if (ix->rejected > 0) {
         /* scopes written in this run that this reader refused: each cost
          * only its own file, whose references are graph gaps */
-        char files[CBM_SZ_32];
-        char refs[CBM_SZ_32];
-        snprintf(files, sizeof(files), "%d", ix->rejected);
-        snprintf(refs, sizeof(refs), "%llu",
-                 (unsigned long long)(ix->stats ? atomic_load(&ix->stats->rejected) : 0));
-        cbm_log_warn("doc_links.cs.rejected_scopes", "files", files, "references", refs);
+        uint64_t references = ix->stats ? atomic_load(&ix->stats->rejected) : 0;
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+        if (atomic_load(&cs_test_use_c_index_diagnostics)) {
+            log_rejected_c(ix->rejected, references);
+        } else
+#endif
+        {
+            mori_cs_doclink_log_rejected(ix->rejected, references);
+        }
     }
     mori_cs_doclink_unit_memo_free(ix->unit_memo);
     cbm_free(CBM_MEM_CLASS_OTHER, ix->undo.flags);
@@ -2252,7 +2259,14 @@ static void cs_destroy(void *index) {
 
 /* Log why the index could not be built, and drop it. */
 static void *build_failed(cs_index_t *ix, const char *step, const char *reason, const char *path) {
-    cbm_log_error("doc_links.cs.error", "step", step, "reason", reason, "file", path ? path : "");
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&cs_test_use_c_index_diagnostics)) {
+        cbm_log_error("doc_links.cs.error", "step", step, "reason", reason, "file", path ? path : "");
+    } else
+#endif
+    {
+        mori_cs_doclink_log_build_failure(step, reason, path);
+    }
     cs_destroy(ix);
     return NULL;
 }
@@ -2411,7 +2425,8 @@ static bool bind_index_nodes(cs_index_t *ix, const cbm_doclink_build_in_t *in) {
     return mori_cs_doclink_bind_file_nodes(in->graph, ix->files, ix->nfiles, &ix->oom, cs_scratch_work);
 }
 
-static void log_index(const cs_index_t *ix, const cs_msb_totals_t *msb) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+static void log_index_c(const cs_index_t *ix, const cs_msb_totals_t *msb) {
     int incomplete = 0;
     int open_units = 0;
     for (int i = 0; i < ix->nents; i++) {
@@ -2440,6 +2455,35 @@ static void log_index(const cs_index_t *ix, const cs_msb_totals_t *msb) {
     snprintf(b[3], sizeof(b[3]), "%d", open_units);
     cbm_log_info("doc_links.cs.msbuild", "project_files", b[0], "unevaluable", b[1],
                  "imports_outside", b[2], "open_projects", b[3]);
+}
+#endif
+
+typedef struct {
+    const cs_entity_t *entities;
+    const cs_unit_t *units;
+    int entity_count;
+    int unit_count;
+    int files;
+    int groups;
+    int shared;
+    int project_files;
+    unsigned quarantined;
+} cs_index_log_t;
+
+extern void mori_cs_doclink_log_index(const cs_index_log_t *index, const cs_msb_totals_t *msbuild);
+
+static void log_index(const cs_index_t *ix, const cs_msb_totals_t *msb) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (atomic_load(&cs_test_use_c_index_diagnostics)) {
+        log_index_c(ix, msb);
+        return;
+    }
+#endif
+    const cs_index_log_t view = {
+        ix->ents, ix->units, ix->nents, ix->nunits, ix->nfiles, ix->ngroups, ix->nshared,
+        ix->nprojects, (unsigned)(cbm_ht_count(ix->quarantine) + cbm_ht_count(ix->quarantine_test)),
+    };
+    mori_cs_doclink_log_index(&view, msb);
 }
 
 typedef struct {

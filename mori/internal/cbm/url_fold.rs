@@ -6,6 +6,7 @@ use std::ptr;
 
 use crate::lang_specs::lang;
 use crate::native_tree::{BorrowedNode, RawNode};
+use crate::native_type_registry::cbm_arena_strndup;
 
 const FOLD_BUF: usize = 512;
 const MAX_DEPTH: usize = 16;
@@ -17,11 +18,6 @@ const UNKNOWN: &[u8] = b"{}";
 type Folded<'a> = Cow<'a, [u8]>;
 
 unsafe extern "C" {
-    fn cbm_arena_strndup(
-        arena: *mut c_void,
-        bytes: *const c_char,
-        len: usize,
-    ) -> *mut c_char;
     fn cbm_ffi_mark_written(address: *const c_void, size: usize);
     fn isalnum(byte: c_int) -> c_int;
 }
@@ -87,7 +83,7 @@ impl Arena {
         // before C copies them, so MSan can track the copy.
         unsafe {
             cbm_ffi_mark_written(data.cast(), bytes.len());
-            cbm_arena_strndup(self.0, data, bytes.len())
+            cbm_arena_strndup(self.0.cast(), data, bytes.len())
         }
     }
 

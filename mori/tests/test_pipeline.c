@@ -8285,6 +8285,95 @@ static void mutate_semantic_input_before_final_manifest(void *userdata) {
     mutation->write_rc = th_write_file(mutation->path, mutation->replacement);
 }
 
+static void cancel_before_final_manifest(void *userdata) {
+    cbm_pipeline_cancel(userdata);
+}
+
+TEST(pipeline_closure_publication_abort_preserves_previous_generation) {
+    char tmp[256], db_path[512], source_path[512], late_path[512], baseline[128], observed[128];
+    snprintf(tmp, sizeof(tmp), "/tmp/cbm_closure_publish_abort_XXXXXX");
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    snprintf(db_path, sizeof(db_path), "%s/closure.db", tmp);
+    snprintf(source_path, sizeof(source_path), "%s/lib.ts", tmp);
+    snprintf(late_path, sizeof(late_path), "%s/late.ts", tmp);
+    closure_probe_repo(tmp);
+
+    cbm_pipeline_incremental_test_reset_faults();
+    cbm_pipeline_t *p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    ASSERT_EQ(cbm_pipeline_run(p), 0);
+    cbm_pipeline_free(p);
+    ASSERT_EQ(read_published_generation(db_path, baseline, sizeof(baseline)), CBM_STORE_OK);
+
+    /* Both edits preserve the exported surface and select closure repair. */
+    ASSERT_EQ(th_write_file(source_path, "export function closureProbeHelper(x: number): string {\n"
+                                         "  return String(x + 1);\n"
+                                         "}\n"),
+              0);
+    manifest_race_mutation_t mutation = {
+        .path = source_path,
+        .replacement = "export function closureProbeHelper(x: number): string {\n"
+                       "  return String(x + 2);\n"
+                       "}\n",
+        .write_rc = -1,
+    };
+    manifest_race_mutation_t addition = {
+        .path = late_path,
+        .replacement = "export const late = 1;\n",
+        .write_rc = -1,
+    };
+    enum { SOURCE_CHANGED, DISCOVERY_LIMIT, CANCEL_BEFORE_MANIFEST, CANCEL_AFTER_PREPARE, END };
+    for (int fault = SOURCE_CHANGED; fault < END; fault++) {
+        p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        if (fault == SOURCE_CHANGED) {
+            cbm_pipeline_incremental_test_before_final_manifest_once(
+                mutate_semantic_input_before_final_manifest, &mutation);
+        } else if (fault == DISCOVERY_LIMIT) {
+            cbm_index_resource_policy_t policy;
+            cbm_index_policy_init(&policy);
+            policy.max_files = (cbm_index_limit_u64_t){.enabled = true, .value = 3};
+            cbm_pipeline_set_resource_policy(p, &policy);
+            cbm_pipeline_incremental_test_before_final_manifest_once(
+                mutate_semantic_input_before_final_manifest, &addition);
+        } else if (fault == CANCEL_BEFORE_MANIFEST) {
+            cbm_pipeline_incremental_test_before_final_manifest_once(cancel_before_final_manifest,
+                                                                     p);
+        } else {
+            cbm_pipeline_incremental_test_cancel_after_destination_prepare_once();
+        }
+        int rc = cbm_pipeline_run(p);
+        cbm_incremental_route_t route = cbm_pipeline_incremental_test_last_route();
+        cbm_pipeline_free(p);
+        cbm_pipeline_incremental_test_reset_faults();
+
+        if (fault == DISCOVERY_LIMIT) {
+            ASSERT_EQ(addition.write_rc, 0);
+            ASSERT_EQ(rc, CBM_PIPELINE_RESOURCE_LIMIT);
+            ASSERT_EQ(cbm_unlink(late_path), 0);
+        } else {
+            ASSERT_EQ(rc, CBM_PIPELINE_ABORT_PRESERVE_DB);
+        }
+        ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+        ASSERT_EQ(read_published_generation(db_path, observed, sizeof(observed)), CBM_STORE_OK);
+        ASSERT_STR_EQ(observed, baseline);
+        ASSERT_EQ(count_generation_stage_artifacts(tmp, "closure.db"), 0);
+    }
+    ASSERT_EQ(mutation.write_rc, 0);
+
+    p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    ASSERT_EQ(cbm_pipeline_run(p), 0);
+    ASSERT_EQ(cbm_pipeline_incremental_test_last_route(), CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+    cbm_pipeline_free(p);
+    ASSERT_EQ(read_published_generation(db_path, observed, sizeof(observed)), CBM_STORE_OK);
+    ASSERT_TRUE(strcmp(baseline, observed) != 0);
+    ASSERT_EQ(count_generation_stage_artifacts(tmp, "closure.db"), 0);
+    cbm_pipeline_incremental_test_reset_faults();
+    th_rmtree(tmp);
+    PASS();
+}
+
 TEST(pipeline_late_source_limit_preserves_previous_generation) {
     char *repo = th_mktempdir("cbm_pipeline_late_limit");
     ASSERT_NOT_NULL(repo);
@@ -33426,8 +33515,16 @@ static void write_sem_family(const char *base, const char *file, const char *sub
     th_write_file(path, body);
 }
 
+static uint64_t semantic_digest_text(uint64_t hash, const char *value) {
+    const unsigned char *bytes = (const unsigned char *)value;
+    do {
+        hash = (hash ^ *bytes) * UINT64_C(1099511628211);
+    } while (*bytes++);
+    return hash;
+}
+
 /* Step both statements in lockstep; every column of every row must match. */
-static bool sem_same_rows(sqlite3 *a, sqlite3 *b, const char *sql, int *rows) {
+static bool sem_same_rows(sqlite3 *a, sqlite3 *b, const char *sql, int *rows, uint64_t *digest) {
     sqlite3_stmt *sa = NULL;
     sqlite3_stmt *sb = NULL;
     bool same = sqlite3_prepare_v2(a, sql, -1, &sa, NULL) == SQLITE_OK &&
@@ -33451,6 +33548,9 @@ static bool sem_same_rows(sqlite3 *a, sqlite3 *b, const char *sql, int *rows) {
             const unsigned char *vb = sqlite3_column_text(sb, c);
             same = (va == NULL) == (vb == NULL) &&
                    (!va || strcmp((const char *)va, (const char *)vb) == 0);
+            if (same && digest) {
+                *digest = semantic_digest_text(*digest, va ? (const char *)va : "\xff");
+            }
             if (!same) {
                 printf("  result row %d column %d: first=%s, second=%s\n", *rows, c,
                        va ? (const char *)va : "(null)", vb ? (const char *)vb : "(null)");
@@ -33519,17 +33619,17 @@ TEST(pipeline_semantic_batched_matches_unbatched) {
     ASSERT_TRUE(sem_same_rows(a, b,
                               "SELECT n.qualified_name, hex(v.vector) FROM node_vectors v "
                               "JOIN nodes n ON n.id = v.node_id ORDER BY n.qualified_name",
-                              &rows));
+                              &rows, NULL));
     ASSERT_EQ(rows, functions);
     ASSERT_TRUE(sem_same_rows(
-        a, b, "SELECT token, hex(vector), idf FROM token_vectors ORDER BY token", &rows));
+        a, b, "SELECT token, hex(vector), idf FROM token_vectors ORDER BY token", &rows, NULL));
     ASSERT_GT(rows, 0);
     ASSERT_TRUE(
         sem_same_rows(a, b,
                       "SELECT s.qualified_name, t.qualified_name, e.properties FROM edges e "
                       "JOIN nodes s ON s.id = e.source_id JOIN nodes t ON t.id = e.target_id "
                       "WHERE e.type = 'SEMANTICALLY_RELATED' ORDER BY 1, 2",
-                      &rows));
+                      &rows, NULL));
     ASSERT_GT(rows, 0);
 
     cbm_store_close(sp);
@@ -33587,7 +33687,7 @@ TEST(pipeline_semantic_pair_signals_never_change_the_graph) {
                       "SELECT s.qualified_name, t.qualified_name, e.properties FROM edges e "
                       "JOIN nodes s ON s.id = e.source_id JOIN nodes t ON t.id = e.target_id "
                       "WHERE e.type = 'SEMANTICALLY_RELATED' ORDER BY 1, 2",
-                      &edges));
+                      &edges, NULL));
     ASSERT_GT(edges, 0);
     cbm_store_close(sp);
     cbm_store_close(ss);
@@ -33819,14 +33919,6 @@ static cbm_gbuf_t *semantic_bound_graph(const char *root, const semantic_graph_c
     return graph;
 }
 
-static uint64_t semantic_edge_digest(uint64_t hash, const char *value) {
-    const unsigned char *bytes = (const unsigned char *)value;
-    do {
-        hash = (hash ^ *bytes) * UINT64_C(1099511628211);
-    } while (*bytes++);
-    return hash;
-}
-
 static int check_semantic_graph_case(const char *root, const semantic_graph_case_t *test) {
     cbm_gbuf_t *graph = semantic_bound_graph(root, test);
     ASSERT_NOT_NULL(graph);
@@ -33845,9 +33937,9 @@ static int check_semantic_graph_case(const char *root, const semantic_graph_case
     for (int i = 0; i < n; i++) {
         const cbm_gbuf_node_t *src = cbm_gbuf_find_by_id(graph, edges[i]->source_id);
         const cbm_gbuf_node_t *tgt = cbm_gbuf_find_by_id(graph, edges[i]->target_id);
-        digest = semantic_edge_digest(digest, src->qualified_name);
-        digest = semantic_edge_digest(digest, tgt->qualified_name);
-        digest = semantic_edge_digest(digest, edges[i]->properties_json);
+        digest = semantic_digest_text(digest, src->qualified_name);
+        digest = semantic_digest_text(digest, tgt->qualified_name);
+        digest = semantic_digest_text(digest, edges[i]->properties_json);
         degrees[src->start_line]++;
         degrees[tgt->start_line]++;
         ASSERT_LTE(degrees[src->start_line], CBM_SEM_MAX_EDGES);
@@ -33855,8 +33947,8 @@ static int check_semantic_graph_case(const char *root, const semantic_graph_case
     }
     if (n) {
         ASSERT_EQ(degrees[1], CBM_SEM_MAX_EDGES);
-        /* Exact ordered edge identities and property bytes from both native
-         * C-vs-Rust CI jobs for PR #562. */
+        /* Exact ordered edge identities and property bytes from both native C-vs-Rust jobs.
+         * https://github.com/Unique-Divine/jiyuu/actions/runs/46184398277 */
         ASSERT_EQ(digest, UINT64_C(0xe096bd5d83555912));
     }
     printf("  semantic regression %s passed: %d edges, ordered digest %016llx\n",
@@ -33903,26 +33995,30 @@ static int index_semantic_fixture(const char *root, const char *database, cbm_in
 }
 
 static int check_semantic_fixture(sqlite3 *full, sqlite3 *db, const char *name, bool doc_only) {
+    uint64_t digest = UINT64_C(1469598103934665603);
     int edges = 0, vectors = 0, tokens = 0, docs = 0;
     static const char edge_sql[] =
         "SELECT s.qualified_name, t.qualified_name, e.properties FROM edges e "
         "JOIN nodes s ON s.id = e.source_id JOIN nodes t ON t.id = e.target_id "
         "WHERE e.type = 'SEMANTICALLY_RELATED' ORDER BY 1, 2";
-    ASSERT_TRUE(sem_same_rows(doc_only ? db : full, db, edge_sql, &edges));
+    ASSERT_TRUE(sem_same_rows(doc_only ? db : full, db, edge_sql, &edges, &digest));
     ASSERT_EQ(edges, doc_only ? 0 : 66);
     ASSERT_TRUE(sem_same_rows(full, db,
                               "SELECT n.qualified_name, hex(v.vector) FROM node_vectors v "
-                              "JOIN nodes n ON n.id = v.node_id ORDER BY 1", &vectors));
+                              "JOIN nodes n ON n.id = v.node_id ORDER BY 1", &vectors, &digest));
     ASSERT_EQ(vectors, 31);
     ASSERT_TRUE(sem_same_rows(full, db,
                               "SELECT token, hex(vector), printf('%!.26g',idf) "
-                              "FROM token_vectors ORDER BY 1", &tokens));
+                              "FROM token_vectors ORDER BY 1", &tokens, &digest));
     ASSERT_EQ(tokens, 48);
     ASSERT_TRUE(sem_same_rows(full, db,
                               "SELECT section_qn, target_qn, rank, printf('%!.26g',score), "
                               "printf('%!.26g',p), evidence FROM doc_link_candidates ORDER BY 1, 2, 3, 6",
-                              &docs));
+                              &docs, &digest));
     ASSERT_EQ(docs, 6);
+    /* The project prefix is excluded from the semantic tokens. Doc-only
+     * keeps the same vectors and candidates without the edges. */
+    ASSERT_EQ(digest, doc_only ? UINT64_C(0xe9e9a747d249f1fa) : UINT64_C(0xc86761e3fd386a38));
     printf("  semantic regression %s passed: %d edges, %d function vectors, %d token vectors, %d doc candidates\n",
            name, edges, vectors, tokens, docs);
     return 0;
@@ -33944,23 +34040,32 @@ TEST(pipeline_semantic_real_inputs) {
         {"Go corpus doc only", CBM_MODE_FAST, NULL},
     };
     cbm_store_t *full = NULL;
-    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    int rc = 0;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]) && rc == 0; i++) {
         char path[512];
         snprintf(path, sizeof(path), "%s/semantic%zu.db", tmp, i);
-        ASSERT_EQ(index_semantic_fixture(tmp, path, cases[i].mode, cases[i].batch), 0);
+        rc = index_semantic_fixture(tmp, path, cases[i].mode, cases[i].batch);
+        if (rc != 0) {
+            break;
+        }
         cbm_store_t *store = cbm_store_open_path(path);
-        ASSERT_NOT_NULL(store);
+        if (!store) {
+            printf("  could not open semantic fixture store %s\n", path);
+            rc = -1;
+            break;
+        }
         if (!full) {
             full = store;
         }
-        ASSERT_EQ(check_semantic_fixture(cbm_store_get_db(full), cbm_store_get_db(store),
-                                          cases[i].name, cases[i].mode == CBM_MODE_FAST), 0);
+        rc = check_semantic_fixture(cbm_store_get_db(full), cbm_store_get_db(store),
+                                    cases[i].name, cases[i].mode == CBM_MODE_FAST);
         if (store != full) {
             cbm_store_close(store);
         }
     }
     cbm_store_close(full);
     th_rmtree(tmp);
+    ASSERT_EQ(rc, 0);
     PASS();
 }
 
@@ -36228,6 +36333,7 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_unchanged_reindex_leaves_live_generation_untouched);
     RUN_TEST(pipeline_live_noop_proof_never_hides_a_change);
     RUN_TEST(pipeline_fresh_index_never_reports_invalid_existing_db);
+    RUN_TEST(pipeline_closure_publication_abort_preserves_previous_generation);
     RUN_TEST(pipeline_source_mutation_before_publication_preserves_previous_generation);
     RUN_TEST(pipeline_source_addition_before_publication_preserves_previous_generation);
     RUN_TEST(pipeline_tsconfig_mutation_before_publication_preserves_previous_generation);

@@ -8,8 +8,9 @@ use crate::go_eval::native::{
     Type, cbm_type_builtin, cbm_type_func, cbm_type_named, cbm_type_unknown,
 };
 use crate::go_registry_defs::cbm_label_is_type_like;
-use crate::native_type_registry::{RegisteredType, cbm_arena_alloc};
-use crate::php_names::cbm_arena_sprintf;
+use crate::native_type_registry::{
+    RegisteredType, cbm_arena_alloc, cbm_arena_sprintf,
+};
 use crate::rust_local_defs::{
     FileDefs, Routine, TRAIT_IMPL, cbm_rust_local_add_routine,
     cbm_rust_local_def,
@@ -176,10 +177,7 @@ unsafe fn register(
 
 /// # Safety
 /// The local registry and definition index must be initialized and exclusive.
-#[unsafe(no_mangle)]
-pub(super) unsafe extern "C" fn cbm_rust_register_derive_methods(
-    file: &FileDefs,
-) {
+pub(super) unsafe fn cbm_rust_register_derive_methods(file: &FileDefs) {
     // SAFETY: The extractor owns the terminated list and all decorator strings.
     unsafe {
         for index in 0..file.count {

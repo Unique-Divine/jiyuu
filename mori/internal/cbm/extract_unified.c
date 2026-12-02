@@ -7,8 +7,8 @@
 #include "lang_specs.h"       // CBMLangSpec, cbm_lang_spec, CBM_LANG_*
 #include "tree_sitter/api.h"  // TSNode, TSTreeCursor, ts_tree_cursor_*, ts_node_*
 #include "foundation/constants.h"
-#include "foundation/compat.h" // cbm_thread_cpu_time_ns
 #include "foundation/sanitized.h"
+#include "foundation/compat.h" // cbm_thread_cpu_time_ns
 #include <stdlib.h>
 
 enum { MAX_INFRA_BINDINGS = 8 };
@@ -3069,6 +3069,52 @@ static void handle_env_accesses(CBMExtractCtx *ctx, TSNode node, const CBMLangSp
                                               .enclosing_func_qn = state->enclosing_func_qn});
         }
     }
+}
+
+typedef void (*TypeRefSink)(void *context, const char *name, size_t len);
+extern void mori_extract_type_refs(const TSNode *node, const char *source, size_t source_len,
+                                  int language, bool signature, void *context, TypeRefSink sink);
+
+typedef struct {
+    CBMExtractCtx *ctx;
+    const char *func_qn;
+} TypeRefResult;
+
+static void store_type_ref(void *context, const char *name, size_t len) {
+    TypeRefResult *result = context;
+    CBMExtractCtx *ctx = result->ctx;
+    CBM_MSAN_WRITTEN(name, len);
+    const char *copied = cbm_arena_strndup(ctx->arena, name, len);
+    if (copied) {
+        cbm_typerefs_push(&ctx->result->type_refs, ctx->arena,
+                          (CBMTypeRef){.type_name = copied, .enclosing_func_qn = result->func_qn});
+    }
+}
+
+static void handle_type_refs(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec *spec,
+                             WalkState *state) {
+    if (!spec->function_node_types || !spec->function_node_types[0] ||
+        !ctx->source || ctx->source_len <= 0) {
+        return;
+    }
+    bool signature = cbm_kind_in_set(node, spec->function_node_types);
+    const char *qn = state->enclosing_func_qn;
+    if (signature) {
+        TSNode name_node = ts_node_child_by_field_name(node, TS_FIELD("name"));
+        if (ts_node_is_null(name_node)) {
+            return;
+        }
+        const char *name = cbm_node_text(ctx->arena, name_node, ctx->source);
+        if (!name || !name[0]) {
+            return;
+        }
+        qn = state->enclosing_class_qn
+                 ? cbm_arena_sprintf(ctx->arena, "%s.%s", state->enclosing_class_qn, name)
+                 : cbm_fqn_compute(ctx->arena, ctx->project, ctx->rel_path, name);
+    }
+    TypeRefResult result = {.ctx = ctx, .func_qn = qn};
+    mori_extract_type_refs(&node, ctx->source, (size_t)ctx->source_len, ctx->language, signature,
+                           &result, store_type_ref);
 }
 
 typedef struct {

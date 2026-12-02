@@ -6,10 +6,10 @@ use std::ptr::null;
 use crate::go_eval::native::{
     Type, TypeView, cbm_type_builtin, cbm_type_unknown, view_type,
 };
+use crate::java_call_walk::cbm_java_resolve_calls_in_node;
 use crate::java_expression::{Action, cbm_java_eval_expression_action};
 use crate::java_method::{
-    MethodReceiver, cbm_java_method_receiver, cbm_java_method_signature,
-    map_like,
+    MethodReceiver, cbm_java_method_signature, map_like, method_receiver,
 };
 use crate::java_statement::{Scope, cbm_scope_bind, cbm_scope_push};
 use crate::java_type_node::{
@@ -17,11 +17,7 @@ use crate::java_type_node::{
     cbm_type_template,
 };
 use crate::native_tree::{BorrowedNode, RawNode};
-use crate::native_type_registry::{Arena, RegisteredFunc, cbm_arena_alloc};
-
-unsafe extern "C" {
-    fn cbm_java_resolve_lambda_body(ctx: *mut JavaContext, node: &RawNode);
-}
+use crate::native_type_registry::{Arena, RegisteredFunc};
 
 pub(crate) fn sam_arity(name: &[u8]) -> Option<c_int> {
     match name {
@@ -204,7 +200,7 @@ pub(crate) unsafe extern "C" fn cbm_java_bind_lambda_args(
         let mut expected_types = signature
             .into_iter()
             .flat_map(|signature| signature.params());
-        let receiver = cbm_java_method_receiver(receiver);
+        let receiver = method_receiver(receiver);
         let recv_args = first_two(&receiver);
         let text =
             |node: BorrowedNode<'_>| cbm_java_type_node_text(ctx, node.as_raw());
@@ -217,7 +213,7 @@ pub(crate) unsafe extern "C" fn cbm_java_bind_lambda_args(
                 continue;
             }
             let parameters = if let Some(expected) = expected {
-                let functional = cbm_java_method_receiver(expected);
+                let functional = method_receiver(expected);
                 if functional.qn.is_null() {
                     continue;
                 }
@@ -317,7 +313,7 @@ pub(crate) unsafe extern "C" fn cbm_java_bind_lambda_args(
                     _ => {}
                 }
             }
-            cbm_java_resolve_lambda_body(ctx, body.as_raw());
+            cbm_java_resolve_calls_in_node(ctx, body.as_raw());
             *scope = saved;
             handled |= 1 << index;
         }
@@ -368,11 +364,6 @@ pub(crate) unsafe extern "C" fn cbm_java_propagate_template(
         {
             return result;
         }
-        let arguments =
-            cbm_arena_alloc(arena, 2 * size_of::<Type>()).cast::<Type>();
-        if arguments.is_null() {
-            return result;
-        }
         let (target, index) = if preserve_first {
             (name, 0)
         } else {
@@ -385,9 +376,8 @@ pub(crate) unsafe extern "C" fn cbm_java_propagate_template(
                 _ => return result,
             }
         };
-        arguments.write(*args.add(index));
-        arguments.add(1).write(null());
-        cbm_ffi_mark_written(arguments.cast(), 2 * size_of::<Type>());
-        cbm_type_template(arena.cast(), target.as_ptr(), arguments, 1)
+        let arguments = [*args.add(index)];
+        cbm_ffi_mark_written(arguments.as_ptr().cast(), size_of_val(&arguments));
+        cbm_type_template(arena.cast(), target.as_ptr(), arguments.as_ptr(), 1)
     }
 }

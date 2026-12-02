@@ -3140,7 +3140,7 @@ static bool channel_records_match(const char *source, CBMLanguage lang, const ch
         const CBMChannel *channel = &result->channels.items[i];
         int added = snprintf(records + used, sizeof(records) - used, "%s|%s|%s|%d\n",
                              channel->channel_name, channel->transport,
-                             channel->enclosing_func_qn ? channel->enclosing_func_qn : "",
+                             channel->enclosing_func_qn ? channel->enclosing_func_qn : "<none>",
                              (int)channel->direction);
         if (added < 0 || (size_t)added >= sizeof(records) - used) {
             fprintf(stderr, "channel records exceed the test buffer for language %d\n", (int)lang);
@@ -3178,19 +3178,19 @@ TEST(extract_channels_ordered_records) {
          "socket.on('', f); socket.emit(TOPIC);",
          "first|socketio|send|0\n"
          "ready|event_emitter|send|1\n"
-         "kafka|kafka||0\n"
-         "rabbit|rabbitmq||1\n"
-         "|socketio||1\n"
-         "first|socketio||0\n"},
+         "kafka|kafka|<none>|0\n"
+         "rabbit|rabbitmq|<none>|1\n"
+         "|socketio|<none>|1\n"
+         "first|socketio|<none>|0\n"},
         {CBM_LANG_TYPESCRIPT,
          "const TOPIC = 'room'; const f = () => socket.on(TOPIC, receive);",
-         "room|socketio||1\n"},
+         "room|socketio|<none>|1\n"},
         {CBM_LANG_PYTHON,
          "TOPIC = 'first'\nTOPIC = 'second'\n"
          "@sio.on(TOPIC)\ndef watch():\n"
          "    websocket.send_text('reply')\n    producer.on('fallback')\n",
-         "first|socketio||1\n"
-         "first|socketio||1\n"
+         "first|socketio|<none>|1\n"
+         "first|socketio|<none>|1\n"
          "reply|websocket|watch|0\n"
          "fallback|kafka|watch|1\n"},
         {CBM_LANG_GO,
@@ -3211,17 +3211,17 @@ TEST(extract_channels_ordered_records) {
          "news|signalr|Relay|1\n"},
         {CBM_LANG_RUBY,
          "def relay\nActionCable.server.broadcast('news', payload)\nstream_from 'news'\nend",
-         "news|actioncable||0\n"
-         "news|actioncable||1\n"},
+         "news|actioncable|<none>|0\n"
+         "news|actioncable|<none>|1\n"},
         {CBM_LANG_ELIXIR,
          "defmodule Hub do\n"
          "  def handle_in(\"news\", payload, socket) when is_map(socket) do\n"
          "    Phoenix.PubSub.broadcast(Hub.PubSub, \"news\", payload)\n"
          "    push(socket, \"reply\", payload)\n"
          "  end\nend",
-         "news|phoenix_channel||1\n"
-         "news|phoenix_pubsub||0\n"
-         "reply|phoenix_channel||0\n"},
+         "news|phoenix_channel|<none>|1\n"
+         "news|phoenix_pubsub|<none>|0\n"
+         "reply|phoenix_channel|<none>|0\n"},
         {CBM_LANG_RUST,
          "fn relay() { sink.send(payload); stream.next(); other.next(); }",
          "relay|websocket|relay|0\n"
@@ -3250,7 +3250,7 @@ TEST(extract_channels_constant_and_stack_bounds) {
     snprintf(source + offset, sizeof(source) - offset,
              "socket.emit(KEY255); socket.emit(KEY256); socket.on('after', receive);\n");
     ASSERT_TRUE(channel_records_match(source, CBM_LANG_TYPESCRIPT,
-                                      "event255|socketio||0\nafter|socketio||1\n"));
+                                      "event255|socketio|<none>|0\nafter|socketio|<none>|1\n"));
     PASS();
 }
 
@@ -4352,6 +4352,30 @@ TEST(swift_wrapped_trailing_closure_keeps_one_complete_call) {
     PASS();
 }
 
+TEST(swift_constructor_assignment_with_recovered_declaration) {
+    const char *source = "let ready = Widget()\nlet incomplete =\n";
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, cbm_ts_language(CBM_LANG_SWIFT)));
+    TSTree *tree = cbm_parse_source(parser, source, (uint32_t)strlen(source), (TSParseOptions){0});
+    ASSERT_NOT_NULL(tree);
+    ASSERT_TRUE(ts_node_has_error(ts_tree_root_node(tree)));
+    ts_tree_delete(tree);
+    ts_parser_delete(parser);
+
+    CBMFileResult *r = extract(source, CBM_LANG_SWIFT, "t", "Recovery.swift");
+    ASSERT_NOT_NULL(r);
+    ASSERT_EQ(1, r->type_assigns.count);
+    const CBMTypeAssign *binding = &r->type_assigns.items[0];
+    ASSERT_STR_EQ("ready", binding->var_name);
+    ASSERT_STR_EQ("Widget", binding->type_name);
+    ASSERT_TRUE(binding->constructed);
+    ASSERT_EQ(sizeof("let ready = ") - 1, binding->value_start_byte);
+    ASSERT_EQ(sizeof("let ready = Widget()") - 1, binding->value_end_byte);
+    cbm_free_result(r);
+    PASS();
+}
+
 static int check_type_assigns(const CBMFileResult *result, const CBMTypeAssign *rows,
                               int count, bool walk_limited) {
     ASSERT_NOT_NULL(result);
@@ -5441,6 +5465,15 @@ TEST(dbt_ordered_relations) {
         }
         if (!cases[c].model) {
             ASSERT_NULL(model);
+            if (strcmp(cases[c].file, "models/.sql") == 0) {
+                /* A second empty-stem path would exercise the same dbt guard. */
+                ASSERT_EQ(0, r->usages.count);
+            } else {
+                CBMFileResult *plain = extract(cases[c].source, CBM_LANG_SQL, "t", ".sql");
+                ASSERT_NOT_NULL(plain);
+                ASSERT_EQ(plain->usages.count, r->usages.count);
+                cbm_free_result(plain);
+            }
             cbm_free_result(r);
             continue;
         }
@@ -5450,6 +5483,9 @@ TEST(dbt_ordered_relations) {
                       cbm_fqn_compute(&r->arena, "t", cases[c].file, cases[c].model));
         ASSERT_STR_EQ(model->file_path, cases[c].file);
         ASSERT_EQ(model->start_line, 1);
+        if (c == 0) {
+            ASSERT_EQ(4, model->end_line);
+        }
         ASSERT(model->is_exported);
         const char *next = cases[c].source;
         size_t found = 0;
@@ -6559,15 +6595,6 @@ TEST(python_imports) {
     PASS();
 }
 
-/* The module_path recorded for a local name, or NULL. */
-static const char *import_path_of(CBMFileResult *r, const char *local) {
-    for (int i = 0; i < r->imports.count; i++) {
-        if (r->imports.items[i].local_name && strcmp(r->imports.items[i].local_name, local) == 0)
-            return r->imports.items[i].module_path;
-    }
-    return NULL;
-}
-
 /* `from . import x` names the importing file's OWN package: the path is ".x",
  * as `from .m import f` is ".m.f". Joining the all-dots module with another '.'
  * recorded "..x" (the parent package), so the import resolved one package too
@@ -6576,27 +6603,30 @@ static const char *import_path_of(CBMFileResult *r, const char *local) {
 TEST(python_package_relative_import_paths) {
     CBMFileResult *r = extract("from . import async_register\n"
                                "from .. import shared\n"
+                               "from ..shared import *\n"
                                "from . import local_fn as lf\n"
                                "from .helpers import helper_fn\n"
                                "from pkg.db import get_row\n",
                                CBM_LANG_PYTHON, "t", "comp/web/sub/mod.py");
     ASSERT_NOT_NULL(r);
     ASSERT_FALSE(r->has_error);
-    const char *own = import_path_of(r, "async_register");
-    const char *parent = import_path_of(r, "shared");
-    const char *aliased = import_path_of(r, "lf");
-    const char *member = import_path_of(r, "helper_fn");
-    const char *absolute = import_path_of(r, "get_row");
-    ASSERT_NOT_NULL(own);
-    ASSERT_NOT_NULL(parent);
-    ASSERT_NOT_NULL(aliased);
-    ASSERT_NOT_NULL(member);
-    ASSERT_NOT_NULL(absolute);
-    ASSERT_STR_EQ(own, ".async_register");
-    ASSERT_STR_EQ(parent, "..shared");
-    ASSERT_STR_EQ(aliased, ".local_fn");
-    ASSERT_STR_EQ(member, ".helpers.helper_fn"); /* control: unchanged */
-    ASSERT_STR_EQ(absolute, "pkg.db.get_row");   /* control: unchanged */
+    static const struct {
+        const char *local;
+        const char *path;
+    } expected[] = {
+        {"async_register", ".async_register"},
+        {"shared", "..shared"},
+        {"shared", "..shared"}, /* The wildcard has its own row before graph deduplication. */
+        {"lf", ".local_fn"},
+        {"helper_fn", ".helpers.helper_fn"},
+        {"get_row", "pkg.db.get_row"},
+    };
+    const int count = (int)(sizeof(expected) / sizeof(*expected));
+    ASSERT_EQ(r->imports.count, count);
+    for (int i = 0; i < count; i++) {
+        ASSERT_STR_EQ(r->imports.items[i].local_name, expected[i].local);
+        ASSERT_STR_EQ(r->imports.items[i].module_path, expected[i].path);
+    }
     cbm_free_result(r);
     PASS();
 }
@@ -8034,8 +8064,6 @@ TEST(extract_env_accesses_regression) {
 #undef ENV_ROWS
     };
     const size_t count = sizeof(fixtures) / sizeof(fixtures[0]);
-    int total_records = 0;
-    puts("");
     for (size_t i = 0; i < count; i++) {
         if (fixtures[i].walk_limited) {
             ASSERT_EQ(cbm_setenv("CBM_TEST_WALK_BUDGET_NODES", "8", 1), 0);
@@ -8045,19 +8073,105 @@ TEST(extract_env_accesses_regression) {
         if (fixtures[i].walk_limited) {
             cbm_unsetenv("CBM_TEST_WALK_BUDGET_NODES");
         }
-        const int status = check_env_accesses(result, fixtures[i].expected, fixtures[i].walk_limited);
-        if (status != 0) {
-            printf("    env-access regression in %s\n", fixtures[i].path);
-        } else {
-            total_records += result->env_accesses.count;
-        }
+        const int status =
+            check_env_accesses(result, fixtures[i].expected, fixtures[i].walk_limited);
         cbm_free_result(result);
         if (status != 0) {
+            printf("    env-access regression in %s\n", fixtures[i].path);
             return status;
         }
     }
-    printf("    env-access regression checked %zu fixtures and %d ordered records\n", count,
-           total_records);
+    PASS();
+}
+
+TEST(unified_type_refs_order) {
+    const struct {
+        CBMLanguage lang;
+        const char *file;
+        const char *source;
+        CBMTypeRef expected[CBM_SZ_8];
+    } cases[] = {
+        {CBM_LANG_GO, "types.go",
+         "package p\nfunc Use(a *Item, b []Item, c string, d T) *Result {\n"
+         " var local Item\n _ = Item{}\n _ = local\n return nil\n}\n",
+         {{"Item", "typerefs.types.Use"},
+          {"Item", "typerefs.types.Use"},
+          {"Result", "typerefs.types.Use"},
+          {"Item", "typerefs.Use"},
+          {"Item", "typerefs.Use"}}},
+        {CBM_LANG_GO, "unwrap.go",
+         "package p\nfunc Bounds(a [1][1][1][1][1][1][1][1]Item, "
+         "b [1][1][1][1][1][1][1][1][1]Item) {}\n",
+         {{"Item", "typerefs.unwrap.Bounds"},
+          {"1]Item", "typerefs.unwrap.Bounds"}}},
+        {CBM_LANG_TYPESCRIPT, "types.ts",
+         "function load(value: Item, count: number): Result {\n"
+         " let local: Box<Item>; const found = call<Item, Item>();\n"
+         " return value as Result;\n}\n",
+         {{": Item", "typerefs.types.load"},
+          {": number", "typerefs.types.load"},
+          {": Result", "typerefs.types.load"},
+          {"Box", "typerefs.types.load"},
+          {"Item", "typerefs.types.load"},
+          {"Item", "typerefs.types.load"},
+          {"Item", "typerefs.types.load"}}},
+        {CBM_LANG_TSX, "types.tsx",
+         "function View(value: Props) { let item: Widget; call<Widget>(); return <div />; }",
+         {{": Props", "typerefs.types.View"},
+          {"Widget", "typerefs.types.View"},
+          {"Widget", "typerefs.types.View"}}},
+        {CBM_LANG_ARKTS, "types.ets",
+         "function load(value: Input): Output { const result: Output = convert<Input>(value); return result; }",
+         {{": Input", "typerefs.types.load"},
+          {": Output", "typerefs.types.load"},
+          {"Output", "typerefs.types.load"},
+          {"Input", "typerefs.types.load"}}},
+        {CBM_LANG_JAVA, "Types.java",
+         "class Types { Output convert(Input input) { Box<Item> box = null; "
+         "return (Output) input; } }",
+         {{"Input", "typerefs.Types.convert"},
+          {"Output", "typerefs.Types.convert"},
+          {"Box", "typerefs.Types.convert"},
+          {"Item", "typerefs.Types.convert"},
+          {"Output", "typerefs.Types.convert"}}},
+        {CBM_LANG_PYTHON, "types.py",
+         "outside: Outer\nclass Types:\n def convert(self, value: Item) -> Result:\n"
+         "  local: list[Item] = []\n  def nested(inner: Item):\n   value: Another = inner\n"
+         "  return value\n",
+         {{"Outer", "typerefs.types"},
+          {"Item", "typerefs.types.Types.convert"},
+          {"Result", "typerefs.types.Types.convert"},
+          {"Item", "typerefs.types.Types.nested"},
+          {"Another", "typerefs.types.Types.convert.nested"}}},
+        {CBM_LANG_RUST, "types.rs",
+         "fn convert(input: &Item) -> Box<Result> { let local: Item = input as Item; todo!() }",
+         {{"Item", "typerefs.types.convert"},
+          {"Box", "typerefs.types.convert"},
+          {"Item", "typerefs.types.convert"},
+          {"Item", "typerefs.types.convert"}}},
+        {CBM_LANG_JAVASCRIPT, "types.js", "function noTypes(value) { const local = value; }", {{0}}},
+        {CBM_LANG_GO, "empty.go", "", {{0}}},
+    };
+    int references = 0;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const char *file = cases[i].file;
+        CBMFileResult *rust = extract(cases[i].source, cases[i].lang, "typerefs", file);
+        ASSERT_NOT_NULL(rust);
+        int count = 0;
+        while (cases[i].expected[count].type_name) {
+            count++;
+        }
+        ASSERT_EQ(rust->type_refs.count, count);
+        for (int n = 0; n < count; n++) {
+            const CBMTypeRef *ref = &rust->type_refs.items[n];
+            ASSERT_STR_EQ(ref->type_name, cases[i].expected[n].type_name);
+            ASSERT_STR_EQ(ref->enclosing_func_qn, cases[i].expected[n].enclosing_func_qn);
+        }
+        references += rust->type_refs.count;
+        cbm_free_result(rust);
+    }
+    printf("    type references checked %zu fixtures and %d ordered records\n",
+           sizeof(cases) / sizeof(cases[0]), references);
     PASS();
 }
 
@@ -8604,8 +8718,13 @@ TEST(extract_nextjs_route_metadata_contract_issue759) {
          "function GET() { return 1; }\nconst POST = async () => 2;\nexport { GET, POST };\n",
          "/api/local",
          {"GET", "POST"}},
+        {"app/api//route.ts",
+         "const GET = () => 1;\nexport { GET };\nexport { GET };\n",
+         "/api",
+         {"GET"}},
         {long_file, "export function GET() {}\n", long_path, {"GET"}},
     };
+    int total_routes = 0;
     for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
         CBMLanguage lang = strstr(cases[c].file, ".js") ? CBM_LANG_JAVASCRIPT : CBM_LANG_TYPESCRIPT;
         CBMFileResult *r = extract(cases[c].src, lang, "t", cases[c].file);
@@ -8626,8 +8745,11 @@ TEST(extract_nextjs_route_metadata_contract_issue759) {
             ASSERT_STR_EQ(d->route_method, cases[c].names[want]);
         }
         ASSERT_EQ(routed, want);
+        total_routes += routed;
         cbm_free_result(r);
     }
+    printf("    Next.js positive cases checked %zu fixtures and %d routes\n",
+           sizeof(cases) / sizeof(cases[0]), total_routes);
     PASS();
 }
 
@@ -8664,6 +8786,7 @@ TEST(extract_nextjs_rejects_nonroutes_issue759) {
         "app/api/[...]/route.ts",
         "app/api/a[id]/route.ts",
         "app/()/route.ts",
+        "app//api/route.ts",
         "apps/web/app/api/route.ts",
         long_file,
     };
@@ -8671,6 +8794,7 @@ TEST(extract_nextjs_rejects_nonroutes_issue759) {
         const char *file;
         const char *src;
     } sources[] = {
+        {"app/api/empty/route.ts", ""},
         {"app/api/nonexports/route.ts", "function GET() {}\n"
                                         "export default function POST() {}\n"
                                         "function PUT() {}\n"
@@ -8696,9 +8820,8 @@ TEST(extract_nextjs_rejects_nonroutes_issue759) {
     for (int c = 0; c < file_count + source_count; c++) {
         bool by_file = c < file_count;
         const char *file = by_file ? files[c] : sources[c - file_count].file;
-        CBMFileResult *r =
-            extract(by_file ? "export function GET() {}\n" : sources[c - file_count].src,
-                    CBM_LANG_TYPESCRIPT, "t", file);
+        const char *source = by_file ? "export function GET() {}\n" : sources[c - file_count].src;
+        CBMFileResult *r = extract(source, CBM_LANG_TYPESCRIPT, "t", file);
         ASSERT_NOT_NULL(r);
         ASSERT_FALSE(r->has_error);
         if (by_file) {
@@ -8709,6 +8832,8 @@ TEST(extract_nextjs_rejects_nonroutes_issue759) {
         }
         cbm_free_result(r);
     }
+    printf("    Next.js negative cases checked %d fixtures and 0 routes\n",
+           file_count + source_count);
     PASS();
 }
 
@@ -16092,8 +16217,6 @@ TEST(python_namespace_facts_capture_regressions) {
          "    from runtime import *\n"
          "from . import final\n",
          8, type_checking_bindings},
-        {"rollback after a partial statement", "mod.py",
-         "import valid, caf\xc3\xa9\ndel keep, holder.field\nfrom . import after\n", 3, NULL},
         {"future imports and evaluated strings", "pkg/__init__.py",
          "\"\"\"module docstring\"\"\"\n"
          "from __future__ import (annotations as ann, generator_stop)\n"
@@ -16196,6 +16319,30 @@ TEST(python_namespace_facts_preserve_order_and_import_provenance) {
     if (r)
         cbm_free_result(r);
     ASSERT_TRUE(ok);
+    PASS();
+}
+
+TEST(python_namespace_facts_rollback_partial_statements) {
+    CBMFileResult *r = extract("import valid, caf\xc3\xa9\n"
+                               "del keep, holder.field\n"
+                               "from . import after\n",
+                               CBM_LANG_PYTHON, "t", "mod.py");
+    ASSERT_NOT_NULL(r);
+    ASSERT_EQ(r->py_namespace.status, CBM_PY_NS_COMPLETE);
+    ASSERT_EQ(r->py_namespace.count, 3);
+    ASSERT_TRUE(cbm_py_namespace_facts_valid(&r->py_namespace));
+    ASSERT_TRUE(py_facts_owned(&r->arena, &r->py_namespace));
+    const CBMPyNamespaceFact *facts = r->py_namespace.items;
+    for (int i = 0; i < 2; i++) {
+        ASSERT_EQ(facts[i].kind, CBM_PY_NS_UNKNOWN);
+        ASSERT_EQ(facts[i].reason, CBM_PY_NS_REASON_UNSUPPORTED);
+    }
+    ASSERT_EQ(facts[2].kind, CBM_PY_NS_IMPORT_NAME);
+    ASSERT_EQ(facts[2].relative_level, 1);
+    ASSERT_STR_EQ(facts[2].module_name, "");
+    ASSERT_STR_EQ(facts[2].member_name, "after");
+    ASSERT_STR_EQ(facts[2].local_name, "after");
+    cbm_free_result(r);
     PASS();
 }
 
@@ -17012,6 +17159,7 @@ SUITE(extraction) {
 
     RUN_TEST(python_namespace_facts_capture_regressions);
     RUN_TEST(python_namespace_facts_preserve_order_and_import_provenance);
+    RUN_TEST(python_namespace_facts_rollback_partial_statements);
     RUN_TEST(python_namespace_facts_distinguish_all_operations_and_unknowns);
     RUN_TEST(python_namespace_facts_unknown_effects_and_body_stability);
     RUN_TEST(python_namespace_facts_parse_errors_are_complete_unknown);
@@ -17259,6 +17407,7 @@ SUITE(extraction) {
     RUN_TEST(swift_conditional_retry_keeps_the_better_parse_issue2061);
     RUN_TEST(swift_uncapped_selectors_keep_nested_return_types);
     RUN_TEST(swift_wrapped_trailing_closure_keeps_one_complete_call);
+    RUN_TEST(swift_constructor_assignment_with_recovered_declaration);
     RUN_TEST(extract_type_assigns_regression);
     RUN_TEST(swift_selector_expands_only_lexical_function_aliases);
     RUN_TEST(swift_multiple_trailing_closure_extraction);
@@ -17444,6 +17593,7 @@ SUITE(extraction) {
     RUN_TEST(extract_python_lambda_and_comprehension_stay_in_enclosing_def_issue1548);
     RUN_TEST(extract_python_nested_def_env_access_attributed_to_it_issue1548);
     RUN_TEST(extract_env_accesses_regression);
+    RUN_TEST(unified_type_refs_order);
     RUN_TEST(js_index_module_qn_not_collide_with_folder);
     RUN_TEST(python_regular_module_qn_unchanged);
     RUN_TEST(extract_java_method_annotations_issue382);
