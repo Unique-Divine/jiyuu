@@ -3527,9 +3527,9 @@ static const char *graphql_mask_string_escapes(CBMArena *a, CBMLanguage language
  * cover no more lines than the first parse's (#2061). Counting regions instead
  * would reject a re-parse that splits one large region into a few small ones. */
 static TSTree *swift_retry_conditional_parse(CBMArena *a, TSParser *parser, TSTree *tree,
-                                             CBMLanguage language, const char *source,
-                                             int source_len, TSParseOptions opts) {
-    if (!tree || language != CBM_LANG_SWIFT || !ts_node_has_error(ts_tree_root_node(tree))) {
+                                             const char *source, int source_len,
+                                             TSParseOptions opts) {
+    if (!tree || !ts_node_has_error(ts_tree_root_node(tree))) {
         return tree;
     }
     const char *masked =
@@ -3549,6 +3549,13 @@ static TSTree *swift_retry_conditional_parse(CBMArena *a, TSParser *parser, TSTr
     }
     return tree;
 }
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+TSTree *cbm_swift_retry_for_tests(CBMArena *a, TSParser *parser, TSTree *tree,
+                                  const char *source, int source_len, TSParseOptions opts) {
+    return swift_retry_conditional_parse(a, parser, tree, source, source_len, opts);
+}
+#endif
 
 /* Initial block for the per-file traversal scratch arena, chosen by measuring
  * arena_grow on a 14k-file TypeScript tree: it fires on one file in 12,000 at
@@ -4323,7 +4330,9 @@ static CBMFileResult *extract_file_ex_body(const char *source, int source_len, C
     TSTree *tree = language == CBM_LANG_SQL && cbm_sql_values_exclusion_on(rel_path)
                       ? cbm_parse_sql_source(parser, parse_source, (uint32_t)source_len, opts)
                       : cbm_parse_source(parser, parse_source, (uint32_t)source_len, opts);
-    tree = swift_retry_conditional_parse(a, parser, tree, language, source, source_len, opts);
+    if (language == CBM_LANG_SWIFT) {
+        tree = swift_retry_conditional_parse(a, parser, tree, source, source_len, opts);
+    }
     uint64_t t1 = now_ns();
 #ifdef CBM_ENABLE_TEST_SEAMS
     t1 += tl_parse_wall_seam_offset_ns; /* the stall seam inflates every wall reading */
