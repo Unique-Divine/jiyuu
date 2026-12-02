@@ -3472,6 +3472,25 @@ static CBMFileResult *extract_haskell_cpp(const char *source, int64_t timeout_mi
                             timeout_micros, NULL, NULL);
 }
 
+bool cbm_haskell_branch_parity_for_tests(const char *source, int length, int64_t timeout_micros,
+                                        bool expect_tree);
+
+TEST(haskell_cpp_branch_parser_matches_c) {
+    int length = (int)strlen(haskell_cpp_source);
+    ASSERT_TRUE(cbm_haskell_branch_parity_for_tests(haskell_cpp_source, length, 1000000, true));
+    const char *clock[] = {"cpu", "wall"};
+    for (size_t i = 0; i < sizeof(clock) / sizeof(clock[0]); i++) {
+        ASSERT_EQ(cbm_setenv("CBM_TEST_CPP_BRANCH_TIMEOUT", clock[i], 1), 0);
+        bool disabled = cbm_haskell_branch_parity_for_tests(haskell_cpp_source, length, 0, true);
+        bool cancelled = cbm_haskell_branch_parity_for_tests(haskell_cpp_source, length, 1000000,
+                                                             false);
+        cbm_unsetenv("CBM_TEST_CPP_BRANCH_TIMEOUT");
+        ASSERT_TRUE(disabled);
+        ASSERT_TRUE(cancelled);
+    }
+    PASS();
+}
+
 TEST(haskell_cpp_branch_views_keep_coordinates) {
     /* Keep the clocks past their deadlines. With no budget the callback must
      * stay disabled, so every view still contributes definitions and calls. */
@@ -17488,6 +17507,7 @@ SUITE(extraction) {
     RUN_TEST(elixir_complexity_wide_body_exceeds_old_stack_cap);
     RUN_TEST(haskell_function);
 #ifdef CBM_ENABLE_TEST_SEAMS
+    RUN_TEST(haskell_cpp_branch_parser_matches_c);
     RUN_TEST(haskell_cpp_branch_views_keep_coordinates);
     RUN_TEST(haskell_cpp_branch_timeout_keeps_raw_status);
 #endif
