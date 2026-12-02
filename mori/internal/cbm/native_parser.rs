@@ -57,6 +57,12 @@ pub(crate) struct IncludedRange {
 }
 
 #[repr(C)]
+struct SqlKeptRanges {
+    items: *mut IncludedRange,
+    count: u32,
+}
+
+#[repr(C)]
 struct Input {
     payload: *mut c_void,
     read:
@@ -104,6 +110,43 @@ unsafe extern "C" {
     fn ts_tree_edit(tree: *mut RawTree, edit: *const InputEdit);
     fn cbm_parse_cpu_time_ns() -> u64;
     fn cbm_parse_wall_time_ns() -> u64;
+    fn cbm_sql_values_kept_ranges(
+        source: *const c_char,
+        len: u32,
+        kept: *mut SqlKeptRanges,
+    ) -> bool;
+    fn cbm_sql_kept_ranges_free(kept: *mut SqlKeptRanges);
+}
+
+/// Ignore literal-only SQL rows while preserving the host coordinates.
+///
+/// # Safety
+///
+/// The parser, source, and options must satisfy `cbm_parse_source`'s contract.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn cbm_parse_sql_source(
+    parser: *mut RawParser,
+    source: *const c_char,
+    len: u32,
+    options: ParseOptions,
+) -> *mut RawTree {
+    let mut kept = SqlKeptRanges {
+        items: ptr::null_mut(),
+        count: 0,
+    };
+    // SAFETY: The scanner fills the supplied C-layout storage. The runtime
+    // copies the ranges and we own the scanner allocation until it is freed.
+    unsafe {
+        let ranged = cbm_sql_values_kept_ranges(source, len, &mut kept)
+            && ts_parser_set_included_ranges(parser, kept.items, kept.count);
+        let tree = cbm_parse_source(parser, source, len, options);
+        if ranged {
+            // Reset the reused parser even if cancellation yielded no tree.
+            ts_parser_set_included_ranges(parser, ptr::null(), 0);
+        }
+        cbm_sql_kept_ranges_free(&mut kept);
+        tree
+    }
 }
 
 /// Parse an absolute range using a fresh parser and the original host bytes.

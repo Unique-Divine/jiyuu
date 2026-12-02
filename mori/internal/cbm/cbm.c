@@ -3581,6 +3581,10 @@ static bool cbm_sql_values_exclusion_on(const char *rel_path) {
     return true;
 }
 
+TSTree *cbm_parse_sql_source(TSParser *parser, const char *source, uint32_t length,
+                             TSParseOptions opts);
+
+#ifdef CBM_ENABLE_TEST_SEAMS
 static TSTree *parse_sql_source_c(TSParser *parser, const char *source, uint32_t length,
                                  TSParseOptions opts) {
     CBMSqlKeptRanges kept = {NULL, 0};
@@ -3594,9 +3598,13 @@ static TSTree *parse_sql_source_c(TSParser *parser, const char *source, uint32_t
     return tree;
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
 TSTree *cbm_parse_sql_source_for_tests(TSParser *parser, const char *source, uint32_t length,
                                        TSParseOptions opts) {
+    return cbm_parse_sql_source(parser, source, length, opts);
+}
+
+TSTree *cbm_parse_sql_reference_for_tests(TSParser *parser, const char *source, uint32_t length,
+                                          TSParseOptions opts) {
     return parse_sql_source_c(parser, source, length, opts);
 }
 #endif
@@ -4339,7 +4347,7 @@ static CBMFileResult *extract_file_ex_body(const char *source, int source_len, C
      * supplies (#2078) stays outside a ranged parse. */
     const char *parse_source = graphql_mask_string_escapes(a, language, source, source_len);
     TSTree *tree = language == CBM_LANG_SQL && cbm_sql_values_exclusion_on(rel_path)
-                      ? parse_sql_source_c(parser, parse_source, (uint32_t)source_len, opts)
+                      ? cbm_parse_sql_source(parser, parse_source, (uint32_t)source_len, opts)
                       : cbm_parse_source(parser, parse_source, (uint32_t)source_len, opts);
     tree = swift_retry_conditional_parse(a, parser, tree, language, source, source_len, opts);
     uint64_t t1 = now_ns();
