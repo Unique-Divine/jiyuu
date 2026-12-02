@@ -5386,7 +5386,102 @@ static int run_source_publish(cbm_source_publish_t *run, int rc, bool live_noop)
     return cbm_rust_source_publish(run, &ops, rc, live_noop, run->final_existed);
 }
 
-int cbm_pipeline_run(cbm_pipeline_t *p) {
+typedef struct {
+    cbm_source_publish_t publication;
+    char *configured_db_path;
+    bool live_noop;
+} cbm_source_run_t;
+
+typedef struct {
+    int not_found;
+    bool (*prepare)(cbm_source_run_t *);
+    bool (*create_stage)(cbm_source_run_t *);
+    bool (*redirect)(cbm_source_run_t *);
+    int (*build)(cbm_source_run_t *);
+    int (*publish)(cbm_source_run_t *, int);
+    void (*discard_paths)(cbm_source_run_t *);
+    void (*release_test_config)(cbm_source_run_t *);
+} cbm_source_run_ops_t;
+
+int cbm_rust_source_run(cbm_source_run_t *run, const cbm_source_run_ops_t *ops);
+
+static bool source_run_prepare(cbm_source_run_t *run) {
+    /* Attribute memory peaks and phase totals to this index. */
+    cbm_mem_class_reset_peaks();
+    cbm_mem_phase_reset();
+    cbm_mem_phase_mark("pipeline.begin");
+    cbm_pipeline_t *p = run->publication.pipeline;
+    if (!p) {
+        return false;
+    }
+    cbm_log_debug("pipeline.setup", "step", "stage");
+    pipeline_release_test_config(p);
+    p->export_error[0] = '\0';
+    run->publication.final_path = resolve_db_path(p);
+    return run->publication.final_path && ensure_db_parent(run->publication.final_path);
+}
+
+static bool source_run_create_stage(cbm_source_run_t *run) {
+    cbm_source_publish_t *publication = &run->publication;
+    struct stat final_st;
+    publication->final_existed = stat(publication->final_path, &final_st) == 0;
+    sweep_orphan_stages(publication->final_path);
+    publication->staging_path = create_staging_path(publication->final_path);
+    return publication->staging_path != NULL;
+}
+
+static bool source_run_redirect(cbm_source_run_t *run) {
+    cbm_source_publish_t *publication = &run->publication;
+    cbm_pipeline_t *p = publication->pipeline;
+    /* Routing only copies the previous generation when it needs a backup. */
+    p->final_existed = publication->final_existed;
+    p->existing_generation = publication->final_existed;
+    char *staged_db_path = strdup(publication->staging_path);
+    if (!staged_db_path) {
+        return false;
+    }
+    run->configured_db_path = p->db_path;
+    p->db_path = staged_db_path;
+    p->stage_backup_pending = publication->final_existed;
+    p->backup_succeeded = false;
+    p->live_noop = false;
+    p->live_db_path = publication->final_path;
+    return true;
+}
+
+static int source_run_build(cbm_source_run_t *run) {
+    cbm_pipeline_t *p = run->publication.pipeline;
+    cbm_log_debug("pipeline.setup", "step", "staged");
+    int rc = cbm_pipeline_run_staged(p);
+    free(p->db_path);
+    p->db_path = run->configured_db_path;
+    run->publication.backup_succeeded = p->backup_succeeded;
+    run->live_noop = p->live_noop;
+    p->stage_backup_pending = false;
+    p->live_noop = false;
+    p->live_db_path = NULL;
+    return rc;
+}
+
+static int source_run_publish(cbm_source_run_t *run, int build_rc) {
+    return run_source_publish(&run->publication, build_rc, run->live_noop);
+}
+
+static void source_run_discard_paths(cbm_source_run_t *run) {
+    cbm_source_publish_t *publication = &run->publication;
+    if (publication->staging_path && !publication->stage_consumed) {
+        cleanup_staging_db(publication->staging_path);
+    }
+    free(publication->staging_path);
+    free(publication->final_path);
+}
+
+static void source_run_release_test_config(cbm_source_run_t *run) {
+    pipeline_release_test_config(run->publication.pipeline);
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+static int source_run_c_reference(cbm_pipeline_t *p) {
     /* Per-index attribution: peaks and phase totals are about THIS index, not
      * the process history, so they start clean here. The first mark opens
      * the labelled path; every pass.timing site below closes a phase. */
@@ -5459,6 +5554,28 @@ int cbm_pipeline_run(cbm_pipeline_t *p) {
     free(final_path);
     pipeline_release_test_config(p);
     return rc;
+}
+
+#endif
+
+int cbm_pipeline_run(cbm_pipeline_t *p) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (getenv("CBM_TEST_SOURCE_RUN_C")) {
+        return source_run_c_reference(p);
+    }
+#endif
+    static const cbm_source_run_ops_t ops = {
+        .not_found = CBM_NOT_FOUND,
+        .prepare = source_run_prepare,
+        .create_stage = source_run_create_stage,
+        .redirect = source_run_redirect,
+        .build = source_run_build,
+        .publish = source_run_publish,
+        .discard_paths = source_run_discard_paths,
+        .release_test_config = source_run_release_test_config,
+    };
+    cbm_source_run_t run = {.publication = {.pipeline = p}};
+    return cbm_rust_source_run(&run, &ops);
 }
 
 /* Frozen candidate publication: a private destination, never artifact export. */
