@@ -114,3 +114,55 @@ unsafe extern "C" fn cbm_rust_source_run(
         rc
     }
 }
+
+#[repr(C)]
+struct StagedRun {
+    _opaque: [u8; 0],
+}
+
+type Stage = unsafe extern "C" fn(*mut StagedRun) -> c_int;
+
+#[repr(C)]
+struct StagedRunOps {
+    force_full_reindex: c_int,
+    prepare: Stage,
+    discover: Stage,
+    snapshot: Stage,
+    try_incremental: Stage,
+    rediscover: Stage,
+    build_full: Stage,
+    cleanup: unsafe extern "C" fn(*mut StagedRun),
+}
+
+/// Choose the index route and release the staged run's transient state.
+#[cfg_attr(feature = "native-engine-abi", unsafe(no_mangle))]
+unsafe extern "C" fn cbm_rust_staged_run(
+    run: *mut StagedRun,
+    ops: *const StagedRunOps,
+) -> c_int {
+    // SAFETY: C owns the context and operations for this call. Once discovery
+    // begins, cleanup must release its state on both success and failure.
+    unsafe {
+        let ops = &*ops;
+        let rc = (ops.prepare)(run);
+        if rc != 0 {
+            return rc;
+        }
+
+        let mut rc = (ops.discover)(run);
+        if rc == 0 {
+            rc = (ops.snapshot)(run);
+            if rc == 0 {
+                rc = (ops.try_incremental)(run);
+                if rc == ops.force_full_reindex {
+                    rc = (ops.rediscover)(run);
+                    if rc == 0 {
+                        rc = (ops.build_full)(run);
+                    }
+                }
+            }
+        }
+        (ops.cleanup)(run);
+        rc
+    }
+}
