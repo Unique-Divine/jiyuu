@@ -5871,66 +5871,6 @@ static cbm_pipeline_frozen_status_t frozen_commit(cbm_pipeline_t *p, const char 
     return stage_owner_release(stage) == 0 ? CBM_PIPELINE_FROZEN_OK : CBM_PIPELINE_FROZEN_IO;
 }
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-static cbm_pipeline_frozen_status_t frozen_before_commit(cbm_pipeline_t *p, const char *stage) {
-    if (check_cancel(p))
-        return CBM_PIPELINE_FROZEN_CANCELLED;
-    if (seal_staging_db(stage) != 0)
-        return CBM_PIPELINE_FROZEN_IO;
-    if (p->before_publish_hook)
-        p->before_publish_hook(p, stage, p->before_publish_hook_ctx);
-    if (check_cancel(p))
-        return CBM_PIPELINE_FROZEN_CANCELLED;
-    if (seal_staging_db(stage) != 0)
-        return CBM_PIPELINE_FROZEN_IO;
-    cbm_pipeline_frozen_status_t status = frozen_reconcile(p);
-    if (status != CBM_PIPELINE_FROZEN_OK)
-        return status;
-    status = frozen_check_directories(p->frozen, false);
-    if (status != CBM_PIPELINE_FROZEN_OK)
-        return status;
-    return check_cancel(p) ? CBM_PIPELINE_FROZEN_CANCELLED : frozen_diagnostic_status(p);
-}
-
-static cbm_pipeline_frozen_status_t frozen_build_locked(cbm_pipeline_frozen_t *owner) {
-    cbm_pipeline_t *p = owner->pipeline;
-    if (check_cancel(p))
-        return CBM_PIPELINE_FROZEN_CANCELLED;
-    cbm_pipeline_frozen_status_t status = frozen_check_directories(owner, true);
-    if (status != CBM_PIPELINE_FROZEN_OK)
-        return status;
-    char *stage = create_staging_path_impl(p->db_path, p);
-    if (!stage)
-        return CBM_PIPELINE_FROZEN_IO;
-    if (owner->failure == CBM_PIPELINE_FROZEN_IO)
-        status = CBM_PIPELINE_FROZEN_IO;
-    if (status == CBM_PIPELINE_FROZEN_OK)
-        status = frozen_run_stage(p, stage);
-    if (status == CBM_PIPELINE_FROZEN_OK)
-        status = frozen_before_commit(p, stage);
-    if (status == CBM_PIPELINE_FROZEN_OK)
-        status = frozen_commit(p, stage);
-    if (status != CBM_PIPELINE_FROZEN_OK && discard_generation_stage(stage) != 0)
-        status = CBM_PIPELINE_FROZEN_IO;
-    free(stage);
-    return status;
-}
-
-static cbm_pipeline_frozen_status_t frozen_build_c_reference(cbm_pipeline_frozen_t *owner) {
-    if (!owner || owner->state != FROZEN_READY)
-        return CBM_PIPELINE_FROZEN_INVALID;
-    if (!cbm_pipeline_try_lock())
-        return CBM_PIPELINE_FROZEN_BUSY;
-    owner->state = FROZEN_BUILDING;
-    const cbm_userconfig_t *previous = cbm_get_user_lang_config();
-    cbm_pipeline_frozen_status_t status = frozen_build_locked(owner);
-    cbm_set_user_lang_config(previous);
-    cbm_pipeline_unlock();
-    owner->state = status == CBM_PIPELINE_FROZEN_OK ? FROZEN_CANDIDATE : FROZEN_FAILED;
-    return status;
-}
-#endif
-
 typedef struct {
     cbm_pipeline_frozen_t *owner;
     const cbm_userconfig_t *previous;
@@ -6028,11 +5968,6 @@ static void frozen_lifecycle_leave(cbm_frozen_run_t *run, bool succeeded) {
 }
 
 cbm_pipeline_frozen_status_t cbm_pipeline_frozen_build(cbm_pipeline_frozen_t *owner) {
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    if (getenv("CBM_TEST_FROZEN_LIFECYCLE_C")) {
-        return frozen_build_c_reference(owner);
-    }
-#endif
     static const cbm_frozen_run_ops_t ops = {
         .invalid = CBM_PIPELINE_FROZEN_INVALID,
         .busy = CBM_PIPELINE_FROZEN_BUSY,
