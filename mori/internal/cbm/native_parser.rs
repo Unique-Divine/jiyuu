@@ -24,10 +24,11 @@ pub(crate) struct RawTree {
 #[derive(Default)]
 pub(crate) struct ParseOptions {
     payload: *mut c_void,
-    progress_callback: Option<unsafe extern "C" fn(*mut c_void) -> bool>,
+    progress_callback: Option<unsafe extern "C" fn(*mut ParseState) -> bool>,
 }
 
 #[repr(C)]
+#[derive(Default)]
 pub(crate) struct ParseBudget {
     cpu_deadline_ns: u64,
     wall_ceiling_ns: u64,
@@ -108,6 +109,8 @@ unsafe extern "C" {
         options: ParseOptions,
     ) -> *mut RawTree;
     fn ts_tree_edit(tree: *mut RawTree, edit: *const InputEdit);
+    fn cbm_thread_cpu_time_ns() -> u64;
+    fn cbm_parse_wall_start_ns() -> u64;
     fn cbm_parse_cpu_time_ns() -> u64;
     fn cbm_parse_wall_time_ns() -> u64;
     fn cbm_sql_values_kept_ranges(
@@ -348,6 +351,50 @@ pub(crate) unsafe extern "C" fn cbm_parse_preprocessed_source(
         ts_parser_reset(parser);
         ts_parser_parse_string(parser, ptr::null(), expanded, len)
     }
+}
+
+/// Parse one Haskell branch view on this thread's parser.
+/// Give each view a new budget and use the same EOF rule as the raw tree.
+///
+/// # Safety
+/// The grammar must match `language_id`, and `view` must be readable for `len`
+/// bytes until parsing returns. The caller owns the returned tree.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn cbm_parse_haskell_branch_view(
+    grammar: *const RawLanguage,
+    language_id: c_int,
+    view: *const c_char,
+    len: u32,
+    timeout_micros: i64,
+) -> *mut RawTree {
+    // SAFETY: The caller supplies a live grammar and this thread owns the parser.
+    let parser = unsafe { cbm_get_thread_parser(grammar, language_id) };
+    if parser.is_null() {
+        return ptr::null_mut();
+    }
+    // SAFETY: This thread is the sole user of the parser.
+    unsafe { ts_parser_reset(parser) };
+    let mut budget = ParseBudget::default();
+    let mut options = ParseOptions::default();
+    if timeout_micros > 0 {
+        const NS_PER_MICROSECOND: u64 = 1_000;
+        let duration_ns =
+            (timeout_micros as u64).wrapping_mul(NS_PER_MICROSECOND);
+        // SAFETY: The budget is stack-owned and stays live until parsing returns.
+        unsafe {
+            let cpu_start = cbm_thread_cpu_time_ns();
+            cbm_parse_budget_start(
+                &raw mut budget,
+                duration_ns,
+                cpu_start,
+                cbm_parse_wall_start_ns(),
+            );
+        }
+        options.payload = (&raw mut budget).cast();
+        options.progress_callback = Some(cbm_parse_timeout_callback);
+    }
+    // SAFETY: The parser, branch bytes and any budget all outlive the call.
+    unsafe { cbm_parse_source(parser, view, len, options) }
 }
 
 /// Release parser-owned subtrees before releasing the thread's slab chunks.
