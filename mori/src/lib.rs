@@ -1306,6 +1306,9 @@ mod incremental_execute;
 #[path = "pipeline/index_route.rs"]
 mod index_route;
 #[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/parallel_driver.rs"]
+mod parallel_driver;
+#[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/sequential_driver.rs"]
 mod sequential_driver;
 #[cfg(feature = "native-engine-abi")]
