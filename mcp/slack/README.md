@@ -110,9 +110,8 @@ The stdio server lists the `_unsafe` tools. The HTTP server
 `SLACK_MCP_ENABLE_UNSAFE_TOOLS` is `true`, because HTTP clients may not prompt
 before a call.
 
-For a deliberate workspace-admin cleanup, opt in on a local stdio launch with
-`SLACK_MCP_ENABLE_ADMIN_DELETE=true`. Tool `slack_admin_delete_message`
-previews one top-level message identified by workspace, channel, timestamp,
+The local stdio server includes tool `slack_admin_delete_message` for workspace
+admins. It previews one top-level message identified by workspace, channel, timestamp,
 and expected author. Review the text, blocks, attachments, and files in
 the preview. Pass its SHA-256 fingerprint as `expected_sha256` with
 `apply: true`. The tool checks workspace admin authority and the target

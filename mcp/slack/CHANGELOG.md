@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.6.1] - 2026-12-02
+
+### Changed
+- The local stdio server lists `slack_admin_delete_message` on a normal launch. Workspace admin authority and a reviewed preview fingerprint are still required to delete.
+
 ## [4.6.0] - 2026-12-02
 
 ### Added

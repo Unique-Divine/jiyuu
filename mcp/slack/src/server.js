@@ -29,7 +29,7 @@ import { loadTokensReadOnly } from "../lib/token-store.js";
 import { RELEASE_VERSION } from "../lib/public-metadata.js";
 import { checkTokenHealth } from "../lib/slack-client.js";
 import { TOOLS } from "../lib/tools.js";
-import { ADMIN_DELETE_TOOL, adminDeleteEnabled, handleAdminDeleteMessage } from "../lib/admin-delete.js";
+import { ADMIN_DELETE_TOOL, handleAdminDeleteMessage } from "../lib/admin-delete.js";
 import {
   TOOL_HANDLERS,
   handleHealthCheck,
@@ -126,7 +126,7 @@ const server = new Server(
 
 // Register tool list handler
 server.setRequestHandler(ListToolsRequestSchema, async () => ({
-  tools: [...TOOLS, ...(adminDeleteEnabled() ? [ADMIN_DELETE_TOOL] : []), MCP_INFO_TOOL]
+  tools: [...TOOLS, ADMIN_DELETE_TOOL, MCP_INFO_TOOL]
 }));
 
 // Register prompts handlers
@@ -243,7 +243,7 @@ async function dispatchTool(request) {
   try {
     // Shared dispatch map (lib/handlers.js) keeps this transport in lockstep
     // with the HTTP server and the advertised TOOLS list.
-    const handler = name === ADMIN_DELETE_TOOL.name && adminDeleteEnabled()
+    const handler = name === ADMIN_DELETE_TOOL.name
       ? handleAdminDeleteMessage
       : TOOL_HANDLERS[name];
     if (!handler) {
