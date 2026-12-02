@@ -1930,26 +1930,34 @@ TEST(parser_preserves_progress_cancellation) {
 #if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 TSParser *cbm_thread_parser_for_tests(const TSLanguage *ts_lang, CBMLanguage lang);
 
-TEST(thread_parser_reuses_and_switches_language) {
+TSParser *cbm_thread_parser_reference_for_tests(const TSLanguage *ts_lang, CBMLanguage lang);
+void cbm_destroy_thread_parser_reference_for_tests(void);
+
+static bool thread_parser_lifecycle_matches(TSParser *(*acquire)(const TSLanguage *, CBMLanguage),
+                                            void (*destroy)(void)) {
     const TSLanguage *c = cbm_ts_language(CBM_LANG_C);
     const TSLanguage *python = cbm_ts_language(CBM_LANG_PYTHON);
-    cbm_destroy_thread_parser();
-    cbm_reset_thread_parser();
-    TSParser *first = cbm_thread_parser_for_tests(c, CBM_LANG_C);
+    destroy();
+    TSParser *first = acquire(c, CBM_LANG_C);
     bool first_c = first && ts_parser_language(first) == c;
-    TSParser *same = cbm_thread_parser_for_tests(c, CBM_LANG_C);
+    TSParser *same = acquire(c, CBM_LANG_C);
     bool reuse = same && same == first;
-    TSParser *switched = cbm_thread_parser_for_tests(python, CBM_LANG_PYTHON);
+    TSParser *switched = acquire(python, CBM_LANG_PYTHON);
     bool retargeted = switched && switched == first && ts_parser_language(switched) == python;
-    cbm_destroy_thread_parser();
-    cbm_destroy_thread_parser();
-    TSParser *next = cbm_thread_parser_for_tests(c, CBM_LANG_C);
+    destroy();
+    destroy();
+    TSParser *next = acquire(c, CBM_LANG_C);
     bool restored = next && ts_parser_language(next) == c;
-    cbm_destroy_thread_parser();
-    ASSERT_TRUE(first_c);
-    ASSERT_TRUE(reuse);
-    ASSERT_TRUE(retargeted);
-    ASSERT_TRUE(restored);
+    destroy();
+    return first_c && reuse && retargeted && restored;
+}
+
+TEST(thread_parser_reuses_and_switches_language) {
+    cbm_reset_thread_parser();
+    ASSERT_TRUE(thread_parser_lifecycle_matches(cbm_thread_parser_for_tests,
+                                                cbm_destroy_thread_parser));
+    ASSERT_TRUE(thread_parser_lifecycle_matches(cbm_thread_parser_reference_for_tests,
+                                                cbm_destroy_thread_parser_reference_for_tests));
     PASS();
 }
 #endif

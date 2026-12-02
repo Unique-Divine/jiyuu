@@ -1,6 +1,7 @@
 //! Parser entry points from the vendored Tree-sitter runtime.
 
 use crate::ffi_output;
+use std::cell::Cell;
 use std::ffi::{c_char, c_int, c_void};
 use std::ptr;
 
@@ -55,6 +56,7 @@ struct InputEdit {
 unsafe extern "C" {
     pub(crate) fn ts_parser_new() -> *mut RawParser;
     pub(crate) fn ts_parser_delete(parser: *mut RawParser);
+    fn ts_parser_reset(parser: *mut RawParser);
     pub(crate) fn ts_parser_set_language(
         parser: *mut RawParser,
         language: *const RawLanguage,
@@ -73,6 +75,62 @@ unsafe extern "C" {
         options: ParseOptions,
     ) -> *mut RawTree;
     fn ts_tree_edit(tree: *mut RawTree, edit: *const InputEdit);
+}
+
+thread_local! {
+    // The caller explicitly destroys the parser before resetting its allocator.
+    static THREAD_PARSER: Cell<Option<(*mut RawParser, c_int)>> = const { Cell::new(None) };
+}
+
+/// Reuse this thread's parser and switch languages only when needed.
+///
+/// # Safety
+///
+/// `language` must be the live grammar for `language_id`. The caller must
+/// finish using the returned parser before changing or destroying the slot.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn cbm_get_thread_parser(
+    language: *const RawLanguage,
+    language_id: c_int,
+) -> *mut RawParser {
+    THREAD_PARSER.with(|slot| {
+        let parser = if let Some((parser, current)) = slot.get() {
+            if current == language_id {
+                return parser;
+            }
+            parser
+        } else {
+            // SAFETY: The returned parser belongs to the current thread.
+            unsafe { ts_parser_new() }
+        };
+        if !parser.is_null() {
+            // SAFETY: The slot owns the idle parser and the caller supplies its grammar.
+            unsafe { ts_parser_set_language(parser, language) };
+            slot.set(Some((parser, language_id)));
+        }
+        parser
+    })
+}
+
+/// Release parser-owned subtrees before releasing the thread's slab chunks.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn cbm_reset_thread_parser() {
+    THREAD_PARSER.with(|slot| {
+        if let Some((parser, _)) = slot.get() {
+            // SAFETY: The slot holds a live parser on the calling thread.
+            unsafe { ts_parser_reset(parser) };
+        }
+    });
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn cbm_release_thread_parser() {
+    THREAD_PARSER.with(|slot| {
+        if let Some((parser, _)) = slot.take() {
+            // SAFETY: The slot owns the parser and is cleared before deletion.
+            unsafe { ts_parser_delete(parser) };
+        }
+    });
 }
 
 struct SourceInput {

@@ -593,6 +593,11 @@ static bool cbm_timeout_cb(TSParseState *state) {
     return over;
 }
 
+// Preserve the parser and scrub its slab-owned state before worker teardown.
+TSParser *cbm_get_thread_parser(const TSLanguage *ts_lang, CBMLanguage lang);
+void cbm_release_thread_parser(void);
+
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 // --- Thread-local parser pool ---
 // TSParser is not thread-safe, but can be reused across files on the same thread.
 // We keep one parser per thread, and just switch language as needed.
@@ -602,7 +607,7 @@ static CBM_TLS TSParser *tl_parser = NULL;
 static CBM_TLS CBMLanguage tl_parser_lang = CBM_LANG_COUNT; // invalid sentinel
 
 // Get or create a thread-local parser configured for the given language.
-static TSParser *get_thread_parser(const TSLanguage *ts_lang, CBMLanguage lang) {
+static TSParser *get_thread_parser_reference(const TSLanguage *ts_lang, CBMLanguage lang) {
     if (!tl_parser) {
         tl_parser = ts_parser_new();
         if (!tl_parser) {
@@ -617,9 +622,20 @@ static TSParser *get_thread_parser(const TSLanguage *ts_lang, CBMLanguage lang) 
     return tl_parser;
 }
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 TSParser *cbm_thread_parser_for_tests(const TSLanguage *ts_lang, CBMLanguage lang) {
-    return get_thread_parser(ts_lang, lang);
+    return cbm_get_thread_parser(ts_lang, lang);
+}
+
+TSParser *cbm_thread_parser_reference_for_tests(const TSLanguage *ts_lang, CBMLanguage lang) {
+    return get_thread_parser_reference(ts_lang, lang);
+}
+
+void cbm_destroy_thread_parser_reference_for_tests(void) {
+    if (tl_parser) {
+        ts_parser_delete(tl_parser);
+        tl_parser = NULL;
+        tl_parser_lang = CBM_LANG_COUNT;
+    }
 }
 #endif
 
@@ -841,15 +857,6 @@ int cbm_init(void) {
     return 0;
 }
 
-void cbm_reset_thread_parser(void) {
-    // Release parser's internal slab-allocated subtrees (stack, cached token).
-    // Must be called BEFORE cbm_slab_reset_thread() to avoid corrupting
-    // live slab chunks that the parser still references.
-    if (tl_parser) {
-        ts_parser_reset(tl_parser);
-    }
-}
-
 enum { FIELD_CACHE_SLOTS = 512, FIELD_NAME_CACHED_MAX = 31 };
 typedef struct {
     const TSLanguage *lang;
@@ -966,11 +973,7 @@ void cbm_cursor_release(cbm_cursor_lease_t *lease) {
 
 void cbm_destroy_thread_parser(void) {
     // Full cleanup: delete the parser. Call on worker thread exit.
-    if (tl_parser) {
-        ts_parser_delete(tl_parser);
-        tl_parser = NULL;
-        tl_parser_lang = CBM_LANG_COUNT;
-    }
+    cbm_release_thread_parser();
     if (tl_cursor_live) {
         ts_tree_cursor_delete(&tl_cursor);
         tl_cursor_live = false;
@@ -3293,7 +3296,7 @@ static void cbm_rescue_defs_from_projection(CBMExtractCtx *raw_ctx, const TSLang
     if (!projected) {
         return;
     }
-    TSParser *parser = get_thread_parser(ts_lang, raw_ctx->language);
+    TSParser *parser = cbm_get_thread_parser(ts_lang, raw_ctx->language);
     TSTree *tree = NULL;
     if (parser) {
         ts_parser_reset(parser);
@@ -3647,7 +3650,7 @@ static void extract_cpp_branch_views(const CBMExtractCtx *raw, const TSLanguage 
     int views = cbm_cpp_branch_view_count(raw->arena, raw->source, raw->source_len);
     for (int v = 1; v <= views; v++) {
         char *view = cbm_cpp_branch_view(raw->arena, raw->source, raw->source_len, v);
-        TSParser *parser = view ? get_thread_parser(ts_lang, raw->language) : NULL;
+        TSParser *parser = view ? cbm_get_thread_parser(ts_lang, raw->language) : NULL;
         if (!parser) {
             return;
         }
@@ -4285,7 +4288,7 @@ static CBMFileResult *extract_file_ex_body(const char *source, int source_len, C
     }
 
     // Get thread-local parser (reused across files on same thread)
-    TSParser *parser = get_thread_parser(ts_lang, language);
+    TSParser *parser = cbm_get_thread_parser(ts_lang, language);
     if (!parser) {
         result->has_error = true;
         result->error_msg = cbm_arena_strdup(a, "parser alloc failed");
@@ -4574,7 +4577,7 @@ static CBMFileResult *extract_file_ex_body(const char *source, int source_len, C
             int resolved_before = result->resolved_calls.count;
 
             // Parse expanded source with fresh tree
-            TSParser *pp_parser = get_thread_parser(ts_lang, language);
+            TSParser *pp_parser = cbm_get_thread_parser(ts_lang, language);
             if (pp_parser) {
                 ts_parser_reset(pp_parser);
                 TSTree *pp_tree =
