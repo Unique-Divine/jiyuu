@@ -3413,7 +3413,7 @@ static const char *swift_mask_conditional_directives(CBMArena *a, TSNode root, c
 }
 
 /* Lines the error regions of this tree cover; a region past the cap counts one. */
-static uint64_t swift_error_lines(TSTree *tree, const char *source, int source_len) {
+uint64_t cbm_swift_error_lines(TSTree *tree, const char *source, int source_len) {
     cbm_error_regions_t regions = {{0}, {0}, 0, 0};
     cbm_collect_error_regions(ts_tree_root_node(tree), &regions, source, source_len, false);
     uint64_t lines = (uint64_t)regions.dropped;
@@ -3421,6 +3421,12 @@ static uint64_t swift_error_lines(TSTree *tree, const char *source, int source_l
         lines += regions.ends[i] - regions.starts[i] + SKIP_ONE;
     }
     return lines;
+}
+
+const char *cbm_swift_retry_source(CBMArena *a, TSTree *tree, const char *source, int source_len) {
+    TSNode root = ts_tree_root_node(tree);
+    return ts_node_has_error(root) ? swift_mask_conditional_directives(a, root, source, source_len)
+                                   : source;
 }
 
 /* The vendored GraphQL grammar has no string escapes: in `"Use \"}\""` the
@@ -3522,33 +3528,8 @@ static const char *graphql_mask_string_escapes(CBMArena *a, CBMLanguage language
     return masked;
 }
 
-/* Masking can also make a file read worse: an `#error` line from a dropped
- * branch stays in a type body. Keep the re-parse only when its error regions
- * cover no more lines than the first parse's (#2061). Counting regions instead
- * would reject a re-parse that splits one large region into a few small ones. */
-static TSTree *swift_retry_conditional_parse(CBMArena *a, TSParser *parser, TSTree *tree,
-                                             CBMLanguage language, const char *source,
-                                             int source_len, TSParseOptions opts) {
-    if (!tree || language != CBM_LANG_SWIFT || !ts_node_has_error(ts_tree_root_node(tree))) {
-        return tree;
-    }
-    const char *masked =
-        swift_mask_conditional_directives(a, ts_tree_root_node(tree), source, source_len);
-    if (masked == source) {
-        return tree;
-    }
-    ts_parser_reset(parser);
-    TSTree *retry = cbm_parse_source(parser, masked, (uint32_t)source_len, opts);
-    if (retry && swift_error_lines(retry, masked, source_len) <=
-                     swift_error_lines(tree, source, source_len)) {
-        ts_tree_delete(tree);
-        return retry;
-    }
-    if (retry) {
-        ts_tree_delete(retry);
-    }
-    return tree;
-}
+TSTree *cbm_swift_retry_conditional_parse(CBMArena *a, TSParser *parser, TSTree *tree,
+                                           const char *source, int source_len, TSParseOptions opts);
 
 /* Initial block for the per-file traversal scratch arena, chosen by measuring
  * arena_grow on a 14k-file TypeScript tree: it fires on one file in 12,000 at
@@ -4323,7 +4304,9 @@ static CBMFileResult *extract_file_ex_body(const char *source, int source_len, C
     TSTree *tree = language == CBM_LANG_SQL && cbm_sql_values_exclusion_on(rel_path)
                       ? cbm_parse_sql_source(parser, parse_source, (uint32_t)source_len, opts)
                       : cbm_parse_source(parser, parse_source, (uint32_t)source_len, opts);
-    tree = swift_retry_conditional_parse(a, parser, tree, language, source, source_len, opts);
+    if (language == CBM_LANG_SWIFT) {
+        tree = cbm_swift_retry_conditional_parse(a, parser, tree, source, source_len, opts);
+    }
     uint64_t t1 = now_ns();
 #ifdef CBM_ENABLE_TEST_SEAMS
     t1 += tl_parse_wall_seam_offset_ns; /* the stall seam inflates every wall reading */

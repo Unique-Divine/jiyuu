@@ -4171,6 +4171,33 @@ TEST(swift_type_imports_preserve_markers_and_complete_file_imports) {
     PASS();
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
+TSTree *cbm_swift_retry_conditional_parse(CBMArena *a, TSParser *parser, TSTree *tree,
+                                  const char *source, int source_len, TSParseOptions opts);
+
+static bool swift_retry_selects(const char *source, bool expect_retry) {
+    TSParser *parser = ts_parser_new();
+    if (!parser) {
+        return false;
+    }
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    int length = (int)strlen(source);
+    bool configured = ts_parser_set_language(parser, cbm_ts_language(CBM_LANG_SWIFT));
+    TSTree *raw = configured ? cbm_parse_source(parser, source, (uint32_t)length, (TSParseOptions){0})
+                             : NULL;
+    uintptr_t raw_address = (uintptr_t)raw;
+    bool raw_errors = raw && ts_node_has_error(ts_tree_root_node(raw));
+    TSTree *selected =
+        cbm_swift_retry_conditional_parse(&arena, parser, raw, source, length, (TSParseOptions){0});
+    bool matches = raw_errors && selected && ((uintptr_t)selected != raw_address) == expect_retry;
+    ts_tree_delete(selected);
+    ts_parser_delete(parser);
+    cbm_arena_destroy(&arena);
+    return matches;
+}
+#endif
+
 TEST(swift_conditional_type_members_keep_owners_and_source_lines) {
     const char *source = "open class Session {\n"
                          "#if canImport(Darwin) /* conditional\n"
@@ -4200,6 +4227,9 @@ TEST(swift_conditional_type_members_keep_owners_and_source_lines) {
                          "#endif\n"
                          "*/\n"
                          "func outside() {}\n";
+#ifdef CBM_ENABLE_TEST_SEAMS
+    ASSERT_TRUE(swift_retry_selects(source, true));
+#endif
     CBMFileResult *r = extract(source, CBM_LANG_SWIFT, "t", "Session.swift");
     ASSERT_NOT_NULL(r);
     ASSERT_FALSE(r->has_error);
@@ -4267,6 +4297,9 @@ TEST(swift_conditional_retry_keeps_the_better_parse_issue2061) {
                          "    func read<U>(_ closure: (Value) throws -> U) rethrows -> U { "
                          "try closure(value) }\n"
                          "}\n";
+#ifdef CBM_ENABLE_TEST_SEAMS
+    ASSERT_TRUE(swift_retry_selects(source, false));
+#endif
     CBMFileResult *r = extract(source, CBM_LANG_SWIFT, "t", "Guarded.swift");
     ASSERT_NOT_NULL(r);
     ASSERT_FALSE(r->has_error);

@@ -116,6 +116,57 @@ unsafe extern "C" {
         kept: *mut SqlKeptRanges,
     ) -> bool;
     fn cbm_sql_kept_ranges_free(kept: *mut SqlKeptRanges);
+    fn cbm_swift_retry_source(
+        arena: *mut c_void,
+        original: *mut RawTree,
+        source: *const c_char,
+        len: c_int,
+    ) -> *const c_char;
+    fn cbm_swift_error_lines(
+        tree: *mut RawTree,
+        source: *const c_char,
+        len: c_int,
+    ) -> u64;
+}
+
+/// Retry a Swift tree with conditional directives masked and keep the better tree.
+///
+/// # Safety
+///
+/// The caller passes its owned tree (or null), an idle parser with the Swift
+/// grammar, and a live arena and source. The caller owns the returned tree.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn cbm_swift_retry_conditional_parse(
+    arena: *mut c_void,
+    parser: *mut RawParser,
+    original: *mut RawTree,
+    source: *const c_char,
+    len: c_int,
+    options: ParseOptions,
+) -> *mut RawTree {
+    if original.is_null() {
+        return original;
+    }
+    // SAFETY: The caller owns the tree and keeps the input and arena live.
+    unsafe {
+        let masked = cbm_swift_retry_source(arena, original, source, len);
+        if masked == source {
+            return original;
+        }
+        ts_parser_reset(parser);
+        let retry = cbm_parse_source(parser, masked, len as u32, options);
+        if !retry.is_null() {
+            // A retry that spreads errors across more source lines is worse.
+            if cbm_swift_error_lines(retry, masked, len)
+                <= cbm_swift_error_lines(original, source, len)
+            {
+                ts_tree_delete(original);
+                return retry;
+            }
+            ts_tree_delete(retry);
+        }
+        original
+    }
 }
 
 /// Ignore literal-only SQL rows while preserving the host coordinates.
