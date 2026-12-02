@@ -292,26 +292,6 @@ bool cbm_registry_rust_is_module(const CBMTypeRegistry *reg, const char *qn);
 const char *cbm_registry_rust_lookup_export(const CBMTypeRegistry *reg, const char *module_qn,
                                             const char *name);
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-const CBMRegisteredType *cbm_registry_test_native_lookup_type(const CBMTypeRegistry *reg,
-                                                  const char *qualified_name);
-const CBMRegisteredFunc *cbm_registry_test_native_lookup_func(const CBMTypeRegistry *reg,
-                                                  const char *qualified_name);
-const CBMRegisteredFunc *cbm_registry_test_native_lookup_method(const CBMTypeRegistry *reg,
-                                                    const char *receiver_qn,
-                                                    const char *method_name);
-const CBMRegisteredFunc *cbm_registry_test_native_lookup_symbol(const CBMTypeRegistry *reg,
-                                                    const char *package_qn, const char *name);
-const CBMRegisteredType *cbm_registry_test_native_resolve_alias(const CBMTypeRegistry *reg,
-                                                    const char *type_qn);
-const CBMRegisteredFunc *cbm_registry_test_native_lookup_method_aliased(const CBMTypeRegistry *reg,
-                                                            const char *receiver_qn,
-                                                            const char *method_name);
-bool cbm_registry_test_native_is_module(const CBMTypeRegistry *reg, const char *module_qn);
-const char *cbm_registry_test_native_lookup_export(const CBMTypeRegistry *reg, const char *module_qn,
-                                       const char *name);
-#endif
-
 /* Build in an arena that outlives every use (owner arena for shared registries,
  * walk scratch for per-file registries). QN strings and registered identities
  * must remain immutable while a snapshot is used; end its use before changing
@@ -395,13 +375,6 @@ const CBMRegisteredFunc *cbm_registry_rust_method_overload(const CBMTypeRegistry
 const CBMRegisteredFunc *cbm_registry_rust_symbol_overload(const CBMTypeRegistry *reg,
                                                            const char *package_qn, const char *name,
                                                            const CBMType **types, int count);
-#ifdef CBM_ENABLE_TEST_SEAMS
-const CBMRegisteredFunc *cbm_registry_test_native_overload(const CBMTypeRegistry *reg,
-                                                            const char *owner, const char *name,
-                                                            const CBMType **types, int count,
-                                                            bool method);
-#endif
-
 // Look up a method by receiver type + name, preferring the overload with matching arg count.
 // Falls back to any match if no exact arg count match found.
 const CBMRegisteredFunc *cbm_registry_lookup_method_by_args(const CBMTypeRegistry *reg,

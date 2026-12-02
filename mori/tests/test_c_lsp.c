@@ -15823,13 +15823,9 @@ static void registry_overload_row(CBMTypeRegistry *reg, const char *qn, const ch
 static int registry_expect_overload(const CBMTypeRegistry *reg, const char *name,
                                     const CBMType **types, int count,
                                     const CBMRegisteredFunc *expected) {
-    /* A symbol lookup matches the whole QN, even when that row has a receiver. */
+    /* The C baseline selected the same row for method and exact-QN symbol lookups. */
     ASSERT(cbm_registry_lookup_method_by_types(reg, "pkg.Owner", name, types, count) == expected);
     ASSERT(cbm_registry_lookup_symbol_by_types(reg, "pkg.Owner", name, types, count) == expected);
-#ifdef CBM_ENABLE_TEST_SEAMS
-    ASSERT(cbm_registry_test_native_overload(reg, "pkg.Owner", name, types, count, true) == expected);
-    ASSERT(cbm_registry_test_native_overload(reg, "pkg.Owner", name, types, count, false) == expected);
-#endif
     if (!types) {
         ASSERT(cbm_registry_lookup_method_by_args(reg, "pkg.Owner", name, count) == expected);
         ASSERT(cbm_registry_lookup_symbol_by_args(reg, "pkg.Owner", name, count) == expected);
@@ -15917,43 +15913,7 @@ TEST(registry_overload_selection_order) {
     PASS();
 }
 
-typedef struct {
-    const CBMRegisteredType *(*type)(const CBMTypeRegistry *, const char *);
-    const CBMRegisteredFunc *(*func)(const CBMTypeRegistry *, const char *);
-    const CBMRegisteredFunc *(*method)(const CBMTypeRegistry *, const char *, const char *);
-    const CBMRegisteredFunc *(*symbol)(const CBMTypeRegistry *, const char *, const char *);
-    const CBMRegisteredType *(*alias)(const CBMTypeRegistry *, const char *);
-    const CBMRegisteredFunc *(*aliased_method)(const CBMTypeRegistry *, const char *, const char *);
-    bool (*is_module)(const CBMTypeRegistry *, const char *);
-    const char *(*export_target)(const CBMTypeRegistry *, const char *, const char *);
-} RegistryNameLookups;
-
-static const RegistryNameLookups registry_name_lookups[] = {
-    {
-        .type = cbm_registry_lookup_type,
-        .func = cbm_registry_lookup_func,
-        .method = cbm_registry_lookup_method,
-        .symbol = cbm_registry_lookup_symbol,
-        .alias = cbm_registry_resolve_alias,
-        .aliased_method = cbm_registry_lookup_method_aliased,
-        .is_module = cbm_registry_is_module,
-        .export_target = cbm_registry_lookup_export,
-    },
-#ifdef CBM_ENABLE_TEST_SEAMS
-    {
-        .type = cbm_registry_test_native_lookup_type,
-        .func = cbm_registry_test_native_lookup_func,
-        .method = cbm_registry_test_native_lookup_method,
-        .symbol = cbm_registry_test_native_lookup_symbol,
-        .alias = cbm_registry_test_native_resolve_alias,
-        .aliased_method = cbm_registry_test_native_lookup_method_aliased,
-        .is_module = cbm_registry_test_native_is_module,
-        .export_target = cbm_registry_test_native_lookup_export,
-    },
-#endif
-};
-
-static int registry_named_layer_case(const RegistryNameLookups *lookup) {
+TEST(registry_named_selection_across_layers) {
     CBMArena arena;
     cbm_arena_init(&arena);
     CBMTypeRegistry base, middle, head;
@@ -15986,18 +15946,18 @@ static int registry_named_layer_case(const RegistryNameLookups *lookup) {
     cbm_registry_add_func(&head, (CBMRegisteredFunc){
         .qualified_name = "pkg.Root.hit", .short_name = "hit", .receiver_type = "pkg.Root"});
 
-    /* Direct lookup searches all layers before alias expansion. */
-    ASSERT(lookup->aliased_method(&head, "pkg.Alias", "hit") == &base.funcs[1]);
-    ASSERT(lookup->aliased_method(&head, "pkg.Alias", "get") == &base.funcs[0]);
+    /* The C baseline searches all layers for a direct match before expanding aliases. */
+    ASSERT(cbm_registry_lookup_method_aliased(&head, "pkg.Alias", "hit") == &base.funcs[1]);
+    ASSERT(cbm_registry_lookup_method_aliased(&head, "pkg.Alias", "get") == &base.funcs[0]);
     /* A missing target type does not prevent probing that receiver's methods. */
-    ASSERT(lookup->aliased_method(&head, "pkg.Dangling", "get") == &base.funcs[2]);
-    ASSERT(lookup->aliased_method(&head, "pkg.Alias", "absent") == NULL);
-    ASSERT(lookup->type(&head, "pkg.Root") == &base.types[0]);
-    ASSERT(lookup->alias(&head, "pkg.Alias") == &base.types[0]);
-    ASSERT(lookup->alias(&head, "pkg.Dangling") == &base.types[2]);
-    ASSERT(lookup->alias(&head, "pkg.CycleA") == &base.types[3]);
-    ASSERT(lookup->alias(&head, "pkg.NoType") == NULL);
-    ASSERT(lookup->symbol(&head, "pkg.Root", "get") == &base.funcs[0]);
+    ASSERT(cbm_registry_lookup_method_aliased(&head, "pkg.Dangling", "get") == &base.funcs[2]);
+    ASSERT(cbm_registry_lookup_method_aliased(&head, "pkg.Alias", "absent") == NULL);
+    ASSERT(cbm_registry_lookup_type(&head, "pkg.Root") == &base.types[0]);
+    ASSERT(cbm_registry_resolve_alias(&head, "pkg.Alias") == &base.types[0]);
+    ASSERT(cbm_registry_resolve_alias(&head, "pkg.Dangling") == &base.types[2]);
+    ASSERT(cbm_registry_resolve_alias(&head, "pkg.CycleA") == &base.types[3]);
+    ASSERT(cbm_registry_resolve_alias(&head, "pkg.NoType") == NULL);
+    ASSERT(cbm_registry_lookup_symbol(&head, "pkg.Root", "get") == &base.funcs[0]);
 
     const char *modules[] = {"lib", "lib.inner", "lib2"};
     const char *exports[] = {"lib.A", "lib.Masked", "lib.X.More", "lib.inner.B", "lib2.C"};
@@ -16012,16 +15972,16 @@ static int registry_named_layer_case(const RegistryNameLookups *lookup) {
     middle.export_keys = middle_exports;
     middle.export_targets = middle_targets;
     middle.export_count = sizeof(middle_exports) / sizeof(middle_exports[0]);
-    ASSERT_TRUE(lookup->is_module(&head, "lib"));
-    ASSERT_TRUE(lookup->is_module(&head, "lib.inner"));
-    ASSERT_FALSE(lookup->is_module(&head, "li"));
-    ASSERT_FALSE(lookup->is_module(&head, "lib.X"));
-    ASSERT_STR_EQ(lookup->export_target(&head, "lib", "A"), "middle.A");
-    ASSERT_STR_EQ(lookup->export_target(&head, "lib.inner", "B"), "base.B");
-    ASSERT_STR_EQ(lookup->export_target(&head, "lib", "X.More"), "base.More");
-    ASSERT(lookup->export_target(&head, "lib", "X") == NULL);
-    ASSERT(lookup->export_target(&head, "lib", "Masked") == NULL);
-    ASSERT(lookup->export_target(&head, NULL, "A") == NULL);
+    ASSERT_TRUE(cbm_registry_is_module(&head, "lib"));
+    ASSERT_TRUE(cbm_registry_is_module(&head, "lib.inner"));
+    ASSERT_FALSE(cbm_registry_is_module(&head, "li"));
+    ASSERT_FALSE(cbm_registry_is_module(&head, "lib.X"));
+    ASSERT_STR_EQ(cbm_registry_lookup_export(&head, "lib", "A"), "middle.A");
+    ASSERT_STR_EQ(cbm_registry_lookup_export(&head, "lib.inner", "B"), "base.B");
+    ASSERT_STR_EQ(cbm_registry_lookup_export(&head, "lib", "X.More"), "base.More");
+    ASSERT(cbm_registry_lookup_export(&head, "lib", "X") == NULL);
+    ASSERT(cbm_registry_lookup_export(&head, "lib", "Masked") == NULL);
+    ASSERT(cbm_registry_lookup_export(&head, NULL, "A") == NULL);
 
     char package[511], long_qn[513], short_qn[512];
     memset(package, 'p', sizeof(package));
@@ -16029,21 +15989,15 @@ static int registry_named_layer_case(const RegistryNameLookups *lookup) {
     memcpy(long_qn, package, 510);
     memcpy(long_qn + 510, ".f", 3);
     cbm_registry_add_func(&head, (CBMRegisteredFunc){.qualified_name = long_qn, .short_name = "f"});
-    ASSERT(lookup->func(&head, long_qn) == &head.funcs[1]);
-    ASSERT(lookup->symbol(&head, package, "f") == NULL);
+    ASSERT(cbm_registry_lookup_func(&head, long_qn) == &head.funcs[1]);
+    ASSERT(cbm_registry_lookup_symbol(&head, package, "f") == NULL);
     package[509] = '\0';
     memcpy(short_qn, package, 509);
     memcpy(short_qn + 509, ".f", 3);
     cbm_registry_add_func(&head, (CBMRegisteredFunc){.qualified_name = short_qn, .short_name = "f"});
-    ASSERT(lookup->symbol(&head, package, "f") == &head.funcs[2]);
+    ASSERT(cbm_registry_lookup_symbol(&head, package, "f") == &head.funcs[2]);
 
     cbm_arena_destroy(&arena);
-    PASS();
-}
-
-TEST(registry_named_selection_across_layers) {
-    for (size_t i = 0; i < sizeof(registry_name_lookups) / sizeof(registry_name_lookups[0]); i++)
-        ASSERT_EQ(registry_named_layer_case(&registry_name_lookups[i]), 0);
     PASS();
 }
 
@@ -19450,7 +19404,7 @@ TEST(clsp_issue1527_long_receiver_chain_is_not_nesting) {
     return clsp_long_chain_case(true);
 }
 
-static int registry_named_index_order(const RegistryNameLookups *lookup) {
+TEST(registry_issue1527_index_preserves_registration_order) {
     CBMArena a;
     cbm_arena_init(&a);
     CBMTypeRegistry reg;
@@ -19462,35 +19416,29 @@ static int registry_named_index_order(const RegistryNameLookups *lookup) {
         .qualified_name = "test.S.m", .short_name = "m", .receiver_type = "test.S"};
     cbm_registry_add_func(&reg, f);
     cbm_registry_add_func(&reg, f);
-    bool linear_first = lookup->type(&reg, "test.S") == &reg.types[0] &&
-                        lookup->func(&reg, "test.S.m") == &reg.funcs[0] &&
-                        lookup->method(&reg, "test.S", "m") == &reg.funcs[0];
+    bool linear_first = cbm_registry_lookup_type(&reg, "test.S") == &reg.types[0] &&
+                        cbm_registry_lookup_func(&reg, "test.S.m") == &reg.funcs[0] &&
+                        cbm_registry_lookup_method(&reg, "test.S", "m") == &reg.funcs[0];
     reg.index_first_registered = true;
     cbm_registry_finalize(&reg);
-    bool indexed_first = lookup->type(&reg, "test.S") == &reg.types[0] &&
-                         lookup->func(&reg, "test.S.m") == &reg.funcs[0] &&
-                         lookup->method(&reg, "test.S", "m") == &reg.funcs[0];
+    bool indexed_first = cbm_registry_lookup_type(&reg, "test.S") == &reg.types[0] &&
+                         cbm_registry_lookup_func(&reg, "test.S.m") == &reg.funcs[0] &&
+                         cbm_registry_lookup_method(&reg, "test.S", "m") == &reg.funcs[0];
     reg.index_first_registered = false;
     cbm_registry_finalize(&reg);
-    bool default_last = lookup->type(&reg, "test.S") == &reg.types[1] &&
-                        lookup->func(&reg, "test.S.m") == &reg.funcs[1] &&
-                        lookup->method(&reg, "test.S", "m") == &reg.funcs[1];
+    bool default_last = cbm_registry_lookup_type(&reg, "test.S") == &reg.types[1] &&
+                        cbm_registry_lookup_func(&reg, "test.S.m") == &reg.funcs[1] &&
+                        cbm_registry_lookup_method(&reg, "test.S", "m") == &reg.funcs[1];
     f.qualified_name = "test.S.tail";
     f.short_name = "tail";
     cbm_registry_add_func(&reg, f);
-    bool tail = lookup->func(&reg, "test.S.tail") == &reg.funcs[2] &&
-                lookup->method(&reg, "test.S", "tail") == &reg.funcs[2];
+    bool tail = cbm_registry_lookup_func(&reg, "test.S.tail") == &reg.funcs[2] &&
+                cbm_registry_lookup_method(&reg, "test.S", "tail") == &reg.funcs[2];
     cbm_arena_destroy(&a);
     ASSERT_TRUE(linear_first);
     ASSERT_TRUE(indexed_first);
     ASSERT_TRUE(default_last);
     ASSERT_TRUE(tail);
-    PASS();
-}
-
-TEST(registry_issue1527_index_preserves_registration_order) {
-    for (size_t i = 0; i < sizeof(registry_name_lookups) / sizeof(registry_name_lookups[0]); i++)
-        ASSERT_EQ(registry_named_index_order(&registry_name_lookups[i]), 0);
     PASS();
 }
 
