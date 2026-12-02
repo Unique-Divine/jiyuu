@@ -624,6 +624,8 @@ void cbm_release_thread_parser(void);
 
 TSTree *cbm_parse_preprocessed_source(const TSLanguage *ts_lang, CBMLanguage language,
                                       const char *expanded, uint32_t length);
+TSTree *cbm_parse_source_view(const TSLanguage *ts_lang, CBMLanguage language,
+                               const char *view, uint32_t length, int64_t timeout_micros);
 
 // --- Allocator binding (defense-in-depth, #424) ---
 
@@ -3245,6 +3247,54 @@ static char *cbm_first_branch_projection(const char *src, int len) {
     return out;
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
+static TSTree *cbm_parse_projection_reference(const TSLanguage *grammar, CBMLanguage language,
+                                              const char *projected, uint32_t length) {
+    TSParser *parser = cbm_get_thread_parser(grammar, language);
+    if (!parser) {
+        return NULL;
+    }
+    ts_parser_reset(parser);
+    return cbm_parse_source(parser, projected, length, (TSParseOptions){0});
+}
+
+static bool cbm_projection_nodes_match(TSNode a, TSNode b) {
+    TSPoint a_start = ts_node_start_point(a), a_end = ts_node_end_point(a);
+    TSPoint b_start = ts_node_start_point(b), b_end = ts_node_end_point(b);
+    uint32_t children = ts_node_child_count(a);
+    if (ts_node_symbol(a) != ts_node_symbol(b) || ts_node_is_missing(a) != ts_node_is_missing(b) ||
+        ts_node_has_error(a) != ts_node_has_error(b) || children != ts_node_child_count(b) ||
+        ts_node_start_byte(a) != ts_node_start_byte(b) || ts_node_end_byte(a) != ts_node_end_byte(b) ||
+        a_start.row != b_start.row || a_start.column != b_start.column ||
+        a_end.row != b_end.row || a_end.column != b_end.column) {
+        return false;
+    }
+    for (uint32_t i = 0; i < children; i++) {
+        if (!cbm_projection_nodes_match(ts_node_child(a, i), ts_node_child(b, i))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool cbm_projection_trees_match_for_tests(const char *source, int len, CBMLanguage language) {
+    const TSLanguage *grammar = cbm_ts_language(language);
+    char *projected = cbm_first_branch_projection(source, len);
+    if (!projected) {
+        return false;
+    }
+    TSTree *reference = cbm_parse_projection_reference(grammar, language, projected, (uint32_t)len);
+    TSTree *rust = cbm_parse_source_view(grammar, language, projected, (uint32_t)len, 0);
+    bool matches = rust && reference &&
+                   ts_node_end_byte(ts_tree_root_node(rust)) <= (uint32_t)len &&
+                   cbm_projection_nodes_match(ts_tree_root_node(rust), ts_tree_root_node(reference));
+    ts_tree_delete(reference);
+    ts_tree_delete(rust);
+    cbm_free(CBM_MEM_CLASS_EXTRACT, projected);
+    return matches;
+}
+#endif
+
 /* Only a parse that lost structure wholesale is worth a second parse: the raw
  * root is itself an ERROR, or one top-most error region spans this many lines.
  * Small local errors (a macro the grammar cannot read) are the common case —
@@ -3288,14 +3338,16 @@ static void cbm_rescue_defs_from_projection(CBMExtractCtx *raw_ctx, const TSLang
     if (!projected) {
         return;
     }
-    TSParser *parser = cbm_get_thread_parser(ts_lang, raw_ctx->language);
-    TSTree *tree = NULL;
-    if (parser) {
-        ts_parser_reset(parser);
-        TSParseOptions opts = {0};
-        /* The projection keeps the raw source's length and line structure,
-         * so it is parsed under the same terminated-last-line rule (#2078). */
-        tree = cbm_parse_source(parser, projected, (uint32_t)raw_ctx->source_len, opts);
+    TSTree *tree;
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (getenv("CBM_TEST_CPP_PROJECTION_C")) {
+        tree = cbm_parse_projection_reference(ts_lang, raw_ctx->language, projected,
+                                              (uint32_t)raw_ctx->source_len);
+    } else
+#endif
+    {
+        tree = cbm_parse_source_view(ts_lang, raw_ctx->language, projected,
+                                     (uint32_t)raw_ctx->source_len, 0);
     }
     CBMHashTable *held = tree ? cbm_ht_create(CBM_SZ_256) : NULL;
     if (held) {
@@ -3511,9 +3563,6 @@ static void cpp_view_drop_seen(CBMFileResult *r, int defs_before, int imports_be
     r->imports.count = w;
 }
 
-TSTree *cbm_parse_haskell_branch_view(const TSLanguage *ts_lang, CBMLanguage language,
-                                      const char *view, uint32_t length, int64_t timeout_micros);
-
 #ifdef CBM_ENABLE_TEST_SEAMS
 /* Trip one deadline inside the branch parse without changing the raw parse. */
 static void cpp_branch_test_clocks(uint64_t clocks[2]) {
@@ -3552,8 +3601,8 @@ static void extract_cpp_branch_views(const CBMExtractCtx *raw, const TSLanguage 
         const uint64_t *saved_clocks = tl_parse_test_clocks;
         cpp_branch_test_clocks(clocks);
 #endif
-        TSTree *tree = cbm_parse_haskell_branch_view(ts_lang, raw->language, view,
-                                                     (uint32_t)raw->source_len, timeout_micros);
+        TSTree *tree = cbm_parse_source_view(ts_lang, raw->language, view,
+                                             (uint32_t)raw->source_len, timeout_micros);
 #ifdef CBM_ENABLE_TEST_SEAMS
         tl_parse_test_clocks = saved_clocks;
 #endif
