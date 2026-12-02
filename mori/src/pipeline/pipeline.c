@@ -2717,6 +2717,7 @@ static void log_result_arenas(const char *tag, CBMFileResult **cache, int file_c
     log_result_census(tag, cache, file_count);
 }
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 /* Which modes run a predump pass. */
 typedef enum {
     PREDUMP_EVERY_MODE,
@@ -2736,7 +2737,7 @@ static bool predump_pass_runs(const cbm_pipeline_t *p, predump_gate_t gate) {
 }
 
 /* Results are gone after resolve; so is the store. Logs what spill did. */
-static void run_predump_passes(cbm_pipeline_t *p, cbm_pipeline_ctx_t *ctx) {
+static void run_predump_passes_c(cbm_pipeline_t *p, cbm_pipeline_ctx_t *ctx) {
     static const struct {
         predump_pass_fn fn;
         const char *name;
@@ -2772,6 +2773,59 @@ static void run_predump_passes(cbm_pipeline_t *p, cbm_pipeline_ctx_t *ctx) {
                      itoa_buf((int)elapsed_ms(t)));
         pipeline_phase_mark(passes[i].name);
     }
+}
+#endif
+
+typedef struct {
+    int (*cancelled)(const cbm_pipeline_t *);
+    bool (*doc_candidates_enabled)(const cbm_pipeline_t *);
+    void (*timed_pass)(cbm_pipeline_ctx_t *, predump_pass_fn, const char *);
+    predump_pass_fn decorator_tags;
+    predump_pass_fn configlink;
+    predump_pass_fn operator_pass;
+    predump_pass_fn doclinks;
+    predump_pass_fn route_match;
+    predump_pass_fn ensemble_routing;
+    predump_pass_fn similarity;
+    predump_pass_fn semantic_edges;
+    predump_pass_fn complexity;
+    predump_pass_fn importance;
+} cbm_predump_ops_t;
+
+void cbm_rust_run_predump(const cbm_pipeline_t *p, cbm_pipeline_ctx_t *ctx, bool fast,
+                          const cbm_predump_ops_t *ops);
+
+static void timed_predump_pass(cbm_pipeline_ctx_t *ctx, predump_pass_fn pass, const char *name) {
+    struct timespec t;
+    cbm_clock_gettime(CLOCK_MONOTONIC, &t);
+    pass(ctx);
+    cbm_log_info("pass.timing", "pass", name, "elapsed_ms", itoa_buf((int)elapsed_ms(t)));
+    pipeline_phase_mark(name);
+}
+
+static void run_predump_passes(cbm_pipeline_t *p, cbm_pipeline_ctx_t *ctx) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (getenv("CBM_TEST_PREDUMP_C")) {
+        run_predump_passes_c(p, ctx);
+        return;
+    }
+#endif
+    static const cbm_predump_ops_t ops = {
+        .cancelled = check_cancel,
+        .doc_candidates_enabled = cbm_pipeline_doc_candidates_enabled,
+        .timed_pass = timed_predump_pass,
+        .decorator_tags = predump_deco,
+        .configlink = predump_cfg,
+        .operator_pass = predump_operator,
+        .doclinks = predump_doclinks,
+        .route_match = predump_route,
+        .ensemble_routing = predump_ensemble,
+        .similarity = predump_sim,
+        .semantic_edges = predump_sem,
+        .complexity = predump_complexity,
+        .importance = predump_importance,
+    };
+    cbm_rust_run_predump(p, ctx, p->mode == CBM_MODE_FAST, &ops);
 }
 
 /* Adapter that lets cbm_pipeline_pass_lsp_cross slot into the seq_passes
