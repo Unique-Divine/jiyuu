@@ -18738,10 +18738,33 @@ static int check_clsp_configured_owner_occurrences(void) {
          .return_types = "void", .def_module_qn = "test.main", .lang = CBM_LANG_C},
     };
     const int count = (int)(sizeof(defs) / sizeof(defs[0]));
+    // The supplied tree has no definitions despite matching the source length.
+    char unrelated_source[sizeof(source)];
+    memset(unrelated_source, ' ', sizeof(unrelated_source) - 1);
+    unrelated_source[sizeof(unrelated_source) - 1] = '\0';
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, tree_sitter_c()));
+    TSTree *unrelated_tree = ts_parser_parse_string(parser, NULL, unrelated_source,
+                                                    (uint32_t)(sizeof(source) - 1));
+    ts_parser_delete(parser);
+    ASSERT_NOT_NULL(unrelated_tree);
+    TSNode unrelated_root = ts_tree_root_node(unrelated_tree);
+
+    CBMFileResult local_replay = {.module_qn = local->module_qn, .defs = local->defs};
+    ASSERT_TRUE(cbm_run_c_lsp_with_test_owners(
+        &arena, &local_replay, source, (int)strlen(source), unrelated_root, false,
+        CBM_SOURCE_ORIGIN_RAW, local));
+    ASSERT_EQ(check_clsp_configured_owner_rows(&local_replay.resolved_calls, source), 0);
+    ASSERT_FALSE(cbm_run_c_lsp_with_test_owners(
+        &arena, &local_replay, source, (int)strlen(source), unrelated_root, false,
+        CBM_SOURCE_ORIGIN_PREPROCESSED, local));
+    ASSERT_EQ(check_clsp_configured_owner_rows(&local_replay.resolved_calls, source), 0);
+
     CBMResolvedCallArray per_file = {0};
     ASSERT_TRUE(cbm_run_c_lsp_cross_with_test_owners(
         &arena, source, (int)strlen(source), "test.main", false, defs, count, NULL, NULL, 0,
-        NULL, &per_file, CBM_SOURCE_ORIGIN_RAW, local));
+        unrelated_tree, &per_file, CBM_SOURCE_ORIGIN_RAW, local));
     ASSERT_EQ(check_clsp_configured_owner_rows(&per_file, source), 0);
 
     CBMTypeRegistry *registry = cbm_c_build_cross_registry(&arena, defs, count);
@@ -18749,8 +18772,36 @@ static int check_clsp_configured_owner_occurrences(void) {
     CBMResolvedCallArray shared = {0};
     ASSERT_TRUE(cbm_run_c_lsp_cross_with_registry_with_test_owners(
         &arena, source, (int)strlen(source), "test.main", false, registry, NULL, NULL, 0,
-        NULL, &shared, CBM_SOURCE_ORIGIN_RAW, local));
+        unrelated_tree, &shared, CBM_SOURCE_ORIGIN_RAW, local));
     ASSERT_EQ(check_clsp_configured_owner_rows(&shared, source), 0);
+
+    const int per_file_count = per_file.count;
+    const int shared_count = shared.count;
+    ASSERT_FALSE(cbm_run_c_lsp_cross_with_test_owners(
+        &arena, unrelated_source, (int)strlen(source), "test.main", false,
+        defs, count, NULL, NULL, 0, unrelated_tree, &per_file, CBM_SOURCE_ORIGIN_RAW, local));
+    ASSERT_FALSE(cbm_run_c_lsp_cross_with_registry_with_test_owners(
+        &arena, source, (int)strlen(source), "test.main", false, registry, NULL, NULL, 0,
+        unrelated_tree, &shared, CBM_SOURCE_ORIGIN_PREPROCESSED, local));
+    ASSERT_EQ(per_file.count, per_file_count);
+    ASSERT_EQ(shared.count, shared_count);
+    ASSERT_EQ(check_clsp_configured_owner_rows(&per_file, source), 0);
+    ASSERT_EQ(check_clsp_configured_owner_rows(&shared, source), 0);
+
+    // Without an owner proof, the cross entry points borrow and use the cached tree.
+    CBMResolvedCallArray cached = {0};
+    ASSERT_EQ(cbm_run_c_lsp_cross_status(
+                  &arena, source, (int)strlen(source), "test.main", false, defs, count,
+                  NULL, NULL, 0, unrelated_tree, &cached),
+              CBM_LSP_COMPLETE);
+    ASSERT_EQ(cbm_run_c_lsp_cross_with_registry_status(
+                  &arena, source, (int)strlen(source), "test.main", false, registry,
+                  NULL, NULL, 0, unrelated_tree, &cached),
+              CBM_LSP_COMPLETE);
+    ASSERT_EQ(cached.count, 0);
+    ASSERT_EQ(ts_node_named_child_count(ts_tree_root_node(unrelated_tree)), 0);
+    ASSERT_TRUE(registry->read_only);
+    ts_tree_delete(unrelated_tree);
     cbm_arena_destroy(&arena);
     cbm_free_result(local);
     PASS();
