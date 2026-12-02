@@ -177,10 +177,7 @@ unsafe fn register(
 
 /// # Safety
 /// The local registry and definition index must be initialized and exclusive.
-#[unsafe(no_mangle)]
-pub(super) unsafe extern "C" fn cbm_rust_register_derive_methods(
-    file: &FileDefs,
-) {
+pub(super) unsafe fn cbm_rust_register_derive_methods(file: &FileDefs) {
     // SAFETY: The extractor owns the terminated list and all decorator strings.
     unsafe {
         for index in 0..file.count {
