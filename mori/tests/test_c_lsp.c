@@ -1919,9 +1919,24 @@ TEST(clsp_dedup_failed_allocation) {
     for (uint64_t hash = 1; hash <= 717; hash++)
         ASSERT_TRUE(cbm_c_lsp_test_dedup_contains(&set, hash));
 
-    ASSERT_TRUE(cbm_c_lsp_test_dedup_insert(&set, 718, false));
+    // Fill every slot while all growth attempts fail, including the wrap to slot zero.
+    for (uint64_t hash = 718; hash <= 1024; hash++)
+        ASSERT_TRUE(cbm_c_lsp_test_dedup_insert(&set, hash, true));
+    ASSERT_EQ(set.capacity, 1024);
+    ASSERT_EQ(set.count, 1024);
+    ASSERT_FALSE(cbm_c_lsp_test_dedup_insert(&set, 1, true));
+    ASSERT_FALSE(cbm_c_lsp_test_dedup_contains(&set, 1025));
+    ASSERT_TRUE(cbm_c_lsp_test_dedup_insert(&set, 1025, true));
+    ASSERT_FALSE(cbm_c_lsp_test_dedup_contains(&set, 1025));
+    ASSERT(set.slots == original);
+    ASSERT_EQ(set.capacity, 1024);
+    ASSERT_EQ(set.count, 1024);
+
+    ASSERT_TRUE(cbm_c_lsp_test_dedup_insert(&set, 1025, false));
     ASSERT_EQ(set.capacity, 2048);
-    ASSERT_EQ(set.count, 718);
+    ASSERT_EQ(set.count, 1025);
+    for (uint64_t hash = 1; hash <= 1025; hash++)
+        ASSERT_TRUE(cbm_c_lsp_test_dedup_contains(&set, hash));
     cbm_c_lsp_test_dedup_free(&set);
     PASS();
 }
