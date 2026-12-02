@@ -1771,19 +1771,49 @@ TEST(tslsp_driver_jsdoc_before_implicit_returns) {
     ASSERT_NOT_NULL(result);
     const char *site = strstr(source, "relay().ping()");
     uint32_t start = (uint32_t)(site - source), end = start + sizeof("relay().ping()") - 1;
-    int matched = 0;
-    for (int i = 0; i < result->resolved_calls.count; i++) {
-        const CBMResolvedCall *row = &result->resolved_calls.items[i];
-        if (row->site_start_byte == start && row->site_end_byte == end &&
-            row->callee_qn && strcmp(row->callee_qn, "test.main.Conn.ping") == 0 &&
-            row->caller_qn && strcmp(row->caller_qn, "test.main.run") == 0 &&
-            row->strategy && strcmp(row->strategy, "lsp_ts_method") == 0 &&
-            row->confidence == 0.95f && !row->reason && !row->callee_sig &&
-            row->kind == CBM_RESOLVED_INVOCATION && row->source_origin == CBM_SOURCE_ORIGIN_RAW)
-            matched++;
+    CBMLSPDef defs[] = {
+        {.qualified_name = "test.main.Conn", .short_name = "Conn", .label = "Class"},
+        {.qualified_name = "test.main.Other", .short_name = "Other", .label = "Class"},
+        {.qualified_name = "test.main.Conn.ping", .short_name = "ping", .label = "Method",
+         .receiver_type = "test.main.Conn"},
+        {.qualified_name = "test.main.Other.ping", .short_name = "ping", .label = "Method",
+         .receiver_type = "test.main.Other"},
+        {.qualified_name = "test.main.make", .short_name = "make", .label = "Function"},
+        {.qualified_name = "test.main.relay", .short_name = "relay", .label = "Function"},
+        {.qualified_name = "test.main.run", .short_name = "run", .label = "Function"},
+    };
+    const int count = sizeof(defs) / sizeof(defs[0]);
+    for (int i = 0; i < count; i++) {
+        defs[i].lang = CBM_LANG_JAVASCRIPT;
+        defs[i].def_module_qn = "test.main";
     }
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry *shared = cbm_ts_build_cross_registry(&arena, defs, count);
+    ASSERT_NOT_NULL(shared);
+    CBMResolvedCallArray fallback = {0}, overlay = {0};
+    cbm_run_ts_lsp_cross(&arena, source, (int)strlen(source), "test.main", true, false, false,
+                         defs, count, NULL, NULL, 0, NULL, &fallback);
+    cbm_run_ts_lsp_cross_with_registry(&arena, source, (int)strlen(source), "test.main", true,
+                                       false, false, shared, defs, count,
+                                       NULL, NULL, 0, NULL, &overlay);
+    const CBMResolvedCallArray arrays[] = {result->resolved_calls, fallback, overlay};
+    for (size_t mode = 0; mode < sizeof(arrays) / sizeof(arrays[0]); mode++) {
+        int matched = 0;
+        for (int i = 0; i < arrays[mode].count; i++) {
+            const CBMResolvedCall *row = &arrays[mode].items[i];
+            if (row->site_start_byte == start && row->site_end_byte == end &&
+                row->callee_qn && strcmp(row->callee_qn, "test.main.Conn.ping") == 0 &&
+                row->caller_qn && strcmp(row->caller_qn, "test.main.run") == 0 &&
+                row->strategy && strcmp(row->strategy, "lsp_ts_method") == 0 &&
+                row->confidence == 0.95f && !row->reason && !row->callee_sig &&
+                row->kind == CBM_RESOLVED_INVOCATION && row->source_origin == CBM_SOURCE_ORIGIN_RAW)
+                matched++;
+        }
+        ASSERT_EQ(matched, 1);
+    }
+    cbm_arena_destroy(&arena);
     cbm_free_result(result);
-    ASSERT_EQ(matched, 1);
     PASS();
 }
 
