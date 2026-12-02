@@ -504,6 +504,7 @@ void cbm_diagram_arrows_push(CBMDiagramArrowArray *arr, CBMArena *a, CBMDiagramA
 
 // --- String input reader (for parse_with_options) ---
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 typedef struct {
     const char *string;
     uint32_t length;
@@ -561,8 +562,8 @@ static TSPoint cbm_source_end_point(const char *source, uint32_t len) {
  * caller's buffer is never copied or written.
  *
  * A file that is empty or already ends in "\n" is parsed exactly as before. */
-TSTree *cbm_parse_source(TSParser *parser, const char *source, uint32_t source_len,
-                         TSParseOptions opts) {
+TSTree *cbm_parse_source_reference_for_tests(TSParser *parser, const char *source,
+                                            uint32_t source_len, TSParseOptions opts) {
     CBMStringInput input = {source, source_len, source_len > 0 && source[source_len - 1] != '\n'};
     TSInput ts_input = {&input, cbm_string_read, TSInputEncodingUTF8, NULL};
     TSTree *tree = ts_parser_parse_with_options(parser, NULL, ts_input, opts);
@@ -580,6 +581,7 @@ TSTree *cbm_parse_source(TSParser *parser, const char *source, uint32_t source_l
     }
     return tree;
 }
+#endif
 
 // --- Parse timeout callback ---
 
@@ -4650,16 +4652,8 @@ static CBMFileResult *extract_file_ex_body(const char *source, int source_len, C
             TSParser *pp_parser = get_thread_parser(ts_lang, language);
             if (pp_parser) {
                 ts_parser_reset(pp_parser);
-                CBMStringInput pp_input = {expanded, (uint32_t)expanded_len, false};
-                TSInput pp_ts_input = {
-                    &pp_input,
-                    cbm_string_read,
-                    TSInputEncodingUTF8,
-                    NULL,
-                };
-                TSParseOptions pp_opts = {0};
                 TSTree *pp_tree =
-                    ts_parser_parse_with_options(pp_parser, NULL, pp_ts_input, pp_opts);
+                    ts_parser_parse_string(pp_parser, NULL, expanded, (uint32_t)expanded_len);
                 if (pp_tree) {
                     TSNode pp_root = ts_tree_root_node(pp_tree);
 
