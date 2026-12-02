@@ -18250,6 +18250,15 @@ TEST(clsp_receiver_simplification_order) {
     ASSERT_TRUE(cbm_type_equal(c_simplify_type(&ctx, handle, true), item));
     const CBMType *unregistered = cbm_type_template(&arena, "unknown.Handle", args, 2);
     ASSERT_TRUE(c_simplify_type(&ctx, unregistered, true) == param);
+    cbm_registry_add_type(&registry, (CBMRegisteredType){
+        .qualified_name = "mod.Fallback", .short_name = "Fallback"});
+    const CBMType *fallback_param = cbm_type_type_param(&arena, "T");
+    const CBMType *fallback_returns[] = {cbm_type_pointer(&arena, fallback_param), NULL};
+    cbm_registry_add_func(&registry, (CBMRegisteredFunc){
+        .qualified_name = "mod.Fallback.operator->", .receiver_type = "mod.Fallback",
+        .short_name = "operator->", .signature = cbm_type_func(&arena, NULL, NULL, fallback_returns)});
+    const CBMType *fallback = cbm_type_template(&arena, "unknown.Fallback", args, 2);
+    ASSERT_TRUE(cbm_type_equal(c_simplify_type(&ctx, fallback, true), item));
     const CBMType *no_arrow = cbm_type_named(&arena, "Handle");
     ASSERT_TRUE(c_simplify_type(&ctx, no_arrow, true) == no_arrow);
 
@@ -18273,7 +18282,7 @@ extern const CBMRegisteredFunc *cbm_c_lsp_test_lookup_operator(
     CLSPContext *, const char *, const char *, const CBMType *, const CBMType *, int);
 
 static int check_clsp_operator_candidates_and_occurrences(void) {
-    const char source[] = "void exercise(Token a, Other b) { a + b; b + a; -a; a[0]; }";
+    const char source[] = "void exercise(Token a, lib::Other b) { a + b; b + a; -a; a[0]; }";
     CBMArena arena;
     cbm_arena_init(&arena);
     CBMTypeRegistry registry;
@@ -18281,9 +18290,9 @@ static int check_clsp_operator_candidates_and_occurrences(void) {
     cbm_registry_add_type(&registry, (CBMRegisteredType){
         .qualified_name = "mod.Token", .short_name = "Token"});
     cbm_registry_add_type(&registry, (CBMRegisteredType){
-        .qualified_name = "mod.Other", .short_name = "Other"});
+        .qualified_name = "lib.Other", .short_name = "Other"});
     const CBMType *token = cbm_type_named(&arena, "mod.Token");
-    const CBMType *other = cbm_type_named(&arena, "mod.Other");
+    const CBMType *other = cbm_type_named(&arena, "lib.Other");
     const CBMType *integer = cbm_type_builtin(&arena, "int");
     const CBMType *token_ref = cbm_type_reference(&arena, token);
     const CBMType *returns[] = {token, NULL};
@@ -18353,6 +18362,20 @@ static int check_clsp_operator_candidates_and_occurrences(void) {
         ASSERT_EQ(call->site_start_byte, (uint32_t)(site - source));
         ASSERT_EQ(call->site_end_byte, (uint32_t)(site - source) + (uint32_t)strlen(sites[i]));
     }
+    registry.read_only = false;
+    cbm_registry_add_func(&registry, (CBMRegisteredFunc){
+        .qualified_name = "lib.operator+", .short_name = "operator+",
+        .signature = cbm_type_func(&arena, NULL, binary, returns), .min_params = -1});
+    cbm_registry_finalize(&registry);
+    registry.read_only = true;
+    ASSERT_NULL(cbm_c_lsp_test_lookup_operator(&ctx, NULL, "operator+", token, other, 2));
+
+    out.count = 0;
+    ASSERT_TRUE(cbm_run_c_lsp_cross_with_registry(&arena, source, (int)strlen(source), "mod", true,
+                                                  &registry, NULL, NULL, 0, NULL, &out));
+    ASSERT_EQ(out.count, 2);
+    ASSERT_STR_EQ(out.items[0].callee_qn, targets[1]);
+    ASSERT_STR_EQ(out.items[1].callee_qn, targets[2]);
     cbm_arena_destroy(&arena);
     PASS();
 }
@@ -18433,6 +18456,7 @@ static int check_clsp_template_call(
         ASSERT_STR_EQ(row->caller_qn, "mod.instantiate");
         ASSERT_STR_EQ(row->callee_qn, methods[i + 1]);
         ASSERT_STR_EQ(row->strategy, "lsp_template_instantiation");
+        ASSERT_TRUE(row->confidence == 0.90f);
         ASSERT_EQ(row->kind, CBM_RESOLVED_INVOCATION);
         ASSERT_EQ(row->site_start_byte, 0);
         ASSERT_EQ(row->site_end_byte, 0);
