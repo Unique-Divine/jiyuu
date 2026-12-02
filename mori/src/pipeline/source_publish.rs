@@ -166,3 +166,47 @@ unsafe extern "C" fn cbm_rust_staged_run(
         rc
     }
 }
+
+#[repr(C)]
+struct StagedGeneration {
+    _opaque: [u8; 0],
+}
+
+#[repr(C)]
+struct StagedGenerationOps {
+    force_full_reindex: c_int,
+    abort_preserve_db: c_int,
+    current_format: c_int,
+    open_stage: unsafe extern "C" fn(*mut StagedGeneration) -> bool,
+    read_format: unsafe extern "C" fn(*mut StagedGeneration) -> c_int,
+    mark_format_migration: unsafe extern "C" fn(*mut StagedGeneration, c_int),
+    run_incremental: unsafe extern "C" fn(*mut StagedGeneration) -> c_int,
+    remove_for_rebuild: unsafe extern "C" fn(*mut StagedGeneration) -> bool,
+}
+
+/// Route an existing staged generation to incremental work or a full rebuild.
+#[cfg_attr(feature = "native-engine-abi", unsafe(no_mangle))]
+unsafe extern "C" fn cbm_rust_staged_generation(
+    stage: *mut StagedGeneration,
+    ops: *const StagedGenerationOps,
+) -> c_int {
+    // SAFETY: C lends the operations and owns the stage and its path until
+    // this call returns. A failed open leaves no stage to move or remove.
+    unsafe {
+        let ops = &*ops;
+        if !(ops.open_stage)(stage) {
+            return ops.force_full_reindex;
+        }
+        let format = (ops.read_format)(stage);
+        let rc = if format == ops.current_format {
+            (ops.run_incremental)(stage)
+        } else {
+            (ops.mark_format_migration)(stage, format);
+            ops.force_full_reindex
+        };
+        if rc == ops.force_full_reindex && !(ops.remove_for_rebuild)(stage) {
+            return ops.abort_preserve_db;
+        }
+        rc
+    }
+}
