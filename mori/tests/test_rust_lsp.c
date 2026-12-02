@@ -8555,6 +8555,24 @@ TEST(rustlsp_macro_expansion_regression) {
             target_calls += row->callee_qn && strcmp(row->callee_qn, "demo.main.target") == 0;
         }
         ASSERT_EQ(cases[i].target_calls, target_calls);
+        if (i == 1) {
+            const char *next = source;
+            ASSERT_EQ(4, synthetic.count);
+            for (int j = 0; j < synthetic.count; j += 2) {
+                const char *macro = strstr(next, "println!");
+                ASSERT_NOT_NULL(macro);
+                const char *target = strstr(macro, "target()");
+                ASSERT_NOT_NULL(target);
+                ASSERT_STR_EQ("target", synthetic.items[j].callee_name);
+                ASSERT_EQ((uint32_t)(target - source), synthetic.items[j].site_start_byte);
+                ASSERT_EQ((uint32_t)(target - source) + sizeof("target()") - 1,
+                          synthetic.items[j].site_end_byte);
+                ASSERT_STR_EQ("println", synthetic.items[j + 1].callee_name);
+                ASSERT_EQ((uint32_t)(macro - source), synthetic.items[j + 1].site_start_byte);
+                next = macro + sizeof("println!(\"{}\", target())") - 1;
+                ASSERT_EQ((uint32_t)(next - source), synthetic.items[j + 1].site_end_byte);
+            }
+        }
         for (int j = 0; j < synthetic.count; j++) {
             const CBMCall *row = &synthetic.items[j];
             ASSERT_STR_EQ("demo.main.run", row->enclosing_func_qn);
@@ -9965,9 +9983,13 @@ TEST(rustlsp_entry_points_regression) {
             ASSERT_EQ(i == 2 ? (mode == 0 ? 1 : 2) : 0, rust_synthetic.count);
             if (i == 2 && mode > 0)
                 ASSERT_EQ(rustlsp_check_cross_macro_rows(source, &rust_rows, &rust_synthetic), 0);
-            for (int j = 0; j < rust_synthetic.count; j++) {
-                const CBMCall *call = &rust_synthetic.items[j];
-                ASSERT_TRUE(call->site_end_byte > call->site_start_byte);
+            if (i == 2 && mode == 0) {
+                const char *site = strstr(source, "println!");
+                ASSERT_NOT_NULL(site);
+                const CBMCall *carrier = &rust_synthetic.items[0];
+                ASSERT_STR_EQ("println", carrier->callee_name);
+                ASSERT_EQ((uint32_t)(site - source), carrier->site_start_byte);
+                ASSERT_EQ((uint32_t)(strchr(site, ';') - source), carrier->site_end_byte);
             }
             cbm_arena_destroy(&a);
             comparisons++;
