@@ -95,25 +95,35 @@ bun test herdr-cfg/flatten.test.ts
 
 ## Installed fork and Codex
 
-The dotfiles fork builds from the upstream release recorded in
-`$DOTFILES/herdr/UPSTREAM.md`. On builds that support it, run
-`herdr build-info --json` for the fork source, source commit, upstream
-baseline, and fork update command. Use `herdr status` to check the running
-server separately. Updating the client executable leaves an existing
-session on its running server. On a binary that predates `build-info`,
-record `herdr --version` and verify the executable against the published
-fork archive for that version. On Windows, hash the installed executable
-and the executable extracted from the verified archive with
-`Get-FileHash -Algorithm SHA256`. If provenance is unknown, use the
-version and protocol for compatibility checks.
+Run `herdr build-info --json` to check the client's version, source, commit,
+upstream baseline, and update command. Run `herdr status server --json` to
+check the running server's version, protocol, and compatibility separately.
+If an older binary lacks `build-info`, use `herdr --version` and compare its
+SHA-256 with the executable from the verified fork release. On Windows, use
+`Get-FileHash -Algorithm SHA256` on the installed and extracted executables.
 
-On Linux, install through the dotfiles recipe `just herdr-install` or
-`just herdr-install --ver VERSION` for a published fork build. The native
-Windows install uses the fork's Windows ZIP. Keep its ConPTY files with the
-executable, and verify the downloaded archive with the fork's published
-checksums. Fork provenance reports a null `update_command` on Windows.
-The upstream `herdr update` and `herdr channel set` commands use
-upstream downloads. See [Herdr fork releases](https://github.com/Unique-Divine/dotfiles/blob/main/herdr-release/README.md).
+On Herdr UD 0.9.9 and later, the in-app notice and release notes come from
+stable releases in `Unique-Divine/dotfiles`. Detach and run `herdr update`
+outside Herdr to verify and install the latest stable release on Unix or
+Windows. The Windows update includes the bundled ConPTY runtime. An old
+preview setting resolves to stable in `herdr channel show`. Run
+`herdr channel set stable` to save the setting without installing. The command
+`herdr channel set preview` fails and preserves the config. See [Dotfiles PR #309](https://github.com/Unique-Divine/dotfiles/pull/309).
+
+On Unix, a compatible server keeps running after the client changes. If a
+plain update needs to stop a server, it asks for confirmation in the terminal.
+Use `herdr update --handoff` to opt into live handoff where supported. On Windows, running servers stay
+active. Open a new terminal to use the updated client. Wait until sessions
+are idle before restarting a server for server-side changes.
+
+To move from 0.9.8 or earlier to a published build with the updater, run
+`just herdr-install --ver VERSION` from the Dotfiles checkout on Linux, WSL,
+or macOS. With no flags, `just herdr-install` builds and installs source.
+On Windows, verify the release's `herdr-windows-x86_64.zip` against its
+`checksums.txt` and extract it into a fresh directory. Run
+`herdr.exe build-info --json` to check the Dotfiles source and compare the
+version and commit with `release-metadata.json` before putting the new copy
+on `PATH`. Keep `herdr.exe` with its bundled ConPTY files. See the [Herdr UD release guide](https://github.com/Unique-Divine/dotfiles/blob/main/herdr-release/README.md).
 
 ## Tab Controls
 
