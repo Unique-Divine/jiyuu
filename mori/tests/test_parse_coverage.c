@@ -1959,6 +1959,56 @@ TEST(parser_timeout_keeps_independent_strict_deadlines) {
 TSParser *cbm_get_thread_parser(const TSLanguage *ts_lang, CBMLanguage lang);
 
 #ifdef CBM_ENABLE_TEST_SEAMS
+TSTree *cbm_parse_preprocessed_source(const TSLanguage *ts_lang, CBMLanguage language,
+                                      const char *expanded, uint32_t length);
+
+static TSTree *parse_after_cancelled_source(CBMLanguage language, const char *expanded,
+                                             uint32_t length) {
+    static const char line[] = "int old_value;\n";
+    char raw[512 * (sizeof(line) - 1)];
+    for (size_t offset = 0; offset < sizeof(raw); offset += sizeof(line) - 1) {
+        memcpy(raw + offset, line, sizeof(line) - 1);
+    }
+    const TSLanguage *grammar = cbm_ts_language(language);
+    TSParser *parser = cbm_get_thread_parser(grammar, language);
+    if (!parser) {
+        return NULL;
+    }
+    ts_parser_reset(parser);
+    bool called = false;
+    TSParseOptions options = {.payload = &called, .progress_callback = cancel_parse};
+    TSTree *raw_tree = cbm_parse_source(parser, raw, sizeof(raw), options);
+    bool cancelled = called && !raw_tree;
+    ts_tree_delete(raw_tree);
+    return cancelled ? cbm_parse_preprocessed_source(grammar, language, expanded, length) : NULL;
+}
+
+TEST(preprocessed_parser_starts_fresh_for_each_c_family_grammar) {
+    static const struct {
+        CBMLanguage language;
+        const char *expanded;
+    } cases[] = {
+        {CBM_LANG_C, "int run(void) { return call(); }"},
+        {CBM_LANG_CPP, "namespace N { int run() { return call(); } }"},
+        {CBM_LANG_CUDA, "__global__ void run() { call(); }"},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        uint32_t length = (uint32_t)strlen(cases[i].expanded);
+        TSTree *tree = parse_after_cancelled_source(cases[i].language, cases[i].expanded, length);
+        bool valid = false;
+        if (tree) {
+            TSNode root = ts_tree_root_node(tree);
+            valid = !ts_node_has_error(root) && ts_node_start_byte(root) == 0 &&
+                    ts_node_end_byte(root) == length && ts_node_end_point(root).row == 0 &&
+                    ts_node_end_point(root).column == length;
+            ts_tree_delete(tree);
+        }
+        cbm_destroy_thread_parser();
+        ASSERT_TRUE(valid);
+    }
+    PASS();
+}
+
 TSTree *cbm_parse_embedded_range_for_tests(const TSLanguage *language, const char *source,
                                            uint32_t length, const TSRange *range);
 
@@ -2896,6 +2946,7 @@ SUITE(parse_coverage) {
     RUN_TEST(parser_preserves_progress_cancellation);
 #ifdef CBM_ENABLE_TEST_SEAMS
     RUN_TEST(parser_timeout_keeps_independent_strict_deadlines);
+    RUN_TEST(preprocessed_parser_starts_fresh_for_each_c_family_grammar);
     RUN_TEST(embedded_parser_keeps_absolute_ranges_for_each_block);
 #endif
     RUN_TEST(thread_parser_reuses_and_switches_language);
