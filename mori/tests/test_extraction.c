@@ -9,6 +9,7 @@
 #include "spawn_patterns.h"
 #include "cbm.h"
 #include "doclink.h"
+#include "graphql_extract.h"
 #include "foundation/mem_core.h"
 #include "foundation/platform.h"
 #include "foundation/slab_alloc.h"
@@ -5769,11 +5770,26 @@ TEST(graphql_deprecation_reason_decoding) {
 /* An escaped quote before a brace inside a string used to end the string
  * early and close the type at the brace, so error recovery dropped every
  * later field. The parse now blanks string escapes in a same-length copy. */
+#ifdef CBM_ENABLE_TEST_SEAMS
+const char *cbm_graphql_mask_reference_for_tests(CBMArena *a, const char *source, int source_len);
+#endif
+
 TEST(graphql_escaped_brace_keeps_later_fields) {
     const char *source = "type Query { before: String old: String "
                          "@deprecated(reason: \"Use \\\"}\\\"\") after: String }\n"
                          "type Next {\n  more: Int @deprecated(reason: \"a \\\\ b \\\"{\\\"\")\n"
                          "  last: Int\n}\n";
+#ifdef CBM_ENABLE_TEST_SEAMS
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    int len = (int)strlen(source);
+    const char *reference = cbm_graphql_mask_reference_for_tests(&arena, source, len);
+    const char *masked = mori_graphql_mask_string_escapes(&arena, source, len);
+    bool matches = reference != source && masked != source &&
+                   memcmp(reference, masked, (size_t)len + 1) == 0;
+    cbm_arena_destroy(&arena);
+    ASSERT_TRUE(matches);
+#endif
     CBMFileResult *r = extract(source, CBM_LANG_GRAPHQL, "t", "query.graphqls");
     ASSERT_NOT_NULL(r);
     ASSERT_FALSE(r->has_error);

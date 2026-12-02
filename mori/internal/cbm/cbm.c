@@ -3492,7 +3492,8 @@ void cbm_graphql_set_parse_masker(void (*mask)(char *, size_t)) {
 }
 
 static const char *graphql_mask_string_escapes(CBMArena *a, CBMLanguage language,
-                                               const char *source, int source_len) {
+                                               const char *source, int source_len,
+                                               bool use_c_reference) {
     if (language != CBM_LANG_GRAPHQL || !source || source_len <= 0 ||
         !memchr(source, '\\', (size_t)source_len)) {
         return source;
@@ -3503,7 +3504,7 @@ static const char *graphql_mask_string_escapes(CBMArena *a, CBMLanguage language
     }
     memcpy(masked, source, (size_t)source_len);
     masked[source_len] = '\0';
-    if (graphql_parse_masker) {
+    if (graphql_parse_masker && !use_c_reference) {
         graphql_parse_masker(masked, (size_t)source_len);
         cbm_log_debug("extract.graphql_parse_input", "implementation", "rust");
         return masked;
@@ -3530,7 +3531,7 @@ static const char *graphql_mask_string_escapes(CBMArena *a, CBMLanguage language
 
 #ifdef CBM_ENABLE_TEST_SEAMS
 const char *cbm_graphql_mask_reference_for_tests(CBMArena *a, const char *source, int source_len) {
-    return graphql_mask_string_escapes(a, CBM_LANG_GRAPHQL, source, source_len);
+    return graphql_mask_string_escapes(a, CBM_LANG_GRAPHQL, source, source_len, true);
 }
 #endif
 
@@ -4306,7 +4307,7 @@ static CBMFileResult *extract_file_ex_body(const char *source, int source_len, C
      * thread-local and reused, so the ranges are cleared right after. The last
      * range ends at the real EOF, so the virtual final newline cbm_parse_source
      * supplies (#2078) stays outside a ranged parse. */
-    const char *parse_source = graphql_mask_string_escapes(a, language, source, source_len);
+    const char *parse_source = graphql_mask_string_escapes(a, language, source, source_len, false);
     TSTree *tree = language == CBM_LANG_SQL && cbm_sql_values_exclusion_on(rel_path)
                       ? cbm_parse_sql_source(parser, parse_source, (uint32_t)source_len, opts)
                       : cbm_parse_source(parser, parse_source, (uint32_t)source_len, opts);

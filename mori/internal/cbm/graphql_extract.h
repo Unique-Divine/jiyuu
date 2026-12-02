@@ -1,6 +1,7 @@
 #ifndef CBM_GRAPHQL_EXTRACT_H
 #define CBM_GRAPHQL_EXTRACT_H
 
+#include "arena.h"
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -19,6 +20,8 @@ typedef struct {
 
 /* The Rust extractor borrows the native tree. A missing child has present=false. */
 cbm_graphql_field_spans_t mori_graphql_extract_field_spans(TSNode node);
+const char *mori_graphql_mask_string_escapes(CBMArena *arena, const char *source, int len);
+
 /* Mutates an arena-owned copy, leaving byte offsets and line ends unchanged. */
 void cbm_graphql_set_parse_masker(void (*mask)(char *, size_t));
 
