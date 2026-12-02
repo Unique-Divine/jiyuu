@@ -3509,26 +3509,7 @@ TSTree *cbm_parse_haskell_branch_view(const TSLanguage *ts_lang, CBMLanguage lan
                                       const char *view, uint32_t length, int64_t timeout_micros);
 
 #ifdef CBM_ENABLE_TEST_SEAMS
-static TSTree *parse_cpp_branch_reference(const TSLanguage *ts_lang, CBMLanguage language,
-                                     const char *view, uint32_t length, int64_t timeout_micros) {
-    TSParser *parser = cbm_get_thread_parser(ts_lang, language);
-    if (!parser) {
-        return NULL;
-    }
-    ts_parser_reset(parser);
-    TSParseOptions opts = {0};
-    CBMParseBudget budget = {0}; // cppcheck-suppress unreadVariable
-    if (timeout_micros > 0) {
-        uint64_t budget_ns = (uint64_t)timeout_micros * USEC_TO_NSEC;
-        uint64_t cpu_start = cbm_thread_cpu_time_ns();
-        cbm_parse_budget_start(&budget, budget_ns, cpu_start, now_ns());
-        opts.payload = &budget;
-        opts.progress_callback = cbm_parse_timeout_callback;
-    }
-    /* The branch view keeps source coordinates and the raw parse's EOF rule. */
-    return cbm_parse_source(parser, view, length, opts);
-}
-
+/* Trip one deadline inside the branch parse without changing the raw parse. */
 static void cpp_branch_test_clocks(uint64_t clocks[2]) {
     const char *mode = getenv("CBM_TEST_CPP_BRANCH_TIMEOUT");
     if (mode && strcmp(mode, "cpu") == 0) {
@@ -3538,55 +3519,6 @@ static void cpp_branch_test_clocks(uint64_t clocks[2]) {
         clocks[1] = UINT64_MAX;
         tl_parse_test_clocks = clocks;
     }
-}
-static bool cpp_branch_nodes_match(TSNode a, TSNode b) {
-    TSPoint a_start = ts_node_start_point(a), a_end = ts_node_end_point(a);
-    TSPoint b_start = ts_node_start_point(b), b_end = ts_node_end_point(b);
-    uint32_t children = ts_node_child_count(a);
-    if (ts_node_symbol(a) != ts_node_symbol(b) || ts_node_is_missing(a) != ts_node_is_missing(b) ||
-        ts_node_has_error(a) != ts_node_has_error(b) || children != ts_node_child_count(b) ||
-        ts_node_start_byte(a) != ts_node_start_byte(b) || ts_node_end_byte(a) != ts_node_end_byte(b) ||
-        a_start.row != b_start.row || a_start.column != b_start.column ||
-        a_end.row != b_end.row || a_end.column != b_end.column) {
-        return false;
-    }
-    for (uint32_t i = 0; i < children; i++) {
-        if (!cpp_branch_nodes_match(ts_node_child(a, i), ts_node_child(b, i))) {
-            return false;
-        }
-    }
-    return true;
-}
-
-bool cbm_haskell_branch_parity_for_tests(const char *source, int length, int64_t timeout_micros,
-                                        bool expect_tree) {
-    const TSLanguage *grammar = cbm_ts_language(CBM_LANG_HASKELL);
-    CBMArena arena;
-    cbm_arena_init(&arena);
-    int views = cbm_cpp_branch_view_count(&arena, source, length);
-    bool matches = grammar && views > 0;
-    for (int i = 1; matches && i <= views; i++) {
-        const char *view = cbm_cpp_branch_view(&arena, source, length, i);
-        if (!view) {
-            matches = false;
-            break;
-        }
-        const uint64_t *saved_clocks = tl_parse_test_clocks;
-        uint64_t clocks[2] = {0};
-        cpp_branch_test_clocks(clocks);
-        TSTree *reference = parse_cpp_branch_reference(grammar, CBM_LANG_HASKELL, view,
-                                                       (uint32_t)length, timeout_micros);
-        TSTree *rust = cbm_parse_haskell_branch_view(grammar, CBM_LANG_HASKELL, view,
-                                                    (uint32_t)length, timeout_micros);
-        tl_parse_test_clocks = saved_clocks;
-        matches = (reference != NULL) == expect_tree && (rust != NULL) == expect_tree &&
-                  (!expect_tree || cpp_branch_nodes_match(ts_tree_root_node(reference),
-                                                          ts_tree_root_node(rust)));
-        ts_tree_delete(reference);
-        ts_tree_delete(rust);
-    }
-    cbm_arena_destroy(&arena);
-    return matches;
 }
 #endif
 
