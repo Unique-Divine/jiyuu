@@ -331,7 +331,8 @@ void cbm_registry_types_by_short_name(const CBMTypeRegistry *reg, const char *sh
     }
 }
 
-static int type_short_next_local(CBMTypeShortIter *it) {
+static int type_short_next_local(void *cursor) {
+    CBMTypeShortIter *it = cursor;
     const CBMTypeRegistry *reg = it->reg;
     while (it->chain_idx >= 0) {
         const CBMRegistryHashEntry *e = &reg->type_short_entries[it->chain_idx];
@@ -444,12 +445,16 @@ static bool type_shadowed(const CBMTypeRegistry *shadow, const CBMTypeRegistry *
     }
     return lookup_type_self(shadow, reg->types[i].qualified_name) != NULL;
 }
-static bool func_shadowed(const CBMTypeRegistry *shadow, const CBMTypeRegistry *reg, int i) {
-    if (!shadow || shadow == reg || !reg->funcs[i].qualified_name) {
-        return false;
-    }
-    return lookup_func_self(shadow, reg->funcs[i].qualified_name) != NULL;
+const char *cbm_registry_row_qn(const CBMTypeRegistry *reg, bool types, int row) {
+    return types ? reg->types[row].qualified_name : reg->funcs[row].qualified_name;
 }
+
+typedef int (*CBMRegistryChainNext)(void *);
+typedef void (*CBMRegistryChainReopen)(void *, const CBMTypeRegistry *);
+
+extern int cbm_registry_rust_chain_next(const CBMTypeRegistry *reg,
+                                       const CBMTypeRegistry *head, bool types, void *cursor,
+                                       CBMRegistryChainNext next, CBMRegistryChainReopen reopen);
 
 static void type_short_open_linear(const CBMTypeRegistry *reg, CBMTypeShortIter *out) {
     out->reg = reg;
@@ -459,30 +464,23 @@ static void type_short_open_linear(const CBMTypeRegistry *reg, CBMTypeShortIter 
     out->tail_end = reg->type_count;
 }
 
-int cbm_type_short_iter_next(CBMTypeShortIter *it) {
-    for (;;) {
-        int p = type_short_next_local(it);
-        if (p >= 0) {
-            if (it->chain && type_shadowed(it->shadow, it->reg, p)) {
-                continue;
-            }
-            return p;
-        }
-        if (!it->chain || !it->reg->fallback) {
-            return -1;
-        }
-        const CBMTypeRegistry *next = it->reg->fallback;
-        const char *key = it->key;
-        const CBMTypeRegistry *shadow = it->shadow;
-        if (key) {
-            cbm_registry_types_by_short_name(next, key, it);
-        } else {
-            type_short_open_linear(next, it);
-        }
-        it->chain = true;
-        it->key = key;
-        it->shadow = shadow;
+static void type_short_reopen(void *cursor, const CBMTypeRegistry *reg) {
+    CBMTypeShortIter *it = cursor;
+    const CBMTypeRegistry *head = it->shadow;
+    if (it->key) {
+        cbm_registry_types_by_short_name(reg, it->key, it);
+    } else {
+        type_short_open_linear(reg, it);
     }
+    it->chain = true;
+    it->shadow = head;
+}
+
+int cbm_type_short_iter_next(CBMTypeShortIter *it) {
+    if (!it->chain)
+        return type_short_next_local(it);
+    return cbm_registry_rust_chain_next(it->reg, it->shadow, true, it, type_short_next_local,
+                                        type_short_reopen);
 }
 
 void cbm_registry_types_by_short_name_chain(const CBMTypeRegistry *head, const char *short_name,
@@ -525,7 +523,8 @@ void cbm_registry_types_by_embedded_bare(const CBMTypeRegistry *reg, const char 
     }
 }
 
-static int type_embed_next_local(CBMTypeEmbedIter *it) {
+static int type_embed_next_local(void *cursor) {
+    CBMTypeEmbedIter *it = cursor;
     const CBMTypeRegistry *reg = it->reg;
     while (it->chain_idx >= 0) {
         const CBMRegistryHashEntry *e = &reg->type_embed_entries[it->chain_idx];
@@ -544,25 +543,19 @@ static int type_embed_next_local(CBMTypeEmbedIter *it) {
     return -1;
 }
 
+static void type_embed_reopen(void *cursor, const CBMTypeRegistry *reg) {
+    CBMTypeEmbedIter *it = cursor;
+    const CBMTypeRegistry *head = it->shadow;
+    cbm_registry_types_by_embedded_bare(reg, it->key, it);
+    it->chain = true;
+    it->shadow = head;
+}
+
 int cbm_type_embed_iter_next(CBMTypeEmbedIter *it) {
-    for (;;) {
-        int p = type_embed_next_local(it);
-        if (p >= 0) {
-            if (it->chain && type_shadowed(it->shadow, it->reg, p)) {
-                continue;
-            }
-            return p;
-        }
-        if (!it->chain || !it->reg->fallback) {
-            return -1;
-        }
-        const CBMTypeRegistry *next = it->reg->fallback;
-        const char *key = it->key;
-        const CBMTypeRegistry *shadow = it->shadow;
-        cbm_registry_types_by_embedded_bare(next, key, it);
-        it->chain = true;
-        it->shadow = shadow;
-    }
+    if (!it->chain)
+        return type_embed_next_local(it);
+    return cbm_registry_rust_chain_next(it->reg, it->shadow, true, it, type_embed_next_local,
+                                        type_embed_reopen);
 }
 
 void cbm_registry_types_by_embedded_bare_chain(const CBMTypeRegistry *head, const char *bare,
@@ -595,7 +588,8 @@ void cbm_registry_free_funcs_by_short_name(const CBMTypeRegistry *reg, const cha
     }
 }
 
-static int free_func_next_local(CBMFreeFuncIter *it) {
+static int free_func_next_local(void *cursor) {
+    CBMFreeFuncIter *it = cursor;
     const CBMTypeRegistry *reg = it->reg;
     while (it->chain_idx >= 0) {
         const CBMRegistryHashEntry *e = &reg->ffunc_short_entries[it->chain_idx];
@@ -619,30 +613,23 @@ static void free_func_open_linear(const CBMTypeRegistry *reg, CBMFreeFuncIter *o
     out->tail_end = reg->func_count;
 }
 
-int cbm_free_func_iter_next(CBMFreeFuncIter *it) {
-    for (;;) {
-        int p = free_func_next_local(it);
-        if (p >= 0) {
-            if (it->chain && func_shadowed(it->shadow, it->reg, p)) {
-                continue;
-            }
-            return p;
-        }
-        if (!it->chain || !it->reg->fallback) {
-            return -1;
-        }
-        const CBMTypeRegistry *next = it->reg->fallback;
-        const char *key = it->key;
-        const CBMTypeRegistry *shadow = it->shadow;
-        if (key) {
-            cbm_registry_free_funcs_by_short_name(next, key, it);
-        } else {
-            free_func_open_linear(next, it);
-        }
-        it->chain = true;
-        it->key = key;
-        it->shadow = shadow;
+static void free_func_reopen(void *cursor, const CBMTypeRegistry *reg) {
+    CBMFreeFuncIter *it = cursor;
+    const CBMTypeRegistry *head = it->shadow;
+    if (it->key) {
+        cbm_registry_free_funcs_by_short_name(reg, it->key, it);
+    } else {
+        free_func_open_linear(reg, it);
     }
+    it->chain = true;
+    it->shadow = head;
+}
+
+int cbm_free_func_iter_next(CBMFreeFuncIter *it) {
+    if (!it->chain)
+        return free_func_next_local(it);
+    return cbm_registry_rust_chain_next(it->reg, it->shadow, false, it, free_func_next_local,
+                                        free_func_reopen);
 }
 
 void cbm_registry_free_funcs_by_short_name_chain(const CBMTypeRegistry *head,
@@ -681,7 +668,8 @@ void cbm_registry_methods(const CBMTypeRegistry *reg, const char *receiver_qn,
     }
 }
 
-static int method_next_local(CBMMethodIter *it) {
+static int method_next_local(void *cursor) {
+    CBMMethodIter *it = cursor;
     const CBMTypeRegistry *reg = it->reg;
     while (it->chain_idx >= 0) {
         const CBMRegistryHashEntry *e = &reg->method_entries[it->chain_idx];
@@ -708,27 +696,21 @@ static int method_next_local(CBMMethodIter *it) {
     return -1;
 }
 
+static void method_reopen(void *cursor, const CBMTypeRegistry *reg) {
+    CBMMethodIter *it = cursor;
+    const CBMTypeRegistry *head = it->shadow;
+    cbm_registry_methods(reg, it->receiver_qn, it->method_name, it);
+    it->chain = true;
+    it->shadow = head;
+}
+
 int cbm_method_iter_next(CBMMethodIter *it) {
-    if (!it || !it->reg || !it->receiver_qn || !it->method_name) {
+    if (!it || !it->reg || !it->receiver_qn || !it->method_name)
         return -1;
-    }
-    for (;;) {
-        int p = method_next_local(it);
-        if (p >= 0) {
-            if (it->chain && func_shadowed(it->shadow, it->reg, p)) {
-                continue;
-            }
-            return p;
-        }
-        if (!it->chain || !it->reg->fallback) {
-            return -1;
-        }
-        const CBMTypeRegistry *next = it->reg->fallback;
-        const CBMTypeRegistry *shadow = it->shadow;
-        cbm_registry_methods(next, it->receiver_qn, it->method_name, it);
-        it->chain = true;
-        it->shadow = shadow;
-    }
+    if (!it->chain)
+        return method_next_local(it);
+    return cbm_registry_rust_chain_next(it->reg, it->shadow, false, it, method_next_local,
+                                        method_reopen);
 }
 
 void cbm_registry_methods_chain(const CBMTypeRegistry *head, const char *receiver_qn,
@@ -1319,7 +1301,7 @@ const char *cbm_registry_prefix_qn(const CBMRegistryPrefixQuery *query, bool sor
     if (sorted)
         return query->types ? reg->type_qn_sorted[index].qualified_name
                             : reg->func_qn_sorted[index].qualified_name;
-    return query->types ? reg->types[index].qualified_name : reg->funcs[index].qualified_name;
+    return cbm_registry_row_qn(reg, query->types, index);
 }
 
 int cbm_registry_prefix_row_index(const CBMRegistryPrefixQuery *query, int index) {

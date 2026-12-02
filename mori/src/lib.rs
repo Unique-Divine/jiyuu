@@ -656,6 +656,10 @@ mod registry_names;
 mod registry_prefix;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/registry_chain.rs"]
+mod registry_chain;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/java_access.rs"]
 mod java_access;
 

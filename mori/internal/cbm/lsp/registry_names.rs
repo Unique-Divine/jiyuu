@@ -11,11 +11,11 @@ use crate::registry_overloads::{cbm_registry_fallback, symbol_qn};
 const ALIAS_LIMIT: usize = 16;
 
 unsafe extern "C" {
-    fn cbm_registry_local_type(
+    pub(crate) fn cbm_registry_local_type(
         registry: *const TypeRegistry,
         qn: *const c_char,
     ) -> *const RegisteredType;
-    fn cbm_registry_local_func(
+    pub(crate) fn cbm_registry_local_func(
         registry: *const TypeRegistry,
         qn: *const c_char,
     ) -> *const RegisteredFunc;
