@@ -1299,6 +1299,9 @@ mod full_build_driver;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/incremental_execute.rs"]
 mod incremental_execute;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/index_route.rs"]
+mod index_route;
 #[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/parallel_driver.rs"]
 mod parallel_driver;
