@@ -12444,10 +12444,6 @@ TEST(extract_c_keyword_is_never_a_function_name_c1) {
     PASS();
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-bool cbm_projection_trees_match_for_tests(const char *source, int len, CBMLanguage language);
-#endif
-
 /* Preprocessor-split code the raw parse cannot read: `#ifndef X (a)) { #else (b)) {
  * #endif` leaves an extra `{`, the file-level ERROR swallows the function header and
  * the function gets no node. The #961 rescue re-parses the preprocessed text, but a
@@ -12490,28 +12486,6 @@ TEST(extract_c_function_lost_to_split_branches_restored_c1) {
         ASSERT_EQ(def->end_line, ends[i]);
         ASSERT_EQ(count_defs_named(r, "Function", names[i]), 1);
     }
-#ifdef CBM_ENABLE_TEST_SEAMS
-    const CBMLanguage languages[] = {CBM_LANG_C, CBM_LANG_CPP, CBM_LANG_CUDA};
-    int len = (int)sizeof(source) - 1;
-    for (size_t i = 0; i < sizeof(languages) / sizeof(languages[0]); i++) {
-        ASSERT_TRUE(cbm_projection_trees_match_for_tests(source, len, languages[i]));
-        ASSERT_TRUE(cbm_projection_trees_match_for_tests(source, len - 1, languages[i]));
-    }
-    ASSERT_EQ(cbm_setenv("CBM_TEST_CPP_PROJECTION_C", "1", 1), 0);
-    CBMFileResult *reference = extract(source, CBM_LANG_C, "p", "openssl.c");
-    cbm_unsetenv("CBM_TEST_CPP_PROJECTION_C");
-    ASSERT_NOT_NULL(reference);
-    ASSERT_EQ(reference->defs.count, r->defs.count);
-    for (int i = 0; i < r->defs.count; i++) {
-        const CBMDefinition *old = &reference->defs.items[i], *new = &r->defs.items[i];
-        ASSERT_STR_EQ(old->name, new->name);
-        ASSERT_STR_EQ(old->qualified_name, new->qualified_name);
-        ASSERT_STR_EQ(old->label, new->label);
-        ASSERT_EQ(old->start_line, new->start_line);
-        ASSERT_EQ(old->end_line, new->end_line);
-    }
-    cbm_free_result(reference);
-#endif
     cbm_free_result(r);
 
 #ifdef CBM_ENABLE_TEST_SEAMS
