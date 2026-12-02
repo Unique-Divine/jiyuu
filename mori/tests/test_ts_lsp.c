@@ -5088,7 +5088,10 @@ TEST(tslsp_receiver_fallback_keeps_duplicate_signature_order) {
     const CBMType *string_args[] = {string, NULL};
     const CBMType *first = cbm_type_func(&arena, NULL, number_args, string_args);
     const CBMType *last = cbm_type_func(&arena, NULL, string_args, number_args);
-    const char *receivers[] = {"test.Conn", "test.Other", "test.Conn"};
+    char first_owner[] = "test.Conn";
+    char last_owner[] = "test.Conn";
+    char query_owner[] = "test.Conn";
+    const char *receivers[] = {first_owner, "test.Other", last_owner};
     CBMRegisteredFunc functions[] = {
         {.qualified_name = "test.Conn.send", .receiver_type = receivers[0], .signature = first},
         {.qualified_name = "test.Other.send", .receiver_type = receivers[1], .signature = first},
@@ -5099,14 +5102,14 @@ TEST(tslsp_receiver_fallback_keeps_duplicate_signature_order) {
     for (int indexed = 0; indexed < 2; indexed++) {
         const char **names = indexed ? receivers : NULL;
         int first_row =
-            cbm_ts_lsp_test_receiver_row_next(&registry, &rows, &arena, names, "test.Conn", -1);
+            cbm_ts_lsp_test_receiver_row_next(&registry, &rows, &arena, names, query_owner, -1);
         ASSERT_EQ(first_row, 0);
         ASSERT(registry.funcs[first_row].signature == first);
         int last_row = cbm_ts_lsp_test_receiver_row_next(&registry, &rows, &arena, names,
-                                                          "test.Conn", first_row);
+                                                          query_owner, first_row);
         ASSERT_EQ(last_row, 2);
         ASSERT(registry.funcs[last_row].signature == last);
-        ASSERT_EQ(cbm_ts_lsp_test_receiver_row_next(&registry, &rows, &arena, names, "test.Conn",
+        ASSERT_EQ(cbm_ts_lsp_test_receiver_row_next(&registry, &rows, &arena, names, query_owner,
                                                      last_row), -1);
     }
     cbm_arena_destroy(&arena);
