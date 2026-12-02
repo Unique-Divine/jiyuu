@@ -18757,9 +18757,17 @@ static int check_clsp_configured_owner_occurrences(void) {
         &arena, &local_replay, source, (int)strlen(source), unrelated_root, false,
         CBM_SOURCE_ORIGIN_RAW, local));
     ASSERT_EQ(check_clsp_configured_owner_rows(&local_replay.resolved_calls, source), 0);
+    const int local_count = local_replay.resolved_calls.count;
+    local_replay.lsp_skipped = true;
+    (void)cbm_c_lsp_test_walks_take();
+    ASSERT_TRUE(cbm_run_c_lsp_with_test_owners(
+        &arena, &local_replay, source, (int)strlen(source), unrelated_root, false,
+        CBM_SOURCE_ORIGIN_RAW, local));
     ASSERT_FALSE(cbm_run_c_lsp_with_test_owners(
         &arena, &local_replay, source, (int)strlen(source), unrelated_root, false,
         CBM_SOURCE_ORIGIN_PREPROCESSED, local));
+    ASSERT_EQ(cbm_c_lsp_test_walks_take(), 0);
+    ASSERT_EQ(local_replay.resolved_calls.count, local_count);
     ASSERT_EQ(check_clsp_configured_owner_rows(&local_replay.resolved_calls, source), 0);
 
     CBMResolvedCallArray per_file = {0};
