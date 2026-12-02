@@ -466,16 +466,12 @@ mori config set auto_index_limit 50000   # skip repos with more files
 
 ### Existing-Generation Routing
 
-In the linked `mori` executable, Rust selects the existing-generation
-route for an ordinary reindex by default. An exact live match
-ends the run without a copy. After C loads the staged manifest, Rust
-selects no-op, closure repair, full rebuild, or fatal failure. The
-`pipeline.index_route` worker log records the Rust decision. Use
+Rust selects the existing-generation route for ordinary and frozen reindexing.
+An exact live match ends the run without a copy. After C loads the staged
+manifest, Rust selects no-op, closure repair, full rebuild, or fatal failure.
+Native callbacks supply the proofs and execute the selected route. The
+`pipeline.index_route` worker log records each Rust decision. Set
 `CBM_PROFILE=1` to keep worker logs.
-
-Set `MORI_IMPL_INDEX_ROUTE=c` before starting the daemon to use the C
-selector. C owns the proofs and executes the selected route with either
-selector. Both routes compare the semantic manifest in Rust.
 
 ### Full-Build Scheduling
 
