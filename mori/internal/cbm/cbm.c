@@ -618,6 +618,23 @@ bool cbm_parse_timeout_at_for_tests(uint64_t cpu_deadline, uint64_t wall_ceiling
 TSParser *cbm_get_thread_parser(const TSLanguage *ts_lang, CBMLanguage lang);
 void cbm_release_thread_parser(void);
 
+static TSTree *parse_preprocessed_tree_c(const TSLanguage *ts_lang, CBMLanguage language,
+                                        const char *expanded, uint32_t length) {
+    TSParser *parser = cbm_get_thread_parser(ts_lang, language);
+    if (!parser) {
+        return NULL;
+    }
+    ts_parser_reset(parser);
+    return ts_parser_parse_string(parser, NULL, expanded, length);
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+TSTree *cbm_parse_preprocessed_for_tests(const TSLanguage *ts_lang, CBMLanguage language,
+                                        const char *expanded, uint32_t length) {
+    return parse_preprocessed_tree_c(ts_lang, language, expanded, length);
+}
+#endif
+
 // --- Allocator binding (defense-in-depth, #424) ---
 
 /* Bind tree-sitter and sqlite3 to mimalloc explicitly so a correct
@@ -4554,398 +4571,393 @@ static CBMFileResult *extract_file_ex_body(const char *source, int source_len, C
             int usages_before = result->usages.count;
             int resolved_before = result->resolved_calls.count;
 
-            // Parse expanded source with fresh tree
-            TSParser *pp_parser = cbm_get_thread_parser(ts_lang, language);
-            if (pp_parser) {
-                ts_parser_reset(pp_parser);
-                TSTree *pp_tree =
-                    ts_parser_parse_string(pp_parser, NULL, expanded, (uint32_t)expanded_len);
-                if (pp_tree) {
-                    TSNode pp_root = ts_tree_root_node(pp_tree);
+            TSTree *pp_tree =
+                parse_preprocessed_tree_c(ts_lang, language, expanded, (uint32_t)expanded_len);
+            if (pp_tree) {
+                TSNode pp_root = ts_tree_root_node(pp_tree);
 
-                    // Build context for expanded source — extract only calls via unified extractor
-                    CBMExtractCtx pp_ctx = {
-                        .arena = a,
-                        .scratch = scratch,
-                        .result = result,
-                        .source = expanded,
-                        .source_len = expanded_len,
-                        .language = language,
-                        .project = project,
-                        .rel_path = rel_path,
-                        .module_qn = result->module_qn,
-                        .root = pp_root,
-                        /* Preset switches still apply, but expanded bytes
-                         * cannot acquire a raw configured definition identity. */
-                        .test_declarations = test_declarations,
-                        .test_declarations_raw_source = false,
-                    };
-                    // Re-run unified extraction on expanded source.
-                    // This adds macro-expanded calls; duplicates with original calls are
-                    // harmless (pipeline deduplicates by caller+callee).
-                    cbm_extract_unified(&pp_ctx);
+                // Build context for expanded source — extract only calls via unified extractor
+                CBMExtractCtx pp_ctx = {
+                    .arena = a,
+                    .scratch = scratch,
+                    .result = result,
+                    .source = expanded,
+                    .source_len = expanded_len,
+                    .language = language,
+                    .project = project,
+                    .rel_path = rel_path,
+                    .module_qn = result->module_qn,
+                    .root = pp_root,
+                    /* Preset switches still apply, but expanded bytes
+                     * cannot acquire a raw configured definition identity. */
+                    .test_declarations = test_declarations,
+                    .test_declarations_raw_source = false,
+                };
+                // Re-run unified extraction on expanded source.
+                // This adds macro-expanded calls; duplicates with original calls are
+                // harmless (pipeline deduplicates by caller+callee).
+                cbm_extract_unified(&pp_ctx);
 
-                    /* Stamp parser carriers before C-LSP performs any
-                     * origin-sensitive rewrite. Numeric spans in the expanded
-                     * buffer may collide with unrelated raw-source spans. */
-                    for (int i = calls_before; i < result->calls.count; i++) {
-                        result->calls.items[i].source_origin = CBM_SOURCE_ORIGIN_PREPROCESSED;
-                    }
-                    for (int i = usages_before; i < result->usages.count; i++) {
-                        result->usages.items[i].source_origin = CBM_SOURCE_ORIGIN_PREPROCESSED;
-                    }
+                /* Stamp parser carriers before C-LSP performs any
+                 * origin-sensitive rewrite. Numeric spans in the expanded
+                 * buffer may collide with unrelated raw-source spans. */
+                for (int i = calls_before; i < result->calls.count; i++) {
+                    result->calls.items[i].source_origin = CBM_SOURCE_ORIGIN_PREPROCESSED;
+                }
+                for (int i = usages_before; i < result->usages.count; i++) {
+                    result->usages.items[i].source_origin = CBM_SOURCE_ORIGIN_PREPROCESSED;
+                }
 
-                    // Also run LSP on expanded source for additional type-resolved
-                    // calls (language is already C/C++/CUDA — checked in enclosing
-                    // block). Runs in every mode.
-                    if (!result->lsp_skipped) {
-                        cbm_run_c_lsp(a, result, expanded, expanded_len, pp_root,
-                                      language != CBM_LANG_C, CBM_SOURCE_ORIGIN_PREPROCESSED);
-                    }
+                // Also run LSP on expanded source for additional type-resolved
+                // calls (language is already C/C++/CUDA — checked in enclosing
+                // block). Runs in every mode.
+                if (!result->lsp_skipped) {
+                    cbm_run_c_lsp(a, result, expanded, expanded_len, pp_root,
+                                  language != CBM_LANG_C, CBM_SOURCE_ORIGIN_PREPROCESSED);
+                }
 
-                    /* All C-LSP emitters stamp origin directly so rewrite-time
-                     * comparisons are already safe. Keep this boundary sweep as
-                     * a defensive invariant for any future emitter added to the
-                     * C resolver. */
-                    for (int i = resolved_before; i < result->resolved_calls.count; i++) {
-                        result->resolved_calls.items[i].source_origin =
-                            CBM_SOURCE_ORIGIN_PREPROCESSED;
-                    }
+                /* All C-LSP emitters stamp origin directly so rewrite-time
+                 * comparisons are already safe. Keep this boundary sweep as
+                 * a defensive invariant for any future emitter added to the
+                 * C resolver. */
+                for (int i = resolved_before; i < result->resolved_calls.count; i++) {
+                    result->resolved_calls.items[i].source_origin =
+                        CBM_SOURCE_ORIGIN_PREPROCESSED;
+                }
 
-                    /* #961: a def whose body braces are split across
-                     * #ifdef/#else branches parses as an ERROR region on the
-                     * RAW source (both branches present at once -> unbalanced
-                     * braces), so the raw defs walk silently dropped it. The
-                     * expanded tree parses clean (simplecpp picked one
-                     * branch) and same-file token lines stay aligned, so
-                     * recover defs from it — adopting ONLY those that
-                     * intersect a raw ERROR region, whose name is visible on
-                     * the raw source line, and whose QN the raw pass did not
-                     * already extract.
-                     *
-                     * #1989: build-system export macros (<MOD>_API,
-                     * <lib>_EXPORT, ...) are empty on the real compile line but
-                     * opaque to tree-sitter, so `class MOD_API Foo` misparses
-                     * with the macro as the type name — often with NO raw ERROR
-                     * region at all (the class_specifier "succeeds" with the
-                     * wrong name; enums and free functions do error out). When
-                     * export-macro candidates were collected for this file, also
-                     * adopt expanded defs that replace a raw def literally named
-                     * as a candidate, or that correct a raw misparse label (the
-                     * raw pass extracted the same name as Function/Method from
-                     * the broken function_definition shape; the expanded tree
-                     * yields a proper type def). Superseded raw defs are
-                     * dropped so the corrected definition is not shadowed by
-                     * the qualified-name dedup. With no candidates the block
-                     * reduces to the original #961 behavior. */
-                    if (ts_node_has_error(root) || export_cand_count > 0) {
-                        cbm_error_regions_t raw_regs = {{0}, {0}, 0, 0};
-                        cbm_collect_error_regions(root, &raw_regs, source, source_len, false);
-                        if (raw_regs.count > 0 || export_cand_count > 0) {
-                            int defs_before = result->defs.count;
-                            cbm_extract_definitions(&pp_ctx);
-                            int w = defs_before;
-                            char *superseded = NULL;
-                            if (export_cand_count > 0 && defs_before > 0) {
-                                superseded =
-                                    (char *)cbm_calloc(CBM_MEM_CLASS_EXTRACT, (size_t)defs_before);
-                            }
-                            /* Remap every expanded def up front and find the
-                             * mis-nested raw twins that flat expanded copies
-                             * replace (cbm_misnested_raw_twin). A twin is
-                             * dropped only once its replacement is adopted. */
-                            /* Counted through the context the extraction
-                             * appended to (pp_ctx.result is `result`). */
-                            int pp_count = pp_ctx.result->defs.count - defs_before;
-                            int *pp_state = pp_count > 0
-                                                ? (int *)cbm_calloc(CBM_MEM_CLASS_EXTRACT,
-                                                                    (size_t)pp_count * sizeof(int))
-                                                : NULL;
-                            int twin_count = pp_state ? cbm_prepare_preprocessed_defs(
-                                                            result, defs_before, preprocessed,
-                                                            &raw_regs, source, source_len, pp_state)
-                                                      : 0;
-                            char *misnested =
-                                twin_count > 0
-                                    ? (char *)cbm_calloc(CBM_MEM_CLASS_EXTRACT, (size_t)defs_before)
-                                    : NULL;
-                            /* Losing copy -> winner, one per expanded def at
-                             * most (cbm_requalify_push allocates on use). */
-                            cbm_requalify_rule_t *requalify = NULL;
-                            int requalify_count = 0;
-                            /* #1989: spans of defs already adopted from the
-                             * expanded tree. A def nested inside one of these
-                             * (an inline method of a rescued class) was dropped
-                             * by the raw pass — the misparsed
-                             * `class MOD_API Foo {...}` parsed as a
-                             * function_definition, and nested defs in its body
-                             * are never walked. Bounded: one span per adopted
-                             * def, capped at 64. */
-                            struct {
-                                uint32_t start;
-                                uint32_t end;
-                            } rescued_spans[64];
-                            int rescued_count = 0;
-                            for (int i = defs_before; i < result->defs.count; i++) {
-                                CBMDefinition *d = &result->defs.items[i];
-                                bool adopt = false;
-                                int supersede_j = -1;
-                                int pp_twin =
-                                    pp_state ? pp_state[i - defs_before] : CBM_PP_DEF_NO_TWIN;
-                                bool mapped = pp_state
-                                                  ? pp_twin != CBM_PP_DEF_UNMAPPED
-                                                  : cbm_remap_preprocessed_def(d, preprocessed);
-                                if (mapped) {
-                                    for (int rj = 0; rj < raw_regs.count && !adopt; rj++) {
-                                        if (d->start_line <= raw_regs.ends[rj] &&
-                                            d->end_line >= raw_regs.starts[rj]) {
-                                            adopt = true;
-                                        }
-                                    }
-                                    if (!adopt && export_cand_count > 0 && d->name) {
-                                        for (int ci = 0; ci < export_cand_count && !adopt; ci++) {
-                                            for (int j = 0; j < defs_before && !adopt; j++) {
-                                                CBMDefinition *r = &result->defs.items[j];
-                                                if (!r->name ||
-                                                    strcmp(r->name, export_cands[ci]) != 0) {
-                                                    continue;
-                                                }
-                                                if (r->start_line <= d->end_line &&
-                                                    d->start_line <= r->end_line &&
-                                                    cbm_span_contains_type_def(
-                                                        source, source_len, d->start_line,
-                                                        d->end_line, d->name)) {
-                                                    adopt = true;
-                                                    supersede_j = j;
-                                                }
-                                            }
-                                        }
-                                        if (!adopt && d->label && cbm_def_label_is_type(d->label)) {
-                                            for (int j = 0; j < defs_before && !adopt; j++) {
-                                                CBMDefinition *r = &result->defs.items[j];
-                                                /* Widened past callables (#1989): the
-                                                 * misparse also mints value-label raw
-                                                 * defs for types (`class X_API FEmpty {}`
-                                                 * -> Variable FEmpty). Same name,
-                                                 * overlapping span, raw label is NOT a
-                                                 * type => raw is the misparse artifact. */
-                                                if (!r->name || !r->label || !d->name ||
-                                                    strcmp(r->name, d->name) != 0 ||
-                                                    cbm_def_label_is_type(r->label)) {
-                                                    continue;
-                                                }
-                                                if (r->start_line <= d->end_line &&
-                                                    d->start_line <= r->end_line) {
-                                                    adopt = true;
-                                                    supersede_j = j;
-                                                }
-                                            }
-                                        }
-                                        /* Nested rescue (#1989): a def nested inside
-                                         * an already-adopted def's span — the inline
-                                         * method of a rescued class, dropped by the
-                                         * raw pass because the class parsed as a
-                                         * function body. The same validation gates
-                                         * (name-on-line, shape, QN dedup) still run
-                                         * below before it lands. */
-                                        if (!adopt && rescued_count > 0) {
-                                            for (int k = 0; k < rescued_count && !adopt; k++) {
-                                                if (d->start_line >= rescued_spans[k].start &&
-                                                    d->end_line <= rescued_spans[k].end) {
-                                                    adopt = true;
-                                                }
-                                            }
-                                        }
+                /* #961: a def whose body braces are split across
+                 * #ifdef/#else branches parses as an ERROR region on the
+                 * RAW source (both branches present at once -> unbalanced
+                 * braces), so the raw defs walk silently dropped it. The
+                 * expanded tree parses clean (simplecpp picked one
+                 * branch) and same-file token lines stay aligned, so
+                 * recover defs from it — adopting ONLY those that
+                 * intersect a raw ERROR region, whose name is visible on
+                 * the raw source line, and whose QN the raw pass did not
+                 * already extract.
+                 *
+                 * #1989: build-system export macros (<MOD>_API,
+                 * <lib>_EXPORT, ...) are empty on the real compile line but
+                 * opaque to tree-sitter, so `class MOD_API Foo` misparses
+                 * with the macro as the type name — often with NO raw ERROR
+                 * region at all (the class_specifier "succeeds" with the
+                 * wrong name; enums and free functions do error out). When
+                 * export-macro candidates were collected for this file, also
+                 * adopt expanded defs that replace a raw def literally named
+                 * as a candidate, or that correct a raw misparse label (the
+                 * raw pass extracted the same name as Function/Method from
+                 * the broken function_definition shape; the expanded tree
+                 * yields a proper type def). Superseded raw defs are
+                 * dropped so the corrected definition is not shadowed by
+                 * the qualified-name dedup. With no candidates the block
+                 * reduces to the original #961 behavior. */
+                if (ts_node_has_error(root) || export_cand_count > 0) {
+                    cbm_error_regions_t raw_regs = {{0}, {0}, 0, 0};
+                    cbm_collect_error_regions(root, &raw_regs, source, source_len, false);
+                    if (raw_regs.count > 0 || export_cand_count > 0) {
+                        int defs_before = result->defs.count;
+                        cbm_extract_definitions(&pp_ctx);
+                        int w = defs_before;
+                        char *superseded = NULL;
+                        if (export_cand_count > 0 && defs_before > 0) {
+                            superseded =
+                                (char *)cbm_calloc(CBM_MEM_CLASS_EXTRACT, (size_t)defs_before);
+                        }
+                        /* Remap every expanded def up front and find the
+                         * mis-nested raw twins that flat expanded copies
+                         * replace (cbm_misnested_raw_twin). A twin is
+                         * dropped only once its replacement is adopted. */
+                        /* Counted through the context the extraction
+                         * appended to (pp_ctx.result is `result`). */
+                        int pp_count = pp_ctx.result->defs.count - defs_before;
+                        int *pp_state = pp_count > 0
+                                            ? (int *)cbm_calloc(CBM_MEM_CLASS_EXTRACT,
+                                                                (size_t)pp_count * sizeof(int))
+                                            : NULL;
+                        int twin_count = pp_state ? cbm_prepare_preprocessed_defs(
+                                                        result, defs_before, preprocessed,
+                                                        &raw_regs, source, source_len, pp_state)
+                                                  : 0;
+                        char *misnested =
+                            twin_count > 0
+                                ? (char *)cbm_calloc(CBM_MEM_CLASS_EXTRACT, (size_t)defs_before)
+                                : NULL;
+                        /* Losing copy -> winner, one per expanded def at
+                         * most (cbm_requalify_push allocates on use). */
+                        cbm_requalify_rule_t *requalify = NULL;
+                        int requalify_count = 0;
+                        /* #1989: spans of defs already adopted from the
+                         * expanded tree. A def nested inside one of these
+                         * (an inline method of a rescued class) was dropped
+                         * by the raw pass — the misparsed
+                         * `class MOD_API Foo {...}` parsed as a
+                         * function_definition, and nested defs in its body
+                         * are never walked. Bounded: one span per adopted
+                         * def, capped at 64. */
+                        struct {
+                            uint32_t start;
+                            uint32_t end;
+                        } rescued_spans[64];
+                        int rescued_count = 0;
+                        for (int i = defs_before; i < result->defs.count; i++) {
+                            CBMDefinition *d = &result->defs.items[i];
+                            bool adopt = false;
+                            int supersede_j = -1;
+                            int pp_twin =
+                                pp_state ? pp_state[i - defs_before] : CBM_PP_DEF_NO_TWIN;
+                            bool mapped = pp_state
+                                              ? pp_twin != CBM_PP_DEF_UNMAPPED
+                                              : cbm_remap_preprocessed_def(d, preprocessed);
+                            if (mapped) {
+                                for (int rj = 0; rj < raw_regs.count && !adopt; rj++) {
+                                    if (d->start_line <= raw_regs.ends[rj] &&
+                                        d->end_line >= raw_regs.starts[rj]) {
+                                        adopt = true;
                                     }
                                 }
-                                if (adopt &&
-                                    (!d->name ||
-                                     !cbm_line_contains(source, source_len, d->start_line,
-                                                        d->name) ||
-                                     (!cbm_span_contains_callable_def(source, source_len,
-                                                                      d->start_line, d->end_line,
-                                                                      d->name) &&
-                                      !cbm_span_contains_type_def(source, source_len, d->start_line,
-                                                                  d->end_line, d->name)))) {
-                                    adopt = false;
-                                }
-                                for (int j = 0; j < defs_before && adopt; j++) {
-                                    if (j == supersede_j || (superseded && superseded[j])) {
-                                        continue; // being replaced by this very def
-                                    }
-                                    const char *q = result->defs.items[j].qualified_name;
-                                    if (q && d->qualified_name &&
-                                        strcmp(q, d->qualified_name) == 0) {
-                                        /* #1989: a raw def holding the same QN is
-                                         * usually a reject — unless it is the
-                                         * misparse artifact this very def came to
-                                         * replace (raw "Function FCalc" from the
-                                         * broken `class MOD_API FCalc` shape vs the
-                                         * rescued "Class FCalc"). Same name, same
-                                         * span, raw label is not a type: supersede
-                                         * instead of dropping the correction. */
-                                        CBMDefinition *r = &result->defs.items[j];
-                                        if (d->label && cbm_def_label_is_type(d->label) &&
-                                            r->label && r->name && d->name &&
-                                            strcmp(r->name, d->name) == 0 &&
-                                            !cbm_def_label_is_type(r->label) &&
-                                            r->start_line == d->start_line &&
-                                            r->end_line == d->end_line && superseded) {
-                                            superseded[j] = 1;
-                                            continue;
-                                        }
-                                        adopt = false;
-                                    }
-                                    /* Same site, different QN: one definition the
-                                     * two parses scoped differently. The raw copy
-                                     * wins, unless it is the mis-nested twin this
-                                     * def replaces (cbm_misnested_raw_twin) or its
-                                     * QN is already another label's
-                                     * (cbm_raw_qn_held_by_other_label); what the
-                                     * expanded pass gave this copy's QN moves to
-                                     * the raw one. */
-                                    if (adopt && j != pp_twin &&
-                                        cbm_raw_def_same_site(&result->defs.items[j], d) &&
-                                        !cbm_raw_qn_held_by_other_label(result->defs.items,
-                                                                        defs_before, j)) {
-                                        adopt = false;
-                                        cbm_requalify_push(&requalify, &requalify_count, pp_count,
-                                                           d->qualified_name,
-                                                           result->defs.items[j].qualified_name,
-                                                           true);
-                                    }
-                                }
-                                if (adopt) {
-                                    if (supersede_j >= 0 && supersede_j < defs_before &&
-                                        superseded) {
-                                        superseded[supersede_j] = 1;
-                                    }
-                                    /* The flat copy replaces its mis-nested raw
-                                     * twin; what sat under the twin's QN moves
-                                     * to this one below. Without room for that
-                                     * move the twin stays. */
-                                    if (pp_twin >= 0 && misnested && !misnested[pp_twin]) {
-                                        int moves = requalify_count;
-                                        cbm_requalify_push(
-                                            &requalify, &requalify_count, pp_count,
-                                            result->defs.items[pp_twin].qualified_name,
-                                            d->qualified_name, false);
-                                        misnested[pp_twin] = (char)(requalify_count > moves);
-                                    }
-                                    /* Phantom-artifact suppression (#1989): on the
-                                     * raw tree `class MOD_API Foo : public Base
-                                     * {...}` parses as a function_definition whose
-                                     * declarator is the BASE-CLASS name, so the raw
-                                     * pass mints a bogus Function def named after
-                                     * the base spanning the whole class. Fingerprint:
-                                     * a raw callable def with an IDENTICAL span to
-                                     * the adopted type def whose name is one of the
-                                     * adopted def's base classes. A real method is
-                                     * a strict subset of the class span and never
-                                     * carries a base-class name. */
-                                    if (d->label && cbm_def_label_is_type(d->label) && superseded &&
-                                        d->base_classes) {
-                                        for (int j = 0; j < defs_before; j++) {
+                                if (!adopt && export_cand_count > 0 && d->name) {
+                                    for (int ci = 0; ci < export_cand_count && !adopt; ci++) {
+                                        for (int j = 0; j < defs_before && !adopt; j++) {
                                             CBMDefinition *r = &result->defs.items[j];
-                                            if (!r->label || !r->name ||
-                                                !cbm_def_label_is_callable(r->label) ||
-                                                r->start_line != d->start_line ||
-                                                r->end_line != d->end_line) {
+                                            if (!r->name ||
+                                                strcmp(r->name, export_cands[ci]) != 0) {
                                                 continue;
                                             }
-                                            for (const char **b = d->base_classes; *b; b++) {
-                                                if (strcmp(*b, r->name) == 0) {
-                                                    superseded[j] = 1;
-                                                    break;
-                                                }
+                                            if (r->start_line <= d->end_line &&
+                                                d->start_line <= r->end_line &&
+                                                cbm_span_contains_type_def(
+                                                    source, source_len, d->start_line,
+                                                    d->end_line, d->name)) {
+                                                adopt = true;
+                                                supersede_j = j;
                                             }
                                         }
                                     }
-                                    if (rescued_count < 64) {
-                                        rescued_spans[rescued_count].start = d->start_line;
-                                        rescued_spans[rescued_count].end = d->end_line;
-                                        rescued_count++;
+                                    if (!adopt && d->label && cbm_def_label_is_type(d->label)) {
+                                        for (int j = 0; j < defs_before && !adopt; j++) {
+                                            CBMDefinition *r = &result->defs.items[j];
+                                            /* Widened past callables (#1989): the
+                                             * misparse also mints value-label raw
+                                             * defs for types (`class X_API FEmpty {}`
+                                             * -> Variable FEmpty). Same name,
+                                             * overlapping span, raw label is NOT a
+                                             * type => raw is the misparse artifact. */
+                                            if (!r->name || !r->label || !d->name ||
+                                                strcmp(r->name, d->name) != 0 ||
+                                                cbm_def_label_is_type(r->label)) {
+                                                continue;
+                                            }
+                                            if (r->start_line <= d->end_line &&
+                                                d->start_line <= r->end_line) {
+                                                adopt = true;
+                                                supersede_j = j;
+                                            }
+                                        }
                                     }
-                                    result->defs.items[w++] = *d;
-                                }
-                            }
-                            if (superseded || misnested) {
-                                int rw = 0;
-                                for (int j = 0; j < defs_before; j++) {
-                                    if (!(superseded && superseded[j]) &&
-                                        !(misnested && misnested[j])) {
-                                        result->defs.items[rw++] = result->defs.items[j];
+                                    /* Nested rescue (#1989): a def nested inside
+                                     * an already-adopted def's span — the inline
+                                     * method of a rescued class, dropped by the
+                                     * raw pass because the class parsed as a
+                                     * function body. The same validation gates
+                                     * (name-on-line, shape, QN dedup) still run
+                                     * below before it lands. */
+                                    if (!adopt && rescued_count > 0) {
+                                        for (int k = 0; k < rescued_count && !adopt; k++) {
+                                            if (d->start_line >= rescued_spans[k].start &&
+                                                d->end_line <= rescued_spans[k].end) {
+                                                adopt = true;
+                                            }
+                                        }
                                     }
                                 }
-                                int shift = defs_before - rw;
-                                if (shift > 0 && w > defs_before) {
-                                    memmove(&result->defs.items[rw],
-                                            &result->defs.items[defs_before],
-                                            (size_t)(w - defs_before) * sizeof(CBMDefinition));
+                            }
+                            if (adopt &&
+                                (!d->name ||
+                                 !cbm_line_contains(source, source_len, d->start_line,
+                                                    d->name) ||
+                                 (!cbm_span_contains_callable_def(source, source_len,
+                                                                  d->start_line, d->end_line,
+                                                                  d->name) &&
+                                  !cbm_span_contains_type_def(source, source_len, d->start_line,
+                                                              d->end_line, d->name)))) {
+                                adopt = false;
+                            }
+                            for (int j = 0; j < defs_before && adopt; j++) {
+                                if (j == supersede_j || (superseded && superseded[j])) {
+                                    continue; // being replaced by this very def
                                 }
-                                w -= shift;
-                                cbm_free(CBM_MEM_CLASS_EXTRACT, superseded);
+                                const char *q = result->defs.items[j].qualified_name;
+                                if (q && d->qualified_name &&
+                                    strcmp(q, d->qualified_name) == 0) {
+                                    /* #1989: a raw def holding the same QN is
+                                     * usually a reject — unless it is the
+                                     * misparse artifact this very def came to
+                                     * replace (raw "Function FCalc" from the
+                                     * broken `class MOD_API FCalc` shape vs the
+                                     * rescued "Class FCalc"). Same name, same
+                                     * span, raw label is not a type: supersede
+                                     * instead of dropping the correction. */
+                                    CBMDefinition *r = &result->defs.items[j];
+                                    if (d->label && cbm_def_label_is_type(d->label) &&
+                                        r->label && r->name && d->name &&
+                                        strcmp(r->name, d->name) == 0 &&
+                                        !cbm_def_label_is_type(r->label) &&
+                                        r->start_line == d->start_line &&
+                                        r->end_line == d->end_line && superseded) {
+                                        superseded[j] = 1;
+                                        continue;
+                                    }
+                                    adopt = false;
+                                }
+                                /* Same site, different QN: one definition the
+                                 * two parses scoped differently. The raw copy
+                                 * wins, unless it is the mis-nested twin this
+                                 * def replaces (cbm_misnested_raw_twin) or its
+                                 * QN is already another label's
+                                 * (cbm_raw_qn_held_by_other_label); what the
+                                 * expanded pass gave this copy's QN moves to
+                                 * the raw one. */
+                                if (adopt && j != pp_twin &&
+                                    cbm_raw_def_same_site(&result->defs.items[j], d) &&
+                                    !cbm_raw_qn_held_by_other_label(result->defs.items,
+                                                                    defs_before, j)) {
+                                    adopt = false;
+                                    cbm_requalify_push(&requalify, &requalify_count, pp_count,
+                                                       d->qualified_name,
+                                                       result->defs.items[j].qualified_name,
+                                                       true);
+                                }
                             }
-                            result->defs.count = w;
-                            if (requalify_count > 0) {
-                                cbm_requalify_result(a, result, requalify, requalify_count);
+                            if (adopt) {
+                                if (supersede_j >= 0 && supersede_j < defs_before &&
+                                    superseded) {
+                                    superseded[supersede_j] = 1;
+                                }
+                                /* The flat copy replaces its mis-nested raw
+                                 * twin; what sat under the twin's QN moves
+                                 * to this one below. Without room for that
+                                 * move the twin stays. */
+                                if (pp_twin >= 0 && misnested && !misnested[pp_twin]) {
+                                    int moves = requalify_count;
+                                    cbm_requalify_push(
+                                        &requalify, &requalify_count, pp_count,
+                                        result->defs.items[pp_twin].qualified_name,
+                                        d->qualified_name, false);
+                                    misnested[pp_twin] = (char)(requalify_count > moves);
+                                }
+                                /* Phantom-artifact suppression (#1989): on the
+                                 * raw tree `class MOD_API Foo : public Base
+                                 * {...}` parses as a function_definition whose
+                                 * declarator is the BASE-CLASS name, so the raw
+                                 * pass mints a bogus Function def named after
+                                 * the base spanning the whole class. Fingerprint:
+                                 * a raw callable def with an IDENTICAL span to
+                                 * the adopted type def whose name is one of the
+                                 * adopted def's base classes. A real method is
+                                 * a strict subset of the class span and never
+                                 * carries a base-class name. */
+                                if (d->label && cbm_def_label_is_type(d->label) && superseded &&
+                                    d->base_classes) {
+                                    for (int j = 0; j < defs_before; j++) {
+                                        CBMDefinition *r = &result->defs.items[j];
+                                        if (!r->label || !r->name ||
+                                            !cbm_def_label_is_callable(r->label) ||
+                                            r->start_line != d->start_line ||
+                                            r->end_line != d->end_line) {
+                                            continue;
+                                        }
+                                        for (const char **b = d->base_classes; *b; b++) {
+                                            if (strcmp(*b, r->name) == 0) {
+                                                superseded[j] = 1;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                                if (rescued_count < 64) {
+                                    rescued_spans[rescued_count].start = d->start_line;
+                                    rescued_spans[rescued_count].end = d->end_line;
+                                    rescued_count++;
+                                }
+                                result->defs.items[w++] = *d;
                             }
-                            cbm_free(CBM_MEM_CLASS_EXTRACT, misnested);
-                            cbm_free(CBM_MEM_CLASS_EXTRACT, requalify);
-                            cbm_free(CBM_MEM_CLASS_EXTRACT, pp_state);
                         }
-                    }
-
-                    /* Build the original-line map before the expanded tree
-                     * goes away. Skipped when the expanded parse is itself a
-                     * total loss (root is ERROR), because then it vouches for
-                     * nothing and there is no refinement to make. */
-                    if (strcmp(ts_node_type(pp_root), "ERROR") != 0) {
-                        uint32_t orig_lines = cbm_source_line_count(source, source_len);
-                        uint8_t *map = (uint8_t *)cbm_arena_alloc(a, (size_t)orig_lines + 2);
-                        int exp_lines = preprocessed->expanded_line_count;
-                        uint8_t *bad_rows =
-                            exp_lines > 0 ? (uint8_t *)calloc((size_t)exp_lines + 2, 1) : NULL;
-                        if (map && bad_rows) {
-                            memset(map, 0, (size_t)orig_lines + 2);
-                            cbm_mark_no_code_lines(source, source_len, map, orig_lines);
-                            cbm_mark_pp_error_rows(pp_root, bad_rows, (uint32_t)exp_lines, expanded,
-                                                   expanded_len);
-                            /* Walk the expanded text once. An expanded line
-                             * only vouches for its original line when it
-                             * actually HAS content: the preprocessor emits a
-                             * blank line where it dropped a branch, and a
-                             * blank line proves nothing about the code that
-                             * used to be there. */
-                            uint32_t eline = 1;
-                            bool eline_has_text = false;
-                            for (int ci = 0; ci <= expanded_len; ci++) {
-                                if (ci < expanded_len && expanded[ci] != '\n') {
-                                    char ch = expanded[ci];
-                                    if (ch != ' ' && ch != '\t' && ch != '\r') {
-                                        eline_has_text = true;
-                                    }
-                                    continue;
+                        if (superseded || misnested) {
+                            int rw = 0;
+                            for (int j = 0; j < defs_before; j++) {
+                                if (!(superseded && superseded[j]) &&
+                                    !(misnested && misnested[j])) {
+                                    result->defs.items[rw++] = result->defs.items[j];
                                 }
-                                if (eline_has_text && (int)eline <= exp_lines && !bad_rows[eline] &&
-                                    preprocessed->belongs_to_main_file[eline]) {
-                                    uint32_t orig =
-                                        preprocessed->original_line_by_expanded_line[eline];
-                                    if (orig >= 1 && orig <= orig_lines) {
-                                        map[orig] |= CBM_LINE_PP_PARSED;
-                                    }
-                                }
-                                eline++;
-                                eline_has_text = false;
                             }
-                            pp_line_map = map;
-                            pp_line_map_lines = orig_lines;
+                            int shift = defs_before - rw;
+                            if (shift > 0 && w > defs_before) {
+                                memmove(&result->defs.items[rw],
+                                        &result->defs.items[defs_before],
+                                        (size_t)(w - defs_before) * sizeof(CBMDefinition));
+                            }
+                            w -= shift;
+                            cbm_free(CBM_MEM_CLASS_EXTRACT, superseded);
                         }
-                        free(bad_rows);
+                        result->defs.count = w;
+                        if (requalify_count > 0) {
+                            cbm_requalify_result(a, result, requalify, requalify_count);
+                        }
+                        cbm_free(CBM_MEM_CLASS_EXTRACT, misnested);
+                        cbm_free(CBM_MEM_CLASS_EXTRACT, requalify);
+                        cbm_free(CBM_MEM_CLASS_EXTRACT, pp_state);
                     }
-
-                    ts_tree_delete(pp_tree);
                 }
+
+                /* Build the original-line map before the expanded tree
+                 * goes away. Skipped when the expanded parse is itself a
+                 * total loss (root is ERROR), because then it vouches for
+                 * nothing and there is no refinement to make. */
+                if (strcmp(ts_node_type(pp_root), "ERROR") != 0) {
+                    uint32_t orig_lines = cbm_source_line_count(source, source_len);
+                    uint8_t *map = (uint8_t *)cbm_arena_alloc(a, (size_t)orig_lines + 2);
+                    int exp_lines = preprocessed->expanded_line_count;
+                    uint8_t *bad_rows =
+                        exp_lines > 0 ? (uint8_t *)calloc((size_t)exp_lines + 2, 1) : NULL;
+                    if (map && bad_rows) {
+                        memset(map, 0, (size_t)orig_lines + 2);
+                        cbm_mark_no_code_lines(source, source_len, map, orig_lines);
+                        cbm_mark_pp_error_rows(pp_root, bad_rows, (uint32_t)exp_lines, expanded,
+                                               expanded_len);
+                        /* Walk the expanded text once. An expanded line
+                         * only vouches for its original line when it
+                         * actually HAS content: the preprocessor emits a
+                         * blank line where it dropped a branch, and a
+                         * blank line proves nothing about the code that
+                         * used to be there. */
+                        uint32_t eline = 1;
+                        bool eline_has_text = false;
+                        for (int ci = 0; ci <= expanded_len; ci++) {
+                            if (ci < expanded_len && expanded[ci] != '\n') {
+                                char ch = expanded[ci];
+                                if (ch != ' ' && ch != '\t' && ch != '\r') {
+                                    eline_has_text = true;
+                                }
+                                continue;
+                            }
+                            if (eline_has_text && (int)eline <= exp_lines && !bad_rows[eline] &&
+                                preprocessed->belongs_to_main_file[eline]) {
+                                uint32_t orig =
+                                    preprocessed->original_line_by_expanded_line[eline];
+                                if (orig >= 1 && orig <= orig_lines) {
+                                    map[orig] |= CBM_LINE_PP_PARSED;
+                                }
+                            }
+                            eline++;
+                            eline_has_text = false;
+                        }
+                        pp_line_map = map;
+                        pp_line_map_lines = orig_lines;
+                    }
+                    free(bad_rows);
+                }
+
+                ts_tree_delete(pp_tree);
             }
             cbm_preprocessed_source_free(preprocessed);
             atomic_fetch_add(&total_files_preprocessed, 1);
