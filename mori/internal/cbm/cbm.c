@@ -4039,6 +4039,67 @@ static void extract_nextjs_routes(CBMExtractCtx *ctx) {
     }
 }
 
+typedef struct {
+    TSTree *tree;
+    uint64_t started_ns;
+    uint64_t finished_ns;
+    const char *error;
+} CBMRawParse;
+
+static CBMRawParse cbm_parse_raw_reference(CBMArena *a, const TSLanguage *ts_lang,
+                                            CBMLanguage language, const char *source,
+                                            int source_len, const char *rel_path,
+                                            int64_t timeout_micros) {
+    TSParser *parser = cbm_get_thread_parser(ts_lang, language);
+    if (!parser) {
+        return (CBMRawParse){.error = "parser alloc failed"};
+    }
+    ts_parser_reset(parser);
+    uint64_t t0 = now_ns();
+
+    TSParseOptions opts = {0};
+    CBMParseBudget budget = {0}; // cppcheck-suppress unreadVariable
+    if (timeout_micros > 0) {
+        uint64_t budget_ns = (uint64_t)timeout_micros * USEC_TO_NSEC;
+        // Give a starved parser a CPU budget and keep a generous wall backstop.
+        cbm_parse_budget_start(&budget, budget_ns, cbm_thread_cpu_time_ns(), t0);
+        opts.payload = &budget;
+        opts.progress_callback = cbm_parse_timeout_callback;
+#ifdef CBM_ENABLE_TEST_SEAMS
+        tl_parse_wall_seam_offset_ns = 0;
+        const char *stall_on = getenv("CBM_TEST_WALL_STALL_ON");
+        if (stall_on && stall_on[0] && rel_path && strstr(rel_path, stall_on)) {
+            tl_parse_wall_seam_offset_ns = budget_ns + NSEC_PER_SEC;
+        }
+        const char *timeout_on = getenv("CBM_TEST_PARSE_TIMEOUT_ON");
+        if (timeout_on && rel_path && strcmp(rel_path, timeout_on) == 0) {
+            budget.wall_ceiling_ns = 0;
+        }
+#endif
+    }
+
+    const char *parse_source = source;
+    if (language == CBM_LANG_GRAPHQL) {
+        parse_source = mori_graphql_mask_string_escapes(a, source, source_len);
+        if (parse_source != source) {
+            cbm_log_debug("extract.graphql_parse_input", "implementation", "rust");
+        }
+    }
+    TSTree *tree = language == CBM_LANG_SQL && cbm_sql_values_exclusion_on(rel_path)
+                      ? cbm_parse_sql_source(parser, parse_source, (uint32_t)source_len, opts)
+                      : cbm_parse_source(parser, parse_source, (uint32_t)source_len, opts);
+    if (language == CBM_LANG_SWIFT) {
+        tree = cbm_swift_retry_conditional_parse(a, parser, tree, source, source_len, opts);
+    }
+    uint64_t t1 = now_ns();
+#ifdef CBM_ENABLE_TEST_SEAMS
+    t1 += tl_parse_wall_seam_offset_ns;
+#endif
+    /* Only the budget callback can classify a null tree as a timeout. */
+    const char *error = tree ? NULL : (budget.tripped ? "parse timeout" : "parse failed");
+    return (CBMRawParse){tree, t0, t1, error};
+}
+
 static CBMFileResult *extract_file_ex_body(const char *source, int source_len, CBMLanguage language,
                                            const char *project, const char *rel_path,
                                            int64_t timeout_micros, const char **extra_defines,
@@ -4170,78 +4231,13 @@ static CBMFileResult *extract_file_ex_body(const char *source, int source_len, C
         return result;
     }
 
-    // Get thread-local parser (reused across files on same thread)
-    TSParser *parser = cbm_get_thread_parser(ts_lang, language);
-    if (!parser) {
-        result->has_error = true;
-        result->error_msg = cbm_arena_strdup(a, "parser alloc failed");
-        cbm_index_mark_done(rel_path);
-        return result;
-    }
-
-    // Reset parser state from any previous parse (cancellation flags etc.)
-    ts_parser_reset(parser);
-
-    uint64_t t0 = now_ns();
-
-    // Timeout options for parse_with_options
-    TSParseOptions opts = {0};
-    CBMParseBudget budget = {0}; // cppcheck-suppress unreadVariable
-    uint64_t budget_ns = 0;
-    if (timeout_micros > 0) {
-        budget_ns = (uint64_t)timeout_micros * USEC_TO_NSEC;
-        // Descheduling burns wall time but not CPU: gate on this thread's CPU
-        // time so a starved-but-parseable file is not abandoned, with a generous
-        // wall ceiling as a backstop against a genuinely spinning/stuck parse.
-        cbm_parse_budget_start(&budget, budget_ns, cbm_thread_cpu_time_ns(), t0);
-        opts.payload = &budget;
-        opts.progress_callback = cbm_parse_timeout_callback;
-#ifdef CBM_ENABLE_TEST_SEAMS
-        tl_parse_wall_seam_offset_ns = 0;
-        const char *stall_on = getenv("CBM_TEST_WALL_STALL_ON");
-        if (stall_on && stall_on[0] && rel_path && strstr(rel_path, stall_on)) {
-            // Push the wall reading past the 1x budget (the old wall-only budget
-            // trips) but well under the generous ceiling (the CPU-time budget
-            // survives): budget + 1 s, deterministic, no real timing involved.
-            tl_parse_wall_seam_offset_ns = budget_ns + NSEC_PER_SEC;
-        }
-        const char *timeout_on = getenv("CBM_TEST_PARSE_TIMEOUT_ON");
-        if (timeout_on && rel_path && strcmp(rel_path, timeout_on) == 0) {
-            budget.wall_ceiling_ns = 0;
-        }
-#endif
-    }
-
-    /* #1735: a SQL data dump's literal-only INSERT rows carry no graph content
-     * but dominate its parse. Keep them out through included ranges; offsets
-     * and positions of everything kept are unchanged. The parser is
-     * thread-local and reused, so the ranges are cleared right after. The last
-     * range ends at the real EOF, so the virtual final newline cbm_parse_source
-     * supplies (#2078) stays outside a ranged parse. */
-    const char *parse_source = source;
-    if (language == CBM_LANG_GRAPHQL) {
-        parse_source = mori_graphql_mask_string_escapes(a, source, source_len);
-        if (parse_source != source) {
-            cbm_log_debug("extract.graphql_parse_input", "implementation", "rust");
-        }
-    }
-    TSTree *tree = language == CBM_LANG_SQL && cbm_sql_values_exclusion_on(rel_path)
-                      ? cbm_parse_sql_source(parser, parse_source, (uint32_t)source_len, opts)
-                      : cbm_parse_source(parser, parse_source, (uint32_t)source_len, opts);
-    if (language == CBM_LANG_SWIFT) {
-        tree = cbm_swift_retry_conditional_parse(a, parser, tree, source, source_len, opts);
-    }
-    uint64_t t1 = now_ns();
-#ifdef CBM_ENABLE_TEST_SEAMS
-    t1 += tl_parse_wall_seam_offset_ns; /* the stall seam inflates every wall reading */
-#endif
-
+    CBMRawParse parsed = cbm_parse_raw_reference(a, ts_lang, language, source, source_len,
+                                                 rel_path, timeout_micros);
+    TSTree *tree = parsed.tree;
+    uint64_t t0 = parsed.started_ns, t1 = parsed.finished_ns;
     if (!tree) {
         result->has_error = true;
-        /* Only the budget's own callback may call this a timeout. Any other
-         * NULL is a parse failure, and saying so is the difference between a
-         * reader chasing the clock and a reader chasing the real cause. */
-        result->error_msg = cbm_arena_strdup(a, budget.tripped ? "parse timeout" : "parse failed");
+        result->error_msg = cbm_arena_strdup(a, parsed.error);
         cbm_index_mark_done(rel_path);
         return result;
     }
