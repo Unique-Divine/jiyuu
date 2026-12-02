@@ -9,6 +9,7 @@ use crate::go_eval::native::{
 };
 use crate::java_access::cbm_type_is_unknown;
 use crate::native_type_registry::{RegisteredFunc, TypeRegistry};
+use crate::ts_type_text::ffi::mark_written;
 
 const TYPE_REFERENCE: u32 = 12;
 const TYPE_RVALUE_REF: u32 = 13;
@@ -215,6 +216,7 @@ pub(super) fn symbol_qn<'a>(
     buf[..package.len()].copy_from_slice(package);
     buf[package.len()] = b'.';
     buf[package.len() + 1..end].copy_from_slice(name);
+    mark_written(&buf[..end]);
     CStr::from_bytes_with_nul(&buf[..end]).ok()
 }
 
