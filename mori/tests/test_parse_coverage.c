@@ -1958,6 +1958,42 @@ TEST(parser_timeout_keeps_independent_strict_deadlines) {
 
 TSParser *cbm_get_thread_parser(const TSLanguage *ts_lang, CBMLanguage lang);
 
+#ifdef CBM_ENABLE_TEST_SEAMS
+TSTree *cbm_parse_embedded_range_for_tests(const TSLanguage *language, const char *source,
+                                           uint32_t length, const TSRange *range);
+
+TEST(embedded_parser_keeps_absolute_ranges_for_each_block) {
+    static const char source[] = "\xc3\xa9\r\nfirst();\r\nsecond();";
+    static const TSRange ranges[] = {
+        {{1, 0}, {1, 8}, 4, 12},
+        {{2, 0}, {2, 9}, 14, 23},
+    };
+    const TSLanguage *language = cbm_ts_language(CBM_LANG_JAVASCRIPT);
+    for (size_t i = 0; i < sizeof(ranges) / sizeof(ranges[0]); i++) {
+        const TSRange *range = &ranges[i];
+        TSTree *tree =
+            cbm_parse_embedded_range_for_tests(language, source, sizeof(source) - 1, range);
+        ASSERT_NOT_NULL(tree);
+        TSNode root = ts_tree_root_node(tree);
+        TSPoint start = ts_node_start_point(root);
+        TSPoint end = ts_node_end_point(root);
+        bool valid = !ts_node_has_error(root) && ts_node_named_child_count(root) == 1 &&
+                     ts_node_start_byte(root) == range->start_byte &&
+                     ts_node_end_byte(root) == range->end_byte &&
+                     start.row == range->start_point.row && start.column == range->start_point.column &&
+                     end.row == range->end_point.row && end.column == range->end_point.column;
+        ts_tree_delete(tree);
+        ASSERT_TRUE(valid);
+    }
+    TSRange invalid = ranges[1];
+    invalid.end_byte = sizeof(source);
+    ASSERT_NULL(cbm_parse_embedded_range_for_tests(language, source, sizeof(source) - 1, &invalid));
+    invalid.end_byte = invalid.start_byte;
+    ASSERT_NULL(cbm_parse_embedded_range_for_tests(language, source, sizeof(source) - 1, &invalid));
+    PASS();
+}
+#endif
+
 TEST(thread_parser_reuses_and_switches_language) {
     const TSLanguage *c = cbm_ts_language(CBM_LANG_C);
     const TSLanguage *python = cbm_ts_language(CBM_LANG_PYTHON);
@@ -2860,6 +2896,7 @@ SUITE(parse_coverage) {
     RUN_TEST(parser_preserves_progress_cancellation);
 #ifdef CBM_ENABLE_TEST_SEAMS
     RUN_TEST(parser_timeout_keeps_independent_strict_deadlines);
+    RUN_TEST(embedded_parser_keeps_absolute_ranges_for_each_block);
 #endif
     RUN_TEST(thread_parser_reuses_and_switches_language);
     RUN_TEST(empty_and_newline_only_files_unchanged_issue2078);
