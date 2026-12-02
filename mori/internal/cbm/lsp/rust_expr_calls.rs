@@ -15,6 +15,7 @@ use crate::node_helpers::{cbm_arena_strndup, cbm_node_text};
 use crate::rust_dispatch::{
     cbm_rust_derefs_to_first_arg, cbm_rust_lookup_field, cbm_rust_lookup_method,
 };
+use crate::rust_imports::cbm_rust_resolve_use;
 use crate::rust_path::{cbm_rust_path_normalize, cbm_rust_path_strip_turbofish};
 use crate::rust_statement::{
     NAMED, REFERENCE, StatementView, TEMPLATE, TypeView,
@@ -48,7 +49,6 @@ pub(super) struct Function {
 unsafe extern "C" {
     pub(super) fn cbm_rust_expr_function(row: *const RegisteredFunc)
     -> Function;
-    fn cbm_rust_expr_resolve_use(ctx: *mut c_void, name: Name) -> Name;
 }
 
 /// # Safety
@@ -164,7 +164,7 @@ impl Evaluator {
             if !function.signature.is_null() {
                 return function.signature;
             }
-            let alias = cbm_rust_expr_resolve_use(self.ctx, name);
+            let alias = cbm_rust_resolve_use(self.ctx, name);
             if !alias.is_null() {
                 let qn = cbm_rust_path_normalize(self.view.arena.cast(), alias);
                 if let Some(ty) = self.registered(qn) {

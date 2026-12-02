@@ -287,10 +287,6 @@ RustExprFunction cbm_rust_expr_function(const CBMRegisteredFunc *row) {
     } : (RustExprFunction){0};
 }
 
-const char *cbm_rust_expr_resolve_use(RustLSPContext *ctx, const char *name) {
-    return cbm_rust_resolve_use(ctx, name);
-}
-
 extern const CBMType *cbm_rust_eval_expr_type(RustLSPContext *ctx, const TSNode *node,
                                               RustValueEval fallback);
 

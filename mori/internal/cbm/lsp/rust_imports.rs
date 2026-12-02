@@ -28,7 +28,7 @@ unsafe extern "C" {
 /// # Safety
 /// A non-null context lends its ordered import table and a live alias string.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn cbm_rust_resolve_use(
+pub(super) unsafe extern "C" fn cbm_rust_resolve_use(
     ctx: *mut c_void,
     alias: *const c_char,
 ) -> *const c_char {
