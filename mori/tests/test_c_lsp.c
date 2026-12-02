@@ -16896,8 +16896,12 @@ TEST(clsp_scope_class_segment_suffix) {
     cbm_registry_init(&registry, &arena);
     add_clsp_scope_class(&registry, "wrong.notns.Widget");
     add_clsp_scope_class(&registry, "other.Widget");
-    add_clsp_scope_class(&registry, "lib.ns.Widget");
-    add_clsp_scope_class(&registry, "lib.ns.Widget");
+    const char *qualified_name = "lib.ns.Widget";
+    const char *duplicate = cbm_arena_strdup(&arena, qualified_name);
+    ASSERT_NOT_NULL(duplicate);
+    ASSERT_TRUE(duplicate != qualified_name);
+    add_clsp_scope_class(&registry, qualified_name);
+    add_clsp_scope_class(&registry, duplicate);
     add_clsp_scope_class(&registry, ".Edge");
     cbm_registry_finalize(&registry);
     CLSPContext ctx = {.arena = &arena, .registry = &registry};
