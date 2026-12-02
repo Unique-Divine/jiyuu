@@ -3457,7 +3457,7 @@ enum { CBM_EXTRACT_SCRATCH_KEEP_BYTES = 4 * CBM_SZ_1K * CBM_SZ_1K };
 /* The #1735 value-row exclusion is always on. Test builds can turn it off for
  * one file (CBM_TEST_SQL_FULL_PARSE_ON=<rel_path substring>) so a test can
  * compare the excluded parse against the full one on the same source. */
-static bool cbm_sql_values_exclusion_on(const char *rel_path) {
+bool cbm_sql_values_exclusion_on(const char *rel_path) {
 #ifdef CBM_ENABLE_TEST_SEAMS
     const char *full_on = getenv("CBM_TEST_SQL_FULL_PARSE_ON");
     if (full_on && full_on[0] && rel_path && strstr(rel_path, full_on)) {
@@ -4046,6 +4046,71 @@ typedef struct {
     const char *error;
 } CBMRawParse;
 
+typedef struct {
+    CBMArena *arena;
+    const TSLanguage *grammar;
+    const char *source;
+    const char *path;
+    CBMLanguage language;
+    int len;
+    int64_t timeout_micros;
+    bool graphql;
+    bool sql;
+    bool swift;
+} CBMRawParseRequest;
+
+void cbm_parse_raw_file(const CBMRawParseRequest *request, CBMRawParse *out);
+
+bool cbm_configure_raw_parse_test_budget(const char *rel_path, uint64_t duration_ns) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    tl_parse_wall_seam_offset_ns = 0;
+    const char *stall_on = getenv("CBM_TEST_WALL_STALL_ON");
+    if (stall_on && stall_on[0] && rel_path && strstr(rel_path, stall_on)) {
+        tl_parse_wall_seam_offset_ns = duration_ns + NSEC_PER_SEC;
+    }
+    const char *timeout_on = getenv("CBM_TEST_PARSE_TIMEOUT_ON");
+    return timeout_on && rel_path && strcmp(rel_path, timeout_on) == 0;
+#else
+    (void)rel_path;
+    (void)duration_ns;
+    return false;
+#endif
+}
+
+uint64_t cbm_raw_parse_finish_ns(void) {
+    uint64_t now = now_ns();
+#ifdef CBM_ENABLE_TEST_SEAMS
+    now += tl_parse_wall_seam_offset_ns;
+#endif
+    return now;
+}
+
+const char *cbm_prepare_graphql_parse_source(CBMArena *arena, const char *source, int len) {
+    const char *masked = mori_graphql_mask_string_escapes(arena, source, len);
+    if (masked != source) {
+        cbm_log_debug("extract.graphql_parse_input", "implementation", "rust");
+    }
+    return masked;
+}
+
+static CBMRawParseRequest cbm_raw_parse_request(CBMArena *arena, const TSLanguage *grammar,
+                                                CBMLanguage language, const char *source, int len,
+                                                const char *path, int64_t timeout_micros) {
+    return (CBMRawParseRequest){
+        .arena = arena,
+        .grammar = grammar,
+        .source = source,
+        .path = path,
+        .language = language,
+        .len = len,
+        .timeout_micros = timeout_micros,
+        .graphql = language == CBM_LANG_GRAPHQL,
+        .sql = language == CBM_LANG_SQL,
+        .swift = language == CBM_LANG_SWIFT,
+    };
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
 static CBMRawParse cbm_parse_raw_reference(CBMArena *a, const TSLanguage *ts_lang,
                                             CBMLanguage language, const char *source,
                                             int source_len, const char *rel_path,
@@ -4099,6 +4164,50 @@ static CBMRawParse cbm_parse_raw_reference(CBMArena *a, const TSLanguage *ts_lan
     const char *error = tree ? NULL : (budget.tripped ? "parse timeout" : "parse failed");
     return (CBMRawParse){tree, t0, t1, error};
 }
+
+static bool cbm_raw_nodes_match(TSNode old, TSNode new_node) {
+    TSPoint old_start = ts_node_start_point(old), old_end = ts_node_end_point(old);
+    TSPoint new_start = ts_node_start_point(new_node), new_end = ts_node_end_point(new_node);
+    uint32_t count = ts_node_child_count(old);
+    if (ts_node_symbol(old) != ts_node_symbol(new_node) ||
+        ts_node_has_error(old) != ts_node_has_error(new_node) ||
+        ts_node_is_missing(old) != ts_node_is_missing(new_node) ||
+        ts_node_start_byte(old) != ts_node_start_byte(new_node) ||
+        ts_node_end_byte(old) != ts_node_end_byte(new_node) ||
+        old_start.row != new_start.row || old_start.column != new_start.column ||
+        old_end.row != new_end.row || old_end.column != new_end.column ||
+        count != ts_node_child_count(new_node)) {
+        return false;
+    }
+    for (uint32_t i = 0; i < count; i++) {
+        if (!cbm_raw_nodes_match(ts_node_child(old, i), ts_node_child(new_node, i))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool cbm_raw_parses_match_for_tests(CBMLanguage language, const char *source, int len,
+                                    const char *path, int64_t timeout, const char *expected_error) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    const TSLanguage *grammar = cbm_ts_language(language);
+    CBMRawParse old = cbm_parse_raw_reference(&arena, grammar, language, source, len, path, timeout);
+    CBMRawParseRequest request = cbm_raw_parse_request(&arena, grammar, language, source, len,
+                                                       path, timeout);
+    CBMRawParse new_parse;
+    cbm_parse_raw_file(&request, &new_parse);
+    bool matches = expected_error
+        ? !old.tree && !new_parse.tree && old.error && new_parse.error &&
+              strcmp(old.error, expected_error) == 0 && strcmp(new_parse.error, expected_error) == 0
+        : old.tree && new_parse.tree && !old.error && !new_parse.error &&
+              cbm_raw_nodes_match(ts_tree_root_node(old.tree), ts_tree_root_node(new_parse.tree));
+    ts_tree_delete(old.tree);
+    ts_tree_delete(new_parse.tree);
+    cbm_arena_destroy(&arena);
+    return matches;
+}
+#endif
 
 static CBMFileResult *extract_file_ex_body(const char *source, int source_len, CBMLanguage language,
                                            const char *project, const char *rel_path,
@@ -4231,8 +4340,18 @@ static CBMFileResult *extract_file_ex_body(const char *source, int source_len, C
         return result;
     }
 
-    CBMRawParse parsed = cbm_parse_raw_reference(a, ts_lang, language, source, source_len,
-                                                 rel_path, timeout_micros);
+    CBMRawParseRequest request = cbm_raw_parse_request(a, ts_lang, language, source, source_len,
+                                                       rel_path, timeout_micros);
+    CBMRawParse parsed;
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (getenv("CBM_TEST_RAW_PARSE_C")) {
+        parsed = cbm_parse_raw_reference(a, ts_lang, language, source, source_len,
+                                         rel_path, timeout_micros);
+    } else
+#endif
+    {
+        cbm_parse_raw_file(&request, &parsed);
+    }
     TSTree *tree = parsed.tree;
     uint64_t t0 = parsed.started_ns, t1 = parsed.finished_ns;
     if (!tree) {
