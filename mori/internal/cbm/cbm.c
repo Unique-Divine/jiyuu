@@ -617,6 +617,12 @@ static TSParser *get_thread_parser(const TSLanguage *ts_lang, CBMLanguage lang) 
     return tl_parser;
 }
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+TSParser *cbm_thread_parser_for_tests(const TSLanguage *ts_lang, CBMLanguage lang) {
+    return get_thread_parser(ts_lang, lang);
+}
+#endif
+
 // --- Allocator binding (defense-in-depth, #424) ---
 
 /* Bind tree-sitter and sqlite3 to mimalloc explicitly so a correct

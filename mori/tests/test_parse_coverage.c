@@ -1927,6 +1927,33 @@ TEST(parser_preserves_progress_cancellation) {
     PASS();
 }
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+TSParser *cbm_thread_parser_for_tests(const TSLanguage *ts_lang, CBMLanguage lang);
+
+TEST(thread_parser_reuses_and_switches_language) {
+    const TSLanguage *c = cbm_ts_language(CBM_LANG_C);
+    const TSLanguage *python = cbm_ts_language(CBM_LANG_PYTHON);
+    cbm_destroy_thread_parser();
+    cbm_reset_thread_parser();
+    TSParser *first = cbm_thread_parser_for_tests(c, CBM_LANG_C);
+    bool first_c = first && ts_parser_language(first) == c;
+    TSParser *same = cbm_thread_parser_for_tests(c, CBM_LANG_C);
+    bool reuse = same && same == first;
+    TSParser *switched = cbm_thread_parser_for_tests(python, CBM_LANG_PYTHON);
+    bool retargeted = switched && switched == first && ts_parser_language(switched) == python;
+    cbm_destroy_thread_parser();
+    cbm_destroy_thread_parser();
+    TSParser *next = cbm_thread_parser_for_tests(c, CBM_LANG_C);
+    bool restored = next && ts_parser_language(next) == c;
+    cbm_destroy_thread_parser();
+    ASSERT_TRUE(first_c);
+    ASSERT_TRUE(reuse);
+    ASSERT_TRUE(retargeted);
+    ASSERT_TRUE(restored);
+    PASS();
+}
+#endif
+
 /* GUARD: the empty file and a file that is exactly "\n" get no virtual
  * newline (nothing is unterminated) and stay clean. */
 TEST(empty_and_newline_only_files_unchanged_issue2078) {
@@ -2803,6 +2830,9 @@ SUITE(parse_coverage) {
     RUN_TEST(virtual_newline_adds_no_phantom_line_or_text_issue2078);
     RUN_TEST(parser_reports_real_eof_byte_and_point);
     RUN_TEST(parser_preserves_progress_cancellation);
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    RUN_TEST(thread_parser_reuses_and_switches_language);
+#endif
     RUN_TEST(empty_and_newline_only_files_unchanged_issue2078);
 
     RUN_TEST(pascal_cyrillic_member_calls_not_partial_issue2211);
