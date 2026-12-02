@@ -267,6 +267,31 @@ bool cbm_registry_is_module(const CBMTypeRegistry *reg, const char *module_qn);
 const char *cbm_registry_lookup_export(const CBMTypeRegistry *reg, const char *module_qn,
                                        const char *name);
 
+/* Native storage access for one registry link. Keys and rows must be non-null.
+ * Export lookup reports presence separately from the stored target. */
+const CBMRegisteredType *cbm_registry_local_type(const CBMTypeRegistry *reg, const char *qn);
+const CBMRegisteredFunc *cbm_registry_local_func(const CBMTypeRegistry *reg, const char *qn);
+const CBMRegisteredFunc *cbm_registry_local_method(const CBMTypeRegistry *reg,
+                                                   const char *receiver, const char *name);
+const char *cbm_registry_type_alias(const CBMRegisteredType *row);
+bool cbm_registry_local_module(const CBMTypeRegistry *reg, const char *qn);
+bool cbm_registry_local_export(const CBMTypeRegistry *reg, const char *module_qn,
+                               const char *name, const char **target);
+
+const CBMRegisteredType *cbm_registry_rust_lookup_type(const CBMTypeRegistry *reg, const char *qn);
+const CBMRegisteredFunc *cbm_registry_rust_lookup_func(const CBMTypeRegistry *reg, const char *qn);
+const CBMRegisteredFunc *cbm_registry_rust_lookup_method(const CBMTypeRegistry *reg,
+                                                         const char *receiver, const char *name);
+const CBMRegisteredFunc *cbm_registry_rust_lookup_symbol(const CBMTypeRegistry *reg,
+                                                         const char *package_qn, const char *name);
+const CBMRegisteredType *cbm_registry_rust_resolve_alias(const CBMTypeRegistry *reg, const char *qn);
+const CBMRegisteredFunc *cbm_registry_rust_lookup_method_aliased(const CBMTypeRegistry *reg,
+                                                                 const char *receiver,
+                                                                 const char *name);
+bool cbm_registry_rust_is_module(const CBMTypeRegistry *reg, const char *qn);
+const char *cbm_registry_rust_lookup_export(const CBMTypeRegistry *reg, const char *module_qn,
+                                            const char *name);
+
 /* Build in an arena that outlives every use (owner arena for shared registries,
  * walk scratch for per-file registries). QN strings and registered identities
  * must remain immutable while a snapshot is used; end its use before changing

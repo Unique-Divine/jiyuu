@@ -648,6 +648,10 @@ mod native_type_registry;
 mod registry_overloads;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/registry_names.rs"]
+mod registry_names;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/java_access.rs"]
 mod java_access;
 

@@ -1168,6 +1168,41 @@ const CBMRegisteredFunc *cbm_registry_lookup_symbol(const CBMTypeRegistry *reg,
     return cbm_registry_lookup_func(reg, buf);
 }
 
+const CBMRegisteredType *cbm_registry_local_type(const CBMTypeRegistry *reg,
+                                                 const char *qn) {
+    return lookup_type_self(reg, qn);
+}
+
+const CBMRegisteredFunc *cbm_registry_local_func(const CBMTypeRegistry *reg, const char *qn) {
+    return lookup_func_self(reg, qn);
+}
+
+const CBMRegisteredFunc *cbm_registry_local_method(const CBMTypeRegistry *reg,
+                                                   const char *receiver, const char *name) {
+    return lookup_method_self(reg, receiver, name);
+}
+
+const char *cbm_registry_type_alias(const CBMRegisteredType *row) {
+    return row->alias_of;
+}
+
+bool cbm_registry_local_module(const CBMTypeRegistry *reg, const char *qn) {
+    CBM_LSP_WORK(1);
+    return reg->module_qns && registry_bsearch_qn(reg->module_qns, reg->module_count, qn, NULL) >= 0;
+}
+
+bool cbm_registry_local_export(const CBMTypeRegistry *reg, const char *module_qn,
+                               const char *name, const char **target) {
+    CBM_LSP_WORK(1);
+    if (!reg->export_keys)
+        return false;
+    int i = registry_bsearch_qn(reg->export_keys, reg->export_count, module_qn, name);
+    if (i < 0)
+        return false;
+    *target = reg->export_targets[i];
+    return true;
+}
+
 /* A stable total order, independent of qsort's treatment of equal keys. */
 static int registry_qn_entry_cmp(const void *left, const void *right) {
     const CBMRegistryQNEntry *a = left;
