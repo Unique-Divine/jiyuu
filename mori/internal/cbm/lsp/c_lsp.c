@@ -2659,65 +2659,6 @@ static bool c_cross_driver(CLSPCrossRun *run, TSTree *cached, CBMLSPStatus *stat
     return cbm_rust_c_run_cross_driver(&driver);
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-/* Shared body of the Tier-2 cross entry points. Returns false when the
- * configured owner proof cannot be applied (see c_lsp.h); *status reports a
- * memo or depth failure of the walk (#1527), which dropped the walk's output. */
-static bool c_lsp_cross_with_registry_run_c(CBMArena *arena, const char *source, int source_len,
-                                          const char *module_qn, bool cpp_mode,
-                                          CBMTypeRegistry *reg, const char **include_paths,
-                                          const char **include_ns_qns, int include_count,
-                                          TSTree *cached_tree, CBMResolvedCallArray *out,
-                                          CBMSourceOrigin source_origin,
-                                          const CBMFileResult *test_owners,
-                                          CBMLSPStatus *status) {
-    *status = CBM_LSP_COMPLETE;
-    if ((test_owners && test_owners->has_test_definition_owners &&
-         source_origin != CBM_SOURCE_ORIGIN_RAW) ||
-        !cbm_test_definition_owners_match(test_owners, source, source_len, cpp_mode,
-                                          module_qn)) return false;
-
-    if (!source || source_len == 0 || !out || !reg)
-        return false;
-
-    TSParser *parser = NULL;
-    /* No source provenance is carried by cached_tree. Preserve the legacy
-     * cache fast path only when no configured owner proof is being used. */
-    TSTree *tree = test_owners && test_owners->has_test_definition_owners ? NULL : cached_tree;
-    bool owns_tree = false;
-    if (!tree) {
-        parser = ts_parser_new();
-        if (!parser)
-            return false;
-        const TSLanguage *ts_lang = cpp_mode ? tree_sitter_cpp() : tree_sitter_c();
-        ts_parser_set_language(parser, ts_lang);
-        tree = cbm_parse_source(parser, source, (uint32_t)source_len, (TSParseOptions){0});
-        ts_parser_delete(parser);
-        owns_tree = true;
-        if (!tree)
-            return false;
-    }
-    TSNode root = ts_tree_root_node(tree);
-
-    CLSPContext ctx;
-    c_lsp_init(&ctx, arena, source, source_len, reg, module_qn, cpp_mode, out);
-    ctx.source_origin = source_origin;
-    ctx.test_definition_owners = test_owners;
-    ctx.registry_shared = true; /* Tier-2 shared registry: read-only, see flag doc */
-    for (int i = 0; i < include_count; i++) {
-        c_lsp_add_include(&ctx, include_paths[i], include_ns_qns[i]);
-    }
-    c_memo_test_stage(&ctx, "cross");
-    c_lsp_process_file(&ctx, root);
-
-    if (owns_tree) {
-        ts_tree_delete(tree);
-    }
-    *status = ctx.eval_failure;
-    return c_test_owners_complete(&ctx);
-}
-#endif
-
 static bool c_lsp_cross_with_registry_run(CBMArena *arena, const char *source, int source_len,
                                           const char *module_qn, bool cpp_mode,
                                           CBMTypeRegistry *reg, const char **include_paths,
@@ -2726,12 +2667,6 @@ static bool c_lsp_cross_with_registry_run(CBMArena *arena, const char *source, i
                                           CBMSourceOrigin source_origin,
                                           const CBMFileResult *test_owners,
                                           CBMLSPStatus *status) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (getenv("CBM_TEST_C_LSP_CROSS_DRIVER_C"))
-        return c_lsp_cross_with_registry_run_c(arena, source, source_len, module_qn, cpp_mode,
-                                                reg, include_paths, include_ns_qns, include_count,
-                                                cached_tree, out, source_origin, test_owners, status);
-#endif
     CLSPContext context;
     CLSPCrossRun run = {
         .arena = arena, .source = source, .source_len = source_len, .module_qn = module_qn,
@@ -2779,95 +2714,12 @@ bool cbm_run_c_lsp_cross_with_registry_with_test_owners(
     return owners_ok && status == CBM_LSP_COMPLETE;
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-/* Shared body of the per-file-registry cross entry points; same contract as
- * c_lsp_cross_with_registry_run. */
-static bool c_lsp_cross_run_c(CBMArena *arena, const char *source, int source_len,
-                            const char *module_qn, bool cpp_mode, CBMLSPDef *defs, int def_count,
-                            const char **include_paths, const char **include_ns_qns,
-                            int include_count, TSTree *cached_tree, CBMResolvedCallArray *out,
-                            CBMSourceOrigin source_origin, const CBMFileResult *test_owners,
-                            CBMLSPStatus *status) {
-    *status = CBM_LSP_COMPLETE;
-    if ((test_owners && test_owners->has_test_definition_owners &&
-         source_origin != CBM_SOURCE_ORIGIN_RAW) ||
-        !cbm_test_definition_owners_match(test_owners, source, source_len, cpp_mode,
-                                          module_qn)) return false;
-
-    if (!source || source_len == 0 || !out)
-        return false;
-
-    CBMTypeRegistry reg;
-    cbm_registry_init(&reg, arena);
-
-    // Register stdlib
-    cbm_c_stdlib_register(&reg, arena);
-    if (cpp_mode)
-        cbm_cpp_stdlib_register(&reg, arena);
-
-    // Register all defs (shared helper — def-driven)
-    c_register_lsp_defs(arena, &reg, module_qn, defs, def_count);
-
-    // Use cached tree if available, otherwise parse fresh
-    TSParser *parser = NULL;
-    /* No source provenance is carried by cached_tree. Preserve the legacy
-     * cache fast path only when no configured owner proof is being used. */
-    TSTree *tree = test_owners && test_owners->has_test_definition_owners ? NULL : cached_tree;
-    bool owns_tree = false;
-    if (!tree) {
-        parser = ts_parser_new();
-        if (!parser)
-            return false;
-        const TSLanguage *ts_lang = cpp_mode ? tree_sitter_cpp() : tree_sitter_c();
-        ts_parser_set_language(parser, ts_lang);
-        tree = cbm_parse_source(parser, source, (uint32_t)source_len, (TSParseOptions){0});
-        ts_parser_delete(parser);
-        owns_tree = true;
-        if (!tree)
-            return false;
-    }
-
-    TSNode root = ts_tree_root_node(tree);
-
-    // Finalize registry — O(1) lookups. See go_lsp.c "3c. Finalize"
-    // comment for the rationale (linear-scan fallback otherwise).
-    cbm_registry_finalize(&reg);
-    cbm_registry_build_type_short_index(&reg);
-
-    // Initialize context and run
-    CLSPContext ctx;
-    c_lsp_init(&ctx, arena, source, source_len, &reg, module_qn, cpp_mode, out);
-    ctx.source_origin = source_origin;
-    ctx.test_definition_owners = test_owners;
-
-    // Add include mappings
-    for (int i = 0; i < include_count; i++) {
-        c_lsp_add_include(&ctx, include_paths[i], include_ns_qns[i]);
-    }
-
-    c_memo_test_stage(&ctx, "cross");
-    c_lsp_process_file(&ctx, root);
-
-    if (owns_tree) {
-        ts_tree_delete(tree);
-    }
-    *status = ctx.eval_failure;
-    return c_test_owners_complete(&ctx);
-}
-#endif
-
 static bool c_lsp_cross_run(CBMArena *arena, const char *source, int source_len,
                             const char *module_qn, bool cpp_mode, CBMLSPDef *defs, int def_count,
                             const char **include_paths, const char **include_ns_qns, int include_count,
                             TSTree *cached_tree, CBMResolvedCallArray *out,
                             CBMSourceOrigin source_origin, const CBMFileResult *test_owners,
                             CBMLSPStatus *status) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (getenv("CBM_TEST_C_LSP_CROSS_DRIVER_C"))
-        return c_lsp_cross_run_c(arena, source, source_len, module_qn, cpp_mode, defs, def_count,
-                                 include_paths, include_ns_qns, include_count, cached_tree, out,
-                                 source_origin, test_owners, status);
-#endif
     CLSPContext context;
     CBMTypeRegistry registry;
     CLSPCrossRun run = {
