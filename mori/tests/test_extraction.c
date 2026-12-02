@@ -5770,24 +5770,29 @@ TEST(graphql_deprecation_reason_decoding) {
  * early and close the type at the brace, so error recovery dropped every
  * later field. The parse now blanks string escapes in a same-length copy. */
 TEST(graphql_escaped_brace_keeps_later_fields) {
-    CBMFileResult *r = extract("type Query { before: String old: String "
-                               "@deprecated(reason: \"Use \\\"}\\\"\") after: String }\n"
-                               "type Next {\n  more: Int @deprecated(reason: \"a \\\\ b \\\"{\\\"\")\n"
-                               "  last: Int\n}\n",
-                               CBM_LANG_GRAPHQL, "t", "query.graphqls");
+    const char *source = "type Query { before: String old: String "
+                         "@deprecated(reason: \"Use \\\"}\\\"\") after: String }\n"
+                         "type Next {\n  more: Int @deprecated(reason: \"a \\\\ b \\\"{\\\"\")\n"
+                         "  last: Int\n}\n";
+    CBMFileResult *r = extract(source, CBM_LANG_GRAPHQL, "t", "query.graphqls");
     ASSERT_NOT_NULL(r);
     ASSERT_FALSE(r->has_error);
     const char *want[] = {"before", "old", "after", "more", "last"};
+    const uint32_t lines[] = {1, 1, 1, 3, 4};
     for (size_t w = 0; w < sizeof(want) / sizeof(want[0]); w++) {
-        bool found = false;
-        for (int i = 0; i < r->defs.count && !found; i++) {
-            found = strcmp(r->defs.items[i].label, "Field") == 0 &&
-                    strcmp(r->defs.items[i].name, want[w]) == 0;
+        const CBMDefinition *field = NULL;
+        for (int i = 0; i < r->defs.count && !field; i++) {
+            const CBMDefinition *def = &r->defs.items[i];
+            if (strcmp(def->label, "Field") == 0 && strcmp(def->name, want[w]) == 0) {
+                field = def;
+            }
         }
-        if (!found) {
+        if (!field) {
             fprintf(stderr, "  missing Field %s\n", want[w]);
         }
-        ASSERT_TRUE(found);
+        ASSERT_NOT_NULL(field);
+        ASSERT_EQ(field->start_line, lines[w]);
+        ASSERT_EQ(field->end_line, lines[w]);
     }
     ASSERT_STR_EQ(gql_reason_of(r, "old"), "Use \"}\"");
     ASSERT_STR_EQ(gql_reason_of(r, "more"), "a \\ b \"{\"");

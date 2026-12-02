@@ -3528,6 +3528,12 @@ static const char *graphql_mask_string_escapes(CBMArena *a, CBMLanguage language
     return masked;
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
+const char *cbm_graphql_mask_reference_for_tests(CBMArena *a, const char *source, int source_len) {
+    return graphql_mask_string_escapes(a, CBM_LANG_GRAPHQL, source, source_len);
+}
+#endif
+
 TSTree *cbm_swift_retry_conditional_parse(CBMArena *a, TSParser *parser, TSTree *tree,
                                            const char *source, int source_len, TSParseOptions opts);
 
