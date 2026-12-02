@@ -4550,7 +4550,268 @@ static int pipeline_discover(cbm_pipeline_t *p, const cbm_discover_opts_t *opts,
                             &p->ignored_total);
 }
 
-static int cbm_pipeline_run_staged(cbm_pipeline_t *p) {
+typedef struct cbm_staged_run cbm_staged_run_t;
+
+typedef struct {
+    int force_full_reindex;
+    int (*prepare)(cbm_staged_run_t *);
+    int (*discover)(cbm_staged_run_t *);
+    int (*snapshot)(cbm_staged_run_t *);
+    int (*try_incremental)(cbm_staged_run_t *);
+    int (*rediscover)(cbm_staged_run_t *);
+    int (*build_full)(cbm_staged_run_t *);
+    void (*cleanup)(cbm_staged_run_t *);
+} cbm_staged_run_ops_t;
+
+int cbm_rust_staged_run(cbm_staged_run_t *run, const cbm_staged_run_ops_t *ops);
+
+struct cbm_staged_run {
+    cbm_pipeline_t *pipeline;
+    struct timespec t_pipeline_total;
+    struct timespec t0;
+    bool mode_promoted;
+    cbm_file_info_t *files;
+    int file_count;
+    cbm_file_hash_t *baseline_manifest;
+    int baseline_count;
+    cbm_path_alias_collection_t *path_aliases;
+    cbm_discover_opts_t opts;
+    char **requested_excluded_dirs;
+    int requested_excluded_count;
+    cbm_ignored_file_t *requested_ignored_files;
+    int requested_ignored_count;
+    int requested_ignored_total;
+    bool restore_requested_discovery;
+};
+
+static int staged_run_prepare(cbm_staged_run_t *run) {
+    cbm_pipeline_t *p = run->pipeline;
+    if (cbm_profile_active) {
+        cbm_profile_now(&run->t_pipeline_total);
+    }
+    cbm_clock_gettime(CLOCK_MONOTONIC, &run->t0);
+
+    p->mode = p->requested_mode;
+    pipeline_reset_doc_links(p);
+    cbm_log_debug("pipeline.setup", "step", "coverage");
+    run->mode_promoted = p->frozen ? false : promote_mode_to_existing_coverage(p);
+
+    /* cbm_pipeline_new() may precede the actual run by an arbitrary interval.
+     * Refresh once here, then use this exact snapshot for both Branch graph
+     * construction and the baseline semantic manifest. */
+    cbm_log_debug("pipeline.setup", "step", "git_context");
+    if (!p->frozen && pipeline_refresh_git_context(p) != 0) {
+        return CBM_NOT_FOUND;
+    }
+
+    /* C/C++ #define Macro nodes (#375) dominate extraction on macro-dense repos
+     * (≈49% of nodes on the Linux kernel), so gate them to full mode — moderate
+     * and fast skip them entirely. Set before any extraction dispatch. */
+    cbm_set_macro_extraction(p->mode == CBM_MODE_FULL);
+
+    /* One project read supplies extensions, declarations and manifest digest.
+     * Snapshot ownership extends through the outer publication guard. */
+    cbm_log_debug("pipeline.setup", "step", "test_config");
+    CBM_PROF_START(t_userconfig);
+    if (!p->frozen && !pipeline_load_test_config(p)) {
+        cbm_log_error("pipeline.err", "phase", "test_declarations_config");
+        return CBM_PIPELINE_ABORT_PRESERVE_DB;
+    }
+    cbm_set_user_lang_config(p->userconfig);
+    CBM_PROF_END("pipeline", "0_userconfig_load", t_userconfig);
+    return 0;
+}
+
+static int staged_run_discover(cbm_staged_run_t *run) {
+    cbm_pipeline_t *p = run->pipeline;
+    /* Phase 1: Discover files */
+    cbm_log_debug("pipeline.setup", "step", "discover");
+    CBM_PROF_START(t_discover);
+    p->resource_violation = (cbm_index_resource_violation_t){0};
+    run->opts = (cbm_discover_opts_t){
+        .mode = p->requested_mode,
+        .ignore_file = NULL,
+        .max_file_size = 0,
+        .resource_policy =
+            cbm_index_policy_discovery_enabled(&p->resource_policy) ? &p->resource_policy : NULL,
+        .resource_violation = &p->resource_violation,
+    };
+    /* Capture skipped subtrees on the pipeline so the MCP layer can report
+     * which directories were excluded (#411), plus the individually-ignored
+     * files (#963 "purposely not indexed"). Replace any prior lists (e.g. a
+     * re-run on the same pipeline) to avoid leaking the previous ones. */
+    cbm_discover_free_excluded(p->excluded_dirs, p->excluded_count);
+    p->excluded_dirs = NULL;
+    p->excluded_count = 0;
+    cbm_discover_free_ignored(p->ignored_files, p->ignored_count);
+    p->ignored_files = NULL;
+    p->ignored_count = 0;
+    p->ignored_total = 0;
+    int rc = pipeline_discover(p, &run->opts, "initial", &run->files, &run->file_count);
+    if (rc != 0) {
+        cbm_log_error("pipeline.err", "phase", "discover", "rc", itoa_buf(rc));
+    }
+    CBM_PROF_END_N("pipeline", "1_discover", t_discover, run->file_count);
+    cbm_log_info("pipeline.discover", "files", itoa_buf(run->file_count), "elapsed_ms",
+                 itoa_buf((int)elapsed_ms(run->t0)));
+    if (rc != 0 || check_cancel(p)) {
+        return rc == CBM_DISCOVER_LIMIT_EXCEEDED ? CBM_PIPELINE_RESOURCE_LIMIT : CBM_NOT_FOUND;
+    }
+    return 0;
+}
+
+static int staged_run_snapshot(cbm_staged_run_t *run) {
+    cbm_pipeline_t *p = run->pipeline;
+    /* Snapshot every semantic input once before routing/extraction. The same
+     * bytes drive exact no-op comparison and are checked against a fresh
+     * rediscovery immediately before any replacement is published. */
+    int rc = p->frozen
+                 ? cbm_pipeline_build_frozen_manifest(p, run->files, run->file_count,
+                                                      p->excluded_dirs, p->excluded_count,
+                                                      &run->baseline_manifest, &run->baseline_count)
+             : run->mode_promoted
+                 ? cbm_pipeline_build_fresh_semantic_manifest(
+                       p, p->project_name, &run->baseline_manifest, &run->baseline_count)
+                 : cbm_pipeline_build_semantic_manifest(
+                       p, p->project_name, p->repo_path, run->files, run->file_count,
+                       p->excluded_dirs, p->excluded_count, &p->git_ctx, p->userconfig,
+                       &run->baseline_manifest, &run->baseline_count);
+    if (rc != 0) {
+        return rc == CBM_DISCOVER_LIMIT_EXCEEDED ? CBM_PIPELINE_RESOURCE_LIMIT
+                                                 : CBM_PIPELINE_ABORT_PRESERVE_DB;
+    }
+    return 0;
+}
+
+static int staged_run_try_incremental(cbm_staged_run_t *run) {
+    cbm_pipeline_t *p = run->pipeline;
+    /* Check for existing DB → try incremental or delete for reindex */
+    int rc =
+        p->frozen && !p->frozen->base_db_path
+            ? CBM_PIPELINE_FORCE_FULL_REINDEX
+            : try_incremental_or_delete_db(p, run->files, run->file_count, run->baseline_manifest,
+                                           run->baseline_count, run->mode_promoted);
+    if (p->frozen && rc >= 0) {
+        p->frozen->route = CBM_PIPELINE_FROZEN_ROUTE_INCREMENTAL;
+    }
+    return rc;
+}
+
+static int staged_run_rediscover(cbm_staged_run_t *run) {
+    cbm_pipeline_t *p = run->pipeline;
+    /* A changed downgrade rebuilds the complete graph at the stored effective
+     * mode. Keep the requested discovery lists to report the caller's scope. */
+    if (!run->mode_promoted) {
+        return 0;
+    }
+    cbm_discover_free(run->files, run->file_count);
+    run->files = NULL;
+    run->file_count = 0;
+
+    run->requested_excluded_dirs = p->excluded_dirs;
+    run->requested_excluded_count = p->excluded_count;
+    run->requested_ignored_files = p->ignored_files;
+    run->requested_ignored_count = p->ignored_count;
+    run->requested_ignored_total = p->ignored_total;
+    run->restore_requested_discovery = true;
+
+    p->excluded_dirs = NULL;
+    p->excluded_count = 0;
+    p->ignored_files = NULL;
+    p->ignored_count = 0;
+    p->ignored_total = 0;
+
+    run->opts.mode = p->mode;
+    int rc = pipeline_discover(p, &run->opts, "rediscover", &run->files, &run->file_count);
+    cbm_log_info("pipeline.rediscover", "requested_mode", pipeline_mode_name(p->requested_mode),
+                 "effective_mode", pipeline_mode_name(p->mode), "files", itoa_buf(run->file_count));
+    if (rc != 0 || check_cancel(p)) {
+        return rc == CBM_DISCOVER_LIMIT_EXCEEDED ? CBM_PIPELINE_RESOURCE_LIMIT : CBM_NOT_FOUND;
+    }
+    return 0;
+}
+
+static int staged_run_build_full(cbm_staged_run_t *run) {
+    cbm_pipeline_t *p = run->pipeline;
+    cbm_log_info("pipeline.route", "path", "full");
+
+    /* Phase 2: Create graph buffer and registry */
+    p->gbuf = cbm_gbuf_new(p->project_name, p->repo_path);
+    p->registry = cbm_registry_new();
+    if (p->frozen && (!p->gbuf || !p->registry)) {
+        p->frozen->failure = CBM_PIPELINE_FROZEN_OOM;
+        return CBM_NOT_FOUND;
+    }
+
+    /* Phase 2b: Load build-tool path aliases (tsconfig/jsconfig today). NULL
+     * when no usable configs are found — non-TS projects pay nothing. */
+    run->path_aliases =
+        cbm_load_path_aliases_excluded(p->repo_path, p->excluded_dirs, p->excluded_count);
+
+    /* Build shared context for pass functions */
+    cbm_pipeline_ctx_t ctx = {
+        .project_name = p->project_name,
+        .repo_path = p->repo_path,
+        .gbuf = p->gbuf,
+        .registry = p->registry,
+        .cancelled = p->cancelled,
+        .pipeline = p, /* so passes can record per-file skips (Track B) */
+        .test_declarations = p->test_declarations,
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+        .test_fault_mask = p->test_fault_mask,
+#endif
+        .mode = (int)p->mode,
+        .path_aliases = run->path_aliases,
+        .excluded_dirs = p->excluded_dirs,
+        .excluded_count = p->excluded_count,
+    };
+
+    int rc = run_full_build(p, &ctx, run->files, run->file_count, run->baseline_manifest,
+                            run->baseline_count);
+    if (rc != 0) {
+        return rc;
+    }
+
+    cbm_log_info("pipeline.done", "nodes", itoa_buf(p->committed_nodes), "edges",
+                 itoa_buf(p->committed_edges), "elapsed_ms", itoa_buf((int)elapsed_ms(run->t0)));
+    CBM_PROF_END("pipeline", "TOTAL", run->t_pipeline_total);
+    return 0;
+}
+
+static void staged_run_cleanup(cbm_staged_run_t *run) {
+    cbm_pipeline_t *p = run->pipeline;
+    cbm_pkgmap_free(cbm_pipeline_get_pkgmap());
+    cbm_pipeline_set_pkgmap(NULL);
+    cbm_pipeline_namespace_map_free(cbm_pipeline_get_nsmap());
+    cbm_pipeline_set_nsmap(NULL);
+    cbm_discover_free(run->files, run->file_count);
+    if (p->frozen) {
+        p->frozen->baseline = run->baseline_manifest;
+        p->frozen->baseline_count = run->baseline_count;
+    } else {
+        cbm_pipeline_free_semantic_manifest(run->baseline_manifest, run->baseline_count);
+    }
+    cbm_gbuf_free(p->gbuf);
+    p->gbuf = NULL;
+    cbm_registry_free(p->registry);
+    p->registry = NULL;
+    cbm_path_alias_collection_free(run->path_aliases);
+    if (run->restore_requested_discovery) {
+        cbm_discover_free_excluded(p->excluded_dirs, p->excluded_count);
+        cbm_discover_free_ignored(p->ignored_files, p->ignored_count);
+        p->excluded_dirs = run->requested_excluded_dirs;
+        p->excluded_count = run->requested_excluded_count;
+        p->ignored_files = run->requested_ignored_files;
+        p->ignored_count = run->requested_ignored_count;
+        p->ignored_total = run->requested_ignored_total;
+    }
+    /* Workers have joined. Stop publishing the extension override, but keep
+     * both immutable owners for the outer final source comparison. */
+    cbm_set_user_lang_config(NULL);
+}
+
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+static int staged_run_c_reference(cbm_pipeline_t *p) {
     if (!p) {
         return CBM_NOT_FOUND;
     }
@@ -4773,6 +5034,30 @@ cleanup:
      * both immutable owners for the outer final source comparison. */
     cbm_set_user_lang_config(NULL);
     return rc;
+}
+#endif
+
+static int cbm_pipeline_run_staged(cbm_pipeline_t *p) {
+    if (!p) {
+        return CBM_NOT_FOUND;
+    }
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (getenv("CBM_TEST_STAGED_RUN_C")) {
+        return staged_run_c_reference(p);
+    }
+#endif
+    static const cbm_staged_run_ops_t ops = {
+        .force_full_reindex = CBM_PIPELINE_FORCE_FULL_REINDEX,
+        .prepare = staged_run_prepare,
+        .discover = staged_run_discover,
+        .snapshot = staged_run_snapshot,
+        .try_incremental = staged_run_try_incremental,
+        .rediscover = staged_run_rediscover,
+        .build_full = staged_run_build_full,
+        .cleanup = staged_run_cleanup,
+    };
+    cbm_staged_run_t run = {.pipeline = p};
+    return cbm_rust_staged_run(&run, &ops);
 }
 
 static void cleanup_staging_db(const char *path) {
