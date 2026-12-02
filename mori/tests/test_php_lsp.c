@@ -8057,10 +8057,10 @@ TEST(phplsp_expression_types) {
                                                   .type_param_names = (const char *[]){"T", NULL}});
     cbm_registry_add_func(&reg, (CBMRegisteredFunc){.qualified_name = "App.helper",
                                                     .short_name = "helper", .signature = sig});
-    cbm_registry_add_func(&reg, (CBMRegisteredFunc){.qualified_name = "First.fallback",
+    cbm_registry_add_func(&reg, (CBMRegisteredFunc){.qualified_name = "Zed.fallback",
                                                     .short_name = "fallback", .signature = sig});
     cbm_registry_add_func(&reg, (CBMRegisteredFunc){
-        .qualified_name = "Second.fallback", .short_name = "fallback",
+        .qualified_name = "Alpha.fallback", .short_name = "fallback",
         .signature = cbm_type_func(&arena, NULL, NULL, (const CBMType *[]){factory, NULL})});
     cbm_registry_add_func(&reg, (CBMRegisteredFunc){
         .qualified_name = "test.main.Factory.make", .short_name = "make",
@@ -8302,7 +8302,8 @@ TEST(phplsp_narrowing) {
     phplookup_type(&reg, "test.main.Model", "Model", NULL, NULL, NULL);
     phplookup_method(&reg, "test.main.Model", "run");
     phplookup_method(&reg, "test.main.Model", "ready");
-    phplookup_type(&reg, "test.main.Child", "Child", NULL, NULL, NULL);
+    const char *parents[] = {"test.main.Model", NULL};
+    phplookup_type(&reg, "test.main.Child", "Child", parents, NULL, NULL);
     phplookup_method(&reg, "test.main.Child", "run");
     cbm_registry_finalize(&reg);
     int mismatches = 0;
