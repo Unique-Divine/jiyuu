@@ -15917,6 +15917,134 @@ TEST(registry_overload_selection_order) {
     PASS();
 }
 
+TEST(registry_named_selection_across_layers) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry base, middle, head;
+    cbm_registry_init(&base, &arena);
+    cbm_registry_init(&middle, &arena);
+    cbm_registry_init(&head, &arena);
+    middle.fallback = &base;
+    head.fallback = &middle;
+
+    const CBMRegisteredType types[] = {
+        {.qualified_name = "pkg.Root", .short_name = "Root"},
+        {.qualified_name = "pkg.Alias", .short_name = "Alias", .alias_of = "pkg.Middle"},
+        {.qualified_name = "pkg.Dangling", .short_name = "Dangling", .alias_of = "pkg.NoType"},
+        {.qualified_name = "pkg.CycleA", .short_name = "CycleA", .alias_of = "pkg.CycleB"},
+        {.qualified_name = "pkg.CycleB", .short_name = "CycleB", .alias_of = "pkg.CycleA"},
+    };
+    for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); i++)
+        cbm_registry_add_type(&base, types[i]);
+    cbm_registry_add_type(&middle, (CBMRegisteredType){
+        .qualified_name = "pkg.Middle", .short_name = "Middle", .alias_of = "pkg.Root"});
+
+    const CBMRegisteredFunc funcs[] = {
+        {.qualified_name = "pkg.Root.get", .short_name = "get", .receiver_type = "pkg.Root"},
+        {.qualified_name = "pkg.Alias.hit", .short_name = "hit", .receiver_type = "pkg.Alias"},
+        {.qualified_name = "pkg.NoType.get", .short_name = "get", .receiver_type = "pkg.NoType"},
+    };
+    for (size_t i = 0; i < sizeof(funcs) / sizeof(funcs[0]); i++)
+        cbm_registry_add_func(&base, funcs[i]);
+    cbm_registry_finalize(&base);
+    cbm_registry_add_func(&head, (CBMRegisteredFunc){
+        .qualified_name = "pkg.Root.hit", .short_name = "hit", .receiver_type = "pkg.Root"});
+
+    /* Direct lookup searches all layers before alias expansion. */
+    ASSERT(cbm_registry_lookup_method_aliased(&head, "pkg.Alias", "hit") == &base.funcs[1]);
+    ASSERT(cbm_registry_lookup_method_aliased(&head, "pkg.Alias", "get") == &base.funcs[0]);
+    /* A missing target type does not prevent probing that receiver's methods. */
+    ASSERT(cbm_registry_lookup_method_aliased(&head, "pkg.Dangling", "get") == &base.funcs[2]);
+    ASSERT(cbm_registry_lookup_method_aliased(&head, "pkg.Alias", "absent") == NULL);
+    ASSERT(cbm_registry_lookup_type(&head, "pkg.Root") == &base.types[0]);
+    ASSERT(cbm_registry_resolve_alias(&head, "pkg.Alias") == &base.types[0]);
+    ASSERT(cbm_registry_resolve_alias(&head, "pkg.Dangling") == &base.types[2]);
+    ASSERT(cbm_registry_resolve_alias(&head, "pkg.CycleA") == &base.types[3]);
+    ASSERT(cbm_registry_resolve_alias(&head, "pkg.NoType") == NULL);
+    ASSERT(cbm_registry_lookup_symbol(&head, "pkg.Root", "get") == &base.funcs[0]);
+
+    const char *modules[] = {"lib", "lib.inner", "lib2"};
+    const char *exports[] = {"lib.A", "lib.Masked", "lib.X.More", "lib.inner.B", "lib2.C"};
+    const char *targets[] = {"base.A", "base.Masked", "base.More", "base.B", "base.C"};
+    base.module_qns = modules;
+    base.module_count = sizeof(modules) / sizeof(modules[0]);
+    base.export_keys = exports;
+    base.export_targets = targets;
+    base.export_count = sizeof(exports) / sizeof(exports[0]);
+    const char *middle_exports[] = {"lib.A", "lib.Masked"};
+    const char *middle_targets[] = {"middle.A", NULL};
+    middle.export_keys = middle_exports;
+    middle.export_targets = middle_targets;
+    middle.export_count = sizeof(middle_exports) / sizeof(middle_exports[0]);
+    ASSERT_TRUE(cbm_registry_is_module(&head, "lib"));
+    ASSERT_TRUE(cbm_registry_is_module(&head, "lib.inner"));
+    ASSERT_FALSE(cbm_registry_is_module(&head, "li"));
+    ASSERT_FALSE(cbm_registry_is_module(&head, "lib.X"));
+    ASSERT_STR_EQ(cbm_registry_lookup_export(&head, "lib", "A"), "middle.A");
+    ASSERT_STR_EQ(cbm_registry_lookup_export(&head, "lib.inner", "B"), "base.B");
+    ASSERT_STR_EQ(cbm_registry_lookup_export(&head, "lib", "X.More"), "base.More");
+    ASSERT(cbm_registry_lookup_export(&head, "lib", "X") == NULL);
+    ASSERT(cbm_registry_lookup_export(&head, "lib", "Masked") == NULL);
+    ASSERT(cbm_registry_lookup_export(&head, NULL, "A") == NULL);
+
+    char package[511], long_qn[513], short_qn[512];
+    memset(package, 'p', sizeof(package));
+    package[510] = '\0';
+    memcpy(long_qn, package, 510);
+    memcpy(long_qn + 510, ".f", 3);
+    cbm_registry_add_func(&head, (CBMRegisteredFunc){.qualified_name = long_qn, .short_name = "f"});
+    ASSERT(cbm_registry_lookup_func(&head, long_qn) == &head.funcs[1]);
+    ASSERT(cbm_registry_lookup_symbol(&head, package, "f") == NULL);
+    package[509] = '\0';
+    memcpy(short_qn, package, 509);
+    memcpy(short_qn + 509, ".f", 3);
+    cbm_registry_add_func(&head, (CBMRegisteredFunc){.qualified_name = short_qn, .short_name = "f"});
+    ASSERT(cbm_registry_lookup_symbol(&head, package, "f") == &head.funcs[2]);
+
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
+extern const CBMRegisteredFunc *cbm_cs_lookup_extension(const CSLSPContext *ctx,
+                                                       const char *receiver_qn,
+                                                       const char *method_name);
+
+TEST(registry_chained_candidates_keep_local_row_indices) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry base, middle, head;
+    cbm_registry_init(&base, &arena);
+    cbm_registry_init(&middle, &arena);
+    cbm_registry_init(&head, &arena);
+    middle.fallback = &base;
+    head.fallback = &middle;
+
+    const char *names[] = {"this", NULL};
+    const CBMType *params[] = {cbm_type_named(&arena, "pkg.Item"), NULL};
+    const CBMType *signature = cbm_type_func(&arena, names, params, NULL);
+    cbm_registry_add_func(&base, (CBMRegisteredFunc){
+        .qualified_name = "base.Extras.Extend", .short_name = "Extend", .signature = signature});
+    cbm_registry_add_func(&head, (CBMRegisteredFunc){
+        .qualified_name = "head.Extras.Other", .short_name = "Other"});
+    cbm_registry_add_func(&head, (CBMRegisteredFunc){
+        .qualified_name = "head.Extras.Extend", .short_name = "Extend", .signature = signature});
+    cbm_registry_finalize(&base);
+    cbm_registry_finalize(&head);
+
+    CBMFreeFuncIter it;
+    cbm_registry_free_funcs_by_short_name_chain(&head, "Extend", &it);
+    ASSERT_EQ(cbm_free_func_iter_next(&it), 1);
+    ASSERT(it.reg == &head);
+    ASSERT_EQ(cbm_free_func_iter_next(&it), 0);
+    ASSERT(it.reg == &base);
+    ASSERT_EQ(cbm_free_func_iter_next(&it), -1);
+    CSLSPContext ctx = {.registry = &head};
+    ASSERT(cbm_cs_lookup_extension(&ctx, "pkg.Item", "Extend") == &base.funcs[0]);
+
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
 /* Direct guard for the type-name / embedded-type / free-function registry
  * indexes and their iterators (type_registry.c). Verifies that every iterator
  * preserves ascending registry order, which is part of resolver tie-breaking. */
@@ -19455,6 +19583,8 @@ SUITE(c_lsp) {
     RUN_TEST(seal_py_shared_registry_readonly);
     RUN_TEST(registry_overlay_chain_iterates_and_copies_on_write);
     RUN_TEST(registry_overload_selection_order);
+    RUN_TEST(registry_named_selection_across_layers);
+    RUN_TEST(registry_chained_candidates_keep_local_row_indices);
     RUN_TEST(clsp_method_return_refinement_is_copy_on_write);
     RUN_TEST(seal_py_shared_registry_readonly_fields);
     RUN_TEST(seal_py_overlay_existing_field_keeps_shared_type);
