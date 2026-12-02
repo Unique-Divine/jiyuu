@@ -28,10 +28,32 @@ pub(crate) struct ParseOptions {
 }
 
 #[repr(C)]
+pub(crate) struct ParseBudget {
+    cpu_deadline_ns: u64,
+    wall_ceiling_ns: u64,
+    tripped: bool,
+}
+
+#[repr(C)]
+pub(crate) struct ParseState {
+    payload: *mut c_void,
+    current_byte_offset: u32,
+    has_error: bool,
+}
+
+#[repr(C)]
 #[derive(Clone, Copy, Default)]
 struct Point {
     row: u32,
     column: u32,
+}
+
+#[repr(C)]
+pub(crate) struct IncludedRange {
+    start_point: Point,
+    end_point: Point,
+    start_byte: u32,
+    end_byte: u32,
 }
 
 #[repr(C)]
@@ -61,6 +83,11 @@ unsafe extern "C" {
         parser: *mut RawParser,
         language: *const RawLanguage,
     ) -> bool;
+    fn ts_parser_set_included_ranges(
+        parser: *mut RawParser,
+        ranges: *const IncludedRange,
+        count: u32,
+    ) -> bool;
     pub(crate) fn ts_parser_parse_string(
         parser: *mut RawParser,
         old_tree: *const RawTree,
@@ -75,6 +102,99 @@ unsafe extern "C" {
         options: ParseOptions,
     ) -> *mut RawTree;
     fn ts_tree_edit(tree: *mut RawTree, edit: *const InputEdit);
+    fn cbm_parse_cpu_time_ns() -> u64;
+    fn cbm_parse_wall_time_ns() -> u64;
+}
+
+/// Parse an absolute range using a fresh parser and the original host bytes.
+///
+/// # Safety
+///
+/// The grammar, source and range must satisfy Tree-sitter's parse contract.
+/// `owner` must be writable. On success the caller owns both tree and parser.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn cbm_parse_embedded_range(
+    language: *const RawLanguage,
+    source: *const c_char,
+    len: u32,
+    range: *const IncludedRange,
+    owner: *mut *mut RawParser,
+) -> *mut RawTree {
+    // SAFETY: The caller supplies the native range and keeps the inputs live.
+    unsafe {
+        let bounds = &*range;
+        if bounds.end_byte <= bounds.start_byte || bounds.end_byte > len {
+            return ptr::null_mut();
+        }
+        let parser = ts_parser_new();
+        if parser.is_null() {
+            return ptr::null_mut();
+        }
+        if !ts_parser_set_language(parser, language)
+            || !ts_parser_set_included_ranges(parser, range, 1)
+        {
+            ts_parser_delete(parser);
+            return ptr::null_mut();
+        }
+        let tree = ts_parser_parse_string(parser, ptr::null(), source, len);
+        if tree.is_null() {
+            ts_parser_delete(parser);
+        } else {
+            ffi_output::write(owner, parser);
+        }
+        tree
+    }
+}
+
+/// Initialize the thread-CPU budget and its wall-clock backstop.
+///
+/// # Safety
+///
+/// `budget` must be valid for writes for the duration of the call.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn cbm_parse_budget_start(
+    budget: *mut ParseBudget,
+    duration_ns: u64,
+    cpu_start: u64,
+    wall_start: u64,
+) {
+    const WALL_CEILING_FACTOR: u64 = 12;
+    // SAFETY: The caller supplies writable storage with the C layout.
+    unsafe {
+        ffi_output::write(
+            &raw mut (*budget).cpu_deadline_ns,
+            cpu_start.wrapping_add(duration_ns),
+        );
+        ffi_output::write(
+            &raw mut (*budget).wall_ceiling_ns,
+            wall_start
+                .wrapping_add(duration_ns.wrapping_mul(WALL_CEILING_FACTOR)),
+        );
+        ffi_output::write(&raw mut (*budget).tripped, false);
+    }
+}
+
+/// Check both clocks and keep the timeout cause sticky for null-tree diagnostics.
+///
+/// # Safety
+///
+/// `state` and its `ParseBudget` payload must remain live during the callback.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn cbm_parse_timeout_callback(
+    state: *mut ParseState,
+) -> bool {
+    // SAFETY: Tree-sitter provides the state holding our budget and runs this
+    // callback synchronously on the parsing thread.
+    unsafe {
+        let budget = &mut *(*state).payload.cast::<ParseBudget>();
+        let wall = cbm_parse_wall_time_ns();
+        let cpu = cbm_parse_cpu_time_ns();
+        let over = cpu > budget.cpu_deadline_ns || wall > budget.wall_ceiling_ns;
+        if over {
+            ffi_output::write(&raw mut budget.tripped, true);
+        }
+        over
+    }
 }
 
 thread_local! {
