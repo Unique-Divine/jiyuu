@@ -3508,41 +3508,6 @@ TEST(haskell_cpp_branch_views_keep_coordinates) {
     PASS();
 }
 
-bool cbm_raw_parses_match_for_tests(CBMLanguage language, const char *source, int len,
-                                    const char *path, int64_t timeout, const char *expected_error);
-
-TEST(raw_file_parser_matches_c) {
-    const struct {
-        CBMLanguage language;
-        const char *path;
-        const char *source;
-    } fixtures[] = {
-        {CBM_LANG_PYTHON, "coords.py", "def f(x):\n    return x + 1"},
-        {CBM_LANG_SQL, "dump.sql", "INSERT INTO t VALUES (1), (2);\nSELECT name FROM t;"},
-        {CBM_LANG_GRAPHQL, "query.graphqls",
-         "type Query { old: String @deprecated(reason: \"Use \\\"}\\\"\") after: String }"},
-        {CBM_LANG_SWIFT, "Pick.swift",
-         "class Pick {\n#if FLAG\nfunc first() {}\n#else\nfunc second() {}\n#endif\n}"},
-    };
-    for (size_t i = 0; i < sizeof(fixtures) / sizeof(fixtures[0]); i++) {
-        ASSERT_TRUE(cbm_raw_parses_match_for_tests(fixtures[i].language, fixtures[i].source,
-                                                  (int)strlen(fixtures[i].source), fixtures[i].path,
-                                                  1000000, NULL));
-    }
-    char sql[8192] = "INSERT INTO t VALUES (1), (2);\n";
-    size_t pos = strlen(sql);
-    for (int i = 0; i < 128; i++) {
-        pos += (size_t)snprintf(sql + pos, sizeof(sql) - pos, "SELECT col%d FROM tab;\n", i);
-    }
-    ASSERT_EQ(cbm_setenv("CBM_TEST_PARSE_TIMEOUT_ON", "timed.sql", 1), 0);
-    bool same_timeout = cbm_raw_parses_match_for_tests(CBM_LANG_SQL, sql, (int)pos, "timed.sql",
-                                                        1000000, "parse timeout");
-    cbm_unsetenv("CBM_TEST_PARSE_TIMEOUT_ON");
-    ASSERT_TRUE(same_timeout);
-    ASSERT_TRUE(cbm_raw_parses_match_for_tests(CBM_LANG_SQL, sql, (int)pos, "next.sql", 0, NULL));
-    PASS();
-}
-
 TEST(raw_parse_timeout_allows_next_file) {
     const char *source = "def healthy(x):\n"
                          "    a = x + 1\n    b = a + 2\n    c = b + 3\n"
@@ -3558,15 +3523,17 @@ TEST(raw_parse_timeout_allows_next_file) {
     ASSERT_STR_EQ(timed->error_msg, "parse timeout");
     cbm_free_result(timed);
 
-    CBMFileResult *healthy =
-        cbm_extract_file(source, len, CBM_LANG_PYTHON, "t", "healthy.py", 1000000, NULL, NULL);
+    const char *next = "def replacement(x):\n    return x * 2";
+    CBMFileResult *healthy = cbm_extract_file(next, (int)strlen(next), CBM_LANG_PYTHON, "t",
+                                              "healthy.py", 1000000, NULL, NULL);
     ASSERT_NOT_NULL(healthy);
     ASSERT_FALSE(healthy->has_error);
     ASSERT_FALSE(healthy->parse_incomplete);
-    const CBMDefinition *def = find_def_in_module(healthy, "healthy");
+    const CBMDefinition *def = find_def_in_module(healthy, "replacement");
     ASSERT_NOT_NULL(def);
     ASSERT_EQ(def->start_line, 1);
-    ASSERT_EQ(def->end_line, 10);
+    ASSERT_EQ(def->end_line, 2);
+    ASSERT_FALSE(has_def(healthy, "Function", "healthy"));
     cbm_free_result(healthy);
     PASS();
 }
@@ -17577,7 +17544,6 @@ SUITE(extraction) {
 #ifdef CBM_ENABLE_TEST_SEAMS
     RUN_TEST(haskell_cpp_branch_views_keep_coordinates);
     RUN_TEST(haskell_cpp_branch_timeout_keeps_raw_status);
-    RUN_TEST(raw_file_parser_matches_c);
     RUN_TEST(raw_parse_timeout_allows_next_file);
 #endif
     RUN_TEST(haskell_infix_definition_name);

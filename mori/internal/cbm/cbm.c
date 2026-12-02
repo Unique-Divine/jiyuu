@@ -71,7 +71,6 @@ int cbm_macro_extraction_enabled(void) {
 }
 
 #define NSEC_PER_SEC 1000000000ULL
-#define USEC_TO_NSEC 1000ULL
 /* Use compat.h's cbm_clock_gettime which accepts CLOCK_MONOTONIC (value
  * varies by platform: 1 on Linux/Windows, 6 on macOS). We pass the
  * platform value via the compat.h fallback. */
@@ -551,22 +550,6 @@ static uint32_t cbm_walk_max_nodes(void) {
     return CBM_WALK_MAX_NODES_DEFAULT;
 }
 
-typedef struct {
-    uint64_t cpu_deadline_ns; // trip once this thread's CPU time passes it
-    uint64_t wall_ceiling_ns; // hard wall backstop for a spinning/stuck parse
-    /* Set by the callback when IT ended the parse. ts_parser_parse_with_options
-     * returns NULL for several reasons and the budget is only one of them, but
-     * the failure used to be reported as "parse timeout" whenever a budget was
-     * configured at all. A 7-line .properties file was accused of timing out
-     * (2026-09-19); whatever really happened to it, saying "timeout" sent the
-     * next reader looking at the clock. */
-    bool tripped;
-} CBMParseBudget;
-
-void cbm_parse_budget_start(CBMParseBudget *budget, uint64_t duration_ns, uint64_t cpu_start,
-                            uint64_t wall_start);
-bool cbm_parse_timeout_callback(TSParseState *state);
-
 #ifdef CBM_ENABLE_TEST_SEAMS
 /* Deterministic RED-repro seam (armed by CBM_TEST_WALL_STALL_ON in
  * cbm_extract_file_ex): when set, the timeout callback reads the WALL clock this
@@ -605,6 +588,15 @@ uint64_t cbm_parse_wall_time_ns(void) {
 }
 
 #ifdef CBM_ENABLE_TEST_SEAMS
+/* Mirror Rust's budget layout for the direct deadline callback test. */
+typedef struct {
+    uint64_t cpu_deadline_ns;
+    uint64_t wall_ceiling_ns;
+    bool tripped;
+} CBMParseBudget;
+
+bool cbm_parse_timeout_callback(TSParseState *state);
+
 bool cbm_parse_timeout_at_for_tests(uint64_t cpu_deadline, uint64_t wall_ceiling, uint64_t cpu,
                                     uint64_t wall, bool *tripped) {
     const uint64_t clocks[] = {cpu, wall};
@@ -619,7 +611,6 @@ bool cbm_parse_timeout_at_for_tests(uint64_t cpu_deadline, uint64_t wall_ceiling
 #endif
 
 // Preserve the parser and scrub its slab-owned state before worker teardown.
-TSParser *cbm_get_thread_parser(const TSLanguage *ts_lang, CBMLanguage lang);
 void cbm_release_thread_parser(void);
 
 TSTree *cbm_parse_preprocessed_source(const TSLanguage *ts_lang, CBMLanguage language,
@@ -3436,9 +3427,6 @@ const char *cbm_swift_retry_source(CBMArena *a, TSTree *tree, const char *source
                                    : source;
 }
 
-TSTree *cbm_swift_retry_conditional_parse(CBMArena *a, TSParser *parser, TSTree *tree,
-                                           const char *source, int source_len, TSParseOptions opts);
-
 /* Initial block for the per-file traversal scratch arena, chosen by measuring
  * arena_grow on a 14k-file TypeScript tree: it fires on one file in 12,000 at
  * both this size and at 1 MB, and on most files at 256 KB, where the two
@@ -3468,9 +3456,6 @@ bool cbm_sql_values_exclusion_on(const char *rel_path) {
 #endif
     return true;
 }
-
-TSTree *cbm_parse_sql_source(TSParser *parser, const char *source, uint32_t length,
-                             TSParseOptions opts);
 
 /* Drop the entries a branch view re-extracted from code outside the
  * conditionals: a definition with a QN the file already has at the same line,
@@ -4110,105 +4095,6 @@ static CBMRawParseRequest cbm_raw_parse_request(CBMArena *arena, const TSLanguag
     };
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-static CBMRawParse cbm_parse_raw_reference(CBMArena *a, const TSLanguage *ts_lang,
-                                            CBMLanguage language, const char *source,
-                                            int source_len, const char *rel_path,
-                                            int64_t timeout_micros) {
-    TSParser *parser = cbm_get_thread_parser(ts_lang, language);
-    if (!parser) {
-        return (CBMRawParse){.error = "parser alloc failed"};
-    }
-    ts_parser_reset(parser);
-    uint64_t t0 = now_ns();
-
-    TSParseOptions opts = {0};
-    CBMParseBudget budget = {0}; // cppcheck-suppress unreadVariable
-    if (timeout_micros > 0) {
-        uint64_t budget_ns = (uint64_t)timeout_micros * USEC_TO_NSEC;
-        // Give a starved parser a CPU budget and keep a generous wall backstop.
-        cbm_parse_budget_start(&budget, budget_ns, cbm_thread_cpu_time_ns(), t0);
-        opts.payload = &budget;
-        opts.progress_callback = cbm_parse_timeout_callback;
-#ifdef CBM_ENABLE_TEST_SEAMS
-        tl_parse_wall_seam_offset_ns = 0;
-        const char *stall_on = getenv("CBM_TEST_WALL_STALL_ON");
-        if (stall_on && stall_on[0] && rel_path && strstr(rel_path, stall_on)) {
-            tl_parse_wall_seam_offset_ns = budget_ns + NSEC_PER_SEC;
-        }
-        const char *timeout_on = getenv("CBM_TEST_PARSE_TIMEOUT_ON");
-        if (timeout_on && rel_path && strcmp(rel_path, timeout_on) == 0) {
-            budget.wall_ceiling_ns = 0;
-        }
-#endif
-    }
-
-    const char *parse_source = source;
-    if (language == CBM_LANG_GRAPHQL) {
-        parse_source = mori_graphql_mask_string_escapes(a, source, source_len);
-        if (parse_source != source) {
-            cbm_log_debug("extract.graphql_parse_input", "implementation", "rust");
-        }
-    }
-    TSTree *tree = language == CBM_LANG_SQL && cbm_sql_values_exclusion_on(rel_path)
-                      ? cbm_parse_sql_source(parser, parse_source, (uint32_t)source_len, opts)
-                      : cbm_parse_source(parser, parse_source, (uint32_t)source_len, opts);
-    if (language == CBM_LANG_SWIFT) {
-        tree = cbm_swift_retry_conditional_parse(a, parser, tree, source, source_len, opts);
-    }
-    uint64_t t1 = now_ns();
-#ifdef CBM_ENABLE_TEST_SEAMS
-    t1 += tl_parse_wall_seam_offset_ns;
-#endif
-    /* Only the budget callback can classify a null tree as a timeout. */
-    const char *error = tree ? NULL : (budget.tripped ? "parse timeout" : "parse failed");
-    return (CBMRawParse){tree, t0, t1, error};
-}
-
-static bool cbm_raw_nodes_match(TSNode old, TSNode new_node) {
-    TSPoint old_start = ts_node_start_point(old), old_end = ts_node_end_point(old);
-    TSPoint new_start = ts_node_start_point(new_node), new_end = ts_node_end_point(new_node);
-    uint32_t count = ts_node_child_count(old);
-    if (ts_node_symbol(old) != ts_node_symbol(new_node) ||
-        ts_node_has_error(old) != ts_node_has_error(new_node) ||
-        ts_node_is_missing(old) != ts_node_is_missing(new_node) ||
-        ts_node_start_byte(old) != ts_node_start_byte(new_node) ||
-        ts_node_end_byte(old) != ts_node_end_byte(new_node) ||
-        old_start.row != new_start.row || old_start.column != new_start.column ||
-        old_end.row != new_end.row || old_end.column != new_end.column ||
-        count != ts_node_child_count(new_node)) {
-        return false;
-    }
-    for (uint32_t i = 0; i < count; i++) {
-        if (!cbm_raw_nodes_match(ts_node_child(old, i), ts_node_child(new_node, i))) {
-            return false;
-        }
-    }
-    return true;
-}
-
-bool cbm_raw_parses_match_for_tests(CBMLanguage language, const char *source, int len,
-                                    const char *path, int64_t timeout, const char *expected_error) {
-    CBMArena arena;
-    cbm_arena_init(&arena);
-    const TSLanguage *grammar = cbm_ts_language(language);
-    CBMRawParse old = cbm_parse_raw_reference(&arena, grammar, language, source, len, path, timeout);
-    CBMRawParseRequest request = cbm_raw_parse_request(&arena, grammar, language, source, len,
-                                                       path, timeout);
-    CBMRawParse new_parse;
-    cbm_parse_raw_file(&request, &new_parse);
-    bool matches = expected_error
-        ? !old.tree && !new_parse.tree && old.error && new_parse.error &&
-              strcmp(old.error, expected_error) == 0 && strcmp(new_parse.error, expected_error) == 0
-        : old.tree && new_parse.tree && !old.error && !new_parse.error &&
-              cbm_raw_nodes_match(ts_tree_root_node(old.tree), ts_tree_root_node(new_parse.tree));
-    ts_tree_delete(old.tree);
-    ts_tree_delete(new_parse.tree);
-    cbm_arena_destroy(&arena);
-    return matches;
-}
-#endif
-
 static CBMFileResult *extract_file_ex_body(const char *source, int source_len, CBMLanguage language,
                                            const char *project, const char *rel_path,
                                            int64_t timeout_micros, const char **extra_defines,
@@ -4343,15 +4229,7 @@ static CBMFileResult *extract_file_ex_body(const char *source, int source_len, C
     CBMRawParseRequest request = cbm_raw_parse_request(a, ts_lang, language, source, source_len,
                                                        rel_path, timeout_micros);
     CBMRawParse parsed;
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (getenv("CBM_TEST_RAW_PARSE_C")) {
-        parsed = cbm_parse_raw_reference(a, ts_lang, language, source, source_len,
-                                         rel_path, timeout_micros);
-    } else
-#endif
-    {
-        cbm_parse_raw_file(&request, &parsed);
-    }
+    cbm_parse_raw_file(&request, &parsed);
     TSTree *tree = parsed.tree;
     uint64_t t0 = parsed.started_ns, t1 = parsed.finished_ns;
     if (!tree) {
