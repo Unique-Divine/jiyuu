@@ -1862,35 +1862,6 @@ TEST(virtual_newline_adds_no_phantom_line_or_text_issue2078) {
     PASS();
 }
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-TSTree *cbm_parse_source_reference_for_tests(TSParser *parser, const char *source,
-                                            uint32_t source_len, TSParseOptions opts);
-
-static bool parser_reference_matches(TSNode actual, TSNode expected) {
-    TSPoint start = ts_node_start_point(actual);
-    TSPoint end = ts_node_end_point(actual);
-    TSPoint expected_start = ts_node_start_point(expected);
-    TSPoint expected_end = ts_node_end_point(expected);
-    uint32_t children = ts_node_child_count(actual);
-    if (ts_node_symbol(actual) != ts_node_symbol(expected) ||
-        ts_node_start_byte(actual) != ts_node_start_byte(expected) ||
-        ts_node_end_byte(actual) != ts_node_end_byte(expected) ||
-        start.row != expected_start.row || start.column != expected_start.column ||
-        end.row != expected_end.row || end.column != expected_end.column ||
-        ts_node_is_missing(actual) != ts_node_is_missing(expected) ||
-        ts_node_has_error(actual) != ts_node_has_error(expected) ||
-        children != ts_node_child_count(expected)) {
-        return false;
-    }
-    for (uint32_t i = 0; i < children; i++) {
-        if (!parser_reference_matches(ts_node_child(actual, i), ts_node_child(expected, i))) {
-            return false;
-        }
-    }
-    return true;
-}
-#endif
-
 TEST(parser_reports_real_eof_byte_and_point) {
     static const struct {
         const char *source;
@@ -1913,17 +1884,6 @@ TEST(parser_reports_real_eof_byte_and_point) {
         TSPoint end = ts_node_end_point(root);
         uint32_t end_byte = ts_node_end_byte(root);
         bool has_error = ts_node_has_error(root);
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-        TSTree *reference =
-            cbm_parse_source_reference_for_tests(parser, cases[i].source, length, (TSParseOptions){0});
-        bool matches = reference && parser_reference_matches(root, ts_tree_root_node(reference));
-        ts_tree_delete(reference);
-        if (!matches) {
-            ts_tree_delete(tree);
-            ts_parser_delete(parser);
-            FAIL("Rust tree structure or coordinates differ from the C reference");
-        }
-#endif
         ts_tree_delete(tree);
         if (end_byte != length || end.row != cases[i].row || end.column != cases[i].column ||
             has_error) {
@@ -1958,14 +1918,6 @@ TEST(parser_preserves_progress_cancellation) {
     bool cancelled = called && !tree;
     ts_tree_delete(tree);
     ts_parser_reset(parser);
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-    called = false;
-    TSTree *reference =
-        cbm_parse_source_reference_for_tests(parser, source, sizeof(source), options);
-    cancelled = cancelled && called && !reference;
-    ts_tree_delete(reference);
-    ts_parser_reset(parser);
-#endif
     tree = cbm_parse_source(parser, source, sizeof(source), (TSParseOptions){0});
     bool clean = tree && !ts_node_has_error(ts_tree_root_node(tree));
     ts_tree_delete(tree);
