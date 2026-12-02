@@ -2854,7 +2854,143 @@ CBMMacroTable *cbm_build_macro_table_from_files(const cbm_file_info_t *files, in
     return mt;
 }
 
-static int run_sequential_pipeline(cbm_pipeline_t *p, cbm_pipeline_ctx_t *ctx,
+typedef struct {
+    cbm_pipeline_t *pipeline;
+    cbm_pipeline_ctx_t *ctx;
+    const cbm_file_info_t *files;
+    int file_count;
+    struct timespec *time;
+    CBMFileResult **cache;
+} cbm_sequential_run_t;
+
+typedef struct {
+    int abort_preserve_db;
+    int not_found;
+    void (*prepare)(cbm_sequential_run_t *);
+    int (*pass)(cbm_sequential_run_t *, int);
+    bool (*cancelled)(cbm_sequential_run_t *);
+    void (*finish)(cbm_sequential_run_t *, int);
+} cbm_sequential_ops_t;
+
+int cbm_rust_sequential_run(cbm_sequential_run_t *run, const cbm_sequential_ops_t *ops);
+
+static void sequential_prepare(cbm_sequential_run_t *run) {
+    cbm_pipeline_ctx_t *ctx = run->ctx;
+    const cbm_file_info_t *files = run->files;
+    int file_count = run->file_count;
+    cbm_log_info("pipeline.mode", "mode", "sequential", "files", itoa_buf(file_count));
+
+    /* Build package map from manifest files (sequential: read manifests directly).
+     * Use the repo-walking variant so manifests filtered out by the main
+     * discoverer (package.json, composer.json) still feed pkgmap and let
+     * workspace imports like `@my/pkg` resolve to their target Module. */
+    cbm_pipeline_set_pkgmap(cbm_pkgmap_build_from_repo(ctx->repo_path, files, file_count,
+                                                       ctx->project_name, ctx->excluded_dirs,
+                                                       ctx->excluded_count));
+
+    run->cache = (CBMFileResult **)calloc(file_count, sizeof(CBMFileResult *));
+    if (run->cache) {
+        ctx->result_cache = run->cache;
+    }
+
+    /* ObjectScript: build the $$$macro table from .inc include files so that
+     * pass_calls can resolve macro-mediated dispatch. NULL when not present. */
+    CBMMacroTable *mt = cbm_build_macro_table_from_files(files, file_count, ctx->repo_path);
+    if (mt) {
+        ctx->macro_table = mt;
+    }
+}
+
+static int sequential_pass(cbm_sequential_run_t *run, int phase) {
+    typedef int (*pass_fn)(cbm_pipeline_ctx_t *, const cbm_file_info_t *, int);
+    /* These indices match SequentialPass in sequential_driver.rs. */
+    static const struct {
+        pass_fn fn;
+        const char *name;
+    } passes[] = {
+        {cbm_pipeline_pass_definitions, "definitions"}, {cbm_pipeline_pass_k8s, "k8s"},
+        {seq_pass_lsp_cross_dispatch, "lsp_cross"},     {cbm_pipeline_pass_calls, "calls"},
+        {cbm_pipeline_pass_usages, "usages"},           {cbm_pipeline_pass_semantic, "semantic"},
+        {cbm_pipeline_pass_doc_links, "doc_links"},
+    };
+    cbm_clock_gettime(CLOCK_MONOTONIC, run->time);
+    int rc = passes[phase].fn(run->ctx, run->files, run->file_count);
+    if (rc != CBM_PIPELINE_ABORT_PRESERVE_DB && atomic_load(&run->ctx->test_declarations_failed)) {
+        rc = CBM_PIPELINE_ABORT_PRESERVE_DB;
+    }
+    cbm_log_info("pass.timing", "pass", passes[phase].name, "elapsed_ms",
+                 itoa_buf((int)elapsed_ms(*run->time)));
+    pipeline_phase_mark(passes[phase].name);
+    return rc;
+}
+
+static bool sequential_cancelled(cbm_sequential_run_t *run) {
+    return check_cancel(run->pipeline);
+}
+
+static void sequential_finish(cbm_sequential_run_t *run, int rc) {
+    cbm_pipeline_t *p = run->pipeline;
+    cbm_pipeline_ctx_t *ctx = run->ctx;
+    const cbm_file_info_t *files = run->files;
+    int file_count = run->file_count;
+    CBMFileResult **seq_cache = run->cache;
+    /* Consume infra bindings (YAML/HCL topic/queue/scheduler → endpoint) so
+     * INFRA_MAPS edges also form on the sequential path, not just the parallel
+     * one. process_one_infra_binding self-creates the topic Route node when no
+     * code-side dispatch created it (e.g. a standalone scheduler manifest). */
+    if (seq_cache && rc == 0) {
+        cbm_pipeline_extract_infra_routes(ctx, p->gbuf, files, seq_cache, file_count);
+        cbm_pipeline_process_infra_bindings(ctx, p->gbuf, files, seq_cache, file_count);
+    }
+    if (seq_cache) {
+        for (int i = 0; i < file_count; i++) {
+            if (seq_cache[i]) {
+                cbm_free_result(seq_cache[i]);
+            }
+        }
+        free(seq_cache);
+        ctx->result_cache = NULL;
+    }
+    /* Release the lsp_cross pass's shared registries only now: resolved_calls
+     * borrowed registry-owned strings that the calls pass read above. The
+     * module-QN strings the registries borrow (parked on the ctx by the pass
+     * for exactly this lifetime) go with them. */
+    if (ctx->seq_cross_arena_live) {
+        cbm_arena_destroy(&ctx->seq_cross_arena);
+        ctx->seq_cross_arena_live = false;
+    }
+    if (ctx->seq_cross_def_modules) {
+        for (int i = 0; i < ctx->seq_cross_def_module_count; i++) {
+            free(ctx->seq_cross_def_modules[i]);
+        }
+        free(ctx->seq_cross_def_modules);
+        ctx->seq_cross_def_modules = NULL;
+        ctx->seq_cross_def_module_count = 0;
+    }
+    /* Destroy this thread's TLS parser: the sequential path parses on the
+     * CALLING thread (usually main), and a parser left alive here was
+     * allocated in the current tree-sitter allocator epoch. A later
+     * parallel run switches the global ts allocator to the slab
+     * (cbm_slab_install); destroying the stale parser then frees
+     * mimalloc-epoch memory through slab_free -> plain free() and libmalloc
+     * aborts — the #773 second-index SIGABRT. */
+    cbm_destroy_thread_parser();
+    /* ObjectScript: free the macro / return-type tables built for this run. */
+    if (ctx->macro_table) {
+        cbm_macro_table_free((CBMMacroTable *)ctx->macro_table);
+        ctx->macro_table = NULL;
+    }
+    if (ctx->return_type_table) {
+        for (int i = 0; i < ctx->return_type_table->count; i++) {
+            free((void *)ctx->return_type_table->entries[i].return_type);
+        }
+        free((void *)ctx->return_type_table);
+        ctx->return_type_table = NULL;
+    }
+}
+
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+static int run_sequential_pipeline_c(cbm_pipeline_t *p, cbm_pipeline_ctx_t *ctx,
                                    const cbm_file_info_t *files, int file_count,
                                    struct timespec *t) {
     cbm_log_info("pipeline.mode", "mode", "sequential", "files", itoa_buf(file_count));
@@ -2964,6 +3100,33 @@ static int run_sequential_pipeline(cbm_pipeline_t *p, cbm_pipeline_ctx_t *ctx,
         ctx->return_type_table = NULL;
     }
     return rc;
+}
+#endif
+
+static int run_sequential_pipeline(cbm_pipeline_t *p, cbm_pipeline_ctx_t *ctx,
+                                   const cbm_file_info_t *files, int file_count,
+                                   struct timespec *t) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (getenv("CBM_TEST_SEQUENTIAL_C")) {
+        return run_sequential_pipeline_c(p, ctx, files, file_count, t);
+    }
+#endif
+    static const cbm_sequential_ops_t ops = {
+        .abort_preserve_db = CBM_PIPELINE_ABORT_PRESERVE_DB,
+        .not_found = CBM_NOT_FOUND,
+        .prepare = sequential_prepare,
+        .pass = sequential_pass,
+        .cancelled = sequential_cancelled,
+        .finish = sequential_finish,
+    };
+    cbm_sequential_run_t run = {
+        .pipeline = p,
+        .ctx = ctx,
+        .files = files,
+        .file_count = file_count,
+        .time = t,
+    };
+    return cbm_rust_sequential_run(&run, &ops);
 }
 
 /* Run the parallel pipeline path: extract, registry, resolve, infra, k8s. */
