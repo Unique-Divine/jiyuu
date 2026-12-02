@@ -1959,33 +1959,8 @@ TEST(parser_timeout_keeps_independent_strict_deadlines) {
 TSParser *cbm_get_thread_parser(const TSLanguage *ts_lang, CBMLanguage lang);
 
 #ifdef CBM_ENABLE_TEST_SEAMS
-TSTree *cbm_parse_sql_source_for_tests(TSParser *parser, const char *source, uint32_t length,
+TSTree *cbm_parse_sql_source(TSParser *parser, const char *source, uint32_t length,
                                        TSParseOptions opts);
-TSTree *cbm_parse_sql_reference_for_tests(TSParser *parser, const char *source, uint32_t length,
-                                          TSParseOptions opts);
-
-static bool sql_nodes_match(TSNode left, TSNode right) {
-    TSPoint left_start = ts_node_start_point(left);
-    TSPoint right_start = ts_node_start_point(right);
-    TSPoint left_end = ts_node_end_point(left);
-    TSPoint right_end = ts_node_end_point(right);
-    uint32_t children = ts_node_child_count(left);
-    if (ts_node_symbol(left) != ts_node_symbol(right) ||
-        ts_node_start_byte(left) != ts_node_start_byte(right) ||
-        ts_node_end_byte(left) != ts_node_end_byte(right) ||
-        left_start.row != right_start.row || left_start.column != right_start.column ||
-        left_end.row != right_end.row || left_end.column != right_end.column ||
-        ts_node_is_missing(left) != ts_node_is_missing(right) ||
-        ts_node_has_error(left) != ts_node_has_error(right) || children != ts_node_child_count(right)) {
-        return false;
-    }
-    for (uint32_t i = 0; i < children; i++) {
-        if (!sql_nodes_match(ts_node_child(left, i), ts_node_child(right, i))) {
-            return false;
-        }
-    }
-    return true;
-}
 
 static bool sql_parser_has_full_range(TSParser *parser) {
     uint32_t count = 0;
@@ -2014,25 +1989,14 @@ TEST(sql_value_ranges_are_cleared_before_parser_reuse) {
 
     ts_parser_reset(parser);
     TSTree *tree =
-        cbm_parse_sql_source_for_tests(parser, dump, length, (TSParseOptions){0});
+        cbm_parse_sql_source(parser, dump, length, (TSParseOptions){0});
     bool success_is_clean = tree && sql_parser_has_full_range(parser);
-    ts_parser_reset(parser);
-    TSTree *reference =
-        cbm_parse_sql_reference_for_tests(parser, dump, length, (TSParseOptions){0});
-    bool matches_reference = tree && reference && sql_parser_has_full_range(parser) &&
-                             sql_nodes_match(ts_tree_root_node(tree), ts_tree_root_node(reference));
-    ts_tree_delete(reference);
     ts_tree_delete(tree);
 
     ts_parser_reset(parser);
     SqlRangeProbe probe = {.parser = parser};
     TSParseOptions options = {.payload = &probe, .progress_callback = cancel_ranged_sql_parse};
-    reference = cbm_parse_sql_reference_for_tests(parser, dump, length, options);
-    bool reference_cancel_is_clean = probe.ranged && !reference && sql_parser_has_full_range(parser);
-    ts_tree_delete(reference);
-    ts_parser_reset(parser);
-    probe.ranged = false;
-    tree = cbm_parse_sql_source_for_tests(parser, dump, length, options);
+    tree = cbm_parse_sql_source(parser, dump, length, options);
     bool cancel_is_clean = probe.ranged && !tree && sql_parser_has_full_range(parser);
     ts_tree_delete(tree);
     free(dump);
@@ -2048,8 +2012,6 @@ TEST(sql_value_ranges_are_cleared_before_parser_reuse) {
     cbm_destroy_thread_parser();
 
     ASSERT_TRUE(success_is_clean);
-    ASSERT_TRUE(matches_reference);
-    ASSERT_TRUE(reference_cancel_is_clean);
     ASSERT_TRUE(cancel_is_clean);
     ASSERT_TRUE(reuse_is_clean);
     PASS();

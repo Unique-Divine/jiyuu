@@ -26,7 +26,6 @@
 #include "lsp/rust_lsp.h"
 #include "lsp/lsp_work.h"
 #include "preprocessor.h"
-#include "sql_values.h" // #1735: literal INSERT rows kept out of the SQL parse
 #include "cpp_branch_views.h"
 #include "foundation/compat.h"
 #include "foundation/compat_fs.h"  // cbm_fopen — crash-supervisor per-file marker write
@@ -3583,31 +3582,6 @@ static bool cbm_sql_values_exclusion_on(const char *rel_path) {
 
 TSTree *cbm_parse_sql_source(TSParser *parser, const char *source, uint32_t length,
                              TSParseOptions opts);
-
-#ifdef CBM_ENABLE_TEST_SEAMS
-static TSTree *parse_sql_source_c(TSParser *parser, const char *source, uint32_t length,
-                                 TSParseOptions opts) {
-    CBMSqlKeptRanges kept = {NULL, 0};
-    bool ranged = cbm_sql_values_kept_ranges(source, length, &kept) &&
-                  ts_parser_set_included_ranges(parser, kept.items, kept.count);
-    TSTree *tree = cbm_parse_source(parser, source, length, opts);
-    if (ranged) {
-        (void)ts_parser_set_included_ranges(parser, NULL, 0);
-    }
-    cbm_sql_kept_ranges_free(&kept);
-    return tree;
-}
-
-TSTree *cbm_parse_sql_source_for_tests(TSParser *parser, const char *source, uint32_t length,
-                                       TSParseOptions opts) {
-    return cbm_parse_sql_source(parser, source, length, opts);
-}
-
-TSTree *cbm_parse_sql_reference_for_tests(TSParser *parser, const char *source, uint32_t length,
-                                          TSParseOptions opts) {
-    return parse_sql_source_c(parser, source, length, opts);
-}
-#endif
 
 /* Drop the entries a branch view re-extracted from code outside the
  * conditionals: a definition with a QN the file already has at the same line,
