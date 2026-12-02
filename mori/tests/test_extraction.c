@@ -12451,37 +12451,51 @@ TEST(extract_c_keyword_is_never_a_function_name_c1) {
  * The first-branch projection restores it (curl ossl_connect_step2,
  * Curl_ossl_ctx_init, mbed_configure_ssl, ...: all 11 curl misses). */
 TEST(extract_c_function_lost_to_split_branches_restored_c1) {
-    CBMFileResult *r = extract("#ifdef USE_OPENSSL\n"
-                               "static int ossl_step(int lib, int reason)\n"
-                               "{\n"
-                               "  int result = 0;\n"
-                               "  if(lib == 1) {\n"
-                               "    result = 1;\n"
-                               "  }\n"
-                               "  else if((lib == 2) &&\n"
-                               "#ifndef HAVE_BORINGSSL_LIKE\n"
-                               "          (reason == 3)) {\n"
-                               "#else\n"
-                               "          (reason == 4)) {\n"
-                               "#endif\n"
-                               "    result = trace_retry(reason);\n"
-                               "  }\n"
-                               "  return result;\n"
-                               "}\n"
-                               "\n"
-                               "int ossl_after(void)\n"
-                               "{\n"
-                               "  return ossl_step(1, 2);\n"
-                               "}\n"
-                               "#endif\n",
-                               CBM_LANG_C, "p", "openssl.c");
+    static const char source[] = "#ifdef USE_OPENSSL\n"
+                                 "static int ossl_step(int lib, int reason)\n"
+                                 "{\n"
+                                 "  int result = 0;\n"
+                                 "  if(lib == 1) {\n"
+                                 "    result = 1;\n"
+                                 "  }\n"
+                                 "  else if((lib == 2) &&\n"
+                                 "#ifndef HAVE_BORINGSSL_LIKE\n"
+                                 "          (reason == 3)) {\n"
+                                 "#else\n"
+                                 "          (reason == 4)) {\n"
+                                 "#endif\n"
+                                 "    result = trace_retry(reason);\n"
+                                 "  }\n"
+                                 "  return result;\n"
+                                 "}\n"
+                                 "\n"
+                                 "int ossl_after(void)\n"
+                                 "{\n"
+                                 "  return ossl_step(1, 2);\n"
+                                 "}\n"
+                                 "#endif\n";
+    CBMFileResult *r = extract(source, CBM_LANG_C, "p", "openssl.c");
     ASSERT_NOT_NULL(r);
-    const CBMDefinition *step = c1_def(r, "Function", "ossl_step");
-    ASSERT_NOT_NULL(step);
-    ASSERT_EQ((int)step->start_line, 2);
-    ASSERT_EQ((int)step->end_line, 17);
-    ASSERT_EQ(count_defs_named(r, "Function", "ossl_after"), 1);
+    const char *names[] = {"ossl_step", "ossl_after"};
+    const uint32_t starts[] = {2, 19};
+    const uint32_t ends[] = {17, 22};
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        const CBMDefinition *def = c1_def(r, "Function", names[i]);
+        ASSERT_NOT_NULL(def);
+        ASSERT_EQ(def->start_line, starts[i]);
+        ASSERT_EQ(def->end_line, ends[i]);
+        ASSERT_EQ(count_defs_named(r, "Function", names[i]), 1);
+    }
     cbm_free_result(r);
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+    ASSERT_EQ(cbm_setenv("CBM_TEST_SKIP_CPP_PROJECTION", "1", 1), 0);
+    r = extract(source, CBM_LANG_C, "p", "openssl.c");
+    cbm_unsetenv("CBM_TEST_SKIP_CPP_PROJECTION");
+    ASSERT_NOT_NULL(r);
+    ASSERT_FALSE(has_def(r, "Function", "ossl_step"));
+    cbm_free_result(r);
+#endif
     PASS();
 }
 

@@ -3257,6 +3257,12 @@ enum { CBM_PROJ_MIN_ERROR_LINES = 20 };
  * name is on its first raw line, and whose span has definition syntax (the
  * #961 gates). Everything else the projected walk produced is discarded. */
 static void cbm_rescue_defs_from_projection(CBMExtractCtx *raw_ctx, const TSLanguage *ts_lang) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    /* Check what this pass alone adds after raw and preprocessed extraction. */
+    if (getenv("CBM_TEST_SKIP_CPP_PROJECTION")) {
+        return;
+    }
+#endif
     CBMFileResult *result = raw_ctx->result;
     if (!ts_node_has_error(raw_ctx->root)) {
         return;
