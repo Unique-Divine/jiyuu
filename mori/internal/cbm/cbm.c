@@ -597,48 +597,6 @@ static bool cbm_timeout_cb(TSParseState *state) {
 TSParser *cbm_get_thread_parser(const TSLanguage *ts_lang, CBMLanguage lang);
 void cbm_release_thread_parser(void);
 
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-// --- Thread-local parser pool ---
-// TSParser is not thread-safe, but can be reused across files on the same thread.
-// We keep one parser per thread, and just switch language as needed.
-// This avoids ~70K ts_parser_new()/ts_parser_delete() cycles on large repos.
-
-static CBM_TLS TSParser *tl_parser = NULL;
-static CBM_TLS CBMLanguage tl_parser_lang = CBM_LANG_COUNT; // invalid sentinel
-
-// Get or create a thread-local parser configured for the given language.
-static TSParser *get_thread_parser_reference(const TSLanguage *ts_lang, CBMLanguage lang) {
-    if (!tl_parser) {
-        tl_parser = ts_parser_new();
-        if (!tl_parser) {
-            return NULL;
-        }
-        tl_parser_lang = CBM_LANG_COUNT;
-    }
-    if (tl_parser_lang != lang) {
-        ts_parser_set_language(tl_parser, ts_lang);
-        tl_parser_lang = lang;
-    }
-    return tl_parser;
-}
-
-TSParser *cbm_thread_parser_for_tests(const TSLanguage *ts_lang, CBMLanguage lang) {
-    return cbm_get_thread_parser(ts_lang, lang);
-}
-
-TSParser *cbm_thread_parser_reference_for_tests(const TSLanguage *ts_lang, CBMLanguage lang) {
-    return get_thread_parser_reference(ts_lang, lang);
-}
-
-void cbm_destroy_thread_parser_reference_for_tests(void) {
-    if (tl_parser) {
-        ts_parser_delete(tl_parser);
-        tl_parser = NULL;
-        tl_parser_lang = CBM_LANG_COUNT;
-    }
-}
-#endif
-
 // --- Allocator binding (defense-in-depth, #424) ---
 
 /* Bind tree-sitter and sqlite3 to mimalloc explicitly so a correct
