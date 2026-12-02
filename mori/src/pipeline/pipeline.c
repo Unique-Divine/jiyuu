@@ -14,7 +14,7 @@
 
 #include "foundation/constants.h"
 
-enum { CBM_DIR_PERMS = 0755, PL_RING = 4, PL_RING_MASK = 3, PL_SEQ_PASSES = 7 };
+enum { CBM_DIR_PERMS = 0755, PL_RING = 4, PL_RING_MASK = 3 };
 #define PL_NSEC_PER_SEC 1000000000LL
 #include "pipeline/pipeline.h"
 #include "pipeline/artifact.h"
@@ -2854,9 +2854,30 @@ CBMMacroTable *cbm_build_macro_table_from_files(const cbm_file_info_t *files, in
     return mt;
 }
 
-static int run_sequential_pipeline(cbm_pipeline_t *p, cbm_pipeline_ctx_t *ctx,
-                                   const cbm_file_info_t *files, int file_count,
-                                   struct timespec *t) {
+typedef struct {
+    cbm_pipeline_t *pipeline;
+    cbm_pipeline_ctx_t *ctx;
+    const cbm_file_info_t *files;
+    int file_count;
+    struct timespec *time;
+    CBMFileResult **cache;
+} cbm_sequential_run_t;
+
+typedef struct {
+    int abort_preserve_db;
+    int not_found;
+    void (*prepare)(cbm_sequential_run_t *);
+    int (*pass)(cbm_sequential_run_t *, int);
+    bool (*cancelled)(cbm_sequential_run_t *);
+    void (*finish)(cbm_sequential_run_t *, int);
+} cbm_sequential_ops_t;
+
+int cbm_rust_sequential_run(cbm_sequential_run_t *run, const cbm_sequential_ops_t *ops);
+
+static void sequential_prepare(cbm_sequential_run_t *run) {
+    cbm_pipeline_ctx_t *ctx = run->ctx;
+    const cbm_file_info_t *files = run->files;
+    int file_count = run->file_count;
     cbm_log_info("pipeline.mode", "mode", "sequential", "files", itoa_buf(file_count));
 
     /* Build package map from manifest files (sequential: read manifests directly).
@@ -2867,9 +2888,9 @@ static int run_sequential_pipeline(cbm_pipeline_t *p, cbm_pipeline_ctx_t *ctx,
                                                        ctx->project_name, ctx->excluded_dirs,
                                                        ctx->excluded_count));
 
-    CBMFileResult **seq_cache = (CBMFileResult **)calloc(file_count, sizeof(CBMFileResult *));
-    if (seq_cache) {
-        ctx->result_cache = seq_cache;
+    run->cache = (CBMFileResult **)calloc(file_count, sizeof(CBMFileResult *));
+    if (run->cache) {
+        ctx->result_cache = run->cache;
     }
 
     /* ObjectScript: build the $$$macro table from .inc include files so that
@@ -2878,38 +2899,41 @@ static int run_sequential_pipeline(cbm_pipeline_t *p, cbm_pipeline_ctx_t *ctx,
     if (mt) {
         ctx->macro_table = mt;
     }
-    typedef int (*seq_pass_fn)(cbm_pipeline_ctx_t *, const cbm_file_info_t *, int);
+}
+
+static int sequential_pass(cbm_sequential_run_t *run, int phase) {
+    typedef int (*pass_fn)(cbm_pipeline_ctx_t *, const cbm_file_info_t *, int);
+    /* These indices match SequentialPass in sequential_driver.rs. */
     static const struct {
-        seq_pass_fn fn;
+        pass_fn fn;
         const char *name;
-        bool ignore_err;
-    } seq_passes[] = {
-        {cbm_pipeline_pass_definitions, "definitions", false},
-        {cbm_pipeline_pass_k8s, "k8s", true},
-        {seq_pass_lsp_cross_dispatch, "lsp_cross", true},
-        {cbm_pipeline_pass_calls, "calls", false},
-        {cbm_pipeline_pass_usages, "usages", false},
-        {cbm_pipeline_pass_semantic, "semantic", false},
-        /* doc-comment references: a failure is recorded for publication
-         * (doc_links.status), never a failed index */
-        {cbm_pipeline_pass_doc_links, "doc_links", true},
+    } passes[] = {
+        {cbm_pipeline_pass_definitions, "definitions"}, {cbm_pipeline_pass_k8s, "k8s"},
+        {seq_pass_lsp_cross_dispatch, "lsp_cross"},     {cbm_pipeline_pass_calls, "calls"},
+        {cbm_pipeline_pass_usages, "usages"},           {cbm_pipeline_pass_semantic, "semantic"},
+        {cbm_pipeline_pass_doc_links, "doc_links"},
     };
-    int rc = 0;
-    for (int si = 0; si < PL_SEQ_PASSES && rc == 0; si++) {
-        cbm_clock_gettime(CLOCK_MONOTONIC, t);
-        int pr = seq_passes[si].fn(ctx, files, file_count);
-        if (pr == CBM_PIPELINE_ABORT_PRESERVE_DB || atomic_load(&ctx->test_declarations_failed)) {
-            rc = CBM_PIPELINE_ABORT_PRESERVE_DB;
-        } else if (pr != 0 && !seq_passes[si].ignore_err) {
-            rc = pr;
-        }
-        cbm_log_info("pass.timing", "pass", seq_passes[si].name, "elapsed_ms",
-                     itoa_buf((int)elapsed_ms(*t)));
-        pipeline_phase_mark(seq_passes[si].name);
-        if (rc != CBM_PIPELINE_ABORT_PRESERVE_DB && check_cancel(p)) {
-            rc = CBM_NOT_FOUND;
-        }
+    cbm_clock_gettime(CLOCK_MONOTONIC, run->time);
+    int rc = passes[phase].fn(run->ctx, run->files, run->file_count);
+    if (rc != CBM_PIPELINE_ABORT_PRESERVE_DB && atomic_load(&run->ctx->test_declarations_failed)) {
+        rc = CBM_PIPELINE_ABORT_PRESERVE_DB;
     }
+    cbm_log_info("pass.timing", "pass", passes[phase].name, "elapsed_ms",
+                 itoa_buf((int)elapsed_ms(*run->time)));
+    pipeline_phase_mark(passes[phase].name);
+    return rc;
+}
+
+static bool sequential_cancelled(cbm_sequential_run_t *run) {
+    return check_cancel(run->pipeline);
+}
+
+static void sequential_finish(cbm_sequential_run_t *run, int rc) {
+    cbm_pipeline_t *p = run->pipeline;
+    cbm_pipeline_ctx_t *ctx = run->ctx;
+    const cbm_file_info_t *files = run->files;
+    int file_count = run->file_count;
+    CBMFileResult **seq_cache = run->cache;
     /* Consume infra bindings (YAML/HCL topic/queue/scheduler → endpoint) so
      * INFRA_MAPS edges also form on the sequential path, not just the parallel
      * one. process_one_infra_binding self-creates the topic Route node when no
@@ -2963,7 +2987,27 @@ static int run_sequential_pipeline(cbm_pipeline_t *p, cbm_pipeline_ctx_t *ctx,
         free((void *)ctx->return_type_table);
         ctx->return_type_table = NULL;
     }
-    return rc;
+}
+
+static int run_sequential_pipeline(cbm_pipeline_t *p, cbm_pipeline_ctx_t *ctx,
+                                   const cbm_file_info_t *files, int file_count,
+                                   struct timespec *t) {
+    static const cbm_sequential_ops_t ops = {
+        .abort_preserve_db = CBM_PIPELINE_ABORT_PRESERVE_DB,
+        .not_found = CBM_NOT_FOUND,
+        .prepare = sequential_prepare,
+        .pass = sequential_pass,
+        .cancelled = sequential_cancelled,
+        .finish = sequential_finish,
+    };
+    cbm_sequential_run_t run = {
+        .pipeline = p,
+        .ctx = ctx,
+        .files = files,
+        .file_count = file_count,
+        .time = t,
+    };
+    return cbm_rust_sequential_run(&run, &ops);
 }
 
 /* Run the parallel pipeline path: extract, registry, resolve, infra, k8s. */

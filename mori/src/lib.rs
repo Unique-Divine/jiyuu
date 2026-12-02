@@ -1300,6 +1300,9 @@ mod full_build_driver;
 #[path = "pipeline/incremental_execute.rs"]
 mod incremental_execute;
 #[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/sequential_driver.rs"]
+mod sequential_driver;
+#[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/source_publish.rs"]
 mod source_publish;
 #[cfg(any(feature = "native-engine-abi", test))]
