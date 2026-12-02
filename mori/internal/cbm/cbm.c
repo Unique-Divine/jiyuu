@@ -618,6 +618,10 @@ bool cbm_parse_timeout_at_for_tests(uint64_t cpu_deadline, uint64_t wall_ceiling
 TSParser *cbm_get_thread_parser(const TSLanguage *ts_lang, CBMLanguage lang);
 void cbm_release_thread_parser(void);
 
+TSTree *cbm_parse_preprocessed_source(const TSLanguage *ts_lang, CBMLanguage language,
+                                      const char *expanded, uint32_t length);
+
+#ifdef CBM_ENABLE_TEST_SEAMS
 static TSTree *parse_preprocessed_tree_c(const TSLanguage *ts_lang, CBMLanguage language,
                                         const char *expanded, uint32_t length) {
     TSParser *parser = cbm_get_thread_parser(ts_lang, language);
@@ -628,9 +632,13 @@ static TSTree *parse_preprocessed_tree_c(const TSLanguage *ts_lang, CBMLanguage 
     return ts_parser_parse_string(parser, NULL, expanded, length);
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
 TSTree *cbm_parse_preprocessed_for_tests(const TSLanguage *ts_lang, CBMLanguage language,
                                         const char *expanded, uint32_t length) {
+    return cbm_parse_preprocessed_source(ts_lang, language, expanded, length);
+}
+
+TSTree *cbm_parse_preprocessed_reference_for_tests(const TSLanguage *ts_lang, CBMLanguage language,
+                                                  const char *expanded, uint32_t length) {
     return parse_preprocessed_tree_c(ts_lang, language, expanded, length);
 }
 #endif
@@ -4572,7 +4580,7 @@ static CBMFileResult *extract_file_ex_body(const char *source, int source_len, C
             int resolved_before = result->resolved_calls.count;
 
             TSTree *pp_tree =
-                parse_preprocessed_tree_c(ts_lang, language, expanded, (uint32_t)expanded_len);
+                cbm_parse_preprocessed_source(ts_lang, language, expanded, (uint32_t)expanded_len);
             if (pp_tree) {
                 TSNode pp_root = ts_tree_root_node(pp_tree);
 

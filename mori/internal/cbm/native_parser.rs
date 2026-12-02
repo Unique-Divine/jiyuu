@@ -232,6 +232,30 @@ pub(crate) unsafe extern "C" fn cbm_get_thread_parser(
     })
 }
 
+/// Parse expanded C-family bytes with a fresh tree on the existing thread parser.
+///
+/// # Safety
+///
+/// `grammar` must be the live grammar for `language_id`, and `expanded`
+/// must stay readable for `len` bytes until the parse returns.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn cbm_parse_preprocessed_source(
+    grammar: *const RawLanguage,
+    language_id: c_int,
+    expanded: *const c_char,
+    len: u32,
+) -> *mut RawTree {
+    // SAFETY: The inputs are live and this thread owns the acquired parser.
+    unsafe {
+        let parser = cbm_get_thread_parser(grammar, language_id);
+        if parser.is_null() {
+            return ptr::null_mut();
+        }
+        ts_parser_reset(parser);
+        ts_parser_parse_string(parser, ptr::null(), expanded, len)
+    }
+}
+
 /// Release parser-owned subtrees before releasing the thread's slab chunks.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn cbm_reset_thread_parser() {

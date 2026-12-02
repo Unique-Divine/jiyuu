@@ -1961,6 +1961,31 @@ TSParser *cbm_get_thread_parser(const TSLanguage *ts_lang, CBMLanguage lang);
 #ifdef CBM_ENABLE_TEST_SEAMS
 TSTree *cbm_parse_preprocessed_for_tests(const TSLanguage *ts_lang, CBMLanguage language,
                                         const char *expanded, uint32_t length);
+TSTree *cbm_parse_preprocessed_reference_for_tests(const TSLanguage *ts_lang, CBMLanguage language,
+                                                  const char *expanded, uint32_t length);
+
+static bool preprocessed_trees_match(TSNode left, TSNode right) {
+    TSPoint left_start = ts_node_start_point(left);
+    TSPoint right_start = ts_node_start_point(right);
+    TSPoint left_end = ts_node_end_point(left);
+    TSPoint right_end = ts_node_end_point(right);
+    uint32_t count = ts_node_child_count(left);
+    if (ts_node_symbol(left) != ts_node_symbol(right) ||
+        ts_node_start_byte(left) != ts_node_start_byte(right) ||
+        ts_node_end_byte(left) != ts_node_end_byte(right) ||
+        left_start.row != right_start.row || left_start.column != right_start.column ||
+        left_end.row != right_end.row || left_end.column != right_end.column ||
+        ts_node_is_missing(left) != ts_node_is_missing(right) ||
+        ts_node_has_error(left) != ts_node_has_error(right) || count != ts_node_child_count(right)) {
+        return false;
+    }
+    for (uint32_t i = 0; i < count; i++) {
+        if (!preprocessed_trees_match(ts_node_child(left, i), ts_node_child(right, i))) {
+            return false;
+        }
+    }
+    return true;
+}
 
 static TSTree *parse_after_cancelled_source(
     TSTree *(*parse)(const TSLanguage *, CBMLanguage, const char *, uint32_t),
@@ -1997,6 +2022,11 @@ TEST(preprocessed_parser_starts_fresh_for_each_c_family_grammar) {
         uint32_t length = (uint32_t)strlen(cases[i].expanded);
         TSTree *tree = parse_after_cancelled_source(cbm_parse_preprocessed_for_tests,
                                                     cases[i].language, cases[i].expanded, length);
+        TSTree *reference = parse_after_cancelled_source(
+            cbm_parse_preprocessed_reference_for_tests, cases[i].language, cases[i].expanded, length);
+        bool matches = tree && reference &&
+                       preprocessed_trees_match(ts_tree_root_node(tree), ts_tree_root_node(reference));
+        ts_tree_delete(reference);
         bool valid = false;
         if (tree) {
             TSNode root = ts_tree_root_node(tree);
@@ -2006,6 +2036,7 @@ TEST(preprocessed_parser_starts_fresh_for_each_c_family_grammar) {
             ts_tree_delete(tree);
         }
         cbm_destroy_thread_parser();
+        ASSERT_TRUE(matches);
         ASSERT_TRUE(valid);
     }
     PASS();
