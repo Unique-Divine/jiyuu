@@ -601,42 +601,16 @@ uint64_t cbm_parse_wall_time_ns(void) {
 }
 
 #ifdef CBM_ENABLE_TEST_SEAMS
-static bool cbm_parse_timeout_at(CBMParseBudget *budget, uint64_t cpu, uint64_t wall) {
-    bool over = cpu > budget->cpu_deadline_ns || wall > budget->wall_ceiling_ns;
-    if (over) {
-        budget->tripped = true;
-    }
-    return over;
-}
-
 bool cbm_parse_timeout_at_for_tests(uint64_t cpu_deadline, uint64_t wall_ceiling, uint64_t cpu,
                                     uint64_t wall, bool *tripped) {
+    const uint64_t clocks[] = {cpu, wall};
     CBMParseBudget budget = {cpu_deadline, wall_ceiling, *tripped};
-    bool over = cbm_parse_timeout_at(&budget, cpu, wall);
+    TSParseState state = {.payload = &budget};
+    tl_parse_test_clocks = clocks;
+    bool over = cbm_parse_timeout_callback(&state);
+    tl_parse_test_clocks = NULL;
     *tripped = budget.tripped;
     return over;
-}
-
-/* tree-sitter's TSProgressCallback mandates a non-const TSParseState*; a const
- * parameter here would not match the opts.progress_callback assignment below. */
-// cppcheck-suppress constParameterCallback
-static bool cbm_timeout_cb(TSParseState *state) {
-    CBMParseBudget *budget = (CBMParseBudget *)state->payload;
-    uint64_t wall = cbm_parse_wall_time_ns();
-    return cbm_parse_timeout_at(budget, cbm_parse_cpu_time_ns(), wall);
-}
-
-bool cbm_parse_timeout_matches_for_tests(uint64_t cpu, uint64_t wall, bool initial_tripped) {
-    const uint64_t clocks[] = {cpu, wall};
-    CBMParseBudget c = {10, 100, initial_tripped};
-    CBMParseBudget rust = c;
-    TSParseState state = {.payload = &c};
-    tl_parse_test_clocks = clocks;
-    bool c_over = cbm_timeout_cb(&state);
-    state.payload = &rust;
-    bool rust_over = cbm_parse_timeout_callback(&state);
-    tl_parse_test_clocks = NULL;
-    return c_over == rust_over && c.tripped == rust.tripped;
 }
 #endif
 

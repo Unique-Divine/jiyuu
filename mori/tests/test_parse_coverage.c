@@ -1930,7 +1930,6 @@ TEST(parser_preserves_progress_cancellation) {
 #ifdef CBM_ENABLE_TEST_SEAMS
 bool cbm_parse_timeout_at_for_tests(uint64_t cpu_deadline, uint64_t wall_ceiling, uint64_t cpu,
                                     uint64_t wall, bool *tripped);
-bool cbm_parse_timeout_matches_for_tests(uint64_t cpu, uint64_t wall, bool initial_tripped);
 
 TEST(parser_timeout_keeps_independent_strict_deadlines) {
     static const struct {
@@ -1949,12 +1948,10 @@ TEST(parser_timeout_keeps_independent_strict_deadlines) {
         bool over = cbm_parse_timeout_at_for_tests(10, 100, cases[i].cpu, cases[i].wall, &tripped);
         ASSERT_TRUE(over == cases[i].over);
         ASSERT_TRUE(tripped == cases[i].over);
-        ASSERT_TRUE(cbm_parse_timeout_matches_for_tests(cases[i].cpu, cases[i].wall, false));
     }
     bool tripped = true;
     ASSERT_FALSE(cbm_parse_timeout_at_for_tests(10, 100, 9, 99, &tripped));
     ASSERT_TRUE(tripped);
-    ASSERT_TRUE(cbm_parse_timeout_matches_for_tests(9, 99, true));
     PASS();
 }
 #endif
