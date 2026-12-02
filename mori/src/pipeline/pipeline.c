@@ -3306,9 +3306,92 @@ static int finish_live_route(void *data) {
     return 0;
 }
 
+typedef struct {
+    const existing_generation_route_t *route;
+    char *db_path;
+} staged_generation_t;
+
+typedef struct {
+    int force_full_reindex;
+    int abort_preserve_db;
+    int current_format;
+    bool (*open_stage)(staged_generation_t *);
+    int (*read_format)(staged_generation_t *);
+    void (*mark_format_migration)(staged_generation_t *, int);
+    int (*run_incremental)(staged_generation_t *);
+    bool (*remove_for_rebuild)(staged_generation_t *);
+} staged_generation_ops_t;
+
+int cbm_rust_staged_generation(staged_generation_t *stage, const staged_generation_ops_t *ops);
+
+static bool staged_generation_open(staged_generation_t *stage) {
+    cbm_pipeline_t *p = stage->route->pipeline;
+    if (p->stage_backup_pending) {
+        materialize_stage_backup(p);
+    }
+    if (!p->existing_generation) {
+        /* An empty placeholder from a first index or failed backup is not a
+         * database. Reserve invalid_existing_db for a failed integrity check. */
+        cbm_log_info("pipeline.route", "path", "full", "reason",
+                     p->final_existed ? "existing_db_backup_failed" : "no_existing_db");
+        return false;
+    }
+    stage->db_path = resolve_db_path(p);
+    struct stat db_st;
+    if (!stage->db_path || stat(stage->db_path, &db_st) != 0) {
+        return false;
+    }
+    cbm_store_t *store = cbm_store_open_path_query(stage->db_path);
+    bool valid = store && cbm_store_check_integrity(store);
+    if (store) {
+        cbm_store_close(store);
+    }
+    if (!valid) {
+        cbm_log_warn("pipeline.route", "path", "full", "reason", "invalid_existing_db");
+    }
+    return valid;
+}
+
+static int staged_generation_read_format(staged_generation_t *stage) {
+    cbm_store_t *store = cbm_store_open_path_query(stage->db_path);
+    int format = 0;
+    if (store) {
+        cbm_store_get_format_version(store, &format);
+        cbm_store_close(store);
+    }
+    return format;
+}
+
+static void staged_generation_mark_format_migration(staged_generation_t *stage, int format) {
+    cbm_log_info("pipeline.route", "path", "format_change_reindex", "stored_format",
+                 itoa_buf(format));
+    stage->route->pipeline->format_migration = true;
+}
+
+static int staged_generation_run_incremental(staged_generation_t *stage) {
+    const existing_generation_route_t *route = stage->route;
+    cbm_log_info("pipeline.route", "path", "incremental_manifest");
+    return cbm_pipeline_run_incremental(route->pipeline, stage->db_path, route->files,
+                                        route->file_count, route->baseline, route->baseline_count,
+                                        route->force_full_on_mismatch, route->choose_staged);
+}
+
+/* Publication still owns replacement of the live DB. Migrate the ADR before
+ * removing the staging copy because a rebuild must preserve that decision. */
+static bool staged_generation_remove_for_rebuild(staged_generation_t *stage) {
+    if (!adr_migrate_before_delete(stage->db_path)) {
+        cbm_log_warn("pipeline.route", "reason", "adr_migrate_failed");
+        return false;
+    }
+    (void)cbm_unlink(stage->db_path);
+    (void)cbm_remove_db_sidecars(stage->db_path);
+    return true;
+}
+
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 /* Full rebuilds only remove the staging copy. Publication owns the eventual
  * atomic replacement of the live DB. */
-static int route_existing_stage(void *data) {
+static int route_existing_stage_c(void *data) {
     const existing_generation_route_t *route = data;
     cbm_pipeline_t *p = route->pipeline;
     if (p->stage_backup_pending) {
@@ -3392,6 +3475,29 @@ static int route_existing_stage(void *data) {
         (void)cbm_remove_db_sidecars(db_path);
     }
     free(db_path);
+    return rc;
+}
+#endif
+
+static int route_existing_stage(void *data) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (getenv("CBM_TEST_EXISTING_STAGE_C")) {
+        return route_existing_stage_c(data);
+    }
+#endif
+    static const staged_generation_ops_t ops = {
+        .force_full_reindex = CBM_PIPELINE_FORCE_FULL_REINDEX,
+        .abort_preserve_db = CBM_PIPELINE_ABORT_PRESERVE_DB,
+        .current_format = CBM_INDEX_FORMAT_VERSION,
+        .open_stage = staged_generation_open,
+        .read_format = staged_generation_read_format,
+        .mark_format_migration = staged_generation_mark_format_migration,
+        .run_incremental = staged_generation_run_incremental,
+        .remove_for_rebuild = staged_generation_remove_for_rebuild,
+    };
+    staged_generation_t stage = {.route = data};
+    int rc = cbm_rust_staged_generation(&stage, &ops);
+    free(stage.db_path);
     return rc;
 }
 
