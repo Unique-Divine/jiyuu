@@ -1,10 +1,11 @@
 //! GraphQL SDL extraction using the parser and grammar already linked by Mori.
 
-use std::ffi::CStr;
 #[cfg(feature = "c-backend")]
 use std::ffi::c_void;
+use std::ffi::{CStr, c_char, c_int};
 
 use crate::native_tree::RawNode;
+use crate::native_type_registry::{Arena, cbm_arena_strndup};
 
 #[cfg(feature = "c-backend")]
 type SchemaEmit = unsafe extern "C" fn(*mut c_void, bool, FieldSpans);
@@ -25,7 +26,6 @@ struct FieldSpans {
 
 #[cfg(feature = "c-backend")]
 unsafe extern "C" {
-    fn cbm_graphql_set_parse_masker(mask: unsafe extern "C" fn(*mut u8, usize));
     fn cbm_graphql_set_schema_extractor(
         extract: unsafe extern "C" fn(RawNode, SchemaEmit, *mut c_void),
     );
@@ -125,7 +125,6 @@ unsafe extern "C" fn schema_roots(
     unsafe { walk_schema(node, 4, emit, context) };
 }
 
-#[cfg(feature = "c-backend")]
 #[derive(Clone, Copy)]
 enum State {
     Code,
@@ -134,7 +133,6 @@ enum State {
     Block,
 }
 
-#[cfg(feature = "c-backend")]
 fn mask_string_escapes(source: &mut [u8]) {
     let mut state = State::Code;
     let mut index = 0;
@@ -177,28 +175,52 @@ fn mask_string_escapes(source: &mut [u8]) {
     }
 }
 
-#[cfg(feature = "c-backend")]
-unsafe extern "C" fn mask_parse_input(source: *mut u8, len: usize) {
-    // SAFETY: C lends the writable arena copy of exactly len bytes.
-    mask_string_escapes(unsafe { std::slice::from_raw_parts_mut(source, len) });
+/// Blank string escapes in a same-length copy of GraphQL input before parsing.
+/// The vendored grammar treats an escaped quote as a closing quote. Blanking
+/// keeps node offsets on the original source, which extraction still reads.
+///
+/// # Safety
+/// A non-null source of positive length must be readable for that length.
+/// The arena must be live and exclusive; any returned copy borrows it.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn mori_graphql_mask_string_escapes(
+    arena: *mut Arena,
+    source: *const c_char,
+    len: c_int,
+) -> *const c_char {
+    if source.is_null() || len <= 0 {
+        return source;
+    }
+    let len = len as usize;
+    // SAFETY: The input remains readable for len bytes, even without a trailing NUL.
+    let input = unsafe { std::slice::from_raw_parts(source.cast::<u8>(), len) };
+    if !input.contains(&b'\\') {
+        return source;
+    }
+    // SAFETY: The live arena returns a disjoint NUL-terminated copy or null.
+    let masked = unsafe { cbm_arena_strndup(arena, source, len) };
+    if masked.is_null() {
+        return source;
+    }
+    // SAFETY: The copied len bytes are writable. Leave the terminating NUL untouched.
+    mask_string_escapes(unsafe {
+        std::slice::from_raw_parts_mut(masked.cast::<u8>(), len)
+    });
+    masked
 }
 
-/// Install the GraphQL input masker and operation-root extractor.
-///
+/// Install the GraphQL operation-root extractor.
 /// # Safety
 ///
 /// Call during process startup, before other threads can extract files or
 /// install callbacks.
 #[cfg(feature = "c-backend")]
 pub unsafe fn register() {
-    // SAFETY: The executable registers the callbacks before extractor threads start.
-    unsafe {
-        cbm_graphql_set_parse_masker(mask_parse_input);
-        cbm_graphql_set_schema_extractor(schema_roots);
-    }
+    // SAFETY: The executable registers the callback before extractor threads start.
+    unsafe { cbm_graphql_set_schema_extractor(schema_roots) };
 }
 
-#[cfg(all(test, feature = "c-backend"))]
+#[cfg(test)]
 mod tests {
     use super::mask_string_escapes;
 

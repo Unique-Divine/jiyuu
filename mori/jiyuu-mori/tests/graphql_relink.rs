@@ -2908,14 +2908,12 @@ extend type Query {
     assert_eq!(module["graphql_schema_defined"], "true");
     assert_eq!(module["graphql_schema_query"], "Query");
     assert_eq!(module["graphql_schema_mutation"], "Mutation");
-    let field_marker = "extract.graphql_field_spans";
-    assert!(default_logs.contains(field_marker), "{default_logs}");
-    assert!(rust_logs.contains(field_marker), "{rust_logs}");
-    for marker in [
-        "extract.graphql_schema_roots",
-        "extract.graphql_parse_input",
-    ] {
-        assert!(!default_logs.contains(marker), "{default_logs}");
+    for marker in ["extract.graphql_field_spans", "extract.graphql_parse_input"]
+    {
+        assert!(default_logs.contains(marker), "{default_logs}");
         assert!(rust_logs.contains(marker), "{rust_logs}");
     }
+    let roots_marker = "extract.graphql_schema_roots";
+    assert!(!default_logs.contains(roots_marker), "{default_logs}");
+    assert!(rust_logs.contains(roots_marker), "{rust_logs}");
 }
