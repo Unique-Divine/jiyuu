@@ -16703,6 +16703,9 @@ TEST(clsp_name_lookup_shadowing_and_using) {
     using_qns[0] = NULL;
     ASSERT_EQ(check_clsp_name_lookup(&ctx, "run", true, NULL), 0);
     using_qns[0] = "imported.first";
+    using_names[0] = NULL;
+    ASSERT_EQ(check_clsp_name_lookup(&ctx, "run", true, "imported.second"), 0);
+    using_names[0] = "run";
     cbm_scope_bind(scope, "run", cbm_type_named(&arena, "Local"));
     ASSERT_EQ(check_clsp_name_lookup(&ctx, "run", true, NULL), 0);
     ASSERT_EQ(check_clsp_name_lookup(&ctx, "run", false, "imported.first"), 0);
@@ -16802,20 +16805,20 @@ TEST(clsp_type_name_registry_order) {
     }
     cbm_registry_finalize(&registry);
 
-    const char *imports[] = {"Type", "Type"};
-    const char *import_qns[] = {"missing.Type", "imported.Type"};
-    const char *namespaces[] = {"missing", "first", "second"};
+    const char *imports[] = {NULL, "Type", "Type"};
+    const char *import_qns[] = {NULL, "missing.Type", "imported.Type"};
+    const char *namespaces[] = {NULL, "missing", "first", "second"};
     CLSPContext ctx = {
         .arena = &arena,
         .registry = &registry,
         .using_decl_names = imports,
         .using_decl_qns = import_qns,
-        .using_decl_count = 2,
+        .using_decl_count = 3,
         .enclosing_class_qn = "mod.Class",
         .current_namespace = "mod.ns",
         .module_qn = "mod",
         .using_namespaces = namespaces,
-        .using_ns_count = 3,
+        .using_ns_count = 4,
         .cpp_mode = true,
     };
     ASSERT_EQ(check_clsp_type_name(&ctx, "Type", cbm_type_named(&arena, "imported.Type")), 0);
