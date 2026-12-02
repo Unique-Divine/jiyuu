@@ -9637,6 +9637,16 @@ TEST(rustlsp_local_refinement_regression) {
             cbm_rust_stdlib_register(&prelude, &a);
             ASSERT_EQ(prelude.type_count, rust.type_count);
             ASSERT_EQ(prelude.func_count, rust.func_count);
+            for (int j = 0; j < prelude.type_count; j++) {
+                ASSERT_STR_EQ(prelude.types[j].qualified_name, rust.types[j].qualified_name);
+                ASSERT_STR_EQ(prelude.types[j].short_name, rust.types[j].short_name);
+            }
+            for (int j = 0; j < prelude.func_count; j++) {
+                ASSERT_STR_EQ(prelude.funcs[j].qualified_name, rust.funcs[j].qualified_name);
+                ASSERT_STR_EQ(prelude.funcs[j].receiver_type, rust.funcs[j].receiver_type);
+                ASSERT_TRUE(rustlsp_registry_signature_eq(prelude.funcs[j].signature,
+                                                         rust.funcs[j].signature));
+            }
         } else if (i == 1) {
             const char *qn = cbm_arena_sprintf(&a, "%s.Record", module);
             const CBMRegisteredType *record = cbm_registry_lookup_type(&rust, qn);
