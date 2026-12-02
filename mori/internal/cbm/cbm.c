@@ -624,6 +624,8 @@ void cbm_release_thread_parser(void);
 
 TSTree *cbm_parse_preprocessed_source(const TSLanguage *ts_lang, CBMLanguage language,
                                       const char *expanded, uint32_t length);
+TSTree *cbm_parse_source_view(const TSLanguage *ts_lang, CBMLanguage language,
+                               const char *view, uint32_t length, int64_t timeout_micros);
 
 // --- Allocator binding (defense-in-depth, #424) ---
 
@@ -3257,6 +3259,12 @@ enum { CBM_PROJ_MIN_ERROR_LINES = 20 };
  * name is on its first raw line, and whose span has definition syntax (the
  * #961 gates). Everything else the projected walk produced is discarded. */
 static void cbm_rescue_defs_from_projection(CBMExtractCtx *raw_ctx, const TSLanguage *ts_lang) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    /* Check what this pass alone adds after raw and preprocessed extraction. */
+    if (getenv("CBM_TEST_SKIP_CPP_PROJECTION")) {
+        return;
+    }
+#endif
     CBMFileResult *result = raw_ctx->result;
     if (!ts_node_has_error(raw_ctx->root)) {
         return;
@@ -3282,15 +3290,9 @@ static void cbm_rescue_defs_from_projection(CBMExtractCtx *raw_ctx, const TSLang
     if (!projected) {
         return;
     }
-    TSParser *parser = cbm_get_thread_parser(ts_lang, raw_ctx->language);
-    TSTree *tree = NULL;
-    if (parser) {
-        ts_parser_reset(parser);
-        TSParseOptions opts = {0};
-        /* The projection keeps the raw source's length and line structure,
-         * so it is parsed under the same terminated-last-line rule (#2078). */
-        tree = cbm_parse_source(parser, projected, (uint32_t)raw_ctx->source_len, opts);
-    }
+    /* The projection already keeps the raw length and line structure. */
+    TSTree *tree =
+        cbm_parse_source_view(ts_lang, raw_ctx->language, projected, (uint32_t)raw_ctx->source_len, 0);
     CBMHashTable *held = tree ? cbm_ht_create(CBM_SZ_256) : NULL;
     if (held) {
         for (int i = 0; i < result->defs.count; i++) {
@@ -3505,9 +3507,6 @@ static void cpp_view_drop_seen(CBMFileResult *r, int defs_before, int imports_be
     r->imports.count = w;
 }
 
-TSTree *cbm_parse_haskell_branch_view(const TSLanguage *ts_lang, CBMLanguage language,
-                                      const char *view, uint32_t length, int64_t timeout_micros);
-
 #ifdef CBM_ENABLE_TEST_SEAMS
 /* Trip one deadline inside the branch parse without changing the raw parse. */
 static void cpp_branch_test_clocks(uint64_t clocks[2]) {
@@ -3546,8 +3545,8 @@ static void extract_cpp_branch_views(const CBMExtractCtx *raw, const TSLanguage 
         const uint64_t *saved_clocks = tl_parse_test_clocks;
         cpp_branch_test_clocks(clocks);
 #endif
-        TSTree *tree = cbm_parse_haskell_branch_view(ts_lang, raw->language, view,
-                                                     (uint32_t)raw->source_len, timeout_micros);
+        TSTree *tree = cbm_parse_source_view(ts_lang, raw->language, view,
+                                             (uint32_t)raw->source_len, timeout_micros);
 #ifdef CBM_ENABLE_TEST_SEAMS
         tl_parse_test_clocks = saved_clocks;
 #endif

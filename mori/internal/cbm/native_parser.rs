@@ -353,14 +353,14 @@ pub(crate) unsafe extern "C" fn cbm_parse_preprocessed_source(
     }
 }
 
-/// Parse one Haskell branch view on this thread's parser.
-/// Give each view a new budget and use the same EOF rule as the raw tree.
+/// Parse a source-coordinate-preserving view on this thread's parser.
+/// Use the raw parse's EOF rule and give the view a fresh budget when requested.
 ///
 /// # Safety
 /// The grammar must match `language_id`, and `view` must be readable for `len`
 /// bytes until parsing returns. The caller owns the returned tree.
 #[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn cbm_parse_haskell_branch_view(
+pub(crate) unsafe extern "C" fn cbm_parse_source_view(
     grammar: *const RawLanguage,
     language_id: c_int,
     view: *const c_char,
@@ -393,7 +393,7 @@ pub(crate) unsafe extern "C" fn cbm_parse_haskell_branch_view(
         options.payload = (&raw mut budget).cast();
         options.progress_callback = Some(cbm_parse_timeout_callback);
     }
-    // SAFETY: The parser, branch bytes and any budget all outlive the call.
+    // SAFETY: The parser, view bytes and any budget all outlive the call.
     unsafe { cbm_parse_source(parser, view, len, options) }
 }
 
