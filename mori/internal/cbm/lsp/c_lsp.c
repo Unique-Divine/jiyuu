@@ -2363,7 +2363,8 @@ void cbm_run_c_lsp(CBMArena *arena, CBMFileResult *result, const char *source, i
                                        cpp_mode, source_origin, NULL);
 }
 
-bool cbm_run_c_lsp_with_test_owners(
+#ifdef CBM_ENABLE_TEST_SEAMS
+static bool c_lsp_run_local_c(
     CBMArena *arena, CBMFileResult *result, const char *source, int source_len,
     TSNode root, bool cpp_mode, CBMSourceOrigin source_origin,
     const CBMFileResult *test_owners) {
@@ -2454,6 +2455,158 @@ bool cbm_run_c_lsp_with_test_owners(
     if (owner_tree)
         ts_tree_delete(owner_tree);
     return owners_complete;
+}
+#endif
+
+typedef struct {
+    CBMArena *arena;
+    CBMFileResult *result;
+    const char *source;
+    int source_len;
+    TSNode root;
+    bool cpp_mode;
+    CBMSourceOrigin source_origin;
+    const CBMFileResult *owners;
+    CBMTypeRegistry *registry;
+    CBMArena *index_arena;
+    CLSPContext *context;
+} CLSPLocalRun;
+
+typedef struct {
+    void *native;
+    bool has_owners;
+    bool raw_source;
+    bool skipped;
+    bool (*owners_match)(const void *);
+    TSTree *(*parse)(const void *);
+    bool (*walk)(void *, const TSTree *);
+    bool (*record_failure)(void *);
+    bool (*complete)(void *);
+    void (*release)(void *);
+} CLSPLocalDriver;
+
+extern bool cbm_rust_c_run_local_driver(const CLSPLocalDriver *);
+
+static bool c_local_owners_match(const void *native) {
+    const CLSPLocalRun *run = native;
+    return cbm_test_definition_owners_match(run->owners, run->source, run->source_len,
+                                            run->cpp_mode, run->result->module_qn);
+}
+
+static TSTree *c_local_parse(const void *native) {
+    const CLSPLocalRun *run = native;
+    TSParser *parser = ts_parser_new();
+    if (!parser)
+        return NULL;
+    const TSLanguage *language = run->cpp_mode ? tree_sitter_cpp() : tree_sitter_c();
+    TSTree *tree = ts_parser_set_language(parser, language)
+                      ? ts_parser_parse_string(parser, NULL, run->source, (uint32_t)run->source_len)
+                      : NULL;
+    ts_parser_delete(parser);
+    return tree;
+}
+
+static bool c_local_walk(void *native, const TSTree *tree) {
+    CLSPLocalRun *run = native;
+    CBMArena *arena = run->arena;
+    CBMFileResult *result = run->result;
+    const char *source = run->source;
+    int source_len = run->source_len;
+    bool cpp_mode = run->cpp_mode;
+    CBMSourceOrigin source_origin = run->source_origin;
+    const CBMFileResult *test_owners = run->owners;
+    CBMTypeRegistry *reg = run->registry;
+    cbm_registry_init(reg, arena);
+
+    // Register stdlib
+    cbm_c_stdlib_register(reg, arena);
+    if (cpp_mode)
+        cbm_cpp_stdlib_register(reg, arena);
+
+    const char *module_qn = result->module_qn;
+
+    /* Scratch for the registration index and the registry's hash index; both
+     * die with this call (quadratic-pattern #6: never per-file index memory in
+     * a longer-lived arena). */
+    CBMArena *idx_arena = run->index_arena;
+    cbm_arena_init(idx_arena);
+    CTypeFirstIndex first_ix = {0};
+    if (cbm_rust_c_type_first_alloc(&first_ix, idx_arena, 256)) {
+        for (int ti = 0; ti < reg->type_count; ti++) {
+            c_type_first_note(&first_ix, idx_arena, reg, ti);
+        }
+    }
+
+    c_register_local_definitions(arena, reg, &first_ix, idx_arena, result);
+
+    /* Hash-index the registry before the walk (#1527): unindexed, every
+     * resolver lookup scanned the stdlib plus all of this file's definitions,
+     * O(calls x defs) per file. First-registered chains keep each duplicated
+     * name resolving to the entry the scan returned; resolver additions after
+     * this point stay visible through the registry's tail scan. */
+    reg->index_first_registered = true;
+    cbm_registry_finalize_into(reg, idx_arena);
+
+    // Initialize context and run
+    CLSPContext *ctx = run->context;
+    c_lsp_init(ctx, arena, source, source_len, reg, module_qn, cpp_mode, &result->resolved_calls);
+    ctx->source_origin = source_origin;
+    ctx->test_definition_owners = test_owners;
+    c_memo_test_stage(ctx,
+                      source_origin == CBM_SOURCE_ORIGIN_PREPROCESSED ? "preprocessed" : "raw");
+
+    c_lsp_process_file(ctx, tree ? ts_tree_root_node(tree) : run->root);
+    return ctx->eval_failure != CBM_LSP_COMPLETE;
+}
+
+static bool c_local_record_failure(void *native) {
+    CLSPLocalRun *run = native;
+    cbm_c_lsp_record_failure(run->result, run->context->eval_failure);
+    return !run->context->test_owner_error;
+}
+
+static bool c_local_complete(void *native) {
+    CLSPLocalRun *run = native;
+    c_rewrite_proved_destructor_candidates(run->result);
+    return c_test_owners_complete(run->context);
+}
+
+static void c_local_release(void *native) {
+    CLSPLocalRun *run = native;
+    cbm_arena_destroy(run->index_arena);
+}
+
+bool cbm_run_c_lsp_with_test_owners(
+    CBMArena *arena, CBMFileResult *result, const char *source, int source_len,
+    TSNode root, bool cpp_mode, CBMSourceOrigin source_origin,
+    const CBMFileResult *test_owners) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (getenv("CBM_TEST_C_LSP_LOCAL_DRIVER_C"))
+        return c_lsp_run_local_c(arena, result, source, source_len, root, cpp_mode,
+                                 source_origin, test_owners);
+#endif
+    CBMTypeRegistry registry;
+    CBMArena index_arena;
+    CLSPContext context;
+    CLSPLocalRun run = {
+        .arena = arena, .result = result, .source = source, .source_len = source_len,
+        .root = root, .cpp_mode = cpp_mode, .source_origin = source_origin,
+        .owners = test_owners, .registry = &registry, .index_arena = &index_arena,
+        .context = &context,
+    };
+    const CLSPLocalDriver driver = {
+        .native = &run,
+        .has_owners = test_owners && test_owners->has_test_definition_owners,
+        .raw_source = source_origin == CBM_SOURCE_ORIGIN_RAW,
+        .skipped = result->lsp_skipped,
+        .owners_match = c_local_owners_match,
+        .parse = c_local_parse,
+        .walk = c_local_walk,
+        .record_failure = c_local_record_failure,
+        .complete = c_local_complete,
+        .release = c_local_release,
+    };
+    return cbm_rust_c_run_local_driver(&driver);
 }
 
 // ============================================================================

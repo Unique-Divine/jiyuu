@@ -1184,8 +1184,8 @@ mod c_call_carriers;
 mod c_file_bodies;
 
 #[cfg(feature = "native-engine-abi")]
-#[path = "../internal/cbm/lsp/c_cross_driver.rs"]
-mod c_cross_driver;
+#[path = "../internal/cbm/lsp/c_entry_driver.rs"]
+mod c_entry_driver;
 
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/c_class_functions.rs"]

@@ -1,4 +1,4 @@
-//! C-family cross-file driver policy. Native callbacks lend context and registry storage.
+//! C-family entry driver policy. Native callbacks lend context and registry storage.
 
 use std::ffi::{c_uint, c_void};
 
@@ -56,5 +56,56 @@ unsafe extern "C" fn cbm_rust_c_run_cross_driver(driver: &CrossDriver) -> bool {
             ts_tree_delete(tree);
         }
         (driver.status_and_completion)(driver.native, driver.status)
+    }
+}
+
+#[repr(C)]
+struct LocalDriver {
+    native: *mut c_void,
+    has_owners: bool,
+    raw_source: bool,
+    skipped: bool,
+    owners_match: unsafe extern "C" fn(*const c_void) -> bool,
+    parse: unsafe extern "C" fn(*const c_void) -> *mut RawTree,
+    walk: unsafe extern "C" fn(*mut c_void, *const RawTree) -> bool,
+    record_failure: unsafe extern "C" fn(*mut c_void) -> bool,
+    complete: unsafe extern "C" fn(*mut c_void) -> bool,
+    release: unsafe extern "C" fn(*mut c_void),
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_rust_c_run_local_driver(driver: &LocalDriver) -> bool {
+    // SAFETY: C lends live file and context storage. A configured owner
+    // requires a fresh parse of the verified bytes. The supplied root
+    // remains borrowed and is used only when there is no owner proof.
+    unsafe {
+        if (driver.has_owners && !driver.raw_source)
+            || !(driver.owners_match)(driver.native)
+        {
+            return false;
+        }
+        if driver.skipped {
+            return true;
+        }
+
+        let tree = if driver.has_owners {
+            let tree = (driver.parse)(driver.native);
+            if tree.is_null() {
+                return false;
+            }
+            tree
+        } else {
+            std::ptr::null_mut()
+        };
+        let complete = if (driver.walk)(driver.native, tree) {
+            (driver.record_failure)(driver.native)
+        } else {
+            (driver.complete)(driver.native)
+        };
+        (driver.release)(driver.native);
+        if !tree.is_null() {
+            ts_tree_delete(tree);
+        }
+        complete
     }
 }
