@@ -68,9 +68,7 @@ The way an index run reaches a current graph: no-op, closure repair, or full
 rebuild.
 _Avoid_: route, run kind
 
-_See_ function `src/mcp/index_route.rs::route_existing` for the default Rust
-selector. Set `MORI_IMPL_INDEX_ROUTE=c` to use C function
-`src/pipeline/pipeline.c::route_existing_stage`.
+_See_ `src/pipeline/index_route.rs` for the Rust live and staged selectors.
 
 #### No-Op
 

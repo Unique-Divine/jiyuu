@@ -16703,6 +16703,9 @@ TEST(clsp_name_lookup_shadowing_and_using) {
     using_qns[0] = NULL;
     ASSERT_EQ(check_clsp_name_lookup(&ctx, "run", true, NULL), 0);
     using_qns[0] = "imported.first";
+    using_names[0] = NULL;
+    ASSERT_EQ(check_clsp_name_lookup(&ctx, "run", true, "imported.second"), 0);
+    using_names[0] = "run";
     cbm_scope_bind(scope, "run", cbm_type_named(&arena, "Local"));
     ASSERT_EQ(check_clsp_name_lookup(&ctx, "run", true, NULL), 0);
     ASSERT_EQ(check_clsp_name_lookup(&ctx, "run", false, "imported.first"), 0);
@@ -16802,20 +16805,20 @@ TEST(clsp_type_name_registry_order) {
     }
     cbm_registry_finalize(&registry);
 
-    const char *imports[] = {"Type", "Type"};
-    const char *import_qns[] = {"missing.Type", "imported.Type"};
-    const char *namespaces[] = {"missing", "first", "second"};
+    const char *imports[] = {NULL, "Type", "Type"};
+    const char *import_qns[] = {NULL, "missing.Type", "imported.Type"};
+    const char *namespaces[] = {NULL, "missing", "first", "second"};
     CLSPContext ctx = {
         .arena = &arena,
         .registry = &registry,
         .using_decl_names = imports,
         .using_decl_qns = import_qns,
-        .using_decl_count = 2,
+        .using_decl_count = 3,
         .enclosing_class_qn = "mod.Class",
         .current_namespace = "mod.ns",
         .module_qn = "mod",
         .using_namespaces = namespaces,
-        .using_ns_count = 3,
+        .using_ns_count = 4,
         .cpp_mode = true,
     };
     ASSERT_EQ(check_clsp_type_name(&ctx, "Type", cbm_type_named(&arena, "imported.Type")), 0);
@@ -17992,22 +17995,24 @@ TEST(clsp_eval_memo_growth_and_reset) {
     CBMArena arena;
     cbm_arena_init(&arena);
     CLSPContext ctx = {.arena = &arena, .test_memo_allocations_left = -1};
-    const CBMType *value = cbm_type_unknown();
+    CBMType values[33] = {{0}};
     ASSERT_NULL(cbm_c_lsp_test_eval_memo_lookup(&ctx, &keys[0]));
     for (int i = 0; i < 33; i++)
-        ASSERT_TRUE(cbm_c_lsp_test_eval_memo_insert(&ctx, &keys[i], value));
+        ASSERT_TRUE(cbm_c_lsp_test_eval_memo_insert(&ctx, &keys[i], &values[i]));
     ASSERT_EQ(ctx.eval_memo_cap, 128);
     ASSERT_EQ(ctx.eval_memo_count, 33);
     for (int i = 0; i < 33; i++)
-        ASSERT(cbm_c_lsp_test_eval_memo_lookup(&ctx, &keys[i]) == value);
+        ASSERT(cbm_c_lsp_test_eval_memo_lookup(&ctx, &keys[i]) == &values[i]);
 
+    ASSERT_TRUE(cbm_c_lsp_test_eval_memo_insert(&ctx, &keys[0], &values[1]));
+    ASSERT(cbm_c_lsp_test_eval_memo_lookup(&ctx, &keys[0]) == &values[0]);
     cbm_c_lsp_test_eval_memo_reset(&ctx);
     ASSERT_EQ(ctx.eval_memo_cap, 128);
     ASSERT_EQ(ctx.eval_memo_count, 0);
     for (int i = 0; i < 33; i++)
         ASSERT_NULL(cbm_c_lsp_test_eval_memo_lookup(&ctx, &keys[i]));
-    ASSERT_TRUE(cbm_c_lsp_test_eval_memo_insert(&ctx, &keys[0], value));
-    ASSERT(cbm_c_lsp_test_eval_memo_lookup(&ctx, &keys[0]) == value);
+    ASSERT_TRUE(cbm_c_lsp_test_eval_memo_insert(&ctx, &keys[0], &values[1]));
+    ASSERT(cbm_c_lsp_test_eval_memo_lookup(&ctx, &keys[0]) == &values[1]);
     cbm_arena_destroy(&arena);
     PASS();
 }
@@ -20093,6 +20098,10 @@ TEST(clsp_dynamic_resolver_name_null_expression) {
     ASSERT_NULL(cbm_c_lsp_test_dll_resolve_name(
         &arena, NULL, (TSNode){0}, &has_cast));
     ASSERT_TRUE(has_cast);
+    has_cast = false;
+    ASSERT_NULL(cbm_c_lsp_test_dll_resolve_name(
+        &arena, NULL, (TSNode){0}, &has_cast));
+    ASSERT_FALSE(has_cast);
     cbm_arena_destroy(&arena);
     PASS();
 }

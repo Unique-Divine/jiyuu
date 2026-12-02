@@ -26,7 +26,8 @@ type TryPlan = unsafe extern "C" fn(*mut c_void) -> Plan;
 
 type RouteAction = unsafe extern "C" fn(*mut c_void) -> c_int;
 
-unsafe extern "C" fn route_existing(
+#[cfg_attr(feature = "native-engine-abi", unsafe(no_mangle))]
+unsafe extern "C" fn cbm_rust_index_live_route(
     proof: *mut c_void,
     live_pending: bool,
     exact: Exact,
@@ -43,7 +44,8 @@ unsafe extern "C" fn route_existing(
     unsafe { action(proof) }
 }
 
-unsafe extern "C" fn choose_staged(
+#[cfg_attr(feature = "native-engine-abi", unsafe(no_mangle))]
+unsafe extern "C" fn cbm_rust_index_staged_route(
     proof: *mut c_void,
     force_full_on_mismatch: bool,
     exact: Exact,
@@ -62,31 +64,6 @@ unsafe extern "C" fn choose_staged(
         Plan::Ready => Route::Closure,
         Plan::Declined => Route::FullDeclined,
         Plan::Fatal => Route::Fatal,
-    }
-}
-
-#[cfg(not(test))]
-unsafe extern "C" {
-    fn cbm_pipeline_set_index_route(
-        live: unsafe extern "C" fn(
-            *mut c_void,
-            bool,
-            Exact,
-            RouteAction,
-            RouteAction,
-        ) -> c_int,
-        staged: unsafe extern "C" fn(*mut c_void, bool, Exact, TryPlan) -> Route,
-    );
-}
-
-#[cfg(not(test))]
-pub(crate) unsafe fn register() {
-    if std::env::var_os("MORI_IMPL_INDEX_ROUTE")
-        .is_none_or(|selector| selector == "rust")
-    {
-        // SAFETY: startup registration precedes all C workers. Both
-        // callbacks stay valid for the process lifetime.
-        unsafe { cbm_pipeline_set_index_route(route_existing, choose_staged) };
     }
 }
 
@@ -142,7 +119,7 @@ mod tests {
             };
             // SAFETY: the callbacks accept this live Proof.
             let rc = unsafe {
-                route_existing(
+                cbm_rust_index_live_route(
                     (&raw mut proof).cast(),
                     live_pending,
                     exact,
@@ -172,7 +149,12 @@ mod tests {
             };
             // SAFETY: both callbacks read only this live Proof.
             let route = unsafe {
-                choose_staged((&raw mut proof).cast(), force_full, exact, plan)
+                cbm_rust_index_staged_route(
+                    (&raw mut proof).cast(),
+                    force_full,
+                    exact,
+                    plan,
+                )
             };
             assert_eq!(route, expected);
             assert_eq!((proof.exact_calls, proof.plan_calls), (1, plan_calls));

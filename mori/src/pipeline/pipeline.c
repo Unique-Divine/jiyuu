@@ -2717,61 +2717,50 @@ static void log_result_arenas(const char *tag, CBMFileResult **cache, int file_c
     log_result_census(tag, cache, file_count);
 }
 
-/* Which modes run a predump pass. */
-typedef enum {
-    PREDUMP_EVERY_MODE,
-    PREDUMP_SKIP_FAST,
-    /* Fast mode runs it only for doc -> code candidates (doc_candidates
-     * explicitly on); the semantic pass then emits no edges (doc-only). */
-    PREDUMP_FAST_DOC_CANDIDATES,
-} predump_gate_t;
+typedef struct {
+    int (*cancelled)(const cbm_pipeline_t *);
+    bool (*doc_candidates_enabled)(const cbm_pipeline_t *);
+    void (*timed_pass)(cbm_pipeline_ctx_t *, predump_pass_fn, const char *);
+    predump_pass_fn decorator_tags;
+    predump_pass_fn configlink;
+    predump_pass_fn operator_pass;
+    predump_pass_fn doclinks;
+    predump_pass_fn route_match;
+    predump_pass_fn ensemble_routing;
+    predump_pass_fn similarity;
+    predump_pass_fn semantic_edges;
+    predump_pass_fn complexity;
+    predump_pass_fn importance;
+} cbm_predump_ops_t;
 
-static bool predump_pass_runs(const cbm_pipeline_t *p, predump_gate_t gate) {
-    /* Compare explicitly against FAST rather than `> MODERATE` so a heavier
-     * mode with a larger value is never mistaken for a lighter one. */
-    if (p->mode != CBM_MODE_FAST || gate == PREDUMP_EVERY_MODE) {
-        return true;
-    }
-    return gate == PREDUMP_FAST_DOC_CANDIDATES && cbm_pipeline_doc_candidates_enabled(p);
+void cbm_rust_run_predump(const cbm_pipeline_t *p, cbm_pipeline_ctx_t *ctx, bool fast,
+                          const cbm_predump_ops_t *ops);
+
+static void timed_predump_pass(cbm_pipeline_ctx_t *ctx, predump_pass_fn pass, const char *name) {
+    struct timespec t;
+    cbm_clock_gettime(CLOCK_MONOTONIC, &t);
+    pass(ctx);
+    cbm_log_info("pass.timing", "pass", name, "elapsed_ms", itoa_buf((int)elapsed_ms(t)));
+    pipeline_phase_mark(name);
 }
 
-/* Results are gone after resolve; so is the store. Logs what spill did. */
 static void run_predump_passes(cbm_pipeline_t *p, cbm_pipeline_ctx_t *ctx) {
-    static const struct {
-        predump_pass_fn fn;
-        const char *name;
-        predump_gate_t gate;
-    } passes[] = {
-        {predump_deco, "decorator_tags", PREDUMP_EVERY_MODE},
-        {predump_cfg, "configlink", PREDUMP_EVERY_MODE},
-        {predump_operator, "operator", PREDUMP_EVERY_MODE},
-        {predump_doclinks, "doclinks", PREDUMP_EVERY_MODE},
-        {predump_route, "route_match", PREDUMP_EVERY_MODE},
-        {predump_ensemble, "ensemble_routing", PREDUMP_EVERY_MODE},
-        {predump_sim, "similarity", PREDUMP_SKIP_FAST},
-        {predump_sem, "semantic_edges", PREDUMP_FAST_DOC_CANDIDATES},
-        {predump_complexity, "complexity", PREDUMP_EVERY_MODE},
-        /* Importance runs LAST: it reads CALLS/USAGE (extraction) and TESTS
-         * (pass_tests, which the full-build driver runs before this loop), so
-         * every edge type its score depends on already exists here. */
-        {predump_importance, "importance", PREDUMP_EVERY_MODE},
+    static const cbm_predump_ops_t ops = {
+        .cancelled = check_cancel,
+        .doc_candidates_enabled = cbm_pipeline_doc_candidates_enabled,
+        .timed_pass = timed_predump_pass,
+        .decorator_tags = predump_deco,
+        .configlink = predump_cfg,
+        .operator_pass = predump_operator,
+        .doclinks = predump_doclinks,
+        .route_match = predump_route,
+        .ensemble_routing = predump_ensemble,
+        .similarity = predump_sim,
+        .semantic_edges = predump_sem,
+        .complexity = predump_complexity,
+        .importance = predump_importance,
     };
-    /* Derived from the table, never hand-written. A hand-written count that
-     * lags a newly appended entry silently skips the LAST pass while every
-     * test stays green — exactly the failure this expression makes
-     * impossible. */
-    enum { PREDUMP_PASS_COUNT = (int)(sizeof(passes) / sizeof(passes[0])) };
-    struct timespec t;
-    for (int i = 0; i < PREDUMP_PASS_COUNT && !check_cancel(p); i++) {
-        if (!predump_pass_runs(p, passes[i].gate)) {
-            continue;
-        }
-        cbm_clock_gettime(CLOCK_MONOTONIC, &t);
-        passes[i].fn(ctx);
-        cbm_log_info("pass.timing", "pass", passes[i].name, "elapsed_ms",
-                     itoa_buf((int)elapsed_ms(t)));
-        pipeline_phase_mark(passes[i].name);
-    }
+    cbm_rust_run_predump(p, ctx, p->mode == CBM_MODE_FAST, &ops);
 }
 
 /* Adapter that lets cbm_pipeline_pass_lsp_cross slot into the seq_passes
@@ -3373,16 +3362,7 @@ typedef struct {
     const cbm_file_hash_t *baseline;
     int baseline_count;
     bool force_full_on_mismatch;
-    cbm_index_staged_route_fn choose_staged;
 } existing_generation_route_t;
-
-static cbm_index_live_route_fn index_live_route;
-static cbm_index_staged_route_fn index_staged_route;
-
-void cbm_pipeline_set_index_route(cbm_index_live_route_fn live, cbm_index_staged_route_fn staged) {
-    index_live_route = live;
-    index_staged_route = staged;
-}
 
 /* The live generation is provably current: read-only, it passes the shallow
  * integrity and format checks the staged route applies to its copy, and the
@@ -3416,10 +3396,8 @@ static bool live_generation_current(void *data) {
 static int finish_live_route(void *data) {
     const existing_generation_route_t *route = data;
     cbm_pipeline_t *p = route->pipeline;
-    if (route->choose_staged) {
-        cbm_log_info("pipeline.index_route", "implementation", "rust", "generation", "live",
-                     "outcome", "noop");
-    }
+    cbm_log_info("pipeline.index_route", "implementation", "rust", "generation", "live",
+                 "outcome", "noop");
     p->stage_backup_pending = false;
     p->live_noop = true;
     cbm_log_info("pipeline.route", "path", "incremental_manifest", "generation", "live");
@@ -3494,7 +3472,7 @@ static int staged_generation_run_incremental(staged_generation_t *stage) {
     cbm_log_info("pipeline.route", "path", "incremental_manifest");
     return cbm_pipeline_run_incremental(route->pipeline, stage->db_path, route->files,
                                         route->file_count, route->baseline, route->baseline_count,
-                                        route->force_full_on_mismatch, route->choose_staged);
+                                        route->force_full_on_mismatch);
 }
 
 /* Publication still owns replacement of the live DB. Migrate the ADR before
@@ -3529,8 +3507,6 @@ static int route_existing_stage(void *data) {
 static int try_incremental_or_delete_db(cbm_pipeline_t *p, cbm_file_info_t *files, int file_count,
                                         const cbm_file_hash_t *baseline_manifest,
                                         int baseline_count, bool force_full_on_mismatch) {
-    bool rust_route =
-        !p->frozen && p->existing_generation && index_live_route && index_staged_route;
     existing_generation_route_t route = {
         .pipeline = p,
         .files = files,
@@ -3538,16 +3514,9 @@ static int try_incremental_or_delete_db(cbm_pipeline_t *p, cbm_file_info_t *file
         .baseline = baseline_manifest,
         .baseline_count = baseline_count,
         .force_full_on_mismatch = force_full_on_mismatch,
-        .choose_staged = rust_route ? index_staged_route : NULL,
     };
-    if (rust_route) {
-        return index_live_route(&route, p->stage_backup_pending, live_generation_current,
-                                finish_live_route, route_existing_stage);
-    }
-    if (p->stage_backup_pending && live_generation_current(&route)) {
-        return finish_live_route(&route);
-    }
-    return route_existing_stage(&route);
+    return cbm_rust_index_live_route(&route, p->stage_backup_pending, live_generation_current,
+                                     finish_live_route, route_existing_stage);
 }
 
 static const char *pipeline_mode_name(cbm_index_mode_t mode) {
@@ -4483,52 +4452,98 @@ int cbm_pipeline_pass_githistory(cbm_pipeline_ctx_t *ctx) {
     return 0;
 }
 
-/* Run githistory pass. */
+typedef struct {
+    cbm_pipeline_t *pipeline;
+    cbm_pipeline_ctx_t *ctx;
+    struct timespec started;
+    cbm_githistory_result_t result;
+    cbm_thread_t thread;
+    gh_compute_arg_t thread_arg;
+} cbm_githistory_run_t;
+
+typedef struct {
+    int not_found;
+    bool (*cancelled)(cbm_githistory_run_t *);
+    void (*observe_skip)(cbm_githistory_run_t *);
+    void (*start_timing)(cbm_githistory_run_t *);
+    int (*worker_count)(cbm_githistory_run_t *);
+    bool (*spawn)(cbm_githistory_run_t *);
+    void (*join)(cbm_githistory_run_t *);
+    void (*compute)(cbm_githistory_run_t *);
+    void (*log_timing)(cbm_githistory_run_t *);
+    void (*log_skip)(void);
+    void (*finish)(cbm_githistory_run_t *);
+} cbm_githistory_ops_t;
+
+int cbm_rust_githistory_run(cbm_githistory_run_t *run, const cbm_githistory_ops_t *ops, bool frozen,
+                           bool fast);
+
+static bool githistory_run_cancelled(cbm_githistory_run_t *run) {
+    return check_cancel(run->pipeline);
+}
+
+static void githistory_run_observe_skip(cbm_githistory_run_t *run) {
+    frozen_observe(run->pipeline, 2, 0);
+}
+
+static void githistory_run_start_timing(cbm_githistory_run_t *run) {
+    cbm_clock_gettime(CLOCK_MONOTONIC, &run->started);
+}
+
+static int githistory_run_worker_count(cbm_githistory_run_t *run) {
+    return cbm_pipeline_worker_count(run->pipeline);
+}
+
+static bool githistory_run_spawn(cbm_githistory_run_t *run) {
+    run->thread_arg = (gh_compute_arg_t){.repo_path = run->ctx->repo_path, .result = &run->result};
+    return cbm_thread_create(&run->thread, 0, gh_compute_thread_fn, &run->thread_arg) == 0;
+}
+
+static void githistory_run_join(cbm_githistory_run_t *run) {
+    cbm_thread_join(&run->thread);
+}
+
+static void githistory_run_compute(cbm_githistory_run_t *run) {
+    cbm_pipeline_githistory_compute(run->ctx->repo_path, &run->result);
+}
+
+static void githistory_run_log_timing(cbm_githistory_run_t *run) {
+    cbm_log_info("pass.timing", "pass", "githistory_compute", "elapsed_ms",
+                 itoa_buf((int)elapsed_ms(run->started)));
+}
+
+static void githistory_run_log_skip(void) {
+    cbm_log_info("pass.skip", "pass", "githistory", "reason", "fast_mode");
+}
+
+static void githistory_run_finish(cbm_githistory_run_t *run) {
+    cbm_githistory_result_t *result = &run->result;
+    int edges = 0;
+    if (result->count > 0 || result->file_temporal_count > 0) {
+        edges = cbm_pipeline_githistory_apply(run->ctx, result);
+    }
+    cbm_log_info("pass.done", "pass", "githistory", "commits", itoa_buf(result->commit_count),
+                 "edges", itoa_buf(edges));
+    free(result->couplings);
+    free(result->file_temporal);
+}
+
 static int run_githistory(cbm_pipeline_t *p, cbm_pipeline_ctx_t *ctx) {
-    if (p->frozen) {
-        if (check_cancel(p))
-            return CBM_NOT_FOUND;
-        frozen_observe(p, 2, 0);
-        return 0;
-    }
-    struct timespec t_gh;
-    cbm_clock_gettime(CLOCK_MONOTONIC, &t_gh);
-
-    cbm_githistory_result_t gh_result = {0};
-    cbm_thread_t gh_thread;
-    bool gh_threaded = false;
-    gh_compute_arg_t gh_arg = {.repo_path = ctx->repo_path, .result = &gh_result};
-
-    if (p->mode != CBM_MODE_FAST) {
-        if (cbm_pipeline_worker_count(p) > SKIP_ONE) {
-            if (cbm_thread_create(&gh_thread, 0, gh_compute_thread_fn, &gh_arg) == 0) {
-                gh_threaded = true;
-            }
-        }
-        if (!gh_threaded) {
-            cbm_pipeline_githistory_compute(ctx->repo_path, &gh_result);
-            cbm_log_info("pass.timing", "pass", "githistory_compute", "elapsed_ms",
-                         itoa_buf((int)elapsed_ms(t_gh)));
-        }
-    } else {
-        cbm_log_info("pass.skip", "pass", "githistory", "reason", "fast_mode");
-    }
-
-    if (gh_threaded) {
-        cbm_thread_join(&gh_thread);
-        cbm_log_info("pass.timing", "pass", "githistory_compute", "elapsed_ms",
-                     itoa_buf((int)elapsed_ms(t_gh)));
-    }
-
-    int gh_edges = 0;
-    if (gh_result.count > 0 || gh_result.file_temporal_count > 0) {
-        gh_edges = cbm_pipeline_githistory_apply(ctx, &gh_result);
-    }
-    cbm_log_info("pass.done", "pass", "githistory", "commits", itoa_buf(gh_result.commit_count),
-                 "edges", itoa_buf(gh_edges));
-    free(gh_result.couplings);
-    free(gh_result.file_temporal);
-    return 0;
+    static const cbm_githistory_ops_t ops = {
+        .not_found = CBM_NOT_FOUND,
+        .cancelled = githistory_run_cancelled,
+        .observe_skip = githistory_run_observe_skip,
+        .start_timing = githistory_run_start_timing,
+        .worker_count = githistory_run_worker_count,
+        .spawn = githistory_run_spawn,
+        .join = githistory_run_join,
+        .compute = githistory_run_compute,
+        .log_timing = githistory_run_log_timing,
+        .log_skip = githistory_run_log_skip,
+        .finish = githistory_run_finish,
+    };
+    cbm_githistory_run_t run = {.pipeline = p, .ctx = ctx};
+    return cbm_rust_githistory_run(&run, &ops, p->frozen != NULL, p->mode == CBM_MODE_FAST);
 }
 
 /* ── Pipeline run ────────────────────────────────────────────────── */
