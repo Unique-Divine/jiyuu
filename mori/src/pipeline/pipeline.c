@@ -3010,37 +3010,72 @@ static int run_sequential_pipeline(cbm_pipeline_t *p, cbm_pipeline_ctx_t *ctx,
     return cbm_rust_sequential_run(&run, &ops);
 }
 
-/* Run the parallel pipeline path: extract, registry, resolve, infra, k8s. */
-static int run_parallel_pipeline(cbm_pipeline_t *p, cbm_pipeline_ctx_t *ctx,
-                                 const cbm_file_info_t *files, int file_count, int worker_count,
-                                 struct timespec *t) {
+typedef struct {
+    cbm_pipeline_t *pipeline;
+    cbm_pipeline_ctx_t *ctx;
+    const cbm_file_info_t *files;
+    int file_count;
+    int worker_count;
+    struct timespec *time;
+    CBMFileResult **cache;
+    _Atomic int64_t shared_ids;
+} cbm_parallel_run_t;
+
+typedef struct {
+    int not_found;
+    bool (*prepare)(cbm_parallel_run_t *);
+    int (*extract)(cbm_parallel_run_t *);
+    int (*registry)(cbm_parallel_run_t *);
+    int (*resolve)(cbm_parallel_run_t *);
+    bool (*cancelled)(cbm_parallel_run_t *);
+    void (*finish)(cbm_parallel_run_t *, int);
+    void (*k8s)(cbm_parallel_run_t *);
+} cbm_parallel_ops_t;
+
+int cbm_rust_parallel_run(cbm_parallel_run_t *run, const cbm_parallel_ops_t *ops);
+
+static bool parallel_run_prepare(cbm_parallel_run_t *run) {
+    cbm_pipeline_t *p = run->pipeline;
+    int file_count = run->file_count;
+    int worker_count = run->worker_count;
     cbm_log_info("pipeline.mode", "mode", "parallel", "workers", itoa_buf(worker_count), "files",
                  itoa_buf(file_count));
-    _Atomic int64_t shared_ids;
-    atomic_init(&shared_ids, cbm_gbuf_next_id(p->gbuf));
-    CBMFileResult **cache = (CBMFileResult **)calloc(file_count, sizeof(CBMFileResult *));
-    if (!cache) {
+    atomic_init(&run->shared_ids, cbm_gbuf_next_id(p->gbuf));
+    run->cache = (CBMFileResult **)calloc(file_count, sizeof(CBMFileResult *));
+    if (!run->cache) {
         cbm_log_error("pipeline.err", "phase", "cache_alloc");
-        return CBM_NOT_FOUND;
+        return false;
     }
+    return true;
+}
+
+static int parallel_run_extract(cbm_parallel_run_t *run) {
+    cbm_pipeline_ctx_t *ctx = run->ctx;
+    const cbm_file_info_t *files = run->files;
+    int file_count = run->file_count;
+    int worker_count = run->worker_count;
+    struct timespec *t = run->time;
+    CBMFileResult **cache = run->cache;
     cbm_clock_gettime(CLOCK_MONOTONIC, t);
     /* This driver is the spill owner: every consumer below reads the cache
      * through cbm_pipeline_result_acquire() and the store is closed here. */
     ctx->spill_allowed = true;
-    int rc = cbm_parallel_extract(ctx, files, file_count, cache, &shared_ids, worker_count);
+    int rc = cbm_parallel_extract(ctx, files, file_count, cache, &run->shared_ids, worker_count);
     cbm_log_info("pass.timing", "pass", "parallel_extract", "elapsed_ms",
                  itoa_buf((int)elapsed_ms(*t)));
     pipeline_phase_mark("parallel_extract");
     log_result_arenas("post_extract", cache, file_count);
-    if (rc != 0 || check_cancel(p)) {
-        for (int i = 0; i < file_count; i++) {
-            cbm_free_result(cache[i]);
-        }
-        free(cache);
-        cbm_pipeline_spill_close(ctx);
-        return rc != 0 ? rc : CBM_NOT_FOUND;
-    }
-    cbm_pipeline_sync_next_id(p->gbuf, &shared_ids);
+    return rc;
+}
+
+static int parallel_run_registry(cbm_parallel_run_t *run) {
+    cbm_pipeline_t *p = run->pipeline;
+    cbm_pipeline_ctx_t *ctx = run->ctx;
+    const cbm_file_info_t *files = run->files;
+    int file_count = run->file_count;
+    struct timespec *t = run->time;
+    CBMFileResult **cache = run->cache;
+    cbm_pipeline_sync_next_id(p->gbuf, &run->shared_ids);
     /* extract -> registry handoff: return the extract phase's freed-but-retained
      * allocator pages to the OS before registry_build allocates. On a 2x Linux
      * index the extract peak holds ~13 GB of reclaimable pages (peak_mb 20.7 vs
@@ -3050,28 +3085,29 @@ static int run_parallel_pipeline(cbm_pipeline_t *p, cbm_pipeline_ctx_t *ctx,
     cbm_log_info("mem.collect", "phase", "post_extract", "rss_mb",
                  itoa_buf((int)(cbm_mem_rss() / (1024 * 1024))));
     cbm_clock_gettime(CLOCK_MONOTONIC, t);
-    rc = cbm_build_registry_from_cache(ctx, files, file_count, cache);
+    int rc = cbm_build_registry_from_cache(ctx, files, file_count, cache);
     cbm_log_info("pass.timing", "pass", "registry_build", "elapsed_ms",
                  itoa_buf((int)elapsed_ms(*t)));
     pipeline_phase_mark("registry_build");
-    if (rc != 0 || check_cancel(p)) {
-        for (int i = 0; i < file_count; i++) {
-            if (cache[i]) {
-                cbm_free_result(cache[i]);
-            }
-        }
-        free(cache);
-        cbm_pipeline_spill_close(ctx);
-        return rc != 0 ? rc : CBM_NOT_FOUND;
-    }
+    return rc;
+}
+
+static int parallel_run_resolve(cbm_parallel_run_t *run) {
+    cbm_pipeline_t *p = run->pipeline;
+    cbm_pipeline_ctx_t *ctx = run->ctx;
+    const cbm_file_info_t *files = run->files;
+    int file_count = run->file_count;
+    int worker_count = run->worker_count;
+    struct timespec *t = run->time;
+    CBMFileResult **cache = run->cache;
     /* Registry consumers may materialize serial nodes (Channel, EnvVar, and
      * future carrier-derived resources) after parallel extraction established
      * the shared allocator watermark. Advance the atomic allocator before
      * resolve workers resume; otherwise their IDs and the later next-id reset
      * can collide with those nodes and orphan freshly inserted edges. */
     int64_t registry_next_id = cbm_gbuf_next_id(p->gbuf);
-    if (registry_next_id > atomic_load(&shared_ids)) {
-        atomic_store(&shared_ids, registry_next_id);
+    if (registry_next_id > atomic_load(&run->shared_ids)) {
+        atomic_store(&run->shared_ids, registry_next_id);
     }
     /* Cross-file LSP precondition: build a project-wide CBMLSPDef[]
      * once. The fused resolve_worker invokes cbm_pxc_run_one(_ts) per
@@ -3198,8 +3234,9 @@ static int run_parallel_pipeline(cbm_pipeline_t *p, cbm_pipeline_ctx_t *ctx,
     cbm_log_info("pass.timing", "pass", "doc_links_prepare", "elapsed_ms",
                  itoa_buf((int)elapsed_ms(*t)));
     cbm_clock_gettime(CLOCK_MONOTONIC, t);
-    rc = cbm_parallel_resolve(ctx, files, file_count, cache, &shared_ids, worker_count, all_defs,
-                              def_count, def_modules, module_def_index, &cross_registries);
+    int rc =
+        cbm_parallel_resolve(ctx, files, file_count, cache, &run->shared_ids, worker_count,
+                             all_defs, def_count, def_modules, module_def_index, &cross_registries);
     cbm_doclinks_end(ctx);
     cbm_log_info("pass.timing", "pass", "parallel_resolve", "elapsed_ms",
                  itoa_buf((int)elapsed_ms(*t)));
@@ -3214,7 +3251,20 @@ static int run_parallel_pipeline(cbm_pipeline_t *p, cbm_pipeline_ctx_t *ctx,
         }
         free(def_modules);
     }
-    cbm_pipeline_sync_next_id(p->gbuf, &shared_ids);
+    cbm_pipeline_sync_next_id(p->gbuf, &run->shared_ids);
+    return rc;
+}
+
+static bool parallel_run_cancelled(cbm_parallel_run_t *run) {
+    return check_cancel(run->pipeline);
+}
+
+static void parallel_run_finish(cbm_parallel_run_t *run, int rc) {
+    cbm_pipeline_t *p = run->pipeline;
+    cbm_pipeline_ctx_t *ctx = run->ctx;
+    const cbm_file_info_t *files = run->files;
+    int file_count = run->file_count;
+    CBMFileResult **cache = run->cache;
     if (rc == 0) {
         cbm_pipeline_extract_infra_routes(ctx, p->gbuf, files, cache, file_count);
         cbm_pipeline_process_infra_bindings(ctx, p->gbuf, files, cache, file_count);
@@ -3226,14 +3276,41 @@ static int run_parallel_pipeline(cbm_pipeline_t *p, cbm_pipeline_ctx_t *ctx,
     }
     free(cache);
     cbm_pipeline_spill_close(ctx);
-    if (rc != 0) {
-        return rc;
-    }
+}
+
+static void parallel_run_k8s(cbm_parallel_run_t *run) {
+    cbm_pipeline_ctx_t *ctx = run->ctx;
+    const cbm_file_info_t *files = run->files;
+    int file_count = run->file_count;
+    struct timespec *t = run->time;
     cbm_clock_gettime(CLOCK_MONOTONIC, t);
     cbm_pipeline_pass_k8s(ctx, files, file_count);
     cbm_log_info("pass.timing", "pass", "k8s", "elapsed_ms", itoa_buf((int)elapsed_ms(*t)));
     pipeline_phase_mark("k8s");
-    return check_cancel(p) ? CBM_NOT_FOUND : 0;
+}
+
+static int run_parallel_pipeline(cbm_pipeline_t *p, cbm_pipeline_ctx_t *ctx,
+                                 const cbm_file_info_t *files, int file_count, int worker_count,
+                                 struct timespec *t) {
+    static const cbm_parallel_ops_t ops = {
+        .not_found = CBM_NOT_FOUND,
+        .prepare = parallel_run_prepare,
+        .extract = parallel_run_extract,
+        .registry = parallel_run_registry,
+        .resolve = parallel_run_resolve,
+        .cancelled = parallel_run_cancelled,
+        .finish = parallel_run_finish,
+        .k8s = parallel_run_k8s,
+    };
+    cbm_parallel_run_t run = {
+        .pipeline = p,
+        .ctx = ctx,
+        .files = files,
+        .file_count = file_count,
+        .worker_count = worker_count,
+        .time = t,
+    };
+    return cbm_rust_parallel_run(&run, &ops);
 }
 
 static size_t stage_root_length(const char *path);
