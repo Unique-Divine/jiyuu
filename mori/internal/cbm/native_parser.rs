@@ -1,6 +1,9 @@
 //! Parser entry points from the vendored Tree-sitter runtime.
 
-use std::ffi::{c_char, c_void};
+use crate::ffi_output;
+use std::cell::Cell;
+use std::ffi::{c_char, c_int, c_void};
+use std::ptr;
 
 #[repr(C)]
 pub(crate) struct RawParser {
@@ -24,9 +27,36 @@ pub(crate) struct ParseOptions {
     progress_callback: Option<unsafe extern "C" fn(*mut c_void) -> bool>,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct Point {
+    row: u32,
+    column: u32,
+}
+
+#[repr(C)]
+struct Input {
+    payload: *mut c_void,
+    read:
+        unsafe extern "C" fn(*mut c_void, u32, Point, *mut u32) -> *const c_char,
+    encoding: c_int,
+    decode: Option<unsafe extern "C" fn(*const u8, u32, *mut i32) -> u32>,
+}
+
+#[repr(C)]
+struct InputEdit {
+    start_byte: u32,
+    old_end_byte: u32,
+    new_end_byte: u32,
+    start_point: Point,
+    old_end_point: Point,
+    new_end_point: Point,
+}
+
 unsafe extern "C" {
     pub(crate) fn ts_parser_new() -> *mut RawParser;
     pub(crate) fn ts_parser_delete(parser: *mut RawParser);
+    fn ts_parser_reset(parser: *mut RawParser);
     pub(crate) fn ts_parser_set_language(
         parser: *mut RawParser,
         language: *const RawLanguage,
@@ -38,10 +68,172 @@ unsafe extern "C" {
         len: u32,
     ) -> *mut RawTree;
     pub(crate) fn ts_tree_delete(tree: *mut RawTree);
-    pub(crate) fn cbm_parse_source(
+    fn ts_parser_parse_with_options(
         parser: *mut RawParser,
-        source: *const c_char,
-        len: u32,
+        old_tree: *const RawTree,
+        input: Input,
         options: ParseOptions,
     ) -> *mut RawTree;
+    fn ts_tree_edit(tree: *mut RawTree, edit: *const InputEdit);
+}
+
+thread_local! {
+    // The caller explicitly destroys the parser before resetting its allocator.
+    static THREAD_PARSER: Cell<Option<(*mut RawParser, c_int)>> = const { Cell::new(None) };
+}
+
+/// Reuse this thread's parser and switch languages only when needed.
+///
+/// # Safety
+///
+/// `language` must be the live grammar for `language_id`. The caller must
+/// finish using the returned parser before changing or destroying the slot.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn cbm_get_thread_parser(
+    language: *const RawLanguage,
+    language_id: c_int,
+) -> *mut RawParser {
+    THREAD_PARSER.with(|slot| {
+        let parser = if let Some((parser, current)) = slot.get() {
+            if current == language_id {
+                return parser;
+            }
+            parser
+        } else {
+            // SAFETY: The returned parser belongs to the current thread.
+            unsafe { ts_parser_new() }
+        };
+        if !parser.is_null() {
+            // SAFETY: The slot owns the idle parser and the caller supplies its grammar.
+            unsafe { ts_parser_set_language(parser, language) };
+            slot.set(Some((parser, language_id)));
+        }
+        parser
+    })
+}
+
+/// Release parser-owned subtrees before releasing the thread's slab chunks.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn cbm_reset_thread_parser() {
+    THREAD_PARSER.with(|slot| {
+        if let Some((parser, _)) = slot.get() {
+            // SAFETY: The slot holds a live parser on the calling thread.
+            unsafe { ts_parser_reset(parser) };
+        }
+    });
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn cbm_release_thread_parser() {
+    THREAD_PARSER.with(|slot| {
+        if let Some((parser, _)) = slot.take() {
+            // SAFETY: The slot owns the parser and is cleared before deletion.
+            unsafe { ts_parser_delete(parser) };
+        }
+    });
+}
+
+struct SourceInput {
+    source: *const c_char,
+    len: u32,
+    virtual_newline: bool,
+}
+
+unsafe extern "C" fn read_source(
+    payload: *mut c_void,
+    byte: u32,
+    _: Point,
+    bytes_read: *mut u32,
+) -> *const c_char {
+    // SAFETY: Tree-sitter invokes the callback while SourceInput and the source are live.
+    let input = unsafe { &*payload.cast::<SourceInput>() };
+    let (data, count) = if byte < input.len {
+        (unsafe { input.source.add(byte as usize) }, input.len - byte)
+    } else if input.virtual_newline && byte == input.len {
+        (c"\n".as_ptr(), 1)
+    } else {
+        (c"".as_ptr(), 0)
+    };
+    // SAFETY: Tree-sitter supplies writable storage for the byte count.
+    unsafe { ffi_output::write(bytes_read, count) };
+    data
+}
+
+fn source_end(source: &[u8]) -> Point {
+    let mut end = Point::default();
+    let mut line_start = 0;
+    while line_start < source.len() {
+        let line = &source[line_start..];
+        // SAFETY: memchr reads at most the length of the remaining source.
+        let newline = unsafe {
+            libc::memchr(line.as_ptr().cast(), i32::from(b'\n'), line.len())
+        };
+        if newline.is_null() {
+            break;
+        }
+        // SAFETY: memchr returned a pointer in the same slice.
+        line_start += unsafe { newline.cast::<u8>().offset_from(line.as_ptr()) }
+            as usize
+            + 1;
+        end.row += 1;
+    }
+    end.column = (source.len() - line_start) as u32;
+    end
+}
+
+/// Parse a whole file while keeping every tree range inside the original buffer.
+///
+/// # Safety
+///
+/// The parser, options, and source must meet Tree-sitter's parse contract.
+/// The source must be readable for `len` bytes and may be null only when empty.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn cbm_parse_source(
+    parser: *mut RawParser,
+    source: *const c_char,
+    len: u32,
+    options: ParseOptions,
+) -> *mut RawTree {
+    let bytes = if len == 0 {
+        &[]
+    } else {
+        // SAFETY: The caller supplies len readable bytes for this parse.
+        unsafe { std::slice::from_raw_parts(source.cast::<u8>(), len as usize) }
+    };
+    let mut input = SourceInput {
+        source,
+        len,
+        virtual_newline: bytes.last().is_some_and(|last| *last != b'\n'),
+    };
+    let ts_input = Input {
+        payload: ptr::from_mut(&mut input).cast(),
+        read: read_source,
+        encoding: 0, // TSInputEncodingUTF8
+        decode: None,
+    };
+    // SAFETY: The parser, source and options remain live during the synchronous call.
+    let tree = unsafe {
+        ts_parser_parse_with_options(parser, ptr::null(), ts_input, options)
+    };
+    if !tree.is_null() && input.virtual_newline {
+        // Give line-terminated grammars a newline, then remove its byte and point from the tree.
+        let end = source_end(bytes);
+        let edit = InputEdit {
+            start_byte: len,
+            old_end_byte: len.wrapping_add(1),
+            new_end_byte: len,
+            start_point: end,
+            old_end_point: Point {
+                row: end.row + 1,
+                column: 0,
+            },
+            new_end_point: end,
+        };
+        // SAFETY: The returned tree is live and edit initializes all fields of TSInputEdit.
+        unsafe {
+            ffi_output::written(&edit, 1);
+            ts_tree_edit(tree, &edit);
+        }
+    }
+    tree
 }

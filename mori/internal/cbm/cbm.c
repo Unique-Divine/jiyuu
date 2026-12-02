@@ -502,85 +502,6 @@ void cbm_diagram_arrows_push(CBMDiagramArrowArray *arr, CBMArena *a, CBMDiagramA
     arr->items[arr->count++] = da;
 }
 
-// --- String input reader (for parse_with_options) ---
-
-typedef struct {
-    const char *string;
-    uint32_t length;
-    /* #2078: serve one "\n" at offset `length` -- see cbm_parse_source. */
-    bool virtual_newline;
-} CBMStringInput;
-
-static const char *cbm_string_read(void *payload, uint32_t byte, TSPoint point,
-                                   uint32_t *bytes_read) {
-    (void)point;
-    CBMStringInput *self = (CBMStringInput *)payload;
-    if (byte >= self->length) {
-        if (self->virtual_newline && byte == self->length) {
-            *bytes_read = 1;
-            return "\n";
-        }
-        *bytes_read = 0;
-        return "";
-    }
-    *bytes_read = self->length - byte;
-    return self->string + byte;
-}
-
-/* Where the parser stands after reading all `len` real bytes. */
-static TSPoint cbm_source_end_point(const char *source, uint32_t len) {
-    TSPoint end = {0, 0};
-    const char *p = source;
-    const char *stop = source + len;
-    const char *nl;
-    while (p < stop && (nl = memchr(p, '\n', (size_t)(stop - p))) != NULL) {
-        end.row++;
-        p = nl + 1;
-    }
-    end.column = (uint32_t)(stop - p);
-    return end;
-}
-
-/* #2078: parse every file as if its last line were terminated.
- *
- * Many grammars treat the line terminator as part of the construct it ends --
- * a markdown fence, heading or list marker, a Makefile recipe, a Dockerfile
- * instruction. A file whose last byte is not "\n" leaves that construct
- * unterminated: at best a zero-width MISSING token (#1610/#1746 excuse those at
- * EOF), at worst a WIDTH-BEARING error that costs the whole last line or, for a
- * one-line file, the whole file, and sometimes a silent loss (an unterminated
- * markdown heading produced no Section and no flag). The same bytes plus one
- * "\n" parse clean, so the absent newline is supplied instead of excused.
- *
- * The parser reads one virtual "\n" past EOF; afterwards a single tree edit
- * deletes it again. tree-sitter's own edit arithmetic then clamps every node
- * that reached into the virtual byte back to the real end -- byte offsets AND
- * row/column points -- so every consumer (def line ranges, node text, call
- * byte spans, parse-coverage ranges, the retained tree the LSP passes reuse)
- * sees only real bytes and real lines; nothing downstream needs to know. The
- * caller's buffer is never copied or written.
- *
- * A file that is empty or already ends in "\n" is parsed exactly as before. */
-TSTree *cbm_parse_source(TSParser *parser, const char *source, uint32_t source_len,
-                         TSParseOptions opts) {
-    CBMStringInput input = {source, source_len, source_len > 0 && source[source_len - 1] != '\n'};
-    TSInput ts_input = {&input, cbm_string_read, TSInputEncodingUTF8, NULL};
-    TSTree *tree = ts_parser_parse_with_options(parser, NULL, ts_input, opts);
-    if (tree && input.virtual_newline) {
-        TSPoint end = cbm_source_end_point(source, source_len);
-        TSInputEdit drop_virtual_newline = {
-            .start_byte = source_len,
-            .old_end_byte = source_len + 1,
-            .new_end_byte = source_len,
-            .start_point = end,
-            .old_end_point = {end.row + 1, 0},
-            .new_end_point = end,
-        };
-        ts_tree_edit(tree, &drop_virtual_newline);
-    }
-    return tree;
-}
-
 // --- Parse timeout callback ---
 
 /* Budget for the tree-sitter progress callback. The PRIMARY gate is per-thread
@@ -672,29 +593,9 @@ static bool cbm_timeout_cb(TSParseState *state) {
     return over;
 }
 
-// --- Thread-local parser pool ---
-// TSParser is not thread-safe, but can be reused across files on the same thread.
-// We keep one parser per thread, and just switch language as needed.
-// This avoids ~70K ts_parser_new()/ts_parser_delete() cycles on large repos.
-
-static CBM_TLS TSParser *tl_parser = NULL;
-static CBM_TLS CBMLanguage tl_parser_lang = CBM_LANG_COUNT; // invalid sentinel
-
-// Get or create a thread-local parser configured for the given language.
-static TSParser *get_thread_parser(const TSLanguage *ts_lang, CBMLanguage lang) {
-    if (!tl_parser) {
-        tl_parser = ts_parser_new();
-        if (!tl_parser) {
-            return NULL;
-        }
-        tl_parser_lang = CBM_LANG_COUNT;
-    }
-    if (tl_parser_lang != lang) {
-        ts_parser_set_language(tl_parser, ts_lang);
-        tl_parser_lang = lang;
-    }
-    return tl_parser;
-}
+// Preserve the parser and scrub its slab-owned state before worker teardown.
+TSParser *cbm_get_thread_parser(const TSLanguage *ts_lang, CBMLanguage lang);
+void cbm_release_thread_parser(void);
 
 // --- Allocator binding (defense-in-depth, #424) ---
 
@@ -914,15 +815,6 @@ int cbm_init(void) {
     return 0;
 }
 
-void cbm_reset_thread_parser(void) {
-    // Release parser's internal slab-allocated subtrees (stack, cached token).
-    // Must be called BEFORE cbm_slab_reset_thread() to avoid corrupting
-    // live slab chunks that the parser still references.
-    if (tl_parser) {
-        ts_parser_reset(tl_parser);
-    }
-}
-
 enum { FIELD_CACHE_SLOTS = 512, FIELD_NAME_CACHED_MAX = 31 };
 typedef struct {
     const TSLanguage *lang;
@@ -1039,11 +931,7 @@ void cbm_cursor_release(cbm_cursor_lease_t *lease) {
 
 void cbm_destroy_thread_parser(void) {
     // Full cleanup: delete the parser. Call on worker thread exit.
-    if (tl_parser) {
-        ts_parser_delete(tl_parser);
-        tl_parser = NULL;
-        tl_parser_lang = CBM_LANG_COUNT;
-    }
+    cbm_release_thread_parser();
     if (tl_cursor_live) {
         ts_tree_cursor_delete(&tl_cursor);
         tl_cursor_live = false;
@@ -3366,7 +3254,7 @@ static void cbm_rescue_defs_from_projection(CBMExtractCtx *raw_ctx, const TSLang
     if (!projected) {
         return;
     }
-    TSParser *parser = get_thread_parser(ts_lang, raw_ctx->language);
+    TSParser *parser = cbm_get_thread_parser(ts_lang, raw_ctx->language);
     TSTree *tree = NULL;
     if (parser) {
         ts_parser_reset(parser);
@@ -3720,7 +3608,7 @@ static void extract_cpp_branch_views(const CBMExtractCtx *raw, const TSLanguage 
     int views = cbm_cpp_branch_view_count(raw->arena, raw->source, raw->source_len);
     for (int v = 1; v <= views; v++) {
         char *view = cbm_cpp_branch_view(raw->arena, raw->source, raw->source_len, v);
-        TSParser *parser = view ? get_thread_parser(ts_lang, raw->language) : NULL;
+        TSParser *parser = view ? cbm_get_thread_parser(ts_lang, raw->language) : NULL;
         if (!parser) {
             return;
         }
@@ -4358,7 +4246,7 @@ static CBMFileResult *extract_file_ex_body(const char *source, int source_len, C
     }
 
     // Get thread-local parser (reused across files on same thread)
-    TSParser *parser = get_thread_parser(ts_lang, language);
+    TSParser *parser = cbm_get_thread_parser(ts_lang, language);
     if (!parser) {
         result->has_error = true;
         result->error_msg = cbm_arena_strdup(a, "parser alloc failed");
@@ -4647,19 +4535,11 @@ static CBMFileResult *extract_file_ex_body(const char *source, int source_len, C
             int resolved_before = result->resolved_calls.count;
 
             // Parse expanded source with fresh tree
-            TSParser *pp_parser = get_thread_parser(ts_lang, language);
+            TSParser *pp_parser = cbm_get_thread_parser(ts_lang, language);
             if (pp_parser) {
                 ts_parser_reset(pp_parser);
-                CBMStringInput pp_input = {expanded, (uint32_t)expanded_len, false};
-                TSInput pp_ts_input = {
-                    &pp_input,
-                    cbm_string_read,
-                    TSInputEncodingUTF8,
-                    NULL,
-                };
-                TSParseOptions pp_opts = {0};
                 TSTree *pp_tree =
-                    ts_parser_parse_with_options(pp_parser, NULL, pp_ts_input, pp_opts);
+                    ts_parser_parse_string(pp_parser, NULL, expanded, (uint32_t)expanded_len);
                 if (pp_tree) {
                     TSNode pp_root = ts_tree_root_node(pp_tree);
 

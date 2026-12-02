@@ -30,6 +30,7 @@
 
 #include "test_framework.h"
 #include "cbm.h"
+#include "lang_specs.h"
 #include "sql_values.h"        /* #1735 value-row scanner */
 #include "foundation/compat.h" /* cbm_setenv / cbm_unsetenv */
 #include <stdarg.h>
@@ -1861,6 +1862,97 @@ TEST(virtual_newline_adds_no_phantom_line_or_text_issue2078) {
     PASS();
 }
 
+TEST(parser_reports_real_eof_byte_and_point) {
+    static const struct {
+        const char *source;
+        uint32_t row;
+        uint32_t column;
+    } cases[] = {
+        {"", 0, 0},
+        {"\n", 1, 0},
+        {"# caf\xc3\xa9\r\n\r\n## \xce\x94", 2, 5},
+        {"# caf\xc3\xa9\r\n\r\n## \xce\x94\n", 3, 0},
+    };
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, cbm_ts_language(CBM_LANG_MARKDOWN)));
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        uint32_t length = (uint32_t)strlen(cases[i].source);
+        TSTree *tree = cbm_parse_source(parser, cases[i].source, length, (TSParseOptions){0});
+        ASSERT_NOT_NULL(tree);
+        TSNode root = ts_tree_root_node(tree);
+        TSPoint end = ts_node_end_point(root);
+        uint32_t end_byte = ts_node_end_byte(root);
+        bool has_error = ts_node_has_error(root);
+        ts_tree_delete(tree);
+        if (end_byte != length || end.row != cases[i].row || end.column != cases[i].column ||
+            has_error) {
+            fprintf(stderr, "  case %zu: byte %u, point %u:%u, error %d\n", i, end_byte,
+                    end.row, end.column, has_error);
+            ts_parser_delete(parser);
+            FAIL("expected the parser to report the real, clean end of the file");
+        }
+    }
+    ts_parser_delete(parser);
+    PASS();
+}
+
+static bool cancel_parse(TSParseState *state) {
+    bool *called = state->payload;
+    *called = true;
+    return true;
+}
+
+TEST(parser_preserves_progress_cancellation) {
+    static const char line[] = "int value;\n";
+    char source[512 * (sizeof(line) - 1)];
+    for (size_t offset = 0; offset < sizeof(source); offset += sizeof(line) - 1) {
+        memcpy(source + offset, line, sizeof(line) - 1);
+    }
+    TSParser *parser = ts_parser_new();
+    ASSERT_NOT_NULL(parser);
+    ASSERT_TRUE(ts_parser_set_language(parser, cbm_ts_language(CBM_LANG_C)));
+    bool called = false;
+    TSParseOptions options = {.payload = &called, .progress_callback = cancel_parse};
+    TSTree *tree = cbm_parse_source(parser, source, sizeof(source), options);
+    bool cancelled = called && !tree;
+    ts_tree_delete(tree);
+    ts_parser_reset(parser);
+    tree = cbm_parse_source(parser, source, sizeof(source), (TSParseOptions){0});
+    bool clean = tree && !ts_node_has_error(ts_tree_root_node(tree));
+    ts_tree_delete(tree);
+    ts_parser_delete(parser);
+    ASSERT_TRUE(cancelled);
+    ASSERT_TRUE(clean);
+    PASS();
+}
+
+TSParser *cbm_get_thread_parser(const TSLanguage *ts_lang, CBMLanguage lang);
+
+TEST(thread_parser_reuses_and_switches_language) {
+    const TSLanguage *c = cbm_ts_language(CBM_LANG_C);
+    const TSLanguage *python = cbm_ts_language(CBM_LANG_PYTHON);
+    cbm_destroy_thread_parser();
+    cbm_reset_thread_parser();
+    TSParser *first = cbm_get_thread_parser(c, CBM_LANG_C);
+    bool first_c = first && ts_parser_language(first) == c;
+    cbm_reset_thread_parser();
+    TSParser *same = cbm_get_thread_parser(c, CBM_LANG_C);
+    bool reuse = same && same == first;
+    TSParser *switched = cbm_get_thread_parser(python, CBM_LANG_PYTHON);
+    bool retargeted = switched && switched == first && ts_parser_language(switched) == python;
+    cbm_destroy_thread_parser();
+    cbm_destroy_thread_parser();
+    TSParser *next = cbm_get_thread_parser(c, CBM_LANG_C);
+    bool restored = next && ts_parser_language(next) == c;
+    cbm_destroy_thread_parser();
+    ASSERT_TRUE(first_c);
+    ASSERT_TRUE(reuse);
+    ASSERT_TRUE(retargeted);
+    ASSERT_TRUE(restored);
+    PASS();
+}
+
 /* GUARD: the empty file and a file that is exactly "\n" get no virtual
  * newline (nothing is unterminated) and stay clean. */
 TEST(empty_and_newline_only_files_unchanged_issue2078) {
@@ -2735,6 +2827,9 @@ SUITE(parse_coverage) {
     RUN_TEST(markdown_terminated_last_line_controls_unchanged_issue2078);
     RUN_TEST(code_without_final_newline_extracts_identically_issue2078);
     RUN_TEST(virtual_newline_adds_no_phantom_line_or_text_issue2078);
+    RUN_TEST(parser_reports_real_eof_byte_and_point);
+    RUN_TEST(parser_preserves_progress_cancellation);
+    RUN_TEST(thread_parser_reuses_and_switches_language);
     RUN_TEST(empty_and_newline_only_files_unchanged_issue2078);
 
     RUN_TEST(pascal_cyrillic_member_calls_not_partial_issue2211);
