@@ -4386,8 +4386,9 @@ int cbm_pipeline_pass_githistory(cbm_pipeline_ctx_t *ctx) {
     return 0;
 }
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
 /* Run githistory pass. */
-static int run_githistory(cbm_pipeline_t *p, cbm_pipeline_ctx_t *ctx) {
+static int run_githistory_c(cbm_pipeline_t *p, cbm_pipeline_ctx_t *ctx) {
     if (p->frozen) {
         if (check_cancel(p))
             return CBM_NOT_FOUND;
@@ -4432,6 +4433,106 @@ static int run_githistory(cbm_pipeline_t *p, cbm_pipeline_ctx_t *ctx) {
     free(gh_result.couplings);
     free(gh_result.file_temporal);
     return 0;
+}
+#endif
+
+typedef struct {
+    cbm_pipeline_t *pipeline;
+    cbm_pipeline_ctx_t *ctx;
+    struct timespec started;
+    cbm_githistory_result_t result;
+    cbm_thread_t thread;
+    gh_compute_arg_t thread_arg;
+} cbm_githistory_run_t;
+
+typedef struct {
+    int not_found;
+    bool (*cancelled)(cbm_githistory_run_t *);
+    void (*observe_skip)(cbm_githistory_run_t *);
+    void (*start_timing)(cbm_githistory_run_t *);
+    int (*worker_count)(cbm_githistory_run_t *);
+    bool (*spawn)(cbm_githistory_run_t *);
+    void (*join)(cbm_githistory_run_t *);
+    void (*compute)(cbm_githistory_run_t *);
+    void (*log_timing)(cbm_githistory_run_t *);
+    void (*log_skip)(void);
+    void (*finish)(cbm_githistory_run_t *);
+} cbm_githistory_ops_t;
+
+int cbm_rust_githistory_run(cbm_githistory_run_t *run, const cbm_githistory_ops_t *ops, bool frozen,
+                           bool fast);
+
+static bool githistory_run_cancelled(cbm_githistory_run_t *run) {
+    return check_cancel(run->pipeline);
+}
+
+static void githistory_run_observe_skip(cbm_githistory_run_t *run) {
+    frozen_observe(run->pipeline, 2, 0);
+}
+
+static void githistory_run_start_timing(cbm_githistory_run_t *run) {
+    cbm_clock_gettime(CLOCK_MONOTONIC, &run->started);
+}
+
+static int githistory_run_worker_count(cbm_githistory_run_t *run) {
+    return cbm_pipeline_worker_count(run->pipeline);
+}
+
+static bool githistory_run_spawn(cbm_githistory_run_t *run) {
+    run->thread_arg = (gh_compute_arg_t){.repo_path = run->ctx->repo_path, .result = &run->result};
+    return cbm_thread_create(&run->thread, 0, gh_compute_thread_fn, &run->thread_arg) == 0;
+}
+
+static void githistory_run_join(cbm_githistory_run_t *run) {
+    cbm_thread_join(&run->thread);
+}
+
+static void githistory_run_compute(cbm_githistory_run_t *run) {
+    cbm_pipeline_githistory_compute(run->ctx->repo_path, &run->result);
+}
+
+static void githistory_run_log_timing(cbm_githistory_run_t *run) {
+    cbm_log_info("pass.timing", "pass", "githistory_compute", "elapsed_ms",
+                 itoa_buf((int)elapsed_ms(run->started)));
+}
+
+static void githistory_run_log_skip(void) {
+    cbm_log_info("pass.skip", "pass", "githistory", "reason", "fast_mode");
+}
+
+static void githistory_run_finish(cbm_githistory_run_t *run) {
+    cbm_githistory_result_t *result = &run->result;
+    int edges = 0;
+    if (result->count > 0 || result->file_temporal_count > 0) {
+        edges = cbm_pipeline_githistory_apply(run->ctx, result);
+    }
+    cbm_log_info("pass.done", "pass", "githistory", "commits", itoa_buf(result->commit_count),
+                 "edges", itoa_buf(edges));
+    free(result->couplings);
+    free(result->file_temporal);
+}
+
+static int run_githistory(cbm_pipeline_t *p, cbm_pipeline_ctx_t *ctx) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (getenv("CBM_TEST_GITHISTORY_C")) {
+        return run_githistory_c(p, ctx);
+    }
+#endif
+    static const cbm_githistory_ops_t ops = {
+        .not_found = CBM_NOT_FOUND,
+        .cancelled = githistory_run_cancelled,
+        .observe_skip = githistory_run_observe_skip,
+        .start_timing = githistory_run_start_timing,
+        .worker_count = githistory_run_worker_count,
+        .spawn = githistory_run_spawn,
+        .join = githistory_run_join,
+        .compute = githistory_run_compute,
+        .log_timing = githistory_run_log_timing,
+        .log_skip = githistory_run_log_skip,
+        .finish = githistory_run_finish,
+    };
+    cbm_githistory_run_t run = {.pipeline = p, .ctx = ctx};
+    return cbm_rust_githistory_run(&run, &ops, p->frozen != NULL, p->mode == CBM_MODE_FAST);
 }
 
 /* ── Pipeline run ────────────────────────────────────────────────── */

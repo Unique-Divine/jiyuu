@@ -1296,6 +1296,9 @@ mod closure_publish;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/full_build_driver.rs"]
 mod full_build_driver;
+#[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/githistory_driver.rs"]
+mod githistory_driver;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/incremental_execute.rs"]
 mod incremental_execute;
