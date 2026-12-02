@@ -1291,6 +1291,9 @@ mod leiden;
 mod store_digest;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/closure_execute.rs"]
+mod closure_execute;
+#[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/closure_publish.rs"]
 mod closure_publish;
 #[cfg(feature = "native-engine-abi")]
