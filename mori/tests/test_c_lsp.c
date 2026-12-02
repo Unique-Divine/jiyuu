@@ -15826,6 +15826,10 @@ static int registry_expect_overload(const CBMTypeRegistry *reg, const char *name
     /* A symbol lookup matches the whole QN, even when that row has a receiver. */
     ASSERT(cbm_registry_lookup_method_by_types(reg, "pkg.Owner", name, types, count) == expected);
     ASSERT(cbm_registry_lookup_symbol_by_types(reg, "pkg.Owner", name, types, count) == expected);
+#ifdef CBM_ENABLE_TEST_SEAMS
+    ASSERT(cbm_registry_test_native_overload(reg, "pkg.Owner", name, types, count, true) == expected);
+    ASSERT(cbm_registry_test_native_overload(reg, "pkg.Owner", name, types, count, false) == expected);
+#endif
     if (!types) {
         ASSERT(cbm_registry_lookup_method_by_args(reg, "pkg.Owner", name, count) == expected);
         ASSERT(cbm_registry_lookup_symbol_by_args(reg, "pkg.Owner", name, count) == expected);
@@ -15853,7 +15857,7 @@ TEST(registry_overload_selection_order) {
     const CBMType *char_arg[] = {wrapped_char};
     const CBMType *bool_arg[] = {boolean};
     const CBMType *unknown_arg[] = {cbm_type_unknown()};
-    const CBMType *missing_arg[] = {NULL};
+    const CBMType *missing_args[] = {NULL, NULL, NULL, NULL};
     const CBMType *empty[] = {NULL};
 
     CBMTypeRegistry base;
@@ -15880,8 +15884,8 @@ TEST(registry_overload_selection_order) {
         ASSERT_EQ(registry_expect_overload(&base, "pick", int_arg, 1, &base.funcs[1]), 0);
         ASSERT_EQ(registry_expect_overload(&base, "pick", char_arg, 1, &base.funcs[4]), 0);
         ASSERT_EQ(registry_expect_overload(&base, "pick", unknown_arg, 1, &base.funcs[1]), 0);
-        ASSERT_EQ(registry_expect_overload(&base, "pick", missing_arg, 1, &base.funcs[1]), 0);
-        ASSERT_EQ(registry_expect_overload(&base, "pick", missing_arg, 4, &base.funcs[0]), 0);
+        ASSERT_EQ(registry_expect_overload(&base, "pick", missing_args, 1, &base.funcs[1]), 0);
+        ASSERT_EQ(registry_expect_overload(&base, "pick", missing_args, 4, &base.funcs[0]), 0);
         ASSERT_EQ(registry_expect_overload(&base, "unknown", NULL, 0, &base.funcs[6]), 0);
         ASSERT_EQ(registry_expect_overload(&base, "absent", int_arg, 1, NULL), 0);
     }

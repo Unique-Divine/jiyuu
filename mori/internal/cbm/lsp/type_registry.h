@@ -335,6 +335,28 @@ const CBMRegisteredFunc *cbm_registry_lookup_method_aliased(const CBMTypeRegistr
                                                             const char *receiver_qn,
                                                             const char *method_name);
 
+/* Storage ABI for Rust overload selection. A NULL receiver selects by QN.
+ * Only visit rows in this registry link. A true callback result may stop a
+ * linear scan, which already visits candidates in ascending row order. */
+typedef bool (*CBMRegistryOverloadVisitor)(void *ctx, int index, const CBMRegisteredFunc *row,
+                                           const CBMType *signature, int min_params);
+void cbm_registry_visit_overloads(const CBMTypeRegistry *reg, const char *receiver,
+                                  const char *key, CBMRegistryOverloadVisitor visit, void *ctx);
+const CBMTypeRegistry *cbm_registry_fallback(const CBMTypeRegistry *reg);
+
+const CBMRegisteredFunc *cbm_registry_rust_method_overload(const CBMTypeRegistry *reg,
+                                                           const char *receiver, const char *name,
+                                                           const CBMType **types, int count);
+const CBMRegisteredFunc *cbm_registry_rust_symbol_overload(const CBMTypeRegistry *reg,
+                                                           const char *package_qn, const char *name,
+                                                           const CBMType **types, int count);
+#ifdef CBM_ENABLE_TEST_SEAMS
+const CBMRegisteredFunc *cbm_registry_test_native_overload(const CBMTypeRegistry *reg,
+                                                            const char *owner, const char *name,
+                                                            const CBMType **types, int count,
+                                                            bool method);
+#endif
+
 // Look up a method by receiver type + name, preferring the overload with matching arg count.
 // Falls back to any match if no exact arg count match found.
 const CBMRegisteredFunc *cbm_registry_lookup_method_by_args(const CBMTypeRegistry *reg,

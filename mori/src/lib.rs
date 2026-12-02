@@ -644,6 +644,10 @@ mod native_calls;
 mod native_type_registry;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/registry_overloads.rs"]
+mod registry_overloads;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/java_access.rs"]
 mod java_access;
 
