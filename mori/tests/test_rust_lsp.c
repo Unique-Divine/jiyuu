@@ -4441,7 +4441,7 @@ TEST(rustlsp_cov_xf_two_methods) {
     cbm_arena_destroy(&a); PASS();
 }
 TEST(rustlsp_cov_xf_trait_impl) {
-    const char *src = "fn run(t: &demo::Foo) { t.beep(); }\n";
+    const char *src = "fn run(t: &demo::Foo) { t.beep().count_ones(); }\n";
     CBMArena a; cbm_arena_init(&a);
     CBMRustLSPDef defs[3];
     memset(defs, 0, sizeof(defs));
@@ -4479,8 +4479,13 @@ TEST(rustlsp_cov_xf_trait_impl) {
     const CBMResolvedCallArray arrays[] = {fallback, overlay};
     const uint32_t start = (uint32_t)(strstr(src, "t.beep()") - src);
     for (int mode = 0; mode < 2; mode++) {
-        ASSERT_EQ(arrays[mode].count, 1);
-        const CBMResolvedCall *row = &arrays[mode].items[0];
+        ASSERT_EQ(arrays[mode].count, 2);
+        int beep = find_confident(&arrays[mode], "run", "Foo.beep");
+        int next_call = find_confident(&arrays[mode], "run", "u64.count_ones");
+        ASSERT_GTE(beep, 0);
+        ASSERT_GTE(next_call, 0);
+        ASSERT_STR_EQ("u64.count_ones", arrays[mode].items[next_call].callee_qn);
+        const CBMResolvedCall *row = &arrays[mode].items[beep];
         ASSERT_STR_EQ(row->caller_qn, "p.caller.run");
         ASSERT_STR_EQ(row->callee_qn, "p.demo.Foo.beep");
         ASSERT_STR_EQ(row->strategy, "lsp_trait_dispatch");
