@@ -3581,6 +3581,26 @@ static bool cbm_sql_values_exclusion_on(const char *rel_path) {
     return true;
 }
 
+static TSTree *parse_sql_source_c(TSParser *parser, const char *source, uint32_t length,
+                                 TSParseOptions opts) {
+    CBMSqlKeptRanges kept = {NULL, 0};
+    bool ranged = cbm_sql_values_kept_ranges(source, length, &kept) &&
+                  ts_parser_set_included_ranges(parser, kept.items, kept.count);
+    TSTree *tree = cbm_parse_source(parser, source, length, opts);
+    if (ranged) {
+        (void)ts_parser_set_included_ranges(parser, NULL, 0);
+    }
+    cbm_sql_kept_ranges_free(&kept);
+    return tree;
+}
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+TSTree *cbm_parse_sql_source_for_tests(TSParser *parser, const char *source, uint32_t length,
+                                       TSParseOptions opts) {
+    return parse_sql_source_c(parser, source, length, opts);
+}
+#endif
+
 /* Drop the entries a branch view re-extracted from code outside the
  * conditionals: a definition with a QN the file already has at the same line,
  * an import with the same name and path. */
@@ -4317,17 +4337,11 @@ static CBMFileResult *extract_file_ex_body(const char *source, int source_len, C
      * thread-local and reused, so the ranges are cleared right after. The last
      * range ends at the real EOF, so the virtual final newline cbm_parse_source
      * supplies (#2078) stays outside a ranged parse. */
-    CBMSqlKeptRanges sql_kept = {NULL, 0};
-    bool sql_ranged = language == CBM_LANG_SQL && cbm_sql_values_exclusion_on(rel_path) &&
-                      cbm_sql_values_kept_ranges(source, (uint32_t)source_len, &sql_kept) &&
-                      ts_parser_set_included_ranges(parser, sql_kept.items, sql_kept.count);
     const char *parse_source = graphql_mask_string_escapes(a, language, source, source_len);
-    TSTree *tree = cbm_parse_source(parser, parse_source, (uint32_t)source_len, opts);
+    TSTree *tree = language == CBM_LANG_SQL && cbm_sql_values_exclusion_on(rel_path)
+                      ? parse_sql_source_c(parser, parse_source, (uint32_t)source_len, opts)
+                      : cbm_parse_source(parser, parse_source, (uint32_t)source_len, opts);
     tree = swift_retry_conditional_parse(a, parser, tree, language, source, source_len, opts);
-    if (sql_ranged) {
-        (void)ts_parser_set_included_ranges(parser, NULL, 0);
-    }
-    cbm_sql_kept_ranges_free(&sql_kept);
     uint64_t t1 = now_ns();
 #ifdef CBM_ENABLE_TEST_SEAMS
     t1 += tl_parse_wall_seam_offset_ns; /* the stall seam inflates every wall reading */

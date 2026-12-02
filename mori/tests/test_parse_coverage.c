@@ -1959,6 +1959,64 @@ TEST(parser_timeout_keeps_independent_strict_deadlines) {
 TSParser *cbm_get_thread_parser(const TSLanguage *ts_lang, CBMLanguage lang);
 
 #ifdef CBM_ENABLE_TEST_SEAMS
+TSTree *cbm_parse_sql_source_for_tests(TSParser *parser, const char *source, uint32_t length,
+                                       TSParseOptions opts);
+
+static bool sql_parser_has_full_range(TSParser *parser) {
+    uint32_t count = 0;
+    const TSRange *ranges = ts_parser_included_ranges(parser, &count);
+    return count == 1 && ranges[0].start_byte == 0 && ranges[0].end_byte == UINT32_MAX;
+}
+
+typedef struct {
+    TSParser *parser;
+    bool ranged;
+} SqlRangeProbe;
+
+static bool cancel_ranged_sql_parse(TSParseState *state) {
+    SqlRangeProbe *probe = state->payload;
+    probe->ranged = !sql_parser_has_full_range(probe->parser);
+    return true;
+}
+
+TEST(sql_value_ranges_are_cleared_before_parser_reuse) {
+    const TSLanguage *grammar = cbm_ts_language(CBM_LANG_SQL);
+    TSParser *parser = cbm_get_thread_parser(grammar, CBM_LANG_SQL);
+    ASSERT_NOT_NULL(parser);
+    char *dump = sql_dump(4, 60, false, true);
+    ASSERT_NOT_NULL(dump);
+    uint32_t length = (uint32_t)strlen(dump);
+
+    ts_parser_reset(parser);
+    TSTree *tree =
+        cbm_parse_sql_source_for_tests(parser, dump, length, (TSParseOptions){0});
+    bool success_is_clean = tree && sql_parser_has_full_range(parser);
+    ts_tree_delete(tree);
+
+    ts_parser_reset(parser);
+    SqlRangeProbe probe = {.parser = parser};
+    TSParseOptions options = {.payload = &probe, .progress_callback = cancel_ranged_sql_parse};
+    tree = cbm_parse_sql_source_for_tests(parser, dump, length, options);
+    bool cancel_is_clean = probe.ranged && !tree && sql_parser_has_full_range(parser);
+    ts_tree_delete(tree);
+    free(dump);
+
+    static const char next[] = "CREATE TABLE next_table (id int);";
+    TSParser *reused = cbm_get_thread_parser(grammar, CBM_LANG_SQL);
+    ts_parser_reset(reused);
+    tree = cbm_parse_source(reused, next, sizeof(next) - 1, (TSParseOptions){0});
+    bool reuse_is_clean = reused == parser && tree &&
+                          !ts_node_has_error(ts_tree_root_node(tree)) &&
+                          ts_node_end_byte(ts_tree_root_node(tree)) == sizeof(next) - 1;
+    ts_tree_delete(tree);
+    cbm_destroy_thread_parser();
+
+    ASSERT_TRUE(success_is_clean);
+    ASSERT_TRUE(cancel_is_clean);
+    ASSERT_TRUE(reuse_is_clean);
+    PASS();
+}
+
 TSTree *cbm_parse_preprocessed_source(const TSLanguage *ts_lang, CBMLanguage language,
                                       const char *expanded, uint32_t length);
 
@@ -2946,6 +3004,7 @@ SUITE(parse_coverage) {
     RUN_TEST(parser_preserves_progress_cancellation);
 #ifdef CBM_ENABLE_TEST_SEAMS
     RUN_TEST(parser_timeout_keeps_independent_strict_deadlines);
+    RUN_TEST(sql_value_ranges_are_cleared_before_parser_reuse);
     RUN_TEST(preprocessed_parser_starts_fresh_for_each_c_family_grammar);
     RUN_TEST(embedded_parser_keeps_absolute_ranges_for_each_block);
 #endif
