@@ -15939,16 +15939,18 @@ static const RegistryNameLookups registry_name_lookups[] = {
         .is_module = cbm_registry_is_module,
         .export_target = cbm_registry_lookup_export,
     },
+#ifdef CBM_ENABLE_TEST_SEAMS
     {
-        .type = cbm_registry_rust_lookup_type,
-        .func = cbm_registry_rust_lookup_func,
-        .method = cbm_registry_rust_lookup_method,
-        .symbol = cbm_registry_rust_lookup_symbol,
-        .alias = cbm_registry_rust_resolve_alias,
-        .aliased_method = cbm_registry_rust_lookup_method_aliased,
-        .is_module = cbm_registry_rust_is_module,
-        .export_target = cbm_registry_rust_lookup_export,
+        .type = cbm_registry_test_native_lookup_type,
+        .func = cbm_registry_test_native_lookup_func,
+        .method = cbm_registry_test_native_lookup_method,
+        .symbol = cbm_registry_test_native_lookup_symbol,
+        .alias = cbm_registry_test_native_resolve_alias,
+        .aliased_method = cbm_registry_test_native_lookup_method_aliased,
+        .is_module = cbm_registry_test_native_is_module,
+        .export_target = cbm_registry_test_native_lookup_export,
     },
+#endif
 };
 
 static int registry_named_layer_case(const RegistryNameLookups *lookup) {
