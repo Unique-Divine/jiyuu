@@ -3105,6 +3105,9 @@ TEST(jlsp_file_walk_regression) {
         struct {
             const char *caller;
             const char *callee;
+            uint32_t start;
+            uint32_t end;
+            float confidence;
         } calls[3];
     } cases[] = {
         {0},
@@ -3121,41 +3124,41 @@ TEST(jlsp_file_walk_regression) {
                      {"List", "java.util.List", CBM_JAVA_IMPORT_TYPE}}},
         {.source = "class Subject { void run() { first.hit(); second.other(); } Target first, second; }",
          .call_count = 2,
-         .calls = {{"fixture.Main.Subject.run", hit}, {"fixture.Main.Subject.run", other}}},
+         .calls = {{"fixture.Main.Subject.run", hit, 29, 40, 0.95f}, {"fixture.Main.Subject.run", other, 42, 56, 0.95f}}},
         {.source = "class Subject { Subject(Target x) { x.hit(); } "
                    "void run(Target x, Target[] many) { x.other(); many[0].hit(); } }",
          .call_count = 3,
-         .calls = {{"fixture.Main.Subject.Subject", hit}, {"fixture.Main.Subject.run", other},
-                   {"fixture.Main.Subject.run", hit}}},
+         .calls = {{"fixture.Main.Subject.Subject", hit, 36, 43, 0.95f}, {"fixture.Main.Subject.run", other, 83, 92, 0.95f},
+                   {"fixture.Main.Subject.run", hit, 94, 107, 0.95f}}},
         {.source = "class Subject { Target outer; class Inner { void run() { outer.hit(); } } "
                    "void after(Target outer) { outer.other(); } } "
                    "class Sibling { void run(Target x) { x.hit(); } }",
          .call_count = 3,
-         .calls = {{"fixture.Main.Subject.Inner.run", hit}, {"fixture.Main.Subject.after", other},
-                   {"fixture.Main.Sibling.run", hit}}},
+         .calls = {{"fixture.Main.Subject.Inner.run", hit, 57, 68, 0.95f}, {"fixture.Main.Subject.after", other, 101, 114, 0.95f},
+                   {"fixture.Main.Sibling.run", hit, 157, 164, 0.95f}}},
         {.source = "class Subject extends Base<Target> { void run() { super.inherited(); } }",
-         .call_count = 1, .calls = {{"fixture.Main.Subject.run", inherited}}},
+         .call_count = 1, .calls = {{"fixture.Main.Subject.run", inherited, 50, 67, 0.95f}}},
         {.source = "enum Choice { ONE, TWO; void run(Target x) { x.hit(); } }",
-         .call_count = 1, .calls = {{"fixture.Main.Choice.run", hit}}},
+         .call_count = 1, .calls = {{"fixture.Main.Choice.run", hit, 45, 52, 0.95f}}},
         {.source = "interface Contract { default void run(Target x) { x.other(); } }",
-         .call_count = 1, .calls = {{"fixture.Main.Contract.run", other}}},
+         .call_count = 1, .calls = {{"fixture.Main.Contract.run", other, 50, 59, 0.95f}}},
         {.source = "record Entry(int id) { void run(Target x) { x.hit(); } }",
-         .call_count = 1, .calls = {{"fixture.Main.Entry.run", hit}}},
+         .call_count = 1, .calls = {{"fixture.Main.Entry.run", hit, 44, 51, 0.95f}}},
         {.source = "@interface Marker { String value() default \"x\"; }"},
         {.source = "class Subject { static { shared.hit(); } static Target shared; }",
-         .call_count = 1, .calls = {{saved_method, hit}}},
+         .call_count = 1, .calls = {{saved_method, hit, 25, 37, 0.95f}}},
         {.source = "class Subject { void run(Target x) { x.hit(); } }", .no_module = true,
-         .call_count = 1, .calls = {{"Subject.run", hit}}},
+         .call_count = 1, .calls = {{"Subject.run", hit, 37, 44, 0.95f}}},
         {.source = "class Subject { void run(Target x) { x.hit(); int broken = ; } }",
          .recovered = true, .call_count = 1,
-         .calls = {{"fixture.Main.Subject.run", hit}}},
+         .calls = {{"fixture.Main.Subject.run", hit, 37, 44, 0.95f}}},
         {.source = "import static fixture.Target.hit; class Subject { void run() { hit(); } }",
          .import_count = 1, .imports = {{"hit", "fixture.Target.hit", CBM_JAVA_IMPORT_STATIC}},
-         .call_count = 1, .calls = {{"fixture.Main.Subject.run", hit}}},
+         .call_count = 1, .calls = {{"fixture.Main.Subject.run", hit, 63, 68, 0.92f}}},
         {.source = "class Before { int broken = ; } "
                    "class Subject { void run(Target x) { x.hit(); } }",
          .recovered = true, .call_count = 1,
-         .calls = {{"fixture.Main.Subject.run", hit}}},
+         .calls = {{"fixture.Main.Subject.run", hit, 69, 76, 0.95f}}},
     };
 
     int mismatches = 0;
@@ -3216,8 +3219,10 @@ TEST(jlsp_file_walk_regression) {
             const CBMResolvedCall *call = &output.items[j];
             if (!jlsp_equal_optional_text(call->caller_qn, cases[i].calls[j].caller) ||
                 !jlsp_equal_optional_text(call->callee_qn, cases[i].calls[j].callee) ||
-                call->confidence < 0.5f || call->kind != CBM_RESOLVED_INVOCATION ||
-                call->site_end_byte <= call->site_start_byte) {
+                call->confidence != cases[i].calls[j].confidence ||
+                call->kind != CBM_RESOLVED_INVOCATION ||
+                call->site_start_byte != cases[i].calls[j].start ||
+                call->site_end_byte != cases[i].calls[j].end) {
                 printf("\n  Java walk case %zu, call %d differed (%s)\n",
                        i, j, call->callee_qn ? call->callee_qn : "(null)");
                 mismatches++;
