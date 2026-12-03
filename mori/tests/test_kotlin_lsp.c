@@ -2889,6 +2889,25 @@ TEST(ktlsp_method_dsl_receiver_regression) {
         }
         ts_tree_delete(tree);
     }
+
+    const char class_source[] = "class Page {\n"
+                                "    fun head(block: Head.() -> Unit) {}\n"
+                                "}\n";
+    TSTree *tree = ts_parser_parse_string(parser, NULL, class_source, sizeof(class_source) - 1);
+    ASSERT_NOT_NULL(tree);
+    TSNode root = ts_tree_root_node(tree);
+    ASSERT_FALSE(ts_node_has_error(root));
+    CBMResolvedCallArray resolved = {0};
+    KotlinLSPContext ctx;
+    kotlin_lsp_init(&ctx, &arena, class_source, sizeof(class_source) - 1, &registry,
+                    "demo", "demo.Main", "demo", "Main.kt", &resolved);
+    kotlin_lsp_process_file(&ctx, root);
+    const CBMRegisteredFunc *head = cbm_registry_lookup_func(&registry, "demo.Page.head");
+    ASSERT_NOT_NULL(head);
+    ASSERT_NOT_NULL(head->decorator_qns);
+    ASSERT_STR_EQ("lambda_receiver:demo.Unit", head->decorator_qns[0]);
+    ASSERT_NULL(head->decorator_qns[1]);
+    ts_tree_delete(tree);
     cbm_arena_destroy(&arena);
     ts_parser_delete(parser);
     printf("\n  Verified %zu Kotlin method DSL receiver cases.\n", sizeof(cases) / sizeof(cases[0]));
