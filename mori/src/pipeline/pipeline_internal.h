@@ -2323,6 +2323,28 @@ int mori_final_manifest_gate(cbm_final_manifest_gate_t *run, bool frozen,
                              const cbm_final_manifest_gate_ops_t *ops);
 
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+typedef int (*cbm_closure_variant_test_query_fn)(void *, const char *const *, int,
+                                                 const char *const **, int *);
+typedef struct {
+    cbm_file_info_t *files;
+    int file_count;
+    char **paths;
+    int path_count;
+    int changed_count;
+    char **dependents;
+    int dependent_count;
+    const char *preseed;
+    bool fail_alloc;
+    bool fail_growth;
+    cbm_closure_variant_test_query_fn query;
+    void (*observe)(void *, char);
+    void *userdata;
+} cbm_closure_variant_test_input_t;
+
+typedef void (*cbm_closure_variant_test_report_fn)(void *, const char *, const CBMHashTable *);
+bool cbm_pipeline_test_closure_variants(const cbm_closure_variant_test_input_t *input,
+                                        cbm_closure_variant_test_report_fn report);
+
 typedef void (*cbm_closure_member_test_observer_fn)(void *, char, const char *);
 typedef struct {
     cbm_file_info_t *files;

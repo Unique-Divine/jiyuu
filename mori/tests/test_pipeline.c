@@ -7351,6 +7351,226 @@ static bool closure_member_row_steps(const closure_members_trace_t *trace, size_
     return false;
 }
 
+enum { VARIANT_TEST_ROUNDS = 8, VARIANT_TEST_FILES = 73 };
+
+typedef struct {
+    const char *const *expected;
+    int expected_count;
+    const char *const *partners;
+    int partner_count;
+    bool fail;
+} variant_round_t;
+
+typedef struct {
+    variant_round_t rounds[VARIANT_TEST_ROUNDS];
+    const char *const *members;
+    int member_count;
+    bool membership_matches;
+    bool frontiers_match;
+    int queries;
+    char events[192];
+    size_t event_count;
+    const char *decline;
+} variant_trace_t;
+
+static int query_closure_variants(void *data, const char *const *pending, int count,
+                                   const char *const **partners, int *partner_count) {
+    variant_trace_t *trace = data;
+    int index = trace->queries++;
+    if (index >= VARIANT_TEST_ROUNDS) {
+        trace->frontiers_match = false;
+        return CBM_STORE_ERR;
+    }
+    const variant_round_t *round = &trace->rounds[index];
+    if (count != round->expected_count) {
+        trace->frontiers_match = false;
+    } else {
+        for (int i = 0; i < count; i++) {
+            if (pending[i] != round->expected[i]) {
+                trace->frontiers_match = false;
+            }
+        }
+    }
+    *partners = round->partners;
+    *partner_count = round->partner_count;
+    return round->fail ? CBM_STORE_ERR : CBM_STORE_OK;
+}
+
+static void observe_variant_event(void *data, char event) {
+    variant_trace_t *trace = data;
+    if (trace->event_count == sizeof(trace->events) - 1) {
+        trace->events[0] = '!';
+        return;
+    }
+    trace->events[trace->event_count++] = event;
+}
+
+static void report_closure_variants(void *data, const char *decline,
+                                    const CBMHashTable *members) {
+    variant_trace_t *trace = data;
+    trace->decline = decline;
+    trace->membership_matches = cbm_ht_count(members) == (size_t)trace->member_count;
+    for (int i = 0; i < trace->member_count; i++) {
+        const char *path = trace->members[i];
+        if (cbm_ht_get_key(members, path) != path || cbm_ht_get(members, path) != path) {
+            trace->membership_matches = false;
+        }
+    }
+}
+
+static int check_closure_variants(cbm_closure_variant_test_input_t *input, variant_trace_t *trace,
+                                   int queries, const char *events, const char *decline) {
+    trace->frontiers_match = true;
+    trace->queries = 0;
+    trace->event_count = 0;
+    memset(trace->events, 0, sizeof(trace->events));
+    input->userdata = trace;
+    ASSERT_TRUE(cbm_pipeline_test_closure_variants(input, report_closure_variants));
+    ASSERT_TRUE(trace->frontiers_match);
+    ASSERT_TRUE(trace->membership_matches);
+    ASSERT_EQ(trace->queries, queries);
+    ASSERT_STR_EQ(trace->events, events);
+    if (decline) {
+        ASSERT_STR_EQ(trace->decline, decline);
+    } else {
+        ASSERT_NULL(trace->decline);
+    }
+    PASS();
+}
+
+TEST(pipeline_closure_variant_fixed_point) {
+    char seed[] = "seed.go", same_seed[] = "seed.go", deleted[] = "old.go";
+    char first[] = "first.go", second[] = "second.go";
+    char *paths[] = {seed, deleted};
+    char *dependents[] = {same_seed, seed};
+    cbm_file_info_t files[] = {{.rel_path = seed}, {.rel_path = first}, {.rel_path = second}};
+    const char *members[] = {seed, first, second};
+    const char *initial[] = {seed, deleted, same_seed, seed};
+    const char *first_batch[] = {deleted, first, first, seed};
+    const char *second_batch[] = {second, first};
+    const char *cycle[] = {first, seed, second};
+    cbm_closure_variant_test_input_t input = {
+        .files = files,
+        .file_count = sizeof(files) / sizeof(files[0]),
+        .paths = paths,
+        .path_count = sizeof(paths) / sizeof(paths[0]),
+        .changed_count = 1,
+        .dependents = dependents,
+        .dependent_count = sizeof(dependents) / sizeof(dependents[0]),
+        .preseed = seed,
+        .query = query_closure_variants,
+        .observe = observe_variant_event,
+    };
+    variant_trace_t trace = {
+        .rounds = {{initial, 4, first_batch, 4, false},
+                   {members + 1, 1, second_batch, 2, false},
+                   {members + 2, 1, cycle, 3, false}},
+        .members = members,
+        .member_count = 3,
+    };
+    ASSERT_EQ(check_closure_variants(&input, &trace, 3, "AQIRQIRQRF", NULL), 0);
+
+    /* An absent changed path does not receive the deleted-path exception. */
+    const char *absent_changed[] = {"other.go", first};
+    char other[] = "other.go";
+    paths[0] = other;
+    const char *changed_frontier[] = {other, deleted, same_seed, seed};
+    trace.rounds[0] = (variant_round_t){changed_frontier, 4, absent_changed, 2, false};
+    trace.member_count = 1;
+    ASSERT_EQ(check_closure_variants(&input, &trace, 1, "AQRF",
+                                    "variant_partner_not_discovered"), 0);
+
+    input.path_count = 0;
+    input.changed_count = 0;
+    input.dependent_count = 0;
+    ASSERT_EQ(check_closure_variants(&input, &trace, 0, "AF", NULL), 0);
+    input.fail_alloc = true;
+    ASSERT_EQ(check_closure_variants(&input, &trace, 0, "A", "alloc"), 0);
+    PASS();
+}
+
+TEST(pipeline_closure_variant_round_limit_and_faults) {
+    char names[VARIANT_TEST_FILES][24];
+    const char *members[VARIANT_TEST_FILES];
+    cbm_file_info_t files[VARIANT_TEST_FILES] = {0};
+    for (int i = 0; i < VARIANT_TEST_FILES; i++) {
+        snprintf(names[i], sizeof(names[i]), "variant_%d.go", i);
+        members[i] = names[i];
+        files[i].rel_path = names[i];
+    }
+    char *paths[] = {names[0]};
+    cbm_closure_variant_test_input_t input = {
+        .files = files,
+        .file_count = VARIANT_TEST_FILES,
+        .paths = paths,
+        .path_count = 1,
+        .changed_count = 1,
+        .preseed = names[0],
+        .query = query_closure_variants,
+        .observe = observe_variant_event,
+    };
+    variant_trace_t trace = {.members = members, .member_count = VARIANT_TEST_ROUNDS};
+    for (int i = 0; i < VARIANT_TEST_ROUNDS - 1; i++) {
+        trace.rounds[i] = (variant_round_t){members + i, 1, members + i + 1, 1, false};
+    }
+    variant_round_t *eighth = &trace.rounds[VARIANT_TEST_ROUNDS - 1];
+    *eighth = (variant_round_t){members + 7, 1, members, 1, false};
+    static const char seven[] = "AQIRQIRQIRQIRQIRQIRQIR";
+    char events[192];
+    snprintf(events, sizeof(events), "%sQRF", seven);
+    ASSERT_EQ(check_closure_variants(&input, &trace, 8, events, NULL), 0);
+
+    /* One eighth-round admission exhausts the cap before the ninth query. */
+    eighth->partners = members + 8;
+    trace.member_count = 9;
+    snprintf(events, sizeof(events), "%sQIRRF", seven);
+    ASSERT_EQ(check_closure_variants(&input, &trace, 8, events, "variant_partner_rounds"), 0);
+
+    /* Errors in the eighth round take precedence over the limit. */
+    eighth->fail = true;
+    trace.member_count = 8;
+    snprintf(events, sizeof(events), "%sQRF", seven);
+    ASSERT_EQ(check_closure_variants(&input, &trace, 8, events, "variant_partner_query_failed"), 0);
+
+    const char *missing[] = {names[8], "missing.go", names[9]};
+    eighth->fail = false;
+    eighth->partners = missing;
+    eighth->partner_count = sizeof(missing) / sizeof(missing[0]);
+    trace.member_count = 9;
+    snprintf(events, sizeof(events), "%sQIRF", seven);
+    ASSERT_EQ(check_closure_variants(&input, &trace, 8, events,
+                                    "variant_partner_not_discovered"), 0);
+
+    /* A single seed reserves 65 frontier entries. The 66th is inserted in
+     * the native hash before growing the frontier. The 65 fresh entries here
+     * plus the final extra spelling fill and exceed that allocation. */
+    const char *wide[66];
+    char extra[] = "extra.go";
+    cbm_file_info_t wide_files[VARIANT_TEST_FILES + 1];
+    memcpy(wide_files, files, sizeof(files));
+    wide_files[VARIANT_TEST_FILES] = (cbm_file_info_t){.rel_path = extra};
+    memcpy(wide, members + 8, 65 * sizeof(*wide));
+    wide[65] = extra;
+    const char *all_members[VARIANT_TEST_FILES + 1];
+    memcpy(all_members, members, sizeof(members));
+    all_members[VARIANT_TEST_FILES] = extra;
+    input.files = wide_files;
+    input.file_count = VARIANT_TEST_FILES + 1;
+    input.fail_growth = true;
+    eighth->partners = wide;
+    eighth->partner_count = sizeof(wide) / sizeof(wide[0]);
+    trace.members = all_members;
+    trace.member_count = VARIANT_TEST_FILES + 1;
+    size_t offset = (size_t)snprintf(events, sizeof(events), "%sQ", seven);
+    memset(events + offset, 'I', sizeof(wide) / sizeof(wide[0]));
+    strcpy(events + offset + sizeof(wide) / sizeof(wide[0]), "GRF");
+    ASSERT_EQ(check_closure_variants(&input, &trace, 8, events, "alloc"), 0);
+    input.fail_growth = false;
+    strcpy(events + offset + sizeof(wide) / sizeof(wide[0]), "GRRF");
+    ASSERT_EQ(check_closure_variants(&input, &trace, 8, events, "variant_partner_rounds"), 0);
+    PASS();
+}
+
 TEST(pipeline_closure_member_admission_order) {
     char changed[] = "changed.ts", same_change[] = "changed.ts";
     char deleted[] = "gone.ts", seed[] = "seed.md", same_seed[] = "seed.md";
@@ -39026,6 +39246,8 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_incremental_sql_table_rename_drops_stale_lineage);
     RUN_TEST(pipeline_dbt_jinja_lineage);
     RUN_TEST(pipeline_parallel_manifest_is_byte_stable_above_threshold);
+    RUN_TEST(pipeline_closure_variant_fixed_point);
+    RUN_TEST(pipeline_closure_variant_round_limit_and_faults);
     RUN_TEST(pipeline_closure_member_admission_order);
     RUN_TEST(pipeline_closure_repair_body_edit_converges_with_fresh_full);
     RUN_TEST(pipeline_incremental_root_path_refreshed_across_directories);
