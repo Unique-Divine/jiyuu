@@ -4320,6 +4320,114 @@ void cbm_pipeline_test_full_coverage(const cbm_full_coverage_input_t *input,
 }
 #endif
 
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+typedef struct {
+    cbm_final_manifest_step_fn observe;
+    void *userdata;
+} final_manifest_observer_t;
+
+static CBM_TLS final_manifest_observer_t final_manifest_next_observer;
+
+void cbm_pipeline_test_final_manifest_observe_once(cbm_final_manifest_step_fn observe,
+                                                   void *userdata) {
+    final_manifest_next_observer = (final_manifest_observer_t){observe, userdata};
+}
+#endif
+
+struct cbm_final_manifest_gate {
+    cbm_pipeline_t *pipeline;
+    const cbm_file_hash_t *baseline;
+    int baseline_count;
+    cbm_file_hash_t *manifest;
+    int manifest_count;
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    final_manifest_observer_t test;
+#endif
+};
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+static void final_manifest_observe(cbm_final_manifest_gate_t *run, char step) {
+    if (run->test.observe) {
+        run->test.observe(run->test.userdata, step);
+    }
+}
+#else
+#define final_manifest_observe(run, step) ((void)(run))
+#endif
+
+static void final_manifest_before(cbm_final_manifest_gate_t *run) {
+    final_manifest_observe(run, 'H');
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    cbm_pipeline_persist_test_run_before_final_manifest();
+#endif
+}
+
+static int final_manifest_build(cbm_final_manifest_gate_t *run) {
+    final_manifest_observe(run, 'B');
+    return cbm_pipeline_build_fresh_semantic_manifest(run->pipeline, run->pipeline->project_name,
+                                                      &run->manifest, &run->manifest_count);
+}
+
+static bool final_manifest_equal_ordinary(cbm_final_manifest_gate_t *run) {
+    final_manifest_observe(run, 'O');
+    return cbm_pipeline_semantic_manifests_equal(run->baseline, run->baseline_count, run->manifest,
+                                                 run->manifest_count);
+}
+
+static bool final_manifest_equal_frozen(cbm_final_manifest_gate_t *run) {
+    final_manifest_observe(run, 'F');
+    return cbm_pipeline_frozen_manifests_equal(run->pipeline, run->baseline, run->baseline_count,
+                                               run->manifest, run->manifest_count);
+}
+
+static void final_manifest_mark_frozen_mismatch(cbm_final_manifest_gate_t *run) {
+    run->pipeline->frozen->failure = CBM_PIPELINE_FROZEN_INPUT_CHANGED;
+    final_manifest_observe(run, 'M');
+}
+
+static void final_manifest_report_build_error(cbm_final_manifest_gate_t *run) {
+    cbm_log_error("pipeline.err", "phase", "semantic_manifest");
+    final_manifest_observe(run, 'E');
+}
+
+static void final_manifest_report_mismatch(cbm_final_manifest_gate_t *run) {
+    cbm_log_warn("pipeline.abort", "reason", "semantic_inputs_changed");
+    final_manifest_observe(run, 'L');
+}
+
+static void final_manifest_release(cbm_final_manifest_gate_t *run) {
+    cbm_pipeline_free_semantic_manifest(run->manifest, run->manifest_count);
+    final_manifest_observe(run, 'R');
+}
+
+static int final_manifest_gate_c(cbm_final_manifest_gate_t *run, bool frozen,
+                                 const cbm_final_manifest_gate_ops_t *ops) {
+    ops->before_manifest(run);
+    int rc = ops->build(run);
+    if (rc != 0) {
+        ops->report_build_error(run);
+        return rc == CBM_DISCOVER_LIMIT_EXCEEDED ? CBM_PIPELINE_RESOURCE_LIMIT
+                                                 : CBM_PIPELINE_ABORT_PRESERVE_DB;
+    }
+    bool equal = frozen ? ops->equal_frozen(run) : ops->equal_ordinary(run);
+    if (!equal) {
+        if (frozen) {
+            ops->mark_frozen_mismatch(run);
+        }
+        ops->report_mismatch(run);
+        ops->release(run);
+        return CBM_PIPELINE_ABORT_PRESERVE_DB;
+    }
+    return 0;
+}
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+int cbm_pipeline_test_final_manifest_gate(cbm_final_manifest_gate_t *run, bool frozen,
+                                          const cbm_final_manifest_gate_ops_t *ops) {
+    return final_manifest_gate_c(run, frozen, ops);
+}
+#endif
+
 /* Dump graph to SQLite and persist file hashes for incremental indexing. */
 static int dump_and_persist_hashes(cbm_pipeline_t *p, const cbm_file_hash_t *baseline_manifest,
                                    int baseline_count, struct timespec *t) {
@@ -4345,37 +4453,33 @@ static int dump_and_persist_hashes(cbm_pipeline_t *p, const cbm_file_hash_t *bas
         cbm_mkdir_p_ex(db_dir, CBM_DIR_PERMS, CBM_MKDIR_FOLLOW_OWNED);
     }
 
-    cbm_file_hash_t *manifest = NULL;
-    int manifest_count = 0;
+    static const cbm_final_manifest_gate_ops_t manifest_ops = {
+        .before_manifest = final_manifest_before,
+        .build = final_manifest_build,
+        .equal_ordinary = final_manifest_equal_ordinary,
+        .equal_frozen = final_manifest_equal_frozen,
+        .mark_frozen_mismatch = final_manifest_mark_frozen_mismatch,
+        .report_build_error = final_manifest_report_build_error,
+        .report_mismatch = final_manifest_report_mismatch,
+        .release = final_manifest_release,
+    };
+    cbm_final_manifest_gate_t gate = {
+        .pipeline = p,
+        .baseline = baseline_manifest,
+        .baseline_count = baseline_count,
+    };
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-    cbm_pipeline_persist_test_run_before_final_manifest();
+    gate.test = final_manifest_next_observer;
+    final_manifest_next_observer = (final_manifest_observer_t){0};
 #endif
-    int manifest_rc =
-        cbm_pipeline_build_fresh_semantic_manifest(p, p->project_name, &manifest, &manifest_count);
-    if (manifest_rc != 0) {
-        cbm_log_error("pipeline.err", "phase", "semantic_manifest");
-        /* db_path and db_dir are this function's strdups; the success tail and
-         * the publish-failure return release them, and these two aborts must
-         * too -- LSan caught exactly these paths leaking both strings. */
+    int gate_rc = final_manifest_gate_c(&gate, p->frozen != NULL, &manifest_ops);
+    if (gate_rc != 0) {
         free(db_dir);
         free(db_path);
-        return manifest_rc == CBM_DISCOVER_LIMIT_EXCEEDED ? CBM_PIPELINE_RESOURCE_LIMIT
-                                                          : CBM_PIPELINE_ABORT_PRESERVE_DB;
+        return gate_rc;
     }
-    bool manifests_equal =
-        p->frozen ? cbm_pipeline_frozen_manifests_equal(p, baseline_manifest, baseline_count,
-                                                        manifest, manifest_count)
-                  : cbm_pipeline_semantic_manifests_equal(baseline_manifest, baseline_count,
-                                                          manifest, manifest_count);
-    if (!manifests_equal) {
-        if (p->frozen)
-            p->frozen->failure = CBM_PIPELINE_FROZEN_INPUT_CHANGED;
-        cbm_log_warn("pipeline.abort", "reason", "semantic_inputs_changed");
-        cbm_pipeline_free_semantic_manifest(manifest, manifest_count);
-        free(db_dir);
-        free(db_path);
-        return CBM_PIPELINE_ABORT_PRESERVE_DB;
-    }
+    cbm_file_hash_t *manifest = gate.manifest;
+    int manifest_count = gate.manifest_count;
 
     cbm_full_coverage_input_t coverage_input = {
         .unresolved = p->unresolved_rows,
@@ -4430,11 +4534,13 @@ static int dump_and_persist_hashes(cbm_pipeline_t *p, const cbm_file_hash_t *bas
      * release_gbuf_indexes(), which frees node_by_qn (graph_buffer.c), after
      * which cbm_gbuf_node_count() returns 0. Reading these post-dump left
      * committed_nodes at 0, so the #334 plausibility gate never fired. */
+    final_manifest_observe(&gate, 'D');
     if (p->before_dump_hook) {
         p->before_dump_hook(p->gbuf, p->before_dump_hook_ctx);
     }
     p->committed_nodes = cbm_gbuf_node_count(p->gbuf);
     p->committed_edges = cbm_gbuf_edge_count(p->gbuf);
+    final_manifest_observe(&gate, 'W');
     int rc = publish_generation_impl(&generation, p->frozen ? p : NULL);
     free(cov);
     cbm_pipeline_free_semantic_manifest(manifest, manifest_count);
