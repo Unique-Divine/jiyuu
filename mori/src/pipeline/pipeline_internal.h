@@ -2180,7 +2180,7 @@ void cbm_pipeline_incremental_test_cancel_after_destination_prepare_once(void);
 /* Observe prepare, clone, writable open, snapshot, and finish on one closure.
  * The optional clone path lets a fixture exercise the real copy failure. */
 typedef void (*cbm_pipeline_test_stage_step_fn)(void *userdata, char step, const char *stage);
-void cbm_pipeline_incremental_test_open_stage_once(bool reference, const char *clone_from,
+void cbm_pipeline_incremental_test_open_stage_once(const char *clone_from,
                                                    cbm_pipeline_test_stage_step_fn observe,
                                                    void *userdata);
 typedef void (*cbm_pipeline_test_hook_fn)(void *userdata);

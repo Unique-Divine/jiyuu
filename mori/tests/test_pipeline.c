@@ -8530,7 +8530,7 @@ static void observe_closure_stage_step(void *userdata, char step, const char *st
     }
 }
 
-static int check_closure_stage_fault(bool reference, bool fail_open) {
+static int check_closure_stage_fault(bool fail_open) {
     char repo[] = "/tmp/cbm_closure_open_stage_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(repo));
     char db[512], missing_db[512], generation[128], repaired_generation[128];
@@ -8570,7 +8570,7 @@ static int check_closure_stage_fault(bool reference, bool fail_open) {
         .corrupt_rc = -1,
     };
     cbm_pipeline_incremental_test_after_stage_created_once(observe_closure_stage_mint, &fault);
-    cbm_pipeline_incremental_test_open_stage_once(reference, fail_open ? NULL : missing_db,
+    cbm_pipeline_incremental_test_open_stage_once(fail_open ? NULL : missing_db,
                                                   observe_closure_stage_step, &fault);
     /* Direct incremental entry exposes FORCE_FULL before a full build can replace the DB. */
     int faulted = incremental_entry_fixture_run(p, db, files, count, false);
@@ -8587,8 +8587,7 @@ static int check_closure_stage_fault(bool reference, bool fail_open) {
     p = cbm_pipeline_new(repo, db, CBM_MODE_FULL);
     ASSERT_NOT_NULL(p);
     closure_stage_fault_t retry = {.live = before, .live_len = before_len};
-    cbm_pipeline_incremental_test_open_stage_once(reference, NULL, observe_closure_stage_step,
-                                                  &retry);
+    cbm_pipeline_incremental_test_open_stage_once(NULL, observe_closure_stage_step, &retry);
     int retry_rc = incremental_entry_fixture_run(p, db, files, count, false);
     cbm_incremental_route_t retry_route = cbm_pipeline_incremental_test_last_route();
     cbm_pipeline_incremental_test_reset_faults();
@@ -8624,15 +8623,11 @@ static int check_closure_stage_fault(bool reference, bool fail_open) {
 }
 
 TEST(pipeline_closure_clone_failure_preserves_db) {
-    ASSERT_EQ(check_closure_stage_fault(true, false), 0);
-    ASSERT_EQ(check_closure_stage_fault(false, false), 0);
-    PASS();
+    return check_closure_stage_fault(false);
 }
 
 TEST(pipeline_closure_writable_open_failure_preserves_db) {
-    ASSERT_EQ(check_closure_stage_fault(true, true), 0);
-    ASSERT_EQ(check_closure_stage_fault(false, true), 0);
-    PASS();
+    return check_closure_stage_fault(true);
 }
 
 TEST(pipeline_incremental_entry_preserves_early_failure_statuses) {
