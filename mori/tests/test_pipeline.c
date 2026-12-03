@@ -9103,6 +9103,177 @@ static bool coverage_text_equal(const char *actual, const char *expected) {
     return actual == expected || (actual && expected && strcmp(actual, expected) == 0);
 }
 
+TEST(pipeline_full_coverage_payload_order) {
+    cbm_coverage_row_t unresolved[] = {
+        {"same.js", "unresolved_calls", "[{\"line\":5}]"},
+        {"no-kind.js", NULL, ""},
+    };
+    cbm_file_error_t errors[] = {
+        {.path = "same.js", .phase = "parse_partial", .reason = "4-4"},
+        {.path = NULL, .phase = "read", .reason = NULL},
+    };
+    char *excluded[] = {"excluded", NULL};
+    cbm_ignored_file_t ignored[] = {
+        {.rel_path = "ignored.js", .reason = "cbmignore"},
+        {.rel_path = "bundle.min.js", .reason = NULL},
+    };
+    cbm_full_coverage_input_t input = {
+        .unresolved = unresolved,
+        .unresolved_count = sizeof(unresolved) / sizeof(unresolved[0]),
+        .errors = errors,
+        .error_count = sizeof(errors) / sizeof(errors[0]),
+        .excluded = excluded,
+        .excluded_count = sizeof(excluded) / sizeof(excluded[0]),
+        .ignored = ignored,
+        .ignored_count = sizeof(ignored) / sizeof(ignored[0]),
+        .ignored_total = sizeof(ignored) / sizeof(ignored[0]),
+    };
+    const cbm_coverage_row_t expected[] = {
+        unresolved[0],
+        unresolved[1],
+        {errors[0].path, errors[0].phase, errors[0].reason},
+        {errors[1].path, errors[1].phase, errors[1].reason},
+        {excluded[0], "not_indexed_dir", "excluded subtree"},
+        {excluded[1], "not_indexed_dir", "excluded subtree"},
+        {ignored[0].rel_path, "not_indexed_file", ignored[0].reason},
+        {ignored[1].rel_path, "not_indexed_file", ignored[1].reason},
+    };
+    const cbm_coverage_row_t sentinel = {"sentinel", "untouched", ""};
+    cbm_coverage_row_t rows[sizeof(expected) / sizeof(expected[0]) + 1];
+    rows[sizeof(expected) / sizeof(expected[0])] = sentinel;
+    cbm_full_coverage_result_t result;
+    cbm_pipeline_test_full_coverage(&input, rows, &result);
+    ASSERT_EQ(result.count, sizeof(expected) / sizeof(expected[0]));
+    ASSERT_STR_EQ(result.recording_status, "complete");
+    ASSERT_TRUE(result.unresolved_complete);
+    for (int i = 0; i < result.count; i++) {
+        ASSERT_TRUE(rows[i].rel_path == expected[i].rel_path);
+        ASSERT_TRUE(coverage_text_equal(rows[i].kind, expected[i].kind));
+        ASSERT_TRUE(coverage_text_equal(rows[i].detail, expected[i].detail));
+        if (i < 4) {
+            ASSERT_TRUE(rows[i].kind == expected[i].kind);
+        }
+        if (i < 4 || i >= 6) {
+            ASSERT_TRUE(rows[i].detail == expected[i].detail);
+        }
+    }
+    ASSERT_TRUE(rows[result.count].rel_path == sentinel.rel_path);
+
+    input.capture_failed = true;
+    cbm_pipeline_test_full_coverage(&input, rows, &result);
+    ASSERT_EQ(result.count, sizeof(expected) / sizeof(expected[0]));
+    ASSERT_STR_EQ(result.recording_status, "complete");
+    ASSERT_FALSE(result.unresolved_complete);
+
+    input.capture_failed = false;
+    input.ignored_total++;
+    cbm_pipeline_test_full_coverage(&input, rows, &result);
+    ASSERT_EQ(result.count, sizeof(expected) / sizeof(expected[0]));
+    ASSERT_STR_EQ(result.recording_status, "truncated");
+    ASSERT_TRUE(result.unresolved_complete);
+    cbm_pipeline_test_full_coverage(&input, NULL, &result);
+    ASSERT_EQ(result.count, 0);
+    ASSERT_STR_EQ(result.recording_status, "unavailable");
+    ASSERT_FALSE(result.unresolved_complete);
+
+    cbm_full_coverage_input_t empty = {0};
+    cbm_pipeline_test_full_coverage(&empty, NULL, &result);
+    ASSERT_EQ(result.count, 0);
+    ASSERT_STR_EQ(result.recording_status, "complete");
+    ASSERT_TRUE(result.unresolved_complete);
+    empty.ignored_total = 1;
+    empty.capture_failed = true;
+    cbm_pipeline_test_full_coverage(&empty, NULL, &result);
+    ASSERT_EQ(result.count, 0);
+    ASSERT_STR_EQ(result.recording_status, "truncated");
+    ASSERT_FALSE(result.unresolved_complete);
+    PASS();
+}
+
+static void full_coverage_add_typed_error(void *userdata) {
+    cbm_pipeline_add_file_error(userdata, "servicio.js", "2-2", "parse_partial");
+}
+
+TEST(pipeline_full_coverage_persists_payload_and_metadata) {
+    char tmp[] = "/tmp/cbm_full_coverage_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    char repo[128], db[128];
+    snprintf(repo, sizeof(repo), "%s/source", tmp);
+    snprintf(db, sizeof(db), "%s/full.db", tmp);
+    write_temp_file(repo, "cliente.js",
+                    "export function crearCliente() { function buscar(id) { return id; } "
+                    "return { buscar }; }\n");
+    write_temp_file(repo, "servicio.js",
+                    "export function crearServicio({ cliente }) {\n"
+                    "  function procesar(id) { return cliente.buscar(id); }\n"
+                    "  return { procesar };\n}\n");
+    write_temp_file(repo, ".cbmignore", "ignored.js\n");
+    write_temp_file(repo, "ignored.js", "function ignored() {}\n");
+    write_temp_file(repo, ".next/excluded.js", "function excluded() {}\n");
+    write_temp_file(repo, "bundle.min.js", "function bundled() {}\n");
+    cbm_pipeline_t *p = cbm_pipeline_new(repo, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    cbm_pipeline_incremental_test_before_final_manifest_once(full_coverage_add_typed_error, p);
+    int rc = cbm_pipeline_run(p);
+    cbm_pipeline_incremental_test_reset_faults();
+    ASSERT_EQ(rc, 0);
+    const char *project = cbm_pipeline_project_name(p);
+
+    cbm_coverage_row_t *unresolved = NULL;
+    int unresolved_count = 0;
+    bool complete = false;
+    cbm_pipeline_get_unresolved_calls(p, &unresolved, &unresolved_count, &complete);
+    ASSERT_TRUE(complete);
+    ASSERT_EQ(unresolved_count, 1);
+    ASSERT_STR_EQ(unresolved[0].rel_path, "servicio.js");
+    ASSERT_STR_EQ(unresolved[0].kind, "unresolved_calls");
+    ASSERT_NOT_NULL(unresolved[0].detail);
+    ASSERT_NOT_NULL(strstr(unresolved[0].detail, "buscar"));
+    ASSERT_NOT_NULL(strstr(unresolved[0].detail, "method_not_in_registry"));
+
+    cbm_store_t *store = cbm_store_open_path_query(db);
+    ASSERT_NOT_NULL(store);
+    cbm_coverage_row_t *rows = NULL;
+    int count = 0;
+    ASSERT_EQ(cbm_store_coverage_get(store, project, &rows, &count), CBM_STORE_OK);
+    /* The database read sorts by path and kind. The pre-store test pins
+     * builder order independently of this query. */
+    const cbm_coverage_row_t expected[] = {
+        {".next", "not_indexed_dir", "excluded subtree"},
+        {"bundle.min.js", "not_indexed_file", "ignored-suffix"},
+        {"ignored.js", "not_indexed_file", "cbmignore"},
+        {"servicio.js", "parse_partial", "2-2"},
+        unresolved[0],
+    };
+    ASSERT_EQ(count, sizeof(expected) / sizeof(expected[0]));
+    for (int i = 0; i < count; i++) {
+        ASSERT_STR_EQ(rows[i].rel_path, expected[i].rel_path);
+        ASSERT_STR_EQ(rows[i].kind, expected[i].kind);
+        ASSERT_STR_EQ(rows[i].detail, expected[i].detail);
+    }
+    cbm_coverage_meta_t meta = {0};
+    cbm_project_t published = {0};
+    ASSERT_EQ(cbm_store_coverage_meta_get(store, project, &meta), CBM_STORE_OK);
+    ASSERT_EQ(cbm_store_get_project(store, project, &published), CBM_STORE_OK);
+    ASSERT_STR_EQ(meta.project, project);
+    ASSERT_STR_EQ(meta.generation, published.indexed_at);
+    ASSERT_STR_EQ(meta.index_mode, "full");
+    ASSERT_STR_EQ(meta.recording_status, "complete");
+    ASSERT_EQ(meta.ignored_files_stored, 2);
+    ASSERT_EQ(meta.ignored_files_total, 2);
+    ASSERT_EQ(meta.coverage_version, CBM_SEMANTIC_INDEX_VERSION);
+    ASSERT_TRUE(meta.hash_records_complete);
+    ASSERT_TRUE(meta.unresolved_calls_complete);
+    ASSERT_TRUE(!meta.indexed_checkout_sha || !*meta.indexed_checkout_sha);
+    cbm_project_free_fields(&published);
+    cbm_store_coverage_meta_clear(&meta);
+    cbm_store_free_coverage(rows, count);
+    cbm_store_close(store);
+    cbm_pipeline_free(p);
+    th_rmtree(tmp);
+    PASS();
+}
+
 TEST(pipeline_closure_coverage_payload_order) {
     CBMHashTable *stale = cbm_ht_create(0);
     ASSERT_NOT_NULL(stale);
@@ -37882,6 +38053,8 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_closure_patch_callback_order);
     RUN_TEST(pipeline_closure_patch_relink_failure_rolls_back_stage);
     RUN_TEST(pipeline_closure_coverage_payload_order);
+    RUN_TEST(pipeline_full_coverage_payload_order);
+    RUN_TEST(pipeline_full_coverage_persists_payload_and_metadata);
     RUN_TEST(pipeline_incremental_entry_preserves_early_failure_statuses);
     RUN_TEST(pipeline_incremental_absent_probe_order);
     RUN_TEST(pipeline_incremental_absent_allocation_prefixes);
