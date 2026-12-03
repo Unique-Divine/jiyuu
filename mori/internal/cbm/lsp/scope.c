@@ -2,6 +2,7 @@
 #include "lsp_work.h"
 #include <string.h>
 #include <limits.h>
+#include <stddef.h>
 
 #ifdef CBM_ENABLE_TEST_SEAMS
 _Thread_local uint64_t cbm_lsp_work_steps = 0;
@@ -220,6 +221,18 @@ const CBMVarBinding *cbm_scope_lookup_local(const CBMScope *scope, const char *n
     return scope_frame_find(scope, name);
 }
 
+_Static_assert(offsetof(CBMVarBinding, callable_qn) == 2 * sizeof(void *) &&
+                   sizeof(CBMVarBinding) == 3 * sizeof(void *),
+               "CBMVarBinding must match the Rust scope binding view");
+
+extern const CBMVarBinding *cbm_rust_scope_lookup_binding(const CBMScope *scope, const char *name);
+extern bool cbm_rust_scope_update_callable(CBMScope *scope, const char *name,
+                                           const char *callable_qn);
+
+const CBMVarBinding *cbm_scope_lookup_binding(const CBMScope *scope, const char *name) {
+    return cbm_rust_scope_lookup_binding(scope, name);
+}
+
 const CBMType* cbm_scope_lookup(const CBMScope* scope, const char* name) {
     const CBMVarBinding *binding = cbm_scope_lookup_binding(scope, name);
     if (binding)
@@ -237,15 +250,5 @@ const char *cbm_scope_lookup_callable(const CBMScope *scope, const char *name) {
 }
 
 bool cbm_scope_update_callable(CBMScope *scope, const char *name, const char *callable_qn) {
-    if (!name) {
-        return false;
-    }
-    for (CBMScope *s = scope; s != NULL; s = s->parent) {
-        CBMVarBinding *b = scope_frame_find(s, name);
-        if (b) {
-            b->callable_qn = callable_qn;
-            return true;
-        }
-    }
-    return false;
+    return cbm_rust_scope_update_callable(scope, name, callable_qn);
 }
