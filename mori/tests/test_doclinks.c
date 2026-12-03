@@ -1251,12 +1251,17 @@ TEST(doclinks_cs_node_binding_repository) {
     int n;
     dm_edge(db, "Shapes.Docs", "Shapes.Box", props, sizeof(props), &n);
     ASSERT_EQ(n, 1);
+    ASSERT_NOT_NULL(strstr(props, "\"count\":1}"));
+    ASSERT_NOT_NULL(strstr(props, "\"tier\":\"unique\""));
     dm_edge(db, "Shapes.Docs", "Shapes.Box.Work", props, sizeof(props), &n);
     ASSERT_EQ(n, 1);
-    ASSERT_NOT_NULL(strstr(props, "\"count\":2"));
+    ASSERT_NOT_NULL(strstr(props, "\"count\":2}"));
     ASSERT_NOT_NULL(strstr(props, "\"line\":9"));
+    ASSERT_NOT_NULL(strstr(props, "\"tier\":\"unique\""));
     dm_edge(db, "Shapes.Docs", "Shapes.Box.Size", props, sizeof(props), &n);
     ASSERT_EQ(n, 1);
+    ASSERT_NOT_NULL(strstr(props, "\"count\":1}"));
+    ASSERT_NOT_NULL(strstr(props, "\"tier\":\"unique\""));
     const char *ordered = "SELECT count(*) FROM doc_link_unresolved a "
                           "JOIN doc_link_unresolved b ON a.rowid < b.rowid "
                           "WHERE a.raw = 'Box' AND b.raw = 'Box.Work(int)' "
