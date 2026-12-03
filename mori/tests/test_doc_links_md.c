@@ -1645,6 +1645,8 @@ TEST(doc_links_md_resolver_repository) {
     ASSERT_EQ(dm_count(db, "SELECT COUNT(*) FROM doc_link_unresolved "
                                 "WHERE rel_path = 'docs/parity.md'"),
               2);
+    /* Snapshot parity sorts these rows. Both resolvers at 2ebfd95d instead
+     * passed this rowid check, which pins the original insertion order. */
     ASSERT_EQ(dm_count(db, "SELECT COUNT(*) FROM doc_link_unresolved a "
                                 "JOIN doc_link_unresolved b ON a.rowid < b.rowid "
                                 "WHERE a.rel_path = 'docs/parity.md' AND b.rel_path = a.rel_path "
