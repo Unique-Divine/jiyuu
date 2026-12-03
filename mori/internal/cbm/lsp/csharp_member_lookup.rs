@@ -174,9 +174,8 @@ pub(crate) unsafe extern "C" fn cbm_cs_lookup_method(
     }
 }
 
-/// C lends the file context, lookup key, and optional writable flag.
-#[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn cbm_cs_lookup_using_static_method(
+/// The context and lookup key must be valid, and the flag may be null.
+pub(crate) unsafe fn cbm_cs_lookup_using_static_method(
     ctx: *mut CSharpContext,
     method: Name,
     ambiguous: *mut bool,

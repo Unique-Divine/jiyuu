@@ -345,9 +345,6 @@ void cbm_cs_visit_extension_candidates(const CBMTypeRegistry *reg, const char *n
                                         CBMCSExtensionVisitor visit, void *data);
 extern const CBMRegisteredFunc *cbm_cs_lookup_method(const CSLSPContext *ctx, const char *type_qn,
                                                      const char *method_name);
-extern const CBMRegisteredFunc *cbm_cs_lookup_using_static_method(CSLSPContext *ctx,
-                                                                const char *method_name,
-                                                                bool *ambiguous);
 extern const CBMRegisteredFunc *cbm_cs_lookup_extension(const CSLSPContext *ctx,
                                                        const char *receiver_qn,
                                                        const char *method_name);
@@ -371,15 +368,6 @@ void cbm_cs_visit_extension_candidates(const CBMTypeRegistry *reg, const char *n
 const CBMRegisteredFunc *cs_lookup_method(CSLSPContext *ctx, const char *type_qn,
                                           const char *method_name) {
     return cbm_cs_lookup_method(ctx, type_qn, method_name);
-}
-
-static const CBMRegisteredFunc *cs_lookup_using_static_method(CSLSPContext *ctx,
-                                                              const char *method_name,
-                                                              bool *ambiguous) {
-    const CBMRegisteredFunc *result = cbm_cs_lookup_using_static_method(ctx, method_name, ambiguous);
-    if (ambiguous)
-        CBM_MSAN_WRITTEN(ambiguous, sizeof(*ambiguous));
-    return result;
 }
 
 typedef struct {
