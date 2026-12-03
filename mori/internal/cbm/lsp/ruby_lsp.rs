@@ -1,7 +1,7 @@
 //! Ruby's file-local resolver. Collect declarations, infer instance-variable
 //! types, then resolve calls in AST order.
 
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::{mem, ptr, slice};
@@ -155,6 +155,11 @@ struct Frame {
     block_depth: u32,
 }
 
+struct Caller<'file> {
+    qn: CString,
+    output_qn: OnceCell<Option<&'file CStr>>,
+}
+
 struct Resolver<'file> {
     native: &'file Native,
     source: &'file [u8],
@@ -164,7 +169,7 @@ struct Resolver<'file> {
     ivars: HashMap<CString, HashMap<Vec<u8>, Option<CString>>>,
     scopes: Vec<HashMap<Vec<u8>, ExprType>>,
     scope_base: usize,
-    caller: Option<&'file CStr>,
+    caller: Option<Caller<'file>>,
     lookup_steps: Cell<u64>,
 }
 
@@ -639,15 +644,11 @@ impl<'file> Resolver<'file> {
         self.frame.singleton |= node.kind() == c"singleton_method";
         self.frame.self_unknown |= self.frame.block_depth > 0;
         let saved_caller = self.name(node, c"name").map(|name| {
-            let qn = self.member_qn(name);
-            // SAFETY: The output arena lives through the whole file walk.
-            let caller = unsafe {
-                optional_string(cbm_arena_strdup(
-                    self.native.arena,
-                    native_string(&qn),
-                ))
+            let caller = Caller {
+                qn: self.member_qn(name),
+                output_qn: OnceCell::new(),
             };
-            mem::replace(&mut self.caller, caller)
+            self.caller.replace(caller)
         });
         self.with_scope(true, |this| {
             if let Some(params) = node.field(c"parameters") {
@@ -1051,10 +1052,11 @@ impl<'file> Resolver<'file> {
             return;
         }
         if let (Some(class), Some(caller)) =
-            (self.frame.class.as_deref(), self.caller)
+            (self.frame.class.as_deref(), self.caller.as_ref())
         {
             let name = c_string(
                 caller
+                    .qn
                     .to_bytes()
                     .rsplit(|&byte| byte == b'.')
                     .next()
@@ -1084,7 +1086,8 @@ impl<'file> Resolver<'file> {
         confidence: f32,
         site: Node<'_>,
     ) {
-        if let (Some(caller), Some(module)) = (self.caller, self.module_qn)
+        if let (Some(caller), Some(module)) =
+            (self.caller.as_ref(), self.module_qn)
             && !module.is_empty()
             && let Some(project) =
                 module.to_bytes().split(|&byte| byte == b'.').next()
@@ -1093,8 +1096,20 @@ impl<'file> Resolver<'file> {
                 .strip_prefix(project)
                 .is_some_and(|suffix| suffix.starts_with(b"."))
         {
+            let caller_qn = caller.output_qn.get_or_init(|| {
+                // SAFETY: The output arena keeps the copy through result use.
+                unsafe {
+                    optional_string(cbm_arena_strdup(
+                        self.native.arena,
+                        native_string(&caller.qn),
+                    ))
+                }
+            });
+            let Some(caller_qn) = caller_qn else {
+                return;
+            };
             let range = site.range();
-            // SAFETY: Registry and caller QNs already live in the output arena.
+            // SAFETY: Caller and registry QNs outlive the emitted row.
             // Constructor QNs borrow the Rust ancestry and must be copied.
             unsafe {
                 let callee = if copy_callee {
@@ -1105,7 +1120,7 @@ impl<'file> Resolver<'file> {
                 };
                 cbm_ruby_lsp_emit(
                     self.native,
-                    caller.as_ptr(),
+                    caller_qn.as_ptr(),
                     callee,
                     strategy.as_ptr(),
                     confidence,

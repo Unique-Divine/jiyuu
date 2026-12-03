@@ -5075,17 +5075,20 @@ TEST(k8s_resource_edges_match_release_1251) {
          "  name: web-repo\nspec:\n  url: https://charts.example.com\n"},
     };
     static const char expected[] =
-        "USAGE|Deployment/web|Resource|ConfigMap/web-config|volume\n"
-        "USAGE|HelmRelease/web|Resource|OCIRepository/web-chart|chartRef\n"
-        "DEPLOYS|HelmRelease/web|Chart|web-app|helmrelease\n"
-        "USAGE|HelmRelease/web-template|Resource|HelmRepository/web-repo|sourceRef\n"
-        "DEPLOYS|HelmRelease/web-template|Chart|web-template|helmrelease\n"
-        "INFRA_MAPS|Ingress/web|Resource|Service/web|ingress";
+        "USAGE|Deployment/web|Resource|ConfigMap/web-config|ref=volume\n"
+        "USAGE|HelmRelease/web|Resource|OCIRepository/web-chart|ref=chartRef\n"
+        "DEPLOYS|HelmRelease/web|Chart|web-app|via=helmrelease\n"
+        "USAGE|HelmRelease/web-template|Resource|HelmRepository/web-repo|ref=sourceRef\n"
+        "DEPLOYS|HelmRelease/web-template|Chart|web-template|via=helmrelease\n"
+        "INFRA_MAPS|Ingress/web|Resource|Service/web|kind=ingress";
     static const char sql[] =
         "SELECT coalesce(group_concat(row, char(10)), '') FROM ("
         "SELECT coalesce(e.type, '<null>') || '|' || s.name || '|' || t.label || '|' || t.name ||"
-        " '|' || coalesce(json_extract(e.properties, '$.ref'), json_extract(e.properties, '$.kind'),"
-        " json_extract(e.properties, '$.via'), '') AS row"
+        " '|' || CASE e.type"
+        " WHEN 'USAGE' THEN 'ref=' || coalesce(json_extract(e.properties, '$.ref'), '<missing>')"
+        " WHEN 'INFRA_MAPS' THEN 'kind=' || coalesce(json_extract(e.properties, '$.kind'), '<missing>')"
+        " WHEN 'DEPLOYS' THEN 'via=' || coalesce(json_extract(e.properties, '$.via'), '<missing>')"
+        " ELSE '<unexpected edge>' END AS row"
         " FROM edges e JOIN nodes s ON s.id=e.source_id JOIN nodes t ON t.id=e.target_id"
         " WHERE e.project=?1 AND s.label='Resource' AND t.label IN ('Resource','Chart')"
         " ORDER BY s.name, t.name, e.type)";

@@ -179,7 +179,7 @@ fn body(
                 emit(
                     annotation
                         .indexed_children()
-                        .last()
+                        .next_back()
                         .and_then(|kind| type_text(kind, source)),
                 );
             }

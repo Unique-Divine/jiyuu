@@ -1,6 +1,6 @@
-//! Schedule the stages of a closure repair while C owns its native state.
+//! Schedule closure repair and native worker groups.
 
-use std::ffi::c_int;
+use std::ffi::{c_int, c_void};
 
 #[repr(C)]
 struct ClosureRun {
@@ -51,5 +51,81 @@ unsafe extern "C" fn mori_closure_execute(
 
         (ops.finish)(run, status);
         status
+    }
+}
+
+#[repr(C)]
+struct OpenStageOps {
+    prepare: unsafe extern "C" fn(*mut ClosureRun),
+    clone: Check,
+    open: Check,
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_closure_open_stage(
+    run: *mut ClosureRun,
+    ops: &OpenStageOps,
+) -> bool {
+    // SAFETY: The caller lends its state and matching callbacks for this call.
+    unsafe {
+        (ops.prepare)(run);
+        (ops.clone)(run) && (ops.open)(run)
+    }
+}
+
+type PurgeCheck = unsafe extern "C" fn(*mut c_void) -> bool;
+
+#[repr(C)]
+struct PurgeOps {
+    load_build_declarers: unsafe extern "C" fn(*mut c_void),
+    load_image_components: PurgeCheck,
+    build_purge_paths: PurgeCheck,
+    snapshot_inbound: PurgeCheck,
+    purge: PurgeCheck,
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_closure_prepare_purge(
+    run: *mut c_void,
+    ops: &PurgeOps,
+) -> bool {
+    // SAFETY: The caller lends its state and callbacks for this synchronous call.
+    unsafe {
+        (ops.load_build_declarers)(run);
+        (ops.load_image_components)(run)
+            && (ops.build_purge_paths)(run)
+            && (ops.snapshot_inbound)(run)
+            && (ops.purge)(run)
+    }
+}
+
+type WorkerAction = unsafe extern "C" fn(*mut c_void, c_int);
+
+#[repr(C)]
+struct WorkerOps {
+    start: unsafe extern "C" fn(*mut c_void, c_int) -> bool,
+    run_inline: WorkerAction,
+    join: WorkerAction,
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_run_workers(
+    run: *mut c_void,
+    ops: &WorkerOps,
+    workers: c_int,
+) {
+    // SAFETY: C owns the work arguments and their storage until the
+    // successful starts are joined.
+    unsafe {
+        let mut spawned = 0;
+        while spawned < workers && (ops.start)(run, spawned) {
+            spawned += 1;
+        }
+        for worker in spawned..workers {
+            (ops.run_inline)(run, worker);
+        }
+        for worker in 0..spawned {
+            (ops.join)(run, worker);
+        }
     }
 }

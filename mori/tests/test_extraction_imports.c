@@ -348,7 +348,7 @@ TEST(r_import_call_rows) {
                               "if (ready) library(require(nested))\n"
                               "require(dplyr)\n"
                               "library('')\n"
-                              "library('', stats)\n"
+                              "library('', skipped_library)\n"
                               "box::use('', stats)\n"
                               "other::use(ignored)\n",
                               expected, (int)(sizeof(expected) / sizeof(*expected))));

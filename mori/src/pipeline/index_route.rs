@@ -11,7 +11,7 @@ enum Plan {
     Fatal = 2,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(C)]
 enum Route {
     Noop = 0,
@@ -64,6 +64,79 @@ unsafe extern "C" fn cbm_rust_index_staged_route(
         Plan::Ready => Route::Closure,
         Plan::Declined => Route::FullDeclined,
         Plan::Fatal => Route::Fatal,
+    }
+}
+
+type Check = unsafe extern "C" fn(*mut c_void) -> bool;
+type Action = unsafe extern "C" fn(*mut c_void);
+
+#[repr(C)]
+struct IncrementalEntryOps {
+    not_found: c_int,
+    abort_preserve: c_int,
+    force_full: c_int,
+    open_store: Check,
+    read_hashes: Check,
+    release_hashes: Action,
+    close_store: Action,
+    exact: Exact,
+    plan: TryPlan,
+    note_route: unsafe extern "C" fn(*mut c_void, Route),
+    note_outcome: unsafe extern "C" fn(*mut c_void, Route) -> c_int,
+    classify_absent: Action,
+    read_coverage: Check,
+    discard_preparation: Action,
+    materialize: Action,
+    execute: RouteAction,
+}
+
+#[cfg_attr(feature = "native-engine-abi", unsafe(no_mangle))]
+unsafe extern "C" fn mori_run_incremental_entry(
+    entry: *mut c_void,
+    proof: *mut c_void,
+    force_full_on_mismatch: bool,
+    ops: &IncrementalEntryOps,
+) -> c_int {
+    // SAFETY: C owns the entry and proof during these synchronous calls.
+    // Execution takes the prepared state; every earlier exit releases its
+    // own store and any state it has acquired.
+    unsafe {
+        if !(ops.open_store)(entry) {
+            return ops.not_found;
+        }
+        if !(ops.read_hashes)(entry) {
+            (ops.close_store)(entry);
+            return ops.abort_preserve;
+        }
+
+        let route = cbm_rust_index_staged_route(
+            proof,
+            force_full_on_mismatch,
+            ops.exact,
+            ops.plan,
+        );
+        (ops.note_route)(entry, route);
+        if route != Route::Closure {
+            (ops.release_hashes)(entry);
+            (ops.close_store)(entry);
+            let fatal = (ops.note_outcome)(entry, route);
+            return match route {
+                Route::Noop => 0,
+                Route::Fatal if fatal != 0 => fatal,
+                Route::Fatal => ops.abort_preserve,
+                _ => ops.force_full,
+            };
+        }
+
+        (ops.note_outcome)(entry, route);
+        (ops.classify_absent)(entry);
+        (ops.release_hashes)(entry);
+        if !(ops.read_coverage)(entry) {
+            (ops.discard_preparation)(entry);
+            return ops.abort_preserve;
+        }
+        (ops.materialize)(entry);
+        (ops.execute)(entry)
     }
 }
 
@@ -158,6 +231,104 @@ mod tests {
             };
             assert_eq!(route, expected);
             assert_eq!((proof.exact_calls, proof.plan_calls), (1, plan_calls));
+        }
+    }
+
+    struct EntryWitness {
+        calls: Vec<&'static str>,
+        fatal: c_int,
+    }
+
+    macro_rules! entry_action {
+        ($name:ident) => {
+            unsafe extern "C" fn $name(entry: *mut c_void) {
+                // SAFETY: the native entry test gives these callbacks an EntryWitness.
+                unsafe { &mut *entry.cast::<EntryWitness>() }
+                    .calls
+                    .push(stringify!($name));
+            }
+        };
+    }
+
+    entry_action!(release_hashes);
+    entry_action!(close_store);
+    entry_action!(unexpected);
+
+    unsafe extern "C" fn acquire(entry: *mut c_void) -> bool {
+        // SAFETY: the test gives these callbacks an EntryWitness.
+        unsafe { &mut *entry.cast::<EntryWitness>() }
+            .calls
+            .push("acquire");
+        true
+    }
+
+    unsafe extern "C" fn note_route(entry: *mut c_void, _: Route) {
+        // SAFETY: the test gives these callbacks an EntryWitness.
+        unsafe { &mut *entry.cast::<EntryWitness>() }
+            .calls
+            .push("note_route");
+    }
+
+    unsafe extern "C" fn note_outcome(entry: *mut c_void, _: Route) -> c_int {
+        // SAFETY: the test gives these callbacks an EntryWitness.
+        let witness = unsafe { &mut *entry.cast::<EntryWitness>() };
+        witness.calls.push("note_outcome");
+        witness.fatal
+    }
+
+    #[test]
+    fn incremental_entry_preserves_fatal_status_after_releasing_proof_resources()
+    {
+        let ops = IncrementalEntryOps {
+            not_found: -1,
+            abort_preserve: -2,
+            force_full: -3,
+            open_store: acquire,
+            read_hashes: acquire,
+            release_hashes,
+            close_store,
+            exact,
+            plan,
+            note_route,
+            note_outcome,
+            classify_absent: unexpected,
+            read_coverage: acquire,
+            discard_preparation: unexpected,
+            materialize: unexpected,
+            execute: staged,
+        };
+        for (fatal, expected) in [(0, -2), (-41, -41)] {
+            let mut witness = EntryWitness {
+                calls: Vec::new(),
+                fatal,
+            };
+            let mut proof = Proof {
+                exact: false,
+                planner_result: Plan::Fatal,
+                exact_calls: 0,
+                plan_calls: 0,
+            };
+            // SAFETY: the callbacks operate on the two live test contexts.
+            let rc = unsafe {
+                mori_run_incremental_entry(
+                    (&raw mut witness).cast(),
+                    (&raw mut proof).cast(),
+                    false,
+                    &ops,
+                )
+            };
+            assert_eq!(rc, expected);
+            assert_eq!(
+                witness.calls,
+                [
+                    "acquire",
+                    "acquire",
+                    "note_route",
+                    "release_hashes",
+                    "close_store",
+                    "note_outcome"
+                ],
+            );
         }
     }
 }

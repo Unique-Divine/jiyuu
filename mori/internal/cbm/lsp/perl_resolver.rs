@@ -176,6 +176,7 @@ struct Resolver<'file> {
     registry: *const TypeRegistry,
     packages: Packages,
     package: &'file [u8],
+    package_scopes: Vec<(usize, &'file [u8])>,
     imports: HashMap<&'file [u8], CString>,
     scopes: Vec<HashMap<&'file [u8], &'file [u8]>>,
     caller: *const c_char,
@@ -201,7 +202,26 @@ impl<'file> Resolver<'file> {
 
     fn set_package(&mut self, node: Node<'_>) {
         if let Some(package) = self.package_name(node) {
+            if let Some(block) = named_child(node, c"block") {
+                self.package_scopes.push((block.range().end, self.package));
+            }
             self.package = package;
+        }
+    }
+
+    fn leave_packages_before(&mut self, node: Node<'_>) {
+        if self.package_scopes.is_empty() {
+            return;
+        }
+        // Both walks visit nodes in source order. End the innermost
+        // package's scope before the first node outside its block.
+        let start = node.range().start;
+        while let Some(&(end, previous)) = self.package_scopes.last() {
+            if start < end {
+                break;
+            }
+            self.package = previous;
+            self.package_scopes.pop();
         }
     }
 
@@ -595,9 +615,10 @@ impl<'file> Resolver<'file> {
             }
         } else if kind == b"quoted_word_list" {
             for word in node.named_children() {
-                let name = self.text(word);
-                if !matches!(name, b"" | b"-norequire") {
-                    self.add_parent(name);
+                for name in self.text(word).split(|&byte| perl_space(byte)) {
+                    if !matches!(name, b"" | b"-norequire") {
+                        self.add_parent(name);
+                    }
                 }
             }
         } else {
@@ -678,6 +699,7 @@ impl<'file> Resolver<'file> {
     fn collect_declarations(&mut self, root: Node<'_>) {
         let mut pending = vec![(root, 0)];
         while let Some((node, depth)) = pending.pop() {
+            self.leave_packages_before(node);
             match node.kind().to_bytes() {
                 b"package_statement" => self.set_package(node),
                 b"use_statement" => {
@@ -707,13 +729,28 @@ impl<'file> Resolver<'file> {
         }
     }
 
-    fn collect_package_subs(&mut self, root: Node<'_>) {
-        let mut package: &[u8] = b"main";
-        for node in root.children() {
+    fn collect_package_subs(
+        &mut self,
+        root: Node<'_>,
+        mut package: &'file [u8],
+        depth: usize,
+    ) {
+        for node in root.named_children() {
             if node.kind() == c"package_statement" {
-                package = self.package_name(node).unwrap_or(package);
-                for child in node.named_children() {
-                    self.collect_sub(child, package);
+                let named_package = self.package_name(node).unwrap_or(package);
+                if let Some(block) = named_child(node, c"block") {
+                    if depth + 1 < WALK_LIMIT {
+                        self.collect_package_subs(
+                            block,
+                            named_package,
+                            depth + 1,
+                        );
+                    }
+                } else {
+                    package = named_package;
+                    for child in node.named_children() {
+                        self.collect_sub(child, package);
+                    }
                 }
             } else {
                 self.collect_sub(node, package);
@@ -765,6 +802,7 @@ impl<'file> Resolver<'file> {
                     continue;
                 }
             };
+            self.leave_packages_before(node);
             match node.kind().to_bytes() {
                 kind if is_subroutine(kind)
                     || kind == b"anonymous_subroutine_expression" =>
@@ -798,11 +836,13 @@ impl<'file> Resolver<'file> {
 
     fn resolve_file(&mut self, root: Node<'_>) {
         self.collect_declarations(root);
-        self.collect_package_subs(root);
+        self.collect_package_subs(root, b"main", 0);
         self.package = b"";
+        self.package_scopes.clear();
 
         let mut pending = Vec::new();
         for node in root.children() {
+            self.leave_packages_before(node);
             match node.kind().to_bytes() {
                 b"package_statement" => {
                     self.set_package(node);
@@ -850,6 +890,7 @@ pub(crate) unsafe extern "C" fn mori_perl_resolve_file(
         registry,
         packages: Packages::default(),
         package: b"",
+        package_scopes: Vec::new(),
         imports: HashMap::new(),
         scopes: vec![HashMap::new()],
         caller: null(),

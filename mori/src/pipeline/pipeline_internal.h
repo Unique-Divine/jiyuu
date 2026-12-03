@@ -2164,17 +2164,25 @@ typedef enum {
     CBM_INCREMENTAL_ROUTE_NONE = 0,
     CBM_INCREMENTAL_ROUTE_NOOP,
     CBM_INCREMENTAL_ROUTE_FORCED_FULL,
-    CBM_INCREMENTAL_ROUTE_LEGACY_PARTIAL,
     CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR,
 } cbm_incremental_route_t;
 
 /* Deterministic one-shot fault injection for the incremental-parallel result
  * cache allocation. Reset explicitly so one test cannot affect another. */
 void cbm_pipeline_incremental_test_fail_result_cache_alloc_once(void);
-void cbm_pipeline_incremental_test_force_legacy_partial_once(void);
+void cbm_pipeline_incremental_test_fatal_plan_once(void);
+void cbm_pipeline_incremental_test_fail_purge_sql_once(void);
+bool cbm_pipeline_incremental_test_purge_sql_failed(void);
+bool cbm_pipeline_incremental_test_purge_trace(char fail, char trace[6]);
 void cbm_pipeline_incremental_test_fail_after_stage_dump_once(void);
 void cbm_pipeline_incremental_test_cancel_after_predump_once(void);
 void cbm_pipeline_incremental_test_cancel_after_destination_prepare_once(void);
+/* Observe prepare, clone, writable open, snapshot, and finish on one closure.
+ * The optional clone path lets a fixture exercise the real copy failure. */
+typedef void (*cbm_pipeline_test_stage_step_fn)(void *userdata, char step, const char *stage);
+void cbm_pipeline_incremental_test_open_stage_once(const char *clone_from,
+                                                   cbm_pipeline_test_stage_step_fn observe,
+                                                   void *userdata);
 typedef void (*cbm_pipeline_test_hook_fn)(void *userdata);
 void cbm_pipeline_incremental_test_before_final_manifest_once(cbm_pipeline_test_hook_fn hook,
                                                               void *userdata);
@@ -2189,6 +2197,14 @@ void cbm_pipeline_incremental_test_after_stage_created_once(cbm_pipeline_test_ho
                                                             void *userdata);
 cbm_incremental_route_t cbm_pipeline_incremental_test_last_route(void);
 void cbm_pipeline_incremental_test_reset_faults(void);
+
+/* Observe the assembled definitions from the next rehydration. A negative
+ * worker index selects the control run with no injected failure. */
+typedef void (*cbm_pipeline_test_rehydrate_fn)(void *userdata, int failed_worker,
+                                               const CBMLSPDef *defs, int count);
+void cbm_pipeline_incremental_test_rehydrate_once(int fail_worker,
+                                                  cbm_pipeline_test_rehydrate_fn observe,
+                                                  void *userdata);
 
 /* Shared persistence-hook plumbing. Tests use the incremental facade above so
  * one reset covers route, extraction, and publication faults. */

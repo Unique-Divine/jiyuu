@@ -8282,13 +8282,14 @@ TEST(unified_type_refs_order) {
           {"1]Item", "typerefs.unwrap.Bounds"}}},
         {CBM_LANG_TYPESCRIPT, "types.ts",
          "function load(value: Item, count: number): Result {\n"
-         " let local: Box<Item>; const found = call<Item, Item>();\n"
-         " return value as Result;\n}\n",
+         " let local: /* one */ /* two */ Box<Item>; let separate: Extra;\n"
+         " const found = call<Item, Item>(); return value as Result;\n}\n",
          {{": Item", "typerefs.types.load"},
           {": number", "typerefs.types.load"},
           {": Result", "typerefs.types.load"},
           {"Box", "typerefs.types.load"},
           {"Item", "typerefs.types.load"},
+          {"Extra", "typerefs.types.load"},
           {"Item", "typerefs.types.load"},
           {"Item", "typerefs.types.load"}}},
         {CBM_LANG_TSX, "types.tsx",
@@ -8334,7 +8335,7 @@ TEST(unified_type_refs_order) {
         CBMFileResult *rust = extract(cases[i].source, cases[i].lang, "typerefs", file);
         ASSERT_NOT_NULL(rust);
         int count = 0;
-        while (cases[i].expected[count].type_name) {
+        while (count < CBM_SZ_8 && cases[i].expected[count].type_name) {
             count++;
         }
         ASSERT_EQ(rust->type_refs.count, count);

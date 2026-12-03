@@ -2415,9 +2415,13 @@ TEST(doclinks_cs_scope_transaction) {
         {.rel_path = paths[1], .scope = bad_scope, .run_file = 1},
         {.rel_path = paths[2], .scope = results[2]->doc_scope, .run_file = 2},
         {.rel_path = "Docs.cs", .run_file = 3},
+        {.rel_path = "tests/Bad.cs", .scope = "cs1\n!\trejected\nQ\tHeldOnlyByTests\n",
+         .run_file = 4},
+        {.rel_path = "tests/Docs.cs", .run_file = 5},
     };
     const cbm_doclink_build_in_t in = {
-        .ctx = &ctx, .graph = graph, .files = files, .file_count = 4, .run_file_count = 4,
+        .ctx = &ctx, .graph = graph, .files = files,
+        .file_count = sizeof(files) / sizeof(files[0]), .run_file_count = 6,
     };
     const cbm_doclink_resolver_t *resolver = &cbm_doclink_cs_resolver;
     void *index = resolver->build(&in);
@@ -2433,6 +2437,9 @@ TEST(doclinks_cs_scope_transaction) {
         {"Hidden.Target", 3, NULL, CBM_DOCLINK_REASON_TEST_ONLY},
         {"Rejected", 3, NULL, CBM_DOCLINK_REASON_GRAPH_GAP},
         {"Ghost.Restored", 1, NULL, CBM_DOCLINK_REASON_GRAPH_GAP},
+        /* A rejected test-only name affects test lookups but never product lookups. */
+        {"HeldOnlyByTests", 3, NULL, CBM_DOCLINK_REASON_MISSING},
+        {"HeldOnlyByTests", 5, NULL, CBM_DOCLINK_REASON_GRAPH_GAP},
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         const CBMDocLink link = {.raw = cases[i].raw, .def_line = 1};
