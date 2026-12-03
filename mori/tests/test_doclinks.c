@@ -2185,6 +2185,7 @@ TEST(doclinks_cs_member_index) {
     th_write_file(TH_PATH(tmp, "shared/Core.cs"),
                   "namespace Library {\n"
                   "    public partial class Wrap { public void Shared() { } }\n"
+                  "    public partial class OpenParent : ThirdParty.Base { }\n"
                   "    /// <summary><see cref=\"Wrap.Shared()\"/> <see cref=\"Wrap.Extra()\"/>\n"
                   "    /// <see cref=\"Wrap.Nested\"/></summary>\n"
                   "    public class UsesShared { }\n"
@@ -2192,6 +2193,9 @@ TEST(doclinks_cs_member_index) {
     th_write_file(TH_PATH(tmp, "library/Own.cs"),
                   "namespace Library {\n"
                   "    public interface IHidden { void Hidden(); }\n"
+                  "    public partial class OpenParent { }\n"
+                  "    public class OpenChild : OpenParent { }\n"
+                  "    public class ClosedChild { }\n"
                   "    public partial class Wrap : IHidden {\n"
                   "        public void Extra(int value) { }\n"
                   "        public void Extra() { }\n"
@@ -2201,7 +2205,9 @@ TEST(doclinks_cs_member_index) {
                   "    }\n"
                   "    /// <summary><see cref=\"Wrap.Shared()\"/> <see cref=\"Wrap.Extra()\"/>\n"
                   "    /// <see cref=\"Wrap.Nested\"/> <see cref=\"Wrap.Hidden\"/>\n"
-                  "    /// <see cref=\"Wrap.operator +\"/></summary>\n"
+                  "    /// <see cref=\"Wrap.operator +\"/>\n"
+                  "    /// <see cref=\"OpenChild\"/> <see cref=\"OpenChild.Absent\"/>\n"
+                  "    /// <see cref=\"ClosedChild.Absent\"/></summary>\n"
                   "    public class UsesOwn { }\n"
                   "}\n");
 
@@ -2228,6 +2234,12 @@ TEST(doclinks_cs_member_index) {
     ASSERT_STR_EQ(reason, "missing");
     dm_row(db, "library/Own.cs", "Wrap.operator +", reason, sizeof(reason), NULL, 0);
     ASSERT_STR_EQ(reason, "graph_gap");
+    dm_edge(db, "Own.UsesOwn", "Own.OpenChild", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    dm_row(db, "library/Own.cs", "OpenChild.Absent", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "external");
+    dm_row(db, "library/Own.cs", "ClosedChild.Absent", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "missing");
     th_cleanup(tmp);
     PASS();
 }
