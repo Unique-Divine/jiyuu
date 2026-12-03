@@ -8,7 +8,8 @@ use crate::c_member_lookup::{REFERENCE, first_return};
 use crate::c_value_expr::{Context as Ast, named};
 use crate::ffi_output::{c_str, write, written};
 use crate::go_eval::native::{
-    TYPE_NAMED, TYPE_PARAM, TYPE_POINTER, TYPE_TEMPLATE, Type, cbm_type_named,
+    TYPE_NAMED, TYPE_PARAM, TYPE_POINTER, TYPE_TEMPLATE, Type, cbm_type_func,
+    cbm_type_named,
 };
 use crate::native_scope::Scope;
 use crate::native_tree::{BorrowedNode, RawNode};
@@ -63,6 +64,88 @@ struct Context {
     register_method: unsafe extern "C" fn(*mut c_void, Name, Name, Name, Type),
 }
 
+unsafe extern "C" {
+    fn cbm_c_append_class_method(
+        ctx: *mut c_void,
+        qualified: Name,
+        receiver: Name,
+        name: Name,
+        signature: Type,
+        min_params: c_int,
+    );
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_rust_c_store_template_param_names(
+    arena: *mut Arena,
+    slot: *mut *const Name,
+    source: *const Name,
+    count: c_int,
+) {
+    // SAFETY: C has selected the writable row and lends its slot and count names.
+    unsafe {
+        if slot.is_null() || !slot.read().is_null() {
+            return;
+        }
+        let count = count as usize;
+        let names = cbm_arena_alloc(arena, (count + 1) * size_of::<Name>())
+            .cast::<Name>();
+        if names.is_null() {
+            return;
+        }
+        std::ptr::copy_nonoverlapping(source, names, count);
+        names.add(count).write(null());
+        written(names, count + 1);
+        write(slot, names);
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_rust_c_store_min_params(
+    slot: *mut c_int,
+    min_params: c_int,
+) {
+    // SAFETY: C lends a writable row's arity slot when lookup succeeds.
+    unsafe {
+        if !slot.is_null() && slot.read() < 0 {
+            write(slot, min_params);
+        }
+    }
+}
+
+unsafe fn method_returns(arena: *mut Arena, ret: Type) -> *const Type {
+    // SAFETY: The arena owns the null-terminated array for the lifetime of the signature.
+    unsafe {
+        let returns =
+            cbm_arena_alloc(arena, 2 * size_of::<Type>()).cast::<Type>();
+        if !returns.is_null() {
+            write(returns, ret);
+            write(returns.add(1), null());
+        }
+        returns
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_rust_c_register_class_method(
+    ctx: *mut c_void,
+    arena: *mut Arena,
+    qualified: Name,
+    receiver: Name,
+    name: Name,
+    ret: Type,
+) {
+    // SAFETY: C lends the resolver context, arena, names, and return type.
+    unsafe {
+        let returns = method_returns(arena, ret);
+        if returns.is_null() {
+            return;
+        }
+        let signature = cbm_type_func(arena.cast(), null(), null(), returns);
+        cbm_c_append_class_method(ctx, qualified, receiver, name, signature, -1);
+    }
+}
+
 /// C supplies the signature slot of the writable method layer. Both the
 /// return list and the replacement signature must live in the resolver arena.
 #[unsafe(no_mangle)]
@@ -74,13 +157,10 @@ unsafe extern "C" fn cbm_rust_c_refine_method_return(
     // SAFETY: The signature slot is writable for this call. The arena owns
     // the new array and the type constructor borrows it for the signature.
     unsafe {
-        let returns =
-            cbm_arena_alloc(arena, 2 * size_of::<Type>()).cast::<Type>();
+        let returns = method_returns(arena, ret);
         if returns.is_null() {
             return;
         }
-        write(returns, ret);
-        write(returns.add(1), null());
         let refined =
             cbm_type_func_replace_returns(arena.cast(), *signature, returns);
         write(signature, refined);

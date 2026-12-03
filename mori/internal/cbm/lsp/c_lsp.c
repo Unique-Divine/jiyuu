@@ -1998,7 +1998,7 @@ static const TSNode *c_body_children_ref(CBMArena *arena, const TSNode *node, ui
     return cbm_lsp_collect_children(arena, *node, count);
 }
 
-static void c_store_template_param_names(CLSPContext *ctx, const char *name, bool type) {
+static const char ***c_template_param_names_slot(CLSPContext *ctx, const char *name, bool type) {
     const char ***slot = NULL;
     if (type) {
         CBMRegisteredType *row = cbm_registry_type_for_update(ctx->registry_head, name);
@@ -2009,6 +2009,24 @@ static void c_store_template_param_names(CLSPContext *ctx, const char *name, boo
         if (row)
             slot = &row->type_param_names;
     }
+    return slot;
+}
+
+extern void cbm_rust_c_store_template_param_names(CBMArena *arena, const char ***slot,
+                                                const char **source, int count);
+extern void cbm_rust_c_store_min_params(int *slot, int min_params);
+extern void cbm_rust_c_register_class_method(CLSPContext *ctx, CBMArena *arena,
+                                            const char *qualified, const char *receiver,
+                                            const char *name, const CBMType *ret);
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+static bool c_use_native_registry_metadata(void) {
+    const char *mode = getenv("CBM_TEST_C_REGISTRY_METADATA_C");
+    return mode && strcmp(mode, "1") == 0;
+}
+
+static void c_store_template_param_names_native(CLSPContext *ctx, const char *name, bool type) {
+    const char ***slot = c_template_param_names_slot(ctx, name, type);
     if (!slot || *slot)
         return;
     int count = ctx->template_param_count;
@@ -2020,10 +2038,49 @@ static void c_store_template_param_names(CLSPContext *ctx, const char *name, boo
     *slot = names;
 }
 
-static void c_store_min_params(CLSPContext *ctx, const char *name, int min_params) {
+static void c_store_min_params_native(CLSPContext *ctx, const char *name, int min_params) {
     CBMRegisteredFunc *row = cbm_registry_func_for_update(ctx->registry_head, name);
     if (row && row->min_params < 0)
         row->min_params = min_params;
+}
+
+static void c_register_class_method_native(CLSPContext *ctx, const char *qualified,
+                                            const char *receiver, const char *name,
+                                            const CBMType *ret) {
+    const CBMType **returns = cbm_arena_alloc(ctx->arena, 2 * sizeof(*returns));
+    if (!returns)
+        return;
+    returns[0] = ret;
+    returns[1] = NULL;
+    CBMRegisteredFunc row = {.qualified_name = qualified, .receiver_type = receiver,
+                             .short_name = name, .min_params = -1,
+                             .signature = cbm_type_func(ctx->arena, NULL, NULL, returns)};
+    cbm_registry_add_func(ctx->registry_head, row);
+}
+#endif
+
+static void c_store_template_param_names(CLSPContext *ctx, const char *name, bool type) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (c_use_native_registry_metadata()) {
+        c_store_template_param_names_native(ctx, name, type);
+        return;
+    }
+#endif
+    /* Looking up the writable slot can append a shadow even when it is already set. */
+    const char ***slot = c_template_param_names_slot(ctx, name, type);
+    cbm_rust_c_store_template_param_names(ctx->arena, slot, ctx->template_param_names,
+                                         ctx->template_param_count);
+}
+
+static void c_store_min_params(CLSPContext *ctx, const char *name, int min_params) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (c_use_native_registry_metadata()) {
+        c_store_min_params_native(ctx, name, min_params);
+        return;
+    }
+#endif
+    CBMRegisteredFunc *row = cbm_registry_func_for_update(ctx->registry_head, name);
+    cbm_rust_c_store_min_params(row ? &row->min_params : NULL, min_params);
 }
 
 extern void cbm_rust_c_refine_method_return(CBMArena *arena, const CBMType **signature,
@@ -2037,17 +2094,24 @@ static void c_refine_method_return(CLSPContext *ctx, const CBMRegisteredFunc *ex
         cbm_rust_c_refine_method_return(ctx->arena, &row->signature, ret);
 }
 
-static void c_register_class_method(CLSPContext *ctx, const char *qualified, const char *receiver,
-                                     const char *name, const CBMType *ret) {
-    const CBMType **returns = cbm_arena_alloc(ctx->arena, 2 * sizeof(*returns));
-    if (!returns)
-        return;
-    returns[0] = ret;
-    returns[1] = NULL;
+void cbm_c_append_class_method(CLSPContext *ctx, const char *qualified, const char *receiver,
+                               const char *name, const CBMType *signature, int min_params);
+void cbm_c_append_class_method(CLSPContext *ctx, const char *qualified, const char *receiver,
+                               const char *name, const CBMType *signature, int min_params) {
     CBMRegisteredFunc row = {.qualified_name = qualified, .receiver_type = receiver,
-                             .short_name = name, .min_params = -1,
-                             .signature = cbm_type_func(ctx->arena, NULL, NULL, returns)};
+                             .short_name = name, .min_params = min_params, .signature = signature};
     cbm_registry_add_func(ctx->registry_head, row);
+}
+
+static void c_register_class_method(CLSPContext *ctx, const char *qualified, const char *receiver,
+                                    const char *name, const CBMType *ret) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (c_use_native_registry_metadata()) {
+        c_register_class_method_native(ctx, qualified, receiver, name, ret);
+        return;
+    }
+#endif
+    cbm_rust_c_register_class_method(ctx, ctx->arena, qualified, receiver, name, ret);
 }
 
 #ifdef CBM_ENABLE_TEST_SEAMS
