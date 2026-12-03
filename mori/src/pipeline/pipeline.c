@@ -4312,58 +4312,11 @@ static void full_coverage_build_rust(const cbm_full_coverage_input_t *input,
 }
 
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-static CBM_TLS bool full_coverage_use_c;
-
-bool cbm_pipeline_test_full_coverage_use_c(bool reference) {
-    bool previous = full_coverage_use_c;
-    full_coverage_use_c = reference;
-    return previous;
-}
-
-static void full_coverage_build_c(const cbm_full_coverage_input_t *input, cbm_coverage_row_t *rows,
-                                  bool available, cbm_full_coverage_result_t *result) {
-    *result = (cbm_full_coverage_result_t){
-        .recording_status =
-            !available ? "unavailable"
-                       : (input->ignored_total > input->ignored_count ? "truncated" : "complete"),
-        .unresolved_complete = available && !input->capture_failed,
-    };
-    if (!available || !rows) {
-        return;
-    }
-
-    int count = 0;
-    for (int i = 0; i < input->unresolved_count; i++) {
-        rows[count++] = input->unresolved[i];
-    }
-    for (int i = 0; i < input->error_count; i++) {
-        rows[count++] = (cbm_coverage_row_t){.rel_path = input->errors[i].path,
-                                             .kind = input->errors[i].phase,
-                                             .detail = input->errors[i].reason};
-    }
-    for (int i = 0; i < input->excluded_count; i++) {
-        rows[count++] = (cbm_coverage_row_t){.rel_path = input->excluded[i],
-                                             .kind = "not_indexed_dir",
-                                             .detail = "excluded subtree"};
-    }
-    for (int i = 0; i < input->ignored_count; i++) {
-        rows[count++] = (cbm_coverage_row_t){.rel_path = input->ignored[i].rel_path,
-                                             .kind = "not_indexed_file",
-                                             .detail = input->ignored[i].reason};
-    }
-    result->count = count;
-}
-
 void cbm_pipeline_test_full_coverage(const cbm_full_coverage_input_t *input,
-                                     cbm_coverage_row_t *rows, cbm_full_coverage_result_t *result,
-                                     bool reference) {
+                                     cbm_coverage_row_t *rows, cbm_full_coverage_result_t *result) {
     size_t capacity = 0;
     bool available = full_coverage_capacity(input, &capacity) && (capacity == 0 || rows != NULL);
-    if (reference) {
-        full_coverage_build_c(input, rows, available, result);
-    } else {
-        full_coverage_build_rust(input, rows, capacity, available, result);
-    }
+    full_coverage_build_rust(input, rows, capacity, available, result);
 }
 #endif
 
@@ -4441,14 +4394,7 @@ static int dump_and_persist_hashes(cbm_pipeline_t *p, const cbm_file_hash_t *bas
     bool available = valid && (capacity == 0 || cov != NULL);
     coverage_input.capture_failed = p->unresolved_capture_failed;
     cbm_full_coverage_result_t coverage;
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-    if (cbm_pipeline_test_full_coverage_use_c(false)) {
-        full_coverage_build_c(&coverage_input, cov, available, &coverage);
-    } else
-#endif
-    {
-        full_coverage_build_rust(&coverage_input, cov, capacity, available, &coverage);
-    }
+    full_coverage_build_rust(&coverage_input, cov, capacity, available, &coverage);
     cbm_pipeline_generation_t generation = {
         .gbuf = p->gbuf,
         .final_db_path = db_path,
