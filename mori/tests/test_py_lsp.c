@@ -4724,8 +4724,21 @@ static int check_python_statements(const char *source, const PyExpectedInvocatio
 }
 
 TEST(pylsp_statements_empty_and_partial) {
-    ASSERT_EQ(check_python_empty_or_partial("", false), 0);
-    return check_python_empty_or_partial("def broken():\n    if (value :=\n", true);
+    const char *sources[] = {"", "def broken():\n    if (value :=\n"};
+    for (size_t i = 0; i < sizeof(sources) / sizeof(*sources); i++) {
+        (void)cbm_lsp_work_take();
+        CBMFileResult *result = extract_py(sources[i]);
+        uint64_t work = cbm_lsp_work_take();
+        ASSERT_NOT_NULL(result);
+        ASSERT_FALSE(result->has_error);
+        ASSERT_FALSE(result->lsp_skipped);
+        ASSERT_EQ(result->parse_incomplete, i != 0);
+        ASSERT_EQ(result->resolved_calls.count, 0);
+        ASSERT_EQ(result->calls.count, 0);
+        ASSERT_EQ(work, 0);
+        cbm_free_result(result);
+    }
+    PASS();
 }
 
 TEST(pylsp_statements_assignment) {
@@ -4773,13 +4786,43 @@ TEST(pylsp_statements_context_and_iteration) {
         "        raise Failure()\n"
         "    except Failure as err:\n"
         "        err.done()\n";
-    static const PyExpectedInvocation expected[] = {
-        {"test.main.use", "test.main.Item.done", "item.done()"},
-        {"test.main.use", "test.main.Item.done", "key.done()"},
-        {"test.main.use", "test.main.Item.done", "target.done()"},
-        {"test.main.use", "test.main.Failure.done", "err.done()"},
+    /* Both statement walkers emitted these rows at 00af786e. */
+    static const struct {
+        const char *caller;
+        const char *callee;
+        const char *strategy;
+        float confidence;
+        uint32_t start;
+        uint32_t end;
+    } expected[] = {
+        {"test.main.Manager.__enter__", "test.main.Item", "lsp_constructor", 0.85f, 96, 102},
+        {"test.main.use", "test.main.Item.done", "lsp_method", 0.90f, 223, 234},
+        {"test.main.use", "builtins.dict.items", "lsp_generic_method", 0.88f, 257, 266},
+        {"test.main.use", "test.main.Item.done", "lsp_method", 0.90f, 268, 278},
+        {"test.main.use", "test.main.Manager", "lsp_constructor", 0.85f, 288, 297},
+        {"test.main.use", "test.main.Item.done", "lsp_method", 0.90f, 309, 322},
+        {"test.main.use", "test.main.Failure", "lsp_constructor", 0.85f, 346, 355},
+        {"test.main.use", "test.main.Failure.done", "lsp_method", 0.90f, 391, 401},
     };
-    return check_python_statements(source, expected, sizeof(expected) / sizeof(*expected), 198);
+    (void)cbm_lsp_work_take();
+    CBMFileResult *result = extract_py(source);
+    uint64_t work = cbm_lsp_work_take();
+    ASSERT_NOT_NULL(result);
+    ASSERT(!result->has_error && !result->lsp_skipped && !result->parse_incomplete);
+    const size_t count = sizeof(expected) / sizeof(*expected);
+    ASSERT_EQ(result->resolved_calls.count, count);
+    ASSERT_EQ(result->calls.count, count);
+    for (size_t i = 0; i < count; i++) {
+        const CBMResolvedCall *row = &result->resolved_calls.items[i];
+        ASSERT_EQ(check_invocation_row(row, expected[i].caller, expected[i].callee,
+                                       expected[i].start, expected[i].end), 0);
+        ASSERT_EQ(check_invocation_metadata(row, expected[i].strategy, NULL, expected[i].confidence), 0);
+        ASSERT_EQ(check_syntactic_call(&result->calls.items[i], expected[i].caller, source,
+                                      expected[i].start, expected[i].end), 0);
+    }
+    cbm_free_result(result);
+    ASSERT_EQ(work, 198);
+    PASS();
 }
 
 TEST(pylsp_statements_narrowing) {
