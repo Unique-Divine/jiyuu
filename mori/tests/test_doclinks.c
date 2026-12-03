@@ -1655,6 +1655,7 @@ TEST(doclinks_cs_signature) {
                   "            public void Match<V>(T first, U second, int[] third) { }\n"
                   "            public void Empty() { }\n"
                   "            public void Empty(int value) { }\n"
+                  "            public void Pick(int value) { }\n"
                   "            public void Limit(int a, int b, int c, int d, int e, int f,\n"
                   "                              int g, int h, int i, int j, int k, int l,\n"
                   "                              int m, int n, int o, int p, int q, int r,\n"
@@ -1675,6 +1676,20 @@ TEST(doclinks_cs_signature) {
                   "/// </summary>\n"
                   "public class Docs { }\n");
 
+    char long_type[257];
+    memset(long_type, 'A', sizeof(long_type) - 1);
+    long_type[sizeof(long_type) - 1] = '\0';
+    char fallback[512];
+    int fallback_len = snprintf(fallback, sizeof(fallback),
+                                "using Library;\n"
+                                "/// <see cref=\"Box{X}.Nested{Y}.Pick(%s)\"/>\n"
+                                "/// <see cref=\"Box{X}.Nested{Y}.Pick(string)\"/>\n"
+                                "public class Fallback { }\n",
+                                long_type);
+    ASSERT_GT(fallback_len, 0);
+    ASSERT_LT((size_t)fallback_len, sizeof(fallback));
+    th_write_file(TH_PATH(tmp, "Fallback.cs"), fallback);
+
     char db[512];
     snprintf(db, sizeof(db), "%s/signature.db", tmp);
     ASSERT_EQ(dm_index(tmp, db, NULL), 0);
@@ -1689,7 +1704,11 @@ TEST(doclinks_cs_signature) {
     ASSERT_EQ(n, 1);
     dm_edge(db, "Docs.Docs", "Target.Box.Nested.Limit", props, sizeof(props), &n);
     ASSERT_EQ(n, 1);
+    dm_edge(db, "Fallback.Fallback", "Target.Box.Nested.Pick", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
     char reason[80];
+    dm_row(db, "Fallback.cs", "Box{X}.Nested{Y}.Pick(string)", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "missing");
     dm_row(db, "Docs.cs", "Box{X}.Nested{Y}.Match{Z}(X,Y)", reason, sizeof(reason), NULL, 0);
     ASSERT_STR_EQ(reason, "missing");
     const char *ordered = "SELECT count(*) FROM doc_link_unresolved a "
