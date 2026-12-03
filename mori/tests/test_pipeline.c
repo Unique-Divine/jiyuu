@@ -33546,6 +33546,87 @@ TEST(full_reindex_preserves_exact_long_db_path) {
 }
 #endif
 
+TEST(pipeline_promoted_snapshot_limit_preserves_live_generation) {
+    char tmp[] = "/tmp/cbm_promoted_snapshot_limit_XXXXXX";
+    char db[512], imported[512];
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    snprintf(db, sizeof(db), "%s/live.db", tmp);
+    snprintf(imported, sizeof(imported), "%s/imported.db", tmp);
+    ASSERT_EQ(th_write_file(TH_PATH(tmp, "main.go"), "package main\n\nfunc main() {}\n"), 0);
+    ASSERT_TRUE(cbm_mkdir_p(TH_PATH(tmp, "tools"), 0755));
+    ASSERT_EQ(th_write_file(TH_PATH(tmp, "tools/util.go"),
+                            "package tools\n\nfunc StoredBefore() string { return \"old\" }\n"),
+              0);
+
+    cbm_pipeline_t *pipeline = cbm_pipeline_new(tmp, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(pipeline);
+    cbm_pipeline_set_persistence(pipeline, true);
+    ASSERT_EQ(cbm_pipeline_run(pipeline), 0);
+    char *project = strdup(cbm_pipeline_project_name(pipeline));
+    cbm_pipeline_free(pipeline);
+    ASSERT_NOT_NULL(project);
+    ASSERT_TRUE(cbm_artifact_exists(tmp));
+    size_t original_size = 0, preserved_size = 0;
+    unsigned char *original = read_file_bytes(db, &original_size);
+    ASSERT_NOT_NULL(original);
+
+    ASSERT_EQ(th_write_file(TH_PATH(tmp, "tools/util.go"),
+                            "package tools\n\nfunc StoredAfter() string { return \"new\" }\n"),
+              0);
+    cbm_index_resource_policy_t policy;
+    cbm_index_policy_init(&policy);
+    policy.max_files = (cbm_index_limit_u64_t){.enabled = true, .value = 1};
+    const cbm_index_mode_t modes[] = {CBM_MODE_FAST, CBM_MODE_FULL};
+    for (size_t i = 0; i < sizeof(modes) / sizeof(modes[0]); i++) {
+        cbm_pipeline_incremental_test_reset_faults();
+        pipeline = cbm_pipeline_new(tmp, db, modes[i]);
+        ASSERT_NOT_NULL(pipeline);
+        cbm_pipeline_set_resource_policy(pipeline, &policy);
+        artifact_publish_observer_t publish = {0};
+        ASSERT_EQ(run_observing_artifact_publish(pipeline, &publish), CBM_PIPELINE_RESOURCE_LIMIT);
+        cbm_index_resource_violation_t violation = {0};
+        cbm_pipeline_get_resource_violation(pipeline, &violation);
+        ASSERT_EQ(violation.resource, CBM_INDEX_RESOURCE_FILES);
+        ASSERT_EQ(violation.limit, 1);
+        ASSERT_EQ(violation.observed, 2);
+        ASSERT_EQ(cbm_pipeline_get_mode(pipeline), CBM_MODE_FULL);
+        /* The exclusion survives only when requested discovery completed. */
+        ASSERT_EQ(pipeline_reports_excluded_dir(pipeline, "tools"), modes[i] == CBM_MODE_FAST);
+        ASSERT_EQ(cbm_pipeline_incremental_test_last_route(), CBM_INCREMENTAL_ROUTE_NONE);
+        ASSERT_EQ(publish.rename_calls, 0);
+        ASSERT_EQ(publish.export_count, 0);
+        cbm_pipeline_free(pipeline);
+        ASSERT_EQ(count_generation_stage_artifacts(tmp, "live.db"), 0);
+    }
+
+    unsigned char *preserved = read_file_bytes(db, &preserved_size);
+    bool same_db = preserved && original_size == preserved_size &&
+                   memcmp(original, preserved, original_size) == 0;
+    free(original);
+    free(preserved);
+    imported_generation_t artifact = import_artifact_generation(tmp, imported, project);
+    cbm_pipeline_incremental_test_reset_faults();
+    observed_fast_run_t retry = run_observed_fast_pipeline(tmp, db);
+    int old_nodes = -1, new_nodes = -1;
+    observe_named_generation(db, project, "StoredBefore", "StoredAfter", &old_nodes, &new_nodes);
+    bool still_full = stored_mode_is_full(db, project);
+    cbm_pipeline_incremental_test_reset_faults();
+    free(project);
+    th_rmtree(tmp);
+
+    ASSERT_TRUE(same_db);
+    ASSERT_EQ(artifact.rc, 0);
+    ASSERT_EQ(artifact.before_nodes, 1);
+    ASSERT_EQ(artifact.after_nodes, 0);
+    ASSERT_EQ(retry.rc, 0);
+    ASSERT_EQ(retry.route, CBM_INCREMENTAL_ROUTE_FORCED_FULL);
+    ASSERT_TRUE(retry.tools_excluded);
+    ASSERT_TRUE(still_full);
+    ASSERT_EQ(old_nodes, 0);
+    ASSERT_EQ(new_nodes, 1);
+    PASS();
+}
+
 TEST(incremental_downgrade_preserves_scope_and_artifact_across_change_noop_delete) {
     char tmpdir[256];
     char artifact_tmpdir[256];
@@ -38709,6 +38790,7 @@ SUITE(pipeline) {
  * broad pipeline suite so RED/GREEN iterations exercise only this boundary;
  * the default all-suite run still executes it. */
 SUITE(pipeline_semantic_manifest_repro) {
+    RUN_TEST(pipeline_promoted_snapshot_limit_preserves_live_generation);
     RUN_TEST(incremental_downgrade_preserves_scope_and_artifact_across_change_noop_delete);
     RUN_TEST(pipeline_incremental_repoints_call_reference_without_stale_edge);
     RUN_TEST(pipeline_staged_publish_commits_below_full_sync_issue1419);

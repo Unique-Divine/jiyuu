@@ -1754,6 +1754,77 @@ static cbm_pipeline_frozen_status_t pf_create_listed(pf_fixture_t *f,
     return cbm_pipeline_frozen_create(&in, out);
 }
 
+typedef struct {
+    pf_route_t route;
+    atomic_int *external;
+    unsigned manifest_calls;
+} pf_snapshot_cancel_t;
+
+static void pf_cancel_during_snapshot(const cbm_pipeline_frozen_route_event_t *event,
+                                      void *context) {
+    pf_snapshot_cancel_t *probe = context;
+    pf_route(event, &probe->route);
+    if (event && event->kind == CBM_PIPELINE_FROZEN_ROUTE_MANIFEST_WORKERS &&
+        ++probe->manifest_calls == 1) {
+        atomic_store(probe->external, 1);
+    }
+}
+
+TEST(pipeline_frozen_snapshot_manifest_cancel_and_retry) {
+    ASSERT_EQ(pf_init_status, 0);
+    pf_fixture_t f = {0};
+    ASSERT_TRUE(pf_open(&f));
+    ASSERT_TRUE(pf_real_control(&f));
+    static const cbm_pipeline_frozen_file_t files[] = {{"ordinary.c", CBM_LANG_C}};
+    atomic_int cancelled;
+    atomic_init(&cancelled, 0);
+    cbm_git_context_t git = pf_git(&f);
+    cbm_pipeline_frozen_inputs_t in = pf_inputs(&f, NULL, &git, &cancelled);
+    in.files = files;
+    in.file_count = sizeof(files) / sizeof(files[0]);
+
+    cbm_pipeline_frozen_t *owner = NULL;
+    ASSERT_EQ(cbm_pipeline_frozen_create(&in, &owner), CBM_PIPELINE_FROZEN_OK);
+    ASSERT_NOT_NULL(owner);
+    pf_snapshot_cancel_t probe = {.external = &cancelled};
+    pf_hook_t hook = {0};
+    ASSERT_EQ(
+        cbm_pipeline_frozen_set_route_observer_for_tests(owner, pf_cancel_during_snapshot, &probe),
+        CBM_PIPELINE_FROZEN_OK);
+    ASSERT_EQ(cbm_pipeline_frozen_set_publish_hooks_for_tests(owner, NULL, pf_fail_rename, &hook),
+              CBM_PIPELINE_FROZEN_OK);
+    cbm_pipeline_frozen_status_t status = cbm_pipeline_frozen_build(owner);
+    bool preserved = !cbm_pipeline_frozen_candidate_path(owner) && pf_absent(f.db) &&
+                     pf_directory_only(f.destination, NULL) && pf_files_equal(f.control, f.saved);
+    cbm_pipeline_frozen_free(owner);
+
+    atomic_store(&cancelled, 0);
+    owner = NULL;
+    ASSERT_EQ(cbm_pipeline_frozen_create(&in, &owner), CBM_PIPELINE_FROZEN_OK);
+    ASSERT_NOT_NULL(owner);
+    cbm_pipeline_frozen_status_t retried = cbm_pipeline_frozen_build(owner);
+    bool candidate = retried == CBM_PIPELINE_FROZEN_OK &&
+                     pf_text(cbm_pipeline_frozen_candidate_path(owner), f.db) &&
+                     pf_ordinary_graph(f.db) && pf_directory_only(f.destination, "candidate.db");
+    cbm_pipeline_frozen_free(owner);
+    bool control = pf_files_equal(f.control, f.saved);
+    bool cleanup = pf_close(&f);
+
+    ASSERT_EQ(status, CBM_PIPELINE_FROZEN_CANCELLED);
+    ASSERT_EQ(probe.manifest_calls, 1);
+    ASSERT_TRUE(probe.route.manifest);
+    ASSERT_FALSE(probe.route.extraction);
+    ASSERT_FALSE(probe.route.history);
+    ASSERT_FALSE(probe.route.invalid);
+    ASSERT_FALSE(hook.rename_called);
+    ASSERT_TRUE(preserved);
+    ASSERT_EQ(retried, CBM_PIPELINE_FROZEN_OK);
+    ASSERT_TRUE(candidate);
+    ASSERT_TRUE(control);
+    ASSERT_TRUE(cleanup);
+    PASS();
+}
+
 static void pf_mutate_after_seal(cbm_pipeline_t *pipeline, const char *stage, void *context) {
     pf_hook_t *hook = context;
     hook->sealed_graph = pf_ordinary_graph(stage);
@@ -2094,6 +2165,7 @@ SUITE(pipeline_frozen) {
     RUN_TEST(pipeline_frozen_inner_final_manifest_rejects_mutation);
     RUN_TEST(pipeline_frozen_stage_outcome_order);
     RUN_TEST(pipeline_frozen_reconcile_outcome_order);
+    RUN_TEST(pipeline_frozen_snapshot_manifest_cancel_and_retry);
     RUN_TEST(pipeline_frozen_reconcile_late_file_limit_preserves_destination);
     RUN_TEST(pipeline_frozen_reconcile_missing_listed_file_is_io);
     RUN_TEST(pipeline_frozen_preserves_artifacts_and_destination_namespace);
