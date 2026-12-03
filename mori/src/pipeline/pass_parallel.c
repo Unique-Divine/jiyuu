@@ -413,7 +413,7 @@ typedef struct __attribute__((aligned(CBM_CACHE_LINE))) {
     char _pad[CBM_CACHE_LINE - sizeof(cbm_gbuf_t *) - (PP_ESC_SPACE * sizeof(int))];
 } extract_worker_state_t;
 
-typedef struct {
+typedef struct cbm_extract_ctx {
     const cbm_file_info_t *files;
     int file_count;
     const char *project_name;
@@ -754,8 +754,7 @@ enum {
     PP_POST_BYTES_PER_FILE = 8192, /* per-file tables: modules, surfaces, imports */
 };
 
-static size_t pp_post_extract_growth(const extract_ctx_t *ec, int64_t *defs_out,
-                                     int64_t *refs_out) {
+static void pp_post_extract_growth(const extract_ctx_t *ec, cbm_post_join_spill_growth_t *out) {
     int64_t defs = 0;
     int64_t refs = 0;
     for (int i = 0; i < ec->file_count; i++) {
@@ -765,43 +764,103 @@ static size_t pp_post_extract_growth(const extract_ctx_t *ec, int64_t *defs_out,
             refs += (int64_t)r->calls.count + r->usages.count;
         }
     }
-    *defs_out = defs;
-    *refs_out = refs;
-    return (size_t)defs * PP_POST_BYTES_PER_DEF + (size_t)refs * PP_POST_BYTES_PER_REF +
-           (size_t)ec->file_count * PP_POST_BYTES_PER_FILE;
+    *out = (cbm_post_join_spill_growth_t){
+        .growth = (size_t)defs * PP_POST_BYTES_PER_DEF + (size_t)refs * PP_POST_BYTES_PER_REF +
+                  (size_t)ec->file_count * PP_POST_BYTES_PER_FILE,
+        .defs = defs,
+        .refs = refs,
+    };
 }
 
-/* Enter spill mode at extraction end when the projected post-extraction growth
- * would carry the charge over the latch; the final sweep then parks every
- * cached result before registry build. No-op when spill is already on, not
- * allowed for this owner, or no budget is set. */
-static void pp_spill_if_projected_over(extract_ctx_t *ec) {
-    size_t budget = cbm_mem_budget();
-    if (budget == 0 || !ec->pctx || !ec->pctx->spill_allowed || !pp_spill_allowed(ec) ||
-        pp_spill_active(ec) || atomic_load_explicit(&ec->over_budget_abort, memory_order_relaxed)) {
-        return;
-    }
-    int64_t defs = 0;
-    int64_t refs = 0;
-    size_t growth = pp_post_extract_growth(ec, &defs, &refs);
-    size_t charged = cbm_mem_charged();
-    size_t line = cbm_rust_extract_spill_line(budget);
-    bool spill = growth > line || charged > line - growth;
+static size_t pp_post_join_budget(const extract_ctx_t *ec) {
+    (void)ec;
+    return cbm_mem_budget();
+}
+
+static bool pp_post_join_has_owner(const extract_ctx_t *ec) {
+    return ec->pctx != NULL;
+}
+
+static bool pp_post_join_owner_allows(const extract_ctx_t *ec) {
+    return ec->pctx->spill_allowed;
+}
+
+static size_t pp_post_join_charged(const extract_ctx_t *ec) {
+    (void)ec;
+    return cbm_mem_charged();
+}
+
+static void pp_report_post_extract_projection(const extract_ctx_t *ec,
+                                              const cbm_post_join_spill_growth_t *sample,
+                                              size_t charged, size_t line, bool spill) {
     const size_t mb = (size_t)1024 * 1024;
     char v[6][CBM_SZ_32];
     snprintf(v[0], sizeof(v[0]), "%zu", charged / mb);
-    snprintf(v[1], sizeof(v[1]), "%zu", growth / mb);
+    snprintf(v[1], sizeof(v[1]), "%zu", sample->growth / mb);
     snprintf(v[2], sizeof(v[2]), "%zu", line / mb);
-    snprintf(v[3], sizeof(v[3]), "%lld", (long long)defs);
-    snprintf(v[4], sizeof(v[4]), "%lld", (long long)refs);
+    snprintf(v[3], sizeof(v[3]), "%lld", (long long)sample->defs);
+    snprintf(v[4], sizeof(v[4]), "%lld", (long long)sample->refs);
     snprintf(v[5], sizeof(v[5]), "%d", ec->file_count);
     cbm_log_info("mem.post_extract.projection", "charged_mb", v[0], "growth_mb", v[1], "line_mb",
                  v[2], "defs", v[3], "refs", v[4], "files", v[5], "decision",
                  spill ? "spill" : "keep");
-    if (spill) {
-        pp_spill_enter(ec, "post_extract_projection");
+}
+
+static void pp_post_join_enter(extract_ctx_t *ec) {
+    pp_spill_enter(ec, "post_extract_projection");
+}
+
+/* Park every result still cached before the phases that cannot park (registry
+ * build, resolve, semantic work) inherit them. Worker sweeps only run when
+ * they observe over-budget pressure, so even early spill may leave cached
+ * results here. */
+static void pp_post_join_sweep(extract_ctx_t *ec) {
+    int parked = pp_spill_sweep(ec, 0);
+    cbm_log_info("mem.spill.final_sweep", "parked", itoa_log(parked), "charged_mb",
+                 itoa_log((int)(cbm_mem_charged() / ((size_t)1024 * 1024))));
+}
+
+static bool pp_post_join_has_store(const extract_ctx_t *ec) {
+    return ec->pctx && ec->pctx->spill;
+}
+
+static void pp_post_join_report_stats(extract_ctx_t *ec) {
+    int64_t parked = 0;
+    int64_t bytes = 0;
+    cbm_result_spill_stats(ec->pctx->spill, &parked, &bytes, NULL);
+    cbm_log_info("mem.spill.extract_done", "parked", itoa_log((int)parked), "mb",
+                 itoa_log((int)(bytes / (1024 * 1024))));
+}
+
+static bool pp_extract_aborted(const extract_ctx_t *ec);
+
+static void pp_post_join_spill(extract_ctx_t *ec, const cbm_post_join_spill_ops_t *ops) {
+    size_t budget = ops->budget(ec);
+    if (budget != 0 && ops->has_owner(ec) && ops->owner_allows(ec) && ops->env_allows(ec) &&
+        !ops->active(ec) && !ops->aborted(ec)) {
+        cbm_post_join_spill_growth_t sample;
+        ops->growth(ec, &sample);
+        size_t charged = ops->charged(ec);
+        size_t line = cbm_rust_extract_spill_line(budget);
+        bool spill = sample.growth > line || charged > line - sample.growth;
+        ops->report_projection(ec, &sample, charged, line, spill);
+        if (spill) {
+            ops->enter(ec);
+        }
+    }
+    if (ops->active(ec) && !ops->aborted(ec)) {
+        ops->sweep(ec);
+    }
+    if (ops->has_store(ec)) {
+        ops->report_stats(ec);
     }
 }
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+void cbm_pipeline_test_post_join_spill(cbm_extract_ctx_t *ctx, const cbm_post_join_spill_ops_t *ops) {
+    pp_post_join_spill(ctx, ops);
+}
+#endif
 
 /* Diagnostic (CBM_MEM_PHASES=1): where does the charge go between the
  * near-budget latch and the first over-budget observation? One line per
@@ -1403,29 +1462,22 @@ int cbm_parallel_extract_ex(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *file
     cbm_scale_begin(&ec.scale, "parallel_extract", (long)file_count);
     /* Join every worker before the final spill sweep and worker-index merges. */
     cbm_rust_extract_dispatch(sorted, file_count, worker_count, &ec, &extract_schedule_ops);
-    pp_spill_if_projected_over(&ec);
-    if (pp_spill_active(&ec) &&
-        !atomic_load_explicit(&ec.over_budget_abort, memory_order_relaxed)) {
-        /* Spill mode was entered, so results belong on disk: park every
-         * result still cached before the phases that cannot park (registry
-         * build, resolve, the semantic pass) inherit them. The sweeps above
-         * run only on an over-budget observation; a run that latched early
-         * and then stayed under budget through extraction (kernel, 15 GB,
-         * 2026-09-14: 14,949 MB at this point, 44,797 results = 8 GB still
-         * cached) reached resolve with no headroom and aborted there.
-         * The projection above enters spill mode here too when the phases
-         * after extraction would carry the charge over the latch (#2184). */
-        int parked = pp_spill_sweep(&ec, 0);
-        cbm_log_info("mem.spill.final_sweep", "parked", itoa_log(parked), "charged_mb",
-                     itoa_log((int)(cbm_mem_charged() / ((size_t)1024 * 1024))));
-    }
-    if (ctx->spill) {
-        int64_t parked = 0;
-        int64_t bytes = 0;
-        cbm_result_spill_stats(ctx->spill, &parked, &bytes, NULL);
-        cbm_log_info("mem.spill.extract_done", "parked", itoa_log((int)parked), "mb",
-                     itoa_log((int)(bytes / (1024 * 1024))));
-    }
+    static const cbm_post_join_spill_ops_t post_join_spill_ops = {
+        .budget = pp_post_join_budget,
+        .has_owner = pp_post_join_has_owner,
+        .owner_allows = pp_post_join_owner_allows,
+        .env_allows = pp_spill_allowed,
+        .active = pp_spill_active,
+        .aborted = pp_extract_aborted,
+        .growth = pp_post_extract_growth,
+        .charged = pp_post_join_charged,
+        .report_projection = pp_report_post_extract_projection,
+        .enter = pp_post_join_enter,
+        .sweep = pp_post_join_sweep,
+        .has_store = pp_post_join_has_store,
+        .report_stats = pp_post_join_report_stats,
+    };
+    pp_post_join_spill(&ec, &post_join_spill_ops);
     cbm_mutex_destroy(&ec.spill_mu);
     cbm_free(CBM_MEM_CLASS_OTHER, ec.slot_state);
     ec.slot_state = NULL;
