@@ -103,6 +103,23 @@ void cbm_pipeline_incremental_test_rehydrate_schedule_once(
     atomic_store(&g_incr_test_rehydrate_schedule_pending, true);
 }
 
+typedef struct {
+    bool reference;
+    char fault;
+    cbm_pipeline_test_rebuild_step_fn observe;
+    void *userdata;
+} incr_test_rebuild_t;
+
+static atomic_bool g_incr_test_rebuild_pending;
+static incr_test_rebuild_t g_incr_test_rebuild;
+
+void cbm_pipeline_incremental_test_rebuild_once(bool reference, char fault,
+                                                cbm_pipeline_test_rebuild_step_fn observe,
+                                                void *userdata) {
+    g_incr_test_rebuild = (incr_test_rebuild_t){reference, fault, observe, userdata};
+    atomic_store(&g_incr_test_rebuild_pending, true);
+}
+
 void cbm_pipeline_incremental_test_rehydrate_once(int fail_worker,
                                                   cbm_pipeline_test_rehydrate_fn observe,
                                                   void *userdata) {
@@ -145,6 +162,7 @@ void cbm_pipeline_incremental_test_reset_faults(void) {
     atomic_store(&g_incr_test_last_route, CBM_INCREMENTAL_ROUTE_NONE);
     atomic_store(&g_incr_test_rehydrate_pending, false);
     atomic_store(&g_incr_test_rehydrate_schedule_pending, false);
+    atomic_store(&g_incr_test_rebuild_pending, false);
     atomic_store(&g_incr_test_open_stage_pending, false);
     cbm_pipeline_persist_test_reset_faults();
 }
@@ -3667,6 +3685,7 @@ typedef struct {
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
     incr_test_open_stage_t test_open_stage;
     incr_test_rehydrate_schedule_t test_rehydrate_schedule;
+    incr_test_rebuild_t test_rebuild;
     bool test_fail_purge_sql;
 #endif
     cbm_store_t *staging;
@@ -4207,9 +4226,98 @@ static bool closure_execute_rehydrate(closure_run_t *run) {
     return true;
 }
 
+typedef struct {
+    closure_run_t *run;
+    cbm_pipeline_ctx_t *ctx;
+} closure_rebuild_run_t;
+
+typedef struct {
+    int (*files)(closure_rebuild_run_t *);
+    int (*k8s)(closure_rebuild_run_t *);
+    int (*cancel)(closure_rebuild_run_t *);
+    int (*postpasses)(closure_rebuild_run_t *);
+} closure_rebuild_ops_t;
+
+extern int mori_closure_rebuild(closure_rebuild_run_t *run, const closure_rebuild_ops_t *ops);
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+static void closure_observe_rebuild_step(closure_run_t *run, char step, int result) {
+    if (run->test_rebuild.observe) {
+        run->test_rebuild.observe(run->test_rebuild.userdata, step, result);
+    }
+}
+#endif
+
+static int closure_rebuild_files(closure_rebuild_run_t *rebuild) {
+    closure_run_t *run = rebuild->run;
+    int rc =
+        execute_incremental_files(rebuild->ctx, run->changed_files, run->changed_count, &run->cr);
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    closure_observe_rebuild_step(run, 'E', rc);
+#endif
+    return rc;
+}
+
+static int closure_rebuild_k8s(closure_rebuild_run_t *rebuild) {
+    closure_run_t *run = rebuild->run;
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    if (run->test_rebuild.fault == 'K') {
+        cbm_pipeline_k8s_test_fail_prep_once();
+    }
+#endif
+    int rc = cbm_pipeline_pass_k8s(rebuild->ctx, run->changed_files, run->changed_count);
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    closure_observe_rebuild_step(run, 'K', rc);
+#endif
+    return rc;
+}
+
+static int closure_rebuild_cancel(closure_rebuild_run_t *rebuild) {
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    closure_run_t *run = rebuild->run;
+    if (run->test_rebuild.fault == 'C') {
+        cbm_pipeline_cancel(run->pipeline);
+    }
+#endif
+    int rc = cbm_pipeline_check_cancel(rebuild->ctx);
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    closure_observe_rebuild_step(run, 'C', rc);
+#endif
+    return rc;
+}
+
+static int closure_rebuild_postpasses(closure_rebuild_run_t *rebuild) {
+    closure_run_t *run = rebuild->run;
+    int rc = execute_incremental_postpasses(rebuild->ctx, run->changed_files, run->changed_count,
+                                            run->project, false);
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    closure_observe_rebuild_step(run, 'P', rc);
+#endif
+    return rc;
+}
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+static int closure_rebuild_c(closure_rebuild_run_t *run, const closure_rebuild_ops_t *ops) {
+    int rc = ops->files(run);
+    if (rc == 0) {
+        rc = ops->k8s(run);
+    }
+    if (rc == 0) {
+        rc = ops->cancel(run);
+    }
+    if (rc == 0) {
+        rc = ops->postpasses(run);
+    }
+    return rc;
+}
+#endif
+
 static int closure_execute_rebuild(closure_run_t *run) {
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
     closure_observe_rehydrate_step(run, 'B', 0);
+    if (atomic_exchange(&g_incr_test_rebuild_pending, false)) {
+        run->test_rebuild = g_incr_test_rebuild;
+    }
 #endif
     char **excluded_dirs = NULL;
     int excluded_count = 0;
@@ -4261,17 +4369,21 @@ static int closure_execute_rebuild(closure_run_t *run) {
     }
 
     cbm_clock_gettime(CLOCK_MONOTONIC, &run->repair_start);
-    int phase_rc =
-        execute_incremental_files(&ctx, run->changed_files, run->changed_count, &run->cr);
-    if (phase_rc == 0) {
-        phase_rc = cbm_pipeline_pass_k8s(&ctx, run->changed_files, run->changed_count);
-    }
-    if (phase_rc == 0) {
-        phase_rc = cbm_pipeline_check_cancel(&ctx);
-    }
-    if (phase_rc == 0) {
-        phase_rc = execute_incremental_postpasses(&ctx, run->changed_files, run->changed_count,
-                                                  run->project, false);
+    static const closure_rebuild_ops_t ops = {
+        .files = closure_rebuild_files,
+        .k8s = closure_rebuild_k8s,
+        .cancel = closure_rebuild_cancel,
+        .postpasses = closure_rebuild_postpasses,
+    };
+    closure_rebuild_run_t rebuild = {.run = run, .ctx = &ctx};
+    int phase_rc;
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    if (run->test_rebuild.reference) {
+        phase_rc = closure_rebuild_c(&rebuild, &ops);
+    } else
+#endif
+    {
+        phase_rc = mori_closure_rebuild(&rebuild, &ops);
     }
     if (ctx.return_type_table) {
         for (int i = 0; i < ctx.return_type_table->count; i++) {
@@ -4286,6 +4398,9 @@ static int closure_execute_rebuild(closure_run_t *run) {
     cbm_pipeline_set_pkgmap(NULL);
     cbm_pipeline_namespace_map_free(cbm_pipeline_get_nsmap());
     cbm_pipeline_set_nsmap(NULL);
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    closure_observe_rebuild_step(run, 'T', phase_rc);
+#endif
     if (phase_rc != 0) {
         cbm_log_error("delta.err", "phase", "extract_resolve", "rc", itoa_buf(phase_rc));
     }
@@ -4486,6 +4601,7 @@ static void closure_execute_finish(closure_run_t *run, int result) {
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
     closure_observe_stage_step(run, 'F');
     closure_observe_rehydrate_step(run, 'F', result);
+    closure_observe_rebuild_step(run, 'F', result);
 #endif
     if (run->staging) {
         cbm_store_close(run->staging);
