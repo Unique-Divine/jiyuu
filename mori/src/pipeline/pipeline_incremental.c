@@ -59,9 +59,8 @@ enum { INCR_RING_BUF = 4, INCR_RING_MASK = 3, INCR_TS_BUF = 24 };
  * production build has no hook or branch at this allocation site. */
 static atomic_bool g_incr_test_fail_result_cache_alloc = false;
 static atomic_bool g_incr_test_fatal_plan = false;
-static atomic_uint g_incr_test_purge_flags;
+static atomic_bool g_incr_test_fail_purge_sql;
 static atomic_bool g_incr_test_purge_sql_failed;
-enum { INCR_TEST_PURGE_REFERENCE = 1, INCR_TEST_PURGE_SQL_FAULT = 2 };
 static atomic_int g_incr_test_last_route = CBM_INCREMENTAL_ROUTE_NONE;
 
 typedef struct {
@@ -94,11 +93,9 @@ void cbm_pipeline_incremental_test_fatal_plan_once(void) {
     atomic_store(&g_incr_test_fatal_plan, true);
 }
 
-void cbm_pipeline_incremental_test_purge_once(bool reference, bool fail_sql) {
-    unsigned flags =
-        (reference ? INCR_TEST_PURGE_REFERENCE : 0) | (fail_sql ? INCR_TEST_PURGE_SQL_FAULT : 0);
+void cbm_pipeline_incremental_test_fail_purge_sql_once(void) {
     atomic_store(&g_incr_test_purge_sql_failed, false);
-    atomic_store(&g_incr_test_purge_flags, flags);
+    atomic_store(&g_incr_test_fail_purge_sql, true);
 }
 
 bool cbm_pipeline_incremental_test_purge_sql_failed(void) {
@@ -112,7 +109,8 @@ cbm_incremental_route_t cbm_pipeline_incremental_test_last_route(void) {
 void cbm_pipeline_incremental_test_reset_faults(void) {
     atomic_store(&g_incr_test_fail_result_cache_alloc, false);
     atomic_store(&g_incr_test_fatal_plan, false);
-    cbm_pipeline_incremental_test_purge_once(false, false);
+    atomic_store(&g_incr_test_fail_purge_sql, false);
+    atomic_store(&g_incr_test_purge_sql_failed, false);
     atomic_store(&g_incr_test_last_route, CBM_INCREMENTAL_ROUTE_NONE);
     atomic_store(&g_incr_test_rehydrate_pending, false);
     cbm_pipeline_persist_test_reset_faults();
@@ -3788,23 +3786,6 @@ static bool closure_purge_staging(void *data) {
 }
 
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-static bool closure_prepare_purge_c(void *run, const closure_purge_ops_t *ops) {
-    ops->load_build_declarers(run);
-    if (!ops->load_image_components(run)) {
-        return false;
-    }
-    if (!ops->build_purge_paths(run)) {
-        return false;
-    }
-    if (!ops->snapshot_inbound(run)) {
-        return false;
-    }
-    if (!ops->purge(run)) {
-        return false;
-    }
-    return true;
-}
-
 typedef struct {
     char fail;
     char *trace;
@@ -3841,7 +3822,7 @@ static bool closure_trace_purge(void *data) {
     return closure_record_purge_step(data, 'P');
 }
 
-bool cbm_pipeline_incremental_test_purge_trace(bool reference, char fail, char trace[6]) {
+bool cbm_pipeline_incremental_test_purge_trace(char fail, char trace[6]) {
     static const closure_purge_ops_t ops = {
         .load_build_declarers = closure_trace_declarers,
         .load_image_components = closure_trace_images,
@@ -3851,7 +3832,7 @@ bool cbm_pipeline_incremental_test_purge_trace(bool reference, char fail, char t
     };
     memset(trace, 0, 6);
     closure_purge_trace_t run = {.fail = fail, .trace = trace};
-    return reference ? closure_prepare_purge_c(&run, &ops) : mori_closure_prepare_purge(&run, &ops);
+    return mori_closure_prepare_purge(&run, &ops);
 }
 #endif
 
@@ -3864,11 +3845,7 @@ static bool closure_execute_snapshot_and_purge(closure_run_t *run) {
         .purge = closure_purge_staging,
     };
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-    unsigned flags = atomic_exchange(&g_incr_test_purge_flags, 0);
-    run->test_fail_purge_sql = (flags & INCR_TEST_PURGE_SQL_FAULT) != 0;
-    if (flags & INCR_TEST_PURGE_REFERENCE) {
-        return closure_prepare_purge_c(run, &ops);
-    }
+    run->test_fail_purge_sql = atomic_exchange(&g_incr_test_fail_purge_sql, false);
 #endif
     return mori_closure_prepare_purge(run, &ops);
 }
