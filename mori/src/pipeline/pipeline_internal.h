@@ -1685,6 +1685,25 @@ typedef struct {
 int cbm_rust_full_build(cbm_full_build_t *run, const cbm_full_build_ops_t *ops,
                         int file_count, int parallel_threshold);
 
+typedef struct {
+    int abort_preserve;
+    int not_found;
+    int (*extract)(cbm_full_build_t *, int workers, bool parallel);
+    int (*cancelled)(cbm_full_build_t *);
+    void (*prune_images)(cbm_full_build_t *);
+    void (*release_stems)(cbm_full_build_t *);
+} cbm_full_extract_ops_t;
+
+int cbm_rust_complete_full_extraction(cbm_full_build_t *run, int workers, bool parallel,
+                                      const cbm_full_extract_ops_t *ops);
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+typedef void (*cbm_pipeline_test_full_extract_step_fn)(void *, char, cbm_gbuf_t *);
+void cbm_pipeline_test_full_extract_once(bool stop_after_structure,
+                                         cbm_pipeline_test_full_extract_step_fn observe,
+                                         void *userdata);
+#endif
+
 /* Source publication starts after the staged run and borrows native state.
  * C owns cleanup and file operations. Commit prepares the destination and
  * rolls back a failed rename; finish_noop discards the empty placeholder. */

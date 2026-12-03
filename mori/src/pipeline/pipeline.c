@@ -4550,6 +4550,22 @@ static int run_githistory(cbm_pipeline_t *p, cbm_pipeline_ctx_t *ctx) {
 
 #define MIN_FILES_FOR_PARALLEL 50
 
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+typedef struct {
+    bool stop_after_structure;
+    cbm_pipeline_test_full_extract_step_fn observe;
+    void *userdata;
+} full_extract_test_t;
+
+static CBM_TLS full_extract_test_t full_extract_test_next;
+
+void cbm_pipeline_test_full_extract_once(bool stop_after_structure,
+                                         cbm_pipeline_test_full_extract_step_fn observe,
+                                         void *userdata) {
+    full_extract_test_next = (full_extract_test_t){stop_after_structure, observe, userdata};
+}
+#endif
+
 struct cbm_full_build {
     cbm_pipeline_t *pipeline;
     cbm_pipeline_ctx_t *ctx;
@@ -4559,7 +4575,18 @@ struct cbm_full_build {
     int baseline_count;
     cbm_stem_marks_t marks;
     struct timespec t;
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    full_extract_test_t extract_test;
+#endif
 };
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+static void full_extract_observe(cbm_full_build_t *run, char step) {
+    if (run->extract_test.observe) {
+        run->extract_test.observe(run->extract_test.userdata, step, run->ctx->gbuf);
+    }
+}
+#endif
 
 static int full_structure(cbm_full_build_t *run) {
     cbm_clock_gettime(CLOCK_MONOTONIC, &run->t);
@@ -4569,6 +4596,12 @@ static int full_structure(cbm_full_build_t *run) {
     cbm_log_info("pass.timing", "pass", "structure", "elapsed_ms",
                  itoa_buf((int)elapsed_ms(run->t)));
     pipeline_phase_mark("structure");
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    full_extract_observe(run, 'B');
+    if (run->extract_test.stop_after_structure) {
+        return CBM_NOT_FOUND;
+    }
+#endif
     return check_cancel(run->pipeline);
 }
 
@@ -4585,26 +4618,50 @@ static void full_release_stem_marks(cbm_full_build_t *run) {
     if (run->ctx->stem_marks) {
         run->ctx->stem_marks = NULL;
         cbm_stem_marks_free(&run->marks);
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+        full_extract_observe(run, 'R');
+#endif
     }
 }
 
-static int full_extract(cbm_full_build_t *run, int workers, bool parallel) {
+static int full_extract_passes(cbm_full_build_t *run, int workers, bool parallel) {
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    full_extract_observe(run, parallel ? 'P' : 'S');
+#endif
     cbm_pipeline_t *p = run->pipeline;
     CBM_PROF_START(t_extract_total);
     int rc = parallel
                  ? run_parallel_pipeline(p, run->ctx, run->files, run->file_count, workers, &run->t)
                  : run_sequential_pipeline(p, run->ctx, run->files, run->file_count, &run->t);
     CBM_PROF_END_N("pipeline", "2_extraction_total", t_extract_total, run->file_count);
-    if (rc != CBM_PIPELINE_ABORT_PRESERVE_DB) {
-        if (check_cancel(p)) {
-            rc = CBM_NOT_FOUND;
-        } else {
-            /* Drop Images whose edges all went to their components (P4.2b). */
-            (void)cbm_gbuf_delete_unreferenced(p->gbuf, "Image", DK_IMAGE_EDGES);
-        }
-    }
-    full_release_stem_marks(run);
     return rc;
+}
+
+static int full_extract_cancelled(cbm_full_build_t *run) {
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    full_extract_observe(run, 'C');
+#endif
+    return check_cancel(run->pipeline);
+}
+
+static void full_extract_prune_images(cbm_full_build_t *run) {
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    full_extract_observe(run, 'I');
+#endif
+    /* Drop Images whose edges all went to their components (P4.2b). */
+    (void)cbm_gbuf_delete_unreferenced(run->pipeline->gbuf, "Image", DK_IMAGE_EDGES);
+}
+
+static int full_extract(cbm_full_build_t *run, int workers, bool parallel) {
+    static const cbm_full_extract_ops_t ops = {
+        .abort_preserve = CBM_PIPELINE_ABORT_PRESERVE_DB,
+        .not_found = CBM_NOT_FOUND,
+        .extract = full_extract_passes,
+        .cancelled = full_extract_cancelled,
+        .prune_images = full_extract_prune_images,
+        .release_stems = full_release_stem_marks,
+    };
+    return cbm_rust_complete_full_extraction(run, workers, parallel, &ops);
 }
 
 static int full_tests(cbm_full_build_t *run) {
@@ -4673,6 +4730,10 @@ static int run_full_build(cbm_pipeline_t *p, cbm_pipeline_ctx_t *ctx, const cbm_
         .baseline = baseline,
         .baseline_count = baseline_count,
     };
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    run.extract_test = full_extract_test_next;
+    full_extract_test_next = (full_extract_test_t){0};
+#endif
     /* Folder and Module QNs share the same stem collisions through extraction. */
     cbm_stem_marks_init(&run.marks, p->project_name, files, file_count);
     ctx->stem_marks = &run.marks;

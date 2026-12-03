@@ -9718,6 +9718,163 @@ TEST(pipeline_incremental_entry_preserves_generation_on_incomplete_absence) {
     PASS();
 }
 
+typedef struct {
+    char steps[8];
+    size_t count;
+    int extracted;
+    int cancelled;
+    int workers;
+} full_extract_trace_t;
+
+static void full_extract_trace_step(full_extract_trace_t *trace, char step) {
+    if (trace->count < sizeof(trace->steps) - 1) {
+        trace->steps[trace->count] = step;
+    }
+    trace->count++;
+}
+
+static int full_extract_trace_extract(cbm_full_build_t *run, int workers, bool parallel) {
+    full_extract_trace_t *trace = (full_extract_trace_t *)run;
+    full_extract_trace_step(trace, parallel ? 'P' : 'S');
+    trace->workers = workers;
+    return trace->extracted;
+}
+
+static int full_extract_trace_cancelled(cbm_full_build_t *run) {
+    full_extract_trace_t *trace = (full_extract_trace_t *)run;
+    full_extract_trace_step(trace, 'C');
+    return trace->cancelled;
+}
+
+static void full_extract_trace_prune(cbm_full_build_t *run) {
+    full_extract_trace_step((full_extract_trace_t *)run, 'I');
+}
+
+static void full_extract_trace_release(cbm_full_build_t *run) {
+    full_extract_trace_step((full_extract_trace_t *)run, 'R');
+}
+
+TEST(pipeline_full_extract_completion_order) {
+    static const cbm_full_extract_ops_t ops = {
+        .abort_preserve = CBM_PIPELINE_ABORT_PRESERVE_DB,
+        .not_found = CBM_NOT_FOUND,
+        .extract = full_extract_trace_extract,
+        .cancelled = full_extract_trace_cancelled,
+        .prune_images = full_extract_trace_prune,
+        .release_stems = full_extract_trace_release,
+    };
+    static const struct {
+        int extracted;
+        int cancelled;
+        int expected;
+        const char *tail;
+    } cases[] = {
+        {CBM_PIPELINE_ABORT_PRESERVE_DB, CBM_NOT_FOUND, CBM_PIPELINE_ABORT_PRESERVE_DB, "R"},
+        {CBM_PIPELINE_ABORT_PRESERVE_DB, 0, CBM_PIPELINE_ABORT_PRESERVE_DB, "R"},
+        {0, CBM_NOT_FOUND, CBM_NOT_FOUND, "CR"},
+        {23, CBM_NOT_FOUND, CBM_NOT_FOUND, "CR"},
+        {-41, CBM_NOT_FOUND, CBM_NOT_FOUND, "CR"},
+        {0, 0, 0, "CIR"},
+        {23, 0, 23, "CIR"},
+        {-41, 0, -41, "CIR"},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        for (int parallel = 0; parallel <= 1; parallel++) {
+            full_extract_trace_t trace = {.extracted = cases[i].extracted,
+                                          .cancelled = cases[i].cancelled};
+            int workers = parallel ? 4 : 2;
+            int rc = cbm_rust_complete_full_extraction((cbm_full_build_t *)&trace, workers,
+                                                       parallel != 0, &ops);
+            ASSERT_EQ(rc, cases[i].expected);
+            ASSERT_EQ(trace.workers, workers);
+            ASSERT_EQ(trace.count, strlen(cases[i].tail) + 1);
+            ASSERT_EQ(trace.steps[0], parallel ? 'P' : 'S');
+            ASSERT_STR_EQ(trace.steps + 1, cases[i].tail);
+        }
+    }
+    PASS();
+}
+
+typedef struct {
+    full_extract_trace_t trace;
+    bool seeded_images;
+} full_extract_fixture_t;
+
+static void full_extract_observe_fixture(void *userdata, char step, cbm_gbuf_t *graph) {
+    full_extract_fixture_t *fixture = userdata;
+    full_extract_trace_step(&fixture->trace, step);
+    if (step == 'I') {
+        int64_t orphan = cbm_gbuf_upsert_node(graph, "Image", "completion-orphan",
+                                              "__completion__.orphan", "", 0, 0, "{}");
+        int64_t kept = cbm_gbuf_upsert_node(graph, "Image", "completion-kept",
+                                            "__completion__.kept", "", 0, 0, "{}");
+        int64_t owner = cbm_gbuf_upsert_node(graph, "Service", "completion-owner",
+                                             "__completion__.owner", "", 0, 0, "{}");
+        fixture->seeded_images = orphan > 0 && kept > 0 && owner > 0 &&
+                                 cbm_gbuf_insert_edge(graph, owner, kept, "USAGE", "{}") > 0;
+    }
+}
+
+static int check_full_extract_route(bool parallel, bool stop_after_structure) {
+    char repo[] = "/tmp/cbm_full_extract_completion_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(repo));
+    write_temp_file(repo, "app.py",
+                    "def completion_target():\n    return 1\n\n"
+                    "def completion_caller():\n    return completion_target()\n");
+    if (parallel) {
+        for (int i = 0; i < 51; i++) {
+            char filename[32], content[64];
+            snprintf(filename, sizeof(filename), "pad_%02d.py", i);
+            snprintf(content, sizeof(content), "def completion_pad_%02d():\n    return %d\n", i, i);
+            write_temp_file(repo, filename, content);
+        }
+    }
+    char db[512];
+    snprintf(db, sizeof(db), "%s/index.db", repo);
+    cbm_pipeline_t *p = cbm_pipeline_new(repo, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    XlangEnvSave saved = xlang_env_select(parallel);
+    full_extract_fixture_t fixture = {0};
+    cbm_pipeline_test_full_extract_once(stop_after_structure, full_extract_observe_fixture,
+                                        &fixture);
+    int rc = cbm_pipeline_run(p);
+    cbm_pipeline_test_full_extract_once(false, NULL, NULL);
+    xlang_env_restore(&saved);
+    cbm_store_t *store = rc == 0 ? cbm_store_open_path_query(db) : NULL;
+    const char *project = cbm_pipeline_project_name(p);
+    int calls = -1, orphan = -1, kept = -1;
+    if (store) {
+        calls = named_edge_count(store, project, "CALLS", "completion_caller", "completion_target");
+        orphan = named_node_count(store, project, "completion-orphan");
+        kept = named_node_count(store, project, "completion-kept");
+        cbm_store_close(store);
+    }
+    cbm_pipeline_free(p);
+    bool published = cbm_file_exists(db);
+    th_rmtree(repo);
+
+    const char *expected_trace = stop_after_structure ? "BR" : parallel ? "BPCIR" : "BSCIR";
+    ASSERT_EQ(fixture.trace.count, strlen(expected_trace));
+    ASSERT_STR_EQ(fixture.trace.steps, expected_trace);
+    if (stop_after_structure) {
+        ASSERT_EQ(rc, CBM_NOT_FOUND);
+        ASSERT_FALSE(published);
+    } else {
+        ASSERT_EQ(rc, 0);
+        ASSERT_TRUE(fixture.seeded_images);
+        ASSERT_EQ(calls, 1);
+        ASSERT_EQ(orphan, 0);
+        ASSERT_EQ(kept, 1);
+    }
+    PASS();
+}
+
+TEST(pipeline_full_extract_completion_real_routes) {
+    ASSERT_EQ(check_full_extract_route(false, false), 0);
+    ASSERT_EQ(check_full_extract_route(true, false), 0);
+    return check_full_extract_route(false, true);
+}
+
 TEST(pipeline_closure_publication_abort_preserves_previous_generation) {
     char tmp[256], db_path[512], source_path[512], late_path[512], baseline[128], observed[128];
     snprintf(tmp, sizeof(tmp), "/tmp/cbm_closure_publish_abort_XXXXXX");
@@ -37730,6 +37887,8 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_incremental_absent_allocation_prefixes);
     RUN_TEST(pipeline_incremental_entry_preserves_undiscovered_existing_files);
     RUN_TEST(pipeline_incremental_entry_preserves_generation_on_incomplete_absence);
+    RUN_TEST(pipeline_full_extract_completion_order);
+    RUN_TEST(pipeline_full_extract_completion_real_routes);
     RUN_TEST(pipeline_closure_publication_abort_preserves_previous_generation);
     RUN_TEST(pipeline_source_mutation_before_publication_preserves_previous_generation);
     RUN_TEST(pipeline_source_addition_before_publication_preserves_previous_generation);
