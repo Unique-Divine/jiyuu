@@ -1593,9 +1593,9 @@ static int surface_added_names(const char *stored_json, const char *fresh_json, 
  *     mention it re-resolve with the closure;
  *   - an unresolved `path::member` row (missing, ambiguous) depends on the
  *     member's file as a whole, its text included (a member the file writes
- *     without a definition is no missing member, doc_links_md.c) and the size
- *     of a same-named group: the files whose such rows name a changed or
- *     deleted file, by its base name, re-resolve with the closure. */
+ *     without a definition is no missing member, markdown_doc_links.rs) and
+ *     the size of a same-named group: the files whose such rows name a changed
+ *     or deleted file, by its base name, re-resolve with the closure. */
 
 /* Add s[0..n) to a heap-keyed name set. false when it cannot be recorded (too
  * long for a key, or out of memory): callers fail closed. */
@@ -1743,7 +1743,7 @@ static void doc_row_name_dependents(const cbm_doc_link_row_t *rows, int n,
     }
 }
 
-/* Is an unresolved row's reason one a member lookup gives (doc_links_md.c)? */
+/* Does the Markdown member lookup give this unresolved reason (markdown_doc_links.rs)? */
 static bool doc_row_member_reason(const char *reason) {
     return reason && (strcmp(reason, "missing") == 0 || strcmp(reason, "ambiguous") == 0);
 }

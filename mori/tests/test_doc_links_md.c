@@ -1645,6 +1645,8 @@ TEST(doc_links_md_resolver_repository) {
     ASSERT_EQ(dm_count(db, "SELECT COUNT(*) FROM doc_link_unresolved "
                                 "WHERE rel_path = 'docs/parity.md'"),
               2);
+    /* Snapshot parity sorts these rows. Both resolvers at 2ebfd95d instead
+     * passed this rowid check, which pins the original insertion order. */
     ASSERT_EQ(dm_count(db, "SELECT COUNT(*) FROM doc_link_unresolved a "
                                 "JOIN doc_link_unresolved b ON a.rowid < b.rowid "
                                 "WHERE a.rel_path = 'docs/parity.md' AND b.rel_path = a.rel_path "
@@ -1667,11 +1669,12 @@ TEST(doc_links_md_resolver_bounds) {
     void *index = cbm_doclink_md_resolver.build(&in);
     ASSERT_NOT_NULL(index);
 
-    /* The first component + slash + three-byte basename must fit in the
-     * normalized buffer. The raw path form has its own earlier limit. */
+    /* An indexed src/ ancestor makes successful normalization observable
+     * even when the exact-limit target itself is missing. */
     char at_limit[1024];
     char excess[1025];
     memset(at_limit, 'a', sizeof(at_limit));
+    memcpy(at_limit, "src/", 4);
     memset(excess, 'a', sizeof(excess));
     memcpy(at_limit + sizeof(at_limit) - 5, "/x.c", 5);
     memcpy(excess + sizeof(excess) - 5, "/x.c", 5);
@@ -1696,7 +1699,7 @@ TEST(doc_links_md_resolver_bounds) {
         {"../../src/x.c", CBM_DOCLINK_MD_LINK, 0, CBM_DOCLINK_LOCAL, 0},
         {"#L2", CBM_DOCLINK_MD_LINK, 0, CBM_DOCLINK_LOCAL, 0},
         {"/src", CBM_DOCLINK_MD_CODE_PATH, 0, CBM_DOCLINK_LOCAL, 0},
-        {at_limit, CBM_DOCLINK_MD_PATH, 0, CBM_DOCLINK_LOCAL, 0},
+        {at_limit, CBM_DOCLINK_MD_PATH, 0, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_MISSING},
         {excess, CBM_DOCLINK_MD_PATH, 0, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_UNPARSEABLE},
         {excess, CBM_DOCLINK_MD_LINK, 0, CBM_DOCLINK_LOCAL, 0},
         {span_limit, CBM_DOCLINK_MD_CODE_PATH, 0, CBM_DOCLINK_UNRESOLVED, CBM_DOCLINK_REASON_UNPARSEABLE},
