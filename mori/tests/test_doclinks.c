@@ -2454,6 +2454,7 @@ TEST(doclinks_cs_scope_transaction) {
         if (cases[i].target) {
             ASSERT_EQ(out.kind, CBM_DOCLINK_EDGE);
             ASSERT_NOT_NULL(out.target);
+            ASSERT_TRUE(out.exact);
             ASSERT_STR_EQ(out.target->qualified_name, cases[i].target);
         } else {
             ASSERT_EQ(out.kind, CBM_DOCLINK_UNRESOLVED);
