@@ -99,6 +99,62 @@ unsafe extern "C" fn mori_closure_prepare_purge(
     }
 }
 
+#[repr(C)]
+struct RehydrateRun {
+    _opaque: [u8; 0],
+}
+
+#[derive(Default)]
+#[repr(C)]
+struct DecodedRows {
+    counts: *const c_int,
+    count: c_int,
+}
+
+type RehydrateCheck = unsafe extern "C" fn(*mut RehydrateRun) -> bool;
+
+#[repr(C)]
+struct RehydrateOps {
+    create_graph: RehydrateCheck,
+    preseed: RehydrateCheck,
+    load_envjoin: RehydrateCheck,
+    seed_registry: RehydrateCheck,
+    decode: unsafe extern "C" fn(*mut RehydrateRun, *mut DecodedRows) -> bool,
+    reject_decode: unsafe extern "C" fn(*mut RehydrateRun, c_int),
+    assemble: unsafe extern "C" fn(*mut RehydrateRun, i64) -> bool,
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_closure_rehydrate(
+    run: *mut RehydrateRun,
+    ops: &RehydrateOps,
+) -> bool {
+    // SAFETY: C owns the run and retains the decoded counts after joining every
+    // worker. The counts stay readable until the synchronous driver returns.
+    unsafe {
+        let mut decoded = DecodedRows::default();
+        if !(ops.create_graph)(run)
+            || !(ops.preseed)(run)
+            || !(ops.load_envjoin)(run)
+            || !(ops.seed_registry)(run)
+            || !(ops.decode)(run, &mut decoded)
+        {
+            return false;
+        }
+
+        let mut total = 0_i64;
+        for row in 0..decoded.count {
+            let count = *decoded.counts.add(row as usize);
+            if count < 0 {
+                (ops.reject_decode)(run, row);
+                return false;
+            }
+            total += i64::from(count);
+        }
+        total == 0 || (ops.assemble)(run, total)
+    }
+}
+
 type WorkerAction = unsafe extern "C" fn(*mut c_void, c_int);
 
 #[repr(C)]
