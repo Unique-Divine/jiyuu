@@ -9329,55 +9329,6 @@ static void absent_fixture_free(char **deleted, int deleted_count, cbm_file_hash
     cbm_store_free_file_hashes(kept, kept_count);
 }
 
-static bool absent_fixture_text_equal(const char *a, const char *b) {
-    return a == b || (a && b && strcmp(a, b) == 0);
-}
-
-static bool absent_fixture_hash_equal(const cbm_file_hash_t *a, const cbm_file_hash_t *b) {
-    return absent_fixture_text_equal(a->project, b->project) &&
-           absent_fixture_text_equal(a->rel_path, b->rel_path) &&
-           absent_fixture_text_equal(a->sha256, b->sha256) && a->mtime_ns == b->mtime_ns &&
-           a->size == b->size;
-}
-
-static int absent_fixture_compare(const char *repo, cbm_file_info_t *files, int file_count,
-                                  const cbm_file_hash_t *stored, int count,
-                                  const cbm_test_absent_files_t *test, char ***out_deleted,
-                                  cbm_file_hash_t **out_kept, int *out_kept_count,
-                                  bool *identical) {
-    absent_probe_trace_t native_trace = {0};
-    cbm_test_absent_files_t native = *test;
-    native.reference = true;
-    native.userdata = &native_trace;
-    char **native_deleted = NULL;
-    cbm_file_hash_t *native_kept = NULL;
-    int native_kept_count = 0;
-    int native_deleted_count =
-        cbm_pipeline_test_classify_absent_files(repo, files, file_count, stored, count, &native,
-                                                &native_deleted, &native_kept, &native_kept_count);
-
-    int deleted_count = cbm_pipeline_test_classify_absent_files(
-        repo, files, file_count, stored, count, test, out_deleted, out_kept, out_kept_count);
-    const absent_probe_trace_t *trace = test->userdata;
-    bool same = native_trace.count == trace->count && trace->count <= ABSENT_FIXTURE_ROWS &&
-                native_deleted_count == deleted_count && native_kept_count == *out_kept_count &&
-                (native_deleted == NULL) == (*out_deleted == NULL) &&
-                (native_kept == NULL) == (*out_kept == NULL);
-    for (int i = 0; same && i < trace->count; i++) {
-        same =
-            native_trace.paths[i] == trace->paths[i] && native_trace.errors[i] == trace->errors[i];
-    }
-    for (int i = 0; same && i < deleted_count; i++) {
-        same = absent_fixture_text_equal(native_deleted[i], (*out_deleted)[i]);
-    }
-    for (int i = 0; same && i < *out_kept_count; i++) {
-        same = absent_fixture_hash_equal(&native_kept[i], &(*out_kept)[i]);
-    }
-    absent_fixture_free(native_deleted, native_deleted_count, native_kept, native_kept_count);
-    *identical = same;
-    return deleted_count;
-}
-
 TEST(pipeline_incremental_absent_probe_order) {
     char repo[] = "/tmp/cbm_absent_paths_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(repo));
@@ -9440,11 +9391,9 @@ TEST(pipeline_incremental_absent_probe_order) {
     char **deleted = NULL;
     cbm_file_hash_t *kept = NULL;
     int kept_count = 0;
-    bool identical = false;
-    int deleted_count =
-        absent_fixture_compare(repo, &discovered, 1, stored, sizeof(stored) / sizeof(stored[0]),
-                               &test, &deleted, &kept, &kept_count, &identical);
-    ASSERT_TRUE(identical);
+    int deleted_count = cbm_pipeline_test_classify_absent_files(
+        repo, &discovered, 1, stored, sizeof(stored) / sizeof(stored[0]), &test, &deleted, &kept,
+        &kept_count);
     th_rmtree(repo);
 
     ASSERT_EQ(trace.count, sizeof(probe_paths) / sizeof(probe_paths[0]));
@@ -9517,10 +9466,8 @@ TEST(pipeline_incremental_absent_allocation_prefixes) {
         char **deleted = NULL;
         cbm_file_hash_t *kept = NULL;
         int kept_count = -1;
-        bool identical = false;
-        int deleted_count = absent_fixture_compare(mode == 0 ? NULL : repo, NULL, 0, stored, count,
-                                                   &test, &deleted, &kept, &kept_count, &identical);
-        ASSERT_TRUE(identical);
+        int deleted_count = cbm_pipeline_test_classify_absent_files(
+            mode == 0 ? NULL : repo, NULL, 0, stored, count, &test, &deleted, &kept, &kept_count);
         ASSERT_EQ(trace.count, cases[mode].visits);
         ASSERT_EQ(deleted_count, cases[mode].deleted);
         ASSERT_EQ(kept_count, cases[mode].kept);
@@ -9558,7 +9505,8 @@ static bool same_retained_nodes(const cbm_node_t *before, int count, const cbm_n
         for (int j = 0; j < after_count; j++) {
             const cbm_node_t *row = &after[j];
             if (row->id == old->id) {
-                found = strcmp(row->qualified_name, old->qualified_name) == 0 &&
+                found = strcmp(row->project, old->project) == 0 &&
+                        strcmp(row->qualified_name, old->qualified_name) == 0 &&
                         strcmp(row->name, old->name) == 0 && strcmp(row->label, old->label) == 0 &&
                         strcmp(row->file_path, old->file_path) == 0 &&
                         row->start_line == old->start_line && row->end_line == old->end_line;
@@ -9572,7 +9520,7 @@ static bool same_retained_nodes(const cbm_node_t *before, int count, const cbm_n
     return true;
 }
 
-static int check_incremental_entry_preserves_undiscovered_existing_files(bool reference) {
+TEST(pipeline_incremental_entry_preserves_undiscovered_existing_files) {
     char repo[] = "/tmp/cbm_inc_entry_delete_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(repo));
     char db[512];
@@ -9623,13 +9571,8 @@ static int check_incremental_entry_preserves_undiscovered_existing_files(bool re
     };
     /* hack/omitted.sh remains on disk and in the validated manifest, but is absent
      * from the discovery list supplied to the incremental entry. */
-    cbm_pipeline_incremental_test_reset_faults();
-    if (reference) {
-        cbm_pipeline_test_absent_use_c_once();
-    }
     int rc = incremental_entry_fixture_run(p, db, &discovered, 1, false);
     cbm_incremental_route_t route = cbm_pipeline_incremental_test_last_route();
-    cbm_pipeline_incremental_test_reset_faults();
     cbm_store_t *store = cbm_store_open_path_query(db);
     cbm_file_hash_t kept = {0}, deleted = {0};
     int kept_rc = store ? cbm_store_get_file_hash(store, project, "hack/omitted.sh", &kept) : -999;
@@ -9637,17 +9580,20 @@ static int check_incremental_entry_preserves_undiscovered_existing_files(bool re
         store ? cbm_store_get_file_hash(store, project, "hack/removed.sh", &deleted) : -999;
     cbm_node_t *kept_nodes = NULL, *deleted_nodes = NULL;
     int kept_count = 0, deleted_count = 0;
+    int kept_nodes_rc = CBM_STORE_ERR, deleted_nodes_rc = CBM_STORE_ERR;
     if (store) {
-        cbm_store_find_nodes_by_file(store, project, "hack/omitted.sh", &kept_nodes, &kept_count);
-        cbm_store_find_nodes_by_file(store, project, "hack/removed.sh", &deleted_nodes,
-                                     &deleted_count);
+        kept_nodes_rc = cbm_store_find_nodes_by_file(store, project, "hack/omitted.sh", &kept_nodes,
+                                                     &kept_count);
+        deleted_nodes_rc = cbm_store_find_nodes_by_file(store, project, "hack/removed.sh",
+                                                        &deleted_nodes, &deleted_count);
         cbm_store_close(store);
     }
     bool same_hash = kept_rc == CBM_STORE_OK && strcmp(kept.project, old_hash.project) == 0 &&
                      strcmp(kept.rel_path, old_hash.rel_path) == 0 &&
                      strcmp(kept.sha256, old_hash.sha256) == 0 &&
                      kept.mtime_ns == old_hash.mtime_ns && kept.size == old_hash.size;
-    bool same_nodes = same_retained_nodes(old_nodes, old_count, kept_nodes, kept_count);
+    bool same_nodes = kept_nodes_rc == CBM_STORE_OK &&
+                      same_retained_nodes(old_nodes, old_count, kept_nodes, kept_count);
     cbm_store_free_nodes(old_nodes, old_count);
     cbm_store_clear_file_hash(&old_hash);
     cbm_store_clear_file_hash(&kept);
@@ -9662,15 +9608,13 @@ static int check_incremental_entry_preserves_undiscovered_existing_files(bool re
     ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
     ASSERT_EQ(kept_rc, CBM_STORE_OK);
     ASSERT_EQ(deleted_rc, CBM_STORE_NOT_FOUND);
+    ASSERT_EQ(kept_nodes_rc, CBM_STORE_OK);
+    ASSERT_EQ(deleted_nodes_rc, CBM_STORE_OK);
     ASSERT_TRUE(same_hash);
     ASSERT_TRUE(same_nodes);
     ASSERT_EQ(deleted_count, 0);
     ASSERT_EQ(stages, 0);
     PASS();
-}
-TEST(pipeline_incremental_entry_preserves_undiscovered_existing_files) {
-    ASSERT_EQ(check_incremental_entry_preserves_undiscovered_existing_files(true), 0);
-    return check_incremental_entry_preserves_undiscovered_existing_files(false);
 }
 
 TEST(pipeline_closure_publication_abort_preserves_previous_generation) {

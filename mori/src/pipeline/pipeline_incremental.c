@@ -133,12 +133,6 @@ void cbm_pipeline_incremental_test_patch_once(cbm_pipeline_test_patch_step_fn ob
     atomic_store(&g_incr_test_patch_pending, true);
 }
 
-static atomic_bool g_incr_test_absent_use_c;
-
-void cbm_pipeline_test_absent_use_c_once(void) {
-    atomic_store(&g_incr_test_absent_use_c, true);
-}
-
 void cbm_pipeline_incremental_test_rehydrate_once(int fail_worker,
                                                   cbm_pipeline_test_rehydrate_fn observe,
                                                   void *userdata) {
@@ -183,7 +177,6 @@ void cbm_pipeline_incremental_test_reset_faults(void) {
     atomic_store(&g_incr_test_rehydrate_schedule_pending, false);
     atomic_store(&g_incr_test_rebuild_pending, false);
     atomic_store(&g_incr_test_patch_pending, false);
-    atomic_store(&g_incr_test_absent_use_c, false);
     atomic_store(&g_incr_test_open_stage_pending, false);
     cbm_pipeline_persist_test_reset_faults();
 }
@@ -997,7 +990,6 @@ typedef struct {
     int ms_cap;
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
     const cbm_test_absent_files_t *test;
-    bool use_c;
     int test_allocations;
 #endif
 } absent_files_t;
@@ -1188,30 +1180,6 @@ typedef struct {
 extern void mori_incremental_classify_absent(absent_files_t *run, int count,
                                              const absent_files_ops_t *ops);
 
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-static void absent_files_classify_c(absent_files_t *run) {
-    for (int i = 0; i < run->stored_count; i++) {
-        if (absent_files_virtual(run, i) || absent_files_discovered(run, i)) {
-            continue;
-        }
-        int error = absent_files_probe(run, i);
-        if (error == ENOENT || error == ENOTDIR) {
-            if (!absent_files_push_deleted(run, i)) {
-                break;
-            }
-        } else {
-            if (error) {
-                absent_files_warn_uncertain(run, i, error);
-            }
-            if (!absent_files_push_skipped(run, i)) {
-                break;
-            }
-        }
-    }
-}
-
-#endif
-
 static int absent_files_classify(absent_files_t *run, char ***out_deleted,
                                  cbm_file_hash_t **out_mode_skipped, int *out_mode_skipped_count) {
     *out_deleted = NULL;
@@ -1230,14 +1198,7 @@ static int absent_files_classify(absent_files_t *run, char ***out_deleted,
         .push_skipped = absent_files_push_skipped,
         .push_deleted = absent_files_push_deleted,
     };
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-    if (run->use_c) {
-        absent_files_classify_c(run);
-    } else
-#endif
-    {
-        mori_incremental_classify_absent(run, run->stored_count, &ops);
-    }
+    mori_incremental_classify_absent(run, run->stored_count, &ops);
     cbm_ht_free(run->current);
     *out_deleted = run->deleted;
     *out_mode_skipped = run->mode_skipped;
@@ -1254,9 +1215,6 @@ static int find_deleted_files(const char *repo_path, cbm_file_info_t *files, int
         .file_count = file_count,
         .stored = stored,
         .stored_count = stored_count,
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-        .use_c = atomic_exchange(&g_incr_test_absent_use_c, false),
-#endif
     };
     return absent_files_classify(&run, out_deleted, out_mode_skipped, out_mode_skipped_count);
 }
@@ -1274,7 +1232,6 @@ int cbm_pipeline_test_classify_absent_files(const char *repo_path, cbm_file_info
         .stored = stored,
         .stored_count = stored_count,
         .test = test,
-        .use_c = test && test->reference,
     };
     return absent_files_classify(&run, out_deleted, out_mode_skipped, out_mode_skipped_count);
 }
