@@ -667,7 +667,7 @@ void cbm_run_php_lsp(CBMArena *arena, CBMFileResult *result, const char *source,
     cbm_php_run_local_rust(&run, &root);
 }
 
-/* ── Cross-file + batch ───────────────────────────────────────── */
+/* ── Cross-File Resolution ───────────────────────────────────────── */
 
 /* Build a registry from caller-supplied CBMLSPDef[] — covers both the source
  * file's own defs and cross-file referenced defs. PHP labels recognised:
