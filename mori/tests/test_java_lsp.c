@@ -3105,6 +3105,9 @@ TEST(jlsp_file_walk_regression) {
         struct {
             const char *caller;
             const char *callee;
+            uint32_t start;
+            uint32_t end;
+            float confidence;
         } calls[3];
     } cases[] = {
         {0},
@@ -3121,37 +3124,41 @@ TEST(jlsp_file_walk_regression) {
                      {"List", "java.util.List", CBM_JAVA_IMPORT_TYPE}}},
         {.source = "class Subject { void run() { first.hit(); second.other(); } Target first, second; }",
          .call_count = 2,
-         .calls = {{"fixture.Main.Subject.run", hit}, {"fixture.Main.Subject.run", other}}},
+         .calls = {{"fixture.Main.Subject.run", hit, 29, 40, 0.95f}, {"fixture.Main.Subject.run", other, 42, 56, 0.95f}}},
         {.source = "class Subject { Subject(Target x) { x.hit(); } "
                    "void run(Target x, Target[] many) { x.other(); many[0].hit(); } }",
          .call_count = 3,
-         .calls = {{"fixture.Main.Subject.Subject", hit}, {"fixture.Main.Subject.run", other},
-                   {"fixture.Main.Subject.run", hit}}},
+         .calls = {{"fixture.Main.Subject.Subject", hit, 36, 43, 0.95f}, {"fixture.Main.Subject.run", other, 83, 92, 0.95f},
+                   {"fixture.Main.Subject.run", hit, 94, 107, 0.95f}}},
         {.source = "class Subject { Target outer; class Inner { void run() { outer.hit(); } } "
                    "void after(Target outer) { outer.other(); } } "
                    "class Sibling { void run(Target x) { x.hit(); } }",
          .call_count = 3,
-         .calls = {{"fixture.Main.Subject.Inner.run", hit}, {"fixture.Main.Subject.after", other},
-                   {"fixture.Main.Sibling.run", hit}}},
+         .calls = {{"fixture.Main.Subject.Inner.run", hit, 57, 68, 0.95f}, {"fixture.Main.Subject.after", other, 101, 114, 0.95f},
+                   {"fixture.Main.Sibling.run", hit, 157, 164, 0.95f}}},
         {.source = "class Subject extends Base<Target> { void run() { super.inherited(); } }",
-         .call_count = 1, .calls = {{"fixture.Main.Subject.run", inherited}}},
+         .call_count = 1, .calls = {{"fixture.Main.Subject.run", inherited, 50, 67, 0.95f}}},
         {.source = "enum Choice { ONE, TWO; void run(Target x) { x.hit(); } }",
-         .call_count = 1, .calls = {{"fixture.Main.Choice.run", hit}}},
+         .call_count = 1, .calls = {{"fixture.Main.Choice.run", hit, 45, 52, 0.95f}}},
         {.source = "interface Contract { default void run(Target x) { x.other(); } }",
-         .call_count = 1, .calls = {{"fixture.Main.Contract.run", other}}},
+         .call_count = 1, .calls = {{"fixture.Main.Contract.run", other, 50, 59, 0.95f}}},
         {.source = "record Entry(int id) { void run(Target x) { x.hit(); } }",
-         .call_count = 1, .calls = {{"fixture.Main.Entry.run", hit}}},
+         .call_count = 1, .calls = {{"fixture.Main.Entry.run", hit, 44, 51, 0.95f}}},
         {.source = "@interface Marker { String value() default \"x\"; }"},
         {.source = "class Subject { static { shared.hit(); } static Target shared; }",
-         .call_count = 1, .calls = {{saved_method, hit}}},
+         .call_count = 1, .calls = {{saved_method, hit, 25, 37, 0.95f}}},
         {.source = "class Subject { void run(Target x) { x.hit(); } }", .no_module = true,
-         .call_count = 1, .calls = {{"Subject.run", hit}}},
+         .call_count = 1, .calls = {{"Subject.run", hit, 37, 44, 0.95f}}},
         {.source = "class Subject { void run(Target x) { x.hit(); int broken = ; } }",
          .recovered = true, .call_count = 1,
-         .calls = {{"fixture.Main.Subject.run", hit}}},
+         .calls = {{"fixture.Main.Subject.run", hit, 37, 44, 0.95f}}},
         {.source = "import static fixture.Target.hit; class Subject { void run() { hit(); } }",
          .import_count = 1, .imports = {{"hit", "fixture.Target.hit", CBM_JAVA_IMPORT_STATIC}},
-         .call_count = 1, .calls = {{"fixture.Main.Subject.run", hit}}},
+         .call_count = 1, .calls = {{"fixture.Main.Subject.run", hit, 63, 68, 0.92f}}},
+        {.source = "class Before { int broken = ; } "
+                   "class Subject { void run(Target x) { x.hit(); } }",
+         .recovered = true, .call_count = 1,
+         .calls = {{"fixture.Main.Subject.run", hit, 69, 76, 0.95f}}},
     };
 
     int mismatches = 0;
@@ -3212,8 +3219,10 @@ TEST(jlsp_file_walk_regression) {
             const CBMResolvedCall *call = &output.items[j];
             if (!jlsp_equal_optional_text(call->caller_qn, cases[i].calls[j].caller) ||
                 !jlsp_equal_optional_text(call->callee_qn, cases[i].calls[j].callee) ||
-                call->confidence < 0.5f || call->kind != CBM_RESOLVED_INVOCATION ||
-                call->site_end_byte <= call->site_start_byte) {
+                call->confidence != cases[i].calls[j].confidence ||
+                call->kind != CBM_RESOLVED_INVOCATION ||
+                call->site_start_byte != cases[i].calls[j].start ||
+                call->site_end_byte != cases[i].calls[j].end) {
                 printf("\n  Java walk case %zu, call %d differed (%s)\n",
                        i, j, call->callee_qn ? call->callee_qn : "(null)");
                 mismatches++;
@@ -4050,7 +4059,7 @@ TEST(jlsp_call_walk_regression) {
     PASS();
 }
 
-static bool jlsp_equal_file_def_names(const char **a, const char **b) {
+static bool jlsp_equal_file_def_names(const char *const *a, const char *const *b) {
     if (!a || !b)
         return a == b;
     while (*a && *b) {
@@ -4142,6 +4151,36 @@ static int jlsp_check_synthetic_file_defs(const CBMTypeRegistry *reg, const char
     return 0;
 }
 
+typedef struct {
+    struct {
+        const char *qualified;
+        const char *bases[4];
+    } types[4];
+    const char *method;
+    const char *value_type;
+    bool builtin;
+} JavaExtractedDefRows;
+
+static int jlsp_check_extracted_file_defs(const CBMTypeRegistry *reg,
+                                         const JavaExtractedDefRows *expected) {
+    for (int i = 0; i < reg->type_count; i++) {
+        const CBMRegisteredType *row = &reg->types[i];
+        ASSERT_STR_EQ(expected->types[i].qualified, row->qualified_name);
+        const char *const *bases = expected->types[i].bases;
+        ASSERT(jlsp_equal_file_def_names(bases[0] ? bases : NULL, row->embedded_types));
+    }
+    const CBMRegisteredFunc *method = &reg->funcs[0];
+    ASSERT_STR_EQ(expected->method, method->qualified_name);
+    ASSERT_NOT_NULL(method->signature);
+    ASSERT_EQ(CBM_TYPE_FUNC, method->signature->kind);
+    const CBMType *type = expected->builtin ? cbm_type_builtin(reg->arena, expected->value_type)
+                                           : cbm_type_named(reg->arena, expected->value_type);
+    const CBMType *types[] = {type, NULL};
+    ASSERT(jlsp_equal_file_def_types(types, method->signature->data.func.param_types));
+    ASSERT(jlsp_equal_file_def_types(types, method->signature->data.func.return_types));
+    return 0;
+}
+
 TEST(jlsp_file_defs_regression) {
     const char *child_bases[] = {"Peer<T>", "Exception", "external.Generic<X.Y>", "", "Absent", NULL};
     const char *peer_bases[] = {"java.util.ArrayList<String>", NULL};
@@ -4177,6 +4216,22 @@ TEST(jlsp_file_defs_regression) {
          .parent_class = "fixture.Main.Owner.Child", .signature_param_types = empty,
          .param_types = legacy, .param_names = names},
     };
+    const JavaExtractedDefRows flat = {
+        .types = {{"test.Child", {"test.Base"}}, {"test.Base", {"java.lang.Object"}}},
+        .method = "test.Child.twice",
+        .value_type = "int",
+        .builtin = true,
+    };
+    const JavaExtractedDefRows nested = {
+        .types = {
+            {"test.Outer", {"java.lang.Object"}},
+            {"test.Outer.Contract", {NULL}},
+            {"test.Outer.Child", {"test.Outer.Base", "test.Outer.Contract", "test.Outer.Contract"}},
+            {"test.Outer.Base", {"java.lang.Object"}},
+        },
+        .method = "test.Outer.build",
+        .value_type = "test.Outer.Child",
+    };
     CBMFileResult empty_file = {0};
     CBMFileResult synthetic = {.defs = {.items = defs, .count = sizeof(defs) / sizeof(defs[0])}};
     const struct {
@@ -4187,18 +4242,19 @@ TEST(jlsp_file_defs_regression) {
         bool hand_built;
         int type_count;
         int func_count;
+        const JavaExtractedDefRows *extracted;
     } cases[] = {
-        {NULL, NULL, NULL, false, false, 0, 0},
-        {NULL, "", "", true, false, 0, 0},
+        {NULL, NULL, NULL, false, false, 0, 0, NULL},
+        {NULL, "", "", true, false, 0, 0, NULL},
         {"class Child extends Base { int twice(int x) { return x; } } class Base {}",
-         NULL, NULL, true, false, 2, 1},
+         NULL, NULL, true, false, 2, 1, &flat},
         {"class Outer { interface Contract {} class Child extends Base implements Contract {}"
          " class Base {} Child build(Child arg) { return arg; } }",
-         "fixture.pkg", NULL, false, false, 4, 1},
-        {NULL, NULL, "fixture.Main", true, true, 4, 4},
-        {NULL, "fixture.pkg", "fixture.Main", false, true, 4, 4},
-        {NULL, "", "", true, true, 4, 4},
-        {NULL, NULL, NULL, false, true, 4, 4},
+         "fixture.pkg", NULL, false, false, 4, 1, &nested},
+        {NULL, NULL, "fixture.Main", true, true, 4, 4, NULL},
+        {NULL, "fixture.pkg", "fixture.Main", false, true, 4, 4, NULL},
+        {NULL, "", "", true, true, 4, 4, NULL},
+        {NULL, NULL, NULL, false, true, 4, 4, NULL},
     };
     size_t count = sizeof(cases) / sizeof(cases[0]);
     for (size_t i = 0; i < count; i++) {
@@ -4229,6 +4285,7 @@ TEST(jlsp_file_defs_regression) {
         java_lsp_register_file_defs(&ctx, &reg, result);
         bool failed = reg.type_count != cases[i].type_count ||
                       reg.func_count != cases[i].func_count ||
+                      (cases[i].extracted && jlsp_check_extracted_file_defs(&reg, cases[i].extracted)) ||
                       (cases[i].hand_built &&
                        jlsp_check_synthetic_file_defs(&reg, namespace_qn, module && module[0]));
         if (failed) {
@@ -4244,6 +4301,9 @@ TEST(jlsp_file_defs_regression) {
     printf("\n  Verified %zu Java file definition cases.\n", count);
     PASS();
 }
+
+static const char jlsp_enum_metadata_source[] =
+    "enum Subject { A, B; int code; int readCode() { return code; } }";
 
 TEST(jlsp_signature_patch_regression) {
     enum { SCAN, INDEXED, STALE_INDEX };
@@ -4283,6 +4343,8 @@ TEST(jlsp_signature_patch_regression) {
         {.source = "enum Color { RED; int code() { return 1; } }",
          .qn = "fixture.Main.Color.code", .count = 1, .index_mode = INDEXED,
          .patched = 0, .returns = "int"},
+        {.source = jlsp_enum_metadata_source, .qn = "fixture.Main.Subject.readCode",
+         .count = 1, .index_mode = INDEXED, .patched = 0, .returns = "int"},
         {.source = "record Subject(int value) { public int value() { return value; } }",
          .qn = "fixture.Main.Subject.value", .count = 1, .patched = 0, .returns = "int"},
         {.source = "@interface Subject { int m(); }",
@@ -4500,6 +4562,8 @@ TEST(jlsp_field_metadata_regression) {
         {.source = "enum Subject { A, B; String label; int code; }",
          .rows = {{.owner = "fixture.Main.Subject",
                    .fields = {{"label", "java.lang.String"}, {"code", "int"}}}}},
+        {.source = jlsp_enum_metadata_source,
+         .rows = {{.owner = "fixture.Main.Subject", .fields = {{"code", "int"}}}}},
         {.source = "interface Subject { int CONSTANT = 1; }",
          .rows = {{.owner = "fixture.Main.Subject"}}},
         {.source = "record Subject(int component) { static int count; }",
