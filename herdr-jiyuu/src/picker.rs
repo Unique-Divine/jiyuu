@@ -35,6 +35,8 @@ pub(crate) struct State {
     pub offset: usize,
     pub query: String,
     pub searching: bool,
+    pub agent_picker: bool,
+    pub pending_colon: bool,
 }
 
 impl State {
@@ -55,6 +57,11 @@ impl State {
         }
         if self.searching {
             let changed = match key.code {
+                KeyCode::Tab if self.agent_picker => {
+                    self.searching = false;
+                    false
+                }
+                KeyCode::Esc if self.agent_picker => false,
                 KeyCode::Esc | KeyCode::Enter => {
                     self.searching = false;
                     false
@@ -76,12 +83,27 @@ impl State {
             }
             return None;
         }
+        if self.agent_picker {
+            let pending_colon = std::mem::take(&mut self.pending_colon);
+            if key.code == KeyCode::Char(':')
+                && key.modifiers.difference(KeyModifiers::SHIFT).is_empty()
+            {
+                self.pending_colon = true;
+                return None;
+            }
+            if pending_colon
+                && key.code == KeyCode::Char('q')
+                && key.modifiers.is_empty()
+            {
+                return Some(Choice::Cancel);
+            }
+        }
         if !key.modifiers.is_empty() {
             return None;
         }
         match key.code {
             KeyCode::Char('/') => self.searching = true,
-            KeyCode::Esc => return Some(Choice::Cancel),
+            KeyCode::Esc if !self.agent_picker => return Some(Choice::Cancel),
             KeyCode::Enter if count > 0 => {
                 return Some(Choice::Select(self.selected.min(count - 1)))
             }
@@ -171,6 +193,7 @@ impl Drop for Terminal {
 pub(crate) fn run<F>(
     mut rows: Vec<Row>,
     headings: [&str; 5],
+    agent_picker: bool,
     mut refresh: F,
 ) -> io::Result<Choice>
 where
@@ -179,6 +202,7 @@ where
     let _terminal = Terminal::enter()?;
     let mut state = State {
         selected: rows.iter().position(|row| row.focused).unwrap_or(0),
+        agent_picker,
         ..State::default()
     };
     let mut refreshed_at = Instant::now();
@@ -285,7 +309,14 @@ pub(crate) fn render<W: Write>(
                 write!(
                     writer,
                     "{}",
-                    clip("j/k move · enter open · esc close", width)
+                    clip(
+                        if state.agent_picker {
+                            ":q close · j/k move · enter open"
+                        } else {
+                            "j/k move · enter open · esc close"
+                        },
+                        width,
+                    )
                 )?;
             }
         }
@@ -353,10 +384,13 @@ pub(crate) fn render<W: Write>(
         writer,
         "{}",
         clip(
-            if state.searching {
-                "type to search · enter/esc navigate"
-            } else {
-                "↑↓/j/k rows · / search · 0-9 jump · enter open · esc close"
+            match (state.agent_picker, state.searching) {
+                (true, true) => "tab back · type to search",
+                (true, false) =>
+                    ":q close · enter open · ↑↓/j/k rows · / search · 0-9 jump",
+                (false, true) => "type to search · enter/esc navigate",
+                (false, false) =>
+                    "↑↓/j/k rows · / search · 0-9 jump · enter open · esc close",
             },
             width
         )
@@ -555,6 +589,37 @@ mod tests {
         assert_eq!(state.handle(key(KeyCode::Char('9')), 1, &[]), None);
         assert_eq!(
             state.handle(key(KeyCode::Esc), 0, &[]),
+            Some(Choice::Cancel)
+        );
+    }
+
+    #[test]
+    fn agent_picker_quits_with_colon_q_and_preserves_literal_search() {
+        let mut state = State {
+            agent_picker: true,
+            ..State::default()
+        };
+        for code in [
+            KeyCode::Esc,
+            KeyCode::Char(':'),
+            KeyCode::Down,
+            KeyCode::Char('q'),
+            KeyCode::Char('/'),
+            KeyCode::Char(':'),
+            KeyCode::Char('q'),
+            KeyCode::Esc,
+        ] {
+            assert_eq!(state.handle(key(code), 3, &[]), None);
+        }
+        assert!(state.searching);
+        assert_eq!(state.query, ":q");
+        assert_eq!(state.handle(key(KeyCode::Tab), 3, &[]), None);
+        assert!(!state.searching);
+        let colon =
+            Event::Key(KeyEvent::new(KeyCode::Char(':'), KeyModifiers::SHIFT));
+        assert_eq!(state.handle(colon, 3, &[]), None);
+        assert_eq!(
+            state.handle(key(KeyCode::Char('q')), 3, &[]),
             Some(Choice::Cancel)
         );
     }
