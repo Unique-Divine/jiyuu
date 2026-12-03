@@ -59,6 +59,8 @@ enum { INCR_RING_BUF = 4, INCR_RING_MASK = 3, INCR_TS_BUF = 24 };
  * production build has no hook or branch at this allocation site. */
 static atomic_bool g_incr_test_fail_result_cache_alloc = false;
 static atomic_bool g_incr_test_fatal_plan = false;
+static atomic_bool g_incr_test_fail_purge_sql;
+static atomic_bool g_incr_test_purge_sql_failed;
 static atomic_int g_incr_test_last_route = CBM_INCREMENTAL_ROUTE_NONE;
 
 typedef struct {
@@ -91,6 +93,15 @@ void cbm_pipeline_incremental_test_fatal_plan_once(void) {
     atomic_store(&g_incr_test_fatal_plan, true);
 }
 
+void cbm_pipeline_incremental_test_fail_purge_sql_once(void) {
+    atomic_store(&g_incr_test_purge_sql_failed, false);
+    atomic_store(&g_incr_test_fail_purge_sql, true);
+}
+
+bool cbm_pipeline_incremental_test_purge_sql_failed(void) {
+    return atomic_load(&g_incr_test_purge_sql_failed);
+}
+
 cbm_incremental_route_t cbm_pipeline_incremental_test_last_route(void) {
     return (cbm_incremental_route_t)atomic_load(&g_incr_test_last_route);
 }
@@ -98,6 +109,8 @@ cbm_incremental_route_t cbm_pipeline_incremental_test_last_route(void) {
 void cbm_pipeline_incremental_test_reset_faults(void) {
     atomic_store(&g_incr_test_fail_result_cache_alloc, false);
     atomic_store(&g_incr_test_fatal_plan, false);
+    atomic_store(&g_incr_test_fail_purge_sql, false);
+    atomic_store(&g_incr_test_purge_sql_failed, false);
     atomic_store(&g_incr_test_last_route, CBM_INCREMENTAL_ROUTE_NONE);
     atomic_store(&g_incr_test_rehydrate_pending, false);
     cbm_pipeline_persist_test_reset_faults();
@@ -3606,8 +3619,12 @@ typedef struct {
     int file_count;
     struct timespec started;
     struct timespec repair_start;
+    struct timespec snapshot_start;
 
     char *stage;
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    bool test_fail_purge_sql;
+#endif
     cbm_store_t *staging;
     cbm_delta_saved_edge_t *snapshot;
     int snapshot_count;
@@ -3675,18 +3692,33 @@ static bool closure_execute_open_stage(closure_run_t *run) {
     return true;
 }
 
-static bool closure_execute_snapshot_and_purge(closure_run_t *run) {
-    struct timespec t;
-    /* before the purge drops any of their edges */
+typedef struct {
+    void (*load_build_declarers)(void *);
+    bool (*load_image_components)(void *);
+    bool (*build_purge_paths)(void *);
+    bool (*snapshot_inbound)(void *);
+    bool (*purge)(void *);
+} closure_purge_ops_t;
+
+extern bool mori_closure_prepare_purge(void *run, const closure_purge_ops_t *ops);
+
+static void closure_load_build_declarers(void *data) {
+    closure_run_t *run = data;
+    /* Save declarers before the purge drops any of their edges. */
     run->decl_count =
         cbm_delta_build_decl_files(run->staging, run->project, &run->decl_arena, &run->decl_files);
     run->decl_count = run->decl_count > 0 ? run->decl_count : 0;
+}
+
+static bool closure_load_image_components(void *data) {
+    closure_run_t *run = data;
     run->hub_count =
         cbm_delta_image_components(run->staging, run->project, &run->decl_arena, &run->hub_images);
-    if (run->hub_count < 0) {
-        return false;
-    }
+    return run->hub_count >= 0;
+}
 
+static bool closure_build_purge_paths(void *data) {
+    closure_run_t *run = data;
     /* Purge set = closure files + deleted files. */
     run->purge_count = run->changed_count + run->deleted_count;
     run->purge_paths =
@@ -3700,17 +3732,122 @@ static bool closure_execute_snapshot_and_purge(closure_run_t *run) {
     for (int i = 0; i < run->deleted_count; i++) {
         run->purge_paths[run->changed_count + i] = run->deleted[i];
     }
-    cbm_clock_gettime(CLOCK_MONOTONIC, &t);
-    if (cbm_delta_snapshot_inbound(run->staging, run->project, run->purge_paths, run->purge_count,
-                                   &run->snapshot, &run->snapshot_count) != 0) {
-        return false;
+    return true;
+}
+
+static bool closure_snapshot_inbound(void *data) {
+    closure_run_t *run = data;
+    cbm_clock_gettime(CLOCK_MONOTONIC, &run->snapshot_start);
+    return cbm_delta_snapshot_inbound(run->staging, run->project, run->purge_paths,
+                                      run->purge_count, &run->snapshot, &run->snapshot_count) == 0;
+}
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+static bool closure_inject_purge_sql_failure(sqlite3 *db) {
+    /* FAIL keeps the first deleted row in the clone when the second row aborts. */
+    static const char sql[] =
+        "CREATE TEMP TABLE closure_purge_test_count (n INTEGER);"
+        "INSERT INTO closure_purge_test_count VALUES (0);"
+        "CREATE TEMP TRIGGER closure_purge_test_abort BEFORE DELETE ON main.nodes BEGIN "
+        "UPDATE closure_purge_test_count SET n = n + 1; "
+        "SELECT CASE WHEN (SELECT n FROM closure_purge_test_count) = 2 "
+        "THEN RAISE(FAIL, 'closure purge test fault') END; END;";
+    return db && sqlite3_exec(db, sql, NULL, NULL, NULL) == SQLITE_OK;
+}
+#endif
+
+static bool closure_purge_staging(void *data) {
+    closure_run_t *run = data;
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    sqlite3 *db = NULL;
+    int nodes_before = 0;
+    if (run->test_fail_purge_sql) {
+        db = cbm_store_get_db(run->staging);
+        if (!closure_inject_purge_sql_failure(db)) {
+            return false;
+        }
+        nodes_before = cbm_store_count_nodes(run->staging, run->project);
     }
+#endif
     if (cbm_delta_purge(run->staging, run->project, run->purge_paths, run->purge_count) != 0) {
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+        if (db && sqlite3_extended_errcode(db) == SQLITE_CONSTRAINT_TRIGGER) {
+            int partial_nodes = cbm_store_count_nodes(run->staging, run->project);
+            atomic_store(&g_incr_test_purge_sql_failed,
+                         partial_nodes >= 0 && partial_nodes < nodes_before);
+        }
+#endif
         return false;
     }
     cbm_log_info("delta.snapshot_purge", "captured", itoa_buf(run->snapshot_count), "purged_files",
-                 itoa_buf(run->purge_count), "elapsed_ms", itoa_buf((int)elapsed_ms(t)));
+                 itoa_buf(run->purge_count), "elapsed_ms",
+                 itoa_buf((int)elapsed_ms(run->snapshot_start)));
     return true;
+}
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+typedef struct {
+    char fail;
+    char *trace;
+    int count;
+} closure_purge_trace_t;
+
+static bool closure_record_purge_step(void *data, char step) {
+    closure_purge_trace_t *trace = data;
+    if (trace->count == 5) {
+        trace->trace[0] = '!';
+        return false;
+    }
+    trace->trace[trace->count++] = step;
+    return trace->fail != step;
+}
+
+static void closure_trace_declarers(void *data) {
+    (void)closure_record_purge_step(data, 'D');
+}
+
+static bool closure_trace_images(void *data) {
+    return closure_record_purge_step(data, 'I');
+}
+
+static bool closure_trace_paths(void *data) {
+    return closure_record_purge_step(data, 'A');
+}
+
+static bool closure_trace_snapshot(void *data) {
+    return closure_record_purge_step(data, 'S');
+}
+
+static bool closure_trace_purge(void *data) {
+    return closure_record_purge_step(data, 'P');
+}
+
+bool cbm_pipeline_incremental_test_purge_trace(char fail, char trace[6]) {
+    static const closure_purge_ops_t ops = {
+        .load_build_declarers = closure_trace_declarers,
+        .load_image_components = closure_trace_images,
+        .build_purge_paths = closure_trace_paths,
+        .snapshot_inbound = closure_trace_snapshot,
+        .purge = closure_trace_purge,
+    };
+    memset(trace, 0, 6);
+    closure_purge_trace_t run = {.fail = fail, .trace = trace};
+    return mori_closure_prepare_purge(&run, &ops);
+}
+#endif
+
+static bool closure_execute_snapshot_and_purge(closure_run_t *run) {
+    static const closure_purge_ops_t ops = {
+        .load_build_declarers = closure_load_build_declarers,
+        .load_image_components = closure_load_image_components,
+        .build_purge_paths = closure_build_purge_paths,
+        .snapshot_inbound = closure_snapshot_inbound,
+        .purge = closure_purge_staging,
+    };
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    run->test_fail_purge_sql = atomic_exchange(&g_incr_test_fail_purge_sql, false);
+#endif
+    return mori_closure_prepare_purge(run, &ops);
 }
 
 static bool closure_execute_rehydrate(closure_run_t *run) {

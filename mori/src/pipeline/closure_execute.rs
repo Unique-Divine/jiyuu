@@ -54,6 +54,32 @@ unsafe extern "C" fn mori_closure_execute(
     }
 }
 
+type PurgeCheck = unsafe extern "C" fn(*mut c_void) -> bool;
+
+#[repr(C)]
+struct PurgeOps {
+    load_build_declarers: unsafe extern "C" fn(*mut c_void),
+    load_image_components: PurgeCheck,
+    build_purge_paths: PurgeCheck,
+    snapshot_inbound: PurgeCheck,
+    purge: PurgeCheck,
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_closure_prepare_purge(
+    run: *mut c_void,
+    ops: &PurgeOps,
+) -> bool {
+    // SAFETY: The caller lends its state and callbacks for this synchronous call.
+    unsafe {
+        (ops.load_build_declarers)(run);
+        (ops.load_image_components)(run)
+            && (ops.build_purge_paths)(run)
+            && (ops.snapshot_inbound)(run)
+            && (ops.purge)(run)
+    }
+}
+
 type WorkerAction = unsafe extern "C" fn(*mut c_void, c_int);
 
 #[repr(C)]

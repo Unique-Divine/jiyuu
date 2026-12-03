@@ -8391,6 +8391,95 @@ static bool incremental_entry_fixture_sql(const char *path, const char *sql) {
     return ok;
 }
 
+TEST(pipeline_closure_snapshot_purge_callback_order) {
+    static const struct {
+        char fail;
+        const char *trace;
+    } cases[] = {
+        {0, "DIASP"}, {'D', "DIASP"}, /* A declarer query failure is normalized to an empty list. */
+        {'I', "DI"},  {'A', "DIA"},   {'S', "DIAS"}, {'P', "DIASP"},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        char trace[6];
+        bool ok = cbm_pipeline_incremental_test_purge_trace(cases[i].fail, trace);
+        ASSERT_STR_EQ(trace, cases[i].trace);
+        ASSERT_EQ(ok, !cases[i].fail || cases[i].fail == 'D');
+    }
+    PASS();
+}
+
+TEST(pipeline_closure_snapshot_purge_failure_preserves_db) {
+    char repo[] = "/tmp/cbm_closure_purge_sql_fault_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(repo));
+    char db[512];
+    snprintf(db, sizeof(db), "%s/closure.db", repo);
+    closure_probe_repo(repo);
+    cbm_pipeline_incremental_test_reset_faults();
+
+    cbm_pipeline_t *p = cbm_pipeline_new(repo, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    int seed = cbm_pipeline_run(p);
+    cbm_pipeline_free(p);
+    ASSERT_EQ(seed, 0);
+
+    write_temp_file(repo, "lib.ts",
+                    "export function closureProbeHelper(x: number): string {\n"
+                    "  return String(x + 7);\n"
+                    "}\n");
+    cbm_discover_opts_t opts = {.mode = CBM_MODE_FULL};
+    cbm_file_info_t *files = NULL;
+    int count = 0;
+    ASSERT_EQ(cbm_discover(repo, &opts, &files, &count), 0);
+    p = cbm_pipeline_new(repo, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    size_t before_len = 0, after_len = 0;
+    unsigned char *before = read_file_bytes(db, &before_len);
+
+    /* Call the real incremental entry directly so full fallback cannot hide
+     * what the closure did to the live generation. */
+    cbm_pipeline_incremental_test_fail_purge_sql_once();
+    int faulted = incremental_entry_fixture_run(p, db, files, count, false);
+    cbm_incremental_route_t fault_route = cbm_pipeline_incremental_test_last_route();
+    bool fault_hit = cbm_pipeline_incremental_test_purge_sql_failed();
+    cbm_pipeline_incremental_test_reset_faults();
+    cbm_pipeline_free(p);
+    cbm_discover_free(files, count);
+    unsigned char *after = read_file_bytes(db, &after_len);
+    bool db_preserved =
+        before && after && before_len == after_len && memcmp(before, after, before_len) == 0;
+    free(before);
+    free(after);
+    int fault_stages = count_generation_stage_artifacts(repo, "closure.db");
+
+    p = cbm_pipeline_new(repo, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    int retry = cbm_pipeline_run(p);
+    cbm_incremental_route_t retry_route = cbm_pipeline_incremental_test_last_route();
+    cbm_pipeline_incremental_test_reset_faults();
+    cbm_store_t *store = cbm_store_open_path_query(db);
+    int retry_refs =
+        store ? named_edge_to_file_count(store, cbm_pipeline_project_name(p), "CALL_REFERENCE",
+                                         "closureProbeCaller", "closureProbeHelper", "lib.ts")
+              : -1;
+    if (store) {
+        cbm_store_close(store);
+    }
+    cbm_pipeline_free(p);
+    int retry_stages = count_generation_stage_artifacts(repo, "closure.db");
+    th_rmtree(repo);
+
+    ASSERT_TRUE(fault_hit);
+    ASSERT_EQ(faulted, CBM_PIPELINE_FORCE_FULL_REINDEX);
+    ASSERT_EQ(fault_route, CBM_INCREMENTAL_ROUTE_FORCED_FULL);
+    ASSERT_TRUE(db_preserved);
+    ASSERT_EQ(fault_stages, 0);
+    ASSERT_EQ(retry, 0);
+    ASSERT_EQ(retry_route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+    ASSERT_EQ(retry_refs, 1);
+    ASSERT_EQ(retry_stages, 0);
+    PASS();
+}
+
 TEST(pipeline_incremental_entry_preserves_early_failure_statuses) {
     char repo[] = "/tmp/cbm_inc_entry_faults_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(repo));
@@ -36517,6 +36606,8 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_unchanged_reindex_leaves_live_generation_untouched);
     RUN_TEST(pipeline_live_noop_proof_never_hides_a_change);
     RUN_TEST(pipeline_fresh_index_never_reports_invalid_existing_db);
+    RUN_TEST(pipeline_closure_snapshot_purge_callback_order);
+    RUN_TEST(pipeline_closure_snapshot_purge_failure_preserves_db);
     RUN_TEST(pipeline_incremental_entry_preserves_early_failure_statuses);
     RUN_TEST(pipeline_incremental_entry_preserves_undiscovered_existing_files);
     RUN_TEST(pipeline_closure_publication_abort_preserves_previous_generation);
