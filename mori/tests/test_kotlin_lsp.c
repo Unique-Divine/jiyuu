@@ -2083,9 +2083,19 @@ TEST(ktlsp_source_repair_regression) {
     const char *actual = cbm_kotlin_repair_source(&arena, prefix_source, prefix_len, &rust_len);
     ASSERT_STR_EQ(expected, actual);
     ASSERT_EQ((int)(sizeof(expected) - 1), rust_len);
+
+    const char object_after_prefix[] = "interface Base {}\nval lambda: Base {}\nobject Marker";
+    actual = cbm_kotlin_repair_source(&arena, object_after_prefix, prefix_len, &rust_len);
+    ASSERT_STR_EQ(expected, actual);
+    ASSERT_EQ((int)(sizeof(expected) - 1), rust_len);
+
+    const char class_after_nul[] = "interface Base {}\nval lambda: Base {}\0\nclass Marker";
+    rust_len = -1;
+    ASSERT_NULL(cbm_kotlin_repair_source(&arena, class_after_nul, prefix_len, &rust_len));
+    ASSERT_EQ(-1, rust_len);
     cbm_arena_destroy(&arena);
     ASSERT_EQ(0, mismatches);
-    printf("\n  Verified %zu Kotlin source repair cases.\n", sizeof(cases) / sizeof(cases[0]) + 1);
+    printf("\n  Verified %zu Kotlin source repair cases.\n", sizeof(cases) / sizeof(cases[0]) + 3);
     PASS();
 }
 
@@ -4442,6 +4452,18 @@ TEST(ktlsp_function_body_regression) {
 }
 
 TEST(ktlsp_top_level_walk_regression) {
+    static const char ordered_source[] = "val value = first()\nfun run() { second() }\n";
+    /* The historical C/Rust comparison emitted the property row three times. */
+    static const struct {
+        const char *caller;
+        const char *callee;
+        uint32_t start, end;
+    } ordered_calls[] = {
+        {"demo.value", "demo.first", 12, 19},
+        {"demo.value", "demo.first", 12, 19},
+        {"demo.value", "demo.first", 12, 19},
+        {"demo.run", "demo.second", 32, 40},
+    };
     const struct {
         const char *source;
         const char *caller;
@@ -4449,7 +4471,7 @@ TEST(ktlsp_top_level_walk_regression) {
     } cases[] = {
         {"", NULL, NULL},
         {"fun run() {\n first()\n second()\n first()\n}\n", "demo.run", "demo.second"},
-        {"val value = first()\nfun run() { second() }\n", "demo.value", "demo.first"},
+        {ordered_source, "demo.value", "demo.first"},
         {"class Outer {\n class Inner {\n  fun run() { first() }\n }\n}\n",
          "demo.Outer.Inner.run", "demo.first"},
         {"class Outer {\n companion object {\n  fun run() { first() }\n }\n}\n",
@@ -4499,6 +4521,19 @@ TEST(ktlsp_top_level_walk_regression) {
         ASSERT_TRUE(scope == ctx.current_scope);
         ASSERT_TRUE(ctx.enclosing_func_qn == NULL);
         ASSERT_TRUE(ctx.enclosing_class_qn == NULL);
+
+        if (source == ordered_source) {
+            ASSERT_EQ((int)(sizeof(ordered_calls) / sizeof(ordered_calls[0])), calls.count);
+            for (int j = 0; j < calls.count; j++) {
+                const CBMResolvedCall *row = &calls.items[j];
+                ASSERT_STR_EQ(ordered_calls[j].caller, row->caller_qn);
+                ASSERT_STR_EQ(ordered_calls[j].callee, row->callee_qn);
+                ASSERT_EQ(ordered_calls[j].start, row->site_start_byte);
+                ASSERT_EQ(ordered_calls[j].end, row->site_end_byte);
+            }
+            ts_tree_delete(tree);
+            continue;
+        }
 
         bool found = false;
         for (int j = 0; j < calls.count; j++) {

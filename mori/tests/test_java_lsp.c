@@ -4902,6 +4902,15 @@ TEST(jlsp_signature_params_regression) {
 TEST(jlsp_single_file_regression) {
     enum { NORMAL, NULL_ARENA, NULL_RESULT, NULL_SOURCE, FILE_IMPORTS, BARE_MODULE };
     const char *simple = "class Main { int run(String s) { return s.length(); } }";
+    static const char ordered_source[] = "class Main { void run(String s) { s.length(); s.length(); } }";
+    static const CBMResolvedCall ordered_rows[] = {
+        {.caller_qn = "test.Main.run", .callee_qn = "java.lang.String.length",
+         .strategy = "lsp_external", .confidence = 0.95f, .kind = CBM_RESOLVED_INVOCATION,
+         .source_origin = CBM_SOURCE_ORIGIN_RAW, .site_start_byte = 34, .site_end_byte = 44},
+        {.caller_qn = "test.Main.run", .callee_qn = "java.lang.String.length",
+         .strategy = "lsp_external", .confidence = 0.95f, .kind = CBM_RESOLVED_INVOCATION,
+         .source_origin = CBM_SOURCE_ORIGIN_RAW, .site_start_byte = 46, .site_end_byte = 56},
+    };
     const struct {
         const char *source;
         int mode;
@@ -4930,8 +4939,7 @@ TEST(jlsp_single_file_regression) {
         {"import java.util.*; class Main {"
          " void run() { HashMap<String, Integer> m = new HashMap<>(); m.put(\"x\", 1); } }",
          NORMAL, "run", "HashMap.put", 1},
-        {"class Main { void run(String s) { s.length(); s.length(); } }",
-         NORMAL, "run", "String.length", 2},
+        {ordered_source, NORMAL, "run", "String.length", 2},
     };
     const CBMResolvedCall seed = {
         .caller_qn = "test.seed", .callee_qn = "test.seed.target", .strategy = "seed",
@@ -4991,7 +4999,13 @@ TEST(jlsp_single_file_regression) {
                 hits++;
             }
         }
-        if (cases[i].mode == NORMAL) {
+        if (source == ordered_source) {
+            int ordered_count = (int)(sizeof(ordered_rows) / sizeof(ordered_rows[0]));
+            matches = matches && calls.count == ordered_count + 1;
+            for (int j = 0; matches && j < ordered_count; j++) {
+                matches = jlsp_equal_file_call(&ordered_rows[j], &calls.items[j + 1]);
+            }
+        } else if (cases[i].mode == NORMAL) {
             matches = matches && calls.count == extracted.count + 1;
             for (int j = 0; matches && j < extracted.count; j++)
                 matches = jlsp_equal_file_call(&extracted.items[j], &calls.items[j + 1]);

@@ -1844,14 +1844,23 @@ TEST(golsp_long_method_chain_typing_boundary) {
         ASSERT_FALSE(r->lsp_skipped);
         const char *shallow = strstr(source + used, "b.Finish()");
         ASSERT_NOT_NULL(shallow);
-        int chain_calls = 0, shallow_calls = 0;
+        uint32_t chain_start = sizeof(prefix) - 2;
+        uint32_t chain_end = used + sizeof(".Finish()") - 1;
+        int chain_calls = 0, unresolved_chain_calls = 0, shallow_calls = 0;
         for (int j = 0; j < r->resolved_calls.count; j++) {
             const CBMResolvedCall *row = &r->resolved_calls.items[j];
+            if (!cases[i].resolves && row->kind == CBM_RESOLVED_INVOCATION &&
+                row->site_start_byte == chain_start && row->site_end_byte == chain_end) {
+                ASSERT_STR_EQ("lsp_unresolved", row->strategy);
+                ASSERT_STR_EQ("unknown_receiver_type", row->reason);
+                ASSERT_EQ(CBM_SOURCE_ORIGIN_RAW, row->source_origin);
+                unresolved_chain_calls++;
+            }
             if (!row->callee_qn || strcmp(row->callee_qn, "test.Builder.Finish") != 0)
                 continue;
             ASSERT_STR_EQ("lsp_type_dispatch", row->strategy);
-            if (row->site_start_byte == sizeof(prefix) - 2) {
-                ASSERT_EQ(row->site_end_byte, used + sizeof(".Finish()") - 1);
+            if (row->site_start_byte == chain_start) {
+                ASSERT_EQ(row->site_end_byte, chain_end);
                 chain_calls++;
             } else {
                 ASSERT_EQ(row->site_start_byte, (uint32_t)(shallow - source));
@@ -1861,6 +1870,7 @@ TEST(golsp_long_method_chain_typing_boundary) {
         }
         cbm_free_result(r);
         ASSERT_EQ(chain_calls, cases[i].resolves ? 1 : 0);
+        ASSERT_EQ(unresolved_chain_calls, cases[i].resolves ? 0 : 1);
         ASSERT_EQ(shallow_calls, 1);
     }
     PASS();
