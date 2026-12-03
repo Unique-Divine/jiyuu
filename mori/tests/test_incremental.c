@@ -3350,7 +3350,6 @@ SUITE(incremental) {
     RUN_TEST(tool_err_ingest_bad_project);
     RUN_TEST(tool_err_ingest_no_traces);
 
-    /* #1300: legacy-partial purge progress (the full rebuild below resets the graph) */
 
     /* Phase 40: index_repository mode=full + arch empty aspects */
     RUN_TEST(tool_index_mode_full);
