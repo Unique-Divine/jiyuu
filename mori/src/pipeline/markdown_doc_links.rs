@@ -923,8 +923,12 @@ struct Reference<'a> {
     link: bool,
 }
 
-fn join(base: &[u8], path: &[u8]) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
+fn join<'a>(
+    base: &[u8],
+    path: &[u8],
+    out: &'a mut [u8; PATH_CAP],
+) -> Option<&'a [u8]> {
+    let mut len = 0;
     for part in [base, path]
         .into_iter()
         .flat_map(|s| s.split(|&b| b == b'/'))
@@ -932,26 +936,28 @@ fn join(base: &[u8], path: &[u8]) -> Option<Vec<u8>> {
         match part {
             b"" | b"." => {}
             b".." => {
-                if out.is_empty() {
+                if len == 0 {
                     return None;
                 }
-                let parent =
-                    split_last(&out, b'/').map_or(0, |(parent, _)| parent.len());
-                out.truncate(parent);
+                len = split_last(&out[..len], b'/')
+                    .map_or(0, |(parent, _)| parent.len());
             }
             _ => {
                 // Keep the native capacity check, which reserves a slash and terminator.
-                if out.len() + part.len() + 2 > PATH_CAP {
+                if len + part.len() + 2 > PATH_CAP {
                     return None;
                 }
-                if !out.is_empty() {
-                    out.push(b'/');
+                if len != 0 {
+                    out[len] = b'/';
+                    len += 1;
                 }
-                out.extend_from_slice(part);
+                let end = len + part.len();
+                out[len..end].copy_from_slice(part);
+                len = end;
             }
         }
     }
-    Some(out)
+    Some(&out[..len])
 }
 
 fn relative_prefix(path: &[u8]) -> usize {
@@ -986,17 +992,20 @@ impl<'a> Index<'a> {
             return;
         }
         let mut attempted = false;
+        let mut doc_buf = [0; PATH_CAP];
+        let mut root_buf = [0; PATH_CAP];
         let mut tries = [None, None];
         if !rooted {
             attempted = true;
             let prefix = relative_prefix(path);
-            let base_len =
-                join(doc_dir, &path[..prefix]).map_or(0, |base| base.len());
-            tries[0] = join(doc_dir, path).map(|target| (target, base_len));
+            let base_len = join(doc_dir, &path[..prefix], &mut doc_buf)
+                .map_or(0, <[u8]>::len);
+            tries[0] = join(doc_dir, path, &mut doc_buf)
+                .map(|target| (target, base_len));
         }
         if !relative && !reference.name_only {
             attempted = true;
-            if let Some(target) = join(b"", path)
+            if let Some(target) = join(b"", path, &mut root_buf)
                 && tries[0].as_ref().is_none_or(|(first, _)| *first != target)
             {
                 tries[1] = Some((target, 0));
@@ -1008,7 +1017,7 @@ impl<'a> Index<'a> {
             .filter(|(target, _)| !target.is_empty())
         {
             if let Some(file) = graph.file(self.project, target) {
-                if target.as_slice() == doc {
+                if *target == doc {
                     out.local();
                     return;
                 }
@@ -1057,14 +1066,14 @@ impl<'a> Index<'a> {
         let wrote_dir = path.contains(&b'/');
         for (target, base_len) in tries.into_iter().flatten() {
             let parent =
-                split_last(&target, b'/').map_or(&[][..], |(parent, _)| parent);
+                split_last(target, b'/').map_or(&[][..], |(parent, _)| parent);
             if !parent.is_empty() {
                 if (wrote_dir || reference.link) && self.folder(parent).is_some()
                 {
                     out.unresolved(Reason::Missing);
                     return;
                 }
-                if wrote_dir && self.written_ancestor(&target, base_len) {
+                if wrote_dir && self.written_ancestor(target, base_len) {
                     out.unresolved(Reason::Missing);
                     return;
                 }
