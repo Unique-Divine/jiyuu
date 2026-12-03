@@ -1,8 +1,8 @@
-import { execFileSync, spawn } from "node:child_process"
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs"
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createInterface } from "node:readline"
+import { Readable } from "node:stream"
 
 interface Tool {
   name: string
@@ -19,30 +19,79 @@ const [binary, revision] = process.argv.slice(2)
 if (!binary || !/^[a-f0-9]{40}$/.test(revision ?? ""))
   throw new Error("Usage: bun mori/scripts/site-manifest.ts /path/to/verified/mori RELEASE_COMMIT")
 
-const directory = mkdtempSync(join(tmpdir(), "mori-site-manifest."))
-const cache = join(directory, "cache")
-const runtime = join(directory, "runtime")
-for (const path of [cache, runtime]) mkdirSync(path, { mode: 0o700 })
-const env = { ...process.env, CBM_CACHE_DIR: cache, CBM_RUNTIME_DIR: runtime }
-const child = spawn(binary, [], { env, stdio: ["pipe", "pipe", "inherit"], timeout: 20_000 })
-const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
-let id = 0
-
-function send(method: string, params: object, requestId?: number) {
-  child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method, params, id: requestId }) + "\n")
-}
-
-async function request<T>(method: string, params: object): Promise<T> {
-  send(method, params, ++id)
-  const line = await lines.next()
-  if (line.done) throw new Error(`Mori closed the stream during ${method}`)
-  const response = JSON.parse(line.value)
-  if (response.id !== id || response.error || !response.result)
-    throw new Error(`Invalid ${method} reply: ${line.value}`)
-  return response.result
-}
-
+const directory = mkdtempSync(join(tmpdir(), "mori-manifest."))
+let stop: (() => Promise<void>) | undefined
 try {
+  const cache = join(directory, "cache")
+  const runtime = join(realpathSync(directory), "rt")
+  if (process.geteuid) {
+    // Mori adds a per-user directory and a socket name containing the instance key.
+    const socket = join(runtime, `cbm-daemon-${process.geteuid()}`, "cbm-0000000000000000.sock")
+    const capacity = process.platform === "darwin" ? 104 : 108
+    if (Buffer.byteLength(socket) >= capacity)
+      throw new Error(
+        "Mori's isolated Unix socket path is too long. Set TMPDIR to a shorter private directory.",
+      )
+  }
+  for (const path of [cache, runtime]) mkdirSync(path, { mode: 0o700 })
+  const env = { ...process.env, CBM_CACHE_DIR: cache, CBM_RUNTIME_DIR: runtime }
+
+  const child = (() => {
+    try {
+      return Bun.spawn([binary], {
+        env,
+        stdin: "pipe",
+        stdout: "pipe",
+        stderr: "inherit",
+        timeout: 20_000,
+        killSignal: "SIGKILL",
+      })
+    } catch (error) {
+      throw new Error(`Could not start Mori for initialize: ${error}`, { cause: error })
+    }
+  })()
+  const reader = createInterface({ input: Readable.from(child.stdout) })
+  stop = async () => {
+    reader.close()
+    child.kill("SIGKILL")
+    await child.exited
+    try {
+      Bun.spawnSync([binary, "daemon", "stop"], {
+        env,
+        stdout: "ignore",
+        stderr: "ignore",
+        timeout: 5_000,
+      })
+    } catch {
+      // The isolated daemon may already have stopped when its client disconnected.
+    }
+  }
+
+  const lines = reader[Symbol.asyncIterator]()
+  let id = 0
+
+  async function send(method: string, params: object, requestId?: number) {
+    try {
+      const message = JSON.stringify({ jsonrpc: "2.0", method, params, id: requestId })
+      await child.stdin.write(message + "\n")
+      await child.stdin.flush()
+    } catch (error) {
+      throw new Error(`Mori write failed during ${method}: ${error}`, { cause: error })
+    }
+  }
+
+  async function request<T>(method: string, params: object): Promise<T> {
+    await send(method, params, ++id)
+    const line = await lines.next().catch((error: unknown) => {
+      throw new Error(`Mori read failed during ${method}: ${error}`, { cause: error })
+    })
+    if (line.done) throw new Error(`Mori closed the stream during ${method}`)
+    const response = JSON.parse(line.value)
+    if (response.id !== id || response.error || !response.result)
+      throw new Error(`Invalid ${method} reply: ${line.value}`)
+    return response.result
+  }
+
   const { serverInfo } = await request<{ serverInfo: { name: string; version: string } }>("initialize", {
     protocolVersion: "2025-06-18",
     capabilities: {},
@@ -50,7 +99,7 @@ try {
   })
   if (serverInfo.name !== "mori-graph" || !/^\d+\.\d+\.\d+$/.test(serverInfo.version))
     throw new Error("Expected the Mori MCP server from a stable release")
-  send("notifications/initialized", {})
+  await send("notifications/initialized", {})
 
   const cursors = new Set<string>()
   const inventory: Tool[] = []
@@ -106,12 +155,9 @@ try {
     generatedFrom: { revision },
   }, null, 2))
 } finally {
-  child.stdin.end()
-  child.kill()
   try {
-    execFileSync(binary, ["daemon", "stop"], { env, stdio: "ignore", timeout: 5_000 })
-  } catch {
-    // The isolated daemon may already have stopped when its client disconnected.
+    await stop?.()
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
   }
-  rmSync(directory, { recursive: true, force: true })
 }
