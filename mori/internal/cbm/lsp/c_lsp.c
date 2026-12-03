@@ -2363,101 +2363,6 @@ void cbm_run_c_lsp(CBMArena *arena, CBMFileResult *result, const char *source, i
                                        cpp_mode, source_origin, NULL);
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-static bool c_lsp_run_local_c(
-    CBMArena *arena, CBMFileResult *result, const char *source, int source_len,
-    TSNode root, bool cpp_mode, CBMSourceOrigin source_origin,
-    const CBMFileResult *test_owners) {
-    if ((test_owners && test_owners->has_test_definition_owners &&
-         source_origin != CBM_SOURCE_ORIGIN_RAW) ||
-        !cbm_test_definition_owners_match(test_owners, source, source_len, cpp_mode,
-                                          result->module_qn)) return false;
-
-    /* An earlier walk of this file stopped on a memo or depth failure
-     * (#1527) and is not repeated. The failure is already reported through
-     * lsp_skipped, which the pipeline treats as unverifiable owners for a
-     * file with configured owners. */
-    if (result->lsp_skipped)
-        return true;
-
-    /* TSNode carries no authenticated source-byte provenance. For configured
-     * owners, parse the verified buffer here rather than trusting a supplied
-     * root whose numeric spans could coincide with a different expression. */
-    TSTree *owner_tree = NULL;
-    if (test_owners && test_owners->has_test_definition_owners) {
-        TSParser *parser = ts_parser_new();
-        if (!parser) return false;
-        const TSLanguage *ts_lang = cpp_mode ? tree_sitter_cpp() : tree_sitter_c();
-        if (!ts_parser_set_language(parser, ts_lang)) {
-            ts_parser_delete(parser);
-            return false;
-        }
-        owner_tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)source_len);
-        ts_parser_delete(parser);
-        if (!owner_tree) return false;
-        root = ts_tree_root_node(owner_tree);
-    }
-
-    CBMTypeRegistry reg;
-    cbm_registry_init(&reg, arena);
-
-    // Register stdlib
-    cbm_c_stdlib_register(&reg, arena);
-    if (cpp_mode)
-        cbm_cpp_stdlib_register(&reg, arena);
-
-    const char *module_qn = result->module_qn;
-
-    /* Scratch for the registration index and the registry's hash index; both
-     * die with this call (quadratic-pattern #6: never per-file index memory in
-     * a longer-lived arena). */
-    CBMArena idx_arena;
-    cbm_arena_init(&idx_arena);
-    CTypeFirstIndex first_ix = {0};
-    if (cbm_rust_c_type_first_alloc(&first_ix, &idx_arena, 256)) {
-        for (int ti = 0; ti < reg.type_count; ti++) {
-            c_type_first_note(&first_ix, &idx_arena, &reg, ti);
-        }
-    }
-
-    c_register_local_definitions(arena, &reg, &first_ix, &idx_arena, result);
-
-    /* Hash-index the registry before the walk (#1527): unindexed, every
-     * resolver lookup scanned the stdlib plus all of this file's definitions,
-     * O(calls x defs) per file. First-registered chains keep each duplicated
-     * name resolving to the entry the scan returned; resolver additions after
-     * this point stay visible through the registry's tail scan. */
-    reg.index_first_registered = true;
-    cbm_registry_finalize_into(&reg, &idx_arena);
-
-    // Initialize context and run
-    CLSPContext ctx;
-    c_lsp_init(&ctx, arena, source, source_len, &reg, module_qn, cpp_mode, &result->resolved_calls);
-    ctx.source_origin = source_origin;
-    ctx.test_definition_owners = test_owners;
-    c_memo_test_stage(&ctx,
-                      source_origin == CBM_SOURCE_ORIGIN_PREPROCESSED ? "preprocessed" : "raw");
-
-    c_lsp_process_file(&ctx, root);
-    bool owners_complete;
-    if (ctx.eval_failure) {
-        /* The walk stopped early and dropped its output (#1527). The failure
-         * is reported through lsp_skipped, which the pipeline already treats
-         * as unverifiable owners for a file with configured owners; an
-         * owner error found before the stop is still returned. */
-        cbm_c_lsp_record_failure(result, ctx.eval_failure);
-        owners_complete = !ctx.test_owner_error;
-    } else {
-        c_rewrite_proved_destructor_candidates(result);
-        owners_complete = c_test_owners_complete(&ctx);
-    }
-    cbm_arena_destroy(&idx_arena);
-    if (owner_tree)
-        ts_tree_delete(owner_tree);
-    return owners_complete;
-}
-#endif
-
 typedef struct {
     CBMArena *arena;
     CBMFileResult *result;
@@ -2580,11 +2485,6 @@ bool cbm_run_c_lsp_with_test_owners(
     CBMArena *arena, CBMFileResult *result, const char *source, int source_len,
     TSNode root, bool cpp_mode, CBMSourceOrigin source_origin,
     const CBMFileResult *test_owners) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (getenv("CBM_TEST_C_LSP_LOCAL_DRIVER_C"))
-        return c_lsp_run_local_c(arena, result, source, source_len, root, cpp_mode,
-                                 source_origin, test_owners);
-#endif
     CBMTypeRegistry registry;
     CBMArena index_arena;
     CLSPContext context;
