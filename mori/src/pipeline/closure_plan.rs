@@ -221,3 +221,160 @@ unsafe extern "C" fn mori_closure_plan(
         (ops.finish)(run, decline)
     }
 }
+
+#[repr(C)]
+struct SurfacePlan {
+    _opaque: [u8; 0],
+}
+
+type SurfaceCheck = unsafe extern "C" fn(*mut SurfacePlan) -> *const c_char;
+
+#[repr(C)]
+struct SurfaceOps {
+    load_stored: SurfaceCheck,
+    load_doc_links: SurfaceCheck,
+    index_rows: SurfaceCheck,
+    probe: SurfaceCheck,
+    partition_targets: SurfaceCheck,
+    release_row_index: unsafe extern "C" fn(*mut SurfacePlan),
+    query_dependents: unsafe extern "C" fn(*mut SurfacePlan, bool) -> bool,
+    release_targets: unsafe extern "C" fn(*mut SurfacePlan),
+    deleted_doc_scope_changed: unsafe extern "C" fn(*const SurfacePlan) -> bool,
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_closure_probe_surfaces_and_dependents(
+    state: *mut SurfacePlan,
+    ops: &SurfaceOps,
+) -> *const c_char {
+    // SAFETY: the native caller owns state and all scratch storage. Each
+    // operation uses that same state, and reasons outlive scratch cleanup.
+    unsafe {
+        let decline = (|| {
+            for check in [
+                ops.load_stored,
+                ops.load_doc_links,
+                ops.index_rows,
+                ops.probe,
+                ops.partition_targets,
+            ] {
+                let reason = check(state);
+                if !reason.is_null() {
+                    return reason;
+                }
+            }
+            std::ptr::null()
+        })();
+        (ops.release_row_index)(state);
+
+        // A failed query takes precedence over a deleted file's scope change.
+        let decline = if decline.is_null()
+            && (!(ops.query_dependents)(state, false)
+                || !(ops.query_dependents)(state, true))
+        {
+            c"dependent_query_failed".as_ptr()
+        } else {
+            decline
+        };
+        (ops.release_targets)(state);
+
+        if decline.is_null() && (ops.deleted_doc_scope_changed)(state) {
+            c"doc_scope_changed".as_ptr()
+        } else {
+            decline
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Trace {
+        fail_query: Option<bool>,
+        operations: Vec<&'static str>,
+    }
+
+    unsafe extern "C" fn pass(_: *mut SurfacePlan) -> *const c_char {
+        std::ptr::null()
+    }
+
+    unsafe extern "C" fn release_index(state: *mut SurfacePlan) {
+        // SAFETY: the test lends its live trace through each callback.
+        unsafe { (*state.cast::<Trace>()).operations.push("release_index") }
+    }
+
+    unsafe extern "C" fn query(
+        state: *mut SurfacePlan,
+        body_only: bool,
+    ) -> bool {
+        // SAFETY: the test lends its live trace through each callback.
+        let trace = unsafe { &mut *state.cast::<Trace>() };
+        trace
+            .operations
+            .push(if body_only { "body" } else { "surface" });
+        trace.fail_query != Some(body_only)
+    }
+
+    unsafe extern "C" fn release_targets(state: *mut SurfacePlan) {
+        // SAFETY: the test lends its live trace through each callback.
+        unsafe { (*state.cast::<Trace>()).operations.push("release_targets") }
+    }
+
+    unsafe extern "C" fn deleted_scope_changed(
+        state: *const SurfacePlan,
+    ) -> bool {
+        // SAFETY: the test lends its live trace through each callback.
+        unsafe {
+            (*state.cast::<Trace>()).operations.last()
+                == Some(&"release_targets")
+        }
+    }
+
+    #[test]
+    fn dependent_queries_precede_deleted_scope_decline() {
+        let ops = SurfaceOps {
+            load_stored: pass,
+            load_doc_links: pass,
+            index_rows: pass,
+            probe: pass,
+            partition_targets: pass,
+            release_row_index: release_index,
+            query_dependents: query,
+            release_targets,
+            deleted_doc_scope_changed: deleted_scope_changed,
+        };
+        for fail_query in [Some(false), Some(true), None] {
+            let mut trace = Trace {
+                fail_query,
+                operations: Vec::new(),
+            };
+            // SAFETY: the trace and callback table stay live for the call.
+            let decline = unsafe {
+                mori_closure_probe_surfaces_and_dependents(
+                    (&raw mut trace).cast(),
+                    &ops,
+                )
+            };
+            let expected = if fail_query.is_some() {
+                c"dependent_query_failed"
+            } else {
+                c"doc_scope_changed"
+            };
+            // SAFETY: all expected declines return static, terminated reasons.
+            assert!(!decline.is_null());
+            assert_eq!(unsafe { CStr::from_ptr(decline) }, expected);
+            if fail_query == Some(false) {
+                assert_eq!(
+                    trace.operations,
+                    ["release_index", "surface", "release_targets"]
+                );
+            } else {
+                assert_eq!(
+                    trace.operations,
+                    ["release_index", "surface", "body", "release_targets"]
+                );
+            }
+        }
+    }
+}

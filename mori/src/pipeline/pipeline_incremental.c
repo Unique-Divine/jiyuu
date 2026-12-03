@@ -3417,7 +3417,199 @@ static const char *closure_plan_check_env_join(closure_plan_run_t *run) {
                                    run->n_deleted);
 }
 
-static const char *closure_plan_probe_surfaces_and_dependents(closure_plan_run_t *run) {
+typedef struct {
+    closure_plan_run_t *run;
+    CBMHashTable *rows_by_path;
+    const char **dep_targets;
+    const char **body_targets;
+    int dep_target_count;
+    int body_target_count;
+    bool gone_scope_changed;
+} closure_surface_plan_t;
+
+typedef const char *(*closure_surface_check_fn)(closure_surface_plan_t *);
+
+typedef struct {
+    closure_surface_check_fn load_stored;
+    closure_surface_check_fn load_doc_links;
+    closure_surface_check_fn index_rows;
+    closure_surface_check_fn probe;
+    closure_surface_check_fn partition_targets;
+    void (*release_row_index)(closure_surface_plan_t *);
+    bool (*query_dependents)(closure_surface_plan_t *, bool);
+    void (*release_targets)(closure_surface_plan_t *);
+    bool (*deleted_doc_scope_changed)(const closure_surface_plan_t *);
+} closure_surface_ops_t;
+
+extern const char *mori_closure_probe_surfaces_and_dependents(closure_surface_plan_t *state,
+                                                              const closure_surface_ops_t *ops);
+
+static const char *closure_surface_load_stored(closure_surface_plan_t *state) {
+    closure_plan_run_t *run = state->run;
+    /* Missing stored surfaces fail closed. */
+    if (cbm_store_get_lsp_surfaces(run->store, run->project, &run->plan->stored_rows,
+                                   &run->plan->stored_count) != CBM_STORE_OK ||
+        run->plan->stored_count == 0) {
+        return "no_surface_rows";
+    }
+    return NULL;
+}
+
+static const char *closure_surface_load_doc_links(closure_surface_plan_t *state) {
+    closure_plan_run_t *run = state->run;
+    /* The previous doc_link_unresolved rows: carried forward by the repair.
+     * A generation without them, or one whose doc-link layer failed, cannot
+     * be repaired file by file. */
+    bool doc_present = false;
+    if (cbm_store_doc_links_get(run->store, run->project, &run->plan->doc_rows,
+                                &run->plan->doc_row_count, &doc_present) != CBM_STORE_OK) {
+        return "doc_links_read_failed";
+    }
+    if (!doc_present) {
+        return "doc_links_missing";
+    }
+    for (int i = 0; i < run->plan->doc_row_count; i++) {
+        if (!run->plan->doc_rows[i].rel_path || !run->plan->doc_rows[i].rel_path[0]) {
+            return "doc_links_error";
+        }
+    }
+    return NULL;
+}
+
+static const char *closure_surface_index_rows(closure_surface_plan_t *state) {
+    closure_plan_run_t *run = state->run;
+    state->rows_by_path = cbm_ht_create((size_t)run->plan->stored_count * PAIR_LEN);
+    if (!state->rows_by_path) {
+        return "alloc";
+    }
+    for (int i = 0; i < run->plan->stored_count; i++) {
+        cbm_ht_set(state->rows_by_path, run->plan->stored_rows[i].rel_path,
+                   &run->plan->stored_rows[i]);
+    }
+    return NULL;
+}
+
+static const char *closure_surface_probe(closure_surface_plan_t *state) {
+    closure_plan_run_t *run = state->run;
+    run->probe_files = (cbm_file_info_t *)calloc((size_t)(run->n_changed ? run->n_changed : 1),
+                                                 sizeof(cbm_file_info_t));
+    if (!run->probe_files) {
+        return "alloc";
+    }
+    for (int i = 0; i < run->n_changed; i++) {
+        cbm_file_info_t *info = cbm_ht_get(run->files_by_path, run->changed_paths[i]);
+        if (!info) {
+            return "changed_not_discovered";
+        }
+        run->probe_files[i] = *info;
+    }
+    int probe_rc = run->n_changed > 0
+                       ? closure_probe_surfaces(run->pipeline, run->project, run->probe_files,
+                                                run->n_changed, &run->probe_rows, &run->probe_count)
+                       : 0;
+    if (probe_rc != 0) {
+        if (probe_rc == CBM_PIPELINE_ABORT_PRESERVE_DB) {
+            run->plan->fatal_rc = probe_rc;
+        }
+        return "probe_failed";
+    }
+    return NULL;
+}
+
+static const char *closure_surface_partition_targets(closure_surface_plan_t *state) {
+    closure_plan_run_t *run = state->run;
+    /* Validate Python namespace metadata before any hash cutoff or dependent
+     * query. Python changes require a full rebuild; other surface changes and
+     * deletions seed the dependent query. */
+    /* dep_targets, then the body-edited files (body_targets) in the same block */
+    state->dep_targets = (const char **)calloc(
+        (size_t)(run->n_changed + run->n_deleted + run->n_changed), sizeof(char *));
+    if (!state->dep_targets) {
+        return "alloc";
+    }
+    state->body_targets = state->dep_targets + run->n_changed + run->n_deleted;
+    const char *why = NULL;
+    for (int i = 0; i < run->n_changed && !why; i++) {
+        const cbm_lsp_surface_row_t *stored_row =
+            cbm_ht_get(state->rows_by_path, run->changed_paths[i]);
+        const cbm_lsp_surface_row_t *fresh_row = NULL;
+        for (int j = 0; j < run->probe_count; j++) {
+            if (strcmp(run->probe_rows[j].rel_path, run->changed_paths[i]) == 0) {
+                fresh_row = &run->probe_rows[j];
+                break;
+            }
+        }
+        if (!stored_row || !fresh_row) {
+            why = "missing_surface_row";
+            break;
+        }
+        why = closure_python_namespace_decline(stored_row->defs_json, fresh_row->defs_json);
+        if (why) {
+            break;
+        }
+        if (strcmp(stored_row->surface_sha, fresh_row->surface_sha) == 0) {
+            /* body edit: the file re-resolves, and of the others only the
+             * documents bound to its lines (below) */
+            state->body_targets[state->body_target_count++] = run->changed_paths[i];
+            continue;
+        }
+        bool added = false;
+        if (surface_added_names(stored_row->defs_json, fresh_row->defs_json, &added) != 0 ||
+            added) {
+            why = "added_definition_names";
+        } else if (!doc_scope_repairable(stored_row->defs_json, fresh_row->defs_json,
+                                         run->removed_names)) {
+            why = "doc_scope_changed";
+        } else {
+            run->n_surface_changed++;
+            state->dep_targets[state->dep_target_count++] = run->changed_paths[i];
+        }
+    }
+    /* A deleted file takes its declarations along. */
+    for (int i = 0; i < run->n_deleted && !why; i++) {
+        const cbm_lsp_surface_row_t *gone =
+            cbm_ht_get(state->rows_by_path, run->changed_paths[run->n_changed + i]);
+        why = closure_python_namespace_decline(gone ? gone->defs_json : NULL, NULL);
+        if (why) {
+            break;
+        }
+        state->dep_targets[state->dep_target_count++] = run->changed_paths[run->n_changed + i];
+        if (gone && !doc_scope_repairable(gone->defs_json, NULL, run->removed_names)) {
+            state->gone_scope_changed = true;
+        }
+    }
+    return why;
+}
+
+static void closure_surface_release_row_index(closure_surface_plan_t *state) {
+    cbm_ht_free(state->rows_by_path);
+}
+
+static bool closure_surface_query_dependents(closure_surface_plan_t *state, bool body_only) {
+    closure_plan_run_t *run = state->run;
+    /* A body edit can move line-bound documents without changing its names. */
+    if (body_only) {
+        return state->body_target_count == 0 ||
+               cbm_store_get_dependent_files(run->store, run->project, state->body_targets,
+                                             state->body_target_count, &run->line_docs,
+                                             &run->line_doc_count) == CBM_STORE_OK;
+    }
+    return state->dep_target_count == 0 ||
+           cbm_store_get_dependent_files(run->store, run->project, state->dep_targets,
+                                         state->dep_target_count, &run->dependents,
+                                         &run->dependent_count) == CBM_STORE_OK;
+}
+
+static void closure_surface_release_targets(closure_surface_plan_t *state) {
+    free(state->dep_targets);
+}
+
+static bool closure_surface_deleted_doc_scope_changed(const closure_surface_plan_t *state) {
+    return state->gone_scope_changed;
+}
+
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+static const char *closure_plan_probe_surfaces_and_dependents_c(closure_plan_run_t *run) {
     /* Load the previous generation's surfaces and probe the changed files'
      * fresh ones. Missing rows fail closed. */
     if (cbm_store_get_lsp_surfaces(run->store, run->project, &run->plan->stored_rows,
@@ -3566,6 +3758,30 @@ static const char *closure_plan_probe_surfaces_and_dependents(closure_plan_run_t
         return "doc_scope_changed";
     }
     return NULL;
+}
+#endif
+
+static const char *closure_plan_probe_surfaces_and_dependents(closure_plan_run_t *run) {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    if (getenv("CBM_TEST_CLOSURE_PLAN_SURFACES_C")) {
+        cbm_log_info("incremental.closure_surface_plan", "implementation", "c");
+        return closure_plan_probe_surfaces_and_dependents_c(run);
+    }
+    cbm_log_info("incremental.closure_surface_plan", "implementation", "rust");
+#endif
+    static const closure_surface_ops_t ops = {
+        .load_stored = closure_surface_load_stored,
+        .load_doc_links = closure_surface_load_doc_links,
+        .index_rows = closure_surface_index_rows,
+        .probe = closure_surface_probe,
+        .partition_targets = closure_surface_partition_targets,
+        .release_row_index = closure_surface_release_row_index,
+        .query_dependents = closure_surface_query_dependents,
+        .release_targets = closure_surface_release_targets,
+        .deleted_doc_scope_changed = closure_surface_deleted_doc_scope_changed,
+    };
+    closure_surface_plan_t state = {.run = run};
+    return mori_closure_probe_surfaces_and_dependents(&state, &ops);
 }
 
 static const char *closure_plan_check_ansible_dependents(closure_plan_run_t *run) {
