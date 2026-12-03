@@ -8775,7 +8775,7 @@ static void capture_rebuild_step(void *userdata, char step, int result) {
     }
 }
 
-static int check_closure_rebuild_fault(bool reference, char fault, const char *expected) {
+static int check_closure_rebuild_fault(char fault, const char *expected) {
     char repo[] = "/tmp/cbm_closure_rebuild_fault_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(repo));
     char db[512], generation[128], repaired_generation[128];
@@ -8804,7 +8804,7 @@ static int check_closure_rebuild_fault(bool reference, char fault, const char *e
     size_t before_len = 0, after_len = 0;
     unsigned char *before = read_file_bytes(db, &before_len);
     closure_rebuild_trace_t failed = {0};
-    cbm_pipeline_incremental_test_rebuild_once(reference, fault, capture_rebuild_step, &failed);
+    cbm_pipeline_incremental_test_rebuild_once(fault, capture_rebuild_step, &failed);
     /* Observe the closure result before the public entry can fall back to a full build. */
     int faulted = incremental_entry_fixture_run(p, db, files, count, false);
     cbm_incremental_route_t fault_route = cbm_pipeline_incremental_test_last_route();
@@ -8822,7 +8822,7 @@ static int check_closure_rebuild_fault(bool reference, char fault, const char *e
     p = cbm_pipeline_new(repo, db, CBM_MODE_FULL);
     ASSERT_NOT_NULL(p);
     closure_rebuild_trace_t retry = {0};
-    cbm_pipeline_incremental_test_rebuild_once(reference, 0, capture_rebuild_step, &retry);
+    cbm_pipeline_incremental_test_rebuild_once(0, capture_rebuild_step, &retry);
     int retry_rc = incremental_entry_fixture_run(p, db, files, count, false);
     cbm_incremental_route_t retry_route = cbm_pipeline_incremental_test_last_route();
     cbm_pipeline_incremental_test_reset_faults();
@@ -8862,13 +8862,11 @@ static int check_closure_rebuild_fault(bool reference, char fault, const char *e
 }
 
 TEST(pipeline_closure_rebuild_k8s_failure_preserves_db) {
-    ASSERT_EQ(check_closure_rebuild_fault(true, 'K', "EKTF"), 0);
-    return check_closure_rebuild_fault(false, 'K', "EKTF");
+    return check_closure_rebuild_fault('K', "EKTF");
 }
 
 TEST(pipeline_closure_rebuild_cancel_before_postpasses) {
-    ASSERT_EQ(check_closure_rebuild_fault(true, 'C', "EKCTF"), 0);
-    return check_closure_rebuild_fault(false, 'C', "EKCTF");
+    return check_closure_rebuild_fault('C', "EKCTF");
 }
 
 TEST(pipeline_incremental_entry_preserves_early_failure_statuses) {
