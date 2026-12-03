@@ -744,6 +744,87 @@ TEST(pipeline_frozen_final_reconciliation_and_explicit_override) {
     PASS();
 }
 
+typedef struct {
+    pf_fixture_t *mutate;
+    char trace[12];
+    size_t count;
+    bool changed;
+} pf_final_manifest_t;
+
+static void pf_change_source_before_inner_manifest(void *userdata) {
+    pf_final_manifest_t *probe = userdata;
+    probe->changed = pf_source_write(
+        probe->mutate, "ordinary.c",
+        "void sink(void) {}\nvoid ordinary(void) { sink(); }\nvoid after_manifest(void) {}\n");
+}
+
+static void pf_observe_inner_manifest(void *userdata, char step) {
+    pf_final_manifest_t *probe = userdata;
+    if (probe->count < sizeof(probe->trace) - 1) {
+        probe->trace[probe->count] = step;
+    }
+    probe->count++;
+    if (step == 'H' && probe->mutate) {
+        cbm_pipeline_incremental_test_before_final_manifest_once(
+            pf_change_source_before_inner_manifest, probe);
+    }
+}
+
+TEST(pipeline_frozen_inner_final_manifest_rejects_mutation) {
+    ASSERT_EQ(pf_init_status, 0);
+    pf_fixture_t f = {0};
+    bool setup = pf_open(&f) && pf_real_control(&f);
+    cbm_pipeline_frozen_t *owner = NULL;
+    bool ready = setup && pf_create(&f, "{}", NULL, &owner) == CBM_PIPELINE_FROZEN_OK && owner;
+    pf_final_manifest_t fault = {.mutate = &f};
+    cbm_pipeline_test_final_manifest_observe_once(pf_observe_inner_manifest, &fault);
+    cbm_pipeline_frozen_status_t status =
+        ready ? cbm_pipeline_frozen_build(owner) : CBM_PIPELINE_FROZEN_INVALID;
+    cbm_pipeline_test_final_manifest_observe_once(NULL, NULL);
+    cbm_pipeline_incremental_test_reset_faults();
+    bool preserved = ready && !cbm_pipeline_frozen_candidate_path(owner) && pf_absent(f.db) &&
+                     pf_directory_only(f.destination, NULL) && pf_files_equal(f.control, f.saved);
+    cbm_pipeline_frozen_free(owner);
+
+    owner = NULL;
+    bool retry_ready =
+        preserved && pf_create(&f, "{}", NULL, &owner) == CBM_PIPELINE_FROZEN_OK && owner;
+    pf_final_manifest_t retry = {0};
+    cbm_pipeline_test_final_manifest_observe_once(pf_observe_inner_manifest, &retry);
+    cbm_pipeline_frozen_status_t retried =
+        retry_ready ? cbm_pipeline_frozen_build(owner) : CBM_PIPELINE_FROZEN_INVALID;
+    cbm_pipeline_test_final_manifest_observe_once(NULL, NULL);
+    bool candidate = retried == CBM_PIPELINE_FROZEN_OK &&
+                     pf_text(cbm_pipeline_frozen_candidate_path(owner), f.db) &&
+                     pf_directory_only(f.destination, "candidate.db") && pf_ordinary_graph(f.db);
+    cbm_store_t *store = candidate ? cbm_store_open_path_query(f.db) : NULL;
+    cbm_node_t added = {0};
+    bool new_node = store && pf_node(store, PF_PROJECT ".ordinary.after_manifest", "after_manifest",
+                                     "ordinary.c", NULL, &added);
+    cbm_node_free_fields(&added);
+    if (store) {
+        cbm_store_close(store);
+    }
+    bool control = setup && pf_files_equal(f.control, f.saved);
+    cbm_pipeline_frozen_free(owner);
+    bool cleanup = pf_close(&f);
+
+    ASSERT_TRUE(setup);
+    ASSERT_TRUE(ready);
+    ASSERT_TRUE(fault.changed);
+    ASSERT_EQ(status, CBM_PIPELINE_FROZEN_INPUT_CHANGED);
+    ASSERT_STR_EQ(fault.trace, "HBFMLR");
+    ASSERT_TRUE(preserved);
+    ASSERT_TRUE(retry_ready);
+    ASSERT_EQ(retried, CBM_PIPELINE_FROZEN_OK);
+    ASSERT_STR_EQ(retry.trace, "HBFDW");
+    ASSERT_TRUE(candidate);
+    ASSERT_TRUE(new_node);
+    ASSERT_TRUE(control);
+    ASSERT_TRUE(cleanup);
+    PASS();
+}
+
 static bool pf_sidecar_refusal(pf_fixture_t *f, const char *suffix) {
     char path[1100];
     int n = snprintf(path, sizeof(path), "%s%s", f->db, suffix);
@@ -1738,6 +1819,7 @@ SUITE(pipeline_frozen) {
     RUN_TEST(pipeline_frozen_config_snapshot_contract);
     RUN_TEST(pipeline_frozen_detached_graph_and_owned_context);
     RUN_TEST(pipeline_frozen_final_reconciliation_and_explicit_override);
+    RUN_TEST(pipeline_frozen_inner_final_manifest_rejects_mutation);
     RUN_TEST(pipeline_frozen_preserves_artifacts_and_destination_namespace);
     RUN_TEST(pipeline_frozen_cancel_rename_and_busy_retry);
     RUN_TEST(pipeline_frozen_actual_serial_dispatch_and_history_skip);
