@@ -3349,6 +3349,39 @@ TEST(ktlsp_for_statement_regression) {
     PASS();
 }
 
+TEST(ktlsp_for_variable_shadows_callable_alias) {
+    const char *source = "fun outside() {}\n"
+                         "fun walk(callbacks: List<() -> Unit>) {\n"
+                         "    val x = ::outside\n"
+                         "    for (x in callbacks) { x() }\n"
+                         "    x()\n"
+                         "}\n";
+    CBMFileResult *result = extract_kotlin(source);
+    ASSERT_NOT_NULL(result);
+    ASSERT_FALSE(result->has_error);
+    const char *after_loop = strstr(source, "    x()\n");
+    ASSERT_NOT_NULL(after_loop);
+    after_loop += sizeof("    ") - 1;
+    int outside_invocations = 0;
+    for (int i = 0; i < result->resolved_calls.count; i++) {
+        const CBMResolvedCall *call = &result->resolved_calls.items[i];
+        if (call->kind != CBM_RESOLVED_INVOCATION || !call->callee_qn ||
+            !strstr(call->callee_qn, ".outside")) {
+            continue;
+        }
+        ASSERT_NOT_NULL(call->caller_qn);
+        ASSERT_NOT_NULL(strstr(call->caller_qn, ".walk"));
+        ASSERT_STR_EQ("lsp_callable_alias", call->strategy);
+        ASSERT_EQ(CBM_SOURCE_ORIGIN_RAW, call->source_origin);
+        ASSERT_EQ((uint32_t)(after_loop - source), call->site_start_byte);
+        ASSERT_EQ((uint32_t)(after_loop - source + sizeof("x()") - 1), call->site_end_byte);
+        outside_invocations++;
+    }
+    cbm_free_result(result);
+    ASSERT_EQ(1, outside_invocations);
+    PASS();
+}
+
 TEST(ktlsp_lambda_walk_regression) {
     const struct {
         const char *lambda;
@@ -5604,6 +5637,7 @@ SUITE(kotlin_lsp) {
     RUN_TEST(ktlsp_trailing_lambda_calls_regression);
     RUN_TEST(ktlsp_lambda_walk_regression);
     RUN_TEST(ktlsp_for_statement_regression);
+    RUN_TEST(ktlsp_for_variable_shadows_callable_alias);
     RUN_TEST(ktlsp_when_smart_cast_regression);
     RUN_TEST(ktlsp_if_smart_cast_regression);
     RUN_TEST(ktlsp_assignment_alias_regression);
