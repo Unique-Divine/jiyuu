@@ -186,20 +186,26 @@ TEST(scope_callable_shadow_keeps_row_identity_after_index_promotion) {
     ASSERT(cbm_scope_lookup_binding(leaf, callback_name) == shadow);
     ASSERT_NULL(cbm_scope_lookup_callable(leaf, callback_name));
 
-    char names[CBM_SCOPE_CHUNK_BINDINGS][16];
-    for (int i = 0; i < CBM_SCOPE_CHUNK_BINDINGS; i++) {
+    char names[CBM_SCOPE_CHUNK_BINDINGS - 1][16];
+    for (int i = 0; i < CBM_SCOPE_CHUNK_BINDINGS - 1; i++) {
         snprintf(names[i], sizeof(names[i]), "filler%d", i);
         ASSERT_TRUE(cbm_scope_bind_checked(child, names[i], unknown));
     }
+    ASSERT_EQ(child->binding_count, CBM_SCOPE_CHUNK_BINDINGS);
+    ASSERT_NULL(child->index.slots);
+    ASSERT_TRUE(cbm_scope_bind_checked(child, "spill", unknown));
+    ASSERT_EQ(child->binding_count, CBM_SCOPE_CHUNK_BINDINGS + 1);
     ASSERT_NOT_NULL(child->index.slots);
     ASSERT(cbm_scope_lookup_binding(leaf, callback_name) == shadow);
     ASSERT_NULL(cbm_scope_lookup_callable(leaf, callback_name));
 
     ASSERT_TRUE(cbm_scope_update_callable(leaf, callback_name, "pkg.child"));
     ASSERT_STR_EQ(shadow->callable_qn, "pkg.child");
+    ASSERT_STR_EQ(cbm_scope_lookup_callable(leaf, callback_name), "pkg.child");
     ASSERT_TRUE(cbm_scope_update_callable(leaf, callback_name, NULL));
     ASSERT(cbm_scope_lookup_binding(leaf, callback_name) == shadow);
     ASSERT_NULL(shadow->callable_qn);
+    ASSERT_NULL(cbm_scope_lookup_callable(leaf, callback_name));
     ASSERT(shadow->type == unknown);
     ASSERT_NULL(cbm_scope_lookup_local(leaf, callback_name));
     ASSERT_STR_EQ(cbm_scope_lookup_callable(root, "callback"), "pkg.parent");
