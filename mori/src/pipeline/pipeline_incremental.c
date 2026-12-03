@@ -120,7 +120,6 @@ void cbm_pipeline_incremental_test_rebuild_once(char fault,
 }
 
 typedef struct {
-    bool reference;
     cbm_pipeline_test_patch_step_fn observe;
     void *userdata;
 } incr_test_patch_t;
@@ -128,10 +127,9 @@ typedef struct {
 static atomic_bool g_incr_test_patch_pending;
 static incr_test_patch_t g_incr_test_patch;
 
-void cbm_pipeline_incremental_test_patch_once(bool reference,
-                                              cbm_pipeline_test_patch_step_fn observe,
+void cbm_pipeline_incremental_test_patch_once(cbm_pipeline_test_patch_step_fn observe,
                                               void *userdata) {
-    g_incr_test_patch = (incr_test_patch_t){reference, observe, userdata};
+    g_incr_test_patch = (incr_test_patch_t){observe, userdata};
     atomic_store(&g_incr_test_patch_pending, true);
 }
 
@@ -4536,25 +4534,6 @@ static int closure_patch_importance(void *data) {
 }
 
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-static bool closure_patch_c(void *run, const closure_patch_ops_t *ops) {
-    if (ops->image_guard(run) != 0 || ops->doc_merge(run) != 0) {
-        return false;
-    }
-    if (ops->clear_build_edges(run) < 0 || ops->clear_env_edges(run) < 0) {
-        return false;
-    }
-    if (ops->patch_graph(run) != 0) {
-        return false;
-    }
-    if (ops->prune_process(run) < 0 || ops->prune_image(run) < 0 || ops->prune_route(run) < 0) {
-        return false;
-    }
-    if (ops->complexity(run) != 0 || ops->importance(run) != 0) {
-        return false;
-    }
-    return true;
-}
-
 typedef struct {
     char fault;
     int status;
@@ -4589,8 +4568,7 @@ TRACE_PATCH(complexity, 'C')
 TRACE_PATCH(importance, 'S')
 #undef TRACE_PATCH
 
-bool cbm_pipeline_incremental_test_patch_trace(bool reference, char fault, int status,
-                                               char trace[11]) {
+bool cbm_pipeline_incremental_test_patch_trace(char fault, int status, char trace[11]) {
     static const closure_patch_ops_t ops = {
         .image_guard = trace_patch_image_guard,
         .doc_merge = trace_patch_doc_merge,
@@ -4605,7 +4583,7 @@ bool cbm_pipeline_incremental_test_patch_trace(bool reference, char fault, int s
     };
     memset(trace, 0, 11);
     closure_patch_trace_t run = {.fault = fault, .status = status, .trace = trace};
-    return reference ? closure_patch_c(&run, &ops) : mori_closure_patch(&run, &ops);
+    return mori_closure_patch(&run, &ops);
 }
 #endif
 
@@ -4625,9 +4603,6 @@ static bool closure_execute_patch(closure_run_t *run) {
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
     if (atomic_exchange(&g_incr_test_patch_pending, false)) {
         run->test_patch = g_incr_test_patch;
-    }
-    if (run->test_patch.reference) {
-        return closure_patch_c(run, &ops);
     }
 #endif
     return mori_closure_patch(run, &ops);

@@ -8871,11 +8871,9 @@ TEST(pipeline_closure_rebuild_cancel_before_postpasses) {
 
 TEST(pipeline_closure_patch_callback_order) {
     static const char order[] = "IDBEAPMRCS";
-    char c_trace[sizeof(order)], rust_trace[sizeof(order)];
-    ASSERT_TRUE(cbm_pipeline_incremental_test_patch_trace(true, 0, 0, c_trace));
-    ASSERT_TRUE(cbm_pipeline_incremental_test_patch_trace(false, 0, 0, rust_trace));
-    ASSERT_STR_EQ(c_trace, order);
-    ASSERT_STR_EQ(rust_trace, order);
+    char trace[sizeof(order)];
+    ASSERT_TRUE(cbm_pipeline_incremental_test_patch_trace(0, 0, trace));
+    ASSERT_STR_EQ(trace, order);
     const int statuses[] = {-1, 1};
     for (size_t i = 0; i < strlen(order); i++) {
         for (size_t j = 0; j < sizeof(statuses) / sizeof(statuses[0]); j++) {
@@ -8886,13 +8884,9 @@ TEST(pipeline_closure_patch_callback_order) {
             bool expected_ok = status > 0 && accepts_count;
             snprintf(expected, sizeof(expected), "%.*s",
                      expected_ok ? (int)strlen(order) : (int)prefix, order);
-            bool c_ok = cbm_pipeline_incremental_test_patch_trace(true, order[i], status, c_trace);
-            bool rust_ok =
-                cbm_pipeline_incremental_test_patch_trace(false, order[i], status, rust_trace);
-            ASSERT_EQ(c_ok, expected_ok);
-            ASSERT_EQ(rust_ok, c_ok);
-            ASSERT_STR_EQ(c_trace, expected);
-            ASSERT_STR_EQ(rust_trace, c_trace);
+            bool ok = cbm_pipeline_incremental_test_patch_trace(order[i], status, trace);
+            ASSERT_EQ(ok, expected_ok);
+            ASSERT_STR_EQ(trace, expected);
         }
     }
     PASS();
@@ -8998,7 +8992,7 @@ static void record_patch_publication(void *userdata) {
     fault->publications++;
 }
 
-static int check_closure_patch_relink_failure(bool reference) {
+TEST(pipeline_closure_patch_relink_failure_rolls_back_stage) {
     char repo[] = "/tmp/cbm_closure_patch_fault_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(repo));
     char db[512], generation[128], repaired_generation[128];
@@ -9034,7 +9028,7 @@ static int check_closure_patch_relink_failure(bool reference) {
     size_t before_len = 0, after_len = 0;
     unsigned char *before = read_file_bytes(db, &before_len);
     closure_patch_fault_t fault = {.arm_trigger = true};
-    cbm_pipeline_incremental_test_patch_once(reference, capture_patch_fault, &fault);
+    cbm_pipeline_incremental_test_patch_once(capture_patch_fault, &fault);
     cbm_pipeline_incremental_test_before_final_manifest_once(record_patch_publication, &fault);
     int faulted = incremental_entry_fixture_run(p, db, files, count, false);
     cbm_incremental_route_t fault_route = cbm_pipeline_incremental_test_last_route();
@@ -9050,7 +9044,7 @@ static int check_closure_patch_relink_failure(bool reference) {
     p = cbm_pipeline_new(repo, db, CBM_MODE_FULL);
     ASSERT_NOT_NULL(p);
     closure_patch_fault_t retry = {0};
-    cbm_pipeline_incremental_test_patch_once(reference, capture_patch_fault, &retry);
+    cbm_pipeline_incremental_test_patch_once(capture_patch_fault, &retry);
     cbm_pipeline_incremental_test_before_final_manifest_once(record_patch_publication, &retry);
     int retry_rc = incremental_entry_fixture_run(p, db, files, count, false);
     cbm_incremental_route_t retry_route = cbm_pipeline_incremental_test_last_route();
@@ -9102,11 +9096,6 @@ static int check_closure_patch_relink_failure(bool reference) {
     ASSERT_TRUE(strcmp(generation, repaired_generation) != 0);
     ASSERT_EQ(retry_stages, 0);
     PASS();
-}
-
-TEST(pipeline_closure_patch_relink_failure_rolls_back_stage) {
-    ASSERT_EQ(check_closure_patch_relink_failure(true), 0);
-    return check_closure_patch_relink_failure(false);
 }
 
 TEST(pipeline_incremental_entry_preserves_early_failure_statuses) {
