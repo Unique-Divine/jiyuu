@@ -5963,8 +5963,7 @@ static cbm_pipeline_frozen_status_t frozen_check_directories(cbm_pipeline_frozen
     return frozen_absent_destination(p->db_path);
 }
 
-static cbm_pipeline_frozen_status_t frozen_diagnostic_status(const cbm_pipeline_t *p) {
-    unsigned flags = p->frozen->diagnostic_flags;
+static cbm_pipeline_frozen_status_t frozen_diagnostic_status(unsigned flags) {
     if (flags & CBM_PIPELINE_FROZEN_DIAGNOSTIC_OOM)
         return CBM_PIPELINE_FROZEN_OOM;
     unsigned recorded = (unsigned)CBM_PIPELINE_FROZEN_PARSE_GAP |
@@ -5972,18 +5971,44 @@ static cbm_pipeline_frozen_status_t frozen_diagnostic_status(const cbm_pipeline_
     return (flags & ~recorded) ? CBM_PIPELINE_FROZEN_PIPELINE_ERROR : CBM_PIPELINE_FROZEN_OK;
 }
 
-static cbm_pipeline_frozen_status_t frozen_run_status(cbm_pipeline_t *p, int rc) {
-    if (p->frozen->failure == CBM_PIPELINE_FROZEN_IO)
+static cbm_pipeline_frozen_status_t frozen_stage_status_c(const void *run, int rc,
+                                                          const cbm_frozen_outcome_ops_t *ops) {
+    if (ops->failure(run) == CBM_PIPELINE_FROZEN_IO)
         return CBM_PIPELINE_FROZEN_IO;
-    if (check_cancel(p))
+    if (ops->cancelled(run))
         return CBM_PIPELINE_FROZEN_CANCELLED;
-    if (p->frozen->failure != CBM_PIPELINE_FROZEN_OK)
-        return p->frozen->failure;
+    int failure = ops->failure(run);
+    if (failure != CBM_PIPELINE_FROZEN_OK)
+        return failure;
     if (rc == CBM_PIPELINE_RESOURCE_LIMIT || rc == CBM_PIPELINE_ABORT_OVER_BUDGET)
         return CBM_PIPELINE_FROZEN_LIMIT;
     if (rc == CBM_PIPELINE_PERSIST_FAILED)
         return CBM_PIPELINE_FROZEN_IO;
-    return rc == 0 ? frozen_diagnostic_status(p) : CBM_PIPELINE_FROZEN_PIPELINE_ERROR;
+    return rc == 0 ? frozen_diagnostic_status(ops->diagnostic_flags(run))
+                   : CBM_PIPELINE_FROZEN_PIPELINE_ERROR;
+}
+
+static int frozen_stored_failure(const void *run) {
+    const cbm_pipeline_t *p = run;
+    return p->frozen->failure;
+}
+
+static bool frozen_stage_cancelled(const void *run) {
+    return check_cancel(run) != 0;
+}
+
+static unsigned frozen_stored_diagnostic_flags(const void *run) {
+    const cbm_pipeline_t *p = run;
+    return p->frozen->diagnostic_flags;
+}
+
+static cbm_pipeline_frozen_status_t frozen_run_status(cbm_pipeline_t *p, int rc) {
+    static const cbm_frozen_outcome_ops_t ops = {
+        .failure = frozen_stored_failure,
+        .cancelled = frozen_stage_cancelled,
+        .diagnostic_flags = frozen_stored_diagnostic_flags,
+    };
+    return frozen_stage_status_c(p, rc, &ops);
 }
 
 static cbm_pipeline_frozen_status_t frozen_run_stage(cbm_pipeline_t *p, const char *stage) {
@@ -6008,14 +6033,12 @@ static cbm_pipeline_frozen_status_t frozen_run_stage(cbm_pipeline_t *p, const ch
     return frozen_run_status(p, rc);
 }
 
-static cbm_pipeline_frozen_status_t frozen_reconcile(cbm_pipeline_t *p) {
-    cbm_file_hash_t *fresh = NULL;
-    int count = 0;
-    int rc = cbm_pipeline_build_fresh_semantic_manifest(p, p->project_name, &fresh, &count);
-    bool equal = rc == 0 && cbm_pipeline_frozen_manifests_equal(
-                                p, p->frozen->baseline, p->frozen->baseline_count, fresh, count);
-    cbm_pipeline_free_semantic_manifest(fresh, count);
-    if (check_cancel(p))
+static cbm_pipeline_frozen_status_t frozen_reconcile_c(void *run,
+                                                       const cbm_frozen_reconcile_ops_t *ops) {
+    int rc = ops->build(run);
+    bool equal = rc == 0 && ops->equal(run);
+    ops->release(run);
+    if (ops->cancelled(run))
         return CBM_PIPELINE_FROZEN_CANCELLED;
     if (rc == CBM_DISCOVER_LIMIT_EXCEEDED)
         return CBM_PIPELINE_FROZEN_LIMIT;
@@ -6023,6 +6046,57 @@ static cbm_pipeline_frozen_status_t frozen_reconcile(cbm_pipeline_t *p) {
         return CBM_PIPELINE_FROZEN_IO;
     return equal ? CBM_PIPELINE_FROZEN_OK : CBM_PIPELINE_FROZEN_INPUT_CHANGED;
 }
+
+typedef struct {
+    cbm_pipeline_t *pipeline;
+    cbm_file_hash_t *fresh;
+    int count;
+} frozen_reconcile_run_t;
+
+static int frozen_reconcile_build(void *opaque) {
+    frozen_reconcile_run_t *run = opaque;
+    cbm_pipeline_t *p = run->pipeline;
+    return cbm_pipeline_build_fresh_semantic_manifest(p, p->project_name, &run->fresh, &run->count);
+}
+
+static bool frozen_reconcile_equal(void *opaque) {
+    frozen_reconcile_run_t *run = opaque;
+    cbm_pipeline_t *p = run->pipeline;
+    return cbm_pipeline_frozen_manifests_equal(p, p->frozen->baseline, p->frozen->baseline_count,
+                                               run->fresh, run->count);
+}
+
+static void frozen_reconcile_release(void *opaque) {
+    frozen_reconcile_run_t *run = opaque;
+    cbm_pipeline_free_semantic_manifest(run->fresh, run->count);
+}
+
+static bool frozen_reconcile_cancelled(const void *opaque) {
+    const frozen_reconcile_run_t *run = opaque;
+    return check_cancel(run->pipeline) != 0;
+}
+
+static cbm_pipeline_frozen_status_t frozen_reconcile(cbm_pipeline_t *p) {
+    static const cbm_frozen_reconcile_ops_t ops = {
+        .build = frozen_reconcile_build,
+        .equal = frozen_reconcile_equal,
+        .release = frozen_reconcile_release,
+        .cancelled = frozen_reconcile_cancelled,
+    };
+    frozen_reconcile_run_t run = {.pipeline = p};
+    return frozen_reconcile_c(&run, &ops);
+}
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+int cbm_pipeline_test_frozen_stage_outcome(const void *run, int rc,
+                                           const cbm_frozen_outcome_ops_t *ops) {
+    return frozen_stage_status_c(run, rc, ops);
+}
+
+int cbm_pipeline_test_frozen_reconcile(void *run, const cbm_frozen_reconcile_ops_t *ops) {
+    return frozen_reconcile_c(run, ops);
+}
+#endif
 
 static cbm_pipeline_frozen_status_t frozen_commit(cbm_pipeline_t *p, const char *stage) {
     int rc = p->rename_hook ? p->rename_hook(stage, p->db_path, p->rename_hook_ctx)
@@ -6115,7 +6189,7 @@ static int frozen_lifecycle_reconcile(cbm_frozen_run_t *run) {
 }
 
 static int frozen_lifecycle_diagnostic(const cbm_frozen_run_t *run) {
-    return frozen_diagnostic_status(run->owner->pipeline);
+    return frozen_diagnostic_status(run->owner->pipeline->frozen->diagnostic_flags);
 }
 
 static int frozen_lifecycle_commit(cbm_frozen_run_t *run) {
