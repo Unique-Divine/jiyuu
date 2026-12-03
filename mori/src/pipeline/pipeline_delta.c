@@ -741,8 +741,8 @@ int64_t cbm_delta_preseed(cbm_store_t *store, const char *project, cbm_gbuf_t *g
         const char *fp = (const char *)sqlite3_column_text(stmt, 4);
         const char *client_props = (const char *)sqlite3_column_text(stmt, 5);
         /* Lines too: a document reference that names a line range binds the
-         * definition holding it (doc_links_md.c), in a re-resolved document as
-         * in a full build. */
+         * definition holding it (markdown_doc_links.rs) during both
+         * document re-resolution and a full build. */
         int start_line = sqlite3_column_int(stmt, 6);
         int end_line = sqlite3_column_int(stmt, 7);
         const char *parent = (const char *)sqlite3_column_text(stmt, 8);
