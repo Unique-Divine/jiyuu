@@ -73,7 +73,6 @@ static atomic_bool g_incr_test_rehydrate_pending = false;
 static incr_test_rehydrate_t g_incr_test_rehydrate;
 
 typedef struct {
-    bool reference;
     const char *clone_from;
     cbm_pipeline_test_stage_step_fn observe;
     void *userdata;
@@ -82,10 +81,10 @@ typedef struct {
 static atomic_bool g_incr_test_open_stage_pending;
 static incr_test_open_stage_t g_incr_test_open_stage;
 
-void cbm_pipeline_incremental_test_open_stage_once(bool reference, const char *clone_from,
+void cbm_pipeline_incremental_test_open_stage_once(const char *clone_from,
                                                    cbm_pipeline_test_stage_step_fn observe,
                                                    void *userdata) {
-    g_incr_test_open_stage = (incr_test_open_stage_t){reference, clone_from, observe, userdata};
+    g_incr_test_open_stage = (incr_test_open_stage_t){clone_from, observe, userdata};
     atomic_store(&g_incr_test_open_stage_pending, true);
 }
 
@@ -3747,19 +3746,6 @@ static bool closure_open_writable_stage(closure_run_t *run) {
     return true;
 }
 
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-static bool closure_open_stage_c(closure_run_t *run, const closure_open_stage_ops_t *ops) {
-    ops->prepare(run);
-    if (!ops->clone(run)) {
-        return false;
-    }
-    if (!ops->open(run)) {
-        return false;
-    }
-    return true;
-}
-#endif
-
 static bool closure_execute_open_stage(closure_run_t *run) {
     static const closure_open_stage_ops_t ops = {
         .prepare = closure_prepare_stage,
@@ -3769,9 +3755,6 @@ static bool closure_execute_open_stage(closure_run_t *run) {
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
     if (atomic_exchange(&g_incr_test_open_stage_pending, false)) {
         run->test_open_stage = g_incr_test_open_stage;
-    }
-    if (run->test_open_stage.reference) {
-        return closure_open_stage_c(run, &ops);
     }
 #endif
     return mori_closure_open_stage(run, &ops);
