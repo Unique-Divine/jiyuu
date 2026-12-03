@@ -1157,6 +1157,11 @@ static bool absent_files_push_deleted(absent_files_t *run, int index) {
     {
         path = strdup(run->stored[index].rel_path);
     }
+    if (!path) {
+        cbm_log_error("incremental.err", "msg", "find_deleted_files_deleted_strdup_oom", "rel_path",
+                      run->stored[index].rel_path);
+        return false;
+    }
     run->deleted[run->del_count++] = path;
     return true;
 }

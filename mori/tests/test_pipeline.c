@@ -9437,8 +9437,7 @@ TEST(pipeline_incremental_absent_allocation_prefixes) {
         {CBM_TEST_ABSENT_GROW_SKIPPED, 0, true, ABSENT_FIXTURE_ROWS, 66, 1, 64},
         {CBM_TEST_ABSENT_COPY_SKIPPED_PATH, 1, true, 4, 3, 1, 1},
         {CBM_TEST_ABSENT_COPY_SKIPPED_HASH, 1, true, 4, 3, 1, 1},
-        /* The historical deleted strdup failure records a NULL and continues. */
-        {CBM_TEST_ABSENT_COPY_DELETED_PATH, 1, false, 4, 4, 3, 1},
+        {CBM_TEST_ABSENT_COPY_DELETED_PATH, 1, false, 4, 3, 1, 1},
     };
     char repo[] = "/tmp/cbm_absent_alloc_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(repo));
@@ -9480,11 +9479,7 @@ TEST(pipeline_incremental_absent_allocation_prefixes) {
             ASSERT_STR_EQ(trace.paths[i], stored[i].rel_path);
         }
         for (int i = 0; i < deleted_count; i++) {
-            if (cases[mode].fault == CBM_TEST_ABSENT_COPY_DELETED_PATH && i == 1) {
-                ASSERT_NULL(deleted[i]);
-            } else {
-                ASSERT_STR_EQ(deleted[i], stored[i + 1].rel_path);
-            }
+            ASSERT_STR_EQ(deleted[i], stored[i + 1].rel_path);
         }
         for (int i = 0; i < kept_count; i++) {
             const cbm_file_hash_t *before = &stored[i ? i + 1 : 0];
@@ -9548,6 +9543,17 @@ TEST(pipeline_incremental_entry_preserves_undiscovered_existing_files) {
     ASSERT_EQ(cbm_store_find_nodes_by_file(before, seed_project, "hack/omitted.sh", &old_nodes,
                                            &old_count),
               CBM_STORE_OK);
+    cbm_file_hash_t removed_hash = {0};
+    cbm_node_t *removed_nodes = NULL;
+    int removed_count = 0;
+    ASSERT_EQ(cbm_store_get_file_hash(before, seed_project, "hack/removed.sh", &removed_hash),
+              CBM_STORE_OK);
+    ASSERT_EQ(cbm_store_find_nodes_by_file(before, seed_project, "hack/removed.sh", &removed_nodes,
+                                           &removed_count),
+              CBM_STORE_OK);
+    cbm_store_clear_file_hash(&removed_hash);
+    cbm_store_free_nodes(removed_nodes, removed_count);
+    ASSERT_GT(removed_count, 0);
     cbm_store_close(before);
     cbm_pipeline_free(p);
     ASSERT_EQ(cbm_unlink(TH_PATH(repo, "hack/removed.sh")), 0);
