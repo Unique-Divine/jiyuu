@@ -2,6 +2,7 @@
 #include "lsp_work.h"
 #include <string.h>
 #include <limits.h>
+#include <stddef.h>
 
 #ifdef CBM_ENABLE_TEST_SEAMS
 _Thread_local uint64_t cbm_lsp_work_steps = 0;
@@ -220,6 +221,41 @@ const CBMVarBinding *cbm_scope_lookup_local(const CBMScope *scope, const char *n
     return scope_frame_find(scope, name);
 }
 
+_Static_assert(offsetof(CBMVarBinding, callable_qn) == 2 * sizeof(void *) &&
+                   sizeof(CBMVarBinding) == 3 * sizeof(void *),
+               "CBMVarBinding must match the Rust scope binding view");
+
+extern const CBMVarBinding *cbm_rust_scope_lookup_binding(const CBMScope *scope, const char *name);
+extern bool cbm_rust_scope_update_callable(CBMScope *scope, const char *name,
+                                           const char *callable_qn);
+
+#ifdef CBM_ENABLE_TEST_SEAMS
+static bool cbm_use_native_scope_chain(void) {
+    const char *mode = getenv("CBM_TEST_SCOPE_CHAIN_C");
+    return mode && strcmp(mode, "1") == 0;
+}
+
+static const CBMVarBinding *cbm_scope_lookup_binding_native(const CBMScope *scope,
+                                                            const char *name) {
+    if (!name)
+        return NULL;
+    for (const CBMScope *s = scope; s != NULL; s = s->parent) {
+        const CBMVarBinding *b = cbm_scope_lookup_local(s, name);
+        if (b)
+            return b;
+    }
+    return NULL;
+}
+#endif
+
+const CBMVarBinding *cbm_scope_lookup_binding(const CBMScope *scope, const char *name) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (cbm_use_native_scope_chain())
+        return cbm_scope_lookup_binding_native(scope, name);
+#endif
+    return cbm_rust_scope_lookup_binding(scope, name);
+}
+
 const CBMType* cbm_scope_lookup(const CBMScope* scope, const char* name) {
     const CBMVarBinding *binding = cbm_scope_lookup_binding(scope, name);
     if (binding)
@@ -236,7 +272,8 @@ const char *cbm_scope_lookup_callable(const CBMScope *scope, const char *name) {
     return binding ? binding->callable_qn : NULL;
 }
 
-bool cbm_scope_update_callable(CBMScope *scope, const char *name, const char *callable_qn) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+static bool cbm_scope_update_callable_native(CBMScope *scope, const char *name, const char *callable_qn) {
     if (!name) {
         return false;
     }
@@ -248,4 +285,13 @@ bool cbm_scope_update_callable(CBMScope *scope, const char *name, const char *ca
         }
     }
     return false;
+}
+#endif
+
+bool cbm_scope_update_callable(CBMScope *scope, const char *name, const char *callable_qn) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    if (cbm_use_native_scope_chain())
+        return cbm_scope_update_callable_native(scope, name, callable_qn);
+#endif
+    return cbm_rust_scope_update_callable(scope, name, callable_qn);
 }
