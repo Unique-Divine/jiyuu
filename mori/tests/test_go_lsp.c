@@ -1814,6 +1814,58 @@ TEST(golsp_depth_limit_skips_only_deep_subtree) {
     PASS();
 }
 
+/* The frozen C evaluator at 8bdd8fc2 typed both chains. The retained Rust
+ * evaluator keeps its depth cap; the following shallow call still resolves. */
+TEST(golsp_long_method_chain_typing_boundary) {
+    static const char prefix[] = "package main\n"
+                                 "type Builder struct{}\n"
+                                 "func (b *Builder) Step() *Builder { return b }\n"
+                                 "func (b *Builder) Finish() int { return 1 }\n"
+                                 "func run(b *Builder) { b";
+    static const char step[] = ".Step()";
+    static const char suffix[] = ".Finish(); b.Finish() }\n";
+    static const struct {
+        int count;
+        bool resolves;
+    } cases[] = {{252, true}, {260, false}};
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        char source[sizeof(prefix) + 260 * (sizeof(step) - 1) + sizeof(suffix)];
+        memcpy(source, prefix, sizeof(prefix) - 1);
+        size_t used = sizeof(prefix) - 1;
+        for (int n = 0; n < cases[i].count; n++) {
+            memcpy(source + used, step, sizeof(step) - 1);
+            used += sizeof(step) - 1;
+        }
+        memcpy(source + used, suffix, sizeof(suffix));
+
+        CBMFileResult *r = extract_go(source);
+        ASSERT_NOT_NULL(r);
+        ASSERT_FALSE(r->has_error);
+        ASSERT_FALSE(r->lsp_skipped);
+        const char *shallow = strstr(source + used, "b.Finish()");
+        ASSERT_NOT_NULL(shallow);
+        int chain_calls = 0, shallow_calls = 0;
+        for (int j = 0; j < r->resolved_calls.count; j++) {
+            const CBMResolvedCall *row = &r->resolved_calls.items[j];
+            if (!row->callee_qn || strcmp(row->callee_qn, "test.Builder.Finish") != 0)
+                continue;
+            ASSERT_STR_EQ("lsp_type_dispatch", row->strategy);
+            if (row->site_start_byte == sizeof(prefix) - 2) {
+                ASSERT_EQ(row->site_end_byte, used + sizeof(".Finish()") - 1);
+                chain_calls++;
+            } else {
+                ASSERT_EQ(row->site_start_byte, (uint32_t)(shallow - source));
+                ASSERT_EQ(row->site_end_byte, (uint32_t)(shallow - source) + sizeof("b.Finish()") - 1);
+                shallow_calls++;
+            }
+        }
+        cbm_free_result(r);
+        ASSERT_EQ(chain_calls, cases[i].resolves ? 1 : 0);
+        ASSERT_EQ(shallow_calls, 1);
+    }
+    PASS();
+}
+
 TEST(golsp_bridge_local_init_and_alias) {
     static const char source[] = "package main\n"
                                  "import f \"fmt\"\n"
@@ -2172,6 +2224,7 @@ TEST(golsp_cancelled_extraction_keeps_prior_facts) {
 SUITE(go_lsp) {
     RUN_TEST(golsp_rust_walk_stages_results_until_complete);
     RUN_TEST(golsp_depth_limit_skips_only_deep_subtree);
+    RUN_TEST(golsp_long_method_chain_typing_boundary);
     RUN_TEST(golsp_bridge_local_init_and_alias);
     RUN_TEST(golsp_bridge_cross_import_order);
     RUN_TEST(golsp_bridge_metadata_site_order);
