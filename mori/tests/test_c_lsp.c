@@ -15672,7 +15672,9 @@ TEST(clsp_method_return_refinement_is_copy_on_write) {
     f.qualified_name = "test.mod.Box.items";
     f.short_name = "items";
     f.receiver_type = "test.mod.Box";
-    f.signature = cbm_type_func(&arena, NULL, NULL, rets);
+    const char *param_names[] = {"index", NULL};
+    const CBMType *param_types[] = {cbm_type_builtin(&arena, "int"), NULL};
+    f.signature = cbm_type_func(&arena, param_names, param_types, rets);
     f.min_params = 7;
     cbm_registry_add_func(&base, f);
     cbm_registry_finalize(&base);
@@ -15703,6 +15705,17 @@ TEST(clsp_method_return_refinement_is_copy_on_write) {
     ASSERT(refined >= overlay.funcs && refined < overlay.funcs + overlay.func_count);
     ASSERT_EQ(refined->min_params, 7);
     ASSERT_EQ(refined->signature->data.func.return_types[0]->kind, CBM_TYPE_POINTER);
+    ASSERT_STR_EQ(refined->signature->data.func.param_names[0], "index");
+    ASSERT_NULL(refined->signature->data.func.param_names[1]);
+    ASSERT_TRUE(refined->signature->data.func.param_types[0] == param_types[0]);
+    ASSERT_NULL(refined->signature->data.func.param_types[1]);
+    ASSERT_NULL(refined->signature->data.func.return_types[1]);
+    if (getenv("CBM_TEST_C_OUTPUT_CAPTURE")) {
+        printf("C_OUTPUT_REFINE\t%d\t%d\t%d\t%s\t%d\n", base.read_only,
+               base_sig->data.func.return_types[0]->kind,
+               refined->signature->data.func.return_types[0]->kind,
+               refined->signature->data.func.param_names[0], refined->min_params);
+    }
     cbm_arena_destroy(&scratch);
     cbm_arena_destroy(&arena);
     PASS();
@@ -19041,6 +19054,99 @@ TEST(clsp_class_function_scope_and_defaults) {
     PASS();
 }
 
+extern void cbm_c_lsp_test_emit_output_rows(CLSPContext *ctx, TSNode site,
+                                            const char *target, const char *strategy,
+                                            const char *reason, const char *leaf,
+                                            const char *alias);
+
+static int check_clsp_output_rows(const CBMResolvedCallArray *out, TSNode site,
+                                  CBMSourceOrigin origin, bool owned) {
+    const char *callees[] = {"mod.target", "mod.target", "mod.target", "?",
+                             "mod.target", "mod.target", "mod.Box.slot"};
+    const char *strategies[] = {"direct_custom", "direct_custom", "lsp_unresolved", "lsp_unresolved",
+                                "lsp_callable_value", "lsp_callable_alias", "lsp_field_access"};
+    const char *reasons[] = {"alternate", NULL, "missing_reason", "missing_reason",
+                             "target", "alternate", NULL};
+    const float confidence[] = {0.75f, 0.5f, 0.0f, 0.0f, 0.95f, 0.95f, 0.95f};
+    const CBMResolvedKind kinds[] = {CBM_RESOLVED_INVOCATION, CBM_RESOLVED_INVOCATION,
+        CBM_RESOLVED_INVOCATION, CBM_RESOLVED_INVOCATION, CBM_RESOLVED_CALL_REFERENCE,
+        CBM_RESOLVED_CALL_REFERENCE, CBM_RESOLVED_FIELD_REFERENCE};
+    ASSERT_EQ(out->count, (int)(sizeof(callees) / sizeof(callees[0])));
+    for (int i = 0; i < out->count; i++) {
+        const CBMResolvedCall *row = &out->items[i];
+        const bool has_site = i == 0 || i == 4 || i == 5;
+        ASSERT_STR_EQ(row->caller_qn, "mod.probe");
+        ASSERT_STR_EQ(row->callee_qn, callees[i]);
+        ASSERT_STR_EQ(row->strategy, strategies[i]);
+        ASSERT_STR_EQ(row->reason, reasons[i]);
+        ASSERT_TRUE(row->confidence == confidence[i]);
+        ASSERT_EQ(row->kind, kinds[i]);
+        ASSERT_EQ(row->source_origin, origin);
+        ASSERT_EQ(row->site_start_byte, has_site ? ts_node_start_byte(site) : 0);
+        ASSERT_EQ(row->site_end_byte, has_site ? ts_node_end_byte(site) : 0);
+        ASSERT_NULL(row->callee_sig);
+        if (getenv("CBM_TEST_C_OUTPUT_CAPTURE")) {
+            printf("C_OUTPUT_ROW\t%d\t%d\t%s\t%s\t%s\t%s\t%a\t%d\t%d\t%u\t%u\n",
+                   owned, i, row->caller_qn, row->callee_qn, row->strategy,
+                   row->reason ? row->reason : "-", row->confidence, row->kind,
+                   row->source_origin, row->site_start_byte, row->site_end_byte);
+        }
+    }
+    PASS();
+}
+
+TEST(clsp_entry_output_row_and_owner_lifetime_baseline) {
+    TSTree *tree = parse_clsp_type_declarations("int probe;");
+    ASSERT_NOT_NULL(tree);
+    TSNode site = ts_node_named_child(ts_tree_root_node(tree), 0);
+    ASSERT_FALSE(ts_node_is_null(site));
+
+    CBMArena input, output;
+    cbm_arena_init(&input);
+    cbm_arena_init(&output);
+    const char *caller = cbm_arena_strdup(&input, "mod.probe");
+    const char *target = cbm_arena_strdup(&input, "mod.target");
+    const char *strategy = cbm_arena_strdup(&input, "direct_custom");
+    const char *reason = cbm_arena_strdup(&input, "missing_reason");
+    const char *leaf = cbm_arena_strdup(&input, "target");
+    const char *alias = cbm_arena_strdup(&input, "alternate");
+    ASSERT_NOT_NULL(alias);
+
+    CBMResolvedCallArray legacy = {0}, owned = {0};
+    CLSPContext ctx = {.arena = &output, .resolved_calls = &legacy,
+                       .enclosing_func_qn = caller,
+                       .source_origin = CBM_SOURCE_ORIGIN_PREPROCESSED};
+    cbm_c_lsp_test_emit_output_rows(&ctx, site, target, strategy, reason, leaf, alias);
+    ASSERT_EQ(check_clsp_output_rows(&legacy, site, CBM_SOURCE_ORIGIN_PREPROCESSED, false), 0);
+    ASSERT_TRUE(legacy.items[0].caller_qn == caller);
+    ASSERT_TRUE(legacy.items[0].callee_qn == target);
+    ASSERT_TRUE(legacy.items[0].strategy == strategy);
+    ASSERT_TRUE(legacy.items[0].reason == alias);
+
+    CBMFileResult owner_proof = {0};
+    ctx.resolved_calls = &owned;
+    ctx.source_origin = CBM_SOURCE_ORIGIN_RAW;
+    ctx.test_definition_owners = &owner_proof;
+    cbm_c_lsp_test_emit_output_rows(&ctx, site, target, strategy, reason, leaf, alias);
+    ASSERT_EQ(owned.count, 7);
+    ASSERT_TRUE(owned.items[0].caller_qn != caller);
+    ASSERT_TRUE(owned.items[0].callee_qn != target);
+    ASSERT_TRUE(owned.items[0].strategy != strategy);
+    ASSERT_TRUE(owned.items[0].reason != alias);
+    ASSERT_FALSE(ctx.test_owner_error);
+
+    CBMArena closed = {0};
+    ctx.arena = &closed;
+    cbm_c_lsp_test_emit_output_rows(&ctx, site, target, strategy, reason, leaf, alias);
+    ASSERT_TRUE(ctx.test_owner_error);
+    ASSERT_EQ(owned.count, 7);
+    cbm_arena_destroy(&input);
+    ASSERT_EQ(check_clsp_output_rows(&owned, site, CBM_SOURCE_ORIGIN_RAW, true), 0);
+    cbm_arena_destroy(&output);
+    ts_tree_delete(tree);
+    PASS();
+}
+
 static int check_clsp_call_target_order_and_unresolved_reasons(void) {
     const char source[] =
         "void exercise(Obj obj) { obj.run(); obj.missing(); names::found(); absent(); }";
@@ -20562,6 +20668,7 @@ SUITE(c_lsp) {
     RUN_TEST(clsp_callable_arguments_raw_occurrence_order);
     RUN_TEST(clsp_file_body_namespace_declaration_order);
     RUN_TEST(clsp_class_function_scope_and_defaults);
+    RUN_TEST(clsp_entry_output_row_and_owner_lifetime_baseline);
     RUN_TEST(clsp_call_target_order_and_unresolved_reasons);
     RUN_TEST(clsp_synthetic_constructor_destructor_occurrences);
     RUN_TEST(clsp_declaration_binding_types_and_pointer_reassignment);

@@ -1599,6 +1599,24 @@ static void c_emit_unresolved_call(CLSPContext *ctx, const char *expr_text, cons
     c_publish_resolved_call(ctx, rc);
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
+// Exercise the emitters independently of target selection and AST traversal.
+void cbm_c_lsp_test_emit_output_rows(CLSPContext *ctx, TSNode site, const char *target,
+                                    const char *strategy, const char *reason,
+                                    const char *leaf, const char *alias);
+void cbm_c_lsp_test_emit_output_rows(CLSPContext *ctx, TSNode site, const char *target,
+                                    const char *strategy, const char *reason,
+                                    const char *leaf, const char *alias) {
+    c_emit_resolved_call_orig_at(ctx, target, alias, strategy, 0.75f, site);
+    c_emit_resolved_call(ctx, target, strategy, 0.5f);
+    c_emit_unresolved_call(ctx, target, reason);
+    c_emit_unresolved_call(ctx, NULL, reason);
+    c_emit_resolved_reference_at(ctx, target, leaf, site);
+    c_emit_resolved_reference_at(ctx, target, alias, site);
+    c_emit_field_owner_row(ctx, "mod.Box", "slot");
+}
+#endif
+
 // ============================================================================
 // resolve_calls_in_node: walk AST and resolve calls
 // ============================================================================
