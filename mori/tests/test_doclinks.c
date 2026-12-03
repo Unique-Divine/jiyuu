@@ -1251,12 +1251,17 @@ TEST(doclinks_cs_node_binding_repository) {
     int n;
     dm_edge(db, "Shapes.Docs", "Shapes.Box", props, sizeof(props), &n);
     ASSERT_EQ(n, 1);
+    ASSERT_NOT_NULL(strstr(props, "\"count\":1}"));
+    ASSERT_NOT_NULL(strstr(props, "\"tier\":\"unique\""));
     dm_edge(db, "Shapes.Docs", "Shapes.Box.Work", props, sizeof(props), &n);
     ASSERT_EQ(n, 1);
-    ASSERT_NOT_NULL(strstr(props, "\"count\":2"));
+    ASSERT_NOT_NULL(strstr(props, "\"count\":2}"));
     ASSERT_NOT_NULL(strstr(props, "\"line\":9"));
+    ASSERT_NOT_NULL(strstr(props, "\"tier\":\"unique\""));
     dm_edge(db, "Shapes.Docs", "Shapes.Box.Size", props, sizeof(props), &n);
     ASSERT_EQ(n, 1);
+    ASSERT_NOT_NULL(strstr(props, "\"count\":1}"));
+    ASSERT_NOT_NULL(strstr(props, "\"tier\":\"unique\""));
     const char *ordered = "SELECT count(*) FROM doc_link_unresolved a "
                           "JOIN doc_link_unresolved b ON a.rowid < b.rowid "
                           "WHERE a.raw = 'Box' AND b.raw = 'Box.Work(int)' "
@@ -1650,6 +1655,7 @@ TEST(doclinks_cs_signature) {
                   "            public void Match<V>(T first, U second, int[] third) { }\n"
                   "            public void Empty() { }\n"
                   "            public void Empty(int value) { }\n"
+                  "            public void Pick(int value) { }\n"
                   "            public void Limit(int a, int b, int c, int d, int e, int f,\n"
                   "                              int g, int h, int i, int j, int k, int l,\n"
                   "                              int m, int n, int o, int p, int q, int r,\n"
@@ -1670,6 +1676,20 @@ TEST(doclinks_cs_signature) {
                   "/// </summary>\n"
                   "public class Docs { }\n");
 
+    char long_type[257];
+    memset(long_type, 'A', sizeof(long_type) - 1);
+    long_type[sizeof(long_type) - 1] = '\0';
+    char fallback[512];
+    int fallback_len = snprintf(fallback, sizeof(fallback),
+                                "using Library;\n"
+                                "/// <see cref=\"Box{X}.Nested{Y}.Pick(%s)\"/>\n"
+                                "/// <see cref=\"Box{X}.Nested{Y}.Pick(string)\"/>\n"
+                                "public class Fallback { }\n",
+                                long_type);
+    ASSERT_GT(fallback_len, 0);
+    ASSERT_LT((size_t)fallback_len, sizeof(fallback));
+    th_write_file(TH_PATH(tmp, "Fallback.cs"), fallback);
+
     char db[512];
     snprintf(db, sizeof(db), "%s/signature.db", tmp);
     ASSERT_EQ(dm_index(tmp, db, NULL), 0);
@@ -1684,7 +1704,11 @@ TEST(doclinks_cs_signature) {
     ASSERT_EQ(n, 1);
     dm_edge(db, "Docs.Docs", "Target.Box.Nested.Limit", props, sizeof(props), &n);
     ASSERT_EQ(n, 1);
+    dm_edge(db, "Fallback.Fallback", "Target.Box.Nested.Pick", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
     char reason[80];
+    dm_row(db, "Fallback.cs", "Box{X}.Nested{Y}.Pick(string)", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "missing");
     dm_row(db, "Docs.cs", "Box{X}.Nested{Y}.Match{Z}(X,Y)", reason, sizeof(reason), NULL, 0);
     ASSERT_STR_EQ(reason, "missing");
     const char *ordered = "SELECT count(*) FROM doc_link_unresolved a "
@@ -1695,6 +1719,48 @@ TEST(doclinks_cs_signature) {
     ASSERT_EQ(dm_count(db, ordered), 1);
     ASSERT_EQ(dm_count(db, "SELECT count(*) FROM doc_link_unresolved WHERE raw = 'V'"), 0);
     th_cleanup(tmp);
+    PASS();
+}
+
+TEST(doclinks_cs_successful_signature_work) {
+    const char *const declarations[] = {
+        "",
+        "int a, int b, int c, int d, int e, int f, int g, int h, "
+        "int i, int j, int k, int l, int m, int n, int o, int p, "
+        "int q, int r, int s, int t, int u, int v, int w, int x",
+    };
+    const char *const arguments[] = {
+        "",
+        "int,int,int,int,int,int,int,int,int,int,int,int,"
+        "int,int,int,int,int,int,int,int,int,int,int,int",
+    };
+    uint64_t work[2];
+    for (size_t i = 0; i < sizeof(work) / sizeof(work[0]); i++) {
+        char tmp[] = "/tmp/cbm_dlcs_signature_work_XXXXXX";
+        ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+        th_write_file(TH_PATH(tmp, "Empty.cs"), "");
+        char source[512];
+        int n = snprintf(source, sizeof(source), "public class Target { public void Limit(%s) { } }\n",
+                         declarations[i]);
+        ASSERT_GT(n, 0);
+        ASSERT_LT((size_t)n, sizeof(source));
+        th_write_file(TH_PATH(tmp, "Target.cs"), source);
+        n = snprintf(source, sizeof(source), "/// <see cref=\"Target.Limit(%s)\"/>\npublic class Docs { }\n",
+                     arguments[i]);
+        ASSERT_GT(n, 0);
+        ASSERT_LT((size_t)n, sizeof(source));
+        th_write_file(TH_PATH(tmp, "Docs.cs"), source);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/signature.db", tmp);
+        cbm_doclink_cs_test_work_reset();
+        ASSERT_EQ(dm_index(tmp, db, NULL), 0);
+        work[i] = cbm_doclink_cs_test_work();
+        char props[256];
+        dm_edge(db, "Docs.Docs", "Target.Target.Limit", props, sizeof(props), &n);
+        ASSERT_EQ(n, 1);
+        th_cleanup(tmp);
+    }
+    ASSERT_EQ(work[1], work[0] + 24);
     PASS();
 }
 
@@ -1739,10 +1805,17 @@ TEST(doclinks_cs_member_candidates) {
     ASSERT_EQ(n, 1);
     ASSERT_NOT_NULL(strstr(props, "\"count\":2"));
     ASSERT_NOT_NULL(strstr(props, "\"line\":2"));
+    ASSERT_NOT_NULL(strstr(props, "\"tier\":\"unique\""));
     dm_edge(db, "Docs.Docs", "Choices.Choices.Wide", props, sizeof(props), &n);
     ASSERT_EQ(n, 1);
+    ASSERT_NOT_NULL(strstr(props, "\"count\":1}"));
+    ASSERT_NOT_NULL(strstr(props, "\"line\":4,"));
+    ASSERT_NOT_NULL(strstr(props, "\"tier\":\"unique\""));
     dm_edge(db, "Docs.Docs", "Choices.Choices.Bounded", props, sizeof(props), &n);
     ASSERT_EQ(n, 1);
+    ASSERT_NOT_NULL(strstr(props, "\"count\":1}"));
+    ASSERT_NOT_NULL(strstr(props, "\"line\":5,"));
+    ASSERT_NOT_NULL(strstr(props, "\"tier\":\"unique\""));
     const struct {
         const char *raw;
         const char *reason;
@@ -2173,6 +2246,7 @@ TEST(doclinks_cs_member_index) {
     th_write_file(TH_PATH(tmp, "shared/Core.cs"),
                   "namespace Library {\n"
                   "    public partial class Wrap { public void Shared() { } }\n"
+                  "    public partial class OpenParent : ThirdParty.Base { }\n"
                   "    /// <summary><see cref=\"Wrap.Shared()\"/> <see cref=\"Wrap.Extra()\"/>\n"
                   "    /// <see cref=\"Wrap.Nested\"/></summary>\n"
                   "    public class UsesShared { }\n"
@@ -2180,6 +2254,9 @@ TEST(doclinks_cs_member_index) {
     th_write_file(TH_PATH(tmp, "library/Own.cs"),
                   "namespace Library {\n"
                   "    public interface IHidden { void Hidden(); }\n"
+                  "    public partial class OpenParent { }\n"
+                  "    public class OpenChild : OpenParent { }\n"
+                  "    public class ClosedChild { }\n"
                   "    public partial class Wrap : IHidden {\n"
                   "        public void Extra(int value) { }\n"
                   "        public void Extra() { }\n"
@@ -2189,7 +2266,9 @@ TEST(doclinks_cs_member_index) {
                   "    }\n"
                   "    /// <summary><see cref=\"Wrap.Shared()\"/> <see cref=\"Wrap.Extra()\"/>\n"
                   "    /// <see cref=\"Wrap.Nested\"/> <see cref=\"Wrap.Hidden\"/>\n"
-                  "    /// <see cref=\"Wrap.operator +\"/></summary>\n"
+                  "    /// <see cref=\"Wrap.operator +\"/>\n"
+                  "    /// <see cref=\"OpenChild\"/> <see cref=\"OpenChild.Absent\"/>\n"
+                  "    /// <see cref=\"ClosedChild.Absent\"/></summary>\n"
                   "    public class UsesOwn { }\n"
                   "}\n");
 
@@ -2216,6 +2295,12 @@ TEST(doclinks_cs_member_index) {
     ASSERT_STR_EQ(reason, "missing");
     dm_row(db, "library/Own.cs", "Wrap.operator +", reason, sizeof(reason), NULL, 0);
     ASSERT_STR_EQ(reason, "graph_gap");
+    dm_edge(db, "Own.UsesOwn", "Own.OpenChild", props, sizeof(props), &n);
+    ASSERT_EQ(n, 1);
+    dm_row(db, "library/Own.cs", "OpenChild.Absent", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "external");
+    dm_row(db, "library/Own.cs", "ClosedChild.Absent", reason, sizeof(reason), NULL, 0);
+    ASSERT_STR_EQ(reason, "missing");
     th_cleanup(tmp);
     PASS();
 }
@@ -3150,6 +3235,7 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_cs_reference_binding);
     RUN_TEST(doclinks_cs_reference_path);
     RUN_TEST(doclinks_cs_signature);
+    RUN_TEST(doclinks_cs_successful_signature_work);
     RUN_TEST(doclinks_cs_member_candidates);
     RUN_TEST(doclinks_cs_declaration_targets);
     RUN_TEST(doclinks_cs_lexical_lookup);
