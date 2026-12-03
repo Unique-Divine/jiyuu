@@ -6374,9 +6374,17 @@ static int jlsp_exercise_enclosing_classes(JavaLSPContext *ctx, TSNode root, int
         ASSERT_EQ(0, jlsp_check_enclosing_classes(ctx, names, depth, capacity));
         ASSERT(ctx->enclosing_class_stack == storage);
     }
+    if (!preseed) {
+        // Let the file walk allocate and grow its own stack.
+        ctx->enclosing_class_stack = NULL;
+        ctx->enclosing_class_cap = 0;
+    }
     java_lsp_process_file(ctx, root);
     ASSERT_EQ(0, jlsp_check_enclosing_classes(ctx, names, base, capacity));
-    ASSERT(ctx->enclosing_class_stack == storage);
+    if (preseed) {
+        ASSERT(ctx->enclosing_class_stack == storage);
+    }
+    storage = ctx->enclosing_class_stack;
     int want_calls = nested > 0 ? 1 : 0;
     ASSERT_EQ(want_calls, ctx->resolved_calls->count);
     if (want_calls) {
