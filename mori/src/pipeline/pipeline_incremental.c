@@ -3367,13 +3367,23 @@ static const char *closure_plan_check_env_join(closure_plan_run_t *run) {
 }
 
 typedef struct {
+    const char *path;
+    const cbm_lsp_surface_row_t *stored;
+    const cbm_lsp_surface_row_t *fresh;
+} closure_partition_rows_t;
+
+typedef struct {
     closure_plan_run_t *run;
     CBMHashTable *rows_by_path;
+    closure_partition_rows_t partition_rows;
     const char **dep_targets;
     const char **body_targets;
     int dep_target_count;
     int body_target_count;
     bool gone_scope_changed;
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    const cbm_surface_partition_test_input_t *test_partition;
+#endif
 } closure_surface_plan_t;
 
 typedef const char *(*closure_surface_check_fn)(closure_surface_plan_t *);
@@ -3465,70 +3475,211 @@ static const char *closure_surface_probe(closure_surface_plan_t *state) {
     return NULL;
 }
 
-static const char *closure_surface_partition_targets(closure_surface_plan_t *state) {
+typedef struct {
+    bool (*allocate)(closure_surface_plan_t *);
+    const closure_partition_rows_t *(*lookup)(closure_surface_plan_t *, int index, bool deleted);
+    const char *(*namespace_decline)(closure_surface_plan_t *, const closure_partition_rows_t *);
+    bool (*equal_hash)(closure_surface_plan_t *, const closure_partition_rows_t *);
+    bool (*adds_names)(closure_surface_plan_t *, const closure_partition_rows_t *);
+    bool (*scope_repairable)(closure_surface_plan_t *, const closure_partition_rows_t *);
+    void (*append_body)(closure_surface_plan_t *, const char *);
+    void (*append_changed)(closure_surface_plan_t *, const char *);
+    void (*append_deleted)(closure_surface_plan_t *, const char *);
+    void (*mark_deleted_scope_changed)(closure_surface_plan_t *);
+} closure_partition_ops_t;
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+typedef struct {
+    cbm_surface_partition_decline_fn observe;
+    void *userdata;
+} closure_partition_observer_t;
+
+static CBM_TLS closure_partition_observer_t closure_partition_next_observer;
+
+void cbm_pipeline_test_surface_partition_observe_once(cbm_surface_partition_decline_fn observe,
+                                                      void *userdata) {
+    closure_partition_next_observer = (closure_partition_observer_t){observe, userdata};
+}
+
+static void closure_partition_trace(closure_surface_plan_t *state, char step,
+                                    const closure_partition_rows_t *rows) {
+    const cbm_surface_partition_test_input_t *test = state->test_partition;
+    if (test && test->observe) {
+        test->observe(test->userdata, step, rows ? rows->stored : NULL, rows ? rows->fresh : NULL);
+    }
+}
+#else
+#define closure_partition_trace(state, step, rows) ((void)(state))
+#endif
+
+static bool closure_partition_allocate(closure_surface_plan_t *state) {
     closure_plan_run_t *run = state->run;
-    /* Validate Python namespace metadata before any hash cutoff or dependent
-     * query. Python changes require a full rebuild; other surface changes and
-     * deletions seed the dependent query. */
-    /* dep_targets, then the body-edited files (body_targets) in the same block */
+    closure_partition_trace(state, 'A', NULL);
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    if (state->test_partition && state->test_partition->fail_target_alloc) {
+        return false;
+    }
+#endif
+    /* The dependency targets and body targets share one block. */
     state->dep_targets = (const char **)calloc(
         (size_t)(run->n_changed + run->n_deleted + run->n_changed), sizeof(char *));
     if (!state->dep_targets) {
-        return "alloc";
+        return false;
     }
     state->body_targets = state->dep_targets + run->n_changed + run->n_deleted;
-    const char *why = NULL;
-    for (int i = 0; i < run->n_changed && !why; i++) {
-        const cbm_lsp_surface_row_t *stored_row =
-            cbm_ht_get(state->rows_by_path, run->changed_paths[i]);
-        const cbm_lsp_surface_row_t *fresh_row = NULL;
-        for (int j = 0; j < run->probe_count; j++) {
-            if (strcmp(run->probe_rows[j].rel_path, run->changed_paths[i]) == 0) {
-                fresh_row = &run->probe_rows[j];
+    return true;
+}
+
+static const closure_partition_rows_t *closure_partition_lookup(closure_surface_plan_t *state,
+                                                                int index, bool deleted) {
+    closure_plan_run_t *run = state->run;
+    const char *path = run->changed_paths[(deleted ? run->n_changed : 0) + index];
+    /* Keep the row-pointer tuple in native scratch so instrumented C
+     * callbacks read native-initialized memory. Valid until the next lookup. */
+    closure_partition_rows_t *rows = &state->partition_rows;
+    *rows =
+        (closure_partition_rows_t){.path = path, .stored = cbm_ht_get(state->rows_by_path, path)};
+    if (!deleted) {
+        for (int i = 0; i < run->probe_count; i++) {
+            if (strcmp(run->probe_rows[i].rel_path, path) == 0) {
+                rows->fresh = &run->probe_rows[i];
                 break;
             }
         }
-        if (!stored_row || !fresh_row) {
-            why = "missing_surface_row";
-            break;
-        }
-        why = closure_python_namespace_decline(stored_row->defs_json, fresh_row->defs_json);
-        if (why) {
-            break;
-        }
-        if (strcmp(stored_row->surface_sha, fresh_row->surface_sha) == 0) {
-            /* body edit: the file re-resolves, and of the others only the
-             * documents bound to its lines (below) */
-            state->body_targets[state->body_target_count++] = run->changed_paths[i];
-            continue;
-        }
-        bool added = false;
-        if (surface_added_names(stored_row->defs_json, fresh_row->defs_json, &added) != 0 ||
-            added) {
-            why = "added_definition_names";
-        } else if (!doc_scope_repairable(stored_row->defs_json, fresh_row->defs_json,
-                                         run->removed_names)) {
-            why = "doc_scope_changed";
-        } else {
-            run->n_surface_changed++;
-            state->dep_targets[state->dep_target_count++] = run->changed_paths[i];
-        }
     }
-    /* A deleted file takes its declarations along. */
-    for (int i = 0; i < run->n_deleted && !why; i++) {
-        const cbm_lsp_surface_row_t *gone =
-            cbm_ht_get(state->rows_by_path, run->changed_paths[run->n_changed + i]);
-        why = closure_python_namespace_decline(gone ? gone->defs_json : NULL, NULL);
-        if (why) {
-            break;
-        }
-        state->dep_targets[state->dep_target_count++] = run->changed_paths[run->n_changed + i];
-        if (gone && !doc_scope_repairable(gone->defs_json, NULL, run->removed_names)) {
-            state->gone_scope_changed = true;
-        }
+    closure_partition_trace(state, deleted ? 'G' : 'C', rows);
+    return rows;
+}
+
+static const char *closure_partition_namespace(closure_surface_plan_t *state,
+                                               const closure_partition_rows_t *rows) {
+    closure_partition_trace(state, 'P', rows);
+    return closure_python_namespace_decline(rows->stored ? rows->stored->defs_json : NULL,
+                                            rows->fresh ? rows->fresh->defs_json : NULL);
+}
+
+static bool closure_partition_equal_hash(closure_surface_plan_t *state,
+                                         const closure_partition_rows_t *rows) {
+    closure_partition_trace(state, 'H', rows);
+    return strcmp(rows->stored->surface_sha, rows->fresh->surface_sha) == 0;
+}
+
+static bool closure_partition_adds_names(closure_surface_plan_t *state,
+                                         const closure_partition_rows_t *rows) {
+    closure_partition_trace(state, 'N', rows);
+    bool added = false;
+    int rc;
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    if (state->test_partition && state->test_partition->fail_name_check) {
+        rc = CBM_NOT_FOUND;
+    } else
+#endif
+    {
+        rc = surface_added_names(rows->stored->defs_json, rows->fresh->defs_json, &added);
     }
+    return rc != 0 || added;
+}
+
+static bool closure_partition_scope_repairable(closure_surface_plan_t *state,
+                                               const closure_partition_rows_t *rows) {
+    closure_partition_trace(state, 'S', rows);
+    return doc_scope_repairable(rows->stored->defs_json,
+                                rows->fresh ? rows->fresh->defs_json : NULL,
+                                state->run->removed_names);
+}
+
+static void closure_partition_append_body(closure_surface_plan_t *state, const char *path) {
+    closure_partition_trace(state, 'B', NULL);
+    state->body_targets[state->body_target_count++] = path;
+}
+
+static void closure_partition_append_changed(closure_surface_plan_t *state, const char *path) {
+    closure_partition_trace(state, 'D', NULL);
+    state->run->n_surface_changed++;
+    state->dep_targets[state->dep_target_count++] = path;
+}
+
+static void closure_partition_append_deleted(closure_surface_plan_t *state, const char *path) {
+    closure_partition_trace(state, 'X', NULL);
+    state->dep_targets[state->dep_target_count++] = path;
+}
+
+static void closure_partition_mark_deleted_scope_changed(closure_surface_plan_t *state) {
+    closure_partition_trace(state, 'T', NULL);
+    state->gone_scope_changed = true;
+}
+
+extern const char *mori_closure_partition_targets(closure_surface_plan_t *state, int changed,
+                                                  int deleted, const closure_partition_ops_t *ops);
+
+static const closure_partition_ops_t closure_partition_ops = {
+    .allocate = closure_partition_allocate,
+    .lookup = closure_partition_lookup,
+    .namespace_decline = closure_partition_namespace,
+    .equal_hash = closure_partition_equal_hash,
+    .adds_names = closure_partition_adds_names,
+    .scope_repairable = closure_partition_scope_repairable,
+    .append_body = closure_partition_append_body,
+    .append_changed = closure_partition_append_changed,
+    .append_deleted = closure_partition_append_deleted,
+    .mark_deleted_scope_changed = closure_partition_mark_deleted_scope_changed,
+};
+
+static const char *closure_surface_partition_targets(closure_surface_plan_t *state) {
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    closure_partition_observer_t observer = closure_partition_next_observer;
+    closure_partition_next_observer = (closure_partition_observer_t){0};
+#endif
+    const char *why = mori_closure_partition_targets(state, state->run->n_changed,
+                                                     state->run->n_deleted, &closure_partition_ops);
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    if (observer.observe) {
+        observer.observe(observer.userdata, why);
+    }
+#endif
     return why;
 }
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+bool cbm_pipeline_test_surface_partition(const cbm_surface_partition_test_input_t *input,
+                                         cbm_surface_partition_test_result_fn report) {
+    closure_plan_t plan = {.stored_rows = input->stored, .stored_count = input->stored_count};
+    closure_plan_run_t run = {
+        .plan = &plan,
+        .changed_paths = input->paths,
+        .n_changed = input->changed_count,
+        .n_deleted = input->deleted_count,
+        .probe_rows = input->fresh,
+        .probe_count = input->fresh_count,
+        .removed_names = cbm_ht_create(0),
+    };
+    if (!run.removed_names) {
+        return false;
+    }
+    closure_surface_plan_t state = {.run = &run, .test_partition = input};
+    if (closure_surface_index_rows(&state)) {
+        surface_name_set_free(run.removed_names);
+        return false;
+    }
+    const char *why = mori_closure_partition_targets(&state, run.n_changed, run.n_deleted,
+                                                     &closure_partition_ops);
+    cbm_surface_partition_test_result_t result = {
+        .decline = why,
+        .dep_targets = state.dep_targets,
+        .body_targets = state.body_targets,
+        .removed_names = run.removed_names,
+        .dep_count = state.dep_target_count,
+        .body_count = state.body_target_count,
+        .surface_changed = run.n_surface_changed,
+        .deleted_scope_changed = state.gone_scope_changed,
+    };
+    report(input->userdata, &result);
+    free(state.dep_targets);
+    cbm_ht_free(state.rows_by_path);
+    surface_name_set_free(run.removed_names);
+    return true;
+}
+#endif
 
 static void closure_surface_release_row_index(closure_surface_plan_t *state) {
     cbm_ht_free(state->rows_by_path);

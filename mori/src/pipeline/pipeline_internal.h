@@ -2274,6 +2274,41 @@ int mori_final_manifest_gate(cbm_final_manifest_gate_t *run, bool frozen,
                              const cbm_final_manifest_gate_ops_t *ops);
 
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+typedef void (*cbm_surface_partition_test_observer_fn)(void *, char, const cbm_lsp_surface_row_t *,
+                                                       const cbm_lsp_surface_row_t *);
+typedef struct {
+    char **paths;
+    int changed_count;
+    int deleted_count;
+    cbm_lsp_surface_row_t *stored;
+    int stored_count;
+    cbm_lsp_surface_row_t *fresh;
+    int fresh_count;
+    bool fail_target_alloc;
+    bool fail_name_check;
+    cbm_surface_partition_test_observer_fn observe;
+    void *userdata;
+} cbm_surface_partition_test_input_t;
+typedef struct {
+    const char *decline;
+    const char *const *dep_targets;
+    const char *const *body_targets;
+    const CBMHashTable *removed_names;
+    int dep_count;
+    int body_count;
+    int surface_changed;
+    bool deleted_scope_changed;
+} cbm_surface_partition_test_result_t;
+
+/* Target arrays and removed names are borrowed only during this callback. */
+typedef void (*cbm_surface_partition_test_result_fn)(void *,
+                                                     const cbm_surface_partition_test_result_t *);
+bool cbm_pipeline_test_surface_partition(const cbm_surface_partition_test_input_t *input,
+                                         cbm_surface_partition_test_result_fn result);
+typedef void (*cbm_surface_partition_decline_fn)(void *, const char *decline);
+void cbm_pipeline_test_surface_partition_observe_once(cbm_surface_partition_decline_fn observe,
+                                                      void *userdata);
+
 typedef void (*cbm_final_manifest_step_fn)(void *, char);
 void cbm_pipeline_test_final_manifest_observe_once(cbm_final_manifest_step_fn observe,
                                                    void *userdata);
