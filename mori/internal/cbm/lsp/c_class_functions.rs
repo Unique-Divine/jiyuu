@@ -13,9 +13,10 @@ use crate::go_eval::native::{
 use crate::native_scope::Scope;
 use crate::native_tree::{BorrowedNode, RawNode};
 use crate::native_type_registry::{
-    Arena, RegisteredFunc, cbm_arena_sprintf, cbm_arena_strdup,
+    Arena, RegisteredFunc, cbm_arena_alloc, cbm_arena_sprintf, cbm_arena_strdup,
     cbm_registry_lookup_method, cbm_registry_lookup_type,
 };
+use crate::php_trait_flatten::cbm_type_func_replace_returns;
 use crate::rust_rustdoc::cbm_type_reference;
 
 type Name = *const c_char;
@@ -60,6 +61,30 @@ struct Context {
     refine_return:
         unsafe extern "C" fn(*mut c_void, *const RegisteredFunc, Type),
     register_method: unsafe extern "C" fn(*mut c_void, Name, Name, Name, Type),
+}
+
+/// C supplies the signature slot of the writable method layer. Both the
+/// return list and the replacement signature must live in the resolver arena.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_rust_c_refine_method_return(
+    arena: *mut Arena,
+    signature: *mut Type,
+    ret: Type,
+) {
+    // SAFETY: The signature slot is writable for this call. The arena owns
+    // the new array and the type constructor borrows it for the signature.
+    unsafe {
+        let returns =
+            cbm_arena_alloc(arena, 2 * size_of::<Type>()).cast::<Type>();
+        if returns.is_null() {
+            return;
+        }
+        write(returns, ret);
+        write(returns.add(1), null());
+        let refined =
+            cbm_type_func_replace_returns(arena.cast(), *signature, returns);
+        write(signature, refined);
+    }
 }
 
 impl Context {
