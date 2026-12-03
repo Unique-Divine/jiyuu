@@ -1186,6 +1186,159 @@ static void log_extract_mem_stats(int worker_count) {
     }
 }
 
+struct cbm_extract_aggregate {
+    extract_ctx_t *extract;
+    file_sort_entry_t *sorted;
+    CBMMacroTable *macro_table;
+    struct timespec merge_started;
+};
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+static CBM_TLS bool extract_merge_fault;
+
+bool cbm_pipeline_test_parallel_extract_merge_fault_once(bool pending) {
+    bool previous = extract_merge_fault;
+    extract_merge_fault = pending;
+    return previous;
+}
+#endif
+
+static bool extract_has_buffer(cbm_extract_aggregate_t *run, int worker) {
+    return run->extract->workers[worker].local_gbuf != NULL;
+}
+
+static int extract_merge_buffer(cbm_extract_aggregate_t *run, int worker) {
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    if (cbm_pipeline_test_parallel_extract_merge_fault_once(false)) {
+        return CBM_NOT_FOUND;
+    }
+#endif
+    return cbm_gbuf_merge(run->extract->pctx->gbuf, run->extract->workers[worker].local_gbuf);
+}
+
+static cbm_extract_totals_t extract_release_buffer(cbm_extract_aggregate_t *run, int worker) {
+    extract_worker_state_t *state = &run->extract->workers[worker];
+    cbm_extract_totals_t totals = {.nodes = state->nodes_created, .errors = state->errors};
+    cbm_gbuf_free(state->local_gbuf);
+    return totals;
+}
+
+static void extract_finish_merge(cbm_extract_aggregate_t *run, int nodes) {
+    CBM_PROF_END_N("parallel_extract", "4_merge_gbufs_seq", run->merge_started, nodes);
+}
+
+static int extract_diagnostic_count(cbm_extract_aggregate_t *run, int worker) {
+    return run->extract->err_lists[worker].count;
+}
+
+static void extract_drain_diagnostic(cbm_extract_aggregate_t *run, int worker, int record) {
+    cbm_file_error_t *error = &run->extract->err_lists[worker].items[record];
+    cbm_pipeline_add_file_error(run->extract->pctx->pipeline, error->path, error->reason,
+                                error->phase);
+    free(error->path);
+    free(error->reason);
+    free(error->phase);
+}
+
+static void extract_release_worker_diagnostics(cbm_extract_aggregate_t *run, int worker) {
+    free(run->extract->err_lists[worker].items);
+}
+
+static void extract_release_diagnostics(cbm_extract_aggregate_t *run) {
+    free(run->extract->err_lists);
+}
+
+static void extract_merge_packages(cbm_extract_aggregate_t *run) {
+    merge_pkg_entries(run->extract->pctx, run->extract->pkg_entries, run->extract->max_workers);
+}
+
+static void extract_release_workers(cbm_extract_aggregate_t *run) {
+    cbm_aligned_free(run->extract->workers);
+    free(run->sorted);
+    cbm_macro_table_free(run->macro_table);
+}
+
+static bool extract_declarations_failed(cbm_extract_aggregate_t *run) {
+    return atomic_load(&run->extract->pctx->test_declarations_failed) != 0;
+}
+
+static bool extract_over_budget(cbm_extract_aggregate_t *run) {
+    return atomic_load(&run->extract->over_budget_abort) != 0;
+}
+
+static bool extract_aggregate_cancelled(cbm_extract_aggregate_t *run) {
+    return atomic_load(run->extract->cancelled) != 0;
+}
+
+static void extract_report_failure(cbm_extract_aggregate_t *run, bool declarations) {
+    (void)run;
+    cbm_log_error("pipeline.err", "phase",
+                  declarations ? "test_declarations_extract" : "extract_merge");
+}
+
+static void extract_report_success(cbm_extract_aggregate_t *run, int nodes, int errors) {
+    log_extract_mem_stats(run->extract->max_workers);
+    cbm_log_info("parallel.extract.done", "nodes", itoa_log(nodes), "errors", itoa_log(errors));
+}
+
+static int extract_aggregate_c(cbm_extract_aggregate_t *run, int workers, bool have_diagnostics,
+                               const cbm_extract_aggregate_ops_t *ops) {
+    int total_nodes = 0;
+    int total_errors = 0;
+    bool merge_failed = false;
+    for (int worker = 0; worker < workers; worker++) {
+        if (ops->has_buffer(run, worker)) {
+            if (!merge_failed) {
+                merge_failed = ops->merge_buffer(run, worker) != 0;
+            }
+            cbm_extract_totals_t totals = ops->release_buffer(run, worker);
+            total_nodes += totals.nodes;
+            total_errors += totals.errors;
+        }
+    }
+    ops->finish_merge(run, total_nodes);
+
+    /* Even workers that never made a graph buffer can contribute diagnostics. */
+    if (have_diagnostics) {
+        for (int worker = 0; worker < workers; worker++) {
+            int count = ops->diagnostic_count(run, worker);
+            for (int record = 0; record < count; record++) {
+                ops->drain_diagnostic(run, worker, record);
+            }
+            ops->release_worker_diagnostics(run, worker);
+        }
+        ops->release_diagnostics(run);
+    }
+    ops->merge_packages(run);
+    ops->release_workers(run);
+
+    /* A budget abort outranks cancellation so the caller can name the cause. */
+    if (ops->declarations_failed(run)) {
+        ops->report_failure(run, true);
+        return CBM_PIPELINE_ABORT_PRESERVE_DB;
+    }
+    if (ops->over_budget(run)) {
+        return CBM_PIPELINE_ABORT_OVER_BUDGET;
+    }
+    if (merge_failed) {
+        ops->report_failure(run, false);
+        return CBM_PIPELINE_ABORT_PRESERVE_DB;
+    }
+    if (ops->cancelled(run)) {
+        return CBM_NOT_FOUND;
+    }
+    ops->report_success(run, total_nodes, total_errors);
+    return 0;
+}
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+int cbm_pipeline_test_extract_aggregate(cbm_extract_aggregate_t *run, int workers,
+                                        bool have_diagnostics,
+                                        const cbm_extract_aggregate_ops_t *ops) {
+    return extract_aggregate_c(run, workers, have_diagnostics, ops);
+}
+#endif
+
 /* Forward declaration: macro table builder lives in pipeline.c (shared path). */
 CBMMacroTable *cbm_build_macro_table_from_files(const cbm_file_info_t *files, int count,
                                                 const char *repo_path);
@@ -1337,70 +1490,33 @@ int cbm_parallel_extract_ex(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *file
     cbm_scale_end(&ec.scale);
     CBM_PROF_END_N("parallel_extract", "3_dispatch_workers_parallel", t_dispatch, file_count);
 
-    /* Sub-phase: Merge all local gbufs into main gbuf (SEQUENTIAL, gbuf not thread-safe) */
-    CBM_PROF_START(t_merge);
-    int total_nodes = 0;
-    int total_errors = 0;
-    bool merge_failed = false;
-    for (int i = 0; i < worker_count; i++) {
-        if (workers[i].local_gbuf) {
-            if (!merge_failed) {
-                merge_failed = cbm_gbuf_merge(ctx->gbuf, workers[i].local_gbuf) != 0;
-            }
-            total_nodes += workers[i].nodes_created;
-            total_errors += workers[i].errors;
-            cbm_gbuf_free(workers[i].local_gbuf);
-        }
+    /* Native workers and spill are settled before graph aggregation starts. */
+    static const cbm_extract_aggregate_ops_t aggregate_ops = {
+        .has_buffer = extract_has_buffer,
+        .merge_buffer = extract_merge_buffer,
+        .release_buffer = extract_release_buffer,
+        .finish_merge = extract_finish_merge,
+        .diagnostic_count = extract_diagnostic_count,
+        .drain_diagnostic = extract_drain_diagnostic,
+        .release_worker_diagnostics = extract_release_worker_diagnostics,
+        .release_diagnostics = extract_release_diagnostics,
+        .merge_packages = extract_merge_packages,
+        .release_workers = extract_release_workers,
+        .declarations_failed = extract_declarations_failed,
+        .over_budget = extract_over_budget,
+        .cancelled = extract_aggregate_cancelled,
+        .report_failure = extract_report_failure,
+        .report_success = extract_report_success,
+    };
+    cbm_extract_aggregate_t aggregate = {
+        .extract = &ec,
+        .sorted = sorted,
+        .macro_table = pp_macro_table,
+    };
+    if (cbm_profile_active) {
+        cbm_profile_now(&aggregate.merge_started);
     }
-    CBM_PROF_END_N("parallel_extract", "4_merge_gbufs_seq", t_merge, total_nodes);
-
-    /* Merge per-worker skip lists into the pipeline (SEQUENTIAL — no lock).
-     * Runs unconditionally (not gated on local_gbuf) so a worker whose files all
-     * failed still surfaces its skips. */
-    if (err_lists) {
-        for (int i = 0; i < worker_count; i++) {
-            for (int j = 0; j < err_lists[i].count; j++) {
-                cbm_pipeline_add_file_error(ctx->pipeline, err_lists[i].items[j].path,
-                                            err_lists[i].items[j].reason,
-                                            err_lists[i].items[j].phase);
-                free(err_lists[i].items[j].path);
-                free(err_lists[i].items[j].reason);
-                free(err_lists[i].items[j].phase);
-            }
-            free(err_lists[i].items);
-        }
-        free(err_lists);
-    }
-
-    merge_pkg_entries(ctx, pkg_entries, worker_count);
-
-    cbm_aligned_free(workers);
-    free(sorted);
-    cbm_macro_table_free(pp_macro_table); /* ObjectScript macro table (NULL-safe) */
-
-    /* The over-budget verdict outranks the cancel sentinel: a caller must be
-     * able to name the cause, and the orchestrator discards the staging DB on
-     * every non-zero code alike (the live generation is never touched). */
-    if (atomic_load(&ctx->test_declarations_failed)) {
-        cbm_log_error("pipeline.err", "phase", "test_declarations_extract");
-        return CBM_PIPELINE_ABORT_PRESERVE_DB;
-    }
-    if (atomic_load(&ec.over_budget_abort)) {
-        return CBM_PIPELINE_ABORT_OVER_BUDGET;
-    }
-    if (merge_failed) {
-        cbm_log_error("pipeline.err", "phase", "extract_merge");
-        return CBM_PIPELINE_ABORT_PRESERVE_DB;
-    }
-    if (atomic_load(ctx->cancelled)) {
-        return CBM_NOT_FOUND;
-    }
-
-    log_extract_mem_stats(worker_count);
-
-    cbm_log_info("parallel.extract.done", "nodes", itoa_log(total_nodes), "errors",
-                 itoa_log(total_errors));
-    return 0;
+    return extract_aggregate_c(&aggregate, worker_count, err_lists != NULL, &aggregate_ops);
 }
 
 int cbm_parallel_extract(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *files, int file_count,
