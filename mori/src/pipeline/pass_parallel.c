@@ -1195,10 +1195,18 @@ struct cbm_extract_aggregate {
 
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 static CBM_TLS bool extract_merge_fault;
+static CBM_TLS cbm_extract_aggregate_route_t extract_aggregate_route;
 
 bool cbm_pipeline_test_parallel_extract_merge_fault_once(bool pending) {
     bool previous = extract_merge_fault;
     extract_merge_fault = pending;
+    return previous;
+}
+
+cbm_extract_aggregate_route_t cbm_pipeline_test_select_extract_aggregate(
+    cbm_extract_aggregate_route_t route) {
+    cbm_extract_aggregate_route_t previous = extract_aggregate_route;
+    extract_aggregate_route = route;
     return previous;
 }
 #endif
@@ -1281,6 +1289,10 @@ static void extract_report_success(cbm_extract_aggregate_t *run, int nodes, int 
     cbm_log_info("parallel.extract.done", "nodes", itoa_log(nodes), "errors", itoa_log(errors));
 }
 
+extern int mori_extract_aggregate(cbm_extract_aggregate_t *run, int workers, bool have_diagnostics,
+                                  const cbm_extract_aggregate_ops_t *ops);
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 static int extract_aggregate_c(cbm_extract_aggregate_t *run, int workers, bool have_diagnostics,
                                const cbm_extract_aggregate_ops_t *ops) {
     int total_nodes = 0;
@@ -1315,27 +1327,27 @@ static int extract_aggregate_c(cbm_extract_aggregate_t *run, int workers, bool h
     /* A budget abort outranks cancellation so the caller can name the cause. */
     if (ops->declarations_failed(run)) {
         ops->report_failure(run, true);
-        return CBM_PIPELINE_ABORT_PRESERVE_DB;
+        return ops->abort_preserve;
     }
     if (ops->over_budget(run)) {
-        return CBM_PIPELINE_ABORT_OVER_BUDGET;
+        return ops->abort_over_budget;
     }
     if (merge_failed) {
         ops->report_failure(run, false);
-        return CBM_PIPELINE_ABORT_PRESERVE_DB;
+        return ops->abort_preserve;
     }
     if (ops->cancelled(run)) {
-        return CBM_NOT_FOUND;
+        return ops->not_found;
     }
     ops->report_success(run, total_nodes, total_errors);
     return 0;
 }
 
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 int cbm_pipeline_test_extract_aggregate(cbm_extract_aggregate_t *run, int workers,
                                         bool have_diagnostics,
-                                        const cbm_extract_aggregate_ops_t *ops) {
-    return extract_aggregate_c(run, workers, have_diagnostics, ops);
+                                        const cbm_extract_aggregate_ops_t *ops, bool reference) {
+    return reference ? extract_aggregate_c(run, workers, have_diagnostics, ops)
+                     : mori_extract_aggregate(run, workers, have_diagnostics, ops);
 }
 #endif
 
@@ -1492,6 +1504,9 @@ int cbm_parallel_extract_ex(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *file
 
     /* Native workers and spill are settled before graph aggregation starts. */
     static const cbm_extract_aggregate_ops_t aggregate_ops = {
+        .abort_preserve = CBM_PIPELINE_ABORT_PRESERVE_DB,
+        .abort_over_budget = CBM_PIPELINE_ABORT_OVER_BUDGET,
+        .not_found = CBM_NOT_FOUND,
         .has_buffer = extract_has_buffer,
         .merge_buffer = extract_merge_buffer,
         .release_buffer = extract_release_buffer,
@@ -1516,7 +1531,13 @@ int cbm_parallel_extract_ex(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *file
     if (cbm_profile_active) {
         cbm_profile_now(&aggregate.merge_started);
     }
-    return extract_aggregate_c(&aggregate, worker_count, err_lists != NULL, &aggregate_ops);
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    if (cbm_pipeline_test_select_extract_aggregate(CBM_EXTRACT_AGGREGATE_DEFAULT) ==
+        CBM_EXTRACT_AGGREGATE_C) {
+        return extract_aggregate_c(&aggregate, worker_count, err_lists != NULL, &aggregate_ops);
+    }
+#endif
+    return mori_extract_aggregate(&aggregate, worker_count, err_lists != NULL, &aggregate_ops);
 }
 
 int cbm_parallel_extract(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *files, int file_count,
