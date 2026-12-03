@@ -1244,6 +1244,9 @@ typedef struct {
 } cbm_extract_totals_t;
 
 typedef struct {
+    int abort_preserve;
+    int abort_over_budget;
+    int not_found;
     bool (*has_buffer)(cbm_extract_aggregate_t *, int worker);
     int (*merge_buffer)(cbm_extract_aggregate_t *, int worker);
     cbm_extract_totals_t (*release_buffer)(cbm_extract_aggregate_t *, int worker);
@@ -1262,9 +1265,17 @@ typedef struct {
 } cbm_extract_aggregate_ops_t;
 
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+typedef enum {
+    CBM_EXTRACT_AGGREGATE_DEFAULT = 0,
+    CBM_EXTRACT_AGGREGATE_C,
+    CBM_EXTRACT_AGGREGATE_RUST,
+} cbm_extract_aggregate_route_t;
+
 int cbm_pipeline_test_extract_aggregate(cbm_extract_aggregate_t *run, int workers,
                                         bool have_diagnostics,
-                                        const cbm_extract_aggregate_ops_t *ops);
+                                        const cbm_extract_aggregate_ops_t *ops, bool reference);
+cbm_extract_aggregate_route_t cbm_pipeline_test_select_extract_aggregate(
+    cbm_extract_aggregate_route_t route);
 bool cbm_pipeline_test_parallel_extract_merge_fault_once(bool pending);
 #endif
 int cbm_parallel_extract(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *files, int file_count,
