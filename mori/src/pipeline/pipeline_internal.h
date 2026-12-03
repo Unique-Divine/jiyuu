@@ -2255,7 +2255,29 @@ typedef struct {
     bool unresolved_complete;
 } cbm_full_coverage_result_t;
 
+typedef struct cbm_final_manifest_gate cbm_final_manifest_gate_t;
+typedef struct {
+    int discover_limit;
+    int resource_limit;
+    int abort_preserve;
+    void (*before_manifest)(cbm_final_manifest_gate_t *);
+    int (*build)(cbm_final_manifest_gate_t *);
+    bool (*equal_ordinary)(cbm_final_manifest_gate_t *);
+    bool (*equal_frozen)(cbm_final_manifest_gate_t *);
+    void (*mark_frozen_mismatch)(cbm_final_manifest_gate_t *);
+    void (*report_build_error)(cbm_final_manifest_gate_t *);
+    void (*report_mismatch)(cbm_final_manifest_gate_t *);
+    void (*release)(cbm_final_manifest_gate_t *);
+} cbm_final_manifest_gate_ops_t;
+
+int mori_final_manifest_gate(cbm_final_manifest_gate_t *run, bool frozen,
+                             const cbm_final_manifest_gate_ops_t *ops);
+
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+typedef void (*cbm_final_manifest_step_fn)(void *, char);
+void cbm_pipeline_test_final_manifest_observe_once(cbm_final_manifest_step_fn observe,
+                                                   void *userdata);
+
 typedef enum {
     CBM_INCREMENTAL_ROUTE_NONE = 0,
     CBM_INCREMENTAL_ROUTE_NOOP,
