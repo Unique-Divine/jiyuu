@@ -2171,6 +2171,9 @@ typedef enum {
  * cache allocation. Reset explicitly so one test cannot affect another. */
 void cbm_pipeline_incremental_test_fail_result_cache_alloc_once(void);
 void cbm_pipeline_incremental_test_fatal_plan_once(void);
+void cbm_pipeline_incremental_test_purge_once(bool reference, bool fail_sql);
+bool cbm_pipeline_incremental_test_purge_sql_failed(void);
+bool cbm_pipeline_incremental_test_purge_trace(bool reference, char fail, char trace[6]);
 void cbm_pipeline_incremental_test_fail_after_stage_dump_once(void);
 void cbm_pipeline_incremental_test_cancel_after_predump_once(void);
 void cbm_pipeline_incremental_test_cancel_after_destination_prepare_once(void);
