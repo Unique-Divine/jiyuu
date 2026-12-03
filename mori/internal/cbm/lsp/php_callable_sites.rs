@@ -9,9 +9,14 @@ pub(crate) fn is_first_class_callable(call: Node<'_>) -> bool {
     let Some(arguments) = call.field(c"arguments") else {
         return false;
     };
+    if arguments.named_child_count() <= 1 {
+        return arguments
+            .named_child(0)
+            .is_some_and(|child| child.kind() == c"variadic_placeholder");
+    }
     let mut semantic = arguments
-        .indexed_children()
-        .filter(|argument| argument.is_named() && argument.kind() != c"comment");
+        .named_children()
+        .filter(|argument| argument.kind() != c"comment");
     semantic
         .next()
         .is_some_and(|child| child.kind() == c"variadic_placeholder")

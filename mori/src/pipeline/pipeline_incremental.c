@@ -3149,66 +3149,9 @@ static const char *closure_python_namespace_decline(const char *stored_json,
     return change > 0 ? "python_namespace_changed" : NULL;
 }
 
-static bool closure_is_swift_manifest(const char *path) {
-    const char *slash = strrchr(path, '/');
-    return strcmp(slash ? slash + SKIP_ONE : path, "Package.swift") == 0;
-}
-
-static const cbm_file_hash_t *closure_next_swift_manifest(const cbm_file_hash_t *rows, int count,
-                                                          int *cursor) {
-    while (*cursor < count) {
-        const cbm_file_hash_t *row = &rows[(*cursor)++];
-        if (closure_is_swift_manifest(row->rel_path)) {
-            return row;
-        }
-    }
-    return NULL;
-}
-
-static bool closure_manifest_rows_valid(const cbm_file_hash_t *rows, int count) {
-    if (count < 0 || (count > 0 && !rows)) {
-        return false;
-    }
-    for (int i = 0; i < count; i++) {
-        if (!rows[i].rel_path || !rows[i].sha256) {
-            return false;
-        }
-    }
-    return true;
-}
-
-static bool closure_metadata_current(bool metadata_current, const cbm_file_hash_t *stored,
-                                     int stored_count, const cbm_file_hash_t *fresh,
-                                     int fresh_count) {
-    if (!metadata_current || !closure_manifest_rows_valid(stored, stored_count) ||
-        !closure_manifest_rows_valid(fresh, fresh_count)) {
-        return false;
-    }
-    CBMHashTable *by_path = cbm_ht_create(CBM_SZ_64);
-    if (!by_path) {
-        return false;
-    }
-    int new_cursor = 0;
-    int new_count = 0;
-    const cbm_file_hash_t *row = closure_next_swift_manifest(fresh, fresh_count, &new_cursor);
-    while (row) {
-        cbm_ht_set(by_path, row->rel_path, (void *)row->sha256);
-        new_count++;
-        row = closure_next_swift_manifest(fresh, fresh_count, &new_cursor);
-    }
-    bool current = cbm_ht_count(by_path) == (uint32_t)new_count;
-    int old_cursor = 0;
-    int old_count = 0;
-    row = closure_next_swift_manifest(stored, stored_count, &old_cursor);
-    while (current && row) {
-        const char *sha = cbm_ht_get(by_path, row->rel_path);
-        current = sha && strcmp(sha, row->sha256) == 0;
-        old_count++;
-        row = closure_next_swift_manifest(stored, stored_count, &old_cursor);
-    }
-    cbm_ht_free(by_path);
-    return current && old_count == new_count;
-}
+extern bool mori_closure_swift_metadata_current(bool metadata_current,
+                                                const cbm_file_hash_t *stored, int stored_count,
+                                                const cbm_file_hash_t *fresh, int fresh_count);
 
 /* closure_graphql_decline over the completed closure. On a decline the
  * plan's file list is released. */
@@ -3269,203 +3212,273 @@ static bool closure_manifest_seed_alias(void *data, const char *path) {
     return true;
 }
 
-/* Build a repair plan without mutating the stored generation. Returns 1
- * on success or 0 with a logged decline and any fatal status in *plan. */
-static int closure_try_plan(cbm_pipeline_t *p, cbm_store_t *store, const char *project,
-                            cbm_file_info_t *files, int file_count, const cbm_file_hash_t *stored,
-                            int stored_count, const cbm_file_hash_t *fresh, int fresh_count,
-                            closure_plan_t *plan) {
-    memset(plan, 0, sizeof(*plan));
-    struct timespec t;
-    cbm_clock_gettime(CLOCK_MONOTONIC, &t);
-    const char *decline = NULL;
+typedef struct {
+    cbm_pipeline_t *pipeline;
+    cbm_store_t *store;
+    const char *project;
+    cbm_file_info_t *files;
+    int file_count;
+    const cbm_file_hash_t *stored;
+    int stored_count;
+    const cbm_file_hash_t *fresh;
+    int fresh_count;
+    closure_plan_t *plan;
+    struct timespec started;
+
+    CBMHashTable *files_by_path;
+    CBMHashTable *closure_set;
+    CBMHashTable *removed_names;
+    CBMHashTable *row_deps;
+    char **changed_paths;
+    int n_changed;
+    int n_deleted;
+    char **dependents;
+    int dependent_count;
+    char **line_docs;
+    int line_doc_count;
+    cbm_lsp_surface_row_t *probe_rows;
+    int probe_count;
+    cbm_file_info_t *probe_files;
+    cbm_path_alias_collection_t *plan_aliases;
+    int n_surface_changed;
+    int n_row_dependents;
+} closure_plan_run_t;
+
+typedef const char *(*closure_plan_check_fn)(closure_plan_run_t *);
+
+typedef struct {
+    int budget_floor_files;
+    int budget_percent;
+    closure_plan_check_fn classify_manifest;
+    closure_plan_check_fn check_doc_scope;
+    closure_plan_check_fn check_k8s;
+    closure_plan_check_fn check_terraform;
+    closure_plan_check_fn check_graphql;
+    closure_plan_check_fn check_ansible;
+    closure_plan_check_fn check_stem_marks;
+    closure_plan_check_fn check_env_join;
+    closure_plan_check_fn probe_surfaces_and_dependents;
+    closure_plan_check_fn check_ansible_dependents;
+    closure_plan_check_fn expand_members;
+    int (*member_count)(const closure_plan_run_t *);
+    const char *(*materialize)(closure_plan_run_t *, int);
+    closure_plan_check_fn check_graphql_plan;
+    int (*finish)(closure_plan_run_t *, const char *);
+} closure_plan_ops_t;
+
+extern int mori_closure_plan(closure_plan_run_t *run, const closure_plan_ops_t *ops,
+                             int file_count);
+
+static const char *closure_plan_classify_manifest(closure_plan_run_t *run) {
+    memset(run->plan, 0, sizeof(*run->plan));
+    cbm_clock_gettime(CLOCK_MONOTONIC, &run->started);
 
     /* Index the discovery list by rel_path. */
-    CBMHashTable *files_by_path = cbm_ht_create((size_t)file_count * PAIR_LEN + CBM_SZ_64);
-    CBMHashTable *closure_set = cbm_ht_create(CBM_SZ_64);
-    char **changed_paths = NULL;
-    char **dependents = NULL;
-    int dependent_count = 0;
-    /* body-edited files (surface unchanged) and the documents bound to their
-     * lines, which re-resolve with them */
-    const char **body_targets = NULL;
-    int body_target_count = 0;
-    char **line_docs = NULL;
-    int line_doc_count = 0;
-    cbm_lsp_surface_row_t *probe_rows = NULL;
-    int probe_count = 0;
-    cbm_file_info_t *probe_files = NULL;
-    cbm_path_alias_collection_t *plan_aliases = NULL;
-    int n_changed = 0;
-    int n_deleted = 0;
-    int n_row_dependents = 0;
+    run->files_by_path = cbm_ht_create((size_t)run->file_count * PAIR_LEN + CBM_SZ_64);
+    run->closure_set = cbm_ht_create(CBM_SZ_64);
     /* names a changed or deleted file no longer declares (doc-link rows) */
-    CBMHashTable *removed_names = cbm_ht_create(CBM_SZ_64);
-    CBMHashTable *row_deps = cbm_ht_create(CBM_SZ_64);
-    if (!files_by_path || !closure_set || !removed_names || !row_deps) {
-        decline = "alloc";
-        goto done;
+    run->removed_names = cbm_ht_create(CBM_SZ_64);
+    run->row_deps = cbm_ht_create(CBM_SZ_64);
+    if (!run->files_by_path || !run->closure_set || !run->removed_names || !run->row_deps) {
+        return "alloc";
     }
-    for (int i = 0; i < file_count; i++) {
-        cbm_ht_set(files_by_path, files[i].rel_path, &files[i]);
+    for (int i = 0; i < run->file_count; i++) {
+        cbm_ht_set(run->files_by_path, run->files[i].rel_path, &run->files[i]);
     }
-    changed_paths = calloc((size_t)fresh_count + (size_t)stored_count, sizeof(*changed_paths));
-    if (!changed_paths) {
-        decline = "alloc";
-        goto done;
+    run->changed_paths =
+        calloc((size_t)run->fresh_count + (size_t)run->stored_count, sizeof(*run->changed_paths));
+    if (!run->changed_paths) {
+        return "alloc";
     }
-    plan_aliases = cbm_load_path_aliases_excluded(cbm_pipeline_repo_path(p), NULL, 0);
+    run->plan_aliases =
+        cbm_load_path_aliases_excluded(cbm_pipeline_repo_path(run->pipeline), NULL, 0);
     closure_manifest_context_t manifest_context = {
-        .files_by_path = files_by_path,
-        .closure_set = closure_set,
-        .files = files,
-        .file_count = file_count,
-        .aliases = plan_aliases,
+        .files_by_path = run->files_by_path,
+        .closure_set = run->closure_set,
+        .files = run->files,
+        .file_count = run->file_count,
+        .aliases = run->plan_aliases,
     };
     closure_manifest_delta_t delta = {
-        .stored = stored,
-        .fresh = fresh,
+        .stored = run->stored,
+        .fresh = run->fresh,
         .semantic_input_prefix = CBM_SEMANTIC_INPUT_PREFIX,
-        .paths = changed_paths,
-        .stored_count = stored_count,
-        .fresh_count = fresh_count,
+        .paths = run->changed_paths,
+        .stored_count = run->stored_count,
+        .fresh_count = run->fresh_count,
     };
-    decline = mori_closure_classify_manifest(&delta, &manifest_context, closure_manifest_discovered,
-                                            closure_manifest_seed_alias);
+    const char *decline = mori_closure_classify_manifest(
+        &delta, &manifest_context, closure_manifest_discovered, closure_manifest_seed_alias);
     cbm_log_info("incremental.closure_manifest", "implementation", "rust", "outcome",
                  decline ? decline : "classified");
     if (decline) {
-        goto done;
+        return decline;
     }
-    n_changed = delta.changed_count;
-    n_deleted = delta.deleted_count;
+    run->n_changed = delta.changed_count;
+    run->n_deleted = delta.deleted_count;
+    return NULL;
+}
+
+static const char *closure_plan_check_doc_scope(closure_plan_run_t *run) {
     /* A doc-link scope input scopes files other than itself and has no scope
      * blob the surface comparison below could judge. */
-    for (int i = 0; i < n_changed + n_deleted; i++) {
-        if (cbm_doclinks_is_scope_input(changed_paths[i])) {
-            decline = "doc_scope_input_changed";
-            goto done;
+    for (int i = 0; i < run->n_changed + run->n_deleted; i++) {
+        if (cbm_doclinks_is_scope_input(run->changed_paths[i])) {
+            return "doc_scope_input_changed";
         }
     }
-    decline = closure_k8s_decline(store, project, cbm_pipeline_repo_path(p), changed_paths,
-                                  n_changed, n_deleted);
-    if (decline) {
-        goto done;
-    }
-    decline = closure_terraform_decline(changed_paths, n_changed + n_deleted);
-    if (decline) {
-        goto done;
-    }
-    decline = closure_graphql_decline(store, project, cbm_pipeline_repo_path(p), changed_paths,
-                                      n_changed + n_deleted, stored, stored_count, files,
-                                      file_count);
-    if (decline) {
-        goto done;
-    }
-    decline = closure_ansible_decline(store, project, cbm_pipeline_repo_path(p), changed_paths,
-                                      n_changed, n_deleted);
-    if (decline) {
-        goto done;
-    }
-    decline =
-        closure_stem_mark_decline(project, files, file_count, changed_paths + n_changed, n_deleted);
-    if (decline) {
-        goto done;
-    }
-    decline = closure_envjoin_decline(store, project, changed_paths, n_changed, n_deleted);
-    if (decline) {
-        goto done;
-    }
+    return NULL;
+}
 
-    /* Load the previous generation's surfaces and probe the changed files'
-     * fresh ones. Missing rows fail closed. */
-    if (cbm_store_get_lsp_surfaces(store, project, &plan->stored_rows, &plan->stored_count) !=
-            CBM_STORE_OK ||
-        plan->stored_count == 0) {
-        decline = "no_surface_rows";
-        goto done;
+static const char *closure_plan_check_k8s(closure_plan_run_t *run) {
+    return closure_k8s_decline(run->store, run->project, cbm_pipeline_repo_path(run->pipeline),
+                               run->changed_paths, run->n_changed, run->n_deleted);
+}
+
+static const char *closure_plan_check_terraform(closure_plan_run_t *run) {
+    return closure_terraform_decline(run->changed_paths, run->n_changed + run->n_deleted);
+}
+
+static const char *closure_plan_check_graphql(closure_plan_run_t *run) {
+    return closure_graphql_decline(run->store, run->project, cbm_pipeline_repo_path(run->pipeline),
+                                   run->changed_paths, run->n_changed + run->n_deleted, run->stored,
+                                   run->stored_count, run->files, run->file_count);
+}
+
+static const char *closure_plan_check_ansible(closure_plan_run_t *run) {
+    return closure_ansible_decline(run->store, run->project, cbm_pipeline_repo_path(run->pipeline),
+                                   run->changed_paths, run->n_changed, run->n_deleted);
+}
+
+static const char *closure_plan_check_stem_marks(closure_plan_run_t *run) {
+    return closure_stem_mark_decline(run->project, run->files, run->file_count,
+                                     run->changed_paths + run->n_changed, run->n_deleted);
+}
+
+static const char *closure_plan_check_env_join(closure_plan_run_t *run) {
+    return closure_envjoin_decline(run->store, run->project, run->changed_paths, run->n_changed,
+                                   run->n_deleted);
+}
+
+typedef struct {
+    closure_plan_run_t *run;
+    CBMHashTable *rows_by_path;
+    const char **dep_targets;
+    const char **body_targets;
+    int dep_target_count;
+    int body_target_count;
+    bool gone_scope_changed;
+} closure_surface_plan_t;
+
+typedef const char *(*closure_surface_check_fn)(closure_surface_plan_t *);
+
+typedef struct {
+    closure_surface_check_fn load_stored;
+    closure_surface_check_fn load_doc_links;
+    closure_surface_check_fn index_rows;
+    closure_surface_check_fn probe;
+    closure_surface_check_fn partition_targets;
+    void (*release_row_index)(closure_surface_plan_t *);
+    bool (*query_dependents)(closure_surface_plan_t *, bool);
+    void (*release_targets)(closure_surface_plan_t *);
+    bool (*deleted_doc_scope_changed)(const closure_surface_plan_t *);
+} closure_surface_ops_t;
+
+extern const char *mori_closure_probe_surfaces_and_dependents(closure_surface_plan_t *state,
+                                                              const closure_surface_ops_t *ops);
+
+static const char *closure_surface_load_stored(closure_surface_plan_t *state) {
+    closure_plan_run_t *run = state->run;
+    /* Missing stored surfaces fail closed. */
+    if (cbm_store_get_lsp_surfaces(run->store, run->project, &run->plan->stored_rows,
+                                   &run->plan->stored_count) != CBM_STORE_OK ||
+        run->plan->stored_count == 0) {
+        return "no_surface_rows";
     }
+    return NULL;
+}
+
+static const char *closure_surface_load_doc_links(closure_surface_plan_t *state) {
+    closure_plan_run_t *run = state->run;
     /* The previous doc_link_unresolved rows: carried forward by the repair.
      * A generation without them, or one whose doc-link layer failed, cannot
      * be repaired file by file. */
-    {
-        bool doc_present = false;
-        if (cbm_store_doc_links_get(store, project, &plan->doc_rows, &plan->doc_row_count,
-                                    &doc_present) != CBM_STORE_OK) {
-            decline = "doc_links_read_failed";
-            goto done;
-        }
-        if (!doc_present) {
-            decline = "doc_links_missing";
-            goto done;
-        }
-        for (int i = 0; i < plan->doc_row_count; i++) {
-            if (!plan->doc_rows[i].rel_path || !plan->doc_rows[i].rel_path[0]) {
-                decline = "doc_links_error";
-                goto done;
-            }
+    bool doc_present = false;
+    if (cbm_store_doc_links_get(run->store, run->project, &run->plan->doc_rows,
+                                &run->plan->doc_row_count, &doc_present) != CBM_STORE_OK) {
+        return "doc_links_read_failed";
+    }
+    if (!doc_present) {
+        return "doc_links_missing";
+    }
+    for (int i = 0; i < run->plan->doc_row_count; i++) {
+        if (!run->plan->doc_rows[i].rel_path || !run->plan->doc_rows[i].rel_path[0]) {
+            return "doc_links_error";
         }
     }
-    CBMHashTable *rows_by_path = cbm_ht_create((size_t)plan->stored_count * PAIR_LEN);
-    if (!rows_by_path) {
-        decline = "alloc";
-        goto done;
-    }
-    for (int i = 0; i < plan->stored_count; i++) {
-        cbm_ht_set(rows_by_path, plan->stored_rows[i].rel_path, &plan->stored_rows[i]);
-    }
+    return NULL;
+}
 
-    probe_files =
-        (cbm_file_info_t *)calloc((size_t)(n_changed ? n_changed : 1), sizeof(cbm_file_info_t));
-    if (!probe_files) {
-        cbm_ht_free(rows_by_path);
-        decline = "alloc";
-        goto done;
+static const char *closure_surface_index_rows(closure_surface_plan_t *state) {
+    closure_plan_run_t *run = state->run;
+    state->rows_by_path = cbm_ht_create((size_t)run->plan->stored_count * PAIR_LEN);
+    if (!state->rows_by_path) {
+        return "alloc";
     }
-    for (int i = 0; i < n_changed; i++) {
-        cbm_file_info_t *info = cbm_ht_get(files_by_path, changed_paths[i]);
+    for (int i = 0; i < run->plan->stored_count; i++) {
+        cbm_ht_set(state->rows_by_path, run->plan->stored_rows[i].rel_path,
+                   &run->plan->stored_rows[i]);
+    }
+    return NULL;
+}
+
+static const char *closure_surface_probe(closure_surface_plan_t *state) {
+    closure_plan_run_t *run = state->run;
+    run->probe_files = (cbm_file_info_t *)calloc((size_t)(run->n_changed ? run->n_changed : 1),
+                                                 sizeof(cbm_file_info_t));
+    if (!run->probe_files) {
+        return "alloc";
+    }
+    for (int i = 0; i < run->n_changed; i++) {
+        cbm_file_info_t *info = cbm_ht_get(run->files_by_path, run->changed_paths[i]);
         if (!info) {
-            cbm_ht_free(rows_by_path);
-            decline = "changed_not_discovered";
-            goto done;
+            return "changed_not_discovered";
         }
-        probe_files[i] = *info;
+        run->probe_files[i] = *info;
     }
-    int probe_rc = n_changed > 0 ? closure_probe_surfaces(p, project, probe_files, n_changed,
-                                                          &probe_rows, &probe_count)
-                                 : 0;
+    int probe_rc = run->n_changed > 0
+                       ? closure_probe_surfaces(run->pipeline, run->project, run->probe_files,
+                                                run->n_changed, &run->probe_rows, &run->probe_count)
+                       : 0;
     if (probe_rc != 0) {
-        cbm_ht_free(rows_by_path);
         if (probe_rc == CBM_PIPELINE_ABORT_PRESERVE_DB) {
-            plan->fatal_rc = probe_rc;
+            run->plan->fatal_rc = probe_rc;
         }
-        decline = "probe_failed";
-        goto done;
+        return "probe_failed";
     }
+    return NULL;
+}
 
+static const char *closure_surface_partition_targets(closure_surface_plan_t *state) {
+    closure_plan_run_t *run = state->run;
     /* Validate Python namespace metadata before any hash cutoff or dependent
      * query. Python changes require a full rebuild; other surface changes and
      * deletions seed the dependent query. */
-    int n_surface_changed = 0;
     /* dep_targets, then the body-edited files (body_targets) in the same block */
-    const char **dep_targets =
-        (const char **)calloc((size_t)(n_changed + n_deleted + n_changed), sizeof(char *));
-    if (!dep_targets) {
-        cbm_ht_free(rows_by_path);
-        decline = "alloc";
-        goto done;
+    state->dep_targets = (const char **)calloc(
+        (size_t)(run->n_changed + run->n_deleted + run->n_changed), sizeof(char *));
+    if (!state->dep_targets) {
+        return "alloc";
     }
-    body_targets = dep_targets + n_changed + n_deleted;
-    int dep_target_count = 0;
-    /* The first file that declines the closure stops both loops; the one exit
-     * below releases dep_targets and the row index for every reason. */
+    state->body_targets = state->dep_targets + run->n_changed + run->n_deleted;
     const char *why = NULL;
-    for (int i = 0; i < n_changed && !why; i++) {
-        const cbm_lsp_surface_row_t *stored_row = cbm_ht_get(rows_by_path, changed_paths[i]);
+    for (int i = 0; i < run->n_changed && !why; i++) {
+        const cbm_lsp_surface_row_t *stored_row =
+            cbm_ht_get(state->rows_by_path, run->changed_paths[i]);
         const cbm_lsp_surface_row_t *fresh_row = NULL;
-        for (int j = 0; j < probe_count; j++) {
-            if (strcmp(probe_rows[j].rel_path, changed_paths[i]) == 0) {
-                fresh_row = &probe_rows[j];
+        for (int j = 0; j < run->probe_count; j++) {
+            if (strcmp(run->probe_rows[j].rel_path, run->changed_paths[i]) == 0) {
+                fresh_row = &run->probe_rows[j];
                 break;
             }
         }
@@ -3480,7 +3493,7 @@ static int closure_try_plan(cbm_pipeline_t *p, cbm_store_t *store, const char *p
         if (strcmp(stored_row->surface_sha, fresh_row->surface_sha) == 0) {
             /* body edit: the file re-resolves, and of the others only the
              * documents bound to its lines (below) */
-            body_targets[body_target_count++] = changed_paths[i];
+            state->body_targets[state->body_target_count++] = run->changed_paths[i];
             continue;
         }
         bool added = false;
@@ -3488,161 +3501,225 @@ static int closure_try_plan(cbm_pipeline_t *p, cbm_store_t *store, const char *p
             added) {
             why = "added_definition_names";
         } else if (!doc_scope_repairable(stored_row->defs_json, fresh_row->defs_json,
-                                         removed_names)) {
+                                         run->removed_names)) {
             why = "doc_scope_changed";
         } else {
-            n_surface_changed++;
-            dep_targets[dep_target_count++] = changed_paths[i];
+            run->n_surface_changed++;
+            state->dep_targets[state->dep_target_count++] = run->changed_paths[i];
         }
     }
-    bool gone_scope_changed = false; /* a deleted file takes its declarations along */
-    for (int i = 0; i < n_deleted && !why; i++) {
-        const cbm_lsp_surface_row_t *gone = cbm_ht_get(rows_by_path, changed_paths[n_changed + i]);
+    /* A deleted file takes its declarations along. */
+    for (int i = 0; i < run->n_deleted && !why; i++) {
+        const cbm_lsp_surface_row_t *gone =
+            cbm_ht_get(state->rows_by_path, run->changed_paths[run->n_changed + i]);
         why = closure_python_namespace_decline(gone ? gone->defs_json : NULL, NULL);
         if (why) {
             break;
         }
-        dep_targets[dep_target_count++] = changed_paths[n_changed + i];
-        if (gone && !doc_scope_repairable(gone->defs_json, NULL, removed_names)) {
-            gone_scope_changed = true;
+        state->dep_targets[state->dep_target_count++] = run->changed_paths[run->n_changed + i];
+        if (gone && !doc_scope_repairable(gone->defs_json, NULL, run->removed_names)) {
+            state->gone_scope_changed = true;
         }
     }
-    cbm_ht_free(rows_by_path);
+    return why;
+}
 
-    /* A body edit keeps a file's names but moves its lines: a document that
-     * bound a reference by lines (`file#L3-L9`, :lines:) would keep a stale
-     * target, so the documents with edges into a body-edited file re-resolve
-     * too (added to the closure below). */
-    bool dep_failed =
-        !why && ((dep_target_count > 0 &&
-                  cbm_store_get_dependent_files(store, project, dep_targets, dep_target_count,
-                                                &dependents, &dependent_count) != CBM_STORE_OK) ||
-                 (body_target_count > 0 &&
-                  cbm_store_get_dependent_files(store, project, body_targets, body_target_count,
-                                                &line_docs, &line_doc_count) != CBM_STORE_OK));
-    free(dep_targets); /* body_targets with it */
-    body_targets = NULL;
-    if (why) {
-        decline = why;
-        goto done;
-    }
-    if (dep_failed) {
-        decline = "dependent_query_failed";
-        goto done;
-    }
-    if (gone_scope_changed) {
-        decline = "doc_scope_changed";
-        goto done;
-    }
-    decline = closure_ansible_dependent_decline(store, project, dependents, dependent_count);
-    if (decline) {
-        goto done;
-    }
+static void closure_surface_release_row_index(closure_surface_plan_t *state) {
+    cbm_ht_free(state->rows_by_path);
+}
 
+static bool closure_surface_query_dependents(closure_surface_plan_t *state, bool body_only) {
+    closure_plan_run_t *run = state->run;
+    /* A body edit can move line-bound documents without changing its names. */
+    if (body_only) {
+        return state->body_target_count == 0 ||
+               cbm_store_get_dependent_files(run->store, run->project, state->body_targets,
+                                             state->body_target_count, &run->line_docs,
+                                             &run->line_doc_count) == CBM_STORE_OK;
+    }
+    return state->dep_target_count == 0 ||
+           cbm_store_get_dependent_files(run->store, run->project, state->dep_targets,
+                                         state->dep_target_count, &run->dependents,
+                                         &run->dependent_count) == CBM_STORE_OK;
+}
+
+static void closure_surface_release_targets(closure_surface_plan_t *state) {
+    free(state->dep_targets);
+}
+
+static bool closure_surface_deleted_doc_scope_changed(const closure_surface_plan_t *state) {
+    return state->gone_scope_changed;
+}
+
+static const char *closure_plan_probe_surfaces_and_dependents(closure_plan_run_t *run) {
+    static const closure_surface_ops_t ops = {
+        .load_stored = closure_surface_load_stored,
+        .load_doc_links = closure_surface_load_doc_links,
+        .index_rows = closure_surface_index_rows,
+        .probe = closure_surface_probe,
+        .partition_targets = closure_surface_partition_targets,
+        .release_row_index = closure_surface_release_row_index,
+        .query_dependents = closure_surface_query_dependents,
+        .release_targets = closure_surface_release_targets,
+        .deleted_doc_scope_changed = closure_surface_deleted_doc_scope_changed,
+    };
+    closure_surface_plan_t state = {.run = run};
+    return mori_closure_probe_surfaces_and_dependents(&state, &ops);
+}
+
+static const char *closure_plan_check_ansible_dependents(closure_plan_run_t *run) {
+    return closure_ansible_dependent_decline(run->store, run->project, run->dependents,
+                                             run->dependent_count);
+}
+
+static const char *closure_plan_expand_members(closure_plan_run_t *run) {
     /* Closure = changed ∪ dependents. Every member must be in the current
      * discovery (a dependent outside it cannot be re-resolved). */
-    for (int i = 0; i < n_changed; i++) {
-        if (!cbm_ht_get(closure_set, changed_paths[i])) {
-            cbm_ht_set(closure_set, changed_paths[i], changed_paths[i]);
+    for (int i = 0; i < run->n_changed; i++) {
+        if (!cbm_ht_get(run->closure_set, run->changed_paths[i])) {
+            cbm_ht_set(run->closure_set, run->changed_paths[i], run->changed_paths[i]);
         }
     }
-    for (int i = 0; i < dependent_count; i++) {
-        if (!cbm_ht_get(files_by_path, dependents[i])) {
-            decline = "dependent_not_discovered";
-            goto done;
+    for (int i = 0; i < run->dependent_count; i++) {
+        if (!cbm_ht_get(run->files_by_path, run->dependents[i])) {
+            return "dependent_not_discovered";
         }
-        if (!cbm_ht_get(closure_set, dependents[i])) {
-            cbm_ht_set(closure_set, dependents[i], dependents[i]);
+        if (!cbm_ht_get(run->closure_set, run->dependents[i])) {
+            cbm_ht_set(run->closure_set, run->dependents[i], run->dependents[i]);
         }
     }
-    decline =
-        closure_add_variant_partners(store, project, closure_set, files_by_path, changed_paths,
-                                     n_changed + n_deleted, n_changed, dependents, dependent_count);
+    const char *decline = closure_add_variant_partners(
+        run->store, run->project, run->closure_set, run->files_by_path, run->changed_paths,
+        run->n_changed + run->n_deleted, run->n_changed, run->dependents, run->dependent_count);
     if (decline) {
-        goto done;
+        return decline;
     }
     /* the documents bound to a body-edited file's lines; code files stay out:
      * their references bind names, which a body edit keeps */
-    for (int i = 0; i < line_doc_count; i++) {
-        const cbm_file_info_t *info = cbm_ht_get(files_by_path, line_docs[i]);
+    for (int i = 0; i < run->line_doc_count; i++) {
+        const cbm_file_info_t *info = cbm_ht_get(run->files_by_path, run->line_docs[i]);
         if (info && cbm_doclinks_binds_lines(info->language) &&
-            !cbm_ht_get(closure_set, line_docs[i])) {
-            cbm_ht_set(closure_set, line_docs[i], line_docs[i]);
-            n_row_dependents++;
+            !cbm_ht_get(run->closure_set, run->line_docs[i])) {
+            cbm_ht_set(run->closure_set, run->line_docs[i], run->line_docs[i]);
+            run->n_row_dependents++;
         }
     }
     /* Files whose unresolved doc-link references name something a changed or
      * deleted file no longer declares re-resolve too, and so do the files
      * whose unresolved `path::member` rows name a changed or deleted file. */
-    doc_row_name_dependents(plan->doc_rows, plan->doc_row_count, removed_names, row_deps);
-    doc_row_member_dependents(plan->doc_rows, plan->doc_row_count, changed_paths,
-                              n_changed + n_deleted, row_deps);
+    doc_row_name_dependents(run->plan->doc_rows, run->plan->doc_row_count, run->removed_names,
+                            run->row_deps);
+    doc_row_member_dependents(run->plan->doc_rows, run->plan->doc_row_count, run->changed_paths,
+                              run->n_changed + run->n_deleted, run->row_deps);
     {
-        row_dep_walk_t walk = {.closure = closure_set, .files = files_by_path, .added = 0};
-        cbm_ht_foreach(row_deps, row_dep_visitor, &walk);
-        n_row_dependents = walk.added;
+        row_dep_walk_t walk = {
+            .closure = run->closure_set, .files = run->files_by_path, .added = 0};
+        cbm_ht_foreach(run->row_deps, row_dep_visitor, &walk);
+        run->n_row_dependents = walk.added;
     }
-    /* closure_count == 0 is legitimate: a deleted-only delta with no
-     * dependents has nothing to re-parse, but the purge itself still needs
-     * the executor. */
-    int closure_count = (int)cbm_ht_count(closure_set);
-    if (closure_count > CLOSURE_BUDGET_FLOOR_FILES &&
-        closure_count * 100 > file_count * CLOSURE_BUDGET_PERCENT) {
-        decline = "budget_exceeded";
-        goto done;
-    }
+    return NULL;
+}
 
-    plan->files = (cbm_file_info_t *)calloc((size_t)(closure_count ? closure_count : 1),
-                                            sizeof(cbm_file_info_t));
-    if (!plan->files) {
-        decline = "alloc";
-        goto done;
+static int closure_plan_member_count(const closure_plan_run_t *run) {
+    return (int)cbm_ht_count(run->closure_set);
+}
+
+static const char *closure_plan_materialize(closure_plan_run_t *run, int closure_count) {
+    run->plan->files = (cbm_file_info_t *)calloc((size_t)(closure_count ? closure_count : 1),
+                                                 sizeof(cbm_file_info_t));
+    if (!run->plan->files) {
+        return "alloc";
     }
-    plan->count = 0;
-    for (int i = 0; i < file_count; i++) {
-        if (cbm_ht_get(closure_set, files[i].rel_path)) {
-            plan->files[plan->count++] = files[i];
+    run->plan->count = 0;
+    for (int i = 0; i < run->file_count; i++) {
+        if (cbm_ht_get(run->closure_set, run->files[i].rel_path)) {
+            run->plan->files[run->plan->count++] = run->files[i];
         }
     }
-    decline = closure_graphql_decline_plan(store, project, cbm_pipeline_repo_path(p), plan, stored,
-                                           stored_count, files, file_count);
-    if (decline) {
-        goto done;
-    }
-    plan->n_changed = n_changed;
-    plan->n_dependents = dependent_count;
-    /* Two calls, not one: itoa_buf recycles a four-slot ring, so six
-     * conversions in a single call print two corrupted fields (observed:
-     * surface_changed reporting the elapsed-ms value at kernel scale). */
-    cbm_log_info("incremental.closure_plan", "changed", itoa_buf(n_changed), "surface_changed",
-                 itoa_buf(n_surface_changed), "deleted", itoa_buf(n_deleted), "dependents",
-                 itoa_buf(dependent_count));
-    cbm_log_info("incremental.closure_plan_done", "closure", itoa_buf(plan->count),
-                 "doc_link_dependents", itoa_buf(n_row_dependents), "elapsed_ms",
-                 itoa_buf((int)elapsed_ms(t)));
+    return NULL;
+}
 
-done:
-    cbm_path_alias_collection_free(plan_aliases);
-    free(probe_files);
-    cbm_store_free_lsp_surfaces(probe_rows, probe_count);
-    cbm_store_free_dependent_files(dependents, dependent_count);
-    cbm_store_free_dependent_files(line_docs, line_doc_count);
-    free(changed_paths);
-    cbm_ht_free(files_by_path);
-    cbm_ht_free(closure_set);
-    cbm_ht_free(row_deps); /* keys borrowed from plan->doc_rows */
-    surface_name_set_free(removed_names);
+static const char *closure_plan_check_graphql_plan(closure_plan_run_t *run) {
+    return closure_graphql_decline_plan(
+        run->store, run->project, cbm_pipeline_repo_path(run->pipeline), run->plan, run->stored,
+        run->stored_count, run->files, run->file_count);
+}
+
+static int closure_plan_finish(closure_plan_run_t *run, const char *decline) {
+    if (!decline) {
+        run->plan->n_changed = run->n_changed;
+        run->plan->n_dependents = run->dependent_count;
+        /* Two calls, not one: itoa_buf recycles a four-slot ring, so six
+         * conversions in a single call print two corrupted fields (observed:
+         * surface_changed reporting the elapsed-ms value at kernel scale). */
+        cbm_log_info("incremental.closure_plan", "changed", itoa_buf(run->n_changed),
+                     "surface_changed", itoa_buf(run->n_surface_changed), "deleted",
+                     itoa_buf(run->n_deleted), "dependents", itoa_buf(run->dependent_count));
+        cbm_log_info("incremental.closure_plan_done", "closure", itoa_buf(run->plan->count),
+                     "doc_link_dependents", itoa_buf(run->n_row_dependents), "elapsed_ms",
+                     itoa_buf((int)elapsed_ms(run->started)));
+    }
+    cbm_path_alias_collection_free(run->plan_aliases);
+    free(run->probe_files);
+    cbm_store_free_lsp_surfaces(run->probe_rows, run->probe_count);
+    cbm_store_free_dependent_files(run->dependents, run->dependent_count);
+    cbm_store_free_dependent_files(run->line_docs, run->line_doc_count);
+    free(run->changed_paths);
+    cbm_ht_free(run->files_by_path);
+    cbm_ht_free(run->closure_set);
+    cbm_ht_free(run->row_deps); /* keys borrowed from plan->doc_rows */
+    surface_name_set_free(run->removed_names);
     if (decline) {
         cbm_log_info("incremental.closure_decline", "reason", decline, "elapsed_ms",
-                     itoa_buf((int)elapsed_ms(t)));
-        cbm_store_free_lsp_surfaces(plan->stored_rows, plan->stored_count);
-        int fatal_rc = plan->fatal_rc;
-        cbm_store_free_doc_links(plan->doc_rows, plan->doc_row_count);
-        memset(plan, 0, sizeof(*plan));
-        plan->fatal_rc = fatal_rc;
+                     itoa_buf((int)elapsed_ms(run->started)));
+        cbm_store_free_lsp_surfaces(run->plan->stored_rows, run->plan->stored_count);
+        int fatal_rc = run->plan->fatal_rc;
+        cbm_store_free_doc_links(run->plan->doc_rows, run->plan->doc_row_count);
+        memset(run->plan, 0, sizeof(*run->plan));
+        run->plan->fatal_rc = fatal_rc;
         return 0;
     }
     return 1;
+}
+
+/* Build a repair plan without mutating the stored generation. Returns 1
+ * on success or 0 with a logged decline and any fatal status in *plan. */
+static int closure_try_plan(cbm_pipeline_t *p, cbm_store_t *store, const char *project,
+                            cbm_file_info_t *files, int file_count, const cbm_file_hash_t *stored,
+                            int stored_count, const cbm_file_hash_t *fresh, int fresh_count,
+                            closure_plan_t *plan) {
+    closure_plan_run_t run = {
+        .pipeline = p,
+        .store = store,
+        .project = project,
+        .files = files,
+        .file_count = file_count,
+        .stored = stored,
+        .stored_count = stored_count,
+        .fresh = fresh,
+        .fresh_count = fresh_count,
+        .plan = plan,
+    };
+    static const closure_plan_ops_t ops = {
+        .budget_floor_files = CLOSURE_BUDGET_FLOOR_FILES,
+        .budget_percent = CLOSURE_BUDGET_PERCENT,
+        .classify_manifest = closure_plan_classify_manifest,
+        .check_doc_scope = closure_plan_check_doc_scope,
+        .check_k8s = closure_plan_check_k8s,
+        .check_terraform = closure_plan_check_terraform,
+        .check_graphql = closure_plan_check_graphql,
+        .check_ansible = closure_plan_check_ansible,
+        .check_stem_marks = closure_plan_check_stem_marks,
+        .check_env_join = closure_plan_check_env_join,
+        .probe_surfaces_and_dependents = closure_plan_probe_surfaces_and_dependents,
+        .check_ansible_dependents = closure_plan_check_ansible_dependents,
+        .expand_members = closure_plan_expand_members,
+        .member_count = closure_plan_member_count,
+        .materialize = closure_plan_materialize,
+        .check_graphql_plan = closure_plan_check_graphql_plan,
+        .finish = closure_plan_finish,
+    };
+    return mori_closure_plan(&run, &ops, file_count);
 }
 
 static bool incremental_metadata_current(int meta_rc, const cbm_coverage_meta_t *meta,
@@ -4508,9 +4585,9 @@ static cbm_index_plan_result_t staged_generation_plan(void *data) {
     staged_generation_proof_t *proof = data;
     /* SwiftPM target paths are global resolution inputs. Compare them before
      * allowing a source-only closure repair. */
-    proof->metadata_current =
-        closure_metadata_current(proof->metadata_current, proof->stored, proof->stored_count,
-                                 proof->baseline, proof->baseline_count);
+    proof->metadata_current = mori_closure_swift_metadata_current(
+        proof->metadata_current, proof->stored, proof->stored_count, proof->baseline,
+        proof->baseline_count);
     if (proof->metadata_current &&
         closure_try_plan(proof->pipeline, proof->store, proof->project, proof->files,
                          proof->file_count, proof->stored, proof->stored_count, proof->baseline,

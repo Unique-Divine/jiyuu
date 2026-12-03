@@ -11,9 +11,7 @@ use crate::native_type_registry::{
 };
 use crate::node_helpers::cbm_node_text;
 use crate::ts_member_lookup::{Fields, matching_rows};
-use crate::ts_relater::{NAMED, UNION, ViewType};
-
-const LITERAL: u32 = 22;
+use crate::ts_relater::{LITERAL, NAMED, UNION, ViewType};
 
 #[repr(C)]
 #[derive(Clone, Copy)]
