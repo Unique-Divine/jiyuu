@@ -4321,43 +4321,80 @@ static void resolve_worker(int worker_id, void *ctx_ptr) {
     file_node_cache_clear();
 }
 
-int cbm_parallel_resolve(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *files, int file_count,
-                         CBMFileResult **result_cache, _Atomic int64_t *shared_ids,
-                         int worker_count, CBMLSPDef *all_defs, int def_count,
-                         char *const *def_modules, struct CBMModuleDefIndex *module_def_index,
-                         void *cross_registries_v) {
-    /* See header: typed as void* across the TU boundary; cast back here. */
-    CBMCrossLspRegistries *cross_registries = (CBMCrossLspRegistries *)cross_registries_v;
-    if (file_count == 0) {
-        return 0;
-    }
+typedef struct {
+    cbm_pipeline_ctx_t *ctx;
+    const cbm_file_info_t *files;
+    int file_count;
+    CBMFileResult **result_cache;
+    _Atomic int64_t *shared_ids;
+    int worker_count;
+    CBMLSPDef *all_defs;
+    int def_count;
+    char *const *def_modules;
+    struct CBMModuleDefIndex *module_def_index;
+    CBMCrossLspRegistries *cross_registries;
+    resolve_ctx_t native;
+    CBMArena rust_manifest_arena;
+    CBMCargoManifest rust_manifest;
+    bool rust_manifest_arena_live;
+    struct timespec merge_started;
+    int total_calls;
+    int total_usages;
+    int total_semantic;
+    int total_lsp_overrides;
+    int go_impl;
+} cbm_resolver_run_t;
 
-    /* Preparation or an opt-out cannot erase owners already found by
-     * extraction, including results currently parked in the spill store. */
+typedef struct {
+    int not_found;
+    int abort_preserve_db;
+    bool (*missing_required_definitions)(cbm_resolver_run_t *);
+    bool (*prepare)(cbm_resolver_run_t *);
+    void (*dispatch)(cbm_resolver_run_t *);
+    void (*begin_merge)(cbm_resolver_run_t *);
+    bool (*merge_worker)(cbm_resolver_run_t *, int, bool);
+    void (*finish_merge)(cbm_resolver_run_t *);
+    bool (*declarations_failed)(const cbm_resolver_run_t *);
+    void (*log_failure)(bool);
+    void (*serial_overrides)(cbm_resolver_run_t *);
+    bool (*cancelled)(const cbm_resolver_run_t *);
+    void (*summarize)(const cbm_resolver_run_t *);
+} cbm_resolver_run_ops_t;
+
+int cbm_rust_resolver_run(cbm_resolver_run_t *run, const cbm_resolver_run_ops_t *ops,
+                          int file_count, int worker_count);
+
+static bool resolver_missing_required_definitions(cbm_resolver_run_t *run) {
+    cbm_pipeline_ctx_t *ctx = run->ctx;
+    /* Preparation or an opt-out cannot erase owners already found by extraction. */
     if (atomic_load(&ctx->test_declarations_failed) ||
-        (atomic_load(&ctx->test_definition_owners_seen) && (!all_defs || def_count <= 0))) {
+        (atomic_load(&ctx->test_definition_owners_seen) && (!run->all_defs || run->def_count <= 0))) {
         atomic_store(&ctx->test_declarations_failed, 1);
-        return CBM_PIPELINE_ABORT_PRESERVE_DB;
+        return true;
     }
+    return false;
+}
 
-    if (file_count < 0 || (size_t)file_count > SIZE_MAX / sizeof(const char *)) {
-        return CBM_NOT_FOUND;
-    }
-
+static bool resolver_prepare(cbm_resolver_run_t *run) {
+    cbm_pipeline_ctx_t *ctx = run->ctx;
+    const cbm_file_info_t *files = run->files;
+    int file_count = run->file_count;
+    int worker_count = run->worker_count;
+    CBMFileResult **result_cache = run->result_cache;
     cbm_log_info("parallel.resolve.start", "files", itoa_log(file_count), "workers",
                  itoa_log(worker_count));
 
     resolve_worker_state_t *workers = NULL;
     if (cbm_aligned_alloc((void **)&workers, CBM_CACHE_LINE,
                           (size_t)worker_count * sizeof(resolve_worker_state_t)) != 0) {
-        return CBM_NOT_FOUND;
+        return false;
     }
     memset(workers, 0, (size_t)worker_count * sizeof(resolve_worker_state_t));
     const char **lsp_failures =
         cbm_calloc(CBM_MEM_CLASS_OTHER, (size_t)file_count * sizeof(*lsp_failures));
     if (!lsp_failures) {
         cbm_aligned_free(workers);
-        return CBM_NOT_FOUND;
+        return false;
     }
 
     bool have_rust = false;
@@ -4368,19 +4405,16 @@ int cbm_parallel_resolve(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *files, 
             break;
         }
     }
-    CBMArena rust_manifest_arena;
-    CBMCargoManifest rust_manifest;
-    bool rust_manifest_arena_live = false;
     const CBMCargoManifest *rust_manifest_ptr = NULL;
     if (have_rust) {
-        cbm_arena_init(&rust_manifest_arena);
-        rust_manifest_arena_live = true;
-        if (cbm_pxc_build_rust_manifest(ctx, &rust_manifest_arena, &rust_manifest)) {
-            rust_manifest_ptr = &rust_manifest;
+        cbm_arena_init(&run->rust_manifest_arena);
+        run->rust_manifest_arena_live = true;
+        if (cbm_pxc_build_rust_manifest(ctx, &run->rust_manifest_arena, &run->rust_manifest)) {
+            rust_manifest_ptr = &run->rust_manifest;
         }
     }
 
-    resolve_ctx_t rc = {
+    run->native = (resolve_ctx_t){
         .pctx = ctx,
         .files = files,
         .file_count = file_count,
@@ -4391,103 +4425,115 @@ int cbm_parallel_resolve(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *files, 
         .result_cache = result_cache,
         .main_gbuf = ctx->gbuf,
         .registry = ctx->registry,
-        .shared_ids = shared_ids,
+        .shared_ids = run->shared_ids,
         .cancelled = ctx->cancelled,
-        .all_defs = all_defs,
-        .def_count = def_count,
-        .def_modules = def_modules,
-        .module_def_index = module_def_index,
-        .cross_registries = cross_registries,
+        .all_defs = run->all_defs,
+        .def_count = run->def_count,
+        .def_modules = run->def_modules,
+        .module_def_index = run->module_def_index,
+        .cross_registries = run->cross_registries,
         .rust_manifest = rust_manifest_ptr,
         .lsp_failures = lsp_failures,
     };
-    atomic_init(&rc.next_file_idx, 0);
-    atomic_init(&rc.lsp_cross_processed, 0);
-    atomic_init(&rc.lsp_cross_skipped_no_source, 0);
+    atomic_init(&run->native.next_file_idx, 0);
+    atomic_init(&run->native.lsp_cross_processed, 0);
+    atomic_init(&run->native.lsp_cross_skipped_no_source, 0);
     /* F4 lazy shared Rust registry: mutex up before workers spawn. */
-    atomic_init(&rc.rust_shared_reg, NULL);
-    cbm_mutex_init(&rc.rust_shared_mu);
-    rc.rust_shared_arena_live = false;
+    atomic_init(&run->native.rust_shared_reg, NULL);
+    cbm_mutex_init(&run->native.rust_shared_mu);
+    run->native.rust_shared_arena_live = false;
+    return true;
+}
 
+static void resolver_dispatch(cbm_resolver_run_t *run) {
+    resolve_ctx_t *rc = &run->native;
+    cbm_pipeline_ctx_t *ctx = run->ctx;
+    const cbm_file_info_t *files = run->files;
+    int worker_count = run->worker_count;
+    int file_count = run->file_count;
     /* Sub-phase: Dispatch resolve workers (per-file call/usage resolution, PARALLEL) */
     CBM_PROF_START(t_resolve_dispatch);
     cbm_parallel_for_opts_t opts = {.max_workers = worker_count, .force_pthreads = false};
-    cbm_scale_begin(&rc.scale, "parallel_resolve", (long)file_count);
-    cbm_parallel_for(worker_count, resolve_worker, &rc, opts);
-    cbm_scale_end(&rc.scale);
+    cbm_scale_begin(&rc->scale, "parallel_resolve", (long)file_count);
+    cbm_parallel_for(worker_count, resolve_worker, rc, opts);
+    cbm_scale_end(&rc->scale);
     CBM_PROF_END_N("parallel_resolve", "1_dispatch_workers_parallel", t_resolve_dispatch,
                    file_count);
     for (int i = 0; i < file_count; i++) {
-        if (lsp_failures[i] && ctx->pipeline)
-            cbm_pipeline_add_file_error(ctx->pipeline, files[i].rel_path, lsp_failures[i],
+        if (rc->lsp_failures[i] && ctx->pipeline)
+            cbm_pipeline_add_file_error(ctx->pipeline, files[i].rel_path, rc->lsp_failures[i],
                                         "lsp_skipped");
     }
-    cbm_free(CBM_MEM_CLASS_OTHER, lsp_failures);
+    cbm_free(CBM_MEM_CLASS_OTHER, rc->lsp_failures);
     /* Workers joined: the shared Rust registry (if built) is no longer read.
      * Free its dedicated arena + the lock (registry was self-contained: it strdup'd
      * all QNs, so freeing all_defs afterward is safe). */
-    if (rc.rust_shared_arena_live) {
-        cbm_arena_destroy(&rc.rust_shared_arena);
-        rc.rust_shared_arena_live = false;
+    if (rc->rust_shared_arena_live) {
+        cbm_arena_destroy(&rc->rust_shared_arena);
+        rc->rust_shared_arena_live = false;
     }
-    cbm_mutex_destroy(&rc.rust_shared_mu);
-    if (rust_manifest_arena_live) {
-        cbm_arena_destroy(&rust_manifest_arena);
+    cbm_mutex_destroy(&rc->rust_shared_mu);
+    if (run->rust_manifest_arena_live) {
+        cbm_arena_destroy(&run->rust_manifest_arena);
     }
+}
 
-    /* Sub-phase: Merge all local edge bufs into main gbuf (SEQUENTIAL) */
-    CBM_PROF_START(t_resolve_merge);
-    int total_calls = 0;
-    int total_usages = 0;
-    int total_semantic = 0;
-    int total_lsp_overrides = 0;
-    bool merge_failed = false;
-    for (int i = 0; i < worker_count; i++) {
-        if (workers[i].local_edge_buf) {
-            if (!merge_failed) {
-                merge_failed = cbm_gbuf_merge(ctx->gbuf, workers[i].local_edge_buf) != 0;
-            }
-            total_calls += workers[i].calls_resolved;
-            total_usages += workers[i].usages_resolved;
-            total_semantic += workers[i].semantic_resolved;
-            total_lsp_overrides += workers[i].lsp_overrides;
-            cbm_gbuf_free(workers[i].local_edge_buf);
-        }
+static void resolver_begin_merge(cbm_resolver_run_t *run) {
+    if (cbm_profile_active) {
+        cbm_profile_now(&run->merge_started);
     }
-    CBM_PROF_END_N("parallel_resolve", "2_merge_edge_bufs_seq", t_resolve_merge,
-                   total_calls + total_usages);
+}
 
-    cbm_aligned_free(workers);
-
-    if (atomic_load(&ctx->test_declarations_failed)) {
-        cbm_log_error("pipeline.err", "phase", "test_declarations_resolve");
-        return CBM_PIPELINE_ABORT_PRESERVE_DB;
+static bool resolver_merge_worker(cbm_resolver_run_t *run, int index, bool can_merge) {
+    resolve_worker_state_t *worker = &run->native.workers[index];
+    if (!worker->local_edge_buf) {
+        return true;
     }
-    if (merge_failed) {
-        cbm_log_error("pipeline.err", "phase", "resolve_merge");
-        return CBM_PIPELINE_ABORT_PRESERVE_DB;
-    }
+    bool ok = !can_merge || cbm_gbuf_merge(run->ctx->gbuf, worker->local_edge_buf) == 0;
+    run->total_calls += worker->calls_resolved;
+    run->total_usages += worker->usages_resolved;
+    run->total_semantic += worker->semantic_resolved;
+    run->total_lsp_overrides += worker->lsp_overrides;
+    cbm_gbuf_free(worker->local_edge_buf);
+    return ok;
+}
 
-    /* Go-style implicit interface satisfaction (needs full graph, serial) */
-    int go_impl = cbm_pipeline_implements_go(ctx);
+static void resolver_finish_merge(cbm_resolver_run_t *run) {
+    CBM_PROF_END_N("parallel_resolve", "2_merge_edge_bufs_seq", run->merge_started,
+                   run->total_calls + run->total_usages);
+    cbm_aligned_free(run->native.workers);
+}
 
-    /* Explicit-language override detection (same serial full-graph tail the
-     * sequential pipeline runs — the two venues must emit identical graphs). */
-    total_lsp_overrides += cbm_pipeline_override_explicit(ctx);
+static bool resolver_declarations_failed(const cbm_resolver_run_t *run) {
+    return atomic_load(&run->ctx->test_declarations_failed) != 0;
+}
 
-    if (atomic_load(ctx->cancelled)) {
-        return CBM_NOT_FOUND;
-    }
+static void resolver_log_failure(bool declarations_failed) {
+    cbm_log_error("pipeline.err", "phase",
+                  declarations_failed ? "test_declarations_resolve" : "resolve_merge");
+}
 
+static void resolver_serial_overrides(cbm_resolver_run_t *run) {
+    run->go_impl = cbm_pipeline_implements_go(run->ctx);
+    run->total_lsp_overrides += cbm_pipeline_override_explicit(run->ctx);
+}
+
+static bool resolver_cancelled(const cbm_resolver_run_t *run) {
+    return atomic_load(run->ctx->cancelled) != 0;
+}
+
+static void resolver_summarize(const cbm_resolver_run_t *run) {
+    const resolve_ctx_t *rc = &run->native;
+    int def_count = run->def_count;
     /* Summary metric that replaces the removed `pass.timing pass=lsp_cross`
      * log line — surfaces how many files the fused cross-file LSP step
      * actually processed vs skipped (e.g. because their source bytes
      * were not retained at extract time due to the per-file/total cap). */
     cbm_log_info(
         "parallel.resolve.lsp_cross_done", "files_processed",
-        itoa_log(atomic_load_explicit(&rc.lsp_cross_processed, memory_order_relaxed)),
+        itoa_log(atomic_load_explicit(&rc->lsp_cross_processed, memory_order_relaxed)),
         "files_skipped_no_source",
-        itoa_log(atomic_load_explicit(&rc.lsp_cross_skipped_no_source, memory_order_relaxed)),
+        itoa_log(atomic_load_explicit(&rc->lsp_cross_skipped_no_source, memory_order_relaxed)),
         "defs_total", itoa_log(def_count));
 
     /* Cross-LSP cost, NORMALISED (#1669). Wall time alone cannot distinguish
@@ -4499,8 +4545,8 @@ int cbm_parallel_resolve(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *files, 
      * cost a 6x java regression and took an 11-corpus two-binary A/B to find.
      * Emitted next to defs_total so one grep on two differently sized repos
      * answers it. */
-    int cross_files = atomic_load_explicit(&rc.lsp_cross_processed, memory_order_relaxed);
-    uint64_t cross_us = atomic_load_explicit(&rc.time_ns_cross_lsp, memory_order_relaxed) / 1000ULL;
+    int cross_files = atomic_load_explicit(&rc->lsp_cross_processed, memory_order_relaxed);
+    uint64_t cross_us = atomic_load_explicit(&rc->time_ns_cross_lsp, memory_order_relaxed) / 1000ULL;
     if (cross_files > 0) {
         char cf_buf[CBM_SZ_32];
         char nf_buf[CBM_SZ_32];
@@ -4540,9 +4586,9 @@ int cbm_parallel_resolve(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *files, 
         }
     }
 
-    cbm_log_info("parallel.resolve.done", "calls", itoa_log(total_calls), "usages",
-                 itoa_log(total_usages), "semantic", itoa_log(total_semantic + go_impl),
-                 "lsp_overrides", itoa_log(total_lsp_overrides));
+    cbm_log_info("parallel.resolve.done", "calls", itoa_log(run->total_calls), "usages",
+                 itoa_log(run->total_usages), "semantic", itoa_log(run->total_semantic + run->go_impl),
+                 "lsp_overrides", itoa_log(run->total_lsp_overrides));
 
     /* Per-sub-phase breakdown so we stop guessing about hot paths.
      * Numbers are summed across workers (total CPU-ms, not wall-time).
@@ -4552,40 +4598,40 @@ int cbm_parallel_resolve(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *files, 
     char loop_buf[32], visits_buf[32];
     snprintf(
         loop_buf, sizeof(loop_buf), "%llu",
-        (unsigned long long)(atomic_load_explicit(&rc.time_ns_total_loop, memory_order_relaxed) /
+        (unsigned long long)(atomic_load_explicit(&rc->time_ns_total_loop, memory_order_relaxed) /
                              1000000ULL));
     snprintf(visits_buf, sizeof(visits_buf), "%d",
-             atomic_load_explicit(&rc.total_files_visited, memory_order_relaxed));
+             atomic_load_explicit(&rc->total_files_visited, memory_order_relaxed));
     cbm_log_info("parallel.resolve.phase_summary", "total_loop_cpu_ms", loop_buf, "files_visited",
                  visits_buf);
 
     char imp_buf[32], xls_buf[32], cal_buf[32];
     snprintf(
         imp_buf, sizeof(imp_buf), "%llu",
-        (unsigned long long)(atomic_load_explicit(&rc.time_ns_import_map, memory_order_relaxed) /
+        (unsigned long long)(atomic_load_explicit(&rc->time_ns_import_map, memory_order_relaxed) /
                              1000000ULL));
     snprintf(
         xls_buf, sizeof(xls_buf), "%llu",
-        (unsigned long long)(atomic_load_explicit(&rc.time_ns_cross_lsp, memory_order_relaxed) /
+        (unsigned long long)(atomic_load_explicit(&rc->time_ns_cross_lsp, memory_order_relaxed) /
                              1000000ULL));
     snprintf(cal_buf, sizeof(cal_buf), "%llu",
-             (unsigned long long)(atomic_load_explicit(&rc.time_ns_calls, memory_order_relaxed) /
+             (unsigned long long)(atomic_load_explicit(&rc->time_ns_calls, memory_order_relaxed) /
                                   1000000ULL));
     cbm_log_info("parallel.resolve.phase_ms_a", "import_map", imp_buf, "cross_lsp", xls_buf,
                  "resolve_calls", cal_buf);
 
     char use_buf[32], thr_buf[32], rw_buf[32], sem_buf[32];
     snprintf(use_buf, sizeof(use_buf), "%llu",
-             (unsigned long long)(atomic_load_explicit(&rc.time_ns_usages, memory_order_relaxed) /
+             (unsigned long long)(atomic_load_explicit(&rc->time_ns_usages, memory_order_relaxed) /
                                   1000000ULL));
     snprintf(thr_buf, sizeof(thr_buf), "%llu",
-             (unsigned long long)(atomic_load_explicit(&rc.time_ns_throws, memory_order_relaxed) /
+             (unsigned long long)(atomic_load_explicit(&rc->time_ns_throws, memory_order_relaxed) /
                                   1000000ULL));
     snprintf(rw_buf, sizeof(rw_buf), "%llu",
-             (unsigned long long)(atomic_load_explicit(&rc.time_ns_rw, memory_order_relaxed) /
+             (unsigned long long)(atomic_load_explicit(&rc->time_ns_rw, memory_order_relaxed) /
                                   1000000ULL));
     snprintf(sem_buf, sizeof(sem_buf), "%llu",
-             (unsigned long long)(atomic_load_explicit(&rc.time_ns_semantic, memory_order_relaxed) /
+             (unsigned long long)(atomic_load_explicit(&rc->time_ns_semantic, memory_order_relaxed) /
                                   1000000ULL));
     cbm_log_info("parallel.resolve.phase_ms_b", "resolve_usages", use_buf, "resolve_throws",
                  thr_buf, "resolve_rw", rw_buf, "resolve_semantic", sem_buf);
@@ -4593,25 +4639,25 @@ int cbm_parallel_resolve(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *files, 
     char src_buf[32], lsp_buf[32], rsv_buf[32], hnt_buf[32], tgt_buf[32], emt_buf[32];
     snprintf(
         src_buf, sizeof(src_buf), "%llu",
-        (unsigned long long)(atomic_load_explicit(&rc.time_ns_rc_source, memory_order_relaxed) /
+        (unsigned long long)(atomic_load_explicit(&rc->time_ns_rc_source, memory_order_relaxed) /
                              1000000ULL));
     snprintf(
         lsp_buf, sizeof(lsp_buf), "%llu",
-        (unsigned long long)(atomic_load_explicit(&rc.time_ns_rc_lsp_lookup, memory_order_relaxed) /
+        (unsigned long long)(atomic_load_explicit(&rc->time_ns_rc_lsp_lookup, memory_order_relaxed) /
                              1000000ULL));
     snprintf(
         rsv_buf, sizeof(rsv_buf), "%llu",
-        (unsigned long long)(atomic_load_explicit(&rc.time_ns_rc_resolve, memory_order_relaxed) /
+        (unsigned long long)(atomic_load_explicit(&rc->time_ns_rc_resolve, memory_order_relaxed) /
                              1000000ULL));
     snprintf(hnt_buf, sizeof(hnt_buf), "%llu",
-             (unsigned long long)(atomic_load_explicit(&rc.time_ns_rc_hint, memory_order_relaxed) /
+             (unsigned long long)(atomic_load_explicit(&rc->time_ns_rc_hint, memory_order_relaxed) /
                                   1000000ULL));
     snprintf(
         tgt_buf, sizeof(tgt_buf), "%llu",
-        (unsigned long long)(atomic_load_explicit(&rc.time_ns_rc_target, memory_order_relaxed) /
+        (unsigned long long)(atomic_load_explicit(&rc->time_ns_rc_target, memory_order_relaxed) /
                              1000000ULL));
     snprintf(emt_buf, sizeof(emt_buf), "%llu",
-             (unsigned long long)(atomic_load_explicit(&rc.time_ns_rc_emit, memory_order_relaxed) /
+             (unsigned long long)(atomic_load_explicit(&rc->time_ns_rc_emit, memory_order_relaxed) /
                                   1000000ULL));
     cbm_log_info("parallel.resolve.calls_breakdown", "find_source", src_buf, "lsp_lookup", lsp_buf,
                  "resolve", rsv_buf);
@@ -4639,5 +4685,40 @@ int cbm_parallel_resolve(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *files, 
                                                       memory_order_relaxed));
     cbm_log_info("parallel.resolve.scan_cost", "tail_lookups", tl_buf, "tail_candidates", tc_buf,
                  "per_lookup", tp_buf, "fallback_rows", fb_buf);
-    return 0;
+}
+
+int cbm_parallel_resolve(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *files, int file_count,
+                         CBMFileResult **result_cache, _Atomic int64_t *shared_ids,
+                         int worker_count, CBMLSPDef *all_defs, int def_count,
+                         char *const *def_modules, struct CBMModuleDefIndex *module_def_index,
+                         void *cross_registries_v) {
+    static const cbm_resolver_run_ops_t ops = {
+        .not_found = CBM_NOT_FOUND,
+        .abort_preserve_db = CBM_PIPELINE_ABORT_PRESERVE_DB,
+        .missing_required_definitions = resolver_missing_required_definitions,
+        .prepare = resolver_prepare,
+        .dispatch = resolver_dispatch,
+        .begin_merge = resolver_begin_merge,
+        .merge_worker = resolver_merge_worker,
+        .finish_merge = resolver_finish_merge,
+        .declarations_failed = resolver_declarations_failed,
+        .log_failure = resolver_log_failure,
+        .serial_overrides = resolver_serial_overrides,
+        .cancelled = resolver_cancelled,
+        .summarize = resolver_summarize,
+    };
+    cbm_resolver_run_t run = {
+        .ctx = ctx,
+        .files = files,
+        .file_count = file_count,
+        .result_cache = result_cache,
+        .shared_ids = shared_ids,
+        .worker_count = worker_count,
+        .all_defs = all_defs,
+        .def_count = def_count,
+        .def_modules = def_modules,
+        .module_def_index = module_def_index,
+        .cross_registries = cross_registries_v,
+    };
+    return cbm_rust_resolver_run(&run, &ops, file_count, worker_count);
 }
