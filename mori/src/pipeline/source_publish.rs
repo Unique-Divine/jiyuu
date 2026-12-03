@@ -167,6 +167,40 @@ unsafe extern "C" fn cbm_rust_staged_run(
     }
 }
 
+#[cfg(feature = "native-engine-abi")]
+#[repr(C)]
+struct StagedSnapshotOps {
+    discover_limit: c_int,
+    resource_limit: c_int,
+    abort_preserve: c_int,
+    frozen: Stage,
+    promoted: Stage,
+    ordinary: Stage,
+}
+
+#[cfg(feature = "native-engine-abi")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn cbm_rust_staged_snapshot(
+    run: *mut StagedRun,
+    frozen: bool,
+    promoted: bool,
+    ops: &StagedSnapshotOps,
+) -> c_int {
+    let build = if frozen {
+        ops.frozen
+    } else if promoted {
+        ops.promoted
+    } else {
+        ops.ordinary
+    };
+    // SAFETY: The native builder borrows the run and owns its manifest.
+    match unsafe { build(run) } {
+        0 => 0,
+        rc if rc == ops.discover_limit => ops.resource_limit,
+        _ => ops.abort_preserve,
+    }
+}
+
 #[repr(C)]
 struct StagedGeneration {
     _opaque: [u8; 0],
