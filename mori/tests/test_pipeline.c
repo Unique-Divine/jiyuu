@@ -9210,7 +9210,7 @@ TEST(pipeline_full_coverage_persists_payload_and_metadata) {
     write_temp_file(repo, ".cbmignore", "ignored.js\n");
     write_temp_file(repo, "ignored.js", "function ignored() {}\n");
     write_temp_file(repo, ".next/excluded.js", "function excluded() {}\n");
-    write_temp_file(repo, "bundle.min.js", "function bundled() {}\n");
+    write_temp_file(repo, "bundle.png", "ignored by suffix\n");
     cbm_pipeline_t *p = cbm_pipeline_new(repo, db, CBM_MODE_FULL);
     ASSERT_NOT_NULL(p);
     cbm_pipeline_incremental_test_before_final_manifest_once(full_coverage_add_typed_error, p);
@@ -9240,7 +9240,7 @@ TEST(pipeline_full_coverage_persists_payload_and_metadata) {
      * builder order independently of this query. */
     const cbm_coverage_row_t expected[] = {
         {".next", "not_indexed_dir", "excluded subtree"},
-        {"bundle.min.js", "not_indexed_file", "ignored-suffix"},
+        {"bundle.png", "not_indexed_file", "ignored-suffix"},
         {"ignored.js", "not_indexed_file", "cbmignore"},
         {"servicio.js", "parse_partial", "2-2"},
         unresolved[0],
