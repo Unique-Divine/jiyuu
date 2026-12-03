@@ -1854,6 +1854,10 @@ TEST(doclinks_cs_lexical_lookup) {
                   "    using LocalPick = Library.Other;\n"
                   "    using Collision = Library.Other;\n"
                   "    public class Collision { }\n"
+                  "    public class T { }\n"
+                  "    public class U { }\n"
+                  "    /// <see cref=\"T\"/> <see cref=\"U\"/>\n"
+                  "    public class TypeNames { }\n"
                   "    /// <summary><see cref=\"GlobalPick\"/> <see cref=\"LocalPick\"/>\n"
                   "    /// <see cref=\"Target\"/> <see cref=\"Value\"/>\n"
                   "    /// <see cref=\"Collision\"/> <see cref=\"Unavailable\"/></summary>\n"
@@ -1877,6 +1881,15 @@ TEST(doclinks_cs_lexical_lookup) {
     ASSERT_EQ(n, 1);
     dm_edge(db, "Docs.Docs", "Targets.Tools.Value", props, sizeof(props), &n);
     ASSERT_EQ(n, 1);
+    ASSERT_EQ(dm_count(db, "SELECT count(*) FROM nodes"
+                           " WHERE qualified_name LIKE '%.Docs.Docs.Read'"), 1);
+    const char *type_names[] = {"Docs.T", "Docs.U"};
+    for (size_t i = 0; i < sizeof(type_names) / sizeof(type_names[0]); i++) {
+        dm_edge(db, "Docs.TypeNames", type_names[i], props, sizeof(props), &n);
+        ASSERT_EQ(n, 1);
+        dm_edge(db, "Docs.Docs.Read", type_names[i], props, sizeof(props), &n);
+        ASSERT_EQ(n, 0);
+    }
     char reason[80];
     dm_row(db, "app/Docs.cs", "Collision", reason, sizeof(reason), NULL, 0);
     ASSERT_STR_EQ(reason, "ambiguous");
@@ -2440,6 +2453,7 @@ TEST(doclinks_cs_scope_transaction) {
         cbm_doclink_reason_t reason;
     } cases[] = {
         {"Ghost.Restored", 3, "p.c.Repair.Restored", CBM_DOCLINK_REASON_MISSING},
+        {"Other.Restored", 3, NULL, CBM_DOCLINK_REASON_MISSING},
         {"Hidden.Target", 3, NULL, CBM_DOCLINK_REASON_TEST_ONLY},
         {"Rejected", 3, NULL, CBM_DOCLINK_REASON_GRAPH_GAP},
         {"Ghost.Restored", 1, NULL, CBM_DOCLINK_REASON_GRAPH_GAP},
