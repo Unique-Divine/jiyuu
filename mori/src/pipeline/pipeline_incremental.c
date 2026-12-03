@@ -133,6 +133,12 @@ void cbm_pipeline_incremental_test_patch_once(cbm_pipeline_test_patch_step_fn ob
     atomic_store(&g_incr_test_patch_pending, true);
 }
 
+static atomic_bool g_incr_test_coverage_use_c;
+
+void cbm_pipeline_test_closure_coverage_use_c_once(void) {
+    atomic_store(&g_incr_test_coverage_use_c, true);
+}
+
 void cbm_pipeline_incremental_test_rehydrate_once(int fail_worker,
                                                   cbm_pipeline_test_rehydrate_fn observe,
                                                   void *userdata) {
@@ -177,6 +183,7 @@ void cbm_pipeline_incremental_test_reset_faults(void) {
     atomic_store(&g_incr_test_rehydrate_schedule_pending, false);
     atomic_store(&g_incr_test_rebuild_pending, false);
     atomic_store(&g_incr_test_patch_pending, false);
+    atomic_store(&g_incr_test_coverage_use_c, false);
     atomic_store(&g_incr_test_open_stage_pending, false);
     cbm_pipeline_persist_test_reset_faults();
 }
@@ -3567,11 +3574,6 @@ static bool incremental_retained_capture_complete(cbm_store_t *store, const char
     return complete;
 }
 
-static bool incremental_capture_complete(bool rows_available, bool run_complete,
-                                         bool retained_complete) {
-    return rows_available && run_complete && retained_complete;
-}
-
 typedef struct {
     const char *const *purge_paths;
     int purge_count;
@@ -4608,6 +4610,41 @@ static bool closure_execute_patch(closure_run_t *run) {
     return mori_closure_patch(run, &ops);
 }
 
+extern void mori_closure_coverage_build(const cbm_closure_coverage_input_t *input,
+                                        cbm_coverage_row_t *rows, size_t capacity,
+                                        bool rows_available, cbm_closure_coverage_result_t *result);
+
+static void closure_coverage_build_rust(const cbm_closure_coverage_input_t *input,
+                                        cbm_coverage_row_t *rows, size_t capacity,
+                                        bool rows_available,
+                                        cbm_closure_coverage_result_t *result) {
+    mori_closure_coverage_build(input, rows, capacity, rows_available, result);
+    CBM_MSAN_WRITTEN(result, sizeof(*result));
+    if (rows && result->count > 0 && (size_t)result->count <= capacity) {
+        CBM_MSAN_WRITTEN(rows, (size_t)result->count * sizeof(*rows));
+    }
+}
+
+static bool closure_coverage_capacity(const cbm_closure_coverage_input_t *input, size_t *capacity) {
+    const int counts[] = {
+        input->old_count,      input->error_count,   input->unresolved_count,
+        input->excluded_count, input->ignored_count,
+    };
+    size_t total = 0;
+    for (size_t i = 0; i < sizeof(counts) / sizeof(counts[0]); i++) {
+        if (counts[i] < 0 || (size_t)counts[i] > (size_t)INT_MAX - total) {
+            return false;
+        }
+        total += (size_t)counts[i];
+    }
+    if (total > (size_t)PTRDIFF_MAX / sizeof(cbm_coverage_row_t)) {
+        return false;
+    }
+    *capacity = total;
+    return true;
+}
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 static void closure_coverage_build_c(const cbm_closure_coverage_input_t *input,
                                      cbm_coverage_row_t *rows, bool rows_available,
                                      cbm_closure_coverage_result_t *result) {
@@ -4642,16 +4679,21 @@ static void closure_coverage_build_c(const cbm_closure_coverage_input_t *input,
                             : input->ignored_total > input->ignored_count ? "truncated"
                                                                           : "complete",
         .count = n,
-        .unresolved_complete = incremental_capture_complete(rows_available, input->current_complete,
-                                                            input->retained_complete),
+        .unresolved_complete =
+            rows_available && input->current_complete && input->retained_complete,
     };
 }
 
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-void cbm_pipeline_test_closure_coverage(const cbm_closure_coverage_input_t *input,
+void cbm_pipeline_test_closure_coverage(bool reference, const cbm_closure_coverage_input_t *input,
                                         cbm_coverage_row_t *rows, bool rows_available,
                                         cbm_closure_coverage_result_t *result) {
-    closure_coverage_build_c(input, rows, rows_available, result);
+    if (reference) {
+        closure_coverage_build_c(input, rows, rows_available, result);
+        return;
+    }
+    size_t capacity = 0;
+    bool valid = closure_coverage_capacity(input, &capacity);
+    closure_coverage_build_rust(input, rows, capacity, valid && rows_available, result);
 }
 #endif
 
@@ -4668,13 +4710,21 @@ static int closure_execute_publish(closure_run_t *run) {
                              &coverage.ignored_total);
     cbm_pipeline_get_unresolved_calls(run->pipeline, &coverage.unresolved,
                                       &coverage.unresolved_count, &coverage.current_complete);
-    int cap = coverage.old_count + coverage.error_count + coverage.excluded_count +
-              coverage.ignored_count + coverage.unresolved_count;
-    if (cap > 0) {
-        run->cov = malloc((size_t)cap * sizeof(*run->cov));
+    size_t capacity = 0;
+    bool valid = closure_coverage_capacity(&coverage, &capacity);
+    if (valid && capacity > 0) {
+        run->cov = malloc(capacity * sizeof(*run->cov));
     }
+    bool available = valid && (capacity == 0 || run->cov != NULL);
     cbm_closure_coverage_result_t payload;
-    closure_coverage_build_c(&coverage, run->cov, cap == 0 || run->cov != NULL, &payload);
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    if (atomic_exchange(&g_incr_test_coverage_use_c, false)) {
+        closure_coverage_build_c(&coverage, run->cov, available, &payload);
+    } else
+#endif
+    {
+        closure_coverage_build_rust(&coverage, run->cov, capacity, available, &payload);
+    }
 
     cbm_pipeline_generation_t generation = {
         .gbuf = NULL,

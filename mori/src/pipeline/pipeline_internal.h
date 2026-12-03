@@ -2222,7 +2222,8 @@ cbm_incremental_route_t cbm_pipeline_incremental_test_last_route(void);
 void cbm_pipeline_incremental_test_reset_faults(void);
 
 /* Build the ordered payload before the store can coalesce or sort it. */
-void cbm_pipeline_test_closure_coverage(const cbm_closure_coverage_input_t *input,
+void cbm_pipeline_test_closure_coverage_use_c_once(void);
+void cbm_pipeline_test_closure_coverage(bool reference, const cbm_closure_coverage_input_t *input,
                                         cbm_coverage_row_t *rows, bool rows_available,
                                         cbm_closure_coverage_result_t *result);
 

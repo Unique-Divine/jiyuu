@@ -9102,6 +9102,28 @@ static bool coverage_text_equal(const char *actual, const char *expected) {
     return actual == expected || (actual && expected && strcmp(actual, expected) == 0);
 }
 
+static bool compare_closure_coverage(const cbm_closure_coverage_input_t *input,
+                                     cbm_coverage_row_t *rows, bool available,
+                                     cbm_closure_coverage_result_t *result) {
+    cbm_coverage_row_t native_rows[32];
+    cbm_closure_coverage_result_t native;
+    cbm_pipeline_test_closure_coverage(true, input, rows ? native_rows : NULL, available, &native);
+    cbm_pipeline_test_closure_coverage(false, input, rows, available, result);
+    if (native.count != result->count ||
+        native.unresolved_complete != result->unresolved_complete ||
+        !coverage_text_equal(native.recording_status, result->recording_status)) {
+        return false;
+    }
+    for (int i = 0; i < result->count; i++) {
+        if (native_rows[i].rel_path != rows[i].rel_path ||
+            !coverage_text_equal(native_rows[i].kind, rows[i].kind) ||
+            !coverage_text_equal(native_rows[i].detail, rows[i].detail)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 TEST(pipeline_closure_coverage_payload_order) {
     CBMHashTable *stale = cbm_ht_create(0);
     ASSERT_NOT_NULL(stale);
@@ -9163,7 +9185,7 @@ TEST(pipeline_closure_coverage_payload_order) {
     };
     cbm_coverage_row_t rows[32];
     cbm_closure_coverage_result_t result;
-    cbm_pipeline_test_closure_coverage(&input, rows, true, &result);
+    ASSERT_TRUE(compare_closure_coverage(&input, rows, true, &result));
     ASSERT_EQ(result.count, sizeof(expected) / sizeof(expected[0]));
     ASSERT_STR_EQ(result.recording_status, "complete");
     ASSERT_TRUE(result.unresolved_complete);
@@ -9180,31 +9202,31 @@ TEST(pipeline_closure_coverage_payload_order) {
     /* Empty allocation, nonempty allocation with every row filtered, truncation,
      * allocation failure taking priority, and both completeness operands. */
     cbm_closure_coverage_input_t empty = {.current_complete = true, .retained_complete = true};
-    cbm_pipeline_test_closure_coverage(&empty, NULL, true, &result);
+    ASSERT_TRUE(compare_closure_coverage(&empty, NULL, true, &result));
     ASSERT_EQ(result.count, 0);
     ASSERT_STR_EQ(result.recording_status, "complete");
     ASSERT_TRUE(result.unresolved_complete);
     empty.stale = stale;
     empty.old_rows = &old[1];
     empty.old_count = 1;
-    cbm_pipeline_test_closure_coverage(&empty, rows, true, &result);
+    ASSERT_TRUE(compare_closure_coverage(&empty, rows, true, &result));
     ASSERT_EQ(result.count, 0);
     ASSERT_STR_EQ(result.recording_status, "complete");
     ASSERT_TRUE(result.unresolved_complete);
 
     input.ignored_total++;
-    cbm_pipeline_test_closure_coverage(&input, rows, true, &result);
+    ASSERT_TRUE(compare_closure_coverage(&input, rows, true, &result));
     ASSERT_EQ(result.count, sizeof(expected) / sizeof(expected[0]));
     ASSERT_STR_EQ(result.recording_status, "truncated");
     ASSERT_TRUE(result.unresolved_complete);
-    cbm_pipeline_test_closure_coverage(&input, NULL, false, &result);
+    ASSERT_TRUE(compare_closure_coverage(&input, NULL, false, &result));
     ASSERT_EQ(result.count, 0);
     ASSERT_STR_EQ(result.recording_status, "unavailable");
     ASSERT_FALSE(result.unresolved_complete);
     for (int flags = 0; flags < 4; flags++) {
         input.current_complete = (flags & 1) != 0;
         input.retained_complete = (flags & 2) != 0;
-        cbm_pipeline_test_closure_coverage(&input, rows, true, &result);
+        ASSERT_TRUE(compare_closure_coverage(&input, rows, true, &result));
         ASSERT_EQ(result.unresolved_complete, flags == 3);
     }
     cbm_ht_free(stale);
