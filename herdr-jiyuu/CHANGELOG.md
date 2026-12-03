@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.1
+
+- Close the agent picker with `:q` from the results. Press Tab to leave
+  search and return to the results. Escape leaves the agent picker open.
+  The separate pane picker still accepts Escape.
+
 ## 0.3.0
 
 - Add a Neovim tab editor with workspace groups, agent status, and counts.
