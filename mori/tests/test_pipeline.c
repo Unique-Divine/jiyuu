@@ -8646,7 +8646,7 @@ static void capture_rehydrate_step(void *userdata, char step, int result) {
     trace->results[trace->count++] = result;
 }
 
-static int check_rehydrate_schedule_fault(bool reference, char fault, const char *expected) {
+static int check_rehydrate_schedule_fault(char fault, const char *expected) {
     enum { STABLE_FILES = 3 };
     char repo[] = "/tmp/cbm_closure_rehydrate_fault_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(repo));
@@ -8679,8 +8679,7 @@ static int check_rehydrate_schedule_fault(bool reference, char fault, const char
     size_t before_len = 0, after_len = 0;
     unsigned char *before = read_file_bytes(db, &before_len);
     closure_rehydrate_trace_t attempt = {0};
-    cbm_pipeline_incremental_test_rehydrate_schedule_once(reference, fault, capture_rehydrate_step,
-                                                          &attempt);
+    cbm_pipeline_incremental_test_rehydrate_schedule_once(fault, capture_rehydrate_step, &attempt);
     int faulted = incremental_entry_fixture_run(p, db, files, count, false);
     cbm_incremental_route_t fault_route = cbm_pipeline_incremental_test_last_route();
     cbm_pipeline_incremental_test_reset_faults();
@@ -8697,8 +8696,7 @@ static int check_rehydrate_schedule_fault(bool reference, char fault, const char
     ASSERT_NOT_NULL(p);
     closure_rehydrate_trace_t retry = {0};
     rehydrate_observation_t defs = {0};
-    cbm_pipeline_incremental_test_rehydrate_schedule_once(reference, 0, capture_rehydrate_step,
-                                                          &retry);
+    cbm_pipeline_incremental_test_rehydrate_schedule_once(0, capture_rehydrate_step, &retry);
     cbm_pipeline_incremental_test_rehydrate_once(-1, capture_rehydrated_defs, &defs);
     int retry_rc = incremental_entry_fixture_run(p, db, files, count, false);
     cbm_incremental_route_t retry_route = cbm_pipeline_incremental_test_last_route();
@@ -8742,23 +8740,19 @@ static int check_rehydrate_schedule_fault(bool reference, char fault, const char
 }
 
 TEST(pipeline_closure_rehydrate_preseed_failure_preserves_db) {
-    ASSERT_EQ(check_rehydrate_schedule_fault(true, 'P', "PF"), 0);
-    return check_rehydrate_schedule_fault(false, 'P', "PF");
+    return check_rehydrate_schedule_fault('P', "PF");
 }
 
 TEST(pipeline_closure_rehydrate_envjoin_failure_preserves_db) {
-    ASSERT_EQ(check_rehydrate_schedule_fault(true, 'E', "PEF"), 0);
-    return check_rehydrate_schedule_fault(false, 'E', "PEF");
+    return check_rehydrate_schedule_fault('E', "PEF");
 }
 
 TEST(pipeline_closure_rehydrate_registry_failure_preserves_db) {
-    ASSERT_EQ(check_rehydrate_schedule_fault(true, 'R', "PERF"), 0);
-    return check_rehydrate_schedule_fault(false, 'R', "PERF");
+    return check_rehydrate_schedule_fault('R', "PERF");
 }
 
 TEST(pipeline_closure_rehydrate_rejects_nonfirst_negative_count) {
-    ASSERT_EQ(check_rehydrate_schedule_fault(true, 'D', "PERDXF"), 0);
-    return check_rehydrate_schedule_fault(false, 'D', "PERDXF");
+    return check_rehydrate_schedule_fault('D', "PERDXF");
 }
 
 TEST(pipeline_incremental_entry_preserves_early_failure_statuses) {

@@ -89,7 +89,6 @@ void cbm_pipeline_incremental_test_open_stage_once(const char *clone_from,
 }
 
 typedef struct {
-    bool reference;
     char fault;
     cbm_pipeline_test_rehydrate_step_fn observe;
     void *userdata;
@@ -99,9 +98,8 @@ static atomic_bool g_incr_test_rehydrate_schedule_pending;
 static incr_test_rehydrate_schedule_t g_incr_test_rehydrate_schedule;
 
 void cbm_pipeline_incremental_test_rehydrate_schedule_once(
-    bool reference, char fault, cbm_pipeline_test_rehydrate_step_fn observe, void *userdata) {
-    g_incr_test_rehydrate_schedule =
-        (incr_test_rehydrate_schedule_t){reference, fault, observe, userdata};
+    char fault, cbm_pipeline_test_rehydrate_step_fn observe, void *userdata) {
+    g_incr_test_rehydrate_schedule = (incr_test_rehydrate_schedule_t){fault, observe, userdata};
     atomic_store(&g_incr_test_rehydrate_schedule_pending, true);
 }
 
@@ -4175,25 +4173,6 @@ static bool closure_rehydrate_assemble(closure_rehydrate_run_t *rehydrate, int64
     return true;
 }
 
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-static bool closure_rehydrate_c(closure_rehydrate_run_t *run, const closure_rehydrate_ops_t *ops) {
-    closure_decoded_rows_t decoded = {0};
-    if (!ops->create_graph(run) || !ops->preseed(run) || !ops->load_envjoin(run) ||
-        !ops->seed_registry(run) || !ops->decode(run, &decoded)) {
-        return false;
-    }
-    int64_t total = 0;
-    for (int i = 0; i < decoded.count; i++) {
-        if (decoded.counts[i] < 0) {
-            ops->reject_decode(run, i);
-            return false;
-        }
-        total += decoded.counts[i];
-    }
-    return total == 0 || ops->assemble(run, total);
-}
-#endif
-
 static bool closure_execute_rehydrate(closure_run_t *run) {
     static const closure_rehydrate_ops_t ops = {
         .create_graph = closure_rehydrate_create_graph,
@@ -4205,18 +4184,12 @@ static bool closure_execute_rehydrate(closure_run_t *run) {
         .assemble = closure_rehydrate_assemble,
     };
     closure_rehydrate_run_t rehydrate = {.run = run};
-    bool ok;
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
     if (atomic_exchange(&g_incr_test_rehydrate_schedule_pending, false)) {
         run->test_rehydrate_schedule = g_incr_test_rehydrate_schedule;
     }
-    if (run->test_rehydrate_schedule.reference) {
-        ok = closure_rehydrate_c(&rehydrate, &ops);
-    } else
 #endif
-    {
-        ok = mori_closure_rehydrate(&rehydrate, &ops);
-    }
+    bool ok = mori_closure_rehydrate(&rehydrate, &ops);
     free(rehydrate.eligible);
     free(rehydrate.row_defs);
     free(rehydrate.row_counts);
