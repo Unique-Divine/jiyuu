@@ -2453,6 +2453,7 @@ TEST(doclinks_cs_scope_transaction) {
         cbm_doclink_reason_t reason;
     } cases[] = {
         {"Ghost.Restored", 3, "p.c.Repair.Restored", CBM_DOCLINK_REASON_MISSING},
+        {"Other.Restored", 3, NULL, CBM_DOCLINK_REASON_MISSING},
         {"Hidden.Target", 3, NULL, CBM_DOCLINK_REASON_TEST_ONLY},
         {"Rejected", 3, NULL, CBM_DOCLINK_REASON_GRAPH_GAP},
         {"Ghost.Restored", 1, NULL, CBM_DOCLINK_REASON_GRAPH_GAP},
