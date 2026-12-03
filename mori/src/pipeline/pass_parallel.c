@@ -834,7 +834,8 @@ static void pp_post_join_report_stats(extract_ctx_t *ec) {
 
 static bool pp_extract_aborted(const extract_ctx_t *ec);
 
-static void pp_post_join_spill(extract_ctx_t *ec, const cbm_post_join_spill_ops_t *ops) {
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+static void pp_post_join_spill_c(extract_ctx_t *ec, const cbm_post_join_spill_ops_t *ops) {
     size_t budget = ops->budget(ec);
     if (budget != 0 && ops->has_owner(ec) && ops->owner_allows(ec) && ops->env_allows(ec) &&
         !ops->active(ec) && !ops->aborted(ec)) {
@@ -856,11 +857,27 @@ static void pp_post_join_spill(extract_ctx_t *ec, const cbm_post_join_spill_ops_
     }
 }
 
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-void cbm_pipeline_test_post_join_spill(cbm_extract_ctx_t *ctx, const cbm_post_join_spill_ops_t *ops) {
-    pp_post_join_spill(ctx, ops);
+void cbm_pipeline_test_post_join_spill(cbm_extract_ctx_t *ctx, const cbm_post_join_spill_ops_t *ops,
+                                      bool reference) {
+    if (reference) {
+        pp_post_join_spill_c(ctx, ops);
+    } else {
+        mori_post_join_spill(ctx, ops);
+    }
 }
 #endif
+
+static void pp_post_join_spill(extract_ctx_t *ec, const cbm_post_join_spill_ops_t *ops) {
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    char reference[CBM_SZ_16];
+    if (cbm_safe_getenv("CBM_TEST_POST_JOIN_SPILL_C", reference, sizeof(reference), NULL) &&
+        strcmp(reference, "1") == 0) {
+        pp_post_join_spill_c(ec, ops);
+        return;
+    }
+#endif
+    mori_post_join_spill(ec, ops);
+}
 
 /* Diagnostic (CBM_MEM_PHASES=1): where does the charge go between the
  * near-budget latch and the first over-budget observation? One line per
