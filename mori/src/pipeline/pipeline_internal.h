@@ -2264,7 +2264,9 @@ void cbm_pipeline_test_closure_coverage(const cbm_closure_coverage_input_t *inpu
                                         cbm_coverage_row_t *rows, bool rows_available,
                                         cbm_closure_coverage_result_t *result);
 void cbm_pipeline_test_full_coverage(const cbm_full_coverage_input_t *input,
-                                     cbm_coverage_row_t *rows, cbm_full_coverage_result_t *result);
+                                     cbm_coverage_row_t *rows, cbm_full_coverage_result_t *result,
+                                     bool reference);
+bool cbm_pipeline_test_full_coverage_use_c(bool reference);
 
 typedef enum {
     CBM_TEST_ABSENT_NO_FAULT = 0,
