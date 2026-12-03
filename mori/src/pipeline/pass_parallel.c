@@ -1195,18 +1195,10 @@ struct cbm_extract_aggregate {
 
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 static CBM_TLS bool extract_merge_fault;
-static CBM_TLS cbm_extract_aggregate_route_t extract_aggregate_route;
 
 bool cbm_pipeline_test_parallel_extract_merge_fault_once(bool pending) {
     bool previous = extract_merge_fault;
     extract_merge_fault = pending;
-    return previous;
-}
-
-cbm_extract_aggregate_route_t cbm_pipeline_test_select_extract_aggregate(
-    cbm_extract_aggregate_route_t route) {
-    cbm_extract_aggregate_route_t previous = extract_aggregate_route;
-    extract_aggregate_route = route;
     return previous;
 }
 #endif
@@ -1288,68 +1280,6 @@ static void extract_report_success(cbm_extract_aggregate_t *run, int nodes, int 
     log_extract_mem_stats(run->extract->max_workers);
     cbm_log_info("parallel.extract.done", "nodes", itoa_log(nodes), "errors", itoa_log(errors));
 }
-
-extern int mori_extract_aggregate(cbm_extract_aggregate_t *run, int workers, bool have_diagnostics,
-                                  const cbm_extract_aggregate_ops_t *ops);
-
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-static int extract_aggregate_c(cbm_extract_aggregate_t *run, int workers, bool have_diagnostics,
-                               const cbm_extract_aggregate_ops_t *ops) {
-    int total_nodes = 0;
-    int total_errors = 0;
-    bool merge_failed = false;
-    for (int worker = 0; worker < workers; worker++) {
-        if (ops->has_buffer(run, worker)) {
-            if (!merge_failed) {
-                merge_failed = ops->merge_buffer(run, worker) != 0;
-            }
-            cbm_extract_totals_t totals = ops->release_buffer(run, worker);
-            total_nodes += totals.nodes;
-            total_errors += totals.errors;
-        }
-    }
-    ops->finish_merge(run, total_nodes);
-
-    /* Even workers that never made a graph buffer can contribute diagnostics. */
-    if (have_diagnostics) {
-        for (int worker = 0; worker < workers; worker++) {
-            int count = ops->diagnostic_count(run, worker);
-            for (int record = 0; record < count; record++) {
-                ops->drain_diagnostic(run, worker, record);
-            }
-            ops->release_worker_diagnostics(run, worker);
-        }
-        ops->release_diagnostics(run);
-    }
-    ops->merge_packages(run);
-    ops->release_workers(run);
-
-    /* A budget abort outranks cancellation so the caller can name the cause. */
-    if (ops->declarations_failed(run)) {
-        ops->report_failure(run, true);
-        return ops->abort_preserve;
-    }
-    if (ops->over_budget(run)) {
-        return ops->abort_over_budget;
-    }
-    if (merge_failed) {
-        ops->report_failure(run, false);
-        return ops->abort_preserve;
-    }
-    if (ops->cancelled(run)) {
-        return ops->not_found;
-    }
-    ops->report_success(run, total_nodes, total_errors);
-    return 0;
-}
-
-int cbm_pipeline_test_extract_aggregate(cbm_extract_aggregate_t *run, int workers,
-                                        bool have_diagnostics,
-                                        const cbm_extract_aggregate_ops_t *ops, bool reference) {
-    return reference ? extract_aggregate_c(run, workers, have_diagnostics, ops)
-                     : mori_extract_aggregate(run, workers, have_diagnostics, ops);
-}
-#endif
 
 /* Forward declaration: macro table builder lives in pipeline.c (shared path). */
 CBMMacroTable *cbm_build_macro_table_from_files(const cbm_file_info_t *files, int count,
@@ -1531,12 +1461,6 @@ int cbm_parallel_extract_ex(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *file
     if (cbm_profile_active) {
         cbm_profile_now(&aggregate.merge_started);
     }
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-    if (cbm_pipeline_test_select_extract_aggregate(CBM_EXTRACT_AGGREGATE_DEFAULT) ==
-        CBM_EXTRACT_AGGREGATE_C) {
-        return extract_aggregate_c(&aggregate, worker_count, err_lists != NULL, &aggregate_ops);
-    }
-#endif
     return mori_extract_aggregate(&aggregate, worker_count, err_lists != NULL, &aggregate_ops);
 }
 
