@@ -317,6 +317,9 @@ extern _Atomic uint64_t cbm_py_wildcard_invalidation_visits;
 /* -1 disables; zero fails until reset; positive counts down attempts. */
 void cbm_py_test_module_scratch_fail_after(int successful_allocations);
 void cbm_py_test_module_prefix_fail_after(int successful_allocations);
+/* Fail the import join after filing this many complete statements; -1 disables. */
+void cbm_py_test_import_join_fail_after(int successful_statements);
+bool cbm_py_test_import_join_failure_injected(void);
 #endif
 
 #endif // CBM_LSP_PY_LSP_H
