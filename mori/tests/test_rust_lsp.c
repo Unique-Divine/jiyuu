@@ -7151,6 +7151,7 @@ static int rustpath_check_scene(const RustPathScene *scene, const RustPathCase *
     ctx.self_type_qn = scene->self_type_qn;
     ctx.cargo_manifest = scene->manifest ? &manifest : NULL;
     rust_lsp_add_use(&ctx, "Map", "std::collections::HashMap");
+    rust_lsp_add_use(&ctx, "HashMap", "std::collections::HashMap");
     rust_lsp_add_use(&ctx, "io", "std::io");
     rust_lsp_add_use(&ctx, "Empty", "");
     const char *modules[] = {"util", "both", "up"};
@@ -7178,68 +7179,294 @@ static int rustpath_check_scene(const RustPathScene *scene, const RustPathCase *
 }
 
 TEST(rustlsp_scoped_path_resolution) {
-    const RustPathScene module_scene = {"proj.crate.foo.bar", "proj.crate.foo.bar.S", true, true,
-                                        false};
-    const RustPathCase module_cases[] = {
-        {NULL, NULL, NULL},
-        {"", "", NULL},
-        {"Self", "proj.crate.foo.bar.S", "proj.crate.foo.bar.S"},
-        {"Self::new", "proj.crate.foo.bar.S.new", "proj.crate.foo.bar.S.new"},
-        {"crate::a::b", "proj.crate.a.b", "proj.crate.a.b"},
-        {"crate::", "proj.crate.", "proj.crate."},
-        {"super::x::y", "proj.crate.foo.x.y", "proj.crate.foo.x.y"},
-        {"Local", "proj.crate.foo.bar.Local", "proj.crate.foo.bar.Local"},
-        {"String", "alloc.string.String", "alloc.string.String"},
-        {"Map", "std.collections.HashMap", "std.collections.HashMap"},
-        {"Map::new", "std.collections.HashMap.new", "std.collections.HashMap.new"},
-        {"io::Read", "std.io.Read", "std.io.Read"},
-        {"Empty::x", ".x", ".x"},
-        {"String::from", "alloc.string.String.from", "alloc.string.String.from"},
-        {"serde::Serialize", "serde.Serialize", "serde.Serialize"},
-        {"member_a::thing", "member_a.thing", "member_a.thing"},
-        {"util::Thing", "util.Thing", "proj.crate.foo.bar.util.Thing"},
-        {"util::Missing", "util.Missing", "util.Missing"},
-        {"both::T", "both.T", "both.T"},
-        {"up::T", "up.T", "proj.crate.foo.up.T"},
-        {"u8", "proj.crate.foo.bar.u8", NULL},
-        {"a:::b", "a.:b", "a.:b"},
-    };
-    const RustPathScene bare_scene = {NULL, NULL, true, false, false};
-    const RustPathCase bare_cases[] = {
-        {"Self", "Self", "Self"},
-        {"Self::new", "Self.new", "Self.new"},
-        {"crate::a::b", "crate.a.b", "crate.a.b"},
-        {"super::x", "super.x", "super.x"},
-        {"foo", "foo", "foo"},
-        {"util::Thing", "util.Thing", "util.Thing"},
-    };
-    const RustPathScene root_scene = {"proj", NULL, true, true, false};
-    const RustPathCase root_cases[] = {
-        {"crate::a", "proj.a", "proj.a"},
-        {"super::a", "super.a", "super.a"},
-    };
-    /* An arena that cannot allocate: static and borrowed spellings survive,
-     * fresh ones fail, and an uncopyable scoped head keeps the input. */
-    const RustPathScene closed_scene = {"proj.crate.foo.bar", "proj.crate.foo.bar.S", true, true,
-                                        true};
-    const RustPathCase closed_cases[] = {
-        {"Self", "proj.crate.foo.bar.S", "proj.crate.foo.bar.S"},
-        {"Self::new", NULL, NULL},
-        {"String", "alloc.string.String", "alloc.string.String"},
-        {"String::from", "String::from", "String::from"},
-        {"Map", "std::collections::HashMap", "std::collections::HashMap"},
-        {"Local", NULL, NULL},
+    /* Values recorded with the C reference at 5fa7d07e. */
+    static const struct {
+        RustPathScene scene;
+        RustPathCase cases[38];
+    } scenes[] = {
+        {{"proj.crate.foo.bar", "proj.crate.foo.bar.S", true, true, false},
+         {{NULL, NULL, NULL},
+          {"", "", NULL},
+          {"Self", "proj.crate.foo.bar.S", "proj.crate.foo.bar.S"},
+          {"Self::new", "proj.crate.foo.bar.S.new", "proj.crate.foo.bar.S.new"},
+          {"Self::Inner::make", "proj.crate.foo.bar.S.Inner.make", "proj.crate.foo.bar.S.Inner.make"},
+          {"Self::", "proj.crate.foo.bar.S.", "proj.crate.foo.bar.S."},
+          {"crate::a::b", "proj.crate.a.b", "proj.crate.a.b"},
+          {"crate::", "proj.crate.", "proj.crate."},
+          {"super::x::y", "proj.crate.foo.x.y", "proj.crate.foo.x.y"},
+          {"super::", "proj.crate.foo.", "proj.crate.foo."},
+          {"Local", "proj.crate.foo.bar.Local", "proj.crate.foo.bar.Local"},
+          {"String", "alloc.string.String", "alloc.string.String"},
+          {"Some", "core.option.Option.Some", "core.option.Option.Some"},
+          {"HashMap", "std.collections.HashMap", "std.collections.HashMap"},
+          {"Map", "std.collections.HashMap", "std.collections.HashMap"},
+          {"Map::new", "std.collections.HashMap.new", "std.collections.HashMap.new"},
+          {"io::Read", "std.io.Read", "std.io.Read"},
+          {"io::", "std.io.", "std.io."},
+          {"String::from", "alloc.string.String.from", "alloc.string.String.from"},
+          {"Vec::new", "alloc.vec.Vec.new", "alloc.vec.Vec.new"},
+          {"Option::Some::x", "core.option.Option.Some.x", "core.option.Option.Some.x"},
+          {"serde::Serialize", "serde.Serialize", "serde.Serialize"},
+          {"member_a::thing", "member_a.thing", "member_a.thing"},
+          {"std::io::Read", "std.io.Read", "std.io.Read"},
+          {"util::Thing", "util.Thing", "proj.crate.foo.bar.util.Thing"},
+          {"util::Missing", "util.Missing", "util.Missing"},
+          {"util::Thing::Deep", "util.Thing.Deep", "util.Thing.Deep"},
+          {"both::T", "both.T", "both.T"},
+          {"up::T", "up.T", "proj.crate.foo.up.T"},
+          {"a:::b", "a.:b", "a.:b"},
+          {"::abs::path", ".abs.path", ".abs.path"},
+          {"x::", "x.", "x."},
+          {"::", ".", "."},
+          {":", "proj.crate.foo.bar.:", "proj.crate.foo.bar.:"},
+          {"Empty", "", ""},
+          {"Empty::x", ".x", ".x"},
+          {"u8", "proj.crate.foo.bar.u8", NULL},
+          {"util.Thing", "proj.crate.foo.bar.util.Thing", "proj.crate.foo.bar.util.Thing"}}},
+        {{NULL, NULL, true, false, false},
+         {{NULL, NULL, NULL},
+          {"", "", NULL},
+          {"Self", "Self", "Self"},
+          {"Self::new", "Self.new", "Self.new"},
+          {"Self::Inner::make", "Self.Inner.make", "Self.Inner.make"},
+          {"Self::", "Self.", "Self."},
+          {"crate::a::b", "crate.a.b", "crate.a.b"},
+          {"crate::", "crate.", "crate."},
+          {"super::x::y", "super.x.y", "super.x.y"},
+          {"super::", "super.", "super."},
+          {"Local", "Local", "Local"},
+          {"String", "alloc.string.String", "alloc.string.String"},
+          {"Some", "core.option.Option.Some", "core.option.Option.Some"},
+          {"HashMap", "std.collections.HashMap", "std.collections.HashMap"},
+          {"Map", "std.collections.HashMap", "std.collections.HashMap"},
+          {"Map::new", "std.collections.HashMap.new", "std.collections.HashMap.new"},
+          {"io::Read", "std.io.Read", "std.io.Read"},
+          {"io::", "std.io.", "std.io."},
+          {"String::from", "alloc.string.String.from", "alloc.string.String.from"},
+          {"Vec::new", "alloc.vec.Vec.new", "alloc.vec.Vec.new"},
+          {"Option::Some::x", "core.option.Option.Some.x", "core.option.Option.Some.x"},
+          {"serde::Serialize", "serde.Serialize", "serde.Serialize"},
+          {"member_a::thing", "member_a.thing", "member_a.thing"},
+          {"std::io::Read", "std.io.Read", "std.io.Read"},
+          {"util::Thing", "util.Thing", "util.Thing"},
+          {"util::Missing", "util.Missing", "util.Missing"},
+          {"util::Thing::Deep", "util.Thing.Deep", "util.Thing.Deep"},
+          {"both::T", "both.T", "both.T"},
+          {"up::T", "up.T", "up.T"},
+          {"a:::b", "a.:b", "a.:b"},
+          {"::abs::path", ".abs.path", ".abs.path"},
+          {"x::", "x.", "x."},
+          {"::", ".", "."},
+          {":", ":", ":"},
+          {"Empty", "", ""},
+          {"Empty::x", ".x", ".x"},
+          {"u8", "u8", NULL},
+          {"util.Thing", "util.Thing", "util.Thing"}}},
+        {{"proj", NULL, true, true, false},
+         {{NULL, NULL, NULL},
+          {"", "", NULL},
+          {"Self", "proj.Self", "proj.Self"},
+          {"Self::new", "Self.new", "Self.new"},
+          {"Self::Inner::make", "Self.Inner.make", "Self.Inner.make"},
+          {"Self::", "Self.", "Self."},
+          {"crate::a::b", "proj.a.b", "proj.a.b"},
+          {"crate::", "proj.", "proj."},
+          {"super::x::y", "super.x.y", "super.x.y"},
+          {"super::", "super.", "super."},
+          {"Local", "proj.Local", "proj.Local"},
+          {"String", "alloc.string.String", "alloc.string.String"},
+          {"Some", "core.option.Option.Some", "core.option.Option.Some"},
+          {"HashMap", "std.collections.HashMap", "std.collections.HashMap"},
+          {"Map", "std.collections.HashMap", "std.collections.HashMap"},
+          {"Map::new", "std.collections.HashMap.new", "std.collections.HashMap.new"},
+          {"io::Read", "std.io.Read", "std.io.Read"},
+          {"io::", "std.io.", "std.io."},
+          {"String::from", "alloc.string.String.from", "alloc.string.String.from"},
+          {"Vec::new", "alloc.vec.Vec.new", "alloc.vec.Vec.new"},
+          {"Option::Some::x", "core.option.Option.Some.x", "core.option.Option.Some.x"},
+          {"serde::Serialize", "serde.Serialize", "serde.Serialize"},
+          {"member_a::thing", "member_a.thing", "member_a.thing"},
+          {"std::io::Read", "std.io.Read", "std.io.Read"},
+          {"util::Thing", "util.Thing", "util.Thing"},
+          {"util::Missing", "util.Missing", "util.Missing"},
+          {"util::Thing::Deep", "util.Thing.Deep", "util.Thing.Deep"},
+          {"both::T", "both.T", "both.T"},
+          {"up::T", "up.T", "up.T"},
+          {"a:::b", "a.:b", "a.:b"},
+          {"::abs::path", ".abs.path", ".abs.path"},
+          {"x::", "x.", "x."},
+          {"::", ".", "."},
+          {":", "proj.:", "proj.:"},
+          {"Empty", "", ""},
+          {"Empty::x", ".x", ".x"},
+          {"u8", "proj.u8", NULL},
+          {"util.Thing", "proj.util.Thing", "proj.util.Thing"}}},
+        {{"proj.crate", "S", true, true, false},
+         {{NULL, NULL, NULL},
+          {"", "", NULL},
+          {"Self", "S", "S"},
+          {"Self::new", "S.new", "S.new"},
+          {"Self::Inner::make", "S.Inner.make", "S.Inner.make"},
+          {"Self::", "S.", "S."},
+          {"crate::a::b", "proj.crate.a.b", "proj.crate.a.b"},
+          {"crate::", "proj.crate.", "proj.crate."},
+          {"super::x::y", "proj.x.y", "proj.x.y"},
+          {"super::", "proj.", "proj."},
+          {"Local", "proj.crate.Local", "proj.crate.Local"},
+          {"String", "alloc.string.String", "alloc.string.String"},
+          {"Some", "core.option.Option.Some", "core.option.Option.Some"},
+          {"HashMap", "std.collections.HashMap", "std.collections.HashMap"},
+          {"Map", "std.collections.HashMap", "std.collections.HashMap"},
+          {"Map::new", "std.collections.HashMap.new", "std.collections.HashMap.new"},
+          {"io::Read", "std.io.Read", "std.io.Read"},
+          {"io::", "std.io.", "std.io."},
+          {"String::from", "alloc.string.String.from", "alloc.string.String.from"},
+          {"Vec::new", "alloc.vec.Vec.new", "alloc.vec.Vec.new"},
+          {"Option::Some::x", "core.option.Option.Some.x", "core.option.Option.Some.x"},
+          {"serde::Serialize", "serde.Serialize", "serde.Serialize"},
+          {"member_a::thing", "member_a.thing", "member_a.thing"},
+          {"std::io::Read", "std.io.Read", "std.io.Read"},
+          {"util::Thing", "util.Thing", "proj.crate.util.Thing"},
+          {"util::Missing", "util.Missing", "util.Missing"},
+          {"util::Thing::Deep", "util.Thing.Deep", "util.Thing.Deep"},
+          {"both::T", "both.T", "both.T"},
+          {"up::T", "up.T", "up.T"},
+          {"a:::b", "a.:b", "a.:b"},
+          {"::abs::path", ".abs.path", ".abs.path"},
+          {"x::", "x.", "x."},
+          {"::", ".", "."},
+          {":", "proj.crate.:", "proj.crate.:"},
+          {"Empty", "", ""},
+          {"Empty::x", ".x", ".x"},
+          {"u8", "proj.crate.u8", NULL},
+          {"util.Thing", "proj.crate.util.Thing", "proj.crate.util.Thing"}}},
+        {{"proj.crate.foo.bar", "S", false, false, false},
+         {{NULL, NULL, NULL},
+          {"", "", NULL},
+          {"Self", "S", "S"},
+          {"Self::new", "S.new", "S.new"},
+          {"Self::Inner::make", "S.Inner.make", "S.Inner.make"},
+          {"Self::", "S.", "S."},
+          {"crate::a::b", "proj.crate.a.b", "proj.crate.a.b"},
+          {"crate::", "proj.crate.", "proj.crate."},
+          {"super::x::y", "proj.crate.foo.x.y", "proj.crate.foo.x.y"},
+          {"super::", "proj.crate.foo.", "proj.crate.foo."},
+          {"Local", "proj.crate.foo.bar.Local", "proj.crate.foo.bar.Local"},
+          {"String", "alloc.string.String", "alloc.string.String"},
+          {"Some", "core.option.Option.Some", "core.option.Option.Some"},
+          {"HashMap", "std.collections.HashMap", "std.collections.HashMap"},
+          {"Map", "std.collections.HashMap", "std.collections.HashMap"},
+          {"Map::new", "std.collections.HashMap.new", "std.collections.HashMap.new"},
+          {"io::Read", "std.io.Read", "std.io.Read"},
+          {"io::", "std.io.", "std.io."},
+          {"String::from", "alloc.string.String.from", "alloc.string.String.from"},
+          {"Vec::new", "alloc.vec.Vec.new", "alloc.vec.Vec.new"},
+          {"Option::Some::x", "core.option.Option.Some.x", "core.option.Option.Some.x"},
+          {"serde::Serialize", "serde.Serialize", "serde.Serialize"},
+          {"member_a::thing", "member_a.thing", "member_a.thing"},
+          {"std::io::Read", "std.io.Read", "std.io.Read"},
+          {"util::Thing", "util.Thing", "util.Thing"},
+          {"util::Missing", "util.Missing", "util.Missing"},
+          {"util::Thing::Deep", "util.Thing.Deep", "util.Thing.Deep"},
+          {"both::T", "both.T", "both.T"},
+          {"up::T", "up.T", "up.T"},
+          {"a:::b", "a.:b", "a.:b"},
+          {"::abs::path", ".abs.path", ".abs.path"},
+          {"x::", "x.", "x."},
+          {"::", ".", "."},
+          {":", "proj.crate.foo.bar.:", "proj.crate.foo.bar.:"},
+          {"Empty", "", ""},
+          {"Empty::x", ".x", ".x"},
+          {"u8", "proj.crate.foo.bar.u8", NULL},
+          {"util.Thing", "proj.crate.foo.bar.util.Thing", "proj.crate.foo.bar.util.Thing"}}},
+        {{"proj.crate.foo.bar", "proj.crate.foo.bar.S", true, true, true},
+         {{NULL, NULL, NULL},
+          {"", "", NULL},
+          {"Self", "proj.crate.foo.bar.S", "proj.crate.foo.bar.S"},
+          {"Self::new", NULL, NULL},
+          {"Self::Inner::make", NULL, NULL},
+          {"Self::", NULL, NULL},
+          {"crate::a::b", NULL, NULL},
+          {"crate::", NULL, NULL},
+          {"super::x::y", NULL, NULL},
+          {"super::", NULL, NULL},
+          {"Local", NULL, NULL},
+          {"String", "alloc.string.String", "alloc.string.String"},
+          {"Some", "core.option.Option.Some", "core.option.Option.Some"},
+          {"HashMap", "std::collections::HashMap", "std::collections::HashMap"},
+          {"Map", "std::collections::HashMap", "std::collections::HashMap"},
+          {"Map::new", "Map::new", "Map::new"},
+          {"io::Read", "io::Read", "io::Read"},
+          {"io::", "io::", "io::"},
+          {"String::from", "String::from", "String::from"},
+          {"Vec::new", "Vec::new", "Vec::new"},
+          {"Option::Some::x", "Option::Some::x", "Option::Some::x"},
+          {"serde::Serialize", "serde::Serialize", "serde::Serialize"},
+          {"member_a::thing", "member_a::thing", "member_a::thing"},
+          {"std::io::Read", "std::io::Read", "std::io::Read"},
+          {"util::Thing", "util::Thing", "util::Thing"},
+          {"util::Missing", "util::Missing", "util::Missing"},
+          {"util::Thing::Deep", "util::Thing::Deep", "util::Thing::Deep"},
+          {"both::T", "both::T", "both::T"},
+          {"up::T", "up::T", "up::T"},
+          {"a:::b", "a:::b", "a:::b"},
+          {"::abs::path", "::abs::path", "::abs::path"},
+          {"x::", "x::", "x::"},
+          {"::", "::", "::"},
+          {":", NULL, NULL},
+          {"Empty", "", ""},
+          {"Empty::x", "Empty::x", "Empty::x"},
+          {"u8", NULL, NULL},
+          {"util.Thing", NULL, NULL}}},
+        {{NULL, "S", false, true, true},
+         {{NULL, NULL, NULL},
+          {"", "", NULL},
+          {"Self", "S", "S"},
+          {"Self::new", NULL, NULL},
+          {"Self::Inner::make", NULL, NULL},
+          {"Self::", NULL, NULL},
+          {"crate::a::b", "crate::a::b", "crate::a::b"},
+          {"crate::", "crate::", "crate::"},
+          {"super::x::y", "super::x::y", "super::x::y"},
+          {"super::", "super::", "super::"},
+          {"Local", "Local", "Local"},
+          {"String", "alloc.string.String", "alloc.string.String"},
+          {"Some", "core.option.Option.Some", "core.option.Option.Some"},
+          {"HashMap", "std::collections::HashMap", "std::collections::HashMap"},
+          {"Map", "std::collections::HashMap", "std::collections::HashMap"},
+          {"Map::new", "Map::new", "Map::new"},
+          {"io::Read", "io::Read", "io::Read"},
+          {"io::", "io::", "io::"},
+          {"String::from", "String::from", "String::from"},
+          {"Vec::new", "Vec::new", "Vec::new"},
+          {"Option::Some::x", "Option::Some::x", "Option::Some::x"},
+          {"serde::Serialize", "serde::Serialize", "serde::Serialize"},
+          {"member_a::thing", "member_a::thing", "member_a::thing"},
+          {"std::io::Read", "std::io::Read", "std::io::Read"},
+          {"util::Thing", "util::Thing", "util::Thing"},
+          {"util::Missing", "util::Missing", "util::Missing"},
+          {"util::Thing::Deep", "util::Thing::Deep", "util::Thing::Deep"},
+          {"both::T", "both::T", "both::T"},
+          {"up::T", "up::T", "up::T"},
+          {"a:::b", "a:::b", "a:::b"},
+          {"::abs::path", "::abs::path", "::abs::path"},
+          {"x::", "x::", "x::"},
+          {"::", "::", "::"},
+          {":", ":", ":"},
+          {"Empty", "", ""},
+          {"Empty::x", "Empty::x", "Empty::x"},
+          {"u8", "u8", NULL},
+          {"util.Thing", "util.Thing", "util.Thing"}}},
     };
 
     int mismatches = 0;
-    mismatches += rustpath_check_scene(&module_scene, module_cases,
-                                       sizeof(module_cases) / sizeof(module_cases[0]));
-    mismatches += rustpath_check_scene(&bare_scene, bare_cases,
-                                       sizeof(bare_cases) / sizeof(bare_cases[0]));
-    mismatches += rustpath_check_scene(&root_scene, root_cases,
-                                       sizeof(root_cases) / sizeof(root_cases[0]));
-    mismatches += rustpath_check_scene(&closed_scene, closed_cases,
-                                       sizeof(closed_cases) / sizeof(closed_cases[0]));
+    for (size_t i = 0; i < sizeof(scenes) / sizeof(scenes[0]); i++) {
+        mismatches += rustpath_check_scene(&scenes[i].scene, scenes[i].cases,
+                                          sizeof(scenes[i].cases) / sizeof(scenes[i].cases[0]));
+    }
+    const RustPathCase bare_custom[] = {{"foo", "foo", "foo"}};
+    const RustPathScene bare = {NULL, NULL, true, false, false};
+    mismatches += rustpath_check_scene(&bare, bare_custom, 1);
     const char *no_context[] = {NULL, "", "a::b"};
     for (size_t i = 0; i < sizeof(no_context) / sizeof(no_context[0]); i++) {
         const char *path = no_context[i];
@@ -7250,10 +7477,9 @@ TEST(rustlsp_scoped_path_resolution) {
         }
     }
     ASSERT_EQ(0, mismatches);
-    const size_t paths = sizeof(module_cases) / sizeof(module_cases[0]) +
-                         sizeof(bare_cases) / sizeof(bare_cases[0]) +
-                         sizeof(root_cases) / sizeof(root_cases[0]) +
-                         sizeof(closed_cases) / sizeof(closed_cases[0]) +
+    const size_t paths = sizeof(scenes) / sizeof(scenes[0]) *
+                             (sizeof(scenes[0].cases) / sizeof(scenes[0].cases[0])) +
+                         sizeof(bare_custom) / sizeof(bare_custom[0]) +
                          sizeof(no_context) / sizeof(no_context[0]);
     printf("\n  Verified %zu Rust path entry regression cases.\n", 2 * paths);
     PASS();
@@ -7265,58 +7491,113 @@ TEST(rustlsp_scoped_path_helpers) {
     CBMArena closed;
     memset(&closed, 0, sizeof(closed));
 
-    ASSERT_STR_EQ("a.b", cbm_rust_path_normalize(&arena, "a::b"));
-    ASSERT_STR_EQ("a.:b", cbm_rust_path_normalize(&arena, "a:::b"));
-    ASSERT_STR_EQ(".", cbm_rust_path_normalize(&arena, "::"));
-    const char *empty = "";
-    ASSERT(cbm_rust_path_normalize(&arena, empty) == empty);
-    const char *scoped = "std::io::Read";
-    ASSERT(cbm_rust_path_normalize(&closed, scoped) == scoped);
-    ASSERT_NULL(cbm_rust_path_normalize(&arena, NULL));
-
-    /* The leaf aliases into its input. */
-    ASSERT(cbm_rust_path_leaf(scoped) == scoped + 9);
-    const char *trailing = "a::";
-    ASSERT(cbm_rust_path_leaf(trailing) == trailing + 3);
-    const char *colons = ":::";
-    ASSERT(cbm_rust_path_leaf(colons) == colons + 2);
-    const char *plain = "plain";
-    ASSERT(cbm_rust_path_leaf(plain) == plain);
-    ASSERT_NULL(cbm_rust_path_leaf(NULL));
-
-    ASSERT_STR_EQ("alloc.vec.Vec", cbm_rust_path_prelude("Vec"));
-    ASSERT_STR_EQ("core.option.Option.Some", cbm_rust_path_prelude("Some"));
-    ASSERT_STR_EQ("std.sync.RwLock", cbm_rust_path_prelude("RwLock"));
-    ASSERT_NULL(cbm_rust_path_prelude("Write"));
-    ASSERT_NULL(cbm_rust_path_prelude("Vec::new"));
-    ASSERT_NULL(cbm_rust_path_prelude(""));
-    ASSERT_NULL(cbm_rust_path_prelude(NULL));
-
-    const struct {
+    static const struct {
         const char *in;
+        const char *normalized;
+        size_t leaf;
         const char *turbofish;
         const char *impl_args;
     } texts[] = {
-        {"Vec::<i32>::new", "Vec::new", "Vec::"},
-        {"parse::<u32>", "parse", "parse::"},
-        {"a::<B<C>>::d", "a::d", "a::"},
-        {"a::<b>::<c>", "a", "a::"},
-        {"x::<unterminated", "x", "x::"},
-        {"::<>", "", "::"},
-        {"Gen<T>", "Gen<T>", "Gen"},
-        {"<T as Trait>::X", "<T as Trait>::X", "<T as Trait>::X"},
-        {"foo::Bar<'a, T>", "foo::Bar<'a, T>", "foo::Bar"},
-        {"x<", "x<", "x"},
-        {"", "", ""},
+        {"", "", 0, "", ""},
+        {"plain", "plain", 0, "plain", "plain"},
+        {"a::b", "a.b", 3, "a::b", "a::b"},
+        {"std::io::Read", "std.io.Read", 9, "std::io::Read", "std::io::Read"},
+        {"Vec::<i32>::new", "Vec.<i32>.new", 12, "Vec::new", "Vec::"},
+        {"parse::<u32>", "parse.<u32>", 7, "parse", "parse::"},
+        {"a::<B<C>>::d", "a.<B<C>>.d", 11, "a::d", "a::"},
+        {"a::<b>::<c>", "a.<b>.<c>", 8, "a", "a::"},
+        {"x::<unterminated", "x.<unterminated", 3, "x", "x::"},
+        {"x::<a<b>", "x.<a<b>", 3, "x", "x::"},
+        {"::<>", ".<>", 2, "", "::"},
+        {"Gen<T>", "Gen<T>", 0, "Gen<T>", "Gen"},
+        {"<T as Trait>::X", "<T as Trait>.X", 14, "<T as Trait>::X", "<T as Trait>::X"},
+        {"foo::Bar<'a, T>", "foo.Bar<'a, T>", 5, "foo::Bar<'a, T>", "foo::Bar"},
+        {":", ":", 0, ":", ":"},
+        {"::", ".", 2, "::", "::"},
+        {":::", ".:", 2, ":::", ":::"},
+        {"a:::b", "a.:b", 3, "a:::b", "a:::b"},
+        {"a::", "a.", 3, "a::", "a::"},
+        {"::a", ".a", 2, "::a", "::a"},
+        {"x<", "x<", 0, "x<", "x"},
+        {"<", "<", 0, "<", "<"},
+        {"a.b::c", "a.b.c", 5, "a.b::c", "a.b::c"},
     };
     for (size_t i = 0; i < sizeof(texts) / sizeof(texts[0]); i++) {
+        const char *input = texts[i].in;
+        ASSERT_STR_EQ(texts[i].normalized, cbm_rust_path_normalize(&arena, input));
+        ASSERT_TRUE(cbm_rust_path_normalize(&closed, input) == input);
+        ASSERT_TRUE(cbm_rust_path_leaf(input) == input + texts[i].leaf);
         char buf[64];
-        snprintf(buf, sizeof(buf), "%s", texts[i].in);
+        snprintf(buf, sizeof(buf), "%s", input);
         cbm_rust_path_strip_turbofish(buf);
         ASSERT_STR_EQ(texts[i].turbofish, buf);
-        snprintf(buf, sizeof(buf), "%s", texts[i].in);
+        snprintf(buf, sizeof(buf), "%s", input);
         cbm_rust_path_strip_impl_args(buf);
         ASSERT_STR_EQ(texts[i].impl_args, buf);
+    }
+    const char *empty = "";
+    ASSERT_TRUE(cbm_rust_path_normalize(&arena, empty) == empty);
+    ASSERT_NULL(cbm_rust_path_normalize(&arena, NULL));
+    ASSERT_NULL(cbm_rust_path_leaf(NULL));
+
+    static const struct {
+        const char *name;
+        const char *qn;
+    } prelude[] = {
+        {"String", "alloc.string.String"},
+        {"ToString", "alloc.string.ToString"},
+        {"Vec", "alloc.vec.Vec"},
+        {"VecDeque", "alloc.collections.VecDeque"},
+        {"HashMap", "alloc.collections.HashMap"},
+        {"BTreeMap", "alloc.collections.BTreeMap"},
+        {"HashSet", "alloc.collections.HashSet"},
+        {"BTreeSet", "alloc.collections.BTreeSet"},
+        {"Box", "alloc.boxed.Box"},
+        {"Rc", "alloc.rc.Rc"},
+        {"Arc", "alloc.sync.Arc"},
+        {"Option", "core.option.Option"},
+        {"Some", "core.option.Option.Some"},
+        {"None", "core.option.Option.None"},
+        {"Result", "core.result.Result"},
+        {"Ok", "core.result.Result.Ok"},
+        {"Err", "core.result.Result.Err"},
+        {"Iterator", "core.iter.Iterator"},
+        {"IntoIterator", "core.iter.IntoIterator"},
+        {"Future", "core.future.Future"},
+        {"Clone", "core.clone.Clone"},
+        {"Copy", "core.marker.Copy"},
+        {"Send", "core.marker.Send"},
+        {"Sync", "core.marker.Sync"},
+        {"Default", "core.default.Default"},
+        {"PartialEq", "core.cmp.PartialEq"},
+        {"Eq", "core.cmp.Eq"},
+        {"PartialOrd", "core.cmp.PartialOrd"},
+        {"Ord", "core.cmp.Ord"},
+        {"Hash", "core.hash.Hash"},
+        {"Display", "core.fmt.Display"},
+        {"Debug", "core.fmt.Debug"},
+        {"From", "core.convert.From"},
+        {"Into", "core.convert.Into"},
+        {"TryFrom", "core.convert.TryFrom"},
+        {"TryInto", "core.convert.TryInto"},
+        {"AsRef", "core.convert.AsRef"},
+        {"AsMut", "core.convert.AsMut"},
+        {"Borrow", "core.borrow.Borrow"},
+        {"BorrowMut", "core.borrow.BorrowMut"},
+        {"Deref", "core.ops.Deref"},
+        {"DerefMut", "core.ops.DerefMut"},
+        {"Drop", "core.ops.Drop"},
+        {"RefCell", "core.cell.RefCell"},
+        {"Cell", "core.cell.Cell"},
+        {"Mutex", "std.sync.Mutex"},
+        {"RwLock", "std.sync.RwLock"},
+    };
+    for (size_t i = 0; i < sizeof(prelude) / sizeof(prelude[0]); i++) {
+        ASSERT_STR_EQ(prelude[i].qn, cbm_rust_path_prelude(prelude[i].name));
+    }
+    const char *missing[] = {NULL, "", "string", "Vec::new", "Strin", "Stringy", "Write"};
+    for (size_t i = 0; i < sizeof(missing) / sizeof(missing[0]); i++) {
+        ASSERT_NULL(cbm_rust_path_prelude(missing[i]));
     }
     cbm_rust_path_strip_turbofish(NULL);
     cbm_rust_path_strip_impl_args(NULL);
