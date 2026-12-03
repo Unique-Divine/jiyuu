@@ -2304,9 +2304,11 @@ typedef struct {
 typedef void (*cbm_surface_partition_test_result_fn)(void *,
                                                      const cbm_surface_partition_test_result_t *);
 bool cbm_pipeline_test_surface_partition(const cbm_surface_partition_test_input_t *input,
-                                         cbm_surface_partition_test_result_fn result);
-typedef void (*cbm_surface_partition_decline_fn)(void *, const char *decline);
-void cbm_pipeline_test_surface_partition_observe_once(cbm_surface_partition_decline_fn observe,
+                                         cbm_surface_partition_test_result_fn result,
+                                         bool reference);
+typedef void (*cbm_surface_partition_decline_fn)(void *, const char *decline, bool reference);
+void cbm_pipeline_test_surface_partition_observe_once(bool reference,
+                                                      cbm_surface_partition_decline_fn observe,
                                                       void *userdata);
 
 typedef void (*cbm_final_manifest_step_fn)(void *, char);

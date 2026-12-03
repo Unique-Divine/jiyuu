@@ -308,6 +308,88 @@ struct SurfacePlan {
     _opaque: [u8; 0],
 }
 
+#[repr(C)]
+struct SurfacePartitionRows {
+    path: *const c_char,
+    stored: *const c_void,
+    fresh: *const c_void,
+}
+
+type PartitionRowCheck =
+    unsafe extern "C" fn(*mut SurfacePlan, *const SurfacePartitionRows) -> bool;
+type PartitionAppend = unsafe extern "C" fn(*mut SurfacePlan, *const c_char);
+
+#[repr(C)]
+struct SurfacePartitionOps {
+    allocate: unsafe extern "C" fn(*mut SurfacePlan) -> bool,
+    lookup: unsafe extern "C" fn(
+        *mut SurfacePlan,
+        c_int,
+        bool,
+    ) -> SurfacePartitionRows,
+    namespace_decline: unsafe extern "C" fn(
+        *mut SurfacePlan,
+        *const SurfacePartitionRows,
+    ) -> *const c_char,
+    equal_hash: PartitionRowCheck,
+    adds_names: PartitionRowCheck,
+    scope_repairable: PartitionRowCheck,
+    append_body: PartitionAppend,
+    append_changed: PartitionAppend,
+    append_deleted: PartitionAppend,
+    mark_deleted_scope_changed: unsafe extern "C" fn(*mut SurfacePlan),
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_closure_partition_targets(
+    state: *mut SurfacePlan,
+    changed: c_int,
+    deleted: c_int,
+    ops: &SurfacePartitionOps,
+) -> *const c_char {
+    // SAFETY: Native code owns the state, target block, and removed-name
+    // scratch. Each lookup lends row and path pointers that stay live through
+    // these callbacks. Rust does not dereference them.
+    unsafe {
+        if !(ops.allocate)(state) {
+            return c"alloc".as_ptr();
+        }
+        for i in 0..changed {
+            let rows = (ops.lookup)(state, i, false);
+            if rows.stored.is_null() || rows.fresh.is_null() {
+                return c"missing_surface_row".as_ptr();
+            }
+            let decline = (ops.namespace_decline)(state, &rows);
+            if !decline.is_null() {
+                return decline;
+            }
+            if (ops.equal_hash)(state, &rows) {
+                (ops.append_body)(state, rows.path);
+                continue;
+            }
+            if (ops.adds_names)(state, &rows) {
+                return c"added_definition_names".as_ptr();
+            }
+            if !(ops.scope_repairable)(state, &rows) {
+                return c"doc_scope_changed".as_ptr();
+            }
+            (ops.append_changed)(state, rows.path);
+        }
+        for i in 0..deleted {
+            let rows = (ops.lookup)(state, i, true);
+            let decline = (ops.namespace_decline)(state, &rows);
+            if !decline.is_null() {
+                return decline;
+            }
+            (ops.append_deleted)(state, rows.path);
+            if !rows.stored.is_null() && !(ops.scope_repairable)(state, &rows) {
+                (ops.mark_deleted_scope_changed)(state);
+            }
+        }
+    }
+    std::ptr::null()
+}
+
 type SurfaceCheck = unsafe extern "C" fn(*mut SurfacePlan) -> *const c_char;
 
 #[repr(C)]

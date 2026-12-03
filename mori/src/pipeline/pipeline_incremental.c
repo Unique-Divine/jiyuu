@@ -3491,13 +3491,15 @@ typedef struct {
 typedef struct {
     cbm_surface_partition_decline_fn observe;
     void *userdata;
+    bool reference;
 } closure_partition_observer_t;
 
 static CBM_TLS closure_partition_observer_t closure_partition_next_observer;
 
-void cbm_pipeline_test_surface_partition_observe_once(cbm_surface_partition_decline_fn observe,
+void cbm_pipeline_test_surface_partition_observe_once(bool reference,
+                                                      cbm_surface_partition_decline_fn observe,
                                                       void *userdata) {
-    closure_partition_next_observer = (closure_partition_observer_t){observe, userdata};
+    closure_partition_next_observer = (closure_partition_observer_t){observe, userdata, reference};
 }
 
 static void closure_partition_trace(closure_surface_plan_t *state, char step,
@@ -3604,6 +3606,10 @@ static void closure_partition_mark_deleted_scope_changed(closure_surface_plan_t 
     state->gone_scope_changed = true;
 }
 
+extern const char *mori_closure_partition_targets(closure_surface_plan_t *state, int changed,
+                                                  int deleted, const closure_partition_ops_t *ops);
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 static const char *closure_partition_c(closure_surface_plan_t *state, int changed, int deleted,
                                        const closure_partition_ops_t *ops) {
     if (!ops->allocate(state)) {
@@ -3644,6 +3650,7 @@ static const char *closure_partition_c(closure_surface_plan_t *state, int change
     }
     return NULL;
 }
+#endif
 
 static const closure_partition_ops_t closure_partition_ops = {
     .allocate = closure_partition_allocate,
@@ -3658,24 +3665,35 @@ static const closure_partition_ops_t closure_partition_ops = {
     .mark_deleted_scope_changed = closure_partition_mark_deleted_scope_changed,
 };
 
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+static const char *closure_partition_select(closure_surface_plan_t *state, bool reference) {
+    int changed = state->run->n_changed;
+    int deleted = state->run->n_deleted;
+    return reference
+               ? closure_partition_c(state, changed, deleted, &closure_partition_ops)
+               : mori_closure_partition_targets(state, changed, deleted, &closure_partition_ops);
+}
+#endif
+
 static const char *closure_surface_partition_targets(closure_surface_plan_t *state) {
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
     closure_partition_observer_t observer = closure_partition_next_observer;
     closure_partition_next_observer = (closure_partition_observer_t){0};
-#endif
-    const char *why = closure_partition_c(state, state->run->n_changed, state->run->n_deleted,
-                                          &closure_partition_ops);
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    const char *why = closure_partition_select(state, observer.reference);
     if (observer.observe) {
-        observer.observe(observer.userdata, why);
+        observer.observe(observer.userdata, why, observer.reference);
     }
-#endif
     return why;
+#else
+    return mori_closure_partition_targets(state, state->run->n_changed, state->run->n_deleted,
+                                          &closure_partition_ops);
+#endif
 }
 
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 bool cbm_pipeline_test_surface_partition(const cbm_surface_partition_test_input_t *input,
-                                         cbm_surface_partition_test_result_fn report) {
+                                         cbm_surface_partition_test_result_fn report,
+                                         bool reference) {
     closure_plan_t plan = {.stored_rows = input->stored, .stored_count = input->stored_count};
     closure_plan_run_t run = {
         .plan = &plan,
@@ -3694,8 +3712,7 @@ bool cbm_pipeline_test_surface_partition(const cbm_surface_partition_test_input_
         surface_name_set_free(run.removed_names);
         return false;
     }
-    const char *why =
-        closure_partition_c(&state, run.n_changed, run.n_deleted, &closure_partition_ops);
+    const char *why = closure_partition_select(&state, reference);
     cbm_surface_partition_test_result_t result = {
         .decline = why,
         .dep_targets = state.dep_targets,
