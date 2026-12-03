@@ -1,6 +1,6 @@
-//! Schedule the stages of a closure repair while C owns its native state.
+//! Schedule closure repair and native worker groups.
 
-use std::ffi::c_int;
+use std::ffi::{c_int, c_void};
 
 #[repr(C)]
 struct ClosureRun {
@@ -54,28 +54,23 @@ unsafe extern "C" fn mori_closure_execute(
     }
 }
 
-#[repr(C)]
-struct RehydrateWorkers {
-    _opaque: [u8; 0],
-}
-
-type WorkerAction = unsafe extern "C" fn(*mut RehydrateWorkers, c_int);
+type WorkerAction = unsafe extern "C" fn(*mut c_void, c_int);
 
 #[repr(C)]
-struct RehydrateOps {
-    start: unsafe extern "C" fn(*mut RehydrateWorkers, c_int) -> bool,
+struct WorkerOps {
+    start: unsafe extern "C" fn(*mut c_void, c_int) -> bool,
     run_inline: WorkerAction,
     join: WorkerAction,
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn mori_closure_rehydrate_workers(
-    run: *mut RehydrateWorkers,
-    ops: &RehydrateOps,
+unsafe extern "C" fn mori_run_workers(
+    run: *mut c_void,
+    ops: &WorkerOps,
     workers: c_int,
 ) {
-    // SAFETY: C owns the work arguments and keeps all row and arena storage
-    // alive until the successful starts are joined.
+    // SAFETY: C owns the work arguments and their storage until the
+    // successful starts are joined.
     unsafe {
         let mut spawned = 0;
         while spawned < workers && (ops.start)(run, spawned) {
