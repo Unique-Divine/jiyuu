@@ -766,7 +766,7 @@ static const cbm_staged_snapshot_ops_t staged_snapshot_trace_ops = {
     .ordinary = staged_snapshot_record_ordinary,
 };
 
-TEST(pipeline_staged_snapshot_builder_and_status_parity) {
+TEST(pipeline_staged_snapshot_builder_and_status) {
     static const struct {
         bool frozen;
         bool promoted;
@@ -789,20 +789,13 @@ TEST(pipeline_staged_snapshot_builder_and_status_parity) {
     };
     for (size_t route = 0; route < sizeof(routes) / sizeof(routes[0]); route++) {
         for (size_t status = 0; status < sizeof(statuses) / sizeof(statuses[0]); status++) {
-            staged_snapshot_trace_t native = {.build_status = statuses[status].raw};
-            staged_snapshot_trace_t rust = {.build_status = statuses[status].raw};
-            int c_rc = cbm_pipeline_test_staged_snapshot_c(
-                (cbm_staged_run_t *)&native, routes[route].frozen, routes[route].promoted,
+            staged_snapshot_trace_t trace = {.build_status = statuses[status].raw};
+            int rc = cbm_rust_staged_snapshot(
+                (cbm_staged_run_t *)&trace, routes[route].frozen, routes[route].promoted,
                 &staged_snapshot_trace_ops);
-            int rust_rc = cbm_rust_staged_snapshot(
-                (cbm_staged_run_t *)&rust, routes[route].frozen, routes[route].promoted,
-                &staged_snapshot_trace_ops);
-            ASSERT_EQ(c_rc, statuses[status].expected);
-            ASSERT_EQ(rust_rc, c_rc);
-            ASSERT_EQ(native.count, 1);
-            ASSERT_EQ(rust.count, native.count);
-            ASSERT_STR_EQ(native.steps, routes[route].steps);
-            ASSERT_STR_EQ(rust.steps, native.steps);
+            ASSERT_EQ(rc, statuses[status].expected);
+            ASSERT_EQ(trace.count, 1);
+            ASSERT_STR_EQ(trace.steps, routes[route].steps);
         }
     }
     PASS();
@@ -855,7 +848,7 @@ TEST(pipeline_staged_snapshot_failure_stops_run) {
 
 SUITE(pipeline_conventions) {
     pc_init_status = cbm_init();
-    RUN_TEST(pipeline_staged_snapshot_builder_and_status_parity);
+    RUN_TEST(pipeline_staged_snapshot_builder_and_status);
     RUN_TEST(pipeline_staged_snapshot_failure_stops_run);
     RUN_TEST(pipeline_conventions_serial_roles_qns_and_calls);
     RUN_TEST(pipeline_conventions_parallel_roles_qns_and_calls);
