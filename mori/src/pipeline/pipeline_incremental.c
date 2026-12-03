@@ -2438,6 +2438,174 @@ static bool closure_path_listed(char **paths, int count, const char *path) {
     return false;
 }
 
+typedef struct {
+    cbm_store_t *store;
+    const char *project;
+    CBMHashTable *closure_set;
+    CBMHashTable *files_by_path;
+    char **paths;
+    int path_count;
+    int changed_count;
+    char **dependents;
+    int dependent_count;
+    const char **pending;
+    int pending_count;
+    int pending_capacity;
+    char **partners;
+    int partner_count;
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    const cbm_closure_variant_test_input_t *test;
+#endif
+} closure_variants_t;
+
+static void closure_variant_trace(const closure_variants_t *run, char phase) {
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    if (run->test && run->test->observe) {
+        run->test->observe(run->test->userdata, phase);
+    }
+#else
+    (void)run;
+    (void)phase;
+#endif
+}
+
+static bool closure_variant_prepare(closure_variants_t *run) {
+    closure_variant_trace(run, 'A');
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    if (run->test && run->test->fail_alloc) {
+        return false;
+    }
+#endif
+    run->pending_capacity = run->path_count + run->dependent_count + CBM_SZ_64;
+    run->pending = cbm_alloc(CBM_MEM_CLASS_OTHER, (size_t)run->pending_capacity * sizeof(char *));
+    if (!run->pending) {
+        return false;
+    }
+    for (int i = 0; i < run->path_count; i++) {
+        run->pending[run->pending_count++] = run->paths[i];
+    }
+    for (int i = 0; i < run->dependent_count; i++) {
+        run->pending[run->pending_count++] = run->dependents[i];
+    }
+    return true;
+}
+
+static bool closure_variant_query(closure_variants_t *run) {
+    closure_variant_trace(run, 'Q');
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    if (run->test) {
+        const char *const *paths = NULL;
+        int count = 0;
+        if (run->test->query(run->test->userdata, run->pending, run->pending_count, &paths,
+                             &count) != CBM_STORE_OK) {
+            return false;
+        }
+        if (count == 0) {
+            return true;
+        }
+        // Like the SQL query, hand the native batch destructor separately owned strings.
+        run->partners = calloc((size_t)count, sizeof(*run->partners));
+        if (!run->partners) {
+            return false;
+        }
+        for (int i = 0; i < count; i++) {
+            run->partners[i] = strdup(paths[i]);
+            if (!run->partners[i]) {
+                cbm_store_free_dependent_files(run->partners, run->partner_count);
+                run->partners = NULL;
+                run->partner_count = 0;
+                return false;
+            }
+            run->partner_count++;
+        }
+        return true;
+    }
+#endif
+    return cbm_store_get_variant_partner_files(run->store, run->project, run->pending,
+                                               run->pending_count, &run->partners,
+                                               &run->partner_count) == CBM_STORE_OK;
+}
+
+static const char *closure_variant_canonical(const closure_variants_t *run, const char *path) {
+    const cbm_file_info_t *file = cbm_ht_get(run->files_by_path, path);
+    return file ? file->rel_path : NULL;
+}
+
+static bool closure_variant_deleted(const closure_variants_t *run, const char *path) {
+    return closure_path_listed(run->paths + run->changed_count,
+                               run->path_count - run->changed_count, path);
+}
+
+static bool closure_variant_contains(const closure_variants_t *run, const char *path) {
+    return cbm_ht_get(run->closure_set, path) != NULL;
+}
+
+static void closure_variant_insert(closure_variants_t *run, const char *path) {
+    cbm_ht_set(run->closure_set, path, (void *)path);
+    closure_variant_trace(run, 'I');
+}
+
+static bool closure_variant_push(closure_variants_t *run, const char *path) {
+    if (run->pending_count == run->pending_capacity) {
+        closure_variant_trace(run, 'G');
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+        if (run->test && run->test->fail_growth) {
+            return false;
+        }
+#endif
+        run->pending_capacity *= PAIR_LEN;
+        const char **grown = cbm_realloc(CBM_MEM_CLASS_OTHER, run->pending,
+                                         (size_t)run->pending_capacity * sizeof(char *));
+        if (!grown) {
+            return false;
+        }
+        run->pending = grown;
+    }
+    run->pending[run->pending_count++] = path;
+    return true;
+}
+
+static void closure_variant_release_batch(closure_variants_t *run) {
+    cbm_store_free_dependent_files(run->partners, run->partner_count);
+    run->partners = NULL;
+    run->partner_count = 0;
+    closure_variant_trace(run, 'R');
+}
+
+static void closure_variant_release_frontier(closure_variants_t *run) {
+    cbm_free(CBM_MEM_CLASS_OTHER, run->pending);
+    closure_variant_trace(run, 'F');
+}
+
+/* A query borrows the current frontier and hands out its native batch until
+ * release. Reuse the frontier buffer only after the query returns. */
+static int closure_variant_query_next(closure_variants_t *run, const char *const **partners) {
+    bool ok = closure_variant_query(run);
+    run->pending_count = 0;
+    *partners = (const char *const *)run->partners;
+    return ok ? run->partner_count : -1;
+}
+
+static bool closure_variant_has_pending(const closure_variants_t *run) {
+    return run->pending_count > 0;
+}
+
+typedef struct {
+    bool (*prepare)(closure_variants_t *);
+    bool (*has_pending)(const closure_variants_t *);
+    int (*query_next)(closure_variants_t *, const char *const **);
+    const char *(*canonical)(const closure_variants_t *, const char *);
+    bool (*deleted)(const closure_variants_t *, const char *);
+    bool (*contains)(const closure_variants_t *, const char *);
+    void (*insert)(closure_variants_t *, const char *);
+    bool (*push)(closure_variants_t *, const char *);
+    void (*release_batch)(closure_variants_t *);
+    void (*release_frontier)(closure_variants_t *);
+} closure_variant_ops_t;
+
+extern const char *mori_closure_expand_variants(closure_variants_t *run, int max_rounds,
+                                                 const closure_variant_ops_t *ops);
+
 /* Variant partners (graph_buffer.c "Definition variants"): a definition
  * written in several files (a struct's header declaration and its source
  * definition, Go build-tagged files) is ONE node whose file_path names one of
@@ -2454,63 +2622,51 @@ static bool closure_path_listed(char **paths, int count, const char *path) {
  * relates them is a function of the definition's own path, name and linkage,
  * so re-parsing the changed file alone writes what a full index writes; the
  * group is formed where it is read (store_impact.c), never stored. */
-static const char *closure_add_variant_partners(cbm_store_t *store, const char *project,
-                                                CBMHashTable *closure_set,
-                                                CBMHashTable *files_by_path, char **paths,
-                                                int path_count, int n_changed, char **dependents,
-                                                int dependent_count) {
-    int cap = path_count + dependent_count + CBM_SZ_64;
-    const char **pending = cbm_alloc(CBM_MEM_CLASS_OTHER, (size_t)cap * sizeof(char *));
-    if (!pending) {
-        return "alloc";
-    }
-    int n = 0;
-    for (int i = 0; i < path_count; i++) {
-        pending[n++] = paths[i];
-    }
-    for (int i = 0; i < dependent_count; i++) {
-        pending[n++] = dependents[i];
-    }
-    const char *decline = NULL;
-    for (int round = 0; n > 0 && !decline; round++) {
-        char **partners = NULL;
-        int pc = 0;
-        if (round == CLOSURE_VARIANT_ROUNDS_MAX) {
-            decline = "variant_partner_rounds";
-        } else if (cbm_store_get_variant_partner_files(store, project, pending, n, &partners,
-                                                       &pc) != CBM_STORE_OK) {
-            decline = "variant_partner_query_failed";
-        }
-        n = 0;
-        for (int i = 0; i < pc && !decline; i++) {
-            const cbm_file_info_t *fi = cbm_ht_get(files_by_path, partners[i]);
-            if (!fi) {
-                if (!closure_path_listed(paths + n_changed, path_count - n_changed, partners[i])) {
-                    decline = "variant_partner_not_discovered";
-                }
-                continue;
-            }
-            if (cbm_ht_get(closure_set, fi->rel_path)) {
-                continue;
-            }
-            cbm_ht_set(closure_set, fi->rel_path, (void *)fi->rel_path);
-            if (n == cap) {
-                cap *= PAIR_LEN;
-                const char **grown =
-                    cbm_realloc(CBM_MEM_CLASS_OTHER, pending, (size_t)cap * sizeof(char *));
-                if (!grown) {
-                    decline = "alloc";
-                    break;
-                }
-                pending = grown;
-            }
-            pending[n++] = fi->rel_path;
-        }
-        cbm_store_free_dependent_files(partners, pc);
-    }
-    cbm_free(CBM_MEM_CLASS_OTHER, pending);
-    return decline;
+static const char *closure_add_variant_partners(closure_variants_t *run) {
+    static const closure_variant_ops_t ops = {
+        .prepare = closure_variant_prepare,
+        .has_pending = closure_variant_has_pending,
+        .query_next = closure_variant_query_next,
+        .canonical = closure_variant_canonical,
+        .deleted = closure_variant_deleted,
+        .contains = closure_variant_contains,
+        .insert = closure_variant_insert,
+        .push = closure_variant_push,
+        .release_batch = closure_variant_release_batch,
+        .release_frontier = closure_variant_release_frontier,
+    };
+    return mori_closure_expand_variants(run, CLOSURE_VARIANT_ROUNDS_MAX, &ops);
 }
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+bool cbm_pipeline_test_closure_variants(const cbm_closure_variant_test_input_t *input,
+                                        cbm_closure_variant_test_report_fn report) {
+    closure_variants_t run = {
+        .closure_set = cbm_ht_create(0),
+        .files_by_path = cbm_ht_create(0),
+        .paths = input->paths,
+        .path_count = input->path_count,
+        .changed_count = input->changed_count,
+        .dependents = input->dependents,
+        .dependent_count = input->dependent_count,
+        .test = input,
+    };
+    bool ready = run.closure_set && run.files_by_path;
+    if (ready) {
+        for (int i = 0; i < input->file_count; i++) {
+            cbm_ht_set(run.files_by_path, input->files[i].rel_path, &input->files[i]);
+        }
+        if (input->preseed) {
+            cbm_ht_set(run.closure_set, input->preseed, (void *)input->preseed);
+        }
+        const char *decline = closure_add_variant_partners(&run);
+        report(input->userdata, decline, run.closure_set);
+    }
+    cbm_ht_free(run.files_by_path);
+    cbm_ht_free(run.closure_set);
+    return ready;
+}
+#endif
 
 /* Whether the directory of `rel` (whose basename is at `base`) holds a
  * compose file: compose interpolates that directory's .env into it, so the
@@ -3754,9 +3910,18 @@ static const char *closure_member_variants(closure_plan_run_t *run) {
         return decline;
     }
 #endif
-    return closure_add_variant_partners(
-        run->store, run->project, run->closure_set, run->files_by_path, run->changed_paths,
-        run->n_changed + run->n_deleted, run->n_changed, run->dependents, run->dependent_count);
+    closure_variants_t variants = {
+        .store = run->store,
+        .project = run->project,
+        .closure_set = run->closure_set,
+        .files_by_path = run->files_by_path,
+        .paths = run->changed_paths,
+        .path_count = run->n_changed + run->n_deleted,
+        .changed_count = run->n_changed,
+        .dependents = run->dependents,
+        .dependent_count = run->dependent_count,
+    };
+    return closure_add_variant_partners(&variants);
 }
 
 static bool closure_member_binds_lines(const closure_plan_run_t *run, const char *path) {

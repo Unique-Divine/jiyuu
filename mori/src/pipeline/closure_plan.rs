@@ -539,6 +539,83 @@ unsafe extern "C" fn mori_closure_expand_members(
     std::ptr::null()
 }
 
+#[repr(C)]
+struct VariantRun {
+    _opaque: [u8; 0],
+}
+
+type VariantCheck =
+    unsafe extern "C" fn(*const VariantRun, *const c_char) -> bool;
+type VariantAction = unsafe extern "C" fn(*mut VariantRun);
+
+#[repr(C)]
+struct VariantOps {
+    prepare: unsafe extern "C" fn(*mut VariantRun) -> bool,
+    has_pending: unsafe extern "C" fn(*const VariantRun) -> bool,
+    query_next: unsafe extern "C" fn(
+        *mut VariantRun,
+        *mut *const *const c_char,
+    ) -> c_int,
+    canonical:
+        unsafe extern "C" fn(*const VariantRun, *const c_char) -> *const c_char,
+    deleted: VariantCheck,
+    contains: VariantCheck,
+    insert: unsafe extern "C" fn(*mut VariantRun, *const c_char),
+    push: unsafe extern "C" fn(*mut VariantRun, *const c_char) -> bool,
+    release_batch: VariantAction,
+    release_frontier: VariantAction,
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_closure_expand_variants(
+    run: *mut VariantRun,
+    max_rounds: c_int,
+    ops: &VariantOps,
+) -> *const c_char {
+    // SAFETY: C owns the run and both buffers. The batch lends SQL strings
+    // until release; discovery lends canonical paths through the outer run.
+    unsafe {
+        if !(ops.prepare)(run) {
+            return c"alloc".as_ptr();
+        }
+        let mut decline: *const c_char = std::ptr::null();
+        let mut round = 0;
+        while decline.is_null() && (ops.has_pending)(run) {
+            if round == max_rounds {
+                decline = c"variant_partner_rounds".as_ptr();
+            } else {
+                let mut partners = std::ptr::null();
+                let count = (ops.query_next)(run, &mut partners);
+                if count < 0 {
+                    decline = c"variant_partner_query_failed".as_ptr();
+                } else {
+                    for index in 0..count {
+                        let partner = *partners.add(index as usize);
+                        let canonical = (ops.canonical)(run, partner);
+                        if canonical.is_null() {
+                            if !(ops.deleted)(run, partner) {
+                                decline =
+                                    c"variant_partner_not_discovered".as_ptr();
+                                break;
+                            }
+                        } else if !(ops.contains)(run, canonical) {
+                            (ops.insert)(run, canonical);
+                            if !(ops.push)(run, canonical) {
+                                decline = c"alloc".as_ptr();
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            (ops.release_batch)(run);
+            round += 1;
+        }
+        (ops.release_frontier)(run);
+        decline
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
