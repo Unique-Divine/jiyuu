@@ -53,3 +53,39 @@ unsafe extern "C" fn mori_closure_execute(
         status
     }
 }
+
+#[repr(C)]
+struct RehydrateWorkers {
+    _opaque: [u8; 0],
+}
+
+type WorkerAction = unsafe extern "C" fn(*mut RehydrateWorkers, c_int);
+
+#[repr(C)]
+struct RehydrateOps {
+    start: unsafe extern "C" fn(*mut RehydrateWorkers, c_int) -> bool,
+    run_inline: WorkerAction,
+    join: WorkerAction,
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_closure_rehydrate_workers(
+    run: *mut RehydrateWorkers,
+    ops: &RehydrateOps,
+    workers: c_int,
+) {
+    // SAFETY: C owns the work arguments and keeps all row and arena storage
+    // alive until the successful starts are joined.
+    unsafe {
+        let mut spawned = 0;
+        while spawned < workers && (ops.start)(run, spawned) {
+            spawned += 1;
+        }
+        for worker in spawned..workers {
+            (ops.run_inline)(run, worker);
+        }
+        for worker in 0..spawned {
+            (ops.join)(run, worker);
+        }
+    }
+}

@@ -61,6 +61,28 @@ static atomic_bool g_incr_test_fail_result_cache_alloc = false;
 static atomic_bool g_incr_test_force_legacy_partial = false;
 static atomic_int g_incr_test_last_route = CBM_INCREMENTAL_ROUTE_NONE;
 
+typedef struct {
+    int fail_worker;
+    cbm_pipeline_test_rehydrate_fn observe;
+    void *userdata;
+} incr_test_rehydrate_t;
+
+static atomic_bool g_incr_test_rehydrate_pending = false;
+static incr_test_rehydrate_t g_incr_test_rehydrate;
+
+void cbm_pipeline_incremental_test_rehydrate_once(int fail_worker,
+                                                  cbm_pipeline_test_rehydrate_fn observe,
+                                                  void *userdata) {
+    g_incr_test_rehydrate = (incr_test_rehydrate_t){fail_worker, observe, userdata};
+    atomic_store(&g_incr_test_rehydrate_pending, true);
+}
+
+static incr_test_rehydrate_t incr_test_take_rehydrate(void) {
+    return atomic_exchange(&g_incr_test_rehydrate_pending, false)
+               ? g_incr_test_rehydrate
+               : (incr_test_rehydrate_t){.fail_worker = -1};
+}
+
 void cbm_pipeline_incremental_test_fail_result_cache_alloc_once(void) {
     atomic_store(&g_incr_test_fail_result_cache_alloc, true);
 }
@@ -77,6 +99,7 @@ void cbm_pipeline_incremental_test_reset_faults(void) {
     atomic_store(&g_incr_test_fail_result_cache_alloc, false);
     atomic_store(&g_incr_test_force_legacy_partial, false);
     atomic_store(&g_incr_test_last_route, CBM_INCREMENTAL_ROUTE_NONE);
+    atomic_store(&g_incr_test_rehydrate_pending, false);
     cbm_pipeline_persist_test_reset_faults();
 }
 
@@ -2307,6 +2330,42 @@ static void *rehydrate_worker(void *arg) {
     return NULL;
 }
 
+typedef struct {
+    cbm_thread_t *threads;
+    rehydrate_worker_t *args;
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    int fail_worker;
+    int failed_worker;
+#endif
+} rehydrate_workers_t;
+
+typedef struct {
+    bool (*start)(rehydrate_workers_t *, int);
+    void (*run_inline)(rehydrate_workers_t *, int);
+    void (*join)(rehydrate_workers_t *, int);
+} rehydrate_worker_ops_t;
+
+extern void mori_closure_rehydrate_workers(rehydrate_workers_t *run,
+                                           const rehydrate_worker_ops_t *ops, int workers);
+
+static bool rehydrate_worker_start(rehydrate_workers_t *run, int worker) {
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    if (worker == run->fail_worker) {
+        run->failed_worker = worker;
+        return false;
+    }
+#endif
+    return cbm_thread_create(&run->threads[worker], 0, rehydrate_worker, &run->args[worker]) == 0;
+}
+
+static void rehydrate_worker_run_inline(rehydrate_workers_t *run, int worker) {
+    (void)rehydrate_worker(&run->args[worker]);
+}
+
+static void rehydrate_worker_join(rehydrate_workers_t *run, int worker) {
+    cbm_thread_join(&run->threads[worker]);
+}
+
 /* Probe-extract a set of files into a throwaway graph to compute their
  * FRESH surfaces without touching the real state. Parses the changed files
  * once more than strictly necessary (the executor re-extracts them into the
@@ -4049,29 +4108,36 @@ static bool closure_execute_rehydrate(closure_run_t *run) {
             return false;
         }
         run->cr.rehydrate_arena_count = workers;
+        /* A start failure sends every remaining partition to the caller. */
         for (int w = 0; w < workers; w++) {
             cbm_arena_init(&run->cr.rehydrate_arenas[w]);
+            wargs[w] = (rehydrate_worker_t){
+                .rows = elig,
+                .row_count = elig_count,
+                .worker_id = w,
+                .worker_count = workers,
+                .arena = &run->cr.rehydrate_arenas[w],
+                .row_defs = row_defs,
+                .row_counts = row_counts,
+            };
         }
-        int spawned = 0;
-        for (int w = 0; w < workers; w++) {
-            wargs[w] = (rehydrate_worker_t){.rows = elig,
-                                            .row_count = elig_count,
-                                            .worker_id = w,
-                                            .worker_count = workers,
-                                            .arena = &run->cr.rehydrate_arenas[w],
-                                            .row_defs = row_defs,
-                                            .row_counts = row_counts};
-            if (cbm_thread_create(&threads[w], 0, rehydrate_worker, &wargs[w]) != 0) {
-                break;
-            }
-            spawned++;
-        }
-        for (int w = spawned; w < workers; w++) {
-            (void)rehydrate_worker(&wargs[w]);
-        }
-        for (int w = 0; w < spawned; w++) {
-            cbm_thread_join(&threads[w]);
-        }
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+        incr_test_rehydrate_t test = incr_test_take_rehydrate();
+#endif
+        rehydrate_workers_t work = {
+            .threads = threads,
+            .args = wargs,
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+            .fail_worker = test.fail_worker,
+            .failed_worker = -1,
+#endif
+        };
+        static const rehydrate_worker_ops_t ops = {
+            .start = rehydrate_worker_start,
+            .run_inline = rehydrate_worker_run_inline,
+            .join = rehydrate_worker_join,
+        };
+        mori_closure_rehydrate_workers(&work, &ops, workers);
         free(threads);
         free(wargs);
         bool decode_ok = true;
@@ -4105,6 +4171,12 @@ static bool closure_execute_rehydrate(closure_run_t *run) {
         if (!decode_ok) {
             return false;
         }
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+        if (test.observe) {
+            test.observe(test.userdata, work.failed_worker, run->cr.base_defs,
+                         run->cr.base_def_count);
+        }
+#endif
     }
     cbm_log_info("delta.rehydrate", "defs", itoa_buf(run->cr.base_def_count), "elapsed_ms",
                  itoa_buf((int)elapsed_ms(t)));

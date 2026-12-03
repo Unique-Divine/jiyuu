@@ -7342,6 +7342,86 @@ TEST(pipeline_closure_repair_body_edit_converges_with_fresh_full) {
     PASS();
 }
 
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+enum { REHYDRATE_WITNESSES = 9 };
+
+typedef struct {
+    bool observed;
+    int failed_worker;
+    int count;
+    char names[REHYDRATE_WITNESSES][32];
+} rehydrate_observation_t;
+
+static void capture_rehydrated_defs(void *userdata, int failed_worker, const CBMLSPDef *defs,
+                                    int count) {
+    rehydrate_observation_t *observation = userdata;
+    observation->observed = true;
+    observation->failed_worker = failed_worker;
+    observation->count = count;
+    for (int i = 0; i < count && i < REHYDRATE_WITNESSES; i++) {
+        snprintf(observation->names[i], sizeof(observation->names[i]), "%s",
+                 defs[i].short_name ? defs[i].short_name : "");
+    }
+}
+
+TEST(pipeline_closure_rehydrate_retains_order_after_start_failure) {
+    char repo[] = "/tmp/cbm_closure_rehydrate_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(repo));
+    char db[512];
+    snprintf(db, sizeof(db), "%s/closure.db", repo);
+    for (int i = 0; i < REHYDRATE_WITNESSES; i++) {
+        char filename[32], source[96];
+        snprintf(filename, sizeof(filename), "stable%02d.ts", i);
+        snprintf(source, sizeof(source), "export function witness%02d(): number { return %d; }\n",
+                 i, i);
+        write_temp_file(repo, filename, source);
+    }
+    write_temp_file(repo, "edited.ts", "export function edited(): number { return 0; }\n");
+    cbm_pipeline_t *p = cbm_pipeline_new(repo, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    int rc = cbm_pipeline_run(p);
+    cbm_pipeline_free(p);
+    ASSERT_EQ(rc, 0);
+
+    const int failed_workers[] = {-1, 0, 1, 3};
+    rehydrate_observation_t control = {0};
+    for (size_t mode = 0; mode < sizeof(failed_workers) / sizeof(failed_workers[0]); mode++) {
+        char source[96];
+        snprintf(source, sizeof(source), "export function edited(): number { return %zu; }\n",
+                 mode + 1);
+        write_temp_file(repo, "edited.ts", source);
+
+        rehydrate_observation_t observed = {0};
+        XlangEnvSave saved = xlang_env_select(true);
+        cbm_pipeline_incremental_test_rehydrate_once(failed_workers[mode], capture_rehydrated_defs,
+                                                     &observed);
+        p = cbm_pipeline_new(repo, db, CBM_MODE_FULL);
+        rc = p ? cbm_pipeline_run(p) : -1;
+        cbm_pipeline_free(p);
+        cbm_incremental_route_t route = cbm_pipeline_incremental_test_last_route();
+        cbm_pipeline_incremental_test_reset_faults();
+        xlang_env_restore(&saved);
+
+        ASSERT_EQ(rc, 0);
+        ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+        ASSERT_TRUE(observed.observed);
+        ASSERT_EQ(observed.failed_worker, failed_workers[mode]);
+        ASSERT_EQ(observed.count, REHYDRATE_WITNESSES);
+        if (mode == 0) {
+            control = observed;
+        }
+        for (int i = 0; i < REHYDRATE_WITNESSES; i++) {
+            char expected[32];
+            snprintf(expected, sizeof(expected), "witness%02d", i);
+            ASSERT_STR_EQ(control.names[i], expected);
+            ASSERT_STR_EQ(observed.names[i], control.names[i]);
+        }
+    }
+    th_rmtree(repo);
+    PASS();
+}
+#endif
+
 /* Companion to pipeline_adr_written_during_reindex_survives (the full route):
  * an ADR written from the publication hook mid-reindex must also survive the
  * closure-DELTA route (item 7a — "both the full and the delta route"). The
@@ -36320,6 +36400,7 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_closure_repair_budget_declines_to_full);
     RUN_TEST(pipeline_incremental_tsconfig_alias_change_matches_fresh_full);
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    RUN_TEST(pipeline_closure_rehydrate_retains_order_after_start_failure);
     RUN_TEST(pipeline_publication_stamps_full_and_delta_generations);
     RUN_TEST(pipeline_git_context_change_forces_full_and_refreshes_branch);
     RUN_TEST(pipeline_global_extension_config_change_forces_full);
