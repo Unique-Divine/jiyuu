@@ -8480,6 +8480,161 @@ TEST(pipeline_closure_snapshot_purge_failure_preserves_db) {
     PASS();
 }
 
+typedef struct {
+    const char *repo;
+    const char *clone_basename;
+    const unsigned char *live;
+    size_t live_len;
+    bool corrupt_clone;
+    bool clone_matches;
+    bool clone_locked;
+    int corrupt_rc;
+    int minted_artifacts;
+    int count;
+    char steps[6];
+} closure_stage_fault_t;
+
+static void observe_closure_stage_mint(void *userdata) {
+    closure_stage_fault_t *fault = userdata;
+    fault->minted_artifacts = count_generation_stage_artifacts(fault->repo, fault->clone_basename);
+}
+
+static void observe_closure_stage_step(void *userdata, char step, const char *stage) {
+    closure_stage_fault_t *fault = userdata;
+    if (fault->count == 5) {
+        fault->steps[0] = '!';
+        return;
+    }
+    fault->steps[fault->count++] = step;
+    if (step != 'O' || !stage) {
+        return;
+    }
+
+    size_t clone_len = 0;
+    unsigned char *clone = read_file_bytes(stage, &clone_len);
+    fault->clone_matches = clone && fault->live && clone_len == fault->live_len &&
+                           memcmp(clone, fault->live, clone_len) == 0;
+    free(clone);
+    char lock[600];
+    snprintf(lock, sizeof(lock), "%s.lock", stage);
+    cbm_path_info_t lock_info;
+    if (cbm_path_info_utf8(lock, &lock_info) == 0) {
+        int hold = cbm_pipeline_stage_lock_hold(stage);
+        fault->clone_locked = hold < 0;
+        if (hold >= 0) {
+            cbm_pipeline_stage_lock_drop(stage, hold);
+        }
+    }
+    if (fault->corrupt_clone) {
+        fault->corrupt_rc = th_write_file(stage, "not a SQLite database");
+    }
+}
+
+static int check_closure_stage_fault(bool reference, bool fail_open) {
+    char repo[] = "/tmp/cbm_closure_open_stage_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(repo));
+    char db[512], missing_db[512], generation[128], repaired_generation[128];
+    snprintf(db, sizeof(db), "%s/closure.db", repo);
+    snprintf(missing_db, sizeof(missing_db), "%s/missing.db", repo);
+    closure_probe_repo(repo);
+    cbm_pipeline_incremental_test_reset_faults();
+
+    cbm_pipeline_t *p = cbm_pipeline_new(repo, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    int seed = cbm_pipeline_run(p);
+    cbm_pipeline_free(p);
+    ASSERT_EQ(seed, 0);
+    ASSERT_EQ(read_published_generation(db, generation, sizeof(generation)), CBM_STORE_OK);
+    cbm_path_info_t missing_info;
+    ASSERT_NEQ(cbm_path_info_utf8(missing_db, &missing_info), 0);
+
+    write_temp_file(repo, "lib.ts",
+                    "export function closureProbeHelper(x: number): string {\n"
+                    "  return String(x + 7);\n"
+                    "}\n");
+    cbm_discover_opts_t opts = {.mode = CBM_MODE_FULL};
+    cbm_file_info_t *files = NULL;
+    int count = 0;
+    ASSERT_EQ(cbm_discover(repo, &opts, &files, &count), 0);
+    p = cbm_pipeline_new(repo, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+
+    size_t before_len = 0, after_len = 0;
+    unsigned char *before = read_file_bytes(db, &before_len);
+    closure_stage_fault_t fault = {
+        .repo = repo,
+        .clone_basename = fail_open ? "closure.db" : "missing.db",
+        .live = before,
+        .live_len = before_len,
+        .corrupt_clone = fail_open,
+        .corrupt_rc = -1,
+    };
+    cbm_pipeline_incremental_test_after_stage_created_once(observe_closure_stage_mint, &fault);
+    cbm_pipeline_incremental_test_open_stage_once(reference, fail_open ? NULL : missing_db,
+                                                  observe_closure_stage_step, &fault);
+    /* Direct incremental entry exposes FORCE_FULL before a full build can replace the DB. */
+    int faulted = incremental_entry_fixture_run(p, db, files, count, false);
+    cbm_incremental_route_t fault_route = cbm_pipeline_incremental_test_last_route();
+    cbm_pipeline_incremental_test_reset_faults();
+    cbm_pipeline_free(p);
+    unsigned char *after = read_file_bytes(db, &after_len);
+    bool db_preserved =
+        before && after && before_len == after_len && memcmp(before, after, before_len) == 0;
+    free(after);
+    int fault_stages = count_generation_stage_artifacts(repo, "closure.db");
+    int missing_stages = count_generation_stage_artifacts(repo, "missing.db");
+
+    p = cbm_pipeline_new(repo, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    closure_stage_fault_t retry = {.live = before, .live_len = before_len};
+    cbm_pipeline_incremental_test_open_stage_once(reference, NULL, observe_closure_stage_step,
+                                                  &retry);
+    int retry_rc = incremental_entry_fixture_run(p, db, files, count, false);
+    cbm_incremental_route_t retry_route = cbm_pipeline_incremental_test_last_route();
+    cbm_pipeline_incremental_test_reset_faults();
+    cbm_pipeline_free(p);
+    cbm_discover_free(files, count);
+    free(before);
+    int generation_rc =
+        read_published_generation(db, repaired_generation, sizeof(repaired_generation));
+    int retry_stages = count_generation_stage_artifacts(repo, "closure.db");
+    th_rmtree(repo);
+
+    ASSERT_EQ(faulted, CBM_PIPELINE_FORCE_FULL_REINDEX);
+    ASSERT_EQ(fault_route, CBM_INCREMENTAL_ROUTE_FORCED_FULL);
+    ASSERT_STR_EQ(fault.steps, fail_open ? "PCOF" : "PCF");
+    ASSERT_EQ(fault.minted_artifacts, 2);
+    if (fail_open) {
+        ASSERT_TRUE(fault.clone_matches);
+        ASSERT_TRUE(fault.clone_locked);
+        ASSERT_EQ(fault.corrupt_rc, 0);
+    }
+    ASSERT_TRUE(db_preserved);
+    ASSERT_EQ(fault_stages, 0);
+    ASSERT_EQ(missing_stages, 0);
+    ASSERT_EQ(retry_rc, 0);
+    ASSERT_EQ(retry_route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+    ASSERT_STR_EQ(retry.steps, "PCOSF");
+    ASSERT_TRUE(retry.clone_matches);
+    ASSERT_TRUE(retry.clone_locked);
+    ASSERT_EQ(generation_rc, CBM_STORE_OK);
+    ASSERT_TRUE(strcmp(generation, repaired_generation) != 0);
+    ASSERT_EQ(retry_stages, 0);
+    PASS();
+}
+
+TEST(pipeline_closure_clone_failure_preserves_db) {
+    ASSERT_EQ(check_closure_stage_fault(true, false), 0);
+    ASSERT_EQ(check_closure_stage_fault(false, false), 0);
+    PASS();
+}
+
+TEST(pipeline_closure_writable_open_failure_preserves_db) {
+    ASSERT_EQ(check_closure_stage_fault(true, true), 0);
+    ASSERT_EQ(check_closure_stage_fault(false, true), 0);
+    PASS();
+}
+
 TEST(pipeline_incremental_entry_preserves_early_failure_statuses) {
     char repo[] = "/tmp/cbm_inc_entry_faults_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(repo));
@@ -36608,6 +36763,8 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_fresh_index_never_reports_invalid_existing_db);
     RUN_TEST(pipeline_closure_snapshot_purge_callback_order);
     RUN_TEST(pipeline_closure_snapshot_purge_failure_preserves_db);
+    RUN_TEST(pipeline_closure_clone_failure_preserves_db);
+    RUN_TEST(pipeline_closure_writable_open_failure_preserves_db);
     RUN_TEST(pipeline_incremental_entry_preserves_early_failure_statuses);
     RUN_TEST(pipeline_incremental_entry_preserves_undiscovered_existing_files);
     RUN_TEST(pipeline_closure_publication_abort_preserves_previous_generation);

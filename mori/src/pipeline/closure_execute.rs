@@ -54,6 +54,25 @@ unsafe extern "C" fn mori_closure_execute(
     }
 }
 
+#[repr(C)]
+struct OpenStageOps {
+    prepare: unsafe extern "C" fn(*mut ClosureRun),
+    clone: Check,
+    open: Check,
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_closure_open_stage(
+    run: *mut ClosureRun,
+    ops: &OpenStageOps,
+) -> bool {
+    // SAFETY: The caller lends its state and matching callbacks for this call.
+    unsafe {
+        (ops.prepare)(run);
+        (ops.clone)(run) && (ops.open)(run)
+    }
+}
+
 type PurgeCheck = unsafe extern "C" fn(*mut c_void) -> bool;
 
 #[repr(C)]
