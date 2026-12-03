@@ -5,6 +5,7 @@
 #include "test_framework.h"
 #include "test_gbuf_dump.h"
 
+#include "foundation/mem_core.h"
 #include "graph_buffer/graph_buffer.h"
 #include "pipeline/pipeline_internal.h"
 
@@ -245,7 +246,44 @@ TEST(decorator_tags_rerun) {
     PASS();
 }
 
+#if defined(CBM_MEM_TEST_API) && CBM_MEM_TEST_API
+TEST(decorator_tags_survive_missing_dense_node_id) {
+    const char *props = "{\"decorators\":[\"@audit\"]}";
+    const char *tagged_props = "{\"decorators\":[\"@audit\"],\"decorator_tags\":[\"audit\"]}";
+    cbm_gbuf_t *gb = cbm_gbuf_new("p", ".");
+    ASSERT_NOT_NULL(gb);
+    int64_t first = cbm_gbuf_upsert_node(gb, "Function", "first", "p.mod.first", "a.py", 1, 1,
+                                        props);
+    ASSERT_GT(first, 0);
+    ASSERT_NOT_NULL(cbm_gbuf_find_by_id(gb, first));
+
+    cbm_gbuf_set_next_id(gb, 2048);
+    cbm_mem_test_fail_next_realloc(CBM_MEM_CLASS_GBUF_INDEX);
+    int64_t second = cbm_gbuf_upsert_node(gb, "Function", "second", "p.mod.second", "b.py", 1, 1,
+                                         props);
+    bool injected = cbm_mem_test_reset_realloc_failure();
+    bool has_name = cbm_gbuf_find_by_qn(gb, "p.mod.second") != NULL;
+    bool missing_id = cbm_gbuf_find_by_id(gb, second) == NULL;
+    int tagged = mori_pipeline_pass_decorator_tags(gb, "p");
+    int first_mismatch = en_props_are(gb, "first", tagged_props);
+    int second_mismatch = en_props_are(gb, "second", tagged_props);
+    cbm_gbuf_free(gb);
+
+    ASSERT_TRUE(injected);
+    ASSERT_GT(second, first);
+    ASSERT_TRUE(has_name);
+    ASSERT_TRUE(missing_id);
+    ASSERT_EQ(tagged, 2);
+    ASSERT_EQ(first_mismatch, 0);
+    ASSERT_EQ(second_mismatch, 0);
+    PASS();
+}
+#endif
+
 SUITE(enrichment) {
     RUN_TEST(decorator_tags_fixture);
     RUN_TEST(decorator_tags_rerun);
+#if defined(CBM_MEM_TEST_API) && CBM_MEM_TEST_API
+    RUN_TEST(decorator_tags_survive_missing_dense_node_id);
+#endif
 }

@@ -6,7 +6,10 @@
 //! node that has a tag gets a sorted `decorator_tags` array in its
 //! properties.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    ffi::{CStr, CString},
+};
 
 mod json;
 
@@ -133,7 +136,7 @@ fn decorator_words(props: &[u8]) -> Vec<Vec<u8>> {
 }
 
 /// The tags of each node with decorator words, in collection order.
-fn plan(nodes: &[(i64, Vec<Vec<u8>>)]) -> Plan {
+fn plan(nodes: &[(CString, Vec<Vec<u8>>)]) -> Plan<'_> {
     let mut counts: HashMap<&[u8], usize> = HashMap::new();
     for (_, words) in nodes {
         for word in words {
@@ -144,7 +147,7 @@ fn plan(nodes: &[(i64, Vec<Vec<u8>>)]) -> Plan {
     let has_candidates = nodes.iter().any(|(_, w)| w.iter().any(|w| shared(w)));
     let mut tagged = Vec::new();
     if has_candidates {
-        for (id, words) in nodes {
+        for (qn, words) in nodes {
             let mut tags: Vec<Vec<u8>> = words
                 .iter()
                 .filter(|word| shared(word))
@@ -155,7 +158,7 @@ fn plan(nodes: &[(i64, Vec<Vec<u8>>)]) -> Plan {
                 continue;
             }
             tags.sort();
-            tagged.push((*id, tags));
+            tagged.push((qn.as_c_str(), tags));
         }
     }
     Plan {
@@ -165,13 +168,13 @@ fn plan(nodes: &[(i64, Vec<Vec<u8>>)]) -> Plan {
     }
 }
 
-pub(super) struct Plan {
+struct Plan<'a> {
     /// Nodes with at least one decorator word.
-    pub(super) decorated: usize,
+    decorated: usize,
     /// Whether any word is on two or more nodes.
-    pub(super) has_candidates: bool,
-    /// (node ID, sorted tags) for each node that gets tags.
-    pub(super) tagged: Vec<(i64, Vec<Vec<u8>>)>,
+    has_candidates: bool,
+    /// (qualified name, sorted tags) for each node that gets tags.
+    tagged: Vec<(&'a CStr, Vec<Vec<u8>>)>,
 }
 
 /// `props` with its `decorator_tags` replaced by `tags`, written the way the
@@ -185,7 +188,7 @@ pub(super) fn with_tags(props: &[u8], tags: &[Vec<u8>]) -> Option<Vec<u8>> {
 #[cfg(feature = "native-engine-abi")]
 mod native {
     use super::super::native_graph_buffer::{
-        Node, cbm_gbuf_find_by_id, cbm_gbuf_find_by_label,
+        Node, cbm_gbuf_find_by_label, cbm_gbuf_find_by_qn,
     };
     use super::{decorator_words, plan, with_tags};
     use std::ffi::{CStr, CString, c_char, c_int, c_void};
@@ -231,8 +234,8 @@ mod native {
         if graph.is_null() || project.is_null() {
             return 0;
         }
-        // Read properties before graph writes. Retain only IDs and words
-        // for nodes with decorators that can contribute tags.
+        // Read properties before graph writes. Use qualified names because
+        // a node can survive a failure to grow the dense ID index.
         let mut nodes = Vec::new();
         for label in LABELS {
             let mut found: *const *const Node = ptr::null();
@@ -262,7 +265,9 @@ mod native {
                 let props = unsafe { CStr::from_ptr(node.properties_json) };
                 let words = decorator_words(props.to_bytes());
                 if !words.is_empty() {
-                    nodes.push((node.id, words));
+                    // SAFETY: The non-null name is also owned by the graph until a write.
+                    let qn = unsafe { CStr::from_ptr(node.qualified_name) };
+                    nodes.push((qn.to_owned(), words));
                 }
             }
         }
@@ -271,9 +276,9 @@ mod native {
             return 0;
         }
         let mut tagged: c_int = 0;
-        for (id, tags) in &plan.tagged {
+        for (qn, tags) in &plan.tagged {
             // SAFETY: the node stays valid until the buffer changes below.
-            let node = unsafe { cbm_gbuf_find_by_id(graph, *id) };
+            let node = unsafe { cbm_gbuf_find_by_qn(graph, qn.as_ptr()) };
             if node.is_null() {
                 continue;
             }
@@ -285,13 +290,8 @@ mod native {
             };
             let updated =
                 CString::new(updated).expect("written JSON escapes NUL");
-            let (label, name, qn, file) = unsafe {
-                (
-                    owned(node.label),
-                    owned(node.name),
-                    owned(node.qualified_name),
-                    owned(node.file_path),
-                )
+            let (label, name, file) = unsafe {
+                (owned(node.label), owned(node.name), owned(node.file_path))
             };
             let text = |s: &Option<CString>| {
                 s.as_ref().map_or(ptr::null(), |s| s.as_ptr())
@@ -301,7 +301,7 @@ mod native {
                     graph,
                     text(&label),
                     text(&name),
-                    text(&qn),
+                    qn.as_ptr(),
                     text(&file),
                     node.start_line,
                     node.end_line,
@@ -328,6 +328,8 @@ mod native {
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::CStr;
+
     use super::{
         decorator_words, plan, split_camel_case, tokenize_decorator, with_tags,
     };
@@ -382,30 +384,32 @@ mod tests {
 
     #[test]
     fn tags_words_on_two_nodes() {
-        let props: Vec<&[u8]> = vec![
-            br#"{"decorators":["@login_required"]}"#,
-            br#"{"decorators":["@login_required","@cache"]}"#,
-            br#"{"decorators":["@cache"]}"#,
-            br#"{"decorators":["@unique_helper"]}"#,
-            br#"{"name":"plain"}"#,
+        let props: &[(&CStr, &[u8])] = &[
+            (c"p.mod.a", br#"{"decorators":["@login_required"]}"#),
+            (
+                c"p.mod.b",
+                br#"{"decorators":["@login_required","@cache"]}"#,
+            ),
+            (c"p.mod.c", br#"{"decorators":["@cache"]}"#),
+            (c"p.mod.unique", br#"{"decorators":["@unique_helper"]}"#),
+            (c"p.mod.plain", br#"{"name":"plain"}"#),
         ];
         let nodes: Vec<_> = props
-            .into_iter()
-            .enumerate()
-            .filter_map(|(id, props)| {
+            .iter()
+            .filter_map(|&(qn, props)| {
                 let words = decorator_words(props);
-                (!words.is_empty()).then_some((id as i64, words))
+                (!words.is_empty()).then(|| (qn.to_owned(), words))
             })
             .collect();
         let plan = plan(&nodes);
         assert_eq!(plan.decorated, 4);
         assert!(plan.has_candidates);
-        let tagged: Vec<(i64, Vec<&str>)> = plan
+        let tagged: Vec<(&CStr, Vec<&str>)> = plan
             .tagged
             .iter()
-            .map(|(i, tags)| {
+            .map(|(qn, tags)| {
                 (
-                    *i,
+                    *qn,
                     tags.iter()
                         .map(|t| std::str::from_utf8(t).unwrap())
                         .collect(),
@@ -415,9 +419,9 @@ mod tests {
         assert_eq!(
             tagged,
             [
-                (0, vec!["login", "required"]),
-                (1, vec!["cache", "login", "required"]),
-                (2, vec!["cache"]),
+                (c"p.mod.a", vec!["login", "required"]),
+                (c"p.mod.b", vec!["cache", "login", "required"]),
+                (c"p.mod.c", vec!["cache"]),
             ]
         );
     }
