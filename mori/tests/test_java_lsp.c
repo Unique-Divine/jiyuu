@@ -5615,6 +5615,7 @@ TEST(jlsp_file_overlay_regression) {
     enum { NORMAL, NO_ARENA, NO_FILE, NO_SOURCE, NO_BASE, NO_OUTPUT };
     const char *local = "class Main { void helper() {} void run() { helper(); } }";
     const char *peer = "package fixture; class Main { void run(Peer p) { p.hit(); } }";
+    const char *peer_eof = "package fixture; class Main { void run(Peer p) { p.hit(); }";
     const char *alias = "class Main { void run(Alias p) { p.hit(); } }";
     const char *aliases[] = {NULL, "Alias", "Alias", "Alias"};
     const char *targets[] = {"fixture.Ignored", NULL, "fixture.Peer", "fixture.Peer"};
@@ -5622,6 +5623,7 @@ TEST(jlsp_file_overlay_regression) {
         const char *source;
         int guard;
         bool parse_fresh;
+        bool has_syntax_error;
         bool aliases;
         int import_count;
         const char *strategy;
@@ -5654,6 +5656,14 @@ TEST(jlsp_file_overlay_regression) {
         {
             .source = peer, .import_count = -1, .callees = {"fixture.Peer.hit"},
             .sites = {"p.hit()"},
+        },
+        {
+            .source = peer_eof, .has_syntax_error = true,
+            .callees = {"fixture.Peer.hit"}, .sites = {"p.hit()"},
+        },
+        {
+            .source = peer_eof, .parse_fresh = true, .has_syntax_error = true,
+            .callees = {"fixture.Peer.hit"}, .sites = {"p.hit()"},
         },
     };
     CBMLSPDef defs[] = {
@@ -5693,7 +5703,7 @@ TEST(jlsp_file_overlay_regression) {
         ASSERT_NOT_NULL(tree);
         TSNode root = ts_tree_root_node(tree);
         ASSERT_FALSE(ts_node_is_null(root));
-        ASSERT_FALSE(ts_node_has_error(root));
+        ASSERT_EQ(cases[i].has_syntax_error, ts_node_has_error(root));
 
         CBMFileResult file = {0};
         if (strstr(source, "void helper()"))
@@ -5722,6 +5732,12 @@ TEST(jlsp_file_overlay_regression) {
         for (int j = 0; matches && j < wanted; j++) {
             const CBMResolvedCall *call = &calls.items[j + 1];
             const char *site = cases[i].sites[j];
+            if (cases[i].has_syntax_error) {
+                const char *expected = strstr(source, site);
+                ASSERT_NOT_NULL(expected);
+                ASSERT_EQ((uint32_t)(expected - source), call->site_start_byte);
+                ASSERT_EQ((uint32_t)(expected - source + strlen(site)), call->site_end_byte);
+            }
             matches = jlsp_equal_optional_text(call->caller_qn, "fixture.Main.run") &&
                       jlsp_equal_optional_text(call->callee_qn, cases[i].callees[j]) &&
                       jlsp_equal_optional_text(call->strategy, strategy) &&
@@ -5748,7 +5764,7 @@ TEST(jlsp_file_overlay_regression) {
             failed++;
         }
         cbm_arena_destroy(&arena);
-        ASSERT_FALSE(ts_node_has_error(ts_tree_root_node(tree)));
+        ASSERT_EQ(cases[i].has_syntax_error, ts_node_has_error(ts_tree_root_node(tree)));
         ts_tree_delete(tree);
     }
     cbm_arena_destroy(&shared_arena);
@@ -5890,6 +5906,7 @@ extern TSTree *cbm_java_parse_cross_tree(const char *source, uint32_t len);
 static int jlsp_check_cross_parse_calls(const CBMResolvedCallArray *calls, const char *source,
                                        uint32_t len, int count) {
     const char *site = "s.length()";
+    const char *next = source;
     ASSERT_EQ(count, calls->count);
     for (int i = 0; i < count; i++) {
         const CBMResolvedCall *call = &calls->items[i];
@@ -5901,11 +5918,12 @@ static int jlsp_check_cross_parse_calls(const CBMResolvedCallArray *calls, const
         ASSERT_NULL(call->callee_sig);
         ASSERT_EQ(CBM_RESOLVED_INVOCATION, call->kind);
         ASSERT_EQ(CBM_SOURCE_ORIGIN_RAW, call->source_origin);
+        const char *expected = strstr(next, site);
+        ASSERT_NOT_NULL(expected);
+        ASSERT_EQ((uint32_t)(expected - source), call->site_start_byte);
+        ASSERT_EQ((uint32_t)(expected - source + strlen(site)), call->site_end_byte);
         ASSERT_LTE(call->site_end_byte, len);
-        ASSERT_EQ(strlen(site), call->site_end_byte - call->site_start_byte);
-        ASSERT_MEM_EQ(site, source + call->site_start_byte, strlen(site));
-        if (i > 0)
-            ASSERT_LTE(calls->items[i - 1].site_end_byte, call->site_start_byte);
+        next = expected + strlen(site);
     }
     return 0;
 }
@@ -5915,11 +5933,14 @@ TEST(jlsp_cross_parser_regression) {
         const char *source;
         int calls;
         uint32_t suffix;
+        bool has_syntax_error;
     } cases[] = {
         {.source = ""},
         {.source = " \r\n"},
         {.source = "// end of file"},
         {.source = "class Main { void run(String s) { s.length(); } }", .calls = 1},
+        {.source = "class Main { void run(String s) { s.length(); } class Other {",
+         .calls = 1, .has_syntax_error = true},
         {.source = "class Main { void run(String s) { s.length(); } }\n", .calls = 1},
         {.source = "class Main { void run(String s) { s.length(); } } // end", .calls = 1},
         {.source = "class Main {\r\n void run(String s) { /* \xCF\x80 */ s.length(); }\r\n}",
@@ -5939,7 +5960,7 @@ TEST(jlsp_cross_parser_regression) {
         ASSERT_NOT_NULL(tree);
         TSNode root = ts_tree_root_node(tree);
         ASSERT_FALSE(ts_node_is_null(root));
-        ASSERT_FALSE(ts_node_has_error(root));
+        ASSERT_EQ(cases[i].has_syntax_error, ts_node_has_error(root));
         ASSERT_LTE(ts_node_end_byte(root), len);
         if (strcmp(source, "// end of file") == 0) {
             TSNode comment = ts_node_named_child(root, 0);
