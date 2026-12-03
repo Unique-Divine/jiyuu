@@ -1387,66 +1387,8 @@ static CLSPCallOutput c_call_output(CLSPContext *ctx, TSNode site) {
     return output;
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-static bool c_use_c_output(void) {
-    const char *setting = getenv("CBM_TEST_C_LSP_OUTPUT_C");
-    return setting && strcmp(setting, "1") == 0;
-}
-
-/* The additive owner APIs publish rows that outlive their input owner,
- * definition and registry arenas. A registry entry may borrow a caller's QN,
- * so copy the published strings at the common emission boundary. NULL-owner
- * legacy calls retain their existing allocation and borrowing behavior. */
-static void c_publish_resolved_call(CLSPContext *ctx, CBMResolvedCall call) {
-    if (ctx->test_definition_owners) {
-        const char **strings[] = {&call.caller_qn, &call.callee_qn, &call.strategy, &call.reason};
-        for (size_t i = 0; i < sizeof(strings) / sizeof(strings[0]); i++) {
-            if (!*strings[i])
-                continue;
-            *strings[i] = cbm_arena_strdup(ctx->arena, *strings[i]);
-            if (!*strings[i]) {
-                ctx->test_owner_error = true;
-                return; /* No row containing a borrowed or failed string escapes. */
-            }
-        }
-    }
-    cbm_resolvedcall_push(ctx->resolved_calls, ctx->arena, call);
-}
-
-static void c_emit_resolved_call_orig_at_c(CLSPContext *ctx, const char *callee_qn, const char *orig,
-                                         const char *strategy, float confidence, TSNode site) {
-    if (!ctx->resolved_calls || !callee_qn || !ctx->enclosing_func_qn)
-        return;
-    CBMResolvedCall rc = {0};
-    rc.caller_qn = ctx->enclosing_func_qn;
-    rc.callee_qn = callee_qn;
-    rc.strategy = strategy;
-    rc.confidence = confidence;
-    // For a data-flow resolution (e.g. a function pointer `fp` resolved to its
-    // target), `reason` carries the ORIGINAL textual callee name the LSP
-    // resolved FROM, so the pipeline join can match the call site on that name
-    // even though it differs from the resolved callee_qn's short name. `reason`
-    // is otherwise NULL for resolved calls and is never read for them by the
-    // pipeline consumers, so this overload is side-effect-free.
-    rc.reason = orig;
-    rc.source_origin = ctx->source_origin;
-    if (!ts_node_is_null(site)) {
-        rc.site_start_byte = ts_node_start_byte(site);
-        rc.site_end_byte = ts_node_end_byte(site);
-    }
-    c_publish_resolved_call(ctx, rc);
-}
-
-#endif
-
 static void c_emit_resolved_call_orig_at(CLSPContext *ctx, const char *callee_qn, const char *orig,
                                         const char *strategy, float confidence, TSNode site) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (c_use_c_output()) {
-        c_emit_resolved_call_orig_at_c(ctx, callee_qn, orig, strategy, confidence, site);
-        return;
-    }
-#endif
     // Preserve the original spelling so data-flow calls join at their source name.
     const CLSPCallOutput output = c_call_output(ctx, site);
     cbm_rust_c_emit_output(&output, CBM_RESOLVED_INVOCATION, callee_qn, orig, strategy, confidence);
@@ -1462,37 +1404,8 @@ static void c_emit_resolved_call(CLSPContext *ctx, const char *callee_qn, const 
     c_emit_resolved_call_orig(ctx, callee_qn, NULL, strategy, confidence);
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-static void c_emit_resolved_reference_at_c(CLSPContext *ctx, const char *callee_qn,
-                                         const char *source_name, TSNode site) {
-    if (!ctx->resolved_calls || !callee_qn || !ctx->enclosing_func_qn || ts_node_is_null(site)) {
-        return;
-    }
-    const char *target_leaf = strrchr(callee_qn, '.');
-    target_leaf = target_leaf ? target_leaf + 1 : callee_qn;
-    CBMResolvedCall resolved = {0};
-    resolved.caller_qn = ctx->enclosing_func_qn;
-    resolved.callee_qn = callee_qn;
-    resolved.strategy = source_name && strcmp(source_name, target_leaf) != 0 ? "lsp_callable_alias"
-                                                                             : "lsp_callable_value";
-    resolved.confidence = 0.95f;
-    resolved.reason = source_name;
-    resolved.kind = CBM_RESOLVED_CALL_REFERENCE;
-    resolved.site_start_byte = ts_node_start_byte(site);
-    resolved.site_end_byte = ts_node_end_byte(site);
-    resolved.source_origin = ctx->source_origin;
-    c_publish_resolved_call(ctx, resolved);
-}
-#endif
-
 static void c_emit_resolved_reference_at(CLSPContext *ctx, const char *callee_qn,
                                          const char *source_name, TSNode site) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (c_use_c_output()) {
-        c_emit_resolved_reference_at_c(ctx, callee_qn, source_name, site);
-        return;
-    }
-#endif
     if (ts_node_is_null(site))
         return;
     const CLSPCallOutput output = c_call_output(ctx, site);
@@ -1560,27 +1473,7 @@ static bool c_note_field_reference(CLSPContext *ctx, const char *type, const cha
         cbm_rust_c_field_ref_hash(ctx->enclosing_func_qn, type, field), calloc);
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-static void c_emit_field_owner_row_c(CLSPContext *ctx, const char *owner, const char *field) {
-    CBMResolvedCall resolved = {0};
-    resolved.caller_qn = ctx->enclosing_func_qn;
-    resolved.callee_qn = cbm_arena_sprintf(ctx->arena, "%s.%s", owner, field);
-    resolved.strategy = "lsp_field_access";
-    resolved.confidence = 0.95f;
-    resolved.kind = CBM_RESOLVED_FIELD_REFERENCE;
-    resolved.source_origin = ctx->source_origin;
-    if (resolved.callee_qn)
-        c_publish_resolved_call(ctx, resolved);
-}
-#endif
-
 static void c_emit_field_owner_row(CLSPContext *ctx, const char *owner, const char *field) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (c_use_c_output()) {
-        c_emit_field_owner_row_c(ctx, owner, field);
-        return;
-    }
-#endif
     const CLSPCallOutput output = c_call_output(ctx, (TSNode){0});
     cbm_rust_c_emit_output(&output, CBM_RESOLVED_FIELD_REFERENCE, owner, field, NULL, 0.0f);
 }
@@ -1675,28 +1568,7 @@ static void c_resolve_callable_argument_references(CLSPContext *ctx, TSNode call
     cbm_rust_c_resolve_callable_arguments(&view, call);
 }
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-static void c_emit_unresolved_call_c(CLSPContext *ctx, const char *expr_text, const char *reason) {
-    if (!ctx->resolved_calls || !ctx->enclosing_func_qn)
-        return;
-    CBMResolvedCall rc = {0};
-    rc.caller_qn = ctx->enclosing_func_qn;
-    rc.callee_qn = expr_text ? expr_text : "?";
-    rc.strategy = "lsp_unresolved";
-    rc.confidence = 0.0f;
-    rc.reason = reason;
-    rc.source_origin = ctx->source_origin;
-    c_publish_resolved_call(ctx, rc);
-}
-#endif
-
 static void c_emit_unresolved_call(CLSPContext *ctx, const char *expr_text, const char *reason) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (c_use_c_output()) {
-        c_emit_unresolved_call_c(ctx, expr_text, reason);
-        return;
-    }
-#endif
     const CLSPCallOutput output = c_call_output(ctx, (TSNode){0});
     cbm_rust_c_emit_output(&output, C_OUTPUT_UNRESOLVED, expr_text, reason, NULL, 0.0f);
 }
@@ -2157,30 +2029,8 @@ static void c_store_min_params(CLSPContext *ctx, const char *name, int min_param
 extern void cbm_rust_c_refine_method_return(CBMArena *arena, const CBMType **signature,
                                           const CBMType *ret);
 
-#ifdef CBM_ENABLE_TEST_SEAMS
-static void c_refine_method_return_c(CLSPContext *ctx, const CBMRegisteredFunc *existing,
-                                    const CBMType *ret) {
-    CBMRegisteredFunc *row = cbm_registry_func_for_update(ctx->registry_head,
-                                                          existing->qualified_name);
-    if (!row)
-        return;
-    const CBMType **returns = cbm_arena_alloc(ctx->arena, 2 * sizeof(*returns));
-    if (!returns)
-        return;
-    returns[0] = ret;
-    returns[1] = NULL;
-    row->signature = cbm_type_func_replace_returns(ctx->arena, row->signature, returns);
-}
-#endif
-
 static void c_refine_method_return(CLSPContext *ctx, const CBMRegisteredFunc *existing,
                                    const CBMType *ret) {
-#ifdef CBM_ENABLE_TEST_SEAMS
-    if (c_use_c_output()) {
-        c_refine_method_return_c(ctx, existing, ret);
-        return;
-    }
-#endif
     CBMRegisteredFunc *row = cbm_registry_func_for_update(ctx->registry_head,
                                                           existing->qualified_name);
     if (row)
