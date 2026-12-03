@@ -284,6 +284,29 @@ static int semantic_manifest_hash_file(const char *path, char out[CBM_SHA256_HEX
     return semantic_manifest_hash_file_ex(path, out, mtime, size, NULL);
 }
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+static void semantic_manifest_test_trace_row(const char *path, const char *abs_path,
+                                             const char *sha, int64_t mtime_ns, int64_t size) {
+    if (!getenv("CBM_TEST_MANIFEST_HASH_TRACE")) {
+        return;
+    }
+    cbm_path_info_t info;
+    bool metadata_matches =
+        cbm_path_info_utf8(abs_path, &info) == 0 && info.mtime_ns == mtime_ns && info.size == size;
+    char size_text[32];
+    snprintf(size_text, sizeof(size_text), "%lld", (long long)size);
+    cbm_log_info("semantic_manifest.hash_row", "path", path, "sha", sha, "size", size_text,
+                 "metadata", metadata_matches ? "match" : "changed");
+}
+
+static void semantic_manifest_test_trace_route(const char *route, int files, int workers) {
+    if (getenv("CBM_TEST_MANIFEST_HASH_TRACE")) {
+        cbm_log_info("semantic_manifest.hash_route", "route", route, "files", itoa_buf(files),
+                     "workers", itoa_buf(workers));
+    }
+}
+#endif
+
 static int semantic_manifest_add(semantic_manifest_builder_t *builder, const char *project,
                                  const char *rel_path, const char *abs_path) {
     if (cbm_pipeline_frozen_checkpoint(builder->frozen))
@@ -305,6 +328,9 @@ static int semantic_manifest_add(semantic_manifest_builder_t *builder, const cha
         cbm_log_error("semantic_manifest.err", "path", abs_path);
         return CBM_NOT_FOUND;
     }
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    semantic_manifest_test_trace_row(rel_path, abs_path, sha, mtime_ns, size);
+#endif
     return mori_manifest_add_digest(builder->rows, project, rel_path, sha, mtime_ns, size);
 }
 
@@ -488,6 +514,113 @@ static void *manifest_hash_worker(void *arg) {
     return NULL;
 }
 
+typedef struct {
+    bool (*start)(void *, int);
+    void (*run_inline)(void *, int);
+    void (*join)(void *, int);
+} native_worker_ops_t;
+
+extern void mori_run_workers(void *run, const native_worker_ops_t *ops, int workers);
+
+typedef struct {
+    cbm_thread_t *threads;
+    manifest_hash_worker_t *workers;
+} manifest_hash_run_t;
+
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+static int manifest_hash_test_thread_create(cbm_thread_t *thread, size_t stack_size,
+                                            void *(*entry)(void *), void *arg) {
+    const manifest_hash_worker_t *worker = arg;
+    const char *failed_worker = getenv("CBM_TEST_MANIFEST_HASH_FAIL_WORKER");
+    int rc = failed_worker && strcmp(failed_worker, itoa_buf(worker->worker_id)) == 0
+                 ? EAGAIN
+                 : cbm_thread_create(thread, stack_size, entry, arg);
+    if (getenv("CBM_TEST_MANIFEST_HASH_TRACE")) {
+        cbm_log_info("semantic_manifest.hash_start", "worker", itoa_buf(worker->worker_id),
+                     "result", rc == 0 ? "started" : "failed");
+    }
+    return rc;
+}
+
+/* Keep the original loops and substitute the fault-injecting thread start. */
+static void manifest_hash_workers_c(const cbm_file_info_t *files, int file_count, int hash_workers,
+                                    char (*shas)[CBM_SHA256_HEX_LEN + 1], int64_t *mtimes,
+                                    int64_t *sizes, int8_t *rcs, cbm_thread_t *threads,
+                                    manifest_hash_worker_t *workers,
+                                    int (*cbm_thread_create)(cbm_thread_t *, size_t,
+                                                             void *(*)(void *), void *)) {
+    int spawned = 0;
+    for (int w = 0; w < hash_workers; w++) {
+        workers[w] = (manifest_hash_worker_t){.files = files,
+                                              .file_count = file_count,
+                                              .worker_id = w,
+                                              .worker_count = hash_workers,
+                                              .shas = shas,
+                                              .mtimes = mtimes,
+                                              .sizes = sizes,
+                                              .rcs = rcs};
+        if (cbm_thread_create(&threads[w], 0, manifest_hash_worker, &workers[w]) != 0) {
+            break;
+        }
+        spawned++;
+    }
+    /* Workers that failed to spawn leave their stride to this
+     * thread: run the remaining strides inline so every index is
+     * covered exactly once. */
+    for (int w = spawned; w < hash_workers; w++) {
+        workers[w] = (manifest_hash_worker_t){.files = files,
+                                              .file_count = file_count,
+                                              .worker_id = w,
+                                              .worker_count = hash_workers,
+                                              .shas = shas,
+                                              .mtimes = mtimes,
+                                              .sizes = sizes,
+                                              .rcs = rcs};
+        (void)manifest_hash_worker(&workers[w]);
+    }
+    for (int w = 0; w < spawned; w++) {
+        cbm_thread_join(&threads[w]);
+    }
+}
+#endif
+
+static bool manifest_hash_worker_start(void *data, int worker) {
+    manifest_hash_run_t *run = data;
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+    return manifest_hash_test_thread_create(&run->threads[worker], 0, manifest_hash_worker,
+                                            &run->workers[worker]) == 0;
+#else
+    return cbm_thread_create(&run->threads[worker], 0, manifest_hash_worker,
+                             &run->workers[worker]) == 0;
+#endif
+}
+
+static void manifest_hash_worker_inline(void *data, int worker) {
+    manifest_hash_run_t *run = data;
+    (void)manifest_hash_worker(&run->workers[worker]);
+}
+
+static void manifest_hash_worker_join(void *data, int worker) {
+    manifest_hash_run_t *run = data;
+    cbm_thread_join(&run->threads[worker]);
+}
+
+static void manifest_hash_run_workers(manifest_hash_worker_t args, cbm_thread_t *threads,
+                                      manifest_hash_worker_t *workers) {
+    for (int w = 0; w < args.worker_count; w++) {
+        workers[w] = args;
+        workers[w].worker_id = w;
+    }
+
+    static const native_worker_ops_t ops = {
+        .start = manifest_hash_worker_start,
+        .run_inline = manifest_hash_worker_inline,
+        .join = manifest_hash_worker_join,
+    };
+    manifest_hash_run_t run = {.threads = threads, .workers = workers};
+    mori_run_workers(&run, &ops, args.worker_count);
+}
+
 enum { MANIFEST_PARALLEL_MIN_FILES = 64 };
 
 typedef struct {
@@ -535,44 +668,37 @@ static int semantic_manifest_collect(void *context, mori_manifest_t *rows) {
     cbm_clock_gettime(CLOCK_MONOTONIC, &t_hash);
     int hash_workers = cbm_pipeline_worker_count(inputs->pipeline);
     if (rc == 0 && file_count >= MANIFEST_PARALLEL_MIN_FILES && hash_workers > SKIP_ONE) {
-        char (*shas)[CBM_SHA256_HEX_LEN + 1] = malloc((size_t)file_count * sizeof(*shas));
+        char(*shas)[CBM_SHA256_HEX_LEN + 1] = NULL;
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+        if (!getenv("CBM_TEST_MANIFEST_HASH_FAIL_ALLOC"))
+#endif
+            shas = malloc((size_t)file_count * sizeof(*shas));
         int64_t *mtimes = calloc((size_t)file_count, sizeof(int64_t));
         int64_t *sizes = calloc((size_t)file_count, sizeof(int64_t));
         int8_t *rcs = calloc((size_t)file_count, sizeof(int8_t));
         cbm_thread_t *threads = calloc((size_t)hash_workers, sizeof(cbm_thread_t));
         manifest_hash_worker_t *workers = calloc((size_t)hash_workers, sizeof(*workers));
         if (shas && mtimes && sizes && rcs && threads && workers) {
-            int spawned = 0;
-            for (int w = 0; w < hash_workers; w++) {
-                workers[w] = (manifest_hash_worker_t){.files = files,
-                                                      .file_count = file_count,
-                                                      .worker_id = w,
-                                                      .worker_count = hash_workers,
-                                                      .shas = shas,
-                                                      .mtimes = mtimes,
-                                                      .sizes = sizes,
-                                                      .rcs = rcs};
-                if (cbm_thread_create(&threads[w], 0, manifest_hash_worker, &workers[w]) != 0) {
-                    break;
-                }
-                spawned++;
-            }
-            /* Workers that failed to spawn leave their stride to this
-             * thread: run the remaining strides inline so every index is
-             * covered exactly once. */
-            for (int w = spawned; w < hash_workers; w++) {
-                workers[w] = (manifest_hash_worker_t){.files = files,
-                                                      .file_count = file_count,
-                                                      .worker_id = w,
-                                                      .worker_count = hash_workers,
-                                                      .shas = shas,
-                                                      .mtimes = mtimes,
-                                                      .sizes = sizes,
-                                                      .rcs = rcs};
-                (void)manifest_hash_worker(&workers[w]);
-            }
-            for (int w = 0; w < spawned; w++) {
-                cbm_thread_join(&threads[w]);
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+            semantic_manifest_test_trace_route("parallel", file_count, hash_workers);
+#endif
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+            if (getenv("CBM_TEST_MANIFEST_HASH_C")) {
+                manifest_hash_workers_c(files, file_count, hash_workers, shas, mtimes, sizes, rcs,
+                                        threads, workers, manifest_hash_test_thread_create);
+            } else
+#endif
+            {
+                manifest_hash_worker_t args = {
+                    .files = files,
+                    .file_count = file_count,
+                    .worker_count = hash_workers,
+                    .shas = shas,
+                    .mtimes = mtimes,
+                    .sizes = sizes,
+                    .rcs = rcs,
+                };
+                manifest_hash_run_workers(args, threads, workers);
             }
             for (int i = 0; rc == 0 && i < file_count; i++) {
                 if (rcs[i] == 1) {
@@ -586,10 +712,17 @@ static int semantic_manifest_collect(void *context, mori_manifest_t *rows) {
                 if (mori_manifest_contains(rows, files[i].rel_path)) {
                     continue;
                 }
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+                semantic_manifest_test_trace_row(files[i].rel_path, files[i].path, shas[i],
+                                                 mtimes[i], sizes[i]);
+#endif
                 rc = mori_manifest_add_digest(rows, project, files[i].rel_path, shas[i], mtimes[i],
                                               sizes[i]);
             }
         } else {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+            semantic_manifest_test_trace_route("allocation_fallback", file_count, hash_workers);
+#endif
             for (int i = 0; rc == 0 && i < file_count; i++) {
                 rc = semantic_manifest_add(&builder, project, files[i].rel_path, files[i].path);
             }
@@ -601,6 +734,9 @@ static int semantic_manifest_collect(void *context, mori_manifest_t *rows) {
         free(threads);
         free(workers);
     } else {
+#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
+        semantic_manifest_test_trace_route("serial", file_count, hash_workers);
+#endif
         for (int i = 0; rc == 0 && i < file_count; i++) {
             rc = semantic_manifest_add(&builder, project, files[i].rel_path, files[i].path);
         }
@@ -2339,16 +2475,8 @@ typedef struct {
 #endif
 } rehydrate_workers_t;
 
-typedef struct {
-    bool (*start)(rehydrate_workers_t *, int);
-    void (*run_inline)(rehydrate_workers_t *, int);
-    void (*join)(rehydrate_workers_t *, int);
-} rehydrate_worker_ops_t;
-
-extern void mori_closure_rehydrate_workers(rehydrate_workers_t *run,
-                                           const rehydrate_worker_ops_t *ops, int workers);
-
-static bool rehydrate_worker_start(rehydrate_workers_t *run, int worker) {
+static bool rehydrate_worker_start(void *data, int worker) {
+    rehydrate_workers_t *run = data;
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
     if (worker == run->fail_worker) {
         run->failed_worker = worker;
@@ -2358,11 +2486,13 @@ static bool rehydrate_worker_start(rehydrate_workers_t *run, int worker) {
     return cbm_thread_create(&run->threads[worker], 0, rehydrate_worker, &run->args[worker]) == 0;
 }
 
-static void rehydrate_worker_run_inline(rehydrate_workers_t *run, int worker) {
+static void rehydrate_worker_run_inline(void *data, int worker) {
+    rehydrate_workers_t *run = data;
     (void)rehydrate_worker(&run->args[worker]);
 }
 
-static void rehydrate_worker_join(rehydrate_workers_t *run, int worker) {
+static void rehydrate_worker_join(void *data, int worker) {
+    rehydrate_workers_t *run = data;
     cbm_thread_join(&run->threads[worker]);
 }
 
@@ -4132,12 +4262,12 @@ static bool closure_execute_rehydrate(closure_run_t *run) {
             .failed_worker = -1,
 #endif
         };
-        static const rehydrate_worker_ops_t ops = {
+        static const native_worker_ops_t ops = {
             .start = rehydrate_worker_start,
             .run_inline = rehydrate_worker_run_inline,
             .join = rehydrate_worker_join,
         };
-        mori_closure_rehydrate_workers(&work, &ops, workers);
+        mori_run_workers(&work, &ops, workers);
         free(threads);
         free(wargs);
         bool decode_ok = true;
