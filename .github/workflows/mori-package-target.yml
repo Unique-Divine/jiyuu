@@ -238,9 +238,10 @@ jobs:
           REFERENCE_SHA256: ${{ fromJSON(inputs.platform).c_reference_sha256 }}
         run: |
           set -euo pipefail
+          # Let the hosted runner clean up the unique scratch paths after
+          # replay daemons finish shutting down.
           reference_dir="$(mktemp -d "$RUNNER_TEMP/mori-reference.XXXXXX")"
           runtime_dir="$(mktemp -d /tmp/mori-release-replay.XXXXXX)"
-          trap 'rm -rf "$reference_dir" "$runtime_dir"' EXIT
           archive="codebase-memory-mcp-0.13.1-$TARGET.tar.gz"
           gh release download mori/v0.13.1 --repo "$GITHUB_REPOSITORY" \
             --pattern "$archive" --dir "$reference_dir"
