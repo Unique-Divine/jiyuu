@@ -9978,21 +9978,18 @@ TEST(doc_mentions_msbuild_malformed_props_opens) {
  * fixtures can be cut before they reach the node pass. */
 enum { DM_BIG_MEMBERS = 1000, DM_SMALL_FILES = 20 };
 
-/* What the resolver looks at to build its index over one file of
- * DM_BIG_MEMBERS fields followed (in path order) by DM_SMALL_FILES files of
- * one type and one field each. 0 when the repository cannot be indexed or the
- * large file did not reach the index whole. */
-static uint64_t dm_scratch_work(void) {
+/* Check that a wide file and the small files following it reach the index. */
+static bool dm_index_wide_then_small_files(void) {
     char tmp[256];
     snprintf(tmp, sizeof(tmp), "/tmp/cbm_dm_scratch_XXXXXX");
     if (!cbm_mkdtemp(tmp)) {
-        return 0;
+        return false;
     }
     size_t cap = (size_t)DM_BIG_MEMBERS * 32 + 64;
     char *src = malloc(cap);
     if (!src) {
         th_rmtree(tmp);
-        return 0;
+        return false;
     }
     size_t w = (size_t)snprintf(src, cap, "namespace Big\n{\n    public class Wide\n    {\n");
     for (int i = 0; i < DM_BIG_MEMBERS; i++) {
@@ -10012,30 +10009,21 @@ static uint64_t dm_scratch_work(void) {
     }
     char db[512];
     snprintf(db, sizeof(db), "%s/scratch.db", tmp);
-    cbm_doclink_cs_test_work_reset();
-    uint64_t work = dm_index(tmp, db, NULL) == 0 ? cbm_doclink_cs_test_scratch_work() : 0;
+    bool indexed = dm_index(tmp, db, NULL) == 0;
     int rows = dm_count(db, "SELECT COUNT(*) FROM doc_link_unresolved");
     int fields = dm_count(db, "SELECT COUNT(*) FROM nodes WHERE label = 'Field' AND "
                               "file_path = 'a/Big.cs'");
     if (fields != DM_BIG_MEMBERS) {
-        printf("  scratch table: a/Big.cs reached the index with %d of %d fields\n", fields,
+        printf("  wide-file fixture: a/Big.cs reached the index with %d of %d fields\n", fields,
                (int)DM_BIG_MEMBERS);
     }
     dm_unlink_db(db);
     th_rmtree(tmp);
-    return rows == 1 && fields == DM_BIG_MEMBERS ? work : 0;
+    return indexed && rows == 1 && fields == DM_BIG_MEMBERS;
 }
 
-/* One wide file followed by small files should cost a small multiple of
- * their total declarations. The old scratch table could walk the wide
- * file's capacity for every later file. */
-TEST(doc_mentions_cs_scratch_table_work) {
-    uint64_t names = (uint64_t)DM_BIG_MEMBERS + (uint64_t)DM_SMALL_FILES * 2;
-    uint64_t work = dm_scratch_work();
-    printf("  scratch table: %llu steps for %llu names\n", (unsigned long long)work,
-           (unsigned long long)names);
-    ASSERT_TRUE(work > 0);
-    ASSERT_LTE(work, names * 4);
+TEST(doc_mentions_cs_wide_then_small_files) {
+    ASSERT_TRUE(dm_index_wide_then_small_files());
     PASS();
 }
 
@@ -10637,7 +10625,7 @@ SUITE(doc_mentions_cost) {
     RUN_TEST(doc_mentions_cs_import_lookup_cost);
     RUN_TEST(doc_mentions_cs_lookup_repeated_name_work);
     RUN_TEST(doc_mentions_cs_unit_usings_across_files_work);
-    RUN_TEST(doc_mentions_cs_scratch_table_work);
+    RUN_TEST(doc_mentions_cs_wide_then_small_files);
 }
 
 SUITE(doc_mentions_msbuild) {

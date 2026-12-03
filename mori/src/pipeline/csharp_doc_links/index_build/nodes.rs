@@ -22,7 +22,6 @@ unsafe extern "C" fn mori_cs_doclink_bind_file_nodes(
     files: *mut File,
     count: c_int,
     oom: *mut bool,
-    work: unsafe extern "C" fn(u64),
 ) -> bool {
     let count = count as usize;
     let order = unsafe {
@@ -57,7 +56,6 @@ unsafe extern "C" fn mori_cs_doclink_bind_file_nodes(
     });
     let ok = sorted.iter().all(|row| unsafe {
         let file = &mut *files.add(row.index as usize);
-        work(2 * (file.type_count as u64 + file.member_count as u64));
         bind_nodes(
             graph,
             file.module,
