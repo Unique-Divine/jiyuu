@@ -2050,6 +2050,23 @@ static void c_register_class_method(CLSPContext *ctx, const char *qualified, con
     cbm_registry_add_func(ctx->registry_head, row);
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
+void cbm_c_lsp_test_store_registry_metadata(CLSPContext *ctx);
+void cbm_c_lsp_test_store_registry_metadata(CLSPContext *ctx) {
+    c_store_template_param_names(ctx, "mod.Box", true);
+    c_store_template_param_names(ctx, "mod.Box.preseeded", false);
+    c_store_template_param_names(ctx, "mod.Box.stored", false);
+    c_store_template_param_names(ctx, "mod.missing", false);
+    c_store_template_param_names(ctx, "mod.missing", true);
+    c_store_min_params(ctx, "mod.Box.preseeded", 1);
+    c_store_min_params(ctx, "mod.Box.stored", 2);
+    c_store_min_params(ctx, "mod.Box.stored", 3);
+    c_store_min_params(ctx, "mod.missing", 4);
+    c_register_class_method(ctx, "mod.Box.added", "mod.Box", "added",
+                            cbm_type_builtin(ctx->arena, "int"));
+}
+#endif
+
 static CLSPClassFunctions c_class_functions_view(CLSPContext *ctx) {
     return (CLSPClassFunctions){
         .ast = {ctx, ctx->arena, ctx->registry, ctx->module_qn, c_eval_type_expression,
