@@ -583,7 +583,8 @@ static const char *perl_short_qn(const char *qn) {
 /* Require the resolved calls of `source`, one "caller -> callee strategy
  * confidence start:end" line each, in order. These expectations were the
  * output of the C registry lookup, which matched the Rust package index on
- * every case before the C lookup was deleted. */
+ * the original parity cases before the C lookup was deleted. The Perl
+ * follow-up cases record supported behavior added after that migration. */
 static int perl_assert_resolved_lines(const char *label, const char *source, const char *expected) {
     CBMFileResult *r = extract_perl(source);
     ASSERT_NOT_NULL(r);
@@ -648,7 +649,17 @@ TEST(perllsp_package_lookup_cases) {
          "run -> new perl_method_inherited 0.95 205:217\n"
          "run -> speak perl_method_inherited 0.95 219:228\n"
          "run -> speak perl_method_inherited 0.95 230:244\n"},
-        {"several parents and SUPER",
+        /* SUPER starts at the first parent; ordinary dispatch visits the second. */
+        {"ISA parents and SUPER",
+         "package First; sub first_only { 1 }\n"
+         "package Last; sub last_only { 2 }\n"
+         "package Child;\n"
+         "our @ISA = ('First', 'Last');\n"
+         "sub run { my $self = shift; $self->SUPER::first_only(); $self->SUPER::last_only(); "
+         "Child->last_only; }\n",
+         "run -> first_only perl_method_super 0.95 143:169\n"
+         "run -> last_only perl_method_inherited 0.95 198:214\n"},
+        {"quoted-word parents and SUPER",
          "package First;\n"
          "sub greet { return 1; }\n"
          "package Last;\n"
@@ -662,8 +673,10 @@ TEST(perllsp_package_lookup_cases) {
          "sub none { my $self = shift; return $self->SUPER::missing(); }\n"
          "package main;\n"
          "sub run { my $c = Child->new; $c->greet; $c->only_last; Child->greet; }\n",
+         "greet -> greet perl_method_super 0.95 218:239\n"
          "run -> new perl_method_inherited 0.95 403:413\n"
          "run -> greet perl_method_inherited 0.95 415:424\n"
+         "run -> only_last perl_method_inherited 0.95 426:439\n"
          "run -> greet perl_method_inherited 0.95 441:453\n"},
         {"SUPER without a parent",
          "package Orphan;\n"

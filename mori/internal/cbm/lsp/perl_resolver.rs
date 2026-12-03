@@ -595,9 +595,10 @@ impl<'file> Resolver<'file> {
             }
         } else if kind == b"quoted_word_list" {
             for word in node.named_children() {
-                let name = self.text(word);
-                if !matches!(name, b"" | b"-norequire") {
-                    self.add_parent(name);
+                for name in self.text(word).split(|&byte| perl_space(byte)) {
+                    if !matches!(name, b"" | b"-norequire") {
+                        self.add_parent(name);
+                    }
                 }
             }
         } else {
