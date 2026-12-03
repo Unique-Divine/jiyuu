@@ -99,6 +99,50 @@ TEST(typerep_optional_is_union_with_none) {
     PASS();
 }
 
+/* ── Equality and alias resolution ──────────────────────────── */
+
+TEST(typerep_alias_equality_uses_qualified_name) {
+    const CBMType integer = {.kind = CBM_TYPE_BUILTIN, .data.builtin.name = "int"};
+    const CBMType string = {.kind = CBM_TYPE_BUILTIN, .data.builtin.name = "str"};
+    const CBMType alias = {.kind = CBM_TYPE_ALIAS, .data.alias = {"pkg.Value", &integer}};
+    const CBMType same_name = {.kind = CBM_TYPE_ALIAS, .data.alias = {"pkg.Value", &string}};
+    const CBMType different_name = {.kind = CBM_TYPE_ALIAS, .data.alias = {"alt.Value", &integer}};
+
+    ASSERT(cbm_type_equal(&alias, &same_name));
+    ASSERT(!cbm_type_equal(&alias, &different_name));
+    PASS();
+}
+
+TEST(typerep_alias_resolution_stops_after_sixteen_hops) {
+    const CBMType leaf = {.kind = CBM_TYPE_BUILTIN, .data.builtin.name = "int"};
+    enum { expected_hops = 16 };
+    CBMType aliases[expected_hops + 1];
+    const CBMType *underlying = &leaf;
+    for (int i = 0; i <= expected_hops; i++) {
+        aliases[i] = (CBMType){.kind = CBM_TYPE_ALIAS, .data.alias = {"pkg.Value", underlying}};
+        underlying = &aliases[i];
+    }
+
+    ASSERT(cbm_type_resolve_alias(&aliases[expected_hops - 1]) == &leaf);
+    ASSERT(cbm_type_resolve_alias(&aliases[expected_hops]) == &aliases[0]);
+    PASS();
+}
+
+TEST(typerep_union_and_intersection_equality_ignore_order) {
+    const CBMType integer = {.kind = CBM_TYPE_BUILTIN, .data.builtin.name = "int"};
+    const CBMType string = {.kind = CBM_TYPE_BUILTIN, .data.builtin.name = "str"};
+    const CBMType *forward[] = {&integer, &string, NULL};
+    const CBMType *reverse[] = {&string, &integer, NULL};
+    CBMType first = {.kind = CBM_TYPE_UNION, .data.union_type = {forward, 2}};
+    CBMType second = {.kind = CBM_TYPE_UNION, .data.union_type = {reverse, 2}};
+
+    ASSERT(cbm_type_equal(&first, &second));
+    first.kind = CBM_TYPE_INTERSECTION;
+    second.kind = CBM_TYPE_INTERSECTION;
+    ASSERT(cbm_type_equal(&first, &second));
+    PASS();
+}
+
 /* ── LITERAL ───────────────────────────────────────────────────── */
 
 TEST(typerep_literal_int_3) {
@@ -301,6 +345,10 @@ SUITE(type_rep) {
     RUN_TEST(typerep_union_single_member_collapses);
     RUN_TEST(typerep_union_empty_is_unknown);
     RUN_TEST(typerep_optional_is_union_with_none);
+    /* EQUALITY AND ALIAS RESOLUTION */
+    RUN_TEST(typerep_alias_equality_uses_qualified_name);
+    RUN_TEST(typerep_alias_resolution_stops_after_sixteen_hops);
+    RUN_TEST(typerep_union_and_intersection_equality_ignore_order);
     /* LITERAL */
     RUN_TEST(typerep_literal_int_3);
     RUN_TEST(typerep_literal_equality_distinguishes_text);
