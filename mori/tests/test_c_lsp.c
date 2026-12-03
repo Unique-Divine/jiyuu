@@ -15721,6 +15721,83 @@ TEST(clsp_method_return_refinement_is_copy_on_write) {
     PASS();
 }
 
+extern void cbm_c_lsp_test_store_registry_metadata(CLSPContext *ctx);
+
+TEST(clsp_registry_metadata_c_baseline) {
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    CBMTypeRegistry base;
+    cbm_registry_init(&base, &arena);
+    const char *preseeded[] = {"Original", NULL};
+    cbm_registry_add_type(&base, (CBMRegisteredType){
+        .qualified_name = "mod.Box", .short_name = "Box"});
+    cbm_registry_add_func(&base, (CBMRegisteredFunc){
+        .qualified_name = "mod.Box.preseeded", .short_name = "preseeded",
+        .receiver_type = "mod.Box", .type_param_names = preseeded, .min_params = 7});
+    cbm_registry_add_func(&base, (CBMRegisteredFunc){
+        .qualified_name = "mod.Box.stored", .short_name = "stored",
+        .receiver_type = "mod.Box", .min_params = -1});
+    cbm_registry_finalize(&base);
+    base.read_only = true;
+
+    CBMArena scratch;
+    cbm_arena_init(&scratch);
+    CBMTypeRegistry overlay;
+    cbm_registry_init(&overlay, &scratch);
+    overlay.fallback = &base;
+    const char *params[] = {"First", "Second", NULL};
+    CLSPContext ctx = {.arena = &scratch, .registry_head = &overlay,
+                       .template_param_names = params, .template_param_count = 2};
+    cbm_c_lsp_test_store_registry_metadata(&ctx);
+
+    ASSERT_EQ(overlay.type_count, 1);
+    ASSERT_EQ(overlay.func_count, 3);
+    ASSERT_STR_EQ(overlay.funcs[0].qualified_name, "mod.Box.preseeded");
+    ASSERT_STR_EQ(overlay.funcs[1].qualified_name, "mod.Box.stored");
+    ASSERT_STR_EQ(overlay.funcs[2].qualified_name, "mod.Box.added");
+    ASSERT_TRUE(overlay.funcs[0].type_param_names == preseeded);
+    ASSERT_EQ(overlay.funcs[0].min_params, 7);
+    ASSERT_EQ(overlay.funcs[1].min_params, 2);
+    const char **copied[] = {overlay.types[0].type_param_names, overlay.funcs[1].type_param_names};
+    for (size_t i = 0; i < sizeof(copied) / sizeof(copied[0]); ++i) {
+        ASSERT_NOT_NULL(copied[i]);
+        ASSERT_TRUE(copied[i] != params);
+        ASSERT_TRUE(copied[i][0] == params[0]);
+        ASSERT_TRUE(copied[i][1] == params[1]);
+        ASSERT_NULL(copied[i][2]);
+    }
+    const CBMRegisteredFunc *added = &overlay.funcs[2];
+    ASSERT_STR_EQ(added->short_name, "added");
+    ASSERT_STR_EQ(added->receiver_type, "mod.Box");
+    ASSERT_EQ(added->min_params, -1);
+    ASSERT_NULL(added->type_param_names);
+    ASSERT_NOT_NULL(added->signature);
+    ASSERT_EQ(added->signature->kind, CBM_TYPE_FUNC);
+    ASSERT_NULL(added->signature->data.func.param_names);
+    ASSERT_NULL(added->signature->data.func.param_types);
+    ASSERT_NOT_NULL(added->signature->data.func.return_types);
+    ASSERT_TRUE(cbm_type_equal(added->signature->data.func.return_types[0],
+                               cbm_type_builtin(&scratch, "int")));
+    ASSERT_NULL(added->signature->data.func.return_types[1]);
+    ASSERT_NULL(base.types[0].type_param_names);
+    ASSERT_TRUE(base.funcs[0].type_param_names == preseeded);
+    ASSERT_EQ(base.funcs[0].min_params, 7);
+    ASSERT_NULL(base.funcs[1].type_param_names);
+    ASSERT_EQ(base.funcs[1].min_params, -1);
+    ASSERT_EQ(base.func_count, 2);
+
+    if (getenv("CBM_TEST_C_REGISTRY_CAPTURE")) {
+        printf("C_REGISTRY_METADATA\t%s\t%s\t%s\t%s\t%d\t%s\t%s\t%d\t%s\t%s\t%d\n",
+               overlay.types[0].qualified_name, copied[0][0], copied[0][1],
+               overlay.funcs[0].type_param_names[0], overlay.funcs[0].min_params,
+               copied[1][0], copied[1][1], overlay.funcs[1].min_params,
+               added->qualified_name, added->receiver_type, added->min_params);
+    }
+    cbm_arena_destroy(&scratch);
+    cbm_arena_destroy(&arena);
+    PASS();
+}
+
 /* The per-file overlay contract (type_registry.c chain API): a walk is handed
  * an overlay chained to a sealed base. Lookups and iterators see the base
  * through the overlay, every yielded index belongs to it.reg, a refinement is
@@ -20709,6 +20786,7 @@ SUITE(c_lsp) {
     RUN_TEST(registry_named_selection_across_layers);
     RUN_TEST(registry_chained_candidates_keep_local_row_indices);
     RUN_TEST(clsp_method_return_refinement_is_copy_on_write);
+    RUN_TEST(clsp_registry_metadata_c_baseline);
     RUN_TEST(seal_py_shared_registry_readonly_fields);
     RUN_TEST(seal_py_overlay_existing_field_keeps_shared_type);
     RUN_TEST(seal_cs_shared_registry_readonly);
