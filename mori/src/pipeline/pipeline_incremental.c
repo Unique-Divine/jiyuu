@@ -3781,31 +3781,63 @@ static void closure_member_path_rows(closure_plan_run_t *run) {
                               run->n_changed + run->n_deleted, run->row_deps);
 }
 
-typedef bool (*closure_member_row_fn)(closure_plan_run_t *, const char *);
+typedef struct closure_member_ops closure_member_ops_t;
+typedef bool (*closure_member_row_fn)(closure_plan_run_t *, const char *,
+                                      const closure_member_ops_t *);
+
+typedef struct {
+    char *const *changed;
+    int changed_count;
+    char *const *dependents;
+    int dependent_count;
+    char *const *line_docs;
+    int line_doc_count;
+} closure_member_paths_t;
+
+struct closure_member_ops {
+    bool (*discovered)(const closure_plan_run_t *, const char *);
+    bool (*contains)(const closure_plan_run_t *, const char *);
+    void (*insert)(closure_plan_run_t *, const char *);
+    const char *(*variants)(closure_plan_run_t *);
+    bool (*binds_lines)(const closure_plan_run_t *, const char *);
+    void (*count_line)(closure_plan_run_t *);
+    void (*name_rows)(closure_plan_run_t *);
+    void (*path_rows)(closure_plan_run_t *);
+    void (*walk_rows)(closure_plan_run_t *, closure_member_row_fn, const closure_member_ops_t *);
+};
+
+extern const char *mori_closure_expand_members(closure_plan_run_t *run,
+                                               const closure_member_paths_t *paths,
+                                               const closure_member_ops_t *ops);
 
 typedef struct {
     closure_plan_run_t *run;
     closure_member_row_fn admit;
+    const closure_member_ops_t *ops;
     int added;
 } closure_member_row_walk_t;
 
 static void closure_member_row_visit(const char *path, void *value, void *userdata) {
     (void)value;
     closure_member_row_walk_t *walk = userdata;
-    if (walk->admit(walk->run, path)) {
+    if (walk->admit(walk->run, path, walk->ops)) {
         walk->added++;
     }
 }
 
-static void closure_member_walk_rows(closure_plan_run_t *run, closure_member_row_fn admit) {
+static void closure_member_walk_rows(closure_plan_run_t *run, closure_member_row_fn admit,
+                                     const closure_member_ops_t *ops) {
     closure_member_trace(run, 'W', NULL);
-    closure_member_row_walk_t walk = {.run = run, .admit = admit};
+    closure_member_row_walk_t walk = {.run = run, .admit = admit, .ops = ops};
     cbm_ht_foreach(run->row_deps, closure_member_row_visit, &walk);
     /* This metric counts new unresolved-row owners, replacing the line count. */
     run->n_row_dependents = walk.added;
 }
 
-static bool closure_member_admit_row(closure_plan_run_t *run, const char *path) {
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+static bool closure_member_admit_row_c(closure_plan_run_t *run, const char *path,
+                                       const closure_member_ops_t *ops) {
+    (void)ops;
     if (!closure_member_discovered(run, path) || closure_member_contains(run, path)) {
         return false;
     }
@@ -3813,7 +3845,7 @@ static bool closure_member_admit_row(closure_plan_run_t *run, const char *path) 
     return true;
 }
 
-static const char *closure_plan_expand_members(closure_plan_run_t *run) {
+static const char *closure_plan_expand_members_c(closure_plan_run_t *run) {
     for (int i = 0; i < run->n_changed; i++) {
         const char *path = run->changed_paths[i];
         if (!closure_member_contains(run, path)) {
@@ -3842,13 +3874,50 @@ static const char *closure_plan_expand_members(closure_plan_run_t *run) {
     }
     closure_member_name_rows(run);
     closure_member_path_rows(run);
-    closure_member_walk_rows(run, closure_member_admit_row);
+    closure_member_walk_rows(run, closure_member_admit_row_c, NULL);
     return NULL;
+}
+
+#endif
+
+static const char *closure_plan_expand_members_rust(closure_plan_run_t *run) {
+    static const closure_member_ops_t ops = {
+        .discovered = closure_member_discovered,
+        .contains = closure_member_contains,
+        .insert = closure_member_insert,
+        .variants = closure_member_variants,
+        .binds_lines = closure_member_binds_lines,
+        .count_line = closure_member_count_line,
+        .name_rows = closure_member_name_rows,
+        .path_rows = closure_member_path_rows,
+        .walk_rows = closure_member_walk_rows,
+    };
+    const closure_member_paths_t paths = {
+        .changed = run->changed_paths,
+        .changed_count = run->n_changed,
+        .dependents = run->dependents,
+        .dependent_count = run->dependent_count,
+        .line_docs = run->line_docs,
+        .line_doc_count = run->line_doc_count,
+    };
+    return mori_closure_expand_members(run, &paths, &ops);
+}
+
+static const char *closure_plan_expand_members(closure_plan_run_t *run) {
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    char reference[CBM_SZ_16];
+    if (cbm_safe_getenv("CBM_TEST_CLOSURE_MEMBERS_C", reference, sizeof(reference), NULL) &&
+        strcmp(reference, "1") == 0) {
+        return closure_plan_expand_members_c(run);
+    }
+#endif
+    return closure_plan_expand_members_rust(run);
 }
 
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 bool cbm_pipeline_test_closure_members(const cbm_closure_members_test_input_t *input,
-                                       cbm_closure_members_test_report_fn report) {
+                                       cbm_closure_members_test_report_fn report,
+                                       bool reference) {
     closure_plan_t plan = {.doc_rows = input->rows, .doc_row_count = input->row_count};
     closure_plan_run_t run = {
         .plan = &plan,
@@ -3876,7 +3945,8 @@ bool cbm_pipeline_test_closure_members(const cbm_closure_members_test_input_t *i
         if (input->removed_name) {
             cbm_ht_set(run.removed_names, input->removed_name, (void *)input->removed_name);
         }
-        const char *decline = closure_plan_expand_members(&run);
+        const char *decline = reference ? closure_plan_expand_members_c(&run)
+                                        : closure_plan_expand_members_rust(&run);
         report(input->userdata, decline, run.closure_set, run.n_row_dependents);
     }
     cbm_ht_free(run.row_deps);
