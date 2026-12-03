@@ -2801,6 +2801,10 @@ TEST(ktlsp_type_declaration_identity_regression) {
         {"interface Face {}\n", NULL, NULL, NULL, false, true, true},
         {"public interface Face {}\n", NULL, NULL, NULL, false, true, true},
         {"internal interface Face {}\n", NULL, NULL, NULL, false, false, true},
+        {"@Tag(\"interface\") class Entry {}\n", NULL, "demo", "demo.Entry",
+         false, true, false},
+        {"@Tag(\"other\") class Entry {}\n", NULL, "demo", "demo.Entry",
+         false, false, false},
     };
     TSParser *parser = ts_parser_new();
     ASSERT_NOT_NULL(parser);
