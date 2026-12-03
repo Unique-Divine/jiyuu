@@ -3152,6 +3152,10 @@ TEST(jlsp_file_walk_regression) {
         {.source = "import static fixture.Target.hit; class Subject { void run() { hit(); } }",
          .import_count = 1, .imports = {{"hit", "fixture.Target.hit", CBM_JAVA_IMPORT_STATIC}},
          .call_count = 1, .calls = {{"fixture.Main.Subject.run", hit}}},
+        {.source = "class Before { int broken = ; } "
+                   "class Subject { void run(Target x) { x.hit(); } }",
+         .recovered = true, .call_count = 1,
+         .calls = {{"fixture.Main.Subject.run", hit}}},
     };
 
     int mismatches = 0;
