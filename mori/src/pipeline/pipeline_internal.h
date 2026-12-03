@@ -2323,6 +2323,34 @@ int mori_final_manifest_gate(cbm_final_manifest_gate_t *run, bool frozen,
                              const cbm_final_manifest_gate_ops_t *ops);
 
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+typedef void (*cbm_closure_member_test_observer_fn)(void *, char, const char *);
+typedef struct {
+    cbm_file_info_t *files;
+    int file_count;
+    char **changed_paths;
+    int changed_count;
+    int deleted_count;
+    char **dependents;
+    int dependent_count;
+    char **line_docs;
+    int line_doc_count;
+    cbm_doc_link_row_t *rows;
+    int row_count;
+    const char *preseed;
+    const char *removed_name;
+    const char *variant_path;
+    const char *variant_decline;
+    cbm_closure_member_test_observer_fn observe;
+    void *userdata;
+} cbm_closure_members_test_input_t;
+
+/* The membership table is borrowed during the report. */
+typedef void (*cbm_closure_members_test_report_fn)(void *, const char *decline,
+                                                   const CBMHashTable *members,
+                                                   int row_dependents);
+bool cbm_pipeline_test_closure_members(const cbm_closure_members_test_input_t *input,
+                                       cbm_closure_members_test_report_fn report);
+
 typedef void (*cbm_surface_partition_test_observer_fn)(void *, char, const cbm_lsp_surface_row_t *,
                                                        const cbm_lsp_surface_row_t *);
 typedef struct {

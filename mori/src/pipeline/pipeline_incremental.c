@@ -1709,24 +1709,6 @@ static bool doc_scope_repairable(const char *stored_json, const char *fresh_json
     return ok;
 }
 
-typedef struct {
-    CBMHashTable *closure;
-    CBMHashTable *files;
-    int added;
-} row_dep_walk_t;
-
-/* Add a row-named dependent to the closure when discovery still has it (a
- * deleted file's rows are dropped by the carry-forward anyway). */
-static void row_dep_visitor(const char *key, void *value, void *userdata) {
-    (void)value;
-    row_dep_walk_t *walk = (row_dep_walk_t *)userdata;
-    if (!cbm_ht_get(walk->files, key) || cbm_ht_get(walk->closure, key)) {
-        return;
-    }
-    cbm_ht_set(walk->closure, key, (void *)key);
-    walk->added++;
-}
-
 /* Files whose unresolved doc-link rows mention a removed name as an
  * identifier token. Keys are borrowed from `rows`. */
 /* A byte of an identifier as the resolvers read one: a letter, a digit, '_',
@@ -3248,6 +3230,9 @@ typedef struct {
     cbm_path_alias_collection_t *plan_aliases;
     int n_surface_changed;
     int n_row_dependents;
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    const cbm_closure_members_test_input_t *member_test;
+#endif
 } closure_plan_run_t;
 
 typedef const char *(*closure_plan_check_fn)(closure_plan_run_t *);
@@ -3729,53 +3714,178 @@ static const char *closure_plan_check_ansible_dependents(closure_plan_run_t *run
                                              run->dependent_count);
 }
 
+static void closure_member_trace(const closure_plan_run_t *run, char step, const char *path) {
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    if (run->member_test && run->member_test->observe) {
+        run->member_test->observe(run->member_test->userdata, step, path);
+    }
+#else
+    (void)run;
+    (void)step;
+    (void)path;
+#endif
+}
+
+static bool closure_member_discovered(const closure_plan_run_t *run, const char *path) {
+    closure_member_trace(run, 'D', path);
+    return cbm_ht_get(run->files_by_path, path) != NULL;
+}
+
+static bool closure_member_contains(const closure_plan_run_t *run, const char *path) {
+    closure_member_trace(run, 'H', path);
+    return cbm_ht_get(run->closure_set, path) != NULL;
+}
+
+static void closure_member_insert(closure_plan_run_t *run, const char *path) {
+    closure_member_trace(run, 'I', path);
+    cbm_ht_set(run->closure_set, path, (void *)path);
+}
+
+static const char *closure_member_variants(closure_plan_run_t *run) {
+    closure_member_trace(run, 'V', NULL);
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    if (run->member_test) {
+        const char *decline = run->member_test->variant_decline;
+        const char *path = run->member_test->variant_path;
+        if (!decline && path) {
+            const cbm_file_info_t *file = cbm_ht_get(run->files_by_path, path);
+            cbm_ht_set(run->closure_set, file->rel_path, file->rel_path);
+        }
+        return decline;
+    }
+#endif
+    return closure_add_variant_partners(
+        run->store, run->project, run->closure_set, run->files_by_path, run->changed_paths,
+        run->n_changed + run->n_deleted, run->n_changed, run->dependents, run->dependent_count);
+}
+
+static bool closure_member_binds_lines(const closure_plan_run_t *run, const char *path) {
+    closure_member_trace(run, 'L', path);
+    const cbm_file_info_t *file = cbm_ht_get(run->files_by_path, path);
+    return file && cbm_doclinks_binds_lines(file->language);
+}
+
+static void closure_member_count_line(closure_plan_run_t *run) {
+    run->n_row_dependents++;
+}
+
+static void closure_member_name_rows(closure_plan_run_t *run) {
+    closure_member_trace(run, 'N', NULL);
+    doc_row_name_dependents(run->plan->doc_rows, run->plan->doc_row_count, run->removed_names,
+                            run->row_deps);
+}
+
+static void closure_member_path_rows(closure_plan_run_t *run) {
+    closure_member_trace(run, 'M', NULL);
+    doc_row_member_dependents(run->plan->doc_rows, run->plan->doc_row_count, run->changed_paths,
+                              run->n_changed + run->n_deleted, run->row_deps);
+}
+
+typedef bool (*closure_member_row_fn)(closure_plan_run_t *, const char *);
+
+typedef struct {
+    closure_plan_run_t *run;
+    closure_member_row_fn admit;
+    int added;
+} closure_member_row_walk_t;
+
+static void closure_member_row_visit(const char *path, void *value, void *userdata) {
+    (void)value;
+    closure_member_row_walk_t *walk = userdata;
+    if (walk->admit(walk->run, path)) {
+        walk->added++;
+    }
+}
+
+static void closure_member_walk_rows(closure_plan_run_t *run, closure_member_row_fn admit) {
+    closure_member_trace(run, 'W', NULL);
+    closure_member_row_walk_t walk = {.run = run, .admit = admit};
+    cbm_ht_foreach(run->row_deps, closure_member_row_visit, &walk);
+    /* This metric counts new unresolved-row owners, replacing the line count. */
+    run->n_row_dependents = walk.added;
+}
+
+static bool closure_member_admit_row(closure_plan_run_t *run, const char *path) {
+    if (!closure_member_discovered(run, path) || closure_member_contains(run, path)) {
+        return false;
+    }
+    closure_member_insert(run, path);
+    return true;
+}
+
 static const char *closure_plan_expand_members(closure_plan_run_t *run) {
-    /* Closure = changed ∪ dependents. Every member must be in the current
-     * discovery (a dependent outside it cannot be re-resolved). */
     for (int i = 0; i < run->n_changed; i++) {
-        if (!cbm_ht_get(run->closure_set, run->changed_paths[i])) {
-            cbm_ht_set(run->closure_set, run->changed_paths[i], run->changed_paths[i]);
+        const char *path = run->changed_paths[i];
+        if (!closure_member_contains(run, path)) {
+            closure_member_insert(run, path);
         }
     }
     for (int i = 0; i < run->dependent_count; i++) {
-        if (!cbm_ht_get(run->files_by_path, run->dependents[i])) {
+        const char *path = run->dependents[i];
+        if (!closure_member_discovered(run, path)) {
             return "dependent_not_discovered";
         }
-        if (!cbm_ht_get(run->closure_set, run->dependents[i])) {
-            cbm_ht_set(run->closure_set, run->dependents[i], run->dependents[i]);
+        if (!closure_member_contains(run, path)) {
+            closure_member_insert(run, path);
         }
     }
-    const char *decline = closure_add_variant_partners(
-        run->store, run->project, run->closure_set, run->files_by_path, run->changed_paths,
-        run->n_changed + run->n_deleted, run->n_changed, run->dependents, run->dependent_count);
+    const char *decline = closure_member_variants(run);
     if (decline) {
         return decline;
     }
-    /* the documents bound to a body-edited file's lines; code files stay out:
-     * their references bind names, which a body edit keeps */
     for (int i = 0; i < run->line_doc_count; i++) {
-        const cbm_file_info_t *info = cbm_ht_get(run->files_by_path, run->line_docs[i]);
-        if (info && cbm_doclinks_binds_lines(info->language) &&
-            !cbm_ht_get(run->closure_set, run->line_docs[i])) {
-            cbm_ht_set(run->closure_set, run->line_docs[i], run->line_docs[i]);
-            run->n_row_dependents++;
+        const char *path = run->line_docs[i];
+        if (closure_member_binds_lines(run, path) && !closure_member_contains(run, path)) {
+            closure_member_insert(run, path);
+            closure_member_count_line(run);
         }
     }
-    /* Files whose unresolved doc-link references name something a changed or
-     * deleted file no longer declares re-resolve too, and so do the files
-     * whose unresolved `path::member` rows name a changed or deleted file. */
-    doc_row_name_dependents(run->plan->doc_rows, run->plan->doc_row_count, run->removed_names,
-                            run->row_deps);
-    doc_row_member_dependents(run->plan->doc_rows, run->plan->doc_row_count, run->changed_paths,
-                              run->n_changed + run->n_deleted, run->row_deps);
-    {
-        row_dep_walk_t walk = {
-            .closure = run->closure_set, .files = run->files_by_path, .added = 0};
-        cbm_ht_foreach(run->row_deps, row_dep_visitor, &walk);
-        run->n_row_dependents = walk.added;
-    }
+    closure_member_name_rows(run);
+    closure_member_path_rows(run);
+    closure_member_walk_rows(run, closure_member_admit_row);
     return NULL;
 }
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+bool cbm_pipeline_test_closure_members(const cbm_closure_members_test_input_t *input,
+                                       cbm_closure_members_test_report_fn report) {
+    closure_plan_t plan = {.doc_rows = input->rows, .doc_row_count = input->row_count};
+    closure_plan_run_t run = {
+        .plan = &plan,
+        .files_by_path = cbm_ht_create(0),
+        .closure_set = cbm_ht_create(0),
+        .removed_names = cbm_ht_create(0),
+        .row_deps = cbm_ht_create(0),
+        .changed_paths = input->changed_paths,
+        .n_changed = input->changed_count,
+        .n_deleted = input->deleted_count,
+        .dependents = input->dependents,
+        .dependent_count = input->dependent_count,
+        .line_docs = input->line_docs,
+        .line_doc_count = input->line_doc_count,
+        .member_test = input,
+    };
+    bool ready = run.files_by_path && run.closure_set && run.removed_names && run.row_deps;
+    if (ready) {
+        for (int i = 0; i < input->file_count; i++) {
+            cbm_ht_set(run.files_by_path, input->files[i].rel_path, &input->files[i]);
+        }
+        if (input->preseed) {
+            cbm_ht_set(run.closure_set, input->preseed, (void *)input->preseed);
+        }
+        if (input->removed_name) {
+            cbm_ht_set(run.removed_names, input->removed_name, (void *)input->removed_name);
+        }
+        const char *decline = closure_plan_expand_members(&run);
+        report(input->userdata, decline, run.closure_set, run.n_row_dependents);
+    }
+    cbm_ht_free(run.row_deps);
+    cbm_ht_free(run.removed_names);
+    cbm_ht_free(run.closure_set);
+    cbm_ht_free(run.files_by_path);
+    return ready;
+}
+#endif
 
 static int closure_plan_member_count(const closure_plan_run_t *run) {
     return (int)cbm_ht_count(run->closure_set);
