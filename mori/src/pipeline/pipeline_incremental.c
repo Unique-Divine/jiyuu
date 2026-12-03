@@ -119,6 +119,22 @@ void cbm_pipeline_incremental_test_rebuild_once(char fault,
     atomic_store(&g_incr_test_rebuild_pending, true);
 }
 
+typedef struct {
+    bool reference;
+    cbm_pipeline_test_patch_step_fn observe;
+    void *userdata;
+} incr_test_patch_t;
+
+static atomic_bool g_incr_test_patch_pending;
+static incr_test_patch_t g_incr_test_patch;
+
+void cbm_pipeline_incremental_test_patch_once(bool reference,
+                                              cbm_pipeline_test_patch_step_fn observe,
+                                              void *userdata) {
+    g_incr_test_patch = (incr_test_patch_t){reference, observe, userdata};
+    atomic_store(&g_incr_test_patch_pending, true);
+}
+
 void cbm_pipeline_incremental_test_rehydrate_once(int fail_worker,
                                                   cbm_pipeline_test_rehydrate_fn observe,
                                                   void *userdata) {
@@ -162,6 +178,7 @@ void cbm_pipeline_incremental_test_reset_faults(void) {
     atomic_store(&g_incr_test_rehydrate_pending, false);
     atomic_store(&g_incr_test_rehydrate_schedule_pending, false);
     atomic_store(&g_incr_test_rebuild_pending, false);
+    atomic_store(&g_incr_test_patch_pending, false);
     atomic_store(&g_incr_test_open_stage_pending, false);
     cbm_pipeline_persist_test_reset_faults();
 }
@@ -3685,6 +3702,7 @@ typedef struct {
     incr_test_open_stage_t test_open_stage;
     incr_test_rehydrate_schedule_t test_rehydrate_schedule;
     incr_test_rebuild_t test_rebuild;
+    incr_test_patch_t test_patch;
     bool test_fail_purge_sql;
 #endif
     cbm_store_t *staging;
@@ -4382,85 +4400,237 @@ static int closure_execute_rebuild(closure_run_t *run) {
     return phase_rc;
 }
 
-static bool closure_execute_patch(closure_run_t *run) {
-    struct timespec t;
-    /* A repository split differently (pass_docker.c P4.2b) leaves the
-     * references of files not repaired here on the old component Images:
-     * only a full rebuild re-points them. */
+typedef struct {
+    int (*image_guard)(void *);
+    int (*doc_merge)(void *);
+    int (*clear_build_edges)(void *);
+    int (*clear_env_edges)(void *);
+    int (*patch_graph)(void *);
+    int (*prune_process)(void *);
+    int (*prune_image)(void *);
+    int (*prune_route)(void *);
+    int (*complexity)(void *);
+    int (*importance)(void *);
+} closure_patch_ops_t;
+
+extern bool mori_closure_patch(void *run, const closure_patch_ops_t *ops);
+
+static inline int closure_patch_result(closure_run_t *run, char step, int result) {
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    if (run->test_patch.observe) {
+        run->test_patch.observe(run->test_patch.userdata, step, result, run->staging);
+    }
+#else
+    (void)run;
+    (void)step;
+#endif
+    return result;
+}
+
+static int closure_patch_image_guard(void *data) {
+    closure_run_t *run = data;
+    /* A changed component split would leave references outside the repair
+     * pointing to the old Images. A full rebuild can re-point them. */
     if (!incr_image_components_equal(run->gbuf, run->hub_images, run->hub_count,
                                      &run->decl_arena)) {
         cbm_log_info("delta.fallback", "reason", "image_components_changed");
-        return false;
+        return closure_patch_result(run, 'I', CBM_NOT_FOUND);
     }
     cbm_log_info("delta.repair", "files", itoa_buf(run->changed_count), "elapsed_ms",
                  itoa_buf((int)elapsed_ms(run->repair_start)));
+    return closure_patch_result(run, 'I', 0);
+}
 
-    /* Doc-link rows: the previous rows of every file not re-extracted (or
-     * deleted), then this repair's. */
-    {
-        bool doc_ran = false;
-        cbm_pipeline_take_doc_link_rows(run->pipeline, &run->doc_fresh, &run->doc_fresh_count,
-                                        &run->doc_failed, &doc_ran);
-        run->doc_failed = run->doc_failed || !doc_ran;
-        if (cbm_doclinks_merge_rows(run->plan->doc_rows, run->plan->doc_row_count,
-                                    run->stale_surface_set, run->doc_fresh, run->doc_fresh_count,
-                                    &run->doc_rows, &run->doc_row_count) != 0) {
-            cbm_log_error("delta.err", "phase", "doc_link_rows");
-            return false;
-        }
+static int closure_patch_doc_rows(void *data) {
+    closure_run_t *run = data;
+    bool doc_ran = false;
+    cbm_pipeline_take_doc_link_rows(run->pipeline, &run->doc_fresh, &run->doc_fresh_count,
+                                    &run->doc_failed, &doc_ran);
+    run->doc_failed = run->doc_failed || !doc_ran;
+    int rc = cbm_doclinks_merge_rows(run->plan->doc_rows, run->plan->doc_row_count,
+                                     run->stale_surface_set, run->doc_fresh, run->doc_fresh_count,
+                                     &run->doc_rows, &run->doc_row_count);
+    if (rc != 0) {
+        cbm_log_error("delta.err", "phase", "doc_link_rows");
     }
+    return closure_patch_result(run, 'D', rc);
+}
 
-    /* An Image's build edges (Image -> Dockerfile, pass_docker.c) belong to
-     * the skaffold / compose file declaring them, not to either end: the K8s
-     * pass just recomputed them from every build file, so they replace the
-     * staging set wholesale. So do the env join's edges (envjoin.rs),
-     * recomputed from this repair's files and the stored rest. */
-    if (cbm_delta_drop_edges_from_label(run->staging, run->project, CBM_BUILD_EDGE_TYPE,
-                                        CBM_BUILD_EDGE_SOURCE) < 0 ||
-        cbm_delta_drop_edges_from_label(run->staging, run->project, CBM_ENVJOIN_EDGE_TYPE,
-                                        CBM_ENVJOIN_EDGE_SOURCE) < 0) {
-        return false;
-    }
-    cbm_clock_gettime(CLOCK_MONOTONIC, &t);
-    if (cbm_delta_patch(run->staging, run->project, run->gbuf, run->max_db_id, run->snapshot,
-                        run->snapshot_count) != 0) {
-        return false;
-    }
-    cbm_log_info("delta.patch_done", "elapsed_ms", itoa_buf((int)elapsed_ms(t)));
-    /* The proxy buffer holds no edges, so only the patched staging graph can
-     * tell a Process node no SPAWNS reaches any more (its last spawner was
-     * purged), an Image nothing builds on, builds or runs, or a file-less
-     * Route no caller or handler is left on. */
-    if (cbm_delta_drop_unreferenced(run->staging, run->project, "Process", SH_PROCESS_EDGES) < 0 ||
-        cbm_delta_drop_unreferenced(run->staging, run->project, "Image", DK_IMAGE_EDGES) < 0 ||
-        cbm_delta_drop_edgeless(run->staging, run->project, "Route") < 0) {
-        return false;
-    }
+/* Recomputed build and environment edges replace their staging sets wholesale. */
+static int closure_patch_clear_build_edges(void *data) {
+    closure_run_t *run = data;
+    int rc = cbm_delta_drop_edges_from_label(run->staging, run->project, CBM_BUILD_EDGE_TYPE,
+                                             CBM_BUILD_EDGE_SOURCE);
+    return closure_patch_result(run, 'B', rc);
+}
 
-    /* Importance, in SQL, over the now-complete staging graph. This is the
-     * FIRST point on this route where the whole project is queryable: the
-     * patch has just inserted the repaired files' nodes AND re-linked the
-     * snapshotted inbound edges, so in-degree is finally correct. Scoring
-     * the proxy buffer would give heavily referenced symbols near-zero scores.
-     * A failure here is a delta-route failure: `result` still holds
-     * FORCE_FULL_REINDEX, so the run degrades to a correct full rebuild
-     * rather than publishing wrong scores. */
-    cbm_clock_gettime(CLOCK_MONOTONIC, &t);
-    if (cbm_pipeline_complexity_recompute_store(run->staging, run->project) != 0) {
+static int closure_patch_clear_env_edges(void *data) {
+    closure_run_t *run = data;
+    int rc = cbm_delta_drop_edges_from_label(run->staging, run->project, CBM_ENVJOIN_EDGE_TYPE,
+                                             CBM_ENVJOIN_EDGE_SOURCE);
+    return closure_patch_result(run, 'E', rc);
+}
+
+static int closure_patch_graph(void *data) {
+    closure_run_t *run = data;
+    struct timespec started;
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    closure_patch_result(run, 'a', 0);
+#endif
+    cbm_clock_gettime(CLOCK_MONOTONIC, &started);
+    int rc = cbm_delta_patch(run->staging, run->project, run->gbuf, run->max_db_id, run->snapshot,
+                             run->snapshot_count);
+    if (rc == 0) {
+        cbm_log_info("delta.patch_done", "elapsed_ms", itoa_buf((int)elapsed_ms(started)));
+    }
+    return closure_patch_result(run, 'A', rc);
+}
+
+/* Only the patched staging graph can tell whether these nodes lost their
+ * last reference. The proxy buffer has no edges. */
+static int closure_patch_prune_process(void *data) {
+    closure_run_t *run = data;
+    int rc = cbm_delta_drop_unreferenced(run->staging, run->project, "Process", SH_PROCESS_EDGES);
+    return closure_patch_result(run, 'P', rc);
+}
+
+static int closure_patch_prune_image(void *data) {
+    closure_run_t *run = data;
+    int rc = cbm_delta_drop_unreferenced(run->staging, run->project, "Image", DK_IMAGE_EDGES);
+    return closure_patch_result(run, 'M', rc);
+}
+
+static int closure_patch_prune_route(void *data) {
+    closure_run_t *run = data;
+    int rc = cbm_delta_drop_edgeless(run->staging, run->project, "Route");
+    return closure_patch_result(run, 'R', rc);
+}
+
+/* After patching and restoring inbound edges, scoring sees the complete graph. */
+static int closure_patch_complexity(void *data) {
+    closure_run_t *run = data;
+    struct timespec started;
+    cbm_clock_gettime(CLOCK_MONOTONIC, &started);
+    int rc = cbm_pipeline_complexity_recompute_store(run->staging, run->project);
+    if (rc != 0) {
         cbm_log_error("delta.err", "phase", "complexity_recompute");
-        return false;
+    } else {
+        cbm_log_info("pass.timing", "pass", "delta_complexity_store", "elapsed_ms",
+                     itoa_buf((int)elapsed_ms(started)));
     }
-    cbm_log_info("pass.timing", "pass", "delta_complexity_store", "elapsed_ms",
-                 itoa_buf((int)elapsed_ms(t)));
+    return closure_patch_result(run, 'C', rc);
+}
 
-    cbm_clock_gettime(CLOCK_MONOTONIC, &t);
-    if (cbm_pipeline_importance_recompute_store(run->staging, run->project) != 0) {
+static int closure_patch_importance(void *data) {
+    closure_run_t *run = data;
+    struct timespec started;
+    cbm_clock_gettime(CLOCK_MONOTONIC, &started);
+    int rc = cbm_pipeline_importance_recompute_store(run->staging, run->project);
+    if (rc != 0) {
         cbm_log_error("delta.err", "phase", "importance_recompute");
+    } else {
+        cbm_log_info("pass.timing", "pass", "delta_importance_store", "elapsed_ms",
+                     itoa_buf((int)elapsed_ms(started)));
+    }
+    return closure_patch_result(run, 'S', rc);
+}
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+static bool closure_patch_c(void *run, const closure_patch_ops_t *ops) {
+    if (ops->image_guard(run) != 0 || ops->doc_merge(run) != 0) {
         return false;
     }
-    cbm_log_info("pass.timing", "pass", "delta_importance_store", "elapsed_ms",
-                 itoa_buf((int)elapsed_ms(t)));
+    if (ops->clear_build_edges(run) < 0 || ops->clear_env_edges(run) < 0) {
+        return false;
+    }
+    if (ops->patch_graph(run) != 0) {
+        return false;
+    }
+    if (ops->prune_process(run) < 0 || ops->prune_image(run) < 0 || ops->prune_route(run) < 0) {
+        return false;
+    }
+    if (ops->complexity(run) != 0 || ops->importance(run) != 0) {
+        return false;
+    }
     return true;
+}
+
+typedef struct {
+    char fault;
+    int status;
+    char *trace;
+    int count;
+} closure_patch_trace_t;
+
+static int closure_patch_record(void *data, char step) {
+    closure_patch_trace_t *trace = data;
+    if (trace->count == 10) {
+        trace->trace[0] = '!';
+        return CBM_NOT_FOUND;
+    }
+    trace->trace[trace->count++] = step;
+    return trace->fault == step ? trace->status : 0;
+}
+
+#define TRACE_PATCH(name, phase)                  \
+    static int trace_patch_##name(void *data) {   \
+        return closure_patch_record(data, phase); \
+    }
+
+TRACE_PATCH(image_guard, 'I')
+TRACE_PATCH(doc_merge, 'D')
+TRACE_PATCH(clear_build_edges, 'B')
+TRACE_PATCH(clear_env_edges, 'E')
+TRACE_PATCH(patch_graph, 'A')
+TRACE_PATCH(prune_process, 'P')
+TRACE_PATCH(prune_image, 'M')
+TRACE_PATCH(prune_route, 'R')
+TRACE_PATCH(complexity, 'C')
+TRACE_PATCH(importance, 'S')
+#undef TRACE_PATCH
+
+bool cbm_pipeline_incremental_test_patch_trace(bool reference, char fault, int status,
+                                               char trace[11]) {
+    static const closure_patch_ops_t ops = {
+        .image_guard = trace_patch_image_guard,
+        .doc_merge = trace_patch_doc_merge,
+        .clear_build_edges = trace_patch_clear_build_edges,
+        .clear_env_edges = trace_patch_clear_env_edges,
+        .patch_graph = trace_patch_patch_graph,
+        .prune_process = trace_patch_prune_process,
+        .prune_image = trace_patch_prune_image,
+        .prune_route = trace_patch_prune_route,
+        .complexity = trace_patch_complexity,
+        .importance = trace_patch_importance,
+    };
+    memset(trace, 0, 11);
+    closure_patch_trace_t run = {.fault = fault, .status = status, .trace = trace};
+    return reference ? closure_patch_c(&run, &ops) : mori_closure_patch(&run, &ops);
+}
+#endif
+
+static bool closure_execute_patch(closure_run_t *run) {
+    static const closure_patch_ops_t ops = {
+        .image_guard = closure_patch_image_guard,
+        .doc_merge = closure_patch_doc_rows,
+        .clear_build_edges = closure_patch_clear_build_edges,
+        .clear_env_edges = closure_patch_clear_env_edges,
+        .patch_graph = closure_patch_graph,
+        .prune_process = closure_patch_prune_process,
+        .prune_image = closure_patch_prune_image,
+        .prune_route = closure_patch_prune_route,
+        .complexity = closure_patch_complexity,
+        .importance = closure_patch_importance,
+    };
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    if (atomic_exchange(&g_incr_test_patch_pending, false)) {
+        run->test_patch = g_incr_test_patch;
+    }
+    if (run->test_patch.reference) {
+        return closure_patch_c(run, &ops);
+    }
+#endif
+    return mori_closure_patch(run, &ops);
 }
 
 static int closure_execute_publish(closure_run_t *run) {

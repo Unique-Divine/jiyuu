@@ -8869,6 +8869,246 @@ TEST(pipeline_closure_rebuild_cancel_before_postpasses) {
     return check_closure_rebuild_fault('C', "EKCTF");
 }
 
+TEST(pipeline_closure_patch_callback_order) {
+    static const char order[] = "IDBEAPMRCS";
+    char c_trace[sizeof(order)], rust_trace[sizeof(order)];
+    ASSERT_TRUE(cbm_pipeline_incremental_test_patch_trace(true, 0, 0, c_trace));
+    ASSERT_TRUE(cbm_pipeline_incremental_test_patch_trace(false, 0, 0, rust_trace));
+    ASSERT_STR_EQ(c_trace, order);
+    ASSERT_STR_EQ(rust_trace, order);
+    const int statuses[] = {-1, 1};
+    for (size_t i = 0; i < strlen(order); i++) {
+        for (size_t j = 0; j < sizeof(statuses) / sizeof(statuses[0]); j++) {
+            char expected[sizeof(order)];
+            size_t prefix = i + 1;
+            int status = statuses[j];
+            bool accepts_count = strchr("BEPMR", order[i]) != NULL;
+            bool expected_ok = status > 0 && accepts_count;
+            snprintf(expected, sizeof(expected), "%.*s",
+                     expected_ok ? (int)strlen(order) : (int)prefix, order);
+            bool c_ok = cbm_pipeline_incremental_test_patch_trace(true, order[i], status, c_trace);
+            bool rust_ok =
+                cbm_pipeline_incremental_test_patch_trace(false, order[i], status, rust_trace);
+            ASSERT_EQ(c_ok, expected_ok);
+            ASSERT_EQ(rust_ok, c_ok);
+            ASSERT_STR_EQ(c_trace, expected);
+            ASSERT_STR_EQ(rust_trace, c_trace);
+        }
+    }
+    PASS();
+}
+
+static const char patch_helper_line_sql[] =
+    "SELECT start_line FROM nodes WHERE label='Function' AND name='closureProbeHelper'"
+    " AND file_path='lib.ts'";
+static const char patch_caller_count_sql[] =
+    "SELECT count(*) FROM nodes WHERE label='Function' AND name='closureProbeCaller'"
+    " AND file_path='caller.ts'";
+static const char patch_inbound_ref_count_sql[] =
+    "SELECT count(*) FROM edges e JOIN nodes s ON s.id=e.source_id"
+    " JOIN nodes t ON t.id=e.target_id WHERE e.type='CALL_REFERENCE'"
+    " AND s.name='closureProbeCaller' AND s.file_path='caller.ts'"
+    " AND t.name='closureProbeHelper' AND t.file_path='lib.ts'";
+
+static int patch_fixture_query(sqlite3 *db, const char *sql, int if_empty) {
+    sqlite3_stmt *statement = NULL;
+    int value = -1;
+    if (db && sqlite3_prepare_v2(db, sql, -1, &statement, NULL) == SQLITE_OK) {
+        int rc = sqlite3_step(statement);
+        if (rc == SQLITE_ROW) {
+            value = sqlite3_column_int(statement, 0);
+        } else if (rc == SQLITE_DONE) {
+            value = if_empty;
+        }
+    }
+    sqlite3_finalize(statement);
+    return value;
+}
+
+typedef struct {
+    bool arm_trigger;
+    bool trigger_installed;
+    bool trigger_in_txn;
+    bool autocommit_before;
+    bool autocommit_after;
+    int trigger_hits;
+    int helper_before;
+    int refs_before;
+    int helper_after;
+    int refs_after;
+    int caller_after;
+    int patch_rc;
+    int publications;
+    int count;
+    char steps[12];
+} closure_patch_fault_t;
+
+static void patch_fixture_record_relink(sqlite3_context *ctx, int argc, sqlite3_value **argv) {
+    (void)argc;
+    (void)argv;
+    closure_patch_fault_t *fault = sqlite3_user_data(ctx);
+    fault->trigger_in_txn = !sqlite3_get_autocommit(sqlite3_context_db_handle(ctx));
+    fault->trigger_hits++;
+    sqlite3_result_null(ctx);
+}
+
+static bool patch_fixture_install_fault(sqlite3 *db, closure_patch_fault_t *fault) {
+    static const char sql[] =
+        "CREATE TEMP TRIGGER closure_patch_test_abort BEFORE INSERT ON main.edges"
+        " WHEN NEW.type='CALL_REFERENCE'"
+        " AND EXISTS (SELECT 1 FROM nodes WHERE id=NEW.source_id"
+        " AND name='closureProbeCaller' AND file_path='caller.ts')"
+        " AND EXISTS (SELECT 1 FROM nodes WHERE id=NEW.target_id"
+        " AND name='closureProbeHelper' AND file_path='lib.ts' AND start_line=2)"
+        " BEGIN SELECT closure_patch_record_relink();"
+        " SELECT RAISE(ABORT, 'closure patch relink test fault'); END;";
+    return sqlite3_create_function_v2(db, "closure_patch_record_relink", 0,
+                                      SQLITE_UTF8 | SQLITE_INNOCUOUS, fault,
+                                      patch_fixture_record_relink, NULL, NULL, NULL) == SQLITE_OK &&
+           sqlite3_exec(db, sql, NULL, NULL, NULL) == SQLITE_OK;
+}
+
+static void capture_patch_fault(void *userdata, char step, int result, cbm_store_t *staging) {
+    closure_patch_fault_t *fault = userdata;
+    if (fault->count == (int)(sizeof(fault->steps) - 1)) {
+        fault->steps[0] = '!';
+        return;
+    }
+    fault->steps[fault->count++] = step;
+    if (step == 'a') {
+        sqlite3 *db = cbm_store_get_db(staging);
+        fault->autocommit_before = sqlite3_get_autocommit(db);
+        fault->helper_before = patch_fixture_query(db, patch_helper_line_sql, 0);
+        fault->refs_before = patch_fixture_query(db, patch_inbound_ref_count_sql, -1);
+        if (fault->arm_trigger) {
+            fault->trigger_installed = patch_fixture_install_fault(db, fault);
+        }
+    } else if (step == 'A') {
+        sqlite3 *db = cbm_store_get_db(staging);
+        fault->patch_rc = result;
+        fault->autocommit_after = sqlite3_get_autocommit(db);
+        fault->helper_after = patch_fixture_query(db, patch_helper_line_sql, 0);
+        fault->refs_after = patch_fixture_query(db, patch_inbound_ref_count_sql, -1);
+        fault->caller_after = patch_fixture_query(db, patch_caller_count_sql, -1);
+    }
+}
+
+static void record_patch_publication(void *userdata) {
+    closure_patch_fault_t *fault = userdata;
+    fault->publications++;
+}
+
+static int check_closure_patch_relink_failure(bool reference) {
+    char repo[] = "/tmp/cbm_closure_patch_fault_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(repo));
+    char db[512], generation[128], repaired_generation[128];
+    snprintf(db, sizeof(db), "%s/closure.db", repo);
+    closure_probe_repo(repo);
+    cbm_pipeline_incremental_test_reset_faults();
+    cbm_pipeline_t *p = cbm_pipeline_new(repo, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    int seed = cbm_pipeline_run(p);
+    cbm_pipeline_free(p);
+    ASSERT_EQ(seed, 0);
+    ASSERT_EQ(read_published_generation(db, generation, sizeof(generation)), CBM_STORE_OK);
+    cbm_store_t *store = cbm_store_open_path_query(db);
+    ASSERT_NOT_NULL(store);
+    sqlite3 *raw = cbm_store_get_db(store);
+    int original_helper_line = patch_fixture_query(raw, patch_helper_line_sql, 0);
+    int original_refs = patch_fixture_query(raw, patch_inbound_ref_count_sql, -1);
+    cbm_store_close(store);
+
+    /* Only the target moves. The unchanged caller's incoming edge must be restored
+     * by the native inbound-snapshot relink inside the patch transaction. */
+    write_temp_file(repo, "lib.ts",
+                    "\nexport function closureProbeHelper(x: number): string {\n"
+                    "  return String(x);\n"
+                    "}\n");
+    cbm_discover_opts_t opts = {.mode = CBM_MODE_FULL};
+    cbm_file_info_t *files = NULL;
+    int count = 0;
+    ASSERT_EQ(cbm_discover(repo, &opts, &files, &count), 0);
+    p = cbm_pipeline_new(repo, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+
+    size_t before_len = 0, after_len = 0;
+    unsigned char *before = read_file_bytes(db, &before_len);
+    closure_patch_fault_t fault = {.arm_trigger = true};
+    cbm_pipeline_incremental_test_patch_once(reference, capture_patch_fault, &fault);
+    cbm_pipeline_incremental_test_before_final_manifest_once(record_patch_publication, &fault);
+    int faulted = incremental_entry_fixture_run(p, db, files, count, false);
+    cbm_incremental_route_t fault_route = cbm_pipeline_incremental_test_last_route();
+    cbm_pipeline_incremental_test_reset_faults();
+    cbm_pipeline_free(p);
+    unsigned char *after = read_file_bytes(db, &after_len);
+    bool db_preserved =
+        before && after && before_len == after_len && memcmp(before, after, before_len) == 0;
+    free(before);
+    free(after);
+    int fault_stages = count_generation_stage_artifacts(repo, "closure.db");
+
+    p = cbm_pipeline_new(repo, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    closure_patch_fault_t retry = {0};
+    cbm_pipeline_incremental_test_patch_once(reference, capture_patch_fault, &retry);
+    cbm_pipeline_incremental_test_before_final_manifest_once(record_patch_publication, &retry);
+    int retry_rc = incremental_entry_fixture_run(p, db, files, count, false);
+    cbm_incremental_route_t retry_route = cbm_pipeline_incremental_test_last_route();
+    cbm_pipeline_incremental_test_reset_faults();
+    cbm_pipeline_free(p);
+    cbm_discover_free(files, count);
+    int generation_rc =
+        read_published_generation(db, repaired_generation, sizeof(repaired_generation));
+    int retry_stages = count_generation_stage_artifacts(repo, "closure.db");
+    store = cbm_store_open_path_query(db);
+    raw = store ? cbm_store_get_db(store) : NULL;
+    int live_helper = patch_fixture_query(raw, patch_helper_line_sql, 0);
+    int live_refs = patch_fixture_query(raw, patch_inbound_ref_count_sql, -1);
+    if (store) {
+        cbm_store_close(store);
+    }
+    th_rmtree(repo);
+
+    ASSERT_EQ(original_helper_line, 1);
+    ASSERT_EQ(original_refs, 1);
+    ASSERT_EQ(faulted, CBM_PIPELINE_FORCE_FULL_REINDEX);
+    ASSERT_EQ(fault_route, CBM_INCREMENTAL_ROUTE_FORCED_FULL);
+    ASSERT_STR_EQ(fault.steps, "IDBEaA");
+    ASSERT_TRUE(fault.trigger_installed);
+    ASSERT_EQ(fault.trigger_hits, 1);
+    ASSERT_TRUE(fault.trigger_in_txn);
+    ASSERT_EQ(fault.patch_rc, CBM_NOT_FOUND);
+    ASSERT_TRUE(fault.autocommit_before);
+    ASSERT_TRUE(fault.autocommit_after);
+    ASSERT_EQ(fault.helper_before, 0);
+    ASSERT_EQ(fault.refs_before, 0);
+    ASSERT_EQ(fault.helper_after, 0);
+    ASSERT_EQ(fault.refs_after, 0);
+    ASSERT_EQ(fault.caller_after, 1);
+    ASSERT_EQ(fault.publications, 0);
+    ASSERT_TRUE(db_preserved);
+    ASSERT_EQ(fault_stages, 0);
+
+    ASSERT_EQ(retry_rc, 0);
+    ASSERT_EQ(retry_route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+    ASSERT_STR_EQ(retry.steps, "IDBEaAPMRCS");
+    ASSERT_EQ(retry.patch_rc, 0);
+    ASSERT_EQ(retry.helper_after, 2);
+    ASSERT_EQ(retry.refs_after, 1);
+    ASSERT_EQ(retry.publications, 1);
+    ASSERT_EQ(live_helper, 2);
+    ASSERT_EQ(live_refs, 1);
+    ASSERT_EQ(generation_rc, CBM_STORE_OK);
+    ASSERT_TRUE(strcmp(generation, repaired_generation) != 0);
+    ASSERT_EQ(retry_stages, 0);
+    PASS();
+}
+
+TEST(pipeline_closure_patch_relink_failure_rolls_back_stage) {
+    ASSERT_EQ(check_closure_patch_relink_failure(true), 0);
+    return check_closure_patch_relink_failure(false);
+}
+
 TEST(pipeline_incremental_entry_preserves_early_failure_statuses) {
     char repo[] = "/tmp/cbm_inc_entry_faults_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(repo));
@@ -37005,6 +37245,8 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_closure_rehydrate_rejects_nonfirst_negative_count);
     RUN_TEST(pipeline_closure_rebuild_k8s_failure_preserves_db);
     RUN_TEST(pipeline_closure_rebuild_cancel_before_postpasses);
+    RUN_TEST(pipeline_closure_patch_callback_order);
+    RUN_TEST(pipeline_closure_patch_relink_failure_rolls_back_stage);
     RUN_TEST(pipeline_incremental_entry_preserves_early_failure_statuses);
     RUN_TEST(pipeline_incremental_entry_preserves_undiscovered_existing_files);
     RUN_TEST(pipeline_closure_publication_abort_preserves_previous_generation);
