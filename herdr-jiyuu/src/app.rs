@@ -683,6 +683,7 @@ pub(crate) fn pick_pane(target: &Target) -> Result<(), HerdrError> {
             match crate::picker::run(
                 pane_rows(panes),
                 ["Jump", "Harness", "Status", "Pane", "Title"],
+                false,
                 || {
                     refresh_pane_rows(&client, target, panes)
                         .map_err(io::Error::other)
@@ -838,6 +839,7 @@ pub(crate) fn pick_agent(target: &Target) -> Result<(), HerdrError> {
                 match crate::picker::run(
                     rows,
                     ["Agent", "Harness", "Status", "Tab", "Title"],
+                    true,
                     || {
                         refresh_agent_rows(&client, agents, labels, index_base)
                             .map_err(io::Error::other)

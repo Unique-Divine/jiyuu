@@ -66,7 +66,8 @@ installed binary and have no build command.
 In the test session, create two panes and report test agents with
 `herdr pane report-agent`. Invoke the plugin actions with
 `herdr plugin action invoke unique-divine.herdr-tmux.<id>`. Test digit
-and Enter selection, Escape cancellation, and both layout directions. Run
+and Enter selection, `:q` cancellation in the agent picker, Escape
+cancellation in the pane picker, and both layout directions. Run
 layouts sequentially. Stop and delete the test session after verification.
 
 ## Publish the Cargo Crate
