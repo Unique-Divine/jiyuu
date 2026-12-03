@@ -245,7 +245,7 @@ static bool pc_snapshot_equal(pc_fixture_t *f, const pc_snapshot_t *before) {
     return pc_files_equal(f->db, f->saved) && pc_generation(f->db, now) &&
         strcmp(now, before->generation) == 0;
 }
-static int pc_run(pc_fixture_t *f, cbm_index_mode_t mode, bool legacy, unsigned faults,
+static int pc_run(pc_fixture_t *f, cbm_index_mode_t mode, unsigned faults,
                    void (*hook)(cbm_pipeline_t *, const char *, void *), void *ctx,
                    cbm_incremental_route_t *route) {
     cbm_pipeline_incremental_test_reset_faults();
@@ -256,7 +256,6 @@ static int pc_run(pc_fixture_t *f, cbm_index_mode_t mode, bool legacy, unsigned 
     cbm_pipeline_set_persistence(p, false);
     if (hook) cbm_pipeline_set_before_publish_hook_for_tests(p, hook, ctx);
     cbm_pipeline_test_set_fault_mask(p, faults);
-    if (legacy) cbm_pipeline_incremental_test_force_legacy_partial_once();
     int rc = named ? cbm_pipeline_run(p) : -998;
     if (route) *route = cbm_pipeline_incremental_test_last_route();
     cbm_pipeline_free(p);
@@ -265,7 +264,7 @@ static int pc_run(pc_fixture_t *f, cbm_index_mode_t mode, bool legacy, unsigned 
 }
 static bool pc_seed(pc_fixture_t *f, const char *config) {
     return pc_source_write(f, "unit.c", pc_legacy_source) &&
-        (!config || pc_write(f->config, config)) && pc_run(f, CBM_MODE_FULL, false, 0, NULL, NULL, NULL) == 0 &&
+        (!config || pc_write(f->config, config)) && pc_run(f, CBM_MODE_FULL, 0, NULL, NULL, NULL) == 0 &&
         pc_ordinary_graph(f->db, "preserved");
 }
 static bool pc_close(pc_fixture_t *f, pc_env_t *env) {
@@ -278,7 +277,7 @@ static int pc_configured_case(bool parallel) {
     pc_env_t env; pc_fixture_t f = {0};
     bool setup = pc_env_begin(&env, parallel) && pc_fixture_open(&f, parallel) &&
         pc_write(f.config, pc_config0) && pc_source_write(&f, "unit.c", pc_source);
-    int rc = setup ? pc_run(&f, CBM_MODE_FAST, false, 0, NULL, NULL, NULL) : -999;
+    int rc = setup ? pc_run(&f, CBM_MODE_FAST, 0, NULL, NULL, NULL) : -999;
     bool graph = setup && pc_c_graph(f.db, false);
     bool cleanup = pc_close(&f, &env);
     ASSERT_TRUE(setup); ASSERT_TRUE(cleanup); ASSERT_EQ(rc, 0); ASSERT_TRUE(graph); PASS();
@@ -294,10 +293,10 @@ TEST(pipeline_conventions_config_only_change_rebuilds_same_source) {
     pc_env_t env; pc_fixture_t f = {0}; char before_hash[65], after_hash[65], before_gen[128], after_gen[128];
     bool setup = pc_env_begin(&env, true) && pc_fixture_open(&f, true) && pc_write(f.config, pc_config0) &&
         pc_source_write(&f, "unit.c", pc_source);
-    bool control = setup && pc_run(&f, CBM_MODE_FAST, false, 0, NULL, NULL, NULL) == 0 &&
+    bool control = setup && pc_run(&f, CBM_MODE_FAST, 0, NULL, NULL, NULL) == 0 &&
         pc_c_graph(f.db, false) && pc_source_hash(f.db, before_hash) && pc_generation(f.db, before_gen);
     bool changed = control && pc_write(f.config, pc_config1); /* Source is deliberately not rewritten. */
-    int rc = changed ? pc_run(&f, CBM_MODE_FAST, false, 0, NULL, NULL, NULL) : -999;
+    int rc = changed ? pc_run(&f, CBM_MODE_FAST, 0, NULL, NULL, NULL) : -999;
     bool rebuilt = changed && pc_c_graph(f.db, true) && pc_missing(f.db, PC_PROJECT ".unit.CHECK_before") &&
         pc_source_hash(f.db, after_hash) && strcmp(before_hash, after_hash) == 0 &&
         pc_generation(f.db, after_gen) && strcmp(before_gen, after_gen) != 0;
@@ -312,7 +311,7 @@ TEST(pipeline_conventions_absent_and_default_omit_role_properties) {
     bool absent = setup && pc_seed(&f, NULL) && pc_no_roles(f.db);
     bool configured = absent && pc_write(f.config, pc_empty_config);
     /* Both boundary faults are inapplicable without consumed declarations/owners. */
-    int rc = configured ? pc_run(&f, CBM_MODE_FULL, false,
+    int rc = configured ? pc_run(&f, CBM_MODE_FULL,
         CBM_PIPELINE_TEST_FAULT_EXTRACT_NULL | CBM_PIPELINE_TEST_FAULT_DEF_MODULES_NULL,
         NULL, NULL, NULL) : -999;
     bool defaults = configured && pc_ordinary_graph(f.db, "preserved") && pc_no_roles(f.db);
@@ -331,20 +330,22 @@ static bool pc_coverage_kind(const char *db, const char *path, const char *kind)
  * (user decision 2026-10-04): the run publishes, the file is indexed without
  * configured test roles, and it carries a test_declarations diagnostic. Before,
  * one such file aborted the whole index (cbm's own repro matrices did). */
-static int pc_typed_degrade(bool legacy) {
+static int pc_typed_degrade(bool parallel) {
     pc_env_t env; pc_fixture_t f = {0}; pc_snapshot_t snapshot;
-    bool setup = pc_env_begin(&env, legacy) && pc_fixture_open(&f, legacy);
+    bool setup = pc_env_begin(&env, parallel) && pc_fixture_open(&f, parallel);
     bool control = setup && pc_seed(&f, pc_config0) && pc_snapshot(&f, &snapshot);
     bool changed = control && pc_source_write(&f, "unit.c", pc_bad_source);
     cbm_incremental_route_t route = CBM_INCREMENTAL_ROUTE_NONE;
-    int rc = changed ? pc_run(&f, legacy ? CBM_MODE_FULL : CBM_MODE_FAST, legacy, 0, NULL, NULL, &route) : -999;
+    cbm_index_mode_t mode = parallel ? CBM_MODE_FULL : CBM_MODE_FAST;
+    int rc = changed ? pc_run(&f, mode, 0, NULL, NULL, &route) : -999;
     char now[128];
     bool published = changed && pc_generation(f.db, now) && strcmp(now, snapshot.generation) != 0 &&
         pc_ordinary_graph(f.db, "preserved") && pc_no_roles(f.db) &&
         pc_coverage_kind(f.db, "unit.c", "test_declarations");
     bool cleanup = pc_close(&f, &env);
     ASSERT_TRUE(setup); ASSERT_TRUE(control); ASSERT_TRUE(changed); ASSERT_TRUE(cleanup);
-    ASSERT_EQ(route, legacy ? CBM_INCREMENTAL_ROUTE_LEGACY_PARTIAL : CBM_INCREMENTAL_ROUTE_FORCED_FULL);
+    ASSERT_EQ(route, parallel ? CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR
+                              : CBM_INCREMENTAL_ROUTE_FORCED_FULL);
     ASSERT_EQ(rc, 0); ASSERT_TRUE(published); PASS();
 }
 TEST(pipeline_conventions_typed_failure_full_degrades_the_file) {
@@ -368,7 +369,7 @@ TEST(pipeline_conventions_publication_config_mutation_preserves_generation) {
     bool control = setup && pc_seed(&f, pc_config0) && pc_snapshot(&f, &snapshot);
     bool changed = control && pc_source_write(&f, "unit.c", "void sink(void) {}\nvoid staged(void) { sink(); }\n");
     pc_hook_t hook = {.fixture = &f};
-    int rc = changed ? pc_run(&f, CBM_MODE_FAST, false, 0, pc_mutate_config, &hook, NULL) : -999;
+    int rc = changed ? pc_run(&f, CBM_MODE_FAST, 0, pc_mutate_config, &hook, NULL) : -999;
     bool preserved = changed && pc_preserved(&f, &snapshot);
     bool cleanup = pc_close(&f, &env);
     ASSERT_TRUE(setup); ASSERT_TRUE(control); ASSERT_TRUE(changed); ASSERT_TRUE(cleanup);
@@ -380,7 +381,7 @@ TEST(pipeline_conventions_published_owners_survive_join_and_config_edit) {
     pc_env_t env; pc_fixture_t f = {0}; pc_snapshot_t snapshot;
     bool setup = pc_env_begin(&env, true) && pc_fixture_open(&f, true) && pc_write(f.config, pc_config0) &&
         pc_source_write(&f, "unit.c", pc_source);
-    bool control = setup && pc_run(&f, CBM_MODE_FAST, false, 0, NULL, NULL, NULL) == 0 &&
+    bool control = setup && pc_run(&f, CBM_MODE_FAST, 0, NULL, NULL, NULL) == 0 &&
         pc_c_graph(f.db, false) && pc_snapshot(&f, &snapshot);
     cbm_store_t *store = control ? cbm_store_open_path_query(f.db) : NULL;
     cbm_node_t owner = {0}, suite = {0};
@@ -427,11 +428,11 @@ TEST(pipeline_conventions_disabled_required_parallel_crosswalk_preserves_generat
     bool control = setup && pc_seed(&f, NULL) && pc_snapshot(&f, &snapshot);
     bool changed = control && pc_cpp_files(&f) && cbm_setenv("CBM_DISABLE_LSP_CROSS", "1", 1) == 0;
     cbm_incremental_route_t route = CBM_INCREMENTAL_ROUTE_NONE;
-    int rc = changed ? pc_run(&f, CBM_MODE_FAST, false, 0, NULL, NULL, &route) : -999;
+    int rc = changed ? pc_run(&f, CBM_MODE_FAST, 0, NULL, NULL, &route) : -999;
     bool preserved = changed && pc_preserved(&f, &snapshot);
     (void)cbm_unsetenv("CBM_DISABLE_LSP_CROSS");
     bool recovery = changed && getenv("CBM_DISABLE_LSP_CROSS") == NULL &&
-        pc_run(&f, CBM_MODE_FAST, false, 0, NULL, NULL, NULL) == 0 && pc_cpp_graph(f.db);
+        pc_run(&f, CBM_MODE_FAST, 0, NULL, NULL, NULL) == 0 && pc_cpp_graph(f.db);
     bool cleanup = pc_close(&f, &env);
     ASSERT_TRUE(setup); ASSERT_TRUE(control); ASSERT_TRUE(changed); ASSERT_TRUE(cleanup);
     ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_FORCED_FULL); ASSERT_EQ(rc, CBM_PIPELINE_ABORT_PRESERVE_DB);
@@ -445,10 +446,10 @@ TEST(pipeline_conventions_configured_null_result_preserves_generation) {
         bool control = setup && pc_seed(&f, pc_config0) && pc_snapshot(&f, &snapshot);
         bool changed = control && pc_source_write(&f, "unit.c", pc_source);
         cbm_incremental_route_t route = CBM_INCREMENTAL_ROUTE_NONE;
-        int rc = changed ? pc_run(&f, CBM_MODE_FAST, false, CBM_PIPELINE_TEST_FAULT_EXTRACT_NULL,
+        int rc = changed ? pc_run(&f, CBM_MODE_FAST, CBM_PIPELINE_TEST_FAULT_EXTRACT_NULL,
             NULL, NULL, &route) : -999;
         bool preserved = changed && pc_preserved(&f, &snapshot);
-        bool recovery = changed && pc_run(&f, CBM_MODE_FAST, false, 0, NULL, NULL, NULL) == 0 && pc_c_graph(f.db, false);
+        bool recovery = changed && pc_run(&f, CBM_MODE_FAST, 0, NULL, NULL, NULL) == 0 && pc_c_graph(f.db, false);
         bool cleanup = pc_close(&f, &env);
         if (rc != CBM_PIPELINE_ABORT_PRESERVE_DB || !preserved || !recovery)
             fprintf(stderr, "configured NULL-result boundary (%s)\n", parallel ? "parallel" : "serial");
@@ -465,10 +466,10 @@ TEST(pipeline_conventions_required_def_modules_null_preserves_generation) {
     bool control = setup && pc_seed(&f, NULL) && pc_snapshot(&f, &snapshot);
     bool changed = control && pc_cpp_files(&f);
     cbm_incremental_route_t route = CBM_INCREMENTAL_ROUTE_NONE;
-    int rc = changed ? pc_run(&f, CBM_MODE_FAST, false, CBM_PIPELINE_TEST_FAULT_DEF_MODULES_NULL,
+    int rc = changed ? pc_run(&f, CBM_MODE_FAST, CBM_PIPELINE_TEST_FAULT_DEF_MODULES_NULL,
         NULL, NULL, &route) : -999;
     bool preserved = changed && pc_preserved(&f, &snapshot);
-    bool recovery = changed && pc_run(&f, CBM_MODE_FAST, false, 0, NULL, NULL, NULL) == 0 && pc_cpp_graph(f.db);
+    bool recovery = changed && pc_run(&f, CBM_MODE_FAST, 0, NULL, NULL, NULL) == 0 && pc_cpp_graph(f.db);
     bool cleanup = pc_close(&f, &env);
     ASSERT_TRUE(setup); ASSERT_TRUE(control); ASSERT_TRUE(changed); ASSERT_TRUE(cleanup);
     ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_FORCED_FULL); ASSERT_EQ(rc, CBM_PIPELINE_ABORT_PRESERVE_DB);
@@ -482,17 +483,17 @@ TEST(pipeline_conventions_closure_def_modules_null_preserves_generation) {
     pc_env_t env; pc_fixture_t f = {0}; pc_snapshot_t snapshot; char old_hash[65], new_hash[65];
     bool setup = pc_env_begin(&env, false) && pc_fixture_open(&f, false) &&
         pc_write(f.config, pc_config0) && pc_source_write(&f, "unit.c", pc_source);
-    bool control = setup && pc_run(&f, CBM_MODE_FULL, false, 0, NULL, NULL, NULL) == 0 &&
+    bool control = setup && pc_run(&f, CBM_MODE_FULL, 0, NULL, NULL, NULL) == 0 &&
         pc_c_graph(f.db, false) && pc_source_hash(f.db, old_hash) && pc_snapshot(&f, &snapshot);
     const char changed_source[] =
         "void case_sink(void) {}\nvoid suite_sink(void) {}\n"
         "CHECK(before, after) { case_sink(); case_sink(); }\nGROUP(group) { suite_sink(); }\n";
     bool changed = control && pc_source_write(&f, "unit.c", changed_source);
     cbm_incremental_route_t route = CBM_INCREMENTAL_ROUTE_NONE, retry_route = CBM_INCREMENTAL_ROUTE_NONE;
-    int rc = changed ? pc_run(&f, CBM_MODE_FULL, false, CBM_PIPELINE_TEST_FAULT_DEF_MODULES_NULL,
+    int rc = changed ? pc_run(&f, CBM_MODE_FULL, CBM_PIPELINE_TEST_FAULT_DEF_MODULES_NULL,
         NULL, NULL, &route) : -999;
     bool preserved = changed && pc_snapshot_equal(&f, &snapshot) && pc_c_graph(f.db, false);
-    bool recovery = changed && pc_run(&f, CBM_MODE_FULL, false, 0, NULL, NULL, &retry_route) == 0 &&
+    bool recovery = changed && pc_run(&f, CBM_MODE_FULL, 0, NULL, NULL, &retry_route) == 0 &&
         pc_c_graph(f.db, false) && pc_source_hash(f.db, new_hash) && strcmp(old_hash, new_hash) != 0;
     bool cleanup = pc_close(&f, &env);
     ASSERT_TRUE(setup); ASSERT_TRUE(control); ASSERT_TRUE(changed); ASSERT_TRUE(cleanup);
@@ -604,10 +605,10 @@ TEST(pipeline_conventions_spilled_collect_failure_preserves_generation) {
         cbm_setenv("CBM_MEM_SPILL", "1", 1) == 0 && pc_text(getenv("CBM_MEM_SPILL"), "1") &&
         pc_parallel_inputs(&f, CBM_MODE_FAST);
     cbm_incremental_route_t route = CBM_INCREMENTAL_ROUTE_NONE;
-    int rc = changed ? pc_run(&f, CBM_MODE_FAST, false, CBM_PIPELINE_TEST_FAULT_COLLECT_SPILL_NULL,
+    int rc = changed ? pc_run(&f, CBM_MODE_FAST, CBM_PIPELINE_TEST_FAULT_COLLECT_SPILL_NULL,
         NULL, NULL, &route) : -999;
     bool preserved = changed && pc_preserved(&f, &snapshot);
-    bool recovery = changed && pc_run(&f, CBM_MODE_FAST, false, 0, NULL, NULL, NULL) == 0 &&
+    bool recovery = changed && pc_run(&f, CBM_MODE_FAST, 0, NULL, NULL, NULL) == 0 &&
         pc_c_graph(f.db, false);
     if (pin_valid) (void)cbm_result_spill_pin_free_bytes_for_tests(old_pin);
     bool cleanup = pc_close(&f, &env);
