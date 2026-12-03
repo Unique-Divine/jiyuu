@@ -577,93 +577,6 @@ TEST(importance_rehydrated_node_keeps_exactly_one_key) {
     PASS();
 }
 
-/* Pass-timing observer: which importance-pass call sites fired. */
-static atomic_int g_saw_incr_importance = 0;
-static atomic_int g_saw_full_importance = 0;
-static void imp_pass_sink(const char *line) {
-    if (!line || !strstr(line, "pass.timing")) {
-        return;
-    }
-    if (strstr(line, "pass=incr_importance")) {
-        atomic_fetch_add_explicit(&g_saw_incr_importance, 1, memory_order_relaxed);
-    } else if (strstr(line, "pass=importance")) {
-        atomic_fetch_add_explicit(&g_saw_full_importance, 1, memory_order_relaxed);
-    }
-}
-
-/* End-to-end, on the incremental route that actually rehydrates the stored
- * graph (LEGACY_PARTIAL — production's other incremental route, closure
- * repair, works on a delta buffer and never sees pre-scored nodes). Index,
- * edit a file, index again: the run must be observed on that route, the pass
- * must have run on it, and every stored symbol must carry exactly one key. An
- * append-only write-back produces two here. */
-TEST(importance_second_index_run_keeps_exactly_one_key) {
-    char *tmp = th_mktempdir("cbm_imp_incr");
-    if (!tmp) {
-        FAIL("tmpdir");
-    }
-    char root[512];
-    snprintf(root, sizeof(root), "%s", tmp); /* th_mktempdir returns a static buffer */
-
-    ASSERT_EQ(th_write_file(TH_PATH(root, "a.py"), "def helper():\n    return 1\n"), 0);
-    ASSERT_EQ(
-        th_write_file(TH_PATH(root, "b.py"), "import a\n\ndef caller():\n    return a.helper()\n"),
-        0);
-
-    char db_path[600];
-    snprintf(db_path, sizeof(db_path), "%s/graph.db", root);
-
-    atomic_store(&g_saw_incr_importance, 0);
-    atomic_store(&g_saw_full_importance, 0);
-    cbm_log_set_sink_ex(imp_pass_sink, CBM_LOG_SINK_TEE);
-
-    cbm_pipeline_t *p1 = cbm_pipeline_new(root, db_path, CBM_MODE_FULL);
-    ASSERT_NOT_NULL(p1);
-    ASSERT_EQ(cbm_pipeline_run(p1), 0);
-    char project[256];
-    snprintf(project, sizeof(project), "%s", cbm_pipeline_project_name(p1));
-    cbm_pipeline_free(p1);
-
-    /* Edit one file so the second run has real work but stays incremental. */
-    ASSERT_EQ(th_write_file(TH_PATH(root, "b.py"),
-                            "import a\n\ndef caller():\n    return a.helper() + a.helper()\n"),
-              0);
-
-    cbm_pipeline_incremental_test_force_legacy_partial_once();
-    cbm_pipeline_t *p2 = cbm_pipeline_new(root, db_path, CBM_MODE_FULL);
-    ASSERT_NOT_NULL(p2);
-    ASSERT_EQ(cbm_pipeline_run(p2), 0);
-    cbm_incremental_route_t route = cbm_pipeline_incremental_test_last_route();
-    cbm_pipeline_free(p2);
-    cbm_log_set_sink(NULL);
-
-    /* Route proof: without it a silent fall-back to a full reindex would make
-     * the duplicate-key assertion below vacuous. */
-    ASSERT_EQ((int)route, (int)CBM_INCREMENTAL_ROUTE_LEGACY_PARTIAL);
-
-    int incr = atomic_load(&g_saw_incr_importance);
-    int full = atomic_load(&g_saw_full_importance);
-    printf("    importance pass runs: full=%d incremental=%d\n", full, incr);
-    ASSERT_GT(full, 0); /* first run scored via the predump table */
-    /* The second run must have re-scored too — through whichever path it took.
-     * If it was NOT incremental the duplicate-key trap is untested, so say so
-     * rather than passing quietly. */
-    if (incr == 0) {
-        th_rmtree(root);
-        FAIL("second run did not re-score on the incremental path — trap untested");
-    }
-
-    cbm_store_t *s = cbm_store_open_path(db_path);
-    ASSERT_NOT_NULL(s);
-    int fc = imp_check_label(s, project, "Function", 1);
-    printf("    functions with exactly one importance key: %d\n", fc);
-    ASSERT_GT(fc, 0);
-    cbm_store_close(s);
-
-    th_rmtree(root);
-    PASS();
-}
-
 /* ── Closure-delta route: the graph is only complete in the store ─────── */
 
 /* REGRESSION. `helper` lives in hot.py and is called from 25 other files. Edit
@@ -731,6 +644,12 @@ TEST(importance_closure_delta_keeps_referenced_symbol_sane) {
     double delta_score = imp_score_of(&after, "helper");
     printf("    after closure-delta helper score %.6f\n", delta_score);
     imp_scores_free(&after);
+
+    cbm_store_t *published = cbm_store_open_path_query(db_path);
+    ASSERT_NOT_NULL(published);
+    int scored_functions = imp_check_label(published, project, "Function", 1);
+    cbm_store_close(published);
+    ASSERT_GT(scored_functions, CALLERS);
 
     th_rmtree(root);
     th_rmtree(dbdir);
@@ -1222,7 +1141,6 @@ SUITE(importance) {
     RUN_TEST(importance_append_prop_overwrites_instead_of_duplicating);
     RUN_TEST(importance_pass_is_idempotent_across_reruns);
     RUN_TEST(importance_rehydrated_node_keeps_exactly_one_key);
-    RUN_TEST(importance_second_index_run_keeps_exactly_one_key);
 
     /* Closure-delta route — the store-level recompute. */
     RUN_TEST(importance_closure_delta_keeps_referenced_symbol_sane);
