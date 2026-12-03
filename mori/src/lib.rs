@@ -1318,6 +1318,9 @@ mod frozen_driver;
 #[path = "pipeline/full_build_driver.rs"]
 mod full_build_driver;
 #[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/full_coverage.rs"]
+mod full_coverage;
+#[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/githistory_driver.rs"]
 mod githistory_driver;
 #[cfg(feature = "native-engine-abi")]

@@ -42,6 +42,7 @@ enum { CBM_DIR_PERMS = 0755, PL_RING = 4, PL_RING_MASK = 3 };
 #include "foundation/compat.h"
 #include "foundation/compat_thread.h"
 #include "foundation/profile.h"
+#include "foundation/sanitized.h"
 #include "foundation/mem.h"
 #include "foundation/mem_core.h"
 #include "result_spill.h"
@@ -4275,21 +4276,59 @@ int cbm_pipeline_finalize_staged_generation(char *path, const char *destination,
     return finalize_staged_impl(path, destination, cancelled, healthy, NULL);
 }
 
-static int full_coverage_row_count(const cbm_full_coverage_input_t *input) {
-    return input->error_count + input->excluded_count + input->ignored_count +
-           input->unresolved_count;
+static bool full_coverage_capacity(const cbm_full_coverage_input_t *input, size_t *capacity) {
+    const int counts[] = {
+        input->unresolved_count,
+        input->error_count,
+        input->excluded_count,
+        input->ignored_count,
+    };
+    size_t total = 0;
+    for (size_t i = 0; i < sizeof(counts) / sizeof(counts[0]); i++) {
+        if (counts[i] < 0 || (size_t)counts[i] > (size_t)INT_MAX - total) {
+            return false;
+        }
+        total += (size_t)counts[i];
+    }
+    if (total > (size_t)PTRDIFF_MAX / sizeof(cbm_coverage_row_t)) {
+        return false;
+    }
+    *capacity = total;
+    return true;
 }
 
-static void full_coverage_payload(const cbm_full_coverage_input_t *input, cbm_coverage_row_t *rows,
-                                  cbm_full_coverage_result_t *result) {
-    bool available = full_coverage_row_count(input) == 0 || rows != NULL;
+extern void mori_full_coverage_build(const cbm_full_coverage_input_t *input,
+                                     cbm_coverage_row_t *rows, size_t capacity, bool available,
+                                     cbm_full_coverage_result_t *result);
+
+static void full_coverage_build_rust(const cbm_full_coverage_input_t *input,
+                                     cbm_coverage_row_t *rows, size_t capacity, bool available,
+                                     cbm_full_coverage_result_t *result) {
+    mori_full_coverage_build(input, rows, capacity, available, result);
+    CBM_MSAN_WRITTEN(result, sizeof(*result));
+    if (rows && result->count > 0 && (size_t)result->count <= capacity) {
+        CBM_MSAN_WRITTEN(rows, (size_t)result->count * sizeof(*rows));
+    }
+}
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+static CBM_TLS bool full_coverage_use_c;
+
+bool cbm_pipeline_test_full_coverage_use_c(bool reference) {
+    bool previous = full_coverage_use_c;
+    full_coverage_use_c = reference;
+    return previous;
+}
+
+static void full_coverage_build_c(const cbm_full_coverage_input_t *input, cbm_coverage_row_t *rows,
+                                  bool available, cbm_full_coverage_result_t *result) {
     *result = (cbm_full_coverage_result_t){
         .recording_status =
             !available ? "unavailable"
                        : (input->ignored_total > input->ignored_count ? "truncated" : "complete"),
         .unresolved_complete = available && !input->capture_failed,
     };
-    if (!rows) {
+    if (!available || !rows) {
         return;
     }
 
@@ -4315,10 +4354,16 @@ static void full_coverage_payload(const cbm_full_coverage_input_t *input, cbm_co
     result->count = count;
 }
 
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 void cbm_pipeline_test_full_coverage(const cbm_full_coverage_input_t *input,
-                                     cbm_coverage_row_t *rows, cbm_full_coverage_result_t *result) {
-    full_coverage_payload(input, rows, result);
+                                     cbm_coverage_row_t *rows, cbm_full_coverage_result_t *result,
+                                     bool reference) {
+    size_t capacity = 0;
+    bool available = full_coverage_capacity(input, &capacity) && (capacity == 0 || rows != NULL);
+    if (reference) {
+        full_coverage_build_c(input, rows, available, result);
+    } else {
+        full_coverage_build_rust(input, rows, capacity, available, result);
+    }
 }
 #endif
 
@@ -4390,11 +4435,20 @@ static int dump_and_persist_hashes(cbm_pipeline_t *p, const cbm_file_hash_t *bas
         .ignored_count = p->ignored_count,
         .ignored_total = p->ignored_total,
     };
-    int cov_total = full_coverage_row_count(&coverage_input);
-    cbm_coverage_row_t *cov = cov_total > 0 ? malloc((size_t)cov_total * sizeof(*cov)) : NULL;
+    size_t capacity = 0;
+    bool valid = full_coverage_capacity(&coverage_input, &capacity);
+    cbm_coverage_row_t *cov = valid && capacity > 0 ? malloc(capacity * sizeof(*cov)) : NULL;
+    bool available = valid && (capacity == 0 || cov != NULL);
     coverage_input.capture_failed = p->unresolved_capture_failed;
     cbm_full_coverage_result_t coverage;
-    full_coverage_payload(&coverage_input, cov, &coverage);
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    if (cbm_pipeline_test_full_coverage_use_c(false)) {
+        full_coverage_build_c(&coverage_input, cov, available, &coverage);
+    } else
+#endif
+    {
+        full_coverage_build_rust(&coverage_input, cov, capacity, available, &coverage);
+    }
     cbm_pipeline_generation_t generation = {
         .gbuf = p->gbuf,
         .final_db_path = db_path,
