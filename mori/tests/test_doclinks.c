@@ -1703,6 +1703,48 @@ TEST(doclinks_cs_signature) {
     PASS();
 }
 
+TEST(doclinks_cs_successful_signature_work) {
+    const char *const declarations[] = {
+        "",
+        "int a, int b, int c, int d, int e, int f, int g, int h, "
+        "int i, int j, int k, int l, int m, int n, int o, int p, "
+        "int q, int r, int s, int t, int u, int v, int w, int x",
+    };
+    const char *const arguments[] = {
+        "",
+        "int,int,int,int,int,int,int,int,int,int,int,int,"
+        "int,int,int,int,int,int,int,int,int,int,int,int",
+    };
+    uint64_t work[2];
+    for (size_t i = 0; i < sizeof(work) / sizeof(work[0]); i++) {
+        char tmp[] = "/tmp/cbm_dlcs_signature_work_XXXXXX";
+        ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+        th_write_file(TH_PATH(tmp, "Empty.cs"), "");
+        char source[512];
+        int n = snprintf(source, sizeof(source), "public class Target { public void Limit(%s) { } }\n",
+                         declarations[i]);
+        ASSERT_GT(n, 0);
+        ASSERT_LT((size_t)n, sizeof(source));
+        th_write_file(TH_PATH(tmp, "Target.cs"), source);
+        n = snprintf(source, sizeof(source), "/// <see cref=\"Target.Limit(%s)\"/>\npublic class Docs { }\n",
+                     arguments[i]);
+        ASSERT_GT(n, 0);
+        ASSERT_LT((size_t)n, sizeof(source));
+        th_write_file(TH_PATH(tmp, "Docs.cs"), source);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/signature.db", tmp);
+        cbm_doclink_cs_test_work_reset();
+        ASSERT_EQ(dm_index(tmp, db, NULL), 0);
+        work[i] = cbm_doclink_cs_test_work();
+        char props[256];
+        dm_edge(db, "Docs.Docs", "Target.Target.Limit", props, sizeof(props), &n);
+        ASSERT_EQ(n, 1);
+        th_cleanup(tmp);
+    }
+    ASSERT_EQ(work[1], work[0] + 24);
+    PASS();
+}
+
 TEST(doclinks_cs_member_candidates) {
     char tmp[] = "/tmp/cbm_dlcs_members_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
@@ -3174,6 +3216,7 @@ SUITE(doclinks) {
     RUN_TEST(doclinks_cs_reference_binding);
     RUN_TEST(doclinks_cs_reference_path);
     RUN_TEST(doclinks_cs_signature);
+    RUN_TEST(doclinks_cs_successful_signature_work);
     RUN_TEST(doclinks_cs_member_candidates);
     RUN_TEST(doclinks_cs_declaration_targets);
     RUN_TEST(doclinks_cs_lexical_lookup);
