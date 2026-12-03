@@ -63,6 +63,71 @@ fn status(rc: c_int) -> Result<(), c_int> {
     if rc == 0 { Ok(()) } else { Err(rc) }
 }
 
+#[cfg(feature = "native-engine-abi")]
+#[repr(C)]
+struct FinalManifestGate {
+    _opaque: [u8; 0],
+}
+
+#[cfg(feature = "native-engine-abi")]
+type ManifestAction = unsafe extern "C" fn(*mut FinalManifestGate);
+#[cfg(feature = "native-engine-abi")]
+type ManifestCheck = unsafe extern "C" fn(*mut FinalManifestGate) -> bool;
+
+#[cfg(feature = "native-engine-abi")]
+#[repr(C)]
+struct FinalManifestOps {
+    discover_limit: c_int,
+    resource_limit: c_int,
+    abort_preserve: c_int,
+    before_manifest: ManifestAction,
+    build: unsafe extern "C" fn(*mut FinalManifestGate) -> c_int,
+    equal_ordinary: ManifestCheck,
+    equal_frozen: ManifestCheck,
+    mark_frozen_mismatch: ManifestAction,
+    report_build_error: ManifestAction,
+    report_mismatch: ManifestAction,
+    release: ManifestAction,
+}
+
+#[cfg(feature = "native-engine-abi")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_final_manifest_gate(
+    run: *mut FinalManifestGate,
+    frozen: bool,
+    ops: &FinalManifestOps,
+) -> c_int {
+    // SAFETY: Native code lends the gate context for this call. It owns the
+    // manifest and its cleanup. Only a successful build can hand us a
+    // manifest to compare and release on mismatch.
+    unsafe {
+        (ops.before_manifest)(run);
+        let rc = (ops.build)(run);
+        if rc != 0 {
+            (ops.report_build_error)(run);
+            return if rc == ops.discover_limit {
+                ops.resource_limit
+            } else {
+                ops.abort_preserve
+            };
+        }
+        let equal = if frozen {
+            (ops.equal_frozen)(run)
+        } else {
+            (ops.equal_ordinary)(run)
+        };
+        if !equal {
+            if frozen {
+                (ops.mark_frozen_mismatch)(run);
+            }
+            (ops.report_mismatch)(run);
+            (ops.release)(run);
+            return ops.abort_preserve;
+        }
+    }
+    0
+}
+
 #[cfg_attr(feature = "native-engine-abi", unsafe(no_mangle))]
 unsafe extern "C" fn cbm_rust_full_build(
     ctx: *mut FullBuild,

@@ -2257,6 +2257,9 @@ typedef struct {
 
 typedef struct cbm_final_manifest_gate cbm_final_manifest_gate_t;
 typedef struct {
+    int discover_limit;
+    int resource_limit;
+    int abort_preserve;
     void (*before_manifest)(cbm_final_manifest_gate_t *);
     int (*build)(cbm_final_manifest_gate_t *);
     bool (*equal_ordinary)(cbm_final_manifest_gate_t *);
@@ -2269,10 +2272,11 @@ typedef struct {
 
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 typedef void (*cbm_final_manifest_step_fn)(void *, char);
-void cbm_pipeline_test_final_manifest_observe_once(cbm_final_manifest_step_fn observe,
+void cbm_pipeline_test_final_manifest_observe_once(bool reference,
+                                                   cbm_final_manifest_step_fn observe,
                                                    void *userdata);
 int cbm_pipeline_test_final_manifest_gate(cbm_final_manifest_gate_t *run, bool frozen,
-                                          const cbm_final_manifest_gate_ops_t *ops);
+                                          const cbm_final_manifest_gate_ops_t *ops, bool reference);
 
 typedef enum {
     CBM_INCREMENTAL_ROUTE_NONE = 0,
