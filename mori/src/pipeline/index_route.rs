@@ -83,7 +83,7 @@ struct IncrementalEntryOps {
     plan: TryPlan,
     note_route: unsafe extern "C" fn(*mut c_void, Route),
     note_outcome: unsafe extern "C" fn(*mut c_void, Route) -> c_int,
-    classify_absent: Action,
+    classify_absent: Check,
     read_coverage: Check,
     discard_preparation: Action,
     materialize: Action,
@@ -129,9 +129,11 @@ unsafe extern "C" fn mori_run_incremental_entry(
         }
 
         (ops.note_outcome)(entry, route);
-        (ops.classify_absent)(entry);
+        let classification_complete = (ops.classify_absent)(entry);
         (ops.release_hashes)(entry);
-        if !(ops.read_coverage)(entry) {
+        // Publication replaces the whole manifest, so a partial purge would
+        // strand graph rows whose old hash was removed.
+        if !classification_complete || !(ops.read_coverage)(entry) {
             (ops.discard_preparation)(entry);
             return ops.abort_preserve;
         }
@@ -291,7 +293,7 @@ mod tests {
             plan,
             note_route,
             note_outcome,
-            classify_absent: unexpected,
+            classify_absent: acquire,
             read_coverage: acquire,
             discard_preparation: unexpected,
             materialize: unexpected,

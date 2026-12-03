@@ -2226,6 +2226,34 @@ void cbm_pipeline_test_closure_coverage(const cbm_closure_coverage_input_t *inpu
                                         cbm_coverage_row_t *rows, bool rows_available,
                                         cbm_closure_coverage_result_t *result);
 
+typedef enum {
+    CBM_TEST_ABSENT_NO_FAULT = 0,
+    CBM_TEST_ABSENT_INIT_DELETED,
+    CBM_TEST_ABSENT_INIT_SKIPPED,
+    CBM_TEST_ABSENT_GROW_DELETED,
+    CBM_TEST_ABSENT_GROW_SKIPPED,
+    CBM_TEST_ABSENT_COPY_SKIPPED_PATH,
+    CBM_TEST_ABSENT_COPY_SKIPPED_HASH,
+    CBM_TEST_ABSENT_COPY_DELETED_PATH,
+} cbm_test_absent_fault_t;
+
+typedef struct {
+    cbm_test_absent_fault_t fault;
+    int fail_after;
+    int (*probe_error)(void *, const char *);
+    void (*observe_probe)(void *, const char *, int);
+    void *userdata;
+} cbm_test_absent_files_t;
+
+bool cbm_pipeline_test_classify_absent_files(const char *repo_path, cbm_file_info_t *files,
+                                             int file_count, const cbm_file_hash_t *stored,
+                                             int stored_count, const cbm_test_absent_files_t *test,
+                                             char ***out_deleted, int *out_deleted_count,
+                                             cbm_file_hash_t **out_mode_skipped,
+                                             int *out_mode_skipped_count);
+void cbm_pipeline_incremental_test_fail_deleted_copy_once(int fail_after);
+bool cbm_pipeline_incremental_test_deleted_copy_failed(void);
+
 /* Observe staged patch steps before outer cleanup. Lowercase 'a' precedes
  * the native transaction; uppercase 'A' reports its actual result. */
 typedef void (*cbm_pipeline_test_patch_step_fn)(void *userdata, char step, int result,
