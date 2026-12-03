@@ -4050,7 +4050,7 @@ TEST(jlsp_call_walk_regression) {
     PASS();
 }
 
-static bool jlsp_equal_file_def_names(const char **a, const char **b) {
+static bool jlsp_equal_file_def_names(const char *const *a, const char *const *b) {
     if (!a || !b)
         return a == b;
     while (*a && *b) {
@@ -4142,6 +4142,36 @@ static int jlsp_check_synthetic_file_defs(const CBMTypeRegistry *reg, const char
     return 0;
 }
 
+typedef struct {
+    struct {
+        const char *qualified;
+        const char *bases[4];
+    } types[4];
+    const char *method;
+    const char *value_type;
+    bool builtin;
+} JavaExtractedDefRows;
+
+static int jlsp_check_extracted_file_defs(const CBMTypeRegistry *reg,
+                                         const JavaExtractedDefRows *expected) {
+    for (int i = 0; i < reg->type_count; i++) {
+        const CBMRegisteredType *row = &reg->types[i];
+        ASSERT_STR_EQ(expected->types[i].qualified, row->qualified_name);
+        const char *const *bases = expected->types[i].bases;
+        ASSERT(jlsp_equal_file_def_names(bases[0] ? bases : NULL, row->embedded_types));
+    }
+    const CBMRegisteredFunc *method = &reg->funcs[0];
+    ASSERT_STR_EQ(expected->method, method->qualified_name);
+    ASSERT_NOT_NULL(method->signature);
+    ASSERT_EQ(CBM_TYPE_FUNC, method->signature->kind);
+    const CBMType *type = expected->builtin ? cbm_type_builtin(reg->arena, expected->value_type)
+                                           : cbm_type_named(reg->arena, expected->value_type);
+    const CBMType *types[] = {type, NULL};
+    ASSERT(jlsp_equal_file_def_types(types, method->signature->data.func.param_types));
+    ASSERT(jlsp_equal_file_def_types(types, method->signature->data.func.return_types));
+    return 0;
+}
+
 TEST(jlsp_file_defs_regression) {
     const char *child_bases[] = {"Peer<T>", "Exception", "external.Generic<X.Y>", "", "Absent", NULL};
     const char *peer_bases[] = {"java.util.ArrayList<String>", NULL};
@@ -4177,6 +4207,22 @@ TEST(jlsp_file_defs_regression) {
          .parent_class = "fixture.Main.Owner.Child", .signature_param_types = empty,
          .param_types = legacy, .param_names = names},
     };
+    const JavaExtractedDefRows flat = {
+        .types = {{"test.Child", {"test.Base"}}, {"test.Base", {"java.lang.Object"}}},
+        .method = "test.Child.twice",
+        .value_type = "int",
+        .builtin = true,
+    };
+    const JavaExtractedDefRows nested = {
+        .types = {
+            {"test.Outer", {"java.lang.Object"}},
+            {"test.Outer.Contract", {NULL}},
+            {"test.Outer.Child", {"test.Outer.Base", "test.Outer.Contract", "test.Outer.Contract"}},
+            {"test.Outer.Base", {"java.lang.Object"}},
+        },
+        .method = "test.Outer.build",
+        .value_type = "test.Outer.Child",
+    };
     CBMFileResult empty_file = {0};
     CBMFileResult synthetic = {.defs = {.items = defs, .count = sizeof(defs) / sizeof(defs[0])}};
     const struct {
@@ -4187,18 +4233,19 @@ TEST(jlsp_file_defs_regression) {
         bool hand_built;
         int type_count;
         int func_count;
+        const JavaExtractedDefRows *extracted;
     } cases[] = {
-        {NULL, NULL, NULL, false, false, 0, 0},
-        {NULL, "", "", true, false, 0, 0},
+        {NULL, NULL, NULL, false, false, 0, 0, NULL},
+        {NULL, "", "", true, false, 0, 0, NULL},
         {"class Child extends Base { int twice(int x) { return x; } } class Base {}",
-         NULL, NULL, true, false, 2, 1},
+         NULL, NULL, true, false, 2, 1, &flat},
         {"class Outer { interface Contract {} class Child extends Base implements Contract {}"
          " class Base {} Child build(Child arg) { return arg; } }",
-         "fixture.pkg", NULL, false, false, 4, 1},
-        {NULL, NULL, "fixture.Main", true, true, 4, 4},
-        {NULL, "fixture.pkg", "fixture.Main", false, true, 4, 4},
-        {NULL, "", "", true, true, 4, 4},
-        {NULL, NULL, NULL, false, true, 4, 4},
+         "fixture.pkg", NULL, false, false, 4, 1, &nested},
+        {NULL, NULL, "fixture.Main", true, true, 4, 4, NULL},
+        {NULL, "fixture.pkg", "fixture.Main", false, true, 4, 4, NULL},
+        {NULL, "", "", true, true, 4, 4, NULL},
+        {NULL, NULL, NULL, false, true, 4, 4, NULL},
     };
     size_t count = sizeof(cases) / sizeof(cases[0]);
     for (size_t i = 0; i < count; i++) {
@@ -4229,6 +4276,7 @@ TEST(jlsp_file_defs_regression) {
         java_lsp_register_file_defs(&ctx, &reg, result);
         bool failed = reg.type_count != cases[i].type_count ||
                       reg.func_count != cases[i].func_count ||
+                      (cases[i].extracted && jlsp_check_extracted_file_defs(&reg, cases[i].extracted)) ||
                       (cases[i].hand_built &&
                        jlsp_check_synthetic_file_defs(&reg, namespace_qn, module && module[0]));
         if (failed) {
