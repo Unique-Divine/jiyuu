@@ -2676,20 +2676,26 @@ TEST(doclinks_cs_local_memo) {
     char props[256];
     int n;
     const char *classes[] = {"Docs.First", "Docs.Second", "Docs.Third", "Docs.Fourth", "Other.Other"};
+    const int choice_lines[] = {2, 4, 8, 10, 2};
     for (size_t i = 0; i < sizeof(classes) / sizeof(classes[0]); i++) {
         const char *choice = i < 2 ? "Outer.Choice" : "Inner.Choice";
         dm_edge(db, classes[i], choice, props, sizeof(props), &n);
         ASSERT_EQ(n, 1);
         ASSERT_NOT_NULL(strstr(props, "\"count\":1"));
-        if (strcmp(classes[i], "Other.Other") == 0) {
-            ASSERT_NOT_NULL(strstr(props, "\"line\":2,"));
-        }
+        char line_property[32];
+        snprintf(line_property, sizeof(line_property), "\"line\":%d,", choice_lines[i]);
+        ASSERT_NOT_NULL(strstr(props, line_property));
         dm_edge(db, classes[i], "Outer.Tools.Value", props, sizeof(props), &n);
         ASSERT_EQ(n, 1);
     }
     const char *missing = "SELECT COUNT(*) FROM doc_link_unresolved WHERE raw = 'Unknown' "
                           "AND reason = 'missing'";
     ASSERT_EQ(dm_count(db, missing), 3);
+    const char *missing_sites =
+        "WITH expected(path, source_line) AS (VALUES ('Docs.cs', 2), ('Docs.cs', 4), ('Other.cs', 2)) "
+        "SELECT COUNT(*) FROM expected WHERE (SELECT COUNT(*) FROM doc_link_unresolved "
+        "WHERE rel_path = path AND line = source_line AND raw = 'Unknown' AND reason = 'missing') = 1";
+    ASSERT_EQ(dm_count(db, missing_sites), 3);
     th_cleanup(tmp);
     PASS();
 }

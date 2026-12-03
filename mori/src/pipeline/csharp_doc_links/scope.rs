@@ -20,8 +20,14 @@ const MAX_NEST: c_int = 64;
 
 // These layouts match the scope rows in doc_links_cs.c.
 #[repr(C)]
+pub(super) struct AliasId {
+    pub(super) name: *const c_char,
+    pub(super) directive: c_int,
+}
+
+#[repr(C)]
 pub(super) struct UsingIndex {
-    pub(super) aliases: *mut c_void,
+    pub(super) aliases: *mut AliasId,
     pub(super) alias_count: usize,
     namespaces: *mut c_void,
     namespace_count: usize,
