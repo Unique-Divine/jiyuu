@@ -727,8 +727,136 @@ TEST(pipeline_conventions_spilled_collect_failure_preserves_generation) {
     ASSERT_EQ(rc, CBM_PIPELINE_ABORT_PRESERVE_DB); ASSERT_TRUE(preserved); ASSERT_TRUE(recovery); PASS();
 }
 
+typedef struct {
+    int build_status;
+    char steps[9];
+    size_t count;
+} staged_snapshot_trace_t;
+
+static void staged_snapshot_record(cbm_staged_run_t *run, char step) {
+    staged_snapshot_trace_t *trace = (staged_snapshot_trace_t *)run;
+    if (trace->count < sizeof(trace->steps) - 1) {
+        trace->steps[trace->count++] = step;
+    }
+}
+
+static int staged_snapshot_record_builder(cbm_staged_run_t *run, char step) {
+    staged_snapshot_record(run, step);
+    return ((staged_snapshot_trace_t *)run)->build_status;
+}
+
+static int staged_snapshot_record_frozen(cbm_staged_run_t *run) {
+    return staged_snapshot_record_builder(run, 'F');
+}
+
+static int staged_snapshot_record_promoted(cbm_staged_run_t *run) {
+    return staged_snapshot_record_builder(run, 'P');
+}
+
+static int staged_snapshot_record_ordinary(cbm_staged_run_t *run) {
+    return staged_snapshot_record_builder(run, 'O');
+}
+
+static const cbm_staged_snapshot_ops_t staged_snapshot_trace_ops = {
+    .discover_limit = CBM_DISCOVER_LIMIT_EXCEEDED,
+    .resource_limit = CBM_PIPELINE_RESOURCE_LIMIT,
+    .abort_preserve = CBM_PIPELINE_ABORT_PRESERVE_DB,
+    .frozen = staged_snapshot_record_frozen,
+    .promoted = staged_snapshot_record_promoted,
+    .ordinary = staged_snapshot_record_ordinary,
+};
+
+TEST(pipeline_staged_snapshot_builder_and_status_parity) {
+    static const struct {
+        bool frozen;
+        bool promoted;
+        const char *steps;
+    } routes[] = {
+        {false, false, "O"},
+        {false, true, "P"},
+        {true, false, "F"},
+        {true, true, "F"},
+    };
+    static const struct {
+        int raw;
+        int expected;
+    } statuses[] = {
+        {0, 0},
+        {CBM_DISCOVER_LIMIT_EXCEEDED, CBM_PIPELINE_RESOURCE_LIMIT},
+        {CBM_NOT_FOUND, CBM_PIPELINE_ABORT_PRESERVE_DB},
+        {CBM_PIPELINE_ABORT_PRESERVE_DB, CBM_PIPELINE_ABORT_PRESERVE_DB},
+        {19, CBM_PIPELINE_ABORT_PRESERVE_DB},
+    };
+    for (size_t route = 0; route < sizeof(routes) / sizeof(routes[0]); route++) {
+        for (size_t status = 0; status < sizeof(statuses) / sizeof(statuses[0]); status++) {
+            staged_snapshot_trace_t native = {.build_status = statuses[status].raw};
+            staged_snapshot_trace_t rust = {.build_status = statuses[status].raw};
+            int c_rc = cbm_pipeline_test_staged_snapshot_c(
+                (cbm_staged_run_t *)&native, routes[route].frozen, routes[route].promoted,
+                &staged_snapshot_trace_ops);
+            int rust_rc = cbm_rust_staged_snapshot(
+                (cbm_staged_run_t *)&rust, routes[route].frozen, routes[route].promoted,
+                &staged_snapshot_trace_ops);
+            ASSERT_EQ(c_rc, statuses[status].expected);
+            ASSERT_EQ(rust_rc, c_rc);
+            ASSERT_EQ(native.count, 1);
+            ASSERT_EQ(rust.count, native.count);
+            ASSERT_STR_EQ(native.steps, routes[route].steps);
+            ASSERT_STR_EQ(rust.steps, native.steps);
+        }
+    }
+    PASS();
+}
+
+static int staged_snapshot_record_prepare(cbm_staged_run_t *run) {
+    staged_snapshot_record(run, 'A');
+    return 0;
+}
+
+static int staged_snapshot_record_discover(cbm_staged_run_t *run) {
+    staged_snapshot_record(run, 'D');
+    return 0;
+}
+
+static int staged_snapshot_record_snapshot(cbm_staged_run_t *run) {
+    return cbm_rust_staged_snapshot(run, false, true, &staged_snapshot_trace_ops);
+}
+
+static int staged_snapshot_unexpected_later_stage(cbm_staged_run_t *run) {
+    staged_snapshot_record(run, '!');
+    return CBM_NOT_FOUND;
+}
+
+static void staged_snapshot_record_cleanup(cbm_staged_run_t *run) {
+    staged_snapshot_record(run, 'C');
+}
+
+TEST(pipeline_staged_snapshot_failure_stops_run) {
+    static const cbm_staged_run_ops_t ops = {
+        .force_full_reindex = CBM_PIPELINE_FORCE_FULL_REINDEX,
+        .prepare = staged_snapshot_record_prepare,
+        .discover = staged_snapshot_record_discover,
+        .snapshot = staged_snapshot_record_snapshot,
+        .try_incremental = staged_snapshot_unexpected_later_stage,
+        .rediscover = staged_snapshot_unexpected_later_stage,
+        .build_full = staged_snapshot_unexpected_later_stage,
+        .cleanup = staged_snapshot_record_cleanup,
+    };
+    staged_snapshot_trace_t limit = {.build_status = CBM_DISCOVER_LIMIT_EXCEEDED};
+    int rc = cbm_rust_staged_run((cbm_staged_run_t *)&limit, &ops);
+    ASSERT_EQ(rc, CBM_PIPELINE_RESOURCE_LIMIT);
+    ASSERT_STR_EQ(limit.steps, "ADPC");
+    staged_snapshot_trace_t abort = {.build_status = CBM_PIPELINE_ABORT_PRESERVE_DB};
+    rc = cbm_rust_staged_run((cbm_staged_run_t *)&abort, &ops);
+    ASSERT_EQ(rc, CBM_PIPELINE_ABORT_PRESERVE_DB);
+    ASSERT_STR_EQ(abort.steps, "ADPC");
+    PASS();
+}
+
 SUITE(pipeline_conventions) {
     pc_init_status = cbm_init();
+    RUN_TEST(pipeline_staged_snapshot_builder_and_status_parity);
+    RUN_TEST(pipeline_staged_snapshot_failure_stops_run);
     RUN_TEST(pipeline_conventions_serial_roles_qns_and_calls);
     RUN_TEST(pipeline_conventions_parallel_roles_qns_and_calls);
     RUN_TEST(pipeline_conventions_config_only_change_rebuilds_same_source);
