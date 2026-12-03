@@ -42,6 +42,7 @@ enum { CBM_DIR_PERMS = 0755, PL_RING = 4, PL_RING_MASK = 3 };
 #include "foundation/compat.h"
 #include "foundation/compat_thread.h"
 #include "foundation/profile.h"
+#include "foundation/sanitized.h"
 #include "foundation/mem.h"
 #include "foundation/mem_core.h"
 #include "result_spill.h"
@@ -4275,10 +4276,49 @@ int cbm_pipeline_finalize_staged_generation(char *path, const char *destination,
     return finalize_staged_impl(path, destination, cancelled, healthy, NULL);
 }
 
-static bool pipeline_unresolved_capture_complete(const cbm_pipeline_t *p,
-                                                 bool coverage_rows_available) {
-    return coverage_rows_available && !p->unresolved_capture_failed;
+static bool full_coverage_capacity(const cbm_full_coverage_input_t *input, size_t *capacity) {
+    const int counts[] = {
+        input->unresolved_count,
+        input->error_count,
+        input->excluded_count,
+        input->ignored_count,
+    };
+    size_t total = 0;
+    for (size_t i = 0; i < sizeof(counts) / sizeof(counts[0]); i++) {
+        if (counts[i] < 0 || (size_t)counts[i] > (size_t)INT_MAX - total) {
+            return false;
+        }
+        total += (size_t)counts[i];
+    }
+    if (total > (size_t)PTRDIFF_MAX / sizeof(cbm_coverage_row_t)) {
+        return false;
+    }
+    *capacity = total;
+    return true;
 }
+
+extern void mori_full_coverage_build(const cbm_full_coverage_input_t *input,
+                                     cbm_coverage_row_t *rows, size_t capacity, bool available,
+                                     cbm_full_coverage_result_t *result);
+
+static void full_coverage_build_rust(const cbm_full_coverage_input_t *input,
+                                     cbm_coverage_row_t *rows, size_t capacity, bool available,
+                                     cbm_full_coverage_result_t *result) {
+    mori_full_coverage_build(input, rows, capacity, available, result);
+    CBM_MSAN_WRITTEN(result, sizeof(*result));
+    if (rows && result->count > 0 && (size_t)result->count <= capacity) {
+        CBM_MSAN_WRITTEN(rows, (size_t)result->count * sizeof(*rows));
+    }
+}
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+void cbm_pipeline_test_full_coverage(const cbm_full_coverage_input_t *input,
+                                     cbm_coverage_row_t *rows, cbm_full_coverage_result_t *result) {
+    size_t capacity = 0;
+    bool available = full_coverage_capacity(input, &capacity) && (capacity == 0 || rows != NULL);
+    full_coverage_build_rust(input, rows, capacity, available, result);
+}
+#endif
 
 /* Dump graph to SQLite and persist file hashes for incremental indexing. */
 static int dump_and_persist_hashes(cbm_pipeline_t *p, const cbm_file_hash_t *baseline_manifest,
@@ -4337,35 +4377,24 @@ static int dump_and_persist_hashes(cbm_pipeline_t *p, const cbm_file_hash_t *bas
         return CBM_PIPELINE_ABORT_PRESERVE_DB;
     }
 
-    int cov_total =
-        p->file_errors_count + p->excluded_count + p->ignored_count + p->unresolved_count;
-    cbm_coverage_row_t *cov = NULL;
-    int cov_count = 0;
-    bool coverage_rows_available = cov_total == 0;
-    if (cov_total > 0) {
-        cov = malloc((size_t)cov_total * sizeof(*cov));
-        if (cov) {
-            coverage_rows_available = true;
-            for (int i = 0; i < p->unresolved_count; i++) {
-                cov[cov_count++] = p->unresolved_rows[i];
-            }
-            for (int i = 0; i < p->file_errors_count; i++) {
-                cov[cov_count++] = (cbm_coverage_row_t){.rel_path = p->file_errors[i].path,
-                                                        .kind = p->file_errors[i].phase,
-                                                        .detail = p->file_errors[i].reason};
-            }
-            for (int i = 0; i < p->excluded_count; i++) {
-                cov[cov_count++] = (cbm_coverage_row_t){.rel_path = p->excluded_dirs[i],
-                                                        .kind = "not_indexed_dir",
-                                                        .detail = "excluded subtree"};
-            }
-            for (int i = 0; i < p->ignored_count; i++) {
-                cov[cov_count++] = (cbm_coverage_row_t){.rel_path = p->ignored_files[i].rel_path,
-                                                        .kind = "not_indexed_file",
-                                                        .detail = p->ignored_files[i].reason};
-            }
-        }
-    }
+    cbm_full_coverage_input_t coverage_input = {
+        .unresolved = p->unresolved_rows,
+        .unresolved_count = p->unresolved_count,
+        .errors = p->file_errors,
+        .error_count = p->file_errors_count,
+        .excluded = p->excluded_dirs,
+        .excluded_count = p->excluded_count,
+        .ignored = p->ignored_files,
+        .ignored_count = p->ignored_count,
+        .ignored_total = p->ignored_total,
+    };
+    size_t capacity = 0;
+    bool valid = full_coverage_capacity(&coverage_input, &capacity);
+    cbm_coverage_row_t *cov = valid && capacity > 0 ? malloc(capacity * sizeof(*cov)) : NULL;
+    bool available = valid && (capacity == 0 || cov != NULL);
+    coverage_input.capture_failed = p->unresolved_capture_failed;
+    cbm_full_coverage_result_t coverage;
+    full_coverage_build_rust(&coverage_input, cov, capacity, available, &coverage);
     cbm_pipeline_generation_t generation = {
         .gbuf = p->gbuf,
         .final_db_path = db_path,
@@ -4374,20 +4403,16 @@ static int dump_and_persist_hashes(cbm_pipeline_t *p, const cbm_file_hash_t *bas
         .manifest = manifest,
         .manifest_count = manifest_count,
         .coverage = cov,
-        .coverage_count = cov_count,
+        .coverage_count = coverage.count,
         .coverage_meta =
             {
                 .index_mode = pipeline_mode_name(p->mode),
-                .recording_status =
-                    !coverage_rows_available
-                        ? "unavailable"
-                        : (p->ignored_total > p->ignored_count ? "truncated" : "complete"),
+                .recording_status = coverage.recording_status,
                 .ignored_files_stored = p->ignored_count,
                 .ignored_files_total = p->ignored_total,
                 .coverage_version = CBM_SEMANTIC_INDEX_VERSION,
                 .hash_records_complete = true,
-                .unresolved_calls_complete =
-                    pipeline_unresolved_capture_complete(p, coverage_rows_available),
+                .unresolved_calls_complete = coverage.unresolved_complete,
                 .indexed_checkout_sha = p->git_ctx.head_sha,
             },
         .surface_rows = p->surface_rows,
