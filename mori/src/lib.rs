@@ -393,6 +393,10 @@ mod go_resolver_bridge;
 mod go_eval;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/type_compare.rs"]
+mod type_compare;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/go_identity.rs"]
 mod go_identity;
 
