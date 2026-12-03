@@ -1184,6 +1184,10 @@ mod c_call_carriers;
 mod c_file_bodies;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/c_entry_driver.rs"]
+mod c_entry_driver;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/c_class_functions.rs"]
 mod c_class_functions;
 
@@ -1291,6 +1295,9 @@ mod leiden;
 mod store_digest;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/closure_execute.rs"]
+mod closure_execute;
+#[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/closure_publish.rs"]
 mod closure_publish;
 #[cfg(feature = "native-engine-abi")]
@@ -1311,6 +1318,9 @@ mod index_route;
 #[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/parallel_driver.rs"]
 mod parallel_driver;
+#[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/resolver_driver.rs"]
+mod resolver_driver;
 #[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/sequential_driver.rs"]
 mod sequential_driver;
