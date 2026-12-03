@@ -25,7 +25,7 @@ pub(crate) const TYPE_CHANNEL: u32 = 5;
 pub(crate) const TYPE_FUNC: u32 = 6;
 const TYPE_INTERFACE: u32 = 7;
 pub(crate) const TYPE_BUILTIN: u32 = 9;
-const TYPE_TUPLE: u32 = 10;
+pub(crate) const TYPE_TUPLE: u32 = 10;
 pub(crate) const TYPE_PARAM: u32 = 11;
 pub(crate) const TYPE_REFERENCE: u32 = 12;
 pub(crate) const TYPE_RVALUE_REF: u32 = 13;
@@ -63,7 +63,7 @@ pub(crate) union Data {
     pub(crate) alias: Alias,
     pub(crate) members: Tuple,
     pub(crate) literal: Literal,
-    pub(crate) callable: Callable,
+    pub(crate) callable: CallableType,
     pub(crate) ts_literal: TsLiteral,
     pub(crate) indexed: Indexed,
     pub(crate) conditional: Conditional,
@@ -99,7 +99,7 @@ pub(crate) struct Literal {
 
 #[derive(Clone, Copy)]
 #[repr(C)]
-pub(crate) struct Callable {
+pub(crate) struct CallableType {
     pub(crate) params: TypeList,
     pub(crate) returns: Type,
     pub(crate) count: c_int,
