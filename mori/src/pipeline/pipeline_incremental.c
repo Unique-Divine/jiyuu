@@ -3567,11 +3567,6 @@ static bool incremental_retained_capture_complete(cbm_store_t *store, const char
     return complete;
 }
 
-static bool incremental_capture_complete(bool rows_available, bool run_complete,
-                                         bool retained_complete) {
-    return rows_available && run_complete && retained_complete;
-}
-
 typedef struct {
     const char *const *purge_paths;
     int purge_count;
@@ -4608,63 +4603,71 @@ static bool closure_execute_patch(closure_run_t *run) {
     return mori_closure_patch(run, &ops);
 }
 
+extern void mori_closure_coverage_build(const cbm_closure_coverage_input_t *input,
+                                        cbm_coverage_row_t *rows, size_t capacity,
+                                        bool rows_available, cbm_closure_coverage_result_t *result);
+
+static void closure_coverage_build_rust(const cbm_closure_coverage_input_t *input,
+                                        cbm_coverage_row_t *rows, size_t capacity,
+                                        bool rows_available,
+                                        cbm_closure_coverage_result_t *result) {
+    mori_closure_coverage_build(input, rows, capacity, rows_available, result);
+    CBM_MSAN_WRITTEN(result, sizeof(*result));
+    if (rows && result->count > 0 && (size_t)result->count <= capacity) {
+        CBM_MSAN_WRITTEN(rows, (size_t)result->count * sizeof(*rows));
+    }
+}
+
+static bool closure_coverage_capacity(const cbm_closure_coverage_input_t *input, size_t *capacity) {
+    const int counts[] = {
+        input->old_count,      input->error_count,   input->unresolved_count,
+        input->excluded_count, input->ignored_count,
+    };
+    size_t total = 0;
+    for (size_t i = 0; i < sizeof(counts) / sizeof(counts[0]); i++) {
+        if (counts[i] < 0 || (size_t)counts[i] > (size_t)INT_MAX - total) {
+            return false;
+        }
+        total += (size_t)counts[i];
+    }
+    if (total > (size_t)PTRDIFF_MAX / sizeof(cbm_coverage_row_t)) {
+        return false;
+    }
+    *capacity = total;
+    return true;
+}
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+void cbm_pipeline_test_closure_coverage(const cbm_closure_coverage_input_t *input,
+                                        cbm_coverage_row_t *rows, bool rows_available,
+                                        cbm_closure_coverage_result_t *result) {
+    size_t capacity = 0;
+    bool valid = closure_coverage_capacity(input, &capacity);
+    closure_coverage_build_rust(input, rows, capacity, valid && rows_available, result);
+}
+#endif
+
 static int closure_execute_publish(closure_run_t *run) {
-    int cov_n = 0;
-    /* Coverage: previous failure rows for files not re-extracted + this
-     * run's fresh entries — same merge the legacy tail performs. */
-    cbm_file_error_t *run_errs = NULL;
-    int run_err_count = 0;
-    cbm_pipeline_get_file_errors(run->pipeline, &run_errs, &run_err_count);
-    char **run_excluded = NULL;
-    int run_excluded_count = 0;
-    cbm_pipeline_get_excluded(run->pipeline, &run_excluded, &run_excluded_count);
-    cbm_ignored_file_t *run_ignored = NULL;
-    int run_ignored_count = 0;
-    int run_ignored_total = 0;
-    cbm_pipeline_get_ignored(run->pipeline, &run_ignored, &run_ignored_count, &run_ignored_total);
-    cbm_coverage_row_t *run_unresolved = NULL;
-    int run_unresolved_count = 0;
-    bool unresolved_complete = false;
-    cbm_pipeline_get_unresolved_calls(run->pipeline, &run_unresolved, &run_unresolved_count,
-                                      &unresolved_complete);
-    int cov_cap = run->old_cov_count + run_err_count + run_excluded_count + run_ignored_count +
-                  run_unresolved_count;
-    bool coverage_rows_available = cov_cap == 0;
-    if (cov_cap > 0) {
-        run->cov = (cbm_coverage_row_t *)malloc((size_t)cov_cap * sizeof(*run->cov));
-        coverage_rows_available = run->cov != NULL;
+    cbm_closure_coverage_input_t coverage = {
+        .stale = run->stale_surface_set,
+        .old_rows = run->old_cov,
+        .old_count = run->old_cov_count,
+        .retained_complete = run->retained_unresolved_complete,
+    };
+    cbm_pipeline_get_file_errors(run->pipeline, &coverage.errors, &coverage.error_count);
+    cbm_pipeline_get_excluded(run->pipeline, &coverage.excluded, &coverage.excluded_count);
+    cbm_pipeline_get_ignored(run->pipeline, &coverage.ignored, &coverage.ignored_count,
+                             &coverage.ignored_total);
+    cbm_pipeline_get_unresolved_calls(run->pipeline, &coverage.unresolved,
+                                      &coverage.unresolved_count, &coverage.current_complete);
+    size_t capacity = 0;
+    bool valid = closure_coverage_capacity(&coverage, &capacity);
+    if (valid && capacity > 0) {
+        run->cov = malloc(capacity * sizeof(*run->cov));
     }
-    if (run->cov) {
-        for (int i = 0; i < run->old_cov_count; i++) {
-            bool by_design =
-                run->old_cov[i].kind && strncmp(run->old_cov[i].kind, "not_indexed", 11) == 0;
-            if (!by_design && run->old_cov[i].rel_path &&
-                !cbm_ht_get(run->stale_surface_set, run->old_cov[i].rel_path)) {
-                run->cov[cov_n++] = run->old_cov[i];
-            }
-        }
-        for (int i = 0; i < run_err_count; i++) {
-            run->cov[cov_n].rel_path = run_errs[i].path;
-            run->cov[cov_n].kind = run_errs[i].phase;
-            run->cov[cov_n].detail = run_errs[i].reason;
-            cov_n++;
-        }
-        for (int i = 0; i < run_unresolved_count; i++) {
-            run->cov[cov_n++] = run_unresolved[i];
-        }
-        for (int i = 0; i < run_excluded_count; i++) {
-            run->cov[cov_n].rel_path = run_excluded[i];
-            run->cov[cov_n].kind = "not_indexed_dir";
-            run->cov[cov_n].detail = "excluded subtree";
-            cov_n++;
-        }
-        for (int i = 0; i < run_ignored_count; i++) {
-            run->cov[cov_n].rel_path = run_ignored[i].rel_path;
-            run->cov[cov_n].kind = "not_indexed_file";
-            run->cov[cov_n].detail = run_ignored[i].reason;
-            cov_n++;
-        }
-    }
+    bool available = valid && (capacity == 0 || run->cov != NULL);
+    cbm_closure_coverage_result_t payload;
+    closure_coverage_build_rust(&coverage, run->cov, capacity, available, &payload);
 
     cbm_pipeline_generation_t generation = {
         .gbuf = NULL,
@@ -4672,21 +4675,16 @@ static int closure_execute_publish(closure_run_t *run) {
         .project = run->project,
         .cancelled = cbm_pipeline_cancelled_ptr(run->pipeline),
         .coverage = run->cov,
-        .coverage_count = cov_n,
+        .coverage_count = payload.count,
         .coverage_meta =
             {
                 .index_mode = incr_mode_name(cbm_pipeline_get_mode(run->pipeline)),
-                .recording_status =
-                    !coverage_rows_available
-                        ? "unavailable"
-                        : (run_ignored_total > run_ignored_count ? "truncated" : "complete"),
-                .ignored_files_stored = run_ignored_count,
-                .ignored_files_total = run_ignored_total,
+                .recording_status = payload.recording_status,
+                .ignored_files_stored = coverage.ignored_count,
+                .ignored_files_total = coverage.ignored_total,
                 .coverage_version = CBM_SEMANTIC_INDEX_VERSION,
                 .hash_records_complete = true,
-                .unresolved_calls_complete =
-                    incremental_capture_complete(coverage_rows_available, unresolved_complete,
-                                                 run->retained_unresolved_complete),
+                .unresolved_calls_complete = payload.unresolved_complete,
                 .indexed_checkout_sha = cbm_pipeline_indexed_checkout_sha(run->pipeline),
             },
         .surface_rows = NULL,

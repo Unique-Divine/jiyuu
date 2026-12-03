@@ -1303,6 +1303,9 @@ mod leiden;
 mod store_digest;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/closure_coverage.rs"]
+mod closure_coverage;
+#[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/closure_execute.rs"]
 mod closure_execute;
 #[cfg(feature = "native-engine-abi")]

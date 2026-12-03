@@ -2159,6 +2159,29 @@ void cbm_pipeline_lsp_reference_lookup_test_reset(void);
 uint64_t cbm_pipeline_lsp_reference_lookup_test_rows_examined(void);
 #endif
 
+typedef struct {
+    const CBMHashTable *stale;
+    cbm_coverage_row_t *old_rows;
+    int old_count;
+    cbm_file_error_t *errors;
+    int error_count;
+    cbm_coverage_row_t *unresolved;
+    int unresolved_count;
+    char **excluded;
+    int excluded_count;
+    cbm_ignored_file_t *ignored;
+    int ignored_count;
+    int ignored_total;
+    bool current_complete;
+    bool retained_complete;
+} cbm_closure_coverage_input_t;
+
+typedef struct {
+    const char *recording_status;
+    int count;
+    bool unresolved_complete;
+} cbm_closure_coverage_result_t;
+
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 typedef enum {
     CBM_INCREMENTAL_ROUTE_NONE = 0,
@@ -2197,6 +2220,11 @@ void cbm_pipeline_incremental_test_after_stage_created_once(cbm_pipeline_test_ho
                                                             void *userdata);
 cbm_incremental_route_t cbm_pipeline_incremental_test_last_route(void);
 void cbm_pipeline_incremental_test_reset_faults(void);
+
+/* Build the ordered payload before the store can coalesce or sort it. */
+void cbm_pipeline_test_closure_coverage(const cbm_closure_coverage_input_t *input,
+                                        cbm_coverage_row_t *rows, bool rows_available,
+                                        cbm_closure_coverage_result_t *result);
 
 /* Observe staged patch steps before outer cleanup. Lowercase 'a' precedes
  * the native transaction; uppercase 'A' reports its actual result. */
