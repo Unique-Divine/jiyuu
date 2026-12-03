@@ -248,6 +248,25 @@ bool cbm_pipeline_frozen_manifests_equal(cbm_pipeline_t *p, const cbm_file_hash_
                                          int left_count, const cbm_file_hash_t *right,
                                          int right_count);
 
+typedef struct {
+    int (*failure)(const void *);
+    bool (*cancelled)(const void *);
+    unsigned (*diagnostic_flags)(const void *);
+} cbm_frozen_outcome_ops_t;
+
+typedef struct {
+    int (*build)(void *);
+    bool (*equal)(void *);
+    void (*release)(void *);
+    bool (*cancelled)(const void *);
+} cbm_frozen_reconcile_ops_t;
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+int cbm_pipeline_test_frozen_stage_outcome(const void *run, int rc,
+                                           const cbm_frozen_outcome_ops_t *ops);
+int cbm_pipeline_test_frozen_reconcile(void *run, const cbm_frozen_reconcile_ops_t *ops);
+#endif
+
 /* Freeze Swift declaration/extension ownership after all definitions are registered. */
 void cbm_registry_build_swift_owners(cbm_registry_t *registry, const cbm_gbuf_t *graph,
                                      const char *repo_path, char **excluded_dirs,
