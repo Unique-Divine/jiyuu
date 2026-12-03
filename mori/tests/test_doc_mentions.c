@@ -10001,10 +10001,19 @@ static bool dm_index_wide_then_small_files(void) {
     for (int i = 0; i < DM_SMALL_FILES; i++) {
         char rel[64];
         char text[256];
+        char resolved_doc[76];
+        const char *doc = "";
+        if (i == 0) {
+            doc = "    /// <summary><see cref=\"Nowhere\"/></summary>\n";
+        } else if (i == 1) {
+            snprintf(resolved_doc, sizeof(resolved_doc),
+                     "    /// <summary><see cref=\"C%03d\"/></summary>\n", DM_SMALL_FILES - 1);
+            doc = resolved_doc;
+        }
         snprintf(rel, sizeof(rel), "b/S%03d.cs", i);
         snprintf(text, sizeof(text),
                  "namespace Small\n{\n%s    public class C%03d { public int x; }\n}\n",
-                 i == 0 ? "    /// <summary><see cref=\"Nowhere\"/></summary>\n" : "", i);
+                 doc, i);
         th_write_file(TH_PATH(tmp, rel), text);
     }
     char db[512];
@@ -10013,13 +10022,20 @@ static bool dm_index_wide_then_small_files(void) {
     int rows = dm_count(db, "SELECT COUNT(*) FROM doc_link_unresolved");
     int fields = dm_count(db, "SELECT COUNT(*) FROM nodes WHERE label = 'Field' AND "
                               "file_path = 'a/Big.cs'");
+    char mentions_sql[512];
+    snprintf(mentions_sql, sizeof(mentions_sql),
+             "SELECT COUNT(*) FROM edges e JOIN nodes s ON s.id = e.source_id "
+             "JOIN nodes t ON t.id = e.target_id WHERE e.type = 'MENTIONS' "
+             "AND s.file_path = 'b/S001.cs' AND t.file_path = 'b/S%03d.cs' AND t.name = 'C%03d'",
+             DM_SMALL_FILES - 1, DM_SMALL_FILES - 1);
+    int mentions = dm_count(db, mentions_sql);
     if (fields != DM_BIG_MEMBERS) {
         printf("  wide-file fixture: a/Big.cs reached the index with %d of %d fields\n", fields,
                (int)DM_BIG_MEMBERS);
     }
     dm_unlink_db(db);
     th_rmtree(tmp);
-    return indexed && rows == 1 && fields == DM_BIG_MEMBERS;
+    return indexed && rows == 1 && fields == DM_BIG_MEMBERS && mentions == 1;
 }
 
 TEST(doc_mentions_cs_wide_then_small_files) {

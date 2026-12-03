@@ -2542,11 +2542,12 @@ TEST(doclinks_cs_scope_transaction) {
     ASSERT_GT(cbm_gbuf_upsert_node(graph, "Class", "Restored", "p.c.Repair.Restored",
                                   paths[2], 2, 2, NULL), 0);
     const cbm_pipeline_ctx_t ctx = {.project_name = "p"};
+    enum { BAD_SCOPE_ROW = 2 };
     cbm_doclink_file_t files[] = {
-        {.rel_path = paths[0], .scope = results[0]->doc_scope, .run_file = 0},
-        {.rel_path = paths[1], .scope = bad_scope, .run_file = 1},
-        {.rel_path = paths[2], .scope = results[2]->doc_scope, .run_file = 2},
         {.rel_path = "Docs.cs", .run_file = 3},
+        {.rel_path = paths[0], .scope = results[0]->doc_scope, .run_file = 0},
+        [BAD_SCOPE_ROW] = {.rel_path = paths[1], .scope = bad_scope, .run_file = 1},
+        {.rel_path = paths[2], .scope = results[2]->doc_scope, .run_file = 2},
         {.rel_path = "tests/Bad.cs", .scope = "cs1\n!\trejected\nQ\tHeldOnlyByTests\n",
          .run_file = 4},
         {.rel_path = "tests/Docs.cs", .run_file = 5},
@@ -2590,7 +2591,7 @@ TEST(doclinks_cs_scope_transaction) {
         }
     }
     resolver->destroy(index);
-    files[1].run_file = -1;
+    files[BAD_SCOPE_ROW].run_file = -1;
     ASSERT_NULL(resolver->build(&in));
     cbm_gbuf_free(graph);
     for (size_t i = 0; i < sizeof(results) / sizeof(results[0]); i++) {
@@ -3003,8 +3004,8 @@ TEST(doclinks_cs_link_dispatch) {
     ASSERT_NOT_NULL(target);
     const cbm_pipeline_ctx_t ctx = {.project_name = "p"};
     const cbm_doclink_file_t files[] = {
-        {.rel_path = path, .scope = source->doc_scope, .run_file = 0},
         {.rel_path = "Empty.cs", .run_file = 1},
+        {.rel_path = path, .scope = source->doc_scope, .run_file = 0},
     };
     const cbm_doclink_build_in_t in = {
         .ctx = &ctx, .graph = graph, .files = files, .file_count = 2, .run_file_count = 3,
