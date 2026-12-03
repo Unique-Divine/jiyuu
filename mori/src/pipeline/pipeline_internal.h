@@ -2270,13 +2270,13 @@ typedef struct {
     void (*release)(cbm_final_manifest_gate_t *);
 } cbm_final_manifest_gate_ops_t;
 
+int mori_final_manifest_gate(cbm_final_manifest_gate_t *run, bool frozen,
+                             const cbm_final_manifest_gate_ops_t *ops);
+
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 typedef void (*cbm_final_manifest_step_fn)(void *, char);
-void cbm_pipeline_test_final_manifest_observe_once(bool reference,
-                                                   cbm_final_manifest_step_fn observe,
+void cbm_pipeline_test_final_manifest_observe_once(cbm_final_manifest_step_fn observe,
                                                    void *userdata);
-int cbm_pipeline_test_final_manifest_gate(cbm_final_manifest_gate_t *run, bool frozen,
-                                          const cbm_final_manifest_gate_ops_t *ops, bool reference);
 
 typedef enum {
     CBM_INCREMENTAL_ROUTE_NONE = 0,

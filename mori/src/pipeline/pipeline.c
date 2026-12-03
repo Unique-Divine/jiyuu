@@ -4324,15 +4324,13 @@ void cbm_pipeline_test_full_coverage(const cbm_full_coverage_input_t *input,
 typedef struct {
     cbm_final_manifest_step_fn observe;
     void *userdata;
-    bool reference;
 } final_manifest_observer_t;
 
 static CBM_TLS final_manifest_observer_t final_manifest_next_observer;
 
-void cbm_pipeline_test_final_manifest_observe_once(bool reference,
-                                                   cbm_final_manifest_step_fn observe,
+void cbm_pipeline_test_final_manifest_observe_once(cbm_final_manifest_step_fn observe,
                                                    void *userdata) {
-    final_manifest_next_observer = (final_manifest_observer_t){observe, userdata, reference};
+    final_manifest_next_observer = (final_manifest_observer_t){observe, userdata};
 }
 #endif
 
@@ -4402,38 +4400,6 @@ static void final_manifest_release(cbm_final_manifest_gate_t *run) {
     final_manifest_observe(run, 'R');
 }
 
-extern int mori_final_manifest_gate(cbm_final_manifest_gate_t *run, bool frozen,
-                                    const cbm_final_manifest_gate_ops_t *ops);
-
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
-static int final_manifest_gate_c(cbm_final_manifest_gate_t *run, bool frozen,
-                                 const cbm_final_manifest_gate_ops_t *ops) {
-    ops->before_manifest(run);
-    int rc = ops->build(run);
-    if (rc != 0) {
-        ops->report_build_error(run);
-        return rc == ops->discover_limit ? ops->resource_limit : ops->abort_preserve;
-    }
-    bool equal = frozen ? ops->equal_frozen(run) : ops->equal_ordinary(run);
-    if (!equal) {
-        if (frozen) {
-            ops->mark_frozen_mismatch(run);
-        }
-        ops->report_mismatch(run);
-        ops->release(run);
-        return ops->abort_preserve;
-    }
-    return 0;
-}
-
-int cbm_pipeline_test_final_manifest_gate(cbm_final_manifest_gate_t *run, bool frozen,
-                                          const cbm_final_manifest_gate_ops_t *ops,
-                                          bool reference) {
-    return reference ? final_manifest_gate_c(run, frozen, ops)
-                     : mori_final_manifest_gate(run, frozen, ops);
-}
-#endif
-
 /* Dump graph to SQLite and persist file hashes for incremental indexing. */
 static int dump_and_persist_hashes(cbm_pipeline_t *p, const cbm_file_hash_t *baseline_manifest,
                                    int baseline_count, struct timespec *t) {
@@ -4477,19 +4443,11 @@ static int dump_and_persist_hashes(cbm_pipeline_t *p, const cbm_file_hash_t *bas
         .baseline = baseline_manifest,
         .baseline_count = baseline_count,
     };
-    int gate_rc;
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
     gate.test = final_manifest_next_observer;
     final_manifest_next_observer = (final_manifest_observer_t){0};
-    if (gate.test.reference) {
-        final_manifest_observe(&gate, 'C');
-        gate_rc = final_manifest_gate_c(&gate, p->frozen != NULL, &manifest_ops);
-    } else
 #endif
-    {
-        final_manifest_observe(&gate, 'U');
-        gate_rc = mori_final_manifest_gate(&gate, p->frozen != NULL, &manifest_ops);
-    }
+    int gate_rc = mori_final_manifest_gate(&gate, p->frozen != NULL, &manifest_ops);
     if (gate_rc != 0) {
         free(db_dir);
         free(db_path);
