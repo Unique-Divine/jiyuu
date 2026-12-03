@@ -975,128 +975,259 @@ int cbm_pipeline_build_fresh_semantic_manifest(cbm_pipeline_t *p, const char *pr
  * deleted should be classified as deleted from the indexer's perspective
  * because the indexer follows symlinks during discovery — a stale symlink
  * has no source to parse. */
-static int find_deleted_files(const char *repo_path, cbm_file_info_t *files, int file_count,
-                              cbm_file_hash_t *stored, int stored_count, char ***out_deleted,
-                              cbm_file_hash_t **out_mode_skipped, int *out_mode_skipped_count) {
+typedef struct {
+    const char *repo_path;
+    cbm_file_info_t *files;
+    int file_count;
+    const cbm_file_hash_t *stored;
+    int stored_count;
+    CBMHashTable *current;
+    char **deleted;
+    int del_count;
+    int del_cap;
+    cbm_file_hash_t *mode_skipped;
+    int ms_count;
+    int ms_cap;
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    const cbm_test_absent_files_t *test;
+    int test_allocations;
+#endif
+} absent_files_t;
+
+static bool absent_files_prepare(absent_files_t *run) {
+    if (!run->repo_path) {
+        cbm_log_error("incremental.err", "msg", "find_deleted_files_null_repo_path");
+        return false;
+    }
+
+    run->current = cbm_ht_create((size_t)run->file_count * PAIR_LEN);
+    for (int i = 0; i < run->file_count; i++) {
+        cbm_ht_set(run->current, run->files[i].rel_path, &run->files[i]);
+    }
+
+    run->del_cap = CBM_SZ_64;
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    if (!run->test || run->test->fault != CBM_TEST_ABSENT_INIT_DELETED)
+#endif
+    {
+        run->deleted = malloc((size_t)run->del_cap * sizeof(*run->deleted));
+    }
+    if (!run->deleted) {
+        cbm_log_error("incremental.err", "msg", "find_deleted_files_oom");
+        cbm_ht_free(run->current);
+        return false;
+    }
+
+    run->ms_cap = CBM_SZ_64;
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    if (!run->test || run->test->fault != CBM_TEST_ABSENT_INIT_SKIPPED)
+#endif
+    {
+        run->mode_skipped = malloc((size_t)run->ms_cap * sizeof(*run->mode_skipped));
+    }
+    if (!run->mode_skipped) {
+        cbm_log_error("incremental.err", "msg", "find_deleted_files_oom_ms");
+        free(run->deleted);
+        cbm_ht_free(run->current);
+        return false;
+    }
+    return true;
+}
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+static bool absent_files_fail_allocation(absent_files_t *run, cbm_test_absent_fault_t phase) {
+    return run->test && run->test->fault == phase &&
+           run->test_allocations++ == run->test->fail_after;
+}
+#endif
+
+static bool absent_files_virtual(const absent_files_t *run, int index) {
+    return semantic_manifest_is_virtual_path(run->stored[index].rel_path);
+}
+
+static bool absent_files_discovered(const absent_files_t *run, int index) {
+    return cbm_ht_get(run->current, run->stored[index].rel_path) != NULL;
+}
+
+static int absent_files_probe(const absent_files_t *run, int index) {
+    const char *rel_path = run->stored[index].rel_path;
+    char abs_path[CBM_SZ_4K];
+    int n = snprintf(abs_path, sizeof(abs_path), "%s/%s", run->repo_path, rel_path);
+    if (n < 0 || n >= (int)sizeof(abs_path)) {
+        cbm_log_warn("incremental.path_truncated", "rel_path", rel_path);
+        return 0;
+    }
+
+    int error = 0;
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    if (run->test && run->test->probe_error) {
+        error = run->test->probe_error(run->test->userdata, rel_path);
+    }
+#endif
+    if (!error) {
+        struct stat st;
+        if (stat(abs_path, &st) != 0) {
+            error = errno;
+        }
+    }
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    if (run->test && run->test->observe_probe) {
+        run->test->observe_probe(run->test->userdata, rel_path, error);
+    }
+#endif
+    return error;
+}
+
+static void absent_files_warn_uncertain(const absent_files_t *run, int index, int error) {
+    cbm_log_warn("incremental.stat_uncertain", "rel_path", run->stored[index].rel_path, "errno",
+                 itoa_buf(error));
+}
+
+static bool absent_files_push_skipped(absent_files_t *run, int index) {
+    const cbm_file_hash_t *stored = &run->stored[index];
+    if (run->ms_count >= run->ms_cap) {
+        run->ms_cap *= PAIR_LEN;
+        cbm_file_hash_t *tmp = NULL;
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+        if (!absent_files_fail_allocation(run, CBM_TEST_ABSENT_GROW_SKIPPED))
+#endif
+        {
+            tmp = realloc(run->mode_skipped, (size_t)run->ms_cap * sizeof(*tmp));
+        }
+        if (!tmp) {
+            cbm_log_error("incremental.err", "msg", "find_deleted_files_realloc_oom_ms");
+            return false;
+        }
+        run->mode_skipped = tmp;
+    }
+
+    char *rp = NULL;
+    char *sh = NULL;
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    if (!absent_files_fail_allocation(run, CBM_TEST_ABSENT_COPY_SKIPPED_PATH))
+#endif
+    {
+        rp = strdup(stored->rel_path);
+    }
+    if (stored->sha256) {
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+        if (!absent_files_fail_allocation(run, CBM_TEST_ABSENT_COPY_SKIPPED_HASH))
+#endif
+        {
+            sh = strdup(stored->sha256);
+        }
+    }
+    if (!rp || (stored->sha256 && !sh)) {
+        cbm_log_error("incremental.err", "msg", "find_deleted_files_strdup_oom", "rel_path",
+                      stored->rel_path);
+        free(rp);
+        free(sh);
+        return false;
+    }
+    run->mode_skipped[run->ms_count++] = (cbm_file_hash_t){
+        .project = NULL,
+        .rel_path = rp,
+        .sha256 = sh,
+        .mtime_ns = stored->mtime_ns,
+        .size = stored->size,
+    };
+    return true;
+}
+
+static bool absent_files_push_deleted(absent_files_t *run, int index) {
+    if (run->del_count >= run->del_cap) {
+        run->del_cap *= PAIR_LEN;
+        char **tmp = NULL;
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+        if (!absent_files_fail_allocation(run, CBM_TEST_ABSENT_GROW_DELETED))
+#endif
+        {
+            tmp = realloc(run->deleted, (size_t)run->del_cap * sizeof(*tmp));
+        }
+        if (!tmp) {
+            cbm_log_error("incremental.err", "msg", "find_deleted_files_realloc_oom");
+            return false;
+        }
+        run->deleted = tmp;
+    }
+    char *path = NULL;
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    if (!absent_files_fail_allocation(run, CBM_TEST_ABSENT_COPY_DELETED_PATH))
+#endif
+    {
+        path = strdup(run->stored[index].rel_path);
+    }
+    run->deleted[run->del_count++] = path;
+    return true;
+}
+
+static void absent_files_classify_c(absent_files_t *run) {
+    for (int i = 0; i < run->stored_count; i++) {
+        if (absent_files_virtual(run, i) || absent_files_discovered(run, i)) {
+            continue;
+        }
+        int error = absent_files_probe(run, i);
+        if (error == ENOENT || error == ENOTDIR) {
+            if (!absent_files_push_deleted(run, i)) {
+                break;
+            }
+        } else {
+            if (error) {
+                absent_files_warn_uncertain(run, i, error);
+            }
+            if (!absent_files_push_skipped(run, i)) {
+                break;
+            }
+        }
+    }
+}
+
+static int absent_files_classify(absent_files_t *run, char ***out_deleted,
+                                 cbm_file_hash_t **out_mode_skipped, int *out_mode_skipped_count) {
     *out_deleted = NULL;
     *out_mode_skipped = NULL;
     *out_mode_skipped_count = 0;
-
-    if (!repo_path) {
-        /* Misconfigured pipeline. Preserve everything rather than risk
-         * silently re-introducing the destructive overwrite this function
-         * was rewritten to prevent. */
-        cbm_log_error("incremental.err", "msg", "find_deleted_files_null_repo_path");
+    if (!absent_files_prepare(run)) {
         return 0;
     }
-
-    CBMHashTable *current = cbm_ht_create((size_t)file_count * PAIR_LEN);
-    for (int i = 0; i < file_count; i++) {
-        cbm_ht_set(current, files[i].rel_path, &files[i]);
-    }
-
-    int del_count = 0;
-    int del_cap = CBM_SZ_64;
-    char **deleted = malloc((size_t)del_cap * sizeof(char *));
-    if (!deleted) {
-        cbm_log_error("incremental.err", "msg", "find_deleted_files_oom");
-        cbm_ht_free(current);
-        return 0;
-    }
-
-    int ms_count = 0;
-    int ms_cap = CBM_SZ_64;
-    cbm_file_hash_t *mode_skipped = malloc((size_t)ms_cap * sizeof(cbm_file_hash_t));
-    if (!mode_skipped) {
-        cbm_log_error("incremental.err", "msg", "find_deleted_files_oom_ms");
-        free(deleted);
-        cbm_ht_free(current);
-        return 0;
-    }
-
-    for (int i = 0; i < stored_count; i++) {
-        if (semantic_manifest_is_virtual_path(stored[i].rel_path)) {
-            continue; /* synthetic semantic inputs are not repository files */
-        }
-        if (cbm_ht_get(current, stored[i].rel_path)) {
-            continue; /* still visited by current pass */
-        }
-        /* Not in current discovery — check if it's truly deleted or just
-         * mode-skipped (excluded by FAST_SKIP_DIRS etc.). */
-        bool preserve = false;
-        char abs_path[CBM_SZ_4K];
-        int n = snprintf(abs_path, sizeof(abs_path), "%s/%s", repo_path, stored[i].rel_path);
-        if (n < 0 || n >= (int)sizeof(abs_path)) {
-            /* Truncation or encoding error — can't reliably stat. Preserve. */
-            cbm_log_warn("incremental.path_truncated", "rel_path", stored[i].rel_path);
-            preserve = true;
-        } else {
-            struct stat st;
-            if (stat(abs_path, &st) == 0) {
-                /* File exists on disk — mode-skipped, not deleted. */
-                preserve = true;
-            } else if (errno != ENOENT && errno != ENOTDIR) {
-                /* Transient or permission error — fail safe by preserving.
-                 * EACCES, EIO, ELOOP, ENAMETOOLONG, etc. */
-                cbm_log_warn("incremental.stat_uncertain", "rel_path", stored[i].rel_path, "errno",
-                             itoa_buf(errno));
-                preserve = true;
-            }
-        }
-
-        if (preserve) {
-            /* Carry forward the existing hash row so subsequent reindexes
-             * can correctly classify this file. */
-            if (ms_count >= ms_cap) {
-                ms_cap *= PAIR_LEN;
-                cbm_file_hash_t *tmp = realloc(mode_skipped, (size_t)ms_cap * sizeof(*tmp));
-                if (!tmp) {
-                    cbm_log_error("incremental.err", "msg", "find_deleted_files_realloc_oom_ms");
-                    break;
-                }
-                mode_skipped = tmp;
-            }
-            char *rp = strdup(stored[i].rel_path);
-            char *sh = stored[i].sha256 ? strdup(stored[i].sha256) : NULL;
-            if (!rp || (stored[i].sha256 && !sh)) {
-                /* OOM mid-record. Drop this entry rather than persist a
-                 * row with a NULL rel_path that would silently fail the
-                 * NOT NULL constraint in upsert and reintroduce the
-                 * orphaned-node bug. */
-                cbm_log_error("incremental.err", "msg", "find_deleted_files_strdup_oom", "rel_path",
-                              stored[i].rel_path);
-                free(rp);
-                free(sh);
-                break;
-            }
-            mode_skipped[ms_count].project = NULL; /* unused by upsert API */
-            mode_skipped[ms_count].rel_path = rp;
-            mode_skipped[ms_count].sha256 = sh;
-            mode_skipped[ms_count].mtime_ns = stored[i].mtime_ns;
-            mode_skipped[ms_count].size = stored[i].size;
-            ms_count++;
-            continue;
-        }
-
-        /* File is truly gone — record for purge. */
-        if (del_count >= del_cap) {
-            del_cap *= PAIR_LEN;
-            char **tmp = realloc(deleted, (size_t)del_cap * sizeof(char *));
-            if (!tmp) {
-                cbm_log_error("incremental.err", "msg", "find_deleted_files_realloc_oom");
-                break;
-            }
-            deleted = tmp;
-        }
-        deleted[del_count++] = strdup(stored[i].rel_path);
-    }
-
-    cbm_ht_free(current);
-    *out_deleted = deleted;
-    *out_mode_skipped = mode_skipped;
-    *out_mode_skipped_count = ms_count;
-    return del_count;
+    absent_files_classify_c(run);
+    cbm_ht_free(run->current);
+    *out_deleted = run->deleted;
+    *out_mode_skipped = run->mode_skipped;
+    *out_mode_skipped_count = run->ms_count;
+    return run->del_count;
 }
+
+static int find_deleted_files(const char *repo_path, cbm_file_info_t *files, int file_count,
+                              const cbm_file_hash_t *stored, int stored_count, char ***out_deleted,
+                              cbm_file_hash_t **out_mode_skipped, int *out_mode_skipped_count) {
+    absent_files_t run = {
+        .repo_path = repo_path,
+        .files = files,
+        .file_count = file_count,
+        .stored = stored,
+        .stored_count = stored_count,
+    };
+    return absent_files_classify(&run, out_deleted, out_mode_skipped, out_mode_skipped_count);
+}
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+int cbm_pipeline_test_classify_absent_files(const char *repo_path, cbm_file_info_t *files,
+                                            int file_count, const cbm_file_hash_t *stored,
+                                            int stored_count, const cbm_test_absent_files_t *test,
+                                            char ***out_deleted, cbm_file_hash_t **out_mode_skipped,
+                                            int *out_mode_skipped_count) {
+    absent_files_t run = {
+        .repo_path = repo_path,
+        .files = files,
+        .file_count = file_count,
+        .stored = stored,
+        .stored_count = stored_count,
+        .test = test,
+    };
+    return absent_files_classify(&run, out_deleted, out_mode_skipped, out_mode_skipped_count);
+}
+#endif
 
 /* Free a mode_skipped array allocated by find_deleted_files. */
 static void free_mode_skipped(cbm_file_hash_t *ms, int count) {
@@ -5046,10 +5177,9 @@ static int incremental_entry_note_outcome(incremental_entry_t *entry, cbm_index_
 
 static void incremental_entry_classify_absent(incremental_entry_t *entry) {
     const staged_generation_proof_t *proof = &entry->proof;
-    entry->deleted_count =
-        find_deleted_files(cbm_pipeline_repo_path(proof->pipeline), proof->files, proof->file_count,
-                           (cbm_file_hash_t *)proof->stored, proof->stored_count, &entry->deleted,
-                           &entry->mode_skipped, &entry->mode_skipped_count);
+    entry->deleted_count = find_deleted_files(
+        cbm_pipeline_repo_path(proof->pipeline), proof->files, proof->file_count, proof->stored,
+        proof->stored_count, &entry->deleted, &entry->mode_skipped, &entry->mode_skipped_count);
     cbm_log_info("incremental.classify", "changed", itoa_buf(entry->plan.count), "unchanged", "0",
                  "deleted", itoa_buf(entry->deleted_count), "mode_skipped",
                  itoa_buf(entry->mode_skipped_count));
