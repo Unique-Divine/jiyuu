@@ -7491,58 +7491,113 @@ TEST(rustlsp_scoped_path_helpers) {
     CBMArena closed;
     memset(&closed, 0, sizeof(closed));
 
-    ASSERT_STR_EQ("a.b", cbm_rust_path_normalize(&arena, "a::b"));
-    ASSERT_STR_EQ("a.:b", cbm_rust_path_normalize(&arena, "a:::b"));
-    ASSERT_STR_EQ(".", cbm_rust_path_normalize(&arena, "::"));
-    const char *empty = "";
-    ASSERT(cbm_rust_path_normalize(&arena, empty) == empty);
-    const char *scoped = "std::io::Read";
-    ASSERT(cbm_rust_path_normalize(&closed, scoped) == scoped);
-    ASSERT_NULL(cbm_rust_path_normalize(&arena, NULL));
-
-    /* The leaf aliases into its input. */
-    ASSERT(cbm_rust_path_leaf(scoped) == scoped + 9);
-    const char *trailing = "a::";
-    ASSERT(cbm_rust_path_leaf(trailing) == trailing + 3);
-    const char *colons = ":::";
-    ASSERT(cbm_rust_path_leaf(colons) == colons + 2);
-    const char *plain = "plain";
-    ASSERT(cbm_rust_path_leaf(plain) == plain);
-    ASSERT_NULL(cbm_rust_path_leaf(NULL));
-
-    ASSERT_STR_EQ("alloc.vec.Vec", cbm_rust_path_prelude("Vec"));
-    ASSERT_STR_EQ("core.option.Option.Some", cbm_rust_path_prelude("Some"));
-    ASSERT_STR_EQ("std.sync.RwLock", cbm_rust_path_prelude("RwLock"));
-    ASSERT_NULL(cbm_rust_path_prelude("Write"));
-    ASSERT_NULL(cbm_rust_path_prelude("Vec::new"));
-    ASSERT_NULL(cbm_rust_path_prelude(""));
-    ASSERT_NULL(cbm_rust_path_prelude(NULL));
-
-    const struct {
+    static const struct {
         const char *in;
+        const char *normalized;
+        size_t leaf;
         const char *turbofish;
         const char *impl_args;
     } texts[] = {
-        {"Vec::<i32>::new", "Vec::new", "Vec::"},
-        {"parse::<u32>", "parse", "parse::"},
-        {"a::<B<C>>::d", "a::d", "a::"},
-        {"a::<b>::<c>", "a", "a::"},
-        {"x::<unterminated", "x", "x::"},
-        {"::<>", "", "::"},
-        {"Gen<T>", "Gen<T>", "Gen"},
-        {"<T as Trait>::X", "<T as Trait>::X", "<T as Trait>::X"},
-        {"foo::Bar<'a, T>", "foo::Bar<'a, T>", "foo::Bar"},
-        {"x<", "x<", "x"},
-        {"", "", ""},
+        {"", "", 0, "", ""},
+        {"plain", "plain", 0, "plain", "plain"},
+        {"a::b", "a.b", 3, "a::b", "a::b"},
+        {"std::io::Read", "std.io.Read", 9, "std::io::Read", "std::io::Read"},
+        {"Vec::<i32>::new", "Vec.<i32>.new", 12, "Vec::new", "Vec::"},
+        {"parse::<u32>", "parse.<u32>", 7, "parse", "parse::"},
+        {"a::<B<C>>::d", "a.<B<C>>.d", 11, "a::d", "a::"},
+        {"a::<b>::<c>", "a.<b>.<c>", 8, "a", "a::"},
+        {"x::<unterminated", "x.<unterminated", 3, "x", "x::"},
+        {"x::<a<b>", "x.<a<b>", 3, "x", "x::"},
+        {"::<>", ".<>", 2, "", "::"},
+        {"Gen<T>", "Gen<T>", 0, "Gen<T>", "Gen"},
+        {"<T as Trait>::X", "<T as Trait>.X", 14, "<T as Trait>::X", "<T as Trait>::X"},
+        {"foo::Bar<'a, T>", "foo.Bar<'a, T>", 5, "foo::Bar<'a, T>", "foo::Bar"},
+        {":", ":", 0, ":", ":"},
+        {"::", ".", 2, "::", "::"},
+        {":::", ".:", 2, ":::", ":::"},
+        {"a:::b", "a.:b", 3, "a:::b", "a:::b"},
+        {"a::", "a.", 3, "a::", "a::"},
+        {"::a", ".a", 2, "::a", "::a"},
+        {"x<", "x<", 0, "x<", "x"},
+        {"<", "<", 0, "<", "<"},
+        {"a.b::c", "a.b.c", 5, "a.b::c", "a.b::c"},
     };
     for (size_t i = 0; i < sizeof(texts) / sizeof(texts[0]); i++) {
+        const char *input = texts[i].in;
+        ASSERT_STR_EQ(texts[i].normalized, cbm_rust_path_normalize(&arena, input));
+        ASSERT_TRUE(cbm_rust_path_normalize(&closed, input) == input);
+        ASSERT_TRUE(cbm_rust_path_leaf(input) == input + texts[i].leaf);
         char buf[64];
-        snprintf(buf, sizeof(buf), "%s", texts[i].in);
+        snprintf(buf, sizeof(buf), "%s", input);
         cbm_rust_path_strip_turbofish(buf);
         ASSERT_STR_EQ(texts[i].turbofish, buf);
-        snprintf(buf, sizeof(buf), "%s", texts[i].in);
+        snprintf(buf, sizeof(buf), "%s", input);
         cbm_rust_path_strip_impl_args(buf);
         ASSERT_STR_EQ(texts[i].impl_args, buf);
+    }
+    const char *empty = "";
+    ASSERT_TRUE(cbm_rust_path_normalize(&arena, empty) == empty);
+    ASSERT_NULL(cbm_rust_path_normalize(&arena, NULL));
+    ASSERT_NULL(cbm_rust_path_leaf(NULL));
+
+    static const struct {
+        const char *name;
+        const char *qn;
+    } prelude[] = {
+        {"String", "alloc.string.String"},
+        {"ToString", "alloc.string.ToString"},
+        {"Vec", "alloc.vec.Vec"},
+        {"VecDeque", "alloc.collections.VecDeque"},
+        {"HashMap", "alloc.collections.HashMap"},
+        {"BTreeMap", "alloc.collections.BTreeMap"},
+        {"HashSet", "alloc.collections.HashSet"},
+        {"BTreeSet", "alloc.collections.BTreeSet"},
+        {"Box", "alloc.boxed.Box"},
+        {"Rc", "alloc.rc.Rc"},
+        {"Arc", "alloc.sync.Arc"},
+        {"Option", "core.option.Option"},
+        {"Some", "core.option.Option.Some"},
+        {"None", "core.option.Option.None"},
+        {"Result", "core.result.Result"},
+        {"Ok", "core.result.Result.Ok"},
+        {"Err", "core.result.Result.Err"},
+        {"Iterator", "core.iter.Iterator"},
+        {"IntoIterator", "core.iter.IntoIterator"},
+        {"Future", "core.future.Future"},
+        {"Clone", "core.clone.Clone"},
+        {"Copy", "core.marker.Copy"},
+        {"Send", "core.marker.Send"},
+        {"Sync", "core.marker.Sync"},
+        {"Default", "core.default.Default"},
+        {"PartialEq", "core.cmp.PartialEq"},
+        {"Eq", "core.cmp.Eq"},
+        {"PartialOrd", "core.cmp.PartialOrd"},
+        {"Ord", "core.cmp.Ord"},
+        {"Hash", "core.hash.Hash"},
+        {"Display", "core.fmt.Display"},
+        {"Debug", "core.fmt.Debug"},
+        {"From", "core.convert.From"},
+        {"Into", "core.convert.Into"},
+        {"TryFrom", "core.convert.TryFrom"},
+        {"TryInto", "core.convert.TryInto"},
+        {"AsRef", "core.convert.AsRef"},
+        {"AsMut", "core.convert.AsMut"},
+        {"Borrow", "core.borrow.Borrow"},
+        {"BorrowMut", "core.borrow.BorrowMut"},
+        {"Deref", "core.ops.Deref"},
+        {"DerefMut", "core.ops.DerefMut"},
+        {"Drop", "core.ops.Drop"},
+        {"RefCell", "core.cell.RefCell"},
+        {"Cell", "core.cell.Cell"},
+        {"Mutex", "std.sync.Mutex"},
+        {"RwLock", "std.sync.RwLock"},
+    };
+    for (size_t i = 0; i < sizeof(prelude) / sizeof(prelude[0]); i++) {
+        ASSERT_STR_EQ(prelude[i].qn, cbm_rust_path_prelude(prelude[i].name));
+    }
+    const char *missing[] = {NULL, "", "string", "Vec::new", "Strin", "Stringy", "Write"};
+    for (size_t i = 0; i < sizeof(missing) / sizeof(missing[0]); i++) {
+        ASSERT_NULL(cbm_rust_path_prelude(missing[i]));
     }
     cbm_rust_path_strip_turbofish(NULL);
     cbm_rust_path_strip_impl_args(NULL);
