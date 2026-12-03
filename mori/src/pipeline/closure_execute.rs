@@ -155,6 +155,37 @@ unsafe extern "C" fn mori_closure_rehydrate(
     }
 }
 
+#[repr(C)]
+struct RebuildRun {
+    _opaque: [u8; 0],
+}
+
+type RebuildStep = unsafe extern "C" fn(*mut RebuildRun) -> c_int;
+
+#[repr(C)]
+struct RebuildOps {
+    files: RebuildStep,
+    k8s: RebuildStep,
+    cancel: RebuildStep,
+    postpasses: RebuildStep,
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn mori_closure_rebuild(
+    run: *mut RebuildRun,
+    ops: &RebuildOps,
+) -> c_int {
+    for step in [ops.files, ops.k8s, ops.cancel, ops.postpasses] {
+        // SAFETY: The native wrapper lends its rebuild context and performs
+        // teardown after this call returns, including on phase failure.
+        let status = unsafe { step(run) };
+        if status != 0 {
+            return status;
+        }
+    }
+    0
+}
+
 type WorkerAction = unsafe extern "C" fn(*mut c_void, c_int);
 
 #[repr(C)]
