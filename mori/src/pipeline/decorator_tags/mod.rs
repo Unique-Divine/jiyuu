@@ -132,20 +132,10 @@ fn decorator_words(props: &[u8]) -> Vec<Vec<u8>> {
     words
 }
 
-/// The tags of each tagged node, by the node's position in `props`, in
-/// node order. `props` lists the candidate nodes' properties in collection
-/// order (`None` for a node without properties).
-pub(super) fn plan(props: &[Option<&[u8]>]) -> Plan {
-    let nodes: Vec<(usize, Vec<Vec<u8>>)> = props
-        .iter()
-        .enumerate()
-        .filter_map(|(index, props)| {
-            let words = decorator_words((*props)?);
-            (!words.is_empty()).then_some((index, words))
-        })
-        .collect();
+/// The tags of each node with decorator words, in collection order.
+fn plan(nodes: &[(i64, Vec<Vec<u8>>)]) -> Plan {
     let mut counts: HashMap<&[u8], usize> = HashMap::new();
-    for (_, words) in &nodes {
+    for (_, words) in nodes {
         for word in words {
             *counts.entry(word.as_slice()).or_default() += 1;
         }
@@ -154,7 +144,7 @@ pub(super) fn plan(props: &[Option<&[u8]>]) -> Plan {
     let has_candidates = nodes.iter().any(|(_, w)| w.iter().any(|w| shared(w)));
     let mut tagged = Vec::new();
     if has_candidates {
-        for (index, words) in &nodes {
+        for (id, words) in nodes {
             let mut tags: Vec<Vec<u8>> = words
                 .iter()
                 .filter(|word| shared(word))
@@ -165,7 +155,7 @@ pub(super) fn plan(props: &[Option<&[u8]>]) -> Plan {
                 continue;
             }
             tags.sort();
-            tagged.push((*index, tags));
+            tagged.push((*id, tags));
         }
     }
     Plan {
@@ -180,8 +170,8 @@ pub(super) struct Plan {
     pub(super) decorated: usize,
     /// Whether any word is on two or more nodes.
     pub(super) has_candidates: bool,
-    /// (node position, sorted tags) for each node that gets tags.
-    pub(super) tagged: Vec<(usize, Vec<Vec<u8>>)>,
+    /// (node ID, sorted tags) for each node that gets tags.
+    pub(super) tagged: Vec<(i64, Vec<Vec<u8>>)>,
 }
 
 /// `props` with its `decorator_tags` replaced by `tags`, written the way the
@@ -195,9 +185,9 @@ pub(super) fn with_tags(props: &[u8], tags: &[Vec<u8>]) -> Option<Vec<u8>> {
 #[cfg(feature = "native-engine-abi")]
 mod native {
     use super::super::native_graph_buffer::{
-        Node, cbm_gbuf_find_by_label, cbm_gbuf_find_by_qn,
+        Node, cbm_gbuf_find_by_id, cbm_gbuf_find_by_label,
     };
-    use super::{plan, with_tags};
+    use super::{decorator_words, plan, with_tags};
     use std::ffi::{CStr, CString, c_char, c_int, c_void};
     use std::{ptr, slice};
 
@@ -241,8 +231,9 @@ mod native {
         if graph.is_null() || project.is_null() {
             return 0;
         }
-        // Snapshot the candidates first: updating a node replaces its strings.
-        let mut nodes: Vec<(CString, Option<Vec<u8>>)> = Vec::new();
+        // Read properties before graph writes. Retain only IDs and words
+        // for nodes with decorators that can contribute tags.
+        let mut nodes = Vec::new();
         for label in LABELS {
             let mut found: *const *const Node = ptr::null();
             let mut count: c_int = 0;
@@ -261,25 +252,28 @@ mod native {
             let found = unsafe { slice::from_raw_parts(found, count as usize) };
             for &node in found {
                 let node = unsafe { &*node };
-                let Some(qn) = (unsafe { owned(node.qualified_name) }) else {
+                if node.qualified_name.is_null()
+                    || node.properties_json.is_null()
+                {
                     continue;
-                };
-                let props = unsafe { owned(node.properties_json) }
-                    .map(CString::into_bytes);
-                nodes.push((qn, props));
+                }
+                // SAFETY: The graph keeps this NUL-terminated property string
+                // live throughout the read-only selection pass.
+                let props = unsafe { CStr::from_ptr(node.properties_json) };
+                let words = decorator_words(props.to_bytes());
+                if !words.is_empty() {
+                    nodes.push((node.id, words));
+                }
             }
         }
-        let props: Vec<Option<&[u8]>> =
-            nodes.iter().map(|(_, props)| props.as_deref()).collect();
-        let plan = plan(&props);
+        let plan = plan(&nodes);
         if plan.decorated == 0 {
             return 0;
         }
         let mut tagged: c_int = 0;
-        for (index, tags) in &plan.tagged {
-            let qn = &nodes[*index].0;
+        for (id, tags) in &plan.tagged {
             // SAFETY: the node stays valid until the buffer changes below.
-            let node = unsafe { cbm_gbuf_find_by_qn(graph, qn.as_ptr()) };
+            let node = unsafe { cbm_gbuf_find_by_id(graph, *id) };
             if node.is_null() {
                 continue;
             }
@@ -334,7 +328,9 @@ mod native {
 
 #[cfg(test)]
 mod tests {
-    use super::{plan, split_camel_case, tokenize_decorator, with_tags};
+    use super::{
+        decorator_words, plan, split_camel_case, tokenize_decorator, with_tags,
+    };
 
     fn words(decorator: &str) -> Vec<String> {
         tokenize_decorator(decorator.as_bytes(), 16)
@@ -393,11 +389,18 @@ mod tests {
             br#"{"decorators":["@unique_helper"]}"#,
             br#"{"name":"plain"}"#,
         ];
-        let props: Vec<Option<&[u8]>> = props.into_iter().map(Some).collect();
-        let plan = plan(&props);
+        let nodes: Vec<_> = props
+            .into_iter()
+            .enumerate()
+            .filter_map(|(id, props)| {
+                let words = decorator_words(props);
+                (!words.is_empty()).then_some((id as i64, words))
+            })
+            .collect();
+        let plan = plan(&nodes);
         assert_eq!(plan.decorated, 4);
         assert!(plan.has_candidates);
-        let tagged: Vec<(usize, Vec<&str>)> = plan
+        let tagged: Vec<(i64, Vec<&str>)> = plan
             .tagged
             .iter()
             .map(|(i, tags)| {
