@@ -683,17 +683,27 @@ TEST(perllsp_package_lookup_cases) {
          "sub greet { my $self = shift; return $self->SUPER::greet(); }\n"
          "sub empty { my $self = shift; return $self->SUPER::(); }\n",
          ""},
-        {"block packages",
-         "package Base { sub greet { return 1; } }\n"
+        {"block packages and lexical restoration",
+         "package Base { sub base_greet { return 1; } }\n"
+         "package Outer;\n"
          "package Child {\n"
          "    our @ISA = ('Base');\n"
          "    sub new { return bless {}, shift; }\n"
-         "    sub greet { my $self = shift; return $self->SUPER::greet(); }\n"
+         "    package Nested { sub ping { 2 } }\n"
+         "    sub greet { my $self = shift; return $self->SUPER::base_greet(); }\n"
+         "    sub nested { return Nested->ping; }\n"
          "}\n"
-         "sub after_block { my $self = shift; return $self->SUPER::greet(); }\n"
+         "our @ISA = ('Base');\n"
+         "sub after_block { my $self = shift; return $self->SUPER::base_greet(); }\n"
          "package main;\n"
-         "sub run { my $c = Child->new; $c->greet; }\n",
-         ""},
+         "sub run { my $c = Child->new; $c->greet; Child->nested; Outer->after_block; Child->after_block; Outer->greet; }\n",
+         "greet -> base_greet perl_method_super 0.95 221:247\n"
+         "nested -> ping perl_method_inherited 0.95 275:287\n"
+         "after_block -> base_greet perl_method_super 0.95 357:383\n"
+         "run -> new perl_method_inherited 0.95 419:429\n"
+         "run -> greet perl_method_inherited 0.95 431:440\n"
+         "run -> nested perl_method_inherited 0.95 442:455\n"
+         "run -> after_block perl_method_inherited 0.95 457:475\n"},
         {"reopened package",
          "package Base;\n"
          "sub greet { return 1; }\n"
