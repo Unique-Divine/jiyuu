@@ -5179,25 +5179,34 @@ TEST(ktlsp_cross_file_regression) {
         int def_count;
         bool imports;
         bool cached;
-        const char *caller;
-        const char *callee;
-        const char *next_callee;
+        int call_count;
+        struct {
+            const char *caller;
+            const char *callee;
+            uint32_t start;
+            uint32_t end;
+        } calls[2];
     } cases[] = {
-        {"", "demo.Main", 0, false, false, NULL, NULL, NULL},
-        {"fun run() { println() }\n", NULL, 0, false, false, NULL, "kotlin.io.println", NULL},
-        {"fun run() { println() }", "solo", 0, false, false, "solo.run", "kotlin.io.println", NULL},
-        {"fun probe() {\n    route()\n    alt()\n}", "demo.Main", 2, true, false,
-         "demo.Main.probe", "remote.First.act", "remote.Second.act"},
-        {"fun probe() {\n    route()\n    alt()\n}", "demo.Main", 2, true, true,
-         "demo.Main.probe", "remote.First.act", "remote.Second.act"},
-        {"fun probe(box: Box) { box.read() }\n", "demo.Main", 5, false, false,
-         "demo.Main.probe", "remote.Box.read", NULL},
-        {"fun probe(box: Box) { box.read() }\n", "demo.Main", 9, false, false,
-         NULL, NULL, NULL},
-        {"fun probe(box: Box): Int = box.status\n", "demo.Main", 6, false, false,
-         "demo.Main.probe", "remote.Props.status", NULL},
+        {"", "demo.Main", 0, false, false, 0, {{0}}},
+        {"fun run() { println() }\n", NULL, 0, false, false, 1,
+         {{"run", "kotlin.io.println", 12, 21}}},
+        {"fun run() { println() }", "solo", 0, false, false, 1,
+         {{"solo.run", "kotlin.io.println", 12, 21}}},
+        {"fun probe() {\n    route()\n    alt()\n}", "demo.Main", 2, true, false, 2,
+         {{"demo.Main.probe", "remote.First.act", 18, 25},
+          {"demo.Main.probe", "remote.Second.act", 30, 35}}},
+        {"fun probe() {\n    route()\n    alt()\n}", "demo.Main", 2, true, true, 2,
+         {{"demo.Main.probe", "remote.First.act", 18, 25},
+          {"demo.Main.probe", "remote.Second.act", 30, 35}}},
+        {"fun probe(box: Box) { box.read() }\n", "demo.Main", 5, false, false, 1,
+         {{"demo.Main.probe", "remote.Box.read", 22, 32}}},
+        {"fun probe(box: Box) { box.read() }\n", "demo.Main", 9, false, false, 0, {{0}}},
+        {"fun probe(box: Box): Int = box.status\n", "demo.Main", 6, false, false, 2,
+         {{"demo.Main.probe", "remote.Props.status", 31, 37},
+          {"demo.Main.probe", "remote.Props.status", 31, 37}}},
         {"package local\n\nclass Local(val box: Box) {\n    fun probe() { box.read() }\n}\n",
-         "demo.Main", 8, false, false, "local.Local.probe", "remote.Box.read", NULL},
+         "demo.Main", 8, false, false, 1,
+         {{"local.Local.probe", "remote.Box.read", 61, 71}}},
     };
 
     TSParser *parser = ts_parser_new();
@@ -5221,27 +5230,13 @@ TEST(ktlsp_cross_file_regression) {
         CBMLSPDef *rows = cases[i].def_count ? defs : NULL;
         cbm_run_kotlin_lsp_cross(&arena, source, len, cases[i].module, rows, cases[i].def_count,
                                   import_names, import_qns, import_count, cached, &actual);
-        if (!cases[i].callee) {
-            ASSERT_EQ(0, actual.count);
-        } else {
-            ASSERT_TRUE(actual.count > 0);
-            int next = 0;
-            for (; next < actual.count; next++) {
-                const CBMResolvedCall *call = &actual.items[next];
-                if (call->callee_qn && strcmp(cases[i].callee, call->callee_qn) == 0) {
-                    if (cases[i].caller) {
-                        ASSERT_STR_EQ(cases[i].caller, call->caller_qn);
-                    }
-                    ASSERT_TRUE(call->site_end_byte <= (uint32_t)len);
-                    break;
-                }
-            }
-            ASSERT_TRUE(next < actual.count);
-            if (cases[i].next_callee) {
-                ASSERT_TRUE(next + 1 < actual.count);
-                ASSERT_STR_EQ(cases[i].next_callee, actual.items[next + 1].callee_qn);
-                ASSERT_TRUE(actual.items[next].site_start_byte < actual.items[next + 1].site_start_byte);
-            }
+        ASSERT_EQ(cases[i].call_count, actual.count);
+        for (int j = 0; j < actual.count; j++) {
+            const CBMResolvedCall *call = &actual.items[j];
+            ASSERT_STR_EQ(cases[i].calls[j].caller, call->caller_qn);
+            ASSERT_STR_EQ(cases[i].calls[j].callee, call->callee_qn);
+            ASSERT_EQ(cases[i].calls[j].start, call->site_start_byte);
+            ASSERT_EQ(cases[i].calls[j].end, call->site_end_byte);
         }
         if (cached) {
             ASSERT_EQ(len, ts_node_end_byte(ts_tree_root_node(cached)));
