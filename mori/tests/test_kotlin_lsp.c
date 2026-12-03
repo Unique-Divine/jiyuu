@@ -1929,6 +1929,11 @@ TEST(ktlsp_member_lookup_regression) {
         ASSERT_STR_EQ(method_cases[i].qn, got ? got->qualified_name : NULL);
         if (got) {
             ASSERT_STR_EQ(name, got->short_name);
+            if (method_cases[i].qn && strcmp(method_cases[i].qn, "kotlin.String.trim") == 0) {
+                ASSERT_STR_EQ("kotlin.String", got->receiver_type);
+                ASSERT_EQ(0, got->min_params);
+                ASSERT_NULL(got->signature);
+            }
         }
     }
 
