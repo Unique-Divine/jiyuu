@@ -743,12 +743,17 @@ TEST(ktlsp_constructor_param_property) {
 /* ── 19. Local function ────────────────────────────────────── */
 
 TEST(ktlsp_local_function) {
-    CBMFileResult *r = extract_kotlin("fun outer() {\n"
-                                      "    fun inner() { println(\"hi\") }\n"
-                                      "    inner()\n"
+    CBMFileResult *r = extract_kotlin("class Repo { fun load() {} }\n"
+                                      "fun outer() {\n"
+                                      "    fun inner(repo: Repo) {\n"
+                                      "        println(\"hi\")\n"
+                                      "        repo.load()\n"
+                                      "    }\n"
+                                      "    inner(Repo())\n"
                                       "}\n");
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "inner", "println"), 0);
+    ASSERT_GTE(require_resolved(r, "inner", "Repo.load"), 0);
     cbm_free_result(r);
     PASS();
 }
