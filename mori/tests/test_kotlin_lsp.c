@@ -2472,9 +2472,13 @@ TEST(ktlsp_ast_signature_regression) {
         size_t param_count;
         const char *params[16];
         const char *returns;
+        bool recovered;
     } cases[] = {
         {.source = ""},
         {.source = "fun empty() {}\n", .name = "empty"},
+        {.source = "fun recover(head: String, missing:, tail: Int) {}\n",
+         .name = "recover", .param_count = 3,
+         .params = {"kotlin.String", NULL, "kotlin.Int"}, .recovered = true},
         {.source = "fun repeat(a: Int, b: String?, c: Int): String = b ?: \"\"\n",
          .name = "repeat", .param_count = 3,
          .params = {"kotlin.Int", "kotlin.String", "kotlin.Int"}, .returns = "kotlin.String"},
@@ -2507,8 +2511,16 @@ TEST(ktlsp_ast_signature_regression) {
         TSTree *tree = ts_parser_parse_string(parser, NULL, source, (uint32_t)len);
         ASSERT_NOT_NULL(tree);
         TSNode root = ts_tree_root_node(tree);
-        ASSERT_TRUE(!ts_node_has_error(root));
+        ASSERT_EQ(cases[i].recovered, ts_node_has_error(root));
         TSNode declaration = ts_node_named_child(root, 0);
+        if (cases[i].recovered) {
+            TSNode parameters = ts_node_named_child(declaration, 1);
+            ASSERT_STR_EQ("function_value_parameters", ts_node_type(parameters));
+            ASSERT_EQ(3, ts_node_named_child_count(parameters));
+            TSNode missing = ts_node_named_child(ts_node_named_child(parameters, 1), 1);
+            ASSERT_FALSE(ts_node_is_null(missing));
+            ASSERT_EQ(ts_node_start_byte(missing), ts_node_end_byte(missing));
+        }
         TSNode name = {0};
         if (cases[i].name) {
             ASSERT_TRUE(!ts_node_is_null(declaration));
