@@ -701,6 +701,182 @@ static void count_cached_results(CBMFileResult **cache, int file_count, void *ud
     *(int *)ud = n;
 }
 
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+enum {
+    PJ_OWNER = 1 << 0,
+    PJ_OWNER_ALLOWS = 1 << 1,
+    PJ_ENV_ALLOWS = 1 << 2,
+    PJ_ACTIVE = 1 << 3,
+    PJ_ABORTED = 1 << 4,
+    PJ_STORE = 1 << 5,
+    PJ_OPEN_FAILS = 1 << 6,
+    PJ_UNAVAILABLE = 1 << 7,
+    PJ_ABORT_ON_ENTER = 1 << 8,
+    PJ_ALLOWED = PJ_OWNER | PJ_OWNER_ALLOWS | PJ_ENV_ALLOWS,
+};
+
+typedef struct {
+    size_t budget;
+    size_t charged;
+    size_t growth;
+    size_t expected_line;
+    unsigned flags;
+    const char *events;
+    unsigned final_flags;
+} post_join_spill_case_t;
+
+typedef struct {
+    const post_join_spill_case_t *input;
+    unsigned flags;
+    char events[24];
+    size_t event_count;
+    bool samples_match;
+} post_join_spill_trace_t;
+
+static post_join_spill_trace_t *post_join_spill_event(const cbm_extract_ctx_t *ctx, char event) {
+    post_join_spill_trace_t *trace = (post_join_spill_trace_t *)ctx;
+    if (trace->event_count < sizeof(trace->events) - 1) {
+        trace->events[trace->event_count++] = event;
+    } else {
+        trace->events[0] = '!';
+    }
+    return trace;
+}
+
+static size_t post_join_spill_budget(const cbm_extract_ctx_t *ctx) {
+    return post_join_spill_event(ctx, 'B')->input->budget;
+}
+
+static bool post_join_spill_has_owner(const cbm_extract_ctx_t *ctx) {
+    return (post_join_spill_event(ctx, 'O')->flags & PJ_OWNER) != 0;
+}
+
+static bool post_join_spill_owner_allows(const cbm_extract_ctx_t *ctx) {
+    return (post_join_spill_event(ctx, 'P')->flags & PJ_OWNER_ALLOWS) != 0;
+}
+
+static bool post_join_spill_env_allows(const cbm_extract_ctx_t *ctx) {
+    return (post_join_spill_event(ctx, 'F')->flags & PJ_ENV_ALLOWS) != 0;
+}
+
+static bool post_join_spill_active(const cbm_extract_ctx_t *ctx) {
+    return (post_join_spill_event(ctx, 'A')->flags & (PJ_ACTIVE | PJ_STORE)) ==
+           (PJ_ACTIVE | PJ_STORE);
+}
+
+static bool post_join_spill_aborted(const cbm_extract_ctx_t *ctx) {
+    return (post_join_spill_event(ctx, 'X')->flags & PJ_ABORTED) != 0;
+}
+
+static void post_join_spill_growth(const cbm_extract_ctx_t *ctx, cbm_post_join_spill_growth_t *out) {
+    *out = (cbm_post_join_spill_growth_t){
+        .growth = post_join_spill_event(ctx, 'G')->input->growth,
+        .defs = 23,
+        .refs = 29,
+    };
+}
+
+static size_t post_join_spill_charged(const cbm_extract_ctx_t *ctx) {
+    return post_join_spill_event(ctx, 'C')->input->charged;
+}
+
+static void post_join_spill_projection(const cbm_extract_ctx_t *ctx,
+                                        const cbm_post_join_spill_growth_t *sample,
+                                        size_t charged, size_t line, bool spill) {
+    post_join_spill_trace_t *trace = post_join_spill_event(ctx, spill ? 'L' : 'K');
+    trace->samples_match = sample->growth == trace->input->growth &&
+                           sample->defs == 23 && sample->refs == 29 &&
+                           charged == trace->input->charged && line == trace->input->expected_line;
+}
+
+static void post_join_spill_enter(cbm_extract_ctx_t *ctx) {
+    post_join_spill_trace_t *trace = post_join_spill_event(ctx, 'E');
+    if (trace->flags & PJ_UNAVAILABLE) {
+        return;
+    }
+    if (!(trace->flags & PJ_STORE)) {
+        post_join_spill_event(ctx, 'N');
+        trace->flags |= (trace->flags & PJ_OPEN_FAILS) ? PJ_UNAVAILABLE : PJ_STORE;
+    }
+    if (trace->flags & PJ_STORE) {
+        trace->flags |= PJ_ACTIVE;
+    }
+    if (trace->flags & PJ_ABORT_ON_ENTER) {
+        trace->flags |= PJ_ABORTED;
+    }
+}
+
+static void post_join_spill_sweep(cbm_extract_ctx_t *ctx) {
+    post_join_spill_event(ctx, 'S');
+}
+
+static bool post_join_spill_has_store(const cbm_extract_ctx_t *ctx) {
+    return (post_join_spill_event(ctx, 'T')->flags & PJ_STORE) != 0;
+}
+
+static void post_join_spill_stats(cbm_extract_ctx_t *ctx) {
+    post_join_spill_event(ctx, 'W');
+}
+
+TEST(parallel_post_join_spill_policy) {
+    static const cbm_post_join_spill_ops_t ops = {
+        .budget = post_join_spill_budget,
+        .has_owner = post_join_spill_has_owner,
+        .owner_allows = post_join_spill_owner_allows,
+        .env_allows = post_join_spill_env_allows,
+        .active = post_join_spill_active,
+        .aborted = post_join_spill_aborted,
+        .growth = post_join_spill_growth,
+        .charged = post_join_spill_charged,
+        .report_projection = post_join_spill_projection,
+        .enter = post_join_spill_enter,
+        .sweep = post_join_spill_sweep,
+        .has_store = post_join_spill_has_store,
+        .report_stats = post_join_spill_stats,
+    };
+    static const post_join_spill_case_t cases[] = {
+        /* Budget 160 gives a spill line of 150. Equality stays in memory. */
+        {160, 0, 150, 150, PJ_ALLOWED, "BOPFAXGCKAT", PJ_ALLOWED},
+        {160, 0, 151, 150, PJ_ALLOWED, "BOPFAXGCLENAXSTW", PJ_ALLOWED | PJ_ACTIVE | PJ_STORE},
+        {160, 100, 50, 150, PJ_ALLOWED, "BOPFAXGCKAT", PJ_ALLOWED},
+        {160, 101, 50, 150, PJ_ALLOWED, "BOPFAXGCLENAXSTW", PJ_ALLOWED | PJ_ACTIVE | PJ_STORE},
+        /* A wrapping addition would miss this projected spill. */
+        {160, SIZE_MAX, 151, 150, PJ_ALLOWED, "BOPFAXGCLENAXSTW",
+         PJ_ALLOWED | PJ_ACTIVE | PJ_STORE},
+        {0, 0, 0, 0, PJ_ALLOWED, "BAT", PJ_ALLOWED},
+        {160, 0, 0, 0, 0, "BOAT", 0},
+        {160, 0, 0, 0, PJ_OWNER, "BOPAT", PJ_OWNER},
+        {160, 0, 0, 0, PJ_OWNER | PJ_OWNER_ALLOWS, "BOPFAT", PJ_OWNER | PJ_OWNER_ALLOWS},
+        {160, 0, 0, 0, PJ_ALLOWED | PJ_ABORTED, "BOPFAXAT", PJ_ALLOWED | PJ_ABORTED},
+        /* Existing stores report stats independently of both sweep guards. */
+        {160, 0, 0, 0, PJ_ALLOWED | PJ_ACTIVE | PJ_STORE, "BOPFAAXSTW",
+         PJ_ALLOWED | PJ_ACTIVE | PJ_STORE},
+        {160, 0, 0, 0, PJ_ALLOWED | PJ_ACTIVE | PJ_STORE | PJ_ABORTED, "BOPFAAXTW",
+         PJ_ALLOWED | PJ_ACTIVE | PJ_STORE | PJ_ABORTED},
+        {0, 0, 0, 0, PJ_ALLOWED | PJ_STORE, "BATW", PJ_ALLOWED | PJ_STORE},
+        {0, 0, 0, 0, PJ_ALLOWED | PJ_ACTIVE | PJ_STORE, "BAXSTW",
+         PJ_ALLOWED | PJ_ACTIVE | PJ_STORE},
+        {160, 101, 50, 150, PJ_ALLOWED | PJ_OPEN_FAILS, "BOPFAXGCLENAT",
+         PJ_ALLOWED | PJ_OPEN_FAILS | PJ_UNAVAILABLE},
+        {160, 101, 50, 150, PJ_ALLOWED | PJ_UNAVAILABLE, "BOPFAXGCLEAT",
+         PJ_ALLOWED | PJ_UNAVAILABLE},
+        {160, 101, 50, 150, PJ_ALLOWED | PJ_ABORT_ON_ENTER, "BOPFAXGCLENAXTW",
+         PJ_ALLOWED | PJ_ABORT_ON_ENTER | PJ_ACTIVE | PJ_STORE | PJ_ABORTED},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const post_join_spill_case_t *input = &cases[i];
+        post_join_spill_trace_t trace = {
+            .input = input, .flags = input->flags, .samples_match = true,
+        };
+        cbm_pipeline_test_post_join_spill((cbm_extract_ctx_t *)&trace, &ops);
+        ASSERT_STR_EQ(trace.events, input->events);
+        ASSERT_EQ(trace.flags, input->final_flags);
+        ASSERT_TRUE(trace.samples_match);
+    }
+    PASS();
+}
+#endif
+
 /* #2184: spill was entered only DURING extraction, when the charge crossed
  * budget - budget/16. A run that ended extraction just under that line kept
  * every result in memory, and the phases that cannot spill (registry build,
@@ -6152,6 +6328,9 @@ SUITE(parallel) {
     RUN_TEST(parallel_semantic_fixture_expected_counts);
     RUN_TEST(parallel_total_edges);
     RUN_TEST(parallel_spill_mode_builds_the_same_graph);
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    RUN_TEST(parallel_post_join_spill_policy);
+#endif
     RUN_TEST(parallel_post_extract_projection_spills_before_resolve);
     RUN_TEST(sequential_definitions_cache_drops_trees_and_compacts);
     RUN_TEST(sequential_definitions_configured_failure_releases_work_arena);

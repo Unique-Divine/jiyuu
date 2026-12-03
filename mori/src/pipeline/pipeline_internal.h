@@ -1258,6 +1258,35 @@ int cbm_parallel_extract_ex(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *file
                             CBMFileResult **result_cache, _Atomic int64_t *shared_ids,
                             int worker_count, const cbm_parallel_extract_opts_t *opts);
 
+typedef struct cbm_extract_ctx cbm_extract_ctx_t;
+
+typedef struct {
+    size_t growth;
+    int64_t defs;
+    int64_t refs;
+} cbm_post_join_spill_growth_t;
+
+typedef struct {
+    size_t (*budget)(const cbm_extract_ctx_t *);
+    bool (*has_owner)(const cbm_extract_ctx_t *);
+    bool (*owner_allows)(const cbm_extract_ctx_t *);
+    bool (*env_allows)(const cbm_extract_ctx_t *);
+    bool (*active)(const cbm_extract_ctx_t *);
+    bool (*aborted)(const cbm_extract_ctx_t *);
+    void (*growth)(const cbm_extract_ctx_t *, cbm_post_join_spill_growth_t *);
+    size_t (*charged)(const cbm_extract_ctx_t *);
+    void (*report_projection)(const cbm_extract_ctx_t *, const cbm_post_join_spill_growth_t *,
+                              size_t charged, size_t line, bool spill);
+    void (*enter)(cbm_extract_ctx_t *);
+    void (*sweep)(cbm_extract_ctx_t *);
+    bool (*has_store)(const cbm_extract_ctx_t *);
+    void (*report_stats)(cbm_extract_ctx_t *);
+} cbm_post_join_spill_ops_t;
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+void cbm_pipeline_test_post_join_spill(cbm_extract_ctx_t *ctx, const cbm_post_join_spill_ops_t *ops);
+#endif
+
 typedef struct cbm_extract_aggregate cbm_extract_aggregate_t;
 
 typedef struct {
